@@ -1216,6 +1216,7 @@ CATEGORY_KEYWORDS = {
         "big 1",         # "Open Big 1"
         "big1",
         "big one",       # "Open Big One"
+        "video contest", # a contest judged on submitted video
         "best 3",        # "Open Best 3"
         "judged",        # "Open Judged Style"
         "technical program",  # "Short Technical Program"
@@ -1243,6 +1244,7 @@ CATEGORY_KEYWORDS = {
     "sideline": {
         "2-square",
         "2 square",      # Without hyphen
+        "2square",       # Without separator
         "two square",
         "four square",
         "4-square",
@@ -1269,12 +1271,15 @@ DIVISION_KEYWORDS = {
     "freestyle", "circle", "shred", "routine", "routines",
     "battle", "battles", "sick3", "sick 3", "sick", "request", "last standing", "last",
     "ironman", "combo", "trick", "ten",
+    # Named freestyle contests whose heading carries no other keyword; without
+    # them the contest's list reads as more places of the contest above it.
+    "big 1", "big1", "big one", "video contest",
     # Sideline/other
     "consecutive", "consec", "one pass", "distance",
     # Golf
     "golf",
     # 2-square/4-square
-    "2-square", "2 square", "two square", "four square", "4-square",
+    "2-square", "2 square", "2square", "two square", "four square", "4-square", "4 square",
     # Non-English terms
     "simple",       # French for singles
     "doble",        # Spanish for doubles (singular)

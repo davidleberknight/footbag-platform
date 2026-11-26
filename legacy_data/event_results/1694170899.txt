@@ -6,7 +6,7 @@ Singles Net
 1 Michał Klimczak
 2 Wiktor Dębski
 3 Paweł Rożek
-4 Michał R�g
+4 Michał Róg
 5 Marcin Czech
 6 Kuba Grabarczyk
 7 Łukasz Domin
@@ -15,7 +15,7 @@ Singles Net
 Doubles Net
 1 Marcin Staroń / Wiktor Dębski
 2 Kuba Grabarczyk / Paweł Rożek
-3 Michał R�g / Michał Klimczak
+3 Michał Róg / Michał Klimczak
 4 Maciej Samborowski / Marcin Czech
 5 Maciej Pietrzycki / Łukasz Domin
 
@@ -25,7 +25,7 @@ Freestyle Overall
 3 Jakub Mościszewski
 4 Mariusz Wilk
 4 Paweł Nowak
-5 Filip W�jcik
+5 Filip Wójcik
 5 Maciej Niczyporuk
 8 Jakub Worek
 9 Arek Stanek
@@ -39,7 +39,7 @@ Request Contest
 3 Arek Stanek
 4 Maciej Niczyporuk
 4 Rafał Kaleta
-5 Filip W�jcik
+5 Filip Wójcik
 5 Jakub Mościszewski
 8 Przemek Pietrzycki
 9 Jakub Worek
@@ -49,7 +49,7 @@ Request Contest
 Last Man Standing
 1 Damian Gielnicki
 2 Paweł Nowak
-3 Filip W�jcik
+3 Filip Wójcik
 4 Mariusz Wilk
 5 Rafał Kaleta
 6 Jakub Mościszewski
@@ -66,7 +66,7 @@ Battles
 4 Jakub Worek
 5 Arek Stanek
 5 Mariusz Wilk
-5 Filip W�jcik
+5 Filip Wójcik
 5 Rafał Kaleta
 9 Damian Gielnicki
 9 Przemek Pietrzycki
@@ -80,21 +80,21 @@ Sick3
 5 Paweł Nowak
 6 Jakub Worek
 7 Jakub Mościszewski
-8 Filip W�jcik
+8 Filip Wójcik
 
  Big1 (BestTrick)
 1 Rafał Kaleta
 2 Jakub Mościszewski
 3 Damian Gielnicki
 4 Paweł Nowak
-5 Filip W�jcik
+5 Filip Wójcik
 6 Jakub Worek
 7 Maciej Niczyporuk
 8 Kacper Kudyniuk
 
 2Square
 1. Szymon Kałwak
-2. Filip W�jcik
+2. Filip Wójcik
 3. Paweł Rożek
 4. Przemek Pietrzycki
 5. Damian Gielnicki
@@ -102,10 +102,10 @@ Sick3
 7. Mikołaj
 8. Michał
 9. Marcin Czech
-10. Michał R�g
+10. Michał Róg
 11. Kamil
 
 Footbag Golf
-1. Michał R�g
+1. Michał Róg
 2 Rafał Kaleta
 3 Przemek Pietrzycki

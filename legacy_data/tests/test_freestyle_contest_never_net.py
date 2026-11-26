@@ -62,6 +62,8 @@ FREESTYLE_CONTESTS = [
     "Doble Leg Over",
     "Rutina Open",
     "Women's Open Frestyle",
+    "Video Contest",
+    "Footbag Video Contest",
 ]
 
 

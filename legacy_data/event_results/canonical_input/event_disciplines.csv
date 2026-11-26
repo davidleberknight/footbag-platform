@@ -574,6 +574,7 @@ event_key,discipline_key,discipline_name,discipline_category,team_type,sort_orde
 1997_auburn_u_f,novice_singles_net,Novice Singles Net,net,singles,6,complete,,0
 1997_auburn_u_f,open_freestyle,Open Freestyle,freestyle,singles,7,complete,,0
 1997_bedford_australia_indoor,open_singles_net,Open Singles Net,net,singles,1,complete,,0
+1997_bedford_australia_indoor,open_singles_timed_consecutives,Open Singles Timed Consecutives,sideline,singles,2,complete,,0
 1997_california_state,open_singles_freestyle,Open Singles Freestyle,freestyle,singles,1,mostly_complete,,0
 1997_california_state,intermediate_singles_freestyle,Intermediate Singles Freestyle,freestyle,singles,2,mostly_complete,,0
 1997_california_state,open_doubles_net,Open Doubles Net,net,doubles,3,mostly_complete,,0
@@ -1980,16 +1981,17 @@ event_key,discipline_key,discipline_name,discipline_category,team_type,sort_orde
 2006_worlds_frankfurt,open_doubles_freestyle,Open Doubles Freestyle,freestyle,doubles,5,complete,,0
 2006_worlds_frankfurt,open_doubles_net,Open Doubles Net,net,doubles,6,mostly_complete,,0
 2006_worlds_frankfurt,open_golf,Open Golf,golf,singles,7,mostly_complete,,0
-2006_worlds_frankfurt,open_mixed_doubles_freestyle,Open Mixed Doubles Freestyle,freestyle,doubles,8,complete,,0
-2006_worlds_frankfurt,open_mixed_doubles_net,Open Mixed Doubles Net,net,doubles,9,complete,,0
-2006_worlds_frankfurt,open_shred_30,Open Shred:30,freestyle,singles,10,complete,,0
-2006_worlds_frankfurt,open_sick_3_trick,Open Sick 3-Trick,freestyle,singles,11,complete,,0
-2006_worlds_frankfurt,open_singles_net,Open Singles Net,net,singles,13,mostly_complete,,0
-2006_worlds_frankfurt,open_womens_doubles_freestyle,Open Women's Doubles Freestyle,freestyle,doubles,14,complete,,0
-2006_worlds_frankfurt,open_womens_doubles_net,Open Women's Doubles Net,net,doubles,15,complete,,0
-2006_worlds_frankfurt,open_womens_singles_freestyle,Open Women's Singles Freestyle,freestyle,singles,16,mostly_complete,,0
-2006_worlds_frankfurt,open_womens_singles_net,Open Women's Singles Net,net,singles,17,complete,,0
-2006_worlds_frankfurt,womens_shred_30,Women's Shred:30,freestyle,singles,18,complete,,0
+2006_worlds_frankfurt,video_contest,Video Contest,freestyle,singles,8,complete,,0
+2006_worlds_frankfurt,open_mixed_doubles_freestyle,Open Mixed Doubles Freestyle,freestyle,doubles,9,complete,,0
+2006_worlds_frankfurt,open_mixed_doubles_net,Open Mixed Doubles Net,net,doubles,10,complete,,0
+2006_worlds_frankfurt,open_shred_30,Open Shred:30,freestyle,singles,11,complete,,0
+2006_worlds_frankfurt,open_sick_3_trick,Open Sick 3-Trick,freestyle,singles,12,complete,,0
+2006_worlds_frankfurt,open_singles_net,Open Singles Net,net,singles,14,mostly_complete,,0
+2006_worlds_frankfurt,open_womens_doubles_freestyle,Open Women's Doubles Freestyle,freestyle,doubles,15,complete,,0
+2006_worlds_frankfurt,open_womens_doubles_net,Open Women's Doubles Net,net,doubles,16,complete,,0
+2006_worlds_frankfurt,open_womens_singles_freestyle,Open Women's Singles Freestyle,freestyle,singles,17,mostly_complete,,0
+2006_worlds_frankfurt,open_womens_singles_net,Open Women's Singles Net,net,singles,18,complete,,0
+2006_worlds_frankfurt,womens_shred_30,Women's Shred:30,freestyle,singles,19,complete,,0
 2006_jfk,doubles_net_20_5_2006,Doubles Net 20.5.2006,net,doubles,1,complete,,0
 2006_jfk,singles_net_19_5_2006,Singles Net 19.5.2006,net,singles,2,complete,,0
 2006_colorado_shred_symposium,open_sick_3,Open Sick 3,freestyle,singles,1,complete,,0
@@ -3890,27 +3892,29 @@ event_key,discipline_key,discipline_name,discipline_category,team_type,sort_orde
 2019_eastregion,open_singles_net,Open Singles Net,net,singles,7,complete,,0
 2019_eastregion,request_contest,Request Contest,freestyle,singles,8,complete,,0
 2019_worlds_warsaw,2_square,2 Square,sideline,singles,1,complete,,0
-2019_worlds_warsaw,battle_contest,Battle Contest,freestyle,singles,2,complete,,0
-2019_worlds_warsaw,double_battles_contest,Double Battles Contest,freestyle,doubles,3,complete,,0
-2019_worlds_warsaw,doubles_freestyle_routines,Doubles Freestyle Routines,freestyle,doubles,4,complete,,0
-2019_worlds_warsaw,footbag_golf,Footbag Golf,golf,singles,5,complete,,0
-2019_worlds_warsaw,intermediate_circle,Intermediate Circle,freestyle,singles,6,complete,,0
-2019_worlds_warsaw,intermediate_doubles_net,Intermediate Doubles Net,net,doubles,7,complete,,0
-2019_worlds_warsaw,intermediate_singles_net,Intermediate Singles Net,net,singles,8,complete,,0
-2019_worlds_warsaw,master_singles_net,Master Singles Net,net,singles,9,complete,,0
-2019_worlds_warsaw,masters_doubles_net,Masters Doubles Net,net,doubles,10,complete,,0
-2019_worlds_warsaw,open_circle,Open Circle,freestyle,singles,11,complete,,0
-2019_worlds_warsaw,open_doubles_net,Open Doubles Net,net,doubles,12,partial,,0
-2019_worlds_warsaw,open_freestyle_routines,Open Freestyle Routines,freestyle,singles,13,complete,,0
-2019_worlds_warsaw,open_mixed_doubles_net,Open Mixed Doubles Net,net,doubles,14,complete,,0
-2019_worlds_warsaw,open_singles_net,Open Singles Net,net,singles,15,complete,,0
-2019_worlds_warsaw,request_contest,Request Contest,freestyle,singles,16,complete,,0
-2019_worlds_warsaw,shred_30,Shred 30,freestyle,singles,17,complete,,0
-2019_worlds_warsaw,sick_1,Sick 1,freestyle,singles,18,complete,,0
-2019_worlds_warsaw,sick_3,Sick 3,freestyle,singles,19,complete,,0
-2019_worlds_warsaw,women_freestyle_routines,Women Freestyle Routines,freestyle,singles,20,complete,,0
-2019_worlds_warsaw,womens_doubles_net,Women's Doubles Net,net,doubles,21,complete,,0
-2019_worlds_warsaw,womens_singles_net,Women's Singles Net,net,singles,22,partial,,0
+2019_worlds_warsaw,4_square,4 Square,sideline,singles,2,complete,,0
+2019_worlds_warsaw,footbag_video_contest,Footbag Video Contest,freestyle,singles,3,complete,,0
+2019_worlds_warsaw,battle_contest,Battle Contest,freestyle,singles,4,complete,,0
+2019_worlds_warsaw,double_battles_contest,Double Battles Contest,freestyle,doubles,5,complete,,0
+2019_worlds_warsaw,doubles_freestyle_routines,Doubles Freestyle Routines,freestyle,doubles,6,complete,,0
+2019_worlds_warsaw,footbag_golf,Footbag Golf,golf,singles,7,complete,,0
+2019_worlds_warsaw,intermediate_circle,Intermediate Circle,freestyle,singles,8,complete,,0
+2019_worlds_warsaw,intermediate_doubles_net,Intermediate Doubles Net,net,doubles,9,complete,,0
+2019_worlds_warsaw,intermediate_singles_net,Intermediate Singles Net,net,singles,10,complete,,0
+2019_worlds_warsaw,master_singles_net,Master Singles Net,net,singles,11,complete,,0
+2019_worlds_warsaw,masters_doubles_net,Masters Doubles Net,net,doubles,12,complete,,0
+2019_worlds_warsaw,open_circle,Open Circle,freestyle,singles,13,complete,,0
+2019_worlds_warsaw,open_doubles_net,Open Doubles Net,net,doubles,14,partial,,0
+2019_worlds_warsaw,open_freestyle_routines,Open Freestyle Routines,freestyle,singles,15,complete,,0
+2019_worlds_warsaw,open_mixed_doubles_net,Open Mixed Doubles Net,net,doubles,16,complete,,0
+2019_worlds_warsaw,open_singles_net,Open Singles Net,net,singles,17,complete,,0
+2019_worlds_warsaw,request_contest,Request Contest,freestyle,singles,18,complete,,0
+2019_worlds_warsaw,shred_30,Shred 30,freestyle,singles,19,complete,,0
+2019_worlds_warsaw,sick_1,Sick 1,freestyle,singles,20,complete,,0
+2019_worlds_warsaw,sick_3,Sick 3,freestyle,singles,21,complete,,0
+2019_worlds_warsaw,women_freestyle_routines,Women Freestyle Routines,freestyle,singles,22,complete,,0
+2019_worlds_warsaw,womens_doubles_net,Women's Doubles Net,net,doubles,23,complete,,0
+2019_worlds_warsaw,womens_singles_net,Women's Singles Net,net,singles,24,partial,,0
 2019_copa_bobston_de,open_doubles_net,Open Doubles Net,net,doubles,1,partial,,0
 2019_copa_bobston_de,open_singles_net,Open Singles Net,net,singles,2,complete,,0
 2019_copa_bobston_de,sick_3,Sick 3,freestyle,singles,3,complete,,0
@@ -4152,7 +4156,9 @@ event_key,discipline_key,discipline_name,discipline_category,team_type,sort_orde
 2023_xxiii_polish_warsaw,last_man_standing,Last Man Standing,freestyle,singles,5,complete,,0
 2023_xxiii_polish_warsaw,request_contest,Request Contest,freestyle,singles,6,complete,,0
 2023_xxiii_polish_warsaw,sick3,Sick3,freestyle,singles,7,complete,,0
-2023_xxiii_polish_warsaw,singles_net,Singles Net,net,singles,8,complete,,0
+2023_xxiii_polish_warsaw,big_1,Big 1,freestyle,singles,8,complete,,0
+2023_xxiii_polish_warsaw,2_square,2-Square,sideline,singles,9,partial,,0
+2023_xxiii_polish_warsaw,singles_net,Singles Net,net,singles,10,complete,,0
 2024_bembel_a_with,open_doubles_net,Open Doubles Net,net,doubles,1,partial,,0
 2024_1era_copa_altos,open_doubles_net,Open Doubles Net,net,doubles,1,complete,,0
 2024_1era_copa_altos,open_singles,Open Singles,net,singles,2,mostly_complete,,0
@@ -4237,26 +4243,27 @@ event_key,discipline_key,discipline_name,discipline_category,team_type,sort_orde
 2025_eastregion,open_freesytle_routines,Open Freesytle Routines,freestyle,singles,5,complete,,0
 2025_eastregion,open_singles_net,Open Singles Net,net,singles,6,complete,,0
 2025_worlds_nantes,2_square,2-Square,sideline,singles,1,complete,,0
-2025_worlds_nantes,battles,Battles,freestyle,singles,2,complete,,0
-2025_worlds_nantes,circle_contest,Circle Contest,freestyle,singles,3,mostly_complete,,0
-2025_worlds_nantes,footbag_golf,Footbag Golf,golf,singles,4,complete,,0
-2025_worlds_nantes,freestyle_overall,Freestyle Overall,freestyle,singles,5,complete,,1
-2025_worlds_nantes,intermediate_doubles_net,Intermediate Doubles Net,net,doubles,6,complete,,0
-2025_worlds_nantes,intermediate_singles_net,Intermediate Singles Net,net,singles,7,complete,,0
-2025_worlds_nantes,last_man_standing,Last Man Standing,freestyle,singles,8,complete,,0
-2025_worlds_nantes,master_doubles_net,Master Doubles Net,net,doubles,9,complete,,0
-2025_worlds_nantes,master_singles_net,Master Singles Net,net,singles,10,complete,,0
-2025_worlds_nantes,mixed_doubles_net,Mixed Doubles Net,net,doubles,11,complete,,0
-2025_worlds_nantes,open_doubles_net,Open Doubles Net,net,doubles,12,complete,,0
-2025_worlds_nantes,open_doubles_routines,Open Doubles Routines,freestyle,doubles,13,mostly_complete,,0
-2025_worlds_nantes,open_singles_net,Open Singles Net,net,singles,14,complete,,0
-2025_worlds_nantes,open_singles_routines,Open Singles Routines,freestyle,singles,15,complete,,0
-2025_worlds_nantes,request_contest,Request Contest,freestyle,singles,16,complete,,0
-2025_worlds_nantes,shred_30,Shred 30,freestyle,singles,17,complete,,0
-2025_worlds_nantes,sick_3,Sick 3,freestyle,singles,18,complete,,0
-2025_worlds_nantes,womens_freestyle,Women's Freestyle,freestyle,singles,19,complete,,0
-2025_worlds_nantes,womens_doubles_net,Women’S Doubles Net,net,doubles,20,complete,,0
-2025_worlds_nantes,womens_singles_net,Women’S Singles Net,net,singles,21,complete,,0
+2025_worlds_nantes,video_contest,Video Contest,freestyle,singles,2,partial,,0
+2025_worlds_nantes,battles,Battles,freestyle,singles,3,complete,,0
+2025_worlds_nantes,circle_contest,Circle Contest,freestyle,singles,4,mostly_complete,,0
+2025_worlds_nantes,footbag_golf,Footbag Golf,golf,singles,5,complete,,0
+2025_worlds_nantes,freestyle_overall,Freestyle Overall,freestyle,singles,6,complete,,1
+2025_worlds_nantes,intermediate_doubles_net,Intermediate Doubles Net,net,doubles,7,complete,,0
+2025_worlds_nantes,intermediate_singles_net,Intermediate Singles Net,net,singles,8,complete,,0
+2025_worlds_nantes,last_man_standing,Last Man Standing,freestyle,singles,9,complete,,0
+2025_worlds_nantes,master_doubles_net,Master Doubles Net,net,doubles,10,complete,,0
+2025_worlds_nantes,master_singles_net,Master Singles Net,net,singles,11,complete,,0
+2025_worlds_nantes,mixed_doubles_net,Mixed Doubles Net,net,doubles,12,complete,,0
+2025_worlds_nantes,open_doubles_net,Open Doubles Net,net,doubles,13,complete,,0
+2025_worlds_nantes,open_doubles_routines,Open Doubles Routines,freestyle,doubles,14,mostly_complete,,0
+2025_worlds_nantes,open_singles_net,Open Singles Net,net,singles,15,complete,,0
+2025_worlds_nantes,open_singles_routines,Open Singles Routines,freestyle,singles,16,complete,,0
+2025_worlds_nantes,request_contest,Request Contest,freestyle,singles,17,complete,,0
+2025_worlds_nantes,shred_30,Shred 30,freestyle,singles,18,complete,,0
+2025_worlds_nantes,sick_3,Sick 3,freestyle,singles,19,complete,,0
+2025_worlds_nantes,womens_freestyle,Women's Freestyle,freestyle,singles,20,complete,,0
+2025_worlds_nantes,womens_doubles_net,Women’S Doubles Net,net,doubles,21,complete,,0
+2025_worlds_nantes,womens_singles_net,Women’S Singles Net,net,singles,22,complete,,0
 2025_copa_bobston_de,open_doubles_net,Open Doubles Net,net,doubles,1,complete,,0
 2025_copa_bobston_de,open_singles,Open Singles,net,singles,2,complete,,0
 2025_akisphere,double_mixte_mixed_doubles,Double Mixte - Mixed Doubles,net,doubles,1,complete,,0
@@ -4344,6 +4351,7 @@ event_key,discipline_key,discipline_name,discipline_category,team_type,sort_orde
 2026_worlds_ibaraki,last_man_standing,Last Man Standing,freestyle,singles,24,partial,,0
 2026_worlds_ibaraki,2_square,2 Square,sideline,singles,25,partial,,0
 2026_worlds_ibaraki,footbag_golf,Footbag Golf,golf,singles,26,partial,,0
+2026_worlds_ibaraki,video_contest,Video Contest,freestyle,singles,27,partial,,0
 2026_copa_venezuela,open_singles_femenino,*Open Singles Femenino:*,net,singles,1,partial,,0
 2026_copa_venezuela,open_singles_masculino,*Open Singles Masculino*,net,singles,2,partial,,0
 2026_copa_venezuela,open_doubles_masculinos,*Open Doubles Masculinos*,net,doubles,3,partial,,0

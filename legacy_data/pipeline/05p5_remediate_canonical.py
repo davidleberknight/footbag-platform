@@ -2622,7 +2622,7 @@ _EXPLICIT_NET_TOKENS = frozenset(["net", "volley", "side-out", "side out", "rall
 # never net, so its name never gains "Net". It does not mark an event as mixed,
 # though: an event of such contests alone has no net for its other bare names to be.
 _NAMED_TRICK_CONTEST_TOKENS = frozenset([
-    "big 3", "big3", "big 1", "big1", "big one", "best 3",
+    "big 3", "big3", "big 1", "big1", "big one", "best 3", "video contest",
     "rippin", "rippen", "judged", "technical program",
     "last man standing", "last kicker standing", "leg over",
     "rutina", "trojkombinace", "freetyle", "frestyle", "freeestyle",
