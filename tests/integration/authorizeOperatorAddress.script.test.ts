@@ -881,8 +881,37 @@ describe('authorize-operator-address --dev-tester: a person\'s own address param
     expect(readFileSync(appliedMarker, 'utf-8').trim()).toBe(
       `--target staging --firewall-only --firewall-add ${NEW_ADDRESS} --firewall-add ${SECOND}`,
     );
-    expect(r.stdout).toMatch(/203\.0\.113\.7\/32 is admitted on ports 22 2222/);
-    expect(r.stdout).toMatch(/198\.51\.100\.8\/32 is admitted on ports 22 2222/);
+    expect(r.stdout).toMatch(/203\.0\.113\.7\/32 is admitted on ports 2222$/m);
+    expect(r.stdout).toMatch(/198\.51\.100\.8\/32 is admitted on ports 2222$/m);
+  });
+
+  it('proves an address admitted on port 2222 alone, as the staging firewall lists a dev-and-tester', () => {
+    // Port 22 admits the administrators only, so a read-back requiring the
+    // address there reports every working dev-and-tester change as failed.
+    const r = run({
+      args: addFor('jane_doe', NEW_ADDRESS),
+      before: [EXISTING],
+      after: [EXISTING],
+      after2222: [EXISTING, NEW_ADDRESS],
+    });
+    expect(r.status, r.stderr).toBe(0);
+    expect(paramOf('jane_doe')).toBe(NEW_ADDRESS);
+    expect(r.stdout).toMatch(/203\.0\.113\.7\/32 is admitted on ports 2222$/m);
+  });
+
+  it('does nothing when port 2222 admits each address already, though port 22 lists none of them', () => {
+    // Judged on port 22 too, an unchanged list would be applied again on every
+    // run, closing every staging port for a few seconds each time.
+    const SECOND = '198.51.100.8/32';
+    const r = run({
+      args: [...addFor('jane_doe', NEW_ADDRESS), '--address', SECOND],
+      params: { jane_doe: `${NEW_ADDRESS},${SECOND}` },
+      before: [EXISTING],
+      before2222: [EXISTING, NEW_ADDRESS, SECOND],
+    });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toMatch(/Already authorized/);
+    expect(applyRan()).toBe(false);
   });
 
   it('fails when the firewall admits only some of the addresses written', () => {
@@ -1048,7 +1077,7 @@ describe('authorize-operator-address --dev-tester: a person\'s own address param
     const r = run({ args: removeFor('jane_doe'), params: { jane_doe: NEW_ADDRESS }, before: [EXISTING, NEW_ADDRESS], after: [EXISTING] });
     expect(r.status, r.stderr).toBe(0);
     expect(paramOf('jane_doe')).toBeNull();
-    expect(r.stdout).toMatch(/203\.0\.113\.7\/32 is no longer admitted on ports 22 2222/);
+    expect(r.stdout).toMatch(/203\.0\.113\.7\/32 is no longer admitted on ports 2222$/m);
     expect(values()).toBe(TFVARS_BEFORE);
     expect(readFileSync(appliedMarker, 'utf-8').trim()).toBe(
       `--target staging --firewall-only --firewall-remove ${NEW_ADDRESS}`,
@@ -1150,6 +1179,23 @@ describe('authorize-operator-address checks every port the operator list opens',
     }
     const staging = readFileSync(join(process.cwd(), 'terraform/staging/lightsail.tf'), 'utf-8');
     expect(staging).toMatch(/\bssh_cidrs\s*=\s*distinct\(concat\(var\.operator_cidrs,\s*local\.dev_tester_cidrs\)\)/);
+  });
+
+  it('judges a dev-and-tester address on exactly the staging ports whose rule takes their addresses', () => {
+    // A port listed here that staging does not open to the dev-and-testers
+    // fails every working change; one opened to them and not listed is never
+    // checked.
+    const script = readFileSync(SCRIPT, 'utf-8');
+    const declared = script.match(/^DEV_TESTER_SSH_PORTS=\(([^)]*)\)/m);
+    expect(declared, 'DEV_TESTER_SSH_PORTS is not declared').not.toBeNull();
+    const ports = declared![1].trim().split(/\s+/).map(Number).sort((a, b) => a - b);
+    const staging = readFileSync(join(process.cwd(), 'terraform/staging/lightsail.tf'), 'utf-8');
+    const devTesterPorts = (staging.match(/port_info\s*\{[\s\S]*?\n\s*\}/g) ?? [])
+      .filter((b) => /cidrs\s*=\s*local\.ssh_cidrs\b/.test(b))
+      .map((b) => Number(b.match(/from_port\s*=\s*(\d+)/)?.[1]))
+      .sort((a, b) => a - b);
+    expect(devTesterPorts.length, 'no staging port takes the dev-and-tester addresses').toBeGreaterThan(0);
+    expect(devTesterPorts).toEqual(ports);
   });
 
   it('admits a dev-and-tester address only as a canonical single host, and never fails a plan over one', () => {

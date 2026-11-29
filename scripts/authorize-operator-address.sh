@@ -17,10 +17,12 @@
 #
 # WHAT IT PROVES.
 #
-# Both SSH ports take the one list, 22 and 2222, and the deploy connects on
-# 2222, so both are read. An add is done when the file carries the entry and
-# every one of those ports admits the whole address. A removal is done when the
-# file no longer carries it and neither port carries it. A read that fails,
+# Both SSH ports take the administrators' list, 22 and 2222, and the deploy
+# connects on 2222, so both are read. An add is done when the file carries the
+# entry and every one of those ports admits the whole address. A removal is
+# done when the file no longer carries it and neither port carries it. A
+# dev-and-tester's addresses are admitted on staging's port 2222 alone, port 22
+# being the administrators' only, so --dev-tester reads and judges 2222 alone. A read that fails,
 # answers nothing, cannot be parsed, or finds no rule for a port is unknown,
 # and unknown is never reported as done in either direction.
 #
@@ -162,6 +164,10 @@ TFVAR_NAME="operator_cidrs"
 # The ports whose rule takes the operator list. A test holds this to the
 # Terraform, so a port added there without being added here fails the build.
 SSH_PORTS=(22 2222)
+# The staging ports whose rule takes the dev-and-tester addresses. Port 22
+# admits the administrators only, so a dev-and-tester's address is judged on
+# these alone. A test holds this to the staging Terraform as well.
+DEV_TESTER_SSH_PORTS=(2222)
 
 TARGET=""
 ADDRESS_RAW=""
@@ -676,6 +682,9 @@ if [[ -n "$DEV_TESTER" ]]; then
   tf_instance_name "$TARGET" || exit 1
   INSTANCE="$TF_INSTANCE_NAME"
   PARAM="${DEV_TESTER_PATH}/${DEV_TESTER}"
+  # Every read of the live firewall on this path, before the apply and after
+  # it, is over the ports that admit a dev-and-tester.
+  SSH_PORTS=("${DEV_TESTER_SSH_PORTS[@]}")
 
   # What the parameter holds now. Absent is a fact; a read that fails for any
   # other reason is unknown, and unknown is never treated as absent.
