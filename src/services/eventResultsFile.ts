@@ -14,9 +14,12 @@
  * decisions from the preview (which repeated places are ties, which unknown
  * divisions really ran). Nothing is held between the two reads.
  *
- * Every named competitor must match exactly one of the event's confirmed
- * registrations: a name that matches none, or several, is a problem naming
- * its row, so a result is never recorded as a name without its member. A
+ * A named competitor who matches no confirmed registration is flagged. The
+ * organizer first corrects the registrations; otherwise they accept that row,
+ * and an accepted competitor is recorded by name only. A name matching several
+ * registrations is refused, naming its row. An acceptance is keyed by the row
+ * and the folded name in it, so it never carries over to another row or to an
+ * edited name, and nothing is accepted unless the organizer ticked it. A
  * doubles row naming a competitor whose own entry in that division names no
  * partner is refused the same way: the organizer adds the partner to the
  * entry first, so results and registrations agree.
@@ -60,11 +63,23 @@ export interface ResultsDecisions {
   ties: ReadonlySet<string>;
   /** Folded names of unknown divisions the organizer confirmed were contested. */
   newDivisions: ReadonlySet<string>;
+  /** `${line}|${foldName(name)}` for each unmatched competitor the organizer accepted by name only. */
+  accepted: ReadonlySet<string>;
 }
 
 export interface ResultsCompetitor {
   name: string;
   match: ResultsCandidate | null;
+  /** True for an unmatched competitor the organizer accepted, recorded by name only. */
+  accepted: boolean;
+}
+
+/** A named competitor who matches no confirmed registration, and whether the organizer accepted them. */
+export interface ResultsUnmatched {
+  key: string;
+  line: number;
+  name: string;
+  accepted: boolean;
 }
 
 export interface ResultsPlacement {
@@ -100,6 +115,10 @@ export interface ResultsPreview {
   rowCount: number;
   /** The event's advertised divisions the file carries no rows for. */
   missingDivisions: string[];
+  /** Every competitor matching no confirmed registration, in file order. */
+  unmatched: ResultsUnmatched[];
+  /** How many of them the organizer accepted by name only. */
+  acceptedCount: number;
   /** True when committing would write: no file error and no problem left. */
   committable: boolean;
 }
@@ -122,7 +141,7 @@ export function resultsFileTemplate(): string {
 function emptyPreview(fileErrors: string[]): ResultsPreview {
   return {
     fileErrors, problems: [], groups: [], unknownDivisions: [], rowCount: 0,
-    missingDivisions: [], committable: false,
+    missingDivisions: [], unmatched: [], acceptedCount: 0, committable: false,
   };
 }
 
@@ -175,16 +194,29 @@ export function readResultsFile(
     const key = foldName(c.displayName);
     byCandidate.set(key, [...(byCandidate.get(key) ?? []), c]);
   }
-  // Rows naming someone who matches no confirmed registration, or several.
+  // Rows naming someone who matches no confirmed registration and is not yet
+  // accepted, or who matches several.
   const unregistered: string[] = [];
   const ambiguous: string[] = [];
+  const unmatched: ResultsUnmatched[] = [];
+  let acceptedCount = 0;
   // Rows placing a doubles entry whose registration names no partner.
   const partnerless: string[] = [];
-  const matchName = (name: string, line: number): ResultsCandidate | null => {
+  const matchName = (name: string, line: number): ResultsCompetitor => {
     const found = byCandidate.get(foldName(name)) ?? [];
-    if (found.length === 0) unregistered.push(`row ${line} (${name})`);
-    if (found.length > 1) ambiguous.push(`row ${line} (${name})`);
-    return found.length === 1 ? found[0] : null;
+    // Several matches stay refused whatever the form posts, so a result is
+    // never linked to the wrong member.
+    if (found.length > 1) {
+      ambiguous.push(`row ${line} (${name})`);
+      return { name, match: null, accepted: false };
+    }
+    if (found.length === 1) return { name, match: found[0], accepted: false };
+    const key = `${line}|${foldName(name)}`;
+    const accepted = decisions.accepted.has(key);
+    unmatched.push({ key, line, name, accepted });
+    if (accepted) acceptedCount += 1;
+    else unregistered.push(`row ${line} (${name})`);
+    return { name, match: null, accepted };
   };
 
   const problems: string[] = [];
@@ -242,7 +274,7 @@ export function readResultsFile(
       problems.push(`Row ${line} names no partner, but ${group.name} is a doubles competition.`);
       return;
     }
-    const competitors = [player, ...(partner !== '' ? [partner] : [])].map((name) => ({ name, match: matchName(name, line) }));
+    const competitors = [player, ...(partner !== '' ? [partner] : [])].map((name) => matchName(name, line));
     const divisionId = group.divisionId;
     if (divisionId && group.teamType === 'doubles') {
       const flagged = competitors.find((c) => c.match?.partnerlessDivisionIds?.includes(divisionId));
@@ -283,7 +315,7 @@ export function readResultsFile(
   let rowCount = 0;
   for (const g of groups.values()) rowCount += g.placements.length;
   if (unregistered.length > 0) {
-    problems.push(`These names match no confirmed registration for this event: ${unregistered.join(', ')}. Correct each name to match the registration, and upload the file again.`);
+    problems.push(`These names match no confirmed registration for this event: ${unregistered.join(', ')}. Correct the registrations on the participant list and check again, so each result links to its member. If someone cannot be registered, tick their name below to publish it as a name only.`);
   }
   if (ambiguous.length > 0) {
     problems.push(`These names match more than one confirmed registration for this event: ${ambiguous.join(', ')}.`);
@@ -302,6 +334,8 @@ export function readResultsFile(
     unknownDivisions,
     rowCount,
     missingDivisions,
+    unmatched,
+    acceptedCount,
     committable: problems.length === 0 && ordered.length > 0,
   };
 }

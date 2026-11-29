@@ -44,6 +44,23 @@ function isPolicyReport(url: string): boolean {
 }
 
 /**
+ * The Turnstile widget's own challenge traffic. Production serves the real
+ * widget, which posts to Cloudflare's challenge platform while it decides
+ * whether the browser is a person; that is Cloudflare checking the visitor,
+ * not a write to the site, and blocking it breaks the widget on the page under
+ * test. Let through and not counted, on that host and path only.
+ */
+function isTurnstileChallenge(url: string): boolean {
+  try {
+    const u = new URL(url);
+    return u.protocol === 'https:' && u.hostname === 'challenges.cloudflare.com'
+      && u.pathname.startsWith('/cdn-cgi/challenge-platform/');
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Blocks every non-GET/HEAD request any page in the context makes. A request
  * the route could not see (one the browser sent outside routing) is still
  * recorded from the context's request event, so it fails the test even though
@@ -52,14 +69,14 @@ function isPolicyReport(url: string): boolean {
 export async function guardContextReads(context: BrowserContext, guard: WriteGuard): Promise<void> {
   const counted = new Set<Request>();
   const record = (req: Request) => {
-    if (counted.has(req) || READ_METHODS.has(req.method()) || isPolicyReport(req.url())) return;
+    if (counted.has(req) || READ_METHODS.has(req.method()) || isPolicyReport(req.url()) || isTurnstileChallenge(req.url())) return;
     counted.add(req);
     guard.blocked.push(`browser ${req.method()} ${req.url()}`);
   };
   context.on('request', record);
   await context.route('**/*', async (route) => {
     const req = route.request();
-    if (READ_METHODS.has(req.method())) {
+    if (READ_METHODS.has(req.method()) || isTurnstileChallenge(req.url())) {
       await route.fallback();
       return;
     }

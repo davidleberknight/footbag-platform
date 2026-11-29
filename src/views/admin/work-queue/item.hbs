@@ -33,9 +33,9 @@
     {{/if}}
     {{#if entityReference}}
       {{#if entityReference.href}}
-        <p class="card-meta">{{entityReference.label}} <a href="{{entityReference.href}}">{{entityReference.id}}</a></p>
+        <p class="card-meta">{{entityReference.label}} <a href="{{entityReference.href}}">{{entityReference.text}}</a></p>
       {{else}}
-        <p class="card-meta">{{entityReference.label}} {{entityReference.id}}</p>
+        <p class="card-meta">{{entityReference.label}} {{entityReference.text}}</p>
       {{/if}}
     {{/if}}
   </section>
@@ -56,6 +56,20 @@
         <p>{{this}}</p>
       {{/each}}
       <p data-announcement-places>{{evidence.announcement.placesLine}}</p>
+    {{/if}}
+
+    {{! A request to excuse one division of a sanctioned event from the
+        results requirement: who asked, for which division, and why. }}
+    {{#if evidence.isResultsException}}
+      {{#with evidence.resultsException}}
+        <h3>{{title}}</h3>
+        <dl class="club-detail-meta">
+          {{#each facts}}
+            <dt>{{label}}</dt>
+            <dd>{{value}}</dd>
+          {{/each}}
+        </dl>
+      {{/with}}
     {{/if}}
 
     {{! A sanction request, every answer the organizer gave and the

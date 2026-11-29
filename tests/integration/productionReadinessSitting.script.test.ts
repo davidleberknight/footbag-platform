@@ -499,9 +499,21 @@ describe('the host rebuild drills', () => {
     expect(lifted).toBeGreaterThan(muted);
   });
 
+  it('ends in error, naming the unmute, when lifting the mute fails', () => {
+    // Defect caught: a failed unmute reported as a warning on a run that
+    // otherwise closes clean, so the expected alarms stay muted for the rest
+    // of the window and a real fault in it pages nobody.
+    writeRules([{ match: 'scripts/mute-expected-alarms.sh --target staging --clear', codes: [1] }]);
+    const r = sit(['--target', 'staging', '--from-step', 's11k', '--to-step', 's11k']);
+    expect(at(/^scripts\/mute-expected-alarms\.sh --target staging --clear$/)).toBeGreaterThan(-1);
+    expect(r.status).toBe(1);
+    expect(r.out).toMatch(/Errors \(\d+\):[\s\S]*mute-expected-alarms\.sh --target staging --clear exited 1/);
+  });
+
   it('carries on unmuted, with a warning, when the mute script fails', () => {
-    // Defect caught: a heavy step blocked by its own mute.
-    writeRules([{ match: 'scripts/mute-expected-alarms.sh *', codes: [2] }]);
+    // Defect caught: a heavy step blocked by its own mute. Only the mute
+    // fails here; a failed unmute is an error, its own case above.
+    writeRules([{ match: 'scripts/mute-expected-alarms.sh --target staging --minutes *', codes: [2] }]);
     const r = sit(['--target', 'staging', '--from-step', 's11k', '--to-step', 's11k']);
     expect(r.status, r.out).toBe(0);
     expect(at(/^scripts\/bootstrap-host\.sh --target staging --restore-database$/)).toBeGreaterThan(-1);
@@ -516,6 +528,32 @@ describe('the host rebuild drills', () => {
     expect(r.status).toBe(1);
     expect(r.out).toMatch(/VERDICT: STOPPED AT p90a/);
     expect(at(/restore-host\.sh|bootstrap-host\.sh --target production --replace-instance/)).toBe(-1);
+  });
+
+  // Defect caught: a resume at the host restore or the fresh-instance rebuild
+  // replaces a production that went live since, because the marker and email
+  // reads it stands on were taken by an earlier run, or not at all.
+  it('runs a production drill only on marker and email reads this run took', () => {
+    const read = (id: string, cmd: string) => `| 2026-11-24T00:00:00Z | 2026-11-24T00:01:00Z | production | ${id} | ${cmd} | ok |  |`;
+    writeFileSync(logReal, `${log().trimEnd()}\n${read('p90a', 'scripts/production-live-marker.sh --status --profile footbag-operator')}\n${read('p90c', 'scripts/arming.sh --target production --switch email --status --profile footbag-operator')}\n`);
+    writeRules([{ match: 'scripts/production-live-marker.sh --status*', stdout: 'Marker /footbag/production/app/production_live currently reads: true' }]);
+    for (const step of ['p90f', 'p90m']) {
+      const r = sit(['--target', 'production', '--from-step', step, '--to-step', step], YES(2));
+      expect(r.status, r.out).toBe(3);
+      expect(rows().at(-1)!.slice(3, 6)).toEqual([step, expect.any(String), 'skipped (needs p90a p90c)']);
+    }
+    expect(at(/^scripts\/restore-host\.sh --target production$|--replace-instance$/)).toBe(-1);
+  });
+
+  // Defect caught: a stop at the host restore prints a resume at the restore
+  // itself, which then skips for want of this run's reads, so the operator is
+  // handed a command that can never run the drill.
+  it('resumes a stopped host restore at the marker read it stands on', () => {
+    writeRules([{ match: 'scripts/restore-host.sh --target production', codes: [1] }]);
+    const r = sit(['--target', 'production', '--from-step', 'p90a', '--to-step', 'p90f'], YES(3));
+    expect(r.out).toMatch(/VERDICT: STOPPED AT p90f/);
+    expect(r.out).toMatch(/--from-step p90a --to-step p90f/);
+    expect(r.out).not.toMatch(/--from-step p90f/);
   });
 
   // Defect caught: the restore drill putting a named, older snapshot onto a
@@ -752,6 +790,15 @@ describe('--status', () => {
     expect(r.out).toMatch(/s02 +DONE \(proved by scripts\/bootstrap-host\.sh --target staging --status\)/);
     expect(r.out).toMatch(/s04a +NOT RUN/);
   });
+
+  // Defect caught: the status of the fresh instance's bootstrap read from the
+  // log's want of a rebuild row, so a host the shared bootstrap check proves
+  // finished reads skipped and the operator re-runs a heavy step for nothing.
+  it('reads the fresh-instance bootstrap from its own proof, not from the rebuild row it stands on', () => {
+    const r = sit(['--target', 'production', '--from-step', 'p90n', '--to-step', 'p90n', '--status']);
+    expect(r.out).toMatch(/p90n +DONE \(proved by scripts\/bootstrap-host\.sh --target production --status\)/);
+    expect(r.out).not.toMatch(/p90n +SKIPPED/);
+  });
 });
 
 describe('resuming', () => {
@@ -779,6 +826,21 @@ describe('the cutover log', () => {
     expect(log().match(/^## 9\. Production-readiness sitting$/gm)).toHaveLength(1);
     expect(rows().map((c) => c[3])).toEqual(['s01a', 's01b']);
     expect(lstatSync(join(root, 'footbag_private_repo', 'cutover', 'CUTOVER_LOG.md')).isSymbolicLink()).toBe(true);
+  });
+
+  // Defect caught: the log rewritten in place, so a run killed mid-write
+  // truncates every row; or the whole-file rename leaving its temporary copy
+  // beside the log, or the log readable more widely than before.
+  it('rewrites the log by a rename beside the real file, leaving no copy and keeping its mode', () => {
+    sit(['--target', 'staging', '--to-step', 's01a']);
+    chmodSync(logReal, 0o640);
+    const before = lstatSync(logReal).ino;
+    sit(['--target', 'staging', '--from-step', 's01b', '--to-step', 's01b']);
+    expect(rows().map((c) => c[3])).toEqual(['s01a', 's01b']);
+    // A new file renamed into place, not the old one truncated and rewritten.
+    expect(lstatSync(logReal).ino).not.toBe(before);
+    expect(lstatSync(logReal).mode & 0o777).toBe(0o640);
+    expect(readdirSync(dir).filter((f) => f.startsWith('.real-cutover-log.md.'))).toEqual([]);
   });
 
   // Defect caught: a later section (another pass's records) either blocking the
@@ -1004,6 +1066,10 @@ describe('derived values', () => {
     expect(r.status).toBe(1);
     expect(r.out).toMatch(/VERDICT: STOPPED AT s05e/);
     expect(rows().at(-1)![6]).toMatch(/the preserved tables changed: > DIGEST members rows=3 sha256=c{64}/);
+    // Defect caught: the stop handing the operator a resume at the comparison,
+    // which has no digests saved in a new run and can only fail again; the
+    // check restarts at the change it asks for.
+    expect(r.out).toMatch(/--from-step s05a --to-step s05e/);
   });
 });
 
@@ -1140,6 +1206,24 @@ describe('waiting, and an interrupted step', () => {
   // so the log reads as though the step never started; or a stop before the
   // step's command started hiding the step's earlier ok row, so the step
   // reads interrupted though nothing it owns changed.
+  // Defect caught: a run interrupted while the zero-logins fire test's gate is
+  // on (p13m ok, no p13o since) leaves its alarm armed with nothing said.
+  it('names the gate-off command, without asking, when an interrupted run leaves the zero-logins gate on', () => {
+    const now = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+    const earlier = '2026-11-20T00:00:00Z';
+    writeFileSync(logReal, LOG_HEAD + [
+      '', '## 9. Production-readiness sitting', '', 'One row per step.', '',
+      '| Started (UTC) | Finished (UTC) | Target | Step | Command | Result | Notes |', '|---|---|---|---|---|---|---|',
+      `| ${earlier} | ${earlier} | production | p13m | scripts/set-terraform-gate.sh --target production --gate enable_cutover_login_alarm --state on | ok |  |`,
+      `| ${now} | ${now} | production | p15c | scripts/publish-archive.sh --target production | ok |  |`,
+      '',
+    ].join('\n'));
+    const r = sit(['--target', 'production', '--from-step', 'p15d', '--to-step', 'p15d'], [], { wrap: 'timeout --preserve-status -s INT 3', env: { SITTING_POLL_SECS: '30' } });
+    expect(r.status).toBe(130);
+    expect(r.out).toMatch(/the zero-logins gate is still on; turn it off with scripts\/set-terraform-gate\.sh --target production --gate enable_cutover_login_alarm --state off/);
+    expect(calls().some((c) => /--gate enable_cutover_login_alarm --state off/.test(c.call))).toBe(false);
+  });
+
   it('waits out the hour after a fresh publish, and records a stop in the wait as interrupted before the command started', () => {
     const now = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
     const earlier = '2026-11-20T00:00:00Z';
@@ -1161,6 +1245,9 @@ describe('waiting, and an interrupted step', () => {
     const row = rows().at(-1)!;
     expect(row[3]).toBe('p15d');
     expect(row[5]).toBe('interrupted (not started)');
+    // Defect caught: an interrupted run leaving the zero-logins gate on with
+    // nothing said. Not on here: the log has no p13m row.
+    expect(r.out).not.toMatch(/zero-logins gate is still on/);
     const s = sit(['--target', 'production', '--from-step', 'p15d', '--to-step', 'p15d', '--status']);
     // The hand-written ok row names no commit, so it reads lapsed; what matters
     // is that the earlier ok row, not the stop, is the one status reads.
@@ -1460,6 +1547,15 @@ describe('the production steps around email, the zero-logins gate and the archiv
     expect(calls().map((c) => c.call)).toContain(gateOff);
     // The step stays failed: turning the gate off proves nothing about the alarm.
     expect(rows().find((c) => c[3] === 'p13n')![5]).toMatch(/^failed/);
+  });
+
+  // Defect caught: a run ended by --to-step between p13m and p13o, with no
+  // step failed, leaves the fire test's alarm armed with nothing said.
+  it('offers to turn the zero-logins gate off when the run ends inside the fire test', () => {
+    const r = sit(['--target', 'production', '--from-step', 'p13m', '--to-step', 'p13m'], ['yes']);
+    const gateOff = 'scripts/set-terraform-gate.sh --target production --gate enable_cutover_login_alarm --state off';
+    expect(calls().map((c) => c.call), r.out).toContain(gateOff);
+    expect(rows().find((c) => c[3] === 'p13o')?.[5]).toBe('ok');
   });
 
   it('leaves the gate alone when the operator declines, and when the gate was never turned on', () => {
@@ -1767,6 +1863,34 @@ describe('the run lock, the mute on any exit, and lapsed rows', () => {
     expect(r.status, r.out).toBe(0);
     expect(rows().map((c) => c[3])).toEqual(['s01a']);
     expect(existsSync(lockDir())).toBe(false);
+  });
+
+  // Defect caught: two runs taking over the same stale lock at once both going
+  // on, because the second one's removal deleted the first one's new lock. A
+  // stand-in mv lets another live run win the takeover just as this run moves
+  // the stale lock aside, the moment the race happens in.
+  it('refuses, and leaves the other run its lock, when another run takes over the stale lock first', () => {
+    const gone = spawnSync('true', [], SPAWN_GUARD).pid!;
+    mkdirSync(lockDir(), { recursive: true });
+    writeFileSync(join(lockDir(), 'pid'), `${gone}\n`);
+    const bin = join(dir, 'race-bin');
+    mkdirSync(bin, { recursive: true });
+    const realMv = ['/usr/bin/mv', '/bin/mv'].find((p) => existsSync(p))!;
+    writeFileSync(join(bin, 'mv'), [
+      '#!/usr/bin/env bash',
+      // The move of the stale lock aside: the other run's lock lands first.
+      `if [[ "$*" == *".stale."* && ! -e ${JSON.stringify(join(dir, 'raced'))} ]]; then`,
+      `  : > ${JSON.stringify(join(dir, 'raced'))}`,
+      `  rm -rf -- ${JSON.stringify(lockDir())}; mkdir -p -- ${JSON.stringify(lockDir())}`,
+      `  printf '%s\\n' ${process.pid} > ${JSON.stringify(join(lockDir(), 'pid'))}`,
+      'fi',
+      `exec ${realMv} "$@"`,
+    ].join('\n'), { mode: 0o755 });
+    const r = sit(['--target', 'staging', '--to-step', 's01a'], [], { env: { TMPDIR: tmp(), PATH: `${bin}:${join(dir, 'bin')}:${process.env.PATH ?? ''}` } });
+    expect(r.status).toBe(1);
+    expect(r.out).toMatch(/took the run lock while this one was taking it over/);
+    expect(readFileSync(join(lockDir(), 'pid'), 'utf-8').trim()).toBe(String(process.pid));
+    expect(stepCalls()).toEqual([]);
   });
 
   // Defect caught: an interrupt during a heavy step leaving its alarms muted

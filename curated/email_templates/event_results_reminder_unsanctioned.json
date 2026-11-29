@@ -1,0 +1,7 @@
+{
+  "templateKey": "event_results_reminder_unsanctioned",
+  "subjectTemplate": "Please upload the results for {eventTitle}",
+  "bodyTemplate": "{eventTitle} ({eventDates}) has ended. IFPA keeps the results of every footbag event, so please upload them on footbag.org, ideally within 20 days of its last day. If the event did not take place, you can say so on its page.\n\nUpload the results here: {resultsUrl}\n\n-- IFPA platform",
+  "piiClassification": "internal",
+  "isEnabled": true
+}

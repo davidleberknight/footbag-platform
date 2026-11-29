@@ -213,9 +213,13 @@ publicRouter.get('/events/:eventKey/summary',                        requireMemb
 publicRouter.get('/events/:eventKey/check-in-sheet',                 requireMember, eventController.getCheckInSheet);
 publicRouter.get('/events/:eventKey/results',                        requireMember, eventController.getResults);
 publicRouter.get('/events/:eventKey/results/template.csv',           requireMember, eventController.getResultsTemplate);
-publicRouter.post('/events/:eventKey/results/preview',               requireMember, eventController.postResultsPreview);
+publicRouter.get('/events/:eventKey/results/exception',              requireMember, eventController.getResultsException);
+publicRouter.post('/events/:eventKey/results/exception',             requireMember, eventController.postResultsException);
+publicRouter.post('/events/:eventKey/results/preview',              requireMember, eventController.postResultsPreview);
 publicRouter.post('/events/:eventKey/results',                       requireMember, eventController.postResults);
-publicRouter.get('/events/:eventKey/attendance',                     requireMember, eventController.getAttendance);
+publicRouter.get('/events/:eventKey/not-held',                       requireMember, eventController.getNotHeld);
+publicRouter.post('/events/:eventKey/not-held',                      requireMember, eventController.postNotHeld);
+publicRouter.get('/events/:eventKey/attendance',                    requireMember, eventController.getAttendance);
 publicRouter.post('/events/:eventKey/attendance',                    requireMember, eventController.postAttendance);
 publicRouter.get('/events/:eventKey/email',                          requireMember, eventController.getEmail);
 publicRouter.post('/events/:eventKey/email',                         requireMember, eventController.postEmail);

@@ -381,6 +381,8 @@ const POLICY: Record<EmailTemplateKey, Route> = {
   event_organizer_added:                  { via: 'member' },
   event_registration_confirmed:           { via: 'member' },
   event_registration_reminder:            { via: 'address' },
+  event_results_reminder:                 { via: 'address' },
+  event_results_exception_decision:       { via: 'act' },
   event_registration_withdrawn:           { via: 'member' },
   event_partner_named:                    { via: 'member' },
   event_partner_left:                     { via: 'member' },

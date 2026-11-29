@@ -30,6 +30,9 @@
 # environment's database never lands in the other's locked pre-flip slot.
 
 set -euo pipefail
+# The snapshot is the whole member database, written as root on the host, so
+# every file this run creates is the owner's alone.
+umask 077
 cd "$(dirname "$0")/.."
 
 # The closing report goes to stderr, so stdout stays the manifest alone, which
@@ -73,15 +76,21 @@ if [[ ! -f "${DB_FILE}" ]]; then
 fi
 
 mkdir -p "${OUT_DIR}"
+# umask covers a directory this run creates; one left by an earlier run keeps
+# whatever mode it had, so it is set explicitly.
+chmod 700 "${OUT_DIR}"
 
 TS=$(date -u +%Y%m%dT%H%M%SZ)
 SNAPSHOT_ID="pre-cutover-${TS}"
 SNAPSHOT_PATH="${OUT_DIR}/${SNAPSHOT_ID}.db"
 MANIFEST_PATH="${OUT_DIR}/${SNAPSHOT_ID}.manifest.json"
 
-# Use sqlite3 .backup so a write in progress does not corrupt the copy.
-# .backup also flushes WAL into the snapshot file (no separate .wal sidecar).
-sqlite3 "${DB_FILE}" ".backup '${SNAPSHOT_PATH}'"
+# VACUUM INTO copies from one read transaction that sees the write-ahead log, so
+# the snapshot is consistent and carries no .wal sidecar. Unlike the page-by-page
+# backup it never restarts when another process commits, so it finishes while
+# members are writing. The busy_timeout pragma prints its value, hence the
+# redirect.
+sqlite3 "${DB_FILE}" "PRAGMA busy_timeout=30000; VACUUM INTO '${SNAPSHOT_PATH}';" >/dev/null
 
 # Integrity check on the snapshot, not the live file, so the snapshot
 # itself is the audit subject.

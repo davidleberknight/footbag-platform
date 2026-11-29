@@ -9934,6 +9934,139 @@ export const eventRegistrationReminders = {
   `); },
 };
 
+export interface EventResultsReminderCandidateRow {
+  event_id: string;
+  title: string;
+  start_date: string;
+  end_date: string;
+  sanction_status: string;
+  tag_normalized: string;
+  has_results: number;
+  missing_divisions: number;
+  excused_divisions: number;
+  not_held: number;
+  member_id: string;
+  login_email: string | null;
+  is_deceased: number;
+}
+
+export const eventResultsReminders = {
+  // Candidate set for SYS_Send_Event_Results_Reminders: each organizer
+  // of an event that ran (not a draft, not awaiting sanction, not canceled)
+  // and whose reminder window has opened, with what the shared results test
+  // reads. A sanctioned event stays a candidate from its window's opening until
+  // the organizer has had the overdue reminder; an unsanctioned one only while
+  // its single reminder can still be due. The service decides what is still
+  // owed. Deceased organizers stay in the set so the run record counts them.
+  // Params: (sanctionedLatestEnd, unsanctionedEarliestEnd, unsanctionedLatestEnd).
+  get listCandidates() { return db.prepare(`
+    SELECT e.id AS event_id,
+           e.title,
+           e.start_date,
+           e.end_date,
+           e.sanction_status,
+           t.tag_normalized,
+           EXISTS (SELECT 1 FROM event_result_entries WHERE event_id = e.id) AS has_results,
+           (SELECT COUNT(*) FROM event_disciplines AS d
+            WHERE d.event_id = e.id
+              AND NOT EXISTS (SELECT 1 FROM event_result_entries AS r WHERE r.discipline_id = d.id)
+              AND NOT EXISTS (
+                SELECT 1 FROM event_results_exceptions AS x
+                WHERE x.discipline_id = d.id AND x.status = 'granted'
+              )
+           ) AS missing_divisions,
+           (SELECT COUNT(*) FROM event_disciplines AS d
+            WHERE d.event_id = e.id
+              AND NOT EXISTS (SELECT 1 FROM event_result_entries AS r WHERE r.discipline_id = d.id)
+              AND EXISTS (
+                SELECT 1 FROM event_results_exceptions AS x
+                WHERE x.discipline_id = d.id AND x.status = 'granted'
+              )
+           ) AS excused_divisions,
+           e.not_held_at IS NOT NULL AS not_held,
+           eo.member_id,
+           m.login_email,
+           m.is_deceased
+    FROM events AS e
+    INNER JOIN tags AS t ON t.id = e.hashtag_tag_id
+    -- The base table, not event_organizers_current, which drops deceased
+    -- organizers: the run record counts them.
+    INNER JOIN event_organizers AS eo ON eo.event_id = e.id
+    INNER JOIN members_onboarded AS m ON m.id = eo.member_id
+    WHERE e.status IN ('reg_open', 'closed', 'completed')
+      AND (
+        (e.sanction_status = 'approved' AND e.end_date <= ?)
+        OR (e.sanction_status <> 'approved' AND e.end_date >= ? AND e.end_date <= ?)
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM event_results_reminder_sent AS s
+        WHERE s.event_id = e.id AND s.member_id = eo.member_id AND s.reminder = 'overdue'
+      )
+    ORDER BY e.end_date, e.id, eo.member_id
+  `); },
+
+  // INSERT only; a duplicate (event_id, member_id, reminder) raises
+  // SQLITE_CONSTRAINT_UNIQUE, which the service treats as "already sent."
+  // Params: (id, now, eventId, memberId, reminder, sentAt).
+  get insertSent() { return db.prepare(`
+    INSERT INTO event_results_reminder_sent (
+      id, created_at, created_by, event_id, member_id, reminder, sent_at
+    ) VALUES (?, ?, 'system', ?, ?, ?, ?)
+  `); },
+};
+
+export interface EventResultsExceptionRow {
+  id: string;
+  event_id: string;
+  discipline_id: string;
+  requested_by_member_id: string;
+  request_reason: string;
+  status: 'requested' | 'granted' | 'declined';
+  decided_at: string | null;
+  decided_by_member_id: string | null;
+  decline_reason: string | null;
+}
+
+export const eventResultsExceptions = {
+  // Params: (id, now, actorId, now, actorId, eventId, disciplineId, memberId, reason).
+  // A second waiting or granted row for the division raises SQLITE_CONSTRAINT_UNIQUE.
+  get insert() { return db.prepare(`
+    INSERT INTO event_results_exceptions (
+      id, created_at, created_by, updated_at, updated_by, version,
+      event_id, discipline_id, requested_by_member_id, request_reason
+    ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
+  `); },
+
+  get findById() { return db.prepare(`
+    SELECT id, event_id, discipline_id, requested_by_member_id, request_reason, status,
+           decided_at, decided_by_member_id, decline_reason
+    FROM event_results_exceptions WHERE id = ?
+  `); },
+
+  // The division's request waiting or granted, if any. Params: (disciplineId).
+  get findLiveForDivision() { return db.prepare(`
+    SELECT id, event_id, discipline_id, requested_by_member_id, request_reason, status,
+           decided_at, decided_by_member_id, decline_reason
+    FROM event_results_exceptions
+    WHERE discipline_id = ? AND status IN ('requested', 'granted')
+  `); },
+
+  // Every request on an event that is waiting or granted, by division.
+  get listLiveForEvent() { return db.prepare(`
+    SELECT discipline_id, status FROM event_results_exceptions
+    WHERE event_id = ? AND status IN ('requested', 'granted')
+  `); },
+
+  // Records the decision on a waiting request only.
+  // Params: (status, now, adminId, declineReason, now, adminId, id).
+  get decide() { return db.prepare(`
+    UPDATE event_results_exceptions
+    SET status = ?, decided_at = ?, decided_by_member_id = ?, decline_reason = ?,
+        updated_at = ?, updated_by = ?, version = version + 1
+    WHERE id = ? AND status = 'requested'
+  `); },
+};
+
 export const mailingListSubscriptions = {
   // PII purge: every subscription row the member holds, bounce and complaint
   // state included, goes with the rest of their personal data.
@@ -12792,6 +12925,42 @@ export const eventResults = {
     SELECT COUNT(*) AS n FROM event_result_entries WHERE event_id = ?
   `); },
 
+  // What the shared results test reads for one event: whether any result is
+  // committed, how many of its divisions have none, how many of those an
+  // exception excuses, and whether an organizer said it did not take place.
+  // Params: (eventId).
+  get resultsState() { return db.prepare(`
+    SELECT EXISTS (SELECT 1 FROM event_result_entries WHERE event_id = e.id) AS has_results,
+           (SELECT COUNT(*) FROM event_disciplines AS d
+            WHERE d.event_id = e.id
+              AND NOT EXISTS (SELECT 1 FROM event_result_entries AS r WHERE r.discipline_id = d.id)
+              AND NOT EXISTS (
+                SELECT 1 FROM event_results_exceptions AS x
+                WHERE x.discipline_id = d.id AND x.status = 'granted'
+              )
+           ) AS missing_divisions,
+           (SELECT COUNT(*) FROM event_disciplines AS d
+            WHERE d.event_id = e.id
+              AND NOT EXISTS (SELECT 1 FROM event_result_entries AS r WHERE r.discipline_id = d.id)
+              AND EXISTS (
+                SELECT 1 FROM event_results_exceptions AS x
+                WHERE x.discipline_id = d.id AND x.status = 'granted'
+              )
+           ) AS excused_divisions,
+           e.not_held_at IS NOT NULL AS not_held
+    FROM events AS e
+    WHERE e.id = ?
+  `); },
+
+  // Records an organizer's statement that the event did not take place.
+  // Params: (now, memberId, now, memberId, eventId).
+  get markNotHeld() { return db.prepare(`
+    UPDATE events
+    SET not_held_at = ?, not_held_by_member_id = ?,
+        updated_at = ?, updated_by = ?, version = version + 1
+    WHERE id = ? AND not_held_at IS NULL
+  `); },
+
   // Params: (id, now, actorId, now, actorId, eventId, actorId, uploadedAt,
   // originalFilename, notes).
   get insertUpload() { return db.prepare(`
@@ -12820,11 +12989,29 @@ export const eventResults = {
   `); },
 
   // The events a member currently organizes that have ended, with what their
-  // after-event obligations stand at: whether results are committed and
+  // after-event obligations stand at: whether results are committed, how many
+  // divisions have none, whether an organizer said it did not take place, and
   // whether an after-event summary went out. Params: (memberId, today).
   get listEndedForOrganizer() { return db.prepare(`
     SELECT e.id, e.title, e.end_date, e.sanction_status, e.status, t.tag_normalized,
            EXISTS (SELECT 1 FROM event_result_entries WHERE event_id = e.id) AS has_results,
+           (SELECT COUNT(*) FROM event_disciplines AS d
+            WHERE d.event_id = e.id
+              AND NOT EXISTS (SELECT 1 FROM event_result_entries AS r WHERE r.discipline_id = d.id)
+              AND NOT EXISTS (
+                SELECT 1 FROM event_results_exceptions AS x
+                WHERE x.discipline_id = d.id AND x.status = 'granted'
+              )
+           ) AS missing_divisions,
+           (SELECT COUNT(*) FROM event_disciplines AS d
+            WHERE d.event_id = e.id
+              AND NOT EXISTS (SELECT 1 FROM event_result_entries AS r WHERE r.discipline_id = d.id)
+              AND EXISTS (
+                SELECT 1 FROM event_results_exceptions AS x
+                WHERE x.discipline_id = d.id AND x.status = 'granted'
+              )
+           ) AS excused_divisions,
+           e.not_held_at IS NOT NULL AS not_held,
            EXISTS (
              SELECT 1 FROM member_announcements
              WHERE summary_event_id = e.id AND status = 'approved'

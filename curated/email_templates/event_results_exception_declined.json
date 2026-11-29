@@ -1,0 +1,7 @@
+{
+  "templateKey": "event_results_exception_declined",
+  "subjectTemplate": "Results exception declined: {eventTitle}",
+  "bodyTemplate": "Your exception for {division} at {eventTitle} was declined: {reason}\n\n-- IFPA platform",
+  "piiClassification": "internal",
+  "isEnabled": true
+}

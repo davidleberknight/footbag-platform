@@ -17,6 +17,12 @@
   {{#if content.badge}}
     <p><span class="badge">{{content.badge}}</span></p>
   {{/if}}
+  {{#if content.missingDivisionsNotice}}
+    <p>{{content.missingDivisionsNotice}}</p>
+    {{#if content.exceptionHref}}
+      <p><a href="{{siteHref content.exceptionHref}}" class="btn btn-outline">Request Exception</a></p>
+    {{/if}}
+  {{/if}}
 
   {{#if content.preview}}
     <section>
@@ -25,7 +31,7 @@
         {{> outcome-notice tone='no' lines=content.preview.problems}}
         {{#each content.preview.fileErrors}}<p>{{this}}</p>{{/each}}
       {{else}}
-        <p>{{content.preview.rowCount}} placings read from {{content.preview.filename}}. Check them, then publish.</p>
+        <p>{{content.preview.rowCountText}}</p>
       {{/if}}
       {{#if content.preview.missingDivisionsText}}<p>{{content.preview.missingDivisionsText}}</p>{{/if}}
 
@@ -74,6 +80,21 @@
             <fieldset class="form-fieldset">
               <legend>Competitions Not Advertised</legend>
               {{#each content.preview.contested}}
+                <div class="form-field">
+                  <label>
+                    <input type="checkbox" name="{{this.field}}" value="{{this.value}}"{{#if this.checked}} checked{{/if}} />
+                    {{this.label}}
+                  </label>
+                </div>
+              {{/each}}
+            </fieldset>
+          {{/if}}
+          {{#if content.preview.unmatched.length}}
+            <p><a href="{{siteHref content.preview.correctRegistrationsHref}}" class="action-link">Correct the Registrations</a></p>
+            <fieldset class="form-fieldset">
+              <legend>Names With No Registration</legend>
+              <p>{{content.preview.unmatchedIntro}}</p>
+              {{#each content.preview.unmatched}}
                 <div class="form-field">
                   <label>
                     <input type="checkbox" name="{{this.field}}" value="{{this.value}}"{{#if this.checked}} checked{{/if}} />

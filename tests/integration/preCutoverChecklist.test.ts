@@ -230,6 +230,13 @@ describe.runIf(TOOLS_PRESENT)('pre-cutover checklist orchestrator', () => {
     // keeping this orchestrator test hermetic; assert the claim-safety step
     // is wired and properly skip-gated.
     expect(r.stdout).toMatch(/GATE: CLAIM-SAFETY SKIP/);
+    // Defect caught: the suites the operator chose to skip listed as warnings,
+    // things to act on, on every clean run, so a real warning reads as one more
+    // of them. A skip asked for is not proven, never a warning.
+    const report = `${r.stdout}${r.stderr}`.slice(`${r.stdout}${r.stderr}`.lastIndexOf('==== Closing report'));
+    const warnings = /^Warnings \(\d+\):$([\s\S]*?)(?=^\S)/m.exec(report)?.[1] ?? '';
+    expect(warnings).not.toMatch(/--skip-tests passed/);
+    expect(report).toMatch(/^Not proven:$[\s\S]*SMOKE SKIP: --skip-tests passed/m);
   });
 
   // The live outbox smoke runs only with mock mode off, and pipes the production

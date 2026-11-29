@@ -29,7 +29,8 @@
 #                  minutes, over the target's alarms of the expected kinds that
 #                  exist. The bound is the clean-up for a run stopped part way:
 #                  the rule ends on its own.
-#   --clear        Deletes that rule; a rule already gone is not an error.
+#   --clear        Deletes that rule, and says when none was in place; a rule
+#                  already gone is not an error.
 #
 # Usage:
 #
@@ -100,14 +101,38 @@ aws_said() { tail -n 1 "$ERR_FILE"; }
 aws_profile_ensure || { cr_warn "no AWS identity is available, so nothing was muted or lifted"; cr_finish; }
 
 # ── Clear ────────────────────────────────────────────────────────────────────
+# The rule is read first, because deleting a rule that does not exist succeeds
+# without an error, so the delete alone cannot tell a lifted mute from no mute;
+# only the read's own not-found means none was in place. The rule's status
+# (SCHEDULED, ACTIVE or EXPIRED, per the GetAlarmMuteRule reference) tells a
+# mute still in force from one whose window already ran out. A read that fails
+# any other way still leads to the delete, because leaving alarms muted is the
+# failure that matters, and the delete succeeds whether or not the rule exists.
 if (( CLEAR )); then
+  status=""
+  read_failed=""
+  if ! status="$("$AWS_BIN" cloudwatch get-alarm-mute-rule --region "$REGION" \
+       --alarm-mute-rule-name "$RULE" --query Status --output text </dev/null 2>"$ERR_FILE")"; then
+    if grep -q 'ResourceNotFound' "$ERR_FILE"; then
+      echo "== No mute ${RULE} was in place"
+      cr_proved "no mute ${RULE} in place"
+      cr_finish
+    fi
+    read_failed="$(aws_said)"
+  fi
   if "$AWS_BIN" cloudwatch delete-alarm-mute-rule --region "$REGION" \
        --alarm-mute-rule-name "$RULE" </dev/null >/dev/null 2>"$ERR_FILE"; then
-    echo "== Lifted the mute ${RULE}"
-    cr_proved "mute ${RULE} lifted"
-  elif grep -q 'ResourceNotFound' "$ERR_FILE"; then
-    echo "== No mute ${RULE} was in place"
-    cr_proved "no mute ${RULE} in place"
+    if [[ -n "$read_failed" ]]; then
+      echo "== Removed the mute ${RULE}; whether it was in force could not be read"
+      cr_warn "could not read the mute ${RULE} before removing it, so whether its alarms were muted until now is unknown: ${read_failed}"
+      cr_proved "mute ${RULE} removed"
+    elif [[ "$status" == "EXPIRED" ]]; then
+      echo "== The mute ${RULE} had already expired; removed it"
+      cr_proved "mute ${RULE} had already expired, and is removed"
+    else
+      echo "== Lifted the mute ${RULE}"
+      cr_proved "mute ${RULE} lifted"
+    fi
   else
     cr_error "could not lift the mute ${RULE}, so its alarms stay muted until it expires: $(aws_said)"
   fi

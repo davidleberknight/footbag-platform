@@ -1,0 +1,7 @@
+{
+  "templateKey": "event_results_exception_granted",
+  "subjectTemplate": "Results exception granted: {eventTitle}",
+  "bodyTemplate": "{division} at {eventTitle} is excused from the results requirement.\n\n-- IFPA platform",
+  "piiClassification": "internal",
+  "isEnabled": true
+}

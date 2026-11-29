@@ -174,7 +174,7 @@ const CLASSIFIED: Record<string, Classification> = {
   // its key on any of them.
   ...Object.fromEntries([
     'participants', 'participants.csv', 'participants/add', 'summary', 'check-in-sheet', 'email',
-    'results', 'results/template.csv', 'attendance',
+    'results', 'results/template.csv', 'results/exception', 'attendance', 'not-held',
   ].map((page) => [
     `GET /events/:eventKey/${page}`,
     {

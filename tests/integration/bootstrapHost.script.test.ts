@@ -40,6 +40,7 @@ import { NO_AWS_CREDENTIALS } from '../fixtures/awsIsolation';
 
 const SCRIPT = join(process.cwd(), 'scripts/bootstrap-host.sh');
 const STATUS_HALF = join(process.cwd(), 'scripts/internal/bootstrap-host-status-remote.sh');
+const DNF_PARSER = join(process.cwd(), 'scripts/internal/dnf-check-update-remote.sh');
 const REMOTE_REPORT_LIB = join(process.cwd(), 'scripts/lib/closing-report-remote.sh');
 
 const IP = '203.0.113.10';
@@ -105,6 +106,7 @@ function finishedHost(target: 'staging' | 'production'): Record<string, string> 
     COMPOSE_VERSION: COMPOSE.slice(1),
     SQLITE_VERSION: SQLITE_PIN,
     DISTRO_SQLITE: 'no',
+    DNF_LEFT: '0',
     DOCKER_RPM: DOCKER_PIN,
     AL_RELEASE: AL_PIN,
     RSYNC: 'yes',
@@ -1061,7 +1063,12 @@ describe('bootstrap-host.sh: the bootstrap', () => {
     const statusSessions = sessions().filter((s) => s.args.includes('footbag-bootstrap-status'));
     expect(statusSessions.length).toBeGreaterThan(1);
     for (const s of statusSessions) {
-      expect(s.stream).toBe(`stub-sudo-pass\n${readFileSync(REMOTE_REPORT_LIB, 'utf-8')}${readFileSync(STATUS_HALF, 'utf-8')}`);
+      // The pinned release travels with the status read, so the host can count
+      // what dnf still lists at it; the listing parser goes ahead of the half.
+      expect(s.stream).toBe(
+        `stub-sudo-pass\nPIN_AMAZON_LINUX_RELEASE=${AL_PIN}\n${readFileSync(REMOTE_REPORT_LIB, 'utf-8')}`
+        + `${readFileSync(DNF_PARSER, 'utf-8')}${readFileSync(STATUS_HALF, 'utf-8')}`,
+      );
     }
     const report = closingReport(r.out);
     expect(report.match(/status of footbag-staging: stand-in status warning/g) ?? []).toHaveLength(1);
@@ -1153,6 +1160,10 @@ describe('bootstrap-host.sh: the bootstrap', () => {
     const offPins: Array<Record<string, string>> = [
       { SQLITE_VERSION: '3.40.0' }, { DOCKER_RPM: '25.0.14-1.amzn2023.0.1' }, { AL_RELEASE: '2023.11.20260901' },
       { DISTRO_SQLITE: 'yes' }, { DISTRO_SQLITE: '' },
+      // A host whose tools and release name read at their pins while a package
+      // is still off the pinned release (production's sqlite-libs), and one
+      // whose answer could not be counted.
+      { DNF_LEFT: '1' }, { DNF_LEFT: 'unread' },
     ];
     for (const off of offPins) {
       writeHost({ ...finishedHost('staging'), ...off });

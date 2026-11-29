@@ -199,6 +199,15 @@ const CATALOG: CatalogEntry[] = [
   { template: 'event_registration_reminder', services: ['eventRegistrationReminderService'], samples: [
     { params: { eventTitle: 'E', eventDates: 'D', registrationSummary: 'S' }, variant: 'event_registration_reminder' },
   ] },
+  { template: 'event_results_reminder', services: ['eventResultsReminderService'], samples: [
+    { params: { eventTitle: 'E', eventDates: 'D', deadlineDate: 'L', resultsUrl: 'U', kind: 'due' }, variant: 'event_results_reminder_due' },
+    { params: { eventTitle: 'E', eventDates: 'D', deadlineDate: 'L', resultsUrl: 'U', kind: 'overdue' }, variant: 'event_results_reminder_overdue' },
+    { params: { eventTitle: 'E', eventDates: 'D', deadlineDate: 'L', resultsUrl: 'U', kind: 'unsanctioned' }, variant: 'event_results_reminder_unsanctioned' },
+  ] },
+  { template: 'event_results_exception_decision', services: ['eventService'], samples: [
+    { params: { eventTitle: 'E', division: 'V', reason: '', isGranted: true }, variant: 'event_results_exception_granted' },
+    { params: { eventTitle: 'E', division: 'V', reason: 'R', isGranted: false }, variant: 'event_results_exception_declined' },
+  ] },
   { template: 'event_registration_withdrawn', services: ['eventService'], samples: [
     { params: { memberName: 'M', eventTitle: 'E', eventDates: 'D' }, variant: 'event_registration_withdrawn' },
   ] },

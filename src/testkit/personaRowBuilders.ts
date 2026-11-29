@@ -2091,6 +2091,9 @@ export interface EventOverrides {
   /** The organizer who requested the sanction, and the member who canceled the event. */
   sanction_requested_by_member_id?: string | null;
   canceled_by_member_id?: string | null;
+  /** An organizer's statement that an unsanctioned event did not take place, and who made it. */
+  not_held_at?: string | null;
+  not_held_by_member_id?: string | null;
   /** Paid registration is off by default; a paid event sets the flag, its
    *  currency and the fees an entrant is charged. */
   payment_enabled?: 0 | 1;
@@ -2122,12 +2125,13 @@ export function insertEvent(db: BetterSqlite3.Database, o: EventOverrides = {}):
       registration_deadline, reg_opened_at, sanction_status,
       sanction_decided_at, sanction_decided_by_member_id, sanction_decision_reason,
       sanction_requested_by_member_id, canceled_by_member_id,
+      not_held_at, not_held_by_member_id,
       host_club_id,
       payment_enabled, currency, competitor_fee_cents, attendee_fee_cents,
       prize_money_total_cents, prize_money_currency,
       is_attendee_registration_open, is_tshirt_size_collected, cover_media_id,
       created_at, created_by, updated_at, updated_by, version
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
   `).run(
     id, tagId,
     o.title              ?? 'Test Event',
@@ -2147,6 +2151,8 @@ export function insertEvent(db: BetterSqlite3.Database, o: EventOverrides = {}):
     o.sanction_decision_reason ?? null,
     o.sanction_requested_by_member_id ?? null,
     o.canceled_by_member_id ?? null,
+    o.not_held_at ?? null,
+    o.not_held_by_member_id ?? null,
     o.host_club_id       !== undefined ? o.host_club_id : null,
     o.payment_enabled    ?? 0,
     o.currency           ?? 'USD',
@@ -2345,6 +2351,70 @@ export function insertEventRegistrationReminderSent(
       id, created_at, created_by, registration_id, event_start_date, sent_at
     ) VALUES (?, ?, ?, ?, ?, ?)
   `).run(id, at, SYS, registrationId, o.event_start_date ?? at.slice(0, 10), at);
+  return id;
+}
+
+// ── Event results exception ──────────────────────────────────────────────────
+//
+// An organizer's request to excuse one division of a sanctioned event from the
+// results requirement, waiting by default or already decided.
+
+export interface EventResultsExceptionOverrides {
+  id?: string;
+  request_reason?: string;
+  status?: 'requested' | 'granted' | 'declined';
+  decided_by_member_id?: string | null;
+  decline_reason?: string | null;
+}
+
+export function insertEventResultsException(
+  db: BetterSqlite3.Database,
+  eventId: string,
+  disciplineId: string,
+  requestedByMemberId: string,
+  o: EventResultsExceptionOverrides = {},
+): string {
+  const id = o.id ?? `rex-test-${uid()}`;
+  const status = o.status ?? 'requested';
+  const at = nowIso();
+  db.prepare(`
+    INSERT INTO event_results_exceptions (
+      id, created_at, created_by, updated_at, updated_by, version,
+      event_id, discipline_id, requested_by_member_id, request_reason,
+      status, decided_at, decided_by_member_id, decline_reason
+    ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    id, at, requestedByMemberId, at, requestedByMemberId,
+    eventId, disciplineId, requestedByMemberId, o.request_reason ?? 'Combined with Open.',
+    status, status === 'requested' ? null : at, o.decided_by_member_id ?? null,
+    status === 'declined' ? (o.decline_reason ?? 'Not enough reason.') : null,
+  );
+  return id;
+}
+
+// ── Event results reminder ledger ────────────────────────────────────────────
+//
+// One results reminder the daily worker enqueued to an organizer of an event.
+
+export interface EventResultsReminderSentOverrides {
+  id?: string;
+  reminder?: 'due' | 'overdue';
+  sent_at?: string;
+}
+
+export function insertEventResultsReminderSent(
+  db: BetterSqlite3.Database,
+  eventId: string,
+  memberId: string,
+  o: EventResultsReminderSentOverrides = {},
+): string {
+  const id = o.id ?? `ersr-test-${uid()}`;
+  const at = o.sent_at ?? nowIso();
+  db.prepare(`
+    INSERT INTO event_results_reminder_sent (
+      id, created_at, created_by, event_id, member_id, reminder, sent_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+  `).run(id, at, SYS, eventId, memberId, o.reminder ?? 'due', at);
   return id;
 }
 

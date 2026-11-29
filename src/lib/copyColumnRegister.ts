@@ -169,6 +169,14 @@ export const COPY_COLUMN_REGISTER: Readonly<Record<string, TableClassification>>
     keep: ['id', 'created_at', 'created_by', 'updated_at', 'updated_by', 'version',
       'result_entry_id', 'participant_order', 'member_id', 'display_name', 'historical_person_id'],
   },
+  event_results_exceptions: {
+    keep: ['id', 'created_at', 'created_by', 'updated_at', 'updated_by', 'version', 'event_id',
+      'discipline_id', 'requested_by_member_id', 'request_reason', 'status', 'decided_at',
+      'decided_by_member_id', 'decline_reason'],
+  },
+  event_results_reminder_sent: {
+    keep: ['id', 'created_at', 'created_by', 'event_id', 'member_id', 'reminder', 'sent_at'],
+  },
   event_results_uploads: {
     keep: ['id', 'created_at', 'created_by', 'updated_at', 'updated_by', 'version', 'event_id',
       'uploaded_by_member_id', 'uploaded_at', 'original_filename', 'notes'],
@@ -185,7 +193,7 @@ export const COPY_COLUMN_REGISTER: Readonly<Record<string, TableClassification>>
       'sanction_expected_spectators', 'sanction_permits', 'sanction_insurance', 'payment_enabled',
       'currency', 'competitor_fee_cents', 'attendee_fee_cents', 'prize_money_total_cents',
       'prize_money_currency', 'canceled_at', 'cancel_reason', 'canceled_by_member_id',
-      'hashtag_tag_id', 'cover_media_id'],
+      'not_held_at', 'not_held_by_member_id', 'hashtag_tag_id', 'cover_media_id'],
   },
   freestyle_ev_adjudications: {
     keep: ['candidate_id', 'sequence_no', 'created_at', 'created_by', 'updated_at', 'updated_by',

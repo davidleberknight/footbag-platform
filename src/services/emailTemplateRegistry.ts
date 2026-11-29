@@ -171,7 +171,14 @@ export const TEMPLATE_VARIANTS = {
   // Both name members: the registrant's partners, and the member who withdrew.
   event_registration_confirmed:    v('confidential', ['eventTitle', 'eventDates', 'registrationSummary']),
   event_registration_reminder:     v('confidential', ['eventTitle', 'eventDates', 'registrationSummary']),
-  event_registration_withdrawn:    v('confidential', ['memberName', 'eventTitle', 'eventDates']),
+  // An organizer's results reminders name only the event.
+  event_results_reminder_due:           v('internal', ['eventTitle', 'eventDates', 'deadlineDate', 'resultsUrl']),
+  event_results_reminder_overdue:       v('internal', ['eventTitle', 'eventDates', 'deadlineDate', 'resultsUrl']),
+  event_results_reminder_unsanctioned:  v('internal', ['eventTitle', 'eventDates', 'resultsUrl']),
+  // An administrator's decision on a results exception; a decline carries their reason.
+  event_results_exception_granted:      v('internal', ['eventTitle', 'division']),
+  event_results_exception_declined:     v('internal', ['eventTitle', 'division', 'reason']),
+  event_registration_withdrawn:   v('confidential', ['memberName', 'eventTitle', 'eventDates']),
   // A doubles partner told another member's entry names them, or that a
   // partner left their entry: both name the other member.
   event_partner_named:             v('confidential', ['memberName', 'entrantName', 'divisionName', 'eventTitle', 'eventDates']),
@@ -539,6 +546,28 @@ const SHAPERS = {
     variant: 'event_registration_reminder',
     merge: { eventTitle: p.eventTitle, eventDates: p.eventDates, registrationSummary: p.registrationSummary },
   }),
+  // A sanctioned event's organizer is reminded before its deadline and once
+  // after it; an unsanctioned event's organizer is asked once, without a deadline.
+  event_results_reminder: (p: {
+    eventTitle: string;
+    eventDates: string;
+    deadlineDate: string;
+    resultsUrl: string;
+    kind: 'due' | 'overdue' | 'unsanctioned';
+  }): ShapedEmail => (p.kind === 'unsanctioned'
+    ? {
+      variant: 'event_results_reminder_unsanctioned',
+      merge: { eventTitle: p.eventTitle, eventDates: p.eventDates, resultsUrl: p.resultsUrl },
+    }
+    : {
+      variant: p.kind === 'overdue' ? 'event_results_reminder_overdue' : 'event_results_reminder_due',
+      merge: { eventTitle: p.eventTitle, eventDates: p.eventDates, deadlineDate: p.deadlineDate, resultsUrl: p.resultsUrl },
+    }),
+  event_results_exception_decision: (p: {
+    eventTitle: string; division: string; reason: string; isGranted: boolean;
+  }): ShapedEmail => (p.isGranted
+    ? { variant: 'event_results_exception_granted', merge: { eventTitle: p.eventTitle, division: p.division } }
+    : { variant: 'event_results_exception_declined', merge: { eventTitle: p.eventTitle, division: p.division, reason: p.reason } }),
   event_registration_withdrawn: (p: { memberName: string; eventTitle: string; eventDates: string }): ShapedEmail => ({
     variant: 'event_registration_withdrawn',
     merge: { memberName: p.memberName, eventTitle: p.eventTitle, eventDates: p.eventDates },

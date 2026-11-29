@@ -110,6 +110,22 @@ emit SQLITE_VERSION "$(sqlite3 --version 2>/dev/null | cut -d' ' -f1)"
 # requires its own exact sqlite-libs, so a release step cannot bring that
 # library to the pinned release and the host falls off its pin.
 emit DISTRO_SQLITE "$(yes_if rpm -q sqlite)"
+# How many packages dnf still lists at the pinned release: 0 when every package
+# is at it. The release name alone is not that: the host's sqlite-libs once sat
+# off the pin under a release that read right. Anything that cannot be counted
+# reads unread, never 0.
+dnf_left=unread
+if [[ -n "${PIN_AMAZON_LINUX_RELEASE:-}" ]] && declare -F dnf_check_update_rows >/dev/null; then
+  dnf_listing="$(mktemp)"
+  dnf_rc=0
+  dnf check-update -q --releasever="$PIN_AMAZON_LINUX_RELEASE" > "$dnf_listing" 2>&1 || dnf_rc=$?
+  case "$dnf_rc" in
+    0) dnf_left=0 ;;
+    100) n="$(dnf_check_update_rows "$dnf_listing")"; [[ "$n" =~ ^[1-9][0-9]*$ ]] && dnf_left="$n" ;;
+  esac
+  rm -f "$dnf_listing"
+fi
+emit DNF_LEFT "$dnf_left"
 emit DOCKER_RPM "$(rpm -q --qf '%{VERSION}-%{RELEASE}' docker 2>/dev/null | grep -v 'not installed' || true)"
 emit AL_RELEASE "$(sed -n 's/^Amazon Linux release \([0-9][0-9.]*\).*/\1/p' /etc/amazon-linux-release 2>/dev/null || true)"
 emit RSYNC "$(yes_if command -v rsync)"

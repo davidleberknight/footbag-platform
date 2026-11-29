@@ -103,6 +103,7 @@ function saveBody(overrides: Record<string, string> = {}): Record<string, string
     active_player_expiry_reminder_days_1: '30',
     active_player_expiry_reminder_days_2: '7',
     event_registration_reminder_days: '7',
+    event_results_reminder_days: '5',
     member_cleanup_grace_days: '90',
     deceased_cleanup_grace_days: '30',
     payment_retention_days: '2555',
@@ -309,6 +310,29 @@ describe('POST /admin/system-parameters', () => {
     const audit = auditRowsFor('event_registration_reminder_days');
     expect(audit.length).toBe(1);
     expect(JSON.parse(audit[0]!.metadata_json)).toMatchObject({ previousValue: 7, newValue: 3 });
+  });
+
+  it('offers the event results reminder window and refuses one that reaches past the 20-day deadline', async () => {
+    // An administrator who cannot reach this setting cannot change when organizers are reminded,
+    // and a window of 20 or more days would remind them before the event has ended.
+    const page = await request(createApp()).get('/admin/system-parameters').set('Cookie', admin());
+    expect(page.text).toMatch(/name="event_results_reminder_days"[^>]*value="5"/);
+
+    const refused = await request(createApp())
+      .post('/admin/system-parameters').set('Cookie', admin()).type('form')
+      .send(saveBody({ event_results_reminder_days: '20', reason: 'Remind earlier.' }));
+    expect(refused.status).not.toBe(303);
+    expect(currentValue('event_results_reminder_days')).toBe('5');
+
+    const res = await request(createApp())
+      .post('/admin/system-parameters').set('Cookie', admin()).type('form')
+      .send(saveBody({ event_results_reminder_days: '19', reason: 'Remind earlier.' }));
+    expect(res.status).toBe(303);
+    expect(currentValue('event_results_reminder_days')).toBe('19');
+    // Later cases post the saved values back at their defaults.
+    await request(createApp())
+      .post('/admin/system-parameters').set('Cookie', admin()).type('form')
+      .send(saveBody({ reason: 'Back to the default.' }));
   });
 
   it('ignores a posted field naming a switch the application does not own', async () => {

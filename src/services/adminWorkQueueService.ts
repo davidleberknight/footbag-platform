@@ -141,7 +141,7 @@ import {
 import { appendAuditEntry, findStandingOwnAct } from './auditService';
 import { emailService, actNoticeKey } from './emailService';
 import { workQueueService, claimIsLive, claimStaleCutoffIso } from './workQueueService';
-import { eventService, type SanctionReviewEvidence } from './eventService';
+import { eventService, type ResultsExceptionEvidence, type SanctionReviewEvidence } from './eventService';
 import {
   workQueueDescriptorFor, workQueueActionFor, requireWorkQueueDescriptor,
   WORK_QUEUE_TASK_TYPES, WORK_QUEUE_TOPICS, WORK_QUEUE_TOPIC_KEYS, isWorkQueueTopic,
@@ -200,6 +200,7 @@ const contactTaskTypeFor = (category: ContactCategory): string =>
 // queue is raised by the platform about a member, not by the member.
 const LINK_HELP_TASK_TYPE = 'member_link_help_request';
 const SANCTION_REQUEST_TASK_TYPE = 'sanction_request';
+const RESULTS_EXCEPTION_TASK_TYPE = 'results_exception_request';
 const DECISION_CONFIRM_INSTRUCTIONS = { what: 'Review this decision before it is written.' };
 
 // Human labels for the entity a queue card points at, so the admin sees "Stripe
@@ -391,6 +392,9 @@ export interface WorkQueueEvidenceView {
   /** An organizer's sanction request, every answer the administrator decides on. */
   isSanctionRequest: boolean;
   sanctionRequest: SanctionReviewEvidence | null;
+  /** An organizer's request to excuse a division from the results requirement. */
+  isResultsException: boolean;
+  resultsException: ResultsExceptionEvidence | null;
   reasonText: string | null;
   detailText: string | null;
   linkHelp: {
@@ -520,7 +524,7 @@ export interface WorkQueueViewItem {
    *  platform holds the record itself: deciding a payment matter off-page while
    *  the page that holds the payment sits one click away is a lookup the card
    *  should have saved. */
-  entityReference: { label: string; id: string; href: string | null } | null;
+  entityReference: { label: string; text: string; href: string | null } | null;
   /** Everything this type's administrator can do, in the order its declaration
    *  gives, each already shaped into the form or link that carries it out. The
    *  card renders this list and nothing else, so a type cannot arrive with a
@@ -1022,7 +1026,10 @@ function shapeEvidence(raw: ContactRequestRow): WorkQueueEvidenceView {
   const isLinkHelp = evidence.kind === 'structured' && evidence.payload === 'link_help';
   const isAnnouncement = evidence.kind === 'structured' && evidence.payload === 'announcement';
   const isSanctionRequest = evidence.kind === 'structured' && evidence.payload === 'sanction_request';
+  const isResultsException = evidence.kind === 'structured' && evidence.payload === 'results_exception';
   return {
+    isResultsException,
+    resultsException: isResultsException ? eventService.getResultsExceptionEvidence(raw.reasonText) : null,
     isReasonText:    evidence.kind === 'reason_text',
     isMemberMessage: evidence.kind === 'member_message',
     isLinkHelp,
@@ -1265,6 +1272,9 @@ function toAdminRow(r: OpenItemRow): ContactRequestRow {
     // The organizer who sent the request, named so the administrator knows whom
     // to contact before deciding.
     subjectMemberId = eventService.sanctionRequesterId(r.entity_id);
+  } else if (r.entity_type === 'event' && r.task_type === RESULTS_EXCEPTION_TASK_TYPE) {
+    // The organizer who asked for the exception, named as a sanction request's sender is.
+    subjectMemberId = eventService.resultsExceptionRequesterId(r.reason_text);
   }
   // A prospective member is not a member: never named or linked on an admin
   // page, so the item shows them by id with no profile or record link.
@@ -1361,14 +1371,20 @@ function shapeWorkQueueItem(
   // entity shows a labelled reference so the admin can cross-reference in Stripe.
   // A member who may not be named here (a registrant still onboarding) is shown
   // by id with no link, so the page still says who the item concerns.
+  // An event is named by its title and linked to its administrator record,
+  // which opens whatever the event's state (its public page does not while it
+  // awaits sanction); an event since deleted falls back to its id, unlinked.
+  const eventTitle = raw.entityType === 'event' ? eventService.eventTitle(raw.entityId) : null;
   const entityReference = raw.entityType === 'member'
-    ? (raw.entityDisplayName === null ? { label: 'Member', id: raw.entityId, href: null } : null)
+    ? (raw.entityDisplayName === null ? { label: 'Member', text: raw.entityId, href: null } : null)
     : {
       label: ENTITY_REFERENCE_LABELS[raw.entityType] ?? raw.entityType,
-      id:    raw.entityId,
+      text:  eventTitle ?? raw.entityId,
       // A payment is the platform's own record and has a page; a Stripe id
       // belongs to the provider's dashboard and gets no link from here.
-      href:  raw.entityType === 'payment' ? `/admin/payments/${raw.entityId}` : null,
+      href:  raw.entityType === 'payment'
+        ? `/admin/payments/${raw.entityId}`
+        : eventTitle !== null ? `/admin/events/${encodeURIComponent(raw.entityId)}` : null,
     };
 
   return {

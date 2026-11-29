@@ -87,6 +87,12 @@ interface RunOpts {
   archiveSource?: string;
   /** `ssm get-parameter` fails with this message instead of answering. */
   archiveSourceFails?: string;
+  /** `cloudfront create-invalidation` fails with this message. */
+  invalidationFails?: string;
+  /** The second `s3 ls` (the reconciliation listing after the sync) fails with this message. */
+  reconcileListingFails?: string;
+  /** `s3 rm` fails with this message. */
+  rmFails?: string;
 }
 
 /** How the aws CLI reports a failed call on stderr. */
@@ -112,7 +118,9 @@ function runPublish(args: string[], opts: RunOpts = {}) {
     'case "$1 $2" in',
     opts.firstListingFails
       ? `  "s3 ls") if [[ ! -e "${dir}/listed-once" ]]; then : > "${dir}/listed-once"; echo ${JSON.stringify(opts.firstListingFails)} >&2; exit 1; fi; cat "$STUB_LISTING" ;;`
-      : '  "s3 ls") cat "$STUB_LISTING" ;;',
+      : opts.reconcileListingFails
+        ? `  "s3 ls") echo x >> "${dir}/listings"; if [[ "$(wc -l < "${dir}/listings")" == 2 ]]; then echo ${JSON.stringify(opts.reconcileListingFails)} >&2; exit 1; fi; cat "$STUB_LISTING" ;;`
+        : '  "s3 ls") cat "$STUB_LISTING" ;;',
     opts.sync
       ? `  "s3 sync") printf '%s\\n' ${opts.sync.lines.map((l) => JSON.stringify(l)).join(' ')}; exit ${opts.sync.status} ;;`
       : '  "s3 sync") ;;',
@@ -122,8 +130,12 @@ function runPublish(args: string[], opts: RunOpts = {}) {
     opts.archiveSourceFails
       ? `  "ssm get-parameter") echo ${JSON.stringify(opts.archiveSourceFails)} >&2; exit 254 ;;`
       : `  "ssm get-parameter") echo ${JSON.stringify(opts.archiveSource ?? 'crawl')} ;;`,
-    '  "s3 rm") ;;',
-    '  "cloudfront create-invalidation") echo I-STUBINVALIDATION ;;',
+    opts.rmFails
+      ? `  "s3 rm") echo ${JSON.stringify(opts.rmFails)} >&2; exit 1 ;;`
+      : '  "s3 rm") ;;',
+    opts.invalidationFails
+      ? `  "cloudfront create-invalidation") echo ${JSON.stringify(opts.invalidationFails)} >&2; exit 254 ;;`
+      : '  "cloudfront create-invalidation") echo I-STUBINVALIDATION ;;',
     '  *) echo "unexpected aws invocation: $*" >&2; exit 64 ;;',
     'esac',
   ].join('\n'));
@@ -449,6 +461,48 @@ describe('publish-archive.sh: every problem the run met is in its closing report
     expect(res.status).toBe(1);
     expect(listed(res.stderr, 'Errors')).toMatch(/expected key missing after sync: index\.html: .*\(403\)/);
     expect(invalidated(res.awsCalls)).toBe(false);
+  });
+
+  // Defect caught: a failed invalidation ends the publish on a bare AWS error,
+  // or runs the edge proof against a CDN still serving the old copy, so the
+  // operator cannot tell the bucket is already published and a re-run is safe.
+  // Defect caught: the bucket listing after the sync fails, the run reads the
+  // empty file as a bucket holding nothing stale, and invalidates a CDN in
+  // front of keys that should have been removed.
+  it('stops at a failed reconciliation listing, naming the stage, and withholds the invalidation', () => {
+    const res = runPublish(['--target', 'staging'], {
+      listing: HEALTHY,
+      reconcileListingFails: awsFailure('AccessDenied', 'ListObjectsV2'),
+    });
+    expect(res.status).toBe(1);
+    expect(listed(res.stderr, 'Errors')).toMatch(/stopped at the reconciliation: the bucket could not be listed.*Safe to re-run/);
+    expect(res.stdout).not.toMatch(/Reconciliation: nothing stale/);
+    expect(invalidated(res.awsCalls)).toBe(false);
+    expect(res.edgeCalls).toEqual([]);
+  });
+
+  // Defect caught: a stale key the run could not remove stays public, and the
+  // run carries on to invalidate as though the bucket held only intended keys.
+  it('stops when a stale key cannot be removed, naming it, and withholds the invalidation', () => {
+    const res = runPublish(['--target', 'staging'], {
+      listing: [...HEALTHY, ls('sitemap.txt')],
+      rmFails: awsFailure('AccessDenied', 'DeleteObject'),
+    });
+    expect(res.status).toBe(1);
+    expect(res.awsCalls.filter((c) => c.startsWith('s3 rm'))).toHaveLength(1);
+    expect(listed(res.stderr, 'Errors')).toMatch(/stopped at the reconciliation: sitemap\.txt could not be removed.*Safe to re-run/);
+    expect(invalidated(res.awsCalls)).toBe(false);
+    expect(res.edgeCalls).toEqual([]);
+  });
+
+  it('stops at a failed invalidation, naming the stage and that a re-run is safe, and skips the edge proof', () => {
+    const res = runPublish(['--target', 'staging'], {
+      listing: HEALTHY,
+      invalidationFails: awsFailure('TooManyInvalidationsInProgress', 'CreateInvalidation'),
+    });
+    expect(res.status).toBe(1);
+    expect(listed(res.stderr, 'Errors')).toMatch(/stopped at the invalidation: .*Safe to re-run/);
+    expect(res.edgeCalls).toEqual([]);
   });
 
   // Defect caught: the edge proof's own warnings, such as a probe object it

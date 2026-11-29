@@ -1520,6 +1520,43 @@ export const CANONICAL_PERSONAS: PersonaSpec[] = [
       ],
     },
   },
+  {
+    slug: 'eo_results_owed',
+    displayName: 'Rhea Late',
+    tier: 'tier2',
+    dimension: 'Event roles (authorization)',
+    purpose: 'Organizes two events that have ended with no results: a sanctioned one whose twenty days for results ran out five days ago, and a free one that ended three days ago.',
+    testingUsage: 'Open /members/eo_results_owed: both events ask for their results, the sanctioned Mile High Footbag Classic as urgent. Its Upload Results page shows Sanctioning requirements not met and lists Open Singles Footbag Net with no results: Request Exception, choose it and give a reason. As admin_t2, open the item on /admin/work-queue: Decline asks for a reason, and Grant Exception excuses the division; back as this persona the badge is gone and only the event summary is still asked for, and /dev/outbox holds the decision email. On Fort Collins Footbag Jam choose Event Not Held and confirm: its item clears.',
+    profile: { city: 'Denver', region: 'CO' },
+    stories: ['EO_Upload_Results', 'A_Approve_Sanctioned_Event', 'A_Manage_Work_Queue'],
+    coverageNotes: [
+      'sanctioned event past its results deadline', 'division with no results',
+      'free event that ended with results owed',
+    ],
+    organizesEvent: [
+      {
+        title: 'Mile High Footbag Classic',
+        city: 'Denver', region: 'CO', country: 'United States',
+        description: 'A two-day singles net tournament in the Denver Sports Center gym, played to the IFPA sanctioning rules.',
+        startInDays: -26, days: 2, deadlineDaysBefore: 7,
+        registration: 'closed',
+        sanctionedWithFees: { byPersona: 'admin_t2', competitorCents: 2000, spectatorCents: 500 },
+        competitions: [
+          { name: 'Open Singles Footbag Net', category: 'net', gameId: 'game_footbag_net', teamType: 'singles', gender: 'open', skill: 'open' },
+        ],
+      },
+      {
+        title: 'Fort Collins Footbag Jam',
+        city: 'Fort Collins', region: 'CO', country: 'United States',
+        description: 'An afternoon of freestyle circles and a shred contest in City Park. Free, and open to every level.',
+        startInDays: -3, days: 1, deadlineDaysBefore: 1,
+        registration: 'closed',
+        competitions: [
+          { name: 'Open 30-Second Shred', category: 'freestyle', gameId: 'game_30_second_shred', teamType: 'singles', gender: 'open', skill: 'open' },
+        ],
+      },
+    ],
+  },
 
   // ── Group roles (authorization) — BLOCKED: groups not built ──────────────
   {

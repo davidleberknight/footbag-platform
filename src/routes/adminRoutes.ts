@@ -134,6 +134,8 @@ adminRouter.post('/work-queue/:id/announcement/send-back', adminWorkQueueControl
 // An organizer's sanction request: approved, or rejected with a reason.
 adminRouter.post('/work-queue/:id/sanction/approve', adminWorkQueueController.sanctionApprove);
 adminRouter.post('/work-queue/:id/sanction/reject',  adminWorkQueueController.sanctionReject);
+adminRouter.post('/work-queue/:id/results-exception/grant',   adminWorkQueueController.resultsExceptionGrant);
+adminRouter.post('/work-queue/:id/results-exception/decline', adminWorkQueueController.resultsExceptionDecline);
 // Inbound payments, the retained nightly reports, and the reconciliation queue.
 // Order matters: the literal `health`, `reports` and `reconciliation` paths must
 // precede `/payments/:paymentId`, or a payment id of "reconciliation" would be

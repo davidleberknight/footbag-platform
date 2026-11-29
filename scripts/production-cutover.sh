@@ -264,6 +264,8 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "${REPO_ROOT}/scripts/lib/closing-report.sh"
 # shellcheck source=lib/host-env-remote.sh
 source "${REPO_ROOT}/scripts/lib/host-env-remote.sh"
+# shellcheck source=lib/delegation-converged.sh
+source "${REPO_ROOT}/scripts/lib/delegation-converged.sh"
 
 TARGET=""
 STAGE=""
@@ -584,18 +586,7 @@ map_block() {
 # The Value cell of the row whose first cell starts with the given text, in the
 # cutover log section given second (the T-0 section, 4b, by default); exit 1
 # when no such row exists.
-log_value() {
-  awk -v want="$1" -v head="### ${2:-4b}." '
-    index($0, head) == 1 { inside = 1; next }
-    inside && /^#/ { inside = 0 }
-    inside && /^[|]/ {
-      split($0, cell, "|")
-      r = cell[2]; gsub(/^[ \t]+|[ \t]+$/, "", r)
-      if (index(r, want) == 1) { v = cell[3]; gsub(/^[ \t]+|[ \t]+$/, "", v); print v; found = 1; exit }
-    }
-    END { if (!found) exit 1 }
-  ' "$LOG_PATH"
-}
+log_value() { cutover_log_value "$LOG_PATH" "$1" "${2:-4b}"; }
 
 # Launch opens the site to every visitor, so it waits on the cutover-day mail
 # results being recorded: the mail apply, its record check, the outside tests,
@@ -1427,47 +1418,13 @@ EDGE_FUNCTION="aws_cloudfront_function.apex_redirect[0]"
 BASE_URL_PARAM="aws_ssm_parameter.app_public_base_url[0]"
 
 # The custom domain and the SES domain both wait on certificate or identity
-# validation, which reads the nameserver set resolvers cache: the registry's
-# delegation lifetime (3600 seconds) plus the legacy zone's own NS lifetime
-# (86400), so 90000 seconds after the delegation converged every resolver
-# reads Route 53. Validated earlier, the certificate apply hangs and SES can
-# abandon the domain. The convergence time is the one the cutover log's
-# zone-move section records, in UTC as YYYY-MM-DDTHH:MMZ; the delegation itself
-# is checked live, the way scripts/add-apex-txt-token.sh checks it.
-DELEGATION_WAIT_SECONDS=90000
-DELEGATION_RESOLVER="8.8.8.8"
+# validation, so both wait 25 hours from the recorded convergence and on the
+# delegation itself; why that long is in scripts/lib/delegation-converged.sh,
+# which the sender move shares.
 require_delegation_converged() {
-  local cell converged now age zone_ns delegated rc=0
-  [[ -f "$LOG_PATH" ]] \
-    || cr_die "no cutover log at ${LOG_PATH}: the ${STAGE} stage reads the delegation's convergence time there, and the private operations checkout is missing. Nothing was changed."
-  cell="$(log_value "Delegation converged" 4a)" \
-    || cr_die "the cutover log's zone-move section has no 'Delegation converged' row. Nothing was changed."
-  [[ "$cell" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2})?Z$ ]] \
-    || cr_die "the cutover log's 'Delegation converged' row reads '${cell:-<empty>}', not a UTC time written as YYYY-MM-DDTHH:MMZ, so how long ago the delegation converged is unknown. Nothing was changed."
-  converged="$(date -u -d "$cell" +%s)" \
-    || cr_die "the cutover log's 'Delegation converged' time '${cell}' is not a real time. Nothing was changed."
-  now="${PRODUCTION_CUTOVER_NOW:-$(date -u +%s)}"
-  age=$(( now - converged ))
-  (( age >= 0 )) \
-    || cr_die "the cutover log's 'Delegation converged' time ${cell} is in the future. Nothing was changed."
-  if (( age < DELEGATION_WAIT_SECONDS )); then
-    cr_die "the delegation converged at ${cell}, ${age} seconds ago; the ${STAGE} stage waits ${DELEGATION_WAIT_SECONDS} seconds (25 hours) for every resolver's cached nameserver set to expire, so it can run from $(date -u -d "@$(( converged + DELEGATION_WAIT_SECONDS ))" +%FT%RZ). Nothing was changed."
-  fi
-  echo "  delegation converged: ${cell}, ${age} seconds ago"
-
+  delegation_wait_over "$LOG_PATH" "the ${STAGE} stage" "${PRODUCTION_CUTOVER_NOW:-$(date -u +%s)}"
   tf_out -json route53_name_servers
-  zone_ns="$(jq -r 'if type == "array" then .[] else empty end' <<<"$TF_OUT" \
-    | tr '[:upper:]' '[:lower:]' | sed -E 's/\.$//' | LC_ALL=C sort -u)"
-  [[ -n "$zone_ns" ]] || cr_die "Terraform reports no name servers for the footbag.org zone. Nothing was changed."
-  delegated="$("$DIG_BIN" +short +tries=3 +time=3 "@${DELEGATION_RESOLVER}" footbag.org NS)" || rc=$?
-  [[ "$rc" == 0 ]] \
-    || cr_die "could not ask ${DELEGATION_RESOLVER} who serves footbag.org (dig exit ${rc}: ${delegated}). Nothing was changed."
-  delegated="$(sed '/^$/d' <<<"$delegated" | tr '[:upper:]' '[:lower:]' | sed -E 's/\.$//' | LC_ALL=C sort -u)"
-  if [[ "$delegated" != "$zone_ns" ]]; then
-    cr_error "${DELEGATION_RESOLVER} names $(paste -sd ' ' - <<<"${delegated:-nothing}") for footbag.org; the zone's own are $(paste -sd ' ' - <<<"$zone_ns")"
-    cr_die "footbag.org is not delegated to the Route 53 zone, so the ${STAGE} stage cannot validate against it. Nothing was changed."
-  fi
-  echo "  footbag.org is delegated to the Route 53 zone (${DELEGATION_RESOLVER} agrees)"
+  delegation_points_at_zone "the ${STAGE} stage" "$DIG_BIN" "$TF_OUT"
 }
 
 # The launch's second run lifts the notice only once the host builds against

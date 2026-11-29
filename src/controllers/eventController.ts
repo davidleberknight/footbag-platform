@@ -72,6 +72,11 @@ const removeOrganizerForm = z.object({
   confirmed: formOptionalText('The confirmation'),
 });
 const confirmForm = z.object({ confirmed: formOptionalText('The confirmation') });
+// The service refuses a missing division or reason with the form's own message.
+const resultsExceptionForm = z.object({
+  discipline_id: formOptionalText('The division'),
+  reason: formOptionalText('The reason'),
+});
 
 // The partner fields repeat once per doubles division, in the form's order, so
 // the two partner lists line up entry for entry: the division, and the member
@@ -684,6 +689,31 @@ export const eventController = {
     }
   },
 
+  /** GET /events/:eventKey/not-held */
+  getNotHeld(req: Request, res: Response, next: NextFunction): void {
+    try {
+      const result = eventService.getEventNotHeldPage(eventKeyParam(req), req.user!.userId);
+      if (result.branch === 'done') { res.redirect(303, result.manageHref); return; }
+      res.render('events/confirm', result.page);
+    } catch (err) {
+      handleControllerError(err, res, next, 'events controller');
+    }
+  },
+
+  /** POST /events/:eventKey/not-held */
+  postNotHeld(req: Request, res: Response, next: NextFunction): void {
+    try {
+      const parsed = parseFormBody(confirmForm, req.body);
+      if (!parsed.ok) { renderInvalidRequest(res, { title: parsed.message }); return; }
+      if (parsed.data.confirmed !== '1') { eventController.getNotHeld(req, res, next); return; }
+      const result = eventService.markEventNotHeld(req.user!.userId, eventKeyParam(req));
+      const ending: Record<typeof result.branch, ActionEnding> = { marked: 'advance', own_repeat: 'own_repeat', already_held: 'already_held' };
+      flashTo(req, res, result.manageHref, ending[result.branch], result.text);
+    } catch (err) {
+      handleControllerError(err, res, next, 'events controller');
+    }
+  },
+
   /** GET /events/:eventKey/register */
   getRegister(req: Request, res: Response, next: NextFunction): void {
     try {
@@ -1238,6 +1268,39 @@ export const eventController = {
     }
   },
 
+  /** GET /events/:eventKey/results/exception */
+  getResultsException(req: Request, res: Response, next: NextFunction): void {
+    try {
+      const result = eventService.getResultsExceptionPage(eventKeyParam(req), req.user!.userId);
+      if (result.branch === 'none') { res.redirect(303, result.resultsHref); return; }
+      res.render('events/results-exception', result.page);
+    } catch (err) {
+      handleControllerError(err, res, next, 'events controller');
+    }
+  },
+
+  /** POST /events/:eventKey/results/exception */
+  postResultsException(req: Request, res: Response, next: NextFunction): void {
+    const eventKey = eventKeyParam(req);
+    try {
+      const parsed = parseFormBody(resultsExceptionForm, req.body);
+      if (!parsed.ok) { renderInvalidRequest(res, { title: parsed.message }); return; }
+      const input = { disciplineId: parsed.data.discipline_id ?? '', reason: parsed.data.reason ?? '' };
+      try {
+        const result = eventService.requestResultsException(req.user!.userId, eventKey, input);
+        const ending: Record<typeof result.branch, ActionEnding> = { sent: 'advance', own_repeat: 'own_repeat', already_held: 'already_held' };
+        flashTo(req, res, result.resultsHref, ending[result.branch], result.text);
+      } catch (err) {
+        if (!(err instanceof ValidationError)) throw err;
+        const page = eventService.getResultsExceptionPage(eventKey, req.user!.userId, { ...input, errorMessage: err.message });
+        if (page.branch === 'none') { res.redirect(303, page.resultsHref); return; }
+        res.status(422).render('events/results-exception', page.page);
+      }
+    } catch (err) {
+      handleControllerError(err, res, next, 'events controller');
+    }
+  },
+
   /** GET /events/:eventKey/results/template.csv */
   getResultsTemplate(req: Request, res: Response, next: NextFunction): void {
     try {
@@ -1267,7 +1330,7 @@ export const eventController = {
           return;
         }
         const input: ResultsUploadInput = {
-          text: file.buffer.toString('utf8'), filename: file.filename, ties: [], contested: [],
+          text: file.buffer.toString('utf8'), filename: file.filename, ties: [], contested: [], accepted: [],
         };
         renderResultsStep(req, res, eventKey, input, false);
       } catch (err) {
@@ -1287,6 +1350,7 @@ export const eventController = {
           filename: parsed.fields.filename ?? '',
           ties: decisions.ties,
           contested: decisions.contested,
+          accepted: decisions.accepted,
         };
         renderResultsStep(req, res, eventKey, input, parsed.fields.step === 'commit');
       } catch (err) {

@@ -259,6 +259,10 @@ else
     # The bootstrap steps' own facts, from the host that just confirmed it is
     # the target. A host that did not confirm is not asked.
     if [[ -n "$ENV_RAW" ]]; then
+      # The probe sends the pinned release to the host, which counts what is
+      # left to install at it; without the pins loaded first that count is never
+      # taken and the tools row reads pending on every healthy host.
+      bh_manifest_pins
       bh_probe_host "$SSH_ALIAS"
       # The environment record's row is judged on the verifier, which holds every
       # value on the host against what the estate declares.

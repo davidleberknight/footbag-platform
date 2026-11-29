@@ -15,6 +15,10 @@ http {
     include       /etc/nginx/mime.types;
     default_type  application/octet-stream;
 
+    # The Server header and nginx's own error pages name no version: CloudFront
+    # passes the header through, so visitors would otherwise see the release.
+    server_tokens off;
+
     sendfile on;
     tcp_nopush on;
     tcp_nodelay on;

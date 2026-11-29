@@ -52,8 +52,15 @@ beforeEach(() => {
     '  "cloudwatch put-alarm-mute-rule")',
     '    [[ -n "${PUT_FAIL:-}" ]] && { echo "An error occurred (ValidationException): bad schedule" >&2; exit 254; }',
     '    exit 0 ;;',
+    // The CloudWatch API reference: GetAlarmMuteRule answers a missing rule
+    // with ResourceNotFoundException, and DeleteAlarmMuteRule is idempotent,
+    // succeeding on a rule that does not exist.
+    '  "cloudwatch get-alarm-mute-rule")',
+    '    [[ -n "${NO_RULE:-}" ]] && { echo "An error occurred (ResourceNotFoundException) when calling the GetAlarmMuteRule operation: The named resource does not exist." >&2; exit 254; }',
+    '    [[ -n "${GET_FAIL:-}" ]] && { echo "An error occurred (AccessDeniedException)" >&2; exit 254; }',
+    // Status is SCHEDULED, ACTIVE or EXPIRED, per the same reference.
+    '    if [[ " $* " == *" --query Status "* ]]; then echo "${RULE_STATUS:-ACTIVE}"; else echo "{\\"Name\\": \\"rule\\", \\"Status\\": \\"${RULE_STATUS:-ACTIVE}\\"}"; fi ;;',
     '  "cloudwatch delete-alarm-mute-rule")',
-    '    [[ -n "${NO_RULE:-}" ]] && { echo "An error occurred (ResourceNotFoundException)" >&2; exit 254; }',
     '    [[ -n "${DELETE_FAIL:-}" ]] && { echo "An error occurred (Throttling)" >&2; exit 254; }',
     '    exit 0 ;;',
     '  *) echo "stand-in aws: unhandled $*" >&2; exit 2 ;;',
@@ -132,13 +139,40 @@ describe('muting', () => {
 });
 
 describe('lifting the mute', () => {
-  it('deletes the rule, and takes a rule already gone as lifted', () => {
+  // Defect caught: the operator told a mute was lifted when none was in place,
+  // because the delete succeeds either way; or a mute in place left standing.
+  it('deletes a rule in place, and says so only then; a rule already gone is no mute, not a lift', () => {
     const res = run(['--target', 'staging', '--clear']);
     expect(res.status, res.out).toBe(0);
+    expect(res.out).toMatch(/Lifted the mute footbag-staging-heavy-step/);
     expect(calls().find((c) => c.includes('delete-alarm-mute-rule'))).toContain('--alarm-mute-rule-name footbag-staging-heavy-step');
+    writeFileSync(join(st, 'calls.log'), '');
     const gone = run(['--target', 'staging', '--clear'], { NO_RULE: '1' });
     expect(gone.status, gone.out).toBe(0);
     expect(gone.out).toMatch(/No mute footbag-staging-heavy-step was in place/);
+    expect(gone.out).not.toMatch(/Lifted/);
+    expect(calls().find((c) => c.includes('delete-alarm-mute-rule'))).toBeUndefined();
+  });
+
+  it('still removes the rule, warning with the cause, when whether a mute is in place cannot be read', () => {
+    // Defect caught: a failed read taken for no mute, or ending the run before
+    // the delete, either of which leaves the alarms muted after the heavy step.
+    const res = run(['--target', 'staging', '--clear'], { GET_FAIL: '1' });
+    expect(res.status, res.out).toBe(0);
+    expect(calls().find((c) => c.includes('delete-alarm-mute-rule'))).toContain('--alarm-mute-rule-name footbag-staging-heavy-step');
+    expect(res.out).toMatch(/could not read the mute footbag-staging-heavy-step.*AccessDeniedException/);
+    expect(res.out).not.toMatch(/Lifted/);
+  });
+
+  it('reports a rule whose window already ran out as expired, not lifted, and removes it', () => {
+    // Defect caught: the operator told the clear lifted a mute when the alarms
+    // had already been live again since the window ended, so a fault in that
+    // gap is read as having been muted.
+    const res = run(['--target', 'staging', '--clear'], { RULE_STATUS: 'EXPIRED' });
+    expect(res.status, res.out).toBe(0);
+    expect(res.out).toMatch(/footbag-staging-heavy-step had already expired/);
+    expect(res.out).not.toMatch(/Lifted/);
+    expect(calls().find((c) => c.includes('delete-alarm-mute-rule'))).toContain('--alarm-mute-rule-name footbag-staging-heavy-step');
   });
 
   it('fails, naming the cause, when the rule cannot be deleted', () => {

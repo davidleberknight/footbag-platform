@@ -338,6 +338,11 @@ describe('submitting the request', () => {
     const item = await get(admin, `/admin/work-queue/${itemId}`, true);
     expect(item.text).toContain('Rally scoring to 15.');
     expect(item.text).toContain('Member sx-oscar');
+    // The event is named by its title, linked to its administrator record (which
+    // opens while the event awaits sanction), never shown by its internal id.
+    expect(item.text).toContain(`<a href="/admin/events/${event.id}">Submitted Open</a>`);
+    expect(item.text).not.toContain(`Event ${event.id}`);
+    expect((await get(admin, `/admin/events/${event.id}`, true)).status).toBe(200);
     expect(item.text).toContain(`action="/admin/work-queue/${itemId}/sanction/approve"`);
     expect(item.text).toContain(`action="/admin/work-queue/${itemId}/sanction/reject"`);
 

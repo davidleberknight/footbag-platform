@@ -171,6 +171,10 @@
 #   --status                       report each step of the open restore, read
 #                                  only; needs no credential.
 #   --dry-run                      state what a run would do; reaches nothing.
+#   --live-recovery                a real recovery of a live production. Without
+#                                  it a restore refuses while the production-live
+#                                  marker reads anything but false, or cannot be
+#                                  read; the readiness sitting never passes it.
 #
 # Test seams (CI only; operators never set these), each announced on stderr:
 # RESTORE_HOST_AWS_BIN, RESTORE_HOST_TERRAFORM_BIN and RESTORE_HOST_CURL_BIN
@@ -225,6 +229,7 @@ ORIGIN_PORT=80
 
 TARGET=""
 MODE="restore"
+LIVE_RECOVERY=0
 RESTORE_DATE=""
 INSTANCE_SNAPSHOT=""
 DB_SNAPSHOT=""
@@ -245,6 +250,7 @@ while [[ $# -gt 0 ]]; do
     --delete-old)   MODE="delete-old"; shift ;;
     --status)       MODE="status"; shift ;;
     --dry-run)      MODE="dry-run"; shift ;;
+    --live-recovery) LIVE_RECOVERY=1; shift ;;
     --yes)
       cr_error "restore-host: --yes is refused. Replacing a host is confirmed at a terminal, every time."
       exit 2 ;;
@@ -1046,6 +1052,23 @@ fi
 
 # ── A restore: start one, pick up the open one, or replace a lost one ───────
 
+# A restore replaces the serving host and the database members write to, so on
+# a live production it runs only as a deliberate recovery: the operator passes
+# --live-recovery, and the readiness sitting never does. Anything but the
+# marker's exact "false" without the flag is refused, an unreadable marker
+# included, since whether members are writing is then unknown.
+if [[ "$TARGET" == "production" ]]; then
+  live_param="/footbag/production/app/production_live"
+  live_value="$("$AWS_BIN" ssm get-parameter --name "$live_param" --region "$REGION" \
+    --query Parameter.Value --output text </dev/null 2>&1)" \
+    || die "REFUSING: could not read ${live_param} (${live_value##*$'\n'}), so whether production is live is unknown. Nothing was changed."
+  if [[ "$live_value" != "false" ]]; then
+    (( LIVE_RECOVERY )) \
+      || die "REFUSING: production is live (${live_param} reads ${live_value}), and this restore replaces the database members are writing to. For a real recovery of live production, run it again with --live-recovery. Nothing was changed."
+    echo "Production is live: restoring under --live-recovery."
+  fi
+fi
+
 RESUMING=0
 SUPERSEDED_REC=""
 SUPERSEDED_FROM=""
@@ -1392,8 +1415,12 @@ else
       || die "the service or the backup timer on ${NEW} did not stop (${HOST_STEP_WHY}), so the snapshot's database may still be serving or uploading. Nothing was restored and port ${ORIGIN_PORT} stays closed"
     echo "    footbag.service and footbag-backup.timer stopped on ${NEW}"
     echo "== Restoring ${REC_BACKUP} onto ${NEW} through scripts/restore-db.sh (it asks for its own APPLY)"
+    # A live recovery carries its flag to the database restore, which applies
+    # the same refusal to a live production.
+    live_flag=()
+    (( LIVE_RECOVERY )) && live_flag=(--live-recovery)
     printf '%s\n' "$SUDO_PASS" \
-      | FOOTBAG_KNOWN_HOSTS="$API_PIN" bash "$RESTORE_DB" --target "$TARGET" --snapshot "$REC_BACKUP" \
+      | FOOTBAG_KNOWN_HOSTS="$API_PIN" bash "$RESTORE_DB" --target "$TARGET" --snapshot "$REC_BACKUP" "${live_flag[@]+"${live_flag[@]}"}" \
       || die "the database restore onto ${NEW} did not complete; its own output above says why. ${NEW} stays off the public path (port ${ORIGIN_PORT} closed) with its backups stopped. Run again to retry"
     aws_ls tag-resource --resource-name "$REC_NAME" --tags "key=${TAG_DB},value=${REC_BACKUP}" >/dev/null \
       || die "the database is restored but ${REC_NAME} could not record it; a re-run restores ${REC_BACKUP} again"

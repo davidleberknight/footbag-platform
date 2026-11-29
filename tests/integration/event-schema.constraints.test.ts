@@ -17,6 +17,8 @@ import {
   insertMember,
   insertRegistration,
   insertEventRegistrationReminderSent,
+  insertEventResultsReminderSent,
+  insertEventResultsException,
 } from '../fixtures/factories';
 import { assertAppendOnly } from '../fixtures/assertAppendOnly';
 
@@ -167,5 +169,37 @@ describe('pre-event reminder ledger', () => {
     expect(() => insertEventRegistrationReminderSent(db, regId, { event_start_date: '2027-06-08' }))
       .not.toThrow();
     assertAppendOnly(db, 'event_registration_reminder_sent', firstId);
+  });
+});
+
+describe('results exceptions', () => {
+  it('holds one waiting or granted request per division, while a declined one may be asked again', () => {
+    // Two live requests for one division would give the queue two cards for one
+    // question, and a decision on one would leave the other standing.
+    const memberId = insertMember(db);
+    const divisionId = insertDiscipline(db, eventId, { name: 'Exception Doubles' });
+    insertEventResultsException(db, eventId, divisionId, memberId, { status: 'declined' });
+    insertEventResultsException(db, eventId, divisionId, memberId);
+    expect(() => insertEventResultsException(db, eventId, divisionId, memberId))
+      .toThrow(/UNIQUE constraint failed/);
+    expect(() => insertEventResultsException(db, eventId, divisionId, memberId, { status: 'granted' }))
+      .toThrow(/UNIQUE constraint failed/);
+  });
+});
+
+describe('results reminder ledger', () => {
+  it('records each reminder once per organizer and event, takes only the two kinds, and never changes', () => {
+    // A second row of one kind would let the job remind an organizer twice; an
+    // unknown kind would be a reminder the job never sends.
+    const memberId = insertMember(db);
+    const firstId = insertEventResultsReminderSent(db, eventId, memberId, { reminder: 'due' });
+
+    expect(() => insertEventResultsReminderSent(db, eventId, memberId, { reminder: 'due' }))
+      .toThrow(/UNIQUE constraint failed/);
+    expect(() => insertEventResultsReminderSent(db, eventId, memberId, { reminder: 'overdue' }))
+      .not.toThrow();
+    expect(() => insertEventResultsReminderSent(db, eventId, memberId, { reminder: 'late' as 'due' }))
+      .toThrow(/CHECK constraint failed/);
+    assertAppendOnly(db, 'event_results_reminder_sent', firstId);
   });
 });

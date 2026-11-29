@@ -111,6 +111,10 @@ import {
   runDailyPass as runEventRegistrationReminderPass,
   type RunDailyPassResult as EventRegistrationReminderResult,
 } from './eventRegistrationReminderService';
+import {
+  runDailyPass as runEventResultsReminderPass,
+  type RunDailyPassResult as EventResultsReminderResult,
+} from './eventResultsReminderService';
 import { runAdminLossSweep } from './membershipTieringService';
 import { memberDisciplineService } from './memberDisciplineService';
 
@@ -412,6 +416,19 @@ export class OperationsPlatformService {
     return this.recordJobRun(
       'SYS_Send_Event_Registration_Reminders',
       () => runEventRegistrationReminderPass({ now }),
+      now,
+    );
+  }
+
+  /**
+   * SYS_Send_Event_Results_Reminders daily entry point: the organizers'
+   * results reminder pass, recorded as one `system_job_runs` row with its
+   * counters.
+   */
+  async runEventResultsReminders(now?: Date): Promise<EventResultsReminderResult> {
+    return this.recordJobRun(
+      'SYS_Send_Event_Results_Reminders',
+      () => runEventResultsReminderPass({ now }),
       now,
     );
   }

@@ -1921,7 +1921,7 @@ describe('the operator-facing restore script', () => {
    * client answers the host's identity as production and records every session
    * it is sent, so a case can show whether the run reached the host at all.
    */
-  function runPreFlip(emailEnv: NodeJS.ProcessEnv): { status: number; stdout: string; stderr: string; sessions: string[]; ssmCalls: string[] } {
+  function runPreFlip(emailEnv: NodeJS.ProcessEnv, extraArgs: string[] = []): { status: number; stdout: string; stderr: string; sessions: string[]; ssmCalls: string[]; liveCalls: string[] } {
     const stubDir = join(workDir, 'pre-flip-bin');
     mkdirSync(stubDir, { recursive: true });
     const sshCalls = join(workDir, 'pre-flip-ssh.log');
@@ -1941,6 +1941,11 @@ describe('the operator-facing restore script', () => {
     writeFileSync(awsStub, [
       '#!/usr/bin/env bash',
       `echo "$*" >> "${awsCalls}"`,
+      // The production-live marker: false unless a case sets it, and a read of it that fails.
+      'if [[ " $* " == *" ssm get-parameter "*production_live* ]]; then',
+      '  if [[ -n "${LIVE_ERROR:-}" ]]; then echo "$LIVE_ERROR" >&2; exit 254; fi',
+      '  printf "%s\\n" "${LIVE_VALUE-false}"; exit 0',
+      'fi',
       'if [[ " $* " == *" ssm get-parameter "* ]]; then',
       '  if [[ -n "${EMAIL_ERROR:-}" ]]; then echo "$EMAIL_ERROR" >&2; exit 254; fi',
       '  printf "%s\\n" "${EMAIL_VALUE-}"; exit 0',
@@ -1957,6 +1962,7 @@ describe('the operator-facing restore script', () => {
       'bash', OPERATOR_SCRIPT, '--target', 'production', '--pre-flip',
       '--bucket', 'footbag-production-db-snapshots-dr',
       '--snapshot', 'pre-flip/pre-cutover-20261215T000000Z/pre-cutover-20261215T000000Z.db.gz',
+      ...extraArgs,
     ], {
       encoding: 'utf8',
       input: 'fixture-sudo-password\n',
@@ -1976,7 +1982,8 @@ describe('the operator-facing restore script', () => {
       stdout: res.stdout ?? '',
       stderr: res.stderr ?? '',
       sessions: lines(sshCalls).filter((l) => l.includes('sudo')),
-      ssmCalls: lines(awsCalls).filter((l) => l.includes('ssm get-parameter')),
+      ssmCalls: lines(awsCalls).filter((l) => l.includes('ssm get-parameter') && l.includes('email_send_armed')),
+      liveCalls: lines(awsCalls).filter((l) => l.includes('ssm get-parameter') && l.includes('production_live')),
     };
   }
 
@@ -2008,6 +2015,29 @@ describe('the operator-facing restore script', () => {
     expect(r.sessions.length, 'the run reached the host').toBeGreaterThan(0);
   });
 
+  // Defect caught: an in-place restore replacing a live production's
+  // database, the writes members made since the snapshot lost, because only
+  // the typed confirmation stood in the way.
+  it.each([
+    ['reads true', { LIVE_VALUE: 'true' }, /REFUSING: production is live \(\/footbag\/production\/app\/production_live reads true\).*--live-recovery/],
+    ['reads a value it never holds', { LIVE_VALUE: 'unknown' }, /REFUSING: production is live .*reads unknown/],
+    ['cannot be read', { LIVE_ERROR: 'An error occurred (AccessDeniedException) when calling the GetParameter operation: denied' }, /REFUSING: could not read \/footbag\/production\/app\/production_live \(.*AccessDeniedException.*\), so whether production is live is unknown/],
+  ])('refuses an in-place production restore, before reaching the host, when the live marker %s', (_label, extra, message) => {
+    const r = runPreFlip({ EMAIL_VALUE: 'dark', ...extra } as NodeJS.ProcessEnv);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(message);
+    expect(r.sessions, 'nothing was sent to the host').toEqual([]);
+  });
+
+  it('goes on to the host on a live production only when the operator asks for a live recovery', () => {
+    // Defect caught: a guard with no way through, so the cutover rollback or a
+    // real recovery cannot restore the live database it exists to restore.
+    const r = runPreFlip({ EMAIL_VALUE: 'dark', LIVE_VALUE: 'true' }, ['--live-recovery']);
+    expect(r.stdout).toContain('Production is live: restoring under --live-recovery.');
+    expect(r.liveCalls[0]).toContain('--region us-east-1');
+    expect(r.sessions.length, 'the run reached the host').toBeGreaterThan(0);
+  });
+
   // Defect caught: the workstation half confirming a rollback and then sending
   // the host neither the rollback flag nor the body that writes the levers, so
   // the host half restores and starts the service with both levers open.
@@ -2035,6 +2065,7 @@ describe('the operator-facing restore script', () => {
     const awsStub = join(stubDir, 'restore-aws');
     writeFileSync(awsStub, [
       '#!/usr/bin/env bash',
+      'if [[ " $* " == *" ssm get-parameter "*production_live* ]]; then echo false; exit 0; fi',
       'if [[ " $* " == *" ssm get-parameter "* ]]; then echo dark; fi',
       'exit 0',
     ].join('\n'));

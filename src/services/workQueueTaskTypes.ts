@@ -96,7 +96,7 @@ export type WorkQueueEvidence =
   | { kind: 'member_message' }
   /** A payload the queue service builds for this type; the row's reason text
    *  holds JSON or a bare code and is never printed raw. */
-  | { kind: 'structured'; payload: 'link_help' | 'announcement' | 'sanction_request' };
+  | { kind: 'structured'; payload: 'link_help' | 'announcement' | 'sanction_request' | 'results_exception' };
 
 /**
  * What an administrator can do with an item.
@@ -550,6 +550,42 @@ export const WORK_QUEUE_TASK_TYPES: Readonly<Record<string, WorkQueueTaskTypeDes
         style: 'outline',
         fields: [
           { name: 'reason', label: 'Reason, sent to the organizers', input: 'textarea', maxLength: 500, required: true },
+        ],
+      },
+    ],
+  },
+
+  // An organizer of a sanctioned event asks that a division with no results be
+  // excused from the results requirement. The row points at the event, and its
+  // reason text holds the request's id. Both actions do their work in the event
+  // service, which owns the request, the organizers' emails and the audit rows.
+  results_exception_request: {
+    label:         'Results Exception Request',
+    kind:          'waiting',
+    alertTemplate: null,
+    brief: {
+      what: 'An organizer of a sanctioned event asks to excuse a division that has no results.',
+      why:  'IFPA sanctioning requires results for every division, and only an administrator can excuse one.',
+      todo: 'Read the reason, then grant the exception, or decline it with a reason the organizers will see.',
+    },
+    entityTypes:   ['event'],
+    routeTopic:    'sanctioning',
+    evidence:      { kind: 'structured', payload: 'results_exception' },
+    actions: [
+      {
+        kind:   'act',
+        key:    'results-exception/grant',
+        label:  'Grant Exception',
+        style:  'primary',
+        fields: [],
+      },
+      {
+        kind:  'act',
+        key:   'results-exception/decline',
+        label: 'Decline',
+        style: 'outline',
+        fields: [
+          { name: 'reason', label: 'Reason (sent to the organizers)', input: 'textarea', maxLength: 500, required: true },
         ],
       },
     ],

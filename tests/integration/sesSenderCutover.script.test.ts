@@ -76,7 +76,20 @@ interface World {
   grepFails?: boolean;
   /** chmod fails on the saved plan file: an unchecked command failing under errexit. */
   planChmodFails?: boolean;
+  /** The cutover log's "Delegation converged" value; null leaves no log at all. */
+  converged?: string | null;
+  /** The current time the run sees, in epoch seconds. */
+  now?: number;
+  /** What the public resolver names as footbag.org's nameservers. */
+  delegatedNs?: string[];
 }
+
+/** The Route 53 zone's own nameservers, as Terraform's output lists them. */
+const ZONE_NS = ['ns-1.awsdns-01.org', 'ns-2.awsdns-02.com', 'ns-3.awsdns-03.net', 'ns-4.awsdns-04.co.uk'];
+const CONVERGED = '2026-12-15T10:00Z';
+const CONVERGED_EPOCH = Date.parse('2026-12-15T10:00:00Z') / 1000;
+/** The first second the 25-hour wait after convergence is over. */
+const WAIT_OVER = CONVERGED_EPOCH + 90000;
 
 const CLOSING_REPORT_LIB = join(process.cwd(), 'scripts/lib/closing-report.sh');
 
@@ -150,7 +163,7 @@ function world(w: World): NodeJS.ProcessEnv {
       w.applyFails
         ? '  apply) exit 1 ;;'
         : `  apply) printf '%s' ${JSON.stringify(CANONICAL)} > ${JSON.stringify(join(state, 'sender'))} ;;`,
-      `  output) cat ${JSON.stringify(join(state, 'sender'))} ;;`,
+      `  output) if [[ " $* " == *" route53_name_servers "* ]]; then echo '${JSON.stringify(ZONE_NS)}'; else cat ${JSON.stringify(join(state, 'sender'))}; fi ;;`,
       'esac',
     ].join('\n'),
   );
@@ -214,6 +227,27 @@ function world(w: World): NodeJS.ProcessEnv {
     pathFront = `${chmodBin}:${pathFront}`;
   }
   const verifyEmail = stub('verify-email', log('verify-email'));
+  // A public resolver's answer for footbag.org's nameservers: the Route 53
+  // zone's own once the delegation has moved, the legacy pair before.
+  const dig = stub(
+    'dig',
+    `printf '%s.\\n' ${(w.delegatedNs ?? ZONE_NS).map((n) => JSON.stringify(n)).join(' ')}`,
+  );
+  const cutoverLog = join(dir, 'CUTOVER_LOG.md');
+  rmSync(cutoverLog, { force: true });
+  if (w.converged !== null) {
+    writeFileSync(
+      cutoverLog,
+      [
+        '### 4a. The zone move',
+        '',
+        '| Step | Value | By | Notes |',
+        '|---|---|---|---|',
+        `| Delegation converged | ${w.converged ?? CONVERGED} | | |`,
+        '',
+      ].join('\n'),
+    );
+  }
 
   const home = join(dir, 'home');
   mkdirSync(join(home, 'AWS'), { recursive: true });
@@ -234,6 +268,9 @@ function world(w: World): NodeJS.ProcessEnv {
     SENDER_CUTOVER_VERIFY_EMAIL_CMD: verifyEmail,
     SENDER_CUTOVER_EGRESS_CHECK: 'covered',
     SENDER_CUTOVER_TFVARS: tfvars,
+    SENDER_CUTOVER_DIG_BIN: dig,
+    SENDER_CUTOVER_LOG: cutoverLog,
+    SENDER_CUTOVER_NOW: String(w.now ?? WAIT_OVER),
   };
 }
 
@@ -286,6 +323,7 @@ describe('ses-sender-cutover.sh: a full move', () => {
     const r = run({});
     expect(r.status, r.out).toBe(0);
     expect(sequence(r.calls)).toEqual([
+      'pause --status',
       'pause --pause',
       'terraform plan',
       'terraform show',
@@ -336,6 +374,32 @@ describe('ses-sender-cutover.sh: a full move', () => {
 });
 
 describe('ses-sender-cutover.sh: refused before anything changes', () => {
+  // Defect caught: the sender moves while resolvers still read the legacy zone,
+  // so SES reads the domain's records from the wrong nameservers and can abandon
+  // it after the interim identity is already gone; or the wait is miscounted.
+  it('waits 90000 seconds from the recorded convergence, and on the delegation itself', () => {
+    const cases: [string, World, RegExp][] = [
+      ['one second early', { now: WAIT_OVER - 1 }, /89999 seconds ago; the sender move waits 90000 seconds/],
+      ['no time recorded', { converged: '' }, /reads '<empty>'/],
+      ['a time not in UTC', { converged: '2026-12-15 10:00' }, /not a UTC time/],
+      ['a time in the future', { converged: '2026-12-30T10:00Z' }, /in the future/],
+      ['no cutover log', { converged: null }, /no cutover log/],
+      ['not delegated', { delegatedNs: ['dns1.llic.net', 'dns2.llic.net'] }, /not delegated to the Route 53 zone/],
+    ];
+    for (const [name, w, why] of cases) {
+      const r = run(w);
+      expect(r.status, name).not.toBe(0);
+      expect(r.out, name).toMatch(why);
+      expect(sequence(r.calls), name).toEqual([]);
+      expect(r.tfvars, name).toBe(TFVARS_BEFORE);
+      expect(r.outbox, name).toBe('DRAINING');
+    }
+    const exact = run({ now: WAIT_OVER });
+    expect(exact.status, exact.out).toBe(0);
+    expect(exact.out).toMatch(/delegation converged: 2026-12-15T10:00Z, 90000 seconds ago/);
+    expect(exact.out).toContain('footbag.org is delegated to the Route 53 zone');
+  });
+
   // Defect caught: the interim identity is retired while the domain cannot yet
   // send, leaving production with no identity that authorises its mail.
   it('refuses while SES does not report the domain verified for sending', () => {
@@ -400,7 +464,7 @@ describe('ses-sender-cutover.sh: the plan, and where a stop leaves the outbox', 
       const r = run({ plan });
       expect(r.status).not.toBe(0);
       expect(r.out).toMatch(/REFUSING: the plan (carries changes beyond|does not retire)/);
-      expect(sequence(r.calls)).toEqual(['pause --pause', 'terraform plan', 'terraform show', 'pause --resume']);
+      expect(sequence(r.calls)).toEqual(['pause --status', 'pause --pause', 'terraform plan', 'terraform show', 'pause --resume']);
       expect(r.outbox).toBe('DRAINING');
       // A values file left holding the cutover would retire the interim
       // identity on the next routine apply while the host still sends as it.
@@ -410,12 +474,24 @@ describe('ses-sender-cutover.sh: the plan, and where a stop leaves the outbox', 
     }
   });
 
+  // Defect caught: an operator who paused the outbox on purpose before the move
+  // has it resumed by a stop before the apply, and queued mail drains while
+  // they believe it held; only a pause this run made is this run's to undo.
+  it('leaves an outbox the operator had already paused paused when it stops before the apply', () => {
+    const r = run({ outbox: 'PAUSED', plan: [...RETIREMENT, ['aws_lightsail_instance.web', 'update']] });
+    expect(r.status).not.toBe(0);
+    expect(r.out).toMatch(/REFUSING: the plan carries changes beyond/);
+    expect(sequence(r.calls)).toEqual(['pause --status', 'terraform plan', 'terraform show']);
+    expect(r.outbox).toBe('PAUSED');
+    expect(r.tfvars).toBe(TFVARS_BEFORE);
+  });
+
   // Defect caught: a failure after the identity was destroyed resumes the
   // outbox, and every queued message is refused at the drain as the old sender.
   it('leaves the outbox paused when a step after the apply fails, and names the resume point', () => {
     const r = run({ deployFails: true });
     expect(r.status).not.toBe(0);
-    expect(sequence(r.calls)).toEqual(['pause --pause', 'terraform plan', 'terraform show', 'terraform apply', 'deploy -k']);
+    expect(sequence(r.calls)).toEqual(['pause --status', 'pause --pause', 'terraform plan', 'terraform show', 'terraform apply', 'deploy -k']);
     expect(r.outbox).toBe('PAUSED');
     expect(r.out).toContain('LEFT PAUSED');
     expect(r.out).toContain('--from-step 4');
@@ -446,6 +522,28 @@ describe('ses-sender-cutover.sh: the plan, and where a stop leaves the outbox', 
     expect(sequence(drained.calls).slice(0, 3)).toEqual(['pause --status', 'pause --pause', 'deploy -k']);
   });
 
+  // Defect caught: a run stopped just after its apply landed names step 2 as
+  // the resume point, and the resumed run then refuses the empty plan and names
+  // step 2 again, so the move can only be finished by guessing a later step;
+  // or an empty plan with the retirement not applied is waved through.
+  it('resumes at step 2 after the apply landed, carrying on without re-applying', () => {
+    writeFileSync(tfvars, TFVARS_BEFORE.replace(`ses_sender_identity = "${INTERIM}"`, `ses_sender_identity = "${CANONICAL}"`)
+      .replace(`  "${INTERIM}",`, `  "${CANONICAL}",`) + 'ses_sender_on_domain_identity = true\n');
+    const r = run({ outbox: 'PAUSED', stateSender: CANONICAL, plan: [] }, ['--from-step', '2'], []);
+    expect(r.status, r.out).toBe(0);
+    expect(sequence(r.calls)).toEqual([
+      'pause --status', 'terraform plan', 'terraform show', 'deploy -k', 'verify-host-env', 'verify-email', 'pause --resume',
+    ]);
+    expect(r.out).toContain('the retirement was already applied');
+
+    rmSync(calls, { force: true });
+    const notApplied = run({ outbox: 'PAUSED', stateSender: INTERIM, plan: [] }, ['--from-step', '2'], []);
+    expect(notApplied.status).not.toBe(0);
+    expect(notApplied.out).toMatch(/REFUSING: the plan does not retire the interim identity/);
+    expect(sequence(notApplied.calls)).not.toContain('terraform apply');
+    expect(sequence(notApplied.calls)).not.toContain('deploy -k');
+  });
+
   // Defect caught: a finished cutover is run again and pauses live mail, or a
   // half-finished one is reported finished.
   it('reports a finished cutover as done and changes nothing', () => {
@@ -474,7 +572,7 @@ describe('ses-sender-cutover.sh: the plan, and where a stop leaves the outbox', 
     rmSync(calls, { force: true });
     const unapplied = run({ stateSender: INTERIM });
     expect(unapplied.out).not.toContain('Already done');
-    expect(sequence(unapplied.calls).slice(0, 2)).toEqual(['pause --pause', 'terraform plan']);
+    expect(sequence(unapplied.calls).slice(0, 3)).toEqual(['pause --status', 'pause --pause', 'terraform plan']);
   });
 });
 
@@ -545,7 +643,7 @@ describe('ses-sender-cutover.sh: every problem the run met is in its closing rep
   it('refuses the apply when the plan could not be compared with the retirement', () => {
     const r = run({ grepFails: true });
     expect(r.status).not.toBe(0);
-    expect(sequence(r.calls)).toEqual(['pause --pause', 'terraform plan', 'terraform show', 'pause --resume']);
+    expect(sequence(r.calls)).toEqual(['pause --status', 'pause --pause', 'terraform plan', 'terraform show', 'pause --resume']);
     expect(r.outbox).toBe('DRAINING');
     expect(r.tfvars).toBe(TFVARS_BEFORE);
     expect(listed(r.out, 'Errors')).toMatch(/plan/);
@@ -557,7 +655,7 @@ describe('ses-sender-cutover.sh: every problem the run met is in its closing rep
   it('resumes the outbox and restores the values file when an unchecked command fails before the apply', () => {
     const r = run({ planChmodFails: true });
     expect(r.status).not.toBe(0);
-    expect(sequence(r.calls)).toEqual(['pause --pause', 'pause --resume']);
+    expect(sequence(r.calls)).toEqual(['pause --status', 'pause --pause', 'pause --resume']);
     expect(r.outbox).toBe('DRAINING');
     expect(r.tfvars).toBe(TFVARS_BEFORE);
     expect(listed(r.out, 'Errors')).not.toBe('');

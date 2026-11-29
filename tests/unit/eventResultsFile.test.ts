@@ -1,8 +1,9 @@
 /**
  * Reading an organizer's results file into what committing it would write:
  * the file is refused when it is not well formed as results, ties are shared
- * places that skip the places they take up, every name must match exactly one
- * confirmed registration or the file is refused naming its rows, and a division the
+ * places that skip the places they take up, a name that matches no confirmed
+ * registration is held until the organizer accepts that row by name only, a
+ * name that matches several is refused naming its row, and a division the
  * event did not advertise is written only once the organizer confirms it ran.
  */
 import { describe, it, expect } from 'vitest';
@@ -17,7 +18,7 @@ const ANNA: ResultsCandidate = { registrationId: 'r-anna', memberId: 'm-anna', d
 const BEN: ResultsCandidate = { registrationId: 'r-ben', memberId: 'm-ben', displayName: 'Ben Ito', historicalPersonId: null };
 const CARA: ResultsCandidate = { registrationId: 'r-cara', memberId: 'm-cara', displayName: 'Cara Diaz', historicalPersonId: null };
 
-const NONE: ResultsDecisions = { ties: new Set(), newDivisions: new Set() };
+const NONE: ResultsDecisions = { ties: new Set(), newDivisions: new Set(), accepted: new Set() };
 const HEADER = 'division,category,place,player,partner,score\n';
 
 function read(body: string, decisions: Partial<ResultsDecisions> = {}, divisions = [SINGLES, DOUBLES]) {
@@ -65,23 +66,71 @@ describe('readResultsFile', () => {
     expect(read(body(5), { ties: tie }).committable).toBe(true);
   });
 
-  it('refuses a name that matches no registration, or more than one, naming each such row', () => {
-    // A result saved as a bare name would credit nobody; the organizer must be told which rows to correct.
+  it('holds a name that matches no registration until the organizer accepts that row, and accepts none by default', () => {
+    // Defect caught: an unregistered name is published unseen, or a careless
+    // Publish lets it through without the organizer choosing it.
+    const body = 'Open Singles Footbag Net,,1,Dana Walkup,,\nOpen Singles Footbag Net,,2,Anna Ångström,,\n';
+    const first = read(body);
+    expect(first.committable).toBe(false);
+    expect(first.unmatched).toEqual([{ key: `2|${foldName('Dana Walkup')}`, line: 2, name: 'Dana Walkup', accepted: false }]);
+    expect(first.acceptedCount).toBe(0);
+    expect(first.problems.join(' ')).toContain('row 2 (Dana Walkup)');
+    expect(first.problems.join(' ')).not.toContain('row 3');
+    const accepted = read(body, { accepted: new Set([first.unmatched[0].key]) });
+    expect(accepted.committable).toBe(true);
+    expect(accepted.problems).toEqual([]);
+    expect(accepted.acceptedCount).toBe(1);
+    const [dana, anna] = accepted.groups[0].placements.map((p) => p.competitors[0]);
+    expect(dana).toEqual({ name: 'Dana Walkup', match: null, accepted: true });
+    expect(anna).toMatchObject({ accepted: false, match: { memberId: 'm-anna' } });
+  });
+
+  it('refuses a name that matches more than one registration even when an acceptance is posted for it', () => {
+    // Defect caught: a crafted acceptance lets a result through that cannot
+    // say which of two members it belongs to.
     const twins = [ANNA, BEN, { ...BEN, registrationId: 'r-ben2', memberId: 'm-ben2' }];
     const out = readResultsFile(
-      `${HEADER}Open Singles Footbag Net,,1,Ben Ito,,\nOpen Singles Footbag Net,,2,Dana Non-Member,,\nOpen Singles Footbag Net,,3,Anna Ångström,,\n`,
-      [SINGLES], twins, NONE,
+      `${HEADER}Open Singles Footbag Net,,1,Ben Ito,,\nOpen Singles Footbag Net,,2,Anna Ångström,,\n`,
+      [SINGLES], twins, { ...NONE, accepted: new Set([`2|${foldName('Ben Ito')}`]) },
     );
-    expect(out.groups[0].placements.map((p) => p.competitors[0].match?.memberId ?? null)).toEqual([null, null, 'm-anna']);
     expect(out.committable).toBe(false);
-    const said = out.problems.join(' ');
-    expect(said).toContain('row 2 (Ben Ito)');
-    expect(said).toContain('row 3 (Dana Non-Member)');
-    expect(said).not.toContain('row 4');
-    // A doubles partner is matched the same way as the player.
-    const partner = read('Open Doubles Footbag Net,,1,Anna Ångström,Pat Partner,\n', {}, [DOUBLES]);
-    expect(partner.committable).toBe(false);
-    expect(partner.problems.join(' ')).toContain('row 2 (Pat Partner)');
+    expect(out.unmatched).toEqual([]);
+    expect(out.acceptedCount).toBe(0);
+    expect(out.groups[0].placements[0].competitors[0]).toEqual({ name: 'Ben Ito', match: null, accepted: false });
+    expect(out.problems.join(' ')).toContain('row 2 (Ben Ito)');
+  });
+
+  it('accepts only the row and name a decision names: a decision for another row or another name accepts nothing', () => {
+    // Defect caught: a tick meant for one row lands on another, or survives
+    // an edited file whose row now names someone else.
+    const body = 'Open Singles Footbag Net,,1,Dana Walkup,,\nOpen Singles Footbag Net,,2,Eli Walkup,,\n';
+    const wrongRow = read(body, { accepted: new Set([`3|${foldName('Dana Walkup')}`]) });
+    expect(wrongRow.committable).toBe(false);
+    expect(wrongRow.acceptedCount).toBe(0);
+    const wrongName = read(body, { accepted: new Set([`2|${foldName('Eli Walkup')}`]) });
+    expect(wrongName.acceptedCount).toBe(0);
+    const oneOfTwo = read(body, { accepted: new Set([`2|${foldName('Dana Walkup')}`]) });
+    expect(oneOfTwo.committable).toBe(false);
+    expect(oneOfTwo.unmatched.map((u) => u.accepted)).toEqual([true, false]);
+    expect(oneOfTwo.problems.join(' ')).toContain('row 3 (Eli Walkup)');
+    expect(oneOfTwo.problems.join(' ')).not.toContain('row 2 (Dana Walkup)');
+    // The fold keeps a re-cased name in the same row accepted.
+    expect(read(body.replace('Dana Walkup', 'dana  walkup'), { accepted: new Set([`2|${foldName('Dana Walkup')}`]) }).acceptedCount).toBe(1);
+  });
+
+  it('flags an unmatched doubles partner with a decision of its own, apart from the matched player', () => {
+    // Defect caught: accepting a doubles row by name strips the registered
+    // player's member link, or a partner slips through on the player's match.
+    const body = 'Open Doubles Footbag Net,,1,Anna Ångström,Pat Partner,\n';
+    const held = read(body, {}, [DOUBLES]);
+    expect(held.committable).toBe(false);
+    expect(held.unmatched.map((u) => u.key)).toEqual([`2|${foldName('Pat Partner')}`]);
+    expect(held.problems.join(' ')).toContain('row 2 (Pat Partner)');
+    const ok = read(body, { accepted: new Set([`2|${foldName('Pat Partner')}`]) }, [DOUBLES]);
+    expect(ok.committable).toBe(true);
+    expect(ok.groups[0].placements[0].competitors.map((c) => [c.match?.memberId ?? null, c.accepted])).toEqual([
+      ['m-anna', false], [null, true],
+    ]);
   });
 
   it('holds a division the event did not advertise until the organizer confirms it ran, and needs its category', () => {

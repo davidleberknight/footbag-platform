@@ -28,6 +28,10 @@
 # WHAT IT REFUSES.
 #
 #   - Any environment but production. The domain identity exists only there.
+#   - A run less than 25 hours after the cutover log's "Delegation converged"
+#     time, or while a public resolver does not name the Route 53 zone's own
+#     nameservers for the domain: SES reads the nameserver set resolvers cache,
+#     and can abandon a domain whose records it reads from the old zone.
 #   - A run while SES does not report footbag.org verified for sending with its
 #     DKIM records verified, or while the domain's bounce and complaint topics are
 #     not attached or its feedback forwarding is still on.
@@ -71,8 +75,11 @@
 #   SENDER_CUTOVER_AWS_BIN, SENDER_CUTOVER_TF_BIN, SENDER_CUTOVER_PAUSE_CMD,
 #   SENDER_CUTOVER_DEPLOY_CMD,
 #   SENDER_CUTOVER_VERIFY_HOST_ENV_CMD, SENDER_CUTOVER_VERIFY_EMAIL_CMD,
-#   SENDER_CUTOVER_EGRESS_CHECK (skips the firewall read, with the verdict given)
-#   and SENDER_CUTOVER_TFVARS (a values file in place of the environment's).
+#   SENDER_CUTOVER_EGRESS_CHECK (skips the firewall read, with the verdict given),
+#   SENDER_CUTOVER_TFVARS (a values file in place of the environment's),
+#   SENDER_CUTOVER_LOG (a cutover log in place of the private checkout's),
+#   SENDER_CUTOVER_NOW (the current time, in epoch seconds) and
+#   SENDER_CUTOVER_DIG_BIN.
 set -euo pipefail
 
 TARGET=""
@@ -86,6 +93,8 @@ source "${REPO_ROOT}/scripts/lib/host-env-remote.sh"
 source "${REPO_ROOT}/scripts/lib/egress-allowlist.sh"
 # shellcheck source=lib/terraform-output.sh
 source "${REPO_ROOT}/scripts/lib/terraform-output.sh"
+# shellcheck source=lib/delegation-converged.sh
+source "${REPO_ROOT}/scripts/lib/delegation-converged.sh"
 # The one closing report. The deploy, the host check and every other child on the
 # library report into it, so a warning a child printed mid-stream is listed at
 # the end of this run rather than scrolling past its success line.
@@ -110,11 +119,14 @@ DEPLOY_CMD="${SENDER_CUTOVER_DEPLOY_CMD:-$REPO_ROOT/deploy_to_aws.sh}"
 DEPLOY_ARGS=(-k)
 VERIFY_HOST_ENV_CMD="${SENDER_CUTOVER_VERIFY_HOST_ENV_CMD:-$REPO_ROOT/scripts/verify-host-env.sh}"
 VERIFY_EMAIL_CMD="${SENDER_CUTOVER_VERIFY_EMAIL_CMD:-$REPO_ROOT/scripts/verify-prod-email.sh}"
+DIG_BIN="${SENDER_CUTOVER_DIG_BIN:-dig}"
+LOG_PATH="${SENDER_CUTOVER_LOG:-${REPO_ROOT}/footbag_private_repo/cutover/CUTOVER_LOG.md}"
 
 for seam in SENDER_CUTOVER_AWS_BIN SENDER_CUTOVER_TF_BIN SENDER_CUTOVER_PAUSE_CMD \
     SENDER_CUTOVER_DEPLOY_CMD \
     SENDER_CUTOVER_VERIFY_HOST_ENV_CMD SENDER_CUTOVER_VERIFY_EMAIL_CMD \
-    SENDER_CUTOVER_EGRESS_CHECK SENDER_CUTOVER_TFVARS; do
+    SENDER_CUTOVER_EGRESS_CHECK SENDER_CUTOVER_TFVARS \
+    SENDER_CUTOVER_LOG SENDER_CUTOVER_NOW SENDER_CUTOVER_DIG_BIN; do
   if [[ -n "${!seam:-}" ]]; then
     echo "SYNTHETIC: ${seam}='${!seam}' -- this run proves nothing about the estate." >&2
   fi
@@ -213,8 +225,9 @@ echo "  ses_sender_on_domain_identity = ${RETIRE_FLAG:-<absent>}"
 echo ""
 
 if (( DRY_RUN )); then
-  echo "A dry run checks nothing. A real run first refuses unless SES reports $DOMAIN"
-  echo "verified for sending with its bounce and complaint topics attached, then runs:"
+  echo "A dry run checks nothing. A real run first refuses until 25 hours after the"
+  echo "delegation converged, and unless SES reports $DOMAIN verified for sending"
+  echo "with its bounce and complaint topics attached, then runs:"
   echo "  1. Rewrite the sender, the permitted From list and ses_sender_on_domain_identity"
   echo "     in $TFVARS_PATH (diff shown, APPLY), pause the outbox, write the file"
   echo "  2. terraform -chdir=$TF_DIR plan, refuse anything beyond retiring the interim"
@@ -353,6 +366,13 @@ if ! command -v jq >/dev/null 2>&1; then
 fi
 # The last non-blank line of a tool's output, for the closing report.
 last_line() { grep -v '^[[:space:]]*$' <<< "$1" | tail -n 1 || [[ $? == 1 ]]; }
+delegation_wait_over "$LOG_PATH" "the sender move" "${SENDER_CUTOVER_NOW:-$(date -u +%s)}"
+if ! tf_output_read "$TF_DIR" route53_name_servers --json; then
+  cr_error "REFUSING: could not read the footbag.org zone's nameservers from Terraform."
+  tf_output_explain "$TF_DIR" route53_name_servers
+  exit 1
+fi
+delegation_points_at_zone "the sender move" "$DIG_BIN" "$TF_OUTPUT_VALUE"
 domain_json=""
 if ! domain_json="$("$AWS_BIN" sesv2 get-email-identity --email-identity "$DOMAIN" \
     --region "$REGION" --output json 2>&1)"; then
@@ -498,12 +518,22 @@ if (( FROM_STEP <= 1 )); then
     fi
   fi
 
-  outbox --pause || cr_die "the outbox could not be paused (${OUTBOX_SAID}); nothing else was changed."
-  if [[ "$OUTBOX_STATE" != "PAUSED" ]]; then
-    cr_error "the outbox did not read back PAUSED; nothing else was changed."
-    exit 1
+  # An outbox already paused was paused by someone else, on purpose, and a stop
+  # before the apply must leave it so; only a pause this run makes is its own to
+  # undo. The flag is set before the pause, so an interrupt landing between the
+  # pause and the flag still resumes the outbox this run paused.
+  outbox --status >/dev/null \
+    || cr_die "the outbox state could not be read (${OUTBOX_SAID}); nothing was changed."
+  if [[ "$OUTBOX_STATE" == "PAUSED" ]]; then
+    echo "  The outbox was already paused before this run; a stop before the apply leaves it paused."
+  else
+    PAUSED_BY_RUN=1
+    outbox --pause || cr_die "the outbox could not be paused (${OUTBOX_SAID}); nothing else was changed."
+    if [[ "$OUTBOX_STATE" != "PAUSED" ]]; then
+      cr_error "the outbox did not read back PAUSED; nothing else was changed."
+      exit 1
+    fi
   fi
-  PAUSED_BY_RUN=1
   if ! cmp -s "$TFVARS_PATH" "$TFVARS_TMP"; then
     # Mode 600, like the file it copies: the values file carries operator CIDRs.
     TFVARS_BACKUP="$(mktemp "${TMPDIR:-/tmp}/footbag-sender-cutover-backup.XXXXXX")"
@@ -576,24 +606,37 @@ if (( FROM_STEP <= 2 )); then
     echo "  Apply those on their own first, through scripts/terraform-apply.sh. Nothing was applied." >&2
     stop 2
   fi
-  if [[ -n "$missing" ]]; then
+  # A resume after the apply landed (a stop just after it, or an interrupt)
+  # plans nothing, which is not a plan short of the retirement: the retirement
+  # is done when Terraform's state already holds the canonical sender. The run
+  # carries on to the deploy rather than refusing and naming step 2 again.
+  RETIRED_ALREADY=0
+  if [[ "$(printf '%s\n' "$changes" | grep -c -v '^$' || [[ $? == 1 ]])" == 0 ]] \
+     && tf_output_read "$TF_DIR" ses_sender_identity && [[ "$TF_OUTPUT_VALUE" == "$CANONICAL_SENDER" ]]; then
+    RETIRED_ALREADY=1
+    echo "The plan is empty and Terraform already holds $CANONICAL_SENDER: the retirement"
+    echo "was applied by an earlier run. Nothing is re-applied."
+    cr_proved "the retirement was already applied; nothing was re-applied"
+  elif [[ -n "$missing" ]]; then
     cr_error "REFUSING: the plan does not retire the interim identity; missing: $(paste -sd ',' - <<< "$missing" | sed 's/,/, /g')"
     printf '%s\n' "$missing" | sed 's/^/  /' >&2
     echo "  Check the values file. Nothing was applied." >&2
     stop 2
   fi
-  echo ""
-  echo "The plan retires the interim identity and its two notification settings, and"
-  echo "updates the send policy. Nothing else."
-  echo ""
-  if ! confirm_from_tty "Type 'APPLY' to apply this plan: " "APPLY"; then
-    cr_error "Aborted before the apply."
-    stop 2
-  fi
-  APPLY_STARTED=1
-  if ! "$TF_BIN" -chdir="$TF_DIR" apply -input=false "$TF_PLAN"; then
-    cr_error "terraform apply failed (its own lines above say why)."
-    stop 2
+  if (( ! RETIRED_ALREADY )); then
+    echo ""
+    echo "The plan retires the interim identity and its two notification settings, and"
+    echo "updates the send policy. Nothing else."
+    echo ""
+    if ! confirm_from_tty "Type 'APPLY' to apply this plan: " "APPLY"; then
+      cr_error "Aborted before the apply."
+      stop 2
+    fi
+    APPLY_STARTED=1
+    if ! "$TF_BIN" -chdir="$TF_DIR" apply -input=false "$TF_PLAN"; then
+      cr_error "terraform apply failed (its own lines above say why)."
+      stop 2
+    fi
   fi
   echo ""
 fi

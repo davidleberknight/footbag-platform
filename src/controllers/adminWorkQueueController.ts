@@ -13,7 +13,7 @@ import { redirectWithOutcome } from '../lib/actionOutcome';
 import { z } from 'zod';
 import { parseFormBody, formText, formOptionalText, formCheckbox } from '../lib/parseFormBody';
 import { broadcastService, type AnnouncementDecisionResult } from '../services/broadcastService';
-import { eventService, type SanctionDecisionResult } from '../services/eventService';
+import { eventService, type ResultsExceptionDecisionResult, type SanctionDecisionResult } from '../services/eventService';
 import { WORK_QUEUE_TOPICS, WORK_QUEUE_TOPIC_KEYS, type WorkQueueTopic } from '../services/workQueueTaskTypes';
 import { parsePickIntent } from '../services/memberPicker';
 
@@ -78,6 +78,8 @@ const approveAnnouncementForm = z.object({
 const sendBackForm = z.object({ comment: formText('Note to the member'), ...listFields });
 const approveSanctionForm = z.object({ note: formOptionalText('Note'), ...listFields });
 const rejectSanctionForm = z.object({ reason: formText('Reason'), ...listFields });
+const grantExceptionForm = z.object({ ...listFields });
+const declineExceptionForm = z.object({ reason: formText('Reason'), ...listFields });
 // One owner choice per area; an empty value is No owner. The service decides
 // whether each choice is a current administrator. The fields come from the area
 // registry, so a new area's choice is read by the save the day the page offers it.
@@ -193,7 +195,7 @@ function redirectAnnouncementDecision(
 function redirectSanctionDecision(
   req: Request,
   res: Response,
-  result: SanctionDecisionResult,
+  result: SanctionDecisionResult | ResultsExceptionDecisionResult,
   form: ListForm,
 ): void {
   if (result.status === 'already_held') {
@@ -733,6 +735,32 @@ export const adminWorkQueueController = {
         queueItemId,
         adminMemberId: req.user!.userId,
         reason: form.reason,
+      });
+      redirectSanctionDecision(req, res, result, form);
+    } catch (err) {
+      announcementDecisionError(err, req, res, next, queueItemId);
+    }
+  },
+
+  /** POST /admin/work-queue/:id/results-exception/grant */
+  resultsExceptionGrant(req: Request, res: Response, next: NextFunction): void {
+    const queueItemId = req.params['id'] ?? '';
+    try {
+      const form = read(grantExceptionForm, req);
+      const result = eventService.grantResultsException({ queueItemId, adminMemberId: req.user!.userId });
+      redirectSanctionDecision(req, res, result, form);
+    } catch (err) {
+      announcementDecisionError(err, req, res, next, queueItemId);
+    }
+  },
+
+  /** POST /admin/work-queue/:id/results-exception/decline */
+  resultsExceptionDecline(req: Request, res: Response, next: NextFunction): void {
+    const queueItemId = req.params['id'] ?? '';
+    try {
+      const form = read(declineExceptionForm, req);
+      const result = eventService.declineResultsException({
+        queueItemId, adminMemberId: req.user!.userId, reason: form.reason,
       });
       redirectSanctionDecision(req, res, result, form);
     } catch (err) {

@@ -214,6 +214,11 @@ CREATE TABLE events (
   cancel_reason          TEXT,
   canceled_by_member_id  TEXT REFERENCES members(id),
 
+  -- Set when an organizer of an unsanctioned event says it did not take place,
+  -- which meets its results obligation without results. NULL otherwise.
+  not_held_at            TEXT,
+  not_held_by_member_id  TEXT REFERENCES members(id),
+
   hashtag_tag_id TEXT NOT NULL REFERENCES tags(id),
 
   -- The event's optional cover photo, shown at the top of its page and on its
@@ -3452,6 +3457,79 @@ BEGIN
   SELECT RAISE(ABORT, 'event_registration_reminder_sent rows are immutable (append-only dedup ledger)');
 END;
 
+-- ---------------------------------------------------------------------------
+-- event_results_exceptions: an organizer's request that IFPA excuse one division
+-- of a sanctioned event from the results requirement, and the administrator's
+-- decision on it. A granted row counts as that division's results in the shared
+-- results test. A division holds at most one request waiting or granted; a
+-- declined one may be asked again. The rows go with their division or event.
+-- ---------------------------------------------------------------------------
+CREATE TABLE event_results_exceptions (
+  id         TEXT PRIMARY KEY,
+  created_at TEXT NOT NULL,
+  created_by TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  updated_by TEXT NOT NULL,
+  version    INTEGER NOT NULL DEFAULT 1,
+
+  event_id      TEXT NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+  discipline_id TEXT NOT NULL REFERENCES event_disciplines(id) ON DELETE CASCADE,
+  requested_by_member_id TEXT NOT NULL REFERENCES members(id),
+  -- The organizer's reason, shown to the deciding administrator.
+  request_reason TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'requested'
+    CHECK (status IN ('requested', 'granted', 'declined')),
+  decided_at           TEXT,
+  decided_by_member_id TEXT REFERENCES members(id),
+  -- The administrator's reason for a decline, sent to the organizers.
+  decline_reason TEXT,
+  CHECK ((status = 'requested') = (decided_at IS NULL)),
+  CHECK (status = 'declined' OR decline_reason IS NULL)
+);
+
+CREATE UNIQUE INDEX ux_event_results_exceptions_live
+  ON event_results_exceptions(discipline_id)
+  WHERE status IN ('requested', 'granted');
+CREATE INDEX idx_event_results_exceptions_event ON event_results_exceptions(event_id);
+
+-- ---------------------------------------------------------------------------
+-- event_results_reminder_sent: one row each time the daily worker enqueues a
+-- results reminder to an organizer, so each organizer receives each reminder
+-- once per event, a missed day still sends and a repeat run sends nothing.
+-- reminder is 'due' (before the 20-day deadline; the only one an unsanctioned
+-- event gets) or 'overdue' (a sanctioned event, from the day after it).
+-- event_id carries no foreign key: an event that took no registrations and has
+-- no results may still be deleted, and a reference from this append-only
+-- ledger would block that delete.
+-- ---------------------------------------------------------------------------
+CREATE TABLE event_results_reminder_sent (
+  id         TEXT PRIMARY KEY,
+  created_at TEXT NOT NULL,
+  created_by TEXT NOT NULL,
+
+  event_id  TEXT NOT NULL,
+  member_id TEXT NOT NULL REFERENCES members(id),
+  reminder  TEXT NOT NULL CHECK (reminder IN ('due', 'overdue')),
+  sent_at   TEXT NOT NULL
+);
+
+CREATE UNIQUE INDEX ux_event_results_reminder_sent
+  ON event_results_reminder_sent(event_id, member_id, reminder);
+
+-- Append-only: any UPDATE or DELETE breaks the dedup and risks reminding an
+-- organizer twice.
+CREATE TRIGGER trg_event_results_reminder_sent_no_update
+BEFORE UPDATE ON event_results_reminder_sent
+BEGIN
+  SELECT RAISE(ABORT, 'event_results_reminder_sent rows are immutable (append-only dedup ledger)');
+END;
+
+CREATE TRIGGER trg_event_results_reminder_sent_no_delete
+BEFORE DELETE ON event_results_reminder_sent
+BEGIN
+  SELECT RAISE(ABORT, 'event_results_reminder_sent rows are immutable (append-only dedup ledger)');
+END;
+
 -- =============================================================================
 -- SECTION 19: ACCOUNT TOKENS
 -- =============================================================================
@@ -3709,6 +3787,7 @@ VALUES
 --   email_outbox_paused             0=outbox worker draining, 1=paused (admin toggle)
 --   payments_paused                 0=membership purchases open, 1=paused (admin kill-switch)
 --   event_registration_reminder_days Days before event start to send registration reminder
+--   event_results_reminder_days      Days before the 20-day results deadline to remind organizers
 --   member_cleanup_grace_days       Grace days after soft-delete before PII purge job runs
 --   unfinished_account_cleanup_days Idle days after which an unfinished account is deleted
 --   payment_retention_days          Payment record compliance retention window
@@ -3825,6 +3904,15 @@ VALUES
    'event_registration_reminder_days', '7',
    '2000-01-01T00:00:00.000Z',
    'Days before event start to send registration reminder email (default: 7 days).',
+   NULL
+  ),
+
+  (
+   'seed-event-results-reminder-days',
+   '2000-01-01T00:00:00.000Z',
+   'event_results_reminder_days', '5',
+   '2000-01-01T00:00:00.000Z',
+   'Days before an event''s 20-day results deadline to remind its organizers (default: 5 days).',
    NULL
   ),
 

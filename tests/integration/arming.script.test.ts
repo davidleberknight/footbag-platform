@@ -983,6 +983,43 @@ describe('production-live-marker.sh — refusals and plan', () => {
   });
 });
 
+describe('typed-ahead input never answers an arming or marker confirmation', () => {
+  // Defect caught: a line typed while the script was still reading AWS or the
+  // host, or pasted together with the command, answers APPLY (or yes) to a
+  // switch, disarm or go-live prompt before the operator has read it. These
+  // prompts are asked only at a real terminal, which a test cannot attach, so
+  // the discard is read from the shipped file: every confirmation read is
+  // preceded, across its own prompt lines, by the shared discard.
+  const CONFIRM_READ = /^\s*read -r (TYPED|CONFIRM|COVERED)$/;
+  const PROMPT_LINE = /^\s*(printf |echo |if |else$|fi$)/;
+
+  it.each([
+    { file: ARMING, expected: 8 },
+    { file: MARKER, expected: 1 },
+  ])('$file discards pending input before each of its $expected confirmations', ({ file, expected }) => {
+    const lines = readFileSync(file, 'utf8').split('\n');
+    const reads = lines.flatMap((l, i) => (CONFIRM_READ.test(l) ? [i] : []));
+    expect(reads.length, 'every confirmation read is found').toBe(expected);
+    for (const at of reads) {
+      let i = at - 1;
+      while (i >= 0 && PROMPT_LINE.test(lines[i])) i -= 1;
+      expect(lines[i], `${file}:${at + 1}: the discard sits directly above this prompt`).toMatch(/^\s*tty_discard_pending$/);
+    }
+  });
+
+  it('both scripts load the shared discard helper before using it', () => {
+    const arming = readFileSync(ARMING, 'utf8');
+    const hostEnv = readFileSync(join(process.cwd(), 'scripts/lib/host-env-remote.sh'), 'utf8');
+    expect(arming).toMatch(/^source "\$\{REPO_ROOT\}\/scripts\/lib\/host-env-remote\.sh"$/m);
+    expect(hostEnv).toMatch(/^source "\$\{HOST_ENV_LIB_DIR\}\/terminal\.sh"$/m);
+    const marker = readFileSync(MARKER, 'utf8').split('\n');
+    const loadedAt = marker.findIndex((l) => /^source "\$SCRIPT_DIR\/lib\/terminal\.sh"$/.test(l));
+    const usedAt = marker.findIndex((l) => /^\s*tty_discard_pending$/.test(l));
+    expect(loadedAt, 'the marker script loads the shared terminal helpers').toBeGreaterThan(-1);
+    expect(loadedAt).toBeLessThan(usedAt);
+  });
+});
+
 /**
  * What the deploy step does with the firewall check's answer, run rather than
  * read.
@@ -1019,6 +1056,7 @@ function runEgressCheck(
     harness,
     [
       'set -euo pipefail',
+      `source ${JSON.stringify(join(process.cwd(), 'scripts/lib/terminal.sh'))}`,
       'TARGET=production',
       'SSH_ALIAS=footbag-production',
       'egress_allowlist_check() {',

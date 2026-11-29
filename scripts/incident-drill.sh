@@ -207,6 +207,8 @@ ANSWER=""
 ask_line() {
   ANSWER=""
   while [[ -z "$ANSWER" ]]; do
+    # A line typed before the question was shown is not an answer to it.
+    tty_discard_pending
     printf '%s ' "$1" > /dev/tty
     IFS= read -r ANSWER < /dev/tty || cr_die "the terminal closed while a question was open"
   done

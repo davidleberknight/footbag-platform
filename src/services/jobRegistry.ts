@@ -108,6 +108,12 @@ export const JOBS: readonly JobDefinition[] = [
     run: (ctx) => operationsPlatformService.runEventRegistrationReminders(ctx.now),
   },
   {
+    name: 'SYS_Send_Event_Results_Reminders',
+    cadence: { kind: 'daily' },
+    runRetentionDays: fixedDays(DEFAULT_RUN_RETENTION_DAYS),
+    run: (ctx) => operationsPlatformService.runEventResultsReminders(ctx.now),
+  },
+  {
     name: 'SYS_Close_Event_Registration',
     // Hourly, so registration reads as closed within the hour its cutoff day ends.
     cadence: { kind: 'interval', everyMs: () => HOUR_MS },

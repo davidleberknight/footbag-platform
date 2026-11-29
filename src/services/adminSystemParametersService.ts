@@ -146,6 +146,15 @@ const SECTIONS: SectionSpec[] = [
         defaultValue: 7,
         helpText: 'How long before an event starts each confirmed registrant is reminded of it. Each registrant is reminded once.',
       },
+      {
+        key: 'event_results_reminder_days',
+        label: 'Event results reminder',
+        unit: 'days before the results deadline',
+        min: 1,
+        max: 19,
+        defaultValue: 5,
+        helpText: 'How long before an event\'s 20-day results deadline each of its organizers is reminded to upload the results. A sanctioned event\'s organizers get a second reminder the day after the deadline if results are still missing.',
+      },
     ],
   },
   {

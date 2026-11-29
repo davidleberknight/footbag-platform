@@ -236,7 +236,13 @@ function writeAwsStub(): void {
     '      printf "%s\\n" "${ks:-None}"; fi ;;',
     // The production email switch: its value and when it last changed, as
     // --query 'Parameter.[Value,LastModifiedDate]' --output text renders them.
-    '  get-parameter) printf "%s\\t%s\\n" "${EMAIL_VALUE-dark}" "${EMAIL_CHANGED:-2026-10-01T00:00:00.000000+00:00}" ;;',
+    // The production-live marker, as --query Parameter.Value --output text
+    // renders it, and a read of it that fails.
+    '  get-parameter)',
+    '    if [[ "$(arg --name "$@")" == */production_live ]]; then',
+    '      [[ -n "${LIVE_FAIL:-}" ]] && { echo "An error occurred (AccessDeniedException) when calling the GetParameter operation: stub" >&2; exit 254; }',
+    '      printf "%s\\n" "${LIVE_VALUE-false}"',
+    '    else printf "%s\\t%s\\n" "${EMAIL_VALUE-dark}" "${EMAIL_CHANGED:-2026-10-01T00:00:00.000000+00:00}"; fi ;;',
     '  head-object)',
     '    k="$(arg --key "$@")"; r="$(grep -F "$k"$\'\\t\' "$S/bucket")" || { echo "An error occurred (404) when calling the HeadObject operation: Not Found" >&2; exit 254; }',
     '    cut -f2,3 <<< "$r" ;;',
@@ -1369,6 +1375,46 @@ describe.skipIf(!HAS_PTY_DRIVER)('restore-host.sh on production, the email switc
     expect(r.out).toContain('production email reads dark, and has since before the automatic snapshot of 2026-10-26');
     expect(r.out).toContain("Type 'APPLY' to restore production");
     expect(mutatingCalls()).toEqual([]);
+  });
+});
+
+describe.skipIf(!HAS_PTY_DRIVER)('restore-host.sh on production, the live marker', () => {
+  it.each([
+    ['reads true', { LIVE_VALUE: 'true' }, /REFUSING: production is live \(\/footbag\/production\/app\/production_live reads true\).*--live-recovery/],
+    // Anything but the one safe value is live: a stale or hand-written value
+    // cannot pass the guard.
+    ['reads a value it never holds', { LIVE_VALUE: 'unknown' }, /REFUSING: production is live .*reads unknown/],
+    ['cannot be read', { LIVE_FAIL: '1' }, /REFUSING: could not read \/footbag\/production\/app\/production_live \(.*AccessDeniedException.*\), so whether production is live is unknown/],
+  ])('refuses before changing anything when the marker %s and no recovery was asked for', (_label, extra, message) => {
+    // Defect caught: a drill or a resumed sitting replacing a live
+    // production's host and database, losing the writes members made since
+    // the snapshot.
+    useProduction();
+    const r = runAtTerminal(['--target', 'production'], 'APPLY\n', extra as NodeJS.ProcessEnv);
+    expect(r.status).toBe(1);
+    expect(r.out).toMatch(message);
+    expect(mutatingCalls()).toEqual([]);
+  });
+
+  it('goes on to the confirmation on a live production when the operator asks for a live recovery', () => {
+    // Defect caught: a guard with no way through, so a real loss of the live
+    // production host cannot be recovered with the one tool built for it.
+    useProduction();
+    const r = runAtTerminal(['--target', 'production', '--live-recovery'], 'no\n', { LIVE_VALUE: 'true', EMAIL_CHANGED: isoAt(NOW - 20 * 3600) });
+    expect(r.out).toContain('Production is live: restoring under --live-recovery.');
+    expect(r.out).toContain("Type 'APPLY' to restore production");
+    expect(mutatingCalls()).toEqual([]);
+  });
+
+  it('carries a live recovery to the database restore, and only a live recovery', () => {
+    // Defect caught: a confirmed live recovery stopping half way, the new
+    // host built and the old one stopped, because the database restore it
+    // runs refuses the live production on its own; or a pre-live restore
+    // handing the database restore a flag it was never given.
+    useProduction();
+    runAtTerminal(['--target', 'production', '--live-recovery'], 'APPLY\n', { LIVE_VALUE: 'true', EMAIL_CHANGED: isoAt(NOW - 20 * 3600) });
+    const live = callLines().find((l) => l.startsWith('restore-db'));
+    expect(live).toMatch(/^restore-db --target production --snapshot \S+ --live-recovery$/);
   });
 });
 

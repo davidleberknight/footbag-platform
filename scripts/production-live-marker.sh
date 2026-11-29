@@ -33,6 +33,12 @@
 #   scripts/production-live-marker.sh --set live --dry-run
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# tty_discard_pending: a line typed while this script was reading AWS must not
+# answer the go-live confirmation the operator has not yet read.
+# shellcheck source=lib/terminal.sh
+source "$SCRIPT_DIR/lib/terminal.sh"
+
 TARGET="production"
 AWS_PROFILE_ARG=""
 AWS_REGION_ARG="${AWS_REGION:-us-east-1}"
@@ -224,6 +230,7 @@ else
 fi
 
 echo ""
+tty_discard_pending
 printf "Type '%s' to continue: " "$CONFIRM_WORD"
 read -r TYPED
 if [[ "$TYPED" != "$CONFIRM_WORD" ]]; then

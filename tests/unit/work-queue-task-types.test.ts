@@ -106,7 +106,7 @@ describe('work-queue task-type declarations', () => {
   // as a Team Alert would skip the digest and the stale escalation.
   it('files the member requests as Someone Is Waiting and the administrator loss as the one Team Alert', () => {
     expect(taskTypesFor('waiting', null).sort()).toEqual(
-      ['announcement_review', 'content_report', 'member_contact_request', 'member_link_help_request', 'sanction_request'],
+      ['announcement_review', 'content_report', 'member_contact_request', 'member_link_help_request', 'results_exception_request', 'sanction_request'],
     );
     expect(taskTypesFor('team_alert', null)).toEqual(['admin_loss_recruitment']);
     expect(kindOf('payout_failed')).toBe('housekeeping');
@@ -122,9 +122,10 @@ describe('work-queue task-type declarations', () => {
       ['member_contact_request', 'member_link_help_request'],
     );
     expect(taskTypesFor('waiting', 'moderation').sort()).toEqual(['announcement_review', 'content_report']);
-    // A sanction request filed anywhere but the sanctioning area would miss the
-    // Sanctioning filter, its owner's view and the area's digest.
-    expect(taskTypesFor('waiting', 'sanctioning')).toEqual(['sanction_request']);
+    // A sanction request or a results exception filed anywhere but the
+    // sanctioning area would miss the Sanctioning filter, its owner's view and
+    // the area's digest.
+    expect(taskTypesFor('waiting', 'sanctioning').sort()).toEqual(['results_exception_request', 'sanction_request']);
     expect(taskTypesFor('team_alert', 'shared')).toEqual(['admin_loss_recruitment']);
     expect(taskTypesFor('team_alert', 'finance')).toEqual([]);
     expect(taskTypesFor('housekeeping', 'shared')).toEqual(['needs_organizer']);

@@ -520,7 +520,10 @@ PRODUCTION_PASS3_STEPS=(
 # replacement), and its row would read as proof. A step not listed stands on
 # nothing a blocked step does, so it runs.
 STAGING_NEEDS=""
-PRODUCTION_NEEDS="p90n:p90m p90q:p90m p09:p08g"
+# The host restore and the fresh-instance rebuild each replace the serving
+# host, so each stands on the marker read (p90a: production is not live) and
+# the email read (p90c: the restored host cannot resend) of this same run.
+PRODUCTION_NEEDS="p90n:p90m p90q:p90m p09:p08g p90f:p90a p90f:p90c p90m:p90a p90m:p90c"
 # Pass 2: the window, the checks on the real names, the walks and the dress
 # rehearsal all stand on the hop from CloudFront to the origin being encrypted
 # first, since each rehearses what members will use; the archive walk stands on
@@ -581,17 +584,21 @@ unmute_cmd() { printf 'scripts/mute-expected-alarms.sh --target %s --clear' "$TA
 HEAVY_MUTED=0
 # run_aside <command>: a child whose failure is this run's warning, not its stop.
 run_aside() {
-  local report rc=0
+  local report rc=0 level="${2:-warn}"
   resolve_command "$1"
   report="$(new_report)"
   run_child tty "$report" "" "${CMD_WORDS[@]}" || rc=$?
-  if (( rc == 0 )); then hand_on "$report"; else hand_on "$report" warn; cr_warn "${1} exited ${rc}"; fi
+  if (( rc == 0 )); then hand_on "$report"
+  elif [[ "$level" == error ]]; then hand_on "$report"; cr_error "${1} exited ${rc}"
+  else hand_on "$report" warn; cr_warn "${1} exited ${rc}"; fi
   rm -f -- "$report"
 }
+# A failed unmute is an error, not a warning: the expected alarms stay muted
+# until the rule's window ends, so a real fault in that time pages nobody.
 unmute_if_muted() {
   (( HEAVY_MUTED )) || return 0
   HEAVY_MUTED=0
-  run_aside "$(unmute_cmd)"
+  run_aside "$(unmute_cmd)" error
 }
 
 # The resume command a stop prints, carrying the run's own --to-step so a
@@ -694,19 +701,44 @@ cr_cleanup rm -rf -- "$SCRATCH"
 # lock is a directory, made atomically, holding the owner's process id; a lock
 # whose process is gone (a run killed outright) is taken over. A listing or a
 # status read writes nothing and takes no lock.
+# The lock is built whole, its owner's process id inside, and renamed into
+# place in one step, so no run ever sees it without its owner: a rename onto a
+# lock that exists fails, since the lock is never empty. A stale lock is renamed
+# aside before it is removed, so of two runs taking it over only the one whose
+# rename lands goes on, and a lock that turns out not to be the stale one judged
+# is put back.
 if [[ "$MODE" == run ]]; then
   LOCK_DIR="${TMPDIR:-/tmp}/footbag-sitting-$(readlink -f -- "$LOG" | sha256sum | cut -c1-16).lock"
-  if ! mkdir -- "$LOCK_DIR" 2>/dev/null; then
+  lock_new="$(mktemp -d "${LOCK_DIR}.new.XXXXXX")" \
+    || cr_die "could not prepare the cutover log's run lock beside ${LOCK_DIR}"
+  printf '%s\n' "$$" > "${lock_new}/pid"
+  if ! mv -T -- "$lock_new" "$LOCK_DIR" 2>/dev/null; then
     holder=""
     [[ -r "${LOCK_DIR}/pid" ]] && holder="$(<"${LOCK_DIR}/pid")"
     if [[ "$holder" =~ ^[0-9]+$ ]] && kill -0 "$holder" 2>/dev/null; then
+      rm -rf -- "$lock_new"
       cr_die "another sitting run (process ${holder}) is writing ${LOG}; wait for it to end, or stop it, before starting this one"
     fi
+    aside="${LOCK_DIR}.stale.$$"
+    if ! mv -T -- "$LOCK_DIR" "$aside" 2>/dev/null; then
+      rm -rf -- "$lock_new"
+      cr_die "another sitting run took over the stale run lock at ${LOCK_DIR} first; wait for it to end before starting this one"
+    fi
+    moved=""
+    [[ -r "${aside}/pid" ]] && moved="$(<"${aside}/pid")"
+    if [[ "$moved" != "$holder" ]]; then
+      mv -T -- "$aside" "$LOCK_DIR" 2>/dev/null \
+        || cr_error "the run lock of process ${moved:-unknown} could not be put back at ${LOCK_DIR}; it is at ${aside}"
+      rm -rf -- "$lock_new"
+      cr_die "another sitting run (process ${moved:-unknown}) took the run lock while this one was taking it over; wait for it to end before starting this one"
+    fi
     echo "NOTE: taking over the run lock of a sitting run that is no longer running (${holder:-no process recorded})." >&2
-    rm -rf -- "$LOCK_DIR"
-    mkdir -- "$LOCK_DIR" || cr_die "could not take the cutover log's run lock at ${LOCK_DIR}"
+    rm -rf -- "$aside"
+    mv -T -- "$lock_new" "$LOCK_DIR" 2>/dev/null || {
+      rm -rf -- "$lock_new"
+      cr_die "another sitting run took the cutover log's run lock at ${LOCK_DIR} first; wait for it to end before starting this one"
+    }
   fi
-  printf '%s\n' "$$" > "${LOCK_DIR}/pid"
   cr_cleanup rm -rf -- "$LOCK_DIR"
 fi
 
@@ -910,9 +942,11 @@ log_row() {
   echo "LOG: ${row}"
   # The row goes at the end of this pass's section, after its last table row,
   # so a section added after it (a later pass's records) stays where it is.
-  # Written through the symlink with cat, never moved, so the link into the
-  # private checkout survives.
-  local at tmp
+  # The new log is written whole beside the file the path resolves to and
+  # renamed onto that file, so a run killed mid-write leaves the old log
+  # intact rather than truncated, and a link to the log (into the private
+  # checkout) survives because the link itself is never replaced.
+  local at real
   at="$(awk -v sec="$SECTION" '
     $0 == sec { on = 1; at = NR; next }
     on && /^## / { on = 0 }
@@ -922,11 +956,17 @@ log_row() {
     printf '%s\n' "$row" >> "$LOG"
     return 0
   fi
-  tmp="$(mktemp "${SCRATCH}/log.XXXXXX")"
-  ROW="$row" awk -v at="$at" '{ print } NR == at { print ENVIRON["ROW"] }' "$LOG" > "$tmp"
-  cat "$tmp" > "$LOG"
-  rm -f -- "$tmp"
+  real="$(readlink -f -- "$LOG")"
+  LOG_TMP="$(mktemp "$(dirname -- "$real")/.$(basename -- "$real").XXXXXX")"
+  ROW="$row" awk -v at="$at" '{ print } NR == at { print ENVIRON["ROW"] }' "$LOG" > "$LOG_TMP"
+  chmod --reference="$real" -- "$LOG_TMP"
+  mv -f -- "$LOG_TMP" "$real"
+  LOG_TMP=""
 }
+# A new log a run was killed before renaming into place, removed on any exit.
+LOG_TMP=""
+rm_log_tmp() { [[ -z "$LOG_TMP" ]] || rm -f -- "$LOG_TMP"; }
+cr_cleanup rm_log_tmp
 
 # The last row of this pass's section for a step: started, finished, result,
 # command, notes. A heavy step refused for the host's health, and a step
@@ -983,14 +1023,50 @@ row_lapsed() {
   fi
 }
 
+# is_read_step <id>: whether the table makes <id> a read, which proves a state
+# only at the moment it ran.
+is_read_step() {
+  local rec kind
+  for rec in "${STEPS[@]}"; do
+    [[ "${rec%%|*}" == "$1" ]] || continue
+    kind="${rec#*|}"; kind="${kind%%|*}"
+    [[ "$kind" == read* ]]
+    return
+  done
+  return 1
+}
+
 # The steps <id> needs that have no ok row in this pass's section, space-separated.
+# A read it needs counts only when this run took it: a marker or switch read by
+# an earlier run says nothing about a production that may have gone live since.
+# --status takes no reads, so it judges needs by the log alone.
 unmet_needs() {
   local need row unmet=""
   for need in ${NEEDS[$1]:-}; do
     row="$(log_last "$need")"
-    [[ "$(cut -f3 <<<"$row")" == ok* ]] || unmet+="${unmet:+ }${need}"
+    if [[ "$(cut -f3 <<<"$row")" != ok* ]] \
+       || { [[ "$MODE" != status ]] && is_read_step "$need" && [[ -z "${FINISHED[$need]:-}" ]]; }; then
+      unmet+="${unmet:+ }${need}"
+    fi
   done
   printf '%s' "$unmet"
+}
+
+# resume_from <id>: where a run stopped at <id> resumes. A step that stands on
+# reads resumes at the earliest of them, so the resumed run takes them again
+# rather than skipping the step for want of them. Called in a subshell, since
+# index_of parses steps as it goes.
+resume_from() {
+  local from="$1" need
+  # The durability check's comparison (s05e) holds only against the digests
+  # its save (s05b) took in the same run, after the change s05a asks for, so a
+  # stop at it resumes at that change.
+  [[ "$1" == s05e ]] && { printf '%s' s05a; return 0; }
+  for need in ${NEEDS[$1]:-}; do
+    is_read_step "$need" || continue
+    (( $(index_of "$need") < $(index_of "$from") )) && from="$need"
+  done
+  printf '%s' "$from"
 }
 
 # The UTC time a step started or finished, from this run or the log.
@@ -1223,21 +1299,26 @@ if [[ "$MODE" == status ]]; then
     r_start="$(cut -f1 <<<"$row")"; r_result="$(cut -f3 <<<"$row")"
     state=""
     unmet="$(unmet_needs "$S_ID")"
+    # A step with a proof of its own is judged by it first: the fresh
+    # instance's bootstrap is finished when the shared bootstrap check proves
+    # it, whatever the log holds for the rebuild it stands on.
     if [[ "$S_KIND" == blocked ]]; then
       state="BLOCKED: ${S_CMD}"; pending=1
+    elif is_proof_command "$S_PROOF"; then
+      rc=0; proof_passes "$S_PROOF" || rc=$?
+      case "$rc" in
+        0) state="DONE (proved by ${PROOF_SAID})" ;;
+        2) state="UNKNOWN (its proof needs the credential on stdin)"; pending=1 ;;
+        *) if [[ -n "$unmet" ]]; then state="SKIPPED (needs ${unmet})"
+           else state="NOT DONE (${PROOF_SAID} does not prove it)"; fi
+           pending=1 ;;
+      esac
     elif [[ -n "$unmet" ]]; then
       state="SKIPPED (needs ${unmet})"; pending=1
     elif (( S_MAIL )) && [[ "$r_result" != ok* ]]; then
       if mail_confirmed; then state="NOT RUN (alarm mail is confirmed now: run it with --from-step ${S_ID})"
       else state="DEFERRED (alarm mail not confirmed)"; fi
       pending=1
-    elif is_proof_command "$S_PROOF"; then
-      rc=0; proof_passes "$S_PROOF" || rc=$?
-      case "$rc" in
-        0) state="DONE (proved by ${PROOF_SAID})" ;;
-        2) state="UNKNOWN (its proof needs the credential on stdin)"; pending=1 ;;
-        *) state="NOT DONE (${PROOF_SAID} does not prove it)"; pending=1 ;;
-      esac
     elif [[ -z "$row" ]]; then
       state="NOT RUN"; pending=1
     elif [[ "$r_result" == ok* ]] && row_lapsed "$(cut -f5 <<<"$row")" "$(cut -f4 <<<"$row")" && [[ -n "$LAPSE" ]]; then
@@ -1289,8 +1370,16 @@ on_interrupt() {
     log_row "$CURRENT" "$CURRENT_START" "$CURRENT_CMD" "interrupted (not started)"
   fi
 }
+# An interrupted run names the gate-off command rather than asking: the
+# operator has just stopped the run, and a question in its cleanup would be
+# answered by whatever is typed next.
+gate_on_interrupt() {
+  case "$(cr_exit_status)" in 130|143|129) offer_gate_off --no-ask ;; esac
+  return 0
+}
 # Cleanups run newest first: the interrupted step's row, then the mute lifted,
-# then the run lock released.
+# then the zero-logins gate named if it was left on, then the run lock released.
+cr_cleanup gate_on_interrupt
 cr_cleanup unmute_if_muted
 cr_cleanup on_interrupt
 
@@ -1313,7 +1402,7 @@ stop_at() {
   parse_step "${STEPS[$i]}"
   echo "" >&2
   echo "Stopped at ${S_ID}. Resume with:" >&2
-  resume_line "$S_ID" >&2
+  resume_line "$(resume_from "$S_ID")" >&2
   SITTING_VERDICT="${word} AT ${S_ID}"
   CURRENT=""
   cr_finish_with 1 "${word} AT ${S_ID}"
@@ -1326,7 +1415,8 @@ stop_at() {
 # failure: turning the gate off proves nothing about the alarm.
 offer_gate_off() {
   [[ "$TARGET" == production ]] || return 0
-  local on off on_done off_done k gate_cmd="" report rc=0
+  local ask=1 on off on_done off_done k gate_cmd="" report rc=0
+  [[ "${1:-}" == --no-ask ]] && ask=0
   on="$(log_last p13m)"
   [[ "$(cut -f3 <<<"$on")" == ok* ]] || return 0
   on_done="$(cut -f2 <<<"$on")"
@@ -1342,7 +1432,7 @@ offer_gate_off() {
   [[ -n "$gate_cmd" ]] || return 0
   echo "" >&2
   echo "The zero-logins gate is still on: p13m turned it on and p13o has not turned it off." >&2
-  if ask_yes "Turn it off now with ${gate_cmd}?"; then
+  if (( ask )) && ask_yes "Turn it off now with ${gate_cmd}?"; then
     resolve_command "$gate_cmd" || { cr_error "the gate-off command could not be prepared; run it by hand: ${gate_cmd}"; return 0; }
     report="$(new_report)"
     run_child tty "$report" "" "${CMD_WORDS[@]}" || rc=$?
@@ -1600,6 +1690,10 @@ fi
 if (( LAST < ${#STEPS[@]} - 1 )); then
   cr_unproved "the steps after ${TO_STEP}: not run (--to-step)"
 fi
+# A run that ends between p13m and p13o, a --to-step inside the zero-logins
+# fire test, would leave its alarm armed just as a stop would, so it gets the
+# same offer.
+offer_gate_off
 # Everything that ran finished; what was passed over makes the run pending, and
 # any error makes it a failure instead.
 if (( ${#CR_ERRORS[@]} == 0 && ${#BLOCKED[@]} + ${#SKIPPED[@]} + ${#DEFERRED[@]} > 0 )); then

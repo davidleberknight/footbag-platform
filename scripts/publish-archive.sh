@@ -756,7 +756,7 @@ sync_rc=0
 "$AWS_BIN" "${SYNC_ARGS[@]}" "${AWS_ARGS[@]}" 2>&1 | report_sync_progress "${WORK_DIR}/sync.txt" || sync_rc=$?
 cr_harvest --errors "$SYNC_ERRORS" --warnings "$SYNC_WARNINGS" "s3 sync" "${WORK_DIR}/sync.txt"
 if [[ "$sync_rc" -ne 0 ]]; then
-  cr_die "the sync exited ${sync_rc}; NOT invalidating. Investigate before re-running."
+  cr_die "the sync exited ${sync_rc}; NOT invalidating. The sync is safe to repeat: re-run once the cause in the lines above is fixed."
 fi
 SYNC_SECONDS="$(( $(date +%s) - SYNC_START ))"
 echo "Sync complete in ${SYNC_SECONDS}s: $(wc -l < "${WORK_DIR}/sync.txt") operations"
@@ -769,7 +769,8 @@ echo "Sync complete in ${SYNC_SECONDS}s: $(wc -l < "${WORK_DIR}/sync.txt") opera
 # adding a pattern is what makes it stale, and this is what makes adding one
 # take effect on the bucket rather than only on the next upload.
 RECONCILE_LISTING="${WORK_DIR}/bucket_reconcile.txt"
-"$AWS_BIN" s3 ls "s3://${BUCKET}" --recursive "${AWS_ARGS[@]}" > "$RECONCILE_LISTING"
+"$AWS_BIN" s3 ls "s3://${BUCKET}" --recursive "${AWS_ARGS[@]}" > "$RECONCILE_LISTING" \
+  || cr_die "stopped at the reconciliation: the bucket could not be listed after the sync; NOT invalidating. Safe to re-run."
 STALE_KEYS="${WORK_DIR}/stale_keys.txt"
 stale_keys_from "$RECONCILE_LISTING" "$STALE_KEYS"
 STALE_COUNT="$(wc -l < "$STALE_KEYS")"
@@ -778,7 +779,8 @@ if [[ "$STALE_COUNT" -gt 0 ]]; then
   while IFS= read -r stale_key; do
     [[ -z "$stale_key" ]] && continue
     echo "  removing: ${stale_key}"
-    "$AWS_BIN" s3 rm "s3://${BUCKET}/${stale_key}" "${AWS_ARGS[@]}" >/dev/null
+    "$AWS_BIN" s3 rm "s3://${BUCKET}/${stale_key}" "${AWS_ARGS[@]}" >/dev/null \
+      || cr_die "stopped at the reconciliation: ${stale_key} could not be removed; NOT invalidating. Safe to re-run."
   done < "$STALE_KEYS"
 else
   echo "Reconciliation: nothing stale; the bucket holds only intended keys."
@@ -829,7 +831,8 @@ cr_proved "the bucket holds the landing page and both gate pages, and no sidecar
 # ---- 7. Invalidation ---------------------------------------------------------
 
 INVALIDATION_ID="$("$AWS_BIN" cloudfront create-invalidation --distribution-id "$DIST_ID" \
-  --paths "/*" --query 'Invalidation.Id' --output text "${AWS_ARGS[@]}")"
+  --paths "/*" --query 'Invalidation.Id' --output text "${AWS_ARGS[@]}")" \
+  || cr_die "stopped at the invalidation: the bucket is published and verified, but the CDN may still serve the old copy. Safe to re-run."
 echo "Invalidation created: ${INVALIDATION_ID} (distribution ${DIST_ID})"
 
 # ---- 8. Edge verification ----------------------------------------------------

@@ -288,3 +288,47 @@ describe('take-pre-cutover-snapshot.sh uploads only from the host its bucket bel
     expect(uploaded()).toBe(false);
   });
 });
+
+describe('take-pre-cutover-snapshot.sh copies the way that finishes under writes, and keeps it private', () => {
+  // A copy taken with sqlite's page-by-page backup restarts whenever another
+  // process commits, so on a database members are writing to it may never
+  // finish; VACUUM INTO copies from one read transaction and always does. The
+  // two are told apart by what they copy: VACUUM INTO writes only live pages,
+  // so a database carrying freed pages yields a smaller copy, where the backup
+  // reproduces every page byte for byte.
+  function buildWithFreedPages(dbPath: string): void {
+    buildDb(dbPath);
+    const db = new BetterSqlite3(dbPath);
+    db.exec('CREATE TABLE scratch_padding (b BLOB)');
+    db.prepare('INSERT INTO scratch_padding VALUES (?)').run(Buffer.alloc(4 * 1024 * 1024));
+    db.exec('DROP TABLE scratch_padding');
+    db.close();
+  }
+
+  it('writes a compacted copy, which only a single-transaction copy produces', () => {
+    // Defect caught: the rollback snapshot taken by the restarting backup,
+    // which never completes while members write during the cutover window.
+    const dbPath = path.join(workDir, 'footbag.db');
+    buildWithFreedPages(dbPath);
+    const res = run();
+    expect(res.status, res.stderr).toBe(0);
+    const manifest = manifestFrom(res.stdout);
+    const restored = gunzipSync(fs.readFileSync(manifest.snapshot_path as string));
+    expect(restored.length, 'the copy carries none of the 4 MiB of freed pages').toBeLessThan(fs.statSync(dbPath).size - 3 * 1024 * 1024);
+    expect(manifest.byte_size).toBe(restored.length);
+  });
+
+  it('leaves the snapshot, its manifest and their directory readable by the owner only', () => {
+    // Defect caught: the full member database, written as root on the host
+    // under the default umask, readable by every account on the machine.
+    buildDb(path.join(workDir, 'footbag.db'));
+    const res = run();
+    expect(res.status, res.stderr).toBe(0);
+    const manifest = manifestFrom(res.stdout);
+    const archive = manifest.snapshot_path as string;
+    const manifestPath = archive.replace(/\.db\.gz$/, '.manifest.json');
+    expect(fs.statSync(archive).mode & 0o777, 'snapshot').toBe(0o600);
+    expect(fs.statSync(manifestPath).mode & 0o777, 'manifest').toBe(0o600);
+    expect(fs.statSync(path.dirname(archive)).mode & 0o777, 'snapshot directory').toBe(0o700);
+  });
+});

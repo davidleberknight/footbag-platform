@@ -194,13 +194,19 @@
  *     onward, on an event that opened. The file is read into a preview that
  *     writes nothing; the preview's text travels in the form, so nothing is held
  *     between the steps, and the commit reads it again with the organizer's
- *     decisions (declared ties, unadvertised divisions confirmed as contested).
+ *     decisions (declared ties, unadvertised divisions confirmed as contested,
+ *     unmatched competitors accepted by name only).
  *     A malformed file, a cell a spreadsheet would run as a formula, an
- *     undeclared repeated place, a division that already has results and a
- *     name that matches no single confirmed registration of the event are
- *     refused, the last naming each such row, as is a doubles row placing an
- *     entry that is not a pair; no result is ever saved as a
- *     name without its member. The commit writes the upload, its entries and
+ *     undeclared repeated place, a division that already has results, a name
+ *     that matches more than one confirmed registration of the event, and a
+ *     doubles row placing an entry that is not a pair are refused, naming each
+ *     such row. Matching is quality assurance, not a gate: a name that
+ *     matches no confirmed registration is flagged, the preview links to the
+ *     participant list so the registrations are corrected first, and the
+ *     commit is refused until the organizer accepts that row explicitly; the
+ *     first preview accepts nothing. An accepted competitor is written with a
+ *     null member and historical-person link, touches no profile and marks no
+ *     attendance, and the audit row counts how many were accepted. The commit writes the upload, its entries and
  *     competitors, any unadvertised division, the event's completion and the
  *     attendance of every placing member with a confirmed registration, in one
  *     transaction. Published results are corrected by an administrator
@@ -209,13 +215,30 @@
  *     registrations attended, once each. Each mark grants or extends a Tier 0
  *     member's Active Player standing (ActivePlayerService.applyAttendanceInTx,
  *     in the mark's transaction) and emails a member whose standing changed.
- *   - After-event obligations: an event that has ended owes its results; a
- *     sanctioned one also owes its after-event summary, an approved announcement
- *     marked as its summary. Both are due within twenty days of the last day. A
- *     sanctioned event past that with no results shows its organizers
+ *   - After-event obligations: an event that has ended owes its results until
+ *     the shared results test (eventResultsObligation) says they are done: for
+ *     an unsanctioned event any committed results or an organizer's "Event Not
+ *     Held", for a sanctioned one results in every division. A sanctioned event
+ *     also owes its after-event summary, an approved announcement marked as its
+ *     summary. Both are due within twenty days of the last day. A sanctioned
+ *     event past that with results still owed shows its organizers
  *     "Sanctioning requirements not met" on its manage page and its upload page,
  *     never on the public event page, and every current organizer has a
- *     dashboard item (eventActionSource) until what is owed is done.
+ *     dashboard item (eventActionSource) until what is owed is done; a results
+ *     reminder never clears it.
+ *   - Event Not Held: an organizer of an unsanctioned event that has ended with
+ *     no results, still open or closed to registration, says on a confirm page
+ *     that it did not take place. The statement is stored on the event,
+ *     audited, and recognised on a repeat; nothing reverses it.
+ *   - Results exceptions: from its last day, an organizer of a sanctioned event
+ *     asks that one division with no results be excused, choosing it and giving
+ *     the reason. The request, its sanctioning-area `results_exception_request`
+ *     queue item and the audit row land in one transaction; a division with a
+ *     request waiting or granted takes no second one. An administrator who does
+ *     not organize the event grants or declines it, a decline with a reason;
+ *     the decision, the item's resolution, the audit row and every organizer's
+ *     email land together. A granted division counts as having results in the
+ *     shared results test.
  *   - Cover photo: the organizer creating the event, and later any current
  *     organizer from the manage page, may upload a cover photo. It goes through
  *     the Share Media photo path and its Tier 1 benefits gate, owned by the
@@ -239,7 +262,8 @@
  *   work_queue_items, active_player_grants (through ActivePlayerService),
  *   member_announcements (read: whether an after-event summary was sent),
  *   media_items and media_tags (read for the cover; a cover upload writes them
- *   through CuratorMediaService), news_items (through NewsService).
+ *   through CuratorMediaService), news_items (through NewsService),
+ *   event_results_exceptions.
  *
  * Side effects:
  *   - audit_entries append (event.created, event.details_edited,
@@ -253,20 +277,23 @@
  *     event.description_cleared, event.division_corrected,
  *     event.sanction_requested, event.sanction_approved, event.sanction_rejected,
  *     event.sanction_awarded, event.results_uploaded, event.attendance_marked,
- *     event.attendance_corrected, event.cover_photo_set,
+ *     event.attendance_corrected, event.not_held,
+ *     event.results_exception_requested, event.results_exception_granted,
+ *     event.results_exception_declined, event.cover_photo_set,
  *     event.cover_photo_removed; active_player.grant and _extend through
  *     ActivePlayerService; media.member_uploaded through CuratorMediaService)
  *   - object storage put of a cover photo's renditions, through
  *     CuratorMediaService's storage adapter
  *   - outbox_emails enqueue (organizer confirmations, participant notices, sanction
- *     request and decisions, cancellations, correction notices, the member's
+ *     request and decisions, results exception decisions, cancellations, correction notices, the member's
  *     notice of an entry an organizer or administrator added or changed, the
  *     doubles partner notices of being named and of being left, participant
  *     email, the Active Player notice an attendance grant sends), inside the
  *     act's transaction
  *   - work_queue_items insert (`sanction_request`, routine: read on the queue and
  *     rolled up in the administrators' digest), resolved on its decision and
- *     dismissed when the event is canceled
+ *     dismissed when the event is canceled; `results_exception_request`, routine
+ *     in the same area, resolved on its decision
  *   - news emission through NewsService, inside the act's transaction: an
  *     `event_published` item when a free event is created and when a sanction
  *     is granted (approval or the Board's award), an `event_results` item on
@@ -278,6 +305,7 @@
  * entityCoverPhoto, never an adapter of its own.
  */
 import { createHash, randomUUID } from 'crypto';
+import { resultsDeadline, resultsObligationMet, type EventResultsState } from './eventResultsObligation';
 import {
   PublicCompletedEventSummaryRow,
   PublicEventDetailRow,
@@ -288,8 +316,10 @@ import {
   eventOrganizers,
   eventRegistrations,
   eventResults,
+  eventResultsExceptions,
   eventWrites,
   mediaTags,
+  type EventResultsExceptionRow,
   outbox,
   publicEvents,
   transaction,
@@ -1008,6 +1038,8 @@ export interface ManageEventContent {
     /** The upload page, from the event's last day. */
     uploadHref: string | null;
     attendanceHref: string | null;
+    /** The "Event Not Held" confirm page, for an unsanctioned event that has ended with nothing uploaded. */
+    notHeldHref: string | null;
     /** For a sanctioned event that has ended and not yet sent its after-event summary. */
     summaryLine: string | null;
     summaryHref: string | null;
@@ -1089,6 +1121,31 @@ export type SanctionDecisionResult =
   | { status: 'already_held' };
 
 /** The full request as the reviewing administrator reads it on the queue item. */
+/** An organizer's request to excuse a division, as the deciding administrator reads it. */
+export interface ResultsExceptionEvidence {
+  title: string;
+  facts: Array<{ label: string; value: string }>;
+}
+
+export type ResultsExceptionDecisionResult =
+  | { status: 'granted' | 'declined' }
+  /** This administrator's own decision, submitted again. */
+  | { status: 'own_repeat' }
+  /** Another decision already settled it. */
+  | { status: 'already_held' };
+
+/** The form asking IFPA to excuse a division with no results. */
+export interface ResultsExceptionContent {
+  eventTitle: string;
+  formAction: string;
+  cancelHref: string;
+  legend: string;
+  divisions: Array<{ id: string; name: string; inputId: string; checked: boolean }>;
+  reason: string;
+  reasonMaxLength: number;
+  errorMessage: string | null;
+}
+
 export interface SanctionReviewEvidence {
   eventTitle: string;
   facts: Array<{ label: string; value: string }>;
@@ -1303,14 +1360,20 @@ export interface ResultsPreviewView {
     rows: Array<{
       place: number;
       tieLabel: string | null;
-      competitors: Array<{ name: string; matchLabel: string; isMatched: boolean }>;
+      competitors: Array<{ name: string; matchLabel: string; isMatched: boolean; isAccepted: boolean }>;
       score: string | null;
     }>;
   }>;
   ties: Array<{ field: string; value: string; label: string; checked: boolean }>;
   contested: Array<{ field: string; value: string; label: string; checked: boolean }>;
+  /** One checkbox per competitor matching no confirmed registration, ticked only from a posted decision. */
+  unmatched: Array<{ field: string; value: string; label: string; checked: boolean }>;
+  unmatchedIntro: string;
+  /** The participant list, where the registrations are corrected before anyone is accepted by name. */
+  correctRegistrationsHref: string;
   missingDivisionsText: string | null;
-  rowCount: number;
+  /** How many placings the file held and its name, the count agreeing with its noun. */
+  rowCountText: string;
   committable: boolean;
 }
 
@@ -1330,6 +1393,10 @@ export interface ResultsUploadContent {
   attendanceHref: string;
   maxSizeText: string;
   preview: ResultsPreviewView | null;
+  /** A sanctioned event's divisions still owing results, named; null when none is. */
+  missingDivisionsNotice: string | null;
+  /** The exception request form, while a missing division has no request waiting. */
+  exceptionHref: string | null;
 }
 
 export interface AttendanceContent {
@@ -2195,6 +2262,12 @@ function runPickerSearch(
 // ── Sanction request and decision ─────────────────────────────────────────
 
 const SANCTION_TASK_TYPE = 'sanction_request';
+const RESULTS_EXCEPTION_TASK_TYPE = 'results_exception_request';
+const RESULTS_EXCEPTION_REFUSAL = 'Choose a division and give the reason it has no results.';
+const RESULTS_EXCEPTION_SENT = 'Your request was sent to the Sanctioning Director.';
+const RESULTS_EXCEPTION_REASON_MAX = 500;
+const RESULTS_EXCEPTION_SELF_DECIDE =
+  'You organize this event, so you cannot decide its results exception. Another administrator must decide.';
 const SANCTION_GUIDELINES_PATH = '/ifpa/sanctioning-guidelines';
 const SANCTION_LONG_TEXT_MAX = 2000;
 const SANCTION_SHORT_TEXT_MAX = 500;
@@ -2694,46 +2767,87 @@ function entryChangePhrase(
 
 // ── Results and attendance helpers ─────────────────────────────────────────
 
-/** Days a sanctioned event has after its last day to meet its after-event requirements. */
-export const RESULTS_DEADLINE_DAYS = 20;
 const SANCTION_BADGE_TEXT = 'Sanctioning requirements not met';
 
 function todayUtc(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
-function addDays(isoDate: string, days: number): string {
-  const d = new Date(`${isoDate}T00:00:00Z`);
-  d.setUTCDate(d.getUTCDate() + days);
-  return d.toISOString().slice(0, 10);
-}
-
 /**
- * What an event owes once it has ended. Results are owed by every event that
- * has ended; a sanctioned event also owes its after-event summary. Both are
- * due within twenty days of the event's last day, and a sanctioned event
- * with no results by then shows the badge until they are uploaded; a summary
- * not yet sent keeps the work item open without the badge. Exported for unit
- * testing.
+ * What an event owes once it has ended. Every event that has ended owes its
+ * results until the shared results test (resultsObligationMet) says they are
+ * done; a sanctioned event also owes its after-event summary. Both are due
+ * within twenty days of the event's last day, and a sanctioned event whose
+ * results are still owed by then shows the badge until they are done; a
+ * summary not yet sent keeps the work item open without the badge. Exported
+ * for unit testing.
  */
 export function eventObligations(
   event: { end_date: string; sanction_status: string },
-  hasResults: boolean,
+  results: EventResultsState,
   summarySent: boolean,
   today: string,
 ): EventObligations {
   const ended = event.end_date < today;
   const isSanctioned = event.sanction_status === 'approved';
-  const deadline = addDays(event.end_date, RESULTS_DEADLINE_DAYS);
+  const deadline = resultsDeadline(event.end_date);
   const overdue = today > deadline;
+  const resultsDone = resultsObligationMet(isSanctioned, results);
   return {
     ended,
     isSanctioned,
-    resultsOwed: ended && !hasResults,
+    resultsOwed: ended && !resultsDone,
     summaryOwed: ended && isSanctioned && !summarySent,
     deadline,
     overdue,
-    showBadge: isSanctioned && !hasResults && overdue,
+    showBadge: isSanctioned && !resultsDone && overdue,
+  };
+}
+
+const EVENT_NOT_HELD_LABEL = 'Event Not Held';
+const EVENT_NOT_HELD_TEXT = 'This tells IFPA no results exist because the event did not take place. You will stop being asked for its results.';
+
+/**
+ * Whether an organizer may say the event did not take place: an unsanctioned
+ * event that ran its course to its last day, past it, with no results and no
+ * such statement yet. A sanctioned event owes every division's results, so it
+ * has no such way out.
+ */
+function canMarkNotHeld(
+  event: { sanction_status: string; end_date: string; status: string },
+  results: EventResultsState,
+): boolean {
+  return event.sanction_status !== 'approved'
+    && (event.status === 'reg_open' || event.status === 'closed')
+    && event.end_date < todayUtc()
+    && !results.hasResults
+    && !results.notHeld;
+}
+
+/**
+ * A sanctioned event's divisions with no results, each with whether an
+ * exception for it is waiting or granted. A granted one is excused and not
+ * owed; a waiting one is owed but cannot be asked for again.
+ */
+function divisionsWithoutResults(eventId: string): Array<{ id: string; name: string; exception: 'requested' | 'granted' | null }> {
+  const withResults = new Set((eventResults.listDivisionsWithResults.all(eventId) as Array<{ discipline_id: string }>)
+    .map((r) => r.discipline_id));
+  const live = new Map((eventResultsExceptions.listLiveForEvent.all(eventId) as Array<{ discipline_id: string; status: 'requested' | 'granted' }>)
+    .map((r) => [r.discipline_id, r.status]));
+  return (eventWrites.listDivisions.all(eventId) as DivisionRow[])
+    .filter((d) => !withResults.has(d.id))
+    .map((d) => ({ id: d.id, name: d.name, exception: live.get(d.id) ?? null }));
+}
+
+/** What the shared results test reads for one event, from the database now. */
+function readResultsState(eventId: string): EventResultsState {
+  const row = eventResults.resultsState.get(eventId) as
+    { has_results: number; missing_divisions: number; excused_divisions: number; not_held: number };
+  return {
+    hasResults: row.has_results === 1,
+    missingDivisionCount: row.missing_divisions,
+    excusedDivisionCount: row.excused_divisions,
+    notHeld: row.not_held === 1,
   };
 }
 
@@ -2759,6 +2873,8 @@ export interface ResultsUploadInput {
   filename: string;
   ties: string[];
   contested: string[];
+  /** Keys of the unmatched competitors the organizer ticked to publish by name only. */
+  accepted: string[];
 }
 
 export type CommitResultsResult = {
@@ -2774,11 +2890,18 @@ const ATTENDANCE_STATUSES = ['reg_open', 'closed', 'completed'];
 
 const CONTEST_FIELD = 'contested';
 const TIE_FIELD = 'tie';
+const ACCEPT_FIELD = 'accept';
 
 /** The preview as the page shows it, with the form fields its decisions post back as. */
-function toResultsPreviewView(input: ResultsUploadInput, result: ResultsPreview, isSanctioned: boolean): ResultsPreviewView {
+function toResultsPreviewView(
+  input: ResultsUploadInput, result: ResultsPreview, isSanctioned: boolean, base: string,
+): ResultsPreviewView {
   const ties: ResultsPreviewView['ties'] = [];
   const contested: ResultsPreviewView['contested'] = [];
+  const unmatched: ResultsPreviewView['unmatched'] = result.unmatched.map((u, i) => ({
+    field: `${ACCEPT_FIELD}:${i}`, value: u.key, checked: u.accepted,
+    label: `${u.name}, row ${u.line}: publish as a name only`,
+  }));
   for (const g of result.groups) {
     for (const r of g.repeatedPlaces) {
       ties.push({
@@ -2808,13 +2931,17 @@ function toResultsPreviewView(input: ResultsUploadInput, result: ResultsPreview,
         competitors: p.competitors.map((c) => ({
           name: c.name,
           isMatched: c.match !== null,
-          matchLabel: c.match ? 'Registered' : 'No registration found',
+          isAccepted: c.accepted,
+          matchLabel: c.match ? 'Registered' : c.accepted ? 'Name only' : 'No registration found',
         })),
         score: p.score,
       })),
     })),
     ties,
     contested,
+    unmatched,
+    unmatchedIntro: 'A ticked name is published as written, with no link to a member profile, and gives no attendance or Active Player credit. Nothing is ticked for you.',
+    correctRegistrationsHref: `${base}/participants`,
     // Only sanctioning makes every division's results owed, so only a
     // sanctioned event is told so.
     missingDivisionsText: result.missingDivisions.length > 0
@@ -2823,24 +2950,29 @@ function toResultsPreviewView(input: ResultsUploadInput, result: ResultsPreview,
           ? 'A sanctioned event owes results for every competition it ran; leave out only a competition that did not run.'
           : 'Leave out only a competition that did not run.')
       : null,
-    rowCount: result.rowCount,
+    rowCountText: `${result.rowCount} placing${result.rowCount === 1 ? '' : 's'} read from ${input.filename}. Check them, then publish.`,
     committable: result.committable,
   };
 }
 
 /**
- * The form's decision fields back into the organizer's decisions: each tie
- * and each contested division posts under its own numbered field, because
- * the upload form is multipart and keeps one value per field name.
+ * The form's decision fields back into the organizer's decisions: each tie,
+ * each contested division and each competitor accepted by name only posts
+ * under its own numbered field, because the upload form is multipart and
+ * keeps one value per field name.
  */
-export function resultsDecisionsFromFields(fields: Record<string, string>): { ties: string[]; contested: string[] } {
+export function resultsDecisionsFromFields(
+  fields: Record<string, string>,
+): { ties: string[]; contested: string[]; accepted: string[] } {
   const ties: string[] = [];
   const contested: string[] = [];
+  const accepted: string[] = [];
   for (const [name, value] of Object.entries(fields)) {
     if (name.startsWith(`${TIE_FIELD}:`)) ties.push(value);
     if (name.startsWith(`${CONTEST_FIELD}:`)) contested.push(value);
+    if (name.startsWith(`${ACCEPT_FIELD}:`)) accepted.push(value);
   }
-  return { ties, contested };
+  return { ties, contested, accepted };
 }
 
 /** Statuses whose sanction an administrator may grant or revoke by correction. */
@@ -4078,17 +4210,24 @@ export class EventService {
             const obligations = this.getEventObligations(event);
             const open = lastDayHasCome(event);
             const hasResults = (eventResults.countEntries.get(event.id) as { n: number }).n > 0;
+            const deadline = formatDateDisplay(obligations.deadline, { style: 'long' });
+            // Only sanctioning sets a deadline, and only while results are still owed.
+            const deadlineApplies = obligations.isSanctioned
+              && !resultsObligationMet(true, readResultsState(event.id));
             return {
               statusLine: !open
                 ? `Results can be uploaded from the event's last day, ${event.end_date}.`
                 : hasResults
                   ? 'Results are published on the event page. You can upload results for a competition that has none yet, and confirm who attended.'
-                  : `Upload the results, then confirm who attended. Results are due by ${obligations.deadline}.`,
+                  : deadlineApplies
+                    ? `Upload the results, then confirm who attended. Results are due by ${deadline}.`
+                    : 'Upload the results, then confirm who attended.',
               badge: obligations.showBadge ? SANCTION_BADGE_TEXT : null,
               uploadHref: open ? `${base}/results` : null,
               attendanceHref: open ? `${base}/attendance` : null,
+              notHeldHref: canMarkNotHeld(event, readResultsState(event.id)) ? `${base}/not-held` : null,
               summaryLine: obligations.summaryOwed
-                ? `Send a short summary of the event to the IFPA announce list by ${obligations.deadline}, marked as this event's summary on the Send Announcement form.`
+                ? `Send a short summary of the event to the IFPA announce list by ${deadline}, marked as this event's summary on the Send Announcement form.`
                 : null,
               summaryHref: obligations.summaryOwed && isTier2Plus(viewerMemberId)
                 ? `/members/${encodeURIComponent(this.slugFor(organizers, viewerMemberId))}/announce`
@@ -4489,6 +4628,256 @@ export class EventService {
   }
 
   /**
+   * The confirm page for an organizer saying an unsanctioned event did not take
+   * place. An event that may not take it is not found; one already marked sends
+   * the organizer back to its manage page.
+   */
+  getEventNotHeldPage(
+    eventKey: string, memberId: string,
+  ): { branch: 'page'; page: PageViewModel<EventConfirmContent> } | { branch: 'done'; manageHref: string } {
+    const event = this.requireOrganizedEvent(eventKey, memberId);
+    const base = eventBasePath(event);
+    const state = readResultsState(event.id);
+    if (state.notHeld) return { branch: 'done', manageHref: `${base}/manage` };
+    if (!canMarkNotHeld(event, state)) throw new NotFoundError('Event not found.');
+    return {
+      branch: 'page',
+      page: this.getConfirmPage({
+        title: `${EVENT_NOT_HELD_LABEL} for ${event.title}`,
+        caution: EVENT_NOT_HELD_TEXT,
+        action: `${base}/not-held`,
+        buttonLabel: 'Confirm Event Not Held',
+        cancelHref: `${base}/manage`,
+      }),
+    };
+  }
+
+  /**
+   * Record an organizer's statement that an unsanctioned event did not take
+   * place, which meets its results obligation: its organizers' dashboard item
+   * clears and no results reminder is sent. Audited. A repeat by the same
+   * organizer is their own; another organizer's earlier statement already holds.
+   */
+  markEventNotHeld(
+    actorMemberId: string, eventKey: string,
+  ): { branch: 'marked' | 'own_repeat' | 'already_held'; manageHref: string; text: string } {
+    const event = this.requireOrganizedEvent(eventKey, actorMemberId);
+    const manageHref = `${eventBasePath(event)}/manage`;
+    const text = `Recorded: ${event.title} did not take place. You will not be asked for its results.`;
+    return transaction(() => {
+      const state = readResultsState(event.id);
+      if (state.notHeld) {
+        // Nothing reverses the statement, so its own row is the only one that can stand.
+        const own = findStandingOwnAct(actorMemberId, 'event.not_held', 'event.not_held', 'event', event.id);
+        return { branch: own ? 'own_repeat' as const : 'already_held' as const, manageHref, text };
+      }
+      if (!canMarkNotHeld(event, state)) throw new NotFoundError('Event not found.');
+      const now = new Date().toISOString();
+      eventResults.markNotHeld.run(now, actorMemberId, now, actorMemberId, event.id);
+      appendAuditEntry({
+        actionType: 'event.not_held',
+        actorType: 'member',
+        actorMemberId,
+        entityType: 'event',
+        entityId: event.id,
+        metadata: { end_date: event.end_date },
+      });
+      return { branch: 'marked' as const, manageHref, text };
+    });
+  }
+
+  /**
+   * The form asking IFPA to excuse a division with no results, for an organizer
+   * of a sanctioned event from its last day. It offers only the divisions with
+   * no results and no request waiting or granted; with none, the event's
+   * results page is where the organizer goes instead.
+   */
+  getResultsExceptionPage(
+    eventKey: string, memberId: string,
+    form?: { disciplineId: string; reason: string; errorMessage: string },
+  ): { branch: 'page'; page: PageViewModel<ResultsExceptionContent> } | { branch: 'none'; resultsHref: string } {
+    const event = this.requireOrganizedEvent(eventKey, memberId);
+    const base = eventBasePath(event);
+    if (event.sanction_status !== 'approved' || !lastDayHasCome(event) || event.status === 'canceled') {
+      throw new NotFoundError('Event not found.');
+    }
+    const open = divisionsWithoutResults(event.id).filter((d) => d.exception === null);
+    if (open.length === 0) return { branch: 'none', resultsHref: `${base}/results` };
+    return {
+      branch: 'page',
+      page: {
+        seo: { title: `Request Exception: ${event.title}`, noindex: true },
+        page: { sectionKey: 'events', pageKey: 'event_results_exception', title: 'Request Exception', eyebrow: event.title },
+        navigation: { contextLinks: [{ label: 'Back to Upload Results', href: `${base}/results` }] },
+        content: {
+          eventTitle: event.title,
+          formAction: `${base}/results/exception`,
+          cancelHref: `${base}/results`,
+          legend: 'Which division, and why it has no results (for example, combined with Open because too few players entered)',
+          divisions: open.map((d) => ({
+            id: d.id, name: d.name, inputId: `exception-division-${d.id}`, checked: form?.disciplineId === d.id,
+          })),
+          reason: form?.reason ?? '',
+          reasonMaxLength: RESULTS_EXCEPTION_REASON_MAX,
+          errorMessage: form?.errorMessage ?? null,
+        },
+      },
+    };
+  }
+
+  /**
+   * An organizer of a sanctioned event asks that one division with no results
+   * be excused, giving the reason. The request, its sanctioning-area queue item
+   * and the audit row are written in one transaction. A division with a request
+   * waiting or granted takes no second one: the organizer's own identical
+   * request is their repeat, anything else already holds.
+   */
+  requestResultsException(
+    memberId: string, eventKey: string, input: { disciplineId: string; reason: string },
+  ): { branch: 'sent' | 'own_repeat' | 'already_held'; resultsHref: string; text: string } {
+    const event = this.requireOrganizedEvent(eventKey, memberId);
+    const resultsHref = `${eventBasePath(event)}/results`;
+    if (event.sanction_status !== 'approved' || !lastDayHasCome(event) || event.status === 'canceled') {
+      throw new NotFoundError('Event not found.');
+    }
+    const cleaned = sanitizeUserText(input.reason ?? '', 'multi_line');
+    if (cleaned.status === 'invalid_encoding') throw new ValidationError(INVALID_TEXT_ENCODING_MESSAGE);
+    const reason = cleaned.text;
+    const division = divisionsWithoutResults(event.id).find((d) => d.id === input.disciplineId);
+    if (!division || reason.length === 0 || reason.length > RESULTS_EXCEPTION_REASON_MAX) {
+      throw new ValidationError(RESULTS_EXCEPTION_REFUSAL);
+    }
+    // A division with a request already waiting or granted is a repeat, never a second request.
+    if (division.exception !== null) {
+      const live = eventResultsExceptions.findLiveForDivision.get(division.id) as EventResultsExceptionRow;
+      const own = live.requested_by_member_id === memberId && live.request_reason === reason && live.status === 'requested';
+      return { branch: own ? 'own_repeat' : 'already_held', resultsHref, text: RESULTS_EXCEPTION_SENT };
+    }
+    const now = new Date().toISOString();
+    const id = `rex_${randomUUID().replace(/-/g, '').slice(0, 24)}`;
+    transaction(() => {
+      eventResultsExceptions.insert.run(id, now, memberId, now, memberId, event.id, division.id, memberId, reason);
+      const item = workQueueService.enqueue({
+        actorId: memberId,
+        taskType: RESULTS_EXCEPTION_TASK_TYPE,
+        entityType: 'event',
+        entityId: event.id,
+        reasonText: id,
+        detailText: null,
+      });
+      appendAuditEntry({
+        actionType: 'event.results_exception_requested',
+        actorType: 'member',
+        actorMemberId: memberId,
+        entityType: 'event',
+        entityId: event.id,
+        metadata: { exception_id: id, discipline_id: division.id, work_queue_item_id: item.id },
+      });
+    });
+    return { branch: 'sent', resultsHref, text: RESULTS_EXCEPTION_SENT };
+  }
+
+  /** An administrator excuses the division; every organizer is emailed. */
+  grantResultsException(input: { queueItemId: string; adminMemberId: string }): ResultsExceptionDecisionResult {
+    return this.decideResultsException(input.queueItemId, input.adminMemberId, 'granted', null);
+  }
+
+  /** An administrator declines the request with a reason every organizer is sent. */
+  declineResultsException(input: { queueItemId: string; adminMemberId: string; reason: string }): ResultsExceptionDecisionResult {
+    const reason = decisionText(input.reason, true, 'Give the reason; the organizers are sent it.');
+    return this.decideResultsException(input.queueItemId, input.adminMemberId, 'declined', reason);
+  }
+
+  /** The request as the deciding administrator reads it on the queue item; null once it has gone. */
+  getResultsExceptionEvidence(exceptionId: string | null): ResultsExceptionEvidence | null {
+    const found = exceptionId ? this.loadResultsException(exceptionId) : null;
+    if (!found) return null;
+    const { exception, event, divisionName: division } = found;
+    const requester = (eventOrganizers.listForEventPage.all(event.id) as Array<{ member_id: string; display_name: string }>)
+      .find((o) => o.member_id === exception.requested_by_member_id);
+    return {
+      title: `Results exception requested: ${event.title}, ${division}`,
+      facts: [
+        { label: 'Organizer', value: requester?.display_name ?? '' },
+        { label: 'Event', value: event.title },
+        { label: 'Division', value: division },
+        { label: 'Reason', value: exception.request_reason },
+      ],
+    };
+  }
+
+  /** The organizer who asked for the exception, or null. */
+  resultsExceptionRequesterId(exceptionId: string | null): string | null {
+    if (!exceptionId) return null;
+    const row = eventResultsExceptions.findById.get(exceptionId) as EventResultsExceptionRow | undefined;
+    return row?.requested_by_member_id ?? null;
+  }
+
+  private loadResultsException(exceptionId: string): { exception: EventResultsExceptionRow; event: EventRow; divisionName: string } | null {
+    const exception = eventResultsExceptions.findById.get(exceptionId) as EventResultsExceptionRow | undefined;
+    if (!exception) return null;
+    const event = eventWrites.findById.get(exception.event_id) as EventRow | undefined;
+    const division = (eventWrites.listDivisions.all(exception.event_id) as DivisionRow[])
+      .find((d) => d.id === exception.discipline_id);
+    if (!event || !division) return null;
+    return { exception, event, divisionName: division.name };
+  }
+
+  // The decision both actions share: the request is decided, the queue item
+  // resolves, the act is audited and every current organizer is emailed, in one
+  // transaction. A request no longer waiting reports this administrator's own
+  // identical decision as their repeat, and anything else as already settled.
+  private decideResultsException(
+    queueItemId: string, adminMemberId: string, status: 'granted' | 'declined', declineReason: string | null,
+  ): ResultsExceptionDecisionResult {
+    const item = workQueue.findById.get(queueItemId) as
+      | { id: string; task_type: string; reason_text: string | null; status: string }
+      | undefined;
+    if (!item || item.task_type !== RESULTS_EXCEPTION_TASK_TYPE) throw new NotFoundError('That queue item is no longer open.');
+    const found = item.reason_text ? this.loadResultsException(item.reason_text) : null;
+    if (!found) throw new NotFoundError('That queue item is no longer open.');
+    const { exception, event, divisionName: division } = found;
+    if (exception.status !== 'requested') {
+      const own = exception.status === status && exception.decided_by_member_id === adminMemberId
+        && (exception.decline_reason ?? null) === declineReason;
+      return { status: own ? 'own_repeat' : 'already_held' };
+    }
+    enforceWorkQueueResolveLimit(adminMemberId);
+    // An administrator who organizes the event would be deciding their own request.
+    if (eventOrganizers.isCurrentOrganizer.get(event.id, adminMemberId)) {
+      throw new ValidationError(RESULTS_EXCEPTION_SELF_DECIDE);
+    }
+    const organizers = eventOrganizers.listForEvent.all(event.id) as Array<{ member_id: string }>;
+    const actionType = status === 'granted' ? 'event.results_exception_granted' : 'event.results_exception_declined';
+    transaction(() => {
+      const now = new Date().toISOString();
+      if (eventResultsExceptions.decide.run(status, now, adminMemberId, declineReason, now, adminMemberId, exception.id).changes !== 1) {
+        throw new Error(`results exception ${exception.id} was decided between its read and its decision`);
+      }
+      // The reason text keeps the request's id, so the closed item still names it.
+      workQueue.resolve.run(now, adminMemberId, status, exception.id, now, adminMemberId, item.id);
+      const auditId = appendAuditEntry({
+        actionType,
+        actorType: 'admin',
+        actorMemberId: adminMemberId,
+        entityType: 'event',
+        entityId: event.id,
+        reasonText: declineReason,
+        metadata: { exception_id: exception.id, discipline_id: exception.discipline_id, work_queue_item_id: item.id },
+      });
+      for (const o of organizers) {
+        emailService.sendActNotice({
+          template: 'event_results_exception_decision',
+          params: { eventTitle: event.title, division, reason: declineReason ?? '', isGranted: status === 'granted' },
+          memberId: o.member_id,
+          actId: auditId,
+        });
+      }
+    });
+    return { status };
+  }
+
+  /**
    * The sanction request form for an event its organizer created on the
    * sanctioned path, while it is a draft whose request is not in. A request
    * already in or decided has no form: the caller says so on the manage page.
@@ -4830,6 +5219,12 @@ export class EventService {
       hasDivisions: divisions.length > 0,
       divisionFlag: missing.length > 0 ? `Missing divisions: ${missing.join('; ')}.` : null,
     };
+  }
+
+  /** An event's title, or null once the event is gone (events are hard-deleted). */
+  eventTitle(eventId: string): string | null {
+    const event = eventWrites.findById.get(eventId) as EventRow | undefined;
+    return event?.title ?? null;
   }
 
   /** The organizer who sent the event's sanction request, or null. */
@@ -6224,9 +6619,8 @@ export class EventService {
 
   /** What an event owes after it ends, read now. */
   getEventObligations(event: { id: string; end_date: string; sanction_status: string }): EventObligations {
-    const hasResults = (eventResults.countEntries.get(event.id) as { n: number }).n > 0;
     const summarySent = (eventResults.hasSummarySent.get(event.id) as { sent: number }).sent === 1;
-    return eventObligations(event, hasResults, summarySent, todayUtc());
+    return eventObligations(event, readResultsState(event.id), summarySent, todayUtc());
   }
 
   /** The results upload page, with the preview when the organizer has asked for one. */
@@ -6242,6 +6636,9 @@ export class EventService {
     const base = eventBasePath(event);
     const obligations = this.getEventObligations(event);
     const notYetText = this.resultsClosedText(event);
+    const owed = obligations.isSanctioned && lastDayHasCome(event)
+      ? divisionsWithoutResults(event.id).filter((d) => d.exception !== 'granted')
+      : [];
     return {
       seo: { title: `Upload Results: ${event.title}`, noindex: true },
       page: {
@@ -6265,7 +6662,17 @@ export class EventService {
         eventHref: base,
         attendanceHref: `${base}/attendance`,
         maxSizeText: `${RESULTS_FILE_MAX_BYTES / 1024} KB and ${RESULTS_FILE_MAX_ROWS} rows`,
-        preview: opts.preview ? toResultsPreviewView(opts.preview.input, opts.preview.result, obligations.isSanctioned) : null,
+        preview: opts.preview ? toResultsPreviewView(opts.preview.input, opts.preview.result, obligations.isSanctioned, base) : null,
+        // A division whose exception request is waiting is still owed, but is
+        // marked as asked, and the notice offers an exception only while some
+        // owed division has none waiting.
+        missingDivisionsNotice: owed.length > 0
+          ? `These divisions still have no results: ${owed.map((d) => (d.exception === 'requested' ? `${d.name} (exception requested)` : d.name)).join(', ')}. `
+            + (owed.some((d) => d.exception === null)
+              ? 'Upload their results, or ask the Sanctioning Director for an exception.'
+              : 'Upload their results, or wait for the Sanctioning Director to decide the exception request.')
+          : null,
+        exceptionHref: owed.some((d) => d.exception === null) ? `${base}/results/exception` : null,
       },
     };
   }
@@ -6361,6 +6768,8 @@ export class EventService {
           rows: preview.rowCount,
           new_divisions: newDivisions,
           attended: attendedCount,
+          // A count only: the audit trail never carries a name.
+          accepted_without_registration: preview.acceptedCount,
           before_status: event.status,
           after_status: completed ? 'completed' : event.status,
           file_sha256: fileHash,
@@ -6516,6 +6925,7 @@ export class EventService {
     return readResultsFile(input.text, divisions, candidates, {
       ties: new Set(input.ties),
       newDivisions: new Set(input.contested),
+      accepted: new Set(input.accepted),
     });
   }
 
@@ -6880,12 +7290,18 @@ export const eventActionSource: MemberActionSource = {
   itemsFor(ctx: MemberActionContext): MemberActionItem[] {
     const today = todayUtc();
     const rows = eventResults.listEndedForOrganizer.all(ctx.memberId, today) as Array<{
-      id: string; title: string; end_date: string; sanction_status: string; tag_normalized: string;
-      has_results: number; summary_sent: number;
+      id: string; title: string; end_date: string; sanction_status: string; status: string; tag_normalized: string;
+      has_results: number; missing_divisions: number; excused_divisions: number; not_held: number; summary_sent: number;
     }>;
     const items: MemberActionItem[] = [];
     for (const row of rows) {
-      const o = eventObligations(row, row.has_results === 1, row.summary_sent === 1, today);
+      const results = {
+        hasResults: row.has_results === 1,
+        missingDivisionCount: row.missing_divisions,
+        excusedDivisionCount: row.excused_divisions,
+        notHeld: row.not_held === 1,
+      };
+      const o = eventObligations(row, results, row.summary_sent === 1, today);
       if (!o.resultsOwed && !o.summaryOwed) continue;
       const base = eventBasePath(row);
       const by = formatDateDisplay(o.deadline, { style: 'long' });
@@ -6894,6 +7310,9 @@ export const eventActionSource: MemberActionSource = {
       const canAnnounce = isTier2Plus(ctx.memberId);
       const options = [
         ...(o.resultsOwed ? [navigateTo('Upload Results', `${base}/results`)] : []),
+        ...(o.resultsOwed && canMarkNotHeld(row, results)
+          ? [navigateTo(EVENT_NOT_HELD_LABEL, `${base}/not-held`)]
+          : []),
         ...(o.summaryOwed && canAnnounce
           ? [navigateTo('Send the Event Summary', `/members/${encodeURIComponent(ctx.slug)}/announce`)]
           : []),
@@ -6904,8 +7323,9 @@ export const eventActionSource: MemberActionSource = {
         headline: o.resultsOwed && o.summaryOwed
           ? `Upload results and send the event summary for ${row.title}`
           : o.resultsOwed ? `Upload results for ${row.title}` : `Send the event summary for ${row.title}`,
+        // Names only what is still owed.
         detail: o.isSanctioned
-          ? `IFPA sanctioning asks for both by ${by}.`
+          ? `IFPA sanctioning asks for ${o.resultsOwed && o.summaryOwed ? 'both' : o.resultsOwed ? 'the results' : 'the event summary'} by ${by}.`
           : `The event has ended; its results belong on its page.`,
         // Only sanctioning sets a deadline; an unsanctioned event's results are owed without one.
         deadline: o.isSanctioned ? o.deadline : null,

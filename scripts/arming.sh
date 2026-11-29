@@ -977,6 +977,7 @@ if (( FROM_STEP <= 1 )) && [[ "$PRECONDITION" == "ses-readiness" ]]; then
     ATTESTED_ITEMS="b-e"
     ATTESTED_ITEMS_ALL="0 and a-e"
   fi
+  tty_discard_pending
   if [[ "$HOST_SES_IDENTITY_STATE" == "present" && "$HOST_SES_QUEUE_STATE" != "unchecked" ]]; then
     echo "Everything marked CHECKED was read just now, from the host or from AWS."
     printf "You are attesting to %s, which this workstation cannot see.\n" "$ATTESTED_ITEMS"
@@ -1007,6 +1008,7 @@ if (( FROM_STEP <= 1 )) && [[ "$PRECONDITION" == "outbox-drained" ]]; then
   echo "which stops the drain in seconds without a deploy and keeps the queue."
   echo "Disarm when the sender itself must go away, not merely stop."
   echo ""
+  tty_discard_pending
   printf "Type 'APPLY' to disarm email anyway: "
   read -r TYPED
   if [[ "$TYPED" != "APPLY" ]]; then
@@ -1029,6 +1031,7 @@ if (( FROM_STEP <= 1 )) && [[ "$PRECONDITION" == "payments-readiness" ]]; then
     echo "No --profile was given, so this cannot be checked from here. Re-run with"
     echo "--profile to have it checked, or attest to it."
     echo ""
+    tty_discard_pending
     printf "Type 'APPLY' only if activation has already run: "
     read -r TYPED
     if [[ "$TYPED" != "APPLY" ]]; then
@@ -1088,6 +1091,7 @@ if (( FROM_STEP <= 1 )) && [[ "$PRECONDITION" == "screening-exposure" ]]; then
   echo "and phishing corpus. Nothing alarms on it; the parameter history and this"
   echo "confirmation are the only record that it was deliberate."
   echo ""
+  tty_discard_pending
   printf "Type 'APPLY' to confirm that is what you mean: "
   read -r TYPED
   if [[ "$TYPED" != "APPLY" ]]; then
@@ -1115,6 +1119,7 @@ if (( FROM_STEP <= 1 )) && [[ "$PRECONDITION" == "stripe-endpoint" ]]; then
     echo "Re-arming does not clear the pause; scripts/payments-pause.sh --resume does."
     echo ""
   fi
+  tty_discard_pending
   printf "Type 'APPLY' once you have done it: "
   read -r TYPED
   if [[ "$TYPED" != "APPLY" ]]; then
@@ -1154,6 +1159,7 @@ if (( FROM_STEP <= 2 )); then
     # its exit 2, a file it could not read, stops the run.
     diff -u "$TFVARS_PATH" "$TFVARS_TMP" || [[ $? == 1 ]]
     echo ""
+    tty_discard_pending
     printf "Apply this change to %s? (yes/no): " "$TFVARS_PATH"
     read -r CONFIRM
     if [[ "$CONFIRM" != "yes" ]]; then
@@ -1405,6 +1411,7 @@ if (( FROM_STEP <= 3 )); then
     echo "Production is live, so payments will also be PAUSED before the deploy."
   fi
   echo ""
+  tty_discard_pending
   printf "Type 'APPLY' to run terraform apply: "
   read -r TYPED
   if [[ "$TYPED" != "APPLY" ]]; then
@@ -1440,6 +1447,7 @@ if (( FROM_STEP <= 4 )); then
     # the address lookup fails is the one outcome that must not happen: the
     # address a run cannot resolve is exactly the one the check exists to doubt.
     echo ""
+    tty_discard_pending
     printf "  Is this address covered? (yes/no): "
     read -r COVERED
     if [[ "$COVERED" != "yes" ]]; then

@@ -105,6 +105,7 @@ const APPEND_ONLY_DELETE_TRIGGERS = [
   'trg_payment_transitions_no_delete',
   'trg_active_player_reminder_sent_no_delete',
   'trg_event_registration_reminder_sent_no_delete',
+  'trg_event_results_reminder_sent_no_delete',
   'trg_active_player_vouches_no_delete',
   'trg_recurring_sub_transitions_no_delete',
   // A persona administrator's change to a system parameter is a row this ledger
@@ -145,7 +146,11 @@ export const MEMBER_REFERENCE_TEARDOWN: Readonly<Record<string, string>> = {
   'email_archives.sender_member_id': 'deleted',
   'event_organizers.member_id': 'deleted',
   'event_result_entry_participants.member_id': 'reference cleared; a persona event\'s entries deleted',
+  'event_results_exceptions.decided_by_member_id': 'reference cleared',
+  'event_results_exceptions.requested_by_member_id': 'deleted',
+  'event_results_reminder_sent.member_id': 'deleted',
   'events.canceled_by_member_id': 'reference cleared',
+  'events.not_held_by_member_id': 'reference cleared',
   'events.sanction_decided_by_member_id': 'reference cleared',
   'events.sanction_requested_by_member_id': 'reference cleared',
   'legacy_members.claimed_by_member_id': 'claim released',
@@ -548,11 +553,17 @@ export function refreshAllPersonas(
     // the real pages keeps its row and loses only the persona reference, as an
     // announcement a persona decided does.
     if (memberIds.length > 0) {
-      for (const column of ['sanction_requested_by_member_id', 'sanction_decided_by_member_id', 'canceled_by_member_id']) {
+      for (const column of ['sanction_requested_by_member_id', 'sanction_decided_by_member_id', 'canceled_by_member_id', 'not_held_by_member_id']) {
         db.prepare(
           `UPDATE events SET ${column} = NULL WHERE ${column} IN (${placeholders(memberIds.length)})`,
         ).run(...memberIds);
       }
+      // A results exception a persona administrator decided keeps its decision;
+      // one a persona organizer asked for goes, so the division can be asked again.
+      db.prepare(
+        `UPDATE event_results_exceptions SET decided_by_member_id = NULL WHERE decided_by_member_id IN (${placeholders(memberIds.length)})`,
+      ).run(...memberIds);
+      delIn('event_results_exceptions', 'requested_by_member_id', memberIds);
     }
     // Shared rows a persona administrator acted on keep their history and lose
     // only the actor reference, as resolved work-queue items do.
@@ -671,6 +682,10 @@ export function refreshAllPersonas(
       ),
     ]);
     delIn('event_registration_reminder_sent', 'registration_id', personaRegistrationIds); // guard dropped
+    // A results reminder sent for a persona event, or to a persona organizer,
+    // goes, so a refreshed persona event is reminded again (guard dropped).
+    delIn('event_results_reminder_sent', 'event_id', removedEventIds);
+    delIn('event_results_reminder_sent', 'member_id', memberIds);
     // An Active Player period another member earned by attending a persona
     // event names that event and registration (guard dropped).
     delIn2(

@@ -13,6 +13,7 @@ The shared technical approach (the job registry, the scheduler, run records and 
 - [Scheduled Jobs](#scheduled-jobs)
     - [SYS_Check_Active_Player_Expiry](#sys_check_active_player_expiry)
     - [SYS_Send_Event_Registration_Reminders](#sys_send_event_registration_reminders)
+    - [SYS_Send_Event_Results_Reminders](#sys_send_event_results_reminders)
     - [SYS_Close_Event_Registration](#sys_close_event_registration)
     - [SYS_Detect_Admin_Loss](#sys_detect_admin_loss)
     - [SYS_Cleanup_Soft_Deleted_Records](#sys_cleanup_soft_deleted_records)
@@ -53,6 +54,7 @@ Every background job the platform runs. A scheduled job runs from the job regist
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | SYS_Check_Active_Player_Expiry | Sends Active Player reminders and ends lapsed Active Player status | Daily | 2 hours | Error alarm | Heartbeat alarm | `active_player_expiry_reminder_days_1`, `active_player_expiry_reminder_days_2` | Job-run row |
 | SYS_Send_Event_Registration_Reminders | Reminds each confirmed registrant of an upcoming event | Daily | 2 hours | Error alarm | Heartbeat alarm | `event_registration_reminder_days` | Job-run row |
+| SYS_Send_Event_Results_Reminders | Reminds every organizer of an event whose results are still owed | Daily | 2 hours | Error alarm | Heartbeat alarm | `event_results_reminder_days` | Job-run row |
 | SYS_Close_Event_Registration | Closes registration on each event whose registration deadline has passed | Hourly | 15 minutes | Error alarm | Heartbeat alarm | None | Job-run row |
 | SYS_Detect_Admin_Loss | Raises the recruit-a-replacement alert for a lost administrator | Daily | 2 hours | Error alarm | Heartbeat alarm | `admin_inactivity_alert_days` | Job-run row |
 | SYS_Cleanup_Soft_Deleted_Records | Purges personal data past its grace period and retention windows | Daily | 2 hours | Error alarm | Heartbeat alarm | `member_cleanup_grace_days`, `deceased_cleanup_grace_days`, `payment_retention_days`, `outbox_retention_days` | Job-run row |
@@ -141,6 +143,34 @@ Operation:
 - Configuration: `event_registration_reminder_days` (default 7).
 - Catch-up: the first pass after a missed day sends every reminder still due and not yet sent.
 - Run record: its job-run row, carrying the counts of candidates scanned, reminders enqueued, reminders already sent, members skipped as deceased, and candidates that failed.
+- Failure alarm: the error alarm.
+- Missed-run alarm: the heartbeat alarm.
+- Audit trail: none; the job changes no record other than its sent ledger, and its trail is its run record.
+- Retention: 400 days.
+
+### SYS_Send_Event_Results_Reminders
+
+Access: This scheduled process runs under the system role.
+
+Story: The system reminds every organizer of an event whose results are still owed to upload them, so the results obligation in `EO_Upload_Results` is met rather than missed: within 20 days of the event's last day for a sanctioned event, where it is a sanctioning requirement, and on a best-efforts basis for every other event.
+
+Success Criteria:
+
+- Whether results are still owed is the completeness test of `EO_Upload_Results`, the one the badge and the dashboard item read.
+- A sanctioned event whose results are owed is due a first reminder from `event_results_reminder_days` before its 20-day deadline through the deadline itself, and a second from day 21 after its last day. A pass that did not run on the due day still sends the reminder on the next pass while it is still due.
+- An unsanctioned event whose results are owed is due one reminder, in the same window before its 20-day deadline, and none after it.
+- Each organizer receives each reminder once per event: a repeat run sends nothing.
+- An event whose results are no longer owed, a draft, an event awaiting sanction, a canceled event, and an organizer marked deceased receive nothing.
+- The reminder names the event, and for a sanctioned event the deadline, and links to the event's results-upload page.
+- The reminder is part of the organizer's obligation to the event, so it is sent as transactional mail and is not governed by a mailing-list subscription.
+- Sending a reminder meets no obligation: the organizers' dashboard item stays until the completeness test is met.
+
+Operation:
+
+- Cadence: daily.
+- Configuration: `event_results_reminder_days` (default 5).
+- Catch-up: the first pass after a missed day sends every reminder still due and not yet sent.
+- Run record: its job-run row, carrying the counts of events scanned, reminders enqueued, reminders already sent, organizers skipped as deceased, and candidates that failed.
 - Failure alarm: the error alarm.
 - Missed-run alarm: the heartbeat alarm.
 - Audit trail: none; the job changes no record other than its sent ledger, and its trail is its run record.

@@ -20,6 +20,7 @@
 BH_STEPS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BH_REPO_ROOT="$(cd "${BH_STEPS_DIR}/../.." && pwd)"
 BH_STATUS_HALF="${BH_STEPS_DIR}/bootstrap-host-status-remote.sh"
+BH_DNF_PARSER="${BH_STEPS_DIR}/dnf-check-update-remote.sh"
 # Sent ahead of the status half, which cannot source it.
 BH_REPORT_LIB="${BH_REPO_ROOT}/scripts/lib/closing-report-remote.sh"
 # The backup probe reads the bucket's name from Terraform, and the bucket's
@@ -156,7 +157,11 @@ bh_probe_host() {
   stream="$(
     {
       printf '%s\n' "$SUDO_PASS"
+      # The pinned release, so the probe can read whether anything is left to
+      # install at it; the dnf listing parser reads that answer.
+      printf 'PIN_AMAZON_LINUX_RELEASE=%q\n' "${P[PIN_AMAZON_LINUX_RELEASE]:-}"
       cat "$BH_REPORT_LIB"
+      cat "$BH_DNF_PARSER"
       cat "$BH_STATUS_HALF"
     } | "$HOST_SSH_BIN" "${HOST_SSH_OPTS[@]}" "$alias" 'sudo -k -S -p "" bash -s footbag-bootstrap-status' 2>"$err"
   )" || P[HOST_PROBE_SAID]="$(grep -v -e '^---FOOTBAG-PROBLEM--- ' -e '^[[:space:]]*$' -- "$err" | tail -n 1 || [[ $? == 1 ]])"
@@ -646,6 +651,8 @@ bh_verdict() {
       # The pinned sqlite3 replaces the distribution's package. Left installed,
       # it holds sqlite-libs at its own version, off the pinned release, even
       # where sqlite3 itself reads at its pin; an unread value is not an answer.
+      [[ "${P[DNF_LEFT]:-}" == "0" ]] \
+        || missing+="every package at the pinned release (dnf lists ${P[DNF_LEFT]:-unread} at ${pin_al:-the pin}); "
       [[ "${P[DISTRO_SQLITE]:-}" == "no" ]] \
         || missing+="the distribution sqlite package removed (it holds sqlite-libs off the pinned release; host reads ${P[DISTRO_SQLITE]:-unread}); "
       [[ "${P[RSYNC]:-}" == "yes" ]] || missing+="rsync; "

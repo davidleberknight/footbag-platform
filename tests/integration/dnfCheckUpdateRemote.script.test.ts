@@ -159,3 +159,37 @@ describe('dnf_release_target', () => {
     expect(empty.stderr).toMatch(/serve system-release none/);
   });
 });
+
+describe('the bootstrap status half: packages left at the pinned release', () => {
+  const STATUS_HALF = join(process.cwd(), 'scripts/internal/bootstrap-host-status-remote.sh');
+
+  /** The status half as the probe sends it: the pin, the library, the parser, the half. */
+  function dnfLeft(pin: string, path: string, withParser = true): string {
+    const script = [
+      `PIN_AMAZON_LINUX_RELEASE=${JSON.stringify(pin)}`,
+      `source ${JSON.stringify(REPORT_LIB)}`,
+      ...(withParser ? [`source ${JSON.stringify(PARSER)}`] : []),
+      `source ${JSON.stringify(STATUS_HALF)}`,
+    ].join('\n');
+    const r = spawnSync('bash', ['-c', script], { encoding: 'utf-8', env: { ...process.env, PATH: path }, ...SPAWN_GUARD });
+    return /^DNF_LEFT=(.*)$/m.exec(r.stdout ?? '')?.[1] ?? '<no line>';
+  }
+
+  it('reads 0 only when dnf lists nothing at the pin, and the rows it counts otherwise', () => {
+    // Defect caught: a host with a package still off the pinned release (the
+    // sqlite-libs case, under a release name that reads right) reads as at its
+    // pin, so a drill refuses later on a host this row called finished.
+    expect(dnfLeft('2023.12.20261021', dnfAnswering('', 0))).toBe('0');
+    const s = readDnfSample('dnf-check-update.sample.txt');
+    expect(dnfLeft('2023.12.20261021', dnfAnswering(s.body, 100))).toBe(String(s.expectedRows));
+  });
+
+  it('reads unread, never 0, when the count cannot be taken', () => {
+    // Defect caught: a failed dnf, a listing it cannot count, no pin sent, or no
+    // parser sent each read as nothing left to install.
+    expect(dnfLeft('2023.12.20261021', dnfAnswering('Error: cannot reach the repository\n', 1))).toBe('unread');
+    expect(dnfLeft('2023.12.20261021', dnfAnswering('no rows here\n', 100))).toBe('unread');
+    expect(dnfLeft('', dnfAnswering('', 0))).toBe('unread');
+    expect(dnfLeft('2023.12.20261021', dnfAnswering('', 0), false)).toBe('unread');
+  });
+});

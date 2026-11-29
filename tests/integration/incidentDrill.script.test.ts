@@ -135,9 +135,9 @@ function env(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
 }
 
 /** The script at a terminal, with the password on stdin and `answers` typed. */
-function drill(args: string[], answers: string[], extra: Record<string, string> = {}) {
+function drill(args: string[], answers: string[], extra: Record<string, string> = {}, typeAhead = '') {
   const inner = `bash ${JSON.stringify(SCRIPT)} ${args.join(' ')} < ${JSON.stringify(cred)}; echo "EXIT=$?"`;
-  const r = spawnAtTerminal(inner, { typed: answers.map((a) => `${a}\n`).join(''), env: env(extra) });
+  const r = spawnAtTerminal(inner, { typed: answers.map((a) => `${a}\n`).join(''), typeAhead, env: env(extra) });
   const out = r.stdout ?? '';
   const m = out.match(/EXIT=(\d+)/);
   return { status: m ? Number(m[1]) : -1, out };
@@ -197,6 +197,15 @@ describe('refusals before anything is stopped', () => {
     expect(r.status).not.toBe(0);
     expect(stopped()).toBe(false);
     expect(count(/^restart-host\.sh /)).toBe(0);
+  });
+
+  // Defect caught: a line typed before the question was shown, or pasted with
+  // the command, answers whether the watchers were told, so the drill runs or
+  // stops on an answer the operator never gave to that question.
+  it('ignores a line typed before the announcement question, and asks it', () => {
+    const r = drill(['--target', 'staging'], FULL, {}, 'no\n');
+    expect(r.status, r.out).toBe(0);
+    expect(stopped()).toBe(true);
   });
 
   // Defect caught: a drill run with no private checkout linked, which would

@@ -35,6 +35,7 @@ import {
   insertResultEntry,
   insertResultParticipant,
   insertMemberAnnouncement,
+  insertEventResultsException,
 } from '../fixtures/factories';
 
 const { dbPath } = setTestEnv('4983');
@@ -66,7 +67,7 @@ const day = (iso: string): string => iso.slice(0, 10);
 
 interface SeededEvent { id: string; base: string; singles: string; doubles: string }
 
-function seedEvent(o: { endDaysAgo?: number; sanctioned?: boolean; organizers?: string[] } = {}): SeededEvent {
+function seedEvent(o: { endDaysAgo?: number; sanctioned?: boolean; organizers?: string[]; singlesOnly?: boolean } = {}): SeededEvent {
   return withDb((db) => {
     const end = day(isoDaysFromNow(-(o.endDaysAgo ?? 2)));
     const id = insertEvent(db, {
@@ -78,7 +79,7 @@ function seedEvent(o: { endDaysAgo?: number; sanctioned?: boolean; organizers?: 
     });
     for (const m of o.organizers ?? [olive]) insertEventOrganizer(db, id, m);
     const singles = insertDiscipline(db, id, { name: 'Open Singles Footbag Net', discipline_category: 'net', team_type: 'singles', gender_eligibility: 'open', division_class: 'open', offers_prize_money: 1, sort_order: 1 });
-    const doubles = insertDiscipline(db, id, { name: 'Open Doubles Footbag Net', discipline_category: 'net', team_type: 'doubles', gender_eligibility: 'open', division_class: 'open', sort_order: 2 });
+    const doubles = o.singlesOnly ? '' : insertDiscipline(db, id, { name: 'Open Doubles Footbag Net', discipline_category: 'net', team_type: 'doubles', gender_eligibility: 'open', division_class: 'open', sort_order: 2 });
     const tag = (db.prepare('SELECT t.tag_normalized FROM events e JOIN tags t ON t.id = e.hashtag_tag_id WHERE e.id = ?').get(id) as { tag_normalized: string }).tag_normalized;
     return { id, base: `/events/${tag.slice(1)}`, singles, doubles };
   });
@@ -199,6 +200,13 @@ describe('preview, then commit', () => {
     expect(res.text).toContain('row 3 (Nora Nonmember)');
     expect(res.text).not.toContain('row 2 (Ben Ito)');
     expect(res.text).not.toContain('name="step" value="commit"');
+    // The count of placings read agrees in number with the noun it counts.
+    const single = await upload(olive, ev, `${HEADER}Open Singles Footbag Net,,1,Ben Ito,,\n`);
+    expect(single.text).toMatch(/\b1 placing\b/);
+    expect(single.text).not.toMatch(/\b1 placings\b/);
+    register(ev, tia);
+    const pair = await upload(olive, ev, `${HEADER}Open Singles Footbag Net,,1,Ben Ito,,\nOpen Singles Footbag Net,,2,Tia Tamm,,\n`);
+    expect(pair.text).toMatch(/\b2 placings\b/);
     expect(count('SELECT COUNT(*) c FROM event_result_entries WHERE event_id = ?', ev.id)).toBe(0);
     // The advertised doubles division has no rows; an unsanctioned event is
     // not told sanctioning owes it, while a sanctioned one is.
@@ -334,6 +342,32 @@ describe('preview, then commit', () => {
     expect(count('SELECT COUNT(*) c FROM event_result_entries WHERE event_id = ?', ev.id)).toBe(1);
   });
 
+  // Defect caught: an organizer cannot publish a walk-up competitor at all, or a
+  // name accepted from the preview is linked to a member, marked attended, or
+  // left out of the audit count.
+  it('publishes a ticked unregistered name as a name only, with no member link and no attendance', async () => {
+    const ev = seedEvent();
+    const benReg = register(ev, ben);
+    const csv = `${HEADER}Open Singles Footbag Net,,1,Ben Ito,,\nOpen Singles Footbag Net,,2,Nora Nonmember,,\n`;
+    const preview = await upload(olive, ev, csv);
+    expect(preview.status).toBe(200);
+    const box = preview.text.match(/<input type="checkbox" name="(accept:\d+)" value="([^"]+)"/);
+    expect(box, 'the preview offers no checkbox to accept the unregistered name').not.toBeNull();
+    expect(preview.text).not.toMatch(/name="accept:\d+" value="[^"]+" checked/);
+    const res = await commitStep(olive, ev, csv, 'commit', { [box![1]]: box![2].replace(/&#x7C;|&#124;/g, '|') });
+    expect(res.status).toBe(303);
+    const nora = one<{ member_id: string | null; historical_person_id: string | null }>(
+      `SELECT p.member_id, p.historical_person_id FROM event_result_entry_participants p
+         JOIN event_result_entries e ON e.id = p.result_entry_id
+        WHERE e.event_id = ? AND p.display_name = 'Nora Nonmember'`, ev.id);
+    expect(nora.member_id).toBeNull();
+    expect(nora.historical_person_id).toBeNull();
+    expect(one<{ attended_at: string | null }>('SELECT attended_at FROM registrations WHERE id = ?', benReg).attended_at).not.toBeNull();
+    const audit = one<{ metadata_json: string }>(
+      "SELECT metadata_json FROM audit_entries WHERE entity_id = ? AND action_type = 'event.results_uploaded'", ev.id);
+    expect(JSON.parse(audit.metadata_json).accepted_without_registration).toBe(1);
+  });
+
   // Defect caught: a second upload adds a second set of placings to a division
   // that already has them, or a division that ran unadvertised is lost.
   it('takes a later upload only for divisions with no results, and adds a confirmed unadvertised division', async () => {
@@ -423,7 +457,7 @@ describe('the twenty-day rule', () => {
   // badge where they act, the badge shows early or on an unsanctioned event,
   // it stays after results are in, or it reaches the public event page.
   it('shows the badge to the organizers of an overdue sanctioned event until results are committed, never publicly', async () => {
-    const overdue = seedEvent({ sanctioned: true, endDaysAgo: 25 });
+    const overdue = seedEvent({ sanctioned: true, endDaysAgo: 25, singlesOnly: true });
     const onTime = seedEvent({ sanctioned: true, endDaysAgo: 5 });
     const unsanctioned = seedEvent({ endDaysAgo: 25 });
     const badge = 'Sanctioning requirements not met';
@@ -439,11 +473,65 @@ describe('the twenty-day rule', () => {
     expect((await get(olive, `${overdue.base}/manage`)).text).not.toContain(badge);
   });
 
+  // Defect caught: a sanctioned event that published one division while
+  // another still has none passes as complete, so its organizers lose the
+  // badge and the dashboard item while the sanctioning requirement is unmet.
+  it('keeps the badge and the dashboard item on a sanctioned event while one of its divisions has no results', async () => {
+    const ev = seedEvent({ sanctioned: true, endDaysAgo: 25 });
+    register(ev, ben);
+    const commit = await commitStep(olive, ev, `${HEADER}Open Singles Footbag Net,,1,Ben Ito,,\n`, 'commit');
+    expect(commit.status).toBe(303);
+    expect(count('SELECT COUNT(*) c FROM event_result_entries WHERE event_id = ?', ev.id)).toBe(1);
+    expect((await get(olive, `${ev.base}/manage`)).text).toContain('Sanctioning requirements not met');
+    const item = eventServiceModule.eventActionSource.itemsFor({ memberId: olive, slug: 'er_olive' })
+      .find((i) => i.options.some((o) => o.href === `${ev.base}/results`));
+    expect(item?.isUrgent).toBe(true);
+  });
+
+  // Defect caught: a sanctioned event whose only division was granted an
+  // exception still counts as owing results, because nothing was uploaded, so
+  // its organizers keep the badge and the upload item with nothing left to do.
+  it('clears the badge and the upload item once every division without results is excused', async () => {
+    const ev = seedEvent({ sanctioned: true, endDaysAgo: 25, singlesOnly: true });
+    const badges = async () => ((await get(olive, `${ev.base}/results`)).text.match(/<span class="badge">/g) ?? []).length;
+    const uploadOffered = () => eventServiceModule.eventActionSource.itemsFor({ memberId: olive, slug: 'er_olive' })
+      .some((i) => i.options.some((o) => o.href === `${ev.base}/results`));
+    expect(await badges()).toBe(1);
+    expect(uploadOffered()).toBe(true);
+
+    withDb((db) => insertEventResultsException(db, ev.id, ev.singles, olive, { status: 'granted', decided_by_member_id: admin }));
+    expect(await badges()).toBe(0);
+    expect(uploadOffered()).toBe(false);
+  });
+
+  // Defect caught: the manage page tells an organizer results are due by a date
+  // when nothing is owed any more, or on an unsanctioned event that has no
+  // deadline, or shows the date in its stored form rather than as a reader writes it.
+  it('states the results deadline on the manage page only while a sanctioned event still owes results, as a written date', async () => {
+    const longDate = (iso: string) => new Date(`${iso}T00:00:00Z`)
+      .toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' });
+    const deadlineOf = (endDaysAgo: number) => day(isoDaysFromNow(-endDaysAgo + 20));
+    const sanctioned = seedEvent({ sanctioned: true, endDaysAgo: 5, singlesOnly: true });
+    const free = seedEvent({ endDaysAgo: 5 });
+    // The date is named by the results line and by the summary line, both owed.
+    const occurrences = (text: string, s: string) => text.split(s).length - 1;
+    const owed = (await get(olive, `${sanctioned.base}/manage`)).text;
+    expect(occurrences(owed, longDate(deadlineOf(5)))).toBe(2);
+    expect(owed).not.toContain(deadlineOf(5));
+    const freePage = (await get(olive, `${free.base}/manage`)).text;
+    expect(freePage).not.toContain(longDate(deadlineOf(5)));
+    expect(freePage).not.toContain(deadlineOf(5));
+
+    withDb((db) => insertEventResultsException(db, sanctioned.id, sanctioned.singles, olive, { status: 'granted', decided_by_member_id: admin }));
+    // Results excused: only the summary line, still owed, keeps the date.
+    expect(occurrences((await get(olive, `${sanctioned.base}/manage`)).text, longDate(deadlineOf(5)))).toBe(1);
+  });
+
   // Defect caught: an organizer is never told results or the summary are owed,
   // a co-organizer is left out, or the item outlives what it asks for.
   it('gives every organizer a dashboard item until results and the summary are done', async () => {
     const coOrganizer = makeMember('er-co', 'Co Organizer');
-    const ev = seedEvent({ sanctioned: true, endDaysAgo: 25, organizers: [olive, coOrganizer] });
+    const ev = seedEvent({ sanctioned: true, endDaysAgo: 25, organizers: [olive, coOrganizer], singlesOnly: true });
     const items = (memberId: string, slug: string) =>
       eventServiceModule.eventActionSource.itemsFor({ memberId, slug }).filter((i) => i.options.some((o) => o.href?.startsWith(ev.base)) || i.headline.includes(one<{ title: string }>('SELECT title FROM events WHERE id = ?', ev.id).title));
 
@@ -456,10 +544,115 @@ describe('the twenty-day rule', () => {
 
     register(ev, ben);
     await commitStep(olive, ev, `${HEADER}Open Singles Footbag Net,,1,Ben Ito,,\n`, 'commit');
-    expect(items(olive, 'er_olive')[0].options.map((o) => o.href)).toEqual(['/members/er_olive/announce']);
+    const [summaryOnly] = items(olive, 'er_olive');
+    expect(summaryOnly.options.map((o) => o.href)).toEqual(['/members/er_olive/announce']);
+    // With only the summary left, the item no longer says the same as when both were owed.
+    expect(summaryOnly.detail).not.toBe(both.detail);
 
     withDb((db) => insertMemberAnnouncement(db, { member_id: olive, status: 'approved', summary_event_id: ev.id }));
     expect(items(olive, 'er_olive')).toEqual([]);
+
+    // With only the results left, the item says something different again.
+    const resultsLeft = seedEvent({ sanctioned: true, endDaysAgo: 25, singlesOnly: true });
+    withDb((db) => insertMemberAnnouncement(db, { member_id: olive, status: 'approved', summary_event_id: resultsLeft.id }));
+    const resultsOnly = eventServiceModule.eventActionSource.itemsFor({ memberId: olive, slug: 'er_olive' })
+      .find((i) => i.options.some((o) => o.href === `${resultsLeft.base}/results`));
+    expect(resultsOnly?.detail).toBeDefined();
+    expect([both.detail, summaryOnly.detail]).not.toContain(resultsOnly?.detail);
+  });
+});
+
+describe('Event Not Held', () => {
+  const auditRows = (eventId: string) =>
+    count("SELECT COUNT(*) c FROM audit_entries WHERE action_type = 'event.not_held' AND entity_id = ?", eventId);
+  const notHeldItems = (memberId: string, slug: string, ev: SeededEvent) =>
+    eventServiceModule.eventActionSource.itemsFor({ memberId, slug })
+      .filter((i) => i.options.some((o) => o.href?.startsWith(ev.base)));
+
+  // Defect caught: an organizer of an unsanctioned event that did not take
+  // place has no way to stop being asked for its results, or a co-organizer
+  // keeps the dashboard item after the statement is made, or the statement
+  // goes unaudited, or a second submit writes a second audit row.
+  it('lets an organizer of an ended unsanctioned event with no results say it did not take place, clearing every organizer\'s item', async () => {
+    const coOrganizer = makeMember('er-nh-co', 'Nell Co');
+    const ev = seedEvent({ endDaysAgo: 3, organizers: [olive, coOrganizer] });
+    const notHeld = `${ev.base}/not-held`;
+
+    // Both organizers are offered it beside the upload, on the dashboard and the manage page.
+    for (const [m, slug] of [[olive, 'er_olive'], [coOrganizer, 'er_nh_co']] as const) {
+      expect(notHeldItems(m, slug, ev)[0].options.map((o) => o.href)).toEqual([`${ev.base}/results`, notHeld]);
+    }
+    expect((await get(olive, `${ev.base}/manage`)).text).toContain(`href="${notHeld}"`);
+
+    const confirm = await get(olive, notHeld);
+    expect(confirm.status).toBe(200);
+    // The page names the event it speaks for, so an organizer of several is not left guessing.
+    const eventTitle = one<{ title: string }>('SELECT title FROM events WHERE id = ?', ev.id).title;
+    expect(confirm.text).toMatch(new RegExp(`<h1>[^<]*${eventTitle}[^<]*</h1>`));
+    expect(confirm.text).toMatch(new RegExp(`<form method="POST" action="${notHeld}"`));
+    expect(confirm.text).toContain('name="confirmed" value="1"');
+
+    const done = await post(olive, notHeld, { confirmed: '1' });
+    expect(done.status).toBe(303);
+    expect(done.headers.location).toBe(`${ev.base}/manage`);
+    // The organizer is told it was recorded, naming the event, as a success.
+    const landed = await landedOn(olive, done);
+    const title = one<{ title: string }>('SELECT title FROM events WHERE id = ?', ev.id).title;
+    expect(landed.text).toMatch(new RegExp(`class="form-success-banner"[^>]*>[^<]*${title}`));
+    expect(one<{ not_held_by_member_id: string }>('SELECT not_held_by_member_id FROM events WHERE id = ?', ev.id).not_held_by_member_id).toBe(olive);
+    expect(auditRows(ev.id)).toBe(1);
+    expect(notHeldItems(olive, 'er_olive', ev)).toEqual([]);
+    expect(notHeldItems(coOrganizer, 'er_nh_co', ev)).toEqual([]);
+    expect((await get(olive, `${ev.base}/manage`)).text).not.toContain(`href="${notHeld}"`);
+
+    // Submitted twice, by the same organizer or another: the same redirect, nothing more written.
+    const again = await post(olive, notHeld, { confirmed: '1' });
+    const other = await post(coOrganizer, notHeld, { confirmed: '1' });
+    expect([again.status, again.headers.location]).toEqual([303, `${ev.base}/manage`]);
+    expect([other.status, other.headers.location]).toEqual([303, `${ev.base}/manage`]);
+    expect(auditRows(ev.id)).toBe(1);
+    // The service tells the organizer's own repeat from another organizer's statement already holding.
+    const tag = ev.base.slice('/events/'.length);
+    expect(eventServiceModule.eventService.markEventNotHeld(olive, tag).branch).toBe('own_repeat');
+    expect(eventServiceModule.eventService.markEventNotHeld(coOrganizer, tag).branch).toBe('already_held');
+    // The confirm page, reached again from a stale link, goes back to the manage page.
+    expect((await get(olive, notHeld)).headers.location).toBe(`${ev.base}/manage`);
+  });
+
+  // Defect caught: a submit without the confirmation acts at once, skipping the
+  // page that says what the statement means.
+  it('asks for confirmation before acting on a bare submit', async () => {
+    const ev = seedEvent({ endDaysAgo: 3 });
+    const res = await post(olive, `${ev.base}/not-held`, {});
+    expect(res.status).toBe(200);
+    expect(res.text).toContain('name="confirmed" value="1"');
+    expect(auditRows(ev.id)).toBe(0);
+  });
+
+  // Defect caught: a sanctioned event escapes its every-division requirement,
+  // an event with results or still running is marked not held, or a member who
+  // does not organize the event marks it.
+  it('is not offered, and is refused, for a sanctioned event, one with results, one not yet ended, and a non-organizer', async () => {
+    const sanctioned = seedEvent({ sanctioned: true, endDaysAgo: 25 });
+    const withResults = seedEvent({ endDaysAgo: 3 });
+    withDb((db) => {
+      const up = insertResultsUpload(db, withResults.id, olive);
+      insertResultEntry(db, withResults.id, up, withResults.singles);
+    });
+    const running = seedEvent({ endDaysAgo: 0 });
+    const plain = seedEvent({ endDaysAgo: 3 });
+
+    expect(notHeldItems(olive, 'er_olive', sanctioned)[0].options.map((o) => o.href)).not.toContain(`${sanctioned.base}/not-held`);
+    expect((await get(olive, `${sanctioned.base}/manage`)).text).not.toContain(`${sanctioned.base}/not-held`);
+    for (const ev of [sanctioned, withResults, running]) {
+      expect((await get(olive, `${ev.base}/not-held`)).status, ev.base).toBe(404);
+      expect((await post(olive, `${ev.base}/not-held`, { confirmed: '1' })).status, ev.base).toBe(404);
+      expect(one<{ n: string | null }>('SELECT not_held_at n FROM events WHERE id = ?', ev.id).n, ev.base).toBeNull();
+    }
+    expect((await post(eve, `${plain.base}/not-held`, { confirmed: '1' })).status).toBe(404);
+    expect(auditRows(plain.id)).toBe(0);
+    // The positive control: its own organizer may.
+    expect((await post(olive, `${plain.base}/not-held`, { confirmed: '1' })).status).toBe(303);
   });
 });
 

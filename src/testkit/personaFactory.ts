@@ -511,11 +511,11 @@ export interface PersonaSpec {
   /** One member-owned named gallery, seeded empty. */
   gallery?: PersonaGallerySpec;
   /**
-   * One upcoming free event, open for registration, that this persona
-   * organizes. Its id and tag are fixed per persona (`personaEventId`), so a
-   * refresh removes it and another persona's spec can name it.
+   * The event this persona organizes, or several. The first one's id and tag
+   * are fixed per persona (`personaEventId`), so a refresh removes it and
+   * another persona's spec can name it; a later one's carry its position.
    */
-  organizesEvent?: PersonaEventSpec;
+  organizesEvent?: PersonaEventSpec | PersonaEventSpec[];
   /** Legacy-club-candidate cards (pending / declined / resolved / junk). */
   legacyClubCandidates?: PersonaLegacyClubCandidateSpec[];
   activePlayer?: PersonaActivePlayerSpec;
@@ -660,7 +660,7 @@ export interface PersonaEventSpec {
   region: string | null;
   country: string;
   description: string;
-  /** Days from today to the first day; negative for an event under way. */
+  /** Days from today to the first day; negative for an event under way or over. */
   startInDays: number;
   /** How many days it runs. */
   days: number;
@@ -1174,13 +1174,18 @@ export function seedPersona(
     });
   }
 
-  if (spec.organizesEvent) {
-    const ev = spec.organizesEvent;
-    const eventId = personaEventId(spec.slug);
+  const organizedEvents = spec.organizesEvent
+    ? (Array.isArray(spec.organizesEvent) ? spec.organizesEvent : [spec.organizesEvent])
+    : [];
+  organizedEvents.forEach((ev, position) => {
+    // The first event keeps the persona's fixed ids; a later one adds its
+    // position, so every id still starts with the prefix the refresh removes.
+    const suffix = position === 0 ? '' : `-${position + 1}`;
+    const eventId = `${personaEventId(spec.slug)}${suffix}`;
     const startDate = isoDateDaysFromNow(ev.startInDays);
     const tagId = insertTag(db, {
-      id: personaEventTagId(spec.slug),
-      tag_normalized: `#event_${startDate.slice(0, 4)}_persona_${spec.slug}`,
+      id: `${personaEventTagId(spec.slug)}${suffix}`,
+      tag_normalized: `#event_${startDate.slice(0, 4)}_persona_${spec.slug}${suffix.replace('-', '_')}`,
       standard_type: 'event',
     });
     insertEvent(db, {
@@ -1222,7 +1227,7 @@ export function seedPersona(
     // Published two hours back, so the seeded posts of other kinds interleave
     // with the event items on the home page band.
     insertNewsItem(db, {
-      id: personaEventNewsId(spec.slug),
+      id: `${personaEventNewsId(spec.slug)}${suffix}`,
       published_at: seededPublishedAt(2),
       news_type: 'event_published',
       entity_type: 'event',
@@ -1240,7 +1245,7 @@ export function seedPersona(
         team_type: c.teamType, gender_eligibility: c.gender, division_class: c.skill, sort_order: i + 1,
       });
     });
-  }
+  });
 
   // A prospective member's answered cards are held answers on the club step,
   // in the order the spec lists them; the suggestion rows themselves stay

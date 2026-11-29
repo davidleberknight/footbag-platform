@@ -1,0 +1,35 @@
+{{! An organizer of a sanctioned event asks IFPA to excuse a division that has no results }}
+
+<div class="hero hero-sm">
+  <div>
+    {{#if page.eyebrow}}<p class="hero-eyebrow">{{page.eyebrow}}</p>{{/if}}
+    <h1>{{page.title}}</h1>
+  </div>
+</div>
+
+<div class="wrapper">
+  <section>
+    {{#if content.errorMessage}}
+      {{> outcome-notice tone='no' text=content.errorMessage}}
+    {{/if}}
+
+    <form method="POST" action="{{content.formAction}}" class="form-block">
+      <fieldset class="form-fieldset">
+        <legend id="exception-legend">{{content.legend}}</legend>
+        {{#each content.divisions}}
+          <div class="form-field"><label for="{{this.inputId}}"><input type="radio" id="{{this.inputId}}" name="discipline_id" value="{{this.id}}" required{{#if this.checked}} checked{{/if}}> {{this.name}}</label></div>
+        {{/each}}
+        <div class="form-field">
+          <textarea id="exception-reason" name="reason" rows="3" maxlength="{{content.reasonMaxLength}}" required aria-labelledby="exception-legend">{{content.reason}}</textarea>
+        </div>
+      </fieldset>
+
+      <div class="form-actions">
+        <button type="submit" class="btn btn-primary">Send Request</button>
+        <a href="{{siteHref content.cancelHref}}" class="btn btn-outline">Cancel</a>
+      </div>
+    </form>
+  </section>
+
+  {{> back-link}}
+</div>

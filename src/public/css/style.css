@@ -1931,6 +1931,9 @@ p.badge { display: block; width: fit-content; }
   margin-bottom: var(--space-lg);
 }
 .event-meta-row strong { color: var(--text); }
+/* A fact with no break point (a long event hashtag) wraps inside the row
+   rather than pushing the page past a phone's width. */
+.event-meta-row > * { overflow-wrap: anywhere; }
 
 .event-external-link {
   display: inline-flex;

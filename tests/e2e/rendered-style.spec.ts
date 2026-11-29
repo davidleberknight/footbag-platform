@@ -77,6 +77,17 @@ test.beforeAll(() => {
   const sanctionTag = insertTag(db, { standard_type: 'event', tag_normalized: `#${REACH_ROWS.sanctionDraftKey}`, tag_display: `#${REACH_ROWS.sanctionDraftKey}` });
   insertEvent(db, { id: REACH_ROWS.sanctionDraftId, hashtag_tag_id: sanctionTag, title: 'Rendered Style Sanction Draft', status: 'draft' });
   insertEventOrganizer(db, REACH_ROWS.sanctionDraftId, 'member_persona_admin_t2');
+  // A sanctioned event that ended last week with two divisions and no results,
+  // so the member organizer may open the exception request form.
+  const exceptionTag = insertTag(db, { standard_type: 'event', tag_normalized: `#${REACH_ROWS.exceptionEventKey}`, tag_display: `#${REACH_ROWS.exceptionEventKey}` });
+  const lastWeek = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  insertEvent(db, {
+    id: REACH_ROWS.exceptionEventId, hashtag_tag_id: exceptionTag, title: 'Rendered Style Exception',
+    start_date: lastWeek, end_date: lastWeek, status: 'closed', sanction_status: 'approved',
+  });
+  insertEventOrganizer(db, REACH_ROWS.exceptionEventId, member);
+  insertDiscipline(db, REACH_ROWS.exceptionEventId, { name: 'Open Singles Net', discipline_category: 'net', game_id: 'game_footbag_net' });
+  insertDiscipline(db, REACH_ROWS.exceptionEventId, { name: 'Intermediate Singles Net With A Long Division Name', discipline_category: 'net', game_id: 'game_footbag_net', sort_order: 2 });
   const playerA = insertHistoricalPerson(db, { person_id: REACH_ROWS.playerAId, person_name: 'Rendered Style Player A' });
   // One published result, so the administrator's correction pages have a row to
   // open; its game is what the administrator's division correction form offers

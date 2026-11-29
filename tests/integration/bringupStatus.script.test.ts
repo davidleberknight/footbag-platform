@@ -12,7 +12,8 @@ import { spawnSync } from 'node:child_process';
 
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
 import { awsIdentityStubEnv } from '../fixtures/awsIdentityStub';
-import { chmodSync, mkdirSync, mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { hostIdentityAnswer } from '../fixtures/hostIdentityStub';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -842,7 +843,7 @@ describe('bringup-status.sh — one row per host bootstrap step', () => {
     'HOST_REACHED=yes', 'ACCOUNT_USER=footbag', 'ACCOUNT_WHEEL=yes', 'ACCOUNT_KEYS=1', 'SSHD_PORTS=22 2222',
     'SSHD_ROOT=no', 'SSHD_PASSWORD=no', 'SSHD_KBD=no', 'SSHD_REVERT_PENDING=no', 'ARCH=x86_64',
     'DOCKER_ACTIVE=active', 'DOCKER_ENABLED=enabled', 'COMPOSE_VERSION=2.29.7', 'SQLITE_VERSION=3.51.2',
-    'DISTRO_SQLITE=no', 'DOCKER_RPM=25.0.16-1.amzn2023.0.5', 'AL_RELEASE=2023.12.20261021', 'RSYNC=yes',
+    'DISTRO_SQLITE=no', 'DNF_LEFT=0', 'DOCKER_RPM=25.0.16-1.amzn2023.0.5', 'AL_RELEASE=2023.12.20261021', 'RSYNC=yes',
     'AWSCLI=yes', 'SRV_DIR=root:root 755', 'ENV_FILE=root:root 600', 'DB_DIR=1000:1000', 'FOOTBAG_ENV=production',
     'CRED_CHAIN=ok', 'CRED_KEY_ID=AKIAEXAMPLEEXAMPLE01', 'CWAGENT_ACTIVE=active', 'CWAGENT_ENABLED=enabled',
     'CWAGENT_SUBSTATE=running', 'CWAGENT_NRESTARTS=0', 'CWAGENT_LAST_ERROR=',
@@ -942,5 +943,59 @@ describe('bringup-status.sh — a host probe that does not finish', () => {
     // Beside it, the same run told to skip the probe closes clean.
     const skipped = run(['--skip-remote']);
     expect(skipped.stderr).not.toMatch(/the remote probe of footbag-production did not finish/);
+  });
+});
+
+describe('bringup-status.sh: the host bootstrap probe', () => {
+  // Defect caught: the probe is sent before the tool-version pins are loaded,
+  // so the host is never told the pinned release, cannot count what is left to
+  // install at it, and the host tools row reads pending on every healthy host.
+  it('sends the pinned Amazon Linux release to the host with the status read', () => {
+    const work = join(tmpDir, 'remote-probe');
+    const bin = join(work, 'bin');
+    const home = join(work, 'home');
+    const statusStream = join(work, 'status-stream.txt');
+    mkdirSync(bin, { recursive: true });
+    mkdirSync(join(home, 'AWS'), { recursive: true });
+    const pin = join(work, 'known_hosts');
+    writeFileSync(pin, '[203.0.113.10]:22 ssh-ed25519 AAAA\n');
+    for (const f of ['AWS_OPERATOR.txt', 'AWS_OPERATOR_PRODUCTION.txt']) {
+      writeFileSync(join(home, 'AWS', f), 'stub-sudo-pass\n', { mode: 0o600 });
+    }
+    const b64 = (s: string) => Buffer.from(s).toString('base64');
+    const ssh = join(bin, 'ssh');
+    writeFileSync(
+      ssh,
+      [
+        '#!/usr/bin/env bash',
+        hostIdentityAnswer(),
+        'for a in "$@"; do [[ "$a" == "-G" ]] && { echo "hostname 203.0.113.10"; echo "user footbag"; exit 0; }; done',
+        'case "$*" in',
+        // The unprivileged login probe, which the status read waits on.
+        '  *FOOTBAG-LOGIN-OK*) echo "---FOOTBAG-LOGIN-OK---" ;;',
+        `  *footbag-bootstrap-status*) cat > ${JSON.stringify(statusStream)}; printf -- "---FOOTBAG-BOOTSTRAP-STATUS---\\n---FOOTBAG-END---\\n" ;;`,
+        // The env read: the host's env file and its report, base64 on one line each.
+        `  *'sudo -k -S -p "" bash') cat >/dev/null; printf -- "---FOOTBAG-ENV-B64---\\n%s\\n---FOOTBAG-REPORT-B64---\\n%s\\n" ${JSON.stringify(b64('FOOTBAG_ENV=staging\n'))} ${JSON.stringify(b64('active\n---\n'))} ;;`,
+        '  *) cat >/dev/null ;;',
+        'esac',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+    const res = spawnSync('bash', [SCRIPT, '--target', 'staging', '--skip-terraform', '--skip-aws'], {
+      cwd: process.cwd(),
+      input: 'stub-sudo-pass\n',
+      encoding: 'utf-8',
+      env: {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH ?? ''}`,
+        FOOTBAG_HOST_SSH_BIN: ssh,
+        FOOTBAG_KNOWN_HOSTS: pin,
+        HOME: home,
+      },
+      ...SPAWN_GUARD,
+    });
+    const pinned = /^AMAZON_LINUX_RELEASE=(\S+)$/m.exec(readFileSync(join(process.cwd(), 'ops/tool-versions.env'), 'utf-8'))![1];
+    const stream = existsSync(statusStream) ? readFileSync(statusStream, 'utf-8') : '';
+    expect(stream, `${res.stdout}${res.stderr}`).toContain(`PIN_AMAZON_LINUX_RELEASE=${pinned}\n`);
   });
 });

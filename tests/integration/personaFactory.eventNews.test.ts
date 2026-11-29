@@ -10,14 +10,14 @@ import request from 'supertest';
 import type BetterSqlite3 from 'better-sqlite3';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
 import { insertMember } from '../fixtures/factories';
-import { seedPersona, personaEventNewsId, type PersonaSpec } from '../../src/testkit/personaFactory';
+import { seedPersona, personaEventNewsId, type PersonaSpec, type PersonaEventSpec } from '../../src/testkit/personaFactory';
 import { SEEDED_PERSONA_MEMBER_ID_PREFIX } from '../../src/lib/personaGuards';
 
 const { dbPath } = setTestEnv('4986');
 
 const ADMIN_ID = `${SEEDED_PERSONA_MEMBER_ID_PREFIX}evnews_admin`;
 
-const COMPETITIONS: NonNullable<PersonaSpec['organizesEvent']>['competitions'] = [
+const COMPETITIONS: PersonaEventSpec['competitions'] = [
   { name: 'Open Singles Footbag Net', category: 'net', gameId: 'game_footbag_net', teamType: 'singles', gender: 'open', skill: 'open' },
 ];
 

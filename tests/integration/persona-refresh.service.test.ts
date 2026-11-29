@@ -48,6 +48,8 @@ import {
   insertEvent,
   insertRegistration,
   insertEventRegistrationReminderSent,
+  insertEventResultsReminderSent,
+  insertEventResultsException,
   insertEventOrganizer,
   insertEmailArchive,
   insertResultsUpload,
@@ -607,8 +609,21 @@ describe('refreshAllPersonas', () => {
     const registrationId = insertRegistration(db, insertEvent(db), T1, { payment_id: feeId });
     // The reminder job's append-only sent row would block the registration delete.
     insertEventRegistrationReminderSent(db, registrationId);
+    // A results reminder a persona organizer was sent would block the member delete,
+    // and kept would stop a refreshed persona event being reminded again.
+    const otherEvent = insertEvent(db);
+    insertEventResultsReminderSent(db, otherEvent, T1);
+    // A results exception a persona organizer asked for, and one a persona administrator decided.
+    const asked = insertEventResultsException(db, otherEvent, insertDiscipline(db, otherEvent, { name: 'Persona Asked' }), T1);
+    const decided = insertEventResultsException(db, otherEvent, insertDiscipline(db, otherEvent, { name: 'Persona Decided' }), insertMember(db), { status: 'granted', decided_by_member_id: T1 });
 
     refreshAllPersonas(db);
+
+    expect(count(`SELECT COUNT(*) AS n FROM event_results_exceptions WHERE id = ?`, asked)).toBe(0);
+    // The decision another member's request carries survives, without the persona.
+    expect(count(`SELECT COUNT(*) AS n FROM event_results_exceptions WHERE id = ? AND status = 'granted' AND decided_by_member_id IS NULL`, decided)).toBe(1);
+
+    expect(count(`SELECT COUNT(*) AS n FROM event_results_reminder_sent WHERE member_id = ?`, T1)).toBe(0);
 
     expect(count(`SELECT COUNT(*) AS n FROM registrations WHERE id = ?`, registrationId)).toBe(0);
     expect(count(`SELECT COUNT(*) AS n FROM event_registration_reminder_sent WHERE registration_id = ?`, registrationId)).toBe(0);

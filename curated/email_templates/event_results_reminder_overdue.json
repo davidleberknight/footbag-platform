@@ -1,0 +1,7 @@
+{
+  "templateKey": "event_results_reminder_overdue",
+  "subjectTemplate": "Results overdue for {eventTitle}",
+  "bodyTemplate": "The results of {eventTitle} ({eventDates}) were due on footbag.org by {deadlineDate}, and they have not been uploaded yet. Until they are, the event's manage page shows its organizers that its sanctioning requirements are not met.\n\nUpload the results here: {resultsUrl}\n\n-- IFPA platform",
+  "piiClassification": "internal",
+  "isEnabled": true
+}

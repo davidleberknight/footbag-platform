@@ -121,6 +121,12 @@
 #
 #   --snapshot <key>    An exact key, skipping the search entirely.
 #
+#   --live-recovery     A real recovery of a live production. Without it an
+#                       in-place restore onto production refuses while the
+#                       production-live marker reads anything but false, or
+#                       cannot be read. A drill needs no flag; the readiness
+#                       sitting never passes it.
+#
 # What it reports rather than judges: the row counts of the snapshot and of the
 # database it would replace, side by side. A script that decided a count was
 # "too low" would be guessing at which snapshot was meant; an operator reading
@@ -172,6 +178,7 @@ SNAPSHOT_KEY=""
 BUCKET=""
 AWS_PROFILE_ARG=""
 DRY_RUN=0
+LIVE_RECOVERY=0
 PRE_FLIP=0
 DRILL=0
 RESUME=0
@@ -190,6 +197,7 @@ while [[ $# -gt 0 ]]; do
     --onto-empty) ONTO_EMPTY=1; shift ;;
     --resume-erasure-replay) RESUME=1; shift ;;
     --dry-run)   DRY_RUN=1; shift ;;
+    --live-recovery) LIVE_RECOVERY=1; shift ;;
     --help|-h)
       # Bounded by the first `set -eu` rather than a line number, so editing the
       # header cannot silently truncate the help text.
@@ -502,6 +510,25 @@ if [[ "$TARGET" == "production" && "$PRE_FLIP" -eq 1 && "$DRILL" -eq 0 ]]; then
   [[ "$email_value" == "dark" ]] \
     || die "the production email switch reads '${email_value}', not dark: the restored service would send from the pre-flip snapshot's outbox. Disarm it first with scripts/arming.sh --target production --switch email --state dark, then run again."
   echo "    production email switch reads dark"
+fi
+
+# An in-place restore replaces the database members write to, so on a live
+# production it runs only as a deliberate recovery: the operator passes
+# --live-recovery, and the readiness sitting never does. Anything but the
+# marker's exact "false" without the flag is refused, an unreadable marker
+# included. A drill restores into a scratch copy and is not gated.
+if [[ "$TARGET" == "production" ]] && (( ! DRILL )); then
+  live_param="/footbag/production/app/production_live"
+  live_args=()
+  [[ -n "$AWS_PROFILE_ARG" ]] && live_args=(--profile "$AWS_PROFILE_ARG")
+  live_value="$("$AWS_BIN" "${live_args[@]+"${live_args[@]}"}" ssm get-parameter --name "$live_param" \
+      --region us-east-1 --query 'Parameter.Value' --output text </dev/null 2>&1)" \
+    || die "REFUSING: could not read ${live_param} (${live_value##*$'\n'}), so whether production is live is unknown. Nothing was changed."
+  if [[ "$live_value" != "false" ]]; then
+    (( LIVE_RECOVERY )) \
+      || die "REFUSING: production is live (${live_param} reads ${live_value}), and this restore replaces the database members are writing to. For a real recovery of live production, run it again with --live-recovery. Nothing was changed."
+    echo "Production is live: restoring under --live-recovery."
+  fi
 fi
 
 # Latest unless the operator named one. Named explicitly is the normal case for

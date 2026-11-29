@@ -54,10 +54,13 @@
         <div class="form-actions">
           <a href="{{siteHref content.results.uploadHref}}" class="btn btn-primary">Upload Results</a>
           <a href="{{siteHref content.results.attendanceHref}}" class="btn btn-outline">Confirm Attendance</a>
+          {{#if content.results.notHeldHref}}
+            <a href="{{siteHref content.results.notHeldHref}}" class="btn btn-outline">Event Not Held</a>
+          {{/if}}
         </div>
       {{/if}}
       {{#if content.results.summaryLine}}
-        <p>{{content.results.summaryLine}}</p>
+        <p class="mt-4">{{content.results.summaryLine}}</p>
         {{#if content.results.summaryHref}}
           <p><a href="{{siteHref content.results.summaryHref}}" class="action-link">Send the Event Summary</a></p>
         {{/if}}

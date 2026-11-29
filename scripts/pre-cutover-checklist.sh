@@ -551,6 +551,9 @@ done
 for line in "${results[@]}"; do
   case "${line}" in
     *" FAIL: "*) cr_error "${line#GATE: }" ;;
+    # A suite the operator chose to skip is a stage asked for, not proven,
+    # rather than a warning to act on on every run that passes the flag.
+    *" SKIP: --skip-tests passed"*) cr_unproved "${line#GATE: }" ;;
     *" SKIPPED:"*|*" SKIP:"*|*" NOTICE:"*) cr_warn "${line#GATE: }" ;;
   esac
 done
