@@ -4045,6 +4045,11 @@ a.hashtag--media:hover {
    data stays, so every later header sits over the wrong column. */
 @media (max-width: 768px) {
   .data-table .col-adds { display: none; }
+  /* A freestyle record's date is the column a phone reader needs least; hiding
+     it, and letting a holder's name wrap, keeps the record table narrow enough
+     to read without scrolling. */
+  .records-by-trick .col-date { display: none; }
+  .records-by-trick .col-holder { white-space: normal; }
 }
 
 /* ── Content sub-headings (About, Moves pages) ──────────────────────────── */

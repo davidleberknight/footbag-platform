@@ -8,7 +8,11 @@
  * step's answer controls sit inside the screen so a registrant on a phone can
  * finish signing up.
  *
- * A second spec covers the two authenticated pages whose tables carry controls
+ * A second spec holds the freestyle record tables to a phone screen: unlike a
+ * wide results table, a record table fits without scrolling inside its box,
+ * which the rendered-style check does not measure.
+ *
+ * A third spec covers the two authenticated pages whose tables carry controls
  * in their rightmost columns: the member payment history and the gallery
  * editor. There the contract is stronger than "no overflow" — the table has to
  * scroll inside its own container, because a clipped table leaves the cancel
@@ -20,6 +24,7 @@ import {
   insertPersonaNamedGallery,
   insertRecurringDonationSubscription,
 } from '../../src/testkit/personaRowBuilders';
+import { insertFreestyleRecord } from '../fixtures/factories';
 import { authenticateContext } from './helpers/wizard-auth';
 import { openLiveDb } from './helpers/liveDb';
 import {
@@ -73,6 +78,34 @@ test('every onboarding step is usable at phone width with its submit control rea
     await context.close();
   }
   expect(problems.join('\n'), `onboarding steps at phone width:\n${problems.join('\n')}`).toBe('');
+});
+
+test('freestyle record tables fit a phone screen without scrolling inside their box', async ({ browser, baseURL }) => {
+  // A phone reader sees every column of a record at a glance: the table must not
+  // need sideways scrolling inside its box. The holder name is as long as the
+  // longest real one among the records (17 characters, "Krzysztof Sobotka").
+  const db = openLiveDb();
+  const holder = 'Krzysztofa Sobota';
+  insertFreestyleRecord(db, {
+    id: `fr-e2e-phone-${Date.now()}`,
+    display_name: holder,
+    trick_name: 'Alpine PLO',
+    value_numeric: 24,
+    video_url: 'https://www.youtube.com/watch?v=e2ephonewidth',
+  });
+  db.close();
+
+  const context = await browser.newContext({ viewport: PHONE, baseURL: baseURL! });
+  const page = await context.newPage();
+  await page.goto('/freestyle/records');
+  await expect(page.locator('.records-by-trick').filter({ hasText: holder }), 'the seeded record renders').toHaveCount(1);
+  const scrolling = await page.evaluate(() =>
+    Array.from(document.querySelectorAll('.records-table-wrap'))
+      .filter((el) => el.querySelector('.records-by-trick') && el.scrollWidth > el.clientWidth + 1)
+      .map((el) => `${el.getAttribute('aria-label')}: ${el.scrollWidth - el.clientWidth}px`),
+  );
+  await context.close();
+  expect(scrolling.join('\n'), `record tables wider than a phone screen:\n${scrolling.join('\n')}`).toBe('');
 });
 
 test('member payment history and gallery editor render at phone width with their controls reachable', { tag: ['@smoke'] }, async ({ browser, baseURL }) => {
