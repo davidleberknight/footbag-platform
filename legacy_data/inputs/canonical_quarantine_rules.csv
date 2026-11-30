@@ -35,7 +35,6 @@ event_key,discipline_key,quarantine_scope,trigger_pattern,rationale,confidence,a
 2012_footbagjam_helsinki,freestyle_routines,discipline_all,,"Duplicate of the event's Open Singles Routines list, the same contest stored twice",confirmed,1
 2013_de_france_de,open_singles_freestyle,discipline_all,,"Duplicate of the event's Open Singles Routines list, the same contest stored twice",confirmed,1
 2013_de_france_de,womens_singles_freestyle,discipline_all,,"Duplicate of the event's Women's Singles Routines list, the same contest stored twice",confirmed,1
-2014_polish,double_net,discipline_all,,"Duplicate of the event's Open Doubles Net list, the same contest stored twice",confirmed,1
 2019_basque_larrabetzu,i_basque_tournament_of_footbag_net,discipline_all,,"The page's event title read as a division; its places duplicate the Open Singles Net list",confirmed,1
 2023_basque_bilbao_2,tournament_of_footbag_net,discipline_all,,"The page's event title read as a division; its places duplicate the Open Singles Net list",confirmed,1
 2002_victorian,routines,discipline_all,,"The top three of the event's Freestyle Routines list stored again; the full list is kept",confirmed,1
@@ -44,7 +43,6 @@ event_key,discipline_key,quarantine_scope,trigger_pattern,rationale,confidence,a
 2005_championnat_de_france,open_shred_30,discipline_all,,"The page's summary of its Shred 30 contest, stored beside the detail list of the same contest; the detail list is kept",confirmed,1
 2000_eurochamp_paris,open,discipline_all,,"The European Overall Champion (open) line, not a net contest",confirmed,1
 2000_eurochamp_paris,intermediate,discipline_all,,"The European Overall Champion (intermediate) line, not a net contest",confirmed,1
-2014_polish,circle_contest,discipline_all,,"A Polish top-3 overlay on the event's Open Circle Contest, not a contest of its own",confirmed,1
 2015_footbagjam_frankfurt,seeding_single_net,discipline_all,,Seeding list read as placements; not results,confirmed,1
 2015_footbagjam_frankfurt,seeding_double_net,discipline_all,,Seeding list read as placements; not results,confirmed,1
 2015_footbagjam_frankfurt,seeding_mixed_net,discipline_all,,Seeding list read as placements; not results,confirmed,1

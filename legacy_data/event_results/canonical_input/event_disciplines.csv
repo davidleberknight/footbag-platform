@@ -1840,7 +1840,7 @@ event_key,discipline_key,discipline_name,discipline_category,team_type,sort_orde
 2005_de_france_de,intermediate_routine,Intermediate Routine,freestyle,singles,3,complete,,0
 2005_de_france_de,intermediate_single_net,Intermediate Single Net,net,singles,4,complete,,0
 2005_de_france_de,mixed_double_net,Mixed Double Net,net,doubles,5,complete,,0
-2005_de_france_de,open_double_net,Open Double Net,net,doubles,6,mostly_complete,,0
+2005_de_france_de,open_double_net,Open Double Net,net,doubles,6,complete,,0
 2005_de_france_de,open_doubles_freestyle,Open Doubles Freestyle,freestyle,doubles,7,complete,,0
 2005_de_france_de,open_single_net,Open Single Net,net,singles,8,complete,,0
 2005_de_france_de,open_singles_freestyle,Open Singles Freestyle,freestyle,singles,9,complete,,0
@@ -3149,14 +3149,14 @@ event_key,discipline_key,discipline_name,discipline_category,team_type,sort_orde
 2011_usopen_boise,open_sick_3_trick,Open Sick 3-Trick,freestyle,singles,5,complete,,0
 2011_usopen_boise,open_sick_trick,Open Sick Trick,freestyle,singles,6,complete,,0
 2011_usopen_boise,open_singles_routines,Open Singles Routines,freestyle,singles,7,complete,,0
-2012_polish,2_square,2 Square,sideline,singles,1,complete,,0
-2012_polish,circle_contest,Circle Contest,freestyle,doubles,2,complete,,0
-2012_polish,doubles_routines,Doubles Routines,freestyle,doubles,3,complete,,0
-2012_polish,golf,Golf,golf,singles,4,complete,,0
-2012_polish,intermediate_singles_net,Intermediate Singles Net,net,singles,5,partial,,0
-2012_polish,mixed_doubles_routines,Mixed Doubles Routines,freestyle,doubles,6,partial,,0
-2012_polish,open_doubles_net,Open Doubles Net,net,doubles,7,complete,,0
-2012_polish,open_freestyle_routines,Open Freestyle Routines,freestyle,singles,8,complete,,0
+2012_polish,open_freestyle_routines,Open Freestyle Routines,freestyle,singles,1,complete,,0
+2012_polish,circle_contest,Circle Contest,freestyle,singles,2,complete,,0
+2012_polish,2_square,2 Square,sideline,singles,3,complete,,0
+2012_polish,golf,Golf,golf,singles,4,partial,,0
+2012_polish,doubles_routines,Doubles Routines,freestyle,doubles,5,complete,,0
+2012_polish,intermediate_singles_net,Intermediate Singles Net,net,singles,6,partial,,0
+2012_polish,mixed_doubles_routines,Mixed Doubles Routines,freestyle,doubles,7,partial,,0
+2012_polish,open_doubles_net,Open Doubles Net,net,doubles,8,complete,,0
 2012_polish,open_mixed_doubles_net,Open Mixed Doubles Net,net,doubles,9,complete,,0
 2012_polish,open_singles_net,Open Singles Net,net,singles,10,complete,,0
 2012_polish,shred_30,Shred 30,freestyle,singles,11,complete,,0
@@ -3263,13 +3263,13 @@ event_key,discipline_key,discipline_name,discipline_category,team_type,sort_orde
 2012_footbagjam_dresden,golf,Golf,golf,singles,2,complete,,0
 2012_footbagjam_dresden,mixed_doubles_net,Mixed Doubles Net,net,doubles,3,complete,,0
 2012_footbagjam_dresden,open_doubles_net,Open Doubles Net,net,doubles,4,complete,,0
-2012_footbagjam_dresden,open_singles_net,Open Singles Net,net,singles,5,unresolved,,0
-2012_footbagjam_dresden,request,Request,freestyle,singles,6,complete,,0
-2012_footbagjam_dresden,big_one,Big One,freestyle,singles,7,complete,,0
-2012_footbagjam_dresden,routine,Routine,freestyle,singles,8,complete,,0
-2012_footbagjam_dresden,shred_30,Shred:30,freestyle,singles,9,complete,,0
-2012_footbagjam_dresden,sick_3,Sick 3,freestyle,singles,10,complete,,0
-2012_footbagjam_dresden,womens_singles_net,Women's Singles Net,net,singles,11,unresolved,,0
+2012_footbagjam_dresden,open_singles_net,Open Singles Net,net,singles,5,partial,,0
+2012_footbagjam_dresden,womens_singles_net,Women's Singles Net,net,singles,6,complete,,0
+2012_footbagjam_dresden,request,Request,freestyle,singles,7,complete,,0
+2012_footbagjam_dresden,big_one,Big One,freestyle,singles,8,complete,,0
+2012_footbagjam_dresden,routine,Routine,freestyle,singles,9,complete,,0
+2012_footbagjam_dresden,shred_30,Shred:30,freestyle,singles,10,complete,,0
+2012_footbagjam_dresden,sick_3,Sick 3,freestyle,singles,11,complete,,0
 2012_austrian_champs,footbag_golf,Footbag Golf,golf,singles,1,complete,,0
 2012_austrian_champs,intermediate_circle_contest,Intermediate Circle Contest,freestyle,singles,2,complete,,0
 2012_austrian_champs,open_circle_contest,Open Circle Contest,freestyle,singles,4,partial,,0
@@ -3459,17 +3459,19 @@ event_key,discipline_key,discipline_name,discipline_category,team_type,sort_orde
 2013_footbagjam_warsaw,doubles_net,Doubles Net,net,doubles,2,complete,,0
 2013_footbagjam_warsaw,request_contest,Request Contest,freestyle,singles,3,mostly_complete,,0
 2013_footbagjam_warsaw,singles_net,Singles Net,net,singles,4,complete,,0
-2014_polish,golf,Golf,golf,singles,3,complete,,0
-2014_polish,intermediate_net,Intermediate Net,net,singles,4,complete,,0
-2014_polish,open_2_square,Open 2-Square,sideline,singles,5,complete,,0
-2014_polish,open_circle_contest,Open Circle Contest,freestyle,singles,6,complete,,0
-2014_polish,open_doubles_net,Open Doubles Net,net,doubles,7,partial,,0
-2014_polish,open_routine,Open Routine,freestyle,singles,9,complete,,0
-2014_polish,request_contest,Request Contest,freestyle,singles,13,complete,,0
-2014_polish,sick_3,Sick 3,freestyle,singles,14,complete,,0
-2014_polish,shred_30,Shred 30,freestyle,singles,15,complete,,0
-2014_polish,single_net,Single Net,net,singles,16,complete,,0
-2014_polish,women_freestyle,Women Freestyle,freestyle,singles,17,complete,,0
+2014_polish,open_singles_net,Open Singles Net,net,singles,1,complete,,0
+2014_polish,open_doubles_net,Open Doubles Net,net,doubles,2,complete,,0
+2014_polish,open_singles_routines,Open Singles Routines,freestyle,singles,3,complete,,0
+2014_polish,womens_singles_routines,Women's Singles Routines,freestyle,singles,4,complete,,0
+2014_polish,open_sick_trick,Open Sick Trick,freestyle,singles,5,complete,,0
+2014_polish,open_rippin_run,Open Rippin' Run,freestyle,singles,6,complete,,0
+2014_polish,golf,Golf,golf,singles,7,complete,,0
+2014_polish,intermediate_net,Intermediate Net,net,singles,8,complete,,0
+2014_polish,open_2_square,Open 2-Square,sideline,singles,9,complete,,0
+2014_polish,open_circle_contest,Open Circle Contest,freestyle,singles,10,complete,,0
+2014_polish,request_contest,Request Contest,freestyle,singles,11,complete,,0
+2014_polish,sick_3,Sick 3,freestyle,singles,12,complete,,0
+2014_polish,shred_30,Shred 30,freestyle,singles,13,complete,,0
 2014_anniversary_rnh_rnh,open_doubles_net,Open Doubles Net,net,doubles,1,complete,,0
 2014_anniversary_rnh_rnh,open_mixed_doubles_net,Open Mixed Doubles Net,net,doubles,2,complete,,0
 2014_footbagjam_freiburg,open_doubles_net,Open Doubles Net,net,doubles,1,partial,,0
@@ -3676,7 +3678,7 @@ event_key,discipline_key,discipline_name,discipline_category,team_type,sort_orde
 2016_polish,open_doubles_net,Open Doubles Net,net,doubles,7,complete,,0
 2016_polish,open_routine,Open Routine,freestyle,singles,8,complete,,0
 2016_polish,open_singles_net,Open Singles Net,net,singles,9,complete,,0
-2016_polish,shred30,Shred30,freestyle,singles,10,mostly_complete,,0
+2016_polish,shred30,Shred30,freestyle,singles,10,complete,,0
 2016_polish,two_square,Two Square,sideline,singles,11,complete,,0
 2016_footbagjam_bremen,open_circle_contest,Open Circle Contest,freestyle,singles,1,complete,,0
 2016_footbagjam_bremen,open_doubles_net,Open Doubles Net,net,doubles,2,complete,,0

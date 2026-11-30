@@ -3840,22 +3840,21 @@ event_id,year,division_canon,division_category,place,competitor_type,person_id,t
 1125936037,2005,Mixed Double Net,net,3,team,,1cb4599b-eab2-5f10-87d7-dadbbaab022a|fbf52ca9-ba84-50bc-bce9-0244718c18e7,__NON_PERSON__,Cathy Riffaud / Lino Landau,complete,,,
 1125936037,2005,Mixed Double Net,net,4,team,,1a1b1397-a4b8-5826-b51d-ff5391eba110|e023aa06-ace7-5617-8145-aaca829f4c54,__NON_PERSON__,Helena Schlichting / Hakan Hellberg,complete,,,
 1125936037,2005,Mixed Double Net,net,5,team,,196a6c01-76b0-52dc-8577-9ec0919049e5|698fd3e8-a756-5c8e-bfdc-127a68fb6a58,__NON_PERSON__,Myriam Carrier / Arnaud Saniez,complete,,,
-1125936037,2005,Open Double Net,net,1,team,,691f48a0-1dbd-5ef5-99ea-13615a7437d2|ab966624-6643-5dea-b165-67e66af402f9,__NON_PERSON__,Florian Goetze / Yves Archambault,mostly_complete,,,
-1125936037,2005,Open Double Net,net,2,team,,760941c4-9426-56f1-ac79-e8ad3ce9cf98|a03090dc-7534-5454-aab3-f3a074f67d33,__NON_PERSON__,Andreas Wolff / Andy Ronald,mostly_complete,,,
-1125936037,2005,Open Double Net,net,3,team,,613dcf21-2444-5d77-91b1-378c28c75fc1|ccf4accb-fd13-5d23-ad27-074c9f129385,__NON_PERSON__,Christian Loewe / Hannes Daniel,mostly_complete,,,
-1125936037,2005,Open Double Net,net,4,team,,1ef51b9d-a795-592e-8d0c-46184f784bf4|bdf3c76f-a4e2-5037-9b4f-42a2839c39a8,__NON_PERSON__,Philipp Schäfer / Eurik Lindner,mostly_complete,,,
-1125936037,2005,Open Double Net,net,5,team,,2eaccb7b-430c-5678-b982-9415b20b24cf|3831ce06-a7b1-5b19-a3e4-e75bfad9dd1b,__NON_PERSON__,Miquel Clemente / Olivier Gonelle,mostly_complete,,,
-1125936037,2005,Open Double Net,net,6,team,,24331263-e0d9-5d89-be90-7558ae1a3db6|d3f99c1e-fd05-5579-b3eb-34da912c3256,__NON_PERSON__,Nicolas De Zeeuw / David Chabannes,mostly_complete,,,
-1125936037,2005,Open Double Net,net,7,team,,486c9db6-e1e7-5324-b092-8f4158ddb923|c476f406-2f03-5f67-88aa-f90dcc36ac42,__NON_PERSON__,Justin Eichenlaub / Adrian Pohl,mostly_complete,,,
-1125936037,2005,Open Double Net,net,8,team,,42492045-f1bf-5183-82c0-fedee3941a1e|7732f45f-1020-563b-8dde-27c2c5fa9b09,__NON_PERSON__,Olivier Baillon / Ludovic Lacaze,mostly_complete,,,
-1125936037,2005,Open Double Net,net,9,team,,9337337c-b3c1-53a6-9f38-ee3923ef6c13|a5c9d383-777c-5f21-9604-6fd1cba79fb4,__NON_PERSON__,Fabien Riffaud / Marc Brunet,mostly_complete,,,
-1125936037,2005,Open Double Net,net,10,team,,1a1b1397-a4b8-5826-b51d-ff5391eba110|65064342-ba61-51b7-9bb8-546875e86c96,__NON_PERSON__,Hakan Hellberg / Magnus Hellberg,mostly_complete,,,
-1125936037,2005,Open Double Net,net,11,team,,698fd3e8-a756-5c8e-bfdc-127a68fb6a58|fbf52ca9-ba84-50bc-bce9-0244718c18e7,__NON_PERSON__,Arnaud Saniez / Lino Landau,mostly_complete,,,
-1125936037,2005,Open Double Net,net,12,team,,e023aa06-ace7-5617-8145-aaca829f4c54|ebad1497-e45b-538a-a18a-0a3cda5d730c,__NON_PERSON__,Lisa Uebele / Helena Schlichting,mostly_complete,,,
-1125936037,2005,Open Double Net,net,13,team,,8878d71c-056c-5816-b35e-9d098d15253b,__NON_PERSON__,Ex-aequo / Eric Dargent,mostly_complete,,,
-1125936037,2005,Open Double Net,net,13,team,,897d9022-b9cd-5d56-b9c8-19d31f38b5a7,__NON_PERSON__,Ex-aequo / Mouss Kabbal,mostly_complete,,,
-1125936037,2005,Open Double Net,net,15,team,,5fef7122-d1a5-502a-9afd-fc2a459ee022|da228355-48d6-5112-8208-97793d324412,__NON_PERSON__,Thomas Yard / Thorsten Schaefer,mostly_complete,,,
-1125936037,2005,Open Double Net,net,16,team,,b5c82731-ff37-5170-86a5-f744afe4d154|ec1d5118-cd4b-591f-a84a-04bbe20868bc,__NON_PERSON__,Grischa Tellenbach / Vincent Rousseau,mostly_complete,,,
+1125936037,2005,Open Double Net,net,1,team,,,__NON_PERSON__,Florian Goetze / Yves Archambault,complete,,,
+1125936037,2005,Open Double Net,net,2,team,,,__NON_PERSON__,Andreas Wolff / Andy Ronald,complete,,,
+1125936037,2005,Open Double Net,net,3,team,,,__NON_PERSON__,Christian Loewe / Hannes Daniel,complete,,,
+1125936037,2005,Open Double Net,net,4,team,,,__NON_PERSON__,Philipp Schäfer / Eurik Lindner,complete,,,
+1125936037,2005,Open Double Net,net,5,team,,,__NON_PERSON__,Miquel Clemente / Olivier Gonelle,complete,,,
+1125936037,2005,Open Double Net,net,6,team,,,__NON_PERSON__,Nicolas De Zeeuw / David Chabannes,complete,,,
+1125936037,2005,Open Double Net,net,7,team,,,__NON_PERSON__,Justin Eichenlaub / Adrian Pohl,complete,,,
+1125936037,2005,Open Double Net,net,8,team,,,__NON_PERSON__,Olivier Baillon / Ludovic Lacaze,complete,,,
+1125936037,2005,Open Double Net,net,9,team,,,__NON_PERSON__,Fabien Riffaud / Marc Brunet,complete,,,
+1125936037,2005,Open Double Net,net,10,team,,,__NON_PERSON__,Hakan Hellberg / Magnus Hellberg,complete,,,
+1125936037,2005,Open Double Net,net,11,team,,,__NON_PERSON__,Arnaud Saniez / Lino Landau,complete,,,
+1125936037,2005,Open Double Net,net,12,team,,,__NON_PERSON__,Lisa Uebele / Helena Schlichting,complete,,,
+1125936037,2005,Open Double Net,net,13,team,,,__NON_PERSON__,Lisa Amenguale / Eric Dargent,complete,,,
+1125936037,2005,Open Double Net,net,15,team,,,__NON_PERSON__,Thomas Yard / Thorsten Schaefer,complete,,,
+1125936037,2005,Open Double Net,net,16,team,,,__NON_PERSON__,Grischa Tellenbach / Vincent Rousseau,complete,,,
 1125936037,2005,Open Doubles Freestyle,freestyle,1,team,,414acac1-acb2-58f9-9c40-c0f8a8f2d70c|eb025239-b9ab-5cef-9307-7639f88a225a,__NON_PERSON__,Fred Touzelet / Karim Daouk,complete,,,
 1125936037,2005,Open Doubles Freestyle,freestyle,2,team,,a737859a-35f6-51c8-9cd1-d5f54f88b8dd|c917c04b-83fa-5c1a-8f2c-292f24db5616,__NON_PERSON__,Wiktor Debski / Gosia Nycz,complete,,,
 1125936037,2005,Open Doubles Freestyle,freestyle,3,team,,d3f99c1e-fd05-5579-b3eb-34da912c3256|ec1d5118-cd4b-591f-a84a-04bbe20868bc,__NON_PERSON__,David Chabannes / Grischa Tellenbach,complete,,,
@@ -9423,7 +9422,7 @@ event_id,year,division_canon,division_category,place,competitor_type,person_id,t
 1241011525,2009,Women's Singles Net,net,2,player,04f32be4-d341-5f17-b5e4-23df053befff,,Lisa Amenguale,,complete,,lisa amengual,
 1241031822,2009,Circle,freestyle,1,player,9d12fe41-0154-57a6-b312-5f3b46f621b5,,Pavel Motorov,,mostly_complete,,motorov pavel,
 1241031822,2009,Circle,freestyle,2,player,d114b01e-b1b3-5b88-81f2-ac15f275ff37,,Artem Zabolotniy,,mostly_complete,,zabolotniy artem,
-1241031822,2009,Circle,freestyle,3,player,27906256-df7d-5101-8427-d2735d2bda7a,,Pomanov Andrey,,mostly_complete,,pomanov andrey,
+1241031822,2009,Circle,freestyle,3,player,1b6fef39-315b-5b21-9a35-79fa14111082,,Andrey Pomanov,,mostly_complete,,andrey pomanov,
 1241031822,2009,Circle,freestyle,4,player,a3b920f0-d00d-56b5-96b2-38afd35715e8,,Maximov Pavel,,mostly_complete,,maximov pavel,
 1241031822,2009,Circle,freestyle,6,player,a26afc0f-bd6e-5139-b55a-6bc85585f68c,,Ylugin Alexey,,mostly_complete,,ylugin alexey,
 1241031822,2009,Circle,freestyle,7,player,f8eccce1-c36f-5f9c-aad2-7ce3460e48c6,,Frolov Nikolay,,mostly_complete,,frolov nikolay,
@@ -9436,9 +9435,9 @@ event_id,year,division_canon,division_category,place,competitor_type,person_id,t
 1241031822,2009,Net Doubles,net,5,team,,aa1f000c-0272-51a9-9056-6cece74cf5d3|beed13f8-2a6d-580b-beff-448a8a792a0e,__NON_PERSON__,Prikhosko Oxana / Trudovoi Maxim,complete,,,
 1241031822,2009,Routine,freestyle,1,player,9d12fe41-0154-57a6-b312-5f3b46f621b5,,Pavel Motorov,,complete,,pavel motorov,
 1241031822,2009,Routine,freestyle,2,player,d114b01e-b1b3-5b88-81f2-ac15f275ff37,,Artem Zabolotniy,,complete,,artem zabolotniy,
-1241031822,2009,Routine,freestyle,3,player,27906256-df7d-5101-8427-d2735d2bda7a,,Pomanov Andrey,,complete,,pomanov andrey,
+1241031822,2009,Routine,freestyle,3,player,1b6fef39-315b-5b21-9a35-79fa14111082,,Andrey Pomanov,,complete,,andrey pomanov,
 1241031822,2009,Routine,freestyle,4,player,a3b920f0-d00d-56b5-96b2-38afd35715e8,,Maximov Pavel,,complete,,maximov pavel,
-1241031822,2009,Routine,freestyle,5,player,7e031708-3cc3-5262-bf0c-0fa9c10a67bc,,Egorov Andrey,,complete,,egorov andrey,
+1241031822,2009,Routine,freestyle,5,player,b7fd7ad9-7a6e-5fd2-aab1-a4a7c934ef2f,,Andrey Egorov,,complete,,andrey egorov,
 1241031822,2009,Routine,freestyle,6,player,a26afc0f-bd6e-5139-b55a-6bc85585f68c,,Ylugin Alexey,,complete,,ylugin alexey,
 1241031822,2009,Routine,freestyle,7,player,13272576-5e70-5828-89eb-5068ad59ace5,,Kuharenko Evgeniy,,complete,,kuharenko evgeniy,
 1241031822,2009,Big 1,freestyle,1,player,1b6fef39-315b-5b21-9a35-79fa14111082,,Andrey Pomanov,,complete,,andrey pomanov,
@@ -14699,38 +14698,78 @@ event_id,year,division_canon,division_category,place,competitor_type,person_id,t
 1335898356,2012,Open Singles Net,net,3,player,628bd3b2-335d-5fdb-bad2-b794d74ede90,,Janne Uusitalo,,complete,,janne uusitalo,
 1335898356,2012,Open Singles Net,net,4,player,111079c7-b085-530e-b4da-68e9b975803e,,Oskari Forstén,,complete,,oskari forsten,
 1335898356,2012,Open Singles Net,net,5,player,68470003-63c3-56a1-a0e3-23004628d469,,Joona Koistinen,,complete,,joona koistinen,
-1336988107,2012,2 Square,sideline,1,player,c917c04b-83fa-5c1a-8f2c-292f24db5616,,Wiktor Debski,,complete,,wiktor debski,
-1336988107,2012,2 Square,sideline,2,player,ddf2f704-a4d2-5653-a82a-45987d37645c,,Krzysztof Sobótka,,partial,1,krzysztof sob�tka,
-1336988107,2012,2 Square,sideline,3,player,6513b145-8a4a-556a-a04f-981d95db2d70,,Arkadiusz Dudzinski,,complete,,arkadiusz dudzinski,
-1336988107,2012,2 Square,sideline,4,player,82c36f56-236f-4496-826b-cf59a6fcc4ed,,Rafal Kaleta,,complete,,rafal kaleta,
-1336988107,2012,2 Square,sideline,5,team,,da3fbe76-ba2d-51ee-a019-97e7ba93089a|a3781ac2-c529-5316-b22b-2bdcfa67bb67,__NON_PERSON__,Micha Ostrowski / Damian Budzik,complete,,,
-1336988107,2012,2 Square,sideline,9,team,,14fa34a3-4831-550a-a7b1-b0263ca452ad,__NON_PERSON__,Dawid Michałowicz / Sebastian Stach,partial,,,
-1336988107,2012,2 Square,sideline,17,team,,a6500854-2f53-5a6f-b63f-a3c072838ebd,__NON_PERSON__,Paweł Frączek / Caroline Birch,partial,,,
+1336988107,2012,Open Freestyle Routines,freestyle,1,player,ac1268dc-a961-568f-860e-63e9ea815c01,,Damian Gielnicki,,complete,,damian gielnicki,
+1336988107,2012,Open Freestyle Routines,freestyle,2,player,6513b145-8a4a-556a-a04f-981d95db2d70,,Arkadiusz Dudzinski,,complete,,arkadiusz dudzinski,
+1336988107,2012,Open Freestyle Routines,freestyle,3,player,4f0fcdbc-8dfe-51fc-b92c-b3cda4dd0c00,,Marcin Bujko,,complete,,marcin bujko,
+1336988107,2012,Open Freestyle Routines,freestyle,4,player,e719220a-29e0-5844-869b-58c53a0b88b9,,Bartosz Bubula,,complete,,bartosz bubula,
+1336988107,2012,Open Freestyle Routines,freestyle,5,player,82c36f56-236f-4496-826b-cf59a6fcc4ed,,Rafal Kaleta,,complete,,rafal kaleta,
+1336988107,2012,Open Freestyle Routines,freestyle,6,player,8859edda-82f6-5013-97d0-1057cb8bdd3b,,Arkadiusz Stanek,,complete,,arkadiusz stanek,
+1336988107,2012,Open Freestyle Routines,freestyle,7,player,5d240aa8-3e6f-5a7c-8ab6-5630620f6f6d,,Dawid Michalowicz,,complete,,dawid michalowicz,
+1336988107,2012,Open Freestyle Routines,freestyle,8,player,ddf2f704-a4d2-5653-a82a-45987d37645c,,Krzysztof Sobótka,,complete,,krzysztof sobótka,
+1336988107,2012,Open Freestyle Routines,freestyle,9,player,da3fbe76-ba2d-51ee-a019-97e7ba93089a,,Michal Ostrowski,,complete,,michal ostrowski,
+1336988107,2012,Open Freestyle Routines,freestyle,9,player,6694222e-0569-530d-a4f2-c7b12aab7a93,,Patryk Tenderenda,,complete,,patryk tenderenda,
+1336988107,2012,Open Freestyle Routines,freestyle,11,player,7a8314b4-2af9-584d-bd79-4af7a74d9c21,,Jakub Mosciszewski,,complete,,jakub mosciszewski,
 1336988107,2012,Circle Contest,freestyle,1,player,6513b145-8a4a-556a-a04f-981d95db2d70,,Arkadiusz Dudzinski,,complete,,arkadiusz dudzinski,
 1336988107,2012,Circle Contest,freestyle,2,player,e719220a-29e0-5844-869b-58c53a0b88b9,,Bartosz Bubula,,complete,,bartosz bubula,
 1336988107,2012,Circle Contest,freestyle,3,player,4f0fcdbc-8dfe-51fc-b92c-b3cda4dd0c00,,Marcin Bujko,,complete,,marcin bujko,
 1336988107,2012,Circle Contest,freestyle,4,player,82c36f56-236f-4496-826b-cf59a6fcc4ed,,Rafal Kaleta,,complete,,rafal kaleta,
-1336988107,2012,Circle Contest,freestyle,5,team,,da3fbe76-ba2d-51ee-a019-97e7ba93089a|401af1f3-a976-5403-9740-210e2849f159,__NON_PERSON__,Micha Ostrowski / Maciej Niczyporuk,complete,,,
-1336988107,2012,Circle Contest,freestyle,7,team,,8859edda-82f6-5013-97d0-1057cb8bdd3b,__NON_PERSON__,Arkadiusz Stanek / Radosław Turek,partial,,,
-1336988107,2012,Circle Contest,freestyle,9,team,,9fccb3a3-3408-518a-aacb-43d9678fcce4,__NON_PERSON__,Pawe Nowak / Paweł Ścierski,partial,,,
-1336988107,2012,Circle Contest,freestyle,13,team,,7a8314b4-2af9-584d-bd79-4af7a74d9c21,__NON_PERSON__,Dawid Michałowicz / Jakub Mosciszewski,partial,,,
-1336988107,2012,Circle Contest,freestyle,17,team,,14fa34a3-4831-550a-a7b1-b0263ca452ad|abe227f2-b4d5-5baa-9f72-2b6dfa32036e,__NON_PERSON__,Sebastian Stach / Artur Pichura,complete,,,
+1336988107,2012,Circle Contest,freestyle,5,player,da3fbe76-ba2d-51ee-a019-97e7ba93089a,,Michal Ostrowski,,complete,,michal ostrowski,
+1336988107,2012,Circle Contest,freestyle,5,player,401af1f3-a976-5403-9740-210e2849f159,,Maciej Niczyporuk,,complete,,maciej niczyporuk,
+1336988107,2012,Circle Contest,freestyle,7,player,8859edda-82f6-5013-97d0-1057cb8bdd3b,,Arkadiusz Stanek,,complete,,arkadiusz stanek,
+1336988107,2012,Circle Contest,freestyle,7,player,2002626c-155f-5447-8115-bba010c6a418,,Radosław Turek,,complete,,radosław turek,
+1336988107,2012,Circle Contest,freestyle,9,player,9fccb3a3-3408-518a-aacb-43d9678fcce4,,Pawel Nowak,,complete,,pawel nowak,
+1336988107,2012,Circle Contest,freestyle,9,player,ac0d2fdd-9032-5edc-9023-e8d611dfc8c6,,Pawel Scierski,,complete,,pawel scierski,
+1336988107,2012,Circle Contest,freestyle,9,player,ddf2f704-a4d2-5653-a82a-45987d37645c,,Krzysztof Sobótka,,complete,,krzysztof sobótka,
+1336988107,2012,Circle Contest,freestyle,9,player,152714dc-cf47-5412-aa32-f44c311de83e,,Sylwia Kocyck,,complete,,sylwia kocyck,
+1336988107,2012,Circle Contest,freestyle,13,player,5d240aa8-3e6f-5a7c-8ab6-5630620f6f6d,,Dawid Michalowicz,,complete,,dawid michalowicz,
+1336988107,2012,Circle Contest,freestyle,13,player,7a8314b4-2af9-584d-bd79-4af7a74d9c21,,Jakub Mosciszewski,,complete,,jakub mosciszewski,
+1336988107,2012,Circle Contest,freestyle,13,player,0b3ffb10-2257-510e-a69a-26ff2fc87508,,Pawel Rozek,,complete,,pawel rozek,
+1336988107,2012,Circle Contest,freestyle,13,player,6694222e-0569-530d-a4f2-c7b12aab7a93,,Patryk Tenderenda,,complete,,patryk tenderenda,
+1336988107,2012,Circle Contest,freestyle,17,player,14fa34a3-4831-550a-a7b1-b0263ca452ad,,Sebastian Stach,,complete,,sebastian stach,
+1336988107,2012,Circle Contest,freestyle,17,player,abe227f2-b4d5-5baa-9f72-2b6dfa32036e,,Artur Pichura,,complete,,artur pichura,
+1336988107,2012,Circle Contest,freestyle,17,player,21e3e2db-cc50-541f-9ce9-928da111bb6a,,Malgorzata Oledzka,,complete,,malgorzata oledzka,
+1336988107,2012,2 Square,sideline,1,player,c917c04b-83fa-5c1a-8f2c-292f24db5616,,Wiktor Debski,,complete,,wiktor debski,
+1336988107,2012,2 Square,sideline,2,player,ddf2f704-a4d2-5653-a82a-45987d37645c,,Krzysztof Sobótka,,complete,,krzysztof sobótka,
+1336988107,2012,2 Square,sideline,3,player,6513b145-8a4a-556a-a04f-981d95db2d70,,Arkadiusz Dudzinski,,complete,,arkadiusz dudzinski,
+1336988107,2012,2 Square,sideline,4,player,82c36f56-236f-4496-826b-cf59a6fcc4ed,,Rafal Kaleta,,complete,,rafal kaleta,
+1336988107,2012,2 Square,sideline,5,player,da3fbe76-ba2d-51ee-a019-97e7ba93089a,,Michal Ostrowski,,complete,,michal ostrowski,
+1336988107,2012,2 Square,sideline,5,player,a3781ac2-c529-5316-b22b-2bdcfa67bb67,,Damian Budzik,,complete,,damian budzik,
+1336988107,2012,2 Square,sideline,5,player,e719220a-29e0-5844-869b-58c53a0b88b9,,Bartosz Bubula,,complete,,bartosz bubula,
+1336988107,2012,2 Square,sideline,5,player,392ef8ff-d969-5917-8bc5-176805ecb787,,Michal Rog,,complete,,michal rog,
+1336988107,2012,2 Square,sideline,9,player,5d240aa8-3e6f-5a7c-8ab6-5630620f6f6d,,Dawid Michalowicz,,complete,,dawid michalowicz,
+1336988107,2012,2 Square,sideline,9,player,14fa34a3-4831-550a-a7b1-b0263ca452ad,,Sebastian Stach,,complete,,sebastian stach,
+1336988107,2012,2 Square,sideline,9,player,8340d924-f9ab-5b34-baa9-9f799b607030,,Malgorzata Debska,,complete,,malgorzata debska,
+1336988107,2012,2 Square,sideline,9,player,152714dc-cf47-5412-aa32-f44c311de83e,,Sylwia Kocyck,,complete,,sylwia kocyck,
+1336988107,2012,2 Square,sideline,9,player,8859edda-82f6-5013-97d0-1057cb8bdd3b,,Arkadiusz Stanek,,complete,,arkadiusz stanek,
+1336988107,2012,2 Square,sideline,9,player,401af1f3-a976-5403-9740-210e2849f159,,Maciej Niczyporuk,,complete,,maciej niczyporuk,
+1336988107,2012,2 Square,sideline,9,player,ac0d2fdd-9032-5edc-9023-e8d611dfc8c6,,Pawel Scierski,,complete,,pawel scierski,
+1336988107,2012,2 Square,sideline,9,player,6694222e-0569-530d-a4f2-c7b12aab7a93,,Patryk Tenderenda,,complete,,patryk tenderenda,
+1336988107,2012,2 Square,sideline,17,player,9a45d2ec-cf90-5686-9e97-65d0b06918ae,,Pawel Fraczek,,complete,,pawel fraczek,
+1336988107,2012,2 Square,sideline,17,player,a6500854-2f53-5a6f-b63f-a3c072838ebd,,Caroline Birch,,complete,,caroline birch,
+1336988107,2012,2 Square,sideline,17,player,9fccb3a3-3408-518a-aacb-43d9678fcce4,,Pawel Nowak,,complete,,pawel nowak,
+1336988107,2012,2 Square,sideline,17,player,7a8314b4-2af9-584d-bd79-4af7a74d9c21,,Jakub Mosciszewski,,complete,,jakub mosciszewski,
+1336988107,2012,2 Square,sideline,17,player,dc19ddb6-e563-5c1c-a11d-4c3716b3befc,,Gosia Oledzska,,complete,,gosia oledzska,
+1336988107,2012,2 Square,sideline,17,player,56ecef47-5ea7-5d81-8de8-3efb1e66c81b,,Wojciech Ignaczak,,complete,,wojciech ignaczak,
+1336988107,2012,2 Square,sideline,17,player,135d9b99-1deb-5d4c-bd28-8c5bd60df3eb,,Paulina Brzezi ska,,complete,,paulina brzezi ska,
+1336988107,2012,2 Square,sideline,17,player,f2936893-0ca3-5314-b8fe-8f89595b93d0,,Kinga Gwozdz,,complete,,kinga gwozdz,
+1336988107,2012,Golf,golf,1,player,a3781ac2-c529-5316-b22b-2bdcfa67bb67,,Damian Budzik,,partial,,damian budzik,
+1336988107,2012,Golf,golf,2,player,3568ce18-bf1b-55b6-aefd-61f65f55b08c,,Jakub Grabarczyk,,partial,,jakub grabarczyk,
+1336988107,2012,Golf,golf,3,player,da3fbe76-ba2d-51ee-a019-97e7ba93089a,,Michal Ostrowski,,partial,,michal ostrowski,
+1336988107,2012,Golf,golf,4,player,6513b145-8a4a-556a-a04f-981d95db2d70,,Arkadiusz Dudzinski,,partial,,arkadiusz dudzinski,
+1336988107,2012,Golf,golf,5,player,392ef8ff-d969-5917-8bc5-176805ecb787,,Michal Rog,,partial,,michal rog,
+1336988107,2012,Golf,golf,6,player,3e4ed48b-69aa-5d80-b014-c620b26bcc8a,,Marek Wierzbicki,,partial,,marek wierzbicki,
+1336988107,2012,Golf,golf,7,player,82c36f56-236f-4496-826b-cf59a6fcc4ed,,Rafal Kaleta,,partial,,rafal kaleta,
+1336988107,2012,Golf,golf,7,player,14fa34a3-4831-550a-a7b1-b0263ca452ad,,Sebastian Stach,,partial,,sebastian stach,
+1336988107,2012,Golf,golf,7,player,ac0d2fdd-9032-5edc-9023-e8d611dfc8c6,,Pawel Scierski,,partial,,pawel scierski,
+1336988107,2012,Golf,golf,10,player,56ecef47-5ea7-5d81-8de8-3efb1e66c81b,,Wojciech Ignaczak,,partial,,wojciech ignaczak,
+1336988107,2012,Golf,golf,11,player,7a8314b4-2af9-584d-bd79-4af7a74d9c21,,Jakub Mosciszewski,,partial,,jakub mosciszewski,
+1336988107,2012,Golf,golf,12,player,5d240aa8-3e6f-5a7c-8ab6-5630620f6f6d,,Dawid Michalowicz,,partial,,dawid michalowicz,
+1336988107,2012,Golf,golf,13,player,8340d924-f9ab-5b34-baa9-9f799b607030,,Malgorzata Debska,,partial,,malgorzata debska,
+1336988107,2012,Golf,golf,14,player,a6500854-2f53-5a6f-b63f-a3c072838ebd,,Caroline Birch,,partial,,caroline birch,
+1336988107,2012,Golf,golf,15,player,,,Paula Brzezińska,,partial,1,paula brzezińska,
 1336988107,2012,Doubles Routines,freestyle,1,team,,da3fbe76-ba2d-51ee-a019-97e7ba93089a|7921325b-8eab-5f32-aaa9-38578c2760bc,__NON_PERSON__,Micha Ostrowski / Tomas Ostrowski,complete,,,
 1336988107,2012,Doubles Routines,freestyle,2,team,,8859edda-82f6-5013-97d0-1057cb8bdd3b,__NON_PERSON__,Dawid Michałowicz / Arkadiusz Stanek,partial,,,
 1336988107,2012,Doubles Routines,freestyle,3,team,,6513b145-8a4a-556a-a04f-981d95db2d70|82c36f56-236f-4496-826b-cf59a6fcc4ed,__NON_PERSON__,Arkadiusz Dudzinski / Rafal Kaleta,complete,,,
-1336988107,2012,Golf,golf,1,player,a3781ac2-c529-5316-b22b-2bdcfa67bb67,,Damian Budzik,,complete,,damian budzik,
-1336988107,2012,Golf,golf,2,player,3568ce18-bf1b-55b6-aefd-61f65f55b08c,,Jakub Grabarczyk,,complete,,jakub grabarczyk,
-1336988107,2012,Golf,golf,3,player,da3fbe76-ba2d-51ee-a019-97e7ba93089a,,Michal Ostrowski,,complete,,michal ostrowski,
-1336988107,2012,Golf,golf,4,player,6513b145-8a4a-556a-a04f-981d95db2d70,,Arkadiusz Dudzinski,,complete,,arkadiusz dudzinski,
-1336988107,2012,Golf,golf,5,player,392ef8ff-d969-5917-8bc5-176805ecb787,,Michal Rog,,partial,1,michał r�g,
-1336988107,2012,Golf,golf,6,player,3e4ed48b-69aa-5d80-b014-c620b26bcc8a,,Marek Wierzbicki,,complete,,marek wierzbicki,
-1336988107,2012,Golf,golf,7,team,,14fa34a3-4831-550a-a7b1-b0263ca452ad|82c36f56-236f-4496-826b-cf59a6fcc4ed,__NON_PERSON__,Rafal Kaleta / Sebastian Stach,complete,,,
-1336988107,2012,Golf,golf,10,player,56ecef47-5ea7-5d81-8de8-3efb1e66c81b,,Wojciech Ignaczak,,complete,,wojciech ignaczak,
-1336988107,2012,Golf,golf,11,player,7a8314b4-2af9-584d-bd79-4af7a74d9c21,,Jakub Mosciszewski,,complete,,jakub mosciszewski,
-1336988107,2012,Golf,golf,12,player,5d240aa8-3e6f-5a7c-8ab6-5630620f6f6d,,Dawid Michalowicz,,partial,1,dawid michałowicz,
-1336988107,2012,Golf,golf,13,player,,,Małgorzata Dębska,,partial,1,małgorzata dębska,
-1336988107,2012,Golf,golf,14,player,a6500854-2f53-5a6f-b63f-a3c072838ebd,,Caroline Birch,,complete,,caroline birch,
-1336988107,2012,Golf,golf,15,player,,,Paula Brzezińska,,partial,1,paula brzezińska,
 1336988107,2012,Intermediate Singles Net,net,1,player,4ae1304e-960b-554f-8ce7-c59e0d7607b2,,Szymon Kalwak,,partial,1,szymon kałwak,
 1336988107,2012,Intermediate Singles Net,net,2,player,9a45d2ec-cf90-5686-9e97-65d0b06918ae,,Pawel Fraczek,,complete,,pawel fraczek,
 1336988107,2012,Intermediate Singles Net,net,3,player,cf77df18-0e51-52e5-8ffa-24d2fbdfe827,,Marcin Kalczor,,complete,,marcin kalczor,
@@ -14745,16 +14784,6 @@ event_id,year,division_canon,division_category,place,competitor_type,person_id,t
 1336988107,2012,Open Doubles Net,net,4,team,,392ef8ff-d969-5917-8bc5-176805ecb787|a3781ac2-c529-5316-b22b-2bdcfa67bb67,__NON_PERSON__,Damian Budzik / Michal Rog,complete,,,
 1336988107,2012,Open Doubles Net,net,5,team,,0c38b19f-43e0-57ab-9f24-a19fdfeefabb|e9cc5378-aa20-5b2c-af79-e8e609a11a3c,__NON_PERSON__,Rafal Andryka / Wojtek Ignaczak,complete,,,
 1336988107,2012,Open Doubles Net,net,6,team,,8340d924-f9ab-5b34-baa9-9f799b607030|eae001f7-3efb-59bc-a1a7-533c95011e06,__NON_PERSON__,Moka Szymankiewicz / Malgorzata Debska,complete,,,
-1336988107,2012,Open Freestyle Routines,freestyle,1,player,ac1268dc-a961-568f-860e-63e9ea815c01,,Damian Gielnicki,,complete,,damian gielnicki,
-1336988107,2012,Open Freestyle Routines,freestyle,2,player,6513b145-8a4a-556a-a04f-981d95db2d70,,Arkadiusz Dudzinski,,complete,,arkadiusz dudzinski,
-1336988107,2012,Open Freestyle Routines,freestyle,3,player,4f0fcdbc-8dfe-51fc-b92c-b3cda4dd0c00,,Marcin Bujko,,complete,,marcin bujko,
-1336988107,2012,Open Freestyle Routines,freestyle,4,player,e719220a-29e0-5844-869b-58c53a0b88b9,,Bartosz Bubula,,complete,,bartosz bubula,
-1336988107,2012,Open Freestyle Routines,freestyle,5,player,82c36f56-236f-4496-826b-cf59a6fcc4ed,,Rafal Kaleta,,complete,,rafal kaleta,
-1336988107,2012,Open Freestyle Routines,freestyle,6,player,8859edda-82f6-5013-97d0-1057cb8bdd3b,,Arkadiusz Stanek,,complete,,arkadiusz stanek,
-1336988107,2012,Open Freestyle Routines,freestyle,7,player,5d240aa8-3e6f-5a7c-8ab6-5630620f6f6d,,Dawid Michalowicz,,partial,1,dawid michałowicz,
-1336988107,2012,Open Freestyle Routines,freestyle,8,player,ddf2f704-a4d2-5653-a82a-45987d37645c,,Krzysztof Sobótka,,partial,1,krzysztof sob�tka,
-1336988107,2012,Open Freestyle Routines,freestyle,9,team,,da3fbe76-ba2d-51ee-a019-97e7ba93089a|6694222e-0569-530d-a4f2-c7b12aab7a93,__NON_PERSON__,Micha Ostrowski / Patryk Tenderenda,complete,,,
-1336988107,2012,Open Freestyle Routines,freestyle,11,player,7a8314b4-2af9-584d-bd79-4af7a74d9c21,,Jakub Mosciszewski,,complete,,jakub mosciszewski,
 1336988107,2012,Open Mixed Doubles Net,net,1,team,,8340d924-f9ab-5b34-baa9-9f799b607030|c917c04b-83fa-5c1a-8f2c-292f24db5616,__NON_PERSON__,Malgorzata Debska / Wiktor Debski,complete,,,
 1336988107,2012,Open Mixed Doubles Net,net,2,team,,a3781ac2-c529-5316-b22b-2bdcfa67bb67|eae001f7-3efb-59bc-a1a7-533c95011e06,__NON_PERSON__,Moka Szymankiewicz / Damian Budzik,complete,,,
 1336988107,2012,Open Mixed Doubles Net,net,3,team,,4ae1304e-960b-554f-8ce7-c59e0d7607b2|d31ec18e-4fa1-5538-8eac-b7d5fcab24c6,__NON_PERSON__,Hannia Mickiewicz / Szymon Kalwak,complete,,,
@@ -14914,32 +14943,36 @@ event_id,year,division_canon,division_category,place,competitor_type,person_id,t
 1337617980,2012,Open Doubles Net,net,14,team,,10d47e03-3a3a-5b84-a4d7-66ed9ad14212|d5b0153d-a2d3-58c7-90e5-1b9196c93b8a,__NON_PERSON__,Thorsten Künzel / Uli Thiemann,complete,,,
 1337617980,2012,Open Doubles Net,net,15,team,,bfd82ad1-62d0-5632-94aa-8a5f171cb82a|ef07ceab-d9b3-55ea-9ae2-4612a45232a4,__NON_PERSON__,Marcel Denkert / Markus Thierfelde,complete,,,
 1337617980,2012,Open Doubles Net,net,16,team,,21cad2ce-d0c2-51e3-976c-8dc4d6ce65f9|94445f5c-2fb8-5481-a136-e75b34963a18,__NON_PERSON__,Sebastian Deckert / Lars Murkner,complete,,,
-1337617980,2012,Open Singles Net,net,1,team,,0bd342cd-2cce-58ce-b5f7-72e93d7ab841|fb84e9ea-6618-5d04-9bd4-1d8fe4488cf8,__NON_PERSON__,Fritsch / Antonio B,unresolved,,,Open Singles Net
-1337617980,2012,Open Singles Net,net,2,team,,c4a13ca3-eb50-50c9-a8e7-dc70e4ace063|037f7f32-66f6-5540-a829-a7d9cff97daf,__NON_PERSON__,Rockel / Tammo DD,unresolved,,,Open Singles Net
-1337617980,2012,Open Singles Net,net,3,team,,99e983c1-ba37-595b-a3c9-6f14823152bb|19d4ad3b-1a66-5c71-bb21-0f819c0ca5c6,__NON_PERSON__,Khateeb / Yassin B,unresolved,,,Open Singles Net
-1337617980,2012,Open Singles Net,net,4,team,,070964b4-a536-5b9a-a902-27c4fb028564|bbc8d94e-c020-5e3f-a45e-0b96a7b8b8a5,__NON_PERSON__,Voss / Simon KI,unresolved,,,Open Singles Net
-1337617980,2012,Open Singles Net,net,5,team,,fe624a81-67b1-5006-8afc-f64c6ff8f400|3c9fa155-e9a3-57fe-812f-9c06c19ce68f,__NON_PERSON__,Thull / Jonas AC,unresolved,,,Open Singles Net
-1337617980,2012,Open Singles Net,net,6,team,,1243e1d1-72ac-5b2a-9471-78744801aeb3|522c78b7-fdad-56d6-b72b-92b2d0a67bd4,__NON_PERSON__,Anhuth / Kerstin F,unresolved,,,Open Singles Net
-1337617980,2012,Open Singles Net,net,7,team,,ebc11565-597f-5382-88c9-41fe88a68200|af3142a9-fda5-580b-8b88-4c2a2f4fb3ef,__NON_PERSON__,Nold / Stefan F,unresolved,,,Open Singles Net
-1337617980,2012,Open Singles Net,net,8,team,,f1862146-7275-521e-9f64-01a3f0466e53|964af1a4-a481-569e-9eb2-ce9a7d4b7fdf,__NON_PERSON__,Püchel / Robin DD,unresolved,,,Open Singles Net
-1337617980,2012,Open Singles Net,net,9,team,,89e59148-9f75-5d7d-b809-f25a8bc3e1bf|8d60f8dd-9831-52b9-a8ec-55e5ecea2c06,__NON_PERSON__,Kuntze / Steve DD,unresolved,,,Open Singles Net
-1337617980,2012,Open Singles Net,net,10,team,,4da97c1b-29e3-5e21-b525-f61da06ebc1f|32afd0d9-eb09-588d-920c-fe33205b8ef6,__NON_PERSON__,Kaufmann / David B,unresolved,,,Open Singles Net
-1337617980,2012,Open Singles Net,net,11,team,,494b6253-3df8-56d6-9e49-0a4059b579aa|2155ea8e-79f6-5b29-9395-ac1c98a381ba,__NON_PERSON__,Rusev / Radoslav Strasbourg,unresolved,,,Open Singles Net
-1337617980,2012,Open Singles Net,net,12,team,,834db6f4-807a-5802-a7c4-c0091709164d|6132ea93-11a9-5e12-867e-0e69feb54ac7,__NON_PERSON__,Rautenber / Stephan HI,unresolved,,,Open Singles Net
-1337617980,2012,Open Singles Net,net,13,team,,aaa19632-ce90-5b07-9ac3-7e545b03ebc8|0d1329ad-7613-5e71-9aa1-68ad35092789,__NON_PERSON__,Russell / P. Thomas Plech,unresolved,,,Open Singles Net
-1337617980,2012,Open Singles Net,net,14,team,,31db8365-68f1-51b9-b295-f60a32e7cc7b|14e6e067-e0ba-54a9-b778-4de9bc8c0cc9,__NON_PERSON__,Käfer / Andreas AC,unresolved,,,Open Singles Net
-1337617980,2012,Open Singles Net,net,15,team,,8ba07079-d1ab-5915-8f51-8c18f845fc07|77e0cf0b-778a-5a87-b6b7-248edfc0b406,__NON_PERSON__,Holzmann / Tino DD,unresolved,,,Open Singles Net
-1337617980,2012,Open Singles Net,net,16,team,,1003b52c-cd12-5344-8132-eb30a0a7e8b3|e3fc8e75-db80-59fe-8c49-a02218f360a6,__NON_PERSON__,Schmidt / Anne DD,unresolved,,,Open Singles Net
-1337617980,2012,Open Singles Net,net,17,team,,e5a0a3dd-385f-50cf-9cd4-fb70aa768cc8|13651ac9-e67a-5aa2-a7bc-6a607fc3f372,__NON_PERSON__,Häßler / Ulrike HI,unresolved,,,Open Singles Net
-1337617980,2012,Open Singles Net,net,18,team,,ebd9ce8a-bcd8-566c-ac09-0b30314e7320|b4b700a7-bde3-553f-ac58-48fb09ca5ff2,__NON_PERSON__,Thal / Janis HB,unresolved,,,Open Singles Net
-1337617980,2012,Open Singles Net,net,19,team,,ab765739-2295-5023-a4d7-a938c7cb269b|d904a19b-3ece-5e4a-b39e-2950da3669a0,__NON_PERSON__,Künzel / Thorsten Sülbeck,unresolved,,,Open Singles Net
-1337617980,2012,Open Singles Net,net,20,team,,0ac9dbb9-1fbf-53d2-9efe-b5a8ae9e9b43|ba55da1a-0427-5a32-b678-a8f53f0694ca,__NON_PERSON__,Schmidtke / Benjamin HB,unresolved,,,Open Singles Net
-1337617980,2012,Open Singles Net,net,21,team,,f7c16df2-e972-5a7b-96c8-abb24f5e1509|19d94f96-6ab8-5ba8-88c5-00b8da8cc519,__NON_PERSON__,Brekle / Jan HH,unresolved,,,Open Singles Net
-1337617980,2012,Open Singles Net,net,22,team,,ba60f05f-ee3f-5e60-bed4-95b88f409f4d|7bb6e8bc-655d-5dc7-a23e-9b71d7fe60da,__NON_PERSON__,Böhme / Rico Frankenberg,unresolved,,,Open Singles Net
-1337617980,2012,Open Singles Net,net,23,team,,d9cb2713-5bba-5948-bd82-51a895d7f36a|e82b257b-332b-529b-bb31-5512ea0c69fc,__NON_PERSON__,Denkert / Marcel Aue,unresolved,,,Open Singles Net
-1337617980,2012,Open Singles Net,net,24,team,,3e703e01-598a-5fbc-95c0-fc7e25d3e63d|23fa11bd-9390-512d-8d29-4bb48a57a6c9,__NON_PERSON__,Thierfelde / Markus Aue,unresolved,,,Open Singles Net
-1337617980,2012,Open Singles Net,net,25,team,,2fd8bd98-155f-5fd8-a98b-836f57bff9b3|a5849e0a-ac7f-5b25-bd2c-c965f5d0c436,__NON_PERSON__,Deckert / Sebastian Aue,unresolved,,,Open Singles Net
-1337617980,2012,Open Singles Net,net,26,team,,d2487304-83d0-521e-bec7-d0a107cf137d|1b83ca91-6036-5e23-b78e-dd787f2053a9,__NON_PERSON__,Murkner / Lars Aue,unresolved,,,Open Singles Net
+1337617980,2012,Open Singles Net,net,1,player,34055beb-ed72-59a5-9b38-c5ffbac4d70e,,Antonio Fritsch,,partial,,antonio fritsch,
+1337617980,2012,Open Singles Net,net,2,player,ecf4cab4-a4f2-549d-85fb-5d8528db3948,,Tammo Rockel,,partial,,tammo rockel,
+1337617980,2012,Open Singles Net,net,3,player,4f12fea1-3237-5a49-bc94-31fd3e10d91c,,Yassin Khateeb,,partial,,yassin khateeb,
+1337617980,2012,Open Singles Net,net,4,player,04253241-2763-57c5-a946-fa08f4b8d8e0,,Simon Voss,,partial,,simon voss,
+1337617980,2012,Open Singles Net,net,5,player,f11d8cfd-276b-57fd-ae34-1f9345931683,,Jonas Thoell,,partial,,jonas thoell,
+1337617980,2012,Open Singles Net,net,6,player,8e17712f-7c8d-5c61-93e2-85d061117be2,,Kerstin Anhuth,,partial,,kerstin anhuth,
+1337617980,2012,Open Singles Net,net,7,player,e2ad332e-4635-5c13-9bc3-9cd157eaee8d,,Stefan Nold,,partial,,stefan nold,
+1337617980,2012,Open Singles Net,net,8,player,3c50ab0f-2056-50ce-a5f2-c7c95e96702f,,Robin Puchel,,partial,,robin puchel,
+1337617980,2012,Open Singles Net,net,9,player,ee71cb5a-4b77-54c2-9bc7-c11165318ba5,,Steve Kuntze,,partial,,steve kuntze,
+1337617980,2012,Open Singles Net,net,10,player,2cf525b7-ae53-56ff-98f2-0f845d6d998f,,David Kaufmann,,partial,,david kaufmann,
+1337617980,2012,Open Singles Net,net,11,player,d2a69779-e080-590f-b59f-5af7ae6a2414,,Radoslav Rusev,,partial,,radoslav rusev,
+1337617980,2012,Open Singles Net,net,12,player,9188c2d1-9556-5ad8-b890-6c22425dbbf0,,Stephan Rauthenberg,,partial,,stephan rauthenberg,
+1337617980,2012,Open Singles Net,net,13,player,,,P. Thomas Russell,,partial,1,p. thomas russell,
+1337617980,2012,Open Singles Net,net,14,player,b4d3857a-5a59-5e4f-8756-766f9defcce8,,Andreas Käfer,,partial,,andreas käfer,
+1337617980,2012,Open Singles Net,net,15,player,8eecbc3c-d682-5125-96f0-6d25a4831ad0,,Tino Holzmann,,partial,,tino holzmann,
+1337617980,2012,Open Singles Net,net,16,player,1ce47efc-9d7a-594c-b5d9-d17c7dc26dce,,Anne Schmidt,,partial,,anne schmidt,
+1337617980,2012,Open Singles Net,net,17,player,66464366-b029-5e3c-b772-e196240ad434,,Ulrike Häßler,,partial,,ulrike häßler,
+1337617980,2012,Open Singles Net,net,18,player,9a67acb8-d69e-565c-9a52-ca308a6babc0,,Janis Thal,,partial,,janis thal,
+1337617980,2012,Open Singles Net,net,19,player,10d47e03-3a3a-5b84-a4d7-66ed9ad14212,,Torsten Künzel,,partial,,torsten künzel,
+1337617980,2012,Open Singles Net,net,20,player,85d475d3-73ed-5d1b-acfc-682ee32b8965,,Benjamin Schmidtke,,partial,,benjamin schmidtke,
+1337617980,2012,Open Singles Net,net,21,player,49ad435e-3398-59da-985c-65ce0612bdd3,,Jan Brekle,,partial,,jan brekle,
+1337617980,2012,Open Singles Net,net,22,player,7615cbad-eda1-5a2a-bff6-f63e883433e9,,Rico Böhme,,partial,,rico böhme,
+1337617980,2012,Open Singles Net,net,23,player,ef07ceab-d9b3-55ea-9ae2-4612a45232a4,,Marcel Denkert,,partial,,marcel denkert,
+1337617980,2012,Open Singles Net,net,24,player,bfd82ad1-62d0-5632-94aa-8a5f171cb82a,,Markus Thierfelde,,partial,,markus thierfelde,
+1337617980,2012,Open Singles Net,net,25,player,94445f5c-2fb8-5481-a136-e75b34963a18,,Sebastian Deckert,,partial,,sebastian deckert,
+1337617980,2012,Open Singles Net,net,26,player,21cad2ce-d0c2-51e3-976c-8dc4d6ce65f9,,Lars Murkner,,partial,,lars murkner,
+1337617980,2012,Womens Singles Net,net,1,player,8e17712f-7c8d-5c61-93e2-85d061117be2,,Kerstin Anhuth,,complete,,kerstin anhuth,
+1337617980,2012,Womens Singles Net,net,2,player,1ce47efc-9d7a-594c-b5d9-d17c7dc26dce,,Anne Schmidt,,complete,,anne schmidt,
+1337617980,2012,Womens Singles Net,net,3,player,dd033603-4714-5162-8de9-39f56f77e9e6,,Katharina Probst,,complete,,katharina probst,
+1337617980,2012,Womens Singles Net,net,4,player,66464366-b029-5e3c-b772-e196240ad434,,Ulrike Häßler,,complete,,ulrike häßler,
 1337617980,2012,Request,freestyle,1,player,c29c4aa7-5b1e-54d1-9435-2a45edfd669c,,Christopher Schillem,,complete,,christopher schillem,
 1337617980,2012,Request,freestyle,2,player,c90a00eb-95d7-5375-a769-b71cbce34d87,,Jakob Wagner,,complete,,jakob wagner,
 1337617980,2012,Request,freestyle,3,player,78d0c91f-b1ec-572e-855b-a7d3f706f8b7,,Stefan Siegert,,complete,,stefan siegert,
@@ -14979,14 +15012,6 @@ event_id,year,division_canon,division_category,place,competitor_type,person_id,t
 1337617980,2012,Sick 3,freestyle,4,player,f52e0fe8-4eff-5532-9af4-14124f1e92ee,,Matthias Lino Schmidt,,complete,,matthias lino schmidt,Sick 3
 1337617980,2012,Sick 3,freestyle,5,player,4beb2ce2-19e8-5443-9b5b-e221febea787,,Andreas Nawrath,,complete,,andreas nawrath,Sick 3
 1337617980,2012,Sick 3,freestyle,6,player,49ad435e-3398-59da-985c-65ce0612bdd3,,Jan Brekle,,complete,,jan brekle,Sick 3
-1337617980,2012,Womens Singles Net,net,1,team,,1243e1d1-72ac-5b2a-9471-78744801aeb3|522c78b7-fdad-56d6-b72b-92b2d0a67bd4,__NON_PERSON__,Anhuth / Kerstin F,unresolved,,,Womens Singles Net
-1337617980,2012,Womens Singles Net,net,1,player,,,__NON_PERSON__,,sparse,,nonperson,Womens Singles Net
-1337617980,2012,Womens Singles Net,net,2,team,,1003b52c-cd12-5344-8132-eb30a0a7e8b3|e3fc8e75-db80-59fe-8c49-a02218f360a6,__NON_PERSON__,Schmidt / Anne DD,unresolved,,,Womens Singles Net
-1337617980,2012,Womens Singles Net,net,2,player,,,__NON_PERSON__,,sparse,,nonperson,Womens Singles Net
-1337617980,2012,Womens Singles Net,net,3,team,,44afcc56-facf-5b06-8947-0e5793b67031|6f25d0ea-8f3e-5da3-906e-142c9dd7b1de,__NON_PERSON__,Probst / Katharina Luzern,unresolved,,,Womens Singles Net
-1337617980,2012,Womens Singles Net,net,3,player,,,__NON_PERSON__,,sparse,,nonperson,Womens Singles Net
-1337617980,2012,Womens Singles Net,net,4,team,,e5a0a3dd-385f-50cf-9cd4-fb70aa768cc8|13651ac9-e67a-5aa2-a7bc-6a607fc3f372,__NON_PERSON__,Häßler / Ulrike HI,unresolved,,,Womens Singles Net
-1337617980,2012,Womens Singles Net,net,4,player,,,__NON_PERSON__,,sparse,,nonperson,Womens Singles Net
 1337623340,2012,Doubles Net,net,1,team,,3ef63282-9e9c-5f57-94c5-e1b5c4fe8c3c|c86e3f98-1abf-59a0-bd1a-2dcb61f7e241,__NON_PERSON__,Emmanuel Bouchard / Luc Legault,complete,,,
 1337623340,2012,Doubles Net,net,2,team,,30945b35-7b45-5b3e-a8be-0b01dba55f90|fea99a91-ae13-5cb1-b87f-3c352783dc2e,__NON_PERSON__,Sebatien Duchesne / Genvieve Bousquet,complete,,,
 1337623340,2012,Doubles Net,net,3,team,,40a3babb-8d9d-522c-8cbf-9f221bbc5903|6f69628f-6e43-53b9-91a6-0bff36dc6ee7,__NON_PERSON__,Marilyn Demuy / Christian Bock,complete,,,
@@ -17446,12 +17471,31 @@ event_id,year,division_canon,division_category,place,competitor_type,person_id,t
 1405875596,2014,Open Singles Net,net,9,player,2741dd80-99cd-5f50-b5dc-2def79d79ecf,,Brett Milliken,,complete,,brett milliken,
 1405875596,2014,Open Singles Net,net,10,player,905e83f1-afb6-5bea-a585-9c6677034520,,Noah Hunsberger,,complete,,noah hunsberger,
 1405875596,2014,Unknown,unknown,12,player,,,__NON_PERSON__,,complete,,time singles net world champion,
-1406219099,2014,Circle Contest,freestyle,1,team,,4f0fcdbc-8dfe-51fc-b92c-b3cda4dd0c00|be7a8e7f-f052-5c31-b27b-47d4fee9a265,__NON_PERSON__,Evan Gatesman / Marcin Bujko,complete,,,
-1406219099,2014,Circle Contest,freestyle,2,player,6d948954-90cb-5446-9a60-9d4ca0ef4734,,Filip Wojcik,,complete,,filip wojcik,
-1406219099,2014,Circle Contest,freestyle,3,player,4ad82639-801d-5c4b-aae6-f07e5dfe67d2,,Mariusz Wilk,,complete,,mariusz wilk,
-1406219099,2014,Double Net,net,1,team,,c917c04b-83fa-5c1a-8f2c-292f24db5616|f6824998-743f-55b0-9d1b-e8749f9bb3d3,__NON_PERSON__,Wiktor Debski / Wojtek Jamski,complete,,,
-1406219099,2014,Double Net,net,2,team,,21154756-b8d4-512e-872a-c5b206fac8d3|3568ce18-bf1b-55b6-aefd-61f65f55b08c,__NON_PERSON__,Marcin Staron / Jakub Grabarczyk,complete,,,
-1406219099,2014,Double Net,net,3,team,,4551343f-7562-55b7-9a23-d5f9ec817de0|4884332b-d8ed-5a87-9e40-07a9423485dd,__NON_PERSON__,Michał Róg / Michał Klimczak,complete,,,
+1406219099,2014,Open Singles Net,net,1,player,c917c04b-83fa-5c1a-8f2c-292f24db5616,,Wiktor Debski,,complete,,wiktor debski,
+1406219099,2014,Open Singles Net,net,2,player,2fe08509-fcb3-5ecd-8828-40411bc4a036,,Wojciech Jamski,,complete,,wojciech jamski,
+1406219099,2014,Open Singles Net,net,3,player,3568ce18-bf1b-55b6-aefd-61f65f55b08c,,Jakub Grabarczyk,,complete,,jakub grabarczyk,
+1406219099,2014,Open Doubles Net,net,1,team,,,__NON_PERSON__,Wiktor Debski / Wojciech Jamski,complete,,,
+1406219099,2014,Open Doubles Net,net,2,team,,,__NON_PERSON__,Marcin Staron / Jakub Grabarczyk,complete,,,
+1406219099,2014,Open Doubles Net,net,3,team,,,__NON_PERSON__,Michal Rog / Michal Klimczak,complete,,,
+1406219099,2014,Open Singles Routines,freestyle,1,player,4f0fcdbc-8dfe-51fc-b92c-b3cda4dd0c00,,Marcin Bujko,,complete,,marcin bujko,
+1406219099,2014,Open Singles Routines,freestyle,2,player,be7a8e7f-f052-5c31-b27b-47d4fee9a265,,Evan Gatesman,,complete,,evan gatesman,
+1406219099,2014,Open Singles Routines,freestyle,3,player,82c36f56-236f-4496-826b-cf59a6fcc4ed,,Rafal Kaleta,,complete,,rafal kaleta,
+1406219099,2014,Open Singles Routines,freestyle,4,player,8859edda-82f6-5013-97d0-1057cb8bdd3b,,Arkadiusz Stanek,,complete,,arkadiusz stanek,
+1406219099,2014,Open Singles Routines,freestyle,5,player,c917c04b-83fa-5c1a-8f2c-292f24db5616,,Wiktor Debski,,complete,,wiktor debski,
+1406219099,2014,Open Singles Routines,freestyle,6,player,7a8314b4-2af9-584d-bd79-4af7a74d9c21,,Jakub Mosciszewski,,complete,,jakub mosciszewski,
+1406219099,2014,Open Singles Routines,freestyle,7,player,6d948954-90cb-5446-9a60-9d4ca0ef4734,,Filip Wojcik,,complete,,filip wojcik,
+1406219099,2014,Open Singles Routines,freestyle,8,player,9fccb3a3-3408-518a-aacb-43d9678fcce4,,Pawel Nowak,,complete,,pawel nowak,
+1406219099,2014,Women's Singles Routines,freestyle,1,player,a6500854-2f53-5a6f-b63f-a3c072838ebd,,Caroline Birch,,complete,,caroline birch,
+1406219099,2014,Women's Singles Routines,freestyle,2,player,7a8c8b83-9ae8-5b65-8f1f-6923058cc237,,Dorota Wojtasiuk,,complete,,dorota wojtasiuk,
+1406219099,2014,Open Sick Trick,freestyle,1,player,82c36f56-236f-4496-826b-cf59a6fcc4ed,,Rafal Kaleta,,complete,,rafal kaleta,
+1406219099,2014,Open Sick Trick,freestyle,2,player,2002626c-155f-5447-8115-bba010c6a418,,Radosław Turek,,complete,,radosław turek,
+1406219099,2014,Open Sick Trick,freestyle,3,player,401af1f3-a976-5403-9740-210e2849f159,,Maciej Niczyporuk,,complete,,maciej niczyporuk,
+1406219099,2014,Open Sick Trick,freestyle,4,player,0da84e00-c9f5-5d23-82b6-9ec1e759c74c,,Jakub Worek,,complete,,jakub worek,
+1406219099,2014,Open Sick Trick,freestyle,5,player,7a8314b4-2af9-584d-bd79-4af7a74d9c21,,Jakub Mosciszewski,,complete,,jakub mosciszewski,
+1406219099,2014,Open Sick Trick,freestyle,6,player,be7a8e7f-f052-5c31-b27b-47d4fee9a265,,Evan Gatesman,,complete,,evan gatesman,
+1406219099,2014,Open Rippin' Run,freestyle,1,player,7a8314b4-2af9-584d-bd79-4af7a74d9c21,,Jakub Mosciszewski,,complete,,jakub mosciszewski,
+1406219099,2014,Open Rippin' Run,freestyle,2,player,2002626c-155f-5447-8115-bba010c6a418,,Radosław Turek,,complete,,radosław turek,
+1406219099,2014,Open Rippin' Run,freestyle,3,player,4ad82639-801d-5c4b-aae6-f07e5dfe67d2,,Mariusz Wilk,,complete,,mariusz wilk,
 1406219099,2014,Golf,golf,1,player,da3fbe76-ba2d-51ee-a019-97e7ba93089a,,Michal Ostrowski,,complete,,michal ostrowski,
 1406219099,2014,Golf,golf,2,player,a3781ac2-c529-5316-b22b-2bdcfa67bb67,,Damian Budzik,,complete,,damian budzik,
 1406219099,2014,Golf,golf,3,player,b980fe51-dd4b-54fd-bb60-21cbb482f674,,Michal Klimczak,,complete,,michal klimczak,
@@ -17466,36 +17510,6 @@ event_id,year,division_canon,division_category,place,competitor_type,person_id,t
 1406219099,2014,Open Circle Contest,freestyle,2,player,4f0fcdbc-8dfe-51fc-b92c-b3cda4dd0c00,,Marcin Bujko,,complete,,marcin bujko,
 1406219099,2014,Open Circle Contest,freestyle,3,player,6d948954-90cb-5446-9a60-9d4ca0ef4734,,Filip Wojcik,,complete,,filip wojcik,
 1406219099,2014,Open Circle Contest,freestyle,4,player,4ad82639-801d-5c4b-aae6-f07e5dfe67d2,,Mariusz Wilk,,complete,,mariusz wilk,
-1406219099,2014,Open Doubles Net,net,1,team,,97c0fff7-ec3a-5fc6-8c8a-382851c8e28c|00614242-9c65-503c-ad08-0e9ebd1f650d,__NON_PERSON__,Wiktor Dębski / Wojciech Jamski (Poland),partial,,,Open Doubles Net
-1406219099,2014,Open Doubles Net,net,2,team,,3bb628b1-0897-5d65-b81a-4bef37d777f7|21154756-b8d4-512e-872a-c5b206fac8d3,__NON_PERSON__,Marcin Staron / Jakub Grabarczyk (Poland),partial,,,Open Doubles Net
-1406219099,2014,Open Doubles Net,net,3,team,,b8b852b4-72ce-5294-9c09-51b3d25166a7|392ef8ff-d969-5917-8bc5-176805ecb787,__NON_PERSON__,Michal Rog / Michal Klimczak (Poland),partial,,,Open Doubles Net
-1406219099,2014,Open Rippin' Run,freestyle,1,player,7a8314b4-2af9-584d-bd79-4af7a74d9c21,,Jakub Mosciszewski,,sparse,1,jakub mosciszewski poland,Open Rippin' Run
-1406219099,2014,Open Rippin' Run,freestyle,2,player,2002626c-155f-5447-8115-bba010c6a418,,Rados Turek,,sparse,1,rados turek polska,Open Rippin' Run
-1406219099,2014,Open Rippin' Run,freestyle,3,player,4ad82639-801d-5c4b-aae6-f07e5dfe67d2,,Mariusz Wilk,,sparse,1,mariusz wilk poland,Open Rippin' Run
-1406219099,2014,Open Routine,freestyle,1,player,4f0fcdbc-8dfe-51fc-b92c-b3cda4dd0c00,,Marcin Bujko,,complete,,marcin bujko,
-1406219099,2014,Open Routine,freestyle,2,team,,82c36f56-236f-4496-826b-cf59a6fcc4ed|be7a8e7f-f052-5c31-b27b-47d4fee9a265,__NON_PERSON__,Evan Gatesman / Rafał Kaleta,complete,,,
-1406219099,2014,Open Routine,freestyle,3,player,8859edda-82f6-5013-97d0-1057cb8bdd3b,,Arkadiusz Stanek,,complete,,arkadiusz stanek,
-1406219099,2014,Open Routine,freestyle,4,player,c917c04b-83fa-5c1a-8f2c-292f24db5616,,Wiktor Debski,,complete,,wiktor debski,
-1406219099,2014,Open Routine,freestyle,5,player,7a8314b4-2af9-584d-bd79-4af7a74d9c21,,Jakub Mosciszewski,,complete,,jakub mosciszewski,
-1406219099,2014,Open Routine,freestyle,6,player,6d948954-90cb-5446-9a60-9d4ca0ef4734,,Filip Wojcik,,complete,,filip wojcik,
-1406219099,2014,Open Routine,freestyle,7,player,9fccb3a3-3408-518a-aacb-43d9678fcce4,,Pawel Nowak,,complete,,pawel nowak,
-1406219099,2014,Open Sick Trick,freestyle,1,player,82c36f56-236f-4496-826b-cf59a6fcc4ed,,Rafal Kaleta,,sparse,1,rafal kaleta poland,Open Sick Trick
-1406219099,2014,Open Sick Trick,freestyle,2,player,2002626c-155f-5447-8115-bba010c6a418,,Rados Turek,,sparse,1,rados turek polska,Open Sick Trick
-1406219099,2014,Open Sick Trick,freestyle,3,player,,,Maciek Niczyporuk (Poland),,sparse,1,maciek niczyporuk poland,Open Sick Trick
-1406219099,2014,Open Sick Trick,freestyle,4,player,0da84e00-c9f5-5d23-82b6-9ec1e759c74c,,Jakub Worek,,sparse,1,jakub worek poland,Open Sick Trick
-1406219099,2014,Open Sick Trick,freestyle,5,player,7a8314b4-2af9-584d-bd79-4af7a74d9c21,,Jakub Mosciszewski,,sparse,1,jakub mosciszewski poland,Open Sick Trick
-1406219099,2014,Open Sick Trick,freestyle,6,player,be7a8e7f-f052-5c31-b27b-47d4fee9a265,,Evan Gatesman,,sparse,1,evan gatesman usa,Open Sick Trick
-1406219099,2014,Open Singles Net,net,1,player,c917c04b-83fa-5c1a-8f2c-292f24db5616,,Wiktor Debski,,sparse,1,wiktor debski poland,Open Singles Net
-1406219099,2014,Open Singles Net,net,2,player,2fe08509-fcb3-5ecd-8828-40411bc4a036,,Wojciech Jamski,,sparse,1,wojciech jamski poland,Open Singles Net
-1406219099,2014,Open Singles Net,net,3,player,3568ce18-bf1b-55b6-aefd-61f65f55b08c,,Jakub Grabarczyk,,sparse,1,jakub grabarczyk poland,Open Singles Net
-1406219099,2014,Open Singles Routines,freestyle,1,player,4f0fcdbc-8dfe-51fc-b92c-b3cda4dd0c00,,Marcin Bujko,,sparse,1,marcin bujko poland,Open Singles Routines
-1406219099,2014,Open Singles Routines,freestyle,2,player,be7a8e7f-f052-5c31-b27b-47d4fee9a265,,Evan Gatesman,,sparse,1,evan gatesman usa,Open Singles Routines
-1406219099,2014,Open Singles Routines,freestyle,3,player,82c36f56-236f-4496-826b-cf59a6fcc4ed,,Rafal Kaleta,,sparse,1,rafal kaleta poland,Open Singles Routines
-1406219099,2014,Open Singles Routines,freestyle,4,player,8859edda-82f6-5013-97d0-1057cb8bdd3b,,Arkadiusz Stanek,,sparse,1,arkadiusz stanek poland,Open Singles Routines
-1406219099,2014,Open Singles Routines,freestyle,5,player,c917c04b-83fa-5c1a-8f2c-292f24db5616,,Wiktor Debski,,sparse,1,wiktor debski poland,Open Singles Routines
-1406219099,2014,Open Singles Routines,freestyle,6,player,7a8314b4-2af9-584d-bd79-4af7a74d9c21,,Jakub Mosciszewski,,sparse,1,jakub mosciszewski poland,Open Singles Routines
-1406219099,2014,Open Singles Routines,freestyle,7,player,,,Filip Wójcik (Poland),,sparse,1,filip wojcik poland,Open Singles Routines
-1406219099,2014,Open Singles Routines,freestyle,8,player,9fccb3a3-3408-518a-aacb-43d9678fcce4,,Pawel Nowak,,sparse,1,pawel nowak poland,Open Singles Routines
 1406219099,2014,Request Contest,freestyle,1,player,be7a8e7f-f052-5c31-b27b-47d4fee9a265,,Evan Gatesman,,complete,,evan gatesman,
 1406219099,2014,Request Contest,freestyle,2,player,8859edda-82f6-5013-97d0-1057cb8bdd3b,,Arkadiusz Stanek,,complete,,arkadiusz stanek,
 1406219099,2014,Request Contest,freestyle,3,player,da3fbe76-ba2d-51ee-a019-97e7ba93089a,,Michal Ostrowski,,complete,,michal ostrowski,
@@ -17503,20 +17517,13 @@ event_id,year,division_canon,division_category,place,competitor_type,person_id,t
 1406219099,2014,Sick 3,freestyle,2,player,401af1f3-a976-5403-9740-210e2849f159,,Maciej Niczyporuk,,complete,,maciej niczyporuk,
 1406219099,2014,Sick 3,freestyle,3,player,7a8314b4-2af9-584d-bd79-4af7a74d9c21,,Jakub Mosciszewski,,complete,,jakub mosciszewski,
 1406219099,2014,Sick 3,freestyle,4,player,0da84e00-c9f5-5d23-82b6-9ec1e759c74c,,Jakub Worek,,complete,,jakub worek,
-1406219099,2014,Sick 3,freestyle,5,player,f467ec3c-f9f2-5b71-be8a-484ffa9ab628,,Filip Wójcie,,complete,,filip wójcie,
+1406219099,2014,Sick 3,freestyle,5,player,6d948954-90cb-5446-9a60-9d4ca0ef4734,,Filip Wojcik,,complete,,filip wojcik,
 1406219099,2014,Sick 3,freestyle,6,player,b980fe51-dd4b-54fd-bb60-21cbb482f674,,Michal Klimczak,,complete,,michal klimczak,
 1406219099,2014,Shred 30,freestyle,1,player,4f0fcdbc-8dfe-51fc-b92c-b3cda4dd0c00,,Marcin Bujko,,complete,,marcin bujko,
-1406219099,2014,Shred 30,freestyle,2,player,7803c245-2181-5686-bd08-95d6d178974a,,Kuba Mosciszewski,,complete,,kuba mosciszewski,
+1406219099,2014,Shred 30,freestyle,2,player,7a8314b4-2af9-584d-bd79-4af7a74d9c21,,Jakub Mosciszewski,,complete,,jakub mosciszewski,
 1406219099,2014,Shred 30,freestyle,3,player,4ad82639-801d-5c4b-aae6-f07e5dfe67d2,,Mariusz Wilk,,complete,,mariusz wilk,
 1406219099,2014,Shred 30,freestyle,4,player,be7a8e7f-f052-5c31-b27b-47d4fee9a265,,Evan Gatesman,,complete,,evan gatesman,
 1406219099,2014,Shred 30,freestyle,5,player,401af1f3-a976-5403-9740-210e2849f159,,Maciej Niczyporuk,,complete,,maciej niczyporuk,
-1406219099,2014,Single Net,net,1,player,c917c04b-83fa-5c1a-8f2c-292f24db5616,,Wiktor Debski,,complete,,wiktor debski,
-1406219099,2014,Single Net,net,2,player,2fe08509-fcb3-5ecd-8828-40411bc4a036,,Wojciech Jamski,,complete,,wojciech jamski,
-1406219099,2014,Single Net,net,3,player,3568ce18-bf1b-55b6-aefd-61f65f55b08c,,Jakub Grabarczyk,,complete,,jakub grabarczyk,
-1406219099,2014,Women Freestyle,freestyle,1,player,a6500854-2f53-5a6f-b63f-a3c072838ebd,,Caroline Birch,,complete,,caroline birch,
-1406219099,2014,Women Freestyle,freestyle,2,player,7a8c8b83-9ae8-5b65-8f1f-6923058cc237,,Dorota Wojtasiuk,,complete,,dorota wojtasiuk,
-1406219099,2014,Women's Singles Routines,freestyle,1,player,a6500854-2f53-5a6f-b63f-a3c072838ebd,,Caroline Birch,,sparse,1,caroline birch australia,Women's Singles Routines
-1406219099,2014,Women's Singles Routines,freestyle,2,player,7a8c8b83-9ae8-5b65-8f1f-6923058cc237,,Dorota Wojtasiuk,,sparse,1,dorota wojtasiuk poland,Women's Singles Routines
 1407335213,2014,Open Doubles Net,net,1,team,,83629694-b951-527d-922d-9a5d7d9a37e1|c7a23f15-f2ed-5f2b-ac50-bb1adb185475,__NON_PERSON__,Greg Lima / Arthur Ledain,complete,,,
 1407335213,2014,Open Doubles Net,net,2,team,,eb025239-b9ab-5cef-9307-7639f88a225a|ec1d5118-cd4b-591f-a84a-04bbe20868bc,__NON_PERSON__,Grischa Tellenbach / Karim Daouk,complete,,,
 1407335213,2014,Open Doubles Net,net,3,team,,a03090dc-7534-5454-aab3-f3a074f67d33,__NON_PERSON__,Andreas Wolff / Jean,complete,,,
@@ -19113,13 +19120,14 @@ event_id,year,division_canon,division_category,place,competitor_type,person_id,t
 1467142686,2016,Open Singles Net,net,9,player,21154756-b8d4-512e-872a-c5b206fac8d3,,Marcin Staron,,complete,,marcin staron,
 1467142686,2016,Open Singles Net,net,10,player,ac0d2fdd-9032-5edc-9023-e8d611dfc8c6,,Pawel Scierski,,complete,,pawe scierski,
 1467142686,2016,Open Singles Net,net,11,player,94fa84c1-d2d6-52df-a224-c318a0e3771c,,Maciej Pietrzycki,,complete,,maciej pietrzycki,
-1467142686,2016,Shred30,freestyle,1,player,8859edda-82f6-5013-97d0-1057cb8bdd3b,,Arkadiusz Stanek,,mostly_complete,,arkadiusz stanek,Shred30
-1467142686,2016,Shred30,freestyle,2,player,,,Jakub Mosciszewski,,mostly_complete,1,jakub mociszewski,Shred30
-1467142686,2016,Shred30,freestyle,3,player,4ad82639-801d-5c4b-aae6-f07e5dfe67d2,,Mariusz Wilk,,mostly_complete,,mariusz wilk,Shred30
-1467142686,2016,Shred30,freestyle,4,player,4f0fcdbc-8dfe-51fc-b92c-b3cda4dd0c00,,Marcin Bujko,,mostly_complete,,marcin bujko,Shred30
-1467142686,2016,Shred30,freestyle,5,player,9fccb3a3-3408-518a-aacb-43d9678fcce4,,Pawel Nowak,,mostly_complete,,pawel nowak,Shred30
-1467142686,2016,Shred30,freestyle,6,player,6d948954-90cb-5446-9a60-9d4ca0ef4734,,Filip Wojcik,,mostly_complete,,filip wojcik,Shred30
-1467142686,2016,Shred30,freestyle,7,player,cd863f34-51f1-52ff-b4a8-516d262e99eb,,Radek Turek,,mostly_complete,,radek turek,Shred30
+1467142686,2016,Shred30,freestyle,1,player,8859edda-82f6-5013-97d0-1057cb8bdd3b,,Arkadiusz Stanek,,complete,,arkadiusz stanek,
+1467142686,2016,Shred30,freestyle,2,player,7a8314b4-2af9-584d-bd79-4af7a74d9c21,,Jakub Mosciszewski,,complete,,jakub mosciszewski,
+1467142686,2016,Shred30,freestyle,3,player,4ad82639-801d-5c4b-aae6-f07e5dfe67d2,,Mariusz Wilk,,complete,,mariusz wilk,
+1467142686,2016,Shred30,freestyle,4,player,4f0fcdbc-8dfe-51fc-b92c-b3cda4dd0c00,,Marcin Bujko,,complete,,marcin bujko,
+1467142686,2016,Shred30,freestyle,5,player,9fccb3a3-3408-518a-aacb-43d9678fcce4,,Pawel Nowak,,complete,,pawel nowak,
+1467142686,2016,Shred30,freestyle,6,player,6d948954-90cb-5446-9a60-9d4ca0ef4734,,Filip Wojcik,,complete,,filip wojcik,
+1467142686,2016,Shred30,freestyle,7,player,cd863f34-51f1-52ff-b4a8-516d262e99eb,,Radek Turek,,complete,,radek turek,
+1467142686,2016,Shred30,freestyle,7,player,0da84e00-c9f5-5d23-82b6-9ec1e759c74c,,Jakub Worek,,complete,,jakub worek,
 1467142686,2016,Two Square,sideline,1,player,4ae1304e-960b-554f-8ce7-c59e0d7607b2,,Szymon Kalwak,,complete,,szymon ka awak,
 1467142686,2016,Two Square,sideline,2,player,0b3ffb10-2257-510e-a69a-26ff2fc87508,,Pawel Rozek,,complete,,pawe rozek,
 1467142686,2016,Two Square,sideline,3,player,392ef8ff-d969-5917-8bc5-176805ecb787,,Michal Rog,,complete,,michal rog,
@@ -19282,7 +19290,7 @@ event_id,year,division_canon,division_category,place,competitor_type,person_id,t
 1473853257,2016,Footbag Golf,golf,5,player,b980fe51-dd4b-54fd-bb60-21cbb482f674,,Michal Klimczak,,complete,,michal klimczak,
 1473853257,2016,Footbag Golf,golf,5,player,9fccb3a3-3408-518a-aacb-43d9678fcce4,,Pawel Nowak,,complete,,pawel nowak,
 1473853257,2016,Footbag Golf,golf,5,player,0bc42b4b-243a-5665-9861-217774d91498,,Piotr Baltrukiewicz,,complete,,piotr ba trukiewicz,
-1473853257,2016,Footbag Golf,golf,6,player,7803c245-2181-5686-bd08-95d6d178974a,,Kuba Mosciszewski,,complete,,kuba mosciszewski,
+1473853257,2016,Footbag Golf,golf,6,player,7a8314b4-2af9-584d-bd79-4af7a74d9c21,,Jakub Mosciszewski,,complete,,jakub mosciszewski,
 1473853257,2016,Footbag Golf,golf,7,player,,,Doro,,complete,True,doro,
 1473853257,2016,Footbag Golf,golf,8,player,,,Łukasz,,complete,True, ukasz,
 1473853257,2016,Singles Net,net,1,player,a3781ac2-c529-5316-b22b-2bdcfa67bb67,,Damian Budzik,,complete,,damian budzik,
@@ -22970,7 +22978,7 @@ event_id,year,division_canon,division_category,place,competitor_type,person_id,t
 1727756195,2024,Open Golf,golf,2,player,8a15006e-bc85-5621-bbe6-66090397b7d2,,Przemyslaw Pietrzycki,,complete,,przemyslaw pietrzycki,Open Golf
 1727756195,2024,Open Golf,golf,2,player,401af1f3-a976-5403-9740-210e2849f159,,Maciej Niczyporuk,,complete,,maciej niczyporuk,Open Golf
 1727756195,2024,Open Golf,golf,4,player,bb89d2bb-12af-5038-a092-0b4cf1269860,,Marcin Czech,,complete,,marcin czech,Open Golf
-1727756195,2024,Open Golf,golf,4,player,7803c245-2181-5686-bd08-95d6d178974a,,Kuba Mosciszewski,,complete,,kuba mosciszewski,Open Golf
+1727756195,2024,Open Golf,golf,4,player,7a8314b4-2af9-584d-bd79-4af7a74d9c21,,Jakub Mosciszewski,,complete,,jakub mosciszewski,Open Golf
 1727756195,2024,Open Golf,golf,6,player,392ef8ff-d969-5917-8bc5-176805ecb787,,Michal Rog,,complete,,michal rog,Open Golf
 1727756195,2024,Open Golf,golf,7,player,9fccb3a3-3408-518a-aacb-43d9678fcce4,,Pawel Nowak,,complete,,pawel nowak,Open Golf
 1727756195,2024,Open Golf,golf,8,player,0c38b19f-43e0-57ab-9f24-a19fdfeefabb,,Wojtek Ignaczak,,complete,,wojtek ignaczak,Open Golf
