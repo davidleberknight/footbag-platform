@@ -9330,7 +9330,7 @@ event_id,year,division_canon,division_category,place,competitor_type,person_id,t
 1239721441,2009,Circle Contest,freestyle,4,player,3a35aed5-508b-5278-847d-8a49e80d7b6f,,Tomek Ostrowski,,complete,,tomek ostrowski,
 1239721441,2009,Request Contest,freestyle,1,player,e719220a-29e0-5844-869b-58c53a0b88b9,,Bartosz Bubula,,complete,,bartosz bubula,
 1239721441,2009,Request Contest,freestyle,2,player,3a35aed5-508b-5278-847d-8a49e80d7b6f,,Tomek Ostrowski,,complete,,tomek ostrowski,
-1239721441,2009,Request Contest,freestyle,3,player,cd863f34-51f1-52ff-b4a8-516d262e99eb,,Radek Turek,,complete,,radek turek,
+1239721441,2009,Request Contest,freestyle,3,player,2002626c-155f-5447-8115-bba010c6a418,,Radosław Turek,,complete,,radosław turek,
 1239721441,2009,Sick 3,freestyle,1,player,70f7b4f9-e8e3-5a08-b540-0924c68a4b20,,Olaf Piwowar,,mostly_complete,,olaf piwowar,Sick 3
 1239721441,2009,Sick 3,freestyle,2,player,,,Rafal Kaleta,,mostly_complete,1,rafa kaleta,Sick 3
 1239721441,2009,Sick 3,freestyle,3,player,,,Marcin Ka³czor,,mostly_complete,1,marcin kaczor,Sick 3
@@ -9338,7 +9338,7 @@ event_id,year,division_canon,division_category,place,competitor_type,person_id,t
 1239721441,2009,Sick 3,freestyle,5,player,da3fbe76-ba2d-51ee-a019-97e7ba93089a,,Michal Ostrowski,,mostly_complete,,michal ostrowski,Sick 3
 1239721441,2009,Sick 3,freestyle,6,player,e719220a-29e0-5844-869b-58c53a0b88b9,,Bartosz Bubula,,mostly_complete,,bartosz bubula,Sick 3
 1239721441,2009,Sick 3,freestyle,7,player,2fe08509-fcb3-5ecd-8828-40411bc4a036,,Wojciech Jamski,,mostly_complete,,wojciech jamski,Sick 3
-1239721441,2009,Sick 3,freestyle,8,player,cd863f34-51f1-52ff-b4a8-516d262e99eb,,Radek Turek,,mostly_complete,,radek turek,Sick 3
+1239721441,2009,Sick 3,freestyle,8,player,2002626c-155f-5447-8115-bba010c6a418,,Radosław Turek,,mostly_complete,,radosław turek,Sick 3
 1239721441,2009,Sick 3,freestyle,9,player,21154756-b8d4-512e-872a-c5b206fac8d3,,Marcin Staron,,mostly_complete,,marcin staron,Sick 3
 1239721441,2009,Sick 3,freestyle,10,player,603bbc2d-6488-5891-a942-b5c5c79e0018,,Pawel Cisek,,mostly_complete,,pawel cisek,Sick 3
 1240469006,2009,Mixed Doubles Net,net,1,team,,0b73f6bd-2b2a-57ef-8de6-853138d11297|ddffefad-c620-55ab-b1bc-ca01939671c6,__NON_PERSON__,Yulia Tikhomirova / Matti Pohjola,complete,,,
@@ -14750,7 +14750,7 @@ event_id,year,division_canon,division_category,place,competitor_type,person_id,t
 1336988107,2012,2 Square,sideline,17,player,7a8314b4-2af9-584d-bd79-4af7a74d9c21,,Jakub Mosciszewski,,complete,,jakub mosciszewski,
 1336988107,2012,2 Square,sideline,17,player,dc19ddb6-e563-5c1c-a11d-4c3716b3befc,,Gosia Oledzska,,complete,,gosia oledzska,
 1336988107,2012,2 Square,sideline,17,player,56ecef47-5ea7-5d81-8de8-3efb1e66c81b,,Wojciech Ignaczak,,complete,,wojciech ignaczak,
-1336988107,2012,2 Square,sideline,17,player,135d9b99-1deb-5d4c-bd28-8c5bd60df3eb,,Paulina Brzezi ska,,complete,,paulina brzezi ska,
+1336988107,2012,2 Square,sideline,17,player,135d9b99-1deb-5d4c-bd28-8c5bd60df3eb,,Paulina Brzezińska,,complete,,paulina brzezińska,
 1336988107,2012,2 Square,sideline,17,player,f2936893-0ca3-5314-b8fe-8f89595b93d0,,Kinga Gwozdz,,complete,,kinga gwozdz,
 1336988107,2012,Golf,golf,1,player,a3781ac2-c529-5316-b22b-2bdcfa67bb67,,Damian Budzik,,partial,,damian budzik,
 1336988107,2012,Golf,golf,2,player,3568ce18-bf1b-55b6-aefd-61f65f55b08c,,Jakub Grabarczyk,,partial,,jakub grabarczyk,
@@ -14955,7 +14955,7 @@ event_id,year,division_canon,division_category,place,competitor_type,person_id,t
 1337617980,2012,Open Singles Net,net,10,player,2cf525b7-ae53-56ff-98f2-0f845d6d998f,,David Kaufmann,,partial,,david kaufmann,
 1337617980,2012,Open Singles Net,net,11,player,d2a69779-e080-590f-b59f-5af7ae6a2414,,Radoslav Rusev,,partial,,radoslav rusev,
 1337617980,2012,Open Singles Net,net,12,player,9188c2d1-9556-5ad8-b890-6c22425dbbf0,,Stephan Rauthenberg,,partial,,stephan rauthenberg,
-1337617980,2012,Open Singles Net,net,13,player,,,P. Thomas Russell,,partial,1,p. thomas russell,
+1337617980,2012,Open Singles Net,net,13,player,1d9c3960-734e-579e-9fb7-893ee52e7936,,Russell Thomas,,partial,,russell thomas,
 1337617980,2012,Open Singles Net,net,14,player,b4d3857a-5a59-5e4f-8756-766f9defcce8,,Andreas Käfer,,partial,,andreas käfer,
 1337617980,2012,Open Singles Net,net,15,player,8eecbc3c-d682-5125-96f0-6d25a4831ad0,,Tino Holzmann,,partial,,tino holzmann,
 1337617980,2012,Open Singles Net,net,16,player,1ce47efc-9d7a-594c-b5d9-d17c7dc26dce,,Anne Schmidt,,partial,,anne schmidt,
@@ -19126,7 +19126,7 @@ event_id,year,division_canon,division_category,place,competitor_type,person_id,t
 1467142686,2016,Shred30,freestyle,4,player,4f0fcdbc-8dfe-51fc-b92c-b3cda4dd0c00,,Marcin Bujko,,complete,,marcin bujko,
 1467142686,2016,Shred30,freestyle,5,player,9fccb3a3-3408-518a-aacb-43d9678fcce4,,Pawel Nowak,,complete,,pawel nowak,
 1467142686,2016,Shred30,freestyle,6,player,6d948954-90cb-5446-9a60-9d4ca0ef4734,,Filip Wojcik,,complete,,filip wojcik,
-1467142686,2016,Shred30,freestyle,7,player,cd863f34-51f1-52ff-b4a8-516d262e99eb,,Radek Turek,,complete,,radek turek,
+1467142686,2016,Shred30,freestyle,7,player,2002626c-155f-5447-8115-bba010c6a418,,Radosław Turek,,complete,,radosław turek,
 1467142686,2016,Shred30,freestyle,7,player,0da84e00-c9f5-5d23-82b6-9ec1e759c74c,,Jakub Worek,,complete,,jakub worek,
 1467142686,2016,Two Square,sideline,1,player,4ae1304e-960b-554f-8ce7-c59e0d7607b2,,Szymon Kalwak,,complete,,szymon ka awak,
 1467142686,2016,Two Square,sideline,2,player,0b3ffb10-2257-510e-a69a-26ff2fc87508,,Pawel Rozek,,complete,,pawe rozek,
