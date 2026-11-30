@@ -3927,9 +3927,10 @@ export const freestylePartnerships = {
 // Results-derived freestyle competition data. Queries canonical tables only
 // no freestyle-domain tables are written; this is a read-only projection.
 //
-// Row filter: any event_disciplines row whose name contains 'freestyle', excluding
-// doubles and team formats. This covers Open/Intermediate/Women's Singles
-// Freestyle, Open Freestyle, Freestyle, etc.
+// Row filter: a singles freestyle contest by its category and entry size, never by
+// its name, because most contests are named for their format (Routines, Sick 3,
+// Circle, Shred 30) and carry no "freestyle" in the name. Doubles, team contests,
+// overall standings and intermediate or novice classes are not world titles.
 //
 // STATS FIREWALL: no evidence-class filtering needed here. These are canonical
 // placement records, not enrichment data.
@@ -3943,7 +3944,9 @@ export interface FreestyleWorldChampionRow {
 }
 
 export const freestyleCompetition = {
-  // Most freestyle-singles wins at events titled as World Championships.
+  // Most freestyle-singles wins at events titled as World Championships. The title
+  // must name a championship, so an event that only mentions the Worlds (a warm-up
+  // held beside them) does not count.
   get listWorldChampions() { return db.prepare(`
     SELECT
       hp.person_id,
@@ -3957,11 +3960,12 @@ export const freestyleCompetition = {
     JOIN event_result_entry_participants erep ON erep.result_entry_id = ere.id
     JOIN historical_persons hp ON hp.person_id = erep.historical_person_id
     LEFT JOIN members_onboarded m ON m.historical_person_id = hp.person_id AND m.deleted_at IS NULL
-    WHERE lower(ed.name) LIKE '%freestyle%'
-      AND lower(ed.name) NOT LIKE '%doubles%'
-      AND lower(ed.name) NOT LIKE '%team%'
+    WHERE ed.discipline_category = 'freestyle'
+      AND ed.team_type = 'singles'
+      AND ed.is_aggregate_standing = 0
+      AND COALESCE(ed.division_class, 'open') NOT IN ('intermediate', 'novice')
       AND ere.placement = 1
-      AND lower(e.title) LIKE '%world%'
+      AND lower(e.title) LIKE '%world%championship%'
     GROUP BY hp.person_id
     ORDER BY world_titles DESC, hp.person_name ASC
     LIMIT 10

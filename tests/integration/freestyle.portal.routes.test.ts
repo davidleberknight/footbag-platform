@@ -52,6 +52,8 @@ const page = cachedGet(() => createApp());
 
 const PERSON_A = 'person-portal-001';
 const PERSON_B = 'person-portal-002';
+const PERSON_C = 'person-portal-003';
+const PERSON_D = 'person-portal-004';
 
 beforeAll(async () => {
   const db = createTestDb(dbPath);
@@ -122,6 +124,40 @@ beforeAll(async () => {
   const entry4   = insertResultEntry(db, event4Id, upload4, disc4Id, { placement: 2 });
   insertResultParticipant(db, entry4, 'Vera Champion', { historical_person_id: PERSON_A, participant_order: 1 });
   insertResultParticipant(db, entry4, 'Tom Runner', { historical_person_id: PERSON_B, participant_order: 2 });
+
+  // World titles named by format, as real Worlds contests are: two open singles
+  // wins count. An intermediate-class win, an overall standing and a win at an
+  // event that only mentions the Worlds do not, so Rita has exactly two titles
+  // and Ivan, whose wins are all of the excluded kinds, has none.
+  insertHistoricalPerson(db, { person_id: PERSON_C, person_name: 'Rita Format', source_scope: 'CANONICAL', country: 'CZ' });
+  insertHistoricalPerson(db, { person_id: PERSON_D, person_name: 'Ivan Excluded', source_scope: 'CANONICAL', country: 'PL' });
+  const worldsId = insertEvent(db, {
+    title: 'Test World Footbag Championships',
+    start_date: '2019-08-01',
+    city: 'Warsaw',
+    country: 'PL',
+  });
+  const worldsUpload = insertResultsUpload(db, worldsId, memberId);
+  const winAt = (eventId: string, upload: string, disc: string, person: string, name: string) => {
+    const entry = insertResultEntry(db, eventId, upload, disc, { placement: 1 });
+    insertResultParticipant(db, entry, name, { historical_person_id: person });
+  };
+  winAt(worldsId, worldsUpload, insertDiscipline(db, worldsId, { name: 'Open Singles Routines' }), PERSON_C, 'Rita Format');
+  winAt(worldsId, worldsUpload, insertDiscipline(db, worldsId, { name: 'Sick 3' }), PERSON_C, 'Rita Format');
+  winAt(worldsId, worldsUpload,
+    insertDiscipline(db, worldsId, { name: 'Intermediate Singles Routines', division_class: 'intermediate' }),
+    PERSON_D, 'Ivan Excluded');
+  winAt(worldsId, worldsUpload,
+    insertDiscipline(db, worldsId, { name: 'Overall Freestyle Champion', is_aggregate_standing: 1 }),
+    PERSON_D, 'Ivan Excluded');
+  const warmUpId = insertEvent(db, {
+    title: 'Test City Open (and Worlds Warm-Up)',
+    start_date: '2019-07-25',
+    city: 'Warsaw',
+    country: 'PL',
+  });
+  const warmUpUpload = insertResultsUpload(db, warmUpId, memberId);
+  winAt(warmUpId, warmUpUpload, insertDiscipline(db, warmUpId, { name: 'Open Singles Routines' }), PERSON_D, 'Ivan Excluded');
 
   // Trick and passback record for the landing. Seed `whirl` plus three
   // additional foundational atoms with §13.9 atom-layer operational
@@ -196,6 +232,20 @@ describe('GET /freestyle/competition', () => {
     expect(section).toMatch(new RegExp(`href="/history/${PERSON_A}">Vera Champion</a>[\\s\\S]*?col-num">1<`));
     // Tom's only world win is the doubles one.
     expect(section).not.toContain('Tom Runner');
+  });
+
+  // Defect caught: a Worlds contest named by its format (Routines, Sick 3) is
+  // left out of a champion's world titles, so the table undercounts the most
+  // decorated players; or an intermediate-class win, an overall standing, or a
+  // win at an event that only mentions the Worlds is counted as a world title.
+  it('counts open singles Worlds wins by category, not by the word freestyle in the name', async () => {
+    const res = await page('/freestyle/competition');
+    const start = res.text.indexOf('<h2>Most World Titles</h2>');
+    const section = res.text.slice(start, res.text.indexOf('</section>', start));
+    expect(section).toMatch(new RegExp(`href="/history/${PERSON_C}">Rita Format</a>[\\s\\S]*?col-num">2<`));
+    expect(section, 'an excluded win counts as a world title').not.toContain('Ivan Excluded');
+    // ordering-is-the-contract: the table ranks by title count, most first.
+    expect(section.indexOf('Rita Format'), 'two titles rank above one').toBeLessThan(section.indexOf('Vera Champion'));
   });
 
   it('carries no podium leaderboards, era counts or nation tables', async () => {
