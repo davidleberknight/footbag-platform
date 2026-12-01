@@ -694,6 +694,11 @@ export interface FreestyleMediaContent {
   // in the landing mosaic's reading order, each linking to its trick page. Null
   // when none of the twelve clips is loaded yet.
   foundations: FreestyleFoundationsView | null;
+  // The way through from the curated collections to browsing every freestyle
+  // clip by hashtag: the #freestyle gallery, whose filter bar narrows by any
+  // other hashtag. Null when no live item carries #freestyle, since a hashtag
+  // links only where media carries it.
+  browseByHashtag: { label: string; href: string } | null;
 }
 
 export interface FreestyleFoundationsView {
@@ -1749,6 +1754,10 @@ export const mediaService = {
           return [{ label: f.label, description: g.description, itemCount, href: `/media/${g.id}` }];
         }),
       })).filter((section) => section.folders.length > 0);
+      const freestyleTagIds = queryTagIdsByNormalized([FREESTYLE_HASHTAG]).map((t) => t.id);
+      const browseByHashtag = countGalleryItemsByCriteria(freestyleTagIds) > 0
+        ? { label: 'Browse All Freestyle Media by Hashtag', href: tagToBrowseHref(FREESTYLE_HASHTAG) }
+        : null;
       return {
         seo: { title: 'Freestyle Media' },
         page: {
@@ -1758,7 +1767,7 @@ export const mediaService = {
           intro:
             'Tutorials and demos, records footage, curated trick videos, and individual shred clips.',
         },
-        content: { sections, foundations },
+        content: { sections, foundations, browseByHashtag },
       };
     });
   },
@@ -2385,6 +2394,9 @@ export const FILTER_SUGGESTION_LIMIT = 12;
 // axis, so it is surfaced as a dedicated always-on Source control rather than a
 // raw suggestion chip.
 const CURATED_TAG = '#curated';
+// The hashtag every freestyle clip carries; its gallery is where the freestyle
+// media page sends a visitor to browse by hashtag.
+const FREESTYLE_HASHTAG = '#freestyle';
 
 // Human-readable labels for known hashtags, so the filter reads as a product
 // surface rather than developer jargon. Unknown tags fall back to a title-cased

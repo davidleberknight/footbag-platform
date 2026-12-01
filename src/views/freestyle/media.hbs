@@ -42,5 +42,8 @@
       </ul>
     </div>
     {{/if}}
+    {{#if content.browseByHashtag}}
+    <p><a href="{{siteHref content.browseByHashtag.href}}" class="action-link">{{content.browseByHashtag.label}}</a></p>
+    {{/if}}
   </section>
 </div>
