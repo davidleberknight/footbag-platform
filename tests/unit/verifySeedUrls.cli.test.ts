@@ -1097,3 +1097,79 @@ describe('verify-seed-urls: stored Safe Browsing key selection', () => {
     }
   });
 });
+
+// ── --check-verdicts: the readiness sitting's read of the gallery verdicts ──
+
+describe('verify-seed-urls --check-verdicts', () => {
+  const CHECK = ['--galleries-only', '--check-verdicts'];
+  function withVerdict(fx: Fixture, verdict: { validated_at: string | null; quarantine_reason: string | null } | null) {
+    writeFileSync(fx.galleryVerdicts, JSON.stringify(verdict ? { 'gallery-one': { 'https://example.org/one': verdict } } : {}));
+  }
+  async function check(fx: Fixture, gitSays = '') {
+    const c = capture();
+    let looked = 0;
+    const code = await run(CHECK, fx.root, {
+      ...c.deps,
+      validate: async () => { looked++; return { valid: true }; },
+      createValidator: async () => { throw new Error('a check builds no validator'); },
+      gitStatus: () => gitSays,
+    });
+    return { code, out: c.out, err: c.err, looked };
+  }
+
+  it.each([
+    ['validated', { validated_at: FIXED_NOW, quarantine_reason: null }],
+    ['quarantined', { validated_at: null, quarantine_reason: 'unreachable' }],
+  ])('passes a committed file in which every link is %s, looking nothing up and writing nothing', async (_label, verdict) => {
+    // Defect caught: the sitting asks whether every flagged link was dealt
+    // with, or the check itself calls out or rewrites the committed file.
+    const fx = makeRepo({ clubs: false });
+    withVerdict(fx, verdict);
+    const before = readFileSync(fx.galleryVerdicts, 'utf8');
+    const r = await check(fx);
+    expect(r.code, r.err.join('\n')).toBe(EXIT_OK);
+    expect(r.looked).toBe(0);
+    expect(readFileSync(fx.galleryVerdicts, 'utf8')).toBe(before);
+  });
+
+  it.each([
+    ['a link with no entry', null],
+    ['an entry carrying neither field', { validated_at: null, quarantine_reason: null }],
+  ])('fails on %s, naming the link', async (_label, verdict) => {
+    // Defect caught: a gallery link shown or hidden with no judgement made.
+    const fx = makeRepo({ clubs: false });
+    withVerdict(fx, verdict);
+    const r = await check(fx);
+    expect(r.code).toBe(6);
+    expect(r.err.join('\n')).toContain('no verdict for gallery-one: https://example.org/one');
+  });
+
+  it('fails while the verdict file holds a change git has not committed', async () => {
+    // Defect caught: verdicts reviewed on the workstation but never committed,
+    // so the database built from the tree carries the old ones.
+    const fx = makeRepo({ clubs: false });
+    withVerdict(fx, { validated_at: FIXED_NOW, quarantine_reason: null });
+    const r = await check(fx, ' M curated/galleries/url_verdicts.json');
+    expect(r.code).toBe(6);
+    expect(r.err.join('\n')).toContain('is not committed as it stands');
+  });
+
+  it('fails when git cannot say, rather than reading silence as committed', async () => {
+    const fx = makeRepo({ clubs: false });
+    withVerdict(fx, { validated_at: FIXED_NOW, quarantine_reason: null });
+    const c = capture();
+    const code = await run(CHECK, fx.root, { ...c.deps, gitStatus: () => { throw new Error('not a git repository'); } });
+    expect(code).toBe(6);
+  });
+
+  it.each([
+    [['--check-verdicts']],
+    [['--galleries-only', '--check-verdicts', '--dry-run']],
+    [['--galleries-only', '--check-verdicts', '--safe-browsing-key-from', 'production']],
+    [['--galleries-only', '--check-verdicts', '--gallery-verdicts', 'elsewhere.json']],
+  ])('refuses %j, which would make it something other than a read of the committed file', async (argv) => {
+    const fx = makeRepo({ clubs: false });
+    const c = capture();
+    expect(await run(argv, fx.root, c.deps)).toBe(EXIT_INVALID_INVOCATION);
+  });
+});

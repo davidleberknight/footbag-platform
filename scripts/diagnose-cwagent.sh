@@ -62,6 +62,10 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/host-env-remote.sh"
 require_target "$TARGET" staging production || exit 2
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# One closing report from here on, listing every problem the run or the host
+# reports. Sourced after the usage checks, so they keep their plain exits.
+# shellcheck source=lib/closing-report.sh
+source "${SCRIPT_DIR}/lib/closing-report.sh"
 REMOTE="footbag-${TARGET}"
 REMOTE_HALF="${SCRIPT_DIR}/internal/diagnose-cwagent-remote.sh"
 
@@ -79,10 +83,10 @@ require_operator_stdin "scripts/diagnose-cwagent.sh --target ${TARGET}" \
 # shellcheck source=lib/ssh-known-hosts.sh
 source "${SCRIPT_DIR}/lib/ssh-known-hosts.sh"
 
-[[ -r "$REMOTE_HALF" ]] || { echo "ERROR: missing remote-half: $REMOTE_HALF" >&2; exit 1; }
+[[ -r "$REMOTE_HALF" ]] || cr_die "missing remote-half: $REMOTE_HALF"
 
 require_pinned_known_hosts || exit 1
-SSH_OPTS=("${FOOTBAG_SSH_PIN_OPTS[@]}" -o "ConnectTimeout=10" -o "ServerAliveInterval=30")
+SSH_OPTS=("${FOOTBAG_SSH_PIN_OPTS[@]}" -o "ConnectTimeout=10" -o "ServerAliveInterval=15" -o "ServerAliveCountMax=4")
 require_host_is "$REMOTE" "$TARGET" || exit 1
 
 echo "== Diagnosing the CloudWatch agent on $REMOTE"
@@ -91,7 +95,17 @@ echo "== Diagnosing the CloudWatch agent on $REMOTE"
 # remote bash inherits whatever follows, so forwarding the rest of a credential
 # file would run each remaining line as a root shell command. That this script
 # only reads is no protection: what it forwards is not its own.
-{
-  printf '%s\n' "$SUDO_PASS"
-  cat "$REMOTE_HALF"
-} | ssh "${SSH_OPTS[@]}" "$REMOTE" 'sudo -k -S -p "" bash'
+send_diagnosis() {
+  {
+    printf '%s\n' "$SUDO_PASS"
+    cat "$REMOTE_HALF"
+  } | ssh "${SSH_OPTS[@]}" "$REMOTE" 'sudo -k -S -p "" bash'
+}
+# The stream carries the sudo password, so only the lines the error grammar
+# matches are kept, never the session's whole output.
+if ! cr_run_marked "CloudWatch agent diagnosis on ${REMOTE}" -- send_diagnosis; then
+  cr_unproved "the agent's state on ${REMOTE}: the diagnosis did not finish"
+  cr_finish
+fi
+cr_proved "the agent's configuration, namespace and log on ${REMOTE} were read and are shown above"
+cr_finish

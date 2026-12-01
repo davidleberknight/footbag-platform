@@ -185,6 +185,11 @@ output "alarm_topic_arn" {
   value       = aws_sns_topic.alarms.arn
 }
 
+output "alarms_keyless_topic_arn" {
+  description = "ARN of the alarm topic holding no customer key, which the key-disabled and alerting-disabled alarms also publish to"
+  value       = aws_sns_topic.alarms_keyless.arn
+}
+
 output "ses_feedback_topic_arn" {
   description = "ARN of the SNS topic carrying SES bounce and complaint notifications. The app checks an inbound notification's publishing topic against this value, so it is set on the host by scripts/set-host-env.sh."
   value       = aws_sns_topic.ses_feedback.arn

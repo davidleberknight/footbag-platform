@@ -121,8 +121,6 @@ club-members-gate
 club-meta-chip
 club-meta-sep
 club-section
-club-slug-group
-club-slug-prefix
 col-adds
 col-date
 col-holder
@@ -312,6 +310,8 @@ glossary-sources-list
 glossary-term-list
 hashtag
 hashtag--media
+hashtag-prefix
+hashtag-prefix-group
 hero
 hero-eyebrow
 hero-mascot

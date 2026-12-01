@@ -58,9 +58,12 @@ const MAIL_DAY: [string, string][] = [
   ['aws_route53_record.workspace_mx["ifpa"]', 'update'],
   ['aws_route53_record.workspace_txt["ifpa"]', 'update'],
 ];
+// Setting the alert address also adds it to the monthly cost budget's two
+// notifications, an in-place update of the budget.
 const OPS_ALERT: [string, string][] = [
   ['aws_sns_topic_subscription.alarm_ops_alert[0]', 'create'],
   ['aws_sns_topic_subscription.alarm_ops_alert_us_west_2[0]', 'create'],
+  ['aws_budgets_budget.monthly_cost', 'update'],
 ];
 const REVERT: [string, string][] = [
   ['aws_ses_domain_mail_from.main[0]', 'delete'],
@@ -636,14 +639,17 @@ describe('mail-domain-cutover.sh: mail-day', () => {
   });
 
   // Defect caught: inbound mail moves to Google before anyone confirmed Gmail is
-  // on and the inside tests passed, which no lookup can see.
-  it('changes nothing until the inside checks are confirmed', () => {
+  // on, which no lookup can see.
+  it('changes nothing until Gmail is confirmed on', () => {
     writeFileSync(tfvars, values(VERIFIED));
     const r = run({ plan: MAIL_DAY, dns: servedAsValues(VERIFIED) }, args, ['no', 'APPLY', 'APPLY']);
     expect(r.status).not.toBe(0);
-    // The inside-checks confirmation is asked first and its refusal ends the run,
-    // so the values-file confirmation is never reached.
-    expect(r.out).toContain("Type 'APPLY' if all three passed");
+    // The Gmail confirmation is asked first and its refusal ends the run, so
+    // the values-file confirmation is never reached.
+    expect(r.out).toContain("Type 'APPLY' if Gmail is on for both");
+    // Defect caught: the operator asked to judge whether test mail arrived,
+    // which the run cannot read and no one is asked to check by eye.
+    expect(r.out).not.toMatch(/inside test|certificate test/);
     expect(r.out).not.toContain("Type 'APPLY' to write this change to the values file");
     expect(terraformCalls(r.calls)).toEqual([]);
     expect(r.tfvars).toBe(values(VERIFIED));

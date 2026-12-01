@@ -47,6 +47,17 @@
 # not a failure: that person's own entry is gone. Onboarding and offboarding are
 # the only callers.
 #
+# THE WHOLE RULE SET.
+#
+# --verify-firewall reads the live firewall and holds every SSH rule to what
+# the Terraform builds from the values file: port 22 admits exactly the
+# administrators' list and the Lightsail browser-SSH alias, which stays as the
+# way back in; port 2222 admits exactly that list, joined on staging with each
+# dev-and-tester's addresses, and no alias; neither admits every address; and
+# no other port carries one of those addresses or the alias. It is how a
+# browser-SSH loosening made in the console is found, and proved gone. It
+# changes nothing.
+#
 # WHAT IT REFUSES TO DO.
 #
 #   - Replace the list. It edits exactly the one entry and leaves every other
@@ -84,6 +95,8 @@
 #   bash scripts/authorize-operator-address.sh --target staging \
 #     --dev-tester <account> --remove
 #   bash scripts/authorize-operator-address.sh --target staging --check
+#   bash scripts/authorize-operator-address.sh --target production \
+#     --verify-firewall
 #
 # Flags:
 #   --target <staging|production>  deployed environment; no default
@@ -105,7 +118,12 @@
 #                                  it; a refusal prints the command that admits
 #                                  the address. A deploy runs it first, so a new
 #                                  network stops the run in seconds, not part-way
-#   --dev-tester <account>         act on that dev-and-tester's own address
+#   --verify-firewall              say whether the live firewall's SSH rules are
+#                                  exactly what the values file (and, on staging,
+#                                  the dev-and-tester addresses) declares: reads
+#                                  only, changes nothing, takes no other flag but
+#                                  --target
+#   --dev-tester <account>        act on that dev-and-tester's own address
 #                                  parameter instead of the values file
 #                                  (staging only; --for, when given, becomes the
 #                                  parameter's description)
@@ -115,7 +133,9 @@
 #
 # Exit: 0 applied and proven, or already true on both sides; 1 refused or
 # unproven; 2 usage error. With --check: 0 the address reaches the deploy's SSH
-# port, 1 it does not, 3 it could not be told (a read failed).
+# port, 1 it does not, 3 it could not be told (a read failed). With
+# --verify-firewall: 0 the firewall matches, 1 it does not, 3 it could not be
+# told (a read failed).
 #
 # Test seams (CI only; operators never set these):
 #   AUTHORIZE_ADDRESS_AWS_BIN        replaces the aws CLI used for the live read
@@ -178,6 +198,7 @@ ATTRIBUTION=""
 REMOVE=0
 LIST_FOR=""
 CHECK=0
+VERIFY_FIREWALL=0
 # Set by --dev-tester: the account whose own address parameter this run writes
 # or deletes, instead of editing the values file.
 DEV_TESTER=""
@@ -204,6 +225,7 @@ while (( $# )); do
     --remove) REMOVE=1; shift ;;
     --list-for) flag_value "$1" "${2:-}"; LIST_FOR="$2"; shift 2 ;;
     --check) CHECK=1; shift ;;
+    --verify-firewall) VERIFY_FIREWALL=1; shift ;;
     --dev-tester) flag_value "$1" "${2:-}"; DEV_TESTER="$2"; shift 2 ;;
     --yes) ASSUME_YES="yes"; shift ;;
     -h|--help) usage 0 ;;
@@ -220,6 +242,17 @@ if (( CHECK )); then
         || "$ASSUME_YES" == "yes" ]] || (( REMOVE )); then
     echo "ERROR: --check only reads this machine's own address, and takes no --address," >&2
     echo "       --for, --remove, --list-for, --dev-tester or --yes." >&2
+    exit 2
+  fi
+fi
+
+# The verify judges the whole rule set against the declared one, so anything
+# that names an address or a change would be a different question.
+if (( VERIFY_FIREWALL )); then
+  if [[ -n "$ADDRESS_RAW" || -n "$ATTRIBUTION" || -n "$LIST_FOR" || -n "$DEV_TESTER" \
+        || "$ASSUME_YES" == "yes" ]] || (( REMOVE || CHECK )); then
+    echo "ERROR: --verify-firewall only reads the firewall, and takes no --address," >&2
+    echo "       --for, --remove, --list-for, --dev-tester, --check or --yes." >&2
     exit 2
   fi
 fi
@@ -316,7 +349,7 @@ canonical_cidr() {
 ADDRESS=""
 # A dev-and-tester's addresses in canonical form, each once, in the order given.
 ADDRESSES=()
-if [[ -z "$LIST_FOR" ]] && (( ! CHECK )) && ! { [[ -n "$DEV_TESTER" ]] && (( REMOVE )); }; then
+if [[ -z "$LIST_FOR" ]] && (( ! CHECK && ! VERIFY_FIREWALL )) && ! { [[ -n "$DEV_TESTER" ]] && (( REMOVE )); }; then
   if [[ -z "$ADDRESS_RAW" ]]; then
     echo "ERROR: --address names the address to authorize or remove." >&2
     exit 2
@@ -339,7 +372,7 @@ if [[ -z "$LIST_FOR" ]] && (( ! CHECK )) && ! { [[ -n "$DEV_TESTER" ]] && (( REM
   ADDRESS="${ADDRESSES[0]}"
 fi
 
-if [[ -z "$LIST_FOR" && -z "$DEV_TESTER" ]] && (( ! REMOVE )) && (( ! CHECK )); then
+if [[ -z "$LIST_FOR" && -z "$DEV_TESTER" ]] && (( ! REMOVE && ! CHECK && ! VERIFY_FIREWALL )); then
   ATTRIBUTION="${ATTRIBUTION#\#}"
   ATTRIBUTION="${ATTRIBUTION#"${ATTRIBUTION%%[![:space:]]*}"}"
   if [[ -z "$ATTRIBUTION" ]]; then
@@ -572,6 +605,14 @@ split_list() {
 check_unknown() {
   echo "ERROR: could not tell whether this machine's address reaches ${TARGET}: $1" >&2
   cr_unproved "whether this machine's address is on the ${TARGET} SSH allow-list: $1"
+  cr_finish_with 3 UNKNOWN
+}
+
+# The verify's own unknown: a read it cannot trust leaves the firewall neither
+# matching nor not, so it ends on the same status as the check's.
+verify_unknown() {
+  echo "ERROR: could not tell whether the ${TARGET} firewall matches what is declared: $1" >&2
+  cr_unproved "whether the ${TARGET} firewall's SSH rules match the values file: $1"
   cr_finish_with 3 UNKNOWN
 }
 
@@ -907,6 +948,12 @@ fi
 # A listing reads the values file and nothing else, so it asks no identity.
 if [[ -n "$LIST_FOR" ]]; then
   :
+elif (( VERIFY_FIREWALL )); then
+  # The verify only reads, so any identity that can read the firewall may run
+  # it, as for the check.
+  aws_profile_ensure || verify_unknown "no AWS identity to read the firewall with"
+  [[ -n "${AWS_IDENTITY_ARN:-}" ]] || aws_identity_resolve "${AWS_PROFILE:-}" \
+    || verify_unknown "the AWS identity could not be resolved"
 elif [[ "$TARGET" == "production" ]]; then
   aws_profile_use "$FOOTBAG_OPERATOR_PROFILE" \
     "The job role is denied production's firewall, so only the directly authenticated identity can change it." \
@@ -937,8 +984,19 @@ else
 fi
 
 # The instance as Terraform records it, which a restore from snapshot renames.
-tf_instance_name "$TARGET" || exit 1
+if ! tf_instance_name "$TARGET"; then
+  (( VERIFY_FIREWALL )) && verify_unknown "the ${TARGET} instance name could not be read from Terraform"
+  exit 1
+fi
 INSTANCE="$TF_INSTANCE_NAME"
+
+# A values file that cannot be read leaves a verify with nothing to hold the
+# firewall to, which is unknown rather than a mismatch; every other run that
+# meets one is refused.
+values_unreadable() {
+  (( VERIFY_FIREWALL )) && verify_unknown "$1"
+  exit 1
+}
 
 # ── The values file ──────────────────────────────────────────────────────────
 
@@ -947,12 +1005,12 @@ if [[ ! -e "$TFVARS_LINK" ]]; then
   echo "ERROR: ${TFVARS_LINK} does not exist." >&2
   echo "       Each environment's values file is a symlink into the private" >&2
   echo "       operations checkout, which is a prerequisite for operations work." >&2
-  exit 1
+  values_unreadable "${TFVARS_LINK} does not exist"
 fi
 TFVARS_PATH="$(readlink -f "$TFVARS_LINK")"
 if [[ -z "$TFVARS_PATH" || ! -f "$TFVARS_PATH" ]]; then
   echo "ERROR: ${TFVARS_LINK} does not resolve to a file (dangling symlink)." >&2
-  exit 1
+  values_unreadable "${TFVARS_LINK} does not resolve to a file"
 fi
 case "$TFVARS_PATH" in
   "$REPO_ROOT"/*)
@@ -1042,7 +1100,7 @@ if ! grep -qE "^[[:space:]]*${TFVAR_NAME}[[:space:]]*=" "$TFVARS_PATH"; then
   echo "       Add one rather than letting this script invent it: a firewall" >&2
   echo "       rule written into a file whose shape was guessed is a rule" >&2
   echo "       nobody declared. Nothing done." >&2
-  exit 1
+  values_unreadable "no ${TFVAR_NAME} assignment in ${TFVARS_LINK}"
 fi
 
 PARSED="$(parse_list "$TFVARS_PATH" || true)"
@@ -1050,7 +1108,7 @@ if [[ "$PARSED" == ERROR* || -z "$PARSED" ]]; then
   echo "ERROR: the ${TFVAR_NAME} list in ${TFVARS_LINK} cannot be read with certainty:" >&2
   echo "       ${PARSED#ERROR$'\t'}" >&2
   echo "       Nothing done. Tidy that by hand, then re-run." >&2
-  exit 1
+  values_unreadable "the ${TFVAR_NAME} list in ${TFVARS_LINK} cannot be read with certainty"
 fi
 
 LIST_START="$(awk -F'\t' '$1=="META"{print $2}' <<<"$PARSED")"
@@ -1086,6 +1144,134 @@ if [[ -n "$LIST_FOR" ]]; then
     [[ "${E_NOTE[$i]}" =~ ^#[[:space:]]*"${LIST_FOR}"[[:space:]]*\; ]] && printf '%s\n' "${E_CANON[$i]}"
   done
   cr_unproved "the live firewall: a listing reads the values file only"
+  cr_finish
+fi
+
+# ── The firewall verify ──────────────────────────────────────────────────────
+#
+# Every SSH rule held to what the Terraform builds, as sets, so an extra range
+# fails as surely as a missing one. A rule is an SSH rule when it is TCP (or
+# every protocol) and its port range covers 22 or 2222, so a wide range opened
+# by hand is judged as what it admits on those ports.
+
+if (( VERIFY_FIREWALL )); then
+  # What the values file declares, each entry once.
+  OPERATOR_SET=""
+  for c in ${E_CANON[@]+"${E_CANON[@]}"}; do OPERATOR_SET+="${c}"$'\n'; done
+  OPERATOR_SET="$(printf '%s' "$OPERATOR_SET" | LC_ALL=C sort -u)"
+
+  # On staging, port 2222 also takes each dev-and-tester's addresses, and the
+  # Terraform admits only a canonical single host from them; anything else is
+  # left out by it, so it is not expected here either.
+  DEV_SET=""
+  if [[ "$TARGET" == "staging" ]]; then
+    DT_CALL=(ssm get-parameters-by-path --region us-east-1 --path "$DEV_TESTER_PATH" --output json)
+    if ! DT_LISTING="$("$AWS_BIN" "${DT_CALL[@]}" 2>/dev/null)"; then
+      if DT_ERR="$("$AWS_BIN" "${DT_CALL[@]}" 2>&1 >/dev/null)"; then
+        DT_ERR="the read failed, then succeeded when repeated"
+      fi
+      verify_unknown "the dev-and-tester addresses under ${DEV_TESTER_PATH} could not be read: $(tail -n 1 <<<"$DT_ERR")"
+    fi
+    DT_ROWS="$(jq -r '.Parameters | if type == "array" then .[] | "\(.Name)\t\(.Value)" else error("no parameter list") end' \
+      <<<"$DT_LISTING" 2>&1)" \
+      || verify_unknown "the dev-and-tester addresses under ${DEV_TESTER_PATH} could not be parsed: $(tail -n 1 <<<"$DT_ROWS")"
+    while IFS=$'\t' read -r dt_name dt_value; do
+      [[ -z "$dt_name" ]] && continue
+      IFS=',' read -r -a dt_entries <<<"$dt_value"
+      for entry in ${dt_entries[@]+"${dt_entries[@]}"}; do
+        if [[ "$entry" == */32 ]] && canonical_cidr "$entry" >/dev/null && [[ "$CANON" == "$entry" ]]; then
+          DEV_SET+="${entry}"$'\n'
+        else
+          cr_warn "${dt_name} holds '${entry}', which is not a single host; the staging Terraform leaves it out. Re-run that person's onboarding to correct it."
+        fi
+      done
+    done <<<"$DT_ROWS"
+    DEV_SET="$(printf '%s' "$DEV_SET" | LC_ALL=C sort -u)"
+  fi
+
+  # The port states, read from stdout alone so a notice the CLI prints beside
+  # a successful answer never reaches jq.
+  PS_CALL=(lightsail get-instance-port-states --region us-east-1 --instance-name "$INSTANCE" --output json)
+  if ! STATES="$("$AWS_BIN" "${PS_CALL[@]}" 2>/dev/null)"; then
+    if PS_ERR="$("$AWS_BIN" "${PS_CALL[@]}" 2>&1 >/dev/null)"; then
+      PS_ERR="the read failed, then succeeded when repeated"
+    fi
+    verify_unknown "the port-state read of ${INSTANCE} failed: $(tail -n 1 <<<"$PS_ERR")"
+  fi
+  if [[ -z "$STATES" ]] || ! jq -e '.portStates | type == "array"
+        and all(.[]; (.fromPort | type) == "number" and (.toPort | type) == "number")' \
+        >/dev/null 2>&1 <<<"$STATES"; then
+    verify_unknown "the port-state read of ${INSTANCE} returned nothing that could be parsed"
+  fi
+
+  SSH_RULE='((((.protocol // "tcp") | ascii_downcase) as $pr | $pr == "tcp" or $pr == "all")
+    and ((.fromPort <= 22 and .toPort >= 22) or (.fromPort <= 2222 and .toPort >= 2222)))'
+
+  # ssh_admits <port> -- what the live rules admit on that port, one
+  # "range<TAB>cidr" or "alias<TAB>name" per line, sorted, each once.
+  ssh_admits() {
+    jq -r --argjson p "$1" '
+      [ .portStates[]
+        | select(((.protocol // "tcp") | ascii_downcase) as $pr | $pr == "tcp" or $pr == "all")
+        | select(.fromPort <= $p and .toPort >= $p) ]
+      | [ (.[] | (.cidrs // [])[] | if test("/") then . else . + "/32" end | "range\t" + .),
+          (.[] | (.ipv6Cidrs // [])[] | "range\t" + .),
+          (.[] | (.cidrListAliases // [])[] | "alias\t" + .) ]
+      | .[]' <<<"$STATES" | LC_ALL=C sort -u
+  }
+
+  for port in 22 2222; do
+    EXPECTED="$(
+      { [[ -n "$OPERATOR_SET" ]] && sed 's/^/range\t/' <<<"$OPERATOR_SET"
+        [[ "$port" == 2222 && -n "$DEV_SET" ]] && sed 's/^/range\t/' <<<"$DEV_SET"
+        [[ "$port" == 22 ]] && printf 'alias\tlightsail-connect\n'
+        true; } | LC_ALL=C sort -u
+    )"
+    ACTUAL="$(ssh_admits "$port")" || verify_unknown "the rule for port ${port} could not be parsed"
+    while IFS=$'\t' read -r kind value; do
+      [[ -z "$kind" ]] && continue
+      if [[ "$kind" == range && "$value" == */0 ]]; then
+        cr_error "port ${port} admits every address (${value}): SSH is open to the internet."
+      elif [[ "$kind" == alias ]]; then
+        cr_error "port ${port} admits the ${value} alias, which belongs on port 22 alone."
+      else
+        cr_error "port ${port} admits ${value}, which nothing declares for it."
+      fi
+    done < <(LC_ALL=C comm -13 <(printf '%s\n' "$EXPECTED") <(printf '%s\n' "$ACTUAL"))
+    while IFS=$'\t' read -r kind value; do
+      [[ -z "$kind" ]] && continue
+      if [[ "$kind" == alias ]]; then
+        cr_error "port ${port} lacks the ${value} alias, the Lightsail browser-SSH way back in."
+      else
+        cr_error "port ${port} does not admit ${value}, which is declared for it."
+      fi
+    done < <(LC_ALL=C comm -23 <(printf '%s\n' "$EXPECTED") <(printf '%s\n' "$ACTUAL"))
+  done
+
+  # Every other rule: none may carry an SSH address or the alias.
+  OTHERS="$(jq -r "
+      .portStates[] | select(${SSH_RULE} | not)
+      | (if .fromPort == .toPort then \"\(.fromPort)\" else \"\(.fromPort)-\(.toPort)\" end) as \$where
+      | ((.cidrs // [])[] | if test(\"/\") then . else . + \"/32\" end | \"\(\$where)\trange\t\(.)\"),
+        ((.cidrListAliases // [])[] | \"\(\$where)\talias\t\(.)\")" <<<"$STATES")" \
+    || verify_unknown "the rules on the other ports could not be parsed"
+  while IFS=$'\t' read -r where kind value; do
+    [[ -z "$where" ]] && continue
+    if [[ "$kind" == alias && "$value" == lightsail-connect ]]; then
+      cr_error "port ${where} admits the ${value} alias, which belongs on port 22 alone."
+    elif [[ "$kind" == range ]] && grep -qxF -e "$value" <<<"${OPERATOR_SET}"$'\n'"${DEV_SET}"; then
+      cr_error "port ${where} admits the SSH address ${value}, which belongs on the SSH ports alone."
+    fi
+  done <<<"$OTHERS"
+
+  if (( ${#CR_ERRORS[@]} )); then
+    echo "       The Terraform builds the firewall from the values file, so an apply of" >&2
+    echo "       the ${TARGET} tree (scripts/terraform-apply.sh --target ${TARGET}) puts it back." >&2
+    cr_unproved "that the ${TARGET} firewall matches the values file: it does not"
+    cr_finish
+  fi
+  echo "== ${INSTANCE}: ports 22 and 2222 admit exactly what is declared, and no other port carries an SSH address or the alias." >&2
+  cr_proved "the live firewall on ${INSTANCE}: port 22 admits exactly the values file's list and the lightsail-connect alias, port 2222 exactly $( [[ "$TARGET" == staging ]] && echo "that list and the dev-and-tester addresses" || echo "that list"), neither admits every address, and no other port carries one of them or the alias"
   cr_finish
 fi
 
@@ -1314,7 +1500,7 @@ if ! confirm_from_tty "Type 'APPLY' to change ${TARGET}'s allow-list: " "APPLY";
 fi
 
 if (( EDIT )); then
-  cat "$TFVARS_TMP" > "$TFVARS_PATH"
+  tfvars_replace "$TFVARS_PATH" < "$TFVARS_TMP"
   if ! cmp -s "$TFVARS_TMP" "$TFVARS_PATH"; then
     # Kept, not cleaned up: the cleanup removes only the path it is given.
     KEPT="$TFVARS_TMP"

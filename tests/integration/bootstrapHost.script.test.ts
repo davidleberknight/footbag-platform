@@ -130,6 +130,13 @@ function finishedHost(target: 'staging' | 'production'): Record<string, string> 
     CWAGENT_LAST_ERROR: '',
     CWAGENT_VERSION: CWAGENT,
     CWAGENT_KEY_ID: KEYS[target].cw,
+    // No origin certificate: staging never holds one, and production holds
+    // one only once it has been issued.
+    ORIGIN_CERT_FP: '',
+    ORIGIN_CERT_DAYS: '',
+    ORIGIN_CERT_SERVED: '',
+    ORIGIN_CERT_TIMER: '',
+    ORIGIN_COPY_HOOK: 'no',
     LOG_DRIVERS: 'footbag-web-1:awslogs footbag-worker-1:awslogs footbag-nginx-1:awslogs footbag-image-1:json-file',
     SERVICE_ENABLED: 'enabled',
     CONTAINERS: HEALTHY_CONTAINERS,
@@ -243,6 +250,12 @@ beforeEach(() => {
     '    fi',
     '    [[ -e "$STATE/provision-problem" ]] && cat "$STATE/provision-problem" >&2',
     '    apply_fix "provision-$mode" ;;',
+    // The origin TLS half in its restore mode: it applies the facts its
+    // success leaves, or fails as the case says, marking its problem.
+    '  *footbag-origin-tls-restore*)',
+    '    echo "origin-tls $(grep "^MODE=" "$f" | cut -d= -f2)" >> "$STATE/calls.log"',
+    '    [[ -e "$STATE/exit/origin-tls" ]] && { echo "---FOOTBAG-PROBLEM--- ERROR origin TLS stand-in: restore failed" >&2; exit "$(cat "$STATE/exit/origin-tls")"; }',
+    '    apply_fix origin-tls-restore ;;',
     '  *footbag-reboot*)',
     '    printf -- "---FOOTBAG-BOOT-ID---\\nold-boot\\n---FOOTBAG-END---\\n"; apply_fix reboot ;;',
     // The new instance's first login as ec2-user: down for as many tries as
@@ -327,6 +340,8 @@ beforeEach(() => {
     '  *"state list"*) cat "$STATE/tfstate"; exit 0 ;;',
     '  *snapshots_bucket_name*) printf footbag-production-db-snapshots; exit 0 ;;',
     `  *lightsail_static_ip*) printf ${IP}; exit 0 ;;`,
+    '  *origin_hostname*) printf origin.example.test; exit 0 ;;',
+    '  *origin_tls_role_arn*) printf arn:aws:iam::000000000000:role/footbag-production-origin-tls; exit 0 ;;',
     // The instance as Terraform records it: the original name, or the one a
     // restore from snapshot gave it when the case writes state/instance-name.
     '  *lightsail_instance_name*) if [[ -e "$STATE/instance-name" ]]; then cat "$STATE/instance-name"; else printf "footbag-%s-web" "$tree"; fi; exit 0 ;;',
@@ -352,7 +367,14 @@ beforeEach(() => {
     '    if [[ "$*" == *Inactive* ]]; then cat "$inactive"',
     '    elif [[ "$*" == *Active* ]]; then tr -s "[:space:]" "\\n" < "$STATE/keys-$user" 2>/dev/null | grep -vxF -f <(tr -s "[:space:]" "\\n" < "$inactive" | grep .) || true',
     '    else cat "$STATE/keys-$user" 2>/dev/null; fi; exit 0 ;;',
-    '  "ssm get-parameter") [[ -e "$STATE/marker" ]] || exit 255; cat "$STATE/marker"; exit 0 ;;',
+    // The origin certificate copy's fingerprint, from state/origin-copy; a
+    // name Parameter Store does not hold answers as ParameterNotFound does.
+    '  "ssm get-parameter") if [[ "$*" == *origin-tls/fingerprint* ]]; then',
+    '      [[ -e "$STATE/origin-copy-fails" ]] && { echo "An error occurred (AccessDeniedException) when calling the GetParameter operation: stand-in refusal" >&2; exit 254; }',
+    '      [[ -e "$STATE/origin-copy" ]] && { cat "$STATE/origin-copy"; exit 0; }',
+    '      echo "An error occurred (ParameterNotFound) when calling the GetParameter operation: " >&2; exit 254',
+    '    fi',
+    '    [[ -e "$STATE/marker" ]] || exit 255; cat "$STATE/marker"; exit 0 ;;',
     // A name Parameter Store does not hold comes back under InvalidParameters.
     '  "ssm get-parameters") [[ -e "$STATE/no-base-url" ]] && printf "%s\\n" "${4:-}"; exit 0 ;;',
     '  "lightsail get-instance") printf "running\\t%s\\n" "$(date -u -d "-30 days" +%Y-%m-%dT%H:%M:%S+00:00)"; exit 0 ;;',
@@ -3271,5 +3293,145 @@ describe('bootstrap-host remote halves, against stand-in host tools', () => {
       expect(r.out).not.toMatch(/---FOOTBAG-KEY-ID---/);
       expect(r.out).toMatch(/^---FOOTBAG-PROBLEM--- ERROR could not read the key id in .*: awk: stand-in: cannot open file$/m);
     });
+  });
+});
+
+describe('bootstrap-host.sh: the origin TLS certificate step', () => {
+  const FP = 'AB12CD34';
+  // A production host serving the copied certificate with its renewal in place.
+  const holding = (): Record<string, string> => ({
+    ...finishedHost('production'),
+    ORIGIN_CERT_FP: FP,
+    ORIGIN_CERT_DAYS: '80',
+    ORIGIN_CERT_SERVED: FP,
+    ORIGIN_CERT_TIMER: 'enabled active',
+    ORIGIN_COPY_HOOK: 'yes',
+  });
+  const restores = () => {
+    const p = join(state, 'calls.log');
+    return existsSync(p) ? readFileSync(p, 'utf-8').split('\n').filter((l) => l.startsWith('origin-tls ')) : [];
+  };
+
+  it.each([
+    ['before any issue, the copy not yet created', () => writeHost(finishedHost('production')), /\sN-A\s+no origin certificate has been issued yet/],
+    ['before any issue, the copy still its placeholder', () => { writeHost(finishedHost('production')); writeFileSync(join(state, 'origin-copy'), 'none\n'); }, /\sN-A\s+no origin certificate has been issued yet/],
+    ['a host serving the copied certificate', () => { writeHost(holding()); writeFileSync(join(state, 'origin-copy'), `${FP}\n`); }, /\sDONE\s+served from the Parameter Store copy, renewal timer active/],
+  ])('reads %s as finished', (_label, setUp, row) => {
+    // The passing cases for the pending ones below, and the defect of a
+    // production that never issued reading as a step left undone.
+    setUp();
+    const r = run(['--target', 'production', '--status']);
+    const found = rowFor(r.stdout, 'Origin TLS certificate');
+    expect(found.line).toMatch(row);
+    expect(found.next).toBe('');
+  });
+
+  it.each([
+    ['a fresh instance without the certificate', { ...finishedHost('production') }, /\sPENDING\s+the certificate is in Parameter Store but not on this host/, /next: < .* bash scripts\/bootstrap-host\.sh --target production$/],
+    ['a host whose certificate differs from the copy', { ...holding(), ORIGIN_CERT_FP: 'FFFF', ORIGIN_CERT_SERVED: 'FFFF' }, /\sPENDING\s+the Parameter Store copy differs from the certificate on this host; the bootstrap restores the copy over an older certificate for the same name and refuses any other/, /next: < .* bash scripts\/bootstrap-host\.sh --target production$/],
+    ['nginx serving nothing on 443', { ...holding(), ORIGIN_CERT_SERVED: '' }, /\sPENDING\s+.*nginx serves 'nothing' on 443/, /bootstrap-host\.sh --target production$/],
+    ['a stopped renewal timer', { ...holding(), ORIGIN_CERT_TIMER: 'enabled inactive' }, /\sPENDING\s+.*certbot-renew\.timer reads 'enabled inactive'/, /bootstrap-host\.sh --target production$/],
+    ['no copy hook', { ...holding(), ORIGIN_COPY_HOOK: 'no' }, /\sPENDING\s+.*the copy hook is absent/, /bootstrap-host\.sh --target production$/],
+    ['an expired certificate', { ...holding(), ORIGIN_CERT_DAYS: '0' }, /\sPENDING\s+the certificate on this host has expired or its expiry was not read \('0' days left\)/, /provision-origin-tls\.sh --target production --status$/],
+    ['an expiry it could not read', { ...holding(), ORIGIN_CERT_DAYS: '' }, /\sPENDING\s+.*expiry was not read \('unread' days left\)/, /provision-origin-tls\.sh --target production --status$/],
+  ])('reads %s as pending, naming the command that finishes it', (_label, facts, row, next) => {
+    // Defect caught: a host that would answer every visitor with 502 once
+    // port 80 closes, or whose certificate nothing renews or copies, read as
+    // ready; or a host holding a newer certificate told to restore over it.
+    writeHost(facts);
+    writeFileSync(join(state, 'origin-copy'), `${FP}\n`);
+    const r = run(['--target', 'production', '--status']);
+    expect(r.status).toBe(1);
+    const found = rowFor(r.stdout, 'Origin TLS certificate');
+    expect(found.line).toMatch(row);
+    expect(found.next).toMatch(next);
+  });
+
+  it('reads a copy it could not read as unknown, with AWS\'s reason, never as not issued', () => {
+    // Defect caught: a refused read taken for "no certificate yet", so a
+    // fresh instance is reported finished while it cannot serve the hop.
+    writeHost(finishedHost('production'));
+    writeFileSync(join(state, 'origin-copy-fails'), '');
+    const r = run(['--target', 'production', '--status']);
+    expect(r.status).toBe(1);
+    expect(rowFor(r.stdout, 'Origin TLS certificate').line).toMatch(/\sUNKNOWN\s+the certificate copy in Parameter Store was not read: An error occurred \(AccessDeniedException\)/);
+  });
+
+  it('reads staging as not applicable, whose hop stays plaintext by design', () => {
+    // Defect caught: a staging bootstrap held pending on a certificate it can
+    // never hold.
+    const r = run(['--target', 'staging', '--status']);
+    expect(rowFor(r.stdout, 'Origin TLS certificate').line).toMatch(/\sN-A\s+staging has no custom domain/);
+  });
+
+  it('restores the copy onto a fresh instance after the deploy, then proves it served', () => {
+    // Defect caught: a rebuilt production with no origin certificate, which
+    // answers every visitor with 502 once port 80 is closed, or a restore sent
+    // without the names and region the host half needs.
+    writeHost(finishedHost('production'));
+    writeFileSync(join(state, 'origin-copy'), `${FP}\n`);
+    onEvent('origin-tls-restore', { ORIGIN_CERT_FP: FP, ORIGIN_CERT_DAYS: '61', ORIGIN_CERT_SERVED: FP, ORIGIN_CERT_TIMER: 'enabled active', ORIGIN_COPY_HOOK: 'yes' });
+    const r = runTty(['--target', 'production']);
+    expect(r.status, r.out).toBe(0);
+    expect(restores()).toEqual(['origin-tls restore']);
+    const session = sessions().find((s) => s.args.includes('footbag-origin-tls-restore'));
+    expect(session?.args).toMatch(/sudo -k -S -p "" bash -s footbag-origin-tls-restore/);
+    expect(session?.stream.split('\n').slice(0, 6)).toEqual([
+      'stub-sudo-pass',
+      'MODE=restore',
+      'ORIGIN_HOST=origin.example.test',
+      'ROLE_ARN=arn:aws:iam::000000000000:role/footbag-production-origin-tls',
+      'FOOTBAG_ENV_VAL=production',
+      'AWS_REGION_VAL=us-east-1',
+    ]);
+    expect(session?.stream).toContain(readFileSync(join(process.cwd(), 'scripts/internal/provision-origin-tls-remote.sh'), 'utf-8'));
+    expect(r.out).toMatch(/proved: origin TLS certificate: served from the Parameter Store copy, renewal timer active/);
+  });
+
+  it('sends no restore to a production that never issued, or to a host already serving the copy', () => {
+    // Defect caught: a restore attempted before any issue, or repeated on
+    // every bootstrap re-run of a finished host.
+    writeHost(finishedHost('production'));
+    expect(runTty(['--target', 'production']).status).toBe(0);
+    writeHost(holding());
+    writeFileSync(join(state, 'origin-copy'), `${FP}\n`);
+    expect(runTty(['--target', 'production']).status).toBe(0);
+    expect(restores()).toEqual([]);
+  });
+
+  it('hands a host whose certificate differs from the copy to the restore, which alone can tell older from newer', () => {
+    // Defect caught: a host restored from a snapshot taken before a renewal
+    // refused for good, so its bootstrap stays pending until the next renewal.
+    writeHost({ ...holding(), ORIGIN_CERT_FP: 'FFFF', ORIGIN_CERT_SERVED: 'FFFF' });
+    writeFileSync(join(state, 'origin-copy'), `${FP}\n`);
+    onEvent('origin-tls-restore', { ORIGIN_CERT_FP: FP, ORIGIN_CERT_DAYS: '61', ORIGIN_CERT_SERVED: FP, ORIGIN_CERT_TIMER: 'enabled active', ORIGIN_COPY_HOOK: 'yes' });
+    const r = runTty(['--target', 'production']);
+    expect(r.status, r.out).toBe(0);
+    expect(restores()).toEqual(['origin-tls restore']);
+    expect(r.out).toMatch(/proved: origin TLS certificate: served from the Parameter Store copy, renewal timer active/);
+  });
+
+  it('fails the run when the restore refuses a host whose certificate differs from the copy', () => {
+    // Defect caught: a newer certificate on the host, refused by the restore,
+    // reported as finished.
+    writeHost({ ...holding(), ORIGIN_CERT_FP: 'FFFF', ORIGIN_CERT_SERVED: 'FFFF' });
+    writeFileSync(join(state, 'origin-copy'), `${FP}\n`);
+    setExit('origin-tls', 1);
+    const r = runTty(['--target', 'production']);
+    expect(r.status).toBe(1);
+    expect(restores()).toEqual(['origin-tls restore']);
+    expect(r.out).toMatch(/the origin certificate was not restored on/);
+  });
+
+  it('fails the run when the restore does not complete, listing the host\'s own error', () => {
+    // Defect caught: a failed restore passed over, so the bootstrap reports a
+    // host ready that cannot serve the encrypted hop.
+    writeHost(finishedHost('production'));
+    writeFileSync(join(state, 'origin-copy'), `${FP}\n`);
+    setExit('origin-tls', 1);
+    const r = runTty(['--target', 'production']);
+    expect(r.status).toBe(1);
+    expect(r.out).toMatch(/the origin certificate was not restored on footbag-production/);
+    expect(r.out).toMatch(/origin TLS stand-in: restore failed/);
   });
 });

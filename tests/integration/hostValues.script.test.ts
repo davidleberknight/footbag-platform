@@ -267,10 +267,13 @@ describe('the catalogue agrees with every list it must match', () => {
   );
 
   // Parameters each tree publishes that are not host values: the application
-  // reads them at run time through its secrets adapter, or the deploy's guards
-  // read them, so nothing copies them onto the host.
+  // reads them at run time through its secrets adapter, the deploy's guards
+  // read them, or the host's burst monitor reads its instance name afresh on
+  // every run (a restore renames the instance), so nothing copies them onto
+  // the host.
   const NOT_HOST_VALUES = new Set([
     'app/bootstrap',
+    'app/lightsail_instance_name',
     'app/production_live',
     'secrets/archive_signing_private_key',
     'secrets/safe_browsing_api_key',
@@ -373,7 +376,7 @@ describe('the catalogue agrees with every list it must match', () => {
   ])('%s streams the catalogue ahead of %s, which syncs through it', (entry, half) => {
     const sender = readFileSync(join(REPO, entry), 'utf-8');
     expect(sender).toContain('HOST_VALUES_LIB="${SCRIPT_DIR}/lib/host-values.sh"');
-    expect(sender).toMatch(/cat [^\n]*"\$HOST_VALUES_LIB" "\$REMOTE_HALF"/);
+    expect(sender).toMatch(/cat [^\n]*"\$HOST_VALUES_LIB" [^\n]*"\$REMOTE_HALF"/);
     const remote = readFileSync(join(REPO, half), 'utf-8');
     expect(remote).toContain('host_values_sync_params "$ENV_PATH" "$FOOTBAG_ENV_VAL" "$AWS_PROFILE_VAL" "$AWS_REGION_VAL"');
     expect(remote).not.toMatch(/for host_ident in|for ses_set_stream in/);

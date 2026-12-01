@@ -16,14 +16,28 @@
 # script owns the whole operation, so a runbook step names it rather than
 # saying "set the variable and apply".
 #
-# It sets alarm gates, and two gates that are not alarms:
+# It sets alarm gates, and four gates that are not alarms:
 # enable_legacy_mirror_backup, which creates the legacy-mirror backup bucket
-# and is turned on only; and enable_origin_record, which creates the origin's
+# and is turned on only; enable_origin_record, which creates the origin's
 # own name, the certificate-authority record scoped to it, the 443 firewall
-# rule and the role certbot uses, all on that one flag. That is the one DNS
-# record it sets, because nothing else changes with it. Every other DNS record
-# and every mail setting belongs to an apply that changes several values
-# together, and each of those is refused by name below.
+# rule and the role certbot uses, all on that one flag; enable_origin_https,
+# which points CloudFront at that name over https-only; and
+# close_origin_port_80, which closes the origin's plaintext port after it.
+# enable_origin_record is the one DNS record it sets, because nothing else
+# changes with it. Every other DNS record and every mail setting belongs to an
+# apply that changes several values together, and each of those is refused by
+# name below.
+#
+# The two origin switches are proved against the live estate, not only read
+# back from Terraform. enable_origin_https goes on only once the zone is
+# delegated to Route 53 and the host reports an origin certificate with 14 days
+# or more left, and after its apply the run waits for the distribution to
+# deploy, reads the live origin protocol back as https-only and asks the health
+# path through CloudFront for a 200, naming the way back if any of that fails.
+# close_origin_port_80 goes on only while the live origin is https-only and the
+# distribution reads Deployed. Turning either off checks nothing live, so the
+# hop can always be put back; Terraform refuses https off while port 80 is
+# closed.
 #
 # WHAT IT REFUSES.
 #
@@ -171,10 +185,14 @@
 #
 # Test seams (CI only; operators never set these), each announced on stderr:
 #   SET_TERRAFORM_GATE_TERRAFORM_BIN  replaces terraform for the read-only plans,
-#                                     the region read and the read-back
+#                                     the region read, the outputs and the
+#                                     read-back
 #   SET_TERRAFORM_GATE_APPLY_CMD      replaces scripts/terraform-apply.sh
-#   SET_TERRAFORM_GATE_AWS_BIN        replaces the aws CLI for the metric checks
+#   SET_TERRAFORM_GATE_AWS_BIN        replaces the aws CLI for the metric and
+#                                     CloudFront checks
 #   SET_TERRAFORM_GATE_DIG_BIN        replaces dig for the delegation check
+#   SET_TERRAFORM_GATE_CURL_BIN       replaces curl for the health request
+#                                     through CloudFront
 #
 # Exit: 0 at the requested state (set now or already), 1 refused or failed,
 # 2 usage error.
@@ -185,6 +203,8 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "${REPO_ROOT}/scripts/lib/closing-report.sh"
 # shellcheck source=lib/host-env-remote.sh
 source "${REPO_ROOT}/scripts/lib/host-env-remote.sh"
+# shellcheck source=lib/delegation-converged.sh
+source "${REPO_ROOT}/scripts/lib/delegation-converged.sh"
 
 # The gates this script may set, and the only list of them. The login alarm is
 # turned on here in pass 1 only; outside it, turning it on is refused below.
@@ -194,10 +214,13 @@ ALLOWED_GATES=(
   enable_billing_alarm
   enable_cutover_login_alarm
   enable_container_alarms
+  enable_burst_alarm
   enable_host_key_alarm
   enable_legacy_mirror_backup
   enable_origin_record
   enable_origin_cert_alarm
+  enable_origin_https
+  close_origin_port_80
 )
 
 TARGET=""
@@ -345,6 +368,17 @@ DIG_BIN="${SET_TERRAFORM_GATE_DIG_BIN:-dig}"
 if [[ -n "${SET_TERRAFORM_GATE_DIG_BIN:-}" ]]; then
   echo "SYNTHETIC: dig='${DIG_BIN}' -- this run proves nothing about the estate." >&2
 fi
+CURL_BIN="${SET_TERRAFORM_GATE_CURL_BIN:-curl}"
+if [[ -n "${SET_TERRAFORM_GATE_CURL_BIN:-}" ]]; then
+  echo "SYNTHETIC: curl='${CURL_BIN}' -- this run proves nothing about the estate." >&2
+fi
+# The live origin check every act that depends on the encrypted hop shares,
+# reading the distribution id from this tree's outputs and the distribution
+# through the same seams as the rest of this run.
+ORIGIN_TLS_AWS_BIN="$AWS_BIN"
+TF_OUTPUT_BIN="$TF_BIN"
+# shellcheck source=lib/origin-tls.sh
+source "${REPO_ROOT}/scripts/lib/origin-tls.sh"
 
 # The values file. A missing file or a dangling link means the private
 # operations checkout is not on this machine, and no environment can be
@@ -703,9 +737,10 @@ host_key_precheck() {
 # challenge is read by Let's Encrypt through the public delegation, so both
 # mean something only once every nameserver the world is given for the domain
 # is Route 53's. Asked of a public resolver, not the local one, which may cache
-# the old delegation or answer from a split view. The domain is read from the
-# tree, so the check and the record cannot name different zones.
-DELEGATION_RESOLVER="1.1.1.1"
+# the old delegation or answer from a split view: the one
+# scripts/lib/delegation-converged.sh names, so every delegation check in the
+# tree asks the same one. The domain is read from the tree, so the check and
+# the record cannot name different zones.
 delegation_precheck() {
   local out rc=0 domain ns server
   out="$(printf 'var.domain_name\n' | "$TF_BIN" -chdir="$TF_DIR" console 2>&1)" || rc=$?
@@ -738,6 +773,79 @@ delegation_precheck() {
   echo "delegation check: every nameserver ${DELEGATION_RESOLVER} returns for ${domain} is Route 53's."
 }
 
+# origin_cert_reading_precheck <why the reading matters>
+#
+# The origin certificate's lowest reading in the last three hours, the window
+# the expiry alarm evaluates (three hourly periods, all of which must breach).
+# One reading of 14 days or more in it holds a new alarm OK, and any reading
+# under 14, the container monitor's 0 for a certificate it cannot read
+# included, would page or means the certificate needs putting right first.
+# CloudWatch aligns periods to the clock, so the window can come back as two
+# buckets in no promised order; the lowest is taken across all of them.
+# CloudWatch answers None for a window with no reading at all.
+origin_cert_reading_precheck() {
+  local why="$1" now out rc=0 lowest
+  read_region || return 1
+  now="$(date -u +%s)"
+  out="$("$AWS_BIN" cloudwatch get-metric-statistics --region "$REGION" \
+      --namespace CWAgent/production --metric-name origin_cert_days_to_expiry \
+      --start-time "$(date -u -d "@$(( now - 10800 ))" +%FT%TZ)" --end-time "$(date -u -d "@${now}" +%FT%TZ)" \
+      --period 10800 --statistics Minimum --query 'min(Datapoints[].Minimum)' --output text 2>&1)" || rc=$?
+  if [[ "$rc" != 0 ]]; then
+    cr_error "reading origin_cert_days_to_expiry in CWAgent/production (${REGION}) failed (exit ${rc}): $(tail -n 1 <<<"$out")"
+    return 1
+  fi
+  lowest="$(tail -n 1 <<<"$out" | tr -d '[:space:]')"
+  if [[ -z "$lowest" || "$lowest" == None ]]; then
+    cr_error "refusing to turn ${GATE} on: origin_cert_days_to_expiry has had no reading in CWAgent/production (${REGION}) in the last three hours, ${why}. Issue the certificate with scripts/provision-origin-tls.sh --target production, then check the reading with scripts/verify-cwagent-metrics.sh --target production --origin-cert."
+    return 1
+  fi
+  if [[ ! "$lowest" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+    cr_error "reading origin_cert_days_to_expiry answered '${lowest}', not a number of days"
+    return 1
+  fi
+  if (( ${lowest%%.*} < 14 )); then
+    cr_error "refusing to turn ${GATE} on: the lowest origin_cert_days_to_expiry reading in the last three hours is ${lowest} days, under 14, ${why}. Renew or re-issue it with scripts/provision-origin-tls.sh --target production first."
+    return 1
+  fi
+  echo "certificate check: the lowest origin_cert_days_to_expiry reading in the last three hours is ${lowest} days."
+}
+
+# The live distribution's id, from this tree's outputs; DIST_ID holds it.
+DIST_ID=""
+read_distribution_id() {
+  if ! tf_output_read "$TF_DIR" cloudfront_distribution_id || [[ -z "$TF_OUTPUT_VALUE" ]]; then
+    cr_error "the production distribution id could not be read from Terraform: ${TF_OUTPUT_ERROR:-an empty value}"
+    return 1
+  fi
+  DIST_ID="$TF_OUTPUT_VALUE"
+}
+
+# Port 80 is how CloudFront reaches the origin until the live distribution is
+# https-only everywhere: the origin protocol read back live, and the
+# distribution Deployed, so no edge still holds the plaintext configuration.
+origin_hop_precheck() {
+  local out rc=0 status
+  read_region || return 1
+  if ! origin_hop_encrypted "$TF_DIR" "$REGION"; then
+    cr_error "refusing to turn ${GATE} on: ${ORIGIN_TLS_REASON}. CloudFront reaches the origin on port 80 until it is https-only; turn enable_origin_https on first."
+    return 1
+  fi
+  read_distribution_id || return 1
+  out="$("$AWS_BIN" cloudfront get-distribution --id "$DIST_ID" --region "$REGION" \
+      --query Distribution.Status --output text 2>&1)" || rc=$?
+  if [[ "$rc" != 0 ]]; then
+    cr_error "reading the status of distribution ${DIST_ID} failed (exit ${rc}): $(tail -n 1 <<<"$out")"
+    return 1
+  fi
+  status="$(tail -n 1 <<<"$out" | tr -d '[:space:]')"
+  if [[ "$status" != Deployed ]]; then
+    cr_error "refusing to turn ${GATE} on: distribution ${DIST_ID} reads ${status:-nothing}, not Deployed, so an edge may still reach the origin over port 80. Re-run once it reads Deployed."
+    return 1
+  fi
+  echo "origin check: distribution ${DIST_ID} reaches its origin https-only and reads Deployed."
+}
+
 # Before an alarm is armed, what it reads must be there: the backup and
 # missed-run alarms treat missing data as breaching, so arming them over
 # nothing pages at once, and the billing alarm over no metric watches nothing.
@@ -753,6 +861,16 @@ metric_precheck() {
         cloudwatch list-metrics --region "$REGION" --namespace "Footbag/${TARGET}" \
         --metric-name BackupAgeMinutes --recently-active PT3H --query 'length(Metrics)' || return 1
       present_msg="BackupAgeMinutes has had no data in Footbag/${TARGET} (${REGION}) in the last three hours: the staleness alarm treats missing data as breaching and would page at once. Install the backup timer (scripts/install-backup-timer.sh) and let it run first."
+      ;;
+    enable_burst_alarm)
+      # The host's burst monitor republishes Lightsail's reading every five
+      # minutes; an alarm armed before it has published sits in insufficient
+      # data, watching nothing.
+      read_region || return 1
+      aws_count "listing BurstCapacityPercentage in Footbag/${TARGET} (${REGION})" \
+        cloudwatch list-metrics --region "$REGION" --namespace "Footbag/${TARGET}" \
+        --metric-name BurstCapacityPercentage --recently-active PT3H --query 'length(Metrics)' || return 1
+      present_msg="BurstCapacityPercentage has had no data in Footbag/${TARGET} (${REGION}) in the last three hours, so the burst alarm would watch nothing. Deploy to ${TARGET} (deploy_to_aws.sh --target ${TARGET}), which installs the burst monitor's timer, apply the ${TARGET} tree for its instance-name parameter and read grant, and let it run first."
       ;;
     enable_jobs_heartbeat_alarm)
       read_region || return 1
@@ -805,16 +923,24 @@ metric_precheck() {
       return 0
       ;;
     enable_origin_cert_alarm)
-      read_region || return 1
-      # The container monitor sends it only from a host holding the origin
-      # certificate, so its presence also proves the certificate was issued.
-      aws_count "listing origin_cert_days_to_expiry in CWAgent/production (${REGION})" \
-        cloudwatch list-metrics --region "$REGION" --namespace CWAgent/production \
-        --metric-name origin_cert_days_to_expiry --recently-active PT3H --query 'length(Metrics)' || return 1
-      present_msg="origin_cert_days_to_expiry has had no data in CWAgent/production (${REGION}) in the last three hours: the expiry alarm treats missing data as breaching and would page at once. Issue the certificate with scripts/provision-origin-tls.sh --target production, then check the reading with scripts/verify-cwagent-metrics.sh --target production --origin-cert."
+      # The container monitor sends it only from a host that has issued the
+      # origin certificate, so a reading also proves the certificate was issued.
+      origin_cert_reading_precheck "and the expiry alarm would page as soon as it is created" || return 1
+      return 0
       ;;
     enable_origin_record)
       delegation_precheck || return 1
+      return 0
+      ;;
+    enable_origin_https)
+      # origin.<domain> must be what the world resolves, and the host must hold
+      # a certificate for it, or CloudFront meets no valid certificate on 443.
+      delegation_precheck || return 1
+      origin_cert_reading_precheck "so CloudFront would find no valid certificate on the origin and answer every visitor with 502" || return 1
+      return 0
+      ;;
+    close_origin_port_80)
+      origin_hop_precheck || return 1
       return 0
       ;;
     *)
@@ -909,7 +1035,7 @@ sync_staging_address() {
     cr_error "not confirmed: the values file is unchanged and nothing was applied"
     return 1
   fi
-  printf '%s\n' "$new_content" > "$TFVARS_PATH"
+  printf '%s\n' "$new_content" | tfvars_replace "$TFVARS_PATH"
   echo "  ${STAGING_ADDRESS_VAR} = \"${want}\" written."
   echo ""
   ADDRESS_WRITTEN=1
@@ -929,12 +1055,53 @@ if ! metric_precheck; then
   cr_finish
 fi
 
+# After the https-only switch lands in Terraform: the distribution deployed,
+# the live origin protocol read back as https-only, and the health path, which
+# always routes to the origin uncached, answering 200 through CloudFront. Any
+# of those failing is the run's error, and names the way back.
+origin_https_postcheck() {
+  [[ "$GATE" == enable_origin_https && "$WANTED" == true ]] || return 0
+  local back="put the hop back with: bash scripts/set-terraform-gate.sh --target ${TARGET} --gate enable_origin_https --state off"
+  local out rc=0 domain status
+  read_region || return 1
+  read_distribution_id || return 1
+  if ! tf_output_read "$TF_DIR" cloudfront_domain || [[ -z "$TF_OUTPUT_VALUE" ]]; then
+    cr_error "the distribution's domain could not be read from Terraform (${TF_OUTPUT_ERROR:-an empty value}), so the switch was not proved through CloudFront; if the site answers 502, ${back}"
+    return 1
+  fi
+  domain="$TF_OUTPUT_VALUE"
+  echo "== waiting for distribution ${DIST_ID} to deploy the switch"
+  out="$("$AWS_BIN" cloudfront wait distribution-deployed --id "$DIST_ID" --region "$REGION" 2>&1)" || rc=$?
+  if [[ "$rc" != 0 ]]; then
+    cr_error "distribution ${DIST_ID} did not report Deployed (exit ${rc}): $(tail -n 1 <<<"$out"); if the site answers 502, ${back}"
+    return 1
+  fi
+  if ! origin_hop_encrypted "$TF_DIR" "$REGION"; then
+    cr_error "after the apply, ${ORIGIN_TLS_REASON}; ${back}"
+    return 1
+  fi
+  rc=0
+  status="$("$CURL_BIN" -sS -o /dev/null -w '%{http_code}' --max-time 20 "https://${domain}/health/live" 2>&1)" || rc=$?
+  if [[ "$rc" != 0 || "$status" != 200 ]]; then
+    cr_error "https://${domain}/health/live answered ${status:-nothing} (curl exit ${rc}) through the https-only hop, so CloudFront is not reaching the origin; ${back}"
+    return 1
+  fi
+  cr_proved "distribution ${DIST_ID} deployed, reaches its origin https-only, and https://${domain}/health/live answered 200 through it"
+}
+
 # What the closing report cannot claim even when the read-back holds.
 not_proved_by_readback() {
   if [[ "$GATE" == enable_legacy_mirror_backup ]]; then
     cr_unproved "that the backup bucket exists in AWS: the read-back proves var.${GATE} = true and the apply ran, not the resource"
   elif [[ "$GATE" == enable_origin_record ]]; then
     cr_unproved "that the origin's records resolve publicly: the read-back proves var.${GATE} = ${WANTED} and the apply ran; scripts/provision-origin-tls.sh --target production reads the A and CAA records through a public resolver before it issues"
+  elif [[ "$GATE" == enable_origin_https && "$WANTED" == false ]]; then
+    cr_unproved "that CloudFront reaches the origin over plaintext again: the read-back proves var.${GATE} = false and the apply ran"
+  elif [[ "$GATE" == close_origin_port_80 ]]; then
+    cr_unproved "the Lightsail firewall itself: the read-back proves var.${GATE} = ${WANTED} and the apply ran"
+  elif [[ "$GATE" == enable_origin_https ]]; then
+    # Proved live by origin_https_postcheck below.
+    :
   elif [[ "$WANTED" == "true" ]]; then
     cr_unproved "that the alarm pages: the read-back proves var.${GATE} = true and the apply ran, not that the alarm fires"
   else
@@ -953,6 +1120,8 @@ if (( FILE_AT_STATE )); then
       if prove_gate; then
         cr_proved "${GATE} = ${WANTED} on ${TARGET}: already set, nothing pending, read back from terraform; nothing applied"
         not_proved_by_readback
+        # A re-run after a switch whose proof failed proves it again.
+        origin_https_postcheck || cr_unproved "the https-only switch through CloudFront"
       fi
       cr_finish
       ;;
@@ -1025,9 +1194,8 @@ else
   if ! confirm_from_tty "Type APPLY to write this to ${TFVARS_PATH}: " APPLY; then
     cr_die "Aborted: the values file is unchanged and nothing was applied."
   fi
-  # Through the link, never mv: the values file is a symlink into the private
-  # operations checkout, and moving over it would leave a real file here.
-  printf '%s\n' "$NEW_CONTENT" > "$TFVARS_PATH"
+  # Replaced atomically: the new file lands whole or not at all, and the link into the private checkout is kept.
+  printf '%s\n' "$NEW_CONTENT" | tfvars_replace "$TFVARS_PATH"
   echo "  ${GATE} = ${WANTED} written."
   echo ""
 fi
@@ -1046,5 +1214,6 @@ echo ""
 if prove_gate; then
   cr_proved "${GATE} = ${WANTED} on ${TARGET}: applied and read back from terraform"
   not_proved_by_readback
+  origin_https_postcheck || cr_unproved "the https-only switch through CloudFront"
 fi
 cr_finish

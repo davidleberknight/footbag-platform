@@ -20,6 +20,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync, chmodSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -28,9 +29,13 @@ import BetterSqlite3 from 'better-sqlite3';
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
 import { createTestDb } from '../fixtures/testDb';
 import {
-  insertFreestyleTrick, insertMediaSource, insertMember, insertSesEvent, insertSystemAlarmEvent,
-  insertWorkQueueItem,
+  insertAuditEntry, insertEvent, insertFreestyleTrick, insertHistoricalPerson, insertLegacyMember, insertMediaSource,
+  insertMember, insertMemberTierGrant, insertOnboardingTask, insertPayment, insertPaymentStatusTransition,
+  insertReconciliationIssue, insertRecurringDonationSubscription, insertRecurringDonationTransition,
+  insertRegistration, insertSchemaMigration, insertSesEvent, insertStripeWebhookFailure, insertSystemAlarmEvent,
+  insertSystemConfig, insertSystemJobRun, insertWorkQueueItem, setOnboardingHeldAnswer,
 } from '../fixtures/factories';
+import { isoHoursAgo } from '../fixtures/clock';
 
 const SCRIPT = join(process.cwd(), 'scripts/staging_diagnostics.sh');
 const LIVE_INSTALL = '/srv/footbag';
@@ -413,6 +418,69 @@ describe('ses-bounces --since proves the bounce feed delivered a notification', 
   });
 });
 
+describe('job-runs --within-hours proves a daily job ran on this host', () => {
+  let dbPath: string;
+  const JOB = 'SYS_Cleanup_Expired_Tokens';
+
+  beforeEach(() => {
+    dbPath = join(workDir, 'footbag.db');
+    createTestDb(dbPath).close();
+  });
+
+  /** Runs the shipped JavaScript with node on this machine against the scratch
+   *  database, as the digest cases do. */
+  function withinRun(...args: string[]) {
+    const { path } = stubTools();
+    const docker = join(workDir, 'bin', 'docker');
+    writeFileSync(docker, [
+      '#!/usr/bin/env bash',
+      `sed "s#/app/db/footbag.db#${dbPath}#" | NODE_PATH=${JSON.stringify(join(process.cwd(), 'node_modules'))} node`,
+      '',
+    ].join('\n'));
+    chmodSync(docker, 0o755);
+    const res = spawnSync('bash', [SCRIPT, 'job-runs', ...args], {
+      encoding: 'utf-8', env: { ...process.env, PATH: path, HOME: workDir }, ...SPAWN_GUARD,
+    });
+    return { status: res.status, stdout: res.stdout ?? '', stderr: res.stderr ?? '' };
+  }
+  const seed = (o: Parameters<typeof insertSystemJobRun>[1]) => {
+    const db = new BetterSqlite3(dbPath); insertSystemJobRun(db, o); db.close();
+  };
+
+  // Defect caught: the check never passes, so the operator is pushed back to
+  // reading the job's history by hand.
+  it('passes on a succeeded run of the job inside the window', () => {
+    seed({ job_name: JOB, status: 'succeeded', started_at: isoHoursAgo(3) });
+    const r = withinRun(JOB, '--within-hours', '26');
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toMatch(new RegExp(`^JOB RUN OK: ${JOB} succeeded at `, 'm'));
+  });
+
+  it.each([
+    ['its only run is older than the window', { job_name: JOB, status: 'succeeded' as const, started_at: isoHoursAgo(27) }],
+    ['its only run in the window failed', { job_name: JOB, status: 'failed' as const, started_at: isoHoursAgo(2), last_error: 'boom' }],
+    ['only another job ran in the window', { job_name: 'SYS_Other_Job', status: 'succeeded' as const, started_at: isoHoursAgo(1) }],
+  ])('fails when %s', (_label, row) => {
+    // Defect caught: a job that stopped running on this host, or one failing
+    // every day, read as running.
+    seed(row);
+    const r = withinRun(JOB, '--within-hours', '26');
+    expect(r.status, r.stderr).toBe(3);
+    expect(r.stdout).toMatch(new RegExp(`^NO SUCCEEDED ${JOB} RUN started within 26h`, 'm'));
+  });
+
+  it.each([
+    ['a job name carrying code', ["SYS_X'; process.exit(0); '", '--within-hours', '26']],
+    ['hours that are not a whole number', [JOB, '--within-hours', '26; process.exit(0)']],
+    ['no hours', [JOB, '--within-hours']],
+  ])('refuses %s before reaching the container', (_label, args) => {
+    // Defect caught: an argument written into the JavaScript the host runs.
+    const r = withinRun(...args);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('usage: job-runs');
+  });
+});
+
 describe('active-alarms reads what the admin alarms page lists as active', () => {
   let dbPath: string;
 
@@ -458,6 +526,71 @@ describe('active-alarms reads what the admin alarms page lists as active', () =>
     const r = activeRun();
     expect(r.status, r.stderr).toBe(0);
     expect(r.stdout).toContain('NO ACTIVE ALARMS');
+  });
+});
+
+describe('alarm-events reads the alarms the site recorded raised and cleared', () => {
+  let dbPath: string;
+  const SINCE = '2026-12-10T10:00:00Z';
+  const DRILL = 'footbag-production-break-glass-host-access';
+
+  beforeEach(() => {
+    dbPath = join(workDir, 'footbag.db');
+    createTestDb(dbPath).close();
+  });
+
+  function eventsRun(...args: string[]) {
+    const { path } = stubTools();
+    const docker = join(workDir, 'bin', 'docker');
+    writeFileSync(docker, [
+      '#!/usr/bin/env bash',
+      `sed "s#/app/db/footbag.db#${dbPath}#" | NODE_PATH=${JSON.stringify(join(process.cwd(), 'node_modules'))} node`,
+      '',
+    ].join('\n'));
+    chmodSync(docker, 0o755);
+    const res = spawnSync('bash', [SCRIPT, 'alarm-events', ...args], {
+      encoding: 'utf-8', env: { ...process.env, PATH: path, HOME: workDir }, ...SPAWN_GUARD,
+    });
+    return { status: res.status, stdout: res.stdout ?? '', stderr: res.stderr ?? '' };
+  }
+  const seed = (o: Parameters<typeof insertSystemAlarmEvent>[1]) => {
+    const db = new BetterSqlite3(dbPath); insertSystemAlarmEvent(db, o); db.close();
+  };
+
+  // Times are written as the alarm feed stores them: the state change time
+  // CloudWatch reports, with a +0000 offset.
+  it('passes on the drill alarm raised and cleared since the drill began', () => {
+    seed({ alarm_type: DRILL, raised_at: '2026-12-10T10:05:09.926+0000', cleared_at: '2026-12-10T10:10:09.919+0000', status: 'cleared' });
+    const r = eventsRun('--since', SINCE, '--alarm', DRILL);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain(`RAISED ${DRILL} 2026-12-10T10:05:09.926+0000  CLEARED 2026-12-10T10:10:09.919+0000`);
+  });
+
+  // Defect caught: a raise the feed never cleared, an earlier drill's row, or
+  // another alarm's row passing as this drill's proof.
+  it('fails on a raise not yet cleared, an earlier raise, or another alarm', () => {
+    seed({ alarm_type: DRILL, raised_at: '2026-12-10T10:05:00.000+0000', status: 'active' });
+    seed({ alarm_type: DRILL, raised_at: '2026-12-10T09:59:59.000+0000', cleared_at: '2026-12-10T10:04:00.000+0000', status: 'cleared' });
+    seed({ alarm_type: 'footbag-production-high-cpu', raised_at: '2026-12-10T10:06:00.000+0000', cleared_at: '2026-12-10T10:09:00.000+0000', status: 'cleared' });
+    const r = eventsRun('--since', SINCE, '--alarm', DRILL);
+    expect(r.status, r.stderr).toBe(3);
+    expect(r.stdout).toContain(`NO ALARM raised and cleared since ${SINCE}`);
+    expect(r.stdout).not.toContain('RAISED');
+    // Without --alarm, any alarm raised and cleared since then counts.
+    const any = eventsRun('--since', SINCE);
+    expect(any.status, any.stderr).toBe(0);
+    expect(any.stdout).toContain('RAISED footbag-production-high-cpu ');
+  });
+
+  it.each([
+    ['no time', []],
+    ['a time that is not UTC', ['--since', '2026-12-10 10:00']],
+    ['an alarm name carrying script', ['--since', SINCE, '--alarm', "x'); process.exit(0); ('"]],
+  ])('refuses %s before reaching the container', (_label, args) => {
+    // Defect caught: an argument written into the JavaScript the host runs.
+    const r = eventsRun(...args);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('usage: alarm-events');
   });
 });
 
@@ -632,6 +765,96 @@ describe('force-tick drains the outbox on staging only', () => {
   });
 });
 
+describe('origin-fence proves nginx closes a request without the origin header', () => {
+  // A stand-in curl answering each URL (with or without the origin header) from
+  // a table of "<http code> <curl exit>": exit 52 with no status is how curl
+  // reports nginx's silent close, exit 7 a port nothing listens on.
+  function runFence(table: Record<string, string>) {
+    const { path } = stubTools();
+    const binDir = path.split(':')[0];
+    const tableFile = join(workDir, 'curl-table.txt');
+    writeFileSync(tableFile, Object.entries(table).map(([k, v]) => `${k} ${v}`).join('\n') + '\n', 'utf-8');
+    const curl = join(binDir, 'curl');
+    writeFileSync(curl, [
+      '#!/usr/bin/env bash',
+      'url="${@: -1}"; key="$url"',
+      'case "$*" in *X-Origin-Verify*) key="$url+wrong" ;; esac',
+      'line="$(grep -F -- "$key " "$STUB_CURL_TABLE" | head -n1 || true)"',
+      'if [[ -z "$line" ]]; then printf "000"; exit 6; fi',
+      'read -r _ code rc <<<"$line"; printf "%s" "$code"; exit "$rc"',
+      '',
+    ].join('\n'), 'utf-8');
+    chmodSync(curl, 0o755);
+    const res = spawnSync('bash', [SCRIPT, 'origin-fence'], {
+      encoding: 'utf-8',
+      env: { ...process.env, PATH: path, HOME: workDir, STUB_HOST_ENV: 'production', STUB_CURL_TABLE: tableFile },
+      ...SPAWN_GUARD,
+    });
+    return { status: res.status, out: `${res.stdout ?? ''}${res.stderr ?? ''}` };
+  }
+
+  const GATED = {
+    'http://127.0.0.1/nginx-healthz': '200 0',
+    'http://127.0.0.1/health/ready': '000 52',
+    'http://127.0.0.1/health/ready+wrong': '000 52',
+    'https://127.0.0.1/nginx-healthz': '000 7',
+  };
+
+  it('passes a gate that closes both requests, saying 443 is not listening yet', () => {
+    // The positive case: before the origin certificate nothing listens on 443,
+    // which is a stated state, not a failure.
+    const r = runFence(GATED);
+    expect(r.status, r.out).toBe(0);
+    expect(r.out).toMatch(/^FENCE VERDICT OK$/m);
+    expect(r.out).toMatch(/^FENCE NOTE https:\/\/127\.0\.0\.1: nothing listens on 443 yet/m);
+  });
+
+  it('fails a gate that lets a request without the header through', () => {
+    // An open gate behind the firewall is invisible from outside; this read is
+    // the one that sees it.
+    const r = runFence({ ...GATED, 'http://127.0.0.1/health/ready': '200 0' });
+    expect(r.status).toBe(1);
+    expect(r.out).toMatch(/^FENCE FAIL http:\/\/127\.0\.0\.1\/health\/ready with no origin header: answered 200/m);
+  });
+
+  it('fails a gate that accepts a wrong header value', () => {
+    // A gate checking only that the header is present admits anyone who sets it.
+    const r = runFence({ ...GATED, 'http://127.0.0.1/health/ready+wrong': '200 0' });
+    expect(r.status).toBe(1);
+    expect(r.out).toMatch(/with a wrong origin header: answered 200/);
+  });
+
+  it('fails when nginx does not answer its own liveness path, rather than reading silence as a gate', () => {
+    // Every refusal would pass against a host where nginx is down; the liveness
+    // read is the control that tells the two apart.
+    const r = runFence({ ...GATED, 'http://127.0.0.1/nginx-healthz': '000 7' });
+    expect(r.status).toBe(1);
+    expect(r.out).toMatch(/nginx is not answering here/);
+  });
+
+  it('counts a refused connection as a fault, not as the gate closing', () => {
+    // nginx just answered on this address, so a refusal at the port is some
+    // other failure; reading it as the gate would pass a broken listener.
+    const r = runFence({ ...GATED, 'http://127.0.0.1/health/ready': '000 7' });
+    expect(r.status).toBe(1);
+    expect(r.out).toMatch(/with no origin header: answered 000 \(curl exit 7\)/);
+  });
+
+  it('reads the TLS listener the same way once it is up', () => {
+    // After the certificate, port 443 carries the same gate; a listener that
+    // answers there is the failure the origin certificate step could leave.
+    const r = runFence({
+      ...GATED,
+      'https://127.0.0.1/nginx-healthz': '200 0',
+      'https://127.0.0.1/health/ready': '200 0',
+      'https://127.0.0.1/health/ready+wrong': '000 56',
+    });
+    expect(r.status).toBe(1);
+    expect(r.out).toMatch(/^FENCE FAIL https:\/\/127\.0\.0\.1\/health\/ready with no origin header: answered 200/m);
+    expect(r.out).toMatch(/^FENCE OK   https:\/\/127\.0\.0\.1\/health\/ready with a wrong origin header: closed/m);
+  });
+});
+
 describe('the subcommands are run from a session on the host', () => {
   it('never asks ssh for a terminal, which this tree forbids', () => {
     const source = readFileSync(SCRIPT, 'utf-8');
@@ -645,5 +868,688 @@ describe('the subcommands are run from a session on the host', () => {
       .split('\n')
       .filter((line) => /ssh\s+\S+\s+['"].*staging_diagnostics\.sh/.test(line));
     expect(oneShot).toEqual([]);
+  });
+});
+
+/**
+ * The checks the readiness sitting reads in place of a question: each runs
+ * the shipped JavaScript with node on this machine against a scratch
+ * database, as the job-runs cases do, and passes or exits 3 on the rows the
+ * case seeds.
+ */
+describe('the sitting reads: onboarding, sign-in-capable accounts, reconciliation and payment flows', () => {
+  let dbPath: string;
+  /** A UTC time to the second, the only shape the checks accept. */
+  const sec = (iso: string) => iso.replace(/\.\d+Z$/, 'Z');
+  const SINCE = sec(isoHoursAgo(2));
+  const BEFORE = isoHoursAgo(5);
+
+  beforeEach(() => {
+    dbPath = join(workDir, 'footbag.db');
+    createTestDb(dbPath).close();
+  });
+  /** A fresh scratch database, for a case that compares two seeded states. */
+  function freshDb(): void {
+    rmSync(dbPath, { force: true });
+    createTestDb(dbPath).close();
+  }
+
+  function run(sub: string, args: string[], webStarted = '2000-01-01T00:00:00.123456789Z') {
+    const { path } = stubTools();
+    const docker = join(workDir, 'bin', 'docker');
+    writeFileSync(docker, [
+      '#!/usr/bin/env bash',
+      'case "$*" in',
+      '  *" ps -q web") echo 0123456789ab ;;',
+      `  inspect*) echo ${JSON.stringify(webStarted)} ;;`,
+      `  *) sed "s#/app/db/footbag.db#${dbPath}#" | NODE_PATH=${JSON.stringify(join(process.cwd(), 'node_modules'))} node ;;`,
+      'esac',
+      '',
+    ].join('\n'));
+    chmodSync(docker, 0o755);
+    const res = spawnSync('bash', [SCRIPT, sub, ...args], {
+      encoding: 'utf-8', env: { ...process.env, PATH: path, HOME: workDir }, ...SPAWN_GUARD,
+    });
+    return { status: res.status, stdout: res.stdout ?? '', stderr: res.stderr ?? '' };
+  }
+  function seed(fn: (db: BetterSqlite3.Database) => void): void {
+    const db = new BetterSqlite3(dbPath);
+    try { fn(db); } finally { db.close(); }
+  }
+  /** A member with no onboarding seeded, whose task states the case sets. */
+  const fresh = (db: BetterSqlite3.Database, o: Parameters<typeof insertMember>[1] = {}) => insertMember(db, { onboarding: 'none', ...o });
+  const onboard = (db: BetterSqlite3.Database, memberId: string, legacy: 'completed' | 'pending' = 'completed') => {
+    insertOnboardingTask(db, memberId, 'personal_details');
+    insertOnboardingTask(db, memberId, 'legacy_claim', legacy);
+    insertOnboardingTask(db, memberId, 'club_affiliations');
+  };
+  const fails = (stdout: string) => stdout.split('\n').filter((l) => l.startsWith('CHECK FAIL'));
+
+  describe('onboarding --since: the first administrator registered, verified and through the wizard', () => {
+    // Defect caught: p10a reads the claim as ready when nobody has finished
+    // signing up, so the token is minted for an account the claim refuses.
+    it('passes on a member registered since the time, verified and through the wizard', () => {
+      seed((db) => onboard(db, fresh(db)));
+      const r = run('onboarding', ['--since', SINCE]);
+      expect(r.status, r.stdout + r.stderr).toBe(0);
+      expect(r.stdout).toMatch(/^ONBOARDING OK: 1 member/m);
+    });
+    it.each([
+      ['still mid-wizard', (db: BetterSqlite3.Database) => onboard(db, fresh(db), 'pending')],
+      ['not yet verified', (db: BetterSqlite3.Database) => onboard(db, fresh(db, { email_verified_at: null }))],
+      ['registered before the rebuild', (db: BetterSqlite3.Database) => onboard(db, fresh(db, { created_at: BEFORE }))],
+    ])('fails on a member %s', (_label, make) => {
+      seed(make);
+      const r = run('onboarding', ['--since', SINCE]);
+      expect(r.status, r.stdout + r.stderr).toBe(3);
+    });
+  });
+
+  describe('onboarding --admins: every administrator linked to their historical record', () => {
+    // Defect caught: p3-4c passes while the first administrator's claim never
+    // resolved to their record, the identity match go-live rests on.
+    it('passes on an administrator through the wizard and linked to a historical record', () => {
+      seed((db) => onboard(db, fresh(db, { is_admin: 1, historical_person_id: insertHistoricalPerson(db, {}) })));
+      const r = run('onboarding', ['--admins']);
+      expect(r.status, r.stdout + r.stderr).toBe(0);
+    });
+    it.each([
+      ['an administrator with no historical record', (db: BetterSqlite3.Database) => onboard(db, fresh(db, { is_admin: 1 }))],
+      ['an administrator still mid-wizard', (db: BetterSqlite3.Database) => onboard(db, fresh(db, { is_admin: 1, historical_person_id: insertHistoricalPerson(db, {}) }), 'pending')],
+      ['no administrator at all', (db: BetterSqlite3.Database) => onboard(db, fresh(db, { historical_person_id: insertHistoricalPerson(db, {}) }))],
+    ])('fails on %s', (_label, make) => {
+      seed(make);
+      const r = run('onboarding', ['--admins']);
+      expect(r.status, r.stdout + r.stderr).toBe(3);
+    });
+    it.each([
+      ['no mode', [] as string[]],
+      ['a time carrying code', ['--since', "2026-01-01T00:00:00Z'; process.exit(0); '"]],
+      ['a stray argument', ['--admins', 'x']],
+    ])('refuses %s before reaching the container', (_label, args) => {
+      // Defect caught: an argument written into the JavaScript the host runs.
+      const r = run('onboarding', args);
+      expect(r.status).toBe(2);
+      expect(r.stderr).toContain('usage: onboarding');
+    });
+  });
+
+  describe("admin-login-hash: is this a living administrator's sign-in address", () => {
+    // Defect caught: the suppression removal lifts suppression from an address
+    // no living administrator signs in with, or refuses the one that is theirs.
+    const ADDRESS = 'admin.person@example.test';
+    const digest = (s: string) => createHash('sha256').update(s).digest('hex');
+    const admin = (db: BetterSqlite3.Database, o: Parameters<typeof insertMember>[1] = {}) =>
+      insertMember(db, { is_admin: 1, login_email: 'Admin.Person@Example.test', ...o });
+
+    it('matches a living administrator by the digest of the normalised address, and prints no address', () => {
+      seed((db) => { admin(db); });
+      const r = run('admin-login-hash', [digest(ADDRESS)]);
+      expect(r.status, r.stdout + r.stderr).toBe(0);
+      expect(r.stdout).toMatch(/^ADMIN-LOGIN MATCH$/m);
+      expect(r.stdout + r.stderr).not.toMatch(/admin\.person/i);
+    });
+    it.each([
+      ['a deceased administrator', (db: BetterSqlite3.Database) => { admin(db, { is_deceased: 1 }); }],
+      ['a member who is not an administrator', (db: BetterSqlite3.Database) => { admin(db, { is_admin: 0 }); }],
+      ['a deleted administrator', (db: BetterSqlite3.Database) => { admin(db, { deleted_at: isoHoursAgo(1) }); }],
+    ])('answers no match for %s', (_label, make) => {
+      seed(make);
+      const r = run('admin-login-hash', [digest(ADDRESS)]);
+      expect(r.status, r.stdout + r.stderr).toBe(3);
+      expect(r.stdout).toMatch(/^ADMIN-LOGIN NO MATCH$/m);
+    });
+    it('answers no match for another address beside a living administrator', () => {
+      seed((db) => { admin(db); });
+      const r = run('admin-login-hash', [digest('someone.else@example.test')]);
+      expect(r.status, r.stdout + r.stderr).toBe(3);
+    });
+    it.each([
+      ['no digest', [] as string[]],
+      ['an address in place of a digest', [ADDRESS]],
+      ['a digest carrying code', [`${'a'.repeat(64)}'; process.exit(0); '`]],
+    ])('refuses %s before reaching the container', (_label, args) => {
+      // Defect caught: an argument written into the JavaScript the host runs.
+      const r = run('admin-login-hash', args);
+      expect(r.status).toBe(2);
+      expect(r.stderr).toContain('usage: admin-login-hash');
+    });
+  });
+
+  describe("login-capable: the rebuild guard's own count", () => {
+    // Defect caught: p3-3a reads the accounts as cleared while the rebuild at
+    // p3-3b will refuse, or counts personas the guard leaves out.
+    it('passes at three sign-in-capable accounts beside personas, and fails at four', () => {
+      seed((db) => {
+        for (let i = 0; i < 3; i++) insertMember(db, {});
+        for (let i = 0; i < 2; i++) insertMember(db, { id: `member_persona_extra_${i}` });
+      });
+      const at3 = run('login-capable', []);
+      expect(at3.status, at3.stdout + at3.stderr).toBe(0);
+      expect(at3.stdout).toMatch(/^LOGIN-CAPABLE OK: 3 /m);
+      seed((db) => { insertMember(db, {}); });
+      const at4 = run('login-capable', []);
+      expect(at4.status, at4.stdout + at4.stderr).toBe(3);
+    });
+    // Defect caught: the two counts drift, so the sitting passes a database
+    // the rebuild then refuses, or the reverse.
+    it('runs the same query as the rebuild guard, word for word', () => {
+      const query = (file: string) => {
+        const m = readFileSync(join(process.cwd(), file), 'utf-8').match(/SELECT COUNT\(\*\) FROM members WHERE password_hash[^;"]*;/);
+        expect(m, file).not.toBeNull();
+        return m![0];
+      };
+      expect(query('scripts/staging_diagnostics.sh')).toBe(query('scripts/internal/deploy-rebuild-production-live-guard.sh'));
+    });
+  });
+
+  describe('reconciliation-issues: nothing raised by the test flows, nothing left outstanding', () => {
+    // Defect caught: p22b passes while reconciliation flagged the test flows.
+    it('passes when the only issue was raised before the time and is resolved', () => {
+      seed((db) => { insertReconciliationIssue(db, { created_at: BEFORE, status: 'resolved', resolved_at: BEFORE }); });
+      expect(run('reconciliation-issues', ['--since', SINCE]).status).toBe(0);
+    });
+    it('counts an issue raised in the very second the window opens, stored with milliseconds', () => {
+      // Defect caught: a row stamped "...:00.500Z" sorts before "...:00Z" as
+      // text, so an issue raised as the flows began is missed.
+      // Resolved, so only its time can count it.
+      seed((db) => { insertReconciliationIssue(db, { created_at: SINCE.replace(/Z$/, '.500Z'), status: 'resolved', resolved_at: SINCE.replace(/Z$/, '.600Z') }); });
+      expect(run('reconciliation-issues', ['--since', SINCE]).status).toBe(3);
+    });
+    it.each([
+      ['an issue raised since, even resolved', { status: 'resolved' as const, resolved_at: isoHoursAgo(1) }],
+      ['an older issue still outstanding', { created_at: BEFORE, status: 'outstanding' as const }],
+    ])('fails on %s', (_label, row) => {
+      seed((db) => { insertReconciliationIssue(db, row); });
+      expect(run('reconciliation-issues', ['--since', SINCE]).status).toBe(3);
+    });
+  });
+
+  describe('job-runs --since: a nightly run after the test flows', () => {
+    const JOB = 'SYS_Reconcile_Payments_Nightly';
+    // Defect caught: a run from before the flows reads as reconciling them.
+    it('passes on a succeeded run started after the time and fails on one before it', () => {
+      seed((db) => { insertSystemJobRun(db, { job_name: JOB, status: 'succeeded', started_at: BEFORE }); });
+      const early = run('job-runs', [JOB, '--since', SINCE]);
+      expect(early.status, early.stdout).toBe(3);
+      seed((db) => { insertSystemJobRun(db, { job_name: JOB, status: 'succeeded', started_at: isoHoursAgo(1) }); });
+      const late = run('job-runs', [JOB, '--since', SINCE]);
+      expect(late.status, late.stdout).toBe(0);
+      expect(late.stdout).toMatch(new RegExp(`^JOB RUN OK: ${JOB} succeeded at .*, since ${SINCE}$`, 'm'));
+    });
+    it('refuses a time that is not a UTC timestamp, before reaching the container', () => {
+      const r = run('job-runs', [JOB, '--since', 'yesterday']);
+      expect(r.status).toBe(2);
+      expect(r.stderr).toContain('usage: job-runs');
+    });
+  });
+
+  describe('payment-flows: what each Stripe test-mode act left in the payment tables', () => {
+    /** One complete one-time flow; `skip` gets one part of it wrong. */
+    function oneTime(db: BetterSqlite3.Database, skip = '') {
+      const m = insertMember(db, {});
+      const bought = insertPayment(db, { member_id: m, payment_type: 'membership', status: 'succeeded', purchased_tier_status: 'tier2', stripe_checkout_session_id: 'cs_test_member' });
+      if (skip !== 'grant') insertMemberTierGrant(db, { member_id: m, related_payment_id: bought });
+      if (skip === 'double-grant') insertMemberTierGrant(db, { member_id: m, related_payment_id: bought });
+      const left = insertPayment(db, { member_id: m, payment_type: 'membership', status: 'canceled', purchased_tier_status: 'tier1', created_at: isoHoursAgo(1) });
+      if (skip === 'grant-on-cancel') insertMemberTierGrant(db, { member_id: m, related_payment_id: left });
+      if (skip !== 'retry') {
+        const retried = insertPayment(db, { member_id: m, payment_type: 'membership', status: 'succeeded', purchased_tier_status: 'tier2' });
+        insertMemberTierGrant(db, { member_id: m, related_payment_id: retried });
+        insertPaymentStatusTransition(db, { payment_id: retried, event_type: 'payment_intent.payment_failed', from_status: 'pending', to_status: 'pending' });
+      }
+      insertPayment(db, { member_id: m, payment_type: 'donation', status: 'succeeded', descriptor: 'Donation', donation_note: 'thanks', stripe_checkout_session_id: 'cs_test_gift' });
+      if (skip !== 'max-note') insertPayment(db, { member_id: m, payment_type: 'donation', status: 'succeeded', descriptor: 'Donation', donation_note: 'n'.repeat(500) });
+    }
+    // Defect caught: p21f reads one-time payments as working while a
+    // purchase grants no tier, grants twice, a cancelled checkout grants, the
+    // decline-then-retry never settled, or the longest note was refused.
+    it('passes a complete one-time flow and names the two checkout sessions for the Stripe half', () => {
+      seed((db) => oneTime(db));
+      const r = run('payment-flows', ['one-time', '--since', SINCE]);
+      expect(r.status, r.stdout + r.stderr).toBe(0);
+      expect(fails(r.stdout)).toEqual([]);
+      expect(r.stdout).toMatch(/^ID MEMBERSHIP_SESSION cs_test_member$/m);
+      expect(r.stdout).toMatch(/^ID DONATION_SESSION cs_test_gift$/m);
+    });
+    it.each(['grant', 'double-grant', 'grant-on-cancel', 'retry', 'max-note'])('fails a one-time flow with %s wrong', (skip) => {
+      seed((db) => oneTime(db, skip));
+      const r = run('payment-flows', ['one-time', '--since', SINCE]);
+      expect(r.status, r.stdout).toBe(3);
+      expect(fails(r.stdout)).toHaveLength(1);
+    });
+    // Defect caught: the host check and the donation form disagree on the
+    // longest note, so the check demands a length the form refuses.
+    it('expects the donation note limit the payment service enforces', () => {
+      const service = readFileSync(join(process.cwd(), 'src/services/paymentService.ts'), 'utf-8').match(/const DONATION_NOTE_MAX_CHARS = (\d+);/);
+      const check = readFileSync(SCRIPT, 'utf-8').match(/const DONATION_NOTE_MAX_CHARS = (\d+);/);
+      expect(service).not.toBeNull();
+      expect(check?.[1]).toBe(service?.[1]);
+    });
+
+    it('recurring-signup: passes an active subscription carrying the member customer, and fails one carrying another', () => {
+      // Defect caught: a signup that never linked the member's Stripe
+      // customer reads as working.
+      seed((db) => {
+        const m = insertMember(db, { stripe_customer_id: 'cus_member' });
+        insertRecurringDonationSubscription(db, { member_id: m, stripe_customer_id: 'cus_member', stripe_subscription_id: 'sub_ok', donation_note: 'note' });
+      });
+      const ok = run('payment-flows', ['recurring-signup', '--since', SINCE]);
+      expect(ok.status, ok.stdout).toBe(0);
+      expect(ok.stdout).toMatch(/^ID SUBSCRIPTION sub_ok$/m);
+      expect(ok.stdout).toMatch(new RegExp(`^ID NOTE_B64 ${Buffer.from('note').toString('base64')}$`, 'm'));
+      freshDb();
+      seed((db) => {
+        const m = insertMember(db, { stripe_customer_id: 'cus_member' });
+        insertRecurringDonationSubscription(db, { member_id: m, stripe_customer_id: 'cus_other', stripe_subscription_id: 'sub_bad', donation_note: 'note' });
+      });
+      expect(run('payment-flows', ['recurring-signup', '--since', SINCE]).status).toBe(3);
+    });
+
+    function renewal(db: BetterSqlite3.Database, o: { secondInvoice?: boolean; intent?: boolean } = {}) {
+      const m = insertMember(db, {});
+      const s = insertRecurringDonationSubscription(db, { member_id: m, stripe_subscription_id: 'sub_renew', donation_note: 'kept', last_stripe_event_created: '2027-01-01T00:00:10Z' });
+      insertPayment(db, { member_id: m, payment_type: 'donation', status: 'succeeded', recurring_subscription_id: s, stripe_invoice_id: 'in_first', created_at: isoHoursAgo(1) });
+      const second = insertPayment(db, { member_id: m, payment_type: 'donation', status: 'succeeded', recurring_subscription_id: s, stripe_invoice_id: o.secondInvoice === false ? null : 'in_second', stripe_payment_intent_id: o.intent === false ? null : 'pi_renewal' });
+      // The factory leaves the provider's event time unset; the renewal row
+      // carries it once its event lands.
+      db.prepare('UPDATE payments SET last_stripe_event_created = ? WHERE id = ?').run('2027-01-01T00:00:10Z', second);
+    }
+    it('renewal: passes two invoices booked with the settling intent, and fails without the intent or the second invoice', () => {
+      // Defect caught: a renewal that booked nothing, or no intent, reads as booked.
+      seed((db) => renewal(db));
+      const ok = run('payment-flows', ['renewal', '--since', SINCE]);
+      expect(ok.status, ok.stdout).toBe(0);
+      expect(ok.stdout).toMatch(/^ID RENEWAL_INVOICE in_second$/m);
+      expect(ok.stdout).toMatch(/^ID RENEWAL_INTENT pi_renewal$/m);
+      freshDb();
+      seed((db) => renewal(db, { intent: false }));
+      expect(run('payment-flows', ['renewal', '--since', SINCE]).status).toBe(3);
+      freshDb();
+      seed((db) => renewal(db, { secondInvoice: false }));
+      expect(run('payment-flows', ['renewal', '--since', SINCE]).status).toBe(3);
+    });
+
+    function dunning(db: BetterSqlite3.Database, o: { canceled?: boolean; item?: boolean } = {}) {
+      const m = insertMember(db, {});
+      const s = insertRecurringDonationSubscription(db, { member_id: m, status: o.canceled === false ? 'past_due' : 'canceled' });
+      insertRecurringDonationTransition(db, { recurring_subscription_id: s, member_id: m, lifecycle_event_code: 'charge_failed', old_status: 'active', new_status: 'past_due', occurred_at: isoHoursAgo(1) });
+      if (o.canceled !== false) {
+        insertRecurringDonationTransition(db, { recurring_subscription_id: s, member_id: m, lifecycle_event_code: 'canceled', old_status: 'past_due', new_status: 'canceled' });
+        insertAuditEntry(db, { action_type: 'payment.recurring_donation_canceled', entity_type: 'recurring_donation_subscription', entity_id: s, metadata: { member_requested: false } });
+      }
+      if (o.item !== false) insertWorkQueueItem(db, { task_type: 'recurring_donation_charge_declined', entity_type: 'recurring_donation_subscription', entity_id: s });
+    }
+    it('dunning: passes past due then canceled by Stripe, and fails when it never canceled or raised no item', () => {
+      // Defect caught: a subscription stuck past due, or a decline nobody was
+      // told of, reads as dunning working.
+      seed((db) => dunning(db));
+      expect(run('payment-flows', ['dunning', '--since', SINCE]).status).toBe(0);
+      freshDb();
+      seed((db) => dunning(db, { canceled: false }));
+      expect(run('payment-flows', ['dunning', '--since', SINCE]).status).toBe(3);
+      freshDb();
+      seed((db) => dunning(db, { item: false }));
+      expect(run('payment-flows', ['dunning', '--since', SINCE]).status).toBe(3);
+    });
+
+    function cancellation(db: BetterSqlite3.Database, skip = '') {
+      const admin = insertMember(db, { is_admin: 1 });
+      const m = insertMember(db, {});
+      const s = insertRecurringDonationSubscription(db, { member_id: m, stripe_subscription_id: 'sub_cancel', status: 'active', is_cancel_at_period_end: skip === 'moved' ? 0 : 1 });
+      insertRecurringDonationTransition(db, { recurring_subscription_id: s, member_id: m, event_type: 'platform.cancel_requested', lifecycle_event_code: 'cancel_requested', old_status: 'active', new_status: 'active' });
+      const dead = insertMember(db, { is_deceased: 1, deceased_at: isoHoursAgo(1) });
+      insertAuditEntry(db, { action_type: 'payment.recurring_cancel_requested', actor_type: skip === 'by-member' ? 'member' : 'admin', actor_member_id: admin, entity_id: 'rds-dead', metadata: { member_id: dead, reason: 'member_deceased' } });
+      if (skip === 'receipt') insertAuditEntry(db, { action_type: 'payment.receipt_sent', entity_type: 'payment', entity_id: 'pay-x', metadata: { member_id: dead } });
+      const other = insertRecurringDonationSubscription(db, { member_id: insertMember(db, {}) });
+      insertAuditEntry(db, { action_type: 'payment.recurring_donation_updated', entity_id: other, occurred_at: isoHoursAgo(1), metadata: { old_cancel_at_period_end: 0, new_cancel_at_period_end: 1, collection_paused: false } });
+      if (skip !== 'clear') insertAuditEntry(db, { action_type: 'payment.recurring_donation_updated', entity_id: other, metadata: { old_cancel_at_period_end: 1, new_cancel_at_period_end: 0, collection_paused: false } });
+      insertAuditEntry(db, { action_type: 'payment.recurring_donation_updated', entity_id: other, metadata: { old_cancel_at_period_end: 0, new_cancel_at_period_end: 0, collection_paused: true } });
+      if (skip !== 'pause-item') insertWorkQueueItem(db, { task_type: 'recurring_donation_paused', entity_type: 'recurring_donation_subscription', entity_id: other });
+    }
+    it("cancellation: passes the full flow and names the subscription for Stripe's flag", () => {
+      // Defect caught: a cancellation, a deceased donor or a Dashboard change
+      // that never reached the platform reads as handled.
+      seed((db) => cancellation(db));
+      const r = run('payment-flows', ['cancellation', '--since', SINCE]);
+      expect(r.status, r.stdout).toBe(0);
+      expect(r.stdout).toMatch(/^ID CANCEL_AT_PERIOD_END sub_cancel$/m);
+    });
+    it.each(['moved', 'by-member', 'receipt', 'clear', 'pause-item'])('cancellation: fails with %s wrong', (skip) => {
+      seed((db) => cancellation(db, skip));
+      const r = run('payment-flows', ['cancellation', '--since', SINCE]);
+      expect(r.status, r.stdout).toBe(3);
+      expect(fails(r.stdout).length).toBeGreaterThan(0);
+    });
+
+    function refunds(db: BetterSqlite3.Database, skip = '') {
+      const m = insertMember(db, {});
+      const s = insertRecurringDonationSubscription(db, { member_id: m });
+      const part = insertPayment(db, { member_id: m, payment_type: 'donation', status: skip === 'part-as-full' ? 'refunded' : 'succeeded', recurring_subscription_id: s, stripe_invoice_id: 'in_r' });
+      insertAuditEntry(db, { action_type: 'payment.partially_refunded', entity_type: 'payment', entity_id: part, metadata: { stripe_charge_id: 'ch_part' } });
+      insertWorkQueueItem(db, { task_type: 'partial_refund_review', entity_type: 'payment', entity_id: part });
+      if (skip === 'second-item') insertWorkQueueItem(db, { task_type: 'partial_refund_review', entity_type: 'payment', entity_id: part });
+      const full = insertPayment(db, { member_id: m, status: 'refunded' });
+      insertAuditEntry(db, { action_type: 'payment.refunded', entity_type: 'payment', entity_id: full, metadata: { stripe_charge_id: 'ch_full' } });
+      if (skip !== 'no-ledger') insertPaymentStatusTransition(db, { payment_id: full, from_status: 'succeeded', to_status: 'refunded' });
+    }
+    it('refunds: passes and names both charges, and fails a partial booked as full, a second review item or a refund missing from the ledger', () => {
+      // Defect caught: a partial refund recorded as full, or reviewed twice,
+      // reads as correct.
+      seed((db) => refunds(db));
+      const ok = run('payment-flows', ['refunds', '--since', SINCE]);
+      expect(ok.status, ok.stdout).toBe(0);
+      expect(ok.stdout).toMatch(/^ID PARTIAL_CHARGE ch_part$/m);
+      expect(ok.stdout).toMatch(/^ID FULL_CHARGE ch_full$/m);
+      for (const skip of ['part-as-full', 'second-item', 'no-ledger']) {
+        freshDb();
+        seed((db) => refunds(db, skip));
+        expect(run('payment-flows', ['refunds', '--since', SINCE]).status, skip).toBe(3);
+      }
+    });
+
+    it('dispute: passes opened and closed with ids, an item and the payment still succeeded; fails when the payment moved', () => {
+      // Defect caught: a dispute that moved the payment, or raised nothing
+      // for an administrator, reads as handled.
+      const make = (status: 'succeeded' | 'refunded') => seed((db) => {
+        insertPayment(db, { status, stripe_payment_intent_id: 'pi_disputed' });
+        const metadata = { stripe_charge_id: 'ch_d', stripe_payment_intent_id: 'pi_disputed', amount_cents: 1500 };
+        insertAuditEntry(db, { action_type: 'payment.dispute_opened', entity_type: 'stripe_dispute', entity_id: 'dp_1', occurred_at: isoHoursAgo(1), metadata });
+        insertAuditEntry(db, { action_type: 'payment.dispute_closed', entity_type: 'stripe_dispute', entity_id: 'dp_1', metadata });
+        insertWorkQueueItem(db, { task_type: 'charge_dispute_review', entity_type: 'stripe_dispute', entity_id: 'dp_1' });
+      });
+      make('succeeded');
+      expect(run('payment-flows', ['dispute', '--since', SINCE]).status).toBe(0);
+      freshDb();
+      make('refunded');
+      expect(run('payment-flows', ['dispute', '--since', SINCE]).status).toBe(3);
+    });
+
+    function registration(db: BetterSqlite3.Database, o: { late?: boolean; tier?: boolean } = {}) {
+      const event = insertEvent(db, { status: 'reg_open', competitor_fee_cents: 2500 });
+      const m = insertMember(db, {});
+      const p = insertPayment(db, { member_id: m, payment_type: 'event_registration', status: 'succeeded' });
+      insertPaymentStatusTransition(db, { payment_id: p, from_status: 'pending', to_status: 'succeeded', transition_at: isoHoursAgo(1) });
+      insertRegistration(db, event, m, { status: 'confirmed', payment_id: p, registered_at: o.late ? isoHoursAgo(0.5) : isoHoursAgo(1.5) });
+      if (o.tier) insertMemberTierGrant(db, { member_id: m });
+    }
+    it('registration: passes a confirmed paid registration made before its payment settled; fails one made after, or a tier gained', () => {
+      // Defect caught: a registration confirmed without waiting for payment,
+      // or a fee that sold a tier, reads as correct.
+      seed((db) => registration(db));
+      expect(run('payment-flows', ['registration', '--since', SINCE]).status).toBe(0);
+      freshDb();
+      seed((db) => registration(db, { late: true }));
+      expect(run('payment-flows', ['registration', '--since', SINCE]).status).toBe(3);
+      freshDb();
+      seed((db) => registration(db, { tier: true }));
+      expect(run('payment-flows', ['registration', '--since', SINCE]).status).toBe(3);
+    });
+
+    it('registration-withdrawn and registration-expired: pass on the canceled rows, fail while the registration stands', () => {
+      // Defect caught: a withdrawal or an expired checkout that left the
+      // registration counted reads as removed.
+      const make = (status: 'canceled' | 'confirmed') => seed((db) => {
+        const event = insertEvent(db, { status: 'reg_open', competitor_fee_cents: 2500 });
+        const m = insertMember(db, {});
+        const paid = insertRegistration(db, event, m, { status, payment_id: insertPayment(db, { member_id: m, payment_type: 'event_registration' }), ...(status === 'canceled' ? { cancel_reason: 'Withdrawn', canceled_at: isoHoursAgo(1) } : {}) });
+        insertAuditEntry(db, { action_type: 'event.registration_withdrawn', entity_type: 'event', entity_id: event, metadata: { registration_id: paid } });
+        insertRegistration(db, event, insertMember(db, {}), { status, ...(status === 'canceled' ? { cancel_reason: 'Checkout expired', canceled_at: isoHoursAgo(1) } : {}) });
+      });
+      make('canceled');
+      expect(run('payment-flows', ['registration-withdrawn', '--since', SINCE]).status).toBe(0);
+      expect(run('payment-flows', ['registration-expired', '--since', SINCE]).status).toBe(0);
+      freshDb();
+      make('confirmed');
+      expect(run('payment-flows', ['registration-withdrawn', '--since', SINCE]).status).toBe(3);
+      expect(run('payment-flows', ['registration-expired', '--since', SINCE]).status).toBe(3);
+    });
+
+    it('checkout-expired: passes on a payment canceled by the expiry event, not by any other', () => {
+      // Defect caught: a checkout released some other way reads as Stripe
+      // expiring it.
+      const make = (eventType: string) => seed((db) => {
+        const p = insertPayment(db, { status: 'canceled' });
+        insertPaymentStatusTransition(db, { payment_id: p, from_status: 'pending', to_status: 'canceled', event_type: eventType });
+      });
+      make('checkout.session.expired');
+      expect(run('payment-flows', ['checkout-expired', '--since', SINCE]).status).toBe(0);
+      freshDb();
+      make('platform.released');
+      expect(run('payment-flows', ['checkout-expired', '--since', SINCE]).status).toBe(3);
+    });
+
+    it('settled: passes a settled payment with no signature failure since, and fails on one since', () => {
+      // Defect caught: a rotation that broke signature checks reads as clean
+      // because a payment happened to settle.
+      seed((db) => {
+        insertPayment(db, { status: 'succeeded' });
+        insertStripeWebhookFailure(db, { reason: 'signature', first_seen_at: BEFORE, last_seen_at: BEFORE, bucket_start: BEFORE });
+      });
+      expect(run('payment-flows', ['settled', '--since', SINCE]).status).toBe(0);
+      seed((db) => { insertStripeWebhookFailure(db, { reason: 'signature' }); });
+      expect(run('payment-flows', ['settled', '--since', SINCE]).status).toBe(3);
+    });
+
+    it('key-reload: passes a checkout since the time with the web service started before it, and fails after a restart', () => {
+      // Defect caught: a key that only took effect through a restart reads
+      // as reloaded.
+      seed((db) => { insertPayment(db, { stripe_checkout_session_id: 'cs_test_fresh' }); });
+      const ok = run('payment-flows', ['key-reload', '--since', SINCE], `${sec(isoHoursAgo(3)).replace(/Z$/, '')}.123456789Z`);
+      expect(ok.status, ok.stdout + ok.stderr).toBe(0);
+      expect(ok.stdout).toMatch(/^ID SESSION cs_test_fresh$/m);
+      const restarted = run('payment-flows', ['key-reload', '--since', SINCE], `${sec(isoHoursAgo(1)).replace(/Z$/, '')}.5Z`);
+      expect(restarted.status, restarted.stdout).toBe(3);
+    });
+
+    it('kill-switch: passes while paused with an earlier checkout settling, and fails on a payment started during the pause', () => {
+      // Defect caught: a pause that let a new purchase through reads as a
+      // working kill switch.
+      seed((db) => {
+        insertSystemConfig(db, { config_key: 'payments_paused', value_json: '1', effective_start_at: isoHoursAgo(1.9) });
+        const p = insertPayment(db, { status: 'succeeded', created_at: BEFORE });
+        insertPaymentStatusTransition(db, { payment_id: p, from_status: 'pending', to_status: 'succeeded', transition_at: isoHoursAgo(1) });
+      });
+      expect(run('payment-flows', ['kill-switch', '--since', SINCE]).status).toBe(0);
+      seed((db) => { insertPayment(db, {}); });
+      expect(run('payment-flows', ['kill-switch', '--since', SINCE]).status).toBe(3);
+    });
+
+    it.each([
+      ['an unknown flow', ['refund-everything', '--since', '2026-01-01T00:00:00Z']],
+      ['a time carrying code', ['settled', '--since', "2026-01-01T00:00:00Z'; process.exit(0); '"]],
+      ['no time', ['settled']],
+    ])('refuses %s before reaching the container', (_label, args) => {
+      // Defect caught: an argument written into the JavaScript the host runs.
+      const r = run('payment-flows', args);
+      expect(r.status).toBe(2);
+      expect(r.stderr).toContain('usage: payment-flows');
+    });
+  });
+
+  // The cutover-window reads share this block's container stand-in.
+  const fileHash = () => createHash('sha256').update(readFileSync(dbPath)).digest('hex');
+  const sha = (lines: string[]) => createHash('sha256').update(lines.map((l) => `${l}\n`).join('')).digest('hex');
+  const line = (stdout: string, prefix: string) => {
+    const found = stdout.split('\n').find((l) => l.startsWith(prefix));
+    expect(found, `no line starting ${prefix}\n${stdout}`).toBeDefined();
+    return found!.slice(prefix.length);
+  };
+
+  describe('tier-mapping: the grant each unclaimed old account would get if claimed today', () => {
+    // Defect caught: the cutover's preview maps honours, paid history or a
+    // claimed account differently from the claim itself, so the tier counts the
+    // operator signs off are not the tiers members receive.
+    it('maps honours and paid history by the claim precedence, skips claimed rows, and writes nothing', () => {
+      seed((db) => {
+        insertLegacyMember(db, { legacy_member_id: 'LM-hof', is_hof: 1, import_source: 'legacy_site_data' });
+        insertLegacyMember(db, { legacy_member_id: 'LM-hpbap' });
+        insertHistoricalPerson(db, { person_id: 'HP-bap', person_name: 'Record Bap', legacy_member_id: 'LM-hpbap', bap_member: 1 });
+        insertLegacyMember(db, { legacy_member_id: 'LM-t2', legacy_ever_paid_tier2: 1 });
+        insertLegacyMember(db, { legacy_member_id: 'LM-life', legacy_ever_paid_tier1_lifetime: 1 });
+        insertLegacyMember(db, { legacy_member_id: 'LM-annual', legacy_tier1_annual_active_at_cutover: 1 });
+        insertLegacyMember(db, { legacy_member_id: 'LM-plain' });
+        // Each honours source on its own.
+        insertLegacyMember(db, { legacy_member_id: 'LM-hphof' });
+        insertHistoricalPerson(db, { person_id: 'HP-hof', person_name: 'Record Hof', legacy_member_id: 'LM-hphof', hof_member: 1 });
+        insertLegacyMember(db, { legacy_member_id: 'LM-accbap', is_bap: 1 });
+        // Two bases on one account: the higher rule decides.
+        insertLegacyMember(db, { legacy_member_id: 'LM-hof-t2', is_hof: 1, legacy_ever_paid_tier2: 1 });
+        insertLegacyMember(db, { legacy_member_id: 'LM-t2-life', legacy_ever_paid_tier2: 1, legacy_ever_paid_tier1_lifetime: 1 });
+        insertLegacyMember(db, { legacy_member_id: 'LM-life-annual', legacy_ever_paid_tier1_lifetime: 1, legacy_tier1_annual_active_at_cutover: 1 });
+        const claimer = insertMember(db, {});
+        insertLegacyMember(db, { legacy_member_id: 'LM-claimed', is_hof: 1, claimed_by_member_id: claimer, claimed_at: BEFORE });
+      });
+      const before = fileHash();
+      const r = run('tier-mapping', []);
+      expect(r.status, r.stdout + r.stderr).toBe(0);
+      expect(line(r.stdout, 'TIER-MAPPING loaded from the export: ')).toBe('1');
+      expect(line(r.stdout, 'TIER-MAPPING unclaimed rows examined: ')).toBe('11');
+      expect(line(r.stdout, 'TIER-MAPPING already claimed, skipped: ')).toBe('1');
+      // hof, hpbap, hphof, accbap, hof-t2 by honours; t2 and t2-life by paid Tier 2.
+      expect(line(r.stdout, 'TIER-MAPPING tier2: ')).toBe('7');
+      expect(line(r.stdout, 'TIER-MAPPING tier1: ')).toBe('3');
+      expect(line(r.stdout, 'TIER-MAPPING tier0: ')).toBe('1');
+      expect(line(r.stdout, 'TIER-MAPPING rule p_honors: ')).toBe('5');
+      expect(line(r.stdout, 'TIER-MAPPING rule p_ever_paid_tier2: ')).toBe('2');
+      expect(line(r.stdout, 'TIER-MAPPING rule p_tier1_lifetime: ')).toBe('2');
+      expect(line(r.stdout, 'TIER-MAPPING rule p_tier1_annual_active: ')).toBe('1');
+      expect(fileHash()).toBe(before);
+    });
+    it('names no old account in what it prints', () => {
+      // Defect caught: an account id leaves the production host in the output.
+      seed((db) => { insertLegacyMember(db, { legacy_member_id: 'LM-secret-id', is_hof: 1, import_source: 'legacy_site_data' }); });
+      const r = run('tier-mapping', []);
+      expect(r.status).toBe(0);
+      expect(r.stdout).not.toContain('LM-secret-id');
+    });
+    it('exits 3 on a database with no account from the export', () => {
+      // Defect caught: a preview of the wrong, unloaded database reads as a
+      // clean pass at the cutover.
+      seed((db) => { insertLegacyMember(db, { legacy_member_id: 'LM-persona', is_hof: 1 }); });
+      const r = run('tier-mapping', []);
+      expect(r.status, r.stdout + r.stderr).toBe(3);
+      expect(r.stdout).toContain('TIER-MAPPING NOT LOADED');
+    });
+  });
+
+  describe('import-counts: what the member load left, as counts and digests', () => {
+    // Defect caught: the host's digests are built from other lines than the
+    // build side's (another order, a NULL spelled differently, other rows), so
+    // a correct production load reads as different, or a wrong one as the same.
+    it('counts loaded rows and digests their ids and spot columns in binary id order', () => {
+      seed((db) => {
+        insertLegacyMember(db, { legacy_member_id: '9', import_source: 'legacy_site_data', legacy_user_id: 'nine' });
+        insertLegacyMember(db, {
+          legacy_member_id: '10', import_source: 'legacy_site_data', legacy_user_id: 'ten', country: 'Poland',
+          is_bap: 1, legacy_ever_paid_tier2: 1,
+        });
+        insertLegacyMember(db, { legacy_member_id: 'STUB_FIXTURE', import_source: 'system_fixture', country: 'Elsewhere' });
+        const claimer = insertMember(db, {});
+        insertLegacyMember(db, { legacy_member_id: 'LM-persona', claimed_by_member_id: claimer, claimed_at: BEFORE });
+        insertSchemaMigration(db, { filename: 'baseline:schema.sql', checksum: 'c'.repeat(64) });
+        insertSchemaMigration(db, { filename: '0001_first.sql', checksum: 'd'.repeat(64) });
+      });
+      const before = fileHash();
+      const r = run('import-counts', []);
+      expect(r.status, r.stdout + r.stderr).toBe(0);
+      expect(line(r.stdout, 'IMPORT loaded=')).toBe('2');
+      expect(line(r.stdout, 'IMPORT other=')).toBe('2');
+      expect(line(r.stdout, 'IMPORT claimed=')).toBe('1');
+      expect(line(r.stdout, 'IMPORT ids_sha256=')).toBe(sha(['10', '9']));
+      expect(line(r.stdout, 'IMPORT col legacy_user_id=')).toBe(sha(['10\tten', '9\tnine']));
+      expect(line(r.stdout, 'IMPORT col country=')).toBe(sha(['10\tPoland', '9\t']));
+      expect(line(r.stdout, 'IMPORT col is_bap=')).toBe(sha(['10\t1', '9\t0']));
+      expect(line(r.stdout, 'IMPORT col legacy_ever_paid_tier2=')).toBe(sha(['10\t1', '9\t0']));
+      expect(line(r.stdout, 'IMPORT col legacy_ever_paid_tier1_lifetime=')).toBe(sha(['10\t0', '9\t0']));
+      expect(line(r.stdout, 'IMPORT col legacy_tier1_annual_active_at_cutover=')).toBe(sha(['10\t0', '9\t0']));
+      expect(line(r.stdout, 'LEDGER baseline_rows=')).toBe('1');
+      expect(line(r.stdout, 'LEDGER baseline_checksum=')).toBe('c'.repeat(64));
+      expect(r.stdout).not.toContain('Poland');
+      expect(fileHash()).toBe(before);
+    });
+    it('reports no baseline row when the ledger has none', () => {
+      // Defect caught: a database built without its baseline row passes the
+      // cutover's ledger check.
+      seed((db) => { insertSchemaMigration(db, { filename: '0001_first.sql', checksum: 'd'.repeat(64) }); });
+      const r = run('import-counts', []);
+      expect(r.status, r.stdout + r.stderr).toBe(0);
+      expect(line(r.stdout, 'LEDGER baseline_rows=')).toBe('0');
+      expect(line(r.stdout, 'LEDGER baseline_checksum=')).toBe('none');
+    });
+  });
+
+  describe('claim-conversion --since: how members since launch answered the claim step', () => {
+    // Defect caught: the watch's reading counts a held claim, an applied one or
+    // a dropped one in the wrong bucket, or counts personas and members from
+    // before launch, so a broken claim flow reads as working.
+    it('buckets each member by how far they got and how they answered', () => {
+      seed((db) => {
+        fresh(db, { email_verified_at: null });                       // registered only
+        fresh(db);                                                     // verified, not past personal details
+        const refused = fresh(db);
+        insertOnboardingTask(db, refused, 'personal_details');
+        insertOnboardingTask(db, refused, 'legacy_claim', 'pending');
+        setOnboardingHeldAnswer(db, refused, 'legacy_claim', { audit: [{ actionType: 'claim.refused', heldAt: SINCE }] });
+        const held = fresh(db);
+        insertOnboardingTask(db, held, 'personal_details');
+        insertOnboardingTask(db, held, 'legacy_claim');
+        setOnboardingHeldAnswer(db, held, 'legacy_claim', { claim: { target: { accountId: 'LM-x', recordId: null }, withSurname: false, heldAt: SINCE } });
+        const applied = fresh(db);
+        onboard(db, applied);
+        insertAuditEntry(db, { action_type: 'claim.legacy_account', actor_type: 'member', actor_member_id: applied, entity_type: 'member', entity_id: applied });
+        const without = fresh(db);
+        insertOnboardingTask(db, without, 'personal_details');
+        insertOnboardingTask(db, without, 'legacy_claim');
+        const dropped = fresh(db);
+        onboard(db, dropped);
+        insertAuditEntry(db, {
+          action_type: 'wizard.held_answer.dropped', actor_type: 'member', actor_member_id: dropped,
+          entity_type: 'member', entity_id: dropped, metadata: { task_type: 'legacy_claim', answer_kind: 'claim', reason: 'claim_refused' },
+        });
+        const persona = fresh(db, { id: 'member_persona_conversion' });
+        onboard(db, persona);
+        onboard(db, fresh(db, { created_at: BEFORE }));
+      });
+      const r = run('claim-conversion', ['--since', SINCE]);
+      expect(r.status, r.stdout + r.stderr).toBe(0);
+      expect(line(r.stdout, `CLAIM-CONVERSION registered since ${SINCE.replace(/Z$/, '.000Z')}: `)).toBe('7');
+      expect(line(r.stdout, 'CLAIM-CONVERSION verified: ')).toBe('6');
+      expect(line(r.stdout, 'CLAIM-CONVERSION reached the claim step: ')).toBe('5');
+      expect(line(r.stdout, 'CLAIM-CONVERSION answered the claim step: ')).toBe('4');
+      expect(line(r.stdout, 'CLAIM-CONVERSION   with a claim: ')).toBe('3 (held until onboarding completes 1, applied 1, dropped at completion 1)');
+      expect(line(r.stdout, 'CLAIM-CONVERSION   without linking: ')).toBe('1');
+      expect(line(r.stdout, 'CLAIM-CONVERSION members with a refused claim attempt: ')).toBe('1');
+      // The applied and dropped members are through all three tasks.
+      expect(line(r.stdout, 'CLAIM-CONVERSION onboarding complete: ')).toBe('2');
+    });
+    it('counts a member registered in the very second the window opens, stored with milliseconds', () => {
+      // Defect caught: "...:00.500Z" sorts before "...:00Z" as text, so the
+      // members who registered as launch opened are missed.
+      seed((db) => {
+        fresh(db, { created_at: SINCE.replace(/Z$/, '.000Z') });
+        fresh(db, { created_at: SINCE.replace(/Z$/, '.500Z') });
+      });
+      const r = run('claim-conversion', ['--since', SINCE]);
+      expect(line(r.stdout, `CLAIM-CONVERSION registered since ${SINCE.replace(/Z$/, '.000Z')}: `)).toBe('2');
+    });
+    it('counts a refused attempt already written to the audit log once the member completed onboarding', () => {
+      // Defect caught: a refusal is counted only while it is held, so every
+      // member who finished onboarding after a refused attempt drops out of the
+      // reading.
+      seed((db) => {
+        const m = fresh(db);
+        onboard(db, m);
+        insertAuditEntry(db, { action_type: 'claim.refused', actor_type: 'member', actor_member_id: m, entity_type: 'member', entity_id: m });
+      });
+      const r = run('claim-conversion', ['--since', SINCE]);
+      expect(line(r.stdout, 'CLAIM-CONVERSION members with a refused claim attempt: ')).toBe('1');
+    });
+    it('refuses a time that is not a UTC timestamp, before reaching the container', () => {
+      // Defect caught: an argument written into the JavaScript the host runs.
+      const r = run('claim-conversion', ['--since', "2026-01-01T00:00:00Z'; process.exit(0); '"]);
+      expect(r.status).toBe(2);
+      expect(r.stderr).toContain('usage: claim-conversion');
+    });
   });
 });

@@ -414,17 +414,23 @@ describe('terraform-apply.sh: argument handling', () => {
     expect(closingReport(res.stderr)).toMatch(/Errors \(\d+\):\s+- --yes does not carry a production apply/);
   });
 
-  it('refuses --yes on an identity apply too, while the shared tree still accepts it', () => {
+  it('refuses --yes on the identity and shared trees too', () => {
     // The identity plan is what every dev-and-tester may do: a widened statement
     // accepted by a flag passed in advance hands everybody access nobody read.
+    // The shared tree's controls watch production's account, so a flag
+    // accepting its plan changes production with nobody at the terminal.
     writeTerraformStub();
     const identity = run(['--target', 'identity', '--yes']);
     expect(identity.exitCode).toBe(2);
     expect(identity.stderr).toMatch(/--yes does not carry an identity apply/);
     expect(identity.stderr).toMatch(/what every dev-and-tester may do/);
-    expect(calls(), 'terraform was never invoked').toBe('');
     const shared = run(['--target', 'shared', '--yes']);
-    expect(shared.stderr).not.toMatch(/--yes does not carry/);
+    expect(shared.exitCode).toBe(2);
+    expect(shared.stderr).toMatch(/--yes does not carry a shared apply/);
+    expect(calls(), 'terraform was never invoked').toBe('');
+    // A dry run applies nothing, so the flag still costs nothing there.
+    const preview = run(['--target', 'shared', '--dry-run', '--yes']);
+    expect(preview.stderr).not.toMatch(/--yes does not carry/);
   });
 
   it('refuses it before planning, so no copy of state is written to disk at all', () => {
@@ -937,6 +943,24 @@ describe('terraform-apply.sh: a caller that knows what the plan may contain', ()
     expect(bare.stderr).toContain('delete  aws_route53_record.legacy_mirror_a["brat"]');
   });
 
+  it('refuses as the capture a file that is not a complete zone transfer, before any removal is judged', () => {
+    // Defect caught: a mirror report or any other readable file was taken as the
+    // capture, so every mirrored record counted as dropped by the legacy zone
+    // and was listed for deletion.
+    const report = join(tmpDir, 'mirror-comparison.txt');
+    writeFileSync(report, [
+      'CHECKED   footbag.org. A',
+      'rimu3.footbag.org.\t86400\tIN\tA\t198.51.100.10',
+      '',
+    ].join('\n'), 'utf-8');
+    writeTerraformStub({ planResourceChanges: [SPF, BRAT] });
+    const res = run(['--target', 'production', '--dns-records-only', '--removals-absent-from', report]);
+    expect(res.exitCode).toBe(1);
+    expect(res.stderr).toMatch(/not a complete zone transfer: it must open and close with the SOA record/);
+    expect(res.stdout).not.toMatch(/REMOVES these mirrored legacy records/);
+    expect(calls()).not.toMatch(/ apply \//);
+  });
+
   it('takes the capture only with the records-only shape, and only a readable one', () => {
     writeTerraformStub();
     const plain = run(['--target', 'production', '--removals-absent-from', removalCapture()]);
@@ -1151,7 +1175,7 @@ describe('terraform-apply.sh: the firewall written in place', () => {
   // locking anyone out, and every failure stopping with nothing more applied.
   const OPERATOR = '198.51.100.4/32';
   const EDGE = '120.52.22.96/27';
-  const ports = (ssh: string[], opts: { alias?: boolean; port80?: string[] } = {}) => ({
+  const ports = (ssh: string[], opts: { alias?: boolean; port80?: string[]; web?: number[] } = {}) => ({
     instance_name: 'footbag-staging-web',
     port_info: [
       {
@@ -1159,7 +1183,7 @@ describe('terraform-apply.sh: the firewall written in place', () => {
         ...(opts.alias === false ? {} : { cidr_list_aliases: ['lightsail-connect'] }),
       },
       { from_port: 2222, to_port: 2222, protocol: 'tcp', cidrs: ssh },
-      { from_port: 80, to_port: 80, protocol: 'tcp', cidrs: opts.port80 ?? [EDGE] },
+      ...(opts.web ?? [80]).map((p) => ({ from_port: p, to_port: p, protocol: 'tcp', cidrs: opts.port80 ?? [EDGE] })),
     ],
   });
   const FIREWALL = {
@@ -1222,6 +1246,44 @@ describe('terraform-apply.sh: the firewall written in place', () => {
     expect(at).toEqual([...at].sort((a, b) => a - b));
     expect(log.match(/ plan /g)?.length, 'planned twice').toBe(2);
     expect(log).toContain('lightsail-connect');
+  });
+
+  // Defect caught: once the origin record opens 443, and again once port 80
+  // closes, every firewall change fell back to delete-then-create, which on
+  // production refuses outright, so no operator address could be added there.
+  it('writes in place the web port sets the origin TLS steps produce, and nothing else', () => {
+    for (const web of [[80, 443], [443]]) {
+      const fw = {
+        ...FIREWALL,
+        before: ports([OPERATOR], { web }),
+        after: ports([OPERATOR, '203.0.113.7/32'], { web }),
+      };
+      stubPlans([{ ...fw, actions: ['no-op'], before: fw.after }, BUCKET_TAG], [fw, BUCKET_TAG]);
+      const res = run(['--target', 'staging'], true, awsStub());
+      expect(res.exitCode, `web ports ${web.join(',')}: ${res.stderr}`).toBe(0);
+      expect(res.stdout, `web ports ${web.join(',')}`).toContain('written in place after you');
+    }
+    // A port outside the web pair is still not a shape this step may write.
+    const odd = {
+      ...FIREWALL,
+      before: ports([OPERATOR], { web: [80, 8080] }),
+      after: ports([OPERATOR, '203.0.113.7/32'], { web: [80, 8080] }),
+    };
+    stubPlans([{ ...odd, actions: ['no-op'], before: odd.after }, BUCKET_TAG], [odd, BUCKET_TAG]);
+    const res = run(['--target', 'staging'], true, awsStub());
+    expect(res.stdout).not.toContain('written in place after you');
+    expect(res.stdout).toMatch(/replaced the ordinary way, because the new port list is not a shape/);
+    // Nor is a list with no web port at all: writing it would shut CloudFront
+    // out of the origin while the run reported an address added.
+    const noWeb = {
+      ...FIREWALL,
+      before: ports([OPERATOR], { web: [] }),
+      after: ports([OPERATOR, '203.0.113.7/32'], { web: [] }),
+    };
+    stubPlans([{ ...noWeb, actions: ['no-op'], before: noWeb.after }, BUCKET_TAG], [noWeb, BUCKET_TAG]);
+    const none = run(['--target', 'staging'], true, awsStub());
+    expect(none.stdout).not.toContain('written in place after you');
+    expect(none.stdout).toMatch(/replaced the ordinary way, because the new port list is not a shape/);
   });
 
   // Defect caught: a production address change that can be written in place
@@ -1900,11 +1962,11 @@ describe('terraform-apply.sh: the DNS approval gate', () => {
       // and -planlog.XXXXXX.
       const planFiles = (): string[] =>
         readdirSync('/tmp').filter(
-          (n) => n.startsWith('footbag-shared-apply.') || n.startsWith('footbag-shared-planlog.'),
+          (n) => n.startsWith('footbag-staging-apply.') || n.startsWith('footbag-staging-planlog.'),
         );
       const before = new Set(planFiles());
       writeTerraformStub({ planResourceChanges: noDnsChange });
-      const res = run(['--target', 'shared', '--yes'], true, {
+      const res = run(['--target', 'staging', '--yes'], true, {
         PATH: `${binDir}:${process.env.PATH ?? ''}`,
       });
       expect(res.exitCode, res.stderr).toBe(0);
@@ -1941,7 +2003,7 @@ describe('terraform-apply.sh: the DNS approval gate', () => {
     // under-match in a fallback whose own comment claims it over-matches, and
     // it reads as "no DNS in this plan".
     writeTerraformStub({ planResourceChanges: noDnsChange });
-    run(['--target', 'shared', '--yes']);
+    run(['--target', 'staging', '--yes']);
     expect(calls()).toMatch(/plan[^\n]*-no-color/);
   });
 
@@ -1965,11 +2027,11 @@ describe('terraform-apply.sh: the DNS approval gate', () => {
 
   it('leaves --yes working for the environment confirmation when no DNS changes', () => {
     // The guard against over-reach: a gate that blocked every unattended apply
-    // would be turned off rather than obeyed. The shared tree is the one that
-    // asks for the word AND accepts --yes; production refuses --yes outright,
-    // for its own reasons, which is asserted elsewhere in this file.
+    // would be turned off rather than obeyed. Staging applies with --yes;
+    // production, shared and identity refuse --yes outright, for their own
+    // reasons, which is asserted elsewhere in this file.
     writeTerraformStub({ planResourceChanges: noDnsChange });
-    const res = run(['--target', 'shared', '--yes']);
+    const res = run(['--target', 'staging', '--yes']);
     expect(res.exitCode, res.stderr).toBe(0);
     expect(calls()).toMatch(/\sapply\s/);
   });

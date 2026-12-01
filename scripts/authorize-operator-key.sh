@@ -157,6 +157,10 @@ while [[ $# -gt 0 ]]; do
 done
 
 require_target "$TARGET" staging production || exit 2
+if [[ "$ASSUME_YES" == "yes" && "$TARGET" == "production" ]]; then
+  echo "ERROR: --yes does not carry a production change; it asks at the terminal every time." >&2
+  exit 2
+fi
 
 if [[ -z "$ACCOUNT" ]]; then
   echo "ERROR: --account is required and has no default." >&2

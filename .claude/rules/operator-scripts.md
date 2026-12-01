@@ -110,8 +110,11 @@ A violation of any of these fails silently.
   refuse unless stdin, stdout and stderr are all terminals.
 - Every temp file created with `mktemp`, mode-restricted if it holds anything sensitive, and
   paired with a trap in the same breath.
-- A values file is written through its symlink with `cat >`, never `mv`, so the link into the
-  private operations checkout survives.
+- A values file is never replaced at the link, so the link into the private operations
+  checkout survives. Rewrite it atomically at the path the link resolves to (`readlink -f`):
+  write a `mktemp` copy in that file's own directory, copy its mode (`chmod --reference`), then
+  `mv -f` the copy onto the resolved path, with the temp file removed by a trap. Never rename
+  onto the link itself, and never truncate the live file in place.
 - A diff is shown before any file an operator owns is changed.
 - Idempotent, wherever the script changes a real environment: a host, an AWS resource, a
   database, a secret, or an operator's own files. Three things, all required. A re-run does no

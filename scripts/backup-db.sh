@@ -63,12 +63,10 @@
 # stop, counts as a failed run, so a backup that is killed every time raises the
 # consecutive-failure metric instead of leaving only a journal line.
 #
-# Cross-region DR copies ride the bucket's S3 replication, which is scoped to
-# the promoted generations: the off-region copy carries hourly and daily points, not
-# the six-minute stream. Losing the region therefore costs up to an hour rather
-# than up to six minutes, which is the accepted trade for the transfer cost of
-# replicating every snapshot. The pre-cutover snapshot script uploads its own
-# artifact to a distinct DR path so routine retention never ages it out.
+# Cross-region DR copies ride the bucket's S3 replication: the six-minute stream
+# goes to its own unlocked bucket under Replication Time Control, and the promoted
+# hourly and daily generations to the locked one. The pre-cutover snapshot script
+# uploads its own artifact to a distinct DR path so routine retention never ages it out.
 #
 # Invoked by ops/systemd/footbag-backup.timer every 5 minutes. Requires the
 # sqlite3 CLI on the host (apt-get install -y sqlite3) and the aws CLI with

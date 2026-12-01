@@ -84,6 +84,16 @@ resource "aws_ssm_parameter" "app_media_bucket" {
   value = aws_s3_bucket.media.id
 }
 
+# The host's own Lightsail instance name, which its burst-capacity reading asks
+# Lightsail for. The host cannot work it out for itself, and a restore names its
+# new instance afresh, so Terraform publishes it from the instance it manages
+# and every apply keeps it current.
+resource "aws_ssm_parameter" "app_lightsail_instance_name" {
+  name  = "${local.ssm_prefix}/app/lightsail_instance_name"
+  type  = "String"
+  value = aws_lightsail_instance.web.name
+}
+
 # The distribution serving the media bucket, which every media deletion clears
 # the deleted file from. Exists only with the distribution.
 resource "aws_ssm_parameter" "app_cloudfront_distribution_id" {
@@ -377,3 +387,43 @@ resource "aws_ssm_parameter" "turnstile_secret_key" {
 #   value  = "TODO-noreply@footbag.org"
 #   lifecycle { ignore_changes = [value] }
 # }
+
+# ── The origin certificate's copy (written by the host) ──────────────────────
+# certbot on the host issues and renews the certificate CloudFront checks on the
+# encrypted origin hop. A fresh instance must serve that same certificate
+# without a new issue: Let's Encrypt allows five duplicates per name per week,
+# with no override, so re-issuing on every rebuild would lock the origin out.
+# After every issue and renewal the host writes the lineage here, through the
+# challenge role, and the bootstrap of a fresh instance reads it back. What is
+# copied is what certbot needs to go on renewing it, not only to serve it: the
+# chain, the key, the ACME account the renewal configuration names (certbot
+# skips a renewal whose account is missing on the host) and that configuration,
+# plus the fingerprint, so status can compare the copy without reading a secret.
+#
+# The prefix sits outside /footbag/<env>/, because the runtime role reads that
+# whole prefix and the application has no use for the origin's private key.
+# Only the challenge role reads or writes these (iam.tf). The full chain is
+# about 5.9 KB, past the standard tier's 4 KB, so it is an advanced parameter.
+# The host is the only writer of every value: Terraform creates each with the
+# placeholder "none", which status reads as "not issued yet", and ignores the
+# value from then on.
+locals {
+  origin_tls_copy_prefix = "/footbag-host/${var.environment}/origin-tls"
+  origin_tls_copy = {
+    fullchain   = { type = "SecureString", tier = "Advanced" }
+    privkey     = { type = "SecureString", tier = "Standard" }
+    account     = { type = "SecureString", tier = "Standard" }
+    renewal     = { type = "String", tier = "Standard" }
+    fingerprint = { type = "String", tier = "Standard" }
+  }
+}
+
+resource "aws_ssm_parameter" "origin_tls_copy" {
+  for_each = { for name, p in local.origin_tls_copy : name => p if var.enable_origin_record }
+  name     = "${local.origin_tls_copy_prefix}/${each.key}"
+  type     = each.value.type
+  tier     = each.value.tier
+  key_id   = each.value.type == "SecureString" ? aws_kms_alias.main.name : null
+  value    = "none"
+  lifecycle { ignore_changes = [value] }
+}

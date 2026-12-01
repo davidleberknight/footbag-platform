@@ -22,13 +22,16 @@
 #             decompressed into a root-only scratch directory, its uncompressed
 #             SHA-256 must match the manifest's, the checks read that copy, and
 #             the copy is shredded on every exit. The checks therefore attest to
-#             exactly the object a rollback would restore.
+#             exactly the object a rollback would restore. The snapshot file
+#             itself is then removed from this host too, and the run says
+#             whether that worked (DG_SNAPSHOT_REMOVED=1 or 0): the rollback
+#             artifact is the DR bucket's copy, not this one.
 #   live      the running database, read-only. Refused when its write-ahead-log
 #             sidecars are absent, since a read would then create them as root.
 #
 # What may leave this host: each check's GATE: lines, a GATE: line built from the
 # exit status for a check that prints none, and one DG_<LABEL>_RC=<n> line per
-# check. Nothing else reaches stdout; the checks' own stderr is discarded rather
+# check, and for a snapshot the DG_SNAPSHOT_REMOVED line. Nothing else reaches stdout; the checks' own stderr is discarded rather
 # than relayed; every refusal is fixed text. The caller filters again, keeping
 # only lines of those shapes whose text carries no '@' and no control character.
 # Neither filter can recognise a name, so a GATE: line is relayed as the check
@@ -58,10 +61,28 @@ command -v sqlite3 >/dev/null 2>&1 \
   || { echo "ERROR: sqlite3 is not installed on this host; the data checks cannot read the database." >&2; exit 1; }
 
 scratch=""
+# The host's own snapshot file, set only once its path has passed the check
+# below. The checks are its only reader on this host, and the rollback artifact
+# is the copy already proved in the DR bucket, so once the checks are done the
+# host copy is removed on every exit: member data is not left on the disk.
+snap_to_remove=""
 cleanup() {
   if [[ -n "$scratch" && -d "$scratch" ]]; then
     find "$scratch" -type f -exec shred -u {} + 2>/dev/null || true
     rm -rf "$scratch"
+  fi
+  if [[ -n "$snap_to_remove" ]]; then
+    # Judged by whether the file is gone, not by either tool's exit status. A
+    # removal that fails outright ends the trap before any line is printed, and
+    # the caller reports a missing confirmation as a failure.
+    if ! shred -u -- "$snap_to_remove" 2>/dev/null; then
+      rm -f -- "$snap_to_remove"
+    fi
+    if [[ -e "$snap_to_remove" ]]; then
+      echo "DG_SNAPSHOT_REMOVED=0"
+    else
+      echo "DG_SNAPSHOT_REMOVED=1"
+    fi
   fi
 }
 trap cleanup EXIT
@@ -81,6 +102,7 @@ case "${DG_SUBJECT:-}" in
       echo "ERROR: the snapshot to check is not a snapshot file under the host's snapshot directory." >&2
       exit 1
     fi
+    snap_to_remove="$snap"
     [[ "$want" =~ ^[0-9a-f]{64}$ ]] \
       || { echo "ERROR: no snapshot checksum was passed, so the copy could not be matched to the manifest." >&2; exit 1; }
     umask 077

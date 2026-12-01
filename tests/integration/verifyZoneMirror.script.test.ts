@@ -74,6 +74,8 @@ type Opts = {
   listing?: string;
   awsBody?: string;
   args?: string[];
+  /** Appended to the default arguments, which name the harness's own capture. */
+  extraArgs?: string[];
 };
 
 function run(
@@ -97,6 +99,7 @@ function run(
       'ns-1.example.net',
       '--zone-id',
       'Z0TEST',
+      ...(opts.extraArgs ?? []),
     ];
     const r = spawnSync('bash', [SCRIPT, ...args], {
       encoding: 'utf-8',
@@ -223,6 +226,59 @@ describe('verify-zone-mirror.sh', () => {
     expect(r.stdout).toMatch(/IDENTICAL footbag\.org\. TXT/);
   });
 
+  // After the move, provider verification tokens are added to the apex text
+  // record and the legacy capture never carries them. Each such string is
+  // listed by the caller; only a listed addition is excused.
+  describe('apex text strings added after the capture', () => {
+    const ADDED = 'google-site-verification=Zq0addedAfterTheMoveToken000000000000000000';
+    const withAdded = FAITHFUL.replace(
+      `IN\\tTXT\\t\\"${TOKEN}\\""`,
+      `IN\\tTXT\\t\\"${TOKEN}\\"\\nfootbag.org.\\t60\\tIN\\tTXT\\t\\"${ADDED}\\""`,
+    );
+
+    it('the stand-in really serves the added string', () => {
+      // Guards the cases below: a replacement that matched nothing would make
+      // every one of them pass against an unchanged answer.
+      expect(withAdded).not.toBe(FAITHFUL);
+      expect(withAdded).toContain(ADDED);
+    });
+
+    it('accepts a served addition the caller listed, and names it as expected', () => {
+      // Defect caught: once the Search Console and Postmaster tokens are in,
+      // every re-sync fails its own check and the mirror can no longer be
+      // proved, though it answers exactly what was intended.
+      const r = run(withAdded, { extraArgs: ['--allow-apex-txt', ADDED] });
+      expect(r.exitCode, r.stdout + r.stderr).toBe(0);
+      expect(r.stdout).toMatch(/EXPECTED {2}footbag\.org\. TXT .*1 listed addition/);
+      expect(r.stdout).not.toMatch(/DIFFERS/);
+    });
+
+    it('still fails on an addition nobody listed', () => {
+      // Defect caught: an allowance that excuses any extra apex string, so a
+      // string nobody put there passes as a planned token.
+      const r = run(withAdded, { extraArgs: ['--allow-apex-txt', `${ADDED}x`] });
+      expect(r.exitCode).not.toBe(0);
+      expect(r.stdout).toMatch(/DIFFERS {3}footbag\.org\. TXT/);
+    });
+
+    it('still fails when a captured string goes missing, even one the caller listed', () => {
+      // Defect caught: listing the values file's strings, which also carry the
+      // legacy token, excuses that token's loss, which withdraws the proof of
+      // ownership Workspace recovery rests on.
+      const lost = FAITHFUL.replace(`\\"${TOKEN}\\"`, `\\"${ADDED}\\"`);
+      expect(lost).not.toBe(FAITHFUL);
+      const r = run(lost, { extraArgs: ['--allow-apex-txt', ADDED, '--allow-apex-txt', TOKEN] });
+      expect(r.exitCode).not.toBe(0);
+      expect(r.stdout).toMatch(/DIFFERS {3}footbag\.org\. TXT/);
+    });
+
+    it('refuses an empty allowance rather than treating it as nothing to allow', () => {
+      const r = run(FAITHFUL, { extraArgs: ['--allow-apex-txt', ''] });
+      expect(r.exitCode).toBe(2);
+      expect(r.stderr).toMatch(/--allow-apex-txt requires/);
+    });
+  });
+
   it('reports a genuine difference and fails', () => {
     const wrong = FAITHFUL.replace('198.51.100.10', '203.0.113.99');
     const r = run(wrong);
@@ -332,6 +388,22 @@ describe('verify-zone-mirror.sh', () => {
     expect(r.stdout).toMatch(/CHECKED {3}footbag\.org\. CAA permits only Amazon/);
   });
 
+  it('fails a certificate-authorisation record that also permits another authority, or a lookalike name', () => {
+    // Defect caught: the check matched the declared values as substrings, so an
+    // extra permitted authority, or amazon.com.x, passed as "only Amazon".
+    const caaLine = /\n {2}"footbag\.org\. CAA"\)[^\n]*/;
+    const extra = FAITHFUL.replace(caaLine,
+      '\n  "footbag.org. CAA") echo -e "footbag.org.\\t300\\tIN\\tCAA\\t0 issue \\"amazon.com\\"\\nfootbag.org.\\t300\\tIN\\tCAA\\t0 issue \\"letsencrypt.org\\"\\nfootbag.org.\\t300\\tIN\\tCAA\\t0 issuewild \\";\\"" ;;');
+    const lookalike = FAITHFUL.replace(caaLine,
+      '\n  "footbag.org. CAA") echo -e "footbag.org.\\t300\\tIN\\tCAA\\t0 issue \\"amazon.com.x\\"\\nfootbag.org.\\t300\\tIN\\tCAA\\t0 issue \\"amazon.com\\"\\nfootbag.org.\\t300\\tIN\\tCAA\\t0 issuewild \\";\\"" ;;');
+    for (const [label, stub] of [['extra', extra], ['lookalike', lookalike]] as const) {
+      expect(stub, label).not.toBe(FAITHFUL);
+      const r = run(stub);
+      expect(r.exitCode, label).not.toBe(0);
+      expect(r.stdout, label).toMatch(/DIFFERS {3}footbag\.org\. CAA/);
+    }
+  });
+
   // Reproduced against the real script before this was written: pointed at a
   // public resolver it compared the LEGACY zone against a capture of itself,
   // scored better than the genuine run because even the www departure
@@ -437,5 +509,102 @@ describe('verify-zone-mirror.sh', () => {
     const r = run(FAITHFUL);
     expect(r.stderr).toMatch(/stand-in for dig; this run proves nothing/);
     expect(r.stderr).toMatch(/stand-in for the AWS CLI; this run proves nothing/);
+  });
+
+  // Route 53 answers NXDOMAIN at _domainkey, the empty name above the Workspace
+  // signing key. A receiver whose resolver trusted that answer for the names
+  // beneath it would fail every signature, so the key must also be proved
+  // through public resolvers, and a resolver that cannot return it fails the run.
+  describe('the signing key beneath an empty non-terminal', () => {
+    const KEY_A = 'v=DKIM1; k=rsa; p=FIXTUREKEYAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+    const KEY_B = 'FIXTUREKEYBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB';
+    const CAPTURE_DKIM =
+      CAPTURE + `google._domainkey.footbag.org.\t3600\tIN\tTXT\t"${KEY_A}${KEY_B}"\n`;
+    const LISTING_DKIM = MIRROR_LISTING + '\ngoogle._domainkey.footbag.org.\tTXT';
+
+    /** The faithful authoritative server, plus the signing key, NXDOMAIN at the
+     *  empty name above it as Route 53 answers, and two public resolvers whose
+     *  answers each case chooses. The key arrives split into two character
+     *  strings, as a 2048-bit key always does on the wire. */
+    function withResolvers(google: string, cloudflare: string, moved = true): string {
+      const delegation = moved ? 'ns-203.awsdns-25.com.' : 'dns1.llic.net.';
+      return `
+server=""; for a in "$@"; do case "$a" in @*) server="\${a#@}" ;; esac; done
+name="\${@: -2:1}"; type="\${@: -1}"
+case "$server" in
+  8.8.8.8|1.1.1.1|9.9.9.9)
+    if [[ "$type" == NS ]]; then
+      echo ";; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1"
+      echo ";; flags: qr rd ra; QUERY: 1, ANSWER: 1, AUTHORITY: 0"
+      echo -e "footbag.org.\\t300\\tIN\\tNS\\t${delegation}"
+      exit 0
+    fi ;;
+esac
+answer_key() {
+  echo ";; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1"
+  echo ";; flags: qr rd ra; QUERY: 1, ANSWER: 1, AUTHORITY: 0"
+  echo -e "google._domainkey.footbag.org.\\t300\\tIN\\tTXT\\t\\"$1\\" \\"$2\\""
+}
+nx() {
+  echo ";; ->>HEADER<<- opcode: QUERY, status: NXDOMAIN, id: 1"
+  echo ";; flags: qr rd ra; QUERY: 1, ANSWER: 0, AUTHORITY: 1"
+}
+case "$server" in
+  8.8.8.8|9.9.9.9) ${google}; exit 0 ;;
+  1.1.1.1) ${cloudflare}; exit 0 ;;
+esac
+case "$name $type" in
+  "_domainkey.footbag.org. TXT")
+    echo ";; ->>HEADER<<- opcode: QUERY, status: NXDOMAIN, id: 1"
+    echo ";; flags: qr aa rd; QUERY: 1, ANSWER: 0, AUTHORITY: 1"
+    exit 0 ;;
+  "google._domainkey.footbag.org. TXT")
+    echo ";; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1"
+    echo ";; flags: qr aa rd; QUERY: 1, ANSWER: 1, AUTHORITY: 0"
+    echo -e "google._domainkey.footbag.org.\\t3600\\tIN\\tTXT\\t\\"${KEY_A}\\" \\"${KEY_B}\\""
+    exit 0 ;;
+esac
+${FAITHFUL}`;
+    }
+
+    const GOOD = `answer_key '${KEY_A}' '${KEY_B}'`;
+
+    it('passes when both public resolvers return the captured key', () => {
+      const r = run(withResolvers(GOOD, GOOD), { capture: CAPTURE_DKIM, listing: LISTING_DKIM });
+      expect(r.exitCode, r.stdout + r.stderr).toBe(0);
+      expect(r.stdout).toMatch(/EXPECTED {2}_domainkey\.footbag\.org\. {2}Route 53 answers NXDOMAIN/);
+      expect(r.stdout).toMatch(/CHECKED {3}google\._domainkey\.footbag\.org\. TXT through 8\.8\.8\.8/);
+      expect(r.stdout).toMatch(/CHECKED {3}google\._domainkey\.footbag\.org\. TXT through 1\.1\.1\.1/);
+      expect(r.stdout).toMatch(/CHECKED {3}google\._domainkey\.footbag\.org\. TXT through 9\.9\.9\.9/);
+    });
+
+    it('before the move, reports the public-resolver read as unproved rather than checked', () => {
+      // Defect caught: while the resolvers still read the legacy zone, the read
+      // compared that zone with its own capture and printed CHECKED, a proof of
+      // nothing about Route 53.
+      const r = run(withResolvers(GOOD, GOOD, false), { capture: CAPTURE_DKIM, listing: LISTING_DKIM });
+      expect(r.exitCode, r.stdout + r.stderr).toBe(0);
+      expect(r.stdout).toMatch(/UNPROVED {2}google\._domainkey\.footbag\.org\. TXT through 8\.8\.8\.8/);
+      expect(r.stdout).toMatch(/the resolvers still read the legacy zone/);
+      expect(r.stdout).not.toMatch(/CHECKED {3}google\._domainkey\.footbag\.org\. TXT through/);
+    });
+
+    it('fails when a public resolver answers NXDOMAIN for the key', () => {
+      const r = run(withResolvers(GOOD, 'nx'), { capture: CAPTURE_DKIM, listing: LISTING_DKIM });
+      expect(r.exitCode).toBe(1);
+      expect(r.stdout).toMatch(/DIFFERS {3}google\._domainkey\.footbag\.org\. TXT through 1\.1\.1\.1/);
+      // The status itself is named, so a resolver that answers nothing is never
+      // read as one that answers a different key.
+      expect(r.stdout).toMatch(/status NXDOMAIN: a receiver using that resolver gets no answer/);
+    });
+
+    it('fails when a public resolver returns a different key', () => {
+      const r = run(withResolvers(`answer_key '${KEY_A}' 'stale'`, GOOD), {
+        capture: CAPTURE_DKIM,
+        listing: LISTING_DKIM,
+      });
+      expect(r.exitCode).toBe(1);
+      expect(r.stdout).toMatch(/DIFFERS {3}google\._domainkey\.footbag\.org\. TXT through 8\.8\.8\.8/);
+    });
   });
 });

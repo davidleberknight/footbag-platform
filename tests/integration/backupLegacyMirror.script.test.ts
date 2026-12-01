@@ -344,4 +344,30 @@ describe.skipIf(!HAS_PTY_DRIVER)('backup-legacy-mirror.sh: the copy', () => {
     expect(r.out).toMatch(/or there at another size/);
     expect(r.out).toContain('redirect_map.json');
   });
+
+  it('moves the latest file list only once the bucket is proved, keeping the timestamped one', () => {
+    // Defect caught: manifests/latest.tsv replaced before the proofs, so a
+    // copy that failed them leaves the list a restore reads first describing
+    // files the bucket does not hold. Each proof is failed in turn.
+    const unproved: Record<string, string>[] = [
+      { FAKE_SYNC_SKIPS: 'www.footbag.org/index.html' },
+      { FAKE_LIST_OMITS: 'sitemap.txt' },
+      { FAKE_LIST_WRONG_SIZE: 'redirect_map.json' },
+    ];
+    for (const fault of unproved) {
+      rmSync(bucketDir, { recursive: true, force: true });
+      mkdirSync(bucketDir, { recursive: true });
+      rmSync(callLog, { force: true });
+      const r = atTerminal('APPLY', fault);
+      expect(r.status, JSON.stringify(fault)).toBe(1);
+      expect(existsSync(join(bucketDir, 'manifests', 'latest.tsv')), JSON.stringify(fault)).toBe(false);
+      expect(writes().some((l) => /manifests\/\d{8}T\d{6}Z\.tsv/.test(l)), JSON.stringify(fault)).toBe(true);
+    }
+    // The same run with nothing failed writes it, so the absence above is the
+    // proofs' doing and not a list that is never written.
+    rmSync(bucketDir, { recursive: true, force: true });
+    mkdirSync(bucketDir, { recursive: true });
+    expect(atTerminal('APPLY').status).toBe(0);
+    expect(existsSync(join(bucketDir, 'manifests', 'latest.tsv'))).toBe(true);
+  });
 });

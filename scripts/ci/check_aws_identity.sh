@@ -76,16 +76,19 @@ is_exempt() {
     # pin, which reaches no AWS account, so it needs no operator identity.
     scripts/check-versions.sh) return 0 ;;
     # They run on the deployed host, on its own credential chain.
-    scripts/backup-db.sh|scripts/staging_diagnostics.sh) return 0 ;;
+    scripts/backup-db.sh|scripts/burst-monitor.sh|scripts/staging_diagnostics.sh) return 0 ;;
     scripts/take-pre-cutover-snapshot.sh) return 0 ;;
     # Libraries invoked with the caller's own arguments. The caller is the run,
     # and the caller is what this gate holds to account.
     scripts/lib/iam-access-key.sh|scripts/lib/vendor-secret.sh) return 0 ;;
     scripts/lib/iam-dev-tester-user.sh) return 0 ;;
-    # Its one AWS call runs on the deployed host, inside a deploy half, and names
+    # Reads alarm history and topic counts for scripts that settle their own
+    # identity before calling it.
+    scripts/lib/alarm-notice.sh) return 0 ;;
+    # Each one's AWS call runs on the deployed host, inside a deploy half, and names
     # the host's runtime profile, which the caller passes in. The operator
     # identity must never be supplied underneath it.
-    scripts/lib/host-values.sh) return 0 ;;
+    scripts/lib/host-values.sh|scripts/lib/migration-preflight-remote.sh) return 0 ;;
     scripts/lib/aws-identity.sh) return 0 ;;
     # It is the library this gate asks every other script to use.
     scripts/lib/aws-profile.sh) return 0 ;;

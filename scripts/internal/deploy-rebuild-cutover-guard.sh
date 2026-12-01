@@ -48,8 +48,19 @@
 # env line, and appending a superseding post_cutover row of '0' (the config table
 # is append-only, so the reversal is a new row, never an edit). Two deliberate
 # out-of-band acts, in the operations guide's cutover section.
+#
+# The same guard also fronts the pre-live one-off migration, which may run on
+# production only before the cutover. That caller sets CUTOVER_GUARD_SUBJECT to
+# "one-off" on the stream ahead of this file, so a refusal names what was
+# refused and gives that caller's way forward. Unset, every message is the
+# database-replacing deploy's.
 
 CUTOVER_GUARD_ENV_PATH="${ENV_PATH:-/srv/footbag/env}"
+if [[ "${CUTOVER_GUARD_SUBJECT:-}" == "one-off" ]]; then
+  CUTOVER_GUARD_REFUSING="refusing the pre-live one-off migration"
+else
+  CUTOVER_GUARD_REFUSING="refusing the database-replacing deploy"
+fi
 
 cutover_guard_env() {
   grep -E "^$1=" "$CUTOVER_GUARD_ENV_PATH" 2>/dev/null | tail -1 | cut -d= -f2-
@@ -141,7 +152,7 @@ fi
 
 if [[ "$CUTOVER_GUARD_ENV_MARKER" == "present" && "$CUTOVER_GUARD_DB_MARKER" == "absent" ]] \
   || [[ "$CUTOVER_GUARD_ENV_MARKER" == "absent" && "$CUTOVER_GUARD_DB_MARKER" == "present" ]]; then
-  crr_error "refusing the database-replacing deploy: the two cutover markers disagree (env file: $CUTOVER_GUARD_ENV_MARKER, database: $CUTOVER_GUARD_DB_MARKER)."
+  crr_error "${CUTOVER_GUARD_REFUSING}: the two cutover markers disagree (env file: $CUTOVER_GUARD_ENV_MARKER, database: $CUTOVER_GUARD_DB_MARKER)."
   echo "       $CUTOVER_GUARD_ENV_PATH marker FOOTBAG_CUTOVER_COMPLETE: $CUTOVER_GUARD_ENV_MARKER" >&2
   echo "       $CUTOVER_GUARD_DB_PATH marker post_cutover: $CUTOVER_GUARD_DB_MARKER" >&2
   echo "       One was set, or reversed, without the other. Which of those it is decides" >&2
@@ -153,11 +164,16 @@ if [[ "$CUTOVER_GUARD_ENV_MARKER" == "present" && "$CUTOVER_GUARD_DB_MARKER" == 
 fi
 
 if [[ "$CUTOVER_GUARD_ENV_MARKER" == "present" || "$CUTOVER_GUARD_DB_MARKER" == "present" ]]; then
-  crr_error "refusing the database-replacing deploy: this host is post-cutover."
-  echo "       The live database became the source of truth at cutover and a rebuild" >&2
-  echo "       deploy would destroy live content edits. Use scripts/deploy-code.sh for" >&2
-  echo "       code deploys. There is no bypass flag; a disaster rebuild requires" >&2
-  echo "       deliberately clearing both markers as root on the host first." >&2
+  crr_error "${CUTOVER_GUARD_REFUSING}: this host is post-cutover."
+  if [[ "${CUTOVER_GUARD_SUBJECT:-}" == "one-off" ]]; then
+    echo "       A one-off migration runs on production only before launch. Commit it as" >&2
+    echo "       database/migrations/NNNN_name.sql and deploy it from the tree." >&2
+  else
+    echo "       The live database became the source of truth at cutover and a rebuild" >&2
+    echo "       deploy would destroy live content edits. Use scripts/deploy-code.sh for" >&2
+    echo "       code deploys. There is no bypass flag; a disaster rebuild requires" >&2
+    echo "       deliberately clearing both markers as root on the host first." >&2
+  fi
   exit 1
 fi
 

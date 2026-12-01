@@ -47,7 +47,10 @@
 
       <div class="form-field">
         <label for="slug">Event hashtag, after #event_ and the year</label>
-        <input type="text" id="slug" name="slug" value="{{content.values.slug}}" maxlength="88" />
+        <div class="hashtag-prefix-group">
+          <span class="hashtag-prefix" data-event-slug-prefix>{{content.slugPrefix}}</span>
+          <input type="text" id="slug" name="slug" value="{{content.values.slug}}" maxlength="88" />
+        </div>
         <small class="form-hint">This is your event's permanent hashtag and the address of its page. It cannot be changed after the event is created. Leave it blank to make it from the title.</small>
         {{> hashtag-slug-help}}
         {{#if content.fieldErrors.slug}}
@@ -69,3 +72,6 @@
     </form>
   </section>
 </div>
+
+{{> fold-token-script}}
+<script src="{{{asset 'js/event-create.js'}}}" defer></script>

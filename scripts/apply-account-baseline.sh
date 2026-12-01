@@ -5,7 +5,8 @@
 # (the account-level public-access block, the IAM password policy, the
 # external-access Access Analyzers in the account region and in us-west-2,
 # and, behind enable_guardduty, the GuardDuty
-# detector) and proves the outcome, as one operation.
+# detectors in the account region and in us-west-2) and proves the outcome, as
+# one operation.
 #
 # WHY THIS HAS ITS OWN SCRIPT.
 #
@@ -49,8 +50,9 @@
 # Flags:
 #   --dry-run   State what a real run would do; run nothing.
 #   --enable-guardduty
-#               Turn on the GuardDuty detector. Refused unless both
-#               environments' finding rules exist and are ENABLED; shows the
+#               Turn on the GuardDuty detectors. Refused unless both
+#               environments' finding rules exist and are ENABLED in both
+#               regions, as every run with the gate on is; shows the
 #               values-file change, plans with the gate on, and writes
 #               enable_guardduty = true to the shared values file only after
 #               the typed APPLY.
@@ -97,6 +99,13 @@ ALLOWED_CREATES=(
   'aws_guardduty_detector_feature.account["RDS_LOGIN_EVENTS"]'
   'aws_guardduty_detector_feature.account["LAMBDA_NETWORK_LOGS"]'
   'aws_guardduty_detector_feature.account["RUNTIME_MONITORING"]'
+  "aws_guardduty_detector.account_us_west_2[0]"
+  'aws_guardduty_detector_feature.account_us_west_2["S3_DATA_EVENTS"]'
+  'aws_guardduty_detector_feature.account_us_west_2["EKS_AUDIT_LOGS"]'
+  'aws_guardduty_detector_feature.account_us_west_2["EBS_MALWARE_PROTECTION"]'
+  'aws_guardduty_detector_feature.account_us_west_2["RDS_LOGIN_EVENTS"]'
+  'aws_guardduty_detector_feature.account_us_west_2["LAMBDA_NETWORK_LOGS"]'
+  'aws_guardduty_detector_feature.account_us_west_2["RUNTIME_MONITORING"]'
   "aws_account_alternate_contact.operations[0]"
   "aws_account_alternate_contact.security[0]"
 )
@@ -115,11 +124,15 @@ if [[ -n "${ACCOUNT_BASELINE_SECRETS:-}" ]]; then
 fi
 
 # The EventBridge rules each environment tree declares to route GuardDuty
-# findings to its own alarm topic. Both must exist before the detector does, so
-# the first finding reaches a person rather than only the console.
+# findings to its own alarm topic, as "<rule> <region>": a detector publishes
+# to its own region's event bus only, so each region's detector has its own
+# rule there. All must exist before the detectors do, so the first finding
+# reaches a person rather than only the console.
 GUARDDUTY_ROUTES=(
-  "footbag-staging-guardduty-findings"
-  "footbag-production-guardduty-findings"
+  "footbag-staging-guardduty-findings us-east-1"
+  "footbag-production-guardduty-findings us-east-1"
+  "footbag-staging-guardduty-findings-usw2 us-west-2"
+  "footbag-production-guardduty-findings-usw2 us-west-2"
 )
 
 TF_BIN="${TERRAFORM_APPLY_BIN:-terraform}"
@@ -162,11 +175,12 @@ Dry run. A real run would, in this order:
           both runtime trusts for comparison afterwards.
   step 2  plan terraform/shared into a mode-600 file shredded on every exit
           path; refuse unless the plan only creates the public-access block,
-          the password policy, the Access Analyzer and the GuardDuty detector
-          and its features, and changes nothing else; take a typed APPLY;
-          apply that exact plan. A plan with nothing to do skips the apply.
-          With --enable-guardduty, first refuse unless both environments'
-          finding rules are ENABLED, and write enable_guardduty = true to the
+          the password policy, the Access Analyzers and the GuardDuty detectors
+          in both regions and their features, and changes nothing else; take a
+          typed APPLY; apply that exact plan. A plan with nothing to do skips
+          the apply. Whenever the detectors are on, first refuse unless both
+          environments' finding rules are ENABLED in both regions. With
+          --enable-guardduty, also write enable_guardduty = true to the
           shared values file after the typed APPLY. With
           --enable-alternate-contacts, first refuse unless the shared secrets
           file assigns both contacts, and write
@@ -179,6 +193,13 @@ PLAN
   exit 0
 fi
 
+# One closing report from here on: every refusal, the plan's scope, the apply
+# and both proofs are listed once at the end, the verifier's own findings in
+# step 3 included. The library owns the exit and signal traps, so the plan's
+# shredding below is a registered cleanup.
+# shellcheck source=lib/closing-report.sh
+source "${REPO_ROOT}/scripts/lib/closing-report.sh"
+
 # Everything past the dry run reaches the account. Settled and proved once here,
 # and refused to anything but the directly authenticated operator, because the
 # shared tree's state is out of every other identity's reach and a run started
@@ -187,8 +208,9 @@ fi
 source "${REPO_ROOT}/scripts/lib/aws-profile.sh"
 # shellcheck source=lib/aws-identity.sh
 source "${REPO_ROOT}/scripts/lib/aws-identity.sh"
-aws_profile_ensure || exit 1
-aws_identity_require_direct_user "$FOOTBAG_OPERATOR_USER" || exit 1
+aws_profile_ensure || cr_die "no AWS identity could be settled; nothing was planned or applied"
+aws_identity_require_direct_user "$FOOTBAG_OPERATOR_USER" \
+  || cr_die "this run is not acting as the ${FOOTBAG_OPERATOR_USER} user; nothing was planned or applied"
 
 # ── Turning on GuardDuty ─────────────────────────────────────────────────────
 #
@@ -209,40 +231,45 @@ TFVARS_NEW=""
 GATES=()
 if (( ENABLE_GUARDDUTY || ENABLE_CONTACTS )); then
   [[ -e "$TFVARS" ]] || {
-    echo "REFUSING: ${TFVARS} does not resolve; the private operations checkout" >&2
-    echo "  must be present. Nothing was planned or applied." >&2
-    exit 1
+    cr_die "REFUSING: ${TFVARS} does not resolve; the private operations checkout must be present. Nothing was planned or applied."
   }
 fi
 if (( ENABLE_CONTACTS )); then
   for contact in alternate_contact_operations alternate_contact_security; do
     if ! grep -qE "^[[:space:]]*${contact}[[:space:]]*=" "$SECRETS" 2>/dev/null; then
-      echo "REFUSING: ${SECRETS} assigns no ${contact}. Add it there, naming the" >&2
-      echo "  ops-alert group's address, then run this again. Nothing was planned or applied." >&2
-      exit 1
+      cr_die "REFUSING: ${SECRETS} assigns no ${contact}. Add it there, naming the ops-alert group's address, then run this again. Nothing was planned or applied."
     fi
     echo "Contact value present: ${contact}"
   done
   GATES+=(enable_account_alternate_contacts)
 fi
-if (( ENABLE_GUARDDUTY )); then
-  for rule in "${GUARDDUTY_ROUTES[@]}"; do
+# The routes are proved whenever the detectors are on, not only on the run that
+# turns them on: with the gate line already set, a plain run is what creates a
+# detector added to the tree later, such as the backup region's.
+GUARDDUTY_ON="$ENABLE_GUARDDUTY"
+if [[ -r "$TFVARS" ]] && grep -qE '^[[:space:]]*enable_guardduty[[:space:]]*=[[:space:]]*true[[:space:]]*$' "$TFVARS"; then
+  GUARDDUTY_ON=1
+fi
+if (( GUARDDUTY_ON )); then
+  for route in "${GUARDDUTY_ROUTES[@]}"; do
+    rule="${route% *}"
+    rule_region="${route##* }"
     rule_state=""
-    if ! rule_state="$("$AWS_BIN" events describe-rule --name "$rule" \
+    if ! rule_state="$("$AWS_BIN" events describe-rule --name "$rule" --region "$rule_region" \
       --query State --output text 2>&1)"; then
-      echo "REFUSING: could not read the EventBridge rule ${rule}: ${rule_state}" >&2
+      cr_error "REFUSING: could not read the EventBridge rule ${rule} (${rule_region}): ${rule_state}"
       echo "  Apply that environment's tree with scripts/terraform-apply.sh first," >&2
       echo "  staging before production, so a finding has somewhere to go." >&2
       echo "  Nothing was planned or applied." >&2
       exit 1
     fi
     if [[ "$rule_state" != "ENABLED" ]]; then
-      echo "REFUSING: the EventBridge rule ${rule} is ${rule_state}, not ENABLED." >&2
-      echo "  Nothing was planned or applied." >&2
-      exit 1
+      cr_die "REFUSING: the EventBridge rule ${rule} is ${rule_state}, not ENABLED. Nothing was planned or applied."
     fi
-    echo "Finding route in place: ${rule}"
+    echo "Finding route in place: ${rule} (${rule_region})"
   done
+fi
+if (( ENABLE_GUARDDUTY )); then
   GATES+=(enable_guardduty)
 fi
 if (( ${#GATES[@]} )); then
@@ -273,23 +300,21 @@ fi
 # a file that a plain re-run plans the same way.
 write_gate_lines() {
   [[ -n "$TFVARS_NEW" ]] || return 0
-  printf '%s\n' "$TFVARS_NEW" > "$TFVARS"
+  printf '%s\n' "$TFVARS_NEW" | tfvars_replace "$TFVARS"
   local gate
   for gate in "${GATES[@]}"; do
     if ! grep -qE "^${gate} = true$" "$TFVARS"; then
-      echo "ERROR: wrote ${TFVARS} but it does not read back ${gate} = true." >&2
-      echo "       Nothing was applied." >&2
-      exit 1
+      cr_die "wrote ${TFVARS} but it does not read back ${gate} = true. Nothing was applied."
     fi
     echo "Wrote ${gate} = true to ${TFVARS}."
   done
   TFVARS_NEW=""
 }
 
-command -v jq >/dev/null 2>&1 || { echo "ERROR: jq is needed to read the plan." >&2; exit 1; }
+command -v jq >/dev/null 2>&1 || cr_die "jq is needed to read the plan."
 
 # The plan is written to a mode-600 file under a literal /tmp path and shredded
-# by a trap on EXIT, INT and TERM. A saved plan is a zip carrying a full copy of
+# by a registered cleanup on every exit, interrupts included. A saved plan is a zip carrying a full copy of
 # state, so left behind by a failure it is a durable copy of every resolved
 # value that no credential scan can see into.
 TF_PLAN=""
@@ -298,7 +323,7 @@ cleanup_plan() {
   [ -e "${TF_PLAN}" ] || return 0
   shred -u "${TF_PLAN}" 2>/dev/null || rm -f "${TF_PLAN}" 2>/dev/null || true
 }
-trap cleanup_plan EXIT INT TERM
+cr_cleanup cleanup_plan
 
 # ── Step 1: the controls as they stand, and the baseline ─────────────────────
 
@@ -314,17 +339,12 @@ echo ""
 save_out=""
 if ! save_out="$(bash "$VERIFIER" --save)"; then
   printf '%s\n' "$save_out"
-  echo "ERROR: could not save the baseline, so the run could not prove afterwards" >&2
-  echo "       that footbag-operator and the runtime trusts did not move." >&2
-  echo "       Nothing was planned or applied." >&2
-  exit 1
+  cr_die "could not save the baseline, so the run could not prove afterwards that footbag-operator and the runtime trusts did not move. Nothing was planned or applied."
 fi
 printf '%s\n' "$save_out"
 BASELINE_FILE="$(sed -n 's/^Saved .* to \(.*\)$/\1/p' <<<"$save_out" | tail -1)"
 if [[ -z "$BASELINE_FILE" || ! -r "$BASELINE_FILE" ]]; then
-  echo "ERROR: the verifier reported no readable baseline file, so there would be" >&2
-  echo "       nothing to compare against. Nothing was planned or applied." >&2
-  exit 1
+  cr_die "the verifier reported no readable baseline file, so there would be nothing to compare against. Nothing was planned or applied."
 fi
 echo ""
 
@@ -336,8 +356,7 @@ TF_PLAN="$(mktemp /tmp/footbag-account-baseline-plan.XXXXXX)"
 chmod 600 "$TF_PLAN"
 
 if ! "$TF_BIN" -chdir="$TF_DIR" plan -input=false ${TF_PLAN_VARS[@]+"${TF_PLAN_VARS[@]}"} -out="$TF_PLAN"; then
-  echo "ERROR: terraform plan failed for the shared tree. Nothing was applied." >&2
-  exit 1
+  cr_die "terraform plan failed for the shared tree. Nothing was applied."
 fi
 
 # Every change the plan would make, as "<address> <actions>". Read as JSON rather
@@ -346,7 +365,7 @@ fi
 plan_json=""
 if ! plan_json="$("$TF_BIN" -chdir="$TF_DIR" show -json "$TF_PLAN" 2>&1)"; then
   echo "" >&2
-  echo "REFUSING: could not read the plan as JSON, so the scope check could not" >&2
+  cr_error "REFUSING: could not read the plan as JSON, so the scope check could not run"
   echo "  run. Refusing rather than assuming the plan holds only this change." >&2
   echo "  terraform show said: ${plan_json}" >&2
   exit 1
@@ -359,9 +378,7 @@ if ! changes="$(jq -r '
     | .[] | "\(.address) \(.change.actions | join(","))"
   ' <<<"$plan_json" 2>/dev/null)"; then
   echo "" >&2
-  echo "REFUSING: the plan JSON could not be parsed, so the scope check did not" >&2
-  echo "  complete. Refusing rather than assuming the plan holds only this change." >&2
-  exit 1
+  cr_die "REFUSING: the plan JSON could not be parsed, so the scope check did not complete. Refusing rather than assuming the plan holds only this change."
 fi
 
 unexpected=""
@@ -378,7 +395,7 @@ done <<<"$changes"
 
 if [[ -n "$unexpected" ]]; then
   echo "" >&2
-  echo "REFUSING: the shared-tree plan carries changes beyond the account baseline:" >&2
+  cr_error "REFUSING: the shared-tree plan carries changes beyond the account baseline"
   printf '%s' "$unexpected" >&2
   echo "" >&2
   echo "  This script applies the baseline creates and nothing else, because" >&2
@@ -401,14 +418,11 @@ else
   printf '%s\n' "$changes" | sed 's/^/  /'
   echo ""
   if ! confirm_from_tty "Type 'APPLY' to apply the account baseline shown above: " "APPLY"; then
-    echo "Aborted before terraform apply. Nothing was changed." >&2
-    exit 1
+    cr_die "Aborted before terraform apply. Nothing was changed."
   fi
   write_gate_lines
   if ! "$TF_BIN" -chdir="$TF_DIR" apply -input=false "$TF_PLAN"; then
-    echo "ERROR: terraform apply failed for the shared tree. Run this script again:" >&2
-    echo "       the next plan starts from whatever the apply left." >&2
-    exit 1
+    cr_die "terraform apply failed for the shared tree. Run this script again: the next plan starts from whatever the apply left."
   fi
   echo ""
 fi
@@ -421,21 +435,16 @@ echo "-- step 3: the account baseline after the apply --"
 echo ""
 if ! bash "$VERIFIER"; then
   echo "" >&2
-  echo "ERROR: the account still reports findings after the apply, so the baseline" >&2
-  echo "       is not in place. Read the FAIL lines above. Run this again once" >&2
-  echo "       fixed; a plan with nothing left to do goes straight to the proof." >&2
-  exit 1
+  cr_die "the account still reports findings after the apply, so the baseline is not in place. Read the FAIL lines above. Run this again once fixed; a plan with nothing left to do goes straight to the proof."
 fi
 echo ""
 if ! bash "$VERIFIER" --compare "$BASELINE_FILE"; then
   echo "" >&2
-  echo "ERROR: footbag-operator or a runtime trust differs from the baseline" >&2
-  echo "       saved before the apply. This apply should touch neither; read the" >&2
-  echo "       differences above before doing anything else. Baseline:" >&2
-  echo "       ${BASELINE_FILE}" >&2
-  exit 1
+  cr_die "footbag-operator or a runtime trust differs from the baseline saved before the apply. This apply should touch neither; read the differences above before doing anything else. Baseline: ${BASELINE_FILE}"
 fi
 echo ""
 echo "Done. The public-access block, the password policy, the Access Analyzer and"
 echo "the GuardDuty detector are in place, and footbag-operator and both runtime"
 echo "trusts are unchanged."
+cr_proved "the account baseline is in place (the verifier reports no findings), and footbag-operator and both runtime trusts match the baseline saved before the apply"
+cr_finish

@@ -16,9 +16,12 @@
  */
 import { describe, it, expect } from 'vitest';
 import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
+import { spawnAtTerminal } from '../fixtures/ptySession';
+import { createScratchDir } from '../fixtures/scratchDir';
 
 const SCRIPT = join(process.cwd(), 'scripts/rehearse-bulk-send.sh');
 
@@ -179,5 +182,138 @@ describe('the dry run', () => {
   it('counts a final short pass rather than dropping it', () => {
     const res = dry(['--count', '11', '--batch', '5']);
     expect(res.stdout).toContain('11 in 3 pass(es) of 5');
+  });
+});
+
+// A real run, driven at a terminal against stand-ins for Terraform and the AWS
+// CLI: the sender and configuration set come from the stand-in Terraform, every
+// send lands in a call log, and a chosen address can be made to fail as a
+// throttle would. Nothing real is reached.
+describe('a real run against stand-ins', () => {
+  const dir = createScratchDir('rehearse-bulk-send');
+  const bin = join(dir, 'bin');
+  const calls = join(dir, 'calls.log');
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, 'aws'), [
+    '#!/usr/bin/env bash',
+    'printf "%s\\n" "$*" >> "$STUB_CALLS"',
+    'case "$*" in',
+    '  *"sts get-caller-identity"*) echo "arn:aws:sts::111122223333:assumed-role/footbag-production-runtime/s"; exit 0 ;;',
+    'esac',
+    'if [[ -n "${STUB_FAIL_TO:-}" && "$*" == *"ToAddresses=${STUB_FAIL_TO}"* ]]; then',
+    '  echo "An error occurred (Throttling) when calling the SendEmail operation: Maximum sending rate exceeded." >&2; exit 254',
+    'fi',
+    'if [[ -n "${STUB_FAIL_RAW:-}" && "$*" == *"send-raw-email"* ]]; then',
+    '  echo "An error occurred (AccessDenied) when calling the SendRawEmail operation: not authorized" >&2; exit 254',
+    'fi',
+    // The CLI prints None for a --query that matched nothing, and exits zero.
+    'if [[ -n "${STUB_NO_ID_TO:-}" && "$*" == *"ToAddresses=${STUB_NO_ID_TO}"* ]]; then echo "None"; exit 0; fi',
+    'if [[ -n "${STUB_NO_ID_RAW:-}" && "$*" == *"send-raw-email"* ]]; then echo ""; exit 0; fi',
+    'echo "0100018f-stub-$RANDOM"',
+  ].join('\n'), { mode: 0o755 });
+  writeFileSync(join(bin, 'terraform'), [
+    '#!/usr/bin/env bash',
+    'case "$*" in',
+    '  *ses_sender_identity*) echo "interim-sender@example.org" ;;',
+    '  *ses_configuration_set_bulk*) echo "footbag-production-bulk" ;;',
+    '  *) echo "unexpected terraform call: $*" >&2; exit 1 ;;',
+    'esac',
+  ].join('\n'), { mode: 0o755 });
+
+  const quote = (w: string) => `'${w.replace(/'/g, `'\\''`)}'`;
+  const real = (args: string[], typed: string[], extraEnv: Record<string, string> = {}) => {
+    rmSync(calls, { force: true });
+    const env = {
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH}`,
+      REHEARSE_BULK_SEND_AWS_BIN: join(bin, 'aws'),
+      REHEARSE_BULK_SEND_TERRAFORM_BIN: join(bin, 'terraform'),
+      STUB_CALLS: calls,
+      ...extraEnv,
+    };
+    const inner = ['bash', SCRIPT, '--target', 'production', ...args].map(quote).join(' ');
+    const res = spawnAtTerminal(inner, { env, cwd: process.cwd(), typed: typed.map((a) => `${a}\n`).join('') });
+    const log = existsSync(calls) ? readFileSync(calls, 'utf-8').trim().split('\n').filter(Boolean) : [];
+    return {
+      status: res.status,
+      out: `${res.stdout}${res.stderr}`.replace(/\r/g, ''),
+      sends: log.filter((c) => /ses send-(raw-)?email/.test(c)),
+    };
+  };
+
+  it('fails the run when any send fails, naming the provider error', () => {
+    // An operator reading the result with exit 0 after a throttle would take
+    // the account's send rate as proved when it was refused.
+    const r = real(['--count', '3', '--batch', '5'], ['APPLY'], { STUB_FAIL_TO: 'success+0002@simulator.amazonses.com' });
+    expect(r.sends.length, r.out).toBe(3);
+    expect(r.status, r.out).not.toBe(0);
+    expect(r.out).toMatch(/Maximum sending rate exceeded/);
+    // The closing report must not tell the operator every send was accepted
+    // when one of them was refused.
+    expect(r.out).not.toMatch(/SES accepted all/);
+  });
+
+  it('fails a send that exits zero without a message id, and claims no acceptance for it', () => {
+    // The message id is the proof SES took the message; an exit status alone
+    // would count a send that returned None as accepted.
+    const r = real(['--count', '3', '--batch', '5'], ['APPLY'], { STUB_NO_ID_TO: 'success+0002@simulator.amazonses.com' });
+    expect(r.sends.length, r.out).toBe(3);
+    expect(r.status, r.out).not.toBe(0);
+    expect(r.out).toMatch(/SES returned no message id for the send to success\+0002@simulator\.amazonses\.com/);
+    expect(r.out).not.toMatch(/SES accepted all/);
+  });
+
+  it('fails the raw probe when it exits zero without a message id', () => {
+    // A raw send with no id proves no SendRawEmail grant; passing it would
+    // leave the first real broadcast to find the gap.
+    const r = real(['--count', '1', '--raw-probe'], ['APPLY'], { STUB_NO_ID_RAW: '1' });
+    expect(r.status, r.out).not.toBe(0);
+    expect(r.out).toMatch(/SES returned no message id for the raw-MIME probe/);
+    expect(r.out).not.toMatch(/SES accepted the raw-MIME probe/);
+  });
+
+  it('fails the run when the raw probe fails even though every simple send worked', () => {
+    // A missing SendRawEmail grant is what the probe exists to find; a zero
+    // exit would leave the first real broadcast to find it instead.
+    const r = real(['--count', '2', '--raw-probe'], ['APPLY'], { STUB_FAIL_RAW: '1' });
+    expect(r.status, r.out).not.toBe(0);
+    expect(r.out).toMatch(/not authorized/);
+  });
+
+  it('passes a clean run with every send accepted', () => {
+    // Beside the refusals: a run that sent everything ends zero, so the
+    // failure cases above fail for their own reason and not for every run.
+    const r = real(['--count', '2', '--raw-probe'], ['APPLY']);
+    expect(r.status, r.out).toBe(0);
+    expect(r.sends.length).toBe(3);
+    // The acceptance claim the refusals above withhold is made here.
+    expect(r.out).toMatch(/SES accepted all 2 simulator send\(s\)/);
+    expect(r.out).toMatch(/SES accepted the raw-MIME probe/);
+  });
+
+  it('sends nothing unless the operator types APPLY', () => {
+    // Real mail billed to the account would otherwise go out on a mistyped
+    // command, with nobody having read the plan.
+    const r = real(['--count', '2'], ['no']);
+    expect(r.sends, r.out).toEqual([]);
+    expect(r.status).not.toBe(0);
+  });
+
+  it('points the feedback check at the recorded feedback events, not at audit rows', () => {
+    // Simulator addresses match no member, so no audit row is written for
+    // them: an operator following an audit query would read a working feed as
+    // broken.
+    const r = real(['--count', '1', '--scenario', 'bounce'], ['APPLY']);
+    expect(r.out).not.toMatch(/FROM audit_entries/);
+    expect(r.out).toMatch(/host-diagnostics\.sh --target production/);
+    expect(r.out).toMatch(/ses-bounces --since/);
+  });
+
+  it('says on stderr when stand-ins replace Terraform and the AWS CLI', () => {
+    // A stubbed run proves nothing about the estate; saying so stops its
+    // output being read as a real rehearsal.
+    const r = real(['--count', '1'], ['APPLY']);
+    expect(r.out).toMatch(/REHEARSE_BULK_SEND_AWS_BIN/);
+    expect(r.out).toMatch(/REHEARSE_BULK_SEND_TERRAFORM_BIN/);
   });
 });

@@ -267,6 +267,28 @@ resource "aws_cloudwatch_event_target" "access_analyzer_findings_us_west_2_to_al
   arn       = aws_sns_topic.alarms_us_west_2.arn
 }
 
+# The backup region's GuardDuty detector publishes its findings to that region's
+# event bus only, so its rule sits there, with the same severity filter as the
+# account region's, and delivers to that region's topic.
+resource "aws_cloudwatch_event_rule" "guardduty_findings_us_west_2" {
+  provider    = aws.us_west_2
+  name        = "${local.prefix}-guardduty-findings-usw2"
+  description = "High and critical GuardDuty findings in the backup region, delivered to its alarm topic"
+
+  event_pattern = jsonencode({
+    source        = ["aws.guardduty"]
+    "detail-type" = ["GuardDuty Finding"]
+    detail        = { severity = [{ numeric = [">=", 7] }] }
+  })
+}
+
+resource "aws_cloudwatch_event_target" "guardduty_findings_us_west_2_to_alarms" {
+  provider  = aws.us_west_2
+  rule      = aws_cloudwatch_event_rule.guardduty_findings_us_west_2.name
+  target_id = "alarms-usw2-topic"
+  arn       = aws_sns_topic.alarms_us_west_2.arn
+}
+
 resource "aws_sns_topic_subscription" "alarm_email" {
   topic_arn = aws_sns_topic.alarms.arn
   protocol  = "email"
@@ -330,6 +352,67 @@ locals {
   # critical one also sends both to the critical topic.
   warning_alarm_actions  = [aws_sns_topic.alarms.arn]
   critical_alarm_actions = [aws_sns_topic.alarms.arn, aws_sns_topic.alarms_critical.arn]
+}
+
+# ── Alarms that must outlive the application key ─────────────────────────────
+# The main and critical topics are encrypted with the application key, so a
+# disabled key stops them publishing. The alarm that reports the key disabled,
+# and the one that reports the alarm path changed, also publish here, to a topic
+# holding no customer key, so neither can be silenced by the change it reports.
+# It carries only those alarms' notices, which quote AWS event names and no
+# member data, the same reason the recovery-region topic holds no key.
+resource "aws_sns_topic" "alarms_keyless" {
+  name = "${local.prefix}-alarms-keyless"
+}
+
+resource "aws_sns_topic_policy" "alarms_keyless" {
+  arn = aws_sns_topic.alarms_keyless.arn
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "OwnerFullAccess"
+        Effect    = "Allow"
+        Principal = { AWS = "arn:aws:iam::${var.aws_account_id}:root" }
+        Action    = local.sns_owner_actions
+        Resource  = aws_sns_topic.alarms_keyless.arn
+      },
+      {
+        Sid       = "AllowCloudWatchPublish"
+        Effect    = "Allow"
+        Principal = { Service = "cloudwatch.amazonaws.com" }
+        Action    = "SNS:Publish"
+        Resource  = aws_sns_topic.alarms_keyless.arn
+        Condition = {
+          StringEquals = {
+            "AWS:SourceAccount" = var.aws_account_id
+          }
+        }
+      }
+    ]
+  })
+}
+
+resource "aws_sns_topic_subscription" "alarm_email_keyless" {
+  topic_arn = aws_sns_topic.alarms_keyless.arn
+  protocol  = "email"
+  endpoint  = var.alarm_email
+
+  lifecycle {
+    replace_triggered_by = [terraform_data.alarm_email_generation]
+  }
+}
+
+resource "aws_sns_topic_subscription" "alarm_ops_alert_keyless" {
+  count     = var.ops_alert_email != "" ? 1 : 0
+  topic_arn = aws_sns_topic.alarms_keyless.arn
+  protocol  = "email"
+  endpoint  = var.ops_alert_email
+
+  lifecycle {
+    replace_triggered_by = [terraform_data.alarm_email_generation]
+  }
 }
 
 # A second destination, beside the account's own mailbox rather than instead of

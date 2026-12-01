@@ -115,6 +115,13 @@ if [[ -n "$WAIT_MINUTES" ]]; then
   [[ "$ACTION" == status ]] || { echo "ERROR: --wait-minutes goes with the status action only" >&2; exit 2; }
   [[ "$WAIT_MINUTES" =~ ^[1-9][0-9]*$ ]] || { echo "ERROR: --wait-minutes takes a whole number of minutes" >&2; exit 2; }
 fi
+# The token is a live admin credential, so stdout, which a wrapper, a CI log or
+# an agent transcript may be capturing, carries it only for the suite's stand-in.
+if [[ "$PRINT_TO_STDOUT" == "yes" && -z "${ADMIN_BOOTSTRAP_AWS_BIN:-}" ]]; then
+  echo "ERROR: --print-to-stdout is a test seam and needs ADMIN_BOOTSTRAP_AWS_BIN set." >&2
+  exit 2
+fi
+
 POLL_SECS="${ADMIN_BOOTSTRAP_POLL_SECS:-15}"
 [[ -n "${ADMIN_BOOTSTRAP_POLL_SECS:-}" ]] && echo "NOTE: ADMIN_BOOTSTRAP_POLL_SECS='${POLL_SECS}' replaces the wait between checks; this run proves nothing about the account." >&2
 [[ "$POLL_SECS" =~ ^[0-9]+$ ]] || { echo "ERROR: ADMIN_BOOTSTRAP_POLL_SECS must be a whole number" >&2; exit 2; }

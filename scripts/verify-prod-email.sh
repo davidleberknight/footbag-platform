@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Production email send-path validation. Sends through live SES to the AWS
 # mailbox simulator (reputation-safe: the success simulator address never bounces
-# and is not a real recipient) and, optionally, to one operator-supplied real
-# inbox for an end-to-end deliverability + DKIM confirmation.
+# and is not a real recipient) and proves each send by the MessageId SES returns,
+# and signing by the identity's DKIM status.
 #
+# --inbox <address> also sends one message to that address, proved like every
+# other send by the MessageId SES returns.
 # A real --inbox can be any address: with production access on the account, SES
 # does not require the recipient to be a verified identity.
 #
@@ -15,6 +17,22 @@
 # prove. Needs the credential file on stdin, host sudo-password first line, per
 # the wire pattern in scripts/lib/host-env-remote.sh.
 #
+# With --suppression-proof, also proves hard-bounce suppression in the
+# application: a disposable member on a fresh labelled bounce-simulator address
+# is created and onboarded on the host, a bounce is sent to it directly through
+# SES, and the host then reads the member's email status, its subscription rows
+# and the audit entry naming it, proves the next routine send to it is withheld,
+# and deletes the member. Needs the credential file on stdin, as --outbox does.
+#
+# With --dmarc-alignment, sends nothing and asks nothing: it reads whether mail
+# from the sender passes DMARC, from SES and the published policy rather than
+# from a received message. The sender must be authorised through the domain
+# identity (after the sender cutover), that identity's DKIM must read SUCCESS
+# with signing on, and _dmarc.<domain> must serve exactly one record with a
+# policy, read from 8.8.8.8. A healthy custom bounce domain under the same
+# domain is reported as SPF alignment too. Test seam: FOOTBAG_DIG_BIN replaces
+# dig, announced on stderr.
+#
 # Production is reached only as the shared footbag account, so that file is:
 #
 #   shared footbag account:  ~/AWS/AWS_OPERATOR_PRODUCTION.txt
@@ -23,12 +41,6 @@
 #
 #   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/verify-prod-email.sh \
 #       --profile <p> --outbox --inbox <addr>
-#
-# --inbox-from-tty asks for the inbox at the terminal instead of taking it as an
-# argument, for a caller (the readiness sitting) whose commands are committed:
-# the operations mailbox is vault material, so it is typed, never written into a
-# command. An empty answer is refused, since the check would then prove arrival
-# nowhere.
 #
 # Two principals, each doing one job. --profile is the principal production
 # sends as, the runtime role, and every send goes through it, because a send
@@ -66,10 +78,11 @@ REGION="us-east-1"             # SES identity region
 SIMULATOR="success@simulator.amazonses.com"
 BOUNCE_SIMULATOR="bounce@simulator.amazonses.com"
 INBOX=""
-INBOX_FROM_TTY=0
 PROFILE=""
 READ_PROFILE=""
 BOUNCE_PROBE=0
+DMARC_ALIGNMENT=0
+SUPPRESSION_PROOF=0
 OUTBOX=0
 OUTBOX_TIMEOUT_SECONDS=""
 # This script validates production and nothing else, so its host is production's
@@ -77,7 +90,8 @@ OUTBOX_TIMEOUT_SECONDS=""
 HOST_ALIAS="footbag-production"
 
 usage() {
-  echo "Usage: $0 --profile <aws-profile> --read-profile <aws-profile> [--sender <address>] [--inbox <address> | --inbox-from-tty] [--bounce-probe] [--outbox [--outbox-timeout-seconds <n>]] [--yes]" >&2
+  echo "Usage: $0 --profile <aws-profile> --read-profile <aws-profile> [--sender <address>] [--inbox <address>] [--bounce-probe] [--outbox [--outbox-timeout-seconds <n>]] [--suppression-proof] [--yes]" >&2
+  echo "       $0 --profile <aws-profile> --read-profile <aws-profile> --dmarc-alignment" >&2
 }
 
 while [[ $# -gt 0 ]]; do
@@ -86,15 +100,24 @@ while [[ $# -gt 0 ]]; do
     --read-profile) READ_PROFILE="$2"; shift 2 ;;
     --sender) SENDER="$2"; shift 2 ;;
     --inbox) INBOX="$2"; shift 2 ;;
-    --inbox-from-tty) INBOX_FROM_TTY=1; shift ;;
     --yes) ASSUME_YES="yes"; shift ;;
     --bounce-probe) BOUNCE_PROBE=1; shift ;;
     --outbox) OUTBOX=1; shift ;;
     --outbox-timeout-seconds) OUTBOX_TIMEOUT_SECONDS="$2"; shift 2 ;;
+    --dmarc-alignment) DMARC_ALIGNMENT=1; shift ;;
+    --suppression-proof) SUPPRESSION_PROOF=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "unknown arg: $1" >&2; usage; exit 2 ;;
   esac
 done
+
+# The inbox and suppression legs change production's mail state, so --yes,
+# which would answer their typed APPLY in advance, is refused there. The outbox
+# leg keeps it: the pre-cutover checklist runs it behind its own typed APPLY.
+if [[ "$ASSUME_YES" == "yes" ]] && { [[ -n "$INBOX" ]] || (( SUPPRESSION_PROOF )); }; then
+  echo "ERROR: --yes does not carry a production change; it asks at the terminal every time." >&2
+  exit 2
+fi
 
 if [[ -z "$PROFILE" ]]; then
   echo "ERROR: --profile <production-runtime-profile> is required" >&2; exit 2
@@ -102,22 +125,10 @@ fi
 if [[ -z "$READ_PROFILE" ]]; then
   echo "ERROR: --read-profile <operator-profile> is required: the send profile cannot read an SES identity" >&2; exit 2
 fi
-
-if (( INBOX_FROM_TTY )); then
-  if [[ -n "$INBOX" ]]; then
-    echo "ERROR: --inbox and --inbox-from-tty both name the inbox; give one" >&2; exit 2
-  fi
-  # Read from the terminal device, never stdin, which may carry the host
-  # credential for the outbox leg.
-  if ! terminal_present; then
-    echo "ERROR: --inbox-from-tty needs a terminal to ask on" >&2; exit 2
-  fi
-  printf 'Inbox to send the check to (an address you can open now): ' > /dev/tty
-  IFS= read -r INBOX < /dev/tty || INBOX=""
-  INBOX="${INBOX//[[:space:]]/}"
-  if [[ -z "$INBOX" ]]; then
-    echo "ERROR: no inbox was given; nothing was sent" >&2; exit 2
-  fi
+# The alignment read sends nothing, so it takes none of the sending legs: a run
+# that asked for both would read as a send nobody confirmed.
+if (( DMARC_ALIGNMENT )) && { (( OUTBOX || BOUNCE_PROBE || SUPPRESSION_PROOF )) || [[ -n "$INBOX" ]]; }; then
+  echo "ERROR: --dmarc-alignment sends nothing and takes no --outbox, --bounce-probe, --suppression-proof or --inbox" >&2; exit 2
 fi
 
 if [[ -z "$SENDER" ]]; then
@@ -136,7 +147,7 @@ echo "Sender: $SENDER"
 
 # The outbox leg opens a privileged remote session, so its credential is read
 # from stdin before anything else runs: a failure here should cost nothing.
-if (( OUTBOX )); then
+if (( OUTBOX || SUPPRESSION_PROOF )); then
   require_operator_stdin "scripts/verify-prod-email.sh --profile <p> --outbox" \
     "$HOST_ALIAS" production || exit 2
   require_ssh_alias "$HOST_ALIAS" || exit 2
@@ -167,6 +178,25 @@ send_one() {
     --region "$REGION" \
     --profile "$PROFILE" \
     --query MessageId --output text
+}
+
+# send_proved <address> <what>: sends one message and sets SENT_ID to the
+# MessageId SES returned. A refused send ends the run there, claiming nothing:
+# the id is the proof, so a send without one proves nothing.
+# The id is read from stdout alone, as identity_read reads its answers, so a
+# warning the CLI prints beside it is never taken for it; stderr is kept to name
+# the refusal.
+SENT_ID=""
+SEND_ERR="$(mktemp)"
+cr_cleanup rm -f "$SEND_ERR"
+send_proved() {
+  local id
+  # "None" is what the CLI prints, exiting 0, when the query matched nothing.
+  if ! id="$(send_one "$1" 2>"$SEND_ERR")" || [[ ! "$id" =~ ^[A-Za-z0-9-]+$ || "$id" == None ]]; then
+    cr_die "SES refused the send to $2: $(tail -n 1 "$SEND_ERR")"
+  fi
+  echo "  MessageId: ${id}"
+  SENT_ID="$id"
 }
 
 # Fail before sending rather than after: SES refuses an unverified sender with
@@ -263,35 +293,115 @@ else
   esac
 fi
 
+# Whether mail is signed is read from the identity, not from a message's
+# headers. Easy DKIM signs every message from an identity whose status reads
+# SUCCESS with signing on. A sender verified as its own address identity, as
+# production's is until the sender cutover, is signed by SES for amazonses.com,
+# which is correct for that identity; once the sender has no identity of its own
+# it is sent through the domain's, and that domain must sign.
+if [[ "$IDENTITY" == "$SENDER" ]]; then
+  echo "DKIM signing: SES signs for amazonses.com until the sender moves onto the domain identity"
+  cr_unproved "signing for footbag.org: ${SENDER} is still its own address identity, which SES signs for amazonses.com"
+elif ! DKIM="$(identity_read "$IDENTITY" 'DkimAttributes.[Status,SigningEnabled]')"; then
+  cr_error "the DKIM status of identity '$IDENTITY' could not be read as $READ_ARN, so whether mail is signed is not known: $DKIM"
+else
+  read -r DKIM_STATUS DKIM_SIGNING <<< "$DKIM"
+  DKIM_SIGNS="off"
+  [[ "$DKIM_SIGNING" == "True" || "$DKIM_SIGNING" == "true" ]] && DKIM_SIGNS="on"
+  if [[ "$DKIM_STATUS" == "SUCCESS" && "$DKIM_SIGNS" == "on" ]]; then
+    echo "DKIM signing: ${IDENTITY} signs every message (Easy DKIM SUCCESS, signing on)"
+    cr_proved "${IDENTITY} signs every message from ${SENDER}: Easy DKIM SUCCESS, signing on"
+    DKIM_SIGNS_DOMAIN=1
+  else
+    cr_error "DKIM on identity '${IDENTITY}' reads ${DKIM_STATUS}, signing ${DKIM_SIGNS}, so mail from it is not signed for the domain"
+  fi
+fi
+
+# DMARC alignment, read from SES and the published policy rather than from a
+# received message. A message passes DMARC when the domain in its From line
+# matches the domain of a passing DKIM signature (or of a passing SPF check on
+# the envelope sender), and the domain publishes a DMARC record. Easy DKIM on a
+# domain identity signs with that domain, so a sender authorised only through
+# the domain identity, with that identity's DKIM at SUCCESS and signing on, sends
+# mail whose signature aligns with its From line. The healthy custom bounce
+# domain above is the second, SPF route; it aligns when it sits under the same
+# domain. Everything here is a read: this mode sends nothing.
+if (( DMARC_ALIGNMENT )); then
+  FROM_DOMAIN="${SENDER#*@}"
+  echo ""
+  echo "DMARC alignment for mail from ${SENDER}:"
+  if [[ "$IDENTITY" == "$SENDER" ]]; then
+    cr_error "${SENDER} is still its own address identity, so SES signs its mail for amazonses.com, which cannot align with ${FROM_DOMAIN}; run this after the sender moves onto the domain identity"
+  elif [[ "$IDENTITY" != "$FROM_DOMAIN" ]]; then
+    cr_error "${SENDER} is sent through identity ${IDENTITY}, not ${FROM_DOMAIN}, so its signature does not align with its From line"
+  elif (( ${DKIM_SIGNS_DOMAIN:-0} )); then
+    echo "  DKIM: aligned (signed for ${FROM_DOMAIN}, the From domain)"
+    cr_proved "mail from ${SENDER} carries a DKIM signature for ${FROM_DOMAIN}, aligned with its From line"
+  fi
+  case "${MAIL_FROM_DOMAIN:-}:${MAIL_FROM_STATUS:-}" in
+    *.${FROM_DOMAIN}:SUCCESS)
+      echo "  SPF: aligned (envelope sender ${MAIL_FROM_DOMAIN})"
+      cr_proved "the envelope sender ${MAIL_FROM_DOMAIN} sits under ${FROM_DOMAIN}, so SPF aligns as well"
+      ;;
+    *:SUCCESS)
+      cr_error "the custom bounce domain ${MAIL_FROM_DOMAIN} is not under ${FROM_DOMAIN}, so SPF cannot align with the From line"
+      ;;
+    *)
+      echo "  SPF: not aligned (no healthy custom bounce domain); DKIM alone decides"
+      cr_unproved "SPF alignment: no healthy custom bounce domain under ${FROM_DOMAIN}"
+      ;;
+  esac
+  # The policy a receiver reads, from a public resolver rather than the zone's
+  # own servers: what matters is what the world is served.
+  DIG_BIN="${FOOTBAG_DIG_BIN:-dig}"
+  [[ -n "${FOOTBAG_DIG_BIN:-}" ]] \
+    && echo "NOTE: using a stand-in for dig; this run proves nothing about the zone." >&2
+  DMARC_RC=0
+  DMARC_TXT="$("$DIG_BIN" +short +tries=3 +time=3 @8.8.8.8 "_dmarc.${FROM_DOMAIN}" TXT 2>&1)" || DMARC_RC=$?
+  DMARC_TXT="$(tr -d '"' <<< "$DMARC_TXT")"
+  DMARC_RECORDS="$(grep -c '^v=DMARC1' <<< "$DMARC_TXT" || [[ $? == 1 ]])"
+  if (( DMARC_RC != 0 )); then
+    cr_error "the DMARC record for ${FROM_DOMAIN} could not be read from 8.8.8.8: $(tail -n 1 <<< "$DMARC_TXT")"
+  elif [[ "$DMARC_RECORDS" != "1" ]]; then
+    cr_error "_dmarc.${FROM_DOMAIN} serves ${DMARC_RECORDS} DMARC records from 8.8.8.8; receivers apply none unless there is exactly one"
+  elif ! grep -Eq '^v=DMARC1;.*\bp=(none|quarantine|reject)\b' <<< "$DMARC_TXT"; then
+    cr_error "_dmarc.${FROM_DOMAIN} carries no valid policy: $(grep '^v=DMARC1' <<< "$DMARC_TXT")"
+  else
+    echo "  Policy: $(grep '^v=DMARC1' <<< "$DMARC_TXT")"
+    cr_proved "_dmarc.${FROM_DOMAIN} publishes one DMARC record with a policy"
+  fi
+  cr_finish
+fi
+
 # Every check that sends nothing has passed; everything below sends real mail
 # through the production identity, so this is where the operator confirms it.
 echo ""
 echo "About to send REAL email through production SES as ${SENDER}:"
 echo "  to the mailbox simulator (${SIMULATOR})"
 [[ -n "$INBOX" ]] && echo "  to the inbox ${INBOX}"
-(( OUTBOX )) && echo "  through the outbox on ${HOST_ALIAS}, to ${INBOX:-$SIMULATOR}"
+(( OUTBOX )) && echo "  through the outbox on ${HOST_ALIAS}, to ${SIMULATOR}"
 (( BOUNCE_PROBE )) && echo "  to the bounce simulator (${BOUNCE_SIMULATOR})"
+(( SUPPRESSION_PROOF )) && echo "  to a labelled bounce simulator address held by a disposable member it creates on ${HOST_ALIAS}, then deletes"
 if ! confirm_from_tty "Type APPLY to send: " "APPLY"; then
   cr_die "Not confirmed; nothing was sent."
 fi
 
 echo "Sending to mailbox simulator ($SIMULATOR)..."
-echo "  MessageId: $(send_one "$SIMULATOR")"
-cr_proved "a send as ${SENDER} through ${ARN} to the mailbox simulator was accepted"
+send_proved "$SIMULATOR" "the mailbox simulator"
+cr_proved "a send as ${SENDER} through ${ARN} to the mailbox simulator was accepted as MessageId ${SENT_ID}"
 
 if [[ -n "$INBOX" ]]; then
-  echo "Sending to operator inbox ($INBOX)..."
-  echo "  MessageId: $(send_one "$INBOX")"
-  cr_proved "a send to the operator inbox was accepted"
-  cr_unproved "its arrival and headers: the manual checklist below"
+  echo "Sending to ${INBOX}..."
+  send_proved "$INBOX" "$INBOX"
+  cr_proved "a send to ${INBOX} was accepted as MessageId ${SENT_ID}"
 fi
 
 if (( OUTBOX )); then
   # Outbox leg (validation gate G10): enqueue through the application path on
   # the host and watch the worker drain the row to live SES. The recipient is
-  # the operator inbox when one was supplied, else the success simulator,
-  # which proves the chain without an inbox to check.
-  OUTBOX_TO="${INBOX:-$SIMULATOR}"
+  # the success simulator, which proves the chain with no mailbox to read; the
+  # smoke reports the MessageId SES returned for the row.
+  OUTBOX_TO="$SIMULATOR"
   OUTBOX_REMOTE_HALF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/internal/outbox-smoke-remote.sh"
   if [[ ! -r "$OUTBOX_REMOTE_HALF" ]]; then
     cr_die "missing remote half: $OUTBOX_REMOTE_HALF"
@@ -325,29 +435,110 @@ if [[ "$BOUNCE_PROBE" -eq 1 ]]; then
   # published to a topic with no subscriber and dropped.
   probe_sent="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   echo "Sending to bounce simulator ($BOUNCE_SIMULATOR)..."
-  echo "  MessageId: $(send_one "$BOUNCE_SIMULATOR")"
-  echo "  Within a few minutes, the bounce feed should record it. Check with:"
-  echo "    bash scripts/host-diagnostics.sh --target production \\"
-  echo "      ses-bounces --since ${probe_sent}"
-  cr_proved "a send to the bounce simulator was accepted"
-  cr_unproved "the bounce feed recording it: the host diagnostics command above"
+  send_proved "$BOUNCE_SIMULATOR" "the bounce simulator"
+  probe_id="$SENT_ID"
+  cr_proved "a send to the bounce simulator was accepted as MessageId ${probe_id}"
+  # The feed's own record of this probe, matched by the MessageId SES returned,
+  # read on the host for up to five minutes: the bounce comes back through SES,
+  # the topic and the feedback queue, which takes a minute or two. The
+  # diagnostics read the host credential themselves, so stdin is kept from them.
+  DIAGNOSTICS="${VERIFY_PROD_EMAIL_HOST_DIAGNOSTICS:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/host-diagnostics.sh}"
+  [[ -n "${VERIFY_PROD_EMAIL_HOST_DIAGNOSTICS:-}" ]] && echo "NOTE: the bounce feed is read through a stand-in (${DIAGNOSTICS}); this run proves nothing about the host." >&2
+  BOUNCE_WAIT_SECS="${VERIFY_PROD_EMAIL_BOUNCE_WAIT_SECS:-300}"
+  POLL_SECS="${VERIFY_PROD_EMAIL_POLL_SECS:-30}"
+  [[ -n "${VERIFY_PROD_EMAIL_BOUNCE_WAIT_SECS:-}${VERIFY_PROD_EMAIL_POLL_SECS:-}" ]] \
+    && echo "NOTE: the bounce feed is read for ${BOUNCE_WAIT_SECS}s, every ${POLL_SECS}s (test seam)." >&2
+  echo "Reading the bounce feed for the probe, for up to five minutes..."
+  deadline=$(( SECONDS + BOUNCE_WAIT_SECS ))
+  while :; do
+    feed_rc=0
+    feed="$(bash "$DIAGNOSTICS" --target production ses-bounces --since "$probe_sent" < /dev/null 2>&1)" || feed_rc=$?
+    if (( feed_rc == 0 )) && grep -qE "mail=${probe_id}( |$)" <<< "$feed"; then
+      cr_proved "the bounce feed recorded the probe (MessageId ${probe_id})"
+      break
+    fi
+    if (( feed_rc != 0 && feed_rc != 3 )); then
+      cr_error "the bounce feed could not be read (exit ${feed_rc}): ${feed##*$'\n'}"
+      break
+    fi
+    if (( SECONDS >= deadline )); then
+      cr_error "the bounce feed recorded no bounce within 5 minutes of the probe"
+      break
+    fi
+    sleep "$POLL_SECS"
+  done
+fi
+
+if (( SUPPRESSION_PROOF )); then
+  # Hard-bounce suppression in the application, not just the feed. The bounce
+  # probe above proves notifications arrive; it cannot show suppression, which is
+  # a write against a member, because the simulator address matches nobody. So
+  # a disposable member is given a labelled simulator address (a fresh label per
+  # run, since an address already bounced writes nothing new), registered and
+  # onboarded through the application's own entries and subscribed to a list.
+  # A bounce is then sent to that address directly through SES, since the
+  # outbox sends through the adapter stub while email is dark, and the check
+  # reads the three writes the feedback path makes (the member's email status,
+  # the subscription rows, the audit entry naming the member), proves the next
+  # routine send to the member is withheld, and deletes the member through the
+  # account-deletion service. Each half runs in the web container on the host.
+  PROOF_LABEL="suppression-proof-$(date -u +%Y%m%d%H%M%S)-$(( RANDOM % 9000 + 1000 ))"
+  PROOF_ADDRESS="bounce+${PROOF_LABEL}@simulator.amazonses.com"
+  PROOF_REMOTE_HALF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/internal/suppression-proof-remote.sh"
+  PROOF_REPORT_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/closing-report-remote.sh"
+  [[ -r "$PROOF_REMOTE_HALF" ]] || cr_die "missing remote half: $PROOF_REMOTE_HALF"
+  [[ -r "$PROOF_REPORT_LIB" ]] || cr_die "missing remote report library: $PROOF_REPORT_LIB"
+  require_host_ssh_opts || exit 1
+  proof_session() {
+    {
+      printf '%s\n' "$SUDO_PASS"
+      printf 'PROOF_PHASE=%q\n' "$1"
+      printf 'PROOF_ADDRESS=%q\n' "$PROOF_ADDRESS"
+      cat "$PROOF_REPORT_LIB" "$PROOF_REMOTE_HALF"
+    } | "$HOST_SSH_BIN" "${HOST_SSH_OPTS[@]}" "$HOST_ALIAS" 'sudo -k -S -p "" bash'
+  }
+  # The member must never outlive the run. The check deletes it on every
+  # outcome it reaches, but a run can stop before the check finishes: SES
+  # refusing the bounce, an interrupt, a session that never connects, or a
+  # setup cut off part way. So the deletion is registered before setup starts,
+  # and runs at exit unless the check passed, which it does only once it has
+  # deleted the member. Deleting an address that holds no account, or one
+  # already deleted, passes, so running it after a setup that made nothing
+  # costs one session and changes nothing. The registered command names only
+  # this function; the password stays in the variable the session reads.
+  PROOF_DELETED=0
+  proof_cleanup() {
+    (( PROOF_DELETED )) && return 0
+    echo "Deleting the disposable member at ${PROOF_ADDRESS} on ${HOST_ALIAS}, since the check did not..."
+    # A failed deletion is listed as an error by cr_run_marked itself, which
+    # fails the run; returning non-zero here would list it a second time.
+    cr_run_marked "the disposable member's deletion on ${HOST_ALIAS} (its GATE: line says what was deleted)" -- proof_session delete \
+      || return 0
+  }
+  cr_cleanup proof_cleanup
+  echo "Creating the disposable member at ${PROOF_ADDRESS} on ${HOST_ALIAS}..."
+  if ! cr_run_marked "the suppression proof's member setup on ${HOST_ALIAS} (its GATE: line says what was made)" -- proof_session setup; then
+    exit 1
+  fi
+  echo "Sending the bounce to ${PROOF_ADDRESS}..."
+  send_proved "$PROOF_ADDRESS" "the disposable member's bounce address"
+  cr_proved "a bounce to the disposable member's address was accepted as MessageId ${SENT_ID}"
+  echo "Reading the member's suppression on ${HOST_ALIAS}, for up to five minutes..."
+  if ! cr_run_marked "the suppression check on ${HOST_ALIAS} (its GATE: lines name each write read)" -- proof_session check; then
+    exit 1
+  fi
+  PROOF_DELETED=1
+  cr_proved "a hard bounce marked the member bounced, its subscriptions bounced and wrote the audit entry naming it, and the next routine send to it was withheld"
 fi
 
 cat <<'EOF'
 
 Manual confirmation checklist:
-  1. If --inbox was supplied: the message arrived, and its headers show
-     DKIM=pass and SPF=pass. Read the signing DOMAIN before calling it a
-     failure: while production sends under the interim address identity with
-     domain-level signing off, the pass is for amazonses.com, which is correct.
-     It becomes footbag.org at the sender cutover, when sending moves onto the
-     domain identity.
-  2. An email-gated production page (e.g. /register/check-email after a real
+  1. An email-gated production page (e.g. /register/check-email after a real
      registration) renders the standard "check your email" copy with NO in-page
      preview card. The preview card is a development and staging affordance
      only; production must never render it.
-  3. Bounce and complaint suppression wiring: run with --bounce-probe to
-     exercise the full SES -> SNS -> feedback-queue loop with a reputation-safe
-     synthetic bounce, then check the audit query the probe prints.
+  2. Bounce and complaint suppression wiring: --bounce-probe proves the full
+     SES -> SNS -> feedback-queue loop with a reputation-safe synthetic bounce.
 EOF
 cr_finish

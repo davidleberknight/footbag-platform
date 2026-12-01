@@ -26,6 +26,7 @@ import { join } from 'node:path';
 import { createScratchDir, removeScratch } from '../fixtures/scratchDir';
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
 import { spawnAtTerminal } from '../fixtures/ptySession';
+import { awsIdentityStubEnv } from '../fixtures/awsIdentityStub';
 
 let dir: string;
 let repo: string;
@@ -109,9 +110,14 @@ case "$1" in
     file_value "$name"
     ;;
   output)
-    # The staging tree's static address, read by the production host-key gate.
+    # The staging tree's static address, read by the production host-key gate,
+    # and the production distribution's id and name, read by the origin gates.
     if [[ -n "\${STUB_OUTPUT_RC:-}" ]]; then echo "Error: stub output failure" >&2; exit "$STUB_OUTPUT_RC"; fi
-    printf '%s' "\${STUB_STAGING_IP:-192.0.2.20}"
+    case "\${!#}" in
+      cloudfront_distribution_id) printf '%s' "\${STUB_DIST_ID-E2EXAMPLE0DIST}" ;;
+      cloudfront_domain) printf '%s' "\${STUB_CF_DOMAIN-d1234abcdef8.cloudfront.net}" ;;
+      *) printf '%s' "\${STUB_STAGING_IP:-192.0.2.20}" ;;
+    esac
     ;;
 esac
 `;
@@ -139,6 +145,53 @@ echo "aws $*" >> "$STUB_CALLS"
 if [[ -n "\${STUB_AWS_RC:-}" ]]; then
   echo "An error occurred (AccessDenied) when calling the $2 operation: stub denied" >&2
   exit "$STUB_AWS_RC"
+fi
+# The live distribution: the lightsail-origin protocol (STUB_ORIGIN_POLICY),
+# its deployment status (STUB_DIST_STATUS), and the deploy wait (STUB_WAIT_RC),
+# each answering only the distribution id Terraform publishes.
+if [[ "$1" == cloudfront ]]; then
+  id=""; prev=""
+  for a in "$@"; do [[ "$prev" == --id ]] && id="$a"; prev="$a"; done
+  [[ "$id" == "\${STUB_DIST_ID-E2EXAMPLE0DIST}" ]] || { echo "An error occurred (NoSuchDistribution): stub has no $id" >&2; exit 254; }
+  case "$2" in
+    get-distribution-config) echo "\${STUB_ORIGIN_POLICY:-https-only}" ;;
+    get-distribution) echo "\${STUB_DIST_STATUS:-Deployed}" ;;
+    wait) [[ -n "\${STUB_WAIT_RC:-}" ]] && { echo "Waiter DistributionDeployed failed: Max attempts exceeded" >&2; exit "$STUB_WAIT_RC"; }; exit 0 ;;
+  esac
+  exit 0
+fi
+# The origin certificate's readings over a window, as CloudWatch returns them:
+# periods align to the clock, so a three-hour window can come back as two
+# buckets, each with its own Minimum, listed in STUB_CERT_POINTS in the order
+# CloudWatch happens to give. The stub answers the two queries a caller could
+# ask: the lowest across every bucket, or the first bucket alone. Anything but
+# the metric in STUB_PRESENT, the alarm's three hours and the Minimum statistic
+# answers None, as asking the wrong window or statistic would.
+if [[ "$2" == get-metric-statistics ]]; then
+  key="" s="" e="" p="" ns="" m="" st="" q=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --region) key="$2:$key"; shift 2 ;;
+      --namespace) ns="$2"; shift 2 ;;
+      --metric-name) m="$2"; shift 2 ;;
+      --start-time) s="$2"; shift 2 ;;
+      --end-time) e="$2"; shift 2 ;;
+      --period) p="$2"; shift 2 ;;
+      --statistics) st="$2"; shift 2 ;;
+      --query) q="$2"; shift 2 ;;
+      *) shift ;;
+    esac
+  done
+  key="\${key}\${ns}:\${m}"
+  span=$(( $(date -u -d "$e" +%s) - $(date -u -d "$s" +%s) ))
+  if [[ "|\${STUB_PRESENT:-}|" != *"|$key|"* || "$span" != 10800 || "$p" != 10800 || "$st" != Minimum ]]; then echo None; exit 0; fi
+  read -ra points <<<"\${STUB_CERT_POINTS:-60.0}"
+  case "$q" in
+    'min(Datapoints[].Minimum)') printf '%s\\n' "\${points[@]}" | sort -g | head -n 1 ;;
+    'Datapoints[0].Minimum') echo "\${points[0]}" ;;
+    *) echo "stub: unsupported query $q" >&2; exit 2 ;;
+  esac
+  exit 0
 fi
 if [[ "$1" == cloudtrail ]]; then
   user=""
@@ -180,6 +233,13 @@ fi
 printf '%b' "\${STUB_NS:-}"
 `;
 
+/** The stand-in for curl: records its arguments and prints STUB_EDGE_STATUS as
+ *  the status code -w asks for. */
+const CURL_STUB = `#!/usr/bin/env bash
+echo "curl $*" >> "$STUB_CALLS"
+printf '%s' "\${STUB_EDGE_STATUS:-200}"
+`;
+
 /** What 1.1.1.1 answers once the zone move has converged: four Route 53
  *  nameservers, in the shape Route 53 assigns them. */
 const ROUTE53_NS = 'ns-1.awsdns-01.org.\\nns-2.awsdns-02.co.uk.\\nns-3.awsdns-03.com.\\nns-4.awsdns-04.net.\\n';
@@ -197,6 +257,8 @@ const PRESENT = [
   'us-east-1:CWAgent:container_monitor_heartbeat',
   'us-east-1:CWAgent/production:container_monitor_heartbeat',
   'us-east-1:CWAgent/production:origin_cert_days_to_expiry',
+  'us-east-1:Footbag/staging:BurstCapacityPercentage',
+  'us-east-1:Footbag/production:BurstCapacityPercentage',
 ].join('|');
 
 /** An operator address of the kind the real values file carries, from the
@@ -236,6 +298,7 @@ beforeEach(() => {
   writeFileSync(join(dir, 'apply.sh'), APPLY_STUB, { mode: 0o755 });
   writeFileSync(join(dir, 'aws'), AWS_STUB, { mode: 0o755 });
   writeFileSync(join(dir, 'dig'), DIG_STUB, { mode: 0o755 });
+  writeFileSync(join(dir, 'curl'), CURL_STUB, { mode: 0o755 });
   calls = join(dir, 'calls.log');
   writeFileSync(calls, '', 'utf-8');
 });
@@ -976,7 +1039,17 @@ describe('set-terraform-gate.sh checks the metric an alarm reads before arming i
     {
       gate: 'enable_origin_cert_alarm',
       target: 'production',
-      where: /^aws cloudwatch list-metrics .*--namespace CWAgent\/production --metric-name origin_cert_days_to_expiry .*--recently-active PT3H/m,
+      where: /^aws cloudwatch get-metric-statistics .*--namespace CWAgent\/production --metric-name origin_cert_days_to_expiry .*--statistics Minimum/m,
+    },
+    {
+      gate: 'enable_burst_alarm',
+      target: 'staging',
+      where: /^aws cloudwatch list-metrics .*--namespace Footbag\/staging --metric-name BurstCapacityPercentage .*--recently-active PT3H/m,
+    },
+    {
+      gate: 'enable_burst_alarm',
+      target: 'production',
+      where: /^aws cloudwatch list-metrics .*--namespace Footbag\/production --metric-name BurstCapacityPercentage .*--recently-active PT3H/m,
     },
   ];
   const arm = (a: { gate: string; target: string }, env: Record<string, string> = {}) =>
@@ -1285,7 +1358,12 @@ describe('set-terraform-gate.sh turns the origin record on only once the zone is
     // written under.
     const r = turn('on', { STUB_DOMAIN: 'example.org' });
     expect(r.status, r.stderr).toBe(0);
-    expect(callLog()).toMatch(/^dig \+short .*@1\.1\.1\.1 example\.org NS$/m);
+    // The resolver is the one every delegation check in the tree asks, from
+    // the shared library, so two checks cannot disagree about one move.
+    const lib = readFileSync(join(process.cwd(), 'scripts/lib/delegation-converged.sh'), 'utf-8');
+    const resolver = /\nDELEGATION_RESOLVER="([\d.]+)"\n/.exec(lib)![1];
+    expect(callLog()).toContain(`@${resolver} example.org NS\n`);
+    expect(readFileSync(join(process.cwd(), 'scripts/set-terraform-gate.sh'), 'utf-8')).not.toMatch(/\nDELEGATION_RESOLVER=/);
     expect(callLog()).not.toMatch(/^aws /m);
     expect(values('production')).toMatch(new RegExp(`^${GATE} = true$`, 'm'));
     expect(callLog()).toMatch(/^apply --target production$/m);
@@ -1344,12 +1422,173 @@ describe('set-terraform-gate.sh keeps both origin gates production only', () => 
   it('refuses each on staging, whose hop stays plaintext, before any call', () => {
     // Defect caught: a staging values file gaining a gate its tree lacks, which
     // terraform only warns about, so the apply succeeds changing nothing.
-    for (const gate of ['enable_origin_record', 'enable_origin_cert_alarm']) {
+    for (const gate of ['enable_origin_record', 'enable_origin_cert_alarm', 'enable_origin_https', 'close_origin_port_80']) {
       const r = run(['--target', 'staging', '--gate', gate, '--state', 'on', '--yes']);
       expect(r.status, gate).toBe(2);
       expect(r.report, gate).toContain('not declared in terraform/staging');
     }
     expect(callLog()).toBe('');
     expect(values('staging')).toBe(VALUES);
+  });
+});
+
+describe('set-terraform-gate.sh arms the origin certificate alarm only over a fresh reading of 14 days or more', () => {
+  const arm = (env: Record<string, string> = {}) =>
+    run(['--target', 'production', '--gate', 'enable_origin_cert_alarm', '--state', 'on', '--yes'], env);
+
+  it('arms it when the lowest reading in the alarm\'s three hours is 14 days or more', () => {
+    // Defect caught: the check asking a window other than the three hourly
+    // periods the alarm evaluates, so it passes over a reading the alarm
+    // cannot see and the alarm fires the moment it is created.
+    const r = arm({ STUB_CERT_POINTS: '40.0 14.0' });
+    expect(r.status, r.stderr).toBe(0);
+    expect(callLog()).toMatch(/^apply --target production$/m);
+  });
+
+  it('refuses while any reading in those three hours is under 14 days, before any plan, write or apply', () => {
+    // Defect caught: an alarm armed over a certificate already near expiry,
+    // or over the 0 the monitor sends for one it cannot read, which pages at
+    // once rather than saying the certificate needs putting right first.
+    const r = arm({ STUB_CERT_POINTS: '13.0' });
+    expect(r.status).toBe(1);
+    expect(r.report).toMatch(/Errors \(1\):/);
+    expect(r.report).toContain('13.0');
+    expect(values('production')).toBe(VALUES);
+    expect(callLog()).not.toMatch(/^terraform plan /m);
+  });
+
+  it('reads the lowest reading across every clock-aligned bucket the window spans, not the first one returned', () => {
+    // Defect caught: the window coming back as two hourly-aligned buckets
+    // with the higher listed first, so a certificate already down to 5 days
+    // passes as 20 and the alarm pages the moment it is armed.
+    const r = arm({ STUB_CERT_POINTS: '20.0 5.0' });
+    expect(r.status).toBe(1);
+    expect(r.report).toContain('5.0 days');
+    expect(callLog()).not.toMatch(/^apply /m);
+  });
+});
+
+describe('set-terraform-gate.sh switches CloudFront to https-only only once the origin can serve it, and proves it after', () => {
+  const GATE = 'enable_origin_https';
+  const turn = (state: string, env: Record<string, string> = {}) =>
+    run(['--target', 'production', '--gate', GATE, '--state', state, '--yes'], {
+      // The live checks read Terraform's outputs through the shared reader,
+      // which settles an AWS identity first, as a real run's does.
+      ...awsIdentityStubEnv(dir),
+      SET_TERRAFORM_GATE_DIG_BIN: join(dir, 'dig'),
+      SET_TERRAFORM_GATE_CURL_BIN: join(dir, 'curl'),
+      STUB_NS: ROUTE53_NS,
+      ...env,
+    });
+  const untouched = () => {
+    expect(values('production')).toBe(VALUES);
+    expect(callLog()).not.toMatch(/^terraform plan /m);
+    expect(callLog()).not.toMatch(/^apply /m);
+  };
+
+  it('turns it on, then waits for the deploy, reads https-only back live and gets 200 from the health path through CloudFront', () => {
+    // Defect caught: a switch reported done when only Terraform's variable
+    // changed, while the distribution still deploys or answers 502 because
+    // the origin's certificate does not verify.
+    const r = turn('on');
+    expect(r.status, r.stderr).toBe(0);
+    const log = callLog();
+    const apply = log.indexOf('apply --target production');
+    expect(apply).toBeGreaterThan(-1);
+    expect(log.indexOf('aws cloudfront wait distribution-deployed --id E2EXAMPLE0DIST')).toBeGreaterThan(apply);
+    expect(log.indexOf('aws cloudfront get-distribution-config --id E2EXAMPLE0DIST')).toBeGreaterThan(apply);
+    expect(log).toMatch(/^curl .*https:\/\/d1234abcdef8\.cloudfront\.net\/health\/live$/m);
+    expect(values('production')).toMatch(new RegExp(`^${GATE} = true$`, 'm'));
+    expect(r.report).toMatch(/health\/live answered 200/);
+  });
+
+  it.each([
+    ['the distribution never reports Deployed', { STUB_WAIT_RC: '255' }, /Max attempts exceeded/],
+    ['the live origin still reads http-only', { STUB_ORIGIN_POLICY: 'http-only' }, /'http-only', not https-only/],
+    ['the health path answers 502 through CloudFront', { STUB_EDGE_STATUS: '502' }, /answered 502/],
+  ])('reports an error naming the way back when %s after the apply', (_label, env, message) => {
+    // Defect caught: a switch that left every visitor on 502 reported as
+    // done, with no word of how to put the hop back.
+    const r = turn('on', env);
+    expect(r.status).toBe(1);
+    expect(r.report).toMatch(message);
+    expect(r.report).toContain(`--gate ${GATE} --state off`);
+  });
+
+  it('refuses before any plan while the zone is not delegated to Route 53', () => {
+    // Defect caught: CloudFront pointed at origin.<domain> while the world
+    // still reads the legacy zone, where that name does not exist.
+    const r = turn('on', { STUB_NS: 'ns1.legacy-host.example.\\n' });
+    expect(r.status).toBe(1);
+    expect(r.report).toContain('ns1.legacy-host.example.');
+    untouched();
+  });
+
+  it.each([
+    ['there is no certificate reading at all', { STUB_PRESENT: '' }, /no reading/],
+    ['the reading is under 14 days', { STUB_CERT_POINTS: '30.0 0.0' }, /0\.0 days/],
+  ])('refuses before any plan when %s', (_label, env, message) => {
+    // Defect caught: the switch made before a certificate is issued, or over
+    // one the host cannot read, so CloudFront meets no valid certificate on
+    // 443 and every visitor gets 502.
+    const r = turn('on', env);
+    expect(r.status).toBe(1);
+    expect(r.report).toMatch(message);
+    untouched();
+  });
+
+  it('turns it off asking nothing live, so the hop can always be put back', () => {
+    // Defect caught: a failed switch that cannot be undone because the undo
+    // is refused for the same broken state.
+    writeFileSync(join(dir, 'private', 'production.tfvars'), `${VALUES}${GATE} = true\n`, 'utf-8');
+    const r = turn('off', { STUB_DIG_RC: '9', STUB_AWS_RC: '255' });
+    expect(r.status, r.stderr).toBe(0);
+    expect(callLog()).not.toMatch(/^(dig|aws|curl) /m);
+    expect(callLog()).toMatch(/^apply --target production$/m);
+  });
+});
+
+describe('set-terraform-gate.sh closes port 80 only once the live distribution is https-only and deployed', () => {
+  const GATE = 'close_origin_port_80';
+  const turn = (state: string, env: Record<string, string> = {}) =>
+    run(['--target', 'production', '--gate', GATE, '--state', state, '--yes'], { ...awsIdentityStubEnv(dir), ...env });
+  const untouched = () => {
+    expect(values('production')).toBe(VALUES);
+    expect(callLog()).not.toMatch(/^terraform plan /m);
+    expect(callLog()).not.toMatch(/^apply /m);
+  };
+
+  it('closes it when the live origin is https-only and the distribution reads Deployed', () => {
+    // Defect caught: a check that refuses a correct estate, so port 80 can
+    // never close and the origin keeps accepting plaintext.
+    const r = turn('on');
+    expect(r.status, r.stderr).toBe(0);
+    expect(callLog()).toMatch(/^aws cloudfront get-distribution --id E2EXAMPLE0DIST /m);
+    expect(callLog()).toMatch(/^apply --target production$/m);
+  });
+
+  it.each([
+    ['the live origin is still http-only', { STUB_ORIGIN_POLICY: 'http-only' }, /'http-only', not https-only/],
+    ['the distribution is still deploying', { STUB_DIST_STATUS: 'InProgress' }, /reads InProgress, not Deployed/],
+    ['CloudFront cannot be read', { STUB_AWS_RC: '255' }, /stub denied/],
+    ['the distribution id cannot be read', { STUB_DIST_ID: '' }, /distribution id could not be read/],
+  ])('refuses before any plan when %s', (_label, env, message) => {
+    // Defect caught: port 80 closed while some edge still reaches the origin
+    // over it, so those requests answer 502 until the deploy finishes; or a
+    // failed read taken as https-only, with CloudFront's reason dropped.
+    const r = turn('on', env);
+    expect(r.status).toBe(1);
+    expect(r.report).toMatch(message);
+    untouched();
+  });
+
+  it('reopens it asking nothing live', () => {
+    // Defect caught: port 80 stuck closed because reopening it is refused
+    // for the same unreadable distribution.
+    writeFileSync(join(dir, 'private', 'production.tfvars'), `${VALUES}${GATE} = true\n`, 'utf-8');
+    const r = turn('off', { STUB_AWS_RC: '255' });
+    expect(r.status, r.stderr).toBe(0);
+    expect(callLog()).not.toMatch(/^aws /m);
+    expect(callLog()).toMatch(/^apply --target production$/m);
   });
 });

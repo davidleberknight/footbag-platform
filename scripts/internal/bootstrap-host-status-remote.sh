@@ -202,6 +202,26 @@ emit CWAGENT_LAST_ERROR "$(grep ' E! ' /opt/aws/amazon-cloudwatch-agent/logs/ama
 emit CWAGENT_VERSION "$(/opt/aws/amazon-cloudwatch-agent/bin/amazon-cloudwatch-agent-ctl -a status 2>/dev/null \
   | grep -oE '"version"[[:space:]]*:[[:space:]]*"[^"]+"' | grep -oE '"[^"]+"$' | tr -d '"')"
 emit CWAGENT_KEY_ID "$([[ -n "$env_record" ]] && key_id_in /etc/amazon-cloudwatch-agent.aws/credentials "footbag-${env_record}-cwagent")"
+
+# The origin certificate on a host that issued or restored one: its
+# fingerprint and days left, read from the certificate rather than the key; the
+# one nginx serves on 443; the renewal timer; and the hook that keeps the
+# Parameter Store copy current. A host with none reads empty.
+origin_live=/etc/letsencrypt/live/origin
+origin_fp="" origin_days=""
+if [[ -r "${origin_live}/cert.pem" ]]; then
+  origin_fp="$(openssl x509 -noout -fingerprint -sha256 -in "${origin_live}/cert.pem" 2>/dev/null | sed -n 's/^.*Fingerprint=//p' | tr -d ':')"
+  origin_end="$(openssl x509 -noout -enddate -in "${origin_live}/cert.pem" 2>/dev/null | sed -n 's/^notAfter=//p')"
+  if origin_end_epoch="$(date -u -d "$origin_end" +%s 2>/dev/null)" && [[ -n "$origin_end" ]]; then
+    origin_days=$(( (origin_end_epoch - $(date -u +%s)) / 86400 ))
+  fi
+fi
+emit ORIGIN_CERT_FP "$origin_fp"
+emit ORIGIN_CERT_DAYS "$origin_days"
+emit ORIGIN_CERT_SERVED "$(timeout 10 openssl s_client -connect 127.0.0.1:443 </dev/null 2>/dev/null \
+  | openssl x509 -noout -fingerprint -sha256 2>/dev/null | sed -n 's/^.*Fingerprint=//p' | tr -d ':')"
+emit ORIGIN_CERT_TIMER "$(systemctl is-enabled certbot-renew.timer 2>/dev/null || true) $(systemctl is-active certbot-renew.timer 2>/dev/null || true)"
+emit ORIGIN_COPY_HOOK "$(yes_if test -x /etc/letsencrypt/renewal-hooks/deploy/footbag-store-copy)"
 # One inspect over every running container, each answering name:driver.
 running_ids="$(docker ps -q 2>/dev/null || true)"
 log_drivers=""

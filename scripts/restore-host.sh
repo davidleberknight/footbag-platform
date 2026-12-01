@@ -1452,7 +1452,7 @@ else
     echo "    values file change:"
     # diff exits 1 when the files differ, which is the case here.
     diff -u "$VALUES_FILE" "$values_tmp" | sed 's/^/      /' || [[ $? == 1 ]]
-    cat "$values_tmp" > "$VALUES_FILE"
+    tfvars_replace "$VALUES_FILE" < "$values_tmp"
     echo "    wrote lightsail_instance_name to ${VALUES_FILE}"
   fi
 

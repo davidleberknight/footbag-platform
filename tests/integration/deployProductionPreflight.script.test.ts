@@ -159,7 +159,7 @@ function drivePreflight({ leaf, last, remote, host, mainOmits = [], mainExtra = 
     `host_address_for() { ${record('"host_address_for $1"')}; HOST_ADDRESS="https://$1.example.invalid"; return 0; }`,
   ].join('\n') + '\n');
   writeFileSync(join(lib, 'infra-sync.sh'), 'infra_sync_require() { return 0; }\n');
-  for (const stub of ['image-transfer.sh', 'ssh-known-hosts.sh', 'initial-admins.sh', 'terraform-output.sh', 'operator-credential.sh']) {
+  for (const stub of ['image-transfer.sh', 'host-pin-preflight.sh', 'ssh-known-hosts.sh', 'initial-admins.sh', 'terraform-output.sh', 'operator-credential.sh']) {
     writeFileSync(join(lib, stub), '');
   }
   writeFileSync(join(lib, 'tool-versions.sh'), readFileSync(join(REPO_ROOT, 'scripts/lib/tool-versions.sh'), 'utf8'));
@@ -183,6 +183,7 @@ function drivePreflight({ leaf, last, remote, host, mainOmits = [], mainExtra = 
     // The leaves report through the closing-report library, as they do whole.
     `source ${JSON.stringify(join(REPO_ROOT, 'scripts/lib/closing-report.sh'))}`,
     `REMOTE_REPORT_LIB=${JSON.stringify(join(REPO_ROOT, 'scripts/lib/closing-report-remote.sh'))}`,
+    `READINESS_LIB=${JSON.stringify(join(REPO_ROOT, 'scripts/lib/stack-readiness-remote.sh'))}`,
     `REPO_ROOT=${JSON.stringify(world)}; SCRIPT_DIR="$REPO_ROOT/scripts"`,
     `REMOTE=${remote}; SUDO_PASS=fixture-password; SKIP_SMOKE=no`,
     'KEEP_MEDIA=yes; FOOTBAG_PROD_DB_REPLACE_ACK=1',

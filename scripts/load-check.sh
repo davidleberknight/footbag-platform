@@ -21,37 +21,45 @@
 # laptop measures their home connection as well as the platform; only the first
 # half can say whether the site was usable while it happened. A run reports both.
 #
+# PRODUCTION, BEFORE LAUNCH ONLY.
+# The readiness run records one load baseline on production itself, the
+# instance and distribution the alarms will watch after launch. It runs only
+# while the production-live marker reads exactly false, read before the host or
+# any address is reached, so no run sends synthetic traffic once members are
+# using the site. Production mounts no persona harness, so no session is minted
+# there and the signed-in page is left out of the mix; the run says so, and the
+# staging run remains the measurement of that page.
+#
 # WHAT IT REFUSES.
-#   - production, by name. A load run against the production distribution before
-#     go-live measures nothing the staging run does not, and puts synthetic
-#     traffic and synthetic sessions into the environment that is about to
-#     receive real member data.
+#   - production once it is live, or while its live marker cannot be read or
+#     reads anything but false.
 #   - a run whose scenario paths do not all answer 200. A baseline averaged over
 #     a 404 is not a baseline, and 404s are fast, so the damage is silent.
 #
 # WHY IT ASKS NOTHING.
-# Staging is disposable and this run writes almost nothing: one persona session
-# is minted, which is one audit row, and every other request is a read. The
-# environment it can reach is fixed by the --target refusal above rather than by
-# a prompt, and a prompt typed on every iteration of a twenty-minute measurement
-# stops being read. The production refusal is structural, which is the guard
-# that matters here.
+# This run writes almost nothing: on staging one persona session is minted,
+# which is one audit row, and every other request is a read; on production
+# nothing is written at all. The environment it can reach is fixed by --target
+# and, on production, by the live marker rather than by a prompt, and a prompt
+# typed on every iteration of a twenty-minute measurement stops being read.
 #
-# The address loaded is the one the staging host records it serves, asked of the
-# host after it confirms it is staging, so a run takes the staging host's sudo
+# The address loaded is the one the target host records it serves, asked of the
+# host after it confirms which environment it is, so a run takes that host's sudo
 # password on stdin, the file the shared rule names for the account the alias
 # connects as; a run started without the redirect names it. A re-read of an
 # earlier window reaches no host and takes no password.
 #
 # Usage:
 #   < ~/AWS/AWS_OPERATOR.txt bash scripts/load-check.sh --target staging
+#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/load-check.sh --target production
 #   < ~/AWS/AWS_OPERATOR.txt bash scripts/load-check.sh --target staging --duration 300 --concurrency 3
 #   < ~/AWS/AWS_OPERATOR.txt bash scripts/load-check.sh --target staging --preflight-only
 #   scripts/load-check.sh --target staging --read-back-only \
 #       --window-start 2026-09-13T04:00:00Z --window-end 2026-09-13T04:20:00Z
 #
 # Flags:
-#   --target staging          Environment to measure (required, no default).
+#   --target <env>            staging, or production before launch (required,
+#                             no default).
 #   --duration <seconds>      Length of the timed run (default 1200, so the run
 #                             covers four consecutive five-minute CloudWatch
 #                             periods, which is what the alarm evaluates).
@@ -60,6 +68,7 @@
 #                             to a stress level).
 #   --persona <slug>          Persona to sign in as for the member page
 #                             (default t1_paid, an ordinary paid member).
+#                             Staging only: production has no personas.
 #   --profile <p>             AWS profile; else the identity this run settles
 #                             and proves.
 #   --settle-seconds <n>      Wait before reading CloudWatch back (default 360).
@@ -160,25 +169,12 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-# No default target, and only one accepted value. Which environment takes the
-# traffic is exactly the decision this script must not make on an operator's
-# behalf, and production is refused with its own reason rather than as an
-# unrecognised value.
-case "$TARGET" in
-  staging) ;;
-  production)
-    echo "ERROR: this load check is refused on production." >&2
-    echo "       It would put synthetic traffic and a synthetic session into the" >&2
-    echo "       environment that is about to hold real member data, and it would" >&2
-    echo "       measure nothing the staging run does not. Calibrate from staging." >&2
-    exit 2
-    ;;
-  "")
-    echo "ERROR: --target is required and has no default (only 'staging' is accepted)." >&2
-    exit 2
-    ;;
-  *) echo "ERROR: --target must be 'staging' (got '$TARGET')" >&2; exit 2 ;;
-esac
+# No default target. Which environment takes the traffic is exactly the
+# decision this script must not make on an operator's behalf; production is
+# further held to before launch by the marker read below.
+# shellcheck source=lib/host-env-remote.sh
+source "${SCRIPT_DIR}/lib/host-env-remote.sh"
+require_target "$TARGET" staging production || exit 2
 
 for pair in "DURATION:$DURATION" "CONCURRENCY:$CONCURRENCY" "SETTLE_SECONDS:$SETTLE_SECONDS"; do
   name="${pair%%:*}"
@@ -215,6 +211,27 @@ if [[ -n "${FOOTBAG_LOADCHECK_AWS_BIN:-}${FOOTBAG_LOADCHECK_TERRAFORM_BIN:-}${FO
   echo "SYNTHETIC: a test seam is in use -- this run proves nothing about the estate." >&2
 fi
 
+# Production takes traffic only before launch. The marker is read before the
+# host or any address is reached; only the exact pre-launch value lets the run
+# go on, and a failed read is never taken to mean pre-launch. A re-read of an
+# earlier window sends no traffic, so it needs no marker.
+if [[ "$TARGET" == "production" && "$READ_BACK_ONLY" == "0" ]]; then
+  if ! MARKER="$("$AWS_BIN" ssm get-parameter --name /footbag/production/app/production_live \
+    --region "$REGION" --query 'Parameter.Value' --output text 2>&1)"; then
+    echo "ERROR: could not read the production-live marker: ${MARKER}" >&2
+    echo "       A load run reaches production only before launch, and that cannot be" >&2
+    echo "       established. Nothing was sent." >&2
+    exit 1
+  fi
+  if [[ "$MARKER" != "false" ]]; then
+    echo "ERROR: the production-live marker reads '${MARKER}', not 'false': production is" >&2
+    echo "       live or its state is unknown, and synthetic traffic reaches it only" >&2
+    echo "       before launch. Nothing was sent." >&2
+    exit 1
+  fi
+  echo "The production-live marker reads 'false': before launch."
+fi
+
 # One handler, installed once. A second `trap` call replaces the first, so a
 # later step adding its own would silently drop this one.
 COOKIE_JAR=""
@@ -227,26 +244,25 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-# The address is the one the staging host records it serves (its
-# PUBLIC_BASE_URL), asked of the host once it has confirmed it is staging, so
-# the traffic lands on the site the host says is its own and on no other. A
-# re-read of an earlier window sends no traffic and needs no address, so it
-# reaches no host.
+# The address is the one the target host records it serves (its
+# PUBLIC_BASE_URL), asked of the host once it has confirmed which environment
+# it is, so the traffic lands on the site the host says is its own and on no
+# other. A re-read of an earlier window sends no traffic and needs no address,
+# so it reaches no host.
+ALIAS="footbag-${TARGET}"
 if (( READ_BACK_ONLY == 0 )); then
-  # shellcheck source=lib/host-env-remote.sh
-  source "${SCRIPT_DIR}/lib/host-env-remote.sh"
-  require_operator_stdin "scripts/load-check.sh --target staging" footbag-staging staging || exit 1
-  require_ssh_alias footbag-staging || exit 1
-  require_host_is footbag-staging staging || exit 1
+  require_operator_stdin "scripts/load-check.sh --target ${TARGET}" "$ALIAS" "$TARGET" || exit 1
+  require_ssh_alias "$ALIAS" || exit 1
+  require_host_is "$ALIAS" "$TARGET" || exit 1
   BASE_URL="${HOST_PUBLIC_BASE_URL%/}"
   if [[ -z "$BASE_URL" ]]; then
-    echo "ERROR: footbag-staging records no PUBLIC_BASE_URL, so there is no address to load." >&2
-    echo "       The deploy syncs it from Terraform: deploy staging, then re-run." >&2
+    echo "ERROR: ${ALIAS} records no PUBLIC_BASE_URL, so there is no address to load." >&2
+    echo "       The deploy syncs it from Terraform: deploy ${TARGET}, then re-run." >&2
     exit 1
   fi
 fi
 
-if ! DISTRIBUTION_ID="$("$TERRAFORM_BIN" -chdir="${REPO_ROOT}/terraform/staging" \
+if ! DISTRIBUTION_ID="$("$TERRAFORM_BIN" -chdir="${REPO_ROOT}/terraform/${TARGET}" \
   output -raw cloudfront_distribution_id)"; then
   echo "ERROR: Terraform could not read cloudfront_distribution_id (reason above), so the alarm's own metric cannot be read." >&2
   exit 1
@@ -335,17 +351,24 @@ if (( READ_BACK_ONLY == 1 )); then
   exit 0
 fi
 
-# One session, minted once and reused. Each persona switch writes an audit row,
-# so minting per request would put thousands of rows into staging's audit log to
-# measure something that does not need them.
-COOKIE_JAR="$(umask 077 && mktemp -t footbag-loadcheck-cookies-XXXXXX)"
-MEMBER_PATH="/members/${PERSONA}"
-
-if ! "$CURL_BIN" -sS -o /dev/null -c "$COOKIE_JAR" "${BASE_URL}/dev/switch?as=${PERSONA}"; then
-  echo "ERROR: could not mint a session for persona '${PERSONA}' at ${BASE_URL}." >&2
-  echo "       The persona harness is mounted in staging only, and the personas" >&2
-  echo "       must have been seeded: ./deploy_to_aws.sh --seed-test-personas" >&2
-  exit 1
+# On staging, one session, minted once and reused. Each persona switch writes an
+# audit row, so minting per request would put thousands of rows into staging's
+# audit log to measure something that does not need them. Production mounts no
+# persona harness, so it measures the anonymous paths only.
+if [[ "$TARGET" == "staging" ]]; then
+  COOKIE_JAR="$(umask 077 && mktemp -t footbag-loadcheck-cookies-XXXXXX)"
+  MEMBER_PATH="/members/${PERSONA}"
+  if ! "$CURL_BIN" -sS -o /dev/null -c "$COOKIE_JAR" "${BASE_URL}/dev/switch?as=${PERSONA}"; then
+    echo "ERROR: could not mint a session for persona '${PERSONA}' at ${BASE_URL}." >&2
+    echo "       The persona harness is mounted in staging only, and the personas" >&2
+    echo "       must have been seeded: ./deploy_to_aws.sh --seed-test-personas" >&2
+    exit 1
+  fi
+  SCENARIO_ARGS=(--cookie-file "$COOKIE_JAR" --member-path "$MEMBER_PATH")
+else
+  SCENARIO_ARGS=(--anonymous-only)
+  echo "Production has no persona harness, so the signed-in page is not measured;"
+  echo "the staging run is the measurement of that page."
 fi
 
 run_driver() {
@@ -358,8 +381,7 @@ run_driver() {
 
 echo "Load check against ${TARGET}: ${BASE_URL}"
 echo "Preflight, one request per scenario path:"
-if ! run_driver --base-url "$BASE_URL" --cookie-file "$COOKIE_JAR" \
-  --member-path "$MEMBER_PATH" --preflight; then
+if ! run_driver --base-url "$BASE_URL" "${SCENARIO_ARGS[@]}" --preflight; then
   exit 1
 fi
 echo
@@ -373,8 +395,7 @@ WINDOW_START="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 echo "Running ${DURATION}s at concurrency ${CONCURRENCY}, from ${WINDOW_START}."
 echo
 
-if ! run_driver --base-url "$BASE_URL" --cookie-file "$COOKIE_JAR" \
-  --member-path "$MEMBER_PATH" --duration "$DURATION" \
+if ! run_driver --base-url "$BASE_URL" "${SCENARIO_ARGS[@]}" --duration "$DURATION" \
   --concurrency "$CONCURRENCY" --out "${REPORT_DIR}/client-side.json"; then
   echo "ERROR: the run failed. Nothing measured." >&2
   exit 1
@@ -396,5 +417,5 @@ list_warnings
 
 echo "Reports: ${REPORT_DIR}"
 echo "Re-read this same window later with:"
-echo "  scripts/load-check.sh --target staging --read-back-only \\"
+echo "  scripts/load-check.sh --target ${TARGET} --read-back-only \\"
 echo "    --window-start ${WINDOW_START} --window-end ${WINDOW_END}"

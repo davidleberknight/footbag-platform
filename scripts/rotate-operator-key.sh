@@ -137,6 +137,13 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# The keys this rotates reach production's account, so --yes, which would
+# answer the typed APPLY in advance, is refused.
+if [[ "$ASSUME_YES" == "yes" ]]; then
+  echo "ERROR: --yes does not carry a production change; it asks at the terminal every time." >&2
+  exit 2
+fi
+
 if [[ -z "$PROFILE" ]]; then
   echo "ERROR: --profile is required, and there is no default. Which credentials" >&2
   echo "       a rotation runs on decides which account it reaches, and that is" >&2

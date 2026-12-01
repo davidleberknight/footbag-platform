@@ -23,8 +23,10 @@
 #   --stage mail-day   after the mail-day apply: the apex routes mail to Google
 #                      alone; the apex sender policy names SES and Google only;
 #                      the domain verification token is still present; the
-#                      reporting policy is served at p=none, the staged starting
-#                      point; the bounce-domain records and the signing key are
+#                      reporting policy is served at the stage ses_dmarc_policy
+#                      in the values file sets (p=none, the staged starting
+#                      point, when the file leaves it unset or is not given);
+#                      the bounce-domain records and the signing key are
 #                      all served; and ifpa.footbag.org, the IFPA list domain
 #                      kept in the Workspace as a secondary domain for its
 #                      legacy aliases, routes mail to Google alone, with a sender
@@ -47,7 +49,7 @@
 #                 which compares the served key with its google_dkim_txt value,
 #                 and for rollback, which reads legacy_mx_records and
 #                 legacy_apex_spf from it; optional for mail-day, which then
-#                 compares the key as well.
+#                 compares the key as well and reads the policy stage.
 #
 # Every observed value is printed with the time it was observed, for the cutover
 # log. Exits 0 when every check passes on both servers, 1 when any fails or could
@@ -130,6 +132,19 @@ if [[ -n "$TFVARS" ]]; then
     echo "ERROR: google_dkim_txt is empty or absent in '$TFVARS', so there is no published key to check." >&2
     exit 2
   fi
+fi
+
+# The reporting-policy stage the record must carry. The rollout starts at none
+# and tightens only on clean reports, through the values file, and Terraform
+# publishes none when the file does not set it.
+EXPECTED_DMARC_POLICY="none"
+if [[ -n "$TFVARS" ]]; then
+  EXPECTED_DMARC_POLICY="$(tfvars_string ses_dmarc_policy)"
+  [[ -n "$EXPECTED_DMARC_POLICY" ]] || EXPECTED_DMARC_POLICY="none"
+  case "$EXPECTED_DMARC_POLICY" in
+    none|quarantine|reject) ;;
+    *) echo "ERROR: ses_dmarc_policy in '$TFVARS' is '$EXPECTED_DMARC_POLICY', not none, quarantine or reject." >&2; exit 2 ;;
+  esac
 fi
 
 # The legacy values a reverted mail apply must serve again. The routing is a list,
@@ -239,10 +254,15 @@ judge_ifpa_txt() {
 }
 judge_dmarc() {
   local v
-  v="$(printf '%s\n' "$1" | head -1 | join_txt)"
-  # The policy starts at p=none and tightens only later, on clean reports; a
-  # stricter policy on mail day would quarantine legitimate senders not yet known.
-  [[ "$v" == v=DMARC1\;* && "$v" =~ (^|;)[[:space:]]*p=none[[:space:]]*(;|$) && "$v" == *"rua=mailto:"* ]]
+  # Receivers discard strings at the name that are not DMARC records, and apply
+  # no policy at all unless exactly one DMARC record remains.
+  [[ "$(printf '%s\n' "$1" | join_txt_lines | grep -c '^v=DMARC1' || [[ $? == 1 ]])" -eq 1 ]] || return 1
+  v="$(printf '%s\n' "$1" | join_txt_lines | grep '^v=DMARC1')"
+  # The policy is the stage the values file sets: stricter than that would
+  # quarantine legitimate senders not yet known, and looser means a tightening
+  # never reached the zone.
+  [[ "$v" == v=DMARC1\;* && "$v" =~ (^|;)[[:space:]]*p=([a-z]+)[[:space:]]*(;|$) ]] \
+    && [[ "${BASH_REMATCH[2]}" == "$EXPECTED_DMARC_POLICY" && "$v" == *"rua=mailto:"* ]]
 }
 judge_rollback_mx() {
   [[ "$(printf '%s\n' "$1" | tr 'A-Z' 'a-z' | sort)" == "$EXPECTED_LEGACY_MX" ]]

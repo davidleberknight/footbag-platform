@@ -48,7 +48,19 @@ beforeEach(() => {
     '  "logs describe-metric-filters")',
     '    [[ -n "${FILTER_FAIL:-}" ]] && { echo "An error occurred (AccessDeniedException)" >&2; exit 254; }',
     '    printf "%s\\n" "${FILTER-}" ;;',
-    '  "cloudwatch describe-alarms") printf "%s\\n" "${ALARMS-}" ;;',
+    // A read asking for each alarm's state answers from states.<n>, the n-th
+    // such read, or the last one written, so a case can script alarms that
+    // clear between reads. Each line is a name and its state, tab-separated,
+    // as --output text prints a two-field query.
+    '  "cloudwatch describe-alarms")',
+    '    if [[ " $* " == *StateValue* ]]; then',
+    '      n=$(( $(cat "$S/state-reads" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$S/state-reads"',
+    '      [[ -n "${STATES_FAIL:-}" ]] && { echo "An error occurred (Throttling)" >&2; exit 254; }',
+    '      f="$S/states.$n"; [[ -f "$f" ]] || f="$(ls "$S"/states.* 2>/dev/null | sort -t. -k2 -n | tail -n 1)"',
+    '      [[ -n "$f" ]] && cat "$f"',
+    '      exit 0',
+    '    fi',
+    '    printf "%s\\n" "${ALARMS-}" ;;',
     '  "cloudwatch put-alarm-mute-rule")',
     '    [[ -n "${PUT_FAIL:-}" ]] && { echo "An error occurred (ValidationException): bad schedule" >&2; exit 254; }',
     '    exit 0 ;;',
@@ -175,6 +187,82 @@ describe('lifting the mute', () => {
     expect(calls().find((c) => c.includes('delete-alarm-mute-rule'))).toContain('--alarm-mute-rule-name footbag-staging-heavy-step');
   });
 
+  // The states each read returns, in order: one string per read, lines of
+  // "<name>\t<state>".
+  function states(...reads: string[][]): void {
+    reads.forEach((lines, i) => writeFileSync(join(st, `states.${i + 1}`), lines.join('\n') + '\n'));
+  }
+  const deleteIndex = () => calls().findIndex((c) => c.includes('delete-alarm-mute-rule'));
+  const stateReadIndexes = () => calls().flatMap((c, i) => (c.includes('describe-alarms') && c.includes('StateValue') ? [i] : []));
+
+  // Defect caught: the mute deleted while a muted alarm still reads ALARM.
+  // CloudWatch then compares the alarm's state with the one it had when the
+  // mute began and, finding them different, runs its alarm actions, so the
+  // heavy step's own expected alarm mails everyone after all.
+  it('waits for every muted alarm to read OK before deleting the rule', () => {
+    states(
+      ['footbag-staging-origin-latency\tALARM', 'footbag-staging-cloudfront-5xx\tOK'],
+      ['footbag-staging-origin-latency\tOK', 'footbag-staging-cloudfront-5xx\tOK'],
+    );
+    const res = run(['--target', 'staging', '--clear', '--wait-minutes', '15'], { MUTE_ALARMS_POLL_SECS: '0' });
+    expect(res.status, res.out).toBe(0);
+    const reads = stateReadIndexes();
+    expect(reads.length, res.out).toBe(2);
+    expect(deleteIndex()).toBeGreaterThan(reads[1]);
+    expect(res.out).toMatch(/Lifted the mute footbag-staging-heavy-step/);
+    expect(res.out).not.toMatch(/still/);
+  });
+
+  // Defect caught: an alarm outside the muted kinds holding the mute in place,
+  // so a real fault keeps every expected alarm muted for the whole wait.
+  it('waits only on the muted kinds: an unmuted alarm in ALARM does not hold the rule', () => {
+    states(['footbag-staging-high-memory\tALARM', 'footbag-staging-origin-latency\tOK']);
+    const res = run(['--target', 'staging', '--clear', '--wait-minutes', '15'], { MUTE_ALARMS_POLL_SECS: '0' });
+    expect(res.status, res.out).toBe(0);
+    expect(stateReadIndexes().length).toBe(1);
+    expect(deleteIndex()).toBeGreaterThan(-1);
+  });
+
+  // Defect caught: alarms left muted for hours because one never cleared.
+  // Once the wait is over the rule goes anyway; the alarm still in ALARM then
+  // mails, which is a true signal, and the run names it.
+  it('deletes the rule once the wait is over, warning by name about each muted alarm still not OK', () => {
+    states(['footbag-staging-origin-latency\tALARM', 'footbag-staging-container-unhealthy-web\tINSUFFICIENT_DATA', 'footbag-staging-high-cpu\tOK']);
+    const res = run(['--target', 'staging', '--clear', '--wait-minutes', '0'], { MUTE_ALARMS_POLL_SECS: '0' });
+    expect(res.status, res.out).toBe(0);
+    expect(deleteIndex()).toBeGreaterThan(-1);
+    expect(res.out).toMatch(/still not OK.*footbag-staging-origin-latency \(ALARM\)/);
+    expect(res.out).toMatch(/footbag-staging-container-unhealthy-web \(INSUFFICIENT_DATA\)/);
+    expect(res.out).not.toMatch(/footbag-staging-high-cpu \(/);
+  });
+
+  // Defect caught: a failed state read taken for every alarm clear, or ending
+  // the run with the rule still in place.
+  it('still deletes the rule, warning with the cause, when the alarm states cannot be read', () => {
+    const res = run(['--target', 'staging', '--clear', '--wait-minutes', '15'], { MUTE_ALARMS_POLL_SECS: '0', STATES_FAIL: '1' });
+    expect(res.status, res.out).toBe(0);
+    expect(deleteIndex()).toBeGreaterThan(-1);
+    expect(res.out).toMatch(/could not read the muted alarms' states.*Throttling/);
+  });
+
+  // Defect caught: waiting on alarms when no mute is in place, or when its
+  // window already ran out, which delays the run for nothing.
+  it('reads no states when no rule is in place or its window has ended', () => {
+    states(['footbag-staging-origin-latency\tALARM']);
+    run(['--target', 'staging', '--clear', '--wait-minutes', '15'], { MUTE_ALARMS_POLL_SECS: '0', NO_RULE: '1' });
+    run(['--target', 'staging', '--clear', '--wait-minutes', '15'], { MUTE_ALARMS_POLL_SECS: '0', RULE_STATUS: 'EXPIRED' });
+    expect(stateReadIndexes()).toEqual([]);
+  });
+
+  it('lifts at once, reading no states, when no wait is asked for', () => {
+    // Defect caught: an interrupted run held open waiting on alarms.
+    states(['footbag-staging-origin-latency\tALARM']);
+    const res = run(['--target', 'staging', '--clear']);
+    expect(res.status, res.out).toBe(0);
+    expect(stateReadIndexes()).toEqual([]);
+    expect(deleteIndex()).toBeGreaterThan(-1);
+  });
+
   it('fails, naming the cause, when the rule cannot be deleted', () => {
     // Defect caught: alarms left muted with the run reporting them lifted.
     const res = run(['--target', 'staging', '--clear'], { DELETE_FAIL: '1' });
@@ -189,6 +277,9 @@ describe('refusals', () => {
     [['--target', 'staging'], /--minutes must be a whole number from 1 to 600/],
     [['--target', 'staging', '--minutes', '601'], /--minutes must be a whole number from 1 to 600/],
     [['--target', 'staging', '--minutes', '10', '--clear'], /exclusive/],
+    [['--target', 'staging', '--clear', '--wait-minutes', 'soon'], /--wait-minutes must be a whole number from 0 to 60/],
+    [['--target', 'staging', '--clear', '--wait-minutes', '61'], /--wait-minutes must be a whole number from 0 to 60/],
+    [['--target', 'staging', '--minutes', '10', '--wait-minutes', '5'], /--wait-minutes goes with --clear/],
   ])('refuses %j before reaching AWS', (args, said) => {
     const res = run(args as string[]);
     expect(res.status).toBe(2);

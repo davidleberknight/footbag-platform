@@ -408,9 +408,8 @@ if (( DRY_RUN )); then
   cr_finish
 fi
 
-# Through the symlink's target, in place, so the link into the private checkout
-# survives and the file keeps its mode.
-cat "$WORK/new.tfvars" > "$VALUES_FILE"
+# Replaced atomically: the new file lands whole or not at all, and the link into the private checkout is kept, and the file keeps its mode.
+tfvars_replace "$VALUES_FILE" < "$WORK/new.tfvars"
 if ! cmp -s "$VALUES_FILE" "$WORK/new.tfvars"; then
   cr_die "the values file does not read back as written: $VALUES_FILE"
 fi

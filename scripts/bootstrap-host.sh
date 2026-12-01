@@ -74,12 +74,22 @@
 #       ordinary path, which verifies. --restore-database takes that same path
 #       on staging or a production not yet live, so the host-rebuild drill
 #       proves before go-live the only recovery go-live leaves.
-#   11  install-backup-timer.sh, done once a backup object has landed.
-#   12  activate-notification-feeds.sh, only when the values file turns them on,
+#   11  the origin certificate, on production once one has been issued: the
+#       origin TLS half of scripts/provision-origin-tls.sh in its restore mode
+#       reinstalls certbot, the challenge role's profile, the renewal timer's
+#       environment and both deploy hooks, rebuilds the certificate's lineage
+#       from its Parameter Store copy with no new issue, and proves nginx
+#       serves it and a dry-run renewal passes. Done once the host serves the
+#       copied certificate with the timer and the copy hook in place; a host
+#       holding an older certificate for the same name, as one restored from a
+#       snapshot taken before a renewal does, is restored from the copy, and a
+#       host holding any other certificate is refused, never restored over.
+#   12  install-backup-timer.sh, done once a backup object has landed.
+#   13  activate-notification-feeds.sh, only when the values file turns them on,
 #       done once the host holds both queue addresses.
-#   13  harden-sshd.sh --apply, and --confirm for a change left unconfirmed.
-#   14  the administrators' keys: named, not run (see below).
-#   15  one reboot, behind its own typed APPLY, when the host needs one: when
+#   14  harden-sshd.sh --apply, and --confirm for a change left unconfirmed.
+#   15  the administrators' keys: named, not run (see below).
+#   16  one reboot, behind its own typed APPLY, when the host needs one: when
 #       `dnf needs-restarting -r` reports a kernel or core library installed
 #       since boot, on either environment, and on staging so the deploy's
 #       suppression of compressed in-RAM swap takes effect (production keeps
@@ -1278,7 +1288,7 @@ require_boot_secrets() {
 }
 
 # 10. The first deploy, or on a live production the restore and a code deploy.
-# Step 15 reboots when the host needs it and proves the result, so a deploy
+# Step 16 reboots when the host needs it and proves the result, so a deploy
 # this run makes does not report what only that reboot settles.
 export FOOTBAG_BOOTSTRAP_REBOOT_FOLLOWS=1
 refresh_host
@@ -1358,7 +1368,55 @@ else
   proved "deployed runtime: ${BH_DETAIL}"
 fi
 
-# 11. The backup timer.
+# 11. The origin certificate, on production once one has been issued. A fresh
+# instance serves the existing certificate from its Parameter Store copy, with
+# no new issue, because Let's Encrypt allows five duplicates per name per week
+# and a rebuild must never spend them; and once port 80 is closed a host without
+# it answers every visitor with 502. After the deploy, so nginx exists to
+# restart onto it. The copy is read through the host's own challenge role, as
+# the first issue wrote it, so the restore adds no credential.
+# scripts/provision-origin-tls.sh owns the first issue. A host whose certificate
+# differs from the copy is handed to the restore, which alone holds both
+# certificates: it replaces an older one for the same name, as a host restored
+# from a snapshot taken before a renewal holds, and refuses any other, since a
+# newer one may be a renewal whose copy failed.
+refresh_host; refresh_aws
+if verdict_is_done origintls; then
+  proved "origin TLS certificate: ${BH_DETAIL}"
+elif [[ "$BH_STATE" == "UNKNOWN" ]]; then
+  cr_die "origin TLS certificate: ${BH_DETAIL}. Nothing was restored. Next: ${BH_NEXT}"
+else
+  say "Origin TLS certificate"
+  confirm_identity
+  tf_output_read "terraform/${TARGET}" origin_hostname \
+    || cr_die "could not read origin_hostname from the ${TARGET} Terraform: ${TF_OUTPUT_ERROR:-unknown}. Nothing was restored."
+  ORIGIN_HOST="$TF_OUTPUT_VALUE"
+  tf_output_read "terraform/${TARGET}" origin_tls_role_arn \
+    || cr_die "could not read origin_tls_role_arn from the ${TARGET} Terraform: ${TF_OUTPUT_ERROR:-unknown}. Nothing was restored."
+  ORIGIN_ROLE="$TF_OUTPUT_VALUE"
+  [[ -n "$ORIGIN_HOST" && -n "$ORIGIN_ROLE" ]] \
+    || cr_die "the Parameter Store copy holds a certificate, but Terraform holds no origin name or challenge role (enable_origin_record is off). Nothing was restored."
+  require_host_ssh_opts || cr_die "the pinned host key for ${ALIAS} is not installed"
+  origin_tls_send() {
+    {
+      printf '%s\n' "$SUDO_PASS"
+      printf 'MODE=restore\n'
+      printf 'ORIGIN_HOST=%q\n' "$ORIGIN_HOST"
+      printf 'ROLE_ARN=%q\n' "$ORIGIN_ROLE"
+      printf 'FOOTBAG_ENV_VAL=%q\n' "$TARGET"
+      printf 'AWS_REGION_VAL=%q\n' "${AWS_REGION:-us-east-1}"
+      cat "$REMOTE_REPORT_LIB" "${SCRIPT_DIR}/internal/provision-origin-tls-remote.sh"
+    } | "$HOST_SSH_BIN" "${HOST_SSH_OPTS[@]}" "$ALIAS" 'sudo -k -S -p "" bash -s footbag-origin-tls-restore'
+  }
+  cr_run_marked "origin TLS restore" -- origin_tls_send \
+    || cr_die "the origin certificate was not restored on ${ALIAS}; the report names where it stopped."
+  refresh_host; refresh_aws
+  bh_verdict origintls
+  [[ "$BH_STATE" == "DONE" ]] || cr_die "origin TLS certificate still reads ${BH_STATE}: ${BH_DETAIL}"
+  proved "origin TLS certificate: ${BH_DETAIL}"
+fi
+
+# 12. The backup timer.
 refresh_host; refresh_aws
 if verdict_is_done backup; then
   proved "backup timer: ${BH_DETAIL}"
@@ -1373,7 +1431,7 @@ else
   proved "backup timer: ${BH_DETAIL}"
 fi
 
-# 12. The notification feeds, only where the values file turns them on.
+# 13. The notification feeds, only where the values file turns them on.
 bh_probe_terraform "$TARGET"
 P[FEEDS_FLAG]="$(bh_tfvars_flag "$TARGET" enable_feed_queues)"
 bh_verdict feeds
@@ -1393,7 +1451,7 @@ case "$BH_STATE" in
     ;;
 esac
 
-# 13. sshd posture.
+# 14. sshd posture.
 refresh_host
 bh_verdict sshd
 if [[ "$BH_STATE" == "DONE" ]]; then
@@ -1414,7 +1472,7 @@ else
   proved "sshd posture: ${BH_DETAIL}"
 fi
 
-# 14. The administrators' keys: named, never invented.
+# 15. The administrators' keys: named, never invented.
 bh_verdict operatorkeys
 say "Administrator keys"
 echo "    ${BH_DETAIL}."
@@ -1422,7 +1480,7 @@ echo "    Add each administrator's key with:"
 echo "      ${BH_NEXT}"
 cr_unproved "which administrators need a key on ${ALIAS}: no record lists them"
 
-# 15. One reboot, when the host needs one: for the packages installed since it
+# 16. One reboot, when the host needs one: for the packages installed since it
 # booted, on either environment, or on staging so compressed in-RAM swap is
 # gone. Either reason alone is enough, and one reboot serves both.
 refresh_host

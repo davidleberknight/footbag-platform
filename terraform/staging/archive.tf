@@ -25,12 +25,14 @@
 # resources it gates exist for parity with the production file.
 # =============================================================================
 
+# Parity: differs: variable.enable_archive description: each tree's prose describes its own environment
 variable "enable_archive" {
   description = "Create the archive stack: bucket and its cross-region replica, key group, signing-key parameter, edge function, gate pages, distribution and access logging, served on the distribution's own cloudfront.net name until enable_archive_custom_domain adds a real one. Independent of enable_cloudfront. Requires archive_signing_public_key when true."
   type        = bool
   default     = false
 }
 
+# Parity: differs: variable.enable_archive_custom_domain description: each tree's prose describes its own environment
 variable "enable_archive_custom_domain" {
   description = "Serve the archive at archive.<domain_name>: the ACM certificate, its validation records, the distribution aliases and the A/AAAA records. Off, the distribution answers only on its own cloudfront.net name under the default CloudFront certificate. Requires enable_archive, domain_name and route53_zone_id when true; stays off in staging, which has neither a domain nor a zone."
   type        = bool
@@ -47,12 +49,14 @@ variable "enable_archive_custom_domain" {
   }
 }
 
+# Parity: differs: variable.archive_require_signed_cookies description: each tree's prose describes its own environment
 variable "archive_require_signed_cookies" {
   description = "Require CloudFront signed cookies on archive content. On, the trusted key group is the whole access control (the production design). Off, the distribution serves archive content to anyone who reaches its unpublished hostname, and the platform's login-gated redirect route is the access gate instead: staging's platform and archive sit on two sibling cloudfront.net hosts that can never share a session cookie (cloudfront.net is a public suffix), so the edge gate is unenforceable from a staging login by design."
   type        = bool
   default     = true
 }
 
+# Parity: differs: variable.archive_platform_url description: each tree's prose describes its own environment
 variable "archive_platform_url" {
   description = "Base URL of the platform the archive's login redirect and gate pages point back to, without a trailing slash. Empty derives https://<domain_name>, which is right wherever the platform runs on its own domain; staging's platform is reachable only on its CloudFront default URL, so staging supplies that URL here."
   type        = string
@@ -78,6 +82,7 @@ variable "archive_signing_public_key" {
   }
 }
 
+# Parity: differs: local.archive_platform_url value: production's platform moves to www; staging has no domain and always names its distribution
 locals {
   archive_domain       = "archive.${var.domain_name}"
   archive_platform_url = var.archive_platform_url != "" ? var.archive_platform_url : "https://${var.domain_name}"
@@ -268,6 +273,16 @@ resource "aws_s3_bucket_lifecycle_configuration" "archive_dr" {
 # production before any DNS change: the archive stack and the cold copy go live
 # ahead of the cutover, and a backfill of the archive into the cold copy samples
 # its keys there.
+# Parity: production only: rule replicate-writes-to-legacy-mirror-backup, Sid ColdCopyObjectWrite
+# Parity: production only: aws_s3_bucket.legacy_mirror_backup
+# Parity: production only: aws_s3_bucket_versioning.legacy_mirror_backup
+# Parity: production only: aws_s3_bucket_server_side_encryption_configuration.legacy_mirror_backup
+# Parity: production only: aws_s3_bucket_public_access_block.legacy_mirror_backup
+# Parity: production only: aws_s3_bucket_policy.legacy_mirror_backup
+# Parity: production only: aws_s3_bucket_lifecycle_configuration.legacy_mirror_backup
+# Parity: differs: aws_s3_bucket_replication_configuration.archive depends_on: production alone keeps the locked hourly and daily history and the legacy mirror backup; proved on production by scripts/verify-replication.sh
+# Parity: differs: aws_s3_bucket_replication_configuration.archive dynamic.rule: production alone keeps the locked hourly and daily history and the legacy mirror backup; proved on production by scripts/verify-replication.sh
+# Parity: differs: aws_s3_bucket_replication_configuration.archive rule: production alone keeps the locked hourly and daily history and the legacy mirror backup; proved on production by scripts/verify-replication.sh; a second rule needs a priority
 resource "aws_s3_bucket_replication_configuration" "archive" {
   count = var.enable_archive ? 1 : 0
   depends_on = [
@@ -395,6 +410,7 @@ resource "aws_s3_bucket_policy" "archive" {
 # the group, wait out a cookie lifetime so every cookie signed by the old key
 # has expired, then remove the old key.
 
+# Parity: differs: aws_cloudfront_public_key.archive comment: production's archive has its custom domain; staging's answers on cloudfront.net only
 resource "aws_cloudfront_public_key" "archive" {
   count       = var.enable_archive ? 1 : 0
   name        = "${local.prefix}-archive-signing-key"
@@ -408,6 +424,7 @@ resource "aws_cloudfront_public_key" "archive" {
   }
 }
 
+# Parity: differs: aws_cloudfront_key_group.archive comment: production's archive has its custom domain; staging's answers on cloudfront.net only
 resource "aws_cloudfront_key_group" "archive" {
   count   = var.enable_archive ? 1 : 0
   name    = "${local.prefix}-archive-signers"
@@ -495,6 +512,7 @@ resource "aws_ssm_parameter" "app_archive_cookie_domain" {
 # refuses on any other value, a missing parameter or a failed read. The switch
 # script writes "bucket" once, out of band; ignore_changes keeps a later apply
 # from reverting it to "crawl" and re-arming the publish over an edited archive.
+# Parity: differs: aws_ssm_parameter.archive_source description: each tree's prose describes its own environment
 resource "aws_ssm_parameter" "archive_source" {
   count       = var.enable_archive ? 1 : 0
   name        = "${local.ssm_prefix}/archive-source"
@@ -528,6 +546,7 @@ resource "aws_acm_certificate" "archive" {
   }
 }
 
+# Parity: differs: aws_route53_record.archive_cert_validation zone_id: staging has no hosted zone and keeps its archive custom domain off
 resource "aws_route53_record" "archive_cert_validation" {
   for_each = var.enable_archive_custom_domain ? {
     for dvo in aws_acm_certificate.archive[0].domain_validation_options : dvo.domain_name => {
@@ -908,6 +927,7 @@ resource "aws_cloudfront_distribution" "archive" {
 # Gated on the custom-domain flag, which stays off in staging: there is no zone
 # to write into.
 
+# Parity: differs: aws_route53_record.archive_a zone_id: staging has no hosted zone and keeps its archive custom domain off
 resource "aws_route53_record" "archive_a" {
   count   = var.enable_archive_custom_domain ? 1 : 0
   zone_id = var.route53_zone_id
@@ -921,6 +941,7 @@ resource "aws_route53_record" "archive_a" {
   }
 }
 
+# Parity: differs: aws_route53_record.archive_aaaa zone_id: staging has no hosted zone and keeps its archive custom domain off
 resource "aws_route53_record" "archive_aaaa" {
   count   = var.enable_archive_custom_domain ? 1 : 0
   zone_id = var.route53_zone_id

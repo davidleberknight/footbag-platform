@@ -10,7 +10,9 @@
 #
 # DESTRUCTIVE: the sync uses --delete, so bucket keys absent from the mirror
 # tree are removed (the reserved _gate/ prefix, which holds the two
-# Terraform-owned gate pages, is excluded from both upload and deletion). A
+# Terraform-owned gate pages, and _capture/, which holds the capture identity
+# this script writes after the sync, are excluded from both upload and
+# deletion). A
 # second pass then removes what the sync structurally cannot: an excluded
 # pattern hides a key from the bucket listing as well as from the upload, so
 # --delete never sees it, and a pattern added today would otherwise leave
@@ -25,7 +27,8 @@
 # the SSM parameter /footbag/<env>/archive-source, which Terraform declares with
 # the archive stack and scripts/archive-source-switch.sh moves from "crawl" to
 # "bucket" once. Every publish, dry runs included, reads it first and proceeds
-# only on exactly "crawl". Anything else refuses: "bucket", any other value, a
+# only on exactly "crawl", and reads it again just before the sync, since the
+# gates between take minutes. Anything else refuses: "bucket", any other value, a
 # parameter that does not exist (it is declared with the archive stack, so its
 # absence means the stack is not what this script expects, not that the crawl
 # is still the source), and a read that failed, reported with AWS's message.
@@ -35,6 +38,11 @@
 #      the four crawl manifests. The manifests themselves NEVER reach the
 #      bucket (sitemap.txt leaks the crawling workstation's filesystem paths);
 #      syncing from the www subtree is what keeps them out.
+#   1a. The crawl read every page it meant to: its transient_failures.txt
+#      exists and lists no URL, the legacy search CGI aside, which fails every
+#      fetch and holds nothing to capture. A page whose fetch ran out of
+#      retries leaves nothing in the tree, so this list is the only record
+#      that a capture is short of it.
 #   2. Sanitization gate: every media file (.mp4/.jpg/.gif) must carry its
 #      zero-byte .sanitized sidecar, the crawler's marker that the bytes were
 #      re-encoded. Bare media files are unscanned bytes and the publish
@@ -64,13 +72,18 @@
 #   4. After an applied sync: the landing page (/index.html, the only archive
 #      URL the platform ever emits) resolves to a real key; both gate pages
 #      survived; no .sanitized or crawl-manifest key exists in the bucket.
+#      Then the capture identity is recorded at _capture/identity.txt: the
+#      SHA-256 of every published file's key, size and modification time, with
+#      the file count and the crawl's own timestamp. Like _gate/, the prefix is
+#      never uploaded from the tree nor removed as stale.
 #   5. One CloudFront invalidation of /*. Not optional: the edge TTL is a
 #      year, so a re-sync without an invalidation serves the old capture
 #      indefinitely.
 #   6. Edge verification, always: fetch the landing page through the
 #      distribution with a hand-signed CloudFront cookie (custom policy,
 #      wildcard resource) and expect 200, plus a random missing key
-#      expecting 404. A sync and an invalidation both reporting success do
+#      expecting 404, and read the identity record back expecting this
+#      publish's identity, which a stale capture or cache cannot pass. A sync and an invalidation both reporting success do
 #      not establish that a member can read the archive; only this does. The
 #      cookie header travels via a 0600 temp file, never argv.
 #
@@ -229,6 +242,41 @@ for manifest in sitemap.txt redirect_map.json skipped_videos.json skipped_videos
   fi
 done
 
+# ---- 1a. Every page the crawl meant to read was read ---------------------------
+#
+# A URL whose fetch ran out of retries on a transient failure is marked visited
+# and leaves nothing in the tree, so a capture that silently lacks a page looks
+# exactly like a complete one. The crawler lists each such URL in
+# transient_failures.txt, written at the end of every run and empty when nothing
+# is owed; the list is the only record that can tell the two apart. A missing
+# list is therefore not an empty one. One URL is never owed: the legacy site's
+# search CGI answers every fetch with a server error and holds nothing a capture
+# could keep.
+TRANSIENT_LIST="${MIRROR_ROOT}/transient_failures.txt"
+NEVER_OWED_RE='^https?://www\.footbag\.org/cgi-bin/htsearch([?#].*)?$'
+if [[ ! -f "$TRANSIENT_LIST" ]]; then
+  echo "The crawler writes transient_failures.txt at the end of every run, empty" >&2
+  echo "when nothing is owed. Re-run the crawler or point --mirror-root at a" >&2
+  echo "complete capture." >&2
+  cr_die "REFUSING: ${TRANSIENT_LIST} is missing, so whether the crawl read every page is unknown. Nothing was uploaded."
+fi
+OWED_LIST="${WORK_DIR}/owed_urls.txt"
+{ grep -v -e '^#' -e '^[[:space:]]*$' "$TRANSIENT_LIST" || [[ $? == 1 ]]; } \
+  | { grep -Ev "$NEVER_OWED_RE" || [[ $? == 1 ]]; } > "$OWED_LIST" \
+  || cr_die "could not read ${TRANSIENT_LIST}, so whether the crawl read every page is unknown"
+OWED_COUNT="$(grep -c '' "$OWED_LIST" || [[ $? == 1 ]])"
+if [[ "$OWED_COUNT" -gt 0 ]]; then
+  echo "The crawl still owes a successful read of these URLs:" >&2
+  head -20 "$OWED_LIST" | sed 's/^/  /' >&2
+  if [[ "$OWED_COUNT" -gt 20 ]]; then
+    echo "  ... and $((OWED_COUNT - 20)) more" >&2
+  fi
+  echo "Run the crawler's revisit pass until transient_failures.txt lists none," >&2
+  echo "then publish again." >&2
+  cr_die "REFUSING: the crawl still owes ${OWED_COUNT} URL(s) a successful read, so the capture is incomplete. Nothing was uploaded."
+fi
+CRAWL_GENERATED="$(sed -n '0,/^# Generated: /s/^# Generated: //p' "$TRANSIENT_LIST")"
+
 # ---- 1b. Exclusion list ------------------------------------------------------
 #
 # The maintained list of paths the archive keeps locally but never serves. It is
@@ -286,26 +334,35 @@ fi
 # bucket, so a publish after the cutover refuses in seconds rather than after
 # minutes of verification. Fail closed: only the exact value "crawl" lets the
 # run on. Both stacks keep the archive in us-east-1.
+#
+# Read a second time just before the sync (section 4b): the gates between the
+# two reads, the capture verification above all, take minutes, and a switch to
+# the bucket made meanwhile must stop the publish before --delete removes the
+# edits it allows.
 SOURCE_PARAM="/footbag/${TARGET_ENV}/archive-source"
 SOURCE_ERR="${WORK_DIR}/archive_source.err"
-if ARCHIVE_SOURCE="$("$AWS_BIN" ssm get-parameter --name "$SOURCE_PARAM" --region us-east-1 \
-    --query Parameter.Value --output text "${AWS_ARGS[@]}" 2> "$SOURCE_ERR")"; then
-  :
-else
-  source_said="$(grep -v '^[[:space:]]*$' "$SOURCE_ERR" | tail -n 1 || [[ $? == 1 ]])"
-  if [[ "$source_said" == *"(ParameterNotFound)"* ]]; then
-    echo "The archive stack declares ${SOURCE_PARAM}; apply terraform/${TARGET_ENV}" >&2
-    echo "so the parameter exists before publishing." >&2
-    cr_die "REFUSING: ${SOURCE_PARAM} does not exist, so whether the crawl is still the archive's source is unknown. Nothing was uploaded."
+require_crawl_source() {
+  local archive_source source_said
+  if archive_source="$("$AWS_BIN" ssm get-parameter --name "$SOURCE_PARAM" --region us-east-1 \
+      --query Parameter.Value --output text "${AWS_ARGS[@]}" 2> "$SOURCE_ERR")"; then
+    :
+  else
+    source_said="$(grep -v '^[[:space:]]*$' "$SOURCE_ERR" | tail -n 1 || [[ $? == 1 ]])"
+    if [[ "$source_said" == *"(ParameterNotFound)"* ]]; then
+      echo "The archive stack declares ${SOURCE_PARAM}; apply terraform/${TARGET_ENV}" >&2
+      echo "so the parameter exists before publishing." >&2
+      cr_die "REFUSING: ${SOURCE_PARAM} does not exist, so whether the crawl is still the archive's source is unknown. Nothing was uploaded."
+    fi
+    cr_die "REFUSING: could not read ${SOURCE_PARAM}, so whether the crawl is still the archive's source is unknown: ${source_said:-aws printed no message}. Nothing was uploaded."
   fi
-  cr_die "REFUSING: could not read ${SOURCE_PARAM}, so whether the crawl is still the archive's source is unknown: ${source_said:-aws printed no message}. Nothing was uploaded."
-fi
-if [[ "$ARCHIVE_SOURCE" != "crawl" ]]; then
-  echo "The ${TARGET_ENV} archive bucket is now the source of truth (${SOURCE_PARAM}" >&2
-  echo "reads '${ARCHIVE_SOURCE}'). A publish would overwrite and delete the edits made" >&2
-  echo "there. Change the archive with scripts/archive-edit.sh instead." >&2
-  cr_die "REFUSING: the archive bucket is the source of truth, not the crawl (${SOURCE_PARAM} reads '${ARCHIVE_SOURCE}'). Nothing was uploaded."
-fi
+  if [[ "$archive_source" != "crawl" ]]; then
+    echo "The ${TARGET_ENV} archive bucket is now the source of truth (${SOURCE_PARAM}" >&2
+    echo "reads '${archive_source}'). A publish would overwrite and delete the edits made" >&2
+    echo "there. Change the archive with scripts/archive-edit.sh instead." >&2
+    cr_die "REFUSING: the archive bucket is the source of truth, not the crawl (${SOURCE_PARAM} reads '${archive_source}'). Nothing was uploaded."
+  fi
+}
+require_crawl_source
 echo "Archive source: crawl (${SOURCE_PARAM}), so a publish is still the way the archive changes."
 
 # ---- 3. Sanitization gate ----------------------------------------------------
@@ -577,6 +634,9 @@ if [[ "$TARGET_ENV" == "production" && "$DRY_RUN" -eq 0 ]]; then
   fi
 fi
 
+# ---- 4b. The crawl is still the source, read again ------------------------------
+require_crawl_source
+
 # The listing before the sync feeds only the progress estimate and the dry run's
 # reconciliation preview; the post-publish checks that gate the invalidation take
 # their own listing after the sync. So a failed listing here is a warning with
@@ -601,6 +661,7 @@ SYNC_ARGS=(
   s3 sync "${WWW_ROOT}/" "s3://${BUCKET}/"
   --exclude "*.sanitized"
   --exclude "_gate/*"
+  --exclude "_capture/*"
 )
 # The maintained list, applied to the upload so an excluded file is never sent.
 # It cannot also drive removal: aws s3 sync applies --exclude to the bucket
@@ -622,26 +683,40 @@ SYNC_ARGS+=(
 # The set of keys this publish means the bucket to hold: every source file that
 # is not a sidecar and not excluded. Deletion is decided against this rather
 # than delegated to the sync, because the sync cannot see an excluded key.
+#
+# The same pass records each intended file's size and whole-second modification
+# time, the two things the sync compares, and the capture identity is the
+# SHA-256 of those lines sorted bytewise. It changes whenever the sync would
+# upload or delete a file, without reading the video bytes again.
 INTENDED_KEYS="${WORK_DIR}/intended_keys.txt"
+IDENTITY_LINES="${WORK_DIR}/identity_lines.txt"
 : > "$INTENDED_KEYS"
-find "$WWW_ROOT" -type f ! -name '*.sanitized' > "${WORK_DIR}/source_files.txt"
-while IFS= read -r src_file; do
-  rel_key="${src_file#"${WWW_ROOT}/"}"
+: > "$IDENTITY_LINES"
+find "$WWW_ROOT" -type f ! -name '*.sanitized' -printf '%P\t%s\t%T@\n' > "${WORK_DIR}/source_files.txt"
+while IFS=$'\t' read -r rel_key src_size src_mtime; do
   if ! path_is_excluded "$rel_key"; then
     printf '%s\n' "$rel_key" >> "$INTENDED_KEYS"
+    printf '%s\t%s\t%s\n' "$rel_key" "$src_size" "${src_mtime%%.*}" >> "$IDENTITY_LINES"
   fi
 done < "${WORK_DIR}/source_files.txt"
 LC_ALL=C sort -o "$INTENDED_KEYS" "$INTENDED_KEYS"
+LC_ALL=C sort -o "$IDENTITY_LINES" "$IDENTITY_LINES"
+CAPTURE_IDENTITY="$(sha256sum < "$IDENTITY_LINES" | cut -d' ' -f1)"
+CAPTURE_FILES="$(grep -c '' "$IDENTITY_LINES" || [[ $? == 1 ]])"
+IDENTITY_FILE="${WORK_DIR}/identity.txt"
+printf 'capture %s\nfiles %s\ncrawl-generated %s\n' \
+  "$CAPTURE_IDENTITY" "$CAPTURE_FILES" "${CRAWL_GENERATED:-unknown}" > "$IDENTITY_FILE"
+echo "Capture identity: ${CAPTURE_IDENTITY} (${CAPTURE_FILES} files, crawl generated ${CRAWL_GENERATED:-unknown})"
 
 # Keys present in the bucket that the intended set does not name. _gate/ holds
-# the two Terraform-owned pages and is never a candidate: the publisher does not
-# put them there and must not take them away.
+# the two Terraform-owned pages and _capture/ the capture identity, written by
+# this script after the sync; neither is ever a candidate.
 stale_keys_from() {
   local listing="$1" out="$2"
   # An empty listing (a first publish) leaves grep nothing to print, which is
   # its exit 1 and not a failure.
   sed -E 's/^[0-9-]+ [0-9:]+ +[0-9]+ //' "$listing" \
-    | { grep -v '^_gate/' || [[ $? == 1 ]]; } \
+    | { grep -Ev '^(_gate|_capture)/' || [[ $? == 1 ]]; } \
     | LC_ALL=C sort > "${WORK_DIR}/bucket_keys.txt"
   comm -23 "${WORK_DIR}/bucket_keys.txt" "$INTENDED_KEYS" > "$out"
 }
@@ -828,6 +903,17 @@ if [[ "$fail" -ne 0 ]]; then
 fi
 cr_proved "the bucket holds the landing page and both gate pages, and no sidecar or crawl manifest"
 
+# ---- 6a. Capture identity --------------------------------------------------------
+#
+# Written only once the bucket has passed its checks and before the invalidation,
+# so the record never names a capture the bucket does not hold, and the edge
+# proof below reads this publish's record through the distribution. It holds the
+# identity, the file count and the crawl's own timestamp, nothing else.
+"$AWS_BIN" s3 cp "$IDENTITY_FILE" "s3://${BUCKET}/_capture/identity.txt" \
+  --content-type "text/plain; charset=utf-8" "${AWS_ARGS[@]}" >/dev/null 2> "${WORK_DIR}/identity.err" \
+  || cr_die "stopped before the invalidation: the capture identity could not be recorded; NOT invalidating. Safe to re-run: $(grep -v '^[[:space:]]*$' "${WORK_DIR}/identity.err" | tail -n 1 || [[ $? == 1 ]])"
+echo "Capture identity recorded at _capture/identity.txt"
+
 # ---- 7. Invalidation ---------------------------------------------------------
 
 INVALIDATION_ID="$("$AWS_BIN" cloudfront create-invalidation --distribution-id "$DIST_ID" \
@@ -847,6 +933,7 @@ echo "Invalidation created: ${INVALIDATION_ID} (distribution ${DIST_ID})"
 # the policy shape cannot leave the two disagreeing.
 EDGE_ARGS=(--target "$TARGET_ENV" --signing-key "$SIGNING_KEY")
 [[ -n "$AWS_PROFILE_ARG" ]] && EDGE_ARGS+=(--profile "$AWS_PROFILE_ARG")
+EDGE_ARGS+=(--expect-capture "$CAPTURE_IDENTITY")
 if ! bash "$EDGE_VERIFIER" "${EDGE_ARGS[@]}"; then
   echo "If the invalidation just ran, the edge may still be settling; retry" >&2
   echo "before investigating." >&2

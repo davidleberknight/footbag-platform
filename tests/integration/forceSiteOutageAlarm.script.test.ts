@@ -1,0 +1,222 @@
+/**
+ * scripts/force-site-outage-alarm.sh: the real outage that proves production's
+ * 5xx, availability and web container alarms before go-live. The run takes
+ * production down on purpose, so what matters most is that it refuses to
+ * start anywhere it should not (a live production, an unread marker, a fault
+ * already present) and that every way it ends after the stop brings the site
+ * back. Every child script, ssh, curl, terraform and aws is a stand-in; the
+ * stand-in edge answers 503 while the stand-in host has the web container
+ * stopped.
+ */
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { SPAWN_GUARD } from '../fixtures/spawnGuard';
+import { HAS_PTY_DRIVER, spawnAtTerminal } from '../fixtures/ptySession';
+import { hostIdentityAnswer } from '../fixtures/hostIdentityStub';
+import { awsIdentityStubEnv } from '../fixtures/awsIdentityStub';
+import { createScratchDir, removeScratch } from '../fixtures/scratchDir';
+
+const SCRIPT = join(process.cwd(), 'scripts/force-site-outage-alarm.sh');
+const PASSWORD = 'fixture-sudo-password';
+const FIVE = 'footbag-production-cloudfront-5xx';
+const SITE = 'footbag-production-site-unavailable';
+const WEB = 'footbag-production-container-unhealthy-web';
+
+let dir: string;
+let bin: string;
+let calls: string;
+let sessions: string;
+let stopped: string;
+let cred: string;
+
+const read = (f: string) => (existsSync(f) ? readFileSync(f, 'utf8') : '');
+const restarts = () => read(calls).split('\n').filter((l) => l.startsWith('restart-host.sh '));
+const stops = () => read(sessions);
+
+/** describe-alarms text answers: the three alarms in one state. */
+const all = (s: string) => [FIVE, SITE, WEB].map((n) => `${n}\\t${s}\\n`).join('');
+
+beforeEach(() => {
+  dir = createScratchDir('force-site-outage-alarm');
+  bin = join(dir, 'bin');
+  mkdirSync(bin);
+  calls = join(dir, 'calls.log');
+  sessions = join(dir, 'sessions.log');
+  stopped = join(dir, 'web-stopped');
+  cred = join(dir, 'AWS_OPERATOR_PRODUCTION.txt');
+  writeFileSync(cred, `${PASSWORD}\n`, { mode: 0o600 });
+
+  // The restart logs "<args>\t<stdin is a tty>\t<stdin line 1>", and brings
+  // the web container back unless told to fail; RESTART_RCS gives the exit for
+  // each successive call.
+  writeFileSync(join(bin, 'restart-host.sh'), [
+    '#!/usr/bin/env bash',
+    'tty=0; [ -t 0 ] && tty=1',
+    'line=""; if [ "$tty" = 0 ]; then IFS= read -r line || line=""; fi',
+    `printf '%s\\t%s\\t%s\\n' "restart-host.sh $*" "$tty" "$line" >> ${JSON.stringify(calls)}`,
+    `n=$(grep -c '^restart-host.sh ' ${JSON.stringify(calls)})`,
+    'IFS=, read -r -a rcs <<<"${RESTART_RCS:-0}"',
+    'rc="${rcs[$((n - 1))]:-${rcs[-1]}}"',
+    `[ "$rc" = 0 ] && rm -f ${JSON.stringify(stopped)}`,
+    'exit "$rc"',
+  ].join('\n'));
+  writeFileSync(join(bin, 'curl'), [
+    '#!/usr/bin/env bash',
+    'if [ -n "${CURL_FORCE:-}" ]; then printf "%s" "$CURL_FORCE"',
+    `elif [ -e ${JSON.stringify(stopped)} ]; then printf 503`,
+    'else printf 200; fi',
+  ].join('\n'));
+  writeFileSync(join(bin, 'terraform'), '#!/usr/bin/env bash\necho edge.example.invalid\n');
+  // The host: answers the alias lookup and the identity question; any other
+  // session is the stop, which is recorded and stops the web container.
+  writeFileSync(join(bin, 'ssh'), [
+    '#!/usr/bin/env bash',
+    hostIdentityAnswer(),
+    'for a in "$@"; do',
+    '  if [[ "$a" == "-G" ]]; then printf "hostname 203.0.113.40\\nuser footbag\\n"; exit 0; fi',
+    'done',
+    `cat >> ${JSON.stringify(sessions)}`,
+    '[ "${STOP_RC:-0}" = 0 ] || exit "$STOP_RC"',
+    `touch ${JSON.stringify(stopped)}`,
+  ].join('\n'));
+  // STUB_ALARMS: successive describe-alarms answers split on "~", the last
+  // repeating. Not ALARMS, which the script's own array would overwrite.
+  writeFileSync(join(bin, 'aws'), [
+    '#!/usr/bin/env bash',
+    `S=${JSON.stringify(dir)}`,
+    'case "$1 $2" in',
+    '  "ssm get-parameter")',
+    '    [[ -n "${LIVE_FAIL:-}" ]] && { echo "An error occurred (AccessDeniedException)" >&2; exit 254; }',
+    '    printf "%s\\n" "${LIVE-false}" ;;',
+    '  "cloudwatch describe-alarms")',
+    '    n="$(cat "$S/alarm-calls" 2>/dev/null || echo 0)"; echo $((n + 1)) > "$S/alarm-calls"',
+    '    IFS="~" read -r -a answers <<<"${STUB_ALARMS-}"',
+    '    if (( ${#answers[@]} )); then printf "%b" "${answers[$n]:-${answers[-1]}}"; fi ;;',
+    '  *) echo "stand-in aws: unhandled $*" >&2; exit 2 ;;',
+    'esac',
+  ].join('\n'));
+  for (const f of ['restart-host.sh', 'curl', 'terraform', 'ssh', 'aws']) chmodSync(join(bin, f), 0o755);
+  writeFileSync(join(dir, 'pin'), '[203.0.113.40]:22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKE\n');
+});
+
+afterEach(() => removeScratch(dir));
+
+function env(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
+  return {
+    ...process.env,
+    ...awsIdentityStubEnv(dir),
+    PATH: `${bin}:${process.env.PATH ?? ''}`,
+    FOOTBAG_KNOWN_HOSTS: join(dir, 'pin'),
+    TF_OUTPUT_BIN: join(bin, 'terraform'),
+    FORCE_SITE_OUTAGE_AWS_BIN: join(bin, 'aws'),
+    FORCE_SITE_OUTAGE_CURL_BIN: join(bin, 'curl'),
+    FORCE_SITE_OUTAGE_RESTART: join(bin, 'restart-host.sh'),
+    FORCE_SITE_OUTAGE_POLL_SECS: '0',
+    FORCE_SITE_OUTAGE_WAIT_MINUTES: '1',
+    STUB_ALARMS: `${all('OK')}~${all('ALARM')}~${all('OK')}`,
+    ...extra,
+  };
+}
+
+/** The script at a terminal, with the password on stdin and `answers` typed. */
+function force(answers: string[], extra: Record<string, string> = {}) {
+  const inner = `bash ${JSON.stringify(SCRIPT)} --target production < ${JSON.stringify(cred)}; echo "EXIT=$?"`;
+  const r = spawnAtTerminal(inner, { typed: answers.map((a) => `${a}\n`), env: env(extra) });
+  const out = r.stdout ?? '';
+  const m = out.match(/EXIT=(\d+)/);
+  return { status: m ? Number(m[1]) : -1, out };
+}
+
+describe('the target', () => {
+  it('takes production only, pointing staging at its own drill', () => {
+    // Defect caught: an outage made on the environment the incident drill owns,
+    // or on a default nobody named.
+    for (const args of [[], ['--target', 'staging']]) {
+      const r = spawnSync('bash', [SCRIPT, ...args], { encoding: 'utf8', input: `${PASSWORD}\n`, env: env(), ...SPAWN_GUARD });
+      expect(r.status, args.join(' ')).toBe(2);
+    }
+    const staging = spawnSync('bash', [SCRIPT, '--target', 'staging'], { encoding: 'utf8', input: '', env: env(), ...SPAWN_GUARD });
+    expect(staging.stderr + staging.stdout).toMatch(/incident-drill\.sh --target staging/);
+    expect(stops()).toBe('');
+  });
+
+  it('refuses a run with no terminal before anything is read', () => {
+    const r = spawnSync('bash', [SCRIPT, '--target', 'production'], { encoding: 'utf8', input: `${PASSWORD}\n`, env: env(), ...SPAWN_GUARD });
+    expect(r.status).toBe(1);
+    expect(r.stdout + r.stderr).toMatch(/no terminal/);
+    expect(stops()).toBe('');
+  });
+});
+
+describe.skipIf(!HAS_PTY_DRIVER)('refusals before the stop', () => {
+  it.each([
+    ['production marked live', { LIVE: 'true' }, /the production-live marker reads 'true', not 'false'/],
+    ['an unread live marker', { LIVE_FAIL: '1' }, /could not read the production-live marker: An error occurred \(AccessDeniedException\)/],
+    ['an alarm absent under the migration notice', { STUB_ALARMS: `${SITE}\\tOK\\n${WEB}\\tOK\\n` }, new RegExp(`the alarm ${FIVE} does not exist`)],
+    ['an alarm already firing', { STUB_ALARMS: `${FIVE}\\tOK\\n${SITE}\\tALARM\\n${WEB}\\tOK\\n` }, new RegExp(`the alarm ${SITE} reads ALARM, not OK`)],
+    ['an edge already failing', { CURL_FORCE: '502' }, /answers 502, not 200/],
+  ])('refuses %s, stopping nothing', (_label, extra, said) => {
+    // Defect caught: a real outage made on a live production, or over a fault
+    // already present, which the proof would then hide.
+    const r = force([], extra);
+    expect(r.status).toBe(1);
+    expect(r.out).toMatch(said);
+    expect(stops()).toBe('');
+    expect(restarts()).toEqual([]);
+  });
+
+  it('stops nothing on any answer but APPLY', () => {
+    const r = force(['apply']);
+    expect(r.status).toBe(1);
+    expect(stops()).toBe('');
+  });
+
+  it('refuses an identity other than the directly authenticated operator', () => {
+    const r = force([], awsIdentityStubEnv(dir, { arn: 'arn:aws:sts::111111111111:assumed-role/FootbagDevTester/s' }));
+    expect(r.status).toBe(1);
+    expect(stops()).toBe('');
+  });
+});
+
+describe.skipIf(!HAS_PTY_DRIVER)('the outage and its recovery', () => {
+  it('stops web, sees all three alarms fire, restarts, and sees them clear', () => {
+    // Defect caught: an outage proof that reports success without each alarm
+    // having changed, or a restart handed the password in a way it cannot read.
+    const r = force(['APPLY']);
+    expect(r.status, r.out).toBe(0);
+    expect(stops().split('\n')[0]).toBe(PASSWORD);
+    expect(stops()).toMatch(/docker compose stop web|compose stop web/);
+    expect(restarts()).toEqual([`restart-host.sh --target production\t0\t${PASSWORD}`]);
+    expect(r.out).toMatch(/all three outage alarms fired on a real outage \(the edge answered 503\)/);
+    expect(r.out).toMatch(/all three outage alarms cleared and the edge answers 200/);
+  });
+
+  it('fails when an alarm never fires, and still brings the site back', () => {
+    // Defect caught: an alarm bound to the wrong distribution or container
+    // passing the proof; or a failed proof that leaves production down.
+    const r = force(['APPLY'], { STUB_ALARMS: `${all('OK')}~${FIVE}\\tALARM\\n${SITE}\\tALARM\\n${WEB}\\tOK\\n~${all('OK')}`, FORCE_SITE_OUTAGE_WAIT_MINUTES: '0' });
+    expect(r.status).toBe(1);
+    expect(r.out).toMatch(/did not all reach ALARM/);
+    expect(restarts()).toHaveLength(1);
+    expect(existsSync(stopped)).toBe(false);
+  });
+
+  it('restarts on the way out when the stop itself fails part way', () => {
+    // Defect caught: a stop that took effect but reported failure, leaving the
+    // site down with no restart.
+    const r = force(['APPLY'], { STOP_RC: '1' });
+    expect(r.status).toBe(1);
+    expect(restarts()).toHaveLength(1);
+  });
+
+  it('tries the restart again on the way out when the first one fails', () => {
+    // Defect caught: one failed restart ending the run with production down.
+    const r = force(['APPLY'], { RESTART_RCS: '1,0' });
+    expect(r.status).toBe(1);
+    expect(restarts()).toHaveLength(2);
+    expect(existsSync(stopped)).toBe(false);
+  });
+});

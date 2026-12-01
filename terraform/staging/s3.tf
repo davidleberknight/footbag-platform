@@ -10,23 +10,31 @@
 # PARITY DIVERGENCE, DELIBERATE. Production carries one more durable bucket, a
 # snapshot DR target in the backup region with Object Lock enabled at creation,
 # together with the hourly and daily replication rules that fill it. Staging
-# has neither, because staging is reset-tolerant: its database can be rebuilt
-# from a seed at any time, so there is no long history here whose loss a second
-# region would prevent, and a lock would only hold rehearsal data for 90 days.
+# has neither, because staging is reset-tolerant: before go-live its database
+# is rebuilt from the pipeline, and after it staging holds a refreshable copy of
+# production's, so there is no history here that production does not already
+# keep, and a lock would only hold rehearsal data for 90 days.
 # Production proves its locked copy itself: the replication check reads each
 # newest hourly and daily copy's lock there, and the restore drill reads the
 # copy back. The routine copy is at parity, because it is the path a regional
 # loss restores from first and staging is where every change to it is
-# rehearsed; media replication is at parity for the same reason.
+# rehearsed; media replication is at parity for the same reason. With the
+# locked bucket go its replication-stopped alarm, the runtime role's read of it
+# and its one write (the cutover's pre-flip artifact, proved on production by
+# scripts/verify-preflip-write.sh), and the batch-replication grants that
+# backfill it.
+# Parity: production only: aws_s3_bucket.dr, aws_s3_bucket_object_lock_configuration.dr
+# Parity: production only: aws_s3_bucket_versioning.dr, aws_s3_bucket_policy.dr
+# Parity: production only: aws_s3_bucket_server_side_encryption_configuration.dr
+# Parity: production only: aws_s3_bucket_public_access_block.dr
+# Parity: production only: aws_s3_bucket_lifecycle_configuration.dr
+# Parity: production only: rule replicate-hourly-tier-to-dr, rule replicate-daily-tier-to-dr
+# Parity: production only: aws_cloudwatch_metric_alarm.snapshot_replication_stopped_us_west_2
+# Parity: production only: Sid ReadDisasterRecoverySnapshots, Sid WritePreFlipRollbackSnapshot
+# Parity: production only: Sid SnapshotsBatchReplicationInitiate
+# Parity: production only: Sid SnapshotsBatchReplicationManifest
+# Parity: production only: Sid SnapshotsBatchReplicationReport
 # =============================================================================
-
-locals {
-  buckets = {
-    media            = "${local.prefix}-media"
-    snapshots        = "${local.prefix}-snapshots"
-    maintenance_page = "${local.prefix}-maintenance-page"
-  }
-}
 
 # ── Helper: private bucket baseline ──────────────────────────────────────────
 # Applied to every bucket, maintenance included. OAC reads through a bucket
@@ -35,12 +43,13 @@ locals {
 # it unblocked.
 
 resource "aws_s3_bucket" "media" {
-  bucket = local.buckets.media
+  bucket = "${local.prefix}-media"
   lifecycle { prevent_destroy = true }
 }
 
+# Parity: differs: aws_s3_bucket.snapshots bucket: production's is named db-snapshots and staging's snapshots; renaming a bucket replaces it, so each keeps its name
 resource "aws_s3_bucket" "snapshots" {
-  bucket = local.buckets.snapshots
+  bucket = "${local.prefix}-snapshots"
   lifecycle { prevent_destroy = true }
 }
 
@@ -53,7 +62,7 @@ resource "aws_s3_bucket" "snapshots" {
 resource "aws_s3_bucket" "maintenance_page" {
   # In the recovery region, as in production, so both trees hold the same shape.
   provider = aws.us_west_2
-  bucket   = local.buckets.maintenance_page
+  bucket   = "${local.prefix}-maintenance-page"
 }
 
 # ── Versioning ────────────────────────────────────────────────────────────────
@@ -131,6 +140,7 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "maintenance_page"
 
 # ── Snapshot lifecycle — expire old versions after one day ──────────────────
 
+# Parity: differs: aws_s3_bucket_lifecycle_configuration.snapshots rule: production keeps its snapshot tiers for recovery and stages the copy to staging; staging keeps days of rehearsal snapshots, proved by scripts/apply-snapshot-retention.sh --verify
 resource "aws_s3_bucket_lifecycle_configuration" "snapshots" {
   bucket = aws_s3_bucket.snapshots.id
 
@@ -194,6 +204,7 @@ resource "aws_s3_bucket_lifecycle_configuration" "snapshots" {
 # recovery region under Replication Time Control, into an unlocked bucket that
 # keeps two days, so a regional loss costs no more than the backup window.
 # Versioning is on because replication requires it on both ends.
+# Parity: differs: aws_s3_bucket.routine_dr bucket: follows the snapshot bucket's name, db-snapshots in production; renaming a bucket replaces it
 resource "aws_s3_bucket" "routine_dr" {
   provider = aws.us_west_2
   bucket   = "${local.prefix}-snapshots-routine-dr"
@@ -247,6 +258,7 @@ resource "aws_s3_bucket_lifecycle_configuration" "routine_dr" {
 # refuses on a rule whose metrics are off, so the metrics here are always on and
 # only the alarms wait for the alarm flag. STANDARD on the destination: the
 # copies live two days and every infrequent-access class bills a 30-day minimum.
+# Parity: differs: aws_s3_bucket_replication_configuration.snapshots depends_on: production alone keeps the locked hourly and daily history and the legacy mirror backup; proved on production by scripts/verify-replication.sh
 resource "aws_s3_bucket_replication_configuration" "snapshots" {
   depends_on = [
     aws_s3_bucket_versioning.snapshots,
@@ -372,6 +384,7 @@ resource "aws_s3_bucket_lifecycle_configuration" "media" {
 # is the only address an admin page is ever loaded from here. Production's list
 # gains the canonical host and the preview subdomain as their flags turn on.
 
+# Parity: differs: aws_s3_bucket_cors_configuration.media cors_rule: staging serves on its cloudfront.net name with no custom domain or certificate; production's is proved on production before any DNS change
 resource "aws_s3_bucket_cors_configuration" "media" {
   count  = var.enable_cloudfront ? 1 : 0
   bucket = aws_s3_bucket.media.id
@@ -547,6 +560,7 @@ data "aws_iam_policy_document" "maintenance_page" {
   }
 }
 
+# Parity: differs: aws_s3_bucket_policy.maintenance_page policy: production alone serves the maintenance page from the edge, proved on production by the planned-maintenance rehearsal
 resource "aws_s3_bucket_policy" "maintenance_page" {
   provider = aws.us_west_2
   bucket   = aws_s3_bucket.maintenance_page.id

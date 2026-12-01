@@ -232,6 +232,96 @@ describe.each(['scripts/deploy-code.sh', 'scripts/deploy-rebuild.sh'])('%s lists
   });
 });
 
+describe.each(['scripts/deploy-code.sh', 'scripts/deploy-rebuild.sh'])('%s compares the host with the pins before sending images', (leaf) => {
+  const PIN_LIB = join(REPO_ROOT, 'scripts/lib/host-pin-preflight.sh');
+  const PINS = {
+    PIN_SQLITE_VERSION: '3.51.2',
+    PIN_DOCKER_ENGINE: '25.0.16-1.amzn2023.0.5',
+    PIN_COMPOSE_VERSION: 'v5.1.0',
+    PIN_AMAZON_LINUX_RELEASE: '2023.12.20261021',
+  };
+
+  /**
+   * The stand-in ssh runs the stream as the host would: sudo takes the first
+   * line, which is recorded, and a shell runs the rest with stand-in tools
+   * answering as a host whose sqlite3 is `hostSqlite`. The stand-in journalctl
+   * records that the disk reclaim ran.
+   */
+  function drive(hostSqlite: string) {
+    const dir = world();
+    const bin = join(dir, 'bin');
+    mkdirSync(bin);
+    const tool = (name: string, body: string[]) => {
+      writeFileSync(join(bin, name), ['#!/usr/bin/env bash', ...body, ''].join('\n'));
+      chmodSync(join(bin, name), 0o755);
+    };
+    tool('sqlite3', [`echo "${hostSqlite} 2026-01-09 00:00:00 abc"`]);
+    tool('rpm', [
+      'if [[ "$*" == "-q sqlite" ]]; then echo "package sqlite is not installed"; exit 1; fi',
+      `printf '%s' "${PINS.PIN_DOCKER_ENGINE}"`,
+    ]);
+    tool('dnf', ['exit 0']);
+    tool('docker', [
+      `[[ "$*" == "compose version --short" ]] && { echo "${PINS.PIN_COMPOSE_VERSION.replace(/^v/, '')}"; exit 0; }`,
+      'echo "Total reclaimed space: 0B"',
+    ]);
+    const reclaimLog = join(dir, 'reclaim-ran');
+    tool('journalctl', [`touch ${JSON.stringify(reclaimLog)}`, 'echo "Vacuuming done"']);
+    writeFileSync(join(dir, 'dnf.conf'), '[main]\nexcludepkgs=sqlite\n');
+    writeFileSync(join(dir, 'release'), `Amazon Linux release ${PINS.PIN_AMAZON_LINUX_RELEASE} (Amazon Linux)\n`);
+    const sudoLog = join(dir, 'sudo-line');
+    const hostEnv = [
+      `HOST_SQLITE3_BIN=${JSON.stringify(join(bin, 'sqlite3'))}`,
+      `HOST_RPM_BIN=${JSON.stringify(join(bin, 'rpm'))}`,
+      `HOST_DOCKER_BIN=${JSON.stringify(join(bin, 'docker'))}`,
+      `AL_RELEASE_FILE=${JSON.stringify(join(dir, 'release'))}`,
+      `HOST_DNF_CONF=${JSON.stringify(join(dir, 'dnf.conf'))}`,
+    ].join(' ');
+    const res = runScript(dir, [
+      'set -euo pipefail',
+      `source ${JSON.stringify(REPORT_LIB)}`,
+      `source ${JSON.stringify(PIN_LIB)}`,
+      'REMOTE=footbag-staging; SUDO_PASS=fixture-password; SSH_OPTS=()',
+      `REMOTE_REPORT_LIB=${JSON.stringify(REMOTE_REPORT_LIB)}`,
+      `DNF_PARSER_LIB=${JSON.stringify(join(REPO_ROOT, 'scripts/internal/dnf-check-update-remote.sh'))}`,
+      `HOST_TOOL_VERSIONS_LIB=${JSON.stringify(join(REPO_ROOT, 'scripts/internal/host-tool-versions-remote.sh'))}`,
+      ...Object.entries(PINS).map(([k, v]) => `${k}=${JSON.stringify(v)}`),
+      `ssh() { local pass; IFS= read -r pass; printf '%s\\n' "$pass" >> ${JSON.stringify(sudoLog)}; env ${hostEnv} PATH=${JSON.stringify(bin)}:"$PATH" bash; }`,
+      'send_images_to_host() { echo IMAGES-SENT; }',
+      stretch(leaf, '  if ! check_host_pins_before_images; then', '  send_images_to_host'),
+      'cr_finish',
+    ]);
+    return {
+      ...res,
+      reclaimRan: existsSync(reclaimLog),
+      sudoLines: existsSync(sudoLog) ? readFileSync(sudoLog, 'utf8') : '',
+    };
+  }
+
+  // Defect caught: a deploy onto a host off its pins loading the new images
+  // before the host half refuses, so the next restart runs the new code on the
+  // old settings and the service crash-loops.
+  it('refuses a host off its pins before the disk reclaim or any image is sent', () => {
+    const r = drive('3.40.0');
+    expect(r.status).toBe(1);
+    expect(r.stdout).not.toContain('IMAGES-SENT');
+    expect(r.reclaimRan).toBe(false);
+    expect(report(r.stderr)).toMatch(/Errors \(\d+\):[\s\S]*host tool versions on footbag-staging: .*sqlite3 is 3\.40\.0/);
+  });
+
+  // Defect caught: the check refusing a host on its pins, so no image-sending
+  // deploy can reach a correctly bootstrapped host; or the session handing sudo
+  // something other than the password line.
+  it('lets a host on its pins through to the reclaim and the image send', () => {
+    const r = drive(PINS.PIN_SQLITE_VERSION);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('IMAGES-SENT');
+    expect(r.reclaimRan).toBe(true);
+    expect(r.sudoLines.split('\n').filter(Boolean).every((l) => l === 'fixture-password')).toBe(true);
+    expect(report(r.stderr)).not.toMatch(/Errors \(/);
+  });
+});
+
 describe('scripts/deploy-rebuild.sh ends on its report', () => {
   // Defect caught: the replaced live database printed after the completion
   // message, where the closing report would push it off the screen, missing from
@@ -251,6 +341,25 @@ describe('scripts/deploy-rebuild.sh ends on its report', () => {
     expect(r.stdout).not.toMatch(/WARNING/);
     expect(report(r.stderr)).toMatch(/No errors or warnings\./);
     expect(report(r.stderr)).toMatch(/Proven:\n {2}- the live database on footbag-staging was replaced from scratch/);
+  });
+});
+
+describe.each(['scripts/deploy-code.sh', 'scripts/deploy-rebuild.sh'])('%s ends a clean deploy with nothing left unproven', (leaf) => {
+  // Defect caught: every clean deploy listing the browser check as not proven,
+  // so a report with nothing to act on never reads complete, and a caller that
+  // runs the browser check as its next step (the readiness sitting) carries the
+  // deploy's gap into its own report after the check has closed it.
+  it('names the browser check as the next step, without listing it as a gap', () => {
+    const dir = world();
+    const r = runScript(dir, [
+      'set -euo pipefail',
+      `source ${JSON.stringify(REPORT_LIB)}`,
+      'REMOTE=footbag-staging; FOOTBAG_ENV=staging; HOST_IP=192.0.2.1',
+      stretch(leaf, 'echo "Deploy complete."', 'cr_finish'),
+    ]);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toMatch(/npm run test:deployed -- --target staging/);
+    expect(report(r.stderr)).not.toMatch(/Not proven:/);
   });
 });
 
@@ -399,7 +508,7 @@ describe('scripts/deploy-code.sh records whether a migration really ran', () => 
       'set -eo pipefail',
       `source ${JSON.stringify(REPORT_LIB)}`,
       'REMOTE=footbag-staging; SSH_OPTS=()',
-      'REMOTE_REPORT_LIB=/dev/null; PRUNE_LIB=/dev/null; DNF_PARSER_LIB=/dev/null; HOST_TOOL_VERSIONS_LIB=/dev/null; HOST_VALUES_LIB=/dev/null; REMOTE_HALF=/dev/null',
+      'REMOTE_REPORT_LIB=/dev/null; PRUNE_LIB=/dev/null; DNF_PARSER_LIB=/dev/null; HOST_TOOL_VERSIONS_LIB=/dev/null; HOST_VALUES_LIB=/dev/null; RELEASE_LEDGER_LIB=/dev/null; MIGRATION_PREFLIGHT_LIB=/dev/null; READINESS_LIB=/dev/null; ONE_OFF_GUARD=/dev/null; MIGRATION_ONE_OFF=0; RELEASE_MIGRATIONS=; REMOTE_HALF=/dev/null',
       `ssh() { cat >/dev/null; printf '%b' ${JSON.stringify(hostOut)}; return ${code}; }`,
       stretch('scripts/deploy-code.sh', "REMOTE_HALF_ERRORS='", '  cr_fact migration-skipped'),
       'fi',
@@ -702,7 +811,7 @@ describe('scripts/internal/deploy-rebuild-remote.sh declares the replaced databa
       `DB_PATH=${JSON.stringify(join(dbDir, 'footbag.db'))}`,
       // Ownership flags need root; the copy is what the excerpt depends on.
       'install() { cp "${@: -2:1}" "${@: -1}"; }',
-      stretch(HALF, 'install -o root -g root -m 600 "$NEW_DB" "$DB_PATH"', 'fi'),
+      stretch(HALF, 'install -o root -g root -m 600 "$NEW_DB" "${DB_PATH}.incoming.$$"', 'fi'),
       'echo REACHED-AFTER-MARKER',
       'crr_finish',
     ]);

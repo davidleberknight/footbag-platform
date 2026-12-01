@@ -348,6 +348,8 @@ require_path "uploaded DB"        "$NEW_DB"
 require_path "service unit source" "$RELEASE_DIR/ops/systemd/footbag.service"
 require_path "monitor unit source" "$RELEASE_DIR/ops/systemd/footbag-container-monitor.service"
 require_path "monitor timer source" "$RELEASE_DIR/ops/systemd/footbag-container-monitor.timer"
+require_path "burst unit source"   "$RELEASE_DIR/ops/systemd/footbag-burst-monitor.service"
+require_path "burst timer source"  "$RELEASE_DIR/ops/systemd/footbag-burst-monitor.timer"
 require_path "compose file"        "$RELEASE_DIR/docker/docker-compose.yml"
 require_path "compose prod file"   "$RELEASE_DIR/docker/docker-compose.prod.yml"
 
@@ -659,7 +661,7 @@ if [[ ! "$ORIGIN_VERIFY_SECRET_VAL" =~ ^[0-9a-f]{64}$ ]]; then
   echo "ERROR: SSM $ssm_origin_param is not 64 lowercase hex chars (got ${#ORIGIN_VERIFY_SECRET_VAL} chars)." >&2
   if [[ "$ORIGIN_VERIFY_SECRET_VAL" == TODO-* ]]; then
     echo "       SSM still has the bootstrap placeholder. From the workstation run:" >&2
-    echo "         cd terraform/${FOOTBAG_ENV_VAL} && terraform init -upgrade && terraform apply" >&2
+    echo "         bash scripts/terraform-apply.sh --target ${FOOTBAG_ENV_VAL} --init-upgrade" >&2
     echo "       This swaps the placeholder for a random_id-generated 64-hex value, then re-run this deploy." >&2
   fi
   exit 1
@@ -701,7 +703,7 @@ SESSION_SECRET_VAL=$(
 if [[ "$SESSION_SECRET_VAL" == TODO-* ]]; then
   echo "ERROR: SSM $ssm_session_param still has the bootstrap placeholder." >&2
   echo "       From the workstation run:" >&2
-  echo "         cd terraform/${FOOTBAG_ENV_VAL} && terraform init -upgrade && terraform apply" >&2
+  echo "         bash scripts/terraform-apply.sh --target ${FOOTBAG_ENV_VAL} --init-upgrade" >&2
   echo "       This swaps the placeholder for a random_id-generated 64-hex value, then re-run this deploy." >&2
   exit 1
 fi
@@ -745,7 +747,7 @@ LOG_LEVEL_VAL=$(
 ) || {
   echo "ERROR: aws ssm get-parameter failed for $ssm_log_level_param" >&2
   echo "       If the parameter does not exist yet, from the workstation run:" >&2
-  echo "         cd terraform/${FOOTBAG_ENV_VAL} && terraform init -upgrade && terraform apply" >&2
+  echo "         bash scripts/terraform-apply.sh --target ${FOOTBAG_ENV_VAL} --init-upgrade" >&2
   exit 1
 }
 if [[ ! "$LOG_LEVEL_VAL" =~ ^(error|warn|info|debug)$ ]]; then
@@ -778,7 +780,7 @@ PAYMENTS_ARMED_VAL=$(
 ) || {
   echo "ERROR: aws ssm get-parameter failed for $ssm_payments_armed_param" >&2
   echo "       If the parameter does not exist yet, from the workstation run:" >&2
-  echo "         cd terraform/${FOOTBAG_ENV_VAL} && terraform init -upgrade && terraform apply" >&2
+  echo "         bash scripts/terraform-apply.sh --target ${FOOTBAG_ENV_VAL} --init-upgrade" >&2
   exit 1
 }
 if [[ ! "$PAYMENTS_ARMED_VAL" =~ ^(armed|dark)$ ]]; then
@@ -806,7 +808,7 @@ EMAIL_SEND_ARMED_VAL=$(
 ) || {
   echo "ERROR: aws ssm get-parameter failed for $ssm_email_send_armed_param" >&2
   echo "       If the parameter does not exist yet, from the workstation run:" >&2
-  echo "         cd terraform/${FOOTBAG_ENV_VAL} && terraform init -upgrade && terraform apply" >&2
+  echo "         bash scripts/terraform-apply.sh --target ${FOOTBAG_ENV_VAL} --init-upgrade" >&2
   exit 1
 }
 if [[ ! "$EMAIL_SEND_ARMED_VAL" =~ ^(armed|dark)$ ]]; then
@@ -840,7 +842,7 @@ URL_SCREENING_ARMED_VAL=$(
 ) || {
   echo "ERROR: aws ssm get-parameter failed for $ssm_url_screening_armed_param" >&2
   echo "       If the parameter does not exist yet, from the workstation run:" >&2
-  echo "         cd terraform/${FOOTBAG_ENV_VAL} && terraform init -upgrade && terraform apply" >&2
+  echo "         bash scripts/terraform-apply.sh --target ${FOOTBAG_ENV_VAL} --init-upgrade" >&2
   exit 1
 }
 if [[ ! "$URL_SCREENING_ARMED_VAL" =~ ^(armed|dark)$ ]]; then
@@ -867,7 +869,7 @@ REACHABILITY_ARMED_VAL=$(
 ) || {
   echo "ERROR: aws ssm get-parameter failed for $ssm_reachability_armed_param" >&2
   echo "       If the parameter does not exist yet, from the workstation run:" >&2
-  echo "         cd terraform/${FOOTBAG_ENV_VAL} && terraform init -upgrade && terraform apply" >&2
+  echo "         bash scripts/terraform-apply.sh --target ${FOOTBAG_ENV_VAL} --init-upgrade" >&2
   exit 1
 }
 if [[ ! "$REACHABILITY_ARMED_VAL" =~ ^(armed|dark)$ ]]; then
@@ -1254,10 +1256,13 @@ rsync -a --delete --exclude=/env --exclude=/db --exclude=/media --exclude=/data 
 
 echo "    Replacing live DB..."
 mkdir -p "$(dirname "$DB_PATH")"
-# Remove the main DB plus any stale WAL/SHM sidecars. A stale -wal next to a
-# fresh main file would shadow the new data on first open.
-rm -f "$DB_PATH" "${DB_PATH}-wal" "${DB_PATH}-shm"
-install -o root -g root -m 600 "$NEW_DB" "$DB_PATH"
+# Installed beside the live file first, so a failed install (a full disk)
+# leaves the live database where it was. Then the stale WAL/SHM sidecars go,
+# since a stale -wal next to a fresh main file would shadow the new data on
+# first open, and the new file is renamed into place.
+install -o root -g root -m 600 "$NEW_DB" "${DB_PATH}.incoming.$$"
+rm -f "${DB_PATH}-wal" "${DB_PATH}-shm"
+mv -f "${DB_PATH}.incoming.$$" "$DB_PATH"
 # A rebuilt database continues none of the stored snapshot history, and the
 # backup uploads only a continuation, so this deploy declares the replacement:
 # the marker lets the first backup of the new database through, which spends
@@ -1444,6 +1449,8 @@ if [[ -f "$LIVE_DIR/ops/systemd/footbag-backup.timer" ]]; then
 fi
 cp "$LIVE_DIR/ops/systemd/footbag-container-monitor.service" /etc/systemd/system/
 cp "$LIVE_DIR/ops/systemd/footbag-container-monitor.timer" /etc/systemd/system/
+cp "$LIVE_DIR/ops/systemd/footbag-burst-monitor.service" /etc/systemd/system/
+cp "$LIVE_DIR/ops/systemd/footbag-burst-monitor.timer" /etc/systemd/system/
 systemctl daemon-reload
 # Enable for boot, not merely start. A unit installed and started without
 # being enabled runs correctly on a host whose first deploy was a rebuild until
@@ -1453,6 +1460,10 @@ systemctl is-enabled --quiet footbag || systemctl enable footbag
 # stack, so every deploy enables it with the stack: a monitor that waits on a
 # separate install step is a host that is not watched.
 systemctl enable --now footbag-container-monitor.timer
+# The burst monitor likewise has no prerequisite on the host and reads no
+# database, so every deploy enables it: a rebuilt or fresh instance, which
+# starts with almost no burst capacity, is the host whose reading matters most.
+systemctl enable --now footbag-burst-monitor.timer
 # The backup timer is restarted when it is enabled, and enabled by the deploy
 # itself once its one prerequisite holds, the snapshots bucket in the host env
 # file, so no host is left without backups waiting on a separate install step.
@@ -1563,50 +1574,18 @@ fi
 # looking active. Checking only that leaves the deploy reporting success for a
 # stack that serves nothing, and the failure then surfaces as gateway timeouts
 # to visitors instead of as a failed deploy. Poll until the application itself
-# answers ready.
-#
-# The probe runs inside the web container rather than against the origin from
-# the host: nginx refuses any request that does not carry the shared
-# origin-verify header, and sending it from the host would put that secret into
-# a command line every account on the box can read. Asking the application
-# directly answers the question the poll is actually asking.
-#
-# Every `compose exec` here reads from /dev/null, and that redirect is
-# load-bearing rather than tidiness. This whole script arrives on the remote
-# shell's stdin, and `docker compose exec -T` forwards its own stdin into the
-# container: without the redirect the first probe swallows the remainder of the
-# script, bash reaches end of input, and the deploy exits 0 having silently
-# skipped everything below this point. It failed exactly that way, dropping the
-# persona seed and the provenance record while reporting success.
-#
-# Every container must also be running and healthy, worker and image as well as
-# web: a rebuild that leaves either crash-looping would otherwise report
-# success. A container with no healthcheck reports an empty health, which counts
-# as healthy once it is running; an empty listing means compose reached nothing.
-_stack_healthy=0
-_containers_healthy() {
-  local listing line service state health
-  listing="$(compose_cmd ps --all --format '{{.Service}} {{.State}} {{.Health}}' 2>/dev/null </dev/null)" || return 1
-  [[ -n "$listing" ]] || return 1
-  while IFS= read -r line; do
-    read -r service state health <<<"$line"
-    [[ "$state" == "running" ]] || return 1
-    [[ -z "$health" || "$health" == "healthy" ]] || return 1
-  done <<<"$listing"
-  return 0
-}
-for (( _i = 1; _i <= 45; _i++ )); do
-  if systemctl is-active --quiet footbag.service \
-     && _containers_healthy \
-     && compose_cmd exec -T web wget -qO- --timeout=3 http://localhost:3000/health/ready >/dev/null 2>&1 </dev/null; then
-    _stack_healthy=1
-    break
-  fi
-  sleep 2
-done
-if (( _stack_healthy == 0 )); then
-  echo "    ERROR: stack did not reach a ready state within ~90s after restart. Dumping diagnostics..." >&2
+# answers ready, with every container running and healthy, worker and image as
+# well as web: a rebuild that leaves either crash-looping would otherwise report
+# success. The wait is the shared one, sent ahead of this half
+# (scripts/lib/stack-readiness-remote.sh). A stack that does not come up is
+# stopped after the diagnostics are taken, so Docker's restart policy does not
+# restart a failing container without limit while the site is down anyway.
+STACK_COMPOSE=(docker compose --env-file "$ENV_PATH"
+  -f "$LIVE_DIR/docker/docker-compose.yml" -f "$LIVE_DIR/docker/docker-compose.prod.yml")
+if ! stack_wait_ready; then
+  echo "    ERROR: the stack did not become ready: ${STACK_READY_REASON}. Dumping diagnostics, then stopping the stack..." >&2
   dump_diagnostics
+  stack_stop_failed
   exit 1
 fi
 
@@ -1644,6 +1623,14 @@ elif [[ "$(cat "$_cwagent_stamp" 2>/dev/null || true)" != "$_cwagent_want" ]]; t
     crr_error "re-applying the CloudWatch agent failed (its own errors are listed in this report); the host keeps the agent it had, and the next deploy tries again"
   fi
 fi
+
+# One burst reading now, so a monitor that cannot run is named by the deploy
+# that shipped it rather than by an alarm with no data. A warning, not an error:
+# the reading rests on the instance-name parameter and the read grant the
+# environment's Terraform apply creates, not on anything this deploy installs,
+# so a failed first reading is the apply still to run, never a broken release.
+systemctl start footbag-burst-monitor.service \
+  || crr_warn "the burst monitor's first reading failed, so no burst capacity is published until it succeeds; see journalctl -u footbag-burst-monitor.service (the environment's Terraform apply creates the instance-name parameter and the read grant it needs)"
 
 # One container reading now, against the stack this deploy just brought up, so a
 # monitor that cannot run fails the deploy that shipped it rather than going

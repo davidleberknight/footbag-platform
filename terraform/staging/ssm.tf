@@ -7,6 +7,7 @@
 # provisioning script, never by a hand-typed put-parameter.
 # =============================================================================
 
+# Parity: differs: aws_ssm_parameter.app_log_level value: production logs at warn and staging at info; the gate's below-level check proves production's filters read warn lines
 resource "aws_ssm_parameter" "app_log_level" {
   name  = "${local.ssm_prefix}/app/log_level"
   type  = "String"
@@ -83,6 +84,16 @@ resource "aws_ssm_parameter" "app_media_bucket" {
   value = aws_s3_bucket.media.id
 }
 
+# The host's own Lightsail instance name, which its burst-capacity reading asks
+# Lightsail for. The host cannot work it out for itself, and a restore names its
+# new instance afresh, so Terraform publishes it from the instance it manages
+# and every apply keeps it current.
+resource "aws_ssm_parameter" "app_lightsail_instance_name" {
+  name  = "${local.ssm_prefix}/app/lightsail_instance_name"
+  type  = "String"
+  value = aws_lightsail_instance.web.name
+}
+
 # The distribution serving the media bucket, which every media deletion clears
 # the deleted file from. Exists only with the distribution.
 resource "aws_ssm_parameter" "app_cloudfront_distribution_id" {
@@ -156,6 +167,13 @@ resource "aws_ssm_parameter" "app_ses_sender_identity" {
 # is built against. Staging serves on its distribution's own name and has no
 # custom domain or notice window, so it has one state where production has
 # three; the parameter is the same so the deploy reads one contract.
+# Production's other states (preview, then www) are proved on production as
+# each is reached, by scripts/verify-host-env.sh reading this output against
+# the host.
+# Parity: differs: local.platform_url value: production moves to www once it serves the platform; staging has its distribution's name only
+# Parity: differs: aws_ssm_parameter.app_public_base_url value: production reads its three-state base address; staging's single state is platform_url
+# Parity: differs: aws_ssm_parameter.app_public_base_url lifecycle: production's preconditions refuse an impossible state among its three; staging has one
+# Parity: differs: output.public_base_url value: production's three-state address; staging's single state
 locals {
   platform_url = var.enable_cloudfront ? "https://${aws_cloudfront_distribution.main[0].domain_name}" : null
 }
@@ -268,13 +286,22 @@ resource "aws_ssm_parameter" "stripe_secret_key" {
 # Four parameters exist in production and not in staging, by design, so the
 # divergence is asserted rather than silent:
 #   - the go-live marker: it gates full-refresh deploys and test keys once
-#     production goes live, and there is no equivalent moment in staging.
+#     production goes live, and there is no equivalent moment in staging. The
+#     branches that read it (the database restore, the host restore, the host
+#     bootstrap and the migration preflight) take their live path only on
+#     production; each script's suite drives that path through its test seam,
+#     and the first real run is production's own after the go-live marker is
+#     set, proved there by the go-live verification.
 #   - the Turnstile secret key: the production boot mandates the live CAPTCHA
 #     adapter, whose server-side verification needs the secret; staging's
 #     captcha does not resolve through Parameter Store.
 #   - the Stripe webhook secret and its previous-value slot, which exist to
 #     carry a zero-downtime signing-secret rotation. Staging never reaches
 #     Stripe, so it receives no webhooks and has no secret to rotate.
+# Parity: production only: aws_ssm_parameter.app_production_live
+# Parity: production only: aws_ssm_parameter.turnstile_secret_key
+# Parity: production only: aws_ssm_parameter.stripe_webhook_secret
+# Parity: production only: aws_ssm_parameter.stripe_webhook_secret_previous
 
 # ── SES (placeholder — email deferred) ───────────────────────────────────────
 # resource "aws_ssm_parameter" "ses_sender" {

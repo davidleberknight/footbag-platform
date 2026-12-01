@@ -27,6 +27,7 @@ import { SPAWN_GUARD } from '../fixtures/spawnGuard';
 import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync, chmodSync, existsSync } from 'node:fs';
 import { hostIdentityAnswer } from '../fixtures/hostIdentityStub';
 import { awsIdentityStubEnv } from '../fixtures/awsIdentityStub';
+import { spawnAtTerminal } from '../fixtures/ptySession';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -183,27 +184,28 @@ describe('activate-payments.sh — credential shape refusals', () => {
     expect(result.stdout).toMatch(/production-live/);
   });
 
-  it('refuses a key that is neither sk_live_ nor sk_test_', () => {
+  // Defect caught: a publishable key, or anything else that is not a server
+  // key, installed as the Stripe key, so the first checkout fails on a live site.
+  it('refuses a key that is neither a restricted nor a standard server key', () => {
     const envFile = writeEnvFile(['SECRETS_ADAPTER=live']);
     const result = runScript(['--target', 'staging', '--env-file', envFile], {
       ...SECRETS,
       STRIPE_SECRET_KEY_VALUE: 'pk_test_wrong_kind',
     });
     expect(result.exitCode).toBe(1);
-    expect(result.stderr).toMatch(/start with sk_live_ or sk_test_/);
+    expect(result.stderr).toMatch(/start with rk_live_ or rk_test_ .*or sk_live_ or sk_test_/);
   });
 
-  it('refuses a restricted key, as endpoint creation and the bring-up status view do', () => {
-    // Defect caught: activation accepting a restricted key the endpoint script
-    // refuses and the status view cannot classify, so arming with it reports a
-    // failure after the apply and deploy have succeeded.
-    const envFile = writeEnvFile(['SECRETS_ADAPTER=live']);
-    const result = runScript(['--target', 'staging', '--env-file', envFile], {
+  // Defect caught: the restricted key Stripe recommends for a server refused,
+  // so production can only ever hold a key with every permission on the account.
+  it('accepts a restricted test key on production with the pre-live notice', () => {
+    const envFile = writeEnvFile(['SECRETS_ADAPTER=live', 'PAYMENT_ADAPTER=stub', 'PAYMENTS_ARMED=dark']);
+    const result = runScript(['--target', 'production', '--env-file', envFile], {
       ...SECRETS,
-      STRIPE_SECRET_KEY_VALUE: 'rk_live_x',
+      STRIPE_SECRET_KEY_VALUE: 'rk_test_synthetic',
     });
-    expect(result.exitCode).toBe(1);
-    expect(result.stderr).toMatch(/start with sk_live_ or sk_test_/);
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(result.stdout).toMatch(/NOTICE: test-mode key supplied/);
   });
 
   it('refuses a webhook secret without the whsec_ prefix', () => {
@@ -224,6 +226,231 @@ describe('activate-payments.sh — credential shape refusals', () => {
     });
     expect(result.exitCode).toBe(1);
     expect(result.stderr).toMatch(/whsec_stub is the stub adapter's placeholder/);
+  });
+});
+
+describe('activate-payments.sh — restricted keys, run through the shipped code', () => {
+  const lines = readFileSync(SCRIPT, 'utf-8').split('\n');
+  /** The lines from the one equal to `first` to the next one equal to `last`, inclusive. */
+  function lift(first: string, last: string): string[] {
+    const start = lines.indexOf(first);
+    expect(start, `no line ${first}`).toBeGreaterThan(-1);
+    const end = lines.findIndex((l, i) => i > start && l === last);
+    expect(end, `no line ${last} after ${first}`).toBeGreaterThan(start);
+    return lines.slice(start, end + 1);
+  }
+  function runBash(dir: string, body: string[], env: Record<string, string> = {}) {
+    const file = join(dir, 'scripts', 'harness.sh');
+    mkdirSync(join(dir, 'scripts', 'lib'), { recursive: true });
+    writeFileSync(file, body.join('\n') + '\n');
+    const res = spawnSync('bash', [file], { encoding: 'utf-8', env: { ...process.env, ...env }, ...SPAWN_GUARD });
+    return { exitCode: res.status ?? 1, stdout: res.stdout ?? '', stderr: res.stderr ?? '' };
+  }
+
+  /**
+   * The key-shape checks and the origin-hop gate, lifted whole, against a
+   * stand-in origin-tls library whose hop reads plaintext and records that it
+   * was asked.
+   */
+  function gateWithStub(key: string) {
+    const dir = mkdtempSync(join(tmpDir, 'hop-gate-'));
+    const asked = join(dir, 'hop-asked');
+    mkdirSync(join(dir, 'scripts', 'lib'), { recursive: true });
+    writeFileSync(join(dir, 'scripts', 'lib', 'origin-tls.sh'), [
+      `origin_hop_encrypted() { touch ${JSON.stringify(asked)}; return 1; }`,
+      'origin_hop_refusal() { echo "REFUSED: the origin hop is not encrypted ($1)" >&2; }',
+    ].join('\n') + '\n');
+    const stretch = lines.slice(
+      lines.indexOf("  # Stripe's guidance is a restricted key scoped to the calls the service makes;"),
+      lines.indexOf('# Production confirms what the pasted key will do, read from its prefix, so a'),
+    );
+    const res = runBash(dir, [
+      'set -euo pipefail',
+      'MODE=activate; TARGET=production; ENV_FILE_OVERRIDE=""',
+      `STRIPE_KEY=${JSON.stringify(key)}`,
+      'if [[ "$MODE" == "activate" ]]; then',
+      ...stretch,
+      'echo PASSED-THE-GATE',
+    ]);
+    return { ...res, hopAsked: existsSync(asked) };
+  }
+
+  // Defect caught: a live restricted key installed while webhook deliveries
+  // still cross the CloudFront-to-origin hop in clear, because the gate keys on
+  // the standard live prefix only.
+  it.each(['rk_live_synthetic', 'sk_live_synthetic'])('refuses %s on a plaintext origin hop', (key) => {
+    const r = gateWithStub(key);
+    expect(r.exitCode).toBe(1);
+    expect(r.hopAsked).toBe(true);
+    expect(r.stderr).toMatch(/REFUSED: the origin hop is not encrypted \(install a live Stripe key\)/);
+    expect(r.stdout).not.toContain('PASSED-THE-GATE');
+  });
+
+  // Defect caught: a test key, restricted or standard, held back by the live-key
+  // gate, so the pre-cutover test-mode exercise cannot run before origin TLS.
+  it.each(['rk_test_synthetic', 'sk_test_synthetic123'])('lets %s through without asking about the hop', (key) => {
+    const r = gateWithStub(key);
+    expect(r.exitCode, r.stderr).toBe(0);
+    expect(r.hopAsked).toBe(false);
+    expect(r.stdout).toContain('PASSED-THE-GATE');
+  });
+
+  const checkFn = () => lift('endpoint_setup_key_check() {', '}');
+
+  // Defect caught: the endpoint created with a key of the wrong kind or the
+  // other mode's account, so it never receives this environment's events, or a
+  // second restricted key accepted where only the standard key can create one.
+  it.each([
+    ['sk_test_setup123', 'rk_test_server123', 0, ''],
+    ['sk_live_setup123', 'rk_live_server123', 0, ''],
+    ['rk_test_setup123', 'rk_test_server123', 1, 'must be a standard secret key'],
+    ['sk_live_setup123', 'rk_test_server123', 1, 'both be live or both be test'],
+    ['sk_test_setup123', 'rk_live_server123', 1, 'both be live or both be test'],
+  ] as const)('setup key %s with server key %s exits %i', (setup, server, code, message) => {
+    const dir = mkdtempSync(join(tmpDir, 'setup-key-'));
+    const r = runBash(dir, ['set -euo pipefail', ...checkFn(), `endpoint_setup_key_check ${setup} ${server}`]);
+    expect(r.exitCode).toBe(code);
+    if (message) expect(r.stderr).toContain(message);
+  });
+
+  // Defect caught: the endpoint created with the restricted server key, which
+  // holds no webhook permission, so the run fails at Stripe; or the server key
+  // written to the curl config where only the setup key should go.
+  it('creates the endpoint with the setup key, never the server key', () => {
+    const dir = mkdtempSync(join(tmpDir, 'endpoint-key-'));
+    const bin = join(dir, 'bin');
+    mkdirSync(bin, { recursive: true });
+    const seen = join(dir, 'curl-users');
+    const events = 'payment_intent.succeeded checkout.session.expired';
+    writeFileSync(join(bin, 'terraform'), '#!/usr/bin/env bash\necho distribution.example.test\n');
+    writeFileSync(join(bin, 'curl'), [
+      '#!/usr/bin/env bash',
+      'cfg=""; out=""; post=0',
+      'while [[ $# -gt 0 ]]; do case "$1" in --config) cfg="$2"; shift 2;; -o) out="$2"; shift 2;; -d) post=1; shift 2;; *) shift;; esac; done',
+      `grep '^user' "$cfg" >> ${JSON.stringify(seen)}`,
+      'if (( post )); then',
+      `  printf '{"id":"we_1","status":"enabled","api_version":"v","secret":"whsec_fixture","enabled_events":["payment_intent.succeeded","checkout.session.expired"]}' > "$out"`,
+      'else',
+      `  printf '{"data":[]}' > "$out"`,
+      'fi',
+    ].join('\n') + '\n');
+    chmodSync(join(bin, 'terraform'), 0o755);
+    chmodSync(join(bin, 'curl'), 0o755);
+    const r = runBash(dir, [
+      'set -euo pipefail',
+      'TARGET=staging; STRIPE_API_VERSION=v; ENDPOINT_WORK=""; WEBHOOK_SECRET=""',
+      `REQUIRED_WEBHOOK_EVENTS=${JSON.stringify(events)}`,
+      'STRIPE_KEY=rk_test_server123; ENDPOINT_KEY=sk_test_setup123',
+      ...lift('create_endpoint_via_api() {', '}'),
+      'create_endpoint_via_api',
+      'echo "SECRET=$WEBHOOK_SECRET"',
+    ], { PATH: `${bin}:${process.env.PATH ?? ''}` });
+    expect(r.exitCode, r.stderr).toBe(0);
+    expect(r.stdout).toContain('SECRET=whsec_fixture');
+    const users = readFileSync(seen, 'utf-8');
+    expect(users.split('\n').filter(Boolean)).toHaveLength(2);
+    expect(users).toContain('sk_test_setup123');
+    expect(users).not.toContain('rk_test_server123');
+  });
+
+  /**
+   * The --create-endpoint call site, lifted whole, at a pseudo-terminal where
+   * the setup key is typed as an operator would; the endpoint calls are a
+   * stand-in that reports the key it was handed.
+   */
+  function callSite(serverKey: string, typed: string) {
+    const dir = mkdtempSync(join(tmpDir, 'call-site-'));
+    mkdirSync(join(dir, 'scripts'), { recursive: true });
+    const file = join(dir, 'scripts', 'harness.sh');
+    writeFileSync(file, [
+      'set -euo pipefail',
+      `STRIPE_KEY=${JSON.stringify(serverKey)}; ENDPOINT_KEY=""`,
+      ...lift('endpoint_setup_key_check() {', '}'),
+      'create_endpoint_via_api() { echo "ENDPOINT-CALLED-WITH=$ENDPOINT_KEY"; }',
+      ...lift('  if [[ "$STRIPE_KEY" == rk_* ]]; then', '  ENDPOINT_KEY=""'),
+      'echo "AFTER=[$ENDPOINT_KEY]"',
+    ].join('\n') + '\n');
+    return spawnAtTerminal(`bash ${file}`, { cwd: dir, typed });
+  }
+
+  /**
+   * Production's activation confirmation, lifted whole and run at a
+   * pseudo-terminal with the given pasted key and typed answer, against the
+   * real terminal helper.
+   */
+  function confirmation(key: string, typed: string) {
+    const dir = mkdtempSync(join(tmpDir, 'confirm-'));
+    mkdirSync(join(dir, 'scripts'), { recursive: true });
+    const file = join(dir, 'scripts', 'harness.sh');
+    writeFileSync(file, [
+      'set -euo pipefail',
+      `source ${JSON.stringify(join(process.cwd(), 'scripts/lib/host-env-remote.sh'))}`,
+      `MODE=activate; TARGET=production; ENV_FILE_OVERRIDE=""; STRIPE_KEY=${JSON.stringify(key)}`,
+      ...lift('if [[ "$MODE" == "activate" && "$TARGET" == "production" && -z "$ENV_FILE_OVERRIDE" ]]; then', 'fi'),
+      'echo CONFIRMED',
+    ].join('\n') + '\n');
+    return spawnAtTerminal(`bash ${file}`, { cwd: dir, typed });
+  }
+
+  // Defect caught: an operator pasting a test key is asked to confirm LIVE
+  // payments, or one pasting a live key is told no money moves.
+  it.each([
+    ['rk_test_server123', /TEST-mode payments on production: the pasted key is a test key \(rk_test_\), so no money moves/, /LIVE/],
+    ['sk_test_server123', /the pasted key is a test key \(sk_test_\)/, /LIVE/],
+    ['rk_live_server123', /LIVE Stripe payments on production: the pasted key is a live key \(rk_live_\), so payments take real money/, /TEST-mode/],
+    ['sk_live_server123', /the pasted key is a live key \(sk_live_\)/, /TEST-mode/],
+  ])('confirms %s as what its prefix makes it', (key, says, never) => {
+    const r = confirmation(key, 'APPLY\n');
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(r.stdout).toMatch(says);
+    expect(r.stdout).not.toMatch(never);
+    expect(r.stdout).toContain('CONFIRMED');
+    // Defect caught: more of the secret key than its public prefix printed.
+    expect(r.stdout).not.toContain('server123');
+  });
+
+  // Defect caught: the activation going ahead with nobody confirming it.
+  it('stops without the typed APPLY', () => {
+    const r = confirmation('rk_test_server123', 'yes\n');
+    expect(r.status).toBe(1);
+    expect(r.stdout).not.toContain('CONFIRMED');
+  });
+
+  // Defect caught: the mode confirmed before the key exists to read it from,
+  // which is how a test key came to be confirmed as LIVE.
+  it('asks for the confirmation only after the key is read', () => {
+    const source = readFileSync(SCRIPT, 'utf-8');
+    const read = source.indexOf('read -rs STRIPE_KEY < /dev/tty');
+    const confirm = source.indexOf('This activates LIVE Stripe payments on production');
+    expect(read).toBeGreaterThan(0);
+    expect(confirm).toBeGreaterThan(read);
+  });
+
+  // Defect caught: a restricted server key sent to the endpoint calls, which it
+  // has no permission for, because the setup key is never asked for; or the
+  // setup key left in the shell after the endpoint step.
+  it('asks for the setup key when the server key is restricted, and uses it for the endpoint only', () => {
+    const r = callSite('rk_test_server123', 'sk_test_setup123\n');
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('ENDPOINT-CALLED-WITH=sk_test_setup123');
+    expect(r.stdout).toContain('AFTER=[]');
+  });
+
+  // Defect caught: a setup key of the other mode accepted at the prompt, so the
+  // endpoint is made in the wrong Stripe account.
+  it('refuses a typed setup key of the other mode before any endpoint call', () => {
+    const r = callSite('rk_test_server123', 'sk_live_setup123\n');
+    expect(r.status).toBe(1);
+    expect(r.stdout).not.toContain('ENDPOINT-CALLED-WITH');
+    expect(r.stdout + r.stderr).toContain('both be live or both be test');
+  });
+
+  // Defect caught: a standard server key, which can create the endpoint, made
+  // to type a second key for nothing.
+  it('uses a standard server key itself, with no prompt', () => {
+    const r = callSite('sk_test_server123', '');
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('ENDPOINT-CALLED-WITH=sk_test_server123');
   });
 });
 
@@ -484,7 +711,8 @@ describe('activate-payments.sh — write ordering and key-file hygiene', () => {
     const keyWrite = source.indexOf('put_ssm_secret "$SSM_PARAM" "$STRIPE_KEY"');
     expect(keyWrite).toBeGreaterThan(-1);
     for (const refusal of [
-      'Stripe secret keys start with sk_live_ or sk_test_',
+      'Stripe server keys start with rk_live_ or rk_test_',
+      'endpoint_setup_key_check "$ENDPOINT_KEY" "$STRIPE_KEY" || exit 1',
       'webhook signing secrets start with whsec_',
       'SECRETS_ADAPTER=live is not set in the host env file',
       'plain activation will not overwrite it',
@@ -493,6 +721,28 @@ describe('activate-payments.sh — write ordering and key-file hygiene', () => {
       expect(at, refusal).toBeGreaterThan(-1);
       expect(at, refusal).toBeLessThan(keyWrite);
     }
+  });
+
+  it('creates the live endpoint only after every host-side refusal that can abort the run', () => {
+    // Defect caught: the endpoint was created through the Stripe API before
+    // the host env file was read and its refusals ran, so a host without the
+    // live secrets adapter, or one already holding a signing secret, stopped
+    // the run with an enabled live endpoint whose secret was then lost.
+    const create = source.indexOf('create_endpoint_via_api || exit 1');
+    expect(create).toBeGreaterThan(-1);
+    for (const refusal of [
+      'host_env_fetch "$SSH_ALIAS" "$OLD_LOCAL"',
+      'SECRETS_ADAPTER=live is not set in the host env file',
+      'CURRENT_WS="$(env_value STRIPE_WEBHOOK_SECRET)"',
+    ]) {
+      const at = source.indexOf(refusal);
+      expect(at, refusal).toBeGreaterThan(-1);
+      expect(at, `${refusal} must come before the endpoint is created`).toBeLessThan(create);
+    }
+    // An existing signing secret is refused before the create, not after it:
+    // a newly created endpoint's secret can never equal the one already set.
+    const createBranch = source.slice(source.lastIndexOf('\nif ', create), create);
+    expect(createBranch).toMatch(/-n "\$CURRENT_WS"/);
   });
 
   it('the temp file holding the key is the one the registered cleanup shreds', () => {
@@ -573,6 +823,78 @@ describe('activate-payments.sh — write ordering and key-file hygiene', () => {
   it('refuses to replace an existing Stripe key unless told to', () => {
     expect(source).toMatch(/already holds a different Stripe API key/);
     expect(source).toMatch(/Re-run with --replace-key/);
+  });
+
+  /**
+   * The next steps each mode prints at the end, run rather than read: the block
+   * is lifted whole and run with the mode set, since the modes that reach it on
+   * a real host need a terminal for the secret prompt.
+   */
+  function nextSteps(mode: string, keyReplaced: 0 | 1): string {
+    const blockStart = source.lastIndexOf('NEXT_STEPS="$MODE"');
+    const blockEnd = source.lastIndexOf('\ncr_finish');
+    expect(blockStart, 'the next-steps block was not found').toBeGreaterThan(-1);
+    expect(blockEnd).toBeGreaterThan(blockStart);
+    const harness = join(tmpDir, `next-steps-${mode}-${keyReplaced}.sh`);
+    writeFileSync(harness, [
+      'set -euo pipefail',
+      `MODE=${mode}`,
+      `KEY_REPLACED=${keyReplaced}`,
+      'TARGET=production',
+      source.slice(blockStart, blockEnd),
+    ].join('\n') + '\n');
+    const r = spawnSync('bash', [harness], { encoding: 'utf-8', ...SPAWN_GUARD });
+    expect(r.status, r.stderr).toBe(0);
+    return r.stdout;
+  }
+
+  it('names the environment in every deploy it tells the operator to run', () => {
+    // Defect caught: a bare ./deploy_to_aws.sh, which defaults to staging, so an
+    // operator finishing a production rotation deploys staging and production
+    // keeps verifying with the old secret it loaded at start.
+    for (const mode of ['rotate', 'complete']) {
+      const out = nextSteps(mode, 0);
+      expect(out, mode).toMatch(/deploy_to_aws\.sh --target production/);
+      expect(out, mode).not.toMatch(/deploy_to_aws\.sh\s*$/m);
+    }
+  });
+
+  it('marks a run as a key replacement only when it replaced a different key in service', () => {
+    // Defect caught: the replacement path never recording that it replaced a
+    // key, so a replacement prints the first-activation steps after all; or a
+    // first activation with --replace-key given reading as a replacement.
+    const blockStart = source.indexOf('      if [[ -n "$CURRENT_KEY" && "$CURRENT_KEY" != TODO-*');
+    const blockEnd = source.indexOf('      put_ssm_secret "$SSM_PARAM" "$STRIPE_KEY"');
+    expect(blockStart, 'the replacement check was not found').toBeGreaterThan(-1);
+    expect(blockEnd).toBeGreaterThan(blockStart);
+    const replaced = (current: string): string => {
+      const harness = join(tmpDir, `replace-${current || 'none'}.sh`);
+      writeFileSync(harness, [
+        'set -euo pipefail',
+        'REPLACE_KEY=1; KEY_REPLACED=0; SSM_PARAM=/x',
+        `CURRENT_KEY=${JSON.stringify(current)}; STRIPE_KEY=rk_test_new`,
+        source.slice(blockStart, blockEnd),
+        'echo "KEY_REPLACED=$KEY_REPLACED"',
+      ].join('\n') + '\n');
+      const r = spawnSync('bash', [harness], { encoding: 'utf-8', ...SPAWN_GUARD });
+      expect(r.status, r.stderr).toBe(0);
+      return r.stdout;
+    };
+    expect(replaced('rk_test_old')).toContain('KEY_REPLACED=1');
+    expect(replaced('')).toContain('KEY_REPLACED=0');
+    expect(replaced('TODO-placeholder')).toContain('KEY_REPLACED=0');
+  });
+
+  it('tells a key replacement how the new key reaches the service, not how to arm payments', () => {
+    // Defect caught: a key replacement on an armed host printing the
+    // first-activation steps, so the operator arms an armed switch or deploys
+    // for a test key the service picks up on its own within a minute.
+    const out = nextSteps('activate', 1);
+    expect(out).toMatch(/Stripe API key replaced/);
+    expect(out).toMatch(/deploy_to_aws\.sh --target production/);
+    expect(out).not.toMatch(/Arm payments when ready/);
+    // A first activation still gets the arming steps.
+    expect(nextSteps('activate', 0)).toMatch(/Arm payments when ready/);
   });
 
   /**
@@ -804,7 +1126,7 @@ describe('activate-payments.sh — prompts never read the credential stream', ()
     // The run that reaches this point needs a terminal for the key prompt, so the
     // wiring is pinned in the source: the check sits behind the live-key
     // condition and comes before the first parameter write.
-    const guard = /if \[\[ "\$TARGET" == "production" && "\$STRIPE_KEY" == sk_live_\* && -z "\$ENV_FILE_OVERRIDE" \]\]; then[\s\S]*?origin_hop_encrypted[\s\S]*?origin_hop_refusal "install a live Stripe key"[\s\S]*?exit 1/;
+    const guard = /if \[\[ "\$TARGET" == "production" && \( "\$STRIPE_KEY" == sk_live_\* \|\| "\$STRIPE_KEY" == rk_live_\* \) && -z "\$ENV_FILE_OVERRIDE" \]\]; then[\s\S]*?origin_hop_encrypted[\s\S]*?origin_hop_refusal "install a live Stripe key"[\s\S]*?exit 1/;
     const match = guard.exec(source);
     expect(match, 'live-key origin-hop guard not found').not.toBeNull();
     const firstWrite = source.indexOf('put_ssm_secret "$SSM_PARAM" "$STRIPE_KEY"');

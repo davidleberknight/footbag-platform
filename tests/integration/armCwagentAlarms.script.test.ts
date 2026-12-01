@@ -203,6 +203,10 @@ describe('arm-cwagent-alarms.sh when the apply does not succeed', () => {
     expect(r.stderr).toContain('may hold some of the alarms already');
     expect(r.stderr).toContain('LEFT saying');
     expect(r.stderr).toContain('describe-alarms');
+    // Defect caught: the half-armed estate printed mid-stream and then lost
+    // under the apply's own output, rather than listed where the operator reads.
+    expect(r.stderr).toMatch(/Errors \(\d+\):[\s\S]*estate may hold some of the alarms already/);
+    expect(r.stderr).toMatch(/VERDICT: FAILED/);
   });
 
   it('keeps the flag set when the apply succeeds', () => {

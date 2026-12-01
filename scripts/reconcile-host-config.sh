@@ -54,7 +54,7 @@
 #   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/reconcile-host-config.sh --target production --apply --reason "<why>"
 #   ... --key <name>   reconcile one named key instead of the default set
 #   ... --actor <id>   record who did it on the row
-#   ... --yes          accept the confirmation in advance, where no terminal is attached
+#   ... --yes          accept the confirmation in advance, where no terminal is attached (staging only)
 #
 # Confirmations are read from the terminal, never from stdin: stdin carries the
 # credential file, and a prompt reading it would swallow the password.
@@ -103,6 +103,10 @@ while [[ $# -gt 0 ]]; do
 done
 
 require_target "$TARGET" staging production || exit 2
+if [[ "$ASSUME_YES" == "yes" && "$TARGET" == "production" ]]; then
+  echo "ERROR: --yes does not carry a production change; it asks at the terminal every time." >&2
+  exit 2
+fi
 
 [[ -n "$ACTION" ]] || die "one of --status or --apply is required"
 

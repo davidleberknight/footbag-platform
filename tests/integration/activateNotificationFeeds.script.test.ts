@@ -127,7 +127,7 @@ describe('activate-notification-feeds.sh — the plan states the safe order', ()
     // second owner.
     const res = dryRun(['--target', 'staging', '--state', 'on']);
     expect(res.exitCode).toBe(0);
-    const applyStep = res.stdout.indexOf('terraform -chdir');
+    const applyStep = res.stdout.indexOf('scripts/terraform-apply.sh --target staging');
     const deployStep = res.stdout.indexOf('deploy_to_aws.sh');
     const verifyStep = res.stdout.indexOf('verify-host-env.sh');
     expect(applyStep).toBeGreaterThan(-1);
@@ -203,7 +203,7 @@ describe('activate-notification-feeds.sh — the values file', () => {
     // confirmation would, if a prompt read stdin. It must not be taken as one.
     const tfvars = writeTfvars(OFF_TFVARS);
     const before = readFileSync(tfvars, 'utf-8');
-    const res = run(['--target', 'staging', '--state', 'on', '--tfvars', tfvars], 'yes\nyes\n');
+    const res = run(['--target', 'staging', '--state', 'on', '--tfvars', tfvars], 'APPLY\nAPPLY\n');
     expect(res.exitCode).toBe(1);
     expect(readFileSync(tfvars, 'utf-8')).toBe(before);
   });
@@ -242,9 +242,50 @@ describe('activate-notification-feeds.sh — synthetic mode stops before real in
     expect(res.stdout).toMatch(/stopping before terraform, host-env and deploy/);
     // The steps it would have taken are named, so the preview and the real
     // sequence cannot drift apart unnoticed.
-    expect(res.stdout).toMatch(/terraform -chdir/);
+    expect(res.stdout).toMatch(/scripts\/terraform-apply\.sh --target staging/);
     expect(res.stdout).toMatch(/deploy_to_aws\.sh.*syncs the queue URLs/);
     expect(res.stdout).toMatch(/verify-host-env\.sh/);
+  });
+});
+
+describe('activate-notification-feeds.sh — the apply goes through the shared wrapper', () => {
+  // Step 2 creates or removes the queues. Through scripts/terraform-apply.sh the
+  // reviewed plan is the applied plan and the instance-delete refusal holds; a
+  // bare apply skips both. A failed apply must stop the run with the step to
+  // resume from, before the deploy syncs URLs that were never published.
+  function runApply(applyExit: number): { args: string[]; res: RunResult } {
+    fileCounter += 1;
+    const argsFile = join(tmpDir, `apply-args-${fileCounter}.txt`);
+    const applyCmd = join(tmpDir, `apply-${fileCounter}.sh`);
+    writeFileSync(applyCmd, `#!/usr/bin/env bash\nprintf '%s\\n' "$@" > ${argsFile}\nexit ${applyExit}\n`, { mode: 0o755 });
+    const result = spawnSync(
+      'bash',
+      [SCRIPT, '--target', 'staging', '--state', 'on', '--tfvars', writeTfvars(OFF_TFVARS), '--yes'],
+      {
+        cwd: process.cwd(),
+        encoding: 'utf-8',
+        input: '',
+        env: { ...process.env, FEEDS_TERRAFORM_APPLY: applyCmd },
+        ...SPAWN_GUARD,
+      },
+    );
+    const args = existsSync(argsFile)
+      ? readFileSync(argsFile, 'utf-8').split('\n').filter((l) => l.length > 0)
+      : [];
+    return { args, res: { exitCode: result.status ?? 1, stdout: result.stdout ?? '', stderr: result.stderr ?? '' } };
+  }
+
+  it('hands the apply to terraform-apply.sh for the same environment', () => {
+    const { args, res } = runApply(0);
+    expect(res.exitCode).toBe(0);
+    expect(args).toEqual(['--target', 'staging']);
+    expect(res.stderr).toMatch(/SYNTHETIC: terraform apply command=/);
+  });
+
+  it('fails the run, naming the step to resume from, when the apply fails', () => {
+    const { res } = runApply(1);
+    expect(res.exitCode).not.toBe(0);
+    expect(res.stderr).toMatch(/Resume with --from-step 2/);
   });
 });
 
@@ -254,14 +295,14 @@ describe('activate-notification-feeds.sh — synthetic mode stops before real in
  *
  * The judgement itself belongs to the shared helper and is proved against a
  * stubbed firewall in its own suite. What belongs here is the half this script
- * owns: printing the helper's report, asking on anything short of a clear yes,
- * and aborting before the deploy when the answer is no.
+ * owns: printing the helper's report and refusing, before the deploy, anything
+ * short of a clear yes from the firewall.
  *
  * Synthetic mode stops before the deploy, so the block is sliced out of the
  * script and executed on its own against a stubbed helper. That is the only way
  * to see what it does with a verdict it could not get, and an unknown verdict is
  * the case that matters: the run with the least information about the address
- * must not be the one that asks the fewest questions about it.
+ * must not be the one that proceeds most freely.
  */
 function runEgressCheck(
   verdict: 'covered' | 'uncovered' | 'unknown',
@@ -303,32 +344,25 @@ function runEgressCheck(
 }
 
 describe('activate-notification-feeds.sh — the operator-address check before the deploy', () => {
-  it('asks on an unknown verdict rather than treating it as covered', () => {
-    // The whole reason the helper distinguishes "not covered" from "could not
-    // tell": a run that cannot read the firewall knows less than one that can,
-    // and must not proceed more freely for it.
+  it('refuses on an unknown verdict, whatever the operator would type', () => {
+    // A run that cannot read the firewall knows less than one that can, and an
+    // operator's word is not a firewall read: a deploy that then cannot connect
+    // strands the run part-way through its remote half.
     const res = runEgressCheck('unknown', 'yes');
-    expect(res.stdout).toMatch(/ASKED/);
-    expect(res.stdout).toMatch(/REACHED_THE_DEPLOY/);
-  });
-
-  it('aborts before the deploy when an unknown verdict is not vouched for', () => {
-    const res = runEgressCheck('unknown', 'no');
     expect(res.exitCode).toBe(1);
+    expect(res.stdout).not.toMatch(/ASKED/);
     expect(res.stdout).not.toMatch(/REACHED_THE_DEPLOY/);
-    expect(res.stderr).toMatch(/Aborted before the deploy/);
+    expect(res.stderr).toMatch(/could not be read/);
+    expect(res.stderr).toMatch(/authorize-operator-address\.sh/);
   });
 
-  it('asks when the firewall does not admit the address', () => {
+  it('refuses when the firewall does not admit the address, whatever the operator would type', () => {
     const res = runEgressCheck('uncovered', 'yes');
-    expect(res.stdout).toMatch(/ASKED/);
-    expect(res.stdout).toMatch(/REACHED_THE_DEPLOY/);
-  });
-
-  it('aborts before the deploy when an uncovered address is not vouched for', () => {
-    const res = runEgressCheck('uncovered', 'no');
     expect(res.exitCode).toBe(1);
+    expect(res.stdout).not.toMatch(/ASKED/);
     expect(res.stdout).not.toMatch(/REACHED_THE_DEPLOY/);
+    expect(res.stderr).toMatch(/not on the allow-list/);
+    expect(res.stderr).toMatch(/authorize-operator-address\.sh/);
   });
 
   it('asks nothing when the firewall admits the address', () => {
@@ -341,8 +375,8 @@ describe('activate-notification-feeds.sh — the operator-address check before t
   });
 
   it('prints what the check found, whatever the verdict', () => {
-    // An operator asked to vouch for an address needs to see what was read;
-    // a bare question is one they can only answer by habit.
+    // An operator refused for an address needs to see what was read, to know
+    // which range to add.
     for (const verdict of ['covered', 'uncovered', 'unknown'] as const) {
       expect(runEgressCheck(verdict, 'yes').stdout).toMatch(/the helper said its piece/);
     }

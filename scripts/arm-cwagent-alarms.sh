@@ -98,6 +98,12 @@ source "${SCRIPT_DIR}/lib/host-env-remote.sh"
 (( WANT_ASSUME_YES )) && ASSUME_YES="yes"
 
 require_target "$TARGET" staging production || exit 2
+# One closing report from here on: every refusal, the apply's outcome and the
+# revert or its deliberate absence are listed once at the end. Sourced after
+# the usage checks, so they keep their plain exits; the library owns the exit
+# and signal traps, so the revert below is a registered cleanup.
+# shellcheck source=lib/closing-report.sh
+source "${SCRIPT_DIR}/lib/closing-report.sh"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 TFVARS_PATH="${TFVARS_OVERRIDE:-${REPO_ROOT}/terraform/${TARGET}/terraform.tfvars}"
 
@@ -127,11 +133,10 @@ fi
 # redirected credential file is that the helper reads /dev/tty rather than stdin.
 
 if [[ ! -r "$TFVARS_PATH" ]]; then
-  echo "ERROR: cannot read $TFVARS_PATH" >&2
   echo "       Each environment's values file is a symlink into the maintainers'" >&2
   echo "       private operations checkout. Without it no environment can be" >&2
   echo "       applied; this script never invents one." >&2
-  exit 1
+  cr_die "cannot read $TFVARS_PATH"
 fi
 
 # ── The precondition, which is the reason this script exists ──────────────────
@@ -141,9 +146,7 @@ if (( ! SYNTHETIC )); then
   [[ -n "$PROFILE" ]] && VERIFY_ARGS+=(--profile "$PROFILE")
   if ! bash "${SCRIPT_DIR}/verify-cwagent-metrics.sh" "${VERIFY_ARGS[@]}"; then
     echo "" >&2
-    echo "REFUSING to arm: the host is not publishing what these alarms bind to." >&2
-    echo "Nothing has been changed. Fix what the check reported, then re-run." >&2
-    exit 1
+    cr_die "REFUSING to arm: the host is not publishing what these alarms bind to. Nothing has been changed. Fix what the check reported, then re-run."
   fi
   echo ""
 fi
@@ -153,9 +156,8 @@ fi
 # the one case that most needs an explanation, a values file with no such flag.
 CURRENT="$(grep -E "^[[:space:]]*${TFVAR_NAME}[[:space:]]*=" "$TFVARS_PATH" | head -1 | sed 's/.*=[[:space:]]*//' | tr -d '[:space:]' || true)"
 if [[ -z "$CURRENT" ]]; then
-  echo "ERROR: no $TFVAR_NAME assignment found in $TFVARS_PATH." >&2
   echo "       Add one rather than letting this script invent the line." >&2
-  exit 1
+  cr_die "no $TFVAR_NAME assignment found in $TFVARS_PATH."
 fi
 
 if [[ "$CURRENT" == "true" ]]; then
@@ -163,7 +165,8 @@ if [[ "$CURRENT" == "true" ]]; then
   if (( ! SYNTHETIC )); then
     echo "Re-applying anyway would be a no-op for this flag. Nothing to do."
   fi
-  exit 0
+  cr_proved "$TFVAR_NAME already reads true in $TFVARS_PATH; nothing to do"
+  cr_finish
 fi
 
 TFVARS_TMP="$(mktemp "${TMPDIR:-/tmp}/footbag-tfvars.XXXXXX")"
@@ -189,16 +192,14 @@ restore_on_failure() {
   case "$ARM_STATE" in
     written)
       if [[ -s "$TFVARS_BACKUP" ]]; then
-        cat "$TFVARS_BACKUP" > "$TFVARS_PATH"
+        tfvars_replace "$TFVARS_PATH" < "$TFVARS_BACKUP"
         echo "" >&2
         echo "Put $TFVARS_PATH back the way it was found: the flag was written but" >&2
         echo "terraform was never invoked, so nothing outside this run saw it." >&2
       fi
       ;;
     applying)
-      echo "" >&2
-      echo "WARNING: terraform was invoked and did not report success, so the estate" >&2
-      echo "         may hold some of the alarms already." >&2
+      cr_error "terraform was invoked and did not report success, so the estate may hold some of the alarms already; $TFVARS_PATH is LEFT saying $TFVAR_NAME = true, deliberately"
       echo "" >&2
       echo "         $TFVARS_PATH has been LEFT saying $TFVAR_NAME = true, deliberately." >&2
       echo "         Reverting it would claim no alarms exist over an account that may" >&2
@@ -213,7 +214,7 @@ restore_on_failure() {
   esac
   rm -f "$TFVARS_TMP" "$TFVARS_BACKUP"
 }
-trap restore_on_failure EXIT INT TERM
+cr_cleanup restore_on_failure
 
 cp "$TFVARS_PATH" "$TFVARS_BACKUP"
 
@@ -229,19 +230,16 @@ VAR_NAME="$TFVAR_NAME" awk '
 ' "$TFVARS_PATH" > "$TFVARS_TMP"
 
 echo ""
-diff -u "$TFVARS_PATH" "$TFVARS_TMP" || true
+diff -u "$TFVARS_PATH" "$TFVARS_TMP" || [[ $? == 1 ]]
 echo ""
 echo "This sets $TFVAR_NAME = true in $TFVARS_PATH and applies the $TARGET tree,"
 echo "which creates the three host alarms in the account."
 if ! confirm_from_tty "Type 'APPLY' to arm the $TARGET alarms: " "APPLY"; then
-  echo "Aborted: tfvars not changed." >&2
-  exit 1
+  cr_die "Aborted: tfvars not changed."
 fi
 
-# cat rather than mv: the values file is a symlink into the private operations
-# checkout, and moving over it would replace the link with a real file in this
-# tree, which is the one thing that must never exist here.
-cat "$TFVARS_TMP" > "$TFVARS_PATH"
+# Replaced atomically: the new file lands whole or not at all, and the link into the private checkout is kept.
+tfvars_replace "$TFVARS_PATH" < "$TFVARS_TMP"
 ARM_STATE="written"
 echo "  $TFVAR_NAME = true written."
 
@@ -249,7 +247,8 @@ if (( SYNTHETIC )) && [[ -z "${ARM_CWAGENT_TERRAFORM:-}" ]]; then
   ARM_STATE="armed"
   echo ""
   echo "-- synthetic mode: stopping before terraform --"
-  exit 0
+  cr_unproved "the apply and the alarms: synthetic mode stops before terraform"
+  cr_finish
 fi
 
 echo ""
@@ -263,7 +262,8 @@ ARM_STATE="armed"
 if (( SYNTHETIC )); then
   echo ""
   echo "-- synthetic mode: stopping before the alarm read --"
-  exit 0
+  cr_unproved "the alarms in the account: synthetic mode stops before the read"
+  cr_finish
 fi
 
 echo ""
@@ -277,14 +277,18 @@ else
   # operator profile.
   # shellcheck source=lib/aws-profile.sh
   source "${SCRIPT_DIR}/lib/aws-profile.sh"
-  aws_profile_ensure || exit 1
+  aws_profile_ensure || cr_die "no AWS identity is available to read the alarms back"
 fi
 aws cloudwatch describe-alarms \
   --alarm-name-prefix "footbag-${TARGET}-high" \
   --query 'MetricAlarms[].{Name:AlarmName,State:StateValue,Missing:TreatMissingData}' \
-  --output table "${AWS_ARGS[@]}"
+  --output table "${AWS_ARGS[@]}" \
+  || cr_die "the alarms could not be read back after the apply"
 
 echo ""
 echo "They settle into OK once three evaluation periods of real data are in."
 echo "One that stays at INSUFFICIENT_DATA is bound to something the host does"
 echo "not publish, and the metric check names which combination is missing."
+cr_proved "the $TARGET tree applied with $TFVAR_NAME = true, and the host alarms are listed above"
+cr_unproved "the alarms reaching OK: that takes three evaluation periods of real data"
+cr_finish

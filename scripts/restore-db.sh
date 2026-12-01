@@ -20,7 +20,11 @@
 #                       time, then the scratch copy is shredded. The live
 #                       database and the service are never touched, so it asks
 #                       for no confirmation. Production data stays on the
-#                       production host and no person handles it.
+#                       production host and no person handles it. With
+#                       --audit-since <YYYY-MM-DDTHH:MM:SSZ> (and optionally
+#                       --audit-action <type>) the drill also fails unless the
+#                       restored copy holds such an audit row at or after that
+#                       time, proving the snapshot was taken after it.
 #
 #   --target <env>      Restores onto a deployed host, in place. The host pulls
 #                       the snapshot itself using the profile that wrote it, the
@@ -60,6 +64,17 @@
 #                       starts the service and resumes backups. Refuses when no
 #                       replay is pending. Production asks for the typed
 #                       confirmation.
+#
+#   --target staging --production-copy [--snapshot staging-copy/<key>]
+#                       The same in-place restore on staging, of a copy of
+#                       production (credentials and payment identifiers
+#                       removed) that scripts/copy-production-db.sh --target
+#                       production --to-staging left under staging-copy/ in
+#                       production's snapshot bucket; the newest one when no key
+#                       is named. The staging host fetches it itself, inside
+#                       AWS, and refuses an object the copy builder did not
+#                       mark. Refused on any target but staging. Requires the
+#                       typed confirmation.
 #
 #   --to-local <path>   Downloads, verifies and writes a STAGING snapshot to a
 #                       local file. Nothing is deployed and no host is touched.
@@ -183,6 +198,9 @@ PRE_FLIP=0
 DRILL=0
 RESUME=0
 ONTO_EMPTY=0
+PRODUCTION_COPY=0
+AUDIT_SINCE=""
+AUDIT_ACTION=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -194,7 +212,10 @@ while [[ $# -gt 0 ]]; do
     --profile)   AWS_PROFILE_ARG="${2:-}"; shift 2 || { cr_error "--profile requires an argument"; exit 2; } ;;
     --pre-flip)  PRE_FLIP=1; shift ;;
     --drill)     DRILL=1; shift ;;
+    --audit-since)  AUDIT_SINCE="${2:-}";  shift 2 || { cr_error "--audit-since requires an argument"; exit 2; } ;;
+    --audit-action) AUDIT_ACTION="${2:-}"; shift 2 || { cr_error "--audit-action requires an argument"; exit 2; } ;;
     --onto-empty) ONTO_EMPTY=1; shift ;;
+    --production-copy) PRODUCTION_COPY=1; shift ;;
     --resume-erasure-replay) RESUME=1; shift ;;
     --dry-run)   DRY_RUN=1; shift ;;
     --live-recovery) LIVE_RECOVERY=1; shift ;;
@@ -223,6 +244,32 @@ if (( ONTO_EMPTY )) && { [[ -z "$TARGET" ]] || (( DRILL )) || (( RESUME )); }; t
 fi
 if (( DRILL )) && [[ -z "$TARGET" ]]; then
   die "--drill runs on a host: name it with --target <staging|production>"
+fi
+# The audit check proves a drilled snapshot was taken after a known row was
+# written, so it belongs to the drill alone and takes strict shapes, since both
+# values reach a query on the host.
+if [[ -n "$AUDIT_SINCE$AUDIT_ACTION" ]]; then
+  (( DRILL )) || die "--audit-since and --audit-action check a drill's restored copy: use them with --drill"
+  [[ "$AUDIT_SINCE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] \
+    || die "--audit-since takes a UTC time as YYYY-MM-DDTHH:MM:SSZ, not '${AUDIT_SINCE}'"
+  [[ -z "$AUDIT_ACTION" || "$AUDIT_ACTION" =~ ^[a-z][a-z0-9_.]*$ ]] \
+    || die "--audit-action takes an audit action type such as auth.login_rate_limited, not '${AUDIT_ACTION}'"
+fi
+
+# A copy of production for staging: the one object a staging host may take from
+# production's bucket, and only one the copy builder marked (the host half
+# refuses anything else). It is installed in place like any restore, so it takes
+# no flag that names another source, bucket or kind of restore.
+if (( PRODUCTION_COPY )); then
+  [[ "$TARGET" == staging ]] \
+    || die "--production-copy installs on staging only: a copy of production never restores onto production."
+  if (( DRILL || PRE_FLIP || ONTO_EMPTY || RESUME )) || [[ -n "$SOURCE_ENV$BUCKET$AUDIT_SINCE$AUDIT_ACTION" ]]; then
+    die "--production-copy takes only --target staging, with --snapshot, --profile or --dry-run"
+  fi
+  [[ -z "$SNAPSHOT_KEY" || "$SNAPSHOT_KEY" =~ ^staging-copy/[^/]+$ ]] \
+    || die "--production-copy reads only staging-copy/ keys (got '${SNAPSHOT_KEY}')."
+  SOURCE_ENV="production"
+  BUCKET="footbag-production-db-snapshots"
 fi
 
 # The snapshot stream to read from. It defaults to the environment being
@@ -261,6 +308,16 @@ PRUNE_LIB="${SCRIPT_DIR}/internal/prune-db-copies.sh"
 # Travels first on the same stream and defines how the remote half marks the
 # problems it meets, which this run then lists in its own closing report.
 REPORT_LIB="${SCRIPT_DIR}/lib/closing-report-remote.sh"
+# Travels the same way and defines the read of a database's migration ledger
+# against the release's committed migrations, which the half reports on for the
+# snapshot it restores.
+RELEASE_LEDGER_LIB="${SCRIPT_DIR}/lib/release-ledger-remote.sh"
+# Travels the same way and defines the readiness wait the half runs once the
+# service is started again, the one every half that starts the stack shares.
+READINESS_LIB="${SCRIPT_DIR}/lib/stack-readiness-remote.sh"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+# shellcheck source=lib/release-migrations.sh
+source "${SCRIPT_DIR}/lib/release-migrations.sh"
 
 AWS_BIN="${RESTORE_DB_AWS_BIN:-aws}"
 [[ -n "${RESTORE_DB_AWS_BIN:-}" ]] \
@@ -286,7 +343,10 @@ send_to_host() {
   {
     printf '%s\n' "$SUDO_PASS"
     for kv in "$@"; do printf '%s=%q\n' "${kv%%=*}" "${kv#*=}"; done
-    cat "$REPORT_LIB" "$PRUNE_LIB" "$REMOTE_HALF"
+    # The committed migrations of the release this checkout carries, so the half
+    # can say when the snapshot it puts back is behind them.
+    printf 'RELEASE_MIGRATIONS=%q\n' "$(release_migrations_list "$REPO_ROOT")"
+    cat "$REPORT_LIB" "$PRUNE_LIB" "$RELEASE_LEDGER_LIB" "$READINESS_LIB" "$REMOTE_HALF"
   } | "$HOST_SSH_BIN" "${HOST_SSH_OPTS[@]}" "$SSH_ALIAS" 'sudo -k -S -p "" bash'
 }
 
@@ -320,6 +380,7 @@ if (( RESUME )); then
   [[ -r "$REMOTE_HALF" ]] || die "missing remote half: $REMOTE_HALF"
   [[ -r "$PRUNE_LIB" ]] || die "missing pruning helper: $PRUNE_LIB"
   [[ -r "$REPORT_LIB" ]] || die "missing remote-half report library: $REPORT_LIB"
+  [[ -r "$READINESS_LIB" ]] || die "missing readiness library: $READINESS_LIB"
   echo ""
   echo "This re-runs the erasure replay against the database in place on ${SSH_ALIAS}"
   echo "and, only if it succeeds, starts the site and resumes backups."
@@ -353,10 +414,12 @@ fi
 # it never leaves production: not onto a workstation, where it outlives the run
 # on a disk nobody audits, and not onto the staging host, which is reachable from
 # the internet with its development surfaces on. Its drill runs on production.
+# The one object that crosses is a copy of production, credentials and payment
+# identifiers removed, which --production-copy installs on staging.
 if [[ "$TARGET" == "production" && "$SOURCE_ENV" != "production" ]]; then
   die "a staging snapshot never restores onto production: --target production reads only --source production"
 fi
-if [[ "$SOURCE_ENV" == "production" && "$TARGET" != "production" ]]; then
+if [[ "$SOURCE_ENV" == "production" && "$TARGET" != "production" ]] && (( ! PRODUCTION_COPY )); then
   die "a production snapshot never leaves production: restore or drill it with --target production"
 fi
 
@@ -389,7 +452,7 @@ fi
 if [[ "$TARGET" == "production" && "$BUCKET" != footbag-production-* ]]; then
   die "a staging snapshot never restores onto production: --target production reads only a footbag-production-* bucket (got '${BUCKET}')"
 fi
-if [[ "$TARGET" != "production" && "$BUCKET" == footbag-production-* ]]; then
+if [[ "$TARGET" != "production" && "$BUCKET" == footbag-production-* ]] && (( ! PRODUCTION_COPY )); then
   die "a production snapshot never leaves production: a footbag-production-* bucket is read only by --target production (got '${BUCKET}')"
 fi
 
@@ -428,7 +491,9 @@ BUCKET_REGION=""
 # the one moment there is nothing to fall back on. Restoring the rollback is a
 # deliberate act, so it is asked for by name. Resolved before the dry run, so a
 # rehearsal shows which class it would reach.
-if [[ "$PRE_FLIP" -eq 1 ]]; then
+if (( PRODUCTION_COPY )); then
+  SEARCH_PREFIX="staging-copy/"
+elif [[ "$PRE_FLIP" -eq 1 ]]; then
   SEARCH_PREFIX="pre-flip/"
 else
   # All three retention generations, newest wins. The producer keeps the six-minute
@@ -624,7 +689,13 @@ confirm_newest_by_content() {
   echo "    newest audit row in the chosen snapshot: ${best_at}"
 }
 
-if [[ -z "$SNAPSHOT_KEY" ]]; then
+if [[ -z "$SNAPSHOT_KEY" ]] && (( PRODUCTION_COPY )); then
+  echo "== Finding the most recent copy of production in s3://${BUCKET}/ (${SEARCH_PREFIX})"
+  newest_under "staging-copy/"
+  SNAPSHOT_KEY="$NEWEST"
+  [[ -n "$SNAPSHOT_KEY" ]] \
+    || die "no copy of production under staging-copy/ in s3://${BUCKET}: make one with copy-production-db.sh --target production --to-staging (the bucket keeps it two days)"
+elif [[ -z "$SNAPSHOT_KEY" ]]; then
   echo "== Finding the most recent snapshot in s3://${BUCKET}/ (${SEARCH_PREFIX})"
   if [[ "$PRE_FLIP" -eq 1 ]]; then
     newest_under "pre-flip/"
@@ -722,6 +793,7 @@ require_host_is "$SSH_ALIAS" "$TARGET" || die "the host behind ${SSH_ALIAS} did 
 [[ -r "$REMOTE_HALF" ]] || die "missing remote half: $REMOTE_HALF"
 [[ -r "$PRUNE_LIB" ]] || die "missing pruning helper: $PRUNE_LIB"
 [[ -r "$REPORT_LIB" ]] || die "missing remote-half report library: $REPORT_LIB"
+[[ -r "$READINESS_LIB" ]] || die "missing readiness library: $READINESS_LIB"
 
 # The drill changes nothing the host serves: it restores into a scratch
 # directory, starts nothing, and leaves the live database and the service alone.
@@ -812,7 +884,9 @@ if (( PRE_FLIP && ! DRILL )); then
 fi
 cr_run_marked "$run_label" -- \
   send_to_host "SNAPSHOT_KEY=${SNAPSHOT_KEY}" "BUCKET=${BUCKET}" "BUCKET_REGION=${BUCKET_REGION}" "DRILL=${DRILL}" "ONTO_EMPTY=${ONTO_EMPTY}" \
+    "AUDIT_SINCE=${AUDIT_SINCE}" "AUDIT_ACTION=${AUDIT_ACTION}" \
     "PRE_FLIP=${PAUSE_ON_HOST}" "PAUSE_BODY_B64=${PAUSE_BODY_B64}" \
+    "PRODUCTION_COPY=${PRODUCTION_COPY}" \
   || restore_status=$?
 # Judged by the errors the host marked as well as by its exit, so a half that
 # marked an error and still exited 0 is never followed by a success line.

@@ -28,6 +28,7 @@ import {
   rmSync,
   symlinkSync,
   chmodSync,
+  existsSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -43,11 +44,12 @@ interface RunResult {
   stderr: string;
 }
 
-function run(script: string, args: string[], input = ''): RunResult {
+function run(script: string, args: string[], input = '', env?: NodeJS.ProcessEnv): RunResult {
   const result = spawnSync('bash', [script, ...args], {
     cwd: process.cwd(),
     encoding: 'utf-8',
     input,
+    ...(env ? { env } : {}),
     ...SPAWN_GUARD,
   });
   return {
@@ -66,6 +68,41 @@ afterAll(() => {
 });
 
 let fileCounter = 0;
+
+/**
+ * What a payments disarm reads before it changes anything: the stored Stripe
+ * key's prefix through an `aws` stand-in, and Stripe's view of the endpoint
+ * through a stand-in for the endpoint read that ends with `checkExit` (0 when
+ * Stripe lists it disabled). Returns the environment and the profile flag the
+ * reads need. The endpoint read itself has its own suite.
+ */
+function endpointReadStandIns(checkExit = 0, storedKey = 'rk_test_standin'): { env: NodeJS.ProcessEnv; profile: string[] } {
+  fileCounter += 1;
+  const bin = join(tmpDir, `endpoint-read-${fileCounter}`);
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, 'aws'), [
+    '#!/usr/bin/env bash',
+    'name=""; prev=""',
+    'for a in "$@"; do [[ "$prev" == "--name" ]] && name="$a"; prev="$a"; done',
+    'case "$name" in',
+    `  */secrets/stripe_secret_key) echo ${JSON.stringify(storedKey)} ;;`,
+    '  */app/production_live) echo false ;;',
+    '  *) echo unread ;;',
+    'esac',
+  ].join('\n') + '\n', { mode: 0o755 });
+  const check = join(bin, 'endpoint-check.sh');
+  writeFileSync(check, `#!/usr/bin/env bash\necho "ENDPOINT-READ $*"\nexit ${checkExit}\n`, { mode: 0o755 });
+  return {
+    env: {
+      ...process.env,
+      ...awsIdentityStubEnv(bin),
+      PATH: `${bin}:${process.env.PATH ?? ''}`,
+      ARMING_ENDPOINT_CHECK_BIN: check,
+    },
+    profile: ['--profile', 'stand-in-profile'],
+  };
+}
+
 function writeTfvars(lines: string[]): string {
   fileCounter += 1;
   const p = join(tmpDir, `vars-${fileCounter}.tfvars`);
@@ -133,9 +170,9 @@ describe('arming.sh — the plan states the safe order', () => {
   it('disarming puts the Stripe endpoint first, before anything local changes', () => {
     const res = dryRun(['--target', 'production', '--state', 'dark']);
     expect(res.exitCode).toBe(0);
-    const endpointStep = res.stdout.indexOf('DISABLED in the dashboard');
+    const endpointStep = res.stdout.indexOf("webhook endpoint is DISABLED");
     const tfvarsStep = res.stdout.indexOf('Rewrite payments_armed');
-    const applyStep = res.stdout.indexOf('terraform -chdir');
+    const applyStep = res.stdout.indexOf('scripts/terraform-apply.sh --target production');
     const deployStep = res.stdout.indexOf('deploy_to_aws.sh');
     expect(endpointStep).toBeGreaterThan(-1);
     expect(endpointStep).toBeLessThan(tfvarsStep);
@@ -146,7 +183,7 @@ describe('arming.sh — the plan states the safe order', () => {
   it('arming skips the endpoint-disable step, which applies only to going dark', () => {
     const res = dryRun(['--target', 'production', '--state', 'armed']);
     expect(res.exitCode).toBe(0);
-    expect(res.stdout).not.toMatch(/DISABLED in the dashboard/);
+    expect(res.stdout).not.toMatch(/webhook endpoint is DISABLED/);
   });
 
   // Arming has its own precondition, and it is not the endpoint. An armed
@@ -244,6 +281,66 @@ describe('arming.sh — the deploy it actually runs', () => {
   });
 });
 
+describe('arming.sh — the apply goes through the shared wrapper', () => {
+  // Step 3 publishes the switch. Through scripts/terraform-apply.sh the operator
+  // reviews the plan that is applied and the instance-delete refusal holds; a
+  // bare `terraform apply` skips both. Its failure must stop the run before the
+  // deploy, or the host would be redeployed against a switch never published.
+  function runApplyStep(applyExit: number): { applyArgs: string[]; deployRan: boolean; res: RunResult } {
+    fileCounter += 1;
+    const applyArgsFile = join(tmpDir, `apply-args-${fileCounter}.txt`);
+    const deployMark = join(tmpDir, `deploy-ran-${fileCounter}`);
+    const applyCmd = join(tmpDir, `apply-${fileCounter}.sh`);
+    const deployCmd = join(tmpDir, `deploy-${fileCounter}.sh`);
+    writeFileSync(applyCmd, `#!/usr/bin/env bash\nprintf '%s\\n' "$@" > ${applyArgsFile}\nexit ${applyExit}\n`);
+    writeFileSync(deployCmd, `#!/usr/bin/env bash\n: > ${deployMark}\nexit 0\n`);
+    chmodSync(applyCmd, 0o755);
+    chmodSync(deployCmd, 0o755);
+    const result = spawnSync(
+      'bash',
+      [ARMING, '--target', 'staging', '--switch', 'email', '--state', 'dark', '--from-step', '3',
+        '--tfvars', writeTfvars(BASE_TFVARS)],
+      {
+        cwd: process.cwd(),
+        encoding: 'utf-8',
+        input: '',
+        env: {
+          ...process.env,
+          ...awsIdentityStubEnv(tmpDir),
+          ARMING_TERRAFORM_APPLY: applyCmd,
+          ARMING_DEPLOY_CMD: deployCmd,
+        },
+        ...SPAWN_GUARD,
+      },
+    );
+    let applyArgs: string[] = [];
+    try {
+      applyArgs = readFileSync(applyArgsFile, 'utf-8').split('\n').filter((l) => l.length > 0);
+    } catch {
+      applyArgs = [];
+    }
+    return {
+      applyArgs,
+      deployRan: existsSync(deployMark),
+      res: { exitCode: result.status ?? 1, stdout: result.stdout ?? '', stderr: result.stderr ?? '' },
+    };
+  }
+
+  it('hands the apply to terraform-apply.sh for the same environment, then deploys', () => {
+    const { applyArgs, deployRan, res } = runApplyStep(0);
+    expect(applyArgs).toEqual(['--target', 'staging']);
+    expect(deployRan).toBe(true);
+    expect(res.stderr).toMatch(/SYNTHETIC: terraform apply command=/);
+  });
+
+  it('stops before the deploy when the apply fails, naming the step to resume from', () => {
+    const { deployRan, res } = runApplyStep(1);
+    expect(res.exitCode).not.toBe(0);
+    expect(deployRan).toBe(false);
+    expect(res.stderr).toMatch(/Resume with --from-step 3/);
+  });
+});
+
 describe('arming.sh — the values file is never written into this repository', () => {
   it('refuses a values symlink that resolves inside the repository tree', () => {
     const inRepo = join(process.cwd(), 'package.json');
@@ -273,7 +370,7 @@ describe('arming.sh — tfvars rewrite', () => {
       ARMING,
       ['--target', 'production', '--state', 'armed', '--tfvars', tfvars],
       // Arming's own step-1 attestation, then the tfvars diff confirmation.
-      'APPLY\nyes\n',
+      'APPLY\nAPPLY\n',
     );
     expect(res.exitCode).toBe(0);
     const after = readFileSync(tfvars, 'utf-8');
@@ -289,14 +386,30 @@ describe('arming.sh — tfvars rewrite', () => {
       ARMING,
       ['--target', 'production', '--state', 'armed', '--tfvars', tfvars],
       // Arming's own step-1 attestation, then the tfvars diff confirmation.
-      'APPLY\nyes\n',
+      'APPLY\nAPPLY\n',
     );
     expect(res.stdout).toMatch(/stopping before terraform and deploy/);
   });
 
+  it('takes only APPLY at the values-file confirmation, so a yes leaves the file as it was', () => {
+    // Defect caught: a second confirmation word for the same act, which teaches
+    // the operator to answer yes to the prompt that arms production payments.
+    const tfvars = writeTfvars(BASE_TFVARS);
+    const before = readFileSync(tfvars, 'utf-8');
+    const res = run(
+      ARMING,
+      ['--target', 'production', '--state', 'armed', '--tfvars', tfvars],
+      'APPLY\nyes\n',
+    );
+    expect(res.exitCode).toBe(1);
+    expect(res.stderr).toMatch(/Aborted: tfvars not changed/);
+    expect(readFileSync(tfvars, 'utf-8')).toBe(before);
+  });
+
   it('leaves the file alone when it already declares the wanted state', () => {
     const tfvars = writeTfvars(BASE_TFVARS);
-    const res = run(ARMING, ['--target', 'production', '--state', 'dark', '--tfvars', tfvars], 'APPLY\n');
+    const { env, profile } = endpointReadStandIns();
+    const res = run(ARMING, ['--target', 'production', '--state', 'dark', '--tfvars', tfvars, ...profile], '\n', env);
     expect(res.exitCode).toBe(0);
     expect(res.stdout).toMatch(/already "dark"; leaving the file alone/);
   });
@@ -307,7 +420,7 @@ describe('arming.sh — tfvars rewrite', () => {
       ARMING,
       ['--target', 'production', '--state', 'armed', '--tfvars', tfvars],
       // Arming's own step-1 attestation, then the tfvars diff confirmation.
-      'APPLY\nyes\n',
+      'APPLY\nAPPLY\n',
     );
     expect(res.exitCode).toBe(1);
     expect(res.stderr).toMatch(/no payments_armed assignment found/);
@@ -328,27 +441,42 @@ describe('arming.sh — tfvars rewrite', () => {
 });
 
 describe('arming.sh — disarming cannot proceed past the Stripe endpoint', () => {
-  it('aborts, changing nothing, when the endpoint disable is not confirmed', () => {
+  it('aborts, changing nothing, when Stripe does not read the endpoint disabled', () => {
+    // Defect caught: a host taken dark while Stripe still delivers to it, so
+    // every delivery fails until Stripe disables the endpoint itself.
     const tfvars = writeTfvars(['payments_armed   = "armed"']);
-    const res = run(
-      ARMING,
-      ['--target', 'production', '--state', 'dark', '--tfvars', tfvars],
-      'not yet\n',
-    );
+    const { env, profile } = endpointReadStandIns(1);
+    const res = run(ARMING, ['--target', 'production', '--state', 'dark', '--tfvars', tfvars, ...profile], '\nAPPLY\n', env);
     expect(res.exitCode).toBe(1);
-    expect(res.stderr).toMatch(/endpoint must be disabled before the host goes dark/);
+    expect(res.stderr).toMatch(/Stripe did not read this environment's test endpoint as disabled/);
     expect(readFileSync(tfvars, 'utf-8')).toMatch(/payments_armed\s+= "armed"/);
   });
 
-  it('proceeds to the rewrite once the endpoint is confirmed disabled', () => {
+  it('reads the endpoint of the stored key\'s mode, and proceeds once Stripe reads it disabled', () => {
+    // Defect caught: a test-mode stage told to disable the live endpoint, or
+    // the disable taken on the operator's word rather than read.
     const tfvars = writeTfvars(['payments_armed   = "armed"']);
-    const res = run(
-      ARMING,
-      ['--target', 'production', '--state', 'dark', '--tfvars', tfvars],
-      'APPLY\nyes\n',
-    );
-    expect(res.exitCode).toBe(0);
+    const { env, profile } = endpointReadStandIns(0, 'rk_test_standin');
+    const res = run(ARMING, ['--target', 'production', '--state', 'dark', '--tfvars', tfvars, ...profile], '\nAPPLY\n', env);
+    expect(res.exitCode, res.stdout + res.stderr).toBe(0);
+    expect(res.stdout).toMatch(/Disable this environment's test webhook endpoint/);
+    expect(res.stdout).toMatch(/ENDPOINT-READ --target production --mode test --verify --expect-disabled/);
+    expect(res.stdout).not.toMatch(/once you have done it/);
     expect(readFileSync(tfvars, 'utf-8')).toMatch(/payments_armed\s+= "dark"/);
+    const live = endpointReadStandIns(0, 'sk_live_standin');
+    const tfvars2 = writeTfvars(['payments_armed   = "armed"']);
+    const r2 = run(ARMING, ['--target', 'production', '--state', 'dark', '--tfvars', tfvars2, ...live.profile], '\nAPPLY\n', live.env);
+    expect(r2.stdout).toMatch(/--mode live --verify --expect-disabled/);
+  });
+
+  it('refuses, changing nothing, when the stored key\'s mode cannot be read', () => {
+    // Defect caught: an endpoint read of a guessed mode passing on the other
+    // mode's endpoint, or the disable taken on trust with no --profile.
+    const tfvars = writeTfvars(['payments_armed   = "armed"']);
+    const res = run(ARMING, ['--target', 'production', '--state', 'dark', '--tfvars', tfvars], '\nAPPLY\n');
+    expect(res.exitCode).toBe(1);
+    expect(res.stderr).toMatch(/mode of this environment's Stripe key could not be read \(no --profile\)/);
+    expect(readFileSync(tfvars, 'utf-8')).toMatch(/payments_armed\s+= "armed"/);
   });
 
   it('skips the endpoint confirmation when resuming past it', () => {
@@ -356,7 +484,7 @@ describe('arming.sh — disarming cannot proceed past the Stripe endpoint', () =
     const res = run(
       ARMING,
       ['--target', 'production', '--state', 'dark', '--tfvars', tfvars, '--from-step', '2'],
-      'yes\n',
+      'APPLY\n',
     );
     expect(res.exitCode).toBe(0);
     // Keyed on the prompt's own wording, not on the typed word, which is now
@@ -380,16 +508,17 @@ describe('arming.sh — the side-effect switches below production', () => {
   ];
   it.each(MOVES)('%s to %s on staging asks no provider question and says why', (sw, to, from) => {
     const tfvars = writeTfvars([`payments_armed   = "${sw === 'payments' ? from : 'armed'}"`, `email_send_armed = "${sw === 'email' ? from : 'armed'}"`]);
-    const res = run(ARMING, ['--target', 'staging', '--switch', sw, '--state', to, '--tfvars', tfvars], 'yes\n');
+    const res = run(ARMING, ['--target', 'staging', '--switch', sw, '--state', to, '--tfvars', tfvars], 'APPLY\n');
     expect(res.stdout, res.stderr).toMatch(new RegExp(`the ${sw} switch is inert on staging`));
     expect(res.stdout).not.toMatch(/once you have done it|only if activation|disarm email anyway|SES readiness/);
     expect(readFileSync(tfvars, 'utf-8')).toMatch(new RegExp(`${sw === 'payments' ? 'payments_armed' : 'email_send_armed'}\\s+= "${to}"`));
   });
 
-  it('production still asks before payments goes dark', () => {
+  it('production still reads the endpoint before payments goes dark', () => {
     const tfvars = writeTfvars(['payments_armed   = "armed"']);
-    const res = run(ARMING, ['--target', 'production', '--state', 'dark', '--tfvars', tfvars], 'no\n');
-    expect(res.stdout).toMatch(/once you have done it/);
+    const { env, profile } = endpointReadStandIns(1);
+    const res = run(ARMING, ['--target', 'production', '--state', 'dark', '--tfvars', tfvars, ...profile], '\n', env);
+    expect(res.stdout).toMatch(/this run then reads it from Stripe/);
     expect(res.stdout).not.toMatch(/inert on/);
     expect(readFileSync(tfvars, 'utf-8')).toMatch(/payments_armed\s+= "armed"/);
   });
@@ -469,6 +598,31 @@ describe('arming.sh — the email switch', () => {
     expect(res.stdout).toMatch(/queued mail[\s\S]*never delivered later/);
   });
 
+  it('after an email disarm, the closing words say queued mail is lost, run through the shipped block', () => {
+    // Defect caught: the words printed after a real disarm told the operator
+    // the outbox was held and would send on re-arming, while a dark host
+    // drains it into the stub sender, so mail they expected to go out later was
+    // silently discarded. Only a real run reaches this block, so it is lifted
+    // from the script whole and run as the script would run it.
+    const source = readFileSync(ARMING, 'utf-8');
+    // Anchored at a line start: the same condition also opens an `elif` in the
+    // plan printed before anything runs, which is not this block.
+    const opener = '\nif [[ "$SWITCH" == "email" && "$STATE" == "dark" ]]; then\n';
+    const start = source.indexOf(opener);
+    expect(start, 'the email-disarm closing block is no longer in arming.sh').toBeGreaterThan(-1);
+    expect(source.indexOf(opener, start + 1), 'two blocks open on the same condition').toBe(-1);
+    const end = source.indexOf('\nfi\n', start + 1);
+    const block = source.slice(start + 1, end + 4);
+    const res = spawnSync('bash', ['-c', `SWITCH=email STATE=dark\n${block}`], {
+      encoding: 'utf-8',
+      ...SPAWN_GUARD,
+    });
+    expect(res.status).toBe(0);
+    expect(res.stdout).not.toMatch(/held rather than drained/);
+    expect(res.stdout).toMatch(/drains into the stub sender[\s\S]*never goes out/);
+    expect(res.stdout).toMatch(/outbound-mail-pause\.sh/);
+  });
+
   it('names the reversible lever, so a pause is not taken as a disarm', () => {
     const res = dryRun(
       ['--target', 'production', '--switch', 'email', '--state', 'dark'],
@@ -491,20 +645,6 @@ describe('arming.sh — the email switch', () => {
     expect(res.exitCode).toBe(1);
     expect(res.stdout).not.toMatch(/step 2: tfvars/);
     expect(readFileSync(tfvars, 'utf-8')).toMatch(/email_send_armed\s+= "armed"/);
-  });
-
-  it('rewrites only the email scalar, leaving the payments switch untouched', () => {
-    const tfvars = writeTfvars(EMAIL_TFVARS);
-    const res = run(
-      ARMING,
-      ['--target', 'production', '--switch', 'email', '--state', 'armed', '--tfvars', tfvars],
-      'APPLY\nyes\n',
-    );
-    expect(res.exitCode).toBe(0);
-    const after = readFileSync(tfvars, 'utf-8');
-    expect(after).toMatch(/^email_send_armed\s+= "armed"$/m);
-    // The two switches are independent; arming one must never move the other.
-    expect(after).toMatch(/^payments_armed\s+= "dark"$/m);
   });
 
   /**
@@ -602,6 +742,108 @@ describe('arming.sh — the email switch', () => {
     };
   }
 
+  interface SendFacts {
+    subscribed?: boolean;
+    verified?: string;
+    dkim?: string;
+    dmarc?: boolean;
+    /** The queue Terraform publishes; absent while the feeds are off. */
+    queue?: boolean;
+  }
+  /**
+   * The host stand-ins, plus an `aws` answering every read arming email takes
+   * (the sandbox, the feedback topic and queue, the subscription, the sender
+   * and its domain) and a `dig` answering the DMARC record, each as `facts`
+   * says. Runs with --profile, which every one of those reads needs.
+   */
+  function runEmailArm(args: string[], input: string, envContent: string, facts: SendFacts = {}): RunResult {
+    const { binDir, pinFile } = writeHostStandIns(envContent);
+    const f = { subscribed: true, verified: 'True', dkim: 'SUCCESS', dmarc: true, queue: true, ...facts };
+    const queueArn = 'arn:aws:sqs:us-east-1:123456789012:footbag-production-ses-feedback';
+    writeFileSync(join(binDir, 'aws'), [
+      '#!/usr/bin/env bash',
+      'name=""; id=""; prev=""',
+      'for a in "$@"; do [[ "$prev" == "--name" ]] && name="$a"; [[ "$prev" == "--email-identity" ]] && id="$a"; prev="$a"; done',
+      'case "$1 $2" in',
+      '  "sesv2 get-account") echo True ;;',
+      '  "ssm get-parameter")',
+      '    case "$name" in',
+      '      */app/ses_feedback_topic_arn) echo arn:aws:sns:us-east-1:123456789012:footbag-production-ses-feedback ;;',
+      '      */app/ses_sender_identity) echo noreply@example.org ;;',
+      f.queue
+        ? '      */app/ses_feedback_queue_url) echo https://sqs.us-east-1.amazonaws.com/123456789012/footbag-production-ses-feedback ;;'
+        : '      */app/ses_feedback_queue_url) echo "ParameterNotFound" >&2; exit 254 ;;',
+      '      */app/production_live) echo false ;;',
+      '      *) echo unread ;;',
+      '    esac ;;',
+      '  "sns list-subscriptions-by-topic")',
+      `    [[ "$*" == *"Endpoint=='${queueArn}'"* ]] || { echo "unexpected query: $*" >&2; exit 255; }`,
+      f.subscribed ? '    echo arn:aws:sns:us-east-1:123456789012:footbag-production-ses-feedback:0b1c' : '    echo PendingConfirmation',
+      '    ;;',
+      '  "sesv2 get-email-identity")',
+      `    if [[ "$id" == "noreply@example.org" ]]; then echo ${JSON.stringify(f.verified)}; else echo ${JSON.stringify(f.dkim)}; fi ;;`,
+      '  *) echo unread ;;',
+      'esac',
+    ].join('\n') + '\n', { mode: 0o755 });
+    writeFileSync(join(binDir, 'dig'), [
+      '#!/usr/bin/env bash',
+      '[[ "$*" == *"TXT _dmarc.example.org @8.8.8.8"* ]] || exit 9',
+      f.dmarc ? 'echo \'"v=DMARC1; p=quarantine; rua=mailto:dmarc-reports@example.org"\'' : ':',
+    ].join('\n') + '\n', { mode: 0o755 });
+    const result = spawnSync('bash', [ARMING, ...args, '--profile', 'stand-in-profile'], {
+      cwd: process.cwd(),
+      encoding: 'utf-8',
+      input,
+      env: {
+        ...process.env,
+        ...awsIdentityStubEnv(tmpDir),
+        PATH: `${binDir}:${process.env.PATH ?? ''}`,
+        FOOTBAG_KNOWN_HOSTS: pinFile,
+        HOME: fakeHomeWithCredential(true),
+      },
+      ...SPAWN_GUARD,
+    });
+    return { exitCode: result.status ?? 1, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
+  }
+  const EMAIL_ARGS = (tfvars: string) => ['--target', 'production', '--switch', 'email', '--state', 'armed', '--tfvars', tfvars];
+  const HOST_ENV = 'SES_FROM_IDENTITY=noreply@example.org\nSES_FEEDBACK_QUEUE_URL=https://sqs.example/queue\n';
+
+  it('reads every item before arming email, and asks only for the APPLY that arms it', () => {
+    // Defect caught: email armed on the operator's word that the queue is
+    // subscribed, the sender verified and the domain signed, which this run
+    // can read for itself.
+    const tfvars = writeTfvars(EMAIL_TFVARS);
+    const res = runEmailArm(EMAIL_ARGS(tfvars), 'APPLY\nAPPLY\n', HOST_ENV);
+    expect(res.exitCode, res.stdout + res.stderr).toBe(0);
+    expect(res.stdout).toMatch(/b\. Feedback queue subscribed to the topic \.+ CHECKED, confirmed \(aws\)/);
+    expect(res.stdout).toMatch(/c\. Sender identity noreply@example\.org \.+ CHECKED, verified \(aws\)/);
+    expect(res.stdout).toMatch(/e\. DKIM signing for example\.org \.+ CHECKED, SUCCESS \(aws\)/);
+    expect(res.stdout).toMatch(/DMARC record at _dmarc\.example\.org \.+ CHECKED, present \(dns\)/);
+    expect(res.stdout).toMatch(/Type 'APPLY' to arm email:/);
+    expect(res.stdout).not.toMatch(/attesting/);
+    expect(readFileSync(tfvars, 'utf-8')).toMatch(/^email_send_armed\s+= "armed"$/m);
+    // The two switches are independent; arming one must never move the other.
+    expect(readFileSync(tfvars, 'utf-8')).toMatch(/^payments_armed\s+= "dark"$/m);
+  });
+
+  it.each([
+    ['the queue is not a confirmed subscriber', { subscribed: false }, /bounce and complaint queue is not a confirmed subscriber/],
+    ['the feeds are off, so there is no queue', { queue: false }, /bounce and complaint queue is not a confirmed subscriber/],
+    ['the sender is not verified', { verified: 'False' }, /sender identity noreply@example\.org is not verified for sending with AWS \(it reads False\)/],
+    ['the sender\'s verification reads as nothing', { verified: 'None' }, /is not verified for sending with AWS \(it reads None\)/],
+    ['DKIM is still pending', { dkim: 'PENDING' }, /DKIM signing for example\.org reads PENDING, not SUCCESS/],
+    ['the domain serves no DMARC record', { dmarc: false }, /_dmarc\.example\.org serves no DMARC record/],
+  ])('refuses, changing nothing, when %s', (_label, facts, why) => {
+    // Defect caught: mail turned on while bounces go unrecorded, while SES
+    // still refuses the sender, or while every message lands in spam.
+    const tfvars = writeTfvars(EMAIL_TFVARS);
+    const res = runEmailArm(EMAIL_ARGS(tfvars), 'APPLY\nAPPLY\n', HOST_ENV, facts);
+    expect(res.exitCode).toBe(1);
+    expect(res.stderr).toMatch(why);
+    expect(res.stderr).toMatch(/Email stays dark, which is the safe state/);
+    expect(readFileSync(tfvars, 'utf-8')).toMatch(/email_send_armed\s+= "dark"/);
+  });
+
   it('refuses to arm email when the host env file has no sender identity', () => {
     // The live mail adapter requires SES_FROM_IDENTITY at boot and the compose
     // file interpolates it with no default, so arming without it crash-loops the
@@ -610,7 +852,7 @@ describe('arming.sh — the email switch', () => {
     const tfvars = writeTfvars(EMAIL_TFVARS);
     const res = runWithHost(
       ['--target', 'production', '--switch', 'email', '--state', 'armed', '--tfvars', tfvars],
-      'APPLY\nyes\n',
+      'APPLY\nAPPLY\n',
       'SES_FEEDBACK_QUEUE_URL=https://sqs.example/queue\nLOG_LEVEL=warn\n',
     );
     expect(res.exitCode).toBe(1);
@@ -623,37 +865,28 @@ describe('arming.sh — the email switch', () => {
     const tfvars = writeTfvars(EMAIL_TFVARS);
     const res = runWithHost(
       ['--target', 'production', '--switch', 'email', '--state', 'armed', '--tfvars', tfvars],
-      'APPLY\nyes\n',
+      'APPLY\nAPPLY\n',
       'SES_FROM_IDENTITY=\nSES_FEEDBACK_QUEUE_URL=https://sqs.example/queue\n',
     );
     expect(res.exitCode).toBe(1);
     expect(res.stderr).toMatch(/REFUSING: SES_FROM_IDENTITY is not set/);
   });
 
-  it('checks both host values off the host, leaving the operator attesting to the rest', () => {
+  it('checks both host values off the host', () => {
     const tfvars = writeTfvars(EMAIL_TFVARS);
-    const res = runWithHost(
-      ['--target', 'production', '--switch', 'email', '--state', 'armed', '--tfvars', tfvars],
-      'APPLY\nyes\n',
-      'SES_FROM_IDENTITY=noreply@example.org\nSES_FEEDBACK_QUEUE_URL=https://sqs.example/queue\n',
-    );
-    expect(res.exitCode).toBe(0);
+    const res = runEmailArm(EMAIL_ARGS(tfvars), 'APPLY\nAPPLY\n', HOST_ENV);
+    expect(res.exitCode, res.stdout + res.stderr).toBe(0);
     expect(res.stdout).toMatch(/SES_FROM_IDENTITY in \/srv\/footbag\/env \.+ CHECKED, present/);
     expect(res.stdout).toMatch(/SES_FEEDBACK_QUEUE_URL in \/srv\/footbag\/env \.+ CHECKED, present/);
-    expect(res.stdout).toMatch(/You are attesting to b-e/);
   });
 
-  it('reports a missing feedback queue without refusing, because boot does not need it', () => {
+  it('reports the host lacking the feedback queue without refusing, because boot does not need it', () => {
     // The asymmetry is the point: the sender identity stops the host, the queue
-    // does not. Refusing on the queue would block arming for a fault that
-    // degrades bounce recording rather than taking the site down.
+    // does not. The host picks the queue up at the next deploy, and the
+    // subscription itself is read from the account.
     const tfvars = writeTfvars(EMAIL_TFVARS);
-    const res = runWithHost(
-      ['--target', 'production', '--switch', 'email', '--state', 'armed', '--tfvars', tfvars],
-      'APPLY\nyes\n',
-      'SES_FROM_IDENTITY=noreply@example.org\n',
-    );
-    expect(res.exitCode).toBe(0);
+    const res = runEmailArm(EMAIL_ARGS(tfvars), 'APPLY\nAPPLY\n', 'SES_FROM_IDENTITY=noreply@example.org\n');
+    expect(res.exitCode, res.stdout + res.stderr).toBe(0);
     expect(res.stdout).toMatch(/SES_FEEDBACK_QUEUE_URL in \/srv\/footbag\/env \.+ CHECKED, ABSENT/);
     expect(res.stdout).toMatch(/Nothing will record a bounce/);
   });
@@ -664,15 +897,17 @@ describe('arming.sh — the email switch', () => {
     const tfvars = writeTfvars(EMAIL_TFVARS);
     const res = runWithHost(
       ['--target', 'production', '--switch', 'email', '--state', 'armed', '--tfvars', tfvars],
-      'APPLY\nyes\n',
+      'APPLY\nAPPLY\n',
       null,
       false,
     );
-    expect(res.exitCode).toBe(0);
     expect(res.stdout).toMatch(
       /Host env file NOT read: ~\/AWS\/AWS_OPERATOR_PRODUCTION\.txt is missing or unreadable/,
     );
-    expect(res.stdout).toMatch(/Type 'APPLY' only if every one of 0 and a-e is true/);
+    // Defect caught: email armed on an attestation of what this run did not read.
+    expect(res.exitCode).toBe(1);
+    expect(res.stderr).toMatch(/REFUSING: 0 a b c d e could not be read on this run \(no --profile\); email is never armed on an attestation/);
+    expect(readFileSync(tfvars, 'utf-8')).toMatch(/email_send_armed\s+= "dark"/);
   });
 
   it('names no file when the production alias connects as a named account, since none exists there', () => {
@@ -698,7 +933,7 @@ describe('arming.sh — the email switch', () => {
       {
         cwd: process.cwd(),
         encoding: 'utf-8',
-        input: 'APPLY\nyes\n',
+        input: 'APPLY\nAPPLY\n',
         env: {
           ...process.env,
           ...awsIdentityStubEnv(tmpDir),
@@ -793,7 +1028,7 @@ describe('arming.sh — the email switch', () => {
     const tfvars = writeTfvars(ARMED_TFVARS);
     const res = runWithHostAndSsm(
       ['--target', 'production', '--switch', 'email', '--state', 'armed', '--tfvars', tfvars],
-      'APPLY\nyes\n',
+      'APPLY\nAPPLY\n',
       'EMAIL_SEND_ARMED=dark\nSES_FROM_IDENTITY=noreply@example.org\n',
       'armed',
     );
@@ -811,7 +1046,7 @@ describe('arming.sh — the email switch', () => {
     const res = run(
       ARMING,
       ['--target', 'production', '--switch', 'email', '--state', 'armed', '--tfvars', tfvars],
-      'APPLY\nyes\n',
+      'APPLY\nAPPLY\n',
     );
     expect(res.stdout).not.toMatch(/Already armed, in all three places/);
     expect(res.stdout).toMatch(/A value shown as not-read is a read this run could not take/);
@@ -824,7 +1059,7 @@ describe('arming.sh — the email switch', () => {
     const res = runWithHostAndSsm(
       ['--target', 'production', '--switch', 'email', '--state', 'armed',
        '--tfvars', tfvars, '--from-step', '2'],
-      'APPLY\nyes\n',
+      'APPLY\nAPPLY\n',
       'EMAIL_SEND_ARMED=armed\nSES_FROM_IDENTITY=noreply@example.org\n',
       'armed',
     );
@@ -841,7 +1076,7 @@ describe('arming.sh — the email switch', () => {
     // What must not appear is the payments one: the Stripe endpoint has nothing
     // to do with mail, and an operator told to disable it would be acting on the
     // wrong provider entirely.
-    expect(res.stdout).not.toMatch(/DISABLED in the dashboard/);
+    expect(res.stdout).not.toMatch(/webhook endpoint is DISABLED/);
     expect(res.stdout).not.toMatch(/Stripe/);
   });
 });
@@ -862,7 +1097,7 @@ describe('arming.sh — the two protection switches', () => {
     const res = run(
       ARMING,
       ['--target', 'production', '--switch', 'reachability', '--state', 'dark', '--tfvars', tfvars],
-      'yes\n',
+      'APPLY\n',
     );
     expect(res.exitCode).toBe(0);
     const after = readFileSync(tfvars, 'utf-8');
@@ -886,7 +1121,7 @@ describe('arming.sh — the two protection switches', () => {
     const res = run(
       ARMING,
       ['--target', 'production', '--switch', 'url_screening', '--state', 'armed', '--tfvars', tfvars],
-      'yes\n',
+      'APPLY\n',
     );
     expect(res.exitCode).toBe(1);
     expect(res.stderr).toMatch(/URL-bearing\s+form/);
@@ -990,11 +1225,11 @@ describe('typed-ahead input never answers an arming or marker confirmation', () 
   // prompts are asked only at a real terminal, which a test cannot attach, so
   // the discard is read from the shipped file: every confirmation read is
   // preceded, across its own prompt lines, by the shared discard.
-  const CONFIRM_READ = /^\s*read -r (TYPED|CONFIRM|COVERED)$/;
+  const CONFIRM_READ = /^\s*read -r (TYPED|CONFIRM)$/;
   const PROMPT_LINE = /^\s*(printf |echo |if |else$|fi$)/;
 
   it.each([
-    { file: ARMING, expected: 8 },
+    { file: ARMING, expected: 5 },
     { file: MARKER, expected: 1 },
   ])('$file discards pending input before each of its $expected confirmations', ({ file, expected }) => {
     const lines = readFileSync(file, 'utf8').split('\n');
@@ -1034,11 +1269,10 @@ describe('typed-ahead input never answers an arming or marker confirmation', () 
  * block at all; it is sliced out and executed on its own against a stubbed
  * helper. The unknown-verdict case is the one that matters most: a script that
  * warns and carries straight on to the deploy when it cannot resolve the
- * address lets the run that knows least about it ask nothing at all.
+ * address lets the run that knows least about it proceed most freely.
  *
- * The confirmation is read from stdin here rather than from the terminal device,
- * which is this script's own idiom and the reason the shared helper does not
- * prompt for either caller.
+ * An answer is fed on stdin to show that nothing typed moves the run past a
+ * refusal.
  */
 function runEgressCheck(
   verdict: 'covered' | 'uncovered' | 'unknown',
@@ -1078,17 +1312,14 @@ function runEgressCheck(
 }
 
 describe('arming.sh — the operator-address check before the deploy', () => {
-  it('asks on an unknown verdict rather than carrying on to the deploy', () => {
+  it('refuses on an unknown verdict, whatever is typed, rather than carrying on to the deploy', () => {
+    // Defect caught: a typed answer standing in for a firewall the run could not
+    // read, so a deploy that cannot connect strands the run part-way through.
     const res = runEgressCheck('unknown', 'yes');
-    expect(res.stdout).toMatch(/Is this address covered/);
-    expect(res.stdout).toMatch(/REACHED_THE_DEPLOY/);
-  });
-
-  it('aborts before the deploy when an unknown verdict is not vouched for', () => {
-    const res = runEgressCheck('unknown', 'no');
     expect(res.exitCode).toBe(1);
+    expect(res.stdout).not.toMatch(/Is this address covered/);
     expect(res.stdout).not.toMatch(/REACHED_THE_DEPLOY/);
-    expect(res.stderr).toMatch(/Aborted before the deploy/);
+    expect(res.stderr).toMatch(/could not be read/);
     // The instruction matters as much as the refusal. Replacing the list by
     // hand is how the standing ranges get lost, so it names the command that
     // cannot replace it.
@@ -1096,25 +1327,16 @@ describe('arming.sh — the operator-address check before the deploy', () => {
     expect(res.stderr).toMatch(/appends rather than replacing/);
   });
 
-  it('asks when the firewall does not admit the address', () => {
+  it('refuses when the firewall does not admit the address, whatever is typed', () => {
     const res = runEgressCheck('uncovered', 'yes');
-    expect(res.stdout).toMatch(/Is this address covered/);
-    expect(res.stdout).toMatch(/REACHED_THE_DEPLOY/);
-  });
-
-  it('aborts before the deploy when an uncovered address is not vouched for', () => {
-    const res = runEgressCheck('uncovered', 'no');
     expect(res.exitCode).toBe(1);
+    expect(res.stdout).not.toMatch(/Is this address covered/);
     expect(res.stdout).not.toMatch(/REACHED_THE_DEPLOY/);
+    expect(res.stderr).toMatch(/not on the allow-list/);
+    expect(res.stderr).toMatch(/authorize-operator-address\.sh/);
   });
 
-  it('takes only the word yes, not any other answer', () => {
-    const res = runEgressCheck('uncovered', 'y');
-    expect(res.exitCode).toBe(1);
-    expect(res.stdout).not.toMatch(/REACHED_THE_DEPLOY/);
-  });
-
-  it('asks nothing when the firewall admits the address', () => {
+  it('asks nothing and deploys when the firewall admits the address', () => {
     const res = runEgressCheck('covered', 'no');
     expect(res.exitCode).toBe(0);
     expect(res.stdout).not.toMatch(/Is this address covered/);
@@ -1214,6 +1436,7 @@ describe.skipIf(!sqliteAvailable)('arming.sh — payments, judged from what the 
       opts.marker === null
         ? '  */app/production_live) echo "AccessDenied" >&2; exit 255 ;;'
         : `  */app/production_live) echo ${JSON.stringify(opts.marker)} ;;`,
+      '  */secrets/stripe_secret_key) echo "rk_live_standin" ;;',
       '  */secrets/*) echo "a-real-looking-value" ;;',
       '  *) echo "unread" ;;',
       'esac',
@@ -1239,6 +1462,9 @@ describe.skipIf(!sqliteAvailable)('arming.sh — payments, judged from what the 
 
     const pin = join(dir, 'pin');
     writeFileSync(pin, '[198.51.100.9]:22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKE\n', { mode: 0o600 });
+    // Stripe reads the endpoint disabled; the read itself has its own suite.
+    const endpointCheck = join(dir, 'endpoint-check.sh');
+    writeFileSync(endpointCheck, '#!/usr/bin/env bash\nexit 0\n', { mode: 0o755 });
 
     const tfvars = writeTfvars([
       'environment    = "production"',
@@ -1258,6 +1484,7 @@ describe.skipIf(!sqliteAvailable)('arming.sh — payments, judged from what the 
         HOME: home,
         ARMING_DEPLOY_CMD: deploy,
         ARMING_STATUS_CMD: status,
+        ARMING_ENDPOINT_CHECK_BIN: endpointCheck,
         ...(opts.sessionPrints ? { TMPDIR: dir } : {}),
       },
     };
@@ -1289,9 +1516,9 @@ describe.skipIf(!sqliteAvailable)('arming.sh — payments, judged from what the 
     // Defect caught: a post-launch disarm leaves the stub checkout open, so any
     // member could take a tier without paying from the moment the deploy lands.
     const s = stage({ marker: 'true', probe: DARK_PROBE, tfvarsState: 'armed' });
-    const res = go(s, 'dark', 'APPLY\nyes\n');
+    const res = go(s, 'dark', 'APPLY\nAPPLY\n');
     expect(res.exitCode, res.stderr).toBe(0);
-    const prompt = res.stdout.indexOf("Type 'APPLY' once you have done it");
+    const prompt = res.stdout.indexOf('Press Enter once it is disabled');
     const warned = res.stdout.indexOf('payments will also be PAUSED');
     expect(warned).toBeGreaterThan(-1);
     expect(warned).toBeLessThan(prompt);
@@ -1307,7 +1534,7 @@ describe.skipIf(!sqliteAvailable)('arming.sh — payments, judged from what the 
     // The positive control: the pause is tied to the marker, so a pre-launch
     // disarm (the test-mode exercise) refuses nothing.
     const s = stage({ marker: 'false', probe: DARK_PROBE, tfvarsState: 'armed' });
-    const res = go(s, 'dark', 'APPLY\nyes\n');
+    const res = go(s, 'dark', 'APPLY\nAPPLY\n');
     expect(res.exitCode, res.stderr).toBe(0);
     expect(res.stdout).not.toMatch(/also be PAUSED/);
     expect(readFileSync(s.deployLog, 'utf-8').trim()).toBe('0');
@@ -1319,7 +1546,7 @@ describe.skipIf(!sqliteAvailable)('arming.sh — payments, judged from what the 
     // hide the post-launch state where the stub grants tiers for free.
     const s = stage({ marker: null, probe: DARK_PROBE, tfvarsState: 'armed' });
     const before = readFileSync(s.tfvars, 'utf-8');
-    const res = go(s, 'dark', 'APPLY\nyes\n');
+    const res = go(s, 'dark', 'APPLY\nAPPLY\n');
     expect(res.exitCode).toBe(1);
     expect(res.stderr).toMatch(/\/footbag\/production\/app\/production_live/);
     expect(res.stderr).toMatch(/Nothing has been changed/);
@@ -1331,7 +1558,7 @@ describe.skipIf(!sqliteAvailable)('arming.sh — payments, judged from what the 
     // Defect caught: a pause invoked but never confirmed, then a deploy that
     // opens the stub checkout on a launched site.
     const s = stage({ marker: 'true', probe: DARK_PROBE, tfvarsState: 'armed', pauseReadsBack: false });
-    const res = go(s, 'dark', 'APPLY\nyes\n');
+    const res = go(s, 'dark', 'APPLY\nAPPLY\n');
     expect(res.exitCode).toBe(1);
     expect(res.stderr).toMatch(/pause did not take/);
     expect(res.stdout).not.toMatch(/RECORDER-DEPLOY-RAN/);
@@ -1342,7 +1569,7 @@ describe.skipIf(!sqliteAvailable)('arming.sh — payments, judged from what the 
     // Payments row says nothing about the pause, so a pause lost after step 4
     // (or skipped by a resumed run) reported success with the stub checkout open.
     const s = stage({ marker: 'true', probe: DARK_PROBE, tfvarsState: 'armed', pauseLostBeforeVerify: true });
-    const res = go(s, 'dark', 'APPLY\nyes\n');
+    const res = go(s, 'dark', 'APPLY\nAPPLY\n');
     expect(res.exitCode, `${res.stdout}\n${res.stderr}`).toBe(1);
     expect(res.stderr).toMatch(/payments pause reads '0', not 1/);
     expect(res.stderr).toMatch(/--from-step 4/);
@@ -1350,7 +1577,7 @@ describe.skipIf(!sqliteAvailable)('arming.sh — payments, judged from what the 
 
   it('re-arming leaves the pause in place and names the lever that clears it', () => {
     const s = stage({ marker: 'true', probe: ARMED_PROBE, tfvarsState: 'dark' });
-    const res = go(s, 'armed', 'yes\n');
+    const res = go(s, 'armed', 'APPLY\n');
     expect(res.exitCode, res.stderr).toBe(0);
     expect(res.stdout).toMatch(/scripts\/payments-pause\.sh --target production --resume/);
     expect(pausedRows(s)).toHaveLength(0);
@@ -1360,7 +1587,7 @@ describe.skipIf(!sqliteAvailable)('arming.sh — payments, judged from what the 
     // Defect caught: verification read the status view and exited 0 whatever it
     // said, so a deploy that left the host dark reported a successful arm.
     const s = stage({ marker: 'false', probe: DARK_PROBE, tfvarsState: 'dark' });
-    const res = go(s, 'armed', 'yes\n');
+    const res = go(s, 'armed', 'APPLY\n');
     expect(res.exitCode).toBe(1);
     expect(res.stderr).toMatch(/does not read payments armed and live/);
     expect(res.stderr).toMatch(/payments dark \(stub adapter/);
@@ -1370,7 +1597,7 @@ describe.skipIf(!sqliteAvailable)('arming.sh — payments, judged from what the 
     // The other side of the same verdict: a disarm deploy that left the live
     // adapter running must not report success.
     const s = stage({ marker: 'false', probe: ARMED_PROBE, tfvarsState: 'armed' });
-    const res = go(s, 'dark', 'APPLY\nyes\n');
+    const res = go(s, 'dark', 'APPLY\nAPPLY\n');
     expect(res.exitCode).toBe(1);
     expect(res.stderr).toMatch(/does not read payments dark on the stub/);
     expect(res.stderr).toMatch(/armed: SSM key live, PAYMENT_ADAPTER=live/);
@@ -1378,7 +1605,7 @@ describe.skipIf(!sqliteAvailable)('arming.sh — payments, judged from what the 
 
   it('fails the run when the status cannot be read at all', () => {
     const s = stage({ marker: 'false', probe: DARK_PROBE, tfvarsState: 'armed', statusFails: true });
-    const res = go(s, 'dark', 'APPLY\nyes\n');
+    const res = go(s, 'dark', 'APPLY\nAPPLY\n');
     expect(res.exitCode).toBe(1);
     expect(res.stderr).toMatch(/could not read the status/);
   });
@@ -1388,7 +1615,7 @@ describe.skipIf(!sqliteAvailable)('arming.sh — payments, judged from what the 
     // stream, so the run reported only that the pause step failed, and the
     // operator had to reach the host to learn why.
     const s = stage({ marker: 'true', probe: DARK_PROBE, tfvarsState: 'armed', hostDbBroken: true });
-    const res = go(s, 'dark', 'APPLY\nyes\n');
+    const res = go(s, 'dark', 'APPLY\nAPPLY\n');
     expect(res.exitCode).toBe(1);
     const report = res.stderr.slice(res.stderr.indexOf('==== Closing report'));
     // Listed as the half's own entry, under the step that met it, not only as
@@ -1402,7 +1629,7 @@ describe.skipIf(!sqliteAvailable)('arming.sh — payments, judged from what the 
     // marked, judged by the switch line alone, so the run deployed and its
     // closing report never named the failed session.
     const s = stage({ marker: 'true', probe: DARK_PROBE, tfvarsState: 'armed', sessionFailsAfter: true });
-    const res = go(s, 'dark', 'APPLY\nyes\n');
+    const res = go(s, 'dark', 'APPLY\nAPPLY\n');
     expect(res.exitCode).toBe(1);
     const report = res.stderr.slice(res.stderr.indexOf('==== Closing report'));
     expect(report).toMatch(/- payments pause \(pause\) on [^:\n]+: exit 255/);
@@ -1414,7 +1641,7 @@ describe.skipIf(!sqliteAvailable)('arming.sh — payments, judged from what the 
     // anything the stream held, kept in a temp file for the rest of the run
     // instead of shown to the operator and dropped.
     const s = stage({ marker: 'true', probe: DARK_PROBE, tfvarsState: 'armed', sessionPrints: true });
-    const res = go(s, 'dark', 'APPLY\nyes\n');
+    const res = go(s, 'dark', 'APPLY\nAPPLY\n');
     expect(res.exitCode, res.stderr).toBe(0);
     const onDisk = readFileSync(join(s.dir, 'pause-on-disk.txt'), 'utf-8').trim().split('\n');
     expect(onDisk).toEqual(['SWITCH_PAUSED=1']);
@@ -1423,7 +1650,7 @@ describe.skipIf(!sqliteAvailable)('arming.sh — payments, judged from what the 
 
   it('announces the status stand-in, because a stubbed verification proves nothing', () => {
     const s = stage({ marker: 'false', probe: DARK_PROBE, tfvarsState: 'armed' });
-    const res = go(s, 'dark', 'APPLY\nyes\n');
+    const res = go(s, 'dark', 'APPLY\nAPPLY\n');
     expect(res.stderr).toMatch(/SYNTHETIC: status command=/);
   });
 });
@@ -1447,7 +1674,7 @@ describe('arming.sh — a failing status view is listed where the operator judge
     const r = spawnSync('bash', [ARMING, '--target', 'staging', '--state', 'dark', '--tfvars', tfvars, '--from-step', '2'], {
       cwd: process.cwd(),
       encoding: 'utf-8',
-      input: 'yes\n',
+      input: 'APPLY\n',
       env: { ...process.env, ARMING_DEPLOY_CMD: deploy, ARMING_STATUS_CMD: status, FOOTBAG_CR_REPORT_TO: '' },
       ...SPAWN_GUARD,
     });

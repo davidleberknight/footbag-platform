@@ -123,6 +123,19 @@ answers_through_cloudfront() {
   [[ "$code" == "200" ]]
 }
 
+# Step 2's production deploy holds the release gate, so a tree it would refuse
+# must stop the run here: once step 1 has replaced the secret, CloudFront sends
+# a value the host has not been given and every request is refused until a
+# deploy lands. A resume at step 2 has already replaced it, so the deploy's own
+# gate decides there.
+if [[ "$TARGET" == "production" ]] && (( FROM_STEP <= 1 )); then
+  # shellcheck source=lib/production-release-gate.sh
+  source "${SCRIPT_DIR}/lib/production-release-gate.sh"
+  if ! production_release_gate_deploy "$REPO_ROOT"; then
+    die "Step 2's deploy would refuse this tree, so the secret is left as it is."
+  fi
+fi
+
 if (( FROM_STEP <= 1 )); then
   echo "== step 1: replace the secret"
   answers_through_cloudfront \

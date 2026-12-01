@@ -172,6 +172,77 @@ describe('the additive-migration gate', () => {
     expect(res.exitCode, res.stderr).toBe(0);
   });
 
+  describe('read per statement, as SQLite reads it', () => {
+    // Each case is a shape a line-oriented match got wrong: it judged lines,
+    // and a statement is not a line.
+    it('refuses an undeclared insert, which writes rows as surely as an update', () => {
+      for (const sql of [
+        // Migration text the gate reads, never run. Each creates the table it
+        // writes to, so the creation passes and only the write is judged.
+        "CREATE TABLE gate_fixture_rows (id TEXT);\nINSERT INTO gate_fixture_rows (id) VALUES ('x');\n",
+        "CREATE TABLE gate_fixture_rows (id TEXT);\nINSERT OR REPLACE INTO gate_fixture_rows (id) VALUES ('x');\n",
+        "CREATE TABLE gate_fixture_rows (id TEXT);\nREPLACE INTO gate_fixture_rows (id) VALUES ('x');\n",
+      ]) {
+        const res = inFixtureRepo({ '2030-01-01-insert.sql': sql });
+        expect(res.exitCode, sql).toBe(1);
+        expect(res.stderr, sql).toContain('DATA CHANGE');
+      }
+    });
+
+    it('refuses a delete whose keywords are split across lines', () => {
+      const res = inFixtureRepo({ '2030-01-01-split.sql': 'DELETE\n  FROM members\n  WHERE tier IS NULL;\n' });
+      expect(res.exitCode).toBe(1);
+      expect(res.stderr).toContain('DATA CHANGE');
+    });
+
+    it('refuses a column drop or rename written without the optional COLUMN keyword', () => {
+      // SQLite accepts both forms; the second reads as neither a drop of a
+      // column nor a rename to a matcher that wants the keyword.
+      for (const sql of ['ALTER TABLE members DROP nickname;\n', 'ALTER TABLE members RENAME nickname TO handle;\n']) {
+        const res = inFixtureRepo({ '2030-01-01-alter.sql': sql });
+        expect(res.exitCode, sql).toBe(1);
+        expect(res.stderr, sql).toContain('CONTRACTION');
+      }
+    });
+
+    it('accepts an add whose block comment mentions a later drop', () => {
+      const res = inFixtureRepo({
+        '2030-01-01-add.sql': '/* A later release will\n   DROP COLUMN nickname. */\nALTER TABLE members ADD COLUMN handle TEXT;\n',
+      });
+      expect(res.exitCode, res.stderr).toBe(0);
+    });
+
+    it('accepts a string that merely contains a keyword', () => {
+      const res = inFixtureRepo({
+        '2030-01-01-add.sql': "ALTER TABLE members ADD COLUMN note TEXT NOT NULL DEFAULT 'DELETE FROM is not run here';\n",
+      });
+      expect(res.exitCode, res.stderr).toBe(0);
+    });
+
+    it('accepts a trigger whose body writes rows, since creating it writes none', () => {
+      const res = inFixtureRepo({
+        '2030-01-01-trigger.sql':
+          'CREATE TRIGGER members_touch AFTER UPDATE ON members BEGIN\n'
+          + "  UPDATE members SET updated_at = CASE WHEN NEW.id IS NULL THEN 'x' ELSE 'y' END WHERE id = NEW.id;\n"
+          + 'END;\n'
+          + 'ALTER TABLE members ADD COLUMN handle TEXT;\n',
+      });
+      expect(res.exitCode, res.stderr).toBe(0);
+    });
+
+    it('still refuses a statement written after a trigger, which the trigger body does not hide', () => {
+      const res = inFixtureRepo({
+        '2030-01-01-trigger.sql':
+          'CREATE TRIGGER members_touch AFTER UPDATE ON members BEGIN\n'
+          + '  UPDATE members SET slug = slug WHERE id = NEW.id;\n'
+          + 'END;\n'
+          + 'DROP TABLE drafts;\n',
+      });
+      expect(res.exitCode).toBe(1);
+      expect(res.stderr).toContain('drafts');
+    });
+  });
+
   it('passes when there are no migrations at all', () => {
     const res = inFixtureRepo({});
     expect(res.exitCode, res.stderr).toBe(0);

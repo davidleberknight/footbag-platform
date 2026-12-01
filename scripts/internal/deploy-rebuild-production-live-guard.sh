@@ -109,10 +109,8 @@ if [[ "${FOOTBAG_ENV:-}" == "production" ]]; then
     echo "" >&2
     echo "       Terraform cannot fix this: the marker resource carries ignore_changes on" >&2
     echo "       its value, so an apply leaves it exactly where it is. Check what the" >&2
-    echo "       marker actually reads, and move it deliberately if production really is" >&2
-    echo "       still pre-live:" >&2
+    echo "       marker actually reads:" >&2
     echo "         scripts/production-live-marker.sh --status --profile <prod-profile>" >&2
-    echo "         scripts/production-live-marker.sh --set pre-live --profile <prod-profile>" >&2
     echo "       An unreadable marker is usually the host's AWS profile, not the value." >&2
     echo "       Use scripts/deploy-code.sh for code deploys. There is no bypass flag." >&2
     exit 1

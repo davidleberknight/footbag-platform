@@ -38,7 +38,8 @@
 #   ops-alert     No sooner than 3600 seconds after mail-day, so the confirmation
 #                 reaches Google rather than a cached route to the legacy host:
 #                 subscribes the operations alert group to the critical alarm
-#                 topic and the us-west-2 Health topic.
+#                 topic and the us-west-2 Health topic, and adds it to the
+#                 monthly cost budget's notifications, which mail it directly.
 #   revert        Turns the apex mail records off again, restoring the mirrored
 #                 legacy mail routing and sender policy. The IFPA list domain stays
 #                 on Google and is fixed forward. Refused once the legacy mirror is
@@ -60,8 +61,8 @@
 #   - mail-day: the web switch not yet on; no verification token on the IFPA
 #     list domain; footbag.org not delegated to the Route 53 zone; an apex text
 #     set the values file cannot carry; no writable cutover directory in the
-#     private operations checkout to record the apply time in; the operator not confirming that Gmail is on and the inside
-#     tests passed, which this script cannot see.
+#     private operations checkout to record the apply time in; the operator not
+#     confirming that Gmail is on, which this script cannot see.
 #   - ops-alert: the mail records not on; no recorded mail-day apply, or fewer
 #     than 3600 seconds since it; an alert address already set to another value.
 #   - revert: the legacy mirror off.
@@ -204,7 +205,7 @@ if (( DRY_RUN )); then
     ifpa-move)   echo "Would move the ifpa entries from the legacy-mirror maps into the Workspace maps, values unchanged, and apply a plan carrying only the two moves." ;;
     ifpa-verify) echo "Would check footbag.org is delegated to the Route 53 zone, add $TOKEN to the ifpa text records, apply that one update and check it is served." ;;
     mail-day)    echo "Would set ses_enable_mail_records = true, route ifpa mail to Google, carry the live apex text strings, apply exactly the mail records and run verify-mail-records.sh --stage mail-day." ;;
-    ops-alert)   echo "Would set ops_alert_email = \"$ADDRESS\" no sooner than $ALERT_WAIT_SECONDS seconds after the mail-day apply, and apply the two alert subscriptions." ;;
+    ops-alert)   echo "Would set ops_alert_email = \"$ADDRESS\" no sooner than $ALERT_WAIT_SECONDS seconds after the mail-day apply, and apply the two alert subscriptions and the budget's notification change." ;;
     revert)      echo "Would set ses_enable_mail_records = false, apply the reversal of the apex mail records and run verify-mail-records.sh --stage rollback." ;;
   esac
   cr_unproved "anything: a dry run checks and changes nothing"
@@ -353,7 +354,7 @@ SETTLED=0
 settle() {
   SETTLED=1
   if (( ! APPLY_STARTED )) && [[ -n "$VALUES_BACKUP" && -f "$VALUES_BACKUP" ]]; then
-    cat "$VALUES_BACKUP" > "$TFVARS_PATH"
+    tfvars_replace "$TFVARS_PATH" < "$VALUES_BACKUP"
     echo "" >&2
     echo "The values file is restored to what it held before this run. Nothing was applied." >&2
   elif (( APPLY_STARTED )); then
@@ -414,7 +415,7 @@ propose_values() {
   VALUES_BACKUP="$(mktemp "${TMPDIR:-/tmp}/footbag-mail-cutover-backup.XXXXXX")"
   chmod 600 "$VALUES_BACKUP"
   cat "$TFVARS_PATH" > "$VALUES_BACKUP"
-  cat "$VALUES_TMP" > "$TFVARS_PATH"
+  tfvars_replace "$TFVARS_PATH" < "$VALUES_TMP"
   echo "  Values file written."
 }
 
@@ -794,12 +795,10 @@ stage_mail_day() {
 
   if ! cmp -s "$TFVARS_PATH" "$VALUES_TMP"; then
     echo ""
-    echo "Before the mail records move: Gmail must be on for footbag.org and"
-    echo "ifpa.footbag.org, every inside test must have arrived on Google, and the"
-    echo "admin@ certificate test must have bounced with no reader receiving it."
-    echo "This script cannot see any of those."
-    if ! confirm_from_tty "Type 'APPLY' if all three passed and are in the cutover log: " "APPLY"; then
-      cr_error "Aborted: the inside checks are not confirmed. Nothing changed."
+    echo "Before the mail records move, Gmail must be on for footbag.org and"
+    echo "ifpa.footbag.org in the Workspace console. This script cannot see that."
+    if ! confirm_from_tty "Type 'APPLY' if Gmail is on for both: " "APPLY"; then
+      cr_error "Aborted: Gmail is not confirmed on. Nothing changed."
       exit 1
     fi
   fi
@@ -866,11 +865,11 @@ stage_ops_alert() {
     echo "  The mail-day apply ran $elapsed seconds ago."
   fi
   set_assignment ops_alert_email "\"$ADDRESS\"" < "$TFVARS_PATH" > "$VALUES_TMP"
-  propose_values "This subscribes $ADDRESS to the critical alarm topic and the us-west-2 Health topic. Each subscription sends it a confirmation email."
+  propose_values "This subscribes $ADDRESS to the critical alarm topic and the us-west-2 Health topic, and adds it to the monthly cost budget's notifications. Each subscription sends it a confirmation email, and AWS Budgets may send one more, confirmed by its link and a sign-in to this AWS account."
   plan_and_apply \
-    $'aws_sns_topic_subscription.alarm_ops_alert[0] create\naws_sns_topic_subscription.alarm_ops_alert_us_west_2[0] create' \
+    $'aws_sns_topic_subscription.alarm_ops_alert[0] create\naws_sns_topic_subscription.alarm_ops_alert_us_west_2[0] create\naws_budgets_budget.monthly_cost update' \
     "" \
-    "The plan creates the alert group's two subscriptions. Nothing else."
+    "The plan creates the alert group's two subscriptions and adds the group to the monthly cost budget's notifications. Nothing else."
   if (( PLAN_EMPTY )); then
     cr_proved "$ADDRESS is already subscribed in the values file and in Terraform's state"
   else

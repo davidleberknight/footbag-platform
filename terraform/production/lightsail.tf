@@ -150,6 +150,14 @@ import {
 
 resource "aws_lightsail_static_ip" "web" {
   name = "${local.prefix}-web-ip"
+
+  # The site's origin record and the firewall's allow-lists name this address;
+  # a released static IP cannot be claimed back, so no plan may destroy it. A
+  # host replacement reattaches it and never recreates it.
+  # Parity: differs: aws_lightsail_static_ip.web lifecycle: a staging rebuild may replace it, since no outside record names staging's address
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 # Replaced with the instance. A replacement keeps the instance's name, so
@@ -169,6 +177,16 @@ resource "aws_lightsail_static_ip_attachment" "web" {
   lifecycle {
     replace_triggered_by = [aws_lightsail_instance.web.arn]
   }
+}
+
+# Set by scripts/set-terraform-gate.sh, which refuses it until the live
+# distribution reaches its origin https-only and reports Deployed, so no edge
+# still holds the plaintext configuration. Off reopens port 80, the way back
+# before the https-only switch itself can be turned off.
+variable "close_origin_port_80" {
+  description = "Close port 80 on the origin's firewall. Set to true only after enable_origin_https is applied and the distribution reports Deployed, and after a fresh instance has been proved to serve the existing origin certificate: once port 80 is closed, a host without one answers every visitor with 502."
+  type        = bool
+  default     = false
 }
 
 resource "aws_lightsail_instance_public_ports" "web" {
@@ -198,12 +216,18 @@ resource "aws_lightsail_instance_public_ports" "web" {
   # other source is refused at the Lightsail firewall, so the X-Forwarded-For
   # chain only ever comes from CloudFront.
   # Belt-and-suspenders with the nginx-layer X-Origin-Verify shared-secret
-  # gate.
-  port_info {
-    protocol  = "tcp"
-    from_port = 80
-    to_port   = 80
-    cidrs     = local.cloudfront_port_cidrs
+  # gate. Closed by close_origin_port_80 once CloudFront reaches the origin
+  # https-only and the distribution has deployed, so the origin accepts nothing
+  # in clear; nginx still listens on 80 inside the host for its own health
+  # checks, which the Lightsail firewall does not see.
+  dynamic "port_info" {
+    for_each = var.close_origin_port_80 ? [] : [80]
+    content {
+      protocol  = "tcp"
+      from_port = port_info.value
+      to_port   = port_info.value
+      cidrs     = local.cloudfront_port_cidrs
+    }
   }
 
   # HTTPS — CloudFront only, the same list as port 80, once the origin has its
@@ -223,22 +247,29 @@ resource "aws_lightsail_instance_public_ports" "web" {
   lifecycle {
     precondition {
       condition     = length(local.cloudfront_origin_facing_cidrs) > 0
-      error_message = "No CloudFront origin-facing CIDRs in AWS IP ranges; refusing to apply (would close port 80 entirely)."
+      error_message = "No CloudFront origin-facing CIDRs in AWS IP ranges; refusing to apply (would close the origin's web ports entirely)."
     }
 
     # Every range CloudFront reaches the origin from must stay admitted, or part
     # of the site's traffic is dropped at the firewall with a clean plan.
     precondition {
       condition     = local.cloudfront_origin_facing_covered
-      error_message = "The collapsed CloudFront list on port 80 no longer covers every CloudFront origin-facing range; refusing to apply (CloudFront requests from the uncovered ranges would be dropped)."
+      error_message = "The collapsed CloudFront list on the origin's web ports no longer covers every CloudFront origin-facing range; refusing to apply (CloudFront requests from the uncovered ranges would be dropped)."
+    }
+
+    # Port 80 closes only behind the https-only switch: until CloudFront
+    # reaches the origin on 443, port 80 is how every request arrives.
+    precondition {
+      condition     = !var.close_origin_port_80 || var.enable_origin_https
+      error_message = "close_origin_port_80 needs enable_origin_https: CloudFront reaches the origin on port 80 until it is switched to https-only, so closing the port first would answer every visitor with 502."
     }
 
     # Lightsail refuses the whole port set above 60 entries, and the refusal
-    # otherwise arrives mid-apply. Every port_info's cidrs are counted here, so a
-    # port added above must be added to this sum.
+    # otherwise arrives mid-apply. Every open port's cidrs are counted here, so a
+    # port added or gated above must be added to this sum as it is then.
     precondition {
-      condition     = 2 * length(var.operator_cidrs) + (var.enable_origin_record ? 2 : 1) * length(local.cloudfront_port_cidrs) <= 60
-      error_message = "The firewall would hold ${2 * length(var.operator_cidrs) + (var.enable_origin_record ? 2 : 1) * length(local.cloudfront_port_cidrs)} address entries (ports 22 and 2222: ${length(var.operator_cidrs)} each, port 80${var.enable_origin_record ? " and port 443" : ""}: ${length(local.cloudfront_port_cidrs)} each); a Lightsail instance allows at most 60. Remove a stale SSH address first; if the CloudFront list itself has grown, the room comes back when port 80 closes after the switch to https-only."
+      condition     = 2 * length(var.operator_cidrs) + ((var.close_origin_port_80 ? 0 : 1) + (var.enable_origin_record ? 1 : 0)) * length(local.cloudfront_port_cidrs) <= 60
+      error_message = "The firewall would hold ${2 * length(var.operator_cidrs) + ((var.close_origin_port_80 ? 0 : 1) + (var.enable_origin_record ? 1 : 0)) * length(local.cloudfront_port_cidrs)} address entries (ports 22 and 2222: ${length(var.operator_cidrs)} each; CloudFront's list, ${length(local.cloudfront_port_cidrs)} entries, on ${var.close_origin_port_80 ? "" : "port 80"}${!var.close_origin_port_80 && var.enable_origin_record ? " and " : ""}${var.enable_origin_record ? "port 443" : ""}); a Lightsail instance allows at most 60. Remove a stale SSH address first; if the CloudFront list itself has grown, the room comes back when port 80 closes (close_origin_port_80) after the switch to https-only."
     }
 
     # A new instance starts on Lightsail's default firewall, SSH and HTTP open to

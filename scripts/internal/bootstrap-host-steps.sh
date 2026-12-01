@@ -42,7 +42,7 @@ BH_LOGGING_CONTAINERS=(web worker nginx)
 BH_APP_UID=1000
 
 # The steps, in the order the bootstrap runs them.
-BH_STEPS=(terraform pin account packages layout envrecord dbdir credentials cwagent deploy backup feeds sshd swap operatorkeys snapshot)
+BH_STEPS=(terraform pin account packages layout envrecord dbdir credentials cwagent deploy origintls backup feeds sshd swap operatorkeys snapshot)
 
 # Test seams (CI only; operators never set these). Each replaces one external
 # binary or the directory sibling scripts are found in, and each is announced,
@@ -368,6 +368,20 @@ bh_probe_aws() {
       true|false) P[MARKER]="$marker" ;;
       *) P[MARKER]=unknown ;;
     esac
+    # The origin certificate's copy, by its fingerprint, a plain parameter, so
+    # no secret is read. Parameter Store's own not-found is the copy not created
+    # yet (the origin record is off); any other failure is unread, with its
+    # reason, never absent.
+    local copied
+    if copied="$("$BH_AWS_BIN" ssm get-parameter --name /footbag-host/production/origin-tls/fingerprint \
+        --region us-east-1 --query Parameter.Value --output text </dev/null 2>&1)"; then
+      P[ORIGIN_COPY]="$copied"
+    elif [[ "$copied" == *ParameterNotFound* ]]; then
+      P[ORIGIN_COPY]=absent
+    else
+      P[ORIGIN_COPY]=unknown
+      P[ORIGIN_COPY_SAID]="${copied##*$'\n'}"
+    fi
   fi
 }
 
@@ -843,6 +857,47 @@ bh_verdict() {
           BH_STATE=PENDING
           BH_DETAIL="containers healthy, but the deployed database was built from a different database/schema.sql; the rebuild replaces every account on it, a first administrator included"
         fi
+      fi
+      ;;
+
+    origintls)
+      BH_TITLE="Origin TLS certificate"
+      BH_NEXT="$self"
+      if [[ "$t" == "staging" ]]; then
+        BH_STATE=N-A; BH_DETAIL="staging has no custom domain, so its hop stays plaintext by design"; BH_NEXT=""
+        return 0
+      fi
+      local copied="${P[ORIGIN_COPY]:-unknown}"
+      case "$copied" in
+        absent|none)
+          BH_STATE=N-A; BH_DETAIL="no origin certificate has been issued yet"; BH_NEXT=""
+          return 0 ;;
+        unknown)
+          BH_STATE=UNKNOWN
+          BH_DETAIL="the certificate copy in Parameter Store was not read${P[ORIGIN_COPY_SAID]:+: ${P[ORIGIN_COPY_SAID]}}"
+          BH_NEXT="$self --status"
+          return 0 ;;
+      esac
+      host_gate || return 0
+      local disk="${P[ORIGIN_CERT_FP]:-}" served="${P[ORIGIN_CERT_SERVED]:-}"
+      if [[ -z "$disk" ]]; then
+        BH_STATE=PENDING; BH_DETAIL="the certificate is in Parameter Store but not on this host"
+      elif [[ "$disk" != "$copied" ]]; then
+        # The bootstrap's restore replaces an older certificate for the same
+        # name, as a host restored from a snapshot taken before a renewal holds,
+        # and refuses a newer one, which may be a renewal whose copy failed.
+        BH_STATE=PENDING; BH_DETAIL="the Parameter Store copy differs from the certificate on this host; the bootstrap restores the copy over an older certificate for the same name and refuses any other"
+      elif [[ "$served" != "$disk" || "${P[ORIGIN_CERT_TIMER]:-}" != "enabled active" || "${P[ORIGIN_COPY_HOOK]:-}" != "yes" ]]; then
+        BH_STATE=PENDING
+        BH_DETAIL="the copied certificate is on this host, but nginx serves '${served:-nothing}' on 443, certbot-renew.timer reads '${P[ORIGIN_CERT_TIMER]:-unread}' and the copy hook is $([[ "${P[ORIGIN_COPY_HOOK]:-}" == yes ]] && echo installed || echo absent)"
+      elif [[ ! "${P[ORIGIN_CERT_DAYS]:-}" =~ ^[0-9]+$ || "${P[ORIGIN_CERT_DAYS]}" == 0 ]]; then
+        # Served, copied and renewing on paper, yet expired or unreadable: the
+        # renewal has been failing, and CloudFront refuses the hop.
+        BH_STATE=PENDING
+        BH_DETAIL="the certificate on this host has expired or its expiry was not read ('${P[ORIGIN_CERT_DAYS]:-unread}' days left), so its renewal is failing"
+        BH_NEXT="< ${cred} bash scripts/provision-origin-tls.sh --target ${t} --status"
+      else
+        BH_STATE=DONE; BH_DETAIL="served from the Parameter Store copy, renewal timer active"
       fi
       ;;
 

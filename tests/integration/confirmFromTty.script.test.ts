@@ -30,6 +30,7 @@ import * as path from 'node:path';
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
 import { requireToolInCI } from '../fixtures/toolAvailability';
 import { HAS_PTY_DRIVER, spawnAtTerminal } from '../fixtures/ptySession';
+import { scanSource } from '../fixtures/sourceTree';
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const LIB = path.join(REPO_ROOT, 'scripts', 'lib', 'host-env-remote.sh');
@@ -201,5 +202,59 @@ describe.skipIf(!HAS_PTY_DRIVER)('confirm_from_tty at a terminal: only what is t
     // swallowing the answer typed at the prompt, so nothing can confirm.
     const r = confirmAt('no\n', 'APPLY\n');
     expect(r.verdict, r.out).toBe('confirmed');
+  });
+});
+
+/**
+ * Every typed confirmation in the operator scripts asks for the one word APPLY.
+ * A yes-or-no question is answered yes or no, and the only such questions are
+ * the facts listed here, each with why it is a question and not a confirmation.
+ *
+ * Defect caught: a script asking "Write this? (yes/no)" before it changes a
+ * values file or a host's environment. The operator learns a second word for the
+ * same act, and a habit of answering yes to a question carries over to the one
+ * prompt that changes production.
+ */
+const YES_OR_NO_QUESTIONS: Record<string, string> = {
+  // Asks for a fact about the workstation the copy lands on; nothing is written
+  // on the strength of the word, only refused without it.
+  'scripts/lib/dev-copy-attestation.sh': "Is this machine's disk encrypted?",
+};
+
+describe('confirm_from_tty: one confirmation word across the scripts', () => {
+  const callers = scanSource('confirm_from_tty "', { roots: ['scripts'], exts: ['.sh'] });
+
+  it('finds the callers it judges', () => {
+    // A scan that read nothing would pass every assertion below.
+    expect(callers.length).toBeGreaterThan(20);
+  });
+
+  it('asks for APPLY at every confirmation, outside the listed yes-or-no questions', () => {
+    const offenders: string[] = [];
+    for (const rel of callers) {
+      const text = readFileSync(path.join(REPO_ROOT, rel), 'utf8');
+      const lines = text.split('\n');
+      lines.forEach((line, i) => {
+        const m = line.match(/confirm_from_tty "([^"]*)" "([^"]*)"/);
+        if (!m) return;
+        // A word passed through a variable is judged by the value the file assigns it.
+        const variable = m[2].match(/^\$\{?([A-Z_][A-Z0-9_]*)\}?$/);
+        const word = variable
+          ? (text.match(new RegExp(`^\\s*${variable[1]}="([^"]*)"$`, 'm'))?.[1] ?? m[2])
+          : m[2];
+        if (word === 'APPLY') return;
+        const question = YES_OR_NO_QUESTIONS[rel];
+        if (question && m[1].includes(question)) return;
+        offenders.push(`${rel}:${i + 1} expects "${word}"`);
+      });
+    }
+    expect(offenders, 'a confirmation must ask for APPLY').toEqual([]);
+  });
+
+  it('keeps every listed yes-or-no question in the tree', () => {
+    // A stale entry would let a later confirmation in that file ask for yes.
+    for (const [rel, question] of Object.entries(YES_OR_NO_QUESTIONS)) {
+      expect(readFileSync(path.join(REPO_ROOT, rel), 'utf8'), rel).toContain(question);
+    }
   });
 });

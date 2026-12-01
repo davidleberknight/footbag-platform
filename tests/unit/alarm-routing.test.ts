@@ -49,6 +49,9 @@ const CRITICAL: Record<Tree, string[]> = {
     'high_cpu', 'high_memory', 'high_disk', 'cloudfront_5xx', 'db_backup_age', 'db_backup_failures', 'db_backup_promotion',
     'cf_function_validation_errors_media', 'cf_function_execution_errors_media',
     'cf_function_validation_errors_archive', 'cf_function_execution_errors_archive', 'site_unavailable',
+    // A backup copy that failed and will not retry is a backup that is not
+    // there when a restore needs it.
+    'replication_failed',
   ],
   production: [
     'container_memory_critical', 'container_oom_kills', 'container_crashes', 'container_unhealthy',
@@ -63,14 +66,36 @@ const CRITICAL: Record<Tree, string[]> = {
     // A wake-up alarm for the 48 hours after launch, so the whole watch must
     // hear it, not only the account mailbox.
     'cutover_zero_logins',
+    // Every use of the root credential, and every break-glass host access,
+    // must reach every alarm subscriber, not only the account mailbox the root
+    // credential itself recovers.
+    'root_account_used', 'break_glass_host_access',
+    'replication_failed',
   ],
 };
+
+/**
+ * The audit alarms share one block over a map of keys, so their routing is
+ * read per key. Each key here is one whose firing means the alarm path, the
+ * audit record, a backup or the signing key may already be gone.
+ */
+const AUDIT_CRITICAL = [
+  'audit-trail-tampered', 'alerting-disabled', 'backup-protection-changed', 'backup-access-changed', 'kms-key-disabled',
+];
+/** The audit keys that fire on routine operator work and stay warnings. */
+const AUDIT_WARNING = ['iam-write', 'console-login-without-mfa'];
+/** Blocks whose routing is decided per key rather than per block. */
+const PER_KEY_ROUTED = new Set(['audit']);
 
 /** The alarms this work added, each of which must send all three notices. */
 const NEW_ALARMS = [
   ...CONTAINER_ALARMS.map((a) => a.name), 'high_cpu_warning', 'high_memory_warning', 'rate_limit_refusals',
   'cf_function_validation_errors_archive', 'cf_function_execution_errors_archive', 'site_unavailable',
+  'burst_capacity_low',
 ];
+
+/** The host's burst reading, as scripts/burst-monitor.sh publishes it. */
+const burstScript = readFileSync(resolve(__dirname, '../../scripts/burst-monitor.sh'), 'utf8');
 
 describe.each(TREES)('%s alarms', (tree) => {
   it('binds each container alarm to a reading the monitor sends, gated off until it flows', () => {
@@ -93,6 +118,26 @@ describe.each(TREES)('%s alarms', (tree) => {
     }
   });
 
+  it('binds the burst alarm to the reading the burst monitor publishes, gated off until it flows', () => {
+    // Defect caught: an alarm on a metric name, namespace or grain the monitor
+    // never publishes, which sits silent while the host runs at baseline CPU;
+    // one that fires on high burst rather than low; or one armed before the
+    // monitor has published anything.
+    const b = alarm(tree, 'burst_capacity_low');
+    expect(b, 'no burst capacity alarm').toBeDefined();
+    expect(burstScript).toContain('--metric-name BurstCapacityPercentage');
+    expect(burstScript).toContain('--namespace "Footbag/${ENV_NAME}"');
+    expect(burstScript).toContain('--period 300');
+    expect(attr(b!, 'metric_name')).toBe('"BurstCapacityPercentage"');
+    expect(attr(b!, 'namespace')).toBe('"Footbag/${var.environment}"');
+    expect(attr(b!, 'period')).toBe('300');
+    expect(attr(b!, 'comparison_operator')).toBe('"LessThanThreshold"');
+    expect(attr(b!, 'statistic')).toBe('"Minimum"');
+    expect(attr(b!, 'treat_missing_data')).toBe('"missing"');
+    expect(b!.body).toMatch(/^\s*count\s*=\s*var\.enable_burst_alarm \? 1 : 0/m);
+    expect(attr(b!, 'alarm_actions')).toBe('local.warning_alarm_actions');
+  });
+
   it('sends every new alarm\'s alarm, return-to-normal and lost-data notices', () => {
     // Defect caught: an alarm the admin console records and never clears, or
     // whose lost data is never shown as a warning.
@@ -109,7 +154,7 @@ describe.each(TREES)('%s alarms', (tree) => {
     // Defect caught: a critical alarm the group never hears, or a warning that
     // wakes the group for something that can wait.
     const critical = new Set(CRITICAL[tree]);
-    for (const b of blocks[tree].filter((x) => x.type === 'aws_cloudwatch_metric_alarm')) {
+    for (const b of blocks[tree].filter((x) => x.type === 'aws_cloudwatch_metric_alarm' && !PER_KEY_ROUTED.has(x.name))) {
       const routed = /local\.critical_alarm_actions|aws_sns_topic\.alarms_critical/.test(attr(b, 'alarm_actions') ?? '');
       expect(routed, b.name).toBe(critical.has(b.name));
       if (routed) expect(attr(b, 'ok_actions'), b.name).toBe(attr(b, 'alarm_actions'));
@@ -207,6 +252,28 @@ describe.each(TREES)('%s alarms', (tree) => {
     expect(attr(target!, 'arn')).toBe('aws_sns_topic.alarms_us_west_2.arn');
   });
 
+  it('routes the backup region\'s GuardDuty findings to that region\'s topic, under the name the apply proves', () => {
+    // Defect caught: the us-west-2 detector publishes only to its own region's
+    // event bus, so without a rule there a threat finding on the
+    // disaster-recovery buckets is never delivered; and a rule named other
+    // than the one scripts/apply-account-baseline.sh checks, so the detector
+    // apply refuses for ever.
+    const rule = blocks[tree].find((b) => b.type === 'aws_cloudwatch_event_rule'
+      && onProvider(b, 'aws.us_west_2') && b.body.includes('"aws.guardduty"'));
+    expect(rule, 'no GuardDuty findings rule in us-west-2').toBeDefined();
+    expect(attr(rule!, 'name')).toBe('"${local.prefix}-guardduty-findings-usw2"');
+    const primary = blocks[tree].find((b) => b.type === 'aws_cloudwatch_event_rule' && b.name === 'guardduty_findings')!;
+    expect(rule!.body.slice(rule!.body.indexOf('event_pattern')), 'the backup region filters findings differently')
+      .toBe(primary.body.slice(primary.body.indexOf('event_pattern')));
+    const target = blocks[tree].find((b) => b.type === 'aws_cloudwatch_event_target'
+      && b.body.includes(`aws_cloudwatch_event_rule.${rule!.name}.name`));
+    expect(target, 'the us-west-2 GuardDuty rule has no target').toBeDefined();
+    expect(onProvider(target!, 'aws.us_west_2')).toBe(true);
+    expect(attr(target!, 'arn')).toBe('aws_sns_topic.alarms_us_west_2.arn');
+    const apply = readFileSync(resolve(__dirname, '../../scripts/apply-account-baseline.sh'), 'utf8');
+    expect(apply).toContain(`"footbag-${tree}-guardduty-findings-usw2 us-west-2"`);
+  });
+
   it('lets CloudWatch publish to every topic an alarm names directly', () => {
     // Defect caught: a topic policy without the monitoring service's grant,
     // which AWS never adds by default, so the alarm changes state and its
@@ -243,9 +310,68 @@ describe('account controls in both regions', () => {
     expect(analyzers.filter((b) => !/^\s*provider\s*=/m.test(b.body)), 'none in the account region').toHaveLength(1);
     expect(analyzers.filter((b) => onProvider(b, 'aws.us_west_2')), 'none in us-west-2').toHaveLength(1);
   });
+
+  it('declares a GuardDuty detector in us-west-2 behind the same gate, with the same features set', () => {
+    // Defect caught: a detector watches only its own region, so with one in
+    // us-east-1 alone threats against the disaster-recovery buckets go
+    // unseen; and a backup-region detector left to the account's feature
+    // defaults, which can start billing for a feature AWS turns on later.
+    const dir = resolve(__dirname, '../../terraform/shared');
+    const shared = readdirSync(dir).filter((f) => f.endsWith('.tf'))
+      .flatMap((f) => hclBlocks(readFileSync(resolve(dir, f), 'utf8'), 'resource'));
+    const west = shared.find((b) => b.type === 'aws_guardduty_detector' && onProvider(b, 'aws.us_west_2'));
+    expect(west, 'no detector in us-west-2').toBeDefined();
+    expect(attr(west!, 'count')).toBe('var.enable_guardduty ? 1 : 0');
+    const features = (name: string) => shared.find((b) => b.type === 'aws_guardduty_detector_feature' && b.name === name)?.body ?? '';
+    const westFeatures = features(west!.name);
+    expect(onProvider(shared.find((b) => b.type === 'aws_guardduty_detector_feature' && b.name === west!.name)!, 'aws.us_west_2')).toBe(true);
+    const settings = (body: string) => [...body.matchAll(/^\s*([A-Z0-9_]+)\s*=\s*"(ENABLED|DISABLED)"/gm)].map((m) => `${m[1]}=${m[2]}`).sort();
+    expect(settings(westFeatures).length, 'the backup-region detector sets no feature').toBeGreaterThan(0);
+    expect(settings(westFeatures)).toEqual(settings(features('account')));
+  });
 });
 
 describe('production-only routing', () => {
+  it('routes each audit alarm by its own severity, the security-critical ones to the watch group', () => {
+    // Defect caught: a tampered trail, a disabled alarm path, a changed backup
+    // bucket or a disabled signing key heard only in the account mailbox, so
+    // the watch never learns of it; or a routine IAM write waking the watch.
+    const tf = readFileSync(resolve(__dirname, '../../terraform/production/cloudtrail.tf'), 'utf8');
+    const map = tf.match(/^\s*audit_alarms = \{([\s\S]*?)^\s{2}\}\s*$/m)?.[1] ?? '';
+    const keys = [...map.matchAll(/^\s{4}([a-z0-9-]+) = \{/gm)].map((m) => m[1]);
+    expect([...keys].sort(), 'an audit key is routed by neither list').toEqual([...AUDIT_CRITICAL, ...AUDIT_WARNING].sort());
+    for (const key of keys) {
+      const entry = map.match(new RegExp(`^\\s{4}${key} = \\{([\\s\\S]*?)^\\s{4}\\}`, 'm'))?.[1] ?? '';
+      const flag = entry.match(/^\s*critical\s*=\s*(true|false)\s*$/m)?.[1];
+      expect(flag, `${key} declares no critical flag`).toBeDefined();
+      expect(flag === 'true', key).toBe(AUDIT_CRITICAL.includes(key));
+    }
+    const audit = alarm('production', 'audit')!;
+    const choice = 'each.value.critical ? local.critical_alarm_actions : local.warning_alarm_actions';
+    expect(attr(audit, 'alarm_actions')).toBe(
+      `concat(${choice}, lookup(each.value, "keyless", false) ? [aws_sns_topic.alarms_keyless.arn] : [])`,
+    );
+    expect(attr(audit, 'ok_actions')).toBe(choice);
+  });
+
+  it('routes the key-disabled and alerting-disabled alarms also to the topic no customer key encrypts', () => {
+    // Defect caught: disabling the application key stops the encrypted alarm
+    // topics publishing, so the alarm that reports that very change, or a
+    // change to the alarm path, reaches nobody.
+    const tf = readFileSync(resolve(__dirname, '../../terraform/production/cloudtrail.tf'), 'utf8');
+    const map = tf.match(/^\s*audit_alarms = \{([\s\S]*?)^\s{2}\}\s*$/m)?.[1] ?? '';
+    const keyless = [...map.matchAll(/^\s{4}([a-z0-9-]+) = \{([\s\S]*?)^\s{4}\}/gm)]
+      .filter((m) => /^\s*keyless\s*=\s*true\s*$/m.test(m[2]))
+      .map((m) => m[1]);
+    expect(keyless.sort()).toEqual(['alerting-disabled', 'kms-key-disabled']);
+    const topic = blocks.production.find((b) => b.type === 'aws_sns_topic' && b.name === 'alarms_keyless');
+    expect(topic, 'the keyless topic is declared').toBeDefined();
+    expect(attr(topic!, 'kms_master_key_id')).toBeUndefined();
+    const subs = blocks.production.filter((b) => b.type === 'aws_sns_topic_subscription');
+    const mailbox = subs.find((b) => attr(b, 'topic_arn') === 'aws_sns_topic.alarms_keyless.arn' && attr(b, 'endpoint') === 'var.alarm_email');
+    expect(mailbox, 'the alarm mailbox is subscribed to the keyless topic').toBeDefined();
+  });
+
   it('publishes the certificate-expiry alarm to the main topic, with no second us-east-1 topic', () => {
     // Defect caught: an alarm on a topic the feed never reads, so a failing
     // certificate renewal is emailed but never shown on the admin console.

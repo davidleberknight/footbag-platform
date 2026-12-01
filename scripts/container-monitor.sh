@@ -25,7 +25,8 @@
 # and, untagged:
 #   origin_cert_days_to_expiry whole days until the origin's TLS certificate
 #                              expires, read from the certificate file, sent
-#                              only on a host that holds one (gauge)
+#                              only on a host that has issued one, and sent as
+#                              0 when that host cannot read it (gauge)
 # and, untagged and last, container_monitor_heartbeat (gauge), so a monitor
 # that stops running, or a run that fails part way, is itself an alarm.
 #
@@ -80,6 +81,7 @@ seam FOOTBAG_MONITOR_STATSD_SINK "${FOOTBAG_MONITOR_STATSD_SINK:-}"
 seam FOOTBAG_MONITOR_NOW "${FOOTBAG_MONITOR_NOW:-}"
 seam FOOTBAG_MONITOR_OPENSSL_BIN "${FOOTBAG_MONITOR_OPENSSL_BIN:-}"
 seam FOOTBAG_MONITOR_ORIGIN_CERT "${FOOTBAG_MONITOR_ORIGIN_CERT:-}"
+seam FOOTBAG_MONITOR_ORIGIN_RENEWAL "${FOOTBAG_MONITOR_ORIGIN_RENEWAL:-}"
 
 DOCKER_BIN="${FOOTBAG_MONITOR_DOCKER_BIN:-docker}"
 SYSTEMCTL_BIN="${FOOTBAG_MONITOR_SYSTEMCTL_BIN:-systemctl}"
@@ -88,6 +90,9 @@ STATSD_SINK="${FOOTBAG_MONITOR_STATSD_SINK:-}"
 NOW="${FOOTBAG_MONITOR_NOW:-$(date +%s)}"
 OPENSSL_BIN="${FOOTBAG_MONITOR_OPENSSL_BIN:-openssl}"
 ORIGIN_CERT="${FOOTBAG_MONITOR_ORIGIN_CERT:-/etc/letsencrypt/live/origin/fullchain.pem}"
+# certbot writes this when it first issues the certificate, and it stays for
+# every renewal, so it says the host is meant to hold one.
+ORIGIN_RENEWAL="${FOOTBAG_MONITOR_ORIGIN_RENEWAL:-/etc/letsencrypt/renewal/origin.conf}"
 STATE_DIR="${STATE_DIRECTORY:-/var/lib/footbag-container-monitor}"
 CURSOR_FILE="${STATE_DIR}/events-until"
 # The crash-loop breaker (scripts/crash-loop-breaker.sh) runs after this script
@@ -223,11 +228,14 @@ for svc in "${SERVICES[@]}"; do
   echo "${svc}: memory=${pct:-unread} oom=${oom} crashes=${crashes} unhealthy=${unhealthy}"
 done
 
-# The origin certificate's days left. Only a host that holds one reads it, so
-# staging and a production host before issuance send nothing here. A
-# certificate that cannot be read is a warning, not an error: the containers'
-# readings and the heartbeat still go, and the expiry alarm reports the
-# missing reading itself.
+# The origin certificate's days left. A host that has never issued it (staging,
+# or production before issuance: no certbot renewal configuration for it) sends
+# nothing here. On a host that has, a certificate that cannot be read, or one
+# gone from disk, is sent as 0 days, which the expiry alarm treats exactly as a
+# certificate about to expire, so the failure pages through the alarm once it is
+# armed rather than as missing data. It is a warning here, not an error: an
+# error would fail this unit, and systemd then skips the crash-loop breaker the
+# same unit runs next, every minute until the certificate is put right.
 if [[ -e "$ORIGIN_CERT" ]]; then
   end=""
   end_epoch=""
@@ -238,8 +246,12 @@ if [[ -e "$ORIGIN_CERT" ]]; then
     gauge origin_cert_days_to_expiry "$days"
     echo "origin certificate: ${days} days to expiry"
   else
-    cr_warn "the origin certificate's expiry could not be read from ${ORIGIN_CERT}: ${end_epoch:-${end##*$'\n'}}"
+    gauge origin_cert_days_to_expiry 0
+    cr_warn "the origin certificate's expiry could not be read from ${ORIGIN_CERT}, so it is sent as 0 days: ${end_epoch:-${end##*$'\n'}}"
   fi
+elif [[ -e "$ORIGIN_RENEWAL" ]]; then
+  gauge origin_cert_days_to_expiry 0
+  cr_warn "the origin certificate was issued on this host (${ORIGIN_RENEWAL} exists) but ${ORIGIN_CERT} is missing, so it is sent as 0 days; nginx serves no 443 listener after its next restart"
 fi
 
 send_lines "${LINES[@]}"

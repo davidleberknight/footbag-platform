@@ -12,6 +12,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { writeFileSync, readFileSync, mkdirSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -27,15 +28,17 @@ let work: string;
 let state: string;
 
 /**
- * A stand-in for the AWS CLI's two SES suppression calls. An address is on the
- * list while state/<address> exists, holding the reason SES recorded. A file
- * state/unreadable makes every read fail with an access error; state/fail-delete
- * makes the delete fail; state/delete-noop makes the delete succeed without
- * removing the entry; state/<address>.none makes the read return SES's None for
- * both fields. A read answers only the projection the script relies on, so a
- * wrong --query or --output is refused as the real CLI would answer it
- * differently. Every call is logged, and so is anything the stand-in finds on
- * its stdin, which must stay closed.
+ * A stand-in for the AWS CLI's SES suppression calls. An address is on the
+ * list while state/<address> exists, spelled as SES stored it and holding the
+ * reason SES recorded; like SES, a get or a delete matches only that exact
+ * spelling, and the list call returns every entry. A file state/unreadable
+ * makes every read fail with an access error; state/fail-delete makes the
+ * delete fail; state/delete-noop makes the delete succeed without removing the
+ * entry; state/<address>.none makes a read return SES's None for the reason and
+ * time. A read answers only the projection the script relies on, so a wrong
+ * --query or --output is refused as the real CLI would answer it differently.
+ * Every call is logged, and so is anything the stand-in finds on its stdin,
+ * which must stay closed.
  */
 function writeAws() {
   const bin = join(work, 'bin');
@@ -54,6 +57,14 @@ function writeAws() {
     '    [[ "$*" == *"--query SuppressedDestination.[Reason,LastUpdateTime] --output text"* ]] || { echo "unexpected projection: $*" >&2; exit 255; }',
     '    [[ -f "$S/$addr.none" ]] && { printf "None\\tNone\\n"; exit 0; }',
     '    printf "%s\\t%s\\n" "$(cat "$S/$addr")" "2026-11-01T10:00:00+00:00" ;;',
+    '  "sesv2 list-suppressed-destinations")',
+    '    [[ -f "$S/unreadable" ]] && { echo "An error occurred (AccessDeniedException) when calling the ListSuppressedDestinations operation: not authorized" >&2; exit 254; }',
+    '    [[ "$*" == *"--query SuppressedDestinationSummaries[].[EmailAddress,Reason,LastUpdateTime] --output text"* ]] || { echo "unexpected projection: $*" >&2; exit 255; }',
+    '    for f in "$S"/*@*; do',
+    '      [[ -e "$f" ]] || continue',
+    '      e="${f##*/}"; [[ "$e" == *.none ]] && continue',
+    '      if [[ -f "$S/$e.none" ]]; then printf "%s\\tNone\\tNone\\n" "$e"; else printf "%s\\t%s\\t%s\\n" "$e" "$(cat "$f")" "2026-11-01T10:00:00+00:00"; fi',
+    '    done ;;',
     '  "sesv2 delete-suppressed-destination")',
     '    [[ -f "$S/fail-delete" ]] && { echo "An error occurred (TooManyRequestsException) when calling the DeleteSuppressedDestination operation: Too many requests" >&2; exit 254; }',
     '    [[ -f "$S/$addr" ]] || { echo "An error occurred (NotFoundException) when calling the DeleteSuppressedDestination operation" >&2; exit 254; }',
@@ -79,11 +90,38 @@ beforeEach(() => {
   work = createScratchDir('ses-remove-suppressed');
   state = join(work, 'state');
   mkdirSync(state);
+  diag = writeDiag();
 });
 afterEach(() => removeScratch(work));
 
+/**
+ * A stand-in for scripts/host-diagnostics.sh answering admin-login-hash the way
+ * the host does: MATCH (exit 0) when the digest it is given equals the one in
+ * state/admin-digest, NO MATCH (exit 3) otherwise, and a failed read (exit 1)
+ * while state/diag-fail exists. Every call's arguments are logged.
+ */
+function writeDiag(): string {
+  const bin = join(work, 'bin');
+  mkdirSync(bin, { recursive: true });
+  const path = join(bin, 'host-diagnostics.sh');
+  writeFileSync(path, [
+    '#!/usr/bin/env bash',
+    `S=${JSON.stringify(state)}`,
+    `echo "$*" >> ${JSON.stringify(join(work, 'diag.log'))}`,
+    '[[ -f "$S/diag-fail" ]] && { echo "ERROR: ssh: connect to host footbag-staging: Connection timed out" >&2; exit 1; }',
+    '[[ "$1 $2 $3" == "--target staging admin-login-hash" || "$1 $2 $3" == "--target production admin-login-hash" ]] || { echo "unexpected call: $*" >&2; exit 2; }',
+    'if [[ -f "$S/admin-digest" && "$4" == "$(cat "$S/admin-digest")" ]]; then echo "ADMIN-LOGIN MATCH"; exit 0; fi',
+    'echo "ADMIN-LOGIN NO MATCH"; exit 3',
+  ].join('\n') + '\n', { mode: 0o755 });
+  return path;
+}
+
+let diag = '';
+const diagCalls = () => (existsSync(join(work, 'diag.log')) ? readFileSync(join(work, 'diag.log'), 'utf-8').trim().split('\n') : []);
+const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
+
 function env(aws: string): NodeJS.ProcessEnv {
-  return { ...process.env, SES_SUPPRESSION_AWS_BIN: aws, FOOTBAG_CR_REPORT_TO: '' };
+  return { ...process.env, SES_SUPPRESSION_AWS_BIN: aws, SES_SUPPRESSION_DIAG_BIN: diag, FOOTBAG_CR_REPORT_TO: '' };
 }
 
 /** No terminal: the condition of a scheduled job or an agent session. */
@@ -112,25 +150,29 @@ describe('ses-remove-suppressed-destination.sh: arguments', () => {
     expect(ok.status, ok.out).toBe(0);
   });
 
-  it('refuses any address that is not a work-queue topic address, before reaching AWS', () => {
+  it('refuses any address but a queue address or the treasurer address, before reaching AWS', () => {
     // Defect caught: the script used to lift suppression from a member's or
     // some other address, sending mail to a recipient SES stopped for cause.
     const refused = ['admin@footbag.org', 'queue-finance@example.org', 'queue-finance@footbag.org.evil.com',
-      'xqueue-finance@footbag.org', 'queue-other@footbag.org', 'queue-finance@footbagxorg'];
+      'xqueue-finance@footbag.org', 'queue-other@footbag.org', 'queue-finance@footbagxorg',
+      'postmaster@footbag.org', 'ifpa-treasurer@example.org', 'someone@footbag.org'];
     for (const addr of refused) {
       const r = run(['--target', 'staging', '--address', addr]);
       expect(r.status, addr).toBe(2);
     }
     expect(run(['--target', 'staging']).status).toBe(2);
     expect(calls()).toEqual([]);
-    // Every topic is accepted, in any letter case, and read in lowercase.
+    // Defect caught: a personal address without --admin-login sending the
+    // run to the host at all.
+    expect(diagCalls()).toEqual([]);
+    // Every topic and the treasurer address are accepted, in any letter case.
     for (const topic of ['finance', 'membership', 'platform', 'sanctioning', 'freestyle', 'moderation']) {
       const r = run(['--target', 'staging', '--address', `queue-${topic}@footbag.org`]);
       expect(r.status, `${topic}: ${r.out}`).toBe(0);
     }
-    const mixed = run(['--target', 'staging', '--address', 'Queue-Finance@FOOTBAG.org']);
-    expect(mixed.status, mixed.out).toBe(0);
-    expect(calls().at(-1)).toContain(`--email-address ${QUEUE}`);
+    const treasurer = run(['--target', 'staging', '--address', 'IFPA-Treasurer@footbag.org']);
+    expect(treasurer.status, treasurer.out).toBe(0);
+    expect(treasurer.out).toMatch(/ifpa-treasurer@footbag\.org is not on the staging SES suppression list/);
   });
 
   it('refuses --yes on production, and accepts it on staging', () => {
@@ -172,8 +214,35 @@ describe('ses-remove-suppressed-destination.sh: the read before any change', () 
     const r = run(['--target', 'staging', '--address', QUEUE]);
     expect(r.status, r.out).toBe(0);
     expect(r.out).toMatch(/not on the staging SES suppression list; nothing to do/);
-    expect(calls()).toEqual([expect.stringContaining('sesv2 get-suppressed-destination')]);
+    expect(calls()).toEqual([expect.stringContaining('sesv2 list-suppressed-destinations')]);
     expect(deletes()).toEqual([]);
+  });
+
+  it('finds an entry SES stored in another letter case, and removes it by that spelling', () => {
+    // Defect caught: SES matches an entry only by its exact spelling, so a
+    // lower-cased lookup read Queue-Finance@footbag.org as absent and left the
+    // queue address suppressed while reporting nothing to do.
+    const stored = 'Queue-Finance@footbag.org';
+    suppress(stored);
+    const r = run(['--target', 'staging', '--address', QUEUE, '--yes']);
+    expect(r.status, r.out).toBe(0);
+    expect(r.out).toMatch(/SES lists it as:\s+Queue-Finance@footbag\.org/);
+    expect(deletes()).toEqual([`sesv2 delete-suppressed-destination --email-address ${stored}`]);
+    expect(isSuppressed(stored)).toBe(false);
+  });
+
+  it('removes every spelling of the address SES holds, and leaves other entries alone', () => {
+    // Defect caught: one spelling removed while another keeps the address
+    // suppressed, or a neighbouring entry deleted by a loose match.
+    suppress(QUEUE);
+    suppress('QUEUE-FINANCE@FOOTBAG.ORG');
+    suppress('queue-membership@footbag.org');
+    const r = run(['--target', 'staging', '--address', QUEUE, '--yes']);
+    expect(r.status, r.out).toBe(0);
+    expect(deletes()).toHaveLength(2);
+    expect(isSuppressed(QUEUE)).toBe(false);
+    expect(isSuppressed('QUEUE-FINANCE@FOOTBAG.ORG')).toBe(false);
+    expect(isSuppressed('queue-membership@footbag.org')).toBe(true);
   });
 
   it('reports a read failure other than not-found as an error carrying the tool\'s message', () => {
@@ -186,6 +255,58 @@ describe('ses-remove-suppressed-destination.sh: the read before any change', () 
     expect(r.out).toMatch(/could not be read: .*AccessDeniedException/);
     expect(r.out).not.toMatch(/nothing to do/);
     expect(deletes()).toEqual([]);
+  });
+});
+
+describe("ses-remove-suppressed-destination.sh: an administrator's sign-in address", () => {
+  const ADMIN = 'someone@footbag.org';
+
+  it('removes it once the target database reads it as a living administrator, sending only its digest', () => {
+    // Defect caught: an administrator whose own address SES suppressed is
+    // locked out of every reset and notice until AWS support removes it.
+    writeFileSync(join(state, 'admin-digest'), sha256(ADMIN));
+    suppress('Someone@footbag.org');
+    const r = run(['--target', 'staging', '--address', 'SomeOne@Footbag.org', '--admin-login', '--yes']);
+    expect(r.status, r.out).toBe(0);
+    expect(isSuppressed('Someone@footbag.org')).toBe(false);
+    // Defect caught: the address itself sent to the host, where it lands in
+    // the argv of the root shell any reader of the process list can see.
+    expect(diagCalls()).toEqual([`--target staging admin-login-hash ${sha256(ADMIN)}`]);
+  });
+
+  it.each([
+    ['a footbag.org address no living administrator signs in with', 'nobody@footbag.org'],
+    ['admin@, a receive-only role address', 'admin@footbag.org'],
+  ])('refuses %s, before reaching AWS', (_label, addr) => {
+    // Defect caught: --admin-login turning into a way to lift suppression
+    // from any footbag.org address SES stopped for cause.
+    writeFileSync(join(state, 'admin-digest'), sha256(ADMIN));
+    suppress(addr);
+    const r = run(['--target', 'production', '--address', addr, '--admin-login']);
+    expect(r.status, r.out).toBe(2);
+    expect(r.out).toMatch(/does not read .* as the sign-in address of a living administrator; nothing was changed/);
+    expect(calls()).toEqual([]);
+    expect(isSuppressed(addr)).toBe(true);
+  });
+
+  it('refuses an address outside footbag.org without asking the host', () => {
+    // Defect caught: a member's personal address lifted because a
+    // footbag.org administrator happened to sign in with it.
+    const r = run(['--target', 'staging', '--address', 'person@example.test', '--admin-login']);
+    expect(r.status).toBe(2);
+    expect(diagCalls()).toEqual([]);
+  });
+
+  it('treats a failed database read as an error, never as a match', () => {
+    // Defect caught: an unreachable host read as consent to remove the entry.
+    writeFileSync(join(state, 'admin-digest'), sha256(ADMIN));
+    writeFileSync(join(state, 'diag-fail'), '');
+    suppress(ADMIN);
+    const r = run(['--target', 'staging', '--address', ADMIN, '--admin-login', '--yes']);
+    expect(r.status).toBe(1);
+    expect(r.out).toMatch(/could not be read for its administrators .*Connection timed out/);
+    expect(deletes()).toEqual([]);
+    expect(isSuppressed(ADMIN)).toBe(true);
   });
 });
 
@@ -202,7 +323,7 @@ describe.skipIf(!HAS_PTY_DRIVER)('ses-remove-suppressed-destination.sh: the remo
     // reason, so the operator approves on evidence SES did not give.
     expect(r.out).toMatch(/SES recorded:\s+BOUNCE, since 2026-11-01T10:00:00\+00:00/);
     expect(deletes()).toEqual([`sesv2 delete-suppressed-destination --email-address ${QUEUE}`]);
-    expect(calls().at(-1)).toContain('sesv2 get-suppressed-destination');
+    expect(calls().at(-1)).toContain('sesv2 list-suppressed-destinations');
     expect(isSuppressed(QUEUE)).toBe(false);
     // Defect caught: a re-run after success prompting or deleting again.
     const again = run(['--target', 'production', '--address', QUEUE]);

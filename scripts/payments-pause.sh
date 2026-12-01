@@ -58,6 +58,7 @@
 #   ... --actor <member-id>  record who flipped it, so the platform's own
 #                            configuration history answers that question rather
 #                            than it falling back to host access logs
+#   ... --db-file <path>  test seam: the database file to read and write
 #
 # The host sudo password arrives on stdin, as with every other operator script
 # here, so nothing secret reaches an argument list on either machine.
@@ -105,6 +106,12 @@ done
 [[ -n "$ACTION" ]] || die "one of --status, --pause or --resume is required"
 [[ "$TARGET" == "production" || "$TARGET" == "staging" ]] \
   || die "--target must be production or staging (got '${TARGET}')"
+# A pause only stops something, so --yes may carry it; a resume restarts
+# production and asks at the terminal every time.
+if [[ "$ASSUME_YES" == "yes" && "$TARGET" == "production" && "$ACTION" == "resume" ]]; then
+  echo "ERROR: --yes does not carry a production change; it asks at the terminal every time." >&2
+  exit 2
+fi
 
 if [[ "$ACTION" != "status" && -z "$REASON" ]]; then
   # The reason lands on the permanent config row and is the only thing that

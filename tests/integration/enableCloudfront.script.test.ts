@@ -10,6 +10,7 @@ import { join } from 'node:path';
 
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
 import { createScratchDir, removeScratch } from '../fixtures/scratchDir';
+import { awsIdentityStubEnv } from '../fixtures/awsIdentityStub';
 
 const SCRIPT = join(process.cwd(), 'scripts/enable-cloudfront.sh');
 
@@ -88,6 +89,23 @@ describe('enable-cloudfront.sh', () => {
     expect(r.file).toBe(before);
   });
 
+  it('leaves production alone once CloudFront is on, whatever its origin line names', () => {
+    // Defect caught: a re-run on a live production "correcting" its working
+    // origin to origin.<domain> while that record does not exist, or while
+    // the hop is still plaintext, so the apply points CloudFront at a name
+    // nothing answers for and every visitor gets 502. Production's origin
+    // name moves only with the https-only switch, which names it itself.
+    writeFileSync(tfvars, PRODUCTION_VALUES
+      .replace('enable_cloudfront             = false', 'enable_cloudfront             = true')
+      .replace('"TODO-origin.footbag.org"', '"203.0.113.20.nip.io"'));
+    const before = readFileSync(tfvars, 'utf8');
+    const apply = stub('apply.sh', 'echo applied >&2');
+    const r = run('production', { ENABLE_CLOUDFRONT_TERRAFORM: apply });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.file).toBe(before);
+    expect(r.stderr).not.toMatch(/applied/);
+  });
+
   it('corrects the origin of an environment already on whose host was rebuilt onto a new address', () => {
     // Defect caught: a staging host rebuilt after its instance was deleted gets
     // a new static address, and the distribution keeps pointing at the old one
@@ -136,6 +154,28 @@ describe('enable-cloudfront.sh', () => {
     expect(r.stderr).toMatch(/publishes \/footbag\/staging\/app\/public_base_url = https:\/\/placeholder\.cloudfront\.net/);
   });
 
+  it('runs the apply as a direct child, so the plan it prints is never kept in a log on disk', () => {
+    // Defect caught: the apply wrapped in cr_run, which keeps a command's whole
+    // output in a log for the rest of the run; a Terraform plan can print
+    // values from state. cr_run makes its log in the run's report directory
+    // before the command starts and writes the command's exit status beside it
+    // only after it ends, so the stand-in looks there for a log still open.
+    writeFileSync(tfvars, STAGING_VALUES);
+    const seen = join(dir, 'kept-on-disk.txt');
+    const tf = stub('terraform-apply.sh', [
+      'kept=not-kept',
+      'for f in "$(dirname "$FOOTBAG_CR_REPORT_TO")"/run.*; do',
+      '  case "$f" in *.rc|*.nested) continue ;; esac',
+      '  if [ -f "$f" ] && [ ! -e "$f.rc" ]; then kept=kept; fi',
+      'done',
+      `echo "$kept" > ${seen}`,
+    ].join('\n'));
+    const aws = stub('aws', 'echo "https://placeholder.cloudfront.net"');
+    const r = run('staging', { ENABLE_CLOUDFRONT_TERRAFORM: tf, ENABLE_CLOUDFRONT_AWS_BIN: aws });
+    expect(r.status, r.stderr).toBe(0);
+    expect(readFileSync(seen, 'utf8').trim()).toBe('not-kept');
+  });
+
   it('keeps the values file after a failed apply, because the apply may have created part of the distribution', () => {
     // Defect caught: a revert writing "off" over a distribution the apply
     // half-created, which is harder to see than the mismatch it hides.
@@ -144,6 +184,84 @@ describe('enable-cloudfront.sh', () => {
     const r = run('staging', { ENABLE_CLOUDFRONT_TERRAFORM: tf });
     expect(r.status).not.toBe(0);
     expect(r.file).toContain('enable_cloudfront    = true');
+  });
+
+  describe('--check, the origin the live distribution reaches', () => {
+    const ON_STAGING = STAGING_VALUES.replace('enable_cloudfront    = false', 'enable_cloudfront    = true').replace('lightsail_origin_dns = ""', 'lightsail_origin_dns = "203.0.113.20.nip.io"');
+    const ON_PRODUCTION = (https: boolean, origin = '203.0.113.20.nip.io') => [
+      'domain_name = "footbag.org"',
+      `lightsail_origin_dns = "${origin}"`,
+      'enable_cloudfront             = true',
+      `enable_origin_https = ${https}`,
+      '',
+    ].join('\n');
+    // terraform output: the distribution id; aws: the live origin's name, from
+    // LIVE_ORIGIN, recording each call.
+    const check = (target: string, values: string, live: string, env: NodeJS.ProcessEnv = {}) => {
+      writeFileSync(tfvars, values);
+      const tfOut = stub('terraform', 'echo E1EXAMPLE');
+      const aws = stub('aws', `echo "aws $*" >> ${JSON.stringify(join(dir, 'aws.log'))}; [[ -n "\${AWS_FAILS:-}" ]] && { echo "An error occurred (AccessDenied)" >&2; exit 254; }; echo "${live}"`);
+      return run(target, { ...awsIdentityStubEnv(dir), TF_OUTPUT_BIN: tfOut, ENABLE_CLOUDFRONT_AWS_BIN: aws, ...env }, ['--check']);
+    };
+
+    it.each([
+      ['staging', ON_STAGING, '203.0.113.20.nip.io'],
+      ['production', ON_PRODUCTION(false), '203.0.113.20.nip.io'],
+      ['production', ON_PRODUCTION(true), 'origin.footbag.org'],
+    ])('passes on %s when the live origin is the one it should reach now (%#)', (target, values, live) => {
+      // The passing case for the mismatches below.
+      const r = check(target, values, live);
+      expect(r.status, r.stderr).toBe(0);
+      expect(r.stdout).toContain(`Live origin (lightsail-origin of E1EXAMPLE): ${live}`);
+      expect(r.file).toBe(values);
+      expect(readFileSync(join(dir, 'aws.log'), 'utf8')).toMatch(/cloudfront get-distribution-config --id E1EXAMPLE --query DistributionConfig\.Origins\.Items\[\?Id=='lightsail-origin'\]\.DomainName/);
+    });
+
+    it.each([
+      ['staging, asking a static address the host no longer holds', 'staging', ON_STAGING, '198.51.100.7.nip.io', /reaches '198\.51\.100\.7\.nip\.io', not 203\.0\.113\.20\.nip\.io\. Correct it with: bash scripts\/enable-cloudfront\.sh --target staging/],
+      ['production, its values file naming the right address but not applied', 'production', ON_PRODUCTION(false), '198.51.100.7.nip.io', /not 203\.0\.113\.20\.nip\.io, which the values file names\. Apply it with: bash scripts\/terraform-apply\.sh --target production/],
+      ['production, its values file naming the old address too', 'production', ON_PRODUCTION(false, '198.51.100.7.nip.io'), '198.51.100.7.nip.io', /names the old address too; no script in this tree rewrites production's origin line yet/],
+      ['production https-only, still asking the nip.io name', 'production', ON_PRODUCTION(true), '203.0.113.20.nip.io', /reaches '203\.0\.113\.20\.nip\.io', not origin\.footbag\.org/],
+    ])('fails on %s, changing nothing', (_label, target, values, live, message) => {
+      // Defect caught: a restore or fresh instance that moved the static
+      // address, leaving CloudFront asking the old one and serving every
+      // visitor 502, read as healthy.
+      const r = check(target, values, live);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toMatch(message);
+      expect(r.file).toBe(values);
+    });
+
+    it('checks production https-only with the third-party origin line removed, and still refuses the line missing while the hop is plaintext', () => {
+      // Defect caught: once the nip.io line leaves production's values file,
+      // the rebuild drills' origin check refused every run for a line the tree
+      // no longer reads; or the line went missing while CloudFront still needed
+      // it, and the check passed over that.
+      const removed = ON_PRODUCTION(true).replace('lightsail_origin_dns = "203.0.113.20.nip.io"\n', '');
+      const r = check('production', removed, 'origin.footbag.org');
+      expect(r.status, r.stderr).toBe(0);
+      expect(r.stdout).toContain('Live origin (lightsail-origin of E1EXAMPLE): origin.footbag.org');
+      expect(r.file).toBe(removed);
+      const plaintext = ON_PRODUCTION(false).replace('lightsail_origin_dns = "203.0.113.20.nip.io"\n', '');
+      const refused = check('production', plaintext, '203.0.113.20.nip.io');
+      expect(refused.status).not.toBe(0);
+      expect(refused.stderr).toMatch(/holds no lightsail_origin_dns line/);
+    });
+
+    it('fails when CloudFront does not answer, with its reason, never as a match', () => {
+      // Defect caught: a refused read taken for the right origin.
+      const r = check('staging', ON_STAGING, '203.0.113.20.nip.io', { AWS_FAILS: '1' });
+      expect(r.status).toBe(1);
+      expect(r.stderr).toMatch(/did not return the configuration of distribution E1EXAMPLE: An error occurred \(AccessDenied\)/);
+    });
+
+    it('refuses an environment whose values file has CloudFront off', () => {
+      // Defect caught: an environment with no distribution reported as
+      // reaching the right origin.
+      const r = check('staging', STAGING_VALUES, '');
+      expect(r.status).toBe(1);
+      expect(r.stderr).toMatch(/CloudFront is not on in the staging values file/);
+    });
   });
 
   it('fails when the address does not read back after a successful apply', () => {

@@ -33,6 +33,7 @@ interface OutboxStatusRow {
   retry_count: number;
   last_error: string | null;
   sent_at: string | null;
+  provider_message_id: string | null;
 }
 
 function sleep(ms: number): Promise<void> {
@@ -75,7 +76,14 @@ export async function runOutboxSmoke(opts: OutboxSmokeOptions): Promise<number> 
     }
     if (row.status === 'sent') {
       const seconds = Math.round((Date.now() - startedAt) / 1000);
-      gate(`PASS: row ${id} sent after ${seconds}s; confirm arrival in the ${opts.to} inbox`);
+      // The provider's id for the message is the proof it was accepted, and
+      // the key to the provider's own records of it, so a row sent without
+      // one proves nothing.
+      if (!row.provider_message_id) {
+        gate(`FAIL: row ${id} reads sent after ${seconds}s, but no MessageId was recorded for it`);
+        return 1;
+      }
+      gate(`PASS: row ${id} sent after ${seconds}s (MessageId ${row.provider_message_id})`);
       return 0;
     }
     if (row.status === 'dead_letter' || row.status === 'manual_review') {

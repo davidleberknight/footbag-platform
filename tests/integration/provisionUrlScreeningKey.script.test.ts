@@ -310,15 +310,17 @@ describe('provision-url-screening-key.sh — the write path against a stand-in',
 
     const made = calls(aws.log);
     const puts = made.filter((c) => c.startsWith('ssm put-parameter'));
-    // Every destination is checked before the first write; each write is
-    // then read back decrypted, after it.
-    const checks = made.filter((c) => c.startsWith('ssm get-parameter') && !c.includes('--with-decryption'));
-    const readBacks = made.filter((c) => c.startsWith('ssm get-parameter') && c.includes('--with-decryption'));
+    // Every destination is checked, and its stored value classified, before
+    // the first write; each write is then read back decrypted, after it.
+    const firstPut = made.indexOf(puts[0]);
+    const before = made.slice(0, firstPut).filter((c) => c.startsWith('ssm get-parameter'));
+    const readBacks = made.slice(firstPut).filter((c) => c.startsWith('ssm get-parameter') && c.includes('--with-decryption'));
     expect(puts).toHaveLength(2);
-    expect(checks).toHaveLength(2);
+    for (const env of ['staging', 'production']) {
+      expect(before.some((c) => c.includes(`/footbag/${env}/`) && !c.includes('--with-decryption')), env).toBe(true);
+      expect(before.some((c) => c.includes(`/footbag/${env}/`) && c.includes('--with-decryption')), env).toBe(true);
+    }
     expect(readBacks).toHaveLength(2);
-    expect(Math.max(...checks.map((g) => made.indexOf(g)))).toBeLessThan(made.indexOf(puts[0]));
-    expect(made.indexOf(readBacks[0])).toBeGreaterThan(made.indexOf(puts[0]));
     expect(puts[0]).toContain('--name /footbag/staging/secrets/safe_browsing_api_key');
     expect(puts[0]).toContain('--key-id alias/footbag-staging');
     expect(puts[1]).toContain('--name /footbag/production/secrets/safe_browsing_api_key');
@@ -351,6 +353,19 @@ describe('provision-url-screening-key.sh — the write path against a stand-in',
     const result = runStore(['--target', 'both', '--key-file', path, 'store'], aws.env);
     expect(result.exitCode).toBe(1);
     expect(result.stderr).toMatch(/\/footbag\/production\/secrets\/safe_browsing_api_key is not readable/);
+    expect(result.stderr).toMatch(/Nothing was written/);
+    expect(calls(aws.log).filter((c) => c.startsWith('ssm put-parameter'))).toHaveLength(0);
+    expect(existsSync(path)).toBe(true);
+  });
+
+  it('never replaces a key already set in either environment, and writes nothing', () => {
+    // Defect caught: store overwrote a working screening key, so links members
+    // submit were checked with whatever key the run happened to carry.
+    const path = keyFile(KEY);
+    const aws = awsStub({ value: 'AIzaSyTheKeyAlreadyInService000000' });
+    const result = runStore(['--target', 'both', '--key-file', path, 'store'], aws.env);
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toMatch(/safe_browsing_api_key already holds a real key; this run never replaces a key that is set/);
     expect(result.stderr).toMatch(/Nothing was written/);
     expect(calls(aws.log).filter((c) => c.startsWith('ssm put-parameter'))).toHaveLength(0);
     expect(existsSync(path)).toBe(true);

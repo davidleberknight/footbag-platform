@@ -24,6 +24,7 @@ import { join } from 'node:path';
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
 import { NO_AWS_CREDENTIALS } from '../fixtures/awsIsolation';
 import { connectingAs, SHARED_ACCOUNT } from '../fixtures/sshConfigStub';
+import { spawnAtTerminal } from '../fixtures/ptySession';
 
 const SCRIPT = join(process.cwd(), 'scripts/install-host-credentials.sh');
 
@@ -404,7 +405,7 @@ describe('install-host-credentials.sh — the host half\'s problems reach the cl
    * stand-in system tools and a stand-in aws on the host. This workstation's
    * own identity and account reads go to a separate stand-in aws.
    */
-  function runInstall(marker: 'false' | 'denied') {
+  function runInstall(marker: 'false' | 'denied', target = 'staging', typed?: string) {
     const localBin = join(workDir, 'local-bin');
     const hostBin = join(workDir, 'host-bin');
     const passSeen = join(workDir, 'pass-seen');
@@ -446,22 +447,33 @@ describe('install-host-credentials.sh — the host half\'s problems reach the cl
       JSON.stringify({ AccessKey: { AccessKeyId: 'AKIAEXAMPLEEXAMPLE05', SecretAccessKey: 'secret-value-not-real' } }),
     );
     const sshEnv = connectingAs(SHARED_ACCOUNT, workDir);
-    const r = spawnSync('bash', [SCRIPT, '--target', 'staging', keys], {
-      cwd: process.cwd(),
-      encoding: 'utf-8',
-      input: 'fixture-sudo-password\n',
-      env: {
-        ...process.env,
-        ...NO_AWS_CREDENTIALS,
-        ...sshEnv,
-        PATH: `${localBin}:${sshEnv.PATH}`,
-        AWS_IDENTITY_BIN: join(localBin, 'aws'),
-        FOOTBAG_HOST_SSH_BIN: ssh,
-        FOOTBAG_KNOWN_HOSTS: pin,
-        FOOTBAG_CR_REPORT_TO: '',
-      },
-      ...SPAWN_GUARD,
-    });
+    const env = {
+      ...process.env,
+      ...NO_AWS_CREDENTIALS,
+      ...sshEnv,
+      PATH: `${localBin}:${sshEnv.PATH}`,
+      AWS_IDENTITY_BIN: join(localBin, 'aws'),
+      FOOTBAG_HOST_SSH_BIN: ssh,
+      FOOTBAG_KNOWN_HOSTS: pin,
+      FOOTBAG_CR_REPORT_TO: '',
+    };
+    let r: { status: number | null; stdout?: string; stderr?: string };
+    if (typed === undefined) {
+      r = spawnSync('bash', [SCRIPT, '--target', target, keys], {
+        cwd: process.cwd(),
+        encoding: 'utf-8',
+        input: 'fixture-sudo-password\n',
+        env,
+        ...SPAWN_GUARD,
+      });
+    } else {
+      // At a terminal: the password still arrives on stdin from a file, and the
+      // confirmation is typed at the terminal, as an operator's run does.
+      const passFile = join(workDir, 'pass-in');
+      writeFileSync(passFile, 'fixture-sudo-password\n', { mode: 0o600 });
+      const t = spawnAtTerminal(`bash '${SCRIPT}' --target ${target} '${keys}' < '${passFile}'`, { typed: [typed], env, cwd: process.cwd() });
+      r = { status: t.status, stdout: t.stdout, stderr: t.stdout };
+    }
     const stderr = r.stderr ?? '';
     let seen = '';
     try { seen = readFileSync(passSeen, 'utf-8'); } catch { seen = ''; }
@@ -486,6 +498,27 @@ describe('install-host-credentials.sh — the host half\'s problems reach the cl
     // The keys file stays for a retry: the credential was not shown working.
     expect(r.keysLeft).toBe(true);
     expect(r.passSeen).toBe('fixture-sudo-password\n');
+  });
+
+  it('stops a keys-file install on production for a typed APPLY before reaching the host', () => {
+    // Defect caught: a key brought in a file was installed on production's
+    // host with no confirmation, so a run with nobody at a terminal replaced
+    // the credential the site's containers use.
+    const r = runInstall('false', 'production');
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).toMatch(/no terminal to confirm on/);
+    expect(r.passSeen, 'the host was sent the password').toBe('');
+    expect(r.keysLeft).toBe(true);
+  });
+
+  it('at a terminal, a declined keys-file install on production reaches no host', () => {
+    // Defect caught: a declined confirmation was ignored, so the key in the
+    // file went on to production's host although the operator said no.
+    const r = runInstall('false', 'production', 'no\n');
+    expect(r.status, r.stdout).not.toBe(0);
+    expect(r.stdout).toMatch(/Aborted: nothing was installed\./);
+    expect(r.passSeen, 'the host was sent the password').toBe('');
+    expect(r.keysLeft).toBe(true);
   });
 
   it('passes an install whose host proves its chain, with nothing to list', () => {

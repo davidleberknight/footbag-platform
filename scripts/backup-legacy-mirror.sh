@@ -237,9 +237,6 @@ cr_run "upload of the crawl" -- "$AWS_BIN" s3 sync "$MIRROR_ROOT" "$DEST" \
 cr_run "upload of the file list" -- "$AWS_BIN" s3 cp "$FILE_LIST" "s3://${BUCKET}/manifests/${STAMP}.tsv" \
   --region "$BUCKET_REGION" --only-show-errors \
   || cr_die "the crawl was copied but its file list was not; re-run to write it."
-cr_run "upload of the latest file list" -- "$AWS_BIN" s3 cp "$FILE_LIST" "s3://${BUCKET}/manifests/latest.tsv" \
-  --region "$BUCKET_REGION" --only-show-errors \
-  || cr_die "the crawl and manifests/${STAMP}.tsv were copied, but manifests/latest.tsv was not; re-run to write it."
 
 # ── Prove it ─────────────────────────────────────────────────────────────────
 
@@ -267,6 +264,12 @@ if [[ -s "$MISSING" ]]; then
   cr_die "$(grep -c '' "$MISSING") listed file(s) are absent from ${DEST} or there at another size, listed above (path, size)."
 fi
 BUCKET_COUNT="$(grep -c '' "${WORK_DIR}/bucket.tsv" || [[ $? == 1 ]])"
+# The latest list is the one a restore reads first, so it moves only once the
+# bucket is proved to hold every file on it. A run that fails a proof leaves the
+# previous latest list in place, beside this run's timestamped one.
+cr_run "upload of the latest file list" -- "$AWS_BIN" s3 cp "$FILE_LIST" "s3://${BUCKET}/manifests/latest.tsv" \
+  --region "$BUCKET_REGION" --only-show-errors \
+  || cr_die "the crawl and manifests/${STAMP}.tsv were copied, but manifests/latest.tsv was not; re-run to write it."
 cr_proved "all ${FILE_COUNT} listed files are in ${DEST} at their listed sizes (the bucket holds ${BUCKET_COUNT} objects there; any beyond the list are files since removed from the crawl, kept by design)"
 cr_proved "the file list is at s3://${BUCKET}/manifests/${STAMP}.tsv and manifests/latest.tsv"
 cr_unproved "the checksums on the list against the stored bytes: Deep Archive objects cannot be read without a restore"

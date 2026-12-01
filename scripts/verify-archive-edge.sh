@@ -32,6 +32,13 @@
 #   5. Valid cookies, existing key    200             (key group, custom policy, OAC)
 #   6. Valid cookies, directory URL   200             (the viewer function's index.html
 #                                                      rewrite, on a validated request)
+#   7. Capture identity               the expected one (the record the archive
+#                                                      publish writes at
+#                                                      _capture/identity.txt, read with
+#                                                      a valid cookie; only with
+#                                                      --expect-capture, and otherwise
+#                                                      listed as not proven, since the
+#                                                      rows above pass on any capture)
 #
 # With --check-logs it also confirms access-log objects are being delivered.
 # That check exists because a wrong log-bucket policy fails SILENTLY: the
@@ -52,6 +59,8 @@
 #   --signing-key <pem>        Private key (default the environment's own,
 #                              ~/AWS/archive-signing-key-<env>.pem).
 #   --check-logs               Also assert access-log delivery.
+#   --expect-capture <sha256>  The capture identity the distribution must serve;
+#                              the archive publish passes the one it recorded.
 #
 # Test seams: VERIFY_ARCHIVE_EDGE_CURL_BIN, VERIFY_ARCHIVE_EDGE_TERRAFORM_BIN and
 # VERIFY_ARCHIVE_EDGE_AWS_BIN replace curl, Terraform and the AWS CLI. A run
@@ -77,6 +86,7 @@ AWS_PROFILE_ARG=""
 # time would sign this proof with whichever key happened to be provisioned first.
 SIGNING_KEY=""
 CHECK_LOGS=0
+EXPECT_CAPTURE=""
 
 usage() {
   # Bounded by the first `set -eu` rather than a line number, so editing the
@@ -100,6 +110,10 @@ while [[ $# -gt 0 ]]; do
       shift 2 || { cr_error "--signing-key requires an argument"; exit 2; }
       ;;
     --check-logs) CHECK_LOGS=1; shift ;;
+    --expect-capture)
+      EXPECT_CAPTURE="${2:-}"
+      shift 2 || { cr_error "--expect-capture requires an argument"; exit 2; }
+      ;;
     -h|--help) usage ;;
     *) cr_error "unknown argument: $1"; usage ;;
   esac
@@ -288,6 +302,27 @@ if [[ "$robots" == *noindex* ]]; then
 else
   printf '  FAIL  %-34s missing X-Robots-Tag noindex\n' "noindex on gate page"
   failures=$((failures + 1))
+fi
+# Every row above passes on any capture the bucket holds, the one a publish
+# replaced included, so which capture members are served is its own row: the
+# record the publish wrote, read through the distribution as a member reads it.
+if [[ -n "$EXPECT_CAPTURE" ]]; then
+  identity_body="${WORK_DIR}/identity.txt"
+  identity_code="$("$CURL_BIN" -sS -o "$identity_body" -w '%{http_code}' -H "@${COOKIE_FILE}" \
+    "https://${DOMAIN}/_capture/identity.txt")"
+  served_capture=""
+  if [[ "$identity_code" == "200" ]]; then
+    served_capture="$(sed -n '0,/^capture /s/^capture //p' "$identity_body")"
+  fi
+  if [[ -n "$served_capture" && "$served_capture" == "$EXPECT_CAPTURE" ]]; then
+    printf '  PASS  %-34s %s\n' "capture identity" "$served_capture"
+  else
+    printf '  FAIL  %-34s served %s, want %s\n' "capture identity" \
+      "${served_capture:-nothing (HTTP ${identity_code})}" "$EXPECT_CAPTURE"
+    failures=$((failures + 1))
+  fi
+else
+  cr_unproved "which capture the archive serves (no --expect-capture given)"
 fi
 
 if [[ "$CHECK_LOGS" -eq 1 ]]; then

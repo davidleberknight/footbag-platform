@@ -3,8 +3,10 @@
 #
 # Proves, against the live production edge, that the preview name serves the
 # platform and is kept out of every search index, and that the members-only
-# archive refuses a request carrying no signed cookie. Read-only: it reads two
-# Terraform outputs and makes plain HTTPS requests, and changes nothing.
+# archive refuses a request carrying no signed cookie, and that the origin pin
+# refuses a state-changing request from any origin but the preview's.
+# Read-only: it reads three Terraform outputs and makes plain HTTPS requests
+# that change nothing.
 #
 # WHY IT EXISTS.
 #
@@ -28,6 +30,18 @@
 #   4. GET <preview>/sitemap.xml      an X-Robots-Tag carrying noindex
 #      GET <preview>/llms.txt         an X-Robots-Tag carrying noindex
 #   5. GET https://<archive>/         403 with no cookie
+#   6. POST <preview>/origin-pin-probe, Origin the CloudFront name: 403
+#      POST <preview>/origin-pin-probe, Origin the preview: anything but 403
+#                                     (404 expected; a 5xx or no answer
+#                                     fails), so the 403 above is the pin
+#                                     refusing that origin, not every POST
+#      POST https://<cloudfront>/origin-pin-probe, Origin the CloudFront name:
+#                                     403, because the base address is the
+#                                     preview, so even the distribution's own
+#                                     name is foreign
+#      Each probe names its Origin, because a request with none is refused
+#      whatever the pin holds. They carry an empty body and no cookie, and the
+#      path is unrouted, so a probe the pin admits changes nothing.
 #
 # Header names and values are matched without regard to case. Each failed
 # claim is an error in the closing report naming the claim and what was seen.
@@ -40,6 +54,7 @@
 #   - An empty preview_url: the custom domain or the preview record is off, so
 #     there is no preview to check.
 #   - An empty archive_domain: the archive stack is not applied.
+#   - An empty cloudfront_domain: the distribution is not applied.
 #
 # Usage:
 #   scripts/verify-preview.sh --target production
@@ -129,6 +144,7 @@ tf_read() {
 }
 tf_read PREVIEW_URL preview_url
 tf_read ARCHIVE_DOMAIN archive_domain
+tf_read CLOUDFRONT_DOMAIN cloudfront_domain
 if [[ -z "$PREVIEW_URL" ]]; then
   cr_error "preview_url is empty in ${TF_DIR}: the custom domain or the preview record is off, so there is no preview to check"
   exit 1
@@ -137,7 +153,12 @@ if [[ -z "$ARCHIVE_DOMAIN" ]]; then
   cr_error "archive_domain is empty in ${TF_DIR}: the archive stack is not applied (enable_archive = true)"
   exit 1
 fi
+if [[ -z "$CLOUDFRONT_DOMAIN" ]]; then
+  cr_error "cloudfront_domain is empty in ${TF_DIR}: the distribution is not applied (enable_cloudfront = true)"
+  exit 1
+fi
 PREVIEW_URL="${PREVIEW_URL%/}"
+CLOUDFRONT_URL="https://${CLOUDFRONT_DOMAIN}"
 
 WORK_DIR="$(mktemp -d /tmp/footbag-verify-preview.XXXXXX)"
 cr_cleanup rm -rf "$WORK_DIR"
@@ -158,6 +179,19 @@ fetch() {
   tr -d '\r' < "${WORK_DIR}/${name}.raw" > "${WORK_DIR}/${name}.headers"
 }
 
+# post_status <url> <origin>: one POST carrying the given Origin header, an
+# empty body and no cookie, its status in CODE. A request curl could not make
+# is an error naming the URL and curl's own message.
+post_status() {
+  local url="$1" origin="$2" err="${WORK_DIR}/post.err"
+  CODE=""
+  if ! CODE="$("$CURL_BIN" -sS --max-time 30 -o /dev/null -w '%{http_code}' \
+      -H "Origin: ${origin}" --data-binary '' "$url" 2> "$err")"; then
+    cr_error "could not request ${url}: $(grep -v '^[[:space:]]*$' "$err" | tail -n 1 || [[ $? == 1 ]])"
+    CODE="000"
+  fi
+}
+
 # robots_header <name>: the X-Robots-Tag value of a fetched response, lowercased
 # and trimmed; empty when the header is absent.
 robots_header() {
@@ -173,7 +207,7 @@ fail() {
   failures=$((failures + 1))
 }
 
-echo "Preview proof: ${TARGET_ENV} (${PREVIEW_URL}, archive ${ARCHIVE_DOMAIN})"
+echo "Preview proof: ${TARGET_ENV} (${PREVIEW_URL}, archive ${ARCHIVE_DOMAIN}, CloudFront ${CLOUDFRONT_DOMAIN})"
 
 fetch root "${PREVIEW_URL}/"
 if [[ "$CODE" == "200" ]]; then
@@ -217,10 +251,29 @@ else
   fail "5 archive refuses an unsigned request" "got ${CODE}, want 403"
 fi
 
+post_status "${PREVIEW_URL}/origin-pin-probe" "$CLOUDFRONT_URL"
+if [[ "$CODE" == "403" ]]; then
+  pass "6 pin refuses the CloudFront origin" "$CODE"
+else
+  fail "6 pin refuses the CloudFront origin" "got ${CODE}, want 403"
+fi
+post_status "${PREVIEW_URL}/origin-pin-probe" "$PREVIEW_URL"
+if [[ "$CODE" =~ ^[1-4][0-9][0-9]$ && "$CODE" != "403" ]]; then
+  pass "6 pin admits the preview origin" "$CODE"
+else
+  fail "6 pin admits the preview origin" "got ${CODE}, want anything but 403 or a 5xx (404 expected)"
+fi
+post_status "${CLOUDFRONT_URL}/origin-pin-probe" "$CLOUDFRONT_URL"
+if [[ "$CODE" == "403" ]]; then
+  pass "6 pin refuses the CloudFront name" "$CODE"
+else
+  fail "6 pin refuses the CloudFront name" "got ${CODE}, want 403"
+fi
+
 if [[ "$failures" -ne 0 ]]; then
-  cr_unproved "the preview and archive claims on ${TARGET_ENV}: ${failures} claim(s) failed"
+  cr_unproved "the preview, archive and origin-pin claims on ${TARGET_ENV}: ${failures} claim(s) failed"
   cr_finish
 fi
-echo "PREVIEW PROOF PASSED: preview serves the platform, out of every index, and the archive refuses unsigned requests."
-cr_proved "preview ${PREVIEW_URL} serves the platform with noindex on every surface checked, and ${ARCHIVE_DOMAIN} refuses an unsigned request"
+echo "PREVIEW PROOF PASSED: preview serves the platform, out of every index, the archive refuses unsigned requests, and the origin pin admits only the preview origin."
+cr_proved "preview ${PREVIEW_URL} serves the platform with noindex on every surface checked, ${ARCHIVE_DOMAIN} refuses an unsigned request, and the origin pin refuses ${CLOUDFRONT_URL} through both names while admitting the preview origin"
 cr_finish

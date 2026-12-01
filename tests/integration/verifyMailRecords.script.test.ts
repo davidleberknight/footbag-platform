@@ -286,6 +286,74 @@ describe('verify-mail-records: the reporting policy on mail day', () => {
     expect(res.status).toBe(1);
     expect(res.stdout).toContain('FAIL: reporting policy is published');
   });
+
+  it('passes a tightened policy when the values file sets that stage', () => {
+    seedMailDay();
+    fs.appendFileSync(tfvars, 'ses_dmarc_policy = "quarantine"\n');
+    serveEverywhere('_dmarc.footbag.org', 'TXT', ['"v=DMARC1; p=quarantine; rua=mailto:dmarc-reports@footbag.org; adkim=s; aspf=r; pct=100"']);
+    const res = run([...mailDay(), '--tfvars', tfvars]);
+    // Defect caught: once the policy is correctly tightened, every later
+    // mail-day check fails, so the operator learns to ignore it.
+    expect(res.status, res.stdout).toBe(0);
+    expect(res.stdout).toContain('PASS: reporting policy is published');
+  });
+
+  it('fails a served policy that differs from the stage the values file sets', () => {
+    seedMailDay();
+    fs.appendFileSync(tfvars, 'ses_dmarc_policy = "quarantine"\n');
+    const res = run([...mailDay(), '--tfvars', tfvars]);
+    // Defect caught: a tightening that never reached the zone, or was put back
+    // by hand, passes as served.
+    expect(res.status).toBe(1);
+    expect(res.stdout).toContain('FAIL: reporting policy is published');
+  });
+
+  it('fails when a second reporting policy is served beside the right one, and ignores an unrelated string there', () => {
+    const right = '"v=DMARC1; p=none; rua=mailto:dmarc-reports@footbag.org; adkim=s; aspf=r; pct=100"';
+    seedMailDay();
+    serveEverywhere('_dmarc.footbag.org', 'TXT', [right, '"v=DMARC1; p=reject; rua=mailto:dmarc-reports@footbag.org"']);
+    const two = run(mailDay());
+    // Defect caught: two policies pass because only the first is read, while
+    // receivers apply no policy at all unless exactly one is published.
+    expect(two.status).toBe(1);
+    expect(two.stdout).toContain('FAIL: reporting policy is published');
+
+    seedMailDay();
+    serveEverywhere('_dmarc.footbag.org', 'TXT', ['"some-other-verification=abc"', right]);
+    const beside = run(mailDay());
+    // Defect caught: a string receivers discard at the name, served first, is
+    // judged as the policy, so a correct zone fails and the operator stops trusting the check.
+    expect(beside.status, beside.stdout).toBe(0);
+    expect(beside.stdout).toContain('PASS: reporting policy is published');
+  });
+
+  it('judges the domain policy from p=, never from the subdomain policy sp=', () => {
+    seedMailDay();
+    serveEverywhere('_dmarc.footbag.org', 'TXT', ['"v=DMARC1; sp=reject; p=none; rua=mailto:dmarc-reports@footbag.org"']);
+    const ok = run(mailDay());
+    // Defect caught: the subdomain stage is read as the domain stage, so a
+    // correctly staged record fails.
+    expect(ok.status, ok.stdout).toBe(0);
+    expect(ok.stdout).toContain('PASS: reporting policy is published');
+
+    seedMailDay();
+    serveEverywhere('_dmarc.footbag.org', 'TXT', ['"v=DMARC1; sp=none; p=quarantine; rua=mailto:dmarc-reports@footbag.org"']);
+    const strict = run(mailDay());
+    // Defect caught: a domain policy stricter than the stage passes because the
+    // subdomain tag carries the expected value.
+    expect(strict.status).toBe(1);
+    expect(strict.stdout).toContain('FAIL: reporting policy is published');
+  });
+
+  it('refuses a values file whose policy stage is not one Terraform accepts', () => {
+    seedMailDay();
+    fs.appendFileSync(tfvars, 'ses_dmarc_policy = "strict"\n');
+    const res = run([...mailDay(), '--tfvars', tfvars]);
+    // Defect caught: an unreadable stage is judged as some default and the
+    // check passes or fails for a reason nobody set.
+    expect(res.status).toBe(2);
+    expect(res.stderr).toMatch(/ses_dmarc_policy/);
+  });
 });
 
 describe('verify-mail-records: the rollback stage', () => {

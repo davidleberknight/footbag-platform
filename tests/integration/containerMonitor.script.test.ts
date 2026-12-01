@@ -25,6 +25,7 @@ let cgroupRoot: string;
 let sink: string;
 let calls: string;
 let originCert: string;
+let renewal: string;
 
 // Stands in for `openssl x509 -noout -enddate -dateopt iso_8601`, whose output
 // OpenSSL 3 documents as notAfter= followed by the ISO 8601 time. NOT_AFTER
@@ -83,6 +84,7 @@ function run(env: NodeJS.ProcessEnv = {}) {
       FOOTBAG_MONITOR_NOW: String(NOW),
       FOOTBAG_MONITOR_OPENSSL_BIN: join(dir, 'openssl'),
       FOOTBAG_MONITOR_ORIGIN_CERT: originCert,
+      FOOTBAG_MONITOR_ORIGIN_RENEWAL: renewal,
       ...env,
     },
     ...SPAWN_GUARD,
@@ -100,6 +102,7 @@ beforeEach(() => {
   sink = join(dir, 'statsd.txt');
   calls = join(dir, 'calls.log');
   originCert = join(dir, 'origin-chain');
+  renewal = join(dir, 'origin-renewal.conf');
   writeFileSync(join(dir, 'openssl'), OPENSSL_STUB);
   chmodSync(join(dir, 'openssl'), 0o755);
   mkdirSync(stateDir);
@@ -151,14 +154,29 @@ describe('container-monitor.sh', () => {
     expect(res.stderr).not.toMatch(/origin certificate/);
   });
 
-  it('warns, and still sends the heartbeat, when the origin certificate cannot be read', () => {
-    // Defect caught: an unreadable certificate silencing the whole monitor,
-    // so every container alarm goes blind, or the failure passing unreported.
+  it('sends a breaching reading of 0 days, and still sends the heartbeat, when the origin certificate cannot be read', () => {
+    // Defect caught: an unreadable certificate sending nothing, so the expiry
+    // alarm sees the same silence as a host that never held one and pages
+    // only through missing data; or the run failing, which stops the
+    // crash-loop breaker the same unit runs after it, every minute.
     writeFileSync(originCert, 'chain\n');
     const res = run({ OPENSSL_FAIL: '1' });
     expect(res.status, res.stderr).toBe(0);
-    expect(res.lines.some((l) => l.startsWith('origin_cert_days_to_expiry'))).toBe(false);
+    expect(res.lines).toContain('origin_cert_days_to_expiry:0|g');
     expect(res.stderr).toMatch(/origin certificate's expiry could not be read/);
+    expect(res.lines.at(-1)).toBe('container_monitor_heartbeat:1|g');
+  });
+
+  it('sends a breaching reading of 0 days when a host that issued the certificate no longer holds it', () => {
+    // Defect caught: the certificate file gone from a host whose renewal
+    // configuration says it was issued here (a broken lineage, a partial
+    // restore), read as a host that never held one, so nginx loses its 443
+    // listener at the next restart while the alarm waits on missing data.
+    writeFileSync(renewal, 'version = 2\n');
+    const res = run({ NOT_AFTER: '2030-01-01 00:00:00Z' });
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.lines).toContain('origin_cert_days_to_expiry:0|g');
+    expect(res.stderr).toMatch(/certificate was issued on this host .* but .* is missing/);
     expect(res.lines.at(-1)).toBe('container_monitor_heartbeat:1|g');
   });
 

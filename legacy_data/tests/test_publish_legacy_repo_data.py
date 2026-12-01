@@ -65,6 +65,7 @@ ISSUE_COLUMNS = (["IssueID", "IssueElectionID", "IssueQuestion"]
 # A ballot's member id, distinctive enough that finding it in any output means
 # a ballot-level row escaped.
 BALLOT_MEMBER = "88231"
+ELECTION_COLUMNS = ["ElectionID", "ElectionTitle", "ElectionDeadline"]
 
 
 def _issue(issue_id, election, question, answers):
@@ -134,10 +135,16 @@ def tree(tmp_path, monkeypatch):
     _csv(private / "private_data/vote_result_options.csv",
          ["vote_id", "position", "option", "count"],
          [["E1", "Q2", "Yes", "2"], ["E1", "Q3", "Maybe", "4"]])
+    # Both elections closed long before the ifpa dump below, so the export
+    # holds their final ballots and the closed-election guard has nothing to say.
+    _csv(ex / "ifpa/ifpa_elections.csv", ELECTION_COLUMNS,
+         [["E1", "Board vote", "1500000000"], ["E2", "Rules vote", "1600000000"]])
     (ex / "REFRESH_MANIFEST.tsv").write_text(
         "original_head\tx\nlive_head\tx\n"
         "source\tsha256\tbytes\tdialect\tdump_completed\n"
-        "members/backups/latest.sql\th\t1\tmariadb\t2026-05-29 15:46:52\n", encoding="utf-8")
+        "members/backups/latest.sql\th\t1\tmariadb\t2026-05-29 15:46:52\n"
+        "ifpa/backups/latest.sql\th\t1\tmariadb\t2026-05-29 15:47:01;2026-05-29 15:47:00\n",
+        encoding="utf-8")
     monkeypatch.setattr(pub, "load_member_name_encodings", lambda: {})
     monkeypatch.setattr(pub, "PRIVATE", private)
     monkeypatch.setattr(pub, "MIRROR", mirror)
@@ -398,7 +405,8 @@ def test_stamp_binds_the_publish_to_its_delivery_and_both_member_files(tree):
     (private / "legacy-export/REFRESH_MANIFEST.tsv").write_text(
         "original_head\taaa111\nlive_head\tbbb222\n"
         "source\tsha256\tbytes\tdialect\tdump_completed\n"
-        "members/backups/latest.sql\tccc333\t1\tmariadb\t2026-10-29 18:17:42\n",
+        "members/backups/latest.sql\tccc333\t1\tmariadb\t2026-10-29 18:17:42\n"
+        "ifpa/backups/latest.sql\tddd444\t1\tmariadb\t2026-10-29 18:17:42\n",
         encoding="utf-8")
     private_files = pub.build(private, mirror, CUTOVER)[0]
     stamp = _stamp(private_files, private)
@@ -480,6 +488,99 @@ def test_a_missing_vote_capture_refuses(tree):
     (private / pub.VOTE_CAPTURE_REL).unlink()
     with pytest.raises(pub.Refused, match="vote_result_options.csv"):
         pub.build(private, mirror, CUTOVER)
+
+
+# Election 191's shape: its vote closed after the export was taken, and the
+# secretary's capture has not yet been given its result page.
+OPEN_AT_EXPORT = "E3"
+DEADLINE = 1796111999                    # 2026-12-01 07:59:59 UTC
+# The ifpa dump time is recorded with no zone; read as UTC+14, the latest
+# offset any zone uses, so the earliest instant it could name is 14 hours
+# before the wall-clock text read as UTC.
+ZONE_SLACK = 14 * 3600
+
+
+def _utc_text(epoch: int) -> str:
+    import datetime as _dt
+    return _dt.datetime.fromtimestamp(epoch, _dt.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _with_open_election(private, dump_text="2026-10-29 18:17:42", captured=False):
+    ex = private / "legacy-export"
+    _csv(ex / "ifpa/ifpa_elections.csv", ELECTION_COLUMNS,
+         [["E1", "Board vote", "1500000000"], ["E2", "Rules vote", "1600000000"],
+          [OPEN_AT_EXPORT, "Board elections", str(DEADLINE)]])
+    manifest = ex / "REFRESH_MANIFEST.tsv"
+    lines = [l for l in manifest.read_text(encoding="utf-8").splitlines()
+             if not l.startswith("ifpa/backups/latest.sql")]
+    if dump_text is not None:
+        lines.append(f"ifpa/backups/latest.sql\th\t1\tmariadb\t{dump_text}")
+    manifest.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    rows = [["E1", "Q2", "Yes", "2"], ["E1", "Q3", "Maybe", "4"]]
+    if captured:
+        rows.append([OPEN_AT_EXPORT, "Director", "Someone", "12"])
+    _csv(private / "private_data/vote_result_options.csv",
+         ["vote_id", "position", "option", "count"], rows)
+
+
+def test_a_closed_election_neither_the_export_nor_the_capture_finishes_refuses(tree):
+    # Defect caught: an export taken while a vote was open published as that
+    # vote's record once it has closed, its counts short of the final ones,
+    # with nothing saying so.
+    private, mirror = tree
+    _with_open_election(private)
+    with pytest.raises(pub.Refused, match=r'election E3 \("Board elections"\) closed '
+                       r'2026-12-01 07:59 UTC, after this export was taken '
+                       r'\(2026-10-29 18:17:42\)'):
+        pub.build(private, mirror, CUTOVER, now=DEADLINE + 1)
+
+
+def test_the_closed_election_guard_lets_each_complete_record_through(tree):
+    # Defect caught: a guard that refuses every export holding a recent vote,
+    # which would block the load the ruling allows: the vote still open, the
+    # capture holding the closed vote, or an export taken after the close.
+    private, mirror = tree
+    _with_open_election(private)
+    pub.build(private, mirror, CUTOVER, now=DEADLINE)          # the deadline's own second is open
+    _with_open_election(private, captured=True)
+    pub.build(private, mirror, CUTOVER, now=DEADLINE + 1)
+    _with_open_election(private, dump_text=_utc_text(DEADLINE + ZONE_SLACK + 1))
+    pub.build(private, mirror, CUTOVER, now=DEADLINE + ZONE_SLACK + 2)
+
+
+def test_the_closed_election_guard_reads_an_unzoned_dump_time_at_its_earliest(tree):
+    # Defect caught: the dump time read as UTC when the legacy host wrote local
+    # time, so an export dumped hours before the close reads as one taken after
+    # it and its partial counts are published as final.
+    private, mirror = tree
+    _with_open_election(private, dump_text=_utc_text(DEADLINE + ZONE_SLACK))
+    with pytest.raises(pub.Refused, match="election E3"):
+        pub.build(private, mirror, CUTOVER, now=DEADLINE + ZONE_SLACK + 2)
+    # Several dump times on one row: the earliest one decides.
+    both = f"{_utc_text(DEADLINE + ZONE_SLACK + 60)};{_utc_text(DEADLINE)}"
+    _with_open_election(private, dump_text=both)
+    with pytest.raises(pub.Refused, match="election E3"):
+        pub.build(private, mirror, CUTOVER, now=DEADLINE + ZONE_SLACK + 120)
+
+
+def test_the_closed_election_guard_refuses_when_the_dump_time_is_unrecorded(tree):
+    # Defect caught: a missing or "-" dump time read as "taken after every
+    # close", which waves through the export the guard exists to stop.
+    # An unreadable stamp beside a readable one counts as unrecorded too: the
+    # unreadable one may be the earliest. A row too short to hold a dump time
+    # is unrecorded rather than an error.
+    private, mirror = tree
+    late = _utc_text(DEADLINE + ZONE_SLACK + 60)
+    for dump_text in (None, "-", f"{late};not-a-time"):
+        _with_open_election(private, dump_text=dump_text)
+        with pytest.raises(pub.Refused, match="election E3.*dump time is not recorded"):
+            pub.build(private, mirror, CUTOVER, now=DEADLINE + ZONE_SLACK + 120)
+    _with_open_election(private, dump_text=None)
+    manifest = private / "legacy-export" / "REFRESH_MANIFEST.tsv"
+    manifest.write_text(manifest.read_text(encoding="utf-8")
+                        + "ifpa/backups/latest.sql\th\t1\tmariadb\n", encoding="utf-8")
+    with pytest.raises(pub.Refused, match="election E3.*dump time is not recorded"):
+        pub.build(private, mirror, CUTOVER, now=DEADLINE + 1)
 
 
 def test_a_credential_column_in_the_export_refuses(tree):

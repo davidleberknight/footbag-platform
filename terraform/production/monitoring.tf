@@ -22,6 +22,19 @@ variable "enable_container_alarms" {
   default     = false
 }
 
+variable "enable_burst_alarm" {
+  description = <<-EOT
+    Set to true only once the host's burst monitor is publishing: a deploy
+    carrying it has installed its timer, an apply has created the instance-name
+    parameter and the read grant it needs, and BurstCapacityPercentage shows
+    datapoints in Footbag/{environment}. scripts/set-terraform-gate.sh checks
+    the metric before it flips this. Enabling earlier creates an alarm watching
+    nothing, which sits in insufficient data and raises that warning.
+  EOT
+  type        = bool
+  default     = false
+}
+
 variable "rate_limit_refusal_alarm_threshold" {
   description = "Rate-limit refusals in 15 minutes above which the refusal-volume warning fires. Set from what staging shows under ordinary use, so it fires on a campaign of refused attempts and not on one person mistyping a password."
   type        = number
@@ -177,6 +190,16 @@ resource "aws_cloudwatch_metric_alarm" "container_monitor_heartbeat" {
 # weeks of failed renewals, still before expiry at the 45-day lifetime Let's
 # Encrypt is moving to. A missing reading is breaching too: the certificate
 # file gone, or the monitor not reading it.
+#
+# It pages only when three hourly periods in a row all breach. The reading
+# arrives every minute, so an hour without one means the agent or the monitor
+# stopped, which the monitor's heartbeat alarm reports within five minutes; this
+# alarm need not page the critical topic for the same restart, and a failing
+# renewal leaves two weeks. On a host that has issued the certificate, a
+# certificate the monitor cannot read, or one gone from disk, is sent as 0 days,
+# so it pages here like a certificate about to expire. One good hour in the
+# three holds it OK, which is why arming it needs readings of 14 or more, and no
+# lower one, in the last three hours (scripts/set-terraform-gate.sh).
 
 variable "enable_origin_cert_alarm" {
   description = <<-EOT
@@ -193,7 +216,8 @@ resource "aws_cloudwatch_metric_alarm" "origin_cert_expiry" {
   count                     = var.enable_origin_cert_alarm ? 1 : 0
   alarm_name                = "${local.prefix}-origin-cert-expiry"
   comparison_operator       = "LessThanThreshold"
-  evaluation_periods        = 1
+  evaluation_periods        = 3
+  datapoints_to_alarm       = 3
   metric_name               = "origin_cert_days_to_expiry"
   namespace                 = local.cwagent_namespace
   period                    = 3600
@@ -243,6 +267,38 @@ resource "aws_cloudwatch_metric_alarm" "high_memory_warning" {
   threshold                 = 80
   treat_missing_data        = "missing"
   alarm_description         = "Memory utilization above 80% for 10 consecutive minutes"
+  alarm_actions             = local.warning_alarm_actions
+  ok_actions                = local.warning_alarm_actions
+  insufficient_data_actions = local.warning_alarm_actions
+}
+
+# ── Host CPU burst capacity ─────────────────────────────────────────────────
+# A Lightsail host runs at its baseline CPU once its burst allowance is spent,
+# where pages slow and heavy jobs crawl and time out. Lightsail reports the
+# allowance only through its own API, so the host's burst monitor
+# (scripts/burst-monitor.sh) republishes it here every five minutes, at the
+# grain Lightsail reports. A warning, not a page: a spent allowance degrades the
+# site rather than stopping it, and it refills while the host idles. The
+# threshold warns well before the allowance reaches zero, leaving time to hold
+# back a heavy step; like every threshold it moves if it proves noisy. Two
+# five-minute periods keep one busy moment from raising it. The lowest reading
+# in each period is the one judged, since a dip is what the host felt. A missing
+# reading means the monitor did not run, which this alarm does not claim to
+# know about, so the state is held rather than moved; a host that is down
+# raises its own alarms.
+
+resource "aws_cloudwatch_metric_alarm" "burst_capacity_low" {
+  count                     = var.enable_burst_alarm ? 1 : 0
+  alarm_name                = "${local.prefix}-burst-capacity-low"
+  comparison_operator       = "LessThanThreshold"
+  evaluation_periods        = 2
+  metric_name               = "BurstCapacityPercentage"
+  namespace                 = "Footbag/${var.environment}"
+  period                    = 300
+  statistic                 = "Minimum"
+  threshold                 = 20
+  treat_missing_data        = "missing"
+  alarm_description         = "The host's CPU burst capacity has been below 20% for 10 minutes; once it is spent the host runs at its baseline CPU."
   alarm_actions             = local.warning_alarm_actions
   ok_actions                = local.warning_alarm_actions
   insufficient_data_actions = local.warning_alarm_actions

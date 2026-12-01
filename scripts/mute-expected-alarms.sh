@@ -17,7 +17,7 @@
 #
 # FAIL CLOSED. A mute is itself a change to alerting, so the account's
 # alerting-disabled alarm counts every mute rule created, and each run's mute
-# raises one email the operator matches to the run. This script mutes only once
+# raises one email, which verify-alarm-mail.sh --unexplained matches to the run. This script mutes only once
 # it has read that the applied filter catches mute rules; until then, or if any
 # read or the mute itself fails, it warns and mutes nothing, so a run is never
 # blocked by its mute and never silently unwatched.
@@ -32,19 +32,34 @@
 #   --clear        Deletes that rule, and says when none was in place; a rule
 #                  already gone is not an error.
 #
+# LIFTING AFTER THE ALARMS CLEAR. When a mute ends, CloudWatch compares each
+# muted alarm's state with the one it had when the mute began and, where they
+# differ, runs the actions of the alarm's current state. A mute begun with the
+# alarms OK and lifted while one still reads ALARM therefore mails that alarm
+# after all. With --wait-minutes, --clear first reads the muted kinds' states
+# and waits, up to that long, for each to read OK, and only then deletes the
+# rule. When the wait runs out it deletes the rule anyway and names each alarm
+# still not OK: that alarm's mail is then a true signal of a problem the step
+# left behind, and alarms kept muted past their step are the worse failure.
+# Without --wait-minutes it lifts at once, for a run stopping or interrupted.
+#
 # Usage:
 #
 #   bash scripts/mute-expected-alarms.sh --target staging --minutes 120
 #   bash scripts/mute-expected-alarms.sh --target staging --clear
+#   bash scripts/mute-expected-alarms.sh --target staging --clear --wait-minutes 15
 #
 # Flags:
 #   --target <staging|production>  required; never defaulted.
 #   --minutes <1-600>              mute for this long, starting now.
 #   --clear                        lift the mute.
+#   --wait-minutes <0-60>          with --clear: wait up to this long for the
+#                                  muted alarms to read OK before lifting.
 #
 # Test seams (CI only; operators never set these), each announced on stderr:
 # MUTE_ALARMS_AWS_BIN replaces the AWS CLI; MUTE_ALARMS_NOW replaces the
-# current UTC time (yyyy-mm-ddThh:mm).
+# current UTC time (yyyy-mm-ddThh:mm); MUTE_ALARMS_POLL_SECS replaces the 30
+# seconds between state reads while waiting.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -63,6 +78,7 @@ REGION="us-east-1"
 TARGET=""
 MINUTES=""
 CLEAR=0
+WAIT_MINUTES=""
 
 usage() {
   sed -n '2,/^set -eu/{/^set -eu/d;p;}' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
@@ -74,6 +90,7 @@ while [[ $# -gt 0 ]]; do
     --target) TARGET="${2:-}"; shift 2 || { cr_error "--target requires an argument"; exit 2; } ;;
     --minutes) MINUTES="${2:-}"; shift 2 || { cr_error "--minutes requires an argument"; exit 2; } ;;
     --clear) CLEAR=1; shift ;;
+    --wait-minutes) WAIT_MINUTES="${2:-}"; shift 2 || { cr_error "--wait-minutes requires an argument"; exit 2; } ;;
     -h|--help) usage 0 ;;
     *) cr_error "unknown argument '$1' (try --help)"; exit 2 ;;
   esac
@@ -82,21 +99,70 @@ done
 require_target "$TARGET" staging production || exit 2
 if (( CLEAR )); then
   [[ -z "$MINUTES" ]] || { cr_error "--clear and --minutes are exclusive"; exit 2; }
+  if [[ -n "$WAIT_MINUTES" ]]; then
+    [[ "$WAIT_MINUTES" =~ ^[0-9]+$ ]] && (( 10#$WAIT_MINUTES <= 60 )) \
+      || { cr_error "--wait-minutes must be a whole number from 0 to 60, not '${WAIT_MINUTES}'"; exit 2; }
+  fi
 else
+  [[ -z "$WAIT_MINUTES" ]] || { cr_error "--wait-minutes goes with --clear: it is how long to wait before lifting the mute"; exit 2; }
   [[ "$MINUTES" =~ ^[1-9][0-9]*$ ]] && (( MINUTES <= 600 )) \
     || { cr_error "--minutes must be a whole number from 1 to 600 (or pass --clear), not '${MINUTES}'"; exit 2; }
 fi
 
 AWS_BIN="${MUTE_ALARMS_AWS_BIN:-aws}"
 NOW="${MUTE_ALARMS_NOW:-$(date -u +%Y-%m-%dT%H:%M)}"
-for seam in MUTE_ALARMS_AWS_BIN MUTE_ALARMS_NOW; do
+POLL_SECS="${MUTE_ALARMS_POLL_SECS:-30}"
+for seam in MUTE_ALARMS_AWS_BIN MUTE_ALARMS_NOW MUTE_ALARMS_POLL_SECS; do
   [[ -n "${!seam:-}" ]] && echo "SYNTHETIC: ${seam}='${!seam}' -- this run proves nothing about the estate." >&2
 done
+[[ "$POLL_SECS" =~ ^[0-9]+$ ]] || cr_die "the poll interval must be a whole number of seconds, not '${POLL_SECS}'"
 
 RULE="footbag-${TARGET}-heavy-step"
 ERR_FILE="$(mktemp)"
 cr_cleanup rm -f -- "$ERR_FILE"
 aws_said() { tail -n 1 "$ERR_FILE"; }
+
+# The alarms a heavy step is expected to trip, the kinds the mute covers.
+# Memory, disk and backup alarms are never among them: a heavy step is not
+# expected to trip those, so one that fires is a real problem.
+muted_kind() {
+  local p="footbag-${TARGET}-"
+  case "$1" in
+    "${p}cloudfront-5xx"|"${p}site-unavailable"|"${p}origin-latency"|"${p}origin-spike"|"${p}high-cpu"|\
+    "${p}container-monitor-heartbeat"|"${p}container-unhealthy-"*|"${p}container-crash-"*)
+      return 0 ;;
+  esac
+  return 1
+}
+
+# wait_for_muted_ok: read the muted kinds' states until none reads anything
+# but OK, or WAIT_MINUTES pass, and warn by name about each still not OK. An
+# alarm deleted since the mute began is simply absent from the read. A read
+# that fails ends the wait with a warning: the mute is lifted regardless.
+wait_for_muted_ok() {
+  local deadline=$(( SECONDS + 10#$WAIT_MINUTES * 60 )) rows name state pending
+  while :; do
+    if ! rows="$("$AWS_BIN" cloudwatch describe-alarms --region "$REGION" \
+         --alarm-name-prefix "footbag-${TARGET}-" \
+         --query 'MetricAlarms[].[AlarmName,StateValue]' --output text </dev/null 2>"$ERR_FILE")"; then
+      cr_warn "could not read the muted alarms' states, so the mute ${RULE} is lifted without knowing whether any still fires (its mail will say): $(aws_said)"
+      return 0
+    fi
+    pending=()
+    while IFS=$'\t' read -r name state; do
+      [[ -n "$name" ]] || continue
+      if muted_kind "$name" && [[ "$state" != "OK" ]]; then pending+=("${name} (${state})"); fi
+    done <<< "$rows"
+    if (( ${#pending[@]} == 0 )); then
+      echo "== Every muted ${TARGET} alarm reads OK"
+      return 0
+    fi
+    (( SECONDS < deadline )) || break
+    echo "== Waiting for ${#pending[@]} muted alarm(s) to read OK: ${pending[*]}"
+    sleep "$POLL_SECS"
+  done
+  cr_warn "the mute ${RULE} is lifted after ${WAIT_MINUTES} minute(s) with muted alarms still not OK, so each now mails as a real alarm left behind by the step: ${pending[*]}"
+}
 
 aws_profile_ensure || { cr_warn "no AWS identity is available, so nothing was muted or lifted"; cr_finish; }
 
@@ -119,6 +185,10 @@ if (( CLEAR )); then
       cr_finish
     fi
     read_failed="$(aws_said)"
+  fi
+  # A window already over mutes nothing, so there is nothing to wait for.
+  if [[ -n "$WAIT_MINUTES" && "$status" != "EXPIRED" ]]; then
+    wait_for_muted_ok
   fi
   if "$AWS_BIN" cloudwatch delete-alarm-mute-rule --region "$REGION" \
        --alarm-mute-rule-name "$RULE" </dev/null >/dev/null 2>"$ERR_FILE"; then
@@ -154,23 +224,16 @@ if [[ "$pattern" != *PutAlarmMuteRule* ]]; then
   cr_finish
 fi
 
-# The alarms a heavy step is expected to trip, of those that exist. Memory,
-# disk and backup alarms are never muted: a heavy step is not expected to trip
-# them, so one that fires is a real problem.
+# The alarms a heavy step is expected to trip, of those that exist.
 names="$("$AWS_BIN" cloudwatch describe-alarms --region "$REGION" \
     --alarm-name-prefix "footbag-${TARGET}-" \
     --query 'MetricAlarms[].AlarmName' --output text </dev/null 2>"$ERR_FILE")" || {
   cr_warn "nothing was muted: the ${TARGET} alarms could not be listed: $(aws_said)"
   cr_finish
 }
-p="footbag-${TARGET}-"
 targets=()
 for name in $names; do
-  case "$name" in
-    "${p}cloudfront-5xx"|"${p}site-unavailable"|"${p}origin-latency"|"${p}origin-spike"|"${p}high-cpu"|\
-    "${p}container-monitor-heartbeat"|"${p}container-unhealthy-"*|"${p}container-crash-"*)
-      targets+=("$name") ;;
-  esac
+  if muted_kind "$name"; then targets+=("$name"); fi
 done
 if (( ${#targets[@]} == 0 )); then
   cr_warn "nothing was muted: no ${TARGET} alarm of the expected kinds exists"

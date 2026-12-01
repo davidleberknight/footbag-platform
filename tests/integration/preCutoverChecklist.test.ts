@@ -299,6 +299,17 @@ describe.runIf(TOOLS_PRESENT)('pre-cutover checklist orchestrator', () => {
       expect(r.stdout).not.toMatch(/--- G10-OUTBOX/);
       expect(r.status).not.toBe(0);
     });
+
+    // Defect caught: the gate still sending to a mailbox someone must then
+    // search, rather than to the simulator, whose send the MessageId proves.
+    it('sends to the SES success simulator even when an inbox variable is set', () => {
+      const home = path.join(workDir, 'home');
+      fs.mkdirSync(path.join(home, 'AWS'), { recursive: true });
+      fs.writeFileSync(path.join(home, 'AWS', 'AWS_OPERATOR_PRODUCTION.txt'), 'stub-sudo-pass\n', { mode: 0o600 });
+      const r = runOutboxGate({ FOOTBAG_PRECUTOVER_EMAIL_INBOX: 'ops@example.invalid' });
+      expect(r.stdout).toContain('footbag-production, to the SES success simulator.');
+      expect(`${r.stdout}${r.stderr}`).not.toContain('ops@example.invalid');
+    });
   });
 
   it('red path: empty name_variants → G11 FAIL → exit non-zero, summary reports the failure', () => {
@@ -373,6 +384,49 @@ describe.runIf(TOOLS_PRESENT)('pre-cutover checklist orchestrator', () => {
     expect(notProven).toContain('- the DNS TTL gate: left out by --skip-dns-ttl');
     const warnings = r.stderr.slice(r.stderr.search(/^Warnings \(\d+\):$/m), r.stderr.search(/^Proven:$/m));
     expect(warnings).not.toMatch(/DNS-TTL/);
+  });
+
+  // Defect caught: a caller that proves the live outbox as its own run (the
+  // readiness sitting's outbox step) gets a G10 SKIP warning on every clean run,
+  // so a check that did its job reads as one with a gap to act on.
+  it('leaves out only the live outbox gate with --skip-outbox, and says so as not proven', () => {
+    buildFixtureDb(dbPath);
+    const r = runChecklist(dbPath, snapshotDir, ['--skip-dns-ttl', '--skip-outbox']);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toMatch(/GATE: G10-OUTBOX NOT RUN: left out by --skip-outbox/);
+    expect(r.stdout).not.toMatch(/G10-OUTBOX SKIP/);
+    const notProven = r.stderr.slice(r.stderr.search(/^Not proven:$/m));
+    expect(notProven).toContain('- the live outbox gate: left out by --skip-outbox');
+    const warnings = r.stderr.slice(r.stderr.search(/^Warnings \(\d+\):$/m), r.stderr.search(/^Proven:$/m));
+    expect(warnings).not.toMatch(/G10-OUTBOX/);
+    // The flag must not hide the gates that still did no work.
+    expect(warnings).toContain('- QC-ABSENCE SKIPPED');
+  });
+
+  // Defect caught: a clean run claiming a gate passed that a flag left out, or
+  // naming one left out that ran. The fixture always has a gate that did no
+  // work, so the all-pass verdict is lifted from the script and run on its own.
+  it('names exactly the gates its flags left out when every other gate passed', () => {
+    const text = fs.readFileSync(path.join(REPO_ROOT, 'scripts', 'pre-cutover-checklist.sh'), 'utf8');
+    const start = text.indexOf('if [[ "${fail}" -eq 0 && "${skipped}" -eq 0 ]]; then');
+    const end = text.indexOf('elif [[ "${fail}" -eq 0 ]]; then', start);
+    expect(start, 'the all-pass verdict was not found').toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const proved = (dns: 0 | 1, outbox: 0 | 1): string => {
+      const harness = path.join(workDir, `verdict-${dns}-${outbox}.sh`);
+      fs.writeFileSync(harness, [
+        'cr_proved() { echo "PROVED: $*"; }',
+        `fail=0; skipped=0; SKIP_DNS_TTL=${dns}; SKIP_OUTBOX=${outbox}`,
+        `${text.slice(start, end)}fi`,
+      ].join('\n') + '\n');
+      const r = spawnSync('bash', [harness], { encoding: 'utf8', ...SPAWN_GUARD });
+      expect(r.status, r.stderr).toBe(0);
+      return r.stdout.split('\n').find((l) => l.startsWith('PROVED: ')) ?? '';
+    };
+    expect(proved(0, 0)).toBe('PROVED: every gate ran and passed');
+    expect(proved(1, 0)).toBe('PROVED: every gate but the DNS TTL ran and passed');
+    expect(proved(0, 1)).toBe('PROVED: every gate but the live outbox ran and passed');
+    expect(proved(1, 1)).toBe('PROVED: every gate but the DNS TTL and the live outbox ran and passed');
   });
 
   // Defect caught: the flag skipping a gate that failed, so a real failure
@@ -658,6 +712,34 @@ describe('a targeted run\'s data gates run on the host and bring back only verdi
     expect(r.stream).toContain('DG_SUBJECT=snapshot');
     expect(r.stream).toContain('DG_SNAPSHOT_PATH=/srv/footbag/snapshots/s1.db.gz');
     expect(r.stream).toContain(`DG_SNAPSHOT_SHA256=${sha}`);
+  });
+
+  describe('the host copy of the snapshot', () => {
+    const prelude = 'HOST_SUBJECT=snapshot; SNAPSHOT_PATH=/srv/footbag/snapshots/s1.db.gz; SNAPSHOT_SHA256=' + 'b'.repeat(64);
+
+    // Defect caught: the checklist reports clean while member data stays on the host's disk.
+    it('passes when the host confirms it removed the copy', () => {
+      const r = runHostGates(`${CLEAN}\nDG_SNAPSHOT_REMOVED=1\n`, prelude);
+      expect(r.stdout).toMatch(/^RESULT GATE: SNAPSHOT PASS: the host copy \/srv\/footbag\/snapshots\/s1\.db\.gz was removed/m);
+      expect(r.stdout).toMatch(/^FAIL=0$/m);
+    });
+
+    // Defect caught: a removal that failed, or never ran, reads as done.
+    it.each([
+      ['reports it could not remove it', `${CLEAN}\nDG_SNAPSHOT_REMOVED=0\n`],
+      ['says nothing about it', `${CLEAN}\n`],
+    ])('fails, naming the file, when the host %s', (_label, reply) => {
+      const r = runHostGates(reply, prelude);
+      expect(r.stdout).toMatch(/^RESULT GATE: SNAPSHOT FAIL: [^\n]*\/srv\/footbag\/snapshots\/s1\.db\.gz/m);
+      expect(r.stdout).toMatch(/^FAIL=1$/m);
+    });
+
+    // Defect caught: a live-subject run fails for a snapshot it never took.
+    it('asks nothing of a live-subject run', () => {
+      const r = runHostGates(`${CLEAN}\n`);
+      expect(r.stdout).not.toContain('SNAPSHOT');
+      expect(r.stdout).toMatch(/^FAIL=0$/m);
+    });
   });
 
   it('with --no-snapshot takes no snapshot and makes the live database the subject', () => {

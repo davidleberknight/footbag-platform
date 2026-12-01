@@ -4,6 +4,7 @@
 # Staging serves on its unpublished default *.cloudfront.net URL and never
 # attaches a custom domain; the production tree owns the real-domain
 # certificate. This file stays as the commented reference shape only.
+# Parity: production only: aws_acm_certificate.main, aws_acm_certificate_validation.main
 #
 # If staging ever did attach a domain:
 #   1. Uncomment this file

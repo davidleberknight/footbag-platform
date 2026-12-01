@@ -10,6 +10,7 @@ import { join } from 'node:path';
 
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
 import { createScratchDir, removeScratch } from '../fixtures/scratchDir';
+import { spawnAtTerminal } from '../fixtures/ptySession';
 
 const SCRIPT = join(process.cwd(), 'scripts/reconfirm-alarm-subscriptions.sh');
 
@@ -22,7 +23,9 @@ const AWS_STUB = `#!/usr/bin/env bash
 case "$2" in
   list-topics)
     region=""; prev=""; for a in "$@"; do [[ "$prev" == --region ]] && region="$a"; prev="$a"; done
-    if [[ "$region" == us-west-2 ]]; then printf 'arn:aws:sns:us-west-2:000000000000:footbag-staging-alarms-usw2\\n'
+    env="\${STUB_ENV:-staging}"
+    if [[ "$region" == us-west-2 ]]; then printf 'arn:aws:sns:us-west-2:000000000000:footbag-%s-alarms-usw2\\n' "$env"
+    elif [[ "$env" == production ]]; then printf 'arn:aws:sns:us-east-1:000000000000:footbag-production-alarms\\tarn:aws:sns:us-east-1:000000000000:footbag-production-alarms-critical\\tarn:aws:sns:us-east-1:000000000000:footbag-production-alarms-keyless\\n'
     else printf 'arn:aws:sns:us-east-1:000000000000:footbag-staging-alarms\\tarn:aws:sns:us-east-1:000000000000:footbag-staging-alarms-critical\\n'; fi ;;
   list-subscriptions-by-topic)
     topic=""; prev=""; for a in "$@"; do [[ "$prev" == --topic-arn ]] && topic="\${a##*:}"; prev="$a"; done
@@ -199,6 +202,30 @@ describe('reconfirm-alarm-subscriptions.sh, recreating the subscriptions', () =>
     expect(r.stdout).toMatch(/bash scripts\/confirm-alarm-subscription\.sh --target staging/);
   });
 
+  it('runs the apply as a direct child, so the plan it prints is never kept in a log on disk', () => {
+    // Defect caught: the apply wrapped in cr_run, which keeps a command's whole
+    // output in a log for the rest of the run; a Terraform plan can print
+    // values from state. cr_run makes its log in the run's report directory
+    // before the command starts and writes the command's exit status beside it
+    // only after it ends, so the stand-in looks there for a log still open.
+    writeFileSync(tfvars, 'alarm_email_subscription_generation = 0\n');
+    const seen = join(dir, 'kept-on-disk.txt');
+    const tf = join(dir, 'terraform-apply.sh');
+    writeFileSync(tf, [
+      '#!/usr/bin/env bash',
+      'kept=not-kept',
+      'for f in "$(dirname "$FOOTBAG_CR_REPORT_TO")"/run.*; do',
+      '  case "$f" in *.rc|*.nested) continue ;; esac',
+      '  if [ -f "$f" ] && [ ! -e "$f.rc" ]; then kept=kept; fi',
+      'done',
+      `echo "$kept" > ${seen}`,
+    ].join('\n') + '\n');
+    chmodSync(tf, 0o755);
+    const r = run(['--tfvars', tfvars, '--yes'], { RECONFIRM_TERRAFORM: tf });
+    expect(r.status, r.stderr).toBe(0);
+    expect(readFileSync(seen, 'utf8').trim()).toBe('not-kept');
+  });
+
   it('keeps the raised generation after a failed apply, since the apply may have recreated some', () => {
     writeFileSync(tfvars, 'alarm_email_subscription_generation = 0\n');
     const tf = join(dir, 'terraform-apply.sh');
@@ -306,5 +333,64 @@ describe('reconfirm-alarm-subscriptions.sh --only-pending', () => {
     expect(r.status, r.stderr).toBe(1);
     expect(r.stderr).toMatch(/stranger@example\.invalid/);
     expect(applies()).toEqual([]);
+  });
+});
+
+describe('reconfirm-alarm-subscriptions.sh on production, with its keyless topic', () => {
+  function runProduction(args: string[], env: NodeJS.ProcessEnv = {}) {
+    const res = spawnSync('bash', [SCRIPT, '--target', 'production', ...args], {
+      encoding: 'utf8',
+      env: { ...process.env, RECONFIRM_AWS_BIN: join(dir, 'aws'), STUB_ENV: 'production', ...env },
+      ...SPAWN_GUARD,
+    });
+    return { status: res.status, stdout: res.stdout ?? '', stderr: res.stderr ?? '' };
+  }
+  const HEALTHY = {
+    SUBS_footbag_production_alarms: 'sub-1\\tops@example.invalid\\n',
+    SUBS_footbag_production_alarms_usw2: 'sub-2\\tops@example.invalid\\n',
+    SUBS_footbag_production_alarms_keyless: 'sub-3\\tops@example.invalid\\n',
+  };
+
+  // Defect caught: the operations mailbox missing from the keyless topic read
+  // as clean, so disabling the application key silences the very alarm that
+  // reports it, with every status run saying the alarm path was whole.
+  it('fails when the keyless topic has no subscription for the operations mailbox, and passes when it has', () => {
+    const missing = runProduction(['--status'], { ...HEALTHY, SUBS_footbag_production_alarms_keyless: '' });
+    expect(missing.status, missing.stderr).toBe(1);
+    expect(missing.stderr).toMatch(/footbag-production-alarms-keyless has no subscription for the operations mailbox ops@example\.invalid/);
+    const whole = runProduction(['--status'], HEALTHY);
+    expect(whole.status, whole.stderr).toBe(0);
+    expect(whole.stdout).toMatch(/footbag-production-alarms-keyless: ops@example\.invalid authenticated/);
+  });
+
+  // Defect caught: a pending keyless subscription mapped to the us-west-2
+  // resource, so the apply recreates a confirmed one and the keyless topic's
+  // subscriber never gets a confirmation email.
+  it('maps a pending keyless subscription to its own resource', () => {
+    const tf = join(dir, 'terraform-apply.sh');
+    const tfLog = join(dir, 'tf.log');
+    writeFileSync(tfLog, '');
+    writeFileSync(tf, `#!/usr/bin/env bash\nprintf '%s\\n' "$*" >> ${JSON.stringify(tfLog)}\nexit 0\n`);
+    chmodSync(tf, 0o755);
+    const env = {
+      ...process.env,
+      RECONFIRM_AWS_BIN: join(dir, 'aws'),
+      STUB_ENV: 'production',
+      RECONFIRM_TERRAFORM: tf,
+      SUBS_footbag_production_alarms: 'sub-1\\tops@example.invalid\\n',
+      SUBS_footbag_production_alarms_critical: 'sub-4\\tgroup@example.invalid\\n',
+      SUBS_footbag_production_alarms_usw2: 'sub-2\\tops@example.invalid\\n',
+      SUBS_footbag_production_alarms_keyless:
+        'PendingConfirmation\\tops@example.invalid\\nPendingConfirmation\\tgroup@example.invalid\\n',
+    };
+    // Production asks at the terminal, so the run types APPLY there.
+    const t = spawnAtTerminal(`bash '${SCRIPT}' --target production --only-pending`, { typed: ['APPLY\n'], env });
+    expect(t.status, t.stdout).toBe(0);
+    const replaced = readFileSync(tfLog, 'utf8').split('\n').filter(Boolean)
+      .map((a) => a.replace('--target production --replace ', ''));
+    expect(replaced.sort()).toEqual([
+      'aws_sns_topic_subscription.alarm_email_keyless',
+      'aws_sns_topic_subscription.alarm_ops_alert_keyless[0]',
+    ]);
   });
 });

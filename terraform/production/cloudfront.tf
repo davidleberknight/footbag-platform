@@ -238,11 +238,24 @@ variable "enable_planned_maintenance" {
 
 # =============================================================================
 # CloudFront Distribution
-# Origin: Lightsail static IP (nginx on port 80)
+# Origin: Lightsail static IP (nginx on port 80, or on 443 once
+# enable_origin_https is on)
 # TLS termination at edge using ACM certificate (us-east-1)
 # Maintenance page fallback on 5xx from origin, or for every request while
 # planned maintenance is on
 # =============================================================================
+
+# Set by scripts/set-terraform-gate.sh, which refuses it until the delegation
+# is on Route 53 and the host reports an origin certificate with at least 14
+# days left, and after the apply waits for the distribution to deploy, reads
+# the live origin protocol back and asks the health path through CloudFront.
+# Turning it off returns the hop to plaintext through lightsail_origin_dns,
+# and is refused at plan while close_origin_port_80 is on.
+variable "enable_origin_https" {
+  description = "Switch CloudFront to reach the origin at origin.<domain> over https-only. Set to true only once enable_origin_record is on, scripts/provision-origin-tls.sh has issued the origin certificate and proved nginx serves it on 443, and origin_cert_days_to_expiry reports it."
+  type        = bool
+  default     = false
+}
 
 resource "aws_cloudfront_distribution" "main" {
   count               = var.enable_cloudfront ? 1 : 0
@@ -272,16 +285,19 @@ resource "aws_cloudfront_distribution" "main" {
 
   # ── Origin: Lightsail nginx ───────────────────────────────────────────────
   # CloudFront requires a resolvable DNS hostname; raw IPs are not supported.
-  # Operator points var.lightsail_origin_dns at a real A record (e.g.
-  # origin.footbag.org) that resolves to aws_lightsail_static_ip.web.ip_address.
+  # Until enable_origin_https is on, the origin is var.lightsail_origin_dns over
+  # port 80; once it is on, the origin is origin.<domain>, the name the host's
+  # certificate is issued for, over 443 with TLS 1.2. One gate selects both, so
+  # CloudFront can never ask for TLS from a name no certificate covers, which
+  # it answers with 502. The origin id is what scripts/lib/origin-tls.sh reads.
   origin {
     origin_id   = "lightsail-origin"
-    domain_name = var.lightsail_origin_dns
+    domain_name = var.enable_origin_https ? "origin.${var.domain_name}" : var.lightsail_origin_dns
 
     custom_origin_config {
       http_port              = 80
       https_port             = 443
-      origin_protocol_policy = "http-only" # nginx on Lightsail listens on 80
+      origin_protocol_policy = var.enable_origin_https ? "https-only" : "http-only"
       origin_ssl_protocols   = ["TLSv1.2"]
     }
 
@@ -534,6 +550,16 @@ resource "aws_cloudfront_distribution" "main" {
 
   restrictions {
     geo_restriction { restriction_type = "none" }
+  }
+
+  # The https switch names origin.<domain>, which exists only while
+  # enable_origin_record holds it, so either flag the wrong way round would
+  # point CloudFront at a name nothing answers for.
+  lifecycle {
+    precondition {
+      condition     = !var.enable_origin_https || var.enable_origin_record
+      error_message = "enable_origin_https needs enable_origin_record: CloudFront would reach origin.${var.domain_name}, which exists only while enable_origin_record is on, and answer every visitor with 502."
+    }
   }
 }
 

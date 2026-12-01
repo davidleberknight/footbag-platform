@@ -5808,7 +5808,7 @@ export const outbox = {
   // Send-path smoke poll: one enqueued row watched to its terminal status,
   // with the columns that say where it stopped if it never gets there.
   get selectStatusById() { return db.prepare(`
-    SELECT status, retry_count, last_error, sent_at
+    SELECT status, retry_count, last_error, sent_at, provider_message_id
     FROM outbox_emails WHERE id = ?
   `); },
 
@@ -10082,6 +10082,16 @@ export const mailingListSubscriptions = {
     SELECT status
     FROM mailing_list_subscriptions
     WHERE mailing_list_id = ? AND member_id = ?
+  `); },
+
+  // Every subscription row one member holds, with the bounce detail the
+  // feedback path records, so the operator's suppression proof can confirm each
+  // row moved. Unpaginated: one member holds a row per list at most.
+  get listStatusDetailForMember() { return db.prepare(`
+    SELECT mailing_list_id, status, bounce_detail
+    FROM mailing_list_subscriptions
+    WHERE member_id = ?
+    ORDER BY mailing_list_id
   `); },
 
   get insertSubscription() { return db.prepare(`

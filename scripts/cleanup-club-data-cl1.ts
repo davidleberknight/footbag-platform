@@ -23,6 +23,7 @@
 import BetterSqlite3 from 'better-sqlite3';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import * as path from 'node:path';
+import { productionCopyRefusal } from './lib/production-copy-refusal';
 
 const DEFAULT_DB        = path.resolve(__dirname, '..', 'database', 'footbag.db');
 const DEFAULT_AUDIT_DIR = path.resolve(__dirname, '..', 'out', 'cleanup');
@@ -268,6 +269,11 @@ function main(): number {
   const opts = parseArgs(process.argv.slice(2));
   if (!existsSync(opts.db)) {
     console.error(`ERROR: database not found at ${opts.db}`);
+    return 1;
+  }
+  const refusal = productionCopyRefusal(opts.db, 'cleanup-club-data-cl1.ts');
+  if (refusal) {
+    console.error(`REFUSED: ${refusal}`);
     return 1;
   }
   const db = new BetterSqlite3(opts.db);

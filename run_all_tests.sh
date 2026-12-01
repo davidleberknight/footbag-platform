@@ -1586,16 +1586,24 @@ reclaim_port() {
 }
 
 gate_e2e() {
+  # run_gate calls this with errexit off, so each check's status is collected
+  # here; otherwise the gate's status is the rendered-style check's alone, and a
+  # failing browser test reads PASS.
+  local failed=()
   reclaim_port 3000
   reclaim_port 4001
-  npm run test:e2e
+  npm run test:e2e || failed+=("browser suite")
   # The rendered-style check boots its own throwaway stack on the same ports, so
   # it runs after the browser suite's stack has gone. Read-only here: run on its
   # own, the check lowers its committed baseline as findings are fixed, and a file
   # written mid-run would void this run's verdict.
   reclaim_port 3000
   reclaim_port 4001
-  RENDERED_STYLE_READ_ONLY=1 npm run test:rendered-style
+  RENDERED_STYLE_READ_ONLY=1 npm run test:rendered-style || failed+=("rendered-style check")
+  if (( ${#failed[@]} )); then
+    echo "ERROR: e2e failed: ${failed[*]}" >&2
+    return 1
+  fi
 }
 
 gate_a11y() {

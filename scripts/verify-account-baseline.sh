@@ -516,35 +516,43 @@ check_analyzers "us-west-2" --region us-west-2
 # The detector analyses the trail's management events and the S3 object-level
 # events the trail deliberately does not store, and reports a stopped trail on
 # its own. A detector that exists but is suspended reads as present and watches
-# nothing, so the check is on its status, not on its existence.
-if ! aws_read DETECTOR_ID - "the GuardDuty detector list" guardduty list-detectors \
-  --query 'DetectorIds[0]' --output text; then
+# nothing, so the check is on its status, not on its existence. A detector sees
+# only its own region, so the backup region, which holds the disaster-recovery
+# buckets, is read the same way.
+check_guardduty() {
+local where="$1"; shift
+local region_args=("$@")
+if ! aws_read DETECTOR_ID - "the GuardDuty detector list (${where})" guardduty list-detectors \
+  "${region_args[@]+"${region_args[@]}"}" --query 'DetectorIds[0]' --output text; then
   note "the read did not answer, so the detector was not checked rather than found absent"
 elif [[ -z "$DETECTOR_ID" || "$DETECTOR_ID" == "None" ]]; then
-  fail "no GuardDuty detector in this region"
+  fail "no GuardDuty detector (${where})"
   note "declared in the shared tree behind enable_guardduty; turn it on with"
   note "scripts/apply-account-baseline.sh --enable-guardduty"
-elif ! aws_read DETECTOR_STATUS - "the GuardDuty detector status" guardduty get-detector \
-  --detector-id "$DETECTOR_ID" --query 'Status' --output text; then
+elif ! aws_read DETECTOR_STATUS - "the GuardDuty detector status (${where})" guardduty get-detector \
+  "${region_args[@]+"${region_args[@]}"}" --detector-id "$DETECTOR_ID" --query 'Status' --output text; then
   note "the read did not answer, so the detector's status was not checked"
 elif [[ "$DETECTOR_STATUS" == "ENABLED" ]]; then
-  pass "GuardDuty detector enabled: ${DETECTOR_ID}"
+  pass "GuardDuty detector enabled (${where}): ${DETECTOR_ID}"
   # The last 30 days' cost per feature, so the usage review after the free
   # trial is a line in this report rather than a console visit. S3 protection
   # is the part that scales with traffic; turning it off is a Terraform change
   # to the shared tree's feature list.
-  if aws_read GD_USAGE - "the GuardDuty usage statistics" guardduty get-usage-statistics \
-    --detector-id "$DETECTOR_ID" --usage-statistic-type SUM_BY_FEATURES \
+  if aws_read GD_USAGE - "the GuardDuty usage statistics (${where})" guardduty get-usage-statistics \
+    "${region_args[@]+"${region_args[@]}"}" --detector-id "$DETECTOR_ID" --usage-statistic-type SUM_BY_FEATURES \
     --usage-criteria 'Features=S3_DATA_EVENTS,CLOUD_TRAIL,DNS_LOGS,FLOW_LOGS' \
     --query 'UsageStatistics.SumByFeature[].[Feature,Total.Amount,Total.Unit]' --output text; then
-    note "GuardDuty cost, last 30 days, by feature:"
+    note "GuardDuty cost, last 30 days, by feature (${where}):"
     while IFS=$'\t' read -r gd_feature gd_amount gd_unit; do
       [[ -n "${gd_feature:-}" ]] && note "  ${gd_feature} ${gd_amount} ${gd_unit}"
     done <<<"$GD_USAGE"
   fi
 else
-  fail "GuardDuty detector ${DETECTOR_ID} is ${DETECTOR_STATUS:-in an unreadable state}, not ENABLED"
+  fail "GuardDuty detector ${DETECTOR_ID} (${where}) is ${DETECTOR_STATUS:-in an unreadable state}, not ENABLED"
 fi
+}
+check_guardduty "account region"
+check_guardduty "us-west-2" --region us-west-2
 
 # ── 3b. The audit trail ──────────────────────────────────────────────────────
 #

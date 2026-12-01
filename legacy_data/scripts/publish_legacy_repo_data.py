@@ -45,8 +45,11 @@ Written, public (this checkout):
 
 Refused, with the reason and nothing written: a missing private checkout or
 export table, a cutover date that is absent or not a calendar date, an export
-table carrying a stored-credential column, and a member whose tier standing at
-the cutover date no derived flag covers (a wrong tier is silent downstream).
+table carrying a stored-credential column, a member whose tier standing at
+the cutover date no derived flag covers (a wrong tier is silent downstream),
+and a vote that has closed when neither record holds its final counts: the
+export's ifpa dump was taken before the close, and the secretary's capture
+holds no rows for it.
 
 The cutover date is the moment annual memberships are measured against. It is
 always given explicitly, never taken from the day the script runs, so the
@@ -946,7 +949,72 @@ def _csv_text(rows: list[dict], fields: list[str]) -> str:
     return out.getvalue()
 
 
-def vote_tallies(export: Path, private: Path) -> tuple[str, str, dict]:
+# The dump of the legacy ifpa module, which holds the elections and the ballots,
+# as the refresh manifest names it.
+IFPA_SOURCE = 'ifpa/backups/latest.sql'
+# The latest UTC offset any time zone uses. The manifest records the dump time
+# as the legacy host's wall clock with no zone, so reading it as this offset
+# gives the earliest instant it could name: a guard that asks whether the dump
+# came after a vote closed can then only refuse more often, never less.
+EARLIEST_ZONE_OFFSET_SECONDS = 14 * 3600
+
+
+def ifpa_dump_epoch(export: Path) -> tuple[int | None, str]:
+    """The earliest instant the export's ifpa dump could have been taken, and the
+    dump time as the manifest records it. A row naming several dump times (one per
+    table) is as early as its earliest. None when no dump time is recorded, or
+    when any of them cannot be read, since the unreadable one may be the earliest."""
+    path = export / 'REFRESH_MANIFEST.tsv'
+    for line in path.read_text(encoding='utf-8').splitlines():
+        cols = line.split('\t')
+        if cols[0] != IFPA_SOURCE or len(cols) <= 4:
+            continue
+        stamps = []
+        for text in cols[4].split(';'):
+            try:
+                stamps.append((int(datetime.strptime(text.strip(), '%Y-%m-%d %H:%M:%S')
+                                   .replace(tzinfo=timezone.utc).timestamp()), text.strip()))
+            except ValueError:
+                return None, ''
+        earliest, shown = min(stamps)
+        return earliest - EARLIEST_ZONE_OFFSET_SECONDS, shown
+    return None, ''
+
+
+def refuse_uncovered_closed_elections(export: Path, capture: dict, now: int) -> None:
+    """Refuse an export that lacks a closed election's final ballots when the
+    capture does not hold its counts either. An election is closed once its
+    recorded deadline, the last second a ballot was accepted, has passed. The
+    export lacks its final ballots when its ifpa dump could have been taken at or
+    before that deadline. The capture covers an election when it holds any row
+    for it. Either record alone is enough: the export, when it was dumped after
+    the close, or the capture, the secretary's reading of the result page."""
+    captured = {vote_id for vote_id, _, _ in capture}
+    dumped_at, dump_text = ifpa_dump_epoch(export)
+    gaps = []
+    for election in read_table(export, 'ifpa/ifpa_elections.csv'):
+        election_id = election['ElectionID'].strip()
+        try:
+            deadline = int(election['ElectionDeadline'])
+        except ValueError:
+            raise Refused(f'election {election_id} records no readable deadline '
+                          f'({election["ElectionDeadline"]!r}), so whether its vote has '
+                          'closed is unknown. Re-run the refresh on a complete export.') from None
+        if deadline >= now or election_id in captured:
+            continue
+        if dumped_at is not None and dumped_at > deadline:
+            continue
+        closed = datetime.fromtimestamp(deadline, timezone.utc).strftime('%Y-%m-%d %H:%M')
+        taken = dump_text if dumped_at is not None else 'its dump time is not recorded'
+        gaps.append(f'election {election_id} ("{election["ElectionTitle"].strip()}") closed '
+                    f'{closed} UTC, after this export was taken ({taken}), and the vote '
+                    'capture holds no rows for it, so its final counts are in neither.')
+    if gaps:
+        raise Refused(' '.join(gaps) + " Use the legacy webmaster's final export, or add the "
+                      'saved result page to the capture, and re-run.')
+
+
+def vote_tallies(export: Path, private: Path, now: int) -> tuple[str, str, dict]:
     """The IFPA vote tallies derived from the ballot rows, and their
     reconciliation against the application's stored totals and the live-site
     capture, as CSV text, plus the counts the report states.
@@ -960,7 +1028,9 @@ def vote_tallies(export: Path, private: Path) -> tuple[str, str, dict]:
     for row in read_table(export, 'ifpa/ifpa_issue_votes.csv'):
         counts[(row['VoteIssueID'], int(row['VoteIndex']))] += 1
     issues = {r['IssueID']: r for r in read_table(export, 'ifpa/ifpa_issues.csv')}
-    tallies, reconciliation = build_tally_rows(counts, issues, read_capture(private))
+    capture = read_capture(private)
+    refuse_uncovered_closed_elections(export, capture, now)
+    tallies, reconciliation = build_tally_rows(counts, issues, capture)
     stats = {
         'ballots': sum(counts.values()),
         'numbered': sum(1 for r in reconciliation if r['answer_index'] != 0),
@@ -1176,9 +1246,14 @@ IFPA voting record that outlives the legacy site.
 """
 
 
-def build(private: Path, mirror: Path, cutover_date: str | None) -> tuple[dict, dict]:
+def build(private: Path, mirror: Path, cutover_date: str | None,
+          now: int | None = None) -> tuple[dict, dict]:
     """Every output as (private files, public files), path -> text. Builds all
-    of it before anything is written, so a refusal leaves no partial publish."""
+    of it before anything is written, so a refusal leaves no partial publish.
+    `now` is the moment a vote counts as closed against, the run's own clock
+    unless a caller fixes it."""
+    if now is None:
+        now = int(datetime.now(timezone.utc).timestamp())
     epoch = cutover_epoch(cutover_date)
     export = private / EXPORT_DIR
     members = read_table(export, 'members/members.csv')
@@ -1196,7 +1271,7 @@ def build(private: Path, mirror: Path, cutover_date: str | None) -> tuple[dict, 
         export, private / CUSTODY_TREE_REL, not_for_capture(private / RULINGS_REL))
     events = approved_event_ids(export)
     exclusions = crawl_exclusions(export, opened_by_ruling(private / RULINGS_REL))
-    tallies_csv, reconciliation_csv, tally_stats = vote_tallies(export, private)
+    tallies_csv, reconciliation_csv, tally_stats = vote_tallies(export, private, now)
     publish = private / PUBLISH_DIR
     stamp = {
         'refresh_live_head': provenance['live_head'],

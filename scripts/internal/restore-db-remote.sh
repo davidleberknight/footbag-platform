@@ -21,6 +21,7 @@
 # outage, while one that fails before it is a no-op. The snapshot is downloaded,
 # decompressed and integrity-checked while the site is still serving, and only a
 # snapshot that passed is allowed to reach the point where anything is replaced.
+# On production that includes refusing a snapshot that is a copy of production.
 #
 # The database in place is copied aside first, and the WAL is folded into it
 # before that copy is taken. A copy of the main file alone would omit committed
@@ -44,6 +45,11 @@
 #                  the backup timer and the service are never touched. A drill
 #                  that cannot read the members or payments it restored fails,
 #                  because a restore nobody can query is not a restore.
+#   AUDIT_SINCE    drill only: a UTC time (YYYY-MM-DDTHH:MM:SSZ). The drill
+#                  fails unless the restored copy holds an audit row at or
+#                  after it, which proves the snapshot was taken after that.
+#   AUDIT_ACTION   drill only, with AUDIT_SINCE: the action_type that row must
+#                  carry.
 #   PRE_FLIP       1 for a cutover rollback: after the snapshot is in place and
 #                  before the erasure replay, pause payments and outbound mail on
 #                  the restored copy, and refuse to serve it when either does not
@@ -221,24 +227,14 @@ run_erasure_replay() {
   (( replay_status == 0 )) && grep -qx 'erasure-replay: ok' <<<"$replay_out"
 }
 
-# The same readiness probe the code deploy polls after its restart: systemd
-# reporting the unit active says only that compose was started, and the app
-# answering its readiness route from inside the web container is what says the
-# restored database is being served. Up to about twenty seconds.
-wait_until_ready() {
-  local _i
-  for _i in 1 2 3 4 5 6 7 8 9 10; do
-    if systemctl is-active --quiet footbag.service \
-       && docker compose --env-file "${ENV_PATH}" \
-            -f "${COMPOSE_DIR}/docker-compose.yml" \
-            -f "${COMPOSE_DIR}/docker-compose.prod.yml" \
-            exec -T web wget -qO- --timeout=3 http://localhost:3000/health/ready >/dev/null 2>&1 </dev/null; then
-      return 0
-    fi
-    sleep 2
-  done
-  return 1
-}
+# The readiness wait every half that starts the stack shares, sent ahead of this
+# one (scripts/lib/stack-readiness-remote.sh): systemd reporting the unit active
+# says only that compose was started; every container running and healthy, and
+# the app answering its readiness route from inside the web container, is what
+# says the restored database is being served. stack_stop_failed, from the same
+# library, stops a stack that did not come up.
+STACK_COMPOSE=(docker compose --env-file "${ENV_PATH}"
+  -f "${COMPOSE_DIR}/docker-compose.yml" -f "${COMPOSE_DIR}/docker-compose.prod.yml")
 
 # Starts footbag.service, and marks the failure with systemd's own last line
 # when it will not start, so a restart that did not happen is never reported
@@ -247,42 +243,11 @@ start_service() {
   local out=""
   if ! out="$(systemctl start footbag 2>&1)"; then
     crr_error "footbag.service did not start: ${out##*$'\n'}"
-    stop_failed_stack
+    stack_stop_failed
     return 1
   fi
   [[ -n "$out" ]] && printf '%s\n' "$out"
   return 0
-}
-
-# After a start that failed or never reported ready: names each container that
-# is not running and healthy, so the report says which one to look at, then
-# stops the stack. Every service carries restart: unless-stopped, so a
-# container that cannot come up would otherwise be restarted without limit,
-# holding a small host's CPU and memory while the site is down anyway. Stop,
-# not down, keeps each container and its log for the operator to read; the
-# site serves the maintenance page and the container monitor keeps reporting
-# the stack unhealthy until it is fixed.
-stop_failed_stack() {
-  local listing="" svc state health out=""
-  listing="$(docker compose --env-file "${ENV_PATH}" \
-      -f "${COMPOSE_DIR}/docker-compose.yml" -f "${COMPOSE_DIR}/docker-compose.prod.yml" \
-      ps --all --format '{{.Service}} {{.State}} {{.Health}}' 2>&1 </dev/null)" || listing=""
-  if [[ -z "$listing" ]]; then
-    crr_error "compose lists no containers at all after the failed start"
-  else
-    while read -r svc state health; do
-      [[ -n "$svc" ]] || continue
-      if [[ "$state" != "running" || ( -n "$health" && "$health" != "healthy" ) ]]; then
-        crr_error "container ${svc} is ${state}${health:+ (${health})}; its log is in docker logs on the host"
-      fi
-    done <<<"$listing"
-  fi
-  echo "== Stopping the stack so a failing container is not restarted without limit" >&2
-  if ! out="$(docker compose --env-file "${ENV_PATH}" \
-        -f "${COMPOSE_DIR}/docker-compose.yml" -f "${COMPOSE_DIR}/docker-compose.prod.yml" \
-        stop --timeout 30 2>&1 </dev/null)"; then
-    crr_error "stopping the stack after the failed start failed, so Docker may still be restarting a container: ${out##*$'\n'}"
-  fi
 }
 
 # ── Resume: finish a restore whose erasure replay did not complete ───────────
@@ -312,10 +277,10 @@ if [[ "${RESUME_ERASURE_REPLAY:-0}" == "1" ]]; then
   declare_restore || true
   echo "== Starting the service"
   start_service || exit 1
-  if ! wait_until_ready; then
-    crr_error "the service did not report ready within ~20s. The erasures are re-applied and backups resume; inspect it with scripts/host-diagnostics.sh."
+  if ! stack_wait_ready; then
+    crr_error "the service did not become ready (${STACK_READY_REASON}). The erasures are re-applied and backups resume; inspect it with scripts/host-diagnostics.sh."
     systemctl status footbag --no-pager -l >&2 || true
-    stop_failed_stack
+    stack_stop_failed
     exit 1
   fi
   echo ""
@@ -407,6 +372,43 @@ if [[ "$integrity" != "ok" ]]; then
   exit 1
 fi
 
+# A copy of production never stands in for production. A copy has every
+# credential and payment-provider identifier stripped, so putting one in place on
+# the production host, or drilling one there, is never a recovery of production's
+# data. Refused with no override, before anything is stopped, and so is a
+# snapshot whose copy marker cannot be read. Below production a copy is exactly
+# what a host is meant to hold.
+if [[ "${FOOTBAG_ENV:-}" == "production" ]]; then
+  if ! copy_mark="$(sqlite3 -readonly "${work}/snapshot.db" \
+      "SELECT COUNT(*) FROM system_config WHERE config_key = 'production_copy';" 2>&1)" \
+     || [[ ! "$copy_mark" =~ ^[0-9]+$ ]]; then
+    crr_error "could not read whether the snapshot is a copy of production (${copy_mark}). Nothing was stopped and nothing was changed."
+    exit 1
+  fi
+  if (( copy_mark > 0 )); then
+    crr_error "the snapshot is a copy of production, not one of production's own snapshots, and a copy is never restored onto production. Nothing was stopped and nothing was changed."
+    exit 1
+  fi
+fi
+
+# The other direction: a run installing a copy of production on staging
+# (restore-db.sh --production-copy) accepts only a database the copy builder
+# marked. Anything else fetched from production's bucket would be production's
+# own data, credentials included, so it is refused before anything is stopped,
+# and so is a database whose marker cannot be read.
+if [[ "${PRODUCTION_COPY:-0}" == 1 ]]; then
+  if ! copy_mark="$(sqlite3 -readonly "${work}/snapshot.db" \
+      "SELECT COUNT(*) FROM system_config WHERE config_key = 'production_copy';" 2>&1)" \
+     || [[ ! "$copy_mark" =~ ^[0-9]+$ ]]; then
+    crr_error "could not read whether the object is a copy of production (${copy_mark}). Nothing was stopped and nothing was changed."
+    exit 1
+  fi
+  if (( copy_mark == 0 )); then
+    crr_error "the object is not a copy of production (no production_copy row); an unstripped database never reaches staging. Nothing was changed."
+    exit 1
+  fi
+fi
+
 # Reported, not judged. A row count this script decided was "too low" would be a
 # guess about which snapshot the operator meant; a row count they can read is
 # the thing that tells them whether this is the one.
@@ -427,6 +429,30 @@ counts_for() {
 }
 
 echo "    snapshot integrity ok"
+
+# Two more facts about the snapshot, reported and never blocking: a restore must
+# work when it is needed, and the database it replaces may be worse. A broken
+# foreign key is not corruption, so the integrity check above passes it, and it
+# surfaces later as a read returning nothing. A ledger behind the release means
+# the code now running reads migrations the restored data has not had.
+fk_rows="$(sqlite3 -readonly "${work}/snapshot.db" 'PRAGMA foreign_key_check;' 2>&1)" || fk_rows="check-failed: ${fk_rows}"
+if [[ -z "$fk_rows" ]]; then
+  echo "    snapshot foreign keys ok"
+else
+  crr_warn "the snapshot's foreign-key check reported: $(printf '%s\n' "$fk_rows" | head -n 3 | tr '\n' ' ')"
+fi
+if [[ -n "${RELEASE_MIGRATIONS:-}" ]]; then
+  ledger_rc=0
+  ledger_gaps="$(release_ledger_gaps "${work}/snapshot.db" "$RELEASE_MIGRATIONS")" || ledger_rc=$?
+  if (( ledger_rc != 0 )); then
+    crr_warn "could not read the snapshot's migration ledger, so whether it carries this release's migrations is unknown"
+  elif [[ -n "$ledger_gaps" ]]; then
+    crr_warn "the snapshot is behind this release's migrations ($(printf '%s\n' "$ledger_gaps" | tr '\n' ' ')): the code now running reads changes the restored data has not had; apply them with scripts/deploy-migrate.sh"
+  else
+    echo "    snapshot ledger carries every migration of this release"
+  fi
+fi
+
 echo "    snapshot contents:  $(counts_for "${work}/snapshot.db")"
 echo "    database in place:  $(counts_for "$DB_FILE")"
 
@@ -445,6 +471,28 @@ if [[ "$DRILL" == "1" ]]; then
     exit 1
   fi
   IFS='|' read -r drill_members drill_payments drill_newest <<<"$drill_row"
+  # A named row the caller knows was written at or after a time: proof that
+  # this snapshot was taken after it, not only that some snapshot restores.
+  # Both values are held to strict shapes before they reach the query.
+  drill_audit=""
+  if [[ -n "${AUDIT_SINCE:-}" ]]; then
+    if [[ ! "$AUDIT_SINCE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] \
+        || [[ -n "${AUDIT_ACTION:-}" && ! "$AUDIT_ACTION" =~ ^[a-z][a-z0-9_.]*$ ]]; then
+      crr_error "restore drill FAILED: the audit check was sent a time '${AUDIT_SINCE}' or an action '${AUDIT_ACTION:-}' of the wrong shape"
+      exit 1
+    fi
+    audit_filter="julianday(occurred_at) >= julianday('${AUDIT_SINCE}')"
+    [[ -n "${AUDIT_ACTION:-}" ]] && audit_filter+=" AND action_type = '${AUDIT_ACTION}'"
+    drill_audit="$(sqlite3 -readonly "${work}/snapshot.db" "SELECT COUNT(*) FROM audit_entries WHERE ${audit_filter};" 2>&1)" || drill_audit="unreadable: ${drill_audit}"
+    if [[ ! "$drill_audit" =~ ^[0-9]+$ ]]; then
+      crr_error "restore drill FAILED: the restored database did not answer the audit check: ${drill_audit##*$'\n'}"
+      exit 1
+    fi
+    if (( drill_audit == 0 )); then
+      crr_error "restore drill FAILED: s3://${BUCKET}/${SNAPSHOT_KEY} holds no ${AUDIT_ACTION:-audit} row at or after ${AUDIT_SINCE}, so it was taken before that row was written. Newest audit row: ${drill_newest}."
+      exit 1
+    fi
+  fi
   echo ""
   echo "======================================================================"
   echo "  RESTORE DRILL PASSED on $(hostname)"
@@ -453,6 +501,7 @@ if [[ "$DRILL" == "1" ]]; then
   echo "  Members:       ${drill_members}"
   echo "  Payments:      ${drill_payments}"
   echo "  Newest audit:  ${drill_newest}"
+  [[ -n "$drill_audit" ]] && echo "  Audit since:   ${drill_audit} ${AUDIT_ACTION:-audit} row(s) at or after ${AUDIT_SINCE}"
   echo "  Elapsed:       ${SECONDS}s"
   echo "  The live database and the service were not touched; the scratch copy"
   echo "  is shredded as this exits."
@@ -600,16 +649,26 @@ previous_database_back() {
   fi
 }
 
-# The sidecars belong to the file being replaced, and a WAL left beside a
-# different database is how a restore turns into corruption.
-rm -f "$DB_FILE" "${DB_FILE}-wal" "${DB_FILE}-shm"
-if ! cp -a "${work}/snapshot.db" "$DB_FILE"; then
-  crr_error "could not put the snapshot in place. The database that was here is intact at ${superseded}; putting it back and restarting."
-  rm -f "$DB_FILE" "${DB_FILE}-wal" "${DB_FILE}-shm"
-  if ! cp -a "$superseded" "$DB_FILE"; then
-    crr_error "restoring the previous database ALSO failed. It is intact at ${superseded} and must be put back by hand before the site is used."
-    exit 1
+# Puts a file in place as the database: copied beside it first and renamed over
+# it, so the database in place is never removed before its replacement is
+# whole, and a copy that fails leaves it where it was. The sidecars belong to
+# the file being replaced, and a WAL left beside a different database is how a
+# restore turns into corruption, so they go just before the rename.
+swap_in() {
+  local incoming="${DB_FILE}.incoming.$$"
+  if ! cp -a "$1" "$incoming"; then
+    rm -f "$incoming"
+    return 1
   fi
+  rm -f "${DB_FILE}-wal" "${DB_FILE}-shm"
+  if ! mv -f "$incoming" "$DB_FILE"; then
+    rm -f "$incoming"
+    return 1
+  fi
+}
+
+if ! swap_in "${work}/snapshot.db"; then
+  crr_error "could not put the snapshot in place. The database that was here is still in place, and a copy of it is at ${superseded}; restarting."
   previous_database_back
   exit 1
 fi
@@ -623,8 +682,7 @@ chmod 600 "$DB_FILE"
 # The snapshot is in place but cannot be served: the previous database goes back
 # and the run ends. The caller has already marked why.
 put_previous_back_and_exit() {
-  rm -f "$DB_FILE" "${DB_FILE}-wal" "${DB_FILE}-shm"
-  if ! cp -a "$superseded" "$DB_FILE"; then
+  if ! swap_in "$superseded"; then
     crr_error "putting the previous database back ALSO failed. It is intact at ${superseded} and must be restored by hand before the service is used."
     exit 1
   fi
@@ -700,10 +758,10 @@ start_service || exit 1
 # Old copies are pruned only once the restored database is being served: a
 # restore that has not come up is one whose operator may still need every copy
 # on the host, including the ones a week old.
-if ! wait_until_ready; then
-  crr_error "the service did not report ready within ~20s. The restored database is in place with its erasures re-applied, and backups resume. The database it replaced is at ${superseded}. Inspect the service with scripts/host-diagnostics.sh; no old copies were pruned."
+if ! stack_wait_ready; then
+  crr_error "the service did not become ready (${STACK_READY_REASON}). The restored database is in place with its erasures re-applied, and backups resume. The database it replaced is at ${superseded}. Inspect the service with scripts/host-diagnostics.sh; no old copies were pruned."
   systemctl status footbag --no-pager -l >&2 || true
-  stop_failed_stack
+  stack_stop_failed
   exit 1
 fi
 

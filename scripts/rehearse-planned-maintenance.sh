@@ -154,6 +154,13 @@ if [[ "$ASSUME_YES" == "yes" && "$SYNTHETIC" -eq 0 ]]; then
   exit 2
 fi
 
+# One closing report from here on: every refusal, every unmet expectation and a
+# window left up are listed once at the end. Sourced after the usage checks, so
+# they keep their plain exits; the library owns the exit and signal traps, so
+# the restore below is a registered cleanup.
+# shellcheck source=lib/closing-report.sh
+source "$REPO_ROOT/scripts/lib/closing-report.sh"
+
 TF_DIR="terraform/${TARGET}"
 TFVAR_NAME="enable_planned_maintenance"
 
@@ -161,7 +168,7 @@ TFVAR_NAME="enable_planned_maintenance"
 
 TFVARS_PATH="${TFVARS_OVERRIDE:-$TF_DIR/terraform.tfvars}"
 if [[ ! -f "$TFVARS_PATH" ]]; then
-  echo "ERROR: no values file at $TFVARS_PATH." >&2
+  cr_error "no values file at $TFVARS_PATH."
   echo "       Each environment's terraform.tfvars is a symlink into the" >&2
   echo "       maintainers' private operations checkout. Without that checkout" >&2
   echo "       the link dangles and nothing here can be planned or applied." >&2
@@ -183,12 +190,12 @@ read_flag() {
 
 CURRENT="$(read_flag "$TFVARS_PATH")"
 if [[ -z "$CURRENT" ]]; then
-  echo "ERROR: no $TFVAR_NAME assignment in $TFVARS_PATH." >&2
+  cr_error "no $TFVAR_NAME assignment in $TFVARS_PATH."
   echo "       Add one rather than letting this script invent the line." >&2
   exit 1
 fi
 if [[ "$CURRENT" != "false" ]]; then
-  echo "ERROR: $TFVAR_NAME already reads \"$CURRENT\"." >&2
+  cr_error "$TFVAR_NAME already reads \"$CURRENT\"."
   echo "       This run restores what it changed and nothing else. A flag that" >&2
   echo "       is already true may be true on purpose, and turning it off here" >&2
   echo "       would end someone else's window. Settle that first." >&2
@@ -214,7 +221,7 @@ cleanup() {
   # nothing beyond it.
   if [[ -n "$ORIGINAL_TFVARS" && -f "$TFVARS_PATH" ]]; then
     if [[ "$(read_flag "$TFVARS_PATH")" != "$CURRENT" ]]; then
-      printf '%s' "$ORIGINAL_TFVARS" > "$TFVARS_PATH"
+      printf '%s' "$ORIGINAL_TFVARS" | tfvars_replace "$TFVARS_PATH"
       echo "  values file restored to $TFVAR_NAME = $CURRENT" >&2
     fi
   fi
@@ -223,6 +230,7 @@ cleanup() {
   # and only an apply brings it back. This run will not apply unattended, so it
   # says so instead, as loudly as it can.
   if (( WINDOW_APPLIED == 1 && CYCLE_COMPLETE == 0 )); then
+    cr_error "production is still serving the maintenance page: this run put the window up and did not take it down"
     echo "" >&2
     echo "########################################################################" >&2
     echo "## PRODUCTION IS STILL SERVING THE MAINTENANCE PAGE." >&2
@@ -239,7 +247,7 @@ cleanup() {
   fi
   return 0
 }
-trap cleanup EXIT INT TERM
+cr_cleanup cleanup
 
 ORIGINAL_TFVARS="$(cat "$TFVARS_PATH")"
 
@@ -252,10 +260,10 @@ if [[ "$SYNTHETIC" -eq 0 ]]; then
   # The read below discards its own stderr, so a dead credential would arrive
   # here as an empty domain and be reported as an uninitialised tree. A
   # synthetic run reaches no account.
-  aws_profile_ensure || exit 1
+  aws_profile_ensure || cr_die "no AWS identity is available for the terraform output read; nothing changed"
   DOMAIN="$(terraform -chdir="$TF_DIR" output -raw cloudfront_domain 2>/dev/null || true)"
   if [[ -z "$DOMAIN" || "$DOMAIN" == "null" ]]; then
-    echo "ERROR: could not read the distribution domain from terraform output." >&2
+    cr_error "could not read the distribution domain from terraform output."
     echo "       Initialise the tree first." >&2
     exit 1
   fi
@@ -272,7 +280,7 @@ PAGE_PATHS=(/ /events /freestyle/tricks)
 PASS=0
 FAIL=0
 pass() { printf '  ok    %s\n' "$1"; PASS=$((PASS + 1)); }
-fail() { printf '  FAIL  %s\n' "$1"; FAIL=$((FAIL + 1)); }
+fail() { printf '  FAIL  %s\n' "$1"; FAIL=$((FAIL + 1)); cr_error "$1"; }
 
 # Status and body together. Status alone is not the outcome: an empty bucket
 # answers 403 and CloudFront hands that status straight to the viewer, and a
@@ -288,20 +296,18 @@ fetch_body() {
 # reworded page cannot leave this check asserting text that no longer exists.
 PAGE_SOURCE="$TF_DIR/maintenance-page/maintenance.html"
 if [[ ! -f "$PAGE_SOURCE" ]]; then
-  echo "ERROR: no page source at $PAGE_SOURCE." >&2
-  exit 1
+  cr_die "no page source at $PAGE_SOURCE."
 fi
 PAGE_MARKER="$(sed -n 's/.*<h1>\(.*\)<\/h1>.*/\1/p' "$PAGE_SOURCE" | head -1)"
 if [[ -z "$PAGE_MARKER" ]]; then
-  echo "ERROR: could not read a heading out of $PAGE_SOURCE to verify against." >&2
-  exit 1
+  cr_die "could not read a heading out of $PAGE_SOURCE to verify against."
 fi
 
 run_apply() {
   echo ""
   echo "-- apply: $TARGET --"
   if ! "$APPLY_CMD" --target "$TARGET"; then
-    echo "ERROR: the apply failed." >&2
+    cr_error "the apply failed."
     return 1
   fi
   return 0
@@ -321,9 +327,8 @@ write_flag() {
     }
     { print }
   ' "$TFVARS_PATH" > "$tmp"
-  # Written through the symlink with cat, never mv: mv replaces the link itself
-  # and the values file stops resolving into the private checkout.
-  cat "$tmp" > "$TFVARS_PATH"
+  # Replaced atomically: the new file lands whole or not at all, and the link into the private checkout is kept.
+  tfvars_replace "$TFVARS_PATH" < "$tmp"
 }
 
 # ── Precondition: the page is actually in the bucket ─────────────────────────
@@ -352,7 +357,7 @@ echo ""
 echo "-- precondition: the page object is in place --"
 PAGE_STATUS="$(fetch_status "$PAGE_PATH")"
 if [[ "$PAGE_STATUS" != "200" ]]; then
-  echo "ERROR: $PAGE_PATH answered $PAGE_STATUS, expected 200." >&2
+  cr_error "$PAGE_PATH answered $PAGE_STATUS, expected 200."
   echo "       The page object is not in the bucket, so raising the window would" >&2
   echo "       serve the storage service's error on every path instead of the" >&2
   echo "       branded page. Terraform places the object; run the apply first:" >&2
@@ -372,8 +377,7 @@ echo "it counts the window's own 503s and cannot tell them from an outage. It"
 echo "clears through its own OK action when the window comes down."
 echo ""
 if ! confirm_from_tty "Type APPLY to raise the maintenance window on ${TARGET}: " "APPLY"; then
-  echo "Aborted: nothing changed." >&2
-  exit 1
+  cr_die "Aborted: nothing changed."
 fi
 
 write_flag true
@@ -410,8 +414,7 @@ fi
 echo ""
 echo "-- taking the window down --"
 if ! confirm_from_tty "Type APPLY to return ${TARGET} to normal service: " "APPLY"; then
-  echo "Refused to take the window down. Production is still serving the page." >&2
-  exit 1
+  cr_die "Refused to take the window down. Production is still serving the page."
 fi
 
 write_flag false
@@ -433,8 +436,9 @@ echo ""
 echo "  passed: ${PASS}   failed: ${FAIL}"
 if [[ "$FAIL" -gt 0 ]]; then
   echo "GATE: PLANNED-MAINTENANCE FAIL: ${FAIL} expectation(s) unmet"
-  exit 1
+  cr_finish
 fi
 echo "GATE: PLANNED-MAINTENANCE PASS: the window raised, served the branded page"
 echo "      on every page path, and came down again with the flag back to false."
-exit 0
+cr_proved "the window raised, served the branded page on every page path, and came down again with the flag back to false"
+cr_finish

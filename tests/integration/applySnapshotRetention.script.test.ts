@@ -41,11 +41,13 @@ let tmpDir: string;
 let awsStub: string;
 let tfStub: string;
 let callLog: string;
+let applyStub: string;
 
 beforeAll(() => {
   tmpDir = mkdtempSync(join(tmpdir(), 'footbag-test-retention-'));
   awsStub = join(tmpDir, 'aws-stub.sh');
   tfStub = join(tmpDir, 'terraform-stub.sh');
+  applyStub = join(tmpDir, 'terraform-apply-stub.sh');
   callLog = join(tmpDir, 'calls.log');
 });
 
@@ -260,13 +262,24 @@ function writeTerraformStub(
   chmodSync(tfStub, 0o755);
 }
 
+/** A stand-in for scripts/terraform-apply.sh, logged to the same call log. */
+function writeApplyStub(exitCode: number): void {
+  writeFileSync(
+    applyStub,
+    `#!/usr/bin/env bash\necho "terraform-apply.sh $*" >> "${callLog}"\nexit ${exitCode}\n`,
+  );
+  chmodSync(applyStub, 0o755);
+}
+
 function run(args: string[], withStubs = true): RunResult {
   rmSync(callLog, { force: true });
   // The run settles and proves its identity before it plans or applies.
   const env: NodeJS.ProcessEnv = { ...process.env, ...awsIdentityStubEnv(tmpDir) };
   if (withStubs) {
+    if (!existsSync(applyStub)) writeApplyStub(0);
     env.RETENTION_AWS_BIN = awsStub;
     env.RETENTION_TERRAFORM_BIN = tfStub;
+    env.RETENTION_TERRAFORM_APPLY = applyStub;
   }
   const result = spawnSync('bash', [SCRIPT, ...args], {
     cwd: process.cwd(),
@@ -342,14 +355,14 @@ describe('apply-snapshot-retention.sh: the generation-history gate', () => {
     expect(res.exitCode).toBe(1);
     expect(res.stderr).toMatch(/REFUSING: the promoted generations do not hold history yet/);
     expect(res.stderr).toMatch(/collapse from a month to two days/);
-    expect(calls()).not.toMatch(/terraform .*plan/);
+    expect(calls()).not.toMatch(/terraform-apply\.sh --target/);
   });
 
   it('refuses when the hourly generation is empty', () => {
     writeAwsStub(0, 5);
     const res = run(['--target', 'production', '--yes']);
     expect(res.exitCode).toBe(1);
-    expect(calls()).not.toMatch(/terraform .*plan/);
+    expect(calls()).not.toMatch(/terraform-apply\.sh --target/);
   });
 
   it('says a stalled producer looks the same, so the wait is not assumed to end', () => {
@@ -368,14 +381,14 @@ describe('apply-snapshot-retention.sh: the generation-history gate', () => {
     const res = run(['--target', 'production', '--from-step', '2', '--yes']);
     expect(res.exitCode).toBe(1);
     expect(res.stderr).toMatch(/REFUSING: the promoted generations do not hold history yet/);
-    expect(calls()).not.toMatch(/terraform .*plan/);
+    expect(calls()).not.toMatch(/terraform-apply\.sh --target/);
   });
 
   it('proceeds to the plan once both generations hold history', () => {
     writeAwsStub(2, 2);
     const res = run(['--target', 'production', '--yes']);
     expect(res.exitCode).toBe(0);
-    expect(calls()).toMatch(/terraform .*plan/);
+    expect(calls()).toMatch(/terraform-apply\.sh --target/);
   });
 
   it('says the generation counts are unknown when the listing cannot be read, never zero', () => {
@@ -392,7 +405,7 @@ describe('apply-snapshot-retention.sh: the generation-history gate', () => {
     expect(res.stdout).toMatch(/hourly\/ holds: unknown/);
     expect(res.stdout).toMatch(/daily\/ {2}holds: unknown/);
     expect(res.stderr).toMatch(/REFUSING: could not read how much history the promoted generations hold/);
-    expect(calls()).not.toMatch(/terraform .*plan/);
+    expect(calls()).not.toMatch(/terraform-apply\.sh --target/);
   });
 
   it('refuses a populated hourly/ whose newest promotion is older than the cadence', () => {
@@ -404,7 +417,7 @@ describe('apply-snapshot-retention.sh: the generation-history gate', () => {
     expect(res.exitCode).toBe(1);
     expect(res.stderr).toMatch(/REFUSING: both generations hold history, but it has stopped being added to/);
     expect(res.stderr).toMatch(/newest hourly\/ object: 9h old \(allowed: 3h\)/);
-    expect(calls()).not.toMatch(/terraform .*plan/);
+    expect(calls()).not.toMatch(/terraform-apply\.sh --target/);
   });
 
   it('refuses a stale daily/ as well, not only a stale hourly/', () => {
@@ -412,7 +425,7 @@ describe('apply-snapshot-retention.sh: the generation-history gate', () => {
     const res = run(['--target', 'production', '--yes']);
     expect(res.exitCode).toBe(1);
     expect(res.stderr).toMatch(/newest daily\/  object: 100h old \(allowed: 48h\)/);
-    expect(calls()).not.toMatch(/terraform .*plan/);
+    expect(calls()).not.toMatch(/terraform-apply\.sh --target/);
   });
 
   it('tolerates one missed promotion in each generation, so a late run is not a stall', () => {
@@ -421,7 +434,7 @@ describe('apply-snapshot-retention.sh: the generation-history gate', () => {
     writeAwsStub(2, 2, { hourlyAgeHours: 3, dailyAgeHours: 48 });
     const res = run(['--target', 'production', '--yes']);
     expect(res.exitCode).toBe(0);
-    expect(calls()).toMatch(/terraform .*plan/);
+    expect(calls()).toMatch(/terraform-apply\.sh --target/);
   });
 
   it('refuses rather than guesses when the promotion timestamps cannot be read', () => {
@@ -429,7 +442,7 @@ describe('apply-snapshot-retention.sh: the generation-history gate', () => {
     const res = run(['--target', 'production', '--yes']);
     expect(res.exitCode).toBe(1);
     expect(res.stderr).toMatch(/could not establish how old the newest promoted snapshots are/);
-    expect(calls()).not.toMatch(/terraform .*plan/);
+    expect(calls()).not.toMatch(/terraform-apply\.sh --target/);
   });
 
   it('reads the age from the whole prefix, not from the two keys the count caps at', () => {
@@ -452,37 +465,38 @@ describe('apply-snapshot-retention.sh: the generation-history gate', () => {
     writeAwsStub(2, 2);
     run(['--target', 'production', '--yes']);
     const log = calls();
-    const planAt = log.indexOf('terraform -chdir');
+    const planAt = log.indexOf('terraform-apply.sh --target');
     expect(log).toMatch(/hourly\//);
     expect(log).toMatch(/daily\//);
-    expect(log.indexOf('hourly/')).toBeLessThan(log.lastIndexOf('plan'));
     expect(planAt).toBeGreaterThan(-1);
+    expect(log.indexOf('hourly/')).toBeLessThan(planAt);
+    expect(log.indexOf('daily/')).toBeLessThan(planAt);
   });
 });
 
-describe('apply-snapshot-retention.sh: the saved plan', () => {
-  it('applies the plan file it wrote, rather than replanning at apply time', () => {
+describe('apply-snapshot-retention.sh: the apply goes through the shared wrapper', () => {
+  // Through scripts/terraform-apply.sh the reviewed plan is the applied plan, the
+  // saved plan is shredded on every exit path, and a plan that deletes or
+  // replaces the web instance is refused; a bare apply here skipped the last.
+  it('hands the apply to terraform-apply.sh for the same environment', () => {
     writeAwsStub(2, 2);
     writeTerraformStub();
-    run(['--target', 'production', '--yes']);
-    const log = calls();
-    const planLine = log.split('\n').find((l) => l.includes('plan -out='));
-    const applyLine = log.split('\n').find((l) => /terraform .*apply \//.test(l));
-    expect(planLine, 'the run planned to a file').toBeTruthy();
-    const planPath = planLine!.split('-out=')[1].trim();
-    expect(applyLine, 'the run applied a file').toBeTruthy();
-    expect(applyLine).toContain(planPath);
+    const res = run(['--target', 'production', '--yes']);
+    expect(res.exitCode).toBe(0);
+    expect(calls()).toMatch(/^terraform-apply\.sh --target production$/m);
+    expect(calls()).not.toMatch(/^terraform .*apply/m);
   });
 
-  it('leaves no plan file behind, including when the plan itself fails', () => {
+  // A failed apply must stop before the verification reports on rules that may
+  // never have been written, and say where to resume.
+  it('fails the run, naming the step to resume from, when the apply fails', () => {
     writeAwsStub(2, 2);
-    writeTerraformStub(true);
+    writeTerraformStub();
+    writeApplyStub(1);
     const res = run(['--target', 'production', '--yes']);
+    writeApplyStub(0);
     expect(res.exitCode).toBe(1);
-    expect(res.stderr).toMatch(/terraform plan failed. Nothing was applied/);
-    const planLine = calls().split('\n').find((l) => l.includes('plan -out='));
-    const planPath = planLine!.split('-out=')[1].trim();
-    expect(existsSync(planPath), 'the plan file was shredded by the trap').toBe(false);
+    expect(res.stderr).toMatch(/terraform apply failed\. Resume with --from-step 2/);
   });
 });
 
@@ -495,7 +509,7 @@ describe('apply-snapshot-retention.sh: verification', () => {
   it('applies nothing under --verify', () => {
     const res = run(['--target', 'production', '--verify']);
     expect(res.exitCode).toBe(0);
-    expect(calls()).not.toMatch(/terraform .*apply/);
+    expect(calls()).not.toMatch(/terraform-apply\.sh/);
   });
 
   it('reports the three generation rules as present', () => {

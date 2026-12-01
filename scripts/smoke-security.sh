@@ -22,8 +22,12 @@
 #                  and enqueues mail to the non-deliverable test address.
 #   headers        the security headers the application sets reach the visitor
 #                  through whatever sits in front of it: a content security
-#                  policy that forbids framing and admits the captcha host, HSTS
-#                  over HTTPS, nosniff, a referrer policy and a permissions policy.
+#                  policy that forbids framing and admits the captcha host;
+#                  over HTTPS, HSTS with a max-age of at least six months,
+#                  includeSubDomains and no preload; nosniff; a referrer
+#                  policy; and a permissions policy denying camera, microphone,
+#                  geolocation, payment, usb, serial, bluetooth, midi,
+#                  display-capture and magnetometer to every origin.
 #   session-cookie on staging and development, a session issued by the persona
 #                  switch carries the __Host- prefix, a value, HttpOnly, Secure,
 #                  SameSite=Lax and Path=/. The switch writes one audit row on
@@ -38,17 +42,61 @@
 #                  surface and is never probed: it is a real production route.
 #
 # Usage:
+#   ./scripts/smoke-security.sh --base-url https://<name>
 #   BASE_URL=https://<target> SMOKE_ENV=staging ./scripts/smoke-security.sh
 #
-#   SMOKE_ENV: development | staging | production (required)
+#   --base-url <url>  The site to probe. Must be https://, except a plain-HTTP
+#                     address on this machine (localhost, 127.0.0.1). Wins over
+#                     BASE_URL. With no SMOKE_ENV it holds the site to the
+#                     production contract, which sends no mail and mints no
+#                     session, so a read of the live site needs nothing else.
+#   BASE_URL          The site to probe when --base-url is absent (default
+#                     http://localhost:3000).
+#   SMOKE_ENV         development | staging | production. Required with
+#                     BASE_URL; optional with --base-url.
+#
+# Test seam: SMOKE_SECURITY_CURL_BIN replaces curl. A run using it says so on
+# stderr, because a stubbed run proves nothing about the site.
 #
 # Exits 0 if all probes pass, 1 if any fail.
 
 set -euo pipefail
 
-BASE_URL="${BASE_URL:-http://localhost:3000}"
+BASE_URL_ARG=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --base-url)
+      [[ $# -ge 2 && -n "$2" ]] || { echo "ERROR: --base-url requires an argument." >&2; exit 1; }
+      BASE_URL_ARG="$2"
+      shift 2
+      ;;
+    -h|--help)
+      sed -n '2,/^set -euo/{/^set -euo/d;p;}' "$0" | sed 's/^# \{0,1\}//'
+      exit 0
+      ;;
+    *)
+      echo "ERROR: unknown argument: $1" >&2
+      exit 1
+      ;;
+  esac
+done
+
+if [[ -n "$BASE_URL_ARG" ]]; then
+  if [[ "$BASE_URL_ARG" != https://* \
+      && ! "$BASE_URL_ARG" =~ ^http://(localhost|127\.0\.0\.1)(:[0-9]+)?(/.*)?$ ]]; then
+    echo "ERROR: --base-url must be https:// (or plain HTTP on localhost); got '${BASE_URL_ARG}'." >&2
+    exit 1
+  fi
+  BASE_URL="$BASE_URL_ARG"
+  SMOKE_ENV="${SMOKE_ENV:-production}"
+else
+  BASE_URL="${BASE_URL:-http://localhost:3000}"
+  SMOKE_ENV="${SMOKE_ENV:-}"
+fi
 BASE_URL="${BASE_URL%/}"
-SMOKE_ENV="${SMOKE_ENV:-}"
+
+CURL_BIN="${SMOKE_SECURITY_CURL_BIN:-curl}"
+[[ -n "${SMOKE_SECURITY_CURL_BIN:-}" ]] && echo "NOTE: using a stand-in for curl; this run proves nothing about the site." >&2
 
 case "$SMOKE_ENV" in
   development|staging|production) ;;
@@ -64,6 +112,14 @@ esac
 # so the first canonical persona is always present wherever the probe runs.
 REGISTERED_PROBE_EMAIL="t0_fresh@personas.test"
 
+# The device features the site never uses, which the application denies to
+# every origin including its own so no script on a page can reach for them.
+# Kept equal to the application's own list by the script's test, since this
+# script reads the deployed site and cannot read the source.
+DENIED_FEATURES=(camera microphone geolocation payment usb serial bluetooth midi display-capture magnetometer)
+# HSTS lifetime the application sets: six months, in seconds.
+HSTS_MIN_MAX_AGE=15552000
+
 PASS=0
 FAIL=0
 
@@ -71,7 +127,7 @@ pass() { echo "  ✓  $1"; PASS=$((PASS + 1)); }
 fail() { echo "  ✗  $1"; FAIL=$((FAIL + 1)); }
 
 status_of() {
-  curl -s -o /dev/null -w "%{http_code}" --max-time 10 "${BASE_URL}$1"
+  "$CURL_BIN" -s -o /dev/null -w "%{http_code}" --max-time 10 "${BASE_URL}$1"
 }
 
 # Assert an unauthenticated GET is turned away to the login page (302 with a
@@ -80,7 +136,7 @@ check_login_redirect() {
   local label="$1"
   local path="$2"
   local out status location
-  out=$(curl -s -o /dev/null -w "%{http_code} %{redirect_url}" --max-time 10 "${BASE_URL}${path}")
+  out=$("$CURL_BIN" -s -o /dev/null -w "%{http_code} %{redirect_url}" --max-time 10 "${BASE_URL}${path}")
   status="${out%% *}"
   location="${out#* }"
   if [[ "$status" == "302" && "$location" == *"/login"* ]]; then
@@ -140,7 +196,7 @@ else
     # Origin header satisfies the origin-pin CSRF perimeter. The captcha token
     # is a placeholder: the stub adapter accepts it; under a live captcha both
     # branches get the identical captcha-failed page, so equivalence still holds.
-    curl -s --max-time 10 \
+    "$CURL_BIN" -s --max-time 10 \
       -H "Origin: ${BASE_URL}" \
       -H "Content-Type: application/x-www-form-urlencoded" \
       --data-urlencode "email=$1" \
@@ -184,7 +240,7 @@ fi
 # ── Security headers ──────────────────────────────────────────────────────────
 # Read from a public page as a visitor receives it, so a proxy or edge that drops
 # or rewrites a header fails here even when the application set it.
-headers=$(curl -s -D - -o /dev/null --max-time 10 "${BASE_URL}/login" | tr -d '\r' | tr 'A-Z' 'a-z')
+headers=$("$CURL_BIN" -s -D - -o /dev/null --max-time 10 "${BASE_URL}/login" | tr -d '\r' | tr 'A-Z' 'a-z')
 header_value() { printf '%s\n' "$headers" | sed -n "s/^$1: //p" | head -n 1; }
 csp=$(header_value content-security-policy)
 if [[ -z "$csp" ]]; then
@@ -206,17 +262,37 @@ if [[ -n "$(header_value referrer-policy)" ]]; then
 else
   fail "Referrer-Policy — header absent"
 fi
-if [[ -n "$(header_value permissions-policy)" ]]; then
-  pass "Permissions-Policy present"
-else
+permissions=$(header_value permissions-policy)
+if [[ -z "$permissions" ]]; then
   fail "Permissions-Policy — header absent"
+else
+  # Each denied feature must appear with an empty allowlist, so a policy that
+  # drops one or grants it to any origin, the site's own included, fails.
+  not_denied=""
+  for feature in "${DENIED_FEATURES[@]}"; do
+    [[ ",${permissions// /}," == *",${feature}=(),"* ]] || not_denied="${not_denied} ${feature}"
+  done
+  if [[ -n "$not_denied" ]]; then
+    fail "Permissions-Policy — does not deny${not_denied} to every origin"
+  else
+    pass "Permissions-Policy denies ${#DENIED_FEATURES[@]} device features to every origin"
+  fi
 fi
 if [[ "$BASE_URL" == https://* ]]; then
+  # Six months over every subdomain, and never preloaded: the public name is not
+  # yet one the preload list accepts, and a preload entry is slow to withdraw.
   hsts=$(header_value strict-transport-security)
-  if [[ "$hsts" == *"max-age="* ]]; then
-    pass "Strict-Transport-Security present over HTTPS"
-  else
+  hsts_max_age=$(printf '%s' "$hsts" | sed -n 's/.*max-age=\([0-9][0-9]*\).*/\1/p')
+  if [[ -z "$hsts" ]]; then
     fail "Strict-Transport-Security — absent over HTTPS"
+  elif [[ -z "$hsts_max_age" ]] || (( 10#$hsts_max_age < HSTS_MIN_MAX_AGE )); then
+    fail "Strict-Transport-Security — max-age ${hsts_max_age:-<none>}, want at least ${HSTS_MIN_MAX_AGE}"
+  elif [[ "$hsts" != *includesubdomains* ]]; then
+    fail "Strict-Transport-Security — missing includeSubDomains"
+  elif [[ "$hsts" == *preload* ]]; then
+    fail "Strict-Transport-Security — carries preload, which stays off until the public name is eligible"
+  else
+    pass "Strict-Transport-Security max-age ${hsts_max_age}, includeSubDomains, no preload"
   fi
 fi
 
@@ -225,7 +301,7 @@ if [[ "$SMOKE_ENV" == "production" ]]; then
   echo "  -  session-cookie flags not probed on production (no persona switch; the operator's post-deploy sign-in covers it)"
 else
   # A cookie carrying a value, not one clearing a session (empty value).
-  cookie=$(curl -s -D - -o /dev/null --max-time 10 "${BASE_URL}/dev/switch?as=${REGISTERED_PROBE_EMAIL%@*}" \
+  cookie=$("$CURL_BIN" -s -D - -o /dev/null --max-time 10 "${BASE_URL}/dev/switch?as=${REGISTERED_PROBE_EMAIL%@*}" \
     | tr -d '\r' | grep -i '^set-cookie: __Host-footbag_session=[^;]' | head -n 1 || true)
   if [[ -z "$cookie" ]]; then
     fail "session cookie — the persona switch issued no __Host-footbag_session cookie with a value"

@@ -8,8 +8,10 @@
 # values-file change, takes a typed APPLY, writes the values through the
 # file's symlink, applies through scripts/terraform-apply.sh, and verifies what
 # is served. In run order: archive-base (pass 1), custom-domain, ses-domain,
-# window and rehearsal (pass 2, after the zone move), record-switch (the
-# freeze), launch, and notice-raise (the rollback).
+# window and rehearsal (pass 2, after the zone move), with nip-io-removal once
+# the origin hop is encrypted, record-switch (the freeze), launch, notice-raise
+# (the rollback), and my-removal (after launch, once the Workspace's primary
+# domain has moved).
 #
 # WHY IT EXISTS.
 #
@@ -104,7 +106,7 @@
 #   enable_legacy_mirror_records   false (every mirrored legacy name goes)
 #   launch_www_base_address        false (www now follows from the notice off)
 #   the "g" entry of each Workspace map, removed; my and *.my stay until the
-#   IFPA secretary retires them.
+#   IFPA secretary retires them, in the my-removal stage.
 # Launch opens member sign-in to the public and the legacy names do not come
 # back, so before it writes anything the stage proves:
 #   - the window: the apex and www already point at the platform and the
@@ -163,8 +165,8 @@
 #     their IPv6 pair, destroys every apex-riding CNAME the state holds, each
 #     name the capture shows riding the apex among them, and destroys nothing
 #     else.
-# The freeze itself (the legacy site read-only, the last crawls, the saved
-# election results, the sealed group-message containers) cannot be read from
+# What must precede the switch (the last crawls, the saved election results,
+# the sealed group-message containers) cannot be read from
 # here, so the sentence before the typed APPLY states it and the operator's
 # APPLY attests it. A run that stops after the write is finished by running it
 # again. The record lookups and the notice check that follow are their own
@@ -184,6 +186,39 @@
 # cutover-window alarms the notice keeps absent, every one the state holds.
 # Lifting the notice again afterwards is the launch stage, run again. The
 # preview base-address deploy and the checks that follow are their own steps.
+#
+# STAGE nip-io-removal: the third-party origin name, production only, pass 2.
+#
+# Until the hop from CloudFront to the origin is encrypted, CloudFront reaches
+# the host through lightsail_origin_dns, a name a third party's wildcard DNS
+# service answers, so that service is a dependency of every request. Once the
+# hop runs https-only to the platform's own origin name the value is no longer
+# read, and this stage takes the assignment, and the comment paragraph directly
+# above it, out of the values file. It proves enable_origin_record,
+# enable_origin_https and close_origin_port_80 are on, that the live
+# distribution reaches its origin https-only, and that nothing else is pending.
+# Because the value is no longer read, the plan without it must show no change
+# at all, so nothing is applied: the clean plan before and after the write is
+# the proof. Afterwards, turning enable_origin_https off is refused at plan
+# until a resolvable name is set again.
+#
+# STAGE my-removal: the Workspace's my names, production only, after launch.
+#
+# The IFPA secretary's decision keeps the my mail routing and sender policy
+# and the *.my site names until Google has made footbag.org the Workspace's
+# primary domain, since removing them earlier stops every @my address. Once
+# it has, this stage removes the my entry from workspace_mx_records and
+# workspace_txt_records and every *.my entry from workspace_cname_records, in
+# one apply, every other line kept. It proves production is launched (the
+# notice, the preview and the mirror off, the apex switched, no g entry left)
+# and that the plan destroys exactly those records, every one the state holds,
+# and creates and updates nothing. Google's primary domain cannot be read from
+# here, so the operator's APPLY attests it. After the apply it asks a Route 53
+# nameserver for each removed name and requires NXDOMAIN for each. Route 53
+# answers NXDOMAIN for a name that holds records only below it, so my itself
+# answering NXDOMAIN does not prove the *.my names gone; each is asked. A
+# re-run after the apply landed no longer knows the *.my names, so it asks for
+# my alone and says so.
 #
 # WHAT IT REFUSES.
 #   - Any stage it does not know, and a target other than staging or production.
@@ -207,6 +242,11 @@
 #     domain is on, the archive's address is the preview's, set by a later stage.
 #   - Values already set on a machine without this environment's signing key,
 #     because neither the key in the file nor the edge can then be checked.
+#   - The nip.io removal before the hop is https-only with port 80 closed, with
+#     lightsail_origin_dns set more than once, or when the plan without it
+#     would change anything.
+#   - The my removal before launch, or with a plan that touches anything but
+#     the my and *.my records.
 #   - A write without a terminal to confirm on, unless --yes is given; the
 #     production apply then still asks for its own typed APPLY.
 #
@@ -227,12 +267,15 @@
 #   scripts/production-cutover.sh --target production --stage record-switch \
 #     --capture <newest zone capture>
 #   scripts/production-cutover.sh --target production --stage notice-raise
+#   scripts/production-cutover.sh --target production --stage nip-io-removal
+#   scripts/production-cutover.sh --target production --stage my-removal
 #
 # Flags:
 #   --target staging|production   The environment (required).
 #   --stage <stage>               The stage to run (required): archive-base,
 #                                 custom-domain, ses-domain, window, rehearsal,
-#                                 record-switch, launch or notice-raise.
+#                                 nip-io-removal, record-switch, launch,
+#                                 notice-raise or my-removal.
 #   --undo                        Take the custom domain or the window down
 #                                 again (those two stages only).
 #   --capture <file>              The fresh zone capture (required for launch
@@ -250,7 +293,8 @@
 #   PRODUCTION_CUTOVER_VERIFY_CMD      scripts/verify-archive-edge.sh
 #   PRODUCTION_CUTOVER_KEY_DIR         where the signing keys live (~/AWS)
 #   PRODUCTION_CUTOVER_DIG_BIN         dig
-#   PRODUCTION_CUTOVER_AWS_BIN         aws (the custom domain's alias check)
+#   PRODUCTION_CUTOVER_AWS_BIN         aws (the custom domain's alias check,
+#                                      and the nip.io removal's origin read)
 #   PRODUCTION_CUTOVER_CURL_BIN        curl (the launch's base-address check)
 #   PRODUCTION_CUTOVER_LOG             the cutover log
 #   PRODUCTION_CUTOVER_NOW             now, in epoch seconds, against which
@@ -302,11 +346,18 @@ while [[ $# -gt 0 ]]; do
 done
 
 require_target "$TARGET" staging production || exit 2
+# These two stages rewrite the values file and retire a name for good, so --yes,
+# which would answer their typed APPLY in advance, is refused; a dry run
+# changes nothing.
+if [[ "$ASSUME_YES" == "yes" && ( "$STAGE" == "my-removal" || "$STAGE" == "nip-io-removal" ) ]] && (( ! DRY_RUN )); then
+  cr_error "--yes does not carry this stage; it asks at the terminal every time."
+  exit 2
+fi
 
-STAGES_IN_ORDER="archive-base, custom-domain, ses-domain, window, rehearsal, record-switch, launch, notice-raise"
+STAGES_IN_ORDER="archive-base, custom-domain, ses-domain, window, rehearsal, nip-io-removal, record-switch, launch, notice-raise, my-removal"
 
 case "$STAGE" in
-  archive-base|custom-domain|ses-domain|window|rehearsal|record-switch|launch|notice-raise) ;;
+  archive-base|custom-domain|ses-domain|window|rehearsal|nip-io-removal|record-switch|launch|notice-raise|my-removal) ;;
   "") cr_error "--stage is required (one of: ${STAGES_IN_ORDER})"; exit 2 ;;
   *) cr_error "unknown stage '${STAGE}' (one of: ${STAGES_IN_ORDER})"; exit 2 ;;
 esac
@@ -347,6 +398,11 @@ for seam in PRODUCTION_CUTOVER_TERRAFORM_BIN PRODUCTION_CUTOVER_APPLY_CMD \
     echo "SYNTHETIC: ${seam}='${!seam}' -- this run proves nothing about the estate." >&2
   fi
 done
+# The origin read the nip.io removal makes goes through the same two seams.
+ORIGIN_TLS_AWS_BIN="$AWS_BIN"
+TF_OUTPUT_BIN="$TF_BIN"
+# shellcheck source=lib/origin-tls.sh
+source "${REPO_ROOT}/scripts/lib/origin-tls.sh"
 KEY_ARGS=(--target "$TARGET")
 [[ -n "${PRODUCTION_CUTOVER_KEY_DIR:-}" ]] && KEY_ARGS+=(--key-dir "$KEY_DIR")
 PRIVATE_KEY="${KEY_DIR}/archive-signing-key-${TARGET}.pem"
@@ -554,19 +610,24 @@ map_keys() {
   ' "$2"
 }
 
-# The file with the "g" entry taken out of each Workspace map, every other line
-# kept as written. The g prefix domain retires in the launch apply; my and *.my
-# stay until the IFPA secretary retires them. Exits 3 when a Workspace map or
-# its g entry never closes, since the bracket count would otherwise carry the
-# drop on to the end of the file.
-drop_g_entries() {
-  awk '
+# The file with every entry whose key matches the given pattern (an extended
+# regular expression over the key alone) taken out of each Workspace map,
+# every other line kept as written. The g prefix domain retires in the launch
+# apply; my and *.my stay until the IFPA secretary retires them, in the
+# my-removal stage. Exits 3 when a Workspace map or a dropped entry never
+# closes, since the bracket count would otherwise carry the drop on to the end
+# of the file. The pattern reaches awk through the environment, because awk
+# processes backslash escapes in a -v assignment and would read "\." as ".".
+drop_workspace_entries() {
+  DROP_KEYS="$2" awk '
     /^[ \t]*workspace_(mx|txt|cname)_records[ \t]*=[ \t]*[{]/ && !/[{][ \t]*[}]/ { if (inside) bad = 1; inside = 1; depth = 0; print; next }
     inside && !skipping && depth == 0 && /^[ \t]*[}]/ { inside = 0; print; next }
     inside {
       line = $0; o = gsub(/\[/, "", line); line = $0; c = gsub(/\]/, "", line)
       if (skipping) { depth += o - c; if (depth <= 0) { skipping = 0; depth = 0 }; next }
-      if (depth == 0 && $0 ~ /^[ \t]*"g"[ \t]*=/) { depth = o - c; if (depth > 0) skipping = 1; else depth = 0; next }
+      k = ""
+      if (depth == 0 && $0 ~ /^[ \t]*"[^"]*"[ \t]*=/) { k = $0; sub(/^[ \t]*"/, "", k); sub(/".*/, "", k) }
+      if (k != "" && k ~ ENVIRON["DROP_KEYS"]) { depth = o - c; if (depth > 0) skipping = 1; else depth = 0; next }
       depth += o - c
       print; next
     }
@@ -987,7 +1048,7 @@ launch_stage() {
 
     # The new file: the g entries dropped and each flag set false once, where
     # its first assignment stood. Every other line, comments included, is kept.
-    DROPPED="$(drop_g_entries "$TFVARS_PATH")" \
+    DROPPED="$(drop_workspace_entries "$TFVARS_PATH" '^g$')" \
       || cr_die "a Workspace map or its g entry in the values file never closes, so the g entries cannot be removed safely; the values file is unchanged."
     NEW_CONTENT="$(printf '%s\n' "$DROPPED" | awk '
       match($0, /^[ \t]*(enable_cutover_notice|enable_preview_record|enable_legacy_mirror_records|launch_www_base_address)[ \t]*=/) {
@@ -1051,9 +1112,8 @@ launch_stage() {
     if ! confirm_from_tty "Type APPLY to continue: " "APPLY"; then
       cr_die "Aborted: the values file is unchanged and nothing was applied."
     fi
-    # Through the link, never mv: the values file is a symlink into the private
-    # operations checkout, and moving over it would leave a real file here.
-    printf '%s\n' "$NEW_CONTENT" > "$TFVARS_PATH"
+    # Replaced atomically: the new file lands whole or not at all, and the link into the private checkout is kept.
+    printf '%s\n' "$NEW_CONTENT" | tfvars_replace "$TFVARS_PATH"
     for f in enable_cutover_notice enable_preview_record enable_legacy_mirror_records launch_www_base_address; do
       [[ "$(read_bool "$f" "$TFVARS_PATH")" == false ]] \
         || cr_die "${f} did not read back as false from ${TFVARS_PATH}; nothing was applied."
@@ -1287,9 +1347,8 @@ run_settings_stage() {
     if ! confirm_from_tty "Type APPLY to continue: " "APPLY"; then
       cr_die "Aborted: the values file is unchanged and nothing was applied."
     fi
-    # Through the link, never mv: the values file is a symlink into the private
-    # operations checkout, and moving over it would leave a real file here.
-    printf '%s\n' "$NEW_CONTENT" > "$TFVARS_PATH"
+    # Replaced atomically: the new file lands whole or not at all, and the link into the private checkout is kept.
+    printf '%s\n' "$NEW_CONTENT" | tfvars_replace "$TFVARS_PATH"
     for pair in "${pairs[@]}"; do
       grep -qE "^[[:space:]]*${pair%%=*}[[:space:]]*=" <<<"$NEW_CONTENT" || continue
       [[ "$(grep -E "^[[:space:]]*${pair%%=*}[[:space:]]*=" "$TFVARS_PATH" | tail -n 1 | sed -E 's/^[^=]*=[[:space:]]*//')" == "${pair#*=}" ]] \
@@ -1562,10 +1621,10 @@ The zone capture differs from the verified capture by ${CAPTURE_CHANGES} record(
 above; APPLY also accepts them as the legacy zone the switch leaves behind."
   run_settings_stage "record switch" \
     "This is the record switch: the apex and www move to the platform behind the migration
-notice, and the legacy names riding them are removed. The legacy site must already be
-frozen, its last crawls finished, election 191's results saved and the two final
-group-message containers sealed and committed, because nothing reaches it by name after
-this. APPLY attests that it is.${CHANGES_SENTENCE}" \
+notice, and the legacy names riding them are removed. The final crawl and any top-up
+must already be finished, election 191's results saved and the two final group-message
+containers sealed and committed, because nothing reaches the legacy site by name after
+this; the legacy site's freeze is not a precondition. APPLY attests that they are.${CHANGES_SENTENCE}" \
     "what is served: the record lookups against a Route 53 nameserver and verify-cutover-notice.sh --front-door --expect-notice follow as their own steps" \
     record_switch_plan_problems true "$RIDING_JSON" -- record_switch_plan_problems false "$RIDING_JSON" -- \
     enable_apex_alias_records=true enable_cutover_login_alarm=true "${URL_PAIR[@]}"
@@ -1619,6 +1678,350 @@ lifts." \
     "the preview base-address deploy (./deploy_to_aws.sh --target production), verify-host-env.sh and verify-cutover-notice.sh --front-door --expect-notice follow as their own steps" \
     notice_raise_plan_problems true -- notice_raise_plan_problems false -- \
     enable_cutover_notice=true enable_preview_record=true
+fi
+
+# ── STAGE nip-io-removal ─────────────────────────────────────────────────────
+
+ORIGIN_DNS_PATTERN='^[[:space:]]*lightsail_origin_dns[[:space:]]*='
+
+# The values file without the lightsail_origin_dns assignment and the comment
+# paragraph directly above it: the comment lines with no blank line or setting
+# between them and the assignment. Every other line is kept as written.
+drop_origin_dns() {
+  awk '
+    /^[ \t]*#/ { held = held $0 "\n"; next }
+    /^[ \t]*lightsail_origin_dns[ \t]*=/ { held = ""; next }
+    { printf "%s", held; held = ""; print }
+    END { printf "%s", held }
+  ' "$1"
+}
+
+if [[ "$STAGE" == nip-io-removal ]]; then
+  load_flags enable_origin_record enable_origin_https close_origin_port_80
+  require_flags true "the hop must already run https-only to the origin name, with port 80 closed, before the plaintext name can go" \
+    enable_origin_record enable_origin_https close_origin_port_80
+  # The live distribution, not the configuration: a gate written but never
+  # applied would still send every request through the name being removed.
+  origin_hop_encrypted "$TF_DIR" us-east-1 \
+    || cr_die "the live distribution does not reach its origin https-only (${ORIGIN_TLS_REASON}), so the plaintext name may still be in use. Nothing was changed."
+  echo "  the live origin protocol: ${ORIGIN_TLS_POLICY}"
+
+  ASSIGNMENTS="$(grep -cE "$ORIGIN_DNS_PATTERN" "$TFVARS_PATH" || [[ $? == 1 ]])"
+  if (( ASSIGNMENTS > 1 )); then
+    cr_die "lightsail_origin_dns is set ${ASSIGNMENTS} times in the production values file, which Terraform refuses; this is not a file the stage can rewrite. Nothing was changed."
+  fi
+  RESUME=0
+  if (( ASSIGNMENTS == 0 )); then
+    RESUME=1
+    echo "The values file no longer sets lightsail_origin_dns."
+  fi
+
+  if (( DRY_RUN )); then
+    if (( RESUME )); then
+      echo "The values file would not be changed; production would be planned to prove it plans clean without the name."
+    else
+      echo "Would remove lightsail_origin_dns and the comment above it from the values file, then plan to prove nothing changes."
+    fi
+    cr_unproved "anything beyond the preconditions: a dry run changes and checks nothing else"
+    cr_finish
+  fi
+
+  echo "Planning production read-only at its current values."
+  plan_tree -lock=false
+  case "$PLAN_RC" in
+    0) echo "Nothing is pending." ;;
+    2)
+      grep -E '^Plan: ' <<<"$PLAN_OUT" || [[ $? == 1 ]]
+      cr_error "changes are pending in the production tree; apply them first with scripts/terraform-apply.sh --target production, then re-run. The values file is unchanged"
+      cr_unproved "the nip.io removal: refused with changes pending"
+      cr_finish
+      ;;
+    *)
+      cr_error "the read-only plan of production failed (exit ${PLAN_RC}); the values file is unchanged"
+      cr_unproved "the nip.io removal: terraform could not plan the current values"
+      cr_finish
+      ;;
+  esac
+  if (( RESUME )); then
+    cr_proved "lightsail_origin_dns is already out of the production values file, and production plans clean without it"
+    cr_finish
+  fi
+
+  # The rewrite must remove the assignment and comment lines and nothing else:
+  # judged by a plain line diff, independent of the function that made it.
+  NEW_CONTENT="$(drop_origin_dns "$TFVARS_PATH")"
+  DIFF_RC=0
+  DIFF_OUT="$(diff "$TFVARS_PATH" <(printf '%s\n' "$NEW_CONTENT"))" || DIFF_RC=$?
+  (( DIFF_RC == 1 )) \
+    || cr_die "the rewrite without lightsail_origin_dns could not be compared with the values file (diff exit ${DIFF_RC}); the values file is unchanged."
+  REMOVED="$(sed -n 's/^< //p' <<<"$DIFF_OUT")"
+  BAD_REMOVED="$(grep -vE "${ORIGIN_DNS_PATTERN}|^[[:space:]]*#|^\$" <<<"$REMOVED" || [[ $? == 1 ]])"
+  REMOVED_ASSIGNMENTS="$(grep -cE "$ORIGIN_DNS_PATTERN" <<<"$REMOVED" || [[ $? == 1 ]])"
+  if grep -q '^> ' <<<"$DIFF_OUT" || [[ -n "$BAD_REMOVED" || "$REMOVED_ASSIGNMENTS" != 1 ]] \
+     || grep -qE "$ORIGIN_DNS_PATTERN" <<<"$NEW_CONTENT"; then
+    cr_die "the rewrite without lightsail_origin_dns did not come out as exactly that line and its comment removed; the values file is unchanged."
+  fi
+
+  # Once the hop is https-only the value is not read, so the plan without it
+  # must be exactly the plan with it: no change at all.
+  echo "Planning production read-only without the name before writing anything."
+  plan_tree -lock=false -var 'lightsail_origin_dns='
+  case "$PLAN_RC" in
+    0) echo "  Production plans clean without lightsail_origin_dns." ;;
+    2)
+      grep -E '^Plan: ' <<<"$PLAN_OUT" || [[ $? == 1 ]]
+      cr_error "the plan without lightsail_origin_dns changes production, so the value is still read; the values file is unchanged"
+      cr_unproved "the nip.io removal: the name is still in use"
+      cr_finish
+      ;;
+    *)
+      cr_error "the read-only plan without lightsail_origin_dns failed (exit ${PLAN_RC}); the values file is unchanged"
+      cr_unproved "the nip.io removal: terraform could not plan without the name"
+      cr_finish
+      ;;
+  esac
+  echo ""
+
+  echo "Values-file change in ${TFVARS_PATH} (the lines removed):"
+  sed 's/^/-/' <<<"$REMOVED" | tfvars_mask /dev/stdin
+  echo ""
+  echo "This removes lightsail_origin_dns, the third-party nip.io name CloudFront reached"
+  echo "the origin through while the hop was plaintext, and the comment above it, from the"
+  echo "production values file. The hop already runs https-only to the origin name, and the"
+  echo "plan without it changes nothing, so nothing is applied. Afterwards, turning"
+  echo "enable_origin_https off is refused at plan until a resolvable name is set again."
+  echo "Type APPLY to write this to the values file."
+  if ! confirm_from_tty "Type APPLY to continue: " "APPLY"; then
+    cr_die "Aborted: the values file is unchanged."
+  fi
+  # Replaced atomically: the new file lands whole or not at all, and the link into the private checkout is kept.
+  printf '%s\n' "$NEW_CONTENT" | tfvars_replace "$TFVARS_PATH"
+  if grep -qE "$ORIGIN_DNS_PATTERN" "$TFVARS_PATH"; then
+    cr_die "lightsail_origin_dns still reads back from ${TFVARS_PATH}; re-run this command."
+  fi
+  echo "  The values file no longer sets lightsail_origin_dns."
+  plan_tree -lock=false
+  if [[ "$PLAN_RC" != 0 ]]; then
+    cr_error "the values file no longer sets lightsail_origin_dns, but production now plans changes or cannot be planned (exit ${PLAN_RC}); nothing was applied, and a re-run checks again"
+    cr_unproved "the nip.io removal: production does not plan clean without the name"
+    cr_finish
+  fi
+  cr_proved "lightsail_origin_dns is out of the production values file, and production plans clean without it"
+  cr_finish
+fi
+
+# ── STAGE my-removal ─────────────────────────────────────────────────────────
+
+MY_DOMAIN="footbag.org"
+# The Workspace map keys the stage removes: my itself and every name under it.
+MY_KEYS='^(my|.+\.my)$'
+
+# The my removal: destroyed, only the my mail and text records and the *.my
+# site names, every one the state holds; nothing created or updated.
+my_removal_plan_problems() {
+  jq -r 'def mine: test("^aws_route53_record\\.workspace_(mx|txt)\\[\"my\"\\]$|^aws_route53_record\\.workspace_cname\\[\"[^\"]+\\.my\"\\]$");'"${PLAN_PRELUDE}"'
+      ($del[] | select(mine | not) | "would destroy \(.)"),
+      ($prior[] | select(mine) | select(IN($del[]) | not) | "leaves \(.) in place"),
+      ($cre[] | "would create \(.)"),
+      ($upd[] | "would update \(.)")
+  '
+}
+
+# Asks one Route 53 nameserver for each removed name and requires NXDOMAIN.
+# Sets MY_NS to the nameserver asked; any other answer, or none, ends the run.
+my_names_gone() {
+  local entry name rtype out rc st bad=0
+  tf_out -json route53_name_servers
+  MY_NS="$(jq -r '.[0] // empty' <<<"$TF_OUT")"
+  if [[ -z "$MY_NS" ]]; then
+    cr_error "the tree's route53_name_servers output names no nameserver, so the removed names could not be asked"
+    cr_unproved "the my removal is applied, but whether the names are gone could not be read; re-run this command to ask again"
+    cr_finish
+  fi
+  for entry in "${MY_LOOKUPS[@]}"; do
+    name="${entry% *}"
+    rtype="${entry#* }"
+    rc=0
+    out="$("$DIG_BIN" +noall +comments +answer +norecurse +tries=3 +time=3 "@${MY_NS}" "$name" "$rtype" 2>&1)" || rc=$?
+    st="$(sed -nE '/status: /{s/.*status: ([A-Z]+).*/\1/p;q;}' <<<"$out")"
+    if [[ "$rc" != 0 || -z "$st" ]]; then
+      cr_error "${name} ${rtype} could not be asked of ${MY_NS} (dig exit ${rc}): $(tail -n 1 <<<"$out")"
+      bad=1
+    elif [[ "$st" != NXDOMAIN ]]; then
+      cr_error "${MY_NS} answers ${st} for ${name} ${rtype}, not NXDOMAIN, so the name is still served"
+      bad=1
+    else
+      echo "  ${name} ${rtype}: NXDOMAIN on ${MY_NS}"
+    fi
+  done
+  if (( bad )); then
+    cr_unproved "the my removal: a removed name still answers or could not be asked; re-run this command to ask again"
+    cr_finish
+  fi
+}
+
+if [[ "$STAGE" == my-removal ]]; then
+  command -v jq >/dev/null || cr_die "jq is not installed; the removal plan cannot be checked without it. Nothing was changed."
+  STAGE_TMP="$(mktemp -d)"
+  chmod 700 "$STAGE_TMP"
+  cr_cleanup rm -rf "$STAGE_TMP"
+
+  for f in enable_cutover_notice enable_preview_record enable_legacy_mirror_records enable_apex_alias_records; do
+    require_set "$f"
+  done
+  load_flags enable_cutover_notice enable_preview_record enable_legacy_mirror_records enable_apex_alias_records launch_www_base_address
+  require_flags false "production is not launched yet, and the my names stay until after launch" \
+    enable_cutover_notice enable_preview_record enable_legacy_mirror_records launch_www_base_address
+  require_flags true "the apex has not been switched to the platform, so this is not after launch" enable_apex_alias_records
+  refuse_rehearsal
+  for m in workspace_mx_records workspace_txt_records workspace_cname_records; do
+    if grep -qx 'g' <<<"$(map_keys "$m" "$TFVARS_PATH")"; then
+      cr_die "${m} still carries g: the launch removes the g entries, so this is not after launch. Nothing was changed."
+    fi
+  done
+
+  # Each my entry the file carries, and the lookup that proves it gone.
+  MY_LOOKUPS=()
+  MY_FOUND=0
+  for m in workspace_mx_records workspace_txt_records workspace_cname_records; do
+    while IFS= read -r k; do
+      [[ -n "$k" && "$k" =~ $MY_KEYS ]] || continue
+      MY_FOUND=$(( MY_FOUND + 1 ))
+      case "$m" in
+        workspace_mx_records) MY_LOOKUPS+=("${k}.${MY_DOMAIN} MX") ;;
+        workspace_txt_records) MY_LOOKUPS+=("${k}.${MY_DOMAIN} TXT") ;;
+        workspace_cname_records) MY_LOOKUPS+=("${k}.${MY_DOMAIN} CNAME") ;;
+      esac
+      echo "  ${m}: ${k}"
+    done < <(map_keys "$m" "$TFVARS_PATH")
+  done
+  RESUME=0
+  if (( MY_FOUND == 0 )); then
+    RESUME=1
+    echo "The values file already carries no my entry."
+    MY_LOOKUPS=("my.${MY_DOMAIN} MX" "my.${MY_DOMAIN} TXT")
+  fi
+
+  if (( DRY_RUN )); then
+    if (( RESUME )); then
+      echo "The values file would not be changed; the removal would be planned, checked and applied if still pending, and my looked up on a Route 53 nameserver."
+    else
+      echo "Would remove the my and *.my entries from the Workspace maps, then plan, check, apply, and look each name up on a Route 53 nameserver."
+    fi
+    cr_unproved "anything beyond the preconditions: a dry run changes and checks nothing else"
+    cr_finish
+  fi
+
+  if (( RESUME )); then
+    echo "Planning production read-only to see whether the state holds the my removal."
+    plan_tree -lock=false
+    case "$PLAN_RC" in
+      0) ;;
+      2)
+        echo "Changes are pending; checking that they are exactly the my removal."
+        check_stage_plan "my removal" my_removal_plan_problems --
+        ;;
+      *)
+        cr_error "the read-only plan of production failed (exit ${PLAN_RC}); nothing was applied"
+        cr_unproved "the my removal: the state could not be read"
+        cr_finish
+        ;;
+    esac
+  else
+    echo "Planning production read-only at its current values, so the apply carries only the my removal."
+    plan_tree -lock=false
+    case "$PLAN_RC" in
+      0) echo "Nothing else is pending." ;;
+      2)
+        grep -E '^Plan: ' <<<"$PLAN_OUT" || [[ $? == 1 ]]
+        cr_error "other changes are pending in the production tree besides the my removal; apply them first with scripts/terraform-apply.sh --target production, then re-run. The values file is unchanged and nothing was applied"
+        cr_unproved "the my removal: refused with other changes pending"
+        cr_finish
+        ;;
+      *)
+        cr_error "the read-only plan of production at its current values failed (exit ${PLAN_RC}); the values file is unchanged and nothing was applied"
+        cr_unproved "the my removal: terraform could not plan the current values"
+        cr_finish
+        ;;
+    esac
+
+    NEW_CONTENT="$(drop_workspace_entries "$TFVARS_PATH" "$MY_KEYS")" \
+      || cr_die "a Workspace map or one of its my entries in the values file never closes, so the my entries cannot be removed safely; the values file is unchanged."
+    # The rewrite must remove the my entries and nothing else: judged by a
+    # plain line diff, and by every other key of each map surviving.
+    rewrite_ok=1
+    DIFF_RC=0
+    DIFF_OUT="$(diff "$TFVARS_PATH" <(printf '%s\n' "$NEW_CONTENT"))" || DIFF_RC=$?
+    (( DIFF_RC == 1 )) || cr_die "the rewrite without the my entries could not be compared with the values file (diff exit ${DIFF_RC}); the values file is unchanged."
+    REMOVED="$(sed -n 's/^< //p' <<<"$DIFF_OUT")"
+    BAD_REMOVED="$(grep -vE '^[[:space:]]*"(my|[^"]+\.my)"[[:space:]]*=|^[[:space:]]*"[^"]*",?[[:space:]]*$|^[[:space:]]*\],?[[:space:]]*$|^$' <<<"$REMOVED" || [[ $? == 1 ]])"
+    [[ -z "$BAD_REMOVED" ]] || rewrite_ok=0
+    grep -q '^> ' <<<"$DIFF_OUT" && rewrite_ok=0
+    for m in workspace_mx_records workspace_txt_records workspace_cname_records; do
+      want="$(map_keys "$m" "$TFVARS_PATH" | grep -vE "$MY_KEYS" || [[ $? == 1 ]])"
+      got="$(map_keys "$m" <(printf '%s\n' "$NEW_CONTENT"))"
+      [[ "$want" == "$got" ]] || rewrite_ok=0
+    done
+    (( rewrite_ok )) || cr_die "the rewrite without the my entries did not come out as exactly those entries removed; the values file is unchanged."
+
+    # Planned with the new maps before the file is touched. The override
+    # carries only the three Workspace maps, which hold DNS values and no
+    # operator address.
+    OVERRIDE="${STAGE_TMP}/my-removal-override.tfvars"
+    for m in workspace_mx_records workspace_txt_records workspace_cname_records; do
+      map_block "$m" <(printf '%s\n' "$NEW_CONTENT")
+    done > "$OVERRIDE"
+    echo "Planning production read-only without the my entries before writing anything."
+    check_stage_plan "my removal" my_removal_plan_problems -- -var-file="$OVERRIDE"
+    echo ""
+
+    echo "Values-file change in ${TFVARS_PATH} (the lines removed):"
+    sed 's/^/-/' <<<"$REMOVED" | tfvars_mask /dev/stdin
+    echo ""
+    echo "This removes the my and *.my entries from the Workspace maps and applies production:"
+    echo "mail to @my.footbag.org addresses stops, and the Workspace site names under my stop"
+    echo "resolving. APPLY attests that the IFPA secretary has confirmed Google made"
+    echo "footbag.org the Workspace's primary domain."
+    echo "Type APPLY to write this to the values file and apply production."
+    if ! confirm_from_tty "Type APPLY to continue: " "APPLY"; then
+      cr_die "Aborted: the values file is unchanged and nothing was applied."
+    fi
+    # Replaced atomically: the new file lands whole or not at all, and the link into the private checkout is kept.
+    printf '%s\n' "$NEW_CONTENT" | tfvars_replace "$TFVARS_PATH"
+    for m in workspace_mx_records workspace_txt_records workspace_cname_records; do
+      if grep -qE "$MY_KEYS" <<<"$(map_keys "$m" "$TFVARS_PATH")"; then
+        cr_die "${m} still reads back with a my entry from ${TFVARS_PATH}; nothing was applied."
+      fi
+    done
+    echo "  The my entries are removed and read back."
+    echo ""
+  fi
+
+  if (( ! RESUME )) || [[ "$PLAN_RC" == 2 ]]; then
+    echo "== applying production =="
+    # Run directly rather than through cr_run: on production it asks for a typed
+    # APPLY on the terminal.
+    if ! bash "$APPLY_CMD" --target "$TARGET"; then
+      cr_error "the values file holds the my removal but the production apply did not land; re-run this command to finish it"
+      cr_unproved "the my removal: the apply failed"
+      cr_finish
+    fi
+    plan_tree -lock=false
+    if [[ "$PLAN_RC" != 0 ]]; then
+      cr_error "after the apply, production still plans changes (exit ${PLAN_RC}); re-run this command to finish the my removal"
+      cr_unproved "the my removal: the state does not yet hold it"
+      cr_finish
+    fi
+  fi
+  my_names_gone
+  NAMES=""
+  for entry in "${MY_LOOKUPS[@]}"; do NAMES="${NAMES:+${NAMES}, }${entry}"; done
+  cr_proved "the my entries are out of production: applied through scripts/terraform-apply.sh, the tree plans clean, and ${MY_NS} answers nothing for ${NAMES}"
+  if (( RESUME )); then
+    cr_unproved "the *.my site names: a re-run after the write no longer knows them, so only my was asked; the run that removed them asked each"
+  fi
+  cr_unproved "the cutover log: record this run's plan output there, as the after-launch item asks"
+  cr_finish
 fi
 
 # ── STAGE launch ─────────────────────────────────────────────────────────────
@@ -1970,8 +2373,8 @@ if [[ "$STAGE" == rehearsal ]]; then
     "This is the launch dress rehearsal: the notice comes down and the host is given the www
 base address at the deploy that follows, while www's public records still serve the legacy
 site, so only testers reaching www through an edge address see the platform there. Mail
-sent meanwhile links to www. APPLY also attests what this cannot read: www and the apex
-are in the Turnstile widget, and the outbox has drained." \
+sent meanwhile links to www. Run it from the sitting, whose p2-9a0 and p2-9a read the
+Turnstile hostnames and the drained outbox just before it." \
     "the code-only deploy (./deploy_to_aws.sh --target production), the walk on www through curl --resolve, and the return (this script's --stage window) follow as their own steps" \
     set_plan_problems true "$ALARMS" "$MUST_ALARMS" '[]' "$(jlist "$EDGE_FUNCTION" "$BASE_URL_PARAM")" null -- \
     set_plan_problems false "$ALARMS" "$MUST_ALARMS" '[]' '[]' null -- \
@@ -2151,9 +2554,8 @@ ${WANTED_KEY}"
   if ! confirm_from_tty "Type APPLY to continue: " "APPLY"; then
     cr_die "Aborted: the values file is unchanged and nothing was applied."
   fi
-  # Through the link, never mv: the values file is a symlink into the private
-  # operations checkout, and moving over it would leave a real file here.
-  printf '%s\n' "$NEW_CONTENT" > "$TFVARS_PATH"
+  # Replaced atomically: the new file lands whole or not at all, and the link into the private checkout is kept.
+  printf '%s\n' "$NEW_CONTENT" | tfvars_replace "$TFVARS_PATH"
   if [[ "$(read_flag "$TFVARS_PATH")" != true || "$(read_url "$TFVARS_PATH")" != "$PLATFORM_URL" \
         || "$(read_key_block "$TFVARS_PATH")" != "$WANTED_KEY" ]]; then
     cr_die "the archive settings did not read back from ${TFVARS_PATH} as written; nothing was applied."

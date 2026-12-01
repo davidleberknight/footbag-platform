@@ -26,12 +26,12 @@ beforeAll(async () => {
 
 afterAll(() => cleanupTestDb(dbPath));
 
-function rowFor(recipient: string): { status: string } | undefined {
+function rowFor(recipient: string): { status: string; provider_message_id: string | null } | undefined {
   const db = new BetterSqlite3(dbPath, { readonly: true });
   try {
     // Each case uses its own recipient address, so the address identifies the
     // row and no ordering is needed to say which one is meant.
-    return theOnlyRow<{ status: string }>(
+    return theOnlyRow<{ status: string; provider_message_id: string | null }>(
       db,
       rowPin('outbox_emails', 'recipient_email = ?', [recipient]),
     );
@@ -42,6 +42,11 @@ function rowFor(recipient: string): { status: string } | undefined {
 
 describe('runOutboxSmoke (send-path smoke entry point)', () => {
   it('returns 0 once the worker drains the enqueued row to sent', async () => {
+    const lines: string[] = [];
+    const write = vi.spyOn(process.stdout, 'write').mockImplementation((chunk: string | Uint8Array) => {
+      lines.push(String(chunk));
+      return true;
+    });
     const pending = runner.runOutboxSmoke({
       to: 'outbox-smoke-pass@example.com',
       timeoutSeconds: 10,
@@ -55,8 +60,43 @@ describe('runOutboxSmoke (send-path smoke entry point)', () => {
     expect(drained.sent).toBeGreaterThanOrEqual(1);
 
     const code = await pending;
+    write.mockRestore();
     expect(code).toBe(0);
-    expect(rowFor('outbox-smoke-pass@example.com')?.status).toBe('sent');
+    const row = rowFor('outbox-smoke-pass@example.com');
+    expect(row?.status).toBe('sent');
+    // Defect caught: the pass line asking an operator to find the message in
+    // a mailbox instead of naming the provider's id for it, which is the proof
+    // the send was accepted and the key to the provider's own records.
+    expect(row?.provider_message_id).toBeTruthy();
+    const pass = lines.filter((l) => l.startsWith('GATE: G10-OUTBOX PASS:'));
+    expect(pass).toHaveLength(1);
+    expect(pass[0]).toContain(`(MessageId ${row?.provider_message_id})`);
+    expect(pass[0]).not.toMatch(/arriv|inbox/);
+  });
+
+  // Defect caught: a row marked sent with no provider id passing, when the
+  // id is the only proof the provider accepted the message.
+  it('returns 1 for a row marked sent with no MessageId recorded', async () => {
+    const lines: string[] = [];
+    const write = vi.spyOn(process.stdout, 'write').mockImplementation((chunk: string | Uint8Array) => {
+      lines.push(String(chunk));
+      return true;
+    });
+    const to = 'outbox-smoke-noid@example.com';
+    const pending = runner.runOutboxSmoke({ to, timeoutSeconds: 10, pollMs: 25 });
+    await vi.waitFor(() => rowFor(to), { timeout: 5000, interval: 10 });
+    const { outbox } = await import('../../src/db/db');
+    const db = new BetterSqlite3(dbPath, { readonly: true });
+    const { id } = theOnlyRow<{ id: string }>(db, rowPin('outbox_emails', 'recipient_email = ?', [to]));
+    db.close();
+    // The real statement the worker uses, given no provider id.
+    const now = new Date().toISOString();
+    outbox.markSent.run(now, now, null, id);
+    const code = await pending;
+    write.mockRestore();
+    expect(code).toBe(1);
+    expect(lines.filter((l) => l.startsWith('GATE: G10-OUTBOX FAIL:'))).toHaveLength(1);
+    expect(lines.some((l) => l.startsWith('GATE: G10-OUTBOX PASS:'))).toBe(false);
   });
 
   it('returns 1 with the row still pending when nothing drains it', async () => {

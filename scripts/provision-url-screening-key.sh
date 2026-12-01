@@ -250,7 +250,7 @@ interrupt_key_file() {
 trap interrupt_key_file INT TERM
 
 do_store() {
-  local env param kms written=()
+  local env param kms state written=()
 
   # No --key-file: read the key from the terminal without echoing it, and write
   # the restricted file ourselves. This is the ordinary way to run store. The
@@ -278,6 +278,7 @@ do_store() {
     KEY_FILE=$(mktemp /tmp/footbag-sb-key.XXXXXX)
     chmod 600 "$KEY_FILE"
     PROMPTED_KEY_FILE=1
+    printf '%s\n' 'The key is a Google Cloud API key restricted to the Safe Browsing API (Google Cloud console, APIs and Services, Credentials), kept in the vault entry google-safe-browsing.' > /dev/tty
     printf 'Paste the Safe Browsing API key (input hidden), then press enter: ' > /dev/tty
     local typed=""
     IFS= read -rs typed < /dev/tty
@@ -343,6 +344,21 @@ do_store() {
       echo "       does not exist, or this profile cannot read it. Nothing was written." >&2
       exit 1
     fi
+    # Store fills only the placeholder Terraform seeded (or an empty value);
+    # it never replaces a key that is set.
+    state="$(key_state_for "$env")"
+    case "$state" in
+      placeholder|empty) ;;
+      set:*)
+        echo "ERROR: ${param} already holds a real key; this run never replaces a key that is set." >&2
+        echo "       Nothing was written." >&2
+        exit 1
+        ;;
+      *)
+        echo "ERROR: ${param} could not be read (${state}). Nothing was written." >&2
+        exit 1
+        ;;
+    esac
   done
 
   for env in "${ENVS[@]}"; do

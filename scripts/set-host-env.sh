@@ -104,6 +104,10 @@ if [[ "$TARGET" != "staging" && "$TARGET" != "production" ]]; then
   echo "ERROR: --target must be 'staging' or 'production' (got '$TARGET')" >&2
   exit 2
 fi
+if [[ "$ASSUME_YES" == "yes" && "$TARGET" == "production" ]]; then
+  echo "ERROR: --yes does not carry a production change; it asks at the terminal every time." >&2
+  exit 2
+fi
 if [[ -n "$ENV_FILE_OVERRIDE" && ! -f "$ENV_FILE_OVERRIDE" ]]; then
   echo "ERROR: --env-file path '$ENV_FILE_OVERRIDE' does not exist" >&2
   exit 2
@@ -215,7 +219,7 @@ fi
 
 # The confirmation reads from the terminal, not stdin: stdin is the credential
 # pipe, and a prompt reading from it would swallow whatever follows the password.
-if ! confirm_from_tty "Install this on ${SSH_ALIAS}? Type 'yes' to proceed: " "yes"; then
+if ! confirm_from_tty "Type APPLY to install this on ${SSH_ALIAS}: " "APPLY"; then
   echo ""
   echo "Aborted. The host is unchanged."
   exit 1

@@ -382,13 +382,13 @@ else
       else
         # A test-mode key is not a live one: the Payments row reads DONE only
         # on "live", so a test key leaves it pending and says so. Activation
-        # refuses any other shape, a restricted rk_ key included, so anything
-        # else reads unknown here.
+        # accepts a restricted (rk_) or a standard (sk_) key and refuses any
+        # other shape, so anything else reads unknown here.
         case "$STRIPE_VAL" in
-          TODO-*)    P[SSM_STRIPE_KEY]=placeholder ;;
-          sk_live_*) P[SSM_STRIPE_KEY]=live ;;
-          sk_test_*) P[SSM_STRIPE_KEY]=test ;;
-          *)         P[SSM_STRIPE_KEY]=unknown ;;
+          TODO-*)              P[SSM_STRIPE_KEY]=placeholder ;;
+          sk_live_*|rk_live_*) P[SSM_STRIPE_KEY]=live ;;
+          sk_test_*|rk_test_*) P[SSM_STRIPE_KEY]=test ;;
+          *)                   P[SSM_STRIPE_KEY]=unknown ;;
         esac
       fi
       unset STRIPE_VAL
@@ -736,7 +736,7 @@ else
       ;;
     plaintext*)
       row 10 "Origin TLS" PENDING "${P[ORIGIN_HOP]}; going live and a live Stripe key are refused until it is https-only"
-      next_cmd "put origin TLS in place after the zone move (origin.footbag.org, its scoped CAA, the certificate, the 443 listener, then https-only)"
+      next_cmd "after the zone move: bash scripts/set-terraform-gate.sh --target production --gate enable_origin_record --state on, then < <credential file> bash scripts/provision-origin-tls.sh --target production, then bash scripts/set-terraform-gate.sh --target production --gate enable_origin_https --state on"
       ;;
     *)
       row 10 "Origin TLS" UNKNOWN "the distribution's origin protocol was not read (pass --profile)"
@@ -825,13 +825,28 @@ else
   row 14 "Encryption keys" DONE "the application key and the session signing key are Enabled"
 fi
 
-# 15 onward. The host bootstrap's steps, one row each, judged by the same
-# verdicts scripts/bootstrap-host.sh skips on. Terraform, the backup timer and
-# the feeds have their rows above; the rest are here, so a host missing any
-# bootstrap step shows it pending with the command that finishes it.
+# 15. The origin certificate, as the hop serves it and as a fresh instance
+# would restore it: present, days left, the renewal timer, and the Parameter
+# Store copy holding the certificate on the host. Judged by the verdict the
+# bootstrap's own origin TLS step skips on, so the two never disagree.
+bh_verdict origintls
+if [[ "$BH_STATE" == DONE ]]; then
+  row 15 "Origin certificate" DONE "${P[ORIGIN_CERT_DAYS]:-unread} days left, renewal timer active, Parameter Store copy current"
+else
+  row 15 "Origin certificate" "$BH_STATE" "$BH_DETAIL"
+  if [[ -n "$BH_NEXT" && "$BH_STATE" != "N-A" ]]; then
+    next_cmd "$BH_NEXT"
+  fi
+fi
+
+# 16 onward. The host bootstrap's steps, one row each, judged by the same
+# verdicts scripts/bootstrap-host.sh skips on. Terraform, the origin
+# certificate, the backup timer and the feeds have their rows above; the rest
+# are here, so a host missing any bootstrap step shows it pending with the
+# command that finishes it.
 echo ""
 echo "-- host bootstrap (bash scripts/bootstrap-host.sh --target $TARGET runs these in order) --"
-BOOT_ROW=15
+BOOT_ROW=16
 for step in pin account packages layout envrecord dbdir credentials cwagent deploy sshd swap operatorkeys snapshot; do
   bh_verdict "$step"
   row "$BOOT_ROW" "$BH_TITLE" "$BH_STATE" "$BH_DETAIL"

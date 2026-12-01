@@ -1,0 +1,90 @@
+# How each production alarm is proved before go-live, one row per alarm name.
+# A name ending in * stands for every alarm it starts with. Every alarm in
+# terraform/production matches exactly one row (tests/unit/alarm-proofs.test.ts),
+# and scripts/verify-alarm-inventory.sh refuses a live alarm that matches none.
+#
+# Columns, tab-separated:
+#   name     the alarm name, or a prefix ending in *
+#   region   us-east-1 or us-west-2, where the alarm lives
+#   proof    forced: its real trigger is made to happen and it fires and clears;
+#            notified: its notification path is proved by setting its state,
+#            because its real trigger is not harmless before go-live;
+#            absent-pre-dns: it exists only after the zone move, and is proved
+#            by the pass that creates it
+#   steps    the readiness-sitting steps that prove it
+#   reason   why its real trigger is not made to happen (forced rows: -)
+#
+# The rule: a trigger is forced only when it is harmless, undone before go-live,
+# touches no backup or data-protection control and costs no third party's
+# reputation.
+footbag-production-monthly-cost-exceeded	us-east-1	notified	p94g p94i	spend cannot be raised past the ceiling on purpose without spending it
+footbag-production-root-account-used	us-east-1	notified	p94g p94i	the trigger is a sign-in as the account root, which no proof may make
+footbag-production-break-glass-host-access	us-east-1	forced	p11a1 p14a1	-
+footbag-production-ssm-access-denied	us-east-1	notified	p94g p94i	the trigger needs a principal refused by policy, and the operator identity is refused nothing
+footbag-production-kms-errors	us-east-1	notified	p94g p94i	the trigger is an error on a key sign-in depends on
+footbag-production-console-auth-failure	us-east-1	notified	p94g p94i	the trigger is a failed sign-in to the production account, a record of its own security
+footbag-production-audit-trail-tampered	us-east-1	forced	p13k	-
+footbag-production-alerting-disabled	us-east-1	forced	p13k	-
+footbag-production-backup-protection-changed	us-east-1	forced	p13k	-
+footbag-production-backup-access-changed	us-east-1	forced	p13k	-
+footbag-production-iam-write	us-east-1	forced	p13k	-
+footbag-production-kms-key-disabled	us-east-1	forced	p13k	-
+footbag-production-console-login-without-mfa	us-east-1	notified	p13k p94g p94i	the trigger is a console sign-in without MFA; its pattern is tested against a captured event instead
+footbag-production-host-key-off-host-*	us-east-1	notified	p94g p94i	the trigger is a host credential used away from its host, which no proof may do
+footbag-production-app-errors	us-east-1	forced	p95	-
+footbag-production-high-cpu	us-east-1	notified	p13e p13f	the trigger is the host held above 85% CPU, which starves the site
+footbag-production-high-memory	us-east-1	notified	p13e p13f	the trigger is the host held above 85% memory, which risks the database's writer
+footbag-production-high-disk	us-east-1	notified	p94g p94i	the trigger is the host's disk filled, which risks the database
+footbag-production-high-cpu-warning	us-east-1	notified	p94g p94i	the trigger is ten minutes of sustained load the host is not sized to carry
+footbag-production-high-memory-warning	us-east-1	notified	p94g p94i	the trigger is ten minutes of memory pressure on the database's host
+footbag-production-burst-capacity-low	us-east-1	notified	p94g p94i	the trigger is the host's CPU burst spent, which slows it for hours while it refills
+footbag-production-db-backup-stale	us-east-1	notified	p94g p94i	the trigger is the backup stopped, a data-protection control; it is forced on staging by the restore drills
+footbag-production-db-backup-failing	us-east-1	notified	p94g p94i	the trigger is the backup failing, a data-protection control; it is forced on staging by the restore drills
+footbag-production-db-backup-promotion-failing	us-east-1	notified	p94g p94i	the trigger is the backup generations failing, a data-protection control
+footbag-production-snapshots-hourly-replication-failed	us-east-1	notified	p94g p94i	the trigger is backup replication broken, a data-protection control
+footbag-production-snapshots-daily-replication-failed	us-east-1	notified	p94g p94i	the trigger is backup replication broken, a data-protection control
+footbag-production-snapshots-routine-replication-failed	us-east-1	notified	p94g p94i	the trigger is backup replication broken, a data-protection control
+footbag-production-media-replication-failed	us-east-1	notified	p94g p94i	the trigger is backup replication broken, a data-protection control
+footbag-production-archive-replication-failed	us-east-1	notified	p94g p94i	the trigger is backup replication broken, a data-protection control
+footbag-production-archive-cold-copy-replication-failed	us-east-1	notified	p94g p94i	the trigger is backup replication broken, a data-protection control
+footbag-production-snapshots-hourly-replication-backlog	us-west-2	notified	p94h p94i	the trigger is backup replication held back, a data-protection control
+footbag-production-snapshots-daily-replication-backlog	us-west-2	notified	p94h p94i	the trigger is backup replication held back, a data-protection control
+footbag-production-snapshots-routine-replication-backlog	us-west-2	notified	p94h p94i	the trigger is backup replication held back, a data-protection control
+footbag-production-media-replication-backlog	us-west-2	notified	p94h p94i	the trigger is backup replication held back, a data-protection control
+footbag-production-archive-replication-backlog	us-west-2	notified	p94h p94i	the trigger is backup replication held back, a data-protection control
+footbag-production-archive-cold-copy-replication-backlog	us-west-2	notified	p94h p94i	the trigger is backup replication held back, a data-protection control
+footbag-production-snapshots-hourly-replication-stopped	us-west-2	notified	p13c p13f p13f1	the trigger is the hourly backup copy stopped, a data-protection control
+footbag-production-snapshots-routine-replication-latency	us-west-2	notified	p94h p94i	the trigger is the routine backup copy delayed, a data-protection control
+footbag-production-cloudfront-5xx	us-east-1	forced	p94a p94b	-
+footbag-production-site-unavailable	us-east-1	forced	p94a p94b	-
+footbag-production-origin-spike	us-east-1	forced	p94e p94f	-
+footbag-production-origin-latency	us-east-1	notified	p94g p94i	the trigger is the origin held slow for minutes, which needs the host degraded
+footbag-production-outbox-backlog	us-east-1	notified	p94g p94i	the trigger is outbound mail held back, which needs the email switch armed; it stays dark before go-live
+footbag-production-jobs-missed-run	us-east-1	notified	p13i p94g p94i	the trigger is the scheduled jobs stopped for longer than their window
+footbag-production-webhook-delivery-failures	us-east-1	notified	p94g p94i	the trigger is the payment provider's deliveries failing, which is the provider's to cause
+footbag-production-captcha-unavailable	us-east-1	notified	p13i p94g p94i	the trigger is the live captcha provider unreachable; the alarm's path is forced on staging
+footbag-production-ses-bounce-rate	us-east-1	notified	p94g p94i	the trigger is real bounces, which cost the sending reputation; the mailbox simulator does not count
+footbag-production-ses-complaint-rate	us-east-1	notified	p94g p94i	the trigger is real complaints, which cost the sending reputation; the mailbox simulator does not count
+footbag-production-cf-function-validation-errors-apex-redirect	us-east-1	notified	p13e p13f	the trigger is a broken function deployed to the live edge
+footbag-production-cf-function-execution-errors-apex-redirect	us-east-1	notified	p13e p13f	the trigger is a broken function deployed to the live edge
+footbag-production-cf-function-validation-errors-media-prefix	us-east-1	notified	p13e p13f	the trigger is a broken function deployed to the live edge
+footbag-production-cf-function-execution-errors-media-prefix	us-east-1	notified	p13e p13f	the trigger is a broken function deployed to the live edge
+footbag-production-cf-function-validation-errors-archive-edge	us-east-1	notified	p13e p13f	the trigger is a broken function deployed to the live edge
+footbag-production-cf-function-execution-errors-archive-edge	us-east-1	notified	p13e p13f	the trigger is a broken function deployed to the live edge
+footbag-production-cutover-zero-logins	us-east-1	forced	p13n	-
+footbag-production-acm-cert-expiry	us-east-1	absent-pre-dns	-	it exists only with the custom domain, and an expiry cannot be brought forward
+footbag-production-acm-archive-cert-expiry	us-east-1	absent-pre-dns	-	it exists only with the archive's custom domain, and an expiry cannot be brought forward
+footbag-production-ses-feedback-feed-dlq	us-east-1	forced	p94c p94d	-
+footbag-production-alarm-feed-dlq	us-east-1	forced	p94c p94d	-
+footbag-production-ses-feedback-feed-age	us-east-1	notified	p94g p94i	the trigger is the feed's consumer stopped for over fifteen minutes, which stops bounce handling
+footbag-production-container-memory-warning-*	us-east-1	notified	p13e p13f	the trigger is a container held near its memory limit
+footbag-production-container-memory-critical-*	us-east-1	notified	p13e p13f	the trigger is a container at its memory limit
+footbag-production-container-oom-*	us-east-1	notified	p13e p13f	the trigger is a container killed for memory
+footbag-production-container-crash-*	us-east-1	notified	p13e p13f	the trigger is a container crashing
+footbag-production-container-unhealthy-web	us-east-1	forced	p94a p94b	-
+footbag-production-container-unhealthy-nginx	us-east-1	notified	p13e p13f	one container's real stop proves the family; the web container is the one stopped
+footbag-production-container-unhealthy-worker	us-east-1	notified	p13e p13f	one container's real stop proves the family; the web container is the one stopped
+footbag-production-container-unhealthy-image	us-east-1	notified	p13e p13f	one container's real stop proves the family; the web container is the one stopped
+footbag-production-container-monitor-heartbeat	us-east-1	notified	p13e p13f	the trigger is the host monitor stopped, a host change no script makes
+footbag-production-origin-cert-expiry	us-east-1	absent-pre-dns	-	it exists only once the origin certificate is issued after the zone move
+footbag-production-rate-limit-refusals	us-east-1	notified	p13e p13f	the trigger is a burst of refusals on a live form, which locks the address out of it

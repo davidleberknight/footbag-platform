@@ -16,11 +16,13 @@ output "cloudfront_domain" {
 # distribution name on the custom-domain flag. Staging serves on its default
 # CloudFront name and attaches no custom domain by design, so there is no second
 # state for this value to take here.
+# Parity: differs: output.platform_url description: each tree's prose describes its own environment
 output "platform_url" {
   description = "Canonical origin the site is served at, which the host holds as PUBLIC_BASE_URL. Declared here rather than derived by an operator, so the host is never left building absolute links, redirects and mail links against a hostname the site does not answer on."
   value       = local.platform_url
 }
 
+# Parity: differs: output.public_base_url description: each tree's prose describes its own environment
 output "public_base_url" {
   description = "The base address the host must hold as PUBLIC_BASE_URL, and the value the deploy syncs from app/public_base_url. Staging has one state, its distribution's own name. Read by verify-host-env.sh."
   value       = local.platform_url
@@ -49,7 +51,7 @@ output "routine_dr_bucket_name" {
 }
 
 output "media_bucket_name" {
-  description = "S3 bucket for processed photo objects (CloudFront /media-store/* origin)"
+  description = "S3 bucket for processed photo objects (CloudFront /media-store/* origin via OAC)"
   value       = aws_s3_bucket.media.bucket
 }
 
@@ -58,6 +60,7 @@ output "media_dr_bucket_name" {
   value       = aws_s3_bucket.media_dr.bucket
 }
 
+# Parity: differs: output.replication_alarm_enabled description: each tree's prose describes its own environment
 output "replication_alarm_enabled" {
   description = "Whether this environment arms the cross-region replication alarms. Published in both trees so the verification reads the same name wherever it runs; here the flag governs the media and routine snapshot replication, because staging's snapshot bucket replicates its routine/ stream only and has no locked hourly and daily copy to watch."
   value       = var.enable_replication_alarm
@@ -86,16 +89,19 @@ output "archive_batch_replication_report" {
   } : null
 }
 
+# Parity: differs: output.archive_distribution_id description: each tree's prose describes its own environment
 output "archive_distribution_id" {
   description = "CloudFront distribution ID for the legacy archive. Every publish ends with an invalidation against it, because the edge TTL is a year."
   value       = var.enable_archive ? aws_cloudfront_distribution.archive[0].id : null
 }
 
+# Parity: differs: output.archive_domain description: each tree's prose describes its own environment
 output "archive_domain" {
   description = "Hostname the archive is served at: the custom domain once its flag is on, otherwise the distribution's own cloudfront.net name, which is the host the hand-signed-cookie edge proof runs against."
   value       = var.enable_archive ? (var.enable_archive_custom_domain ? local.archive_domain : aws_cloudfront_distribution.archive[0].domain_name) : null
 }
 
+# Parity: differs: output.archive_key_pair_id description: each tree's prose describes its own environment
 output "archive_key_pair_id" {
   description = "CloudFront public key ID named as CloudFront-Key-Pair-Id when signing archive cookies. Only Terraform knows this value."
   value       = var.enable_archive ? aws_cloudfront_public_key.archive[0].id : null
@@ -122,7 +128,7 @@ output "ses_feedback_topic_arn" {
 }
 
 output "lightsail_instance_name" {
-  description = "Name of the Lightsail web instance. Used to retrieve the public DNS hostname after first apply."
+  description = "Name of the Lightsail web instance. Used by operator scripts to look up the instance."
   value       = aws_lightsail_instance.web.name
 }
 

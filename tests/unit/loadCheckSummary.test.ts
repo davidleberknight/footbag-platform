@@ -139,6 +139,18 @@ describe('the scenario', () => {
     expect(authenticated.map((entry) => entry.path)).toEqual(['/members/t1_paid']);
   });
 
+  it('carries no signed-in page when there is no member path, and keeps every anonymous one', () => {
+    // Defect caught: a pre-live production run, which has no persona harness
+    // to mint a session, either requesting a member page with no session (a
+    // redirect counted into the baseline) or dropping an anonymous page too.
+    const withMember = buildScenario('/members/t1_paid');
+    const anonymous = buildScenario(null);
+    expect(anonymous.some((entry) => entry.authenticated)).toBe(false);
+    expect(anonymous.map((entry) => entry.path)).toEqual(
+      withMember.filter((entry) => !entry.authenticated).map((entry) => entry.path),
+    );
+  });
+
   it('puts the sign-in page in the mix without a session, since a signed-in visitor is redirected away from it', () => {
     const entries = buildScenario('/members/t1_paid');
     const login = entries.find((entry) => entry.path === '/login');

@@ -118,6 +118,38 @@ resource "aws_guardduty_detector_feature" "account" {
   }
 }
 
+# A detector watches only its own region, so the disaster-recovery buckets in
+# the backup region, which hold the copies that outlive us-east-1, need their
+# own, with the same features set explicitly for the same reason. Its findings
+# reach that region's event bus only, so each environment tree routes them to
+# its backup-region alarm topic.
+resource "aws_guardduty_detector" "account_us_west_2" {
+  provider                     = aws.us_west_2
+  count                        = var.enable_guardduty ? 1 : 0
+  enable                       = true
+  finding_publishing_frequency = "FIFTEEN_MINUTES"
+}
+
+resource "aws_guardduty_detector_feature" "account_us_west_2" {
+  provider = aws.us_west_2
+  for_each = var.enable_guardduty ? {
+    S3_DATA_EVENTS         = "ENABLED"
+    EKS_AUDIT_LOGS         = "DISABLED"
+    EBS_MALWARE_PROTECTION = "DISABLED"
+    RDS_LOGIN_EVENTS       = "DISABLED"
+    LAMBDA_NETWORK_LOGS    = "DISABLED"
+    RUNTIME_MONITORING     = "DISABLED"
+  } : {}
+  detector_id = aws_guardduty_detector.account_us_west_2[0].id
+  name        = each.key
+  status      = each.value
+
+  # The same sub-settings GuardDuty attaches in the account region.
+  lifecycle {
+    ignore_changes = [additional_configuration]
+  }
+}
+
 # =============================================================================
 # Alternate contacts
 #

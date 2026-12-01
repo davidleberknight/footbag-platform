@@ -250,6 +250,31 @@ describe('the event hashtag', () => {
     expect(eventByTag(`#event_${YEAR}_zurich_jam`)).toBeDefined();
   });
 
+  // Defect caught: a creator who pastes the whole hashtag into the field, which
+  // holds only the part after the year, gets a permanent hashtag that repeats
+  // #event_ and the year (#event_2028_event_2028_...).
+  it('takes a pasted whole hashtag as its part after the year, shown back before saving', async () => {
+    const shown = await create(tier1, form({ title: 'Pasted Jam', slug: `#Event_${YEAR}_pasted_jam` }));
+    expect(shown.status).toBe(422);
+    expect(shown.text).toContain('value="pasted_jam"');
+    expect(withDb((db) => (db.prepare(`SELECT COUNT(*) c FROM tags WHERE tag_normalized LIKE ?`).get(`%event_${YEAR}_event_%`) as { c: number }).c)).toBe(0);
+
+    const saved = await create(tier1, form({ title: 'Pasted Jam', slug: 'pasted_jam' }));
+    expect(saved.status).toBe(303);
+    expect(eventByTag(`#event_${YEAR}_pasted_jam`)).toBeDefined();
+  });
+
+  // Defect caught: the form shows a bare text box, so the creator cannot see
+  // that #event_ and the year are fixed and types them in again; or the shown
+  // year is not the first day's, so the hashtag shown is not the one saved.
+  it('shows the fixed #event_ and year beside the field, the year from the first day once given', async () => {
+    const blank = await request(createApp()).get('/events/create').set('Cookie', cookieFor(tier1));
+    expect(blank.text).toMatch(/data-event-slug-prefix>#event_YYYY_</);
+    const reshown = await create(tier1, form({ title: '', slug: 'prefix_year' }));
+    expect(reshown.status).toBe(422);
+    expect(reshown.text).toContain(`data-event-slug-prefix>#event_${YEAR}_<`);
+  });
+
   // Defect caught: a second event takes a hashtag another already holds, or
   // the refusal leaves the creator no way forward.
   it('refuses a hashtag that is taken and suggests adding the city', async () => {

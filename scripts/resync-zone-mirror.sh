@@ -57,8 +57,14 @@
 # is refused, when the apply is refused or declined, or when the check finds a
 # difference, a name it could not read, or a name served here only.
 #
+# The check is handed each apex text string the production values file lists
+# (apex_txt_records), such as the verification tokens added after the move, as
+# an allowed addition, so the re-sync after they are added still proves itself;
+# a values file that cannot be read stops the run before anything is applied.
+#
 # Test seams (CI only; operators never set these): RESYNC_ZONE_MIRROR_EVIDENCE_DIR
-# replaces the evidence directory, announced on stderr. The seams of the scripts
+# replaces the evidence directory and RESYNC_ZONE_MIRROR_TFVARS the values file,
+# each announced on stderr. The seams of the scripts
 # this runs pass through unchanged and each announces itself: TF_OUTPUT_BIN for
 # the output reads, TERRAFORM_APPLY_BIN for the apply, FOOTBAG_DIG_BIN and
 # FOOTBAG_AWS_BIN for the check.
@@ -170,6 +176,30 @@ if (( DRY_RUN )); then
   cr_finish
 fi
 
+# The apex text strings the values file declares beyond the SPF record: the
+# provider verification tokens added after the move live there and in no capture
+# of the legacy zone. Each is handed to the check as an allowed addition; the
+# check excuses only a listed string the capture lacks, so a captured token that
+# goes missing still fails. Read before anything is applied, so a values file
+# that cannot be read stops the run rather than checking without the list.
+if [[ -n "${RESYNC_ZONE_MIRROR_TFVARS:-}" ]]; then
+  TFVARS_FILE="$RESYNC_ZONE_MIRROR_TFVARS"
+  echo "SYNTHETIC: values file='$TFVARS_FILE' -- this run proves nothing about the estate." >&2
+else
+  TFVARS_FILE="$REPO_ROOT/$TF_DIR/terraform.tfvars"
+fi
+if [[ ! -r "$TFVARS_FILE" ]]; then
+  echo "       The production values file is a link into the private operations" >&2
+  echo "       checkout; link it (scripts/setup_private_repo.sh) first." >&2
+  cr_die "cannot read the values file $TFVARS_FILE. Nothing has been applied."
+fi
+# shellcheck source=lib/tfvars-list.sh
+source "$REPO_ROOT/scripts/lib/tfvars-list.sh"
+ALLOW_ARGS=()
+while IFS= read -r apex_string; do
+  [[ -n "$apex_string" ]] && ALLOW_ARGS+=(--allow-apex-txt "$apex_string")
+done < <(top_strings apex_txt_records < "$TFVARS_FILE")
+
 # shellcheck source=lib/terraform-output.sh
 source "$REPO_ROOT/scripts/lib/terraform-output.sh"
 
@@ -218,7 +248,7 @@ echo "-- Step 2 of 2: check every name against the capture --"
 verify_rc=0
 cr_run "verify-zone-mirror" -- bash "$REPO_ROOT/scripts/verify-zone-mirror.sh" \
   --capture "$CAPTURE" --nameserver "$NAMESERVER" --zone-id "$ZONE_ID" \
-  --out "$REPORT" || verify_rc=$?
+  --out "$REPORT" "${ALLOW_ARGS[@]+"${ALLOW_ARGS[@]}"}" || verify_rc=$?
 
 echo ""
 if (( verify_rc != 0 )); then

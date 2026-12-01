@@ -247,7 +247,7 @@ describe('the seal and the check sit where they protect the live site (static-te
     const check = text.indexOf('# uploaded-db-check: begin');
     expect(check).toBeGreaterThan(0);
     expect(text.indexOf('systemctl stop footbag')).toBeGreaterThan(check);
-    expect(text.indexOf('rm -f "$DB_PATH"')).toBeGreaterThan(check);
+    expect(text.indexOf('mv -f "${DB_PATH}.incoming.$$" "$DB_PATH"')).toBeGreaterThan(check);
   });
 
   // Defect caught: a local write after the seal changes the file, or the
@@ -259,5 +259,62 @@ describe('the seal and the check sit where they protect the live site (static-te
     expect(seal).toBeGreaterThan(text.indexOf('shipped_db_checks "$REPO_ROOT" "$LOCAL_DB"'));
     expect(seal).toBeLessThan(text.indexOf('echo "== Rsyncing source to host..."'));
     expect(text).toMatch(/printf 'EXPECTED_DB_SHA256=%q\\n' +"\$SHIPPED_DB_SHA256"/);
+  });
+});
+
+describe('deploy-rebuild-remote.sh — replacing the live database, run through the shipped lines', () => {
+  /**
+   * Lifts the replace stretch, from its progress line to the comment that
+   * opens the rebuild declaration, and runs it with an `install` stand-in in
+   * front of PATH: the real one needs root to set the owner. The stand-in
+   * copies like install does, or fails, as the case asks.
+   */
+  function runReplace(installFails: boolean): { status: number | null; stderr: string; dbPath: string } {
+    const text = readFileSync(REMOTE_HALF, 'utf-8');
+    const start = text.indexOf('echo "    Replacing live DB..."');
+    const end = text.indexOf('# A rebuilt database continues none');
+    expect(start, 'the replace stretch was not found').toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const bin = join(scratch, 'bin');
+    mkdirSync(bin, { recursive: true });
+    writeFileSync(join(bin, 'install'), installFails
+      ? '#!/usr/bin/env bash\necho "install: write error: No space left on device" >&2\nexit 1\n'
+      : '#!/usr/bin/env bash\nsrc="${@: -2:1}"; dst="${@: -1}"; cp "$src" "$dst"; chmod 600 "$dst"\n');
+    chmodSync(join(bin, 'install'), 0o755);
+    const dbDir = join(scratch, 'db');
+    mkdirSync(dbDir, { recursive: true });
+    const dbPath = join(dbDir, 'footbag.db');
+    writeFileSync(dbPath, 'the live database');
+    writeFileSync(`${dbPath}-wal`, 'stale wal');
+    writeFileSync(`${dbPath}-shm`, 'stale shm');
+    const newDb = join(scratch, 'new.db');
+    writeFileSync(newDb, 'the uploaded database');
+    const r = spawnSync('bash', ['-c', ['set -euo pipefail', text.slice(start, end)].join('\n')], {
+      encoding: 'utf-8',
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}`, DB_PATH: dbPath, NEW_DB: newDb },
+      ...SPAWN_GUARD,
+    });
+    return { status: r.status, stderr: r.stderr, dbPath };
+  }
+
+  it('a failed install leaves the live database in place', () => {
+    // Defect caught: the live database was deleted before the install, so an
+    // install that failed (a full disk) left the host with no database at all.
+    const { status, dbPath } = runReplace(true);
+    expect(status).not.toBe(0);
+    expect(readFileSync(dbPath, 'utf-8')).toBe('the live database');
+  });
+
+  it('a good install replaces the database and clears the stale sidecars', () => {
+    // The other side: the replace still happens, and a stale write-ahead log
+    // beside the new file cannot shadow its data on first open.
+    const { status, stderr, dbPath } = runReplace(false);
+    expect(status, stderr).toBe(0);
+    expect(readFileSync(dbPath, 'utf-8')).toBe('the uploaded database');
+    for (const sidecar of [`${dbPath}-wal`, `${dbPath}-shm`]) {
+      expect(() => readFileSync(sidecar), `${sidecar} survived`).toThrow();
+    }
+    const left = spawnSync('bash', ['-c', `ls -A ${JSON.stringify(join(scratch, 'db'))}`], { encoding: 'utf-8', ...SPAWN_GUARD });
+    expect(left.stdout.trim()).toBe('footbag.db');
   });
 });

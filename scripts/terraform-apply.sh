@@ -28,7 +28,9 @@
 # scripts/apply-snapshot-retention.sh refuses to apply until the promoted backup
 # tiers hold history, scripts/arming.sh rewrites an arming flag and sequences the
 # deploy behind it, and scripts/activate-notification-feeds.sh brings queues up
-# in the one order that is safe. Reach for this script only to apply values
+# in the one order that is safe. Each holds its own gate and then applies
+# through this script, so every apply gets the same plan, confirmation, shred
+# and web-instance refusal. Reach for this script only to apply values
 # already written; a flag flip or a map move gets its own script.
 #
 # Some runbook steps also carry work around the apply that stays in the runbook,
@@ -257,6 +259,9 @@ TF_BIN="${TERRAFORM_APPLY_BIN:-terraform}"
 # shellcheck source=lib/terraform-output.sh
 source "${REPO_ROOT}/scripts/lib/terraform-output.sh"
 TF_OUTPUT_BIN="$TF_BIN"
+# The refusal of a plan that deletes or replaces the web instance.
+# shellcheck source=lib/terraform-instance-guard.sh
+source "${REPO_ROOT}/scripts/lib/terraform-instance-guard.sh"
 # The AWS CLI the in-place firewall write uses; a stub under test.
 AWS_FW_BIN="${TERRAFORM_APPLY_AWS_BIN:-aws}"
 
@@ -1009,7 +1014,7 @@ if (( BREAK_LOCK )); then
   exit 0
 fi
 
-# --yes does not carry a production or identity apply.
+# --yes does not carry a production, shared or identity apply.
 #
 # The confirmation below is what stands between a typed decision and replacing
 # what the public is served, and a flag that supplies it in advance is not a
@@ -1021,17 +1026,19 @@ fi
 # Refused here rather than at the prompt, so the run stops before a plan file
 # holding a full copy of state in the clear has been written at all. A dry run is
 # deliberately above this line: it applies nothing, so the flag costs nothing
-# there. The shared tree stops for the typed word too, but accepts the flag in
-# answer to it: it changes about once a year, it serves nobody directly, and the
-# lock-breaking refusal above already covers the operation on it that is
-# irreversible. The identity tree is refused like production: its plan is what
+# there. The shared tree is refused like production: its controls watch
+# production's account, so a change to them is a production change. The
+# identity tree is refused like production: its plan is what
 # every dev-and-tester may do, and a statement widened by a flag passed in advance
 # hands everybody something nobody read. Staging applies without a confirmation at
 # all, so the flag is simply unnecessary there rather than doing anything.
-if [[ ( "$TARGET" == "production" || "$TARGET" == "identity" ) && "$ASSUME_YES" == "yes" ]]; then
+if [[ ( "$TARGET" == "production" || "$TARGET" == "identity" || "$TARGET" == "shared" ) && "$ASSUME_YES" == "yes" ]]; then
   if [[ "$TARGET" == "identity" ]]; then
     cr_error "--yes does not carry an identity apply."
     echo "       This plan is what every dev-and-tester may do, so the confirmation" >&2
+  elif [[ "$TARGET" == "shared" ]]; then
+    cr_error "--yes does not carry a shared apply."
+    echo "       This plan holds production's account controls, so the confirmation is" >&2
   else
     cr_error "--yes does not carry a production apply."
     echo "       This plan reaches what the public is served, so the confirmation is" >&2
@@ -1217,48 +1224,19 @@ fi
 # with its snapshot proved above, and even that route may only replace it,
 # never destroy it outright. Failing closed like the DNS read: a plan that
 # cannot be read is refused rather than assumed safe.
-INSTANCE_DELETES=""
-if command -v jq >/dev/null 2>&1 && [[ -n "${PLAN_JSON:-}" ]]; then
-  if ! INSTANCE_DELETES="$(printf '%s' "$PLAN_JSON" | jq -r --arg a "$INSTANCE_ADDRESS" '
-      .resource_changes[]?
-      | select(.address == $a and ((.change.actions // []) | index("delete")))
-      | (.change.actions | join("+"))
-    ')"; then
-    cr_error "could not read the saved plan to check it for a change to ${INSTANCE_ADDRESS}."
-    echo "       Nothing has been applied." >&2
-    exit 1
-  fi
-else
-  INSTANCE_GREP_STATUS=0
-  INSTANCE_DELETES="$(grep -E "^[[:space:]]*# ${INSTANCE_ADDRESS//./\\.} (will be destroyed|must be replaced|is tainted, so must be replaced)" "$TF_PLAN_LOG")" \
-    || INSTANCE_GREP_STATUS=$?
-  if (( INSTANCE_GREP_STATUS > 1 )); then
-    cr_error "could not read the plan text to check it for a change to ${INSTANCE_ADDRESS}."
-    echo "       Nothing has been applied." >&2
-    exit 1
-  fi
-  # The text form names a replacement and a destroy differently; carry which.
-  if [[ -n "$INSTANCE_DELETES" ]]; then
-    if grep -q 'will be destroyed' <<< "$INSTANCE_DELETES"; then INSTANCE_DELETES="delete"; else INSTANCE_DELETES="delete+create"; fi
-  fi
+# The check itself lives in scripts/lib/terraform-instance-guard.sh, shared with
+# the scripts that apply a saved plan of their own.
+if ! tfig_instance_deletes "$INSTANCE_ADDRESS" "${PLAN_JSON:-}" "$TF_PLAN_LOG"; then
+  cr_error "$TFIG_ERROR"
+  echo "       Nothing has been applied." >&2
+  exit 1
 fi
-if [[ -n "$INSTANCE_DELETES" ]]; then
-  if [[ "$REPLACE_ADDR" != "$INSTANCE_ADDRESS" ]]; then
-    cr_error "this plan would ${INSTANCE_DELETES//+/ and } ${INSTANCE_ADDRESS}."
-    echo "       The instance's disk holds the member database between backups and" >&2
-    echo "       everything a backup does not carry, so it is replaced only by" >&2
-    echo "         bash scripts/bootstrap-host.sh --target ${TARGET} --replace-instance" >&2
-    echo "       which snapshots it first, and never destroyed by an apply. Find what" >&2
-    echo "       forces the replacement in the plan above (a changed name or key pair," >&2
-    echo "       a taint) and undo it. Nothing has been applied." >&2
-    exit 1
-  fi
-  if [[ "$INSTANCE_DELETES" != "delete+create" && "$INSTANCE_DELETES" != "create+delete" ]]; then
-    cr_error "this plan would destroy ${INSTANCE_ADDRESS} without recreating it (${INSTANCE_DELETES})."
-    echo "       The replacement route replaces the instance; it never removes it." >&2
-    echo "       Nothing has been applied." >&2
-    exit 1
-  fi
+# What the plan does to the instance, read again below by the firewall check.
+INSTANCE_DELETES="$TFIG_DELETES"
+if ! tfig_refuse_instance_change "$INSTANCE_ADDRESS" "$TFIG_DELETES" "$REPLACE_ADDR" "$TARGET"; then
+  cr_error "$TFIG_REFUSAL"
+  printf '%s\n' "$TFIG_REFUSAL_DETAIL" >&2
+  exit 1
 fi
 
 # ── The production-live marker is created once ───────────────────────────────
@@ -1328,8 +1306,9 @@ fi
 # The write happens after the confirmation, never before, and uses the list from
 # the plan that was reviewed. The second plan must match the first in every
 # other change, or nothing more is applied. It is guarded so it can never write a
-# list that locks anyone out: every value known at plan time, exactly the three
-# ports this firewall carries (SSH on 22 and 2222, the site on 80, all tcp), a
+# list that locks anyone out: every value known at plan time, exactly the ports
+# this firewall carries (SSH on 22 and 2222, the site on 80, 443 or both as the
+# origin TLS steps open and close them, all tcp), a
 # source list on each, and the browser console's lightsail-connect alias kept on
 # 22. A plan outside those bounds, or a run without jq, takes the ordinary
 # replacement instead and says the ports will close.
@@ -1357,11 +1336,12 @@ if [[ -n "${PLAN_JSON:-}" ]] && command -v jq >/dev/null 2>&1 \
     fw_reason="part of the new port list is not known until apply"
   elif ! printf '%s' "$PLAN_JSON" | jq -e --arg fw "$FIREWALL_ADDRESS" '
         [.resource_changes[] | select(.address == $fw)][0].change.after as $a
-        | ($a.port_info | map(.from_port) | sort) == [22, 80, 2222]
+        | ($a.port_info | map(.from_port) | sort) as $p
+        | ($p == [22, 80, 2222] or $p == [22, 443, 2222] or $p == [22, 80, 443, 2222])
           and all($a.port_info[]; .protocol == "tcp" and .from_port == .to_port and ((.cidrs // []) | length > 0))
           and any($a.port_info[]; .from_port == 22 and ((.cidr_list_aliases // []) | index("lightsail-connect")))
           and ($a.instance_name | type == "string" and length > 0)' >/dev/null 2>&1; then
-    fw_reason="the new port list is not the three-port shape this step is allowed to write"
+    fw_reason="the new port list is not a shape this step is allowed to write (22 and 2222, with 80, 443 or both)"
   else
     FW_PLANNED="$(printf '%s' "$PLAN_JSON" | jq -c --arg fw "$FIREWALL_ADDRESS" '
       [.resource_changes[] | select(.address == $fw)][0].change.after.port_info
@@ -1421,6 +1401,14 @@ if [[ "$PLAN_SHAPE" == "dns-records-only" ]]; then
       }' "$REMOVALS_CAPTURE")"
     if [[ -z "$CAPTURE_PAIRS" ]]; then
       cr_error "the capture holds no records, so no removal can be judged against it: $REMOVALS_CAPTURE"
+      echo "       Nothing has been applied." >&2
+      exit 1
+    fi
+    # A transfer opens and closes with the zone's SOA, as write-zone-mirror-values.sh
+    # requires; anything else (a mirror report, a partial file) would make every
+    # mirrored record look dropped.
+    if [[ "$(head -n 1 <<< "$CAPTURE_PAIRS")" != *" SOA" || "$(tail -n 1 <<< "$CAPTURE_PAIRS")" != *" SOA" ]]; then
+      cr_error "the capture is not a complete zone transfer: it must open and close with the SOA record: $REMOVALS_CAPTURE"
       echo "       Nothing has been applied." >&2
       exit 1
     fi
@@ -1556,7 +1544,7 @@ if [[ -n "$PLAN_SHAPE" && "$PLAN_SHAPE" != "dns-records-only" ]]; then
   # for. They are the tree's own, not drift, but they are listed before the
   # typed word so nothing about the site's path changes unseen.
   if ! PORT80_DIFF="$(printf '%s' "$PLAN_JSON" | jq -r --arg fw "$FIREWALL_ADDRESS" '
-      def web(x): [(x // {}).port_info[]? | select(.from_port == 80) | .cidrs[]?] | unique;
+      def web(x): [(x // {}).port_info[]? | select(.from_port == 80 or .from_port == 443) | .cidrs[]?] | unique;
       [.resource_changes[]? | select(.address == $fw)][0].change as $c
       | (web($c.before)) as $b | (web($c.after)) as $a
       | (($b - $a)[] | "removed \(.)"), (($a - $b)[] | "added \(.)")
@@ -1565,7 +1553,7 @@ if [[ -n "$PLAN_SHAPE" && "$PLAN_SHAPE" != "dns-records-only" ]]; then
     exit 1
   fi
   if [[ -n "$PORT80_DIFF" ]]; then
-    echo "The same write also changes port 80, CloudFront's ranges, as Terraform read them now:"
+    echo "The same write also changes CloudFront's ranges on port 80 or 443, as Terraform read them now:"
     printf '%s\n' "$PORT80_DIFF" | sed 's/^/  /'
     echo ""
   fi

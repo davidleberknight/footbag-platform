@@ -539,7 +539,7 @@ if [[ "$SSH_BIN" != "ssh" ]]; then
 fi
 
 require_pinned_known_hosts || exit 1
-SSH_OPTS=("${FOOTBAG_SSH_PIN_OPTS[@]}" -o "ConnectTimeout=10" -o "ServerAliveInterval=30")
+SSH_OPTS=("${FOOTBAG_SSH_PIN_OPTS[@]}" -o "ConnectTimeout=10" -o "ServerAliveInterval=15" -o "ServerAliveCountMax=4")
 
 echo "== Target host: $REMOTE  (${TARGET})"
 echo "== Account:     $ACCOUNT${FULL_NAME:+  for ${FULL_NAME}}"

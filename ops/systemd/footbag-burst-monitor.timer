@@ -1,0 +1,19 @@
+# =============================================================================
+# /etc/systemd/system/footbag-burst-monitor.timer
+#
+# Drives footbag-burst-monitor.service every 5 minutes, the grain Lightsail
+# reports burst capacity at and the period the burst-capacity alarm evaluates
+# on. Installed by every deploy beside the container monitor.
+# =============================================================================
+
+[Unit]
+Description=Footbag CPU burst capacity reading every 5 minutes
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=5min
+RandomizedDelaySec=20s
+Unit=footbag-burst-monitor.service
+
+[Install]
+WantedBy=timers.target

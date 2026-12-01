@@ -345,13 +345,21 @@ describe('verify-delegation.sh: --record', () => {
     expect(r.log).toBe(LOG_BEFORE);
   });
 
-  it('keeps a time already recorded, so a re-run cannot move it', () => {
+  it('keeps a recorded time unless told to replace it, and replaces it only with the later time now', () => {
     const recorded = LOG_BEFORE.replace('| Delegation converged | | | |', '| Delegation converged | 2026-11-25T09:00Z | 2026-11-25T09:00Z | |');
     writeFileSync(log, recorded);
-    const r = run({}, record, ['APPLY']);
-    // Defect caught: a later run overwrites the convergence time with a later
-    // one, so the stages wait longer than needed or, rewritten earlier, too little.
-    expect(r.status, r.out).toBe(0);
-    expect(r.log).toBe(recorded);
+    // Defect caught: a re-run silently moved the time, so the stages waited on
+    // a moment nobody confirmed.
+    const kept = run({}, record, ['no']);
+    expect(kept.status, kept.out).toBe(0);
+    expect(kept.log).toBe(recorded);
+    // Defect caught: after a rollback and a second move, the first move's time
+    // stayed, so the 25-hour stages ran while resolvers still read the legacy
+    // zone. Confirming replaces it with this run's time, which is always later.
+    const replaced = run({}, record, ['APPLY']);
+    expect(replaced.status, replaced.out).toBe(0);
+    expect(replaced.out).toMatch(/already records the delegation converged at 2026-11-25T09:00Z/);
+    expect(replaced.log).toContain(`| Delegation converged | ${STAMP} | ${STAMP} |`);
+    expect(replaced.log).not.toContain('2026-11-25T09:00Z');
   });
 });

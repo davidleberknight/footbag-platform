@@ -52,6 +52,10 @@
 #
 #   --target    production. Required, with no default.
 #   --provider  search-console or postmaster: whose token this is. Required.
+#   --status    with --provider search-console and no --token: read only.
+#               Passes when Route 53 serves a google-site-verification string
+#               at the apex and the values file lists exactly what the zone
+#               serves, which keeps Search Console's verification standing.
 #   --token     the whole TXT string the provider shows. Required. A
 #               verification token is public, so it may be given on the command
 #               line.
@@ -72,6 +76,7 @@ set -euo pipefail
 TARGET=""
 PROVIDER=""
 TOKEN=""
+STATUS=0
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
@@ -112,6 +117,7 @@ while [[ $# -gt 0 ]]; do
     --target)   TARGET="${2:-}";   shift 2 || { cr_error "--target requires an argument"; exit 2; } ;;
     --provider) PROVIDER="${2:-}"; shift 2 || { cr_error "--provider requires an argument"; exit 2; } ;;
     --token)    TOKEN="${2:-}";    shift 2 || { cr_error "--token requires an argument"; exit 2; } ;;
+    --status)   STATUS=1; shift ;;
     --help|-h)  usage 0 ;;
     *) cr_error "unknown argument '$1'"; exit 2 ;;
   esac
@@ -127,10 +133,16 @@ case "$PROVIDER" in
   *)  cr_error "--provider must be search-console or postmaster (got '$PROVIDER')."; exit 2 ;;
 esac
 
-if [[ -z "$TOKEN" ]]; then
+if (( STATUS )); then
+  # The values file keeps no provider beside a token, so only Search Console's,
+  # which carries Google's fixed prefix, can be told apart in the zone.
+  [[ -z "$TOKEN" ]] || { cr_error "--status reads what the zone serves; it takes no --token."; exit 2; }
+  [[ "$PROVIDER" == search-console ]] || { cr_error "--status reads the Search Console token only: no other provider's token can be told apart in the zone."; exit 2; }
+elif [[ -z "$TOKEN" ]]; then
   cr_error "--token is required: the whole TXT string the provider shows."
   exit 2
 fi
+if (( ! STATUS )); then
 if (( ${#TOKEN} > MAX_TOKEN_LENGTH )); then
   cr_error "--token is ${#TOKEN} characters; one TXT string holds at most $MAX_TOKEN_LENGTH."
   exit 2
@@ -159,6 +171,7 @@ if [[ "$PROVIDER" == "search-console" \
       && ! "$TOKEN" =~ ^google-site-verification=[A-Za-z0-9_-]{20,100}$ ]]; then
   cr_error "--token must be the whole string Search Console gives, google-site-verification=<value> (got '$TOKEN')."
   exit 2
+fi
 fi
 
 # Every read below parses JSON. Without a parser they would read as empty, and an
@@ -258,6 +271,38 @@ echo ""
 
 FILE_SET="$(as_set "$FILE_LIST")"
 LIVE_SET="$(as_set "$LIVE_OTHER")"
+
+# --status: Search Console keeps the domain verified while the zone serves its
+# token, so the read is that Route 53 serves a google-site-verification string
+# and the values file lists exactly what the zone serves, so the next apply
+# keeps it. Nothing is written.
+if (( STATUS )); then
+  ok=1
+  # Workspace's token carries the same prefix, so this proves a Google
+  # site-verification string is served, not whose it is; the values file is
+  # what records that each one is kept.
+  if grep -qE '^google-site-verification=[A-Za-z0-9_-]{20,100}$' <<< "$LIVE_SET"; then
+    echo "  PASS  Route 53 serves a Google site-verification token at $DOMAIN"
+  else
+    echo "  FAIL  Route 53 serves no Google site-verification token at $DOMAIN"
+    cr_error "Route 53 serves no google-site-verification string in the $DOMAIN apex TXT set"
+    ok=0
+  fi
+  if [[ "$FILE_SET" == "$LIVE_SET" ]]; then
+    echo "  PASS  the values file lists exactly what the zone serves"
+  else
+    echo "  FAIL  the values file and the zone disagree about the apex strings"
+    cr_error "$LIST_NAME in the values file and the $DOMAIN apex TXT set disagree, so the next apply would change what the zone serves"
+    ok=0
+  fi
+  if (( ok )); then
+    cr_proved "Route 53 serves the Search Console token at $DOMAIN, and the values file keeps it"
+  else
+    cr_unproved "the Search Console token at $DOMAIN"
+  fi
+  cr_finish
+fi
+
 WANT_SET="$(as_set "$(printf '%s\n%s\n' "$LIVE_OTHER" "$TOKEN")")"
 
 if [[ "$LIVE_SET" == "$WANT_SET" && "$FILE_SET" == "$WANT_SET" ]]; then
@@ -293,7 +338,7 @@ SETTLED=0
 # undone, and only this run's; from the apply on, what Route 53 holds decides.
 restore_values() {
   if [[ -n "$VALUES_BACKUP" && -f "$VALUES_BACKUP" ]]; then
-    cat "$VALUES_BACKUP" > "$TFVARS_PATH"
+    tfvars_replace "$TFVARS_PATH" < "$VALUES_BACKUP"
     echo "The values file is restored to what it held before this run." >&2
   fi
 }
@@ -338,7 +383,7 @@ if (( WRITE_FILE )); then
   VALUES_BACKUP="$(mktemp "${TMPDIR:-/tmp}/footbag-apex-token-backup.XXXXXX")"
   chmod 600 "$VALUES_BACKUP"
   cat "$TFVARS_PATH" > "$VALUES_BACKUP"
-  cat "$VALUES_TMP" > "$TFVARS_PATH"
+  tfvars_replace "$TFVARS_PATH" < "$VALUES_TMP"
   echo "  Values file written."
 fi
 

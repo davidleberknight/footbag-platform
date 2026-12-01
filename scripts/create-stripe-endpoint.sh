@@ -86,6 +86,7 @@ MODE=""
 DRY_RUN=0
 VERIFY=0
 REPAIR=0
+EXPECT_DISABLED=0
 
 usage() {
   sed -n '2,/^set -eu/{/^set -eu/d;p;}' "$0" | sed 's/^# \{0,1\}//'
@@ -99,6 +100,7 @@ while [[ $# -gt 0 ]]; do
     --dry-run) DRY_RUN=1; shift ;;
     --verify)  VERIFY=1; shift ;;
     --repair)  REPAIR=1; shift ;;
+    --expect-disabled) EXPECT_DISABLED=1; shift ;;
     --yes)     ASSUME_YES="yes"; shift ;;
     -h|--help) usage ;;
     *)         cr_error "unknown argument: $1"; usage ;;
@@ -114,6 +116,13 @@ done
 # writes to the same account. It only ever means "fix what --verify just found".
 if (( REPAIR )) && (( ! VERIFY )); then
   cr_error "--repair only applies alongside --verify."
+  exit 2
+fi
+# --expect-disabled turns the verify into the read that a disarm waits on: the
+# endpoint the operator was told to disable in the Dashboard is disabled. It
+# never repairs, since re-enabling is the opposite of what it checks.
+if (( EXPECT_DISABLED )) && { (( ! VERIFY )) || (( REPAIR )); }; then
+  cr_error "--expect-disabled applies alongside --verify, and never with --repair."
   exit 2
 fi
 
@@ -261,9 +270,9 @@ else
   printf '\n' > /dev/tty
 fi
 
-# Restricted keys are rejected here for the same reason the activation script
-# rejects them: they cannot carry the whole activation, and finding out later
-# means finding out mid-procedure.
+# Restricted keys are rejected here: managing the webhook endpoint needs the
+# standard secret key, because the restricted key the server holds carries no
+# webhook permission, and finding out later means finding out mid-procedure.
 case "$STRIPE_KEY" in
   sk_live_*) KEY_MODE="live" ;;
   sk_test_*) KEY_MODE="test" ;;
@@ -310,6 +319,24 @@ stripe_call "listing the account's webhook endpoints" \
   https://api.stripe.com/v1/webhook_endpoints -o "$WORK/existing.json" || exit 1
 REFUSAL="$(stripe_refusal "$WORK/existing.json")"
 [[ -z "$REFUSAL" ]] || cr_die "Stripe refused listing the account's webhook endpoints: $REFUSAL"
+
+if (( VERIFY && EXPECT_DISABLED )); then
+  # This environment's endpoints are the ones at its own address (or at the
+  # canonical address it may have been moved to). Disabled means Stripe lists
+  # exactly one there, disabled, and none there enabled.
+  jq -r --arg u "$URL" --arg c "$CANONICAL_URL" \
+    '[.data[] | select(.url==$u or ($c != "" and .url==$c))]' "$WORK/existing.json" > "$WORK/here.json"
+  if [[ "$(jq -r '[.[] | select(.status=="enabled")] | length' "$WORK/here.json")" != "0" ]]; then
+    jq -r '.[] | select(.status=="enabled") | "  enabled: \(.id)  \(.url)"' "$WORK/here.json" >&2
+    cr_die "Stripe still lists this environment's ${MODE} endpoint as enabled. Disable it, then re-run. Nothing has been changed."
+  fi
+  if [[ "$(jq -r 'length' "$WORK/here.json")" != "1" ]]; then
+    cr_die "Stripe lists $(jq -r 'length' "$WORK/here.json") ${MODE} endpoints at this environment's address, not exactly one disabled one."
+  fi
+  echo "  ${MODE} endpoint $(jq -r '.[0].id' "$WORK/here.json"): disabled (stripe)"
+  cr_proved "this environment's ${MODE} webhook endpoint is disabled at Stripe, and none at its address is enabled"
+  cr_finish
+fi
 
 if (( VERIFY )); then
   ENABLED_COUNT="$(jq -r '[.data[] | select(.status=="enabled")] | length' "$WORK/existing.json")"

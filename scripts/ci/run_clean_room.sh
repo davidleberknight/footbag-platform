@@ -518,8 +518,14 @@ if (( QUICK )); then
 fi
 echo ""
 echo "  This machine's, not the runner's:"
-echo "    ffmpeg  $(ffmpeg -version 2>/dev/null | head -1 | cut -d' ' -f3 || echo absent)"
-echo "    sqlite3 $(sqlite3 --version 2>/dev/null | cut -d' ' -f1 || echo absent)"
+# Each version is taken by sed reading the tool's whole banner: a reader that
+# stopped at the first line would close the pipe on a tool still writing, which
+# pipefail reports as the tool failing. A tool that is absent or prints nothing
+# reads as absent.
+ffmpeg_version="$( { ffmpeg -version 2>/dev/null || true; } | sed -n '1s/^[^ ]* [^ ]* \([^ ]*\).*/\1/p')"
+sqlite3_version="$( { sqlite3 --version 2>/dev/null || true; } | sed -n '1s/^\([^ ]*\).*/\1/p')"
+echo "    ffmpeg  ${ffmpeg_version:-absent}"
+echo "    sqlite3 ${sqlite3_version:-absent}"
 echo "    The runner image ships its own; a test that reads one of these is"
 echo "    answered here by the version above and there by a different one."
 echo ""

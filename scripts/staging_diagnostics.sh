@@ -598,6 +598,42 @@ console.log('NO ACTIVE ALARMS');
 JS
 }
 
+# The site's own record that an alarm raised and then cleared since a time: the
+# rows the alarm topic's feed wrote, which is what /admin/alarms shows. A drill
+# that raises an alarm on purpose proves with this that the feed carried both
+# the raise and the return to normal. Exits 3 unless at least one row was both
+# raised and cleared since then.
+cmd_alarm_events() {
+  local since="" alarm=""
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --since) since="${2:-}"; shift 2 || shift ;;
+      --alarm) alarm="${2:-}"; shift 2 || shift ;;
+      *) echo "usage: alarm-events --since <YYYY-MM-DDTHH:MM:SSZ> [--alarm <name>]" >&2; exit 2 ;;
+    esac
+  done
+  [[ "$since" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] \
+    || { echo "usage: alarm-events --since <YYYY-MM-DDTHH:MM:SSZ> [--alarm <name>]" >&2; exit 2; }
+  [[ -z "$alarm" || "$alarm" =~ ^[A-Za-z0-9_.-]+$ ]] \
+    || { echo "usage: alarm-events --since <YYYY-MM-DDTHH:MM:SSZ> [--alarm <name>]" >&2; exit 2; }
+  banner "Alarms raised and cleared since ${since}${alarm:+ (${alarm})}"
+  # Both values passed the strict patterns above, so they are safe inside the
+  # JavaScript strings they are written into.
+  { printf "const SINCE = '%s';\nconst ALARM = '%s';\n" "$since" "$alarm"; cat <<'JS'
+const db = require('better-sqlite3')('/app/db/footbag.db', { readonly: true });
+const since = Date.parse(SINCE);
+const rows = db.prepare(`SELECT alarm_type, raised_at, cleared_at FROM system_alarm_events
+    WHERE cleared_at IS NOT NULL AND (? = '' OR alarm_type = ?) ORDER BY raised_at, alarm_type`).all(ALARM, ALARM)
+  .filter(r => Date.parse(r.raised_at) >= since);
+for (const r of rows) console.log(`RAISED ${r.alarm_type} ${r.raised_at}  CLEARED ${r.cleared_at}`);
+if (rows.length === 0) {
+  console.log(`NO ALARM raised and cleared since ${SINCE}`);
+  process.exit(3);
+}
+JS
+  } | node_run
+}
+
 cmd_kms_probe() {
   banner "KMS Sign probe (minimal payload against JWT_KMS_KEY_ID)"
   compose exec -T web sh -c 'node -e "const {KMSClient,SignCommand}=require(\"@aws-sdk/client-kms\"); const c=new KMSClient({region:process.env.AWS_REGION}); c.send(new SignCommand({KeyId:process.env.JWT_KMS_KEY_ID,Message:Buffer.from(\"probe\"),SigningAlgorithm:\"RSASSA_PKCS1_V1_5_SHA_256\"})).then(r=>console.log(\"ok kid=\"+r.KeyId)).catch(e=>console.error(\"KMS probe failed:\",e.name,e.message))"' || true
@@ -747,6 +783,147 @@ const rows = db.prepare(`
 `).all(n);
 console.log(rows);
 JS
+}
+
+cmd_tier_mapping() {
+  # The cutover's tier-mapping dry run: the tier each unclaimed old account would
+  # be granted if it were claimed today, by the same precedence the claim applies
+  # (honours from the account or its linked historical record, or ever-paid Tier 2,
+  # give Tier 2; bought Tier 1 Lifetime or active Tier 1 Annual give Tier 1; anything
+  # else Tier 0). Board standing and Tier 3 are granted separately and not
+  # previewed. Opened read-only, so no grant is written. Counts only: what leaves
+  # the host names no account. Exits 3 when no account from the footbag.org export
+  # is loaded, since a preview of an unloaded database answers nothing.
+  [[ $# -eq 0 ]] || { echo "usage: tier-mapping" >&2; exit 2; }
+  banner "legacy_members: tier-mapping dry run (read-only; no grant written)"
+  node_run <<'JS'
+const db = require('better-sqlite3')('/app/db/footbag.db', { readonly: true });
+const loaded = db.prepare("SELECT COUNT(*) FROM legacy_members WHERE import_source = 'legacy_site_data'").pluck().get();
+const rows = db.prepare(`
+  SELECT lm.is_hof, lm.is_bap, hp.hof_member AS hp_hof, hp.bap_member AS hp_bap,
+         lm.legacy_ever_paid_tier2, lm.legacy_ever_paid_tier1_lifetime,
+         lm.legacy_tier1_annual_active_at_cutover
+  FROM legacy_members lm
+  LEFT JOIN historical_persons hp ON hp.legacy_member_id = lm.legacy_member_id
+  WHERE lm.claimed_by_member_id IS NULL
+`).all();
+const claimed = db.prepare('SELECT COUNT(*) FROM legacy_members WHERE claimed_by_member_id IS NOT NULL').pluck().get();
+const mapRow = (r) => {
+  if (r.is_hof || r.is_bap || r.hp_hof || r.hp_bap) return ['tier2', 'p_honors'];
+  if (r.legacy_ever_paid_tier2) return ['tier2', 'p_ever_paid_tier2'];
+  if (r.legacy_ever_paid_tier1_lifetime) return ['tier1', 'p_tier1_lifetime'];
+  if (r.legacy_tier1_annual_active_at_cutover) return ['tier1', 'p_tier1_annual_active'];
+  return ['tier0', 'p_default'];
+};
+const byTier = { tier2: 0, tier1: 0, tier0: 0 };
+const byRule = {};
+for (const r of rows) {
+  const [tier, rule] = mapRow(r);
+  byTier[tier]++;
+  byRule[rule] = (byRule[rule] ?? 0) + 1;
+}
+console.log(`TIER-MAPPING loaded from the export: ${loaded}`);
+console.log(`TIER-MAPPING unclaimed rows examined: ${rows.length}`);
+console.log(`TIER-MAPPING already claimed, skipped: ${claimed}`);
+for (const tier of ['tier2', 'tier1', 'tier0']) console.log(`TIER-MAPPING ${tier}: ${byTier[tier]}`);
+for (const rule of Object.keys(byRule).sort()) console.log(`TIER-MAPPING rule ${rule}: ${byRule[rule]}`);
+if (loaded === 0) {
+  console.log('TIER-MAPPING NOT LOADED: no account from the footbag.org export is in this database, so there is nothing to preview.');
+  process.exit(3);
+}
+JS
+}
+
+cmd_import_counts() {
+  # The host's half of the post-import reconciliation: what the member load left,
+  # as counts and SHA-256 digests only, so no id or value leaves the host.
+  # scripts/verify-final-import.sh compares these with what the build's own files
+  # say the load must have left. Ids are ordered by SQLite's binary collation and
+  # each digest line is "<id>" or "<id><TAB><value>", a NULL read as empty, the
+  # same lines the build side hashes. The spot columns are the ones the loader
+  # copies through unchanged, so a difference is a load that went wrong rather
+  # than a value the loader rewrote. Also the migration ledger's baseline row,
+  # which every build writes exactly once.
+  [[ $# -eq 0 ]] || { echo "usage: import-counts" >&2; exit 2; }
+  banner "legacy_members: what the member load left (counts and digests only)"
+  node_run <<'JS'
+const db = require('better-sqlite3')('/app/db/footbag.db', { readonly: true });
+const { createHash } = require('crypto');
+const digest = (lines) => {
+  const h = createHash('sha256');
+  for (const line of lines) h.update(`${line}\n`);
+  return h.digest('hex');
+};
+const LOADED = "import_source = 'legacy_site_data'";
+const count = (where) => db.prepare(`SELECT COUNT(*) FROM legacy_members WHERE ${where}`).pluck().get();
+console.log(`IMPORT loaded=${count(LOADED)}`);
+console.log(`IMPORT other=${count(`NOT (${LOADED}) OR import_source IS NULL`)}`);
+console.log(`IMPORT claimed=${count('claimed_by_member_id IS NOT NULL')}`);
+const ids = db.prepare(`SELECT legacy_member_id FROM legacy_members WHERE ${LOADED} ORDER BY legacy_member_id`).pluck().all();
+console.log(`IMPORT ids_sha256=${digest(ids)}`);
+for (const col of ['legacy_user_id', 'country', 'is_bap', 'legacy_ever_paid_tier2',
+                   'legacy_ever_paid_tier1_lifetime', 'legacy_tier1_annual_active_at_cutover']) {
+  const rows = db.prepare(`SELECT legacy_member_id AS id, ${col} AS v FROM legacy_members WHERE ${LOADED} ORDER BY legacy_member_id`).all();
+  console.log(`IMPORT col ${col}=${digest(rows.map((r) => `${r.id}\t${r.v ?? ''}`))}`);
+}
+const baseline = db.prepare("SELECT checksum FROM schema_migrations WHERE filename = 'baseline:schema.sql'").pluck().all();
+console.log(`LEDGER baseline_rows=${baseline.length}`);
+console.log(`LEDGER baseline_checksum=${baseline.length === 1 ? baseline[0] : 'none'}`);
+JS
+}
+
+cmd_claim_conversion() {
+  # The claim-wizard conversion reading for the 48-hour watch: of the members
+  # registered since the time, how many reached the wizard's claim step, and how
+  # they answered it. The candidates a member was shown are not counted, because
+  # a page view records nothing. A prospective member's claim and its evidence are
+  # held on the claim step's task row until onboarding completes, and written to
+  # the audit log then, so both places are read. A reading, not a check: counts
+  # only, exit 0.
+  [[ "${1:-}" == --since && "${2:-}" =~ $ISO_UTC_RE && $# -eq 2 ]] \
+    || { echo "usage: claim-conversion --since <YYYY-MM-DDTHH:MM:SSZ>" >&2; exit 2; }
+  banner "members: claim-wizard conversion since $2"
+  # The time passed the strict pattern, so it is safe inside the script text.
+  { printf "const SINCE_ISO = '%s';\n" "$(with_ms "$2")"; cat <<'JS'
+const db = require('better-sqlite3')('/app/db/footbag.db', { readonly: true });
+const members = db.prepare(`SELECT id, email_verified_at FROM members_active
+    WHERE is_system = 0 AND password_hash IS NOT NULL AND id NOT LIKE 'member_persona_%'
+      AND created_at >= ?`).all(SINCE_ISO);
+const task = db.prepare('SELECT state, answer_json FROM member_onboarding_tasks WHERE member_id = ? AND task_type = ?');
+const audited = db.prepare(`SELECT COUNT(*) FROM audit_entries WHERE entity_type = 'member' AND entity_id = ?
+    AND action_type IN (SELECT value FROM json_each(?))`).pluck();
+const onboarded = db.prepare('SELECT 1 FROM members_onboarded WHERE id = ?');
+const has = (id, actions) => audited.get(id, JSON.stringify(actions)) > 0;
+const droppedClaim = db.prepare(`SELECT COUNT(*) FROM audit_entries WHERE action_type = 'wizard.held_answer.dropped'
+    AND entity_type = 'member' AND entity_id = ? AND json_extract(metadata_json, '$.answer_kind') = 'claim'`).pluck();
+const n = { verified: 0, reached: 0, answered: 0, held: 0, applied: 0, dropped: 0, withoutLinking: 0, refused: 0, complete: 0 };
+for (const m of members) {
+  if (m.email_verified_at) n.verified++;
+  if (onboarded.get(m.id)) n.complete++;
+  const step = task.get(m.id, 'legacy_claim');
+  let held = {};
+  try { held = step?.answer_json ? JSON.parse(step.answer_json) : {}; } catch { held = {}; }
+  const heldRefused = (held.audit ?? []).some((a) => a.actionType === 'claim.refused');
+  if (heldRefused || has(m.id, ['claim.refused'])) n.refused++;
+  if (task.get(m.id, 'personal_details')?.state !== 'completed') continue;
+  n.reached++;
+  if (step?.state !== 'completed') continue;
+  n.answered++;
+  if (held.claim) n.held++;
+  else if (has(m.id, ['claim.legacy_account', 'claim.historical_person'])) n.applied++;
+  else if (droppedClaim.get(m.id) > 0) n.dropped++;
+  else n.withoutLinking++;
+}
+console.log(`CLAIM-CONVERSION registered since ${SINCE_ISO}: ${members.length}`);
+console.log(`CLAIM-CONVERSION verified: ${n.verified}`);
+console.log(`CLAIM-CONVERSION reached the claim step: ${n.reached}`);
+console.log(`CLAIM-CONVERSION answered the claim step: ${n.answered}`);
+console.log(`CLAIM-CONVERSION   with a claim: ${n.held + n.applied + n.dropped} (held until onboarding completes ${n.held}, applied ${n.applied}, dropped at completion ${n.dropped})`);
+console.log(`CLAIM-CONVERSION   without linking: ${n.withoutLinking}`);
+console.log(`CLAIM-CONVERSION members with a refused claim attempt: ${n.refused}`);
+console.log(`CLAIM-CONVERSION onboarding complete: ${n.complete}`);
+JS
+  } | node_run
 }
 
 cmd_account_tokens() {
@@ -909,6 +1086,43 @@ cmd_job_runs() {
   # failing. A missing recent row means the worker isn't running; a 'failed'
   # status means the work threw and the operator needs to chase the error.
   local job_filter="${1:-}"
+  # With --within-hours, a check rather than a listing: exits 3 unless a run of
+  # the named job started within that many hours and succeeded, so a sitting
+  # can read that a daily job is running on this host.
+  # With --since, the same check from a fixed time: a run started at or after
+  # it, so a sitting can read that a nightly job ran after its own acts.
+  if [[ "${2:-}" == --within-hours || "${2:-}" == --since ]]; then
+    local hours="" since_iso=""
+    if [[ "$2" == --within-hours ]]; then
+      hours="${3:-}"
+      [[ "$job_filter" =~ ^[A-Za-z0-9_]+$ && "$hours" =~ ^[1-9][0-9]{0,3}$ ]] \
+        || { echo "usage: job-runs <job-name> --within-hours <1-9999> | --since <YYYY-MM-DDTHH:MM:SSZ>" >&2; exit 2; }
+      banner "system_job_runs: a succeeded ${job_filter} run started within ${hours}h"
+    else
+      since_iso="${3:-}"
+      [[ "$job_filter" =~ ^[A-Za-z0-9_]+$ && "$since_iso" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] \
+        || { echo "usage: job-runs <job-name> --within-hours <1-9999> | --since <YYYY-MM-DDTHH:MM:SSZ>" >&2; exit 2; }
+      banner "system_job_runs: a succeeded ${job_filter} run started since ${since_iso}"
+    fi
+    # Every value passed a strict pattern above, so each is safe inside the
+    # JavaScript it is written into.
+    { printf "const JOB = '%s';\nconst HOURS = %d;\nconst SINCE_ISO = '%s';\n" "$job_filter" "${hours:-0}" "$since_iso"; cat <<'JS'
+const db = require('better-sqlite3')('/app/db/footbag.db', { readonly: true });
+const since = SINCE_ISO ? Date.parse(SINCE_ISO) : Date.now() - HOURS * 3600 * 1000;
+const window = SINCE_ISO ? `since ${SINCE_ISO}` : `within ${HOURS}h`;
+const rows = db.prepare(`SELECT status, started_at, finished_at FROM system_job_runs WHERE job_name = ? ORDER BY started_at DESC LIMIT 50`).all(JOB)
+  .filter(r => Date.parse(r.started_at) >= since);
+for (const r of rows) console.log(`RUN ${r.status} started ${r.started_at} finished ${r.finished_at ?? 'never'}`);
+const ok = rows.filter(r => r.status === 'succeeded');
+if (ok.length === 0) {
+  console.log(`NO SUCCEEDED ${JOB} RUN started ${window}: the job has not run on this host in that time, or every run failed.`);
+  process.exit(3);
+}
+console.log(`JOB RUN OK: ${JOB} succeeded at ${ok[0].started_at}, ${window}`);
+JS
+    } | node_run
+    return
+  fi
   banner "system_job_runs (latest 10${job_filter:+ for $job_filter})"
   compose exec -T -e JOB_FILTER="$job_filter" web node <<'JS'
 const db = require('better-sqlite3')('/app/db/footbag.db', { readonly: true });
@@ -921,6 +1135,366 @@ const sql = filter
 const rows = filter ? db.prepare(sql).all(filter) : db.prepare(sql).all();
 console.log(rows);
 JS
+}
+
+# A UTC time as the sitting writes it, the only shape a check writes into the
+# JavaScript it runs.
+ISO_UTC_RE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
+# The same time with milliseconds, the shape the database stamps rows with, so
+# a text comparison counts a row written in that very second: "...:00.500Z"
+# sorts before "...:00Z" but after "...:00.000Z".
+with_ms() { printf '%s' "${1%Z}.000Z"; }
+
+cmd_onboarding() {
+  # A check, not a listing. --since: a member registered at /register since
+  # the time (a password, not a persona) is verified and through the sign-up
+  # wizard, as the first administrator must be before the claim. --admins:
+  # every living administrator is through the wizard and linked to their
+  # historical record, which the wizard's claim task resolves. Exits 3 when
+  # not proved.
+  local mode="${1:-}" since_iso="${2:-}"
+  case "$mode" in
+    --since) [[ "$since_iso" =~ $ISO_UTC_RE ]] || { echo "usage: onboarding --since <YYYY-MM-DDTHH:MM:SSZ> | --admins" >&2; exit 2; } ;;
+    --admins) [[ $# -eq 1 ]] || { echo "usage: onboarding --since <YYYY-MM-DDTHH:MM:SSZ> | --admins" >&2; exit 2; } ;;
+    *) echo "usage: onboarding --since <YYYY-MM-DDTHH:MM:SSZ> | --admins" >&2; exit 2 ;;
+  esac
+  banner "members: onboarding ${mode#--}${since_iso:+ since ${since_iso}}"
+  # The mode is one of two literals and the time passed the strict pattern.
+  { printf "const MODE = '%s';\nconst SINCE_ISO = '%s';\n" "${mode#--}" "${since_iso:+$(with_ms "$since_iso")}"; cat <<'JS'
+const db = require('better-sqlite3')('/app/db/footbag.db', { readonly: true });
+const onboarded = db.prepare(`SELECT 1 FROM members_onboarded WHERE id = ?`);
+if (MODE === 'since') {
+  const rows = db.prepare(`SELECT id, created_at, email_verified_at FROM members_active
+      WHERE is_system = 0 AND password_hash IS NOT NULL AND id NOT LIKE 'member_persona_%'
+        AND created_at >= ? ORDER BY created_at`).all(SINCE_ISO);
+  let ok = 0;
+  for (const r of rows) {
+    const done = !!onboarded.get(r.id);
+    console.log(`MEMBER ${r.id} registered ${r.created_at} verified ${r.email_verified_at ?? 'no'} onboarded ${done ? 'yes' : 'no'}`);
+    if (r.email_verified_at && done) ok++;
+  }
+  if (ok === 0) {
+    console.log(`NO MEMBER registered since ${SINCE_ISO} is both verified and through the sign-up wizard.`);
+    process.exit(3);
+  }
+  console.log(`ONBOARDING OK: ${ok} member(s) registered since ${SINCE_ISO} verified and through the wizard`);
+} else {
+  const admins = db.prepare(`SELECT id, historical_person_id FROM members_active
+      WHERE is_admin = 1 AND is_deceased = 0 AND is_system = 0 ORDER BY id`).all();
+  let bad = 0;
+  for (const a of admins) {
+    const done = !!onboarded.get(a.id);
+    console.log(`ADMIN ${a.id} onboarded ${done ? 'yes' : 'no'} historical_person ${a.historical_person_id ?? 'none'}`);
+    if (!done || !a.historical_person_id) bad++;
+  }
+  if (admins.length === 0 || bad > 0) {
+    console.log(admins.length === 0
+      ? 'NO ADMINISTRATOR holds the role on this host.'
+      : `${bad} ADMINISTRATOR(S) not through the wizard or not linked to a historical record.`);
+    process.exit(3);
+  }
+  console.log(`ONBOARDING OK: ${admins.length} administrator(s) through the wizard and linked to their historical record`);
+}
+JS
+  } | node_run
+}
+
+cmd_login_capable() {
+  # The rebuild guard's own count of sign-in-capable accounts that are not
+  # personas, held to the same pre-launch allowance of 3, so the sitting reads
+  # before the rebuild whether the rebuild will refuse. The query is the
+  # guard's, word for word; a test holds the two equal.
+  [[ $# -eq 0 ]] || { echo "usage: login-capable" >&2; exit 2; }
+  banner "members: sign-in-capable accounts that are not personas"
+  node_run <<'JS'
+const db = require('better-sqlite3')('/app/db/footbag.db', { readonly: true });
+const n = db.prepare("SELECT COUNT(*) FROM members WHERE password_hash IS NOT NULL AND id NOT LIKE 'member_persona_%';").pluck().get();
+if (n > 3) {
+  console.log(`LOGIN-CAPABLE OVER: ${n} sign-in-capable non-persona accounts, over the pre-launch allowance of 3; the rebuild refuses.`);
+  process.exit(3);
+}
+console.log(`LOGIN-CAPABLE OK: ${n} sign-in-capable non-persona account(s), within the pre-launch allowance of 3`);
+JS
+}
+
+cmd_admin_login_hash() {
+  # Whether a living administrator signs in with the address whose SHA-256 is
+  # given. The suppression-removal script asks this before it lifts suppression
+  # from an administrator's address, so the address itself never reaches this
+  # host: only its digest, compared with the digest of each living
+  # administrator's normalised sign-in address. Exits 0 on a match and 3 on none;
+  # prints no address either way.
+  [[ "${1:-}" =~ ^[0-9a-f]{64}$ && $# -eq 1 ]] \
+    || { echo "usage: admin-login-hash <sha256 of the lower-cased address>" >&2; exit 2; }
+  banner "members: is this a living administrator's sign-in address"
+  { printf "const WANTED = '%s';\n" "$1"; cat <<'JS'
+const db = require('better-sqlite3')('/app/db/footbag.db', { readonly: true });
+const { createHash } = require('crypto');
+const rows = db.prepare(`SELECT login_email_normalized FROM members_active
+    WHERE is_admin = 1 AND is_deceased = 0 AND login_email_normalized IS NOT NULL`).pluck().all();
+const match = rows.some((a) => createHash('sha256').update(a).digest('hex') === WANTED);
+console.log(match ? 'ADMIN-LOGIN MATCH' : 'ADMIN-LOGIN NO MATCH');
+process.exit(match ? 0 : 3);
+JS
+  } | node_run
+}
+
+cmd_reconciliation_issues() {
+  # A check: the nightly reconciliation raised no issue since the time, and
+  # none is outstanding. Exits 3 otherwise, listing each.
+  [[ "${1:-}" == --since && "${2:-}" =~ $ISO_UTC_RE && $# -eq 2 ]] \
+    || { echo "usage: reconciliation-issues --since <YYYY-MM-DDTHH:MM:SSZ>" >&2; exit 2; }
+  banner "reconciliation_issues raised since $2 or outstanding"
+  { printf "const SINCE_ISO = '%s';\n" "$(with_ms "$2")"; cat <<'JS'
+const db = require('better-sqlite3')('/app/db/footbag.db', { readonly: true });
+const rows = db.prepare(`SELECT id, issue_type, status, created_at FROM reconciliation_issues
+    WHERE created_at >= ? OR status = 'outstanding' ORDER BY created_at, id`).all(SINCE_ISO);
+for (const r of rows) console.log(`ISSUE ${r.id} ${r.issue_type} ${r.status} raised ${r.created_at}`);
+if (rows.length > 0) {
+  console.log(`RECONCILIATION ISSUES: ${rows.length} raised since ${SINCE_ISO} or outstanding.`);
+  process.exit(3);
+}
+console.log(`RECONCILIATION OK: no issue raised since ${SINCE_ISO}, and none outstanding`);
+JS
+  } | node_run
+}
+
+cmd_payment_flows() {
+  # What one Stripe test-mode flow left in the payment tables since a time:
+  # one "CHECK PASS|FAIL <claim>" line per claim, "ID <kind> <value>" lines
+  # naming the Stripe objects the workstation then reads from Stripe, and a
+  # verdict. Exits 3 unless every claim holds. Each claim reads the rows the
+  # platform wrote when Stripe's events arrived, so a pass proves the flow
+  # reached the platform, not only that someone clicked through it.
+  local flow="${1:-}"
+  case "$flow" in
+    one-time|recurring-signup|renewal|dunning|cancellation|refunds|dispute|registration|registration-withdrawn|registration-expired|checkout-expired|settled|key-reload|kill-switch) ;;
+    *) echo "usage: payment-flows <flow> --since <YYYY-MM-DDTHH:MM:SSZ>" >&2; exit 2 ;;
+  esac
+  [[ "${2:-}" == --since && "${3:-}" =~ $ISO_UTC_RE && $# -eq 3 ]] \
+    || { echo "usage: payment-flows <flow> --since <YYYY-MM-DDTHH:MM:SSZ>" >&2; exit 2; }
+  local since_iso="$3" web_started=""
+  if [[ "$flow" == key-reload ]]; then
+    # When the web service last started, to the second, read from docker on
+    # the host: a key reloaded without a restart leaves it before the time.
+    local cid
+    cid="$(compose ps -q web)"
+    [[ "$cid" =~ ^[0-9a-f]{12,64}$ ]] || { echo "CHECK FAIL the web container could be found"; echo "PAYMENT FLOW key-reload NOT PROVED"; exit 3; }
+    web_started="$(sudo docker inspect -f '{{.State.StartedAt}}' "$cid")"
+    web_started="${web_started%%.*}"; web_started="${web_started%Z}Z"
+    [[ "$web_started" =~ $ISO_UTC_RE ]] || { echo "CHECK FAIL the web container's start time could be read"; echo "PAYMENT FLOW key-reload NOT PROVED"; exit 3; }
+  fi
+  banner "payment-flows ${flow} since ${since_iso}"
+  # The flow is one of the literals above and both times passed the strict
+  # pattern, so each is safe inside the JavaScript it is written into.
+  { printf "const FLOW = '%s';\nconst SINCE = '%s';\nconst WEB_STARTED = '%s';\n" "$flow" "$(with_ms "$since_iso")" "$web_started"; cat <<'JS'
+const db = require('better-sqlite3')('/app/db/footbag.db', { readonly: true });
+const all = (sql, ...a) => db.prepare(sql).all(...a);
+const one = (sql, ...a) => db.prepare(sql).get(...a);
+let failed = 0;
+const check = (ok, claim) => { console.log(`CHECK ${ok ? 'PASS' : 'FAIL'} ${claim}`); if (!ok) failed++; };
+const id = (kind, value) => { if (value) console.log(`ID ${kind} ${value}`); };
+const meta = (row) => { try { return JSON.parse(row.metadata_json || '{}'); } catch { return {}; } };
+const audits = (action) => all(`SELECT * FROM audit_entries WHERE action_type = ? AND occurred_at >= ? ORDER BY occurred_at, id`, action, SINCE);
+const grants = (paymentId) => one(`SELECT COUNT(*) n FROM member_tier_grants WHERE related_payment_id = ?`, paymentId).n;
+const paymentsSince = (where, ...a) => all(`SELECT * FROM payments WHERE created_at >= ? AND ${where} ORDER BY created_at, id`, SINCE, ...a);
+const subsSince = (where, ...a) => all(`SELECT * FROM recurring_donation_subscriptions WHERE created_at >= ? AND ${where} ORDER BY created_at, id`, SINCE, ...a);
+const subTransitions = (subId) => all(`SELECT * FROM recurring_donation_subscription_transitions WHERE recurring_subscription_id = ? ORDER BY occurred_at, id`, subId);
+// The longest note the donation form accepts; a test holds it equal to the
+// service's own limit.
+const DONATION_NOTE_MAX_CHARS = 500;
+
+switch (FLOW) {
+  case 'one-time': {
+    const memberships = paymentsSince(`payment_type = 'membership' AND status = 'succeeded'`);
+    check(memberships.length > 0, 'a membership purchase succeeded');
+    check(memberships.every((p) => grants(p.id) === 1), 'each succeeded membership purchase granted its tier exactly once');
+    const unsettled = paymentsSince(`status IN ('failed','canceled')`);
+    check(unsettled.length > 0, 'a declined or cancelled checkout left a payment that did not settle');
+    check(unsettled.every((p) => grants(p.id) === 0), 'no payment that did not settle granted a tier');
+    const retried = all(`SELECT DISTINCT p.id FROM payments p JOIN payment_status_transitions t ON t.payment_id = p.id
+        WHERE p.created_at >= ? AND p.status = 'succeeded' AND t.event_type = 'payment_intent.payment_failed'
+          AND t.from_status = 'pending' AND t.to_status = 'pending'`, SINCE);
+    check(retried.length > 0, 'a declined card then a second card in one checkout ended succeeded, the decline in the transition ledger');
+    const switched = all(`SELECT a.member_id FROM payments a JOIN payments b ON b.member_id = a.member_id
+        WHERE a.payment_type = 'membership' AND b.payment_type = 'membership' AND a.created_at >= ?
+          AND a.status = 'canceled' AND b.created_at > a.created_at
+          AND COALESCE(b.purchased_tier_status, '') <> COALESCE(a.purchased_tier_status, '')`, SINCE);
+    check(switched.length > 0, 'a member who left a checkout went on to choose another tier');
+    const donations = paymentsSince(`payment_type = 'donation' AND recurring_subscription_id IS NULL AND status = 'succeeded'`);
+    const noted = donations.filter((p) => p.descriptor === 'Donation' && (p.donation_note ?? '') !== '');
+    check(noted.length > 0, 'a one-time donation with a note succeeded, described as Donation');
+    check(donations.some((p) => (p.donation_note ?? '').length === DONATION_NOTE_MAX_CHARS), `a donation note of the maximum ${DONATION_NOTE_MAX_CHARS} characters was accepted`);
+    id('MEMBERSHIP_SESSION', memberships[0]?.stripe_checkout_session_id);
+    id('DONATION_SESSION', noted[0]?.stripe_checkout_session_id);
+    break;
+  }
+  case 'recurring-signup': {
+    const subs = subsSince(`status = 'active' AND stripe_subscription_id IS NOT NULL`)
+      .filter((s) => (s.donation_note ?? '') !== '');
+    const own = subs.filter((s) => {
+      const m = one(`SELECT stripe_customer_id FROM members WHERE id = ?`, s.member_id);
+      return m && m.stripe_customer_id && m.stripe_customer_id === s.stripe_customer_id;
+    });
+    check(own.length > 0, 'a recurring donation with a note is active, carrying the Stripe subscription id and the member customer id');
+    id('SUBSCRIPTION', own[0]?.stripe_subscription_id);
+    if (own[0]) id('NOTE_B64', Buffer.from(own[0].donation_note, 'utf-8').toString('base64'));
+    break;
+  }
+  case 'renewal': {
+    const renewed = subsSince(`stripe_subscription_id IS NOT NULL`).map((s) => ({
+      s,
+      paid: all(`SELECT * FROM payments WHERE recurring_subscription_id = ? AND status = 'succeeded' AND stripe_invoice_id IS NOT NULL ORDER BY created_at, id`, s.id),
+    })).filter((x) => new Set(x.paid.map((p) => p.stripe_invoice_id)).size >= 2);
+    check(renewed.length > 0, 'a subscription booked its signup and its renewal as two payment rows, one per invoice');
+    const r = renewed[0];
+    const latest = r ? r.paid[r.paid.length - 1] : null;
+    check(!!latest?.stripe_payment_intent_id, 'the renewal row records the payment intent that settled it');
+    check(!!r && r.paid.every((p) => p.currency === latest.currency), 'both rows are in one currency');
+    // Both watermarks are the provider's event times, written as UTC text.
+    check(!!r && r.s.last_stripe_event_created !== null && latest.last_stripe_event_created !== null
+      && r.s.last_stripe_event_created >= latest.last_stripe_event_created,
+      "the subscription's event watermark advanced to the renewal");
+    id('SUBSCRIPTION', r?.s.stripe_subscription_id);
+    if (r?.s.donation_note) id('NOTE_B64', Buffer.from(r.s.donation_note, 'utf-8').toString('base64'));
+    id('RENEWAL_INVOICE', latest?.stripe_invoice_id);
+    id('RENEWAL_CURRENCY', latest?.currency);
+    id('RENEWAL_INTENT', latest?.stripe_payment_intent_id);
+    break;
+  }
+  case 'dunning': {
+    const dunned = subsSince(`1 = 1`).filter((s) => {
+      const t = subTransitions(s.id);
+      const failedAt = t.findIndex((x) => x.lifecycle_event_code === 'charge_failed' && x.new_status === 'past_due');
+      return failedAt >= 0 && t.slice(failedAt + 1).some((x) => x.new_status === 'canceled');
+    });
+    check(dunned.length > 0, 'a subscription went past due on its first failed charge, then canceled when Stripe gave up');
+    const s = dunned[0];
+    check(!!s && one(`SELECT COUNT(*) n FROM work_queue_items WHERE task_type = 'recurring_donation_charge_declined' AND entity_type = 'recurring_donation_subscription' AND entity_id = ?`, s.id).n > 0,
+      'the declined charge raised a work-queue item');
+    check(!!s && audits('payment.recurring_donation_canceled').some((a) => a.entity_id === s.id && meta(a).member_requested === false),
+      'the cancellation is recorded as Stripe ending it, not as the member asking');
+    check(!!s && one(`SELECT status FROM recurring_donation_subscriptions WHERE id = ?`, s.id).status === 'canceled',
+      "the subscription reads canceled, so the member's past-due item has cleared");
+    break;
+  }
+  case 'cancellation': {
+    const requested = all(`SELECT DISTINCT recurring_subscription_id FROM recurring_donation_subscription_transitions
+        WHERE occurred_at >= ? AND lifecycle_event_code = 'cancel_requested' AND event_type = 'platform.cancel_requested'`, SINCE)
+      .map((r) => one(`SELECT * FROM recurring_donation_subscriptions WHERE id = ?`, r.recurring_subscription_id));
+    const pending = requested.filter((s) => s && s.status === 'active' && s.is_cancel_at_period_end === 1);
+    check(pending.length > 0, 'a cancellation at period end set the flag while the subscription row stayed active');
+    for (const s of pending) id('CANCEL_AT_PERIOD_END', s.stripe_subscription_id);
+    const byAdmin = audits('payment.recurring_cancel_requested').filter((a) => a.actor_type === 'admin' && meta(a).reason === 'member_deceased');
+    check(byAdmin.length > 0, 'a deceased donor\'s cancellation is attributed to the administrator who marked them');
+    const deceased = byAdmin.map((a) => one(`SELECT id, is_deceased, deceased_at FROM members WHERE id = ?`, meta(a).member_id)).filter(Boolean);
+    check(deceased.length > 0 && deceased.every((m) => m.is_deceased === 1), 'that donor is marked deceased');
+    check(deceased.every((m) => !audits('payment.receipt_sent').some((r) => meta(r).member_id === m.id && r.occurred_at >= (m.deceased_at ?? SINCE))),
+      'no receipt went to that donor after they were marked deceased');
+    const updates = audits('payment.recurring_donation_updated');
+    const flagged = (a, from, to) => Number(meta(a).old_cancel_at_period_end) === from && Number(meta(a).new_cancel_at_period_end) === to;
+    check(updates.some((a) => updates.some((b) => b.entity_id === a.entity_id && flagged(a, 0, 1) && flagged(b, 1, 0) && b.occurred_at >= a.occurred_at)),
+      'the Dashboard setting and then clearing the cancellation flag reached the subscription row');
+    const paused = updates.filter((a) => meta(a).collection_paused === true);
+    check(paused.some((a) => one(`SELECT COUNT(*) n FROM work_queue_items WHERE task_type = 'recurring_donation_paused' AND entity_id = ?`, a.entity_id).n > 0),
+      'pausing collection in the Dashboard raised a work-queue item');
+    break;
+  }
+  case 'refunds': {
+    const partial = audits('payment.partially_refunded');
+    const p = partial.length ? one(`SELECT * FROM payments WHERE id = ?`, partial[0].entity_id) : null;
+    check(!!p && p.status === 'succeeded', 'a partial refund left its payment succeeded, never refunded');
+    check(!!p && one(`SELECT COUNT(*) n FROM work_queue_items WHERE task_type = 'partial_refund_review' AND entity_id = ?`, p.id).n === 1,
+      'the partial refund raised exactly one review item');
+    check(!!p && partial.filter((a) => a.entity_id === p.id).length === 1, 'the partial refund wrote exactly one audit row');
+    const full = audits('payment.refunded');
+    const q = full.length ? one(`SELECT * FROM payments WHERE id = ?`, full[0].entity_id) : null;
+    check(!!q && q.status === 'refunded', 'a full refund reads refunded');
+    check(!!q && one(`SELECT COUNT(*) n FROM payment_status_transitions WHERE payment_id = ? AND to_status = 'refunded'`, q.id).n > 0,
+      'the full refund is in the transition ledger');
+    check([p, q].some((x) => x && x.recurring_subscription_id && x.stripe_invoice_id),
+      'a renewal charge\'s refund is booked on its renewal row');
+    id('PARTIAL_CHARGE', partial[0] ? meta(partial[0]).stripe_charge_id : null);
+    id('FULL_CHARGE', full[0] ? meta(full[0]).stripe_charge_id : null);
+    break;
+  }
+  case 'dispute': {
+    const opened = audits('payment.dispute_opened');
+    const closed = audits('payment.dispute_closed');
+    const d = opened.find((a) => closed.some((c) => c.entity_id === a.entity_id));
+    check(!!d, 'a dispute raised an audit entry when it opened and another when it closed');
+    const m = d ? meta(d) : {};
+    check(!!d && !!m.stripe_charge_id && !!m.stripe_payment_intent_id && Number.isInteger(m.amount_cents),
+      'the dispute entries carry the Stripe ids and the amount');
+    check(!!d && one(`SELECT COUNT(*) n FROM work_queue_items WHERE task_type = 'charge_dispute_review' AND entity_type = 'stripe_dispute' AND entity_id = ?`, d.entity_id).n > 0,
+      'the dispute raised a work-queue item');
+    const paid = d ? one(`SELECT status FROM payments WHERE stripe_payment_intent_id = ?`, m.stripe_payment_intent_id) : null;
+    check(!!paid && paid.status === 'succeeded', 'the disputed payment still reads succeeded');
+    break;
+  }
+  case 'registration': {
+    const regs = all(`SELECT r.*, p.status pay_status, p.payment_type, e.competitor_fee_cents
+        FROM registrations r JOIN payments p ON p.id = r.payment_id JOIN events e ON e.id = r.event_id
+        WHERE r.registered_at >= ? AND r.status = 'confirmed'`, SINCE);
+    const paid = regs.filter((r) => r.pay_status === 'succeeded' && r.payment_type === 'event_registration' && r.competitor_fee_cents > 0);
+    check(paid.length > 0, 'a registration for an event with a fee is confirmed with its payment, booked as an event registration');
+    const r = paid[0];
+    const settled = r ? one(`SELECT MIN(transition_at) t FROM payment_status_transitions WHERE payment_id = ? AND to_status = 'succeeded'`, r.payment_id).t : null;
+    check(!!r && !!settled && r.registered_at <= settled, 'the registration was made before its payment settled');
+    check(!!r && one(`SELECT COUNT(*) n FROM member_tier_grants WHERE member_id = ? AND created_at >= ?`, r.member_id, SINCE).n === 0,
+      'the registrant gained no tier');
+    break;
+  }
+  case 'registration-withdrawn': {
+    const withdrawn = audits('event.registration_withdrawn')
+      .map((a) => one(`SELECT * FROM registrations WHERE id = ?`, meta(a).registration_id)).filter(Boolean);
+    const paid = withdrawn.filter((r) => r.payment_id && r.status === 'canceled');
+    check(paid.length > 0, 'a paid registration was withdrawn and reads canceled, so it is out of the participant count');
+    break;
+  }
+  case 'registration-expired': {
+    const expired = all(`SELECT id FROM registrations WHERE canceled_at >= ? AND status = 'canceled' AND cancel_reason = 'Checkout expired'`, SINCE);
+    check(expired.length > 0, 'a registration left at checkout was canceled when its checkout session expired');
+    break;
+  }
+  case 'checkout-expired': {
+    const expired = all(`SELECT DISTINCT p.id FROM payments p JOIN payment_status_transitions t ON t.payment_id = p.id
+        WHERE p.created_at >= ? AND p.status = 'canceled' AND t.to_status = 'canceled' AND t.event_type = 'checkout.session.expired'`, SINCE);
+    check(expired.length > 0, 'a checkout left at the cancel page ended canceled when Stripe expired its session');
+    break;
+  }
+  case 'settled': {
+    const settled = paymentsSince(`status = 'succeeded'`);
+    check(settled.length > 0, 'a payment made since then settled');
+    const sig = one(`SELECT COALESCE(SUM(failure_count), 0) n FROM stripe_webhook_failures WHERE reason = 'signature' AND last_seen_at >= ?`, SINCE).n;
+    check(sig === 0, `no delivery failed its signature check since then (${sig} did)`);
+    break;
+  }
+  case 'key-reload': {
+    const started = paymentsSince(`stripe_checkout_session_id IS NOT NULL`);
+    check(started.length > 0, 'a checkout was started since then');
+    check(WEB_STARTED < SINCE, `the web service has not restarted since then (it started ${WEB_STARTED})`);
+    id('SESSION', started[0]?.stripe_checkout_session_id);
+    break;
+  }
+  case 'kill-switch': {
+    const row = one(`SELECT value_json FROM system_config_current WHERE config_key = 'payments_paused'`);
+    check(!!row && String(row.value_json).trim() === '1', 'payments read paused, the switch the payments-health page reads');
+    const started = one(`SELECT COUNT(*) n FROM payments WHERE created_at >= ?`, SINCE).n;
+    check(started === 0, `no payment was started while paused (${started} were)`);
+    const inFlight = all(`SELECT DISTINCT p.id FROM payments p JOIN payment_status_transitions t ON t.payment_id = p.id
+        WHERE p.created_at < ? AND t.to_status = 'succeeded' AND t.transition_at >= ?`, SINCE, SINCE);
+    check(inFlight.length > 0, 'a checkout opened before the pause settled during it');
+    break;
+  }
+}
+if (failed > 0) {
+  console.log(`PAYMENT FLOW ${FLOW} NOT PROVED: ${failed} claim(s) failed`);
+  process.exit(3);
+}
+console.log(`PAYMENT FLOW ${FLOW} OK`);
+JS
+  } | node_run
 }
 
 cmd_ap_expiry_health() {
@@ -1078,6 +1652,69 @@ cmd_origin_probe() {
   curl -sS -o - -w "\n---\nhttp_code=%{http_code}\ntime_total=%{time_total}s\n" "${url%/}/health" || true
 }
 
+# The origin gate itself, read from the host. From outside, the firewall turns
+# away a direct request before nginx sees it, so an outside read alone cannot
+# tell a working gate from a firewall in front of an open one. On the host, the
+# request reaches nginx with no firewall between them: its own liveness path
+# must answer 200, which proves nginx is listening on that address, and then
+# every other path must be closed without a response (nginx's 444, which curl
+# reports as an empty reply, exit 52), with no header and with a wrong one.
+# The TLS listener is read the same way when it is up; until the certificate is
+# issued nothing listens on 443, which is said rather than failed.
+# Exit: 0 every refusal proved; 1 any path answered, or nginx did not answer
+# its liveness path.
+#
+# fence_closed <http code> <curl exit>: the connection closed with no response.
+# curl reports nginx's 444 as an empty reply (exit 52); over TLS the close can
+# also surface as a failed receive (exit 56). A refused connection (exit 7) or a
+# timeout is not this: the liveness read just proved nginx listens here, so
+# either would be some other fault.
+fence_closed() { [[ "$1" == "000" && ( "$2" == "52" || "$2" == "56" ) ]]; }
+
+cmd_origin_fence() {
+  banner "Origin gate on this host (nginx refuses a request without the origin header)"
+  local fails=0 scheme code rc url
+  # A value of the right shape that cannot be the secret: the secret is 64 hex
+  # characters drawn at random, never all zeros.
+  local wrong="0000000000000000000000000000000000000000000000000000000000000000"
+  for scheme in http https; do
+    url="${scheme}://127.0.0.1"
+    rc=0
+    code="$(curl -sk -o /dev/null -w '%{http_code}' --max-time 5 "${url}/nginx-healthz")" || rc=$?
+    if [[ "$code" != "200" ]]; then
+      if [[ "$scheme" == "https" && "$rc" == "7" ]]; then
+        echo "FENCE NOTE ${url}: nothing listens on 443 yet (no origin certificate); not read"
+        continue
+      fi
+      echo "FENCE FAIL ${url}/nginx-healthz answered ${code} (curl exit ${rc}); nginx is not answering here, so a refusal below would prove nothing"
+      fails=$(( fails + 1 ))
+      continue
+    fi
+    echo "FENCE OK   ${url}/nginx-healthz answered 200: nginx is listening"
+    rc=0
+    code="$(curl -sk -o /dev/null -w '%{http_code}' --max-time 5 "${url}/health/ready")" || rc=$?
+    if fence_closed "$code" "$rc"; then
+      echo "FENCE OK   ${url}/health/ready with no origin header: closed without a response"
+    else
+      echo "FENCE FAIL ${url}/health/ready with no origin header: answered ${code} (curl exit ${rc})"
+      fails=$(( fails + 1 ))
+    fi
+    rc=0
+    code="$(curl -sk -o /dev/null -w '%{http_code}' --max-time 5 -H "X-Origin-Verify: ${wrong}" "${url}/health/ready")" || rc=$?
+    if fence_closed "$code" "$rc"; then
+      echo "FENCE OK   ${url}/health/ready with a wrong origin header: closed without a response"
+    else
+      echo "FENCE FAIL ${url}/health/ready with a wrong origin header: answered ${code} (curl exit ${rc})"
+      fails=$(( fails + 1 ))
+    fi
+  done
+  if (( fails > 0 )); then
+    echo "FENCE VERDICT FAIL: ${fails} check(s) failed"
+    exit 1
+  fi
+  echo "FENCE VERDICT OK"
+}
+
 cmd_nginx_test() {
   banner "nginx -t inside nginx container"
   compose exec -T nginx nginx -t 2>&1 || true
@@ -1159,6 +1796,16 @@ staging_diagnostics.sh — subcommands
     outbox-retrying          rows with retry_count > 0
     dead-letter              rows with status='dead_letter'
     member <email|slug>      lookup a member row
+    onboarding --since <UTC time>
+                             exit 3 unless a member registered since the time
+                             is verified and through the sign-up wizard
+    onboarding --admins      exit 3 unless every administrator is through the
+                             wizard and linked to their historical record
+    login-capable            exit 3 when more than 3 non-persona accounts can
+                             sign in (the rebuild guard's own count)
+    admin-login-hash <sha256>
+                             exit 3 unless a living administrator signs in with
+                             the address whose SHA-256 this is
     config [key-substr]      system_config (optionally filtered)
     integrity                PRAGMA integrity_check
 
@@ -1191,6 +1838,17 @@ staging_diagnostics.sh — subcommands
 
   Background jobs
     job-runs [job-name]      latest 10 system_job_runs (optionally filtered)
+    job-runs <job-name> --within-hours <n>
+                             exit 3 unless a run of the job started within n
+                             hours and succeeded
+    job-runs <job-name> --since <UTC time>
+                             the same, for a run started at or after the time
+    reconciliation-issues --since <UTC time>
+                             exit 3 if reconciliation raised an issue since the
+                             time, or any is outstanding
+    payment-flows <flow> --since <UTC time>
+                             what one Stripe test-mode flow left in the
+                             payment tables; exit 3 unless every claim holds
     ap-expiry-health         single-purpose health gate for AP expiry worker
     stale-runs               'running' rows older than 1h (likely stale)
     ap-reminders [member]    active_player_reminder_sent rows
@@ -1204,7 +1862,10 @@ staging_diagnostics.sh — subcommands
     ses-bounces [--since t]  bounce/complaint feed rows; with --since, exit 3
                              unless a bounce was processed after UTC time t
     active-alarms            alarms /admin/alarms lists as active; exit 3 if any
-    kms-probe                minimal KMS Sign call against JWT_KMS_KEY_ID
+    alarm-events --since t [--alarm name]
+                             alarms the site recorded raised and cleared
+                             since UTC time t; exit 3 if none was both
+    kms-probe               minimal KMS Sign call against JWT_KMS_KEY_ID
     jwt-kid                  show JWT_KMS_KEY_ID from env file
 
   Data integrity
@@ -1217,6 +1878,13 @@ staging_diagnostics.sh — subcommands
 
   Identity & claims
     legacy-claims [n]        recent claim merges (last n audit_entries)
+    tier-mapping             the tier each unclaimed old account would get if
+                             claimed today, counts only; exit 3 if none loaded
+    import-counts            loaded old accounts by source, id and column
+                             digests, and the schema baseline row; no values
+    claim-conversion --since <UTC time>
+                             members since then who reached the claim step,
+                             claimed, or went on without linking; counts only
     account-tokens [member]  account_tokens with state (active/used/expired)
     tier-status <member>     effective tier predicates incl. admin short-circuit
     rate-limit-status        notes on in-memory rate-limit state (no inspection)
@@ -1233,6 +1901,7 @@ staging_diagnostics.sh — subcommands
   Production readiness
     tls-cert                 TLS cert expiry for PUBLIC_BASE_URL
     origin-probe             curl PUBLIC_BASE_URL/health
+    origin-fence             nginx closes a request without the origin header
     nginx-test               nginx -t inside nginx container
     dns-check                dig A/AAAA for PUBLIC_BASE_URL host
 
@@ -1310,7 +1979,8 @@ main() {
     ses-suppression)      cmd_ses_suppression "${1:?usage: ses-suppression <email>}" ;;
     ses-bounces)          cmd_ses_bounces "$@" ;;
     active-alarms)        cmd_active_alarms ;;
-    kms-probe)            cmd_kms_probe ;;
+    alarm-events)         cmd_alarm_events "$@" ;;
+    kms-probe)           cmd_kms_probe ;;
     jwt-kid)              cmd_jwt_kid ;;
 
     orphans)              cmd_orphans ;;
@@ -1321,9 +1991,17 @@ main() {
     email-dupes)          cmd_email_dupes ;;
 
     admin-audit)          cmd_admin_audit "${1:-20}" ;;
-    job-runs)             cmd_job_runs "${1:-}" ;;
+    job-runs)             cmd_job_runs "$@" ;;
+    onboarding)           cmd_onboarding "$@" ;;
+    login-capable)        cmd_login_capable "$@" ;;
+    admin-login-hash)     cmd_admin_login_hash "$@" ;;
+    reconciliation-issues) cmd_reconciliation_issues "$@" ;;
+    payment-flows)        cmd_payment_flows "$@" ;;
     ap-expiry-health)     cmd_ap_expiry_health ;;
     legacy-claims)        cmd_legacy_claims "${1:-20}" ;;
+    tier-mapping)         cmd_tier_mapping "$@" ;;
+    import-counts)        cmd_import_counts "$@" ;;
+    claim-conversion)     cmd_claim_conversion "$@" ;;
     account-tokens)       cmd_account_tokens "${1:-}" ;;
     work-queue)           cmd_work_queue "${1:-}" ;;
     tier-status)          cmd_tier_status "${1:?usage: tier-status <member-id-or-slug>}" ;;
@@ -1341,6 +2019,7 @@ main() {
 
     tls-cert)             cmd_tls_cert ;;
     origin-probe)         cmd_origin_probe ;;
+    origin-fence)         cmd_origin_fence ;;
     nginx-test)           cmd_nginx_test ;;
     dns-check)            cmd_dns_check ;;
 

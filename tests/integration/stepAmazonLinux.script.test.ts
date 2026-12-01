@@ -158,7 +158,7 @@ function hostEnv(): NodeJS.ProcessEnv {
     REBOOT_HINT_MARKER: join(state, 'reboot-hint-marker'),
     MIN_FREE_MB: '1024',
     ENV_PATH: envFile,
-    POLL_TRIES: '1',
+    READINESS_BOUND_SECS: '0',
     HOST_SQLITE3_BIN: join(hostBin, 'sqlite3'),
     HOST_RPM_BIN: join(hostBin, 'rpm'),
   };

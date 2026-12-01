@@ -250,6 +250,10 @@ describe('rehearse-planned-maintenance.sh: a run that dies with the window up', 
     expect(res.stderr).toContain('PRODUCTION IS STILL SERVING THE MAINTENANCE PAGE');
     expect(res.stderr).toContain('Nothing will alarm on this state');
     expect(res.stderr).toContain('bash scripts/terraform-apply.sh --target production');
+    // Defect caught: a window left up printed by the exit cleanup but missing
+    // from the list the operator reads at the end of the run.
+    expect(res.stderr).toMatch(/Errors \(\d+\):[\s\S]*production is still serving the maintenance page/);
+    expect(res.stderr).toMatch(/VERDICT: FAILED/);
   });
 
   it('does not attempt a third apply on the way out', () => {

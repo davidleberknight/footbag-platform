@@ -86,6 +86,15 @@ if [[ -n "${DEPLOY_TARGET:-}" ]]; then
   echo "       DEPLOY_TARGET itself. Run 'unset DEPLOY_TARGET' and re-run." >&2
   exit 1
 fi
+# MIGRATION_SQL is scripts/deploy-migrate.sh's hand-off to the code deploy, which
+# applies it to the target's database. That script runs the code deploy itself,
+# never through here, so one already exported in the shell can only be a value
+# left behind, and is refused rather than carried to a deploy.
+if [[ -n "${MIGRATION_SQL:-}" ]]; then
+  cr_error "MIGRATION_SQL is set in this shell. A migration reaches a deploy only through scripts/deploy-migrate.sh."
+  echo "       Run 'unset MIGRATION_SQL' and re-run." >&2
+  exit 1
+fi
 TARGET="staging"
 PASSTHROUGH_ARGS=()
 while [[ $# -gt 0 ]]; do

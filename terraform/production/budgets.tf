@@ -18,12 +18,15 @@
 # at a flat rate. The limit is set above that with room for ordinary variation,
 # so the alert means "something changed" rather than "the month was busy".
 #
-# Notifications go to the same address as the CloudWatch alarms, which already
-# carries a confirmed subscription, rather than introducing a second recipient
-# to keep current. AWS Budgets delivers to the address directly instead of
-# through the alarms SNS topic: routing it through the topic would require
-# widening that topic's access policy for the budgets service, which is a larger
-# change than the notification is worth.
+# Notifications go to the same addresses as the alarms: the account mailbox,
+# which receives every alarm, and, once it is set, the operations alert group,
+# which receives every alarm that needs someone to act, so a runaway bill
+# reaches everyone on the watch rather than one person. The group's address is
+# empty until the group exists and is dropped from the list until then. AWS
+# Budgets delivers to each address directly instead of through an alarm topic:
+# routing it through a topic would require widening that topic's access policy
+# for the budgets service, which is a larger change than the notification is
+# worth.
 #
 # Budgets is a global service whose data lives in us-east-1, which this stack
 # already targets, so no separate provider alias is needed.
@@ -42,7 +45,7 @@ resource "aws_budgets_budget" "monthly_cost" {
     threshold                  = 80
     threshold_type             = "PERCENTAGE"
     notification_type          = "ACTUAL"
-    subscriber_email_addresses = [var.alarm_email]
+    subscriber_email_addresses = compact([var.alarm_email, var.ops_alert_email])
   }
 
   # Forecast crossing the whole limit catches a runaway early in the month,
@@ -53,7 +56,7 @@ resource "aws_budgets_budget" "monthly_cost" {
     threshold                  = 100
     threshold_type             = "PERCENTAGE"
     notification_type          = "FORECASTED"
-    subscriber_email_addresses = [var.alarm_email]
+    subscriber_email_addresses = compact([var.alarm_email, var.ops_alert_email])
   }
 }
 

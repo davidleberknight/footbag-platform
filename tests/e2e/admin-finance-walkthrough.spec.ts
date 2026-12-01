@@ -33,8 +33,14 @@ test('the finance administrator walks the finance pages in the walkthrough order
   expect(health?.status()).toBe(200);
   await expect(page.getByText('evt_persona_fin_failed')).toBeVisible();
 
-  // All Payments, filtered to donations, then a commented donation's detail.
-  const list = await page.goto('/admin/payments?type=donation');
+  // All Payments, filtered to donations over the last thirty days, then a
+  // commented donation's detail. The dates are chosen as the Treasurer would
+  // choose them: with none, the page shows the current month to date, which in
+  // a month's first days holds none of the seeded donations, all dated days ago.
+  const day = (msAgo: number) => new Date(Date.now() - msAgo).toISOString().slice(0, 10);
+  const from = day(30 * 86_400_000);
+  const to = day(0);
+  const list = await page.goto(`/admin/payments?type=donation&from=${from}&to=${to}`);
   expect(list?.status()).toBe(200);
   await page.locator('a[href="/admin/payments/pay_persona_fin_d_ada"]').first().click();
   await expect(page).toHaveURL(/\/admin\/payments\/pay_persona_fin_d_ada$/);

@@ -84,7 +84,9 @@
  *   - Standard tag (`#event_{year}_{slug}`), lowercase and permanent (not HD). Event
  *     creation writes it in the creating transaction, the year from the start date
  *     and the slug folded by the one rule; a typed slug the rule changes is shown
- *     back before anything is saved. It never changes after, even when the dates
+ *     back before anything is saved. The creator edits only the slug: a typed
+ *     leading `#event_{year}_` is dropped, never repeated, and shown back the
+ *     same way. It never changes after, even when the dates
  *     move to another year.
  *   - A division's name is generated from its parts (class, gender, entry size,
  *     game), offering only what its game admits in `discipline_games`. A division
@@ -944,6 +946,8 @@ export interface CreateEventContent {
   isSanctioned: boolean;
   countryOptions: SelectOption[];
   guidelinesHref: string;
+  /** The fixed part of the hashtag, `#event_{year}_`, the year from the first day once given. */
+  slugPrefix: string;
 }
 
 export type CreateEventResult =
@@ -3941,6 +3945,7 @@ export class EventService {
         isSanctioned: values.eventType === 'sanctioned',
         countryOptions: locationPickers(values.country, '').countryOptions,
         guidelinesHref: SANCTION_GUIDELINES_PATH,
+        slugPrefix: `#event_${/^\d{4}-/.test(values.startDate) ? values.startDate.slice(0, 4) : 'YYYY'}_`,
       },
     };
   }
@@ -3966,7 +3971,10 @@ export class EventService {
     // A typed hashtag folds by the one rule; left blank, it is made from the
     // title, without the event's own year, which the hashtag already carries.
     const year = details.startDate.slice(0, 4);
-    const typedSlug = values.slug.trim();
+    // The field holds only the part after the year; a whole hashtag pasted into
+    // it loses its `#event_{year}_` rather than repeating it, and the fold notice
+    // below shows the creator the result before anything is saved.
+    const typedSlug = values.slug.trim().replace(/^#?event_\d{4}_/i, '');
     const typedCheck = typedSlug ? checkTypedSlug(typedSlug, 'event') : null;
     let slug = '';
     if (typedCheck) {
@@ -4008,7 +4016,7 @@ export class EventService {
 
     // Last before creating, so the creator is never asked to confirm a hashtag
     // the next submit would refuse. Capitals alone are lowered silently.
-    if (typedSlug && slug !== typedSlug.toLowerCase()) {
+    if (typedSlug && slug !== values.slug.trim().toLowerCase()) {
       return { branch: 'slug_folded', slug };
     }
 

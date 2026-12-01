@@ -26,6 +26,7 @@ import { join, resolve } from 'node:path';
 
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
 import { createScratchDir } from '../fixtures/scratchDir';
+import { spawnAtTerminal } from '../fixtures/ptySession';
 
 const REPO_ROOT = resolve(__dirname, '..', '..');
 const SCRIPT = join(REPO_ROOT, 'scripts', 'verify-archive-member-access.sh');
@@ -129,7 +130,12 @@ const correct = (customDomain: boolean): Site => {
   return { customDomain, member: [session(), ...archive(domain)], prospective: [session()], logout: clearing(domain) };
 };
 
-function run(site: Site, args: string[] = ['--target', 'production', '--member-email', MEMBER, '--prospective-email', PROSPECTIVE]) {
+/** Runs at a real terminal, typing each line in turn, as the readiness sitting runs it. */
+function runAtTerminal(site: Site, args: string[], typed: string[]) {
+  return run(site, args, typed);
+}
+
+function run(site: Site, args: string[] = ['--target', 'production', '--member-email', MEMBER, '--prospective-email', PROSPECTIVE], typed?: string[]) {
   const caseDir = createScratchDir('verify-member-access-case');
   const write = (name: string, lines: string[]) => {
     const p = join(caseDir, name);
@@ -138,10 +144,7 @@ function run(site: Site, args: string[] = ['--target', 'production', '--member-e
   };
   const log = join(caseDir, 'calls.log');
   writeFileSync(log, '');
-  const r = spawnSync('bash', [SCRIPT, ...args, '--profile', 'stub'], {
-    encoding: 'utf-8',
-    input: `${MEMBER_PW}\n${PROSPECTIVE_PW}\n`,
-    env: {
+  const env: NodeJS.ProcessEnv = {
       ...process.env,
       VERIFY_MEMBER_ACCESS_CURL_BIN: join(dir, 'curl-stub.sh'),
       VERIFY_MEMBER_ACCESS_TERRAFORM_BIN: join(dir, 'terraform-stub.sh'),
@@ -155,9 +158,15 @@ function run(site: Site, args: string[] = ['--target', 'production', '--member-e
       STUB_ARCHIVE_PARENT: '.example.test',
       STUB_GATE: site.gate ?? 'true',
       STUB_TF_FAIL: site.tfFail ?? '',
-    },
-    ...SPAWN_GUARD,
-  });
+  };
+  const r = typed
+    ? spawnAtTerminal(`bash ${JSON.stringify(SCRIPT)} ${[...args, '--profile', 'stub'].join(' ')}`, { typed, env })
+    : spawnSync('bash', [SCRIPT, ...args, '--profile', 'stub'], {
+      encoding: 'utf-8',
+      input: `${MEMBER_PW}\n${PROSPECTIVE_PW}\n`,
+      env,
+      ...SPAWN_GUARD,
+    });
   const calls = readFileSync(log, 'utf-8');
   rmSync(caseDir, { recursive: true, force: true });
   return { status: r.status, stdout: r.stdout, stderr: r.stderr, calls };
@@ -303,6 +312,24 @@ describe('verify-archive-member-access.sh refusals', () => {
     expect(same.status).toBe(2);
     expect(same.stderr).toContain('name the same account');
     expect(run(correct(true)).status).toBe(0);
+  });
+
+  it('reads both addresses at the terminal for the readiness sitting, and passes on them', () => {
+    // Defect caught: the sitting's read cannot name the accounts, so the
+    // archive walk falls back to a question.
+    const r = runAtTerminal(correct(true), ['--target', 'production', '--accounts-from-tty'], [MEMBER, PROSPECTIVE, MEMBER_PW, PROSPECTIVE_PW].map((l) => `${l}\n`));
+    expect(r.status, r.stdout).toBe(0);
+    expect(r.stdout).toContain('MEMBER ACCESS CHECK PASSED: one sign-in reaches the archive');
+    expect(r.calls).not.toContain(MEMBER_PW);
+  });
+
+  it('refuses --accounts-from-tty beside an address given on the command line', () => {
+    // Defect caught: two sources for one address, so the run checks an
+    // account other than the one the operator typed.
+    const r = run(correct(true), ['--target', 'production', '--accounts-from-tty', '--member-email', MEMBER]);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('give it no --member-email or --prospective-email');
+    expect(r.calls).toBe('');
   });
 
   it('refuses a missing account or an unknown target', () => {

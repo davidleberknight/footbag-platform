@@ -21,19 +21,32 @@
 # An environment already on is left alone when its origin line already names
 # the derived origin, and has that line corrected when it does not: a staging
 # host rebuilt onto a new static address leaves the old address there.
+# Production already on is always left alone: its origin moves only with the
+# https-only switch.
 #
 # What it refuses: a values file it cannot read; a values file holding no
-# enable_cloudfront or lightsail_origin_dns line (it never invents one); a
+# enable_cloudfront or lightsail_origin_dns line (it never invents one), except
+# that production with enable_origin_https on needs no origin line; a
 # static address it cannot read from Terraform; a production values file with
 # no domain_name.
+#
+# --check changes nothing. It reads the origin the live distribution actually
+# reaches (origin lightsail-origin) and holds it against the one this
+# environment should reach now: the static address on nip.io, or on production
+# with enable_origin_https on, origin.<domain_name>. A host restore or a fresh
+# instance that moved the static address leaves CloudFront asking the old one,
+# which answers every visitor with 502 while every host-side check passes. A
+# mismatch fails the run and names what corrects it.
 #
 # Usage:
 #   bash scripts/enable-cloudfront.sh --target staging
 #   bash scripts/enable-cloudfront.sh --target production
+#   bash scripts/enable-cloudfront.sh --target production --check
 #
 # Flags:
 #   --target staging|production  Environment to change (required, no default).
 #   --yes                        Accept the typed confirmation without asking.
+#   --check                      Read the live origin and compare; change nothing.
 #   --tfvars <path>              CI only; operators never set this. Runs against
 #                                a scratch values file and stops before the
 #                                apply.
@@ -41,20 +54,26 @@
 # Test seams (each announced on stderr):
 #   ENABLE_CLOUDFRONT_TERRAFORM  replaces scripts/terraform-apply.sh
 #   ENABLE_CLOUDFRONT_STATIC_IP  replaces the Terraform read of the static address
-#   ENABLE_CLOUDFRONT_AWS_BIN    replaces the aws CLI for the read-back
+#   ENABLE_CLOUDFRONT_AWS_BIN    replaces the aws CLI for the read-back and for
+#                                --check's distribution read
+#   TF_OUTPUT_BIN                replaces terraform for --check's read of the
+#                                distribution id
 #
-# Exit: 0 enabled (or already on), 1 refused or failed, 2 usage error.
+# Exit: 0 enabled (or already on), or for --check the live origin is the right
+# one; 1 refused, failed or a mismatch; 2 usage error.
 set -euo pipefail
 
 TARGET=""
 TFVARS_OVERRIDE=""
 WANT_ASSUME_YES=0
+CHECK=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --target) TARGET="${2:-}"; shift 2 || { echo "ERROR: --target requires an argument" >&2; exit 2; } ;;
     --tfvars) TFVARS_OVERRIDE="${2:-}"; shift 2 || { echo "ERROR: --tfvars requires an argument" >&2; exit 2; } ;;
     --yes) WANT_ASSUME_YES=1; shift ;;
+    --check) CHECK=1; shift ;;
     --help|-h) sed -n '2,/^set -eu/{/^set -eu/d;p;}' "$0"; exit 0 ;;
     *) echo "ERROR: unknown argument '$1'" >&2; exit 2 ;;
   esac
@@ -89,10 +108,67 @@ tfvar() {
   grep -E "^[[:space:]]*$1[[:space:]]*=" "$TFVARS_PATH" | head -1 \
     | sed -E 's/^[^=]*=[[:space:]]*//; s/[[:space:]]*(#.*)?$//; s/^"(.*)"$/\1/' || [[ $? == 1 ]]
 }
+# Once production's hop runs https-only its origin is origin.<domain_name>, the
+# third-party name is no longer read, and production-cutover.sh's
+# nip-io-removal stage takes its line out, so the line is not required there.
 for name in enable_cloudfront lightsail_origin_dns; do
+  if [[ "$name" == lightsail_origin_dns && "$TARGET" == production && "$(tfvar enable_origin_https)" == "true" ]]; then
+    continue
+  fi
   grep -qE "^[[:space:]]*${name}[[:space:]]*=" "$TFVARS_PATH" \
     || cr_die "${TFVARS_PATH} holds no ${name} line; add it from terraform/${TARGET}/terraform.tfvars.example rather than letting this script invent it"
 done
+
+# ── --check: the origin the live distribution reaches ───────────────────────
+if (( CHECK )); then
+  # shellcheck source=lib/aws-profile.sh
+  source "${SCRIPT_DIR}/lib/aws-profile.sh"
+  # shellcheck source=lib/terraform-output.sh
+  source "${SCRIPT_DIR}/lib/terraform-output.sh"
+  [[ "${TF_OUTPUT_BIN}" != terraform ]] && echo "SYNTHETIC: terraform output seam '${TF_OUTPUT_BIN}' -- the distribution id is not read from Terraform." >&2
+  [[ "$(tfvar enable_cloudfront)" == "true" ]] \
+    || cr_die "CloudFront is not on in the ${TARGET} values file, so there is no live origin to check. Turn it on with: bash scripts/enable-cloudfront.sh --target ${TARGET}"
+  if [[ -n "${ENABLE_CLOUDFRONT_STATIC_IP:-}" ]]; then
+    echo "SYNTHETIC: static address '${ENABLE_CLOUDFRONT_STATIC_IP}' -- not read from Terraform." >&2
+    STATIC_IP="$ENABLE_CLOUDFRONT_STATIC_IP"
+  else
+    tf_output_read "${REPO_ROOT}/terraform/${TARGET}" lightsail_static_ip \
+      || cr_die "could not read the ${TARGET} static address from Terraform: ${TF_OUTPUT_ERROR}"
+    STATIC_IP="$TF_OUTPUT_VALUE"
+  fi
+  [[ "$STATIC_IP" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] \
+    || cr_die "the ${TARGET} static address '${STATIC_IP}' is not an IPv4 address"
+  if [[ "$TARGET" == production && "$(tfvar enable_origin_https)" == "true" ]]; then
+    DOMAIN="$(tfvar domain_name)"
+    [[ -n "$DOMAIN" && "$DOMAIN" != TODO* ]] \
+      || cr_die "the production values file holds no domain_name, which the origin record is named under"
+    WANT="origin.${DOMAIN}"
+  else
+    WANT="${STATIC_IP}.nip.io"
+  fi
+  tf_output_read "${REPO_ROOT}/terraform/${TARGET}" cloudfront_distribution_id && [[ -n "$TF_OUTPUT_VALUE" ]] \
+    || cr_die "could not read the ${TARGET} distribution id from Terraform: ${TF_OUTPUT_ERROR:-an empty value}"
+  DIST_ID="$TF_OUTPUT_VALUE"
+  # stderr is kept with the answer: on a failure it is AWS's reason, and on a
+  # success anything beside the name fails the exact match below.
+  if ! LIVE_ORIGIN="$("$AWS_BIN" cloudfront get-distribution-config --id "$DIST_ID" \
+      --query "DistributionConfig.Origins.Items[?Id=='lightsail-origin'].DomainName | [0]" \
+      --output text 2>&1)"; then
+    cr_die "CloudFront did not return the configuration of distribution ${DIST_ID}: $(tail -n 1 <<<"$LIVE_ORIGIN")"
+  fi
+  echo "Live origin (lightsail-origin of ${DIST_ID}): ${LIVE_ORIGIN}"
+  echo "Expected origin:                     ${WANT}"
+  if [[ "$LIVE_ORIGIN" == "$WANT" ]]; then
+    cr_proved "${TARGET}'s distribution ${DIST_ID} reaches ${WANT}, the origin it should reach now"
+  elif [[ "$TARGET" == staging ]]; then
+    cr_error "${TARGET}'s distribution ${DIST_ID} reaches '${LIVE_ORIGIN}', not ${WANT}. Correct it with: bash scripts/enable-cloudfront.sh --target staging"
+  elif [[ "$WANT" == *.nip.io && "$(tfvar lightsail_origin_dns)" != "$WANT" ]]; then
+    cr_error "production's distribution ${DIST_ID} reaches '${LIVE_ORIGIN}', not ${WANT}, and the values file's lightsail_origin_dns ('$(tfvar lightsail_origin_dns)') names the old address too; no script in this tree rewrites production's origin line yet, and it is never edited by hand. Nothing was changed"
+  else
+    cr_error "production's distribution ${DIST_ID} reaches '${LIVE_ORIGIN}', not ${WANT}, which the values file names. Apply it with: bash scripts/terraform-apply.sh --target production"
+  fi
+  cr_finish
+fi
 
 if [[ "$TARGET" == "staging" ]]; then
   if [[ -n "${ENABLE_CLOUDFRONT_STATIC_IP:-}" ]]; then
@@ -120,6 +196,15 @@ fi
 # Already on and pointing at this environment's origin: nothing to do. Already
 # on but naming another origin, which is what a staging host rebuilt onto a new
 # static address leaves behind: the run corrects the origin line the same way.
+# Production once on is never corrected here: its working origin moves to
+# origin.<domain> only with the https-only switch (enable_origin_https), which
+# names that origin itself, and rewriting the line before then would point
+# CloudFront at a name that may not exist.
+if [[ "$TARGET" == "production" && "$(tfvar enable_cloudfront)" == "true" ]]; then
+  echo "CloudFront is already on for production; its origin moves only with enable_origin_https (scripts/set-terraform-gate.sh), so the values file is left alone."
+  cr_proved "CloudFront is already enabled in the production values file; the origin line was not changed"
+  cr_finish
+fi
 if [[ "$(tfvar enable_cloudfront)" == "true" && "$(tfvar lightsail_origin_dns)" == "$ORIGIN" ]]; then
   echo "CloudFront is already on for ${TARGET} with origin ${ORIGIN}; leaving the values file alone."
   cr_proved "CloudFront is already enabled in the ${TARGET} values file with origin ${ORIGIN}"
@@ -135,7 +220,7 @@ cp "$TFVARS_PATH" "$TFVARS_BACKUP"
 STATE="clean"
 restore_unapplied() {
   if [[ "$STATE" == "written" ]]; then
-    cat "$TFVARS_BACKUP" > "$TFVARS_PATH"
+    tfvars_replace "$TFVARS_PATH" < "$TFVARS_BACKUP"
     echo "Put ${TFVARS_PATH} back the way it was found: the apply never started." >&2
   fi
   rm -f "$TFVARS_TMP" "$TFVARS_BACKUP"
@@ -158,9 +243,8 @@ if ! confirm_from_tty "Type 'APPLY' to enable CloudFront on ${TARGET}: " "APPLY"
   cr_finish_with 1 ABORTED
 fi
 
-# cat rather than mv: the values file is a symlink into the private checkout,
-# and moving over it would replace the link with a real file in this tree.
-cat "$TFVARS_TMP" > "$TFVARS_PATH"
+# Replaced atomically: the new file lands whole or not at all, and the link into the private checkout is kept.
+tfvars_replace "$TFVARS_PATH" < "$TFVARS_TMP"
 STATE="written"
 
 if (( SYNTHETIC )) && [[ -z "${ENABLE_CLOUDFRONT_TERRAFORM:-}" ]]; then
@@ -170,7 +254,10 @@ if (( SYNTHETIC )) && [[ -z "${ENABLE_CLOUDFRONT_TERRAFORM:-}" ]]; then
 fi
 
 STATE="applying"
-cr_run "terraform apply of ${TARGET}" -- bash "$TERRAFORM_CMD" --target "$TARGET" \
+# A direct child, never inside cr_run: the apply asks for its typed APPLY at the
+# terminal, and its plan can print values from state that cr_run would keep on
+# disk. Its problems reach this run's report through the file the library exports.
+bash "$TERRAFORM_CMD" --target "$TARGET" \
   || cr_die "the ${TARGET} apply did not succeed; the values file is left saying enable_cloudfront = true, because the apply may have created part of the distribution"
 STATE="applied"
 

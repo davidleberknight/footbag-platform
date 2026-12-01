@@ -118,6 +118,15 @@ resource "aws_cloudfront_function" "strip_media_store_prefix" {
 # TLS termination at edge using ACM certificate (us-east-1)
 # =============================================================================
 
+# Parity: differs: aws_cloudfront_distribution.main aliases: staging serves on its cloudfront.net name with no custom domain or certificate; production's is proved on production before any DNS change
+# Parity: differs: aws_cloudfront_distribution.main viewer_certificate: staging serves on its cloudfront.net name with no custom domain or certificate; production's is proved on production before any DNS change
+# Parity: differs: aws_cloudfront_distribution.main dynamic.viewer_certificate: staging serves on its cloudfront.net name with no custom domain or certificate; production's is proved on production before any DNS change
+# Parity: differs: aws_cloudfront_distribution.main custom_error_response: production alone serves the maintenance page from the edge, proved on production by the planned-maintenance rehearsal
+# Parity: differs: aws_cloudfront_distribution.main dynamic.custom_error_response: production alone serves the maintenance page from the edge, proved on production by the planned-maintenance rehearsal
+# Parity: differs: aws_cloudfront_distribution.main ordered_cache_behavior: production alone serves the maintenance page from the edge, proved on production by the planned-maintenance rehearsal
+# Parity: differs: aws_cloudfront_distribution.main default_cache_behavior: production alone serves the maintenance page from the edge, proved on production by the planned-maintenance rehearsal
+# Parity: differs: aws_cloudfront_distribution.main origin: origin TLS needs origin.<domain> in a zone staging does not have; proved on production by scripts/provision-origin-tls.sh
+# Parity: differs: aws_cloudfront_distribution.main lifecycle: origin TLS needs origin.<domain> in a zone staging does not have; proved on production by scripts/provision-origin-tls.sh
 resource "aws_cloudfront_distribution" "main" {
   count = var.enable_cloudfront ? 1 : 0
 
@@ -297,6 +306,8 @@ resource "aws_cloudfront_distribution" "main" {
   # No custom_error_response blocks: they would point at a maintenance page this
   # tree deliberately does not serve (see the origin section above). A staging 5xx
   # reaches the viewer as a 5xx, which is what a test environment should do.
+  # Parity: production only: aws_cloudfront_origin_access_control.maintenance
+  # Parity: production only: aws_s3_object.maintenance_page_html
 
   # ── TLS ──────────────────────────────────────────────────────────────────
   # The default CloudFront certificate is the permanent staging stance:

@@ -179,11 +179,19 @@ fi
 MIGRATION_CHECKSUM="$(sha256sum "$MIGRATION_FILE" | cut -d' ' -f1)"
 
 # The migration is wrapped in one transaction by the remote half, so a file that
-# opens its own leaves a transaction inside a transaction and SQLite refuses it.
-# Caught here, where the operator can fix the file, rather than on the host with
-# the service already stopped.
-if grep -qiE '^[[:space:]]*(BEGIN|COMMIT|ROLLBACK)\b' <<< "$MIGRATION_SQL"; then
-  die "migration file must not manage its own transaction: the deploy wraps it in one"
+# opens, ends or names its own leaves a transaction inside a transaction and
+# SQLite refuses it. And it is piped into the sqlite3 shell as root, so a line
+# the shell would read as a dot-command runs on the host. Both are caught here,
+# where the operator can fix the file, rather than on the host with the service
+# already stopped. The file is read by statement through the splitter the
+# additive gate uses, so a trigger body's BEGIN and END are not taken for a
+# transaction and a COMMIT after another statement on its line is not missed.
+if ! migration_problems="$(python3 -I "${SCRIPT_DIR}/lib/sql_statements.py" deploy-check <<< "$MIGRATION_SQL" 2>&1)"; then
+  printf '%s\n' "$migration_problems" >&2
+  if grep -q 'manages its own transaction' <<< "$migration_problems"; then
+    die "migration file must not manage its own transaction: the deploy wraps it in one"
+  fi
+  die "migration file carries a line the sqlite3 shell would run as a command, not SQL"
 fi
 
 # Named rather than defaulted. The shared deploy defaults its target to staging,
@@ -212,14 +220,27 @@ if [[ "$DEPLOY_TARGET" == "footbag-production" && "$ASSUME_YES" == "yes" ]]; the
   die "--yes does not apply to a production migration: it asks every time, from the terminal, because a flag cannot establish that somebody is there. Re-run without --yes"
 fi
 
+MIGRATION_ONE_OFF=0
 if [[ "$DEPLOY_TARGET" == "footbag-production" ]]; then
   # A production migration is one of the numbered, committed files, so every
   # host applies the same chain in the same order and the release gate below can
-  # vouch for it. A one-off written outside the tree is for a staging rehearsal.
-  [[ -n "$MIGRATIONS_DIR" && "$MIGRATION_FILE" == "${MIGRATIONS_DIR}/"* ]] \
-    || die "a production migration must be a committed file in database/migrations; '${MIGRATION_FILE}' is not"
-  [[ "$MIGRATION_NAME" =~ ^[0-9]{4}_[a-z0-9_]+\.sql$ ]] \
-    || die "a production migration is named NNNN_snake_case_description.sql; '${MIGRATION_NAME}' is not"
+  # vouch for it. The one exception is the pre-live one-off: a file written
+  # outside the tree, accepted on production only while production is not live
+  # and the cutover has not happened, so the migrating deploy can be proved on
+  # production's own database before launch. Those two conditions are read on
+  # the host, before anything is promoted, by the remote half; nothing here
+  # decides them.
+  if [[ -n "$MIGRATIONS_DIR" && "$MIGRATION_FILE" == "${MIGRATIONS_DIR}/"* ]]; then
+    [[ "$MIGRATION_NAME" =~ ^[0-9]{4}_[a-z0-9_]+\.sql$ ]] \
+      || die "a production migration is named NNNN_snake_case_description.sql; '${MIGRATION_NAME}' is not"
+  else
+    # Never named like a committed migration: the host records the one-off in
+    # its ledger under this name, and a later committed file of the same name
+    # would then be refused there as edited bytes.
+    [[ ! "$MIGRATION_NAME" =~ ^[0-9]{4}_ ]] \
+      || die "a one-off migration outside database/migrations must not be named like a committed one (NNNN_...); rename '${MIGRATION_NAME}'"
+    MIGRATION_ONE_OFF=1
+  fi
   # The release rules, before the operator is asked to confirm anything, so a
   # tree that may not ship to production costs no typed word. scripts/deploy-code.sh
   # checks them again however it was reached.
@@ -273,7 +294,7 @@ fi
 # closing report would print and the code deploy's problems, which the report
 # library folds into this run's list, would never be shown. The child keeps the
 # terminal, so the production gates it applies still see one.
-export MIGRATION_SQL MIGRATION_NAME MIGRATION_CHECKSUM
+export MIGRATION_SQL MIGRATION_NAME MIGRATION_CHECKSUM MIGRATION_ONE_OFF
 deploy_rc=0
 bash "${SCRIPT_DIR}/deploy-code.sh" || deploy_rc=$?
 if (( deploy_rc != 0 )); then

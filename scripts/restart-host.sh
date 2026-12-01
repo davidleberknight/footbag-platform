@@ -49,6 +49,15 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/lib/host-env-remote.sh"
 
 REMOTE_HALF="${SCRIPT_DIR}/internal/restart-host-remote.sh"
+# Travels first on the stream and defines how the remote half marks the
+# problems it meets, which this run lists in its own closing report.
+REPORT_LIB="${SCRIPT_DIR}/lib/closing-report-remote.sh"
+# Travels just ahead of the remote half and defines the readiness wait it runs,
+# the one every half that starts the stack shares.
+READINESS_LIB="${SCRIPT_DIR}/lib/stack-readiness-remote.sh"
+# The remote session below runs under `timeout 360`, twice the readiness wait's
+# bound of 180 s: the restart and the wait are the whole of it, so nothing on
+# the host can hold the session open past that.
 
 TARGET=""
 
@@ -71,7 +80,17 @@ done
 
 [[ "$TARGET" == "production" || "$TARGET" == "staging" ]] \
   || die "--target must be production or staging (got '${TARGET}')"
+
+# One closing report from here on: every problem the run or the host meets is
+# listed once at the end. Sourced after the usage checks, so they keep their
+# plain exits.
+# shellcheck source=lib/closing-report.sh
+source "${SCRIPT_DIR}/lib/closing-report.sh"
+die() { cr_die "$*"; }
+
 [[ -r "$REMOTE_HALF" ]] || die "missing remote half: $REMOTE_HALF"
+[[ -r "$READINESS_LIB" ]] || die "missing readiness library: $READINESS_LIB"
+[[ -r "$REPORT_LIB" ]] || die "missing remote-half report library: $REPORT_LIB"
 
 ALIAS="footbag-${TARGET}"
 require_ssh_alias "$ALIAS" || exit 1
@@ -91,12 +110,17 @@ if [[ "$TARGET" == "production" ]]; then
 fi
 
 echo "== Restarting footbag on ${ALIAS}"
-if ! {
+send_restart() {
+  {
     printf '%s\n' "$SUDO_PASS"
-    cat "$REMOTE_HALF"
-  } | ssh "${HOST_SSH_OPTS[@]}" "$ALIAS" 'sudo -k -S -p "" bash'; then
+    cat "$REPORT_LIB" "$READINESS_LIB" "$REMOTE_HALF"
+  } | ssh "${HOST_SSH_OPTS[@]}" "$ALIAS" 'sudo -k -S -p "" timeout 360 bash'
+}
+# The session carries the sudo password, so only the lines the half marked are
+# kept, never its whole output.
+if ! cr_run_marked "restart on ${ALIAS}" -- send_restart || (( ${#CR_ERRORS[@]} )); then
   die "the restart on ${ALIAS} did not come back healthy; its own output above says which check failed"
 fi
 
-echo ""
-echo "== ${TARGET} restarted and healthy =="
+cr_proved "the ${TARGET} stack restarted: footbag active, every container running and healthy, readiness answering"
+cr_finish

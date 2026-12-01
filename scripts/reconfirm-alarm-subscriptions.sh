@@ -24,6 +24,10 @@
 #              topic with no email subscription, or a us-west-2 topic without
 #              that address, is an error, because no alarm there reaches anyone.
 #              The critical topic has no subscriber until the group exists.
+#              Production has a fourth topic in us-east-1, the keyless one the
+#              key-disabled and alerting-disabled alarms also publish to; it
+#              needs the operations mailbox too, and is read like the
+#              us-west-2 one.
 #   --only-pending
 #              Recreates only the subscriptions still pending, each by its own
 #              Terraform address through scripts/terraform-apply.sh --replace,
@@ -95,6 +99,10 @@ source "${SCRIPT_DIR}/lib/host-env-remote.sh"
 (( WANT_ASSUME_YES )) && ASSUME_YES="yes"
 
 require_target "$TARGET" staging production || exit 2
+if [[ "$ASSUME_YES" == "yes" && "$TARGET" == "production" ]]; then
+  cr_error "--yes does not carry a production change; it asks at the terminal every time."
+  exit 2
+fi
 
 AWS_BIN="${RECONFIRM_AWS_BIN:-aws}"
 [[ -n "${RECONFIRM_AWS_BIN:-}" ]] && echo "SYNTHETIC: aws seam '${AWS_BIN}' -- this run proves nothing about the estate." >&2
@@ -107,6 +115,13 @@ TERRAFORM_CMD="${RECONFIRM_TERRAFORM:-${SCRIPT_DIR}/terraform-apply.sh}"
 MAIN_TOPIC="footbag-${TARGET}-alarms"
 CRITICAL_TOPIC="footbag-${TARGET}-alarms-critical"
 WEST_TOPIC="footbag-${TARGET}-alarms-usw2"
+# Production's audit alarms that report the application key disabled or the
+# alarm path changed also publish to a topic the key does not encrypt; staging
+# has no such topic.
+KEYLESS_TOPIC="footbag-${TARGET}-alarms-keyless"
+TOPIC_SPECS=("us-east-1 ${MAIN_TOPIC}" "us-east-1 ${CRITICAL_TOPIC}")
+[[ "$TARGET" == production ]] && TOPIC_SPECS+=("us-east-1 ${KEYLESS_TOPIC}")
+TOPIC_SPECS+=("us-west-2 ${WEST_TOPIC}")
 
 # read_subscriptions: fills SUB_ROWS with one "<topic> <region> <state>
 # <address>" per email subscription on the three alarm topics, where state is
@@ -119,7 +134,7 @@ SUB_ROWS=()
 TOPICS_READ=0
 read_subscriptions() {
   local spec region name topic_arns topic_arn subs sub_arn endpoint authenticated state
-  for spec in "us-east-1 ${MAIN_TOPIC}" "us-east-1 ${CRITICAL_TOPIC}" "us-west-2 ${WEST_TOPIC}"; do
+  for spec in "${TOPIC_SPECS[@]}"; do
     read -r region name <<<"$spec"
     if ! topic_arns="$("$AWS_BIN" sns list-topics --region "$region" --query 'Topics[].TopicArn' --output text 2>&1)"; then
       cr_error "could not list the ${region} topics: ${topic_arns##*$'\n'}"
@@ -197,10 +212,12 @@ if (( ONLY_PENDING )); then
       "$MAIN_TOPIC") addr="aws_sns_topic_subscription.alarm_email" ;;
       "$CRITICAL_TOPIC") addr="aws_sns_topic_subscription.alarm_ops_alert[0]" ;;
       *)
+        suffix="us_west_2"
+        [[ "$name" == "$KEYLESS_TOPIC" ]] && suffix="keyless"
         if [[ -n "$mailbox" && "$endpoint" == "$mailbox" ]]; then
-          addr="aws_sns_topic_subscription.alarm_email_us_west_2"
+          addr="aws_sns_topic_subscription.alarm_email_${suffix}"
         elif [[ -n "$group" && "$endpoint" == "$group" ]]; then
-          addr="aws_sns_topic_subscription.alarm_ops_alert_us_west_2[0]"
+          addr="aws_sns_topic_subscription.alarm_ops_alert_${suffix}[0]"
         else
           cr_die "the pending subscription for ${endpoint} on ${name} matches neither the main topic's address nor the critical topic's, so which resource it belongs to is unknown; nothing was changed"
         fi
@@ -282,8 +299,13 @@ if (( STATUS )); then
     mailbox="$(address_on "$MAIN_TOPIC")"
     if [[ -z "$mailbox" ]]; then
       cr_error "${MAIN_TOPIC} has no email subscription for the operations mailbox, so its alarms reach no one; bash scripts/terraform-apply.sh --target ${TARGET} recreates it"
-    elif ! has_subscription "$WEST_TOPIC" "$mailbox"; then
-      cr_error "${WEST_TOPIC} has no subscription for the operations mailbox ${mailbox}, so its alarms reach no one there; bash scripts/terraform-apply.sh --target ${TARGET} recreates it"
+    else
+      if ! has_subscription "$WEST_TOPIC" "$mailbox"; then
+        cr_error "${WEST_TOPIC} has no subscription for the operations mailbox ${mailbox}, so its alarms reach no one there; bash scripts/terraform-apply.sh --target ${TARGET} recreates it"
+      fi
+      if [[ "$TARGET" == production ]] && ! has_subscription "$KEYLESS_TOPIC" "$mailbox"; then
+        cr_error "${KEYLESS_TOPIC} has no subscription for the operations mailbox ${mailbox}, so a disabled application key silences its own alarm; bash scripts/terraform-apply.sh --target ${TARGET} recreates it"
+      fi
     fi
   fi
   cr_proved "read every email subscription on the ${TARGET} alarm topics found"
@@ -321,7 +343,7 @@ cp "$TFVARS_PATH" "$TFVARS_BACKUP"
 STATE="clean"
 restore_unapplied() {
   if [[ "$STATE" == "written" ]]; then
-    cat "$TFVARS_BACKUP" > "$TFVARS_PATH"
+    tfvars_replace "$TFVARS_PATH" < "$TFVARS_BACKUP"
     echo "Put ${TFVARS_PATH} back the way it was found: the apply never started." >&2
   fi
   rm -f "$TFVARS_TMP" "$TFVARS_BACKUP"
@@ -354,8 +376,8 @@ if ! confirm_from_tty "Type 'APPLY' to recreate the ${TARGET} alarm subscription
   cr_finish_with 1 ABORTED
 fi
 
-# cat rather than mv: the values file is a symlink into the private checkout.
-cat "$TFVARS_TMP" > "$TFVARS_PATH"
+# Replaced atomically: the new file lands whole or not at all, and the link into the private checkout is kept.
+tfvars_replace "$TFVARS_PATH" < "$TFVARS_TMP"
 STATE="written"
 if (( SYNTHETIC )) && [[ -z "${RECONFIRM_TERRAFORM:-}" ]]; then
   STATE="applied"
@@ -364,7 +386,10 @@ if (( SYNTHETIC )) && [[ -z "${RECONFIRM_TERRAFORM:-}" ]]; then
 fi
 
 STATE="applying"
-cr_run "terraform apply of ${TARGET}" -- bash "$TERRAFORM_CMD" --target "$TARGET" \
+# A direct child, never inside cr_run: the apply asks for its typed APPLY at the
+# terminal, and its plan can print values from state that cr_run would keep on
+# disk. Its problems reach this run's report through the file the library exports.
+bash "$TERRAFORM_CMD" --target "$TARGET" \
   || cr_die "the ${TARGET} apply did not succeed; the values file is left at generation ${next}, because the apply may have recreated some subscriptions"
 STATE="applied"
 cr_proved "every ${TARGET} alarm email subscription recreated at generation ${next}"

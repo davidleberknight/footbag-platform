@@ -5,7 +5,7 @@
 # =============================================================================
 
 variable "environment" {
-  description = "Environment name used in resource names and tags. Pinned by the validation below: this tree describes staging and nothing else."
+  description = "Deployment environment name. Pinned by the validation below: this tree describes staging and nothing else."
   type        = string
   default     = "staging"
 
@@ -16,10 +16,11 @@ variable "environment" {
   # path, log group and IAM role here derives from this one value.
   validation {
     condition     = var.environment == "staging"
-    error_message = "This is the staging tree: environment must be \"staging\". Both environments share one AWS account, so another environment's name here would have this state file create and manage that environment's resources — including its arming switches."
+    error_message = "This is the staging tree: environment must be \"staging\". Both environments share one AWS account and every resource name, SSM path, log group and IAM role derives from this value, so another environment's name here targets that environment's namespace from this state file."
   }
 }
 
+# Parity: differs: variable.aws_region description: each tree's prose describes its own environment
 variable "aws_region" {
   description = "Primary AWS region for this environment."
   type        = string
@@ -27,7 +28,7 @@ variable "aws_region" {
 }
 
 variable "aws_account_id" {
-  description = "12-digit AWS account ID. # TODO: fill in."
+  description = "AWS account ID (used in IAM resource ARNs)"
   type        = string
 }
 
@@ -57,6 +58,8 @@ variable "dev_tester_role_arn" {
 
 # ── Domain ────────────────────────────────────────────────────────────────────
 
+# Parity: differs: variable.domain_name default: staging serves on its cloudfront.net name with no custom domain or certificate; production's is proved on production before any DNS change
+# Parity: differs: variable.domain_name description: each tree's prose describes its own environment
 variable "domain_name" {
   description = <<-EOT
     Primary domain name for this environment.
@@ -90,20 +93,15 @@ variable "route53_zone_id" {
 
 # ── Lightsail ─────────────────────────────────────────────────────────────────
 
+# Parity: differs: variable.lightsail_bundle_id default: staging runs a smaller bundle; the deploy sizes the swapfile to the environment by the same function, so production's size is proved by production's own deploy
 variable "lightsail_bundle_id" {
-  description = <<-EOT
-    Lightsail instance bundle (size).
-    # TODO: Choose based on expected traffic. Recommended starting points:
-    #   staging:    "nano_3_0"    (2 vCPU, 512 MB RAM, ~$5/mo dualstack)
-    #   production: "medium_3_0"  (2 vCPU, 4 GB RAM,   ~$24/mo dualstack)
-    Run: aws lightsail get-bundles --query 'bundles[*].[bundleId,price]'
-  EOT
+  description = "Lightsail instance bundle (size)"
   type        = string
   default     = "nano_3_0"
 }
 
 variable "lightsail_blueprint_id" {
-  description = "Lightsail OS blueprint. Amazon Linux 2023 recommended."
+  description = "Lightsail OS blueprint"
   type        = string
   default     = "amazon_linux_2023"
 }
@@ -120,11 +118,7 @@ variable "lightsail_instance_name" {
 }
 
 variable "ssh_public_key" {
-  description = <<-EOT
-    SSH public key for operator access to the Lightsail instance.
-    # TODO: Paste the contents of your operator's ~/.ssh/id_ed25519.pub (or similar).
-    This is the administrators' bootstrap key for the shared account.
-  EOT
+  description = "SSH public key to inject into the Lightsail instance"
   type        = string
 }
 
@@ -142,6 +136,7 @@ variable "alarm_email_subscription_generation" {
   default     = 0
 }
 
+# Parity: differs: variable.ops_alert_email description: each tree's prose describes its own environment
 variable "ops_alert_email" {
   description = "The operational alarm group, ops-alert@footbag.org, subscribed to the critical alarm topic and the us-west-2 Health topic, so every alarm that needs someone to act now, and every AWS Health notice, reaches everyone on the watch; alarm_email receives every alarm. Empty until the group exists and receives mail, which is after mail day: a subscription to an address that cannot receive is never confirmed. Its confirmation is authenticated by scripts/confirm-alarm-subscription.sh, so the unsubscribe link in an alarm cannot remove it."
   type        = string
@@ -150,6 +145,7 @@ variable "ops_alert_email" {
 
 # ── Operator access ───────────────────────────────────────────────────────────
 
+# Parity: differs: variable.operator_cidrs description: each tree's prose describes its own environment
 variable "operator_cidrs" {
   description = <<-EOT
     The administrators' CIDR ranges permitted to SSH into the Lightsail
@@ -165,10 +161,19 @@ variable "operator_cidrs" {
     condition     = length(var.operator_cidrs) > 0 && alltrue([for c in var.operator_cidrs : c != ""])
     error_message = "operator_cidrs must list at least one non-empty CIDR; an empty entry produces an invalid Lightsail firewall rule that fails at apply."
   }
+
+  # The list opens the SSH ports, so an entry with a zero-length prefix opens
+  # them to every address.
+  validation {
+    condition     = alltrue([for c in var.operator_cidrs : !endswith(trimspace(c), "/0")])
+    error_message = "operator_cidrs may not contain 0.0.0.0/0, ::/0 or any other /0 range: it would open SSH to every address on the internet."
+  }
 }
 
 # ── CloudFront bootstrap ──────────────────────────────────────────────────────
 
+# Parity: differs: variable.lightsail_origin_dns validation: origin TLS needs origin.<domain> in a zone staging does not have; proved on production by scripts/provision-origin-tls.sh
+# Parity: differs: variable.lightsail_origin_dns description: each tree's prose describes its own environment
 variable "lightsail_origin_dns" {
   description = <<-EOT
     Resolvable DNS hostname used as the CloudFront custom origin domain_name.
@@ -194,11 +199,12 @@ variable "lightsail_origin_dns" {
 
 variable "enable_cloudfront" {
   description = <<-EOT
-    Controls whether the CloudFront distribution is created.
-    Set to false for the first apply pass (creates Lightsail only).
-    After constructing the nip.io hostname from the static IP Terraform output
-    (staging) or creating a real DNS A record (production), set
-    lightsail_origin_dns and set this to true for the second apply pass.
+    Creates the CloudFront distribution and the CloudFront-dependent alarms.
+    On its own the distribution answers only on its own cloudfront.net name
+    under CloudFront's default certificate, which needs no domain, no hosted
+    zone and no certificate, so it can be applied as soon as a resolvable
+    origin hostname exists. The custom domain is a separate flag below.
+    False for the first apply pass (Lightsail plus base infra only).
   EOT
   type        = bool
   default     = false
@@ -220,6 +226,7 @@ variable "enable_cwagent_alarms" {
   default     = false
 }
 
+# Parity: differs: variable.enable_replication_alarm description: each tree's prose describes its own environment
 variable "enable_replication_alarm" {
   description = <<-EOT
     Watch the cross-region replication that carries the media bucket and the
@@ -242,12 +249,11 @@ variable "enable_replication_alarm" {
 
 variable "enable_backup_alarm" {
   description = <<-EOT
-    Set to true only after the SQLite backup job exists, runs on schedule,
-    and is confirmed to emit BackupAgeMinutes to the
-    Footbag/{environment} CloudWatch namespace after each run. Arms all three
+    Set to true only after the SQLite backup job runs on schedule and emits
+    BackupAgeMinutes to the Footbag/{environment} namespace. Arms all three
     backup alarms: staleness, consecutive failures, and generation promotion.
-    Enabling before the job exists causes the staleness alarm to immediately
-    enter ALARM state (treat_missing_data = "breaching") and fire constantly.
+    The staleness alarm uses treat_missing_data = "breaching"; enabling before
+    metric data exists fires it on apply.
   EOT
   type        = bool
   default     = false
@@ -270,6 +276,8 @@ variable "enable_jobs_heartbeat_alarm" {
 # the deploy sync reads one uniform contract. Production is where the switches
 # bite (armed -> live adapter, dark -> stub adapter, derived at deploy).
 
+# Parity: differs: variable.payments_armed default: the adapter is stubbed on staging, so the switch is inert there and defaults armed; production defaults dark until each arming is proved
+# Parity: differs: variable.payments_armed description: each tree's prose describes its own environment
 variable "payments_armed" {
   description = "Payments arming switch, published as SSM app/payments_armed. Inert on staging: the payment adapter is stubbed below production regardless."
   type        = string
@@ -281,6 +289,8 @@ variable "payments_armed" {
   }
 }
 
+# Parity: differs: variable.email_send_armed default: the adapter is stubbed on staging, so the switch is inert there and defaults armed; production defaults dark until each arming is proved
+# Parity: differs: variable.email_send_armed description: each tree's prose describes its own environment
 variable "email_send_armed" {
   description = "Email arming switch, published as SSM app/email_send_armed. Inert on staging: the SES adapter is stubbed below production regardless."
   type        = string
@@ -299,6 +309,8 @@ variable "email_send_armed" {
 # path is exercised before members see it, so the switch is the only thing that
 # decides and the deploy derives the adapter here as well as on production.
 
+# Parity: differs: variable.url_screening_armed default: staging screens with a real key to keep the path exercised; production defaults dark until its key is set
+# Parity: differs: variable.url_screening_armed description: each tree's prose describes its own environment
 variable "url_screening_armed" {
   description = "URL screening arming switch, published as SSM app/url_screening_armed. Live on staging by design: arming here is what keeps the Google Safe Browsing path exercised somewhere other than the public site, and the data-authoring URL verifier reads this environment's key."
   type        = string
@@ -310,6 +322,7 @@ variable "url_screening_armed" {
   }
 }
 
+# Parity: differs: variable.reachability_armed description: each tree's prose describes its own environment
 variable "reachability_armed" {
   description = "Outbound URL-reachability arming switch, published as SSM app/reachability_armed. Armed on staging: the probe is what catches a link whose host no longer resolves before it renders dead on a page."
   type        = string

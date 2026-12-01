@@ -1,0 +1,38 @@
+# =============================================================================
+# /etc/systemd/system/footbag-burst-monitor.service
+#
+# One-shot read of the host's CPU burst capacity from Lightsail, published to
+# CloudWatch for the burst-capacity alarm; scheduled by
+# footbag-burst-monitor.timer. Every deploy ships and installs both units.
+# After the first runs publish BurstCapacityPercentage, the enable_burst_alarm
+# gate can be armed (scripts/set-terraform-gate.sh checks the metric first).
+# =============================================================================
+
+[Unit]
+Description=Footbag CPU burst capacity reading
+Documentation=https://github.com/davidleberknight/footbag-platform
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/srv/footbag
+EnvironmentFile=/srv/footbag/env
+ExecStart=/usr/bin/env bash scripts/burst-monitor.sh
+# A oneshot unit has no start limit by default, and while one run hangs the
+# timer starts no other. Each AWS call is bounded at a minute; four minutes sits
+# inside the five-minute interval.
+TimeoutStartSec=240
+
+# Sandboxing. The reading is three AWS calls and nothing on the host is written,
+# so the whole file system is read-only. Home directories are readable but not
+# writable, because the AWS credential chain lives under root's home; the one
+# exception is the credential cache the AWS client writes when it assumes the
+# runtime role, without which the run fails on an unwritable cache. The leading
+# dash tolerates its absence on a host where the client has cached nothing yet.
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=-/root/.aws/cli
+PrivateTmp=yes
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

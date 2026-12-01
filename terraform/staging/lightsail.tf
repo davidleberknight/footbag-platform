@@ -181,6 +181,7 @@ resource "aws_lightsail_instance" "web" {
   #
   # `add_on` is an in-place update, unlike `key_pair_name` and `name`, which are
   # ForceNew. A plan proposing to REPLACE this instance is not this block.
+  # Parity: differs: aws_lightsail_instance.web add_on: each environment's daily snapshot hour; the add-on and its status are the same
   add_on {
     type          = "AutoSnapshot"
     snapshot_time = "14:00"
@@ -228,6 +229,9 @@ resource "aws_lightsail_static_ip_attachment" "web" {
   }
 }
 
+# Parity: differs: aws_lightsail_instance_public_ports.web port_info: dev-and-testers reach staging only, so only staging's runtime role trusts their role and only its port 2222 admits them; production's web ports are the origin-TLS set below
+# Parity: differs: aws_lightsail_instance_public_ports.web dynamic.port_info: origin TLS needs origin.<domain> in a zone staging does not have; proved on production by scripts/provision-origin-tls.sh
+# Parity: differs: aws_lightsail_instance_public_ports.web lifecycle: origin TLS needs origin.<domain> in a zone staging does not have; proved on production by scripts/provision-origin-tls.sh
 resource "aws_lightsail_instance_public_ports" "web" {
   instance_name = aws_lightsail_instance.web.name
 
@@ -275,9 +279,20 @@ resource "aws_lightsail_instance_public_ports" "web" {
   # shared parts (the nginx listener rendered only when a certificate is
   # present, the container monitor's expiry reading) run here unchanged and
   # prove that a host with no certificate boots and serves on 80 alone.
+  # Parity: production only: aws_iam_role.origin_tls, aws_iam_role_policy.origin_tls_challenge
+  # Parity: production only: aws_iam_role_policy.origin_tls_copy, aws_ssm_parameter.origin_tls_copy
+  # Parity: production only: aws_cloudwatch_metric_alarm.origin_cert_expiry
+  # Parity: production only: Sid WriteTheChallengeRecordOnly, Sid FindTheZone, Sid WaitForTheChange
+  # Parity: production only: Sid KeepTheCertificateCopy, Sid EncryptTheCopyOnly
   # Production proves the rest itself, before members are loaded:
   # scripts/provision-origin-tls.sh simulates the role and reads the
-  # certificate served on 443, and the switch to https-only follows.
+  # certificate served on 443, and the switch to https-only follows. For the
+  # same reason this tree has neither of production's two later gates, the
+  # https-only switch (enable_origin_https) and the port-80 close
+  # (close_origin_port_80): port 80 stays open here because it is the hop.
+  # scripts/set-terraform-gate.sh proves each on production as it applies it,
+  # reading the live origin protocol back and the health path through
+  # CloudFront.
 
   # SSH alternate port — the port every routine connection uses, since some
   # ISPs block outbound port 22 to AWS EC2 IP ranges. It admits the

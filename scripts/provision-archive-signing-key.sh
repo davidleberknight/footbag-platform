@@ -49,6 +49,8 @@ set -euo pipefail
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/aws-profile.sh"
 # shellcheck source=lib/vendor-secret.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/vendor-secret.sh"
+# shellcheck source=lib/host-env-remote.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/host-env-remote.sh"
 
 TARGET_ENV=""
 AWS_PROFILE_ARG=""
@@ -177,6 +179,36 @@ do_store() {
     echo "       Terraform owns the parameter shell; apply the archive stack" >&2
     echo "       (enable_archive = true) before storing the key." >&2
     exit 1
+  fi
+  # The archive trusts cookies signed by whatever key this parameter holds, so
+  # store fills only the placeholder Terraform seeded and never replaces a key
+  # that is set; the same key already stored is left as it is.
+  vendor_secret_status "$PARAM_NAME" "${AWS_ARGS[@]}"
+  case "$VENDOR_SECRET_STATE" in
+    placeholder) ;;
+    set)
+      if ssm_secret_reads_back "$PARAM_NAME" "$(< "$PRIVATE_KEY")" "${AWS_ARGS[@]}"; then
+        echo "${PARAM_NAME} already holds this key; nothing to store."
+        exit 0
+      fi
+      echo "ERROR: ${PARAM_NAME} already holds a signing key; this run never replaces a key that is set." >&2
+      echo "       Nothing was changed." >&2
+      exit 1
+      ;;
+    *)
+      echo "ERROR: ${PARAM_NAME} could not be read (${VENDOR_SECRET_STATE}): ${VENDOR_SECRET_STATUS_DETAIL}" >&2
+      echo "       Nothing was changed." >&2
+      exit 1
+      ;;
+  esac
+  # Production's archive trusts cookies signed by this key, so the first store
+  # stops for the typed word at a terminal.
+  if [[ "$TARGET_ENV" == "production" ]]; then
+    echo "This stores the key in ${PRIVATE_KEY} as ${PARAM_NAME} on production."
+    if ! confirm_from_tty "Type APPLY to continue: " "APPLY"; then
+      echo "       Nothing has been written." >&2
+      exit 1
+    fi
   fi
   aws ssm put-parameter \
     --name "$PARAM_NAME" \

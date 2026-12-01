@@ -58,6 +58,13 @@
 # the rehearsal still holds, the feedback half reports nothing, and that is a
 # configuration state rather than a failure of the send. Check with
 # scripts/verify-host-env.sh before reading anything into an empty result.
+#
+# A real run asks for a typed APPLY at the terminal before the first send, and
+# ends with one closing report: any send SES refused, the raw probe included, is
+# an error and the run exits non-zero.
+#
+# Test seams (CI only), announced on stderr: REHEARSE_BULK_SEND_AWS_BIN replaces
+# the aws CLI; REHEARSE_BULK_SEND_TERRAFORM_BIN replaces terraform.
 set -euo pipefail
 
 TARGET=""
@@ -106,8 +113,19 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# shellcheck source=lib/closing-report.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/closing-report.sh"
 # shellcheck source=lib/host-env-remote.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/host-env-remote.sh"
+
+# Test seams (CI only), each announced on stderr, since a run through either
+# proves nothing about the estate.
+AWS_BIN="${REHEARSE_BULK_SEND_AWS_BIN:-aws}"
+TERRAFORM_BIN="${REHEARSE_BULK_SEND_TERRAFORM_BIN:-terraform}"
+[[ -n "${REHEARSE_BULK_SEND_AWS_BIN:-}" ]] \
+  && echo "== NOTE: REHEARSE_BULK_SEND_AWS_BIN replaces the aws CLI for this run (${AWS_BIN})." >&2
+[[ -n "${REHEARSE_BULK_SEND_TERRAFORM_BIN:-}" ]] \
+  && echo "== NOTE: REHEARSE_BULK_SEND_TERRAFORM_BIN replaces terraform for this run (${TERRAFORM_BIN})." >&2
 
 require_target "$TARGET" staging production || exit 2
 # Staging is named rather than rejected as unknown, so the refusal says why.
@@ -159,22 +177,23 @@ if [[ "$DRY_RUN" -eq 0 ]]; then
   # smoke entry point reads them: while production sends under an interim
   # identity, a constant would prove the rehearsal against an address the
   # environment is not using.
-  SENDER="$(terraform -chdir="terraform/${TARGET}" output -raw ses_sender_identity)"
-  CONFIG_SET="$(terraform -chdir="terraform/${TARGET}" output -raw ses_configuration_set_bulk)"
+  SENDER="$("$TERRAFORM_BIN" -chdir="terraform/${TARGET}" output -raw ses_sender_identity)" \
+    || cr_die "could not read ses_sender_identity from terraform/${TARGET}"
+  CONFIG_SET="$("$TERRAFORM_BIN" -chdir="terraform/${TARGET}" output -raw ses_configuration_set_bulk)" \
+    || cr_die "could not read ses_configuration_set_bulk from terraform/${TARGET}"
 
   if [[ -z "$SENDER" || -z "$CONFIG_SET" ]]; then
-    echo "ERROR: terraform/${TARGET} did not yield a sender identity and a bulk configuration set." >&2
-    echo "       Apply that environment before rehearsing against it." >&2
-    exit 1
+    cr_die "terraform/${TARGET} did not yield a sender identity and a bulk configuration set; apply that environment before rehearsing against it"
   fi
 
   # Confirm the profile really resolves to the environment named, before
   # anything is sent. A rehearsal run against the wrong account bills the wrong
   # place and proves nothing about the one being launched.
-  ARN="$(aws sts get-caller-identity --profile "$PROFILE" --query Arn --output text)"
+  ARN="$("$AWS_BIN" sts get-caller-identity --profile "$PROFILE" --query Arn --output text)" \
+    || cr_die "could not read the identity profile '$PROFILE' resolves to"
   case "$ARN" in
     *"footbag-${TARGET}"*) : ;;
-    *) echo "ERROR: profile '$PROFILE' does not resolve to a footbag-${TARGET} identity (got $ARN)" >&2; exit 1 ;;
+    *) cr_die "profile '$PROFILE' does not resolve to a footbag-${TARGET} identity (got $ARN)" ;;
   esac
 fi
 
@@ -200,7 +219,7 @@ address_for() {
 }
 
 send_one() {
-  aws ses send-email \
+  "$AWS_BIN" ses send-email \
     --from "$SENDER" \
     --destination "ToAddresses=$1" \
     --configuration-set-name "$CONFIG_SET" \
@@ -231,13 +250,18 @@ send_raw_probe() {
     "" \
     "Rehearsal traffic to the AWS mailbox simulator. Delivered to nobody.")"
 
-  aws ses send-raw-email \
+  "$AWS_BIN" ses send-raw-email \
     --raw-message "Data=$(printf '%s' "$raw" | base64 -w0)" \
     --configuration-set-name "$CONFIG_SET" \
     --region "$REGION" \
     --profile "$PROFILE" \
     --query MessageId --output text
 }
+
+# message_id_ok <id>: the id has the shape SES gives one. The CLI prints None,
+# with a zero exit, for a query that matched nothing, and None has that shape
+# too, so it is refused by name.
+message_id_ok() { [[ "$1" =~ ^[A-Za-z0-9-]+$ && "$1" != None ]]; }
 
 PASSES=$(( (COUNT + BATCH - 1) / BATCH ))
 PROJECTED=$(( PASSES > 0 ? (PASSES - 1) * INTERVAL : 0 ))
@@ -262,12 +286,21 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   exit 0
 fi
 
+# Every message is billed and consumes the account's send rate, so nothing
+# goes out until the operator has read the plan above and typed the word.
+echo "About to send REAL email through ${TARGET} SES as ${SENDER}:"
+echo "  ${COUNT} message(s) to the mailbox simulator$( (( RAW_PROBE )) && echo ', plus one raw-MIME probe')"
+if ! confirm_from_tty "Type APPLY to send: " "APPLY"; then
+  cr_die "Not confirmed; nothing was sent."
+fi
+
 # Holds one send's stderr so a failure can be shown rather than swallowed.
 # Removed on every exit path, including an interrupt part-way through a run,
 # because a rehearsal is the kind of thing an operator stops with control-C.
 SEND_ERR="$(mktemp "${TMPDIR:-/tmp}/footbag-rehearse-err.XXXXXX")"
-trap 'rm -f "${SEND_ERR:-}"' EXIT INT TERM
+cr_cleanup rm -f "$SEND_ERR"
 
+STARTED_ISO="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 STARTED_AT=$(date +%s)
 SENT=0
 FAILED=0
@@ -289,16 +322,25 @@ for (( i = 1; i <= COUNT; i++ )); do
   # an unverified sender, a rejected configuration set and an authorisation
   # failure all arrive here and are the exact things the rehearsal exists to
   # surface, and "SEND FAILED" alone cannot tell them apart.
-  if MESSAGE_ID="$(send_one "$ADDRESS" 2>"$SEND_ERR")"; then
+  # The message id is the proof SES took the message: the CLI exits zero and
+  # prints None when its query matched nothing, so the exit alone proves nothing.
+  SEND_RC=0
+  MESSAGE_ID="$(send_one "$ADDRESS" 2>"$SEND_ERR")" || SEND_RC=$?
+  if (( SEND_RC == 0 )) && message_id_ok "$MESSAGE_ID"; then
     SENT=$(( SENT + 1 ))
     echo "  ${ADDRESS}  ${MESSAGE_ID}"
+  elif (( SEND_RC == 0 )); then
+    FAILED=$(( FAILED + 1 ))
+    echo "  ${ADDRESS}  NO MESSAGE ID" >&2
+    cr_error "SES returned no message id for the send to ${ADDRESS} (got '${MESSAGE_ID}')"
   else
     FAILED=$(( FAILED + 1 ))
     # Worth continuing rather than aborting: a throttle partway through is one
     # of the things the rehearsal exists to discover, and the count of what got
-    # through is the finding.
+    # through is the finding. Each failure is still an error of the run.
     echo "  ${ADDRESS}  SEND FAILED" >&2
     sed 's/^/    /' "$SEND_ERR" >&2
+    cr_error "SES refused the send to ${ADDRESS}: $(tail -n 1 "$SEND_ERR")"
   fi
 done
 
@@ -306,15 +348,22 @@ RAW_RESULT=""
 if [[ "$RAW_PROBE" -eq 1 ]]; then
   echo ""
   echo "raw-MIME probe (SendRawEmail, with one-click unsubscribe headers)"
-  if RAW_ID="$(send_raw_probe "success+raw@simulator.amazonses.com" 2>"$SEND_ERR")"; then
+  RAW_RC=0
+  RAW_ID="$(send_raw_probe "success+raw@simulator.amazonses.com" 2>"$SEND_ERR")" || RAW_RC=$?
+  if (( RAW_RC == 0 )) && message_id_ok "$RAW_ID"; then
     RAW_RESULT="sent, MessageId ${RAW_ID}"
     echo "  success+raw@simulator.amazonses.com  ${RAW_ID}"
+  elif (( RAW_RC == 0 )); then
+    RAW_RESULT="FAILED"
+    echo "  SendRawEmail returned no message id" >&2
+    cr_error "SES returned no message id for the raw-MIME probe (got '${RAW_ID}')"
   else
     RAW_RESULT="FAILED"
     echo "  SendRawEmail FAILED. The simple sends above may all have succeeded:" >&2
     echo "  ses:SendRawEmail is a separate IAM action, and bulk mail to a" >&2
     echo "  member-manageable list takes this path, not the simple one." >&2
     sed 's/^/    /' "$SEND_ERR" >&2
+    cr_error "SES refused the raw-MIME probe (SendRawEmail): $(tail -n 1 "$SEND_ERR")"
   fi
 fi
 
@@ -322,6 +371,7 @@ ELAPSED=$(( $(date +%s) - STARTED_AT ))
 
 echo ""
 echo "Rehearsal result"
+echo "  started           : ${STARTED_ISO}"
 echo "  sent              : ${SENT}"
 echo "  failed            : ${FAILED}"
 echo "  elapsed           : ${ELAPSED}s"
@@ -337,16 +387,23 @@ if [[ "$SCENARIO" != "success" ]]; then
   cat <<'FEEDBACK'
 Feedback check, a few minutes from now:
 
-  The bounce and complaint notifications for this run reach the platform only
-  where the target environment has its feedback queue. Where it does, each one
-  is recorded against no member (the simulator addresses match nobody), so what
-  to look for is the audit trail rather than a member state change:
+  Simulator addresses match no member, so the platform writes no audit row
+  for them. Read the feedback events it recorded instead:
 
-    SELECT created_at, action_type, metadata_json FROM audit_entries
-    WHERE action_type IN ('email.bounce_recorded', 'email.complaint_recorded')
-    ORDER BY created_at DESC LIMIT 10;
+    bash scripts/host-diagnostics.sh --target production \
+      ses-bounces --since <the start time printed above>
 
-  Nothing arriving means either the queue is not wired for this environment or
-  the worker is not polling it. Check which before treating it as a defect.
+  An empty result means the feedback queue is not wired or the worker is not
+  polling it. Check which before treating it as a defect.
 FEEDBACK
 fi
+
+if (( FAILED == 0 )); then
+  cr_proved "SES accepted all ${SENT} simulator send(s) as ${SENDER} through ${CONFIG_SET}"
+fi
+if [[ "$RAW_RESULT" == sent* ]]; then
+  cr_proved "SES accepted the raw-MIME probe with the one-click unsubscribe headers"
+fi
+[[ "$SCENARIO" != "success" ]] \
+  && cr_unproved "the feedback for this run: read it with the check above once it has had a few minutes"
+cr_finish

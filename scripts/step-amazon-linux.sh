@@ -81,6 +81,9 @@ DNF_PARSER="${SCRIPT_DIR}/internal/dnf-check-update-remote.sh"
 QUIESCE_HALF="${SCRIPT_DIR}/internal/bootstrap-host-quiesce-remote.sh"
 REBOOT_HALF="${SCRIPT_DIR}/internal/bootstrap-host-reboot-remote.sh"
 RESTART_HALF="${SCRIPT_DIR}/internal/restart-host-remote.sh"
+# Travels just ahead of the restart half: the readiness wait every half that
+# starts the stack shares.
+READINESS_LIB="${SCRIPT_DIR}/lib/stack-readiness-remote.sh"
 
 AWS_BIN="${FOOTBAG_STEP_AL_AWS_BIN:-aws}"
 CURL_BIN="${FOOTBAG_STEP_AL_CURL_BIN:-curl}"
@@ -106,7 +109,7 @@ done
   || cr_die "--target must be production or staging (got '${TARGET}')"
 local_file() { [[ -r "$1" ]] || cr_die "missing ${1#"${REPO_ROOT}/"}"; }
 local_file "$REMOTE_HALF"; local_file "$REPORT_LIB"; local_file "$VERSIONS_HALF"; local_file "$DNF_PARSER"
-local_file "$QUIESCE_HALF"; local_file "$REBOOT_HALF"; local_file "$RESTART_HALF"
+local_file "$QUIESCE_HALF"; local_file "$REBOOT_HALF"; local_file "$RESTART_HALF"; local_file "$READINESS_LIB"
 
 tool_pins_ok AMAZON_LINUX_RELEASE SQLITE_VERSION DOCKER_ENGINE_HOST COMPOSE_VERSION \
   || cr_die "the version list is missing a pin this step proves against"
@@ -298,8 +301,8 @@ send_reported "resume" resume || cr_die "could not start the backup timer"
 _restart() {
   {
     printf '%s\n' "$SUDO_PASS"
-    cat "$RESTART_HALF"
-  } | "$HOST_SSH_BIN" "${HOST_SSH_OPTS[@]}" "$ALIAS" 'sudo -k -S -p "" bash'
+    cat "$REPORT_LIB" "$READINESS_LIB" "$RESTART_HALF"
+  } | "$HOST_SSH_BIN" "${HOST_SSH_OPTS[@]}" "$ALIAS" 'sudo -k -S -p "" timeout 360 bash'
 }
 cr_run_marked --errors "$FOOTBAG_FAILURE_GRAMMAR" --warnings "$FOOTBAG_NOTICE_GRAMMAR" \
   "start and prove the stack" -- _restart || cr_die "the stack did not come back healthy"

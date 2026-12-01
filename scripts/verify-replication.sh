@@ -58,9 +58,23 @@
 #   - a snapshot bucket's versions or lifecycle rules it could not read, or any
 #     delete marker its lifecycle rules do not explain
 #
+# With --inventory it also compares whole key sets, because the newest object
+# says nothing about older ones: an object written before its bucket's rule
+# existed carries no replication status and is never copied. For every enabled
+# rule of every source above, under the rule's prefix, it lists every current
+# object in the source and in the rule's destination and fails each settled
+# source object whose key is missing from the destination or whose size
+# differs. A key older than an expiry the destination's own lifecycle sets for
+# it is skipped, since the copy has already been expired there. It also fails
+# on a rule filtered by tag or size, which a key comparison cannot judge, on a
+# rule with no settled, unexpired object to judge, and on any listing, replication configuration or lifecycle configuration it
+# could not read; a destination with no lifecycle configuration expires
+# nothing. Up to 20 keys are named per rule, with a count of the rest.
+#
 # Usage:
 #   bash scripts/verify-replication.sh --target production
 #   bash scripts/verify-replication.sh --target staging
+#   bash scripts/verify-replication.sh --target <staging|production> --inventory
 #
 # Test seams (CI only; operators never set these), announced on stderr when set:
 # VERIFY_REPLICATION_AWS_BIN and VERIFY_REPLICATION_TERRAFORM_BIN replace the
@@ -73,6 +87,7 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "$REPO_ROOT"
 
 TARGET=""
+INVENTORY=0
 # Objects younger than this may still be in flight, so they are not judged.
 LAG_MINUTES=15
 
@@ -81,6 +96,7 @@ die() { echo "verify-replication: $*" >&2; exit 1; }
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --target)  TARGET="${2:-}"; shift 2 || { echo "verify-replication: --target requires an argument" >&2; exit 2; } ;;
+    --inventory) INVENTORY=1; shift ;;
     -h|--help) sed -n '2,/^set -eu/{/^set -eu/d;p;}' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "verify-replication: unknown argument '$1' (try --help)" >&2; exit 2 ;;
   esac
@@ -243,7 +259,8 @@ for check in "${CHECKS[@]}"; do
 done
 
 AWS_ERR="$(mktemp)"
-trap 'rm -f "$AWS_ERR"' EXIT
+INV_DIR=""
+trap 'rm -f "$AWS_ERR"; [[ -z "$INV_DIR" ]] || rm -rf "$INV_DIR"' EXIT
 trap "trap '' HUP INT TERM; exit 130" INT
 trap "trap '' HUP INT TERM; exit 143" TERM
 aws_reason() { tail -n 1 "$AWS_ERR" 2>/dev/null || true; }
@@ -328,12 +345,174 @@ if [[ "$TARGET" == "production" ]]; then
   esac
 fi
 
+# Region a bucket lives in, asked of AWS; us-east-1 answers as None. Prints
+# nothing when the read fails or answers something that is not a region.
+bucket_region() {
+  local region
+  region="$("$AWS_BIN" s3api get-bucket-location --bucket "$1" \
+    --query LocationConstraint --output text </dev/null 2>"$AWS_ERR")" || return 0
+  [[ "$region" == "None" ]] && region="us-east-1"
+  [[ "$region" =~ ^[a-z]{2}-[a-z]+-[0-9]$ ]] && echo "$region"
+  return 0
+}
+
+# Every current object under a prefix, one JSON object per line, following the
+# CLI's NextToken until there is none. A page that fails or is not a JSON object
+# fails the whole listing, so a refused read is never an empty bucket.
+INV_PAGE_ITEMS=1000
+inv_list() {
+  local bucket="$1" region="$2" prefix="$3" out="$4" page token="" seen=""
+  local -a where=() from=()
+  [[ -n "$region" ]] && where=(--region "$region")
+  : >"$out"
+  while :; do
+    from=()
+    [[ -n "$token" ]] && from=(--starting-token "$token")
+    page="$("$AWS_BIN" s3api list-objects-v2 "${where[@]}" --bucket "$bucket" --prefix "$prefix" \
+      --max-items "$INV_PAGE_ITEMS" "${from[@]}" --output json </dev/null 2>"$AWS_ERR")" || return 1
+    # jq reads empty input as no values and exits 0, so a listing that printed
+    # nothing would pass as an empty bucket; JSON output is an object even
+    # for an empty listing.
+    if [[ -z "${page//[[:space:]]/}" ]]; then
+      echo "the listing printed nothing" >"$AWS_ERR"
+      return 1
+    fi
+    jq -c 'if type == "object" then (.Contents // [])[] | {Key, Size, LastModified} else error("the listing is not a JSON object") end' \
+      <<<"$page" >>"$out" 2>"$AWS_ERR" || return 1
+    token="$(jq -r '.NextToken // empty' <<<"$page")"
+    [[ -z "$token" ]] && return 0
+    if [[ "$token" == "$seen" ]]; then
+      echo "the listing repeated its continuation token" >"$AWS_ERR"
+      return 1
+    fi
+    seen="$token"
+  done
+}
+
+# Judges one rule's source listing against its destination's. A settled object
+# is skipped when an enabled expiry rule of the destination covers its key and
+# its age is past that rule's days; a rule filtered by tag or size is not used,
+# because which objects it covers cannot be told from a key.
+INV_COMPARE='
+  ($dst | map({key: .Key, value: .Size}) | from_entries) as $have
+  | [$life[0].Rules[]?
+      | select(.Status == "Enabled" and (.Expiration.Days | type) == "number"
+          and .Filter.Tag == null and .Filter.And == null
+          and .Filter.ObjectSizeGreaterThan == null and .Filter.ObjectSizeLessThan == null)
+      | {prefix: (.Filter.Prefix // .Prefix // ""), days: .Expiration.Days}] as $expiry
+  | [$src[] | select(.LastModified[0:19] <= $cutoff)] as $settled
+  | reduce $settled[] as $o ({judged: 0, expired: 0, missing: [], size: []};
+      ($now - ($o.LastModified[0:19] + "Z" | fromdateiso8601)) as $age
+      | if any($expiry[]; . as $r | ($o.Key | startswith($r.prefix)) and $age > $r.days * 86400) then .expired += 1
+        elif ($have | has($o.Key)) | not then .judged += 1 | .missing += [$o.Key]
+        elif $have[$o.Key] != $o.Size then .judged += 1 | .size += ["\($o.Key) (\($o.Size) bytes, copy \($have[$o.Key]))"]
+        else .judged += 1 end)
+  | .young = (($src | length) - ($settled | length))'
+INV_NAMED=20
+
+# Names up to INV_NAMED entries of a list in the comparison, then the count of
+# the rest.
+inv_name() {
+  local result="$1" field="$2" label="$3" total
+  total="$(jq -r --arg f "$field" '.[$f] | length' <<<"$result")"
+  jq -r --arg f "$field" --argjson n "$INV_NAMED" '.[$f][:$n][]' <<<"$result" \
+    | sed "s|^|    ${label}: |" >&2
+  (( total > INV_NAMED )) && echo "    ... and $((total - INV_NAMED)) more" >&2
+  return 0
+}
+
+inventory_rule() {
+  local src="$1" id="$2" dest_arn="$3" kind="$4" prefix="$5" dest dest_region life result
+  local judged missing size expired young
+  dest="${dest_arn#arn:aws:s3:::}"
+  echo "== inventory: s3://${src}/${prefix} rule '${id}' to ${dest}"
+  if [[ "$kind" != "prefix" ]]; then
+    fail "${src} rule '${id}' filters on tags or size, so a key comparison cannot judge it"
+    return 0
+  fi
+  dest_region="$(bucket_region "$dest")"
+  if [[ -z "$dest_region" ]]; then
+    fail "the region of ${dest} could not be read, so its inventory cannot be compared: $(aws_reason)"
+    return 0
+  fi
+  if ! life="$("$AWS_BIN" s3api get-bucket-lifecycle-configuration --region "$dest_region" --bucket "$dest" \
+        --output json </dev/null 2>"$AWS_ERR")"; then
+    if grep -q '(NoSuchLifecycleConfiguration)' "$AWS_ERR"; then
+      life='{"Rules": []}'
+    else
+      fail "could not read the lifecycle rules of ${dest}, so an expired copy cannot be told from a missing one: $(aws_reason)"
+      return 0
+    fi
+  fi
+  printf '%s' "$life" >"${INV_DIR}/life.json"
+  if ! inv_list "$src" "" "$prefix" "${INV_DIR}/src.jsonl"; then
+    fail "could not list s3://${src}/${prefix}, so its inventory cannot be compared: $(aws_reason)"
+    return 0
+  fi
+  if ! inv_list "$dest" "$dest_region" "$prefix" "${INV_DIR}/dst.jsonl"; then
+    fail "could not list s3://${dest}/${prefix}, so its inventory cannot be compared: $(aws_reason)"
+    return 0
+  fi
+  if ! result="$(jq -n -c --slurpfile src "${INV_DIR}/src.jsonl" --slurpfile dst "${INV_DIR}/dst.jsonl" \
+        --slurpfile life "${INV_DIR}/life.json" --arg cutoff "$cutoff" --argjson now "$now_epoch" \
+        "$INV_COMPARE" 2>"$AWS_ERR")"; then
+    fail "could not compare s3://${src}/${prefix} with ${dest}: $(aws_reason)"
+    return 0
+  fi
+  read -r judged missing size expired young < <(jq -r '[.judged, (.missing | length), (.size | length), .expired, .young] | @tsv' <<<"$result")
+  echo "    ${judged} settled object(s) judged, ${missing} missing, ${size} size mismatch(es), ${expired} skipped as expired by ${dest}'s lifecycle, ${young} younger than ${LAG_MINUTES} minutes"
+  # A rule with nothing judged proves nothing and must not count as a pass.
+  if (( judged == 0 )); then
+    fail "rule '${id}': no object under s3://${src}/${prefix} older than ${LAG_MINUTES} minutes and not expired in ${dest}, so nothing proves its inventory"
+  fi
+  if (( missing > 0 )); then
+    fail "s3://${src}/${prefix} rule '${id}': ${missing} settled object(s) missing from ${dest}"
+    inv_name "$result" missing missing
+  fi
+  if (( size > 0 )); then
+    fail "s3://${src}/${prefix} rule '${id}': ${size} settled object(s) whose size differs in ${dest}"
+    inv_name "$result" size "size differs"
+  fi
+}
+
+if (( INVENTORY )); then
+  INV_DIR="$(mktemp -d)"
+  now_epoch="$(date -u -d "${now} UTC" +%s)"
+  declare -A inv_seen=()
+  for check in "${CHECKS[@]}"; do
+    IFS='|' read -r src _ <<<"$check"
+    [[ -n "${inv_seen[$src]:-}" ]] && continue
+    inv_seen[$src]=1
+    # Every enabled rule, so a source copied to two places (the archive's
+    # replica and the legacy mirror's cold copy) is compared with both.
+    # The prefix is the last field, so an empty one cannot shift the others.
+    if ! repl="$("$AWS_BIN" s3api get-bucket-replication --bucket "$src" --output json </dev/null 2>"$AWS_ERR")" \
+      || ! rules="$(jq -r '.ReplicationConfiguration.Rules[] | select(.Status == "Enabled")
+          | [(.ID // "unnamed"), .Destination.Bucket,
+             (if (.Filter.Tag // .Filter.And // .Filter.ObjectSizeGreaterThan // .Filter.ObjectSizeLessThan) != null
+              then "filtered" else "prefix" end),
+             (.Filter.Prefix // .Prefix // "")] | @tsv' <<<"$repl" 2>"$AWS_ERR")"; then
+      fail "could not read the replication rules of ${src}, so its inventory cannot be compared: $(aws_reason)"
+      continue
+    fi
+    if [[ -z "$rules" ]]; then
+      fail "${src} has no enabled replication rule, so its inventory cannot be compared"
+      continue
+    fi
+    while IFS=$'\t' read -r id dest_arn kind prefix; do
+      inventory_rule "$src" "$id" "$dest_arn" "$kind" "${prefix:-}"
+    done <<<"$rules"
+  done
+fi
+
 echo ""
 if (( failures > 0 )); then
   die "${failures} replication check(s) failed on ${TARGET}"
 fi
+inventory_note=""
+(( INVENTORY )) && inventory_note=", and every settled object under each rule is in its destination"
 if [[ -n "$skipped" ]]; then
-  echo "== replication proven on ${TARGET} for every source checked; SKIPPED: ${skipped} =="
+  echo "== replication proven on ${TARGET} for every source checked${inventory_note}; SKIPPED: ${skipped} =="
 else
-  echo "== replication proven on ${TARGET}: every source's newest settled object is in its DR bucket =="
+  echo "== replication proven on ${TARGET}: every source's newest settled object is in its DR bucket${inventory_note} =="
 fi

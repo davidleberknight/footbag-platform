@@ -25,8 +25,10 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 
+import { awsIdentityStubEnv } from '../fixtures/awsIdentityStub';
 import { createScratchDir, removeScratch } from '../fixtures/scratchDir';
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
+import { spawnAtTerminal } from '../fixtures/ptySession';
 
 let dir: string;
 let repo: string;
@@ -38,7 +40,8 @@ let keyDir: string;
  *  STUB_CURRENT_PLAN_RC when it carries no -var override and
  *  STUB_VAR_PLAN_RC when it does, 0 by default, and prints a Plan
  *  line when it would exit 2. Once an apply has been logged, a plain plan exits
- *  STUB_AFTER_APPLY_PLAN_RC (0 by default). A plan with -out writes a saved-plan
+ *  STUB_AFTER_APPLY_PLAN_RC (0 by default), and a second plain plan with no
+ *  apply between exits STUB_SECOND_PLAN_RC when it is set. A plan with -out writes a saved-plan
  *  marker there and exits STUB_SAVED_PLAN_RC (2 by default); a -var-file is
  *  copied beside the call log for the test to read; and show -json prints the
  *  file STUB_PLAN_JSON names, the JSON plan representation Terraform documents. */
@@ -80,6 +83,9 @@ case "$1" in
       done
       echo "terraform plan-with-vars$vars" >> "$STUB_CALLS"
       rc="\${STUB_VAR_PLAN_RC:-0}"
+    elif [[ -n "\${STUB_SECOND_PLAN_RC:-}" ]] && grep -q '^terraform plan$' "$STUB_CALLS"; then
+      echo "terraform plan" >> "$STUB_CALLS"
+      rc="$STUB_SECOND_PLAN_RC"
     else
       echo "terraform plan" >> "$STUB_CALLS"
       rc="\${STUB_CURRENT_PLAN_RC:-0}"
@@ -147,10 +153,23 @@ exit "\${STUB_VERIFY_RC:-0}"
 `;
 
 /** The stand-in for dig: answers a reverse lookup of the first legacy address
- *  with a name and the rest with nothing, and exits STUB_DIG_RC. */
+ *  with a name and the rest with nothing, and exits STUB_DIG_RC. A
+ *  non-recursive question to a nameserver is answered with the header dig
+ *  printed, captured 2026-12-01 from `dig +noall +comments +answer +norecurse
+ *  @ns-203.awsdns-25.com <name> MX` against the production zone: NXDOMAIN for a
+ *  name the zone does not hold, NOERROR for a name in STUB_STILL_ANSWERS. */
 const DIG_STUB = `#!/usr/bin/env bash
 echo "dig $*" >> "$STUB_CALLS"
 [[ -n "\${STUB_DIG_RC:-}" ]] && { echo "connection timed out"; exit "$STUB_DIG_RC"; }
+if [[ "$*" == *"+norecurse"* ]]; then
+  name="\${@: -2:1}"
+  st=NXDOMAIN
+  [[ " \${STUB_STILL_ANSWERS:-} " == *" $name "* ]] && st=NOERROR
+  printf '%s\\n' ';; Got answer:' ";; ->>HEADER<<- opcode: QUERY, status: $st, id: 24812" \\
+    ';; flags: qr aa; QUERY: 1, ANSWER: 0, AUTHORITY: 1, ADDITIONAL: 1' '' ';; OPT PSEUDOSECTION:' \\
+    '; EDNS: version: 0, flags:; udp: 4096'
+  exit 0
+fi
 [[ "$*" == *"74.50.54.203"* ]] && echo "rimu3.footbag.org."
 [[ "$*" == *" footbag.org NS" ]] && printf '%s\\n' \${STUB_DELEGATED_NS:-}
 exit 0
@@ -166,13 +185,19 @@ printf '%s' "$STUB_ROBOTS"
 
 /** The stand-in for aws: answers list-conflicting-aliases with the JSON
  *  CloudFront documents, Items from STUB_CONFLICTS (a JSON list, the
- *  distribution's own exact alias by default), or fails with STUB_AWS_RC. */
+ *  distribution's own exact alias by default), the origin protocol policy the
+ *  origin read's --query asks for from STUB_ORIGIN_POLICY (https-only by
+ *  default), or fails with STUB_AWS_RC. */
 const AWS_STUB = `#!/usr/bin/env bash
 alias=""
 prev=""
 for a in "$@"; do [[ "$prev" == --alias ]] && alias="$a"; prev="$a"; done
 echo "aws $1 $2 $alias" >> "$STUB_CALLS"
 [[ -n "\${STUB_AWS_RC:-}" ]] && { echo "An error occurred (AccessDenied)" >&2; exit "$STUB_AWS_RC"; }
+if [[ "$1 $2" == "cloudfront get-distribution-config" ]]; then
+  printf '%s\\n' "\${STUB_ORIGIN_POLICY:-https-only}"
+  exit 0
+fi
 own='[{"Alias":"'"$alias"'","DistributionId":"E1*******XYZ","AccountId":"******789012"}]'
 items="\${STUB_CONFLICTS:-$own}"
 printf '{"ConflictingAliasesList":{"MaxItems":100,"Quantity":1,"Items":%s}}' "$items"
@@ -270,23 +295,37 @@ function callLog(): string {
   return readFileSync(calls, 'utf-8');
 }
 
+/**
+ * The my-removal and nip-io-removal stages refuse --yes, so a case that drives
+ * either one's change types APPLY at a terminal instead, with --yes dropped.
+ * The terminal shows both streams as one, so stdout and stderr are the same
+ * transcript, and the report is cut from it.
+ */
+function refusesYes(args: string[]): boolean {
+  const stage = args[args.indexOf('--stage') + 1];
+  return args.includes('--yes') && !args.includes('--dry-run') && (stage === 'my-removal' || stage === 'nip-io-removal');
+}
+
 function run(args: string[], env: Record<string, string> = {}) {
+  if (refusesYes(args)) {
+    const word = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+    const command = ['bash', join(repo, 'scripts/production-cutover.sh'), ...args.filter((a) => a !== '--yes')]
+      .map(word).join(' ');
+    const t = spawnAtTerminal(command, {
+      typed: Array(4).fill('APPLY\n'),
+      cwd: dir,
+      env: { ...process.env, ...cutoverEnv(), ...env },
+    });
+    const out = (t.stdout ?? '').replace(/\r\n/g, '\n');
+    const at = out.indexOf('==== Closing report');
+    return { status: t.status, stdout: out, stderr: out, report: at >= 0 ? out.slice(at) : '' };
+  }
   const r = spawnSync('bash', [join(repo, 'scripts/production-cutover.sh'), ...args], {
     cwd: dir,
     encoding: 'utf-8',
     env: {
       ...process.env,
-      FOOTBAG_CR_REPORT_TO: '',
-      PRODUCTION_CUTOVER_TERRAFORM_BIN: join(dir, 'terraform'),
-      PRODUCTION_CUTOVER_APPLY_CMD: join(dir, 'apply.sh'),
-      PRODUCTION_CUTOVER_KEY_CMD: join(dir, 'key.sh'),
-      PRODUCTION_CUTOVER_VERIFY_CMD: join(dir, 'verify.sh'),
-      PRODUCTION_CUTOVER_KEY_DIR: keyDir,
-      STUB_CALLS: calls,
-      STUB_PLATFORM_URL: PLATFORM_URL,
-      STUB_KEY_BODY: KEY_BODY,
-      STUB_SENSITIVE: SENSITIVE,
-      TMPDIR: join(dir, 'tmp'),
+      ...cutoverEnv(),
       ...env,
     },
     ...SPAWN_GUARD,
@@ -301,7 +340,23 @@ function run(args: string[], env: Record<string, string> = {}) {
   };
 }
 
-const PROD = ['--target', 'production', '--stage', 'archive-base'];
+function cutoverEnv(): Record<string, string> {
+  return {
+      FOOTBAG_CR_REPORT_TO: '',
+      PRODUCTION_CUTOVER_TERRAFORM_BIN: join(dir, 'terraform'),
+      PRODUCTION_CUTOVER_APPLY_CMD: join(dir, 'apply.sh'),
+      PRODUCTION_CUTOVER_KEY_CMD: join(dir, 'key.sh'),
+      PRODUCTION_CUTOVER_VERIFY_CMD: join(dir, 'verify.sh'),
+      PRODUCTION_CUTOVER_KEY_DIR: keyDir,
+      STUB_CALLS: calls,
+      STUB_PLATFORM_URL: PLATFORM_URL,
+      STUB_KEY_BODY: KEY_BODY,
+      STUB_SENSITIVE: SENSITIVE,
+      TMPDIR: join(dir, 'tmp'),
+  };
+}
+
+const PROD =['--target', 'production', '--stage', 'archive-base'];
 
 describe('production-cutover.sh argument guards, each beside a run it lets through', () => {
   // Defect caught: a stage run with no stage, a misspelt one or the wrong
@@ -2735,5 +2790,455 @@ describe('production-cutover.sh rehearsal', () => {
     expect(r.status, r.stderr).toBe(0);
     expect(callLog()).toMatch(/^apply --target production$/m);
     expect(values()).toBe(REHEARSING_VALUES);
+  });
+});
+
+// ── STAGE nip-io-removal ─────────────────────────────────────────────────────
+
+const NIP = ['--target', 'production', '--stage', 'nip-io-removal'];
+
+/** The production values file once the hop is encrypted: the third-party
+ *  origin name still set, with its own comment paragraph directly above it,
+ *  and an unrelated comment separated from that paragraph by a blank line. */
+const NIP_VALUES = [
+  'environment                  = "production"',
+  SENSITIVE_LINE,
+  '# Origin settings.',
+  '',
+  '# CloudFront rejects raw IPs, so the origin needs a resolvable name.',
+  '# Replace it with the real origin record at the zone move.',
+  'lightsail_origin_dns = "192.0.2.20.nip.io"',
+  '',
+  '# enable_origin_record creates the origin name.',
+  'enable_origin_record = true',
+  'enable_origin_https  = true',
+  'close_origin_port_80 = true',
+  '',
+].join('\n');
+
+/** The same file after the removal, written out by hand: the assignment and
+ *  its own paragraph gone, every other line, blank lines included, kept. */
+const NIP_REMOVED = [
+  'environment                  = "production"',
+  SENSITIVE_LINE,
+  '# Origin settings.',
+  '',
+  '',
+  '# enable_origin_record creates the origin name.',
+  'enable_origin_record = true',
+  'enable_origin_https  = true',
+  'close_origin_port_80 = true',
+  '',
+].join('\n');
+
+function runNip(args: string[], env: Record<string, string> = {}) {
+  return run(args, {
+    ...awsIdentityStubEnv(dir),
+    PRODUCTION_CUTOVER_AWS_BIN: join(dir, 'aws'),
+    STUB_OUT_cloudfront_distribution_id: 'E2TESTDIST',
+    ...env,
+  });
+}
+
+describe('production-cutover.sh nip-io-removal: where and when it may run, each beside a run it lets through', () => {
+  // Defect caught: the removal run against staging would take the only origin
+  // name out of a tree whose hop is still plaintext.
+  it('refuses any target but production before reading anything', () => {
+    setValues(NIP_VALUES);
+    const r = runNip(['--target', 'staging', '--stage', 'nip-io-removal', '--yes']);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toMatch(/production only/);
+    expect(callLog()).toBe('');
+    const ok = runNip([...NIP, '--yes']);
+    expect(ok.status, ok.stderr).toBe(0);
+    expect(values()).toBe(NIP_REMOVED);
+  });
+
+  // Defect caught: the name removed while CloudFront still reaches the origin
+  // through it, which takes the whole site down at the next apply.
+  it('refuses while any origin gate is off or absent, or the file sets the name twice, with nothing planned', () => {
+    const cases: Array<[string, string, RegExp]> = [
+      ['record gate off', NIP_VALUES.replace('enable_origin_record = true', 'enable_origin_record = false'), /enable_origin_record is false, not true/],
+      ['https gate off', NIP_VALUES.replace('enable_origin_https  = true', 'enable_origin_https  = false'), /enable_origin_https is false, not true/],
+      ['https gate absent', NIP_VALUES.replace('enable_origin_https  = true\n', ''), /enable_origin_https is false, not true/],
+      ['port 80 open', NIP_VALUES.replace('close_origin_port_80 = true', 'close_origin_port_80 = false'), /close_origin_port_80 is false, not true/],
+      ['set twice', NIP_VALUES.replace('\n\n# enable_origin_record', '\nlightsail_origin_dns = "192.0.2.21.nip.io"\n\n# enable_origin_record'), /set 2 times/],
+    ];
+    for (const [name, content, why] of cases) {
+      setValues(content);
+      writeFileSync(calls, '', 'utf-8');
+      expectRefusedUntouched(runNip([...NIP, '--yes']), name, content, why);
+    }
+  });
+
+  // Defect caught: a gate written into the file but never applied would let
+  // the name go while the live distribution still sends every request to it.
+  it('refuses unless the live distribution reaches its origin https-only', () => {
+    for (const [name, env, why] of [
+      ['live http-only', { STUB_ORIGIN_POLICY: 'http-only' }, /protocol policy 'http-only', not https-only/],
+      ['origin unreadable', { STUB_AWS_RC: '255' }, /did not return the configuration of distribution E2TESTDIST/],
+    ] as const) {
+      setValues(NIP_VALUES);
+      writeFileSync(calls, '', 'utf-8');
+      expectRefusedUntouched(runNip([...NIP, '--yes'], env), name, NIP_VALUES, why);
+    }
+  });
+});
+
+describe('production-cutover.sh nip-io-removal: the plan, the write and the verdict', () => {
+  // Defect caught: other pending changes would be left behind by a removal that
+  // proves itself with a clean plan.
+  it('refuses a tree with changes pending, with the file unchanged', () => {
+    setValues(NIP_VALUES);
+    const r = runNip([...NIP, '--yes'], { STUB_CURRENT_PLAN_RC: '2' });
+    expectRefusedUntouched(r, 'pending', NIP_VALUES, /changes are pending/, true);
+    expect(callLog()).not.toMatch(/plan-with-vars/);
+  });
+
+  // Defect caught: the name removed while the tree still reads it, so the next
+  // apply moves the origin.
+  it('refuses when the plan without the name changes production, with the file unchanged', () => {
+    setValues(NIP_VALUES);
+    const r = runNip([...NIP, '--yes'], { STUB_VAR_PLAN_RC: '2' });
+    expectRefusedUntouched(r, 'still read', NIP_VALUES, /value is still read/, true);
+  });
+
+  // Defect caught: an operator file rewritten with no one to confirm it.
+  it('writes nothing without a terminal to confirm on', () => {
+    setValues(NIP_VALUES);
+    expectRefusedUntouched(runNip(NIP), 'no terminal', NIP_VALUES, /no terminal to confirm on/, true);
+  });
+
+  // Defect caught: the rewrite dropping a neighbour (the unrelated comment, a
+  // blank line, the operator addresses), leaving the paragraph about a name
+  // that is gone, printing the operator address, or applying a change.
+  it('removes exactly the assignment and its paragraph, plans clean before and after, and applies nothing', () => {
+    setValues(NIP_VALUES);
+    const r = runNip([...NIP, '--yes']);
+    expect(r.status, r.stderr).toBe(0);
+    expect(values()).toBe(NIP_REMOVED);
+    const log = callLog();
+    expect(log).toMatch(/^terraform plan-with-vars \[lightsail_origin_dns=\]$/m);
+    expect(log.match(/^terraform plan$/gm)?.length).toBe(2);
+    expect(log).not.toMatch(/^apply /m);
+    expect(r.stdout).toContain('-lightsail_origin_dns = "192.0.2.20.nip.io"');
+    expect(r.stdout).toContain('-# Replace it with the real origin record at the zone move.');
+    expect(r.stdout).not.toContain('-# Origin settings.');
+    expect(r.stdout).not.toContain(SENSITIVE);
+    expect(r.report).toMatch(/lightsail_origin_dns is out of the production values file/);
+  });
+
+  // Defect caught: a write that left production planning changes reported as
+  // done.
+  it('fails the run when production does not plan clean after the write', () => {
+    setValues(NIP_VALUES);
+    const r = runNip([...NIP, '--yes'], { STUB_SECOND_PLAN_RC: '2' });
+    expect(r.status).not.toBe(0);
+    expect(values()).toBe(NIP_REMOVED);
+    expect(r.report).toMatch(/does not plan clean without the name/);
+    expect(r.report).not.toMatch(/lightsail_origin_dns is out of the production values file/);
+  });
+
+  // Defect caught: a finished removal that could not be re-run, or that was
+  // re-reported as done while changes are pending.
+  it('on a re-run proves the removal from a clean plan, and refuses with changes pending', () => {
+    setValues(NIP_REMOVED);
+    const r = runNip([...NIP, '--yes']);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.report).toMatch(/already out of the production values file/);
+    expect(values()).toBe(NIP_REMOVED);
+    writeFileSync(calls, '', 'utf-8');
+    const pending = runNip([...NIP, '--yes'], { STUB_CURRENT_PLAN_RC: '2' });
+    expect(pending.status).not.toBe(0);
+    expect(pending.report).not.toMatch(/already out/);
+  });
+
+  // Defect caught: a dry run that plans or writes.
+  it('changes and plans nothing on a dry run', () => {
+    setValues(NIP_VALUES);
+    const r = runNip([...NIP, '--dry-run']);
+    expect(r.status, r.stderr).toBe(0);
+    expect(values()).toBe(NIP_VALUES);
+    expect(callLog()).not.toMatch(/^terraform plan/m);
+  });
+});
+
+// ── STAGE my-removal ─────────────────────────────────────────────────────────
+
+const MY = ['--target', 'production', '--stage', 'my-removal'];
+
+/** The production values file after launch, before the Workspace's primary
+ *  domain moves: the my mail and text records and two *.my site names, beside
+ *  the ifpa entries that stay and a key ending in "my" that is not under my. */
+const MY_LIVE_VALUES = [
+  'environment                  = "production"',
+  SENSITIVE_LINE,
+  'enable_legacy_mirror_records = false',
+  '',
+  '# The Google Workspace tenant\'s own names.',
+  'workspace_mx_records = {',
+  '  "my" = [',
+  '    "10 ASPMX.L.GOOGLE.COM.",',
+  '    "20 ALT1.ASPMX.L.GOOGLE.COM.",',
+  '  ]',
+  '  "ifpa" = ["10 smtp.google.com."]',
+  '}',
+  '',
+  'workspace_txt_records = {',
+  '  "my"   = ["v=spf1 include:_spf.google.com ~all"]',
+  '  "ifpa" = ["v=spf1 include:_spf.google.com ~all"]',
+  '}',
+  '',
+  'workspace_cname_records = {',
+  '  "docs.my" = "ghs.google.com."',
+  '  "army"    = "ghs.google.com."',
+  '  "www.my"  = "ghs.google.com."',
+  '}',
+  '',
+  'enable_platform_custom_domain = true',
+  'enable_preview_record = false',
+  'enable_apex_alias_records     = true',
+  'enable_cutover_notice = false',
+  'launch_www_base_address = false',
+  '',
+].join('\n');
+
+/** The same file after the removal, written out by hand. */
+const MY_REMOVED_VALUES = [
+  'environment                  = "production"',
+  SENSITIVE_LINE,
+  'enable_legacy_mirror_records = false',
+  '',
+  '# The Google Workspace tenant\'s own names.',
+  'workspace_mx_records = {',
+  '  "ifpa" = ["10 smtp.google.com."]',
+  '}',
+  '',
+  'workspace_txt_records = {',
+  '  "ifpa" = ["v=spf1 include:_spf.google.com ~all"]',
+  '}',
+  '',
+  'workspace_cname_records = {',
+  '  "army"    = "ghs.google.com."',
+  '}',
+  '',
+  'enable_platform_custom_domain = true',
+  'enable_preview_record = false',
+  'enable_apex_alias_records     = true',
+  'enable_cutover_notice = false',
+  'launch_www_base_address = false',
+  '',
+].join('\n');
+
+const MY_GOES = [
+  'aws_route53_record.workspace_mx["my"]',
+  'aws_route53_record.workspace_txt["my"]',
+  'aws_route53_record.workspace_cname["docs.my"]',
+  'aws_route53_record.workspace_cname["www.my"]',
+];
+const MY_STAYS = [
+  'aws_route53_record.workspace_mx["ifpa"]',
+  'aws_route53_record.workspace_txt["ifpa"]',
+  'aws_route53_record.workspace_cname["army"]',
+];
+const ROUTE53_NS = 'ns-203.awsdns-25.com';
+
+/** By default, exactly the removal: the four my records destroyed, nothing
+ *  else changed. */
+function myPlan(shape: PlanShape = {}): PlanShape {
+  return { prior: [...MY_GOES, ...MY_STAYS], deletes: MY_GOES, creates: [], updates: [], noop: MY_STAYS, ...shape };
+}
+
+function mySetup(opts: { values?: string; plan?: PlanShape } = {}): void {
+  setValues(opts.values ?? MY_LIVE_VALUES);
+  writeFileSync(join(dir, 'plan.json'), planJson(myPlan(opts.plan)), 'utf-8');
+}
+
+function runMy(args: string[], env: Record<string, string> = {}) {
+  return run(args, {
+    PRODUCTION_CUTOVER_DIG_BIN: join(dir, 'dig'),
+    STUB_PLAN_JSON: join(dir, 'plan.json'),
+    STUB_OUT_route53_name_servers: JSON.stringify([ROUTE53_NS, 'ns-1507.awsdns-60.org']),
+    ...env,
+  });
+}
+
+/** The names the run asked the nameserver for, in the order asked. */
+function lookups(): string[] {
+  return [...callLog().matchAll(/^dig .*\+norecurse .*@(\S+) (\S+) (\S+)$/gm)].map((m) => `${m[1]} ${m[2]} ${m[3]}`);
+}
+
+describe('production-cutover.sh my-removal: where and when it may run, each beside a run it lets through', () => {
+  // Defect caught: the removal run against staging, which has no Workspace
+  // names, would rewrite its values file.
+  it('refuses any target but production before reading anything', () => {
+    mySetup();
+    const r = runMy(['--target', 'staging', '--stage', 'my-removal', '--yes']);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toMatch(/production only/);
+    expect(callLog()).toBe('');
+    const ok = runMy([...MY, '--yes']);
+    expect(ok.status, ok.stderr).toBe(0);
+  });
+
+  // Defect caught: the my names removed before launch, while @my mail is the
+  // Workspace's only working address, or mid-rehearsal.
+  it('refuses anything but a launched site, with the file unchanged and nothing planned', () => {
+    const cases: Array<[string, string, RegExp]> = [
+      ['notice up', MY_LIVE_VALUES.replace('enable_cutover_notice = false', 'enable_cutover_notice = true'), /enable_cutover_notice is true, not false/],
+      ['preview on', MY_LIVE_VALUES.replace('enable_preview_record = false', 'enable_preview_record = true'), /enable_preview_record is true, not false/],
+      ['mirror on', MY_LIVE_VALUES.replace('enable_legacy_mirror_records = false', 'enable_legacy_mirror_records = true'), /enable_legacy_mirror_records is true, not false/],
+      ['www base address on', MY_LIVE_VALUES.replace('launch_www_base_address = false', 'launch_www_base_address = true'), /launch_www_base_address is true, not false/],
+      ['apex not switched', MY_LIVE_VALUES.replace('enable_apex_alias_records     = true', 'enable_apex_alias_records     = false'), /enable_apex_alias_records is false, not true/],
+      ['notice flag absent', MY_LIVE_VALUES.replace('enable_cutover_notice = false\n', ''), /enable_cutover_notice is not set/],
+      ['rehearsal on', `${MY_LIVE_VALUES}rehearse_launch_base_address = true\n`, /rehearse_launch_base_address is on/],
+      ['g entry left', MY_LIVE_VALUES.replace('  "ifpa" = ["10 smtp.google.com."]', '  "g" = ["10 ASPMX.L.GOOGLE.COM."]\n  "ifpa" = ["10 smtp.google.com."]'), /workspace_mx_records still carries g/],
+    ];
+    for (const [name, content, why] of cases) {
+      mySetup({ values: content });
+      writeFileSync(calls, '', 'utf-8');
+      expectRefusedUntouched(runMy([...MY, '--yes']), name, content, why);
+    }
+  });
+});
+
+describe('production-cutover.sh my-removal: the plan must be exactly the removal', () => {
+  // Defect caught: other pending changes riding along under the removal.
+  it('refuses a tree with other changes pending before planning the removal', () => {
+    mySetup();
+    const r = runMy([...MY, '--yes'], { STUB_CURRENT_PLAN_RC: '2' });
+    expectRefusedUntouched(r, 'pending', MY_LIVE_VALUES, /other changes are pending/, true);
+    expect(callLog()).not.toMatch(/^terraform plan-saved/m);
+  });
+
+  // Defect caught: a removal plan that takes the ifpa list domain's mail with
+  // it, keeps a my record serving, or creates or changes anything would be
+  // applied as the removal.
+  it('refuses any plan that is not exactly the removal, with the file unchanged', () => {
+    const cases: Array<[string, PlanShape, RegExp]> = [
+      ['destroys ifpa mail', { deletes: [...MY_GOES, 'aws_route53_record.workspace_mx["ifpa"]'] }, /would destroy aws_route53_record\.workspace_mx\["ifpa"\]/],
+      ['destroys the key ending in my', { deletes: [...MY_GOES, 'aws_route53_record.workspace_cname["army"]'] }, /would destroy aws_route53_record\.workspace_cname\["army"\]/],
+      ['leaves a site name', { deletes: MY_GOES.filter((a) => !a.includes('www.my')) }, /leaves aws_route53_record\.workspace_cname\["www\.my"\] in place/],
+      ['creates something', { creates: ['aws_route53_record.extra[0]'] }, /would create aws_route53_record\.extra\[0\]/],
+      ['updates something', { updates: ['aws_route53_record.workspace_mx["ifpa"]'] }, /would update aws_route53_record\.workspace_mx\["ifpa"\]/],
+      ['a replacement', { other: [['aws_route53_record.workspace_txt["ifpa"]', ['delete', 'create']]] }, /would delete,create aws_route53_record\.workspace_txt\["ifpa"\]/],
+      ['no prior state', { prior: null }, /no prior state/],
+    ];
+    for (const [name, shape, why] of cases) {
+      mySetup({ plan: shape });
+      writeFileSync(calls, '', 'utf-8');
+      const r = runMy([...MY, '--yes']);
+      expect(r.status, name).not.toBe(0);
+      expect(r.report, name).toMatch(why);
+      expect(values(), name).toBe(MY_LIVE_VALUES);
+      expect(callLog(), name).not.toMatch(/^apply /m);
+      expect(readdirSync(join(dir, 'tmp')), name).toEqual([]);
+    }
+  });
+});
+
+describe('production-cutover.sh my-removal: the write, the apply and the lookups', () => {
+  // Defect caught: @my mail stopped with no one to confirm it.
+  it('writes nothing and applies nothing without a terminal to confirm on', () => {
+    mySetup();
+    expectRefusedUntouched(runMy(MY), 'no terminal', MY_LIVE_VALUES, /no terminal to confirm on/, true);
+  });
+
+  // Defect caught: the rewrite taking ifpa or a key that only ends in "my",
+  // planning from more than the three maps, applying before the plan is
+  // checked, or reporting the names gone without asking a nameserver for each.
+  it('removes exactly the my entries, applies, and asks a Route 53 nameserver for each removed name', () => {
+    mySetup();
+    const r = runMy([...MY, '--yes']);
+    expect(r.status, r.stderr).toBe(0);
+    expect(values()).toBe(MY_REMOVED_VALUES);
+    const log = callLog();
+    expect(log.indexOf('terraform plan-saved')).toBeGreaterThan(-1);
+    expect(log.indexOf('terraform plan-saved')).toBeLessThan(log.indexOf('apply --target production'));
+    expect(log.indexOf('apply --target production')).toBeLessThan(log.indexOf('terraform plan-after-apply'));
+    expect(log.indexOf('terraform plan-after-apply')).toBeLessThan(log.indexOf('+norecurse'));
+    expect(log).not.toMatch(/^leak /m);
+    expect(varFile()).toBe(
+      [
+        'workspace_mx_records = {',
+        '  "ifpa" = ["10 smtp.google.com."]',
+        '}',
+        'workspace_txt_records = {',
+        '  "ifpa" = ["v=spf1 include:_spf.google.com ~all"]',
+        '}',
+        'workspace_cname_records = {',
+        '  "army"    = "ghs.google.com."',
+        '}',
+        '',
+      ].join('\n'),
+    );
+    expect(lookups()).toEqual([
+      `${ROUTE53_NS} my.footbag.org MX`,
+      `${ROUTE53_NS} my.footbag.org TXT`,
+      `${ROUTE53_NS} docs.my.footbag.org CNAME`,
+      `${ROUTE53_NS} www.my.footbag.org CNAME`,
+    ]);
+    expect(r.stdout).not.toContain(SENSITIVE);
+    expect(r.report).toMatch(/the my entries are out of production/);
+    expect(readdirSync(join(dir, 'tmp'))).toEqual([]);
+  });
+
+  // Defect caught: a removed name the nameserver still serves, or one that
+  // could not be asked, reported as gone.
+  it('fails the run when a removed name still answers or cannot be asked', () => {
+    for (const [name, env, why] of [
+      ['still served', { STUB_STILL_ANSWERS: 'www.my.footbag.org' }, /answers NOERROR for www\.my\.footbag\.org CNAME/],
+      ['unreachable', { STUB_DIG_RC: '9' }, /could not be asked of ns-203\.awsdns-25\.com \(dig exit 9\)/],
+    ] as const) {
+      mySetup();
+      writeFileSync(calls, '', 'utf-8');
+      const r = runMy([...MY, '--yes'], env);
+      expect(r.status, name).not.toBe(0);
+      expect(r.report, name).toMatch(why);
+      expect(r.report, name).not.toMatch(/the my entries are out of production/);
+    }
+  });
+
+  // Defect caught: a failed apply, or one that left changes behind, reported
+  // as the removal.
+  it('fails the run when the apply fails or the tree still plans changes after it', () => {
+    for (const [name, env, why] of [
+      ['apply failed', { STUB_APPLY_RC: '1' }, /apply did not land/],
+      ['changes left', { STUB_AFTER_APPLY_PLAN_RC: '2' }, /still plans changes/],
+    ] as const) {
+      mySetup();
+      writeFileSync(calls, '', 'utf-8');
+      const r = runMy([...MY, '--yes'], env);
+      expect(r.status, name).not.toBe(0);
+      expect(r.report, name).toMatch(why);
+      expect(lookups(), name).toEqual([]);
+    }
+  });
+
+  // Defect caught: a write whose apply failed could never be finished, and a
+  // finished removal re-run would apply again or claim the site names asked.
+  it('on a re-run finishes a pending removal, or proves a finished one, asking for my alone', () => {
+    mySetup({ values: MY_REMOVED_VALUES });
+    const pending = runMy([...MY, '--yes'], { STUB_CURRENT_PLAN_RC: '2' });
+    expect(pending.status, pending.stderr).toBe(0);
+    expect(callLog()).toMatch(/^apply --target production$/m);
+    expect(values()).toBe(MY_REMOVED_VALUES);
+    expect(lookups()).toEqual([`${ROUTE53_NS} my.footbag.org MX`, `${ROUTE53_NS} my.footbag.org TXT`]);
+    expect(pending.report).toMatch(/only my was asked/);
+
+    writeFileSync(calls, '', 'utf-8');
+    const done = runMy([...MY, '--yes']);
+    expect(done.status, done.stderr).toBe(0);
+    expect(callLog()).not.toMatch(/^apply /m);
+    expect(lookups()).toEqual([`${ROUTE53_NS} my.footbag.org MX`, `${ROUTE53_NS} my.footbag.org TXT`]);
+  });
+
+  // Defect caught: a dry run that plans, writes or applies.
+  it('changes, plans and applies nothing on a dry run', () => {
+    mySetup();
+    const r = runMy([...MY, '--dry-run']);
+    expect(r.status, r.stderr).toBe(0);
+    expect(values()).toBe(MY_LIVE_VALUES);
+    expect(callLog()).not.toMatch(/^terraform plan|^apply /m);
   });
 });

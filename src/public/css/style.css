@@ -754,16 +754,18 @@ section { margin-top: var(--space-2xl); }
 .my-clubs-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm); margin-top: var(--space-sm); }
 .my-clubs-ctas { display: flex; gap: var(--space-sm); flex-wrap: wrap; }
 
-/* ── Club create form ───────────────────────────────────────── */
-.club-slug-group { display: flex; align-items: center; }
-.club-slug-prefix {
+/* ── Standard hashtag field (club and event create forms) ───── */
+/* The fixed prefix (#club_, #event_2026_) sits beside the input so a person
+   edits only the part that is theirs to choose. */
+.hashtag-prefix-group { display: flex; align-items: center; }
+.hashtag-prefix {
   font-family: var(--font-body);
   font-size: 1rem;
   color: var(--text-muted);
   margin-right: var(--space-xs);
   user-select: none;
 }
-.club-slug-group input { flex: 1; }
+.hashtag-prefix-group input { flex: 1; min-width: 0; }
 
 /* ── Find Members card (member dashboard) ───────────────────── */
 .search-box-card { padding: var(--space-lg); scroll-margin-top: var(--anchor-offset); }

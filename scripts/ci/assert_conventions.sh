@@ -1722,6 +1722,13 @@ delegate "no tracked archives or Terraform state" check_no_opaque_archives.sh
 # proved by writing a fixture into this tree.
 delegate "migrations are additive" check_migrations_additive.sh
 
+# Rule: staging and production stay at parity. Every resource, replication rule
+# and policy statement one Terraform tree has and the other lacks is asserted,
+# with its reason, in the tree that lacks it, so production meets no change
+# staging did not rehearse. Delegated, so its test can run it inside a
+# throwaway repository.
+delegate "staging and production Terraform at parity" check_terraform_parity.sh
+
 # Rule: migration files are numbered 0001, 0002, ... with no repeat and no gap,
 # because the deploy applies each one only on top of every lower-numbered one.
 delegate "migrations are numbered in sequence" check_migration_names.sh
@@ -2240,6 +2247,7 @@ delegate "EXIT traps paired with INT and TERM traps" check_signal_traps.sh
 delegate "no operator output line reads as a redirect when pasted" check_output_prefix.sh
 delegate "every operator script ends with the shared closing report" check_closing_report.sh
 delegate "AWS identity resolution" check_aws_identity.sh
+delegate "every terraform apply runs through terraform-apply.sh or an allowlisted gated script" check_terraform_apply_route.sh
 delegate "append-only triggers present" check_append_only_triggers.sh
 delegate "GitHub Actions SHA-pinning" check_action_pinning.sh
 delegate "container hardening" check_dockerfile_hardening.sh
@@ -2248,6 +2256,8 @@ delegate "runtime repo-data reads have a matching Dockerfile COPY" check_runtime
 delegate "copied runtime assets readable by the image's non-root account" check_runtime_assets_readable.sh
 delegate "no terraform state/plan artifacts tracked" check_no_terraform_artifacts.sh
 delegate "no sensitive variable assigned in a tracked tfvars example" check_tfvars_sensitive.sh
+delegate "every values-file rewrite goes through tfvars_replace" check_values_file_writes.sh
+delegate "every ssh keepalive interval carries its count" check_ssh_keepalive.sh
 delegate "every S3 bucket carries the encryption, public-access and deny-plaintext baseline" check_bucket_baseline.sh
 delegate "no child of the DNS zone is delegated away" check_closed_namespace.sh
 delegate "config seed / Configurable Parameters parity" check_config_seed_parity.sh

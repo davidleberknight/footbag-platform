@@ -210,6 +210,26 @@ describe('GET /members/:memberKey — profile view', () => {
     expect(res.text).toContain('Change Password');
   });
 
+  it("own dashboard links to the member's own contact-admin form, the link opens it, and another member's profile carries no such link", async () => {
+    const app = createApp();
+    const contactHref = `/members/${OWN_SLUG}/contact-admin`;
+
+    // Without the link a member on their dashboard has no visible way to reach an administrator.
+    const own = await request(app).get(`/members/${OWN_SLUG}`).set('Cookie', ownCookie());
+    expect(own.status).toBe(200);
+    expect(own.text).toContain(`href="${contactHref}"`);
+
+    // A link pointing at a form the owner cannot open is a dead end.
+    const form = await request(app).get(contactHref).set('Cookie', ownCookie());
+    expect(form.status).toBe(200);
+    expect(form.text).toContain(`action="${contactHref}"`);
+
+    // The form is owner-only, so a viewer of someone else's profile must not be offered it.
+    const other = await request(app).get(`/members/${OWN_SLUG}`).set('Cookie', otherCookie());
+    expect(other.status).toBe(200);
+    expect(other.text).not.toContain('/contact-admin');
+  });
+
   it('shows "Competing since {year}" on the profile when first_competition_year is set', async () => {
     const db = new BetterSqlite3(dbPath);
     db.prepare('UPDATE members SET first_competition_year = 2010, show_first_competition_year = 1 WHERE id = ?').run(OWN_ID);

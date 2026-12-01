@@ -197,6 +197,84 @@ describe('capture-stripe-golden-payloads.sh: arguments', () => {
   });
 });
 
+describe('capture-stripe-golden-payloads.sh --check: the manifest the readiness sitting reads', () => {
+  const SINCE = '2026-11-20T09:15:00Z';
+  /** One event of each kind the replay suite needs, as the listing returns them. */
+  const kinds = (): Record<string, unknown>[] => [
+    event({ id: 'evt_renewal', type: 'invoice.payment_succeeded', data: { object: { object: 'invoice', billing_reason: 'subscription_cycle' } } }),
+    event({ id: 'evt_subcreated', type: 'customer.subscription.created', data: { object: { object: 'subscription' } } }),
+    event({ id: 'evt_invfailed', type: 'invoice.payment_failed', data: { object: { object: 'invoice', billing_reason: 'subscription_cycle' } } }),
+    event({ id: 'evt_refpart', type: 'charge.refunded', data: { object: { object: 'charge', amount: 1000, amount_refunded: 400 } } }),
+    event({ id: 'evt_reffull', type: 'charge.refunded', data: { object: { object: 'charge', amount: 1000, amount_refunded: 1000 } } }),
+    event({ id: 'evt_onetime', type: 'payment_intent.succeeded', data: { object: { object: 'payment_intent', metadata: { paymentId: 'pay_1' } } } }),
+  ];
+  const manifestOf = (evs: Record<string, unknown>[]) => manifest(evs.map((e) => `${e.id} | shows | processed | g\n`).join(''));
+  const CHECK = (m: string) => ['--target', 'production', '--manifest', m, '--check', '--since', SINCE];
+
+  it('passes a manifest naming every needed kind, all events since the time, writing nothing', () => {
+    // Defect caught: the sitting asks whether the manifest was written right,
+    // when the listing can show it.
+    const evs = kinds();
+    const r = runScript(CHECK(manifestOf(evs)), { list: { data: evs, has_more: false } });
+    expect(r.exitCode, r.output).toBe(0);
+    expect(r.output).toContain('MANIFEST OK: 6 events');
+    expect(r.curlCalls.every((c) => c.includes('https://api.stripe.com/v1/events') && !/\/v1\/events\/evt_/.test(c))).toBe(true);
+  });
+
+  it.each([
+    ['the renewal invoice', 'evt_renewal'],
+    ['the subscription created', 'evt_subcreated'],
+    ['the failed invoice', 'evt_invfailed'],
+    ['the partial refund', 'evt_refpart'],
+    ['the full refund', 'evt_reffull'],
+    ['the one-time settlement', 'evt_onetime'],
+  ])('fails a manifest that leaves out %s', (_label, dropped) => {
+    // Defect caught: a golden set missing one kind, so the replay suite never
+    // drives that handler with the provider's own payload.
+    const evs = kinds();
+    const r = runScript(CHECK(manifestOf(evs.filter((e) => e.id !== dropped))), { list: { data: evs, has_more: false } });
+    expect(r.exitCode).toBe(1);
+  });
+
+  it('fails a manifest naming an event that is not in the listing since the time', () => {
+    // Defect caught: an id copied from an older run, or mistyped, captured
+    // into the golden set.
+    const evs = kinds();
+    const r = runScript(CHECK(manifestOf([...evs, event({ id: 'evt_older' })])), { list: { data: evs, has_more: false } });
+    expect(r.exitCode).toBe(1);
+    expect(r.output).toContain('evt_older is not an event since');
+  });
+
+  it('reads a renewal only from a subscription cycle, and a one-time intent only by the platform payment id', () => {
+    // Defect caught: the signup's first invoice taken for a renewal, or an
+    // invoice's intent taken for a one-time checkout.
+    const evs = kinds().map((e) => {
+      if (e.id === 'evt_renewal') return { ...e, data: { object: { object: 'invoice', billing_reason: 'subscription_create' } } };
+      if (e.id === 'evt_onetime') return { ...e, data: { object: { object: 'payment_intent', metadata: {} } } };
+      return e;
+    });
+    const r = runScript(CHECK(manifestOf(evs)), { list: { data: evs, has_more: false } });
+    expect(r.exitCode).toBe(1);
+    expect(r.output).toContain('FAIL  a renewal invoice.payment_succeeded');
+    expect(r.output).toContain('FAIL  a one-time payment_intent.succeeded');
+  });
+
+  it('fails a manifest naming a live event', () => {
+    // Defect caught: the sitting passes a manifest the capture will refuse,
+    // or that names real money.
+    const evs = [...kinds(), event({ id: 'evt_live', livemode: true })];
+    const r = runScript(CHECK(manifestOf(evs)), { list: { data: evs, has_more: false } });
+    expect(r.exitCode).toBe(1);
+    expect(r.output).toContain('evt_live');
+  });
+
+  it('refuses --check beside --out or --list', () => {
+    const m = manifestOf(kinds());
+    expect(runScript([...CHECK(m), '--out', join(dir, 'never.json')]).exitCode).toBe(1);
+    expect(runScript([...CHECK(m), '--list']).exitCode).toBe(1);
+  });
+});
+
 describe('capture-stripe-golden-payloads.sh: the seam, the terminal and the key', () => {
   it('says on stderr that a seam is in use, so a stubbed run is never mistaken for proof', () => {
     expect(runScript(['--target', 'production', '--list', '--since', '2026-11-20']).output)

@@ -50,6 +50,8 @@ interface Account {
   /** Alarms whose history shows ALARM only. */
   firesOnly?: string[];
   missingAlarm?: string;
+  /** Alarms whose actions lack the keyless topic. */
+  keylessMissing?: string[];
   analyzerFinds?: boolean;
   /** Whether the us-west-2 analyzer reports the us-west-2 queue. */
   westAnalyzerFinds?: boolean;
@@ -62,26 +64,48 @@ interface Account {
   /** The media backup bucket's public access block, as the CLI's text output lists it. */
   blocks?: string;
   mfaMatches?: string;
-  /** Email endpoints subscribed to each environment's alarm topic. */
-  stagingMailboxes?: string[];
-  productionMailboxes?: string[];
-  /** Email endpoints subscribed to each environment's us-west-2 alarm topic. */
-  westStagingMailboxes?: string[];
-  westProductionMailboxes?: string[];
+  /**
+   * Each alarm topic's email subscriptions, by topic name: 'confirmed' or
+   * 'pending'. Every topic also carries a queue subscription, which the
+   * script must not count as a mailbox.
+   */
+  emails?: Record<string, ('confirmed' | 'pending')[]>;
+  /** A finding rule's Invocations and FailedInvocations sums, by rule name. */
+  invocations?: Record<string, number>;
+  failedInvocations?: Record<string, number>;
+  /** A topic's NumberOfNotificationsFailed sum, by topic name. */
+  topicFailed?: Record<string, number>;
 }
+
+const FINDING_RULES = ['staging', 'production'].flatMap((env) => [
+  `footbag-${env}-guardduty-findings`,
+  `footbag-${env}-access-analyzer-findings`,
+  `footbag-${env}-access-analyzer-findings-usw2`,
+]);
+const TOPICS = ['staging', 'production'].flatMap((env) => [`footbag-${env}-alarms`, `footbag-${env}-alarms-usw2`]);
 
 function awsStub(a: Account): string {
   const clears = a.clears ?? ALARMS;
   const firesOnly = a.firesOnly ?? [];
-  // Each topic's subscriptions, with a non-email one beside the email ones, so
-  // the script's protocol filter is what keeps it out of the comparison. The
-  // stub applies the query the way AWS would only when it filters on email.
-  const subs = (mailboxes: string[]) =>
-    JSON.stringify(JSON.stringify(mailboxes));
-  const staging = subs(a.stagingMailboxes ?? ['alarms@example.test']);
-  const production = subs(a.productionMailboxes ?? ['alarms@example.test']);
-  const westStaging = subs(a.westStagingMailboxes ?? ['alarms@example.test', 'watch@example.test']);
-  const westProduction = subs(a.westProductionMailboxes ?? ['alarms@example.test', 'watch@example.test']);
+  // Each topic's subscriptions as AWS lists them, a queue beside the mailbox.
+  for (const topic of TOPICS) {
+    const region = topic.endsWith('-usw2') ? 'us-west-2' : 'us-east-1';
+    const arn = `arn:aws:sns:${region}:111122223333:${topic}`;
+    const subs = [
+      { TopicArn: arn, Protocol: 'sqs', Endpoint: 'arn:aws:sqs:us-east-1:111122223333:feed', SubscriptionArn: `${arn}:feed` },
+      ...(a.emails?.[topic] ?? ['confirmed']).map((s, i) => ({
+        TopicArn: arn, Protocol: 'email', Endpoint: `alarms${i}@example.test`,
+        SubscriptionArn: s === 'pending' ? 'PendingConfirmation' : `${arn}:mail${i}`,
+      })),
+    ];
+    writeFileSync(join(dir, `subs-${topic}.json`), JSON.stringify(subs));
+  }
+  const sum = (n: number) => JSON.stringify(JSON.stringify({ Datapoints: [{ Sum: 0 }, { Sum: n }] }));
+  const metricCases = [
+    ...FINDING_RULES.map((r) => `    [[ "$m $d" == "Invocations Name=RuleName,Value=${r}" ]] && { echo ${sum(a.invocations?.[r] ?? 1)}; exit 0; }`),
+    ...FINDING_RULES.map((r) => `    [[ "$m $d" == "FailedInvocations Name=RuleName,Value=${r}" ]] && { echo ${sum(a.failedInvocations?.[r] ?? 0)}; exit 0; }`),
+    ...TOPICS.map((t) => `    [[ "$m $d" == "NumberOfNotificationsFailed Name=TopicName,Value=${t}" ]] && { echo ${sum(a.topicFailed?.[t] ?? 0)}; exit 0; }`),
+  ];
   const path = join(dir, 'aws-stub.sh');
   writeFileSync(
     path,
@@ -94,7 +118,14 @@ function awsStub(a: Account): string {
       `  "logs describe-log-groups") echo ${JSON.stringify(a.retention ?? '90')} ;;`,
       `  "s3api get-bucket-versioning") echo ${JSON.stringify(a.versioning ?? 'Enabled')} ;;`,
       `  "s3api get-public-access-block") printf '%b\\n' ${JSON.stringify(a.blocks ?? 'True\tTrue\tTrue\tTrue')} ;;`,
-      `  "cloudwatch describe-alarms") [[ "$name" == ${JSON.stringify(a.missingAlarm ?? '')} ]] && echo 0 || echo 1 ;;`,
+      '  "cloudwatch describe-alarms")',
+      // The keyless-topic read asks for the alarm's actions; the presence read
+      // asks for a count.
+      '    if [[ " $* " == *AlarmActions* ]]; then',
+      '      printf "arn:aws:sns:us-east-1:111122223333:footbag-production-alarms-critical"',
+      `      [[ " ${(a.keylessMissing ?? []).join(' ')} " == *" $name "* ]] || printf "\\tarn:aws:sns:us-east-1:111122223333:footbag-production-alarms-keyless"`,
+      '      printf "\\n"',
+      `    else [[ "$name" == ${JSON.stringify(a.missingAlarm ?? '')} ]] && echo 0 || echo 1; fi ;;`,
       '  "logs describe-metric-filters") echo "{ ($.eventName = \\"ConsoleLogin\\") }" ;;',
       `  "logs test-metric-filter") echo ${JSON.stringify(a.mfaMatches ?? '1')} ;;`,
       '  "iam create-policy") echo arn:aws:iam::111122223333:policy/probe ;;',
@@ -117,14 +148,22 @@ function awsStub(a: Account): string {
         : []),
       `    if (( west )); then [[ "$*" == *${WEST_ANALYZER}* && "$*" == *${WEST_QUEUE_ARN}* ]] && echo ${a.westAnalyzerFinds === false ? 0 : 1} || echo 0; exit 0; fi`,
       `    echo ${a.analyzerFinds === false ? 0 : 1} ;;`,
+      // A topic's subscriptions are answered only in its own region, as AWS
+      // answers them.
       '  "sns list-subscriptions")',
-      `    [[ "$*" == *"Protocol=='email'"* ]] || { echo '["arn:aws:sqs:us-east-1:111122223333:feed"]'; exit 0; }`,
-      `    (( west )) && [[ "$*" == *":footbag-staging-alarms-usw2'"* ]] && { printf '%s\\n' ${westStaging}; exit 0; }`,
-      `    (( west )) && [[ "$*" == *":footbag-production-alarms-usw2'"* ]] && { printf '%s\\n' ${westProduction}; exit 0; }`,
-      '    (( west )) && { echo "[]"; exit 0; }',
-      `    [[ "$*" == *":footbag-staging-alarms'"* ]] && { printf '%s\\n' ${staging}; exit 0; }`,
-      `    [[ "$*" == *":footbag-production-alarms'"* ]] && { printf '%s\\n' ${production}; exit 0; }`,
+      `    for t in ${TOPICS.join(' ')}; do`,
+      `      if [[ "$*" == *":$t'"* ]]; then`,
+      '        if [[ "$t" == *-usw2 ]] && (( ! west )); then echo "[]"; exit 0; fi',
+      '        if [[ "$t" != *-usw2 ]] && (( west )); then echo "[]"; exit 0; fi',
+      `        cat ${JSON.stringify(dir)}/subs-$t.json; exit 0`,
+      '      fi',
+      '    done',
       '    echo "[]" ;;',
+      '  "cloudwatch get-metric-statistics")',
+      '    m=""; d=""; prev=""; for x in "$@"; do [[ "$prev" == --metric-name ]] && m="$x"; [[ "$prev" == --dimensions ]] && d="$x"; prev="$x"; done',
+      '    [[ "$d" == *-usw2 ]] && (( ! west )) && { echo \'{"Datapoints":[]}\'; exit 0; }',
+      ...metricCases,
+      '    echo \'{"Datapoints":[]}\' ;;',
       '  "cloudwatch describe-alarm-history")',
       ...clears.map((n) => `    [[ "$name" == ${JSON.stringify(n)} ]] && { echo "Alarm updated from OK to ALARM	Alarm updated from ALARM to OK"; exit 0; }`),
       ...firesOnly.map((n) => `    [[ "$name" == ${JSON.stringify(n)} ]] && { echo "Alarm updated from OK to ALARM"; exit 0; }`),
@@ -139,16 +178,26 @@ function awsStub(a: Account): string {
 }
 
 function run(args: string[], a: Account = {}, arn?: string, waitMinutes = '0') {
+  const env = {
+    ...process.env,
+    ...awsIdentityStubEnv(dir, arn ? { arn } : {}),
+    PROVE_AUDIT_ALARMS_AWS_BIN: awsStub(a),
+    PROVE_AUDIT_ALARMS_POLL_SECONDS: '0',
+    PROVE_AUDIT_ALARMS_WAIT_MINUTES: waitMinutes,
+  };
+  // A real run refuses --yes, so a case that drives the change types APPLY at a
+  // terminal instead; the terminal shows both streams as one.
+  if (args.includes('--yes') && !args.includes('--dry-run')) {
+    const word = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+    const command = ['bash', SCRIPT, ...args.filter((x) => x !== '--yes')].map(word).join(' ');
+    const t = spawnAtTerminal(command, { typed: ['APPLY\n'], env });
+    const out = (t.stdout ?? '').replace(/\r\n/g, '\n');
+    return { status: t.status ?? -1, stdout: out, stderr: out };
+  }
   const r = spawnSync('bash', [SCRIPT, ...args], {
     encoding: 'utf-8',
     input: '',
-    env: {
-      ...process.env,
-      ...awsIdentityStubEnv(dir, arn ? { arn } : {}),
-      PROVE_AUDIT_ALARMS_AWS_BIN: awsStub(a),
-      PROVE_AUDIT_ALARMS_POLL_SECONDS: '0',
-      PROVE_AUDIT_ALARMS_WAIT_MINUTES: waitMinutes,
-    },
+    env,
     ...SPAWN_GUARD,
   });
   return { status: r.status ?? -1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
@@ -234,6 +283,18 @@ describe('prove-audit-alarms.sh: refusals before any change', () => {
     expect(mutations()).toEqual([]);
   });
 
+  // Defect caught: the key-disabled or alerting-disabled alarm notifying only
+  // topics the application key encrypts, so disabling the key silences the
+  // alarm that reports it, and a proof run passing over it.
+  it('refuses before any change when the key-disabled or alerting-disabled alarm lacks the keyless topic', () => {
+    for (const alarm of ['footbag-production-kms-key-disabled', 'footbag-production-alerting-disabled']) {
+      const r = run(['--yes'], { keylessMissing: [alarm] });
+      expect(r.status, alarm).not.toBe(0);
+      expect(r.stderr, alarm).toMatch(new RegExp(`${alarm} does not also notify footbag-production-alarms-keyless`));
+      expect(mutations(), alarm).toEqual([]);
+    }
+  });
+
   it('makes no change without a typed confirmation and no terminal', () => {
     // A probe run started by a script or an agent with nobody watching must stop.
     const r = run([]);
@@ -247,8 +308,9 @@ describe('prove-audit-alarms.sh: judging the outcome', () => {
     const r = run(['--yes']);
     expect(r.status, r.stderr).toBe(0);
     for (const a of ALARMS) expect(r.stdout + r.stderr).toContain(`${a} fired on its trigger and cleared`);
-    // Under --yes nobody can attest to the emails, so they are reported unproved.
-    expect(r.stdout + r.stderr).toMatch(/not asked: no terminal/);
+    // Delivery is read from AWS, so nothing is left unproved for want of a
+    // person to ask.
+    expect(r.stdout + r.stderr).not.toMatch(/not asked|Not proven/);
     const c = calls();
     expect(c).toMatch(/iam delete-policy/);
     expect(c).toMatch(/sqs delete-queue/);
@@ -321,14 +383,52 @@ describe('prove-audit-alarms.sh: judging the outcome', () => {
     expect(r.stdout + r.stderr).toMatch(/Access Analyzer did not report the public probe queue/);
   });
 
-  it('under --yes records both environments\' mailboxes unproved, asking nothing', () => {
-    // A run with nobody to ask must not count an email as received in either.
-    const r = run(['--yes'], { productionMailboxes: ['other@example.test'] });
+  // Both environments' alarm topics carry the finding rules, so each finding
+  // must reach both; a run that reads only staging's route can pass while
+  // production's delivers nothing.
+  it('proves every finding rule delivered to its topic in both environments and both regions', () => {
+    const r = run(['--yes']);
     expect(r.status, r.stderr).toBe(0);
     const out = r.stdout + r.stderr;
-    expect(out).toMatch(/staging alarm mailbox \(not asked: no terminal\)/);
-    expect(out).toMatch(/production alarm mailbox \(not asked: no terminal\)/);
-    expect(out).toMatch(/us-west-2 Access Analyzer finding for \S+ reached the us-west-2 alarm mailbox that staging and production share \(not asked: no terminal\)/);
+    for (const rule of FINDING_RULES) {
+      expect(out).toContain(`${rule} delivered 1 finding(s) to its topic since the run began, none failed`);
+    }
+    // Defect caught: the us-west-2 rule's metrics read in us-east-1, where the
+    // rule does not exist and reads as nothing.
+    const westReads = calls().split('\n').filter((l) => l.includes('get-metric-statistics') && l.includes('-usw2'));
+    expect(westReads.length).toBeGreaterThan(0);
+    for (const l of westReads) expect(l).toContain('--region us-west-2');
+  });
+
+  // Defect caught: a rule that matched no finding, or whose delivery to the
+  // topic failed, passing because the alarms themselves cleared.
+  it('fails a rule that delivered nothing, or whose delivery failed', () => {
+    const none = run(['--yes'], { invocations: { 'footbag-production-access-analyzer-findings-usw2': 0 } });
+    expect(none.status).not.toBe(0);
+    expect(none.stdout + none.stderr).toContain('footbag-production-access-analyzer-findings-usw2 delivered no finding since the run began');
+    const failed = run(['--yes'], { failedInvocations: { 'footbag-staging-guardduty-findings': 2 } });
+    expect(failed.status).not.toBe(0);
+    expect(failed.stdout + failed.stderr).toContain('footbag-staging-guardduty-findings reports 2 failed invocation(s) since the run began');
+  });
+
+  // Defect caught: a topic that failed to deliver a notice, email included,
+  // passing because the rule handed it the finding.
+  it('fails a topic that counted a failed notification', () => {
+    const r = run(['--yes'], { topicFailed: { 'footbag-production-alarms': 1 } });
+    expect(r.status).not.toBe(0);
+    expect(r.stdout + r.stderr).toContain('footbag-production-alarms reports 1 failed notification(s) since the run began');
+  });
+
+  // Defect caught: a mailbox whose subscription was never confirmed, which
+  // received none of these notices, passing; or a topic with no mailbox at
+  // all, whose notices reach no one.
+  it('fails a topic whose email subscription is pending, or that has none', () => {
+    const pending = run(['--yes'], { emails: { 'footbag-staging-alarms-usw2': ['confirmed', 'pending'] } });
+    expect(pending.status).not.toBe(0);
+    expect(pending.stdout + pending.stderr).toContain('footbag-staging-alarms-usw2 has an email subscription still pending confirmation');
+    const none = run(['--yes'], { emails: { 'footbag-production-alarms': [] } });
+    expect(none.status).not.toBe(0);
+    expect(none.stdout + none.stderr).toMatch(/footbag-production-alarms has no email subscription/);
   });
 
   it('fails when the MFA pattern does not match a sign-in without MFA', () => {
@@ -339,110 +439,13 @@ describe('prove-audit-alarms.sh: judging the outcome', () => {
   });
 });
 
-describe.skipIf(!HAS_PTY_DRIVER)('prove-audit-alarms.sh: the operator attests to each mailbox', () => {
-  // Both environments' alarm topics carry the finding rules, so each finding is
-  // meant to reach both environments' mailboxes. A run that asks only about
-  // staging can pass while production's route delivers nothing.
-
-  it('asks once per finding when both environments email the same destinations, and says so', () => {
-    // Asking twice about one inbox invites a second "yes" from the same email.
-    const r = runAtTerminal(['yes', 'yes', 'yes']);
-    expect(r.status, r.out).toBe(0);
-    expect(r.questions).toHaveLength(3);
-    for (const q of r.questions) expect(q).toMatch(/staging and production share/);
-    expect(r.out).not.toContain('alarms@example.test');
-  });
-
-  it('treats the same destinations listed in another order, or repeated, as one inbox', () => {
-    // AWS lists subscriptions in no promised order, and one address can be
-    // subscribed twice; neither makes two inboxes.
-    const r = runAtTerminal(['yes', 'yes', 'yes'], {
-      stagingMailboxes: ['watch@example.test', 'alarms@example.test'],
-      productionMailboxes: ['alarms@example.test', 'watch@example.test', 'alarms@example.test'],
-    });
-    expect(r.status, r.out).toBe(0);
-    expect(r.questions).toHaveLength(3);
-  });
-
-  it('does not take a yes typed ahead of a question as its answer', () => {
-    // Defect caught: a second "yes" typed along with the first answer
-    // attesting that the next finding's email arrived before the operator has
-    // read which finding it is, and the "no" they type at it never being read.
-    const r = runAtTerminal(['yes\nyes', 'no', 'yes']);
-    expect(r.questions, r.out).toHaveLength(3);
-    const second = r.questions[1].match(/^Did an email for (.*?) reach the /)![1];
-    expect(r.status).not.toBe(0);
-    expect(r.out).toContain(`no email for ${second} reached`);
-  });
-
-  it('counts only "yes" as attested; any other answer fails the run', () => {
-    // A mistyped or empty answer is not an operator saying the email arrived.
-    const r = runAtTerminal(['y', '']);
-    expect(r.status).not.toBe(0);
-    expect(r.out).toMatch(/no email for the GuardDuty sample finding reached the alarm mailbox that staging and production share/);
-  });
-
-  it('asks nothing under --yes even at a terminal, recording the mailboxes unproved', () => {
-    // --yes means nobody is answering, whether or not a terminal happens to exist.
-    const r = runAtTerminal([], {}, ['--yes']);
+describe.skipIf(!HAS_PTY_DRIVER)('prove-audit-alarms.sh: delivery is read, never asked', () => {
+  it('asks nothing after the typed APPLY, even at a terminal, and prints no mailbox', () => {
+    // Defect caught: the run still stopping for the operator to judge mail;
+    // and the mailbox, which is vault-governed, reaching the terminal log.
+    const r = runAtTerminal([]);
     expect(r.status, r.out).toBe(0);
     expect(r.questions).toHaveLength(0);
-    expect(r.out).toMatch(/alarm mailbox that staging and production share \(not asked: no terminal\)/);
-  });
-
-  it('asks about each environment separately when their destinations differ', () => {
-    const r = runAtTerminal(['yes', 'yes', 'yes', 'yes', 'yes'], {
-      productionMailboxes: ['alarms@example.test', 'watch@example.test'],
-    });
-    expect(r.status, r.out).toBe(0);
-    expect(r.questions).toHaveLength(5);
-    expect(r.questions.filter((q) => q.includes('staging alarm mailbox'))).toHaveLength(2);
-    expect(r.questions.filter((q) => q.includes('production alarm mailbox'))).toHaveLength(2);
-    // The mailbox is vault-governed, so no address reaches the terminal log.
-    expect(r.out).not.toMatch(/@example\.test/);
-  });
-
-  it('fails the run when production\'s mailbox did not receive a finding', () => {
-    // Order of questions: per finding, staging then production.
-    const r = runAtTerminal(['yes', 'no', 'yes', 'yes', 'yes'], {
-      productionMailboxes: ['watch@example.test'],
-    });
-    expect(r.status).not.toBe(0);
-    expect(r.out).toMatch(/no email for the GuardDuty sample finding reached the production alarm mailbox/);
-  });
-
-  it('reports an environment whose alarm topic has no email subscription, without asking about it', () => {
-    // Nothing could have arrived, so a "yes" there would be a false proof.
-    const r = runAtTerminal(['yes', 'yes', 'yes'], { productionMailboxes: [] });
-    expect(r.status).not.toBe(0);
-    expect(r.out).toMatch(/footbag-production-alarms has no email subscription/);
-    const east = r.questions.filter((q) => !q.includes('us-west-2 alarm mailbox'));
-    expect(east).toHaveLength(2);
-    for (const q of east) expect(q).toContain('staging alarm mailbox');
-  });
-
-  it('asks about the us-west-2 finding at the us-west-2 topics\' mailboxes, apart from us-east-1\'s', () => {
-    // The backup region's findings travel by its own -alarms-usw2 topics, so
-    // an answer about the us-east-1 mailbox says nothing about them.
-    const r = runAtTerminal(['yes', 'yes', 'yes', 'yes'], {
-      westProductionMailboxes: ['other@example.test'],
-    });
-    expect(r.status, r.out).toBe(0);
-    const west = r.questions.filter((q) => q.includes('the us-west-2 Access Analyzer finding'));
-    expect(west).toHaveLength(2);
-    expect(west.some((q) => q.includes('reach the staging us-west-2 alarm mailbox'))).toBe(true);
-    expect(west.some((q) => q.includes('reach the production us-west-2 alarm mailbox'))).toBe(true);
-    // The us-east-1 questions keep their own shared mailbox.
-    expect(r.questions.filter((q) => q.includes('alarm mailbox that staging and production share'))).toHaveLength(2);
-  });
-
-  it('reports a us-west-2 alarm topic with no email subscription, without asking about it', () => {
-    // Nothing could have arrived there, so a "yes" would be a false proof.
-    const r = runAtTerminal(['yes', 'yes', 'yes'], { westProductionMailboxes: [] });
-    expect(r.status).not.toBe(0);
-    expect(r.out).toMatch(/footbag-production-alarms-usw2 has no email subscription/);
-    const west = r.questions.filter((q) => q.includes('the us-west-2 Access Analyzer finding'));
-    expect(west).toHaveLength(1);
-    expect(west[0]).toContain('staging us-west-2 alarm mailbox');
+    expect(r.out).not.toMatch(/\(yes\/no\)|@example\.test/);
   });
 });

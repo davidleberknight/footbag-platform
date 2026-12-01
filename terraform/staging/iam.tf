@@ -10,6 +10,7 @@
 # AWS_PROFILE=footbag-staging-runtime, which resolves via sts:AssumeRole.
 # =============================================================================
 
+# Parity: differs: aws_iam_role.app_runtime assume_role_policy: dev-and-testers reach staging only, so only staging's runtime role trusts their role and only its port 2222 admits them
 resource "aws_iam_role" "app_runtime" {
   name = "${local.prefix}-app-runtime"
 
@@ -133,8 +134,40 @@ resource "aws_iam_role_policy" "app_s3_snapshots" {
           "${aws_s3_bucket.routine_dr.arn}/*"
         ]
       },
+      {
+        # The staging host fetches a copy of production that
+        # scripts/copy-production-db.sh --to-staging left under staging-copy/ in
+        # production's snapshot bucket, and restore-db.sh --production-copy
+        # installs it, so the copy goes from production to staging without
+        # leaving AWS. Only that prefix, read-only, and only from this host's
+        # own static address: the dev-and-tester role can assume this role, and
+        # before go-live a copy of production never reaches a workstation.
+        Sid      = "ReadProductionCopyFromThisHost"
+        Effect   = "Allow"
+        Action   = ["s3:GetObject"]
+        Resource = "${local.production_snapshots_bucket_arn}/staging-copy/*"
+        Condition = {
+          IpAddress = { "aws:SourceIp" = "${aws_lightsail_static_ip.web.ip_address}/32" }
+        }
+      },
+      {
+        Sid      = "ListProductionCopyFromThisHost"
+        Effect   = "Allow"
+        Action   = ["s3:ListBucket"]
+        Resource = local.production_snapshots_bucket_arn
+        Condition = {
+          StringLike = { "s3:prefix" = "staging-copy/*" }
+          IpAddress  = { "aws:SourceIp" = "${aws_lightsail_static_ip.web.ip_address}/32" }
+        }
+      },
     ]
   })
+}
+
+locals {
+  # Production's snapshot bucket, named here because this tree holds no
+  # reference to production's resources; both environments share one account.
+  production_snapshots_bucket_arn = "arn:aws:s3:::footbag-production-db-snapshots"
 }
 
 # Media bucket access for the app, mirrored in production. Put/Delete write
@@ -192,7 +225,11 @@ resource "aws_iam_role_policy" "app_s3_media" {
 # role, since that role chains into this one, so withholding it keeps staging
 # from mailing anybody as the project. Real sending is first exercised on
 # production. The resource name keeps its jwt-ses form so the address matches
-# production's; renaming it would replace the inline policy for nothing.
+# production's; renaming it would replace the inline policy for nothing. The
+# same holds for lifting a member's address off the SES suppression list, an
+# account-level SES write staging has no sending identity to need.
+# Parity: production only: Sid OutboundEmail, Sid LiftMemberAddressSuppression
+# Parity: differs: aws_iam_role_policy.app_jwt_ses lifecycle: staging's mail adapter is stubbed, so only production checks its sender list
 resource "aws_iam_role_policy" "app_jwt_ses" {
   name = "${local.prefix}-app-runtime-jwt-ses"
   role = aws_iam_role.app_runtime.id
@@ -238,6 +275,7 @@ resource "aws_iam_user" "source_profile" {
   force_destroy = false
 }
 
+# Parity: differs: aws_iam_user_policy.source_profile_assume_role policy: origin TLS needs origin.<domain> in a zone staging does not have; proved on production by scripts/provision-origin-tls.sh
 resource "aws_iam_user_policy" "source_profile_assume_role" {
   name = "${local.prefix}-source-profile-assume-role"
   user = aws_iam_user.source_profile.name
@@ -346,6 +384,30 @@ resource "aws_iam_role_policy" "app_backup_metrics" {
   })
 }
 
+# The burst monitor reads this host's CPU burst capacity from Lightsail, which
+# publishes it nowhere else, and republishes it in Footbag/staging under the
+# grant above for the burst-capacity alarm. The read is scoped to the one
+# instance Terraform manages, so the role reads no other instance's metrics; a
+# restore that replaces the instance moves the scope with it on the same apply.
+# Should the read be refused, the monitor publishes nothing, and the gate that
+# arms the alarm refuses while the metric is absent, so a wrong scope surfaces
+# at arming rather than as a silent alarm.
+resource "aws_iam_role_policy" "app_burst_metric_read" {
+  name = "${local.prefix}-app-runtime-burst-metric-read"
+  role = aws_iam_role.app_runtime.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid      = "BurstCapacityRead"
+      Effect   = "Allow"
+      Action   = "lightsail:GetInstanceMetricData"
+      Resource = aws_lightsail_instance.web.arn
+    }]
+  })
+}
+
+# Parity: differs: aws_iam_user_policy.cwagent_publisher_putmetric policy: staging's agent metrics stay in bare CWAgent until its next agent re-install
 resource "aws_iam_user_policy" "cwagent_publisher_putmetric" {
   name = "${local.prefix}-cwagent-publisher-putmetric"
   user = aws_iam_user.cwagent_publisher.name
@@ -372,6 +434,7 @@ resource "aws_iam_user_policy" "cwagent_publisher_putmetric" {
 # not the application. Combining would muddy each role's purpose.
 # =============================================================================
 
+# Parity: differs: aws_iam_role.s3_replication assume_role_policy: production alone keeps the locked hourly and daily history and the legacy mirror backup; proved on production by scripts/verify-replication.sh
 resource "aws_iam_role" "s3_replication" {
   name = "${local.prefix}-s3-replication"
 
@@ -399,8 +462,9 @@ resource "aws_iam_role" "s3_replication" {
   })
 }
 
+# Parity: differs: aws_iam_role_policy.s3_replication policy: production alone keeps the locked hourly and daily history and the legacy mirror backup; proved on production by scripts/verify-replication.sh
 resource "aws_iam_role_policy" "s3_replication" {
-  name = "media-replication"
+  name = "s3-replication"
   role = aws_iam_role.s3_replication.id
 
   # One policy covering every replication pair:

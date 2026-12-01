@@ -34,7 +34,15 @@
 #     --list --since 2026-11-20
 #   scripts/capture-stripe-golden-payloads.sh --target production \
 #     --manifest <file> --out tests/fixtures/stripeGoldenPayloads.json
+#   scripts/capture-stripe-golden-payloads.sh --target production \
+#     --manifest <file> --check --since 2026-11-20T10:00:00Z
 #   ... --dry-run    print what would run; no key read, no call made
+#
+# --check reads only: every id the manifest names is an event since the time,
+# and among them are the kinds the replay suite needs (a renewal
+# invoice.payment_succeeded, a customer.subscription.created, an
+# invoice.payment_failed, a partial and a full charge.refunded, and a one-time
+# payment_intent.succeeded). It writes nothing.
 #
 # --list prints each event since the date, or the UTC time (YYYY-MM-DDTHH:MM:SSZ),
 # with its id, type, created, api_version and livemode and no body, so the
@@ -64,6 +72,7 @@ source "$REPO_ROOT/scripts/lib/host-env-remote.sh"
 TARGET=""
 SINCE=""
 LIST=0
+CHECK=0
 MANIFEST=""
 OUT=""
 DRY_RUN=0
@@ -80,6 +89,7 @@ while [[ $# -gt 0 ]]; do
     --manifest) MANIFEST="${2:-}"; shift 2 || cr_die "--manifest requires a file" ;;
     --out)      OUT="${2:-}";      shift 2 || cr_die "--out requires a file" ;;
     --list)     LIST=1; shift ;;
+    --check)    CHECK=1; shift ;;
     --dry-run)  DRY_RUN=1; shift ;;
     -h|--help)  usage ;;
     *)          echo "ERROR: unknown argument: $1" >&2; usage ;;
@@ -89,9 +99,15 @@ done
 [[ "$TARGET" == "production" ]] \
   || cr_die "--target must be production: the live payment adapter runs nowhere else, so no other environment's events are the provider's"
 
-if (( LIST )); then
+if (( LIST && CHECK )); then
+  cr_die "--list and --check are two different reads; pass one"
+elif (( LIST )); then
   [[ -n "$SINCE" ]] || cr_die "--list needs --since <YYYY-MM-DD>"
   [[ -z "$MANIFEST" && -z "$OUT" ]] || cr_die "--list reads only; it takes no --manifest or --out"
+elif (( CHECK )); then
+  [[ -n "$SINCE" && -n "$MANIFEST" ]] || cr_die "--check needs --manifest <file> and --since <time>"
+  [[ -z "$OUT" ]] || cr_die "--check reads only; it takes no --out"
+  [[ -r "$MANIFEST" ]] || cr_die "cannot read the manifest: $MANIFEST"
 else
   [[ -n "$MANIFEST" && -n "$OUT" ]] || cr_die "a capture needs both --manifest <file> and --out <file> (or --list to see the events)"
   [[ -r "$MANIFEST" ]] || cr_die "cannot read the manifest: $MANIFEST"
@@ -195,6 +211,52 @@ stripe_get() {
   err="$(jq -r '.error.message // empty' "$out" 2>/dev/null)" || cr_die "Stripe's answer from $url is not JSON"
   [[ -z "$err" ]] || cr_die "Stripe refused $url: $err"
 }
+
+if (( CHECK )); then
+  # Every event since the time, whole, one per line: what the manifest's ids
+  # are judged against.
+  : > "$WORK/since.jsonl"
+  AFTER=""
+  while :; do
+    PAGE_ARGS=(--data-urlencode "limit=100" --data-urlencode "created[gte]=$SINCE_EPOCH")
+    [[ -n "$AFTER" ]] && PAGE_ARGS+=(--data-urlencode "starting_after=$AFTER")
+    stripe_get https://api.stripe.com/v1/events "$WORK/page.json" "${PAGE_ARGS[@]}"
+    jq -c '.data[]' "$WORK/page.json" >> "$WORK/since.jsonl"
+    [[ "$(jq -r '.has_more' "$WORK/page.json")" == "true" ]] || break
+    AFTER="$(jq -r '.data[-1].id' "$WORK/page.json")"
+  done
+  printf '%s\n' "${EVENT_IDS[@]}" | jq -R . | jq -s . > "$WORK/ids.json"
+  jq -s --slurpfile ids "$WORK/ids.json" '[.[] | select(.id as $i | $ids[0] | index($i))]' "$WORK/since.jsonl" > "$WORK/kept.json"
+  FAILS=0
+  # need <ok true|false> <what>: one row per thing the replay suite needs.
+  need() {
+    if [[ "$1" == true ]]; then printf '  PASS  %s\n' "$2"; else printf '  FAIL  %s\n' "$2"; cr_error "the manifest lacks $2"; FAILS=$((FAILS + 1)); fi
+  }
+  for id in "${EVENT_IDS[@]}"; do
+    if ! jq -e --arg i "$id" 'any(.[]; .id == $i)' "$WORK/kept.json" >/dev/null; then
+      printf '  FAIL  %s is not an event since %s\n' "$id" "$SINCE"; cr_error "the manifest names $id, which is not an event since $SINCE"; FAILS=$((FAILS + 1))
+    elif ! jq -e --arg i "$id" 'any(.[]; .id == $i and .livemode == false)' "$WORK/kept.json" >/dev/null; then
+      # The capture refuses a live event; the check says so first.
+      printf '  FAIL  %s is a live event\n' "$id"; cr_error "the manifest names $id, a live event, which is real money and never captured"; FAILS=$((FAILS + 1))
+    fi
+  done
+  K="$WORK/kept.json"
+  need "$(jq 'any(.[]; .type == "invoice.payment_succeeded" and .data.object.billing_reason == "subscription_cycle")' "$K")" "a renewal invoice.payment_succeeded"
+  need "$(jq 'any(.[]; .type == "customer.subscription.created")' "$K")" "a customer.subscription.created"
+  need "$(jq 'any(.[]; .type == "invoice.payment_failed")' "$K")" "an invoice.payment_failed"
+  need "$(jq 'any(.[]; .type == "charge.refunded" and .data.object.amount_refunded < .data.object.amount)' "$K")" "a partial charge.refunded"
+  need "$(jq 'any(.[]; .type == "charge.refunded" and .data.object.amount_refunded == .data.object.amount)' "$K")" "a full charge.refunded"
+  # A one-time checkout carries the platform's payment id onto its intent; an
+  # invoice's intent carries none.
+  need "$(jq 'any(.[]; .type == "payment_intent.succeeded" and ((.data.object.metadata.paymentId // "") != ""))' "$K")" "a one-time payment_intent.succeeded"
+  if (( FAILS > 0 )); then
+    cr_unproved "the manifest: $FAILS thing(s) the replay suite needs are missing or not events since $SINCE"
+    cr_finish
+  fi
+  echo "MANIFEST OK: ${#EVENT_IDS[@]} events, each since $SINCE, holding every kind the replay suite needs."
+  cr_proved "the manifest names ${#EVENT_IDS[@]} events since $SINCE and every kind the replay suite needs"
+  cr_finish
+fi
 
 if (( LIST )); then
   COUNT=0

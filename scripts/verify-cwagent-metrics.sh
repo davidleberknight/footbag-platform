@@ -67,6 +67,9 @@
 #                                and holds no certificate. The container monitor
 #                                sends it only once scripts/provision-origin-tls.sh
 #                                has issued one, so before issuance it is absent.
+#                                Once the expiry alarm exists, it also proves
+#                                the alarm watches that reading: the same
+#                                namespace and metric, with no dimensions.
 #
 # Test seam (CI only; operators never set this): CWAGENT_VERIFY_AWS_BIN replaces
 # the aws CLI. A run using it says so on stderr, because this script exists to be
@@ -223,9 +226,29 @@ if (( ORIGIN_CERT )); then
   check_metric origin_cert_days_to_expiry "no dimensions"
   echo
   if (( FAILED == 0 )); then
-    echo "The origin certificate's reading is arriving. Arm its expiry alarm with:"
-    echo "  bash scripts/set-terraform-gate.sh --target ${TARGET} --gate enable_origin_cert_alarm --state on"
     cr_proved "origin_cert_days_to_expiry is arriving in ${NAMESPACE}"
+    # The reading arriving is half the binding; the alarm, once it exists, must
+    # watch that same reading, or it pages on missing data for ever while the
+    # certificate is fine, or watches a metric nothing sends.
+    alarm_name="footbag-${TARGET}-origin-cert-expiry"
+    if ! bound="$("$AWS_BIN" cloudwatch describe-alarms --alarm-names "$alarm_name" \
+        --query 'MetricAlarms[].[Namespace,MetricName,length(Dimensions)]' --output text \
+        --region "$REGION" 2>&1)"; then
+      cr_error "could not read the alarm ${alarm_name}: ${bound##*$'\n'}"
+      cr_finish
+    fi
+    if [[ -z "${bound//[[:space:]]/}" ]]; then
+      echo "The origin certificate's reading is arriving. Arm its expiry alarm with:"
+      echo "  bash scripts/set-terraform-gate.sh --target ${TARGET} --gate enable_origin_cert_alarm --state on"
+      cr_finish
+    fi
+    read -r alarm_ns alarm_metric alarm_dims extra <<<"$bound"
+    if [[ "$alarm_ns" == "$NAMESPACE" && "$alarm_metric" == origin_cert_days_to_expiry && "$alarm_dims" == 0 && -z "${extra:-}" ]]; then
+      echo "The expiry alarm ${alarm_name} watches the reading that is arriving."
+      cr_proved "${alarm_name} watches origin_cert_days_to_expiry in ${NAMESPACE} with no dimensions"
+    else
+      cr_error "${alarm_name} watches '${bound//$'\t'/ }' (namespace, metric, dimension count), not origin_cert_days_to_expiry in ${NAMESPACE} with no dimensions, so it watches nothing the monitor sends"
+    fi
     cr_finish
   fi
   echo "Missing: origin_cert_days_to_expiry. The container monitor sends it only" >&2

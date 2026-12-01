@@ -99,7 +99,7 @@ variable "alarm_email_subscription_generation" {
 }
 
 variable "ops_alert_email" {
-  description = "The operational alarm group, ops-alert@footbag.org, subscribed to the critical alarm topic and the us-west-2 Health topic, so every alarm that needs someone to act now, and every AWS Health notice, reaches everyone on the watch; alarm_email receives every alarm. Empty until the group exists and receives mail, which is after mail day: a subscription to an address that cannot receive is never confirmed. Its confirmation is authenticated by scripts/confirm-alarm-subscription.sh, so the unsubscribe link in an alarm cannot remove it."
+  description = "The operational alarm group, ops-alert@footbag.org, subscribed to the critical alarm topic and the us-west-2 Health topic, and listed on the monthly cost budget's notifications, so every alarm that needs someone to act now, every AWS Health notice and every budget warning reaches everyone on the watch; alarm_email receives every alarm. Empty until the group exists and receives mail, which is after mail day: a subscription to an address that cannot receive is never confirmed. Its confirmation is authenticated by scripts/confirm-alarm-subscription.sh, so the unsubscribe link in an alarm cannot remove it."
   type        = string
   default     = ""
 }
@@ -112,16 +112,23 @@ variable "operator_cidrs" {
     condition     = length(var.operator_cidrs) > 0 && alltrue([for c in var.operator_cidrs : c != ""])
     error_message = "operator_cidrs must list at least one non-empty CIDR; an empty entry produces an invalid Lightsail firewall rule that fails at apply."
   }
+
+  # The list opens the SSH ports, so an entry with a zero-length prefix opens
+  # them to every address.
+  validation {
+    condition     = alltrue([for c in var.operator_cidrs : !endswith(trimspace(c), "/0")])
+    error_message = "operator_cidrs may not contain 0.0.0.0/0, ::/0 or any other /0 range: it would open SSH to every address on the internet."
+  }
 }
 
 variable "lightsail_origin_dns" {
-  description = "Resolvable DNS hostname used as the CloudFront custom origin. Required only when enable_cloudfront is true. Production must use a real A record (e.g. origin.footbag.org); CloudFront does not accept raw IPs."
+  description = "Resolvable DNS hostname used as the CloudFront custom origin while the hop is plaintext. Required only when enable_cloudfront is true and enable_origin_https is false; once enable_origin_https is on the origin is origin.<domain> and this value is no longer read. CloudFront does not accept raw IPs."
   type        = string
   default     = ""
 
   validation {
-    condition     = !var.enable_cloudfront || (var.lightsail_origin_dns != "" && !startswith(var.lightsail_origin_dns, "TODO"))
-    error_message = "lightsail_origin_dns must be a real resolvable hostname for the CloudFront custom origin when enable_cloudfront is true; the terraform.tfvars.example placeholder (TODO-...) is rejected."
+    condition     = !var.enable_cloudfront || var.enable_origin_https || (var.lightsail_origin_dns != "" && !startswith(var.lightsail_origin_dns, "TODO"))
+    error_message = "lightsail_origin_dns must be a real resolvable hostname for the CloudFront custom origin when enable_cloudfront is true and enable_origin_https is false; the terraform.tfvars.example placeholder (TODO-...) is rejected."
   }
 }
 

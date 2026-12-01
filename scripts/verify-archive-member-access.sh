@@ -48,6 +48,8 @@
 #                                 onboarding is unfinished.
 #   --profile <p>                 AWS profile for the Terraform state read; else
 #                                 the identity this run settles and proves.
+#   --accounts-from-tty           Read both addresses at the terminal instead,
+#                                 as the readiness sitting runs it.
 #
 # Test seams: VERIFY_MEMBER_ACCESS_CURL_BIN and
 # VERIFY_MEMBER_ACCESS_TERRAFORM_BIN replace curl and Terraform. A run using
@@ -68,6 +70,7 @@ TARGET_ENV=""
 MEMBER_EMAIL=""
 PROSPECTIVE_EMAIL=""
 AWS_PROFILE_ARG=""
+ACCOUNTS_FROM_TTY=0
 
 usage() {
   sed -n '2,/^set -eu/{/^set -eu/d;p;}' "$0" | sed 's/^# \{0,1\}//'
@@ -80,6 +83,7 @@ while [[ $# -gt 0 ]]; do
     --member-email) MEMBER_EMAIL="${2:-}"; shift 2 || { cr_error "--member-email requires an argument"; exit 2; } ;;
     --prospective-email) PROSPECTIVE_EMAIL="${2:-}"; shift 2 || { cr_error "--prospective-email requires an argument"; exit 2; } ;;
     --profile) AWS_PROFILE_ARG="${2:-}"; shift 2 || { cr_error "--profile requires an argument"; exit 2; } ;;
+    --accounts-from-tty) ACCOUNTS_FROM_TTY=1; shift ;;
     -h|--help) usage ;;
     *) cr_error "unknown argument: $1"; usage ;;
   esac
@@ -88,6 +92,19 @@ done
 if [[ "$TARGET_ENV" != "staging" && "$TARGET_ENV" != "production" ]]; then
   cr_error "--target must be 'staging' or 'production'"
   exit 2
+fi
+# The readiness sitting names no account: the operator types the two addresses
+# at the terminal, as each password is.
+if (( ACCOUNTS_FROM_TTY )); then
+  if [[ -n "$MEMBER_EMAIL" || -n "$PROSPECTIVE_EMAIL" ]]; then
+    cr_error "--accounts-from-tty reads both addresses at the terminal; give it no --member-email or --prospective-email"
+    exit 2
+  fi
+  { true >/dev/tty; } 2>/dev/null || { cr_error "--accounts-from-tty needs a terminal to read the two addresses at"; exit 2; }
+  printf 'Email of a member account, which must reach the archive: ' > /dev/tty
+  IFS= read -r MEMBER_EMAIL < /dev/tty || MEMBER_EMAIL=""
+  printf 'Email of a prospective member account, which must be refused: ' > /dev/tty
+  IFS= read -r PROSPECTIVE_EMAIL < /dev/tty || PROSPECTIVE_EMAIL=""
 fi
 if [[ -z "$MEMBER_EMAIL" || -z "$PROSPECTIVE_EMAIL" ]]; then
   cr_error "--member-email and --prospective-email are both required"

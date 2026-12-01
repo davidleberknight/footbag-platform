@@ -21,6 +21,7 @@
 // an injected transport work with no .env file and no credentials present.
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import {
   readFileSync,
   writeFileSync,
@@ -48,6 +49,9 @@ export const EXIT_PUBLICATION_FAILURE = 1;
 export const EXIT_INVALID_INVOCATION = 2;
 export const EXIT_MISSING_PREREQUISITE = 3;
 export const EXIT_VALIDATOR_FAILURE = 4;
+// --check-verdicts found a gallery link with no verdict, or the verdict file
+// holding a change not yet committed.
+export const EXIT_VERDICTS_NOT_READY = 6;
 
 export const USAGE = `Usage: verify:seed-urls [options]
 
@@ -74,6 +78,10 @@ Options:
                             production), read with the caller's AWS
                             credentials. The key is checked once before any
                             URL is judged.
+  --check-verdicts          With --galleries-only: read only, no lookup. Exit 0
+                            when every gallery link carries a verdict
+                            (validated or quarantined) and the verdict file
+                            holds no uncommitted change; 6 otherwise.
   -h, --help                Show this message.
 
 Each verdict flag names both the cache the run reads and the file it publishes,
@@ -327,6 +335,7 @@ export interface RunPlan {
   redirected: boolean;
   clubsSeedSelected: boolean;
   safeBrowsingKeyFrom: KeyEnvironment | null;
+  checkVerdicts: boolean;
 }
 
 export type KeyEnvironment = 'staging' | 'production';
@@ -346,11 +355,13 @@ export function parseArgs(argv: string[], repoRoot: string): ParseResult {
   let galleryFlag: string | null = null;
   let clubsSeedFlag: string | null = null;
   let keyFrom: KeyEnvironment | null = null;
+  let checkVerdicts = false;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     if (arg === '--help' || arg === '-h') return { ok: false, message: USAGE, help: true };
     else if (arg === '--dry-run') dryRun = true;
+    else if (arg === '--check-verdicts') checkVerdicts = true;
     else if (arg === '--clubs-only') clubsOnly = true;
     else if (arg === '--galleries-only') galleriesOnly = true;
     else if (arg === '--clubs-verdicts' || arg === '--gallery-verdicts' || arg === '--clubs-seed') {
@@ -383,6 +394,17 @@ export function parseArgs(argv: string[], repoRoot: string): ParseResult {
 
   const doClubs = !galleriesOnly;
   const doGalleries = !clubsOnly;
+
+  // The check reads the committed gallery file and judges it; a lookup, a
+  // redirect or the club half would make it something other than that read.
+  if (checkVerdicts && (!galleriesOnly || dryRun || keyFrom !== null || galleryFlag !== null)) {
+    return {
+      ok: false,
+      message:
+        '--check-verdicts reads the committed gallery verdicts only: pass it with ' +
+        '--galleries-only and no --dry-run, --safe-browsing-key-from or --gallery-verdicts.',
+    };
+  }
 
   if (!doClubs && clubsFlag !== null) {
     return { ok: false, message: '--clubs-verdicts was given but clubs are not being processed' };
@@ -438,6 +460,7 @@ export function parseArgs(argv: string[], repoRoot: string): ParseResult {
       redirected: clubsFlag !== null || galleryFlag !== null,
       clubsSeedSelected: clubsSeedFlag !== null,
       safeBrowsingKeyFrom: keyFrom,
+      checkVerdicts,
     },
   };
 }
@@ -529,6 +552,45 @@ export interface RunDeps {
   publish?: (staged: string, final: string) => void;
   log?: (message: string) => void;
   logError?: (message: string) => void;
+  /** What git reports uncommitted for one path, so a test owns its repository state. */
+  gitStatus?: (repoRoot: string, file: string) => string;
+}
+
+// git's porcelain status for one path: empty when it is committed as it stands.
+// A git that cannot answer throws, which the check reports as not ready rather
+// than reading silence as committed.
+function defaultGitStatus(repoRoot: string, file: string): string {
+  return execFileSync('git', ['-C', repoRoot, 'status', '--porcelain', '--', file], { encoding: 'utf8' });
+}
+
+// --check-verdicts: every gallery link carries a verdict (validated or
+// quarantined, a quarantine being the decision not to show it), and the file
+// holding them is committed as it stands, so the database built from the tree
+// carries the same verdicts. Reads only; no lookup is made.
+function checkGalleryVerdicts(plan: RunPlan, repoRoot: string, deps: RunDeps, log: (m: string) => void, logError: (m: string) => void): number {
+  const verdicts = readPriorGalleryVerdicts(plan.galleryVerdicts);
+  const missing: string[] = [];
+  let links = 0;
+  for (const g of readGalleries(plan.galleriesDir)) {
+    for (const url of g.urls) {
+      links++;
+      if (!hasVerdict(verdicts[g.id]?.[url])) missing.push(`${g.id}: ${url}`);
+    }
+  }
+  let uncommitted: string;
+  try {
+    uncommitted = (deps.gitStatus ?? defaultGitStatus)(repoRoot, plan.galleryVerdicts).trim();
+  } catch (err) {
+    uncommitted = `git could not say whether it is committed: ${(err as Error).message}`;
+  }
+  for (const m of missing) logError(`verify-seed-urls: no verdict for ${m}`);
+  if (uncommitted) logError(`verify-seed-urls: ${plan.galleryVerdicts} is not committed as it stands: ${uncommitted}`);
+  if (missing.length > 0 || uncommitted) {
+    logError(`verify-seed-urls: gallery verdicts not ready: ${missing.length} of ${links} link(s) without a verdict${uncommitted ? ', and the file is not committed' : ''}`);
+    return EXIT_VERDICTS_NOT_READY;
+  }
+  log(`GALLERY VERDICTS OK: all ${links} gallery link(s) carry a verdict, and ${plan.galleryVerdicts} is committed`);
+  return EXIT_OK;
 }
 
 // The real validator and everything it needs are constructed only when no
@@ -624,6 +686,7 @@ export async function run(
     );
     return EXIT_MISSING_PREREQUISITE;
   }
+  if (plan.checkVerdicts) return checkGalleryVerdicts(plan, repoRoot, deps, log, logError);
   if (plan.clubsSeedSelected) log(`clubs input <- ${plan.clubsCsv}`);
 
   // Destinations are checked read-only, before any validator exists, so an

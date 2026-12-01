@@ -1,0 +1,307 @@
+/**
+ * The one readiness wait every host operation that starts the application stack
+ * uses: the code deploy, the all-data rebuild, the database restore and the
+ * restart. The stack is ready when the unit is active, every container is
+ * running with no healthcheck still undecided, and the application answers its
+ * readiness route from inside the web container. A container that has exited,
+ * or whose healthcheck has judged it unhealthy, is a verdict at once; anything
+ * still settling is waited on up to one shared bound, which must outlast the
+ * slowest healthcheck's own verdict, and reaching that bound is reported as
+ * undecided rather than as a container's failure.
+ *
+ * Driven as the host runs it: the library sourced into bash, with systemctl and
+ * docker stood in for on PATH, each answering from a per-call script so a case
+ * can make the stack settle over several polls.
+ */
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { parse } from 'yaml';
+import { SPAWN_GUARD } from '../fixtures/spawnGuard';
+import { createScratchDir } from '../fixtures/scratchDir';
+
+const ROOT = process.cwd();
+const LIB = join(ROOT, 'scripts/lib/stack-readiness-remote.sh');
+const REPORT_LIB = join(ROOT, 'scripts/lib/closing-report-remote.sh');
+
+let dir: string;
+let bin: string;
+let log: string;
+
+beforeEach(() => {
+  dir = createScratchDir('stack-readiness');
+  bin = join(dir, 'bin');
+  mkdirSync(bin);
+  log = join(dir, 'calls.log');
+});
+afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
+
+interface Host {
+  /** What `compose ps` lists on each successive poll; the last repeats. */
+  ps?: string[];
+  /** Exit status of the readiness probe on each successive call; the last repeats. */
+  ready?: number[];
+  /** systemctl is-active's exit status. */
+  unitExit?: number;
+  /** Seconds `compose ps` hangs before answering. */
+  psHangs?: number;
+  /** Seconds `compose stop` hangs before answering. */
+  stopHangs?: number;
+}
+
+function standIn(host: Host): void {
+  const ps = host.ps ?? ['web running healthy\nworker running healthy\nnginx running healthy\n'];
+  ps.forEach((listing, i) => writeFileSync(join(dir, `ps-${i + 1}`), listing));
+  const ready = host.ready ?? [0];
+  writeFileSync(join(bin, 'systemctl'), [
+    '#!/usr/bin/env bash',
+    `echo "systemctl $*" >> ${JSON.stringify(log)}`,
+    `[[ "$1" == "is-active" ]] && exit ${host.unitExit ?? 0}`,
+    'exit 0',
+  ].join('\n'));
+  writeFileSync(join(bin, 'docker'), [
+    '#!/usr/bin/env bash',
+    `echo "docker $*" >> ${JSON.stringify(log)}`,
+    `nth() { echo x >> ${JSON.stringify(dir)}/"$1".count; wc -l < ${JSON.stringify(dir)}/"$1".count; }`,
+    'case "$*" in',
+    `  *" ps "*) ${host.psHangs ? `exec sleep ${host.psHangs};` : ''} n="$(nth ps)"; f=${JSON.stringify(dir)}/ps-$n;` +
+      ` [[ -f "$f" ]] || f=${JSON.stringify(dir)}/ps-${ps.length}; cat "$f"; exit 0 ;;`,
+    `  *health/ready*) n="$(nth ready)"; codes=(${ready.join(' ')}); i=$(( n <= \${#codes[@]} ? n - 1 : \${#codes[@]} - 1 )); exit "\${codes[$i]}" ;;`,
+    `  *" stop "*) ${host.stopHangs ? `exec sleep ${host.stopHangs};` : ''} exit 0 ;;`,
+    'esac',
+    'exit 0',
+  ].join('\n'));
+  chmodSync(join(bin, 'systemctl'), 0o755);
+  chmodSync(join(bin, 'docker'), 0o755);
+}
+
+/** Runs the wait as a caller does, printing its verdict and reason. */
+function wait(host: Host, env: Record<string, string> = {}) {
+  standIn(host);
+  const script = [
+    `source ${JSON.stringify(LIB)}`,
+    'STACK_COMPOSE=(docker compose --env-file /srv/footbag/env -f a.yml -f b.yml)',
+    'rc=0; stack_wait_ready || rc=$?',
+    'echo "RC=$rc"; echo "REASON=$STACK_READY_REASON"',
+  ].join('\n');
+  const res = spawnSync('bash', ['-c', script], {
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}`, READINESS_POLL_SECS: '1', READINESS_BOUND_SECS: '60', ...env },
+    encoding: 'utf8',
+    ...SPAWN_GUARD,
+  });
+  const calls = existsSync(log) ? readFileSync(log, 'utf8') : '';
+  return {
+    rc: Number(res.stdout.match(/^RC=(\d+)$/m)?.[1] ?? -1),
+    reason: res.stdout.match(/^REASON=(.*)$/m)?.[1] ?? '',
+    polls: calls.split('\n').filter((l) => / ps /.test(l)).length,
+    probes: calls.split('\n').filter((l) => l.includes('health/ready')).length,
+    calls,
+    stderr: res.stderr,
+  };
+}
+
+describe('stack_wait_ready: a stack that becomes ready within the bound', () => {
+  it('returns ready at once when every check holds, probing readiness inside the web container', () => {
+    // Defect caught: a wait that never accepts a healthy stack, which fails
+    // every deploy and restore.
+    const r = wait({});
+    expect(r.rc, r.stderr).toBe(0);
+    expect(r.polls).toBe(1);
+    expect(r.calls).toMatch(/docker compose --env-file \/srv\/footbag\/env -f a\.yml -f b\.yml exec -T web wget .*localhost:3000\/health\/ready/);
+  });
+
+  it('waits through containers still starting and a readiness route not yet answering', () => {
+    // Defect caught: a container inside its healthcheck's start period, or an
+    // app still opening its database, taken for a failure, so a slow but
+    // healthy start rolls back or stops a good release.
+    const r = wait({
+      ps: ['web running starting\nworker created \n', 'web running healthy\nworker running starting\n', 'web running healthy\nworker running healthy\n'],
+      ready: [1, 0],
+    });
+    expect(r.rc, r.stderr).toBe(0);
+    expect(r.polls).toBe(4);
+    expect(r.probes).toBe(2);
+  });
+});
+
+describe('stack_wait_ready: a verdict as soon as one is reached', () => {
+  it.each([
+    ['a healthcheck has judged a container unhealthy', 'web running healthy\nworker running unhealthy\n', 'container worker is running (unhealthy)'],
+    ['a container has exited', 'web running healthy\nworker exited \n', 'container worker is exited'],
+    ['a container is dead', 'web dead \n', 'container web is dead'],
+  ])('fails on the first poll when %s, naming it, without probing readiness', (_label, listing, reason) => {
+    // Defect caught: a failed container waited on for the whole bound, holding
+    // the site on the maintenance page for minutes before the deploy reports
+    // what was already known; or its failure reported as a timeout.
+    const r = wait({ ps: [listing] });
+    expect(r.rc).toBe(1);
+    expect(r.reason).toBe(reason);
+    expect(r.polls).toBe(1);
+    expect(r.probes).toBe(0);
+  });
+});
+
+describe('stack_wait_ready: the bound', () => {
+  it.each([
+    ['a container is still starting', { ps: ['web running healthy\nworker running starting\n'] }, 'container worker is still starting'],
+    ['the readiness route never answers', { ready: [1] }, 'the readiness route did not answer'],
+    ['the unit is not active', { unitExit: 3 }, 'the unit is not active'],
+    ['compose lists nothing', { ps: [''] }, 'compose did not list the containers'],
+  ])('reports undecided at the bound when %s, saying what was still missing', (_label, host, missing) => {
+    // Defect caught: a wait that never ends, or one that ends saying a container
+    // failed when it was only still settling.
+    const r = wait(host as Host, { READINESS_BOUND_SECS: '2' });
+    expect(r.rc).toBe(2);
+    expect(r.reason).toBe(`not ready after 2s; ${missing}`);
+  });
+
+  it('bounds a compose call that hangs, so one stuck probe cannot outlast the bound', () => {
+    // Defect caught: a Docker daemon that stops answering holds the wait, and
+    // the ssh session it runs in, open without limit.
+    const r = wait({ psHangs: 30 }, { READINESS_BOUND_SECS: '2', READINESS_PROBE_SECS: '1' });
+    expect(r.rc).toBe(2);
+    expect(r.reason).toBe('not ready after 2s; compose did not list the containers');
+  });
+
+  it('outlasts the slowest healthcheck\'s verdict in the compose file by half again', () => {
+    // Defect caught: a bound that ends before a healthcheck can judge its
+    // container unhealthy, so a crash-looping worker reads as undecided, or a
+    // slow but healthy one is stopped. A healthcheck reaches its verdict after
+    // its start period plus every retry's interval and timeout; the bound the
+    // library declares by default must be at least one and a half times the
+    // slowest such verdict across the compose file's services.
+    const compose = parse(readFileSync(join(ROOT, 'docker/docker-compose.yml'), 'utf8')) as {
+      services: Record<string, { healthcheck?: { interval?: string; timeout?: string; retries?: number; start_period?: string } }>;
+    };
+    const secs = (v: string | undefined) => (v ? Number(v.replace(/s$/, '')) : 0);
+    const verdicts = Object.entries(compose.services)
+      .filter(([, s]) => s.healthcheck)
+      .map(([name, s]) => {
+        const h = s.healthcheck!;
+        return [name, secs(h.start_period) + (h.retries ?? 3) * (secs(h.interval) + secs(h.timeout))] as const;
+      });
+    expect(verdicts.length).toBeGreaterThan(0);
+    const slowest = Math.max(...verdicts.map(([, v]) => v));
+    const res = spawnSync('bash', ['-c', `source ${JSON.stringify(LIB)}; echo "$READINESS_BOUND_SECS $READINESS_POLL_SECS"`], {
+      env: { PATH: process.env.PATH ?? '' }, encoding: 'utf8', ...SPAWN_GUARD,
+    });
+    const [bound, poll] = res.stdout.trim().split(' ').map(Number);
+    expect(bound, `slowest verdict ${slowest}s: ${JSON.stringify(verdicts)}`).toBeGreaterThanOrEqual(slowest * 1.5);
+    expect(poll).toBeGreaterThan(0);
+    expect(poll).toBeLessThan(bound);
+  });
+});
+
+describe('the all-data rebuild stops a stack that never came up', () => {
+  /**
+   * The shipped stretch of the rebuild's host half, from its readiness wait to
+   * the end of its failure branch, run behind the real report and readiness
+   * libraries with the host's tools stood in for.
+   */
+  function rebuildWait(host: Host) {
+    standIn(host);
+    const half = readFileSync(join(ROOT, 'scripts/internal/deploy-rebuild-remote.sh'), 'utf8');
+    const start = half.indexOf('STACK_COMPOSE=(docker compose --env-file "$ENV_PATH"');
+    const branch = half.indexOf('if ! stack_wait_ready; then', start);
+    const end = half.indexOf('\nfi\n', branch) + '\nfi\n'.length;
+    expect(start).toBeGreaterThan(-1);
+    expect(branch).toBeGreaterThan(start);
+    const script = [
+      `source ${JSON.stringify(REPORT_LIB)}`,
+      `source ${JSON.stringify(LIB)}`,
+      'ENV_PATH=/srv/footbag/env; LIVE_DIR=/srv/footbag/releases/r1',
+      `dump_diagnostics() { echo "diagnostics" >> ${JSON.stringify(log)}; }`,
+      half.slice(start, end),
+      'echo PAST_THE_WAIT',
+      'crr_finish',
+    ].join('\n');
+    const res = spawnSync('bash', ['-c', script], {
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}`, READINESS_POLL_SECS: '1', READINESS_BOUND_SECS: '60' },
+      encoding: 'utf8', ...SPAWN_GUARD,
+    });
+    return { status: res.status, stdout: res.stdout ?? '', stderr: res.stderr ?? '', calls: existsSync(log) ? readFileSync(log, 'utf8') : '' };
+  }
+
+  it('takes the diagnostics, then stops the stack, naming the failed container', () => {
+    // Defect caught: a rebuild that exits on a stack that did not come up and
+    // leaves Docker restarting the failing container without limit, holding a
+    // small host's CPU and memory while the site is down anyway.
+    const r = rebuildWait({ ps: ['web running healthy\nworker exited \n'] });
+    expect(r.status).toBe(1);
+    expect(r.stdout).not.toContain('PAST_THE_WAIT');
+    expect(r.stderr).toContain('the stack did not become ready: container worker is exited.');
+    expect(r.stderr).toContain('container worker is exited; its log is in docker logs on the host');
+    const stop = r.calls.search(/docker compose --env-file \/srv\/footbag\/env -f \/srv\/footbag\/releases\/r1\/docker\/docker-compose\.yml -f \/srv\/footbag\/releases\/r1\/docker\/docker-compose\.prod\.yml stop --timeout 30/);
+    expect(stop).toBeGreaterThan(r.calls.indexOf('diagnostics'));
+    expect(r.calls.indexOf('diagnostics')).toBeGreaterThan(-1);
+  });
+
+  it('goes on, stopping nothing, once the stack is ready', () => {
+    const r = rebuildWait({});
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('PAST_THE_WAIT');
+    expect(r.calls).not.toMatch(/ stop --timeout/);
+  });
+});
+
+describe('the ssh sessions these waits run in end when the host stops answering', () => {
+  it('declares the same connection options in the deploys and the shared host library, with a dead-peer bound', () => {
+    // Defect caught: a session to a host that has stopped answering, mid-wait
+    // or mid-stream, held open for as long as the network allows, so a deploy
+    // or restore neither finishes nor fails; or the three option sets drifting
+    // apart so one kind of run keeps the old behaviour. The keepalive ends a
+    // silent session after interval times count seconds, a minute.
+    const sets = ['scripts/deploy-code.sh', 'scripts/deploy-rebuild.sh', 'scripts/lib/host-env-remote.sh'].map((f) => {
+      const text = readFileSync(join(ROOT, f), 'utf8');
+      const line = text.split('\n').find((l) => /(^|\s)(HOST_)?SSH_OPTS=\("\$\{FOOTBAG_SSH_PIN_OPTS\[@\]\}"/.test(l)) ?? '';
+      return [f, line.slice(line.indexOf('=(') + 2).trim()] as const;
+    });
+    for (const [f, opts] of sets) {
+      expect(opts, f).toMatch(/-o "ServerAliveInterval=(\d+)" -o "ServerAliveCountMax=(\d+)"/);
+      const [, interval, count] = opts.match(/ServerAliveInterval=(\d+)" -o "ServerAliveCountMax=(\d+)/)!;
+      expect(Number(interval) * Number(count), f).toBeLessThanOrEqual(60);
+    }
+    expect(new Set(sets.map(([, o]) => o)).size, JSON.stringify(sets)).toBe(1);
+  });
+});
+
+describe('stack_stop_failed: a stack that did not come up is stopped, not left restarting', () => {
+  function stop(host: Host, env: Record<string, string> = {}) {
+    standIn(host);
+    const script = [
+      `source ${JSON.stringify(REPORT_LIB)}`,
+      `source ${JSON.stringify(LIB)}`,
+      'STACK_COMPOSE=(docker compose --env-file /srv/footbag/env -f a.yml -f b.yml)',
+      'stack_stop_failed',
+      'crr_finish',
+    ].join('\n');
+    const res = spawnSync('bash', ['-c', script], {
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}`, ...env }, encoding: 'utf8', ...SPAWN_GUARD,
+    });
+    return { status: res.status, stderr: res.stderr ?? '', calls: existsSync(log) ? readFileSync(log, 'utf8') : '' };
+  }
+
+  it('bounds a stop the daemon never answers, and reports it', () => {
+    // Defect caught: a Docker daemon that hangs after a failed start holds the
+    // rebuild or restore, and the ssh session it runs in, open without limit,
+    // since the stop's own grace period bounds the containers, not the daemon.
+    const r = stop({ ps: ['worker exited \n'], stopHangs: 30 }, { READINESS_STOP_SECS: '1' });
+    expect(r.status).not.toBeNull();
+    expect(r.stderr).toContain('stopping the stack after the failed start failed, so Docker may still be restarting a container');
+  });
+
+  it('names each container that is not running and healthy, and stops the stack, keeping its containers', () => {
+    // Defect caught: a failed start left to Docker's restart policy, which
+    // restarts the failing container without limit on a small host; or a stop
+    // that removes the containers and their logs the operator needs.
+    const r = stop({ ps: ['web running healthy\nworker exited \nnginx running unhealthy\n'] });
+    expect(r.stderr).toContain('container worker is exited; its log is in docker logs on the host');
+    expect(r.stderr).toContain('container nginx is running (unhealthy); its log is in docker logs on the host');
+    expect(r.stderr).not.toContain('container web is');
+    // The listing includes stopped containers, or the exited one could not be named.
+    expect(r.calls).toMatch(/docker compose --env-file \/srv\/footbag\/env -f a\.yml -f b\.yml ps --all --format/);
+    expect(r.calls).toMatch(/docker compose --env-file \/srv\/footbag\/env -f a\.yml -f b\.yml stop --timeout 30/);
+    expect(r.calls).not.toMatch(/ down/);
+  });
+});

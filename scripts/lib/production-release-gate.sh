@@ -6,7 +6,7 @@
 # FootbagDevTester job role reaches staging only, where either may deploy. Every
 # path that ships code to production checks these rules before it touches a host:
 # the entry point deploy_to_aws.sh, and the leaves it hands off to
-# (scripts/deploy-code.sh, which scripts/deploy-migrate.sh execs, and
+# (scripts/deploy-code.sh, which scripts/deploy-migrate.sh runs as a child, and
 # scripts/deploy-rebuild.sh) call production_release_gate_deploy.
 # scripts/verify-production-release.sh asks the same question on demand, through
 # production_release_gate_require, so an operator can see before a deploy whether

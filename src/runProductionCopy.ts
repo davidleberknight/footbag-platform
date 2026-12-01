@@ -3,9 +3,9 @@
  *
  * Builds a copy of the database at `--source` into this process's own
  * database file, the one `FOOTBAG_DB_PATH` names, which must be new and
- * empty. It first takes an online backup of the source into a private snapshot
- * beside the copy, so the live database is only ever read and its writers are
- * never blocked, then hands the snapshot to the copy service, which follows the
+ * empty. It first copies the source in one read transaction into a private,
+ * owner-only snapshot beside the copy, so the live database is only ever read
+ * and its writers are never blocked, then hands the snapshot to the copy service, which follows the
  * column register and proves the result. The snapshot still holds every
  * credential, so it is deleted whatever happens. A refused or failed build
  * deletes the copy too: a half-built copy is never left where it could be
@@ -53,15 +53,24 @@ export async function runProductionCopy(argv: string[]): Promise<number> {
   const snapshot = path.join(path.dirname(target), `snapshot-${process.pid}.db`);
   let succeeded = false;
   try {
+    // The snapshot file exists, empty and owner-only, before any content is
+    // written to it: it holds every credential. Created exclusively, so a
+    // stale file at the path is refused rather than reused.
+    fs.closeSync(fs.openSync(snapshot, 'wx', 0o600));
     // Read-only and never created: the live database is only ever read here,
     // and no startup setting of the site's own connection is applied to it.
+    // VACUUM INTO copies it in one read transaction, which completes while the
+    // site goes on writing; a page-by-page online backup restarts each time
+    // another connection writes, and on a busy database may never finish.
     const live = openDatabaseReadOnly(source);
     try {
-      await live.backup(snapshot);
+      live.pragma('busy_timeout = 30000');
+      // The path is this process's own (the copy's directory and its pid), so
+      // quoting it is enough; quotes inside it are doubled as SQL requires.
+      live.exec(`VACUUM INTO '${snapshot.replace(/'/g, "''")}'`);
     } finally {
       live.close();
     }
-    fs.chmodSync(snapshot, 0o600);
 
     const report = productionCopyService.buildFromSnapshot(snapshot);
     productionCopyService.settle();

@@ -34,11 +34,13 @@ import {
 const OPERATOR_SCRIPT = join(process.cwd(), 'scripts/deploy-migrate.sh');
 // Sent ahead of the remote half on the deploy's stream; the half reports through it.
 const REMOTE_REPORT_LIB = join(process.cwd(), 'scripts/lib/closing-report-remote.sh');
+// Sent the same way; defines the readiness wait the half runs after its restart.
+const READINESS_LIB = join(process.cwd(), 'scripts/lib/stack-readiness-remote.sh');
 
-/** The closing-report library and the deploy verdict the script sources, copied into a throwaway checkout. */
+/** The closing-report library, the deploy verdict and the statement splitter the script uses, copied into a throwaway checkout. */
 function copyReportLibs(root: string): void {
   mkdirSync(join(root, 'scripts', 'lib'), { recursive: true });
-  for (const lib of ['closing-report.sh', 'closing-report-remote.sh', 'verdict-banner.sh', 'deploy-verdict.sh']) {
+  for (const lib of ['closing-report.sh', 'closing-report-remote.sh', 'verdict-banner.sh', 'deploy-verdict.sh', 'sql_statements.py']) {
     copyFileSync(join(process.cwd(), 'scripts/lib', lib), join(root, 'scripts/lib', lib));
   }
 }
@@ -60,6 +62,7 @@ beforeEach(() => {
     );
     INSERT INTO members (id, slug) VALUES ('m1', 'one'), ('m2', 'two');
     INSERT INTO payments (id, member_id, amount_cents) VALUES ('p1', 'm1', 2500);
+    CREATE TABLE system_config (config_key TEXT, value_json TEXT);
   `);
   db.close();
 });
@@ -271,6 +274,82 @@ describe('applying a schema migration to a live database', () => {
     // The member the payment points at is still there.
     expect(readDb((db) => (db.prepare('SELECT COUNT(*) AS c FROM members').get() as { c: number }).c))
       .toBe(2);
+  });
+
+  /** A directory put first on PATH holding the named stand-ins. */
+  function pathWith(stubs: Record<string, string>): NodeJS.ProcessEnv {
+    const bin = join(workDir, 'bin');
+    mkdirSync(bin, { recursive: true });
+    for (const [name, body] of Object.entries(stubs)) {
+      writeFileSync(join(bin, name), `#!/usr/bin/env bash\n${body}\n`);
+      spawnSync('chmod', ['755', join(bin, name)], { ...SPAWN_GUARD });
+    }
+    return { PATH: `${bin}:${process.env.PATH ?? ''}` };
+  }
+
+  it('refuses a line the sqlite3 shell would run as a command, before stopping the service', () => {
+    // Defect caught: the migration is piped into the sqlite3 shell as root, so
+    // a dot-command line reaching this half runs on the host, whoever built
+    // the stream.
+    const log = join(workDir, 'systemctl.log');
+    const res = applyMigration('ALTER TABLE payments ADD COLUMN s TEXT;\n.shell touch never', undefined, {
+      systemctl: `systemctl() { echo "systemctl $*" >> ${JSON.stringify(log)}; return 0; }`,
+    });
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain('the sqlite3 shell would run as a command');
+    expect(existsSync(log) ? readFileSync(log, 'utf8') : '').not.toContain('stop footbag');
+  });
+
+  it('runs the migration in the sqlite3 shell\'s safe mode, so it cannot reach another file', () => {
+    // Defect caught: a migration attaching a second database writes a file of
+    // its choosing as root, outside the one database the deploy protects.
+    const elsewhere = join(workDir, 'elsewhere.db');
+    const res = applyMigration(`ATTACH DATABASE '${elsewhere}' AS other;\nCREATE TABLE other.t (a TEXT);`);
+    expect(res.status).toBe(1);
+    expect(existsSync(elsewhere)).toBe(false);
+  });
+
+  it('refuses a database that fails its integrity check before the migration, copying and changing nothing', () => {
+    // Defect caught: a migration applied on top of a database already damaged,
+    // whose pre-migration copy is then the damaged file, so the restore it
+    // relies on puts the damage back.
+    const env = pathWith({
+      sqlite3: [
+        'for a in "$@"; do',
+        '  if [[ "$a" == *"integrity_check"* ]]; then echo "row 3 missing from index stub_index"; exit 0; fi',
+        'done',
+        `exec ${JSON.stringify(spawnSync('bash', ['-c', 'command -v sqlite3'], { encoding: 'utf8', ...SPAWN_GUARD }).stdout.trim())} "$@"`,
+      ].join('\n'),
+    });
+    const res = applyMigration('ALTER TABLE payments ADD COLUMN s TEXT;', undefined, { extraEnv: env });
+    expect(res.status).toBe(1);
+    expect(res.stderr).toMatch(/integrity check before the migration/);
+    const copies = spawnSync('bash', ['-c', `ls ${JSON.stringify(dbPath)}.pre-migration.* 2>/dev/null | wc -l`], { encoding: 'utf8', ...SPAWN_GUARD });
+    expect(copies.stdout.trim()).toBe('0');
+    expect(readDb((db) => db.prepare('PRAGMA table_info(payments)').all()))
+      .not.toContainEqual(expect.objectContaining({ name: 's' }));
+  });
+
+  it('never deletes the live database before its replacement is in hand', () => {
+    // Defect caught: the restore removed the live file and then copied the
+    // backup over; when that copy failed, the host was left with no database
+    // at all.
+    const env = pathWith({
+      cp: [
+        'for a in "$@"; do',
+        '  if [[ "$a" == *".pre-migration."* && "$a" != "${@: -1}" ]]; then echo "cp: stub refuses the restore copy" >&2; exit 1; fi',
+        'done',
+        'exec /bin/cp "$@"',
+      ].join('\n'),
+    });
+    const res = applyMigration(
+      'ALTER TABLE payments ADD COLUMN one TEXT;\nALTER TABLE nonexistent ADD COLUMN two TEXT;',
+      undefined,
+      { extraEnv: env },
+    );
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain('ALSO failed');
+    expect(existsSync(dbPath)).toBe(true);
   });
 });
 
@@ -539,7 +618,9 @@ describe('the off-host snapshot and the service around a migration', () => {
     const remote = readFileSync(join(process.cwd(), 'scripts/internal/deploy-code-remote.sh'), 'utf8');
     expect(remote).toMatch(/systemctl stop footbag\n\s*service_stopped_for_migration=1/);
     expect(remote).toMatch(/must be restored by hand\. NOT starting the[\s\S]{0,200}service_stopped_for_migration=0\n\s*exit 1/);
-    expect(remote).toMatch(/^systemctl restart footbag\nservice_stopped_for_migration=0$/m);
+    // Cleared on both paths out of the restart: the failed one, before its
+    // deliberate stop, and the one that came back.
+    expect(remote).toMatch(/^if ! systemctl restart footbag; then\n  service_stopped_for_migration=0\n[\s\S]*?^fi\nservice_stopped_for_migration=0$/m);
   });
 
   // Defect caught: a migrating deploy that leaves backups stopped from the
@@ -547,7 +628,7 @@ describe('the off-host snapshot and the service around a migration', () => {
   // so the migrated database goes unbacked-up for the whole tail of the run.
   it('restarts the paused backup timer as soon as the service is back, before anything else runs', () => {
     const remote = readFileSync(join(process.cwd(), 'scripts/internal/deploy-code-remote.sh'), 'utf8');
-    const restart = remote.search(/^systemctl restart footbag\nservice_stopped_for_migration=0$/m);
+    const restart = remote.search(/^fi\nservice_stopped_for_migration=0$/m);
     expect(restart).toBeGreaterThan(-1);
     const after = remote.slice(restart, restart + 900);
     const resume = after.search(/if systemctl start footbag-backup\.timer; then\n\s*backup_timer_paused=0/);
@@ -729,15 +810,54 @@ describe('the operator-facing script', () => {
     expect(res.stderr).not.toContain('no terminal available to confirm on');
   });
 
-  // Defect caught: a one-off written outside the tree, or a file outside the
-  // numbered chain, reaches the live production database, so hosts can diverge
-  // in what they applied and in what order.
-  it('refuses a production migration that is not a committed, numbered file', () => {
-    const outside = runOperator(['--target', 'production', '--migration', ordinaryMigration()]);
-    expect(outside.status).toBe(1);
-    expect(outside.stderr).toContain('a production migration must be a committed file in database/migrations');
-    expect(outside.stderr).not.toContain('ALTER TABLE');
+  /** A throwaway checkout whose release gate is a stand-in that says it was reached and refuses. */
+  function stagedGate(): { root: string; script: string } {
+    const root = mkdtempSync(join(tmpdir(), 'footbag-test-migrate-oneoff-'));
+    mkdirSync(join(root, 'scripts', 'lib'), { recursive: true });
+    mkdirSync(join(root, 'database', 'migrations'), { recursive: true });
+    const script = join(root, 'scripts', 'deploy-migrate.sh');
+    copyFileSync(OPERATOR_SCRIPT, script);
+    copyReportLibs(root);
+    writeFileSync(join(root, 'scripts', 'lib', 'production-release-gate.sh'),
+      'production_release_gate_deploy() { echo "RELEASE GATE REACHED" >&2; return 1; }\n');
+    return { root, script };
+  }
 
+  // Defect caught: the pre-live one-off, a file outside the tree, is refused on
+  // production by name, so the migrating deploy can never be proved on
+  // production's own database before launch.
+  it('takes a production migration written outside the tree as a pre-live one-off, on to the release rules', () => {
+    const { root, script } = stagedGate();
+    const res = runOperator(['--target', 'production', '--migration', ordinaryMigration('prelive_probe.sql')], {}, script);
+    rmSync(root, { recursive: true, force: true });
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain('RELEASE GATE REACHED');
+    expect(res.stderr).not.toContain('must be a committed file');
+  });
+
+  // Defect caught: a one-off named like a committed migration leaves a ledger
+  // row that the real file of that name is later refused against as edited.
+  it('refuses a production one-off named like a committed migration', () => {
+    const { root, script } = stagedGate();
+    const res = runOperator(['--target', 'production', '--migration', ordinaryMigration('0001_probe.sql')], {}, script);
+    rmSync(root, { recursive: true, force: true });
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain('must not be named like a committed one');
+    expect(res.stderr).not.toContain('RELEASE GATE REACHED');
+  });
+
+  // Defect caught: the code deploy never learns the migration is a one-off, so
+  // the host never checks production is still before launch.
+  it('hands the one-off flag to the code deploy', () => {
+    const text = readFileSync(OPERATOR_SCRIPT, 'utf8');
+    expect(text).toMatch(/^export MIGRATION_SQL MIGRATION_NAME MIGRATION_CHECKSUM MIGRATION_ONE_OFF$/m);
+    expect(text).toMatch(/^MIGRATION_ONE_OFF=0$/m);
+  });
+
+  // Defect caught: a file outside the numbered chain inside the tree reaches the
+  // live production database, so hosts can diverge in what they applied and in
+  // what order.
+  it('refuses a production migration in the tree that is not numbered', () => {
     const root = mkdtempSync(join(tmpdir(), 'footbag-test-migrate-tree-'));
     mkdirSync(join(root, 'scripts'));
     mkdirSync(join(root, 'database', 'migrations'), { recursive: true });
@@ -810,6 +930,45 @@ describe('the operator-facing script', () => {
     const res = runOperator(['--migration', nested]);
     expect(res.status).toBe(1);
     expect(res.stderr).toContain('must not manage its own transaction');
+  });
+
+  it('refuses every form of transaction control, wherever on its line it sits', () => {
+    // Defect caught: END, SAVEPOINT and RELEASE, and a COMMIT after another
+    // statement on the same line, each slipped past a match that wanted
+    // BEGIN, COMMIT or ROLLBACK at the start of a line; on the host the nested
+    // transaction then fails with the service already stopped.
+    for (const body of [
+      'ALTER TABLE payments ADD COLUMN x TEXT;\nEND;\n',
+      'SAVEPOINT s1;\nALTER TABLE payments ADD COLUMN x TEXT;\nRELEASE s1;\n',
+      'ALTER TABLE payments ADD COLUMN x TEXT; COMMIT;\n',
+    ]) {
+      const file = join(workDir, 'txn.sql');
+      writeFileSync(file, body);
+      const res = runOperator(['--migration', file]);
+      expect(res.status, body).toBe(1);
+      expect(res.stderr, body).toContain('must not manage its own transaction');
+    }
+  });
+
+  it('accepts a trigger whose BEGIN and END begin their lines, which are its body, not a transaction', () => {
+    // Defect caught: every trigger refused as a nested transaction, so no
+    // migration could ever add one.
+    const file = join(workDir, 'trigger.sql');
+    writeFileSync(file, 'CREATE TRIGGER t AFTER INSERT ON payments\nBEGIN\n  UPDATE members SET slug = slug WHERE id = NEW.member_id;\nEND;\n');
+    const res = runOperator(['--migration', file]);
+    expect(res.stderr).not.toContain('must not manage its own transaction');
+    // It goes on to the next refusal, which needs a named host.
+    expect(res.stderr).toContain('name the host');
+  });
+
+  it('refuses a line the sqlite3 shell would run as a command, before the service is touched', () => {
+    // Defect caught: the migration is piped into the sqlite3 shell as root, so a
+    // dot-command line in the file runs as a shell command on the host.
+    const file = join(workDir, 'dot.sql');
+    writeFileSync(file, 'ALTER TABLE payments ADD COLUMN x TEXT;\n.shell touch /tmp/never\n');
+    const res = runOperator(['--migration', file]);
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain('sqlite3 shell command');
   });
 });
 
@@ -1269,7 +1428,7 @@ describe('pruning set-aside database copies after a code deploy', () => {
 
   function runTail(prelude: string, extraEnv?: NodeJS.ProcessEnv) {
     const remote = readFileSync(REMOTE, 'utf8');
-    const start = remote.indexOf('_stack_healthy=0');
+    const start = remote.indexOf('STACK_COMPOSE=(docker compose --env-file /srv/footbag/env');
     const endMarker = 'unset _prune_db_dir';
     const end = remote.indexOf(endMarker);
     expect(start, 'readiness poll not found in the remote half').toBeGreaterThan(-1);
@@ -1307,6 +1466,13 @@ describe('pruning set-aside database copies after a code deploy', () => {
     writeFileSync(harness, [
       'set -euo pipefail',
       `source ${JSON.stringify(REMOTE_REPORT_LIB)}`,
+      // The shared readiness wait, as the stream carries it ahead of the half.
+      // The stand-in pause below waits for nothing, so the wait's clock never
+      // moves: a bound of zero gives a stack that is not ready one poll, and
+      // the stand-in timeout runs the stand-in docker function it is handed.
+      `source ${JSON.stringify(READINESS_LIB)}`,
+      'READINESS_BOUND_SECS=0',
+      'timeout() { shift; "$@"; }',
       prelude,
       `LOG=${JSON.stringify(log)}`,
       'systemctl() {',
@@ -1314,8 +1480,13 @@ describe('pruning set-aside database copies after a code deploy', () => {
       '  case "$1" in',
       '    is-enabled) [[ "$*" != *container-monitor* || "${MONITOR_ENABLED:-1}" == 1 ]] ;;',
       '    show) echo "${MONITOR_RESULT:-success}" ;;',
+      '    restart) [[ "${2:-}" != footbag ]] || return "${RESTART_EXIT:-0}" ;;',
       '  esac',
       '}',
+      // The flags the half sets earlier in a real run: no migration stopped
+      // the service and the backup timer was not paused.
+      'service_stopped_for_migration=0',
+      'backup_timer_paused=0',
       // The listener answers once STATSD_EMPTY_READS reads have found nothing,
       // as an agent does once its restart has bound the input.
       'ss() {',
@@ -1460,11 +1631,27 @@ describe('pruning set-aside database copies after a code deploy', () => {
     const res = runTail('prune_db_copies() { :; }', { CONTAINERS: listing });
 
     expect(res.status).toBe(1);
-    expect(res.stderr).toContain('did not reach healthy state');
+    expect(res.stderr).toContain('the stack did not become ready');
     expect(res.stderr).toMatch(named);
     expect(res.stdout).not.toContain('TAIL_DONE');
     expect(res.log).toMatch(/docker compose .* stop --timeout 30/);
     expect(res.log).not.toMatch(/docker compose .* down\b/);
+  });
+
+  // Defect caught: systemd reporting the service restart failed after compose
+  // had started some containers, and the half ending there under errexit, so
+  // Docker restarts them without limit and the report names nothing; after a
+  // migration the exit trap would then start the failing service again.
+  it('stops the stack and fails the deploy when the service restart itself fails', () => {
+    const res = runTail('prune_db_copies() { :; }', {
+      RESTART_EXIT: '1',
+      CONTAINERS: 'nginx running \\nweb restarting \\n',
+    });
+    expect(res.status).toBe(1);
+    expect(res.stderr).toMatch(/---FOOTBAG-PROBLEM--- ERROR the service restart failed; the stack is stopped/);
+    expect(res.stderr).toMatch(/container web is restarting/);
+    expect(res.log).toMatch(/docker compose .* stop --timeout 30/);
+    expect(res.stdout).not.toContain('TAIL_DONE');
   });
 
   it('names no container and stops nothing when the stack comes up healthy', () => {

@@ -33,6 +33,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
+import { spawnAtTerminal } from '../fixtures/ptySession';
 import { NO_AWS_CREDENTIALS } from '../fixtures/awsIsolation';
 
 const SCRIPT = join(process.cwd(), 'scripts/rotate-operator-key.sh');
@@ -100,15 +101,25 @@ function awsStub(opts: {
 }
 
 function run(args: string[], stubOpts: Parameters<typeof awsStub>[0] = {}) {
+  const env = {
+    ...process.env,
+    ...NO_AWS_CREDENTIALS,
+    ROTATE_KEY_AWS_BIN: awsStub(stubOpts),
+  };
+  // The script refuses --yes, so a case that drives the change types APPLY at
+  // a terminal instead; the terminal shows both streams as one.
+  if (args.includes('--yes')) {
+    const word = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+    const command = ['bash', SCRIPT, ...args.filter((a) => a !== '--yes')].map(word).join(' ');
+    const r = spawnAtTerminal(command, { typed: Array(4).fill('APPLY\n'), env, cwd: process.cwd() });
+    const out = (r.stdout ?? '').replace(/\r\n/g, '\n');
+    return { status: r.status, stdout: out, stderr: out };
+  }
   const result = spawnSync('bash', [SCRIPT, ...args], {
     cwd: process.cwd(),
     encoding: 'utf-8',
     input: '',
-    env: {
-      ...process.env,
-      ...NO_AWS_CREDENTIALS,
-      ROTATE_KEY_AWS_BIN: awsStub(stubOpts),
-    },
+    env,
     ...SPAWN_GUARD,
   });
   return {

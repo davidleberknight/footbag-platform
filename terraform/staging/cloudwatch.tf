@@ -7,11 +7,13 @@
 # vs 30): staging logs are rehearsal diagnostics with no forensic value, and
 # the shorter windows keep the standing cost of the staging stack down.
 
+# Parity: differs: aws_cloudwatch_log_group.app retention_in_days: production keeps its logs longer; staging's are rehearsal output
 resource "aws_cloudwatch_log_group" "app" {
   name              = "/footbag/${var.environment}/app"
   retention_in_days = 30
 }
 
+# Parity: differs: aws_cloudwatch_log_group.nginx retention_in_days: production keeps its logs longer; staging's are rehearsal output
 resource "aws_cloudwatch_log_group" "nginx" {
   name              = "/footbag/${var.environment}/nginx"
   retention_in_days = 14
@@ -36,6 +38,7 @@ resource "aws_cloudwatch_log_group" "nginx" {
 # the platform has lost every administrator. The production behaviour is proved
 # on production itself: before its first administrator claims the bootstrap
 # token, the sweep logs this line and production's error alarm fires.
+# Parity: differs: aws_cloudwatch_log_metric_filter.app_errors pattern: staging's routine rebuilds leave no administrator, so the sweep's admin.none_left line is excluded there; proved on production before its first administrator claims the bootstrap token
 
 resource "aws_cloudwatch_log_metric_filter" "app_errors" {
   name           = "${local.prefix}-app-errors"
@@ -84,6 +87,7 @@ resource "aws_cloudwatch_metric_alarm" "app_errors" {
 # CWAgent namespace it has used since install, because it is the only host
 # publishing there and moving it means re-installing the agent on a working
 # environment; it moves at the next re-install.
+# Parity: differs: aws_cloudwatch_metric_alarm.* namespace: staging's agent metrics stay in bare CWAgent until its next agent re-install; production's are in CWAgent/production
 #
 # Missing data is reportable here, not good news. All three metrics arrive every
 # 60 seconds from a service that should always be running, so their absence means
@@ -240,6 +244,7 @@ resource "aws_cloudwatch_metric_alarm" "db_backup_promotion" {
 # or running S3 Batch Replication to clear the backlog.
 
 locals {
+  # Parity: differs: local.replicated_buckets value: production alone keeps the locked hourly and daily history and the legacy mirror backup; proved on production by scripts/verify-replication.sh
   replicated_buckets = var.enable_replication_alarm ? merge(
     {
       "snapshots-routine" = {
@@ -354,8 +359,8 @@ resource "aws_cloudwatch_metric_alarm" "replication_failed" {
   threshold           = 0
   treat_missing_data  = "notBreaching" # no operations is the normal quiet state
   alarm_description   = "S3 replication failed for one or more ${each.key} objects; they will not retry on their own"
-  alarm_actions       = [aws_sns_topic.alarms.arn]
-  ok_actions          = [aws_sns_topic.alarms.arn]
+  alarm_actions       = local.critical_alarm_actions
+  ok_actions          = local.critical_alarm_actions
 
   dimensions = {
     SourceBucket      = each.value.source
@@ -425,6 +430,7 @@ resource "aws_cloudwatch_metric_alarm" "snapshot_routine_replication_latency_us_
   }
 }
 
+# Parity: differs: aws_cloudwatch_metric_alarm.cloudfront_5xx count: the cutover notice is production's alone; the alarm is off while the notice holds the site, proved on production at the cutover
 resource "aws_cloudwatch_metric_alarm" "cloudfront_5xx" {
   count               = var.enable_cloudfront ? 1 : 0
   alarm_name          = "${local.prefix}-cloudfront-5xx"
@@ -447,7 +453,7 @@ resource "aws_cloudwatch_metric_alarm" "cloudfront_5xx" {
   ok_actions = local.critical_alarm_actions
 
   dimensions = {
-    DistributionId = var.enable_cloudfront ? aws_cloudfront_distribution.main[0].id : ""
+    DistributionId = aws_cloudfront_distribution.main[0].id
     Region         = "Global"
   }
 }
@@ -755,23 +761,78 @@ resource "aws_cloudwatch_metric_alarm" "origin_spike" {
   }
 }
 
+# The successful-sign-in count, the metric production's zero-logins cutover
+# alarm reads. Declared here too, so a staging sign-in proves the filter matches
+# the line the login controller writes before production's cutover depends on it.
+resource "aws_cloudwatch_log_metric_filter" "login_success" {
+  name           = "${local.prefix}-login-success"
+  log_group_name = aws_cloudwatch_log_group.app.name
+  pattern        = "{ $.msg = \"auth.login_success\" }"
+  metric_transformation {
+    namespace     = "Footbag/${var.environment}"
+    name          = "LoginSuccessCount"
+    value         = "1"
+    default_value = "0"
+  }
+}
+
 # ── Production-only monitoring, intentionally absent here ─────────────────────
-# Three monitoring resources exist in production and not in staging, by design,
+# These monitoring resources exist in production and not in staging, by design,
 # so this divergence is asserted rather than silent:
-#   - the zero-logins cutover alarm and its metric filter: they watch the
-#     production DNS-cutover window for a login blackout; staging has no cutover.
-#   - the ACM certificate-expiry alarm: staging serves no custom-domain
-#     certificate, so there is no expiry to watch.
-#   - the us-east-1 alarms SNS topic and subscription: they exist only to carry
-#     the global (us-east-1) certificate alarm above, which staging does not have.
+#   - the zero-logins cutover alarm: it watches the production DNS-cutover
+#     window for a login blackout; staging has no cutover. Its metric filter is
+#     declared above, so the count it reads is proved on staging.
+#   - the two ACM certificate-expiry alarms: staging serves on its default
+#     CloudFront name, so production's certificate is not here, and the archive
+#     certificate this tree declares exists only behind
+#     enable_archive_custom_domain, which stays off because staging attaches no
+#     custom domain. There is no expiry to watch.
+#   - the account's estimated-charges alarm and the monthly budget: billing is
+#     account-wide and both environments share one account, so one alarm and
+#     one budget, on production's topic, cover both.
+# Parity: production only: aws_cloudwatch_metric_alarm.cutover_zero_logins
+# Parity: production only: aws_cloudwatch_metric_alarm.acm_cert_expiry
+# Parity: production only: aws_cloudwatch_metric_alarm.acm_archive_cert_expiry
+# Parity: production only: aws_cloudwatch_metric_alarm.estimated_charges
+# Parity: production only: aws_budgets_budget.monthly_cost
 #
 # The trail-derived security and audit alarms, the break-glass host-access
 # alarm among them, are also declared in production only: the trail is
 # account-global and production's alarms read its log group, so a call made
-# against staging raises them there. They are proved on staging by
+# against staging raises them there. The trail itself, its bucket and log
+# group, and the role that delivers to the log group are production's for the
+# same reason. They are proved on staging by
 # staging-origin triggers: scripts/prove-audit-alarms.sh, and
-# scripts/host-break-glass.sh --drill --target staging. The exceptions are
-# the two backup alarms, backup-protection-changed and backup-access-changed,
+# scripts/host-break-glass.sh --drill --target staging.
+#
+# The alarm topic holding no customer key, with its policy and subscriptions,
+# serves only two of those trail-derived alarms, so it is production's too and
+# is proved with them.
+# Parity: production only: aws_sns_topic.alarms_keyless, aws_sns_topic_policy.alarms_keyless
+# Parity: production only: aws_sns_topic_subscription.alarm_email_keyless, aws_sns_topic_subscription.alarm_ops_alert_keyless
+# Parity: production only: aws_cloudtrail.main, aws_cloudwatch_log_group.cloudtrail
+# Parity: production only: aws_iam_role.cloudtrail_logs, aws_iam_role_policy.cloudtrail_logs
+# Parity: production only: aws_s3_bucket.cloudtrail, aws_s3_bucket_policy.cloudtrail
+# Parity: production only: aws_s3_bucket_public_access_block.cloudtrail
+# Parity: production only: aws_s3_bucket_versioning.cloudtrail
+# Parity: production only: aws_s3_bucket_server_side_encryption_configuration.cloudtrail
+# Parity: production only: aws_s3_bucket_lifecycle_configuration.cloudtrail
+# Parity: production only: Sid AWSCloudTrailAclCheck, Sid AWSCloudTrailWrite, Sid DenyObjectDeletion
+# Parity: production only: aws_cloudwatch_log_metric_filter.root_account_used
+# Parity: production only: aws_cloudwatch_metric_alarm.root_account_used
+# Parity: production only: aws_cloudwatch_log_metric_filter.break_glass_host_access
+# Parity: production only: aws_cloudwatch_metric_alarm.break_glass_host_access
+# Parity: production only: aws_cloudwatch_log_metric_filter.ssm_access_denied
+# Parity: production only: aws_cloudwatch_metric_alarm.ssm_access_denied
+# Parity: production only: aws_cloudwatch_log_metric_filter.kms_errors
+# Parity: production only: aws_cloudwatch_metric_alarm.kms_errors
+# Parity: production only: aws_cloudwatch_log_metric_filter.console_auth_failure
+# Parity: production only: aws_cloudwatch_metric_alarm.console_auth_failure
+# Parity: production only: aws_cloudwatch_log_metric_filter.audit, aws_cloudwatch_metric_alarm.audit
+# Parity: production only: aws_cloudwatch_log_metric_filter.host_key_off_host
+# Parity: production only: aws_cloudwatch_metric_alarm.host_key_off_host
+# The exceptions are the two backup alarms, backup-protection-changed and
+# backup-access-changed,
 # which name production's backup buckets and their sources only: staging's
 # buckets hold rebuildable test data, and every staging apply that touches
 # them would otherwise raise them. prove-audit-alarms.sh proves them by
@@ -781,6 +842,7 @@ resource "aws_cloudwatch_metric_alarm" "origin_spike" {
 
 # ── Dashboard ─────────────────────────────────────────────────────────────────
 
+# Parity: differs: aws_cloudwatch_dashboard.main dashboard_body: staging's agent metrics stay in bare CWAgent until its next agent re-install
 resource "aws_cloudwatch_dashboard" "main" {
   dashboard_name = local.prefix
 

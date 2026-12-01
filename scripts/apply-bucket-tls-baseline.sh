@@ -77,6 +77,11 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # operator script prompts the same way.
 # shellcheck source=lib/host-env-remote.sh
 source "${REPO_ROOT}/scripts/lib/host-env-remote.sh"
+# The refusal of a plan that deletes or replaces the web instance, the same one
+# scripts/terraform-apply.sh applies, since this script applies the staging and
+# production trees from a saved plan of its own.
+# shellcheck source=lib/terraform-instance-guard.sh
+source "${REPO_ROOT}/scripts/lib/terraform-instance-guard.sh"
 
 TF_BIN="${TERRAFORM_APPLY_BIN:-terraform}"
 if [[ -n "${TERRAFORM_APPLY_BIN:-}" ]]; then
@@ -110,6 +115,14 @@ while [[ $# -gt 0 ]]; do
     *) echo "ERROR: unknown argument '$1'" >&2; usage 2 ;;
   esac
 done
+
+# Every real run applies the production and shared trees, so --yes, which
+# would answer their typed APPLY in advance, is refused; a dry run applies
+# nothing.
+if [[ "$ASSUME_YES" == "yes" ]] && (( ! DRY_RUN )); then
+  echo "ERROR: --yes does not carry a production change; it asks at the terminal every time." >&2
+  exit 2
+fi
 
 if [[ ! "$FROM_STEP" =~ ^[1-4]$ ]]; then
   echo "ERROR: --from-step takes a step number from 1 to 4 (got '$FROM_STEP')." >&2
@@ -339,6 +352,33 @@ for s in doc.get("Statement", []):
   return 0
 }
 
+# The web instance's disk holds what no backup carries, so a plan that deletes or
+# replaces it is refused before the confirmation, and a plan that cannot be read
+# is refused rather than assumed safe. This baseline never replaces the
+# instance, so no replacement route applies here.
+gate_web_instance() {
+  local plan_file="$1" tf_dir="$2" label="$3" plan_json
+  [[ "$label" == "shared" ]] && return 0
+  if ! plan_json="$("$TF_BIN" -chdir="$tf_dir" show -json "$plan_file" 2>&1)"; then
+    echo "" >&2
+    echo "REFUSING: could not read the ${label} plan as JSON, so it could not be" >&2
+    echo "  checked for a change to the web instance. Nothing was applied." >&2
+    return 1
+  fi
+  if ! tfig_instance_deletes "aws_lightsail_instance.web" "$plan_json"; then
+    echo "" >&2
+    echo "REFUSING: ${TFIG_ERROR} Nothing was applied." >&2
+    return 1
+  fi
+  if ! tfig_refuse_instance_change "aws_lightsail_instance.web" "$TFIG_DELETES" "" "$label"; then
+    echo "" >&2
+    echo "REFUSING: ${TFIG_REFUSAL}" >&2
+    printf '%s\n' "$TFIG_REFUSAL_DETAIL" >&2
+    return 1
+  fi
+  return 0
+}
+
 plan_and_apply() {
   # Anchored to the checkout rather than to the caller's directory, for the reason
   # the deploy family now anchors everything: a relative tree name means the run
@@ -354,6 +394,7 @@ plan_and_apply() {
   fi
 
   gate_session_secret "$TF_PLAN" "$tf_dir" || return 1
+  gate_web_instance "$TF_PLAN" "$tf_dir" "$label" || return 1
 
   echo ""
   echo "Read the plan above before answering. It covers the whole ${label} tree, not"

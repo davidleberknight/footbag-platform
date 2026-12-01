@@ -27,6 +27,10 @@ import { SPAWN_GUARD } from '../fixtures/spawnGuard';
 import { spawnAtTerminal } from '../fixtures/ptySession';
 import { createScratchDir } from '../fixtures/scratchDir';
 import { awsIdentityStubEnv } from '../fixtures/awsIdentityStub';
+import { requireToolInCI } from '../fixtures/toolAvailability';
+import { hostIdentityAnswer } from '../fixtures/hostIdentityStub';
+
+const HAVE_SQLITE3 = requireToolInCI('sqlite3');
 
 const SCRIPT = join(process.cwd(), 'scripts/ses-sender-cutover.sh');
 const INTERIM = 'noreply@footbaghalloffame.net';
@@ -80,8 +84,17 @@ interface World {
   converged?: string | null;
   /** The current time the run sees, in epoch seconds. */
   now?: number;
+  /** The firewall check's verdict on this workstation's address; covered by default. */
+  egress?: 'covered' | 'uncovered' | 'unknown';
   /** What the public resolver names as footbag.org's nameservers. */
   delegatedNs?: string[];
+  /**
+   * What the host database answers for queued mail and active mailing lists
+   * still naming a sender outside footbag.org; none of either by default.
+   */
+  offDomain?: { rows: number; lists: number };
+  /** The host's database read fails, with this message on stderr. */
+  offDomainReadFails?: string;
 }
 
 /** The Route 53 zone's own nameservers, as Terraform's output lists them. */
@@ -139,8 +152,24 @@ function world(w: World): NodeJS.ProcessEnv {
     }),
   );
 
-  // The account the alias connects as is what picks the credential file.
-  stub('ssh', 'if [[ "${1:-}" == "-G" ]]; then echo "hostname 198.51.100.9"; echo "user footbag"; exit 0; fi\nexit 1');
+  // The account the alias connects as is what picks the credential file. Any
+  // other call is the run's one privileged session, the off-domain sender
+  // count: it takes the password line as sudo would, drains the rest, and
+  // answers from the world.
+  const off = w.offDomain ?? { rows: 0, lists: 0 };
+  stub('ssh', [
+    hostIdentityAnswer(),
+    'if [[ "${1:-}" == "-G" ]]; then echo "hostname 198.51.100.9"; echo "user footbag"; exit 0; fi',
+    'IFS= read -r _password || true',
+    'cat > /dev/null',
+    log('ssh-off-domain-count'),
+    w.offDomainReadFails !== undefined
+      ? `echo ${JSON.stringify(w.offDomainReadFails)} >&2; exit 1`
+      : `printf 'OFF_DOMAIN_ROWS=%s\\nOFF_DOMAIN_LISTS=%s\\n' ${off.rows} ${off.lists}`,
+  ].join('\n'));
+  const pin = join(dir, 'known_hosts');
+  writeFileSync(pin, '[198.51.100.9]:22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKE\n');
+  chmodSync(pin, 0o600);
   const aws = stub(
     'aws',
     [
@@ -260,13 +289,14 @@ function world(w: World): NodeJS.ProcessEnv {
     ...awsIdentityStubEnv(dir),
     PATH: `${pathFront}:${process.env.PATH ?? ''}`,
     HOME: home,
+    FOOTBAG_KNOWN_HOSTS: join(dir, 'known_hosts'),
     SENDER_CUTOVER_AWS_BIN: aws,
     SENDER_CUTOVER_TF_BIN: tf,
     SENDER_CUTOVER_PAUSE_CMD: pause,
     SENDER_CUTOVER_DEPLOY_CMD: deploy,
     SENDER_CUTOVER_VERIFY_HOST_ENV_CMD: verifyHost,
     SENDER_CUTOVER_VERIFY_EMAIL_CMD: verifyEmail,
-    SENDER_CUTOVER_EGRESS_CHECK: 'covered',
+    SENDER_CUTOVER_EGRESS_CHECK: w.egress ?? 'covered',
     SENDER_CUTOVER_TFVARS: tfvars,
     SENDER_CUTOVER_DIG_BIN: dig,
     SENDER_CUTOVER_LOG: cutoverLog,
@@ -331,6 +361,7 @@ describe('ses-sender-cutover.sh: a full move', () => {
       'deploy -k',
       'verify-host-env',
       'verify-email',
+      'ssh-off-domain-count',
       'pause --resume',
     ]);
     expect(r.outbox).toBe('DRAINING');
@@ -488,6 +519,30 @@ describe('ses-sender-cutover.sh: the plan, and where a stop leaves the outbox', 
 
   // Defect caught: a failure after the identity was destroyed resumes the
   // outbox, and every queued message is refused at the drain as the old sender.
+  // Defect caught: the resume let queued mail and lists still stamped with the
+  // retired interim sender drain, and every one failed at send, because only
+  // the domain identity exists after the retirement.
+  it('keeps the outbox paused while queued mail or a list still names a sender outside the domain', () => {
+    for (const offDomain of [{ rows: 3, lists: 0 }, { rows: 0, lists: 1 }]) {
+      rmSync(calls, { force: true });
+      writeFileSync(tfvars, TFVARS_BEFORE);
+      const r = run({ offDomain });
+      expect(r.status, r.out).not.toBe(0);
+      expect(sequence(r.calls)).not.toContain('pause --resume');
+      expect(r.outbox).toBe('PAUSED');
+      expect(r.out).toContain(`${offDomain.rows} queued messages and ${offDomain.lists} mailing lists still name the retired sender`);
+      expect(r.out).toContain('--from-step 6');
+    }
+  });
+
+  // Defect caught: a host read that failed was taken as "nothing pending".
+  it('keeps the outbox paused when the host database cannot be read', () => {
+    const r = run({ offDomainReadFails: 'sqlite3: unable to open database file' });
+    expect(r.status, r.out).not.toBe(0);
+    expect(r.outbox).toBe('PAUSED');
+    expect(r.out).toContain('unable to open database file');
+  });
+
   it('leaves the outbox paused when a step after the apply fails, and names the resume point', () => {
     const r = run({ deployFails: true });
     expect(r.status).not.toBe(0);
@@ -506,6 +561,23 @@ describe('ses-sender-cutover.sh: the plan, and where a stop leaves the outbox', 
     expect(partial.out).toContain('LEFT PAUSED');
   });
 
+  // Defect caught: a typed APPLY standing in for a firewall that does not admit
+  // this workstation, or that the run could not read, so the deploy cannot
+  // connect and strands the run part-way through its remote half.
+  it('refuses the deploy, whatever is typed, unless the firewall admits this address', () => {
+    for (const egress of ['uncovered', 'unknown'] as const) {
+      const r = run({ egress }, [], ['APPLY', 'APPLY', 'APPLY']);
+      expect(r.status, r.out).not.toBe(0);
+      expect(sequence(r.calls)).not.toContain('deploy -k');
+      expect(r.out).toMatch(egress === 'unknown' ? /could not be read/ : /not on the allow-list/);
+      expect(r.out).toContain('authorize-operator-address.sh');
+      expect(r.out).not.toMatch(/if this address is covered/);
+      expect(r.out).toContain('--from-step 4');
+      rmSync(calls, { force: true });
+      writeFileSync(tfvars, TFVARS_BEFORE);
+    }
+  });
+
   // Defect caught: a resumed run trusts an earlier run's pause, or redoes the
   // one-way apply instead of carrying on from where it stopped.
   it('resumes from a later step, re-checking the pause and never re-applying', () => {
@@ -513,7 +585,7 @@ describe('ses-sender-cutover.sh: the plan, and where a stop leaves the outbox', 
       .replace(`  "${INTERIM}",`, `  "${CANONICAL}",`) + 'ses_sender_on_domain_identity = true\n');
     const r = run({ outbox: 'PAUSED', stateSender: CANONICAL }, ['--from-step', '4'], []);
     expect(r.status, r.out).toBe(0);
-    expect(sequence(r.calls)).toEqual(['pause --status', 'deploy -k', 'verify-host-env', 'verify-email', 'pause --resume']);
+    expect(sequence(r.calls)).toEqual(['pause --status', 'deploy -k', 'verify-host-env', 'verify-email', 'ssh-off-domain-count', 'pause --resume']);
 
     // The same resume finding the outbox draining pauses it before deploying.
     rmSync(calls, { force: true });
@@ -532,7 +604,8 @@ describe('ses-sender-cutover.sh: the plan, and where a stop leaves the outbox', 
     const r = run({ outbox: 'PAUSED', stateSender: CANONICAL, plan: [] }, ['--from-step', '2'], []);
     expect(r.status, r.out).toBe(0);
     expect(sequence(r.calls)).toEqual([
-      'pause --status', 'terraform plan', 'terraform show', 'deploy -k', 'verify-host-env', 'verify-email', 'pause --resume',
+      'pause --status', 'terraform plan', 'terraform show', 'deploy -k', 'verify-host-env', 'verify-email',
+      'ssh-off-domain-count', 'pause --resume',
     ]);
     expect(r.out).toContain('the retirement was already applied');
 
@@ -681,5 +754,45 @@ describe('ses-sender-cutover.sh: arguments', () => {
     expect(res.status, res.stderr).toBe(0);
     expect(existsSync(calls)).toBe(false);
     expect(readFileSync(tfvars, 'utf-8')).toBe(TFVARS_BEFORE);
+  });
+});
+
+describe('ses-sender-cutover.sh: the host count of mail by sender, run through the shipped half', () => {
+  // Defect caught: the count missed rows that fail at send (an off-domain
+  // sender in another case, or one on a look-alike domain), or counted rows
+  // that send fine (an address on the domain, the default sender, mail
+  // already sent, an archived list), so the resume was refused for nothing or
+  // let failing mail through.
+  it.skipIf(!HAVE_SQLITE3)('counts only pending mail and active lists naming a sender outside the domain', () => {
+    const text = readFileSync(SCRIPT, 'utf-8');
+    const open = "cat <<'OFF_DOMAIN_HALF'\n";
+    const start = text.indexOf(open);
+    const end = text.indexOf('\nOFF_DOMAIN_HALF\n', start);
+    expect(start, 'the shipped half was not found').toBeGreaterThan(-1);
+    const half = text.slice(start + open.length, end + 1);
+    const db = join(dir, 'host.db');
+    // The two tables the half reads, with only the columns it reads.
+    const made = spawnSync('sqlite3', [db, [
+      'CREATE TABLE outbox_emails (status TEXT, from_identity TEXT);',
+      'CREATE TABLE mailing_lists (status TEXT, from_identity TEXT);',
+      "INSERT INTO outbox_emails VALUES ('pending', 'noreply@footbaghalloffame.net'),",
+      "  ('pending', 'NoReply@FootbagHallOfFame.net'), ('pending', 'x@footbag.org.invalid'),",
+      "  ('pending', 'x@notfootbag.org'),",
+      "  ('pending', 'noreply@footbag.org'), ('pending', 'Announce@Footbag.org'), ('pending', NULL),",
+      "  ('sent', 'noreply@footbaghalloffame.net'), ('failed', 'noreply@footbaghalloffame.net');",
+      "INSERT INTO mailing_lists VALUES ('active', 'noreply@footbaghalloffame.net'),",
+      "  ('active', 'announce@footbag.org'), ('active', NULL), ('archived', 'old@example.net');",
+    ].join('\n')], { encoding: 'utf-8', ...SPAWN_GUARD });
+    expect(made.status, made.stderr).toBe(0);
+    const r = spawnSync('bash', ['-c', `DB_FILE=${JSON.stringify(db)}\nDOMAIN=footbag.org\n${half}`], {
+      encoding: 'utf-8',
+      ...SPAWN_GUARD,
+    });
+    expect(r.status, r.stderr).toBe(0);
+    // Four pending rows send as something other than footbag.org: the interim
+    // address, the same in another case, a look-alike domain that begins with
+    // footbag.org but is not it, and one that ends in footbag.org but is not it.
+    expect(r.stdout).toContain('OFF_DOMAIN_ROWS=4\n');
+    expect(r.stdout).toContain('OFF_DOMAIN_LISTS=1\n');
   });
 });

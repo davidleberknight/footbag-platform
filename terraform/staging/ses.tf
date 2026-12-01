@@ -11,6 +11,7 @@
 # host environment and its checks read it from this tree's output.
 # =============================================================================
 
+# Parity: differs: variable.ses_sender_identity description: production's names its move onto the domain identity, a flag staging, whose mail adapter is stubbed, does not carry
 variable "ses_sender_identity" {
   description = <<-EOT
     SES-verified sender email address used as the From: header for outbound
@@ -25,7 +26,7 @@ variable "ses_sender_identity" {
   # outbound mail tries to use it.
   validation {
     condition     = !startswith(var.ses_sender_identity, "TODO-") && var.ses_sender_identity != ""
-    error_message = "ses_sender_identity must be a real verified sender address; a TODO- placeholder is rejected."
+    error_message = "ses_sender_identity must be a real verified sender address; the terraform.tfvars.example placeholder (TODO-...) is rejected."
   }
 }
 
@@ -45,6 +46,10 @@ variable "ses_sender_identity" {
 # real domain in a hosted zone, and staging attaches no custom domain at all. It
 # serves on its unpublished default CloudFront name, so there is no domain here to
 # authenticate and no zone to publish the proving records into.
+# Parity: production only: aws_ses_email_identity.sender, aws_ses_domain_identity.main
+# Parity: production only: aws_ses_domain_identity_verification.main, aws_ses_domain_dkim.main
+# Parity: production only: aws_ses_domain_mail_from.main, aws_ses_identity_notification_topic.*
+# Parity: production only: aws_sesv2_email_identity_feedback_attributes.domain
 #
 # Detaching them is what the blocks below do, and it is deliberately not the same
 # as declaring them and switching them off: a declared-but-off resource plans a

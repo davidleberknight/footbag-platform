@@ -36,10 +36,11 @@
 #
 # Drill mode (--drill) does steps 1, 2, 4, 5 and 7, then waits for the alarm's
 # own history, since this run began, to show ALARM and then OK; waits for the
-# listing to show this run's mint under its application id; and asks whether
-# the alarm email arrived and whether production's admin dashboard raised and
-# then cleared the platform alarm: the alarm feeds production's alarm topic
-# whichever host the drill targets, so staging's dashboard never shows it.
+# listing to show this run's mint under its application id; proves from AWS's
+# records that the ALARM and the OK notice were delivered; and names the read of
+# production's own record of the alarm raising and clearing: the alarm feeds
+# production's alarm topic whichever host the drill targets, so staging's
+# dashboard never shows it.
 #
 # The alarm is footbag-production-break-glass-host-access in us-east-1. It is a
 # production alarm even when the target is staging, because the trail it reads
@@ -144,7 +145,7 @@ PLAN
      fingerprint every authorized_keys before and after
   5  wait for ${ALARM_NAME} to show ALARM then OK in its
      history, and for the listing to attribute this run's mint
-  6  ask whether the alarm email arrived and the dashboard alarm cleared
+  6  prove from AWS's records that both notices were delivered
 PLAN
   else
     cat <<PLAN
@@ -181,6 +182,10 @@ source "${REPO_ROOT}/scripts/lib/aws-identity.sh"
 source "${REPO_ROOT}/scripts/lib/terraform-output.sh"
 # shellcheck source=lib/host-access-mint.sh
 source "${REPO_ROOT}/scripts/lib/host-access-mint.sh"
+# The drill's notices are read through the same AWS CLI as its other calls.
+ALARM_NOTICE_AWS_BIN="$AWS_BIN"
+# shellcheck source=lib/alarm-notice.sh
+source "${REPO_ROOT}/scripts/lib/alarm-notice.sh"
 
 STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 STARTED_EPOCH="$(date -u -d "$STARTED" +%s)"
@@ -507,36 +512,42 @@ if [[ "$MODE" == drill ]]; then
     cr_error "the listing did not show this run's mint on ${INSTANCE} under ${APP_ID} within ${WAIT_MINUTES} minutes"
   fi
 
-  # Delivery to a mailbox and what the admin dashboard showed are outside AWS's
-  # reach from here, so the operator attests to them.
-  if [[ "$ASSUME_YES" != "yes" ]] && terminal_present; then
-    {
-      echo ""
-      echo "This drill raised ${ALARM_NAME}, the account-wide break-glass alarm that"
-      echo "production's alarm topic carries, whichever host was drilled. Check the"
-      echo "operations mailbox: AWS Notifications sends two emails, one with a subject"
-      echo "starting 'ALARM: \"${ALARM_NAME}\"' and, once it clears, one starting"
-      echo "'OK: \"${ALARM_NAME}\"'. Then open production's /admin/alarms, signed in"
-      echo "as an admin: it lists the alarm while it fires and nothing once it clears."
-      echo "A no to either is recorded as an error in this run's report."
-    } > /dev/tty
-  fi
-  for question in \
-      "the alarm email for ${ALARM_NAME} arrive" \
-      "production's admin dashboard (/admin/alarms) raise and then clear the platform alarm"; do
-    if [[ "$ASSUME_YES" == "yes" ]] || ! terminal_present; then
-      cr_unproved "did ${question} (not asked: no terminal)"
-      continue
-    fi
-    tty_discard_pending
-    printf 'Did %s? (yes/no): ' "$question" > /dev/tty
-    answer=""; read -r answer < /dev/tty || answer=""
-    if [[ "$answer" == "yes" ]]; then
-      cr_proved "did ${question}: yes (operator attested)"
+  # The notices are proved from AWS's own records: an Action item, succeeded,
+  # for the change to ALARM and for the return to OK, published to every topic
+  # the alarm names, and no failed notification on those topics since the run
+  # began. SNS counts deliveries a few minutes behind, so a topic it has not
+  # counted yet is read again until the wait is over.
+  if [[ "$alarm_state" == cleared ]]; then
+    notice_topics=()
+    if ! an_change_notified "$ALARM_NAME" us-east-1 "$STARTED" ALARM; then
+      cr_error "$AN_REASON"
     else
-      cr_error "the operator did not confirm: did ${question}?"
+      notice_topics=("${AN_TOPICS[@]}")
+      if ! an_change_notified "$ALARM_NAME" us-east-1 "$(( AN_AT + 1 ))" OK; then
+        cr_error "$AN_REASON"
+        notice_topics=()
+      else
+        mapfile -t notice_topics < <(printf '%s\n' "${notice_topics[@]}" "${AN_TOPICS[@]}" | awk 'NF && !seen[$0]++')
+        for topic in "${notice_topics[@]}"; do
+          cr_proved "AWS delivered the ALARM and the OK notice for ${ALARM_NAME} to ${topic}"
+        done
+      fi
     fi
-  done
+    for topic in "${notice_topics[@]+"${notice_topics[@]}"}"; do
+      while ! an_topic_clean "$topic" "$STARTED" published; do
+        if [[ "$AN_REASON" == "SNS has not yet counted"* ]] && (( $(date +%s) < deadline )); then
+          sleep "$POLL_SECONDS"
+          continue
+        fi
+        cr_error "$AN_REASON"
+        break
+      done
+    done
+  fi
+  echo ""
+  echo "Next: the site's own record of the alarm raising and clearing:"
+  echo "  bash scripts/host-diagnostics.sh --target production \\"
+  echo "    alarm-events --since ${STARTED} --alarm ${ALARM_NAME}"
 fi
 
 echo ""

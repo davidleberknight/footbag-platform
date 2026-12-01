@@ -239,6 +239,28 @@ resource "aws_cloudwatch_event_target" "access_analyzer_findings_us_west_2_to_al
   arn       = aws_sns_topic.alarms_us_west_2.arn
 }
 
+# The backup region's GuardDuty detector publishes its findings to that region's
+# event bus only, so its rule sits there, with the same severity filter as the
+# account region's, and delivers to that region's topic.
+resource "aws_cloudwatch_event_rule" "guardduty_findings_us_west_2" {
+  provider    = aws.us_west_2
+  name        = "${local.prefix}-guardduty-findings-usw2"
+  description = "High and critical GuardDuty findings in the backup region, delivered to its alarm topic"
+
+  event_pattern = jsonencode({
+    source        = ["aws.guardduty"]
+    "detail-type" = ["GuardDuty Finding"]
+    detail        = { severity = [{ numeric = [">=", 7] }] }
+  })
+}
+
+resource "aws_cloudwatch_event_target" "guardduty_findings_us_west_2_to_alarms" {
+  provider  = aws.us_west_2
+  rule      = aws_cloudwatch_event_rule.guardduty_findings_us_west_2.name
+  target_id = "alarms-usw2-topic"
+  arn       = aws_sns_topic.alarms_us_west_2.arn
+}
+
 resource "aws_sns_topic_subscription" "alarm_email" {
   topic_arn = aws_sns_topic.alarms.arn
   protocol  = "email"

@@ -20,6 +20,7 @@
 # workstation raises the staging key's alarm, and its return to OK clears it.
 # =============================================================================
 
+# Parity: differs: variable.enable_container_alarms description: each tree's prose describes its own environment
 variable "enable_container_alarms" {
   description = <<-EOT
     Set to true only once the container monitor's readings have arrived for a
@@ -33,6 +34,20 @@ variable "enable_container_alarms" {
   default     = false
 }
 
+variable "enable_burst_alarm" {
+  description = <<-EOT
+    Set to true only once the host's burst monitor is publishing: a deploy
+    carrying it has installed its timer, an apply has created the instance-name
+    parameter and the read grant it needs, and BurstCapacityPercentage shows
+    datapoints in Footbag/{environment}. scripts/set-terraform-gate.sh checks
+    the metric before it flips this. Enabling earlier creates an alarm watching
+    nothing, which sits in insufficient data and raises that warning.
+  EOT
+  type        = bool
+  default     = false
+}
+
+# Parity: differs: variable.rate_limit_refusal_alarm_threshold description: each tree's prose describes its own environment
 variable "rate_limit_refusal_alarm_threshold" {
   description = "Rate-limit refusals in 15 minutes above which the refusal-volume warning fires. Production's figure is set from what staging shows under ordinary use."
   type        = number
@@ -46,6 +61,7 @@ locals {
   # and contained (docker-compose.prod.yml, the image service). Production
   # watches all four, and its image memory alarms are proved on production by
   # firing them with scripts/send-test-alarm.sh in the production sitting.
+  # Parity: differs: local.container_memory_services value: staging's scaled-down image worker is left out of the memory alarms; production's are proved by scripts/send-test-alarm.sh in the production sitting
   container_services        = ["nginx", "web", "worker", "image"]
   container_memory_services = ["nginx", "web", "worker"]
 }
@@ -214,6 +230,38 @@ resource "aws_cloudwatch_metric_alarm" "high_memory_warning" {
   insufficient_data_actions = local.warning_alarm_actions
 }
 
+# ── Host CPU burst capacity ─────────────────────────────────────────────────
+# A Lightsail host runs at its baseline CPU once its burst allowance is spent,
+# where pages slow and heavy jobs crawl and time out. Lightsail reports the
+# allowance only through its own API, so the host's burst monitor
+# (scripts/burst-monitor.sh) republishes it here every five minutes, at the
+# grain Lightsail reports. A warning, not a page: a spent allowance degrades the
+# site rather than stopping it, and it refills while the host idles. The
+# threshold warns well before the allowance reaches zero, leaving time to hold
+# back a heavy step; like every threshold it moves if it proves noisy. Two
+# five-minute periods keep one busy moment from raising it. The lowest reading
+# in each period is the one judged, since a dip is what the host felt. A missing
+# reading means the monitor did not run, which this alarm does not claim to
+# know about, so the state is held rather than moved; a host that is down
+# raises its own alarms.
+
+resource "aws_cloudwatch_metric_alarm" "burst_capacity_low" {
+  count                     = var.enable_burst_alarm ? 1 : 0
+  alarm_name                = "${local.prefix}-burst-capacity-low"
+  comparison_operator       = "LessThanThreshold"
+  evaluation_periods        = 2
+  metric_name               = "BurstCapacityPercentage"
+  namespace                 = "Footbag/${var.environment}"
+  period                    = 300
+  statistic                 = "Minimum"
+  threshold                 = 20
+  treat_missing_data        = "missing"
+  alarm_description         = "The host's CPU burst capacity has been below 20% for 10 minutes; once it is spent the host runs at its baseline CPU."
+  alarm_actions             = local.warning_alarm_actions
+  ok_actions                = local.warning_alarm_actions
+  insufficient_data_actions = local.warning_alarm_actions
+}
+
 # ── Rate-limit refusals ─────────────────────────────────────────────────────
 
 resource "aws_cloudwatch_log_metric_filter" "rate_limit_refused" {
@@ -248,6 +296,9 @@ resource "aws_cloudwatch_metric_alarm" "rate_limit_refusals" {
 # The media-prefix and archive edge functions, the same pair per function as
 # production. Staging carries no apex-redirect function, because it serves on
 # its default CloudFront name with no apex to redirect.
+# Parity: production only: aws_cloudfront_function.apex_redirect
+# Parity: production only: aws_cloudwatch_metric_alarm.cf_function_validation_errors_apex
+# Parity: production only: aws_cloudwatch_metric_alarm.cf_function_execution_errors_apex
 
 resource "aws_cloudwatch_metric_alarm" "cf_function_validation_errors_media" {
   count                     = var.enable_cloudfront ? 1 : 0
@@ -340,6 +391,7 @@ resource "aws_cloudwatch_metric_alarm" "cf_function_execution_errors_archive" {
 # ── Availability from outside ───────────────────────────────────────────────
 # Staging has no cutover notice, so the check follows the distribution alone.
 
+# Parity: differs: aws_route53_health_check.site_ready count: the cutover notice is production's alone; the alarm is off while the notice holds the site, proved on production at the cutover
 resource "aws_route53_health_check" "site_ready" {
   count             = var.enable_cloudfront ? 1 : 0
   fqdn              = aws_cloudfront_distribution.main[0].domain_name
@@ -355,6 +407,7 @@ resource "aws_route53_health_check" "site_ready" {
   }
 }
 
+# Parity: differs: aws_cloudwatch_metric_alarm.site_unavailable count: the cutover notice is production's alone; the alarm is off while the notice holds the site, proved on production at the cutover
 resource "aws_cloudwatch_metric_alarm" "site_unavailable" {
   count                     = var.enable_cloudfront ? 1 : 0
   alarm_name                = "${local.prefix}-site-unavailable"

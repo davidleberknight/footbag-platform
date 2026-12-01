@@ -3,7 +3,10 @@
 #
 # Staging serves on its unpublished default *.cloudfront.net URL and never
 # attaches a custom domain; the production tree owns the real records. This
-# file stays as the commented reference shape only (see acm.tf).
+# file stays as the commented reference shape only (see acm.tf). The zone and
+# every record in it, the mail and certificate-validation records included,
+# are production's: there is no zone here to hold them.
+# Parity: production only: aws_route53_zone.primary, aws_route53_record.*
 # =============================================================================
 
 # resource "aws_route53_record" "apex_a" {

@@ -39,14 +39,12 @@
 #      bucket's public access block to the four blocks it already reads,
 #      which changes nothing and fires footbag-production-backup-access-changed
 #   9  waits for each of the six alarms to reach ALARM and then OK in its own
-#      history after the run began, then reads both environments' alarm-topic
-#      email subscriptions in each region and asks the operator, as yes or no
-#      questions, whether the sample finding and the us-east-1 Access Analyzer
-#      finding emails reached each environment's alarm mailbox, and whether
-#      the us-west-2 finding email reached each environment's us-west-2 alarm
-#      mailbox (the -alarms-usw2 topics): one question per finding when both
-#      environments' topics email the same destinations, one per environment
-#      otherwise
+#      history after the run began, then reads from AWS, for both
+#      environments, that each finding rule (GuardDuty and Access Analyzer in
+#      us-east-1, Access Analyzer in us-west-2) handed its topic at least one
+#      finding with no failed invocation, that each alarm topic (-alarms, and
+#      -alarms-usw2 in us-west-2) counted no failed notification, and that
+#      each topic's email subscription is confirmed
 #
 # WHAT IT REFUSES TO DO.
 #
@@ -77,8 +75,8 @@
 #
 # Flags:
 #   --dry-run   State what a real run would do; read and change nothing.
-#   --yes       Accept the confirmation where no terminal is attached; the yes
-#               or no questions about the emails are then recorded as unproved.
+#   --yes       Accept the confirmation where no terminal is attached. Delivery
+#               is still proved from AWS's own records, as on a typed run.
 #
 # Test seams (CI only; operators never set these), announced on stderr when
 # set: PROVE_AUDIT_ALARMS_AWS_BIN replaces the aws CLI;
@@ -123,6 +121,13 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# Every real run changes production's account, so --yes, which would answer the
+# typed APPLY in advance, is refused; a dry run reads and changes nothing.
+if [[ "$ASSUME_YES" == "yes" ]] && (( ! DRY_RUN )); then
+  echo "ERROR: --yes does not carry a production change; it asks at the terminal every time." >&2
+  exit 2
+fi
+
 if (( DRY_RUN )); then
   cat <<'PLAN'
 Dry run. A real run would, as footbag-operator, after a typed APPLY:
@@ -137,9 +142,10 @@ Dry run. A real run would, as footbag-operator, after a typed APPLY:
   7  ask GuardDuty for one high-severity sample finding
   8  re-set footbag-production-media-dr's versioning to its current Enabled
      and its public access block to its current four blocks
-  9  wait for the six audit alarms to reach ALARM and then OK, and ask
-     whether the three finding emails reached each environment's alarm
-     mailbox, the us-west-2 one by way of the us-west-2 alarm topics
+  9  wait for the six audit alarms to reach ALARM and then OK, and read from
+     AWS that each environment's finding rules delivered their findings to
+     its alarm topics, the us-west-2 one by way of the us-west-2 alarm topics,
+     and that those topics delivered them to confirmed mailboxes
 
 Nothing was read, changed or created.
 PLAN
@@ -166,6 +172,10 @@ AWS_ERR="$(mktemp)"
 cr_cleanup rm -f "$AWS_ERR"
 aws_q() { "$AWS_BIN" "$@" 2>"$AWS_ERR"; }
 aws_err() { tr '\n' ' ' <"$AWS_ERR"; }
+# The topics' delivery counts are read through the same AWS CLI.
+ALARM_NOTICE_AWS_BIN="$AWS_BIN"
+# shellcheck source=lib/alarm-notice.sh
+source "${REPO_ROOT}/scripts/lib/alarm-notice.sh"
 
 STAMP="$(date -u +%Y%m%d%H%M%S)"
 PROBE="footbag-staging-probe-${STAMP}"
@@ -198,6 +208,16 @@ for alarm in "${AUDIT_ALARMS[@]}"; do
   found="$(aws_q cloudwatch describe-alarms --alarm-names "$alarm" \
     --query 'length(MetricAlarms)' --output text)" || cr_die "could not read alarm ${alarm}: $(aws_err)"
   [[ "$found" == "1" ]] || cr_die "alarm ${alarm} does not exist; apply the production tree first. Nothing was changed."
+done
+
+# The two alarms that report the application key disabled and the alarm path
+# changed must also notify the topic that key does not encrypt, or the change
+# they report silences them.
+for alarm in footbag-production-kms-key-disabled footbag-production-alerting-disabled; do
+  actions="$(aws_q cloudwatch describe-alarms --alarm-names "$alarm" \
+    --query 'MetricAlarms[0].AlarmActions' --output text)" || cr_die "could not read alarm ${alarm}'s actions: $(aws_err)"
+  [[ "$(tr -s '[:space:]' '\n' <<<"$actions")" == *":footbag-production-alarms-keyless"* ]] \
+    || cr_die "alarm ${alarm} does not also notify footbag-production-alarms-keyless, so a disabled application key silences it; apply the production tree first. Nothing was changed."
 done
 
 # ── Step 1: the MFA pattern, read-only ───────────────────────────────────────
@@ -376,81 +396,85 @@ else
   cr_error "the ${BACKUP_REGION} Access Analyzer did not report the public probe queue there within ${WAIT_MINUTES} minutes"
 fi
 
-# Delivery to a mailbox outside AWS is not readable from here, so the operator
-# attests to it. Both environments' alarm topics carry the finding rules, so
-# each finding is asked about at each environment's mailbox. Where the two
-# topics email exactly the same destinations there is one inbox to check, and
-# one question says so; a second would invite a second "yes" for one email.
-# The addresses are compared, never printed: the alarm mailbox is the account's
-# recovery identity and its value is held in the vault.
-#
-# The us-west-2 analyzer's findings go to each environment's -alarms-usw2
-# topic, whose destinations are read and asked about the same way.
-#
-# mailbox_destinations <topic> [--region <region>]: the sorted email endpoints
-# on that topic, one per line; empty when there are none.
-mailbox_destinations() {
-  local topic="$1" out
-  shift
-  out="$(aws_q sns list-subscriptions "$@" \
-    --query "Subscriptions[?Protocol=='email' && ends_with(TopicArn, ':${topic}')].Endpoint" \
-    --output json)" || return 1
-  jq -r '.[]' <<<"$out" | sort -u
+# Delivery is proved from AWS's records, never asked. Both environments carry
+# the finding rules, each sending to its own alarm topic: the GuardDuty and the
+# Access Analyzer rules in us-east-1 to -alarms, and the us-west-2 Access
+# Analyzer rule to -alarms-usw2. Each rule must have handed at least one finding
+# to its topic since the run began, with no failed invocation; each topic must
+# count no failed notification, email included; and each topic's mailbox must
+# be a confirmed subscription, since a pending one receives nothing. The
+# addresses are never printed: the alarm mailbox is the account's recovery
+# identity and its value is held in the vault. EventBridge and SNS count a few
+# minutes behind, so a count not yet in is read again until the wait is over.
+notice_deadline=$(( $(date +%s) + WAIT_MINUTES * 60 ))
+
+# events_sum <metric> <rule> <region>: the rule's metric summed since the run
+# began; fails on a failed read.
+events_sum() {
+  local out
+  out="$(aws_q cloudwatch get-metric-statistics --region "$3" --namespace AWS/Events --metric-name "$1" \
+    --dimensions "Name=RuleName,Value=$2" --statistics Sum --period 300 \
+    --start-time "$STARTED" --end-time "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --output json)" || return 1
+  jq -r '[.Datapoints // [] | .[].Sum] | add // 0' <<<"$out"
 }
 
-# mailbox_labels_for <topic suffix> <mailbox name> [--region <region>]: sets
-# MAILBOX_LABELS to one label when both environments' topics email the same
-# destinations, one per environment with a subscription otherwise, and records
-# an error for an environment whose topic has none.
-mailbox_labels_for() {
-  local suffix="$1" mailbox="$2" env
-  shift 2
-  local -a present=()
-  local -A dest=()
-  for env in staging production; do
-    if ! dest[$env]="$(mailbox_destinations "footbag-${env}-${suffix}" "$@")"; then
-      cr_error "could not read the footbag-${env}-${suffix} subscriptions: $(aws_err)"
-    elif [[ -z "${dest[$env]}" ]]; then
-      cr_error "footbag-${env}-${suffix} has no email subscription, so no finding email could reach the ${env} ${mailbox}"
-    else
-      present+=("$env")
-    fi
+for env in staging production; do
+  for entry in "guardduty-findings us-east-1" "access-analyzer-findings us-east-1" \
+               "access-analyzer-findings-usw2 ${BACKUP_REGION}"; do
+    read -r suffix region <<<"$entry"
+    rule="footbag-${env}-${suffix}"
+    while :; do
+      if ! delivered="$(events_sum Invocations "$rule" "$region")" \
+          || ! failed="$(events_sum FailedInvocations "$rule" "$region")"; then
+        cr_error "could not read ${rule}'s invocations in ${region}: $(aws_err)"
+        break
+      fi
+      if jq -e -n --argjson f "$failed" '$f > 0' >/dev/null; then
+        cr_error "${rule} reports ${failed} failed invocation(s) since the run began"
+        break
+      fi
+      if jq -e -n --argjson d "$delivered" '$d >= 1' >/dev/null; then
+        cr_proved "${rule} delivered ${delivered} finding(s) to its topic since the run began, none failed"
+        break
+      fi
+      if (( $(date +%s) >= notice_deadline )); then
+        cr_error "${rule} delivered no finding since the run began"
+        break
+      fi
+      sleep "$POLL_SECONDS"
+    done
   done
-  MAILBOX_LABELS=()
-  if (( ${#present[@]} == 2 )) && [[ "${dest[staging]}" == "${dest[production]}" ]]; then
-    MAILBOX_LABELS=("${mailbox} that staging and production share")
-  else
-    for env in "${present[@]}"; do MAILBOX_LABELS+=("${env} ${mailbox}"); done
-  fi
-}
 
-mailbox_labels_for alarms "alarm mailbox"
-mailbox_labels=("${MAILBOX_LABELS[@]}")
-mailbox_labels_for alarms-usw2 "${BACKUP_REGION} alarm mailbox" --region "$BACKUP_REGION"
-west_mailbox_labels=("${MAILBOX_LABELS[@]}")
-
-# ask_mailboxes <what> <label>...: asks, per label, whether the email arrived.
-ask_mailboxes() {
-  local what="$1" label answer
-  shift
-  for label in "$@"; do
-    if [[ "$ASSUME_YES" == "yes" ]] || ! terminal_present; then
-      cr_unproved "an email for ${what} reached the ${label} (not asked: no terminal)"
+  for entry in "alarms us-east-1" "alarms-usw2 ${BACKUP_REGION}"; do
+    read -r suffix region <<<"$entry"
+    topic="footbag-${env}-${suffix}"
+    if ! subs="$(aws_q sns list-subscriptions --region "$region" \
+          --query "Subscriptions[?ends_with(TopicArn, ':${topic}')]" --output json)"; then
+      cr_error "could not read the ${topic} subscriptions: $(aws_err)"
       continue
     fi
-    tty_discard_pending
-    printf 'Did an email for %s reach the %s? (yes/no): ' "$what" "$label" > /dev/tty
-    answer=""; read -r answer < /dev/tty || answer=""
-    if [[ "$answer" == "yes" ]]; then
-      cr_proved "an email for ${what} reached the ${label} (operator attested)"
-    else
-      cr_error "no email for ${what} reached the ${label}"
+    topic_arn="$(jq -r '.[0].TopicArn // ""' <<<"$subs")"
+    emails="$(jq '[.[] | select(.Protocol == "email")] | length' <<<"$subs")"
+    pending="$(jq '[.[] | select(.Protocol == "email" and .SubscriptionArn == "PendingConfirmation")] | length' <<<"$subs")"
+    if (( emails == 0 )); then
+      cr_error "${topic} has no email subscription, so no finding email could reach anyone through it"
+      continue
     fi
+    (( pending > 0 )) && cr_error "${topic} has an email subscription still pending confirmation"
+    while ! an_topic_clean "$topic_arn" "$STARTED" published; do
+      if [[ "$AN_REASON" == "SNS has not yet counted"* ]] && (( $(date +%s) < notice_deadline )); then
+        sleep "$POLL_SECONDS"
+        continue
+      fi
+      if [[ "$AN_FAILED" =~ ^[0-9.]+$ ]] && jq -e -n --argjson f "$AN_FAILED" '$f > 0' >/dev/null; then
+        cr_error "${topic} reports ${AN_FAILED} failed notification(s) since the run began"
+      else
+        cr_error "$AN_REASON"
+      fi
+      continue 2
+    done
+    (( pending == 0 )) && cr_proved "${topic} delivered every notice since the run began to its confirmed mailbox"
   done
-}
-
-ask_mailboxes "the GuardDuty sample finding" "${mailbox_labels[@]}"
-ask_mailboxes "the Access Analyzer finding for ${PROBE}" "${mailbox_labels[@]}"
-ask_mailboxes "the ${BACKUP_REGION} Access Analyzer finding for ${PROBE}" "${west_mailbox_labels[@]}"
+done
 
 cr_finish

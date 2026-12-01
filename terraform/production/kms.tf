@@ -7,6 +7,13 @@ resource "aws_kms_key" "main" {
   deletion_window_in_days = 30
   enable_key_rotation     = true
 
+  # Every SecureString parameter and both primary alarm topics are encrypted
+  # under this key, so no plan may schedule its deletion.
+  # Parity: differs: aws_kms_key.main lifecycle: a staging rebuild may replace it, since staging holds nothing that must survive one
+  lifecycle {
+    prevent_destroy = true
+  }
+
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [

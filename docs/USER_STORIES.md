@@ -1189,7 +1189,7 @@ Story: As a member, I can submit a structured contact request to the IFPA admini
 Success Criteria:
 
 - The form is available to members only; a prospective member is routed to their next outstanding onboarding task.
-- The profile edit page surfaces a "Contact IFPA admin" link next to the read-only identity block.
+- The profile edit page surfaces a "Contact IFPA admin" link next to the read-only identity block, and the member's dashboard lists the same link in its Account section.
 - The link opens a slug-scoped owner-only form (`/members/:slug/contact-admin`) with: a category dropdown (Display name correction, Profile URL correction, Tier-status question, Old account or competition-record link, Content that breaks the community standards, Other), a free-text message textarea (required, up to 2000 characters), and a submit button.
 - << V2 SCOPE >> The dropdown gains Group creation request and Vote creation request, shipping with native groups and with voting respectively; each is answered through `A_Create_Group` or `A_Create_Vote`.
 - The Content that breaks the community standards category is how a member reports a profile, club, event, caption, gallery name or other text on the site that breaks the Community Standards (`V_View_Community_Standards`); media has its own flag (`M_Flag_Media`). The member names the page and what is wrong. The administrator acts through the admin correction or clearing action that reaches that content, and the resolution reply tells the member the outcome. It reaches the work queue as a content report in the moderation topic; every other category is a contact request in the membership topic.

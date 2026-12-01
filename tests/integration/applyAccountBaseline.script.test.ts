@@ -136,6 +136,8 @@ function awsStub(rules: Record<string, string>): string {
 const BOTH_ROUTES = {
   'footbag-staging-guardduty-findings': 'ENABLED',
   'footbag-production-guardduty-findings': 'ENABLED',
+  'footbag-staging-guardduty-findings-usw2': 'ENABLED',
+  'footbag-production-guardduty-findings-usw2': 'ENABLED',
 };
 
 function run(
@@ -346,6 +348,9 @@ describe('apply-account-baseline.sh — the proof', () => {
     const r = run(['--yes'], plan(BASELINE_CREATES), { afterRc: 1 });
     expect(r.exitCode).toBe(1);
     expect(r.stderr).toMatch(/still reports findings after the apply/);
+    // Defect caught: the unfinished baseline printed under the apply's output
+    // and missing from the list the operator reads at the end of the run.
+    expect(r.stderr).toMatch(/Errors \(\d+\):[\s\S]*still reports findings after the apply/);
     expect(r.verifier).not.toMatch(/--compare/);
     expect(r.stdout).not.toMatch(/^Done\./m);
   });
@@ -391,6 +396,14 @@ const GUARDDUTY_CREATES = [
   change('aws_guardduty_detector.account[0]', ['create']),
   ...['S3_DATA_EVENTS', 'EKS_AUDIT_LOGS', 'EBS_MALWARE_PROTECTION', 'RDS_LOGIN_EVENTS', 'LAMBDA_NETWORK_LOGS', 'RUNTIME_MONITORING'].map(
     (f) => change(`aws_guardduty_detector_feature.account["${f}"]`, ['create']),
+  ),
+];
+
+/** The backup region's detector and its features, as the shared tree declares them. */
+const GUARDDUTY_WEST_CREATES = [
+  change('aws_guardduty_detector.account_us_west_2[0]', ['create']),
+  ...['S3_DATA_EVENTS', 'EKS_AUDIT_LOGS', 'EBS_MALWARE_PROTECTION', 'RDS_LOGIN_EVENTS', 'LAMBDA_NETWORK_LOGS', 'RUNTIME_MONITORING'].map(
+    (f) => change(`aws_guardduty_detector_feature.account_us_west_2["${f}"]`, ['create']),
   ),
 ];
 
@@ -460,6 +473,33 @@ describe('apply-account-baseline.sh — turning on GuardDuty', () => {
     expect(r.exitCode, r.stderr).toBe(0);
     expect(r.stdout).toMatch(/Nothing to apply/);
     expect(readFileSync(tfvarsPath(), 'utf8')).toMatch(/^enable_guardduty = true$/m);
+  });
+
+  it('refuses before planning when the backup region has no finding route', () => {
+    // Defect caught: a us-west-2 detector, whose findings reach only that
+    // region's event bus, created before either environment routes them, so
+    // its first finding on the disaster-recovery buckets reaches nobody.
+    const { 'footbag-production-guardduty-findings-usw2': _west, ...noWest } = BOTH_ROUTES;
+    const r = run(['--enable-guardduty', '--yes'], plan(GUARDDUTY_CREATES), {}, undefined, noWest);
+    expect(r.exitCode).toBe(1);
+    expect(r.stderr).toMatch(/REFUSING: .*footbag-production-guardduty-findings-usw2/);
+    expect(r.tf).toBe('');
+  });
+
+  it('proves the finding routes when the gate is already on and the plan adds the backup-region detector', () => {
+    // Defect caught: the gate line set long ago, so a plain run creates the
+    // us-west-2 detector with no route check at all; and a scope gate that
+    // refuses the backup-region detector, so it can never be applied.
+    writeFileSync(tfvarsPath(), 'enable_guardduty = true\n', 'utf-8');
+    const { 'footbag-staging-guardduty-findings-usw2': _west, ...noWest } = BOTH_ROUTES;
+    const refused = run(['--yes'], plan(GUARDDUTY_WEST_CREATES), {}, undefined, noWest);
+    expect(refused.exitCode).toBe(1);
+    expect(refused.stderr).toMatch(/REFUSING: .*footbag-staging-guardduty-findings-usw2/);
+    expect(refused.tf).toBe('');
+    const r = run(['--yes'], plan(GUARDDUTY_WEST_CREATES));
+    expect(r.exitCode, r.stderr).toBe(0);
+    expect(r.stderr).not.toMatch(/carries changes beyond the account baseline/);
+    expect(r.tf).toMatch(/\bapply\b/);
   });
 
   it('plans without the gate variable when the flag is not given', () => {

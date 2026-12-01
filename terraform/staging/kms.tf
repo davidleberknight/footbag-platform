@@ -4,7 +4,7 @@
 # =============================================================================
 
 resource "aws_kms_key" "main" {
-  description             = "${local.prefix} main encryption key"
+  description             = "${local.prefix} application key"
   deletion_window_in_days = 30
   enable_key_rotation     = true
 
@@ -12,7 +12,7 @@ resource "aws_kms_key" "main" {
     Version = "2012-10-17"
     Statement = [
       {
-        Sid    = "AllowRootFullAccess"
+        Sid    = "RootAccountFullAccess"
         Effect = "Allow"
         Principal = {
           AWS = "arn:aws:iam::${var.aws_account_id}:root"
@@ -27,14 +27,14 @@ resource "aws_kms_key" "main" {
         # this account, which prevents the cross-service confused deputy; AWS
         # asks for a source-account or source-ARN condition wherever a service
         # principal appears in a resource policy.
-        Sid    = "AllowSSMUse"
+        Sid    = "AllowSSMServiceUse"
         Effect = "Allow"
         Principal = {
           Service = "ssm.amazonaws.com"
         }
         Action = [
-          "kms:Decrypt",
-          "kms:GenerateDataKey"
+          "kms:GenerateDataKey",
+          "kms:Decrypt"
         ]
         Resource = "*"
         Condition = {

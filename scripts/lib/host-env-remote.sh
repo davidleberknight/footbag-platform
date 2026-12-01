@@ -49,7 +49,8 @@ source "${HOST_ENV_LIB_DIR}/operator-credential.sh"
 # unrecognized key aborts before the pipe opens, which is what keeps the sudo
 # password on line one from reaching a substituted host; ConnectTimeout fails
 # fast on a dead target; ServerAliveInterval keeps the pipe alive across NAT
-# idle timeouts. Same set the deploy scripts use.
+# idle timeouts, and with ServerAliveCountMax ends a session whose host has
+# stopped answering after a minute. Same set the deploy scripts use.
 #
 # Filled on first use rather than at source time: several consumers offer a
 # dry-run that opens no connection, and those must still run on a workstation
@@ -63,7 +64,7 @@ HOST_SSH_OPTS=()
 require_host_ssh_opts() {
   [[ ${#HOST_SSH_OPTS[@]} -gt 0 ]] && return 0
   require_pinned_known_hosts || return 1
-  HOST_SSH_OPTS=("${FOOTBAG_SSH_PIN_OPTS[@]}" -o "ConnectTimeout=10" -o "ServerAliveInterval=30")
+  HOST_SSH_OPTS=("${FOOTBAG_SSH_PIN_OPTS[@]}" -o "ConnectTimeout=10" -o "ServerAliveInterval=15" -o "ServerAliveCountMax=4")
   return 0
 }
 HOST_ENV_READ_HALF="${HOST_ENV_LIB_DIR}/../internal/host-env-read-remote.sh"
@@ -578,6 +579,46 @@ resolve_tfvars_target() {
   printf '%s' "$resolved"
 }
 
+# tfvars_replace <values-file>
+# Replaces the values file's whole content with what arrives on stdin, so that
+# either the old file or the complete new one is there afterwards, never a part.
+#
+# A values file is usually a link into the private operations checkout, so the
+# rename lands on the path the link resolves to and the link itself is never
+# replaced: renaming onto the link would leave a plain file in this tree and
+# the private copy unchanged. Writing through the link with a redirection keeps
+# the link but truncates the live file first, so a run stopped in the middle of
+# the write leaves the operator's values file cut short. Here the new content
+# goes to a temporary file beside the real one (same directory, so the rename is
+# atomic), takes the real file's mode, and is renamed over it only once stdin
+# has ended. The temporary file is removed on every exit, an interrupt included.
+#
+# The caller hands over content it has already built in full; content still
+# being produced when the run is stopped would be renamed into place short.
+tfvars_replace() {
+  local path="$1" real
+  real="$(readlink -f -- "$path")" || real=""
+  if [[ -z "$real" || ! -f "$real" ]]; then
+    echo "ERROR: ${path} does not resolve to a file; the values file was not written." >&2
+    return 1
+  fi
+  (
+    tmp=""
+    trap '[[ -z "$tmp" ]] || rm -f -- "$tmp"' EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    tmp="$(mktemp "$(dirname -- "$real")/.$(basename -- "$real").XXXXXX")" || exit 1
+    cat > "$tmp" || exit 1
+    chmod --reference="$real" -- "$tmp" || exit 1
+    mv -f -- "$tmp" "$real" || exit 1
+    tmp=""
+  ) || {
+    echo "ERROR: the new content could not be written to ${real}; the values file is as it was." >&2
+    return 1
+  }
+}
+
 # write_tfvars_string <resolved-path> <var-name> <value> [abort-hint]
 # Replace-or-append a terraform string assignment, show a key-masked diff,
 # confirm, install. Duplicates collapse, because terraform takes the last
@@ -609,7 +650,7 @@ write_tfvars_string() {
   diff -u <(tfvars_mask "$path") <(tfvars_mask "$tmp") || true
   echo ""
 
-  if ! confirm_from_tty "Write this to ${path}? (yes/no): " "yes"; then
+  if ! confirm_from_tty "Type APPLY to write this to ${path}: " "APPLY"; then
     rm -f "$tmp"
     echo ""
     echo "Aborted: the values file is unchanged." >&2
@@ -617,7 +658,10 @@ write_tfvars_string() {
     return 1
   fi
 
-  cat "$tmp" > "$path"
+  if ! tfvars_replace "$path" < "$tmp"; then
+    rm -f "$tmp"
+    return 1
+  fi
   rm -f "$tmp"
   echo "    wrote ${var} to ${path}"
   return 0

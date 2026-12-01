@@ -17,8 +17,8 @@
 # what can be checked from here.
 #
 #   payments and email withhold a REAL-WORLD SIDE EFFECT when dark. Arming one
-#     moves money or delivers mail, so each carries a provider-side precondition
-#     this script cannot verify, and the operator attests to it.
+#     moves money or delivers mail, so each carries a provider-side
+#     precondition, read here from the provider wherever it can be.
 #
 #   url_screening and reachability withhold a PROTECTION when dark, which is the
 #     opposite polarity: dark is the exposed state, not the safe one. They are
@@ -56,13 +56,19 @@
 #     Whether the account is out of the SES sandbox is read from AWS when a
 #     profile is given, and a sandboxed account is refused rather than reported:
 #     an armed adapter there reaches only individually verified addresses while
-#     the platform records every send as successful. What this script genuinely
-#     cannot see is whether the sender identity is verified with AWS and whether
-#     domain authentication is aligned. Those two stay an attestation.
+#     the platform records every send as successful. The feedback queue's
+#     subscription, the sender identity's verification, its domain's DKIM
+#     status and its DMARC record are read too, with the same profile and a
+#     public resolver. Nothing is attested: an item that reads unmet, or that
+#     this run could not read, refuses the arming and leaves email dark.
 #
 #     Both host reads need the credential file for the account the ssh alias
 #     connects as (see The credential file below). Without a usable one they
-#     self-skip, say so, and fall back to asking for all of them.
+#     self-skip, say so, and the arming is refused.
+#
+#   Disarming payments waits on the Stripe endpoint: the operator disables it in
+#     the Dashboard, and the run reads from Stripe that it is disabled (the
+#     endpoint script's --expect-disabled read) before anything local changes.
 #
 #   url_screening, going armed: the Safe Browsing key must already be a real
 #     value in this environment's Parameter Store. This is the one precondition
@@ -226,6 +232,25 @@ if [[ -n "${ARMING_DEPLOY_CMD:-}" ]]; then
   echo "SYNTHETIC: deploy command='${DEPLOY_CMD}' -- not the real deploy." >&2
   echo "           Pass --tfvars as well, or this run applies for real." >&2
 fi
+
+# Step 3's apply goes through scripts/terraform-apply.sh, which shows the plan,
+# asks for the one typed APPLY on production, applies that exact saved plan and
+# refuses one that deletes or replaces the web instance. It runs as a direct
+# child, never inside cr_run: it needs the terminal, and a plan can print values
+# from state that cr_run would keep on disk. Its problems reach this run's
+# closing report through the report file the library exports.
+# ARMING_TERRAFORM_APPLY exists only so a test can execute step 3 against a
+# recorder; with --tfvars it runs in synthetic mode before the injected deploy.
+TERRAFORM_APPLY_CMD="${ARMING_TERRAFORM_APPLY:-$REPO_ROOT/scripts/terraform-apply.sh}"
+if [[ -n "${ARMING_TERRAFORM_APPLY:-}" ]]; then
+  echo "SYNTHETIC: terraform apply command='${TERRAFORM_APPLY_CMD}' -- not the real apply." >&2
+fi
+apply_switch() {
+  if ! bash "$TERRAFORM_APPLY_CMD" --target "$TARGET"; then
+    echo "ERROR: terraform apply failed. Resume with --from-step 3 once fixed." >&2
+    exit 1
+  fi
+}
 
 # The status view step 5 judges. ARMING_STATUS_CMD exists only so a test can
 # hand step 5 a known host state; it is never set in operator use, and a run
@@ -416,8 +441,8 @@ read_ssm_armed() {
 # sandbox it cannot, so an armed adapter delivers only to individually verified
 # addresses and every other member is silently unreached. That is a precondition
 # this workstation can settle, so it is read rather than asked. Anything other
-# than a clean true or false leaves it unchecked and the operator attests
-# instead, which is the same fallback the host reads use.
+# than a clean true or false leaves it unchecked, and an unchecked item refuses
+# the arming, as an unread host value does.
 read_ses_production_access() {
   [[ -z "$AWS_PROFILE_ARG" ]] && { echo "unchecked"; return 0; }
   local answer
@@ -429,6 +454,68 @@ read_ses_production_access() {
     false) echo "sandbox" ;;
     *) echo "unchecked" ;;
   esac
+}
+
+# read_ses_send_facts: reads what arming email needs beyond the host and the
+# sandbox, so none of it is attested. Sets SES_FACTS_UNREAD to why the facts
+# could not be read (empty when they were), and otherwise:
+#   SES_SENDER        the sender identity the deploy syncs to the host
+#   SES_SENDER_DOMAIN its domain
+#   SES_QUEUE_SUBSCRIBED  yes | no: the feedback queue Terraform publishes is a
+#                     confirmed subscriber of the feedback topic
+#   SES_SENDER_VERIFIED   the identity's VerifiedForSendingStatus
+#   SES_DKIM_STATUS   the domain identity's DKIM status
+#   SES_DMARC_PRESENT yes | no: _dmarc.<domain> serves a DMARC record, read at
+#                     a public resolver
+# Each from the account or public DNS, never from the operator. Without
+# --profile nothing here can be read, and arming refuses rather than asking.
+read_ses_send_facts() {
+  SES_FACTS_UNREAD=""; SES_SENDER=""; SES_SENDER_DOMAIN=""; SES_QUEUE_SUBSCRIBED=""
+  SES_SENDER_VERIFIED=""; SES_DKIM_STATUS=""; SES_DMARC_PRESENT=""
+  if [[ -z "$AWS_PROFILE_ARG" ]]; then
+    SES_FACTS_UNREAD="no --profile"
+    return 0
+  fi
+  local prefix="/footbag/$TARGET/app" topic queue_url queue_arn subs
+  if ! topic="$(aws ssm get-parameter --name "$prefix/ses_feedback_topic_arn" --query 'Parameter.Value' \
+        --output text --profile "$AWS_PROFILE_ARG" 2>/dev/null)" \
+     || ! SES_SENDER="$(aws ssm get-parameter --name "$prefix/ses_sender_identity" --query 'Parameter.Value' \
+        --output text --profile "$AWS_PROFILE_ARG" 2>/dev/null)" \
+     || [[ -z "$topic" || -z "$SES_SENDER" ]]; then
+    SES_FACTS_UNREAD="the feedback topic or the sender identity could not be read from Parameter Store"
+    return 0
+  fi
+  SES_SENDER_DOMAIN="${SES_SENDER##*@}"
+  # The queue parameter exists only while the feeds are on, so its absence is
+  # an answer (no queue to subscribe), not a failed read.
+  queue_url="$(aws ssm get-parameter --name "$prefix/ses_feedback_queue_url" --query 'Parameter.Value' \
+    --output text --profile "$AWS_PROFILE_ARG" 2>/dev/null || true)"
+  SES_QUEUE_SUBSCRIBED="no"
+  if [[ "$queue_url" =~ ^https://sqs\.([a-z0-9-]+)\.amazonaws\.com/([0-9]{12})/([A-Za-z0-9_-]+)$ ]]; then
+    queue_arn="arn:aws:sqs:${BASH_REMATCH[1]}:${BASH_REMATCH[2]}:${BASH_REMATCH[3]}"
+    if ! subs="$(aws sns list-subscriptions-by-topic --topic-arn "$topic" \
+          --query "Subscriptions[?Protocol=='sqs' && Endpoint=='${queue_arn}'].SubscriptionArn" \
+          --output text --profile "$AWS_PROFILE_ARG" 2>/dev/null)"; then
+      SES_FACTS_UNREAD="the feedback topic's subscriptions could not be read"
+      return 0
+    fi
+    [[ "$subs" == arn:aws:sns:* ]] && SES_QUEUE_SUBSCRIBED="yes"
+  fi
+  if ! SES_SENDER_VERIFIED="$(aws sesv2 get-email-identity --email-identity "$SES_SENDER" \
+        --query 'VerifiedForSendingStatus' --output text --profile "$AWS_PROFILE_ARG" 2>/dev/null)" \
+     || ! SES_DKIM_STATUS="$(aws sesv2 get-email-identity --email-identity "$SES_SENDER_DOMAIN" \
+        --query 'DkimAttributes.Status' --output text --profile "$AWS_PROFILE_ARG" 2>/dev/null)"; then
+    SES_FACTS_UNREAD="the sender identity or its domain could not be read from SES"
+    return 0
+  fi
+  local dmarc
+  if ! dmarc="$(dig +short TXT "_dmarc.${SES_SENDER_DOMAIN}" @8.8.8.8 2>/dev/null)"; then
+    SES_FACTS_UNREAD="_dmarc.${SES_SENDER_DOMAIN} could not be read at 8.8.8.8"
+    return 0
+  fi
+  SES_DMARC_PRESENT="no"
+  grep -q 'v=DMARC1' <<<"$dmarc" && SES_DMARC_PRESENT="yes"
+  return 0
 }
 
 TFVARS_PATH="$(resolve_tfvars)"
@@ -482,8 +569,7 @@ fi
 # The two SES readiness items that are lines in the host env file rather than
 # facts about the provider. A precondition an operator is asked to check is one
 # that gets skipped under pressure, and one of these takes production down rather
-# than degrading it, so both are read here and the operator attests only to what
-# this workstation genuinely cannot see.
+# than degrading it, so both are read here.
 #
 # The sudo password cannot arrive on stdin: this script's confirmations read stdin
 # and it refuses to run unless stdin is a terminal, so a redirected credential file
@@ -641,7 +727,7 @@ if (( DRY_RUN )); then
   echo "Would run, in order:"
   case "$PRECONDITION" in
     stripe-endpoint)
-      echo "  1. Confirm the Stripe webhook endpoint has been DISABLED in the dashboard"
+      echo "  1. Read from Stripe that this environment's webhook endpoint is DISABLED"
       echo "     (endpoint path $WEBHOOK_PATH). Disarming first leaves Stripe retrying"
       echo "     against a host that can no longer validate signatures."
       ;;
@@ -682,7 +768,7 @@ if (( DRY_RUN )); then
       ;;
   esac
   echo "  2. Rewrite $TFVAR_NAME = \"$STATE\" in $TFVARS_PATH (diff shown, confirmed)"
-  echo "  3. terraform -chdir=$TF_DIR apply (publishes SSM app/$SSM_SUFFIX)"
+  echo "  3. scripts/terraform-apply.sh --target $TARGET (publishes SSM app/$SSM_SUFFIX)"
   if [[ "$SWITCH" == "payments" && "$STATE" == "dark" && "$TARGET" == "production" ]]; then
     echo "  4. If the production-live marker reads true (after launch), also pause payments"
     echo "     (payments_paused) on the host and read it back first: a dark host's stub"
@@ -949,9 +1035,11 @@ if (( FROM_STEP <= 1 )) && [[ "$PRECONDITION" == "ses-readiness" ]]; then
       echo "     scripts/activate-notification-feeds.sh --target $TARGET --state on"
       ;;
   esac
-  echo "  b. The queue is subscribed to the feedback topic, which the same apply"
-  echo "     does, and the worker is running a build that polls it."
-  echo "  c. The sender identity is VERIFIED with AWS, not Pending."
+  read_ses_send_facts
+  if [[ -z "$SES_FACTS_UNREAD" ]]; then
+    echo "  b. Feedback queue subscribed to the topic .. CHECKED, confirmed (aws)"
+    echo "  c. Sender identity ${SES_SENDER} ............. CHECKED, verified (aws)"
+  fi
   case "$SES_PRODUCTION_ACCESS_STATE" in
     enabled)
       echo "  d. The account is out of the SES sandbox . CHECKED, production access (aws)"
@@ -963,28 +1051,47 @@ if (( FROM_STEP <= 1 )) && [[ "$PRECONDITION" == "ses-readiness" ]]; then
       echo "     settled here rather than asked."
       ;;
   esac
-  echo "  e. Domain authentication is on and DMARC is DKIM-aligned. Without it the"
-  echo "     password-reset, claim and verify emails land in spam at the major"
-  echo "     providers, which is worse than dark: dark at least renders the"
-  echo "     verification link on screen where the member can use it."
+  if [[ -z "$SES_FACTS_UNREAD" ]]; then
+    echo "  e. DKIM signing for ${SES_SENDER_DOMAIN} ............... CHECKED, ${SES_DKIM_STATUS} (aws)"
+    echo "     DMARC record at _dmarc.${SES_SENDER_DOMAIN} ......... CHECKED, $([[ "$SES_DMARC_PRESENT" == yes ]] && echo present || echo ABSENT) (dns)"
+  fi
   echo ""
-  # Whatever this run settled for itself drops out of the typed list, so the
-  # operator is never asked to confirm something already marked CHECKED above.
-  if [[ "$SES_PRODUCTION_ACCESS_STATE" == "enabled" ]]; then
-    ATTESTED_ITEMS="b, c and e"
-    ATTESTED_ITEMS_ALL="0, a, b, c and e"
-  else
-    ATTESTED_ITEMS="b-e"
-    ATTESTED_ITEMS_ALL="0 and a-e"
+
+  # Nothing here is attested: every item is read, and an item this run could
+  # not read, or read as unmet, refuses the arming. Email stays dark meanwhile,
+  # which is the safe state.
+  ses_refuse() {
+    echo "REFUSING: $1" >&2
+    echo "" >&2
+    echo "  Nothing has been changed. Email stays dark, which is the safe state." >&2
+    exit 1
+  }
+  unread=()
+  [[ "$HOST_SES_IDENTITY_STATE" == "unchecked" ]] && unread+=("0")
+  [[ "$HOST_SES_QUEUE_STATE" == "unchecked" ]] && unread+=("a")
+  if [[ -n "$SES_FACTS_UNREAD" ]]; then
+    unread+=("b" "c")
+    [[ "$SES_PRODUCTION_ACCESS_STATE" == "unchecked" ]] && unread+=("d")
+    unread+=("e")
+  elif [[ "$SES_PRODUCTION_ACCESS_STATE" == "unchecked" ]]; then
+    unread+=("d")
   fi
+  if (( ${#unread[@]} )); then
+    why="${SES_FACTS_UNREAD:-the host or the account was not read}"
+    ses_refuse "${unread[*]} could not be read on this run (${why}); email is never armed on an attestation."
+  fi
+  [[ "$SES_QUEUE_SUBSCRIBED" == yes ]] \
+    || ses_refuse "the bounce and complaint queue is not a confirmed subscriber of the feedback topic, so no bounce would be recorded. Turn the feeds on with scripts/activate-notification-feeds.sh --target $TARGET --state on, then re-run."
+  [[ "${SES_SENDER_VERIFIED,,}" == true ]] \
+    || ses_refuse "the sender identity ${SES_SENDER} is not verified for sending with AWS (it reads ${SES_SENDER_VERIFIED})."
+  [[ "$SES_DKIM_STATUS" == SUCCESS ]] \
+    || ses_refuse "DKIM signing for ${SES_SENDER_DOMAIN} reads ${SES_DKIM_STATUS}, not SUCCESS, so mail would land in spam at the major providers."
+  [[ "$SES_DMARC_PRESENT" == yes ]] \
+    || ses_refuse "_dmarc.${SES_SENDER_DOMAIN} serves no DMARC record."
+
   tty_discard_pending
-  if [[ "$HOST_SES_IDENTITY_STATE" == "present" && "$HOST_SES_QUEUE_STATE" != "unchecked" ]]; then
-    echo "Everything marked CHECKED was read just now, from the host or from AWS."
-    printf "You are attesting to %s, which this workstation cannot see.\n" "$ATTESTED_ITEMS"
-    printf "Type 'APPLY' only if every one of %s is true: " "$ATTESTED_ITEMS"
-  else
-    printf "Type 'APPLY' only if every one of %s is true: " "$ATTESTED_ITEMS_ALL"
-  fi
+  echo "Everything above was read just now, from the host, from AWS or from DNS."
+  printf "Type 'APPLY' to arm email: "
   read -r TYPED
   if [[ "$TYPED" != "APPLY" ]]; then
     echo "Aborted: nothing has been changed. Email stays dark, which is the safe" >&2
@@ -1104,9 +1211,25 @@ fi
 if (( FROM_STEP <= 1 )) && [[ "$PRECONDITION" == "stripe-endpoint" ]]; then
   echo "-- step 1: Stripe webhook endpoint --"
   echo ""
-  echo "Disable the live webhook endpoint in the Stripe Dashboard NOW, before this"
-  echo "host goes dark (Developers > Webhooks > the endpoint > Disable). Its path is"
-  echo "$WEBHOOK_PATH on this environment's public base URL."
+  # Which endpoint: the mode of the key the environment holds, read from its
+  # prefix, so a test-mode stage is never told to disable the live endpoint.
+  ENDPOINT_MODE=""
+  if [[ -n "$AWS_PROFILE_ARG" ]]; then
+    stored_key="$(aws ssm get-parameter --name "/footbag/$TARGET/secrets/stripe_secret_key" --with-decryption \
+      --query 'Parameter.Value' --output text --profile "$AWS_PROFILE_ARG" 2>/dev/null || true)"
+    case "$stored_key" in
+      rk_live_*|sk_live_*) ENDPOINT_MODE="live" ;;
+      rk_test_*|sk_test_*) ENDPOINT_MODE="test" ;;
+    esac
+    stored_key=""
+  fi
+  if [[ -z "$ENDPOINT_MODE" ]]; then
+    echo "REFUSING: the mode of this environment's Stripe key could not be read (${AWS_PROFILE_ARG:+the stored key has no live or test prefix}${AWS_PROFILE_ARG:-no --profile}), so which endpoint to read is not known. Nothing has been changed." >&2
+    exit 1
+  fi
+  echo "Disable this environment's ${ENDPOINT_MODE} webhook endpoint in the Stripe Dashboard"
+  echo "before this host goes dark (Developers > Webhooks > the endpoint > Disable). Its"
+  echo "path is $WEBHOOK_PATH on this environment's public base URL."
   echo ""
   echo "A dark host verifies signatures against the stub secret, so every live"
   echo "delivery fails with 400. Stripe retries for days and then disables the"
@@ -1120,11 +1243,19 @@ if (( FROM_STEP <= 1 )) && [[ "$PRECONDITION" == "stripe-endpoint" ]]; then
     echo ""
   fi
   tty_discard_pending
-  printf "Type 'APPLY' once you have done it: "
-  read -r TYPED
-  if [[ "$TYPED" != "APPLY" ]]; then
-    echo "Aborted: the endpoint must be disabled before the host goes dark." >&2
-    echo "Nothing has been changed. Re-run when it is done." >&2
+  printf "Press Enter once it is disabled; this run then reads it from Stripe."
+  read -r _ || true
+  echo ""
+  # The read is the endpoint script's own, which asks for the key at the
+  # terminal and passes only when Stripe lists this environment's endpoint
+  # disabled and none at its address enabled.
+  # Test seam (CI only): ARMING_ENDPOINT_CHECK_BIN replaces the endpoint script.
+  endpoint_check="${ARMING_ENDPOINT_CHECK_BIN:-$(dirname "${BASH_SOURCE[0]}")/create-stripe-endpoint.sh}"
+  [[ -n "${ARMING_ENDPOINT_CHECK_BIN:-}" ]] \
+    && echo "SYNTHETIC: ARMING_ENDPOINT_CHECK_BIN='${ARMING_ENDPOINT_CHECK_BIN}' -- this read proves nothing about Stripe." >&2
+  if ! bash "$endpoint_check" --target "$TARGET" \
+      --mode "$ENDPOINT_MODE" --verify --expect-disabled; then
+    echo "REFUSING: Stripe did not read this environment's ${ENDPOINT_MODE} endpoint as disabled; the read's own report above says why. Nothing has been changed." >&2
     exit 1
   fi
   echo ""
@@ -1160,13 +1291,13 @@ if (( FROM_STEP <= 2 )); then
     diff -u "$TFVARS_PATH" "$TFVARS_TMP" || [[ $? == 1 ]]
     echo ""
     tty_discard_pending
-    printf "Apply this change to %s? (yes/no): " "$TFVARS_PATH"
+    printf "Type APPLY to write this change to %s: " "$TFVARS_PATH"
     read -r CONFIRM
-    if [[ "$CONFIRM" != "yes" ]]; then
+    if [[ "$CONFIRM" != "APPLY" ]]; then
       echo "Aborted: tfvars not changed." >&2
       exit 1
     fi
-    cat "$TFVARS_TMP" > "$TFVARS_PATH"
+    tfvars_replace "$TFVARS_PATH" < "$TFVARS_TMP"
     echo "  $TFVAR_NAME = \"$STATE\" written."
   fi
   echo ""
@@ -1354,8 +1485,13 @@ SYNTHETIC=0
 if (( SYNTHETIC )); then
   echo "-- synthetic mode: stopping before terraform and deploy --"
   echo "Would next run:"
-  echo "  terraform -chdir=$TF_DIR apply"
+  echo "  scripts/terraform-apply.sh --target $TARGET"
   echo "  $DEPLOY_CMD --target $TARGET ${DEPLOY_ARGS[*]}"
+  # With an injected apply command, step 3's call runs against it, so its
+  # arguments and a failure's stop before the deploy are observable.
+  if [[ -n "${ARMING_TERRAFORM_APPLY:-}" ]] && (( FROM_STEP <= 3 )); then
+    apply_switch
+  fi
   # Test seam. With an injected deploy command, run that one command so its
   # argument list is observable, then stop. Nothing else in the real sequence
   # runs: no terraform, no SSH, no host probe, and not the egress lookup either.
@@ -1410,19 +1546,9 @@ if (( FROM_STEP <= 3 )); then
   if (( POST_LAUNCH_PAUSE )); then
     echo "Production is live, so payments will also be PAUSED before the deploy."
   fi
+  echo "The plan and its confirmation follow, from scripts/terraform-apply.sh."
   echo ""
-  tty_discard_pending
-  printf "Type 'APPLY' to run terraform apply: "
-  read -r TYPED
-  if [[ "$TYPED" != "APPLY" ]]; then
-    echo "Aborted before terraform apply. The tfvars change is already written;" >&2
-    echo "resume with --from-step 3 when ready." >&2
-    exit 1
-  fi
-  if ! terraform -chdir="$TF_DIR" apply; then
-    echo "ERROR: terraform apply failed. Resume with --from-step 3 once fixed." >&2
-    exit 1
-  fi
+  apply_switch
   echo ""
 fi
 
@@ -1443,22 +1569,23 @@ if (( FROM_STEP <= 4 )); then
   egress_allowlist_check "$TARGET" "$SSH_ALIAS"
   printf '%s\n' "$EGRESS_DETAIL" | sed 's/^/  /'
   if [[ "$EGRESS_VERDICT" != "covered" ]]; then
-    # Both "not covered" and "could not tell" ask. Warning and carrying on when
+    # Both "not covered" and "could not tell" refuse. Warning and carrying on when
     # the address lookup fails is the one outcome that must not happen: the
-    # address a run cannot resolve is exactly the one the check exists to doubt.
+    # address a run cannot resolve is exactly the one the check exists to doubt,
+    # and a typed answer is not a firewall read.
     echo ""
-    tty_discard_pending
-    printf "  Is this address covered? (yes/no): "
-    read -r COVERED
-    if [[ "$COVERED" != "yes" ]]; then
-      echo "Aborted before the deploy. Put today's address on the allow-list with" >&2
-      echo "  bash scripts/authorize-operator-address.sh --target ${TARGET} \\" >&2
-      echo "    --address <your-cidr> --for '<your_account>; <where>'" >&2
-      echo "which appends rather than replacing, so the standing ranges survive," >&2
-      echo "applies, and proves it against the live firewall. Then resume with" >&2
-      echo "--from-step 4." >&2
-      exit 1
+    if [[ "$EGRESS_VERDICT" == "unknown" ]]; then
+      echo "Refused before the deploy: whether this address is on the allow-list could not be read (the reason is above)." >&2
+    else
+      echo "Refused before the deploy: this address is not on the allow-list the live firewall holds." >&2
     fi
+    echo "Put today's address on the allow-list with" >&2
+    echo "  bash scripts/authorize-operator-address.sh --target ${TARGET} \\" >&2
+    echo "    --address <your-cidr> --for '<your_account>; <where>'" >&2
+    echo "which appends rather than replacing, so the standing ranges survive," >&2
+    echo "applies, and proves it against the live firewall. Then resume with" >&2
+    echo "--from-step 4." >&2
+    exit 1
   fi
   echo ""
   echo "  Running a CODE-ONLY deploy. Expect 15-25 seconds of degraded service."
@@ -1506,10 +1633,10 @@ fi
 
 if [[ "$SWITCH" == "email" && "$STATE" == "dark" ]]; then
   echo ""
-  echo "The outbox is now held rather than drained: queued mail waits and nothing"
-  echo "is sent. Watch the backlog while it stays dark, and expect anyone who"
-  echo "registered in the meantime to be waiting on a verification email that"
-  echo "arrives when email is armed again."
+  echo "Email is dark: the outbox drains into the stub sender, so mail queued now"
+  echo "is marked sent and never goes out, including verification emails for"
+  echo "anyone who registers meanwhile. To hold mail instead of losing it, use"
+  echo "scripts/outbound-mail-pause.sh."
 fi
 
 if [[ "$SWITCH" == "url_screening" && "$STATE" == "armed" ]]; then

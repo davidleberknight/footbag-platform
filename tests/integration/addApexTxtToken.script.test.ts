@@ -427,6 +427,49 @@ describe('add-apex-txt-token.sh: the values file must match Route 53', () => {
   });
 });
 
+describe('add-apex-txt-token.sh --status: the Search Console token kept in the zone', () => {
+  const status = ['--target', 'production', '--provider', 'search-console', '--status'];
+
+  it('passes when the zone serves the token and the values file lists exactly what it serves, writing and applying nothing', () => {
+    // Defect caught: the sitting asks whether Search Console still shows the
+    // domain verified, when the zone can be read.
+    writeFileSync(tfvars, values([WORKSPACE_TOKEN, SEARCH_TOKEN]));
+    const r = run({ live: [LEGACY_SPF, WORKSPACE_TOKEN, SEARCH_TOKEN] }, status, []);
+    expect(r.status, r.out).toBe(0);
+    expect(applies(r.calls)).toEqual([]);
+    expect(r.tfvars).toBe(values([WORKSPACE_TOKEN, SEARCH_TOKEN]));
+  });
+
+  it('fails when the zone serves no Google site-verification string', () => {
+    // Defect caught: a token dropped from the zone, which unverifies the
+    // domain at Google's next check, reads as kept.
+    writeFileSync(tfvars, values([POSTMASTER_TOKEN]));
+    const r = run({ live: [LEGACY_SPF, POSTMASTER_TOKEN] }, status, []);
+    expect(r.status).toBe(1);
+    expect(r.out).toMatch(/serves no Google site-verification token/);
+  });
+
+  it('fails when the values file no longer lists a token the zone serves', () => {
+    // Defect caught: the next routine apply would remove the token, and the
+    // check passed it the day before.
+    const r = run({ live: [LEGACY_SPF, WORKSPACE_TOKEN, SEARCH_TOKEN] }, status, []);
+    expect(r.status).toBe(1);
+    expect(r.out).toMatch(/values file and the zone disagree/);
+    expect(applies(r.calls)).toEqual([]);
+  });
+
+  it.each([
+    ['a token', [...status, '--token', SEARCH_TOKEN]],
+    ['another provider', ['--target', 'production', '--provider', 'postmaster', '--status']],
+  ])('refuses --status given %s', (_label, args) => {
+    // Defect caught: a status read taken to write, or to vouch for a token it
+    // cannot tell apart in the zone.
+    const r = run({}, args, []);
+    expect(r.status).toBe(2);
+    expect(routeReads(r.calls)).toEqual([]);
+  });
+});
+
 describe('add-apex-txt-token.sh: writing, applying and reading back', () => {
   it('adds the token beside every string already served, applies records only, and proves it from Route 53', () => {
     const r = run({ after: [LEGACY_SPF, WORKSPACE_TOKEN, SEARCH_TOKEN] }, search());

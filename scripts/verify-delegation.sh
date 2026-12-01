@@ -374,12 +374,14 @@ current="$(awk -v want="$LOG_ROW" -v head="### ${LOG_SECTION}." '
   END { if (!found) exit 1 }
 ' "$LOG_PATH")" || cr_die "the cutover log's zone-move section has no '${LOG_ROW}' row to write."
 
+REPLACING=0
 if [[ "$current" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}(:[0-9]{2})?Z$ ]]; then
-  echo "The cutover log already records the delegation converged at ${current}; it is left as it is."
-  cr_proved "the cutover log records the convergence time (${current})"
-  cr_finish
-fi
-if [[ -n "$current" ]]; then
+  # A second move after a rollback restarts the clock, so the recorded time can
+  # be replaced, but only by this run's later time and only when confirmed.
+  echo "The cutover log already records the delegation converged at ${current}."
+  echo "Replace it only after a rollback and a second move; otherwise decline."
+  REPLACING=1
+elif [[ -n "$current" ]]; then
   cr_die "the cutover log's '${LOG_ROW}' row already reads '${current}', which is not a UTC time; correct it by hand rather than have this run overwrite it."
 fi
 
@@ -412,6 +414,11 @@ echo "This records ${STAMP} as the moment the delegation reached Route 53. The c
 echo "and sender-domain stages wait 25 hours from it."
 echo ""
 if ! confirm_from_tty "Type 'APPLY' to write this time into the cutover log: " "APPLY"; then
+  if (( REPLACING )); then
+    echo "The recorded time ${current} is left as it is."
+    cr_proved "the cutover log records the convergence time (${current})"
+    cr_finish
+  fi
   cr_error "Aborted: the cutover log is unchanged."
   exit 1
 fi

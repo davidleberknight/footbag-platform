@@ -365,6 +365,16 @@ if [[ "${DEPLOY_TARGET:-footbag-staging}" == "footbag-production" ]]; then
     echo "       --refresh-test-personas." >&2
     exit 1
   fi
+  # The typed confirmation lives in the wrapper alone, so a real production run
+  # of this file is refused unless the wrapper started it. The parent is read
+  # from the process table, which no exported variable can stand in for. A dry
+  # run changes nothing and is allowed.
+  if [[ "$DRY_RUN" != "yes" ]] \
+     && [[ "$(ps -o args= -p "$PPID" 2>/dev/null)" != *deploy_to_aws.sh* ]]; then
+    cr_error "a production deploy runs only through deploy_to_aws.sh, which asks for the typed confirmation."
+    echo "       Run: bash deploy_to_aws.sh --target production <flags>" >&2
+    exit 1
+  fi
 fi
 
 # Opt-out / opt-in conflicts.

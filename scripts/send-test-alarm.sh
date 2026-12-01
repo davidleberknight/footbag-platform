@@ -1,11 +1,9 @@
 #!/usr/bin/env bash
-# send-test-alarm.sh -- raise named alarms briefly, one after another, so every
-# watcher can confirm that alarm mail reaches them.
+# send-test-alarm.sh -- raise named alarms briefly, one after another, so AWS's
+# records can prove that alarm mail reaches every watcher.
 #
-# The go-live gate for alarm mail requires one test alarm received by every
-# watcher before the watch window opens. A subscription can be confirmed and
-# still deliver nowhere a person reads, so the only proof is a real alarm arriving
-# in each inbox. This script sets each named alarm to ALARM and then back to OK,
+# The go-live gate for alarm mail requires one test alarm delivered to every
+# watcher before the watch window opens. This script sets each named alarm to ALARM and then back to OK,
 # which publishes both notifications to its topic exactly as a real breach would.
 # It does not change any alarm's definition, and the next evaluation of the metric
 # would restore the true state anyway. A set of new alarms is proved in one run,
@@ -52,8 +50,8 @@
 # the email service suspends a subscription that receives more than ten
 # messages a second, for 30 days.
 #
-# Whether the mail arrived is checked by the people receiving it; the script says
-# what each should look for. Exits 0 when every state change was accepted, 1 when
+# Whether the notices were delivered is proved afterwards by
+# scripts/verify-alarm-mail.sh, whose command the run prints. Exits 0 when every state change was accepted, 1 when
 # one was refused, and 2 on a usage error. --status exits 0 when every alarm reads
 # the expected state (or, with no --expect, when every state was read), 3 when
 # one still does not once the wait is over, 1 when a read fails.
@@ -112,6 +110,10 @@ while [[ $# -gt 0 ]]; do
 done
 
 require_target "$TARGET" staging production || exit 2
+if [[ "$ASSUME_YES" == "yes" && "$TARGET" == "production" ]]; then
+  echo "ERROR: --yes does not carry a production change; it asks at the terminal every time." >&2
+  exit 2
+fi
 
 # ── Metric read: has the environment's metric counted anything lately ────────
 if [[ -n "$METRIC" ]]; then
@@ -206,7 +208,7 @@ mapfile -t ALARMS < <(printf '%s\n' "${ALARMS[@]}" | awk 'NF && !seen[$0]++')
 # Who receives the mail follows from each alarm's own action list: every alarm
 # publishes to the main topic (the account mailbox and the admin console), and a
 # critical one to the critical topic as well (the watch group). Read them all
-# first, so the operator knows whose inbox to check, and so a name that is not
+# first, so the operator knows who receives it, and so a name that is not
 # an alarm is refused before anything changes.
 declare -A REACHES_GROUP=()
 for alarm in "${ALARMS[@]}"; do
@@ -280,6 +282,8 @@ if ! confirm_from_tty "Type 'APPLY' to send the test alarms: " "APPLY"; then
   cr_finish_with 1 ABORTED
 fi
 
+# The proving read counts only notices for changes from this second on.
+STARTED="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 raised=0
 for alarm in "${ALARMS[@]}"; do
   # A second between alarms keeps each subscriber well under the email
@@ -298,9 +302,16 @@ for alarm in "${ALARMS[@]}"; do
 done
 
 echo ""
-echo "Sent. For each alarm above, every watcher should receive two emails from AWS"
-echo "  Notifications (no-reply@sns.amazonaws.com): a subject starting ALARM: and then"
-echo "  one starting OK:, each followed by the alarm's name. They can take a few minutes."
-echo "  Record who received both in the cutover log."
-cr_unproved "that each watcher received both mails for each alarm: only the watchers can confirm that"
+echo "Sent. Each alarm above went to ALARM and back to OK. AWS's own records prove"
+echo "  its two notices were delivered:"
+echo "  bash scripts/verify-alarm-mail.sh --target ${TARGET} --since ${STARTED} \\"
+region_suffix=""
+[[ ${#REGION_ARGS[@]} -eq 2 ]] && region_suffix="@${REGION_ARGS[1]}"
+for i in "${!ALARMS[@]}"; do
+  if (( i + 1 < ${#ALARMS[@]} )); then
+    echo "    --cycle ${ALARMS[$i]}${region_suffix} \\"
+  else
+    echo "    --cycle ${ALARMS[$i]}${region_suffix}"
+  fi
+done
 cr_finish

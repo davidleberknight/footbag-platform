@@ -198,6 +198,8 @@ function run(
     reportTo?: string;
     /** A Terraform output whose read fails. */
     tfFail?: string;
+    /** The capture identity the run is told to expect. */
+    expectCapture?: string;
   } = {},
 ): Run {
   const caseDir = createScratchDir('verify-archive-edge-case');
@@ -222,7 +224,9 @@ function run(
     path = `${dirname(clock)}:${path}`;
   }
 
-  const res = spawnSync('bash', [SCRIPT, '--target', 'staging', '--signing-key', keyPath], {
+  const args = [SCRIPT, '--target', 'staging', '--signing-key', keyPath,
+    ...(opts.expectCapture ? ['--expect-capture', opts.expectCapture] : [])];
+  const res = spawnSync('bash', args, {
     cwd: REPO_ROOT,
     encoding: 'utf-8',
     env: {
@@ -331,6 +335,50 @@ describe('verify-archive-edge.sh proves the archive edge or fails', () => {
     const r = run({ now });
     expect(r.status, r.stdout + r.stderr).toBe(0);
     expect(r.stdout).toMatch(/PASS {2}corrupted signature/);
+  });
+});
+
+describe('verify-archive-edge.sh: the capture the distribution serves is the one expected', () => {
+  const PUBLISHED = 'a'.repeat(64);
+  const STALE = 'b'.repeat(64);
+  const IDENTITY_URL = `https://${DOMAIN}/_capture/identity.txt`;
+  /** The correct distribution, serving an identity record that names `sha`. */
+  const serving = (sha: string, code = '200') => [['valid', IDENTITY_URL, code, `capture ${sha}`], ...CORRECT_TABLE];
+  const identityFetches = (r: Run) => r.calls.filter((c) => c.includes(IDENTITY_URL));
+
+  it('passes when the record served through the distribution names the expected capture', () => {
+    // The baseline for the refusals below, and proof the record is read with a
+    // member's signed cookie: the stand-in serves it only to a valid one.
+    const r = run({ table: serving(PUBLISHED), expectCapture: PUBLISHED });
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(r.stdout).toMatch(new RegExp(`PASS {2}capture identity\\s+${PUBLISHED}`));
+    expect(identityFetches(r)).toHaveLength(1);
+  });
+
+  it('fails, naming both, when the distribution serves another capture', () => {
+    // Defect caught: a stale capture, or one the cache still serves after a
+    // publish, read as the capture just published.
+    const r = run({ table: serving(STALE), expectCapture: PUBLISHED });
+    expect(r.status).toBe(1);
+    expect(r.stdout).toMatch(new RegExp(`FAIL {2}capture identity\\s+served ${STALE}, want ${PUBLISHED}`));
+    expect(listed(r.stderr, 'Errors')).toContain('EDGE PROOF FAILED: 1 check(s).');
+  });
+
+  it('fails when the distribution serves no record at all', () => {
+    // Defect caught: an absent record taken for a match, so a bucket that was
+    // never given one proves as whatever capture the operator expected.
+    const r = run({ table: serving(PUBLISHED, '404'), expectCapture: PUBLISHED });
+    expect(r.status).toBe(1);
+    expect(r.stdout).toMatch(new RegExp(`FAIL {2}capture identity\\s+served nothing \\(HTTP 404\\), want ${PUBLISHED}`));
+  });
+
+  it('says which capture it did not prove when given none to expect, and still proves the rest', () => {
+    // Defect caught: a run with no expectation reading as a proof of the
+    // capture, when it checked only who may read the archive.
+    const r = run({ table: serving(PUBLISHED) });
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(r.stderr).toMatch(/Not proven:[\s\S]*which capture the archive serves \(no --expect-capture given\)/);
+    expect(identityFetches(r)).toEqual([]);
   });
 });
 

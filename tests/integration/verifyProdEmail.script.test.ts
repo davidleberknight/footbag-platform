@@ -29,9 +29,9 @@ import * as path from 'node:path';
 import * as fs from 'node:fs';
 
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
-import { spawnAtTerminal } from '../fixtures/ptySession';
 import { createScratchDir, removeScratch } from '../fixtures/scratchDir';
 import { awsIdentityStubEnv } from '../fixtures/awsIdentityStub';
+import { spawnAtTerminal } from '../fixtures/ptySession';
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const SCRIPT = path.join(REPO_ROOT, 'scripts', 'verify-prod-email.sh');
@@ -63,6 +63,14 @@ function writeFakeAws(
     mailFromUnreadable?: boolean;
     senderUnverified?: boolean;
     readArn?: string;
+    /** The domain identity's DKIM status and signing flag, or unreadable. */
+    dkim?: [string, string] | 'unreadable';
+    /** SES refuses every send, as it refuses an unauthorised principal. */
+    sendRefused?: boolean;
+    /** The send exits 0 and prints no MessageId. */
+    sendEmpty?: boolean;
+    /** The send exits 0 and prints None, as the CLI does for a query that matched nothing. */
+    sendNone?: boolean;
   } = {},
 ): void {
   fakeBin = path.join(dir, 'bin');
@@ -109,6 +117,24 @@ function writeFakeAws(
             'fi',
           ]
         : []),
+      ...(opts.dkim === 'unreadable'
+        ? [
+            'if [[ "$args" == *DkimAttributes* ]]; then',
+            '  echo "An error occurred (TooManyRequestsException) when calling the GetEmailIdentity operation: Too many requests" >&2',
+            '  exit 254',
+            'fi',
+          ]
+        : []),
+      ...(opts.sendRefused
+        ? [
+            'if [[ "$args" == *"send-email"* ]]; then',
+            '  echo "An error occurred (AccessDenied) when calling the SendEmail operation: not authorized to send" >&2',
+            '  exit 254',
+            'fi',
+          ]
+        : []),
+      ...(opts.sendEmpty ? ['[[ "$args" == *"send-email"* ]] && exit 0'] : []),
+      ...(opts.sendNone ? ['[[ "$args" == *"send-email"* ]] && { echo None; exit 0; }'] : []),
       'case "$args" in',
       `  *"sts get-caller-identity"*"--profile ${READ_PROFILE}"*) echo "${opts.readArn ?? READ_ARN}" ;;`,
       `  *"sts get-caller-identity"*) echo "${arn}" ;;`,
@@ -116,7 +142,11 @@ function writeFakeAws(
         ? '  *MailFromAttributes*) echo "None" ;;'
         : `  *MailFromAttributes*) printf 'mail.footbag.org\\t%s\\n' "${mailFrom}" ;;`,
       `  *VerifiedForSendingStatus*) echo "${opts.senderUnverified ? 'False' : 'True'}" ;;`,
-      '  *"send-email"*) echo "MessageId: stub" ;;',
+      `  *DkimAttributes*) printf '%s\\t%s\\n' ${JSON.stringify((opts.dkim !== 'unreadable' && opts.dkim) ? opts.dkim[0] : 'SUCCESS')} ${JSON.stringify((opts.dkim !== 'unreadable' && opts.dkim) ? opts.dkim[1] : 'True')} ;;`,
+      // `--query MessageId --output text` prints the id alone; each recipient
+      // gets its own, so a case can tell which send a line reports.
+      // An id is letters, digits and hyphens, as SES's are, whatever the label.
+      '  *"send-email"*) d="${args##*ToAddresses=}"; d="${d%% *}"; d="${d%%@*}"; echo "0100019a-msg-${d//[^A-Za-z0-9-]/-}" ;;',
       '  *) echo "" ;;',
       'esac',
       'exit 0',
@@ -146,11 +176,39 @@ function withRead(args: string[]): string[] {
   return args.includes('--read-profile') ? args : [...args, '--read-profile', READ_PROFILE];
 }
 
+/**
+ * The run at a terminal, typing APPLY at each confirmation, with --yes dropped:
+ * the inbox and suppression legs refuse --yes. Any credential arrives on stdin
+ * from a file, as an operator's redirect delivers it; the terminal shows both
+ * streams as one.
+ */
+function atTerminal(args: string[], env: NodeJS.ProcessEnv, input = '') {
+  const word = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+  const inputFile = path.join(dir, 'terminal-stdin.txt');
+  fs.writeFileSync(inputFile, input, { mode: 0o600 });
+  const command = `${['bash', SCRIPT, ...args.filter((a) => a !== '--yes')].map(word).join(' ')} < ${word(inputFile)}`;
+  const t = spawnAtTerminal(command, { typed: Array(4).fill('APPLY\n'), env });
+  const out = (t.stdout ?? '').replace(/\r\n/g, '\n');
+  return { status: t.status, stdout: out, stderr: out };
+}
+
+const refusesYes = (args: string[]) =>
+  args.includes('--yes') && (args.includes('--inbox') || args.includes('--suppression-proof'));
+
 function run(
   args: string[],
   extraEnv: Record<string, string> = {},
   opts: { noReadProfile?: boolean } = {},
 ): ReturnType<typeof spawnSync> {
+  if (refusesYes(args)) {
+    return atTerminal(opts.noReadProfile ? args : withRead(args), {
+      ...process.env,
+      ...awsIdentityStubEnv(dir),
+      TF_OUTPUT_BIN: writeFakeTerraform('noreply@footbag.org'),
+      PATH: `${fakeBin}:${process.env.PATH ?? ''}`,
+      ...extraEnv,
+    }) as unknown as ReturnType<typeof spawnSync>;
+  }
   return spawnSync('bash', [SCRIPT, ...(opts.noReadProfile ? args : withRead(args))], {
     encoding: 'utf8',
     env: {
@@ -180,56 +238,173 @@ afterEach(() => {
   removeScratch(dir);
 });
 
-describe('verify-prod-email.sh --inbox-from-tty', () => {
-  /** At a terminal, typing `typed` when the script asks for the inbox. */
-  function atTerminal(args: string[], typed: string, stdin = '') {
-    const inner = `bash ${JSON.stringify(SCRIPT)} ${withRead(args).join(' ')} ${stdin}; echo "EXIT=$?"`;
-    const r = spawnAtTerminal(inner, {
-      typed: `${typed}\n`,
-      env: {
-        ...process.env,
-        ...awsIdentityStubEnv(dir),
-        TF_OUTPUT_BIN: writeFakeTerraform('noreply@footbag.org'),
-        PATH: `${fakeBin}:${process.env.PATH ?? ''}`,
-      },
-    });
-    const out = r.stdout ?? '';
-    return { status: Number(out.match(/EXIT=(\d+)/)?.[1] ?? -1), out };
-  }
-
-  // Defect caught: the readiness step's outbox check sending only to the
-  // simulator, so nobody sees the message arrive, because the inbox address is
-  // vault material that cannot be written into the step; typed at the terminal
-  // instead, it reaches the operator's real mailbox.
-  it('asks for the inbox at the terminal and sends to the address typed', () => {
-    const r = atTerminal(['--profile', 'footbag-production-runtime', '--yes', '--inbox-from-tty'], 'ops@example.invalid');
-    expect(r.status, r.out).toBe(0);
-    expect(sends().some((s) => s.includes('ops@example.invalid'))).toBe(true);
+describe('verify-prod-email.sh proves each send by the MessageId SES returns', () => {
+  // Defect caught: a send listed as proved with nothing tying it to a message
+  // SES accepted, so the report cannot be matched to SES's own records.
+  it('names the MessageId of the simulator send', () => {
+    const r = run(['--profile', 'footbag-production', '--yes']);
+    expect(r.status, String(r.stderr)).toBe(0);
+    expect(report(r)).toContain('to the mailbox simulator was accepted as MessageId 0100019a-msg-success');
   });
 
-  // Defect caught: the inbox read from stdin, which on the outbox leg carries
-  // the host password, so the password is taken as the address (and sent to)
-  // and nothing the operator types is used.
-  it('reads the inbox from the terminal, not from stdin', () => {
-    const r = atTerminal(['--profile', 'footbag-production-runtime', '--yes', '--inbox-from-tty'], 'ops@example.invalid', '< /dev/null');
-    expect(r.status, r.out).toBe(0);
-    expect(sends().some((s) => s.includes('ops@example.invalid'))).toBe(true);
+  // Defect caught: a refused send (here, a principal not allowed to send)
+  // listed as accepted, because the failure inside the printed line was never
+  // seen; the run must fail and claim nothing.
+  it('fails, claiming no send, when SES refuses it', () => {
+    writeFakeAws('arn:aws:iam::1:role/footbag-production-runtime', 'SUCCESS', { sendRefused: true });
+    const r = run(['--profile', 'footbag-production', '--yes']);
+    expect(r.status).toBe(1);
+    expect(report(r)).toContain('not authorized to send');
+    expect(report(r)).not.toContain('was accepted');
   });
 
-  // Defect caught: an empty answer read as "no inbox", so the check passes on
-  // the simulator alone and the arrival is never proved.
-  it('refuses an empty answer and sends nothing', () => {
-    const r = atTerminal(['--profile', 'footbag-production-runtime', '--yes', '--inbox-from-tty'], '');
+  // Defect caught: a send that returned no MessageId counted as proved, when
+  // the id is the proof.
+  it('fails, claiming no send, when SES returns no MessageId', () => {
+    writeFakeAws('arn:aws:iam::1:role/footbag-production-runtime', 'SUCCESS', { sendEmpty: true });
+    const r = run(['--profile', 'footbag-production', '--yes']);
+    expect(r.status).toBe(1);
+    expect(report(r)).toContain('SES refused the send to the mailbox simulator');
+    expect(report(r)).not.toContain('was accepted');
+  });
+
+  // Defect caught: the CLI's "None" (exit 0, a query that matched nothing)
+  // taken for a MessageId, so a send with no id reads as proved; for the
+  // suppression proof, a bounce that never went out.
+  it('fails, claiming no send, when SES answers None', () => {
+    writeFakeAws('arn:aws:iam::1:role/footbag-production-runtime', 'SUCCESS', { sendNone: true });
+    const r = run(['--profile', 'footbag-production', '--yes']);
+    expect(r.status).toBe(1);
+    expect(report(r)).toContain('SES refused the send to the mailbox simulator');
+    expect(report(r)).not.toContain('was accepted');
+  });
+
+  // Defect caught: a send to a named address asking the operator to find it in
+  // a mailbox, rather than being proved like every other send. The named
+  // address stays for the work-queue groups after the mail move.
+  it('proves a send to --inbox by its MessageId and asks nothing about arrival', () => {
+    const r = run(['--profile', 'footbag-production', '--yes', '--inbox', 'queue-platform@example.invalid']);
+    expect(r.status, String(r.stderr)).toBe(0);
+    expect(sends().some((s) => s.includes('ToAddresses=queue-platform@example.invalid'))).toBe(true);
+    expect(report(r)).toContain('a send to queue-platform@example.invalid was accepted as MessageId 0100019a-msg-queue-platform');
+    expect(`${r.stdout}${r.stderr}`).not.toMatch(/arriv|Show original/i);
+  });
+
+  // Defect caught: the readiness step still asking for an inbox at the
+  // terminal; the flag is gone, and a command still naming it fails loudly.
+  it('refuses --inbox-from-tty as an unknown flag and sends nothing', () => {
+    const r = run(['--profile', 'footbag-production', '--yes', '--inbox-from-tty']);
     expect(r.status).toBe(2);
+    expect(r.stderr).toMatch(/unknown arg: --inbox-from-tty/);
     expect(sends()).toEqual([]);
   });
+});
 
-  it('refuses with no terminal to ask on, and beside --inbox', () => {
-    const none = run(['--profile', 'footbag-production-runtime', '--yes', '--inbox-from-tty']);
-    expect(none.status).toBe(2);
-    const both = run(['--profile', 'footbag-production-runtime', '--yes', '--inbox', 'a@example.invalid', '--inbox-from-tty']);
-    expect(both.status).toBe(2);
-    expect(sends()).toEqual([]);
+/**
+ * Whether mail is signed is read from the identity's DKIM status, not from a
+ * person reading a message's headers. Before the sender cutover production
+ * sends under its own address identity, which SES signs for amazonses.com;
+ * after it, the domain identity must read SUCCESS with signing on.
+ */
+describe('verify-prod-email.sh DKIM signing report', () => {
+  // Defect caught: a domain sender proved without its signing being read.
+  it('proves the domain signs every message when DKIM reads SUCCESS with signing on', () => {
+    writeFakeAws('arn:aws:iam::1:role/footbag-production-runtime', 'SUCCESS', { domainOnly: true });
+    const r = run(['--profile', 'footbag-production', '--sender', 'noreply@footbag.org', '--yes']);
+    expect(r.status, String(r.stderr)).toBe(0);
+    expect(r.stdout).toContain('DKIM signing: footbag.org signs every message (Easy DKIM SUCCESS, signing on)');
+    const reads = fs.readFileSync(path.join(dir, 'aws-calls.log'), 'utf8').split('\n').filter((l) => l.includes('DkimAttributes'));
+    expect(reads).toHaveLength(1);
+    expect(reads[0]).toContain('--email-identity footbag.org');
+  });
+
+  // Defect caught: a domain whose keys SES has not found, or whose signing is
+  // off, passing while its mail goes out unsigned for the domain.
+  it.each([
+    ['DKIM not yet found', ['PENDING', 'True']],
+    ['signing switched off', ['SUCCESS', 'False']],
+  ] as const)('fails on %s, and still sends', (_label, dkim) => {
+    writeFakeAws('arn:aws:iam::1:role/footbag-production-runtime', 'SUCCESS', { domainOnly: true, dkim: [...dkim] });
+    const r = run(['--profile', 'footbag-production', '--sender', 'noreply@footbag.org', '--yes']);
+    expect(r.status).toBe(1);
+    expect(report(r)).toMatch(new RegExp(`DKIM on identity 'footbag\\.org' reads ${dkim[0]}, signing ${dkim[1] === 'True' ? 'on' : 'off'}`));
+    expect(sends().length).toBeGreaterThan(0);
+  });
+
+  // Defect caught: an unreadable DKIM status taken as signing on.
+  it('fails when the DKIM status cannot be read', () => {
+    writeFakeAws('arn:aws:iam::1:role/footbag-production-runtime', 'SUCCESS', { domainOnly: true, dkim: 'unreadable' });
+    const r = run(['--profile', 'footbag-production', '--sender', 'noreply@footbag.org', '--yes']);
+    expect(r.status).toBe(1);
+    expect(report(r)).toMatch(/DKIM[^\n]*TooManyRequestsException/);
+  });
+
+  // Defect caught: the interim address sender failing a domain check it cannot
+  // pass before the sender cutover.
+  it('reports SES signing for amazonses.com while the sender is its own address identity', () => {
+    const r = run(['--profile', 'footbag-production', '--yes']);
+    expect(r.status, String(r.stderr)).toBe(0);
+    expect(r.stdout).toContain('DKIM signing: SES signs for amazonses.com until the sender moves onto the domain identity');
+    // Defect caught: signing listed as proved when nothing was read to prove
+    // it; until the cutover there is no domain signing to read.
+    expect(report(r).split('Not proven:')[0]).not.toContain('amazonses.com');
+    expect(report(r)).toMatch(/Not proven:[^]*signing for footbag\.org/);
+  });
+});
+
+/**
+ * The bounce probe proves the feed by reading the feed's own record of the
+ * probe, by its MessageId, for up to five minutes, rather than printing a
+ * command for the operator to run later.
+ */
+describe('verify-prod-email.sh bounce probe', () => {
+  function diagnostics(lines: string): string {
+    const p = path.join(dir, 'host-diagnostics.sh');
+    fs.writeFileSync(p, [
+      '#!/usr/bin/env bash',
+      `printf '%s\\n' "$*" >> ${JSON.stringify(path.join(dir, 'diagnostics.log'))}`,
+      `n="$(wc -l < ${JSON.stringify(path.join(dir, 'diagnostics.log'))})"`,
+      lines,
+    ].join('\n'), { mode: 0o755 });
+    return p;
+  }
+  const probe = (standIn: string, wait = '120') =>
+    run(['--profile', 'footbag-production', '--yes', '--bounce-probe'], {
+      VERIFY_PROD_EMAIL_HOST_DIAGNOSTICS: standIn, VERIFY_PROD_EMAIL_BOUNCE_WAIT_SECS: wait, VERIFY_PROD_EMAIL_POLL_SECS: '0',
+    });
+
+  // Defect caught: the probe reported as proved on the send alone, with the
+  // feed never read.
+  it('proves the feed recorded the probe once its MessageId appears', () => {
+    const r = probe(diagnostics([
+      'if (( n < 2 )); then echo "NO BOUNCE processed after x"; exit 3; fi',
+      'echo "BOUNCE 2026-12-10T10:00:05Z evt-1 mail=0100019a-msg-bounce"; exit 0',
+    ].join('\n')));
+    expect(r.status, String(r.stderr)).toBe(0);
+    expect(report(r)).toContain('the bounce feed recorded the probe (MessageId 0100019a-msg-bounce)');
+    const calls = fs.readFileSync(path.join(dir, 'diagnostics.log'), 'utf8').split('\n').filter(Boolean);
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toMatch(/^--target production ses-bounces --since \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+  });
+
+  // Defect caught: an earlier probe's bounce, already in the feed, passing for
+  // this one.
+  it('fails when the feed holds only other bounces once the wait is over', () => {
+    // One of them carries an id that merely begins with the probe's.
+    const r = probe(diagnostics([
+      'echo "BOUNCE 2026-12-10T09:00:00Z evt-0 mail=0100019a-older"',
+      'echo "BOUNCE 2026-12-10T09:00:01Z evt-1 mail=0100019a-msg-bounce-other"; exit 0',
+    ].join('\n')), '0');
+    expect(r.status).toBe(1);
+    expect(report(r)).toContain('the bounce feed recorded no bounce within 5 minutes of the probe');
+  });
+
+  // Defect caught: a feed that could not be read waited on as if it were empty.
+  it('fails at once when the feed cannot be read', () => {
+    const r = probe(diagnostics('echo "ssh: connect refused" >&2; exit 1'));
+    expect(r.status).toBe(1);
+    expect(report(r)).toMatch(/the bounce feed could not be read \(exit 1\)/);
+    expect(fs.readFileSync(path.join(dir, 'diagnostics.log'), 'utf8').split('\n').filter(Boolean)).toHaveLength(1);
   });
 });
 
@@ -364,17 +539,14 @@ describe('verify-prod-email.sh outbox leg', () => {
     const cred = path.join(dir, 'credential.txt');
     fs.writeFileSync(cred, 'stub-sudo-pass\nSECOND-LINE-MARKER\n', { mode: 0o600 });
 
-    const r = spawnSync('bash', [SCRIPT, ...withRead(['--profile', 'footbag-production', '--sender', 'noreply@footbag.org', '--outbox', '--yes'])], {
-      encoding: 'utf8',
-      input: fs.readFileSync(cred),
-      env: {
-        ...process.env,
-        PATH: `${fakeBin}:${process.env.PATH ?? ''}`,
-        FOOTBAG_HOST_SSH_BIN: standIn,
-        FOOTBAG_KNOWN_HOSTS: knownHosts,
-      },
-      ...SPAWN_GUARD,
-    });
+    // A named address beside --outbox gets its own direct send; the outbox row
+    // still goes to the simulator, which proves the chain with no mailbox.
+    const r = atTerminal(withRead(['--profile', 'footbag-production', '--sender', 'noreply@footbag.org', '--outbox', '--inbox', 'queue-platform@example.invalid', '--yes']), {
+      ...process.env,
+      PATH: `${fakeBin}:${process.env.PATH ?? ''}`,
+      FOOTBAG_HOST_SSH_BIN: standIn,
+      FOOTBAG_KNOWN_HOSTS: knownHosts,
+    }, fs.readFileSync(cred, 'utf8'));
     expect(r.status, String(r.stderr)).toBe(0);
 
     const streams = fs.readdirSync(sessions).map((f) => fs.readFileSync(path.join(sessions, f), 'utf8'));
@@ -388,8 +560,149 @@ describe('verify-prod-email.sh outbox leg', () => {
   });
 });
 
+/**
+ * The suppression proof: a setup session on the host, then the bounce sent
+ * through SES to the address setup used, then a check session. The stand-in
+ * host answers each phase with the GATE line the in-container proof prints,
+ * and logs each session into the same call log the fake aws writes, so the
+ * order of the three steps is read from one record.
+ */
+describe('verify-prod-email.sh suppression proof', () => {
+  function proofRun(
+    phaseRc: { setup?: number; check?: number; delete?: number } = {},
+    opts: { bounceRefused?: boolean } = {},
+  ) {
+    const callLog = path.join(dir, 'aws-calls.log');
+    if (opts.bounceRefused) {
+      // SES refuses the send to the member's address alone, after setup has
+      // made the member, while the simulator send before it goes through.
+      fs.renameSync(path.join(fakeBin, 'aws'), path.join(fakeBin, 'aws-answering'));
+      fs.writeFileSync(
+        path.join(fakeBin, 'aws'),
+        [
+          '#!/usr/bin/env bash',
+          'if [[ "$*" == *"send-email"*"ToAddresses=bounce+suppression-proof-"* ]]; then',
+          `  printf '%s\\n' "$*" >> ${JSON.stringify(callLog)}`,
+          '  echo "An error occurred (Throttling) when calling the SendEmail operation: Maximum sending rate exceeded." >&2',
+          '  exit 254',
+          'fi',
+          `exec ${JSON.stringify(path.join(fakeBin, 'aws-answering'))} "$@"`,
+        ].join('\n'),
+        { mode: 0o755 },
+      );
+    }
+    fs.writeFileSync(
+      path.join(fakeBin, 'ssh'),
+      [
+        '#!/usr/bin/env bash',
+        'if [[ "$1" == -G ]]; then printf "hostname 203.0.113.10\\nuser footbag\\nport 22\\n"; exit 0; fi',
+        'echo "bare ssh refused in this suite: $*" >&2',
+        'exit 255',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+    const standIn = path.join(dir, 'ssh-stand-in.sh');
+    fs.writeFileSync(
+      standIn,
+      [
+        '#!/usr/bin/env bash',
+        'stream="$(cat)"',
+        'case "$*" in *footbag-host-identity*)',
+        '  printf -- "---FOOTBAG-HOST-ENV---\\nproduction\\n---FOOTBAG-HOST-URL---\\n\\n---FOOTBAG-END---\\n"; exit 0',
+        'esac',
+        'phase="$(sed -n "s/^PROOF_PHASE=//p" <<< "$stream")"',
+        'addr="$(sed -n "s/^PROOF_ADDRESS=//p" <<< "$stream")"',
+        `printf 'SSH %s %s\\n' "$phase" "$addr" >> ${JSON.stringify(callLog)}`,
+        'if [[ "$(head -n1 <<< "$stream")" != "stub-sudo-pass" ]]; then echo "password not first" >&2; exit 9; fi',
+        `case "$phase" in`,
+        `  setup) echo "GATE: SUPPRESSION-SETUP PASS: member mbr_stub on 1 list(s)"; exit ${phaseRc.setup ?? 0} ;;`,
+        `  check) echo "GATE: SUPPRESSION-PROOF PASS"; exit ${phaseRc.check ?? 0} ;;`,
+        `  delete) echo "GATE: SUPPRESSION-DELETE PASS: account mbr_stub deleted"; exit ${phaseRc.delete ?? 0} ;;`,
+        'esac',
+        'exit 0',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+    const knownHosts = path.join(dir, 'known_hosts');
+    fs.writeFileSync(knownHosts, 'footbag-production ssh-ed25519 AAAAstub\n', { mode: 0o600 });
+    const r = atTerminal(withRead(['--profile', 'footbag-production', '--sender', 'noreply@footbag.org', '--suppression-proof', '--yes']), {
+      ...process.env,
+      PATH: `${fakeBin}:${process.env.PATH ?? ''}`,
+      FOOTBAG_HOST_SSH_BIN: standIn,
+      FOOTBAG_KNOWN_HOSTS: knownHosts,
+    }, 'stub-sudo-pass\nSECOND-LINE-MARKER\n');
+    const log = fs.existsSync(callLog) ? fs.readFileSync(callLog, 'utf8').split('\n').filter(Boolean) : [];
+    return { r, log };
+  }
+
+  it('sets up the member, bounces the address setup used, then checks, in that order', () => {
+    // The bounce must reach the address the member holds, and only after the
+    // member exists: sent first, it bounces an address nobody holds and the
+    // check can only time out.
+    const { r, log } = proofRun();
+    expect(r.status, String(r.stderr)).toBe(0);
+    const steps = log.filter((l) => l.startsWith('SSH ') || /ToAddresses=bounce\+suppression-proof-/.test(l));
+    expect(steps).toHaveLength(3);
+    const addr = steps[0].split(' ')[2];
+    expect(addr).toMatch(/^bounce\+suppression-proof-[0-9]{14}-[0-9]{4}@simulator\.amazonses\.com$/);
+    expect(steps[0]).toBe(`SSH setup ${addr}`);
+    expect(steps[1]).toContain(`ToAddresses=${addr}`);
+    expect(steps[2]).toBe(`SSH check ${addr}`);
+    // The check deleted the member itself, so a further deletion session would
+    // only cost a second privileged login on production.
+    expect(log.some((l) => l.startsWith('SSH delete'))).toBe(false);
+    expect(report(r)).toMatch(/the next routine send to it was withheld/);
+  });
+
+  it('deletes the member when the bounce send is refused after setup, and still fails', () => {
+    const { r, log } = proofRun({}, { bounceRefused: true });
+    // A refused send is not a proof; passing here would claim suppression
+    // nothing exercised.
+    expect(r.status).toBe(1);
+    expect(report(r)).toMatch(/SES refused the send to the disposable member's bounce address/);
+    const sessions = log.filter((l) => l.startsWith('SSH '));
+    const addr = sessions[0]!.split(' ')[2];
+    // Without the deletion the synthetic member would stay live on production,
+    // with nothing else that removes it.
+    expect(sessions).toEqual([`SSH setup ${addr}`, `SSH delete ${addr}`]);
+    // The registered cleanup's text is printed when it fails, so it must never
+    // carry the password the sessions stream.
+    expect(`${String(r.stdout)}${String(r.stderr)}`).not.toContain('stub-sudo-pass');
+  });
+
+  it('fails naming the deletion when the cleanup could not delete the member', () => {
+    const { r, log } = proofRun({ check: 1, delete: 1 });
+    expect(r.status).toBe(1);
+    expect(log.filter((l) => l.startsWith('SSH delete'))).toHaveLength(1);
+    // A failed deletion missing from the report would leave the operator
+    // unaware that a synthetic member is still live on production.
+    expect(report(r)).toMatch(/the disposable member's deletion on footbag-production .*: exit 1/);
+  });
+
+  it('sends no bounce when the member could not be set up, and still runs the deletion', () => {
+    // A bounce with no member behind it proves nothing and spends a send.
+    const { r, log } = proofRun({ setup: 1 });
+    expect(r.status).toBe(1);
+    expect(log.some((l) => /ToAddresses=bounce\+suppression-proof-/.test(l))).toBe(false);
+    expect(log.some((l) => l.startsWith('SSH check'))).toBe(false);
+    // A setup cut short (an interrupt mid-session) can leave an account its own
+    // failure path never reached; the deletion is what removes it.
+    expect(log.filter((l) => l.startsWith('SSH delete'))).toHaveLength(1);
+  });
+
+  it('fails when the check does not read every write, and deletes the member', () => {
+    // An accepted bounce is not suppression; the check's verdict is the proof.
+    const { r, log } = proofRun({ check: 1 });
+    expect(r.status).toBe(1);
+    expect(report(r)).not.toMatch(/the next routine send to it was withheld/);
+    // A check that failed before its own deletion would otherwise leave the
+    // member live.
+    expect(log.filter((l) => l.startsWith('SSH delete'))).toHaveLength(1);
+  });
+});
+
 /** The closing report's verdict and the lists above it, all on stderr. */
-function report(r: ReturnType<typeof spawnSync>): string {
+function report(r: { stderr: string | Buffer | null }): string {
   const err = String(r.stderr);
   const at = err.indexOf('==== Closing report: verify-prod-email.sh ====');
   expect(at, err).toBeGreaterThanOrEqual(0);
@@ -511,5 +824,83 @@ describe('verify-prod-email.sh custom bounce-domain report', () => {
     // Nothing about a bounce domain is claimed; the healthy case above is the
     // control showing the same report does list it once one is configured.
     expect(report(r)).not.toMatch(/mail\.footbag\.org/);
+  });
+});
+
+/**
+ * The DMARC alignment read: whether mail from the sender passes DMARC, judged
+ * from SES and the published policy, sending nothing. A stand-in dig answers
+ * the public resolver's read of the policy record.
+ */
+describe('verify-prod-email.sh DMARC alignment read', () => {
+  function fakeDig(answer: string, rc = 0): string {
+    const p = path.join(dir, 'dig');
+    const answerFile = path.join(dir, 'dig-answer.txt');
+    fs.writeFileSync(answerFile, answer === '' ? '' : `${answer}\n`);
+    fs.writeFileSync(p, [
+      '#!/usr/bin/env bash',
+      `printf '%s\\n' "$*" >> ${JSON.stringify(path.join(dir, 'dig-calls.log'))}`,
+      `cat ${JSON.stringify(answerFile)}`,
+      `exit ${rc}`,
+    ].join('\n'), { mode: 0o755 });
+    return p;
+  }
+  const align = (dig: string, sender = 'noreply@footbag.org') =>
+    run(['--profile', 'footbag-production', '--sender', sender, '--dmarc-alignment'], { FOOTBAG_DIG_BIN: dig });
+  const POLICY = '"v=DMARC1; p=none; rua=mailto:dmarc-reports@footbag.org"';
+
+  it('passes a domain sender that signs for its From domain under a published policy, sending nothing', () => {
+    // The positive case; and it must send nothing, since nobody confirmed a send.
+    writeFakeAws('arn:aws:iam::1:role/footbag-production-runtime', 'SUCCESS', { domainOnly: true });
+    const r = align(fakeDig(POLICY));
+    expect(r.status, String(r.stderr)).toBe(0);
+    expect(report(r)).toMatch(/carries a DKIM signature for footbag\.org, aligned with its From line/);
+    expect(report(r)).toMatch(/publishes one DMARC record with a policy/);
+    expect(sends()).toEqual([]);
+    expect(fs.readFileSync(path.join(dir, 'dig-calls.log'), 'utf8')).toMatch(/@8\.8\.8\.8 _dmarc\.footbag\.org TXT/);
+  });
+
+  it('fails while the sender is still its own address identity', () => {
+    // Before the cutover SES signs for amazonses.com; reading that as aligned
+    // would pass a sender whose mail fails DMARC at every receiver.
+    const r = align(fakeDig(POLICY), 'noreply@footbag.org');
+    expect(r.status).toBe(1);
+    expect(report(r)).toMatch(/still its own address identity/);
+  });
+
+  it('fails when the domain identity does not sign', () => {
+    // Unsigned mail aligns on nothing but SPF; the signature is the route the
+    // proof rests on.
+    writeFakeAws('arn:aws:iam::1:role/footbag-production-runtime', 'SUCCESS', { domainOnly: true, dkim: ['SUCCESS', 'False'] });
+    const r = align(fakeDig(POLICY));
+    expect(r.status).toBe(1);
+    expect(report(r)).not.toMatch(/aligned with its From line/);
+  });
+
+  it('fails when the public resolver serves no DMARC record, or two', () => {
+    // With no record, or more than one, receivers apply no policy at all.
+    writeFakeAws('arn:aws:iam::1:role/footbag-production-runtime', 'SUCCESS', { domainOnly: true });
+    const none = align(fakeDig(''));
+    expect(none.status).toBe(1);
+    expect(report(none)).toMatch(/serves 0 DMARC records/);
+    const two = align(fakeDig(`${POLICY}\n"v=DMARC1; p=reject"`));
+    expect(two.status).toBe(1);
+    expect(report(two)).toMatch(/serves 2 DMARC records/);
+  });
+
+  it('fails when the policy record cannot be read, rather than reading it as absent', () => {
+    // A resolver timeout is not a missing record; either way nothing is proved.
+    writeFakeAws('arn:aws:iam::1:role/footbag-production-runtime', 'SUCCESS', { domainOnly: true });
+    const r = align(fakeDig(';; connection timed out; no servers could be reached', 9));
+    expect(r.status).toBe(1);
+    expect(report(r)).toMatch(/could not be read from 8\.8\.8\.8/);
+  });
+
+  it('refuses to combine the read with a sending leg', () => {
+    // A run asking for both would send mail nobody confirmed in a mode that
+    // promises to send nothing.
+    const r = run(['--profile', 'footbag-production', '--dmarc-alignment', '--bounce-probe']);
+    expect(r.status).toBe(2);
+    expect(sends()).toEqual([]);
   });
 });

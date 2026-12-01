@@ -104,6 +104,24 @@ TFVAR_NAME="enable_feed_queues"
 DEPLOY_CMD="${FEEDS_DEPLOY_CMD:-$REPO_ROOT/deploy_to_aws.sh}"
 DEPLOY_ARGS=(-k)
 
+# Step 2's apply goes through scripts/terraform-apply.sh, which plans to a
+# shredded file, shows the plan, asks for the one typed APPLY on production,
+# applies that exact plan and refuses one that deletes or replaces the web
+# instance. It runs as a direct child, never inside cr_run: it needs the
+# terminal, and a plan can print values from state that cr_run would keep on
+# disk. Its problems reach this run's closing report through the report file the
+# library exports. FEEDS_TERRAFORM_APPLY exists only so a test can execute step 2
+# against a recorder, and a run using it says so.
+TERRAFORM_APPLY_CMD="${FEEDS_TERRAFORM_APPLY:-$REPO_ROOT/scripts/terraform-apply.sh}"
+if [[ -n "${FEEDS_TERRAFORM_APPLY:-}" ]]; then
+  echo "SYNTHETIC: terraform apply command='${TERRAFORM_APPLY_CMD}' -- not the real apply." >&2
+fi
+apply_feeds() {
+  if ! bash "$TERRAFORM_APPLY_CMD" --target "$TARGET"; then
+    cr_die "terraform apply failed. Resume with --from-step 2 once fixed."
+  fi
+}
+
 usage() {
   # Bounded by the first `set -eu` rather than a line number, so editing the
   # header cannot silently truncate the help text.
@@ -237,16 +255,10 @@ read_live_queues() {
   fi
 }
 
-# Removes this run's temp files at exit, interrupt included. A saved plan is an
-# opaque archive that can carry live values, so it is shredded, and a shred that
-# fails is listed in the closing report rather than silenced.
+# Removes this run's temp files at exit, interrupt included. The saved plan is
+# scripts/terraform-apply.sh's, shredded on its own trap.
 TFVARS_TMP=""
-TF_PLAN=""
 feeds_cleanup() {
-  if [[ -n "$TF_PLAN" && -e "$TF_PLAN" ]] && ! shred -u "$TF_PLAN"; then
-    cr_warn "could not shred the saved plan ${TF_PLAN}; it was deleted without overwriting"
-    rm -f -- "$TF_PLAN"
-  fi
   if [[ -n "$TFVARS_TMP" && -e "$TFVARS_TMP" ]]; then
     rm -f -- "$TFVARS_TMP"
   fi
@@ -283,7 +295,7 @@ echo ""
 if (( DRY_RUN )); then
   echo "Would run, in order:"
   echo "  1. Rewrite $TFVAR_NAME = $WANTED_FLAG in $TFVARS_PATH (diff shown, confirmed)"
-  echo "  2. terraform -chdir=$TF_DIR apply"
+  echo "  2. scripts/terraform-apply.sh --target $TARGET"
   if [[ "$STATE" == "on" ]]; then
     echo "     creates each feed's queue, its dead-letter queue, the queue policy"
     echo "     admitting only its own topic, the subscription, the runtime role's"
@@ -343,10 +355,11 @@ if (( FROM_STEP <= 1 )); then
       echo ""
       echo "  + $TFVAR_NAME = $WANTED_FLAG    (appended; the file declares no value today)"
       echo ""
-      if ! confirm_from_tty "Append this line to ${TFVARS_PATH}? (yes/no): " "yes"; then
+      if ! confirm_from_tty "Type APPLY to append this line to ${TFVARS_PATH}: " "APPLY"; then
         cr_die "Aborted: tfvars not changed."
       fi
-      printf '\n%s = %s\n' "$TFVAR_NAME" "$WANTED_FLAG" >> "$TFVARS_PATH"
+      { cat "$TFVARS_PATH"; printf '\n%s = %s\n' "$TFVAR_NAME" "$WANTED_FLAG"; } \
+        | tfvars_replace "$TFVARS_PATH"
       echo "  $TFVAR_NAME = $WANTED_FLAG appended."
     else
       TFVARS_TMP="$(mktemp "${TMPDIR:-/tmp}/footbag-feeds-tfvars.XXXXXX")"
@@ -366,10 +379,10 @@ if (( FROM_STEP <= 1 )); then
       # only its exit 2, a file it could not read, stops the run.
       diff -u "$TFVARS_PATH" "$TFVARS_TMP" || [[ $? == 1 ]]
       echo ""
-      if ! confirm_from_tty "Apply this change to ${TFVARS_PATH}? (yes/no): " "yes"; then
+      if ! confirm_from_tty "Type APPLY to write this change to ${TFVARS_PATH}: " "APPLY"; then
         cr_die "Aborted: tfvars not changed."
       fi
-      cat "$TFVARS_TMP" > "$TFVARS_PATH"
+      tfvars_replace "$TFVARS_PATH" < "$TFVARS_TMP"
       echo "  $TFVAR_NAME = $WANTED_FLAG written."
     fi
   fi
@@ -379,9 +392,14 @@ fi
 if (( SYNTHETIC )); then
   echo "-- synthetic mode: stopping before terraform, host-env and deploy --"
   echo "Would next run:"
-  echo "  terraform -chdir=$TF_DIR plan -out=<temp>, then apply that plan"
+  echo "  scripts/terraform-apply.sh --target $TARGET"
   echo "  $DEPLOY_CMD --target $TARGET ${DEPLOY_ARGS[*]}   (syncs the queue URLs)"
   echo "  scripts/verify-host-env.sh --target $TARGET"
+  # With an injected apply command, step 2's call runs against it, so its
+  # arguments and a failure's stop are observable.
+  if [[ -n "${FEEDS_TERRAFORM_APPLY:-}" ]] && (( FROM_STEP <= 2 )); then
+    apply_feeds
+  fi
   cr_unproved "the queues, the deploy and the host: synthetic mode stops after the values file"
   cr_finish
 fi
@@ -403,47 +421,10 @@ if (( FROM_STEP <= 2 )); then
     echo "any reason to think the worker has not kept up."
   fi
   echo ""
-  # Plan to a file, confirm, then apply that exact plan. terraform is never
-  # asked to prompt.
-  #
-  # A bare `terraform apply` reads its approval from standard input, which here
-  # belongs to the operator credential file: the sudo password is taken off line
-  # one at startup into a variable so nothing later drains it, and the file is
-  # one line, so terraform reads end of file and cancels. Handing it /dev/tty
-  # instead trades that for a subtler failure, because the terminal it is handed
-  # is the same one the confirmation above just read a line from, and whatever
-  # remains buffered there is consumed as the answer -- an apply cancelled while
-  # the operator's "yes" echoes on screen unread.
-  #
-  # Applying a saved plan removes the prompt entirely, and removes the window
-  # between deciding and acting: what gets applied is what was shown, not a
-  # freshly recomputed plan that may have moved. The single typed gate below is
-  # the approval, which is what an operator reading this script would expect it
-  # to be.
-  #
-  # The plan file is mode 600 and shredded on every exit path. A saved plan is
-  # an opaque archive that can carry live values, so it never lands anywhere
-  # durable and never anywhere a credential scan cannot see into. The directory
-  # is literal rather than TMPDIR-relative, so the caller's environment cannot
-  # redirect the archive into a checkout.
-  TF_PLAN="$(mktemp /tmp/footbag-feeds-plan.XXXXXX)"
-  chmod 600 "$TF_PLAN"
-
-  # Run directly, not through cr_run: a plan can print values from the state,
-  # and cr_run keeps a copy of everything a command prints on disk.
-  if ! terraform -chdir="$TF_DIR" plan -out="$TF_PLAN"; then
-    cr_die "terraform plan failed. Nothing was applied. Resume with --from-step 2 once fixed."
-  fi
-  echo ""
-  echo "Read the plan above before answering. It covers this whole environment,"
-  echo "not only the feeds: anything else pending in the tree is applied with them."
-  echo ""
-  if ! confirm_from_tty "Type 'APPLY' to apply the plan shown above: " "APPLY"; then
-    cr_die "Aborted before terraform apply. The tfvars change is already written; resume with --from-step 2 when ready."
-  fi
-  if ! terraform -chdir="$TF_DIR" apply "$TF_PLAN"; then
-    cr_die "terraform apply failed. Resume with --from-step 2 once fixed."
-  fi
+  # scripts/terraform-apply.sh plans to a shredded file, shows the plan, takes
+  # the one typed APPLY and applies that exact plan, so terraform is never asked
+  # to prompt on a stdin that belongs to the credential file.
+  apply_feeds
   echo ""
 fi
 
@@ -467,18 +448,22 @@ if (( FROM_STEP <= 4 )); then
   # ask the values file with an unanchored pattern, so 1.2.3.4 matched an entry
   # for 51.2.3.4/32 by substring and an uncovered address read as covered.
   #
-  # A lookup that fails answers "unknown", never "covered", and unknown asks.
+  # A lookup that fails answers "unknown", never "covered", and unknown refuses
+  # exactly as "uncovered" does: a typed answer is not a firewall read.
   egress_allowlist_check "$TARGET" "$SSH_ALIAS"
   printf '%s\n' "$EGRESS_DETAIL" | sed 's/^/  /'
   if [[ "$EGRESS_VERDICT" != "covered" ]]; then
-    if ! confirm_from_tty "  Is this address covered? (yes/no): " "yes"; then
-      echo "Aborted before the deploy. Put today's address on the allow-list with" >&2
-      echo "  bash scripts/authorize-operator-address.sh --target ${TARGET} \\" >&2
-      echo "    --address <your-cidr> --for '<your_account>; <where>'" >&2
-      echo "which appends rather than replacing, applies, and proves it against" >&2
-      echo "the live firewall. Then resume with --from-step 4." >&2
-      exit 1
+    if [[ "$EGRESS_VERDICT" == "unknown" ]]; then
+      echo "Refused before the deploy: whether this address is on the allow-list could not be read (the reason is above)." >&2
+    else
+      echo "Refused before the deploy: this address is not on the allow-list the live firewall holds." >&2
     fi
+    echo "Put today's address on the allow-list with" >&2
+    echo "  bash scripts/authorize-operator-address.sh --target ${TARGET} \\" >&2
+    echo "    --address <your-cidr> --for '<your_account>; <where>'" >&2
+    echo "which appends rather than replacing, applies, and proves it against" >&2
+    echo "the live firewall. Then resume with --from-step 4." >&2
+    exit 1
   fi
   echo "  Running a CODE-ONLY deploy. Expect 15-25 seconds of degraded service."
   echo ""

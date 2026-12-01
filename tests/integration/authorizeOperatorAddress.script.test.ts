@@ -113,6 +113,8 @@ interface Estate {
   ownersReadFails?: boolean;
   /** What `lightsail get-instances` lists; absent, the call is not answered. */
   listed?: Array<{ name: string; ip: string; state: string }>;
+  /** The whole port-state list the firewall answers with, in place of the default rules. */
+  portStates?: Array<Record<string, unknown>>;
 }
 
 const paramDir = () => join(workDir, 'params');
@@ -135,7 +137,7 @@ function awsStub(estate: Estate = {}): string {
   const afterSet = after ?? before;
   const path = join(workDir, 'aws-stub.sh');
   const states = (on22: string[], on2222: string[]) =>
-    JSON.stringify({
+    estate.portStates ? JSON.stringify({ portStates: estate.portStates }) : JSON.stringify({
       portStates: [
         { fromPort: 80, toPort: 80, protocol: 'tcp', state: 'open', cidrs: ['192.0.2.0/24'], cidrListAliases: [] },
         ...(live === 'no-2222-rule'
@@ -1319,6 +1321,148 @@ describe('authorize-operator-address --check says whether this machine reaches t
     for (const extra of [['--address', NEW_ADDRESS], ['--remove'], ['--for', ATTRIBUTION], ['--yes']]) {
       const r = run({ args: [...CHECK, ...extra], here: HERE });
       expect(r.status, `--check with ${extra.join(' ')}`).toBe(2);
+    }
+  });
+});
+
+describe('authorize-operator-address --verify-firewall holds the live SSH rules to the values file', () => {
+  const VERIFY = (target = 'staging') => ['--target', target, '--verify-firewall'];
+  const DEV_ADDR = '192.0.2.77/32';
+  const CLOUDFRONT = '192.0.2.0/24';
+  /** One rule as Lightsail lists it. */
+  const rule = (port: number, cidrs: string[], extra: Record<string, unknown> = {}) => ({
+    fromPort: port, toPort: port, protocol: 'tcp', state: 'open', cidrs, ipv6Cidrs: [], cidrListAliases: [], ...extra,
+  });
+  /** The firewall exactly as the Terraform builds it from a values file holding EXISTING. */
+  const declared = (on2222: string[] = [EXISTING]) => [
+    rule(80, [CLOUDFRONT]),
+    rule(22, [EXISTING], { cidrListAliases: ['lightsail-connect'] }),
+    rule(2222, on2222),
+  ];
+
+  it('passes a firewall that matches the values file exactly, and changes nothing', () => {
+    // A verifier that refused a correct firewall would block the go-live gate
+    // with nothing to fix.
+    for (const target of ['staging', 'production']) {
+      const r = run({ args: VERIFY(target), portStates: declared() });
+      expect(r.status, `${target}: ${r.stderr}`).toBe(0);
+      expect(values(), `${target}: values file after a verify`).toBe(TFVARS_BEFORE);
+      expect(applyRan(), `${target}: apply after a verify`).toBe(false);
+    }
+  });
+
+  it('fails port 22 opened to the whole internet, as the console loosening leaves it', () => {
+    // A browser-SSH loosening left in place after go-live would otherwise be
+    // reported by nothing, and SSH would stay open to every address.
+    const r = run({
+      args: VERIFY(),
+      portStates: [
+        rule(80, [CLOUDFRONT]),
+        rule(22, [EXISTING, '0.0.0.0/0'], { ipv6Cidrs: ['::/0'], cidrListAliases: ['lightsail-connect'] }),
+        rule(2222, [EXISTING]),
+      ],
+    });
+    expect(r.status).toBe(1);
+    expect(closingReport(r.stderr)).toContain('0.0.0.0/0');
+    expect(closingReport(r.stderr)).toContain('::/0');
+  });
+
+  it('fails an all-protocols rule spanning port 22 that admits the whole internet', () => {
+    // A rule for every protocol opens SSH as surely as a tcp one; read as
+    // not an SSH rule, it would leave the host open while the verify passed.
+    const r = run({
+      args: VERIFY(),
+      portStates: [...declared(), rule(0, ['0.0.0.0/0'], { toPort: 65535, protocol: 'all' })],
+    });
+    expect(r.status).toBe(1);
+    expect(closingReport(r.stderr)).toMatch(/port 22 admits every address \(0\.0\.0\.0\/0\)/);
+  });
+
+  it('fails port 22 carrying one range more than the values file declares', () => {
+    // An undeclared address left on the SSH port after a console edit is an
+    // access nobody owns, and the next apply would silently remove it.
+    const extra = '198.51.100.99/32';
+    const r = run({
+      args: VERIFY(),
+      portStates: [
+        rule(80, [CLOUDFRONT]),
+        rule(22, [EXISTING, extra], { cidrListAliases: ['lightsail-connect'] }),
+        rule(2222, [EXISTING]),
+      ],
+    });
+    expect(r.status).toBe(1);
+    expect(closingReport(r.stderr)).toContain(extra);
+  });
+
+  it('fails port 22 missing a range the values file declares', () => {
+    // An administrator whose entry the firewall lost cannot reach the host,
+    // which a verify reporting success would hide until the moment it matters.
+    const r = run({
+      args: VERIFY(),
+      portStates: [rule(80, [CLOUDFRONT]), rule(22, [], { cidrListAliases: ['lightsail-connect'] }), rule(2222, [EXISTING])],
+    });
+    expect(r.status).toBe(1);
+    expect(closingReport(r.stderr)).toContain(EXISTING);
+  });
+
+  it('fails the browser-SSH alias on port 2222, where only the declared ranges belong', () => {
+    // The break-glass alias belongs on port 22 alone; on the deploy port it is
+    // a second, undeclared way onto the host.
+    const r = run({
+      args: VERIFY(),
+      portStates: [
+        rule(80, [CLOUDFRONT]),
+        rule(22, [EXISTING], { cidrListAliases: ['lightsail-connect'] }),
+        rule(2222, [EXISTING], { cidrListAliases: ['lightsail-connect'] }),
+      ],
+    });
+    expect(r.status).toBe(1);
+    expect(closingReport(r.stderr)).toMatch(/port 2222[^\n]*lightsail-connect/);
+  });
+
+  it('fails an operator range or the alias on a port that is not an SSH port', () => {
+    // An operator address on the web port would reach the origin around
+    // CloudFront, which that port admits alone.
+    for (const extra of [{ cidrs: [CLOUDFRONT, EXISTING] }, { cidrListAliases: ['lightsail-connect'] }]) {
+      const r = run({
+        args: VERIFY(),
+        portStates: [rule(80, [CLOUDFRONT], extra), rule(22, [EXISTING], { cidrListAliases: ['lightsail-connect'] }), rule(2222, [EXISTING])],
+      });
+      expect(r.status, `port 80 carrying ${JSON.stringify(extra)}`).toBe(1);
+    }
+  });
+
+  it('expects each dev-and-tester address on staging port 2222, and nowhere on production', () => {
+    // Staging joins each onboarded person's addresses on 2222, so a verify that
+    // ignored them would fail a correct staging firewall, and one that missed a
+    // dropped address would pass a person who cannot connect.
+    const params = { jane_doe: DEV_ADDR };
+    expect(run({ args: VERIFY(), params, portStates: declared([EXISTING, DEV_ADDR]) }).status).toBe(0);
+    expect(run({ args: VERIFY(), params, portStates: declared([EXISTING]) }).status).toBe(1);
+    expect(run({ args: VERIFY('production'), params, portStates: declared([EXISTING, DEV_ADDR]) }).status).toBe(1);
+  });
+
+  it('reports a firewall it cannot read as could-not-tell, never as matching or not', () => {
+    // A failed read reported as a match would pass the go-live gate on no
+    // evidence at all.
+    for (const live of ['fails', 'empty', 'garbage'] as const) {
+      const r = run({ args: VERIFY(), live });
+      expect(r.status, `a read that ${live}`).toBe(3);
+    }
+  });
+
+  it('reports could-not-tell when the dev-and-tester addresses cannot be read on staging', () => {
+    // Without them the expected port-2222 set is unknown, so neither verdict holds.
+    const r = run({ args: VERIFY(), ownersReadFails: true, portStates: declared() });
+    expect(r.status).toBe(3);
+  });
+
+  it('refuses to combine with any mode that names an address or a change', () => {
+    // A combined run would leave the operator unsure which question was answered.
+    for (const extra of [['--address', NEW_ADDRESS], ['--remove'], ['--for', ATTRIBUTION], ['--yes'], ['--check'], ['--list-for', 'jane_doe'], ['--dev-tester', 'jane_doe']]) {
+      const r = run({ args: [...VERIFY(), ...extra], portStates: declared() });
+      expect(r.status, `--verify-firewall with ${extra.join(' ')}`).toBe(2);
+      expect(applyRan(), `apply after --verify-firewall with ${extra.join(' ')}`).toBe(false);
     }
   });
 });

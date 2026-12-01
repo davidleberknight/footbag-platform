@@ -11,13 +11,31 @@
  * The stub target runs as a separate node process, because the script under
  * test is driven with spawnSync, which blocks this process's event loop: an
  * in-process server would never answer the probes.
+ *
+ * A run against an https name goes through the script's curl seam: the
+ * stand-in rewrites that name to the stub's plain-HTTP address and hands the
+ * request to the real curl, so the checks that apply only over HTTPS (HSTS)
+ * run against the stub's answers.
  */
 import { describe, it, expect, afterEach } from 'vitest';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import * as path from 'node:path';
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
+import { createScratchDir } from '../fixtures/scratchDir';
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
+const HTTPS_NAME = 'https://preview.example.test';
+
+// The header set the application sends, as the security header design states
+// it: HSTS for six months over subdomains and not preloaded, and a
+// Permissions-Policy denying ten device features to every origin.
+const COMPLIANT_HSTS = 'max-age=15552000; includeSubDomains';
+const COMPLIANT_PERMISSIONS = [
+  'camera=()', 'microphone=()', 'geolocation=()', 'payment=()', 'usb=()', 'serial=()',
+  'bluetooth=()', 'midi=()', 'display-capture=()', 'magnetometer=()',
+  'autoplay=(self "https://www.youtube-nocookie.com")', 'fullscreen=(self)',
+].join(', ');
 
 // The stub target. MODE picks the defect:
 //   compliant     dev/staging shape: gated routes redirect, forgot-password is
@@ -31,6 +49,8 @@ const REPO_ROOT = path.resolve(__dirname, '..', '..');
 //   weak-cookie   the persona switch issues a session cookie without HttpOnly or Secure
 //   clearing-cookie  the switch answers with a flagged cookie that clears the session
 //   admin-path    the session cookie is scoped to /admin rather than the whole site
+// HSTS and PERMISSIONS replace the sign-in page's header values, so a case can
+// break one header on an otherwise compliant target.
 const SERVER_JS = `
 const http = require('http');
 const mode = process.env.MODE || 'compliant';
@@ -58,7 +78,8 @@ const srv = http.createServer((req, res) => {
           : "default-src 'self'; script-src 'self' https://challenges.cloudflare.com; frame-ancestors 'none'",
         'x-content-type-options': 'nosniff',
         'referrer-policy': 'strict-origin-when-cross-origin',
-        'permissions-policy': 'camera=()',
+        'permissions-policy': process.env.PERMISSIONS,
+        'strict-transport-security': process.env.HSTS,
       };
       if (mode === 'no-csp') delete headers['content-security-policy'];
       res.writeHead(200, headers);
@@ -114,10 +135,18 @@ srv.listen(0, '127.0.0.1', () => {
 
 let server: ChildProcess | undefined;
 
-function startTarget(mode: string): Promise<number> {
+function startTarget(
+  mode: string,
+  headers: { hsts?: string; permissions?: string } = {},
+): Promise<number> {
   return new Promise((resolve, reject) => {
     server = spawn(process.execPath, ['-e', SERVER_JS], {
-      env: { ...process.env, MODE: mode },
+      env: {
+        ...process.env,
+        MODE: mode,
+        HSTS: headers.hsts ?? COMPLIANT_HSTS,
+        PERMISSIONS: headers.permissions ?? COMPLIANT_PERMISSIONS,
+      },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     const bail = setTimeout(() => reject(new Error('stub target never reported a port')), 10_000);
@@ -147,6 +176,64 @@ function runSmoke(port: number, smokeEnv: string) {
     },
     ...SPAWN_GUARD,
   });
+}
+
+/**
+ * Runs the script with the given flags and environment, its curl replaced by a
+ * stand-in that sends requests for the https name to the stub on `port` and
+ * logs each URL the script asked for.
+ */
+function runWithSeam(port: number, args: string[], env: Record<string, string> = {}) {
+  const dir = createScratchDir('smoke-security');
+  const log = path.join(dir, 'curl.log');
+  const curl = path.join(dir, 'curl-stub.sh');
+  writeFileSync(
+    curl,
+    [
+      '#!/usr/bin/env bash',
+      'args=()',
+      'for a in "$@"; do',
+      `  if [[ "$a" == ${HTTPS_NAME}* ]]; then printf '%s\\n' "$a" >> "$CURL_LOG"; a="http://127.0.0.1:$STUB_PORT\${a#${HTTPS_NAME}}"; fi`,
+      '  args+=("$a")',
+      'done',
+      'exec curl "${args[@]}"',
+    ].join('\n'),
+  );
+  chmodSync(curl, 0o755);
+  const childEnv: Record<string, string | undefined> = {
+    ...process.env,
+    SMOKE_SECURITY_CURL_BIN: curl,
+    CURL_LOG: log,
+    STUB_PORT: String(port),
+    ...env,
+  };
+  if (!('BASE_URL' in env)) delete childEnv.BASE_URL;
+  if (!('SMOKE_ENV' in env)) delete childEnv.SMOKE_ENV;
+  const res = spawnSync('bash', ['scripts/smoke-security.sh', ...args], {
+    cwd: REPO_ROOT,
+    encoding: 'utf-8',
+    env: childEnv,
+    ...SPAWN_GUARD,
+  });
+  const urls = existsSync(log) ? readFileSync(log, 'utf-8').split('\n').filter(Boolean) : [];
+  rmSync(dir, { recursive: true, force: true });
+  return { status: res.status, stdout: res.stdout ?? '', stderr: res.stderr ?? '', urls };
+}
+
+/** The script's declared list of features the site denies to every origin. */
+function scriptDeniedFeatures(): string[] {
+  const src = readFileSync(path.join(REPO_ROOT, 'scripts', 'smoke-security.sh'), 'utf-8');
+  const m = src.match(/^DENIED_FEATURES=\(([^)]*)\)/m);
+  expect(m, 'smoke-security.sh declares DENIED_FEATURES=( ... )').not.toBeNull();
+  return m![1].split(/\s+/).filter(Boolean);
+}
+
+/** The application's own declaration of the same list. */
+function appDeniedFeatures(): string[] {
+  const src = readFileSync(path.join(REPO_ROOT, 'src', 'app.ts'), 'utf-8');
+  const m = src.match(/const deniedFeatures = \[([^\]]*)\]/);
+  expect(m, 'src/app.ts declares const deniedFeatures = [ ... ]').not.toBeNull();
+  return [...m![1].matchAll(/'([^']+)'/g)].map((x) => x[1]);
 }
 
 describe('smoke-security.sh', () => {
@@ -251,5 +338,92 @@ describe('smoke-security.sh', () => {
     const res = runSmoke(port, 'production');
     expect(res.status).toBe(1);
     expect(res.stdout).toMatch(/dev harness absent: \/dev\/personas — expected 404, got 200/);
+  });
+
+  it('reads a production target from --base-url alone, over HTTPS, with no environment variables', async () => {
+    // Defect caught: an operator reading the live site by name is refused for
+    // a missing SMOKE_ENV, or the run probes some other address, or a stubbed
+    // run does not say it proves nothing about the site.
+    const port = await startTarget('production');
+    const r = runWithSeam(port, ['--base-url', HTTPS_NAME]);
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(r.stdout).toContain(`Security smoke: ${HTTPS_NAME} (env: production`);
+    expect(r.stdout).toContain('anti-enumeration probe skipped on production');
+    expect(r.stdout).toMatch(/✓ {2}Strict-Transport-Security/);
+    expect(r.urls).toContain(`${HTTPS_NAME}/login`);
+    expect(r.stderr).toContain('NOTE: using a stand-in for curl');
+  });
+
+  it('takes --base-url over BASE_URL when both are given', async () => {
+    // Defect caught: a stale exported BASE_URL silently wins, so the operator
+    // reads a verdict about a site other than the one they named.
+    const port = await startTarget('production');
+    const r = runWithSeam(port, ['--base-url', HTTPS_NAME], { BASE_URL: 'http://127.0.0.1:1' });
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(r.stdout).toContain(`Security smoke: ${HTTPS_NAME}`);
+  });
+
+  it('refuses a --base-url that is plain HTTP on a real name, and requests nothing', async () => {
+    // Defect caught: a typo'd http:// address skips the HSTS check and reports
+    // the site's transport security as verified.
+    const port = await startTarget('production');
+    const r = runWithSeam(port, ['--base-url', 'http://preview.example.test']);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('--base-url must be https://');
+    expect(r.urls).toEqual([]);
+    expect(r.stdout).not.toContain('SECURITY SMOKE');
+  });
+
+  it('accepts a plain-HTTP --base-url on the local machine', async () => {
+    // Defect caught: the https guard refusing the local development server,
+    // which serves only plain HTTP.
+    const port = await startTarget('compliant');
+    const r = runWithSeam(port, ['--base-url', `http://127.0.0.1:${port}`], { SMOKE_ENV: 'staging' });
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(r.stdout).toContain('SECURITY SMOKE PASSED');
+  });
+
+  it('refuses an argument it does not know', () => {
+    // Defect caught: a misspelt flag ignored, so the run probes the default
+    // address and reports on a site the operator never named.
+    const r = spawnSync('bash', ['scripts/smoke-security.sh', '--base', HTTPS_NAME], {
+      cwd: REPO_ROOT, encoding: 'utf-8', env: { ...process.env, SMOKE_ENV: 'production' }, ...SPAWN_GUARD,
+    });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('unknown argument: --base');
+  });
+
+  // Each row weakens one header the design fixes the value of, on an otherwise
+  // compliant HTTPS target, so the run must fail on that header alone.
+  const weakened: Array<[defect: string, headers: { hsts?: string; permissions?: string }, says: string]> = [
+    ['HSTS that browsers forget within a minute, so the next visit can be downgraded',
+      { hsts: 'max-age=60; includeSubDomains' }, 'Strict-Transport-Security — max-age 60'],
+    ['HSTS one second short of six months', { hsts: 'max-age=15551999; includeSubDomains' },
+      'Strict-Transport-Security — max-age 15551999'],
+    ['HSTS that leaves subdomains to plain HTTP', { hsts: 'max-age=15552000' },
+      'Strict-Transport-Security — missing includeSubDomains'],
+    ['HSTS submitted for preload while the public name is not eligible, which cannot be undone quickly',
+      { hsts: 'max-age=15552000; includeSubDomains; preload' }, 'Strict-Transport-Security — carries preload'],
+    ['a Permissions-Policy that no longer mentions the camera, so any script may ask for it',
+      { permissions: COMPLIANT_PERMISSIONS.replace('camera=(), ', '') }, 'Permissions-Policy — does not deny camera'],
+    ['a Permissions-Policy that grants the camera to the site itself',
+      { permissions: COMPLIANT_PERMISSIONS.replace('camera=()', 'camera=(self)') }, 'Permissions-Policy — does not deny camera'],
+  ];
+  it.each(weakened)('fails on %s', async (_defect, headers, says) => {
+    const port = await startTarget('production', headers);
+    const r = runWithSeam(port, ['--base-url', HTTPS_NAME]);
+    expect(r.status, r.stdout + r.stderr).toBe(1);
+    expect(r.stdout).toContain(says);
+    expect(r.stdout.match(/^ {2}✗ /gm), r.stdout).toHaveLength(1);
+    expect(r.stdout).toContain('SECURITY SMOKE FAILED');
+  });
+
+  it('denies exactly the device features the application denies', () => {
+    // Defect caught: a feature added to the application's denied list that the
+    // smoke never checks, so an edge or a later change granting it passes, or
+    // a feature the smoke demands that the application no longer denies.
+    const app = appDeniedFeatures();
+    expect(app.length, 'the application list was found and is not empty').toBeGreaterThan(0);
+    expect([...scriptDeniedFeatures()].sort()).toEqual([...app].sort());
   });
 });

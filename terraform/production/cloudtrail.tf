@@ -303,8 +303,8 @@ resource "aws_cloudwatch_metric_alarm" "root_account_used" {
   threshold           = 0
   treat_missing_data  = "notBreaching"
   alarm_description   = "The AWS account root credential was used. Expected to be zero in normal operation; investigate unless this was a deliberate operator action."
-  alarm_actions       = [aws_sns_topic.alarms.arn]
-  ok_actions          = [aws_sns_topic.alarms.arn]
+  alarm_actions       = local.critical_alarm_actions
+  ok_actions          = local.critical_alarm_actions
 }
 
 # Host access details minted. GetInstanceAccessDetails issues a short-lived
@@ -340,8 +340,8 @@ resource "aws_cloudwatch_metric_alarm" "break_glass_host_access" {
   threshold           = 0
   treat_missing_data  = "notBreaching"
   alarm_description   = "Lightsail access details were minted for a host (staging or production): a short-lived certificate for the default account, which has passwordless sudo. Every call, allowed or denied, is listed and attributed by scripts/list-host-access-mints.sh; investigate any call it cannot attribute."
-  alarm_actions       = [aws_sns_topic.alarms.arn]
-  ok_actions          = [aws_sns_topic.alarms.arn]
+  alarm_actions       = local.critical_alarm_actions
+  ok_actions          = local.critical_alarm_actions
 }
 
 # Denied calls to the parameter store. The design says unusual parameter-store
@@ -510,9 +510,14 @@ locals {
 }
 
 locals {
+  # Each key's critical flag decides its routing. A critical one also reaches the
+  # watch group: its firing means the audit record, the alarm path, a backup or
+  # the signing key may already be gone. The others fire on routine operator
+  # work and stay with the account mailbox.
   audit_alarms = {
     audit-trail-tampered = {
-      metric = "AuditTrailTampered"
+      critical = true
+      metric   = "AuditTrailTampered"
       pattern = join("", [
         "{ ($.eventSource = \"cloudtrail.amazonaws.com\" && ($.eventName = \"CreateTrail\" || $.eventName = \"UpdateTrail\" || $.eventName = \"DeleteTrail\" || $.eventName = \"StopLogging\" || $.eventName = \"PutEventSelectors\"))",
         " || ($.eventSource = \"s3.amazonaws.com\" && $.requestParameters.bucketName = \"${local.prefix}-cloudtrail\" && ($.eventName = \"PutBucketPolicy\" || $.eventName = \"DeleteBucketPolicy\" || $.eventName = \"PutBucketLifecycle\" || $.eventName = \"DeleteBucketLifecycle\" || $.eventName = \"PutBucketVersioning\"))",
@@ -521,31 +526,39 @@ locals {
       description = "The audit trail, its bucket or its log group was changed or a change was attempted: a trail created, updated, deleted or stopped, its event selectors replaced, the bucket's policy, lifecycle or versioning changed, or the log group deleted, its retention changed or a metric filter removed. Expected only during a deliberate Terraform apply of the trail."
     }
     alerting-disabled = {
+      critical    = true
+      keyless     = true
       metric      = "AlertingDisabled"
       pattern     = "{ ($.eventSource = \"monitoring.amazonaws.com\" && ($.eventName = \"DeleteAlarms\" || $.eventName = \"DisableAlarmActions\" || $.eventName = \"PutAlarmMuteRule\")) || ($.eventSource = \"sns.amazonaws.com\" && ($.eventName = \"DeleteTopic\" || $.eventName = \"Unsubscribe\")) || ($.eventSource = \"guardduty.amazonaws.com\" && ($.eventName = \"DeleteDetector\" || $.eventName = \"UpdateDetector\")) || ($.eventSource = \"access-analyzer.amazonaws.com\" && $.eventName = \"DeleteAnalyzer\") }"
       description = "The alarm path was changed or a change was attempted: alarms deleted, their actions disabled or muted by a mute rule, a topic deleted or unsubscribed, the GuardDuty detector deleted or updated, or an Access Analyzer deleted in either region. Expected during a deliberate Terraform apply that replaces an alarm or topic, and once for each heavy step of a readiness sitting, whose mute of the alarms that step is expected to trip is matched to it."
     }
     backup-protection-changed = {
+      critical    = true
       metric      = "BackupProtectionChanged"
       pattern     = "{ $.eventSource = \"s3.amazonaws.com\" && (${join(" || ", [for b in local.backup_protection_buckets : "$.requestParameters.bucketName = \"${b}\""])}) && (${join(" || ", [for e in local.backup_protection_events : "$.eventName = \"${e}\""])}) }"
       description = "The lifecycle, versioning, object lock or replication of a backup bucket or the bucket it copies was changed, or a change was attempted. A mistaken change there could quietly empty a backup or stop it filling. Expected only during a deliberate Terraform apply of those buckets."
     }
     backup-access-changed = {
+      critical    = true
       metric      = "BackupAccessChanged"
       pattern     = "{ $.eventSource = \"s3.amazonaws.com\" && (${join(" || ", [for b in local.backup_protection_buckets : "$.requestParameters.bucketName = \"${b}\""])}) && (${join(" || ", [for e in local.backup_access_events : "$.eventName = \"${e}\""])}) }"
       description = "The policy, ACL, public access block or encryption of a backup bucket or the bucket it copies was changed, or the bucket deleted, or one of those was attempted. A mistaken change there could expose a backup, lock its owner out of it or remove it. Expected only during a deliberate Terraform apply of those buckets."
     }
     iam-write = {
+      critical    = false
       metric      = "IamWrite"
       pattern     = "{ $.eventSource = \"iam.amazonaws.com\" && $.readOnly IS FALSE }"
       description = "An IAM write call was made or attempted in this AWS account. Every staging or production Terraform apply that changes a role or policy fires this; match each firing to an apply, as host-access mints are matched to their scripts."
     }
     kms-key-disabled = {
+      critical    = true
+      keyless     = true
       metric      = "KmsKeyDisabled"
       pattern     = "{ $.eventSource = \"kms.amazonaws.com\" && ($.eventName = \"DisableKey\" || $.eventName = \"ScheduleKeyDeletion\" || $.eventName = \"PutKeyPolicy\") }"
       description = "A KMS key was disabled, scheduled for deletion or had its key policy replaced, or one of those was attempted. Session signing runs through KMS, so a disabled signing key is a login outage once it takes effect."
     }
     console-login-without-mfa = {
+      critical    = false
       metric      = "ConsoleLoginWithoutMfa"
       pattern     = "{ ($.eventName = \"ConsoleLogin\") && ($.additionalEventData.MFAUsed != \"Yes\") && ($.userIdentity.type = \"IAMUser\") && ($.responseElements.ConsoleLogin = \"Success\") }"
       description = "An IAM user signed in to the AWS console without MFA. Every console user is expected to have MFA; investigate the user and enforce it."
@@ -573,6 +586,8 @@ resource "aws_cloudwatch_log_metric_filter" "audit" {
   }
 }
 
+# A keyless alarm also publishes to the topic the application key does not
+# encrypt, so the change it reports cannot silence it.
 resource "aws_cloudwatch_metric_alarm" "audit" {
   for_each            = var.enable_cloudtrail ? local.audit_alarms : {}
   alarm_name          = "${local.prefix}-${each.key}"
@@ -585,8 +600,8 @@ resource "aws_cloudwatch_metric_alarm" "audit" {
   threshold           = 0
   treat_missing_data  = "notBreaching"
   alarm_description   = each.value.description
-  alarm_actions       = [aws_sns_topic.alarms.arn]
-  ok_actions          = [aws_sns_topic.alarms.arn]
+  alarm_actions       = concat(each.value.critical ? local.critical_alarm_actions : local.warning_alarm_actions, lookup(each.value, "keyless", false) ? [aws_sns_topic.alarms_keyless.arn] : [])
+  ok_actions          = each.value.critical ? local.critical_alarm_actions : local.warning_alarm_actions
 }
 
 # ── Host keys used from their own host only ──────────────────────────────────

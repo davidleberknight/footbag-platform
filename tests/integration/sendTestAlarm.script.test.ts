@@ -19,6 +19,17 @@ import * as fs from 'node:fs';
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
 import { createScratchDir, removeScratch } from '../fixtures/scratchDir';
 import { awsIdentityStubEnv } from '../fixtures/awsIdentityStub';
+import { spawnAtTerminal } from '../fixtures/ptySession';
+
+const shellWord = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+
+/** The run at a terminal, typing APPLY at each confirmation, with --yes dropped; the transcript stands for both streams. */
+function atTerminal(script: string, args: string[], env: NodeJS.ProcessEnv) {
+  const command = ['bash', script, ...args.filter((a) => a !== '--yes')].map(shellWord).join(' ');
+  const r = spawnAtTerminal(command, { typed: Array(8).fill('APPLY\n'), env });
+  const out = (r.stdout ?? '').replace(/\r\n/g, '\n');
+  return { status: r.status, stdout: out, stderr: out };
+}
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const SCRIPT = path.join(REPO_ROOT, 'scripts', 'send-test-alarm.sh');
@@ -28,9 +39,15 @@ let fakeAws: string;
 let awsLog: string;
 
 function run(args: string[], env: Record<string, string> = {}): { status: number | null; stdout: string; stderr: string } {
+  const fullEnv = { ...process.env, ...awsIdentityStubEnv(dir), FOOTBAG_AWS_BIN: fakeAws, FAKE_AWS_LOG: awsLog, ...env };
+  // Production refuses --yes, so a production case that drives the change types
+  // APPLY at a terminal instead; the terminal shows both streams as one.
+  if (args.includes('--yes') && args.join(' ').includes('--target production')) {
+    return atTerminal(SCRIPT, args, fullEnv);
+  }
   const res = spawnSync('bash', [SCRIPT, ...args], {
     encoding: 'utf8',
-    env: { ...process.env, ...awsIdentityStubEnv(dir), FOOTBAG_AWS_BIN: fakeAws, FAKE_AWS_LOG: awsLog, ...env },
+    env: fullEnv,
     ...SPAWN_GUARD,
   });
   return { status: res.status, stdout: res.stdout, stderr: res.stderr };
@@ -47,7 +64,8 @@ beforeEach(() => {
     fakeAws,
     [
       '#!/usr/bin/env bash',
-      'printf \'%s\\n\' "$*" >> "$FAKE_AWS_LOG"',
+      // Each call is logged after the UTC second it was made in.
+      'printf \'%s %s\\n\' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$*" >> "$FAKE_AWS_LOG"',
       // An alarm held in one region only, as the backup region\'s are: asked
       // anywhere else, AWS knows no such alarm.
       'if [[ -n "${FAKE_REGION:-}" && " $* " != *" --region ${FAKE_REGION} "* ]]; then',
@@ -91,7 +109,14 @@ describe('send-test-alarm: raising the alarm', () => {
     expect(raise).toContain('--alarm-name footbag-production-5xx-rate');
     expect(raise).toContain('--state-value ALARM');
     expect(restore).toContain('--state-value OK');
-    expect(res.stdout).toContain('Record who received both in the cutover log');
+    // Defect caught: the run leaving delivery for watchers to confirm by hand,
+    // or naming a read whose window opens after the raise, so the read can
+    // never find the notices this run sent.
+    const since = /verify-alarm-mail\.sh --target production --since (\S+) \\$/m.exec(res.stdout)?.[1];
+    expect(since, res.stdout).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+    expect(Date.parse(since!)).toBeLessThanOrEqual(Date.parse(raise.split(' ')[0]));
+    expect(res.stdout).toMatch(/^ {4}--cycle footbag-production-5xx-rate$/m);
+    expect(`${res.stdout}${res.stderr}`).not.toMatch(/cutover log|who received|should receive|only the watchers/i);
   });
 
   it('fails when the alarm cannot be raised, and makes no second call', () => {
@@ -132,6 +157,13 @@ describe('send-test-alarm: a set of alarms in one run', () => {
       'footbag-staging-site-unavailable ALARM', 'footbag-staging-site-unavailable OK',
     ]);
     expect(res.stdout).toContain('About to raise 3 staging alarm(s)');
+    // Defect caught: an alarm raised but left out of the proving read, so its
+    // notices are never checked.
+    expect(res.stdout).toMatch(new RegExp([
+      '^ {4}--cycle footbag-staging-container-crash-web \\\\$',
+      '^ {4}--cycle footbag-staging-container-oom-web \\\\$',
+      '^ {4}--cycle footbag-staging-site-unavailable$',
+    ].join('\\n'), 'm'));
   });
 
   it('changes nothing when a prefix names no alarm', () => {
@@ -209,6 +241,9 @@ describe('send-test-alarm: refusals', () => {
     expect(calls()).toHaveLength(2);
     for (const c of calls()) expect(c).toContain('--region us-west-2');
     expect(res.stdout).toContain('the watch group receives both mails as well');
+    // Defect caught: the proving read pointed at us-east-1, where this alarm
+    // does not exist.
+    expect(res.stdout).toMatch(new RegExp(`^ {4}--cycle ${alarm}@us-west-2$`, 'm'));
   });
 
   it('refuses a region the estate does not use', () => {

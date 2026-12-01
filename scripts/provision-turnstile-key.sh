@@ -33,20 +33,36 @@
 # The public site key is not this script's either. It is not a secret, it is a
 # committed line in docker/env/production.env, and the deploy owns it.
 #
+# The hostnames the widget accepts are set on the vendor's side, and a page
+# served from a hostname missing there fails every challenge. The hostnames
+# action adds to that list through the vendor's API. The update replaces the
+# widget's settings as sent, so it always sends the whole list read just
+# before, with the widget's name and mode unchanged, and judges the run by a
+# fresh read afterwards rather than by the update being accepted.
+#
 # Usage:
 #   bash scripts/provision-turnstile-key.sh --target production status
 #   bash scripts/provision-turnstile-key.sh --target production store
+#   bash scripts/provision-turnstile-key.sh --target production \
+#     hostnames --add <hostname> [--add <hostname> ...]
 #
 # Actions:
-#   status   report absent / placeholder / set, printing no value. Read-only.
-#   store    prompt for the secret, write it, and prove the write.
+#   status     report absent / placeholder / set, printing no value. Read-only.
+#   store      prompt for the secret, write it, and prove the write.
+#   hostnames  add hostnames to the production widget, keeping the ones it
+#              has, and read the list back. Asks at the terminal for a
+#              Cloudflare API token (hidden) and the account id.
 #
 # Flags:
 #   --target production   required, and production is the only accepted value.
 #   --profile <p>      AWS profile; else the identity this run settles and proves.
+#                      The hostnames action reaches no AWS and ignores it.
+#   --add <hostname>   with hostnames: a bare lowercase hostname, such as
+#                      preview.footbag.org. Repeat to add several.
 #
-# Test seam (CI only; operators never set this): VENDOR_SECRET_AWS_BIN replaces
-# the aws CLI. A run using it says so, because a stubbed write proves nothing.
+# Test seams (CI only; operators never set these): VENDOR_SECRET_AWS_BIN
+# replaces the aws CLI and PROVISION_TURNSTILE_CURL_BIN replaces curl. A run
+# using either says so, because a stubbed write proves nothing.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -64,16 +80,20 @@ source "${SCRIPT_DIR}/lib/vendor-secret.sh"
 # whichever shell the operator started from.
 # shellcheck source=lib/aws-profile.sh
 source "${SCRIPT_DIR}/lib/aws-profile.sh"
+# The typed confirmation, read from the terminal.
+# shellcheck source=lib/host-env-remote.sh
+source "${SCRIPT_DIR}/lib/host-env-remote.sh"
 
 # The store path hands the pasted key to the AWS CLI through a mode-600 temp file
 # rather than through argv, where `ps` could read it. That file is destroyed as
 # soon as the call returns, but an interrupt does not return: without this trap a
 # Ctrl-C while the put is in flight leaves the vendor's secret on disk.
-trap secret_file_sweep EXIT INT TERM
+trap secret_file_sweep EXIT INT TERM HUP
 
 TARGET_ENV=""
 ACTION=""
 AWS_PROFILE_ARG=""
+ADD_HOSTS=()
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -85,7 +105,11 @@ while [[ $# -gt 0 ]]; do
       AWS_PROFILE_ARG="${2:-}"
       shift 2 || { echo "ERROR: --profile requires an argument" >&2; exit 2; }
       ;;
-    status|store) ACTION="$1"; shift ;;
+    --add)
+      ADD_HOSTS+=("${2:-}")
+      shift 2 || { echo "ERROR: --add requires an argument" >&2; exit 2; }
+      ;;
+    status|store|hostnames) ACTION="$1"; shift ;;
     -h|--help) usage 0 ;;
     *) echo "ERROR: unknown argument '$1'" >&2; usage 2 >&2 ;;
   esac
@@ -98,6 +122,11 @@ case "$TARGET_ENV" in
     exit 2
     ;;
   staging)
+    if [[ "$ACTION" == "hostnames" ]]; then
+      echo "REFUSING: staging uses no Turnstile widget; it runs the stub captcha" >&2
+      echo "       adapter. The one widget is production's. Nothing done." >&2
+      exit 2
+    fi
     echo "REFUSING: staging holds no Turnstile secret, by design." >&2
     echo "       Staging runs the stub captcha adapter: the deploy forces it on" >&2
     echo "       any non-production target and the host verifier asserts it, so" >&2
@@ -117,8 +146,213 @@ case "$TARGET_ENV" in
 esac
 
 if [[ -z "$ACTION" ]]; then
-  echo "ERROR: name an action: 'status' or 'store'." >&2
+  echo "ERROR: name an action: 'status', 'store' or 'hostnames'." >&2
   exit 2
+fi
+
+if [[ "$ACTION" != "hostnames" && ${#ADD_HOSTS[@]} -gt 0 ]]; then
+  echo "ERROR: --add belongs to the hostnames action." >&2
+  exit 2
+fi
+
+# hostnames_main: everything the hostnames action does. It reaches Cloudflare
+# only, so it runs before anything that settles an AWS identity.
+hostnames_main() {
+  local curl_bin="${PROVISION_TURNSTILE_CURL_BIN:-curl}"
+  local api="https://api.cloudflare.com/client/v4"
+  local host_re='^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])?$'
+  local h
+
+  if [[ ${#ADD_HOSTS[@]} -eq 0 ]]; then
+    echo "ERROR: name at least one hostname with --add." >&2
+    exit 2
+  fi
+  # A bare name only: the vendor matches the hostname a page is served from,
+  # and a scheme, port, path or wildcard is stored as a name nothing visits.
+  for h in "${ADD_HOSTS[@]}"; do
+    if [[ ! "$h" =~ $host_re || ${#h} -gt 253 ]]; then
+      echo "ERROR: '${h}' is not a bare lowercase hostname (for example" >&2
+      echo "       preview.footbag.org: no scheme, port, path or wildcard)." >&2
+      exit 2
+    fi
+  done
+
+  command -v jq >/dev/null 2>&1 || { echo "ERROR: jq is required. Nothing done." >&2; exit 1; }
+  if [[ -n "${PROVISION_TURNSTILE_CURL_BIN:-}" ]]; then
+    echo "SYNTHETIC: curl='${curl_bin}' -- this run proves nothing about the widget." >&2
+  fi
+
+  # The site key names the widget, and the committed env file is where the
+  # deploy takes it from, so the widget changed is the one production serves.
+  local env_file="${SCRIPT_DIR}/../docker/env/production.env" site_key
+  site_key="$(sed -n 's/^TURNSTILE_SITE_KEY=//p' "$env_file")"
+  if [[ ! "$site_key" =~ ^[A-Za-z0-9_-]+$ ]]; then
+    echo "ERROR: could not read one TURNSTILE_SITE_KEY line from ${env_file}." >&2
+    exit 1
+  fi
+
+  if ! terminal_present --with-stdin; then
+    echo "ERROR: no terminal to type the API token on; nothing was read." >&2
+    exit 1
+  fi
+  local token="" account=""
+  echo "A Cloudflare API token with Turnstile edit permission, and the account"
+  echo "id the widget belongs to (both on the Cloudflare dashboard)."
+  tty_discard_pending
+  printf 'API token (input hidden): ' > /dev/tty
+  IFS= read -rs token < /dev/tty || token=""
+  printf '\n' > /dev/tty
+  if [[ -z "$token" ]]; then
+    echo "ERROR: no token was entered. Nothing done." >&2
+    exit 1
+  fi
+  tty_discard_pending
+  printf 'Account id: ' > /dev/tty
+  IFS= read -r account < /dev/tty || account=""
+  if [[ ! "$account" =~ ^[0-9a-f]{32}$ ]]; then
+    echo "ERROR: an account id is 32 lowercase hex characters. Nothing done." >&2
+    exit 2
+  fi
+
+  local url="${api}/accounts/${account}/challenges/widgets/${site_key}"
+  # The token reaches curl as a config on its stdin, from printf, a builtin, so
+  # it is never in any process's argv. Escaped for curl's quoted config syntax.
+  local esc="${token//\\/\\\\}"
+  esc="${esc//\"/\\\"}"
+  token=""
+
+  local get1 put get2 body
+  get1="$(mktemp)"; secret_file_register "$get1"
+  put="$(mktemp)"; secret_file_register "$put"
+  get2="$(mktemp)"; secret_file_register "$get2"
+  body="$(mktemp)"; secret_file_register "$body"
+
+  # cf_call <method> <out-file> [body-file]: true only when the vendor answered
+  # 200 with success true. Anything else prints the vendor's errors.
+  cf_call() {
+    local method="$1" out="$2" data="${3:-}" code
+    local args=(-sS -X "$method" -o "$out" -w '%{http_code}' -K -)
+    if [[ -n "$data" ]]; then
+      args+=(-H 'Content-Type: application/json' --data-binary "@${data}")
+    fi
+    if ! code="$(printf 'header = "Authorization: Bearer %s"\n' "$esc" \
+      | "$curl_bin" "${args[@]}" "$url")"; then
+      echo "ERROR: the ${method} request to Cloudflare did not complete." >&2
+      return 1
+    fi
+    if ! jq -e 'type == "object"' "$out" >/dev/null 2>&1; then
+      echo "ERROR: Cloudflare's ${method} reply (HTTP ${code}) is not JSON." >&2
+      return 1
+    fi
+    if [[ "$code" != "200" ]] || ! jq -e '.success == true' "$out" >/dev/null; then
+      echo "ERROR: Cloudflare refused the ${method} (HTTP ${code}):" >&2
+      jq -r '.errors[]? | "         \(.code // ""): \(.message // "")"' "$out" >&2
+      return 1
+    fi
+  }
+
+  # widget_complete <file>: true only when the reply carries the widget's name,
+  # mode and hostname list. A failed or partial read is never an empty list:
+  # taken as one, the update would replace the live list.
+  widget_complete() {
+    jq -e '.result | type == "object"
+      and (.name | type == "string") and (.mode | type == "string")
+      and (.domains | type == "array") and (.domains | all(type == "string"))' \
+      "$1" >/dev/null
+  }
+
+  if ! cf_call GET "$get1"; then
+    echo "       Nothing was changed." >&2
+    exit 1
+  fi
+  if ! widget_complete "$get1"; then
+    echo "ERROR: the widget read lacks its name, mode or hostname list." >&2
+    echo "       Nothing was changed." >&2
+    exit 1
+  fi
+
+  local existing=() union=() added=0
+  mapfile -t existing < <(jq -r '.result.domains[]' "$get1")
+  local -A have=()
+  for h in ${existing[@]+"${existing[@]}"}; do
+    [[ -n "${have[$h]:-}" ]] && continue
+    have[$h]=1
+    union+=("$h")
+  done
+  for h in "${ADD_HOSTS[@]}"; do
+    [[ -n "${have[$h]:-}" ]] && continue
+    have[$h]=1
+    union+=("$h")
+    added=$((added + 1))
+  done
+
+  echo ""
+  echo "Hostnames on the widget now:"
+  if [[ ${#existing[@]} -eq 0 ]]; then
+    echo "  (none)"
+  else
+    printf '  %s\n' "${existing[@]}"
+  fi
+  if [[ $added -eq 0 ]]; then
+    echo ""
+    echo "Every hostname named is already on the widget, as the read just showed."
+    echo "Nothing to change."
+    exit 0
+  fi
+  if [[ ${#union[@]} -gt 10 ]]; then
+    echo "ERROR: that makes ${#union[@]} hostnames; a widget holds at most 10." >&2
+    echo "       Nothing was changed." >&2
+    exit 1
+  fi
+  echo "Hostnames after this change:"
+  printf '  %s\n' "${union[@]}"
+  echo ""
+
+  if ! confirm_from_tty "Type APPLY to set these hostnames on the production widget: " "APPLY"; then
+    echo "Not confirmed. Nothing was changed." >&2
+    exit 1
+  fi
+
+  # Name and mode go back exactly as read, with the settings the widget
+  # carried, and nothing read-only such as the site key or timestamps.
+  local want
+  want="$(printf '%s\n' "${union[@]}" | jq -R . | jq -cs .)"
+  jq --argjson d "$want" '.result
+    | {name, mode}
+      + with_entries(select(.key | IN("bot_fight_mode", "clearance_level", "offlabel", "ephemeral_id")))
+      + {domains: $d}' "$get1" > "$body"
+
+  if ! cf_call PUT "$put" "$body"; then
+    echo "       The widget may or may not have changed; re-run to read it." >&2
+    exit 1
+  fi
+  if ! cf_call GET "$get2" || ! widget_complete "$get2"; then
+    echo "ERROR: the update was accepted but the widget could not be read back." >&2
+    echo "       Re-run to read it; a re-run with the same names changes nothing" >&2
+    echo "       if they are on." >&2
+    exit 1
+  fi
+
+  local missing extra
+  missing="$(jq -r --argjson d "$want" '$d - .result.domains | join(" ")' "$get2")"
+  extra="$(jq -r --argjson d "$want" '.result.domains - $d | join(" ")' "$get2")"
+  if [[ -n "$missing" || -n "$extra" ]]; then
+    echo "ERROR: the widget reads back with a different hostname list." >&2
+    [[ -n "$missing" ]] && echo "       missing: ${missing}" >&2
+    [[ -n "$extra" ]] && echo "       unexpected: ${extra}" >&2
+    exit 1
+  fi
+
+  echo "Hostnames on the widget, read back after the change:"
+  jq -r '.result.domains[] | "  " + .' "$get2"
+  echo ""
+  echo "Proved: the widget holds exactly this list. Not proved: that a challenge"
+  echo "passes on each hostname; load a protected form there to see one."
+  exit 0
+}
+
+if [[ "$ACTION" == "hostnames" ]]; then
+  hostnames_main
 fi
 
 AWS_ARGS=()
@@ -191,6 +425,16 @@ case "$ACTION" in
     echo "not somewhere you can read it back from in a hurry, and some vendors"
     echo "will not re-display a secret once it has been issued."
     echo ""
+
+    # A real key already stored is what production's sign-in and registration
+    # checks run on, so store never replaces one; it only fills the placeholder
+    # Terraform seeded, which loses nothing.
+    vendor_secret_status "$PARAM" ${AWS_ARGS[@]+"${AWS_ARGS[@]}"}
+    if [[ "$VENDOR_SECRET_STATE" == "set" ]]; then
+      echo "ERROR: ${PARAM} already holds a real Turnstile secret key; this run never replaces a key that is set." >&2
+      echo "       Nothing was changed." >&2
+      exit 1
+    fi
 
     if ! vendor_secret_read "Paste the Turnstile secret key (input hidden): "; then
       echo "ERROR: ${VENDOR_SECRET_ERROR}." >&2

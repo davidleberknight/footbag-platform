@@ -52,19 +52,34 @@ describe('the staging firewall keeps the administrators on SSH', () => {
   });
 });
 
+/** The firewall's web ports, static and gated, from a tree's lightsail.tf: each
+ *  port's address list, and for a gated port the for_each ternary that opens it. */
+function webPorts(tf: string): Map<number, { cidrs: string; gate?: { variable: string; openWhen: boolean } }> {
+  const out = new Map<number, { cidrs: string; gate?: { variable: string; openWhen: boolean } }>();
+  for (const m of tf.matchAll(/\n\s+port_info \{([\s\S]*?)\n\s+\}/g)) {
+    const port = Number(/from_port\s+=\s+(\d+)/.exec(m[1])![1]);
+    out.set(port, { cidrs: /\n\s+cidrs\s+=\s+(\S+)/.exec(m[1])![1] });
+  }
+  for (const m of tf.matchAll(/\n\s+dynamic "port_info" \{([\s\S]*?)\n\s{2}\}/g)) {
+    const each = /for_each\s+=\s+var\.(\w+) \? (\[\d*\]) : (\[\d*\])/.exec(m[1]);
+    expect(each, 'a dynamic port_info whose for_each is not one gate\'s ternary').toBeTruthy();
+    const openWhen = each![2] !== '[]';
+    const port = Number((openWhen ? each![2] : each![3]).slice(1, -1));
+    out.set(port, { cidrs: /\n\s+cidrs\s+=\s+(\S+)/.exec(m[1])![1], gate: { variable: each![1], openWhen } });
+  }
+  return out;
+}
+
 describe('port 80 admits CloudFront within the instance address cap, in both trees', () => {
   for (const tree of ['staging', 'production']) {
     const tf = readFileSync(resolve(__dirname, `../../terraform/${tree}/lightsail.tf`), 'utf-8');
-    const ports = new Map<number, string>();
-    for (const m of tf.matchAll(/\n\s+port_info \{([\s\S]*?)\n\s+\}/g)) {
-      ports.set(Number(/from_port\s+=\s+(\d+)/.exec(m[1])![1]), m[1]);
-    }
+    const ports = webPorts(tf);
     const preconditions = [...tf.matchAll(/\n\s+precondition \{([\s\S]*?)\n\s+\}/g)].map((m) => m[1]);
 
     // Defect caught: port 80 goes back to one entry per origin-facing range, the
     // firewall overruns Lightsail's 60-entry cap, and every apply is refused.
     it(`${tree}: port 80 reads the collapsed CloudFront list`, () => {
-      expect(ports.get(80), 'port 80').toMatch(/\n\s+cidrs\s+=\s+local\.cloudfront_port_cidrs\s*(\n|$)/);
+      expect(ports.get(80)?.cidrs, 'port 80').toBe('local.cloudfront_port_cidrs');
     });
 
     // Defect caught: a container from another service, another region's list, or
@@ -82,45 +97,70 @@ describe('port 80 admits CloudFront within the instance address cap, in both tre
       expect(preconditions.some((p) => /condition\s+=\s+local\.cloudfront_origin_facing_covered\n/.test(p))).toBe(true);
     });
 
-    // Defect caught: a port is added, or one's address list changes, without the
-    // cap check counting it, so an overrun is refused mid-apply rather than at plan.
-    it(`${tree}: the 60-entry cap check counts every port's addresses, each as often as it is used`, () => {
+    // Defect caught: a port is added, gated or closed without the cap check
+    // counting it as it is then, so an overrun is refused mid-apply rather than
+    // at plan, or a closed port's room is never given back. The cap's own
+    // expression is evaluated for every setting of the gates the ports read and
+    // compared with the address lists the open ports then carry.
+    it(`${tree}: the 60-entry cap check counts every open port's addresses, in every gate setting`, () => {
       const cap = preconditions.find((p) => /<= 60\n/.test(p));
       expect(cap, 'no precondition capping the firewall at 60 entries').toBeTruthy();
       const condition = /condition\s+=\s+(.*?) <= 60\n/.exec(cap!)![1];
-      const uses = new Map<string, number>();
-      for (const [port, block] of ports) {
-        const cidrs = /\n\s+cidrs\s+=\s+(\S+)/.exec(block);
-        expect(cidrs, `port ${port} has no cidrs`).toBeTruthy();
-        uses.set(cidrs![1], (uses.get(cidrs![1]) ?? 0) + 1);
+      const lists = [...new Set([...ports.values()].map((p) => p.cidrs))];
+      const gates = [...new Set([...ports.values()].flatMap((p) => (p.gate ? [p.gate.variable] : [])))];
+      const sizes = Object.fromEntries(lists.map((l, i) => [l, 100 ** i]));
+      for (let combo = 0; combo < 2 ** gates.length; combo++) {
+        const setting = Object.fromEntries(gates.map((g, i) => [g, Boolean(combo & (1 << i))]));
+        let expected = 0;
+        for (const p of ports.values()) {
+          if (!p.gate || setting[p.gate.variable] === p.gate.openWhen) expected += sizes[p.cidrs];
+        }
+        const js = condition
+          .replace(/length\(([^)]+)\)/g, (_m, l: string) => {
+            expect(sizes[l], `the cap counts ${l}, which no port reads`).toBeDefined();
+            return String(sizes[l]);
+          })
+          .replace(/var\.(\w+)/g, (_m, v: string) => {
+            expect(setting[v], `the cap reads var.${v}, which gates no port`).toBeDefined();
+            return String(setting[v]);
+          });
+        expect(/^[\d\s+*()?:truefals]+$/.test(js), `cap expression not evaluable: ${js}`).toBe(true);
+        // eslint-disable-next-line no-new-func -- a checked arithmetic and ternary expression
+        expect(new Function(`return ${js};`)(), `cap with ${JSON.stringify(setting)}`).toBe(expected);
       }
-      const counted = new Map<string, number>();
-      for (const m of condition.matchAll(/(?:(\d+) \* )?length\(([^)]+)\)/g)) {
-        counted.set(m[2], (counted.get(m[2]) ?? 0) + Number(m[1] ?? 1));
-      }
-      expect(Object.fromEntries(counted)).toEqual(Object.fromEntries(uses));
     });
   }
 });
 
 describe('production opens port 443 to CloudFront only once the origin has its own name', () => {
   const tf = readFileSync(resolve(__dirname, '../../terraform/production/lightsail.tf'), 'utf-8');
-  const dynamic = /\n\s+dynamic "port_info" \{([\s\S]*?)\n\s{2}\}/.exec(tf)?.[1] ?? '';
-  const cap = /condition\s+=\s+(.*?) <= 60\n/.exec(tf)?.[1] ?? '';
+  const ports = webPorts(tf);
 
   it('admits the same collapsed CloudFront list as port 80, gated on the origin record', () => {
     // Defect caught: 443 open before any certificate can exist, to addresses
     // beyond CloudFront's, or never opened, so CloudFront's switch to
     // https-only meets a closed port and every visitor gets 502.
-    expect(dynamic, 'no dynamic port_info block').not.toBe('');
-    expect(dynamic).toMatch(/for_each\s+=\s+var\.enable_origin_record \? \[443\] : \[\]/);
-    expect(dynamic).toMatch(/\n\s+cidrs\s+=\s+local\.cloudfront_port_cidrs\s*(\n|$)/);
+    expect(ports.get(443)).toEqual({ cidrs: 'local.cloudfront_port_cidrs', gate: { variable: 'enable_origin_record', openWhen: true } });
+  });
+});
+
+describe('production closes port 80 only behind its own gate, and only after the https-only switch', () => {
+  const tf = readFileSync(resolve(__dirname, '../../terraform/production/lightsail.tf'), 'utf-8');
+  const ports = webPorts(tf);
+  const preconditions = [...tf.matchAll(/\n\s+precondition \{([\s\S]*?)\n\s+\}/g)].map((m) => m[1]);
+
+  it('keeps port 80 open until close_origin_port_80 is set', () => {
+    // Defect caught: port 80 open forever, so the origin still accepts a
+    // plaintext request after the hop is encrypted; or closed by a gate that
+    // defaults to closed, so the first apply cuts CloudFront off.
+    expect(ports.get(80)?.gate).toEqual({ variable: 'close_origin_port_80', openWhen: false });
+    expect(tf).toMatch(/variable "close_origin_port_80" \{[\s\S]*?type\s+=\s+bool\n[\s\S]*?default\s+=\s+false\n/);
   });
 
-  it('counts the CloudFront list twice in the 60-entry cap while 443 is open', () => {
-    // Defect caught: the second copy of the CloudFront list overruns
-    // Lightsail's cap and the apply that opens 443 is refused part way.
-    expect(cap).toMatch(/\(var\.enable_origin_record \? 2 : 1\) \* length\(local\.cloudfront_port_cidrs\)/);
+  it('refuses at plan to close port 80 while CloudFront still reaches the origin over it', () => {
+    // Defect caught: port 80 closed with the distribution still http-only, so
+    // every visitor gets 502 until someone reopens it.
+    expect(preconditions.some((p) => /condition\s+=\s+!var\.close_origin_port_80 \|\| var\.enable_origin_https\n/.test(p))).toBe(true);
   });
 });
 

@@ -13,6 +13,9 @@ import sqlite3
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+from db_cutover_guard import assert_db_pre_cutover  # noqa: E402
+
 ROOT = Path(__file__).resolve().parent.parent
 DB = ROOT / "database" / "footbag.db"
 REPORTS = ROOT / "legacy_data" / "reports" / "scale9"
@@ -49,6 +52,7 @@ REWRITES: list[tuple[str, str, str]] = [
 def main() -> int:
     apply = "--apply" in sys.argv
     REPORTS.mkdir(parents=True, exist_ok=True)
+    assert_db_pre_cutover(str(DB), "scale9_cadence_fix.py")
     conn = sqlite3.connect(DB)
     try:
         cur = conn.cursor()

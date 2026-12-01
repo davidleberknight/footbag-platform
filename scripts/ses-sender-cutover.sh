@@ -292,7 +292,7 @@ settle() {
   # retire the interim identity on the next routine apply, while the host still
   # sends as it. So this run's own write is undone, and only this run's.
   if (( ! APPLY_STARTED )) && [[ -n "$TFVARS_BACKUP" && -f "$TFVARS_BACKUP" ]]; then
-    cat "$TFVARS_BACKUP" > "$TFVARS_PATH"
+    tfvars_replace "$TFVARS_PATH" < "$TFVARS_BACKUP"
     echo "" >&2
     echo "The values file is restored to what it held before this run." >&2
     resume_step=1
@@ -539,7 +539,7 @@ if (( FROM_STEP <= 1 )); then
     TFVARS_BACKUP="$(mktemp "${TMPDIR:-/tmp}/footbag-sender-cutover-backup.XXXXXX")"
     chmod 600 "$TFVARS_BACKUP"
     cat "$TFVARS_PATH" > "$TFVARS_BACKUP"
-    cat "$TFVARS_TMP" > "$TFVARS_PATH"
+    tfvars_replace "$TFVARS_PATH" < "$TFVARS_TMP"
     echo "  Values file written."
   fi
   echo ""
@@ -663,14 +663,19 @@ if (( FROM_STEP <= 4 )); then
     egress_allowlist_check "$TARGET" "$SSH_ALIAS"
   fi
   printf '%s\n' "$EGRESS_DETAIL" | sed 's/^/  /'
+  # Anything short of the live firewall admitting this address refuses: a typed
+  # answer is not a firewall read, and a deploy that cannot connect strands the
+  # run part-way through its remote half.
   if [[ "$EGRESS_VERDICT" != "covered" ]]; then
-    if ! confirm_from_tty "  Type 'APPLY' if this address is covered: " "APPLY"; then
-      cr_error "Aborted before the deploy: this address is not on the allow-list."
-      echo "Put today's address on the allow-list with" >&2
-      echo "  bash scripts/authorize-operator-address.sh --target ${TARGET} \\" >&2
-      echo "    --address <your-cidr> --for '<your_account>; <where>'" >&2
-      stop 4
+    if [[ "$EGRESS_VERDICT" == "unknown" ]]; then
+      cr_error "Refused before the deploy: whether this address is on the allow-list could not be read (the reason is above)."
+    else
+      cr_error "Refused before the deploy: this address is not on the allow-list the live firewall holds."
     fi
+    echo "Put today's address on the allow-list with" >&2
+    echo "  bash scripts/authorize-operator-address.sh --target ${TARGET} \\" >&2
+    echo "    --address <your-cidr> --for '<your_account>; <where>'" >&2
+    stop 4
   fi
   # A child call, never exec, and never inside cr_run: the deploy asks for a
   # typed APPLY at the terminal. It runs on the library, so its errors and
@@ -712,6 +717,49 @@ fi
 # ── Step 6: resume ───────────────────────────────────────────────────────────
 CURRENT_STEP=6
 echo "-- step 6: resume the outbox --"
+# The application stamps the sender onto each outbox row when it is queued, and
+# a mailing list carries its own. After the retirement only the domain identity
+# exists, so a queued row or an active list naming any sender outside the domain
+# fails at send. Read from the host's database before the resume; a failed read
+# is not "none", so it stops the run with the outbox still paused.
+off_domain_count() {
+  {
+    printf '%s\n' "$SUDO_PASS"
+    printf 'DB_FILE=%q\n' "/srv/footbag/db/footbag.db"
+    printf 'DOMAIN=%q\n' "$DOMAIN"
+    cat <<'OFF_DOMAIN_HALF'
+set -euo pipefail
+command -v sqlite3 >/dev/null 2>&1 || { echo "sqlite3 is not installed on this host" >&2; exit 1; }
+suffix="@${DOMAIN,,}"
+count() {
+  sqlite3 "file:${DB_FILE}?mode=ro" "SELECT COUNT(*) FROM $1 WHERE status = '$2'
+    AND from_identity IS NOT NULL
+    AND substr(lower(from_identity), -length('${suffix}')) <> '${suffix}';"
+}
+printf 'OFF_DOMAIN_ROWS=%s\n' "$(count outbox_emails pending)"
+printf 'OFF_DOMAIN_LISTS=%s\n' "$(count mailing_lists active)"
+OFF_DOMAIN_HALF
+  } | "$HOST_SSH_BIN" "${HOST_SSH_OPTS[@]}" "$SSH_ALIAS" 'sudo -k -S -p "" bash'
+}
+require_host_ssh_opts || { cr_error "no pinned host key to reach $SSH_ALIAS with (the reason is printed above)"; stop 6; }
+require_host_is "$SSH_ALIAS" "$TARGET" || { cr_error "$SSH_ALIAS did not confirm it is $TARGET (the reason is printed above)"; stop 6; }
+OFF_DOMAIN_ERR="$(mktemp "${TMPDIR:-/tmp}/footbag-sender-cutover-count.XXXXXX")"
+cr_cleanup rm -f "$OFF_DOMAIN_ERR"
+if ! OFF_DOMAIN_OUT="$(off_domain_count 2> "$OFF_DOMAIN_ERR")"; then
+  cr_error "could not count queued mail by sender on the host: $(grep -v '^[[:space:]]*$' "$OFF_DOMAIN_ERR" | tail -n 1 || [[ $? == 1 ]])"
+  stop 6
+fi
+off_rows="$(sed -n 's/^OFF_DOMAIN_ROWS=//p' <<< "$OFF_DOMAIN_OUT")"
+off_lists="$(sed -n 's/^OFF_DOMAIN_LISTS=//p' <<< "$OFF_DOMAIN_OUT")"
+if [[ ! "$off_rows" =~ ^[0-9]+$ || ! "$off_lists" =~ ^[0-9]+$ ]]; then
+  cr_error "the host did not report both counts of mail by sender."
+  stop 6
+fi
+if (( off_rows > 0 || off_lists > 0 )); then
+  cr_error "${off_rows} queued messages and ${off_lists} mailing lists still name the retired sender; they would fail at send. Nothing was resumed."
+  stop 6
+fi
+cr_proved "no queued mail and no active mailing list names a sender outside $DOMAIN"
 outbox --resume || { cr_error "the outbox could not be resumed (${OUTBOX_SAID})"; stop 6; }
 if [[ "$OUTBOX_STATE" != "DRAINING" ]]; then
   cr_error "the outbox did not read back DRAINING."

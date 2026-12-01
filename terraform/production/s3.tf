@@ -380,8 +380,9 @@ resource "aws_s3_bucket_lifecycle_configuration" "snapshots" {
   # without keeping personal data past the retention the deletion policy relies
   # on. The windows sit on the tier rules rather than one bucket-wide rule,
   # because S3 honours the shorter of two overlapping expirations and a
-  # bucket-wide week would silently override daily/'s 90 days. A key outside the
-  # three prefixes has no noncurrent rule and is kept until someone decides.
+  # bucket-wide week would silently override daily/'s 90 days. The staging copy
+  # prefix has its own short rule below; a key outside these four prefixes has
+  # no noncurrent rule and is kept until someone decides.
   rule {
     id     = "abort-incomplete-uploads"
     status = "Enabled"
@@ -438,6 +439,21 @@ resource "aws_s3_bucket_lifecycle_configuration" "snapshots" {
     filter { prefix = "daily/" }
     expiration { days = 400 }
     noncurrent_version_expiration { noncurrent_days = 90 }
+  }
+
+  # A copy of production for staging (scripts/copy-production-db.sh
+  # --to-staging): credentials and payment identifiers removed, member personal
+  # data kept. It exists only to carry one copy to staging inside AWS, where
+  # restore-db.sh --production-copy installs it, so it is kept two days and an
+  # expired or replaced one a day more. No replication rule names the prefix,
+  # so no copy reaches the recovery region, and a copy is replaced, never kept
+  # as history: every rehearsal takes a fresh one.
+  rule {
+    id     = "expire-staging-copy"
+    status = "Enabled"
+    filter { prefix = "staging-copy/" }
+    expiration { days = 2 }
+    noncurrent_version_expiration { noncurrent_days = 1 }
   }
 }
 

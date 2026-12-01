@@ -272,7 +272,7 @@ if [[ "$ACTION" != "install" ]]; then
   # install does: a first connection to a substituted host would be handed the
   # sudo password as line one of the stream.
   require_pinned_known_hosts || exit 1
-  SSH_OPTS=("${FOOTBAG_SSH_PIN_OPTS[@]}" -o "ConnectTimeout=10" -o "ServerAliveInterval=30")
+  SSH_OPTS=("${FOOTBAG_SSH_PIN_OPTS[@]}" -o "ConnectTimeout=10" -o "ServerAliveInterval=15" -o "ServerAliveCountMax=4")
 
   case "$ACTION" in
     retire)
@@ -399,6 +399,13 @@ if [[ -n "$KEYS_FILE" ]]; then
   if [[ -z "$AKID" || -z "$SAK" ]]; then
     cr_die "$KEYS_FILE does not contain .AccessKey.AccessKeyId / .SecretAccessKey"
   fi
+  # The minted path confirms the vault record before it installs; a key brought
+  # in a file reaches production's host the same way, so it stops for the
+  # typed word too.
+  if [[ "$TARGET" == "production" ]]; then
+    echo "This installs the access key in ${KEYS_FILE} on production's host, where the site's containers use it."
+    confirm_from_tty "Type APPLY to continue: " "APPLY" || cr_die "Aborted: nothing was installed."
+  fi
   confirm_host
 else
   confirm_host
@@ -447,7 +454,7 @@ fi
 # access keys as well as the sudo password, so an unverified host is the one
 # thing it must never connect to.
 require_pinned_known_hosts || exit 1
-SSH_OPTS=("${FOOTBAG_SSH_PIN_OPTS[@]}" -o "ConnectTimeout=10" -o "ServerAliveInterval=30")
+SSH_OPTS=("${FOOTBAG_SSH_PIN_OPTS[@]}" -o "ConnectTimeout=10" -o "ServerAliveInterval=15" -o "ServerAliveCountMax=4")
 
 echo "== installing AWS credential chain on $TARGET (ssh alias: $SSH_ALIAS) =="
 # Every session below goes through the client the host check above used, so the

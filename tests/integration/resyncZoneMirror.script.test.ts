@@ -25,22 +25,36 @@ import { createScratchDir, removeScratch } from '../fixtures/scratchDir';
 
 const SCRIPT = join(process.cwd(), 'scripts/resync-zone-mirror.sh');
 
-const CAPTURE = [
-  'footbag.org.\t720\tIN\tSOA\tdns1.example.net. hostmaster.example.net. 1 2 3 4 5',
-  'footbag.org.\t720\tIN\tNS\tdns1.example.net.',
-  'footbag.org.\t720\tIN\tA\t198.51.100.10',
-  'www.footbag.org.\t720\tIN\tCNAME\tfootbag.org.',
-  '',
-].join('\n');
+/** A capture as a zone transfer writes it: the SOA opens and closes it, which the
+ *  apply's removal check requires before it judges any removal against the file. */
+const SOA = 'footbag.org.\t720\tIN\tSOA\tdns1.example.net. hostmaster.example.net. 1 2 3 4 5';
+const captureWith = (...extra: string[]): string =>
+  [
+    SOA,
+    'footbag.org.\t720\tIN\tNS\tdns1.example.net.',
+    'footbag.org.\t720\tIN\tA\t198.51.100.10',
+    'www.footbag.org.\t720\tIN\tCNAME\tfootbag.org.',
+    ...extra,
+    SOA,
+    '',
+  ].join('\n');
+const CAPTURE = captureWith();
 
 /** The record sets the mirror holds, as the listing answers: name then type. */
 const LISTING = ['footbag.org.\tSOA', 'footbag.org.\tNS', 'footbag.org.\tA', 'www.footbag.org.\tA'].join(
   '\n',
 );
 
-/** A dig stand-in answering authoritatively; the apex address is the argument. */
-function digBody(apexAddress: string): string {
+/** A dig stand-in answering authoritatively; the apex address is the argument,
+ *  and the apex text strings, when given, are what the mirror serves there. */
+function digBody(apexAddress: string, apexTxt: string[] = []): string {
+  const txt = apexTxt.map((s) => `footbag.org.\\t60\\tIN\\tTXT\\t\\"${s}\\"`).join('\\n');
   return `
+case "\${@: -2:1} \${@: -1}" in
+  "footbag.org. TXT") echo ";; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1"
+    echo ";; flags: qr aa rd; QUERY: 1, ANSWER: 1, AUTHORITY: 0"
+    echo -e "${txt}"; exit 0 ;;
+esac`.repeat(apexTxt.length ? 1 : 0) + `
 echo "dig $*" >> "\${DIG_LOG}"
 name="\${@: -2:1}"; type="\${@: -1}"
 echo ";; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1"
@@ -130,11 +144,27 @@ function terraformStub(opts: { plan?: Change[]; zoneIdFails?: boolean } = {}): s
 
 function run(
   args: string[],
-  opts: { plan?: Change[]; zoneIdFails?: boolean; apexAddress?: string; evidenceDir?: string } = {},
+  opts: {
+    plan?: Change[];
+    zoneIdFails?: boolean;
+    apexAddress?: string;
+    evidenceDir?: string;
+    /** The apex text strings the mirror serves; adds the apex TXT set to the listing. */
+    apexTxt?: string[];
+    /** The production values file's contents; unset is a file listing no apex strings. */
+    tfvars?: string;
+    /** Points the values-file seam at this path without writing it. */
+    tfvarsPath?: string;
+  } = {},
 ) {
   const tf = terraformStub(opts);
-  const dig = stub('dig', digBody(opts.apexAddress ?? '198.51.100.10'));
-  const aws = stub('aws', `cat <<'EOF'\n${LISTING}\nEOF`);
+  const dig = stub('dig', digBody(opts.apexAddress ?? '198.51.100.10', opts.apexTxt));
+  const listing = opts.apexTxt ? `${LISTING}\nfootbag.org.\tTXT` : LISTING;
+  const aws = stub('aws', `cat <<'EOF'\n${listing}\nEOF`);
+  // Every run reads a values file the test owns, never the operator's own.
+  const tfvarsFile = join(dir, 'production.tfvars');
+  writeFileSync(tfvarsFile, opts.tfvars ?? 'enable_cloudfront = true\n', 'utf-8');
+  const tfvarsEnv: NodeJS.ProcessEnv = { RESYNC_ZONE_MIRROR_TFVARS: opts.tfvarsPath ?? tfvarsFile };
   const r = spawnSync('bash', [SCRIPT, ...args], {
     encoding: 'utf-8',
     env: {
@@ -146,6 +176,7 @@ function run(
       FOOTBAG_AWS_BIN: aws,
       DIG_LOG: digLog,
       RESYNC_ZONE_MIRROR_EVIDENCE_DIR: opts.evidenceDir ?? evidence,
+      ...tfvarsEnv,
     },
     ...SPAWN_GUARD,
   });
@@ -301,6 +332,45 @@ describe('resync-zone-mirror.sh: the check is the verdict', () => {
     // report names only the exit status, so the operator is not told which
     // finding failed the run.
     expect(reportList(r.stderr, 'Errors')).toMatch(/verify-zone-mirror: FAIL: 1 name\(s\) answer differently/);
+  });
+
+  describe('apex text strings the values file adds beyond the capture', () => {
+    const LEGACY = 'v=spf1 a mx ~all';
+    const ADDED = 'google-site-verification=Zq0addedAfterTheMoveToken000000000000000000';
+    const withApexTxt = () => {
+      writeFileSync(capture, captureWith(`footbag.org.\t720\tIN\tTXT\t"${LEGACY}"`), 'utf-8');
+      return VALID();
+    };
+
+    it('passes once the values file lists the added token, so a re-sync can prove itself', () => {
+      // Defect caught: after the verification tokens are added, every re-sync
+      // fails its own check, so the mirror can no longer be proved before the
+      // nameserver change or after an edit of the legacy zone.
+      const r = run(withApexTxt(), {
+        apexTxt: [LEGACY, ADDED],
+        tfvars: `apex_txt_records = [\n  "${LEGACY}",\n  "${ADDED}",\n]\n`,
+      });
+      expect(r.exitCode, r.stdout + r.stderr).toBe(0);
+      expect(r.stdout).toMatch(/PASS/);
+      expect(read(join(evidence, reports()[0]))).toMatch(/EXPECTED {2}footbag\.org\. TXT .*1 listed addition/);
+    });
+
+    it('still fails on a served string the values file does not list', () => {
+      // Defect caught: a re-sync that excuses every extra apex string, so one
+      // nobody declared passes as a planned token.
+      const r = run(withApexTxt(), { apexTxt: [LEGACY, ADDED], tfvars: `apex_txt_records = ["${LEGACY}"]\n` });
+      expect(r.exitCode).not.toBe(0);
+      expect(r.stderr).toMatch(/does not answer what the capture holds/);
+    });
+
+    it('refuses before applying when the values file cannot be read', () => {
+      // Defect caught: a missing values file read as no tokens, so the check
+      // runs without the list and fails for a reason the operator cannot see.
+      const r = run(withApexTxt(), { apexTxt: [LEGACY], tfvarsPath: join(dir, 'no-such.tfvars') });
+      expect(r.exitCode, r.stdout + r.stderr).not.toBe(0);
+      expect(r.stderr).toMatch(/values file/);
+      expect(read(tfLog)).not.toMatch(/\bplan\b/);
+    });
   });
 
   it('never overwrites an earlier report from the same day', () => {

@@ -531,6 +531,26 @@ export function insertTagStat(db: BetterSqlite3.Database, o: TagStatOverrides): 
   return o.tag_id;
 }
 
+/**
+ * One row of the migration ledger. Every build writes a single baseline row,
+ * filename 'baseline:schema.sql', carrying the checksum of the schema it was
+ * built from, then one row per bundled migration; the scratch databases tests
+ * build carry none, so a test about the ledger seeds the rows it needs.
+ */
+export interface SchemaMigrationOverrides {
+  filename: string;
+  checksum: string;
+  applied_at?: string;
+  applied_by?: string | null;
+}
+
+export function insertSchemaMigration(db: BetterSqlite3.Database, o: SchemaMigrationOverrides): string {
+  db.prepare(`
+    INSERT INTO schema_migrations (filename, checksum, applied_at, applied_by) VALUES (?, ?, ?, ?)
+  `).run(o.filename, o.checksum, o.applied_at ?? nowIso(), o.applied_by ?? 'reset-local-db.sh');
+  return o.filename;
+}
+
 // ── TT lesson media ──────────────────────────────────────────────────────────
 
 /**

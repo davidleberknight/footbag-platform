@@ -375,8 +375,8 @@ resource "aws_cloudwatch_metric_alarm" "replication_failed" {
   threshold           = 0
   treat_missing_data  = "notBreaching" # no operations is the normal quiet state
   alarm_description   = "S3 replication failed for one or more ${each.key} objects; they will not retry on their own"
-  alarm_actions       = [aws_sns_topic.alarms.arn]
-  ok_actions          = [aws_sns_topic.alarms.arn]
+  alarm_actions       = local.critical_alarm_actions
+  ok_actions          = local.critical_alarm_actions
 
   dimensions = {
     SourceBucket      = each.value.source
@@ -612,6 +612,9 @@ resource "aws_cloudwatch_dashboard" "main" {
 # the two together); the filter turns $.depth into the OutboxDepth metric. A
 # sustained backlog means the worker is down or SES is failing while members
 # wait for verify links.
+# Below production log level: at or under the threshold the line is logged at
+# debug, which production drops, so the metric sees only depths above it. That
+# is all the alarm judges, and missing data reads as not breaching.
 
 resource "aws_cloudwatch_log_metric_filter" "outbox_depth" {
   name           = "${local.prefix}-outbox-depth"
@@ -948,19 +951,20 @@ resource "aws_cloudwatch_metric_alarm" "origin_spike" {
 # Missing data is not breaching, which is the normal state: neither metric is
 # published for these functions, because neither has ever fired.
 resource "aws_cloudwatch_metric_alarm" "cf_function_validation_errors_apex" {
-  count               = var.enable_cloudfront ? 1 : 0
-  alarm_name          = "${local.prefix}-cf-function-validation-errors-apex-redirect"
-  comparison_operator = "GreaterThanThreshold"
-  evaluation_periods  = 1
-  metric_name         = "FunctionValidationErrors"
-  namespace           = "AWS/CloudFront"
-  period              = 60
-  statistic           = "Sum"
-  threshold           = 0
-  treat_missing_data  = "notBreaching"
-  alarm_description   = "The apex-redirect edge function returned an invalid response; viewers are getting 502 and no function test would have caught it"
-  alarm_actions       = local.critical_alarm_actions
-  ok_actions          = local.critical_alarm_actions
+  count                     = var.enable_cloudfront ? 1 : 0
+  alarm_name                = "${local.prefix}-cf-function-validation-errors-apex-redirect"
+  comparison_operator       = "GreaterThanThreshold"
+  evaluation_periods        = 1
+  metric_name               = "FunctionValidationErrors"
+  namespace                 = "AWS/CloudFront"
+  period                    = 60
+  statistic                 = "Sum"
+  threshold                 = 0
+  treat_missing_data        = "notBreaching"
+  alarm_description         = "The apex-redirect edge function returned an invalid response; viewers are getting 502 and no function test would have caught it"
+  alarm_actions             = local.critical_alarm_actions
+  ok_actions                = local.critical_alarm_actions
+  insufficient_data_actions = local.warning_alarm_actions
 
   dimensions = {
     FunctionName = aws_cloudfront_function.apex_redirect[0].name
@@ -969,19 +973,20 @@ resource "aws_cloudwatch_metric_alarm" "cf_function_validation_errors_apex" {
 }
 
 resource "aws_cloudwatch_metric_alarm" "cf_function_execution_errors_apex" {
-  count               = var.enable_cloudfront ? 1 : 0
-  alarm_name          = "${local.prefix}-cf-function-execution-errors-apex-redirect"
-  comparison_operator = "GreaterThanThreshold"
-  evaluation_periods  = 1
-  metric_name         = "FunctionExecutionErrors"
-  namespace           = "AWS/CloudFront"
-  period              = 60
-  statistic           = "Sum"
-  threshold           = 0
-  treat_missing_data  = "notBreaching"
-  alarm_description   = "The apex-redirect edge function failed to complete; the origin is never reached"
-  alarm_actions       = local.critical_alarm_actions
-  ok_actions          = local.critical_alarm_actions
+  count                     = var.enable_cloudfront ? 1 : 0
+  alarm_name                = "${local.prefix}-cf-function-execution-errors-apex-redirect"
+  comparison_operator       = "GreaterThanThreshold"
+  evaluation_periods        = 1
+  metric_name               = "FunctionExecutionErrors"
+  namespace                 = "AWS/CloudFront"
+  period                    = 60
+  statistic                 = "Sum"
+  threshold                 = 0
+  treat_missing_data        = "notBreaching"
+  alarm_description         = "The apex-redirect edge function failed to complete; the origin is never reached"
+  alarm_actions             = local.critical_alarm_actions
+  ok_actions                = local.critical_alarm_actions
+  insufficient_data_actions = local.warning_alarm_actions
 
   dimensions = {
     FunctionName = aws_cloudfront_function.apex_redirect[0].name
@@ -990,19 +995,20 @@ resource "aws_cloudwatch_metric_alarm" "cf_function_execution_errors_apex" {
 }
 
 resource "aws_cloudwatch_metric_alarm" "cf_function_validation_errors_media" {
-  count               = var.enable_cloudfront ? 1 : 0
-  alarm_name          = "${local.prefix}-cf-function-validation-errors-media-prefix"
-  comparison_operator = "GreaterThanThreshold"
-  evaluation_periods  = 1
-  metric_name         = "FunctionValidationErrors"
-  namespace           = "AWS/CloudFront"
-  period              = 60
-  statistic           = "Sum"
-  threshold           = 0
-  treat_missing_data  = "notBreaching"
-  alarm_description   = "The media-prefix edge function returned an invalid response; member photo URLs are returning 502"
-  alarm_actions       = local.critical_alarm_actions
-  ok_actions          = local.critical_alarm_actions
+  count                     = var.enable_cloudfront ? 1 : 0
+  alarm_name                = "${local.prefix}-cf-function-validation-errors-media-prefix"
+  comparison_operator       = "GreaterThanThreshold"
+  evaluation_periods        = 1
+  metric_name               = "FunctionValidationErrors"
+  namespace                 = "AWS/CloudFront"
+  period                    = 60
+  statistic                 = "Sum"
+  threshold                 = 0
+  treat_missing_data        = "notBreaching"
+  alarm_description         = "The media-prefix edge function returned an invalid response; member photo URLs are returning 502."
+  alarm_actions             = local.critical_alarm_actions
+  ok_actions                = local.critical_alarm_actions
+  insufficient_data_actions = local.warning_alarm_actions
 
   dimensions = {
     FunctionName = aws_cloudfront_function.strip_media_store_prefix[0].name
@@ -1011,19 +1017,20 @@ resource "aws_cloudwatch_metric_alarm" "cf_function_validation_errors_media" {
 }
 
 resource "aws_cloudwatch_metric_alarm" "cf_function_execution_errors_media" {
-  count               = var.enable_cloudfront ? 1 : 0
-  alarm_name          = "${local.prefix}-cf-function-execution-errors-media-prefix"
-  comparison_operator = "GreaterThanThreshold"
-  evaluation_periods  = 1
-  metric_name         = "FunctionExecutionErrors"
-  namespace           = "AWS/CloudFront"
-  period              = 60
-  statistic           = "Sum"
-  threshold           = 0
-  treat_missing_data  = "notBreaching"
-  alarm_description   = "The media-prefix edge function failed to complete; the media origin is never reached"
-  alarm_actions       = local.critical_alarm_actions
-  ok_actions          = local.critical_alarm_actions
+  count                     = var.enable_cloudfront ? 1 : 0
+  alarm_name                = "${local.prefix}-cf-function-execution-errors-media-prefix"
+  comparison_operator       = "GreaterThanThreshold"
+  evaluation_periods        = 1
+  metric_name               = "FunctionExecutionErrors"
+  namespace                 = "AWS/CloudFront"
+  period                    = 60
+  statistic                 = "Sum"
+  threshold                 = 0
+  treat_missing_data        = "notBreaching"
+  alarm_description         = "The media-prefix edge function failed to complete; the media origin is never reached."
+  alarm_actions             = local.critical_alarm_actions
+  ok_actions                = local.critical_alarm_actions
+  insufficient_data_actions = local.warning_alarm_actions
 
   dimensions = {
     FunctionName = aws_cloudfront_function.strip_media_store_prefix[0].name

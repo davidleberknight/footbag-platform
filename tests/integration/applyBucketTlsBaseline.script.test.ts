@@ -24,6 +24,7 @@ import { join } from 'node:path';
 
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
 import { awsIdentityStubEnv } from '../fixtures/awsIdentityStub';
+import { spawnAtTerminal } from '../fixtures/ptySession';
 
 const SCRIPT = join(process.cwd(), 'scripts/apply-bucket-tls-baseline.sh');
 
@@ -45,6 +46,7 @@ function terraformStub(planJson: string): string {
     path,
     [
       '#!/usr/bin/env bash',
+      `echo "$*" >> "${join(stubDir, 'terraform-calls.log')}"`,
       'for arg in "$@"; do',
       '  if [ "$arg" = "plan" ]; then',
       '    for a in "$@"; do case "$a" in -out=*) : > "${a#-out=}";; esac; done',
@@ -112,6 +114,15 @@ function run(args: string[], planJson?: string, logs?: 'key' | 'none' | 'unreada
   if (logs !== undefined) {
     awsStubOnPath(logs);
     env.PATH = `${stubDir}:${process.env.PATH ?? ''}`;
+  }
+  // A real run refuses --yes, so a case that drives the change types APPLY at a
+  // terminal instead; the terminal shows both streams as one.
+  if (args.includes('--yes') && !args.includes('--dry-run')) {
+    const word = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+    const command = ['bash', SCRIPT, ...args.filter((a) => a !== '--yes')].map(word).join(' ');
+    const t = spawnAtTerminal(command, { typed: Array(6).fill('APPLY\n'), env, cwd: process.cwd() });
+    const out = (t.stdout ?? '').replace(/\r\n/g, '\n');
+    return { exitCode: t.status ?? -1, stdout: out, stderr: out };
   }
   const r = spawnSync('bash', [SCRIPT, ...args], {
     cwd: process.cwd(),
@@ -200,6 +211,56 @@ describe('apply-bucket-tls-baseline.sh — the session-secret gate', () => {
     expect(r.stderr).toMatch(/Refusing rather than|assuming it would not/);
     // It must not claim to know which way the plan would have gone.
     expect(r.stderr).not.toMatch(/REFUSING: the plan would change the value of/);
+  });
+});
+
+/** The terraform calls the stub received, one argument list per line. */
+function terraformCalls(): string[] {
+  try {
+    return readFileSync(join(stubDir, 'terraform-calls.log'), 'utf-8').split('\n').filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+function instancePlan(actions: string[]): string {
+  return JSON.stringify({
+    resource_changes: [
+      ...JSON.parse(NO_SECRET_CHANGE).resource_changes,
+      {
+        address: 'aws_lightsail_instance.web',
+        type: 'aws_lightsail_instance',
+        name: 'web',
+        change: { actions },
+      },
+    ],
+  });
+}
+
+describe('apply-bucket-tls-baseline.sh — the web instance is never replaced by this apply', () => {
+  // The instance's disk holds the member database between backups. A baseline
+  // plan that also replaces it (a taint, a force-new attribute moved by a
+  // provider upgrade) would destroy that disk on the operator's APPLY.
+  it('refuses a staging plan that replaces the web instance, before any apply', () => {
+    const r = run(['--yes'], instancePlan(['delete', 'create']));
+    expect(r.exitCode).not.toBe(0);
+    expect(r.stderr).toMatch(/REFUSING: this plan would delete and create aws_lightsail_instance\.web/);
+    expect(r.stderr).toMatch(/--replace-instance/);
+    expect(terraformCalls().some((c) => /(^| )apply( |$)/.test(c))).toBe(false);
+  });
+
+  it('refuses a plan that destroys the instance outright', () => {
+    const r = run(['--yes'], instancePlan(['delete']));
+    expect(r.exitCode).not.toBe(0);
+    expect(r.stderr).toMatch(/REFUSING: this plan would delete aws_lightsail_instance\.web/);
+    expect(terraformCalls().some((c) => /(^| )apply( |$)/.test(c))).toBe(false);
+  });
+
+  // The guard must not stop the baseline it guards: an in-place update of the
+  // instance (a tag) is no delete, and the staging plan goes on to its apply.
+  it('lets a plan through that only updates the instance in place', () => {
+    run(['--yes'], instancePlan(['update']));
+    expect(terraformCalls().some((c) => /(^| )apply( |$)/.test(c) && /terraform\/staging/.test(c))).toBe(true);
   });
 });
 

@@ -573,7 +573,7 @@ This cost model remains sustainable even if community doubles or triples in size
 
 **Cost Monitoring:** CloudWatch monitors actual memory usage continuously. If utilization stays consistently below 50%, could down-scale to 2GB in future. If regularly exceeds 80%, would up-scale to the 8GB instance. The allocation follows the typical workload patterns recorded in the design decisions, with a conservative margin for launch; the staging load check calibrates the monitoring thresholds rather than the allocation.
 
-Spend is watched against one monthly ceiling, inside the $50 to $100 target set by the Cost Constraints decision in Design Decisions, by two controls: an AWS Budget that emails the operator on actual and forecast spend, and a CloudWatch alarm on estimated charges that raises an alert in the application for an administrator to acknowledge.
+Spend is watched against one monthly ceiling, inside the $50 to $100 target set by the Cost Constraints decision in Design Decisions, by two controls: an AWS Budget that emails the operator and the operations group on actual and forecast spend, and a CloudWatch alarm on estimated charges that raises an alert in the application for an administrator to acknowledge.
 
 ---
 

@@ -17,6 +17,12 @@ Contract, in refusal-safety order:
   - no 'post_cutover' row        -> allowed (pre-cutover database)
   - current value '1'            -> REFUSED, no bypass flag
 
+A copy of production is refused too, before the post_cutover check: the copy
+builder resets that marker, so a copy reads as pre-cutover, yet a copy is
+replaced by a fresh copy and never patched. A copy carries a system_config row
+with config_key 'production_copy'; a database whose copy marker cannot be read
+is refused rather than taken as not a copy.
+
 The check opens the database read-only via a URI so it can never create a
 0-byte file as a side effect of probing a not-yet-built path.
 
@@ -74,8 +80,65 @@ def db_is_post_cutover(db_path: str) -> bool:
     return value == "1"
 
 
+PRODUCTION_COPY_CONFIG_KEY = "production_copy"
+
+
+def db_is_production_copy(db_path: str) -> bool | None:
+    """True when db_path is a copy of production, False when it is not, None when that cannot be read.
+
+    A copy is the one database the post_cutover marker cannot protect: the copy
+    builder resets that marker, because the copy is not itself the live source
+    of truth. It is still never patched; it is replaced by a fresh copy. A
+    missing file or a file with no system_config table is not a copy, matching
+    the post-cutover contract; any other failure to read is reported as None so
+    the caller refuses rather than guessing.
+    """
+    if not os.path.isfile(db_path):
+        return False
+    try:
+        con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    except sqlite3.Error:
+        return None
+    try:
+        has_table = con.execute(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'system_config'"
+        ).fetchone()[0]
+        if not has_table:
+            return False
+        count = con.execute(
+            "SELECT COUNT(*) FROM system_config WHERE config_key = ?",
+            (PRODUCTION_COPY_CONFIG_KEY,),
+        ).fetchone()[0]
+    except sqlite3.Error:
+        return None
+    finally:
+        con.close()
+    return count > 0
+
+
+def assert_not_production_copy(db_path: str, script_name: str) -> None:
+    """Exit non-zero when db_path is a copy of production, or when that cannot be read."""
+    state = db_is_production_copy(db_path)
+    if state is False:
+        return
+    if state is None:
+        sys.stderr.write(
+            f"REFUSED: {script_name} could not read whether {db_path} is a copy of\n"
+            "  production, so it will not write to it.\n"
+        )
+    else:
+        sys.stderr.write(
+            f"REFUSED: {script_name} will not run against a copy of production.\n"
+            f"  database: {db_path}\n"
+            "  A copy is replaced by a fresh copy, never patched or rebuilt in\n"
+            "  place. There is no bypass flag.\n"
+        )
+    sys.exit(1)
+
+
 def assert_db_pre_cutover(db_path: str, script_name: str) -> None:
-    """Exit non-zero with an operator-actionable message when db_path is post-cutover."""
+    """Exit non-zero with an operator-actionable message when db_path is post-cutover or a copy of production."""
+    assert_not_production_copy(db_path, script_name)
     if not db_is_post_cutover(db_path):
         return
     sys.stderr.write(

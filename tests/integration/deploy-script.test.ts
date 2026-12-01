@@ -482,6 +482,40 @@ describe('deploy_to_aws.sh wrapper', () => {
     expect(combined).not.toMatch(/PRODUCTION DEPLOY/);
   });
 
+  // Defect caught: the orchestrator run directly, with DEPLOY_TARGET exported,
+  // deployed production without the wrapper's typed confirmation, since the
+  // leaves check only that a terminal is attached.
+  it('refuses a real production run of the orchestrator that the wrapper did not start', () => {
+    const r = run('bash', ['scripts/deploy-to-aws.sh', '-k'], {
+      input: 'fake-pw\n',
+      env: { DEPLOY_TARGET: 'footbag-production' },
+    });
+    const combined = (r.stderr ?? '') + (r.stdout ?? '');
+    expect(r.status, combined).toBe(1);
+    expect(combined).toMatch(/runs only through deploy_to_aws\.sh/);
+    // Refused before any leaf ran: the leaves' own terminal gate never spoke.
+    expect(combined).not.toMatch(/production deploy requires a terminal/);
+    // A dry run changes nothing, so it still reports what it would do.
+    const dry = run('bash', ['scripts/deploy-to-aws.sh', '-kny'], {
+      input: 'fake-pw\n',
+      env: { DEPLOY_TARGET: 'footbag-production' },
+    });
+    expect((dry.stderr ?? '') + (dry.stdout ?? '')).not.toMatch(/runs only through deploy_to_aws\.sh/);
+  });
+
+  // Defect caught: a MIGRATION_SQL left exported in the shell reached the code
+  // deploy, which applies it to the target's database with no migration file,
+  // name or checksum saying so.
+  it('refuses a MIGRATION_SQL inherited from the shell rather than carrying it to the deploy', () => {
+    const r = run('bash', ['deploy_to_aws.sh', '-k'], {
+      env: { MIGRATION_SQL: 'DROP TABLE members;' },
+    });
+    expect(r.status).toBe(1);
+    const combined = (r.stderr ?? '') + (r.stdout ?? '');
+    expect(combined).toMatch(/MIGRATION_SQL is set in this shell/);
+    expect(combined).not.toMatch(/PRODUCTION DEPLOY/);
+  });
+
   // Defect caught: a bare deploy reaching production. Omitting --target is the
   // everyday staging deploy, so it must never trip the production gate.
   it('treats an omitted --target as staging, which never reaches the production gate', () => {
@@ -1821,23 +1855,37 @@ describe('both remote halves verify the container AWS identity', () => {
     expect(own.stdout).toMatch(/Container AWS identity verified: footbag-staging-app-runtime/);
   });
 
-  it.each(halves)('$file gates its readiness poll on every container being healthy', ({ content }) => {
-    // Defect caught: one half polling only web's readiness, so a deploy of that
-    // kind reports live while the worker or the image processor crash-loops.
-    // The code half's poll is driven end to end in the deploy migrate suite;
-    // this pins that both halves share the gate.
-    const poll = content.slice(content.indexOf('_stack_healthy=0'), content.indexOf('_stack_healthy == 0'));
-    expect(poll).toMatch(/ps --all --format '\{\{\.Service\}\} \{\{\.State\}\} \{\{\.Health\}\}'/);
-    expect(poll).toMatch(/&& _containers_healthy \\\n/);
+  it.each(halves)('$file waits with the shared readiness wait and stops a stack that never came up', ({ content }) => {
+    // Defect caught: one half keeping a wait of its own, which drifts: polling
+    // only web's readiness (a deploy reports live while the worker or the image
+    // processor crash-loops), ending before the slowest healthcheck can judge
+    // a container, or leaving a failing container restarting without limit.
+    // The wait itself is driven in its own suite and the code half's tail in
+    // the deploy migrate suite; this pins that both halves use it.
+    expect(content).toMatch(/^if ! stack_wait_ready; then$/m);
+    expect(content).not.toMatch(/_containers_healthy|_stack_healthy|for \(\( _i = 1; _i <= 45/);
+    const failure = content.slice(content.indexOf('if ! stack_wait_ready; then'));
+    expect(failure.slice(0, failure.indexOf('\nfi\n'))).toMatch(/stack_stop_failed|stop --timeout 30/);
   });
 
-  it.each(halves)('$file runs the check after the readiness poll', ({ content }) => {
+  it.each(halves)('$file runs the check after the readiness wait', ({ content }) => {
     // Asking a container that is not up yet fails the deploy for the wrong
     // reason, and the half most exposed to that is the one this parity case
     // exists to cover: it runs on a freshly bootstrapped host.
-    expect(content.indexOf('_stack_healthy == 0')).toBeLessThan(
+    expect(content.indexOf('if ! stack_wait_ready; then')).toBeGreaterThan(-1);
+    expect(content.indexOf('if ! stack_wait_ready; then')).toBeLessThan(
       content.indexOf('_expected_role="footbag-${FOOTBAG_ENV_VAL}-app-runtime"'),
     );
+  });
+
+  it.each(halves)('$file is sent behind the readiness library on its stream', ({ file }) => {
+    // Defect caught: a half calling the shared wait whose library is not on the
+    // stream, so on the host the call is a missing command and the deploy
+    // stops, after its restart, saying the stack did not become ready.
+    const sender = fs.readFileSync(path.join(REPO_ROOT, 'scripts', file.includes('rebuild') ? 'deploy-rebuild.sh' : 'deploy-code.sh'), 'utf8');
+    const stream = sender.split('\n').find((l) => /^\s*cat "\$REMOTE_REPORT_LIB" .*"\$REMOTE_HALF"$/.test(l)) ?? '';
+    expect(stream).toMatch(/"\$READINESS_LIB" "\$REMOTE_HALF"$/);
+    expect(sender).toMatch(/^READINESS_LIB="\$\{SCRIPT_DIR\}\/lib\/stack-readiness-remote\.sh"$/m);
   });
 });
 
@@ -2520,7 +2568,10 @@ describe('both deploy paths start from an empty upload directory', () => {
       // fails every minute and watches nothing.
       // The crash-loop breaker runs in the monitor's unit and before every start
       // of the main unit, so a host missing it cannot start the site.
-      for (const f of ['container-monitor.sh', 'crash-loop-breaker.sh', 'lib/closing-report.sh', 'lib/closing-report-remote.sh', 'lib/verdict-banner.sh']) {
+      // The burst monitor's timer runs it every five minutes and it sources the
+      // same report library; a host missing it publishes no burst reading, so
+      // the burst-capacity alarm watches nothing.
+      for (const f of ['container-monitor.sh', 'crash-loop-breaker.sh', 'burst-monitor.sh', 'lib/closing-report.sh', 'lib/closing-report-remote.sh', 'lib/verdict-banner.sh']) {
         expect(source, f).toContain(`--include='/scripts/${f}'`);
       }
       expect(source).toContain("--include='/scripts/lib/'");
@@ -2539,6 +2590,25 @@ describe('both deploy paths start from an empty upload directory', () => {
       const copied = source.indexOf('footbag-container-monitor.timer" /etc/systemd/system/');
       const reload = source.indexOf('systemctl daemon-reload', copied);
       const enabled = source.indexOf('systemctl enable --now footbag-container-monitor.timer');
+      expect(reload).toBeGreaterThan(copied);
+      expect(enabled).toBeGreaterThan(reload);
+    },
+  );
+
+  // Defect caught: a deploy that ships the burst monitor but never installs or
+  // enables its timer, so no burst reading reaches CloudWatch and the gate that
+  // arms the burst-capacity alarm can never pass.
+  it.each(['scripts/internal/deploy-code-remote.sh', 'scripts/internal/deploy-rebuild-remote.sh'])(
+    '%s installs and enables the burst monitor with the stack',
+    (file) => {
+      const source = read(file);
+      expect(source).toContain('footbag-burst-monitor.service');
+      expect(source).toContain('cp "$LIVE_DIR/ops/systemd/footbag-burst-monitor.service" /etc/systemd/system/');
+      expect(source).toContain('cp "$LIVE_DIR/ops/systemd/footbag-burst-monitor.timer" /etc/systemd/system/');
+      const copied = source.indexOf('footbag-burst-monitor.timer" /etc/systemd/system/');
+      const reload = source.indexOf('systemctl daemon-reload', copied);
+      const enabled = source.indexOf('systemctl enable --now footbag-burst-monitor.timer');
+      expect(copied).toBeGreaterThan(-1);
       expect(reload).toBeGreaterThan(copied);
       expect(enabled).toBeGreaterThan(reload);
     },

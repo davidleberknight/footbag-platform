@@ -56,6 +56,7 @@ interface Opts {
   /** The status curl reports before the deploy has run, and after it. */
   statusBefore?: string;
   statusAfter?: string;
+  extraEnv?: Record<string, string>;
 }
 
 function run(args: string[], opts: Opts = {}) {
@@ -85,6 +86,7 @@ function run(args: string[], opts: Opts = {}) {
       `if [[ -e ${JSON.stringify(deployed)} ]]; then printf '%s' ${JSON.stringify(statusAfter)}; else printf '%s' ${JSON.stringify(statusBefore)}; fi`,
     ]),
     ROTATE_PROBE_TRIES: '1',
+    ...opts.extraEnv,
   };
   const res = spawnSync('bash', [SCRIPT, ...args], { encoding: 'utf8', input: '', env, ...SPAWN_GUARD });
   return { status: res.status ?? -1, stdout: res.stdout ?? '', stderr: res.stderr ?? '' };
@@ -184,6 +186,26 @@ describe('rotating the origin-verify secret', () => {
     const res = run(['--target', 'staging'], { statusAfter: '000' });
     expect(res.status).toBe(1);
     expect(res.stderr).toContain('--from-step 3');
+  });
+
+  it('on production, holds the release gate before replacing the secret, but not on a resume', () => {
+    // Defect caught: step 1 replaced the secret, then step 2's deploy met the
+    // production release gate and refused the tree, leaving CloudFront sending a
+    // value the host had never been given, so the site refused every request.
+    // A gh stand-in is a seam the deploy form of the gate always refuses, so the
+    // refusal here does not depend on the state of this checkout.
+    const gate = { FOOTBAG_GH_BIN: '/bin/false' };
+    const refused = run(['--target', 'production'], { extraEnv: gate });
+    expect(refused.status).toBe(1);
+    expect(refused.stderr).toContain("Step 2's deploy would refuse this tree");
+    expect(calls()).not.toContain('tf-apply');
+    expect(calls()).not.toContain('deploy');
+    // A resume at step 2 has already replaced the secret, so holding the gate
+    // there would only strand it: the deploy's own gate decides.
+    const resumed = run(['--target', 'production', '--from-step', '2'], { extraEnv: gate });
+    expect(resumed.status, resumed.stderr).toBe(0);
+    expect(calls()).toContain('deploy --target production -k');
+    expect(calls()).not.toContain('tf-apply');
   });
 
   it('says on stderr that its test seams are in use', () => {

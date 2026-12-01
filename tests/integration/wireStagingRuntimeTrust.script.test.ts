@@ -320,6 +320,9 @@ describe('wire-staging-runtime-trust wires it and proves the outcome', () => {
     expect(r.stderr).toMatch(/still does not trust/);
     // It says what the policy does carry, so the operator is not left guessing.
     expect(r.stderr).toContain(SOURCE_PROFILE_ARN);
+    // Defect caught: the failed read-back printed above the apply's output and
+    // never listed where the operator reads the end of the run.
+    expect(r.stderr).toMatch(/Errors \(\d+\):[\s\S]*still does not trust/);
   });
 
   it('reports a failed apply as unfinished rather than as unproven', () => {

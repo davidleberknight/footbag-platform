@@ -263,6 +263,23 @@ describe('admin-bootstrap-token.sh guards the first-admin credential', () => {
     expect(r.stdout).not.toMatch(/^ {2}[0-9a-f]{64}$/m);
   });
 
+  it('refuses --print-to-stdout without its stand-in, before any parameter is written', () => {
+    // Defect caught: --print-to-stdout wrote a live admin token to stdout on a
+    // real run, so a wrapper, CI log or agent transcript capturing stdout held a
+    // working production admin credential.
+    const r = run(['--target', 'production', '--print-to-stdout', 'provision'], {
+      extraEnv: { ADMIN_BOOTSTRAP_AWS_BIN: '' },
+    });
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('--print-to-stdout is a test seam');
+    expect(r.calls).toHaveLength(0);
+    // The same flag with the stand-in set still provisions and prints, so the
+    // refusal is keyed on the seam, not on the flag alone.
+    const ok = run(['--target', 'staging', '--print-to-stdout', 'provision']);
+    expect(ok.status, ok.stderr).toBe(0);
+    expect(ok.stdout).toMatch(/^ {2}[0-9a-f]{64}$/m);
+  });
+
   it('says on stderr that its AWS CLI is a stand-in', () => {
     // A stubbed run proves nothing about the account, so it must not read like a
     // real one in a log an operator later trusts.

@@ -183,6 +183,37 @@ describe('bringup-status.sh — fully provisioned production', () => {
   });
 });
 
+describe('bringup-status.sh — the origin certificate', () => {
+  const rowsFor = (target: string, extra: string[]) =>
+    runScript(['--target', target, '--probe-file', writeProbeFile([...ALL_DONE_PRODUCTION, ...extra])]).stdout;
+  const holding = ['HOST_REACHED=yes', 'ORIGIN_COPY=AB12', 'ORIGIN_CERT_FP=AB12', 'ORIGIN_CERT_SERVED=AB12', 'ORIGIN_CERT_TIMER=enabled active', 'ORIGIN_COPY_HOOK=yes', 'ORIGIN_CERT_DAYS=61'];
+
+  it('reads a host serving the copied certificate done, with its days left', () => {
+    // Defect caught: a certificate days from expiry, or one no fresh instance
+    // could restore, read as nothing to act on.
+    expect(rowsFor('production', holding)).toMatch(/15\. Origin certificate\s+DONE\s+61 days left, renewal timer active, Parameter Store copy current/);
+  });
+
+  it('reads a copy that differs from the certificate pending, naming the bootstrap that settles it', () => {
+    // Defect caught: a stale copy found only when a fresh instance restores an
+    // older certificate, or a host restored from an older snapshot pointed at
+    // a read that cannot change it.
+    const out = rowsFor('production', [...holding, 'ORIGIN_COPY=FFFF']);
+    expect(out).toMatch(/15\. Origin certificate\s+PENDING\s+the Parameter Store copy differs from the certificate on this host/);
+    expect(out).toMatch(/next: < .* bash scripts\/bootstrap-host\.sh --target production/);
+  });
+
+  it.each([
+    ['production before any issue', 'production', ['ORIGIN_COPY=absent'], /15\. Origin certificate\s+N-A\s+no origin certificate has been issued yet/],
+    ['staging', 'staging', holding, /15\. Origin certificate\s+N-A\s+staging has no custom domain/],
+    ['a copy not read', 'production', [], /15\. Origin certificate\s+UNKNOWN\s+the certificate copy in Parameter Store was not read/],
+  ])('reads %s as it stands, never done', (_label, target, extra, row) => {
+    // Defect caught: an unread copy, or a production that never issued,
+    // reported as a certificate in place.
+    expect(rowsFor(target, extra)).toMatch(row);
+  });
+});
+
 describe('bringup-status.sh — alarm gates, alarm subscriptions and GuardDuty', () => {
   const rowsFor = (target: string, extra: string[]) =>
     runScript(['--target', target, '--probe-file', writeProbeFile([...ALL_DONE_PRODUCTION, ...extra])]).stdout;
@@ -396,12 +427,13 @@ describe('bringup-status.sh — the encryption keys row', () => {
     expect(rowFor(['KMS_MAIN=Enabled']).row).toMatch(/Encryption keys\s+UNKNOWN\s+not read: session signing key/);
   });
 
-  it('sits before the host bootstrap rows, which start at 15', () => {
-    // Defect caught: the new row colliding with the first bootstrap row's number.
+  it('sits before the origin certificate and the host bootstrap rows, which start at 16', () => {
+    // Defect caught: a new row colliding with the next row's number.
     const { out } = rowFor(['KMS_MAIN=Enabled', 'KMS_JWT=Enabled']);
     const boot = out.split('-- host bootstrap')[1].split('\n').filter((l) => /^\s*\d+\.\s/.test(l));
-    expect(boot[0]).toMatch(/^\s*15\.\s/);
-    expect(out.indexOf('14. Encryption keys')).toBeLessThan(out.indexOf('-- host bootstrap'));
+    expect(boot[0]).toMatch(/^\s*16\.\s/);
+    expect(out.indexOf('14. Encryption keys')).toBeLessThan(out.indexOf('15. Origin certificate'));
+    expect(out.indexOf('15. Origin certificate')).toBeLessThan(out.indexOf('-- host bootstrap'));
   });
 
   it('reads each key through its own alias with the live aws probe', () => {
@@ -568,7 +600,12 @@ describe('bringup-status.sh — pending steps name their next command', () => {
     const plaintext = runScript(['--target', 'production', '--probe-file',
       writeProbeFile(['ORIGIN_HOP=plaintext (http-only)'])]);
     expect(plaintext.stdout).toMatch(/10\. Origin TLS\s+PENDING\s+plaintext \(http-only\); going live and a live Stripe key are refused/);
-    expect(plaintext.stdout).toMatch(/next: put origin TLS in place after the zone move/);
+    // The next step names the scripts that encrypt the hop, in the order they
+    // run, so the operator is never left to compose the change by hand.
+    const next = /next: (.*)/.exec(plaintext.stdout.slice(plaintext.stdout.indexOf('10. Origin TLS')))?.[1] ?? '';
+    const order = ['--gate enable_origin_record --state on', 'scripts/provision-origin-tls.sh --target production', '--gate enable_origin_https --state on'];
+    expect(order.map((s) => next.indexOf(s))).toEqual([...order.map((s) => next.indexOf(s))].sort((a, b) => a - b));
+    for (const s of order) expect(next, s).toContain(s);
 
     const encrypted = runScript(['--target', 'production', '--probe-file',
       writeProbeFile(['ORIGIN_HOP=encrypted'])]);
@@ -715,6 +752,10 @@ describe('bringup-status.sh — the Stripe key mode read from the parameter', ()
     // money while every checkout is a test-mode one.
     ['sk_test_abc123', 'test'],
     ['sk_live_abc123', 'live'],
+    // The restricted keys activation installs read the same way: a live one
+    // reading "unknown" leaves the Payments row pending on a live production.
+    ['rk_test_abc123', 'test'],
+    ['rk_live_abc123', 'live'],
   ])('reports %s as %s on the Payments row, never printing the key', (key, mode) => {
     const result = runWithKey(key);
     expect(result.exitCode, result.stderr).toBe(0);
@@ -848,6 +889,7 @@ describe('bringup-status.sh — one row per host bootstrap step', () => {
     'CRED_CHAIN=ok', 'CRED_KEY_ID=AKIAEXAMPLEEXAMPLE01', 'CWAGENT_ACTIVE=active', 'CWAGENT_ENABLED=enabled',
     'CWAGENT_SUBSTATE=running', 'CWAGENT_NRESTARTS=0', 'CWAGENT_LAST_ERROR=',
     'CWAGENT_VERSION=1.300050.0b1', 'CWAGENT_KEY_ID=AKIAEXAMPLEEXAMPLE01',
+    'ORIGIN_CERT_FP=', 'ORIGIN_CERT_DAYS=', 'ORIGIN_CERT_SERVED=', 'ORIGIN_CERT_TIMER=', 'ORIGIN_COPY_HOOK=no',
     'LOG_DRIVERS=footbag-web-1:awslogs footbag-worker-1:awslogs footbag-nginx-1:awslogs', 'SERVICE_ENABLED=enabled',
     'TIMER_ENABLED=enabled', 'ZRAM_ACTIVE=yes', 'ZRAM_SUPPRESSED=no', 'SWAPFILE=yes',
     'REBOOT_NEEDED=no', 'REBOOT_NEEDED_SAID=',

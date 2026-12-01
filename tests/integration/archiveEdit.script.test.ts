@@ -234,6 +234,7 @@ beforeEach(() => {
   seed('news/item.html', PAGE('item'));
   seed('news/old.html', PAGE('old'));
   seed('news/photo.jpg', JPEG, 'image/jpeg');
+  seed('_capture/identity.txt', 'sha256 0123 files 4 generated 2026-11-30T00:00:00Z\n');
 });
 afterEach(() => removeScratch(work));
 
@@ -309,6 +310,9 @@ describe('archive-edit.sh pull', () => {
     // Defect caught: the Terraform-owned refusal pages pulled, and later pushed over.
     expect(ledger.map((r) => r[0]).sort()).toEqual(['index.html', 'news/index.html', 'news/item.html', 'news/old.html', 'news/photo.jpg']);
     expect(fs.existsSync(tree('_gate/denied.html'))).toBe(false);
+    // Defect caught: the publish's capture identity record pulled, edited and
+    // pushed back, so it no longer describes what the crawl published.
+    expect(fs.existsSync(tree('_capture/identity.txt'))).toBe(false);
     // Defect caught: a ledger without the pulled version, so nothing could be rolled back.
     const item = ledger.find((r) => r[0] === 'news/item.html')!;
     expect(item[1]).toBe('"seed-v4"');
@@ -497,6 +501,19 @@ describe('archive-edit.sh check', () => {
     const res = check();
     expect(res.status).toBe(1);
     expect(res.out).toContain('_gate/denied.html: a key under the reserved _gate/ prefix');
+  });
+
+  it('refuses a file under the reserved _capture/ prefix, and a keys file naming one', () => {
+    // Defect caught: an edit rewriting the publish's capture identity record,
+    // so the edge proof checks the archive against a record no publish wrote.
+    fs.mkdirSync(path.dirname(tree('_capture/identity.txt')), { recursive: true });
+    fs.writeFileSync(tree('_capture/identity.txt'), 'forged\n');
+    const res = check();
+    expect(res.status).toBe(1);
+    expect(res.out).toContain('_capture/identity.txt: a key under the reserved _capture/ prefix');
+    const keys = run(['pull', '--target', 'staging', '--keys', writeList('capture-keys.txt', ['_capture/identity.txt']), '--dest', path.join(work, 'capture-pull')]);
+    expect(keys.status).toBe(1);
+    expect(keys.out).toContain('_capture/ prefix');
   });
 });
 

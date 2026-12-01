@@ -117,12 +117,17 @@ function emptyTerraformStub(): string {
  * CloudWatch returns for a window it has not published (the script reads only
  * the Datapoints field, so the other envelope fields are left out).
  */
-function awsStub(latencyDatapoints: boolean): string {
+function awsStub(latencyDatapoints: boolean, marker?: string): string {
   const latency = latencyDatapoints
     ? '{"Label":"OriginLatency","Datapoints":[{"Timestamp":"2026-01-01T00:00:00Z","ExtendedStatistics":{"p90":410.2,"p95":1234.7,"p99":1900.1}}]}'
     : '{"Label":"OriginLatency","Datapoints":[]}';
+  // The production-live marker read: its value, or an access denial.
+  const markerArm = marker === 'unreadable'
+    ? `  *production_live*) echo "An error occurred (AccessDeniedException) when calling the GetParameter operation: stub" >&2; exit 254 ;;`
+    : `  *production_live*) printf '%s\\n' ${JSON.stringify(marker ?? 'false')} ;;`;
   return stub('aws', [
     `case "$*" in`,
+    markerArm,
     `  *OriginLatency*) echo '${latency}' ;;`,
     `  *Requests*) echo '{"Label":"Requests","Datapoints":[{"Sum":42}]}' ;;`,
     `  *) echo '{"Label":"5xxErrorRate","Datapoints":[{"Average":0}]}' ;;`,
@@ -135,6 +140,8 @@ interface RunOptions {
   curl?: boolean;
   driverExit?: number;
   aws?: 'datapoints' | 'no-datapoints';
+  /** What the production-live marker read answers; 'unreadable' is an access denial. */
+  marker?: string;
 }
 
 /**
@@ -170,7 +177,7 @@ function run(args: string[], options: RunOptions = {}) {
   if (options.terraform === true) env.FOOTBAG_LOADCHECK_TERRAFORM_BIN = terraformStub();
   if (options.terraform === 'failing') env.FOOTBAG_LOADCHECK_TERRAFORM_BIN = failingTerraformStub();
   if (options.terraform === 'empty') env.FOOTBAG_LOADCHECK_TERRAFORM_BIN = emptyTerraformStub();
-  if (options.aws !== undefined) env.FOOTBAG_LOADCHECK_AWS_BIN = awsStub(options.aws === 'datapoints');
+  if (options.aws !== undefined) env.FOOTBAG_LOADCHECK_AWS_BIN = awsStub(options.aws === 'datapoints', options.marker);
   if (options.curl === true) env.FOOTBAG_LOADCHECK_CURL_BIN = curlStub();
   if (options.driverExit !== undefined) env.FOOTBAG_LOADCHECK_DRIVER = driverStub(options.driverExit);
 
@@ -207,13 +214,13 @@ describe('load-check.sh — argument validation', () => {
   it('requires a target, with no default', () => {
     const result = run([]);
     expect(result.status).toBe(2);
-    expect(result.stderr).toMatch(/--target is required and has no default/);
+    expect(result.stderr).toMatch(/--target is required \('staging' or 'production'\)/);
   });
 
   it('rejects an unknown target', () => {
     const result = run(['--target', 'dev']);
     expect(result.status).toBe(2);
-    expect(result.stderr).toMatch(/--target must be 'staging'/);
+    expect(result.stderr).toMatch(/--target must be 'staging' or 'production' \(got 'dev'\)/);
   });
 
   it('rejects a non-numeric duration', () => {
@@ -235,20 +242,52 @@ describe('load-check.sh — argument validation', () => {
   });
 });
 
-describe('load-check.sh — the production refusal', () => {
-  it('refuses production by name, and says why', () => {
-    const result = run(['--target', 'production'], { terraform: true, curl: true, driverExit: 0 });
-    expect(result.status).toBe(2);
-    expect(result.stderr).toMatch(/refused on production/);
-    expect(result.stderr).toMatch(/real member data/);
+describe('load-check.sh — production, only before launch', () => {
+  // Defect caught: synthetic traffic sent to production after launch, when
+  // real members are using it, or while its state cannot be read; each
+  // refusal must come before an address is resolved or a request is sent.
+  for (const [marker, reason] of [
+    ['live', /reads 'live', not 'false'/],
+    ['unreadable', /could not read the production-live marker/],
+    ['', /reads '', not 'false'/],
+  ] as const) {
+    it(`refuses production when the live marker is ${marker || 'empty'}, before reaching the host or sending traffic`, () => {
+      const result = run(['--target', 'production'], { terraform: true, curl: true, driverExit: 0, aws: 'datapoints', marker });
+      expect(result.status).toBe(1);
+      expect(result.stderr).toMatch(reason);
+      expect(readCalls('ssh')).toEqual([]);
+      expect(readCalls('terraform')).toEqual([]);
+      expect(readCalls('curl')).toEqual([]);
+      expect(readCalls('driver')).toEqual([]);
+    });
+  }
+
+  it('measures pre-live production on its anonymous paths, minting no session, and says the signed-in page was not measured', () => {
+    // Defect caught: a pre-live run that tries the persona harness production
+    // never mounts, or reports a baseline as covering the signed-in page it
+    // never requested.
+    const result = run(['--target', 'production', '--preflight-only'], {
+      terraform: true, curl: true, driverExit: 0, aws: 'datapoints', marker: 'false',
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(readCalls('ssh').some((c) => c.includes('footbag-production'))).toBe(true);
+    expect(readCalls('curl')).toEqual([]);
+    const driver = readCalls('driver');
+    expect(driver).toHaveLength(1);
+    expect(driver[0]).toMatch(/--anonymous-only/);
+    expect(driver[0]).not.toMatch(/--cookie-file|--member-path/);
+    expect(driver[0]).toContain(hostUrlForAlias('footbag-production'));
+    expect(result.stdout).toMatch(/signed-in page is not measured/);
+    expect(readCalls('terraform').join('\n')).toMatch(/terraform\/production/);
   });
 
-  it('refuses production before resolving an address, minting a session, or sending traffic', () => {
-    run(['--target', 'production'], { terraform: true, curl: true, driverExit: 0 });
-    expect(readCalls('ssh')).toEqual([]);
-    expect(readCalls('terraform')).toEqual([]);
-    expect(readCalls('curl')).toEqual([]);
-    expect(readCalls('driver')).toEqual([]);
+  it('still mints the session and measures the signed-in page on staging', () => {
+    // The sibling of the case above: staging keeps the whole mix.
+    const result = run(['--target', 'staging', '--preflight-only'], { terraform: true, curl: true, driverExit: 0 });
+    expect(result.status, result.stderr).toBe(0);
+    expect(readCalls('curl')).toHaveLength(1);
+    expect(readCalls('driver')[0]).toMatch(/--member-path \/members\//);
+    expect(readCalls('driver')[0]).not.toMatch(/--anonymous-only/);
   });
 });
 

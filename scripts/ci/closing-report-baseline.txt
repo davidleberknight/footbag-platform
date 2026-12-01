@@ -12,10 +12,8 @@ freestyle/_assert_dev_db.sh
 legacy_data/run_pipeline.sh
 legacy_data/run_pipeline_reference.sh
 scripts/admin-bootstrap-token.sh
-scripts/apply-account-baseline.sh
 scripts/apply-bucket-tls-baseline.sh
 scripts/apply-snapshot-retention.sh
-scripts/arm-cwagent-alarms.sh
 scripts/as-dev-tester.sh
 scripts/assert-no-erasure-replay-pending.sh
 scripts/audit-dev-shortcuts.sh
@@ -32,7 +30,6 @@ scripts/clean_up_rubbish.sh
 scripts/compose-dev.sh
 scripts/cutover-marker.sh
 scripts/dev.sh
-scripts/diagnose-cwagent.sh
 scripts/dns-ttl-preflight.sh
 scripts/e2e/reclaim-e2e-ports.sh
 scripts/e2e/start-stack.sh
@@ -57,7 +54,6 @@ scripts/internal/print-reset-notice.sh
 scripts/internal/realdata-invariants-remote.sh
 scripts/internal/reconcile-host-config-remote.sh
 scripts/internal/rehearse-curation-cutover-remote.sh
-scripts/internal/restart-host-remote.sh
 scripts/internal/take-pre-cutover-snapshot-remote.sh
 scripts/load-check.sh
 scripts/lock-python-deps.sh
@@ -72,10 +68,7 @@ scripts/provision-turnstile-key.sh
 scripts/provision-url-screening-key.sh
 scripts/realdata-staging.sh
 scripts/reconcile-host-config.sh
-scripts/rehearse-bulk-send.sh
 scripts/rehearse-curation-cutover.sh
-scripts/rehearse-planned-maintenance.sh
-scripts/restart-host.sh
 scripts/rotate-jwt-signing-key.sh
 scripts/rotate-operator-key.sh
 scripts/rotate-origin-verify-secret.sh
@@ -104,4 +97,3 @@ scripts/verify-mail-records.sh
 scripts/verify-replication.sh
 scripts/verify-test-personas.sh
 scripts/verify-zone-mirror.sh
-scripts/wire-staging-runtime-trust.sh

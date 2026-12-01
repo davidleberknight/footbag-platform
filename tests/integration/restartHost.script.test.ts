@@ -24,6 +24,8 @@ import { hostIdentityAnswer } from '../fixtures/hostIdentityStub';
 
 const REMOTE_HALF = join(process.cwd(), 'scripts/internal/restart-host-remote.sh');
 const OPERATOR_SCRIPT = join(process.cwd(), 'scripts/restart-host.sh');
+const READINESS_LIB = join(process.cwd(), 'scripts/lib/stack-readiness-remote.sh');
+const REPORT_LIB = join(process.cwd(), 'scripts/lib/closing-report-remote.sh');
 
 let workDir: string;
 let binDir: string;
@@ -43,6 +45,7 @@ beforeEach(() => {
     '#!/usr/bin/env bash',
     `echo "systemctl $*" >> ${JSON.stringify(callLog)}`,
     'if [[ "$1" == "is-active" ]]; then exit "${UNIT_ACTIVE_EXIT:-0}"; fi',
+    'if [[ "$1" == "restart" ]]; then exit "${RESTART_EXIT:-0}"; fi',
     'exit 0',
   ].join('\n'));
   // docker answers `compose ps` with CONTAINERS (one "service state health" per
@@ -64,13 +67,19 @@ afterEach(() => {
   rmSync(workDir, { recursive: true, force: true });
 });
 
+/**
+ * The root-side body as the host receives it: the report library, the shared
+ * readiness library, then the half, on bash's standard input. A bound of zero
+ * gives a stack that is not ready a single poll.
+ */
 function runRemote(extraEnv: NodeJS.ProcessEnv = {}): { status: number; stdout: string; stderr: string } {
-  const res = spawnSync('bash', [REMOTE_HALF], {
+  const res = spawnSync('bash', [], {
+    input: readFileSync(REPORT_LIB, 'utf8') + readFileSync(READINESS_LIB, 'utf8') + readFileSync(REMOTE_HALF, 'utf8'),
     env: {
       ...process.env,
       PATH: `${binDir}:${process.env.PATH ?? ''}`,
       ENV_PATH: envPath,
-      POLL_TRIES: '1',
+      READINESS_BOUND_SECS: '0',
       ...extraEnv,
     },
     encoding: 'utf8',
@@ -109,6 +118,30 @@ describe('the root-side restart', () => {
     expect(res.status).toBe(1);
     expect(res.stderr).toContain('did not come back healthy');
     expect(calls()).toContain('docker compose --env-file');
+    // Defect caught: a restart that failed leaves Docker restarting a broken
+    // container without limit, holding the host's CPU and memory while the
+    // site is down anyway; stopped, not removed, so its log stays readable.
+    expect(calls()).toMatch(/docker compose .* stop --timeout 30/);
+    expect(calls()).not.toMatch(/docker compose .* down\b/);
+    // Defect caught: the failure printed mid-stream but never reaching the
+    // operator's closing report.
+    expect(res.stderr).toMatch(/---FOOTBAG-PROBLEM--- ERROR the stack did not come back healthy/);
+  });
+
+  it('stops the stack when the restart itself fails, rather than ending with containers left restarting', () => {
+    // Defect caught: systemctl reporting the restart failed after compose had
+    // already started some containers, and the half ending there under errexit,
+    // so Docker restarts them without limit and the report names nothing.
+    const res = runRemote({ RESTART_EXIT: '1' });
+    expect(res.status).toBe(1);
+    expect(calls()).toMatch(/docker compose .* stop --timeout 30/);
+    expect(res.stderr).toMatch(/---FOOTBAG-PROBLEM--- ERROR systemctl restart footbag failed/);
+  });
+
+  it('stops nothing when the restart comes back healthy', () => {
+    // The sibling of the failure cases: a healthy restart must not stop the stack.
+    runRemote();
+    expect(calls()).not.toMatch(/ stop --timeout/);
   });
 
   it('refuses without the host env file rather than restarting blind', () => {
@@ -133,6 +166,7 @@ describe('the operator-facing restart', () => {
       'for a in "$@"; do',
       '  if [[ "$a" == "-G" ]]; then printf "hostname 203.0.113.30\\nuser footbag\\n"; exit 0; fi',
       'done',
+      `printf '%s\\n' "\${@: -1}" >> "${sessions}.commands"`,
       `cat >> "${sessions}"`,
       'exit 0',
     ].join('\n'));
@@ -172,6 +206,23 @@ describe('the operator-facing restart', () => {
     const res = runOperator(['--target', 'staging'], env);
     expect(res.status, res.stderr).toBe(0);
     expect(readFileSync(sessions, 'utf8')).toContain('systemctl restart footbag');
+  });
+
+  it('sends the shared readiness wait ahead of the body, and bounds the session at twice its wait', () => {
+    // Defect caught: the body sent without the library that defines its wait,
+    // so on the host the wait is a missing command and every restart reports
+    // failure; or a session with no bound of its own, which a host that stops
+    // answering mid-wait holds open indefinitely.
+    const { env, sessions } = standInHost();
+    expect(runOperator(['--target', 'staging'], env).status).toBe(0);
+    const body = readFileSync(sessions, 'utf8');
+    expect(body.indexOf('stack_wait_ready() {')).toBeGreaterThan(-1);
+    expect(body.indexOf('stack_wait_ready() {')).toBeLessThan(body.indexOf('systemctl restart footbag'));
+    const bound = spawnSync('bash', ['-c', `source ${JSON.stringify(READINESS_LIB)}; echo "$READINESS_BOUND_SECS"`], {
+      encoding: 'utf8', env: { PATH: process.env.PATH ?? '' }, ...SPAWN_GUARD,
+    }).stdout.trim();
+    const restartCommand = readFileSync(`${sessions}.commands`, 'utf8').split('\n').find((c) => c.includes('sudo')) ?? '';
+    expect(restartCommand).toBe(`sudo -k -S -p "" timeout ${2 * Number(bound)} bash`);
   });
 
   it('refuses a production restart nobody confirmed at a terminal, sending nothing', () => {

@@ -33,7 +33,7 @@
 #
 #   - Answer "covered" from anything other than live port state. Every failure to
 #     read — no address, no alias, no answer from AWS, an answer it cannot parse —
-#     is "unknown", which the caller turns into a question. Unknown is never fine.
+#     is "unknown", which every caller refuses exactly as it refuses "uncovered".
 #   - Count a source-IP alias as coverage. The alias admits the Lightsail access
 #     path, which the design keeps as the way back in, and in both Terraform trees it
 #     sits on port 22 while the deploy alias connects on 2222. Counting it would
@@ -41,9 +41,9 @@
 #   - Assume a port. Which port the deploy uses is a property of the operator's
 #     own SSH configuration, so it comes from there; an alias that does not
 #     resolve makes the answer unknown rather than 22.
-#   - Ask. The two callers read their confirmations differently, one from stdin
-#     and one from the terminal device, and a library that prompted would have to
-#     pick one and be wrong in the other script.
+#   - Ask. There is no answer an operator can give that the firewall did not: a
+#     caller refuses anything but "covered" and names the script that adds the
+#     address.
 #
 # Results are set into variables rather than printed, for the reason
 # terraform-output.sh gives at length: `value="$(f)"` runs f in a subshell, so

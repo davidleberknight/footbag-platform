@@ -77,6 +77,20 @@ interface Versions {
   lifecycle?: Record<string, Array<[string, number]>>;
   /** Switches for the stand-in CLI's refusals. */
   env?: NodeJS.ProcessEnv;
+  /** Arguments after the target, such as --inventory. */
+  args?: string[];
+  /** What the key-set comparison reads beyond the buckets and copies. */
+  inventory?: Inventory;
+}
+
+interface Inventory {
+  /** Size of an object, keyed `<bucket>/<key>`; 100 bytes unless named. */
+  sizes?: Record<string, number>;
+  /**
+   * The rules a source's replication configuration lists, replacing the ones
+   * derived from its dest and destByPrefix.
+   */
+  rules?: Record<string, Array<{ id: string; prefix: string; dest: string }>>;
 }
 
 /** The expiry rules the snapshot buckets carry: thinning by age on the primary,
@@ -115,15 +129,56 @@ function run(
   const lines: string[] = [
     '#!/usr/bin/env bash',
     `echo "aws $*" >> ${JSON.stringify(callLog)}`,
-    'bucket=""; key=""; prefix=""; prev=""',
-    'for a in "$@"; do case "$prev" in --bucket) bucket="$a" ;; --key) key="$a" ;; --prefix) prefix="$a" ;; esac; prev="$a"; done',
+    'bucket=""; key=""; prefix=""; token=""; max=1000; prev=""',
+    'for a in "$@"; do case "$prev" in --bucket) bucket="$a" ;; --key) key="$a" ;; --prefix) prefix="$a" ;; --starting-token) token="$a" ;; --max-items) max="$a" ;; esac; prev="$a"; done',
     'case "$2" in',
   ];
+  const inv = versions.inventory ?? {};
+  const destBuckets = Object.keys(present);
+  // The JSON documents the key-set comparison reads: each source's whole
+  // replication configuration, every current object in each bucket, and each
+  // destination's lifecycle configuration.
+  const size = (b: string, k: string) => inv.sizes?.[`${b}/${k}`] ?? 100;
+  const listing: Record<string, Array<{ Key: string; Size: number; LastModified: string }>> = {};
+  for (const [name, b] of Object.entries(buckets)) {
+    listing[name] = b.objects.map(([m, k]) => ({ Key: k, Size: size(name, k), LastModified: m }));
+  }
+  for (const [name, keys] of Object.entries(present)) {
+    listing[name] = keys.map((k) => ({ Key: k, Size: size(name, k), LastModified: '2026-10-07T07:00:00+00:00' }));
+  }
+  // S3 lists keys in lexicographic order.
+  for (const objs of Object.values(listing)) objs.sort((x, y) => (x.Key < y.Key ? -1 : x.Key > y.Key ? 1 : 0));
+  writeFileSync(join(workDir, 'listing.json'), JSON.stringify(listing));
+  for (const [name, b] of Object.entries(buckets)) {
+    const rules = inv.rules?.[name]
+      ?? (b.destByPrefix
+        ? Object.entries(b.destByPrefix).map(([p, d]) => ({ id: `rule-${p}`, prefix: p, dest: d }))
+        : b.dest ? [{ id: 'all', prefix: '', dest: b.dest }] : []);
+    writeFileSync(join(workDir, `repl-${name}.json`), JSON.stringify({
+      ReplicationConfiguration: {
+        Role: 'arn:aws:iam::000000000000:role/replication',
+        Rules: rules.map((r, i) => ({
+          ID: r.id, Priority: (i + 1) * 10, Status: 'Enabled',
+          Filter: r.prefix ? { Prefix: r.prefix } : {},
+          DeleteMarkerReplication: { Status: 'Enabled' },
+          Destination: { Bucket: r.dest, StorageClass: 'STANDARD' },
+        })),
+      },
+    }));
+  }
+  for (const [name, rules] of Object.entries(lifecycle)) {
+    writeFileSync(join(workDir, `life-${name}.json`), JSON.stringify({
+      Rules: rules.map(([p, d]) => ({ ID: `expire-${p}`, Filter: { Prefix: p }, Status: 'Enabled', Expiration: { Days: d } })),
+    }));
+  }
+  const wd = JSON.stringify(workDir);
   // A --query filtering the rules on Filter.Prefix is answered from that
   // prefix's rule, as S3 evaluates the JMESPath; an unfiltered one from the
   // first rule listed.
   lines.push('  get-bucket-replication)');
   lines.push('    query=""; prev=""; for a in "$@"; do [[ "$prev" == --query ]] && query="$a"; prev="$a"; done');
+  // Asked for without a query, the whole configuration, as the CLI prints it.
+  lines.push(`    if [[ -z "$query" ]]; then [[ -f ${wd}/"repl-$bucket.json" ]] && { cat ${wd}/"repl-$bucket.json"; exit 0; }; echo "An error occurred (ReplicationConfigurationNotFoundError)" >&2; exit 254; fi`);
   for (const [name, b] of Object.entries(buckets)) {
     for (const [p, d] of Object.entries(b.destByPrefix ?? {})) {
       lines.push(`    [[ "$bucket" == ${JSON.stringify(name)} && "$query" == *"Filter.Prefix=='${p}'"* ]] && { echo ${JSON.stringify(d || 'None')}; exit 0; }`);
@@ -135,6 +190,18 @@ function run(
   // Filtered by --prefix, as S3 does, so the hourly and daily checks each see
   // only their own tier.
   lines.push('  list-objects-v2)');
+  // JSON output is the CLI's own paging: at most --max-items objects, and a
+  // NextToken to pass back as --starting-token while more remain. A copy
+  // answers only in its bucket's region. FAKE_FAIL_LIST names buckets whose
+  // listing is refused; FAKE_EMPTY_LIST names buckets whose listing exits 0
+  // having printed nothing; FAKE_PAGE_ITEMS shrinks the page.
+  lines.push('    if [[ " $* " == *" --output json "* ]]; then');
+  lines.push('      [[ ",${FAKE_FAIL_LIST:-}," == *",$bucket,"* ]] && { echo "An error occurred (AccessDenied) when calling the ListObjectsV2 operation: Access Denied" >&2; exit 254; }');
+  lines.push('      [[ ",${FAKE_EMPTY_LIST:-}," == *",$bucket,"* ]] && exit 0');
+  lines.push(`      [[ " ${destBuckets.join(' ')} " == *" $bucket "* && " $* " != *" --region us-west-2 "* ]] && { echo "An error occurred (PermanentRedirect)" >&2; exit 254; }`);
+  lines.push('      max="${FAKE_PAGE_ITEMS:-$max}"');
+  lines.push(`      exec jq --arg b "$bucket" --arg p "$prefix" --arg t "$token" --argjson n "$max" '[(.[$b] // [])[] | select(.Key | startswith($p))] as $all | (if $t == "" then 0 else ($t | tonumber) end) as $o | $all[$o:$o + $n] as $page | (if ($page | length) > 0 then {Contents: $page} else {} end) + (if $o + $n < ($all | length) then {NextToken: (($o + $n) | tostring)} else {} end)' ${wd}/listing.json`);
+  lines.push('    fi');
   for (const [name, b] of Object.entries(buckets)) {
     for (const [m, k] of b.objects) {
       lines.push(`    [[ "$bucket" == ${JSON.stringify(name)} && ${JSON.stringify(k)} == "$prefix"* ]] && printf '%s\\t%s\\n' ${JSON.stringify(m)} ${JSON.stringify(k)}`);
@@ -172,6 +239,9 @@ function run(
   // and the literal None when the list is empty or absent.
   lines.push('  get-bucket-lifecycle-configuration)');
   lines.push('    [[ -n "${FAKE_NO_LIFECYCLE:-}" ]] && { echo "An error occurred (AccessDenied)" >&2; exit 254; }');
+  // Asked for without a query, the whole configuration; a bucket with none
+  // answers with S3's documented not-found.
+  lines.push(`    if [[ " $* " != *" --query "* ]]; then [[ -f ${wd}/"life-$bucket.json" ]] && { cat ${wd}/"life-$bucket.json"; exit 0; }; echo "An error occurred (NoSuchLifecycleConfiguration) when calling the GetBucketLifecycleConfiguration operation: The lifecycle configuration does not exist" >&2; exit 254; fi`);
   for (const [name, rules] of Object.entries(lifecycle)) {
     const rows = rules.map(([p, d]) => `${p}\\t${d}`).join('\\n');
     lines.push(`    [[ "$bucket" == ${JSON.stringify(name)} ]] && { printf '${rows}\\n'; exit 0; }`);
@@ -213,7 +283,7 @@ function run(
   ].join('\n'));
   chmodSync(tf, 0o755);
 
-  const res = spawnSync('bash', [SCRIPT, '--target', target], {
+  const res = spawnSync('bash', [SCRIPT, '--target', target, ...(versions.args ?? [])], {
     encoding: 'utf8',
     env: {
       ...process.env,
@@ -692,5 +762,255 @@ describe('delete markers in the snapshot buckets', () => {
     expect(res.stderr).toContain('FAIL: delete marker on hourly/2026/10/06/footbag-20261006T010000Z.db.gz in footbag-env-db-snapshots');
     expect(res.stderr).not.toContain('replication rule');
     expect(calls()).toContain('list-object-versions --region us-west-2 --bucket footbag-env-db-snapshots-routine-dr');
+  });
+});
+
+describe('the inventory comparison of every settled object', () => {
+  /** Production with every settled source object present in its destination. */
+  function complete() {
+    const { buckets, present } = healthyProduction();
+    present['footbag-env-media-dr'].push('photos/old.jpg');
+    return { buckets, present };
+  }
+
+  function inventory(
+    target: string,
+    buckets: Record<string, Bucket>,
+    present: Record<string, string[]>,
+    inv: Inventory = {},
+    env: NodeJS.ProcessEnv = {},
+  ) {
+    return run(target, buckets, present, ARCHIVE_OUTPUT, LOCKED, 'OK', { args: ['--inventory'], inventory: inv, env });
+  }
+
+  it('fails an object written before its rule, missing from the copy, that the newest-object check passes', () => {
+    // Defect caught: an object older than its bucket's replication rule carries
+    // no replication status and is never copied; while it is not the newest
+    // object nothing reads it, so the run reports replication proven over a
+    // recovery bucket that lacks it.
+    const { buckets, present } = healthyProduction();
+    buckets['footbag-env-media'].status = { 'photos/old.jpg': 'None' };
+    const plain = run('production', buckets, present);
+    expect(plain.status, plain.stderr).toBe(0);
+    // A run without the flag lists nothing whole, so it costs what it did.
+    expect(calls()).not.toContain('--output json');
+
+    const res = inventory('production', buckets, present);
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain("s3://footbag-env-media/ rule 'all': 1 settled object(s) missing from footbag-env-media-dr");
+    expect(res.stderr).toContain('missing: photos/old.jpg');
+    // The newest object, present in the copy, is not named missing.
+    expect(res.stderr).not.toContain('missing: photos/settled.jpg');
+  });
+
+  it('passes production when every settled object under every rule is in its destination, with counts per rule', () => {
+    // Defect caught: a comparison that fails a healthy estate is one nobody
+    // runs, and one that skips a rule (the daily tier, the routine stream)
+    // proves nothing about it while its counts read clean.
+    const { buckets, present } = complete();
+    // An object written two minutes ago, not yet copied, is still in flight
+    // and must not fail a healthy rule.
+    buckets['footbag-env-media'].objects.push(['2026-10-07T07:58:00+00:00', 'photos/in-flight.jpg']);
+    const res = inventory('production', buckets, present);
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).toContain(`footbag-env-media-dr's lifecycle, 1 younger than 15 minutes`);
+    for (const [rule, judged] of [
+      ["s3://footbag-env-media/ rule 'all' to footbag-env-media-dr", 2],
+      ["s3://footbag-env-db-snapshots/routine/ rule 'rule-routine/' to footbag-env-db-snapshots-routine-dr", 1],
+      ["s3://footbag-env-db-snapshots/hourly/ rule 'rule-hourly/' to footbag-env-db-snapshots-dr", 1],
+      ["s3://footbag-env-db-snapshots/daily/ rule 'rule-daily/' to footbag-env-db-snapshots-dr", 1],
+      ["s3://footbag-env-archive/ rule 'all' to footbag-env-archive-dr", 1],
+    ] as const) {
+      expect(res.stdout, rule).toContain(`== inventory: ${rule}\n    ${judged} settled object(s) judged, 0 missing, 0 size mismatch(es), 0 skipped as expired`);
+    }
+    // Each copy is listed in its own region, never through the source's.
+    expect(calls()).toContain('list-objects-v2 --region us-west-2 --bucket footbag-env-media-dr');
+    expect(calls()).not.toMatch(/put-object|delete-object|copy-object|s3 cp|s3 rm/);
+    expect(res.stdout).toContain('every settled object under each rule is in its destination');
+  });
+
+  it('passes staging and compares the snapshot rules staging has', () => {
+    // Defect caught: a comparison wired to production's rule list would fail
+    // staging for tiers it never replicates, or skip its routine stream.
+    const { buckets, present } = complete();
+    const staging = {
+      'footbag-env-media': buckets['footbag-env-media'],
+      'footbag-env-archive': buckets['footbag-env-archive'],
+      'footbag-env-db-snapshots': {
+        dest: ROUTINE_DR, destByPrefix: { 'routine/': ROUTINE_DR }, objects: [['2026-10-07T07:40:00+00:00', ROUTINE_KEY]] as Array<[string, string]>,
+      },
+    };
+    const res = inventory('staging', staging, present);
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).toContain("== inventory: s3://footbag-env-db-snapshots/routine/ rule 'rule-routine/' to footbag-env-db-snapshots-routine-dr");
+    expect(res.stdout).not.toContain('rule-hourly/');
+
+    present['footbag-env-db-snapshots-routine-dr'] = [];
+    const missing = inventory('staging', staging, present);
+    expect(missing.status).toBe(1);
+    expect(missing.stderr).toContain(`missing: ${ROUTINE_KEY}`);
+  });
+
+  it('compares a second rule on the same source, as the archive\'s cold copy is', () => {
+    // Defect caught: the cold copy of the legacy mirror is the archive's second
+    // rule; checking only the first rule S3 lists would leave the cold copy
+    // unread while the archive replica passed.
+    const { buckets, present } = complete();
+    const rules = {
+      'footbag-env-archive': [
+        { id: 'replicate-all-to-archive-dr', prefix: '', dest: ARCHIVE_DR },
+        { id: 'replicate-writes-to-legacy-mirror-backup', prefix: '', dest: 'arn:aws:s3:::footbag-env-legacy-mirror-backup' },
+      ],
+    };
+    present['footbag-env-legacy-mirror-backup'] = [];
+    const missing = inventory('production', buckets, present, { rules });
+    expect(missing.status).toBe(1);
+    expect(missing.stderr).toContain("s3://footbag-env-archive/ rule 'replicate-writes-to-legacy-mirror-backup': 1 settled object(s) missing from footbag-env-legacy-mirror-backup");
+    expect(missing.stderr).toContain('missing: members/roster.html');
+
+    present['footbag-env-legacy-mirror-backup'] = ['members/roster.html'];
+    const res = inventory('production', buckets, present, { rules });
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).toContain("rule 'replicate-writes-to-legacy-mirror-backup' to footbag-env-legacy-mirror-backup");
+  });
+
+  it('fails a copy whose size differs from its source', () => {
+    // Defect caught: a truncated or stale copy under the right key passes a
+    // check that only looks for the key, and restores a broken file.
+    const { buckets, present } = complete();
+    const res = inventory('production', buckets, present, { sizes: { 'footbag-env-media-dr/photos/settled.jpg': 99 } });
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain("s3://footbag-env-media/ rule 'all': 1 settled object(s) whose size differs in footbag-env-media-dr");
+    expect(res.stderr).toContain('size differs: photos/settled.jpg (100 bytes, copy 99)');
+  });
+
+  it('skips a copy the destination\'s lifecycle has already expired, and only that', () => {
+    // Defect caught: the primary keeps daily points 400 days and the locked
+    // copy 90, so every daily point past 90 days would fail forever; and a
+    // skip that ignored the age would excuse a point lost at 67 days.
+    const { buckets, present } = complete();
+    const expired = 'daily/2026/06/01/footbag-20260601T000000Z.db.gz';
+    buckets['footbag-env-db-snapshots'].objects.push(['2026-06-01T00:00:00+00:00', expired]);
+    const res = inventory('production', buckets, present);
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).toContain("rule 'rule-daily/' to footbag-env-db-snapshots-dr\n    1 settled object(s) judged, 0 missing, 0 size mismatch(es), 1 skipped as expired");
+
+    const lost = 'daily/2026/08/01/footbag-20260801T000000Z.db.gz';
+    buckets['footbag-env-db-snapshots'].objects.push(['2026-08-01T00:00:00+00:00', lost]);
+    const failed = inventory('production', buckets, present);
+    expect(failed.status).toBe(1);
+    expect(failed.stderr).toContain(`missing: ${lost}`);
+    expect(failed.stderr).not.toContain(`missing: ${expired}`);
+  });
+
+  it('fails a missing copy under an expiry prefix that is younger than the expiry', () => {
+    // Defect caught: a skip that matched the expiry prefix without the age
+    // would excuse every lost copy under that prefix, so a day-old hourly
+    // point missing from the locked copy would pass as expired.
+    const { buckets, present } = complete();
+    const lost = 'hourly/2026/10/06/footbag-20261006T070000Z.db.gz';
+    buckets['footbag-env-db-snapshots'].objects.push(['2026-10-06T07:00:00+00:00', lost]);
+    const res = inventory('production', buckets, present);
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain("s3://footbag-env-db-snapshots/hourly/ rule 'rule-hourly/': 1 settled object(s) missing from footbag-env-db-snapshots-dr");
+    expect(res.stderr).toContain(`missing: ${lost}`);
+  });
+
+  it('fails when a destination\'s lifecycle rules cannot be read, rather than reading them as none', () => {
+    // Defect caught: an unreadable lifecycle read as "no expiry" fails every
+    // expired copy as missing, and read as "everything expires" excuses them all.
+    const { buckets, present } = complete();
+    const res = inventory('production', buckets, present, {}, { FAKE_NO_LIFECYCLE: '1' });
+    expect(res.status).toBe(1);
+    expect(res.stderr).toMatch(/could not read the lifecycle rules of footbag-env-db-snapshots-dr, so an expired copy cannot be told from a missing one: .*AccessDenied/);
+  });
+
+  it('fails when a listing is refused, rather than reading the bucket as empty', () => {
+    // Defect caught: a refused source listing read as empty proves every rule
+    // with nothing judged; a refused copy listing reads every object missing.
+    const { buckets, present } = complete();
+    for (const bucket of ['footbag-env-media', 'footbag-env-media-dr']) {
+      const res = inventory('production', buckets, present, {}, { FAKE_FAIL_LIST: bucket });
+      expect(res.status, bucket).toBe(1);
+      expect(res.stderr, bucket).toMatch(new RegExp(`could not list s3://${bucket}/, so its inventory cannot be compared: .*AccessDenied`));
+      expect(res.stderr, bucket).not.toContain('missing: photos/');
+    }
+  });
+
+  it('fails a listing that prints nothing, rather than reading the bucket as empty', () => {
+    // Defect caught: a listing that exits 0 having printed nothing would read
+    // a source as empty, proving its rule over nothing, or a copy as empty,
+    // naming every present object missing instead of the unreadable listing.
+    const { buckets, present } = complete();
+    for (const bucket of ['footbag-env-media', 'footbag-env-media-dr']) {
+      const res = inventory('production', buckets, present, {}, { FAKE_EMPTY_LIST: bucket });
+      expect(res.status, bucket).toBe(1);
+      expect(res.stderr, bucket).toContain(`could not list s3://${bucket}/, so its inventory cannot be compared: the listing printed nothing`);
+      expect(res.stderr, bucket).not.toContain('missing: photos/');
+    }
+  });
+
+  it('fails a rule with no settled object to judge, rather than proving it over nothing', () => {
+    // Defect caught: a rule whose prefix holds nothing, or only objects still
+    // in flight, would report every settled object in its destination while
+    // judging none, so a rule that never copied anything reads as proven.
+    const { buckets, present } = complete();
+    buckets['footbag-env-archive'].objects.push(['2026-10-07T07:58:00+00:00', 'fresh/new.html']);
+    const rules = {
+      'footbag-env-archive': [
+        { id: 'all', prefix: '', dest: ARCHIVE_DR },
+        { id: 'empty', prefix: 'empty/', dest: ARCHIVE_DR },
+        { id: 'fresh', prefix: 'fresh/', dest: ARCHIVE_DR },
+      ],
+    };
+    const res = inventory('production', buckets, present, { rules });
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain("rule 'empty': no object under s3://footbag-env-archive/empty/ older than 15 minutes and not expired in footbag-env-archive-dr, so nothing proves its inventory");
+    expect(res.stderr).toContain("rule 'fresh': no object under s3://footbag-env-archive/fresh/ older than 15 minutes and not expired in footbag-env-archive-dr, so nothing proves its inventory");
+    // The rule with a settled object to judge is not refused beside them.
+    expect(res.stderr).not.toContain("rule 'all': no object");
+    expect(res.stdout).not.toContain('every settled object under each rule is in its destination');
+  });
+
+  it('fails a rule whose every settled object the destination has expired', () => {
+    // Defect caught: a rule whose only settled objects are past the copy's
+    // expiry judges nothing, so a pass there would prove nothing about it.
+    const { buckets, present } = complete();
+    buckets['footbag-env-db-snapshots'].objects = buckets['footbag-env-db-snapshots'].objects
+      .filter(([, k]) => !k.startsWith('daily/'));
+    buckets['footbag-env-db-snapshots'].objects.push(['2026-06-01T00:00:00+00:00', 'daily/2026/06/01/footbag-20260601T000000Z.db.gz']);
+    const res = inventory('production', buckets, present);
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain("rule 'rule-daily/': no object under s3://footbag-env-db-snapshots/daily/ older than 15 minutes and not expired in footbag-env-db-snapshots-dr, so nothing proves its inventory");
+  });
+
+  it('reads a listing whole across pages', () => {
+    // Defect caught: a comparison that stopped at the first page would judge
+    // only the first thousand objects of a bucket, and one that ignored the
+    // copy's later pages would name present copies missing.
+    const { buckets, present } = complete();
+    buckets['footbag-env-media'].objects.push(['2026-10-07T06:30:00+00:00', 'photos/z-last.jpg']);
+    const missing = inventory('production', buckets, present, {}, { FAKE_PAGE_ITEMS: '1' });
+    expect(missing.status).toBe(1);
+    expect(missing.stderr).toContain('missing: photos/z-last.jpg');
+    expect(missing.stderr).not.toContain('missing: photos/settled.jpg');
+    expect(calls()).toContain('--starting-token 2');
+
+    present['footbag-env-media-dr'].push('photos/z-last.jpg');
+    const res = inventory('production', buckets, present, {}, { FAKE_PAGE_ITEMS: '1' });
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).toContain("rule 'all' to footbag-env-media-dr\n    3 settled object(s) judged, 0 missing");
+  });
+
+  it('names at most twenty missing keys per rule, with a count of the rest', () => {
+    // Defect caught: a rule that never replicated a large bucket would bury the
+    // run's other failures under thousands of lines.
+    const { buckets, present } = complete();
+    for (let i = 10; i < 35; i++) buckets['footbag-env-media'].objects.push(['2026-10-07T05:00:00+00:00', `photos/bulk-${i}.jpg`]);
+    const res = inventory('production', buckets, present);
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain('25 settled object(s) missing from footbag-env-media-dr');
+    expect(res.stderr.match(/missing: photos\/bulk-/g)?.length).toBe(20);
+    expect(res.stderr).toContain('    ... and 5 more');
   });
 });

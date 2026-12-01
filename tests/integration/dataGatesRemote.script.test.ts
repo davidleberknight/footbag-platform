@@ -44,7 +44,7 @@ const REAL_BODIES: Record<string, string> = Object.fromEntries(
 );
 
 const MEMBER_NAME = 'Exported Person';
-const ALLOWED_LINE =/^(GATE: [A-Z0-9-]+ (PASS|FAIL): .+|DG_[A-Z0-9_]+_RC=\d+)$/;
+const ALLOWED_LINE =/^(GATE: [A-Z0-9-]+ (PASS|FAIL): .+|DG_[A-Z0-9_]+_RC=\d+|DG_SNAPSHOT_REMOVED=[01])$/;
 
 let scratch: string;
 let siteDir: string;
@@ -53,6 +53,7 @@ let envFile: string;
 let snapshotRoot: string;
 let snapshotFile: string;
 let snapshotSha: string;
+let snapshotGz: Buffer;
 let tmpRoot: string;
 let site: BetterSqlite3.Database;
 
@@ -79,7 +80,8 @@ beforeAll(() => {
   const raw = fs.readFileSync(liveDb);
   snapshotSha = createHash('sha256').update(raw).digest('hex');
   snapshotFile = path.join(snapshotRoot, 'precutover-test.db.gz');
-  fs.writeFileSync(snapshotFile, gzipSync(raw));
+  snapshotGz = gzipSync(raw);
+  fs.writeFileSync(snapshotFile, snapshotGz);
 
   // A running site holds the database open in WAL mode, so its sidecars exist.
   site = new BetterSqlite3(liveDb);
@@ -96,6 +98,8 @@ afterAll(() => {
 
 beforeEach(() => {
   tmpRoot = fs.mkdtempSync(path.join(scratch, 'tmp-'));
+  // A snapshot run removes the host copy, so each case starts with one in place.
+  fs.writeFileSync(snapshotFile, snapshotGz);
 });
 
 function run(extraEnv: NodeJS.ProcessEnv) {
@@ -142,18 +146,44 @@ describe('the data checks on the host', () => {
     expect(fs.readdirSync(siteDir).sort()).toEqual(before.listing);
   });
 
-  it('checks the snapshot copy, leaves the snapshot untouched, and leaves no scratch', () => {
-    // Defect caught: a copy of the member database left in a temp directory on
-    // the host, or the rollback artifact itself altered by the checks.
-    const before = sha256(snapshotFile);
+  it('checks the snapshot copy, then removes the host copy, and leaves no scratch', () => {
+    // Defect caught: a copy of the member database left on the host, in a temp
+    // directory or as the snapshot file itself, once the checks have read it.
     const res = run({ DG_SUBJECT: 'snapshot', DG_SNAPSHOT_PATH: snapshotFile, DG_SNAPSHOT_SHA256: snapshotSha });
 
     expect(res.stderr).not.toContain('ERROR');
     for (const label of Object.keys(CHECKS)) expect(res.stdout).toMatch(new RegExp(`^DG_${label}_RC=\\d+$`, 'm'));
     for (const line of lines(res.stdout)) expect(line, line).toMatch(ALLOWED_LINE);
     expect(res.stdout).not.toContain(MEMBER_NAME);
-    expect(sha256(snapshotFile)).toBe(before);
+    expect(res.stdout).toMatch(/^DG_SNAPSHOT_REMOVED=1$/m);
+    expect(fs.existsSync(snapshotFile)).toBe(false);
     expect(fs.readdirSync(tmpRoot)).toEqual([]);
+  });
+
+  // Defect caught: a removal that failed is reported as done. A directory the
+  // run may not write to stands in for a host where the delete fails; root
+  // ignores directory modes, so the case needs an unprivileged account.
+  // skip-fails-in-ci: a runner that works as root fails here rather than
+  // skipping the case unseen.
+  if (process.getuid?.() === 0 && process.env.CI) {
+    throw new Error('the undeletable-copy case cannot run as root; run CI as an ordinary user');
+  }
+  it.skipIf(process.getuid?.() === 0)('confirms no removal when the host copy cannot be deleted', () => {
+    fs.chmodSync(snapshotRoot, 0o555);
+    try {
+      const res = run({ DG_SUBJECT: 'snapshot', DG_SNAPSHOT_PATH: snapshotFile, DG_SNAPSHOT_SHA256: snapshotSha });
+      expect(res.stdout).not.toMatch(/^DG_SNAPSHOT_REMOVED=1$/m);
+      expect(fs.existsSync(snapshotFile)).toBe(true);
+    } finally {
+      fs.chmodSync(snapshotRoot, 0o755);
+    }
+  });
+
+  it('reads the live database without removing any snapshot file', () => {
+    // Defect caught: a live-subject run deletes a snapshot it never checked.
+    const res = run({ DG_SUBJECT: 'live' });
+    expect(res.stdout).not.toContain('DG_SNAPSHOT_REMOVED');
+    expect(fs.existsSync(snapshotFile)).toBe(true);
   });
 
   it('refuses a snapshot whose copy does not match the manifest, checking nothing', () => {
@@ -163,7 +193,8 @@ describe('the data checks on the host', () => {
 
     expect(res.status).toBe(1);
     expect(res.stderr).toContain('does not match the manifest');
-    expect(res.stdout).toBe('');
+    // Only the removal line: no verdict leaves for an object nobody certified.
+    expect(lines(res.stdout)).toEqual(['DG_SNAPSHOT_REMOVED=1']);
     expect(fs.readdirSync(tmpRoot)).toEqual([]);
   });
 
@@ -187,6 +218,9 @@ describe('the data checks on the host', () => {
     expect(res.status).toBe(1);
     expect(res.stderr).toContain('not a snapshot file under the host\'s snapshot directory');
     expect(res.stdout).toBe('');
+    // Nor a deleter of any file on the host: the refused path is still there.
+    expect(fs.existsSync(path.join(scratch, 'elsewhere', 'precutover-test.db.gz'))).toBe(true);
+    expect(fs.existsSync(snapshotFile)).toBe(true);
   });
 
   it('refuses a stopped site before any read, rather than create its sidecars as root', () => {

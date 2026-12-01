@@ -32,9 +32,19 @@ import { hostIdentityAnswer } from '../fixtures/hostIdentityStub';
 import { insertSystemConfig } from '../fixtures/factories';
 
 const REMOTE_HALF = join(process.cwd(), 'scripts/internal/restore-db-remote.sh');
+// Sent ahead of the half: the readiness wait every half that starts the stack shares.
+const READINESS_LIB = join(process.cwd(), 'scripts/lib/stack-readiness-remote.sh');
+// What `compose ps` lists for a stack whose containers all came up; nginx
+// carries no healthcheck, so its health column is empty.
+const HEALTHY_PS = 'nginx running \\nweb running healthy\\nworker running healthy\\nimage running healthy\\n';
+// The stand-in pause waits for nothing, so the wait's clock never moves; a
+// bound of zero gives a stack that is not ready one poll.
+const ONE_POLL = { READINESS_BOUND_SECS: '0' };
 const OPERATOR_SCRIPT = join(process.cwd(), 'scripts/restore-db.sh');
 const PRUNE_LIB = join(process.cwd(), 'scripts/internal/prune-db-copies.sh');
 const REPORT_LIB = join(process.cwd(), 'scripts/lib/closing-report-remote.sh');
+// Sent on the same stream; defines the snapshot's ledger read.
+const LEDGER_LIB = join(process.cwd(), 'scripts/lib/release-ledger-remote.sh');
 /** How the remote half marks a problem for the workstation half's closing report. */
 const MARKED_ERROR = '---FOOTBAG-PROBLEM--- ERROR ';
 const MARKED_WARN = '---FOOTBAG-PROBLEM--- WARN ';
@@ -54,7 +64,7 @@ const FIXTURE_SCHEMA = `
   CREATE TABLE legacy_members (id TEXT PRIMARY KEY);
   CREATE TABLE historical_persons (id TEXT PRIMARY KEY);
   CREATE TABLE clubs (id TEXT PRIMARY KEY);
-  CREATE TABLE audit_entries (id TEXT PRIMARY KEY, occurred_at TEXT);
+  CREATE TABLE audit_entries (id TEXT PRIMARY KEY, occurred_at TEXT, action_type TEXT);
   CREATE TABLE payments (id TEXT PRIMARY KEY);
 `;
 
@@ -203,8 +213,10 @@ beforeEach(() => {
     '#!/usr/bin/env bash',
     `echo "docker $*" >> ${JSON.stringify(callLog)}`,
     'if [[ " $* " == *" exec "* ]]; then exit "${DOCKER_STUB_EXEC_EXIT:-0}"; fi',
-    // The container listing a failed start reads to name what failed.
-    `if [[ " $* " == *" ps --all --format "* ]]; then printf '%b' "\${DOCKER_STUB_PS-}"; exit 0; fi`,
+    // The container listing the readiness wait reads, and a failed start reads
+    // to name what failed: every container running and healthy unless a case
+    // says otherwise.
+    `if [[ " $* " == *" ps --all --format "* ]]; then printf '%b' "\${DOCKER_STUB_PS-${HEALTHY_PS}}"; exit 0; fi`,
     'if [[ " $* " == *" stop --timeout "* ]]; then exit 0; fi',
     'if [[ -n "${DOCKER_STUB_SIGNAL:-}" ]]; then',
     '  kill -"$DOCKER_STUB_SIGNAL" "$(ps -o ppid= -p "$PPID" | tr -d " ")"',
@@ -258,13 +270,14 @@ function runRemote(
   extraEnv?: NodeJS.ProcessEnv,
 ): { status: number; stdout: string; stderr: string } {
   const wire = join(workDir, 'wire-bare.sh');
-  writeFileSync(wire, `${readFileSync(REPORT_LIB, 'utf8')}\n${readFileSync(REMOTE_HALF, 'utf8')}`);
+  writeFileSync(wire, `${readFileSync(REPORT_LIB, 'utf8')}\n${readFileSync(LEDGER_LIB, 'utf8')}\n${readFileSync(READINESS_LIB, 'utf8')}\n${readFileSync(REMOTE_HALF, 'utf8')}`);
   const res = spawnSync('bash', [wire], {
     env: {
       ...process.env,
       PATH: `${binDir}:${process.env.PATH ?? ''}`,
       ENV_PATH: envPath,
       SNAPSHOT_KEY: snapshotKey,
+      ...ONE_POLL,
       ...(bucket === undefined ? {} : { BUCKET: bucket }),
       ...(extraEnv ?? {}),
     },
@@ -285,13 +298,14 @@ function runRemoteShipped(
   extraEnv?: NodeJS.ProcessEnv,
 ): { status: number; stdout: string; stderr: string } {
   const wire = join(workDir, 'wire.sh');
-  writeFileSync(wire, `${readFileSync(REPORT_LIB, 'utf8')}\n${prelude}\n${readFileSync(REMOTE_HALF, 'utf8')}`);
+  writeFileSync(wire, `${readFileSync(REPORT_LIB, 'utf8')}\n${readFileSync(LEDGER_LIB, 'utf8')}\n${prelude}\n${readFileSync(READINESS_LIB, 'utf8')}\n${readFileSync(REMOTE_HALF, 'utf8')}`);
   const res = spawnSync('bash', [wire], {
     env: {
       ...process.env,
       PATH: `${binDir}:${process.env.PATH ?? ''}`,
       ENV_PATH: envPath,
       SNAPSHOT_KEY: snapshotKey,
+      ...ONE_POLL,
       ...(extraEnv ?? {}),
     },
     encoding: 'utf8',
@@ -345,6 +359,59 @@ describe('restoring a snapshot onto a host', () => {
     expect(failed.status, failed.stderr).toBe(0);
     expect(memberIds(dbPath)).toEqual(['snapshot-2']);
     expect(failed.stderr).toMatch(/WARN the final backup of the database being replaced ended 'exit-code'.*only in \S+\.pre-restore\.\d{8}T\d{6}Z on this host/);
+  });
+
+  it('never removes the database in place before its replacement is whole', () => {
+    // Defect caught: the restore deleted the live database and then copied the
+    // snapshot over; when that copy and the copy putting the old one back both
+    // failed, the host was left with no database at all.
+    writeFileSync(join(binDir, 'cp'), [
+      '#!/usr/bin/env bash',
+      'last="${@: -1}"',
+      'for a in "$@"; do',
+      '  if [[ "$a" != "$last" && ( "$a" == */snapshot.db || "$a" == *.pre-restore.* ) ]]; then',
+      '    echo "cp: stub refuses to copy ${a##*/} into place" >&2; exit 1',
+      '  fi',
+      'done',
+      'exec /bin/cp "$@"',
+    ].join('\n'));
+    chmodSync(join(binDir, 'cp'), 0o755);
+    const res = runRemote(publishSnapshot(['snapshot-1']));
+    expect(res.status).toBe(1);
+    expect(res.stderr).toMatch(/could not put the snapshot in place/);
+    expect(existsSync(dbPath)).toBe(true);
+    expect(memberIds(dbPath)).toEqual(['live-1', 'live-2']);
+  });
+
+  it('says when the snapshot is behind the release\'s migrations, and still restores it', () => {
+    // Defect caught: a snapshot restored without a word that it lacks a
+    // migration the running code reads, so the first failing query is the
+    // first sign; or a restore refused for it, when the database it replaces
+    // may be worse.
+    const key = publishSnapshot(['snapshot-1'], undefined, {
+      extraSql: "CREATE TABLE schema_migrations (filename TEXT PRIMARY KEY, checksum TEXT NOT NULL, applied_at TEXT NOT NULL, applied_by TEXT);"
+        + `INSERT INTO schema_migrations (filename, checksum, applied_at) VALUES ('0001_a.sql', '${'a'.repeat(64)}', '2030-01-01T00:00:00Z');`,
+    });
+    const res = runRemote(key, undefined, {
+      RELEASE_MIGRATIONS: `0001_a.sql ${'a'.repeat(64)}\n0002_b.sql ${'b'.repeat(64)}`,
+    });
+    expect(res.status, res.stderr).toBe(0);
+    expect(memberIds(dbPath)).toEqual(['snapshot-1']);
+    expect(res.stderr).toMatch(/WARN the snapshot is behind this release's migrations \(missing 0002_b\.sql/);
+  });
+
+  it('says when the snapshot carries a broken foreign key, and still restores it', () => {
+    // Defect caught: a dangling reference restored silently, since the
+    // integrity check passes it and it shows only as a read returning nothing.
+    const key = publishSnapshot(['snapshot-1'], undefined, {
+      extraSql: 'PRAGMA foreign_keys = OFF; CREATE TABLE restore_fixture_parent (id TEXT PRIMARY KEY);'
+        + " CREATE TABLE restore_fixture_child (pid TEXT REFERENCES restore_fixture_parent(id)); INSERT INTO restore_fixture_child (pid) VALUES ('nobody');",
+    });
+    const res = runRemote(key);
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stderr).toMatch(/WARN the snapshot's foreign-key check reported: restore_fixture_child/);
+    const clean = runRemote(publishSnapshot(['snapshot-2']));
+    expect(clean.stdout).toContain('snapshot foreign keys ok');
   });
 
   it('re-applies erasures before the service is allowed to serve the restored data', () => {
@@ -508,6 +575,98 @@ describe('restoring a snapshot onto a host', () => {
     expect(calls()).not.toContain('systemctl stop');
     expect(memberIds(dbPath)).toEqual(['live-1', 'live-2']);
     expect(asideCopies()).toHaveLength(0);
+  });
+
+  describe('a snapshot that is a copy of production', () => {
+    /** The host env file, recording the environment the restore runs on. */
+    function hostIs(env: string): void {
+      writeFileSync(envPath, readFileSync(envPath, 'utf8').replace(/^FOOTBAG_ENV=.*$/m, `FOOTBAG_ENV=${env}`));
+    }
+    function copySnapshot(): string {
+      return publishSnapshot(['copy-1'], 'routine/2026/08/21/copy.db.gz', {
+        schema: LEVERS_SCHEMA,
+        seed: (db) => insertSystemConfig(db, {
+          config_key: 'production_copy', value_json: '"2026-08-21T00:00:00.000Z"',
+          created_at: '2026-08-21T00:00:00.000Z', effective_start_at: '2026-08-21T00:00:00.000Z',
+        }),
+      });
+    }
+
+    // Defect caught: a stripped copy, every password and Stripe link gone, is
+    // put in place as production's database and members can no longer sign in.
+    it('is refused on production before anything is stopped, and the live database is untouched', () => {
+      hostIs('production');
+      const res = runRemote(copySnapshot());
+
+      expect(res.status).toBe(1);
+      expect(res.stderr).toContain('is a copy of production');
+      expect(calls()).not.toContain('systemctl stop');
+      expect(memberIds(dbPath)).toEqual(['live-1', 'live-2']);
+      expect(asideCopies()).toHaveLength(0);
+    });
+
+    // Defect caught: a production drill of a copy reports PASSED about a database
+    // production could never be recovered to.
+    it('is refused by a production drill', () => {
+      hostIs('production');
+      const res = runRemote(copySnapshot(), undefined, { DRILL: '1' });
+
+      expect(res.status).toBe(1);
+      expect(res.stderr).toContain('is a copy of production');
+      expect(res.stdout).not.toContain('RESTORE DRILL PASSED');
+    });
+
+    // Defect caught: a snapshot whose marker cannot be read is taken as not a copy.
+    it('is refused on production when the copy marker cannot be read', () => {
+      hostIs('production');
+      const res = runRemote(publishSnapshot(['snap-1']));
+
+      expect(res.status).toBe(1);
+      expect(res.stderr).toContain('could not read whether the snapshot is a copy');
+      expect(calls()).not.toContain('systemctl stop');
+      expect(memberIds(dbPath)).toEqual(['live-1', 'live-2']);
+    });
+
+    // Defect caught: a run installing a copy of production on staging takes an
+    // unstripped production snapshot from the same bucket, putting every
+    // member's credentials on the internet-facing staging host.
+    it('refuses on staging, before anything is stopped, an object that is not a copy when a copy was asked for', () => {
+      hostIs('staging');
+      const res = runRemote(publishSnapshot(['prod-1'], 'staging-copy/footbag-20260821T000000Z-copy.db.gz',
+        { schema: LEVERS_SCHEMA }), undefined, { PRODUCTION_COPY: '1' });
+
+      expect(res.status).toBe(1);
+      expect(res.stderr).toContain('is not a copy of production (no production_copy row)');
+      expect(calls()).not.toContain('systemctl stop');
+      expect(memberIds(dbPath)).toEqual(['live-1', 'live-2']);
+    });
+
+    // Defect caught: the presence check refusing the copy it exists to let through.
+    it('installs a marked copy on staging when a copy was asked for', () => {
+      hostIs('staging');
+      const res = runRemote(copySnapshot(), undefined, { PRODUCTION_COPY: '1' });
+
+      expect(res.status, res.stderr).toBe(0);
+      expect(memberIds(dbPath)).toEqual(['copy-1']);
+    });
+
+    // Defect caught: the refusal blocks production's own snapshots.
+    it('lets production restore its own snapshot', () => {
+      hostIs('production');
+      const res = runRemote(publishSnapshot(['snapshot-1'], undefined, { schema: LEVERS_SCHEMA, seed: seedLeversOpen }));
+
+      expect(res.status, res.stderr).toBe(0);
+      expect(memberIds(dbPath)).toEqual(['snapshot-1']);
+    });
+
+    // Defect caught: staging, whose database is meant to be a copy, cannot take one.
+    it('restores onto a host below production', () => {
+      hostIs('staging');
+      const res = runRemote(copySnapshot());
+
+      expect(res.status, res.stderr).toBe(0);
+      expect(memberIds(dbPath)).toEqual(['copy-1']);
+    });
   });
 
   it('refuses a snapshot that is not in the bucket, without stopping anything', () => {
@@ -1047,7 +1206,7 @@ describe('pruning old database copies after a restore', () => {
     });
 
     expect(res.status).toBe(1);
-    expect(res.stderr).toContain('did not report ready');
+    expect(res.stderr).toContain('the service did not become ready (not ready after 0s; the readiness route did not answer)');
     expect(calls()).not.toContain('prune ');
   });
 
@@ -1138,6 +1297,48 @@ describe('the restore drill on a host', () => {
     expect(res.status, res.stderr).toBe(0);
     expect(readdirSync(root)).toEqual([]);
     expect(calls()).toMatch(/^shred -u .*scratch-root\//m);
+  });
+
+  describe('the audit check: a snapshot taken after a known row was written', () => {
+    const withRows = () => publishSnapshot(['snap-1'], undefined, {
+      extraSql: `
+        INSERT INTO audit_entries (id, occurred_at, action_type) VALUES
+          ('a-1', '2026-11-29T09:00:00.000Z', 'auth.login_rate_limited'),
+          ('a-2', '2026-11-29T10:15:30.000Z', 'payment.succeeded'),
+          ('a-3', '2026-11-29T10:20:00.000Z', 'auth.login_rate_limited');
+      `,
+    });
+
+    it.each([
+      ['a row of the action at or after the time', { AUDIT_SINCE: '2026-11-29T10:20:00Z', AUDIT_ACTION: 'auth.login_rate_limited' }, '1 auth.login_rate_limited row(s) at or after 2026-11-29T10:20:00Z'],
+      ['any row after the time, no action named', { AUDIT_SINCE: '2026-11-29T10:00:00Z' }, '2 audit row(s) at or after 2026-11-29T10:00:00Z'],
+    ])('passes when the copy holds %s', (_label, env, line) => {
+      // The passing cases for the refusals below; and a row written in the
+      // very second named, which a plain string comparison of the stored
+      // millisecond form would miss.
+      const res = runRemote(withRows(), undefined, { DRILL: '1', TMPDIR: scratchRoot(), ...env });
+      expect(res.status, res.stderr).toBe(0);
+      expect(res.stdout).toContain(`Audit since:   ${line}`);
+    });
+
+    it.each([
+      ['no row of that action after the time', { AUDIT_SINCE: '2026-11-29T10:00:00Z', AUDIT_ACTION: 'admin.bootstrap_grant' }],
+      ['rows of that action only before the time', { AUDIT_SINCE: '2026-11-29T10:20:01Z', AUDIT_ACTION: 'auth.login_rate_limited' }],
+    ])('fails when the copy holds %s, as a snapshot taken before the row was written', (_label, env) => {
+      // Defect caught: a disaster-recovery copy older than the write it should
+      // carry read as proving the copy is current.
+      const res = runRemote(withRows(), undefined, { DRILL: '1', TMPDIR: scratchRoot(), ...env });
+      expect(res.status).toBe(1);
+      expect(res.stderr).toMatch(new RegExp(`holds no ${env.AUDIT_ACTION.replace('.', '\\.')} row at or after ${env.AUDIT_SINCE}, so it was taken before that row was written`));
+      expect(res.stdout).not.toContain('RESTORE DRILL PASSED');
+    });
+
+    it('fails a time or action of the wrong shape before it reaches the query', () => {
+      // Defect caught: a value written into the SQL the host runs.
+      const res = runRemote(withRows(), undefined, { DRILL: '1', TMPDIR: scratchRoot(), AUDIT_SINCE: "2026-11-29T10:00:00Z') OR ('1'='1" });
+      expect(res.status).toBe(1);
+      expect(res.stderr).toContain('of the wrong shape');
+    });
   });
 
   it('fails a snapshot that passes its integrity check but cannot answer the payment query', () => {
@@ -1580,6 +1781,18 @@ describe('the operator-facing restore script', () => {
     expect(existsSync(join(workDir, 'x.db'))).toBe(false);
   });
 
+  it.each([
+    ['the audit check without --drill', ['--target', 'staging', '--audit-since', '2026-11-29T10:20:00Z'], /use them with --drill/],
+    ['a time that is not UTC seconds', ['--target', 'staging', '--drill', '--audit-since', '2026-11-29 10:20'], /--audit-since takes a UTC time/],
+    ['an action carrying SQL', ['--target', 'staging', '--drill', '--audit-since', '2026-11-29T10:20:00Z', '--audit-action', "x' OR '1'='1"], /--audit-action takes an audit action type/],
+  ])('refuses %s before reaching the host', (_label, args, message) => {
+    // Defect caught: an in-place restore run where a drill check was meant, or
+    // a value of the wrong shape sent toward a query on the host.
+    const res = runOperator(args);
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toMatch(message);
+  });
+
   it('runs the drill on the host without replacing anything or asking for confirmation', () => {
     // Defect caught: a drill sent without its flag runs the in-place restore,
     // which stops production and replaces the live member database. The session
@@ -1607,6 +1820,7 @@ describe('the operator-facing restore script', () => {
     const res = spawnSync('setsid', [
       'bash', OPERATOR_SCRIPT, '--target', 'production', '--drill',
       '--snapshot', 'hourly/2026/10/05/footbag-20261005T120000Z.db.gz',
+      '--audit-since', '2026-11-29T10:20:00Z', '--audit-action', 'auth.login_rate_limited',
     ], {
       encoding: 'utf8',
       input: 'fixture-sudo-password\n',
@@ -1624,6 +1838,10 @@ describe('the operator-facing restore script', () => {
     const sent = readFileSync(session, 'utf8');
     expect(sent).toContain('DRILL=1');
     expect(sent).toContain('SNAPSHOT_KEY=hourly/2026/10/05/footbag-20261005T120000Z.db.gz');
+    // Defect caught: the audit check dropped on the way, so the drill passes
+    // on a copy older than the row it was asked about.
+    expect(sent).toMatch(/^AUDIT_SINCE=2026-11-29T10:20:00Z$/m);
+    expect(sent).toMatch(/^AUDIT_ACTION=auth\.login_rate_limited$/m);
     // The same stream carries an in-place restore, whose remote half calls the
     // pruning helper; without it ahead of the body, old copies are never pruned.
     expect(sent.indexOf('prune_db_copies() {')).toBeGreaterThan(-1);
@@ -1752,6 +1970,52 @@ describe('the operator-facing restore script', () => {
     const primary = readFileSync(log, 'utf8');
     expect(primary).toContain('s3 ls s3://footbag-staging-snapshots/');
     expect(primary).not.toContain('--region');
+  });
+
+  describe('a copy of production for staging', () => {
+    it.each([
+      ['onto production', ['--target', 'production', '--production-copy'], /--production-copy installs on staging only: a copy of production never restores onto production/],
+      ['from a key outside staging-copy/', ['--target', 'staging', '--production-copy', '--snapshot', 'routine/2026/08/21/footbag-20260821T000000Z.db.gz'], /--production-copy reads only staging-copy\/ keys \(got 'routine\//],
+      ['from a key that climbs out of staging-copy/', ['--target', 'staging', '--production-copy', '--snapshot', 'staging-copy/../routine/footbag-20260821T000000Z.db.gz'], /--production-copy reads only staging-copy\/ keys/],
+      ['from a bucket named by hand', ['--target', 'staging', '--production-copy', '--bucket', 'footbag-production-db-snapshots-dr'], /--production-copy takes only --target staging/],
+      ['as a drill', ['--target', 'staging', '--production-copy', '--drill'], /--production-copy takes only --target staging/],
+    ])('refuses %s before any search', (_label, args, why) => {
+      // Defect caught: the one crossing from production's bucket widened into
+      // a path that restores production's own snapshots onto staging, or a
+      // copy onto production.
+      const log = join(workDir, 'search-calls.log');
+      rmSync(log, { force: true });
+      const res = runOperator(args, { ...process.env, RESTORE_DB_AWS_BIN: searchStub() });
+      expect(res.status).toBe(1);
+      expect(res.stderr).toMatch(why);
+      expect(existsSync(log)).toBe(false);
+    });
+
+    it('still refuses production\'s bucket to staging without the flag', () => {
+      // Defect caught: the exception for a copy lifting the rule for everything.
+      const res = runOperator(['--target', 'staging', '--bucket', 'footbag-production-db-snapshots'],
+        { ...process.env, RESTORE_DB_AWS_BIN: searchStub() });
+      expect(res.status).toBe(1);
+      expect(res.stderr).toMatch(/a production snapshot never leaves production/);
+    });
+
+    it('searches only staging-copy/ in production\'s bucket and takes the newest copy', () => {
+      // Defect caught: the newest routine snapshot of production, unstripped,
+      // picked in place of the copy; or an older copy picked over the newest.
+      const log = join(workDir, 'search-calls.log');
+      rmSync(log, { force: true });
+      const res = runOperator(['--target', 'staging', '--production-copy'], {
+        ...process.env, RESTORE_DB_AWS_BIN: searchStub(),
+        LS_OUTPUT: [
+          '2026-11-30 01:00:00 100 staging-copy/footbag-20261130T010000Z-copy.db.gz',
+          '2026-11-30 03:00:00 100 staging-copy/footbag-20261130T030000Z-copy.db.gz',
+        ].join('\n'),
+      });
+      const searched = readFileSync(log, 'utf8');
+      expect(searched).toContain('s3 ls s3://footbag-production-db-snapshots/staging-copy/');
+      expect(searched).not.toMatch(/routine\/|hourly\/|daily\//);
+      expect(res.stdout).toContain('snapshot: s3://footbag-production-db-snapshots/staging-copy/footbag-20261130T030000Z-copy.db.gz');
+    });
   });
 
   it('finds the rollback artifact through the same seam when the prefix holds one', () => {
@@ -2171,8 +2435,20 @@ describe('a restored service that does not come up is stopped, not left restarti
   });
 
   it('stops nothing when the restored service comes up', () => {
-    const res = runRemote(publishSnapshot(['snapshot-1']), undefined, { DOCKER_STUB_PS: LISTING });
+    const res = runRemote(publishSnapshot(['snapshot-1']), undefined, { DOCKER_STUB_PS: HEALTHY_PS });
     expect(res.status, res.stderr).toBe(0);
     expect(calls()).not.toMatch(/ stop --timeout/);
+  });
+
+  it('fails a restore whose web answers ready while another container has exited', () => {
+    // Defect caught: readiness judged on web's route alone, so a restore that
+    // leaves the worker down (no mail, no scheduled jobs) or nginx down (no
+    // site) reports the restored database as served.
+    const res = runRemote(publishSnapshot(['snapshot-1']), undefined, {
+      DOCKER_STUB_PS: 'nginx exited \\nweb running healthy\\nworker running healthy\\nimage running healthy\\n',
+    });
+    expect(res.status).toBe(1);
+    expect(res.stderr).toMatch(/the service did not become ready \(container nginx is exited\)/);
+    expect(calls()).toMatch(/docker compose .* stop --timeout 30/);
   });
 });

@@ -91,6 +91,13 @@ resource "aws_iam_role_policy" "app_ssm_read" {
   })
 }
 
+# PARITY NOTE, a deliberate divergence. Staging's copy of this policy lets the
+# staging host read the copy of production that this host uploads under
+# staging-copy/ (scripts/copy-production-db.sh --to-staging); production reads no
+# copy of itself, so the two statements exist on staging only. They are proved
+# by the first copy-to-staging run, whose restore-db.sh --production-copy fetch
+# fails with AccessDenied without them.
+# Parity: staging only: Sid ReadProductionCopyFromThisHost, Sid ListProductionCopyFromThisHost
 resource "aws_iam_role_policy" "app_s3_snapshots" {
   name = "s3-snapshots"
   role = aws_iam_role.app_runtime.id
@@ -246,9 +253,8 @@ resource "aws_iam_role_policy" "app_jwt_ses" {
         # split failure that would first appear on the first broadcast.
         Action = ["ses:SendEmail", "ses:SendRawEmail"]
         # Every identity in the account, with the From-address condition below
-        # carrying the whole bound. This matches staging, which has always been
-        # written this way, and naming the sender identity here instead is a
-        # divergence that breaks sending rather than tightening it.
+        # carrying the whole bound. Naming the sender identity here instead
+        # breaks sending rather than tightening it.
         #
         # The reason: which identity object covers the sender address changes
         # when the sender moves onto the domain identity, so a grant naming the
@@ -262,9 +268,8 @@ resource "aws_iam_role_policy" "app_jwt_ses" {
         # sending as any address at it, the officer and board addresses
         # included. That flip is exactly when nobody is looking at this file, so
         # the bound is written here rather than left to follow from which
-        # identity object happens to exist.
-        #
-        # Staging pins the same way; this makes the two trees agree.
+        # identity object happens to exist. Staging grants no send at all (its
+        # copy of this policy says why), so this statement is production's alone.
         Condition = {
           StringEquals = {
             "ses:FromAddress" = local.ses_from_addresses
@@ -333,6 +338,13 @@ resource "aws_iam_role_policy" "app_jwt_ses" {
 resource "aws_iam_user" "source_profile" {
   name          = "${local.prefix}-source-profile"
   force_destroy = false
+
+  # Recreation breaks the runtime role's trust (see above), so no plan may
+  # destroy it.
+  # Parity: differs: aws_iam_user.source_profile lifecycle: a staging rebuild may recreate it, since staging holds nothing that must survive one
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 resource "aws_iam_user_policy" "source_profile_assume_role" {
@@ -432,6 +444,42 @@ resource "aws_iam_role_policy" "origin_tls_challenge" {
   })
 }
 
+# The same role keeps the certificate's copy (ssm.tf): certbot's deploy hook
+# runs under it after every renewal, and a fresh instance's bootstrap reads the
+# copy back through it, so the copy adds no principal and no key. It may read
+# and write those five parameters and nothing else in Parameter Store, and use
+# the application key only for them: the encryption context Parameter Store
+# sends names the parameter, so the key cannot be used here for any other
+# secret it protects.
+resource "aws_iam_role_policy" "origin_tls_copy" {
+  count = var.enable_origin_record ? 1 : 0
+  name  = "${local.prefix}-origin-tls-copy"
+  role  = aws_iam_role.origin_tls[0].id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "KeepTheCertificateCopy"
+        Effect   = "Allow"
+        Action   = ["ssm:GetParameter", "ssm:PutParameter"]
+        Resource = [for p in aws_ssm_parameter.origin_tls_copy : p.arn]
+      },
+      {
+        Sid      = "EncryptTheCopyOnly"
+        Effect   = "Allow"
+        Action   = ["kms:Encrypt", "kms:GenerateDataKey", "kms:Decrypt"]
+        Resource = aws_kms_key.main.arn
+        Condition = {
+          StringEquals = {
+            "kms:EncryptionContext:PARAMETER_ARN" = [for p in aws_ssm_parameter.origin_tls_copy : p.arn if p.type == "SecureString"]
+          }
+        }
+      },
+    ]
+  })
+}
+
 # =============================================================================
 # Container-log publisher role (awslogs driver).
 # The prod compose overlay routes nginx/web/worker stdout to CloudWatch via the
@@ -518,6 +566,29 @@ resource "aws_iam_role_policy" "app_backup_metrics" {
           "cloudwatch:namespace" = "Footbag/production"
         }
       }
+    }]
+  })
+}
+
+# The burst monitor reads this host's CPU burst capacity from Lightsail, which
+# publishes it nowhere else, and republishes it in Footbag/production under the
+# grant above for the burst-capacity alarm. The read is scoped to the one
+# instance Terraform manages, so the role reads no other instance's metrics; a
+# restore that replaces the instance moves the scope with it on the same apply.
+# Should the read be refused, the monitor publishes nothing, and the gate that
+# arms the alarm refuses while the metric is absent, so a wrong scope surfaces
+# at arming rather than as a silent alarm.
+resource "aws_iam_role_policy" "app_burst_metric_read" {
+  name = "${local.prefix}-app-runtime-burst-metric-read"
+  role = aws_iam_role.app_runtime.id
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Sid      = "BurstCapacityRead"
+      Effect   = "Allow"
+      Action   = "lightsail:GetInstanceMetricData"
+      Resource = aws_lightsail_instance.web.arn
     }]
   })
 }

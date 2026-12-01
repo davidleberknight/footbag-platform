@@ -59,12 +59,14 @@ origin_hop_encrypted() {
   fi
   dist_id="$TF_OUTPUT_VALUE"
 
+  # stderr is kept with the answer: on a failure it is AWS's reason, and on a
+  # success anything beside the policy fails the exact match below, closed.
   if ! ORIGIN_TLS_POLICY="$("$ORIGIN_TLS_AWS_BIN" cloudfront get-distribution-config \
       --id "$dist_id" --region "$region" \
       --query "DistributionConfig.Origins.Items[?Id=='${ORIGIN_TLS_ORIGIN_ID}'].CustomOriginConfig.OriginProtocolPolicy | [0]" \
-      --output text 2>/dev/null)"; then
+      --output text 2>&1)"; then
+    ORIGIN_TLS_REASON="CloudFront did not return the configuration of distribution ${dist_id}: $(tail -n 1 <<<"$ORIGIN_TLS_POLICY")"
     ORIGIN_TLS_POLICY=""
-    ORIGIN_TLS_REASON="CloudFront did not return the configuration of distribution ${dist_id}"
     return 1
   fi
 

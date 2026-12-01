@@ -26,6 +26,7 @@ import { SPAWN_GUARD } from '../fixtures/spawnGuard';
 import { createScratchDir, removeScratch } from '../fixtures/scratchDir';
 import { HAS_PTY_DRIVER, spawnAtTerminal } from '../fixtures/ptySession';
 import { mintEvent, lookupEventsOutput } from '../fixtures/hostAccessMintEvents';
+import { actionItem, history, type AlarmHistoryItem } from '../fixtures/alarmHistorySamples';
 
 const SCRIPT = join(process.cwd(), 'scripts/host-break-glass.sh');
 const ADDRESS = '203.0.113.10';
@@ -68,6 +69,10 @@ interface Account {
   access?: Record<string, unknown>;
   /** describe-alarm-history items. */
   history?: { t: string; s: string }[];
+  /** describe-alarm-history Action items: the notices each change published. */
+  actions?: AlarmHistoryItem[];
+  /** The topic's NumberOfNotificationsFailed datapoints. */
+  failed?: number[];
   /** lookup-events events. */
   events?: Record<string, unknown>[];
 }
@@ -88,6 +93,13 @@ const CLEARS = [
   { t: `${AFTER}:05:00.000000+00:00`, s: 'Alarm updated from OK to ALARM' },
 ];
 const OWN_MINT = mintEvent({ time: `${AFTER}:01:00Z`, instance: INSTANCE, appId: 'footbag-host-break-glass' });
+const ALARM = 'footbag-production-break-glass-host-access';
+const TOPIC = 'arn:aws:sns:us-east-1:000000000000:footbag-production-alarms';
+// The notices for the two changes in CLEARS, each published to the topic.
+const NOTICES = [
+  actionItem({ alarm: ALARM, state: 'OK', ms: Date.parse(`${AFTER}:10:00Z`), topic: TOPIC }),
+  actionItem({ alarm: ALARM, state: 'ALARM', ms: Date.parse(`${AFTER}:05:00Z`), topic: TOPIC }),
+];
 
 function stubs(a: Account, h: Host): Record<string, string> {
   const response = {
@@ -115,6 +127,11 @@ function stubs(a: Account, h: Host): Record<string, string> {
       HistorySummary: x.s,
     })),
   }));
+  writeFileSync(file('actions.json'), history(a.actions ?? NOTICES));
+  writeFileSync(file('alarm.json'), JSON.stringify({
+    MetricAlarms: [{ AlarmName: ALARM, AlarmActions: [TOPIC], OKActions: [TOPIC] }], CompositeAlarms: [],
+  }));
+  writeFileSync(file('failed.json'), JSON.stringify({ Datapoints: (a.failed ?? [0]).map((Sum) => ({ Sum })) }));
   writeFileSync(file('events.json'), lookupEventsOutput(a.events ?? [OWN_MINT]));
 
   const aws = file('aws');
@@ -126,7 +143,9 @@ function stubs(a: Account, h: Host): Record<string, string> {
     '  "configure list-profiles") echo footbag-operator ;;',
     `  "sts get-caller-identity") echo ${JSON.stringify(a.arn ?? OPERATOR_ARN)} ;;`,
     `  "lightsail get-instance-access-details") cat ${JSON.stringify(file('response.json'))} ;;`,
-    `  "cloudwatch describe-alarm-history") cat ${JSON.stringify(file('history.json'))} ;;`,
+    `  "cloudwatch describe-alarm-history") if [[ "$*" == *"--history-item-type Action"* ]]; then cat ${JSON.stringify(file('actions.json'))}; else cat ${JSON.stringify(file('history.json'))}; fi ;;`,
+    `  "cloudwatch describe-alarms") cat ${JSON.stringify(file('alarm.json'))} ;;`,
+    `  "cloudwatch get-metric-statistics") cat ${JSON.stringify(file('failed.json'))} ;;`,
     `  "cloudtrail lookup-events") cat ${JSON.stringify(file('events.json'))} ;;`,
     '  *) echo "unexpected aws call: $*" >&2; exit 64 ;;',
     'esac',
@@ -488,34 +507,40 @@ describe('host-break-glass.sh: the drill is judged by the alarm\'s own history',
     expect(r.stderr).toMatch(/fired but did not return to OK/);
   });
 
-  it('records the email and dashboard questions as unproved when no terminal is attached', () => {
-    // Defect caught: an outcome nobody saw recorded as proved.
+  it('proves both notices from AWS\'s records, and names the site\'s own record of the alarm next', () => {
+    // Defect caught: the alarm's mail left for the operator to find in a
+    // mailbox. The alarm feeds production's topic whatever the target, so the
+    // site-record read names production's host, never staging's.
     const r = drill();
     expect(r.status, r.out).toBe(0);
-    const report = closingReport(r.stderr);
-    expect(report).toMatch(/Not proven:[\s\S]*alarm email for footbag-production-break-glass-host-access arrive \(not asked: no terminal\)/);
-    expect(report).toMatch(/dashboard \(\/admin\/alarms\) raise and then clear the platform alarm \(not asked: no terminal\)/);
-    // The alarm feeds production's topic whatever the target, so a staging
-    // drill's question must send the operator to production's dashboard, never
-    // staging's, which never shows it.
-    expect(report).toMatch(/did production's admin dashboard/);
+    expect(closingReport(r.stderr)).toContain(`AWS delivered the ALARM and the OK notice for ${ALARM} to ${TOPIC}`);
+    const since = /alarm-events --since (\S+) --alarm footbag-production-break-glass-host-access$/m.exec(r.stdout)?.[1];
+    expect(since, r.stdout).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+    expect(r.stdout).toMatch(/bash scripts\/host-diagnostics\.sh --target production \\$/m);
+    expect(r.out).not.toMatch(/\(yes\/no\)|arrive|Not proven:[\s\S]*did /);
   });
 
-  it.skipIf(!HAS_PTY_DRIVER)('asks both questions at a terminal and fails on a no', () => {
-    const args = ['--target', 'staging', '--drill'];
-    const yes = atTerminal(['APPLY', 'yes', 'yes'], {}, {}, args);
-    expect(yes.status, yes.out).toBe(0);
-    const no = atTerminal(['APPLY', 'yes', 'no'], {}, {}, args);
-    expect(no.status, no.out).not.toBe(0);
-    expect(closingReport(no.out)).toMatch(/did not confirm: did production's admin dashboard \(\/admin\/alarms\) raise/);
+  // Defect caught: a cleared alarm whose return to OK was never published
+  // passing, so the watchers believe an incident is still open, or never hear
+  // it ended.
+  it('fails when AWS records no delivered OK notice', () => {
+    const r = drill({ actions: [NOTICES[1]] });
+    expect(r.status).not.toBe(0);
+    expect(closingReport(r.stderr)).toContain(`AWS records no delivered OK notice for ${ALARM} to ${TOPIC}`);
   });
 
-  it.skipIf(!HAS_PTY_DRIVER)('does not take a yes typed ahead of a question as its answer', () => {
-    // Defect caught: a second "yes" typed along with the first answer
-    // attesting that the admin dashboard raised the alarm before the operator
-    // has read the question, and the "no" they type at it never being read.
-    const r = atTerminal(['APPLY', 'yes\nyes', 'no'], {}, {}, ['--target', 'staging', '--drill']);
-    expect(r.status, r.out).not.toBe(0);
-    expect(closingReport(r.out)).toMatch(/did not confirm: did production's admin dashboard \(\/admin\/alarms\) raise/);
+  // Defect caught: a published notice the topic then failed to deliver,
+  // email included, passing as delivered.
+  it('fails when the topic counted a failed notification', () => {
+    const r = drill({ failed: [0, 2] });
+    expect(r.status).not.toBe(0);
+    expect(closingReport(r.stderr)).toContain(`${TOPIC} reports 2 failed notification(s) since`);
+  });
+
+  it.skipIf(!HAS_PTY_DRIVER)('asks nothing after the typed APPLY, even at a terminal', () => {
+    // Defect caught: a drill that still stops for the operator to judge mail.
+    const r = atTerminal(['APPLY'], {}, {}, ['--target', 'staging', '--drill']);
+    expect(r.status, r.out).toBe(0);
+    expect(r.out).not.toMatch(/\(yes\/no\)/);
   });
 });

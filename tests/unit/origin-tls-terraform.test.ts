@@ -76,6 +76,69 @@ describe('the origin certificate role', () => {
   });
 });
 
+describe('the certificate copy a fresh instance restores from', () => {
+  const ssm = readFileSync(resolve(__dirname, '../../terraform/production/ssm.tf'), 'utf-8');
+  const copy = resource(ssm, 'aws_ssm_parameter', 'origin_tls_copy');
+  const policy = resource(iam, 'aws_iam_role_policy', 'origin_tls_copy');
+  const entries = /origin_tls_copy = \{([\s\S]*?)\n\s{2}\}\n/.exec(ssm)?.[1] ?? '';
+  const declared = Object.fromEntries(
+    [...entries.matchAll(/\n\s+(\w+)\s+=\s+\{ type = "(\w+)", tier = "(\w+)" \}/g)].map((m) => [m[1], { type: m[2], tier: m[3] }]),
+  );
+
+  it('holds the chain, the key, the account, the renewal configuration and the fingerprint, secrets encrypted', () => {
+    // Defect caught: a restore that can serve the certificate but never renew
+    // it (account or renewal configuration missing), or the private key or the
+    // account key stored in plain text.
+    expect(declared).toEqual({
+      fullchain: { type: 'SecureString', tier: 'Advanced' },
+      privkey: { type: 'SecureString', tier: 'Standard' },
+      account: { type: 'SecureString', tier: 'Standard' },
+      renewal: { type: 'String', tier: 'Standard' },
+      fingerprint: { type: 'String', tier: 'Standard' },
+    });
+    expect(copy).toMatch(/\n\s+key_id\s+=\s+each\.value\.type == "SecureString" \? aws_kms_alias\.main\.name : null\n/);
+  });
+
+  it('lives outside the prefix the application role reads, and exists only with the origin record', () => {
+    // Defect caught: the origin's private key readable by the web application,
+    // whose role reads every parameter under /footbag/<env>/.
+    expect(ssm).toMatch(/\n\s+origin_tls_copy_prefix = "\/footbag-host\/\$\{var\.environment\}\/origin-tls"\n/);
+    expect(copy).toMatch(/\n\s+name\s+=\s+"\$\{local\.origin_tls_copy_prefix\}\/\$\{each\.key\}"\n/);
+    expect(iam).toMatch(/parameter\$\{local\.ssm_prefix\}\/\*"/);
+    expect(copy).toMatch(/if var\.enable_origin_record \}/);
+  });
+
+  it('is written by the host alone, from a placeholder status reads as not issued', () => {
+    // Defect caught: an apply reverting the copy to the placeholder, so the
+    // next fresh instance restores nothing; or a placeholder status cannot tell
+    // from a real fingerprint.
+    expect(copy).toMatch(/\n\s+value\s+=\s+"none"\n\s+lifecycle \{ ignore_changes = \[value\] \}/);
+  });
+
+  it('may be read and written only by the challenge role, on those parameters alone', () => {
+    // Defect caught: a wildcard letting the host role read every secret in
+    // Parameter Store, or the copy grant attached to the application role.
+    expect(policy).toMatch(/\n\s+role\s+=\s+aws_iam_role\.origin_tls\[0\]\.id\n/);
+    expect(policy).toMatch(/\n\s+count\s+=\s+var\.enable_origin_record \? 1 : 0\n/);
+    const keep = /Sid\s+=\s+"KeepTheCertificateCopy"([\s\S]*?)\n\s{6}\},/.exec(policy)?.[1] ?? '';
+    expect(keep).toMatch(/Action\s+=\s+\["ssm:GetParameter", "ssm:PutParameter"\]/);
+    expect(keep).toMatch(/Resource\s+=\s+\[for p in aws_ssm_parameter\.origin_tls_copy : p\.arn\]/);
+    expect(policy).not.toMatch(/\*/);
+    // No other role in the tree may write a parameter.
+    expect([...iam.matchAll(/"ssm:PutParameter"/g)].length).toBe(1);
+  });
+
+  it('may use the application key only for the copy\'s own secrets', () => {
+    // Defect caught: kms:Encrypt or Decrypt granted on the key that protects
+    // every platform secret with no condition, so the host role could decrypt
+    // the Stripe or session secrets.
+    const kms = /Sid\s+=\s+"EncryptTheCopyOnly"([\s\S]*?)\n\s{6}\},/.exec(policy)?.[1] ?? '';
+    expect(kms).toMatch(/Action\s+=\s+\["kms:Encrypt", "kms:GenerateDataKey", "kms:Decrypt"\]/);
+    expect(kms).toMatch(/Resource\s+=\s+aws_kms_key\.main\.arn\n/);
+    expect(kms).toMatch(/StringEquals = \{\s*"kms:EncryptionContext:PARAMETER_ARN" = \[for p in aws_ssm_parameter\.origin_tls_copy : p\.arn if p\.type == "SecureString"\]/);
+  });
+});
+
 describe('the origin certificate expiry alarm', () => {
   const alarm = resource(monitoring, 'aws_cloudwatch_metric_alarm', 'origin_cert_expiry');
 
@@ -97,5 +160,53 @@ describe('the origin certificate expiry alarm', () => {
     expect(alarm).toMatch(/statistic\s+=\s+"Minimum"/);
     expect(alarm).toMatch(/treat_missing_data\s+=\s+"breaching"/);
     expect(alarm).toMatch(/alarm_actions\s+=\s+local\.critical_alarm_actions/);
+  });
+
+  it('pages only after three hourly periods all breach, so one good reading in three hours holds it OK', () => {
+    // Defect caught: one hour without a reading (an agent restart, a host
+    // reboot) paging the critical topic, when the heartbeat alarm already
+    // pages a stopped monitor within minutes; or an alarm needing fewer
+    // breaching hours than the three the arming check reads, so it fires the
+    // moment it is created over a reading only minutes old.
+    expect(alarm).toMatch(/\n\s+period\s+=\s+3600\n/);
+    expect(alarm).toMatch(/\n\s+evaluation_periods\s+=\s+3\n/);
+    expect(alarm).toMatch(/\n\s+datapoints_to_alarm\s+=\s+3\n/);
+  });
+});
+
+describe('the CloudFront switch to an encrypted origin hop', () => {
+  const cloudfront = readFileSync(resolve(__dirname, '../../terraform/production/cloudfront.tf'), 'utf-8');
+  const variables = readFileSync(resolve(__dirname, '../../terraform/production/variables.tf'), 'utf-8');
+  const distribution = resource(cloudfront, 'aws_cloudfront_distribution', 'main');
+  const origin = /\n\s+origin \{\n\s+origin_id\s+=\s+"lightsail-origin"([\s\S]*?)\n\s{2}\}\n/.exec(distribution)?.[1] ?? '';
+
+  it('is one gate, off by default, choosing both the protocol and the origin name', () => {
+    // Defect caught: https-only turned on against the nip.io name, which no
+    // certificate covers, so CloudFront answers every visitor 502; or the
+    // name moved to origin.<domain> while the protocol stays http-only.
+    expect(cloudfront).toMatch(/variable "enable_origin_https" \{[\s\S]*?type\s+=\s+bool\n[\s\S]*?default\s+=\s+false\n/);
+    expect(origin).toMatch(/\n\s+domain_name\s+=\s+var\.enable_origin_https \? "origin\.\$\{var\.domain_name\}" : var\.lightsail_origin_dns\n/);
+    expect(origin).toMatch(/\n\s+origin_protocol_policy\s+=\s+var\.enable_origin_https \? "https-only" : "http-only"/);
+    expect(origin).toMatch(/\n\s+origin_ssl_protocols\s+=\s+\["TLSv1\.2"\]/);
+  });
+
+  it('keeps the origin id the hop check reads', () => {
+    // Defect caught: the origin renamed, so the go-live and live-payment
+    // guards read no origin and refuse for ever, or read another one.
+    const lib = readFileSync(resolve(__dirname, '../../scripts/lib/origin-tls.sh'), 'utf-8');
+    expect(lib).toMatch(/\nORIGIN_TLS_ORIGIN_ID="lightsail-origin"\n/);
+    expect(origin).not.toBe('');
+  });
+
+  it('refuses at plan to switch before the origin record and its certificate name exist', () => {
+    // Defect caught: CloudFront pointed at origin.<domain> before the record
+    // exists, so every request fails its origin lookup.
+    expect(distribution).toMatch(/precondition \{\s*condition\s+=\s+!var\.enable_origin_https \|\| var\.enable_origin_record\n/);
+  });
+
+  it('no longer needs the nip.io name once the switch is on', () => {
+    // Defect caught: the plaintext shortcut's value still required in the
+    // values file after it has stopped being read, so it can never be retired.
+    expect(variables).toMatch(/condition\s+=\s+!var\.enable_cloudfront \|\| var\.enable_origin_https \|\| \(var\.lightsail_origin_dns != ""/);
   });
 });

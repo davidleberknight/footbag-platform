@@ -270,13 +270,38 @@ describe('verify-cwagent-metrics.sh --origin-cert', () => {
   // breaching, armed while the reading never arrives or arrives under a
   // dimension the alarm does not bind, so it pages at once or watches nothing.
   it('passes once the reading arrives with no dimensions in production\'s namespace, naming the gate', () => {
-    const r = run(['--target', 'production', '--origin-cert'], { origin_cert_days_to_expiry: '3' });
+    const r = run(['--target', 'production', '--origin-cert'], { origin_cert_days_to_expiry: '3', 'describe-alarms': '' });
     expect(r.status, r.stderr).toBe(0);
     expect(r.stdout).toContain('--gate enable_origin_cert_alarm --state on');
     const queries = calls().filter((c) => c.includes('get-metric-statistics'));
     expect(queries).toHaveLength(1);
     expect(queries[0]).toMatch(/--namespace CWAgent\/production --metric-name origin_cert_days_to_expiry --start-time/);
     expect(queries[0]).not.toMatch(/--dimensions/);
+  });
+
+  it('once the alarm exists, proves it watches the reading that arrives, and names no arming command', () => {
+    // Defect caught: an armed alarm bound to another namespace, metric or
+    // dimension set passed because the reading itself arrives.
+    const r = run(['--target', 'production', '--origin-cert'], {
+      origin_cert_days_to_expiry: '3',
+      'describe-alarms': 'CWAgent/production\torigin_cert_days_to_expiry\t0',
+    });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).not.toContain('enable_origin_cert_alarm');
+    expect(r.stderr).toMatch(/footbag-production-origin-cert-expiry watches origin_cert_days_to_expiry in CWAgent\/production with no dimensions/);
+    expect(calls().find((c) => c.includes('describe-alarms'))).toMatch(/--alarm-names footbag-production-origin-cert-expiry --query MetricAlarms\[\]\.\[Namespace,MetricName,length\(Dimensions\)\]/);
+  });
+
+  it.each([
+    ['another namespace', 'CWAgent\torigin_cert_days_to_expiry\t0'],
+    ['another metric', 'CWAgent/production\tcontainer_monitor_heartbeat\t0'],
+    ['a dimension', 'CWAgent/production\torigin_cert_days_to_expiry\t1'],
+  ])('fails when the existing alarm watches %s', (_label, bound) => {
+    // Defect caught: the expiry alarm watching a reading the monitor never
+    // sends, so it pages on missing data or never pages at all.
+    const r = run(['--target', 'production', '--origin-cert'], { origin_cert_days_to_expiry: '3', 'describe-alarms': bound });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/footbag-production-origin-cert-expiry watches '.*' \(namespace, metric, dimension count\), not origin_cert_days_to_expiry in CWAgent\/production/);
   });
 
   it('refuses while the reading is missing, names no arming command, and reads none of the host rows', () => {

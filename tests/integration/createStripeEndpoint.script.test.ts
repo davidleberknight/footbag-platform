@@ -391,6 +391,38 @@ describe('create-stripe-endpoint.sh --verify — disagreement', () => {
   });
 });
 
+describe('create-stripe-endpoint.sh --verify --expect-disabled', () => {
+  // The suite's key is a live one; the check reads the same way in either mode.
+  const ARGS = ['--target', 'production', '--mode', 'live', '--verify', '--expect-disabled'];
+
+  // Defect caught: payments disarmed while the endpoint still receives events
+  // a dark host rejects, until Stripe disables it itself days later.
+  it('passes when this environment\'s endpoint is disabled, writing nothing', () => {
+    const result = runScript(ARGS, { list: [endpoint({ id: 'we_here', status: 'disabled' })] });
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(result.stdout).toMatch(/live endpoint we_here: disabled \(stripe\)/);
+    expect(result.curlCalls.filter((c) => c.includes('-d '))).toHaveLength(0);
+  });
+
+  it.each([
+    ['it is still enabled', [endpoint({ status: 'enabled' })], /still lists this environment's live endpoint as enabled/],
+    ['one at its address is disabled and another enabled', [endpoint({ id: 'we_a', status: 'disabled' }), endpoint({ id: 'we_b', status: 'enabled' })], /still lists this environment's live endpoint as enabled/],
+    ['no endpoint is at its address at all', [endpoint({ status: 'disabled', url: 'https://elsewhere.example.test/stripe/webhook' })], /lists 0 live endpoints at this environment's address/],
+  ])('fails when %s', (_label, list, why) => {
+    // Defect caught: an endpoint elsewhere, or a second one here, read as this
+    // environment's endpoint being switched off.
+    const result = runScript(ARGS, { list });
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toMatch(why);
+  });
+
+  it('refuses the flag without --verify, or with --repair', () => {
+    // Defect caught: a check meant to read becoming one that re-enables.
+    expect(runScript(['--target', 'production', '--mode', 'live', '--expect-disabled']).exitCode).toBe(2);
+    expect(runScript([...ARGS, '--repair']).exitCode).toBe(2);
+  });
+});
+
 describe('create-stripe-endpoint.sh --repair', () => {
   const drifted = () => [
     endpoint({ events: REQUIRED_EVENTS.filter((e) => !ADDED_AFTER_LIVE_ENDPOINT.includes(e)) }),

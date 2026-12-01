@@ -46,16 +46,27 @@ function run(
   stdin: string,
   env: Record<string, string> = {},
 ): { status: number | null; stdout: string; stderr: string } {
+  const fullEnv = {
+    ...process.env,
+    ...awsIdentityStubEnv(dir),
+    FOOTBAG_AWS_BIN: fakeAws,
+    FAKE_AWS_LOG: awsLog,
+    ...env,
+  };
+  // Production refuses --yes, so a production case that drives the change pipes
+  // the link in and types APPLY at a terminal instead; the terminal shows both
+  // streams as one.
+  if (args.includes('--yes') && args.join(' ').includes('--target production')) {
+    const word = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+    const command = `printf '%s\\n' ${word(stdin)} | ${['bash', SCRIPT, ...args.filter((a) => a !== '--yes')].map(word).join(' ')}`;
+    const r = spawnAtTerminal(command, { typed: ['APPLY\n'], env: fullEnv });
+    const out = (r.stdout ?? '').replace(/\r\n/g, '\n');
+    return { status: r.status, stdout: out, stderr: out };
+  }
   const res = spawnSync('bash', [SCRIPT, ...args], {
     encoding: 'utf8',
     input: stdin + '\n',
-    env: {
-      ...process.env,
-      ...awsIdentityStubEnv(dir),
-      FOOTBAG_AWS_BIN: fakeAws,
-      FAKE_AWS_LOG: awsLog,
-      ...env,
-    },
+    env: fullEnv,
     ...SPAWN_GUARD,
   });
   return { status: res.status, stdout: res.stdout, stderr: res.stderr };
@@ -111,6 +122,19 @@ describe('confirm-alarm-subscription: confirming', () => {
     const west = run(['--target', 'staging', '--yes'], link('footbag-staging-alarms-usw2', 'a1b2c3d4e5', 'us-west-2'));
     expect(west.status, west.stderr).toBe(0);
     expect(confirmCalls().at(-1)).toContain('--region us-west-2');
+  });
+
+  it('accepts production\'s keyless alarm topic in us-east-1, and no environment\'s elsewhere', () => {
+    // Defect caught: the keyless topic's link refused, so its subscription can
+    // only be confirmed by a click, which any unsubscribe link removes, and the
+    // alarm that reports a disabled application key then reaches no one.
+    const res = run(['--target', 'production', '--yes'], link('footbag-production-alarms-keyless'));
+    expect(res.status, res.stderr).toBe(0);
+    expect(confirmCalls().at(-1)).toContain('footbag-production-alarms-keyless');
+    // Staging has no keyless topic, so a link naming one is foreign there.
+    const staging = run(['--target', 'staging', '--yes'], link('footbag-staging-alarms-keyless'));
+    expect(staging.status).toBe(2);
+    expect(staging.stderr).toContain('not one of staging');
   });
 
   it('refuses the us-west-2 topic named in another region', () => {

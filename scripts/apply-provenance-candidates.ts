@@ -31,6 +31,7 @@
 import BetterSqlite3 from 'better-sqlite3';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import * as path from 'node:path';
+import { productionCopyRefusal } from './lib/production-copy-refusal';
 
 const DEFAULT_DB       = path.resolve(__dirname, '..', 'database', 'footbag.db');
 const DEFAULT_INPUT    = path.resolve(__dirname, '..', 'legacy_data', 'out', 'provenance_candidates_high.csv');
@@ -228,6 +229,8 @@ function main(): number {
   const { db: dbPath, input: inputPath, auditDir, dryRun } = parseArgs();
   if (!existsSync(dbPath))    { console.error(`ERROR: DB not found: ${dbPath}`); return 1; }
   if (!existsSync(inputPath)) { console.error(`ERROR: CSV not found: ${inputPath}`); return 1; }
+  const refusal = productionCopyRefusal(dbPath, 'apply-provenance-candidates.ts');
+  if (refusal) { console.error(`REFUSED: ${refusal}`); return 1; }
 
   const rows = parseCsv(readFileSync(inputPath, 'utf8'));
   console.log();

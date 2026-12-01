@@ -66,6 +66,8 @@ interface Estate {
   detectorId?: string;
   /** The detector's Status. */
   detectorStatus?: string;
+  /** The GuardDuty detector id in us-west-2, where the disaster-recovery buckets live. */
+  detectorIdWest?: string;
   /** The trail's IsLogging and LatestDeliveryError, tab-separated; null is no trail. */
   trailStatus?: string | null;
   /** What `cloudtrail validate-logs` prints, and whether it exits zero. */
@@ -170,6 +172,7 @@ const HEALTHY: Required<Estate> = {
   activeFindings: '0',
   detectorId: 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6',
   detectorStatus: 'ENABLED',
+  detectorIdWest: 'f6e5d4c3b2a1f6e5d4c3b2a1f6e5d4c3',
   trailStatus: 'True\tNone',
   validation: { output: VALIDATE_LOGS_SAMPLE, ok: true },
   validationHangs: false,
@@ -292,7 +295,11 @@ function awsStub(estate: Estate): string {
         e.ssoPermissionSetsReadFails ? 'exit 254' : `printf '%s\\n' ${JSON.stringify(e.ssoPermissionSets)}`
       } ;;`,
       `  list-findings) printf '%s\\n' ${JSON.stringify(e.activeFindings)} ;;`,
-      `  list-detectors) printf '%s\\n' ${JSON.stringify(e.detectorId)} ;;`,
+      // Each region answers with its own detector, as GuardDuty's regional
+      // detectors do.
+      `  list-detectors) if [[ " $* " == *" --region us-west-2 "* ]]; then printf '%s\\n' ${JSON.stringify(
+        e.detectorIdWest,
+      )}; else printf '%s\\n' ${JSON.stringify(e.detectorId)}; fi ;;`,
       `  get-detector) printf '%s\\n' ${JSON.stringify(e.detectorStatus)} ;;`,
       "  get-usage-statistics) printf 'S3_DATA_EVENTS\\t0.42\\tUSD\\nCLOUD_TRAIL\\t0.03\\tUSD\\n' ;;",
       // A real `--output text` pair is tab-separated, and the tab must be a real
@@ -422,13 +429,24 @@ describe('verify-account-baseline.sh — each control is genuinely checked', () 
     expect(r.stderr).toMatch(/no GuardDuty detector/);
   });
 
+  it('fails when the backup region has no GuardDuty detector, though the account region does', () => {
+    // Defect caught: a detector watches only its own region, so the
+    // disaster-recovery buckets in us-west-2 go unwatched while the run
+    // reports threat detection in place.
+    const r = run({ detectorIdWest: 'None' });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/no GuardDuty detector \(us-west-2\)/);
+    expect(r.stdout + r.stderr).toMatch(/GuardDuty detector enabled \(account region\)/);
+  });
+
   it('reports GuardDuty cost by feature for the usage review', () => {
     // Defect caught: without the line, the review after the free trial
     // depends on someone remembering a console page; S3 protection is the
     // part that scales with traffic and must be visible here.
     const r = run();
     expect(r.status, r.stderr).toBe(0);
-    expect(r.stdout).toMatch(/GuardDuty cost, last 30 days, by feature:/);
+    expect(r.stdout).toMatch(/GuardDuty cost, last 30 days, by feature \(account region\):/);
+    expect(r.stdout).toMatch(/GuardDuty cost, last 30 days, by feature \(us-west-2\):/);
     expect(r.stdout).toMatch(/S3_DATA_EVENTS 0\.42 USD/);
   });
 

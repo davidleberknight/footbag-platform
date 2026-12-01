@@ -18,25 +18,32 @@
 #
 #   -- CONTRACTION: <why nothing reads this any more>
 #       A schema removal, which is the third release of expand-and-contract.
-#       Covers a drop, a rename, and a direct edit of the schema table, which
+#       Covers a drop, a rename, a column drop written with or without the
+#       optional COLUMN keyword, and a direct edit of the schema table, which
 #       removes a table's definition while containing neither word.
 #
 #   -- DATA CHANGE: <what it writes, and why a restore still serves>
 #       A statement that writes or removes rows. The deploy path names an
 #       additive backfill against live data as an intended use, so this is not
 #       forbidden; it is the one shape of migration whose damage a schema read
-#       cannot show afterwards, so it says what it is doing. Deleting rows is in
-#       this class too: nothing about a delete is visible in the schema, and no
-#       later release puts the rows back.
+#       cannot show afterwards, so it says what it is doing. Inserting and
+#       deleting rows are in this class too: nothing about either is visible in
+#       the schema, and no later release puts deleted rows back.
 #
-# The marker is read per statement, not per file: it sits on the statement's own
-# line or in the few lines above it, which is where the explanation belongs. A
-# file-scoped marker meant one acknowledged contraction bought immunity for
-# every statement under it, including ones written later by someone reading the
-# header as already settled.
+# The file is read by statement, as SQLite reads it, through the splitter in
+# scripts/lib/sql_statements.py, not line by line: a statement's keywords may
+# span lines, and a keyword in a comment or a string is not a statement. A
+# trigger definition is not a data change, though its body writes rows,
+# because creating it writes none.
 #
-# Comment lines are exempt from the match, so a header explaining what a
-# migration deliberately does not do cannot trip its own gate.
+# The marker is read per statement, not per file: it sits among the statement's
+# own comments, above it or after its semicolon on the same line, which is where
+# the explanation belongs. A file-scoped marker meant one acknowledged
+# contraction bought immunity for every statement under it, including ones
+# written later by someone reading the header as already settled.
+#
+# Comments are exempt from the match, so a header explaining what a migration
+# deliberately does not do cannot trip its own gate.
 #
 # Resolves its own root through git, so a test can stand up a throwaway
 # repository and run this inside it rather than writing a fixture into the real
@@ -45,33 +52,23 @@ set -euo pipefail
 
 ROOT="$(git rev-parse --show-toplevel)"
 MIGRATIONS_DIR="${ROOT}/database/migrations"
+# The splitter is found beside this script, not under the repository being
+# checked, which in a test is a throwaway one holding only migrations.
+LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)"
 
 if [ ! -d "$MIGRATIONS_DIR" ]; then
   echo "[migrations-additive] pass (no migrations directory)"
   exit 0
 fi
 
-python3 - "$MIGRATIONS_DIR" <<'PY'
-import pathlib, re, sys
+python3 -I - "$MIGRATIONS_DIR" "$LIB_DIR" <<'PY'
+import pathlib, sys
 
-# How far above a statement its marker may sit. Wide enough for the sentence
-# that explains the admission, narrow enough that it cannot reach past the
-# statement before it.
-WINDOW = 8
-
-# A statement is matched wherever its keyword begins a line, so a bare `DROP
-# TABLE` with nothing in front of it is caught: requiring a character before the
-# keyword once exempted the plainest case of all. Comment lines are dropped
-# before any of this runs, which is what keeps a header describing a drop from
-# being read as one.
-RULES = (
-    (re.compile(r'\b(DROP\s+(TABLE|INDEX|VIEW|TRIGGER|COLUMN)'
-                r'|RENAME\s+(TO|COLUMN)'
-                r'|PRAGMA\s+writable_schema)\b', re.I), 'CONTRACTION'),
-    (re.compile(r'\b(DELETE\s+FROM|TRUNCATE|UPDATE)\b', re.I), 'DATA CHANGE'),
-)
-
-MARKER = re.compile(r'^\s*--\s*(CONTRACTION|DATA CHANGE)\s*:', re.I)
+# The statement splitter the migrating deploy uses too, so the gate and the
+# deploy read a migration the same way: by statement, with comments, strings
+# and trigger bodies understood, rather than by line.
+sys.path.insert(0, sys.argv[2])
+import sql_statements
 
 WHY = {
     'CONTRACTION': '-- CONTRACTION: <why nothing reads this any more>',
@@ -82,24 +79,16 @@ root = pathlib.Path(sys.argv[1])
 findings = []
 
 for path in sorted(root.rglob('*.sql')):
-    lines = path.read_text(encoding='utf-8', errors='replace').splitlines()
-    # Where the previous matched statement sat. A marker never reaches back past
-    # one, so an acknowledgement covers the statement it was written for and not
-    # the one somebody adds underneath it.
-    previous = -1
-    for i, line in enumerate(lines):
-        if line.lstrip().startswith('--'):
-            continue
-        for pattern, kind in RULES:
-            if not pattern.search(line):
-                continue
-            window = lines[max(0, i - WINDOW, previous + 1):i + 1]
-            declared = {m.group(1).upper() for m in
-                        (MARKER.match(w) for w in window) if m}
-            if kind not in declared:
-                findings.append((f'{path}:{i + 1}', line.strip()[:100], kind))
-            previous = i
-            break
+    text = path.read_text(encoding='utf-8', errors='replace')
+    statements, _ = sql_statements.split(text)
+    # A marker counts only among the statement's own comments: those written
+    # since the statement before it ended, or after its own semicolon on the
+    # same line. So an acknowledgement covers the statement it was written for
+    # and not the one somebody adds underneath it.
+    for stmt in statements:
+        kind = sql_statements.classify(stmt)
+        if kind in WHY and kind not in sql_statements.declared(stmt):
+            findings.append((f'{path}:{stmt.start_line}', ' '.join(stmt.text.split())[:100], kind))
 
 if findings:
     for where, statement, kind in findings:

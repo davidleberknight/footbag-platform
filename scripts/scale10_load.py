@@ -13,6 +13,9 @@ import sqlite3
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent / "lib"))
+from db_cutover_guard import assert_db_pre_cutover  # noqa: E402
+
 ROOT = Path(__file__).resolve().parent.parent
 DB = ROOT / "database" / "footbag.db"
 DRAFTS = ROOT / "exploration" / "freestyle-notation-grammar" / "SCALE10_PROSE_DRAFTS.md"
@@ -141,6 +144,7 @@ def main() -> int:
         return 2
     write_apply_csv(rows)
 
+    assert_db_pre_cutover(str(DB), "scale10_load.py")
     conn = sqlite3.connect(DB)
     try:
         pre = write_pre_state_audit(conn)

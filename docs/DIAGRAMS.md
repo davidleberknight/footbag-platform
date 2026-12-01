@@ -73,6 +73,10 @@ Visual aids for understanding the system design. Six diagrams cover production i
 │        Analyzer findings                                            │
 │  us-east-1 footbag-production-alarms-critical → ops-alert group     │
 │      ← critical alarms (also sent to the main topic)                │
+│  us-east-1 footbag-production-alarms-keyless → alarm mailbox and    │
+│            ops-alert group                                          │
+│      ← key-disabled and alerting-disabled alarms (topic holds no    │
+│        customer key, so disabling the key cannot silence them)      │
 │  us-west-2 footbag-production-alarms-usw2 → alarm mailbox and       │
 │            ops-alert group                                          │
 │      ← Health rule (backup copy of every other Region's events)     │

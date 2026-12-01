@@ -137,6 +137,47 @@ def test_refuses_via_the_python_entry_too(tmp_path):
     assert "post-cutover" in result.stderr
 
 
+def make_copy(path):
+    """A copy of production as the copy builder leaves it: post_cutover reset to '0', the copy row present."""
+    make_db(path, marker_rows=[("0", "2026-01-01T00:00:00.000Z")])
+    con = sqlite3.connect(path)
+    con.execute(
+        "INSERT INTO system_config (id, created_at, config_key, value_json,"
+        " effective_start_at, reason_text) VALUES ('cfg_copy', ?, 'production_copy', ?, ?, ?)",
+        ("2026-02-01T00:00:00.000Z", '"2026-02-01T00:00:00.000Z"', "2026-02-01T00:00:00.000Z", "test fixture"),
+    )
+    con.commit()
+    con.close()
+
+
+@pytest.mark.parametrize("entry", [GUARD_SH, GUARD_PY])
+def test_refuses_a_copy_of_production(tmp_path, entry):
+    # A copy reads as pre-cutover, because the copy builder resets post_cutover,
+    # so without its own check a seeder or a reset would patch or wipe it.
+    db = tmp_path / "copy.db"
+    make_copy(db)
+    result = run_guard(db, entry=entry)
+    assert result.returncode != 0
+    assert "copy of production" in result.stderr
+
+
+def test_refuses_a_database_whose_copy_marker_cannot_be_read(tmp_path):
+    # A file that is not a database at all is never taken as "not a copy".
+    db = tmp_path / "garbage.db"
+    db.write_bytes(b"this is not a database, but it is long enough to have a header" * 4)
+    result = run_guard(db)
+    assert result.returncode != 0
+    assert "could not read whether" in result.stderr
+
+
+def test_a_reset_marker_without_the_copy_row_is_still_allowed(tmp_path):
+    # The deliberate out-of-band reversal leaves a '0' row on production's own
+    # database; only the copy row marks a copy.
+    db = tmp_path / "reverted-own.db"
+    make_db(db, marker_rows=[("0", "2026-01-01T00:00:00.000Z")])
+    assert run_guard(db).returncode == 0
+
+
 def test_a_later_zero_row_supersedes_the_marker(tmp_path):
     # The deliberate disaster-rebuild step appends a '0' row; append-only
     # reversal, no UPDATE.
@@ -225,6 +266,19 @@ def test_reset_local_db_wires_the_guard_before_any_phase():
     )
 
 
+@pytest.mark.parametrize(
+    "rel", ["scale9_load.py", "scale10_load.py", "scale11_load.py", "scale9_cadence_fix.py"]
+)
+def test_freestyle_prose_patch_scripts_guard_before_connecting(rel):
+    # These patch the local database at a fixed path, so only the wiring can be
+    # pinned: the guard runs before the first connection that could write.
+    body = executable_lines(REPO_ROOT / "scripts" / rel)
+    guard_at = body.find(f'assert_db_pre_cutover(str(DB), "{rel}")')
+    connect_at = body.find("sqlite3.connect(DB)")
+    assert guard_at != -1, f"{rel} does not call the shared guard"
+    assert connect_at != -1 and guard_at < connect_at, f"{rel} connects before the guard runs"
+
+
 def test_legacy_member_loader_wires_the_guard():
     body = executable_lines(
         REPO_ROOT / "legacy_data" / "member_data_scripts" / "load_legacy_export.py"
@@ -279,6 +333,16 @@ def test_maintainer_target_refuses_a_marked_database(tmp_path, monkeypatch):
     _clean_guard_env(monkeypatch)
     db = tmp_path / "marked.db"
     make_db(db, marker_rows=[("1", "2026-01-01T00:00:00.000Z")])
+    with pytest.raises(SystemExit):
+        _guard_module().assert_maintainer_db_target(str(db), "a loader")
+
+
+def test_maintainer_target_refuses_a_copy_of_production(tmp_path, monkeypatch):
+    # A copy on a maintainer machine is local and reads pre-cutover, so only the
+    # copy check stops a pipeline loader from patching it.
+    _clean_guard_env(monkeypatch)
+    db = tmp_path / "copy.db"
+    make_copy(db)
     with pytest.raises(SystemExit):
         _guard_module().assert_maintainer_db_target(str(db), "a loader")
 

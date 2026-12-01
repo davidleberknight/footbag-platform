@@ -73,9 +73,20 @@
 #   hostname absent behind a 900-second negative cache, in the flip and again in
 #   any rollback.
 #
+# BEYOND THE SIX, an empty non-terminal (a name with nothing of its own and
+# names beneath it, such as _domainkey above the Workspace signing key) is
+# answered NXDOMAIN by Route 53 and an empty NOERROR by the legacy servers.
+# That is how Route 53 answers, with no setting to change it, and no record is
+# added at the empty name, since the zone carries only what the legacy zone
+# carries; so it is reported as expected, and every captured name beneath one is
+# then asked of three public resolvers (8.8.8.8, 1.1.1.1 and 9.9.9.9), each of
+# which must return the captured value: the proof that a receiver's resolver
+# still reaches the signing key. That proof holds only from the move onward,
+# when they resolve through Route 53; before it the read is reported unproved.
+#
 # Usage:
 #   bash scripts/verify-zone-mirror.sh --capture <zone-file> --nameserver <ns> \
-#        --zone-id <hosted-zone-id> [--out <path>]
+#        --zone-id <hosted-zone-id> [--out <path>] [--allow-apex-txt <string> ...]
 #
 #   --capture     the committed RFC-format capture of the legacy zone. Required,
 #                 with no default: which capture a run compares against is
@@ -98,6 +109,13 @@
 #   --out         write the artifact here as well as printing it. Put it in the
 #                 private operations checkout beside the capture; it records
 #                 which names IFPA serves and belongs with the other evidence.
+#   --allow-apex-txt  an apex text string the zone may serve beyond the capture,
+#                 such as a provider verification token added after the move.
+#                 Repeatable. Only a listed string the capture does not carry is
+#                 excused, and only at the apex: every captured string must still
+#                 be served, so listing one never excuses its loss. The apex text
+#                 record is then reported as an expected departure, with the
+#                 number of listed additions it carries.
 #
 # Exits non-zero when any name answers differently in a way this script does not
 # recognise as one of the departures above, when a name exists on one side only,
@@ -114,6 +132,7 @@ CAPTURE=""
 NAMESERVER=""
 ZONE_ID=""
 OUT=""
+ALLOW_APEX_TXT=()
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -132,6 +151,11 @@ while [[ $# -gt 0 ]]; do
     --out)
       OUT="${2:-}"
       shift 2 || { echo "ERROR: --out requires a path" >&2; exit 2; }
+      ;;
+    --allow-apex-txt)
+      [[ -n "${2:-}" ]] || { echo "ERROR: --allow-apex-txt requires a text string" >&2; exit 2; }
+      ALLOW_APEX_TXT+=("$2")
+      shift 2
       ;;
     --help|-h)
       # The whole header, found by reading to the first line that is not a
@@ -494,6 +518,35 @@ while IFS=$'\t' read -r name rtype; do
     continue
   fi
 
+  # Apex text strings added after the capture, such as provider verification
+  # tokens. Only a listed string the capture does not carry is excused: every
+  # captured string must still be served, listed or not, so a lost token is
+  # still a difference, and an extra string nobody listed still is too.
+  if [[ "$name" == "$APEX" && "$rtype" == "TXT" ]] && (( ${#ALLOW_APEX_TXT[@]} )); then
+    want_lines="$(
+      printf '%s\n' "$CAPTURE_ROWS" \
+        | awk -F'\t' -v n="$name" -v t="$rtype" '$1 == n && $2 == t { print $3 }' \
+        | normalise_values "$rtype"
+    )"
+    served_lines="$(
+      answer_records "$answer" \
+        | sed -E 's/[[:space:]]+/\t/g' \
+        | awk -F'\t' 'NF >= 5 { value = $5; for (i = 6; i <= NF; i++) value = value " " $i; print value }' \
+        | normalise_values "$rtype"
+    )"
+    allowed_extra="$(
+      comm -23 <(printf '%s\n' "${ALLOW_APEX_TXT[@]}" | normalise_values "$rtype") \
+        <(printf '%s\n' "$want_lines")
+    )"
+    remaining="$(comm -23 <(printf '%s\n' "$served_lines") <(printf '%s\n' "$allowed_extra") | tr '\n' '; ')"
+    excused="$(comm -12 <(printf '%s\n' "$served_lines") <(printf '%s\n' "$allowed_extra") | grep -c . || [[ $? == 1 ]])"
+    if [[ "$remaining" == "$want" ]] && (( excused > 0 )); then
+      expected=$((expected + 1))
+      add_line "EXPECTED  ${name} ${rtype}  carries ${excused} listed addition(s) beyond the capture, every captured string still served"
+      continue
+    fi
+  fi
+
   # www answers only its own type in the mirror, by design.
   if [[ "$name" == "www.${APEX}" && "$rtype" != "A" && "$rtype" != "AAAA" ]]; then
     expected=$((expected + 1))
@@ -600,8 +653,10 @@ fi
 # because from delegation it is the only bound on which authority may issue for
 # a footbag.org name. So it gets an explicit check of the values it must carry.
 apex_caa="$("$DIG_BIN" +noall +answer +tries=3 +time=3 "@${NAMESERVER}" "${APEX}" CAA 2>&1 | grep -vE '^[[:space:]]*;' || true)"
-if grep -qF '0 issue "amazon.com"' <<< "$apex_caa" \
-   && grep -qF '0 issuewild ";"' <<< "$apex_caa"; then
+# Whole records, compared as a set: an extra permitted authority, or a name that
+# merely contains amazon.com, is not the declared record.
+apex_caa_set="$(awk 'NF >= 7 && toupper($4) == "CAA" { v = $5; for (i = 6; i <= NF; i++) v = v " " $i; print v }' <<< "$apex_caa" | LC_ALL=C sort -u)"
+if [[ "$apex_caa_set" == $'0 issue "amazon.com"\n0 issuewild ";"' ]]; then
   add_line "CHECKED   ${APEX} CAA permits only Amazon's authority and refuses wildcards"
 else
   differing=$((differing + 1))
@@ -609,6 +664,100 @@ else
   add_line "            the apex certificate-authorisation record is not served as"
   add_line "            declared; apply the zone through scripts/terraform-apply.sh"
   add_line "            before the registrar is touched"
+fi
+
+# Empty non-terminals: a name with nothing of its own and names beneath it, such
+# as _domainkey above the Workspace signing key. Route 53 answers NXDOMAIN at
+# such a name where the legacy servers answer an empty NOERROR; this is
+# how Route 53 answers, with no setting to change it. A resolver that
+# trusted that NXDOMAIN for everything beneath it (an RFC 8020 cut) would fail
+# the signing key, so for every captured name beneath an empty non-terminal the
+# run asks three public resolvers too, and each must return the captured value.
+# Before the move they answer from the legacy zone, so a matching answer then
+# proves nothing about Route 53 and is reported as unproved; from the move
+# onward they answer through Route 53, which is the proof that matters to a
+# receiver. No record is added at the empty name to change this: the zone
+# carries only what the legacy zone carries, and resolvers retry the full name
+# on an unsigned zone.
+PUBLIC_RESOLVERS=(8.8.8.8 1.1.1.1 9.9.9.9)
+ALL_NAMES="$(printf '%s\n' "$CAPTURE_KEYS" "$MIRROR_KEYS" | cut -f1 | grep . | sort -u || [[ $? == 1 ]])"
+ENTS="$(
+  printf '%s\n' "$ALL_NAMES" | awk -v apex="$APEX" '
+    { all[$0] = 1; names[++c] = $0 }
+    END {
+      for (i = 1; i <= c; i++) {
+        n = names[i]
+        while ((p = index(n, ".")) > 0) {
+          n = substr(n, p + 1)
+          if (length(n) <= length(apex)) break
+          if (!(n in all) && !(n in seen)) { seen[n] = 1; print n }
+        }
+      }
+    }' | sort
+)"
+recursive_query() {
+  "$DIG_BIN" +noall +comments +answer +tries=3 +time=3 "@$1" "$2" "$3" 2>&1
+}
+# Whether the public resolvers already reach Route 53: the apex nameserver set
+# they hand out names the zone's own awsdns servers only from the move onward.
+RESOLVERS_ON_ROUTE53=0
+apex_ns_public="$(recursive_query "${PUBLIC_RESOLVERS[0]}" "$APEX" NS)" || apex_ns_public=""
+if grep -qi 'awsdns' <<< "$apex_ns_public"; then
+  RESOLVERS_ON_ROUTE53=1
+fi
+if [[ -n "$ENTS" ]]; then
+  add_line ""
+  while IFS= read -r ent; do
+    [[ -n "$ent" ]] || continue
+    ent_answer="$(query "$ent" TXT)" || ent_answer=""
+    ent_status="$(response_status "$ent_answer")"
+    case "$ent_status" in
+      NOERROR) add_line "CHECKED   ${ent}  empty non-terminal answers NOERROR" ;;
+      NXDOMAIN)
+        expected=$((expected + 1))
+        add_line "EXPECTED  ${ent}  Route 53 answers NXDOMAIN at an empty non-terminal; the names beneath are checked through public resolvers below"
+        ;;
+      *)
+        unreadable=$((unreadable + 1))
+        add_line "UNREADABLE ${ent}  status ${ent_status:-none}, not an absence"
+        ;;
+    esac
+    while IFS=$'\t' read -r name rtype; do
+      [[ -n "$name" ]] || continue
+      [[ "$name" == *".${ent}" ]] || continue
+      want="$(
+        printf '%s\n' "$CAPTURE_ROWS" \
+          | awk -F'\t' -v n="$name" -v t="$rtype" '$1 == n && $2 == t { print $3 }' \
+          | normalise_values "$rtype" | tr '\n' '; '
+      )"
+      for resolver in "${PUBLIC_RESOLVERS[@]}"; do
+        r_answer="$(recursive_query "$resolver" "$name" "$rtype")" || r_answer=""
+        r_status="$(response_status "$r_answer")"
+        if [[ "$r_status" != "NOERROR" ]]; then
+          differing=$((differing + 1))
+          add_line "DIFFERS   ${name} ${rtype} through ${resolver}"
+          add_line "            status ${r_status:-none}: a receiver using that resolver gets no answer"
+          continue
+        fi
+        r_served="$(
+          answer_records "$r_answer" \
+            | sed -E 's/[[:space:]]+/\t/g' \
+            | awk -F'\t' -v t="$rtype" 'NF >= 5 && toupper($4) == t { value = $5; for (i = 6; i <= NF; i++) value = value " " $i; print value }' \
+            | normalise_values "$rtype" | tr '\n' '; '
+        )"
+        if [[ "$r_served" == "$want" ]] && (( ! RESOLVERS_ON_ROUTE53 )); then
+          add_line "UNPROVED  ${name} ${rtype} through ${resolver}: the resolvers still read the legacy zone, so this compares it with its own capture"
+        elif [[ "$r_served" == "$want" ]]; then
+          add_line "CHECKED   ${name} ${rtype} through ${resolver} answers the captured value"
+        else
+          differing=$((differing + 1))
+          add_line "DIFFERS   ${name} ${rtype} through ${resolver}"
+          add_line "            capture: ${want}"
+          add_line "            served:  ${r_served:-<empty>}"
+        fi
+      done
+    done <<< "$CAPTURE_KEYS"
+  done <<< "$ENTS"
 fi
 
 dropped_soa="$(grep -cE '[[:space:]]SOA[[:space:]]' "$CAPTURE" || true)"
@@ -633,6 +782,13 @@ add_line "    cache lifetimes on every record, which differ deliberately and dow
 add_line "    ${dropped_soa} start-of-authority record(s): the mirror has its own"
 add_line "    ${dropped_spf} obsolete sender-type record(s): Route 53 does not offer the type, receivers"
 add_line "      ignore it, and each one's text twin IS carried and IS compared above"
+add_line "    the status of a chased query through a canonical name pointing nowhere"
+add_line "      (test): the record itself is compared, and the status a server returns"
+add_line "      after chasing it differs by server software, not by zone"
+add_line "    data the legacy servers add from outside the zone (their own llic.net"
+add_line "      addresses): only the answer section is read, never the additional one"
+add_line "    the signing key's 3600-second lifetime (google._domainkey): the lifetime"
+add_line "      Google's setup asks for, and lifetimes are not compared"
 add_line ""
 add_line "  This compares in both directions: every name and type in the capture is"
 add_line "  asked of the mirror, and every one the mirror holds is checked back"

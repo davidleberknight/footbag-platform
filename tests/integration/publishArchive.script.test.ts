@@ -20,6 +20,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
 import { awsIdentityStubEnv } from '../fixtures/awsIdentityStub';
 import { createScratchDir } from '../fixtures/scratchDir';
@@ -55,10 +56,39 @@ beforeAll(() => {
   const www = path.join(mirror, 'www.footbag.org');
   fs.mkdirSync(www, { recursive: true });
   for (const m of MANIFESTS) fs.writeFileSync(path.join(mirror, m), 'manifest\n');
+  fs.writeFileSync(path.join(mirror, 'transient_failures.txt'), transientList([]));
   fs.writeFileSync(path.join(www, 'index.html'), '<html><head><meta charset="utf-8"></head><body>archive</body></html>\n');
   fs.writeFileSync(path.join(www, 'photo.jpg'), 'jpeg bytes');
   fs.writeFileSync(path.join(www, 'photo.jpg.sanitized'), '');
 });
+
+/**
+ * The crawler's transient-failures manifest, in the shape its writer emits
+ * (create_mirror_footbag_org.py save_transient_failures): comment lines, a
+ * blank line, then one URL per line.
+ */
+const CRAWL_GENERATED = '2026-11-18T22:32:44.880089';
+function transientList(urls: string[]): string {
+  return [
+    '# URLs whose last fetch attempt exhausted its retries on a transient failure',
+    '# (503, timeout, DNS). Each is marked visited, so nothing will re-read it',
+    '# until a revisit pass; an empty list is the completeness proof for a crawl.',
+    `# Generated: ${CRAWL_GENERATED}`,
+    `# Total: ${urls.length}`,
+    '',
+    ...urls,
+  ].join('\n') + '\n';
+}
+
+/** A copy of the fixture mirror whose transient list is `content`, or absent when null. */
+function mirrorWithTransient(content: string | null): string {
+  const copy = path.join(root, `mirror-${++caseCount}`);
+  fs.cpSync(mirror, copy, { recursive: true, preserveTimestamps: true });
+  const file = path.join(copy, 'transient_failures.txt');
+  if (content === null) fs.rmSync(file);
+  else fs.writeFileSync(file, content);
+  return copy;
+}
 
 afterAll(() => {
   fs.rmSync(root, { recursive: true, force: true });
@@ -93,6 +123,10 @@ interface RunOpts {
   reconcileListingFails?: string;
   /** `s3 rm` fails with this message. */
   rmFails?: string;
+  /** What the archive-source parameter reads on each successive call; the last repeats. */
+  archiveSourceSequence?: string[];
+  /** `s3 cp` fails with this message. */
+  cpFails?: string;
 }
 
 /** How the aws CLI reports a failed call on stderr. */
@@ -129,10 +163,17 @@ function runPublish(args: string[], opts: RunOpts = {}) {
       : '  "s3api head-object") ;;',
     opts.archiveSourceFails
       ? `  "ssm get-parameter") echo ${JSON.stringify(opts.archiveSourceFails)} >&2; exit 254 ;;`
-      : `  "ssm get-parameter") echo ${JSON.stringify(opts.archiveSource ?? 'crawl')} ;;`,
+      : opts.archiveSourceSequence
+        ? `  "ssm get-parameter") echo x >> "${dir}/source-reads"; n="$(wc -l < "${dir}/source-reads")"; ` +
+          `vals=(${opts.archiveSourceSequence.map((v) => JSON.stringify(v)).join(' ')}); ` +
+          'i=$(( n <= ${#vals[@]} ? n - 1 : ${#vals[@]} - 1 )); echo "${vals[$i]}" ;;'
+        : `  "ssm get-parameter") echo ${JSON.stringify(opts.archiveSource ?? 'crawl')} ;;`,
     opts.rmFails
       ? `  "s3 rm") echo ${JSON.stringify(opts.rmFails)} >&2; exit 1 ;;`
       : '  "s3 rm") ;;',
+    opts.cpFails
+      ? `  "s3 cp") echo ${JSON.stringify(opts.cpFails)} >&2; exit 1 ;;`
+      : `  "s3 cp") cat "$3" > "${dir}/uploaded-identity.txt" ;;`,
     opts.invalidationFails
       ? `  "cloudfront create-invalidation") echo ${JSON.stringify(opts.invalidationFails)} >&2; exit 254 ;;`
       : '  "cloudfront create-invalidation") echo I-STUBINVALIDATION ;;',
@@ -175,7 +216,31 @@ function runPublish(args: string[], opts: RunOpts = {}) {
   const [command, full] = opts.noTerminal ? ['setsid', ['--wait', 'bash', ...argv]] : ['bash', argv];
   const res = spawnSync(command, full, { cwd: REPO_ROOT, env, encoding: 'utf-8', ...SPAWN_GUARD });
   const read = (f: string) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split('\n').filter(Boolean) : []);
-  return { ...res, awsCalls: read(calls), edgeCalls: read(edgeCalls) };
+  return { ...res, awsCalls: read(calls), edgeCalls: read(edgeCalls), uploadedIdentity: read(path.join(dir, 'uploaded-identity.txt')) };
+}
+
+/**
+ * The capture identity of a mirror, worked out here from the files on disk:
+ * one "key, size, whole-second modification time" line per file the publish
+ * means the bucket to hold (sidecars aside; the fixture holds nothing the
+ * exclusion list names), sorted bytewise, then hashed.
+ */
+function expectedIdentity(mirrorRoot: string): string {
+  const www = path.join(mirrorRoot, 'www.footbag.org');
+  const lines: string[] = [];
+  const walk = (d: string) => {
+    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+      const p = path.join(d, e.name);
+      if (e.isDirectory()) walk(p);
+      else if (!e.name.endsWith('.sanitized')) {
+        const st = fs.statSync(p);
+        lines.push(`${path.relative(www, p)}\t${st.size}\t${Math.floor(st.mtimeMs / 1000)}`);
+      }
+    }
+  };
+  walk(www);
+  lines.sort((a, b) => (Buffer.from(a) < Buffer.from(b) ? -1 : 1));
+  return createHash('sha256').update(lines.map((l) => `${l}\n`).join('')).digest('hex');
 }
 
 /** `aws s3 ls --recursive` line shape: date, time, size, key. */
@@ -246,7 +311,7 @@ describe('publish-archive.sh: a staging publish, driven end to end', () => {
     expect(res.awsCalls.filter((c) => c.startsWith('cloudfront create-invalidation'))).toEqual([
       'cloudfront create-invalidation --distribution-id EDISTRIBUTIONSTUB --paths /* --query Invalidation.Id --output text',
     ]);
-    expect(res.edgeCalls).toEqual([`--target staging --signing-key ${stubKey}`]);
+    expect(res.edgeCalls).toEqual([`--target staging --signing-key ${stubKey} --expect-capture ${expectedIdentity(mirror)}`]);
   });
 
   it('withholds the invalidation when a crawl manifest is still in the bucket after the publish', () => {
@@ -310,9 +375,8 @@ describe('publish-archive.sh: once the bucket is the source of truth, the publis
   it('reads the source of its own environment and publishes while it reads "crawl"', () => {
     const res = runPublish(['--target', 'staging'], { listing: HEALTHY, archiveSource: 'crawl' });
     expect(res.status, res.stderr).toBe(0);
-    expect(res.awsCalls.filter((c) => c.startsWith('ssm get-parameter'))).toEqual([
-      'ssm get-parameter --name /footbag/staging/archive-source --region us-east-1 --query Parameter.Value --output text',
-    ]);
+    const read = 'ssm get-parameter --name /footbag/staging/archive-source --region us-east-1 --query Parameter.Value --output text';
+    expect(res.awsCalls.filter((c) => c.startsWith('ssm get-parameter'))).toEqual([read, read]);
     expect(invalidated(res.awsCalls)).toBe(true);
   });
 
@@ -364,6 +428,151 @@ describe('publish-archive.sh: once the bucket is the source of truth, the publis
     const res = runPublish(['--target', 'staging'], { listing: HEALTHY, archiveSource: 'bucket', treeVerifier: verifier });
     expect(res.status).toBe(1);
     expect(fs.existsSync(verifierRan)).toBe(false);
+  });
+});
+
+describe('publish-archive.sh: a capture the crawl did not finish is never published', () => {
+  function touchedBucket(calls: string[]) {
+    return calls.some((c) => c.startsWith('s3 ') || c.startsWith('s3api ') || c.startsWith('cloudfront '));
+  }
+
+  for (const dry of [false, true]) {
+    it(`refuses while the crawl still owes a URL a read, naming it${dry ? ', dry run included' : ''}`, () => {
+      // Defect caught: a page the crawl never managed to read is missing from the
+      // capture, and the publish serves the archive without it, with nothing
+      // anywhere saying a page is gone.
+      const owed = 'http://www.footbag.org/worlds2011/wp-content/themes/emptiness/img/uusilogo150.png';
+      const root2 = mirrorWithTransient(transientList(['http://www.footbag.org/cgi-bin/htsearch', owed]));
+      const res = runPublish(['--target', 'staging', '--mirror-root', root2, ...(dry ? ['--dry-run'] : [])], { listing: HEALTHY });
+      expect(res.status).toBe(1);
+      expect(res.stderr).toContain(`  ${owed}\n`);
+      expect(listed(res.stderr, 'Errors')).toContain('the crawl still owes 1 URL(s) a successful read');
+      expect(touchedBucket(res.awsCalls)).toBe(false);
+    });
+  }
+
+  it('refuses a mirror root with no transient list, since its absence says nothing about what was read', () => {
+    // Defect caught: a missing list read as an empty one, so a capture from a
+    // crawl that never wrote it publishes as complete.
+    const res = runPublish(['--target', 'staging', '--mirror-root', mirrorWithTransient(null)], { listing: HEALTHY });
+    expect(res.status).toBe(1);
+    expect(listed(res.stderr, 'Errors')).toContain('transient_failures.txt is missing');
+    expect(touchedBucket(res.awsCalls)).toBe(false);
+  });
+
+  it('publishes when the list names only the search CGI, which never answers, or nothing at all', () => {
+    // Defect caught: a gate that refuses every real crawl, since the legacy
+    // search CGI fails on every fetch and so is always on the list. Only that
+    // one path is excused: the same path on another host, or a longer path
+    // beside it, is still owed.
+    for (const urls of [['http://www.footbag.org/cgi-bin/htsearch'], ['http://www.footbag.org/cgi-bin/htsearch?words=kick'], []]) {
+      const res = runPublish(['--target', 'staging', '--mirror-root', mirrorWithTransient(transientList(urls))], { listing: HEALTHY });
+      expect(res.status, `${urls.join(' ')}: ${res.stderr}`).toBe(0);
+      expect(invalidated(res.awsCalls)).toBe(true);
+    }
+    for (const owed of ['http://footbag.example/cgi-bin/htsearch', 'http://archive.footbag.org/cgi-bin/htsearch',
+      'http://www.footbag.org/cgi-bin/htsearch2']) {
+      const res = runPublish(['--target', 'staging', '--mirror-root', mirrorWithTransient(transientList([owed]))], { listing: HEALTHY });
+      expect(res.status, owed).toBe(1);
+      expect(touchedBucket(res.awsCalls), owed).toBe(false);
+    }
+  });
+});
+
+describe('publish-archive.sh: the source is read again just before the sync', () => {
+  it('refuses with nothing synced when the source moved to the bucket while the capture was being checked', () => {
+    // Defect caught: the source read once, minutes before the sync, so a switch
+    // to the bucket made meanwhile is overwritten and its edits deleted by the
+    // publish's --delete.
+    const res = runPublish(['--target', 'staging'], { listing: HEALTHY, archiveSourceSequence: ['crawl', 'bucket'] });
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain("/footbag/staging/archive-source reads 'bucket'");
+    expect(res.awsCalls.filter((c) => c.startsWith('s3 sync') || c.startsWith('s3 rm') || c.startsWith('s3 cp'))).toEqual([]);
+    expect(invalidated(res.awsCalls)).toBe(false);
+  });
+
+  it('reads it twice on a publish that goes through, the second read after every source gate', () => {
+    // Defect caught: a second read placed before the minutes-long capture
+    // verification, which leaves the same window open.
+    const verifierRan = path.join(root, `verifier-order-${++caseCount}`);
+    const verifier = path.join(root, `verifier-order-bin-${caseCount}`);
+    writeExec(verifier, `#!/usr/bin/env bash\necho verified >> ${JSON.stringify(verifierRan)}\necho "  PASS  no excluded surface survived"\n`);
+    const res = runPublish(['--target', 'staging'], { listing: HEALTHY, treeVerifier: verifier, archiveSourceSequence: ['crawl', 'crawl'] });
+    expect(res.status, res.stderr).toBe(0);
+    const reads = res.awsCalls.map((c, i) => (c.startsWith('ssm get-parameter') ? i : -1)).filter((i) => i >= 0);
+    expect(reads).toHaveLength(2);
+    const firstBucketCall = res.awsCalls.findIndex((c) => c.startsWith('s3 '));
+    expect(reads[1]).toBeLessThan(firstBucketCall);
+    expect(fs.existsSync(verifierRan)).toBe(true);
+  });
+});
+
+describe('publish-archive.sh: the capture it publishes is recorded and proved at the edge', () => {
+  it('records the identity after the bucket checks and before the invalidation, and hands it to the edge proof', () => {
+    // Defect caught: an edge proof that passes on whatever capture the bucket
+    // happens to hold, so a stale capture, or one the cache still serves, reads
+    // as published.
+    const res = runPublish(['--target', 'staging'], { listing: HEALTHY });
+    expect(res.status, res.stderr).toBe(0);
+    const sha = expectedIdentity(mirror);
+    expect(res.uploadedIdentity).toEqual([`capture ${sha}`, 'files 2', `crawl-generated ${CRAWL_GENERATED}`]);
+    const cp = res.awsCalls.findIndex((c) => c.startsWith('s3 cp'));
+    expect(res.awsCalls[cp]).toMatch(/ s3:\/\/footbag-archive-stub\/_capture\/identity\.txt /);
+    expect(cp).toBeGreaterThan(res.awsCalls.findIndex((c) => c.startsWith('s3 sync')));
+    expect(cp).toBeGreaterThan(res.awsCalls.map((c) => c.startsWith('s3 ls')).lastIndexOf(true));
+    expect(cp).toBeLessThan(res.awsCalls.findIndex((c) => c.startsWith('cloudfront create-invalidation')));
+    expect(res.edgeCalls[0]).toContain(`--expect-capture ${sha}`);
+  });
+
+  it('changes the identity when a file of the capture changes', () => {
+    // Defect caught: an identity that does not follow the bytes, so a refreshed
+    // capture and the stale one it replaced prove as the same thing.
+    const changed = mirrorWithTransient(transientList([]));
+    fs.appendFileSync(path.join(changed, 'www.footbag.org', 'index.html'), '<!-- revisited -->\n');
+    const res = runPublish(['--target', 'staging', '--mirror-root', changed], { listing: HEALTHY });
+    expect(res.status, res.stderr).toBe(0);
+    expect(expectedIdentity(changed)).not.toBe(expectedIdentity(mirror));
+    expect(res.uploadedIdentity[0]).toBe(`capture ${expectedIdentity(changed)}`);
+
+    // A file moved to another directory, bytes and time unchanged, is another
+    // key the archive serves, so the identity must change with it.
+    const moved = mirrorWithTransient(transientList([]));
+    const www = path.join(moved, 'www.footbag.org');
+    fs.mkdirSync(path.join(www, 'gallery'));
+    for (const name of ['photo.jpg', 'photo.jpg.sanitized']) {
+      fs.renameSync(path.join(www, name), path.join(www, 'gallery', name));
+    }
+    const res2 = runPublish(['--target', 'staging', '--mirror-root', moved], { listing: HEALTHY });
+    expect(res2.status, res2.stderr).toBe(0);
+    expect(expectedIdentity(moved)).not.toBe(expectedIdentity(mirror));
+    expect(res2.uploadedIdentity[0]).toBe(`capture ${expectedIdentity(moved)}`);
+  });
+
+  it('never removes the identity record as a stale key, and keeps it out of the sync', () => {
+    // Defect caught: the record deleted by the publish's own reconciliation or
+    // --delete, so the edge proof always finds it missing.
+    const res = runPublish(['--target', 'staging'], { listing: [...HEALTHY, ls('_capture/identity.txt')] });
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.awsCalls.filter((c) => c.startsWith('s3 rm'))).toEqual([]);
+    expect(res.awsCalls.find((c) => c.startsWith('s3 sync'))).toContain('--exclude _capture/*');
+  });
+
+  it('withholds the invalidation when the identity cannot be recorded', () => {
+    // Defect caught: an invalidation over a bucket whose record names the
+    // previous capture, so the edge proof fails a good publish or, worse,
+    // passes a stale one.
+    const res = runPublish(['--target', 'staging'], { listing: HEALTHY, cpFails: awsFailure('AccessDenied', 'PutObject') });
+    expect(res.status).toBe(1);
+    expect(listed(res.stderr, 'Errors')).toMatch(/capture identity could not be recorded.*NOT invalidating/);
+    expect(invalidated(res.awsCalls)).toBe(false);
+    expect(res.edgeCalls).toEqual([]);
+  });
+
+  it('shows the identity a dry run would record, and records nothing', () => {
+    const res = runPublish(['--target', 'staging', '--dry-run'], { listing: HEALTHY });
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).toContain(`Capture identity: ${expectedIdentity(mirror)} (2 files, crawl generated ${CRAWL_GENERATED})`);
+    expect(res.awsCalls.filter((c) => c.startsWith('s3 cp'))).toEqual([]);
   });
 });
 

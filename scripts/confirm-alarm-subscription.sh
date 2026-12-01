@@ -86,12 +86,20 @@ while [[ $# -gt 0 ]]; do
 done
 
 require_target "$TARGET" staging production || exit 2
+if [[ "$ASSUME_YES" == "yes" && "$TARGET" == "production" ]]; then
+  echo "ERROR: --yes does not carry a production change; it asks at the terminal every time." >&2
+  exit 2
+fi
 
 AWS_BIN="${FOOTBAG_AWS_BIN:-aws}"
 [[ -n "${FOOTBAG_AWS_BIN:-}" ]] && echo "NOTE: using a stand-in for the AWS CLI; this run proves nothing about the account." >&2
 
-# The environment's three alarm topics, each with the region it lives in.
-TOPIC_SPECS=("us-east-1 footbag-${TARGET}-alarms" "us-east-1 footbag-${TARGET}-alarms-critical" "us-west-2 footbag-${TARGET}-alarms-usw2")
+# The environment's alarm topics, each with the region it lives in. Production
+# has a fourth, the keyless one the key-disabled and alerting-disabled alarms
+# also publish to, which the application key does not encrypt.
+TOPIC_SPECS=("us-east-1 footbag-${TARGET}-alarms" "us-east-1 footbag-${TARGET}-alarms-critical")
+[[ "$TARGET" == production ]] && TOPIC_SPECS+=("us-east-1 footbag-${TARGET}-alarms-keyless")
+TOPIC_SPECS+=("us-west-2 footbag-${TARGET}-alarms-usw2")
 
 # parse_link <link>: sets TOPIC_ARN, TOKEN, topic_name and region, or PARSE_ERR
 # and returns 1. The link carries the topic and the token as query parameters;
@@ -127,6 +135,12 @@ print(token)
   region="$(printf '%s' "$TOPIC_ARN" | cut -d: -f4)"
   case "$topic_name" in
     "footbag-${TARGET}-alarms" | "footbag-${TARGET}-alarms-critical") ;;
+    "footbag-production-alarms-keyless")
+      if [[ "$region" != "us-east-1" ]]; then
+        PARSE_ERR="the link names production's keyless alarm topic in ${region}, where it does not live."
+        return 1
+      fi
+      ;;
     "footbag-${TARGET}-alarms-usw2")
       if [[ "$region" != "us-west-2" ]]; then
         PARSE_ERR="the link names ${TARGET}'s us-west-2 alarm topic in ${region}, where it does not live."

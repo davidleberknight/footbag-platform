@@ -102,6 +102,12 @@ while (( $# )); do
   esac
 done
 
+# One closing report from here on: every refusal, the apply and the read-back
+# are listed once at the end. Sourced after the usage checks, so they keep their
+# plain exits; the library owns the exit and signal traps.
+# shellcheck source=lib/closing-report.sh
+source "${REPO_ROOT}/scripts/lib/closing-report.sh"
+
 if [[ "$AWS_BIN" != "aws" ]]; then
   echo "== NOTE: the AWS binary is stubbed for this run; it proves nothing" >&2
   echo "    about the account." >&2
@@ -111,15 +117,15 @@ fi
 
 aws_profile_use "$FOOTBAG_OPERATOR_PROFILE" \
   "Widening the staging runtime role's trust is refused to the job role, which is denied every write to the role it assumes." \
-  || exit 1
-aws_identity_require_direct_user "$FOOTBAG_OPERATOR_USER" || exit 1
+  || cr_die "the operator identity could not be settled; nothing done"
+aws_identity_require_direct_user "$FOOTBAG_OPERATOR_USER" \
+  || cr_die "this run is not acting as the ${FOOTBAG_OPERATOR_USER} user; nothing done"
 
 # Taken from the proved ARN rather than read back separately, so the account the
 # role ARN names is definitionally the account this run authenticated against.
 ACCOUNT_ID="$(printf '%s' "$AWS_IDENTITY_ARN" | cut -d: -f5)"
 if [[ ! "$ACCOUNT_ID" =~ ^[0-9]{12}$ ]]; then
-  echo "ERROR: could not read an account id out of ${AWS_IDENTITY_ARN}." >&2
-  exit 1
+  cr_die "could not read an account id out of ${AWS_IDENTITY_ARN}."
 fi
 DEV_TESTER_ROLE_ARN="arn:aws:iam::${ACCOUNT_ID}:role/${FOOTBAG_DEV_TESTER_ROLE}"
 
@@ -149,13 +155,14 @@ if trust_names_the_role; then
   echo ""
   echo "Already wired: ${RUNTIME_ROLE} trusts ${FOOTBAG_DEV_TESTER_ROLE}."
   echo "Nothing to do."
-  exit 0
+  cr_proved "${RUNTIME_ROLE} already trusts ${DEV_TESTER_ROLE_ARN}, read from AWS"
+  cr_finish
 fi
 
 # ── The principal has to exist before anything names it ──────────────────────
 
 if ! "$AWS_BIN" iam get-role --role-name "$FOOTBAG_DEV_TESTER_ROLE" >/dev/null 2>&1; then
-  echo "ERROR: there is no IAM role named ${FOOTBAG_DEV_TESTER_ROLE} in account ${ACCOUNT_ID}." >&2
+  cr_error "there is no IAM role named ${FOOTBAG_DEV_TESTER_ROLE} in account ${ACCOUNT_ID}."
   echo "" >&2
   echo "       AWS rejects a trust policy naming a principal that does not" >&2
   echo "       exist, so writing the value now would not fail here: it would" >&2
@@ -174,11 +181,11 @@ echo "    the job role exists, so a trust policy may name it"
 # ── The values file ──────────────────────────────────────────────────────────
 
 # Resolved rather than the link: each environment's values file is a symlink
-# into the maintainers' private operations checkout, and the write below goes
-# through it with `cat >` so the link survives.
+# into the maintainers' private operations checkout, and the write below
+# replaces the resolved file atomically, so the link survives.
 TFVARS_LINK="${TFVARS_OVERRIDE:-${REPO_ROOT}/terraform/staging/terraform.tfvars}"
 if [[ ! -e "$TFVARS_LINK" ]]; then
-  echo "ERROR: ${TFVARS_LINK} does not exist." >&2
+  cr_error "${TFVARS_LINK} does not exist."
   echo "       Staging's values file is a symlink into the private operations" >&2
   echo "       checkout, which is a prerequisite for operations work rather" >&2
   echo "       than a convenience. Nothing done." >&2
@@ -186,14 +193,12 @@ if [[ ! -e "$TFVARS_LINK" ]]; then
 fi
 TFVARS_PATH="$(readlink -f "$TFVARS_LINK")"
 if [[ -z "$TFVARS_PATH" || ! -f "$TFVARS_PATH" ]]; then
-  echo "ERROR: ${TFVARS_LINK} does not resolve to a file (dangling symlink)." >&2
-  echo "       Nothing done." >&2
-  exit 1
+  cr_die "${TFVARS_LINK} does not resolve to a file (dangling symlink). Nothing done."
 fi
 case "$TFVARS_PATH" in
   "$REPO_ROOT"/*)
     if ! git -C "$REPO_ROOT" check-ignore -q "$TFVARS_PATH" 2>/dev/null; then
-      echo "ERROR: ${TFVARS_PATH} is inside this repository and git does not ignore it." >&2
+      cr_error "${TFVARS_PATH} is inside this repository and git does not ignore it."
       echo "       The values file carries operator CIDR ranges; writing it where" >&2
       echo "       git can pick it up is how those get committed. Nothing done." >&2
       exit 1
@@ -202,7 +207,7 @@ case "$TFVARS_PATH" in
 esac
 
 if ! grep -qE "^[[:space:]]*#?[[:space:]]*${TFVAR_NAME}[[:space:]]*=" "$TFVARS_PATH"; then
-  echo "ERROR: no ${TFVAR_NAME} assignment in ${TFVARS_LINK}, commented or otherwise." >&2
+  cr_error "no ${TFVAR_NAME} assignment in ${TFVARS_LINK}, commented or otherwise."
   echo "       Add one rather than letting this script invent the line: a value" >&2
   echo "       written into a file whose shape was guessed is how a tree comes" >&2
   echo "       to carry something nobody declared. Nothing done." >&2
@@ -218,7 +223,7 @@ cleanup() {
     rm -f -- "$TFVARS_TMP"
   fi
 }
-trap cleanup EXIT INT TERM
+cr_cleanup cleanup
 
 if [[ "$CURRENT_VALUE" == "$DEV_TESTER_ROLE_ARN" ]]; then
   echo "    values file already carries the ARN; it has not been applied yet"
@@ -240,7 +245,7 @@ else
   echo ""
   echo "The one line this changes in ${TFVARS_LINK}:"
   echo ""
-  diff -u "$TFVARS_PATH" "$TFVARS_TMP" || true
+  diff -u "$TFVARS_PATH" "$TFVARS_TMP" || [[ $? == 1 ]]
   echo ""
 fi
 
@@ -249,12 +254,11 @@ echo "set, apply the staging tree, and then read ${RUNTIME_ROLE}'s trust policy"
 echo "back and refuse to report success unless it names ${FOOTBAG_DEV_TESTER_ROLE}."
 echo ""
 if ! confirm_from_tty "Type 'APPLY' to wire staging's runtime trust: " "APPLY"; then
-  echo "Not confirmed; nothing was changed." >&2
-  exit 1
+  cr_die "Not confirmed; nothing was changed."
 fi
 
 if [[ -n "$TFVARS_TMP" ]]; then
-  cat "$TFVARS_TMP" > "$TFVARS_PATH"
+  tfvars_replace "$TFVARS_PATH" < "$TFVARS_TMP"
   echo "== ${TFVAR_NAME} written"
 fi
 
@@ -264,8 +268,8 @@ fi
 # than resolving one of its own.
 echo "== Applying the staging tree"
 if ! bash "$APPLY_CMD" --target staging; then
-  echo "ERROR: the staging apply did not complete, so the trust policy is" >&2
-  echo "       whatever the apply left it as. The values file now carries the" >&2
+  cr_error "the staging apply did not complete, so the trust policy is whatever the apply left it as"
+  echo "       The values file now carries the" >&2
   echo "       ARN, which is correct and is not the problem: re-run this to" >&2
   echo "       pick up where it stopped." >&2
   exit 1
@@ -278,7 +282,7 @@ fi
 # trusting that one.
 echo "== Reading the trust policy back"
 if ! trust_names_the_role; then
-  echo "ERROR: ${RUNTIME_ROLE} still does not trust ${DEV_TESTER_ROLE_ARN}." >&2
+  cr_error "${RUNTIME_ROLE} still does not trust ${DEV_TESTER_ROLE_ARN}."
   echo "" >&2
   echo "       The apply reported success, so what it applied did not carry" >&2
   echo "       this principal. The likeliest cause is that the plan read a" >&2
@@ -296,4 +300,6 @@ echo "that resolves. Proving it end to end is a separate run, at that dev-and-te
 echo "own workstation:"
 echo ""
 echo "  bash scripts/setup-operator-workstation.sh --target staging --check"
-exit 0
+cr_proved "${RUNTIME_ROLE} trusts ${DEV_TESTER_ROLE_ARN}, read back from AWS after the apply"
+cr_unproved "a dev-and-tester's own chain end to end: that is their workstation's --check"
+cr_finish

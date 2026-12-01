@@ -36,11 +36,13 @@
 #
 # Activation targets production only: the config loader refuses the live
 # payment SDK below production, so staging never activates and never holds a
-# Stripe key. The key mode follows the production-live marker: a test-mode
-# key (sk_test_) is valid only while the marker reads pre-live (the
-# pre-cutover test-mode exercise); the live key (sk_live_) takes over from
-# the live canary onward, and the runtime refuses a mismatched key at first
-# use. The webhook secret must be a real whsec_ value; the stub adapter's
+# Stripe key. The server key is a restricted key (rk_) scoped to the calls the
+# service makes, as Stripe advises; a standard secret key (sk_) is still
+# accepted. The key mode follows the production-live marker: a test-mode
+# key (rk_test_ or sk_test_) is valid only while the marker reads pre-live (the
+# pre-cutover test-mode exercise); the live key (rk_live_ or sk_live_) takes
+# over from the live canary onward, and the runtime refuses a mismatched key
+# at first use. The webhook secret must be a real whsec_ value; the stub adapter's
 # whsec_stub prefix is rejected. A live key is refused while the
 # CloudFront-to-origin hop is not https-only, read from the live distribution
 # (lib/origin-tls.sh), because real money must not cross a plaintext hop.
@@ -105,7 +107,10 @@
 #   script's own constants, then diffing the registered events back against
 #   REQUIRED_WEBHOOK_EVENTS. It refuses if any enabled endpoint already exists,
 #   because Stripe delivers every event to every enabled destination. Activation
-#   only; rotation rolls an existing endpoint's secret and still pauses.
+#   only; rotation rolls an existing endpoint's secret and still pauses. A
+#   restricted server key carries no webhook permission, so with one the run
+#   asks for the vault's standard secret key of the same mode for the endpoint
+#   calls alone; that key is never stored.
 #
 #   --replace-key allows activation to overwrite a Stripe API key parameter that
 #   already holds a different real key. Without it, activation refuses: the
@@ -141,6 +146,8 @@ ENV_FILE_OVERRIDE=""
 HOST_ENV_SHA_AT_READ=""
 DRY_RUN=0
 REPLACE_KEY=0
+# Set once --replace-key has actually replaced a key already in service.
+KEY_REPLACED=0
 CREATE_ENDPOINT=0
 MODE="activate"
 HOST_ENV_PATH="/srv/footbag/env"
@@ -166,10 +173,32 @@ print_endpoint_requirements() {
   done
 }
 
+# endpoint_setup_key_check <setup-key> <server-key>
+# A restricted server key carries only the permissions the running service
+# uses, and creating a webhook endpoint is not one of them, so a restricted key
+# is paired with the vault's standard secret key for this one step. Refuses a
+# setup key that is not a standard secret key, or that is live where the server
+# key is test or the other way round: an endpoint made in the other mode's
+# account never receives this environment's events.
+endpoint_setup_key_check() {
+  local setup="$1" server="$2" setup_mode server_mode
+  if [[ "$setup" != sk_live_* && "$setup" != sk_test_* ]]; then
+    echo "ERROR: the endpoint setup key must be a standard secret key (sk_live_ or sk_test_)." >&2
+    return 1
+  fi
+  setup_mode=test; [[ "$setup" == sk_live_* ]] && setup_mode=live
+  server_mode=test; [[ "$server" == ?k_live_* ]] && server_mode=live
+  if [[ "$setup_mode" != "$server_mode" ]]; then
+    echo "ERROR: the endpoint setup key and the server key must both be live or both be test." >&2
+    return 1
+  fi
+}
+
 # Creates the webhook endpoint through the Stripe API and leaves its signing
-# secret in WEBHOOK_SECRET. Reads STRIPE_KEY, which the caller has already
-# prompted for, and never writes it to a file or an argument list: curl takes it
-# from a mode-0600 config file that is shredded on every exit path.
+# secret in WEBHOOK_SECRET. Reads ENDPOINT_KEY, which the caller has set from the
+# server key or, for a restricted server key, from the setup key prompt, and
+# never writes it to a file or an argument list: curl takes it from a mode-0600
+# config file that is shredded on every exit path.
 #
 # Everything it sends is derived rather than restated. The URL is the target's
 # own distribution name from its terraform output: the webhook is registered
@@ -206,7 +235,7 @@ create_endpoint_via_api() {
   ENDPOINT_WORK="$work"
   # Shredded here rather than by the caller's trap: the curl config holds the key.
   local cleanup_work='find "$work" -type f -exec shred -u {} + 2>/dev/null || true; rm -rf "$work"'
-  printf 'user = "%s:"\n' "$STRIPE_KEY" > "$work/curlrc"
+  printf 'user = "%s:"\n' "$ENDPOINT_KEY" > "$work/curlrc"
 
   # Stripe delivers every event to every enabled destination, so a second one
   # silently takes a copy of all live traffic. Listing first costs one call.
@@ -468,7 +497,7 @@ if (( DRY_RUN )); then
       echo ""
       echo "Would run, in order:"
       echo "  1. Prompt (silent) for the Stripe secret API key"
-      echo "     (sk_test_ while the production-live marker reads pre-live; sk_live_ from the canary on)"
+      echo "     (rk_test_ or sk_test_ while the production-live marker reads pre-live; rk_live_ or sk_live_ from the canary on)"
       if [[ "$CREATE_ENDPOINT" == "1" ]]; then
         echo "  2. Create the webhook endpoint through the Stripe API with that key, refusing if"
         echo "     one is already enabled, and diff its events against the dispatcher's list."
@@ -552,6 +581,7 @@ fi
 # new webhook secret; complete needs neither (it clears one env line).
 # -----------------------------------------------------------------------------
 STRIPE_KEY=""
+ENDPOINT_KEY=""
 WEBHOOK_SECRET=""
 if [[ -n "$ENV_FILE_OVERRIDE" ]]; then
   if [[ ! -f "$ENV_FILE_OVERRIDE" ]]; then
@@ -624,14 +654,9 @@ else
     exit 1
   fi
   if [[ "$MODE" == "activate" ]]; then
-    if [[ "$TARGET" == "production" ]]; then
-      echo "This activates LIVE Stripe payments on production."
-      if ! confirm_from_tty "Type 'APPLY' to continue: " "APPLY"; then
-        echo ""
-        echo "Aborted: confirmation phrase not entered." >&2
-        exit 1
-      fi
-    fi
+    # The confirmation that names live or test money comes after the paste,
+    # where the pasted key's own prefix decides which it is.
+    printf '%s\n' "Paste a restricted key (rk_live_, or rk_test_ made in the Stripe sandbox) created under Developers, API keys, Create restricted key, with the permission set the runbook's Stripe steps list." > /dev/tty
     printf "Stripe secret API key (input hidden): " > /dev/tty
     read -rs STRIPE_KEY < /dev/tty
     echo "" > /dev/tty
@@ -650,11 +675,16 @@ else
 fi
 
 if [[ "$MODE" == "activate" ]]; then
-  if [[ "$STRIPE_KEY" != sk_live_* && "$STRIPE_KEY" != sk_test_* ]]; then
-    echo "ERROR: Stripe secret keys start with sk_live_ or sk_test_." >&2
-    exit 1
-  fi
-  if [[ "$TARGET" == "production" && "$STRIPE_KEY" == sk_test_* ]]; then
+  # Stripe's guidance is a restricted key scoped to the calls the service makes;
+  # a standard secret key is still accepted.
+  case "$STRIPE_KEY" in
+    rk_live_*|rk_test_*|sk_live_*|sk_test_*) ;;
+    *)
+      echo "ERROR: Stripe server keys start with rk_live_ or rk_test_ (restricted, preferred), or sk_live_ or sk_test_." >&2
+      exit 1
+      ;;
+  esac
+  if [[ "$TARGET" == "production" && ( "$STRIPE_KEY" == sk_test_* || "$STRIPE_KEY" == rk_test_* ) ]]; then
     echo "NOTICE: test-mode key supplied. Production accepts it only while the production-live"
     echo "        marker (/footbag/production/app/production_live) reads pre-live; the runtime"
     echo "        refuses a test key at first payment use once the marker flips at go-live."
@@ -664,7 +694,7 @@ if [[ "$MODE" == "activate" ]]; then
   # here, straight after the key is read and before anything is written or the
   # operator is sent to the Dashboard. The synthetic env-file mode reaches no AWS
   # and is not gated.
-  if [[ "$TARGET" == "production" && "$STRIPE_KEY" == sk_live_* && -z "$ENV_FILE_OVERRIDE" ]]; then
+  if [[ "$TARGET" == "production" && ( "$STRIPE_KEY" == sk_live_* || "$STRIPE_KEY" == rk_live_* ) && -z "$ENV_FILE_OVERRIDE" ]]; then
     _ap_repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
     # shellcheck source=lib/origin-tls.sh
     source "$_ap_repo_root/scripts/lib/origin-tls.sh"
@@ -672,6 +702,20 @@ if [[ "$MODE" == "activate" ]]; then
       origin_hop_refusal "install a live Stripe key"
       exit 1
     fi
+  fi
+fi
+
+# Production confirms what the pasted key will do, read from its prefix, so a
+# test key is never confirmed as live money and a live key never as a test.
+if [[ "$MODE" == "activate" && "$TARGET" == "production" && -z "$ENV_FILE_OVERRIDE" ]]; then
+  case "$STRIPE_KEY" in
+    *_live_*) echo "This activates LIVE Stripe payments on production: the pasted key is a live key (${STRIPE_KEY:0:8}), so payments take real money." ;;
+    *)        echo "This activates Stripe TEST-mode payments on production: the pasted key is a test key (${STRIPE_KEY:0:8}), so no money moves." ;;
+  esac
+  if ! confirm_from_tty "Type 'APPLY' to continue: " "APPLY"; then
+    echo ""
+    echo "Aborted: confirmation phrase not entered." >&2
+    exit 1
   fi
 fi
 
@@ -683,59 +727,10 @@ fi
 # previous value. So both secrets are written together, after every check has
 # passed.
 
-# Step 2: the endpoint and its signing secret. Activation creates the endpoint;
-# rotation rolls its signing secret. Completion supplies no secret and skips this.
-#
-# --create-endpoint does it through the Stripe API instead of pausing for a human
-# in the Dashboard, using the key already read above. That matters for more than
-# convenience: the manual path requires the operator to reveal a live signing
-# secret on one screen and retype it into another, so the secret exists in a
-# clipboard and a scrollback for no reason. Created here, it goes from Stripe's
-# response straight into the variable this script installs from, and is never
-# displayed at all. The event set comes from REQUIRED_WEBHOOK_EVENTS below and is
-# diffed back against it, so the endpoint cannot subscribe to a near-miss of the
-# dispatcher's list.
-#
-# The manual pause stays the default, because an operator part-way through a
-# Dashboard setup should not have the ground moved under them.
-if [[ "$MODE" == "activate" && "$CREATE_ENDPOINT" == "1" && -z "$ENV_FILE_OVERRIDE" ]]; then
-  echo ""
-  echo "Creating the webhook endpoint through the Stripe API..."
-  create_endpoint_via_api || exit 1
-elif [[ ( "$MODE" == "activate" || "$MODE" == "rotate" ) && -z "$ENV_FILE_OVERRIDE" ]]; then
-  echo ""
-  if [[ "$MODE" == "activate" ]]; then
-    echo "Now create the webhook endpoint in the Stripe Dashboard:"
-    print_endpoint_requirements
-  else
-    echo "Now roll the endpoint's signing secret in the Stripe Dashboard"
-    echo "(Developers > Webhooks > the endpoint > Roll secret), keeping it"
-    echo "subscribed to:"
-    print_endpoint_requirements
-  fi
-  echo "Then copy the endpoint's signing secret (whsec_...)."
-  echo ""
-  # From the terminal, not stdin, for the reason given at the key prompt above.
-  printf "Webhook signing secret (input hidden): " > /dev/tty
-  read -rs WEBHOOK_SECRET < /dev/tty
-  echo "" > /dev/tty
-fi
-
-# Only the modes that install a secret validate its shape. Completion and
-# deactivation supply none: they remove lines and reset parameters.
-if [[ "$MODE" != "complete" && "$MODE" != "deactivate" ]]; then
-  if [[ "$WEBHOOK_SECRET" != whsec_* ]]; then
-    echo "ERROR: webhook signing secrets start with whsec_." >&2
-    exit 1
-  fi
-  if [[ "$WEBHOOK_SECRET" == whsec_stub* ]]; then
-    echo "ERROR: whsec_stub is the stub adapter's placeholder; supply the real Dashboard signing secret." >&2
-    exit 1
-  fi
-fi
-
 # -----------------------------------------------------------------------------
-# Step 3: fetch the host env file (or use the local override), rewrite it.
+# Before step 2: read the host env file (or use the local override) and run its
+# refusals, so a refusal stops the run before anything is created at Stripe.
+# The rewrite is step 3.
 # -----------------------------------------------------------------------------
 # The env-file copies made below are destroyed by payments_cleanup, registered
 # with the closing-report library before the first secret was read.
@@ -773,6 +768,77 @@ env_value() {
 }
 CURRENT_WS="$(env_value STRIPE_WEBHOOK_SECRET)"
 PREVIOUS_WS="$(env_value STRIPE_WEBHOOK_SECRET_PREVIOUS)"
+
+# Step 2: the endpoint and its signing secret. Activation creates the endpoint;
+# rotation rolls its signing secret. Completion supplies no secret and skips this.
+#
+# --create-endpoint does it through the Stripe API instead of pausing for a human
+# in the Dashboard, using the key already read above. That matters for more than
+# convenience: the manual path requires the operator to reveal a live signing
+# secret on one screen and retype it into another, so the secret exists in a
+# clipboard and a scrollback for no reason. Created here, it goes from Stripe's
+# response straight into the variable this script installs from, and is never
+# displayed at all. The event set comes from REQUIRED_WEBHOOK_EVENTS below and is
+# diffed back against it, so the endpoint cannot subscribe to a near-miss of the
+# dispatcher's list.
+#
+# The manual pause stays the default, because an operator part-way through a
+# Dashboard setup should not have the ground moved under them.
+if [[ "$MODE" == "activate" && "$CREATE_ENDPOINT" == "1" && -z "$ENV_FILE_OVERRIDE" ]]; then
+  # A created endpoint's secret can never equal one already in service, so the
+  # refusal below would always fire after the create; it fires here instead.
+  if [[ -n "$CURRENT_WS" ]]; then
+    echo "ERROR: STRIPE_WEBHOOK_SECRET is already set to a different value; plain activation will not overwrite it." >&2
+    echo "To change the signing secret, run a two-step roll: --rotate-webhook-secret now," >&2
+    echo "then --complete-webhook-rotation once every delivery signs with the new secret." >&2
+    exit 1
+  fi
+  if [[ "$STRIPE_KEY" == rk_* ]]; then
+    echo ""
+    echo "The server key is restricted, so it cannot create the webhook endpoint."
+    printf 'Stripe standard secret key for the endpoint setup only (from the credential vault; used for this step and never stored; input hidden): ' > /dev/tty
+    read -rs ENDPOINT_KEY < /dev/tty
+    echo "" > /dev/tty
+    endpoint_setup_key_check "$ENDPOINT_KEY" "$STRIPE_KEY" || exit 1
+  else
+    ENDPOINT_KEY="$STRIPE_KEY"
+  fi
+  echo ""
+  echo "Creating the webhook endpoint through the Stripe API..."
+  create_endpoint_via_api || exit 1
+  ENDPOINT_KEY=""
+elif [[ ( "$MODE" == "activate" || "$MODE" == "rotate" ) && -z "$ENV_FILE_OVERRIDE" ]]; then
+  echo ""
+  if [[ "$MODE" == "activate" ]]; then
+    echo "Now create the webhook endpoint in the Stripe Dashboard:"
+    print_endpoint_requirements
+  else
+    echo "Now roll the endpoint's signing secret in the Stripe Dashboard"
+    echo "(Developers > Webhooks > the endpoint > Roll secret), leaving the old secret"
+    echo "valid for an overlap, and keeping the endpoint"
+    echo "subscribed to:"
+    print_endpoint_requirements
+  fi
+  echo "Then copy the endpoint's signing secret (whsec_...)."
+  echo ""
+  # From the terminal, not stdin, for the reason given at the key prompt above.
+  printf "Webhook signing secret (input hidden): " > /dev/tty
+  read -rs WEBHOOK_SECRET < /dev/tty
+  echo "" > /dev/tty
+fi
+
+# Only the modes that install a secret validate its shape. Completion and
+# deactivation supply none: they remove lines and reset parameters.
+if [[ "$MODE" != "complete" && "$MODE" != "deactivate" ]]; then
+  if [[ "$WEBHOOK_SECRET" != whsec_* ]]; then
+    echo "ERROR: webhook signing secrets start with whsec_." >&2
+    exit 1
+  fi
+  if [[ "$WEBHOOK_SECRET" == whsec_stub* ]]; then
+    echo "ERROR: whsec_stub is the stub adapter's placeholder; supply the real Dashboard signing secret." >&2
+    exit 1
+  fi
+fi
 
 case "$MODE" in
   activate)
@@ -890,6 +956,7 @@ if [[ -z "$ENV_FILE_OVERRIDE" ]]; then
       if [[ -n "$CURRENT_KEY" && "$CURRENT_KEY" != TODO-* && "$CURRENT_KEY" != "$STRIPE_KEY" ]]; then
         if (( REPLACE_KEY )); then
           echo "  --replace-key given: replacing the existing Stripe API key."
+          KEY_REPLACED=1
         else
           echo "ERROR: $SSM_PARAM already holds a different Stripe API key." >&2
           echo "Activation will not replace it silently: the current value cannot be recovered" >&2
@@ -1016,7 +1083,7 @@ if [[ -n "$ENV_FILE_OVERRIDE" ]]; then
 else
   # Confirmation reads from the terminal, not stdin: stdin is the credential
   # pipe, and a prompt reading from it would swallow what follows the password.
-  if ! confirm_from_tty "Push this change to ${HOST_ENV_PATH} on ${SSH_ALIAS}? (yes/no): " "yes"; then
+  if ! confirm_from_tty "Type APPLY to push this change to ${HOST_ENV_PATH} on ${SSH_ALIAS}: " "APPLY"; then
     echo ""
     cr_error "Aborted: env file not pushed. What Parameter Store already holds is said below."
     # Parameter Store is already written by this point, in every mode that
@@ -1090,7 +1157,23 @@ else
 fi
 
 echo ""
-case "$MODE" in
+# A key replacement is an activation run against a key already in service, and
+# its next steps differ: arming is not its business, and how the new key reaches
+# the running service depends on the key's mode.
+NEXT_STEPS="$MODE"
+if [[ "$MODE" == "activate" ]] && (( KEY_REPLACED )); then
+  NEXT_STEPS="replace-key"
+fi
+case "$NEXT_STEPS" in
+  replace-key)
+    # The adapter re-reads a test key on its own; a live key is cached for the
+    # life of the process.
+    echo "== Stripe API key replaced for $TARGET =="
+    echo ""
+    echo "A test key (rk_test_ or sk_test_) reaches the running service within a"
+    echo "minute, with no restart. A live key is held until the service restarts:"
+    echo "  ./deploy_to_aws.sh --target $TARGET"
+    ;;
   activate)
     echo "== payment credentials provisioned for $TARGET =="
     echo ""
@@ -1117,9 +1200,10 @@ case "$MODE" in
   rotate)
     echo "== webhook signing secret rotated for $TARGET =="
     echo ""
-    echo "Both the new and previous secrets now verify deliveries."
+    echo "After the deploy below, both the new and previous secrets verify deliveries."
     echo "Next steps:"
-    echo "  1. Deploy / restart: ./deploy_to_aws.sh"
+    echo "  1. Deploy, so the running service loads the new secret; it reads the"
+    echo "     secret only when it starts: ./deploy_to_aws.sh --target $TARGET"
     echo "  2. Confirm webhook deliveries succeed under the new secret."
     echo "  3. Once every delivery signs with the new secret, close the window:"
     echo "     scripts/activate-payments.sh --target $TARGET --complete-webhook-rotation"
@@ -1127,8 +1211,9 @@ case "$MODE" in
   complete)
     echo "== webhook-secret rotation completed for $TARGET =="
     echo ""
-    echo "STRIPE_WEBHOOK_SECRET_PREVIOUS is cleared; only the current secret verifies."
-    echo "Next step: deploy / restart: ./deploy_to_aws.sh"
+    echo "STRIPE_WEBHOOK_SECRET_PREVIOUS is cleared; after the deploy below, only the current secret verifies."
+    echo "Next step: deploy, so the running service stops accepting the old secret:"
+    echo "  ./deploy_to_aws.sh --target $TARGET"
     ;;
   deactivate)
     echo "== payment credentials removed from $TARGET =="

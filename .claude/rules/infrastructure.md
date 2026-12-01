@@ -96,7 +96,15 @@ with a stated reason in a comment, in the tree that lacks the resource, and the
 reason says how the production-only behaviour is proved before go-live: on
 staging where a staging-side trigger exists (a staging-origin call reaches every
 account-wide trail, detector and analyzer), otherwise on production before any
-DNS change, otherwise the go-live verification step that first proves it. An
+DNS change, otherwise the go-live verification step that first proves it. The
+assertion names what it covers on a line of its own, `# Parity: production only:
+<type>.<name>, ...` (`<type>.*` for every resource of a type, `rule <id>` for a
+replication rule, `Sid <sid>` for a policy statement), and
+`scripts/ci/check_terraform_parity.sh` fails any one-sided item no such line
+names. A block both trees declare matches attribute for attribute; each
+legitimate difference is named on its own line, `# Parity: differs:
+<type>.<name> <attribute>: <reason>`, and the gate fails any other. A production metric filter keyed on a message production logs below warn
+carries `# Below production log level:` and its reason. An
 account property that belongs to no environment (a control, detector or
 analyzer) lives in `terraform/shared`, which holds no notification path; what
 routes its output to a person is declared in each environment tree against that

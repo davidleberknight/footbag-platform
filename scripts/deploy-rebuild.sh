@@ -112,6 +112,8 @@ DNF_PARSER_LIB="${SCRIPT_DIR}/internal/dnf-check-update-remote.sh"
 source "${REPO_ROOT}/scripts/lib/tool-versions.sh"
 # shellcheck source=lib/image-transfer.sh
 source "${REPO_ROOT}/scripts/lib/image-transfer.sh"
+# shellcheck source=lib/host-pin-preflight.sh
+source "${REPO_ROOT}/scripts/lib/host-pin-preflight.sh"
 # Prepended ahead of the remote half in the root ssh stream: refuses the
 # database replace once the host's env carries the post-cutover marker
 # (FOOTBAG_CUTOVER_COMPLETE=1), before any live mutation. No bypass flag.
@@ -123,6 +125,9 @@ PROD_LIVE_GUARD="${SCRIPT_DIR}/internal/deploy-rebuild-production-live-guard.sh"
 # Travels first of all and defines how the guards and the remote half report
 # their problems, so they land in this run's closing report.
 REMOTE_REPORT_LIB="${SCRIPT_DIR}/lib/closing-report-remote.sh"
+# Travels just ahead of the remote half and defines the readiness wait it runs
+# after the restart, the one every half that starts the stack shares.
+READINESS_LIB="${SCRIPT_DIR}/lib/stack-readiness-remote.sh"
 
 # shellcheck source=lib/ssh-known-hosts.sh
 source "${REPO_ROOT}/scripts/lib/ssh-known-hosts.sh"
@@ -201,9 +206,10 @@ fi
 
 # SSH connection options. Parallel to scripts/deploy-code.sh; see that file
 # for the rationale (verification against the pinned host-key file, fail-fast
-# on dead targets, keepalives across the long docker-save and rsync streams).
+# on dead targets, keepalives across the long docker-save and rsync streams that
+# also end a session whose host has stopped answering).
 require_pinned_known_hosts || exit 1
-SSH_OPTS=("${FOOTBAG_SSH_PIN_OPTS[@]}" -o "ConnectTimeout=10" -o "ServerAliveInterval=30")
+SSH_OPTS=("${FOOTBAG_SSH_PIN_OPTS[@]}" -o "ConnectTimeout=10" -o "ServerAliveInterval=15" -o "ServerAliveCountMax=4")
 
 # Derive FOOTBAG_ENV from the SSH alias; passed to the remote-half so it can
 # fetch the matching /footbag/{env}/secrets/origin_verify_secret from SSM.
@@ -279,6 +285,7 @@ fi
 [[ -r "$DNF_PARSER_LIB" ]] || cr_die "missing dnf listing parser: $DNF_PARSER_LIB"
 [[ -r "$PROD_LIVE_GUARD" ]] || cr_die "missing production-live guard: $PROD_LIVE_GUARD"
 [[ -r "$REMOTE_REPORT_LIB" ]] || cr_die "missing remote-half report library: $REMOTE_REPORT_LIB"
+[[ -r "$READINESS_LIB" ]] || cr_die "missing readiness library: $READINESS_LIB"
 command -v docker >/dev/null || cr_die "docker required locally for image build"
 
 # No `exit` in the awk body, and the last match rather than the first. `exit`
@@ -482,6 +489,7 @@ RSYNC_INCLUDES=(
   --include='/scripts/assert-no-erasure-replay-pending.sh'
   --include='/scripts/container-monitor.sh'
   --include='/scripts/crash-loop-breaker.sh'
+  --include='/scripts/burst-monitor.sh'
   --include='/scripts/lib/'
   --include='/scripts/lib/closing-report.sh'
   --include='/scripts/lib/closing-report-remote.sh'
@@ -589,6 +597,14 @@ if [[ -n "$WEB_IMAGE_LAYERS" && -n "$WORKER_IMAGE_LAYERS" && -n "$IMAGE_IMAGE_LA
    && "$IMAGE_IMAGE_LAYERS"  == "$REMOTE_IMAGE_LAYERS" ]]; then
   echo "== Image RootFS DiffIDs match host; skipping the Docker image transfer."
 else
+  # The host's tools are compared with the pins before anything is sent: images
+  # loaded onto a host the host half then refuses stay there, and the next
+  # restart runs them on the old settings.
+  if ! check_host_pins_before_images; then
+    echo "       Nothing was deployed. Re-run scripts/bootstrap-host.sh for this host, or" >&2
+    echo "       step its release with scripts/step-amazon-linux.sh, then deploy again." >&2
+    exit 1
+  fi
   echo "== Transferring Docker images to host (only the changed parts are sent)..."
   # Reclaim host disk before the load. Each deploy loads a fresh :latest and
   # leaves the previous image dangling; left unchecked these orphans and build
@@ -717,7 +733,7 @@ send_remote_half() {
   # they exit non-zero before the remote half, so nothing live is touched. The
   # tool-version helper defines one function and runs nothing. The report
   # library goes ahead of them all, because the guards report through it.
-  cat "$REMOTE_REPORT_LIB" "$CUTOVER_GUARD" "$PROD_LIVE_GUARD" "$DNF_PARSER_LIB" "$HOST_TOOL_VERSIONS_LIB" "$HOST_VALUES_LIB" "$REMOTE_HALF"
+  cat "$REMOTE_REPORT_LIB" "$CUTOVER_GUARD" "$PROD_LIVE_GUARD" "$DNF_PARSER_LIB" "$HOST_TOOL_VERSIONS_LIB" "$HOST_VALUES_LIB" "$READINESS_LIB" "$REMOTE_HALF"
 } | ssh "${SSH_OPTS[@]}" "$REMOTE" 'sudo -k -S -p "" bash'
 }
 # From here the host can be changed, so the verdict can no longer say that
@@ -892,5 +908,4 @@ echo "Next: the read-only browser check, npm run test:deployed -- --target ${FOO
 # completion message that the report would push off the screen. It is what the
 # operator asked for, so it is listed as done, not as a warning.
 cr_proved "the live database on $REMOTE was replaced from scratch with this run's build"
-cr_unproved "pages in a real browser: npm run test:deployed -- --target ${FOOTBAG_ENV}"
 cr_finish

@@ -48,6 +48,7 @@
 #   - push unless the current tree matches the stamp the last passing check
 #     wrote, file by file and delete list included;
 #   - any key under _gate/, which holds the Terraform-owned refusal pages;
+#   - any key under _capture/, which holds the publish's capture identity record;
 #   - a delete of a key that was not pulled, or that a page in the pulled tree
 #     still links to (pages the pull did not bring down are not scanned);
 #   - a whole-bucket sync of any kind: no --delete, no s3 sync;
@@ -193,7 +194,9 @@ fi
 
 sha_of() { sha256sum -- "$1" | cut -d' ' -f1; }
 
-# A key the archive can hold and this script may touch. _gate/ is Terraform's.
+# A key the archive can hold and this script may touch. _gate/ is Terraform's,
+# and _capture/ is the publish's record of what the crawl put in the bucket,
+# which an edit would falsify.
 key_problem() {
   local key="$1"
   case "$key" in
@@ -201,6 +204,7 @@ key_problem() {
     /*) echo "a key with a leading slash" ;;
     */) echo "a directory marker" ;;
     _gate/*) echo "a key under the reserved _gate/ prefix" ;;
+    _capture/*) echo "a key under the reserved _capture/ prefix" ;;
     *$'\t'*|*$'\n'*) echo "a key holding a tab or line break" ;;
     ..|../*|*/..|*/../*|*//*|.|./*|*/.|*/./*) echo "a key with an empty, '.' or '..' segment" ;;
     *) return 1 ;;
@@ -447,7 +451,7 @@ sys.stdout.write("".join(k + "\n" for k in keys))
       if key_problem "$key" >/dev/null; then skipped=$((skipped + 1)); continue; fi
       printf '%s\n' "$key" >> "${WORK_DIR}/selected.txt"
     done < "$BUCKET_KEYS"
-    [[ "$skipped" -gt 0 ]] && echo "Skipped ${skipped} key(s) this script never edits (_gate/, directory markers)."
+    [[ "$skipped" -gt 0 ]] && echo "Skipped ${skipped} key(s) this script never edits (_gate/, _capture/, directory markers)."
   fi
   local total
   total="$(grep -c '' "${WORK_DIR}/selected.txt" || [[ $? == 1 ]])"

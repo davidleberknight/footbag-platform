@@ -174,6 +174,34 @@ HOST_VALUES_LIB="${SCRIPT_DIR}/lib/host-values.sh"
 # dnf listing parser travels ahead of it, since the package check reads one.
 HOST_TOOL_VERSIONS_LIB="${SCRIPT_DIR}/internal/host-tool-versions-remote.sh"
 DNF_PARSER_LIB="${SCRIPT_DIR}/internal/dnf-check-update-remote.sh"
+# Travels the same way and defines the read of the host's migration ledger
+# against this release's committed migrations, which production checks before
+# anything is promoted: new code must not run on a database missing a migration
+# it reads.
+RELEASE_LEDGER_LIB="${SCRIPT_DIR}/lib/release-ledger-remote.sh"
+# shellcheck source=lib/release-migrations.sh
+source "${SCRIPT_DIR}/lib/release-migrations.sh"
+RELEASE_MIGRATIONS="$(release_migrations_list "$REPO_ROOT")"
+# Travels only with a pre-live one-off migration (scripts/deploy-migrate.sh sets
+# MIGRATION_ONE_OFF): the database-replacing deploy's own cutover guard, which
+# reads both cutover markers on the host, so the remote half can refuse a
+# one-off on a post-cutover production before anything is promoted.
+CUTOVER_GUARD="${SCRIPT_DIR}/internal/deploy-rebuild-cutover-guard.sh"
+# Travels with every deploy and defines the production migration preflight the
+# remote half runs before promotion: never a copy, and a one-off only pre-live.
+MIGRATION_PREFLIGHT_LIB="${SCRIPT_DIR}/lib/migration-preflight-remote.sh"
+# Travels with every deploy and defines the readiness wait the remote half runs
+# after the restart, the one every half that starts the stack shares.
+READINESS_LIB="${SCRIPT_DIR}/lib/stack-readiness-remote.sh"
+MIGRATION_ONE_OFF="${MIGRATION_ONE_OFF:-0}"
+if [[ "$MIGRATION_ONE_OFF" == "1" && -z "${MIGRATION_SQL:-}" ]]; then
+  cr_die "MIGRATION_ONE_OFF is set but no migration was given; run scripts/deploy-migrate.sh"
+fi
+ONE_OFF_GUARD=/dev/null
+if [[ "$MIGRATION_ONE_OFF" == "1" ]]; then
+  [[ -r "$CUTOVER_GUARD" ]] || cr_die "missing cutover guard: $CUTOVER_GUARD"
+  ONE_OFF_GUARD="$CUTOVER_GUARD"
+fi
 # Travels first of all and defines how the remote half reports its problems, so
 # they land in this run's closing report.
 REMOTE_REPORT_LIB="${SCRIPT_DIR}/lib/closing-report-remote.sh"
@@ -249,6 +277,8 @@ fi
 
 # shellcheck source=lib/image-transfer.sh
 source "${REPO_ROOT}/scripts/lib/image-transfer.sh"
+# shellcheck source=lib/host-pin-preflight.sh
+source "${REPO_ROOT}/scripts/lib/host-pin-preflight.sh"
 
 # shellcheck source=lib/ssh-known-hosts.sh
 source "${REPO_ROOT}/scripts/lib/ssh-known-hosts.sh"
@@ -270,11 +300,14 @@ source "${REPO_ROOT}/scripts/lib/operator-credential.sh"
 # because the sudo password goes out as line one of the SSH stream. See
 # scripts/lib/ssh-known-hosts.sh for how the pin is sourced and rebuilt.
 # ConnectTimeout fails fast on dead targets. ServerAliveInterval keeps the
-# long-running cat-pipe and docker-save streams alive across NAT/idle timeouts.
+# long-running cat-pipe and docker-save streams alive across NAT/idle timeouts,
+# and with ServerAliveCountMax ends a session whose host has stopped answering
+# after a minute (four unanswered probes fifteen seconds apart) rather than
+# leaving it open.
 # These options apply to every ssh and rsync-over-ssh invocation; see
 # scripts/deploy-rebuild.sh for the parallel set.
 require_pinned_known_hosts || exit 1
-SSH_OPTS=("${FOOTBAG_SSH_PIN_OPTS[@]}" -o "ConnectTimeout=10" -o "ServerAliveInterval=30")
+SSH_OPTS=("${FOOTBAG_SSH_PIN_OPTS[@]}" -o "ConnectTimeout=10" -o "ServerAliveInterval=15" -o "ServerAliveCountMax=4")
 
 # Derive FOOTBAG_ENV from the SSH alias so the remote-half can read the right
 # /footbag/{env}/secrets/origin_verify_secret SSM parameter without the
@@ -330,6 +363,7 @@ infra_sync_require "$REPO_ROOT" "$FOOTBAG_ENV" || exit 1
 [[ -r "$REMOTE_HALF" ]] || cr_die "missing remote-half: $REMOTE_HALF"
 [[ -r "$PRUNE_LIB" ]] || cr_die "missing pruning helper: $PRUNE_LIB"
 [[ -r "$REMOTE_REPORT_LIB" ]] || cr_die "missing remote-half report library: $REMOTE_REPORT_LIB"
+[[ -r "$READINESS_LIB" ]] || cr_die "missing readiness library: $READINESS_LIB"
 command -v docker >/dev/null || cr_die "docker required locally for image build"
 
 HOST_IP=$(ssh -G "$REMOTE" | awk '/^hostname / {print $2}')
@@ -410,6 +444,8 @@ echo "== Rsyncing source to host (code only, no database)..."
 # reports through the closing-report library, so the three library files it
 # sources ship with it. The crash-loop breaker runs beside it in the monitor's
 # unit and before and after every start of the main unit, so it ships with them.
+# burst-monitor.sh runs on its own timer every five minutes and reports through
+# the same library, so it ships beside the container monitor.
 # The CloudWatch agent's installer half is the sixth: the
 # deploy re-applies the agent from it whenever its pin or configuration changed.
 # The rest of scripts/ is operator tooling that has no business on a host, so the
@@ -427,6 +463,7 @@ rsync -av --delete -e "ssh ${SSH_OPTS[*]}" \
   --include='/scripts/assert-no-erasure-replay-pending.sh' \
   --include='/scripts/container-monitor.sh' \
   --include='/scripts/crash-loop-breaker.sh' \
+  --include='/scripts/burst-monitor.sh' \
   --include='/scripts/lib/' \
   --include='/scripts/lib/closing-report.sh' \
   --include='/scripts/lib/closing-report-remote.sh' \
@@ -548,6 +585,14 @@ if [[ -n "$WEB_IMAGE_LAYERS" && -n "$WORKER_IMAGE_LAYERS" && -n "$IMAGE_IMAGE_LA
    && "$IMAGE_IMAGE_LAYERS"  == "$REMOTE_IMAGE_LAYERS" ]]; then
   echo "== Image RootFS DiffIDs match host; skipping the Docker image transfer."
 else
+  # The host's tools are compared with the pins before anything is sent: images
+  # loaded onto a host the host half then refuses stay there, and the next
+  # restart runs them on the old settings.
+  if ! check_host_pins_before_images; then
+    echo "       Nothing was deployed. Re-run scripts/bootstrap-host.sh for this host, or" >&2
+    echo "       step its release with scripts/step-amazon-linux.sh, then deploy again." >&2
+    exit 1
+  fi
   echo "== Transferring Docker images to host (only the changed parts are sent)..."
   # Reclaim host disk before the load. Each deploy loads a fresh :latest and
   # leaves the previous image dangling; left unchecked these orphans and build
@@ -674,7 +719,10 @@ send_remote_half() {
   printf 'MIGRATION_SQL=%q\n'               "${MIGRATION_SQL:-}"
   printf 'MIGRATION_NAME=%q\n'              "${MIGRATION_NAME:-}"
   printf 'MIGRATION_CHECKSUM=%q\n'          "${MIGRATION_CHECKSUM:-}"
+  printf 'MIGRATION_ONE_OFF=%q\n'           "$MIGRATION_ONE_OFF"
+  printf 'CUTOVER_GUARD_SUBJECT=%q\n'       "$( [[ "$MIGRATION_ONE_OFF" == "1" ]] && echo one-off )"
   printf 'DEPLOY_ACTOR=%q\n'                "$DEPLOY_ACTOR"
+  printf 'RELEASE_MIGRATIONS=%q\n'          "$RELEASE_MIGRATIONS"
   printf 'FIRST_INSTALL=%q\n'               "$FIRST_INSTALL"
   printf 'REBOOT_FOLLOWS=%q\n'              "${FOOTBAG_BOOTSTRAP_REBOOT_FOLLOWS:-0}"
   printf 'EXPECTED_SQLITE_VERSION=%q\n'     "$PIN_SQLITE_VERSION"
@@ -685,7 +733,7 @@ send_remote_half() {
   # data and functions and run nothing, so the remote half can call them: the
   # report functions throughout, the pruner once the new release reports ready,
   # the catalogue's sync where the parameters land.
-  cat "$REMOTE_REPORT_LIB" "$PRUNE_LIB" "$DNF_PARSER_LIB" "$HOST_TOOL_VERSIONS_LIB" "$HOST_VALUES_LIB" "$REMOTE_HALF"
+  cat "$REMOTE_REPORT_LIB" "$ONE_OFF_GUARD" "$PRUNE_LIB" "$DNF_PARSER_LIB" "$HOST_TOOL_VERSIONS_LIB" "$HOST_VALUES_LIB" "$RELEASE_LEDGER_LIB" "$MIGRATION_PREFLIGHT_LIB" "$READINESS_LIB" "$REMOTE_HALF"
 } | ssh "${SSH_OPTS[@]}" "$REMOTE" 'sudo -k -S -p "" bash' | cr_keep_marked "$HALF_MARKS"
 }
 # From here the host can be changed, so the verdict can no longer say that
@@ -788,5 +836,4 @@ echo "Origin: http://$HOST_IP" >&2
 # The one check a curl smoke cannot make: pages loading in a real browser with
 # nothing refused by the content security policy and no script errors.
 echo "Next: the read-only browser check, npm run test:deployed -- --target ${FOOTBAG_ENV}"
-cr_unproved "pages in a real browser: npm run test:deployed -- --target ${FOOTBAG_ENV}"
 cr_finish

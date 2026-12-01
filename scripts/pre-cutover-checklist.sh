@@ -36,7 +36,6 @@
 # first and the second-to-last in the sequence, and a rehearsal that stops at
 # gate one teaches an operator to read past the summary it exists to produce.
 #   FOOTBAG_PRECUTOVER_EMAIL_PROFILE     AWS profile for the live outbox smoke (step 8a)
-#   FOOTBAG_PRECUTOVER_EMAIL_INBOX       optional real inbox for the outbox smoke
 #
 # Flags:
 #   --mock-aws     run the DNS TTL and QC gates in mock mode (no AWS calls, and
@@ -65,6 +64,9 @@
 #                  the zone has moved, when no 60-second TTL can be observed yet.
 #                  The closing report lists the gate as not proved; every other
 #                  gate runs and judges as usual.
+#   --skip-outbox  leave out the live outbox gate (G10), for a caller that proves
+#                  it as its own run of scripts/verify-prod-email.sh --outbox.
+#                  The closing report lists the gate as not proved.
 #   --no-snapshot  with --target only: take no snapshot and run the data gates on
 #                  the host against the live database, read-only. For a check
 #                  before cutover day, when writing a rollback artifact into the
@@ -84,6 +86,7 @@ MOCK_AWS=0
 SKIP_TESTS=0
 NO_SNAPSHOT=0
 SKIP_DNS_TTL=0
+SKIP_OUTBOX=0
 TARGET=""
 [[ "${FOOTBAG_PRECUTOVER_MOCK_AWS:-0}" == "1" ]] && MOCK_AWS=1
 [[ "${FOOTBAG_PRECUTOVER_SKIP_TESTS:-0}" == "1" ]] && SKIP_TESTS=1
@@ -93,6 +96,7 @@ while [[ $# -gt 0 ]]; do
     --skip-tests) SKIP_TESTS=1 ;;
     --no-snapshot) NO_SNAPSHOT=1 ;;
     --skip-dns-ttl) SKIP_DNS_TTL=1 ;;
+    --skip-outbox) SKIP_OUTBOX=1 ;;
     --target)     shift; TARGET="${1:-}" ;;
     *) echo "unknown arg: ${1}" >&2; exit 2 ;;
   esac
@@ -286,7 +290,7 @@ HOST_GATE_RE='^GATE: (G[1-9]|G1[1-3]|G1-G6|DEV-ADMIN-AUDIT|SHOWCASE-PRESENCE) (P
 HOST_RC_RE='^DG_(G1_6|CLUBS|LEADERS|VARIANTS|AUDIT|SHOWCASE)_RC=([0-9]+)$'
 
 run_host_data_gates() {
-  local reply rc=0 line entry label fallback
+  local reply rc=0 line entry label fallback snapshot_removed=""
   local -A seen_rc=()
   reply="$(
     {
@@ -308,8 +312,21 @@ run_host_data_gates() {
       [[ "${line}" == *" FAIL: "* ]] && fail=$((fail + 1))
     elif [[ "${line}" =~ ${HOST_RC_RE} ]]; then
       seen_rc["${BASH_REMATCH[1]}"]="${BASH_REMATCH[2]}"
+    elif [[ "${line}" =~ ^DG_SNAPSHOT_REMOVED=([01])$ ]]; then
+      snapshot_removed="${BASH_REMATCH[1]}"
     fi
   done <<< "${reply}"
+  # The host copy of the snapshot is member data on the host's disk; the data
+  # checks are its only reader and remove it once they are done. Anything but a
+  # confirmed removal names the file left behind.
+  if [[ "${HOST_SUBJECT}" == "snapshot" ]]; then
+    if [[ "${snapshot_removed}" == "1" ]]; then
+      results+=("GATE: SNAPSHOT PASS: the host copy ${SNAPSHOT_PATH} was removed after the data checks; the DR bucket copy is the rollback artifact")
+    else
+      results+=("GATE: SNAPSHOT FAIL: the ${TARGET} host did not confirm it removed its snapshot copy ${SNAPSHOT_PATH}; remove it on the host")
+      fail=$((fail + 1))
+    fi
+  fi
   # A check that reported no exit status did not run to an answer, however clean
   # the rest of the reply looks.
   for entry in "${DATA_CHECKS[@]}"; do
@@ -433,16 +450,21 @@ else
 fi
 
 # 8a. Live outbox send-path smoke (gate G10): enqueue through the application
-#     path on the production host, worker drains to live SES, inbox confirms.
-#     Opt-in, because it sends real email and opens a privileged remote
-#     session: it runs only when the operator supplies the email env set below;
-#     otherwise it reports SKIP so a dry run stays hermetic. The inbox is
-#     optional (the smoke defaults to the SES success simulator). The sudo
+#     path on the production host, worker drains to live SES, and the MessageId
+#     SES returns proves the send. Opt-in, because it sends real email and opens
+#     a privileged remote session: it runs only when the operator supplies the
+#     email profile below; otherwise it reports SKIP so a dry run stays
+#     hermetic. It sends to the SES success simulator. The sudo
 #     password is the production host's, chosen by the account the production
 #     alias connects as through the shared credential rule, never by a variable
 #     naming a file: a path supplied by hand is how one person's run ends up
 #     under another's credential with nothing to say so.
-if [[ "${MOCK_AWS}" -eq 0 && -n "${FOOTBAG_PRECUTOVER_EMAIL_PROFILE:-}" ]]; then
+#     Left out on request by a caller that proves the outbox as its own run, and
+#     then recorded as not proved rather than as a warning, as the DNS TTL is.
+if [[ "${SKIP_OUTBOX}" -eq 1 ]]; then
+  results+=("GATE: G10-OUTBOX NOT RUN: left out by --skip-outbox")
+  cr_unproved "the live outbox gate: left out by --skip-outbox; verify-prod-email.sh --outbox proves it"
+elif [[ "${MOCK_AWS}" -eq 0 && -n "${FOOTBAG_PRECUTOVER_EMAIL_PROFILE:-}" ]]; then
   # shellcheck source=scripts/lib/operator-credential.sh
   source scripts/lib/operator-credential.sh
   # The send script asks for a typed APPLY, but run_step captures its output, so
@@ -452,14 +474,13 @@ if [[ "${MOCK_AWS}" -eq 0 && -n "${FOOTBAG_PRECUTOVER_EMAIL_PROFILE:-}" ]]; then
   source scripts/lib/host-env-remote.sh
   if require_operator_credential footbag-production production; then
     echo "G10-OUTBOX sends REAL email through production SES and the outbox on"
-    echo "footbag-production, to ${FOOTBAG_PRECUTOVER_EMAIL_INBOX:-the SES success simulator}."
+    echo "footbag-production, to the SES success simulator."
     if confirm_from_tty "Type APPLY to send: " "APPLY"; then
       # Sends as the named runtime profile; reads the SES identity as the
       # identity this run settled on, since the runtime role cannot read one.
       run_step "G10-OUTBOX" bash -c \
-        'bash scripts/verify-prod-email.sh --profile "$1" --read-profile "$4" --outbox --yes ${2:+--inbox "$2"} < "$3"' _ \
+        'bash scripts/verify-prod-email.sh --profile "$1" --read-profile "$3" --outbox --yes < "$2"' _ \
         "${FOOTBAG_PRECUTOVER_EMAIL_PROFILE}" \
-        "${FOOTBAG_PRECUTOVER_EMAIL_INBOX:-}" \
         "${OPERATOR_CREDENTIAL_FILE}" \
         "${AWS_PROFILE:-footbag-operator}"
     else
@@ -471,7 +492,7 @@ if [[ "${MOCK_AWS}" -eq 0 && -n "${FOOTBAG_PRECUTOVER_EMAIL_PROFILE:-}" ]]; then
     fail=$((fail + 1))
   fi
 else
-  results+=("GATE: G10-OUTBOX SKIP: set FOOTBAG_PRECUTOVER_EMAIL_PROFILE (optionally FOOTBAG_PRECUTOVER_EMAIL_INBOX) to run the live outbox smoke")
+  results+=("GATE: G10-OUTBOX SKIP: set FOOTBAG_PRECUTOVER_EMAIL_PROFILE to run the live outbox smoke")
 fi
 
 # 9. Internal QC subsystem must be absent from the production image
@@ -560,8 +581,12 @@ done
 
 if [[ "${fail}" -eq 0 && "${skipped}" -eq 0 ]]; then
   echo "READY: all gates PASS"
-  if [[ "${SKIP_DNS_TTL}" -eq 1 ]]; then
+  if [[ "${SKIP_DNS_TTL}" -eq 1 && "${SKIP_OUTBOX}" -eq 1 ]]; then
+    cr_proved "every gate but the DNS TTL and the live outbox ran and passed"
+  elif [[ "${SKIP_DNS_TTL}" -eq 1 ]]; then
     cr_proved "every gate but the DNS TTL ran and passed"
+  elif [[ "${SKIP_OUTBOX}" -eq 1 ]]; then
+    cr_proved "every gate but the live outbox ran and passed"
   else
     cr_proved "every gate ran and passed"
   fi

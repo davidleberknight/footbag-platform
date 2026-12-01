@@ -69,8 +69,8 @@ export interface Summary {
  * disappears breaks the smoke check first rather than silently changing what a
  * baseline means.
  */
-export function buildScenario(memberPath: string): ScenarioEntry[] {
-  return [
+export function buildScenario(memberPath: string | null): ScenarioEntry[] {
+  const anonymous: ScenarioEntry[] = [
     { path: '/', weight: 25, authenticated: false },
     { path: '/events', weight: 15, authenticated: false },
     { path: '/events/year/2025', weight: 10, authenticated: false },
@@ -78,8 +78,11 @@ export function buildScenario(memberPath: string): ScenarioEntry[] {
     { path: '/freestyle', weight: 15, authenticated: false },
     { path: '/freestyle/tricks', weight: 15, authenticated: false },
     { path: '/login', weight: 5, authenticated: false },
-    { path: memberPath, weight: 5, authenticated: true },
   ];
+  // With no member path there is no session to carry, as on a production run
+  // before launch, which has no persona harness: the signed-in page is left
+  // out rather than requested without its session.
+  return memberPath === null ? anonymous : [...anonymous, { path: memberPath, weight: 5, authenticated: true }];
 }
 
 /**
@@ -188,6 +191,8 @@ interface Options {
   memberPath: string;
   outFile: string;
   preflightOnly: boolean;
+  /** Measure the anonymous paths only, with no session and no member page. */
+  anonymousOnly: boolean;
 }
 
 function parseArgs(argv: string[]): Options {
@@ -199,6 +204,7 @@ function parseArgs(argv: string[]): Options {
     memberPath: '',
     outFile: '',
     preflightOnly: false,
+    anonymousOnly: false,
   };
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -212,17 +218,26 @@ function parseArgs(argv: string[]): Options {
       case '--member-path': options.memberPath = value ?? ''; i += 1; break;
       case '--out': options.outFile = value ?? ''; i += 1; break;
       case '--preflight': options.preflightOnly = true; break;
+      case '--anonymous-only': options.anonymousOnly = true; break;
       default:
         throw new Error(`unknown argument '${flag}'`);
     }
   }
 
-  for (const [name, present] of [
-    ['--base-url', options.baseUrl !== ''],
-    ['--cookie-file', options.cookieFile !== ''],
-    ['--member-path', options.memberPath !== ''],
-  ] as const) {
-    if (!present) throw new Error(`${name} is required`);
+  if (options.baseUrl === '') throw new Error('--base-url is required');
+  if (options.anonymousOnly) {
+    // A session or member page alongside the anonymous mode is a caller that
+    // thinks it is measuring the signed-in page, so it is refused, not ignored.
+    if (options.cookieFile !== '' || options.memberPath !== '') {
+      throw new Error('--anonymous-only takes neither --cookie-file nor --member-path');
+    }
+  } else {
+    for (const [name, present] of [
+      ['--cookie-file', options.cookieFile !== ''],
+      ['--member-path', options.memberPath !== ''],
+    ] as const) {
+      if (!present) throw new Error(`${name} is required`);
+    }
   }
 
   return options;
@@ -288,8 +303,8 @@ function formatSummary(summary: Summary): string {
 
 async function main(): Promise<void> {
   const options = parseArgs(process.argv.slice(2));
-  const entries = buildScenario(options.memberPath);
-  const cookie = parseCookieJar(readFileSync(options.cookieFile, 'utf-8'));
+  const entries = buildScenario(options.anonymousOnly ? null : options.memberPath);
+  const cookie = options.anonymousOnly ? '' : parseCookieJar(readFileSync(options.cookieFile, 'utf-8'));
 
   if (options.preflightOnly) {
     const bad = await preflight(options.baseUrl, entries, cookie);

@@ -355,7 +355,9 @@ require_path "env file"            "$ENV_PATH"
 require_path "service unit source" "$RELEASE_DIR/ops/systemd/footbag.service"
 require_path "monitor unit source" "$RELEASE_DIR/ops/systemd/footbag-container-monitor.service"
 require_path "monitor timer source" "$RELEASE_DIR/ops/systemd/footbag-container-monitor.timer"
-require_path "compose file"        "$RELEASE_DIR/docker/docker-compose.yml"
+require_path "burst unit source"   "$RELEASE_DIR/ops/systemd/footbag-burst-monitor.service"
+require_path "burst timer source"  "$RELEASE_DIR/ops/systemd/footbag-burst-monitor.timer"
+require_path "compose file"       "$RELEASE_DIR/docker/docker-compose.yml"
 require_path "compose prod file"   "$RELEASE_DIR/docker/docker-compose.prod.yml"
 
 # And that the tree is THIS run's, which existence cannot answer. The sender writes
@@ -556,7 +558,47 @@ for _pf_name in $(host_values_required_parameters); do
     exit 1
   fi
 done
-unset _pf_env _pf_profile _pf_region _pf_name
+unset _pf_name
+
+# A migrating deploy on production, before anything is promoted: the database
+# must be production's own, never a copy, and a pre-live one-off migration needs
+# production still before launch (migration_preflight, sent ahead of this half,
+# reads both). Refused here, the previous release goes on serving untouched.
+if [[ -n "${MIGRATION_SQL:-}" && "$_pf_env" == "production" ]]; then
+  echo "== Checking this database may take the migration..."
+  _mp_dir="$(read_env FOOTBAG_DB_DIR)"
+  [[ -n "$_mp_dir" ]] || _mp_dir="/srv/footbag/db"
+  migration_preflight "${_mp_dir}/footbag.db" "$_pf_profile" "$_pf_region" || exit 1
+  unset _mp_dir
+fi
+unset _pf_env _pf_profile _pf_region
+
+# On production, the release's committed migrations against the host's ledger,
+# before anything is promoted: new code must not run on a database missing a
+# migration it reads, or carrying one with other bytes than the release names.
+# A migrating deploy is checked the same way, less the migration it is about to
+# apply. A ledger that cannot be read is refused, never taken to cover the
+# release. A first install has no database to read.
+if [[ "$(read_env FOOTBAG_ENV)" == "production" && "${FIRST_INSTALL:-0}" != "1" && -n "${RELEASE_MIGRATIONS:-}" ]]; then
+  echo "== Checking the database's migration ledger covers this release..."
+  _rl_dir="$(read_env FOOTBAG_DB_DIR)"
+  [[ -n "$_rl_dir" ]] || _rl_dir="/srv/footbag/db"
+  _rl_rc=0
+  _rl_gaps="$(release_ledger_gaps "${_rl_dir}/footbag.db" "$RELEASE_MIGRATIONS" "${MIGRATION_NAME:-}")" || _rl_rc=$?
+  if (( _rl_rc != 0 )); then
+    echo "ERROR: could not read the migration ledger in ${_rl_dir}/footbag.db, so it cannot be" >&2
+    echo "       shown to cover this release. Nothing was promoted." >&2
+    exit 1
+  fi
+  if [[ -n "$_rl_gaps" ]]; then
+    echo "ERROR: this release carries migrations the database has not had as released:" >&2
+    printf '%s\n' "$_rl_gaps" | sed 's/^/         /' >&2
+    echo "       Apply each with scripts/deploy-migrate.sh first, in order. Nothing was promoted." >&2
+    exit 1
+  fi
+  echo "    every committed migration is recorded, with the bytes this release carries"
+  unset _rl_dir _rl_rc _rl_gaps
+fi
 
 echo "== Promoting release (preserving env, DB, media)..."
 # deployed-from is excluded for a different reason than the three beside it.
@@ -1343,6 +1385,8 @@ if [[ -f "$LIVE_DIR/ops/systemd/footbag-backup.timer" ]]; then
 fi
 cp "$LIVE_DIR/ops/systemd/footbag-container-monitor.service" /etc/systemd/system/
 cp "$LIVE_DIR/ops/systemd/footbag-container-monitor.timer" /etc/systemd/system/
+cp "$LIVE_DIR/ops/systemd/footbag-burst-monitor.service" /etc/systemd/system/
+cp "$LIVE_DIR/ops/systemd/footbag-burst-monitor.timer" /etc/systemd/system/
 systemctl daemon-reload
 # The deploy restarts this unit below, thereby asserting it must be running;
 # leaving it disabled would assert the incoherent "run now, but not after a
@@ -1365,6 +1409,10 @@ fi
 # the stack is not started it sends only its heartbeat, so it raises nothing
 # before the restore starts the site.
 systemctl enable --now footbag-container-monitor.timer
+# The burst monitor likewise has no prerequisite on the host and reads no
+# database, so every install enables it: a fresh instance, which starts with
+# almost no burst capacity, is the host whose reading matters most.
+systemctl enable --now footbag-burst-monitor.timer
 # The backup timer is restarted when it is enabled, and enabled by the deploy
 # itself once its one prerequisite holds, the snapshots bucket in the host env
 # file, so no host is left without backups waiting on a separate install step.
@@ -1505,6 +1553,17 @@ if [[ -n "${MIGRATION_SQL:-}" ]]; then
     echo "       Refusing to migrate; the service has not been stopped." >&2
     exit 1
   }
+  # The migration is piped into the sqlite3 shell as root, so a line the shell
+  # would read as a dot-command would run on this host. The sender refuses such
+  # a file too, but this body takes its SQL from whoever assembled the stream,
+  # so it refuses here as well, before anything is stopped. Any line beginning
+  # with a dot is refused, which is stricter than the shell needs.
+  if grep -qE '^[[:space:]]*\.' <<< "$MIGRATION_SQL"; then
+    echo "ERROR: the migration carries a line the sqlite3 shell would run as a command," >&2
+    echo "       not SQL: $(grep -m1 -E '^[[:space:]]*\.' <<< "$MIGRATION_SQL" | cut -c1-80)" >&2
+    echo "       Refusing to migrate; the service has not been stopped." >&2
+    exit 1
+  fi
   # The runtime opens a fixed filename inside the directory the compose files mount
   # at /app/db, so the migration is aimed at that same directory rather than at a
   # path assembled a second way. Read from the env file, because nothing in this
@@ -1708,6 +1767,21 @@ if [[ -n "${MIGRATION_SQL:-}" ]]; then
     exit 1
   fi
 
+  # The database is checked before the migration as well as after. The
+  # pre-migration copy is only a way back if what it copies is sound: a
+  # migration applied on top of a damaged file leaves a copy that restores the
+  # damage. Read-only, so the check itself cannot change the file it judges.
+  pre_integrity="$(sqlite3 -readonly "$DB_PATH" 'PRAGMA integrity_check;' 2>&1)" || pre_integrity="check-failed: ${pre_integrity}"
+  if [[ "$pre_integrity" != "ok" ]]; then
+    echo "ERROR: the database failed its integrity check before the migration" >&2
+    echo "       ($(printf '%s\n' "$pre_integrity" | head -n 3 | tr '\n' ' '))." >&2
+    echo "       Refusing to migrate, and taking no copy of a damaged file. Recover it with" >&2
+    echo "       scripts/restore-db.sh from a sound snapshot first. Nothing was migrated;" >&2
+    echo "       restarting the service." >&2
+    restart_after_refusal
+    exit 1
+  fi
+
   # Free space for a second copy, checked before the migration touches anything.
   # A cp that runs out of disk leaves a truncated backup, and this copy is the
   # only way back from a bad migration.
@@ -1782,11 +1856,25 @@ if [[ -n "${MIGRATION_SQL:-}" ]]; then
   restore_and_fail() {
     echo "ERROR: $1" >&2
     echo "       Restoring the pre-migration database and restarting." >&2
-    rm -f "$DB_PATH" "${DB_PATH}-wal" "${DB_PATH}-shm"
-    if ! cp -a "$migration_backup" "$DB_PATH"; then
+    # Copied beside the live file first and renamed over it, so the live file
+    # is never removed before its replacement is whole: a copy that fails
+    # leaves the database where it was. The sidecars go just before the rename,
+    # because a WAL left beside a different database is how a restore turns
+    # into corruption.
+    local restoring="${DB_PATH}.restoring.$$"
+    if ! cp -a "$migration_backup" "$restoring"; then
+      rm -f "$restoring"
       echo "ERROR: restoring the pre-migration database ALSO failed. It is intact at" >&2
       echo "       ${migration_backup} and must be restored by hand. NOT starting the" >&2
-      echo "       service: it would come up against a database that is not there." >&2
+      echo "       service: the database in place is the one the failed migration left." >&2
+      service_stopped_for_migration=0
+      exit 1
+    fi
+    rm -f "${DB_PATH}-wal" "${DB_PATH}-shm"
+    if ! mv -f "$restoring" "$DB_PATH"; then
+      echo "ERROR: restoring the pre-migration database ALSO failed at the rename. It is" >&2
+      echo "       intact at ${migration_backup} and at ${restoring}, and must be" >&2
+      echo "       restored by hand. NOT starting the service." >&2
       service_stopped_for_migration=0
       exit 1
     fi
@@ -1831,7 +1919,12 @@ if [[ -n "${MIGRATION_SQL:-}" ]]; then
   # what the surrounding code promises, and the CLI still exits non-zero, so the
   # restore path ran and masked it. A test that only asserts the restore happened
   # passes either way, which is why this survived.
-  if ! printf '.bail on\nBEGIN;\n%s\n%s\nCOMMIT;\n' "$MIGRATION_SQL" "$migration_ledger_sql" | sqlite3 "$DB_PATH"; then
+  #
+  # `-safe` refuses everything that reaches past this one database: attaching
+  # another file, loading an extension, and the shell commands that run
+  # programs or write files. It needs SQLite 3.37 or later, which the host's
+  # pinned build is.
+  if ! printf '.bail on\nBEGIN;\n%s\n%s\nCOMMIT;\n' "$MIGRATION_SQL" "$migration_ledger_sql" | sqlite3 -safe "$DB_PATH"; then
     restore_and_fail "the migration SQL failed"
   fi
 
@@ -1872,7 +1965,22 @@ fi
 
 echo "== Restarting service (compose up via systemctl, --no-build)..."
 cd "$LIVE_DIR"
-systemctl restart footbag
+# The stack as compose sees it, for the restart's own failure below and the
+# readiness wait after it.
+STACK_COMPOSE=(docker compose --env-file /srv/footbag/env
+  -f docker/docker-compose.yml -f docker/docker-compose.prod.yml)
+# A restart systemd reports failed can still leave the containers compose had
+# already started, each restarting without limit, so it ends the deploy through
+# the same stop a failed readiness wait takes, never through errexit. The stop
+# is deliberate, so the exit trap must not start the service again afterwards.
+if ! systemctl restart footbag; then
+  service_stopped_for_migration=0
+  echo "    ERROR: the service restart failed." >&2
+  systemctl status footbag --no-pager -l >&2 || true
+  stack_stop_failed
+  crr_error "the service restart failed; the stack is stopped, and the service's status above says why"
+  exit 1
+fi
 service_stopped_for_migration=0
 # Backups resume as soon as the service holds the migrated database again, not
 # at the end of the health checks and persona steps that follow. The exit trap
@@ -1892,83 +2000,29 @@ fi
 # script, bash reaches end of input, and the deploy exits 0 having silently
 # skipped everything below this point.
 #
-# Active-check + healthcheck poll. `docker compose up --detach` exits 0 the
-# moment containers are spawned; nginx is gated on web's healthcheck which
-# has a 15s start_period. A bare `sleep 3` reports success while the stack
-# may still be 502/503 to traffic for another 12+ seconds, which then causes
-# the workstation-side smoke check to false-fail. Poll up to ~90s for
-# systemd-active, every container running and healthy (worker and image as
+# `docker compose up --detach` exits 0 the moment containers are spawned, and
+# nginx is gated on web's healthcheck, so a deploy judged on the start alone
+# reports success while the site still answers 502 or 503. The wait is the
+# shared one, sent ahead of this half (scripts/lib/stack-readiness-remote.sh):
+# the unit active, every container running and healthy (worker and image as
 # well as web, since a deploy that leaves either crash-looping would otherwise
-# report success), AND the app reporting ready.
-#
-# The probe runs inside the web container rather than against the origin from
-# the host: nginx rejects any request that does not carry the shared
-# origin-verify header, and a host-side probe has no way to send it that would
-# not also put the secret in a command line for anyone reading the process
-# list. Asking the app directly skips the perimeter and answers the question
-# the poll is actually asking, which is whether the application is ready.
-_stack_healthy=0
-# Every container running, and none unhealthy or still starting. A container
-# with no healthcheck reports an empty health, which counts as healthy once it
-# is running. An empty listing is not healthy: it means compose reached nothing.
-_containers_healthy() {
-  local listing line service state health
-  listing="$(docker compose --env-file /srv/footbag/env \
-    -f docker/docker-compose.yml -f docker/docker-compose.prod.yml \
-    ps --all --format '{{.Service}} {{.State}} {{.Health}}' 2>/dev/null </dev/null)" || return 1
-  [[ -n "$listing" ]] || return 1
-  while IFS= read -r line; do
-    read -r service state health <<<"$line"
-    [[ "$state" == "running" ]] || return 1
-    [[ -z "$health" || "$health" == "healthy" ]] || return 1
-  done <<<"$listing"
-  return 0
-}
-for (( _i = 1; _i <= 45; _i++ )); do
-  if systemctl is-active --quiet footbag.service \
-     && _containers_healthy \
-     && docker compose --env-file /srv/footbag/env \
-          -f docker/docker-compose.yml -f docker/docker-compose.prod.yml \
-          exec -T web wget -qO- --timeout=3 http://localhost:3000/health/ready >/dev/null 2>&1 </dev/null; then
-    _stack_healthy=1
-    break
-  fi
-  sleep 2
-done
-if (( _stack_healthy == 0 )); then
-  echo "    ERROR: stack did not reach healthy state within ~90s after restart." >&2
+# report success), and the app answering its readiness route.
+if ! stack_wait_ready; then
+  echo "    ERROR: the stack did not become ready: ${STACK_READY_REASON}." >&2
   echo "           Containers as compose reports them:" >&2
   docker compose --env-file /srv/footbag/env \
     -f docker/docker-compose.yml -f docker/docker-compose.prod.yml \
     ps --all >&2 </dev/null || true
   systemctl status footbag --no-pager -l >&2 || true
-  # Name each container that failed, so the report says which one to look at
-  # rather than only that this half exited 1.
-  _listing="$(docker compose --env-file /srv/footbag/env \
-    -f docker/docker-compose.yml -f docker/docker-compose.prod.yml \
-    ps --all --format '{{.Service}} {{.State}} {{.Health}}' 2>&1 </dev/null)" || _listing=""
-  if [[ -z "$_listing" ]]; then
-    crr_error "the stack did not reach healthy state: compose lists no containers at all"
-  else
-    while read -r _svc _state _health; do
-      [[ -n "$_svc" ]] || continue
-      if [[ "$_state" != "running" || ( -n "$_health" && "$_health" != "healthy" ) ]]; then
-        crr_error "the stack did not reach healthy state: container ${_svc} is ${_state}${_health:+ (${_health})}; its log is in docker logs on the host"
-      fi
-    done <<<"$_listing"
-  fi
-  # A container that cannot come up would otherwise be restarted by Docker
-  # without limit (every service carries restart: unless-stopped), holding a
-  # small host's CPU and memory while the site is down anyway. Stopping the
-  # stack ends the loop and leaves the site on the maintenance page; stop, not
-  # down, keeps each container and its log for the operator to read. The
-  # container monitor keeps reporting the stack unhealthy until it is fixed.
-  echo "== Stopping the stack so a failing container is not restarted without limit" >&2
-  if ! _stop_out="$(docker compose --env-file /srv/footbag/env \
-        -f docker/docker-compose.yml -f docker/docker-compose.prod.yml \
-        stop --timeout 30 2>&1 </dev/null)"; then
-    crr_error "stopping the stack after the failed start failed, so Docker may still be restarting a container: ${_stop_out##*$'\n'}"
-  fi
+  # Names each container that failed, so the report says which one to look at,
+  # then stops the stack: a container that cannot come up would otherwise be
+  # restarted by Docker without limit (every service carries restart:
+  # unless-stopped), holding a small host's CPU and memory while the site is
+  # down anyway. Stop, not down, keeps each container and its log for the
+  # operator to read; the site rests on the maintenance page, and the container
+  # monitor keeps reporting the stack unhealthy until it is fixed. The shared
+  # readiness library's stop, the one every half that starts the stack uses.
+  stack_stop_failed
   exit 1
 fi
 
@@ -2006,6 +2060,14 @@ elif [[ "$(cat "$_cwagent_stamp" 2>/dev/null || true)" != "$_cwagent_want" ]]; t
     crr_error "re-applying the CloudWatch agent failed (its own errors are listed in this report); the host keeps the agent it had, and the next deploy tries again"
   fi
 fi
+
+# One burst reading now, so a monitor that cannot run is named by the deploy
+# that shipped it rather than by an alarm with no data. A warning, not an error:
+# the reading rests on the instance-name parameter and the read grant the
+# environment's Terraform apply creates, not on anything this deploy installs,
+# so a failed first reading is the apply still to run, never a broken release.
+systemctl start footbag-burst-monitor.service \
+  || crr_warn "the burst monitor's first reading failed, so no burst capacity is published until it succeeds; see journalctl -u footbag-burst-monitor.service (the environment's Terraform apply creates the instance-name parameter and the read grant it needs)"
 
 # One container reading now, against the stack this deploy just brought up, so a
 # monitor that cannot run fails the deploy that shipped it rather than going

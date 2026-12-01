@@ -109,6 +109,12 @@ AWS_PROFILE_ARG="$FOOTBAG_OPERATOR_PROFILE"
 
 AWS_BIN="${RETENTION_AWS_BIN:-aws}"
 TF_BIN="${RETENTION_TERRAFORM_BIN:-terraform}"
+# Step 2's apply goes through scripts/terraform-apply.sh, which plans to a file
+# shredded on every exit path, shows the plan, takes the one typed APPLY on
+# production, applies that exact plan and refuses one that deletes or replaces
+# the web instance. It runs as a direct child: it needs the terminal, and its
+# output carries the plan.
+TERRAFORM_APPLY_CMD="${RETENTION_TERRAFORM_APPLY:-$REPO_ROOT/scripts/terraform-apply.sh}"
 
 # The three generation rules this change is about. The rule ids below still spell
 # the older word "tier"; renaming them is a Terraform change and an apply, so the
@@ -192,8 +198,8 @@ TF_DIR="$REPO_ROOT/terraform/$TARGET"
 SNAPSHOT_REPLICATION=0
 [[ "$TARGET" == "production" ]] && SNAPSHOT_REPLICATION=1
 
-if [[ -n "${RETENTION_AWS_BIN:-}${RETENTION_TERRAFORM_BIN:-}" ]]; then
-  echo "SYNTHETIC: aws='$AWS_BIN' terraform='$TF_BIN' -- this run proves nothing about the estate." >&2
+if [[ -n "${RETENTION_AWS_BIN:-}${RETENTION_TERRAFORM_BIN:-}${RETENTION_TERRAFORM_APPLY:-}" ]]; then
+  echo "SYNTHETIC: aws='$AWS_BIN' terraform='$TF_BIN' apply='$TERRAFORM_APPLY_CMD' -- this run proves nothing about the estate." >&2
 fi
 
 aws_read() {
@@ -292,7 +298,7 @@ if (( DRY_RUN )); then
   echo "     (hourly/ within ${HOURLY_MAX_AGE_HOURS}h, daily/ within ${DAILY_MAX_AGE_HOURS}h). Applied too early, or onto a"
   echo "     stalled producer, the two-day routine/ rule deletes the fine-grained stream"
   echo "     while nothing yet writes what replaces it."
-  echo "  2. terraform -chdir=terraform/$TARGET plan into a mode-600 file shredded on every"
+  echo "  2. scripts/terraform-apply.sh --target $TARGET: plan into a mode-600 file shredded on every"
   echo "     exit path, show it, take a typed APPLY, then apply that exact plan."
   if (( SNAPSHOT_REPLICATION )); then
     echo "     Expect three generation rules on the snapshots bucket, the unfiltered snapshot"
@@ -410,36 +416,10 @@ fi
 if (( FROM_STEP <= 2 )) && (( ! VERIFY_ONLY )); then
   echo "-- step 2: terraform apply --"
   echo ""
-  # The plan is written to a mode-600 file under a literal /tmp path and shredded
-  # by a trap on EXIT, INT and TERM, so the shred runs on a failed plan, a failed
-  # apply and an interrupt alike. A saved plan is a zip carrying a full copy of
-  # state, so it holds every resolved value in the clear including the
-  # vault-governed ones; left behind by a failure it is a durable copy of them
-  # that no credential scan can see into. The directory is literal rather than
-  # TMPDIR-relative so the caller's environment cannot redirect it into a
-  # checkout.
-  #
-  # Applying the saved plan rather than replanning at apply time is what makes
-  # the reviewed diff the applied diff, and it removes the window between
-  # deciding and acting.
-  TF_PLAN="$(mktemp /tmp/footbag-retention-plan.XXXXXX)"
-  chmod 600 "$TF_PLAN"
-  trap 'if [ -n "${TF_PLAN:-}" ] && [ -e "${TF_PLAN}" ]; then shred -u "${TF_PLAN}" 2>/dev/null || true; fi; rm -f "${TF_PLAN:-}"' EXIT INT TERM
-
-  if ! "$TF_BIN" -chdir="$TF_DIR" plan -out="$TF_PLAN"; then
-    echo "ERROR: terraform plan failed. Nothing was applied." >&2
-    echo "       Resume with --from-step 2 once fixed." >&2
-    exit 1
-  fi
-  echo ""
-  echo "Read the plan above before answering. It covers this whole environment, not"
-  echo "only the retention rules: anything else pending in the tree is applied with them."
-  echo ""
-  if ! confirm_from_tty "Type 'APPLY' to apply the plan shown above: " "APPLY"; then
-    echo "Aborted before terraform apply. Nothing was changed; resume with --from-step 2." >&2
-    exit 1
-  fi
-  if ! "$TF_BIN" -chdir="$TF_DIR" apply "$TF_PLAN"; then
+  # scripts/terraform-apply.sh plans to a shredded file, shows the plan, takes
+  # the typed APPLY and applies that exact plan, so the reviewed diff is the
+  # applied diff.
+  if ! bash "$TERRAFORM_APPLY_CMD" --target "$TARGET"; then
     echo "ERROR: terraform apply failed. Resume with --from-step 2 once fixed." >&2
     exit 1
   fi
@@ -497,7 +477,7 @@ if [[ -n "$DISABLED" ]]; then
 fi
 if [[ -z "$MISSING" && -z "$DISABLED" ]]; then
   echo "  All three generation rules are present and Enabled. Their windows differ by"
-  echo "  environment by design; read the days above against the tree rather than"
+  echo "  environment by design: read the days above against the tree rather than"
   echo "  against staging."
 fi
 echo ""

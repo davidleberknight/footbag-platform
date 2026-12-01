@@ -113,13 +113,16 @@ describe('production-live guard: marker check', () => {
     expect(res.stderr).toContain('no bypass flag');
   });
 
-  it('offers recovery advice that can actually move the marker, not a terraform apply', () => {
+  it('points at the marker read, never at moving the marker back or a terraform apply', () => {
     // The marker resource carries ignore_changes on its value, so an apply
-    // cannot move it in either direction. Advising one leaves the operator
-    // running a command that changes nothing and a deploy still refused.
+    // cannot move it in either direction. And the refusal is the guard between
+    // a live database and a destructive rebuild: printing the command that sets
+    // production back to pre-live hands the operator the way past it, and the
+    // next rebuild replaces the live database.
     const res = runGuard({ FAKE_SSM_VALUE: 'true' });
     expect(res.status).toBe(1);
-    expect(res.stderr).toContain('scripts/production-live-marker.sh');
+    expect(res.stderr).toContain('scripts/production-live-marker.sh --status');
+    expect(res.stderr).not.toMatch(/--set pre-live/);
     expect(res.stderr).not.toMatch(/run terraform apply/);
   });
 
