@@ -21,7 +21,10 @@
  *     no registration type a member could take reads as closed too. A
  *     non-member on an upcoming event's page is told what registering takes:
  *     a visitor that it needs membership, with log-in back to the form; a
- *     registrant still onboarding, to finish it (membershipPrompt).
+ *     registrant still onboarding, to finish it (membershipPrompt). The
+ *     landing page opens its upcoming events with an organizer card: the
+ *     create button for a visitor or a member with Tier 1 benefits, and the
+ *     Tier 1 notice in its place for a member without them.
  *   - The deadline job's pass (SYS_Close_Event_Registration): closing
  *     registration on every open event whose cutoff has passed, as the system
  *   - The event's cover photo pointer (`events.cover_media_id`): who may set or
@@ -388,7 +391,8 @@ import {
 } from './membershipPrompt';
 import { personHref } from './personLink';
 import { runSqliteRead } from './sqliteRetry';
-import { PageViewModel } from '../types/page';
+import { PageViewModel, type TierBenefitNotice } from '../types/page';
+import { buildTierBenefitNotice } from './tierBenefitNotice';
 import { loadSitePhotoUrl } from './siteMediaService';
 import {
   coverPhotoImage, eventCoverPhotos, isCoverCandidate, refusedCoverChange, uploadCoverPhoto as uploadEntityCoverPhoto,
@@ -514,8 +518,18 @@ export interface EventsLandingContent {
   upcomingEvents: DatedItemView[];
   /** Every year with a completed public event, the current year included, each a button to its year page. */
   archiveYears: number[];
-  /** Where an organizer arriving cold reads what sanctioning takes and who may apply. */
-  organizerLinks: { guidelinesHref: string };
+  /**
+   * The first card among the upcoming events, inviting an organizer to create
+   * one. A visitor or a member with Tier 1 benefits gets the create button; a
+   * member without them gets the Tier 1 notice in its place, never a button
+   * that would refuse them.
+   */
+  organizerCard: {
+    /** Where an organizer arriving cold reads what sanctioning takes and who may apply. */
+    guidelinesHref: string;
+    createHref: string | null;
+    tierNotice: TierBenefitNotice | null;
+  };
 }
 
 /** What the deadline job's pass closed, recorded on its job-run row. */
@@ -3215,7 +3229,13 @@ export class EventService {
     };
   }
 
-  getPublicEventsLandingPage(nowIso: string): PageViewModel<EventsLandingContent> {
+  getPublicEventsLandingPage(
+    nowIso: string,
+    viewer: { memberId?: string; slug?: string } = {},
+  ): PageViewModel<EventsLandingContent> {
+    const tierNotice = viewer.memberId && viewer.slug && !hasTier1Benefits(viewer.memberId)
+      ? buildTierBenefitNotice(viewer.slug, 'event')
+      : null;
     return {
       seo: { title: 'Events' },
       page: {
@@ -3228,7 +3248,11 @@ export class EventService {
         featuredPromo: this.getFeaturedPromo(nowIso) ?? undefined,
         upcomingEvents: this.listUpcomingEventItems(nowIso),
         archiveYears: this.listPublicArchiveYears(),
-        organizerLinks: { guidelinesHref: SANCTION_GUIDELINES_PATH },
+        organizerCard: {
+          guidelinesHref: SANCTION_GUIDELINES_PATH,
+          createHref: tierNotice ? null : '/events/create',
+          tierNotice,
+        },
       },
     };
   }

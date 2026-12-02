@@ -80,7 +80,10 @@ describe('upcoming event cards on /events', () => {
   it('open the event from anywhere on the card', async () => {
     const res = await page('/events');
     expect(res.status).toBe(200);
-    const views = cards(res.text, '.card-grid .card');
+    // The organizer card leading the grid holds two links, so it is not a
+    // clickable card; every other card is an event.
+    const views = cards(res.text, '.card-grid .card:not([data-organizer-card])');
+    expect(cards(res.text, '.card-grid [data-organizer-card]')).toHaveLength(1);
     // Catches: an event card whose body is dead, so a visitor clicking beside
     // the title gets nothing.
     expectOneStretchedLinkEach(views, '/events');

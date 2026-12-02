@@ -43,14 +43,24 @@
     <div class="section-heading">
       <h2>Upcoming Events</h2>
     </div>
-    <p>Organizing an event? Create it on footbag.org. To have it sanctioned by IFPA, see the <a href="{{siteHref content.organizerLinks.guidelinesHref}}">sanctioning guidelines</a>.</p>
-    {{#if content.upcomingEvents.length}}
-      <div class="card-grid">
-        {{#each content.upcomingEvents}}{{> dated-item this}}{{/each}}
-      </div>
-    {{else}}
-      <p class="empty-state">No upcoming events are listed yet.</p>
-    {{/if}}
+    <div class="card-grid">
+      {{! The organizer card leads the grid. A member without Tier 1 benefits
+          reads the Tier 1 notice in place of the create button. }}
+      <article class="card" data-organizer-card>
+        <h3 class="card-title">Organizing an Event?</h3>
+        {{#if content.organizerCard.tierNotice}}
+          <p>{{content.organizerCard.tierNotice.lead}} {{content.organizerCard.tierNotice.explanation}}</p>
+          <a href="{{siteHref content.organizerCard.tierNotice.upgradeHref}}" class="btn btn-primary">{{content.organizerCard.tierNotice.upgradeLabel}}</a>
+        {{else}}
+          <p>Create it on footbag.org and you become its organizer. To have it sanctioned by IFPA, see the <a href="{{siteHref content.organizerCard.guidelinesHref}}">sanctioning guidelines</a>.</p>
+          <a href="{{siteHref content.organizerCard.createHref}}" class="btn btn-primary">Create an Event</a>
+        {{/if}}
+      </article>
+      {{#each content.upcomingEvents}}{{> dated-item this}}{{/each}}
+    </div>
+    {{#unless content.upcomingEvents.length}}
+      <p class="empty-state mt-4">No upcoming events are listed yet.</p>
+    {{/unless}}
   </section>
 
   {{! ── Past events by year ─────────────────────────────────────── }}

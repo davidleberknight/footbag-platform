@@ -364,11 +364,14 @@ async function createEventFrom(req: Request, res: Response, form: CoverForm): Pr
 export const eventController = {
   /**
    * GET /events
-   * Events landing page: upcoming events + archive year links.
+   * Events landing page: the organizer card, upcoming events and archive year links.
    */
-  landing(_req: Request, res: Response, next: NextFunction): void {
+  landing(req: Request, res: Response, next: NextFunction): void {
     try {
-      const vm = eventService.getPublicEventsLandingPage(new Date().toISOString());
+      const vm = eventService.getPublicEventsLandingPage(
+        new Date().toISOString(),
+        req.isMember === true ? { memberId: req.user?.userId, slug: req.user?.slug } : {},
+      );
       res.render('events/index', vm);
     } catch (err) {
       handleControllerError(err, res, next, 'events controller');

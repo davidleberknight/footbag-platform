@@ -335,3 +335,36 @@ describe('invalid input', () => {
     expect(eventByTag(`#event_${YEAR}_markup_cup`)!.title).toBe('alert(1)Markup Cup');
   });
 });
+
+describe('the way in from the events landing page', () => {
+  const landingFor = async (memberId?: string) => {
+    const req = request(createApp()).get('/events');
+    return (memberId ? req.set('Cookie', cookieFor(memberId)) : req).then((r) => r.text);
+  };
+
+  // Defect caught: an organizer finds no way to create an event from the
+  // events page, or finds it after every upcoming event instead of first.
+  it('leads the upcoming events with a create button for a member with Tier 1 benefits', async () => {
+    await create(tier1, form({ title: 'Landing Order Open', slug: 'landing_order_open' }));
+    const html = await landingFor(tier1);
+    const createAt = html.indexOf('href="/events/create"');
+    const eventAt = html.indexOf(`href="/events/event_${YEAR}_landing_order_open"`);
+    expect(createAt).toBeGreaterThan(-1);
+    expect(eventAt).toBeGreaterThan(createAt);
+  });
+
+  // Defect caught: a visitor arriving cold never learns events are created
+  // here; the create route itself sends them to log in.
+  it('offers the create button to a visitor', async () => {
+    expect(await landingFor()).toContain('href="/events/create"');
+  });
+
+  // Defect caught: a member without Tier 1 benefits is handed a button the
+  // create route then refuses, instead of being told what unlocks it.
+  it('shows a member without Tier 1 benefits the upgrade in place of the create button', async () => {
+    const html = await landingFor(tier0);
+    expect(html).not.toContain('href="/events/create"');
+    expect(html).toContain('href="/members/ec_tier0#membership"');
+    expect(await landingFor(tier1)).not.toContain('href="/members/ec_tier1#membership"');
+  });
+});
