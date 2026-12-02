@@ -189,14 +189,23 @@ Each is separable and answered on its own.
   in folk names (the alpine rows' inward and outward-style syntax) sanctioned path
   vocabulary, and how do they map onto the ratified IN and OUT terms? The same email
   answer applies: the words are little used today, and their meaning in the movement
-  is still unruled.
+  is still unruled. Both questions were asked again by email on 2026-12-01 as one
+  yes-or-no: in the old names, does "inward" mean inspinning and "outward" mean
+  backspinning?
 - **Which side a paradox dexterity takes.** Is there one general rule? The corpus
   applies paradox inconsistently: paradox drifter, paradox mirage and paradox torque
   keep their base's opposite-side dexterity, while paradox whirl's notation flips it
   to same-side. The rules expert ruled Royale, the paradox reverse drifter,
   opposite-side, matching its base, but the general rule was asked in the same email
-  and not answered. Close: a ruled general rule, or a per-trick ruling on paradox
+  and not answered. Asked again by email on 2026-12-01, narrowed to paradox whirl:
+  should it keep whirl's opposite side, and does a paradox always keep its base
+  trick's side? Close: a ruled general rule, or a per-trick ruling on paradox
   whirl.
+- **Chainsaw Massacre without bubba.** Published at 7 ADD under the old name "Bubba
+  Paradox Symposium Eggbeater". The rules expert advised against bubba as a modern
+  prefix, so its breakdown cannot rest on one. Asked by email on 2026-12-01: how is it
+  described today, and does 7 ADD stand? Close: a ruled description, or the 7 ADD
+  confirmed with its components.
 - **Down-family embedded-base coordinate frame.** Red has ruled the downs one family
   (a single structural decomposition with set and foot variants), which settles the
   grid; what remains is one line of doctrine: which coordinate frame names the
