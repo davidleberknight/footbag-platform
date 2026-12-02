@@ -163,19 +163,6 @@ defines the movement, and its weight where the weight is not yet evidenced.
   ruling authors it off that structure; a distinct ruling needs its own movement and
   weight. Close: Red confirms the nuclear-inspinning reading or defines twinspinning
   independently.
-- **The bubba prefix (registry Q15).** Not a define-the-movement question: bubba is a
-  settled standalone trick (the active canonical bubba row is 2 ADD, and symposium
-  bubba is 3 ADD), so this does not belong in the operator-definitions gate above.
-  Like the spyro prefix, the open question is what bubba contributes when it prefixes
-  another base. Affected names: Bubba Butterfly, Bubba Legover, Bubba Paradox Flail,
-  Bubba same-side Mirage, Symposium Bubba Barfly, Symposium Bubba Mirage. Each has a
-  published terminal and settled companion operators, so the prefix contribution is
-  the only unresolved atom on all six. Evidence on file: the published Chainsaw
-  Massacre (7 ADD, symposium-eggbeater base) leaves a residue of 2 after paradox and
-  symposium, which is bubba's own standalone value — corroboration for a +2 reading,
-  not a ruling. Chainsaw Massacre's own opening and Difficulty breakdown wait on the
-  same answer. Unlock: the prefix contribution, which authors the Bubba-prefixed band
-  off the settled bubba structure. Close: Red rules what the bubba prefix contributes.
 
 ## Notation and positional questions
 
@@ -195,26 +182,21 @@ Each is separable and answered on its own.
   structurally embeds a spin.
 - **Inward-on-a-gyro direction (registry Q09).** What does an inward qualifier denote
   on a gyro, whose base already carries its own OUT direction? It decides the
-  withdrawn Inward Gyro batch.
+  withdrawn Inward Gyro batch. Asked by email; the rules expert answered that inward
+  and outward are little used today, inspinning and backspinning being the current
+  terms, which does not say what inward means on a gyro.
 - **Directional-syntax tokens (registry Q08).** Are the unresolved directional tokens
   in folk names (the alpine rows' inward and outward-style syntax) sanctioned path
-  vocabulary, and how do they map onto the ratified IN and OUT terms?
-- **Royale paradox construction.** Royale sits on the reverse-drifter line (base
-  `reverse_drifter`, historical alias "paradox grifter"), and that placement is
-  preserved, but its notation `CLIP >> SAME OUT [DEX] [PDX] >> SAME CLIP [XBD] [DEL]`
-  disagrees with its base twice. Two separable asks: (a) should the reverse-drifter
-  dex read `SAME OUT [PDX]`, or preserve the base's `OP OUT`? The corpus applies
-  paradox inconsistently (paradox drifter, paradox mirage, and paradox torque keep
-  the base `OP`; paradox whirl flips to `SAME`), so direction is not mechanically
-  decidable. (b) [Resolved, James source-intent read: no canonical correction
-  warranted.] The two `>>` no-plant links are structurally valid and corpus-attested:
-  a no-plant entry off a clipper set appears in ripstein, mobius, and bullwhip, and a
-  no-plant dex directly into a clipper terminal appears in tapping clipper
-  (`TOE > OP OUT [DEX] >> SAME CLIP [XBD] [DEL]`), Royale's exact second-link shape.
-  Link markers add no ADD (Royale remains 4). The corpus cannot prove the author's
-  intent, but absence of that proof is not evidence of drift; the curated notation
-  stands unless a primary source contradicts it. Only (a), the reverse-drifter dex
-  direction, remains open; the canonical row is unchanged.
+  vocabulary, and how do they map onto the ratified IN and OUT terms? The same email
+  answer applies: the words are little used today, and their meaning in the movement
+  is still unruled.
+- **Which side a paradox dexterity takes.** Is there one general rule? The corpus
+  applies paradox inconsistently: paradox drifter, paradox mirage and paradox torque
+  keep their base's opposite-side dexterity, while paradox whirl's notation flips it
+  to same-side. The rules expert ruled Royale, the paradox reverse drifter,
+  opposite-side, matching its base, but the general rule was asked in the same email
+  and not answered. Close: a ruled general rule, or a per-trick ruling on paradox
+  whirl.
 - **Down-family embedded-base coordinate frame.** Red has ruled the downs one family
   (a single structural decomposition with set and foot variants), which settles the
   grid; what remains is one line of doctrine: which coordinate frame names the

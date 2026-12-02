@@ -465,6 +465,33 @@ Each lives as a row (with pt-cited provenance) in the curated CSVs; the notable 
 - **Merlin is Miraging Symposium Mirage** (rules-expert ruling by email, recorded
   2026-11-23), distinct from Symposium Miraging Mirage. Both rows stay; their stored
   formula is identical and does not yet record what distinguishes them.
+- **Royale's paradox dexterity is opposite-side** (rules-expert ruling by email,
+  recorded 2026-12-01): "It would be the opposite side." Royale, the paradox reverse
+  drifter, keeps the reverse drifter's opposite-side outward dexterity under the
+  paradox: `CLIP >> OP OUT [DEX] [PDX] >> SAME CLIP [XBD] [DEL]`, 4 ADD. Home: the
+  royale operational-notation correction. Its two `>>` no-plant links stand (curator):
+  a no-plant entry off a clipper set is attested in ripstein, mobius and bullwhip, and
+  a no-plant dexterity straight into a clipper terminal in tapping clipper; link
+  markers add no ADD. Whether one general rule decides which side
+  a paradox dexterity takes was asked in the same email and not answered; it stays
+  open.
+- **Bubba is not a modern prefix** (rules-expert answer by email, recorded
+  2026-12-01): "Bubba is an old school freestyle concept, basically meaning a near
+  outside-in dex from a clipper. I'd be hesitant to use it in modern freestyle
+  terminology, especially combined with more complicated/higher-ADD tricks." No
+  prefix value is ruled, so the Bubba-prefixed names (Bubba Butterfly, Bubba Legover,
+  Bubba Paradox Flail, Bubba same-side Mirage, Symposium Bubba Barfly, Symposium
+  Bubba Mirage) are not authored as dictionary entries, and Chainsaw Massacre's
+  breakdown is not derived from a bubba prefix. Standalone bubba (2 ADD) and
+  symposium bubba (3 ADD) are unchanged.
+- **Inward and outward are little-used words** (rules-expert answer by email,
+  recorded 2026-12-01): "Inward and Outward terminology isn't used much currently.
+  Inspinning and Backspinning are used more regularly in current times." This
+  answers neither what inward and outward mean in the alpine names nor what inward
+  means on a gyro; both questions stay open, and the withdrawn Inward Gyro names stay
+  withdrawn.
+- **The osis spin-to-catch question is deferred** (rules expert, by email, recorded
+  2026-12-01). It stays open.
 
 ## Adjacent adjudications recorded here for completeness
 
