@@ -69,11 +69,16 @@ for tool in "${TOOLS[@]}"; do
       install -m 0755 "${WORK}/age/age-keygen" "${BIN_DIR}/age-keygen"
       ;;
     sqlite3)
-      bash "${REPO_ROOT}/scripts/build-sqlite3.sh" --install-dir "$BIN_DIR"
+      # Compiled with the pinned gcc and musl-dev, or, once Alpine no longer
+      # serves one, the version it serves, with a warning (as for ffmpeg below).
+      bash "${REPO_ROOT}/scripts/build-sqlite3.sh" --install-dir "$BIN_DIR" --allow-upstream-drift
       ;;
     ffmpeg)
       # ffmpeg and ffprobe, production's version, through the pinned image.
-      bash "${REPO_ROOT}/scripts/ffmpeg-pinned.sh" --install "$BIN_DIR"
+      # When Alpine no longer serves the pin, the version it serves, with a
+      # warning: the push gate tests the code, and moving the pin is the
+      # maintainer's decision, not something an upstream change forces.
+      bash "${REPO_ROOT}/scripts/ffmpeg-pinned.sh" --install "$BIN_DIR" --allow-upstream-drift
       ;;
   esac
   echo "installed ${tool} into ${BIN_DIR}"

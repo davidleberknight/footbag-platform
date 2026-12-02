@@ -34,6 +34,13 @@
             </label>
           </div>
         {{/if}}
+        <div class="form-field">
+          <label>
+            <input type="hidden" name="is_worlds" value="0" />
+            <input type="checkbox" id="is_worlds" name="is_worlds" value="1"{{#if content.values.isWorlds}} checked{{/if}} />
+            This is the World Footbag Championships
+          </label>
+        </div>
         <small class="form-hint">This cannot be changed after the event is created.</small>
         {{#if content.canChooseSanctioned}}
           <small class="form-hint">See the <a href="{{siteHref content.guidelinesHref}}">sanctioning guidelines</a> for what sanctioning requires.</small>
@@ -45,13 +52,8 @@
 
       {{> event-details-fields values=content.values fieldErrors=content.fieldErrors countryOptions=content.countryOptions showFees=content.canChooseSanctioned canEditFees=content.canChooseSanctioned}}
 
-      {{! Everything about the event's hashtag sits in one bordered card, below the name and first day it is made from }}
+      {{! Everything about the event's hashtag sits in one bordered card, below the title, first day, city and country its default waits for }}
       <div class="form-field card">
-        <label>
-          <input type="hidden" name="is_worlds" value="0" />
-          <input type="checkbox" id="is_worlds" name="is_worlds" value="1"{{#if content.values.isWorlds}} checked{{/if}} />
-          This is the World Footbag Championships
-        </label>
         <label for="slug">Event hashtag</label>
         <div class="hashtag-prefix-group">
           <span class="hashtag-prefix" data-event-slug-prefix>{{content.slugPrefix}}</span>

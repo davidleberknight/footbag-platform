@@ -473,6 +473,13 @@ local_sequence() {
   if (( AUDIT == 1 )); then
     run_gate audit       gate_audit
   fi
+  # Report-only, like the audit, in the bare run (not --quick, which must not
+  # wait on docker and the network): Alpine withdraws a pinned package on its
+  # own schedule, so this says when moving a pin is recommended before a build
+  # needs it. It always passes; a WARNING line reaches the end-of-run notices.
+  if in_mode upstream-pins; then
+    run_gate upstream-pins bash scripts/ci/check_upstream_pins.sh
+  fi
   if in_mode conventions; then
     checkout_gate conventions bash scripts/ci/assert_conventions.sh
   fi

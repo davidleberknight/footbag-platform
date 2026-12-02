@@ -4,8 +4,8 @@
  *
  * The event hashtag is #event_, the first day's year, then a part made from the
  * title. The script shows the year beside the field and fills the editable part
- * from the title. The server saves whatever the field holds, so the filled part
- * must be exactly what the server would make from the title.
+ * from the title once every required field is in. The server saves whatever the
+ * field holds, so the filled part must be exactly what the server would make.
  */
 // @vitest-environment happy-dom
 import { beforeEach, describe, expect, it } from 'vitest';
@@ -19,31 +19,49 @@ const TABLE: { map: Record<string, string> } = JSON.parse(
   fs.readFileSync(path.resolve(__dirname, '../../src/public/js/latin-ascii.json'), 'utf8'),
 );
 
-interface Form { title: HTMLInputElement; date: HTMLInputElement; slug: HTMLInputElement; prefix: HTMLElement }
+interface Form {
+  title: HTMLInputElement; date: HTMLInputElement; city: HTMLInputElement;
+  country: HTMLSelectElement; worlds: HTMLInputElement; slug: HTMLInputElement; prefix: HTMLElement;
+}
 
-function mountForm(slugValue = '', extraHtml = ''): Form {
+interface Start { slug?: string; title?: string; date?: string; city?: string; country?: string; worlds?: boolean }
+
+// The fields the real form has. City and country start filled, as the
+// required fields the default waits for besides the title and first day.
+function mountForm(start: Start = {}): Form {
+  const country = start.country ?? 'United States';
+  const option = (v: string): string => `<option value="${v}">${v || '-'}</option>`;
   document.body.innerHTML = `
-    <input id="title" type="text" value="">
-    <input id="start_date" type="date" value="">
-    ${extraHtml}
+    <input id="title" type="text" value="${start.title ?? ''}">
+    <input id="start_date" type="date" value="${start.date ?? ''}">
+    <input id="city" type="text" value="${start.city ?? 'Portland'}">
+    <select id="country">${['', 'United States', 'Czech Republic', 'Japan'].map(option).join('')}</select>
+    <input type="checkbox" id="is_worlds"${start.worlds ? ' checked' : ''}>
     <span data-event-slug-prefix>#event_YYYY_</span>
-    <input id="slug" type="text" value="${slugValue}">`;
+    <input id="slug" type="text" value="${start.slug ?? ''}">`;
+  // The chosen country is set as the page's own select would hold it.
+  (document.getElementById('country') as HTMLSelectElement).value = country;
   // eslint-disable-next-line no-new-func
   new Function(FOLD_SRC)();
   (window as unknown as { footbagFold: { useTable(m: Record<string, string>): void } }).footbagFold.useTable(TABLE.map);
   // eslint-disable-next-line no-new-func
   new Function(SCRIPT_SRC)();
+  const el = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
   return {
-    title: document.getElementById('title') as HTMLInputElement,
-    date: document.getElementById('start_date') as HTMLInputElement,
-    slug: document.getElementById('slug') as HTMLInputElement,
+    title: el('title'), date: el('start_date'), city: el('city'), country: el('country'),
+    worlds: el('is_worlds'), slug: el('slug'),
     prefix: document.querySelector('[data-event-slug-prefix]') as HTMLElement,
   };
 }
 
-function type(input: HTMLInputElement, value: string, event = 'input'): void {
+function type(input: HTMLInputElement | HTMLSelectElement, value: string, event = 'input'): void {
   input.value = value;
   input.dispatchEvent(new Event(event));
+}
+
+function tick(box: HTMLInputElement, checked: boolean): void {
+  box.checked = checked;
+  box.dispatchEvent(new Event('change'));
 }
 
 beforeEach(() => {
@@ -72,39 +90,43 @@ describe('event-create.js hashtag field', () => {
   // keeps the Worlds form once unticked, or the browser fills a different
   // hashtag from the one the server would make.
   it('fills a ticked Worlds with worlds and the host country, and the title again once unticked', () => {
-    const f = mountForm('', '<input type="checkbox" id="is_worlds"><select id="country"><option value="">-</option><option value="Czech Republic">Czech Republic</option></select>');
-    const worlds = document.getElementById('is_worlds') as HTMLInputElement;
-    const country = document.getElementById('country') as HTMLSelectElement;
+    const f = mountForm({ country: 'Japan' });
     type(f.date, '2026-07-01', 'change');
     type(f.title, 'Mundial 2026');
     expect(f.slug.value).toBe('mundial');
-    worlds.checked = true;
-    worlds.dispatchEvent(new Event('change'));
-    expect(f.slug.value).toBe('worlds');
-    country.value = 'Czech Republic';
-    country.dispatchEvent(new Event('change'));
+    tick(f.worlds, true);
+    expect(f.slug.value).toBe('worlds_japan');
+    type(f.country, 'Czech Republic', 'change');
     expect(f.slug.value).toBe('worlds_czech_republic');
-    worlds.checked = false;
-    worlds.dispatchEvent(new Event('change'));
+    tick(f.worlds, false);
     expect(f.slug.value).toBe('mundial');
   });
 
-  // Defect caught: the hashtag field can be filled before the title and first
-  // day it is made from, so the creator types a hashtag the default would
-  // have got right, or sees no year to check it against; or the title's
-  // suggestion slips into the locked field and so unlocks it with no year.
-  it('stays locked and empty until the title and first day are entered', () => {
-    const f = mountForm();
+  // Defect caught: the hashtag field opens before every required field is in,
+  // so the creator types a hashtag the default would have got right, sees no
+  // year to check it against, or a Worlds is offered with no host country,
+  // a hashtag the server refuses.
+  it('stays locked and empty until the title, first day, city and country are all entered', () => {
+    const f = mountForm({ city: '', country: '' });
     expect(f.slug.readOnly).toBe(true);
     type(f.title, 'Beaver Open');
-    type(f.title, 'Beaver Open Jam');
-    expect(f.slug.readOnly).toBe(true);
-    expect(f.slug.value).toBe('');
     type(f.date, '2027-07-04', 'change');
+    expect(f.slug.readOnly, 'open without city and country').toBe(true);
+    type(f.city, 'Portland');
+    expect(f.slug.readOnly, 'open without country').toBe(true);
+    expect(f.slug.value).toBe('');
+    type(f.country, 'United States', 'change');
     expect(f.slug.readOnly).toBe(false);
-    expect(f.slug.value).toBe('beaver_open_jam');
+    expect(f.slug.value).toBe('beaver_open');
 
-    expect(mountForm('kept_tag').slug.readOnly).toBe(false);
+    const noCity = mountForm({ city: '', title: 'Beaver Open', date: '2027-07-04' });
+    expect(noCity.slug.readOnly, 'open without city').toBe(true);
+
+    const worldsNoCountry = mountForm({ country: '', worlds: true, title: 'Worlds', date: '2027-07-04' });
+    expect(worldsNoCountry.slug.readOnly).toBe(true);
+    expect(worldsNoCountry.slug.value).toBe('');
+
+    expect(mountForm({ slug: 'kept_tag', city: '', country: '' }).slug.readOnly).toBe(false);
   });
 
   // Defect caught: the shown year stays a placeholder or a stale year after
@@ -129,11 +151,23 @@ describe('event-create.js hashtag field', () => {
     expect(f.slug.value).toBe('beaver');
   });
 
-  // Defect caught: a part the server re-showed after a refused submit is
-  // replaced by a fresh suggestion when the page loads.
-  it('keeps a part already in the field when the page loads', () => {
-    const f = mountForm('my_own_part');
-    type(f.title, 'Something Else');
-    expect(f.slug.value).toBe('my_own_part');
+  // Defect caught: on a form shown back after a refused submit, the default
+  // the server kept is treated as typed, so ticking Worlds or editing the
+  // title leaves the old hashtag in place and the next submit is refused or
+  // saves a hashtag the creator never chose.
+  it('still updates a shown-back default, and keeps a shown-back part the creator typed', () => {
+    const shown = { title: 'Beaver Open', date: '2027-07-04', country: 'Japan' };
+    const f = mountForm({ ...shown, slug: 'beaver_open' });
+    tick(f.worlds, true);
+    expect(f.slug.value).toBe('worlds_japan');
+
+    const g = mountForm({ ...shown, slug: 'beaver_open' });
+    type(g.title, 'Beaver Open Jam');
+    expect(g.slug.value).toBe('beaver_open_jam');
+
+    const own = mountForm({ ...shown, slug: 'my_own_part' });
+    tick(own.worlds, true);
+    type(own.title, 'Something Else');
+    expect(own.slug.value).toBe('my_own_part');
   });
 });

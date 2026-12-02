@@ -333,6 +333,7 @@ declare -A CARRIED_BY_JOB=(
 # Gates that stay local, each with the reason no job carries it.
 declare -A LOCAL_ONLY=(
   [harness-local]="reads the gitignored per-developer settings file, which no runner has"
+  [upstream-pins]="report-only and read from Alpine's live index; CI reports the same withdrawal as a warning when its installers fall back to the version Alpine serves"
   [pentest]="the operator-invoked heavyweight pentest harness: by design it runs on a workstation, in the bare run, and never in continuous integration"
   [persona-crawl]="needs the authoritative member load, private data no runner holds"
   [realdata-invariants]="needs the authoritative member load, private data no runner holds"

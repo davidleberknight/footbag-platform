@@ -75,6 +75,17 @@ beforeEach(() => {
   // that reports STUB_SQLITE_VERSION the way sqlite3 --version does.
   writeFileSync(join(dir, 'docker'), [
     '#!/usr/bin/env bash',
+    `echo "$*" >> ${JSON.stringify(join(dir, 'docker.log'))}`,
+    // The served-versions question, in the shape of a real `apk policy`
+    // captured 2026-12-02 in the pinned node:22-alpine base (Alpine 3.24):
+    // STUB_SERVED holds one `<package>=<version>` per package a case's
+    // repository serves, and anything not named serves the stand-in pin.
+    'if [[ "$*" == *"apk policy"* ]]; then',
+    '  last="${!#}"; pkg="${last##* }"; echo "${pkg} policy:"',
+    '  v="0.0.0-r0"; for s in ${STUB_SERVED:-}; do [[ "${s%%=*}" == "$pkg" ]] && v="${s#*=}"; done',
+    '  printf "  %s:\\n    https://dl-cdn.alpinelinux.org/alpine/v3.24/main\\n" "$v"',
+    '  exit 0',
+    'fi',
     'out=""',
     'while (( $# )); do',
     '  if [[ "$1" == "-v" && "$2" == *:/out ]]; then out="${2%:/out}"; fi',
@@ -89,10 +100,13 @@ beforeEach(() => {
 
 afterEach(() => removeScratch(dir));
 
-function run(list: string, opts: { builtVersion?: string } = {}): { status: number; stdout: string; stderr: string } {
+function run(
+  list: string,
+  opts: { builtVersion?: string; args?: string[]; served?: string } = {},
+): { status: number; stdout: string; stderr: string } {
   const tmp = join(dir, 'tmp');
   mkdirSync(tmp, { recursive: true });
-  const res = spawnSync('bash', [SCRIPT, '--install-dir', join(dir, 'bin')], {
+  const res = spawnSync('bash', [SCRIPT, '--install-dir', join(dir, 'bin'), ...(opts.args ?? [])], {
     env: {
       ...process.env,
       TMPDIR: tmp,
@@ -100,6 +114,7 @@ function run(list: string, opts: { builtVersion?: string } = {}): { status: numb
       FOOTBAG_BUILD_SQLITE_FETCH: join(dir, 'fetch'),
       FOOTBAG_BUILD_SQLITE_DOCKER: join(dir, 'docker'),
       STUB_SQLITE_VERSION: opts.builtVersion ?? VERSION,
+      STUB_SERVED: opts.served ?? '',
     },
     encoding: 'utf8',
     ...SPAWN_GUARD,
@@ -172,6 +187,44 @@ describe('building the pinned sqlite3', () => {
 
     expect(res.status).toBe(1);
     expect(res.stderr).toContain(`does not report sqlite3 ${VERSION}`);
+    expect(installed()).toBe(false);
+  });
+});
+
+describe('building when Alpine has withdrawn a pinned compiler package', () => {
+  const buildLine = (): string =>
+    readFileSync(join(dir, 'docker.log'), 'utf8').split('\n').find((l) => l.includes('gcc -O2')) ?? '';
+
+  // Defect caught: a workstation or host build quietly compiles with a compiler
+  // the maintainer never pinned.
+  it('without the CI flag, never asks which versions Alpine serves and compiles with the pins', () => {
+    const { zipSha3, cSha3 } = makeSourceZip('/* the amalgamation */\n');
+    const res = run(writeList(zipSha3, cSha3), { served: 'gcc=9.9.9-r1' });
+    expect(res.status, res.stderr).toBe(0);
+    expect(readFileSync(join(dir, 'docker.log'), 'utf8')).not.toContain('apk policy');
+    expect(buildLine()).toContain('apk add --no-cache gcc=0.0.0-r0 musl-dev=0.0.0-r0');
+  });
+
+  // Defect caught: Alpine withdrawing the pinned gcc turns CI red although the
+  // code under test did not change; and the package it still serves is swapped
+  // along with the one it withdrew.
+  it('with the CI flag, compiles with the version Alpine serves for a withdrawn pin only, and says so', () => {
+    const { zipSha3, cSha3 } = makeSourceZip('/* the amalgamation */\n');
+    const res = run(writeList(zipSha3, cSha3), { args: ['--allow-upstream-drift'], served: 'gcc=9.9.9-r1' });
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stderr).toContain('WARNING: Alpine no longer serves gcc 0.0.0-r0 (SQLITE_BUILD_GCC');
+    expect(res.stderr).not.toContain('musl-dev 0.0.0-r0 (');
+    expect(buildLine()).toContain('apk add --no-cache gcc=9.9.9-r1 musl-dev=0.0.0-r0');
+    expect(installed()).toBe(true);
+  });
+
+  // Defect caught: the compiler swap also waves through a binary of another
+  // sqlite3 version, so the hosts would run an engine the app does not bundle.
+  it('with the CI flag, still refuses a build that reports any version but the sqlite3 pin', () => {
+    const { zipSha3, cSha3 } = makeSourceZip('/* the amalgamation */\n');
+    const res = run(writeList(zipSha3, cSha3),
+      { args: ['--allow-upstream-drift'], served: 'gcc=9.9.9-r1', builtVersion: '3.40.0' });
+    expect(res.status).toBe(1);
     expect(installed()).toBe(false);
   });
 });

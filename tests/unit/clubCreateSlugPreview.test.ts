@@ -23,10 +23,10 @@ const TABLE: { map: Record<string, string> } = JSON.parse(
   fs.readFileSync(path.resolve(__dirname, '../../src/public/js/latin-ascii.json'), 'utf8'),
 );
 
-function mountForm(slugValue = '', extraHtml = ''): { city: HTMLInputElement; slug: HTMLInputElement } {
+function mountForm(slugValue = '', extraHtml = '', cityValue = ''): { city: HTMLInputElement; slug: HTMLInputElement } {
   document.body.innerHTML = `
     ${extraHtml}
-    <input id="city" type="text" value="">
+    <input id="city" type="text" value="${cityValue}">
     <input id="slug" type="text" value="${slugValue}">`;
   // eslint-disable-next-line no-new-func
   new Function(FOLD_SRC)();
@@ -79,6 +79,19 @@ describe('club-create.js hashtag suggestion', () => {
 
     const shownBack = mountForm('kept_tag');
     expect(shownBack.slug.readOnly).toBe(false);
+  });
+
+  // Defect caught: on a form shown back after a refused submit, the city
+  // default the server kept is treated as typed, so correcting the city leaves
+  // the club with a hashtag for the wrong city.
+  it('still updates a shown-back city default when the city changes, and keeps a typed one', () => {
+    const shownBack = mountForm('zurich', '', 'Zürich');
+    leaveCity(shownBack.city, 'Basel');
+    expect(shownBack.slug.value).toBe('basel');
+
+    const typed = mountForm('zurich_kickers', '', 'Zürich');
+    leaveCity(typed.city, 'Basel');
+    expect(typed.slug.value).toBe('zurich_kickers');
   });
 
   it('leaves a hashtag the member typed alone', () => {

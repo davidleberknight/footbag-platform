@@ -251,6 +251,11 @@ describe('the event hashtag', () => {
     expect(eventByTag(`#event_${YEAR}_japan_worlds`)).toBeUndefined();
     expect(refused.text).toMatch(/class="form-field-error"/);
     expect(refused.text).toMatch(/id="is_worlds" name="is_worlds" value="1" checked/);
+    // The tick is made with the free or sanctioned choice, before the fields
+    // the hashtag is made from, so it sits in that choice's fieldset rather
+    // than down in the hashtag card where it is found only after the default.
+    const typeFieldset = /<fieldset[^>]*>(?:(?!<\/fieldset>)[\s\S])*name="event_type"(?:(?!<\/fieldset>)[\s\S])*<\/fieldset>/.exec(refused.text)?.[0] ?? '';
+    expect(typeFieldset).toContain('id="is_worlds"');
 
     const corrected = await create(tier1, form({ title: 'Mundial', country: 'Japan', is_worlds: '1', slug: 'worlds_japan_online' }));
     expect(corrected.status).toBe(303);
@@ -385,6 +390,17 @@ describe('the way in from the events landing page', () => {
   // benefits may use.
   it('shows a visitor no create button', async () => {
     expect(await landingFor()).not.toContain('href="/events/create"');
+  });
+
+  // Defect caught: an organizer whose upcoming event was listed on the old
+  // footbag.org calendar is never told it did not carry over, whichever
+  // branch of the organizer card they see.
+  it('tells every reader of the organizer card that old-calendar events must be created again', async () => {
+    for (const viewer of [undefined, tier0, tier1]) {
+      const html = await landingFor(viewer);
+      const card = html.match(/<article[^>]*data-organizer-card[\s\S]*?<\/article>/)?.[0] ?? '';
+      expect(card, `viewer ${viewer ?? 'visitor'}`).toMatch(/<p data-legacy-calendar-note>\s*<strong>\S/);
+    }
   });
 
   // Defect caught: a member without Tier 1 benefits is handed a button the

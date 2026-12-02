@@ -262,6 +262,27 @@ describe('tool-report.sh — sqlite3, jq and age must be at their pinned version
     expect(r.stdout).not.toContain('::warning');
   });
 
+  // Defect caught: Alpine withdrawing the pinned ffmpeg turns CI red although the
+  // CI installer declared the version it installed instead.
+  it('in CI, accepts with a warning the ffmpeg the installer declared for a withdrawn pin', () => {
+    stubPackagedTools('pinned');
+    stub('ffmpeg', 'export FOOTBAG_FFMPEG_DRIFT_VERSION=8.1.4-r0\necho "ffmpeg version 8.1.4 Copyright (c) 2000-2026"');
+    const r = run('tool_report_require', ['ffmpeg', 'sqlite3']);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stderr).toContain('WARNING: ffmpeg 8.1.4 is installed because Alpine no longer serves the pinned 8.1.3');
+    expect(r.stderr).not.toContain('[missing]');
+  });
+
+  // Defect caught: the declaration becomes a pass for any ffmpeg, so a wrapper
+  // running another version than it declared goes unnoticed.
+  it('in CI, still fails an ffmpeg whose version is not the one its wrapper declared', () => {
+    stubPackagedTools('pinned');
+    stub('ffmpeg', 'export FOOTBAG_FFMPEG_DRIFT_VERSION=8.1.4-r0\necho "ffmpeg version 8.1.5 Copyright (c) 2000-2026"');
+    const r = run('tool_report_require', ['ffmpeg']);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('[missing] ffmpeg 8.1.5 is installed; production runs 8.1.3');
+  });
+
   // Defect caught: a deleted provisioning step lets the tool-gated suites skip
   // their cases on the runner and report green.
   it('in CI, fails on a missing tool', () => {

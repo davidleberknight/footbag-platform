@@ -107,6 +107,16 @@ describe('the mode the run announces', () => {
   });
 });
 
+describe('the upstream-pin warning', () => {
+  // Defect caught: the bare run never says that Alpine withdrew a pinned
+  // package, so the maintainer learns a pin should move only from a red build;
+  // or the pre-commit loop starts waiting on docker and the network.
+  it('runs in the bare run and never in --quick', () => {
+    expect(plan([]).rows.map((r) => r.name)).toContain('upstream-pins');
+    expect(plan(['--quick']).rows.map((r) => r.name)).not.toContain('upstream-pins');
+  });
+});
+
 describe('the dependency audit', () => {
   // Defect caught: every full run spends time on a report-only check that can
   // never fail it and that CI already reports on every push, or the switch meant

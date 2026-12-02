@@ -7,6 +7,7 @@
   // left blank and the server makes the same part from the title.
   var titleInput = document.getElementById('title');
   var dateInput = document.getElementById('start_date');
+  var cityInput = document.getElementById('city');
   var countryInput = document.getElementById('country');
   var worldsInput = document.getElementById('is_worlds');
   var slugInput = document.getElementById('slug');
@@ -14,7 +15,10 @@
   if (!titleInput || !dateInput || !slugInput || !prefix) return;
 
   var lastAutoSlug = '';
-  var LOCKED_PLACEHOLDER = 'Fill in the event title and first day first';
+  // Whether a value the server showed back has been checked against the
+  // default yet; that waits for the letter table.
+  var shownBackChecked = false;
+  var LOCKED_PLACEHOLDER = 'Fill in the event title, first day, city and country first';
   // The site's one folding rule (fold-token.js), so the suggestion is exactly
   // what the server would make from the title.
   var fold = window.footbagFold;
@@ -44,22 +48,39 @@
       .join('_');
   }
 
+  // Every required field the default is made from, or may come to be made
+  // from: the title, the first day's year, and for a Worlds the host country.
+  // The city is required as well, so the field waits for it too and opens on a
+  // complete event rather than on part of one.
+  function requiredFilled() {
+    var city = cityInput ? cityInput.value.trim() !== '' : true;
+    var country = countryInput ? countryInput.value !== '' : true;
+    return titleInput.value.trim() !== '' && year() !== '' && city && country;
+  }
+
   function refresh() {
     prefix.textContent = '#event_' + (year() || 'YYYY') + '_';
-    // The hashtag is made from the title and carries the first day's year, so
-    // the field opens only once both are entered, already holding the
-    // standard default (for a Worlds, worlds and then the country once one is
-    // chosen). A locked field is read only rather than disabled, so a keyboard
-    // or screen reader still reaches it and hears why; sent empty, the server
-    // makes the same default itself. A field already holding a value (a form
-    // shown back after an error) is never locked.
-    var ready = (titleInput.value.trim() !== '' && year() !== '') || slugInput.value !== '';
+    // The field opens only once every required field is entered, already
+    // holding the standard default (for a Worlds, worlds and the host
+    // country). A locked field is read only rather than disabled, so a
+    // keyboard or screen reader still reaches it and hears why; sent empty,
+    // the server makes the same default itself. A field already holding a
+    // value (a form shown back after an error) is never locked.
+    var ready = requiredFilled() || slugInput.value !== '';
     slugInput.readOnly = !ready;
     slugInput.placeholder = ready ? '' : LOCKED_PLACEHOLDER;
     if (!ready) return;
     // Until the letter table is in, nothing is suggested and the server makes
     // the part from the title on submit instead.
     if (!fold || !fold.isLoaded()) return;
+    // A form shown back after an error holds the hashtag the server kept. When
+    // that is the default for the fields as they stand, it is still the
+    // default, so ticking Worlds or changing the title replaces it; anything
+    // else was the creator's own and is kept.
+    if (!shownBackChecked) {
+      shownBackChecked = true;
+      if (slugInput.value !== '' && slugInput.value === suggestion()) lastAutoSlug = slugInput.value;
+    }
     var current = slugInput.value;
     if (current !== '' && current !== lastAutoSlug) return;
     var generated = suggestion();
@@ -73,6 +94,7 @@
   titleInput.addEventListener('input', refresh);
   dateInput.addEventListener('change', refresh);
   dateInput.addEventListener('input', refresh);
+  if (cityInput) cityInput.addEventListener('input', refresh);
   if (countryInput) countryInput.addEventListener('change', refresh);
   if (worldsInput) worldsInput.addEventListener('change', refresh);
 

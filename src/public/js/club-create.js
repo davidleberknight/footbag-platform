@@ -7,6 +7,9 @@
   if (!cityInput || !slugInput) return;
 
   var lastAutoSlug = '';
+  // Whether a value the server showed back has been checked against the
+  // default yet; that waits for the letter table.
+  var shownBackChecked = false;
 
   // The site's one folding rule (fold-token.js), so "Zürich" suggests "zurich",
   // exactly what the server stores. Until its letter table is in, nothing is
@@ -32,9 +35,17 @@
     slugInput.readOnly = !ready;
     slugInput.placeholder = ready ? '' : 'Fill in the club name, city and country first';
     if (!ready) return;
+    if (!fold || !fold.isLoaded()) return;
+    // A form shown back after an error holds the hashtag the server kept. When
+    // that is the default made from the city as it stands, it is still the
+    // default, so changing the city replaces it; anything else was the
+    // creator's own and is kept.
+    if (!shownBackChecked) {
+      shownBackChecked = true;
+      if (slugInput.value !== '' && slugInput.value === slugPreview(cityInput.value)) lastAutoSlug = slugInput.value;
+    }
     var current = slugInput.value;
     if (current !== '' && current !== lastAutoSlug) return;
-    if (!fold || !fold.isLoaded()) return;
     var generated = slugPreview(cityInput.value);
     slugInput.value = generated;
     lastAutoSlug = generated;

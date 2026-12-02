@@ -9,7 +9,9 @@
 # the way the operator workstation script reports its tools. sqlite3, jq, age,
 # ffmpeg and ffprobe must be at the version ops/tool-versions.env pins,
 # everywhere, and any other version is a problem; ffmpeg's pin is production's,
-# which the pinned-ffmpeg runner (scripts/ffmpeg-pinned.sh) supplies.
+# which the pinned-ffmpeg runner (scripts/ffmpeg-pinned.sh) supplies. The one
+# exception is an ffmpeg the CI installer declared because Alpine no longer
+# serves the pin: a warning that the pin should move, not a problem.
 #
 # What this refuses to do:
 #
@@ -57,7 +59,7 @@ _tool_report_list_pin() {
 
 # One line per problem; nothing for a tool that is fine.
 _tool_report_check() {
-  local tool="$1" root="$2" workflow="$2/.github/workflows/ci.yml" pin have
+  local tool="$1" root="$2" workflow="$2/.github/workflows/ci.yml" pin have drift
   case "$tool" in
     node)
       pin="$(tr -d '[:space:]v' 2>/dev/null < "${root}/.nvmrc" || true)"
@@ -88,6 +90,17 @@ _tool_report_check() {
         echo "${tool} is not installed; the pinned version is ${pin}, production's (FFMPEG_VERSION in ops/tool-versions.env). bash scripts/setup-dev-workstation.sh installs it."
       else
         have="$("$tool" -version 2>/dev/null | sed -n "1s/^${tool} version \([0-9][0-9.]*\).*/\1/p")"
+        # A wrapper the CI installer wrote when Alpine no longer served the
+        # pin declares the version it installed instead (scripts/ffmpeg-pinned.sh,
+        # --allow-upstream-drift). That version is a warning, not a problem:
+        # moving the pin is the maintainer's decision.
+        drift="$(sed -n 's/^export FOOTBAG_FFMPEG_DRIFT_VERSION=\([0-9][0-9.]*\)-r[0-9]*$/\1/p' \
+          "$(command -v "$tool")" 2>/dev/null)"
+        drift="${drift%%$'\n'*}"
+        if [ "$have" != "$pin" ] && [ -n "$drift" ] && [ "$have" = "$drift" ]; then
+          echo "WARNING: ${tool} ${have} is installed because Alpine no longer serves the pinned ${pin} (FFMPEG_VERSION in ops/tool-versions.env); moving the pin is recommended." >&2
+          have="$pin"
+        fi
         [ "$have" = "$pin" ] || echo "${tool} ${have:-of unknown version} is installed; production runs ${pin} (FFMPEG_VERSION in ops/tool-versions.env), and encodes differ between versions. bash scripts/setup-dev-workstation.sh installs the pinned one."
       fi
       ;;

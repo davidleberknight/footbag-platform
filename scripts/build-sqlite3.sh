@@ -30,6 +30,11 @@
 #   --install-dir <dir>  where the binary goes, as <dir>/sqlite3 (required)
 #   --output <file>      write the binary to <file> instead of installing it,
 #                        for the host bootstrap, which ships it to the host
+#   --allow-upstream-drift
+#                        the CI installer's flag: when Alpine no longer serves
+#                        the pinned gcc or musl-dev, compile with the version it
+#                        serves and warn that the pin should move. The binary
+#                        must still report the pinned sqlite3 version.
 #
 # Requires curl, unzip, openssl and a running docker.
 #
@@ -46,15 +51,19 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 # shellcheck source=lib/tool-versions.sh
 source "${SCRIPT_DIR}/lib/tool-versions.sh"
+# shellcheck source=lib/alpine-served.sh
+source "${SCRIPT_DIR}/lib/alpine-served.sh"
 
 usage() { sed -n '/^# Usage:/,/^# Requires/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; }
 
 INSTALL_DIR=""
 OUTPUT=""
+ALLOW_DRIFT=0
 while (( $# )); do
   case "$1" in
     --install-dir) INSTALL_DIR="${2:-}"; shift 2 ;;
     --output) OUTPUT="${2:-}"; shift 2 ;;
+    --allow-upstream-drift) ALLOW_DRIFT=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "ERROR: unknown argument: $1" >&2; usage; exit 2 ;;
   esac
@@ -132,11 +141,31 @@ if [[ "$got" != "${PIN[SQLITE_AMALGAMATION_SHA3_256]}" ]]; then
   exit 1
 fi
 
+# Each compiler pin is <package>=<version>. With --allow-upstream-drift, a
+# version Alpine no longer serves is replaced by the one it serves, with a
+# warning (scripts/lib/alpine-served.sh says why).
+BUILD_PKGS=()
+for key in SQLITE_BUILD_GCC SQLITE_BUILD_MUSL_DEV; do
+  spec="${PIN[$key]}"
+  if (( ALLOW_DRIFT )); then
+    pkg="${spec%%=*}" want="${spec#*=}"
+    if ! alpine_served "$DOCKER" "$BASE_IMAGE" "$pkg" "$want"; then
+      echo "ERROR: could not list the ${pkg} versions Alpine serves; nothing built." >&2
+      exit 1
+    fi
+    if [[ "$ALPINE_SERVED" != "$want" ]]; then
+      alpine_drift_warning "$pkg" "$key" "$want" "$ALPINE_SERVED"
+      spec="${pkg}=${ALPINE_SERVED}"
+    fi
+  fi
+  BUILD_PKGS+=("$spec")
+done
+
 echo "== Building a static sqlite3 ${VERSION} in ${BASE_IMAGE%%@*}"
 mkdir -p "${WORK}/out"
 $DOCKER run --rm \
   -v "${SRC_DIR}:/src:ro" -v "${WORK}/out:/out" \
-  "$BASE_IMAGE" sh -c "apk add --no-cache ${PIN[SQLITE_BUILD_GCC]} ${PIN[SQLITE_BUILD_MUSL_DEV]} >/dev/null \
+  "$BASE_IMAGE" sh -c "apk add --no-cache ${BUILD_PKGS[*]} >/dev/null \
     && gcc -O2 -static -DSQLITE_THREADSAFE=0 -DSQLITE_OMIT_LOAD_EXTENSION \
          -o /out/sqlite3 /src/shell.c /src/sqlite3.c -lm \
     && chown $(id -u):$(id -g) /out/sqlite3"
