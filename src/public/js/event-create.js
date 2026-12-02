@@ -7,11 +7,14 @@
   // left blank and the server makes the same part from the title.
   var titleInput = document.getElementById('title');
   var dateInput = document.getElementById('start_date');
+  var countryInput = document.getElementById('country');
+  var worldsInput = document.getElementById('is_worlds');
   var slugInput = document.getElementById('slug');
   var prefix = document.querySelector('[data-event-slug-prefix]');
   if (!titleInput || !dateInput || !slugInput || !prefix) return;
 
   var lastAutoSlug = '';
+  var LOCKED_PLACEHOLDER = 'Fill in the event title and first day first';
   // The site's one folding rule (fold-token.js), so the suggestion is exactly
   // what the server would make from the title.
   var fold = window.footbagFold;
@@ -21,9 +24,19 @@
     return m ? m[1] : '';
   }
 
-  // The server's suggestion rule: the folded title, without a standalone year
-  // equal to the event's own, since the hashtag already carries it.
+  function isWorlds() {
+    return !!(worldsInput && worldsInput.checked);
+  }
+
+  // The server's suggestion rule (suggestEventSlug): the folded title, without
+  // a standalone year equal to the event's own, since the hashtag already
+  // carries it; an event ticked as the World Footbag Championships takes the
+  // standard worlds and host country instead.
   function suggestion() {
+    if (isWorlds()) {
+      var country = countryInput ? fold.slugify(countryInput.value) : '';
+      return country ? 'worlds_' + country : 'worlds';
+    }
     var y = year();
     return fold.slugify(titleInput.value)
       .split('_')
@@ -33,6 +46,17 @@
 
   function refresh() {
     prefix.textContent = '#event_' + (year() || 'YYYY') + '_';
+    // The hashtag is made from the title and carries the first day's year, so
+    // the field opens only once both are entered, already holding the
+    // standard default (for a Worlds, worlds and then the country once one is
+    // chosen). A locked field is read only rather than disabled, so a keyboard
+    // or screen reader still reaches it and hears why; sent empty, the server
+    // makes the same default itself. A field already holding a value (a form
+    // shown back after an error) is never locked.
+    var ready = (titleInput.value.trim() !== '' && year() !== '') || slugInput.value !== '';
+    slugInput.readOnly = !ready;
+    slugInput.placeholder = ready ? '' : LOCKED_PLACEHOLDER;
+    if (!ready) return;
     // Until the letter table is in, nothing is suggested and the server makes
     // the part from the title on submit instead.
     if (!fold || !fold.isLoaded()) return;
@@ -49,6 +73,8 @@
   titleInput.addEventListener('input', refresh);
   dateInput.addEventListener('change', refresh);
   dateInput.addEventListener('input', refresh);
+  if (countryInput) countryInput.addEventListener('change', refresh);
+  if (worldsInput) worldsInput.addEventListener('change', refresh);
 
   // A whole hashtag pasted into the field loses its #event_ and year
   // (hashtag-field.js), as the server drops them, and the line under the field

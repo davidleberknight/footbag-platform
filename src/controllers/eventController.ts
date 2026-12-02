@@ -47,6 +47,7 @@ const eventForm = z.object({
   attendee_registration_open: formCheckbox('Let spectators register too', '0'),
   slug: formText('Event hashtag'),
   event_type: formText('Free or sanctioned'),
+  is_worlds: formCheckbox('World Footbag Championships', '0'),
   competitor_fee: formText('Competitor fee'),
   spectator_fee: formText('Spectator fee'),
 });
@@ -219,6 +220,7 @@ function toFormValues(typed: Partial<Record<string, string>>): EventFormValues {
     attendeeRegistrationOpen: typed.attendee_registration_open === '1',
     slug: typed.slug ?? '',
     eventType: typed.event_type ?? 'free',
+    isWorlds: typed.is_worlds === '1',
     competitorFee: typed.competitor_fee ?? '',
     spectatorFee: typed.spectator_fee ?? '',
   };

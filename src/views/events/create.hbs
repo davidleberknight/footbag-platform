@@ -45,17 +45,23 @@
 
       {{> event-details-fields values=content.values fieldErrors=content.fieldErrors countryOptions=content.countryOptions showFees=content.canChooseSanctioned canEditFees=content.canChooseSanctioned}}
 
-      <div class="form-field">
+      {{! Everything about the event's hashtag sits in one bordered card, below the name and first day it is made from }}
+      <div class="form-field card">
+        <label>
+          <input type="hidden" name="is_worlds" value="0" />
+          <input type="checkbox" id="is_worlds" name="is_worlds" value="1"{{#if content.values.isWorlds}} checked{{/if}} />
+          This is the World Footbag Championships
+        </label>
         <label for="slug">Event hashtag</label>
         <div class="hashtag-prefix-group">
           <span class="hashtag-prefix" data-event-slug-prefix>{{content.slugPrefix}}</span>
           <input type="text" id="slug" name="slug" value="{{content.values.slug}}" maxlength="88" data-hashtag-kind="event" data-hashtag-year-from="start_date" data-hashtag-result-lead="Your event's hashtag:" />
         </div>
-        <small class="form-hint">This is your event's permanent hashtag and the address of its page. #event_ and the year of the first day are fixed. The rest is made from the title, and you can shorten or reword it using only the letters a to z, digits and underscores. It cannot be changed after the event is created.</small>
-        {{> hashtag-slug-help}}
         {{#if content.fieldErrors.slug}}
           <p class="form-field-error" role="alert">{{content.fieldErrors.slug}}</p>
         {{/if}}
+        <small class="form-hint">#event_, the first day's year, then a short name from the title, which you can edit. A World Footbag Championships uses worlds and the host country: #event_2026_worlds_japan. Players tag their photos and videos with it to share them in the event's gallery. It is the address of its page and cannot be changed after the event is created.</small>
+        {{> hashtag-slug-help}}
       </div>
 
       <div class="form-field">

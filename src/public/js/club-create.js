@@ -1,6 +1,8 @@
 (function () {
   'use strict';
+  var nameInput = document.getElementById('name');
   var cityInput = document.getElementById('city');
+  var countryInput = document.getElementById('country');
   var slugInput = document.getElementById('slug');
   if (!cityInput || !slugInput) return;
 
@@ -17,6 +19,19 @@
   var note = fold ? fold.attachNote(slugInput, slugInput.parentNode) : null;
 
   function suggestFromCity() {
+    // The hashtag is suggested from the club's location, or may be its own
+    // name, so the field opens only once the name, city and country are
+    // entered, already holding the city's default. A locked field is read only
+    // rather than disabled, so a keyboard or screen reader still reaches it and
+    // hears why; sent empty, the server makes the same default itself. A field
+    // already holding a value (a form shown back after an error) is never
+    // locked.
+    var named = nameInput ? nameInput.value.trim() !== '' : true;
+    var placed = countryInput ? countryInput.value !== '' : true;
+    var ready = (named && placed && cityInput.value.trim() !== '') || slugInput.value !== '';
+    slugInput.readOnly = !ready;
+    slugInput.placeholder = ready ? '' : 'Fill in the club name, city and country first';
+    if (!ready) return;
     var current = slugInput.value;
     if (current !== '' && current !== lastAutoSlug) return;
     if (!fold || !fold.isLoaded()) return;
@@ -28,6 +43,9 @@
     if (window.footbagHashtagField) window.footbagHashtagField.refresh(slugInput);
   }
   cityInput.addEventListener('blur', suggestFromCity);
+  cityInput.addEventListener('input', suggestFromCity);
+  if (nameInput) nameInput.addEventListener('input', suggestFromCity);
+  if (countryInput) countryInput.addEventListener('change', suggestFromCity);
 
   // A typed hashtag is folded the way the server will store it, and the line
   // under the field says what changed and why. Capitals alone change silently,
@@ -56,7 +74,9 @@
       return stripLine !== '';
     }
     slugInput.value = folded;
-    note.set((stripLine ? stripLine + ' ' : '') + 'Your club hashtag will be #club_' + folded + '. A club hashtag uses only the letters a to z, digits and underscores, so accented letters become plain ones and other characters become underscores.');
+    // The result line under it already names the finished hashtag, so this
+    // line says only why the value changed.
+    note.set((stripLine ? stripLine + ' ' : '') + 'A club hashtag uses only the letters a to z, digits and underscores, so accented letters become plain ones and other characters become underscores.');
     return true;
   }
 
@@ -74,5 +94,6 @@
     });
   }
 
+  suggestFromCity();
   if (fold) fold.ready.then(function (ok) { if (ok) suggestFromCity(); });
 })();

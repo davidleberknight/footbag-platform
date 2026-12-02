@@ -4,7 +4,7 @@
  * suggested from an event's title.
  */
 import { describe, it, expect } from 'vitest';
-import { divisionName, suggestEventSlug } from '../../src/services/eventService';
+import { divisionName, suggestEventSlug, worldsSlugRefusal } from '../../src/services/eventService';
 
 describe('a division name', () => {
   // Defect caught: a women's or mixed division reads as an open one, or the
@@ -65,5 +65,33 @@ describe('a suggested event hashtag slug', () => {
 
   it('suggests nothing from a title that is only the year', () => {
     expect(suggestEventSlug('2026', '2026')).toBe('');
+  });
+
+  // Defect caught: an event ticked as the World Footbag Championships is
+  // suggested from its long title, breaking the standard short form
+  // #event_{year}_worlds_{country}.
+  it('gives a ticked Worlds the standard worlds and host country form', () => {
+    expect(suggestEventSlug('World Footbag Championships 2026', '2026', 'Japan', true)).toBe('worlds_japan');
+    expect(suggestEventSlug('Mundial', '2027', 'Czech Republic', true)).toBe('worlds_czech_republic');
+    expect(suggestEventSlug('Mundial', '2027', '', true)).toBe('worlds');
+  });
+
+  // Defect caught: an event that only mentions the Worlds in its title, and
+  // was not ticked, takes the Worlds hashtag.
+  it('leaves an unticked event to its own title, whatever it says', () => {
+    expect(suggestEventSlug('Road to Worlds Jam', '2026', 'Japan', false)).toBe('road_to_worlds_jam');
+  });
+});
+
+describe('a typed Worlds hashtag', () => {
+  // Defect caught: a World Footbag Championships is created under a hashtag
+  // outside the standard, so its media never lands where players look; or an
+  // unticked event is held to the Worlds form.
+  it('must start with worlds_ and a place when ticked, and only then', () => {
+    expect(worldsSlugRefusal(true, 'worlds_japan')).toBeNull();
+    expect(worldsSlugRefusal(true, 'worlds_online')).toBeNull();
+    expect(worldsSlugRefusal(true, 'japan_worlds')).not.toBeNull();
+    expect(worldsSlugRefusal(true, 'worlds')).not.toBeNull();
+    expect(worldsSlugRefusal(false, 'japan_worlds')).toBeNull();
   });
 });

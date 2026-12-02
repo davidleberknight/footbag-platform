@@ -23,8 +23,9 @@ const TABLE: { map: Record<string, string> } = JSON.parse(
   fs.readFileSync(path.resolve(__dirname, '../../src/public/js/latin-ascii.json'), 'utf8'),
 );
 
-function mountForm(slugValue = ''): { city: HTMLInputElement; slug: HTMLInputElement } {
+function mountForm(slugValue = '', extraHtml = ''): { city: HTMLInputElement; slug: HTMLInputElement } {
   document.body.innerHTML = `
+    ${extraHtml}
     <input id="city" type="text" value="">
     <input id="slug" type="text" value="${slugValue}">`;
   // eslint-disable-next-line no-new-func
@@ -55,6 +56,29 @@ describe('club-create.js hashtag suggestion', () => {
       leaveCity(city, cityName);
       expect(slug.value, `suggestion for ${cityName}`).toBe(slugifyForTag(cityName));
     }
+  });
+
+  // Defect caught: the hashtag field can be filled before the city it is
+  // suggested from, or a value shown back after an error is locked and so
+  // dropped from the next submit.
+  it('stays locked and empty until the name, city and country are in, then shows the default', () => {
+    const { city, slug } = mountForm('', '<input id="name" value=""><select id="country"><option value="">-</option><option value="Brazil">Brazil</option></select>');
+    const name = document.getElementById('name') as HTMLInputElement;
+    const country = document.getElementById('country') as HTMLSelectElement;
+    expect(slug.readOnly).toBe(true);
+    city.value = 'São Paulo';
+    city.dispatchEvent(new Event('input'));
+    name.value = 'Paulista Footbag';
+    name.dispatchEvent(new Event('input'));
+    expect(slug.readOnly).toBe(true);
+    expect(slug.value).toBe('');
+    country.value = 'Brazil';
+    country.dispatchEvent(new Event('change'));
+    expect(slug.readOnly).toBe(false);
+    expect(slug.value).toBe('sao_paulo');
+
+    const shownBack = mountForm('kept_tag');
+    expect(shownBack.slug.readOnly).toBe(false);
   });
 
   it('leaves a hashtag the member typed alone', () => {

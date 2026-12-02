@@ -125,15 +125,19 @@ describe('the club creation form', () => {
     document.body.innerHTML = `
       <form>
         <input id="city" type="text" value="">
-        <div class="hashtag-prefix-group"><span>#club_</span><input id="slug" type="text" value=""></div>
+        <div class="hashtag-prefix-group"><span>#club_</span><input id="slug" type="text" value="" data-hashtag-kind="club"></div>
       </form>`;
     loadShared();
     run(CLUB_SRC);
+    // As in a browser, the page script's handlers come before the result line's.
     const slug = document.getElementById('slug') as HTMLInputElement;
+    slug.setAttribute('data-hashtag-result-lead', 'Lead:');
+    hashtagField().watchAll();
     slug.value = '#club_Tōkyō';
     slug.dispatchEvent(new Event('blur'));
     expect(slug.value).toBe('tokyo');
-    expect((document.querySelector('[data-fold-note]') as HTMLElement).textContent).toContain('#club_tokyo');
+    expect((document.querySelector('[data-fold-note]') as HTMLElement).textContent).not.toBe('');
+    expect((document.querySelector('[data-hashtag-result]') as HTMLElement).textContent).toContain('#club_tokyo');
 
     slug.value = '#club_tokyo';
     slug.dispatchEvent(new Event('blur'));
@@ -192,17 +196,45 @@ describe('the result line under a hashtag field', () => {
 
   // Defect caught: the creator types a hashtag and never sees the whole of it,
   // prefix and year included, before it is fixed for good.
-  it('shows the whole event hashtag once the field is left, with the year from the first day', () => {
+  // An event may be next year's, so a hashtag with a placeholder year would
+  // mislead: none is named until the first day is chosen.
+  it('names the whole event hashtag only once the first day gives it a year', () => {
     const f = mountEventForm();
     f.slug.value = 'Doo Jam!';
     f.slug.dispatchEvent(new Event('blur'));
     expect(f.slug.value).toBe('doo_jam');
-    expect(line().textContent).toContain('#event_YYYY_doo_jam');
+    expect(line().textContent).not.toContain('#event_');
 
-    f.date.value = '2026-05-01';
+    f.date.value = '2027-05-01';
     f.date.dispatchEvent(new Event('change'));
-    expect(line().textContent).toContain('#event_2026_doo_jam');
+    expect(line().textContent).toContain('#event_2027_doo_jam');
     expect(line().className).toBe('form-hint');
+  });
+
+  // Defect caught: the finished hashtag appears only after the creator leaves
+  // the field, so while typing they never see what they are making; or the
+  // field is rewritten mid-word, swallowing the space before the next word.
+  it('follows each keystroke without rewriting what is being typed', () => {
+    const f = mountEventForm();
+    f.date.value = '2026-05-01';
+    f.slug.value = 'doo ';
+    f.slug.dispatchEvent(new Event('input'));
+    expect(f.slug.value).toBe('doo ');
+    expect(line().textContent).toContain('#event_2026_doo');
+  });
+
+  // Defect caught: a value that is only unfinished turns red on each
+  // keystroke, and a screen reader announces a refusal for every letter; the
+  // refusal still comes once the field is left.
+  it('holds a refusal back while typing and shows it on leaving the field', () => {
+    const f = mountEventForm();
+    f.date.value = '2026-05-01';
+    f.slug.value = '__';
+    f.slug.dispatchEvent(new Event('input'));
+    expect(line().className).toBe('form-hint');
+    expect(line().textContent).toBe('');
+    f.slug.dispatchEvent(new Event('blur'));
+    expect(line().className).toBe('form-field-error');
   });
 
   // Defect caught: Enter in the hashtag field sends the form before the creator

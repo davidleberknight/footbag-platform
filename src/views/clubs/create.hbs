@@ -107,7 +107,8 @@
         {{/if}}
       </div>
 
-      <div class="form-field">
+      {{! Everything about the club's hashtag sits in one bordered card, below the city it is suggested from }}
+      <div class="form-field card">
         <label for="slug">Club hashtag</label>
         <div class="hashtag-prefix-group">
           <span class="hashtag-prefix">#club_</span>
@@ -121,11 +122,11 @@
             data-hashtag-result-lead="Your club's hashtag:"
           />
         </div>
-        <small class="form-hint">This is your club's permanent hashtag and the address of its page on this site. #club_ is fixed. The rest is made from your city, and you can change it to the club's own name using only the letters a to z, digits and underscores. It cannot be changed after the club is created.</small>
-        {{> hashtag-slug-help}}
         {{#if fieldErrors.slug}}
           <p class="form-field-error" role="alert">{{fieldErrors.slug}}</p>
         {{/if}}
+        <small class="form-hint">#club_, then a short name from your city, which you can change to the club's own name: #club_san_francisco. Players tag their photos and videos with it to share them in the club's gallery. It is the address of its page and cannot be changed after the club is created.</small>
+        {{> hashtag-slug-help}}
       </div>
 
       <div class="form-field">

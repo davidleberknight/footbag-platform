@@ -238,6 +238,33 @@ describe('the event hashtag', () => {
     expect(eventByTag(`#event_${YEAR}_willamette_shred`)).toBeDefined();
   });
 
+  // Defect caught: an event ticked as the World Footbag Championships and sent
+  // without a typed hashtag gets one from its title, outside the standard form
+  // players tag their media with; or one typed outside that form is saved, and
+  // the form shown back loses the tick.
+  it('gives a ticked Worlds the standard worlds and host country form, and refuses another', async () => {
+    await create(tier1, form({ title: `World Footbag Championships ${YEAR}`, country: 'Japan', is_worlds: '1', slug: '' }));
+    expect(eventByTag(`#event_${YEAR}_worlds_japan`)).toBeDefined();
+
+    const refused = await create(tier1, form({ title: 'Mundial', country: 'Japan', is_worlds: '1', slug: 'japan_worlds' }));
+    expect(refused.status).toBe(422);
+    expect(eventByTag(`#event_${YEAR}_japan_worlds`)).toBeUndefined();
+    expect(refused.text).toMatch(/class="form-field-error"/);
+    expect(refused.text).toMatch(/id="is_worlds" name="is_worlds" value="1" checked/);
+
+    const corrected = await create(tier1, form({ title: 'Mundial', country: 'Japan', is_worlds: '1', slug: 'worlds_japan_online' }));
+    expect(corrected.status).toBe(303);
+    expect(eventByTag(`#event_${YEAR}_worlds_japan_online`)).toBeDefined();
+  });
+
+  // Defect caught: an event whose title only mentions the Worlds is held to
+  // the Worlds form or given the Worlds hashtag without being ticked.
+  it('leaves an unticked event to its title, whatever it says', async () => {
+    const res = await create(tier1, form({ title: 'Road to Worlds Jam', country: 'Japan', is_worlds: '0', slug: '' }));
+    expect(res.status).toBe(303);
+    expect(eventByTag(`#event_${YEAR}_road_to_worlds_jam`)).toBeDefined();
+  });
+
   // Defect caught: a typed hashtag the slug rule changes is saved without the
   // creator seeing what it became, though it can never be changed after.
   it('shows a changed slug back before saving, and the page as rendered then saves it', async () => {

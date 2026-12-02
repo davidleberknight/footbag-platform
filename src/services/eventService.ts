@@ -89,8 +89,10 @@
  *     and the slug folded by the one rule; a typed slug the rule changes is shown
  *     back before anything is saved. The creator edits only the slug: a typed
  *     leading `#event_{year}_` is dropped, never repeated, and shown back the
- *     same way. It never changes after, even when the dates
- *     move to another year.
+ *     same way. An event the creator ticks as the World Footbag Championships
+ *     is suggested `worlds_{host_country}`, and a typed slug for one must start
+ *     `worlds_`; the tick is used only to make the hashtag and is not stored.
+ *     It never changes after, even when the dates move to another year.
  *   - A division's name is generated from its parts (class, gender, entry size,
  *     game), offering only what its game admits in `discipline_games`. A division
  *     with a confirmed registration is not changed or removed here.
@@ -934,6 +936,8 @@ export interface EventFormValues {
   slug: string;
   /** Creation only: 'free' or 'sanctioned'. */
   eventType: string;
+  /** Creation only: the creator ticked the World Footbag Championships, so the hashtag takes the Worlds form. */
+  isWorlds: boolean;
   competitorFee: string;
   spectatorFee: string;
 }
@@ -942,7 +946,7 @@ export function emptyEventForm(): EventFormValues {
   return {
     title: '', description: '', startDate: '', endDate: '', city: '', region: '', country: '',
     registrationDeadline: '', tshirtSizeCollected: false, attendeeRegistrationOpen: false,
-    slug: '', eventType: 'free',
+    slug: '', eventType: 'free', isWorlds: false,
     competitorFee: '', spectatorFee: '',
   };
 }
@@ -1607,13 +1611,26 @@ export function divisionName(divisionClass: string, gender: string, teamType: st
 /**
  * The hashtag slug suggested from an event's title: folded by the one rule, with
  * a standalone year equal to the event's own dropped, since the hashtag already
- * carries it. Exported for unit testing.
+ * carries it. An event the creator marks as the World Footbag Championships
+ * takes the standard short form instead, worlds and the host country folded by
+ * the same rule (worlds_japan), or plain worlds until a country is chosen.
+ * Exported for unit testing; the event creation script applies the same rule in
+ * the browser.
  */
-export function suggestEventSlug(title: string, year: string): string {
-  return slugifyForTag(title)
-    .split('_')
-    .filter((part) => part !== '' && part !== year)
-    .join('_');
+export function suggestEventSlug(title: string, year: string, country = '', isWorlds = false): string {
+  if (isWorlds) return ['worlds', slugifyForTag(country)].filter((p) => p !== '').join('_');
+  return slugifyForTag(title).split('_').filter((part) => part !== '' && part !== year).join('_');
+}
+
+/**
+ * The refusal for a typed hashtag that breaks the Worlds standard, or null. A
+ * World Footbag Championships' hashtag is worlds and then its place: the host
+ * country, or the city, sanctioning body or "online" where the standard says
+ * so, so only the leading worlds_ is held. Exported for unit testing.
+ */
+export function worldsSlugRefusal(isWorlds: boolean, slug: string): string | null {
+  if (!isWorlds || /^worlds_[a-z0-9]/.test(slug)) return null;
+  return 'A World Footbag Championships hashtag is worlds_ and the host country, such as worlds_japan.';
 }
 
 function collisionSuggestion(year: string, slug: string, city: string): string | null {
@@ -1660,6 +1677,7 @@ function eventRowToForm(event: EventRow): EventFormValues {
     attendeeRegistrationOpen: event.is_attendee_registration_open === 1,
     slug: '',
     eventType: isFreeEvent(event) ? 'free' : 'sanctioned',
+    isWorlds: false,
     competitorFee: centsToInput(event.competitor_fee_cents),
     spectatorFee: centsToInput(event.attendee_fee_cents),
   };
@@ -3996,7 +4014,8 @@ export class EventService {
     const details = readEventDetails(values, isSanctioned, fieldErrors);
 
     // A typed hashtag folds by the one rule; left blank, it is made from the
-    // title, without the event's own year, which the hashtag already carries.
+    // title, without the event's own year, which the hashtag already carries,
+    // and a Worlds takes its standard form from the host country.
     const year = details.startDate.slice(0, 4);
     // The field holds only the part after the year; a whole hashtag pasted into
     // it loses its `#event_{year}_` rather than repeating it, and the fold notice
@@ -4005,10 +4024,15 @@ export class EventService {
     const typedCheck = typedSlug ? checkTypedSlug(typedSlug, 'event') : null;
     let slug = '';
     if (typedCheck) {
-      if (typedCheck.ok) slug = typedCheck.slug;
-      else fieldErrors.slug = typedCheck.message;
+      if (typedCheck.ok) {
+        slug = typedCheck.slug;
+        const worldsRefusal = worldsSlugRefusal(values.isWorlds, slug);
+        if (worldsRefusal) fieldErrors.slug = worldsRefusal;
+      } else {
+        fieldErrors.slug = typedCheck.message;
+      }
     } else {
-      slug = suggestEventSlug(details.title, year);
+      slug = suggestEventSlug(details.title, year, details.country, values.isWorlds);
       const madeCheck = slug ? checkTypedSlug(slug, 'event') : null;
       if (!madeCheck || !madeCheck.ok) {
         slug = '';

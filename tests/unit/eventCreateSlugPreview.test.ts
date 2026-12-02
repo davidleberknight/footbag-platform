@@ -21,10 +21,11 @@ const TABLE: { map: Record<string, string> } = JSON.parse(
 
 interface Form { title: HTMLInputElement; date: HTMLInputElement; slug: HTMLInputElement; prefix: HTMLElement }
 
-function mountForm(slugValue = ''): Form {
+function mountForm(slugValue = '', extraHtml = ''): Form {
   document.body.innerHTML = `
     <input id="title" type="text" value="">
     <input id="start_date" type="date" value="">
+    ${extraHtml}
     <span data-event-slug-prefix>#event_YYYY_</span>
     <input id="slug" type="text" value="${slugValue}">`;
   // eslint-disable-next-line no-new-func
@@ -66,6 +67,46 @@ describe('event-create.js hashtag field', () => {
     }
   });
 
+  // Defect caught: an event ticked as the World Footbag Championships is
+  // filled from its title instead of the standard worlds and host country, or
+  // keeps the Worlds form once unticked, or the browser fills a different
+  // hashtag from the one the server would make.
+  it('fills a ticked Worlds with worlds and the host country, and the title again once unticked', () => {
+    const f = mountForm('', '<input type="checkbox" id="is_worlds"><select id="country"><option value="">-</option><option value="Czech Republic">Czech Republic</option></select>');
+    const worlds = document.getElementById('is_worlds') as HTMLInputElement;
+    const country = document.getElementById('country') as HTMLSelectElement;
+    type(f.date, '2026-07-01', 'change');
+    type(f.title, 'Mundial 2026');
+    expect(f.slug.value).toBe('mundial');
+    worlds.checked = true;
+    worlds.dispatchEvent(new Event('change'));
+    expect(f.slug.value).toBe('worlds');
+    country.value = 'Czech Republic';
+    country.dispatchEvent(new Event('change'));
+    expect(f.slug.value).toBe('worlds_czech_republic');
+    worlds.checked = false;
+    worlds.dispatchEvent(new Event('change'));
+    expect(f.slug.value).toBe('mundial');
+  });
+
+  // Defect caught: the hashtag field can be filled before the title and first
+  // day it is made from, so the creator types a hashtag the default would
+  // have got right, or sees no year to check it against; or the title's
+  // suggestion slips into the locked field and so unlocks it with no year.
+  it('stays locked and empty until the title and first day are entered', () => {
+    const f = mountForm();
+    expect(f.slug.readOnly).toBe(true);
+    type(f.title, 'Beaver Open');
+    type(f.title, 'Beaver Open Jam');
+    expect(f.slug.readOnly).toBe(true);
+    expect(f.slug.value).toBe('');
+    type(f.date, '2027-07-04', 'change');
+    expect(f.slug.readOnly).toBe(false);
+    expect(f.slug.value).toBe('beaver_open_jam');
+
+    expect(mountForm('kept_tag').slug.readOnly).toBe(false);
+  });
+
   // Defect caught: the shown year stays a placeholder or a stale year after
   // the first day changes, so the creator misreads their permanent hashtag.
   it('shows the first day\'s year beside the field and follows a change of date', () => {
@@ -80,6 +121,7 @@ describe('event-create.js hashtag field', () => {
   // Defect caught: editing the title wipes out the part the creator edited.
   it('leaves a part the creator edited alone when the title changes', () => {
     const f = mountForm();
+    type(f.date, '2026-07-04', 'change');
     type(f.title, 'Beaver Open');
     expect(f.slug.value).toBe('beaver_open');
     type(f.slug, 'beaver');

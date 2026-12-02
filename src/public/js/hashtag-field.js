@@ -9,8 +9,9 @@
  * the server applies (stripStandardPrefix in src/services/typedTokenRules.ts),
  * and a unit test runs one table of cases against both.
  *
- * Every field marked data-hashtag-result-lead also gets a result line. When the
- * person presses Enter in the field or leaves it, the line shows the finished
+ * Every field marked data-hashtag-result-lead also gets a result line. As the
+ * person types, and when they press Enter in the field or leave it, the line
+ * shows the finished
  * hashtag or address, prefix and year included, or the server's own refusal
  * when the value breaks the pattern (checkTypedSlug and tagRuleRefusal in
  * typedTokenRules.ts, one shared table of cases against both). Enter there
@@ -36,6 +37,7 @@
     event: '#event_ and the year are already filled in, so they were removed from what you typed.',
     club: '#club_ is already filled in, so it was removed from what you typed.',
     year: "That year differs from the first day's, so your hashtag uses {year}.",
+    needsYear: "Choose the first day to see the hashtag with its year.",
   };
 
   // What was typed, without a pasted prefix: the rest, whether a prefix was
@@ -143,8 +145,9 @@
   // Shows the finished value, or why it is refused, on the field's result line;
   // an empty field shows nothing. Returns false when the value is refused. A
   // profile URL, club or event value is written back in its folded form, the
-  // form the server stores.
-  function refresh(input) {
+  // form the server stores, except while the person is still typing (live),
+  // when rewriting the field would swallow a space before the next word.
+  function refresh(input, live) {
     var entry = null;
     for (var i = 0; i < watched.length; i++) if (watched[i].input === input) entry = watched[i];
     var fold = window.footbagFold;
@@ -160,17 +163,26 @@
     }
     var result = check(kind, typed);
     if (entry.staticHint) entry.staticHint.hidden = true;
+    // A refusal waits for the person to leave the field or send the form: one
+    // letter into a club hashtag is too short only until the second is typed.
+    if (!result.ok && live) {
+      entry.line.className = 'form-hint';
+      entry.line.textContent = '';
+      return true;
+    }
     if (!result.ok) {
       entry.line.className = 'form-field-error';
       entry.line.textContent = result.message;
       return false;
     }
-    if (kind !== 'tag' && input.value !== result.slug) input.value = result.slug;
+    if (!live && kind !== 'tag' && input.value !== result.slug) input.value = result.slug;
     var year = kind === 'event' ? yearFor(input) : '';
-    var shown = finished(kind, result.slug, year);
     entry.line.className = 'form-hint';
-    entry.line.textContent = input.getAttribute('data-hashtag-result-lead') + ' ' + shown
-      + (kind === 'event' && !year ? '. The year comes from the first day.' : '');
+    // An event's hashtag carries the first day's year, which may be next
+    // year's, so it is named only once that day is chosen.
+    entry.line.textContent = kind === 'event' && !year
+      ? NOTE.needsYear
+      : input.getAttribute('data-hashtag-result-lead') + ' ' + finished(kind, result.slug, year);
     return true;
   }
 
@@ -201,6 +213,9 @@
     });
 
     input.addEventListener('blur', function () { refresh(input); });
+    // The finished value follows each keystroke, so it is in view the moment
+    // anything is entered, not only once the field is left.
+    input.addEventListener('input', function () { refresh(input, true); });
     // Enter in a field naming something permanent (a profile URL, a club's or
     // an event's hashtag) checks the value where it stands, running the page's
     // own handling of a left field first, and leaves sending the form to its
