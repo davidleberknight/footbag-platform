@@ -60,7 +60,9 @@ function run(args: string[], env: Record<string, string> = {}) {
     encoding: 'utf8',
     env: {
       ...process.env, ...awsIdentityStubEnv(dir),
-      ALARM_NOTICE_AWS_BIN: fakeAws, VERIFY_ALARM_MAIL_RECONFIRM: reconfirm, FAKE_DIR: dir, ...env,
+      ALARM_NOTICE_AWS_BIN: fakeAws, VERIFY_ALARM_MAIL_RECONFIRM: reconfirm, FAKE_DIR: dir,
+      // No wait for SNS's count unless a case expects one.
+      VERIFY_ALARM_MAIL_POLL_SECONDS: '0', VERIFY_ALARM_MAIL_WAIT_SECONDS: '0', ...env,
     },
     ...SPAWN_GUARD,
   });
@@ -90,8 +92,18 @@ beforeEach(() => {
     '    n="$(arg --alarm-name "$@")"; k="$(arg --history-item-type "$@")"; t="$(arg --alarm-types "$@")"',
     '    cat "$FAKE_DIR/history-$n-${t:-MetricAlarm}-$k.json" 2>/dev/null || echo \'{"AlarmHistoryItems":[]}\'; exit 0 ;;',
     // A metric answers per topic where the case wrote one, else for every topic.
+    // While the sns-lag file counts above zero, a failure read and the
+    // published read after it answer empty, as SNS does before it has counted
+    // a publish; each failure read takes one off the count.
     '  get-metric-statistics)',
     '    m="$(arg --metric-name "$@")"; t="$(arg --dimensions "$@")"; t="${t##*Value=}"',
+    '    lag="$(cat "$FAKE_DIR/sns-lag" 2>/dev/null || echo 0)"',
+    '    if [[ "$m" == NumberOfNotificationsFailed ]] && (( lag > 0 )); then',
+    '      echo $(( lag - 1 )) > "$FAKE_DIR/sns-lag"; : > "$FAKE_DIR/sns-lagging"; echo \'{"Datapoints":[]}\'; exit 0',
+    '    fi',
+    '    if [[ "$m" == NumberOfMessagesPublished && -f "$FAKE_DIR/sns-lagging" ]]; then',
+    '      rm -f "$FAKE_DIR/sns-lagging"; echo \'{"Datapoints":[]}\'; exit 0',
+    '    fi',
     '    if [[ -f "$FAKE_DIR/metric-$m-$t.json" ]]; then cat "$FAKE_DIR/metric-$m-$t.json"',
     '    elif [[ -f "$FAKE_DIR/metric-$m.json" ]]; then cat "$FAKE_DIR/metric-$m.json"',
     '    elif [[ "$m" == NumberOfNotificationsFailed ]]; then echo \'{"Datapoints":[{"Sum":0.0},{"Sum":0.0}]}\'',
@@ -208,6 +220,30 @@ describe('--cycle proves an alarm raise and return reached its topics', () => {
     const later = cycle();
     expect(later.status, later.out).toBe(1);
     expect(later.out).toContain(`SNS has not yet counted the notices on ${SAMPLE_TOPIC}`);
+  });
+
+  // Defect caught: a run straight after a test raise failing because SNS
+  // had not yet counted the publish, a false error the operator can only
+  // clear by waiting and running it again by hand.
+  it('reads a topic SNS has not yet counted again until it is counted', () => {
+    actions(SAMPLE_ALARM, JSON.stringify(CAPTURED_ACTIONS));
+    put('sns-lag', '2\n');
+    // Well above the few milliseconds the reads take, and under the spawn bound.
+    const r = cycle({ VERIFY_ALARM_MAIL_WAIT_SECONDS: '15' });
+    expect(r.status, r.out).toBe(0);
+    expect(r.out).toContain(`${SAMPLE_TOPIC} reports no failed notification since ${SINCE}`);
+    const failedReads = awsCalls().filter((c) => c.includes('--metric-name NumberOfNotificationsFailed'));
+    expect(failedReads).toHaveLength(3);
+  });
+
+  // Defect caught: a counted failure read again as though SNS were still
+  // counting, so a real failed delivery holds the run for ten minutes.
+  it('does not wait on a topic that counted a failure', () => {
+    actions(SAMPLE_ALARM, JSON.stringify(CAPTURED_ACTIONS));
+    put('metric-NumberOfNotificationsFailed.json', JSON.stringify({ Datapoints: [{ Sum: 1 }] }));
+    const r = cycle({ VERIFY_ALARM_MAIL_WAIT_SECONDS: '15' });
+    expect(r.status, r.out).toBe(1);
+    expect(awsCalls().filter((c) => c.includes('--metric-name NumberOfNotificationsFailed'))).toHaveLength(1);
   });
 
   // Defect caught: a failed read standing in for a clean one.
@@ -390,6 +426,50 @@ describe('--unexplained judges each change to ALARM against the run windows', ()
     const r = run(['--target', 'production', '--since', SINCE, '--windows-file', path.join(dir, 'windows'), '--unexplained', ALARM]);
     expect(r.status, r.out).toBe(2);
     expect(r.out).toContain("is not '<start> <finish> <label>' in UTC times");
+  });
+});
+
+describe('the account-wide alarms the production tree declares', () => {
+  const ACCOUNT_WIDE = [
+    'footbag-production-iam-write',
+    'footbag-production-alerting-disabled',
+    'footbag-production-break-glass-host-access',
+  ];
+  const unexplainedOnStaging = (names: string[]) => {
+    put('windows', '2026-12-10T10:00:00Z 2026-12-10T10:20:00Z drill\n');
+    return run(['--target', 'staging', '--since', '2026-12-10T09:59:00Z',
+      '--windows-file', path.join(dir, 'windows'), '--unexplained', ...names]);
+  };
+
+  // Defect caught: a staging drill that trips an alarm watching the whole
+  // account refused as another environment's alarm, so what tripped it can
+  // never be judged on the staging run that caused it.
+  it('judges each of them under staging --unexplained', () => {
+    for (const name of ACCOUNT_WIDE) metricAlarm(name);
+    const r = unexplainedOnStaging(ACCOUNT_WIDE);
+    expect(r.status, r.out).toBe(0);
+    for (const name of ACCOUNT_WIDE) {
+      expect(r.out, name).toContain(`${name} has not gone to ALARM since 2026-12-10T09:59:00Z`);
+    }
+  });
+
+  // Defect caught: the exception widened to every production alarm, so a
+  // staging run judges production's own alarms.
+  it('still refuses any other production alarm under staging --unexplained', () => {
+    metricAlarm('footbag-production-5xx-rate');
+    const r = unexplainedOnStaging(['footbag-production-iam-write', 'footbag-production-5xx-rate']);
+    expect(r.status, r.out).toBe(2);
+    expect(r.out).toContain("'footbag-production-5xx-rate' is not one of staging's alarms");
+    expect(awsCalls()).toEqual([]);
+  });
+
+  // Defect caught: the exception reaching --cycle, so a staging test raise
+  // could be proved against a production alarm.
+  it('refuses them under staging --cycle', () => {
+    const r = run(['--target', 'staging', '--since', SINCE, '--cycle', 'footbag-production-iam-write']);
+    expect(r.status, r.out).toBe(2);
+    expect(r.out).toContain("'footbag-production-iam-write' is not one of staging's alarms");
+    expect(awsCalls()).toEqual([]);
   });
 });
 

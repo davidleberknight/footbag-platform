@@ -50,8 +50,18 @@
 # certificate under the domain is the expected state before the platform's own
 # are issued.
 #
-# Test seam: FOOTBAG_CURL_BIN replaces curl. A run using it says so on stderr,
-# because a stubbed run proves nothing about the logs.
+# The log is a free public service that often answers a busy moment with an
+# error or a timeout, so the read is tried three times, waiting 10 seconds and
+# then 30 between tries. Each failed try is shown with curl's own last error
+# line, and a run that fails all three names that line in its FAIL message.
+#
+# This stays off the shared closing-report library: its one verdict line (the
+# pass line, or a FAIL that exits 1) already decides its exit, and the gate line
+# a mocked run prints is read by the aggregator that runs it.
+#
+# Test seams: FOOTBAG_CURL_BIN replaces curl, and FOOTBAG_CT_SLEEP_BIN replaces
+# the wait between tries. A run using either says so on stderr, because a
+# stubbed run proves nothing about the logs.
 
 set -euo pipefail
 
@@ -59,11 +69,17 @@ DOMAIN=""
 OUT=""
 MOCK=0
 CURL_BIN="${FOOTBAG_CURL_BIN:-curl}"
+SLEEP_BIN="${FOOTBAG_CT_SLEEP_BIN:-sleep}"
+# The waits before the second and the third try, in seconds.
+RETRY_WAITS=(10 30)
 
 # Naming the real binary through the seam is still a real read, so only a
 # different reader is reported as a stub.
 if [[ -n "${FOOTBAG_CURL_BIN:-}" && "${FOOTBAG_CURL_BIN}" != "curl" ]]; then
   echo "NOTE: FOOTBAG_CURL_BIN is set, so this run reads a stub rather than the public logs." >&2
+fi
+if [[ -n "${FOOTBAG_CT_SLEEP_BIN:-}" ]]; then
+  echo "NOTE: FOOTBAG_CT_SLEEP_BIN is set, so this run does not wait between tries as a real one does." >&2
 fi
 
 while [[ $# -gt 0 ]]; do
@@ -132,12 +148,34 @@ add_line ""
 
 # One query, covering the domain and every name beneath it. Failure to read is a
 # failure of the run: an empty answer and an unreachable log look identical
-# otherwise, and the second must never be reported as the first.
+# otherwise, and the second must never be reported as the first. curl's own
+# error goes to a file rather than the terminal, so its last line can be carried
+# into the message that says the read failed.
+CURL_ERR="$(mktemp)"
+trap 'rm -f "$CURL_ERR"' EXIT INT TERM HUP
 RAW=""
-if ! RAW="$("$CURL_BIN" -sS --fail --max-time 60 \
-  -H 'Accept: application/json' \
-  "https://crt.sh/?q=%25.${DOMAIN}&output=json" 2>/dev/null)"; then
-  echo "FAIL: could not read the certificate logs for ${DOMAIN}." >&2
+attempts=$(( ${#RETRY_WAITS[@]} + 1 ))
+read_ok=0
+last_error=""
+for (( attempt = 1; attempt <= attempts; attempt++ )); do
+  read_rc=0
+  RAW="$("$CURL_BIN" -sS --fail --max-time 60 \
+    -H 'Accept: application/json' \
+    "https://crt.sh/?q=%25.${DOMAIN}&output=json" 2>"$CURL_ERR")" || read_rc=$?
+  if (( read_rc == 0 )); then
+    read_ok=1
+    break
+  fi
+  last_error="$(sed '/^[[:space:]]*$/d' "$CURL_ERR" | tail -n 1)"
+  last_error="${last_error:-curl printed no error}, exit ${read_rc}"
+  if (( attempt < attempts )); then
+    wait_s="${RETRY_WAITS[$(( attempt - 1 ))]}"
+    echo "  try ${attempt} of ${attempts} could not read the certificate logs (${last_error}); trying again in ${wait_s} s." >&2
+    "$SLEEP_BIN" "$wait_s"
+  fi
+done
+if (( ! read_ok )); then
+  echo "FAIL: could not read the certificate logs for ${DOMAIN} in ${attempts} tries; the last said: ${last_error}" >&2
   echo "      An unreadable log is not an empty one; re-run before drawing a conclusion." >&2
   exit 1
 fi

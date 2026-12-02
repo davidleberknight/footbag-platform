@@ -50,15 +50,20 @@
 # the email service suspends a subscription that receives more than ten
 # messages a second, for 30 days.
 #
-# Whether the notices were delivered is proved afterwards by
-# scripts/verify-alarm-mail.sh, whose command the run prints. Exits 0 when every state change was accepted, 1 when
-# one was refused, and 2 on a usage error. --status exits 0 when every alarm reads
+# Once every alarm is back to OK, the run proves the notices were delivered by
+# running scripts/verify-alarm-mail.sh --cycle for the alarms it raised, since
+# it began; that proof waits for SNS to count the notices, and its findings are
+# listed in this run's closing report. Exits 0 when every state change was
+# accepted and the delivery of every notice was proved, 1 when a change was
+# refused or delivery was not proved, and 2 on a usage error. --status exits 0 when every alarm reads
 # the expected state (or, with no --expect, when every state was read), 3 when
 # one still does not once the wait is over, 1 when a read fails.
 #
 # Test seams: FOOTBAG_AWS_BIN replaces the AWS CLI for the alarm calls. A run using
 # it says so on stderr, because a stubbed run proves nothing about the account.
 # FOOTBAG_ALARM_POLL_SECS replaces the minute between --status reads.
+# SEND_TEST_ALARM_VERIFY replaces scripts/verify-alarm-mail.sh, the delivery
+# proof run after the raise, also said on stderr.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -301,17 +306,22 @@ for alarm in "${ALARMS[@]}"; do
   cr_proved "${alarm} was set to ALARM and then back to OK"
 done
 
+# Delivery is proved here, from AWS's own records, for exactly the alarms this
+# run raised and only for changes since it began. The proof is a child run on
+# the closing-report library, so its findings are listed in this run's report;
+# it waits for SNS to count the notices itself.
 echo ""
-echo "Sent. Each alarm above went to ALARM and back to OK. AWS's own records prove"
-echo "  its two notices were delivered:"
-echo "  bash scripts/verify-alarm-mail.sh --target ${TARGET} --since ${STARTED} \\"
+echo "Sent. Each alarm above went to ALARM and back to OK. Proving from AWS's own records"
+echo "  that its two notices were delivered:"
 region_suffix=""
 [[ ${#REGION_ARGS[@]} -eq 2 ]] && region_suffix="@${REGION_ARGS[1]}"
-for i in "${!ALARMS[@]}"; do
-  if (( i + 1 < ${#ALARMS[@]} )); then
-    echo "    --cycle ${ALARMS[$i]}${region_suffix} \\"
-  else
-    echo "    --cycle ${ALARMS[$i]}${region_suffix}"
-  fi
-done
+cycle_args=()
+for alarm in "${ALARMS[@]}"; do cycle_args+=(--cycle "${alarm}${region_suffix}"); done
+VERIFY="${SEND_TEST_ALARM_VERIFY:-${REPO_ROOT}/scripts/verify-alarm-mail.sh}"
+[[ -n "${SEND_TEST_ALARM_VERIFY:-}" ]] && echo "NOTE: delivery is proved through a stand-in (${VERIFY}); this run proves nothing about the account." >&2
+verify_rc=0
+bash "$VERIFY" --target "$TARGET" --since "$STARTED" "${cycle_args[@]}" || verify_rc=$?
+if (( verify_rc != 0 )); then
+  cr_error "the delivery of the test alarms' notices was not proved (scripts/verify-alarm-mail.sh exit ${verify_rc}); its findings are listed here"
+fi
 cr_finish

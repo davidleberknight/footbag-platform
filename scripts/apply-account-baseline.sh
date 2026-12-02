@@ -257,10 +257,11 @@ if (( GUARDDUTY_ON )); then
     rule_state=""
     if ! rule_state="$("$AWS_BIN" events describe-rule --name "$rule" --region "$rule_region" \
       --query State --output text 2>&1)"; then
-      cr_error "REFUSING: could not read the EventBridge rule ${rule} (${rule_region}): ${rule_state}"
-      echo "  Apply that environment's tree with scripts/terraform-apply.sh first," >&2
-      echo "  staging before production, so a finding has somewhere to go." >&2
-      echo "  Nothing was planned or applied." >&2
+      # Each rule is named footbag-<environment>-guardduty-findings[-usw2], so
+      # its name says which environment's tree declares it.
+      rule_env="${rule#footbag-}"
+      rule_env="${rule_env%%-*}"
+      cr_error "REFUSING: could not read the EventBridge rule ${rule} (${rule_region}), which the ${rule_env} tree declares: ${rule_state}. Apply the ${rule_env} tree first, so a finding has somewhere to go: bash scripts/terraform-apply-all.sh --target ${rule_env}. Nothing was planned or applied."
       exit 1
     fi
     if [[ "$rule_state" != "ENABLED" ]]; then

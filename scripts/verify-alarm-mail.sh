@@ -23,9 +23,18 @@
 #   evaluation periods, the longest an alarm can take to fire on that run's
 #   last act. Proves an alarm a drill was expected to trip came from the drill.
 #
+# SNS counts a topic's deliveries a few minutes after it publishes, so a
+# topic that has published but not yet been counted is read again every
+# 30 seconds for up to 10 minutes before that is an error. Every other failed
+# check is an error at once.
+#
 # What it refuses:
 #   - an alarm name or prefix outside the environment given (it must start with
-#     footbag-<target>-).
+#     footbag-<target>-). --unexplained also accepts the three account-wide
+#     alarms the production tree declares (footbag-production-iam-write,
+#     footbag-production-alerting-disabled and
+#     footbag-production-break-glass-host-access) under either target: they
+#     watch the whole account, so a staging run can trip them.
 #   - a --since that is not a UTC time, a windows file that cannot be read, or a
 #     window line that is not "<start> <finish> <label>" in UTC times.
 #   - to call a check proved when any read failed: a failed read is an error.
@@ -52,7 +61,9 @@
 #
 # Test seams (each announced on stderr): ALARM_NOTICE_AWS_BIN replaces the AWS
 # CLI; VERIFY_ALARM_MAIL_RECONFIRM replaces
-# scripts/reconfirm-alarm-subscriptions.sh.
+# scripts/reconfirm-alarm-subscriptions.sh; VERIFY_ALARM_MAIL_POLL_SECONDS and
+# VERIFY_ALARM_MAIL_WAIT_SECONDS replace the 30 seconds between reads of a
+# topic SNS has not yet counted and the 10 minutes it is waited for.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -68,6 +79,16 @@ CYCLE_PREFIXES=()
 UNEXPLAINED=()
 WINDOWS_FILE=""
 UTC_RE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
+# The alarms the production tree declares that watch the whole account rather
+# than one environment (IAM writes, alerting turned off, a break-glass host
+# access). They live in the production tree, but a staging run trips them too,
+# so --unexplained accepts them under either target. Nothing else outside
+# footbag-<target>- is accepted, and --cycle never accepts them under staging.
+ACCOUNT_WIDE_ALARMS=(
+  footbag-production-iam-write
+  footbag-production-alerting-disabled
+  footbag-production-break-glass-host-access
+)
 
 usage() {
   sed -n '2,/^set -eu/{/^set -eu/d;p;}' "$0" | sed 's/^# \{0,1\}//'
@@ -108,7 +129,18 @@ if [[ -n "$WINDOWS_FILE" ]] && (( ${#UNEXPLAINED[@]} == 0 )); then
   echo "ERROR: --windows-file is read only with --unexplained" >&2
   exit 2
 fi
-for given in "${CYCLES[@]+"${CYCLES[@]}"}" "${CYCLE_PREFIXES[@]+"${CYCLE_PREFIXES[@]}"}" "${UNEXPLAINED[@]+"${UNEXPLAINED[@]}"}"; do
+account_wide() {
+  local a
+  for a in "${ACCOUNT_WIDE_ALARMS[@]}"; do [[ "$1" == "$a" ]] && return 0; done
+  return 1
+}
+for given in "${UNEXPLAINED[@]+"${UNEXPLAINED[@]}"}"; do
+  if [[ "$given" != "footbag-${TARGET}-"* ]] && ! account_wide "$given"; then
+    echo "ERROR: '${given}' is not one of ${TARGET}'s alarms; its name must start with footbag-${TARGET}-, or be one of the account-wide alarms: ${ACCOUNT_WIDE_ALARMS[*]}." >&2
+    exit 2
+  fi
+done
+for given in "${CYCLES[@]+"${CYCLES[@]}"}" "${CYCLE_PREFIXES[@]+"${CYCLE_PREFIXES[@]}"}"; do
   name="${given%@*}"
   if [[ "$name" != "footbag-${TARGET}-"* ]]; then
     echo "ERROR: '${given}' is not one of ${TARGET}'s alarms; its name must start with footbag-${TARGET}-." >&2
@@ -138,6 +170,12 @@ fi
 source "${REPO_ROOT}/scripts/lib/closing-report.sh"
 # shellcheck source=lib/alarm-notice.sh
 source "${REPO_ROOT}/scripts/lib/alarm-notice.sh"
+
+POLL_SECONDS="${VERIFY_ALARM_MAIL_POLL_SECONDS:-30}"
+WAIT_SECONDS="${VERIFY_ALARM_MAIL_WAIT_SECONDS:-600}"
+for seam in VERIFY_ALARM_MAIL_POLL_SECONDS VERIFY_ALARM_MAIL_WAIT_SECONDS; do
+  [[ -n "${!seam:-}" ]] && echo "NOTE: ${seam} is set (test seam); the wait for SNS's count is not the operator's." >&2
+done
 
 aws_profile_ensure || cr_die "the AWS identity for this run could not be settled; nothing was read"
 
@@ -182,12 +220,21 @@ if (( ${#CYCLES[@]} + ${#CYCLE_PREFIXES[@]} )); then
     for topic in "${all_topics[@]}"; do TOPICS_SEEN["$topic"]=1; done
     cr_proved "AWS delivered the ALARM and the OK notice for ${alarm} to ${all_topics[*]}"
   done
+  # SNS counts a topic's deliveries some minutes after it publishes, so a topic
+  # it has not counted yet is read again until the deadline; only then is that
+  # an error. Any other answer decides at once.
+  deadline=$(( $(date +%s) + WAIT_SECONDS ))
   for topic in "${!TOPICS_SEEN[@]}"; do
-    if an_topic_clean "$topic" "$SINCE" published; then
-      cr_proved "${topic} reports no failed notification since ${SINCE}"
-    else
+    while ! an_topic_clean "$topic" "$SINCE" published; do
+      if [[ "$AN_REASON" == "SNS has not yet counted"* ]] && (( $(date +%s) < deadline )); then
+        echo "  SNS has not yet counted the notices on ${topic}; reading again in ${POLL_SECONDS}s"
+        sleep "$POLL_SECONDS"
+        continue
+      fi
       cr_error "$AN_REASON"
-    fi
+      continue 2
+    done
+    cr_proved "${topic} reports no failed notification since ${SINCE}"
   done
 
   # Delivery to a topic reaches only its confirmed subscriptions, so a pending

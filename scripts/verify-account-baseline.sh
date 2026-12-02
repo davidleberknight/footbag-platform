@@ -66,11 +66,16 @@
 #                   footbag-operator.
 #
 # Exit: 0 everything passes (or saved, or the same), 1 one or more findings or
-# a fact that could not be read, 2 usage error, 3 the compared facts differ.
+# a fact that could not be read, 2 usage error, 3 the compared facts differ
+# (--compare), or (the report) no findings but a control the shared tree
+# declares and switches on is not applied yet, named with the apply that
+# creates it.
 #
-# Test seam (CI only; operators never set this): ACCOUNT_BASELINE_AWS_BIN
-# replaces the aws CLI. A run using it says so, because this script exists to be
-# evidence and stubbed evidence is worth nothing.
+# Test seams (CI only; operators never set these): ACCOUNT_BASELINE_AWS_BIN
+# replaces the aws CLI; ACCOUNT_BASELINE_TERRAFORM_BIN replaces terraform for
+# the shared tree's state list; ACCOUNT_BASELINE_TFVARS points the shared values
+# file elsewhere. A run using any of them says so, because this script exists to
+# be evidence and stubbed evidence is worth nothing.
 set -euo pipefail
 
 # The AWS identity this run uses, supplied and proved rather than inherited from
@@ -191,6 +196,12 @@ fail() { cr_error "$1"; FINDINGS=$(( FINDINGS + 1 )); }
 # a pass, and never as a warning: a control off by design is nothing for the
 # operator to act on, and a clean run reads no warnings.
 gated() { cr_unproved "GATED $1"; GATED=$(( GATED + 1 )); }
+# A control the shared tree declares and switches on, absent only because that
+# tree has not been applied since it was declared. Not a fault in the account:
+# the next step is the apply, so it is named, counted apart from findings, and
+# ends the run pending rather than failed.
+UNAPPLIED=0
+unapplied() { cr_unproved "NOT APPLIED $1"; UNAPPLIED=$(( UNAPPLIED + 1 )); }
 note() { (( QUIET )) || printf '        %s\n' "$1"; }
 
 # AWS's own message from the last read is kept, so a read that failed is
@@ -519,6 +530,42 @@ check_analyzers "us-west-2" --region us-west-2
 # nothing, so the check is on its status, not on its existence. A detector sees
 # only its own region, so the backup region, which holds the disaster-recovery
 # buckets, is read the same way.
+#
+# An absent detector is one of three things, and each has a different next
+# step: the switch is off in the shared values file; the switch is on and the
+# shared tree has not been applied since the detector was declared; or it was
+# applied and then deleted outside Terraform. A plan reads the last two the
+# same way, as a create, so the shared tree's state is what tells them apart.
+SHARED_TF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/terraform/shared"
+SHARED_TFVARS="${ACCOUNT_BASELINE_TFVARS:-${SHARED_TF_DIR}/terraform.tfvars}"
+TF_BIN="${ACCOUNT_BASELINE_TERRAFORM_BIN:-terraform}"
+if [[ "$TF_BIN" != "terraform" || -n "${ACCOUNT_BASELINE_TFVARS:-}" ]]; then
+  echo "SYNTHETIC: terraform='${TF_BIN}', values file='${SHARED_TFVARS}' -- this run proves nothing about the account." >&2
+fi
+guardduty_absent() {
+local where="$1" address="aws_guardduty_detector.account[0]"
+[[ "$where" == "us-west-2" ]] && address="aws_guardduty_detector.account_us_west_2[0]"
+if [[ ! -r "$SHARED_TFVARS" ]]; then
+  fail "no GuardDuty detector (${where}), and the shared values file ${SHARED_TFVARS} could not be read to say why"
+  return
+fi
+if ! grep -qE '^[[:space:]]*enable_guardduty[[:space:]]*=[[:space:]]*true[[:space:]]*$' "$SHARED_TFVARS"; then
+  fail "no GuardDuty detector (${where}): enable_guardduty is off in the shared values file"
+  note "turn it on with scripts/apply-account-baseline.sh --enable-guardduty"
+  return
+fi
+local listed rc=0
+listed="$("$TF_BIN" -chdir="$SHARED_TF_DIR" state list 2>&1)" || rc=$?
+if (( rc != 0 )); then
+  fail "no GuardDuty detector (${where}), and the shared tree's state could not be read to say why: $(tail -n 1 <<<"$listed")"
+elif grep -qxF "$address" <<<"$listed"; then
+  fail "no GuardDuty detector (${where}), though the shared tree's state holds one: it was deleted outside Terraform"
+  note "bash scripts/terraform-apply-all.sh --target production recreates it"
+else
+  unapplied "GuardDuty detector (${where}): declared in the shared tree and switched on, not applied yet; bash scripts/terraform-apply-all.sh --target production creates it"
+fi
+}
+
 check_guardduty() {
 local where="$1"; shift
 local region_args=("$@")
@@ -526,9 +573,7 @@ if ! aws_read DETECTOR_ID - "the GuardDuty detector list (${where})" guardduty l
   "${region_args[@]+"${region_args[@]}"}" --query 'DetectorIds[0]' --output text; then
   note "the read did not answer, so the detector was not checked rather than found absent"
 elif [[ -z "$DETECTOR_ID" || "$DETECTOR_ID" == "None" ]]; then
-  fail "no GuardDuty detector (${where})"
-  note "declared in the shared tree behind enable_guardduty; turn it on with"
-  note "scripts/apply-account-baseline.sh --enable-guardduty"
+  guardduty_absent "$where"
 elif ! aws_read DETECTOR_STATUS - "the GuardDuty detector status (${where})" guardduty get-detector \
   "${region_args[@]+"${region_args[@]}"}" --detector-id "$DETECTOR_ID" --query 'Status' --output text; then
   note "the read did not answer, so the detector's status was not checked"
@@ -934,6 +979,10 @@ if (( GATED )); then
   echo "" >&2
 fi
 
+if (( FINDINGS == 0 && UNAPPLIED )); then
+  echo "No findings. ${UNAPPLIED} control(s) declared but not applied yet; the apply named above creates them."
+  cr_finish_with 3 PENDING
+fi
 if (( FINDINGS == 0 )); then
   echo "No findings."
   cr_proved "every account-level control read here is in place"

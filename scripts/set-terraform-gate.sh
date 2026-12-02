@@ -129,8 +129,9 @@
 #   - A values file inside this repository that git does not ignore.
 #
 # Every refusal by name exits 2 before any AWS or Terraform call, with the
-# values file untouched. The other refusals, the login alarm's included, exit
-# 1, also with the values file untouched.
+# values file untouched. Arming over a metric or heartbeat that is not arriving
+# yet exits 3, also untouched. The other refusals, the login alarm's included,
+# exit 1, also with the values file untouched.
 #
 # WHAT A FAILED APPLY LEAVES.
 #
@@ -194,8 +195,11 @@
 #   SET_TERRAFORM_GATE_CURL_BIN       replaces curl for the health request
 #                                     through CloudFront
 #
-# Exit: 0 at the requested state (set now or already), 1 refused or failed,
-# 2 usage error.
+# Exit: 0 at the requested state (set now or already); 3 when arming an alarm
+# is refused only because what it reads is not arriving yet (the metric or
+# heartbeat looked for before arming is absent), which is not an error: nothing
+# was written, and the same command succeeds once it arrives; 1 refused for any
+# other reason or failed, a failed read of that metric included; 2 usage error.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -948,12 +952,17 @@ metric_precheck() {
       return 1
       ;;
   esac
+  # Absent is not an error: nothing is wrong, what the alarm reads is just not
+  # arriving yet. The caller ends the run on its own status for that, so
+  # whoever runs this can tell "not yet" from a failure.
   if (( AWS_COUNT < 1 )); then
-    cr_error "refusing to arm ${GATE} on ${TARGET}: ${present_msg}"
+    METRIC_NOT_ARRIVING="refusing to arm ${GATE} on ${TARGET} until what its alarm reads is arriving: ${present_msg}"
+    echo "$METRIC_NOT_ARRIVING" >&2
     return 1
   fi
   echo "metric check: what ${GATE}'s alarm reads is present."
 }
+METRIC_NOT_ARRIVING=""
 
 if ! freeze_window_check; then
   cr_unproved "${GATE} = ${WANTED} on ${TARGET}: refused before any plan or write; the values file is unchanged"
@@ -1047,11 +1056,13 @@ if ! sync_staging_address; then
 fi
 
 if ! metric_precheck; then
+  [[ -n "$METRIC_NOT_ARRIVING" ]] && cr_unproved "$METRIC_NOT_ARRIVING"
   if (( ADDRESS_WRITTEN )); then
     cr_unproved "${GATE} = ${WANTED} on ${TARGET}: refused before the gate was written; the values file holds the corrected ${STAGING_ADDRESS_VAR}, which feeds nothing while the gate is off"
   else
     cr_unproved "${GATE} = ${WANTED} on ${TARGET}: refused before any plan or write; the values file is unchanged"
   fi
+  [[ -n "$METRIC_NOT_ARRIVING" ]] && cr_finish_with 3 "NOT ARRIVING YET"
   cr_finish
 fi
 

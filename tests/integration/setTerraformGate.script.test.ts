@@ -1071,11 +1071,22 @@ describe('set-terraform-gate.sh checks the metric an alarm reads before arming i
     // Defect caught: an alarm that treats missing data as breaching (or a
     // billing alarm with no metric to read) armed over nothing, so it pages at
     // once or never.
+    // And: a metric that is simply not arriving yet reported as an error, or
+    // ending on the same status as a real failure, so a caller cannot tell
+    // "wait and run it again" from "something is broken". The certificate
+    // alarm's absent reading means a certificate was never issued, a step
+    // still to take, so it stays an error.
     for (const a of ARMINGS) {
       writeFileSync(calls, '', 'utf-8');
       const r = arm(a, { STUB_PRESENT: '' });
-      expect(r.status, a.gate).toBe(1);
-      expect(r.report, a.gate).toMatch(/Errors \(1\):/);
+      if (a.gate === 'enable_origin_cert_alarm') {
+        expect(r.status, a.gate).toBe(1);
+        expect(r.report, a.gate).toMatch(/Errors \(1\):/);
+      } else {
+        expect(r.status, a.gate).toBe(3);
+        expect(r.report, a.gate).not.toMatch(/Errors \(/);
+        expect(r.report, a.gate).toContain(`refusing to arm ${a.gate} on ${a.target} until what its alarm reads is arriving`);
+      }
       expect(r.report, a.gate).toContain(a.gate);
       expect(values(a.target), a.gate).toBe(VALUES);
       expect(callLog(), a.gate).not.toMatch(/^terraform plan /m);
@@ -1105,7 +1116,7 @@ describe('set-terraform-gate.sh checks the metric an alarm reads before arming i
     const west = 'eu-west-1:Footbag/staging:BackupAgeMinutes';
     const backup = ARMINGS[0];
     const billing = ARMINGS[2];
-    expect(arm(backup, { STUB_REGION: 'eu-west-1' }).status).toBe(1);
+    expect(arm(backup, { STUB_REGION: 'eu-west-1' }).status).toBe(3);
     expect(arm(backup, { STUB_REGION: 'eu-west-1', STUB_PRESENT: `${PRESENT}|${west}` }).status).toBe(0);
     expect(arm(billing, { STUB_REGION: 'eu-west-1' }).status).toBe(0);
   });

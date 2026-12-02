@@ -30,7 +30,11 @@
 #            a checkout, a Dashboard change): the act is shown and the run
 #            waits for Enter, then the read decides the step. No question is
 #            asked: what the act should have done is read, not attested.
-#   idem     an apply whose re-run is its own proof; run every time.
+#   idem     an apply whose re-run is its own proof; run every time. One whose
+#            proof is "defer=<codes>" may end on an exit in <codes>, which
+#            says its outcome cannot be proved yet (a gate whose alarm's
+#            metric is not arriving): it is recorded as deferred, and the run
+#            carries on and ends pending.
 #   once     an act that is not repeated; a log row never skips it.
 #   ask      a yes/no question at the terminal; only "yes" passes. One whose
 #            proof is a read is not asked when that read already passes.
@@ -66,6 +70,15 @@
 # long enough for the first backups to run and those alarms, which judge
 # ten-minute periods, to return to OK.
 #
+# GROUPS (staging only). The staging list is split into two groups, each run
+# as one command: "proofs", every step that takes no downtime, and "drills",
+# every step that stops, replaces or restores the host or rotates what signs
+# a session in. So the proofs sitting and the drills sitting are each one
+# command, and staging's downtime stays inside the drills sitting. Every
+# staging step is in exactly one group. A group runs its steps in list order;
+# with --changed it runs only those not yet recorded ok or whose recorded row
+# has lapsed, which on staging includes a row whose code has changed since.
+#
 # THE CREDENTIAL. The host sudo password arrives once, on stdin, from the file
 # the environment's alias selects. It goes on stdin to exactly the steps that
 # take it, never in argv; every other step reads the terminal on stdin. The
@@ -81,11 +94,18 @@
 #   - A tree with no commit to name in its rows (not a git checkout).
 #   - A --from-step or --to-step naming no step of the pass's list.
 #   - A pass whose needs list holds a pair not naming two of its own steps.
+#   - A staging group list naming a step the list lacks, one step in two
+#     groups, or a staging step in none.
+#   - --group on production, a group name the list does not have, or --group
+#     with --from-step or --to-step (a group need not be one stretch).
+#   - --changed without --group, or with --dry-run (it reads the log).
 #   - Pass 2 or 3 on staging, or a pass that is not 1, 2 or 3.
 #
 # Usage:
 #   < ~/AWS/AWS_OPERATOR.txt bash scripts/production-readiness-sitting.sh \
 #     --target staging [--from-step <id>] [--to-step <id>]
+#   < ~/AWS/AWS_OPERATOR.txt bash scripts/production-readiness-sitting.sh \
+#     --target staging --group <proofs|drills> [--changed]
 #   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt \
 #     bash scripts/production-readiness-sitting.sh --target production
 #   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt \
@@ -99,6 +119,13 @@
 #   --pass <1|2|3>  Which pass to run; 1 when not given. 2 and 3 are
 #               production's, each recorded in its own cutover log section.
 #   --from-step <id>, --to-step <id>  Run only that stretch of the list.
+#   --group <proofs|drills>  (staging) Run only that group's steps, in order.
+#               A stop's resume line repeats it, with --changed.
+#   --changed   (with --group) Only the group's steps with no ok row, or whose
+#               ok row has lapsed or (staging) whose code has changed since;
+#               a step that runs no traced code (a question, an npm leg) only
+#               when it has no ok row. A step that resumes at an earlier one
+#               brings that stretch with it.
 #   --dry-run   List the steps and their commands. Reads nothing, runs nothing,
 #               writes nothing, and needs no credential.
 #   --status    Run only the proof commands, read the rest from the log, and
@@ -129,10 +156,14 @@ PASS=1
 FROM_STEP=""
 TO_STEP=""
 MODE=run
+GROUP=""
+CHANGED=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --target) TARGET="${2:-}"; shift 2 || { echo "ERROR: --target requires an argument" >&2; exit 2; } ;;
+    --group) GROUP="${2:-}"; shift 2 || { echo "ERROR: --group requires an argument" >&2; exit 2; } ;;
+    --changed) CHANGED=1; shift ;;
     --pass) PASS="${2:-}"; shift 2 || { echo "ERROR: --pass requires an argument" >&2; exit 2; } ;;
     --from-step) FROM_STEP="${2:-}"; shift 2 || { echo "ERROR: --from-step requires an argument" >&2; exit 2; } ;;
     --to-step) TO_STEP="${2:-}"; shift 2 || { echo "ERROR: --to-step requires an argument" >&2; exit 2; } ;;
@@ -152,6 +183,18 @@ case "$PASS" in
   2|3) [[ "$TARGET" == production ]] || { echo "ERROR: pass ${PASS} is production's alone: staging has no custom domain, preview or go-live window to rehearse." >&2; exit 2; } ;;
   *) echo "ERROR: --pass takes 1, 2 or 3 (got '${PASS}')" >&2; exit 2 ;;
 esac
+if [[ -n "$GROUP" ]]; then
+  [[ "$TARGET" == staging ]] || { echo "ERROR: --group is staging's alone: each production pass runs as one list, in order." >&2; exit 2; }
+  if [[ -n "$FROM_STEP" || -n "$TO_STEP" ]]; then
+    echo "ERROR: --group runs a whole group, which need not be one stretch of the list, so it does not combine with --from-step or --to-step; resume a group with --group ${GROUP} --changed." >&2
+    exit 2
+  fi
+fi
+(( ! CHANGED )) || [[ -n "$GROUP" ]] || { echo "ERROR: --changed narrows a group to the steps not yet done or whose code has changed, so it needs --group." >&2; exit 2; }
+if (( CHANGED )) && [[ "$MODE" == dry ]]; then
+  echo "ERROR: --changed reads the cutover log to choose its steps, and a dry run reads nothing; --status --group ${GROUP} --changed lists them." >&2
+  exit 2
+fi
 
 ROOT="${SITTING_ROOT:-$REPO_ROOT}"
 NPM_BIN="${SITTING_NPM_BIN:-npm}"
@@ -184,6 +227,8 @@ SECTION="$(section_of "$PASS")"
 #   fact=<name>             the step's report must carry this fact
 #   stdout=<ERE>[ && <ERE>...]  every pattern must match a line of the step's
 #                           output; no pattern may hold "|" or a quote
+#   defer=<codes>           (idem) the re-run is the proof, as rerun; an exit
+#                           in <codes> is recorded as deferred, not failed
 #   save, match             (digest) save the digests, or compare with the saved
 #   after=<id>+<minutes>    (read) not before <id> finished plus the minutes;
 #                           more than an hour off, recorded as deferred. It
@@ -202,14 +247,20 @@ SECTION="$(section_of "$PASS")"
 # act: (read+act only) the instruction shown before the read, as a seventh field.
 
 STAGING_STEPS=(
-  's01a|read|tty|-|scripts/apply-account-baseline.sh --enable-guardduty --dry-run'
-  's01b|idem|tty|rerun|scripts/apply-account-baseline.sh --enable-guardduty'
   's01c|idem|tty|rerun|scripts/terraform-apply-all.sh --target staging'
+  's01b|idem|tty|rerun|scripts/apply-account-baseline.sh --enable-guardduty'
+  # The code the applied trees stand on deployed, then the burst alarm's gate
+  # turned on. The gate refuses (exit 3) while the metric its alarm reads is
+  # not arriving yet; that is recorded as deferred, not failed.
+  's01d|once|tty|log|deploy_to_aws.sh --target staging'
+  's01e|idem|tty|defer=3|scripts/set-terraform-gate.sh --target staging --gate enable_burst_alarm --state on'
   's02|idem|cred|cred:0=scripts/bootstrap-host.sh --target staging --status|scripts/bootstrap-host.sh --target staging'
   # The host and workstation reads production runs at p02a, p05a, p05d, p06a,
-  # p07g and p04b, each proved on staging first.
+  # p07g and p04b, each proved on staging first. The release step is applied
+  # here, as at p02c: its re-run succeeds only on a host at the pinned
+  # release with nothing left to install.
   's02a|read|tty|-|scripts/check-versions.sh'
-  's02b|read|cred|-|scripts/step-amazon-linux.sh --target staging --status'
+  's02b|idem|cred|rerun|scripts/step-amazon-linux.sh --target staging'
   's02c|read|cred|-|scripts/harden-sshd.sh --target staging --expect-hardened'
   's02d|read|cred|-|scripts/verify-host-env.sh --target staging'
   's02e|read|tty|-|scripts/verify-replication.sh --target staging'
@@ -219,7 +270,7 @@ STAGING_STEPS=(
   's02f|read|tty|-|npm run test:deployed -- --target staging'
   's03|mailwalk|tty|log|scripts/confirm-alarm-subscription.sh --target staging'
   's04a|once+mail|tty|log|scripts/send-test-alarm.sh --target staging --region us-west-2 --alarm footbag-staging-media-replication-backlog'
-  's04b|ask+mail|-|log|Alarm mail check. s04a raised footbag-staging-media-replication-backlog (us-west-2) to ALARM and back to OK. The operations mailbox should now hold two emails from AWS Notifications, one with a subject starting ALARM: "footbag-staging-media-replication-backlog" and then one starting OK: with the same name (in Gmail, search from:no-reply@sns.amazonaws.com in:anywhere newer_than:1d and look for that subject; Gmail can file it inside an older conversation with the same subject). s04c and s04d then read that the alarm is back to OK and that the admin alarms page lists nothing active. Did both emails arrive?'
+  's04b|read+mail|tty|-|scripts/verify-alarm-mail.sh --target staging --since {SINCE<s04a} --cycle footbag-staging-media-replication-backlog@us-west-2'
   's04c|read+mail|tty|-|scripts/send-test-alarm.sh --target staging --region us-west-2 --status --expect OK --wait-minutes 10 --alarm footbag-staging-media-replication-backlog'
   's04d|read+mail|tty|-|scripts/host-diagnostics.sh --target staging active-alarms'
   # A real outage line through the log group and the metric filter to the
@@ -253,7 +304,10 @@ STAGING_STEPS=(
   's11e|read|cred|-|scripts/bootstrap-host.sh --target staging --status'
   's11f|read|tty|-|scripts/verify-account-baseline.sh --profile footbag-operator'
   's11g|read|cred|stdout=^  Members: +[1-9][0-9]*$ && ^  Newest audit: +[0-9]{4}-|scripts/restore-db.sh --target staging --drill'
-  's11h|ask+mail|-|log|Alarm check, snapshot restore. In the operations mailbox, search Gmail for: from:no-reply@sns.amazonaws.com after:{DATE<s11c} subject:ALARM ("footbag-production-iam-write" OR "footbag-production-alerting-disabled" OR "footbag-production-break-glass-host-access") These three alarms live in the production tree and watch the whole account, so a staging run sends them too. The window opened when s11c started, {SINCE<s11c} UTC. The runs in it that can send one: {RUNS_SINCE<s11c}. Judge each email by the Timestamp line in its body, which is UTC; the time in Gmail'\''s list is your local time. An IAM-write or alerting-disabled email matches an apply one of those runs made; a break-glass email matches a host-key read the restore made. Does every email the search finds match one of those runs? (Finding none also means yes.)'
+  # The three account-wide alarms live in the production tree, so a staging
+  # run raises them too: each change to ALARM since the restore began must fall
+  # inside one of this pass's runs since then.
+  's11h|read|tty|-|scripts/verify-alarm-mail.sh --target staging --since {SINCE<s11c} --windows-file {RUNS_FILE<s11c} --unexplained footbag-production-iam-write footbag-production-alerting-disabled footbag-production-break-glass-host-access'
   's11i|once|cred|log|scripts/restore-host.sh --target staging --delete-old'
   's11j|once|cred|log|scripts/bootstrap-host.sh --target staging --replace-instance'
   # The fresh instance comes back the way a live production's does: the
@@ -262,7 +316,7 @@ STAGING_STEPS=(
   's11k|idem+heavy+fresh|cred|cred:0=scripts/bootstrap-host.sh --target staging --status|scripts/bootstrap-host.sh --target staging --restore-database'
   's11l|read|tty|-|scripts/verify-account-baseline.sh --profile footbag-operator'
   's11m|read|cred|stdout=^  Members: +[1-9][0-9]*$ && ^  Newest audit: +[0-9]{4}-|scripts/restore-db.sh --target staging --drill'
-  's11n|ask+mail|-|log|Alarm check, fresh instance. In the operations mailbox, search Gmail for: from:no-reply@sns.amazonaws.com after:{DATE<s11j} subject:ALARM ("footbag-production-iam-write" OR "footbag-production-alerting-disabled" OR "footbag-production-break-glass-host-access") These three alarms live in the production tree and watch the whole account, so a staging run sends them too. The window opened when s11j started, {SINCE<s11j} UTC. The runs in it that can send one: {RUNS_SINCE<s11j}. Judge each email by the Timestamp line in its body, which is UTC; the time in Gmail'\''s list is your local time. An IAM-write or alerting-disabled email matches an apply one of those runs made; a break-glass email matches a host-key read the replacement or the bootstrap made. Does every email the search finds match one of those runs? (Finding none also means yes.)'
+  's11n|read|tty|-|scripts/verify-alarm-mail.sh --target staging --since {SINCE<s11j} --windows-file {RUNS_FILE<s11j} --unexplained footbag-production-iam-write footbag-production-alerting-disabled footbag-production-break-glass-host-access'
   # The fresh instance proved to come back hardened, wired and serving.
   's11o|read|cred|-|scripts/harden-sshd.sh --target staging --expect-hardened'
   's11p|read|cred|-|scripts/verify-host-env.sh --target staging'
@@ -668,7 +722,9 @@ PRODUCTION_PASS3_STEPS=(
 # onto a fresh instance nobody built) or attests to one (a question about the
 # replacement), and its row would read as proof. A step not listed stands on
 # nothing a blocked step does, so it runs.
-STAGING_NEEDS=""
+# The test alarm's mail read judges the alarm s04a raised: without s04a's ok
+# row there is no start time to read from.
+STAGING_NEEDS="s04b:s04a"
 # The host restore and the fresh-instance rebuild each replace the serving
 # host, so each stands on a marker read (production is not live) and an email
 # read (the restored host cannot resend) of this same run: the restore on p90a
@@ -702,11 +758,21 @@ for id in p2-6a p2-6b p2-6b1 p2-6c p2-6d p2-7a p2-7b p2-7b1 p2-7c p2-7d p2-8a p2
 done
 PRODUCTION_PASS3_NEEDS=""
 
+# The staging groups, as "<name>:<id> <id> ...", for the reason the header
+# gives under GROUPS. "drills" holds every step that takes staging down or
+# acts on a session (the durability migration, the restore, the key and
+# secret rotation, the incident drills, the host rebuilds and what reads
+# them); "proofs" holds every other step.
+STAGING_GROUPS=(
+  'proofs:s01c s01b s01d s01e s02 s02a s02b s02c s02d s02e s02e1 s02f s03 s04a s04b s04c s04d s04e s08a s08b s08c s08d s08e s09e s09f s12 s95'
+  'drills:s05a s05b s05c s05d s05e s06 s07a s07b s07c s07d s07e s10a s11a s11b s11c s11d s11e s11f s11g s11h s11i s11j s11k s11l s11m s11n s11o s11p s11q s11q1 s13a s13b s13c s13d s98 s99'
+)
+
 case "${TARGET}:${PASS}" in
-  staging:1)    STEPS=("${STAGING_STEPS[@]}");          NEEDS_PAIRS="$STAGING_NEEDS" ;;
-  production:1) STEPS=("${PRODUCTION_STEPS[@]}");       NEEDS_PAIRS="$PRODUCTION_NEEDS" ;;
-  production:2) STEPS=("${PRODUCTION_PASS2_STEPS[@]}"); NEEDS_PAIRS="$PRODUCTION_PASS2_NEEDS" ;;
-  production:3) STEPS=("${PRODUCTION_PASS3_STEPS[@]}"); NEEDS_PAIRS="$PRODUCTION_PASS3_NEEDS" ;;
+  staging:1)    STEPS=("${STAGING_STEPS[@]}");          NEEDS_PAIRS="$STAGING_NEEDS"; GROUPS_LIST=("${STAGING_GROUPS[@]}") ;;
+  production:1) STEPS=("${PRODUCTION_STEPS[@]}");       NEEDS_PAIRS="$PRODUCTION_NEEDS"; GROUPS_LIST=() ;;
+  production:2) STEPS=("${PRODUCTION_PASS2_STEPS[@]}"); NEEDS_PAIRS="$PRODUCTION_PASS2_NEEDS"; GROUPS_LIST=() ;;
+  production:3) STEPS=("${PRODUCTION_PASS3_STEPS[@]}"); NEEDS_PAIRS="$PRODUCTION_PASS3_NEEDS"; GROUPS_LIST=() ;;
 esac
 declare -A NEEDS=()
 # Every pair names two steps of this pass. A pair with a step this pass lacks,
@@ -732,6 +798,45 @@ fi
 for pair in $NEEDS_PAIRS; do
   NEEDS["${pair%%:*}"]="${NEEDS[${pair%%:*}]:+${NEEDS[${pair%%:*}]} }${pair#*:}"
 done
+
+# A list with groups puts every one of its steps in exactly one group: a step
+# in none is never run by any group sitting, one in two runs in both, and a
+# name the list lacks stands for a step that was renamed or removed. So a bad
+# group list is refused before anything runs, as a bad needs list is.
+# bad_group: prints what is wrong with GROUPS_LIST against STEPS, and fails,
+# or prints nothing.
+bad_group() {
+  (( ${#GROUPS_LIST[@]} )) || return 0
+  local -A ids=() owner=()
+  local rec entry id
+  for rec in "${STEPS[@]}"; do ids["${rec%%|*}"]=1; done
+  for entry in "${GROUPS_LIST[@]}"; do
+    for id in ${entry#*:}; do
+      if [[ -z "${ids[$id]:-}" ]]; then printf "group %s names '%s', which is no step of the list" "${entry%%:*}" "$id"; return 1; fi
+      if [[ -n "${owner[$id]:-}" ]]; then printf "'%s' is in both the %s and the %s group" "$id" "${owner[$id]}" "${entry%%:*}"; return 1; fi
+      owner["$id"]="${entry%%:*}"
+    done
+  done
+  for rec in "${STEPS[@]}"; do
+    id="${rec%%|*}"
+    [[ -n "${owner[$id]:-}" ]] || { printf "'%s' is in no group" "$id"; return 1; }
+  done
+}
+if ! bad="$(bad_group)"; then
+  echo "ERROR: the ${TARGET} group list is wrong: ${bad}." >&2
+  exit 2
+fi
+GROUP_IDS=""
+if [[ -n "$GROUP" ]]; then
+  for entry in "${GROUPS_LIST[@]}"; do
+    [[ "${entry%%:*}" == "$GROUP" ]] && GROUP_IDS=" ${entry#*:} "
+  done
+  if [[ -z "$GROUP_IDS" ]]; then
+    names=""; for entry in "${GROUPS_LIST[@]}"; do names+="${names:+, }${entry%%:*}"; done
+    echo "ERROR: --group '${GROUP}' is no group of the ${TARGET} list (${names})." >&2
+    exit 2
+  fi
+fi
 
 # One record into the step fields.
 S_ID=""; S_KIND=""; S_STDIN=""; S_PROOF=""; S_AFTER=""; S_CMD=""; S_FALLBACK=""; S_MAIL=0; S_HEAVY=0; S_FRESH=0
@@ -810,8 +915,16 @@ unmute_if_muted() {
 }
 
 # The resume command a stop prints, carrying the run's own --to-step so a
-# resumed stretch ends where it was meant to.
+# resumed stretch ends where it was meant to. A group run resumes as the same
+# group with --changed, which takes up every step of it not yet recorded ok
+# (the stopped one among them) and none it has just done, whether or not the
+# stopped run had --changed itself: without it, the resumed run would repeat
+# the group's one-time acts from its start.
 resume_line() {
+  if [[ -n "$GROUP" ]]; then
+    echo "  < <credential file> bash scripts/production-readiness-sitting.sh --target ${TARGET} --group ${GROUP} --changed"
+    return 0
+  fi
   local pass_flag=""
   (( PASS == 1 )) || pass_flag=" --pass ${PASS}"
   echo "  < <credential file> bash scripts/production-readiness-sitting.sh --target ${TARGET}${pass_flag} --from-step $1${TO_STEP:+ --to-step ${TO_STEP}}"
@@ -836,13 +949,30 @@ if [[ -n "$TO_STEP" ]]; then
 fi
 (( FIRST <= LAST )) || { echo "ERROR: --from-step comes after --to-step." >&2; exit 2; }
 
+# The steps this run takes, by index: the stretch FIRST to LAST, or with
+# --group the group's own steps, which need not be one stretch. --changed
+# narrows a group further once the log can be read.
+declare -A IN_RUN=()
+for (( i = FIRST; i <= LAST; i++ )); do
+  if [[ -z "$GROUP" || "$GROUP_IDS" == *" ${STEPS[$i]%%|*} "* ]]; then IN_RUN[$i]=1; fi
+done
+in_run() { [[ -n "${IN_RUN[$1]:-}" ]]; }
+# next_in_run <index>: the next index after <index> this run takes; fails when
+# there is none.
+next_in_run() {
+  local j
+  for (( j = $1 + 1; j <= LAST; j++ )); do in_run "$j" && { printf '%s' "$j"; return 0; }; done
+  return 1
+}
+
 # shellcheck source=lib/closing-report.sh
 source "${REPO_ROOT}/scripts/lib/closing-report.sh"
 
 # ── Dry run: list, touch nothing ─────────────────────────────────────────────
 if [[ "$MODE" == dry ]]; then
-  echo "The ${TARGET} pass ${PASS}, in order (nothing is run, read or written):"
+  echo "The ${TARGET} pass ${PASS}${GROUP:+, group ${GROUP}}, in order (nothing is run, read or written):"
   for (( i = FIRST; i <= LAST; i++ )); do
+    in_run "$i" || continue
     parse_step "${STEPS[$i]}"
     kind="$S_KIND"; (( S_HEAVY )) && kind+="+heavy"; (( S_FRESH )) && kind+="+fresh"; (( S_MAIL )) && kind+="+mail"
     # The act goes on a line of its own with no id, as a heavy step's health
@@ -883,6 +1013,8 @@ sitting_verdict() {
 }
 # The steps this run passed over, each a reason the pass is not done.
 BLOCKED=(); SKIPPED=(); DEFERRED=()
+# The result an idem step's defer=<codes> exit is recorded with.
+NOT_YET_RESULT="deferred (its outcome cannot be proved yet)"
 cr_verdict_with sitting_verdict
 
 terminal_present || cr_die "no terminal to ask on: run this from an interactive shell"
@@ -1324,17 +1456,11 @@ record_proves() {
   RECORD_SAID="pass ${pass}'s ${first} to ${id} all passed, starting ${first_at}, after ${ref} finished at ${when}"
 }
 
-# runs_since <UTC time>: every step of this pass that ran a command for this
-# target since that time, as "<id> <start> to <finish> UTC", joined by "; ".
-# These are the runs an alarm email in that window can have come from; a
-# question's own rows, which ran nothing, are left out.
-runs_since() {
-  runs_lines "$1" | awk '{ out = out (out == "" ? "" : "; ") $3 " " $1 " to " $2 " UTC" }
-    END { print (out == "" ? "none recorded" : out) }'
-}
-
-# runs_lines <UTC time>: the same runs, one per line as "<start> <finish> <id>",
-# the form scripts/verify-alarm-mail.sh reads its windows in.
+# runs_lines <UTC time>: every step of this pass that ran a command for this
+# target since that time, one per line as "<start> <finish> <id>", the form
+# scripts/verify-alarm-mail.sh reads its windows in. These are the runs an
+# alarm in that window can have come from; a question's own rows, which ran
+# nothing, are left out.
 runs_lines() {
   awk -v sec="$SECTION" '$0 == sec { on = 1; next } /^## / { on = 0 } on' "$LOG" \
     | sed 's/\\|/\x01/g' \
@@ -1343,23 +1469,17 @@ runs_lines() {
 }
 
 # resolve_ask <text>: sets ASK_TEXT to a question with its window filled in
-# from the cutover log. {SINCE<id} is when step <id> started, in UTC;
-# {DATE<id} is that day in the form a Gmail after: search takes;
-# {RUNS_SINCE<id} lists the runs since then. A window whose start is not
-# recorded cannot be judged, so the question is not asked.
+# from the cutover log. {SINCE<id} is when step <id> started, in UTC. A
+# window whose start is not recorded cannot be judged, so the question is not
+# asked.
 resolve_ask() {
-  local text="$1" tok kind ref when value
-  local re='[{](SINCE|DATE|RUNS_SINCE)<([a-z0-9-]+)[}]'
+  local text="$1" tok ref when
+  local re='[{]SINCE<([a-z0-9-]+)[}]'
   while [[ "$text" =~ $re ]]; do
-    tok="${BASH_REMATCH[0]}"; kind="${BASH_REMATCH[1]}"; ref="${BASH_REMATCH[2]}"
+    tok="${BASH_REMATCH[0]}"; ref="${BASH_REMATCH[1]}"
     when="$(step_time started "$ref")" || { echo "no start time recorded for step ${ref}" >&2; return 1; }
     [[ "$when" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || { echo "step ${ref}'s start time '${when}' is not a UTC time" >&2; return 1; }
-    case "$kind" in
-      SINCE) value="$when" ;;
-      DATE) value="$(date -u -d "$when" +%Y/%m/%d)" ;;
-      RUNS_SINCE) value="$(runs_since "$when")" ;;
-    esac
-    text="${text//"$tok"/"$value"}"
+    text="${text//"$tok"/"$when"}"
   done
   ASK_TEXT="$text"
 }
@@ -1562,10 +1682,39 @@ mail_confirmed() {
   [[ "$MAIL_STATE" == confirmed ]]
 }
 
+# ── --changed: the group's steps still to do ────────────────────────────────
+# A step is taken up when it has no ok row in this pass's section, or its ok
+# row has lapsed (row_lapsed), a change to its code since counting on staging
+# too, since running again what changed is the point. A step that runs no
+# traced code (a question, an npm leg) has no code to have changed, so its ok
+# row stands. A step taken up that resumes at an earlier one (resume_from)
+# brings the group's steps from there with it, so a comparison runs beside the
+# save it compares against.
+if (( CHANGED )); then
+  declare -A TAKE=()
+  for i in "${!IN_RUN[@]}"; do
+    parse_step "${STEPS[$i]}"
+    row="$(log_last "$S_ID")"
+    if [[ "$(cut -f3 <<<"$row")" != ok* ]]; then TAKE[$i]=1; continue; fi
+    watched_paths "$(cut -f4 <<<"$row")"
+    (( ${#WATCHED[@]} )) || continue
+    row_lapsed "$(cut -f5 <<<"$row")" "$(cut -f4 <<<"$row")"
+    [[ -z "$LAPSE" ]] || TAKE[$i]=1
+  done
+  for i in "${!TAKE[@]}"; do
+    parse_step "${STEPS[$i]}"
+    from="$(index_of "$(resume_from "$S_ID")")"
+    for (( j = from; j < i; j++ )); do in_run "$j" && TAKE[$j]=1; done
+  done
+  IN_RUN=()
+  for i in "${!TAKE[@]}"; do IN_RUN[$i]=1; done
+fi
+
 # ── Status: proofs and the log, nothing run that changes anything ───────────
 if [[ "$MODE" == status ]]; then
   pending=0
   for (( i = FIRST; i <= LAST; i++ )); do
+    in_run "$i" || continue
     parse_step "${STEPS[$i]}"
     row="$(log_last "$S_ID")"
     r_start="$(cut -f1 <<<"$row")"; r_result="$(cut -f3 <<<"$row")"
@@ -1611,9 +1760,11 @@ if [[ "$MODE" == status ]]; then
       fi
     elif [[ "$r_result" == "deferred (not due until "* ]]; then
       state="DEFERRED (${r_result#deferred (}: run it with --from-step ${S_ID} once due"; pending=1
+    elif [[ "$r_result" == "$NOT_YET_RESULT" ]]; then
+      state="DEFERRED (its outcome could not be proved yet at ${r_start}): run it again"; pending=1
     elif [[ "$r_result" == ok* ]]; then
       if [[ "$S_KIND" == ask ]]; then state="ATTESTED at ${r_start} (log only)"
-      elif [[ "$S_PROOF" == rerun ]]; then state="RE-RUN PROVES; recorded ok at ${r_start}"
+      elif [[ "$S_PROOF" == rerun || "$S_PROOF" == defer=* ]]; then state="RE-RUN PROVES; recorded ok at ${r_start}"
       else state="RECORDED ok at ${r_start} (log only)"; fi
     else
       state="${r_result^^} at ${r_start}"; pending=1
@@ -1663,7 +1814,7 @@ cr_cleanup on_interrupt
 
 not_run_after() {
   local from="$1" j ids=()
-  for (( j = from; j <= LAST; j++ )); do parse_step "${STEPS[$j]}"; ids+=("$S_ID"); done
+  for (( j = from; j <= LAST; j++ )); do in_run "$j" || continue; parse_step "${STEPS[$j]}"; ids+=("$S_ID"); done
   printf '%s' "${ids[*]}"
 }
 
@@ -1733,6 +1884,7 @@ offer_gate_off() {
 declare -A DIGESTS=()
 
 for (( i = FIRST; i <= LAST; i++ )); do
+  in_run "$i" || continue
   parse_step "${STEPS[$i]}"
   echo ""
   echo "== ${S_ID} (${S_KIND}) =="
@@ -1892,6 +2044,19 @@ for (( i = FIRST; i <= LAST; i++ )); do
       continue
     fi
   fi
+  # An apply whose exit says its outcome cannot be proved yet (a gate whose
+  # alarm's metric is not arriving) defers, never stops: nothing failed, and
+  # the run ends pending so the pass cannot read as done.
+  if [[ "$S_PROOF" == defer=* && ",${S_PROOF#defer=}," == *",${rc},"* ]]; then
+    hand_on "$report" warn
+    rm -f -- "$report"
+    log_row "$S_ID" "$started" "$CURRENT_CMD" "$NOT_YET_RESULT"
+    DEFERRED+=("$S_ID")
+    cr_unproved "deferred until its outcome can be proved: ${S_ID}"
+    echo "Deferred: ${S_ID} could not prove its outcome yet (exit ${rc}); run it again later."
+    CURRENT=""
+    continue
+  fi
   if [[ "$S_PROOF" == exit=* ]]; then
     [[ ",${S_PROOF#exit=}," == *",${rc},"* ]] || failed="exit ${rc}"
   else
@@ -1982,8 +2147,8 @@ for (( i = FIRST; i <= LAST; i++ )); do
     rm -f -- "$hreport"
     unmute_if_muted "$UNMUTE_WAIT_MINUTES"
     if (( hrc != 0 )); then
-      if (( i < LAST )); then
-        stop_at $(( i + 1 )) STOPPED "was not started: a critical ${TARGET} alarm is still in ALARM after ${done_id}"
+      if next="$(next_in_run "$i")"; then
+        stop_at "$next" STOPPED "was not started: a critical ${TARGET} alarm is still in ALARM after ${done_id}"
       fi
       cr_error "a critical ${TARGET} alarm is still in ALARM after ${done_id}"
     fi
@@ -1998,6 +2163,10 @@ fi
 [[ -n "${uncommitted// /}" ]] && cr_unproved "the private checkout has uncommitted files (${uncommitted% }); the maintainer commits them"
 if (( LAST < ${#STEPS[@]} - 1 )); then
   cr_unproved "the steps after ${TO_STEP}: not run (--to-step)"
+fi
+if [[ -n "$GROUP" ]]; then
+  cr_unproved "the ${TARGET} steps outside the ${GROUP} group: not run (--group)"
+  if (( CHANGED )); then cr_unproved "the ${GROUP} steps recorded ok and unchanged since: not run again (--changed)"; fi
 fi
 # A run that ends between p13m and p13o, a --to-step inside the zero-logins
 # fire test, would leave its alarm armed just as a stop would, so it gets the

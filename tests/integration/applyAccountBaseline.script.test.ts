@@ -483,6 +483,8 @@ describe('apply-account-baseline.sh — turning on GuardDuty', () => {
     const r = run(['--enable-guardduty', '--yes'], plan(GUARDDUTY_CREATES), {}, undefined, noWest);
     expect(r.exitCode).toBe(1);
     expect(r.stderr).toMatch(/REFUSING: .*footbag-production-guardduty-findings-usw2/);
+    expect(r.stderr).toContain('bash scripts/terraform-apply-all.sh --target production.');
+    expect(r.stderr).not.toContain('--target staging');
     expect(r.tf).toBe('');
   });
 
@@ -495,6 +497,10 @@ describe('apply-account-baseline.sh — turning on GuardDuty', () => {
     const refused = run(['--yes'], plan(GUARDDUTY_WEST_CREATES), {}, undefined, noWest);
     expect(refused.exitCode).toBe(1);
     expect(refused.stderr).toMatch(/REFUSING: .*footbag-staging-guardduty-findings-usw2/);
+    // Defect caught: the refusal naming no environment, or the wrong one, so
+    // the operator applies a tree that does not declare the missing rule.
+    expect(refused.stderr).toContain('bash scripts/terraform-apply-all.sh --target staging.');
+    expect(refused.stderr).not.toContain('--target production');
     expect(refused.tf).toBe('');
     const r = run(['--yes'], plan(GUARDDUTY_WEST_CREATES));
     expect(r.exitCode, r.stderr).toBe(0);

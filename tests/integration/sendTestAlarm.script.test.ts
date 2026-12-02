@@ -37,9 +37,14 @@ const SCRIPT = path.join(REPO_ROOT, 'scripts', 'send-test-alarm.sh');
 let dir: string;
 let fakeAws: string;
 let awsLog: string;
+let fakeVerify: string;
+let verifyLog: string;
 
 function run(args: string[], env: Record<string, string> = {}): { status: number | null; stdout: string; stderr: string } {
-  const fullEnv = { ...process.env, ...awsIdentityStubEnv(dir), FOOTBAG_AWS_BIN: fakeAws, FAKE_AWS_LOG: awsLog, ...env };
+  const fullEnv = {
+    ...process.env, ...awsIdentityStubEnv(dir), FOOTBAG_AWS_BIN: fakeAws, FAKE_AWS_LOG: awsLog,
+    SEND_TEST_ALARM_VERIFY: fakeVerify, FAKE_VERIFY_LOG: verifyLog, ...env,
+  };
   // Production refuses --yes, so a production case that drives the change types
   // APPLY at a terminal instead; the terminal shows both streams as one.
   if (args.includes('--yes') && args.join(' ').includes('--target production')) {
@@ -54,11 +59,27 @@ function run(args: string[], env: Record<string, string> = {}): { status: number
 }
 
 const calls = (): string[] => fs.readFileSync(awsLog, 'utf8').split('\n').filter((l) => l.includes('set-alarm-state'));
+/** Each delivery proof the run started: its arguments, one line per run. */
+const verifyRuns = (): string[] => fs.readFileSync(verifyLog, 'utf8').split('\n').filter(Boolean);
 
 beforeEach(() => {
   dir = createScratchDir('send-test-alarm');
   awsLog = path.join(dir, 'aws.log');
   fs.writeFileSync(awsLog, '');
+  verifyLog = path.join(dir, 'verify.log');
+  fs.writeFileSync(verifyLog, '');
+  // The delivery proof's stand-in logs its arguments and, told to fail,
+  // reports an error into its caller's closing report the way a nested run on
+  // the closing-report library does, then exits 1.
+  fakeVerify = path.join(dir, 'verify');
+  fs.writeFileSync(fakeVerify, [
+    '#!/usr/bin/env bash',
+    'printf \'%s\\n\' "$*" >> "$FAKE_VERIFY_LOG"',
+    'if [[ -n "${FAKE_VERIFY_ERROR:-}" ]]; then',
+    '  printf \'ERROR\\tverify-alarm-mail.sh: %s\\n\' "$FAKE_VERIFY_ERROR" >> "$FOOTBAG_CR_REPORT_TO"; exit 1',
+    'fi',
+    '',
+  ].join('\n'), { mode: 0o755 });
   fakeAws = path.join(dir, 'aws');
   fs.writeFileSync(
     fakeAws,
@@ -109,14 +130,27 @@ describe('send-test-alarm: raising the alarm', () => {
     expect(raise).toContain('--alarm-name footbag-production-5xx-rate');
     expect(raise).toContain('--state-value ALARM');
     expect(restore).toContain('--state-value OK');
-    // Defect caught: the run leaving delivery for watchers to confirm by hand,
-    // or naming a read whose window opens after the raise, so the read can
-    // never find the notices this run sent.
-    const since = /verify-alarm-mail\.sh --target production --since (\S+) \\$/m.exec(res.stdout)?.[1];
-    expect(since, res.stdout).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+    // Defect caught: the run leaving delivery for the operator to prove by
+    // typing a printed command, or proving it with a read whose window opens
+    // after the raise, so the read can never find the notices this run sent.
+    const proofs = verifyRuns();
+    expect(proofs, res.stdout).toHaveLength(1);
+    const since = /^--target production --since (\S+) --cycle footbag-production-5xx-rate$/.exec(proofs[0])?.[1];
+    expect(since, proofs[0]).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
     expect(Date.parse(since!)).toBeLessThanOrEqual(Date.parse(raise.split(' ')[0]));
-    expect(res.stdout).toMatch(/^ {4}--cycle footbag-production-5xx-rate$/m);
+    expect(res.stdout).not.toContain('bash scripts/verify-alarm-mail.sh');
     expect(`${res.stdout}${res.stderr}`).not.toMatch(/cutover log|who received|should receive|only the watchers/i);
+  });
+
+  it('fails, listing the proof\'s own finding, when delivery is not proved', () => {
+    // Defect caught: a test raise reported as done when AWS records no
+    // delivered notice, or the proof's reason dropped, so the operator sees a
+    // failure with nothing to act on.
+    const finding = 'AWS records no delivered OK notice for footbag-staging-5xx-rate';
+    const res = run(['--target', 'staging', '--alarm', 'footbag-staging-5xx-rate', '--yes'], { FAKE_VERIFY_ERROR: finding });
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain(`verify-alarm-mail.sh: ${finding}`);
+    expect(res.stderr).toMatch(/Errors \(2\):/);
   });
 
   it('fails when the alarm cannot be raised, and makes no second call', () => {
@@ -125,6 +159,9 @@ describe('send-test-alarm: raising the alarm', () => {
     });
     expect(res.status).toBe(1);
     expect(calls()).toHaveLength(1);
+    // Defect caught: a proof run after a refused raise, waiting ten minutes on
+    // notices that were never sent.
+    expect(verifyRuns()).toEqual([]);
   });
 
   it('fails when the alarm was raised but could not be set back to OK', () => {
@@ -159,11 +196,12 @@ describe('send-test-alarm: a set of alarms in one run', () => {
     expect(res.stdout).toContain('About to raise 3 staging alarm(s)');
     // Defect caught: an alarm raised but left out of the proving read, so its
     // notices are never checked.
-    expect(res.stdout).toMatch(new RegExp([
-      '^ {4}--cycle footbag-staging-container-crash-web \\\\$',
-      '^ {4}--cycle footbag-staging-container-oom-web \\\\$',
-      '^ {4}--cycle footbag-staging-site-unavailable$',
-    ].join('\\n'), 'm'));
+    expect(verifyRuns()).toHaveLength(1);
+    expect(verifyRuns()[0]).toMatch(new RegExp([
+      ' --cycle footbag-staging-container-crash-web',
+      ' --cycle footbag-staging-container-oom-web',
+      ' --cycle footbag-staging-site-unavailable$',
+    ].join('')));
   });
 
   it('changes nothing when a prefix names no alarm', () => {
@@ -243,7 +281,8 @@ describe('send-test-alarm: refusals', () => {
     expect(res.stdout).toContain('the watch group receives both mails as well');
     // Defect caught: the proving read pointed at us-east-1, where this alarm
     // does not exist.
-    expect(res.stdout).toMatch(new RegExp(`^ {4}--cycle ${alarm}@us-west-2$`, 'm'));
+    expect(verifyRuns()).toHaveLength(1);
+    expect(verifyRuns()[0]).toMatch(new RegExp(` --cycle ${alarm}@us-west-2$`));
   });
 
   it('refuses a region the estate does not use', () => {

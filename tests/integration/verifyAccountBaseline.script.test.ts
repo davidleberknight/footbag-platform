@@ -327,6 +327,38 @@ function awsStub(estate: Estate): string {
   return path;
 }
 
+/** Both detectors, as the shared tree's state lists them once applied. */
+const DETECTOR_ADDRESSES = ['aws_guardduty_detector.account[0]', 'aws_guardduty_detector.account_us_west_2[0]'];
+
+/**
+ * The shared tree as the run reads it to explain an absent detector: the
+ * enable_guardduty switch in its values file, and the addresses its state
+ * lists. Defaults to the switch on and both detectors applied.
+ */
+interface SharedTree {
+  switchOn?: boolean;
+  inState?: string[];
+  stateReadFails?: boolean;
+}
+let sharedTreeCount = 0;
+function sharedTreeEnv(tree: SharedTree = {}): NodeJS.ProcessEnv {
+  // Files of its own per call, so the run's default never overwrites a case's.
+  const n = ++sharedTreeCount;
+  const tfvars = join(workDir, `shared-${n}.tfvars`);
+  writeFileSync(tfvars, `enable_guardduty = ${tree.switchOn === false ? 'false' : 'true'}\n`);
+  const listing = join(workDir, `shared-state-${n}.txt`);
+  writeFileSync(listing, (tree.inState ?? DETECTOR_ADDRESSES).map((a) => `${a}\n`).join(''));
+  const tf = join(workDir, `terraform-shared-${n}`);
+  writeFileSync(tf, [
+    '#!/usr/bin/env bash',
+    tree.stateReadFails
+      ? 'echo "Error: Backend initialization required, please run \\"terraform init\\"" >&2; exit 1'
+      : `cat ${JSON.stringify(listing)}`,
+  ].join('\n') + '\n');
+  chmodSync(tf, 0o755);
+  return { ACCOUNT_BASELINE_TFVARS: tfvars, ACCOUNT_BASELINE_TERRAFORM_BIN: tf };
+}
+
 function run(estate: Estate = {}, args: string[] = [], extraEnv: NodeJS.ProcessEnv = {}) {
   const res = spawnSync('bash', [SCRIPT, ...args], {
     cwd: process.cwd(),
@@ -338,6 +370,7 @@ function run(estate: Estate = {}, args: string[] = [], extraEnv: NodeJS.ProcessE
       // The run settles and proves its identity before reading the account.
       ...awsIdentityStubEnv(workDir),
       ACCOUNT_BASELINE_AWS_BIN: awsStub(estate),
+      ...sharedTreeEnv(),
       ...extraEnv,
     },
     ...SPAWN_GUARD,
@@ -437,6 +470,45 @@ describe('verify-account-baseline.sh — each control is genuinely checked', () 
     expect(r.status).toBe(1);
     expect(r.stderr).toMatch(/no GuardDuty detector \(us-west-2\)/);
     expect(r.stdout + r.stderr).toMatch(/GuardDuty detector enabled \(account region\)/);
+  });
+
+  // Defect caught: a detector the shared tree declares and switches on, absent
+  // only because the tree has not been applied yet, reads as a failed account
+  // and sends the operator to the switch-on script, which changes nothing.
+  it('reads a declared, switched-on detector the shared tree has not applied yet as pending, naming the apply', () => {
+    const r = run({ detectorIdWest: 'None' }, [], sharedTreeEnv({ inState: [DETECTOR_ADDRESSES[0]] }));
+    expect(r.status, r.stderr).toBe(3);
+    expect(listed(r.stderr, 'Errors')).toBe('');
+    expect(listed(r.stderr, 'Not proven')).toMatch(
+      /NOT APPLIED GuardDuty detector \(us-west-2\): .*bash scripts\/terraform-apply-all\.sh --target production creates it/,
+    );
+    expect(r.stdout + r.stderr).not.toMatch(/apply-account-baseline\.sh --enable-guardduty/);
+  });
+
+  // Defect caught: an absent detector whose switch is off reads as merely
+  // pending, so the account goes unwatched with nothing failing.
+  it('fails an absent detector whose switch is off, naming the switch-on script', () => {
+    const r = run({ detectorIdWest: 'None' }, [], sharedTreeEnv({ switchOn: false, inState: [] }));
+    expect(r.status).toBe(1);
+    expect(listed(r.stderr, 'Errors')).toMatch(/no GuardDuty detector \(us-west-2\): enable_guardduty is off/);
+    expect(r.stdout + r.stderr).toMatch(/apply-account-baseline\.sh --enable-guardduty/);
+  });
+
+  // Defect caught: a detector deleted outside Terraform, which the state still
+  // lists, reads as never applied, so a removal of threat detection is waved
+  // through as routine pending work.
+  it('fails a detector the shared state holds but AWS does not, as deleted outside Terraform', () => {
+    const r = run({ detectorIdWest: 'None' });
+    expect(r.status).toBe(1);
+    expect(listed(r.stderr, 'Errors')).toMatch(/no GuardDuty detector \(us-west-2\), though the shared tree's state holds one/);
+  });
+
+  // Defect caught: an unreadable state taken as "not applied", which would
+  // excuse a deletion the run simply could not see.
+  it('fails, with terraform\'s own words, when the shared state cannot be read to explain an absent detector', () => {
+    const r = run({ detectorIdWest: 'None' }, [], sharedTreeEnv({ stateReadFails: true }));
+    expect(r.status).toBe(1);
+    expect(listed(r.stderr, 'Errors')).toMatch(/state could not be read to say why: Error: Backend initialization required/);
   });
 
   it('reports GuardDuty cost by feature for the usage review', () => {

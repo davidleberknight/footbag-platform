@@ -242,14 +242,37 @@ describe('bringup-status.sh — alarm gates, alarm subscriptions and GuardDuty',
     expect(rowsFor('staging', ['SUBS_STATE=confirmed'])).toMatch(/12\. Alarm subscriptions\s+DONE/);
   });
 
-  it('reports GuardDuty on production only, pending with the baseline script when off', () => {
+  it('reports GuardDuty on production only, pending when off', () => {
     // Defect caught: an account with no enabled detector reads ready, or the
     // account-wide row is repeated per environment.
-    const off = rowsFor('production', ['GUARDDUTY=off']);
-    expect(off).toMatch(/13\. GuardDuty\s+PENDING/);
-    expect(off).toMatch(/apply-account-baseline\.sh --enable-guardduty/);
+    expect(rowsFor('production', ['GUARDDUTY=off'])).toMatch(/13\. GuardDuty\s+PENDING/);
     expect(rowsFor('production', ['GUARDDUTY=on'])).toMatch(/13\. GuardDuty\s+DONE/);
     expect(rowsFor('staging', ['GUARDDUTY=off'])).toMatch(/13\. GuardDuty\s+N-A/);
+  });
+
+  it('names the next step for an absent detector from the shared switch: the apply when on, the switch when off', () => {
+    // Defect caught: a detector the shared tree already switches on, waiting
+    // only on the shared apply, sends the operator to the switch-on script,
+    // which changes nothing; or a switch that is off is sent to an apply that
+    // creates nothing.
+    const on = rowsFor('production', ['GUARDDUTY=off', 'GUARDDUTY_OFF_IN=us-west-2', 'GUARDDUTY_SWITCH=on']);
+    expect(on).toMatch(/13\. GuardDuty\s+PENDING\s+no enabled detector in us-west-2/);
+    expect(on).toMatch(/terraform-apply-all\.sh --target production\s+\(the shared tree declares the detector/);
+    expect(on).not.toMatch(/apply-account-baseline\.sh --enable-guardduty/);
+    const off = rowsFor('production', ['GUARDDUTY=off', 'GUARDDUTY_SWITCH=off']);
+    expect(off).toMatch(/apply-account-baseline\.sh --enable-guardduty/);
+    expect(off).not.toMatch(/terraform-apply-all\.sh --target production\s+\(the shared tree/);
+    const unread = rowsFor('production', ['GUARDDUTY=off']);
+    expect(unread).toMatch(/verify-account-baseline\.sh --profile <profile>/);
+  });
+
+  it('says a pending Terraform apply may be why a row could not be read', () => {
+    // Defect caught: a row unread because the apply that creates what it reads
+    // has not run, reported with nothing pointing at that apply.
+    const out = rowsFor('production', ['TF_PLAN=drift']);
+    expect(out.split('\n').find((l) => /12\. Alarm subscriptions/.test(l))).toMatch(
+      /UNKNOWN\s+not read \(pass --profile\); the pending Terraform apply \(row 2\) may be why/,
+    );
   });
 
   /**
@@ -285,12 +308,17 @@ describe('bringup-status.sh — alarm gates, alarm subscriptions and GuardDuty',
 
   /** A run through the real aws probe: a stand-in aws answering only the
    *  GuardDuty reads, and a stand-in subscription script printing `subs`. */
-  function liveAwsProbe(target: string, detectorStatus: string | null, subs: string, subsRc = 0) {
+  function liveAwsProbe(
+    target: string, detectorStatus: string | null, subs: string, subsRc = 0,
+    gd: { westNone?: boolean; listFails?: string } = {},
+  ) {
     const root = join(tmpDir, `aws-probe-${++fileCounter}`);
     const bin = join(root, 'bin');
     mkdirSync(bin, { recursive: true });
     writeFileSync(join(bin, 'aws'), [
       '#!/usr/bin/env bash',
+      ...(gd.listFails ? [`[[ "$1 $2" == "guardduty list-detectors" ]] && { echo ${JSON.stringify(gd.listFails)} >&2; exit 254; }`] : []),
+      ...(gd.westNone ? ['[[ "$1 $2" == "guardduty list-detectors" && "$*" == *us-west-2* ]] && { echo None; exit 0; }'] : []),
       '[[ "$1 $2" == "guardduty list-detectors" ]] && { ' + (detectorStatus === null ? 'echo None' : 'echo 12abc34d567e8fa901bc2d34e56789f0') + '; exit 0; }',
       `[[ "$1 $2" == "guardduty get-detector" ]] && { echo ${JSON.stringify(detectorStatus ?? '')}; exit 0; }`,
       'exit 255',
@@ -314,19 +342,50 @@ describe('bringup-status.sh — alarm gates, alarm subscriptions and GuardDuty',
     expect(liveAwsProbe('production', null, SUBS_CAPTURED_STAGING)).toMatch(/13\. GuardDuty\s+PENDING/);
   });
 
-  it('parses the subscription script\'s real output into the row, and reads a failed run as unknown', () => {
+  it('reads GuardDuty in us-west-2 as well, naming the region whose detector is missing', () => {
+    // Defect caught: the backup region's detector missing while the row reads
+    // the account watched, because only us-east-1 was asked.
+    const out = liveAwsProbe('production', 'ENABLED', SUBS_CAPTURED_STAGING, 4, { westNone: true });
+    expect(out).toMatch(/13\. GuardDuty\s+PENDING\s+no enabled detector in us-west-2/);
+  });
+
+  it('reports a GuardDuty read that failed with AWS\'s own words, never as a missing profile', () => {
+    // Defect caught: a read run with a profile, refused or throttled, reported
+    // as "pass --profile", sending the operator after a flag already given.
+    const out = liveAwsProbe('production', 'ENABLED', SUBS_CAPTURED_STAGING, 4, {
+      listFails: 'An error occurred (AccessDeniedException) when calling the ListDetectors operation: denied',
+    });
+    const row = out.split('\n').find((l) => /13\. GuardDuty/.test(l)) ?? '';
+    expect(row).toMatch(/UNKNOWN\s+could not be read: us-east-1: An error occurred \(AccessDeniedException\)/);
+    expect(row).not.toMatch(/pass --profile/);
+  });
+
+  it('parses the subscription script\'s real output and exit status into the row, and reads a failed run as unknown', () => {
     // Defects caught: the captured warning shapes match nothing, so clicked or
-    // unconfirmed subscriptions read done; or a run that failed part-way, with
-    // no proven line, reads as every subscription confirmed.
-    const clicked = liveAwsProbe('staging', 'ENABLED', SUBS_CAPTURED_STAGING);
+    // unconfirmed subscriptions read done; the script's own exits for a
+    // complete read (3 pending, 4 clicked) taken as failures, so those rows
+    // read unknown; or a run that failed part-way, with no proven line, reads
+    // as every subscription confirmed.
+    const clicked = liveAwsProbe('staging', 'ENABLED', SUBS_CAPTURED_STAGING, 4);
     expect(clicked).toMatch(/12\. Alarm subscriptions\s+DONE\s+confirmed.*footbag-staging-alarms: ops@example\.test \(clicked\); footbag-staging-alarms-usw2: ops@example\.test \(clicked\)/);
-    const pending = liveAwsProbe('production', 'ENABLED', SUBS_CAPTURED_PENDING);
+    const pending = liveAwsProbe('production', 'ENABLED', SUBS_CAPTURED_PENDING, 3);
     expect(pending).toMatch(/12\. Alarm subscriptions\s+PENDING\s+awaiting confirmation: footbag-production-alarms-usw2: ops@example\.test \(pending\)/);
     const allConfirmed = SUBS_CAPTURED_PENDING.split('\n').filter(l => !l.startsWith('WARNING')).join('\n');
     expect(liveAwsProbe('production', 'ENABLED', allConfirmed)).toMatch(/12\. Alarm subscriptions\s+DONE/);
-    expect(liveAwsProbe('production', 'ENABLED', SUBS_CAPTURED_STAGING, 1)).toMatch(/12\. Alarm subscriptions\s+UNKNOWN/);
     const noProof = SUBS_CAPTURED_PENDING.split('\n').filter(l => !l.startsWith('WARNING') && !l.includes('read every')).join('\n');
     expect(liveAwsProbe('production', 'ENABLED', noProof)).toMatch(/12\. Alarm subscriptions\s+UNKNOWN/);
+  });
+
+  it('reports a failed subscription read with the script\'s own error, never as a missing profile', () => {
+    // Defect caught: a read run with a profile that failed (a topic the
+    // pending apply creates does not exist yet) reported as "pass --profile".
+    const failed = [
+      'ERROR: footbag-production-alarms-keyless has no subscription for the operations mailbox ops@example.test, so a disabled application key silences its own alarm; bash scripts/terraform-apply.sh --target production recreates it',
+    ].join('\n');
+    const out = liveAwsProbe('production', 'ENABLED', failed, 1);
+    const row = out.split('\n').find((l) => /12\. Alarm subscriptions/.test(l)) ?? '';
+    expect(row).toMatch(/UNKNOWN\s+could not be read: ERROR: footbag-production-alarms-keyless has no subscription/);
+    expect(row).not.toMatch(/pass --profile/);
   });
 
   it('reads the gates off the environment values file, skipping the window-scoped login alarm', () => {
@@ -424,7 +483,7 @@ describe('bringup-status.sh — the encryption keys row', () => {
     // Defect caught: one unreadable key hiding the other's scheduled deletion,
     // or an unprobed run reading as both keys enabled.
     expect(rowFor(['KMS_MAIN=PendingDeletion']).row).toMatch(/Encryption keys\s+PENDING/);
-    expect(rowFor(['KMS_MAIN=Enabled']).row).toMatch(/Encryption keys\s+UNKNOWN\s+not read: session signing key/);
+    expect(rowFor(['KMS_MAIN=Enabled']).row).toMatch(/Encryption keys\s+UNKNOWN\s+session signing key: not read/);
   });
 
   it('sits before the origin certificate and the host bootstrap rows, which start at 16', () => {

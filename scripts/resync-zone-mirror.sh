@@ -15,12 +15,17 @@
 # What it does, in order:
 #   1. Reads the hosted zone id and its name servers from Terraform's outputs,
 #      so neither is transcribed from a console.
-#   2. Applies through scripts/terraform-apply.sh --dns-records-only: the saved
+#   2. Plans the tree read-only, with no state lock, and stops before any
+#      confirmation when anything but a Route 53 record is pending, naming the
+#      command that clears it: bash scripts/terraform-apply-all.sh --target
+#      production. The apply below would refuse the same plan, but only after
+#      its typed words and without saying what to run.
+#   3. Applies through scripts/terraform-apply.sh --dns-records-only: the saved
 #      plan, both typed APPLY confirmations, and a refusal of any change that
 #      is not a Route 53 record created or updated in place. An empty plan
 #      applies nothing and the run goes on to the check, so a re-run after a stop
 #      between the two steps finishes the work rather than repeating it.
-#   3. Runs scripts/verify-zone-mirror.sh against the named capture and the first
+#   4. Runs scripts/verify-zone-mirror.sh against the named capture and the first
 #      of the zone's name servers, and writes its report into the private
 #      checkout's zone-capture evidence, under a UTC timestamp so an earlier
 #      report on the same day is never overwritten. The report is written
@@ -29,8 +34,9 @@
 # What it refuses to do:
 #   - Run against anything but production, the only tree that holds the zone.
 #   - Carry the tree's unapplied backlog, a record replacement or a record
-#     removal along with the re-sync. A plain production apply clears the first;
-#     the other two are decisions for a person reading their own plan.
+#     removal along with the re-sync. bash scripts/terraform-apply-all.sh
+#     --target production clears the first; the other two are decisions for a
+#     person reading their own plan.
 #   - Remove a mirrored legacy record unless asked to with --with-removals, and
 #     then only a record the named capture no longer holds at that name and
 #     type. scripts/write-zone-mirror-values.sh says when a re-sync needs it.
@@ -66,7 +72,7 @@
 # replaces the evidence directory and RESYNC_ZONE_MIRROR_TFVARS the values file,
 # each announced on stderr. The seams of the scripts
 # this runs pass through unchanged and each announces itself: TF_OUTPUT_BIN for
-# the output reads, TERRAFORM_APPLY_BIN for the apply, FOOTBAG_DIG_BIN and
+# the output reads and the read-only plan, TERRAFORM_APPLY_BIN for the apply, FOOTBAG_DIG_BIN and
 # FOOTBAG_AWS_BIN for the check.
 
 set -euo pipefail
@@ -162,14 +168,16 @@ fi
 if (( DRY_RUN )); then
   echo "Would run, in order:"
   echo "  1. Read route53_zone_id and route53_name_servers from $TF_DIR."
-  echo "  2. bash scripts/terraform-apply.sh --target $TARGET --dns-records-only${REMOVALS_ARGS[*]:+ ${REMOVALS_ARGS[*]}}"
+  echo "  2. Plan $TF_DIR read-only and stop if anything but a DNS record is pending"
+  echo "     (bash scripts/terraform-apply-all.sh --target $TARGET clears that)."
+  echo "  3. bash scripts/terraform-apply.sh --target $TARGET --dns-records-only${REMOVALS_ARGS[*]:+ ${REMOVALS_ARGS[*]}}"
   echo "     (refuses anything but Route 53 records created or updated in place;"
   if (( WITH_REMOVALS )); then
     echo "     also lets through the removal of a mirrored legacy record the capture"
     echo "     no longer holds, listed by name first;"
   fi
   echo "     asks for APPLY twice; applies nothing when the records already match)."
-  echo "  3. bash scripts/verify-zone-mirror.sh --capture $CAPTURE"
+  echo "  4. bash scripts/verify-zone-mirror.sh --capture $CAPTURE"
   echo "     --nameserver <first name server> --zone-id <zone id>"
   echo "     --out $REPORT"
   cr_unproved "the apply and the check (a dry run touches nothing)"
@@ -227,7 +235,26 @@ echo "  name server:  $NAMESERVER"
 echo "  capture:      $CAPTURE"
 echo ""
 
-echo "-- Step 1 of 2: apply the record changes --"
+# The apply refuses a backlog too, but only after its typed confirmations and
+# without naming what clears it. A read-only plan first stops the run before
+# anything is asked. A record replaced or removed is left to the apply, whose
+# refusal and --with-removals listing already say what to do.
+# shellcheck source=lib/records-plan.sh
+source "$REPO_ROOT/scripts/lib/records-plan.sh"
+cr_cleanup records_plan_cleanup
+echo "-- Step 1 of 3: plan $TF_DIR read-only --"
+if ! records_plan_read "$TF_OUTPUT_BIN" "$TF_DIR"; then
+  cr_die "could not plan $TF_DIR to see what is pending (terraform's own words are above). Nothing has changed."
+fi
+if [[ -n "$RECORDS_PLAN_OTHER" ]]; then
+  echo "Pending in $TF_DIR besides DNS records:" >&2
+  printf '%s\n' "$RECORDS_PLAN_OTHER" >&2
+  cr_die "production has unapplied changes besides DNS records; run bash scripts/terraform-apply-all.sh --target production first. Nothing has changed."
+fi
+echo "  Nothing but DNS records is pending."
+echo ""
+
+echo "-- Step 2 of 3: apply the record changes --"
 apply_rc=0
 # Run directly, never through a pipe: the apply asks for its typed APPLY on this
 # terminal, and hands its own errors and warnings to this run's report.
@@ -242,7 +269,7 @@ if (( apply_rc != 0 )); then
 fi
 
 echo ""
-echo "-- Step 2 of 2: check every name against the capture --"
+echo "-- Step 3 of 3: check every name against the capture --"
 # The check asks for nothing, so its output is read as it runs: each name it
 # could not read or found different reaches the closing report by name.
 verify_rc=0

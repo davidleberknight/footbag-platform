@@ -105,7 +105,22 @@ interface World {
   /** The name servers a public resolver hands out for footbag.org. */
   delegatedTo?: string[];
   digFails?: boolean;
+  /** What production's read-only plan would change; nothing when absent. */
+  plan?: PlannedChange[];
+  /** The read-only plan cannot run. */
+  planFails?: boolean;
+  /** The mirror check finds a name that answers differently. */
+  mirrorFails?: boolean;
 }
+
+interface PlannedChange {
+  type: string;
+  address: string;
+  actions: string[];
+}
+
+/** The apex record, edited in place: what adding a token plans. */
+const APEX_EDIT: PlannedChange = { type: 'aws_route53_record', address: 'aws_route53_record.apex_txt', actions: ['update'] };
 
 /** The zone's own name servers, as Terraform reports them. */
 const ZONE_NS = ['ns-203.awsdns-25.com', 'ns-1500.awsdns-59.org'];
@@ -115,6 +130,7 @@ const LEGACY_NS = ['dns1.llic.net.', 'dns2.llic.net.'];
 let dir: string;
 let calls: string;
 let tfvars: string;
+let capture: string;
 
 function stub(name: string, body: string): string {
   const path = join(dir, 'bin', name);
@@ -142,14 +158,29 @@ function world(w: World): NodeJS.ProcessEnv {
       `cat ${JSON.stringify(live)}`,
     ].join('\n'),
   );
+  // The apply asks for its typed APPLY at the terminal, as the real wrapper does
+  // on production, and changes nothing when it is not given.
   const apply = stub(
     'apply',
     [
       `printf '%s\\n' "apply $*" >> ${JSON.stringify(calls)}`,
+      `printf "Type 'APPLY' to apply the plan shown above: " > /dev/tty`,
+      'answer=""; read -r answer < /dev/tty || true',
+      '[[ "$answer" == APPLY ]] || { echo "ERROR: Aborted before terraform apply. Nothing was changed." >&2; exit 1; }',
       w.applyFails ? 'exit 1' : `cp ${JSON.stringify(after)} ${JSON.stringify(live)}`,
       w.applyFailsAfterChange ? 'exit 1' : 'exit 0',
     ].join('\n'),
   );
+  // The plan in the shape `terraform show -json` gives a saved plan; only the
+  // fields the classification reads are filled.
+  const planJson = JSON.stringify({
+    format_version: '1.2',
+    resource_changes: (w.plan ?? [APEX_EDIT]).map((c) => ({
+      address: c.address,
+      type: c.type,
+      change: { actions: c.actions, before: null, after: null, after_unknown: {} },
+    })),
+  });
   const tf = stub(
     'terraform',
     [
@@ -159,8 +190,20 @@ function world(w: World): NodeJS.ProcessEnv {
         ? '  *" output -raw route53_zone_id "*) echo "Error: No outputs found." >&2; exit 1 ;;'
         : `  *" output -raw route53_zone_id "*) printf '%s' ${ZONE_ID}; exit 0 ;;`,
       `  *" output -json route53_name_servers "*) printf '%s' '${JSON.stringify(ZONE_NS)}'; exit 0 ;;`,
+      w.planFails
+        ? '  *" plan "*) echo "Error: No valid credential sources found" >&2; exit 1 ;;'
+        : '  *" plan "*) for a in "$@"; do [[ "$a" == -out=* ]] && printf "saved-plan" > "${a#-out=}"; done; exit 0 ;;',
+      `  *" show -json "*) cat <<'PLANJSON'\n${planJson}\nPLANJSON\n    exit 0 ;;`,
       'esac',
       'exit 1',
+    ].join('\n'),
+  );
+  // The mirror check stand-in: logs what it was asked and gives the verdict.
+  const verify = stub(
+    'verify',
+    [
+      `printf '%s\\n' "verify $*" >> ${JSON.stringify(calls)}`,
+      w.mirrorFails ? 'echo "FAIL: 1 name(s) answer differently from the capture."; exit 1' : 'echo "PASS"',
     ].join('\n'),
   );
   // `dig +short` answers one name server per line, each with its trailing dot.
@@ -185,6 +228,7 @@ function world(w: World): NodeJS.ProcessEnv {
     ADD_APEX_TXT_DIG_BIN: dig,
     ADD_APEX_TXT_APPLY_CMD: apply,
     ADD_APEX_TXT_TFVARS: tfvars,
+    ADD_APEX_TXT_VERIFY_CMD: verify,
   };
 }
 
@@ -205,10 +249,14 @@ function run(w: World, args: string[], answers: string[] = ['APPLY']) {
   };
 }
 
-const search = (token = SEARCH_TOKEN) => ['--target', 'production', '--provider', 'search-console', '--token', token];
-const postmaster = (token = POSTMASTER_TOKEN) => ['--target', 'production', '--provider', 'postmaster', '--token', token];
+const withCapture = () => ['--capture', capture];
+const search = (token = SEARCH_TOKEN) => ['--target', 'production', ...withCapture(), '--provider', 'search-console', '--token', token];
+const postmaster = (token = POSTMASTER_TOKEN) => ['--target', 'production', ...withCapture(), '--provider', 'postmaster', '--token', token];
+const both = () => [...search(), '--provider', 'postmaster', '--token', POSTMASTER_TOKEN];
 const applies = (c: string[]) => c.filter((x) => x.startsWith('apply '));
 const routeReads = (c: string[]) => c.filter((x) => x.startsWith('aws route53 '));
+const plans = (c: string[]) => c.filter((x) => /^terraform .* plan /.test(x));
+const verifies = (c: string[]) => c.filter((x) => x.startsWith('verify '));
 
 beforeEach(() => {
   dir = createScratchDir('add-apex-txt-token');
@@ -216,6 +264,9 @@ beforeEach(() => {
   calls = join(dir, 'calls');
   tfvars = join(dir, 'production.tfvars');
   writeFileSync(tfvars, values([WORKSPACE_TOKEN]));
+  // The mirror check is a stand-in, so the capture is only named, never parsed.
+  capture = join(dir, 'footbag.org.capture.zone');
+  writeFileSync(capture, 'footbag.org.\t720\tIN\tSOA\tdns1.example.net. hostmaster.example.net. 1 2 3 4 5\n');
 });
 
 afterEach(() => {
@@ -480,7 +531,9 @@ describe('add-apex-txt-token.sh: writing, applying and reading back', () => {
     expect(r.tfvars).toBe(values([WORKSPACE_TOKEN, SEARCH_TOKEN]));
     expect(applies(r.calls)).toEqual(['apply --target production --dns-records-only']);
     expect(routeReads(r.calls)).toHaveLength(2);
-    expect(r.calls.at(-1)).toMatch(/^aws route53 list-resource-record-sets --hosted-zone-id Z0TESTZONE /);
+    // The read-back comes after the apply.
+    expect(r.calls.lastIndexOf(routeReads(r.calls)[1])).toBeGreaterThan(r.calls.indexOf(applies(r.calls)[0]));
+    expect(r.calls.at(-2)).toMatch(/^aws route53 list-resource-record-sets --hosted-zone-id Z0TESTZONE /);
     expect(r.out).toMatch(/PASS: Route 53 serves the search-console token/);
   });
 
@@ -490,29 +543,52 @@ describe('add-apex-txt-token.sh: writing, applying and reading back', () => {
     // Defect caught: a re-run adds the token twice or asks to apply a plan that
     // carries nothing, teaching the operator to type through the prompt.
     expect(r.status, r.out).toBe(0);
-    expect(r.out).toMatch(/already serves this token/);
+    expect(r.out).toMatch(/already serves every token given/);
     expect(applies(r.calls)).toEqual([]);
+    expect(plans(r.calls)).toEqual([]);
     expect(r.tfvars).toBe(values([WORKSPACE_TOKEN, SEARCH_TOKEN]));
   });
 
-  it('leaves the values file byte for byte as it was when the confirmation is declined', () => {
+  it('asks for one APPLY in the whole run, the apply\'s, after the plan', () => {
+    const r = run({ after: [LEGACY_SPF, WORKSPACE_TOKEN, SEARCH_TOKEN, POSTMASTER_TOKEN] }, both());
+    // Defect caught: the operator types APPLY for the values file and again for
+    // the apply, for one change, and learns to type through prompts.
+    expect(r.status, r.out).toBe(0);
+    expect(r.out.match(/Type 'APPLY'/g)).toHaveLength(1);
+    // The values-file change is still shown before the file is written.
+    expect(r.out.indexOf(`+apex_txt_records = `)).toBeLessThan(r.out.indexOf("Type 'APPLY'"));
+  });
+
+  it('leaves the values file byte for byte as it was when the apply\'s APPLY is declined', () => {
+    const before = values([WORKSPACE_TOKEN]);
     const r = run({ after: [LEGACY_SPF, WORKSPACE_TOKEN, SEARCH_TOKEN] }, search(), ['no']);
-    // Defect caught: the values file is written before the confirmation, so a
-    // declined run leaves a token for the next routine apply to publish.
+    // Defect caught: the values file, written before the one confirmation, keeps
+    // a token nobody confirmed, for the next routine apply to publish unchecked.
     expect(r.status).toBe(1);
-    expect(r.tfvars).toBe(values([WORKSPACE_TOKEN]));
-    expect(applies(r.calls)).toEqual([]);
+    expect(r.tfvars).toBe(before);
+    expect(r.out.match(/Type 'APPLY'/g)).toHaveLength(1);
+    expect(r.out).toMatch(/so the values file was restored and no token was published/);
   });
 
   it('restores the values file when the apply fails and Route 53 is unchanged', () => {
     const r = run({ applyFails: true }, search());
-    // Defect caught: a refused or declined apply leaves the token in the values
+    // Defect caught: a refused or failed apply leaves the token in the values
     // file, so the next routine apply publishes it unchecked and every later run
     // of this script refuses as drift.
     expect(r.status).toBe(1);
     expect(applies(r.calls)).toHaveLength(1);
     expect(r.tfvars).toBe(values([WORKSPACE_TOKEN]));
-    expect(r.out).toMatch(/apply did not complete/);
+    expect(r.out).toMatch(/so the values file was restored and no token was published/);
+  });
+
+  it('keeps the values file when the apply failed after Route 53 changed, and says so', () => {
+    const r = run({ after: [LEGACY_SPF, WORKSPACE_TOKEN, SEARCH_TOKEN], applyFailsAfterChange: true }, both());
+    // Defect caught: a partial apply is undone in the values file while Route 53
+    // already serves part of it, so the file no longer records what the zone
+    // serves and the next apply withdraws a published token.
+    expect(r.status).toBe(1);
+    expect(r.tfvars).toBe(values([WORKSPACE_TOKEN, SEARCH_TOKEN, POSTMASTER_TOKEN]));
+    expect(r.out).toMatch(/the apply did not complete \(exit 1\), and Route 53 does not serve every token; the values file keeps them/);
   });
 
   it('fails when the apply completes but Route 53 does not serve the token', () => {
@@ -520,7 +596,7 @@ describe('add-apex-txt-token.sh: writing, applying and reading back', () => {
     // Defect caught: the run trusts the apply's exit and reports a token
     // published that Route 53 does not hold.
     expect(r.status).toBe(1);
-    expect(r.out).toMatch(/FAIL: the apply completed but Route 53 does not serve the token/);
+    expect(r.out).toMatch(/FAIL: the apply completed but Route 53 does not serve every token/);
     expect(r.out).not.toMatch(/PASS/);
   });
 
@@ -552,11 +628,154 @@ describe('add-apex-txt-token.sh: writing, applying and reading back', () => {
 
   it('finishes a run stopped between the write and the apply, applying without writing again', () => {
     writeFileSync(tfvars, values([WORKSPACE_TOKEN, SEARCH_TOKEN]));
-    const r = run({ after: [LEGACY_SPF, WORKSPACE_TOKEN, SEARCH_TOKEN] }, search(), []);
+    const r = run({ after: [LEGACY_SPF, WORKSPACE_TOKEN, SEARCH_TOKEN] }, search());
     // Defect caught: the half-done state is refused as drift, so the operator
     // has to edit the values file by hand to get out of it.
     expect(r.status, r.out).toBe(0);
     expect(applies(r.calls)).toEqual(['apply --target production --dns-records-only']);
     expect(r.tfvars).toBe(values([WORKSPACE_TOKEN, SEARCH_TOKEN]));
+  });
+});
+
+describe('add-apex-txt-token.sh: several providers in one sitting', () => {
+  it('writes every token in one values-file change and publishes them in one apply, proving each', () => {
+    const r = run({ after: [LEGACY_SPF, WORKSPACE_TOKEN, SEARCH_TOKEN, POSTMASTER_TOKEN] }, both());
+    // Defect caught: the second provider needs a second sitting, two more typed
+    // words and a second apply, or one token is written and the other dropped.
+    expect(r.status, r.out).toBe(0);
+    expect(r.tfvars).toBe(values([WORKSPACE_TOKEN, SEARCH_TOKEN, POSTMASTER_TOKEN]));
+    expect(applies(r.calls)).toEqual(['apply --target production --dns-records-only']);
+    expect(r.out.match(/Type 'APPLY'/g)).toHaveLength(1);
+    expect(r.out).toMatch(/PASS: Route 53 serves the search-console token/);
+    expect(r.out).toMatch(/PASS: Route 53 serves the postmaster token/);
+  });
+
+  it('fails, naming the provider, when Route 53 serves only some of the tokens', () => {
+    const r = run({ after: [LEGACY_SPF, WORKSPACE_TOKEN, SEARCH_TOKEN] }, both());
+    // Defect caught: one token's PASS stands for the whole run, and the other
+    // provider's verification never succeeds with nothing saying why.
+    expect(r.status).toBe(1);
+    expect(r.out).toMatch(/FAIL: Route 53 does not serve the postmaster token/);
+    expect(verifies(r.calls)).toEqual([]);
+  });
+
+  it('finishes a stopped run that wrote one token when the next run names both, writing only the other', () => {
+    // A run for Search Console alone wrote its token and stopped before the apply.
+    writeFileSync(tfvars, values([WORKSPACE_TOKEN, SEARCH_TOKEN]));
+    const r = run({ after: [LEGACY_SPF, WORKSPACE_TOKEN, SEARCH_TOKEN, POSTMASTER_TOKEN] }, both());
+    // Defect caught: the half-done state reads as drift and is refused, or the
+    // token already in the file is written a second time.
+    expect(r.status, r.out).toBe(0);
+    expect(r.tfvars).toBe(values([WORKSPACE_TOKEN, SEARCH_TOKEN, POSTMASTER_TOKEN]));
+    expect(applies(r.calls)).toHaveLength(1);
+  });
+
+  it('refuses a provider named twice and a provider without its token, reading nothing', () => {
+    const twice = run({}, [...search(), '--provider', 'search-console', '--token', `google-site-verification=${'T'.repeat(43)}`]);
+    // Defect caught: two tokens for one provider are both published, and which
+    // one the provider was shown is left to chance.
+    expect(twice.status).toBe(2);
+    expect(twice.out).toMatch(/--provider search-console is given twice/);
+    const unpaired = run({}, [...search(), '--provider', 'postmaster', '--capture', capture]);
+    // Defect caught: a provider with no token is silently dropped, and the
+    // operator believes it was published.
+    expect(unpaired.status).toBe(2);
+    expect(unpaired.out).toMatch(/one --token for each --provider/);
+    expect(twice.calls).toEqual([]);
+    expect(unpaired.calls).toEqual([]);
+  });
+
+  it('checks every token, refusing the run when any one is malformed', () => {
+    const r = run({}, [...search(), '--provider', 'postmaster', '--token', 'v=spf1 include:example.com ~all']);
+    // Defect caught: only the first token is checked, so a bad second one is
+    // published beside a good one.
+    expect(r.status).toBe(2);
+    expect(r.out).toMatch(/SPF string/);
+    expect(r.calls).toEqual([]);
+  });
+});
+
+describe('add-apex-txt-token.sh: nothing pending in production but DNS records', () => {
+  it('refuses before writing or asking anything when production holds a change that is not a record', () => {
+    const r = run(
+      { plan: [APEX_EDIT, { type: 'aws_cloudwatch_metric_alarm', address: 'aws_cloudwatch_metric_alarm.disk', actions: ['create'] }] },
+      search(),
+      [],
+    );
+    // Defect caught: the operator types APPLY for the values file, then the
+    // apply refuses the backlog, and the run unwinds with no command to clear it.
+    expect(r.status).toBe(1);
+    expect(r.out).toMatch(/create {2}aws_cloudwatch_metric_alarm\.disk/);
+    expect(r.out).toMatch(
+      /production has unapplied changes besides DNS records; run bash scripts\/terraform-apply-all\.sh --target production first\. Nothing has changed\./,
+    );
+    expect(r.out).not.toMatch(/Type 'APPLY'/);
+    expect(r.tfvars).toBe(values([WORKSPACE_TOKEN]));
+    expect(applies(r.calls)).toEqual([]);
+    // Read-only: no state lock taken.
+    expect(plans(r.calls)).toHaveLength(1);
+    expect(plans(r.calls)[0]).toMatch(/ -lock=false /);
+  });
+
+  it('refuses a plan that would replace a record, which the records-only apply refuses too', () => {
+    const r = run({ plan: [{ ...APEX_EDIT, actions: ['delete', 'create'] }] }, search(), []);
+    // Defect caught: a replacement, which takes the apex out of the zone for a
+    // moment, slips past the check and is refused only after the confirmations.
+    expect(r.status).toBe(1);
+    expect(r.out).toMatch(/replaces or removes a DNS record/);
+    expect(r.tfvars).toBe(values([WORKSPACE_TOKEN]));
+    expect(applies(r.calls)).toEqual([]);
+  });
+
+  it('refuses, with terraform\'s own words, when the plan cannot run', () => {
+    const r = run({ planFails: true }, search(), []);
+    // Defect caught: a failed plan reads as an empty one, and the run writes and
+    // applies against a tree it never read.
+    expect(r.status).toBe(1);
+    expect(r.out).toMatch(/No valid credential sources found/);
+    expect(r.out).toMatch(/could not plan terraform\/production/);
+    expect(r.tfvars).toBe(values([WORKSPACE_TOKEN]));
+    expect(applies(r.calls)).toEqual([]);
+  });
+});
+
+describe('add-apex-txt-token.sh: the mirror check closes the run', () => {
+  it('runs the mirror check against the named capture, the zone\'s first name server, and every listed apex string', () => {
+    const r = run({ after: [LEGACY_SPF, WORKSPACE_TOKEN, SEARCH_TOKEN] }, search());
+    // Defect caught: the token is proved served but the zone as a whole is never
+    // checked again, or is checked without the new token excused and fails.
+    expect(r.status, r.out).toBe(0);
+    expect(verifies(r.calls)).toEqual([
+      `verify --capture ${capture} --nameserver ${ZONE_NS[0]} --zone-id ${ZONE_ID} ` +
+        `--allow-apex-txt ${WORKSPACE_TOKEN} --allow-apex-txt ${SEARCH_TOKEN}`,
+    ]);
+    expect(r.calls.indexOf(verifies(r.calls)[0])).toBeGreaterThan(r.calls.indexOf(applies(r.calls)[0]));
+  });
+
+  it('fails the run when the mirror check fails, though the token is served', () => {
+    const r = run({ after: [LEGACY_SPF, WORKSPACE_TOKEN, SEARCH_TOKEN], mirrorFails: true }, search());
+    // Defect caught: the run reads DONE while the zone no longer answers what the
+    // capture holds, and the operator never sees the check's finding.
+    expect(r.status).toBe(1);
+    expect(r.out).toMatch(/PASS: Route 53 serves the search-console token/);
+    expect(r.out).toMatch(/verify-zone-mirror: .*FAIL: 1 name\(s\) answer differently/);
+  });
+
+  it('runs the mirror check on a repeat run too, so a re-run proves the same as the first', () => {
+    writeFileSync(tfvars, values([WORKSPACE_TOKEN, SEARCH_TOKEN]));
+    const r = run({ live: [LEGACY_SPF, WORKSPACE_TOKEN, SEARCH_TOKEN] }, search(), []);
+    // Defect caught: a re-run after a failed mirror check reports success
+    // without checking again.
+    expect(r.status, r.out).toBe(0);
+    expect(verifies(r.calls)).toHaveLength(1);
+  });
+
+  it('refuses to add a token without a capture, reading nothing', () => {
+    const r = run({}, ['--target', 'production', '--provider', 'search-console', '--token', SEARCH_TOKEN]);
+    // Defect caught: the mirror check runs against a capture the run picked on
+    // its own, or does not run at all.
+    expect(r.status).toBe(2);
+    expect(r.out).toMatch(/--capture is required/);
+    expect(r.calls).toEqual([]);
   });
 });

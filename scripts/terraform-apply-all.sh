@@ -53,12 +53,18 @@
 #              an apply or before leaving the estate unattended. It needs each
 #              tree initialised, as any earlier apply leaves it.
 #
-# Exits 0 when every tree is applied or had nothing pending; otherwise the exit
-# status of the tree that stopped the run. --check exits 0 only when every tree
-# plans empty, 3 when any has changes pending (each named), 1 when a plan fails.
+# An apply ends the way --check does: every tree is planned again, read-only,
+# and the run reads DONE only when all of them plan empty, because a wrapper
+# that exited 0 is not proof that nothing is left.
+#
+# Exits 0 when every tree is applied and then plans empty; 3 when a tree still
+# plans changes after the apply (each named); otherwise the exit status of the
+# tree that stopped the run, or 1 when the closing plan could not run. --check
+# exits 0 only when every tree plans empty, 3 when any has changes pending (each
+# named), 1 when a plan fails.
 #
 # Test seams (CI only; operators never set these): TERRAFORM_APPLY_BIN, the apply
-# wrapper's own, also replaces terraform for --check. It and the identity
+# wrapper's own, also replaces terraform for --check and the closing plan. It and the identity
 # library's stubs each announce themselves on stderr.
 
 set -euo pipefail
@@ -122,23 +128,27 @@ fi
 
 TREES=(shared identity "$TARGET")
 
-# ── Check: plan every tree, apply nothing ────────────────────────────────────
+# ── Plan every tree, apply nothing ───────────────────────────────────────────
 # A plain read-only plan, the shape the host bring-up's drift probe uses, rather
 # than the apply wrapper: the wrapper's empty-plan mode covers the environment
-# trees only, and this has to answer for all three.
-if (( CHECK )); then
-  TF_BIN="${TERRAFORM_APPLY_BIN:-terraform}"
+# trees only, and this has to answer for all three. It is the whole of --check,
+# and the last step of an apply: a wrapper that exited 0 is not proof that
+# nothing is left, so an apply ends by asking every tree again. Ends the run:
+# DONE when every tree plans empty, PENDING (exit 3) naming each tree that
+# still plans changes, failed when a plan could not run.
+plan_all_trees() {
+  local tf_bin="${TERRAFORM_APPLY_BIN:-terraform}"
   if [[ -n "${TERRAFORM_APPLY_BIN:-}" ]]; then
-    echo "SYNTHETIC: terraform seam '${TF_BIN}' -- this check proves nothing about the estate." >&2
+    echo "SYNTHETIC: terraform seam '${tf_bin}' -- this check proves nothing about the estate." >&2
   else
     # shellcheck source=lib/aws-profile.sh
     source "$REPO_ROOT/scripts/lib/aws-profile.sh"
     aws_profile_ensure || cr_die "no AWS identity could be settled for the plans; nothing was planned"
   fi
-  pending=()
+  local pending=() tree rc out
   for tree in "${TREES[@]}"; do
     rc=0
-    out="$("$TF_BIN" -chdir="$REPO_ROOT/terraform/${tree}" plan -detailed-exitcode -input=false -lock=false \
+    out="$("$tf_bin" -chdir="$REPO_ROOT/terraform/${tree}" plan -detailed-exitcode -input=false -lock=false \
       -no-color </dev/null 2>&1)" || rc=$?
     case "$rc" in
       0) echo "  terraform/${tree}: nothing pending"
@@ -154,6 +164,10 @@ if (( CHECK )); then
     cr_finish_with 3 PENDING
   fi
   cr_finish
+}
+
+if (( CHECK )); then
+  plan_all_trees
 fi
 
 if (( DRY_RUN )); then
@@ -197,10 +211,11 @@ for i in "${!TREES[@]}"; do
     exit "$rc"
   fi
   SUMMARY+=("${tree}: finished")
-  cr_proved "terraform/${tree} applied or had nothing pending"
 done
 
 echo ""
-echo "== Every tree for ${TARGET} is applied =="
+echo "== Every tree for ${TARGET} finished =="
 printf '  %s\n' "${SUMMARY[@]}"
-cr_finish
+echo ""
+echo "== Planning every tree again, to prove nothing is left pending =="
+plan_all_trees

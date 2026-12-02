@@ -25,6 +25,7 @@ import {
 import { join } from 'node:path';
 
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
+import { spawnAtTerminal } from '../fixtures/ptySession';
 import { NO_AWS_CREDENTIALS } from '../fixtures/awsIsolation';
 import { createScratchDir } from '../fixtures/scratchDir';
 
@@ -230,13 +231,28 @@ function awsStub(estate: Estate = {}): string {
   return path;
 }
 
-function applyStub(exitCode = 0): string {
+/**
+ * The apply stand-in. With `asks`, it asks for its typed APPLY at the terminal
+ * as the real wrapper does on production, and changes nothing when the answer
+ * is anything else; the marker it writes is what moves the firewall stand-in to
+ * its after-apply state.
+ */
+function applyStub(exitCode = 0, asks = false): string {
   const path = join(workDir, 'apply-stub.sh');
   writeFileSync(
     path,
-    ['#!/usr/bin/env bash', `printf '%s\\n' "$*" > ${JSON.stringify(appliedMarker)}`, `exit ${exitCode}`].join(
-      '\n',
-    ),
+    [
+      '#!/usr/bin/env bash',
+      ...(asks
+        ? [
+            `printf "Type 'APPLY' to apply the plan shown above: " > /dev/tty`,
+            'answer=""; read -r answer < /dev/tty || true',
+            '[[ "$answer" == APPLY ]] || { echo "ERROR: Aborted before terraform apply. Nothing was changed." >&2; exit 1; }',
+          ]
+        : []),
+      `printf '%s\\n' "$*" > ${JSON.stringify(appliedMarker)}`,
+      `exit ${exitCode}`,
+    ].join('\n'),
     'utf-8',
   );
   chmodSync(path, 0o755);
@@ -277,13 +293,17 @@ interface RunOptions extends Estate {
   tfvars?: string;
   /** Replaces the whole values file. */
   fileBody?: string;
+  /** Runs at a pseudo-terminal, typing each answer when it is asked for. */
+  atTerminal?: string[];
+  /** The apply stand-in asks for its own typed APPLY, as production's does. */
+  applyAsks?: boolean;
 }
 
 const ADD = ['--target', 'staging', '--address', NEW_ADDRESS, '--for', ATTRIBUTION, '--yes'];
 const removeArgs = (address: string) => ['--target', 'staging', '--address', address, '--remove', '--yes'];
 
 function run(options: RunOptions = {}) {
-  const { args = ADD, applyExit = 0, terraformExit = 0, tfvars = tfvarsLink, fileBody, here = '203.0.113.7', aliasAddr, ...estate } = options;
+  const { args = ADD, applyExit = 0, terraformExit = 0, tfvars = tfvarsLink, fileBody, here = '203.0.113.7', aliasAddr, atTerminal, applyAsks = false, ...estate } = options;
   // An ssh in front of the suite's own stub, answering the alias's address,
   // only for a case about the alias lookup.
   const sshDir = join(workDir, 'ssh-bin');
@@ -310,22 +330,30 @@ function run(options: RunOptions = {}) {
     writeFileSync(paramFile(account), value, 'utf-8');
   }
   const stub = awsStub(estate);
+  const env = {
+    ...process.env,
+    ...NO_AWS_CREDENTIALS,
+    AWS_PROFILE_BIN: stub,
+    AUTHORIZE_ADDRESS_AWS_BIN: stub,
+    AUTHORIZE_ADDRESS_APPLY_CMD: applyStub(applyExit, applyAsks),
+    AUTHORIZE_ADDRESS_TERRAFORM_BIN: terraformStub(terraformExit, estate.instance),
+    TFVARS_OVERRIDE: tfvars,
+    ...(args.includes('--check') ? { AUTHORIZE_ADDRESS_FETCH: fetchStub } : {}),
+    ...(aliasAddr ? { PATH: `${sshDir}:${process.env.PATH ?? ''}` } : {}),
+    HOME: workDir,
+  };
+  if (atTerminal) {
+    // The terminal carries stdout and stderr as one stream, with CR LF endings.
+    const inner = ['bash', SCRIPT, ...args].map((a) => `'${a.replace(/'/g, `'\\''`)}'`).join(' ');
+    const res = spawnAtTerminal(inner, { env, typed: atTerminal.map((a) => `${a}\n`).join('') });
+    const all = `${res.stdout ?? ''}${res.stderr ?? ''}`.replace(/\r/g, '');
+    return { status: res.status, stdout: all, stderr: all };
+  }
   const res = spawnSync('bash', [SCRIPT, ...args], {
     cwd: process.cwd(),
     encoding: 'utf-8',
     input: '',
-    env: {
-      ...process.env,
-      ...NO_AWS_CREDENTIALS,
-      AWS_PROFILE_BIN: stub,
-      AUTHORIZE_ADDRESS_AWS_BIN: stub,
-      AUTHORIZE_ADDRESS_APPLY_CMD: applyStub(applyExit),
-      AUTHORIZE_ADDRESS_TERRAFORM_BIN: terraformStub(terraformExit, estate.instance),
-      TFVARS_OVERRIDE: tfvars,
-      ...(args.includes('--check') ? { AUTHORIZE_ADDRESS_FETCH: fetchStub } : {}),
-      ...(aliasAddr ? { PATH: `${sshDir}:${process.env.PATH ?? ''}` } : {}),
-      HOME: workDir,
-    },
+    env,
     ...SPAWN_GUARD,
   });
   return { status: res.status, stdout: res.stdout ?? '', stderr: res.stderr ?? '' };
@@ -1464,5 +1492,108 @@ describe('authorize-operator-address --verify-firewall holds the live SSH rules 
       expect(r.status, `--verify-firewall with ${extra.join(' ')}`).toBe(2);
       expect(applyRan(), `apply after --verify-firewall with ${extra.join(' ')}`).toBe(false);
     }
+  });
+});
+
+describe('authorize-operator-address on staging and production in one run', () => {
+  const BOTH = ['--target', 'staging', '--target', 'production', '--address', NEW_ADDRESS, '--for', ATTRIBUTION];
+
+  it('runs each target in turn, in the order given, with its own confirmation, under one closing report', () => {
+    const r = run({ args: BOTH, before: [EXISTING], after: [EXISTING, NEW_ADDRESS], atTerminal: ['APPLY'] });
+    // Defect caught: the operator types the whole command twice, once per
+    // environment, or the second environment is skipped while the run reads DONE.
+    expect(r.status, r.stdout).toBe(0);
+    const staging = r.stdout.indexOf('======== staging (1 of 2) ========');
+    const production = r.stdout.indexOf('======== production (2 of 2) ========');
+    expect(staging).toBeGreaterThanOrEqual(0);
+    expect(production).toBeGreaterThan(staging);
+    // Staging asks for its APPLY and applies; production then finds the shared
+    // stand-in values file and firewall already agreeing, which shows it ran its
+    // own reads rather than borrowing staging's answer.
+    expect(r.stdout.slice(staging, production)).toMatch(/Type 'APPLY' to change staging's allow-list/);
+    expect(readFileSync(appliedMarker, 'utf-8').trim()).toBe(`--target staging --firewall-only --firewall-add ${NEW_ADDRESS}`);
+    expect(r.stdout.slice(production)).toMatch(/Already authorized/);
+    expect(r.stdout.match(/^==== Closing report: /gm)).toHaveLength(1);
+  });
+
+  it('stops at the first target that does not end cleanly, never going on to the next', () => {
+    // No terminal, so staging's confirmation cannot be answered.
+    const r = run({ args: BOTH, before: [EXISTING], after: [EXISTING, NEW_ADDRESS] });
+    // Defect caught: a refused or failed staging run is followed by a
+    // production change the operator now cannot trust staging to have rehearsed.
+    expect(r.status).toBe(1);
+    expect(r.stdout).toMatch(/======== staging \(1 of 2\) ========/);
+    expect(r.stdout).not.toMatch(/======== production/);
+    expect(closingReport(r.stderr)).toMatch(/the staging run ended with exit 1, so production was not run/);
+    expect(applyRan()).toBe(false);
+    expect(values()).toBe(TFVARS_BEFORE);
+  });
+
+  it('refuses before either run what one of them would refuse: --yes with production, --dev-tester, a target twice', () => {
+    for (const [args, why] of [
+      [[...BOTH, '--yes'], /--yes does not carry a production change/],
+      [['--target', 'staging', '--target', 'production', '--dev-tester', 'jane_doe', '--address', NEW_ADDRESS], /--dev-tester is staging only/],
+      [['--target', 'staging', '--target', 'staging', '--address', NEW_ADDRESS, '--for', ATTRIBUTION, '--yes'], /--target staging is given twice/],
+      [['--target', 'staging', '--target', 'shared', '--address', NEW_ADDRESS, '--for', ATTRIBUTION, '--yes'], /--target/],
+    ] as const) {
+      const r = run({ args: [...args], before: [EXISTING], after: [EXISTING, NEW_ADDRESS] });
+      // Defect caught: staging is changed first and only the production run
+      // refuses, leaving the two environments disagreeing.
+      expect(r.status, args.join(' ')).toBe(2);
+      expect(r.stderr, args.join(' ')).toMatch(why);
+      expect(r.stdout, args.join(' ')).not.toMatch(/========/);
+      expect(applyRan(), args.join(' ')).toBe(false);
+    }
+    expect(values()).toBe(TFVARS_BEFORE);
+  });
+});
+
+describe('authorize-operator-address on production: one APPLY, the apply\'s', () => {
+  const PROD_ADD = ['--target', 'production', '--address', NEW_ADDRESS, '--for', ATTRIBUTION];
+  const PROD_REMOVE = ['--target', 'production', '--address', NEW_ADDRESS, '--remove'];
+
+  it('asks once, after the shown diff, and applies and proves the change', () => {
+    const r = run({ args: PROD_ADD, before: [EXISTING], after: [EXISTING, NEW_ADDRESS], applyAsks: true, atTerminal: ['APPLY'] });
+    // Defect caught: production asks for APPLY twice for one firewall change,
+    // which teaches the operator to type through prompts.
+    expect(r.status, r.stdout).toBe(0);
+    expect(r.stdout.match(/Type 'APPLY'/g)).toHaveLength(1);
+    // The diff is still shown before the file is written and before the prompt.
+    expect(r.stdout.indexOf(`+  "${NEW_ADDRESS}", # ${ATTRIBUTION}`)).toBeGreaterThanOrEqual(0);
+    expect(r.stdout.indexOf(`+  "${NEW_ADDRESS}", # ${ATTRIBUTION}`)).toBeLessThan(r.stdout.indexOf("Type 'APPLY'"));
+    expect(values()).toContain(`"${NEW_ADDRESS}"`);
+    expect(r.stdout).toMatch(/is admitted on ports 22 2222/);
+  });
+
+  it('puts the values file back byte for byte when the apply\'s APPLY is declined, asking nothing else', () => {
+    const body = listOf([`  "${EXISTING}", # dave_doe; home`, `  "${NEW_ADDRESS}", # jane_doe; office`]);
+    for (const [args, before, fileBody] of [
+      [PROD_ADD, [EXISTING], undefined],
+      [PROD_REMOVE, [EXISTING, NEW_ADDRESS], body],
+    ] as const) {
+      if (fileBody) writeFileSync(tfvarsTarget, fileBody, 'utf-8');
+      const original = values();
+      const r = run({ args: [...args], before: [...before], applyAsks: true, atTerminal: ['no'] });
+      // Defect caught: the values file, written before the one confirmation,
+      // keeps a change nobody confirmed, for the next routine apply to carry
+      // onto the production firewall.
+      expect(r.status, args.join(' ')).toBe(1);
+      expect(values(), args.join(' ')).toBe(original);
+      expect(r.stdout.match(/Type 'APPLY'/g), args.join(' ')).toHaveLength(1);
+      expect(closingReport(r.stderr), args.join(' ')).toMatch(/so the values file was restored; nothing was applied/);
+      expect(applyRan(), args.join(' ')).toBe(false);
+    }
+  });
+
+  it('keeps the values file when the apply failed after the firewall changed, and says so', () => {
+    const r = run({
+      args: PROD_ADD, before: [EXISTING], after: [EXISTING, NEW_ADDRESS], applyAsks: true, applyExit: 1, atTerminal: ['APPLY'],
+    });
+    // Defect caught: a write is undone while the firewall already carries it,
+    // so the file and the production firewall disagree and the next apply
+    // silently takes the address off again.
+    expect(r.status).toBe(1);
+    expect(values()).toContain(`"${NEW_ADDRESS}"`);
+    expect(closingReport(r.stderr)).toMatch(/the firewall has changed since the run began, so the values file keeps the change/);
   });
 });

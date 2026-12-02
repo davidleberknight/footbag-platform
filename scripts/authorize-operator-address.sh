@@ -78,15 +78,23 @@
 #     which opens SSH to the internet.
 #   - Remove the last address. An allow-list emptied of everybody admits nobody,
 #     and the way back in is then the Lightsail access path rather than this.
-#   - Accept --yes on production. The apply asks at the terminal there anyway,
-#     so a run with no terminal would write the file and then stop, leaving an
-#     unconfirmed change in the production values file for the next apply.
+#   - Accept --yes on production, or ask twice there. Production's one
+#     confirmation is the apply's typed APPLY, asked after Terraform's plan
+#     shows what the firewall will become, and no flag answers it. The values
+#     file is written (its diff shown first) before that APPLY; when the apply
+#     is declined, refused or fails and the firewall's SSH ports still admit
+#     what they did before, the file is put back as it was. When the firewall
+#     has changed or cannot be read, the file keeps the change and the closing
+#     report says so. A run with no terminal is refused before anything is
+#     written. Staging's apply asks nothing, so staging asks once, here.
 #
 # Usage:
 #   bash scripts/authorize-operator-address.sh --target staging \
 #     --address 203.0.113.7/32 --for '<account>; <where>'
 #   bash scripts/authorize-operator-address.sh --target staging \
 #     --address 203.0.113.7/32 --remove
+#   bash scripts/authorize-operator-address.sh --target staging \
+#     --target production --address 203.0.113.7/32 --for '<account>; <where>'
 #   bash scripts/authorize-operator-address.sh --target staging \
 #     --list-for <account>
 #   bash scripts/authorize-operator-address.sh --target staging \
@@ -99,7 +107,13 @@
 #     --verify-firewall
 #
 # Flags:
-#   --target <staging|production>  deployed environment; no default
+#   --target <staging|production>  deployed environment; no default. Given
+#                                  twice (staging and production), the run is
+#                                  one run per target in the order given, each
+#                                  with its own diff, APPLY, apply and proof;
+#                                  the first that does not end cleanly stops
+#                                  the run and its exit is the run's. Not with
+#                                  --dev-tester, and --yes is then refused
 #   --address <cidr>               the address, with or without a /32. With
 #                                  --dev-tester it repeats, one per address the
 #                                  person connects from, and the set given
@@ -127,8 +141,9 @@
 #                                  parameter instead of the values file
 #                                  (staging only; --for, when given, becomes the
 #                                  parameter's description)
-#   --yes                          accept the typed confirmation in advance
-#                                  (staging only)
+#   --yes                          accept staging's typed confirmation in
+#                                  advance (staging only; production's one
+#                                  confirmation is the apply's)
 #   -h, --help                     this text
 #
 # Exit: 0 applied and proven, or already true on both sides; 1 refused or
@@ -217,9 +232,13 @@ flag_value() {
   fi
 }
 
+# Every --target given, in order, and the arguments as typed, so a run naming
+# both environments can run itself once per target.
+TARGETS=()
+ALL_ARGS=("$@")
 while (( $# )); do
   case "$1" in
-    --target) flag_value "$1" "${2:-}"; TARGET="$2"; shift 2 ;;
+    --target) flag_value "$1" "${2:-}"; TARGET="$2"; TARGETS+=("$2"); shift 2 ;;
     --address) flag_value "$1" "${2:-}"; ADDRESS_RAW="$2"; ADDRESS_RAWS+=("$2"); shift 2 ;;
     --for) flag_value "$1" "${2:-}"; ATTRIBUTION="$2"; shift 2 ;;
     --remove) REMOVE=1; shift ;;
@@ -232,6 +251,64 @@ while (( $# )); do
     *) echo "ERROR: unknown argument: $1" >&2; usage 2 ;;
   esac
 done
+
+# ── Both environments in one run ─────────────────────────────────────────────
+# Named more than once (--target staging --target production), the run is this
+# script run once per target, in the order given. Each shows its own diff, asks
+# for its own APPLY, applies and proves its own firewall, exactly as a run
+# naming one target does; one typed word never carries a second environment.
+# The first target that does not end cleanly stops the run, so a refused or
+# failed change on one never goes on to the next. Each run's problems and
+# proofs are listed in this run's closing report.
+if (( ${#TARGETS[@]} > 1 )); then
+  for t in "${TARGETS[@]}"; do
+    require_target "$t" staging production || exit 2
+  done
+  TWICE="$(printf '%s\n' "${TARGETS[@]}" | sort | uniq -d | head -n 1)"
+  if [[ -n "$TWICE" ]]; then
+    echo "ERROR: --target ${TWICE} is given twice." >&2
+    exit 2
+  fi
+  if [[ -n "$DEV_TESTER" ]]; then
+    echo "ERROR: --dev-tester is staging only, so it takes one --target." >&2
+    exit 2
+  fi
+  # Refused before the first run rather than by the production run, which
+  # would otherwise come after staging had already been changed.
+  if [[ "$ASSUME_YES" == "yes" ]] && grep -qx production <<< "$(printf '%s\n' "${TARGETS[@]}")"; then
+    echo "ERROR: --yes does not carry a production change. The apply asks at the" >&2
+    echo "       terminal on production whatever this is told. Re-run without --yes;" >&2
+    echo "       staging then asks for its own APPLY too." >&2
+    exit 2
+  fi
+  OTHER_ARGS=()
+  i=0
+  while (( i < ${#ALL_ARGS[@]} )); do
+    if [[ "${ALL_ARGS[$i]}" == --target ]]; then
+      i=$(( i + 2 ))
+      continue
+    fi
+    OTHER_ARGS+=("${ALL_ARGS[$i]}")
+    i=$(( i + 1 ))
+  done
+  for (( n = 0; n < ${#TARGETS[@]}; n++ )); do
+    t="${TARGETS[$n]}"
+    echo ""
+    echo "======== ${t} ($(( n + 1 )) of ${#TARGETS[@]}) ========"
+    rc=0
+    # Run directly, not through cr_run: each run asks for its APPLY on this
+    # terminal, and production's apply asks there too. Its own report is folded
+    # into this one through nested mode.
+    bash "${SCRIPT_DIR}/$(basename "${BASH_SOURCE[0]}")" --target "$t" \
+      ${OTHER_ARGS[@]+"${OTHER_ARGS[@]}"} || rc=$?
+    if (( rc != 0 )); then
+      NOT_RUN="${TARGETS[*]:n+1}"
+      cr_error "the ${t} run ended with exit ${rc}${NOT_RUN:+, so ${NOT_RUN} was not run}."
+      exit "$rc"
+    fi
+  done
+  cr_finish
+fi
 
 require_target "$TARGET" staging production || exit 2
 
@@ -294,10 +371,9 @@ elif (( ${#ADDRESS_RAWS[@]} > 1 )); then
 fi
 
 if [[ "$TARGET" == "production" && "$ASSUME_YES" == "yes" ]]; then
-  echo "ERROR: --yes does not carry a production change. The apply asks at the" >&2
-  echo "       terminal on production whatever this is told, so a run with no" >&2
-  echo "       terminal would write the values file and then stop, leaving an" >&2
-  echo "       unconfirmed change there for the next apply to pick up." >&2
+  echo "ERROR: --yes does not carry a production change. Production's one" >&2
+  echo "       confirmation is the apply's typed APPLY after Terraform's plan," >&2
+  echo "       and no flag answers it. Re-run without --yes." >&2
   exit 2
 fi
 
@@ -1494,12 +1570,68 @@ if [[ "$TARGET" == "production" ]] && ! { true >/dev/tty; } 2>/dev/null; then
   echo "ERROR: no terminal, and production's apply asks at one. Nothing written." >&2
   exit 1
 fi
-if ! confirm_from_tty "Type 'APPLY' to change ${TARGET}'s allow-list: " "APPLY"; then
+# Production has one confirmation: the apply's typed APPLY, asked after
+# Terraform's plan shows what the firewall will become, and answered by nothing
+# but the operator. Staging's apply asks nothing, so staging asks here, once.
+if [[ "$TARGET" == "production" ]]; then
+  echo "The one APPLY comes after Terraform's plan, below. If the apply does not go"
+  echo "ahead, the values file is put back as it was."
+  echo ""
+elif ! confirm_from_tty "Type 'APPLY' to change ${TARGET}'s allow-list: " "APPLY"; then
   echo "Not confirmed; nothing was changed." >&2
   exit 1
 fi
 
+# On production the values file is written before the one confirmation, so a
+# copy of what it held is kept until the apply has gone ahead.
+VALUES_BACKUP=""
+# Cleared from just before the apply until its outcome is settled; the
+# interrupt path reads it to decide whether a write is still to be judged.
+APPLY_SETTLED=1
+backup_cleanup() { [[ -n "$VALUES_BACKUP" && -e "$VALUES_BACKUP" ]] && rm -f -- "$VALUES_BACKUP"; return 0; }
+cr_cleanup backup_cleanup
+
+# ssh_snapshot: what each SSH port admits, as last read, one sorted line per port.
+ssh_snapshot() {
+  local port var
+  for port in "${SSH_PORTS[@]}"; do
+    var="LIVE_${port}"
+    printf '%s:%s\n' "$port" "$(sed '/^$/d' <<<"${!var}" | sort | paste -sd, -)"
+  done
+}
+BEFORE_SSH="$(ssh_snapshot)"
+
+# undo_if_unapplied <exit>: after a production apply that did not end cleanly.
+# This run's write is undone only when the live firewall's SSH ports admit
+# exactly what they did before the run, so nothing it asked for has landed. A
+# firewall that has changed, or cannot be read, may carry part of the change,
+# so the write is kept and the report says so rather than making the file
+# disagree with the firewall.
+undo_if_unapplied() {
+  APPLY_SETTLED=1
+  if live_read && [[ "$(ssh_snapshot)" == "$BEFORE_SSH" ]]; then
+    tfvars_replace "$TFVARS_PATH" < "$VALUES_BACKUP"
+    cr_error "the apply was declined, refused or failed (exit $1). The firewall's SSH ports admit what they did before, so the values file was restored; nothing was applied."
+  elif [[ -n "$LIVE_WHY" ]]; then
+    cr_error "the apply did not complete (exit $1), and the firewall could not be read afterwards (${LIVE_WHY}), so the values file keeps the change. Re-run this to pick up where it stopped."
+  else
+    cr_error "the apply did not complete (exit $1), and the firewall has changed since the run began, so the values file keeps the change. Re-run this to pick up where it stopped."
+  fi
+}
+on_unsettled_exit() {
+  local status
+  status="$(cr_exit_status)"
+  (( status != 0 && ! APPLY_SETTLED )) || return 0
+  undo_if_unapplied "$status"
+}
+cr_cleanup on_unsettled_exit
+
 if (( EDIT )); then
+  if [[ "$TARGET" == "production" ]]; then
+    VALUES_BACKUP="$(mktemp /tmp/footbag-operator-cidrs-backup.XXXXXX)"
+    chmod 600 "$VALUES_BACKUP"
+    cat "$TFVARS_PATH" > "$VALUES_BACKUP"
+  fi
   tfvars_replace "$TFVARS_PATH" < "$TFVARS_TMP"
   if ! cmp -s "$TFVARS_TMP" "$TFVARS_PATH"; then
     # Kept, not cleaned up: the cleanup removes only the path it is given.
@@ -1519,7 +1651,15 @@ declare -a FIREWALL_NAME=(--firewall-add "$ADDRESS")
 (( REMOVE )) && FIREWALL_NAME=(--firewall-remove "$ADDRESS")
 # Run directly, not through cr_run, because production's apply asks on the
 # terminal; its own problems reach this run's report through nested mode.
-if ! bash "$APPLY_CMD" --target "$TARGET" --firewall-only "${FIREWALL_NAME[@]}"; then
+[[ -n "$VALUES_BACKUP" ]] && APPLY_SETTLED=0
+apply_rc=0
+bash "$APPLY_CMD" --target "$TARGET" --firewall-only "${FIREWALL_NAME[@]}" || apply_rc=$?
+if (( apply_rc != 0 )) && [[ -n "$VALUES_BACKUP" ]]; then
+  undo_if_unapplied "$apply_rc"
+  exit 1
+fi
+APPLY_SETTLED=1
+if (( apply_rc != 0 )); then
   cr_error "the apply did not complete, so the firewall is whatever it left."
   echo "       The values file carries the intended state: re-run this to pick up" >&2
   echo "       where it stopped." >&2

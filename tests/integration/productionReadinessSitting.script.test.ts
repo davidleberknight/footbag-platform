@@ -751,9 +751,9 @@ describe('stopping', () => {
 
   // Defect caught: a hurried "y" or a bare Enter taken as yes.
   it.each([['y'], ['']])('treats %j as a decline and stops there', (answer) => {
-    const r = sit(['--target', 'staging', '--from-step', 's04b'], [answer, 'yes']);
+    const r = sit(['--target', 'staging', '--from-step', 's05a'], [answer, 'yes']);
     expect(r.status).toBe(1);
-    expect(r.out).toMatch(/VERDICT: STOPPED AT s04b/);
+    expect(r.out).toMatch(/VERDICT: STOPPED AT s05a/);
     expect(rows().at(-1)![5]).toBe('declined');
     expect(stepCalls()).toEqual([]);
   });
@@ -778,11 +778,11 @@ describe('stopping', () => {
     }
   });
 
-  // Defect caught: an alarm-mail question nobody can answer without help: no
-  // search to find the emails among hundreds, no window start in UTC, no list
-  // of the runs an email may match; or one asked over a window whose start
-  // nothing recorded, so any answer is a guess.
-  it('asks the alarm-mail question with its search, window and runs filled from the log, and not without a window', () => {
+  // Defect caught: the staging restore's account-wide alarms judged by a person
+  // searching a mailbox, or judged against runs other than this pass's since
+  // the restore began (a run before it, a question that ran nothing), or over a
+  // window whose start nothing recorded, so any verdict is a guess.
+  it('reads the staging restore\'s unexplained alarms from AWS against the runs since the restore began, and not without a window', () => {
     const head = ['', '## 9. Production-readiness sitting', '', 'One row per step.', '',
       '| Started (UTC) | Finished (UTC) | Target | Step | Command | Result | Notes |', '|---|---|---|---|---|---|---|'];
     writeFileSync(logReal, LOG_HEAD + [...head,
@@ -792,21 +792,28 @@ describe('stopping', () => {
       '| 2026-11-26T01:41:00Z | 2026-11-26T01:41:00Z | staging | s11e | - | ok | answered yes |',
       '',
     ].join('\n'));
-    const r = sit(['--target', 'staging', '--from-step', 's11h', '--to-step', 's11h'], ['yes']);
+    // The stand-in keeps a copy of the windows file the step was handed,
+    // since the run removes its scratch directory on the way out.
+    const kept = join(dir, 'windows.kept');
+    const verify = join(root, 'scripts', 'verify-alarm-mail.sh');
+    writeFileSync(verify, `#!/usr/bin/env bash\nprev=""; for a in "$@"; do [[ "$prev" == --windows-file ]] && cp "$a" ${JSON.stringify(kept)}; prev="$a"; done\n${STUB.split('\n').slice(1).join('\n')}`);
+    chmodSync(verify, 0o755);
+    const r = sit(['--target', 'staging', '--from-step', 's11h', '--to-step', 's11h']);
     expect(r.status, r.out).toBe(0);
-    expect(r.out).toContain('after:2026/11/26 subject:ALARM ("footbag-production-iam-write" OR "footbag-production-alerting-disabled" OR "footbag-production-break-glass-host-access")');
-    expect(r.out).toContain('The window opened when s11c started, 2026-11-26T01:10:28Z UTC.');
-    expect(r.out).toContain('s11c 2026-11-26T01:10:28Z to 2026-11-26T01:30:39Z UTC; s11d 2026-11-26T01:31:00Z to 2026-11-26T01:40:00Z UTC.');
-    // A run before the window, and a question that ran nothing, are not listed.
-    expect(r.out).not.toMatch(/runs in it that can send one: [^.]*\bs11b\b/);
-    expect(r.out).not.toMatch(/runs in it that can send one: [^.]*\bs11e\b/);
-    expect(r.out).toContain("the time in Gmail's list is your local time");
+    expect(r.out).not.toMatch(/\(yes\/no/);
+    expect(stepCalls().map((c) => c.call)).toEqual([expect.stringMatching(
+      /^scripts\/verify-alarm-mail\.sh --target staging --since 2026-11-26T01:10:28Z --windows-file \S+ --unexplained footbag-production-iam-write footbag-production-alerting-disabled footbag-production-break-glass-host-access$/)]);
+    expect(readFileSync(kept, 'utf-8')).toBe([
+      '2026-11-26T01:10:28Z 2026-11-26T01:30:39Z s11c',
+      '2026-11-26T01:31:00Z 2026-11-26T01:40:00Z s11d',
+      '',
+    ].join('\n'));
 
     writeFileSync(logReal, LOG_HEAD);
-    const blind = sit(['--target', 'staging', '--from-step', 's11h', '--to-step', 's11h'], ['yes']);
+    const blind = sit(['--target', 'staging', '--from-step', 's11h', '--to-step', 's11h']);
     expect(blind.status).toBe(1);
     expect(blind.out).toMatch(/VERDICT: STOPPED AT s11h/);
-    expect(blind.out).toContain('could not be asked: no start time recorded for step s11c');
+    expect(blind.out).toContain('could not be prepared: no start time recorded for step s11c');
   });
 
   // Defect caught: a pending verdict over a run that also failed, so a caller
@@ -816,8 +823,8 @@ describe('stopping', () => {
       { match: 'scripts/reconfirm-alarm-subscriptions.sh --target * --status', codes: [3] },
       { match: 'scripts/check-env-health.sh --target staging --alarms-only*', codes: [1] },
     ]);
-    const r = sit(['--target', 'staging', '--from-step', 's11h', '--to-step', 's11k']);
-    expect(rows().find((c) => c[3] === 's11h')?.[5]).toBe('deferred (alarm mail not confirmed)');
+    const r = sit(['--target', 'staging', '--from-step', 's10a', '--to-step', 's11c']);
+    expect(rows().find((c) => c[3] === 's10a')?.[5]).toBe('deferred (alarm mail not confirmed)');
     expect(r.status, r.out).toBe(1);
     expect(r.out).toMatch(/VERDICT: FAILED/);
     expect(r.out).not.toMatch(/VERDICT: PENDING/);
@@ -892,9 +899,9 @@ describe('--status', () => {
   // log row as proof the work is done.
   it('runs only proof commands, writes nothing, and says which states come from the log only', () => {
     // Before any run, not even the section heading is written.
-    expect(sit(['--target', 'staging', '--to-step', 's01c', '--status']).status).toBe(3);
+    expect(sit(['--target', 'staging', '--to-step', 's02a', '--status']).status).toBe(3);
     expect(log()).toBe(LOG_HEAD);
-    sit(['--target', 'staging', '--to-step', 's01c']);
+    sit(['--target', 'staging', '--to-step', 's02a']);
     const before = log();
     const callsBefore = calls().length;
     const r = sit(['--target', 'staging', '--to-step', 's04b', '--status']);
@@ -903,8 +910,11 @@ describe('--status', () => {
     const ran = calls().slice(callsBefore).map((c) => c.call);
     expect(ran.length).toBeGreaterThan(0);
     for (const c of ran) expect(c).toMatch(/--status$/);
-    expect(r.out).toMatch(/s01a +RECORDED ok at \S+ \(log only\)/);
+    expect(r.out).toMatch(/s02a +RECORDED ok at \S+ \(log only\)/);
     expect(r.out).toMatch(/s01b +RE-RUN PROVES; recorded ok/);
+    // Defect caught: a gate whose re-run is its proof read as a one-time act
+    // recorded in the log, because its proof also says when it may defer.
+    expect(r.out).toMatch(/s01e +RE-RUN PROVES; recorded ok/);
     expect(r.out).toMatch(/s02 +DONE \(proved by scripts\/bootstrap-host\.sh --target staging --status\)/);
     expect(r.out).toMatch(/s04a +NOT RUN/);
   });
@@ -923,14 +933,14 @@ describe('resuming', () => {
   // Defect caught: a resume that rewrites earlier rows, or runs steps before
   // the one it was told to start from.
   it('runs from --from-step on and keeps earlier log content', () => {
-    sit(['--target', 'staging', '--to-step', 's01c']);
+    sit(['--target', 'staging', '--to-step', 's01b']);
     const before = log();
     const callsBefore = calls().length;
     const r = sit(['--target', 'staging', '--from-step', 's04a', '--to-step', 's04a']);
     expect(r.status, r.out).toBe(0);
     expect(log().startsWith(before)).toBe(true);
     // Only the step resumed from was run and recorded.
-    expect(rows().map((c) => c[3])).toEqual(['s01a', 's01b', 's01c', 's04a']);
+    expect(rows().map((c) => c[3])).toEqual(['s01c', 's01b', 's04a']);
     expect(calls().slice(callsBefore).map((c) => c.call.split(' ')[0])).not.toContain('scripts/apply-account-baseline.sh');
   });
 });
@@ -939,10 +949,10 @@ describe('the cutover log', () => {
   // Defect caught: the section written twice, rows landing under another
   // section, or the symlink into the private checkout replaced by a file.
   it('creates the section once, appends under it, and keeps the symlink', () => {
-    sit(['--target', 'staging', '--to-step', 's01a']);
+    sit(['--target', 'staging', '--to-step', 's01c']);
     sit(['--target', 'staging', '--from-step', 's01b', '--to-step', 's01b']);
     expect(log().match(/^## 9\. Production-readiness sitting$/gm)).toHaveLength(1);
-    expect(rows().map((c) => c[3])).toEqual(['s01a', 's01b']);
+    expect(rows().map((c) => c[3])).toEqual(['s01c', 's01b']);
     expect(lstatSync(join(root, 'footbag_private_repo', 'cutover', 'CUTOVER_LOG.md')).isSymbolicLink()).toBe(true);
   });
 
@@ -950,11 +960,11 @@ describe('the cutover log', () => {
   // truncates every row; or the whole-file rename leaving its temporary copy
   // beside the log, or the log readable more widely than before.
   it('rewrites the log by a rename beside the real file, leaving no copy and keeping its mode', () => {
-    sit(['--target', 'staging', '--to-step', 's01a']);
+    sit(['--target', 'staging', '--to-step', 's01c']);
     chmodSync(logReal, 0o640);
     const before = lstatSync(logReal).ino;
     sit(['--target', 'staging', '--from-step', 's01b', '--to-step', 's01b']);
-    expect(rows().map((c) => c[3])).toEqual(['s01a', 's01b']);
+    expect(rows().map((c) => c[3])).toEqual(['s01c', 's01b']);
     // A new file renamed into place, not the old one truncated and rewritten.
     expect(lstatSync(logReal).ino).not.toBe(before);
     expect(lstatSync(logReal).mode & 0o777).toBe(0o640);
@@ -964,7 +974,7 @@ describe('the cutover log', () => {
   // Defect caught: a later section (another pass's records) either blocking the
   // run or receiving its rows.
   it('keeps writing under its own section when a later section follows it', () => {
-    sit(['--target', 'staging', '--to-step', 's01a']);
+    sit(['--target', 'staging', '--to-step', 's01c']);
     writeFileSync(logReal, log() + '\n## 10. Something later\n');
     const r = sit(['--target', 'staging', '--from-step', 's01b', '--to-step', 's01b']);
     expect(r.status, r.out).toBe(0);
@@ -979,7 +989,7 @@ describe('the cutover log', () => {
   it('opens every row\'s notes with the commit, the uncommitted count and a fingerprint of the uncommitted changes', () => {
     const head = git('rev-parse', 'HEAD');
     const once = () => {
-      sit(['--target', 'staging', '--from-step', 's01a', '--to-step', 's01a']);
+      sit(['--target', 'staging', '--from-step', 's01c', '--to-step', 's01c']);
       const notes = rows().at(-1)![6];
       const m = notes.match(/^at ([0-9a-f]{40}), (\d+) uncommitted, tree ([0-9a-f]{12})/);
       expect(m, notes).not.toBeNull();
@@ -988,14 +998,14 @@ describe('the cutover log', () => {
     const clean = once();
     expect(clean).toMatchObject({ commit: head, count: 0 });
     // A tracked file changed.
-    writeFileSync(join(root, 'scripts', 'apply-account-baseline.sh'), `${STUB}# changed\n`);
+    writeFileSync(join(root, 'scripts', 'terraform-apply-all.sh'), `${STUB}# changed\n`);
     const changed = once();
     expect(changed).toMatchObject({ commit: head, count: 1 });
     expect(changed.tree).not.toBe(clean.tree);
     // A new file the commit does not hold, among what the step runs (its own
     // halves), is code the run may have used too, and its content counts, not
     // only its name.
-    const half = join(root, 'scripts', 'internal', 'apply-account-baseline-remote.sh');
+    const half = join(root, 'scripts', 'internal', 'terraform-apply-all-remote.sh');
     mkdirSync(dirname(half), { recursive: true });
     writeFileSync(half, 'echo one\n');
     const added = once();
@@ -1030,7 +1040,7 @@ describe('the cutover log', () => {
   // nothing that ties them to code.
   it('refuses to run from a tree that is not a git checkout', () => {
     rmSync(join(root, '.git'), { recursive: true, force: true });
-    const r = sit(['--target', 'staging', '--to-step', 's01a']);
+    const r = sit(['--target', 'staging', '--to-step', 's01c']);
     expect(r.status).toBe(1);
     expect(r.out).toMatch(/not a git checkout/);
     expect(calls()).toEqual([]);
@@ -1040,17 +1050,17 @@ describe('the cutover log', () => {
   it('refuses a missing log', () => {
     writeFileSync(logReal, '');
     spawnSync('rm', ['-f', logReal], SPAWN_GUARD);
-    const r = sit(['--target', 'staging', '--to-step', 's01a']);
+    const r = sit(['--target', 'staging', '--to-step', 's01c']);
     expect(r.status).toBe(1);
     expect(r.out).toMatch(/private operations checkout is missing/);
   });
 
   // Defect caught: a child's warning shown in the stream and then lost.
   it('carries a child warning into its own closing report', () => {
-    writeRules([{ match: 'scripts/apply-account-baseline.sh *--dry-run', warn: 'stand-in baseline drift warning' }]);
-    const r = sit(['--target', 'staging', '--to-step', 's01a']);
+    writeRules([{ match: 'scripts/terraform-apply-all.sh --target staging', warn: 'stand-in plan drift warning' }]);
+    const r = sit(['--target', 'staging', '--to-step', 's01c']);
     expect(r.status, r.out).toBe(0);
-    expect(r.out).toMatch(/Warnings \(1\):\s+- apply-account-baseline\.sh: stand-in baseline drift warning/);
+    expect(r.out).toMatch(/Warnings \(1\):\s+- terraform-apply-all\.sh: stand-in plan drift warning/);
   });
 });
 
@@ -1382,15 +1392,18 @@ describe('steps that need alarm mail', () => {
     writeRules([PENDING, { match: 'scripts/confirm-alarm-subscription.sh --target staging', codes: [3] }]);
     const r = sit(['--target', 'staging', '--from-step', 's03', '--to-step', 's04b']);
     expect(r.status, r.out).toBe(3);
-    expect(r.out).toMatch(/VERDICT: PENDING: deferred s03 s04a s04b/);
+    expect(r.out).toMatch(/VERDICT: PENDING: skipped s04b; deferred s03 s04a/);
     const walk = stepCalls().find((c) => /confirm-alarm-subscription/.test(c.call))!;
     expect(walk.call).toBe('scripts/confirm-alarm-subscription.sh --target staging');
     expect(walk.tty).toBe(true);
+    // The test alarm's mail read stands on the test alarm, so it is not run
+    // over a window nothing opened.
     expect(rows().map((c) => [c[3], c[5]])).toEqual([
       ['s03', 'deferred (alarm mail not confirmed)'],
       ['s04a', 'deferred (alarm mail not confirmed)'],
-      ['s04b', 'deferred (alarm mail not confirmed)'],
+      ['s04b', 'skipped (needs s04a)'],
     ]);
+    expect(firstCall(/verify-alarm-mail/)).toBe(-1);
   });
 
   // Defect caught: the subscriptions read before the walk confirmed them, so the
@@ -1429,10 +1442,10 @@ describe('steps that need alarm mail', () => {
     const r = sit(['--target', 'staging', '--from-step', 's04a', '--to-step', 's05a'], ['yes']);
     // Defect caught: a run whose alarm work was all deferred passing as done.
     expect(r.status, r.out).toBe(3);
-    expect(r.out).toMatch(/VERDICT: PENDING: deferred s04a s04b s04c s04d s04e +\(exit 3\)/);
+    expect(r.out).toMatch(/VERDICT: PENDING: skipped s04b; deferred s04a s04c s04d s04e +\(exit 3\)/);
     expect(rows().map((c) => [c[3], c[5]])).toEqual([
       ['s04a', 'deferred (alarm mail not confirmed)'],
-      ['s04b', 'deferred (alarm mail not confirmed)'],
+      ['s04b', 'skipped (needs s04a)'],
       ['s04c', 'deferred (alarm mail not confirmed)'],
       ['s04d', 'deferred (alarm mail not confirmed)'],
       ['s04e', 'deferred (alarm mail not confirmed)'],
@@ -1461,6 +1474,14 @@ describe('steps that need alarm mail', () => {
     expect(r.status, r.out).toBe(0);
     expect(rows().map((c) => [c[3], c[5]])).toEqual([['s04a', 'ok'], ['s04b', 'ok']]);
     expect(firstCall(/send-test-alarm\.sh --target staging/)).toBeGreaterThan(-1);
+    // Defect caught: the staging test alarm's mail judged by a person asked
+    // whether two emails arrived, or from a window opening at the wrong step,
+    // rather than read from AWS from the time the raise started.
+    const raised = rows().find((c) => c[3] === 's04a')![0];
+    expect(stepCalls().map((c) => c.call).filter((c) => /verify-alarm-mail/.test(c))).toEqual([
+      `scripts/verify-alarm-mail.sh --target staging --since ${raised} --cycle footbag-staging-media-replication-backlog@us-west-2`,
+    ]);
+    expect(r.out).not.toMatch(/\(yes\/no/);
   });
 
   // Defect caught: a drill or proof that asks whether its alarm email arrived
@@ -1751,19 +1772,20 @@ describe('the production steps around email, the zero-logins gate and the archiv
     expect(order(out).indexOf('p08e')).toBe(order(out).indexOf('p08d') + 1);
   });
 
-  // Defect caught: a production step that still asks the operator to find,
-  // confirm or judge an email, when AWS's own records prove delivery. Only the
-  // subscription confirmation walk (p10f) handles mail, since only a person
-  // can click its link, and it asks nothing about an email's arrival.
-  it('leaves no production step asking about an inbox, an arrival, Show original or Gmail', () => {
-    for (const pass of ['1', '2', '3']) {
-      const out = spawnSync('bash', [SCRIPT, '--target', 'production', '--pass', pass, '--dry-run'], { encoding: 'utf-8', ...SPAWN_GUARD }).stdout;
-      const steps = out.split('\n').filter((l) => /^ {2}p/.test(l));
-      expect(steps.length, `pass ${pass}`).toBeGreaterThan(0);
+  // Defect caught: a staging or production step that still asks the operator
+  // to find, confirm or judge an email, when AWS's own records prove delivery.
+  // Only the subscription confirmation walks (s03, p10f) handle mail, since
+  // only a person can click their links, and they ask nothing about an
+  // email's arrival.
+  it('leaves no staging or production step asking about an inbox, an arrival, Show original or Gmail', () => {
+    for (const args of [['staging'], ['production', '--pass', '1'], ['production', '--pass', '2'], ['production', '--pass', '3']]) {
+      const out = spawnSync('bash', [SCRIPT, '--target', ...args, '--dry-run'], { encoding: 'utf-8', ...SPAWN_GUARD }).stdout;
+      const steps = out.split('\n').filter((l) => /^ {2}[ps]\d/.test(l));
+      expect(steps.length, args.join(' ')).toBeGreaterThan(0);
       // An arrival counts only in a sentence about mail or a message: a
       // payment webhook arriving (the Stripe test-mode question) is not one.
-      const asking = steps.filter((l) => /inbox|(e?mail|message)[^.?]*arriv|Show original|Gmail/i.test(l));
-      expect(asking, `pass ${pass}`).toEqual([]);
+      const asking = steps.filter((l) => /inbox|mailbox|(e?mail|message)[^.?]*arriv|Show original|Gmail/i.test(l));
+      expect(asking, args.join(' ')).toEqual([]);
     }
   });
 
@@ -1794,7 +1816,7 @@ describe('the production steps around email, the zero-logins gate and the archiv
       '| Started (UTC) | Finished (UTC) | Target | Step | Command | Result | Notes |', '|---|---|---|---|---|---|---|',
       '| 2026-11-10T09:00:00Z | 2026-11-10T09:10:00Z | production | p90e | scripts/earlier.sh | ok |  |',
       '| 2026-11-10T10:00:00Z | 2026-11-10T10:20:00Z | production | p90f | scripts/restore-host.sh --target production | ok |  |',
-      '| 2026-11-10T10:21:00Z | 2026-11-10T10:22:00Z | staging | s01a | scripts/other-target.sh | ok |  |',
+      '| 2026-11-10T10:21:00Z | 2026-11-10T10:22:00Z | staging | s01c | scripts/other-target.sh | ok |  |',
       '| 2026-11-10T10:23:00Z | 2026-11-10T10:24:00Z | production | p90g | - | ok |  |',
       '| 2026-11-10T10:25:00Z | 2026-11-10T10:30:00Z | production | p90h | scripts/terraform-apply.sh --target production | ok |  |',
       '',
@@ -2175,7 +2197,9 @@ describe('the production steps around email, the zero-logins gate and the archiv
         expect(cmd, row).toMatch(/^[123]:[a-z0-9-]+( [a-z0-9-]+)*$/);
         continue;
       }
-      expect(proof, row).toMatch(/^(-|log|rerun|save|match|fact=\S+|after=\S+( && stdout=.+)?|exit=[0-9,]+|stdout=.+|(cred|tty):[0-9,]+=.+)$/);
+      expect(proof, row).toMatch(/^(-|log|rerun|defer=[0-9,]+|save|match|fact=\S+|after=\S+( && stdout=.+)?|exit=[0-9,]+|stdout=.+|(cred|tty):[0-9,]+=.+)$/);
+      // Only an apply whose re-run is its proof may defer on an exit.
+      if (proof.startsWith('defer=')) expect(kind, row).toBe('idem');
       if (!/^(ask|blocked)/.test(kind)) expect(cmd, row).toMatch(runnable);
       if (/^(cred|tty):/.test(proof)) expect(proof.replace(/^\w+:[0-9,]+=/, ''), row).toMatch(runnable);
       if (fallback !== undefined) expect(fallback, row).toMatch(runnable);
@@ -2313,7 +2337,7 @@ describe('the run lock, the mute on any exit, and lapsed rows', () => {
   it('refuses while another live run holds the log, writing nothing', () => {
     mkdirSync(lockDir(), { recursive: true });
     writeFileSync(join(lockDir(), 'pid'), `${process.pid}\n`);
-    const r = sit(['--target', 'staging', '--to-step', 's01a'], [], { env: { TMPDIR: tmp() } });
+    const r = sit(['--target', 'staging', '--to-step', 's01c'], [], { env: { TMPDIR: tmp() } });
     expect(r.status).toBe(1);
     expect(r.out).toContain(`process ${process.pid}`);
     expect(stepCalls()).toEqual([]);
@@ -2325,9 +2349,9 @@ describe('the run lock, the mute on any exit, and lapsed rows', () => {
     const gone = spawnSync('true', [], SPAWN_GUARD).pid!;
     mkdirSync(lockDir(), { recursive: true });
     writeFileSync(join(lockDir(), 'pid'), `${gone}\n`);
-    const r = sit(['--target', 'staging', '--to-step', 's01a'], [], { env: { TMPDIR: tmp() } });
+    const r = sit(['--target', 'staging', '--to-step', 's01c'], [], { env: { TMPDIR: tmp() } });
     expect(r.status, r.out).toBe(0);
-    expect(rows().map((c) => c[3])).toEqual(['s01a']);
+    expect(rows().map((c) => c[3])).toEqual(['s01c']);
     expect(existsSync(lockDir())).toBe(false);
   });
 
@@ -2352,7 +2376,7 @@ describe('the run lock, the mute on any exit, and lapsed rows', () => {
       'fi',
       `exec ${realMv} "$@"`,
     ].join('\n'), { mode: 0o755 });
-    const r = sit(['--target', 'staging', '--to-step', 's01a'], [], { env: { TMPDIR: tmp(), PATH: `${bin}:${join(dir, 'bin')}:${process.env.PATH ?? ''}` } });
+    const r = sit(['--target', 'staging', '--to-step', 's01c'], [], { env: { TMPDIR: tmp(), PATH: `${bin}:${join(dir, 'bin')}:${process.env.PATH ?? ''}` } });
     expect(r.status).toBe(1);
     expect(r.out).toMatch(/took the run lock while this one was taking it over/);
     expect(readFileSync(join(lockDir(), 'pid'), 'utf-8').trim()).toBe(String(process.pid));
@@ -2411,16 +2435,16 @@ describe('the run lock, the mute on any exit, and lapsed rows', () => {
   // for ever once any code it ran changes; or a staging row that names no
   // known code read as standing.
   it('keeps a staging row standing when its code has changed since, saying so, but not one naming no commit', () => {
-    const s01a = ['--target', 'staging', '--to-step', 's01a'];
-    sit(s01a);
+    const s01c = ['--target', 'staging', '--to-step', 's01c'];
+    sit(s01c);
     const head = git('rev-parse', 'HEAD');
-    append('scripts/apply-account-baseline.sh', 'the step\'s own script changed');
-    const changed = sit([...s01a, '--status']);
-    expect(changed.out).toMatch(new RegExp(`s01a +RECORDED ok at \\S+; code changed since ${head.slice(0, 8)}`));
+    append('scripts/terraform-apply-all.sh', 'the step\'s own script changed');
+    const changed = sit([...s01c, '--status']);
+    expect(changed.out).toMatch(new RegExp(`s01c +RECORDED ok at \\S+; code changed since ${head.slice(0, 8)}`));
     expect(changed.status, changed.out).toBe(0);
     writeFileSync(logReal, log().replace(/\| at [0-9a-f]{40}, \d+ uncommitted, tree [0-9a-f]{12}[^|]*\|/, '|  |'));
-    const unknown = sit([...s01a, '--status']);
-    expect(unknown.out).toMatch(/s01a +LAPSED \(the row names no commit\)/);
+    const unknown = sit([...s01c, '--status']);
+    expect(unknown.out).toMatch(/s01c +LAPSED \(the row names no commit\)/);
     expect(unknown.status).toBe(3);
   });
 
@@ -2432,11 +2456,11 @@ describe('the run lock, the mute on any exit, and lapsed rows', () => {
     const asWholeTree = (step: string) => writeFileSync(logReal, log().replace(
       new RegExp(`(\\| ${step} \\|[^\\n]*\\| at [0-9a-f]{40}, )\\d+ uncommitted, tree [0-9a-f]{12}( \\(what it runs\\))?`),
       '$11 uncommitted, tree 000000000000'));
-    const s01a = ['--target', 'staging', '--to-step', 's01a'];
-    sit(s01a);
-    asWholeTree('s01a');
-    const staging = sit([...s01a, '--status']);
-    expect(staging.out).toMatch(/s01a +RECORDED ok at \S+; it ran on 1 uncommitted change\(s\) the tree no longer holds/);
+    const s01c = ['--target', 'staging', '--to-step', 's01c'];
+    sit(s01c);
+    asWholeTree('s01c');
+    const staging = sit([...s01c, '--status']);
+    expect(staging.out).toMatch(/s01c +RECORDED ok at \S+; it ran on 1 uncommitted change\(s\) the tree no longer holds/);
     expect(staging.status, staging.out).toBe(0);
     const p02a = ['--target', 'production', '--from-step', 'p02a', '--to-step', 'p02a'];
     sit(p02a);
@@ -2645,7 +2669,9 @@ describe('the run lock, the mute on any exit, and lapsed rows', () => {
     const staging = spawnSync('bash', [SCRIPT, '--target', 'staging', '--dry-run'], { encoding: 'utf-8', ...SPAWN_GUARD }).stdout;
     for (const cmd of [
       'scripts/check-versions.sh',
-      'scripts/step-amazon-linux.sh --target staging --status',
+      // Applied on staging as at p02c, its re-run proving the pinned release
+      // that production's status read (p05a) then reads.
+      'scripts/step-amazon-linux.sh --target staging',
       'scripts/harden-sshd.sh --target staging --expect-hardened',
       'scripts/verify-host-env.sh --target staging',
       'scripts/verify-replication.sh --target staging',
@@ -2884,5 +2910,168 @@ describe('the origin fence, firewall, replication, bulk-send, suppression, heade
     expect(line(p2, 'p2-9a0')).toMatch(/hostnames --add footbag\.org --add www\.footbag\.org$/);
     const asks = p2.split('\n').filter((l) => /^ {2}p\S+ +ask /.test(l));
     expect(asks.filter((l) => /Hostname management|added to the one (Turnstile )?widget/i.test(l))).toEqual([]);
+  });
+});
+
+describe('the staging apply, deploy and gate steps, and the staging groups', () => {
+  const dryArgs = (...args: string[]) => spawnSync('bash', [SCRIPT, '--target', 'staging', ...args, '--dry-run'], { encoding: 'utf-8', ...SPAWN_GUARD });
+  const ids = (out: string) => [...out.matchAll(/^ {2}(s\d+[a-z]?\d*) /gm)].map((m) => m[1]);
+  // The drills sitting, written out by hand: every step that takes staging
+  // down or acts on a session.
+  const DRILLS = ['s05a', 's05b', 's05c', 's05d', 's05e', 's06', 's07a', 's07b', 's07c', 's07d', 's07e', 's10a',
+    's11a', 's11b', 's11c', 's11d', 's11e', 's11f', 's11g', 's11h', 's11i', 's11j', 's11k', 's11l', 's11m', 's11n',
+    's11o', 's11p', 's11q', 's11q1', 's13a', 's13b', 's13c', 's13d', 's98', 's99'];
+
+  // Defect caught: GuardDuty enabled before the trees it stands on are
+  // applied; a listed step that prints fixed text and can never fail recorded
+  // as proof; the release step only read on staging, so production applies a
+  // step staging never ran; or the deploy and the burst gate left as steps run
+  // by hand, before the code they prove is deployed.
+  it('applies the trees, then GuardDuty, then deploys and turns the burst gate on, and applies the release step', () => {
+    const r = dryArgs();
+    expect(r.status, r.stderr).toBe(0);
+    expect(ids(r.stdout).slice(0, 5)).toEqual(['s01c', 's01b', 's01d', 's01e', 's02']);
+    expect(r.stdout).toMatch(/^ {2}s01c +idem +scripts\/terraform-apply-all\.sh --target staging$/m);
+    expect(r.stdout).toMatch(/^ {2}s01d +once +deploy_to_aws\.sh --target staging$/m);
+    expect(r.stdout).toMatch(/^ {2}s01e +idem +scripts\/set-terraform-gate\.sh --target staging --gate enable_burst_alarm --state on$/m);
+    expect(r.stdout).toMatch(/^ {2}s02b +idem +\[password on stdin\] scripts\/step-amazon-linux\.sh --target staging$/m);
+    expect(r.stdout).not.toMatch(/apply-account-baseline\.sh .*--dry-run/);
+  });
+
+  // Defect caught: the gate's refusal while its alarm's metric is not arriving
+  // yet stopping the whole sitting as a failure, or recorded ok so the pass
+  // reads done with the gate off; or a real gate error carried past.
+  it('records the burst gate deferred when its metric is not arriving yet, carries on and ends pending, and stops on a real error', () => {
+    writeRules([{ match: 'scripts/set-terraform-gate.sh --target staging --gate enable_burst_alarm --state on', codes: [3] }]);
+    const r = sit(['--target', 'staging', '--from-step', 's01e', '--to-step', 's02']);
+    expect(r.status, r.out).toBe(3);
+    expect(r.out).toMatch(/VERDICT: PENDING: deferred s01e +\(exit 3\)/);
+    expect(rows().map((c) => [c[3], c[5]])).toEqual([['s01e', 'deferred (its outcome cannot be proved yet)'], ['s02', 'ok']]);
+    const s = sit(['--target', 'staging', '--from-step', 's01e', '--to-step', 's01e', '--status']);
+    expect(s.status).toBe(3);
+    expect(s.out).toMatch(/s01e +DEFERRED \(its outcome could not be proved yet at /);
+
+    writeRules([{ match: 'scripts/set-terraform-gate.sh --target staging --gate enable_burst_alarm --state on', codes: [1] }]);
+    const failed = sit(['--target', 'staging', '--from-step', 's01e', '--to-step', 's02']);
+    expect(failed.status).toBe(1);
+    expect(failed.out).toMatch(/VERDICT: STOPPED AT s01e/);
+    expect(rows().at(-1)!.slice(3, 6)).toEqual(['s01e', expect.any(String), 'failed (exit 1)']);
+  });
+
+  // Defect caught: a staging step in no group, so neither sitting ever runs
+  // it; one in both, so it runs twice; or a downtime step in the proofs
+  // sitting, so the sitting promised to take no downtime takes some.
+  it('puts every staging step in exactly one group, every downtime step in the drills', () => {
+    const all = ids(dryArgs().stdout);
+    const proofs = ids(dryArgs('--group', 'proofs').stdout);
+    const drills = ids(dryArgs('--group', 'drills').stdout);
+    expect(drills).toEqual(DRILLS);
+    expect(proofs.filter((id) => drills.includes(id))).toEqual([]);
+    expect(proofs).toEqual(all.filter((id) => !DRILLS.includes(id)));
+    expect(proofs.length).toBeGreaterThan(20);
+  });
+
+  // Defect caught: a group list naming a step the list lacks, holding one
+  // step twice, or leaving one out, accepted, so a sitting silently skips or
+  // repeats a step. The shipped check is lifted whole and run against a
+  // fabricated list.
+  it.each([
+    ['a:p1 p2', 'b:p3', ''],
+    ['a:p1 p9', 'b:p2 p3', "group a names 'p9', which is no step of the list"],
+    ['a:p1 p2', 'b:p2 p3', "'p2' is in both the a and the b group"],
+    ['a:p1', 'b:p3', "'p2' is in no group"],
+  ])('the group check judges %j and %j', (first, second, bad) => {
+    const text = readFileSync(SCRIPT, 'utf-8');
+    const fn = text.slice(text.indexOf('bad_group() {'), text.indexOf('\n}\n', text.indexOf('bad_group() {')) + 3);
+    expect(fn).toMatch(/^bad_group\(\) \{[\s\S]*\n\}\n$/);
+    const r = spawnSync('bash', ['-c', `${fn}\nSTEPS=('p1|read|tty|-|x' 'p2|read|tty|-|x' 'p3|read|tty|-|x')\nGROUPS_LIST=("$1" "$2")\nbad_group`, 'lifted', first, second], { encoding: 'utf-8', ...SPAWN_GUARD });
+    expect(r.stdout).toBe(bad);
+    expect(r.status).toBe(bad ? 1 : 0);
+  });
+
+  // Defect caught: a group run on production, whose passes must run in order;
+  // a misspelled group running nothing and reading as done; a group cut by a
+  // stretch so steps of it are silently left out; --changed choosing nothing
+  // without a group to narrow; or a dry run reading the log after all.
+  it.each([
+    [['--target', 'production', '--group', 'proofs'], /--group is staging's alone/],
+    [['--target', 'staging', '--group', 'proof'], /--group 'proof' is no group of the staging list \(proofs, drills\)/],
+    [['--target', 'staging', '--group', 'proofs', '--from-step', 's02'], /does not combine with --from-step or --to-step; resume a group with --group proofs --changed/],
+    [['--target', 'staging', '--group', 'drills', '--to-step', 's11k'], /does not combine with --from-step or --to-step/],
+    [['--target', 'staging', '--changed'], /--changed narrows a group .* so it needs --group/],
+  ])('refuses %j', (args, message) => {
+    const r = spawnSync('bash', [SCRIPT, ...args, '--dry-run'], { encoding: 'utf-8', env: { ...process.env, ...env() }, ...SPAWN_GUARD });
+    expect(r.status).toBe(2);
+    expect(r.stderr).toMatch(message);
+    expect(calls()).toEqual([]);
+  });
+
+  it('refuses --changed in a dry run, which reads nothing, and lists a group dry', () => {
+    const changed = spawnSync('bash', [SCRIPT, '--target', 'staging', '--group', 'proofs', '--changed', '--dry-run'], { encoding: 'utf-8', ...SPAWN_GUARD });
+    expect(changed.status).toBe(2);
+    expect(changed.stderr).toMatch(/a dry run reads nothing/);
+    const listed = dryArgs('--group', 'drills');
+    expect(listed.status, listed.stderr).toBe(0);
+  });
+
+  // Defect caught: the proofs sitting running a step that takes staging down,
+  // or skipping one of its own steps; or its report claiming the drills ran.
+  it('runs the proofs group alone, in order, taking no downtime step', () => {
+    const r = sit(['--target', 'staging', '--group', 'proofs']);
+    expect(r.status, r.out).toBe(0);
+    expect(rows().map((c) => c[3])).toEqual(ids(dryArgs('--group', 'proofs').stdout));
+    expect(firstCall(/restore-host|restore-db|incident-drill|deploy-migrate|rotate-jwt-signing-key|--replace-instance|--restore-database/)).toBe(-1);
+    expect(r.out).toMatch(/the staging steps outside the proofs group: not run \(--group\)/);
+  });
+
+  // Defect caught: a group run that stops naming steps of the other group as
+  // not run, or handing the operator a resume that repeats the group's
+  // one-time acts from its start or names a stretch the group refuses; or the
+  // resume running again what already passed.
+  it('stops inside a group naming only its own steps, and resumes it with --changed from the stop', () => {
+    writeRules([{ match: 'scripts/send-test-alarm.sh --target staging --region us-west-2 --alarm *', codes: [1] }]);
+    const r = sit(['--target', 'staging', '--group', 'proofs']);
+    expect(r.status).toBe(1);
+    expect(r.out).toMatch(/VERDICT: STOPPED AT s04a/);
+    expect(r.out).toMatch(/not run: s04b s04c s04d s04e s08a s08b/);
+    expect(r.out).not.toMatch(/not run: [^\n]*s05a/);
+    expect(r.out).toMatch(/--target staging --group proofs --changed/);
+    expect(r.out).not.toMatch(/--from-step/);
+
+    writeRules([]);
+    const deploysBefore = calls().filter((c) => /^deploy_to_aws\.sh/.test(c.call)).length;
+    const rowsBefore = rows().length;
+    const resumed = sit(['--target', 'staging', '--group', 'proofs', '--changed']);
+    expect(resumed.status, resumed.out).toBe(0);
+    const ran = rows().slice(rowsBefore).map((c) => c[3]);
+    const proofs = ids(dryArgs('--group', 'proofs').stdout);
+    expect(ran).toEqual(proofs.slice(proofs.indexOf('s04a')));
+    expect(calls().filter((c) => /^deploy_to_aws\.sh/.test(c.call)).length).toBe(deploysBefore);
+  });
+
+  // Defect caught: --changed running every step again, so a re-sitting after
+  // one script changed repeats the whole group; or missing the step whose own
+  // script changed since its ok row; or re-asking what runs no traced code.
+  it('runs again only the group steps whose code changed since their ok row', () => {
+    expect(sit(['--target', 'staging', '--group', 'proofs']).status).toBe(0);
+    append('scripts/terraform-apply-all.sh', 'the apply script changed');
+    const status = sit(['--target', 'staging', '--group', 'proofs', '--changed', '--status']);
+    expect(ids(status.out)).toEqual(['s01c']);
+    const rowsBefore = rows().length;
+    const r = sit(['--target', 'staging', '--group', 'proofs', '--changed']);
+    expect(r.status, r.out).toBe(0);
+    expect(rows().slice(rowsBefore).map((c) => c[3])).toEqual(['s01c']);
+    expect(r.out).toMatch(/the proofs steps recorded ok and unchanged since: not run again \(--changed\)/);
+  });
+
+  // Defect caught: --changed taking up the durability comparison alone, which
+  // has no digests saved in its run and can only fail again, rather than the
+  // stretch from the change it asks for.
+  it('brings the stretch a step resumes from into --changed', () => {
+    const same = 'DIGEST members rows=3 sha256=' + 'b'.repeat(64);
+    writeRules([{ match: 'scripts/host-diagnostics.sh * table-digests', stdout: `${same}~DIGEST members rows=3 sha256=${'c'.repeat(64)}` }]);
+    expect(sit(['--target', 'staging', '--from-step', 's05a', '--to-step', 's05e'], YES(2)).status).toBe(1);
+    const s = sit(['--target', 'staging', '--group', 'drills', '--changed', '--status']);
+    expect(ids(s.out).slice(0, 5)).toEqual(['s05a', 's05b', 's05c', 's05d', 's05e']);
   });
 });

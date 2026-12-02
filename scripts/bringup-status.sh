@@ -168,8 +168,17 @@ declare -A P=(
   [SUBS_STATE]=unknown
   [SUBS_DETAIL]=""
   [GUARDDUTY]=unknown
+  [GUARDDUTY_OFF_IN]=""
+  [GUARDDUTY_SWITCH]=unknown
   [KMS_MAIN]=unknown
   [KMS_JWT]=unknown
+  # Why a read did not answer, in the tool's own words, so an unread row names
+  # its cause rather than guessing one.
+  [SUBS_WHY]=""
+  [GD_WHY]=""
+  [KMS_WHY]=""
+  [ORIGIN_WHY]=""
+  [TF_WHY]=""
 )
 HEARTBEAT_WHY=""
 
@@ -297,15 +306,27 @@ else
       [[ "$tf_tree" == identity ]] && key=TF_PLAN_IDENTITY
       [[ -d "$TF_ROOT/$tf_tree" ]] || continue
       set +e
-      terraform -chdir="$TF_ROOT/$tf_tree" plan -detailed-exitcode -input=false -lock=false >/dev/null 2>&1
+      tf_out="$(terraform -chdir="$TF_ROOT/$tf_tree" plan -detailed-exitcode -input=false -lock=false -no-color 2>&1)"
       rc=$?
       set -e
       case "$rc" in
         0) P[$key]=insync ;;
         2) P[$key]=drift ;;
-        *) P[$key]=unknown ;;
+        *) P[$key]=unknown
+           # The plan's own first error line, so the row names the cause.
+           [[ -n "${P[TF_WHY]}" ]] || P[TF_WHY]="${tf_tree}: $(grep -m1 -E 'Error' <<< "$tf_out" || tail -n 1 <<< "$tf_out")" ;;
       esac
     done
+    # Whether the shared tree switches GuardDuty on, so an absent detector can
+    # be told apart: switched on, it is waiting on the shared apply; off, it is
+    # waiting on the switch.
+    if [[ -r "$TF_ROOT/shared/terraform.tfvars" ]]; then
+      if grep -qE '^[[:space:]]*enable_guardduty[[:space:]]*=[[:space:]]*true[[:space:]]*$' "$TF_ROOT/shared/terraform.tfvars"; then
+        P[GUARDDUTY_SWITCH]=on
+      else
+        P[GUARDDUTY_SWITCH]=off
+      fi
+    fi
     if [[ -d "$TF_DIR" ]]; then
       STATE_LIST="$(terraform -chdir="$TF_DIR" state list 2>/dev/null || true)"
       if [[ -n "$STATE_LIST" ]]; then
@@ -440,7 +461,10 @@ else
       SUBS_RC=0
       SUBS_OUT="$(AWS_PROFILE="$AWS_PROFILE_ARG" FOOTBAG_CR_REPORT_TO="$SUBS_REPORT" \
         bash "$SUBS_CMD" --target "$TARGET" --status </dev/null 2>&1)" || SUBS_RC=$?
-      if (( SUBS_RC == 0 )) && grep -q 'read every email subscription' <<< "$SUBS_OUT"; then
+      # The script's status read exits 3 while a subscription is pending and 4
+      # while one was confirmed by a click; both are complete reads. Anything
+      # else keeps the script's own first error as the row's reason.
+      if [[ "$SUBS_RC" =~ ^(0|3|4)$ ]] && grep -q 'read every email subscription' <<< "$SUBS_OUT"; then
         if grep -q 'was confirmed by a click' <<< "$SUBS_OUT"; then
           P[SUBS_STATE]=click
         elif grep -q 'is pending confirmation' <<< "$SUBS_OUT"; then
@@ -451,23 +475,44 @@ else
         P[SUBS_DETAIL]="$(grep -oE '^WARNING: [^:]+: [^ ]+ (was confirmed by a click|is pending confirmation)' <<< "$SUBS_OUT" \
           | sed -E 's/^WARNING: //; s/ was confirmed by a click/ (clicked)/; s/ is pending confirmation/ (pending)/' \
           | paste -sd ';' - | sed 's/;/; /g' || [[ $? == 1 ]])"
+      else
+        P[SUBS_WHY]="$(grep -m1 $'^ERROR\t' "$SUBS_REPORT" | cut -f2- || [[ $? == 1 ]])"
+        [[ -n "${P[SUBS_WHY]}" ]] || P[SUBS_WHY]="$(tail -n 1 <<< "$SUBS_OUT")"
+        P[SUBS_WHY]="${P[SUBS_WHY]:-reconfirm-alarm-subscriptions.sh --status exited ${SUBS_RC}}"
       fi
 
-      # GuardDuty, the account's threat detection, read in the region its
-      # detector lives in. One account serves both environments, so the row is
-      # production's.
+      # GuardDuty, the account's threat detection, read in each region that
+      # holds a detector: the account region, and us-west-2, where the
+      # disaster-recovery buckets live. One account serves both environments,
+      # so the row is production's.
       if [[ "$TARGET" == "production" ]]; then
         # A detector that exists can still be suspended, so its own status is
-        # what is read.
-        GD_RC=0
-        GD_ID="$(aws guardduty list-detectors --region us-east-1 --profile "$AWS_PROFILE_ARG" \
-          --query 'DetectorIds[0]' --output text 2>/dev/null)" || GD_RC=$?
-        if (( GD_RC == 0 )); then
+        # what is read. A read that fails keeps AWS's own words as the reason.
+        GD_OFF=()
+        GD_READ=1
+        for gd_region in us-east-1 us-west-2; do
+          GD_ID="" GD_STATUS="" gd_rc=0
+          GD_ID="$(aws guardduty list-detectors --region "$gd_region" --profile "$AWS_PROFILE_ARG" \
+            --query 'DetectorIds[0]' --output text 2>&1)" || gd_rc=$?
+          if (( gd_rc != 0 )); then
+            GD_READ=0; P[GD_WHY]="${gd_region}: $(tail -n 1 <<< "$GD_ID")"; break
+          fi
           if [[ "$GD_ID" == "None" || -z "$GD_ID" ]]; then
+            GD_OFF+=("$gd_region"); continue
+          fi
+          GD_STATUS="$(aws guardduty get-detector --region "$gd_region" --profile "$AWS_PROFILE_ARG" \
+            --detector-id "$GD_ID" --query Status --output text 2>&1)" || gd_rc=$?
+          if (( gd_rc != 0 )); then
+            GD_READ=0; P[GD_WHY]="${gd_region}: $(tail -n 1 <<< "$GD_STATUS")"; break
+          fi
+          [[ "$GD_STATUS" == "ENABLED" ]] || GD_OFF+=("$gd_region")
+        done
+        if (( GD_READ )); then
+          if (( ${#GD_OFF[@]} )); then
             P[GUARDDUTY]=off
-          elif GD_STATUS="$(aws guardduty get-detector --region us-east-1 --profile "$AWS_PROFILE_ARG" \
-                 --detector-id "$GD_ID" --query Status --output text 2>/dev/null)"; then
-            [[ "$GD_STATUS" == "ENABLED" ]] && P[GUARDDUTY]=on || P[GUARDDUTY]=off
+            P[GUARDDUTY_OFF_IN]="${GD_OFF[*]}"
+          else
+            P[GUARDDUTY]=on
           fi
         fi
       fi
@@ -479,8 +524,10 @@ else
         kms_alias="alias/footbag-${TARGET}"
         [[ "$kms_key" == JWT ]] && kms_alias+="-jwt"
         if KMS_STATE="$(aws kms describe-key --key-id "$kms_alias" --profile "$AWS_PROFILE_ARG" \
-             --query KeyMetadata.KeyState --output text 2>/dev/null)" && [[ -n "$KMS_STATE" ]]; then
+             --query KeyMetadata.KeyState --output text 2>&1)" && [[ -n "$KMS_STATE" ]]; then
           P[KMS_$kms_key]="$KMS_STATE"
+        else
+          P[KMS_WHY]="${kms_alias}: $(tail -n 1 <<< "${KMS_STATE:-the read returned nothing}")"
         fi
       done
 
@@ -489,10 +536,13 @@ else
       if [[ "$TARGET" == "production" ]]; then
         # shellcheck source=lib/origin-tls.sh
         source "$SCRIPT_DIR/lib/origin-tls.sh"
-        if AWS_PROFILE="$AWS_PROFILE_ARG" origin_hop_encrypted "$SCRIPT_DIR/../terraform/$TARGET" "${AWS_REGION:-us-east-1}" 2>/dev/null; then
+        ORIGIN_ERR="$(mktemp "$(_cr_tmp)/origin.XXXXXX")"
+        if AWS_PROFILE="$AWS_PROFILE_ARG" origin_hop_encrypted "$SCRIPT_DIR/../terraform/$TARGET" "${AWS_REGION:-us-east-1}" 2>"$ORIGIN_ERR"; then
           P[ORIGIN_HOP]=encrypted
         elif [[ -n "$ORIGIN_TLS_POLICY" && "$ORIGIN_TLS_POLICY" != "None" ]]; then
           P[ORIGIN_HOP]="plaintext ($ORIGIN_TLS_POLICY)"
+        else
+          P[ORIGIN_WHY]="$(tail -n 1 "$ORIGIN_ERR")"
         fi
       fi
     fi
@@ -509,6 +559,26 @@ BH_CRED="$(operator_cred_file)"
 # -----------------------------------------------------------------------------
 # Render the steps.
 # -----------------------------------------------------------------------------
+# Why an AWS-backed row was not read: the read's own words when it ran and
+# failed, and the missing profile only when none was given, so the row never
+# blames the profile for a read that had one. When a Terraform tree still plans
+# changes, the row says the pending apply may be why, since an apply that has
+# not run leaves out what it would create.
+unread_cause() {
+  local why="$1" cause
+  if [[ -n "$why" ]]; then
+    cause="could not be read: ${why}"
+  elif [[ -z "$AWS_PROFILE_ARG" ]]; then
+    cause="not read (pass --profile)"
+  else
+    cause="not read"
+  fi
+  if [[ "${P[TF_PLAN]} ${P[TF_PLAN_SHARED]} ${P[TF_PLAN_IDENTITY]}" == *drift* ]]; then
+    cause+="; the pending Terraform apply (row 2) may be why"
+  fi
+  printf '%s' "$cause"
+}
+
 row() {
   printf " %s. %-24s %-8s %s\n" "$1" "$2" "$3" "$4"
 }
@@ -560,7 +630,7 @@ if (( ${#TF_PENDING[@]} > 0 )); then
   row 2 "Terraform" PENDING "$TF_DETAIL"
   next_cmd "bash scripts/terraform-apply-all.sh --target $TARGET   (review each plan; take any Console-created resource in with an import block, never delete it)"
 elif (( ${#TF_UNREAD[@]} > 0 )); then
-  row 2 "Terraform" UNKNOWN "plan not run or failed for: ${TF_UNREAD[*]} (credentials? init?)"
+  row 2 "Terraform" UNKNOWN "plan not run or failed for: ${TF_UNREAD[*]}${P[TF_WHY]:+ (${P[TF_WHY]})}"
   next_cmd "terraform -chdir=terraform/${TF_UNREAD[0]} init, then re-run this report"
 else
   row 2 "Terraform" DONE "plan reports no changes in shared, identity or $TARGET"
@@ -739,7 +809,7 @@ else
       next_cmd "after the zone move: bash scripts/set-terraform-gate.sh --target production --gate enable_origin_record --state on, then < <credential file> bash scripts/provision-origin-tls.sh --target production, then bash scripts/set-terraform-gate.sh --target production --gate enable_origin_https --state on"
       ;;
     *)
-      row 10 "Origin TLS" UNKNOWN "the distribution's origin protocol was not read (pass --profile)"
+      row 10 "Origin TLS" UNKNOWN "the distribution's origin protocol: $(unread_cause "${P[ORIGIN_WHY]}")"
       ;;
   esac
 fi
@@ -780,7 +850,7 @@ case "${P[SUBS_STATE]}" in
     row 12 "Alarm subscriptions" PENDING "awaiting confirmation: ${P[SUBS_DETAIL]}"
     next_cmd "click Confirm subscription in each AWS confirmation email to that address, or run bash scripts/confirm-alarm-subscription.sh --target $TARGET, which also sends fresh emails"
     ;;
-  *) row 12 "Alarm subscriptions" UNKNOWN "not read (pass --profile)" ;;
+  *) row 12 "Alarm subscriptions" UNKNOWN "$(unread_cause "${P[SUBS_WHY]}")" ;;
 esac
 
 # 13. Account threat detection, one per account, so production's row.
@@ -788,12 +858,18 @@ if [[ "$TARGET" != "production" ]]; then
   row 13 "GuardDuty" N-A "one account serves both environments; production's row reports it"
 else
   case "${P[GUARDDUTY]}" in
-    on) row 13 "GuardDuty" DONE "the account's detector is enabled" ;;
+    on) row 13 "GuardDuty" DONE "the account's detectors are enabled in us-east-1 and us-west-2" ;;
     off)
-      row 13 "GuardDuty" PENDING "no enabled detector in us-east-1"
-      next_cmd "bash scripts/apply-account-baseline.sh --enable-guardduty   (refuses until both environments' finding rules exist)"
+      row 13 "GuardDuty" PENDING "no enabled detector in ${P[GUARDDUTY_OFF_IN]:-the account}"
+      # The next step depends on why: the shared tree switches the detector on
+      # and has not been applied since, or the switch itself is off.
+      case "${P[GUARDDUTY_SWITCH]}" in
+        on) next_cmd "bash scripts/terraform-apply-all.sh --target production   (the shared tree declares the detector and switches it on; its apply creates it)" ;;
+        off) next_cmd "bash scripts/apply-account-baseline.sh --enable-guardduty   (refuses until both environments' finding rules exist)" ;;
+        *) next_cmd "bash scripts/verify-account-baseline.sh --profile <profile>   (says whether the detector waits on the switch or on the shared apply)" ;;
+      esac
       ;;
-    *) row 13 "GuardDuty" UNKNOWN "not read (pass --profile)" ;;
+    *) row 13 "GuardDuty" UNKNOWN "$(unread_cause "${P[GD_WHY]}")" ;;
   esac
 fi
 
@@ -820,7 +896,7 @@ elif [[ -n "$KMS_OTHER" ]]; then
   row 14 "Encryption keys" PENDING "${KMS_OTHER%; }"
   next_cmd "bash scripts/kms-key-status.sh --target $TARGET"
 elif [[ -n "$KMS_UNREAD" ]]; then
-  row 14 "Encryption keys" UNKNOWN "not read: ${KMS_UNREAD%; } (pass --profile)"
+  row 14 "Encryption keys" UNKNOWN "${KMS_UNREAD%; }: $(unread_cause "${P[KMS_WHY]}")"
 else
   row 14 "Encryption keys" DONE "the application key and the session signing key are Enabled"
 fi

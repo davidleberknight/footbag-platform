@@ -106,7 +106,7 @@ function stub(name: string, body: string): string {
  * One terraform stand-in serving both the output reads and the apply wrapper's
  * plan, show and apply, logging every call.
  */
-function terraformStub(opts: { plan?: Change[]; zoneIdFails?: boolean } = {}): string {
+function terraformStub(opts: { plan?: Change[]; zoneIdFails?: boolean; planFails?: boolean } = {}): string {
   const planJson = JSON.stringify({
     variables: {},
     resource_changes: (opts.plan ?? []).map((c) => ({
@@ -126,6 +126,9 @@ function terraformStub(opts: { plan?: Change[]; zoneIdFails?: boolean } = {}): s
         : "    printf '%s' Z0TEST; exit 0 ;;",
       '  *" output -json route53_name_servers "*)',
       `    printf '%s' '["ns-1.example.net","ns-2.example.net"]'; exit 0 ;;`,
+      ...(opts.planFails
+        ? ['  *" plan "*)', '    echo "Error: No valid credential sources found" >&2; exit 1 ;;']
+        : []),
       '  *" show "*)',
       `    cat <<'PLANJSON'`,
       planJson,
@@ -147,6 +150,7 @@ function run(
   opts: {
     plan?: Change[];
     zoneIdFails?: boolean;
+    planFails?: boolean;
     apexAddress?: string;
     evidenceDir?: string;
     /** The apex text strings the mirror serves; adds the apex TXT set to the listing. */
@@ -249,7 +253,7 @@ describe('resync-zone-mirror.sh: arguments and preconditions', () => {
 });
 
 describe('resync-zone-mirror.sh: the apply gates the check', () => {
-  it('stops on a plan carrying anything but record edits, applying nothing and checking nothing', () => {
+  it('stops before the apply on a backlog that is not records, naming the command that clears it', () => {
     const r = run(VALID(), {
       plan: [
         { type: 'aws_route53_record', address: 'aws_route53_record.spf', actions: ['update'] },
@@ -257,16 +261,44 @@ describe('resync-zone-mirror.sh: the apply gates the check', () => {
       ],
     });
     expect(r.exitCode).not.toBe(0);
-    expect(r.stderr).toMatch(/aws_cloudwatch_metric_alarm\.break_glass/);
-    expect(r.stderr).toMatch(/The check has not run/);
+    expect(r.stderr).toMatch(/create {2}aws_cloudwatch_metric_alarm\.break_glass/);
+    // Defect caught: the operator is stopped by the apply after typing its
+    // confirmations, and told only to "clear anything else pending", with no
+    // command that does.
+    expect(reportList(r.stderr, 'Errors')).toMatch(
+      /unapplied changes besides DNS records; run bash scripts\/terraform-apply-all\.sh --target production first/,
+    );
+    // The read-only plan takes no lock and saves nothing it keeps; the apply
+    // wrapper, which would plan a second time, never starts.
+    const plans = read(tfLog).split('\n').filter((l) => / plan /.test(l));
+    expect(plans).toHaveLength(1);
+    expect(plans[0]).toMatch(/ -lock=false /);
     expect(read(tfLog)).not.toMatch(/ apply \//);
     expect(read(digLog)).toBe('');
     expect(reports()).toEqual([]);
-    // Defect caught: the apply ends with a closing report of its own, so this
-    // run's report is not the last word and leaves the apply's refusal out.
-    expect(r.stderr.match(/^==== Closing report: /gm)).toHaveLength(1);
-    expect(r.stderr).toMatch(/^==== Closing report: resync-zone-mirror\.sh ====$/m);
-    expect(reportList(r.stderr, 'Errors')).toMatch(/terraform-apply\.sh: /);
+  });
+
+  it('lets a plan of record edits alone through the read-only plan to the apply', () => {
+    // Defect caught: the read-only plan refuses record edits too, so no re-sync
+    // can ever reach its apply. The apply then stops at its typed word, which no
+    // test has; the apply's own plan is the proof it was reached.
+    const r = run(VALID(), {
+      plan: [{ type: 'aws_route53_record', address: 'aws_route53_record.spf', actions: ['update'] }],
+    });
+    expect(r.stderr).not.toMatch(/unapplied changes besides DNS records/);
+    expect(read(tfLog).split('\n').filter((l) => / plan /.test(l))).toHaveLength(2);
+    expect(read(digLog)).toBe('');
+  });
+
+  it('stops when the read-only plan cannot run, with terraform\'s own words, before any apply', () => {
+    // Defect caught: a failed plan reads as an empty one and the run goes on to
+    // apply and check against a tree it never read.
+    const r = run(VALID(), { planFails: true });
+    expect(r.exitCode).not.toBe(0);
+    expect(r.stderr).toMatch(/Error: No valid credential sources found/);
+    expect(reportList(r.stderr, 'Errors')).toMatch(/could not plan terraform\/production/);
+    expect(read(tfLog).split('\n').filter((l) => / plan /.test(l))).toHaveLength(1);
+    expect(read(digLog)).toBe('');
   });
 });
 
@@ -286,7 +318,13 @@ describe('resync-zone-mirror.sh: removals only when asked for', () => {
     const refused = run(VALID(), { plan: [DROPPED] });
     expect(refused.exitCode).not.toBe(0);
     expect(refused.stderr).toContain('delete  aws_route53_record.legacy_mirror_a["brat"]');
+    expect(refused.stderr).toMatch(/The check has not run/);
     expect(read(digLog)).toBe('');
+    // Defect caught: the apply ends with a closing report of its own, so this
+    // run's report is not the last word and leaves the apply's refusal out.
+    expect(refused.stderr.match(/^==== Closing report: /gm)).toHaveLength(1);
+    expect(refused.stderr).toMatch(/^==== Closing report: resync-zone-mirror\.sh ====$/m);
+    expect(reportList(refused.stderr, 'Errors')).toMatch(/terraform-apply\.sh: /);
 
     const asked = run([...VALID(), '--with-removals'], { plan: [DROPPED] });
     expect(asked.stderr).not.toMatch(/records-only apply would also/);

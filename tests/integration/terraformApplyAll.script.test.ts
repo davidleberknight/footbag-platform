@@ -29,6 +29,8 @@ interface TreePlan {
   planFails?: boolean;
   /** A warning line this tree's plan prints while still succeeding. */
   planWarns?: string;
+  /** The read-only plan after the apply still finds changes (exit 2). */
+  stillPendingAfterApply?: boolean;
 }
 
 let dir: string;
@@ -57,6 +59,7 @@ function terraformStub(plans: Partial<Record<Tree, TreePlan>>): string {
     return [
       `  */terraform/${tree})`,
       ...(plan.planWarns ? [`    if [ "$verb" = plan ]; then echo ${JSON.stringify(plan.planWarns)}; fi`] : []),
+      `    if [ "$verb" = plan ] && [ "$detailed" = 1 ]; then exit ${plan.stillPendingAfterApply ? 2 : 0}; fi`,
       `    if [ "$verb" = plan ] && ${plan.planFails ? 'true' : 'false'}; then echo "Error: plan failed for ${tree}" >&2; exit 1; fi`,
       `    if [ "$verb" = show ]; then cat <<'PLANJSON'`,
       json,
@@ -70,10 +73,11 @@ function terraformStub(plans: Partial<Record<Tree, TreePlan>>): string {
     [
       '#!/usr/bin/env bash',
       `echo "terraform $*" >> "${callLog}"`,
-      'chdir=""; verb=""',
+      'chdir=""; verb=""; detailed=0',
       'for arg in "$@"; do',
       '  case "$arg" in',
       '    -chdir=*) chdir="${arg#-chdir=}" ;;',
+      '    -detailed-exitcode) detailed=1 ;;',
       '    init|plan|show|apply) [ -z "$verb" ] && verb="$arg" ;;',
       '  esac',
       'done',
@@ -102,12 +106,21 @@ function run(args: string[], plans: Partial<Record<Tree, TreePlan>> = {}) {
   return { exitCode: r.status ?? -1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
 }
 
-/** The trees planned, in the order they were planned. */
+/** The trees the apply wrapper planned, in order; the closing read-only plans are apart. */
 function plannedTrees(): string[] {
   if (!existsSync(callLog)) return [];
   return readFileSync(callLog, 'utf-8')
     .split('\n')
-    .filter((l) => / plan /.test(l))
+    .filter((l) => / plan /.test(l) && !/-detailed-exitcode/.test(l))
+    .map((l) => l.match(/-chdir=\S*\/terraform\/(\w+)/)?.[1] ?? '?');
+}
+
+/** The read-only plans the run made after its applies, in order. */
+function closingPlans(): string[] {
+  if (!existsSync(callLog)) return [];
+  return readFileSync(callLog, 'utf-8')
+    .split('\n')
+    .filter((l) => / plan /.test(l) && /-detailed-exitcode/.test(l))
     .map((l) => l.match(/-chdir=\S*\/terraform\/(\w+)/)?.[1] ?? '?');
 }
 
@@ -153,6 +166,33 @@ describe('terraform-apply-all.sh: the sweep', () => {
       expect(r.stdout).toContain(`${tree}: finished`);
     }
     expect(r.stderr).not.toMatch(/no terminal to confirm on/);
+  });
+
+  // Defect caught: the run reads done because every wrapper exited 0, while a
+  // tree still plans changes, so the operator is sent on with work unapplied and
+  // finds out only from a later check.
+  it('ends by planning every tree again read-only, and reads done only when all plan empty', () => {
+    const r = run(['--target', 'production'], clean);
+    expect(r.exitCode, r.stdout + r.stderr).toBe(0);
+    expect(closingPlans()).toEqual(['shared', 'identity', 'production']);
+    const closing = readFileSync(callLog, 'utf-8').split('\n').filter((l) => /-detailed-exitcode/.test(l));
+    for (const l of closing) expect(l).toMatch(/-lock=false/);
+    expect(r.stderr).toMatch(/terraform\/production plans empty/);
+  });
+
+  it('ends pending, naming the tree, when a tree still plans changes after its apply', () => {
+    const r = run(['--target', 'production'], { ...clean, production: { stillPendingAfterApply: true } });
+    expect(r.exitCode, r.stdout + r.stderr).toBe(3);
+    expect(r.stderr).toMatch(/nothing pending: production still plan changes/);
+    expect(r.stderr).toMatch(/VERDICT: PENDING/);
+  });
+
+  // Defect caught: a run stopped by a failing tree still plans the rest, which
+  // buries the tree that stopped it under a second verdict.
+  it('makes no closing plan when a tree stops the run', () => {
+    const r = run(['--target', 'production'], { ...clean, production: { planFails: true } });
+    expect(r.exitCode).not.toBe(0);
+    expect(closingPlans()).toEqual([]);
   });
 
   it('stops at the tree that does not finish, and plans no tree after it', () => {

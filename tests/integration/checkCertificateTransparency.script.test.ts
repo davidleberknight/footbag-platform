@@ -44,13 +44,55 @@ function writeReader(body: string, code = 0): string {
   return stub;
 }
 
+/** The waits the run asked for between tries, one per line, as the sleep stand-in logged them. */
+const waits = (): string[] => {
+  const log = path.join(dir, 'waits');
+  return fs.existsSync(log) ? fs.readFileSync(log, 'utf8').trim().split('\n') : [];
+};
+
+/**
+ * Every run waits through a stand-in that logs the seconds asked for and returns
+ * at once, so a case about a failing log never sleeps the real 40 seconds.
+ */
 function run(args: string[], reader?: string): ReturnType<typeof spawnSync> {
+  const sleeper = path.join(dir, 'sleeper');
+  fs.writeFileSync(sleeper, `#!/usr/bin/env bash\nprintf '%s\\n' "$1" >> ${JSON.stringify(path.join(dir, 'waits'))}\n`, {
+    mode: 0o755,
+  });
   return spawnSync('bash', [SCRIPT, ...args], {
     encoding: 'utf8',
-    env: { ...process.env, ...(reader ? { FOOTBAG_CURL_BIN: reader } : {}) },
+    env: { ...process.env, FOOTBAG_CT_SLEEP_BIN: sleeper, ...(reader ? { FOOTBAG_CURL_BIN: reader } : {}) },
     ...SPAWN_GUARD,
   });
 }
+
+/**
+ * A reader that fails its first `failures` calls the way curl does with --fail
+ * on a gateway error (its own error line on stderr, exit 22), then answers `body`.
+ */
+function flakyReader(failures: number, body: string): string {
+  const stub = path.join(dir, 'flaky-reader');
+  const count = path.join(dir, 'reads');
+  fs.writeFileSync(
+    stub,
+    [
+      '#!/usr/bin/env bash',
+      `n=$(( $(cat ${JSON.stringify(count)} 2>/dev/null || echo 0) + 1 ))`,
+      `echo "$n" > ${JSON.stringify(count)}`,
+      `if (( n <= ${failures} )); then`,
+      '  echo "curl: (22) The requested URL returned error: 502 (try $n)" >&2',
+      '  exit 22',
+      'fi',
+      `cat <<'JSON'\n${body}\nJSON`,
+    ].join('\n'),
+    { mode: 0o755 },
+  );
+  return stub;
+}
+const readsMade = (): number => {
+  const count = path.join(dir, 'reads');
+  return fs.existsSync(count) ? Number(fs.readFileSync(count, 'utf8').trim()) : 0;
+};
 
 beforeEach(() => {
   dir = createScratchDir('cert-transparency');
@@ -167,6 +209,27 @@ describe('check-certificate-transparency.sh', () => {
     expect(r.status).toBe(1);
     expect(r.stderr).toMatch(/could not read the certificate logs/);
     expect(r.stderr).toMatch(/An unreadable log is not an empty one/);
+  });
+
+  it('reads the logs on a later try when the first ones fail, waiting 10 then 30 seconds', () => {
+    const r = run(['--domain', 'footbag.org'], flakyReader(2, '[]'));
+    // Defect caught: one busy moment at the public log fails the gate, and the
+    // operator has to notice, wait and re-run by hand.
+    expect(r.status, String(r.stderr)).toBe(0);
+    expect(r.stdout).toMatch(/pass \(nothing logged\)/);
+    expect(readsMade()).toBe(3);
+    expect(waits()).toEqual(['10', '30']);
+  });
+
+  it('gives up after three tries, naming curl\'s own last error, and never waits after the last', () => {
+    const r = run(['--domain', 'footbag.org'], flakyReader(5, '[]'));
+    // Defect caught: a failed read is reported with no reason (curl's words
+    // discarded), so the operator cannot tell a rate limit from a broken
+    // network; or the run keeps trying past its bound.
+    expect(r.status).toBe(1);
+    expect(readsMade()).toBe(3);
+    expect(waits()).toEqual(['10', '30']);
+    expect(r.stderr).toMatch(/^FAIL: could not read the certificate logs .*returned error: 502 \(try 3\), exit 22$/m);
   });
 
   it('refuses to treat an HTTP error with an empty body as an empty log', () => {
