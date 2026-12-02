@@ -23,7 +23,7 @@
 
     <div class="form-field">
       <label for="member-media-tags">Hashtags (start each with #; typing # or pressing Enter starts the next):</label>
-      <input id="member-media-tags" type="text" name="tags" value="{{content.formValues.tags}}" placeholder="#freestyle #spike" data-tag-chips data-tag-entry>
+      <input id="member-media-tags" type="text" name="tags" value="{{content.formValues.tags}}" placeholder="#freestyle #spike" data-tag-chips data-tag-entry data-hashtag-kind="tags">
       {{> hashtag-slug-help}}
     </div>
     {{#if content.tagSuggestions}}

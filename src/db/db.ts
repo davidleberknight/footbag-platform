@@ -2309,6 +2309,133 @@ export const clubInsightNotes = {
   `); },
 };
 
+// The latest sign of life a club has shown from anyone other than one member,
+// or '' when there is none: an event it hosts (posted, or begun), a member
+// joining, a co-leader added, a member's own act on the club record (leaving
+// and making it inactive are not life), an "active" onboarding answer, or a
+// current co-leader signing in. These are the quiet-club signs, with two
+// differences. The one member's own acts are left out, because a reporter's
+// own join or edit must not cancel their own report. And neither the club's
+// creation nor a member confirming an old footbag.org affiliation counts: both
+// are written when the site's data is loaded or a member onboards, which says
+// nothing about whether the club still meets.
+function latestOtherSignOfLifeSql(clubCol: string, memberCol: string): string {
+  return `MAX(
+    COALESCE((SELECT MAX(COALESCE(MAX(e.created_at), ''),
+                         COALESCE(MAX(CASE WHEN e.start_date <= strftime('%Y-%m-%d','now')
+                                           THEN e.start_date END), ''))
+                FROM events AS e WHERE e.host_club_id = ${clubCol}), ''),
+    COALESCE((SELECT MAX(mca.created_at) FROM member_club_affiliations AS mca
+               WHERE mca.club_id = ${clubCol} AND mca.member_id != ${memberCol}
+                 AND mca.source != 'legacy_claim'), ''),
+    COALESCE((SELECT MAX(cl.created_at) FROM club_leaders AS cl
+               WHERE cl.club_id = ${clubCol} AND cl.member_id != ${memberCol}), ''),
+    COALESCE((SELECT MAX(ae.occurred_at) FROM audit_entries AS ae
+               WHERE ae.entity_type = 'club' AND ae.entity_id = ${clubCol}
+                 AND ae.actor_type = 'member' AND ae.actor_member_id != ${memberCol}
+                 AND ae.action_type NOT IN ('club.member_left', 'club.marked_inactive')), ''),
+    COALESCE((SELECT MAX(s.created_at) FROM club_viability_signals AS s
+               WHERE s.club_id = ${clubCol} AND s.activity_signal = 'active'
+                 AND s.member_id != ${memberCol}), ''),
+    COALESCE((SELECT MAX(m2.last_login_at) FROM club_leaders_current AS cl2
+               INNER JOIN members AS m2 ON m2.id = cl2.member_id
+               WHERE cl2.club_id = ${clubCol} AND cl2.member_id != ${memberCol}), '')
+  )`;
+}
+
+// Members' reports, from a club's own page, that the club is no longer
+// active. Never read by the viability rules: these rows reach an administrator
+// through the cleanup queue and nowhere else.
+export const clubMemberReports = {
+  get findByClubAndMember() { return db.prepare(`
+    SELECT id, status, reported_at, note_text, version
+    FROM club_member_reports
+    WHERE club_id = ? AND member_id = ?
+  `); },
+
+  // Params: (id, now, actor, now, actor, club_id, member_id, reported_at, note_text)
+  get insertReport() { return db.prepare(`
+    INSERT INTO club_member_reports (
+      id, created_at, created_by, updated_at, updated_by, version,
+      club_id, member_id, status, reported_at, note_text
+    ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, 'standing', ?, ?)
+  `); },
+
+  // Params: (reported_at, note_text, now, actor, id)
+  get refileReport() { return db.prepare(`
+    UPDATE club_member_reports
+       SET status = 'standing', reported_at = ?, note_text = ?,
+           updated_at = ?, updated_by = ?, version = version + 1
+     WHERE id = ?
+  `); },
+
+  // Params: (now, actor, id)
+  get withdrawReport() { return db.prepare(`
+    UPDATE club_member_reports
+       SET status = 'withdrawn', updated_at = ?, updated_by = ?, version = version + 1
+     WHERE id = ? AND status = 'standing'
+  `); },
+
+  // An administrator's dismissal closes every standing report on the club.
+  // Params: (now, actor, club_id)
+  get dismissStandingByClub() { return db.prepare(`
+    UPDATE club_member_reports
+       SET status = 'dismissed', updated_at = ?, updated_by = ?, version = version + 1
+     WHERE club_id = ? AND status = 'standing'
+  `); },
+
+  // Params: (club_id, member_id)
+  get latestOtherSignForClub() { return db.prepare(`
+    WITH p(club_id, member_id) AS (SELECT ?, ?)
+    SELECT ${latestOtherSignOfLifeSql('p.club_id', 'p.member_id')} AS latest_sign_at
+    FROM p
+  `); },
+
+  // Every standing report on an active club, with the facts the surfacing rule
+  // weighs: how the reporter is tied to the club, how many current members the
+  // club still lists, and the latest sign of life from anyone but the reporter.
+  // Admin-queue use only: report authorship is never shown anywhere else.
+  get listStandingForQueue() { return db.prepare(`
+    SELECT r.id, r.club_id, r.member_id, r.reported_at, r.note_text,
+           m.display_name,
+           c.name AS club_name, c.city, c.region, c.country, c.status,
+           EXISTS (SELECT 1 FROM member_club_affiliations AS mca
+                    WHERE mca.club_id = c.id AND mca.member_id = m.id
+                      AND mca.is_current = 1)                       AS is_current_member,
+           EXISTS (SELECT 1 FROM member_club_affiliations AS mca
+                    WHERE mca.club_id = c.id AND mca.member_id = m.id
+                      AND mca.is_current = 0)                       AS is_former_member,
+           EXISTS (SELECT 1 FROM legacy_person_club_affiliations AS lpca
+                    LEFT JOIN legacy_club_candidates AS lcc
+                           ON lcc.id = lpca.legacy_club_candidate_id
+                    WHERE (lpca.resolved_club_id = c.id OR lcc.mapped_club_id = c.id)
+                      AND lpca.resolution_status NOT IN ('not_mine', 'rejected')
+                      AND ((m.legacy_member_id IS NOT NULL
+                            AND lpca.legacy_member_id = m.legacy_member_id)
+                        OR (m.historical_person_id IS NOT NULL
+                            AND lpca.historical_person_id = m.historical_person_id))
+                  )                                                 AS in_legacy_records,
+           (SELECT COUNT(*) FROM member_club_affiliations AS mca
+             WHERE mca.club_id = c.id AND mca.is_current = 1)       AS club_current_member_count,
+           ${latestOtherSignOfLifeSql('c.id', 'm.id')}              AS latest_other_sign_at
+    FROM club_member_reports AS r
+    INNER JOIN clubs AS c ON c.id = r.club_id
+    INNER JOIN members AS m ON m.id = r.member_id
+    WHERE r.status = 'standing' AND c.status = 'active'
+      AND m.deleted_at IS NULL AND ${notPendingSql('m')}
+    ORDER BY c.name COLLATE NOCASE, r.reported_at, r.id
+  `); },
+
+  // Erasure: the member's authored text goes, the row stays. Used by both the
+  // account purge and the deceased contact scrub.
+  // Params: (now, actor, member_id)
+  get clearNotesForMember() { return db.prepare(`
+    UPDATE club_member_reports
+       SET note_text = NULL, updated_at = ?, updated_by = ?, version = version + 1
+     WHERE member_id = ? AND note_text IS NOT NULL
+  `); },
+};
+
 // ---------------------------------------------------------------------------
 // Freestyle records, public read path
 //
@@ -13382,6 +13509,14 @@ export const memberExport = {
     LEFT JOIN clubs AS c ON c.id = n.club_id
     WHERE n.member_id = ?
     ORDER BY n.created_at, n.id
+  `); },
+
+  get clubMemberReports() { return db.prepare(`
+    SELECT r.club_id, c.name AS club_name, r.status, r.reported_at, r.note_text, r.created_at
+    FROM club_member_reports AS r
+    LEFT JOIN clubs AS c ON c.id = r.club_id
+    WHERE r.member_id = ?
+    ORDER BY r.created_at, r.id
   `); },
 
   get clubViabilitySignals() { return db.prepare(`

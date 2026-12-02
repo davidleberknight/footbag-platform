@@ -147,6 +147,7 @@
               placeholder="Leave blank to generate from display name"
               maxlength="70"
               autocomplete="off"
+              data-hashtag-kind="profile"
             />
             {{#if content.fieldErrors.slug}}
               <p class="form-field-error" role="alert">{{content.fieldErrors.slug}}</p>
@@ -155,7 +156,6 @@
             {{> hashtag-slug-help}}
           </div>
           <ul class="fs-sm mt-2 mb-0">
-            <li>Lowercase letters, numbers, and underscores only</li>
             <li>Must contain your last name</li>
             <li>Permanent: cannot be changed after registration</li>
           </ul>

@@ -3832,6 +3832,7 @@ VALUES
 --   photo_upload_max_submit_mb      Max total size of one Share Media submit in MB, any uploader (code maximum 250)
 --   video_submission_rate_limit_per_hour Max video submissions per member per hour
 --   media_flag_rate_limit_per_hour  Max media flags per member per hour
+--   club_report_rate_limit_per_hour Max "club no longer active" reports per member per hour
 --   profile_edit_rate_limit_per_hour Max profile edits per member per hour
 --   purchase_tier_rate_limit_per_hour Max tier-purchase attempts per member per hour
 --   donation_rate_limit_per_hour    Max donation checkout attempts per member per hour
@@ -4356,6 +4357,15 @@ VALUES
   ),
 
   (
+   'seed-club-report-rate-limit-per-hour',
+   '2000-01-01T00:00:00.000Z',
+   'club_report_rate_limit_per_hour', '10',
+   '2000-01-01T00:00:00.000Z',
+   'Max "club no longer active" reports per member per hour (admin-configurable; default: 10).',
+   NULL
+  ),
+
+  (
    'seed-curator-write-rate-limit-per-hour',
    '2000-01-01T00:00:00.000Z',
    'curator_write_rate_limit_per_hour', '60',
@@ -4821,6 +4831,38 @@ CREATE TABLE club_insight_notes (
 
 CREATE INDEX idx_club_insight_notes_club   ON club_insight_notes(club_id);
 CREATE INDEX idx_club_insight_notes_member ON club_insight_notes(member_id);
+
+-- A member's report, made from a club's public page, that the club is no
+-- longer active. Kept apart from club_viability_signals on purpose: onboarding
+-- answers feed the rules that make clubs inactive in bulk, while a report only
+-- ever reaches an administrator, through the cleanup queue. One row per member
+-- per club: reporting again refiles the same row, and a withdrawal or an
+-- administrator's dismissal closes it rather than deleting it.
+--
+-- reported_at is when the standing report was last filed. A sign of life from
+-- anyone else after that moment clears the report, so it is the comparison
+-- point, distinct from updated_at, which a withdrawal also moves. note_text is
+-- purgeable and clears on account erasure and on the deceased contact scrub;
+-- it renders on the admin cleanup queue only.
+CREATE TABLE club_member_reports (
+  id         TEXT PRIMARY KEY,
+  created_at TEXT NOT NULL,
+  created_by TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  updated_by TEXT NOT NULL,
+  version    INTEGER NOT NULL DEFAULT 1,
+
+  club_id     TEXT NOT NULL REFERENCES clubs(id),
+  member_id   TEXT NOT NULL REFERENCES members(id),
+  status      TEXT NOT NULL DEFAULT 'standing'
+    CHECK (status IN ('standing','withdrawn','dismissed')),
+  reported_at TEXT NOT NULL,
+  note_text   TEXT,
+
+  UNIQUE(club_id, member_id)
+);
+
+CREATE INDEX idx_club_member_reports_member ON club_member_reports(member_id);
 
 -- Admin cleanup queue resolution tracking. One row per club per predicate
 -- resolution. Prevents resolved or parked items from reappearing in the queue.

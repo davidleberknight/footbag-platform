@@ -23,6 +23,13 @@
  *   - Roster management (self-service join, leave, make primary)
  *   - The club's cover photo pointer (`clubs.cover_media_id`): who may set or
  *     clear it, and where it shows
+ *   - A member's report that a club is no longer active, filed and withdrawn
+ *     from the club's page: one per member per club, open to a member with
+ *     Tier 1 benefits who is not a co-leader, on an active club only, rate
+ *     limited per member (`club_report_rate_limit_per_hour`). Where the club
+ *     has shown a sign of life from anyone else within the last year the
+ *     member confirms first. A report never changes the club and writes no
+ *     audit row; ClubCleanupService decides whether it reaches an admin.
  *
  * Does not own:
  *   - Media (MediaGalleryService). A cover photo is an ordinary member photo,
@@ -45,8 +52,11 @@
  *     good: an administrator's move gives the club a new tag row and leaves the
  *     old one in place, so no later club can take the old hashtag.
  *   - The slug, typed or made from the city, folds by the one rule (`slugifyForTag`).
- *     A typed slug that folding changes creates nothing: `createClub` answers
- *     `slug_folded` so the creator sees the permanent hashtag before it is fixed.
+ *     A typed slug first loses a pasted `#club_` (`stripStandardPrefix`), so the
+ *     prefix is never stored twice. A typed slug that the strip or the fold
+ *     changes creates nothing: `createClub` answers `slug_folded` so the creator
+ *     sees the permanent hashtag before it is fixed. An administrator's hashtag
+ *     move judges its typed slug by the same strip and `checkTypedSlug` rules.
  *   - Every path that writes a club row's location applies `resolveClubRegion`,
  *     creation and co-leader edit alike: a country with an official state or
  *     province set must name one, stored as the FULL NAME, with a submitted
@@ -164,7 +174,7 @@
  * Persistence:
  *   clubs, clubs_open, clubs_active, clubs_all, club_leaders, club_bootstrap_leaders,
  *   legacy_club_candidates, legacy_person_club_affiliations,
- *   member_club_affiliations, club_viability_signals (promotion stamps the
+ *   member_club_affiliations, club_member_reports, club_viability_signals (promotion stamps the
  *   new club id onto the candidate's wizard flags), members, tags,
  *   media_tags, member_gallery_tags, member_gallery_exclude_tags and tag_stats
  *   (a hashtag move carries them to the new tag), audit_entries, outbox_emails,
@@ -194,6 +204,7 @@ import {
   clubBootstrapLeaders,
   clubInsightNotes,
   clubLeaders,
+  clubMemberReports,
   clubViabilitySignals,
   legacyClubCandidates,
   legacyPersonClubAffiliations,
@@ -212,7 +223,10 @@ import { whatsappDigits } from './memberService';
 import { mediaService, type EntityHashtag, type EntityMediaBlock } from './mediaService';
 import { personHref } from './personLink';
 import { logger } from '../config/logger';
-import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from './serviceErrors';
+import { ConflictError, ForbiddenError, NotFoundError, RateLimitedError, ValidationError } from './serviceErrors';
+import { hit as rateLimitHit } from './rateLimitService';
+import { readIntConfig } from './configReader';
+import { formatDateDisplay } from './dateFormat';
 import {
   clubCoverPhotos, coverPhotoImage, isCoverCandidate, refusedCoverChange, uploadCoverPhoto as uploadEntityCoverPhoto,
   type CoverPhotoChange, type CoverPhotoFile, type CoverPhotoImage, type CoverPhotoSection, type CoverPhotoUploader,
@@ -239,7 +253,7 @@ import {
 } from './countryUtils';
 import { COUNTRY_CHOICE_MESSAGE, capitalizeLowercaseCity } from './memberLocationRules';
 import { slugifyForTag } from './slugify';
-import { checkTypedSlug } from './typedTokenRules';
+import { checkTypedSlug, stripStandardPrefix } from './typedTokenRules';
 import { deriveClubTag, stableClubId } from './clubTag';
 import { randomUUID } from 'crypto';
 
@@ -516,6 +530,41 @@ export function promotePrimarySuccessorInTx(memberId: string, now: string, actor
   if (!row || row.has_primary === 1) return null;
   memberClubAffiliations.setPrimary.run(now, actor, memberId, row.club_id);
   return row.club_id;
+}
+
+/**
+ * A club that has shown a sign of life from someone other than the reporting
+ * member within this many days is plainly still going, so a member's report
+ * that it is no longer active is held rather than shown to an administrator.
+ * A year, well inside the two-year quiet-club period: a club quiet for two
+ * years already reaches the queue on its own, so a report only adds anything
+ * for a club that has gone quiet more recently than that.
+ */
+export const CLUB_REPORT_RECENT_ACTIVITY_DAYS = 365;
+
+/** The longest note a member may add to a report that a club is no longer active. */
+export const CLUB_REPORT_NOTE_MAX_LEN = 500;
+
+// The moment before which a club's latest sign of life no longer counts as
+// recent activity for a member's report.
+export function clubReportRecentCutoff(nowMs: number = Date.now()): string {
+  return new Date(nowMs - CLUB_REPORT_RECENT_ACTIVITY_DAYS * 24 * 60 * 60 * 1000).toISOString();
+}
+
+// A report's optional note: cleaned like any member text, empty meaning none.
+function cleanReportNote(raw: string | null | undefined): string | null {
+  if (raw == null) return null;
+  const result = sanitizeUserText(raw, 'multi_line');
+  if (result.status === 'invalid_encoding') {
+    throw new ValidationError(INVALID_TEXT_ENCODING_MESSAGE, { fieldErrors: { note: INVALID_TEXT_ENCODING_MESSAGE } });
+  }
+  const text = result.text.trim();
+  if (text.length === 0) return null;
+  if (text.length > CLUB_REPORT_NOTE_MAX_LEN) {
+    const message = `Keep the note under ${CLUB_REPORT_NOTE_MAX_LEN} characters.`;
+    throw new ValidationError(message, { fieldErrors: { note: message } });
+  }
+  return text;
 }
 
 /** Shown to a member who already co-leads as many clubs as a member may lead. */
@@ -878,6 +927,13 @@ export interface PublicClubDetail extends PublicClubSummary {
   // An inactive club is hidden from the directory but still reachable by direct
   // link; the detail page shows a warning so it does not look like an active one.
   isInactive: boolean;
+  // The viewer's report that the club is no longer active. Offered only to a
+  // member with Tier 1 benefits who is not a co-leader, on an active club.
+  // reportHref is set when they may file one; reportedOn and withdrawReportHref
+  // when theirs is standing, which replaces the form with a Withdraw button.
+  reportHref: string | null;
+  reportedOn: string | null;
+  withdrawReportHref: string | null;
   // The club's cover photo at the top of the page; null when it has none.
   coverPhoto: CoverPhotoImage | null;
   // The co-leaders' Cover Photo section; shaped only for a co-leader of this club.
@@ -1144,6 +1200,9 @@ function toPublicClubDetail(
     hashtag: { display: row.tag_display, galleryHref: null },
     media: null,
     isInactive: row.status === 'inactive',
+    reportHref: null,
+    reportedOn: null,
+    withdrawReportHref: null,
     coverPhoto: null,
     coverPhotoSection: null,
   };
@@ -1917,6 +1976,20 @@ export class ClubService {
 
         club.showLeadershipBlock =
           club.viewerCanVolunteer || club.volunteerBlockedNote != null;
+
+        // A co-leader makes the club inactive directly, so only another member
+        // with Tier 1 benefits is offered the report, and only on an active club.
+        if (row.status === 'active' && !club.viewerIsLeader && actorHasTier1Benefits(viewerMemberId)) {
+          const base = `/clubs/${encodeURIComponent(clubKey)}`;
+          const report = clubMemberReports.findByClubAndMember.get(row.club_id, viewerMemberId) as
+            | { status: string; reported_at: string } | undefined;
+          if (report?.status === 'standing') {
+            club.reportedOn = formatDateDisplay(report.reported_at);
+            club.withdrawReportHref = `${base}/report/withdraw`;
+          } else {
+            club.reportHref = `${base}/report`;
+          }
+        }
       }
 
       return {
@@ -2661,8 +2734,12 @@ export class ClubService {
     const storedRegion = regionResolution.status === 'ok' ? regionResolution.region : null;
 
     // A typed hashtag folds by the one rule, like the default made from the city,
-    // and every check below judges the folded form.
-    const typedSlug = input.slug.trim();
+    // and every check below judges the folded form. The field already shows
+    // `#club_`, so a whole hashtag pasted into it loses that prefix rather than
+    // storing it twice; the fold notice below compares against the raw value,
+    // so the creator sees the removal before anything is saved.
+    const rawSlug = input.slug.trim();
+    const typedSlug = stripStandardPrefix(rawSlug, 'club');
     // A typed hashtag is judged by the shared slug rules (letters with no a to z
     // form are refused, then the length bounds); one made from the city by the
     // checks below.
@@ -2763,7 +2840,7 @@ export class ClubService {
     // Last before creating: every refusal and the near-match prompt have had
     // their say, so the creator is never asked to confirm a hashtag the next
     // submit would refuse. Capitals alone are lowered silently, as they always were.
-    if (typedSlug && slug !== typedSlug.toLowerCase()) {
+    if (typedSlug && slug !== rawSlug.toLowerCase()) {
       return { branch: 'slug_folded', slug };
     }
 
@@ -3079,6 +3156,108 @@ export class ClubService {
     });
 
     return { branch: 'left' };
+  }
+
+  /**
+   * A member's report, from the club's own page, that the club is no longer
+   * active. Open to a member with Tier 1 benefits who is not one of its
+   * co-leaders (a co-leader makes the club inactive directly), on an active
+   * club only: an inactive club already says so on its page.
+   *
+   * A report never changes the club. It reaches an administrator through the
+   * cleanup queue, and only when the club's own record leaves room for doubt;
+   * it is never read by the rules that make clubs inactive in bulk. Where the
+   * club has shown a sign of life from anyone else within the last year, the
+   * member is shown that first and asked to confirm, and a confirmed report is
+   * kept but held until the activity ages out.
+   *
+   * One report per member per club: reporting again refiles it with the new
+   * note. A resubmission carrying the note already on file is the same report
+   * submitted twice, answered as the first one was without spending a
+   * rate-limit slot.
+   */
+  reportClubInactive(
+    actorMemberId: string,
+    clubId: string,
+    opts: { note?: string | null; confirmed?: boolean } = {},
+  ):
+    | { branch: 'reported' }
+    | { branch: 'own_repeat' }
+    | { branch: 'not_offered' }
+    | { branch: 'needs_confirmation'; clubName: string } {
+    const club = clubs.findById.get(clubId) as { club_id: string; name: string; status: string } | undefined;
+    if (!club || club.status !== 'active') {
+      throw new NotFoundError('Club not found.');
+    }
+    if (!actorHasTier1Benefits(actorMemberId)) {
+      throw new ForbiddenError('Reporting a club is a Tier 1 benefit.');
+    }
+    // A co-leader makes the club inactive directly, so their page offers no
+    // report. One can still arrive from a page loaded before they became a
+    // co-leader; it files nothing and returns them to the club page, which
+    // now shows them the co-leader's controls.
+    if (clubLeaders.memberInClubLeadership.get(clubId, actorMemberId)) {
+      return { branch: 'not_offered' };
+    }
+    const note = cleanReportNote(opts.note);
+
+    const existing = clubMemberReports.findByClubAndMember.get(clubId, actorMemberId) as
+      | { id: string; status: string; note_text: string | null } | undefined;
+    if (existing?.status === 'standing' && existing.note_text === note) {
+      return { branch: 'own_repeat' };
+    }
+
+    if (!opts.confirmed) {
+      const sign = clubMemberReports.latestOtherSignForClub.get(clubId, actorMemberId) as
+        { latest_sign_at: string };
+      if (sign.latest_sign_at >= clubReportRecentCutoff()) {
+        return { branch: 'needs_confirmation', clubName: club.name };
+      }
+    }
+
+    const max = readIntConfig('club_report_rate_limit_per_hour', 10);
+    const rl = rateLimitHit(`club-report:${actorMemberId}`, max, 60);
+    if (!rl.allowed) {
+      throw new RateLimitedError(
+        `Too many reports. Try again in ${rl.retryAfterSeconds} seconds.`,
+        rl.retryAfterSeconds,
+      );
+    }
+
+    // No audit row: the report table is the record of the member's act, and
+    // an audit row on the club would read as the member acting on the club,
+    // which the quiet-club rule counts as a sign of life.
+    transaction(() => {
+      const now = new Date().toISOString();
+      if (existing) {
+        clubMemberReports.refileReport.run(now, note, now, actorMemberId, existing.id);
+      } else {
+        clubMemberReports.insertReport.run(
+          `cmr_${randomUUID().replace(/-/g, '').slice(0, 24)}`, now, actorMemberId, now, actorMemberId,
+          clubId, actorMemberId, now, note,
+        );
+      }
+    });
+    return { branch: 'reported' };
+  }
+
+  /**
+   * Withdraw the member's standing report on a club. A withdrawal already made
+   * is the member's own repeat; with no report standing and none withdrawn,
+   * there is nothing to take back.
+   */
+  withdrawClubReport(
+    actorMemberId: string,
+    clubId: string,
+  ): { branch: 'withdrawn' } | { branch: 'own_repeat' } | { branch: 'not_reported' } {
+    const existing = clubMemberReports.findByClubAndMember.get(clubId, actorMemberId) as
+      | { id: string; status: string } | undefined;
+    if (!existing) return { branch: 'not_reported' };
+    if (existing.status === 'withdrawn') return { branch: 'own_repeat' };
+    if (existing.status !== 'standing') return { branch: 'not_reported' };
+    const now = new Date().toISOString();
+    clubMemberReports.withdrawReport.run(now, actorMemberId, existing.id);
+    return { branch: 'withdrawn' };
   }
 
   /**
@@ -3816,18 +3995,15 @@ export class ClubService {
     | { branch: 'updated'; newClubKey: string; oldTag: string; newTag: string }
     | { branch: 'not_found' }
     | { branch: 'tag_conflict' }
-    | { branch: 'invalid_format' }
-    | { branch: 'too_long' } {
-    const normalized = slugifyForTag(newSlug);
-    if (!normalized || normalized.length < 2) {
-      return { branch: 'invalid_format' };
-    }
+    | { branch: 'invalid_slug'; message: string } {
+    // The same rules creation holds a typed hashtag to: the shown `#club_` is
+    // not stored twice, then the shared fold, script and length checks.
+    const check = checkTypedSlug(stripStandardPrefix(newSlug, 'club'), 'club');
+    if (!check.ok) return { branch: 'invalid_slug', message: check.message };
+    const normalized = check.slug;
 
     const tagNormalized = `#club_${normalized}`;
     const tagDisplay = `#club_${normalized}`;
-    if (tagNormalized.length > 100) {
-      return { branch: 'too_long' };
-    }
 
     const existing = mediaTags.findTagByNormalized.get(tagNormalized) as { id: string } | undefined;
     const club = clubs.findByIdWithHashtag.get(clubId) as

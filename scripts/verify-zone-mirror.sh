@@ -470,9 +470,8 @@ while IFS=$'\t' read -r name rtype; do
   answer="$(query "$name" "$rtype")" || answer="__UNREADABLE__"
 
   # A lookup that could not complete is not an empty answer, and must never be
-  # compared as one. Three shapes of failure, and only the first was recognised
-  # before: dig reports a timeout as a comment line rather than as a non-zero
-  # exit; a REFUSED or SERVFAIL answer exits zero with an empty answer section,
+  # compared as one. Three shapes of failure: dig reports a timeout as a comment
+  # line rather than as a non-zero exit; a REFUSED or SERVFAIL answer exits zero with an empty answer section,
   # which is indistinguishable from "this name holds nothing" unless the status
   # is read; and a response carrying no status at all is not an answer either.
   #
@@ -547,8 +546,9 @@ while IFS=$'\t' read -r name rtype; do
     fi
   fi
 
-  # www answers only its own type in the mirror, by design.
-  if [[ "$name" == "www.${APEX}" && "$rtype" != "A" && "$rtype" != "AAAA" ]]; then
+  # www answers only its own type in the mirror, by design: the legacy CNAME is
+  # the one departure, and any other www type still has to match.
+  if [[ "$name" == "www.${APEX}" && "$rtype" == "CNAME" ]]; then
     expected=$((expected + 1))
     add_line "EXPECTED  ${name} ${rtype}  www is an address alias in the mirror and answers only its own type"
     continue
@@ -698,13 +698,19 @@ ENTS="$(
 recursive_query() {
   "$DIG_BIN" +noall +comments +answer +tries=3 +time=3 "@$1" "$2" "$3" 2>&1
 }
-# Whether the public resolvers already reach Route 53: the apex nameserver set
-# they hand out names the zone's own awsdns servers only from the move onward.
-RESOLVERS_ON_ROUTE53=0
-apex_ns_public="$(recursive_query "${PUBLIC_RESOLVERS[0]}" "$APEX" NS)" || apex_ns_public=""
-if grep -qi 'awsdns' <<< "$apex_ns_public"; then
-  RESOLVERS_ON_ROUTE53=1
-fi
+# Whether each public resolver already reaches Route 53: the apex nameserver set
+# it hands out names the zone's own awsdns servers only from the move onward.
+# Asked of each resolver, because their caches expire independently; one that
+# still reads the legacy zone proves nothing about the mirror.
+declare -A RESOLVER_ON_ROUTE53=()
+for resolver in "${PUBLIC_RESOLVERS[@]}"; do
+  RESOLVER_ON_ROUTE53[$resolver]=0
+  apex_ns_public="$(recursive_query "$resolver" "$APEX" NS)" || apex_ns_public=""
+  if grep -qi 'awsdns' <<< "$apex_ns_public"; then
+    RESOLVER_ON_ROUTE53[$resolver]=1
+  fi
+done
+unproved=0
 if [[ -n "$ENTS" ]]; then
   add_line ""
   while IFS= read -r ent; do
@@ -745,8 +751,9 @@ if [[ -n "$ENTS" ]]; then
             | awk -F'\t' -v t="$rtype" 'NF >= 5 && toupper($4) == t { value = $5; for (i = 6; i <= NF; i++) value = value " " $i; print value }' \
             | normalise_values "$rtype" | tr '\n' '; '
         )"
-        if [[ "$r_served" == "$want" ]] && (( ! RESOLVERS_ON_ROUTE53 )); then
-          add_line "UNPROVED  ${name} ${rtype} through ${resolver}: the resolvers still read the legacy zone, so this compares it with its own capture"
+        if [[ "$r_served" == "$want" ]] && (( ! RESOLVER_ON_ROUTE53[$resolver] )); then
+          unproved=$((unproved + 1))
+          add_line "UNPROVED  ${name} ${rtype} through ${resolver}: this resolver still reads the legacy zone, so this compares it with its own capture"
         elif [[ "$r_served" == "$want" ]]; then
           add_line "CHECKED   ${name} ${rtype} through ${resolver} answers the captured value"
         else
@@ -819,4 +826,8 @@ if (( mirror_only > 0 )); then
   exit 1
 fi
 
-echo "[zone-mirror] pass (${identical} identical in value, ${expected} expected departures, none served here only)"
+if (( unproved > 0 )); then
+  echo "[zone-mirror] pass (${identical} identical in value, ${expected} expected departures, none served here only), ${unproved} public-resolver read(s) UNPROVED: re-run after convergence plus 25 hours"
+else
+  echo "[zone-mirror] pass (${identical} identical in value, ${expected} expected departures, none served here only)"
+fi

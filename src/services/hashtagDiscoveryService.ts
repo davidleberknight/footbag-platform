@@ -22,7 +22,9 @@
  *     owns the browse page view-model that carries it.
  *   - The /media/browse href for a single tag, shared with mediaService so one
  *     builder fixes every hashtag destination on the site.
- *   - Tag prefix suggest (autocomplete)
+ *   - Tag prefix suggest (autocomplete), the did-you-mean offer for a freeform
+ *     hashtag, and the check of whether a typed event or club hashtag belongs
+ *     to a public event or open club, with the nearest one offered if not
  *   - Member-context tag suggestions (current club affiliations, and the
  *     member's own recent events: placed in, registered for or organized,
  *     inside the recent-events window)
@@ -65,6 +67,10 @@ const BROWSE_POPULAR_LIMIT = 30;
 const SUGGEST_PREFIX_MAX_LENGTH = 100;
 // The shortest typed term the event-and-club word search runs for.
 const WORD_MATCH_MIN_LENGTH = 3;
+// Rows read when checking whether a typed standard hashtag is held. The match
+// is on the hashtag itself, so only hashtags that contain it come back; the
+// bound is generous for a hashtag that is the start of many others.
+const STANDARD_TAG_CHECK_READ_LIMIT = 200;
 /** How many event hashtags the recency highlight carries. */
 const BROWSE_HIGHLIGHT_EVENT_LIMIT = 12;
 /** How many popular tags a member's upload and edit forms suggest. */
@@ -423,6 +429,24 @@ export const hashtagDiscoveryService = {
       });
       return hit && hit.tag_normalized !== `#${body}` ? wordMatchToSuggestion(hit) : null;
     });
+  },
+
+  /**
+   * Whether a typed event or club hashtag belongs to a public event or open
+   * club, so a member who mistypes one learns before saving that their media
+   * would not reach that gallery. When none holds it, the one a word match
+   * finds is offered, as `didYouMean` offers it for a freeform hashtag. Null for
+   * a hashtag that does not start with `event_` or `club_`. It only informs:
+   * an unheld hashtag is still the member's to keep.
+   */
+  checkStandardTag(typed: string): { held: boolean; suggestion: TagSuggestion | null } | null {
+    const body = slugifyForTag(typed.trim().replace(/^#+/, ''));
+    if (!/^(event|club)_[a-z0-9]/.test(body) || body.length > SUGGEST_PREFIX_MAX_LENGTH) return null;
+    const held = runSqliteRead('hashtagDiscoveryService.checkStandardTag', () =>
+      matchStandardTagsByWord(body.replace(/_/g, ' '), STANDARD_TAG_CHECK_READ_LIMIT)
+        .some((r) => r.tag_normalized === `#${body}`));
+    if (held) return { held: true, suggestion: null };
+    return { held: false, suggestion: hashtagDiscoveryService.didYouMean(body.replace(/^(event|club)_/, '')) };
   },
 
   getTagSuggestionsForMember(

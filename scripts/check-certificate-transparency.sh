@@ -134,7 +134,7 @@ add_line ""
 # failure of the run: an empty answer and an unreachable log look identical
 # otherwise, and the second must never be reported as the first.
 RAW=""
-if ! RAW="$("$CURL_BIN" -sS --max-time 60 \
+if ! RAW="$("$CURL_BIN" -sS --fail --max-time 60 \
   -H 'Accept: application/json' \
   "https://crt.sh/?q=%25.${DOMAIN}&output=json" 2>/dev/null)"; then
   echo "FAIL: could not read the certificate logs for ${DOMAIN}." >&2
@@ -204,7 +204,7 @@ while IFS=$'\t' read -r name verdict detail; do
   done
   if (( match == 1 )); then
     expected=$((expected + 1))
-    add_line "EXPECTED    ${name}"
+    add_line "EXPECTED    ${name}  ${detail}"
   elif [[ "$verdict" == "historical" ]]; then
     historical=$((historical + 1))
     add_line "HISTORICAL  ${name}  ${detail}; not in the served set, reported as evidence"

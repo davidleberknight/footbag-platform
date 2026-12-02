@@ -96,6 +96,11 @@
     // A field where a member applies tags asks the suggestions to leave out the
     // tags only the platform applies.
     if (original.hasAttribute('data-tag-entry')) container.setAttribute('data-tag-entry', '');
+    // What kind of hashtag field this is: 'tags' applies hashtags to media,
+    // so it refuses the ones only the platform applies and checks a typed event
+    // or club hashtag against the events and clubs that hold one.
+    var kind = original.getAttribute('data-hashtag-kind');
+    if (kind) container.setAttribute('data-hashtag-kind', kind);
 
     // The line that says what folding did, directly under the field.
     if (window.footbagFold) container.foldNote = window.footbagFold.attachNote(textInput, container);
@@ -247,6 +252,13 @@
     var token = tagBody(typed);
     if (token.length === 0) return false;
 
+    // The uploader and curator markers are added by the platform, so a media
+    // tag field refuses them as the server does, and the text stays in the box.
+    if (container.getAttribute('data-hashtag-kind') === 'tags' && isPlatformTag(token)) {
+      if (container.foldNote) container.foldNote.set('#by_ and #curated are added automatically, so you do not type them.');
+      return false;
+    }
+
     var existing = container.querySelectorAll('.tag-chip-input-chip');
     for (var i = 0; i < existing.length; i++) {
       if (existing[i].getAttribute('data-tag') === token) {
@@ -263,8 +275,41 @@
     showFoldNote(container, typed, token);
     textInput.value = '';
     hideDropdown(container.querySelector('.tag-chip-autocomplete'));
-    if (container.hasAttribute('data-tag-entry')) offerStandardTag(container, textInput, hidden, token, chip);
+    if (container.getAttribute('data-hashtag-kind') === 'tags' && /^(event|club)_/.test(token)) {
+      checkStandardTag(container, textInput, hidden, token, chip);
+    } else if (container.hasAttribute('data-tag-entry')) {
+      offerStandardTag(container, textInput, hidden, token, chip);
+    }
     return true;
+  }
+
+  // A tag only the platform applies: an uploader's #by_ or the curator's #curated.
+  function isPlatformTag(token) {
+    return token.indexOf('by_') === 0 || token === 'curated';
+  }
+
+  // A typed event or club hashtag that no public event or open club holds
+  // would not bring the item into any gallery, so the member is told, beside
+  // the nearest real one where a word match finds it. It only warns: the
+  // hashtag stays, since the member may mean it as their own.
+  function checkStandardTag(container, textInput, hidden, token, chip) {
+    var xhr = new XMLHttpRequest();
+    xhr.open('GET', '/tags/suggest?standard=' + encodeURIComponent(token));
+    xhr.setRequestHeader('Accept', 'application/json');
+    xhr.onload = function () {
+      if (xhr.status !== 200) return;
+      if (!container.contains(chip)) return;
+      var answer;
+      try { answer = JSON.parse(xhr.responseText); } catch (e) { return; }
+      if (!answer || answer.held) return;
+      var warn = document.createElement('p');
+      warn.className = 'form-hint';
+      warn.setAttribute('data-unheld-standard', token);
+      warn.textContent = 'No event or club has #' + token + ' yet. Check the spelling, or keep it as your own hashtag.';
+      container.parentNode.insertBefore(warn, container.nextSibling);
+      if (answer.suggestion) showSwapOffer(container, textInput, hidden, token, answer.suggestion);
+    };
+    xhr.send();
   }
 
   // A freeform hashtag whose words match a public event's or club's name gets
@@ -283,26 +328,31 @@
       var hit;
       try { hit = JSON.parse(xhr.responseText)[0]; } catch (e) { return; }
       if (!hit || !hit.normalized) return;
-      var box = document.createElement('p');
-      box.className = 'form-hint';
-      box.setAttribute('data-did-you-mean', token);
-      box.appendChild(document.createTextNode('Did you mean ' + hit.display + ' (' + hit.name + ')? '));
-      var use = document.createElement('button');
-      use.type = 'button';
-      use.className = 'btn btn-outline btn-sm';
-      use.textContent = 'Use It';
-      use.addEventListener('click', function () {
-        var chips = container.querySelectorAll('.tag-chip-input-chip');
-        for (var i = 0; i < chips.length; i++) {
-          if (chips[i].getAttribute('data-tag') === token) removeChip(container, chips[i], hidden);
-        }
-        commitTag(container, textInput, hidden, hit.normalized);
-        if (box.parentNode) box.parentNode.removeChild(box);
-      });
-      box.appendChild(use);
-      container.parentNode.insertBefore(box, container.nextSibling);
+      showSwapOffer(container, textInput, hidden, token, hit);
     };
     xhr.send();
+  }
+
+  // The one-click swap of a typed hashtag for the event's or club's own.
+  function showSwapOffer(container, textInput, hidden, token, hit) {
+    var box = document.createElement('p');
+    box.className = 'form-hint';
+    box.setAttribute('data-did-you-mean', token);
+    box.appendChild(document.createTextNode('Did you mean ' + hit.display + ' (' + hit.name + ')? '));
+    var use = document.createElement('button');
+    use.type = 'button';
+    use.className = 'btn btn-outline btn-sm';
+    use.textContent = 'Use It';
+    use.addEventListener('click', function () {
+      var chips = container.querySelectorAll('.tag-chip-input-chip');
+      for (var i = 0; i < chips.length; i++) {
+        if (chips[i].getAttribute('data-tag') === token) removeChip(container, chips[i], hidden);
+      }
+      commitTag(container, textInput, hidden, hit.normalized);
+      if (box.parentNode) box.parentNode.removeChild(box);
+    });
+    box.appendChild(use);
+    container.parentNode.insertBefore(box, container.nextSibling);
   }
 
   function addChip(container, textInput, hidden, token) {
@@ -328,9 +378,10 @@
   }
 
   function removeChip(container, chip, hidden) {
-    // An offer to swap this hashtag goes with it.
-    var offer = container.parentNode.querySelector('[data-did-you-mean="' + chip.getAttribute('data-tag') + '"]');
-    if (offer) offer.parentNode.removeChild(offer);
+    // An offer to swap this hashtag, and any warning about it, go with it.
+    var lines = container.parentNode.querySelectorAll(
+      '[data-did-you-mean="' + chip.getAttribute('data-tag') + '"], [data-unheld-standard="' + chip.getAttribute('data-tag') + '"]');
+    for (var j = 0; j < lines.length; j++) lines[j].parentNode.removeChild(lines[j]);
     chip.parentNode.removeChild(chip);
     syncHidden(container, hidden);
     // The line spoke of the last chip added; once chips change it is stale.

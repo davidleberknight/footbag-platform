@@ -628,14 +628,8 @@ export const adminClubService = {
     const result = clubService.updateClubHashtag(
       row.id, newSlug, administrator('preview', reason), { preview: true },
     );
-    if (result.branch === 'invalid_format') {
-      throw new ValidationError(
-        'A hashtag is at least two characters of letters, digits or underscores. '
-        + "The '#club_' in front of it belongs to the platform and is not typed here.",
-      );
-    }
-    if (result.branch === 'too_long') {
-      throw new ValidationError('The hashtag is too long. Including #club_, it must be 100 characters or fewer.');
+    if (result.branch === 'invalid_slug') {
+      throw new ValidationError(result.message);
     }
     if (result.branch === 'tag_conflict') {
       throw new ValidationError('Another tag already holds that hashtag.');

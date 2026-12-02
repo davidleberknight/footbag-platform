@@ -107,8 +107,9 @@
       <form method="POST" action="{{content.slugAction}}" class="form-block">
         <div class="form-field">
           <label for="slug">Profile URL</label>
-          <input type="text" id="slug" name="slug" value="{{content.form.slug}}" maxlength="70" required />
+          <input type="text" id="slug" name="slug" value="{{content.form.slug}}" maxlength="70" required data-hashtag-kind="profile" />
           {{#if content.fieldErrors.slug.slug}}<p class="form-field-error" role="alert">{{content.fieldErrors.slug.slug}}</p>{{/if}}
+          {{> hashtag-slug-help}}
         </div>
         <div class="form-field">
           <label for="slug_reason">Reason (required)</label>

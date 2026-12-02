@@ -48,6 +48,32 @@
   dateInput.addEventListener('change', refresh);
   dateInput.addEventListener('input', refresh);
 
+  // A whole hashtag pasted into the field loses its #event_ and year
+  // (hashtag-field.js), as the server drops them, and the line under the field
+  // says so, naming the first day's year when the pasted one differs. Returns
+  // whether the field was changed.
+  var field = window.footbagHashtagField;
+  var note = fold && field ? fold.attachNote(slugInput, slugInput.parentNode) : null;
+  function removePrefix() {
+    if (!note) return false;
+    var line = field.removePastedPrefix(slugInput, 'event', year());
+    if (line) note.set(line); else note.clear();
+    return line !== '';
+  }
+  slugInput.addEventListener('blur', removePrefix);
+
+  // Enter submits without leaving the field, so the removal happens here too:
+  // the creator sees the result and submits again.
+  var form = slugInput.closest('form');
+  if (form) {
+    form.addEventListener('submit', function (e) {
+      if (removePrefix()) {
+        e.preventDefault();
+        slugInput.focus();
+      }
+    });
+  }
+
   refresh();
   if (fold) fold.ready.then(function (ok) { if (ok) refresh(); });
 })();

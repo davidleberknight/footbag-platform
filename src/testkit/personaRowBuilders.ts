@@ -677,16 +677,19 @@ export interface ClubLeaderOverrides {
   id?: string;
   club_id: string;   // required — FK to clubs(id)
   member_id: string; // required — FK to members(id)
+  /** When they became a co-leader; now by default. An older one is no recent sign of life. */
+  created_at?: string;
 }
 
 export function insertClubLeader(db: BetterSqlite3.Database, o: ClubLeaderOverrides): string {
   const id = o.id ?? `cl-test-${uid()}`;
+  const at = o.created_at ?? nowIso();
   db.prepare(`
     INSERT INTO club_leaders (
       id, created_at, created_by, updated_at, updated_by, version,
       club_id, member_id, role, added_at
     ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
-  `).run(id, nowIso(), SYS, nowIso(), SYS, o.club_id, o.member_id, 'co-leader', nowIso());
+  `).run(id, at, SYS, at, SYS, o.club_id, o.member_id, 'co-leader', at);
   return id;
 }
 
@@ -697,6 +700,8 @@ export interface MemberClubAffiliationOverrides {
   is_current?: 0 | 1;
   is_primary?: 0 | 1;
   source?: 'legacy_claim' | 'admin' | 'member_self_service';
+  /** When the member joined; now by default. An older join is no recent sign of life. */
+  created_at?: string;
 }
 
 export function insertMemberClubAffiliation(
@@ -706,17 +711,45 @@ export function insertMemberClubAffiliation(
   o: MemberClubAffiliationOverrides = {},
 ): string {
   const id = o.id ?? `mca-test-${uid()}`;
+  const at = o.created_at ?? nowIso();
   db.prepare(`
     INSERT INTO member_club_affiliations (
       id, created_at, created_by, updated_at, updated_by, version,
       member_id, club_id, is_current, is_primary, source
     ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)
   `).run(
-    id, nowIso(), SYS, nowIso(), SYS,
+    id, at, SYS, at, SYS,
     memberId, clubId,
     o.is_current ?? 1,
     o.is_primary ?? 0,
     o.source ?? 'member_self_service',
+  );
+  return id;
+}
+
+// ── Member report that a club is no longer active ─────────────────────────────
+
+export interface ClubMemberReportOverrides {
+  id?: string;
+  club_id: string;   // required — FK to clubs(id)
+  member_id: string; // required — FK to members(id)
+  status?: 'standing' | 'withdrawn' | 'dismissed';
+  /** When the report was filed; now by default. */
+  reported_at?: string;
+  note_text?: string | null;
+}
+
+export function insertClubMemberReport(db: BetterSqlite3.Database, o: ClubMemberReportOverrides): string {
+  const id = o.id ?? `cmr-test-${uid()}`;
+  const at = o.reported_at ?? nowIso();
+  db.prepare(`
+    INSERT INTO club_member_reports (
+      id, created_at, created_by, updated_at, updated_by, version,
+      club_id, member_id, status, reported_at, note_text
+    ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)
+  `).run(
+    id, at, o.member_id, at, o.member_id,
+    o.club_id, o.member_id, o.status ?? 'standing', at, o.note_text ?? null,
   );
   return id;
 }

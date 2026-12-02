@@ -142,6 +142,7 @@ export const MEMBER_REFERENCE_TEARDOWN: Readonly<Record<string, string>> = {
   'club_cleanup_resolutions.parked_by_member_id': 'reference cleared',
   'club_insight_notes.member_id': 'deleted',
   'club_leaders.member_id': 'deleted',
+  'club_member_reports.member_id': 'deleted',
   'club_viability_signals.member_id': 'deleted',
   'email_archives.sender_member_id': 'deleted',
   'event_organizers.member_id': 'deleted',
@@ -627,6 +628,7 @@ export function refreshAllPersonas(
     // Insight notes are member-authored and club-keyed exactly like the signals
     // above, so both foreign keys would block the member and club deletes.
     delIn2('club_insight_notes', 'member_id', memberIds, 'club_id', clubIds);
+    delIn2('club_member_reports', 'member_id', memberIds, 'club_id', clubIds);
     delIn2('club_leaders', 'member_id', memberIds, 'club_id', clubIds);
     delIn('club_cleanup_resolutions', 'club_id', clubIds);
     // Candidate-keyed park rows must go before the candidate delete below; the

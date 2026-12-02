@@ -26,8 +26,9 @@
 
     <div class="tag-filter-field">
       <label class="tag-filter-field-label" for="tag-filter-include">Show media with these hashtags</label>
-      <input type="text" id="tag-filter-include" name="tag" value="{{filter.includeText}}" data-tag-chips class="browse-search-input" placeholder="e.g. #butterfly #clipper" aria-describedby="tag-filter-include-hint">
+      <input type="text" id="tag-filter-include" name="tag" value="{{filter.includeText}}" data-tag-chips data-hashtag-kind="filter" class="browse-search-input" placeholder="e.g. #butterfly #clipper" aria-describedby="tag-filter-include-hint">
       <p id="tag-filter-include-hint" class="tag-filter-hint">Type a hashtag and press Enter or type # to start the next, remove one with ✕, or pick a suggestion below.</p>
+      {{> hashtag-slug-help}}
     </div>
 
     <div class="tag-filter-actions">
@@ -52,7 +53,7 @@
       <summary class="tag-filter-more-summary">More filter options</summary>
       <div class="tag-filter-field tag-filter-field--exclude">
         <label class="tag-filter-field-label" for="tag-filter-exclude">Hide media with these hashtags</label>
-        <input type="text" id="tag-filter-exclude" name="exclude" value="{{filter.excludeText}}" data-tag-chips class="browse-search-input" placeholder="e.g. tutorial">
+        <input type="text" id="tag-filter-exclude" name="exclude" value="{{filter.excludeText}}" data-tag-chips data-hashtag-kind="filter" class="browse-search-input" placeholder="e.g. tutorial">
         <p class="tag-filter-hint">Nothing changes until you apply.</p>
       </div>
     </details>

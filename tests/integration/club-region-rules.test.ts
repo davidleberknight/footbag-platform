@@ -59,7 +59,9 @@ function createInput(over: Record<string, unknown> = {}): Parameters<typeof svc.
     city: 'Boulder',
     region: 'Colorado',
     country: 'United States',
-    slug: `club_${nextId('s').replace(/-/g, '_')}`,
+    // Not starting with `club_`: the field already shows that prefix, so a typed
+    // one is removed and shown back before anything is created.
+    slug: `region_${nextId('s').replace(/-/g, '_')}`,
     confirmNearMatches: true,
     ...over,
   } as Parameters<typeof svc.createClub>[1];

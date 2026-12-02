@@ -1,8 +1,8 @@
 import { Request, Response, NextFunction } from 'express';
 import { clubService, COLEAD_CAP_VOLUNTEER_REFUSAL, NO_LEADER_JOIN_REFUSAL } from '../services/clubService';
 import { locationPickers } from '../services/memberService';
-import { ValidationError } from '../services/serviceErrors';
-import { handleControllerError, renderImageWorkerUnavailable, renderInvalidRequest, renderNotFound } from '../lib/controllerErrors';
+import { ForbiddenError, RateLimitedError, ValidationError } from '../services/serviceErrors';
+import { handleControllerError, renderForbidden, renderImageWorkerUnavailable, renderInvalidRequest, renderNotFound, renderRateLimited } from '../lib/controllerErrors';
 import { COVER_PHOTO_MISSING_MESSAGE, coverNoteAfterCreate, readCoverForm, type CoverForm } from '../lib/coverPhotoForm';
 import { isAdminCaller } from '../lib/routeOwnership';
 import { ImageProcessingError } from '../adapters/imageProcessingAdapter';
@@ -41,6 +41,11 @@ function keptEditValues(fields: z.output<typeof contentEditForm>): Record<string
 // The confirm screens' buttons, and the primary-club switch.
 const confirmForm = z.object({ confirmed: formOptionalText('The confirmation') });
 const makePrimaryForm = z.object({ club_key: formOptionalText('The club') });
+// A member's report that the club is no longer active, and its confirm step.
+const reportForm = z.object({
+  note: formOptionalText('Note for the administrators'),
+  confirmed: formOptionalText('The confirmation'),
+});
 import { writeFlash, readFlash, clearFlash } from '../lib/flashCookie';
 import { FLASH_KIND } from '../lib/flashCookie';
 import { redirectWithOutcome, type ActionEnding } from '../lib/actionOutcome';
@@ -388,6 +393,82 @@ export const clubController = {
         to: `/members/${encodeURIComponent(req.user!.slug)}`,
         ending,
         text,
+      });
+    } catch (err) {
+      handleControllerError(err, res, next, 'clubs controller');
+    }
+  },
+
+  /** POST /clubs/:key/report: report the club as no longer active. */
+  postReport(req: Request, res: Response, next: NextFunction): void {
+    try {
+      const parsed = parseFormBody(reportForm, req.body);
+      if (!parsed.ok) { renderInvalidRequest(res, { title: parsed.message }); return; }
+      const clubKey = req.params.key;
+      const clubHref = `/clubs/${encodeURIComponent(clubKey)}`;
+      const clubId = clubService.resolveClubIdByKey(clubKey);
+      let result: ReturnType<typeof clubService.reportClubInactive>;
+      try {
+        result = clubService.reportClubInactive(req.user!.userId, clubId, {
+          note: parsed.data.note ?? null,
+          confirmed: parsed.data.confirmed === '1',
+        });
+      } catch (err) {
+        if (err instanceof RateLimitedError) {
+          res.set('Retry-After', String(err.retryAfterSeconds));
+          renderRateLimited(res, { title: 'Too Many Attempts', detail: 'You have sent too many reports. Try again later.' });
+          return;
+        }
+        if (err instanceof ValidationError) {
+          redirectWithOutcome(req, res, { flash: FLASH_KIND.CLUB_ACTION, to: clubHref, ending: 'refused', text: err.message });
+          return;
+        }
+        if (err instanceof ForbiddenError) { renderForbidden(res); return; }
+        throw err;
+      }
+
+      if (result.branch === 'needs_confirmation') {
+        res.render('clubs/report-confirm', {
+          seo: { title: 'Are You Sure?' },
+          page: { sectionKey: 'clubs', pageKey: 'clubs_report_confirm', title: 'Are You Sure?' },
+          clubName: result.clubName,
+          note: parsed.data.note ?? '',
+          reportHref: `${clubHref}/report`,
+          cancelHref: clubHref,
+        });
+        return;
+      }
+      if (result.branch === 'not_offered') {
+        res.redirect(303, clubHref);
+        return;
+      }
+      redirectWithOutcome(req, res, {
+        flash: FLASH_KIND.CLUB_ACTION,
+        to: clubHref,
+        ending: result.branch === 'reported' ? 'advance' : 'own_repeat',
+        text: 'Thanks. Your report has been recorded.',
+      });
+    } catch (err) {
+      handleControllerError(err, res, next, 'clubs controller');
+    }
+  },
+
+  /** POST /clubs/:key/report/withdraw: take back the member's standing report. */
+  postWithdrawReport(req: Request, res: Response, next: NextFunction): void {
+    try {
+      const clubKey = req.params.key;
+      const clubId = clubService.resolveClubIdByKey(clubKey);
+      const result = clubService.withdrawClubReport(req.user!.userId, clubId);
+      const endings: Record<typeof result.branch, ActionEnding> = {
+        withdrawn: 'advance',
+        own_repeat: 'own_repeat',
+        not_reported: 'already_held',
+      };
+      redirectWithOutcome(req, res, {
+        flash: FLASH_KIND.CLUB_ACTION,
+        to: `/clubs/${encodeURIComponent(clubKey)}`,
+        ending: endings[result.branch],
+        text: 'Your report has been withdrawn.',
       });
     } catch (err) {
       handleControllerError(err, res, next, 'clubs controller');

@@ -117,9 +117,10 @@
             name="slug"
             value="{{club.slug}}"
             minlength="2"
+            data-hashtag-kind="club"
           />
         </div>
-        <small class="form-hint">This is your club's permanent hashtag and the address of its page on this site. It cannot be changed after the club is created. Use lowercase letters, digits and single underscores. Leave it blank to use your city name.</small>
+        <small class="form-hint">This is your club's permanent hashtag and the address of its page on this site. #club_ is fixed. The rest is made from your city, and you can change it to the club's own name using only the letters a to z, digits and underscores. It cannot be changed after the club is created.</small>
         {{> hashtag-slug-help}}
         {{#if fieldErrors.slug}}
           <p class="form-field-error" role="alert">{{fieldErrors.slug}}</p>
@@ -142,4 +143,5 @@
 </div>
 
 {{> fold-token-script}}
+<script src="{{{asset 'js/hashtag-field.js'}}}" defer></script>
 <script src="{{{asset 'js/club-create.js'}}}" defer></script>

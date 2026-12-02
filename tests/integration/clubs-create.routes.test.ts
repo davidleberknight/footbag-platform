@@ -433,6 +433,39 @@ describe('POST /clubs/create', () => {
     expect(made.n).toBe(1);
   });
 
+  // Defect caught: a creator who pastes the whole hashtag into the field that
+  // already shows #club_ gets a club permanently tagged #club_club_..., an
+  // address nobody would type.
+  it('drops a pasted #club_ rather than storing it twice, showing the result first', async () => {
+    const name = 'Pasted Prefix Kickers';
+    const creator = 'cc-pasted-prefix';
+    const seedDb = new BetterSqlite3(dbPath);
+    seedDb.pragma('foreign_keys = ON');
+    createMemberAtTier(seedDb, { id: creator, slug: 'cc_pasted_prefix', tier: 'tier1' });
+    completeOnboarding(seedDb, creator);
+    seedDb.close();
+    const first = await request(createApp())
+      .post('/clubs/create')
+      .set('Cookie', authCookie(creator))
+      .set('Content-Type', 'application/x-www-form-urlencoded')
+      .send(formData({ slug: '#club_pasted_kick', name }));
+    expect(first.status).toBe(422);
+    const offered = /name="slug"[^>]*value="([^"]*)"/.exec(first.text)?.[1]
+      ?? /value="([^"]*)"[^>]*name="slug"/.exec(first.text)?.[1];
+    expect(offered).toBe('pasted_kick');
+    const second = await request(createApp())
+      .post('/clubs/create')
+      .set('Cookie', authCookie(creator))
+      .set('Content-Type', 'application/x-www-form-urlencoded')
+      .send(formData({ slug: offered!, name }));
+    expect(second.status).toBe(303);
+    const db = new BetterSqlite3(dbPath, { readonly: true });
+    const tags = db.prepare("SELECT tag_normalized FROM tags WHERE tag_normalized LIKE '#club_%pasted_kick'")
+      .all() as { tag_normalized: string }[];
+    db.close();
+    expect(tags.map((t) => t.tag_normalized)).toEqual(['#club_pasted_kick']);
+  });
+
   // A letter with no a to z form is refused, never dropped.
   it('refuses a typed hashtag holding a letter with no Latin form', async () => {
     const res = await request(createApp())

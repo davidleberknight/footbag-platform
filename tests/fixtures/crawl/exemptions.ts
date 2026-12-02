@@ -229,8 +229,10 @@ export const ROUTE_EXEMPTIONS: readonly RouteExemption[] = [
     + 'media, notation candidate, net team, past event, recurring donation, '
     + 'organizer task, archive configuration, claimable record, second club for the persona, '
     + 'club the cleanup rules would demote, club quiet for two years, admin club or event search '
-    + 'result, bounced address, or event or club cover photo).', [
+    + 'result, bounced address, event or club cover photo, or standing report that a club is no '
+    + 'longer active).', [
       'POST /events/:eventKey/cover-photo/remove', 'POST /clubs/:key/cover-photo/remove',
+      'POST /clubs/:key/report/withdraw',
       'GET /events/:eventKey/results/exception', 'POST /events/:eventKey/results/exception',
       'POST /admin/work-queue/:id/results-exception/grant', 'POST /admin/work-queue/:id/results-exception/decline',
       'GET /admin/clubs/:clubId',

@@ -318,3 +318,98 @@ describe('tag-chips.js standard-hashtag offer', () => {
     expect(document.querySelector('[data-did-you-mean="worlds"]')).not.toBeNull();
   });
 });
+
+describe('tag-chips.js in a field that applies hashtags to media', () => {
+  // Each request the script opens, with its address, answered by the case.
+  class AskedRequest {
+    static opened: AskedRequest[] = [];
+    url = '';
+    status = 0;
+    responseText = '';
+    onload: (() => void) | null = null;
+    open(_method: string, url: string): void { this.url = url; AskedRequest.opened.push(this); }
+    setRequestHeader(): void { /* headers are not under test */ }
+    send(): void { /* answered later by answer() */ }
+    answer(body: unknown): void {
+      this.status = 200;
+      this.responseText = JSON.stringify(body);
+      this.onload?.();
+    }
+  }
+
+  function mountTags(kind: string): Field {
+    document.body.innerHTML = `
+      <form><input type="text" id="tags" name="tags" value="" data-tag-chips data-tag-entry data-hashtag-kind="${kind}"></form>`;
+    // eslint-disable-next-line no-new-func
+    new Function(FOLD_SRC)();
+    (window as unknown as { footbagFold: { useTable(m: Record<string, string>): void } })
+      .footbagFold.useTable(TABLE.map);
+    // eslint-disable-next-line no-new-func
+    new Function(CHIPS_SRC)();
+    return {
+      text: document.getElementById('tags') as HTMLInputElement,
+      hidden: document.querySelector('input[type="hidden"][name="tags"]') as HTMLInputElement,
+      note: document.querySelector('[data-fold-note]') as HTMLElement,
+      chips: () => Array.from(document.querySelectorAll('.tag-chip-input-chip')).map((c) => c.getAttribute('data-tag') ?? ''),
+    };
+  }
+
+  beforeEach(() => {
+    AskedRequest.opened = [];
+    vi.stubGlobal('XMLHttpRequest', AskedRequest);
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  // Defect caught: a member types #by_ or #curated, sees a chip, and learns
+  // only on submit that the whole form was refused for it. A filter field,
+  // where those are ordinary hashtags to search by, must still take them.
+  it('refuses the platform-applied hashtags as typed, and only in a media tag field', () => {
+    const field = mountTags('tags');
+    for (const typed of ['#by_someone', '#Curated']) {
+      type(field, typed);
+      expect(field.chips(), typed).toEqual([]);
+      expect(field.text.value, typed).toBe(typed);
+      expect(field.note.textContent, typed).not.toBe('');
+    }
+    expect(field.hidden.value).toBe('');
+
+    const filter = mountTags('filter');
+    type(filter, '#curated');
+    expect(filter.chips()).toEqual(['curated']);
+  });
+
+  // Defect caught: a mistyped event hashtag silently becomes a new freeform
+  // tag, so the member's media never reaches the event's gallery.
+  it('warns of an event or club hashtag no event or club holds, keeps it, and offers the nearest', () => {
+    const field = mountTags('tags');
+    type(field, '#event_2026_wrolds');
+    expect(field.chips()).toEqual(['event_2026_wrolds']);
+    const [asked] = AskedRequest.opened;
+    expect(asked.url).toBe('/tags/suggest?standard=event_2026_wrolds');
+    asked.answer({
+      held: false,
+      suggestion: { normalized: '#event_2026_worlds', display: '#event_2026_worlds', name: 'Worlds 2026' },
+    });
+    expect(document.querySelector('[data-unheld-standard="event_2026_wrolds"]')).not.toBeNull();
+    expect(document.querySelector('[data-did-you-mean="event_2026_wrolds"]')).not.toBeNull();
+    expect(field.chips()).toEqual(['event_2026_wrolds']);
+
+    // Removing the hashtag takes its warning and offer with it.
+    const chip = document.querySelector('.tag-chip-input-chip[data-tag="event_2026_wrolds"]') as HTMLElement;
+    (chip.querySelector('.tag-chip-input-chip-remove') as HTMLButtonElement).click();
+    expect(document.querySelector('[data-unheld-standard]')).toBeNull();
+    expect(document.querySelector('[data-did-you-mean]')).toBeNull();
+  });
+
+  // Defect caught: a correct event hashtag is flagged as unknown, telling the
+  // member their right hashtag is wrong.
+  it('says nothing about an event hashtag an event holds', () => {
+    const field = mountTags('tags');
+    type(field, '#event_2026_worlds');
+    AskedRequest.opened[0].answer({ held: true, suggestion: null });
+    expect(document.querySelector('[data-unheld-standard]')).toBeNull();
+    expect(field.chips()).toEqual(['event_2026_worlds']);
+  });
+});

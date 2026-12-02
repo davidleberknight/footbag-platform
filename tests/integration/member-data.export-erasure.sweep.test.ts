@@ -125,6 +125,10 @@ const DECISIONS: Record<string, Decision> = {
     export: { exported: 'memberExport.clubLeadership' },
     erasure: { retained: 'leadership records stay attributed to the retained member row, which the purge anonymises' },
   },
+  'club_member_reports.member_id': {
+    export: { exported: 'memberExport.clubMemberReports' },
+    erasure: { cleared: 'clubMemberReports.clearNotesForMember', on: 'purge' },
+  },
   'club_viability_signals.member_id': { export: { exported: 'memberExport.clubViabilitySignals' }, erasure: { unruled: NO_ERASURE_RULE } },
   'email_archives.sender_member_id': {
     export: ACTOR.export,

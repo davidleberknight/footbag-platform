@@ -171,6 +171,22 @@
       {{/if}}
     </section>
     {{/if}}
+
+    {{#if content.club.reportHref}}
+    <form method="POST" action="{{content.club.reportHref}}" class="form-block mt-4" id="club-report-form">
+      <div class="form-field">
+        <label for="club_report_note">Note for the administrators (optional)</label>
+        <textarea id="club_report_note" name="note" rows="3" maxlength="500"></textarea>
+        <p class="form-hint">Administrators review every report. This page does not change unless an administrator makes the club inactive.</p>
+      </div>
+      <button type="submit" class="btn btn-outline">Report This Club as No Longer Active</button>
+    </form>
+    {{else if content.club.withdrawReportHref}}
+    <form method="POST" action="{{content.club.withdrawReportHref}}" class="form-block mt-4" id="club-report-withdraw-form">
+      <p>You reported this club as no longer active on {{content.club.reportedOn}}.</p>
+      <button type="submit" class="btn btn-outline">Withdraw My Report</button>
+    </form>
+    {{/if}}
     {{/if}}
 
     {{#if isMember}}

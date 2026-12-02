@@ -95,19 +95,20 @@ ALLOWED_ANYWHERE=(
 )
 # Accepted in one file only: "<address>|<path>", each a glob. Synthetic
 # fixtures on real mail providers, public club contacts, and addresses in
-# published text. The provider domains are written with one bracketed letter,
-# so this list never spells a personal mailbox address itself.
+# published text. Every domain here is written with one bracketed letter, so
+# this list never spells a mailbox address itself and the scan of this file
+# finds none of them.
 ALLOWED_IN_FILE=(
   'someone@gmail.[c]om|legacy_data/tests/test_extract_clubs.py'
   'first.last98@hotmail.[c]om|legacy_data/tests/test_extract_clubs.py'
   'a@hotmail.[c]om|legacy_data/tests/test_extract_clubs.py'
-  'info@frankfurtfootbag.de|legacy_data/tests/test_extract_clubs.py'
-  'info@milehigh.org|tests/integration/clubs-create.routes.test.ts'
-  'x@notfootbag.org|tests/integration/sesSenderCutover.script.test.ts'
-  'job@nag.cs.colorado.edu|src/content/jobsNotationArticle.ts'
-  'julie@footbag.org|ifpa/ArticlesOfIncorporation.md'
-  'brent@footbag.org|ifpa/ArticlesOfIncorporation.md'
-  'procrastan8r@footbag.org|legacy_data/event_results/1163784775.txt'
+  'info@[f]rankfurtfootbag.de|legacy_data/tests/test_extract_clubs.py'
+  'info@[m]ilehigh.org|tests/integration/clubs-create.routes.test.ts'
+  'x@[n]otfootbag.org|tests/integration/sesSenderCutover.script.test.ts'
+  'job@[n]ag.cs.colorado.edu|src/content/jobsNotationArticle.ts'
+  'julie@[f]ootbag.org|ifpa/ArticlesOfIncorporation.md'
+  'brent@[f]ootbag.org|ifpa/ArticlesOfIncorporation.md'
+  'procrastan8r@[f]ootbag.org|legacy_data/event_results/1163784775.txt'
 )
 
 placeholder_domain() {

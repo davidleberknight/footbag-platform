@@ -1,0 +1,24 @@
+{{! Confirm step for a report that a club is no longer active, shown when the club has recent activity }}
+
+<div class="hero hero-sm">
+  <div>
+    <h1>{{page.title}}</h1>
+  </div>
+</div>
+
+<div class="wrapper">
+  <section>
+
+    <p class="notice notice-warn" role="alert">{{clubName}} has shown activity on this site within the last year. Your report will be kept, and administrators will see it if the club goes a year without activity.</p>
+
+    <div class="form-actions">
+      <form method="POST" action="{{reportHref}}" class="inline-form">
+        <input type="hidden" name="note" value="{{note}}" />
+        <input type="hidden" name="confirmed" value="1" />
+        <button type="submit" class="btn btn-primary">Yes, Report It</button>
+      </form>
+      <a href="{{cancelHref}}" class="btn btn-outline">Cancel</a>
+    </div>
+
+  </section>
+</div>

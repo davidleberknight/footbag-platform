@@ -50,11 +50,12 @@
 
       <div class="form-field">
         <label for="curator-edit-tags">Hashtags</label>
-        <input type="text" id="curator-edit-tags" name="tags" value="{{content.media.tagsString}}">
+        <input type="text" id="curator-edit-tags" name="tags" value="{{content.media.tagsString}}" data-tag-chips data-tag-entry data-hashtag-kind="tags">
         {{#if content.fieldErrors.tags}}
           <p class="form-field-error" role="alert">{{content.fieldErrors.tags}}</p>
         {{/if}}
         <small class="form-hint">Start each hashtag with #; words without a # between them are one hashtag. Each is converted to the letters a to z, digits and underscores. A clip that names a trick carries exactly one of <code>#tutorial</code>, <code>#demo</code> or <code>#record</code>, which is what says what the clip is for.</small>
+        {{> hashtag-slug-help}}
       </div>
 
       <div class="form-field">
@@ -127,3 +128,5 @@
     {{/if}}
   {{/if}}
 </div>
+{{> fold-token-script}}
+<script src="{{{asset 'js/tag-chips.js'}}}" defer></script>

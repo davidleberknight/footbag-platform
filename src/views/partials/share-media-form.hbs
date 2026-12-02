@@ -151,7 +151,7 @@
     <div class="form-field">
       <label for="share-tags">Hashtags for everything in this share (optional):</label>
       <input id="share-tags" type="text" name="tags" value="{{c.formValues.tags}}"
-             placeholder="#freestyle #trick" data-tag-chips data-tag-entry data-share-tags>
+             placeholder="#freestyle #trick" data-tag-chips data-tag-entry data-share-tags data-hashtag-kind="tags">
       {{#if c.fieldErrors.tags}}
       <p class="form-field-error" role="alert">{{c.fieldErrors.tags}}</p>
       {{/if}}
@@ -261,8 +261,9 @@
       </div>
       <div class="form-field">
         <label for="share-gallery-exclude-tags">Exclude hashtags (optional):</label>
-        <input type="text" id="share-gallery-exclude-tags" name="galleryExcludeTags" value="{{c.formValues.galleryExcludeTags}}" placeholder="#tricks_of_the_trade">
+        <input type="text" id="share-gallery-exclude-tags" name="galleryExcludeTags" value="{{c.formValues.galleryExcludeTags}}" placeholder="#tricks_of_the_trade" data-tag-chips data-hashtag-kind="query">
         <small class="form-hint">An item carrying any of these hashtags is left out of the gallery.</small>
+        {{> hashtag-slug-help}}
         {{#if c.fieldErrors.galleryExcludeTags}}
         <p class="form-field-error" role="alert">{{c.fieldErrors.galleryExcludeTags}}</p>
         {{/if}}

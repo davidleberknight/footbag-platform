@@ -2689,6 +2689,10 @@ main fieldset > :not(:has(~ :not([type="hidden"]))) { margin-bottom: 0; }
   align-items: center;
   gap: var(--space-xs);
   font-size: 0.9rem;
+  /* A long option label must not push the field past a phone's width: the
+     label stays within its row and the select inside it may shrink. */
+  max-width: 100%;
+  min-width: 0;
 }
 .cleanup-group {
   margin-top: var(--space-md);
@@ -2701,6 +2705,8 @@ main fieldset > :not(:has(~ :not([type="hidden"]))) { margin-bottom: 0; }
 .cleanup-action-select {
   font-size: 0.9rem;
   padding: var(--space-xs);
+  max-width: 100%;
+  min-width: 0;
 }
 .cleanup-reason-input {
   font-size: 0.9rem;

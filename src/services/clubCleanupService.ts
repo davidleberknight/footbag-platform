@@ -13,6 +13,16 @@
  *     no sign of life for 730 days (hosted events, joins, co-leaders added,
  *     members' own acts on the club, "active" signals, co-leader sign-ins).
  *     Never applied by the rules; a park or dismissal holds until a newer sign
+ *   - `member_report` item: members' reports, from a club's page, that it is
+ *     no longer active, one row per club, never read by the viability rules
+ *     and never applied by them. A report is cleared by a sign of life from
+ *     anyone else after it, held while the club has shown one within the last
+ *     year, and otherwise surfaces when the reporter is tied to the club
+ *     (current or former member, or in the old club records) or the club lists
+ *     no current members. The row names every reporter with their tie, any
+ *     onboarding "not active" answers labelled as such, and the co-leaders;
+ *     a dismissal closes the club's standing reports, and a park or dismissal
+ *     holds until a report filed after it
  *   - Ask-the-co-leaders action on a quiet club: emails its current co-leaders
  *     asking them to sign in and edit the club (audit-logged, no link); the
  *     item shows when they were last asked
@@ -96,6 +106,7 @@
  *   events, members (read: the quiet-club signs of life),
  *   club_bootstrap_leaders (read),
  *   club_insight_notes (read),
+ *   club_member_reports (read; status write when an admin dismisses them),
  *   legacy_club_candidates (read + classification/lifecycle cleanup writes),
  *   audit_entries (append; read for the quiet-club signs of life and the
  *   last ask of the co-leaders).
@@ -118,6 +129,7 @@ import {
   clubCleanupClaims,
   clubCleanupPredicates,
   clubLeaders,
+  clubMemberReports,
   legacyClubCandidates,
   legacyPersonClubAffiliations,
   memberClubAffiliations,
@@ -129,7 +141,7 @@ import { appendAuditEntry, findOwnLatestAudit } from './auditService';
 import { NotFoundError, ValidationError } from './serviceErrors';
 import { cleanUserText } from '../lib/textSanitizer';
 import { REPEAT_REQUEST_SECONDS } from '../lib/repeatRequest';
-import { clubService } from './clubService';
+import { clubService, clubReportRecentCutoff } from './clubService';
 import { emailService } from './emailService';
 import { PageViewModel } from '../types/page';
 import type { OutcomeNoticeView } from '../lib/outcomeNotice';
@@ -458,7 +470,7 @@ const CANDIDATE_FLAG_PREDICATE = 'candidate_flags';
 // a row stored under any other name can never be matched again: it would sit in
 // the parked listing permanently with nothing able to reach it.
 const CLUB_PREDICATES: ReadonlySet<string> = new Set([
-  'crowdsource_viability', 'leaderless_active', 'stale_provisional', 'quiet',
+  'crowdsource_viability', 'leaderless_active', 'stale_provisional', 'quiet', 'member_report',
 ]);
 
 // A club with co-leaders is quiet once the site has seen no sign of life from
@@ -534,7 +546,19 @@ function parkAnnotationFrom(res: CandidateResolutionRow | undefined): string | n
 // Admin cleanup queue page
 // ---------------------------------------------------------------------------
 
-export type PredicateSource = 'crowdsource_viability' | 'leaderless_active' | 'stale_provisional' | 'quiet';
+export type PredicateSource =
+  | 'crowdsource_viability' | 'leaderless_active' | 'stale_provisional' | 'quiet' | 'member_report';
+
+// One member's word that a club is no longer active, as the admin row shows
+// it: who said so, where they said it, how they are tied to the club, when,
+// and in what words. An onboarding answer carries no date or note.
+export interface MemberReportView {
+  displayName: string;
+  sourceLabel: string;
+  linkLabel: string | null;
+  at: string | null;
+  note: string | null;
+}
 
 export interface CleanupQueueItem {
   clubId: string;
@@ -573,6 +597,11 @@ export interface CleanupQueueItem {
   // answers. Rendered on this admin surface only, and only where it can change
   // a decision: it is the one place free text is worth an admin's attention.
   insightNotes: InsightNoteView[];
+  // Only a member-report item carries these: every member who said the club is
+  // no longer active, from its page or in onboarding, labelled by source; and a
+  // one-click Dismiss, since a report an admin judges false is closed at once.
+  memberReports?: MemberReportView[];
+  showDismissButton?: boolean;
 }
 
 export interface InsightNoteView {
@@ -872,6 +901,121 @@ function claimLabelFrom(
   return `claimed by ${c.claimed_by_name} at ${c.claimed_at.slice(0, 16).replace('T', ' ')}`;
 }
 
+interface MemberReportRow {
+  id: string;
+  club_id: string;
+  member_id: string;
+  reported_at: string;
+  note_text: string | null;
+  display_name: string;
+  club_name: string;
+  city: string | null;
+  region: string | null;
+  country: string | null;
+  status: string;
+  is_current_member: number;
+  is_former_member: number;
+  in_legacy_records: number;
+  club_current_member_count: number;
+  latest_other_sign_at: string;
+}
+
+function reporterLinkLabel(r: MemberReportRow): string {
+  if (r.is_current_member) return 'current member';
+  if (r.is_former_member) return 'former member';
+  if (r.in_legacy_records) return 'in the old club records';
+  return 'no link to this club';
+}
+
+// Whether one standing report reaches an administrator, from facts rather than
+// weights. A sign of life from anyone else after the report clears it: the club
+// has answered it. A sign of life within the last year holds it: recent
+// activity outweighs one member's word, and the report waits rather than
+// vanishing, surfacing once that activity ages out. Otherwise the reporter's
+// tie to the club decides. A current or former member, or someone the old
+// footbag.org records place in the club, is one of the people who would know,
+// so their word reaches an admin. A member with no tie to the club is heard
+// only once the club lists no current members either; while it still has
+// members who have not said it is gone, an outsider saying so is the case
+// most likely to be mistaken or malicious.
+function reportSurfaces(r: MemberReportRow, recentCutoff: string): boolean {
+  if (r.latest_other_sign_at > r.reported_at) return false;
+  if (r.latest_other_sign_at >= recentCutoff) return false;
+  const linked = r.is_current_member === 1 || r.is_former_member === 1 || r.in_legacy_records === 1;
+  return linked || r.club_current_member_count === 0;
+}
+
+// One queue row per club that at least one surfacing report names. The row
+// lists every standing report on the club the club has not since answered,
+// with the members who said "not active" in onboarding beside them, so the
+// admin judges every voice in one place. The co-leaders are named, so the
+// admin can tell at a glance whether this looks like a real club. A park or
+// dismissal holds until a report filed after it.
+function memberReportItems(
+  resolutions: Map<string, ResolutionRow>,
+  claims: Map<string, ClaimRow>,
+  pendingRuleDemotion: Set<string>,
+): CleanupQueueItem[] {
+  const recentCutoff = clubReportRecentCutoff();
+  const byClub = new Map<string, MemberReportRow[]>();
+  for (const r of clubMemberReports.listStandingForQueue.all() as MemberReportRow[]) {
+    if (r.latest_other_sign_at > r.reported_at) continue;
+    const rows = byClub.get(r.club_id) ?? [];
+    rows.push(r);
+    byClub.set(r.club_id, rows);
+  }
+
+  const items: CleanupQueueItem[] = [];
+  for (const [clubId, rows] of byClub) {
+    if (!rows.some((r) => reportSurfaces(r, recentCutoff))) continue;
+    if (pendingRuleDemotion.has(clubId)) continue;
+    const newestReportAt = rows.reduce((a, r) => (r.reported_at > a ? r.reported_at : a), '');
+    const resolution = resolutions.get(`${clubId}:member_report`);
+    if (resolution && resolution.created_at >= newestReportAt) continue;
+
+    const first = rows[0];
+    const reports: MemberReportView[] = rows.map((r) => ({
+      displayName: r.display_name,
+      sourceLabel: 'club page',
+      linkLabel: reporterLinkLabel(r),
+      at: r.reported_at.slice(0, 10),
+      note: r.note_text,
+    }));
+    const onboarding = clubViabilitySignals.listNegativeWizardReportersByClub.all(clubId) as
+      Array<{ display_name: string; activity_signal: string }>;
+    for (const o of onboarding) {
+      reports.push({ displayName: o.display_name, sourceLabel: 'onboarding', linkLabel: null, at: null, note: null });
+    }
+    const leaders = clubLeaders.listCurrentLeadersForClubPage.all(clubId) as Array<{ display_name: string }>;
+    const oldestReportAt = rows.reduce((a, r) => (r.reported_at < a ? r.reported_at : a), newestReportAt);
+
+    items.push({
+      clubId,
+      clubName: first.club_name,
+      clubCity: first.city,
+      clubRegion: first.region,
+      clubCountry: first.country,
+      clubStatus: first.status,
+      predicate: 'member_report',
+      predicateLabel: 'Reported by members as no longer active',
+      detail: leaders.length
+        ? `Co-leaders: ${leaders.map((l) => l.display_name).join(', ')}`
+        : 'No co-leaders',
+      recommendedAction: 'Make inactive, or dismiss the report',
+      showLeaderlessControls: false,
+      showQuietControls: leaders.length > 0,
+      coLeadersAskedOn: null,
+      flagCount: rows.length,
+      openSince: oldestReportAt,
+      claimLabel: claimLabelFrom(claims, 'club', clubId),
+      insightNotes: insightNotesFor(clubInsightNotes.listByClub.all(clubId)),
+      memberReports: reports,
+      showDismissButton: true,
+    });
+  }
+  return items;
+}
+
 // Single assembly point for everything the queue surfaces. The backlog badge
 // counts the same arrays the queue page renders, so the badge can never
 // disagree with what the admin finds after clicking through.
@@ -959,6 +1103,8 @@ function assembleQueue(prefetched?: {
       insightNotes: insightNotesFor(clubInsightNotes.listByClub.all(row.club_id)),
     });
   }
+
+  items.push(...memberReportItems(resolutions, claims, pendingRuleDemotion));
 
   const staleLeaders = findStaleProvisionalLeaders();
   const staleByClub = new Map<string, StaleLeaderRow[]>();
@@ -1268,6 +1414,7 @@ const PARKED_PREDICATE_LABELS: Record<string, string> = {
   leaderless_active: 'Needs Leader',
   stale_provisional: 'Stale Provisional Leader',
   quiet: 'Quiet for Two Years',
+  member_report: 'Reported by members as no longer active',
   promotable_candidate: 'Promotable Candidate',
   candidate_flags: 'Wizard Flags by Candidate',
 };
@@ -1281,6 +1428,7 @@ const CATEGORY_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
   { value: 'leaderless_active', label: 'Needs Leader' },
   { value: 'stale_provisional', label: 'Stale Provisional Leader' },
   { value: 'quiet', label: 'Quiet for Two Years' },
+  { value: 'member_report', label: 'Reported by members as no longer active' },
   { value: 'candidate_flag', label: 'Wizard Flags by Candidate' },
   { value: 'residue', label: 'Unconfirmed Residue' },
   { value: 'candidate', label: 'Promotable Candidates' },
@@ -1608,6 +1756,12 @@ function resolveClub(
     // demoted/archived club's roster does not linger as "possible members".
     if (action === 'demote_inactive' || action === 'archive') {
       residueDelisted = legacyPersonClubAffiliations.delistResidueByClub.run(adminMemberId, clubId).changes;
+    }
+    // Dismissing the member-report item closes the reports themselves, so a
+    // report judged false stops counting at once; a report filed afterwards,
+    // by anyone, is new and brings the club back.
+    if (action === 'dismiss' && predicate === 'member_report') {
+      clubMemberReports.dismissStandingByClub.run(now, adminMemberId, clubId);
     }
 
     let resolution: string;
@@ -1973,7 +2127,8 @@ function bulkParkGroup(
 ): { parkedCount: number } {
   reasonText = cleanReason(reasonText);
   const validGroups: ReadonlySet<string> = new Set([
-    'crowdsource_viability', 'leaderless_active', 'stale_provisional', 'quiet', 'candidate_flag',
+    'crowdsource_viability', 'leaderless_active', 'stale_provisional', 'quiet', 'member_report',
+    'candidate_flag',
   ]);
   if (!validGroups.has(group)) {
     throw new ValidationError(`Invalid bulk group: ${group}`);

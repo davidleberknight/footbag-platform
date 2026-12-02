@@ -338,6 +338,17 @@ describe('verify-zone-mirror.sh', () => {
     expect(r.stdout).toMatch(/EXPECTED {2}www\.footbag\.org\. CNAME/);
   });
 
+  // Defect caught: the www departure excused every www type but an address, so
+  // a mail route the legacy webmaster added at www and the mirror never carried
+  // passed as an expected departure, and mail to @www would stop at the move.
+  it('excuses only the canonical name at www, and still compares any other www type', () => {
+    const capture = CAPTURE + 'www.footbag.org.\t720\tIN\tMX\t10 mail1.footbag.org.\n';
+    const r = run(FAITHFUL, { capture });
+    expect(r.exitCode).toBe(1);
+    expect(r.stdout).toMatch(/EXPECTED {2}www\.footbag\.org\. CNAME/);
+    expect(r.stdout).toMatch(/DIFFERS {3}www\.footbag\.org\. MX/);
+  });
+
   // The capture carries www as a canonical name and no address, so nothing
   // driven from the capture alone ever asks the mirror for www's address, and
   // the departure branch marks the mismatch expected whether the mirror serves
@@ -526,17 +537,22 @@ describe('verify-zone-mirror.sh', () => {
      *  empty name above it as Route 53 answers, and two public resolvers whose
      *  answers each case chooses. The key arrives split into two character
      *  strings, as a 2048-bit key always does on the wire. */
-    function withResolvers(google: string, cloudflare: string, moved = true): string {
-      const delegation = moved ? 'ns-203.awsdns-25.com.' : 'dns1.llic.net.';
+    /** `moved` names the public resolvers whose caches already hand out the
+     *  Route 53 delegation; true means all three, false none. */
+    function withResolvers(google: string, cloudflare: string, moved: boolean | string[] = true): string {
+      const onRoute53 = moved === true ? ['8.8.8.8', '1.1.1.1', '9.9.9.9'] : moved === false ? [] : moved;
+      const movedCase = onRoute53.length > 0 ? `${onRoute53.join('|')}) delegation=ns-203.awsdns-25.com. ;;` : '';
       return `
 server=""; for a in "$@"; do case "$a" in @*) server="\${a#@}" ;; esac; done
 name="\${@: -2:1}"; type="\${@: -1}"
 case "$server" in
   8.8.8.8|1.1.1.1|9.9.9.9)
     if [[ "$type" == NS ]]; then
+      delegation=dns1.llic.net.
+      case "$server" in ${movedCase} esac
       echo ";; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1"
       echo ";; flags: qr rd ra; QUERY: 1, ANSWER: 1, AUTHORITY: 0"
-      echo -e "footbag.org.\\t300\\tIN\\tNS\\t${delegation}"
+      echo -e "footbag.org.\\t300\\tIN\\tNS\\t$delegation"
       exit 0
     fi ;;
 esac
@@ -585,8 +601,29 @@ ${FAITHFUL}`;
       const r = run(withResolvers(GOOD, GOOD, false), { capture: CAPTURE_DKIM, listing: LISTING_DKIM });
       expect(r.exitCode, r.stdout + r.stderr).toBe(0);
       expect(r.stdout).toMatch(/UNPROVED {2}google\._domainkey\.footbag\.org\. TXT through 8\.8\.8\.8/);
-      expect(r.stdout).toMatch(/the resolvers still read the legacy zone/);
+      expect(r.stdout).toMatch(/this resolver still reads the legacy zone/);
       expect(r.stdout).not.toMatch(/CHECKED {3}google\._domainkey\.footbag\.org\. TXT through/);
+      expect(r.stdout).toMatch(/3 public-resolver read\(s\) UNPROVED: re-run after convergence plus 25 hours/);
+    });
+
+    it('judges each resolver by its own delegation, and never prints a bare pass while any read is unproved', () => {
+      // Defect caught: the move was judged from Google's resolver alone, so a
+      // Cloudflare or Quad9 cache still on the legacy zone compared that zone
+      // with its own capture, printed CHECKED, and the run ended on a bare pass
+      // that proved nothing about the key Route 53 serves to those receivers.
+      const r = run(withResolvers(GOOD, GOOD, ['8.8.8.8']), { capture: CAPTURE_DKIM, listing: LISTING_DKIM });
+      expect(r.exitCode, r.stdout + r.stderr).toBe(0);
+      expect(r.stdout).toMatch(/CHECKED {3}google\._domainkey\.footbag\.org\. TXT through 8\.8\.8\.8/);
+      expect(r.stdout).toMatch(/UNPROVED {2}google\._domainkey\.footbag\.org\. TXT through 1\.1\.1\.1/);
+      expect(r.stdout).toMatch(/UNPROVED {2}google\._domainkey\.footbag\.org\. TXT through 9\.9\.9\.9/);
+      expect(r.stdout).toMatch(/\[zone-mirror\] pass \(.*\), 2 public-resolver read\(s\) UNPROVED/);
+    });
+
+    it('prints the bare pass once every resolver reads Route 53', () => {
+      const r = run(withResolvers(GOOD, GOOD), { capture: CAPTURE_DKIM, listing: LISTING_DKIM });
+      expect(r.exitCode, r.stdout + r.stderr).toBe(0);
+      expect(r.stdout).toMatch(/\[zone-mirror\] pass \([^)]*\)\n?$/);
+      expect(r.stdout).not.toMatch(/UNPROVED/);
     });
 
     it('fails when a public resolver answers NXDOMAIN for the key', () => {

@@ -2,7 +2,12 @@
       closed under every field that takes one, so a person meets the rules
       where they type and can open them without leaving the form. The numbers
       are the server's rules (TOKEN_RULES in typedTokenRules.ts); a unit test
-      holds them equal. --}}
+      holds them equal. Above it, a newcomer's link to the About Hashtags
+      section on the media browse page; that section passes noLink=true, since
+      the link would lead to itself. --}}
+{{#unless noLink}}
+<p class="form-hint" data-hashtag-education-link>New to hashtags? <a href="/media/browse#browse-tags-help-heading">Learn how hashtags work</a>.</p>
+{{/unless}}
 <details class="browse-view-why" data-hashtag-slug-help>
   <summary>How hashtags and profile URLs are made</summary>
   <div class="browse-view-why-body">

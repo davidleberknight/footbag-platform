@@ -29,8 +29,8 @@
       <div role="region" aria-labelledby="browse-search-heading">
         <h2 id="browse-search-heading" class="browse-section-heading">Find Media by Hashtag</h2>
         <form method="GET" action="/media/browse" class="browse-search-form" role="search">
-          <input type="text" name="tag" value="{{content.formIncludeText}}" data-tag-chips class="browse-search-input" placeholder="Include hashtags, e.g. #tutorial #passback_records" aria-label="Include hashtags">
-          <input type="text" name="exclude" value="{{content.formExcludeText}}" data-tag-chips class="browse-search-input" placeholder="Exclude hashtags (optional)" aria-label="Exclude hashtags">
+          <input type="text" name="tag" value="{{content.formIncludeText}}" data-tag-chips data-hashtag-kind="filter" class="browse-search-input" placeholder="Include hashtags, e.g. #tutorial #passback_records" aria-label="Include hashtags">
+          <input type="text" name="exclude" value="{{content.formExcludeText}}" data-tag-chips data-hashtag-kind="filter" class="browse-search-input" placeholder="Exclude hashtags (optional)" aria-label="Exclude hashtags">
           <button type="submit" class="btn btn-primary">Browse</button>
         </form>
       </div>
@@ -75,7 +75,7 @@
       <div class="browse-tags-help" role="region" aria-labelledby="browse-tags-help-heading">
         <h2 id="browse-tags-help-heading">About Hashtags</h2>
         <p>Popular hashtags are the most-used hashtags across the whole site. All hashtags lists the ones the community shares, in alphabetical order. Event and club hashtags follow fixed patterns (<code>#event_&lt;year&gt;_&lt;event_name&gt;</code>, <code>#club_&lt;location_or_name&gt;</code>). A hashtag only one member uses stays private to that member's gallery.</p>
-        {{> hashtag-slug-help}}
+        {{> hashtag-slug-help noLink=true}}
       </div>
     </section>
   {{/unless}}

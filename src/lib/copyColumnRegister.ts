@@ -115,6 +115,10 @@ export const COPY_COLUMN_REGISTER: Readonly<Record<string, TableClassification>>
     keep: ['id', 'created_at', 'created_by', 'updated_at', 'updated_by', 'version', 'club_id',
       'member_id', 'role', 'added_at'],
   },
+  club_member_reports: {
+    keep: ['id', 'created_at', 'created_by', 'updated_at', 'updated_by', 'version', 'club_id',
+      'member_id', 'status', 'reported_at', 'note_text'],
+  },
   club_viability_signals: {
     keep: ['id', 'created_at', 'created_by', 'member_id', 'club_id', 'source_stage',
       'activity_signal', 'source_entity_type', 'source_entity_id'],

@@ -18,8 +18,22 @@ import {
   insertMember, insertClub, insertClubLeader, insertTag, completeOnboarding, createTestSessionJwt,
   insertMediaItem, insertMemberGallery, insertGalleryCriterionTag, insertTagStat,
 } from '../fixtures/factories';
+import { checkTypedSlug } from '../../src/services/typedTokenRules';
 
 const { dbPath } = setTestEnv('3440');
+
+// The refusal club creation gives a typed hashtag, which the administrator's
+// door must give too. The shared rule is proven on its own in its unit suite.
+function sharedClubRefusal(typed: string): string {
+  const check = checkTypedSlug(typed, 'club');
+  if (check.ok) throw new Error(`expected ${typed} to be refused`);
+  return check.message;
+}
+
+function escapeHtml(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#x27;');
+}
 
 const ADMIN_ID   = 'ac_admin';
 const LEADER_ID  = 'ac_leader';
@@ -491,7 +505,7 @@ describe('the hashtag is the club address, so moving it is its own act', () => {
       .type('form')
       .send({ hashtag_slug: 'x', reason: 'Trying a single character.' });
     expect(bad.status).toBe(422);
-    expect(bad.text).toContain('at least two characters');
+    expect(bad.text).toContain(escapeHtml(sharedClubRefusal('x')));
 
     const taken = await request(createApp())
       .post(`/admin/clubs/${CLUB_ID}/hashtag`)
@@ -500,6 +514,29 @@ describe('the hashtag is the club address, so moving it is its own act', () => {
       .send({ hashtag_slug: 'ac_rival', reason: "Trying another club's address." });
     expect(taken.status).toBe(422);
     expect(taken.text).toContain('already holds that hashtag');
+    expect(clubTag()).toBe('#club_ac_main');
+  });
+
+  // Defect caught: the administrator's door judged a typed hashtag by a looser
+  // rule than club creation, so letters with no a to z form got a generic
+  // refusal instead of the reason, and a pasted #club_ was stored twice.
+  it('holds a typed hashtag to the same rules club creation does', async () => {
+    const cyrillic = await request(createApp())
+      .post(`/admin/clubs/${CLUB_ID}/hashtag`)
+      .set('Cookie', adminCookie())
+      .type('form')
+      .send({ hashtag_slug: 'Москва', reason: 'Trying a Cyrillic address.' });
+    expect(cyrillic.status).toBe(422);
+    expect(cyrillic.text).toContain(escapeHtml(sharedClubRefusal('Москва')));
+
+    const pasted = await request(createApp())
+      .post(`/admin/clubs/${CLUB_ID}/hashtag`)
+      .set('Cookie', adminCookie())
+      .type('form')
+      .send({ hashtag_slug: '#club_auckland_kick', reason: 'Pasting the whole hashtag.' });
+    expect(pasted.status).toBe(200);
+    expect(pasted.text).toContain('#club_auckland_kick');
+    expect(pasted.text).not.toContain('#club_club_');
     expect(clubTag()).toBe('#club_ac_main');
   });
 

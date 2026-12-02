@@ -189,6 +189,9 @@ export const REACH: readonly Reach[] = [
   { template: 'admin/work-queue/link-help-confirm', viewer: 'admin', url: `/admin/work-queue/${R.linkHelpItemId}`, why: 'answers the link-help approve form', submit: { action: `/admin/work-queue/${R.linkHelpItemId}/link-help/approve`, choose: { key: 'account', query: R.linkHelpLegacyId, memberId: R.linkHelpLegacyId } } },
   { template: 'admin/work-queue/dispute-revert-confirm', viewer: 'admin', url: `/admin/work-queue/${R.disputeItemId}`, why: 'answers the dispute revert form', submit: { action: `/admin/work-queue/${R.disputeItemId}/link-help/dispute-revert`, fields: { disputed_record: `account:${R.disputedLegacyId}`, reason: 'Rendered style check revert preview.' } } },
   { template: 'clubs/leave-confirm', viewer: 'club-leader', url: `/members/${R.leaderSlug}`, why: 'answers the leave form', submit: { action: `/clubs/${R.leaderClubKey}/leave` }, signInPerWidth: [R.leaderSlug, R.leaderSlug] },
+  // The seeded leaders' club has just gained its co-leaders, which is recent
+  // activity, so the report post asks for confirmation and files nothing.
+  { template: 'clubs/report-confirm', viewer: 'member', url: `/clubs/${R.leaderClubKey}`, why: 'answers the report form on a club with recent activity', submit: { action: `/clubs/${R.leaderClubKey}/report` } },
   { template: 'clubs/step-down-confirm', viewer: 'club-leader', url: `/members/${R.leaderSlug}`, why: 'answers the step-down form', submit: { action: `/clubs/${R.leaderClubKey}/step-down` }, signInPerWidth: [R.leaderSlug, R.leaderSlug] },
   // An unknown address writes nothing and gets the same page a known one does.
   { template: 'auth/password-forgot-sent', viewer: 'anonymous', url: '/password/forgot', why: 'answers the reset request form', submit: { action: '/password/forgot', fields: { email: 'rendered-style-nobody@example.com' } } },

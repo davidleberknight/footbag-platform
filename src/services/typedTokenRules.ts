@@ -9,6 +9,8 @@
  *   - A profile URL is 2 to 70 characters; a club hashtag is at least 2, and with
  *     its `#club_` at most 100; an event hashtag, with its `#event_` and year,
  *     at most 100.
+ *   - A club or event field already shows its fixed prefix, so a whole hashtag
+ *     pasted into it loses that prefix rather than storing it twice.
  * Domain rules stay with the services that own them: reserved tags (passed in as
  * `refuse`), role words and the family name on a profile URL, uniqueness.
  */
@@ -61,6 +63,19 @@ export function assertTypedTags(
   if (problems.length === 0) return;
   const message = problems.join(' ');
   throw new ValidationError(message, opts.field ? { fieldErrors: { [opts.field]: message } } : undefined);
+}
+
+/**
+ * What a person typed into a club or event hashtag field, without the fixed
+ * prefix the field already shows: `#club_` (or `club_`) for a club, `#event_`
+ * and any four-digit year for an event. The year always comes from the event's
+ * first day, so a different pasted year is dropped with the rest of the prefix.
+ * Callers compare the result with the raw typed value, so a removed prefix is
+ * shown back to the person before anything is saved.
+ */
+export function stripStandardPrefix(typed: string, kind: 'club' | 'event'): string {
+  const prefix = kind === 'event' ? /^#?event_\d{4}_/i : /^#?club_/i;
+  return typed.trim().replace(prefix, '');
 }
 
 /**

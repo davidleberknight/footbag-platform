@@ -102,8 +102,8 @@
     {{#unless gallery.isDefault}}
     <div class="form-field">
       <label for="gallery-criteria-tags">Hashtags to include</label>
-      <textarea id="gallery-criteria-tags" name="criteriaTags" rows="2" placeholder="#freestyle #trick" data-tag-chips{{#if tagSuggestions}} data-tag-entry{{/if}}>{{gallery.criteriaTagsString}}</textarea>
-      <small class="form-hint">Start each hashtag with #; typing # or pressing Enter starts the next, and spaces inside one hashtag become underscores. An item must carry every one of these hashtags to appear. Leave empty to show everything you have uploaded; your <code>#by_</code> uploader marker is preserved automatically. Hashtags starting with <code>#by_</code> or equal to <code>#curated</code> are reserved.</small>
+      <textarea id="gallery-criteria-tags" name="criteriaTags" rows="2" placeholder="#freestyle #trick" data-tag-chips data-hashtag-kind="query"{{#if tagSuggestions}} data-tag-entry{{/if}}>{{gallery.criteriaTagsString}}</textarea>
+      <small class="form-hint">Start each hashtag with #; typing # or pressing Enter starts the next, and spaces inside one hashtag become underscores. An item must carry every one of these hashtags to appear. Leave empty to show everything you have uploaded; your <code>#by_</code> uploader marker is preserved automatically. Hashtags starting with <code>#by_</code> are reserved.</small>
       {{> hashtag-slug-help}}
       {{#if fieldErrors.criteriaTags}}<small class="form-field-error" role="alert">{{fieldErrors.criteriaTags}}</small>{{/if}}
       {{#if tagSuggestions}}{{> tag-suggestion-groups suggestions=tagSuggestions target="criteriaTags"}}{{/if}}
@@ -111,8 +111,9 @@
 
     <div class="form-field">
       <label for="gallery-exclude-tags">Exclude hashtags</label>
-      <textarea id="gallery-exclude-tags" name="excludeTags" rows="2" placeholder="#tricks_of_the_trade" data-tag-chips>{{gallery.excludeTagsString}}</textarea>
+      <textarea id="gallery-exclude-tags" name="excludeTags" rows="2" placeholder="#tricks_of_the_trade" data-tag-chips data-hashtag-kind="query">{{gallery.excludeTagsString}}</textarea>
       <small class="form-hint">Start each hashtag with #; typing # or pressing Enter starts the next. An item carrying any of these hashtags is filtered out. Optional.</small>
+      {{> hashtag-slug-help}}
       {{#if fieldErrors.excludeTags}}<small class="form-field-error" role="alert">{{fieldErrors.excludeTags}}</small>{{/if}}
     </div>
     {{/unless}}

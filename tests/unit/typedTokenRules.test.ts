@@ -6,8 +6,22 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
 import path from 'path';
-import { TOKEN_RULES, tagRuleRefusal, assertTypedTags, checkTypedSlug } from '../../src/services/typedTokenRules';
+import {
+  TOKEN_RULES, tagRuleRefusal, assertTypedTags, checkTypedSlug, stripStandardPrefix,
+} from '../../src/services/typedTokenRules';
 import { ValidationError } from '../../src/services/serviceErrors';
+import { PREFIX_CASES } from '../fixtures/hashtagPrefixCases';
+
+// Defect caught: a hashtag pasted whole into a field that already shows its
+// prefix is stored with the prefix twice (#club_club_tokyo), or a slug that
+// merely starts with the same letters loses them.
+describe('a pasted standard prefix', () => {
+  it('is removed from what was typed, and nothing else is', () => {
+    for (const c of PREFIX_CASES) {
+      expect(stripStandardPrefix(c.typed, c.kind), `${c.kind}: ${c.typed}`).toBe(c.rest);
+    }
+  });
+});
 
 const tagOfLength = (n: number) => `#${'a'.repeat(n - 1)}`;
 

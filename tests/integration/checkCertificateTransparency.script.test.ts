@@ -169,6 +169,32 @@ describe('check-certificate-transparency.sh', () => {
     expect(r.stderr).toMatch(/An unreadable log is not an empty one/);
   });
 
+  it('refuses to treat an HTTP error with an empty body as an empty log', () => {
+    // curl's documented contract: without --fail an HTTP error status still exits
+    // 0 and prints the (here empty) body; with --fail it exits 22. The stub keeps
+    // that contract, so a run that drops --fail reads a rate-limited log as
+    // "nothing logged" and passes.
+    const stub = path.join(dir, 'reader');
+    fs.writeFileSync(
+      stub,
+      '#!/usr/bin/env bash\nfor a in "$@"; do [[ "$a" == --fail || "$a" == -f ]] && exit 22; done\nexit 0\n',
+      { mode: 0o755 },
+    );
+    const r = run(['--domain', 'footbag.org'], stub);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/could not read the certificate logs/);
+    expect(r.stdout).not.toMatch(/pass \(nothing logged\)/);
+  });
+
+  it('shows the validity dates of a certificate for a served name, so the operator can judge it', () => {
+    const body = JSON.stringify([
+      { ...CAPTURED_EXPIRED_ROW, name_value: 'www.footbag.org', not_before: logMoment(-10), not_after: logMoment(80) },
+    ]);
+    const r = run(['--domain', 'footbag.org'], writeReader(body));
+    expect(r.status).toBe(0);
+    expect(r.stdout).toMatch(/EXPECTED\s+www\.footbag\.org\s+valid until \d{4}-\d{2}-\d{2}T/);
+  });
+
   it('derives the served set from the domain it was given', () => {
     // www of ANOTHER domain is not in this domain's served set, so a run that
     // built the set from a hardcoded name rather than from --domain would pass

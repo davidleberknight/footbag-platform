@@ -1358,6 +1358,16 @@ Free-text club knowledge a member offers in the onboarding wizard's club step, a
 - `source_stage` enum: `onboarding_club_card`, `onboarding_club_wrapup` — the two places the question is asked.
 - `note_text` is member-authored personal content: it is cleared on account erasure and on the deceased contact scrub, while the row survives so the evidence trail keeps its shape.
 
+**Table:** `club_member_reports`
+
+A member's report, made from a club's own page, that the club is no longer active (`M_Report_Inactive_Club`). Held apart from `club_viability_signals` because those onboarding answers feed the rules that make clubs inactive in bulk, while a report reaches an administrator only, through the cleanup queue's `member_report` item. Read by the admin cleanup queue only; the reporter and note never render on a public or member-facing surface.
+
+- One row per member per club (`UNIQUE(club_id, member_id)`). Reporting again refiles the same row; a withdrawal or an administrator's dismissal closes it rather than deleting it.
+- `status` enum: `standing`, `withdrawn`, `dismissed`. Only a standing report counts.
+- `reported_at` is when the standing report was last filed. A sign of life from anyone else after it clears the report, so it is the comparison point, distinct from `updated_at`, which a withdrawal also moves.
+- `note_text` is member-authored personal content: it is cleared on account erasure and on the deceased contact scrub, while the row survives.
+- A member's report or withdrawal writes no audit row: this table is the record of the member's act, and an audit row on the club would read as the member acting on the club, which the quiet-club rule counts as a sign of life. An administrator's dismissal is audit-logged as a cleanup-queue resolution.
+
 ### 4.26 Club Cleanup Resolutions
 
 **Table:** `club_cleanup_resolutions`

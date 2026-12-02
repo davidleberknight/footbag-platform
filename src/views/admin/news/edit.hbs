@@ -59,7 +59,8 @@
             <input type="text" id="news-hashtag" value="{{content.fields.hashtag}}" readonly />
             <small class="form-hint">This item was created for its event, so its link cannot change.</small>
           {{else}}
-            <input type="text" id="news-hashtag" name="hashtag" value="{{content.fields.hashtag}}" />
+            <input type="text" id="news-hashtag" name="hashtag" value="{{content.fields.hashtag}}" data-hashtag-kind="lookup" />
+            {{> hashtag-slug-help}}
           {{/if}}
           {{#if content.fieldErrors.hashtag}}<p class="form-field-error" role="alert">{{content.fieldErrors.hashtag}}</p>{{/if}}
         </div>

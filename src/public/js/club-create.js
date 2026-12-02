@@ -32,21 +32,29 @@
   // and a value that needs no folding clears any earlier line. Returns whether
   // the field was changed.
   function foldTyped() {
-    if (!note || !fold.isLoaded()) return false;
+    if (!note) return false;
+    // A pasted #club_ is removed first (hashtag-field.js), as the server removes
+    // it, and the line under the field says so.
+    var field = window.footbagHashtagField;
+    var stripLine = field ? field.removePastedPrefix(slugInput, 'club') : '';
+    if (!fold.isLoaded()) {
+      if (stripLine) note.set(stripLine); else note.clear();
+      return stripLine !== '';
+    }
     var typed = slugInput.value.trim();
     // Letters with no a to z form are refused by the server, never folded away,
     // so the value is left as typed for that refusal to name.
     if (fold.hasUnconvertible(typed)) {
-      note.clear();
-      return false;
+      if (stripLine) note.set(stripLine); else note.clear();
+      return stripLine !== '';
     }
     var folded = typed === '' || typed === lastAutoSlug ? '' : slugPreview(typed);
     if (!folded || folded === typed.toLowerCase()) {
-      note.clear();
-      return false;
+      if (stripLine) note.set(stripLine); else note.clear();
+      return stripLine !== '';
     }
     slugInput.value = folded;
-    note.set('Your club hashtag will be #club_' + folded + '. A club hashtag uses only the letters a to z, digits and underscores, so accented letters become plain ones and other characters become underscores.');
+    note.set((stripLine ? stripLine + ' ' : '') + 'Your club hashtag will be #club_' + folded + '. A club hashtag uses only the letters a to z, digits and underscores, so accented letters become plain ones and other characters become underscores.');
     return true;
   }
 

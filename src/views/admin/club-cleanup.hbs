@@ -99,6 +99,9 @@
                   <td class="text-muted">{{this.clubCity}}{{#if this.clubCountry}}, {{this.clubCountry}}{{/if}}</td>
                   <td><span class="badge">{{this.clubStatus}}</span></td>
                   <td class="text-muted fs-sm">{{this.detail}}
+                    {{#each this.memberReports}}
+                      <p class="mt-1 mb-0">{{this.displayName}} <span class="text-muted">({{this.sourceLabel}}{{#if this.linkLabel}}, {{this.linkLabel}}{{/if}}{{#if this.at}}, {{this.at}}{{/if}})</span>{{#if this.note}}: &ldquo;{{this.note}}&rdquo;{{/if}}</p>
+                    {{/each}}
                     {{#each this.insightNotes}}
                       <p class="mt-1 mb-0">&ldquo;{{this.text}}&rdquo; <span class="text-muted">{{this.authorDisplayName}}, {{this.at}}</span></p>
                     {{/each}}
@@ -114,6 +117,14 @@
                     {{#if this.showQuietControls}}
                     <form method="POST" action="/admin/club-cleanup/{{this.clubId}}/contact-coleaders" class="cleanup-action-form mt-1">
                       <button type="submit" class="btn btn-primary btn-sm">Ask the Co-leaders</button>
+                    </form>
+                    {{/if}}
+                    {{#if this.showDismissButton}}
+                    <form method="POST" action="/admin/club-cleanup/{{this.clubId}}/resolve" class="cleanup-action-form mt-1">
+                      <input type="hidden" name="predicate" value="{{this.predicate}}" />
+                      <input type="hidden" name="action" value="dismiss" />
+                      <input type="hidden" name="reasonText" value="" />
+                      <button type="submit" class="btn btn-outline btn-sm">Dismiss</button>
                     </form>
                     {{/if}}
                     <form method="POST" action="/admin/club-cleanup/{{this.clubId}}/resolve" class="cleanup-action-form">

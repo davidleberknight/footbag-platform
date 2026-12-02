@@ -246,6 +246,27 @@ describe('GET /tags/suggest — words of event and club names', () => {
   // Defect caught: a generic word that only appears in an event's name, or a
   // piece of a word, is offered that event's hashtag, pushing a member to swap
   // a correct hashtag for a wrong standard one.
+  // Defect caught: a member's mistyped or reordered event hashtag is not
+  // flagged, or a draft event's hashtag is reported as one they can use, so
+  // their media never reaches the gallery they meant.
+  it('says whether a typed event hashtag belongs to a public event, offering the nearest when not', async () => {
+    const held = await request(createApp()).get('/tags/suggest?standard=%23event_2026_worlds');
+    expect(held.status).toBe(200);
+    expect(held.body).toEqual({ held: true, suggestion: null });
+
+    const reordered = await request(createApp()).get('/tags/suggest?standard=%23event_worlds_2026');
+    expect(reordered.body).toEqual({
+      held: false,
+      suggestion: expect.objectContaining({ normalized: '#event_2026_worlds', kind: 'event' }),
+    });
+
+    const draft = await request(createApp()).get('/tags/suggest?standard=%23event_2026_secret_draft');
+    expect(draft.body).toEqual({ held: false, suggestion: null });
+
+    const freeform = await request(createApp()).get('/tags/suggest?standard=%23sunny_beach');
+    expect(freeform.body).toBeNull();
+  });
+
   it('offers nothing for a single generic word of a name, or for part of a word', async () => {
     const generic = await request(createApp()).get('/tags/suggest?didYouMean=%23footbag');
     expect(generic.body).toEqual([]);

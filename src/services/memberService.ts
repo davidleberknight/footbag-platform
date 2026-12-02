@@ -134,6 +134,7 @@
  *   member_messages (every question addressed to the member has its subject, body and note redacted on PII purge and deceased scrub),
  *   member_announcements (deleted on PII purge; on deceased scrub the words of every unsent one cleared and the rows kept; on both, any open review item of theirs closed first, so nothing of theirs is sent afterwards),
  *   club_insight_notes (note text cleared on PII purge and deceased scrub; the row stays so the club evidence trail keeps its shape),
+ *   club_member_reports (note text cleared on PII purge and deceased scrub, the same way),
  *   member_onboarding_tasks (answers still held from an unfinished wizard cleared on PII purge and deceased scrub),
  *   outbox (recipient address, subject and rendered body scrubbed on PII purge and deceased scrub),
  *   email_archives (the sender's member id cleared on PII purge only; the subject, the body and the identity it was sent under are the record of what went out in IFPA's name and are never touched, and a deceased member's account still exists so the deceased scrub leaves the link alone),
@@ -160,7 +161,7 @@
  */
 import { randomUUID } from 'crypto';
 import { logger } from '../config/logger';
-import { account, publicPlayers, memberClubAffiliations, memberLinks, clubLeaders, clubs as clubsDb, clubInsightNotes, declaredAnchors, emailArchives, erasureLog, legacyMembers, mailingListSubscriptions, memberAnnouncements, memberPurge, memberMessages, mediaFlags, memberOnboarding, outbox, recurringDonationSubscriptions, workQueue, transaction, MemberProfileRow, MemberResultRow, MemberSearchRow, HistoricalPersonSearchRow, IdentityLinksRow } from '../db/db';
+import { account, publicPlayers, memberClubAffiliations, memberLinks, clubLeaders, clubs as clubsDb, clubInsightNotes, clubMemberReports,declaredAnchors, emailArchives, erasureLog, legacyMembers, mailingListSubscriptions, memberAnnouncements, memberPurge, memberMessages, mediaFlags, memberOnboarding, outbox, recurringDonationSubscriptions, workQueue, transaction, MemberProfileRow, MemberResultRow, MemberSearchRow, HistoricalPersonSearchRow, IdentityLinksRow } from '../db/db';
 import { eventOrganizers, eventRegistrations } from '../db/db';
 import { toEventDatedItem, type EventListingRow } from './eventListing';
 import type { DatedItemView } from '../types/datedItem';
@@ -1244,6 +1245,9 @@ async function purgeAccountPII(memberId: string): Promise<PurgeAccountPIIResult>
     // member-authored free text too. The text clears; the row stays, so the
     // club evidence trail keeps its shape without keeping their words.
     const insightNotes = clubInsightNotes.clearNotesForMember.run(memberId);
+    // Likewise the note on any report they made that a club is no longer
+    // active: the words go, the report row stays.
+    const reportNotes = clubMemberReports.clearNotesForMember.run(now, 'operations_purge', memberId);
     // Answers still held from an unfinished wizard can carry a note too.
     memberOnboarding.clearHeldAnswersForMember.run(now, 'operations_purge', memberId);
     // Their held announcements go: nothing of theirs is sent after erasure, so
@@ -1281,6 +1285,7 @@ async function purgeAccountPII(memberId: string): Promise<PurgeAccountPIIResult>
         cleared_historical_person_id: honorsPreserved ? null : row.historical_person_id,
         anchors_deleted:              anchors.changes,
         club_insight_notes_cleared:   insightNotes.changes,
+        club_report_notes_cleared:    reportNotes.changes,
         outbox_rows_scrubbed:         outboxRows.changes,
         email_archives_unlinked:      archivesUnlinked.changes,
         stripe_customer_deleted:      stripeCustomerDeleted,
@@ -1365,6 +1370,7 @@ async function scrubDeceasedMemberPII(memberId: string): Promise<ScrubDeceasedMe
     // Same treatment for the wizard's club insight notes: the words go, the
     // evidence row stays.
     const insightNotes = clubInsightNotes.clearNotesForMember.run(memberId);
+    const reportNotes = clubMemberReports.clearNotesForMember.run(now, 'operations_purge', memberId);
     memberOnboarding.clearHeldAnswersForMember.run(now, 'operations_purge', memberId);
     // Outbound mail is contact data: the address it was sent to and the body
     // that was rendered for them. This scrub keeps identity, but nothing about
@@ -1384,6 +1390,7 @@ async function scrubDeceasedMemberPII(memberId: string): Promise<ScrubDeceasedMe
       metadata: {
         anchors_deleted:            anchors.changes,
         club_insight_notes_cleared: insightNotes.changes,
+        club_report_notes_cleared:  reportNotes.changes,
         outbox_rows_scrubbed:       outboxRows.changes,
         stripe_customer_deleted:    stripeCustomerDeleted,
         ses_suppression_lifted:     sesSuppressionLifted,

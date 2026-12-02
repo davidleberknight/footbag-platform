@@ -53,7 +53,7 @@
  *
  * Persistence: reads members, member_tier_grants, active_player_grants,
  *   active_player_vouches, membership_discipline_decisions, member_club_affiliations, club_leaders,
- *   club_insight_notes, club_viability_signals, registrations,
+ *   club_insight_notes, club_viability_signals, club_member_reports, registrations,
  *   registration_discipline_selections, event_organizers, mailing_list_subscriptions, outbox_emails,
  *   member_messages, member_announcements, news_items, work_queue_items,
  *   member_onboarding_tasks, media_items,
@@ -118,6 +118,7 @@ export interface MemberDataExport {
     leadership: unknown[];
     insightNotes: unknown[];
     viabilitySignals: unknown[];
+    inactiveReports: unknown[];
   };
   eventRegistrations: unknown[];
   eventEntries: unknown[];
@@ -226,6 +227,7 @@ export const memberDataExportService = {
         leadership:       capped('clubs.leadership', memberExport.clubLeadership.all(memberId)),
         insightNotes:     capped('clubs.insightNotes', memberExport.clubInsightNotes.all(memberId)),
         viabilitySignals: capped('clubs.viabilitySignals', memberExport.clubViabilitySignals.all(memberId)),
+        inactiveReports:  capped('clubs.inactiveReports', memberExport.clubMemberReports.all(memberId)),
       },
       eventRegistrations: capped('eventRegistrations', memberExport.registrations.all(memberId)),
       eventEntries:        capped('eventEntries', memberExport.registrationEntries.all(memberId)),

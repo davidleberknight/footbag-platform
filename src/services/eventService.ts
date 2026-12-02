@@ -344,7 +344,7 @@ import {
 import { ConflictError, ForbiddenError, NotFoundError, ValidationError } from './serviceErrors';
 import { appendAuditEntry, findOwnLatestAudit, findStandingOwnAct } from './auditService';
 import { hasTier1Benefits, isTier2Plus } from './tierPredicates';
-import { checkTypedSlug } from './typedTokenRules';
+import { checkTypedSlug, stripStandardPrefix } from './typedTokenRules';
 import { slugifyForTag } from './slugify';
 import { INVALID_TEXT_ENCODING_MESSAGE, sanitizeUserText } from '../lib/textSanitizer';
 import { canonicalCountryName, personLocation } from './countryUtils';
@@ -3974,7 +3974,7 @@ export class EventService {
     // The field holds only the part after the year; a whole hashtag pasted into
     // it loses its `#event_{year}_` rather than repeating it, and the fold notice
     // below shows the creator the result before anything is saved.
-    const typedSlug = values.slug.trim().replace(/^#?event_\d{4}_/i, '');
+    const typedSlug = stripStandardPrefix(values.slug, 'event');
     const typedCheck = typedSlug ? checkTypedSlug(typedSlug, 'event') : null;
     let slug = '';
     if (typedCheck) {
