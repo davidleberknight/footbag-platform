@@ -90,7 +90,9 @@ const REVIEW_ASPECT_SAMPLES: readonly (readonly [string, string | null])[] = [
   ['bubba', 'add'],                // what the bubba prefix adds
   ['vudoo', 'identity'],           // possibly Paradox Merlin
   ['tap', 'positional'],           // tapping side registration
-  ['royale', 'notation'],          // the reverse-drifter dex direction
+  // Its reverse-drifter dex side is ruled opposite-side, so its notation is
+  // settled and it carries no notice.
+  ['royale', null],
   // Kept in the dictionary with an incomplete formula only because each carries
   // a world record, so the notice is what keeps the page honest.
   ['terrage', 'notation'],
