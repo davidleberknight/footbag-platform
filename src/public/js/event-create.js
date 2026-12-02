@@ -41,6 +41,8 @@
     var generated = suggestion();
     slugInput.value = generated;
     lastAutoSlug = generated;
+    // The line under the field names the hashtag the suggestion makes.
+    if (window.footbagHashtagField) window.footbagHashtagField.refresh(slugInput);
   }
 
   titleInput.addEventListener('blur', refresh);

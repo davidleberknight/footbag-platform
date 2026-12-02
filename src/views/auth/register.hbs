@@ -148,11 +148,13 @@
               maxlength="70"
               autocomplete="off"
               data-hashtag-kind="profile"
+              data-hashtag-result-lead="Your profile:"
+              data-hashtag-static-hint="slug-address-hint"
             />
             {{#if content.fieldErrors.slug}}
               <p class="form-field-error" role="alert">{{content.fieldErrors.slug}}</p>
             {{/if}}
-            <small class="form-hint">footbag.org/members/<strong>your_slug</strong></small>
+            <small class="form-hint" id="slug-address-hint">footbag.org/members/<strong>your_slug</strong></small>
             {{> hashtag-slug-help}}
           </div>
           <ul class="fs-sm mt-2 mb-0">
@@ -173,6 +175,7 @@
 
 </div>
 {{> fold-token-script}}
+<script src="{{{asset 'js/hashtag-field.js'}}}" defer></script>
 <script src="{{{asset 'js/register-defaults.js'}}}" defer></script>
 {{#if content.turnstileSiteKey}}
 <script src="https://challenges.cloudflare.com/turnstile/v0/api.js" defer></script>

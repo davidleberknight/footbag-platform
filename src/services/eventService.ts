@@ -23,8 +23,8 @@
  *     a visitor that it needs membership, with log-in back to the form; a
  *     registrant still onboarding, to finish it (membershipPrompt). The
  *     landing page opens its upcoming events with an organizer card: the
- *     create button for a visitor or a member with Tier 1 benefits, and the
- *     Tier 1 notice in its place for a member without them.
+ *     create button only for a member with Tier 1 benefits, and the Tier 1
+ *     notice in its place for a member without them.
  *   - The deadline job's pass (SYS_Close_Event_Registration): closing
  *     registration on every open event whose cutoff has passed, as the system
  *   - The event's cover photo pointer (`events.cover_media_id`): who may set or
@@ -520,9 +520,9 @@ export interface EventsLandingContent {
   archiveYears: number[];
   /**
    * The first card among the upcoming events, inviting an organizer to create
-   * one. A visitor or a member with Tier 1 benefits gets the create button; a
-   * member without them gets the Tier 1 notice in its place, never a button
-   * that would refuse them.
+   * one. Only a member with Tier 1 benefits gets the create button; a member
+   * without them gets the Tier 1 notice in its place, and anyone else neither,
+   * so no one is offered a button that would refuse them.
    */
   organizerCard: {
     /** Where an organizer arriving cold reads what sanctioning takes and who may apply. */
@@ -3233,7 +3233,10 @@ export class EventService {
     nowIso: string,
     viewer: { memberId?: string; slug?: string } = {},
   ): PageViewModel<EventsLandingContent> {
-    const tierNotice = viewer.memberId && viewer.slug && !hasTier1Benefits(viewer.memberId)
+    // Only a member holding Tier 1 benefits may create an event, so only they
+    // see the button; a member without them sees what unlocks it instead.
+    const mayCreate = viewer.memberId ? hasTier1Benefits(viewer.memberId) : false;
+    const tierNotice = viewer.memberId && viewer.slug && !mayCreate
       ? buildTierBenefitNotice(viewer.slug, 'event')
       : null;
     return {
@@ -3250,7 +3253,7 @@ export class EventService {
         archiveYears: this.listPublicArchiveYears(),
         organizerCard: {
           guidelinesHref: SANCTION_GUIDELINES_PATH,
-          createHref: tierNotice ? null : '/events/create',
+          createHref: mayCreate ? '/events/create' : null,
           tierNotice,
         },
       },

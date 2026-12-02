@@ -13,6 +13,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { PREFIX_CASES } from '../fixtures/hashtagPrefixCases';
+import { TYPED_SLUG_CASES } from '../fixtures/typedSlugCases';
 
 const js = (name: string) => fs.readFileSync(path.resolve(__dirname, `../../src/public/js/${name}`), 'utf8');
 const FIELD_SRC = js('hashtag-field.js');
@@ -23,7 +24,11 @@ const TABLE: { map: Record<string, string> } = JSON.parse(js('latin-ascii.json')
 
 interface HashtagField {
   stripPrefix(kind: string, typed: string): { rest: string; stripped: boolean; pastedYear: string };
+  check(kind: string, typed: string): { ok: true; slug: string } | { ok: false; message: string };
+  watchAll(): void;
 }
+
+const hashtagField = () => (window as unknown as { footbagHashtagField: HashtagField }).footbagHashtagField;
 
 function run(src: string): void {
   // eslint-disable-next-line no-new-func
@@ -134,5 +139,156 @@ describe('the club creation form', () => {
     slug.dispatchEvent(new Event('blur'));
     expect(slug.value).toBe('tokyo');
     expect((document.querySelector('[data-fold-note]') as HTMLElement).textContent).not.toBe('');
+  });
+});
+
+describe('hashtag-field.js pattern check', () => {
+  // Defect caught: the line under a field passes a value the server refuses, or
+  // shows a folded value the server would store differently.
+  it('gives each value or refusal the server gives, from the shared table', () => {
+    loadShared();
+    for (const c of TYPED_SLUG_CASES) {
+      const expected = c.message !== undefined ? { ok: false, message: c.message } : { ok: true, slug: c.slug };
+      expect(hashtagField().check(c.kind, c.typed), `${c.kind}: ${c.typed}`).toEqual(expected);
+    }
+  });
+});
+
+// A browser runs the deferred page scripts and only then DOMContentLoaded, when
+// the result line is attached, so the page's own handling of a left field runs
+// first. These mounts do the same: page script, then watchAll.
+describe('the result line under a hashtag field', () => {
+  const line = () => document.querySelector('[data-hashtag-result]') as HTMLElement;
+  const enter = (input: HTMLInputElement) => {
+    const e = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    input.dispatchEvent(e);
+    return e;
+  };
+
+  function mountEventForm(): { title: HTMLInputElement; date: HTMLInputElement; slug: HTMLInputElement; form: HTMLFormElement } {
+    document.body.innerHTML = `
+      <form>
+        <input id="title" type="text" value="">
+        <input id="start_date" type="date" value="">
+        <div class="form-field">
+          <div class="hashtag-prefix-group">
+            <span data-event-slug-prefix>#event_YYYY_</span>
+            <input id="slug" type="text" value="" data-hashtag-kind="event" data-hashtag-year-from="start_date">
+          </div>
+        </div>
+      </form>`;
+    loadShared();
+    run(EVENT_SRC);
+    const slug = document.getElementById('slug') as HTMLInputElement;
+    slug.setAttribute('data-hashtag-result-lead', 'Lead:');
+    hashtagField().watchAll();
+    return {
+      title: document.getElementById('title') as HTMLInputElement,
+      date: document.getElementById('start_date') as HTMLInputElement,
+      slug,
+      form: document.querySelector('form') as HTMLFormElement,
+    };
+  }
+
+  // Defect caught: the creator types a hashtag and never sees the whole of it,
+  // prefix and year included, before it is fixed for good.
+  it('shows the whole event hashtag once the field is left, with the year from the first day', () => {
+    const f = mountEventForm();
+    f.slug.value = 'Doo Jam!';
+    f.slug.dispatchEvent(new Event('blur'));
+    expect(f.slug.value).toBe('doo_jam');
+    expect(line().textContent).toContain('#event_YYYY_doo_jam');
+
+    f.date.value = '2026-05-01';
+    f.date.dispatchEvent(new Event('change'));
+    expect(line().textContent).toContain('#event_2026_doo_jam');
+    expect(line().className).toBe('form-hint');
+  });
+
+  // Defect caught: Enter in the hashtag field sends the form before the creator
+  // has seen the hashtag it makes.
+  it('checks the value on Enter instead of sending the form', () => {
+    const f = mountEventForm();
+    f.date.value = '2026-05-01';
+    f.slug.value = 'doo';
+    expect(enter(f.slug).defaultPrevented).toBe(true);
+    expect(line().textContent).toContain('#event_2026_doo');
+  });
+
+  // Defect caught: a value the server will refuse looks accepted until the
+  // form comes back, or the form is sent with it.
+  it('shows the server refusal in place of the value and holds the form', () => {
+    const f = mountEventForm();
+    f.slug.value = '!!!';
+    f.slug.dispatchEvent(new Event('blur'));
+    expect(line().className).toBe('form-field-error');
+    expect(line().textContent).toBe('The hashtag needs at least one letter or digit after the year.');
+    const submit = new Event('submit', { cancelable: true });
+    f.form.dispatchEvent(submit);
+    expect(submit.defaultPrevented).toBe(true);
+
+    f.slug.value = 'doo';
+    const again = new Event('submit', { cancelable: true });
+    f.form.dispatchEvent(again);
+    expect(again.defaultPrevented).toBe(false);
+  });
+
+  // Defect caught: the hashtag made from the title appears in the box but the
+  // line keeps naming an earlier one, or none.
+  it('names the hashtag the title suggests', () => {
+    const f = mountEventForm();
+    f.date.value = '2026-05-01';
+    f.title.value = 'Swiss Jam Zürich';
+    f.title.dispatchEvent(new Event('input'));
+    expect(f.slug.value).toBe('swiss_jam_zurich');
+    expect(line().textContent).toContain('#event_2026_swiss_jam_zurich');
+  });
+
+  // Defect caught: a person typing a profile URL keeps reading the placeholder
+  // address instead of their own.
+  it('shows a profile address in place of the fixed placeholder line', () => {
+    document.body.innerHTML = `
+      <form>
+        <input id="slug" type="text" value="" data-hashtag-kind="profile" data-hashtag-static-hint="hint">
+        <small id="hint">footbag.org/members/your_slug</small>
+      </form>`;
+    loadShared();
+    const slug = document.getElementById('slug') as HTMLInputElement;
+    slug.setAttribute('data-hashtag-result-lead', 'Lead:');
+    hashtagField().watchAll();
+    const hint = document.getElementById('hint') as HTMLElement;
+    slug.value = 'Zoë Müller';
+    slug.dispatchEvent(new Event('blur'));
+    expect(line().textContent).toContain('footbag.org/members/zoe_muller');
+    expect(hint.hidden).toBe(true);
+
+    slug.value = '';
+    slug.dispatchEvent(new Event('blur'));
+    expect(line().textContent).toBe('');
+    expect(hint.hidden).toBe(false);
+  });
+
+  // Defect caught: Enter in a hashtag lookup or filter no longer runs it, or a
+  // lookup with letters that fold to nothing is sent and silently ignored.
+  it('lets Enter send a lookup, and holds one the rule refuses', () => {
+    document.body.innerHTML = `
+      <form><input id="tag" type="text" value="" data-hashtag-kind="filter"></form>`;
+    loadShared();
+    const tag = document.getElementById('tag') as HTMLInputElement;
+    tag.setAttribute('data-hashtag-result-lead', 'Lead');
+    hashtagField().watchAll();
+    const form = document.querySelector('form') as HTMLFormElement;
+
+    tag.value = 'Freestyle';
+    expect(enter(tag).defaultPrevented).toBe(false);
+    tag.dispatchEvent(new Event('blur'));
+    expect(line().textContent).toContain('#freestyle');
+    expect(tag.value).toBe('Freestyle');
+
+    tag.value = '東京';
+    const submit = new Event('submit', { cancelable: true });
+    form.dispatchEvent(submit);
+    expect(submit.defaultPrevented).toBe(true);
+    expect(line().className).toBe('form-field-error');
   });
 });

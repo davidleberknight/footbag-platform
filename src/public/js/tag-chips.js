@@ -15,6 +15,8 @@
   var MAX_RESULTS = 8;
   // The server's limit on hashtags per item (TOKEN_RULES.tagsPerItem).
   var MAX_CHIPS = 30;
+  // The server's limit on one hashtag's length, '#' included (TOKEN_RULES.tagMaxLength).
+  var MAX_TAG_LENGTH = 100;
 
   // A typed tag's body as it is stored: folded by the site's one rule
   // (fold-token.js), with no leading '#'. Until that rule's letter table is in,
@@ -248,9 +250,18 @@
       return false;
     }
 
-    // Folded by the site's one rule, the form the server stores.
+    // Folded by the site's one rule, the form the server stores. Text that folds
+    // to nothing, or a hashtag past the server's length limit, is refused in the
+    // server's words (tagRuleRefusal), never dropped without a word.
     var token = tagBody(typed);
-    if (token.length === 0) return false;
+    if (token.length === 0) {
+      if (asTyped !== '' && container.foldNote) container.foldNote.set('#' + asTyped + ' cannot be used: a hashtag uses only the letters a to z, digits and underscores.');
+      return false;
+    }
+    if (('#' + token).length > MAX_TAG_LENGTH) {
+      if (container.foldNote) container.foldNote.set(('#' + token).slice(0, 40) + '… is longer than ' + MAX_TAG_LENGTH + ' characters, the most a hashtag can be.');
+      return false;
+    }
 
     // The uploader and curator markers are added by the platform, so a media
     // tag field refuses them as the server does, and the text stays in the box.

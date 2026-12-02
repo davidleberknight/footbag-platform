@@ -11,7 +11,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { TOKEN_RULES } from '../../src/services/typedTokenRules';
+import { TOKEN_RULES, tagRuleRefusal } from '../../src/services/typedTokenRules';
 
 const CHIPS_SRC = fs.readFileSync(path.resolve(__dirname, '../../src/public/js/tag-chips.js'), 'utf8');
 const FOLD_SRC = fs.readFileSync(path.resolve(__dirname, '../../src/public/js/fold-token.js'), 'utf8');
@@ -411,5 +411,30 @@ describe('tag-chips.js in a field that applies hashtags to media', () => {
     AskedRequest.opened[0].answer({ held: true, suggestion: null });
     expect(document.querySelector('[data-unheld-standard]')).toBeNull();
     expect(field.chips()).toEqual(['event_2026_worlds']);
+  });
+});
+
+describe('tag-chips.js refusals the server would give', () => {
+  // Defect caught: text that folds to nothing vanishes on Enter with no chip
+  // and no word, so the member cannot tell what happened to it.
+  it('keeps text that folds to nothing in the box and says why', () => {
+    const field = mount();
+    type(field, '!!!');
+    expect(field.chips()).toEqual([]);
+    expect(field.text.value).toBe('!!!');
+    expect(field.note.textContent).toBe(tagRuleRefusal('#!!!'));
+  });
+
+  // Defect caught: a hashtag past the length limit becomes a chip and the
+  // server then refuses the whole save.
+  it('refuses a hashtag one past the length limit and takes one at it', () => {
+    const field = mount();
+    const room = TOKEN_RULES.tagMaxLength - 1;
+    type(field, 'a'.repeat(room + 1));
+    expect(field.chips()).toEqual([]);
+    expect(field.note.textContent).toBe(tagRuleRefusal(`#${'a'.repeat(room + 1)}`));
+
+    type(field, 'a'.repeat(room));
+    expect(field.chips()).toEqual(['a'.repeat(room)]);
   });
 });

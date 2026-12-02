@@ -18,6 +18,7 @@ import { flashCookieOf } from '../fixtures/flashCookie';
 import {
   createMemberAtTier,
   completeOnboarding,
+  insertOnboardingTask,
   createTestSessionJwt,
   insertTag,
 } from '../fixtures/factories';
@@ -353,10 +354,10 @@ describe('the way in from the events landing page', () => {
     expect(eventAt).toBeGreaterThan(createAt);
   });
 
-  // Defect caught: a visitor arriving cold never learns events are created
-  // here; the create route itself sends them to log in.
-  it('offers the create button to a visitor', async () => {
-    expect(await landingFor()).toContain('href="/events/create"');
+  // Defect caught: a visitor is shown a create button only members with Tier 1
+  // benefits may use.
+  it('shows a visitor no create button', async () => {
+    expect(await landingFor()).not.toContain('href="/events/create"');
   });
 
   // Defect caught: a member without Tier 1 benefits is handed a button the
@@ -366,5 +367,34 @@ describe('the way in from the events landing page', () => {
     expect(html).not.toContain('href="/events/create"');
     expect(html).toContain('href="/members/ec_tier0#membership"');
     expect(await landingFor(tier1)).not.toContain('href="/members/ec_tier1#membership"');
+  });
+
+  // Defect caught: a registrant still onboarding is handed a create button that
+  // only sends them back into the signup wizard, or an upgrade button meant for
+  // a member.
+  it('shows a registrant still onboarding no create button and no other action in its place', async () => {
+    const registrant = withDb((db) => {
+      createMemberAtTier(db, {
+        id: 'ec-onboarding', slug: 'ec_onboarding', tier: 'tier0',
+        memberOverrides: {
+          display_name: 'Member ec-onboarding', login_email: 'ec-onboarding@example.com', onboarding: 'none' as const,
+        },
+      });
+      // Signup's last step still open: signed in, not yet a member.
+      insertOnboardingTask(db, 'ec-onboarding', 'personal_details', 'completed');
+      insertOnboardingTask(db, 'ec-onboarding', 'legacy_claim', 'completed');
+      insertOnboardingTask(db, 'ec-onboarding', 'club_affiliations', 'pending');
+      return 'ec-onboarding';
+    });
+    // The create route itself sends this registrant into the wizard, so a
+    // button to it would only bounce them there.
+    const direct = await request(createApp()).get('/events/create').set('Cookie', cookieFor(registrant));
+    expect(direct.status).toBe(303);
+    expect(direct.headers.location).toBe('/register/wizard/club_affiliations');
+    const html = await landingFor(registrant);
+    expect(html).not.toContain('href="/events/create"');
+    const card = html.match(/<article[^>]*data-organizer-card[\s\S]*?<\/article>/)?.[0] ?? '';
+    expect(card).not.toBe('');
+    expect(card).not.toContain('class="btn');
   });
 });

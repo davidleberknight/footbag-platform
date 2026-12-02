@@ -48,6 +48,8 @@
     slugInput.value = generated;
     lastAutoSlug = generated;
     if (note) note.clear();
+    // The line under the field names the address the suggestion makes.
+    if (window.footbagHashtagField) window.footbagHashtagField.refresh(slugInput);
   }
 
   function updateBoth() {

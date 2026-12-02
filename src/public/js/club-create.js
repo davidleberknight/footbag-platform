@@ -24,6 +24,8 @@
     slugInput.value = generated;
     lastAutoSlug = generated;
     if (note) note.clear();
+    // The line under the field names the hashtag the suggestion makes.
+    if (window.footbagHashtagField) window.footbagHashtagField.refresh(slugInput);
   }
   cityInput.addEventListener('blur', suggestFromCity);
 

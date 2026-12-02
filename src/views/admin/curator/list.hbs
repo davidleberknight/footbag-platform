@@ -37,7 +37,7 @@
 
   <form method="GET" action="{{content.listHref}}" class="curator-list-filter">
     <label for="curator-list-tag">Filter by hashtag:</label>
-    <input type="text" id="curator-list-tag" name="tag" value="{{content.tagFilter}}" placeholder="#example_tag" data-hashtag-kind="filter">
+    <input type="text" id="curator-list-tag" name="tag" value="{{content.tagFilter}}" placeholder="#example_tag" data-hashtag-kind="filter" data-hashtag-result-lead="Filters by">
     <button type="submit" class="btn btn-outline btn-sm">Apply</button>
     {{#if content.hasTagFilter}}
       <a href="{{content.listHref}}">Clear filter</a>
@@ -120,3 +120,5 @@
     </nav>
   {{/if}}
 </div>
+{{> fold-token-script}}
+<script src="{{{asset 'js/hashtag-field.js'}}}" defer></script>

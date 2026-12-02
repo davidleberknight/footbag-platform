@@ -88,7 +88,7 @@
           <label for="hashtag_slug">Hashtag, without the #club_ in front of it</label>
           <div class="hashtag-prefix-group">
             <span class="hashtag-prefix">#club_</span>
-            <input type="text" id="hashtag_slug" name="hashtag_slug" value="{{content.form.hashtagSlug}}" maxlength="94" required data-hashtag-kind="club" />
+            <input type="text" id="hashtag_slug" name="hashtag_slug" value="{{content.form.hashtagSlug}}" maxlength="94" required data-hashtag-kind="club" data-hashtag-result-lead="The club's hashtag will be" />
           </div>
           {{> hashtag-slug-help}}
         </div>
@@ -112,3 +112,5 @@
     <p class="mt-4"><a href="{{href}}" class="btn btn-outline">{{label}}</a></p>
   {{/each}}
 </div>
+{{> fold-token-script}}
+<script src="{{{asset 'js/hashtag-field.js'}}}" defer></script>

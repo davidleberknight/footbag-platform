@@ -11,6 +11,7 @@ import {
 } from '../../src/services/typedTokenRules';
 import { ValidationError } from '../../src/services/serviceErrors';
 import { PREFIX_CASES } from '../fixtures/hashtagPrefixCases';
+import { TYPED_SLUG_CASES } from '../fixtures/typedSlugCases';
 
 // Defect caught: a hashtag pasted whole into a field that already shows its
 // prefix is stored with the prefix twice (#club_club_tokyo), or a slug that
@@ -104,6 +105,16 @@ describe('a typed slug', () => {
     expect(checkTypedSlug('日本', 'profile').ok).toBe(false);
     expect(checkTypedSlug('ni_hao_你好', 'club').ok).toBe(false);
     expect(checkTypedSlug('東京オープン', 'event').ok).toBe(false);
+  });
+
+  // Defect caught: the line under a hashtag field shows a value or a refusal
+  // the server does not give, because the server's rule moved and the browser's
+  // did not. Both run this one table.
+  it('gives each value or refusal the shared table names', () => {
+    for (const c of TYPED_SLUG_CASES) {
+      const expected = c.message !== undefined ? { ok: false, message: c.message } : { ok: true, slug: c.slug };
+      expect(checkTypedSlug(c.typed, c.kind), `${c.kind}: ${c.typed}`).toEqual(expected);
+    }
   });
 });
 

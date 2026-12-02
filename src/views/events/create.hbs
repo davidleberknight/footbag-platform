@@ -49,7 +49,7 @@
         <label for="slug">Event hashtag</label>
         <div class="hashtag-prefix-group">
           <span class="hashtag-prefix" data-event-slug-prefix>{{content.slugPrefix}}</span>
-          <input type="text" id="slug" name="slug" value="{{content.values.slug}}" maxlength="88" data-hashtag-kind="event" />
+          <input type="text" id="slug" name="slug" value="{{content.values.slug}}" maxlength="88" data-hashtag-kind="event" data-hashtag-year-from="start_date" data-hashtag-result-lead="Your event's hashtag:" />
         </div>
         <small class="form-hint">This is your event's permanent hashtag and the address of its page. #event_ and the year of the first day are fixed. The rest is made from the title, and you can shorten or reword it using only the letters a to z, digits and underscores. It cannot be changed after the event is created.</small>
         {{> hashtag-slug-help}}
