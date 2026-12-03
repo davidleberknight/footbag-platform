@@ -78,15 +78,18 @@ describe('pre-push hook', () => {
     const r = push(SSH_URL, [mainUpdate], ghStub(HIGH_ALERT));
     expect(r.status).toBe(0);
     expect(r.stderr).toContain('#72 high js/xss src/views/example.hbs:68');
-    expect(r.stderr).toContain('WARNING: CodeQL alerts on refs/heads/main');
+    expect(r.stderr).toContain('[codeql-alerts] WARNING: 1 open high or critical alert(s)');
+    // Defect caught: an advisory notice reads as a failed check, so the
+    // maintainer takes a push that went through for a refused one.
+    expect(r.stderr).not.toContain('FAIL');
   });
 
   // Defect caught: a network failure or an unreadable list stops the push.
   it('warns and lets the push go ahead when the alert list cannot be read', () => {
     const r = push(SSH_URL, [mainUpdate], ghStub('[]', true));
     expect(r.status).toBe(0);
-    expect(r.stderr).toContain('nothing was checked');
-    expect(r.stderr).toContain('WARNING: CodeQL alerts on refs/heads/main');
+    expect(r.stderr).toContain('[codeql-alerts] WARNING: could not read the open alerts for refs/heads/main');
+    expect(r.stderr).not.toContain('FAIL');
   });
 
   // Defect caught: a clean branch is reported as carrying alerts.

@@ -7,8 +7,8 @@
 # The marker is the switch that decides whether production may still be
 # treated as a scratch environment. While it reads "false" (pre-live) the
 # database-replacing deploy is permitted and a Stripe test-mode key is
-# accepted; from "true" (live) onward both are refused, permanently and with
-# no bypass flag.
+# accepted; while it reads "true" (live) both are refused, with no bypass flag.
+# Returning it to pre-live is this script's --set pre-live.
 #
 # Why this is a script and not `terraform apply`: the marker resource in
 # terraform/production/ssm.tf carries `lifecycle { ignore_changes = [value] }`
@@ -119,9 +119,9 @@ if (( DRY_RUN )); then
     echo "    --value $WANT_VALUE --overwrite --profile <profile>"
     if [[ "$WANT_VALUE" == "true" ]]; then
       echo ""
-      echo "Going live forbids the database-replacing deploy permanently and makes the"
-      echo "runtime refuse a Stripe test-mode key at the next payment use. It is refused"
-      echo "unless the CloudFront-to-origin hop is https-only."
+      echo "Going live forbids the database-replacing deploy while the marker reads live"
+      echo "and makes the runtime refuse a Stripe test-mode key at the next payment use."
+      echo "It is refused unless the CloudFront-to-origin hop is https-only."
     else
       echo ""
       echo "Returning to pre-live re-arms the database-replacing deploy paths."
@@ -217,8 +217,8 @@ echo ""
 if [[ "$WANT_VALUE" == "true" ]]; then
   echo "This takes production LIVE."
   echo ""
-  echo "From this point the database-replacing deploy is refused permanently, with no"
-  echo "bypass flag, and the runtime refuses a Stripe test-mode key at the next payment"
+  echo "From this point the database-replacing deploy is refused, with no bypass flag,"
+  echo "and the runtime refuses a Stripe test-mode key at the next payment"
   echo "use. Restoring pre-live afterwards is possible with this same script, but any"
   echo "full-refresh deploy you were relying on should happen BEFORE this flip, not after."
 else

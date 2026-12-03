@@ -1194,11 +1194,11 @@ describe('production-live-marker.sh — refusals and plan', () => {
     expect(res.stderr).toMatch(/--profile is required/);
   });
 
-  it('states that going live forbids the database-replacing deploy permanently', () => {
+  it('states that going live forbids the database-replacing deploy while the marker reads live', () => {
     const res = run(MARKER, ['--set', 'live', '--dry-run']);
     expect(res.exitCode).toBe(0);
     expect(res.stdout).toMatch(/--value true/);
-    expect(res.stdout).toMatch(/forbids the database-replacing deploy permanently/);
+    expect(res.stdout).toMatch(/forbids the database-replacing deploy while the marker reads live/);
   });
 
   it('states that returning to pre-live re-arms the destructive deploy paths', () => {

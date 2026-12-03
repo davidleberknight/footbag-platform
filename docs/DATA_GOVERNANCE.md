@@ -90,7 +90,7 @@ Club rosters and event participant lists beyond official results are member-only
 - **Erasure and the record.** Erasing an account clears its personal data and severs its link to the historical record, which stays public with its attribution name and honors.
 - **Raw legacy dumps** are never committed to the public repository or pasted into public issues, logs, tests or screenshots; password material is never imported, stored, logged or used. Raw legacy data and its extracts live in the maintainers' private repository and on maintainer machines. The public repository never holds member personal data.
 - **Sealed legacy email archive.** The legacy group-message corpus is sealed and held privately under IFPA custody, never imported or exposed; privately cast votes are never publishable.
-- **Legacy consent flags** (mailing opt-ins and per-field publish flags) are never imported as active consent; members set their preferences fresh after claiming.
+- **Legacy consent flags** (mailing opt-ins and per-field publish flags) are never imported as active consent; members set their preferences fresh after claiming. One exception: a single move notice before cutover goes to legacy member addresses as a service message about their membership and account, with no marketing content.
 - **IFPA authority.** The disposition, release, redaction or destruction of IFPA-owned legacy records is the project maintainer's decision, recorded per file in the maintainers' private repository.
 
 ---

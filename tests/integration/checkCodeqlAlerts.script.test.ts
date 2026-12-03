@@ -171,6 +171,27 @@ describe('check_codeql_alerts.sh', () => {
     expect(r.stderr).toContain('did not parse');
   });
 
+  // Defect caught: an informing caller such as the pre-push hook prints FAIL
+  // or gets a failing exit for findings that are only a notice, or the
+  // advisory mode drops the alerts it should still list.
+  it('in advisory mode lists the alert as a WARNING and exits 0', () => {
+    const r = run([...ARGS, '--advisory'], ghStub([JSON.stringify([CAPTURED_ALERT])]));
+    expect(r.status).toBe(0);
+    expect(r.stderr).toContain('#181 high js/path-injection');
+    expect(r.stderr).toContain('[codeql-alerts] WARNING: 1 open high or critical alert(s)');
+    expect(r.stderr).not.toContain('FAIL');
+  });
+
+  // Defect caught: in advisory mode an unreadable list still fails the
+  // caller, or is reported as clean.
+  it('in advisory mode warns, saying nothing was checked, when the list cannot be read', () => {
+    const r = run([...ARGS, '--advisory'], ghStub([], true));
+    expect(r.status).toBe(0);
+    expect(r.stderr).toContain('[codeql-alerts] WARNING: could not read');
+    expect(r.stderr).toContain('nothing was checked');
+    expect(r.stdout).not.toContain('pass');
+  });
+
   // Defect caught: a stubbed run mistaken for a real one.
   it('says on stderr when the gh stand-in is in use', () => {
     const r = run(ARGS, ghStub(['[]']));

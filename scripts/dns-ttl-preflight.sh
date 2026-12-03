@@ -1,11 +1,8 @@
 #!/usr/bin/env bash
 # scripts/dns-ttl-preflight.sh -- the T-48h DNS TTL gate before the apex/www flip.
 #
-# The zone moves to Route 53 as go-live preparation and the operator applies every
-# record there through Terraform from the move onward; no DNS action at the cutover
-# belongs to anyone else. Before the move the previous nameservers are still the
-# authoritative ones, and a preparation step needing a record ahead of the move has
-# it placed there by whoever operates them; that is outside this script's window.
+# The zone is served by Route 53 and the operator applies every record there
+# through Terraform; no DNS action at the cutover belongs to anyone else.
 #
 # This script OBSERVES and never writes. The gate it serves asks for the 60-second
 # TTL on the apex and www to be seen coming out of the authoritative nameservers
@@ -15,8 +12,7 @@
 # there is no separate drop step to forget -- which is why lowering it here would
 # be a second writer for a value Terraform owns, and the collision between a
 # hand-applied record and the apply that follows it is the failure the whole
-# records-actor posture exists to prevent. What was missing was never the write.
-# It was the observation.
+# records-actor posture exists to prevent.
 #
 #   --phase handover   verify the apex and www TTL as served by the zone's own
 #                      nameservers, ahead of the flip at the write-freeze.

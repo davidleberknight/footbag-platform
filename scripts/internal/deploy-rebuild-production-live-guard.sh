@@ -7,8 +7,8 @@
 #   1. SSM marker. /footbag/production/app/production_live must read exactly
 #      "false" (pre-live). "true", any other value, a missing parameter, or an
 #      unreadable SSM all refuse: flipping the marker to "true" is the named
-#      go-live runbook step after which the full-refresh deploy is forbidden
-#      permanently, and an unreadable marker must never be mistaken for
+#      go-live step after which the full-refresh deploy is forbidden for as
+#      long as the marker reads live, and an unreadable marker must never be mistaken for
 #      permission.
 #   2. Real-member tripwire, independent of the marker. The deploy refuses
 #      when the on-host database already holds login-capable member accounts
@@ -104,7 +104,7 @@ if [[ "${FOOTBAG_ENV:-}" == "production" ]]; then
     crr_error "refusing the database-replacing deploy: the production-live marker /footbag/production/app/production_live did not read exactly \"false\" (read: '$PROD_LIVE_MARKER')."
     echo "       Pre-live is the only state in which the" >&2
     echo "       production database may be replaced; from the go-live flip onward the" >&2
-    echo "       full-refresh deploy is forbidden permanently, and a missing or" >&2
+    echo "       full-refresh deploy is forbidden while it reads live, and a missing or" >&2
     echo "       unreadable marker refuses too (fail closed)." >&2
     echo "" >&2
     echo "       Terraform cannot fix this: the marker resource carries ignore_changes on" >&2

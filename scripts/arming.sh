@@ -278,7 +278,7 @@ while [[ $# -gt 0 ]]; do
       ;;
     --switch)
       SWITCH="${2:-}"
-      shift 2 || { echo "ERROR: --switch requires 'payments' or 'email'" >&2; exit 2; }
+      shift 2 || { echo "ERROR: --switch requires 'payments', 'email', 'url_screening' or 'reachability'" >&2; exit 2; }
       ;;
     --profile)
       AWS_PROFILE_ARG="${2:-}"

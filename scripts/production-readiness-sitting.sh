@@ -1782,7 +1782,7 @@ fi
 # ── The run ──────────────────────────────────────────────────────────────────
 ensure_section
 if [[ "${TARGET}:${PASS}" == production:1 ]]; then
-  echo "Before this pass: read PRODUCTION_READINESS_RUNBOOK.md in footbag_private_repo/, its opening and section 1, Reads: what this pass changes on production, what to have ready, and what to look for in each read. p07h to p07n run those reads later in this pass."
+  echo "Before this pass: read PRODUCTION_READINESS_RUNBOOK.md (private GitHub repo), its opening and section 1, Reads: what this pass changes on production, what to have ready, and what to look for in each read. p07h to p07n run those reads later in this pass."
 fi
 
 # CURRENT_RAN is set only once the step's own command (or its fallback) has

@@ -104,7 +104,7 @@ the operator credential file and the pinned host-key file. Reports what it
 cannot do itself.
 
   --target <env>          staging or production. Required; never defaulted.
-  --private-repo <path>   your footbag-ops checkout. Needed only before the
+  --private-repo <path>   your private operations checkout. Needed only before the
                           wiring exists, because two of the files checked here
                           live in it and are reached through a link that is not
                           made yet.
@@ -263,10 +263,10 @@ if [[ -z "$PRIVATE_DIR" ]] && (( RUN_AS_JOB_ROLE )); then
   # only a Terraform apply needs it, and terraform-apply.sh says so itself.
   note "no private operations checkout here, and a run as the ${DEV_TESTER_ROLE_NAME} role does not need one: deploying and testing staging read no values file"
 elif [[ -z "$PRIVATE_DIR" ]]; then
-  todo "cannot find the companion checkout: re-run with --private-repo <path to your footbag-ops clone>"
+  todo "cannot find the companion checkout: re-run with --private-repo <path to your private operations checkout>"
   todo "and inside it create the gitignored secrets files, mode 600: terraform/staging.secrets.auto.tfvars and terraform/production.secrets.auto.tfvars, each one line reading alarm_email = \"<the operations mailbox on the mail-ifpa-aws vault entry>\", and terraform/shared.secrets.auto.tfvars, empty"
 elif [[ ! -d "${PRIVATE_DIR}/terraform" ]]; then
-  todo "${PRIVATE_DIR}/terraform does not exist; is that really the footbag-ops checkout?"
+  todo "${PRIVATE_DIR}/terraform does not exist; is that really the private operations checkout?"
 else
   for env_name in staging production shared; do
     secrets="${PRIVATE_DIR}/terraform/${env_name}.secrets.auto.tfvars"
@@ -319,7 +319,7 @@ elif [[ -n "$PRIVATE_REPO" ]]; then
   todo "links are not wired — run: bash scripts/setup_private_repo.sh --private-repo ${PRIVATE_REPO}"
   todo "it skips any secrets file above that does not exist yet; create those first, or run it again once you have"
 else
-  todo "links are not wired — run: bash scripts/setup_private_repo.sh --private-repo <path to your footbag-ops clone>"
+  todo "links are not wired — run: bash scripts/setup_private_repo.sh --private-repo <path to your private operations checkout>"
 fi
 
 # ── 4. AWS credentials and the chained runtime profiles ──────────────────────

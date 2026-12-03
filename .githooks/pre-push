@@ -36,8 +36,10 @@ bound=()
 command -v timeout >/dev/null 2>&1 && bound=(timeout 30)
 
 for ref in "${refs[@]}"; do
-  if ! ${bound[@]+"${bound[@]}"} bash "$check" --repo "$repo" --ref "$ref" </dev/null; then
-    echo "WARNING: CodeQL alerts on ${ref}, listed above, or the list could not be read. The push continues." >&2
+  # --advisory reports findings as WARNING and exits 0, so a nonzero exit here
+  # means only that the check did not finish within the bounded wait.
+  if ! ${bound[@]+"${bound[@]}"} bash "$check" --repo "$repo" --ref "$ref" --advisory </dev/null; then
+    echo "WARNING: the CodeQL alert check did not finish for ${ref}. The push continues." >&2
   fi
 done
 exit 0
