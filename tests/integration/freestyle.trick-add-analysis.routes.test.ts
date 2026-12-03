@@ -113,13 +113,16 @@ describe('Trick-detail Tier-4 ADD block — resolved-formula slugs', () => {
 
   it('ADD block renders expand-by-default (no <details> collapse remaining)', async () => {
     const res = await page('/freestyle/tricks/paradox_mirage');
-    // The collapsed <details> pattern must not render.
+    // The collapsed <details> pattern must not render, and the derivation
+    // still does, so the absence is not an empty page.
+    expect(res.text).toMatch(/<code[^>]*>paradox\(\+1\) \+ mirage\(2\)<\/code>/);
     expect(res.text).not.toMatch(/class="trick-add-analysis-disclosure"/);
     expect(res.text).not.toMatch(/Click to expand/);
   });
 
   it('does NOT render curator-internal provenance on the public page', async () => {
     const res = await page('/freestyle/tricks/paradox_mirage');
+    expect(res.text).toMatch(/<code[^>]*>paradox\(\+1\) \+ mirage\(2\)<\/code>/);
     expect(res.text).not.toContain('canonical inventory');
     expect(res.text).not.toContain('+1 body modifier');
   });

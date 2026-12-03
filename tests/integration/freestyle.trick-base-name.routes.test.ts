@@ -107,17 +107,20 @@ describe('trick-page surfaces render the base display name, never the raw slug',
   it('the About base-trick row names and links the base by its display name', async () => {
     const res = await request(createApp()).get('/freestyle/tricks/linkless_compound');
     expect(res.status).toBe(200);
-    const about = res.text.slice(res.text.indexOf('<dt>Base trick</dt>'));
-    expect(about).toMatch(/^<dt>Base trick<\/dt>\s*<dd>\s*<a href="\/freestyle\/tricks\/ducking_legover">Ducking Legover<\/a>/);
+    expect(res.text).toMatch(/<a href="\/freestyle\/tricks\/ducking_legover">Ducking Legover<\/a>/);
+    expect(res.text).not.toMatch(/>\s*ducking_legover\s*</);
   });
 
   // Defect caught: a base with no active row renders its raw slug as text.
   it('an unlinked base still reads as words, never the slug', async () => {
     const res = await request(createApp()).get('/freestyle/tricks/phantom_compound');
     expect(res.status).toBe(200);
-    const about = res.text.slice(res.text.indexOf('<dt>Base trick</dt>'), res.text.indexOf('<dt>Base trick</dt>') + 120);
-    expect(about).toContain('Double Leg Over');
-    expect(about).not.toContain('double_leg_over');
+    // The About row itself carries the name: another section printing it
+    // would hide a missing or broken About row.
+    const rowAt = res.text.indexOf('<dt>Base trick</dt>');
+    expect(rowAt, 'About base-trick row').toBeGreaterThan(-1);
+    expect(res.text.slice(rowAt, res.text.indexOf('</dd>', rowAt))).toContain('Double Leg Over');
+    expect(res.text).not.toMatch(/>\s*double_leg_over\s*</);
   });
 
   // Defect caught: a trick whose base is itself shows itself as its own base.

@@ -51,6 +51,7 @@ const REMOVED_MARKERS = [
   'trick-family-lineage',
   'trick-family-anchor-callout',
   'data-section="similar-tricks"',
+  'data-section="structural-neighbors"',
   'record-indicator',
   'data-section="progression"',
   'data-structural-about',

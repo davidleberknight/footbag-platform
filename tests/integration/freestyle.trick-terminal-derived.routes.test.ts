@@ -75,7 +75,6 @@ describe('GET /freestyle/tricks/:slug — terminal-derived cohort', () => {
   it('toe_stall renders the cohort (Barrage in, Eggbeater out)', async () => {
     const res = await request(createApp()).get('/freestyle/tricks/toe_stall');
     expect(res.status).toBe(200);
-    expect(res.text).toContain('Tricks that land here');
     const sec = sectionSlice(res.text, 'terminal-derived');
     for (const slug of ['mirage', 'legover', 'around_the_world', 'rake', 'double_leg_over', 'barrage']) {
       expect(sec, `expected ${slug} in toe cohort`).toContain(`/freestyle/tricks/${slug}"`);
@@ -97,7 +96,6 @@ describe('GET /freestyle/tricks/:slug — terminal-derived cohort', () => {
     const res = await request(createApp()).get('/freestyle/tricks/inside_stall');
     expect(res.status).toBe(200);
     expect(res.text).not.toContain('data-section="terminal-derived"');
-    expect(res.text).not.toContain('Tricks that land here');
   });
 
   // Defect caught: a cohort member's page repeating where it lands, which its

@@ -155,7 +155,7 @@ describe('Family pages own same-family progression', () => {
   it('a family member links its family page and draws no family list', async () => {
     const res = await page('/freestyle/tricks/paradox_mirage');
     expect(res.status).toBe(200);
-    expect(res.text).toMatch(/<a class="action-link" href="\/freestyle\/families\/mirage" data-family-page>/);
+    expect(res.text).toMatch(/href="\/freestyle\/families\/mirage" data-family-page/);
     expect(res.text).not.toContain('family-lineage');
   });
 });

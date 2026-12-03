@@ -61,7 +61,6 @@ describe('GET /freestyle/tricks/:slug — empty state (no records, no media)', (
     expect(res.status).toBe(200);
     // The consecutive-records table renders only when recordCount > 0.
     expect(res.text).not.toContain('id="passback-records"');
-    expect(res.text).not.toContain('<h2>Consecutive Records</h2>');
   });
 
   it('shows the hashtag as a plain token, with no gallery link or media anchor, when the trick has no reference media', async () => {

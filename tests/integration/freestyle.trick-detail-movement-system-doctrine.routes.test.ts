@@ -58,25 +58,20 @@ async function trick(slug: string): Promise<{ status: number; text: string }> {
 }
 
 describe('GET /freestyle/tricks/:slug — Miraging pages drop the stale set-uptime movement-system row', () => {
-  it('miraging_pickup does not render the "Set / Uptime Systems" movement-system row', async () => {
-    const { status, text } = await trick('miraging_pickup');
-    expect(status).toBe(200);
-    expect(text).not.toContain('Set / Uptime Systems');
+  // Defect caught: the retired movement-system row returns, presenting
+  // Miraging (or any set) as a "Set / Uptime Systems" member. Trick pages carry
+  // no movement-system row at all, since the dictionary has no movement-system view.
+  it('no seeded modifier compound renders the retired movement-system row', async () => {
+    for (const slug of ['miraging_pickup', 'miraging_eclipse', 'atomic_butterfly']) {
+      const { status, text } = await trick(slug);
+      expect(status, slug).toBe(200);
+      expect(text, `${slug} renders the retired movement-system row`).not.toContain('Set / Uptime Systems');
+    }
   });
 
-  it('miraging_eclipse does not render the "Set / Uptime Systems" movement-system row', async () => {
-    const { status, text } = await trick('miraging_eclipse');
-    expect(status).toBe(200);
-    expect(text).not.toContain('Set / Uptime Systems');
-  });
-
-  it('a confirmed-set (atomic) trick lists its set as a modifier and renders no movement-system row', async () => {
-    // Trick pages carry no movement-system row at all, since the dictionary
-    // has no movement-system view; the set still appears as a modifier, linked
-    // straight to its set page.
+  it('a confirmed-set (atomic) trick still links its set as a modifier', async () => {
     const { status, text } = await trick('atomic_butterfly');
     expect(status).toBe(200);
     expect(text).toContain('href="/freestyle/sets/atomic"');
-    expect(text).not.toContain('Set / Uptime Systems');
   });
 });

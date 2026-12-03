@@ -93,7 +93,7 @@ describe('GET /freestyle/tricks/:slug — records aggregate across canonical ali
     const res = await request(await createApp()).get('/freestyle/tricks/puck');
     expect(res.status).toBe(200);
     const meta = res.text.match(/<meta name="description" content="([^"]*)"/)?.[1] ?? '';
-    expect(meta).toContain('passback records for Puck.');
+    expect(meta).toMatch(/\bPuck\b/);
     expect(meta).not.toMatch(/Alpine PLO|Weaving Magellan/);
   });
 

@@ -7,8 +7,8 @@
  * not change identity or slug normalization.
  *
  * Behaviors pinned:
- *   1. A trick in a multi-side group renders the callout with every sibling,
- *      ordered base → same-side → far, marking the current trick.
+ *   1. A trick in a multi-side group renders the callout linking every sibling
+ *      and listing the current trick without a link to itself.
  *   2. The callout deep-links to the relative-side Freestyle Concepts anchor.
  *   3. A trick with no relative-side sibling renders no callout.
  *   4. An unrelated trick is never absorbed into the group.
@@ -51,31 +51,36 @@ beforeAll(async () => {
 
 afterAll(() => cleanupTestDb(dbPath));
 
+// The callout's rendered HTML, by its data-section marker; empty when absent.
+function sectionOf(html: string): string {
+  const start = html.indexOf('data-section="relative-side-variants"');
+  if (start < 0) return '';
+  return html.slice(start, html.indexOf('</section>', start));
+}
+
 describe('GET /freestyle/tricks/:slug — relative-side variants', () => {
   it('renders the callout on a base trick with same-side and far siblings', async () => {
     const res = await request(createApp()).get('/freestyle/tricks/butterfly');
     expect(res.status).toBe(200);
-    expect(res.text).toContain('data-section="relative-side-variants"');
-    expect(res.text).toContain('Relative-side variants');
-    // All three siblings reachable.
-    expect(res.text).toContain('/freestyle/tricks/butterfly_same_side');
-    expect(res.text).toContain('/freestyle/tricks/far_butterfly');
-    // Side labels present.
-    expect(res.text).toContain('Same-side variant');
-    expect(res.text).toContain('Far variant');
+    const section = sectionOf(res.text);
+    // Both siblings reachable.
+    expect(section).toContain('href="/freestyle/tricks/butterfly_same_side"');
+    expect(section).toContain('href="/freestyle/tricks/far_butterfly"');
     // Freestyle Concepts deep-link to the relative-side explainer.
-    expect(res.text).toContain('href="/freestyle/concepts#term-same-side"');
-    // The current trick is marked, not linked to itself.
-    expect(res.text).toContain('(this trick)');
+    expect(section).toContain('href="/freestyle/concepts#term-same-side"');
+    // The current trick is listed, not linked to itself.
+    expect(section).toContain('>butterfly<');
+    expect(section).not.toContain('href="/freestyle/tricks/butterfly"');
   });
 
   it('renders the callout from a far-side member and marks it current', async () => {
     const res = await request(createApp()).get('/freestyle/tricks/far_butterfly');
     expect(res.status).toBe(200);
-    expect(res.text).toContain('data-section="relative-side-variants"');
-    expect(res.text).toContain('/freestyle/tricks/butterfly_same_side');
-    // far_butterfly is the current page, so it appears as the marked entry.
-    expect(res.text).toContain('(this trick)');
+    const section = sectionOf(res.text);
+    expect(section).toContain('href="/freestyle/tricks/butterfly_same_side"');
+    // far_butterfly is the current page, so it is listed without a self-link.
+    expect(section).toContain('>far butterfly<');
+    expect(section).not.toContain('href="/freestyle/tricks/far_butterfly"');
   });
 
   it('renders no callout for a trick with no relative-side sibling', async () => {

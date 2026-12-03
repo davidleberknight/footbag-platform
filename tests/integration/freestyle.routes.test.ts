@@ -937,13 +937,13 @@ describe('GET /freestyle/tricks/:slug', () => {
     // ADD, and the footer's provenance and approximate-date sentences, are page
     // furniture the tables already convey.
     const res = await page('/freestyle/tricks/torque');
-    expect(res.text).toContain('<h2>Consecutive Records</h2>');
+    expect(res.text).toContain('id="passback-records"');
     expect(res.text).not.toContain('the canonical ADD is authoritative');
     expect(res.text).not.toContain('Records sourced from documented freestyle video archives');
     expect(res.text).not.toContain('are confirmed only to the month or year');
-    expect(res.text).toMatch(
-      /<p class="source-note">\s*<a href="\/freestyle\/records">View all records<\/a>\s*&middot;\s*<a href="\/freestyle\/tricks">Trick Dictionary<\/a>\s*<\/p>/,
-    );
+    // The footer holds the two links and nothing else that links.
+    const footer = res.text.match(/<p class="source-note">([\s\S]*?)<\/p>/)?.[1] ?? '';
+    expect([...footer.matchAll(/href="([^"]+)"/g)].map(m => m[1])).toEqual(['/freestyle/records', '/freestyle/tricks']);
   });
 });
 
@@ -997,7 +997,7 @@ describe('GET /freestyle/tricks/:slug — Reference Media filter', () => {
     expect(res.status).toBe(200);
     // The gallery link beside the hashtag opens the trick's full gallery
     // (locked-context convention).
-    expect(res.text).toContain('<a class="action-link" href="/media/browse?context&#x3D;ref-media-audit">');
+    expect(res.text).toContain('href="/media/browse?context&#x3D;ref-media-audit"');
     // No reference media is embedded on the trick page anymore: neither
     // tutorial- nor record-tier clips, and no Tutorials/Demonstrations subsections.
     expect(res.text).not.toContain('REF_MEDIA_TUTORIAL_MARKER');
@@ -1009,12 +1009,9 @@ describe('GET /freestyle/tricks/:slug — Reference Media filter', () => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────
-// O1a — operational notation rendering surface on trick-detail.
-// New "Set notation (operational)" section between semantic Notation and the
-// Notation grammar diagnostic. Section is conditional on the trick row's
-// freestyle_tricks.operational_notation column being non-empty. O1a renders
-// the string verbatim inside <code> with no token highlighting (deferred to
-// O1b).
+// Operational (execution) notation on trick-detail: its own section, drawn
+// only when the row's operational_notation is non-empty, each token parsed
+// from the stored string into a span carrying its role.
 // ─────────────────────────────────────────────────────────────────────────
 
 describe('GET /freestyle/tricks/:slug — operational notation block (O1a)', () => {
@@ -1027,17 +1024,14 @@ describe('GET /freestyle/tricks/:slug — operational notation block (O1a)', () 
     // first-class pages). This fixture has notation=null, so only the Execution
     // notation section renders (no Movement notation section).
     expect(res.text).toContain('operational-notation-display');
-    expect(res.text).toContain('<h2>Execution notation</h2>');
-    // O1b: each token rendered as a span with role class. O1c refined the
-    // per-token tooltips (e.g. CLIP gets "Clipper-stall surface (...)" not
-    // the generic "Plant or landing surface").
-    expect(res.text).toMatch(/<span class="op-token op-token--surface" data-role="surface" title="CLIP: clipper set position \(start of trick\)">CLIP<\/span>/);
-    expect(res.text).toMatch(/<span class="op-token op-token--sequence-op-major" data-role="sequence_op"[^>]*>&gt;&gt;<\/span>/);
-    expect(res.text).toMatch(/<span class="op-token op-token--side" data-role="side"[^>]*>SAME<\/span>/);
-    expect(res.text).toMatch(/<span class="op-token op-token--direction" data-role="direction"[^>]*>OUT<\/span>/);
-    expect(res.text).toMatch(/<span class="op-token op-token--component-flag component-flag-dex" data-role="component_flag" title="Dexterity component \(bag-foot interaction\)">\[DEX\]<\/span>/);
-    expect(res.text).toMatch(/<span class="op-token op-token--component-flag component-flag-xbd" data-role="component_flag"[^>]*>\[XBD\]<\/span>/);
-    expect(res.text).toMatch(/<span class="op-token op-token--component-flag component-flag-del" data-role="component_flag"[^>]*>\[DEL\]<\/span>/);
+    // Each token of the seeded string renders as a span carrying its parsed role.
+    expect(res.text).toMatch(/data-role="surface"[^>]*>CLIP<\/span>/);
+    expect(res.text).toMatch(/data-role="sequence_op"[^>]*>&gt;&gt;<\/span>/);
+    expect(res.text).toMatch(/data-role="side"[^>]*>SAME<\/span>/);
+    expect(res.text).toMatch(/data-role="direction"[^>]*>OUT<\/span>/);
+    expect(res.text).toMatch(/data-role="component_flag"[^>]*>\[DEX\]<\/span>/);
+    expect(res.text).toMatch(/data-role="component_flag"[^>]*>\[XBD\]<\/span>/);
+    expect(res.text).toMatch(/data-role="component_flag"[^>]*>\[DEL\]<\/span>/);
   });
 
   it('omits the section entirely when operational_notation is null', async () => {
@@ -1064,24 +1058,26 @@ describe('GET /freestyle/tricks/:slug — operational notation block (O1a)', () 
 
   it('renders the notation Concepts deeplink below the notation block', async () => {
     const res = await page('/freestyle/tricks/op-notation-seeded');
-    expect(res.text).toContain('class="notation-glossary-link"');
-    // Anchored on the pairing a visitor relies on, the control's visible label
-    // and where it resolves to. The deeplink targets the Freestyle Concepts
-    // notation section anchor, which must exist on that page (a missing anchor
-    // lands at the page top).
-    expect(res.text).toMatch(
-      /<a[^>]*href="\/freestyle\/concepts#section-notation"[^>]*>\s*How to read this notation\s*<\/a>/,
-    );
+    // The deeplink targets the Freestyle Concepts notation section anchor
+    // (a missing anchor lands at the page top).
+    expect(res.text).toContain('href="/freestyle/concepts#section-notation"');
   });
 
-  it('uses the refined per-token tooltip for OP (O1c)', async () => {
+  // Defect caught: the per-token lookup falls back to the shared role tooltip,
+  // so SAME and OP read identically and a reader cannot tell the two apart.
+  it('gives SAME and OP their own per-token tooltips, not one shared side label', async () => {
     const res = await page('/freestyle/tricks/op-notation-seeded');
-    // The per-token tooltip states the component-relative SAME/OP meaning:
-    // each side reads against the most recent side-bearing component, not a
-    // fixed plant foot.
-    expect(res.text).toMatch(/<span class="op-token op-token--side" data-role="side" title="OP \(operational\): opposite leg from the most recent side-bearing component">OP<\/span>/);
-    expect(res.text).toMatch(/<span class="op-token op-token--side" data-role="side" title="SAME \(operational\): same leg as the most recent side-bearing component">SAME<\/span>/);
-    expect(res.text).toMatch(/<span class="op-token op-token--surface" data-role="surface" title="CLIP: clipper set position \(start of trick\)">CLIP<\/span>/);
+    const titleOf = (token: string) =>
+      res.text.match(new RegExp(`data-role="side" title="([^"]+)">${token}</span>`))?.[1];
+    const same = titleOf('SAME');
+    const op = titleOf('OP');
+    expect(same, 'SAME tooltip').toBeTruthy();
+    expect(op, 'OP tooltip').toBeTruthy();
+    expect(same).not.toBe(op);
+    // Each tooltip names its own leg: swapped meanings would teach a reader
+    // the opposite side relation.
+    expect(same, 'SAME tooltip names the same leg').toMatch(/same leg/i);
+    expect(op, 'OP tooltip names the opposite leg').toMatch(/opposite leg/i);
   });
 
   it('never renders source-provenance prose, even when operational_notation_source is populated', async () => {

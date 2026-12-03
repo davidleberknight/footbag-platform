@@ -110,11 +110,11 @@ describe('GET /freestyle/tricks/:slug — Media section links to the gallery', (
     // both open the trick's video gallery, on the locked-context convention,
     // and the hashtag is not in the hero.
     const bodyStart = res.text.indexOf('<div class="wrapper trick-shell">');
-    const lineStart = res.text.indexOf('<p class="media-line" id="media">');
+    const lineStart = res.text.indexOf('id="media"');
     expect(lineStart).toBeGreaterThan(bodyStart);
     const line = res.text.slice(lineStart, res.text.indexOf('</p>', lineStart));
-    expect(line).toContain('<a class="hashtag hashtag--media" href="/media/browse?context&#x3D;ripwalk">#ripwalk</a>');
-    expect(line).toContain('<a class="action-link" href="/media/browse?context&#x3D;ripwalk">');
+    expect(line).toMatch(/href="\/media\/browse\?context&#x3D;ripwalk">#ripwalk<\/a>/);
+    expect(line.split('href="/media/browse?context&#x3D;ripwalk"').length - 1, 'hashtag and gallery link').toBe(2);
     expect(res.text.slice(res.text.indexOf('<div class="hero'), bodyStart)).not.toContain('#ripwalk');
     // The trick page embeds no clips, in-page filter, or players.
     expect(res.text).not.toContain('class="tag-filter-bar"');

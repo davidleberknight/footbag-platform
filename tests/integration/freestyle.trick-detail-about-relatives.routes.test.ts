@@ -6,7 +6,7 @@
  *   - A thin / placeholder database description is never displayed publicly, and
  *     nothing generated stands in for it (accurate silence over generic filler).
  *   - A family-null trick with no structural relationship renders no
- *     Structurally related tricks section.
+ *     closest-relatives list.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { cachedGet } from '../fixtures/cachedGet';
@@ -57,13 +57,6 @@ describe('trick-detail About fallback + relatives', () => {
     expect(res.text).not.toContain('builds on');
   });
 
-  it('no longer renders a separate Structural Neighbors block (consolidated into Structurally related tricks)', async () => {
-    const res = await page('/freestyle/tricks/spinning_whirl');
-    expect(res.status).toBe(200);
-    expect(res.text).not.toContain('data-section="structural-neighbors"');
-    expect(res.text).not.toContain('Structural Neighbors');
-  });
-
   it('never displays a thin placeholder description and adds no generated filler when unqualified', async () => {
     const res = await page('/freestyle/tricks/popular_thing');
     expect(res.status).toBe(200);
@@ -71,9 +64,12 @@ describe('trick-detail About fallback + relatives', () => {
     expect(res.text).not.toContain('data-structural-about');
   });
 
-  it('renders no Structurally related tricks section for a family-null trick with no relatives', async () => {
+  // Defect caught: a trick nobody related to anything grows a relatives list
+  // computed from its parts.
+  it('renders no closest-relatives list for a family-null trick with no relatives', async () => {
     const res = await page('/freestyle/tricks/lonely_null');
     expect(res.status).toBe(200);
-    expect(res.text).not.toContain('Structurally related tricks');
+    expect(res.text).toContain('Lonely Null');
+    expect(res.text).not.toContain('data-section="closest-relatives"');
   });
 });
