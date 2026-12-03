@@ -125,6 +125,14 @@ legacy_mirror_txt_records = {
   # lists = ["v=spf1 ... ~all"]
 }
 
+# The legacy webmaster's own subdomains the launch apply keeps, so he can move
+# them off footbag.org, until the day IFPA agreed (2027-01-31 at the latest).
+# Each is a key of a mirror map above; the list is one line, as
+# scripts/production-cutover.sh reads it, and its retained-removal stage empties
+# it on or before the date.
+legacy_retained_names = []
+legacy_retained_until = ""
+
 # The Workspace tenant's own names, kept apart from the legacy mirror so the
 # launch apply leaves them; each goes when the IFPA secretary rules (my after the
 # apex becomes the Workspace's primary domain, g in the launch apply, ifpa when

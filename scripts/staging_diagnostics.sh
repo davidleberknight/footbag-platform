@@ -1260,7 +1260,8 @@ JS
 }
 
 cmd_payment_flows() {
-  # What one Stripe test-mode flow left in the payment tables since a time:
+  # What one Stripe flow left in the payment tables since a time (each a
+  # test-mode flow except live-canary, the one real-money donation):
   # one "CHECK PASS|FAIL <claim>" line per claim, "ID <kind> <value>" lines
   # naming the Stripe objects the workstation then reads from Stripe, and a
   # verdict. Exits 3 unless every claim holds. Each claim reads the rows the
@@ -1268,7 +1269,7 @@ cmd_payment_flows() {
   # reached the platform, not only that someone clicked through it.
   local flow="${1:-}"
   case "$flow" in
-    one-time|recurring-signup|renewal|dunning|cancellation|refunds|dispute|registration|registration-withdrawn|registration-expired|checkout-expired|settled|key-reload|kill-switch) ;;
+    one-time|recurring-signup|renewal|dunning|cancellation|refunds|dispute|registration|registration-withdrawn|registration-expired|checkout-expired|settled|live-canary|key-reload|kill-switch) ;;
     *) echo "usage: payment-flows <flow> --since <YYYY-MM-DDTHH:MM:SSZ>" >&2; exit 2 ;;
   esac
   [[ "${2:-}" == --since && "${3:-}" =~ $ISO_UTC_RE && $# -eq 3 ]] \
@@ -1466,6 +1467,26 @@ switch (FLOW) {
   case 'settled': {
     const settled = paymentsSince(`status = 'succeeded'`);
     check(settled.length > 0, 'a payment made since then settled');
+    const sig = one(`SELECT COALESCE(SUM(failure_count), 0) n FROM stripe_webhook_failures WHERE reason = 'signature' AND last_seen_at >= ?`, SINCE).n;
+    check(sig === 0, `no delivery failed its signature check since then (${sig} did)`);
+    break;
+  }
+  case 'live-canary': {
+    // The one real-money check before launch: a single $10 one-time donation
+    // with the live key, and its webhook replayed from the Dashboard. Read
+    // from the platform's rows alone, so Stripe is never called with the
+    // live key; the replay proves the event store, since a second booking
+    // would show as a second succeeded transition.
+    const gifts = paymentsSince(`payment_type = 'donation' AND recurring_subscription_id IS NULL AND status = 'succeeded'`);
+    check(gifts.length === 1, `exactly one one-time donation settled since then (${gifts.length} did)`);
+    const gift = gifts[0];
+    check(!!gift && gift.amount_cents === 1000, `the donation is for 1000 cents (${gift ? gift.amount_cents : 'none'})`);
+    check(!!gift && gift.provider_livemode === 1, 'Stripe settled the donation in live mode');
+    check(!!gift && grants(gift.id) === 0, 'the donation granted no tier');
+    const done = gift ? one(`SELECT COUNT(*) n FROM payment_status_transitions WHERE payment_id = ? AND to_status = 'succeeded'`, gift.id).n : 0;
+    check(done === 1, `the donation was booked as settled once, the replay a duplicate (${done} settled transitions)`);
+    check(!!gift && audits('payment.succeeded').filter((r) => r.entity_id === gift.id).length === 1, 'one payment.succeeded audit entry names the donation');
+    check(!!gift && audits('payment.receipt_sent').some((r) => r.entity_id === gift.id), 'a receipt was sent for the donation');
     const sig = one(`SELECT COALESCE(SUM(failure_count), 0) n FROM stripe_webhook_failures WHERE reason = 'signature' AND last_seen_at >= ?`, SINCE).n;
     check(sig === 0, `no delivery failed its signature check since then (${sig} did)`);
     break;
@@ -1847,8 +1868,10 @@ staging_diagnostics.sh — subcommands
                              exit 3 if reconciliation raised an issue since the
                              time, or any is outstanding
     payment-flows <flow> --since <UTC time>
-                             what one Stripe test-mode flow left in the
-                             payment tables; exit 3 unless every claim holds
+                             what one Stripe flow left in the payment tables
+                             (every flow test-mode but live-canary, the one
+                             real-money donation); exit 3 unless every claim
+                             holds
     ap-expiry-health         single-purpose health gate for AP expiry worker
     stale-runs               'running' rows older than 1h (likely stale)
     ap-reminders [member]    active_player_reminder_sent rows

@@ -710,6 +710,31 @@ PRODUCTION_PASS3_STEPS=(
   'p3-4a|once|tty|log|scripts/admin-bootstrap-token.sh --target production --profile footbag-operator provision'
   'p3-4b|read|tty|stdout=^ABSENT:|scripts/admin-bootstrap-token.sh --target production --profile footbag-operator status --wait-minutes 30'
   'p3-4c|read+act|tty|-|scripts/host-diagnostics.sh --target production onboarding --admins||First administrator identity match. The first administrator, having claimed at /admin/bootstrap-claim on preview, finishes the onboarding wizard'"'"'s claim task (go-live plan step 13a). This step then reads that every administrator is through the wizard and linked to their historical record.'
+  # The one real-money test before launch, on this database, which the final
+  # load replaces: a $10 donation through the live key, its webhook resent.
+  # Pass 1 left payments dark on placeholders. The rebuild at p3-3b left the
+  # pause off, so payments are paused before they are armed and never take a
+  # charge unpaused before the test. After it, the endpoint is disabled and
+  # payments go dark again with the live key kept: the final load resets the
+  # pause, and a dark host then runs the stub, which the load's own pause
+  # covers, never the live adapter. Launch day re-enables the endpoint, arms
+  # and resumes, and nothing replaces a key already set. When the live
+  # endpoint does not read correct, its fallback creates one, which refuses
+  # while an enabled live endpoint exists. Make the restricted live key in the
+  # Dashboard before p3-4f, which asks for it; p3-4e asks for the standard
+  # live secret key.
+  'p3-4d|read|cred|stdout=^ 3\. Payments +N-A +payments dark .*SSM key: placeholder,|scripts/bringup-status.sh --target production --profile footbag-operator'
+  'p3-4e|read|tty|-|scripts/create-stripe-endpoint.sh --target production --mode live --verify|scripts/create-stripe-endpoint.sh --target production --mode live'
+  'p3-4f|once|cred|log|scripts/activate-payments.sh --target production --profile footbag-operator'
+  'p3-4g|once|cred|log|scripts/restart-host.sh --target production'
+  'p3-4g1|once|cred|log|scripts/payments-pause.sh --target production --pause --reason live-canary-arming'
+  'p3-4h|once|tty|log|scripts/arming.sh --target production --switch payments --state armed --profile footbag-operator'
+  'p3-4i|once|cred|log|scripts/payments-pause.sh --target production --resume --reason live-canary'
+  'p3-4j|read+act|tty|-|scripts/verify-payment-flows.sh --target production --profile footbag-operator --flow live-canary --since {SINCE<p3-4i}||The one live $10 test. On preview, signed in as the first administrator, make a $10 one-time donation with your own real card and keep it: no refund. Then in the Stripe Dashboard, live mode, open the webhook endpoint and resend the checkout.session.completed event that donation sent. This step then reads that the donation settled once in live mode, that the resend was a duplicate and booked nothing, that it granted no tier, that its receipt went out, and that no delivery failed its signature check.'
+  'p3-4k|once|cred|log|scripts/payments-pause.sh --target production --pause --reason live-canary-done'
+  'p3-4l|read+act|tty|-|scripts/create-stripe-endpoint.sh --target production --mode live --verify --expect-disabled||Close the live test (1 of 2). Disable the live endpoint in the Stripe Dashboard, live mode (Developers > Webhooks > the endpoint > Disable); launch day re-enables it. This step then reads from Stripe that it is disabled, which the disarm next needs.'
+  'p3-4m|once|tty|log|scripts/arming.sh --target production --switch payments --state dark --profile footbag-operator'
+  'p3-4n|read|cred|stdout=^ 3\. Payments +N-A +payments dark .*SSM key: live,|scripts/bringup-status.sh --target production --profile footbag-operator'
   'p3-5a|read|cred|stdout=^  Members: +[1-9][0-9]*$ && ^  Newest audit: +[0-9]{4}-|scripts/restore-db.sh --target production --drill'
   # The disaster-recovery copy is of the rebuilt database: it holds the first
   # administrator's claim, made after the rebuild, once a backup replicated.
@@ -756,7 +781,14 @@ PRODUCTION_PASS2_NEEDS+=" p2-5e:p2-5d p2-5f:p2-5d p2-5g:p2-5f p2-5h:p2-5g p2-5i:
 for id in p2-6a p2-6b p2-6b1 p2-6c p2-6d p2-7a p2-7b p2-7b1 p2-7c p2-7d p2-8a p2-8b p2-9a0 p2-9a p2-9b p2-9c p2-9c1 p2-9c2 p2-9d p2-9e p2-9f p2-9f1 p2-9g; do
   PRODUCTION_PASS2_NEEDS+=" ${id}:p2-5i"
 done
-PRODUCTION_PASS3_NEEDS=""
+# The first administrator's claim reads the token p3-4a provisioned; without
+# that row, an absent token reads the same as a claimed one.
+PRODUCTION_PASS3_NEEDS="p3-4b:p3-4a"
+# The live test acts on a host holding the live key (p3-4f) with payments
+# paused (p3-4g1) and then armed (p3-4h); a pass row without them would read
+# as proof of a charge the stub took. Going dark again stands on the endpoint
+# read disabled.
+PRODUCTION_PASS3_NEEDS+=" p3-4g:p3-4f p3-4h:p3-4f p3-4h:p3-4g1 p3-4i:p3-4h p3-4j:p3-4f p3-4j:p3-4h p3-4m:p3-4l"
 
 # The staging groups, as "<name>:<id> <id> ...", for the reason the header
 # gives under GROUPS. "drills" holds every step that takes staging down or

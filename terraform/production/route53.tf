@@ -52,6 +52,12 @@ resource "aws_route53_zone" "primary" {
       condition     = var.enable_legacy_mirror_records || (local.apex_alias_mode && var.ses_enable_mail_records)
       error_message = "enable_legacy_mirror_records is off while the apex and www alias records or the apex mail records are off too, so this apply would delete the apex address, www, the apex MX and the apex TXT set, and every mirrored legacy name. The mirror leaves only in the launch apply, after the record switch and the mail apply have both run."
     }
+
+    # A retained name with no end date would outlive the agreement unnoticed.
+    precondition {
+      condition     = length(var.legacy_retained_names) == 0 || var.legacy_retained_until != ""
+      error_message = "legacy_retained_names lists names to keep after launch but legacy_retained_until is empty; set the day they leave the zone, no later than 2027-01-31."
+    }
   }
 }
 
@@ -319,8 +325,48 @@ variable "legacy_mirror_txt_records" {
   default     = {}
 }
 
+# The legacy webmaster's own subdomains, kept after the launch apply removes
+# the rest of the mirror, until he has moved them off footbag.org. IFPA's CTO
+# and secretary agreed in writing to keep them until 2027-01-31, so the date
+# is capped there and a later date is refused at plan. The launch keeps
+# exactly these names' mirror records, and the retained-removal stage of
+# scripts/production-cutover.sh empties the list on or before that date. A
+# name riding the apex or www is never kept: it would follow the switched
+# name onto the platform rather than keep serving his host.
+variable "legacy_retained_names" {
+  description = "The legacy webmaster's subdomains (relative labels, lowercase) whose mirror records survive the launch apply until legacy_retained_until. Set in tfvars from the list the IFPA secretary supplies; empty once they are removed."
+  type        = set(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for n in var.legacy_retained_names : can(regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$", n))])
+    error_message = "Each retained name is a relative label below footbag.org, lowercase, such as \"lists\" or \"a.b\", never a full domain name or one with a trailing dot."
+  }
+  validation {
+    condition     = length(setintersection(var.legacy_retained_names, ["g", "ifpa", "my", "www", "preview", "archive", "origin"])) == 0
+    error_message = "A retained name may not be one of IFPA's own names (g, ifpa, my, www, preview, archive, origin)."
+  }
+}
+
+variable "legacy_retained_until" {
+  description = "The day, YYYY-MM-DD, by which the retained names leave the zone; no later than 2027-01-31, the end date IFPA agreed. Required while legacy_retained_names is not empty."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = var.legacy_retained_until == "" || (can(regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}$", var.legacy_retained_until)) && can(formatdate("YYYY", "${var.legacy_retained_until}T00:00:00Z")) && var.legacy_retained_until <= "2027-01-31")
+    error_message = "legacy_retained_until is a date written YYYY-MM-DD, no later than 2027-01-31, the end date IFPA agreed for the legacy webmaster's subdomains."
+  }
+}
+
+locals {
+  # Each mirror map as it stands once the mirror flag is off: only the
+  # retained names, and none of the names riding the apex or www.
+  legacy_retained = toset([for n in var.legacy_retained_names : n if !contains(keys(var.legacy_apex_cname_records), n)])
+}
+
 resource "aws_route53_record" "legacy_mirror_a" {
-  for_each = var.enable_legacy_mirror_records ? var.legacy_mirror_a_records : {}
+  for_each = var.enable_legacy_mirror_records ? var.legacy_mirror_a_records : { for k, v in var.legacy_mirror_a_records : k => v if contains(local.legacy_retained, k) }
 
   zone_id = local.zone_id
   name    = "${each.key}.${var.domain_name}"
@@ -330,7 +376,7 @@ resource "aws_route53_record" "legacy_mirror_a" {
 }
 
 resource "aws_route53_record" "legacy_mirror_cname" {
-  for_each = var.enable_legacy_mirror_records ? var.legacy_mirror_cname_records : {}
+  for_each = var.enable_legacy_mirror_records ? var.legacy_mirror_cname_records : { for k, v in var.legacy_mirror_cname_records : k => v if contains(local.legacy_retained, k) }
 
   zone_id = local.zone_id
   name    = "${each.key}.${var.domain_name}"
@@ -340,7 +386,7 @@ resource "aws_route53_record" "legacy_mirror_cname" {
 }
 
 resource "aws_route53_record" "legacy_mirror_mx" {
-  for_each = var.enable_legacy_mirror_records ? var.legacy_mirror_mx_records : {}
+  for_each = var.enable_legacy_mirror_records ? var.legacy_mirror_mx_records : { for k, v in var.legacy_mirror_mx_records : k => v if contains(local.legacy_retained, k) }
 
   zone_id = local.zone_id
   name    = "${each.key}.${var.domain_name}"
@@ -357,7 +403,7 @@ resource "aws_route53_record" "legacy_mirror_mx" {
 }
 
 resource "aws_route53_record" "legacy_mirror_txt" {
-  for_each = var.enable_legacy_mirror_records ? var.legacy_mirror_txt_records : {}
+  for_each = var.enable_legacy_mirror_records ? var.legacy_mirror_txt_records : { for k, v in var.legacy_mirror_txt_records : k => v if contains(local.legacy_retained, k) }
 
   zone_id = local.zone_id
   name    = "${each.key}.${var.domain_name}"

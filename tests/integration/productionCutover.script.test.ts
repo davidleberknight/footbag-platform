@@ -303,7 +303,7 @@ function callLog(): string {
  */
 function refusesYes(args: string[]): boolean {
   const stage = args[args.indexOf('--stage') + 1];
-  return args.includes('--yes') && !args.includes('--dry-run') && (stage === 'my-removal' || stage === 'nip-io-removal');
+  return args.includes('--yes') && !args.includes('--dry-run') && (stage === 'my-removal' || stage === 'nip-io-removal' || stage === 'retained-removal');
 }
 
 function run(args: string[], env: Record<string, string> = {}) {
@@ -3239,6 +3239,190 @@ describe('production-cutover.sh my-removal: the write, the apply and the lookups
     const r = runMy([...MY, '--dry-run']);
     expect(r.status, r.stderr).toBe(0);
     expect(values()).toBe(MY_LIVE_VALUES);
+    expect(callLog()).not.toMatch(/^terraform plan|^apply /m);
+  });
+});
+
+// ── The legacy webmaster's retained names ────────────────────────────────────
+
+/** The two settings keeping one of the legacy webmaster's subdomains, rimu,
+ *  which the fresh capture holds and the mirror mail map carries. */
+const RETAIN_LINES = 'legacy_retained_names = ["rimu"]\nlegacy_retained_until = "2027-01-31"\n';
+const RETAINED_WINDOW_VALUES = `${WINDOW_VALUES}${RETAIN_LINES}`;
+const KEPT = 'aws_route53_record.legacy_mirror_mx["rimu"]';
+
+describe('production-cutover.sh launch: the legacy webmaster\'s retained names', () => {
+  // Defect caught: the launch deletes the subdomains IFPA agreed to keep for
+  // the legacy webmaster, or lets through a plan that does.
+  it('keeps the retained names\' records, reports them kept, and refuses a plan that destroys one', () => {
+    launchSetup({ values: RETAINED_WINDOW_VALUES, plan: { deletes: MUST_GO.filter((a) => a !== KEPT) } });
+    const ok = runLaunch([...LAUNCH, '--yes']);
+    expect(ok.status, ok.stderr).toBe(0);
+    expect(ok.stdout).toMatch(/^ {2}rimu: kept until 2027-01-31 for the legacy webmaster$/m);
+    expect(values()).toContain(RETAIN_LINES);
+    expect(values()).toMatch(/^enable_legacy_mirror_records = false$/m);
+
+    launchSetup({ values: RETAINED_WINDOW_VALUES });
+    writeFileSync(calls, '', 'utf-8');
+    const r = runLaunch([...LAUNCH, '--yes']);
+    expect(r.status).not.toBe(0);
+    expect(r.report).toMatch(/would destroy aws_route53_record\.legacy_mirror_mx\["rimu"\], a name kept for the legacy webmaster/);
+    expect(values()).toBe(RETAINED_WINDOW_VALUES);
+    expect(callLog()).not.toMatch(/^apply /m);
+  });
+
+  // Defect caught: with nothing retained, a record left standing would pass
+  // as kept, when the launch must still remove every mirrored name.
+  it('still refuses a plan that leaves a mirror record when nothing is retained', () => {
+    launchSetup({ plan: { deletes: MUST_GO.filter((a) => a !== KEPT) } });
+    const r = runLaunch([...LAUNCH, '--yes']);
+    expect(r.status).not.toBe(0);
+    expect(r.report).toMatch(/leaves aws_route53_record\.legacy_mirror_mx\["rimu"\] in place/);
+  });
+
+  // Defect caught: a list the launch cannot keep faithfully (a misread
+  // multi-line list, a name the zone or the mirror lacks, a name riding the
+  // apex, one of IFPA's own names, or an end date missing, unreal, beyond
+  // the agreed day or already gone) reaches the go-live apply.
+  it('refuses an unsound retained list before planning, with the file unchanged, and passes sound ones', () => {
+    const apex = 'legacy_apex_cname_records = {\n  "fi" = "footbag.org"\n}\nlegacy_mirror_cname_records = {\n  "fi" = "footbag.org."\n}\n';
+    const cases: Array<[string, string, RegExp]> = [
+      ['multi-line list', `${WINDOW_VALUES}legacy_retained_names = [\n  "rimu",\n]\nlegacy_retained_until = "2027-01-31"\n`, /not one line of quoted lowercase names/],
+      ['no end date', `${WINDOW_VALUES}legacy_retained_names = ["rimu"]\n`, /legacy_retained_until is not set/],
+      ['unreal date', `${WINDOW_VALUES}legacy_retained_names = ["rimu"]\nlegacy_retained_until = "2027-01-32"\n`, /not a day written YYYY-MM-DD/],
+      ['past the agreed day', `${WINDOW_VALUES}legacy_retained_names = ["rimu"]\nlegacy_retained_until = "2027-02-01"\n`, /after 2027-01-31/],
+      ['already gone', `${WINDOW_VALUES}legacy_retained_names = ["rimu"]\nlegacy_retained_until = "2026-12-16"\n`, /already past .*clear the list instead/],
+      ['not in the capture', `${WINDOW_VALUES}legacy_retained_names = ["zzz"]\nlegacy_retained_until = "2027-01-31"\n`, /zzz, which the fresh zone capture does not hold/],
+      ['in no mirror map', `${WINDOW_VALUES}legacy_retained_names = ["list"]\nlegacy_retained_until = "2027-01-31"\n`, /list, which no legacy mirror map carries/],
+      ['IFPA\'s own name', `${WINDOW_VALUES}legacy_retained_names = ["g"]\nlegacy_retained_until = "2027-01-31"\n`, /names g, one of IFPA's own names/],
+      ['rides the apex', `${WINDOW_VALUES}${apex}legacy_retained_names = ["fi"]\nlegacy_retained_until = "2027-01-31"\n`, /names fi, which rides the apex or www/],
+    ];
+    for (const [name, content, why] of cases) {
+      launchSetup({ values: content, plan: { deletes: MUST_GO.filter((a) => a !== KEPT) } });
+      writeFileSync(calls, '', 'utf-8');
+      expectRefusedUntouched(runLaunch([...LAUNCH, '--yes']), name, content, why);
+    }
+    // The last agreed day, today's own date and a list of several names pass.
+    for (const until of ['2027-01-31', TODAY]) {
+      const content = `${WINDOW_VALUES}legacy_retained_names = ["rimu", "rimu3"]\nlegacy_retained_until = "${until}"\n`;
+      launchSetup({ values: content, plan: { deletes: MUST_GO.filter((a) => !a.endsWith('["rimu"]') && !a.endsWith('["rimu3"]')) } });
+      writeFileSync(calls, '', 'utf-8');
+      const ok = runLaunch([...LAUNCH, '--yes']);
+      expect(ok.status, `${until}: ${ok.stderr}`).toBe(0);
+    }
+  });
+});
+
+const RETAINED_REMOVAL = ['--target', 'production', '--stage', 'retained-removal'];
+const RETAINED_LIVE_VALUES = `${MY_REMOVED_VALUES}${RETAIN_LINES}`;
+const RETAINED_GONE_VALUES = `${MY_REMOVED_VALUES}legacy_retained_names = []\nlegacy_retained_until = ""\n`;
+
+/** By default, exactly the removal: the kept record destroyed, nothing else
+ *  changed. */
+function retainedPlan(shape: PlanShape = {}): PlanShape {
+  return { prior: [KEPT, ...MY_STAYS], deletes: [KEPT], creates: [], updates: [], noop: MY_STAYS, ...shape };
+}
+
+function retainedSetup(opts: { values?: string; plan?: PlanShape } = {}): void {
+  setValues(opts.values ?? RETAINED_LIVE_VALUES);
+  writeFileSync(join(dir, 'plan.json'), planJson(retainedPlan(opts.plan)), 'utf-8');
+}
+
+describe('production-cutover.sh retained-removal', () => {
+  // Defect caught: the legacy webmaster's names removed before launch, while
+  // the mirror still carries the rest of his zone.
+  it('refuses anything but a launched site, and lets a launched one through', () => {
+    for (const [name, content, why] of [
+      ['notice up', RETAINED_LIVE_VALUES.replace('enable_cutover_notice = false', 'enable_cutover_notice = true'), /enable_cutover_notice is true, not false/],
+      ['mirror on', RETAINED_LIVE_VALUES.replace('enable_legacy_mirror_records = false', 'enable_legacy_mirror_records = true'), /enable_legacy_mirror_records is true, not false/],
+    ] as const) {
+      retainedSetup({ values: content });
+      writeFileSync(calls, '', 'utf-8');
+      expectRefusedUntouched(runMy([...RETAINED_REMOVAL, '--yes']), name, content, why);
+    }
+    retainedSetup();
+    writeFileSync(calls, '', 'utf-8');
+    const ok = runMy([...RETAINED_REMOVAL, '--yes']);
+    expect(ok.status, ok.stderr).toBe(0);
+  });
+
+  // Defect caught: a removal plan that takes an IFPA name with it, keeps a
+  // retained record serving, or creates or changes anything.
+  it('refuses any plan that is not exactly the removal, with the file unchanged', () => {
+    const cases: Array<[string, PlanShape, RegExp]> = [
+      ['destroys ifpa mail', { deletes: [KEPT, 'aws_route53_record.workspace_mx["ifpa"]'] }, /would destroy aws_route53_record\.workspace_mx\["ifpa"\]/],
+      ['leaves a retained record', { prior: [KEPT, 'aws_route53_record.legacy_mirror_txt["rimu"]', ...MY_STAYS] }, /leaves aws_route53_record\.legacy_mirror_txt\["rimu"\] in place/],
+      ['creates something', { creates: ['aws_route53_record.extra[0]'] }, /would create aws_route53_record\.extra\[0\]/],
+      ['updates something', { updates: ['aws_route53_record.workspace_mx["ifpa"]'] }, /would update aws_route53_record\.workspace_mx\["ifpa"\]/],
+    ];
+    for (const [name, shape, why] of cases) {
+      retainedSetup({ plan: shape });
+      writeFileSync(calls, '', 'utf-8');
+      const r = runMy([...RETAINED_REMOVAL, '--yes']);
+      expect(r.status, name).not.toBe(0);
+      expect(r.report, name).toMatch(why);
+      expect(values(), name).toBe(RETAINED_LIVE_VALUES);
+      expect(callLog(), name).not.toMatch(/^apply /m);
+    }
+  });
+
+  // Defect caught: the rewrite losing another line, planning from more than
+  // the two settings, applying before the plan is checked, or reporting the
+  // names gone without asking a nameserver.
+  it('empties exactly the two settings, applies, and asks a Route 53 nameserver for each name', () => {
+    retainedSetup();
+    const r = runMy([...RETAINED_REMOVAL, '--yes']);
+    expect(r.status, r.stderr).toBe(0);
+    expect(values()).toBe(RETAINED_GONE_VALUES);
+    const log = callLog();
+    expect(log.indexOf('terraform plan-saved')).toBeGreaterThan(-1);
+    expect(log.indexOf('terraform plan-saved')).toBeLessThan(log.indexOf('apply --target production'));
+    expect(log.indexOf('apply --target production')).toBeLessThan(log.indexOf('+norecurse'));
+    expect(log).not.toMatch(/^leak /m);
+    expect(varFile()).toBe('legacy_retained_names = []\nlegacy_retained_until = ""\n');
+    expect(lookups()).toEqual([`${ROUTE53_NS} rimu.footbag.org A`]);
+    expect(r.stdout).not.toContain(SENSITIVE);
+    expect(r.report).toMatch(/kept names are out of production/);
+  });
+
+  // Defect caught: a removed name still served reported as gone.
+  it('fails the run when a removed name still answers', () => {
+    retainedSetup();
+    const r = runMy([...RETAINED_REMOVAL, '--yes'], { STUB_STILL_ANSWERS: 'rimu.footbag.org' });
+    expect(r.status).not.toBe(0);
+    expect(r.report).toMatch(/answers NOERROR for rimu\.footbag\.org/);
+    expect(r.report).not.toMatch(/kept names are out of production/);
+  });
+
+  // Defect caught: a write whose apply failed could never be finished, and a
+  // finished removal re-run would apply again.
+  it('on a re-run finishes a pending removal, asking for the names its plan removes, or reports a finished one', () => {
+    retainedSetup({ values: RETAINED_GONE_VALUES });
+    const pending = runMy([...RETAINED_REMOVAL, '--yes'], { STUB_CURRENT_PLAN_RC: '2' });
+    expect(pending.status, pending.stderr).toBe(0);
+    expect(callLog()).toMatch(/^apply --target production$/m);
+    expect(lookups()).toEqual([`${ROUTE53_NS} rimu.footbag.org A`]);
+
+    writeFileSync(calls, '', 'utf-8');
+    const done = runMy([...RETAINED_REMOVAL, '--yes']);
+    expect(done.status, done.stderr).toBe(0);
+    expect(callLog()).not.toMatch(/^apply /m);
+    expect(lookups()).toEqual([]);
+    expect(done.report).toMatch(/none was asked/);
+  });
+
+  // Defect caught: names retired for good with the confirmation given in
+  // advance, or a dry run that plans, writes or applies.
+  it('refuses --yes and changes nothing on a dry run', () => {
+    retainedSetup();
+    const yes = spawnSync('bash', [join(repo, 'scripts/production-cutover.sh'), ...RETAINED_REMOVAL, '--yes'], {
+      cwd: dir, encoding: 'utf-8', env: { ...process.env, ...cutoverEnv() }, ...SPAWN_GUARD,
+    });
+    expect(yes.status).toBe(2);
+    expect(yes.stderr).toMatch(/--yes does not carry this stage/);
+    const dry = runMy([...RETAINED_REMOVAL, '--dry-run']);
+    expect(dry.status, dry.stderr).toBe(0);
+    expect(values()).toBe(RETAINED_LIVE_VALUES);
     expect(callLog()).not.toMatch(/^terraform plan|^apply /m);
   });
 });

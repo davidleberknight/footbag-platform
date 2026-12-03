@@ -124,6 +124,16 @@ describe("the platform's half", () => {
     expect(log('aws.log')).toBe('');
     expect(log('curl.log')).toBe('');
   });
+  // Defect caught: the one live charge before launch is read by asking Stripe
+  // with the live key, or refused because production holds a live key.
+  it('reads the live canary from the host alone, never reading the key or calling Stripe', () => {
+    host(0, [PASS('exactly one one-time donation settled since then (1 did)'), 'PAYMENT FLOW live-canary OK']);
+    const r = run('live-canary');
+    expect(r.status, r.out).toBe(0);
+    expect(log('diag.log').trim()).toBe(`--target production payment-flows live-canary --since ${SINCE}`);
+    expect(log('aws.log')).toBe('');
+    expect(log('curl.log')).toBe('');
+  });
   it('fails naming each claim the host could not prove', () => {
     // Defect caught: a flow the host reported not proved reads as done.
     host(3, [PASS('one'), 'CHECK FAIL the dispute raised a work-queue item', 'PAYMENT FLOW dispute NOT PROVED: 1 claim(s) failed']);

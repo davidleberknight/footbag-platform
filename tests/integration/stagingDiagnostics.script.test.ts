@@ -1331,6 +1331,38 @@ describe('the sitting reads: onboarding, sign-in-capable accounts, reconciliatio
       expect(run('payment-flows', ['settled', '--since', SINCE]).status).toBe(3);
     });
 
+    /** The one real-money donation before launch; `skip` gets one part of it wrong. */
+    function liveCanary(db: BetterSqlite3.Database, skip = '') {
+      const m = insertMember(db, {});
+      const gift = insertPayment(db, {
+        member_id: m, payment_type: 'donation', status: 'succeeded', descriptor: 'Donation',
+        amount_cents: skip === 'amount' ? 2500 : 1000, provider_livemode: skip === 'test-mode' ? 0 : 1,
+      });
+      insertPaymentStatusTransition(db, { payment_id: gift, event_type: 'checkout.session.completed', from_status: 'pending', to_status: 'succeeded' });
+      if (skip === 'double-booked') insertPaymentStatusTransition(db, { payment_id: gift, event_type: 'checkout.session.completed', from_status: 'pending', to_status: 'succeeded' });
+      if (skip === 'second-gift') insertPayment(db, { member_id: m, payment_type: 'donation', status: 'succeeded', descriptor: 'Donation' });
+      if (skip === 'tier') insertMemberTierGrant(db, { member_id: m, related_payment_id: gift });
+      insertAuditEntry(db, { action_type: 'payment.succeeded', entity_type: 'payment', entity_id: gift, metadata: { member_id: m } });
+      if (skip !== 'receipt') insertAuditEntry(db, { action_type: 'payment.receipt_sent', entity_type: 'payment', entity_id: gift, metadata: { member_id: m } });
+      if (skip === 'signature') insertStripeWebhookFailure(db, { reason: 'signature' });
+    }
+    // Defect caught: the one live charge before launch reads as proved while
+    // it was a test-mode charge, the wrong amount, booked twice by the
+    // webhook replay, granted a tier, sent no receipt, or a delivery failed
+    // its signature check.
+    it('live-canary: passes one live $10 donation settled once with its receipt', () => {
+      seed((db) => liveCanary(db));
+      const r = run('payment-flows', ['live-canary', '--since', SINCE]);
+      expect(r.status, r.stdout + r.stderr).toBe(0);
+      expect(fails(r.stdout)).toEqual([]);
+    });
+    it.each(['amount', 'test-mode', 'double-booked', 'second-gift', 'tier', 'receipt', 'signature'])('live-canary: fails with %s wrong', (skip) => {
+      seed((db) => liveCanary(db, skip));
+      const r = run('payment-flows', ['live-canary', '--since', SINCE]);
+      expect(r.status, r.stdout).toBe(3);
+      expect(fails(r.stdout).length).toBeGreaterThan(0);
+    });
+
     it('key-reload: passes a checkout since the time with the web service started before it, and fails after a restart', () => {
       // Defect caught: a key that only took effect through a restart reads
       // as reloaded.

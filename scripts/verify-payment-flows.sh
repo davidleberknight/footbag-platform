@@ -22,6 +22,10 @@
 #     holds: checkout offering cards only, the donation line item, the note on
 #     a subscription, an invoice's currency, a refunded amount, a cancellation
 #     flag. --flow key-revoked reads only Stripe: that it refuses the key.
+#     --flow live-canary, the one real-money donation before launch, reads
+#     only the platform's rows (one $10 donation settled once, its webhook
+#     replay a duplicate, its receipt sent), so Stripe is never called with
+#     the live key.
 #
 # What it refuses:
 #   - any target but production, the only environment with the live adapter;
@@ -72,7 +76,7 @@ while [[ $# -gt 0 ]]; do
 done
 [[ "$TARGET" == production ]] || { echo "ERROR: --target production is required: only production runs the live payment adapter." >&2; exit 2; }
 case "$FLOW" in
-  one-time|recurring-signup|renewal|dunning|cancellation|refunds|dispute|registration|registration-withdrawn|registration-expired|checkout-expired|settled|key-reload|kill-switch|key-revoked) ;;
+  one-time|recurring-signup|renewal|dunning|cancellation|refunds|dispute|registration|registration-withdrawn|registration-expired|checkout-expired|settled|live-canary|key-reload|kill-switch|key-revoked) ;;
   *) echo "ERROR: --flow '${FLOW}' is not a flow this reads." >&2; usage ;;
 esac
 [[ "$SINCE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || { echo "ERROR: --since takes a UTC time, YYYY-MM-DDTHH:MM:SSZ (got '${SINCE}')." >&2; usage; }

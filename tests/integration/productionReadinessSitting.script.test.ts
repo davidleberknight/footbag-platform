@@ -1588,6 +1588,34 @@ describe('passes 2 and 3', () => {
     expect(pass3.get('p3-2-l')).toContain('--expect-notice');
   });
 
+  // Defect caught: the one real-money test before launch runs out of order
+  // (a donation before the live key is in and payments armed, or after the
+  // restore drills that should hold it), is read with a test-mode flow that
+  // refuses the live key, or leaves payments taking real money on a database
+  // the final load throws away. Going dark again matters because the final
+  // load resets the pause: a host left armed would then take real money
+  // unpaused until the load's own pause step.
+  it('runs the one live $10 test after the first administrator, armed only while paused, and ends dark with the live key kept', () => {
+    const ids = [...dryPass('3').stdout.matchAll(/^ {2}(p3-\S+) /gm)].map((m) => m[1]);
+    const pass3 = listed(dryPass('3').stdout);
+    const live = ['p3-4d', 'p3-4e', 'p3-4f', 'p3-4g', 'p3-4g1', 'p3-4h', 'p3-4i', 'p3-4j', 'p3-4k', 'p3-4l', 'p3-4m', 'p3-4n'];
+    expect(ids.slice(ids.indexOf('p3-4c') + 1, ids.indexOf('p3-5a'))).toEqual(live);
+    expect(pass3.get('p3-4d')).toMatch(/bringup-status\.sh --target production/);
+    expect(pass3.get('p3-4e')).toBe('scripts/create-stripe-endpoint.sh --target production --mode live --verify');
+    expect(pass3.get('p3-4f')).toMatch(/scripts\/activate-payments\.sh --target production --profile footbag-operator$/);
+    expect(pass3.get('p3-4g1')).toMatch(/payments-pause\.sh --target production --pause /);
+    expect(pass3.get('p3-4h')).toBe('scripts/arming.sh --target production --switch payments --state armed --profile footbag-operator');
+    expect(pass3.get('p3-4i')).toMatch(/payments-pause\.sh --target production --resume /);
+    expect(pass3.get('p3-4j')).toMatch(/verify-payment-flows\.sh .*--flow live-canary --since \{SINCE<p3-4i\}$/);
+    expect(pass3.get('p3-4k')).toMatch(/payments-pause\.sh --target production --pause /);
+    expect(pass3.get('p3-4l')).toBe('scripts/create-stripe-endpoint.sh --target production --mode live --verify --expect-disabled');
+    expect(pass3.get('p3-4m')).toBe('scripts/arming.sh --target production --switch payments --state dark --profile footbag-operator');
+    // The key is not deactivated: launch day arms with it and replaces nothing.
+    expect([...pass3.values()].some((cmd) => cmd.includes('--deactivate'))).toBe(false);
+    const body = readFileSync(SCRIPT, 'utf-8');
+    expect(body).toMatch(/'p3-4n\|read\|cred\|stdout=\^ 3\\\. Payments \+N-A \+payments dark \.\*SSM key: live,\|/);
+  });
+
   // Defect caught: two steps of one pass sharing an id, so the log row of one
   // reads as the other's, a resume starts at the wrong one, and a step that
   // needs one is satisfied by the other.
@@ -2022,7 +2050,7 @@ describe('the production steps around email, the zero-logins gate and the archiv
       '1': ['p10a', 'p13q', 'p18e', 'p21c1', 'p21f', 'p21g', 'p21j', 'p21k', 'p21l', 'p21m', 'p21n', 'p93a', 'p93b',
         'p21q', 'p21s', 'p21s1', 'p21u', 'p21w', 'p21z', 'p21f2', 'p93b2', 'p22b', 'p22b1', 'p22c'],
       '2': ['p2-7d', 'p2-8b', 'p2-9a', 'p2-9d'],
-      '3': ['p3-1', 'p3-1a', 'p3-3a', 'p3-4c'],
+      '3': ['p3-1', 'p3-1a', 'p3-3a', 'p3-4c', 'p3-4d', 'p3-4e', 'p3-4j'],
     };
     for (const [pass, ids] of Object.entries(reads)) {
       for (const id of ids) expect(kindOf(passes[pass]!, id), `${pass}:${id}`).toMatch(/^read(\+act)?$/);

@@ -10,8 +10,9 @@
 # is served. In run order: archive-base (pass 1), custom-domain, ses-domain,
 # window and rehearsal (pass 2, after the zone move), with nip-io-removal once
 # the origin hop is encrypted, record-switch (the freeze), launch, notice-raise
-# (the rollback), and my-removal (after launch, once the Workspace's primary
-# domain has moved).
+# (the rollback), my-removal (after launch, once the Workspace's primary
+# domain has moved), and retained-removal (after launch, by the end date IFPA
+# agreed for the legacy webmaster's kept names).
 #
 # WHY IT EXISTS.
 #
@@ -125,8 +126,16 @@
 #     when it was armed);
 #   - the fresh zone capture taken for the launch (--capture, from
 #     scripts/capture-legacy-zone.sh, a complete transfer): every name in it
-#     leaves the zone in this plan, unless a Workspace map entry keeps it, and
-#     the run prints each name's outcome for the cutover log.
+#     leaves the zone in this plan, unless a Workspace map entry keeps it or
+#     it is one of the legacy webmaster's retained names, and the run prints
+#     each name's outcome for the cutover log;
+#   - the retained names (legacy_retained_names, one line, with
+#     legacy_retained_until): IFPA agreed to keep the legacy webmaster's own
+#     subdomains until 2027-01-31 at the latest, so each listed name must be
+#     in the capture and a mirror map, ride neither the apex nor www, and not
+#     be one of IFPA's own names, and the end date must be set, a real day,
+#     not past 2027-01-31 and not already gone; the plan must keep every one
+#     of their mirror records, and destroying one is refused.
 # It prints the reverse lookups of the legacy addresses for the cutover log
 # (recorded, never a stop), shows the change, takes a typed APPLY, writes the
 # values through the link, applies through scripts/terraform-apply.sh, and
@@ -220,6 +229,22 @@
 # re-run after the apply landed no longer knows the *.my names, so it asks for
 # my alone and says so.
 #
+# STAGE retained-removal: the legacy webmaster's kept names, production only,
+# after launch, on or before legacy_retained_until.
+#
+# The launch keeps the legacy webmaster's listed subdomains so he can move
+# them off footbag.org; IFPA agreed to keep them until 2027-01-31 at the
+# latest, finished or not. This stage empties legacy_retained_names (and
+# clears legacy_retained_until), every other line kept, and applies. It
+# proves production is launched (the notice, the preview and the mirror off,
+# the apex switched), that nothing else is pending, and that the plan destroys
+# only legacy mirror records, every one the state holds, and creates and
+# updates nothing. After the apply it asks a Route 53 nameserver for each
+# removed name and requires NXDOMAIN. A re-run after the write finishes the
+# apply, asking for the names the pending plan removes; a re-run after it
+# finished reports it done and asks nothing, since no record of the names is
+# left.
+#
 # WHAT IT REFUSES.
 #   - Any stage it does not know, and a target other than staging or production.
 #   - Every stage but archive-base anywhere but production; on production,
@@ -247,6 +272,12 @@
 #     would change anything.
 #   - The my removal before launch, or with a plan that touches anything but
 #     the my and *.my records.
+#   - A launch whose retained-name list is not one line, names a name the
+#     capture or the mirror maps lack, one riding the apex or www or one of
+#     IFPA's own, or carries no end date, an unreal one, one past 2027-01-31
+#     or one already gone; or a launch plan destroying a retained record.
+#   - The retained-name removal before launch, or with a plan that touches
+#     anything but legacy mirror records.
 #   - A write without a terminal to confirm on, unless --yes is given; the
 #     production apply then still asks for its own typed APPLY.
 #
@@ -269,13 +300,14 @@
 #   scripts/production-cutover.sh --target production --stage notice-raise
 #   scripts/production-cutover.sh --target production --stage nip-io-removal
 #   scripts/production-cutover.sh --target production --stage my-removal
+#   scripts/production-cutover.sh --target production --stage retained-removal
 #
 # Flags:
 #   --target staging|production   The environment (required).
 #   --stage <stage>               The stage to run (required): archive-base,
 #                                 custom-domain, ses-domain, window, rehearsal,
 #                                 nip-io-removal, record-switch, launch,
-#                                 notice-raise or my-removal.
+#                                 notice-raise, my-removal or retained-removal.
 #   --undo                        Take the custom domain or the window down
 #                                 again (those two stages only).
 #   --capture <file>              The fresh zone capture (required for launch
@@ -346,18 +378,18 @@ while [[ $# -gt 0 ]]; do
 done
 
 require_target "$TARGET" staging production || exit 2
-# These two stages rewrite the values file and retire a name for good, so --yes,
+# These three stages rewrite the values file and retire a name for good, so --yes,
 # which would answer their typed APPLY in advance, is refused; a dry run
 # changes nothing.
-if [[ "$ASSUME_YES" == "yes" && ( "$STAGE" == "my-removal" || "$STAGE" == "nip-io-removal" ) ]] && (( ! DRY_RUN )); then
+if [[ "$ASSUME_YES" == "yes" && ( "$STAGE" == "my-removal" || "$STAGE" == "nip-io-removal" || "$STAGE" == "retained-removal" ) ]] && (( ! DRY_RUN )); then
   cr_error "--yes does not carry this stage; it asks at the terminal every time."
   exit 2
 fi
 
-STAGES_IN_ORDER="archive-base, custom-domain, ses-domain, window, rehearsal, nip-io-removal, record-switch, launch, notice-raise, my-removal"
+STAGES_IN_ORDER="archive-base, custom-domain, ses-domain, window, rehearsal, nip-io-removal, record-switch, launch, notice-raise, my-removal, retained-removal"
 
 case "$STAGE" in
-  archive-base|custom-domain|ses-domain|window|rehearsal|nip-io-removal|record-switch|launch|notice-raise|my-removal) ;;
+  archive-base|custom-domain|ses-domain|window|rehearsal|nip-io-removal|record-switch|launch|notice-raise|my-removal|retained-removal) ;;
   "") cr_error "--stage is required (one of: ${STAGES_IN_ORDER})"; exit 2 ;;
   *) cr_error "unknown stage '${STAGE}' (one of: ${STAGES_IN_ORDER})"; exit 2 ;;
 esac
@@ -644,6 +676,76 @@ map_block() {
   ' "$2"
 }
 
+# The legacy webmaster's subdomains the launch keeps, from the values file:
+# legacy_retained_names, one line, as RETAINED (one name per line) and
+# RETAINED_JSON, and legacy_retained_until as RETAINED_UNTIL. Only the
+# one-line form is read, so a list spread over several lines is refused
+# rather than half read. IFPA agreed an end date of 2027-01-31 at the latest.
+RETAINED_LAST_DAY="2027-01-31"
+RETAINED_NAMES_PATTERN='^[[:space:]]*legacy_retained_names[[:space:]]*='
+RETAINED_UNTIL_PATTERN='^[[:space:]]*legacy_retained_until[[:space:]]*='
+RETAINED=""
+RETAINED_JSON='[]'
+RETAINED_UNTIL=""
+load_retained() {
+  local lines last
+  lines="$(grep -E "$RETAINED_NAMES_PATTERN" "$TFVARS_PATH" || [[ $? == 1 ]])"
+  RETAINED=""
+  if [[ -n "$lines" ]]; then
+    while IFS= read -r last; do
+      [[ "$last" =~ ^[[:space:]]*legacy_retained_names[[:space:]]*=[[:space:]]*\[([[:space:]]*\"[a-z0-9.-]+\"[[:space:]]*,?)*[[:space:]]*\][[:space:]]*(#.*)?$ ]] \
+        || cr_die "legacy_retained_names in the values file is not one line of quoted lowercase names in brackets, such as legacy_retained_names = [\"lists\", \"juggle\"]; it is read only in that form. Nothing was changed."
+    done <<<"$lines"
+    last="$(tail -n 1 <<<"$lines")"
+    RETAINED="$(sed -E 's/#.*$//' <<<"$last" | grep -oE '"[a-z0-9.-]+"' | tr -d '"' | sort -u || [[ $? == 1 ]])"
+  fi
+  RETAINED_UNTIL="$(grep -E "$RETAINED_UNTIL_PATTERN" "$TFVARS_PATH" | tail -n 1 \
+    | sed -E 's/^[^=]*=[[:space:]]*"([^"]*)".*/\1/' || [[ $? == 1 ]])"
+  if [[ -n "$RETAINED" ]]; then
+    RETAINED_JSON="$(jq -R . <<<"$RETAINED" | jq -cs .)"
+  else
+    RETAINED_JSON='[]'
+  fi
+}
+
+# Refuses a retained list the launch could not keep faithfully. Each name is
+# one the fresh capture holds and a key of a mirror map, never a name riding
+# the apex or www and never IFPA's own; the end date is set, a real day, not
+# past the agreed last day and not already gone. Prints each kept name.
+require_retained_sound() {
+  local today n
+  [[ -n "$RETAINED" ]] || return 0
+  [[ -n "$RETAINED_UNTIL" ]] \
+    || cr_die "legacy_retained_names lists names to keep but legacy_retained_until is not set; set the day they leave the zone, no later than ${RETAINED_LAST_DAY}. Nothing was changed."
+  [[ "$RETAINED_UNTIL" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] && date -d "$RETAINED_UNTIL" +%F >/dev/null 2>&1 \
+    && [[ "$(date -d "$RETAINED_UNTIL" +%F)" == "$RETAINED_UNTIL" ]] \
+    || cr_die "legacy_retained_until reads '${RETAINED_UNTIL}', not a day written YYYY-MM-DD. Nothing was changed."
+  [[ ! "$RETAINED_UNTIL" > "$RETAINED_LAST_DAY" ]] \
+    || cr_die "legacy_retained_until is ${RETAINED_UNTIL}, after ${RETAINED_LAST_DAY}, the end date IFPA agreed for the legacy webmaster's subdomains. Nothing was changed."
+  today="${PRODUCTION_CUTOVER_TODAY:-$(date -u +%F)}"
+  [[ ! "$RETAINED_UNTIL" < "$today" ]] \
+    || cr_die "legacy_retained_until is ${RETAINED_UNTIL}, already past (today is ${today}): the retention has ended, so nothing is kept. Before launch the retained-removal stage cannot run, since it acts on a launched zone; clear the list instead (legacy_retained_names = [] and legacy_retained_until = \"\" in the values file), then run the launch again, which removes those names with the rest of the mirror. Nothing was changed."
+  while IFS= read -r n; do
+    case "$n" in
+      g|ifpa|my|www|preview|archive|origin)
+        cr_die "legacy_retained_names names ${n}, one of IFPA's own names, which the launch never keeps for the legacy webmaster. Nothing was changed." ;;
+    esac
+    grep -qx -- "$n" <<<"$(map_keys legacy_apex_cname_records "$TFVARS_PATH")" \
+      && cr_die "legacy_retained_names names ${n}, which rides the apex or www and would follow it onto the platform rather than keep serving the legacy host. Nothing was changed."
+    if [[ -n "${CAPTURE_JSON:-}" ]]; then
+      jq -e --arg n "$n" 'index($n) != null' <<<"$CAPTURE_JSON" >/dev/null \
+        || cr_die "legacy_retained_names names ${n}, which the fresh zone capture does not hold: check the list against the secretary's. Nothing was changed."
+    fi
+    local m held=0
+    for m in legacy_mirror_a_records legacy_mirror_cname_records legacy_mirror_mx_records legacy_mirror_txt_records; do
+      grep -qx -- "$n" <<<"$(map_keys "$m" "$TFVARS_PATH")" && held=1
+    done
+    (( held )) \
+      || cr_die "legacy_retained_names names ${n}, which no legacy mirror map carries, so there is no record to keep. Nothing was changed."
+    echo "  kept until ${RETAINED_UNTIL} for the legacy webmaster: ${n}"
+  done <<<"$RETAINED"
+}
+
 # The Value cell of the row whose first cell starts with the given text, in the
 # cutover log section given second (the T-0 section, 4b, by default); exit 1
 # when no such row exists.
@@ -704,10 +806,12 @@ launch_log_gate() {
 # zero-logins watch only when it was armed. Updated in place: allowed (the
 # notice function and the addresses that follow the base address). And every
 # name in the fresh zone capture leaves the zone in this plan, unless what keeps
-# it is a Workspace map entry, which is IFPA's and stays.
+# it is a Workspace map entry, which is IFPA's and stays, or it is one of the
+# legacy webmaster's retained names, whose mirror records the plan must keep.
 launch_plan_problems() {
-  jq -r --argjson login "$1" --argjson cap "$2" '
+  jq -r --argjson login "$1" --argjson cap "$2" --argjson ret "${3:-[]}" '
     def may_go: test("^aws_route53_record\\.(legacy_mirror_(a|cname|mx|txt)\\[\"[^\"]+\"\\]|preview_(a|aaaa)\\[0\\]|workspace_(mx|txt|cname)\\[\"g\"\\])$");
+    def kept: . as $a | test("^aws_route53_record\\.legacy_mirror_(a|cname|mx|txt)\\[") and any($ret[]; . as $n | $a | endswith("[\"" + $n + "\"]"));
     (["aws_route53_health_check.site_ready[0]",
       "aws_cloudwatch_metric_alarm.site_unavailable[0]",
       "aws_cloudwatch_metric_alarm.cloudfront_5xx[0]"]
@@ -722,10 +826,11 @@ launch_plan_problems() {
       ($ch[] | select(.x != "no-op" and .x != "read" and .x != "delete" and .x != "create" and .x != "update")
         | "would \(.x) \(.a)"),
       ($del[] | select(may_go | not) | "would destroy \(.)"),
+      ($del[] | select(kept) | "would destroy \(.), a name kept for the legacy webmaster"),
       ($cre[] | select(IN($want[]) | not) | "would create \(.)"),
       ($want[] | select(IN($cre[]) | not) | "does not create \(.)"),
-      ($prior[] | select(may_go) | select(IN($del[]) | not) | "leaves \(.) in place"),
-      ($cap[] as $l
+      ($prior[] | select(may_go) | select(kept | not) | select(IN($del[]) | not) | "leaves \(.) in place"),
+      ($cap[] | select(IN($ret[]) | not) as $l
         | [$prior[] | select(endswith("[\"" + $l + "\"]")) | select(IN($del[]) | not)
             | select(test("^aws_route53_record\\.workspace_") | not)]
         | select(length > 0)
@@ -733,18 +838,20 @@ launch_plan_problems() {
   '
 }
 
-# One line per name in the fresh capture: removed by this plan, kept by a
+# One line per name in the fresh capture: kept for the legacy webmaster until
+# its end date, removed by this plan, kept by a
 # Workspace map entry, or held by no per-name Terraform record (removed at an
 # earlier apply, or served by a fixed record). Printed for the cutover log's
 # removal-set row.
 launch_capture_report() {
-  jq -r --argjson cap "$1" '
+  jq -r --argjson cap "$1" --argjson ret "${2:-[]}" --arg until "${3:-}" '
     [.resource_changes[]? | select(.change.actions == ["delete"]) | .address] as $del
     | [.prior_state.values.root_module? // {} | .. | objects
         | select(has("address") and (.mode? == "managed")) | .address] as $prior
     | $cap[] as $l
     | [$prior[] | select(endswith("[\"" + $l + "\"]"))] as $held
-    | if ($held | length) == 0 then "  \($l): no per-name record in Terraform (removed by an earlier apply, or served by a fixed record such as the www alias)"
+    | if ($l | IN($ret[])) then "  \($l): kept until \($until) for the legacy webmaster"
+      elif ($held | length) == 0 then "  \($l): no per-name record in Terraform (removed by an earlier apply, or served by a fixed record such as the www alias)"
       elif ([$held[] | select(IN($del[]))] | length) == ($held | length) then "  \($l): removed by this plan"
       elif ([$held[] | select(IN($del[]) | not) | select(test("^aws_route53_record\\.workspace_"))] | length) > 0
         and ([$held[] | select(IN($del[]))] | length) > 0 then "  \($l): partly removed; its Workspace entry stays"
@@ -862,7 +969,7 @@ check_launch_plan() {
   esac
   json="$("$TF_BIN" -chdir="$TF_DIR" show -json "$plan_file" 2>/dev/null)" \
     || cr_die "terraform show -json of the launch plan failed; the values file is unchanged and nothing was applied."
-  problems="$(launch_plan_problems "$login" "$CAPTURE_JSON" <<<"$json")" \
+  problems="$(launch_plan_problems "$login" "$CAPTURE_JSON" "$RETAINED_JSON" <<<"$json")" \
     || cr_die "the launch plan could not be read as Terraform's JSON plan; the values file is unchanged and nothing was applied."
   if [[ -n "$problems" ]]; then
     local p
@@ -873,7 +980,7 @@ check_launch_plan() {
   echo "The launch plan is exactly the launch: it destroys $(jq '[.resource_changes[]? | select(.change.actions == ["delete"])] | length' <<<"$json") records, creates the cutover-window alarms, and updates $(jq '[.resource_changes[]? | select(.change.actions == ["update"])] | length' <<<"$json") resources in place:"
   jq -r '.resource_changes[]? | select(.change.actions == ["update"]) | "  updated in place: \(.address)"' <<<"$json"
   echo "The fresh zone capture against the plan, for the cutover log's removal-set row:"
-  launch_capture_report "$CAPTURE_JSON" <<<"$json"
+  launch_capture_report "$CAPTURE_JSON" "$RETAINED_JSON" "$RETAINED_UNTIL" <<<"$json"
 }
 
 # The reverse lookups of the legacy webmaster's addresses, read before the
@@ -939,6 +1046,8 @@ launch_stage() {
       cr_die "${m} still carries ifpa: the ifpa mail records have not moved to the Workspace maps, and the launch would delete them. Nothing was changed."
     fi
   done
+  load_retained
+  require_retained_sound
   [[ "$CUR_LOGIN" == true || "$CUR_LOGIN" == false || -z "$CUR_LOGIN" ]] \
     || cr_die "enable_cutover_login_alarm reads '${CUR_LOGIN}', neither true nor false. Nothing was changed."
   LOGIN_ARMED=false
@@ -1003,6 +1112,7 @@ launch_stage() {
     else
       echo "Would set enable_cutover_notice, enable_preview_record, enable_legacy_mirror_records and"
       echo "launch_www_base_address to false and remove the g entry from each Workspace map, then plan, check, apply."
+      [[ -z "$RETAINED" ]] || echo "The legacy webmaster's names would be kept until ${RETAINED_UNTIL}: $(paste -sd ' ' <<<"$RETAINED")."
     fi
     cr_unproved "anything beyond the preconditions: a dry run changes and checks nothing else"
     cr_finish
@@ -1107,7 +1217,12 @@ launch_stage() {
     } | tfvars_mask /dev/stdin
     echo ""
     echo "This is the launch: the notice lifts, member sign-in opens to the public, and the"
-    echo "preview and every legacy name are removed, with no rollback to the legacy site."
+    if [[ -n "$RETAINED" ]]; then
+      echo "preview and every legacy name are removed, with no rollback to the legacy site, except"
+      echo "the legacy webmaster's names kept until ${RETAINED_UNTIL}: $(paste -sd ' ' <<<"$RETAINED")."
+    else
+      echo "preview and every legacy name are removed, with no rollback to the legacy site."
+    fi
     echo "Type APPLY to write this to the values file and apply production."
     if ! confirm_from_tty "Type APPLY to continue: " "APPLY"; then
       cr_die "Aborted: the values file is unchanged and nothing was applied."
@@ -2021,6 +2136,197 @@ if [[ "$STAGE" == my-removal ]]; then
     cr_unproved "the *.my site names: a re-run after the write no longer knows them, so only my was asked; the run that removed them asked each"
   fi
   cr_unproved "the cutover log: record this run's plan output there, as the after-launch item asks"
+  cr_finish
+fi
+
+# ── STAGE retained-removal ───────────────────────────────────────────────────
+
+# The removal: destroyed, only legacy mirror records, every one the state
+# holds (after launch the state holds no mirror record but a retained one);
+# nothing created or updated.
+retained_removal_plan_problems() {
+  jq -r 'def mine: test("^aws_route53_record\\.legacy_mirror_(a|cname|mx|txt)\\[\"[^\"]+\"\\]$");'"${PLAN_PRELUDE}"'
+      ($del[] | select(mine | not) | "would destroy \(.)"),
+      ($prior[] | select(mine) | select(IN($del[]) | not) | "leaves \(.) in place"),
+      ($cre[] | "would create \(.)"),
+      ($upd[] | "would update \(.)")
+  '
+}
+
+# Asks one Route 53 nameserver for each removed name and requires NXDOMAIN,
+# which Route 53 answers for a name holding no record of any type, so one
+# question per name settles it whatever records it carried.
+retained_names_gone() {
+  local name out rc st bad=0 ns
+  tf_out -json route53_name_servers
+  ns="$(jq -r '.[0] // empty' <<<"$TF_OUT")"
+  if [[ -z "$ns" ]]; then
+    cr_error "the tree's route53_name_servers output names no nameserver, so the removed names could not be asked"
+    cr_unproved "the retained-name removal is applied, but whether the names are gone could not be read; re-run this command to ask again"
+    cr_finish
+  fi
+  RETAINED_NS="$ns"
+  while IFS= read -r name; do
+    [[ -n "$name" ]] || continue
+    rc=0
+    out="$("$DIG_BIN" +noall +comments +answer +norecurse +tries=3 +time=3 "@${ns}" "${name}.${MY_DOMAIN}" A 2>&1)" || rc=$?
+    st="$(sed -nE '/status: /{s/.*status: ([A-Z]+).*/\1/p;q;}' <<<"$out")"
+    if [[ "$rc" != 0 || -z "$st" ]]; then
+      cr_error "${name}.${MY_DOMAIN} could not be asked of ${ns} (dig exit ${rc}): $(tail -n 1 <<<"$out")"
+      bad=1
+    elif [[ "$st" != NXDOMAIN ]]; then
+      cr_error "${ns} answers ${st} for ${name}.${MY_DOMAIN}, not NXDOMAIN, so the name is still served"
+      bad=1
+    else
+      echo "  ${name}.${MY_DOMAIN}: NXDOMAIN on ${ns}"
+    fi
+  done <<<"$RETAINED_ASKED"
+  if (( bad )); then
+    cr_unproved "the retained-name removal: a removed name still answers or could not be asked; re-run this command to ask again"
+    cr_finish
+  fi
+}
+
+if [[ "$STAGE" == retained-removal ]]; then
+  command -v jq >/dev/null || cr_die "jq is not installed; the removal plan cannot be checked without it. Nothing was changed."
+  STAGE_TMP="$(mktemp -d)"
+  chmod 700 "$STAGE_TMP"
+  cr_cleanup rm -rf "$STAGE_TMP"
+
+  for f in enable_cutover_notice enable_preview_record enable_legacy_mirror_records enable_apex_alias_records; do
+    require_set "$f"
+  done
+  load_flags enable_cutover_notice enable_preview_record enable_legacy_mirror_records enable_apex_alias_records launch_www_base_address
+  require_flags false "production is not launched yet, and the retained names leave only after launch" \
+    enable_cutover_notice enable_preview_record enable_legacy_mirror_records launch_www_base_address
+  require_flags true "the apex has not been switched to the platform, so this is not after launch" enable_apex_alias_records
+  refuse_rehearsal
+
+  load_retained
+  RESUME=0
+  if [[ -z "$RETAINED" ]]; then
+    RESUME=1
+    echo "The values file already keeps no name for the legacy webmaster."
+  else
+    while IFS= read -r n; do echo "  retained until ${RETAINED_UNTIL:-<no date>}: ${n}"; done <<<"$RETAINED"
+  fi
+  RETAINED_ASKED="$RETAINED"
+
+  if (( DRY_RUN )); then
+    if (( RESUME )); then
+      echo "The values file would not be changed; the removal would be planned, checked and applied if still pending."
+    else
+      echo "Would set legacy_retained_names to [] and legacy_retained_until to \"\", then plan, check, apply, and look each name up on a Route 53 nameserver."
+    fi
+    cr_unproved "anything beyond the preconditions: a dry run changes and checks nothing else"
+    cr_finish
+  fi
+
+  if (( RESUME )); then
+    echo "Planning production read-only to see whether the state holds the removal."
+    plan_tree -lock=false
+    case "$PLAN_RC" in
+      0) ;;
+      2)
+        echo "Changes are pending; checking that they are exactly the removal."
+        check_stage_plan "retained-name removal" retained_removal_plan_problems --
+        # The names are no longer in the file; the pending plan names them.
+        RETAINED_ASKED="$(jq -r '.resource_changes[]? | select(.change.actions == ["delete"]) | .address
+          | capture("\\[\"(?<n>[^\"]+)\"\\]$").n' <<<"$("$TF_BIN" -chdir="$TF_DIR" show -json "${STAGE_TMP}/stage.tfplan" 2>/dev/null)" | sort -u || [[ $? == 1 ]])"
+        ;;
+      *)
+        cr_error "the read-only plan of production failed (exit ${PLAN_RC}); nothing was applied"
+        cr_unproved "the retained-name removal: the state could not be read"
+        cr_finish
+        ;;
+    esac
+  else
+    echo "Planning production read-only at its current values, so the apply carries only the removal."
+    plan_tree -lock=false
+    case "$PLAN_RC" in
+      0) echo "Nothing else is pending." ;;
+      2)
+        grep -E '^Plan: ' <<<"$PLAN_OUT" || [[ $? == 1 ]]
+        cr_error "other changes are pending in the production tree besides the removal; apply them first with scripts/terraform-apply.sh --target production, then re-run. The values file is unchanged and nothing was applied"
+        cr_unproved "the retained-name removal: refused with other changes pending"
+        cr_finish
+        ;;
+      *)
+        cr_error "the read-only plan of production at its current values failed (exit ${PLAN_RC}); the values file is unchanged and nothing was applied"
+        cr_unproved "the retained-name removal: terraform could not plan the current values"
+        cr_finish
+        ;;
+    esac
+
+    # The new file: each assignment of the two settings emptied where it
+    # stood, every other line kept.
+    NEW_CONTENT="$(awk '
+      /^[ \t]*legacy_retained_names[ \t]*=/ { print "legacy_retained_names = []"; next }
+      /^[ \t]*legacy_retained_until[ \t]*=/ { print "legacy_retained_until = \"\""; next }
+      { print }
+    ' "$TFVARS_PATH")"
+    # Judged by a plain line diff: every line removed is one of the two
+    # settings, and every line added is one of them emptied.
+    rewrite_ok=1
+    DIFF_RC=0
+    DIFF_OUT="$(diff "$TFVARS_PATH" <(printf '%s\n' "$NEW_CONTENT"))" || DIFF_RC=$?
+    (( DIFF_RC == 1 )) || cr_die "the rewrite without the retained names could not be compared with the values file (diff exit ${DIFF_RC}); the values file is unchanged."
+    REMOVED="$(sed -n 's/^< //p' <<<"$DIFF_OUT")"
+    ADDED="$(sed -n 's/^> //p' <<<"$DIFF_OUT")"
+    grep -vqE "${RETAINED_NAMES_PATTERN}|${RETAINED_UNTIL_PATTERN}" <<<"$REMOVED" && rewrite_ok=0
+    grep -vqxE 'legacy_retained_names = \[\]|legacy_retained_until = ""' <<<"$ADDED" && rewrite_ok=0
+    (( rewrite_ok )) || cr_die "the rewrite without the retained names did not come out as exactly those two settings emptied; the values file is unchanged."
+
+    # Planned with the emptied list before the file is touched. The override
+    # carries only the two settings, which hold no operator address.
+    OVERRIDE="${STAGE_TMP}/retained-removal-override.tfvars"
+    printf '%s\n' 'legacy_retained_names = []' 'legacy_retained_until = ""' > "$OVERRIDE"
+    echo "Planning production read-only without the retained names before writing anything."
+    check_stage_plan "retained-name removal" retained_removal_plan_problems -- -var-file="$OVERRIDE"
+    echo ""
+
+    echo "Values-file change in ${TFVARS_PATH}:"
+    { sed 's/^/-/' <<<"$REMOVED"; sed 's/^/+/' <<<"$ADDED"; } | tfvars_mask /dev/stdin
+    echo ""
+    echo "This removes the legacy webmaster's kept names from the zone and applies production:"
+    echo "$(paste -sd ' ' <<<"$RETAINED") stop resolving under footbag.org, whether or not he has"
+    echo "moved them, as IFPA agreed for ${RETAINED_UNTIL:-the end date}."
+    echo "Type APPLY to write this to the values file and apply production."
+    if ! confirm_from_tty "Type APPLY to continue: " "APPLY"; then
+      cr_die "Aborted: the values file is unchanged and nothing was applied."
+    fi
+    # Replaced atomically: the new file lands whole or not at all, and the link into the private checkout is kept.
+    printf '%s\n' "$NEW_CONTENT" | tfvars_replace "$TFVARS_PATH"
+    load_retained
+    [[ -z "$RETAINED" ]] || cr_die "legacy_retained_names still reads back with names from ${TFVARS_PATH}; nothing was applied."
+    echo "  The retained names are emptied and read back."
+    echo ""
+  fi
+
+  if (( ! RESUME )) || [[ "$PLAN_RC" == 2 ]]; then
+    echo "== applying production =="
+    # Run directly rather than through cr_run: on production it asks for a typed
+    # APPLY on the terminal.
+    if ! bash "$APPLY_CMD" --target "$TARGET"; then
+      cr_error "the values file holds the removal but the production apply did not land; re-run this command to finish it"
+      cr_unproved "the retained-name removal: the apply failed"
+      cr_finish
+    fi
+    plan_tree -lock=false
+    if [[ "$PLAN_RC" != 0 ]]; then
+      cr_error "after the apply, production still plans changes (exit ${PLAN_RC}); re-run this command to finish the removal"
+      cr_unproved "the retained-name removal: the state does not yet hold it"
+      cr_finish
+    fi
+  fi
+  if [[ -n "$RETAINED_ASKED" ]]; then
+    retained_names_gone
+    cr_proved "the legacy webmaster's kept names are out of production: the tree plans clean, and ${RETAINED_NS} answers nothing for $(paste -sd ' ' <<<"$RETAINED_ASKED")"
+  else
+    cr_proved "the retained-name removal is in production: the values file keeps no name and the tree plans clean"
+    cr_unproved "the removed names: a re-run after the removal finished no longer knows them, so none was asked; the run that removed them asked each"
+  fi
+  cr_unproved "the cutover log: record this run's output there"
   cr_finish
 fi
 
