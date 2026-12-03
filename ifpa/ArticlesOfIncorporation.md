@@ -43,4 +43,4 @@ On the dissolution or winding up of the corporation, its assets remaining after 
 
 ---
 
-*These Articles of Incorporation of the International Footbag Players' Association, Inc. were originally filed with the State of California in 1994, then amended with the State in 2000.*
+*These Articles of Incorporation of the International Footbag Players' Association, Inc. were originally filed with the State of California in 1994, then amended with the State in 2001.*
