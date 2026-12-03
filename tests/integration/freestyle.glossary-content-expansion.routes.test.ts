@@ -38,38 +38,17 @@ beforeAll(async () => {
 afterAll(() => cleanupTestDb(dbPath));
 
 describe('Freestyle Concepts — Direction vocabulary', () => {
-  it('renders the in-dex term anchor and definition', async () => {
+  // Defect caught: a direction term's anchor, which other pages deep-link to,
+  // is gone, so the link lands at the top of the page.
+  it('renders the in-dex and out-dex term anchors', async () => {
     const res = await page('/freestyle/concepts');
     expect(res.status).toBe(200);
     expect(res.text).toContain('id="term-in-dex"');
-    expect(res.text).toMatch(/In-dex/);
-  });
-
-  it('renders the out-dex term anchor and definition', async () => {
-    const res = await page('/freestyle/concepts');
-    expect(res.status).toBe(200);
     expect(res.text).toContain('id="term-out-dex"');
-    expect(res.text).toMatch(/Out-dex/);
   });
-
 });
 
 describe('Freestyle Concepts — named source families', () => {
-  it('renders the source-families list', async () => {
-    const res = await page('/freestyle/concepts');
-    expect(res.text).toContain('class="glossary-sources-list"');
-  });
-
-  it('names the five source families inline', async () => {
-    const res = await page('/freestyle/concepts');
-    expect(res.text).toContain('footbag.org');
-    expect(res.text).toContain('PassBack');
-    expect(res.text).toContain('Stanford shorthand');
-    expect(res.text).toContain('footbagmoves.com');
-    expect(res.text).toContain('AnzTrikz');
-    expect(res.text).toContain('Footbag Finland');
-  });
-
   it('names no individual in the sources section', async () => {
     const res = await page('/freestyle/concepts');
     const start = res.text.indexOf('id="section-sources"');

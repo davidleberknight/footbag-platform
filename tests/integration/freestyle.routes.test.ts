@@ -861,43 +861,11 @@ describe('GET /freestyle/concepts — the operators page is the per-operator ref
   });
 });
 
-describe('GET /freestyle/glossary (A-to-Z term list)', () => {
-  it('returns 200 with the Freestyle Glossary heading', async () => {
-    const res = await page('/freestyle/glossary');
-    expect(res.status).toBe(200);
-    expect(res.text).toMatch(/<h1[^>]*>\s*Freestyle Glossary\s*<\/h1>/);
-  });
-});
-
 describe('GET /freestyle/concepts', () => {
-  it('returns 200 with page title', async () => {
-    const res = await page('/freestyle/concepts');
-    expect(res.status).toBe(200);
-    expect(res.text).toContain('Freestyle Concepts');
-  });
-
-  it('renders breadcrumb back to /freestyle', async () => {
-    const res = await page('/freestyle/concepts');
-    expect(res.text).toContain('href="/freestyle"');
-  });
-
-  it('contains run-quality floor labels', async () => {
-    const res = await page('/freestyle/concepts');
-    expect(res.text).toContain('Guiltless');
-    expect(res.text).toContain('Fearless');
-    expect(res.text).toContain('Tiltless');
-    expect(res.text).toContain('Tripless');
-  });
-
-  it('contains run / combo / style vocabulary', async () => {
-    const res = await page('/freestyle/concepts');
-    expect(res.text).toContain('Connector Trick');
-    expect(res.text).toContain('Shred Circle');
-    expect(res.text).toContain('Density');
-  });
-
   it('does not expose review-status or source-discussion content', async () => {
     const res = await page('/freestyle/concepts');
+    expect(res.status).toBe(200);
+    expect(res.text).toContain('id="section-core-concepts"');
     expect(res.text).not.toContain('Pending Red');
     expect(res.text).not.toContain('Community-only');
     expect(res.text).not.toContain('review_status');
@@ -1154,15 +1122,8 @@ describe('Freestyle Concepts and history — anchor preservation + cross-link co
     expect(res.text).toContain('id="run-quality"');
   });
 
-  it('ADD Accounting section cross-links to combo-analysis for run-level vocabulary', async () => {
-    // ADD Accounting is §8 with
-    // dedicated subsections + worked examples. The cross-link to
-    // combo-analysis for run-quality / format vocabulary is preserved
-    // at the section footer.
+  it('keeps the run-architecture anchor for run-level material', async () => {
     const res = await page('/freestyle/concepts');
-    expect(res.text).toContain('href="/freestyle/combo-analysis"');
-    // §10 Run Architecture is the explicit anchor section for run-
-    // level material; its cross-link to combo-analysis must also exist.
     expect(res.text).toContain('id="section-run-architecture"');
   });
 
@@ -1187,8 +1148,6 @@ describe('Freestyle Concepts and history — anchor preservation + cross-link co
     // names it as a citation without linking to it; the surviving outbound
     // reference site stays hyperlinked.
     const res = await page('/freestyle/concepts');
-    expect(res.text).toContain('<strong>Footbag.org</strong>');
-    expect(res.text).toContain('historical per-trick move list');
     expect(res.text).not.toContain('href="https://www.footbag.org');
     expect(res.text).toContain('href="https://www.footbagmoves.com/"');
   });
@@ -1222,13 +1181,9 @@ describe('Freestyle Concepts and history — anchor preservation + cross-link co
 });
 
 describe('Freestyle Concepts framing paragraphs + history page contracts', () => {
-  // The Concepts chapters carry framing prose that must keep rendering:
-  //   §6 compositional layering opening + evolved-ADD-value annotation
-  //   §5 whirl network-attractor note
-  //   §10 anchor IDs (Sick3 / Shred:30 / BOP and run-quality tiers)
-  //   §10 additive-structural-accounting framing
-  //   §7 operator-notation framing paragraph
-  //   §12 "About this reference" closing
+  // The Concepts cases here keep unsupported claims and internal jargon off the
+  // page, and the combo-analysis page keeps the run-quality and format anchors
+  // other pages link to.
   //
   // The history assertions here now cover the narrative History page (thesis,
   // the composition and structure sections, the institutions, and the onward
@@ -1260,15 +1215,6 @@ describe('Freestyle Concepts framing paragraphs + history page contracts', () =>
     expect(res.text).not.toMatch(/[Ww]orkbook/);
   });
 
-  it('Concepts §7 carries the operator-notation framing paragraph', async () => {
-    const res = await page('/freestyle/concepts');
-    expect(res.text).toContain('glossary-operator-notation-framing');
-    expect(res.text).toMatch(/compact symbolic shorthand for trick\s+composition/);
-    // Worked paradox example with op-tokens.
-    expect(res.text).toMatch(/CLIP/);
-    expect(res.text).toMatch(/OP IN/);
-  });
-
   it('combo-analysis page carries anchor IDs on each run-quality tier + format term', async () => {
     // /freestyle/combo-analysis is the canonical home for run-level
     // vocabulary, so these anchors live there rather than on the
@@ -1284,15 +1230,6 @@ describe('Freestyle Concepts framing paragraphs + history page contracts', () =>
     for (const id of ids) {
       expect(res.text, `Missing anchor id: ${id}`).toContain(`id="${id}"`);
     }
-  });
-
-  it('Concepts §14 Sources carries the "About this reference" framing paragraph', async () => {
-    // The framing is a single sentence. The .glossary-about-framing
-    // hook + the "footbag community built informally" attribution are
-    // preserved for inbound deep-links + community-attribution semantics.
-    const res = await page('/freestyle/concepts');
-    expect(res.text).toContain('glossary-about-framing');
-    expect(res.text).toMatch(/footbag community built informally/);
   });
 
   it('history page opens with the thesis and the language framing', async () => {

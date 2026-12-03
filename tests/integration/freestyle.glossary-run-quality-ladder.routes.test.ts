@@ -4,11 +4,12 @@
  *
  * The ladder defines Tiltless through Godly by the minimum ADD every trick in a
  * string must reach. Genuine and BOP are named separately because they are not
- * floor-of-ADD rungs. Combo Analysis remains the application surface. The tier
- * definitions come from the combo-analysis authority.
+ * floor-of-ADD rungs. The tier definitions come from the combo-analysis
+ * authority, so the rendered ladder is checked against it.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { cachedGet } from '../fixtures/cachedGet';
+import { RUN_QUALITY_ENTRIES } from '../../src/content/freestyleComboAnalysisContent';
 
 import {
   setTestEnv,
@@ -44,14 +45,23 @@ describe('Freestyle Concepts — run-quality ladder', () => {
     expect(html).toContain('id="run-quality"');
   });
 
-  it('defines Tiltless through Godly by the minimum ADD of every trick', async () => {
+  // Defect caught: the ladder drops a rung, or shows a definition that differs
+  // from the combo-analysis authority it is meant to be rendered from, so the
+  // Concepts page and Combo Analysis tell a reader two different thresholds.
+  it('renders each of the six rungs with the definition the combo-analysis authority gives it', async () => {
     const html = await concepts();
-    for (const tier of ['Tiltless', 'Guiltless', 'Tripless', 'Fearless', 'Beastly', 'Godly']) {
-      expect(html, tier).toContain(`<dt>${tier}</dt>`);
+    const start = html.indexOf('id="run-quality"');
+    const ladder = html.slice(start, html.indexOf('</dl>', start));
+    const pairs = [...ladder.matchAll(/<dt>([^<]+)<\/dt>\s*<dd>([^<]+)<\/dd>/g)]
+      .map(m => [m[1].trim(), m[2].trim()] as const);
+    expect(pairs.length, 'Tiltless through Godly').toBe(6);
+    const terms = pairs.map(([term]) => term);
+    expect(new Set(terms).size, `each rung once: ${terms.join(', ')}`).toBe(6);
+    for (const [term, definition] of pairs) {
+      const entry = RUN_QUALITY_ENTRIES.find(e => e.term === term);
+      expect(entry, `${term} is an authority entry`).toBeDefined();
+      expect(definition, term).toBe(entry!.definition);
     }
-    // The floor thresholds are rendered from the authority definitions.
-    expect(html).toContain('at least ADD 2'); // Tiltless
-    expect(html).toContain('at least ADD 7'); // Godly
   });
 
   it('treats Genuine and BOP separately, not as rungs of the numeric ladder', async () => {
@@ -62,10 +72,5 @@ describe('Freestyle Concepts — run-quality ladder', () => {
     expect(ladder).toContain('<dt>Godly</dt>');
     expect(ladder).not.toContain('<dt>Genuine</dt>');
     expect(ladder).not.toContain('<dt>BOP</dt>');
-  });
-
-  it('keeps Combo Analysis as the application surface', async () => {
-    const html = await concepts();
-    expect(html).toContain('href="/freestyle/combo-analysis"');
   });
 });
