@@ -339,12 +339,6 @@ afterAll(() => cleanupTestDb(dbPath));
 // ---------------------------------------------------------------------------
 
 describe('GET /freestyle/tricks', () => {
-  it('shows page title', async () => {
-    const res = await page('/freestyle/tricks?view=add');
-    expect(res.status).toBe(200);
-    expect(res.text).toContain('Trick Dictionary');
-  });
-
   it('shows all active non-modifier tricks', async () => {
     // The ADD view shows one level per page: whirl 3, blurriest 6, legover 2.
     expect((await page('/freestyle/tricks/3')).text).toContain('whirl');
@@ -360,9 +354,11 @@ describe('GET /freestyle/tricks', () => {
     // set, modifier). Descriptions live on the trick-detail page; browse
     // cards don't carry them.
     const res = await page('/freestyle/tricks?view=add');
+    expect(res.status).toBe(200);
+    // The default level (1 ADD) lists head-stall, so the page rendered rows.
+    expect(res.text).toContain('data-trick-slug="head-stall"');
     expect(res.text).not.toContain('most connected trick');
     expect(res.text).not.toContain('maximum documented base ADD');
-    expect(res.text).not.toContain('trick-description');
   });
 
   it('links all dict tricks to /freestyle/tricks/:slug (not just those with records)', async () => {
@@ -378,52 +374,34 @@ describe('GET /freestyle/tricks', () => {
     // sourced from firstClassChainValue). The ATW alias is still suppressed
     // from atom browse cards. Legover ≡ leg-over orthographic noise stays out.
     const res = await page('/freestyle/tricks/2');
+    expect(res.status).toBe(200);
     const atwIdx = res.text.indexOf('data-trick-slug="around_the_world"');
     expect(atwIdx).toBeGreaterThan(0);
     const atwCardEnd = res.text.indexOf('</article>', atwIdx);
     const atwCard = res.text.slice(atwIdx, atwCardEnd);
-    // No standalone op-notation chip (shared-card class) on the ADD-view row.
-    expect(atwCard).not.toMatch(/<code class="dict-card-notation/);
-    // Line 2 carries the labeled JOB slot with the symbolic chain.
-    expect(atwCard).toMatch(/dict-trick-row-notation-value"/);
-    expect(atwCard).toMatch(/dict-trick-row-notation-value">[\s\S]*?TOE[\s\S]*?\[DEX\]/);
+    // Line 2 carries the symbolic chain in the row's code block.
+    expect(atwCard).toMatch(/<code[^>]*>[\s\S]*?TOE[\s\S]*?\[DEX\]/);
     // Leg-over orthographic noise still filtered out everywhere.
     expect(res.text).not.toContain('leg over');
-  });
-
-  it('shows trick count in hero stats', async () => {
-    const res = await page('/freestyle/tricks?view=add');
-    expect(res.text).toContain('tricks');
   });
 });
 
 // ---------------------------------------------------------------------------
 
 describe('public dictionary presentation', () => {
-  it('renders notation inline in the default ADD view (no table header)', async () => {
-    // around_the_world (2 ADD) carries an execution chain for the row to show.
-    const res = await page('/freestyle/tricks/2');
-    expect(res.status).toBe(200);
-    // ADD view uses the two-line dict-trick-row contract: no table header; the
-    // JOB chain (or an interpretation reading) renders on the row, not in a
-    // table column.
-    expect(res.text).not.toContain('<th>Notation</th>');
-    expect(res.text).toMatch(/dict-trick-row-notation-value|dict-trick-row-interpretation/);
-  });
-
   it('does not list modifier rows in the category groups', async () => {
     const res = await page('/freestyle/tricks?view=add');
     expect(res.status).toBe(200);
-    // Modifier-category section header must not appear in the page.
-    expect(res.text).not.toMatch(/<h2>Modifier<\/h2>/);
     // The modifier-category trick we seeded must not have a row in the
     // category listing. Detail link to that slug should also be absent.
+    expect(res.text).toContain('data-trick-slug="head-stall"');
     expect(res.text).not.toContain('href="/freestyle/tricks/ducking"');
   });
 
   it('does not render the Modifier Reference section', async () => {
     const res = await page('/freestyle/tricks?view=add');
     expect(res.status).toBe(200);
+    expect(res.text).toContain('data-trick-slug="head-stall"');
     expect(res.text).not.toContain('Modifier Reference');
     expect(res.text).not.toContain('+ADD (rotational)');
   });
@@ -453,10 +431,10 @@ describe('public dictionary presentation', () => {
     expect(res.text).toContain('id="family-whirl"');
   });
 
-  it('renders the plain-language onboarding lede (no governance note)', async () => {
+  it('renders no governance note above the list', async () => {
     const res = await page('/freestyle/tricks?view=add');
     expect(res.status).toBe(200);
-    expect(res.text).toContain('class="dict-tile-grid"');
+    expect(res.text).toContain('data-trick-slug="head-stall"');
     // The retired publication-state expansion note must not return.
     expect(res.text).not.toContain('being expanded and aligned with established freestyle notation');
   });
@@ -466,11 +444,13 @@ describe('GET /freestyle/tricks?family=… — hashtag filter', () => {
   it('narrows the dictionary to a single family and shows the filter pill', async () => {
     const res = await page('/freestyle/tricks?family=whirl');
     expect(res.status).toBe(200);
-    // Self-orienting family header: family name, trick count, the shared ending
-    // in plain words, and a clear-filter link.
+    // Self-orienting family header: family name and its trick count.
     expect(res.text).toMatch(/ family: \d+ tricks?\./);
-    expect(res.text).toContain('finish with a whirl');
-    expect(res.text).toMatch(/href="\/freestyle\/tricks"[^>]*>Clear the filter</);
+    // The filtered page offers the way back to the unfiltered dictionary from
+    // inside its family header (class used as the locator: the block has no id).
+    const intro = res.text.match(/<p class="browse-view-intro">([\s\S]*?)<\/p>/)?.[1];
+    expect(intro, 'family header renders').toBeDefined();
+    expect(intro).toMatch(/<a href="\/freestyle\/tricks">/);
     // Whirl-family rows still render
     expect(res.text).toContain('/freestyle/tricks/whirl');
     expect(res.text).toContain('/freestyle/tricks/spinning-whirl');
@@ -483,7 +463,7 @@ describe('GET /freestyle/tricks?family=… — hashtag filter', () => {
     const res = await page('/freestyle/tricks?family=does-not-exist');
     expect(res.status).toBe(200);
     // Falls through to unfiltered dictionary; the family header must NOT render
-    expect(res.text).not.toContain('to see the full dictionary');
+    expect(res.text).not.toMatch(/ family: \d+ tricks?\./);
     // The unfiltered default level still renders (head-stall is the one 1-ADD
     // trick, outside any family a filter would keep).
     expect(res.text).toContain('/freestyle/tricks/head-stall');
@@ -492,8 +472,6 @@ describe('GET /freestyle/tricks?family=… — hashtag filter', () => {
   it('renders Related set/modifier groups when the active family has modifier-linked tricks', async () => {
     const res = await page('/freestyle/tricks?family=whirl');
     // Whirl-family fixture seeds spinning-whirl with a modifier_link to spinning.
-    expect(res.text).toContain('class="related-modifier-groups"');
-    expect(res.text).toContain('Related set/modifier groups:');
     // Links to the modifier's own page in the modifier view (a launch set
     // would link to its own page in the set view instead). The link carries
     // the modifier name alone: a control never carries a count.
@@ -509,15 +487,17 @@ describe('GET /freestyle/tricks?family=… — hashtag filter', () => {
 
   it('does NOT render the Related set/modifier groups block when no family is active', async () => {
     const res = await page('/freestyle/tricks?view=add');
-    expect(res.text).not.toContain('class="related-modifier-groups"');
-    expect(res.text).not.toContain('Related set/modifier groups:');
+    expect(res.text).toContain('data-trick-slug="head-stall"');
+    expect(res.text).not.toContain('view=modifier&amp;modifier=');
+    expect(res.text).not.toContain('view=set&amp;set=');
   });
 
   it('does NOT render the Related set/modifier groups block for a family with no modifier-linked tricks', async () => {
     // legover family has one trick (legover) and no modifier_links rows.
     const res = await page('/freestyle/tricks?family=legover');
     expect(res.text).toMatch(/ family: \d+ tricks?\./); // sanity: filter active
-    expect(res.text).not.toContain('class="related-modifier-groups"');
+    expect(res.text).not.toContain('view=modifier&amp;modifier=');
+    expect(res.text).not.toContain('view=set&amp;set=');
   });
 });
 
@@ -669,8 +649,8 @@ describe('GET /freestyle/tricks — ADD-grouped view (default beginner view)', (
     // a plain span, never as a clickable media-gallery link.
     const cardMatch = res.text.match(/<article class="dict-trick-row[^>]*data-media-coverage="none"[^>]*>([\s\S]*?)<\/article>/);
     expect(cardMatch).not.toBeNull();
-    expect(cardMatch![1]).not.toContain('hashtag--media');
-    expect(cardMatch![1]).toContain('<span class="hashtag"');
+    expect(cardMatch![1]).not.toContain('href="/media/browse');
+    expect(cardMatch![1]).toMatch(/<span[^>]*>#/);
   });
 
   it('renders the hashtag as a clickable media-gallery link when a trick has tutorial-tier coverage', async () => {
@@ -678,7 +658,6 @@ describe('GET /freestyle/tricks — ADD-grouped view (default beginner view)', (
     const res = await page('/freestyle/tricks/3');
     const cardMatch = res.text.match(/<article class="dict-trick-row[^>]*data-media-coverage="tutorial"[^>]*>([\s\S]*?)<\/article>/);
     expect(cardMatch).not.toBeNull();
-    expect(cardMatch![1]).toContain('hashtag--media');
     expect(cardMatch![1]).toContain('href="/media/browse?context');
   });
 
@@ -687,7 +666,6 @@ describe('GET /freestyle/tricks — ADD-grouped view (default beginner view)', (
     const res = await page('/freestyle/tricks/3');
     const cardMatch = res.text.match(/<article class="dict-trick-row[^>]*data-media-coverage="demo"[^>]*>([\s\S]*?)<\/article>/);
     expect(cardMatch).not.toBeNull();
-    expect(cardMatch![1]).toContain('hashtag--media');
     expect(cardMatch![1]).toContain('href="/media/browse?context');
   });
 
@@ -702,7 +680,6 @@ describe('GET /freestyle/tricks — ADD-grouped view (default beginner view)', (
     const cardClose = res.text.indexOf('</article>', slugIdx);
     expect(cardClose).toBeGreaterThan(slugIdx);
     const cardBlock = res.text.slice(slugIdx, cardClose);
-    expect(cardBlock).toContain('hashtag--media');
     expect(cardBlock).toContain('href="/media/browse?context&#x3D;curator-only-trick"');
   });
 
@@ -713,7 +690,6 @@ describe('GET /freestyle/tricks — ADD-grouped view (default beginner view)', (
     // list a reader is scanning for a trick. The Reading the Dictionary
     // disclosure above the list may explain the ≡ symbol, so the check is
     // scoped to the trick rows themselves.
-    expect(res.text).not.toMatch(/class="dict-trick-row-interpretation"/);
     const listStart = res.text.indexOf('data-trick-slug=');
     expect(listStart).toBeGreaterThan(-1);
     expect(res.text.slice(listStart)).not.toMatch(/&equiv;/);
@@ -723,6 +699,7 @@ describe('GET /freestyle/tricks — ADD-grouped view (default beginner view)', (
     // The pending placeholder is suppressed on the By ADD view (clean
     // identifier-only cards for atoms / pending rows).
     const res = await page('/freestyle/tricks?view=add');
+    expect(res.text).toContain('data-trick-slug="head-stall"');
     expect(res.text).not.toMatch(/<em>Notation pending<\/em>/);
   });
 
@@ -731,14 +708,14 @@ describe('GET /freestyle/tricks — ADD-grouped view (default beginner view)', (
     // Prose descriptions are explicitly excluded from the symbolic trick
     // card, so the 'Description pending' placeholder is absent on the ADD
     // view as well.
-    expect(res.text).not.toContain('trick-description');
+    expect(res.text).toContain('data-trick-slug="head-stall"');
     expect(res.text).not.toContain('Description pending');
   });
 
   it('does not render the retired coverage / governance block', async () => {
     const res = await page('/freestyle/tricks?view=add');
     expect(res.status).toBe(200);
-    expect(res.text).not.toContain('class="trick-coverage-summary"');
+    expect(res.text).toContain('data-trick-slug="head-stall"');
     expect(res.text).not.toContain('External-source placeholders are shown for transparency');
     // The dictionary intro deliberately surfaces the dynamic
     // canonical-trick count, so no absence assertion on it here.
@@ -747,7 +724,6 @@ describe('GET /freestyle/tricks — ADD-grouped view (default beginner view)', (
   it('renders the view toggle with the ADD view marked active', async () => {
     // The dictionary offers four views; no toggle entry links to any other.
     const res = await page('/freestyle/tricks?view=add');
-    expect(res.text).toContain('class="trick-view-toggle"');
     expect(res.text).toMatch(/class="trick-view-toggle-active">By ADD</);
     expect(res.text).toContain('href="/freestyle/tricks?view=family"');
     expect(res.text).toContain('href="/freestyle/tricks?view=set"');

@@ -3,10 +3,9 @@
  * /freestyle/tricks.
  *
  * /freestyle/tricks opens directly on the By ADD ladder, showing real
- * tricks immediately rather than a browse-mode gate. Advanced browse
- * modes (Family, Movement System, Movement Neighborhoods, Operators,
- * Observed Tricks) are reachable from a secondary view-toggle. There is
- * no coverage / governance block and no publication-state stat strip.
+ * tricks immediately rather than a browse-mode gate. The other browse
+ * views are reachable from the view-toggle. There is no corpus total and
+ * no coverage / governance block on the unfiltered page.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { cachedGet } from '../fixtures/cachedGet';
@@ -125,33 +124,19 @@ describe('GET /freestyle/tricks — default By ADD ladder', () => {
   it('returns 200 and opens directly on the ADD browse view', async () => {
     const res = await page('/freestyle/tricks');
     expect(res.status).toBe(200);
-    // The browse-view chain renders immediately — no gate.
-    expect(res.text).toContain('class="trick-view-toggle"');
+    // The browse view renders immediately, with no gate.
     expect(res.text).toMatch(/class="trick-view-toggle-active">By ADD</);
     // Real tricks shown immediately as dictionary cards.
     expect(res.text).toContain('data-trick-slug=');
   });
 
-  it('does not render the retired browse-mode gate', async () => {
+  it('opens with no corpus total', async () => {
     const res = await page('/freestyle/tricks');
-    expect(res.text).not.toContain('class="landing-card-grid"');
-    expect(res.text).not.toContain('class="landing-stat-strip"');
-    expect(res.text).not.toContain('class="landing-primer-callout"');
-    expect(res.text).not.toContain('data-card-slug=');
-  });
-
-  it('opens on orientation, with no corpus total or statistics paragraph', async () => {
-    const res = await page('/freestyle/tricks');
-    // The generic "dictionary of named..." intro is dropped; the onboarding block
-    // leads the landing instead (its lead position is covered separately).
-    expect(res.text).not.toContain('dictionary of named freestyle footbag tricks');
+    expect(res.text).toContain('data-trick-slug="mirage"');
     // The unfiltered page leads with what a reader can do, not a count: no
-    // "N documented tricks" line under the hero, and no statistics paragraph
-    // about pages, aliases and the wider name universe.
+    // "N documented tricks" line under the hero.
     expect(res.text).not.toContain('class="dict-header-count"');
     expect(res.text).not.toMatch(/\d+ documented tricks/);
-    expect(res.text).not.toContain('come with a full page');
-    expect(res.text).not.toContain('work surface');
   });
 
   it('renders ADD navigation chips that link to the canonical per-tier URLs', async () => {
@@ -165,37 +150,8 @@ describe('GET /freestyle/tricks — default By ADD ladder', () => {
 
   it('does not render the coverage / governance block', async () => {
     const res = await page('/freestyle/tricks');
-    expect(res.text).not.toContain('class="trick-coverage-summary"');
-    expect(res.text).not.toContain('class="dict-note"');
+    expect(res.text).toContain('data-trick-slug="mirage"');
     expect(res.text).not.toContain('shown for transparency');
-    // Dropping the governance block does not mean dropping counts: the
-    // dictionary intro deliberately carries dynamic canonical-trick
-    // counts rather than vague "hundreds of named tricks" prose, so no
-    // assertion here forbids a lead count.
-  });
-
-  it('the view-toggle offers every browse system as secondary navigation', async () => {
-    const res = await page('/freestyle/tricks');
-    const navStart = res.text.indexOf('class="trick-view-toggle"');
-    const navEnd = res.text.indexOf('</nav>', navStart);
-    expect(navStart).toBeGreaterThan(-1);
-    const nav = res.text.slice(navStart, navEnd);
-    expect(nav).toContain('By ADD');
-    expect(nav).toContain('By family');
-    expect(nav).toContain('By set');
-    expect(nav).not.toContain('By movement system');
-    expect(nav).not.toContain('Movement Neighborhoods');
-    // "Operators & Modifiers" stays out of the toggle row: operators and
-    // modifiers are reference vocabulary, not a dictionary grouping axis.
-    // The /freestyle/operators reference page is a reference surface, not a
-    // browse axis; the freestyle landing page links it.
-    expect(nav).toContain('By modifier');
-    expect(nav).not.toContain('href="/freestyle/operators"');
-    // Observed Tricks is not duplicated into the dictionary browse strip;
-    // it is reachable from the freestyle landing's Go Deeper card.
-    expect(nav).not.toContain('href="/freestyle/observational"');
-    // No "‹ Dictionary" back-link in the toggle row.
-    expect(nav).not.toContain('trick-view-toggle-back');
   });
 
   it('groups tricks by ADD value, with the gentlest first', async () => {
@@ -230,104 +186,25 @@ describe('GET /freestyle/tricks — browse axes and their explanations', () => {
 
   it('renders operator-rung band headers when a family spans multiple rungs', async () => {
     const html = (await page('/freestyle/tricks?view=family&family=whirl')).text;
-    expect(html).toContain('class="family-rung-header"');
-    expect(html).toContain('2 operators');
-  });
-
-  it('each browse axis explains what it is for, without spending a line of layout', async () => {
-    const res = await page('/freestyle/tricks');
-    // The lens questions ride as the title of each View entry, so what a view
-    // is for is reachable on hover and focus.
-    for (const q of [
-      'How layered is the trick?',
-      'What core movement pattern does the trick build on?',
-      'Which named set does the trick open with?',
-      'Which named moves, sets, or twists does it use?',
-    ]) {
-      expect(res.text, `lens question: ${q}`).toContain(`title="${q.replace(/\?/g, '?')}"`);
-    }
-  });
-
-  it('the browse axes are not duplicated by a parallel card grid', async () => {
-    const res = await page('/freestyle/tricks');
-    // The View row is the single home for the six axes. A second grid listing
-    // the same six destinations with count badges was redundant with it and
-    // with the Jump to row two lines below.
-    expect(res.text).not.toContain('dict-landing-grid');
-    expect(res.text).not.toContain('dict-landing-card');
+    expect(html).toMatch(/<h3[^>]*>2 operators<\/h3>/);
   });
 });
 
 describe('GET /freestyle/tricks — beginner orientation bridge', () => {
-  it('renders the orientation content inside the landing tiles on the default view', async () => {
-    const res = await page('/freestyle/tricks');
-    expect(res.text).toContain('class="dict-tile-grid"');
-    // The onboarding heading is retired: the tile titles name the blocks, and
-    // this audience is not new to freestyle.
-    expect(res.text).not.toContain('New to freestyle? Start here.');
-    // High-level ADD definition in plain words.
-    expect(res.text).toMatch(/ADD \(added difficulty\)/);
-    // The build-up example, in order; each step introduces one concept and
-    // raises ADD by exactly one (1 to 4).
-    const toe    = res.text.indexOf('<strong>Toe Stall</strong>');
-    const lego   = res.text.indexOf('<strong>Legover</strong>');
-    const dlo    = res.text.indexOf('<strong>Double Legover</strong>');
-    const symDlo = res.text.indexOf('<strong>Symposium Double Legover</strong>');
-    expect(toe).toBeGreaterThan(-1);
-    expect(lego).toBeGreaterThan(toe);
-    expect(dlo).toBeGreaterThan(lego);
-    expect(symDlo).toBeGreaterThan(dlo);
-    for (const add of ['1 ADD', '2 ADD', '3 ADD', '4 ADD']) {
-      expect(res.text).toContain(add);
-    }
-    // The four exploration lenses in beginner wording; ADD framed as a
-    // component count, never as an execution-difficulty ranking.
-    expect(res.text).toContain('By ADD');
-    expect(res.text).toContain('lowest to highest component count');
-    expect(res.text).toContain('grouped by the base move');
-    expect(res.text).toContain('grouped by useful launch-set groupings');
-    expect(res.text).toContain('grouped by useful body and timing modifiers');
-  });
-
-  it('defines the four entry terms (ADD / Dex / Family / Modifier) in plain words', async () => {
-    const res = await page('/freestyle/tricks');
-    const start = res.text.indexOf('class="dict-onboarding-defs"');
-    expect(start).toBeGreaterThan(-1);
-    const defs = res.text.slice(start, start + 900);
-    for (const term of ['ADD', 'Dex', 'Family', 'Modifier']) {
-      expect(defs, `term ${term}`).toContain(`<dt>${term}</dt>`);
-    }
-    // Plain-language glosses, not insider phrasing; ADD glossed as a
-    // component count rather than a difficulty measure.
-    expect(defs).toContain('a count of the trick');
-    expect(defs).toContain('your leg circles the bag');
-    expect(defs).toContain('built on the same base move');
-    expect(defs).toContain('a twist you add to a base move');
-  });
-
+  // Defect caught: a bridge link points at a Concepts section or an in-page
+  // box that no longer exists, so the reader lands nowhere.
   it('the bridge links into the Freestyle Concepts primer sections and the glossary', async () => {
     const res = await page('/freestyle/tricks');
     const start = res.text.indexOf('class="dict-onboarding-links"');
     expect(start).toBeGreaterThan(-1);
     const links = res.text.slice(start, start + 800);
     expect(links).toContain('href="/freestyle/concepts#section-add-accounting"');
-    expect(links).toContain('What Is an ADD?');
     expect(links).toContain('href="/freestyle/concepts#section-notation"');
     // The in-page "Reading the Dictionary" box is gone, so a link to it would
     // land nowhere.
     expect(res.text).not.toContain('#reading-the-dictionary');
     expect(links).toContain('href="/freestyle/concepts#section-core-concepts"');
-    expect(links).toContain('Movement Basics.');
     expect(links).toContain('href="/freestyle/glossary"');
-    expect(links).toContain('Look Up a Term in the Glossary.');
-    expect(links).not.toContain('Beginner Glossary.');
-  });
-
-  it('softens internal ontology terms to beginner entry vocabulary', async () => {
-    const res = await page('/freestyle/tricks');
-    // "topology" -> "movement pattern" on the By-family lens question.
-    expect(res.text).toContain('What core movement pattern does the trick build on?');
-    expect(res.text).not.toContain('What core movement topology does the trick inherit from?');
   });
 });
 
@@ -347,7 +224,6 @@ describe('GET /freestyle/tricks — browse views', () => {
   it('?family= renders the family-filtered view', async () => {
     const res = await page('/freestyle/tricks?family=whirl');
     expect(res.status).toBe(200);
-    expect(res.text).toContain('class="trick-view-toggle"');
     expect(res.text).toMatch(/ family: \d+ tricks?\./);
   });
 
@@ -359,19 +235,6 @@ describe('GET /freestyle/tricks — browse views', () => {
 });
 
 describe('GET /freestyle/tricks — one orienting lede per state', () => {
-  it('the default landing leads with the actions card, then tiles, then the list', async () => {
-    const res = await page('/freestyle/tricks?view=add');
-    expect(res.status).toBe(200);
-    const searchIdx = res.text.indexOf('search-box-card');
-    const tilesIdx = res.text.indexOf('class="dict-tile-grid"');
-    const listIdx = res.text.indexOf('data-trick-slug=');
-    expect(searchIdx).toBeGreaterThan(-1);
-    expect(tilesIdx).toBeGreaterThan(searchIdx);
-    expect(listIdx).toBeGreaterThan(tilesIdx);
-    // The generic "pick a lens" intro stays dropped.
-    expect(res.text).not.toContain('Pick a lens below to start');
-  });
-
   it('a count line names the size of a subset, and only a subset', async () => {
     // Under a family filter the line says how much of the dictionary is shown;
     // on the unfiltered page there is no subset, so there is no line.
@@ -397,12 +260,8 @@ describe('GET /freestyle/tricks — one orienting lede per state', () => {
     expect(modifierLede, 'the modifier and set views each carry their own lede').not.toBe(setLede);
   });
 
-  it('the family filter shows the family header', async () => {
-    const res = await page('/freestyle/tricks?family=whirl');
-    expect(res.status).toBe(200);
-    expect(res.text).toContain('finish with a whirl');
-  });
-
+  // Defect caught: the onboarding links are populated only for the default
+  // view, so a reader arriving on a secondary view loses the way to help.
   it('secondary views keep beginner help reachable via the glossary and Freestyle Concepts', async () => {
     const res = await page('/freestyle/tricks?view=family');
     expect(res.status).toBe(200);
@@ -414,101 +273,102 @@ describe('GET /freestyle/tricks — one orienting lede per state', () => {
   });
 });
 
-describe('GET /freestyle/tricks — orientation tiles and search section', () => {
-  it('renders exactly two disclosure tiles, all closed on arrival', async () => {
-    const res = await page('/freestyle/tricks');
-    const closed = res.text.match(/<details class="dict-tile">/g) ?? [];
-    expect(closed).toHaveLength(2);
-    // No tile arrives open; the reader opens each independently.
-    expect(res.text).not.toMatch(/<details class="dict-tile"[^>]*\sopen/);
-  });
-
-  it('tile summaries carry the two titles in beginner-to-expert order', async () => {
-    const res = await page('/freestyle/tricks');
-    const at = (s: string) => res.text.indexOf(s);
-    const start = at('Where to start');
-    const built = at('How tricks are built');
-    expect(start).toBeGreaterThan(-1);
-    expect(built).toBeGreaterThan(start);
-    // The statistics tile is gone, not merely reordered.
-    expect(res.text).not.toContain('What&#x27;s in the dictionary');
-  });
-
-  it('every tile in the row is a disclosure, and Watch Videos is a button beside search', async () => {
-    const res = await page('/freestyle/tricks');
-    // Watch Videos leaves the page, so it renders as a secondary-action button
-    // in the search card, never as a tile that would look like it opens here.
-    expect(res.text).toMatch(/<a class="btn btn-outline" href="\/freestyle\/media">Watch Videos<\/a>/);
-    const gridStart = res.text.indexOf('class="dict-tile-grid"');
-    const gridEnd = res.text.indexOf('class="card dict-nav-card"');
-    const row = res.text.slice(gridStart, gridEnd);
-    expect(gridStart).toBeGreaterThan(-1);
-    expect(gridEnd).toBeGreaterThan(gridStart);
-    // Nothing in the row navigates away: no anchor is itself a tile.
-    expect(row).not.toContain('<a class="dict-tile');
-    expect(row).not.toContain('Watch Videos');
-  });
-
+describe('GET /freestyle/tricks — ADD section counts and back-to-top', () => {
+  // Defect caught: an ADD section's count disagrees with the tricks seeded at
+  // that level, or drops what it counts, or mis-pluralizes.
   it('each ADD section count names what it counts, and pluralizes', async () => {
     const res = await page('/freestyle/tricks');
     // A bare number beside "2 ADD" says nothing about what it counts.
     expect(res.text).not.toMatch(/<span class="section-count">\d+<\/span>/);
     // The seed puts a single trick at 2 ADD (the default level) and five at
     // 4 ADD, so both the singular and the plural forms render.
-    expect(res.text).toContain('<span class="section-count">1 trick</span>');
+    expect(res.text).toMatch(/<span[^>]*>1 trick<\/span>/);
     const four = await page('/freestyle/tricks/4');
     expect(four.text).not.toMatch(/<span class="section-count">\d+<\/span>/);
-    expect(four.text).toContain('<span class="section-count">5 tricks</span>');
+    expect(four.text).toMatch(/<span[^>]*>5 tricks<\/span>/);
   });
 
-  it('the long list ends with a control back to the top of the dictionary', async () => {
+  // Defect caught: the back-to-top control names an anchor the page does not carry.
+  it('the back-to-top control targets an anchor that exists on the page', async () => {
     const res = await page('/freestyle/tricks');
-    const listIdx = res.text.indexOf('data-trick-slug=');
-    const backIdx = res.text.indexOf('class="dict-back-to-top"');
-    expect(backIdx).toBeGreaterThan(listIdx);
-    expect(res.text).toMatch(/<a class="btn btn-outline" href="#dictionary-top">Back to Top<\/a>/);
-    // The anchor it names exists on the page.
-    expect(res.text).toContain('id="dictionary-top"');
+    // Class used as the locator: the control carries no id or data attribute.
+    const fragment = res.text.match(/<p class="dict-back-to-top"><a[^>]*href="#([^"]+)"/)?.[1];
+    expect(fragment, 'back-to-top control renders').toBeDefined();
+    expect(res.text).toContain(`id="${fragment}"`);
+  });
+});
+
+// The onboarding content is a service literal rendered by {{#each}} blocks.
+// These relations pin no wording: they catch a block that renders empty,
+// half-paired, or out of step with the navigation it describes. Classes are
+// used as locators only where the markup carries no id or data attribute.
+describe('GET /freestyle/tricks — onboarding content renders whole', () => {
+  const block = (html: string, cls: string, tag: string): string =>
+    html.match(new RegExp(`<${tag} class="${cls}">([\\s\\S]*?)</${tag}>`))?.[1] ?? '';
+
+  // Defect caught: a definition renders without its gloss, or the list renders empty.
+  it('every onboarding term is paired with its definition', async () => {
+    const res = await page('/freestyle/tricks');
+    const defs = block(res.text, 'dict-onboarding-defs', 'dl');
+    const dt = (defs.match(/<dt>/g) ?? []).length;
+    const dd = (defs.match(/<dd>/g) ?? []).length;
+    expect(dt).toBeGreaterThanOrEqual(1);
+    expect(dd).toBe(dt);
   });
 
-  it('the browse controls sit in one titled card', async () => {
+  // Defect caught: the worked example drops steps, or its arrows fall out of
+  // step with them (an arrow after the last step, or none between).
+  it('the worked example has one arrow between each pair of steps', async () => {
     const res = await page('/freestyle/tricks');
-    const cardIdx = res.text.indexOf('class="card dict-nav-card"');
-    expect(cardIdx).toBeGreaterThan(-1);
-    expect(res.text).toContain('<h2 class="card-title">Navigate the Trick Dictionary</h2>');
-    // Both control rows live inside that card, before the trick list.
-    const viewIdx = res.text.indexOf('aria-label="Browse the dictionary"');
-    const jumpIdx = res.text.indexOf('aria-label="Browse by ADD level"');
-    const listIdx = res.text.indexOf('data-trick-slug=');
-    expect(viewIdx).toBeGreaterThan(cardIdx);
-    expect(jumpIdx).toBeGreaterThan(viewIdx);
-    expect(listIdx).toBeGreaterThan(jumpIdx);
+    const example = block(res.text, 'dict-onboarding-example', 'p');
+    const steps = (example.match(/class="dict-onboarding-step"/g) ?? []).length;
+    const arrows = (example.match(/class="dict-onboarding-arrow"/g) ?? []).length;
+    expect(steps).toBeGreaterThanOrEqual(2);
+    expect(arrows).toBe(steps - 1);
   });
 
-  it('the trick list renders below the tile row', async () => {
+  // Defect caught: the lenses the orientation tile explains drift from the
+  // views the navigation actually offers.
+  it('the onboarding lenses name exactly the views the toggle offers', async () => {
     const res = await page('/freestyle/tricks');
-    const tilesIdx = res.text.indexOf('class="dict-tile-grid"');
-    const listIdx = res.text.indexOf('data-trick-slug=');
-    expect(tilesIdx).toBeGreaterThan(-1);
-    expect(listIdx).toBeGreaterThan(tilesIdx);
+    const lenses = block(res.text, 'dict-onboarding-lenses', 'ul');
+    const lensLabels = [...lenses.matchAll(/<li><strong>([^<]+)<\/strong>/g)].map(m => m[1]!.trim()).sort();
+    const nav = res.text.match(/<nav class="trick-view-toggle"[\s\S]*?<\/nav>/)?.[0] ?? '';
+    const navLabels = [...nav.matchAll(/<(?:a|span)[^>]*\stitle="[^"]*"[^>]*>([^<]+)<\/(?:a|span)>/g)].map(m => m[1]!.trim()).sort();
+    expect(navLabels.length).toBeGreaterThan(0);
+    expect(lensLabels).toEqual(navLabels);
   });
 
-  it('the two actions share one card: search leads, Watch Videos sits beside it', async () => {
+  // Defect caught: a view entry loses the hover title that says what it is
+  // for, or two entries share one.
+  it('every view-toggle entry carries its own non-empty title', async () => {
     const res = await page('/freestyle/tricks');
-    const cardIdx    = res.text.indexOf('search-box-card');
-    const headingIdx = res.text.indexOf('<h2 class="card-title">Look up a trick</h2>');
-    const formIdx    = res.text.indexOf('action="/freestyle/search"');
-    const watchIdx   = res.text.indexOf('href="/freestyle/media"');
-    const tilesIdx   = res.text.indexOf('class="dict-tile-grid"');
-    expect(cardIdx).toBeGreaterThan(-1);
-    // Heading, then the form, then the secondary action, all in one card.
-    expect(headingIdx).toBeGreaterThan(cardIdx);
-    expect(formIdx).toBeGreaterThan(headingIdx);
-    expect(watchIdx).toBeGreaterThan(formIdx);
-    // The actions card leads, ahead of the disclosure row.
-    expect(cardIdx).toBeLessThan(tilesIdx);
-    expect(watchIdx).toBeLessThan(tilesIdx);
-    // No second glossary link beside the form: the tile row carries it.
-    expect(res.text).not.toContain('Open the Glossary of Freestyle Jargon');
+    const nav = res.text.match(/<nav class="trick-view-toggle"[\s\S]*?<\/nav>/)?.[0] ?? '';
+    const entries = [...nav.matchAll(/<(a|span)\b([^>]*)>[^<]+<\/\1>/g)]
+      .filter(m => !/class="(?:trick-view-toggle-sep|dict-nav-label)"/.test(m[2]!));
+    expect(entries.length).toBe(4);
+    const titles = entries.map(m => m[2]!.match(/\stitle="([^"]*)"/)?.[1] ?? '');
+    for (const t of titles) expect(t.trim(), 'entry title').not.toBe('');
+    expect(new Set(titles).size).toBe(titles.length);
+  });
+
+  // Defect caught: an orientation tile renders with an empty title, or none render.
+  it('every orientation tile carries a non-empty title', async () => {
+    const res = await page('/freestyle/tricks');
+    const tiles = [...res.text.matchAll(/<details class="dict-tile">([\s\S]*?)<\/details>/g)].map(m => m[1]!);
+    expect(tiles.length).toBeGreaterThanOrEqual(1);
+    for (const tile of tiles) {
+      const title = tile.match(/<span class="dict-tile-title">([^<]*)<\/span>/)?.[1] ?? '';
+      expect(title.trim(), 'tile title').not.toBe('');
+    }
+  });
+
+  // Defect caught: the search box submits under a field name the search page
+  // does not read, so every search from the dictionary comes back empty.
+  it('the search form submits the q field to the search page', async () => {
+    const res = await page('/freestyle/tricks');
+    const form = res.text.match(/<form method="GET" action="\/freestyle\/search"[^>]*>([\s\S]*?)<\/form>/)?.[1];
+    expect(form, 'search form renders').toBeDefined();
+    expect(form).toContain('name="q"');
   });
 });

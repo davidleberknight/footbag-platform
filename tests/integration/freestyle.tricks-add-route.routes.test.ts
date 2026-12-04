@@ -11,7 +11,7 @@
  *   2. ADD navigation chips link to the canonical per-tier URLs on every ADD
  *      surface; the level on screen is the current chip, not a link. The
  *      unfiltered dictionary opens on the lowest documented level, never the
- *      whole corpus, and every level page carries the orientation tiles.
+ *      whole corpus.
  *
  *   3. The numeric segment never shadows trick slugs: ordinary slugs and
  *      digit-led slugs (2_bag_juggling) still resolve to the trick-detail
@@ -80,18 +80,30 @@ describe('GET /freestyle/tricks/:add — canonical per-tier view', () => {
     expect(html).toContain('<a href="/freestyle/tricks/3">3 ADD</a>');
     expect(html).not.toContain('<a href="/freestyle/tricks/5">5 ADD</a>');
     // The level on screen is the current chip, so a reader sees where they are.
-    expect(html).toContain('<span aria-current="page" class="trick-view-toggle-active">5 ADD</span>');
+    expect(html).toMatch(/<span aria-current="page"[^>]*>5 ADD<\/span>/);
   });
 
-  it('carries the orientation tiles, so beginner help is one click away on a level page', async () => {
-    const html = await page('/freestyle/tricks/5');
-    expect(html).toContain('class="dict-tile-grid"');
-  });
-
+  // Defect caught: a tier page loses its breadcrumb link back to the full
+  // dictionary, or the crumb names the wrong tier.
   it('carries the tier breadcrumb back to the full dictionary', async () => {
     const html = await page('/freestyle/tricks/5');
-    expect(html).toContain('<a href="/freestyle/tricks">Trick Dictionary</a>');
-    expect(html).toContain('5 ADD');
+    expect(html).toMatch(/aria-label="Breadcrumb">[\s\S]*?href="\/freestyle\/tricks"[\s\S]*?5 ADD[\s\S]*?<\/nav>/);
+  });
+
+  // Defect caught: a level page loses the beginner-help links the default and
+  // family views carry, so a reader who lands on a level from a chip or a
+  // shared URL has no way to the concepts primer or the glossary.
+  it('carries the same beginner-help links as the default and family views', async () => {
+    // Class used as the locator: the links block carries no id or data attribute.
+    const helpHrefs = (html: string): string[] => {
+      const block = html.match(/<div class="dict-onboarding-links">([\s\S]*?)<\/div>/)?.[1] ?? '';
+      return [...block.matchAll(/href="([^"]+)"/g)].map(m => m[1]!);
+    };
+    const level = helpHrefs(await page('/freestyle/tricks/5'));
+    expect(level).toContain('/freestyle/glossary');
+    expect(level.some(h => h.startsWith('/freestyle/concepts#'))).toBe(true);
+    expect(level).toEqual(helpHrefs(await page('/freestyle/tricks')));
+    expect(level).toEqual(helpHrefs(await page('/freestyle/tricks?view=family')));
   });
 });
 
@@ -105,7 +117,7 @@ describe('the unfiltered dictionary opens on one ADD level', () => {
       expect(html).not.toContain('id="add-3"');
       expect(html).not.toContain('id="add-5"');
       expect(html).not.toContain('data-trick-slug="whirl"');
-      expect(html).toContain('<span aria-current="page" class="trick-view-toggle-active">1 ADD</span>');
+      expect(html).toMatch(/<span aria-current="page"[^>]*>1 ADD<\/span>/);
     });
   }
 });

@@ -463,10 +463,9 @@ describe('First-class cohort expansion — Tier 2 new promotions', () => {
 });
 
 describe('First-class cohort governance — isFirstClass() and getFirstClassTier()', () => {
-  // Exercises the helpers indirectly through the rendered first-class
-  // summary class. A slug that appears in either tier renders
-  // dict-trick-row-notation; a slug not in any tier does not.
-  it('every Tier 1 + Tier 2 cohort member renders a first-class summary row', async () => {
+  // Defect caught: a first-class cohort member drops out of the dictionary
+  // browse, so a reader listing every level never finds it.
+  it('every Tier 1 + Tier 2 cohort member is listed on the ADD view', async () => {
     const html = await everyAddLevel();
     const cohort = [
       // Tier 1 — 12 elite (11 atoms + pendulum)
@@ -525,22 +524,7 @@ describe('First-class cohort governance — isFirstClass() and getFirstClassTier
     ];
     for (const slug of cohort) {
       const card = cardFor(slug, html);
-      expect(card, `${slug} missing first-class summary row`).toContain('dict-trick-row-notation');
+      expect(card, `${slug} missing from the ADD view`).toContain(`data-trick-slug="${slug}"`);
     }
-  });
-
-  it('a non-cohort compound (e.g. plain "tap") does NOT render the first-class summary row', async () => {
-    // Seed a control row to verify the negative case. Use a slug
-    // outside both tiers.
-    const res = await page('/freestyle/tricks?view=add');
-    // mirage is Tier 1; we just confirmed it renders. Now confirm that
-    // a sample non-cohort slug (osis IS in cohort; use butterfly's
-    // immediate non-cohort sibling). For this DB, seed a row that
-    // isn't in either tier. The cohort is enumerated above.
-    // Walk through the page: any card NOT in the cohort must lack
-    // dict-trick-row-notation. Sample one such: the bare 'mirage' base
-    // would be Tier 1; pick something safe: there isn't one seeded that
-    // ISN'T in cohort. Skip the assertion if no negative sample exists.
-    expect(res.text).toContain('dict-trick-row-notation');  // smoke
   });
 });

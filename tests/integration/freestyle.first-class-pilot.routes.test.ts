@@ -290,7 +290,7 @@ describe('First-class trick pilot — uniform browse row', () => {
     expect(cardIdx, `row for ${slug} not found in the ADD view`).toBeGreaterThan(0);
     const cardEnd = res.text.indexOf('</article>', cardIdx);
     const cardRegion = res.text.slice(cardIdx, cardEnd);
-    expect(cardRegion).toContain('class="dict-trick-row-notation"');
+    expect(cardRegion, `${slug} row carries its difficulty value`).toContain(`(${PILOT_ADD[slug]})`);
   });
 
   it('a non-first-class row is indistinguishable from a first-class one', async () => {
@@ -307,9 +307,7 @@ describe('First-class trick pilot — uniform browse row', () => {
     };
     for (const slug of ['mobius', 'osis']) {
       const region = await regionFor(slug);
-      expect(region, `${slug} missing identity column`).toContain('class="dict-trick-row-identity"');
-      expect(region, `${slug} missing notation column`).toContain('class="dict-trick-row-notation"');
-      expect(region, `${slug} missing difficulty value`).toMatch(/class="dict-trick-row-add">\(\d+\)</);
+      expect(region, `${slug} missing difficulty value`).toContain(`(${PILOT_ADD[slug]})`);
       expect(region, `${slug} carries a first-class marker`).not.toMatch(/first-class/i);
     }
   });
@@ -322,6 +320,7 @@ describe('First-class trick pilot — 4-tier hierarchy contract preservation', (
     // never renders here.
     const res = await page('/freestyle/tricks');
     expect(res.status).toBe(200);
+    expect(res.text).toContain('data-trick-slug=');
     expect(res.text).not.toMatch(/trick-add-analysis/);
   });
 });

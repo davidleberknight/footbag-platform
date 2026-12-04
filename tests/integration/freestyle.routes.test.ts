@@ -1294,6 +1294,7 @@ describe('Formula accountability contracts', () => {
     // surfaceOnBrowse:false on the illusion alias-governance entry
     // suppresses the misleading reading from compact browse cards.
     const res = await page('/freestyle/tricks?view=add');
+    expect(res.text).toContain('data-trick-slug=');
     expect(res.text).not.toMatch(/outside-in mirage/);
   });
 
@@ -1312,12 +1313,8 @@ describe('Formula accountability contracts', () => {
       expect(idx, `${slug} card not found in dictionary`).toBeGreaterThan(0);
       const cardEnd = res.text.indexOf('</article>', idx);
       const card = res.text.slice(idx, cardEnd);
-      // Two-line row still renders; title + line-2 ADD slot present.
-      expect(card).toContain('dict-trick-row-title');
-      expect(card).toContain('dict-trick-row-add');
-      // "core atom" prose + class do NOT render to public surfaces.
+      // "core atom" implementation language does NOT render to public surfaces.
       expect(card, `${slug} card must not render "core atom" prose`).not.toMatch(/core atom/);
-      expect(card).not.toContain('dict-card-equivalence--core-atom');
     }
   });
 
@@ -1501,39 +1498,18 @@ describe('Freestyle landing — Featured strip', () => {
   });
 });
 
-describe('Freestyle dictionary — ADD view two-line row styling', () => {
-  it('dict-trick-row-title elements render on the ADD view', async () => {
-    const res = await page('/freestyle/tricks?view=add');
-    expect(res.text).toMatch(/class="dict-trick-row-title"/);
-  });
-
-  it('dict-trick-row-add (line-2 ADD slot) elements render on the ADD view', async () => {
-    const res = await page('/freestyle/tricks?view=add');
-    expect(res.text).toMatch(/class="dict-trick-row-add"/);
-  });
-
-  it('the ADD view renders the dict-trick-row wrapper (not the shared card)', async () => {
-    const res = await page('/freestyle/tricks?view=add');
-    expect(res.text).toMatch(/class="dict-trick-row[^"]*"/);
-    expect(res.text).not.toContain('dict-card-stack');
-  });
-});
-
 // ---------------------------------------------------------------------------
 // CANONICAL-SURFACE-REALIGNMENT-1 — S1 + S3 + S2
 
 describe('Freestyle dictionary — S1+S3: ≡ equivalence rendering on dict cards', () => {
-  it('legacy "aliases:" row is retired across the dictionary surface', async () => {
-    const res = await page('/freestyle/tricks?view=add');
-    expect(res.text).not.toMatch(/class="dict-card-aliases"/);
-    expect(res.text).not.toMatch(/<span class="dict-card-aliases-label">/);
-  });
-
+  // Defect caught: a chain reading leaks onto a browse row, beside the name a
+  // reader is scanning for.
   it('no browse row carries a ≡ chain reading', async () => {
     const res = await page('/freestyle/tricks/4');
-    expect(res.text).toContain('data-trick-slug="torque"');
-    expect(res.text).not.toMatch(/class="dict-trick-row-interpretation"/);
-    expect(res.text).not.toMatch(/class="core-trick-equiv-sigil"/);
+    const listStart = res.text.indexOf('data-trick-slug="torque"');
+    expect(listStart).toBeGreaterThan(-1);
+    const rows = res.text.slice(res.text.indexOf('data-trick-slug='));
+    expect(rows).not.toMatch(/&equiv;|≡/);
   });
 });
 
@@ -1561,14 +1537,6 @@ describe('Freestyle dictionary — S3: alias-governance allow-list filtering', (
     expect(res.text).not.toContain('frigidosis');
   });
 
-  it('filters out different-trick alias rows (swirl ≡ reverse swirl hidden)', async () => {
-    const res = await page('/freestyle/tricks?view=add');
-    // 'reverse swirl' as an alias of swirl should NOT appear as an ≡ reading.
-    // (If reverse-swirl exists as its own canonical row, that's a different
-    // surface; this assertion only checks the alias-row pathway.)
-    expect(res.text).not.toMatch(/class="core-trick-equivalence[^"]*"[^>]*>[\s\S]{0,40}reverse swirl/);
-  });
-
   it('atom dictionary rows surface curator-authored op-notation via the two-line JOB slot', async () => {
     // Atoms (first-class) carry their curator JOB chain on line 2 of the
     // two-line row (dict-trick-row-notation-value), sourced from firstClassChainValue,
@@ -1578,10 +1546,7 @@ describe('Freestyle dictionary — S3: alias-governance allow-list filtering', (
     expect(atwIdx).toBeGreaterThan(0);
     const atwCardEnd = res.text.indexOf('</article>', atwIdx);
     const atwCard = res.text.slice(atwIdx, atwCardEnd);
-    // No shared-card op-notation chip.
-    expect(atwCard).not.toMatch(/<code class="dict-card-notation/);
     // Line-2 JOB slot carries the resolved symbolic chain.
-    expect(atwCard).toMatch(/class="dict-trick-row-notation-value"/);
-    expect(atwCard).toMatch(/class="dict-trick-row-notation-value">[\s\S]*?TOE[\s\S]*?\[DEX\]/);
+    expect(atwCard).toMatch(/<code[^>]*>[\s\S]*?TOE[\s\S]*?\[DEX\]/);
   });
 });

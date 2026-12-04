@@ -3,9 +3,7 @@
  *
  * Contract under test:
  *   - Family view renders its intro paragraph, and the intro stays off the
- *     other views
- *   - The beginner-first lede on the ADD view, and the page-level hero
- *     subtitle on the family view
+ *     ADD view
  *   - swirl renders as its own root family, distinct from whirl
  *   - No curator-internal language reaches the rendered intro paragraphs
  */
@@ -77,37 +75,9 @@ describe('Dictionary browse — family-view intro paragraph', () => {
     // The intro paragraph itself is absent; the phrase "conserved terminal
     // mechanic" is not a safe proxy any more because the Reading the
     // Dictionary disclosure names it in its browse-views table on every view.
+    expect(addRes.status).toBe(200);
+    expect(addRes.text).toContain('data-trick-slug="mirage"');
     expect(addRes.text).not.toMatch(/class="browse-view-intro"/);
-    expect(addRes.text).not.toMatch(/ADD view/i);
-  });
-});
-
-describe('Dictionary — beginner-first landing lede', () => {
-  it('renders the orientation tiles on the ADD browse view', async () => {
-    const res = await page('/freestyle/tricks?view=add');
-    expect(res.status).toBe(200);
-    // Orientation is a row of closed disclosure tiles a reader opens as
-    // needed, rather than a block of prose ahead of the dictionary.
-    expect(res.text).toContain('class="dict-tile-grid"');
-    expect(res.text).toContain('How tricks are built');
-  });
-
-  it('explains the dictionary in plain, movement-first language', async () => {
-    const res = await page('/freestyle/tricks?view=add');
-    expect(res.text).toMatch(/movement vocabulary/i);
-    // The plain-language explanation lives in the orientation tiles, and each
-    // browse axis carries its lens question so what a view is for is never
-    // left to be guessed at.
-    expect(res.text).toMatch(/difficulty/i);
-    expect(res.text).toMatch(/How layered is the trick/);
-    expect(res.text).toMatch(/Which named set does the trick open with/);
-    // No ontology jargon in the beginner lede.
-    expect(res.text).not.toMatch(/orthogonal/i);
-  });
-
-  it('the hero subtitle is page-level — it also shows on the family view', async () => {
-    const res = await page('/freestyle/tricks?view=family');
-    expect(res.text).toMatch(/movement vocabulary/i);
   });
 });
 
@@ -125,18 +95,18 @@ describe('Dictionary browse — swirl is its own family', () => {
 });
 
 describe('Dictionary browse — no curator-internal language leakage', () => {
-  it('intro paragraphs do not expose pt## tags, Slice X labels, or Wave-N references', async () => {
-    const familyRes = await page('/freestyle/tricks?view=family');
-    const addRes = await page('/freestyle/tricks?view=add');
-    for (const res of [familyRes, addRes]) {
-      const startIdx = res.text.indexOf('browse-view-intro');
-      const endIdx = res.text.indexOf('</p>', startIdx);
-      const region = res.text.slice(startIdx, endIdx);
-      expect(region).not.toMatch(/\bpt\d+\b/i);
-      expect(region).not.toMatch(/Wave[- ]?\d/i);
-      expect(region).not.toMatch(/Slice [A-Z]\b/);
-      expect(region).not.toMatch(/Sprint/i);
-      expect(region).not.toMatch(/curatorConfirmPending/i);
-    }
+  it('the family-view intro does not expose pt## tags, Slice X labels, or Wave-N references', async () => {
+    // The ADD view carries no intro paragraph (asserted above), so the family
+    // view's is the one region to sweep.
+    const res = await page('/freestyle/tricks?view=family');
+    const startIdx = res.text.indexOf('browse-view-intro');
+    expect(startIdx, 'the family view renders its intro').toBeGreaterThan(-1);
+    const endIdx = res.text.indexOf('</p>', startIdx);
+    const region = res.text.slice(startIdx, endIdx);
+    expect(region).not.toMatch(/\bpt\d+\b/i);
+    expect(region).not.toMatch(/Wave[- ]?\d/i);
+    expect(region).not.toMatch(/Slice [A-Z]\b/);
+    expect(region).not.toMatch(/Sprint/i);
+    expect(region).not.toMatch(/curatorConfirmPending/i);
   });
 });

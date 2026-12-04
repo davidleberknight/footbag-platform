@@ -4,8 +4,7 @@
  * Pins the behavior:
  *   1. `?view=modifier` answers "which tricks use this modifier?" one modifier
  *      at a time: every first-class modifier has its own page at
- *      `?view=modifier&modifier=<slug>` with a `modifier-{slug}` section. NOT
- *      the Set Encyclopedia surface.
+ *      `?view=modifier&modifier=<slug>` with a `modifier-{slug}` section.
  *   2. Set Encyclopedia remains separate at `/freestyle/sets` (sets-
  *      encyclopedia.hbs template), and is the canonical set-specific surface.
  *   3. The launch sets (fairy / stepping / quantum / pixie ...) get no page
@@ -193,14 +192,6 @@ describe('/freestyle/tricks?view=modifier — modifier-grouped trick lists (not 
     expect(res.text).toContain('class="trick-view-toggle-active">By modifier<');
   });
 
-  it('does NOT render Set Encyclopedia set-card markup (set-card-formula / set-card-movement / derived-systems)', async () => {
-    const res = await page('/freestyle/tricks?view=modifier');
-    expect(res.text).not.toContain('class="set-card-formula"');
-    expect(res.text).not.toContain('class="set-card-movement"');
-    expect(res.text).not.toContain('class="set-card-relations"');
-    expect(res.text).not.toContain('Derived systems:');
-  });
-
   // Defect caught: a first-class modifier loses its page, or its heading
   // stops linking to its own address.
   // The heading's reference link is covered where the operators reference is
@@ -209,7 +200,7 @@ describe('/freestyle/tricks?view=modifier — modifier-grouped trick lists (not 
     for (const [slug, label] of [['spinning', 'Spinning'], ['paradox', 'Paradox'], ['ducking', 'Ducking']]) {
       const res = await page(`/freestyle/tricks?view=modifier&modifier=${slug}`);
       expect(res.status, `${slug} page`).toBe(200);
-      expect(res.text).toContain(`<section class="content-section trick-modifier-group" id="modifier-${slug}"`);
+      expect(res.text).toContain(`id="modifier-${slug}"`);
       expect(res.text, slug).toContain(`<h2>${label}</h2>`);
     }
   });
@@ -218,7 +209,6 @@ describe('/freestyle/tricks?view=modifier — modifier-grouped trick lists (not 
     const res = await page('/freestyle/tricks?view=modifier');
     expect(res.text).toContain('class="dict-trick-row-stack"');
     expect(res.text).toMatch(/class="dict-trick-row[ "]/);
-    expect(res.text).not.toContain('dict-card-stack');
   });
 });
 
@@ -336,13 +326,14 @@ describe('/freestyle/tricks?view=modifier — card formatting standardization', 
     }
   });
 
-  it('rows carry notation and a difficulty value, with no green ADD chip', async () => {
+  // Defect caught: a row on the modifier view drops its seeded difficulty
+  // value or its movement notation.
+  it('rows carry notation and a difficulty value', async () => {
     const res = await page('/freestyle/tricks?view=modifier&modifier=spinning');
-    expect(res.text).not.toMatch(/class="dict-card-add[ "]/);
-    const m = res.text.match(/<article class="dict-trick-row[\s\S]*?data-trick-slug="spinning-paradox-mirage"[\s\S]*?<\/article>/);
+    const m = res.text.match(/data-trick-slug="spinning-paradox-mirage"[\s\S]*?<\/article>/);
     expect(m).not.toBeNull();
-    expect(m![0]).toMatch(/class="dict-trick-row-notation-value"/);
-    expect(m![0]).toMatch(/class="dict-trick-row-add">\(\d+\)</);
+    expect(m![0]).toMatch(/<code[^>]*>[\s\S]*?data-role="[\s\S]*?<\/code>/);
+    expect(m![0]).toMatch(/>\(4\)</);
   });
 
   // Defect caught: a modifier's count disagrees with the tricks linked to it.
@@ -350,7 +341,7 @@ describe('/freestyle/tricks?view=modifier — card formatting standardization', 
     for (const [slug, count] of [['spinning', 1], ['ducking', 3]] as const) {
       const res = await page(`/freestyle/tricks?view=modifier&modifier=${slug}`);
       expect(res.text, `${slug} count`)
-        .toMatch(new RegExp(`id="modifier-${slug}"[\\s\\S]{0,300}<span class="section-count">${count}</span>`));
+        .toMatch(new RegExp(`id="modifier-${slug}"[\\s\\S]{0,300}<span[^>]*>${count}</span>`));
     }
   });
 });

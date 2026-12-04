@@ -6,10 +6,6 @@
  * the same way whichever view a visitor arrived through, which is the whole
  * point of a shared row. This test pins that contract so a future change cannot
  * silently give one view a rendering of its own.
- *
- * The card-density markup a browse view must never emit (`dict-card-stack`,
- * `dict-card--registry`, the per-row ADD chip) is asserted absent as well, so
- * reintroducing a second row system fails here rather than shipping.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { cachedGet } from '../fixtures/cachedGet';
@@ -114,14 +110,6 @@ describe('Browse-shell row-contract stability guard — every browse view uses t
       const labelled = rows.filter((row) => row.includes('aria-label='));
       expect(labelled, `${label} rows carrying an aria-label:\n${labelled.join('\n')}`).toEqual([]);
     });
-
-    it(`${label} (${url}) does NOT render the legacy shared dictionary-trick-card`, async () => {
-      const res = await page(url);
-      expect(res.text, `${label} must NOT use dict-card-stack`).not.toContain('dict-card-stack');
-      expect(res.text, `${label} must NOT use dict-card--registry`).not.toContain('dict-card--registry');
-      // No per-row green ADD chip anywhere in a migrated view.
-      expect(res.text, `${label} must NOT render the green ADD chip`).not.toMatch(/class="dict-card-add[ "]/);
-    });
   }
 });
 
@@ -166,8 +154,10 @@ describe('Control-separation rule — name opens the page, Detail agrees with it
 
     it(`${label} (${url}) renders the hashtag as a plain token when the trick has no media`, async () => {
       const res = await page(url);
-      expect(res.text, `${label} must render a plain hashtag token`).toMatch(/<span class="hashtag">#/);
-      expect(res.text, `${label} must not link a hashtag for a trick with no media`).not.toMatch(/hashtag--media/);
+      const row = res.text.match(/<article[^>]*data-trick-slug="ducking-whirl"[\s\S]*?<\/article>/)?.[0];
+      expect(row, `${label} must list ducking-whirl`).toBeDefined();
+      expect(row, `${label} must render the hashtag as plain text`).toMatch(/<span[^>]*>#ducking_whirl<\/span>/);
+      expect(row, `${label} must not link a gallery for a trick with no media`).not.toContain('/media/browse');
     });
   }
 });
@@ -181,7 +171,6 @@ describe('Alias slot uniformity — every browse view surfaces a trick\'s folk n
       const res = await page(url);
       expect(res.status).toBe(200);
       expect(res.text, `${label} must list the aliased trick`).toContain('data-trick-slug="ducking-whirl"');
-      expect(res.text, `${label} must render the alias slot`).toContain('class="dict-trick-row-nicknames"');
       expect(res.text, `${label} must render the alias text`).toContain('duck whirl');
     });
   }

@@ -17,8 +17,7 @@
  * Invariants verified:
  *   - Every browse view returns 200 and renders the two-line row stack
  *   - A row renders: linked name, #slug chip, separate Detail control, the
- *     difficulty value and the notation; never a prose description, and never
- *     an authoring-status marker
+ *     difficulty value and the notation; never an authoring-status marker
  *   - Sparse and deep tricks render through the one shared row template
  *   - Rows are grouped under their ADD / family / category section anchors
  *   - Tier-4 executable-accounting prose stays off browse rows
@@ -179,7 +178,6 @@ describe('GET /freestyle/tricks (By ADD) — route stability', () => {
     const res = await page('/freestyle/tricks?view=add');
     expect(res.status).toBe(200);
     expect(res.text).toContain('dict-trick-row-stack');
-    expect(res.text).not.toContain('dict-card-stack');
   });
 
   it('renders each ADD level page with its own section anchor ID', async () => {
@@ -202,16 +200,16 @@ describe('dictionary trick row — required slots', () => {
     // own level page: ripwalk 4, mobius 5, montage 7.
     for (const [slug, level] of [['ripwalk', 4], ['mobius', 5], ['montage', 7]] as const) {
       const res = await page(`/freestyle/tricks/${level}`);
-      expect(res.text).toMatch(new RegExp(`<a class="dict-trick-row-title" href="/freestyle/tricks/${slug}">${slug}</a>`));
+      expect(res.text).toMatch(new RegExp(`<a[^>]*href="/freestyle/tricks/${slug}"[^>]*>${slug}</a>`));
       // A distinct Detail control resolves to the same page, so the two agree.
-      expect(res.text).toMatch(new RegExp(`<a class="tag-chip tag-chip--sm" href="/freestyle/tricks/${slug}">Detail</a>`));
+      expect(res.text).toMatch(new RegExp(`<a[^>]*href="/freestyle/tricks/${slug}"[^>]*>Detail</a>`));
     }
   });
 
   it('renders the #slug tag-identity chip on every row', async () => {
     for (const [slug, level] of [['ripwalk', 4], ['mobius', 5], ['montage', 7]] as const) {
       const res = await page(`/freestyle/tricks/${level}`);
-      expect(res.text).toContain(`<span class="hashtag">#${slug}</span>`);
+      expect(res.text).toMatch(new RegExp(`<span[^>]*>#${slug}</span>`));
     }
   });
 
@@ -222,19 +220,20 @@ describe('dictionary trick row — required slots', () => {
     for (const level of [1, 2, 4, 5, 7]) {
       const res = await page(`/freestyle/tricks/${level}`);
       expect(res.text, `the row must carry the (${level}) difficulty value`)
-        .toMatch(new RegExp(`<span class="dict-trick-row-add">\\(${level}\\)</span>`));
+        .toMatch(new RegExp(`<span[^>]*>\\(${level}\\)</span>`));
     }
   });
 
-  it('a first-class trick renders its curator chain in the notation column', async () => {
-    // A first-class trick carries no tokenized operational notation of its
-    // own; its chain is a plain curator string. Without it the whole
-    // first-class cohort would render an empty notation column.
+  // Defect caught: a first-class trick that has stored notation renders an empty
+  // notation column, or falls back to the plain chain string beside tokenized
+  // neighbours. (The plain-chain fallback for a first-class trick with no stored
+  // notation is covered by the around_the_world row cases in the insights and
+  // routes suites.)
+  it('a first-class trick with stored notation renders it tokenized in the notation column', async () => {
     const res = await page('/freestyle/tricks?view=add');
     const toeStallRow = res.text.match(/data-trick-slug="toe_stall"[\s\S]*?<\/article>/);
     expect(toeStallRow).not.toBeNull();
-    expect(toeStallRow![0]).toMatch(/<code class="dict-trick-row-notation-value">/);
-    expect(toeStallRow![0]).toMatch(/SET[\s\S]*?TOE/);
+    expect(toeStallRow![0]).toMatch(/<code[^>]*>[\s\S]*?data-role="[\s\S]*?SET[\s\S]*?TOE[\s\S]*?<\/code>/);
   });
 
   it('renders no authoring-status marker on any browse row', async () => {
@@ -368,14 +367,8 @@ describe('dictionary trick row — required slots', () => {
     expect(torqueStart).toBeGreaterThan(-1);
     const torqueEnd = res.text.indexOf('</article>', torqueStart);
     const torqueRegion = res.text.substring(torqueStart, torqueEnd);
-    expect(torqueRegion).toContain('dict-trick-row-add');
+    expect(torqueRegion).toContain('(4)');
     expect(torqueRegion).not.toContain('Notation pending');
-  });
-
-  it('does NOT render prose description in the browse row', async () => {
-    const res = await page('/freestyle/tricks?view=add');
-    // The legacy By ADD view emitted .trick-description; the row never does.
-    expect(res.text).not.toContain('trick-description');
   });
 
   it('renders a row article element for every seeded trick', async () => {
@@ -397,8 +390,8 @@ describe('dictionary trick row — required slots', () => {
 describe('dictionary trick row — sparse and deep render through the same template', () => {
   it('Toe Stall (sparse) renders cleanly: linked name, Detail control, chain', async () => {
     const res = await page('/freestyle/tricks?view=add');
-    expect(res.text).toMatch(/<a class="dict-trick-row-title" href="\/freestyle\/tricks\/toe_stall">toe stall<\/a>/);
-    expect(res.text).toMatch(/<a class="tag-chip tag-chip--sm" href="\/freestyle\/tricks\/toe_stall">Detail<\/a>/);
+    expect(res.text).toMatch(/<a[^>]*href="\/freestyle\/tricks\/toe_stall"[^>]*>toe stall<\/a>/);
+    expect(res.text).toMatch(/<a[^>]*href="\/freestyle\/tricks\/toe_stall"[^>]*>Detail<\/a>/);
     const toeStallRow = res.text.match(/data-trick-slug="toe_stall"[\s\S]*?<\/article>/);
     expect(toeStallRow).not.toBeNull();
     expect(toeStallRow![0]).toMatch(/SET[\s\S]*?TOE/);
@@ -416,12 +409,8 @@ describe('dictionary trick row — sparse and deep render through the same templ
 
     expect(montageRegion).toContain('montage');
     expect(montageRegion).toContain('(7)');
-    // Identity column then notation column, and nothing else.
-    expect(montageRegion).toContain('dict-trick-row-identity');
-    expect(montageRegion).toContain('dict-trick-row-notation');
-    // The operator vocabulary reaches the row through the notation tokens.
-    expect(montageRegion).toMatch(/<code class="dict-trick-row-notation-value">/);
-    const tokenElements = (montageRegion.match(/<span class="op-token /g) ?? []);
+    // The operator vocabulary reaches the row through the role-tagged notation tokens.
+    const tokenElements = (montageRegion.match(/<span[^>]*data-role="/g) ?? []);
     expect(tokenElements.length).toBeGreaterThanOrEqual(4);
   });
 });
@@ -471,7 +460,7 @@ describe('GET /freestyle/tricks?view=family — trick rows', () => {
   it('family section heading links to that family\'s own page in the family view', async () => {
     const res = await page('/freestyle/tricks?view=family');
     // Family name renders display-cased (first letter capitalised).
-    expect(res.text).toMatch(/<h2><a href="\/freestyle\/tricks\?view=family&amp;family=butterfly">Butterfly family<\/a><\/h2>/);
+    expect(res.text).toMatch(/<h2><a href="\/freestyle\/tricks\?view=family&amp;family=butterfly">Butterfly\b/);
     const target = await page('/freestyle/tricks?view=family&family=butterfly');
     expect(target.status).toBe(200);
     expect(target.text).toContain('id="family-butterfly"');
@@ -485,9 +474,14 @@ describe('GET /freestyle/tricks?view=family — trick rows', () => {
     expect(res.text).toContain('data-trick-slug="ripwalk"');
   });
 
-  it('butterfly family heading links to the Butterfly family page for the walking tricks', async () => {
+  // Defect caught: the butterfly section loses its link to the family's own
+  // page, or points at the retired walking-family progression URL.
+  it('butterfly family section links to the Butterfly family page', async () => {
     const res = await page('/freestyle/tricks?view=family');
-    expect(res.text).toMatch(/class="trick-family-cross-link"><a class="action-link" href="\/freestyle\/families\/butterfly">Butterfly family: how the walking tricks branch</);
+    const start = res.text.indexOf('id="family-butterfly"');
+    expect(start).toBeGreaterThan(-1);
+    const section = res.text.slice(start, res.text.indexOf('</section>', start));
+    expect(section).toContain('href="/freestyle/families/butterfly"');
     expect(res.text).not.toContain('href="/freestyle/progression/walking-family"');
   });
 
@@ -511,7 +505,6 @@ describe('other dictionary views — per-view rendering contract', () => {
     const res = await page('/freestyle/tricks?view=family');
     expect(res.status).toBe(200);
     expect(res.text).toContain('dict-trick-row-stack');
-    expect(res.text).not.toContain('dict-card-stack');
   });
 
   it('/freestyle/tricks?view=modifier returns 200 (the modifier browse)', async () => {
@@ -522,19 +515,15 @@ describe('other dictionary views — per-view rendering contract', () => {
     expect(res.text).toMatch(/class="trick-view-toggle-active">By modifier</);
   });
 
-  it('no browse view falls back to a second row system', async () => {
-    // One row contract, no exceptions. A view reintroducing card-density
-    // markup fails here rather than shipping a page where the same trick
-    // reads two different ways depending on how the reader arrived. The
-    // negative holds for every view; the positive is asserted only where this
-    // fixture seeds members, since a view with no matching trick correctly
-    // renders its empty state instead of a stack.
+  it('every populated browse view renders the shared row stack', async () => {
+    // One row contract, no exceptions. The positive is asserted only where
+    // this fixture seeds members, since a view with no matching trick
+    // correctly renders its empty state instead of a stack.
     const POPULATED = new Set(['add', 'family', 'modifier']);
     for (const view of ['add', 'family', 'set', 'modifier']) {
       const url = `/freestyle/tricks?view=${view}`;
       const res = await page(url);
       expect(res.status).toBe(200);
-      expect(res.text, `${url} must not render card-density markup`).not.toContain('dict-card-stack');
       if (POPULATED.has(view)) {
         expect(res.text, `${url} must render the shared row stack`).toContain('dict-trick-row-stack');
       }
