@@ -303,7 +303,7 @@ On file.
 
 ---
 
-Bylaws of International Footbag Players' Association, Inc. have been accepted and filed with the State of California, 2001. They were amended in 2022.  
+Bylaws of International Footbag Players' Association, Inc. were adopted in 2001. They were amended in 2022.  
 
 
 
