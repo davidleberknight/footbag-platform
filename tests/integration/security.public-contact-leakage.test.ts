@@ -46,12 +46,15 @@ const PUBLIC_ROUTES = [
 //   - announce@footbag.org -- IFPA community-announcements address shown in
 //     member-benefit copy (/members).
 //   - admin@footbag.org    -- IFPA legal/privacy/admin contact shown on /legal.
+//   - ifpa-treasurer@footbag.org -- IFPA Treasurer role address for refund
+//     requests, in the Terms' Payments section on /legal.
 // A member or person contact field appearing here would still fail the sweep;
 // only these org/archival addresses are exempt.
 const EMAIL_ALLOWLIST = [
   'footbag@footbag.org',
   'announce@footbag.org',
   'admin@footbag.org',
+  'ifpa-treasurer@footbag.org',
 ];
 
 const EMAIL_RE = /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/gi;
