@@ -3055,6 +3055,7 @@ async function changePassword(
       memberId,
       member?.is_admin ? 'admin' : 'member',
       newPasswordVersion,
+      isMember(memberId),
     );
   } catch (err) {
     // Operator-actionable and alarmed: signing is a hard dependency, so a

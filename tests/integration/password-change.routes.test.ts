@@ -131,6 +131,9 @@ describe('POST /members/:slug/edit/password', () => {
       .set('Cookie', session!);
     expect(reload.status).toBe(200);
     expect(reload.text).not.toContain(PASSWORD_CHANGED_BANNER);
+    // The replacement session records the member's state, so it is not signed
+    // again on the next request.
+    expect((reload.get('Set-Cookie') ?? []).some((c) => c.startsWith('__Host-footbag_session='))).toBe(false);
   });
 
   it('wrong old password → 422', async () => {

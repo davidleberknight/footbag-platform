@@ -108,10 +108,9 @@ async function postLogin(req: Request, res: Response, next: NextFunction): Promi
     if (member !== null) {
       const role = member.is_admin ? 'admin' : 'member';
       const memberSlug = member.slug ?? member.id;
-      const cookieValue = await createSessionJwt(member.id, role, member.password_version);
-      issueSessionCookie(res, cookieValue, req, {
-        archiveAccess: memberOnboardingService.isOnboardingComplete(member.id),
-      });
+      const isMember = memberOnboardingService.isOnboardingComplete(member.id);
+      const cookieValue = await createSessionJwt(member.id, role, member.password_version, isMember);
+      issueSessionCookie(res, cookieValue, req, { archiveAccess: isMember });
       // The banner on the page we redirect to is the member's confirmation that
       // the sign-in worked, the counterpart of the one logout already shows.
       writeFlash(res, req, FLASH_KIND.LOGIN);
@@ -331,9 +330,10 @@ async function getVerify(req: Request, res: Response, next: NextFunction): Promi
     // handler would block the new member from logging in despite a working
     // password and a verified email. Render a 503 that surfaces the
     // sign-in path; the member's registration password is still valid.
+    const isMember = memberOnboardingService.isOnboardingComplete(result.memberId);
     let cookieValue: string;
     try {
-      cookieValue = await createSessionJwt(result.memberId, role, result.passwordVersion);
+      cookieValue = await createSessionJwt(result.memberId, role, result.passwordVersion, isMember);
     } catch (jwtErr) {
       logger.error('email verify: session issue failed after token consumed and verification commit', {
         memberId: result.memberId,
@@ -348,9 +348,7 @@ async function getVerify(req: Request, res: Response, next: NextFunction): Promi
       } satisfies PageViewModel<VerifyResultContent>);
       return;
     }
-    issueSessionCookie(res, cookieValue, req, {
-      archiveAccess: memberOnboardingService.isOnboardingComplete(result.memberId),
-    });
+    issueSessionCookie(res, cookieValue, req, { archiveAccess: isMember });
     // Land on the first outstanding task in the wizard sequence rather than a
     // fixed step, so the personal-details-first order governs where a verified
     // member starts.

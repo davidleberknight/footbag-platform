@@ -15,7 +15,8 @@ import * as fs from 'node:fs';
 import request from '../fixtures/supertestWithOrigin';
 import BetterSqlite3 from 'better-sqlite3';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
-import { insertMember, createTestSessionJwt } from '../fixtures/factories';
+import { insertMember, createTestSessionJwt, completeOnboarding } from '../fixtures/factories';
+import { hashTestPassword } from '../fixtures/hashTestPassword';
 
 const { dbPath } = setTestEnv('4038');
 
@@ -27,6 +28,9 @@ process.env.ARCHIVE_URL = 'https://archive.example.test';
 process.env.ARCHIVE_COOKIE_SIGNER = 'local';
 process.env.ARCHIVE_SIGNING_KEY_PATH = signingKeyPath;
 process.env.ARCHIVE_COOKIE_DOMAIN = '.example.test';
+
+const LOGIN_EMAIL = 'archlogin@example.com';
+const LOGIN_PASSWORD = 'archive-login-password-1';
 
 const ARCHIVE_COOKIE_NAMES = [
   'CloudFront-Policy',
@@ -41,6 +45,20 @@ beforeAll(async () => {
   insertMember(db, {
     id: 'mem-arch-cookie', slug: 'mem_arch_cookie', login_email: 'archcookie@example.com',
     real_name: 'Archive Cookie Tester', display_name: 'Archive Cookie Tester',
+  });
+  insertMember(db, {
+    id: 'mem-arch-newcomer', slug: 'mem_arch_newcomer', login_email: 'archnewcomer@example.com',
+    real_name: 'Archive Newcomer', display_name: 'Archive Newcomer', onboarding: 'none',
+  });
+  insertMember(db, {
+    id: 'mem-arch-prospect', slug: 'mem_arch_prospect', login_email: 'archprospect@example.com',
+    real_name: 'Archive Prospect', display_name: 'Archive Prospect', onboarding: 'none',
+  });
+  insertMember(db, {
+    id: 'mem-arch-login', slug: 'mem_arch_login', login_email: LOGIN_EMAIL,
+    real_name: 'Archive Login Tester', display_name: 'Archive Login Tester',
+    password_hash: await hashTestPassword(LOGIN_PASSWORD),
+    email_verified_at: '2025-01-01T00:00:00.000Z',
   });
   db.close();
   createApp = await importApp();
@@ -110,6 +128,88 @@ describe('session issue with an archive cookie signer configured', () => {
     for (const name of ARCHIVE_COOKIE_NAMES) {
       expect(cookies.find((c) => c.startsWith(`${name}=`)), name).toBeUndefined();
     }
+  });
+
+  it('a session minted mid-onboarding gains the archive grant on the first request after the wizard completes, once', async () => {
+    // The session a newcomer holds from email verification, minted before the
+    // wizard: fresh, far outside the expiry refresh window.
+    const midOnboarding = createTestSessionJwt({
+      memberId: 'mem-arch-newcomer', ttlSeconds: 24 * 60 * 60, member: false,
+    });
+
+    // Still a prospective member: no archive grant, no re-issue.
+    const before = await request(createApp())
+      .get('/')
+      .set('Cookie', `__Host-footbag_session=${midOnboarding}`);
+    expect(before.status).toBe(200);
+    expect(setCookies(before)).toHaveLength(0);
+
+    // The wizard's three tasks complete; the account is now a member.
+    const db = new BetterSqlite3(dbPath);
+    completeOnboarding(db, 'mem-arch-newcomer');
+    db.close();
+
+    // The next request re-issues the session with all three archive cookies,
+    // so the Legacy Archive link works without signing in again.
+    const after = await request(createApp())
+      .get('/')
+      .set('Cookie', `__Host-footbag_session=${midOnboarding}`);
+    expect(after.status).toBe(200);
+    const issued = setCookies(after);
+    const session = issued.find((c) => c.startsWith('__Host-footbag_session='));
+    expect(session).toBeDefined();
+    for (const name of ARCHIVE_COOKIE_NAMES) {
+      expect(issued.find((c) => c.startsWith(`${name}=`)), name).toBeDefined();
+    }
+
+    // The re-issued session records the grant, so the request after it issues
+    // nothing: one re-issue, not one per request.
+    const reissued = session!.split(';')[0].split('=').slice(1).join('=');
+    const next = await request(createApp())
+      .get('/')
+      .set('Cookie', `__Host-footbag_session=${reissued}`);
+    expect(next.status).toBe(200);
+    expect(setCookies(next)).toHaveLength(0);
+  });
+
+  it('a token that says member grants a prospective member neither member routes nor the archive', async () => {
+    // Near expiry, so the refresh runs: what it issues must follow the account,
+    // not the claim.
+    const claimsMember = createTestSessionJwt({
+      memberId: 'mem-arch-prospect', ttlSeconds: 60 * 60, member: true,
+    });
+    const res = await request(createApp())
+      .get('/archive')
+      .set('Cookie', `__Host-footbag_session=${claimsMember}`);
+    expect(res.status).toBe(303);
+    expect(res.headers.location).toMatch(/^\/register\/wizard\//);
+    const issued = setCookies(res);
+    expect(issued.filter((c) => c.startsWith('__Host-footbag_session='))).toHaveLength(1);
+    for (const name of ARCHIVE_COOKIE_NAMES) {
+      expect(issued.find((c) => c.startsWith(`${name}=`)), name).toBeUndefined();
+    }
+  });
+
+  it('a member signing in gets the archive grant, and the session it mints is not re-issued on the next request', async () => {
+    const login = await request(createApp())
+      .post('/login')
+      .type('form')
+      .send({ email: LOGIN_EMAIL, password: LOGIN_PASSWORD });
+    expect(login.status).toBe(303);
+    const issued = setCookies(login);
+    for (const name of ARCHIVE_COOKIE_NAMES) {
+      expect(issued.find((c) => c.startsWith(`${name}=`)), name).toBeDefined();
+    }
+    const session = issued.find((c) => c.startsWith('__Host-footbag_session='))!;
+    const token = session.split(';')[0].split('=').slice(1).join('=');
+
+    // A sign-in session that failed to record membership would be signed
+    // again on every request.
+    const next = await request(createApp())
+      .get('/')
+      .set('Cookie', `__Host-footbag_session=${token}`);
+    expect(next.status).toBe(200);
+    expect(setCookies(next)).toHaveLength(0);
   });
 
   it('logout clears all four cookies with matching attributes', async () => {

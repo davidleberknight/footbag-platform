@@ -141,15 +141,22 @@ export function authMiddleware() {
         };
 
         // Sliding refresh: an active member near expiry gets a fresh token in
-        // place. Failures here never break the request — the current token is
-        // still valid; the next in-window request retries the refresh.
+        // place. So does a member whose token was minted before they were one
+        // (mid-onboarding, or before the claim existed), so finishing the
+        // wizard grants archive access on the next request rather than at the
+        // next sign-in; the fresh token records member, so this happens once.
+        // Failures here never break the request — the current token is still
+        // valid; the next request retries the refresh.
         const secondsToExpiry = claims.exp - Math.floor(Date.now() / 1000);
-        if (secondsToExpiry > 0 && secondsToExpiry <= SESSION_REFRESH_WINDOW_SECONDS) {
+        const nearExpiry = secondsToExpiry > 0 && secondsToExpiry <= SESSION_REFRESH_WINDOW_SECONDS;
+        const becameMember = req.isMember && claims.member !== true;
+        if (nearExpiry || becameMember) {
           try {
             const fresh = await createSessionJwt(
               row.id,
               row.is_admin ? 'admin' : 'member',
               row.password_version,
+              req.isMember,
             );
             issueSessionCookie(res, fresh, req, { archiveAccess: req.isMember });
           } catch {

@@ -62,6 +62,27 @@ describe('sliding-session refresh window', () => {
     expect(sessionCookies(res)).toHaveLength(0);
   });
 
+  it('with no archive signer, a member on a token minted mid-onboarding is re-issued once, not on every request', async () => {
+    // Where no archive signer exists the re-issue grants nothing extra, but the
+    // fresh token must still record membership, or every request would sign a
+    // new session.
+    const midOnboarding = createTestSessionJwt({
+      memberId: 'mem-refresh', ttlSeconds: 24 * 60 * 60, member: false,
+    });
+    const first = await request(createApp())
+      .get('/members/mem_refresh')
+      .set('Cookie', `__Host-footbag_session=${midOnboarding}`);
+    expect(first.status).toBe(200);
+    const cookies = sessionCookies(first);
+    expect(cookies).toHaveLength(1);
+    const reissued = cookies[0].split(';')[0].split('=')[1];
+    const second = await request(createApp())
+      .get('/members/mem_refresh')
+      .set('Cookie', `__Host-footbag_session=${reissued}`);
+    expect(second.status).toBe(200);
+    expect(sessionCookies(second)).toHaveLength(0);
+  });
+
   it('an expired token gets no cookie and lands unauthenticated', async () => {
     const expired = createTestSessionJwt({ memberId: 'mem-refresh', ttlSeconds: -60 });
     const res = await request(createApp())

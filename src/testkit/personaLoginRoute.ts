@@ -109,10 +109,9 @@ export async function getDevLogin(
     }
 
     const role = member.is_admin ? 'admin' : 'member';
-    const cookieValue = await createSessionJwt(member.id, role, member.password_version);
-    issueSessionCookie(res, cookieValue, req, {
-      archiveAccess: memberOnboardingService.isOnboardingComplete(member.id),
-    });
+    const isMember = memberOnboardingService.isOnboardingComplete(member.id);
+    const cookieValue = await createSessionJwt(member.id, role, member.password_version, isMember);
+    issueSessionCookie(res, cookieValue, req, { archiveAccess: isMember });
     res.redirect(302, `/members/${member.slug ?? member.id}`);
   } catch (err) {
     next(err);

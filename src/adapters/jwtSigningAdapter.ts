@@ -21,6 +21,11 @@ export interface JwtClaims {
   sub: string;
   role?: string;
   passwordVersion: number;
+  // Whether the session was minted for a member (onboarding complete). It
+  // decides only when the session is re-issued, so a member whose token was
+  // minted mid-onboarding gets the archive grant on the next request; access is
+  // always derived from the database row, never from this claim.
+  member?: boolean;
   iat: number;
   exp: number;
 }

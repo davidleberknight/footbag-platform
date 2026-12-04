@@ -16,6 +16,7 @@ export interface TestJwtClaims {
   sub: string;
   role?: string;
   passwordVersion: number;
+  member?: boolean;
   iat: number;
   exp: number;
 }

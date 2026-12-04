@@ -219,6 +219,9 @@ export interface TestSessionJwtOpts {
   passwordVersion?: number;
   kid?: string;
   ttlSeconds?: number;
+  // Whether the session was minted for a member. Defaults to true, the session
+  // a member gets at sign-in; false stands for one minted mid-onboarding.
+  member?: boolean;
 }
 
 export function createTestSessionJwt(opts: TestSessionJwtOpts): string {
@@ -232,6 +235,7 @@ export function createTestSessionJwt(opts: TestSessionJwtOpts): string {
       sub: opts.memberId,
       role: opts.role ?? 'member',
       passwordVersion: opts.passwordVersion ?? 1,
+      member: opts.member ?? true,
     },
     {
       kid: opts.kid,

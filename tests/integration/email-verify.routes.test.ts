@@ -219,6 +219,15 @@ describe('GET /verify/:token — opening the emailed link verifies in one click'
     db.close();
     expect(m.email_verified_at).not.toBeNull();
     expect(audit.n).toBe(0);
+
+    // The session verification issues records a prospective member. A session
+    // that claimed membership here would never be re-issued when the wizard
+    // completes, so the new member would wait for a fresh sign-in to reach the
+    // archive.
+    const sessionValue = cookies!.find((c) => c.startsWith('__Host-footbag_session='))!
+      .split(';')[0].split('=').slice(1).join('=');
+    const payload = JSON.parse(Buffer.from(sessionValue.split('.')[1], 'base64url').toString('utf8'));
+    expect(payload.member).toBe(false);
   });
 
   it('a still-valid token consumed after the account is already verified issues a session and writes no audit row', async () => {

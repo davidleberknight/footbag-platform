@@ -57,10 +57,9 @@ export async function getDevSwitch(
     }
 
     const role = row.is_admin ? 'admin' : 'member';
-    const cookieValue = await createSessionJwt(row.id, role, row.password_version);
-    issueSessionCookie(res, cookieValue, req, {
-      archiveAccess: memberOnboardingService.isOnboardingComplete(row.id),
-    });
+    const isMember = memberOnboardingService.isOnboardingComplete(row.id);
+    const cookieValue = await createSessionJwt(row.id, role, row.password_version, isMember);
+    issueSessionCookie(res, cookieValue, req, { archiveAccess: isMember });
 
     appendAuditEntry({
       actionType: PERSONA_SWITCH_AUDIT_ACTION_TYPE,
