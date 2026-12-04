@@ -1727,8 +1727,10 @@ if [[ -n "${MIGRATION_SQL:-}" ]]; then
 
   # Stopped first: the application holds the database open, and SQLite writes
   # from two directions is how a half-applied migration becomes a corrupt file.
-  systemctl stop footbag
+  # The flag is set before the stop, so a stop that fails part-way under set -e
+  # still ends through the exit trap's restart rather than leaving the site down.
   service_stopped_for_migration=1
+  systemctl stop footbag
 
   # Every refusal from here on starts the service it stopped. A start that fails
   # after a refusal leaves the site down, so it is an error of its own carrying

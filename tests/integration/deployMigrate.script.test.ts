@@ -80,7 +80,7 @@ afterAll(() => {
 function applyMigration(
   sql: string,
   named?: { name: string; checksum: string },
-  opts: { systemctl?: string; env?: string; extraEnv?: NodeJS.ProcessEnv } = {},
+  opts: { systemctl?: string; env?: string; extraEnv?: NodeJS.ProcessEnv; withExitTrap?: boolean } = {},
 ): { status: number; stderr: string; stdout: string } {
   const remote = readFileSync(
     join(process.cwd(), 'scripts/internal/deploy-code-remote.sh'), 'utf8',
@@ -116,6 +116,15 @@ function applyMigration(
     // service actually stopping for its data handling to be correct.
     opts.systemctl ?? 'systemctl() { :; }',
     `ENV_PATH=${JSON.stringify(envPath)}`,
+    // The remote half's own exit trap, taken from the script, where a case is
+    // about what the run leaves behind when it ends part-way.
+    ...(opts.withExitTrap
+      ? [
+          'backup_timer_paused=0; service_stopped_for_migration=0',
+          remote.match(/^cleanup_env_tempfiles\(\) \{\n[\s\S]*?^\}$/m)![0],
+          'trap cleanup_env_tempfiles EXIT',
+        ]
+      : []),
     readEnv,
     block,
     'echo MIGRATION_BLOCK_DONE',
@@ -612,11 +621,37 @@ describe('the off-host snapshot and the service around a migration', () => {
     expect(res.stderr).toContain('ended while the service was stopped for the migration');
   });
 
+  // Defect caught: a deploy whose stop of the service fails part-way (a stop
+  // that times out after stopping some containers) ends the run under set -e
+  // before the run records the service as stopped, so the exit trap never
+  // starts it again and the site is left down with nobody told.
+  it('starts the service again when its stop for the migration fails', () => {
+    const log = join(workDir, 'systemctl.log');
+    const stopFails = [
+      'systemctl() {',
+      `  echo "systemctl $*" >> ${JSON.stringify(log)}`,
+      '  case "$*" in',
+      '    "stop footbag") echo "Job for footbag.service canceled." >&2; return 1 ;;',
+      '  esac',
+      '  return 0',
+      '}',
+    ].join('\n');
+    const res = applyMigration('ALTER TABLE payments ADD COLUMN s TEXT;', undefined, {
+      systemctl: stopFails, withExitTrap: true,
+    });
+    expect(res.status).not.toBe(0);
+    expect(res.stdout).not.toContain('MIGRATION_BLOCK_DONE');
+    const calls = readFileSync(log, 'utf8');
+    expect(calls.lastIndexOf('systemctl start footbag\n')).toBeGreaterThan(calls.indexOf('systemctl stop footbag\n'));
+    expect(readDb((db) => db.prepare('PRAGMA table_info(payments)').all()))
+      .not.toContainEqual(expect.objectContaining({ name: 's' }));
+  });
+
   // Defect caught: the trap starts the service on a run that deliberately left
   // it down because the restore itself failed and there is no database.
   it('sets the flag where the service stops and clears it everywhere the run restarts it or leaves it down', () => {
     const remote = readFileSync(join(process.cwd(), 'scripts/internal/deploy-code-remote.sh'), 'utf8');
-    expect(remote).toMatch(/systemctl stop footbag\n\s*service_stopped_for_migration=1/);
+    expect(remote).toMatch(/service_stopped_for_migration=1\n\s*systemctl stop footbag\n/);
     expect(remote).toMatch(/must be restored by hand\. NOT starting the[\s\S]{0,200}service_stopped_for_migration=0\n\s*exit 1/);
     // Cleared on both paths out of the restart: the failed one, before its
     // deliberate stop, and the one that came back.

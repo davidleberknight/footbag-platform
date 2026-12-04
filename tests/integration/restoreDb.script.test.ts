@@ -1466,6 +1466,39 @@ describe('the operator-facing restore script', () => {
     expect(res.stdout).not.toContain('snapshot: s3://footbag-staging-snapshots/routine/');
   });
 
+  it('picks the newest snapshot within a tier by its name, not by when the object was last written', () => {
+    // Defect caught: a restore that puts an older database in place because an
+    // older snapshot's object was rewritten later (a replication or copy sets a
+    // new upload time), so ordering the listing by upload time ranks it newest.
+    // The key carries the snapshot's own UTC time and is the only true order.
+    const stubDir = join(workDir, 'rewritten-bin');
+    mkdirSync(stubDir, { recursive: true });
+    const stub = join(stubDir, 'aws');
+    writeFileSync(stub, [
+      '#!/usr/bin/env bash',
+      'args="$*"',
+      'case "$args" in',
+      '  *"head-object"*) printf "None\\tNone\\n"; exit 0 ;;',
+      '  *"/routine/"*)',
+      '    echo "2026-09-02 00:00:05 100 routine/2026/09/02/footbag-20260902T000000Z.db.gz"',
+      '    echo "2026-09-09 08:00:00 100 routine/2026/09/01/footbag-20260901T000000Z.db.gz"',
+      '    exit 0 ;;',
+      '  *"/hourly/"*|*"/daily/"*) exit 0 ;;',
+      'esac',
+      'exit 1',
+    ].join('\n'));
+    chmodSync(stub, 0o755);
+
+    const local = join(workDir, 'rewritten.db');
+    const res = runOperator(
+      ['--to-local', local, '--source', 'staging'],
+      { ...process.env, PATH: `${stubDir}:${process.env.PATH ?? ''}` },
+    );
+
+    expect(res.stdout).toContain('routine/2026/09/02/footbag-20260902T000000Z.db.gz');
+    expect(res.stdout).not.toContain('footbag-20260901T000000Z.db.gz');
+  });
+
   /**
    * A stand-in CLI for the recovery region: the locked DR bucket holds the
    * hourly and daily points and an old routine copy, the routine DR bucket

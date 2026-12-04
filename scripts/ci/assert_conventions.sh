@@ -2349,12 +2349,10 @@ fi
 # passed, sending the reader to a rule with nothing wrong with it.
 check "no concrete CloudFront hostnames tracked"
 # Exempt the two documented fake hosts (the onboarding guide's "something
-# like" example domain and the Terraform bootstrap placeholder value), plus the
-# one staging sneak-preview host the README intentionally publishes as a public
-# preview link.
+# like" example domain and the Terraform bootstrap placeholder value).
 cf_host_hits=$(git grep --untracked -nE '[a-z0-9]+\.cloudfront\.net' -- . \
   | grep -v 'scripts/ci/assert_conventions\.sh' \
-  | grep -vE 'd1234abcdef8\.cloudfront\.net|placeholder\.cloudfront\.net|doye1nvv64qep\.cloudfront\.net' \
+  | grep -vE 'd1234abcdef8\.cloudfront\.net|placeholder\.cloudfront\.net' \
   || true)
 if [ -n "$cf_host_hits" ]; then
   echo "$cf_host_hits" >&2

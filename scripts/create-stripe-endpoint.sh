@@ -111,6 +111,9 @@ done
   cr_error "--target must be production or staging."; exit 2; }
 [[ "$MODE" == "live" || "$MODE" == "test" ]] || {
   cr_error "--mode must be live or test."; exit 2; }
+# Staging never holds a live key, so nothing here reads or registers one for it.
+[[ "$TARGET" == "production" || "$MODE" == "test" ]] || {
+  cr_error "--mode live is for production only: staging never holds a live Stripe key."; exit 2; }
 
 # --repair alone would read as "create, and also repair", which is two different
 # writes to the same account. It only ever means "fix what --verify just found".

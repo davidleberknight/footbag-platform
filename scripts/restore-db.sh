@@ -616,11 +616,13 @@ newest_under() {
     [[ -s "$LS_ERR" ]] && die "could not list s3://${bucket}/$1: $(tail -n 1 "$LS_ERR")"
     listing=""
   fi
-  # Objects sort chronologically within a generation because the key carries the UTC
-  # date path followed by the timestamped name. grep exits 1 when it keeps no
-  # line, which here is an empty listing.
+  # Objects sort chronologically within a generation by key alone, because the key
+  # carries the UTC date path followed by the timestamped name. The listing's
+  # upload time is not that order (a copy or replication rewrites it), so the key
+  # column is cut out before sorting. grep exits 1 when it keeps no line, which
+  # here is an empty listing.
   NEWEST="$(printf '%s\n' "$listing" | { grep -v -e '\.manifest\.json$' -e '^$' || [[ $? == 1 ]]; } \
-    | sort | tail -1 | tr -s ' ' | cut -d' ' -f4)"
+    | tr -s ' ' | cut -d' ' -f4 | sort | tail -1)"
 }
 
 # lineage_of <key>: sets LINEAGE_AT and LINEAGE_SINCE from the lineage record the

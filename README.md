@@ -24,8 +24,6 @@ Legacy site (HTTP only): [http://www.footbag.org/](http://www.footbag.org/)
 
 Most functionality required for Go-Live is done and deployed on AWS. This is the baseline for ongoing work. Stay tuned for a go-live date! We are working through the final details.
 
-Sneak Preview (AWS Staging): [https://doye1nvv64qep.cloudfront.net/](https://doye1nvv64qep.cloudfront.net/)
-
 ## Quickstart
 
 On Ubuntu (or WSL Ubuntu), `scripts/setup-dev-workstation.sh` installs every required tool at its pinned version, including Node and Python, and the npm dependencies. The full procedure is in [docs/DEV_ONBOARDING.md](docs/DEV_ONBOARDING.md).

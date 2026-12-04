@@ -44,8 +44,8 @@
 #     the gitignored real-data trees a maintainer cannot regenerate are simply
 #     absent. The safety rule is about what the loader can
 #     overwrite, and in that worktree the answer is nothing.
-#   - As defense-in-depth it fingerprints legacy_data/, curated/ and
-#     freestyle/inputs/ before and
+#   - As defense-in-depth it fingerprints legacy_data/, curated/,
+#     freestyle/inputs/ and both Terraform values files before and
 #     after the run and ABORTS non-zero if any changed, so a future gate that
 #     writes real data fails the run instead of clobbering.
 #   The test suites themselves write only to os.tmpdir() / mktemp.
@@ -882,12 +882,15 @@ bash scripts/clean_up_rubbish.sh --stale-only
 # file still trips the guard.
 # The find segment tolerates its own non-zero exit (broken symlinks etc.) so a
 # fingerprint is always produced under 'set -o pipefail'.
+# The two Terraform values files are links into the private operations checkout
+# and are the live settings every apply ships, so they are fingerprinted too;
+# find -H reads the file a named link points at, not the link itself.
 # -----------------------------------------------------------------------------
-REAL_DATA_DIRS=(legacy_data curated freestyle/inputs)
+REAL_DATA_DIRS=(legacy_data curated freestyle/inputs terraform/*/terraform.tfvars)
 fingerprint() {
   local dir="$1"
   if [[ -e "$dir" ]]; then
-    { find "$dir" \( -name '__pycache__' -o -name '.pytest_cache' \) -prune -o -name '*.pyc' -prune -o -printf '%T@ %s %p\n' 2>/dev/null || true; } | LC_ALL=C sort | sha256sum | awk '{print $1}'
+    { find -H "$dir" \( -name '__pycache__' -o -name '.pytest_cache' \) -prune -o -name '*.pyc' -prune -o -printf '%T@ %s %p\n' 2>/dev/null || true; } | LC_ALL=C sort | sha256sum | awk '{print $1}'
   else
     echo "absent"
   fi

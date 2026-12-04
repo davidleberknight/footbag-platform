@@ -170,7 +170,8 @@ read_matches() {
   MATCHES=""; LIST_ERROR=""
   err="$(mktemp "$(_cr_tmp)/ses-read-err.XXXXXX")"
   out="$("$AWS_BIN" sesv2 list-suppressed-destinations \
-    --query 'SuppressedDestinationSummaries[].[EmailAddress,Reason,LastUpdateTime]' --output text </dev/null 2>"$err")" || rc=$?
+    --query 'SuppressedDestinationSummaries[].[EmailAddress,Reason,LastUpdateTime]' --output text \
+    --region us-east-1 </dev/null 2>"$err")" || rc=$?
   if (( rc != 0 )); then
     LIST_ERROR="$(grep -v '^[[:space:]]*$' "$err" | tail -n 1 || [[ $? == 1 ]])"
     [[ -n "$LIST_ERROR" ]] || LIST_ERROR="the AWS CLI exited ${rc} and printed nothing"
@@ -209,7 +210,7 @@ fi
 CHANGE_ERR="$(mktemp "$(_cr_tmp)/ses-change-err.XXXXXX")"
 aws_said() { grep -v '^[[:space:]]*$' "$CHANGE_ERR" | tail -n 1 || [[ $? == 1 ]]; }
 while IFS=$'\t' read -r stored _; do
-  if ! "$AWS_BIN" sesv2 delete-suppressed-destination --email-address "$stored" \
+  if ! "$AWS_BIN" sesv2 delete-suppressed-destination --email-address "$stored" --region us-east-1 \
       </dev/null >/dev/null 2>"$CHANGE_ERR"; then
     cr_die "${stored} could not be removed; it is still on the ${LIST}. AWS answered: $(aws_said)"
   fi

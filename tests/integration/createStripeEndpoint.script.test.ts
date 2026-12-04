@@ -258,6 +258,18 @@ describe('create-stripe-endpoint.sh — argument validation', () => {
     expect(result.stderr).toMatch(/--mode must be live or test/);
   });
 
+  // Defect caught: a live Stripe key read for, or an endpoint registered on,
+  // staging, so real cards could be charged through a test environment.
+  // Staging's test mode stays open, because arming reads it there.
+  it('refuses live mode on staging before reading any key, and lets staging test mode through', () => {
+    const live = runScript(['--target', 'staging', '--mode', 'live', '--verify']);
+    expect(live.exitCode).toBe(2);
+    expect(live.stderr).toMatch(/--mode live is for production only/);
+    expect(live.curlCalls).toHaveLength(0);
+    const test = runScript(['--target', 'staging', '--mode', 'test', '--verify', '--dry-run']);
+    expect(test.exitCode, test.stderr).toBe(0);
+  });
+
   it('refuses --repair without --verify, so it can never mean "create and also repair"', () => {
     const result = runScript(['--target', 'production', '--mode', 'live', '--repair']);
     expect(result.exitCode).toBe(2);

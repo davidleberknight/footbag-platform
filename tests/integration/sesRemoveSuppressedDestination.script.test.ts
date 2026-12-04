@@ -227,7 +227,7 @@ describe('ses-remove-suppressed-destination.sh: the read before any change', () 
     const r = run(['--target', 'staging', '--address', QUEUE, '--yes']);
     expect(r.status, r.out).toBe(0);
     expect(r.out).toMatch(/SES lists it as:\s+Queue-Finance@footbag\.org/);
-    expect(deletes()).toEqual([`sesv2 delete-suppressed-destination --email-address ${stored}`]);
+    expect(deletes()).toEqual([`sesv2 delete-suppressed-destination --email-address ${stored} --region us-east-1`]);
     expect(isSuppressed(stored)).toBe(false);
   });
 
@@ -322,9 +322,16 @@ describe.skipIf(!HAS_PTY_DRIVER)('ses-remove-suppressed-destination.sh: the remo
     // Defect caught: the statement of the change naming the wrong field as the
     // reason, so the operator approves on evidence SES did not give.
     expect(r.out).toMatch(/SES recorded:\s+BOUNCE, since 2026-11-01T10:00:00\+00:00/);
-    expect(deletes()).toEqual([`sesv2 delete-suppressed-destination --email-address ${QUEUE}`]);
+    expect(deletes()).toEqual([`sesv2 delete-suppressed-destination --email-address ${QUEUE} --region us-east-1`]);
     expect(calls().at(-1)).toContain('sesv2 list-suppressed-destinations');
     expect(isSuppressed(QUEUE)).toBe(false);
+    // Defect caught: the list read and the removal going to whatever region the
+    // operator's profile defaults to, so a removal reports done against an
+    // empty list in the wrong region while the address stays suppressed where
+    // the site sends.
+    const awsCalls = calls().filter((c) => c.startsWith('sesv2 '));
+    expect(awsCalls.length).toBeGreaterThan(1);
+    for (const c of awsCalls) expect(c, c).toMatch(/ --region us-east-1(\s|$)/);
     // Defect caught: a re-run after success prompting or deleting again.
     const again = run(['--target', 'production', '--address', QUEUE]);
     expect(again.status, again.out).toBe(0);
