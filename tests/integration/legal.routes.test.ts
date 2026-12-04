@@ -79,6 +79,19 @@ describe('GET /legal', () => {
     expect(res.text).not.toContain('contact-pending');
   });
 
+  it('links the refund contact in the Terms as a working mail link to the Treasurer', async () => {
+    // A member who believes a refund is owed can reach the Treasurer, who
+    // arranges every refund outside the platform, only through this link;
+    // a missing or inert one leaves them no way to ask but a card dispute.
+    const res = await page('/legal');
+    const start = res.text.indexOf('id="terms"');
+    expect(start, 'terms section is missing').toBeGreaterThan(-1);
+    const terms = res.text.slice(start, res.text.indexOf('</section>', start));
+    expect(terms).toContain(
+      '<a href="mailto:ifpa-treasurer@footbag.org">ifpa-treasurer@footbag.org</a>',
+    );
+  });
+
   it('references IFPA, California jurisdiction, and 501(c)(3) status', async () => {
     const res = await page('/legal');
     expect(res.text).toContain('International Footbag Players Association Incorporated');
