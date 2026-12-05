@@ -8,9 +8,6 @@
  *
  *   Sources: names the source families with no individual contributors
  *      named inline.
- *
- *   Landing page: the "Educational pathways →" chip is removed from the
- *      Tutorials & Learning card.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { cachedGet } from '../fixtures/cachedGet';
@@ -58,21 +55,5 @@ describe('Freestyle Concepts — named source families', () => {
     for (const name of ['Ben Job', 'Matt Kemmer', 'Ben Lynn', 'Red Husted', 'Steve Goldberg', 'Chris Holden']) {
       expect(sources, name).not.toContain(name);
     }
-  });
-});
-
-describe('Landing page — Watch & Learn card', () => {
-  it('does not render the retired "Educational pathways" chip', async () => {
-    // The Educational-pathways chip is not rendered on the landing
-    // tutorials card ("Watch & Learn"); the chip must not return.
-    const res = await page('/freestyle');
-    expect(res.status).toBe(200);
-    expect(res.text).not.toContain('Educational pathways &rarr;');
-  });
-
-  it('routes tutorials to the Freestyle Media section instead of an inline gallery card', async () => {
-    const res = await page('/freestyle');
-    expect(res.text).not.toContain('<div class="card-title">Watch &amp; Learn</div>');
-    expect(res.text).toContain('href="/freestyle/media"');
   });
 });

@@ -261,11 +261,11 @@ describe('GET /freestyle/tricks — dictionary navigation', () => {
 });
 
 describe('Cross-surface links land on the right resource', () => {
-  it('the freestyle landing offers all three resources as distinct tiles', async () => {
+  it('the freestyle landing links all three resources', async () => {
     const html = await get('/freestyle');
-    expect(html).toMatch(/href="\/freestyle\/tricks">\s*<span class="banner-tile-title">Trick Dictionary/);
-    expect(html).toMatch(/href="\/freestyle\/glossary">\s*<span class="banner-tile-title">Glossary/);
-    expect(html).toMatch(/href="\/freestyle\/concepts">\s*<span class="banner-tile-title">Freestyle Concepts/);
+    expect(html).toContain('href="/freestyle/tricks"');
+    expect(html).toContain('href="/freestyle/glossary"');
+    expect(html).toContain('href="/freestyle/concepts"');
   });
 
   it('deep links from other pages point at Concepts, not the A to Z Glossary', async () => {

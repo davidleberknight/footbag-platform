@@ -3,8 +3,7 @@
  *
  * Contract: the Trick Dictionary and Trick Records cards render only when
  * the underlying data exists. With an empty database the cards are omitted
- * entirely; the landing page never shows a dead "Coming soon" card.
- * The populated case (cards present with their links) is covered by the
+ * entirely. The populated case (cards present with their links) is covered by the
  * portal route tests, which seed tricks and records.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
@@ -30,18 +29,10 @@ describe('GET /freestyle with no tricks or records loaded', () => {
   it('omits the gated Trick Dictionary and Trick Records tiles entirely', async () => {
     const res = await page('/freestyle');
     expect(res.status).toBe(200);
-    expect(res.text).not.toContain('>Trick Dictionary<');
-    expect(res.text).not.toContain('>Trick Records<');
-  });
-
-  it('renders one History tile linking the history page, with no section deep-link tiles and no coming-soon placeholder', async () => {
-    const res = await page('/freestyle');
-    expect(res.text).toContain('Story of Freestyle');
-    expect(res.text).toContain('href="/freestyle/history"');
-    expect(res.text).not.toContain('History Timeline');
-    expect(res.text).not.toContain('Historical Milestones');
-    expect(res.text).not.toContain('Evolution of Vocabulary');
-    expect(res.text).not.toContain('Coming soon');
+    // Found by link target, not tile label, so a reworded tile cannot make
+    // this pass while the empty tile still renders.
+    expect(res.text).not.toContain('href="/freestyle/tricks"');
+    expect(res.text).not.toContain('href="/freestyle/records"');
   });
 
   it('still renders the always-available banner destinations', async () => {

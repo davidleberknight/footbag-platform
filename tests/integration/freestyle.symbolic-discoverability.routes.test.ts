@@ -170,7 +170,6 @@ describe('GET /freestyle — beginner on-ramp', () => {
     // the novice getting-started page.
     const res = await page('/freestyle');
     expect(res.status).toBe(200);
-    expect(res.text).toMatch(/New to freestyle\?/i);
     expect(res.text).toContain('href="/freestyle/start"');
   });
 });

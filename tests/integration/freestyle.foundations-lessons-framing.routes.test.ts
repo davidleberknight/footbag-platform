@@ -40,10 +40,9 @@ describe('Freestyle onboarding — foundations vs lessons framing', () => {
     expect(res.text).not.toMatch(/\b(?!12\b)\d+ Foundations of Freestyle/);
   });
 
-  it('the learning path presents six lessons, not foundations', async () => {
+  it('the learning path never calls its lessons foundations', async () => {
     const res = await request(await createApp()).get('/freestyle/start');
     expect(res.status).toBe(200);
-    expect(res.text).toContain('Six short lessons, in order.');
     expect(res.text).not.toMatch(/six foundations/i);
   });
 

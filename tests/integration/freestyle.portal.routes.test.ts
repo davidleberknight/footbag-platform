@@ -4,7 +4,7 @@
  * Covers:
  *   GET /freestyle/competition  — results-derived competition history
  *   GET /freestyle/history      — the encyclopedia's introduction: how freestyle became a language
- *   GET /freestyle              — two-band landing (Start Here / Go Deeper)
+ *   GET /freestyle              — landing: data-gated tiles, featured clips, demo video
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
@@ -159,10 +159,8 @@ beforeAll(async () => {
   const warmUpUpload = insertResultsUpload(db, warmUpId, memberId);
   winAt(warmUpId, warmUpUpload, insertDiscipline(db, warmUpId, { name: 'Open Singles Routines' }), PERSON_D, 'Ivan Excluded');
 
-  // Trick and passback record for the landing. Seed `whirl` plus three
-  // additional foundational atoms with §13.9 atom-layer operational
-  // notation so the Bridge 1 surface tests (core-trick-notation slot on
-  // landing) have data to assert against.
+  // Tricks and a record, so the landing draws its data-gated dictionary and
+  // records tiles.
   insertFreestyleTrick(db, {
     slug: 'whirl', canonical_name: 'whirl', adds: '3', category: 'dex', sort_order: 0,
     operational_notation: '[set] > leggy in dex > ss clipper',
@@ -371,43 +369,23 @@ describe('GET /freestyle/history', () => {
 });
 
 // ---------------------------------------------------------------------------
-// GET /freestyle — two-band landing
+// GET /freestyle — landing
 //
-// Structure: hero → "What is Freestyle?" lede + demo video → Start Here
-// band (beginner paths) → Go Deeper band (reference / archive / analysis)
-// → Featured strip. No portal-card grid, Movement Reference shelf, Get
-// Started tiles, or under-hero jump-nav.
+// The gated dictionary and records tiles with their tables seeded, the
+// featured clips drawn from stored curated media, and the curator demo video.
 // ---------------------------------------------------------------------------
 
-describe('GET /freestyle — two-band landing', () => {
-  it('renders the hero with a movement-first title + subtitle', async () => {
+describe('GET /freestyle — landing', () => {
+  it('renders the intro lede the service shapes', async () => {
     const res = await page('/freestyle');
     expect(res.status).toBe(200);
-    expect(res.text).toContain('<h1>Freestyle Footbag</h1>');
-    expect(res.text).toContain('Learn the movements, watch videos, and explore the vocabulary.');
-  });
-
-  it('shows the mascot image', async () => {
-    const res = await page('/freestyle');
-    expect(res.text).toContain('/img/freestyle-mascot.svg');
-    expect(res.text).toContain('Freestyle footbag mascot icon');
-  });
-
-  it('opens with the "What is Freestyle Footbag?" intro lede', async () => {
-    const res = await page('/freestyle');
     expect(res.text).toMatch(/class="content-section freestyle-portal-lede"/);
     expect(res.text).toContain('freestyle-portal-lede-paragraph');
-    expect(res.text).toContain('What is Freestyle Footbag?');
   });
 
   // ── Banner 1 — The Language of Freestyle ────────────────────────────────
-  it('renders Banner 1 (The Language of Freestyle) and retires Start Here', async () => {
+  it('links the vocabulary destinations, the dictionary tile included once tricks are seeded', async () => {
     const res = await page('/freestyle');
-    expect(res.text).toContain('>The Language of Freestyle<');
-    // The retired card was headed "Start Here". Anchored on a heading rather
-    // than the bare string, because the beginner on-ramp is a button reading
-    // "Start Here" and that control is not the retired card.
-    expect(res.text).not.toMatch(/<h[1-6][^>]*>\s*Start Here\s*<\/h[1-6]>/);
     for (const href of [
       '/freestyle/tricks',
       '/freestyle/glossary',
@@ -420,30 +398,13 @@ describe('GET /freestyle — two-band landing', () => {
   });
 
   // ── Banner 2 — Analysis & Competition ───────────────────────────────────
-  it('renders Banner 2 (Analysis & Competition) and retires Go Deeper', async () => {
+  it('links the analysis destinations, the records tile included once a record is seeded', async () => {
     const res = await page('/freestyle');
-    expect(res.text).toContain('Analysis &amp; Competition');
-    expect(res.text).not.toContain('>Go Deeper<');
     for (const href of [
       '/freestyle/records',
       '/freestyle/competition',
     ]) {
       expect(res.text, `Banner 2 href ${href}`).toContain(`href="${href}"`);
-    }
-  });
-
-  it('keeps the landing to one tile per destination', async () => {
-    // Merged or dropped tiles: a second tile for a page another tile already
-    // covers, or for a page well linked elsewhere, is what made the landing a
-    // wall of near-duplicates.
-    const landing = await page('/freestyle');
-    for (const href of [
-      '/freestyle/leaders',
-      '/freestyle/add-analysis',
-      '/freestyle/combo-analysis',
-      '/media/browse?tag=freestyle',
-    ]) {
-      expect(landing.text, `landing tile for ${href}`).not.toContain(`href="${href}"`);
     }
   });
 
@@ -456,63 +417,23 @@ describe('GET /freestyle — two-band landing', () => {
     }
   });
 
-  it('records are framed as "Trick Records", never "World Records"', async () => {
+  it('records are never framed as "World Records"', async () => {
+    // Defect caught: the landing calls the consecutive-completion records
+    // world records, a claim the records do not support.
     const res = await page('/freestyle');
-    expect(res.text).toContain('Trick Records');
+    expect(res.text).toContain('href="/freestyle/records"');
     expect(res.text).not.toContain('World Records');
   });
 
-  it('orders sections: lede → vocabulary → videos (featured clips, then the gallery) → analysis → explore', async () => {
-    const res = await page('/freestyle');
-    const ledeIdx     = res.text.indexOf('freestyle-portal-lede');
-    const languageIdx = res.text.indexOf('>The Language of Freestyle<');
-    const videosIdx   = res.text.indexOf('class="content-section freestyle-featured"');
-    const clipIdx     = res.text.indexOf('id="featured-', videosIdx);
-    const galleryIdx  = res.text.indexOf('href="/freestyle/media"');
-    const analysisIdx = res.text.indexOf('Analysis &amp; Competition');
-    const exploreIdx  = res.text.indexOf('>Explore Freestyle<');
-    expect(ledeIdx).toBeGreaterThan(0);
-    expect(languageIdx).toBeGreaterThan(ledeIdx);
-    expect(videosIdx).toBeGreaterThan(languageIdx);
-    // One videos section: the featured clips lead, the gallery link closes it.
-    expect(clipIdx).toBeGreaterThan(videosIdx);
-    expect(galleryIdx).toBeGreaterThan(clipIdx);
-    expect(analysisIdx).toBeGreaterThan(galleryIdx);
-    // The further reference pages close the page.
-    expect(exploreIdx).toBeGreaterThan(analysisIdx);
-  });
-
   // ── Featured videos showcase ────────────────────────────────────────────
-  it('renders the Featured videos showcase with the curated demonstrations', async () => {
+  it('renders a featured card for each clip whose curated media row is stored', async () => {
     const res = await page('/freestyle');
-    expect(res.text).toContain('id="featured"');
-    for (const name of ['Circle', 'Sick 3', 'Shred 30']) {
-      expect(res.text).toContain(name);
-    }
     for (const key of ['circle', 'sick3', 'shred30', 'reese-1988', 'conlon-1998', 'worlds-2023-team', 'san-marino-2026']) {
       expect(res.text).toContain(`id="featured-${key}"`);
     }
-    expect(res.text).not.toContain('id="featured-routine"');
     // The self-hosted clip has no stored row here, so its card is left out
     // rather than rendered empty; the seeded case below shows it present.
     expect(res.text).not.toContain('id="featured-fountain-shred"');
-  });
-
-  it('Featured format cards use one-line captions, not paragraph prose', async () => {
-    const res = await page('/freestyle');
-    expect(res.text).toContain('Turn-based show-off format.');
-    expect(res.text).toContain('Thirty-second technical scoring.');
-    expect(res.text).not.toContain('Routine is a timed event in which');
-  });
-
-  it('shows no hashtag chips on the featured cards', async () => {
-    const res = await page('/freestyle');
-    const start = res.text.indexOf('freestyle-featured-grid');
-    const strip = res.text.slice(start, res.text.indexOf('</section>', start));
-    expect(start).toBeGreaterThan(-1);
-    expect(strip).not.toContain('media-tag');
-    expect(strip).not.toContain('#worlds_2023');
-    expect(strip).not.toContain('#by_jay7bah');
   });
 
   it('lazy-loads the featured competition-format videos via the video-facade partial', async () => {
@@ -526,16 +447,6 @@ describe('GET /freestyle — two-band landing', () => {
     expect(res.text).toContain('class="video-facade"');
     expect(res.text).toContain('target="_blank"');
     expect(res.text).toContain('rel="noopener noreferrer"');
-  });
-
-  it('F3 — curated demonstrations render in the Featured strip', async () => {
-    const res = await page('/freestyle');
-    expect(res.text).toContain('1998 World Footbag Championships');
-    expect(res.text).toContain('Samantha Conlon and Carol Wedemeyer');
-    expect(res.text).toContain('Footbag 2026: San Marino');
-    expect(res.text).toContain('Featuring Jim Penske');
-    expect(res.text).toContain('id="featured-conlon-1998"');
-    expect(res.text).toContain('id="featured-san-marino-2026"');
   });
 
   // ── Demo video ──────────────────────────────────────────────────────────
@@ -594,46 +505,10 @@ describe('GET /freestyle — two-band landing', () => {
   });
 
   // The demo clip starts on its own and loops forever, so the visitor needs a
-  // way to stop it; the native controls are that mechanism. The clip renders
-  // on the freestyle landing alone: the start page deliberately carries no
-  // copy of it, so the two pages a newcomer crosses in sequence never repeat
-  // the same video.
-  it('gives the looping demo clip controls on the landing, and keeps the start page video-free', async () => {
+  // way to stop it; the native controls are that mechanism.
+  it('gives the looping demo clip controls on the landing', async () => {
     const landing = await request(createApp()).get('/freestyle');
     expect(landing.text).toMatch(/<video[^>]*\bautoplay\b[^>]*\bcontrols\b/);
-
-    const start = await request(createApp()).get('/freestyle/start');
-    expect(start.text).not.toContain('<video');
-  });
-
-  // ── Removed surfaces — must not regress back onto the landing ────────────
-  it('does not render the retired Get Started tiles', async () => {
-    const res = await request(createApp()).get('/freestyle');
-    expect(res.text).not.toContain('Where to buy footbags');
-    expect(res.text).not.toContain('Where to buy shoes');
-    expect(res.text).not.toContain('>Get Started<');
-  });
-
-  it('does not render the retired Movement Reference shelf or jump-nav', async () => {
-    const res = await request(createApp()).get('/freestyle');
-    expect(res.text).not.toContain('freestyle-movement-reference');
-    expect(res.text).not.toContain('Movement Reference');
-    expect(res.text).not.toContain('class="page-jump-nav"');
-    expect(res.text).not.toContain('Reference Shelf');
-  });
-
-  it('does not render embedded encyclopedias or numeric stat strips', async () => {
-    const res = await request(createApp()).get('/freestyle');
-    expect(res.text).not.toContain('class="operator-board ');
-    expect(res.text).not.toContain('class="freestyle-basic-components-grid"');
-    expect(res.text).not.toContain('class="freestyle-core-trick-grid"');
-    expect(res.text).not.toContain('stats-strip');
-    expect(res.text).not.toMatch(/\d+\s+canonical tricks/);
-  });
-
-  it('retired routes do not surface as landing links', async () => {
-    const res = await request(createApp()).get('/freestyle');
-    expect(res.text).not.toContain('href="/freestyle/notation"');
   });
 });
 

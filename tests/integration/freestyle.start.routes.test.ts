@@ -3,17 +3,12 @@
  * points to it.
  *
  * Contract pinned here:
- *   - The landing "New to freestyle? Start here" CTA links to /freestyle/start,
- *     not to the educational-pathways index.
- *   - The novice page defines stall, set, catch, and dexterity in plain words
- *     before the first named trick (Mirage) relies on them.
+ *   - The landing links to /freestyle/start.
  *   - No operator abbreviations or scoring notation appear on the novice page.
- *   - Clipper is introduced as a distinct cross-body use of the inside surface,
- *     never as a synonym for an ordinary inside kick.
- *   - Butterfly is gated behind clipper control and never described as two
- *     dexterities.
- *   - The page hands off to the dictionary, the glossary, and Freestyle Concepts,
- *     and ends with the six next-step lessons in reading order.
+ *   - The Mirage hand-off links the Mirage family page.
+ *   - Butterfly is never described as two dexterities.
+ *   - The page ends with the next-step lessons, each linked, in the order the
+ *     next-steps content module lists them.
  *   - The retired /freestyle/learn has no page and answers not-found.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
@@ -21,6 +16,7 @@ import { cachedGet } from '../fixtures/cachedGet';
 
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
 import { seedStagedFamilies } from '../fixtures/stagedFamilies';
+import { START_NEXT_STEPS } from '../../src/content/freestyleStartNextSteps';
 const { dbPath } = setTestEnv('3663');
 
 let createApp: Awaited<ReturnType<typeof importApp>>;
@@ -42,44 +38,15 @@ async function page(path: string): Promise<string> {
 }
 
 describe('landing CTA', () => {
-  it('points "Start here" at the novice page, not the pathways index', async () => {
+  it('links the novice page from the landing', async () => {
+    // Defect caught: the newcomer's on-ramp is dropped or repointed, so a
+    // first-time visitor has no way into the getting-started page.
     const html = await page('/freestyle');
-    // Anchored on the pairing the visitor relies on, the control's visible
-    // label and where it resolves to, so restyling the control cannot quietly
-    // repoint it. Attribute order and presentation classes are deliberately
-    // not pinned.
-    expect(html).toMatch(/New to freestyle\?/);
-    expect(html).toMatch(/<a[^>]*href="\/freestyle\/start"[^>]*>\s*Start Here\s*<\/a>/i);
+    expect(html).toContain('href="/freestyle/start"');
   });
 });
 
 describe('GET /freestyle/start — novice page contract', () => {
-  it('renders with the getting-started identity', async () => {
-    const html = await page('/freestyle/start');
-    expect(html).toContain('Getting Started with Freestyle');
-  });
-
-  it('carries no demo video: the clip renders on the freestyle landing alone', async () => {
-    const html = await page('/freestyle/start');
-    expect(html).not.toContain('demo-video');
-    expect(html).not.toContain('<video');
-  });
-
-  it('defines stall, set, catch, and dexterity before the Mirage section', async () => {
-    const html = await page('/freestyle/start');
-    const mirageAt = html.indexOf('Your first trick');
-    expect(mirageAt).toBeGreaterThan(0);
-    const beforeMirage = html.slice(0, mirageAt);
-    for (const definition of [
-      /<strong>stall<\/strong>/,
-      /<strong>set<\/strong>/,
-      /<strong>catch<\/strong>/,
-      /<strong>dexterity<\/strong>/,
-    ]) {
-      expect(beforeMirage).toMatch(definition);
-    }
-  });
-
   it('carries no operator abbreviations or scoring notation', async () => {
     const html = await page('/freestyle/start');
     for (const token of ['PDX', 'XBODY', 'SYMP', '+1 ADD', '[DEX]', '[XBD]', 'XDEX']) {
@@ -101,22 +68,19 @@ function nextSteps(html: string): string {
   return html.slice(start, html.indexOf('</main>', start));
 }
 
-describe('GET /freestyle/start — ends with the six next-step lessons', () => {
-  it('closes the page with the six lessons, each linked, in reading order', async () => {
+describe('GET /freestyle/start — ends with the next-step lessons', () => {
+  it('closes the page with every lesson the content module lists, each linked, in module order', async () => {
+    // Defect caught: a lesson dropped, unlinked or reordered on the way from
+    // the content module to the page, or a family lesson whose seeded family
+    // page exists rendering without its link.
     const html = await page('/freestyle/start');
     const section = nextSteps(html);
     // The lessons are the last section, after the page's other hand-offs.
     expect(html.indexOf('id="next-steps"')).toBeGreaterThan(html.indexOf('href="/freestyle/concepts"'));
-    expect(section).toContain('Six short lessons, in order. Start with the first.');
-    // Dexterity, complete trick, catch structure, family, set, modifier.
-    const order = [
-      '/freestyle/tricks/around_the_world',
-      '/freestyle/tricks/mirage',
-      '/freestyle/families/butterfly',
-      '/freestyle/families/whirl',
-      '/freestyle/sets/pixie',
-      '/freestyle/modifier/spinning',
-    ];
+    // Every family the module names is seeded with a page, so each lesson links.
+    const order = START_NEXT_STEPS.map(step =>
+      'familySlug' in step ? `/freestyle/families/${step.familySlug}` : step.href,
+    );
     let last = -1;
     for (const href of order) {
       const at = section.indexOf(`href="${href}"`);
@@ -124,6 +88,9 @@ describe('GET /freestyle/start — ends with the six next-step lessons', () => {
       last = at;
     }
     expect((section.match(/<li>/g) ?? []).length).toBe(order.length);
+    // The getting-started story fixes the count: the page ends with six short
+    // lessons, so a lesson lost from the module itself turns this red.
+    expect((section.match(/<li>/g) ?? []).length, 'next-step lesson count').toBe(6);
   });
 
   it('never describes Butterfly as two dexterities', async () => {

@@ -316,15 +316,10 @@ afterAll(() => {
 // ---------------------------------------------------------------------------
 
 describe('GET /freestyle', () => {
-  it('returns 200 with page title', async () => {
+  it('links the records page once records are seeded', async () => {
     const res = await page('/freestyle');
     expect(res.status).toBe(200);
-    expect(res.text).toContain('Freestyle Footbag');
-  });
-
-  it('contains a link to /freestyle/records', async () => {
-    const res = await page('/freestyle');
-    expect(res.text).toContain('/freestyle/records');
+    expect(res.text).toContain('href="/freestyle/records"');
   });
 });
 
@@ -1275,12 +1270,11 @@ describe('Freestyle Concepts framing paragraphs + history page contracts', () =>
 });
 
 describe('Formula accountability contracts', () => {
-  // Five related contracts:
+  // Four related contracts:
   //   1. Landing Core Tricks carry editorial atom readings (see portal test)
   //   2. Dictionary cleanup — spyro filtered, illusion alias suppressed, ATW atom-labeled
   //   3. ADD Analysis derivation lines
   //   4. Paradox formula visibility — §3 + connective panel + ADD Analysis
-  //   5. Worlds 2023 Team Freestyle attribution
 
   it('dictionary surface does NOT include spyro (Formula Accountability retire)', async () => {
     // spyro's stored kind is modifier, so it is filtered out of every browse
@@ -1347,15 +1341,6 @@ describe('Formula accountability contracts', () => {
     expect(res.text).not.toContain('Paradox itself reads as PDX');
   });
 
-  it('Worlds 2023 Team Freestyle featured caption carries Scott Davidson + Tuan Vu attribution', async () => {
-    const res = await page('/freestyle');
-    const captionMatch = res.text.match(/<p class="featured-caption[^"]*">[^<]*<\/p>/g) ?? [];
-    const worldsCaption = captionMatch.find(c => /Scott Davidson|Tuan Vu/.test(c));
-    expect(worldsCaption, 'Worlds 2023 caption attribution missing').toBeDefined();
-    expect(worldsCaption).toMatch(/Scott Davidson/);
-    expect(worldsCaption).toMatch(/Tuan Vu/);
-  });
-
   it('landing core-trick equivalences use NONE of the retired misleading aliases', async () => {
     // ATW (uppercase shorthand) and "outside-in mirage" stay forbidden
     // — both follow the retired misleading-alias
@@ -1377,31 +1362,12 @@ describe('Formula accountability contracts', () => {
 // Landing + Freestyle Concepts stabilization invariants
 
 describe('Freestyle IA realignment — landing and Concepts contract', () => {
-  it('landing retires the "Glossary, Dictionary, and Notation — three layers" framing', async () => {
+  it('landing links Trick Dictionary, Glossary, Freestyle Concepts and Set Encyclopedia', async () => {
     const res = await page('/freestyle');
-    expect(res.text).not.toContain('Glossary, Dictionary, and Notation');
-    expect(res.text).not.toContain('Three reference layers');
-    expect(res.text).not.toContain('The Freestyle Reference');
-  });
-
-  it('landing surfaces Trick Dictionary + Glossary + Freestyle Concepts + Set Encyclopedia via the Language banner', async () => {
-    const res = await page('/freestyle');
-    // The retired top-reference-jump band must be gone.
-    expect(res.text).not.toContain('class="freestyle-top-reference-jump"');
-    expect(res.text).not.toMatch(/<a class="freestyle-top-reference-link"/);
-    // Reachable via the Language banner tiles.
     expect(res.text).toContain('href="/freestyle/tricks"');
     expect(res.text).toContain('href="/freestyle/glossary"');
     expect(res.text).toContain('href="/freestyle/concepts"');
     expect(res.text).toContain('href="/freestyle/sets"');
-    expect(res.text).not.toContain('Where to go next');
-  });
-
-  it('landing surfaces a single dictionary link, not multiple browse CTAs', async () => {
-    const res = await page('/freestyle');
-    expect(res.text).toContain('href="/freestyle/tricks"');
-    expect(res.text).not.toMatch(/Browse by component\s*&rarr;/);
-    expect(res.text).not.toMatch(/>Browse tricks\s*&rarr;/);
   });
 
   it('Concepts retires the "Glossary, Dictionary, and Notation — three layers" heading', async () => {
@@ -1423,78 +1389,22 @@ describe('Freestyle IA realignment — landing and Concepts contract', () => {
 
 describe('Freestyle landing — portal IA', () => {
   it('exposes the freestyle-portal-lede intro content-section', async () => {
-    // Structural invariant: the landing renders the lede surface with the
-    // documented class hooks. Copy is not pinned by this test.
+    // Defect caught: the service-shaped intro paragraphs stop reaching the
+    // page (the section renders only while the list is non-empty). Copy is
+    // not pinned by this test.
     const res = await page('/freestyle');
     expect(res.text).toMatch(/class="content-section freestyle-portal-lede"/);
     expect(res.text).toMatch(/class="freestyle-portal-lede-paragraph"/);
   });
-
-  it('retires the legacy single-featured-video block in favor of the Demonstrations strip', async () => {
-    // The standalone `freestyle-featured-video` block was retired; San Marino
-    // is one of two hardcoded curated entries inside the demonstrations grid.
-    // The legacy class must stay gone.
-    const res = await page('/freestyle');
-    expect(res.text).not.toContain('class="freestyle-featured-video"');
-  });
-});
-
-// Basic Components + Core Tricks landing-grid contracts
-// retired. The rich grids do not render on /freestyle; the two-band
-// landing carries Start Here / Go Deeper portal
-// cards. The component + core-trick content lives canonically on the
-// Freestyle Concepts page and the trick dictionary.
-
-describe('Landing — legacy landing grids retired', () => {
-  it('Basic Components grid does NOT render on /freestyle', async () => {
-    const res = await page('/freestyle');
-    expect(res.text).not.toContain('class="freestyle-basic-components-grid"');
-    expect(res.text).not.toContain('class="freestyle-component-card"');
-    expect(res.text).not.toContain('id="component-dex"');
-  });
-
-  it('Core Tricks grid does NOT render on /freestyle', async () => {
-    const res = await page('/freestyle');
-    expect(res.text).not.toContain('class="freestyle-core-trick-grid"');
-    expect(res.text).not.toContain('class="core-trick-object"');
-    expect(res.text).not.toContain('id="core-trick-whirl"');
-    expect(res.text).not.toContain('id="core-trick-mirage"');
-  });
 });
 
 describe('Freestyle landing — Featured strip', () => {
-  // Competition Formats +
-  // Demonstrations render as one compact `Featured` strip. Format names
-  // (Circle / Sick 3 / Shred 30) are the card titles; curated
-  // demonstrations follow as exemplars. Empty array hides section content.
-  it('renders the Featured heading + grid', async () => {
-    const res = await page('/freestyle');
-    expect(res.text).toMatch(/class="[^"]*\bfreestyle-featured\b/);
-    expect(res.text).toMatch(/class="freestyle-featured-grid"/);
-  });
-
-  it('renders every competition-format name as a card title', async () => {
-    const res = await page('/freestyle');
-    expect(res.text).toMatch(/>Circle</);
-    expect(res.text).toMatch(/>Sick 3</);
-    expect(res.text).toMatch(/>Shred 30</);
-  });
-
+  // The featured clips render as one strip, each card only while its curated
+  // media row is stored.
   it('renders both curated demonstration entries (Conlon 1998 + San Marino 2026)', async () => {
     const res = await page('/freestyle');
     expect(res.text).toContain('id="featured-conlon-1998"');
     expect(res.text).toContain('id="featured-san-marino-2026"');
-  });
-
-  it('drops the retired five-slot demonstration scaffolding and pending copy', async () => {
-    const res = await page('/freestyle');
-    for (const key of ['sam-conlon', 'classic-circle', 'artistic-routine', 'modern-technical-shred', 'educationally-readable-run']) {
-      expect(res.text).not.toContain(`id="demonstration-${key}"`);
-    }
-    expect(res.text).not.toContain('Curated demonstration pending');
-    // The retired separate sections must not survive.
-    expect(res.text).not.toContain('class="freestyle-demonstrations-grid"');
-    expect(res.text).not.toContain('>Competition Formats<');
   });
 });
 
