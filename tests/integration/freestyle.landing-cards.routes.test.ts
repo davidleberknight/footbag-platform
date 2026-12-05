@@ -26,12 +26,14 @@ beforeAll(async () => {
 afterAll(() => cleanupTestDb(dbPath));
 
 describe('GET /freestyle with no tricks or records loaded', () => {
-  it('omits the gated Trick Dictionary and Trick Records tiles entirely', async () => {
+  it('omits the gated Trick Dictionary, Search and Trick Records tiles entirely', async () => {
     const res = await page('/freestyle');
     expect(res.status).toBe(200);
     // Found by link target, not tile label, so a reworded tile cannot make
-    // this pass while the empty tile still renders.
+    // this pass while the empty tile still renders. Search has nothing to
+    // find in an empty dictionary, so its tile is gated with the dictionary's.
     expect(res.text).not.toContain('href="/freestyle/tricks"');
+    expect(res.text).not.toContain('href="/freestyle/search"');
     expect(res.text).not.toContain('href="/freestyle/records"');
   });
 

@@ -74,6 +74,14 @@ describe('freestyle landing destinations', () => {
     expect(landing.text).not.toContain('<table');
   });
 
+  // Defect caught: the landing stops linking dictionary search, one of the
+  // surfaces its story says it links into. With a trick seeded, the search
+  // tile renders beside the dictionary tile.
+  it('links dictionary search, with the dictionary holding a trick', async () => {
+    const landing = await page('/freestyle');
+    expect(landing.text).toContain('href="/freestyle/search"');
+  });
+
   it('links Emerging Vocabulary from the landing', async () => {
     const landing = await page('/freestyle');
     expect(landing.text).toContain('href="/freestyle/observational"');
