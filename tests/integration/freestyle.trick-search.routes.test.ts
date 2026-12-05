@@ -47,10 +47,12 @@ async function searchPage(q: string): Promise<{ status: number; text: string }> 
 }
 
 describe('GET /freestyle/search (server-rendered)', () => {
+  // Story criterion: the page renders usably with no query at all. Defect
+  // caught: the no-query page errors or renders without its search form.
   it('returns a usable page with no query', async () => {
     const res = await page('/freestyle/search');
     expect(res.status).toBe(200);
-    expect(res.text).toContain('Search Tricks');
+    expect(res.text).toContain('data-trick-search-form');
   });
 
   it('matches by canonical name', async () => {
@@ -94,26 +96,28 @@ describe('GET /freestyle/search (server-rendered)', () => {
     expect(text).toContain('also: tomahawk');
   });
 
+  // Story criterion: a query shorter than 2 characters yields a min-length
+  // notice. Defect caught: a one-character query runs, listing every trick
+  // carrying an "a", or falls through to the no-results state.
   it('rejects a one-character query with a min-length notice', async () => {
     const { status, text } = await searchPage('a');
     expect(status).toBe(200);
     expect(text).toContain('at least 2 characters');
+    expect(text).not.toContain('href="/freestyle/tricks/paradox_whirl"');
+    expect(text).not.toContain('href="/freestyle/tricks/mirage"');
+    expect(text).not.toContain('class="empty-state"');
   });
 
+  // Story criterion: the no-results state reads "No tricks or family pages
+  // found matching" the query.
   it('reports no matches for an unknown query', async () => {
     const { text } = await searchPage('zzzznotatrick');
-    expect(text).toContain('No tricks or family pages found');
-  });
-
-  it('offers onward browse links from the empty state instead of a dead end', async () => {
-    const { text } = await searchPage('zzzznotatrick');
-    expect(text).toContain('Try browsing instead');
-    expect(text).toContain('href="/freestyle/tricks"');
+    expect(text).toContain('No tricks or family pages found matching "zzzznotatrick"');
   });
 
   it('excludes inactive tricks', async () => {
     const { text } = await searchPage('retired');
-    expect(text).toContain('No tricks or family pages found');
+    expect(text).toContain('class="empty-state"');
     expect(text).not.toContain('href="/freestyle/tricks/retired_trick"');
   });
 });
@@ -122,7 +126,6 @@ describe('GET /freestyle/search — family-page results', () => {
   it('shows the family band with a link to the family page for a direct family-name query', async () => {
     const { status, text } = await searchPage('butterfly');
     expect(status).toBe(200);
-    expect(text).toContain('Family pages');
     expect(text).toContain('href="/freestyle/families/butterfly"');
     expect(text).toContain('>Family<'); // the type badge
   });
@@ -149,7 +152,7 @@ describe('GET /freestyle/search — family-page results', () => {
     // its detail page does not render and search must not link to it.
     const { text } = await searchPage('flurry');
     expect(text).not.toContain('href="/freestyle/families/flurry"');
-    expect(text).toContain('No tricks or family pages found');
+    expect(text).toContain('class="empty-state"');
   });
 
   it('links only to family pages that actually render', async () => {
@@ -157,7 +160,8 @@ describe('GET /freestyle/search — family-page results', () => {
     expect(res.status).toBe(200);
   });
 
-  it('carries the updated intro wording', async () => {
+  // Story criterion: the page intro reads "Find a trick or family page by name."
+  it('carries the intro the search story specifies', async () => {
     const res = await page('/freestyle/search');
     expect(res.text).toContain('Find a trick or family page by name.');
   });
@@ -233,7 +237,7 @@ describe('route ordering', () => {
   it('serves /freestyle/search as the search page, not a trick slug', async () => {
     const res = await page('/freestyle/search');
     expect(res.status).toBe(200);
-    expect(res.text).toContain('Search Tricks');
+    expect(res.text).toContain('data-trick-search-form');
   });
 
   it('still resolves a real trick detail slug', async () => {

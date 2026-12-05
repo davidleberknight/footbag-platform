@@ -2,9 +2,8 @@
  * GET /freestyle/by-the-numbers: the histogram cards summarizing how the trick
  * dictionary distributes. A card whose dimension a dictionary view groups by
  * links to that view; the dexterity card is summary-only, since no view groups
- * tricks by dex count. The page orients before it counts, and its shared
- * denominator note names the counted population as the browsable
- * dictionary-trick subset.
+ * tricks by dex count. Its shared denominator note states the counted
+ * population as the browsable dictionary-trick total.
  */
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
 
@@ -50,30 +49,32 @@ beforeAll(async () => {
 afterAll(() => cleanupTestDb(dbPath));
 
 describe('GET /freestyle/by-the-numbers', () => {
-  it('renders every histogram card', async () => {
-    const res = await page('/freestyle/by-the-numbers');
-    expect(res.status).toBe(200);
-    expect(res.text).toContain('Freestyle by the Numbers');
-    expect(res.text).toContain('by-numbers-grid');
-    for (const title of ['ADD', 'Dexterity', 'Entry elements', 'Family endings', 'Body movements']) {
-      expect(res.text).toContain(title);
-    }
-    expect(res.text).toContain('Clipper Stall');
-    expect(res.text).toContain('Toe Stall');
-  });
-
   it('counts each catch surface live: the active tricks whose notation finishes on it', async () => {
     // Defect caught: the surface bars show a fixed figure that no longer
     // matches the dictionary, or count a retired trick or a trick that only
     // starts on the surface. Seeded: one active trick finishes on a clipper,
     // three on a toe; a retired one finishes on a clipper; two start on one.
     const res = await page('/freestyle/by-the-numbers');
+    expect(res.status).toBe(200);
     const barCount = (label: string): string | undefined =>
       res.text.match(new RegExp(
         `by-numbers-bar-label">${label}</span>[\\s\\S]*?by-numbers-bar-count">(\\d+)<`,
       ))?.[1];
     expect(barCount('Clipper Stall')).toBe('1');
     expect(barCount('Toe Stall')).toBe('3');
+  });
+
+  // Defect caught: the ADD card shows fixed or stale counts instead of the
+  // loaded dictionary's, or counts a retired trick. Seeded active tricks carry
+  // ADD 3, 4, 2 and 5, one each; the retired trick's ADD 3 must not count.
+  it('counts the ADD card from the loaded dictionary', async () => {
+    const res = await page('/freestyle/by-the-numbers');
+    const at = res.text.indexOf('<a class="by-numbers-card" href="/freestyle/tricks?view=add">');
+    expect(at, 'the ADD card renders').toBeGreaterThan(-1);
+    const card = res.text.slice(at, res.text.indexOf('</a>', at));
+    const bars = [...card.matchAll(/by-numbers-bar-label">([^<]+)<[\s\S]*?by-numbers-bar-count">(\d+)</g)]
+      .map(m => `${m[1]}=${m[2]}`);
+    expect(bars).toEqual(['2=1', '3=1', '4=1', '5=1']);
   });
 
   it('links each drill-down card to its view and leaves only the dexterity card unlinked', async () => {
@@ -95,7 +96,6 @@ describe('GET /freestyle/by-the-numbers', () => {
     const res = await page('/freestyle/by-the-numbers');
     const start = res.text.indexOf('<div class="by-numbers-card">');
     const card = res.text.slice(start, res.text.indexOf('</div>', start));
-    expect(card).toContain('How many dexes define tricks?');
     // A summary-only card advertising "Browse" would promise a click that
     // opens nothing.
     expect(card).not.toContain('by-numbers-cta');
@@ -105,15 +105,12 @@ describe('GET /freestyle/by-the-numbers', () => {
     const bars = [...card.matchAll(/by-numbers-bar-label">([^<]+)<[\s\S]*?by-numbers-bar-count">(\d+)</g)]
       .map(m => `${m[1]}=${m[2]}`);
     expect(bars).toEqual(['0=1', '1=2', '3+=1']);
-    expect(card).toContain('Dex counts include dexes contributed by the set, as written in the trick notation.');
   });
 
-  it('orients first and carries the count as supporting metadata', async () => {
+  // Defect caught: the stated total drifts from the dictionary, or the intro
+  // again promises that every card opens a browse view.
+  it('states the live trick total and no promise the dexterity card breaks', async () => {
     const res = await page('/freestyle/by-the-numbers');
-    const introAt = res.text.indexOf('How the trick dictionary breaks down');
-    const countAt = res.text.indexOf('Counts cover');
-    expect(introAt).toBeGreaterThan(-1);
-    expect(countAt).toBeGreaterThan(introAt);
     // One card links nowhere, so the intro must not promise that every card
     // opens a browse view.
     expect(res.text).not.toContain('Each card opens the browse view it counts');

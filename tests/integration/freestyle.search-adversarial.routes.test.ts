@@ -88,7 +88,7 @@ describe('adversarial: SQL-injection-like input', () => {
       expect(status, `payload should render, not error: ${payload}`).toBe(200);
       // A parameterized query treats the payload as a literal search string, so it
       // matches no seeded trick and links to none of them.
-      expect(text).toContain('No tricks or family pages found');
+      expect(text).toContain('class="empty-state"');
       expect(text).not.toContain('href="/freestyle/tricks/whirl"');
       expect(text).not.toContain('href="/freestyle/tricks/paradox_whirl"');
     }
@@ -124,7 +124,7 @@ describe('adversarial: SQL-injection-like input', () => {
     for (const wildcard of ['%%', '__', '%_', '%w%']) {
       const { status, text } = await searchPage(wildcard);
       expect(status).toBe(200);
-      expect(text).toContain('No tricks or family pages found');
+      expect(text).toContain('class="empty-state"');
       expect(text).not.toContain('href="/freestyle/tricks/whirl"');
       expect(text).not.toContain('href="/freestyle/tricks/mirage"');
     }
@@ -179,7 +179,7 @@ describe('adversarial: oversized queries', () => {
   it('handles a large under-limit query at the app layer with an empty result', async () => {
     const { status, text } = await searchPage('x'.repeat(1_000));
     expect(status).toBe(200);
-    expect(text).toContain('No tricks or family pages found');
+    expect(text).toContain('class="empty-state"');
 
     const sug = await suggest('a'.repeat(1_000));
     expect(sug.status).toBe(200);

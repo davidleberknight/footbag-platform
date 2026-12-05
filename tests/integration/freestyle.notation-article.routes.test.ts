@@ -1,8 +1,18 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { cachedGet } from '../fixtures/cachedGet';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
+import { JOBS_NOTATION_ARTICLE, JOBS_NOTATION_ARTICLE_TITLE } from '../../src/content/jobsNotationArticle';
 
 const { dbPath } = setTestEnv('3419');
+
+// Handlebars escapes these characters in {{ }} output; the article is compared
+// against the page in its rendered form.
+function escapeHbs(s: string): string {
+  return s
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#x27;').replace(/`/g, '&#x60;')
+    .replace(/=/g, '&#x3D;');
+}
 let createApp: Awaited<ReturnType<typeof importApp>>;
 const page = cachedGet(() => createApp());
 
@@ -15,24 +25,20 @@ beforeAll(async () => {
 afterAll(() => cleanupTestDb(dbPath));
 
 describe('Jobs notation article page', () => {
+  // Story criterion: the page reproduces Ben Job's notation article verbatim
+  // with its source attribution. Defect caught: the article text truncated,
+  // re-wrapped or swapped, or the attribution losing the article's title.
   it('serves Ben Job\'s article verbatim with the historical attribution', async () => {
     const res = await page('/freestyle/notation-article');
     expect(res.status).toBe(200);
-    expect(res.text).toContain('By the Way, Not the Name');
-    expect(res.text).toContain('A List By the Way');
-    expect(res.text).toContain('Benjamin Job');
-    expect(res.text).toContain('Source: Ben Job');
+    const body = /<pre class="notation-article-text"[^>]*>([\s\S]*?)<\/pre>/.exec(res.text)?.[1];
+    expect(body).toBe(escapeHbs(JOBS_NOTATION_ARTICLE));
+    const source = /<p class="source-note">([\s\S]*?)<\/p>/.exec(res.text)?.[1] ?? '';
+    expect(source).toContain(escapeHbs(JOBS_NOTATION_ARTICLE_TITLE));
   });
 
-  it('orients the reader with a hero intro that says what the document is and why it matters', async () => {
-    const res = await page('/freestyle/notation-article');
-    expect(res.text).toContain('gave the dictionary its notation');
-    expect(res.text).toContain('read as a formula of surfaces, dexterities, and body positions');
-  });
-
-  it('cites the mailing list in words and prints its address only inside the reproduced message', async () => {
+  it('prints the mailing-list address only inside the reproduced message', async () => {
     const article = await page('/freestyle/notation-article');
-    expect(article.text).toContain('message to the\n      footbag.org mailing list, October 31, 1995.');
     // The verbatim header is the one place the address appears.
     expect(article.text.split('footbag@footbag.org').length - 1).toBe(1);
     expect(article.text).toMatch(/<pre class="notation-article-text"[^>]*>[\s\S]*To: footbag@footbag\.org[\s\S]*<\/pre>/);
@@ -45,6 +51,7 @@ describe('Jobs notation article page', () => {
     const res = await page('/freestyle/notation-article');
     // Site navigation, copyright, and implementation credits surrounding the
     // archived copy are page chrome, not the article, and must not appear.
+    expect(res.text).toContain('class="notation-article-text"');
     expect(res.text).not.toContain('Website implementation by');
   });
 });

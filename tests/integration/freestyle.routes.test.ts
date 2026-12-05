@@ -502,25 +502,19 @@ describe('GET /freestyle — enriched landing page', () => {
 // ---------------------------------------------------------------------------
 
 describe('GET /freestyle/about', () => {
-  it('returns 200 with page title', async () => {
+  // Defect caught: the page renders blank or loses a format block. The template
+  // writes four format blocks, each under its own sub-heading element.
+  it('renders its four competition format blocks', async () => {
     const res = await page('/freestyle/about');
     expect(res.status).toBe(200);
-    expect(res.text).toContain('About Freestyle');
+    expect(res.text.match(/<h3 class="content-subheading">/g) ?? []).toHaveLength(4);
   });
 
-  it('contains competition format content', async () => {
+  // Defect caught: the routine judging axes again list variety as an axis of
+  // its own, which the rules score inside composition.
+  it('renders without listing variety as a separate judging axis', async () => {
     const res = await page('/freestyle/about');
-    expect(res.text).toContain('Routines');
-    expect(res.text).toContain('30 Second Shred');
-    expect(res.text).toContain('Sick 3');
-    expect(res.text).toContain('Circle Contest');
-    expect(res.text).toContain('a variety phase');
-    expect(res.text).toContain('a density phase');
-  });
-
-  it('names the four routine judging axes as the rules score them, with variety inside composition', async () => {
-    const res = await page('/freestyle/about');
-    expect(res.text).toContain('composition (the variety and breadth of distinct');
+    expect(res.text).toContain('<h3 class="content-subheading">');
     expect(res.text).not.toContain('variety (breadth of tricks');
   });
 });
@@ -1118,19 +1112,20 @@ describe('Freestyle Concepts and history — anchor preservation + cross-link co
     expect(res.text).toContain('id="section-run-architecture"');
   });
 
-  it('history page links to the ADD analysis page as its difficulty evidence', async () => {
+  it('history page routes difficulty through no run-quality anchor', async () => {
     const res = await page('/freestyle/history');
-    expect(res.text).toContain('href="/freestyle/add-analysis"');
+    expect(res.text).toContain('id="difficulty"');
     // The narrative history page does not route readers through a run-quality anchor.
     expect(res.text).not.toContain('/freestyle/combo-analysis#run-quality');
     expect(res.text).not.toContain('/freestyle/glossary#run-quality');
     expect(res.text).not.toContain('/freestyle/concepts#run-quality');
   });
 
-  it('history page links to the whirl family page and the operators reference', async () => {
+  // Defect caught: a family link in the narrative fails to resolve while the
+  // family has a page (whirl is seeded as an official family here).
+  it('history page links to the whirl family page while that family has one', async () => {
     const res = await page('/freestyle/history');
     expect(res.text).toContain('href="/freestyle/families/whirl"');
-    expect(res.text).toContain('href="/freestyle/operators"');
     expect(res.text).not.toContain('href="/freestyle/tricks?view=movement-system"');
   });
 
@@ -1176,9 +1171,8 @@ describe('Freestyle Concepts framing paragraphs + history page contracts', () =>
   // page, and the combo-analysis page keeps the run-quality and format anchors
   // other pages link to.
   //
-  // The history assertions here now cover the narrative History page (thesis,
-  // the composition and structure sections, the institutions, and the onward
-  // links); the earlier condensed-history assertions were retired with that page.
+  // The History cases keep retired framings, note blocks and closing sections
+  // off the narrative page.
 
   it('neither Concepts nor History claims new tricks stopped appearing after the vocabulary matured', async () => {
     for (const path of ['/freestyle/concepts', '/freestyle/history']) {
@@ -1223,49 +1217,30 @@ describe('Freestyle Concepts framing paragraphs + history page contracts', () =>
     }
   });
 
-  it('history page opens with the thesis and the language framing', async () => {
+  // Defect caught: the retired two-phase framing returns beside the narrative.
+  it('history page carries no retired two-phase framing', async () => {
     const res = await page('/freestyle/history');
-    expect(res.text).toContain('class="history-thesis"');
-    expect(res.text).toMatch(/expanded the shared vocabulary/);
-    expect(res.text).toMatch(/Freestyle footbag is a language/);
-    // The prior two-phase framing is fully replaced by the narrative page.
+    expect(res.text).toContain('id="origins"');
     expect(res.text).not.toContain('The Two-Phase Story');
   });
 
-  it('history page frames difficulty as a moving ceiling counted in ADD, never equating ADD with execution difficulty', async () => {
+  // Defect caught: the retired decomposition and combo-architecture notes return.
+  it('history page carries none of the retired note blocks', async () => {
     const res = await page('/freestyle/history');
     expect(res.text).toContain('id="difficulty"');
-    expect(res.text).toMatch(/Difficulty became a moving ceiling/);
-    expect(res.text).toMatch(/counts recognized trick components in ADD/);
-    expect(res.text).toMatch(/equal ADD does not imply equal execution difficulty/);
-    expect(res.text).not.toContain('history-add-system-decomposition-note');
-  });
-
-  it('history page explains the vocabulary expanding by composition', async () => {
-    const res = await page('/freestyle/history');
     expect(res.text).toContain('id="vocabulary"');
-    expect(res.text).toMatch(/expanded by composition/);
-    expect(res.text).toMatch(/the most productive operators/);
+    expect(res.text).not.toContain('history-add-system-decomposition-note');
     expect(res.text).not.toContain('history-combo-architecture-note');
   });
 
-  it('history page ends on the naming to notation to classification arc', async () => {
+  // Defect caught: the retired closing section returns in place of the arc's end.
+  it('history page ends on the encyclopedia section, not the retired closing', async () => {
     const res = await page('/freestyle/history');
-    expect(res.text).toContain('id="this-encyclopedia"');
-    expect(res.text).toMatch(/This encyclopedia is the latest step/);
     const vocabIdx = res.text.indexOf('id="vocabulary"');
     const endIdx   = res.text.indexOf('id="this-encyclopedia"');
     expect(vocabIdx).toBeGreaterThan(0);
     expect(endIdx).toBeGreaterThan(vocabIdx);
     expect(res.text).not.toContain('Movement Language as the Modern Vocabulary');
-  });
-
-  it('history page links onward to the learning path, dictionary, glossary, and Freestyle Concepts', async () => {
-    const res = await page('/freestyle/history');
-    expect(res.text).toContain('href="/freestyle/start#next-steps"');
-    expect(res.text).toContain('href="/freestyle/tricks"');
-    expect(res.text).toContain('href="/freestyle/glossary"');
-    expect(res.text).toContain('href="/freestyle/concepts"');
   });
 });
 

@@ -27,8 +27,19 @@ import {
 } from '../fixtures/factories';
 import { createScratchDir, removeScratch } from '../fixtures/scratchDir';
 import { SITE_MEDIA_SLOTS } from '../../src/content/siteMedia';
+import { COMPETITION_FORMATS } from '../../src/content/freestyleCompetitionFormats';
+import { HISTORY_NARRATIVE } from '../../src/content/freestyleHistoryNarrative';
 
 const { dbPath } = setTestEnv('3111');
+
+// Handlebars escapes these characters in {{ }} output; content-module strings
+// are compared against the page in their rendered form.
+function escapeHbs(s: string): string {
+  return s
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#x27;').replace(/`/g, '&#x60;')
+    .replace(/=/g, '&#x3D;');
+}
 
 let curatedRoot: string;
 const FEATURED_YOUTUBE_SLOTS = [
@@ -214,11 +225,6 @@ afterAll(() => {
 // ---------------------------------------------------------------------------
 
 describe('GET /freestyle/competition', () => {
-  it('shows page title', async () => {
-    const res = await page('/freestyle/competition');
-    expect(res.text).toContain('Freestyle Competition');
-  });
-
   it('lists singles world titles, linked to the champion, without counting doubles', async () => {
     const res = await page('/freestyle/competition');
     expect(res.status).toBe(200);
@@ -250,6 +256,7 @@ describe('GET /freestyle/competition', () => {
     // The page keeps the formats and world titles; the wider statistics pages
     // were cut as page furniture.
     const res = await page('/freestyle/competition');
+    expect(res.text).toContain('<h2>Most World Titles</h2>');
     for (const cut of [
       'Documented Competitors', 'Events by Era', 'Competition Milestones',
       'Most Successful Nations', 'Freestyle Around the World',
@@ -267,103 +274,94 @@ describe('GET /freestyle/competition', () => {
     expect(res.text).not.toMatch(/href="\/events\/event_[a-z0-9_]+"/);
   });
 
-  it('does NOT count a doubles category in the singles competition table', async () => {
+  // Defect caught: a format the content module defines drops out of the
+  // formats table, or the table regains a per-format event count.
+  it('renders every competition format the content defines, without event counts', async () => {
     const res = await page('/freestyle/competition');
-    // Vera has 2 singles golds; the doubles win should not inflate this
-    // We verify by checking that the data note mentions "singles only"
-    expect(res.text).toContain('Freestyle singles only');
-  });
-
-  it('shows source data note', async () => {
-    const res = await page('/freestyle/competition');
-    expect(res.text).toContain('documented event results');
-  });
-
-  it('shows the Competition Formats section with beginner descriptions, without event counts', async () => {
-    const res = await page('/freestyle/competition');
-    expect(res.text).toContain('Competition Formats');
-    expect(res.text).toContain('Routines');
-    expect(res.text).toContain('Sick 3');
+    expect(COMPETITION_FORMATS.length).toBeGreaterThan(0);
+    for (const f of COMPETITION_FORMATS) {
+      expect(res.text, `Missing format: ${f.key}`).toContain(`<td class="fw-600">${escapeHbs(f.name)}</td>`);
+    }
     expect(res.text).not.toContain('<th class="col-num">Documented events</th>');
   });
 
-  it('contains breadcrumb back to /freestyle', async () => {
+  // Defect caught: the back link the service shapes stops rendering, leaving
+  // the page with no way back to the freestyle landing.
+  it('renders the back link to /freestyle', async () => {
     const res = await page('/freestyle/competition');
-    expect(res.text).toContain('/freestyle');
-  });
-
-  it('lede links unfamiliar terms to the glossary', async () => {
-    const res = await page('/freestyle/competition');
-    expect(res.text).toContain('href="/freestyle/glossary"');
+    expect(res.text).toContain('<p class="page-back-link"><a href="/freestyle" class="action-link">');
   });
 });
 
 // ---------------------------------------------------------------------------
 
 describe('GET /freestyle/history', () => {
-  it('shows the page heading and browser title', async () => {
-    const res = await page('/freestyle/history');
-    // The displayed h1 is the narrative headline; the browser <title> keeps the
-    // stable "Freestyle History" label for search and bookmarks.
-    expect(res.text).toContain('How Freestyle Became a Language');
-    expect(res.text).toContain('Freestyle History');
-  });
-
-  it('opens with the thesis and the language framing', async () => {
+  // Defect caught: a narrative section the content module defines is dropped
+  // or reordered, or loses the anchor other pages link into.
+  it('renders every narrative section in order, each with its anchor', async () => {
     const res = await page('/freestyle/history');
     expect(res.status).toBe(200);
-    expect(res.text).toContain('class="history-thesis"');
-    expect(res.text).toMatch(/expanded the shared vocabulary/);
-    expect(res.text).toMatch(/Freestyle footbag is a language/);
+    expect(HISTORY_NARRATIVE.sections.length).toBeGreaterThan(0);
+    let lastIdx = -1;
+    for (const s of HISTORY_NARRATIVE.sections) {
+      const idx = res.text.indexOf(`<section id="${s.id}"`);
+      expect(idx, `Missing or out-of-order section: ${s.id}`).toBeGreaterThan(lastIdx);
+      lastIdx = idx;
+    }
   });
 
-  it('renders the narrative sections with their anchors', async () => {
+  // Defect caught: the thesis, an intro paragraph, or a section's heading or
+  // paragraph the content module defines fails to render (a template field
+  // typo or a dropped field in the service).
+  it('renders the thesis, the intro, and every section heading and paragraph', async () => {
     const res = await page('/freestyle/history');
-    expect(res.text).toContain('id="origins"');
-    expect(res.text).toContain('id="vocabulary"');
-    expect(res.text).toContain('id="structure"');
-    expect(res.text).toContain('id="institutions"');
+    expect(res.text).toContain(`<p class="history-thesis">${escapeHbs(HISTORY_NARRATIVE.thesis)}</p>`);
+    for (const p of HISTORY_NARRATIVE.intro) {
+      expect(res.text, `Missing intro paragraph: ${p.slice(0, 40)}`).toContain(`<p>${escapeHbs(p)}</p>`);
+    }
+    for (const s of HISTORY_NARRATIVE.sections) {
+      expect(res.text, `Missing heading: ${s.id}`).toContain(`<h2>${escapeHbs(s.heading)}</h2>`);
+      for (const p of s.paragraphs) {
+        expect(res.text, `Missing paragraph in ${s.id}: ${p.slice(0, 40)}`).toContain(`<p>${escapeHbs(p)}</p>`);
+      }
+    }
+  });
+
+  // Defect caught: a section link or onward link the content module defines is
+  // dropped, or lands in the wrong section. Each section's links are checked
+  // inside that section, since the same href recurs across sections. Family
+  // links are left out: they render only while the family has a page, and this
+  // suite seeds no families.
+  it('renders every section link inside its own section, and every onward link', async () => {
+    const res = await page('/freestyle/history');
+    let checked = 0;
+    for (const s of HISTORY_NARRATIVE.sections) {
+      const start = res.text.indexOf(`<section id="${s.id}"`);
+      expect(start, `Missing section: ${s.id}`).toBeGreaterThan(-1);
+      const slice = res.text.slice(start, res.text.indexOf('</section>', start));
+      for (const l of s.links ?? []) {
+        if (!('href' in l)) continue;
+        expect(slice, `Missing link in ${s.id}: ${l.href}`).toContain(`href="${escapeHbs(l.href)}"`);
+        checked++;
+      }
+    }
+    expect(checked).toBeGreaterThan(0);
+    const lastSection = HISTORY_NARRATIVE.sections[HISTORY_NARRATIVE.sections.length - 1]!;
+    // The onward block sits between the last narrative section and the back link.
+    const blockStart = res.text.indexOf('</section>', res.text.indexOf(`<section id="${lastSection.id}"`));
+    const blockEnd = res.text.indexOf('class="page-back-link"', blockStart);
+    expect(blockEnd, 'the back link closes the page').toBeGreaterThan(blockStart);
+    const afterSections = res.text.slice(blockStart, blockEnd);
+    expect(HISTORY_NARRATIVE.whereNext.length).toBeGreaterThan(0);
+    for (const l of HISTORY_NARRATIVE.whereNext) {
+      expect(afterSections, `Missing onward link: ${l.href}`).toContain(`href="${escapeHbs(l.href)}"`);
+    }
+  });
+
+  // Defect caught: the retired learning index linked again in place of the lessons.
+  it('does not link the retired learning index', async () => {
+    const res = await page('/freestyle/history');
     expect(res.text).toContain('id="this-encyclopedia"');
-    expect(res.text).toMatch(/The vocabulary expanded by composition/);
-    expect(res.text).toMatch(/Institutions preserved and spread the language/);
-  });
-
-  it('names the founders as historical record', async () => {
-    const res = await page('/freestyle/history');
-    expect(res.text).toContain('Marshall');
-    expect(res.text).toContain('Stalberger');
-  });
-
-  it('presents Klouda as evidence of an internationalized field', async () => {
-    const res = await page('/freestyle/history');
-    expect(res.text).toContain('Klouda');
-    expect(res.text).toMatch(/Czech Republic/);
-  });
-
-  it('integrates the recognition institutions with links', async () => {
-    const res = await page('/freestyle/history');
-    expect(res.text).toContain('Hall of Fame');
-    expect(res.text).toContain('Big Add Posse');
-    expect(res.text).toContain('href="/hof"');
-    expect(res.text).toContain('href="/bap"');
-  });
-
-  it('contains cross-links to competition and the dictionary', async () => {
-    const res = await page('/freestyle/history');
-    expect(res.text).toContain('/freestyle/competition');
-    expect(res.text).toContain('/freestyle/tricks');
-  });
-
-  it('grounds the notation section in Ben Job\'s structural proposal', async () => {
-    const res = await page('/freestyle/history');
-    expect(res.text).toContain('Ben Job');
-    expect(res.text).toContain('By the Way, Not the Name');
-    expect(res.text).toContain('href="/freestyle/notation-article"');
-  });
-
-  it('points the reader onward to the six lessons, not the retired learning index', async () => {
-    const res = await page('/freestyle/history');
-    expect(res.text).toContain('href="/freestyle/start#next-steps"');
     expect(res.text).not.toContain('href="/freestyle/learn"');
   });
 });
@@ -517,11 +515,6 @@ describe('GET /freestyle — landing', () => {
 // ---------------------------------------------------------------------------
 
 describe('GET /freestyle/partnerships', () => {
-  it('shows the page title', async () => {
-    const res = await page('/freestyle/partnerships');
-    expect(res.text).toContain('Freestyle Partnerships');
-  });
-
   it('shows partnership with both partner names', async () => {
     const res = await page('/freestyle/partnerships');
     expect(res.status).toBe(200);
@@ -536,19 +529,13 @@ describe('GET /freestyle/partnerships', () => {
     expect(res.text).toContain(`/history/${PERSON_B}`);
   });
 
-  it('shows appearances count', async () => {
+  // Defect caught: a pair's appearance count drifts from its results. Seeded:
+  // Vera and Tom entered two doubles events together.
+  it('shows the pair\'s appearance count from the results', async () => {
     const res = await page('/freestyle/partnerships');
-    expect(res.text).toContain('Appearances');
-  });
-
-  it('shows data note', async () => {
-    const res = await page('/freestyle/partnerships');
-    expect(res.text).toContain('Freestyle doubles and team routines only');
-  });
-
-  it('shows All Partnerships section', async () => {
-    const res = await page('/freestyle/partnerships');
-    expect(res.text).toContain('All Partnerships');
+    expect(res.text).toMatch(new RegExp(
+      `href="/history/${PERSON_A}">Vera Champion</a> / <a href="/history/${PERSON_B}">Tom Runner</a></td>\\s*<td class="col-num">2</td>`,
+    ));
   });
 
   // Defect caught: the page repeats the same pairs in short highlight tables

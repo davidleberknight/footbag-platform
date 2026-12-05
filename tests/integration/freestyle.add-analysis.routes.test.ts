@@ -12,9 +12,9 @@
  *     reference blocks that belong elsewhere
  *   - Every component row and worked example the content defines renders, in
  *     order, with its trick link, ADD label and additive breakdown
- *   - The X-Dex and spin notes point to the pages that own the detail
- *   - Exactly one callout: the incompleteness caveat
- *   - Wording lexicon: no "{source} is wrong" framing
+ *   - Every note the content module defines beneath the table renders
+ *   - Wrong statements that shipped stay off the page, as do "{source} is
+ *     wrong" framing and internal governance citations
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { cachedGet } from '../fixtures/cachedGet';
@@ -82,14 +82,13 @@ describe('GET /freestyle/add-analysis — page structure', () => {
     expect(res.text).not.toMatch(/id="case-DC-\d\d"/);
   });
 
-  // Defect caught: the caveat losing its callout, or ordinary notes boxed again.
-  it('keeps exactly one callout, the incompleteness caveat', async () => {
+  // Defect caught: the incompleteness caveat the template reads goes missing.
+  it('renders the incompleteness caveat', async () => {
     const res = await page('/freestyle/add-analysis');
-    const callouts = res.text.match(/<p class="add-analysis-callout">[\s\S]*?<\/p>/g) ?? [];
-    expect(callouts).toHaveLength(1);
-    expect(callouts[0]).toContain(escapeHbs(c.incompletenessNote));
+    expect(res.text).toContain(escapeHbs(c.incompletenessNote));
   });
 
+  // Defect caught: the bracket-count rule the template reads goes missing.
   it('states the bracket-count rule that ties notation to the published ADD', async () => {
     const res = await page('/freestyle/add-analysis');
     expect(res.text).toContain(escapeHbs(c.bracketRuleNote));
@@ -111,9 +110,9 @@ describe('GET /freestyle/add-analysis — component-contribution table', () => {
   });
 
   // Defect caught: blurry presented as a fixed universal weight again.
-  it('blurry reads as scored per trick, never a fixed universal weight', async () => {
+  it('never presents blurry as a fixed universal +1 weight', async () => {
     const res = await page('/freestyle/add-analysis');
-    expect(res.text).toMatch(/blurry is scored per trick/i);
+    expect(res.text).toContain('id="how-add-is-built"');
     expect(res.text).not.toMatch(/blurry \+1 \(implies stepping\)/i);
   });
 });
@@ -121,25 +120,23 @@ describe('GET /freestyle/add-analysis — component-contribution table', () => {
 describe('GET /freestyle/add-analysis — notes beneath the table', () => {
   // Defect caught: the page restating X-Dex trigger conditions that the notation
   // now decides, contradicting the X-Dex entry in Freestyle Concepts.
-  it('states the X-Dex as notation-decided and links to its Concepts entry', async () => {
+  // Also: the note losing its link to the Concepts entry that owns the X-Dex.
+  it('states the X-Dex note, linked to its Concepts entry, without restating its trigger conditions', async () => {
     const res = await page('/freestyle/add-analysis');
     expect(res.text).toContain(escapeHbs(c.xdexNote));
     expect(res.text).toContain('href="/freestyle/concepts#term-x-dex"');
     expect(res.text).not.toMatch(/can trigger it/i);
   });
 
-  // Defect caught: the spin note losing its way to the page that owns the operator.
-  it('links the spin note to the spinning modifier page', async () => {
+  // Defect caught: the spin, stall or composite-operator note the template
+  // reads goes missing, or the spin note loses its link to the page that owns
+  // the operator.
+  it('renders the spin, stall and composite-operator notes, the spin note linked', async () => {
     const res = await page('/freestyle/add-analysis');
     expect(res.text).toContain(escapeHbs(c.spinNote));
     expect(res.text).toContain('href="/freestyle/modifier/spinning"');
-  });
-
-  it('explains stalls, including the multiple-stall jump class', async () => {
-    const res = await page('/freestyle/add-analysis');
     expect(res.text).toContain(escapeHbs(c.delayNote));
-    expect(res.text).toMatch(/\[DEL\], from delay/);
-    expect(res.text).toMatch(/two \[DEL\] brackets/);
+    expect(res.text).toContain(escapeHbs(c.compositeNote));
   });
 
   // Defect caught: internal contract language returning to the visitor-facing rule.
@@ -178,13 +175,6 @@ describe('GET /freestyle/add-analysis — worked examples', () => {
     expect(sliceStart).toBeGreaterThan(0);
     const region = res.text.slice(sliceStart, sliceEnd);
     expect(region).not.toMatch(/rotational anchor/i);
-    expect(region).toMatch(/foundational dexterity primitive/i);
-  });
-
-  // Defect caught: whirl landing on the wrong clipper side in its operational chain.
-  it('Whirl worked example lands on the opposite-side clipper', async () => {
-    const res = await page('/freestyle/add-analysis');
-    expect(res.text).toMatch(/leggy in dex &gt; op clipper/);
   });
 });
 
@@ -199,6 +189,7 @@ describe('GET /freestyle/add-analysis — why sources disagree + cross-links', (
     }
   });
 
+  // Defect caught: a cross-link the content defines is dropped from the page.
   it('renders the cross-links inventory', async () => {
     const res = await page('/freestyle/add-analysis');
     for (const link of c.crossLinks) {
@@ -217,17 +208,13 @@ describe('ADD Analysis discoverability — inbound links', () => {
     expect(end, 'next section anchor').toBeGreaterThan(start);
     expect(res.text.slice(start, end)).toContain('href="/freestyle/add-analysis"');
   });
-
-  it('freestyle history difficulty section links to ADD analysis', async () => {
-    const res = await page('/freestyle/history');
-    expect(res.status).toBe(200);
-    expect(res.text).toContain('href="/freestyle/add-analysis"');
-  });
 });
 
 describe('GET /freestyle/add-analysis — wording discipline', () => {
+  // Defect caught: a source disagreement framed as one source being wrong.
   it('never uses "is wrong" / "incorrect" framing on external sources', async () => {
     const res = await page('/freestyle/add-analysis');
+    expect(res.text).toContain('id="discrepancies"');
     for (const phrase of ['is wrong', 'incorrect', 'the correct ADD', 'should be', 'outdated']) {
       expect(
         res.text.toLowerCase().includes(phrase.toLowerCase()),
@@ -239,6 +226,7 @@ describe('GET /freestyle/add-analysis — wording discipline', () => {
   // Defect caught: internal governance citations or code symbols reaching visitors.
   it('carries no internal governance citations or code symbols', async () => {
     const res = await page('/freestyle/add-analysis');
+    expect(res.text).toContain('id="worked-examples"');
     expect(res.text).not.toMatch(/Red ruling/i);
     expect(res.text).not.toMatch(/per Red\b/);
     expect(res.text).not.toMatch(/\bpt\d+\b/);

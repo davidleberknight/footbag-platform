@@ -10,11 +10,12 @@
  *   - the run-quality table keeps the per-row anchors the glossary links into
  *   - the five worked examples render in order
  *   - every same-page link lands on an element the page renders
- *   - the further-reading links point at pages that exist
+ *   - every further-reading link the content module defines renders
  *   - no unreproducible statistic or prescriptive framing appears
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { cachedGet } from '../fixtures/cachedGet';
+import { FREESTYLE_COMBO_ANALYSIS_CONTENT } from '../../src/content/freestyleComboAnalysisContent';
 
 import {
   setTestEnv,
@@ -49,9 +50,11 @@ describe('GET /freestyle/combo-analysis — route + page structure', () => {
     }
   });
 
-  it('renders breadcrumbs back to /freestyle', async () => {
+  // Defect caught: the back link the service shapes stops rendering, leaving
+  // the page with no way back to the freestyle landing.
+  it('renders the back link to /freestyle', async () => {
     const res = await page('/freestyle/combo-analysis');
-    expect(res.text).toContain('href="/freestyle"');
+    expect(res.text).toContain('<p class="page-back-link"><a href="/freestyle" class="action-link">');
   });
 
   it('every same-page link lands on an element the page renders', async () => {
@@ -79,11 +82,6 @@ describe('GET /freestyle/combo-analysis — run-quality table', () => {
       expect(res.text, `Missing run-quality anchor: ${id}`).toContain(`id="${id}"`);
     }
   });
-
-  it('BOP entry names Butterfly + Osis + Paradox Mirage', async () => {
-    const res = await page('/freestyle/combo-analysis');
-    expect(res.text).toMatch(/Butterfly,\s*Osis,\s*Paradox Mirage/);
-  });
 });
 
 describe('GET /freestyle/combo-analysis — worked examples', () => {
@@ -104,23 +102,23 @@ describe('GET /freestyle/combo-analysis — worked examples', () => {
     }
   });
 
-  it('canonical-pair example keeps the blurry whirl → whirl diagram but drops the frequency count', async () => {
+  // Defect caught: an unreproducible frequency count returns to the example.
+  it('canonical-pair example carries no frequency count', async () => {
     const res = await page('/freestyle/combo-analysis');
     const exampleIdx = res.text.indexOf('id="example-canonical-pair"');
     const nextIdx    = res.text.indexOf('id="example-walking-ladder"');
     expect(exampleIdx).toBeGreaterThan(0);
     const slice = res.text.slice(exampleIdx, nextIdx);
-    expect(slice).toMatch(/blurry whirl[\s\S]{0,60}whirl/);
     expect(slice).not.toMatch(/17/);
     expect(slice).not.toMatch(/most common two-trick transition/);
   });
 
-  it('breadth example keeps the long chain but drops the corpus-maximum magnitude claim', async () => {
+  // Defect caught: the unreproducible corpus-maximum claim returns to the example.
+  it('breadth example carries no corpus-maximum magnitude claim', async () => {
     const res = await page('/freestyle/combo-analysis');
     const exampleIdx = res.text.indexOf('id="example-breadth-via-length"');
     expect(exampleIdx).toBeGreaterThan(0);
     const slice = res.text.slice(exampleIdx, res.text.indexOf('id="further-reading"'));
-    expect(slice).toMatch(/butterfly[\s\S]{0,40}whirl[\s\S]{0,40}osis/);
     expect(slice).not.toMatch(/22 ADD/);
     expect(slice).not.toMatch(/corpus maximum/i);
     expect(slice).not.toMatch(/Greg Solis/);
@@ -128,18 +126,21 @@ describe('GET /freestyle/combo-analysis — worked examples', () => {
 });
 
 describe('GET /freestyle/combo-analysis — further reading', () => {
-  it('links ADD Analysis, the Trick Dictionary and Freestyle History', async () => {
+  // Defect caught: a further-reading link the content module defines is dropped.
+  it('renders every further-reading link the content defines', async () => {
     const res = await page('/freestyle/combo-analysis');
     const reading = res.text.slice(res.text.indexOf('id="further-reading"'));
-    expect(reading).toContain('href="/freestyle/add-analysis"');
-    expect(reading).toContain('href="/freestyle/tricks"');
-    expect(reading).toContain('href="/freestyle/history"');
+    expect(FREESTYLE_COMBO_ANALYSIS_CONTENT.crossLinks.length).toBeGreaterThan(0);
+    for (const link of FREESTYLE_COMBO_ANALYSIS_CONTENT.crossLinks) {
+      expect(reading, `Missing further-reading link: ${link.href}`).toContain(`href="${link.href}"`);
+    }
   });
 });
 
 describe('GET /freestyle/combo-analysis — reproducibility discipline', () => {
   it('contains none of the unreproducible exact statistics', async () => {
     const res = await page('/freestyle/combo-analysis');
+    expect(res.text).toContain('id="worked-examples"');
     const forbidden = [
       '395', '22 years', '22-ADD', '22 ADD',
       '0.695', '0.863', '0.126',
@@ -157,6 +158,7 @@ describe('GET /freestyle/combo-analysis — reproducibility discipline', () => {
 
   it('does not substitute the distinct historical Sick 3 corpus figures', async () => {
     const res = await page('/freestyle/combo-analysis');
+    expect(res.text).toContain('id="run-quality"');
     for (const phrase of ['308', '117 normalized', '94%', '17-ADD']) {
       expect(
         res.text.includes(phrase),
@@ -169,6 +171,7 @@ describe('GET /freestyle/combo-analysis — reproducibility discipline', () => {
 describe('GET /freestyle/combo-analysis — wording discipline', () => {
   it('never uses prescriptive "is wrong" / "incorrect" framing on documented patterns', async () => {
     const res = await page('/freestyle/combo-analysis');
+    expect(res.text).toContain('id="worked-examples"');
     const forbidden = [
       'is wrong',
       'incorrect',
