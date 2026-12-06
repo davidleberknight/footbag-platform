@@ -1980,6 +1980,28 @@ for _ev in events:
 print(f"  S-18: 1985_mountainregion renamed: {_s18_count}")
 print(f"  S-19: 1985_western_national_chicago renamed: {_s19_count}")
 
+# S-19b: the 2024 to 2026 Czech championships carry the organiser's typo
+#   "champioships" in their source titles. Only the displayed name changes: the
+#   event keys, and the hashtags and addresses built from them, are permanent.
+_CZECH_CHAMPIONSHIP_TITLES = {
+    "2024_czech_champioships": "Czech Footbag Championships 2024",
+    "2025_czech_champioships": "Czech Footbag Championships 2025",
+    "2026_czech_champioships": "Czech Footbag Championships 2026",
+}
+_s19b_count = 0
+for _ev in events:
+    _title = _CZECH_CHAMPIONSHIP_TITLES.get(_ev["event_key"])
+    if _title is not None:
+        _ev["event_name"] = _title
+        _s19b_count += 1
+if _s19b_count != len(_CZECH_CHAMPIONSHIP_TITLES):
+    raise SystemExit(
+        f"S-19b: retitled {_s19b_count} Czech championships, expected "
+        f"{len(_CZECH_CHAMPIONSHIP_TITLES)}; an event key changed upstream, so update "
+        "_CZECH_CHAMPIONSHIP_TITLES in pipeline/05p5_remediate_canonical.py"
+    )
+print(f"  S-19b: Czech championships retitled: {_s19b_count}")
+
 # S-20 and S-21: the two removals from overrides/andy_linder_corrections.yaml that
 # this block had not yet carried across.
 #

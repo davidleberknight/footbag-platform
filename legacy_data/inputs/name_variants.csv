@@ -172,7 +172,7 @@ Jimmy Caveney,Jim Caveney,high,display_name
 Jimmy Caveny,Jim Caveney,high,display_name
 Jim Toes Fitzgerald,Jim Fitzgerald,high,alias
 Jimi Kyytsonen,Jimi Kyytsönen,high,manual
-Jiøi Pavlas,Jiøí Pavlas,high,manual
+Jiri Pavlas,Jiří Pavlas,high,manual
 J.J. Jones,JJ Jones,high,alias
 Jocelyn Sandoval Dallas,Jocelyn Sandoval,high,alias
 Jody Welch,Jody Badger Welch,high,alias
@@ -259,8 +259,7 @@ Marton Varga,Márton Varga,high,manual
 Nelson Jimenez,Nelson Jiménez,high,manual
 Nikolle Valentina Florez Mora,Nikolle Valentina Flórez Mora,high,manual
 Noemie Verdon,Noémie Verdon,high,manual
-Olda Platenik,Olda Pláteník,high,manual
-Oldøich Platenik,Oldøich Pláteník,high,manual
+Oldrich Platenik,Oldřich Pláteník,high,manual
 Olivier Zitoun Baillon,Olivier Baillon,high,alias
 Olli Karki,Olli Kärki,high,manual
 Oledzka Gosia,Olędzka Gosia,high,manual
@@ -277,8 +276,7 @@ Paul Kronjager,Paul Kronjäger,high,manual
 Paulina Brzezinska,Paulina Brzezińska,high,manual
 Paweł Koson,Paweł Kosoń,high,manual
 Paweł Ptaszynski,Paweł Ptaszyński,high,manual
-Petr Fucik,Petr Fuèík,high,display_name
-Petr Fueik,Petr Fuèík,high,manual
+Petr Fucik,Petr Fučík,high,display_name
 Petr Heralecky,Petr Heralecký,high,manual
 Petri Sievanen,Petri Sievänen,high,manual
 Petteri Petainen,Petteri Petäinen,high,manual
@@ -342,7 +340,6 @@ Theodore J Fritsch,Theodore Fritsch,high,alias
 Thomas Förster,Thomas Forster,high,display_name
 Thomas Forsterson,Thomas Försterson,high,manual
 Thomas tomtom Jouan,Thomas Jouan,high,alias
-Thomas Koneeny,Thomas Koneèný,high,manual
 Thorsten Schafer,Thorsten Schäfer,high,manual
 Thorsten Sulbeck,Thorsten Sülbeck,high,manual
 Theo Batiste,Théo Batiste,high,manual
@@ -352,8 +349,10 @@ Tobias Wohrer,Tobias Wöhrer,high,manual
 Tomasz Wrobel,Tomasz Wróbel,high,manual
 Tommi Tera,Tommi Terä,high,manual
 Tompos Zoltan,Tompos Zoltán,high,manual
-Tomas Danik,Tomás Danìk,high,manual
+Tomas Danek,Tomáš Daněk,high,manual
+Tomas Konecny,Tomáš Konečný,high,manual
 Tomas Mirovsky,Tomáš Mirovský,high,manual
+Tomas Tucek,Tomáš Tuček,high,manual
 Toni Paakkonen,Toni Pääkkönen,high,bap
 Anthony Tony Ritz,Tony Ritz,high,alias
 Torsten Kunzel,Torsten Künzel,high,manual
@@ -369,7 +368,7 @@ Vesa Hytonen,Vesa Hytönen,high,manual
 Viktor Kratochvil,Viktor Kratochvíl,high,manual
 V Bradley,Vincent Bradley,high,display_name
 Vince Bradley,Vincent Bradley,high,display_name
-Vojtich Kruta,Vojtìch Krùta,high,manual
+Vojtech Kruta,Vojtěch Krůta,high,manual
 Vaska Kouda,Váška Kouda,high,manual
 Wilder Gonzalez,Wilder González,high,manual
 Wojciech Chester Jamski,Wojciech Jamski,high,alias
@@ -379,3 +378,4 @@ Alvaro Garcia,Álvaro García,high,manual
 Alvaro Zamora,Álvaro Zamora,high,manual
 Emilien Gendron,Émilien Gendron,high,manual
 Eric Cote,Éric Côté,high,manual
+Stepan Klimek,Štěpán Klimek,high,manual
