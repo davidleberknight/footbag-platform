@@ -336,7 +336,7 @@ const BUG_FORM_BUDGET = {
 const BUG_FORM_TITLE_CHARS = 80;
 // The development tracker's bug-report form. It is the same form in every
 // environment, so it is fixed here rather than configured per host.
-export const BUG_REPORT_NEW_ISSUE_URL = 'https://github.com/davidleberknight/footbag-dev-tester/issues/new';
+export const DEV_TRACKER_NEW_ISSUE_URL = 'https://github.com/davidleberknight/footbag-dev-tester/issues/new';
 // What stands in for the reporting member wherever their own name, address,
 // profile slug or id appears in what is prefilled.
 const BUG_FORM_MEMBER_PLACEHOLDER = '[member]';
@@ -386,7 +386,7 @@ function bugReportFormHref(
   fields: ProblemReportFields,
   member: { id: string; slug: string | null; displayName: string | null; email: string | null },
 ): string {
-  const base = BUG_REPORT_NEW_ISSUE_URL;
+  const base = DEV_TRACKER_NEW_ISSUE_URL;
   // Longest first, so a slug that contains the display name is replaced whole.
   const terms = [member.email, member.id, member.slug, member.displayName]
     .filter((t): t is string => typeof t === 'string' && t.trim().length >= 3)
