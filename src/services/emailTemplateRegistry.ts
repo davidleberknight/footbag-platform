@@ -216,6 +216,7 @@ export const TEMPLATE_VARIANTS = {
   work_queue_topic_route_disabled: v('internal',     ['areaLabel']),
   media_report_outcome_reporter:   v('confidential', ['decisionSentence']),
   media_report_received_reporter:  v('confidential', []),
+  website_problem_report_received: v('confidential', ['memberName']),
   admin_queue_stale_escalation:    v('internal',     ['taskLabel', 'kindLabel', 'agePhrase', 'itemUrl']),
 } satisfies Record<string, VariantDef>;
 
@@ -790,6 +791,12 @@ const SHAPERS = {
   media_report_received_reporter: (_p: Empty): ShapedEmail => ({
     variant: 'media_report_received_reporter',
     merge: {},
+  }),
+  // The receipt a member is owed when they report a website problem, so they
+  // know it reached a person. It does not echo the report back.
+  website_problem_report_received: (p: { memberName: string }): ShapedEmail => ({
+    variant: 'website_problem_report_received',
+    merge: { memberName: p.memberName },
   }),
   admin_queue_stale_escalation: (p: {
     taskLabel: string;

@@ -665,6 +665,26 @@ resource "aws_cloudfront_response_headers_policy" "archive_noindex" {
   }
 }
 
+# Members-only archive content reaches the browser marked private, no-store, the
+# same rule the main site's signed-in pages follow, because it is the same class
+# of members-only data. no-store, not no-cache: a member who signs out on a shared
+# machine must not be able to bring archive pages back from the browser's cache
+# or with Back, and a page restored by Back ignores no-cache. A response headers
+# policy reaches the viewer only, so the year-long edge cache above is unchanged.
+resource "aws_cloudfront_response_headers_policy" "archive_private" {
+  count   = var.enable_archive ? 1 : 0
+  name    = "${local.prefix}-archive-private"
+  comment = "Stops browsers storing members-only archive content"
+
+  custom_headers_config {
+    items {
+      header   = "Cache-Control"
+      value    = "private, no-store"
+      override = true
+    }
+  }
+}
+
 # ── Gate pages ───────────────────────────────────────────────────────────────
 # Terraform places these rather than the content publisher, because the stack has
 # to prove its refusal behaviour end to end on an empty distribution, before any
@@ -888,8 +908,9 @@ resource "aws_cloudfront_distribution" "archive" {
     cached_methods         = ["GET", "HEAD"]
     compress               = true
 
-    cache_policy_id    = aws_cloudfront_cache_policy.archive_content[0].id
-    trusted_key_groups = var.archive_require_signed_cookies ? [aws_cloudfront_key_group.archive[0].id] : []
+    cache_policy_id            = aws_cloudfront_cache_policy.archive_content[0].id
+    response_headers_policy_id = aws_cloudfront_response_headers_policy.archive_private[0].id
+    trusted_key_groups         = var.archive_require_signed_cookies ? [aws_cloudfront_key_group.archive[0].id] : []
 
     function_association {
       event_type   = "viewer-request"

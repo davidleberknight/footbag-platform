@@ -150,7 +150,7 @@ export async function buildRealClaimJourney(legacyMemberId: string): Promise<Bui
     email, PASSWORD, PASSWORD,
     realName.split(/\s+/).slice(0, -1).join(' '),
     realName.split(/\s+/).slice(-1)[0] ?? '',
-    realName, '127.0.0.1',
+    realName, '127.0.0.1', true,
   );
 
   // 2. Recover the verify link from the stub-SES outbox, draining it first.

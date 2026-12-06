@@ -180,6 +180,7 @@ describe('persona journeys', () => {
     await memberDisciplineService.recordDecision(id('admin_t2'), id('discipline_target'), {
       decidedBy: 'IFPA board (test)', outcome: 'expelled', noticeDate: day(-30), hearingDate: day(-20),
       decisionDate: day(-10), suspendedUntil: '', reason: 'Expelled as a tester would.',
+      noticeReasons: 'The reasons the notice gave.', memberResponse: '',
     });
     expect(one<{ n: number }>(
       `SELECT COUNT(*) AS n FROM barred_email_hashes WHERE email_hash = ?`, hash('discipline_target@personas.test'),

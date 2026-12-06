@@ -18,7 +18,7 @@ const { dbPath } = setTestEnv('3421');
 let createApp: Awaited<ReturnType<typeof importApp>>;
 
 function register(body: Record<string, string>) {
-  return originRequest(createApp()).post('/register').send(body);
+  return originRequest(createApp()).post('/register').send({ bylaws_agreed: '1', ...body });
 }
 
 function slugForEmail(email: string): string | undefined {

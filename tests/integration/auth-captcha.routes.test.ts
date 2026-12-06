@@ -60,6 +60,7 @@ describe('captcha gate on registration', () => {
         confirmPassword: 'sufficiently-long-pw',
         displayName: 'Reg Captcha',
         slug: 'reg_captcha',
+        bylaws_agreed: '1',
         'cf-turnstile-response': STUB_CAPTCHA_FAIL_TOKEN,
       });
 
@@ -238,6 +239,7 @@ describe('captcha gate when the verifier cannot answer', () => {
           slug: `outage_reg_${run}`,
           email: `outage-reg-${run}@example.com`,
           password: 'sufficiently-long-pw', confirmPassword: 'sufficiently-long-pw',
+          bylaws_agreed: '1',
         },
       },
       { path: '/verify/resend', body: { email } },

@@ -17,6 +17,7 @@ import { memberMediaUploadController } from '../controllers/memberMediaUploadCon
 import { memberMediaEditController } from '../controllers/memberMediaEditController';
 import { claimController } from '../controllers/claimController';
 import { contactRequestController } from '../controllers/contactRequestController';
+import { problemReportController } from '../controllers/problemReportController';
 import { memberQuestionController } from '../controllers/memberQuestionController';
 import { authController } from '../controllers/authController';
 import { memberOnboardingController } from '../controllers/memberOnboardingController';
@@ -297,6 +298,11 @@ publicRouter.post('/members/:memberKey/email-preferences', requireMember, emailP
 publicRouter.post('/members/:memberKey/email-preferences/recover', requireMember, emailPreferenceController.postRecover);
 publicRouter.get('/members/:memberKey/contact-admin',  requireMember, contactRequestController.getForm);
 publicRouter.post('/members/:memberKey/contact-admin', requireMember, contactRequestController.postSubmit);
+// A member's report of a website problem. Not member-keyed: every page's footer
+// links here, signed in or not, and a signed-out visitor is sent to log in and
+// brought back to the form.
+publicRouter.get('/report-problem',  requireMember, problemReportController.getForm);
+publicRouter.post('/report-problem', requireMember, problemReportController.postSubmit);
 // The other direction: questions an administrator has put to this member.
 publicRouter.get('/members/:memberKey/questions', requireMember, memberQuestionController.index);
 publicRouter.post('/members/:memberKey/questions/:messageId/answer',

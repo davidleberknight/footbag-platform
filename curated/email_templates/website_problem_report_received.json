@@ -1,0 +1,7 @@
+{
+  "templateKey": "website_problem_report_received",
+  "subjectTemplate": "We received your Footbag.org problem report",
+  "bodyTemplate": "Hi {memberName},\n\nThank you for reporting a problem with Footbag.org. Your report has reached IFPA's volunteer administrators, who will look into it. If they need more detail, they will contact you by email.\n\nInternational Footbag Players Association",
+  "piiClassification": "confidential",
+  "isEnabled": true
+}

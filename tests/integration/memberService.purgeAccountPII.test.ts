@@ -385,6 +385,17 @@ describe('memberService.purgeAccountPII', () => {
     identityAccessService.submitLinkHelpRequest('purge-queue', {
       statement: 'I believe record HP-x is mine.',
     });
+    // A website problem report holds the member's own words and their
+    // browser's description of itself, both in the row's free text.
+    const { adminWorkQueueService } = await import('../../src/services/adminWorkQueueService');
+    adminWorkQueueService.submitProblemReport({
+      reportingMemberId: 'purge-queue',
+      summary:      'My profile page will not save, Dana Example here.',
+      pageUrl:      'https://example.invalid/members/purge-queue/edit',
+      errorMessage: 'Something went wrong',
+      steps:        '',
+      userAgent:    'PurgeProbeBrowser/1.0',
+    });
 
     expect((await memberService.purgeAccountPII('purge-queue')).status).toBe('purged');
 
@@ -393,7 +404,8 @@ describe('memberService.purgeAccountPII', () => {
       "SELECT task_type, reason_text, detail_text FROM work_queue_items WHERE entity_id = 'purge-queue'",
     ).all() as Array<{ task_type: string; reason_text: string | null; detail_text: string | null }>;
     d.close();
-    expect(rows.length).toBeGreaterThanOrEqual(2);
+    expect(rows.map((r) => r.task_type)).toContain('website_problem_report');
+    expect(rows.length).toBeGreaterThanOrEqual(3);
     for (const row of rows) {
       expect(row.reason_text, row.task_type).toBe('(removed on account erasure)');
       expect(row.detail_text, row.task_type).toBeNull();

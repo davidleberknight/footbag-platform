@@ -175,6 +175,7 @@ describe('Register form re-render — XSS payloads escape on validation error', 
           email: 'newbie@example.com',
           password: 'ValidPass1!',
           confirmPassword: 'mismatch',
+          bylaws_agreed: '1',
         });
       expect(res.status).toBeLessThan(500);
       for (const fragment of EXECUTABLE_FRAGMENTS) {

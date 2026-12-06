@@ -58,6 +58,7 @@ import {
   insertGalleryCriterionTag,
   insertGalleryExcludeTag,
   insertGalleryExternalLink,
+  insertMembershipDisciplineDecision,
 } from '../fixtures/factories';
 
 const { dbPath } = setTestEnv('4185');
@@ -484,6 +485,33 @@ describe('what other people recorded about the member', () => {
     expect(doc.membership.activePlayerHistory.map((r: { reason_text: string }) => r.reason_text)).toEqual(['ap-reason-mine']);
     expect(doc.membership.vouchesReceived.map((r: { reason_text: string }) => r.reason_text)).toEqual(['vouch-for-me']);
     expectNoneOf(res.text, ['tier-reason-theirs', 'ap-reason-theirs', 'vouch-i-gave', other, admin, 'actor_member_id', 'voucher_member_id']);
+  });
+
+  // Defect caught: the member's copy leaves out when they agreed to the
+  // bylaws, or the board's decision about them without the reasons the notice
+  // gave and the response they sent; or it names who decided.
+  it('carries the bylaws agreement and the board decisions with the notice reasons and the response', async () => {
+    const slug = 'exp_discipline';
+    const agreedAt = '2026-03-04T05:06:07.000Z';
+    const id = withDb((db) => {
+      const memberId = insertMember(db, {
+        slug, display_name: slug, login_email: `${slug}@example.com`, bylaws_agreed_at: agreedAt,
+      });
+      completeOnboarding(db, memberId);
+      insertMembershipDisciplineDecision(db, {
+        member_id: memberId, notice_reasons: 'reasons-in-my-notice', member_response: 'my-reply-to-the-board',
+      });
+      return memberId;
+    });
+
+    const res = await download(slug, id);
+    const doc = JSON.parse(res.text);
+
+    expect(doc.member.bylaws_agreed_at).toBe(agreedAt);
+    expect(doc.membership.disciplineDecisions).toMatchObject([
+      { notice_reasons: 'reasons-in-my-notice', member_response: 'my-reply-to-the-board' },
+    ]);
+    expectNoneOf(res.text, ['decided_by']);
   });
 
   // Defect caught: the member's organizer roles are missing, or another

@@ -102,7 +102,7 @@ const FORMS: FormCase[] = [
     name: 'registration',
     path: () => '/register',
     field: 'email',
-    rest: () => ({ givenNames: 'Shape', familyName: 'Visitor', displayName: 'Shape Visitor', password: 'VisitorPass!1', confirmPassword: 'VisitorPass!1' }),
+    rest: () => ({ givenNames: 'Shape', familyName: 'Visitor', displayName: 'Shape Visitor', password: 'VisitorPass!1', confirmPassword: 'VisitorPass!1', bylaws_agreed: '1' }),
     formAction: () => '/register',
   },
   { name: 'verification resend', path: () => '/verify/resend', field: 'email', rest: () => ({}), formAction: () => '/verify/resend' },
@@ -323,7 +323,7 @@ describe('extra privileged fields posted with a real form are ignored', () => {
     const email = 'shape-overpost@example.com';
     const res = await request(app).post('/register').type('form').send({
       givenNames: 'Over', familyName: 'Post', displayName: 'Over Post', email,
-      password: 'OverPostPass!1', confirmPassword: 'OverPostPass!1',
+      password: 'OverPostPass!1', confirmPassword: 'OverPostPass!1', bylaws_agreed: '1',
       is_admin: '1', role: 'admin', tier: '3', id: MEMBER_ID, member_id: MEMBER_ID, email_verified_at: '2025-01-01T00:00:00.000Z',
     });
     expect(res.status).toBe(303);

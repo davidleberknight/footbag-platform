@@ -98,6 +98,9 @@ const CATALOG: CatalogEntry[] = [
   { template: 'media_report_received_reporter', services: ['mediaModerationService'], samples: [
     { params: {}, variant: 'media_report_received_reporter' },
   ] },
+  { template: 'website_problem_report_received', services: ['adminWorkQueueService'], samples: [
+    { params: { memberName: 'Pat Member' }, variant: 'website_problem_report_received' },
+  ] },
   { template: 'admin_queue_stale_escalation', services: ['workQueueService'], samples: [
     { params: { taskLabel: 'Task', kindLabel: 'Housekeeping', ageDays: 3, itemUrl: 'https://x/admin/work-queue/wq_1' }, variant: 'admin_queue_stale_escalation' },
   ] },

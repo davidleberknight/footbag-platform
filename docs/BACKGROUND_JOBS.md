@@ -567,6 +567,7 @@ Story: The system opens votes at their configured open_datetime so that voting b
 Success Criteria:
 
 - The job checks all votes in `draft` status with open_datetime <= now (UTC).
+- A `bylaws_amendment` vote stays in `draft` until 10 days after the date its proposed text was published on the site, even when its open_datetime has passed (A_Create_Vote).
 - For each such vote, the job transitions vote.status to `open` and writes eligibility snapshot rows to `vote_eligibility_snapshot` (same logic as A_Create_Vote).
 - The system sends notification to all eligible members that the vote is now open (if configured).
 - An admin-alerts email is sent for each automatically opened vote.

@@ -174,6 +174,7 @@ describe('POST /register — duplicate email is indistinguishable from a fresh r
         displayName: 'Fresh User',
         password: 'FreshPass1!',
         confirmPassword: 'FreshPass1!',
+        bylaws_agreed: '1',
       });
     expect(fresh.status).toBe(303);
     expect(fresh.headers.location).toBe('/register/check-email');
@@ -187,6 +188,7 @@ describe('POST /register — duplicate email is indistinguishable from a fresh r
         displayName: 'Another User',
         password: 'AnotherPass1!',
         confirmPassword: 'AnotherPass1!',
+        bylaws_agreed: '1',
       });
     // Same status and redirect as the fresh registration; the response must
     // never reveal that the email is already registered.

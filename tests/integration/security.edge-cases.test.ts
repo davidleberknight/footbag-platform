@@ -89,6 +89,7 @@ describe('Oversized payloads', () => {
         displayName: oversized,
         password: 'ValidPass1!',
         confirmPassword: 'ValidPass1!',
+        bylaws_agreed: '1',
       });
     expect(res.status).toBe(422);
     expect(res.text).toContain('Display name must be 70 characters or fewer');
@@ -113,6 +114,7 @@ describe('Oversized payloads', () => {
         displayName: 'Cara Toolong',
         password: 'ValidPass1!',
         confirmPassword: 'ValidPass1!',
+        bylaws_agreed: '1',
       });
     expect(res.status).toBe(422);
     expect(res.text).toContain('Given names must be 35 characters or fewer');
@@ -222,10 +224,12 @@ describe('Race conditions', () => {
       request(app).post('/register').type('form').send({
         email, givenNames: 'Race', familyName: 'One', displayName: 'Race One',
         password: 'ValidPass1!', confirmPassword: 'ValidPass1!',
+        bylaws_agreed: '1',
       }),
       request(app).post('/register').type('form').send({
         email, givenNames: 'Race', familyName: 'Two', displayName: 'Race Two',
         password: 'ValidPass1!', confirmPassword: 'ValidPass1!',
+        bylaws_agreed: '1',
       }),
     ]);
 

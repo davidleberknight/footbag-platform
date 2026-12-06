@@ -108,6 +108,7 @@ test('the registration form fills the display name and profile address from the 
   await registerPage.emailInput.fill(`e2e-def-${lettersOnly()}@example.com`);
   await registerPage.passwordInput.fill('short');
   await registerPage.confirmPasswordInput.fill('short');
+  await registerPage.bylawsCheckbox.check();
   await registerPage.submit();
   await expect(page).toHaveURL(/\/register$/);
   const message = await registerPage.passwordInput.evaluate((el: HTMLInputElement) => el.validationMessage);

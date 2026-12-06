@@ -38,7 +38,7 @@ function register(fields: Record<string, string>): Test {
   return request(createApp())
     .post('/register')
     .type('form')
-    .send({ password: 'securepass123', confirmPassword: 'securepass123', ...fields });
+    .send({ password: 'securepass123', confirmPassword: 'securepass123', bylaws_agreed: '1', ...fields });
 }
 
 beforeAll(async () => {

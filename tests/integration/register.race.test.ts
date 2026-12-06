@@ -71,6 +71,7 @@ describe('POST /register race against email UNIQUE constraint', () => {
           givenNames,
           familyName,
           displayName,
+          bylaws_agreed: '1',
         });
 
     const [resA, resB] = await Promise.all([
@@ -103,6 +104,7 @@ describe('POST /register race against slug UNIQUE constraint', () => {
           confirmPassword: 'TestPassword123!',
           givenNames: 'John', familyName: 'Slugrace',
           displayName: 'John Slugrace',
+          bylaws_agreed: '1',
         });
 
     const [resA, resB] = await Promise.all([

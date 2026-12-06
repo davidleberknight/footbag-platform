@@ -435,6 +435,8 @@ export interface AdminMemberRecordContent {
     hearingDate: string;
     decisionDate: string;
     suspendedUntil: string;
+    noticeReasons: string;
+    memberResponse: string;
   };
   /** The member's recorded board decisions, newest first. */
   decisions: Array<{ heading: string; facts: FactRow[] }>;
@@ -924,6 +926,8 @@ function cleanDecisionInput(input: DecisionInput): DecisionInput {
     ...input,
     decidedBy: cleanUserText(input.decidedBy, 'single_line', 'decided_by'),
     reason:    cleanUserText(input.reason, 'single_line', 'reason'),
+    noticeReasons:  cleanUserText(input.noticeReasons, 'multi_line', 'notice_reasons'),
+    memberResponse: cleanUserText(input.memberResponse, 'multi_line', 'member_response'),
   };
 }
 
@@ -1280,6 +1284,8 @@ export const adminMemberService = {
           hearingDate:    kept('discipline', 'hearing_date', ''),
           decisionDate:   kept('discipline', 'decision_date', ''),
           suspendedUntil: kept('discipline', 'suspended_until', ''),
+          noticeReasons:  kept('discipline', 'notice_reasons', ''),
+          memberResponse: kept('discipline', 'member_response', ''),
         },
         decisions: decisionRows.map((d) => ({
           heading: `${outcomeLabel({ outcome: d.outcome, suspendedUntil: d.suspended_until })}, decided ${dateOrDash(d.decision_date)}`,
@@ -1288,6 +1294,8 @@ export const adminMemberService = {
             { label: 'Notice given', value: dateOrDash(d.notice_date) },
             { label: 'Opportunity to be heard', value: dateOrDash(d.hearing_date) },
             { label: 'Reason', value: d.reason },
+            { label: 'Reasons given in the notice', value: d.notice_reasons },
+            { label: "The member's response", value: d.member_response ?? 'None received' },
             { label: 'Recorded', value: dateOrDash(d.created_at) },
           ],
         })),
@@ -1744,6 +1752,8 @@ export const adminMemberService = {
         { label: 'Notice given', before: '—', after: dateOrDash(d.noticeDate) },
         { label: 'Opportunity to be heard', before: '—', after: dateOrDash(d.hearingDate) },
         { label: 'Decision date', before: '—', after: dateOrDash(d.decisionDate) },
+        { label: 'Reasons given in the notice', before: '—', after: d.noticeReasons },
+        { label: "The member's response", before: '—', after: d.memberResponse ?? 'None received' },
       ],
       hasChanges:      true,
       noChangeMessage: null,
@@ -1760,6 +1770,8 @@ export const adminMemberService = {
         { name: 'decision_date',   value: d.decisionDate },
         { name: 'suspended_until', value: d.suspendedUntil ?? '' },
         { name: 'reason',          value: d.reason },
+        { name: 'notice_reasons',  value: d.noticeReasons },
+        { name: 'member_response', value: d.memberResponse ?? '' },
       ],
       confirmAction: `/admin/members/${row.id}/discipline/confirm`,
       confirmLabel:  'Yes, Record the Decision',

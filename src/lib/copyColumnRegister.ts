@@ -416,7 +416,8 @@ export const COPY_COLUMN_REGISTER: Readonly<Record<string, TableClassification>>
       'deletion_requested_at', 'deletion_grace_expires_at', 'personal_data_purged_at',
       'first_competition_year', 'show_competitive_results', 'show_first_competition_year',
       'show_gender', 'legacy_member_id', 'legacy_user_id', 'legacy_email', 'ifpa_join_date',
-      'birth_date', 'street_address', 'postal_code', 'legacy_is_admin', 'historical_person_id'],
+      'birth_date', 'street_address', 'postal_code', 'legacy_is_admin', 'historical_person_id',
+      'bylaws_agreed_at'],
     drop: {
       stripe_customer_id: STRIPE_ID,
     },
@@ -427,7 +428,8 @@ export const COPY_COLUMN_REGISTER: Readonly<Record<string, TableClassification>>
   },
   membership_discipline_decisions: {
     keep: ['id', 'created_at', 'created_by', 'member_id', 'decided_by', 'outcome', 'notice_date',
-      'hearing_date', 'decision_date', 'suspended_until', 'reason'],
+      'hearing_date', 'decision_date', 'suspended_until', 'reason', 'notice_reasons',
+      'member_response'],
   },
   name_variants: {
     keep: ['canonical_normalized', 'variant_normalized', 'source', 'created_at'],

@@ -50,6 +50,7 @@ const AUDIT_TOPIC_BY_PREFIX: ReadonlyArray<readonly [string, AuditTopic]> = [
   ['payment.', 'payments'],
   ['support.', 'membership'],
   ['support.help_request_', 'identity'],
+  ['support.problem_report_', 'system'],
   ['testkit.', 'system'],
   ['tier.', 'membership'],
   ['vote.', 'elections'],

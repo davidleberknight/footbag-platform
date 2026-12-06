@@ -31,6 +31,10 @@ export class RegisterPage {
     return this.page.locator('#confirmPassword');
   }
 
+  get bylawsCheckbox() {
+    return this.page.locator('input[type=checkbox][name="bylaws_agreed"]');
+  }
+
   get submitButton() {
     return this.page.getByRole('button', { name: /create account/i });
   }
@@ -46,6 +50,7 @@ export class RegisterPage {
     await this.emailInput.fill(opts.email);
     await this.passwordInput.fill(opts.password);
     await this.confirmPasswordInput.fill(opts.password);
+    await this.bylawsCheckbox.check();
   }
 
   async submit(): Promise<void> {

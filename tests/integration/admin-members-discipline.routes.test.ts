@@ -10,8 +10,10 @@
  * announcement waiting for approval, changes no tier, audits and emails the
  * member. An administrator's account, the platform's own and a deleted one are
  * refused. A board suspension cannot be lifted early and lifts by itself on its
- * end date. A decision is refused with less notice, or an expulsion with less
- * time after the hearing, than the bylaws give. An expulsion bars the address by
+ * end date. A suspension or expulsion is refused with less notice than the
+ * bylaws give, or with the opportunity to be heard more than 10 days after the
+ * notice. A decision keeps the reasons the notice gave and the member's
+ * response, and the audit row carries neither. An expulsion bars the address by
  * keyed hash, deletes the account and sends its own notice; that address then
  * gets the ordinary registration response and no account.
  */
@@ -122,9 +124,20 @@ function decision(id: string, o: Partial<Record<string, string>> = {}) {
     decision_date: isoDaysAgo(10).slice(0, 10),
     suspended_until: '',
     reason: 'Harassment at the 2026 worlds',
+    notice_reasons: 'Abusive messages to three members after the 2026 worlds.',
+    member_response: '',
     ...o,
   });
 }
+
+function decisionRows(id: string) {
+  return withDb((db) => db.prepare(
+    'SELECT notice_reasons, member_response FROM membership_discipline_decisions WHERE member_id = ?',
+  ).all(id) as Array<{ notice_reasons: string; member_response: string | null }>);
+}
+
+/** A date this many days before today, as the form posts it. */
+const daysAgo = (n: number) => isoDaysAgo(n).slice(0, 10);
 
 beforeAll(async () => {
   passwordHash = await hashTestPassword(PASSWORD);
@@ -304,15 +317,82 @@ describe("recording the board's decision", () => {
     expect(mailTemplates(m.id)).toContain('membership_discipline_suspended');
   });
 
-  // Defect caught: an expulsion takes effect too soon after the hearing.
-  it('refuses an expulsion decided less than 5 days after the hearing', async () => {
+  // Defect caught: a suspension or expulsion is carried out although the
+  // member's opportunity to be heard came later than 5 days before the notice
+  // period ended, so their response was not due when the bylaws say; or one
+  // inside that limit is refused.
+  it.each(['suspended', 'expelled'] as const)(
+    'refuses a %s whose opportunity to be heard is 11 days after notice, and accepts 10',
+    async (outcome) => {
+      const m = seedMember();
+      const until = outcome === 'suspended' ? isoDaysFromNow(30).slice(0, 10) : '';
+      const late = await decision(m.id, {
+        outcome, suspended_until: until,
+        notice_date: daysAgo(30), hearing_date: daysAgo(19), decision_date: daysAgo(10),
+      });
+      expect(late.status).toBe(422);
+      expect(decisionCount(m.id)).toBe(0);
+      expect(memberRow(m.id).restricted_at).toBeNull();
+
+      const inTime = await decision(m.id, {
+        outcome, suspended_until: until,
+        notice_date: daysAgo(30), hearing_date: daysAgo(20), decision_date: daysAgo(15),
+      });
+      expect(outcomeOf(inTime)).toBe(outcome === 'expelled' ? 'member_expelled' : 'discipline_recorded');
+      expect(decisionCount(m.id)).toBe(1);
+    },
+  );
+
+  // Defect caught: the decision is recorded without the reasons the notice
+  // gave, or with reasons or a response longer than the form allows.
+  it('refuses missing or over-long notice reasons and an over-long response, at the exact limits', async () => {
     const m = seedMember();
-    const res = await decision(m.id, {
-      outcome: 'expelled', hearing_date: isoDaysAgo(14).slice(0, 10), decision_date: isoDaysAgo(10).slice(0, 10),
-    });
-    expect(res.status).toBe(422);
-    expect(memberRow(m.id).deleted_at).toBeNull();
+    expect((await decision(m.id, { notice_reasons: '   ' })).status).toBe(422);
+    // Limits from the board's paper process: a notice's reasons run to a few
+    // paragraphs, a member's reply to a long letter.
+    expect((await decision(m.id, { notice_reasons: 'r'.repeat(2001) })).status).toBe(422);
+    expect((await decision(m.id, { member_response: 'w'.repeat(10001) })).status).toBe(422);
     expect(decisionCount(m.id)).toBe(0);
+
+    const atLimits = await decision(m.id, { notice_reasons: 'r'.repeat(2000), member_response: 'w'.repeat(10000) });
+    expect(outcomeOf(atLimits)).toBe('discipline_recorded');
+    expect(decisionRows(m.id)).toEqual([{ notice_reasons: 'r'.repeat(2000), member_response: 'w'.repeat(10000) }]);
+  });
+
+  // Defect caught: the confirmation drops the reasons or the response, so the
+  // decision the administrator confirms is refused or stored without them; a
+  // blank response is stored as an empty reply rather than none received; or
+  // the member's own words reach the audit log.
+  it('carries both through the confirmation, stores a blank response as none, and keeps both out of the audit row', async () => {
+    const m = seedMember();
+    // Pasted from a letter: two paragraphs, which the confirmation must keep.
+    const reasons = 'Abusive messages to three members.\n\nThreats made at the event.';
+    const preview = await post(`/admin/members/${m.id}/discipline`, {
+      decided_by: 'IFPA board', outcome: 'other_sanction',
+      notice_date: daysAgo(30), hearing_date: daysAgo(20), decision_date: daysAgo(10),
+      suspended_until: '', reason: 'Harassment', notice_reasons: reasons, member_response: '  ',
+    });
+    expect(preview.status).toBe(200);
+    expect(decisionCount(m.id)).toBe(0);
+
+    // Submit the confirmation exactly as rendered: its hidden fields.
+    const hidden: Record<string, string> = {};
+    for (const [, name, value] of preview.text.matchAll(/<input type="hidden" name="([a-z_]+)" value="([^"]*)"/g)) {
+      hidden[name] = value.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
+    }
+    expect(hidden.notice_reasons).toBe(reasons);
+    const confirmed = await post(`/admin/members/${m.id}/discipline/confirm`, hidden);
+    expect(outcomeOf(confirmed)).toBe('discipline_recorded');
+    expect(decisionRows(m.id)).toEqual([{ notice_reasons: reasons, member_response: null }]);
+
+    const withReply = seedMember();
+    const reply = 'I deny sending those messages.';
+    await decision(withReply.id, { member_response: reply });
+    expect(decisionRows(withReply.id)[0].member_response).toBe(reply);
+    const row = audits(withReply.id, 'member.discipline_recorded')[0];
+    const audited = `${row.reason_text} ${row.metadata_json}`;
+    expect(audited).not.toContain(reply);
+    expect(audited).not.toContain('Abusive messages to three members');
   });
 
   // Defect caught: once the board rules for a lesser outcome the account stays
@@ -325,6 +405,10 @@ describe("recording the board's decision", () => {
     expect(mailTemplates(m.id)).toContain('membership_discipline_other');
     await decision(m.id);
     expect(decisionCount(m.id)).toBe(1);
+    // A resubmission that adds the member's response is a new decision record,
+    // not a repeat of the first.
+    await decision(m.id, { member_response: 'A late reply.' });
+    expect(decisionCount(m.id)).toBe(2);
   });
 
   // Defect caught: an expelled member keeps the account, can register again
@@ -347,6 +431,7 @@ describe("recording the board's decision", () => {
     // account; a fresh address beside it gets an account.
     const register = (email: string) => request(createApp()).post('/register').type('form').send({
       givenNames: 'Come', familyName: 'Back', email, password: 'comeback-pass-1', confirmPassword: 'comeback-pass-1',
+      bylaws_agreed: '1',
     });
     const countFor = (email: string) => withDb((db) => (db.prepare(
       'SELECT COUNT(*) AS n FROM members WHERE login_email_normalized = ?',

@@ -1,0 +1,50 @@
+<div class="hero hero-sm">
+  <div>
+    <h1>{{page.title}}</h1>
+  </div>
+</div>
+
+<div class="wrapper">
+  <section>
+    {{> outcome-notice text=content.successMessage tone='ok'}}
+    {{> outcome-notice text=content.errorMessage tone='no'}}
+
+    <p>Please remember that Footbag.org is run entirely by volunteers. By submitting this form, you are asking someone to take time to investigate your problem. Please be courteous and provide as much detail as possible so we can reproduce and resolve the issue.</p>
+
+    <form method="POST" action="{{content.formAction}}" class="form-block">
+      <div class="form-field">
+        <label for="summary">Problem summary</label>
+        <textarea id="summary" name="summary" rows="5" maxlength="{{content.limits.summary}}" required>{{content.values.summary}}</textarea>
+        <small class="form-hint">In a few sentences of English, briefly summarize the problem. For example: "I'm having trouble adding my event to the event calendar. Every time I submit it, I receive an error."</small>
+      </div>
+
+      <div class="form-field">
+        <label for="page_url">Affected page URL</label>
+        <input type="text" id="page_url" name="page_url" maxlength="{{content.limits.pageUrl}}" value="{{content.values.pageUrl}}" />
+        <small class="form-hint">The full address of the page where the problem happened. You can change or clear it.</small>
+      </div>
+
+      <div class="form-field">
+        <label for="error_message">Error message</label>
+        <textarea id="error_message" name="error_message" rows="3" maxlength="{{content.limits.errorMessage}}">{{content.values.errorMessage}}</textarea>
+        <small class="form-hint">If you saw an error message, copy and paste it exactly.</small>
+      </div>
+
+      <div class="form-field">
+        <label for="steps">Steps to reproduce</label>
+        <textarea id="steps" name="steps" rows="6" maxlength="{{content.limits.steps}}">{{content.values.steps}}</textarea>
+        <small class="form-hint">Explain exactly what you were doing when the problem happened, step by step, so an administrator can make it happen again. Leave this blank if the problem cannot be repeated or only affects your account. If you are reporting for another member, include their name.</small>
+      </div>
+
+      {{#if content.confirmationEmail}}
+        <p>We will send a confirmation to {{content.confirmationEmail}}. If this address is wrong, <a href="{{content.profileEditHref}}">edit your profile</a>.</p>
+      {{/if}}
+
+      {{> volunteer-admin-notice}}
+
+      <div class="form-actions">
+        <button type="submit" class="btn btn-primary">Submit Problem Report</button>
+      </div>
+    </form>
+  </section>
+</div>

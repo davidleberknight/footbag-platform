@@ -48,6 +48,18 @@
       <p class="text-secondary">{{evidence.detailText}}</p>
     {{/if}}
 
+    {{! A website problem report: every field the member filled in, under its
+        label, kept as typed with its line breaks, and the browser's own
+        description of itself. }}
+    {{#if evidence.isProblemReport}}
+      <dl class="club-detail-meta" data-problem-report>
+        {{#each evidence.problemReport.fields}}
+          <dt>{{label}}</dt>
+          <dd class="broadcast-body">{{value}}</dd>
+        {{/each}}
+      </dl>
+    {{/if}}
+
     {{! A held announcement is shown exactly as the member wrote it, as plain
         text: the administrator approves those words or sends them back. }}
     {{#if evidence.isAnnouncement}}
@@ -269,7 +281,7 @@
           every item page reads and behaves the same way. }}
       {{#each actions}}
         {{#if this.isLink}}
-          <p><a href="{{this.href}}" class="{{this.buttonClass}}">{{this.label}}</a></p>
+          <p><a href="{{this.href}}" class="{{this.buttonClass}}"{{#if this.opensNewTab}} target="_blank" rel="noopener noreferrer"{{/if}}>{{this.label}}</a></p>
         {{else}}
           <form method="POST" action="{{this.actionPath}}" id="{{this.formId}}" class="form-block">
             <input type="hidden" name="kind" value="{{@root.content.state.kind}}" /><input type="hidden" name="topic" value="{{@root.content.state.topic}}" /><input type="hidden" name="unclaimed" value="{{@root.content.state.unclaimed}}" /><input type="hidden" name="page" value="{{@root.content.state.page}}" /><input type="hidden" name="from" value="item" />
@@ -284,6 +296,9 @@
                   <div class="form-field"><label><input type="radio" id="{{this.inputId}}" name="disputed_record" value="{{this.value}}" required /> {{this.label}}</label></div>
                 {{/each}}
               </fieldset>
+            {{/if}}
+            {{#if this.fixedDecision}}
+              <input type="hidden" name="decision_label" value="{{this.fixedDecision}}" />
             {{/if}}
             {{#if this.hasDecisions}}
               <div class="form-field">

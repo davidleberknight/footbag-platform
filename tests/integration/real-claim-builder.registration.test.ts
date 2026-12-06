@@ -42,6 +42,7 @@ describe('real-claim builder registration', () => {
       'Claimant',
       realName,
       '127.0.0.1',
+      true,
     );
     expect(result).toBeTruthy();
 

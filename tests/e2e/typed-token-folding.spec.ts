@@ -44,6 +44,11 @@ test('without JavaScript the folded URL is shown first, then created on resubmit
     await page.fill('#slug', `Zoë-Foldspec-${stamp}`);
     await page.fill('#password', 'securepass123');
     await page.fill('#confirmPassword', 'securepass123');
+    // Ticked from the keyboard, as a keyboard user would: with scripts off the
+    // pointer route waits on a stability check that never settles here.
+    await page.focus('input[type=checkbox][name="bylaws_agreed"]');
+    await page.keyboard.press('Space');
+    await expect(page.locator('input[type=checkbox][name="bylaws_agreed"]')).toBeChecked();
     await Promise.all([page.waitForLoadState('load'), page.press('#confirmPassword', 'Enter')]);
 
     await expect(page).toHaveURL(/\/register$/);

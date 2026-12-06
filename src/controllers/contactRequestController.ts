@@ -19,6 +19,8 @@ interface ContactAdminContent {
   memberKey: string;
   formAction: string;
   cancelHref: string;
+  /** The separate form for a fault on the website itself. */
+  reportProblemHref: string;
   categories: { value: string; label: string }[];
   prefilledCategory: string;
   prefilledMessage: string;
@@ -45,6 +47,7 @@ function buildViewModel(
       memberKey,
       formAction: `/members/${memberKey}/contact-admin`,
       cancelHref: `/members/${memberKey}/edit`,
+      reportProblemHref: '/report-problem',
       categories: CONTACT_CATEGORIES.map((c) => ({ value: c, label: CONTACT_CATEGORY_LABELS[c] })),
       prefilledCategory: opts.prefilledCategory ?? '',
       prefilledMessage:  opts.prefilledMessage  ?? '',

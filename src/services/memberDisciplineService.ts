@@ -31,7 +31,8 @@
  *   - A board suspension's restriction is the board's final decision, so an
  *     administrator cannot lift it; it lifts on its end date.
  *   - The decision's audit row names neither the login address nor who
- *     decided, which may be a person; both stay on the decision row.
+ *     decided, which may be a person, and carries neither the reasons the
+ *     notice gave nor the member's response; all stay on the decision row.
  *   - Each act's writes, audit row and notice are one transaction.
  *   - A resubmitted decision identical to the member's latest is a repeat: it
  *     writes no second row and carries on from where the first stopped.
@@ -68,8 +69,17 @@ const OUTCOMES: readonly DisciplineOutcome[] = ['suspended', 'expelled', 'other_
 
 /** The bylaws' notice period before a suspension or expulsion. */
 const NOTICE_DAYS = 15;
-/** The bylaws' minimum gap between the hearing and an expulsion taking effect. */
-const HEARING_DAYS = 5;
+/**
+ * How long before the notice period ends the member's response is due. The
+ * opportunity to be heard falls no later than this many days before the end of
+ * the notice period, so it always comes at least this long before a suspension
+ * or expulsion takes effect.
+ */
+const RESPONSE_LEAD_DAYS = 5;
+/** The longest reasons the board's notice gives, as pasted from it. */
+const NOTICE_REASONS_MAX = 2000;
+/** The longest member's response, as pasted from their email or letter. */
+const MEMBER_RESPONSE_MAX = 10000;
 /** The bylaws' window for challenging a decision, counted from the purge. */
 const RETENTION_DAYS = 365;
 
@@ -96,6 +106,8 @@ export interface DecisionRow {
   decision_date: string;
   suspended_until: string | null;
   reason: string;
+  notice_reasons: string;
+  member_response: string | null;
   created_at: string;
 }
 
@@ -107,6 +119,8 @@ export interface DecisionInput {
   decisionDate: string;
   suspendedUntil: string;
   reason: string;
+  noticeReasons: string;
+  memberResponse: string;
 }
 
 /** A decision whose fields have passed every check. */
@@ -118,6 +132,9 @@ export interface CheckedDecision {
   decisionDate: string;
   suspendedUntil: string | null;
   reason: string;
+  noticeReasons: string;
+  /** Null when the member sent no response. */
+  memberResponse: string | null;
 }
 
 export type RestrictResult = { status: 'restricted' } | { status: 'already_restricted' };
@@ -175,9 +192,9 @@ function boardSuspensionRuns(row: { restricted_until: string | null }, now: Date
 /**
  * Check a decision against the bylaws. The platform records the board's
  * decision and runs none of its procedure, but a suspension or expulsion
- * recorded with less notice than the bylaws give, or an expulsion with too
- * little time after the hearing, is one the bylaws did not allow, so it is
- * refused rather than carried out.
+ * recorded with less notice than the bylaws give, or with the member's
+ * opportunity to be heard later than the bylaws allow, is one the bylaws did
+ * not allow, so it is refused rather than carried out.
  */
 export function checkDecision(input: DecisionInput, now: Date = new Date()): CheckedDecision {
   const outcome = input.outcome.trim() as DisciplineOutcome;
@@ -188,6 +205,15 @@ export function checkDecision(input: DecisionInput, now: Date = new Date()): Che
   const reason = input.reason.trim();
   if (!reason) throw new ValidationError('Enter the reason the board gave.');
   if (reason.length > 500) throw new ValidationError('The reason must be 500 characters or fewer.');
+  const noticeReasons = input.noticeReasons.trim();
+  if (!noticeReasons) throw new ValidationError('Enter the reasons given in the notice.');
+  if (noticeReasons.length > NOTICE_REASONS_MAX) {
+    throw new ValidationError(`The reasons given in the notice must be ${NOTICE_REASONS_MAX} characters or fewer.`);
+  }
+  const memberResponse = input.memberResponse.trim() || null;
+  if (memberResponse !== null && memberResponse.length > MEMBER_RESPONSE_MAX) {
+    throw new ValidationError(`The member's response must be ${MEMBER_RESPONSE_MAX} characters or fewer.`);
+  }
   const noticeDate = parseDate(input.noticeDate, 'notice date');
   const hearingDate = parseDate(input.hearingDate, 'hearing date');
   const decisionDate = parseDate(input.decisionDate, 'decision date');
@@ -200,10 +226,12 @@ export function checkDecision(input: DecisionInput, now: Date = new Date()): Che
       + 'so the decision date must be at least that long after the notice date.',
     );
   }
-  if (outcome === 'expelled' && daysBetween(hearingDate, decisionDate) < HEARING_DAYS) {
+  if ((outcome === 'suspended' || outcome === 'expelled')
+    && daysBetween(noticeDate, hearingDate) > NOTICE_DAYS - RESPONSE_LEAD_DAYS) {
     throw new ValidationError(
-      `The bylaws require the hearing at least ${HEARING_DAYS} days before an expulsion takes effect, `
-      + 'so the decision date must be at least that long after the hearing date.',
+      `The bylaws give the member until at least ${RESPONSE_LEAD_DAYS} days before the ${NOTICE_DAYS} days' `
+      + 'notice ends to respond, so the date of the opportunity to be heard must be no more than '
+      + `${NOTICE_DAYS - RESPONSE_LEAD_DAYS} days after the notice date.`,
     );
   }
   let suspendedUntil: string | null = null;
@@ -213,14 +241,18 @@ export function checkDecision(input: DecisionInput, now: Date = new Date()): Che
       throw new ValidationError('The suspension must end after the decision date.');
     }
   }
-  return { decidedBy, outcome, noticeDate, hearingDate, decisionDate, suspendedUntil, reason };
+  return {
+    decidedBy, outcome, noticeDate, hearingDate, decisionDate, suspendedUntil, reason,
+    noticeReasons, memberResponse,
+  };
 }
 
 function sameDecision(row: DecisionRow, d: CheckedDecision): boolean {
   return row.decided_by === d.decidedBy && row.outcome === d.outcome
     && row.notice_date === d.noticeDate && row.hearing_date === d.hearingDate
     && row.decision_date === d.decisionDate && row.suspended_until === d.suspendedUntil
-    && row.reason === d.reason;
+    && row.reason === d.reason && row.notice_reasons === d.noticeReasons
+    && row.member_response === d.memberResponse;
 }
 
 /** Return an announcement the member has waiting for approval, unsent. */
@@ -337,8 +369,10 @@ export const memberDisciplineService = {
       memberDiscipline.insertDecision.run(
         decisionId, nowIso, actorId, memberId, decision.decidedBy, decision.outcome,
         decision.noticeDate, decision.hearingDate, decision.decisionDate, decision.suspendedUntil,
-        decision.reason,
+        decision.reason, decision.noticeReasons, decision.memberResponse,
       );
+      // The notice's reasons and the member's response stay on the decision
+      // row: the audit row carries none of the member's own words.
       const auditId = appendAuditEntry({
         actionType:    'member.discipline_recorded',
         actorType:     'admin',

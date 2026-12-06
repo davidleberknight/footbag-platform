@@ -429,6 +429,7 @@ describe('registration conflict ledger entry', () => {
         confirmPassword: 'TestPassword123!',
         givenNames: 'Newcomer', familyName: 'Ledgersson',
         displayName: 'Newcomer Ledgersson',
+        bylaws_agreed: '1',
       });
     expect(res.status).toBe(303);
 

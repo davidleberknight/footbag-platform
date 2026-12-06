@@ -3,6 +3,8 @@
  *
  * Owns:
  *   - Registration, email verification, credential check, password change/reset
+ *   - The registrant's agreement to uphold the IFPA Bylaws: registration is
+ *     refused without it, and the account records when it was given
  *   - Creating the member's onboarding checklist rows, pending, inside the
  *     transaction that verifies the email (spending a verification link, or a
  *     password-reset link, which proves the address the same way, so a
@@ -412,6 +414,8 @@ export interface RegisterContent {
   displayName?: string;
   slug?: string;
   email?: string;
+  /** The bylaws box stays ticked when the form comes back with an error. */
+  bylawsAgreed?: boolean;
   turnstileSiteKey?: string | null;
   captchaStubbed?: boolean;
 }
@@ -1084,6 +1088,7 @@ async function registerMember(
   familyName: string,
   displayName: string,
   ip: string,
+  bylawsAgreed: boolean,
   requestedSlug?: string,
 ): Promise<RegisterResult> {
   // Rate-limit by caller IP before any validation or argon2 hashing, so a tight
@@ -1147,6 +1152,13 @@ async function registerMember(
   }
   if (password !== confirmPassword) {
     throw new ValidationError('Passwords do not match.');
+  }
+  // Every member agrees to uphold the IFPA Bylaws when they join, and the
+  // agreement is recorded with its date. Refused here, among the checks on
+  // what was typed, so the refusal says nothing about the address.
+  if (!bylawsAgreed) {
+    const message = 'Tick the box to agree to uphold the IFPA Bylaws.';
+    throw new ValidationError(message, { fieldErrors: { bylaws_agreed: message } });
   }
 
   // The URL is permanent, so a typed URL that folding changed is shown to the
@@ -1223,6 +1235,7 @@ async function registerMember(
         trimmedDisplayName,                 // display_name
         trimmedDisplayName.toLowerCase(),   // display_name_normalized
         'undisclosed',                      // gender: defaults to undisclosed; the member sets it later in the onboarding wizard's personal-details step
+        now,   // bylaws_agreed_at: the box was ticked on this submit
         now,   // created_at
         now,   // updated_at
       );

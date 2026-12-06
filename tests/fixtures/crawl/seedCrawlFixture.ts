@@ -336,6 +336,11 @@ export function shouldSkip(p: string): boolean {
   // once per kind, which still reaches every item and every form on it.
   const queueItem = p.match(/^\/admin\/work-queue\/[^/?#]+\?(.*)$/);
   if (queueItem && [...new URLSearchParams(queueItem[1]).keys()].some((k) => k !== 'kind')) return true;
+  // Every page's footer links the Report a Problem form carrying that page's
+  // own address, so following each would visit the one form once per page and
+  // exhaust the budget. The walk takes the form at its plain address, which the
+  // not-found page's footer links, and that reaches the page and its form.
+  if (p.startsWith('/report-problem?')) return true;
   return false;
 }
 

@@ -96,7 +96,10 @@ export type WorkQueueEvidence =
   | { kind: 'member_message' }
   /** A payload the queue service builds for this type; the row's reason text
    *  holds JSON or a bare code and is never printed raw. */
-  | { kind: 'structured'; payload: 'link_help' | 'announcement' | 'sanction_request' | 'results_exception' };
+  | {
+      kind: 'structured';
+      payload: 'link_help' | 'announcement' | 'sanction_request' | 'results_exception' | 'problem_report';
+    };
 
 /**
  * What an administrator can do with an item.
@@ -161,13 +164,27 @@ export type WorkQueueAction =
        *  corrected. */
       auditReasonText: string;
       /** What dismissing does and does not undo, worded per type because two
-       *  reviews can say opposite things about an applied link. */
-      hint: string;
+       *  reviews can say opposite things about an applied link. Absent where
+       *  dismissing undoes nothing and the label says all there is to say. */
+      hint?: string;
     }
   | {
       kind: 'elsewhere';
       label: string;
       href: string;
+    }
+  | {
+      /**
+       * A link to a form outside the platform, built per item from the item's
+       * own evidence. `bug_report` is the development tracker's bug-report form,
+       * prefilled from a member's website problem report. Its address is
+       * deployment configuration, so the action is offered only where that
+       * address is configured, and it opens in a new tab because the
+       * administrator comes back to the item to record what they filed.
+       */
+      kind: 'elsewhere';
+      label: string;
+      prefilledForm: 'bug_report';
     }
   | {
       kind: 'park';
@@ -404,6 +421,15 @@ function memberRequestTask(
   };
 }
 
+/**
+ * The one decision an administrator records on a website problem report: a bug
+ * report was filed from it. A report that does not warrant one is dismissed
+ * instead, so there is nothing else to choose between.
+ */
+export const PROBLEM_REPORT_DECISIONS = [
+  { value: 'bug_filed', label: 'Bug report filed' },
+] as const;
+
 export const WORK_QUEUE_TASK_TYPES: Readonly<Record<string, WorkQueueTaskTypeDescriptor>> = {
   member_contact_request: memberRequestTask('Member contact request', 'membership', {
     what: 'A member wrote to the administrators through the contact form.',
@@ -415,6 +441,54 @@ export const WORK_QUEUE_TASK_TYPES: Readonly<Record<string, WorkQueueTaskTypeDes
     why:  'The member is waiting to hear back, and the content stays as it is until an administrator looks.',
     todo: 'Look at the content they describe and deal with it, then choose a decision and write the reply the member gets by email.',
   }),
+
+  // A member's report of something broken on the website. A report is not a
+  // bug report: the administrator reproduces it, then files a bug report from
+  // it or dismisses it. Neither answer emails the member, whose only mail about
+  // the report is the confirmation sent when they filed it.
+  website_problem_report: {
+    label:         'Website problem report',
+    kind:          'waiting',
+    alertTemplate: null,
+    brief: {
+      what: 'A member reported a problem with the website.',
+      why:  'Something on the site may be broken for every member who meets it.',
+      todo: 'Try to reproduce it, then create a bug report or dismiss it.',
+    },
+    entityTypes:   ['member'],
+    routeTopic:    'platform',
+    evidence:      { kind: 'structured', payload: 'problem_report' },
+    actions: [
+      {
+        kind:          'elsewhere',
+        label:         'Create Bug Report',
+        prefilledForm: 'bug_report',
+      },
+      {
+        kind:            'decide',
+        key:             'resolve',
+        label:           'Mark bug report filed',
+        style:           'primary',
+        decisions:       PROBLEM_REPORT_DECISIONS,
+        note:            { ...INTERNAL_NOTE, label: 'Bug report number' },
+        auditActionType: 'support.problem_report_filed',
+        notifiesSubject: false,
+        // Filing a bug report changes nothing on the member's record, so an
+        // administrator who reported a problem themselves gains nothing by
+        // settling it and nobody else needs to be in the loop.
+        selfActionBarred: false,
+      },
+      {
+        kind:            'close',
+        key:             'dismiss',
+        label:           'Dismiss',
+        style:           'outline',
+        note:            { ...INTERNAL_NOTE, name: 'note', label: 'Why it was dismissed' },
+        auditActionType: 'support.problem_report_dismissed',
+        auditReasonText: 'Website problem report dismissed.',
+      },
+    ],
+  },
 
   member_link_help_request: {
     label:         'Member link help request',

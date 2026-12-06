@@ -41,6 +41,7 @@ function registerBody(n: number) {
     password: 'ValidPass!1',
     confirmPassword: 'ValidPass!1',
     slug: `reg_tester_${n}`,
+    bylaws_agreed: '1',
   };
 }
 

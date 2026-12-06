@@ -212,6 +212,45 @@ describe('memberService.scrubDeceasedMemberPII', () => {
     expect(kept.subject).toBe('Sent words');
   });
 
+  // Defect caught: a website problem report filed while the member was alive
+  // keeps their words and their browser's description of itself after the
+  // scrub, or the scrub reaches another member's report.
+  it('clears the words and browser description of their website problem reports, and no one else\'s', async () => {
+    const d = db();
+    for (const id of ['scrub-report', 'scrub-report-bystander']) {
+      insertMember(d, { id, slug: id.replace(/-/g, '_'), login_email: `${id}@example.com` });
+    }
+    d.close();
+    const { adminWorkQueueService } = await import('../../src/services/adminWorkQueueService');
+    for (const id of ['scrub-report', 'scrub-report-bystander']) {
+      adminWorkQueueService.submitProblemReport({
+        reportingMemberId: id,
+        summary:      'The event calendar shows the wrong month.',
+        pageUrl:      'https://example.invalid/events',
+        errorMessage: '',
+        steps:        'Open the calendar.',
+        userAgent:    'ScrubProbeBrowser/2.0',
+      });
+    }
+    const d2 = db();
+    d2.prepare("UPDATE members SET is_deceased = 1, deceased_at = '2026-01-01T00:00:00.000Z' WHERE id = ?")
+      .run('scrub-report');
+    d2.close();
+
+    expect((await memberService.scrubDeceasedMemberPII('scrub-report')).status).toBe('scrubbed');
+
+    const r = new BetterSqlite3(dbPath, { readonly: true });
+    const report = (id: string) => r.prepare(
+      "SELECT reason_text, detail_text FROM work_queue_items WHERE task_type = 'website_problem_report' AND entity_id = ?",
+    ).get(id) as { reason_text: string; detail_text: string | null };
+    const scrubbed = report('scrub-report');
+    const bystander = report('scrub-report-bystander');
+    r.close();
+    expect(scrubbed.reason_text).not.toContain('calendar');
+    expect(scrubbed.detail_text).toBeNull();
+    expect(bystander.detail_text).toContain('ScrubProbeBrowser/2.0');
+  });
+
   it('is idempotent: a second scrub is a no-op', async () => {
     seedDeceasedClaimedMember('scrub-idem');
     expect((await memberService.scrubDeceasedMemberPII('scrub-idem')).status).toBe('scrubbed');

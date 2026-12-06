@@ -97,6 +97,7 @@ describe('POST /register', () => {
         email: 'newplayer@example.com',
         password: 'securepass123',
         confirmPassword: 'securepass123',
+        bylaws_agreed: '1',
       });
     expect(res.status).toBe(303);
     expect(res.headers.location).toBe('/register/check-email');
@@ -152,6 +153,7 @@ describe('POST /register', () => {
         email: 'existing@example.com',
         password: 'securepass123',
         confirmPassword: 'securepass123',
+        bylaws_agreed: '1',
       });
     // Anti-enumeration: identical to a fresh registration, with no "already
     // exists" leak in the response.
@@ -205,6 +207,7 @@ describe('POST /register', () => {
         email: 'existing@example.com',
         password: 'securepass123',
         confirmPassword: 'securepass123',
+        bylaws_agreed: '1',
       });
     expect(res.status).toBe(303);
 
@@ -232,6 +235,7 @@ describe('POST /register', () => {
       email: 'existing@example.com',
       password: 'securepass123',
       confirmPassword: 'securepass123',
+      bylaws_agreed: '1',
     };
     const countNotices = () => {
       const db = new BetterSqlite3(dbPath, { readonly: true });
@@ -265,6 +269,7 @@ describe('POST /register', () => {
         email: 'shortpass@example.com',
         password: 'short',
         confirmPassword: 'short',
+        bylaws_agreed: '1',
       });
     expect(res.status).toBe(422);
     expect(res.text).toContain('at least 8 characters');
@@ -283,6 +288,7 @@ describe('POST /register', () => {
         email: 'mismatch@example.com',
         password: 'securepass123',
         confirmPassword: 'differentpass123',
+        bylaws_agreed: '1',
       });
     expect(res.status).toBe(422);
     expect(res.text).toContain('do not match');
@@ -300,6 +306,7 @@ describe('POST /register', () => {
         email: 'noname@example.com',
         password: 'securepass123',
         confirmPassword: 'securepass123',
+        bylaws_agreed: '1',
       });
     expect(res.status).toBe(422);
     expect(res.text).toContain('Enter your name');
@@ -315,6 +322,7 @@ describe('POST /register', () => {
         email: '',
         password: 'securepass123',
         confirmPassword: 'securepass123',
+        bylaws_agreed: '1',
       });
     expect(res.status).toBe(422);
     expect(res.text).toContain('Email address is required');
@@ -334,6 +342,7 @@ describe('POST /register', () => {
         email: 'suharto@example.com',
         password: 'securepass123',
         confirmPassword: 'securepass123',
+        bylaws_agreed: '1',
       });
     expect(res.status).toBe(303);
 
@@ -358,6 +367,7 @@ describe('POST /register', () => {
         email: 'digits@example.com',
         password: 'securepass123',
         confirmPassword: 'securepass123',
+        bylaws_agreed: '1',
       });
     expect(res.status).toBe(422);
     expect(res.text).toContain('must not contain digits');
@@ -374,6 +384,7 @@ describe('POST /register', () => {
         email: 'badsurname@example.com',
         password: 'securepass123',
         confirmPassword: 'securepass123',
+        bylaws_agreed: '1',
       });
     expect(res.status).toBe(422);
     expect(res.text).toContain('must include your family name');
@@ -390,6 +401,7 @@ describe('POST /register', () => {
         email: 'onechardisplay@example.com',
         password: 'securepass123',
         confirmPassword: 'securepass123',
+        bylaws_agreed: '1',
       });
     expect(res.status).toBe(422);
     expect(res.text).toContain('at least 2 characters');
@@ -406,6 +418,7 @@ describe('POST /register', () => {
         email: 'davemockingbird@example.com',
         password: 'securepass123',
         confirmPassword: 'securepass123',
+        bylaws_agreed: '1',
       });
     expect(res.status).toBe(303);
     expect(res.headers.location).toBe('/register/check-email');
@@ -422,6 +435,7 @@ describe('POST /register', () => {
         email: 'janefootbagger@example.com',
         password: 'securepass123',
         confirmPassword: 'securepass123',
+        bylaws_agreed: '1',
       });
     expect(res.status).toBe(303);
     expect(res.headers.location).toBe('/register/check-email');
@@ -440,6 +454,7 @@ describe('POST /register', () => {
         email: 'homoglyph@example.com',
         password: 'securepass123',
         confirmPassword: 'securepass123',
+        bylaws_agreed: '1',
       });
     expect(res.status).toBe(422);
     expect(res.text).toContain('must not mix letters from different scripts');
@@ -456,6 +471,7 @@ describe('POST /register', () => {
         email: 'bidi@example.com',
         password: 'securepass123',
         confirmPassword: 'securepass123',
+        bylaws_agreed: '1',
       });
     expect(res.status).toBe(422);
     expect(res.text).toContain('invisible or control characters');
@@ -471,6 +487,7 @@ describe('POST /register', () => {
         email: 'zwsp@example.com',
         password: 'securepass123',
         confirmPassword: 'securepass123',
+        bylaws_agreed: '1',
       });
     expect(res.status).toBe(422);
     expect(res.text).toContain('invisible or control characters');
@@ -488,6 +505,7 @@ describe('POST /register', () => {
         email: 'displayhomoglyph@example.com',
         password: 'securepass123',
         confirmPassword: 'securepass123',
+        bylaws_agreed: '1',
       });
     expect(res.status).toBe(422);
     expect(res.text).toContain('must not mix letters from different scripts');
@@ -506,6 +524,7 @@ describe('POST /register', () => {
         email: 'roleclaim@example.com',
         password: 'securepass123',
         confirmPassword: 'securepass123',
+        bylaws_agreed: '1',
       });
     expect(res.status).toBe(422);
     expect(res.text).toContain('must not include a word reserved');
@@ -522,6 +541,7 @@ describe('POST /register', () => {
         email: 'displayroleclaim@example.com',
         password: 'securepass123',
         confirmPassword: 'securepass123',
+        bylaws_agreed: '1',
       });
     expect(res.status).toBe(422);
     expect(res.text).toContain('must not include a word reserved');
@@ -540,6 +560,7 @@ describe('POST /register', () => {
         email: 'substitutedroleclaim@example.com',
         password: 'securepass123',
         confirmPassword: 'securepass123',
+        bylaws_agreed: '1',
       });
     expect(res.status).toBe(422);
     expect(res.text).toContain('must not include a word reserved');
@@ -556,6 +577,7 @@ describe('POST /register', () => {
         email: 'slugroleclaim@example.com',
         password: 'securepass123',
         confirmPassword: 'securepass123',
+        bylaws_agreed: '1',
       });
     expect(res.status).toBe(422);
     expect(res.text).toContain('must not include a word reserved');
@@ -571,6 +593,7 @@ describe('POST /register', () => {
         email: 'stafford@example.com',
         password: 'securepass123',
         confirmPassword: 'securepass123',
+        bylaws_agreed: '1',
       });
     expect(res.status).toBe(303);
     expect(res.headers.location).toBe('/register/check-email');
@@ -587,6 +610,7 @@ describe('POST /register', () => {
         email: 'accented@example.com',
         password: 'securepass123',
         confirmPassword: 'securepass123',
+        bylaws_agreed: '1',
       });
     expect(res.status).toBe(303);
     expect(res.headers.location).toBe('/register/check-email');
@@ -614,6 +638,7 @@ describe('POST /register', () => {
         email: 'existinguser2@example.com',
         password: 'securepass123',
         confirmPassword: 'securepass123',
+        bylaws_agreed: '1',
       });
     expect(res.status).toBe(303);
     expect(res.headers.location).toBe('/register/check-email');
@@ -629,6 +654,7 @@ describe('POST /register', () => {
         email: 'slugtester@example.com',
         password: 'securepass123',
         confirmPassword: 'securepass123',
+        bylaws_agreed: '1',
         slug: 'slug_tester',
       });
     expect(res.status).toBe(303);
@@ -653,6 +679,7 @@ describe('POST /register', () => {
         email: 'autoslugger@example.com',
         password: 'securepass123',
         confirmPassword: 'securepass123',
+        bylaws_agreed: '1',
         slug: '',
       });
     expect(res.status).toBe(303);
@@ -678,6 +705,7 @@ describe('POST /register', () => {
         email: 'badformat@example.com',
         password: 'securepass123',
         confirmPassword: 'securepass123',
+        bylaws_agreed: '1',
         slug: '_bad-format_',
       });
     expect(res.status).toBe(422);
@@ -696,6 +724,7 @@ describe('POST /register', () => {
         email: 'shortslug@example.com',
         password: 'securepass123',
         confirmPassword: 'securepass123',
+        bylaws_agreed: '1',
         slug: 'x',
       });
     expect(res.status).toBe(422);
@@ -712,6 +741,7 @@ describe('POST /register', () => {
         email: 'nosurname@example.com',
         password: 'securepass123',
         confirmPassword: 'securepass123',
+        bylaws_agreed: '1',
         slug: 'cool_handle',
       });
     expect(res.status).toBe(422);
@@ -728,6 +758,7 @@ describe('POST /register', () => {
         email: 'slugcollision@example.com',
         password: 'securepass123',
         confirmPassword: 'securepass123',
+        bylaws_agreed: '1',
         slug: 'existing_user',
       });
     expect(res.status).toBe(422);
@@ -745,6 +776,7 @@ describe('POST /register', () => {
         email: 'echo@example.com',
         password: 'securepass123',
         confirmPassword: 'securepass123',
+        bylaws_agreed: '1',
         slug: 'my_slug',
       });
     expect(res.status).toBe(422);
@@ -776,6 +808,7 @@ describe('POST /register — initial-admin bootstrap', () => {
           email: 'bootstrap-admin@example.com',
           password: 'securepass123',
           confirmPassword: 'securepass123',
+          bylaws_agreed: '1',
         });
       expect(res.status).toBe(303);
       expect(res.headers.location).toBe('/register/check-email');
@@ -832,6 +865,7 @@ describe('POST /register — initial-admin bootstrap', () => {
           email: 'plain-member@example.com',
           password: 'securepass123',
           confirmPassword: 'securepass123',
+          bylaws_agreed: '1',
         });
       expect(res.status).toBe(303);
 
@@ -863,6 +897,7 @@ describe('POST /register — initial-admin bootstrap', () => {
         email: 'no-file@example.com',
         password: 'securepass123',
         confirmPassword: 'securepass123',
+        bylaws_agreed: '1',
       });
     expect(res.status).toBe(303);
 
@@ -924,6 +959,7 @@ describe('POST /register — verify-email enqueue failure', () => {
         email: targetEmail,
         password: 'securepass123',
         confirmPassword: 'securepass123',
+        bylaws_agreed: '1',
       });
 
     expect(res.status).toBe(503);
@@ -984,6 +1020,7 @@ describe('POST /register → /register/check-email', () => {
         email: 'card-test@example.com',
         password: 'securepass123',
         confirmPassword: 'securepass123',
+        bylaws_agreed: '1',
       });
     expect(post.status).toBe(303);
     expect(post.headers.location).toBe('/register/check-email');
@@ -997,5 +1034,89 @@ describe('POST /register → /register/check-email', () => {
     // /register hit the silent-duplicate branch).
     expect(checkEmail.text).toMatch(/\/verify\/[A-Za-z0-9_-]+/);
     expect(checkEmail.text).toContain('card-test@example.com');
+  });
+});
+
+// ── Agreeing to uphold the IFPA Bylaws ───────────────────────────────────────
+
+describe('the bylaws agreement at registration', () => {
+  const BOX_TICKED = /name="bylaws_agreed" value="1" checked/;
+  const BOX_SHOWN = /<input type="checkbox" name="bylaws_agreed" value="1"/;
+  const FIELD_ERROR_AFTER_BOX = /name="bylaws_agreed" value="1"[^>]*\/>[\s\S]*?<\/label>\s*<p class="form-field-error" role="alert">/;
+
+  function memberFor(email: string) {
+    const db = new BetterSqlite3(dbPath, { readonly: true });
+    try {
+      return db.prepare('SELECT bylaws_agreed_at FROM members WHERE login_email_normalized = ?')
+        .get(email) as { bylaws_agreed_at: string | null } | undefined;
+    } finally {
+      db.close();
+    }
+  }
+
+  function outboxCount(): number {
+    const db = new BetterSqlite3(dbPath, { readonly: true });
+    try {
+      return (db.prepare('SELECT COUNT(*) AS n FROM outbox_emails').get() as { n: number }).n;
+    } finally {
+      db.close();
+    }
+  }
+
+  const body = (email: string, box: string | string[]) => ({
+    givenNames: 'Bylaws', familyName: 'Reader', email,
+    password: 'securepass123', confirmPassword: 'securepass123',
+    bylaws_agreed: box,
+  });
+
+  // Defect caught: a visitor joins without agreeing to uphold the bylaws, or
+  // the refusal leaves them no way forward, or a member who did agree has no
+  // record of when.
+  it('refuses an unticked box with the error under it, then registers once ticked and records when', async () => {
+    const app = createApp();
+    const page = await request(app).get('/register');
+    expect(page.text).toMatch(BOX_SHOWN);
+    expect(page.text).not.toMatch(BOX_TICKED);
+
+    // What the form posts with the box left alone: the hidden "0" only.
+    const unticked = await request(app).post('/register').type('form').send(body('bylaws-reader@example.com', '0'));
+    expect(unticked.status).toBe(422);
+    expect(unticked.text).toMatch(FIELD_ERROR_AFTER_BOX);
+    expect(unticked.text).not.toMatch(BOX_TICKED);
+    expect(memberFor('bylaws-reader@example.com')).toBeUndefined();
+
+    // The one correction a person makes: tick the box, which posts both values.
+    const before = new Date().toISOString();
+    const ticked = await request(app).post('/register').type('form').send(body('bylaws-reader@example.com', ['0', '1']));
+    const after = new Date().toISOString();
+    expect(ticked.status).toBe(303);
+    const agreedAt = memberFor('bylaws-reader@example.com')!.bylaws_agreed_at!;
+    expect(agreedAt >= before && agreedAt <= after).toBe(true);
+  });
+
+  // Defect caught: the refusal for an unticked box differs for an address
+  // that already has an account, or mails that account, so the box becomes a
+  // way to learn which addresses are registered.
+  it('answers an unticked box the same for a registered and a fresh address, and mails neither', async () => {
+    const app = createApp();
+    const mailBefore = outboxCount();
+    const fresh = await request(app).post('/register').type('form').send(body('bylaws-fresh@example.com', '0'));
+    const existing = await request(app).post('/register').type('form').send(body('existing@example.com', '0'));
+    expect(existing.status).toBe(fresh.status);
+    expect(existing.text.replace(/existing@example\.com/g, 'X'))
+      .toBe(fresh.text.replace(/bylaws-fresh@example\.com/g, 'X'));
+    expect(outboxCount()).toBe(mailBefore);
+  });
+
+  // Defect caught: a visitor who ticked the box and made another mistake
+  // finds it unticked on the re-rendered form and is refused again.
+  it('keeps the box ticked when another field is refused', async () => {
+    const app = createApp();
+    const res = await request(app).post('/register').type('form').send({
+      ...body('bylaws-mismatch@example.com', ['0', '1']), confirmPassword: 'differentpass123',
+    });
+    expect(res.status).toBe(422);
+    expect(res.text).toMatch(BOX_TICKED);
+    expect(memberFor('bylaws-mismatch@example.com')).toBeUndefined();
   });
 });

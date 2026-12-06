@@ -20,7 +20,7 @@ import { config } from '../config/env';
 import { memberOnboardingService } from '../services/memberOnboardingService';
 import { isSafePath } from '../lib/safePath';
 import { z } from 'zod';
-import { parseFormBody, formText } from '../lib/parseFormBody';
+import { parseFormBody, formText, formCheckbox } from '../lib/parseFormBody';
 
 // The human-challenge answer every gated form posts beside its own fields.
 const captchaField = { 'cf-turnstile-response': formText('The verification challenge') };
@@ -160,6 +160,7 @@ const registerForm = z.object({
   email: formText('Email address'),
   password: formText('Password'),
   confirmPassword: formText('Confirm password'),
+  bylaws_agreed: formCheckbox('The bylaws agreement', '0'),
   ...captchaField,
 });
 
@@ -167,6 +168,7 @@ async function postRegister(req: Request, res: Response, next: NextFunction): Pr
   const parsed = parseFormBody(registerForm, req.body);
   const typed = parsed.ok ? parsed.data : parsed.submitted;
   const { givenNames, familyName, displayName, slug, email } = typed;
+  const bylawsAgreed = typed.bylaws_agreed === '1';
 
   // A refusal carries `error`; a folded profile URL carries `notice` and the
   // folded URL in place of the one typed.
@@ -186,6 +188,7 @@ async function postRegister(req: Request, res: Response, next: NextFunction): Pr
         displayName: displayName ?? '',
         slug: shown.slug ?? slug ?? '',
         email: email ?? '',
+        bylawsAgreed,
         turnstileSiteKey: config.turnstileSiteKey, captchaStubbed: config.captchaAdapter === 'stub',
       },
     } satisfies PageViewModel<RegisterContent>);
@@ -213,6 +216,7 @@ async function postRegister(req: Request, res: Response, next: NextFunction): Pr
       form.familyName,
       form.displayName,
       req.ip ?? 'unknown',
+      bylawsAgreed,
       form.slug,
     );
     if (result.status === 'slug_folded') {
@@ -230,7 +234,7 @@ async function postRegister(req: Request, res: Response, next: NextFunction): Pr
     res.redirect(303, '/register/check-email');
   } catch (err) {
     if (err instanceof ValidationError) {
-      renderError(err.message);
+      renderForm({ error: err.message, fieldErrors: err.fieldErrors });
       return;
     }
     if (err instanceof RateLimitedError) {

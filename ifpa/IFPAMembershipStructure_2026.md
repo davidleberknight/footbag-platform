@@ -111,3 +111,7 @@ If Active Player status expires for a Tier 0 member, Tier 1 benefits and roster 
 If a Tier 1+ member attends a qualifying event, joins a club, or is vouched for, Active Player status is not needed.
 
 If Tier 3 status ends, the member returns to their underlying membership tier: Tier 1 if they entered Tier 3 from Tier 0, Tier 1 if they entered from Tier 1, or Tier 2 if they entered from Tier 2, Hall of Fame, or BAP.
+
+---
+
+IFPA Membership Rules were adopted in 2026.

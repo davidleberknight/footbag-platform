@@ -157,6 +157,7 @@ export async function runSuppressionSetup(opts: SuppressionProofOptions): Promis
   try {
     const registered = await identityAccessService.registerMember(
       opts.address, password, password, 'Suppression', 'Proof', 'Suppression Proof', OPERATOR_RATE_KEY,
+      true,
     );
     registeredStatus = registered.status;
   } catch (err) {

@@ -641,6 +641,28 @@ resource "aws_cloudfront_response_headers_policy" "archive_noindex" {
   }
 }
 
+# Archive content reaches the browser marked private, no-store, exactly as on
+# production, where it keeps a member who signs out from bringing archive pages
+# back from the browser's cache or with Back. Staging has no edge sign-in to lose:
+# its archive is gated by the platform's login redirect and an unpublished
+# hostname (see archive_require_signed_cookies), so here the policy keeps staging's
+# responses identical to production's and rehearses the change before production
+# applies it. A response headers policy reaches the viewer only, so the year-long
+# edge cache above is unchanged.
+resource "aws_cloudfront_response_headers_policy" "archive_private" {
+  count   = var.enable_archive ? 1 : 0
+  name    = "${local.prefix}-archive-private"
+  comment = "Stops browsers storing members-only archive content"
+
+  custom_headers_config {
+    items {
+      header   = "Cache-Control"
+      value    = "private, no-store"
+      override = true
+    }
+  }
+}
+
 # ── Gate pages ───────────────────────────────────────────────────────────────
 # Terraform places these rather than the content publisher, because the stack has
 # to prove its refusal behaviour end to end on an empty distribution, before any
@@ -864,8 +886,9 @@ resource "aws_cloudfront_distribution" "archive" {
     cached_methods         = ["GET", "HEAD"]
     compress               = true
 
-    cache_policy_id    = aws_cloudfront_cache_policy.archive_content[0].id
-    trusted_key_groups = var.archive_require_signed_cookies ? [aws_cloudfront_key_group.archive[0].id] : []
+    cache_policy_id            = aws_cloudfront_cache_policy.archive_content[0].id
+    response_headers_policy_id = aws_cloudfront_response_headers_policy.archive_private[0].id
+    trusted_key_groups         = var.archive_require_signed_cookies ? [aws_cloudfront_key_group.archive[0].id] : []
 
     function_association {
       event_type   = "viewer-request"

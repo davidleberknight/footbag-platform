@@ -29,6 +29,7 @@ export const FLASH_KIND = {
   // whose bytes survive still needs the decision running again.
   MEDIA_MODERATION_DECIDED: 'media_moderation_decided',
   CONTACT_SUBMITTED: 'contact_submitted',
+  PROBLEM_REPORT_SUBMITTED: 'problem_report_submitted',
   WORK_QUEUE_RESOLVED: 'work_queue_resolved',
   WORK_QUEUE_REVIEWED: 'work_queue_reviewed',
   WORK_QUEUE_CLAIMED: 'work_queue_claimed',

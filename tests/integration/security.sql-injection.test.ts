@@ -94,6 +94,7 @@ describe('POST /register — SQL injection in email/realName/displayName', () =>
           displayName: 'Test User',
           password: 'ValidPass1!',
           confirmPassword: 'ValidPass1!',
+          bylaws_agreed: '1',
         });
       // Expect a 2xx or validation 4xx — never a 500 (SQL error bubbling up).
       expect(res.status).toBeLessThan(500);

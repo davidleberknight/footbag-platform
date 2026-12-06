@@ -91,6 +91,7 @@ describe('POST /register → check-email + outbox enqueue', () => {
         email: 'verify-one@example.com',
         password: 'verifypass!1',
         confirmPassword: 'verifypass!1',
+        bylaws_agreed: '1',
       });
     expect(res.status).toBe(303);
     expect(res.headers.location).toBe('/register/check-email');
@@ -125,6 +126,7 @@ describe('POST /register → check-email + outbox enqueue', () => {
       email: 'verify-dup@example.com',
       password: 'verifypass!1',
       confirmPassword: 'verifypass!1',
+      bylaws_agreed: '1',
     });
     const auditCount = () => {
       const ro = new BetterSqlite3(dbPath, { readonly: true });
@@ -140,6 +142,7 @@ describe('POST /register → check-email + outbox enqueue', () => {
       email: 'verify-dup@example.com',
       password: 'verifypass!1',
       confirmPassword: 'verifypass!1',
+      bylaws_agreed: '1',
     });
     // The first outcome, unchanged: the same redirect to check-email.
     expect(repeat.status).toBe(303);
@@ -168,6 +171,7 @@ describe('POST /register → check-email + outbox enqueue', () => {
       email: 'verify-dup-verified@example.com',
       password: 'verifypass!1',
       confirmPassword: 'verifypass!1',
+      bylaws_agreed: '1',
     });
     await openVerifyLink(app, tokenFromOutbox('verify-dup-verified@example.com'));
 
@@ -176,6 +180,7 @@ describe('POST /register → check-email + outbox enqueue', () => {
       email: 'verify-dup-verified@example.com',
       password: 'anotherpass!2',
       confirmPassword: 'anotherpass!2',
+      bylaws_agreed: '1',
     });
     const db = new BetterSqlite3(dbPath, { readonly: true });
     const rows = db.prepare(
@@ -195,6 +200,7 @@ describe('GET /verify/:token — opening the emailed link verifies in one click'
       email: 'verify-good@example.com',
       password: 'verifypass!1',
       confirmPassword: 'verifypass!1',
+      bylaws_agreed: '1',
     });
     const token = tokenFromOutbox('verify-good@example.com');
     const res = await openVerifyLink(app, token);
@@ -237,6 +243,7 @@ describe('GET /verify/:token — opening the emailed link verifies in one click'
       email: 'verify-already@example.com',
       password: 'verifypass!1',
       confirmPassword: 'verifypass!1',
+      bylaws_agreed: '1',
     });
     const token = tokenFromOutbox('verify-already@example.com');
 
@@ -276,6 +283,7 @@ describe('GET /verify/:token — opening the emailed link verifies in one click'
       email: 'verify-twice@example.com',
       password: 'verifypass!1',
       confirmPassword: 'verifypass!1',
+      bylaws_agreed: '1',
     });
     const token = tokenFromOutbox('verify-twice@example.com');
     const first = await openVerifyLink(app, token);
@@ -360,6 +368,7 @@ describe('GET /verify/:token — session reissue failure', () => {
       email: 'verify-kmsfail@example.com',
       password: 'verifypass!1',
       confirmPassword: 'verifypass!1',
+      bylaws_agreed: '1',
     });
     const token = tokenFromOutbox('verify-kmsfail@example.com');
 
@@ -430,6 +439,7 @@ describe('Unverified login is rejected', () => {
       email: 'verify-blocked@example.com',
       password: 'verifypass!1',
       confirmPassword: 'verifypass!1',
+      bylaws_agreed: '1',
     });
     const res = await request(app).post('/login').type('form').send({
       email: 'verify-blocked@example.com',
@@ -450,6 +460,7 @@ describe('POST /verify/resend', () => {
       email: 'resend@example.com',
       password: 'verifypass!1',
       confirmPassword: 'verifypass!1',
+      bylaws_agreed: '1',
     });
     // First outbox row is the registration email.
     expect(countOutboxTo('resend@example.com')).toBe(1);
@@ -484,6 +495,7 @@ describe('POST /verify/resend', () => {
       email,
       password: 'verifypass!1',
       confirmPassword: 'verifypass!1',
+      bylaws_agreed: '1',
     });
     stepPastRepeatWindow();
     // Twenty seconds apart, so the last repeat lands forty seconds after the
@@ -523,6 +535,7 @@ describe('POST /verify/resend', () => {
       email: 'resend-equiv-exists@example.com',
       password: 'verifypass!1',
       confirmPassword: 'verifypass!1',
+      bylaws_agreed: '1',
     });
     const existsRes = await request(app).post('/verify/resend').type('form')
       .send({ email: 'resend-equiv-exists@example.com' });
@@ -558,6 +571,7 @@ describe('POST /verify/resend', () => {
         email: TUNE_EMAIL,
         password: 'verifypass!1',
         confirmPassword: 'verifypass!1',
+        bylaws_agreed: '1',
       });
       // 2 resends are allowed under the configured cap. Each comes a minute
       // after the last, so none is a repeat and each one mails.
@@ -635,6 +649,7 @@ describe('POST /verify/resend — verify-email enqueue failure', () => {
       email: targetEmail,
       password: 'verifypass!1',
       confirmPassword: 'verifypass!1',
+      bylaws_agreed: '1',
     });
     expect(registerRes.status).toBe(303);
     // A resend within a minute of the registration email is the same request
@@ -671,6 +686,7 @@ describe('POST /verify/resend — verify-email enqueue failure', () => {
     const form = {
       givenNames: 'Retry', familyName: 'Sender', email: targetEmail,
       password: 'verifypass!1', confirmPassword: 'verifypass!1',
+      bylaws_agreed: '1',
     };
 
     commsMod.setCommunicationServiceForTests({
@@ -711,6 +727,7 @@ describe('POST /verify/resend — verify-email enqueue failure', () => {
       email: targetEmail,
       password: 'verifypass!1',
       confirmPassword: 'verifypass!1',
+      bylaws_agreed: '1',
     });
     expect(registerRes.status).toBe(303);
     // A resend within a minute of the registration email is the same request
@@ -746,6 +763,7 @@ describe('Authenticated member search excludes unverified rows', () => {
       email: 'shadow-figure@example.com',
       password: 'verifypass!1',
       confirmPassword: 'verifypass!1',
+      bylaws_agreed: '1',
     });
 
     const cookie = `__Host-footbag_session=${createTestSessionJwt({ memberId: 'verify-searcher' })}`;
@@ -775,6 +793,7 @@ describe('email_verify token TTL honors system_config', () => {
         email,
         password: 'verifypass!1',
         confirmPassword: 'verifypass!1',
+        bylaws_agreed: '1',
       });
       expect(res.status).toBe(303);
 

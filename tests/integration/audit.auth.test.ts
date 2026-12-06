@@ -120,6 +120,7 @@ describe('audit_entries — register', () => {
         confirmPassword: 'NewUser!1',
         givenNames: 'Newcomer', familyName: 'Jones',
         displayName: 'Newcomer Jones',
+        bylaws_agreed: '1',
       });
     expect(res.status).toBe(303);
 
@@ -146,6 +147,7 @@ describe('audit_entries — register', () => {
         confirmPassword: 'Something!1',
         givenNames: 'Someone', familyName: 'Else',
         displayName: 'Someone Else',
+        bylaws_agreed: '1',
       });
     expect(res.status).toBe(303);
     expect(res.headers.location).toBe('/register/check-email');

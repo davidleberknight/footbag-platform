@@ -90,6 +90,7 @@ export interface MemberOverrides {
   show_gender?: 0 | 1;
   legacy_member_id?: string | null;
   historical_person_id?: string | null;
+  bylaws_agreed_at?: string | null;
   first_competition_year?: number | null;
   bio?: string;
   birth_date?: string | null;
@@ -176,8 +177,9 @@ export function insertMember(db: BetterSqlite3.Database, o: MemberOverrides = {}
       deleted_at, deletion_requested_at, deletion_grace_expires_at, personal_data_purged_at,
       show_competitive_results, show_first_competition_year, gender, show_gender, legacy_member_id, historical_person_id, first_competition_year,
       stripe_customer_id, whatsapp, whatsapp_visible, phone, phone_visible, email_visibility, last_login_at,
+      bylaws_agreed_at,
       created_at, created_by, updated_at, updated_by, version
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
   `).run(
     id, slug,
     email, emailNormalized, emailVerifiedAt, o.email_status ?? 'ok',
@@ -198,6 +200,9 @@ export function insertMember(db: BetterSqlite3.Database, o: MemberOverrides = {}
     o.whatsapp ?? null, o.whatsapp_visible ?? 0,
     o.phone ?? null, o.phone_visible ?? 0, o.email_visibility ?? 'private',
     o.last_login_at ?? null,
+    // NULL like a persona, which never registers; a member who registered
+    // through the form carries the moment they ticked the bylaws box.
+    o.bylaws_agreed_at ?? null,
     o.created_at ?? nowIso(), SYS, nowIso(), SYS,
   );
   if ((o.onboarding ?? 'complete') === 'complete') {

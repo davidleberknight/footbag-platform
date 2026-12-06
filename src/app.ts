@@ -36,6 +36,9 @@ import { onRateLimitRefusal } from './services/rateLimitService';
 // than in the limiter so that importing the limiter loads no configuration.
 onRateLimitRefusal((action) => logger.warn('rate_limit.refused', { action }));
 
+// The member form for reporting a fault on the site, linked from every footer.
+const REPORT_PROBLEM_PATH = '/report-problem';
+
 const NAV_SECTIONS: ReadonlyArray<{ href: string; section: string; label: string }> = [
   { href: '/',          section: 'home',      label: 'Home' },
   { href: '/news',      section: 'news',      label: 'News' },
@@ -540,6 +543,7 @@ export function createApp(): express.Express {
     //  2. Clear the logout flash only when the banner actually renders, not on
     //     redirects: a logout that redirects through an auth-gated page would
     //     otherwise consume the cookie on the 303 before the banner surfaces.
+    res.locals.reportProblemHref = REPORT_PROBLEM_PATH;
     const origRender = res.render.bind(res);
     res.render = ((...args: Parameters<typeof origRender>) => {
       // A path carrying a single-use token (an email-verify or password-reset
@@ -554,6 +558,14 @@ export function createApp(): express.Express {
         res.locals.canonicalUrl = canonicalBase
           + (typeof ownPath === 'string' && ownPath.startsWith('/') ? ownPath : fullPath);
       }
+      // The footer's Report a Problem link carries the page it was clicked on,
+      // so the form can prefill it. The path alone, never the query, and under
+      // the same conditions as the canonical: an error page must not reflect
+      // the requested address and a token path must not write its token out.
+      res.locals.reportProblemHref = res.statusCode < 400 && redactTokenPaths(fullPath) === fullPath
+        && fullPath !== REPORT_PROBLEM_PATH
+        ? `${REPORT_PROBLEM_PATH}?page=${encodeURIComponent(fullPath)}`
+        : REPORT_PROBLEM_PATH;
       if (res.locals.flashLoggedOut || res.locals.flashLoggedIn) {
         clearFlash(res, req);
       }

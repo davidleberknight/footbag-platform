@@ -2613,6 +2613,11 @@ CREATE TABLE members (
   -- Partial UNIQUE index below enforces at most one member per HP.
   historical_person_id TEXT REFERENCES historical_persons(person_id) ON DELETE NO ACTION,
 
+  -- When the member ticked the registration box agreeing to uphold the IFPA
+  -- Bylaws. NULL only on accounts that never register: personas and the
+  -- platform's own account.
+  bylaws_agreed_at TEXT,
+
   -- No restriction detail without a restriction.
   CHECK (restricted_at IS NOT NULL
          OR (restricted_by IS NULL AND restriction_reason IS NULL
@@ -2721,6 +2726,11 @@ CREATE TABLE membership_discipline_decisions (
   decision_date TEXT NOT NULL,
   suspended_until TEXT,
   reason        TEXT NOT NULL,
+  -- The reasons the board's notice gave the member, pasted from the notice.
+  notice_reasons  TEXT NOT NULL,
+  -- The member's reply as they sent it; NULL when none arrived by the date of
+  -- the opportunity to be heard.
+  member_response TEXT,
 
   CHECK ((outcome = 'suspended') = (suspended_until IS NOT NULL))
 );

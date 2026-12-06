@@ -106,7 +106,7 @@ describe('work-queue task-type declarations', () => {
   // as a Team Alert would skip the digest and the stale escalation.
   it('files the member requests as Someone Is Waiting and the administrator loss as the one Team Alert', () => {
     expect(taskTypesFor('waiting', null).sort()).toEqual(
-      ['announcement_review', 'content_report', 'member_contact_request', 'member_link_help_request', 'results_exception_request', 'sanction_request'],
+      ['announcement_review', 'content_report', 'member_contact_request', 'member_link_help_request', 'results_exception_request', 'sanction_request', 'website_problem_report'],
     );
     expect(taskTypesFor('team_alert', null)).toEqual(['admin_loss_recruitment']);
     expect(kindOf('payout_failed')).toBe('housekeeping');
@@ -130,6 +130,9 @@ describe('work-queue task-type declarations', () => {
     expect(taskTypesFor('team_alert', 'finance')).toEqual([]);
     expect(taskTypesFor('housekeeping', 'shared')).toEqual(['needs_organizer']);
     expect(taskTypesFor('housekeeping', 'platform')).toEqual(['media_takedown_storage_removal']);
+    // A website problem report filed outside the platform area would miss the
+    // owner who triages site faults and that area's digest.
+    expect(taskTypesFor('waiting', 'platform')).toEqual(['website_problem_report']);
   });
 
   // ordering-is-the-contract: the queue and the dashboard show the kinds in
@@ -161,6 +164,11 @@ describe('work-queue task-type declarations', () => {
     expect(workQueueActionFor('member_contact_request', 'resolve')?.kind).toBe('decide');
     expect(workQueueActionFor('member_contact_request', 'dismiss')).toBeNull();
     expect(workQueueActionFor('admin_loss_recruitment', 'dismiss')?.kind).toBe('close');
+    // A problem report is both filed through the resolve endpoint and closed
+    // through the dismiss endpoint; missing either leaves an item that can
+    // only end one of the two ways an administrator needs.
+    expect(workQueueActionFor('website_problem_report', 'resolve')?.kind).toBe('decide');
+    expect(workQueueActionFor('website_problem_report', 'dismiss')?.kind).toBe('close');
     expect(workQueueActionFor('not_a_task_type', 'resolve')).toBeNull();
   });
 

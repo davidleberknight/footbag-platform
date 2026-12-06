@@ -5006,10 +5006,10 @@ export const registration = {
       login_email, login_email_normalized, email_verified_at,
       password_hash, password_changed_at,
       family_name, given_names, real_name, display_name, display_name_normalized,
-      gender,
+      gender, bylaws_agreed_at,
       searchable,
       created_at, created_by, updated_at, updated_by, version
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 'registration', ?, 'registration', 1)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 'registration', ?, 'registration', 1)
   `); },
 
   get setAdminFlagOnRegister() { return db.prepare(`
@@ -9874,17 +9874,19 @@ export const memberDiscipline = {
   `); },
 
   // Params: id, createdAt, createdBy, memberId, decidedBy, outcome, noticeDate,
-  // hearingDate, decisionDate, suspendedUntil, reason.
+  // hearingDate, decisionDate, suspendedUntil, reason, noticeReasons,
+  // memberResponse.
   get insertDecision() { return db.prepare(`
     INSERT INTO membership_discipline_decisions (
       id, created_at, created_by, member_id, decided_by, outcome,
-      notice_date, hearing_date, decision_date, suspended_until, reason
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      notice_date, hearing_date, decision_date, suspended_until, reason,
+      notice_reasons, member_response
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `); },
 
   get listDecisionsForMember() { return db.prepare(`
     SELECT id, decided_by, outcome, notice_date, hearing_date, decision_date,
-           suspended_until, reason, created_at
+           suspended_until, reason, notice_reasons, member_response, created_at
     FROM membership_discipline_decisions
     WHERE member_id = ?
     ORDER BY decision_date DESC, created_at DESC, id DESC
@@ -13189,7 +13191,7 @@ export const memberExport = {
     SELECT
       id, slug, real_name, display_name, given_names, family_name, bio,
       city, region, country, street_address, postal_code,
-      login_email, email_verified_at, email_status,
+      login_email, email_verified_at, email_status, bylaws_agreed_at,
       phone, whatsapp, email_visibility, phone_visible, whatsapp_visible,
       searchable, gender, show_gender, birth_date,
       first_competition_year, show_first_competition_year, show_competitive_results,
@@ -13378,7 +13380,8 @@ export const memberExport = {
   // The board's decisions about the member, without who decided, which may
   // name another person.
   get disciplineDecisions() { return db.prepare(`
-    SELECT outcome, notice_date, hearing_date, decision_date, suspended_until, reason
+    SELECT outcome, notice_date, hearing_date, decision_date, suspended_until, reason,
+           notice_reasons, member_response
     FROM membership_discipline_decisions
     WHERE member_id = ?
     ORDER BY decision_date, id

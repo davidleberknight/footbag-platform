@@ -19,6 +19,7 @@ each release contains is §1.3.
 - [2. Visitor Stories](#2-visitor-stories)
   - [2.1 Content Discovery](#21-content-discovery)
     - [V_Browse_Static_Content](#v_browse_static_content)
+    - [V_View_IFPA_Governing_Documents](#v_view_ifpa_governing_documents)
     - [V_View_Community_Standards](#v_view_community_standards)
     - [V_Browse_Clubs](#v_browse_clubs)
     - [V_Browse_Upcoming_Events](#v_browse_upcoming_events)
@@ -59,6 +60,7 @@ each release contains is §1.3.
   - [3.2 Profile Management](#32-profile-management)
     - [M_Edit_Profile](#m_edit_profile)
     - [M_Contact_IFPA_Admin](#m_contact_ifpa_admin)
+    - [M_Report_Website_Problem](#m_report_website_problem)
     - [M_Search_Members](#m_search_members)
     - [M_View_Dashboard](#m_view_dashboard)
     - [M_View_Profile](#m_view_profile)
@@ -219,6 +221,7 @@ each release contains is §1.3.
     - [A_View_Dashboard](#a_view_dashboard)
     - [A_Manage_Work_Queue](#a_manage_work_queue)
     - [A_Resolve_Contact_IFPA_Admin_Request](#a_resolve_contact_ifpa_admin_request)
+    - [A_Resolve_Website_Problem_Report](#a_resolve_website_problem_report)
     - [A_View_System_Health](#a_view_system_health)
     - [A_View_Audit_Logs](#a_view_audit_logs)
     - [A_Acknowledge_Alarm](#a_acknowledge_alarm)
@@ -432,6 +435,17 @@ Success Criteria:
 - `/consecutives` presents consecutives on one page: what it is, how it is contested, a featured demonstration video, and the official records (consecutive-kicks current world records, highest official scores, record progression, and milestone firsts). Freestyle passback records are freestyle records, not official IFPA records, and are not shown there. Record holders link per the standard person-link rule.
 - `/hof` and `/bap` are editorial landing pages telling each honor's history and linking to its authoritative external home; in-site inductee rosters and per-person honor pages are out of scope by design, and honor badges on member and historical-person surfaces are governed by the Hall of Fame and Big Add Posse global behavior.
 - The freestyle encyclopedia is a separate regime: its visitor surfaces are specified by the Freestyle Encyclopedia stories, and its content is curated in-app after cutover rather than served as read-only pipeline content.
+
+### V_View_IFPA_Governing_Documents
+
+Access: Any visitor can read the IFPA governing documents without logging in.
+
+Story: As a visitor, I can read the IFPA's current governing documents, so that I know the rules a member agrees to uphold.
+
+Success Criteria:
+
+- The current IFPA Bylaws, Articles of Incorporation and 2026 Membership Rules are public pages at `/ifpa/bylaws`, `/ifpa/articles` and `/ifpa/membership-structure`, each linked from the IFPA page.
+- Each document shows the year it was adopted, and the years it was amended where it has been.
 
 ### V_View_Community_Standards
 
@@ -660,6 +674,7 @@ Success Criteria:
   - **Display name** (`display_name`): optional. Defaults to `real_name` if left blank. Must end with the member's recorded family name, after suffix stripping (Jr, Sr, II, III, IV, PhD, MD), so a member whose family name is several words is held to the whole of it. The member cannot change their display name after registration, and the registration form must make this clear; an administrator can correct it on request.
   - **Slug selection:** The member's URL slug is generated from display name by default but the member can customize it during registration. Both follow the slug rule in 1.1, and a typed slug the rule changes is shown to the member before the account is created. The slug must contain the final word of the recorded family name, because a profile URL carries no spaces and a family name of several words could never be contained in one. Both sides fold to letters and digits before that comparison, so a family name carrying an apostrophe or a hyphen is satisfiable by a slug that can hold neither. A family name written in a script with no Latin form folds to nothing: the containment rule does not apply, any slug passing the pattern is accepted, and the member must choose one during registration, because no readable address can be generated from such a name and a permanent public address should not be a machine's guess at how its owner spells their own name. Two members may share the same display name; slug uniqueness is enforced. The member cannot change their slug after registration; an administrator can correct it on request.
 - This registration MUST use the human’s real and full name, spelled out, with no initials or abbreviations. Bogus registrations that do not follow this rule, upon discovery, will be deleted.
+- Registration requires ticking "I agree to uphold the IFPA Bylaws", whose words link to the IFPA Bylaws page. An unticked box refuses the form with the error under the box, and the account records the date the member agreed.
 - Location is not collected at registration. City, region, and country are collected in the onboarding wizard's personal-details task, which every prospective member must complete to become a member. The rules apply there: city and country are required; the state, province or territory is picked by name from a list, never typed, and is required for the USA and Canada, optional for Australia, and not asked for any other country; a picked region is stored as its official code (eg: CO, ON, VIC), validated server-side; and a region already on file that the form does not ask for is kept while the country stays the same. A country the member chooses or changes must be one the picker offers, and is stored as that single canonical name, so one country cannot reach the Official IFPA Roster under several spellings; an alias or ISO code is folded to the canonical name rather than refused. A country already on file from a legacy import is left alone until the member changes it, so a migrated profile is never blocked over a value its owner never chose.
 - System sends verification email.
 - After clicking the link the prospective member is signed in and routed to the onboarding wizard; there is no profile page until all three tasks are answered.
@@ -1203,6 +1218,24 @@ Success Criteria:
 - Anonymous visitors do not see this form. The visitor-facing contact path remains the `admin@footbag.org` address surfaced on `/legal`.
 - The form is not exposed on any other member's profile: slug mismatch returns 404 (anti-enumeration), matching the owner-only-slug pattern used elsewhere.
 - HTML, unicode, and other adversarial input in the message body is stored verbatim in the purgeable `work_queue_items.detail_text` operational copy and escaped when rendered on the admin queue view. The templated resolution email does not echo the member's message back.
+
+### M_Report_Website_Problem
+
+Access: Members can report a website problem: a bug, a technical fault or unexpected behaviour on footbag.org. A signed-out visitor following a link to the form is sent to log in and returned to the form; a prospective member is routed to their next outstanding onboarding task.
+
+Story: As a member, I can report a problem with the website to IFPA's volunteer administrators, with enough detail for them to reproduce it, so that it gets investigated and fixed.
+
+Success Criteria:
+
+- The form lives at `/report-problem`. Every page's footer carries a "Report a Problem" link to it, and the Contact Admin form (`M_Contact_IFPA_Admin`) links to it; both open the same form.
+- A link from the footer carries the page the member was on, and the form prefills the affected page address with it. The member can edit or clear it. Only an address on this site is prefilled.
+- The form explains that the site is run by volunteers and asks for courtesy and detail, and shows the shared volunteer notice above its submit button.
+- Fields: a problem summary (required, up to 2000 characters), the affected page address (optional, up to 500), the exact error message (optional, up to 2000) and the steps to reproduce it (optional, up to 4000). The steps hint says the field may be left blank when the problem cannot be repeated or only affects the member's own account, and asks a member reporting for someone else to name that member.
+- The form shows the member's login email, says a confirmation will be sent there, and links to the profile edit page to correct it.
+- Submitting writes one `work_queue_items` row with `task_type='website_problem_report'`, `entity_type='member'`, `entity_id=<reporting_member_id>`, `status='open'`, `reason_text=Website problem: <first 200 chars of the summary>`, and `detail_text` holding every field the member entered plus the browser's own description of itself (its user-agent string). It writes no `audit_entries` row, and the browser description is never written to the audit ledger or the logs. Account erasure and the deceased contact scrub redact the row's free text with the other member requests.
+- The report counts toward the member's limit of open requests (`M_Contact_IFPA_Admin`). Submitting the same report again while the first is open returns the item already on file rather than opening a second, and the page's double-submit guard applies.
+- On submit the member sees a confirmation banner and is sent a confirmation email that does not echo the report back. A failed submission redisplays the form with everything the member entered.
+- HTML, unicode, and other adversarial input is cleaned like every other member request, held in the purgeable `detail_text`, and escaped when rendered on the admin queue view.
 
 ### M_Search_Members
 
@@ -2983,8 +3016,8 @@ Story: As an Admin, I can record the board's Article X decision on a member, so 
 
 Success Criteria:
 
-- The decision is recorded from the member detail view with: who decided, the date the member was given notice, the date of their opportunity to be heard, the decision date, the outcome (suspended until a date, expelled, sanctioned in some other way, or no action), and the reason. It previews before it writes.
-- The platform records the decision; it does not run the notice or the hearing. It refuses a suspension or expulsion whose decision date is less than 15 days after the notice date, and an expulsion whose hearing date is less than 5 days before the decision date, as Article X Section 3 requires.
+- The decision is recorded from the member detail view with: who decided, the date the member was given notice, the date of their opportunity to be heard, the decision date, the outcome (suspended until a date, expelled, sanctioned in some other way, or no action), the reason, the reasons given in the notice, and the member's response as they sent it, or none received. It previews before it writes.
+- The platform records the decision; it does not run the notice or the hearing. For a suspension or an expulsion it refuses a decision date less than 15 days after the notice date, and a date of the opportunity to be heard more than 10 days after the notice date, since the member's response is due at least 5 days before the 15 days' notice ends, as Article X Section 3 requires.
 - A suspension restricts the account (`A_Restrict_Member_Account`) until its end date, when it lifts by itself. An expulsion deletes the account through the same deletion an administrator's deletion performs (`A_Override_Member_Data`) and bars its email address from registering again. Any other outcome lifts a standing restriction, since the board has ruled.
 - The member is emailed the decision, the reason, and that any challenge must be brought within one year. An expelled member's email says the account is deleted and the address cannot register again, in place of the ordinary deletion notice.
 - A barred address is held only as a keyed hash, never as the address itself.
@@ -3820,6 +3853,9 @@ Success Criteria:
 - Admin selects the vote's bylaws validity rule, which fixes the thresholds the system checks at tally time: `membership_resolution` (adoption requires at least 10% of the eligible members to participate and a majority of the ballots cast), `bylaws_amendment` (the same 10% participation floor with a two-thirds affirmative share of the ballots cast), or `none` for a vote the bylaws thresholds do not bind. The rule is a configuration choice per vote, not a system constraint derived from vote type, and it is locked when the vote opens alongside the option set and the eligibility snapshot.
 - Admin defines eligibility rules using member attributes and flags (Tier status, HoF, BAP, Board flags) or an explicit inclusion list. The eligibility rule set also includes `voting_members_of_group(group_id)`: when this rule is configured, eligible voters are members where `group_member_affiliations.group_id = group_id AND is_current = 1 AND is_voting = 1`, evaluated and snapshotted at vote-open time. The voting marker is what enfranchises, not membership: a roster can carry a director whose seat is filled but not yet seated, and that seat does not vote. Eligibility predicates can be combined (for example: Tier 2 AND `voting_members_of_group(finance_committee)`).
 - System validates: date ordering, required fields, and that eligibility rules are internally consistent.
+- For an election, the system warns, without blocking, when the nomination period is shorter than 30 days or starts outside the windows Article VII Section 2 of the bylaws allows, or the voting window falls outside September 1 to November 30 as Section 3 requires; the board decides the dates.
+- The admin publishes the accepted nominations in the vote announcement and a news item; the platform has no separate nominations feature for this.
+- A `bylaws_amendment` vote records the date its proposed text was published on the site, and cannot open until 10 days after that date, as the bylaws' amendment clause requires.
 - System generates a unique vote ID and audit-log record of creation.
 - For HoF elections, any member can submit nominations during the nomination window, but to be included in the ballot, the nominated candidates must provide an affidavit that explains their qualifications, basically their footbag career achievements. This information will be included as part of the vote’s background materials.
 - Eligibility for candidates/options is enforced by the vote’s configured rules.
@@ -4173,6 +4209,21 @@ Success Criteria:
 - An administrator cannot resolve a contact request they submitted themselves; the platform refuses and says another administrator must review it.
 - Resolving an item with an invalid decision label or empty resolution note returns 422 with a field-level error. Resolving an unknown or already-resolved queue id returns 404.
 - Non-admin authenticated users receive 403 from `/admin/work-queue` and the resolve action; unauthenticated traffic is redirected to login.
+
+### A_Resolve_Website_Problem_Report
+
+Access: Administrators can review, file and dismiss `website_problem_report` items in the admin work queue.
+
+Story: As an administrator, I can review a member's website problem report, turn it into a bug report when it warrants one, or dismiss it, so that real faults reach the bug tracker and the rest are closed with a reason.
+
+Success Criteria:
+
+- A website problem report is a Someone Is Waiting item in the platform topic (`A_Manage_Work_Queue`). A member's report is not a bug report: the administrator decides whether one is warranted.
+- The item page shows every field the member entered, the reporting member with a link to their profile, the submission date and the browser description.
+- Create Bug Report opens the bug-report form of the private dev-tester repository in a new tab, prefilled from the member's report: the summary and error message, the affected page, the steps and the browser description. The prefill never carries the member's name, email address or member ID; the administrator reviews and edits the bug report before filing it. It is the same form in every environment.
+- Mark bug report filed resolves the item with a required note naming the bug report. The administrator records it only after filing; an item whose bug report was never filed stays open. It writes one `audit_entries` row with `action_type='support.problem_report_filed'`.
+- Dismiss closes the item as `dismissed` with a required note giving the reason, and writes one `audit_entries` row with `action_type='support.problem_report_dismissed'`.
+- Neither action emails the member; the confirmation sent on submission is their only mail about the report. Neither action mutates member rows.
 
 ### A_View_System_Health
 

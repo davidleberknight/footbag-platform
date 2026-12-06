@@ -1,8 +1,23 @@
 /**
  * AdminWorkQueueService -- the admin work-queue page and dashboard summary, plus
- * the member contact-IFPA-admin requests that feed the queue.
+ * the member contact-IFPA-admin requests and website problem reports that feed
+ * the queue.
  *
  * Owns:
+ *   - Website problem reports: the Report a Problem form page (GET
+ *     /report-problem, members only, not indexed), which prefills the affected
+ *     page only with an address on this site, and the submission, which opens
+ *     one website_problem_report item in the platform area and queues the
+ *     member's confirmation email in the same transaction. A report counts
+ *     toward the member's open-request cap, and the same report submitted
+ *     again while the first is open is recognised as that first submit. The
+ *     report's fields and the browser's own description of itself are held
+ *     only in the row's purgeable detail text, never in the audit ledger or
+ *     the logs. On the item page the fields are shown under their labels, and
+ *     Create Bug Report links to the development tracker's bug form,
+ *     prefilled from the report with the reporting member's name, email,
+ *     profile slug and id taken out; it is offered only where the form's
+ *     address is configured
  *   - Contact-request submission (category-validated, per-member open-request cap),
  *     except the identity-link category, which is handed to the link-help
  *     workflow because an administrator answers it by applying a link. The
@@ -16,8 +31,10 @@
  *     provider-side matter (every payments task)
  *   - Dismissal of internal-review items whose type declares a close action
  *     because they have no member reply (the low-confidence auto-link match, the
- *     administrator-loss recruitment alert): closes the row with the audit entry
- *     that type names for itself, and sends NO member email
+ *     administrator-loss recruitment alert, a website problem report that does
+ *     not warrant a bug report): closes the row with the audit entry that type
+ *     names for itself, requires the note where that type declares it
+ *     required, and sends NO member email
  *   - Parking an item whose type offers it, and returning one to the queue: a
  *     parked item keeps status 'open' and leaves the working list, every digest
  *     and the escalation sweep, with no deadline. It comes back when the member
@@ -95,8 +112,8 @@
  *     answered, so a new type answers the question rather than inheriting an
  *     answer nobody chose.
  *   - Per-member open-request cap is 3, counted across every request the member
- *     raised themselves (contact requests, content reports and link-help
- *     requests alike) and
+ *     raised themselves (contact requests, content reports, link-help
+ *     requests and website problem reports alike) and
  *     freed as each is answered; the 4th open submission throws
  *     RateLimitedError. Items the platform raised about a member never count.
  *     Message body is capped at 2000 characters, the resolution note at 500.
@@ -117,7 +134,7 @@
  *
  * Side effects:
  *   - audit_entries append (the event the acting action names on resolution:
- *     support.contact_request_resolved,
+ *     support.contact_request_resolved, support.problem_report_filed,
  *     payment.queue_item_resolved, or the dismissal event each internal-review
  *     type names for itself; work_queue.parked and work_queue.unparked when an
  *     administrator sets an item aside or takes it back;
@@ -125,7 +142,9 @@
  *   - outbox_emails enqueue (member notification only where the acting action
  *     says the member is answered; a submitted contact request reaches
  *     administrators through the queue digest, never a per-request alert;
- *     NONE on a payments-task resolution or a review dismissal)
+ *     the member's confirmation when a website problem report is filed;
+ *     NONE on a payments-task resolution, a problem report's resolution or
+ *     a review dismissal)
  *   - operational-error audit + alarm on post-commit notification failure
  *
  * Service shape: singleton object (no external adapters beyond db.ts).
@@ -158,7 +177,9 @@ import { randomUUID } from 'crypto';
 import { runSqliteRead } from './sqliteRetry';
 import { readIntConfig } from './configReader';
 import { NotFoundError, RateLimitedError, ValidationError } from './serviceErrors';
-import { cleanUserText } from '../lib/textSanitizer';
+import { cleanUserText, sanitizeUserText } from '../lib/textSanitizer';
+import { isSafePath } from '../lib/safePath';
+import { config } from '../config/env';
 import { PICKER_LIMIT, buildRecordPicker, type MemberPickerView, type PickIntent } from './memberPicker';
 import { adminLegacyAccountService } from './adminLegacyAccountService';
 import { adminHistoricalRecordService } from './adminHistoricalRecordService';
@@ -222,6 +243,203 @@ const MAX_OPEN_PER_MEMBER = 3;
 const MAX_MESSAGE_LEN = 2000;
 const MAX_REASON_TEXT = 200;
 const MAX_RESOLUTION_NOTE = 500;
+
+// ── Website problem reports ─────────────────────────────────────────────────
+
+const PROBLEM_REPORT_TASK_TYPE = 'website_problem_report';
+const PROBLEM_REPORT_PATH = '/report-problem';
+const PROBLEM_REPORT_REASON_PREFIX = 'Website problem';
+
+/** What a member reads after sending a problem report. */
+export const PROBLEM_REPORT_CONFIRMATION =
+  "Your problem report has been sent to IFPA's volunteer administrators. We have emailed you a confirmation.";
+
+/** The cap on each field the member types, checked on the cleaned value. */
+export const PROBLEM_REPORT_LIMITS = {
+  summary:      2000,
+  pageUrl:      500,
+  errorMessage: 2000,
+  steps:        4000,
+} as const;
+
+// A user-agent string is a few hundred characters at most; anything longer is
+// not a browser describing itself and is cut rather than stored whole.
+const USER_AGENT_MAX = 500;
+
+/**
+ * The fields of a report, in the order they are written into the row's detail
+ * text, each under its own label line. The browser's description comes last
+ * because the platform writes it, not the member.
+ */
+const PROBLEM_REPORT_SECTIONS = [
+  { field: 'summary',      label: 'Summary' },
+  { field: 'pageUrl',      label: 'Page' },
+  { field: 'errorMessage', label: 'Error message' },
+  { field: 'steps',        label: 'Steps' },
+  { field: 'browser',      label: 'Browser' },
+] as const;
+
+type ProblemReportField = (typeof PROBLEM_REPORT_SECTIONS)[number]['field'];
+type ProblemReportFields = Record<ProblemReportField, string>;
+
+/**
+ * The report as the plain text the work-queue row holds: each field the member
+ * filled in under its label, blank fields left out. Plain text rather than a
+ * structured payload, because the row is also what the member's own data
+ * export and an administrator reading the raw record see.
+ */
+function formatProblemReportDetail(fields: ProblemReportFields): string {
+  return PROBLEM_REPORT_SECTIONS
+    .filter((s) => fields[s.field].length > 0)
+    .map((s) => `${s.label}:\n${fields[s.field]}`)
+    .join('\n\n');
+}
+
+/**
+ * The fields back out of the stored text. A label line only opens a section
+ * after a blank line and only in the written order, so text a member typed that
+ * happens to repeat an earlier label stays part of the field it was typed in.
+ */
+function parseProblemReportDetail(detail: string | null): ProblemReportFields {
+  const out: ProblemReportFields = { summary: '', pageUrl: '', errorMessage: '', steps: '', browser: '' };
+  if (!detail) return out;
+  const lines = detail.split('\n');
+  let current = -1;
+  let buffer: string[] = [];
+  const flush = (): void => {
+    if (current >= 0) out[PROBLEM_REPORT_SECTIONS[current].field] = buffer.join('\n').trim();
+    buffer = [];
+  };
+  lines.forEach((line, i) => {
+    const next = PROBLEM_REPORT_SECTIONS.findIndex((s) => line === `${s.label}:`);
+    if (next > current && (i === 0 || lines[i - 1] === '')) {
+      flush();
+      current = next;
+      return;
+    }
+    buffer.push(line);
+  });
+  flush();
+  return out;
+}
+
+// The prefilled bug form travels in the address, and GitHub refuses an address
+// past roughly eight thousand characters, so each field has an encoded budget
+// that keeps the whole address well under that whatever the text is made of.
+const BUG_FORM_BUDGET = {
+  title:         300,
+  what_happened: 2500,
+  where:         700,
+  steps:         2500,
+  device:        600,
+} as const;
+const BUG_FORM_TITLE_CHARS = 80;
+// The development tracker's bug-report form. It is the same form in every
+// environment, so it is fixed here rather than configured per host.
+export const BUG_REPORT_NEW_ISSUE_URL = 'https://github.com/davidleberknight/footbag-dev-tester/issues/new';
+// What stands in for the reporting member wherever their own name, address,
+// profile slug or id appears in what is prefilled.
+const BUG_FORM_MEMBER_PLACEHOLDER = '[member]';
+
+/** The longest prefix of a value whose encoded form fits the budget, cut on a
+ *  whole character so no surrogate pair is split. */
+function fitEncoded(value: string, budget: number): string {
+  if (encodeURIComponent(value).length <= budget) return value;
+  const chars = Array.from(value);
+  let lo = 0;
+  let hi = chars.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    if (encodeURIComponent(chars.slice(0, mid).join('')).length <= budget) lo = mid;
+    else hi = mid - 1;
+  }
+  return chars.slice(0, lo).join('');
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Removes the reporting member from text bound for the bug tracker. The bug
+ * report is read by developers who need the fault, not the person, so the
+ * member's own login email, id, profile slug and display name are replaced
+ * wherever they appear, the slug included because a page address on the
+ * member's own profile carries it.
+ */
+function withoutMember(text: string, terms: string[]): string {
+  let out = text;
+  for (const term of terms) {
+    out = out.replace(new RegExp(`(?<![\\p{L}\\p{N}_])${escapeRegExp(term)}(?![\\p{L}\\p{N}_])`, 'giu'),
+      BUG_FORM_MEMBER_PLACEHOLDER);
+  }
+  return out;
+}
+
+/**
+ * The development tracker's bug form, prefilled from a report: the summary and
+ * error message as what happened, the page as where, the steps, and the
+ * browser as the device. The administrator reviews and edits it before
+ * filing.
+ */
+function bugReportFormHref(
+  fields: ProblemReportFields,
+  member: { id: string; slug: string | null; displayName: string | null; email: string | null },
+): string {
+  const base = BUG_REPORT_NEW_ISSUE_URL;
+  // Longest first, so a slug that contains the display name is replaced whole.
+  const terms = [member.email, member.id, member.slug, member.displayName]
+    .filter((t): t is string => typeof t === 'string' && t.trim().length >= 3)
+    .sort((a, b) => b.length - a.length);
+  const clean = (s: string): string => withoutMember(s, terms);
+  const summaryLine = clean(fields.summary).replace(/\s+/g, ' ').trim();
+  const whatHappened = fields.errorMessage
+    ? `${clean(fields.summary)}\n\nError message:\n${clean(fields.errorMessage)}`
+    : clean(fields.summary);
+  const params: Array<[string, string]> = [
+    ['template', 'bug.yml'],
+    ['title', fitEncoded(`Bug: ${Array.from(summaryLine).slice(0, BUG_FORM_TITLE_CHARS).join('')}`, BUG_FORM_BUDGET.title)],
+    ['what_happened', fitEncoded(whatHappened, BUG_FORM_BUDGET.what_happened)],
+    ['where', fitEncoded(clean(fields.pageUrl), BUG_FORM_BUDGET.where)],
+    ['steps', fitEncoded(clean(fields.steps), BUG_FORM_BUDGET.steps)],
+    ['device', fitEncoded(clean(fields.browser), BUG_FORM_BUDGET.device)],
+  ];
+  const query = params
+    .filter(([, value]) => value.length > 0)
+    .map(([key, value]) => `${key}=${encodeURIComponent(value)}`)
+    .join('&');
+  return `${base}?${query}`;
+}
+
+export interface ProblemReportSubmitInput {
+  reportingMemberId: string;
+  summary: string;
+  pageUrl: string;
+  errorMessage: string;
+  steps: string;
+  /** The browser's own description of itself, from the request's User-Agent
+   *  header. Stored only in the row's purgeable detail text. */
+  userAgent: string | null;
+}
+
+/** What the member typed, carried back into the form when a submit is refused. */
+export interface ProblemReportFormValues {
+  summary: string;
+  pageUrl: string;
+  errorMessage: string;
+  steps: string;
+}
+
+export interface ReportProblemContent {
+  formAction: string;
+  values: ProblemReportFormValues;
+  limits: typeof PROBLEM_REPORT_LIMITS;
+  /** The login email the confirmation goes to; null hides the line. */
+  confirmationEmail: string | null;
+  profileEditHref: string | null;
+  errorMessage: string | null;
+  successMessage: string | null;
+}
 
 export interface ContactRequestSubmitInput {
   requestingMemberId: string;
@@ -342,10 +560,16 @@ export interface WorkQueueActionView {
   /** A resolution that lives on another page: rendered as a link, not a form. */
   isLink: boolean;
   href: string | null;
+  /** A link to a form outside the platform, opened in a new tab so the item
+   *  stays open for recording what was done there. */
+  opensNewTab: boolean;
   /** Where the form posts. Null on a link action. */
   actionPath: string | null;
   decisions: Array<{ value: string; label: string }>;
   hasDecisions: boolean;
+  /** The decision an action with exactly one carries, posted without asking
+   *  the administrator to pick it from a list of one. Null otherwise. */
+  fixedDecision: string | null;
   decisionInputId: string;
   fields: WorkQueueActionFieldView[];
   hasFields: boolean;
@@ -395,6 +619,10 @@ export interface WorkQueueEvidenceView {
   /** An organizer's request to excuse a division from the results requirement. */
   isResultsException: boolean;
   resultsException: ResultsExceptionEvidence | null;
+  /** A member's website problem report: every field they filled in, each under
+   *  its label, and the browser's description of itself. */
+  isProblemReport: boolean;
+  problemReport: { fields: Array<{ label: string; value: string }> } | null;
   reasonText: string | null;
   detailText: string | null;
   linkHelp: {
@@ -894,16 +1122,24 @@ function shapeActions(
   taskType: string,
   linkHelp: WorkQueueEvidenceView['linkHelp'],
   linkPick?: LinkTargetPickForm,
+  /** The prefilled bug-report form for a problem report, or null where there
+   *  is no report or no form address is configured. */
+  bugReportHref: string | null = null,
 ): WorkQueueActionView[] {
   const descriptor = workQueueDescriptorFor(taskType);
   if (!descriptor) return [];
   const out: WorkQueueActionView[] = [];
   for (const action of descriptor.actions) {
     if (action.kind === 'elsewhere') {
+      const prefilled = 'prefilledForm' in action;
+      const href = prefilled ? bugReportHref : action.href;
+      // A form with no configured address is not offered at all, rather than
+      // drawn as a control that goes nowhere.
+      if (href === null) continue;
       out.push({
         key: 'elsewhere', label: action.label, buttonClass: 'btn btn-outline',
-        isLink: true, href: action.href, actionPath: null,
-        decisions: [], hasDecisions: false, decisionInputId: '',
+        isLink: true, href, opensNewTab: prefilled, actionPath: null,
+        decisions: [], hasDecisions: false, fixedDecision: null, decisionInputId: '',
         fields: [], hasFields: false, note: null, hint: null,
         formId: '', targetPickers: null, disputeChoices: null,
       });
@@ -943,9 +1179,12 @@ function shapeActions(
       buttonClass:     action.style === 'primary' ? 'btn btn-primary' : 'btn btn-outline',
       isLink:          false,
       href:            null,
+      opensNewTab:     false,
       actionPath,
       decisions,
-      hasDecisions:    decisions.length > 0,
+      // A list of one is no choice: the decision rides with the form instead.
+      hasDecisions:    decisions.length > 1,
+      fixedDecision:   decisions.length === 1 ? decisions[0].value : null,
       decisionInputId: inputIdFor(itemId, action.key, 'decision'),
       fields,
       hasFields:       fields.length > 0,
@@ -1027,9 +1266,19 @@ function shapeEvidence(raw: ContactRequestRow): WorkQueueEvidenceView {
   const isAnnouncement = evidence.kind === 'structured' && evidence.payload === 'announcement';
   const isSanctionRequest = evidence.kind === 'structured' && evidence.payload === 'sanction_request';
   const isResultsException = evidence.kind === 'structured' && evidence.payload === 'results_exception';
+  const isProblemReport = evidence.kind === 'structured' && evidence.payload === 'problem_report';
+  const reportFields = isProblemReport ? parseProblemReportDetail(raw.detailText) : null;
   return {
     isResultsException,
     resultsException: isResultsException ? eventService.getResultsExceptionEvidence(raw.reasonText) : null,
+    isProblemReport,
+    problemReport: reportFields
+      ? {
+        fields: PROBLEM_REPORT_SECTIONS
+          .filter((s) => reportFields[s.field].length > 0)
+          .map((s) => ({ label: s.label, value: reportFields[s.field] })),
+      }
+      : null,
     isReasonText:    evidence.kind === 'reason_text',
     isMemberMessage: evidence.kind === 'member_message',
     isLinkHelp,
@@ -1335,6 +1584,20 @@ function toListRow(r: OpenItemRow): ContactRequestRow {
 }
 
 /** An item's area as the list names it: the area, or Shared. */
+/** The prefilled bug form for a problem report, with the reporting member
+ *  taken out of everything it carries. */
+function problemReportBugHref(raw: ContactRequestRow): string | null {
+  const member = account.findContactInfoById.get(raw.entityId) as
+    | { slug: string | null; display_name: string | null; login_email: string | null }
+    | undefined;
+  return bugReportFormHref(parseProblemReportDetail(raw.detailText), {
+    id:          raw.entityId,
+    slug:        member?.slug ?? null,
+    displayName: member?.display_name ?? null,
+    email:       member?.login_email ?? null,
+  });
+}
+
 function areaLabelFor(taskType: string): string {
   const topic = workQueueDescriptorFor(taskType)?.routeTopic ?? null;
   return topic === null ? 'Shared' : WORK_QUEUE_TOPICS[topic].label;
@@ -1402,7 +1665,8 @@ function shapeWorkQueueItem(
     memberRecordHref: raw.subjectMemberId && raw.subjectIsNameable ? `/admin/members/${raw.subjectMemberId}` : null,
     entityReference,
     evidence,
-    actions: shapeActions(raw.id, raw.taskType, evidence.linkHelp, linkPick),
+    actions: shapeActions(raw.id, raw.taskType, evidence.linkHelp, linkPick,
+      evidence.isProblemReport ? problemReportBugHref(raw) : null),
     isClaimed,
     claimedByMe: isClaimed && raw.claimedByMemberId === viewingAdminId,
     claimedByName: raw.claimedByName,
@@ -1497,6 +1761,44 @@ function buildMemberQuestions(queueItemId: string): MemberQuestionAdminView[] {
  * type cannot be resolved with another family's vocabulary or filed under
  * another family's audit event.
  */
+// The task types a member raises themselves. The cap is on what the member
+// asked of an administrator, whichever queue the answer comes back through.
+// Everything else in the queue was raised by the platform about them: counting
+// those would let a run of payment tasks silence a member who has asked for
+// nothing.
+const MEMBER_RAISED_TASK_TYPES = [
+  TASK_TYPE, CONTENT_REPORT_TASK_TYPE, LINK_HELP_TASK_TYPE, PROBLEM_REPORT_TASK_TYPE,
+] as const;
+
+const OPEN_REQUEST_CAP_MESSAGE =
+  `You already have ${MAX_OPEN_PER_MEMBER} open requests. Please wait for an admin response before submitting another.`;
+
+function openRaisedByMember(memberId: string, taskType: string): number {
+  const row = workQueue.countOpenForMember.get(memberId, taskType) as { c: number } | undefined;
+  return row?.c ?? 0;
+}
+
+function openRequestsRaisedByMember(memberId: string): number {
+  return MEMBER_RAISED_TASK_TYPES.reduce((sum, t) => sum + openRaisedByMember(memberId, t), 0);
+}
+
+/** One optional field of a report, cleaned and held to its cap. */
+function cleanReportField(
+  raw: string | undefined,
+  shape: 'single_line' | 'multi_line',
+  fieldName: string,
+  label: string,
+  max: number,
+): string {
+  const text = cleanUserText(raw ?? '', shape, fieldName);
+  if (text.length > max) {
+    throw new ValidationError(`${label} must be ${max} characters or fewer.`, {
+      fieldErrors: { [fieldName]: `${label} must be ${max} characters or fewer.` },
+    });
+  }
+  return text;
+}
+
 async function resolveDecidedItem(
   row: { entity_type: string; entity_id: string; task_type: string },
   action: Extract<WorkQueueAction, { kind: 'decide' }>,
@@ -1617,29 +1919,15 @@ export const adminWorkQueueService = {
       if (sameOpen) return { id: sameOpen.id };
     }
 
-    // The cap is on what the member asked of an administrator, whichever queue
-    // the answer comes back through, so it is counted across both task types a
-    // member can raise. Everything else in the queue was raised by the platform
-    // about them: counting those would let a run of payment tasks silence a
-    // member who has asked for nothing.
-    const openRaisedByMember = (taskType: string): number => {
-      const row = workQueue.countOpenForMember.get(input.requestingMemberId, taskType) as
-        | { c: number }
-        | undefined;
-      return row?.c ?? 0;
-    };
-    const openLinkHelp = openRaisedByMember(LINK_HELP_TASK_TYPE);
-    const openTotal = openRaisedByMember(TASK_TYPE) + openRaisedByMember(CONTENT_REPORT_TASK_TYPE)
-      + openLinkHelp;
+    const openLinkHelp = openRaisedByMember(input.requestingMemberId, LINK_HELP_TASK_TYPE);
+    const openTotal = openRequestsRaisedByMember(input.requestingMemberId);
     // A second identity-link submission replaces the payload on the row the
     // member already holds rather than opening another, so it cannot push them
     // past the cap and must not be refused by it: refusing would strand a member
     // who came back to correct what they wrote.
     const collapsesOntoOpenRow = category === 'identity_link_issue' && openLinkHelp > 0;
     if (!collapsesOntoOpenRow && openTotal >= MAX_OPEN_PER_MEMBER) {
-      throw new RateLimitedError(
-        `You already have ${MAX_OPEN_PER_MEMBER} open requests. Please wait for an admin response before submitting another.`,
-      );
+      throw new RateLimitedError(OPEN_REQUEST_CAP_MESSAGE);
     }
 
     // An identity-link request is the one category an administrator answers by
@@ -1666,6 +1954,122 @@ export const adminWorkQueueService = {
     });
 
     return { id };
+  },
+
+  /**
+   * File a member's website problem report as one open item in the platform
+   * area, and queue the member's confirmation email in the same transaction,
+   * so a report that does not land sends nothing.
+   *
+   * Every field is cleaned before it is checked, so the caps and the repeat
+   * check judge what is stored. The same report submitted again while the
+   * first is still open is recognised and reported as that first submit
+   * (`own_repeat`): nothing is opened, mailed or counted again. Otherwise the
+   * report counts toward the member's open-request cap, and the one past it
+   * throws RateLimitedError. Writes no audit row: the work-queue row is the
+   * record of the report, and the browser's description stays in its
+   * purgeable detail text.
+   */
+  submitProblemReport(input: ProblemReportSubmitInput): { status: 'submitted' | 'own_repeat'; id: string } {
+    const summary = cleanReportField(
+      input.summary, 'multi_line', 'summary', 'Problem summary', PROBLEM_REPORT_LIMITS.summary,
+    );
+    if (summary.length === 0) {
+      throw new ValidationError('Problem summary is required.', {
+        fieldErrors: { summary: 'Problem summary is required.' },
+      });
+    }
+    const pageUrl = cleanReportField(
+      input.pageUrl, 'single_line', 'page_url', 'Affected page URL', PROBLEM_REPORT_LIMITS.pageUrl,
+    );
+    const errorMessage = cleanReportField(
+      input.errorMessage, 'multi_line', 'error_message', 'Error message', PROBLEM_REPORT_LIMITS.errorMessage,
+    );
+    const steps = cleanReportField(
+      input.steps, 'multi_line', 'steps', 'Steps to reproduce', PROBLEM_REPORT_LIMITS.steps,
+    );
+    // The browser's header is not the member's typing, so damaged text in it
+    // is dropped rather than refusing the member's report.
+    const agent = sanitizeUserText(input.userAgent ?? '', 'single_line');
+    const browser = agent.status === 'ok' ? Array.from(agent.text).slice(0, USER_AGENT_MAX).join('') : '';
+
+    const reasonText = `${PROBLEM_REPORT_REASON_PREFIX}: ${summary.slice(0, MAX_REASON_TEXT)}`;
+    const detailText = formatProblemReportDetail({ summary, pageUrl, errorMessage, steps, browser });
+    const memberId = input.reportingMemberId;
+
+    return transaction(() => {
+      // The same report still open is the one the first submit filed.
+      const sameOpen = workQueue.findOpenMemberRequestByText.get(
+        PROBLEM_REPORT_TASK_TYPE, 'member', memberId, reasonText, detailText,
+      ) as { id: string } | undefined;
+      if (sameOpen) return { status: 'own_repeat' as const, id: sameOpen.id };
+
+      if (openRequestsRaisedByMember(memberId) >= MAX_OPEN_PER_MEMBER) {
+        throw new RateLimitedError(OPEN_REQUEST_CAP_MESSAGE);
+      }
+
+      const { id } = workQueueService.enqueue({
+        actorId:    memberId,
+        taskType:   PROBLEM_REPORT_TASK_TYPE,
+        entityType: 'member',
+        entityId:   memberId,
+        reasonText,
+        detailText,
+      });
+      const member = account.findContactInfoById.get(memberId) as { display_name: string } | undefined;
+      if (member) {
+        // The report writes no audit row, so the row it opened stands for the
+        // act the notice is keyed on: one confirmation per report.
+        emailService.sendActNotice({
+          template: 'website_problem_report_received',
+          params:   { memberName: member.display_name },
+          memberId,
+          actId:    id,
+        });
+      }
+      return { status: 'submitted' as const, id };
+    });
+  },
+
+  /**
+   * The Report a Problem form for a signed-in member. A page address arriving
+   * from the footer prefills the affected page as a full address on this site;
+   * anything that is not a path on this site is ignored, so a crafted link
+   * cannot put another site's address in front of the member. Values from a
+   * refused submit are shown back as typed.
+   */
+  getReportProblemPage(opts: {
+    memberId: string;
+    pagePath?: string | null;
+    values?: ProblemReportFormValues;
+    errorMessage?: string | null;
+    submitted?: boolean;
+  }): PageViewModel<ReportProblemContent> {
+    const member = account.findContactInfoById.get(opts.memberId) as
+      | { slug: string | null; login_email: string | null }
+      | undefined;
+    const base = config.publicBaseUrl.replace(/\/+$/, '');
+    const prefilledPage = isSafePath(opts.pagePath) ? `${base}${opts.pagePath}` : '';
+    const values = opts.values ?? {
+      summary:      '',
+      pageUrl:      prefilledPage.length <= PROBLEM_REPORT_LIMITS.pageUrl ? prefilledPage : '',
+      errorMessage: '',
+      steps:        '',
+    };
+    const title = 'Report a Problem with Footbag.org';
+    return {
+      seo:  { title: 'Report a Problem', noindex: true, canonicalPath: PROBLEM_REPORT_PATH },
+      page: { sectionKey: 'members', pageKey: 'report_problem', title },
+      content: {
+        formAction:        PROBLEM_REPORT_PATH,
+        values,
+        limits:            PROBLEM_REPORT_LIMITS,
+        confirmationEmail: member?.login_email ?? null,
+        profileEditHref:   member?.slug ? `/members/${member.slug}/edit` : null,
+        errorMessage:      opts.errorMessage ?? null,
+        successMessage:    opts.submitted ? PROBLEM_REPORT_CONFIRMATION : null,
+      },
+    };
   },
 
   /**
@@ -2484,6 +2888,11 @@ export const adminWorkQueueService = {
     const closeAction = row && row.status === 'open' ? closeActionFor(row.task_type) : null;
     if (!closeAction) {
       throw new NotFoundError(`Open review item not found: ${input.queueItemId}`);
+    }
+    // A type whose dismissal must say why declares its note required; the
+    // reason is what tells the next administrator the item was looked at.
+    if (closeAction.note.required && note.length === 0) {
+      throw new ValidationError('A note is required.', { fieldErrors: { note: 'A note is required.' } });
     }
     const nowIso = new Date().toISOString();
     transaction(() => {

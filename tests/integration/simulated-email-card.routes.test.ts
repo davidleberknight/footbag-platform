@@ -50,6 +50,7 @@ async function registerFlash(
     email,
     password: 'simpass!1',
     confirmPassword: 'simpass!1',
+    bylaws_agreed: '1',
   });
   expect(reg.status).toBe(303);
   const setCookie = reg.get('Set-Cookie') ?? [];
@@ -99,6 +100,7 @@ describe('GET /register/check-email — dev mode (SES_ADAPTER=stub)', () => {
       email: 'sim-card-two@example.com',
       password: 'simpass!1',
       confirmPassword: 'simpass!1',
+      bylaws_agreed: '1',
     });
     const resendRes = await request(app).post('/verify/resend').type('form').send({
       email: 'sim-card-two@example.com',

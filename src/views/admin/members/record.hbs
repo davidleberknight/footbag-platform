@@ -380,7 +380,7 @@
     {{#if content.canRecordDiscipline}}
       <details class="admin-action-disclosure" {{#if content.openForm.discipline}}open{{/if}}>
         <summary>Record the Board's Decision</summary>
-        <p class="fs-sm">Only a decision the IFPA board, or a committee or person it authorized, has already made. A suspension or expulsion needs at least 15 days between the notice and the decision, and an expulsion at least 5 days between the hearing and the decision.</p>
+        <p class="fs-sm">Only a decision the IFPA board, or a committee or person it authorized, has already made. A suspension or expulsion needs at least 15 days between the notice and the decision, and the member's response must be due at least 5 days before those 15 days end.</p>
         <form method="POST" action="{{content.disciplineAction}}" class="form-block">
           <div class="form-field">
             <label for="d_outcome">Outcome</label>
@@ -414,6 +414,16 @@
           <div class="form-field">
             <label for="d_reason">The board's reason (required)</label>
             <input type="text" id="d_reason" name="reason" value="{{content.reasons.discipline}}" maxlength="500" required />
+          </div>
+          <div class="form-field">
+            <label for="d_notice_reasons">Reasons given in the notice</label>
+            <textarea id="d_notice_reasons" name="notice_reasons" rows="5" maxlength="2000" required aria-describedby="d_notice_reasons_hint">{{content.disciplineForm.noticeReasons}}</textarea>
+            <small class="form-hint" id="d_notice_reasons_hint">Paste the reasons exactly as the board's notice to the member gave them.</small>
+          </div>
+          <div class="form-field">
+            <label for="d_member_response">The member's response</label>
+            <textarea id="d_member_response" name="member_response" rows="8" maxlength="10000" aria-describedby="d_member_response_hint">{{content.disciplineForm.memberResponse}}</textarea>
+            <small class="form-hint" id="d_member_response_hint">Paste the member's reply exactly as they sent it, from their email or letter. Leave this blank if they did not reply by the date of the opportunity to be heard.</small>
           </div>
           <button type="submit" class="btn btn-outline">Review the Decision</button>
         </form>

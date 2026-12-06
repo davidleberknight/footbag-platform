@@ -49,6 +49,8 @@ const disciplineForm = z.object({
   decision_date: formText('Decision date'),
   suspended_until: formText('Suspension ends'),
   reason: formText("The board's reason"),
+  notice_reasons: formText('Reasons given in the notice'),
+  member_response: formText("The member's response"),
 });
 
 function decisionInputFrom(f: z.output<typeof disciplineForm>) {
@@ -60,6 +62,8 @@ function decisionInputFrom(f: z.output<typeof disciplineForm>) {
     decisionDate: f.decision_date,
     suspendedUntil: f.suspended_until,
     reason: f.reason,
+    noticeReasons: f.notice_reasons,
+    memberResponse: f.member_response,
   };
 }
 

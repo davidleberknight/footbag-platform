@@ -366,6 +366,7 @@ const POLICY: Record<EmailTemplateKey, Route> = {
   media_moderation_decision:             { via: 'act' },
   media_report_outcome_reporter:          { via: 'act' },
   media_report_received_reporter:         { via: 'act' },
+  website_problem_report_received:        { via: 'act' },
   member_question_waiting:                { via: 'member' },
   vouch_confirmation:                     { via: 'address' },
   honor_congratulation:                   { via: 'act' },
@@ -525,7 +526,7 @@ const STRICT_DRIVERS: Record<StrictDriver, SenderRow> = {
       for (const [i, state] of MEMBER_STATES.entries()) {
         await ignoreRefusal(() => identityAccessService.registerMember(
           emailOf(prefix, state), PASSWORD, PASSWORD, 'Probe', 'Person', 'Probe Person',
-          `198.51.100.${i + 10}`,
+          `198.51.100.${i + 10}`, true,
         ));
       }
       return matrix;
