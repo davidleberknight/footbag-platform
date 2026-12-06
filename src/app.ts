@@ -488,6 +488,17 @@ export function createApp(): express.Express {
       ...item,
       isActive: item.section === res.locals.currentSection,
     }));
+    // The legacy archive is members-only, so only a member gets its nav item,
+    // with the same target as the home page's archive card. It is another
+    // origin, so it is never the active section.
+    if (req.isMember && config.archiveUrl) {
+      res.locals.navLinks.push({
+        href: config.archiveLoginRedirect ? '/archive' : config.archiveUrl,
+        section: 'archive',
+        label: 'Archive',
+        isActive: false,
+      });
+    }
     res.locals.isAuthenticated = req.isAuthenticated;
     // Membership is the authorization level above authentication: false for a
     // pending registrant, whose session exists but who is not yet a member.

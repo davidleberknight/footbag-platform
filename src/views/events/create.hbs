@@ -1,4 +1,4 @@
-{{! Event creation form: the member who submits it becomes the event's first organizer }}
+{{! The free or the sanctioned event form, chosen on the page before: the member who submits it becomes the event's first organizer. The free form asks only the basics; the rest is set later on the manage page. }}
 
 <div class="hero hero-sm">
   <div>
@@ -10,7 +10,17 @@
 <div class="wrapper">
   <section>
 
-    <p>You become the event's first organizer. After creating it, you add its competitions and any co-organizers on the event's manage page.</p>
+    {{#if content.isSanctionedForm}}
+      <p>You become the event's first organizer. A sanctioned event stays private until IFPA approves it. Getting there takes three steps:</p>
+      <ol>
+        <li>Create the event here, with any registration fees.</li>
+        <li>On its manage page, add its competitions. Each one needs a Women's division and an Intermediate division.</li>
+        <li>Request sanction from the manage page. Once IFPA approves it, the event opens for registration.</li>
+      </ol>
+      <p>See the <a href="{{siteHref content.guidelinesHref}}">sanctioning guidelines</a> for what sanctioning requires.</p>
+    {{else}}
+      <p>You become the event's first organizer. After creating it, you add its competitions, any co-organizers, a registration deadline and the other registration options on the event's manage page.</p>
+    {{/if}}
 
     {{#if content.errorMessage}}
       {{> outcome-notice tone=content.errorTone text=content.errorMessage}}
@@ -18,39 +28,18 @@
 
     <form method="POST" action="{{content.formAction}}" enctype="multipart/form-data" class="form-block">
 
-      <fieldset class="form-fieldset">
-        <legend>Free or Sanctioned</legend>
-        <div class="form-field">
-          <label>
-            <input type="radio" name="event_type" value="free"{{#unless content.isSanctioned}} checked{{/unless}}>
-            Free event: it opens for registration as soon as you create it.
-          </label>
-        </div>
-        {{#if content.canChooseSanctioned}}
-          <div class="form-field">
-            <label>
-              <input type="radio" name="event_type" value="sanctioned"{{#if content.isSanctioned}} checked{{/if}}>
-              Sanctioned event, officially recognized by IFPA: it is not published until IFPA approves its sanction request. Registration fees need a sanctioned event.
-            </label>
-          </div>
-        {{/if}}
+      {{#if content.isSanctionedForm}}
         <div class="form-field">
           <label>
             <input type="hidden" name="is_worlds" value="0" />
             <input type="checkbox" id="is_worlds" name="is_worlds" value="1"{{#if content.values.isWorlds}} checked{{/if}} />
             This is the World Footbag Championships
           </label>
+          <small class="form-hint">This cannot be changed after the event is created.</small>
         </div>
-        <small class="form-hint">This cannot be changed after the event is created.</small>
-        {{#if content.canChooseSanctioned}}
-          <small class="form-hint">See the <a href="{{siteHref content.guidelinesHref}}">sanctioning guidelines</a> for what sanctioning requires.</small>
-        {{/if}}
-        {{#if content.fieldErrors.event_type}}
-          <p class="form-field-error" role="alert">{{content.fieldErrors.event_type}}</p>
-        {{/if}}
-      </fieldset>
+      {{/if}}
 
-      {{> event-details-fields values=content.values fieldErrors=content.fieldErrors countryOptions=content.countryOptions showFees=content.canChooseSanctioned canEditFees=content.canChooseSanctioned}}
+      {{> event-details-fields values=content.values fieldErrors=content.fieldErrors countryOptions=content.countryOptions showRegistrationOptions=content.isSanctionedForm showFees=content.isSanctionedForm canEditFees=content.isSanctionedForm}}
 
       {{! Everything about the event's hashtag sits in one bordered card, below the title, first day, city and country its default waits for }}
       <div class="form-field card">
@@ -62,7 +51,7 @@
         {{#if content.fieldErrors.slug}}
           <p class="form-field-error" role="alert">{{content.fieldErrors.slug}}</p>
         {{/if}}
-        <small class="form-hint">#event_, the first day's year, then a short name from the title, which you can edit. A World Footbag Championships uses worlds and the host country: #event_2026_worlds_japan. Players tag their photos and videos with it to share them in the event's gallery. It is the address of its page and cannot be changed after the event is created.</small>
+        <small class="form-hint">#event_, the first day's year, then a short name from the title, which you can edit.{{#if content.isSanctionedForm}} A World Footbag Championships uses worlds and the host country: #event_2026_worlds_japan.{{/if}} Players tag their photos and videos with it to share them in the event's gallery. It is the address of its page and cannot be changed after the event is created.</small>
         {{> hashtag-slug-help}}
       </div>
 

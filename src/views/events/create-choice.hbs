@@ -1,0 +1,35 @@
+{{! The first step of creating an event: free or sanctioned, fixed once the event exists, so it is asked before any form }}
+
+<div class="hero hero-sm">
+  <div>
+    <h1>{{page.title}}</h1>
+    <p class="hero-subtitle">Hold a tournament or gathering, and run it on footbag.org.</p>
+  </div>
+</div>
+
+<div class="wrapper">
+  <section>
+
+    <p>You become the event's first organizer. First choose which kind of event it is; this cannot be changed after the event is created.</p>
+
+    <div class="card-grid card-grid-2col">
+      <div class="card">
+        <h2 class="card-title">Free Event</h2>
+        <p class="card-description">It opens for registration as soon as you create it. It takes no fees and needs no IFPA review.</p>
+        <a href="{{siteHref content.freeHref}}" class="btn btn-primary card-link">Create a Free Event</a>
+      </div>
+      <div class="card">
+        <h2 class="card-title">Sanctioned Event</h2>
+        <p class="card-description">Officially recognized by IFPA, and it may charge registration fees. It stays private until IFPA approves its sanction request.</p>
+        {{#if content.sanctionedHref}}
+          <a href="{{siteHref content.sanctionedHref}}" class="btn btn-primary card-link">Create a Sanctioned Event</a>
+        {{/if}}
+        {{#if content.sanctionedTierNote}}
+          <p class="card-description">{{content.sanctionedTierNote}}</p>
+        {{/if}}
+        <p class="card-description">See the <a href="{{siteHref content.guidelinesHref}}">sanctioning guidelines</a> for what sanctioning requires.</p>
+      </div>
+    </div>
+
+  </section>
+</div>

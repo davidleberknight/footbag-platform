@@ -2,7 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
 import {
   eventService, resultsDecisionsFromFields,
-  type EntryInput, type EventFormValues, type PartnerInput, type RegistrationInput, type ResultsUploadInput, type SanctionFormValues,
+  type CreateEventKind, type EntryInput, type EventFormValues, type PartnerInput, type RegistrationInput, type ResultsUploadInput, type SanctionFormValues,
 } from '../services/eventService';
 import { RESULTS_FILE_MAX_BYTES, RESULTS_FILE_MAX_ROWS } from '../services/eventResultsFile';
 import { readMultipart } from '../lib/multipartForm';
@@ -46,7 +46,6 @@ const eventForm = z.object({
   tshirt_size_collected: formCheckbox('Collect t-shirt sizes', '0'),
   attendee_registration_open: formCheckbox('Let spectators register too', '0'),
   slug: formText('Event hashtag'),
-  event_type: formText('Free or sanctioned'),
   is_worlds: formCheckbox('World Footbag Championships', '0'),
   competitor_fee: formText('Competitor fee'),
   spectator_fee: formText('Spectator fee'),
@@ -219,7 +218,7 @@ function toFormValues(typed: Partial<Record<string, string>>): EventFormValues {
     tshirtSizeCollected: typed.tshirt_size_collected === '1',
     attendeeRegistrationOpen: typed.attendee_registration_open === '1',
     slug: typed.slug ?? '',
-    eventType: typed.event_type ?? 'free',
+    eventType: 'free',
     isWorlds: typed.is_worlds === '1',
     competitorFee: typed.competitor_fee ?? '',
     spectatorFee: typed.spectator_fee ?? '',
@@ -314,12 +313,13 @@ function coverEnding(branch: 'changed' | 'own_repeat' | 'already_held'): ActionE
 // The create form, read from either body. The event is created in its own
 // transaction first; a chosen cover photo is uploaded after, and a refusal of
 // the photo is added to the success message rather than undoing the event.
-async function createEventFrom(req: Request, res: Response, form: CoverForm): Promise<void> {
+async function createEventFrom(req: Request, res: Response, form: CoverForm, kind: CreateEventKind): Promise<void> {
   const parsed = form.fields ? parseFormBody(eventForm, form.fields) : parseFormBody(eventForm, req.body);
-  const values = toFormValues(parsed.ok ? parsed.data : parsed.submitted);
+  // The page posted to decides free or sanctioned, never a field in the body.
+  const values = { ...toFormValues(parsed.ok ? parsed.data : parsed.submitted), eventType: kind };
   const renderForm = (message: string, fieldErrors?: Record<string, string>, tone: 'no' | 'info' = 'no', kept = values) => {
     res.status(422).render('events/create', eventService.getCreateEventPage(
-      req.user!.userId, req.user!.slug, { values: kept, fieldErrors, message, tone },
+      req.user!.slug, kind, { values: kept, fieldErrors, message, tone },
     ));
   };
   if (!parsed.ok) { renderForm(parsed.message, parsed.fieldErrors); return; }
@@ -425,24 +425,38 @@ export const eventController = {
     }
   },
 
-  /** GET /events/create */
+  /** GET /events/create: free or sanctioned, asked before any form. */
   getCreate(req: Request, res: Response, next: NextFunction): void {
     try {
-      res.render('events/create', eventService.getCreateEventPage(req.user!.userId, req.user!.slug));
+      res.render('events/create-choice', eventService.getCreateEventChoicePage(req.user!.userId));
     } catch (err) {
       handleControllerError(err, res, next, 'events controller');
     }
   },
 
+  /** GET /events/create/free and /events/create/sanctioned */
+  getCreateForm(kind: CreateEventKind) {
+    return (req: Request, res: Response, next: NextFunction): void => {
+      try {
+        res.render('events/create', eventService.getCreateEventPage(req.user!.slug, kind));
+      } catch (err) {
+        handleControllerError(err, res, next, 'events controller');
+      }
+    };
+  },
+
   /**
-   * POST /events/create. Multipart when it carries a cover photo; the event is
-   * created first, in its own transaction, and the photo uploaded after it, so
-   * a refused photo leaves the event created and the message says so.
+   * POST /events/create/free and /events/create/sanctioned. Multipart when it
+   * carries a cover photo; the event is created first, in its own transaction,
+   * and the photo uploaded after it, so a refused photo leaves the event
+   * created and the message says so.
    */
-  postCreate(req: Request, res: Response, next: NextFunction): void {
-    readCoverForm(req, { isAdmin: isAdminCaller(req), maxTextFields: CREATE_TEXT_FIELDS }, (form) => {
-      createEventFrom(req, res, form).catch((err: unknown) => handleControllerError(err, res, next, 'events controller'));
-    }, (err) => next(err));
+  postCreateForm(kind: CreateEventKind) {
+    return (req: Request, res: Response, next: NextFunction): void => {
+      readCoverForm(req, { isAdmin: isAdminCaller(req), maxTextFields: CREATE_TEXT_FIELDS }, (form) => {
+        createEventFrom(req, res, form, kind).catch((err: unknown) => handleControllerError(err, res, next, 'events controller'));
+      }, (err) => next(err));
+    };
   },
 
   /** GET /events/:eventKey/manage */

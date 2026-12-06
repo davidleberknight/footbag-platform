@@ -183,11 +183,16 @@ publicRouter.get('/ifpa/:docSlug',  ifpaController.detail);
 // the literal segment "year" would be captured as the :eventKey param,
 // which would fail PUBLIC_EVENT_KEY_PATTERN validation and return 404
 // instead of routing to the year archive page.
-// /events/create is a literal segment too, so it also precedes /events/:eventKey.
+// /events/create is a literal segment too, so it and its two forms also
+// precede /events/:eventKey. Free or sanctioned is chosen first, on the page
+// at /events/create, and each kind has its own form.
 publicRouter.get('/events',              eventController.landing);
 publicRouter.get('/events/year/:year',   eventController.year);
 publicRouter.get('/events/create',       requireMember, requireTier1Benefits('event'), eventController.getCreate);
-publicRouter.post('/events/create',      requireMember, requireTier1Benefits('event'), eventController.postCreate);
+publicRouter.get('/events/create/free',  requireMember, requireTier1Benefits('event'), eventController.getCreateForm('free'));
+publicRouter.post('/events/create/free', requireMember, requireTier1Benefits('event'), eventController.postCreateForm('free'));
+publicRouter.get('/events/create/sanctioned',  requireMember, requireTier2Plus(), eventController.getCreateForm('sanctioned'));
+publicRouter.post('/events/create/sanctioned', requireMember, requireTier2Plus(), eventController.postCreateForm('sanctioned'));
 publicRouter.get('/events/:eventKey',    eventController.event);
 // An organizer's own surfaces. Whether the member organizes the event is the
 // service's check, answered as not-found for anyone who does not.

@@ -579,6 +579,13 @@ describe('GET /', () => {
     expect(res.text).not.toContain('Legacy Archive');
   });
 
+  it('gives a signed-in member no archive nav item when no archive URL is configured', async () => {
+    // Defect: a member on a deployment with no archive is given a dead nav link.
+    const res = await request(createApp()).get('/rules').set('Cookie', validAuthCookie());
+    expect(res.status).toBe(200);
+    expect(res.text).not.toMatch(/href="(\/archive|null|)"/);
+  });
+
   it('does not expose draft events', async () => {
     const app = createApp();
     const res = await request(app).get('/');

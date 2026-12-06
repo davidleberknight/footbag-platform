@@ -119,9 +119,9 @@ function openSanctionItem(eventId: string): string {
 
 const YEAR = String(new Date().getUTCFullYear() + 2);
 
-function createForm(title: string, eventType: 'free' | 'sanctioned', city: string, slug = ''): Record<string, string> {
+function createForm(title: string, city: string, slug = ''): Record<string, string> {
   return {
-    event_type: eventType, title, description: 'Two days of net and freestyle.',
+    title, description: 'Two days of net and freestyle.',
     start_date: `${YEAR}-06-12`, end_date: `${YEAR}-06-14`,
     city, region: 'Oregon', country: 'United States',
     registration_deadline: '', tshirt_size_collected: '0', slug, competitor_fee: '', spectator_fee: '',
@@ -158,7 +158,7 @@ describe('creating an event', () => {
   // author as if a person wrote it, or it fails to name the event.
   it('publishes one News item about a free event, naming it, with no author', async () => {
     const title = 'Willamette Kick Off';
-    expect((await post(organizer, '/events/create', createForm(title, 'free', 'Corvallis'))).status).toBe(303);
+    expect((await post(organizer, '/events/create/free', createForm(title,'Corvallis'))).status).toBe(303);
     const eventId = eventIdByTitle(title);
 
     const items = itemsFor(eventId);
@@ -179,7 +179,7 @@ describe('creating an event', () => {
   // announced as open before IFPA has decided it.
   it('publishes nothing for a sanctioned event still in draft', async () => {
     const title = 'Cascade Draft Open';
-    expect((await post(director, '/events/create', createForm(title, 'sanctioned', 'Bend'))).status).toBe(303);
+    expect((await post(director, '/events/create/sanctioned', createForm(title,'Bend'))).status).toBe(303);
     expect(itemsFor(eventIdByTitle(title))).toHaveLength(0);
   });
 
@@ -187,7 +187,7 @@ describe('creating an event', () => {
   // the platform publishes in IFPA's voice.
   it('shows the organizer\'s Markdown and HTML as the text they typed', async () => {
     const title = 'Big **Jam** [prize](https://evil.example) <b>now</b>';
-    expect((await post(organizer, '/events/create', createForm(title, 'free', 'Salem', 'markup_jam'))).status).toBe(303);
+    expect((await post(organizer, '/events/create/free', createForm(title,'Salem', 'markup_jam'))).status).toBe(303);
     const eventId = withDb((db) => (db.prepare(
       'SELECT e.id FROM events e JOIN tags t ON t.id = e.hashtag_tag_id WHERE t.tag_normalized = ?',
     ).get(`#event_${YEAR}_markup_jam`) as { id: string }).id);
@@ -268,7 +268,7 @@ describe('removing an event', () => {
   // event that no longer exists.
   it('deletes the event\'s items with it', async () => {
     const title = 'Deleted Before It Began';
-    expect((await post(organizer, '/events/create', createForm(title, 'free', 'Eugene'))).status).toBe(303);
+    expect((await post(organizer, '/events/create/free', createForm(title,'Eugene'))).status).toBe(303);
     const eventId = eventIdByTitle(title);
     const [item] = itemsFor(eventId);
     const base = withDb((db) => (db.prepare(
@@ -284,7 +284,7 @@ describe('removing an event', () => {
   // the feed, as if the event were going ahead.
   it('takes a cancelled event\'s item off the feed and its page', async () => {
     const title = 'Rained Out Classic';
-    expect((await post(organizer, '/events/create', createForm(title, 'free', 'Medford'))).status).toBe(303);
+    expect((await post(organizer, '/events/create/free', createForm(title,'Medford'))).status).toBe(303);
     const eventId = eventIdByTitle(title);
     const [item] = itemsFor(eventId);
     const base = withDb((db) => (db.prepare(

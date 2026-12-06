@@ -59,7 +59,10 @@
  *     Choosing the sanctioned path, and with it any registration fee, takes Tier 2
  *     or Tier 3; such an event stays `draft` until its sanction request is approved.
  *     Free or sanctioned is fixed at creation; editing never changes it, and fees
- *     change only while the event is still a draft.
+ *     change only while the event is still a draft. Creation asks which first,
+ *     then shows that kind's own form: the free form takes only the basics, and
+ *     a free event never carries the Worlds tick, a registration deadline,
+ *     t-shirt sizes or spectator registration until set on the manage page.
  *   - Sanction request and approval require the requesting organizer's Tier 2 or
  *     Tier 3 at each of those two moments only.
  *   - Sanction request: any current organizer of a sanctioned-path draft submits
@@ -953,6 +956,18 @@ export function emptyEventForm(): EventFormValues {
 
 interface SelectOption { value: string; label: string; selected: boolean }
 
+/** Which creation form: free or sanctioned is fixed at creation, so each has its own page. */
+export type CreateEventKind = 'free' | 'sanctioned';
+
+/** The page that asks which kind of event to create before any form. */
+export interface CreateEventChoiceContent {
+  freeHref: string;
+  /** Null below Tier 2, where `sanctionedTierNote` says why. */
+  sanctionedHref: string | null;
+  sanctionedTierNote: string | null;
+  guidelinesHref: string;
+}
+
 export interface CreateEventContent {
   formAction: string;
   cancelHref: string;
@@ -960,8 +975,8 @@ export interface CreateEventContent {
   fieldErrors: Record<string, string>;
   errorMessage: string | null;
   errorTone: 'no' | 'info';
-  canChooseSanctioned: boolean;
-  isSanctioned: boolean;
+  /** The sanctioned form: fees, the Worlds tick, the registration options and the steps to sanction. */
+  isSanctionedForm: boolean;
   countryOptions: SelectOption[];
   guidelinesHref: string;
   /** The fixed part of the hashtag, `#event_{year}_`, the year from the first day once given. */
@@ -3969,25 +3984,48 @@ export class EventService {
 
   // ── Organizer surfaces ─────────────────────────────────────────────────────
 
-  /** The creation form, empty or carrying what was typed. */
-  getCreateEventPage(
-    actorMemberId: string,
-    actorSlug: string,
-    form?: { values: EventFormValues; fieldErrors?: Record<string, string>; message?: string; tone?: 'no' | 'info' },
-  ): PageViewModel<CreateEventContent> {
-    const values = form?.values ?? emptyEventForm();
+  /**
+   * The first step of creating an event: free or sanctioned, which cannot be
+   * changed after. Below Tier 2 the sanctioned choice is shown closed, saying why.
+   */
+  getCreateEventChoicePage(actorMemberId: string): PageViewModel<CreateEventChoiceContent> {
+    const maySanction = isTier2Plus(actorMemberId);
     return {
       seo: { title: 'Create an Event', noindex: true },
       page: { sectionKey: 'events', pageKey: 'events_create', title: 'Create an Event' },
       content: {
-        formAction: '/events/create',
+        freeHref: '/events/create/free',
+        sanctionedHref: maySanction ? '/events/create/sanctioned' : null,
+        sanctionedTierNote: maySanction ? null : 'A sanctioned event takes Tier 2 (IFPA Organizer Member) or Tier 3 (IFPA Director).',
+        guidelinesHref: SANCTION_GUIDELINES_PATH,
+      },
+    };
+  }
+
+  /** The free or the sanctioned creation form, empty or carrying what was typed. */
+  getCreateEventPage(
+    actorSlug: string,
+    kind: CreateEventKind,
+    form?: { values: EventFormValues; fieldErrors?: Record<string, string>; message?: string; tone?: 'no' | 'info' },
+  ): PageViewModel<CreateEventContent> {
+    const values = form?.values ?? emptyEventForm();
+    const isSanctionedForm = kind === 'sanctioned';
+    const title = isSanctionedForm ? 'Create a Sanctioned Event' : 'Create a Free Event';
+    return {
+      seo: { title, noindex: true },
+      page: {
+        sectionKey: 'events',
+        pageKey: isSanctionedForm ? 'events_create_sanctioned' : 'events_create_free',
+        title,
+      },
+      content: {
+        formAction: isSanctionedForm ? '/events/create/sanctioned' : '/events/create/free',
         cancelHref: `/members/${encodeURIComponent(actorSlug)}`,
         values,
         fieldErrors: form?.fieldErrors ?? {},
         errorMessage: form?.message ?? null,
         errorTone: form?.tone ?? 'no',
-        canChooseSanctioned: isTier2Plus(actorMemberId),
-        isSanctioned: values.eventType === 'sanctioned',
+        isSanctionedForm,
         countryOptions: locationPickers(values.country, '').countryOptions,
         guidelinesHref: SANCTION_GUIDELINES_PATH,
         slugPrefix: `#event_${/^\d{4}-/.test(values.startDate) ? values.startDate.slice(0, 4) : 'YYYY'}_`,
@@ -4000,10 +4038,16 @@ export class EventService {
    * one transaction. A free event opens for registration at once and emails its
    * organizers; a sanctioned one waits in draft for its sanction request.
    */
-  createEvent(actorMemberId: string, values: EventFormValues): CreateEventResult {
+  createEvent(actorMemberId: string, submitted: EventFormValues): CreateEventResult {
     if (!hasTier1Benefits(actorMemberId)) {
       throw new ForbiddenError('Creating an event is a Tier 1 (IFPA Member) benefit.');
     }
+    // The free form asks only the basics: a free event is never a Worlds, and
+    // its registration options are set later on the manage page.
+    const values: EventFormValues = submitted.eventType === 'sanctioned' ? submitted : {
+      ...submitted,
+      isWorlds: false, registrationDeadline: '', tshirtSizeCollected: false, attendeeRegistrationOpen: false,
+    };
     const fieldErrors: Record<string, string> = {};
     const isSanctioned = values.eventType === 'sanctioned';
     if (values.eventType !== 'free' && values.eventType !== 'sanctioned') {

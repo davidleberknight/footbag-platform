@@ -62,7 +62,6 @@ async function jpeg(r: number): Promise<Buffer> {
 
 function createFields(title: string, slug: string): Record<string, string> {
   return {
-    event_type: 'free',
     title,
     description: 'A weekend of net and freestyle.',
     start_date: `${YEAR}-06-12`,
@@ -80,7 +79,7 @@ function createFields(title: string, slug: string): Record<string, string> {
 }
 
 function postCreate(memberId: string, fields: Record<string, string>, photo?: { buffer: Buffer; filename: string }) {
-  let req = request(createApp()).post('/events/create').set('Cookie', cookieFor(memberId));
+  let req = request(createApp()).post('/events/create/free').set('Cookie', cookieFor(memberId));
   for (const [k, v] of Object.entries(fields)) req = req.field(k, v);
   if (photo) req = req.attach('cover_photo', photo.buffer, photo.filename);
   return req;

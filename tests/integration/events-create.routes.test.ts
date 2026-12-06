@@ -1,11 +1,14 @@
 /**
- * A member creating an event: the form, the tier gates, the permanent event
- * hashtag, and what a free event and a sanctioned one each become.
+ * A member creating an event: the choice of free or sanctioned, each kind's own
+ * form, the tier gates, the permanent event hashtag, and what a free event and
+ * a sanctioned one each become.
  *
- * The contract: a member holding Tier 1 benefits creates a free event, which
- * opens for registration at once, is listed publicly and mails its organizer;
- * only a Tier 2 or Tier 3 member takes the sanctioned path, whose event stays a
- * private draft carrying its fees until the sanction is approved. The event's
+ * The contract: creating an event asks free or sanctioned first. A member
+ * holding Tier 1 benefits creates a free event on a form asking only the
+ * basics, which opens for registration at once, is listed publicly and mails
+ * its organizer; its registration options are set later on the manage page.
+ * Only a Tier 2 or Tier 3 member reaches the sanctioned form, whose event stays
+ * a private draft carrying its fees until the sanction is approved. The event's
  * hashtag is #event_{year}_{slug}, made from the title when left blank, shown
  * back before anything is saved when the slug rule changes what was typed, and
  * never shared with another event. The creator becomes the event's organizer.
@@ -54,7 +57,6 @@ function makeMember(id: string, tier: 'tier0' | 'tier1' | 'tier2'): string {
 
 function form(overrides: Record<string, string> = {}): Record<string, string> {
   return {
-    event_type: 'free',
     title: 'Beaver Open',
     description: 'Two days of net and freestyle.',
     start_date: START,
@@ -71,20 +73,26 @@ function form(overrides: Record<string, string> = {}): Record<string, string> {
   };
 }
 
-async function create(memberId: string, body: Record<string, string>) {
-  return request(createApp()).post('/events/create').set('Cookie', cookieFor(memberId)).type('form').send(body);
+async function create(memberId: string, body: Record<string, string>, kind: 'free' | 'sanctioned' = 'free') {
+  return request(createApp()).post(`/events/create/${kind}`).set('Cookie', cookieFor(memberId)).type('form').send(body);
+}
+
+async function page(path: string, memberId: string) {
+  return request(createApp()).get(path).set('Cookie', cookieFor(memberId));
 }
 
 interface EventRow {
   id: string; title: string; status: string; reg_opened_at: string | null; sanction_status: string;
   competitor_fee_cents: number | null; attendee_fee_cents: number | null; payment_enabled: number;
-  tag_normalized: string;
+  tag_normalized: string; registration_deadline: string | null;
+  is_tshirt_size_collected: number; is_attendee_registration_open: number;
 }
 
 function eventByTag(tag: string): EventRow | undefined {
   return withDb((db) => db.prepare(`
     SELECT e.id, e.title, e.status, e.reg_opened_at, e.sanction_status, e.competitor_fee_cents,
-           e.attendee_fee_cents, e.payment_enabled, t.tag_normalized
+           e.attendee_fee_cents, e.payment_enabled, t.tag_normalized, e.registration_deadline,
+           e.is_tshirt_size_collected, e.is_attendee_registration_open
       FROM events e JOIN tags t ON t.id = e.hashtag_tag_id
      WHERE t.tag_normalized = ?
   `).get(tag) as EventRow | undefined);
@@ -122,17 +130,29 @@ describe('who may create an event', () => {
   // Defect caught: a member without Tier 1 benefits reaches the form and
   // creates an event the story reserves for members holding them.
   it('refuses a member without Tier 1 benefits and offers the form to one with them', async () => {
-    const refused = await request(createApp()).get('/events/create').set('Cookie', cookieFor(tier0));
-    expect(refused.status).toBe(403);
-    expect(refused.text).not.toContain('name="title"');
+    for (const path of ['/events/create', '/events/create/free']) {
+      const refused = await page(path, tier0);
+      expect(refused.status, path).toBe(403);
+      expect(refused.text, path).not.toContain('name="title"');
+    }
 
     const posted = await create(tier0, form({ title: 'Never Open', slug: 'never_open' }));
     expect(posted.status).toBe(403);
     expect(eventByTag(`#event_${YEAR}_never_open`)).toBeUndefined();
 
-    const offered = await request(createApp()).get('/events/create').set('Cookie', cookieFor(tier1));
+    const offered = await page('/events/create/free', tier1);
     expect(offered.status).toBe(200);
-    expect(offered.text).toContain('action="/events/create"');
+    expect(offered.text).toContain('action="/events/create/free"');
+  });
+
+  // Defect caught: the first step of creating an event shows a form before the
+  // member has chosen free or sanctioned, which cannot be changed later, or
+  // offers no way on to the free form.
+  it('asks free or sanctioned before any form', async () => {
+    const choice = await page('/events/create', tier1);
+    expect(choice.status).toBe(200);
+    expect(choice.text).not.toMatch(/<form[^>]*method="POST"[^>]*action="\/events\/create/);
+    expect(choice.text).toContain('href="/events/create/free"');
   });
 
   // Defect caught: a signed-out visitor is shown the form instead of being
@@ -146,14 +166,65 @@ describe('who may create an event', () => {
   // Defect caught: a Tier 1 member is offered, or can force, the sanctioned
   // path and with it registration fees, which need Tier 2 or Tier 3.
   it('offers and accepts the sanctioned path only from Tier 2 or Tier 3', async () => {
-    const t1Form = await request(createApp()).get('/events/create').set('Cookie', cookieFor(tier1));
-    expect(t1Form.text).not.toContain('value="sanctioned"');
-    const t2Form = await request(createApp()).get('/events/create').set('Cookie', cookieFor(tier2));
-    expect(t2Form.text).toContain('value="sanctioned"');
+    expect((await page('/events/create', tier1)).text).not.toContain('href="/events/create/sanctioned"');
+    expect((await page('/events/create', tier2)).text).toContain('href="/events/create/sanctioned"');
 
-    const forced = await create(tier1, form({ event_type: 'sanctioned', slug: 'forced_sanction', competitor_fee: '20' }));
-    expect(forced.status).toBe(422);
+    const t1Form = await page('/events/create/sanctioned', tier1);
+    expect(t1Form.status).toBe(403);
+    expect(t1Form.text).not.toContain('name="title"');
+    const t2Form = await page('/events/create/sanctioned', tier2);
+    expect(t2Form.status).toBe(200);
+    expect(t2Form.text).toContain('action="/events/create/sanctioned"');
+
+    const forced = await create(tier1, form({ slug: 'forced_sanction', competitor_fee: '20' }), 'sanctioned');
+    expect(forced.status).toBe(403);
     expect(eventByTag(`#event_${YEAR}_forced_sanction`)).toBeUndefined();
+  });
+});
+
+describe('what each form asks', () => {
+  const ADVANCED = ['competitor_fee', 'spectator_fee', 'is_worlds', 'registration_deadline', 'tshirt_size_collected', 'attendee_registration_open'];
+
+  // Defect caught: an organizer of a free event is asked for fees, the Worlds
+  // tick or registration options they do not need, so the short form is
+  // cluttered again; or the sanctioned form loses one of them, so a sanctioned
+  // event cannot carry its fees or be marked as the Worlds.
+  it('leaves the advanced fields off the free form and keeps every one on the sanctioned form', async () => {
+    const free = (await page('/events/create/free', tier2)).text;
+    const sanctioned = (await page('/events/create/sanctioned', tier2)).text;
+    for (const field of ADVANCED) {
+      expect(free, `free form asks ${field}`).not.toContain(`name="${field}"`);
+      expect(sanctioned, `sanctioned form lacks ${field}`).toContain(`name="${field}"`);
+    }
+    for (const field of ['title', 'start_date', 'city', 'country', 'slug', 'cover_photo']) {
+      expect(free, `free form lacks ${field}`).toContain(`name="${field}"`);
+    }
+  });
+
+  // Defect caught: a hand-made post to the free form sets the options the form
+  // does not ask, so a free event carries a deadline, t-shirt sizes or the
+  // Worlds hashtag its organizer never chose there.
+  it('creates a free event with none of the advanced options, whatever is posted', async () => {
+    const res = await create(tier1, form({
+      title: 'Plain Jam', slug: '', country: 'Japan', is_worlds: '1',
+      registration_deadline: `${YEAR}-06-01`, tshirt_size_collected: '1', attendee_registration_open: '1',
+    }));
+    expect(res.status).toBe(303);
+    expect(eventByTag(`#event_${YEAR}_worlds_japan`)).toBeUndefined();
+    const event = eventByTag(`#event_${YEAR}_plain_jam`)!;
+    expect(event.registration_deadline).toBeNull();
+    expect(event.is_tshirt_size_collected).toBe(0);
+    expect(event.is_attendee_registration_open).toBe(0);
+  });
+
+  // Defect caught: a free event's organizer can no longer set the options the
+  // free form leaves out, because the manage page lost them too.
+  it('still offers a free event its registration options on the manage page', async () => {
+    await create(tier1, form({ title: 'Options Later Jam', slug: 'options_later_jam' }));
+    const manage = (await page(`/events/event_${YEAR}_options_later_jam/manage`, tier1)).text;
+    for (const field of ['registration_deadline', 'tshirt_size_collected', 'attendee_registration_open']) {
+      expect(manage, field).toContain(`name="${field}"`);
+    }
   });
 });
 
@@ -212,9 +283,9 @@ describe('a sanctioned event', () => {
   // open, or loses the fees its sanction request is about.
   it('stays a private draft carrying its fees, and mails nobody', async () => {
     const res = await create(tier2, form({
-      event_type: 'sanctioned', title: 'Sanctioned Classic', slug: 'sanctioned_classic',
+      title: 'Sanctioned Classic', slug: 'sanctioned_classic',
       competitor_fee: '25.50', spectator_fee: '5',
-    }));
+    }), 'sanctioned');
     expect(res.status).toBe(303);
     const event = eventByTag(`#event_${YEAR}_sanctioned_classic`)!;
     expect(event.status).toBe('draft');
@@ -243,21 +314,20 @@ describe('the event hashtag', () => {
   // players tag their media with; or one typed outside that form is saved, and
   // the form shown back loses the tick.
   it('gives a ticked Worlds the standard worlds and host country form, and refuses another', async () => {
-    await create(tier1, form({ title: `World Footbag Championships ${YEAR}`, country: 'Japan', is_worlds: '1', slug: '' }));
+    await create(tier2, form({ title: `World Footbag Championships ${YEAR}`, country: 'Japan', is_worlds: '1', slug: '' }), 'sanctioned');
     expect(eventByTag(`#event_${YEAR}_worlds_japan`)).toBeDefined();
 
-    const refused = await create(tier1, form({ title: 'Mundial', country: 'Japan', is_worlds: '1', slug: 'japan_worlds' }));
+    const refused = await create(tier2, form({ title: 'Mundial', country: 'Japan', is_worlds: '1', slug: 'japan_worlds' }), 'sanctioned');
     expect(refused.status).toBe(422);
     expect(eventByTag(`#event_${YEAR}_japan_worlds`)).toBeUndefined();
     expect(refused.text).toMatch(/class="form-field-error"/);
     expect(refused.text).toMatch(/id="is_worlds" name="is_worlds" value="1" checked/);
-    // The tick is made with the free or sanctioned choice, before the fields
-    // the hashtag is made from, so it sits in that choice's fieldset rather
-    // than down in the hashtag card where it is found only after the default.
-    const typeFieldset = /<fieldset[^>]*>(?:(?!<\/fieldset>)[\s\S])*name="event_type"(?:(?!<\/fieldset>)[\s\S])*<\/fieldset>/.exec(refused.text)?.[0] ?? '';
-    expect(typeFieldset).toContain('id="is_worlds"');
+    // The tick comes before the fields the hashtag is made from, rather than
+    // down in the hashtag card where it is found only after the default.
+    expect(refused.text.indexOf('id="is_worlds"')).toBeGreaterThan(-1);
+    expect(refused.text.indexOf('id="is_worlds"')).toBeLessThan(refused.text.indexOf('id="title"'));
 
-    const corrected = await create(tier1, form({ title: 'Mundial', country: 'Japan', is_worlds: '1', slug: 'worlds_japan_online' }));
+    const corrected = await create(tier2, form({ title: 'Mundial', country: 'Japan', is_worlds: '1', slug: 'worlds_japan_online' }), 'sanctioned');
     expect(corrected.status).toBe(303);
     expect(eventByTag(`#event_${YEAR}_worlds_japan_online`)).toBeDefined();
   });
@@ -301,7 +371,7 @@ describe('the event hashtag', () => {
   // that #event_ and the year are fixed and types them in again; or the shown
   // year is not the first day's, so the hashtag shown is not the one saved.
   it('shows the fixed #event_ and year beside the field, the year from the first day once given', async () => {
-    const blank = await request(createApp()).get('/events/create').set('Cookie', cookieFor(tier1));
+    const blank = await page('/events/create/free', tier1);
     expect(blank.text).toMatch(/data-event-slug-prefix>#event_YYYY_</);
     const reshown = await create(tier1, form({ title: '', slug: 'prefix_year' }));
     expect(reshown.status).toBe(422);
@@ -347,7 +417,6 @@ describe('invalid input', () => {
       [{ title: '', slug: 'invalid_a' }, 'title'],
       [{ city: '', slug: 'invalid_b' }, 'city'],
       [{ end_date: `${YEAR}-06-01`, slug: 'invalid_c' }, 'end_date'],
-      [{ registration_deadline: `${YEAR}-07-01`, slug: 'invalid_d' }, 'registration_deadline'],
       [{ country: 'Atlantis', slug: 'invalid_e' }, 'country'],
     ];
     for (const [overrides, field] of cases) {
@@ -355,9 +424,17 @@ describe('invalid input', () => {
       expect(res.status, `field ${field}`).toBe(422);
       expect(eventByTag(`#event_${YEAR}_${overrides.slug}`), `field ${field}`).toBeUndefined();
     }
-    const badFee = await create(tier2, form({ event_type: 'sanctioned', competitor_fee: 'twenty', slug: 'invalid_fee' }));
-    expect(badFee.status).toBe(422);
-    expect(eventByTag(`#event_${YEAR}_invalid_fee`)).toBeUndefined();
+    // The deadline and the fees are asked only on the sanctioned form.
+    const sanctionedCases: Array<[Record<string, string>, string]> = [
+      [{ registration_deadline: `${YEAR}-07-01`, slug: 'invalid_d' }, 'registration_deadline'],
+      [{ competitor_fee: 'twenty', slug: 'invalid_fee' }, 'competitor_fee'],
+    ];
+    for (const [overrides, field] of sanctionedCases) {
+      const res = await create(tier2, form(overrides), 'sanctioned');
+      expect(res.status, `field ${field}`).toBe(422);
+      expect(res.text, `field ${field}`).toContain('action="/events/create/sanctioned"');
+      expect(eventByTag(`#event_${YEAR}_${overrides.slug}`), `field ${field}`).toBeUndefined();
+    }
   });
 
   // Defect caught: markup typed into the title is stored and later rendered

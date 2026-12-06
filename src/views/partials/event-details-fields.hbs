@@ -1,5 +1,7 @@
 {{!-- The event's own fields, shared by the creation form and the organizers'
-      edit form so the two never ask for an event differently. --}}
+      edit form so the two never ask for an event differently. The free
+      creation form leaves out the registration options, which its
+      organizers set on the manage page. --}}
 <div class="form-field">
   <label for="title">Event title</label>
   <input type="text" id="title" name="title" value="{{values.title}}" maxlength="150" required />
@@ -48,6 +50,7 @@
   {{#if fieldErrors.country}}<p class="form-field-error" role="alert">{{fieldErrors.country}}</p>{{/if}}
 </div>
 
+{{#if showRegistrationOptions}}
 <div class="form-field">
   <label for="registration_deadline">Registration deadline <span class="text-muted">(optional)</span></label>
   <input type="date" id="registration_deadline" name="registration_deadline" value="{{values.registrationDeadline}}" />
@@ -69,6 +72,7 @@
     Let spectators register too
   </label>
 </div>
+{{/if}}
 
 {{#if showFees}}
   <fieldset class="form-fieldset">

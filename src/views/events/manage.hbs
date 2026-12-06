@@ -104,7 +104,7 @@
       {{> outcome-notice tone='no' text=content.detailsMessage}}
     {{/if}}
     <form method="POST" action="{{content.detailsAction}}" class="form-block">
-      {{> event-details-fields values=content.values fieldErrors=content.fieldErrors countryOptions=content.countryOptions showFees=content.showFees canEditFees=content.canEditFees}}
+      {{> event-details-fields values=content.values fieldErrors=content.fieldErrors countryOptions=content.countryOptions showRegistrationOptions=true showFees=content.showFees canEditFees=content.canEditFees}}
       <div class="form-actions">
         <button type="submit" class="btn btn-primary">Save Changes</button>
       </div>

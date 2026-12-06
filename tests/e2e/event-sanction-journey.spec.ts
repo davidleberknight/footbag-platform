@@ -36,15 +36,16 @@ function sanctionLine(page: Page) {
 
 async function createSanctionedEvent(page: Page, title: string, city: string, fee: string): Promise<string> {
   await page.goto('/events/create');
+  await page.locator('a[href="/events/create/sanctioned"]').click();
+  await expect(page).toHaveURL(/\/events\/create\/sanctioned$/);
   await page.fill('input[name="title"]', title);
   await page.fill('textarea[name="description"]', 'A browser journey event.');
   await page.fill('input[name="start_date"]', '2030-06-01');
   await page.fill('input[name="end_date"]', '2030-06-02');
   await page.fill('input[name="city"]', city);
   await page.selectOption('select[name="country"]', { label: 'United States' });
-  await page.check('input[name="event_type"][value="sanctioned"]');
   if (fee) await page.fill('input[name="competitor_fee"]', fee);
-  await page.locator('form[action="/events/create"] button[type="submit"]').click();
+  await page.locator('form[action="/events/create/sanctioned"] button[type="submit"]').click();
   await expect(page).toHaveURL(/\/events\/event_2030_[a-z0-9_]+\/manage$/);
   return page.url().split('/events/')[1].split('/')[0];
 }
@@ -88,12 +89,12 @@ test('an organizer requests sanction, an administrator rejects then approves it,
   await expect(anonPage.locator(`a[href="${GUIDELINES}"]`)).toHaveCount(1);
   const t1Page = await (await createAuthenticatedContext(browser, baseURL!, tier1)).newPage();
   await t1Page.goto('/events/create');
-  await expect(t1Page.locator('input[name="event_type"][value="sanctioned"]')).toHaveCount(0);
+  await expect(t1Page.locator('a[href="/events/create/sanctioned"]')).toHaveCount(0);
 
   // ── The organizer creates the event and asks ───────────────────────────────
   const orgPage = await (await createAuthenticatedContext(browser, baseURL!, organizer)).newPage();
-  await orgPage.goto('/events/create');
-  await expect(orgPage.locator(`form a[href="${GUIDELINES}"]`)).toHaveCount(1);
+  await orgPage.goto('/events/create/sanctioned');
+  await expect(orgPage.locator(`main a[href="${GUIDELINES}"]`)).toHaveCount(1);
   const key = await createSanctionedEvent(orgPage, title, 'Journeyville', '20');
   await expect(sanctionLine(orgPage)).toHaveText('Not requested yet.');
   await orgPage.goto(`/events/${key}/manage?game=game_footbag_net`);
