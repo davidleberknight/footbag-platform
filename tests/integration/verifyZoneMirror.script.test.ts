@@ -466,6 +466,53 @@ describe('verify-zone-mirror.sh', () => {
     expect(r.stderr).toMatch(/capture does not carry/);
   });
 
+  describe('names a caller lists as served before its own change', () => {
+    const extra = `${MIRROR_LISTING}\npreview.footbag.org.\tA\norigin.footbag.org.\tA`;
+
+    it('excuses a listed name served beyond the capture, naming it as expected', () => {
+      // Defect caught: after the move every zone change reads FAILED for the
+      // preview and origin names the legacy zone never had, so a real failure
+      // hides among them.
+      const r = run(FAITHFUL, {
+        listing: extra,
+        extraArgs: ['--allow-served', 'preview.footbag.org. A', '--allow-served', 'Origin.Footbag.org a'],
+      });
+      expect(r.exitCode, r.stdout + r.stderr).toBe(0);
+      expect(r.stdout).toMatch(/EXPECTED {2}preview\.footbag\.org\. A {2}served before the caller's change/);
+      expect(r.stdout).toMatch(/EXPECTED {2}origin\.footbag\.org\. A {2}served before the caller's change/);
+      expect(r.stdout).toMatch(/served here only: 0/);
+    });
+
+    it('still fails on a name served beyond the capture that the caller did not list', () => {
+      // Defect caught: an allowance that excuses every extra name, so a record the
+      // caller's own change added passes unseen.
+      const r = run(FAITHFUL, { listing: extra, extraArgs: ['--allow-served', 'preview.footbag.org. A'] });
+      expect(r.exitCode).not.toBe(0);
+      expect(r.stdout).toMatch(/MIRROR-ONLY origin\.footbag\.org\. A/);
+      expect(r.stdout).toMatch(/served here only: 1/);
+    });
+
+    it('still fails a captured name that answers differently, even one the caller listed', () => {
+      // Defect caught: the allowance reaching the capture-side comparison, so a
+      // broken captured record is excused because it is also served.
+      const wrong = FAITHFUL.replace('IN\\tA\\t198.51.100.10" ;;', 'IN\\tA\\t198.51.100.99" ;;');
+      expect(wrong).not.toBe(FAITHFUL);
+      const r = run(wrong, { extraArgs: ['--allow-served', 'footbag.org. A'] });
+      expect(r.exitCode).not.toBe(0);
+      expect(r.stdout).toMatch(/DIFFERS {3}footbag\.org\. A/);
+    });
+
+    it('refuses an allowance that is not a name and a type', () => {
+      // Defect caught: a malformed entry that matches nothing, leaving the caller
+      // believing it excused a name.
+      for (const bad of ['', 'preview.footbag.org.', 'preview.footbag.org. A extra']) {
+        const r = run(FAITHFUL, { extraArgs: ['--allow-served', bad] });
+        expect(r.exitCode, `allowance '${bad}'`).toBe(2);
+        expect(r.stderr).toMatch(/--allow-served requires/);
+      }
+    });
+  });
+
   it('says plainly when nothing is served that the capture lacks', () => {
     const r = run(FAITHFUL);
     expect(r.stdout).toMatch(/No name is served that the capture does not carry/);

@@ -49,10 +49,28 @@ const LEGACY_REDIRECTS: Readonly<Record<string, string>> = Object.freeze({
   '/worlds2003/results.html': '/events/event_2003_worlds_czech_republic',
   '/worlds96/results.html': '/events/event_1996_worlds_canada',
   '/worlds2011': '/events/event_2011_worlds_finland',
+  '/worlds2015': '/events/event_2015_worlds_denmark',
+  '/events/show/1265745512': '/events/event_2010_worlds_united_states',
+  '/events/show/1706036811': '/events/event_2024_worlds_canada',
+  '/events/show/1776258399': '/events/event_2026_26th_ifpa_european_footbag_championships',
+  '/events/show/1774365796': '/events/event_2026_44th_annual_east_coast_footbag_championships',
+  '/events/show/1043096425': '/events/event_1985_east_coast_championships_3rd_annual',
   // The Hall of Fame's founding page.
   '/worlds97/hall-of-fame.html': '/hof',
+  // The Hall of Fame's member group, cited for its list of members.
+  '/groups/list/hof': '/hof',
+  '/groups/list/85': '/hof',
   // A club's listing, linked from the club's own site.
   '/clubs/show/nyfa': '/clubs/club_new_york',
+  // A club's listing, linked from a footbag maker's posts about the club.
+  '/clubs/show/1230848919': '/clubs/club_montreal',
+  // The club directory, cited as where to find a club.
+  '/clubs/index': '/clubs',
+  // The footbags section, cited for buying and choosing a footbag.
+  '/footbags': '/equipment',
+  // The sewing patterns for making a footbag, cited by guides to making one;
+  // the equipment page's footbags section carries the making-your-own entry.
+  '/footbags/patterns': '/equipment#footbags',
 });
 
 /** The old addresses to register, in the case they are listed. */

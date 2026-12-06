@@ -1,8 +1,9 @@
 /**
  * GET /tags/suggest -- tag autocomplete endpoint.
  *
- * Returns JSON array of tag suggestions matching a prefix, ordered by
- * popularity. Public (no auth required).
+ * Returns JSON array of tag suggestions matching a prefix: the tag exactly
+ * matching the term first, then event and club name matches, then the other
+ * prefix matches by popularity. Public (no auth required).
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
@@ -101,6 +102,26 @@ beforeAll(async () => {
     hashtag_tag_id: insertTag(db, { id: 'tag-event-japan', tag_normalized: '#event_2025_worlds_japan', tag_display: '#event_2025_worlds_japan' }),
   });
 
+  // A plain hashtag that a word of many event names also matches: #net carried
+  // by one member, five public events with "Net" in their names, and more
+  // #net_* hashtags than the suggest list holds, each carried by two members so
+  // every one outranks #net on popularity.
+  attachMediaTag(db, m1, insertTag(db, { id: 'tag-suggest-net', tag_normalized: '#net', tag_display: '#net' }));
+  for (let i = 1; i <= 11; i++) {
+    const netTag = insertTag(db, { id: `tag-suggest-net-${i}`, tag_normalized: `#net_style_${i}`, tag_display: `#net_style_${i}` });
+    attachMediaTag(db, m1, netTag);
+    attachMediaTag(db, m2, netTag);
+  }
+  for (let i = 1; i <= 5; i++) {
+    insertEvent(db, {
+      id: `event-suggest-net-${i}`,
+      title: `Annual Footbag Net Open ${i}`,
+      start_date: `201${i}-06-01`,
+      end_date: `201${i}-06-02`,
+      hashtag_tag_id: insertTag(db, { id: `tag-event-net-${i}`, tag_normalized: `#event_201${i}_footbag_net_open`, tag_display: `#event_201${i}_footbag_net_open` }),
+    });
+  }
+
   db.close();
   createApp = await importApp();
 
@@ -179,6 +200,22 @@ describe('GET /tags/suggest', () => {
     expect(normalized).toContain('#pigbeater');          // pixie-modifier trick tag
     expect(normalized).not.toContain('#set_pixie');
     expect(normalized).not.toContain('#concept_pixie_sets');
+  });
+
+  // Defect caught: a member typing a whole hashtag ("net") is shown event names
+  // and longer, more popular hashtags while the hashtag they typed sits below
+  // the dropdown's visible edge, or is never fetched at all; on a phone, with
+  // no Tab key, the dropdown is the only way to add it.
+  it('puts the hashtag exactly matching what was typed first, ahead of event names and more popular prefixes', async () => {
+    for (const q of ['net', '%23net']) {
+      const res = await request(createApp()).get(`/tags/suggest?q=${q}`);
+      expect(res.status).toBe(200);
+      const normalized = res.body.map((t: { normalized: string }) => t.normalized);
+      // ordering-is-the-contract: the exact match leads the list.
+      expect(normalized[0], `q=${q}`).toBe('#net');
+      // The events a word of whose name matched still follow it.
+      expect(res.body.some((t: { kind?: string }) => t.kind === 'event'), `q=${q}`).toBe(true);
+    }
   });
 
   it('does not over-expand a plain term with no modifier matches', async () => {

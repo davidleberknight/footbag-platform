@@ -86,7 +86,8 @@
 #
 # Usage:
 #   bash scripts/verify-zone-mirror.sh --capture <zone-file> --nameserver <ns> \
-#        --zone-id <hosted-zone-id> [--out <path>] [--allow-apex-txt <string> ...]
+#        --zone-id <hosted-zone-id> [--out <path>] [--allow-apex-txt <string> ...] \
+#        [--allow-served "<name> <TYPE>" ...]
 #
 #   --capture     the committed RFC-format capture of the legacy zone. Required,
 #                 with no default: which capture a run compares against is
@@ -116,6 +117,17 @@
 #                 be served, so listing one never excuses its loss. The apex text
 #                 record is then reported as an expected departure, with the
 #                 number of listed additions it carries.
+#   --allow-served  a name and type the zone may serve beyond the capture, given
+#                 as one argument, "<name> <TYPE>", such as
+#                 "preview.footbag.org. A". Repeatable. For a caller that
+#                 changes the zone after the move, when the zone legitimately
+#                 serves names the legacy zone never had: it lists what the zone
+#                 served before its own change, so the check fails only on a name
+#                 that change added. It excuses a name served here and absent
+#                 from the capture, and nothing else: a captured name that
+#                 answers differently or not at all still fails. Each excused
+#                 name is reported as expected, by name. The run that releases
+#                 the registrar change never passes it.
 #
 # Exits non-zero when any name answers differently in a way this script does not
 # recognise as one of the departures above, when a name exists on one side only,
@@ -133,6 +145,7 @@ NAMESERVER=""
 ZONE_ID=""
 OUT=""
 ALLOW_APEX_TXT=()
+ALLOW_SERVED=()
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -155,6 +168,16 @@ while [[ $# -gt 0 ]]; do
     --allow-apex-txt)
       [[ -n "${2:-}" ]] || { echo "ERROR: --allow-apex-txt requires a text string" >&2; exit 2; }
       ALLOW_APEX_TXT+=("$2")
+      shift 2
+      ;;
+    --allow-served)
+      # Exactly a name and a type, so a malformed entry is refused rather than
+      # matching nothing and leaving the caller to think it excused something.
+      if [[ ! "${2:-}" =~ ^[^[:space:]]+[[:space:]]+[A-Za-z0-9]+$ ]]; then
+        echo "ERROR: --allow-served requires \"<name> <TYPE>\", such as \"preview.footbag.org. A\" (got '${2:-}')" >&2
+        exit 2
+      fi
+      ALLOW_SERVED+=("$2")
       shift 2
       ;;
     --help|-h)
@@ -425,6 +448,16 @@ MIRROR_KEYS="$(
     | awk -F'\t' 'NF >= 2 { name = tolower($1); sub(/\.$/, ".", name); print name "\t" toupper($2) }' \
     | sort -u
 )"
+# The caller's allowances in the listing's own spelling, so one comparison
+# serves both: lower-case name with its trailing dot, upper-case type.
+ALLOW_SERVED_KEYS="$(
+  for entry in "${ALLOW_SERVED[@]+"${ALLOW_SERVED[@]}"}"; do
+    read -r a_name a_type <<< "$entry"
+    a_name="$(tr '[:upper:]' '[:lower:]' <<< "$a_name")"
+    [[ "$a_name" == *. ]] || a_name="${a_name}."
+    printf '%s\t%s\n' "$a_name" "$(tr '[:lower:]' '[:upper:]' <<< "$a_type")"
+  done | sort -u
+)"
 
 identical=0
 differing=0
@@ -601,6 +634,13 @@ while IFS=$'\t' read -r name rtype; do
     continue
   fi
   if grep -qxF "${name}"$'\t'"${rtype}" <<< "$CAPTURE_KEYS"; then
+    continue
+  fi
+  # A name the caller listed as served before its own change: present beyond
+  # the capture on purpose, and named so the excusal is visible.
+  if [[ -n "$ALLOW_SERVED_KEYS" ]] && grep -qxF "${name}"$'\t'"${rtype}" <<< "$ALLOW_SERVED_KEYS"; then
+    expected=$((expected + 1))
+    add_line "EXPECTED  ${name} ${rtype}  served before the caller's change, which excused it; not judged here"
     continue
   fi
   mirror_only=$((mirror_only + 1))

@@ -8241,7 +8241,8 @@ export const tagStats = {
 // #pigbeater, which do not share the `#pixie` prefix). A term that is no
 // modifier gains nothing from that branch, so ordinary prefix suggestions are
 // unchanged. A tag nobody may apply is never suggested: a retired one, or a
-// club hashtag no club holds.
+// club hashtag no club holds. The tag that is exactly the term sorts first, so
+// more popular longer tags never push it past the limit.
 export function suggestTagsForTerm(term: string, limit: number): TagSuggestRow[] {
   const escaped = term.replace(/[%_\\]/g, c => '\\' + c);
   const pattern = `#${escaped}%`;
@@ -8266,11 +8267,12 @@ export function suggestTagsForTerm(term: string, limit: number): TagSuggestRow[]
       -- or a canceled event) is never offered.
       AND NOT EXISTS (SELECT 1 FROM events e WHERE e.hashtag_tag_id = t.id
                         AND e.status NOT IN (${PUBLIC_EVENT_DETAIL_VISIBLE_STATUS_SQL}))
-    ORDER BY COALESCE(ts.distinct_member_count, 0) DESC,
+    ORDER BY (t.tag_normalized = '#' || ?) DESC,
+             COALESCE(ts.distinct_member_count, 0) DESC,
              COALESCE(ts.usage_count, 0) DESC,
              t.id DESC
     LIMIT ?
-  `).all(pattern, term, limit) as TagSuggestRow[];
+  `).all(pattern, term, term, limit) as TagSuggestRow[];
 }
 
 export interface MediaJobRow {

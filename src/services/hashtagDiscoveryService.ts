@@ -380,8 +380,10 @@ export const hashtagDiscoveryService = {
           usageCount: r.usage_count,
         }));
       }
-      // A word of an event's or club's real name leads, labelled with that
-      // name; the tags that start with what was typed follow, each once. A
+      // The hashtag that is exactly what was typed leads, so a member who has
+      // spelled out a whole hashtag sees it first on any screen. A word of an
+      // event's or club's real name follows, labelled with that name; the
+      // other tags that start with what was typed come last, each once. A
       // folded term's underscores stand for the spaces of the name.
       // Word matches take at most half the list, so the hashtag the member is
       // spelling out still shows beside the events and clubs a word names.
@@ -394,7 +396,13 @@ export const hashtagDiscoveryService = {
       const byPrefix = suggestTagsForTerm(normalized, readLimit)
         .filter((r) => !seen.has(r.tag_normalized))
         .map((r) => ({ normalized: r.tag_normalized, display: r.tag_display, usageCount: r.usage_count ?? 0 }));
-      return [...byWord, ...byPrefix].filter((s) => offered(s.normalized)).slice(0, limit);
+      const exact = `#${normalized}`;
+      const composed = [...byWord, ...byPrefix];
+      const ordered = [
+        ...composed.filter((s) => s.normalized === exact),
+        ...composed.filter((s) => s.normalized !== exact),
+      ];
+      return ordered.filter((s) => offered(s.normalized)).slice(0, limit);
     });
   },
 

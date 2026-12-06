@@ -12,8 +12,8 @@
 # whole operation.
 #
 # What it does, in order:
-#   1. Reads the hosted zone id from Terraform's outputs and the apex TXT set
-#      from Route 53 itself.
+#   1. Reads the hosted zone id from Terraform's outputs, the apex TXT set
+#      from Route 53 itself, and the names and types the zone serves.
 #   2. Compares the strings Route 53 serves, other than SPF, with
 #      apex_txt_records in the values file.
 #   3. Plans production read-only, with no state lock, and stops before writing
@@ -33,8 +33,13 @@
 #      token is in it.
 #   7. Runs scripts/verify-zone-mirror.sh against the named capture of the
 #      legacy zone and the zone's first name server, with each apex string the
-#      values file lists excused as an addition, and folds its verdict into the
-#      closing report: the whole zone must still answer what the capture holds.
+#      values file lists excused as an addition, and each name the zone served
+#      before the run (listed from Route 53 in step 1, before anything is
+#      written) excused as served beyond the capture, and folds its verdict into
+#      the closing report: the whole zone must still answer what the capture
+#      holds, and the run must have added no name. Since the move the zone
+#      legitimately serves names the legacy zone never had, so the names it
+#      already served are reported, not judged.
 #
 # What it refuses to do:
 #   - Run against anything but production, the only tree that holds the zone.
@@ -377,21 +382,40 @@ if (( STATUS )); then
   cr_finish
 fi
 
+# The names the zone serves before this run changes anything. Since the move
+# the zone legitimately serves names the legacy zone never had (the preview,
+# archive and origin names and their certificate validation records), and a
+# capture of the legacy zone can never carry them. This run changes only the
+# apex text set, so what it must prove is that it added no name and broke no
+# captured one: the mirror check excuses exactly these and fails on any other.
+BASELINE_SERVED=""
+BASELINE_SERVED="$("$AWS_BIN" route53 list-resource-record-sets --hosted-zone-id "$ZONE_ID" \
+  --query 'ResourceRecordSets[].[Name,Type]' --output text)" \
+  || cr_die "could not list the record sets of $ZONE_ID (the CLI's own words are above). Nothing has changed."
+[[ -n "$BASELINE_SERVED" ]] \
+  || cr_die "Route 53 lists no record sets in $ZONE_ID, so there is no zone to add a token to. Nothing has changed."
+
 # mirror_check: the whole zone still answers what the legacy capture holds,
 # with each apex string the values file now lists excused as an addition, so a
-# token added here is not read as a difference while any other one still is.
+# token added here is not read as a difference while any other one still is,
+# and each name the zone served before this run excused as served beyond the
+# capture, so only a name this run added fails that direction.
 # It reads and never writes. Its findings reach this run's report by name.
 mirror_check() {
-  local allow=() s rc=0
+  local allow=() s name rtype rc=0
   while IFS= read -r s; do
     [[ -n "$s" ]] && allow+=(--allow-apex-txt "$s")
   done < <(top_strings "$LIST_NAME" < "$TFVARS_PATH")
+  while read -r name rtype; do
+    [[ -n "$name" && -n "$rtype" ]] && allow+=(--allow-served "$name $rtype")
+  done <<< "$BASELINE_SERVED"
   echo ""
   echo "-- The mirror check: every name against the capture --"
   cr_run "verify-zone-mirror" -- bash "$VERIFY_CMD" --capture "$CAPTURE" \
     --nameserver "$FIRST_NS" --zone-id "$ZONE_ID" "${allow[@]+"${allow[@]}"}" || rc=$?
   if (( rc == 0 )); then
-    cr_proved "the zone answers what the capture $CAPTURE holds, the listed apex strings excused"
+    cr_proved "the zone answers what the capture $CAPTURE holds, the listed apex strings excused, and this run added no name"
+    cr_unproved "the names the zone served beyond the capture before this run: excused here, not judged"
   else
     cr_unproved "that the zone answers what the capture holds (the mirror check failed; its findings are listed above)"
   fi

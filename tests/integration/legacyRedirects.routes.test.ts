@@ -39,8 +39,20 @@ const EXPECTED: ReadonlyArray<readonly [string, string]> = [
   ['/worlds2003/results.html', '/events/event_2003_worlds_czech_republic'],
   ['/worlds96/results.html', '/events/event_1996_worlds_canada'],
   ['/worlds2011', '/events/event_2011_worlds_finland'],
+  ['/worlds2015', '/events/event_2015_worlds_denmark'],
+  ['/events/show/1265745512', '/events/event_2010_worlds_united_states'],
+  ['/events/show/1706036811', '/events/event_2024_worlds_canada'],
+  ['/events/show/1776258399', '/events/event_2026_26th_ifpa_european_footbag_championships'],
+  ['/events/show/1774365796', '/events/event_2026_44th_annual_east_coast_footbag_championships'],
+  ['/events/show/1043096425', '/events/event_1985_east_coast_championships_3rd_annual'],
   ['/worlds97/hall-of-fame.html', '/hof'],
+  ['/groups/list/hof', '/hof'],
+  ['/groups/list/85', '/hof'],
   ['/clubs/show/nyfa', '/clubs/club_new_york'],
+  ['/clubs/show/1230848919', '/clubs/club_montreal'],
+  ['/clubs/index', '/clubs'],
+  ['/footbags', '/equipment'],
+  ['/footbags/patterns', '/equipment#footbags'],
 ];
 
 const SOURCES = new Set(EXPECTED.map(([from]) => from.toLowerCase()));
@@ -104,7 +116,7 @@ describe('cited old footbag.org addresses', () => {
     const unlisted = [
       '/events/show/1711460377',
       '/faq/show/941276901',
-      '/clubs/index',
+      '/footbags/mattel.html',
       '/rules/chapter/100',
       '/movelist/extra',
       '/reference/-/Footbag_Net',
@@ -122,6 +134,7 @@ describe('cited old footbag.org addresses', () => {
       '/rules/net/footbag-net', '/rules/golf/footbag-golf', '/rules/freestyle/footbag-freestyle',
       '/hof', '/freestyle/about', '/freestyle/concepts',
       '/events/event_2025_worlds_france', '/clubs/club_new_york',
+      '/clubs', '/equipment',
     ];
     const statuses = await Promise.all(targets.map((t) => request(app).get(t).then((r) => `${t} ${r.status}`)));
     expect(statuses).toEqual(targets.map((t) => `${t} 200`));

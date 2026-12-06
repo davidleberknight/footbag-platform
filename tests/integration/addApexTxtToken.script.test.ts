@@ -111,7 +111,24 @@ interface World {
   planFails?: boolean;
   /** The mirror check finds a name that answers differently. */
   mirrorFails?: boolean;
+  /** The zone's name-and-type listing, tab-separated lines; SERVED when absent. */
+  served?: string;
+  /** The name-and-type listing cannot be read. */
+  listingFails?: boolean;
 }
+
+/**
+ * The names and types the zone serves, in the text shape `list-resource-record-sets
+ * --query 'ResourceRecordSets[].[Name,Type]' --output text` answers: the shape the
+ * production zone listed on 2026-12-06, with the preview and validation names the
+ * legacy zone never had.
+ */
+const SERVED = [
+  'footbag.org.\tA',
+  'footbag.org.\tTXT',
+  'preview.footbag.org.\tA',
+  '_7272d2cf040b2da56147db3cfc8c7370.preview.footbag.org.\tCNAME',
+];
 
 interface PlannedChange {
   type: string;
@@ -146,12 +163,21 @@ function world(w: World): NodeJS.ProcessEnv {
   writeFileSync(after, readFileSync(live, 'utf-8'));
   if (w.after !== undefined) writeFileSync(after, listing(w.after));
 
+  const served = join(dir, 'served.txt');
+  writeFileSync(served, `${w.served ?? SERVED.join('\n')}\n`);
   const failFrom = w.awsFails ? 1 : (w.awsFailsFromCall ?? 0);
   const aws = stub(
     'aws',
     [
       `printf '%s\\n' "aws $*" >> ${JSON.stringify(calls)}`,
-      `n=$(grep -c '^aws route53 ' ${JSON.stringify(calls)})`,
+      // The zone's name-and-type listing, asked for by a --query the script
+      // supplies, so the contracted text shape is answered directly.
+      'if [[ " $* " == *" --query "* ]]; then',
+      w.listingFails
+        ? '  echo "An error occurred (AccessDenied) when calling the ListResourceRecordSets operation" >&2; exit 254'
+        : `  cat ${JSON.stringify(served)}; exit 0`,
+      'fi',
+      `n=$(grep -c '^aws route53 .*--start-record-type' ${JSON.stringify(calls)})`,
       `if (( ${failFrom} > 0 && n >= ${failFrom} )); then`,
       '  echo "An error occurred (AccessDenied) when calling the ListResourceRecordSets operation" >&2; exit 254',
       'fi',
@@ -254,7 +280,9 @@ const search = (token = SEARCH_TOKEN) => ['--target', 'production', ...withCaptu
 const postmaster = (token = POSTMASTER_TOKEN) => ['--target', 'production', ...withCapture(), '--provider', 'postmaster', '--token', token];
 const both = () => [...search(), '--provider', 'postmaster', '--token', POSTMASTER_TOKEN];
 const applies = (c: string[]) => c.filter((x) => x.startsWith('apply '));
-const routeReads = (c: string[]) => c.filter((x) => x.startsWith('aws route53 '));
+/** The apex TXT reads; the name-and-type listing is counted apart. */
+const routeReads = (c: string[]) => c.filter((x) => x.startsWith('aws route53 ') && !x.includes('--query'));
+const listingReads = (c: string[]) => c.filter((x) => x.startsWith('aws route53 ') && x.includes('--query'));
 const plans = (c: string[]) => c.filter((x) => /^terraform .* plan /.test(x));
 const verifies = (c: string[]) => c.filter((x) => x.startsWith('verify '));
 
@@ -747,9 +775,35 @@ describe('add-apex-txt-token.sh: the mirror check closes the run', () => {
     expect(r.status, r.out).toBe(0);
     expect(verifies(r.calls)).toEqual([
       `verify --capture ${capture} --nameserver ${ZONE_NS[0]} --zone-id ${ZONE_ID} ` +
-        `--allow-apex-txt ${WORKSPACE_TOKEN} --allow-apex-txt ${SEARCH_TOKEN}`,
+        `--allow-apex-txt ${WORKSPACE_TOKEN} --allow-apex-txt ${SEARCH_TOKEN} ` +
+        SERVED.map((s) => `--allow-served ${s.replace('\t', ' ')}`).join(' '),
     ]);
     expect(r.calls.indexOf(verifies(r.calls)[0])).toBeGreaterThan(r.calls.indexOf(applies(r.calls)[0]));
+  });
+
+  it('excuses only the names the zone served before anything was written, listed once ahead of the apply', () => {
+    const r = run({ after: [LEGACY_SPF, WORKSPACE_TOKEN, SEARCH_TOKEN] }, search());
+    // Defect caught: since the move the zone serves names the legacy capture never
+    // had, and a run that adds a token reads FAILED for records it did not touch;
+    // or the listing is taken after the apply, so a name the run itself added
+    // would be excused too.
+    expect(r.status, r.out).toBe(0);
+    expect(listingReads(r.calls)).toHaveLength(1);
+    expect(r.calls.indexOf(listingReads(r.calls)[0])).toBeLessThan(r.calls.indexOf(applies(r.calls)[0]));
+    expect(r.out).toMatch(/this run added no name/);
+    expect(r.out).toMatch(/names the zone served beyond the capture before this run/);
+  });
+
+  it('refuses, writing and applying nothing, when the zone\'s names cannot be listed', () => {
+    const before = readFileSync(tfvars, 'utf-8');
+    const r = run({ listingFails: true }, search());
+    // Defect caught: a failed listing read as an empty zone, so the mirror check
+    // runs with nothing excused, or the token is published with no baseline to
+    // judge the run's own additions against.
+    expect(r.status).toBe(1);
+    expect(r.out).toMatch(/could not list the record sets/);
+    expect(applies(r.calls)).toEqual([]);
+    expect(r.tfvars).toBe(before);
   });
 
   it('fails the run when the mirror check fails, though the token is served', () => {
