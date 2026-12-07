@@ -39,6 +39,8 @@ export interface ConsecutiveRecordViewModel {
   player_2Href: string | null;
   score:      number | null;
   scoreFormatted: string;
+  /** What the count counts: kicks, or people for a record of how many kept one bag up together. */
+  scoreUnit:  string;
   eventDate:  string | null;
   eventName:  string | null;
   location:   string | null;
@@ -104,6 +106,12 @@ function buildHolderLinks(matches: ConsecutiveHolderMatchRow[]): HolderLinks {
   };
 }
 
+// A record's count is kicks unless its record type counts something else.
+// The Largest Circle record counts the people in one circle keeping a bag up.
+const SCORE_UNIT_BY_DISCIPLINE: Readonly<Record<string, string>> = {
+  'Largest Circle': 'people',
+};
+
 function shapeRow(r: ConsecutiveKicksRow, links: HolderLinks): ConsecutiveRecordViewModel {
   return {
     discipline:     r.discipline,
@@ -113,6 +121,7 @@ function shapeRow(r: ConsecutiveKicksRow, links: HolderLinks): ConsecutiveRecord
     player_2Href:   links(r.player_2),
     score:          r.score,
     scoreFormatted: formatScore(r.score),
+    scoreUnit:      SCORE_UNIT_BY_DISCIPLINE[r.discipline] ?? 'kicks',
     eventDate:      r.event_date,
     eventName:      r.event_name,
     location:       r.location,

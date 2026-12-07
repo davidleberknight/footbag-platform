@@ -87,6 +87,18 @@ beforeAll(async () => {
     score:      1001,
   });
 
+  // A world record whose count is people in one circle, not kicks.
+  insertConsecutiveKicksRecord(db, {
+    sort_order: 413,
+    section:    'Official World Records',
+    subsection: 'Current Official World Records',
+    discipline: 'Largest Circle',
+    player_1:   'Record Organizer: Andy Linder',
+    player_2:   null,
+    score:      946,
+    note:       'Largest Footbag Circle World Record',
+  });
+
   // Highest Official Score row
   insertConsecutiveKicksRecord(db, {
     sort_order: 101,
@@ -248,13 +260,28 @@ describe('GET /consecutives', () => {
     const res = await page('/consecutives');
     const section = res.text.match(/<section class="content-section" id="world-records">[\s\S]*?<\/section>/)?.[0] ?? '';
     expect(section).not.toContain('<table');
-    const cards = section.match(/<div class="card" role="listitem">[\s\S]*?<\/div>\s*<\/div>/g) ?? [];
-    expect(cards).toHaveLength(3);
+    const cards = section.split('<div class="card" role="listitem">').slice(1);
+    expect(cards).toHaveLength(4);
     const singles = cards.find((c) => c.includes('<h3 class="card-title">Open Singles</h3>')) ?? '';
     expect(singles).toContain('Ted Martin');
     expect(singles).toContain('<p class="fw-600">63,326 kicks</p>');
     expect(singles).toContain('<span>1997 Midwest Regional Footbag Championships</span>');
     expect(singles).toContain('<span>Lions Park, Mount Prospect, Illinois</span>');
+  });
+
+  // Defect caught: the Largest Circle record, which counts the people in one
+  // circle, reads as a count of kicks, while every other record keeps kicks.
+  it('counts the Largest Circle record in people and every other record in kicks', async () => {
+    const res = await page('/consecutives');
+    const section = res.text.match(/<section class="content-section" id="world-records">[\s\S]*?<\/section>/)?.[0] ?? '';
+    const counts = [...section.matchAll(/<h3 class="card-title">([^<]+)<\/h3>[\s\S]*?<p class="fw-600">([^<]+)<\/p>/g)]
+      .map(([, record, count]) => [record, count]);
+    expect(counts).toEqual([
+      ['Open Singles', '63,326 kicks'],
+      ['Open Doubles', '132,011 kicks'],
+      ['Open Doubles One-Pass', '1,001 kicks'],
+      ['Largest Circle', '946 people'],
+    ]);
   });
 
   // Defect caught: a record with no event, date or place still draws an empty
