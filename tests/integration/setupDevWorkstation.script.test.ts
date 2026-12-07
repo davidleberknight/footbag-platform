@@ -1028,14 +1028,19 @@ describe('setup-dev-workstation.sh — the Docker engine at the workstation pin'
    * left, and an apt that leaves the pinned version behind when it is asked
    * for it (unless a case says the install does not deliver).
    */
-  function engineOffPin(opts: { delivers?: boolean; madison?: string; osRelease?: string; dockerCe?: boolean } = {}) {
+  function engineOffPin(
+    opts: { delivers?: boolean; madison?: string; osRelease?: string; dockerCe?: boolean; held?: boolean } = {},
+  ) {
     stubCompleteMachine();
     stub('docker', `[ "$1" = version ] && { cat ${engineState()} 2>/dev/null || echo 29.7.2; }\nexit 0`);
+    // dpkg-query's Status field reads "hold ok installed" once a package is held,
+    // which is the state this script's own install leaves docker-ce in.
+    const wanted = opts.held ? 'hold' : 'install';
     stub(
       'dpkg-query',
       opts.dockerCe === false
         ? '[ "$3" = docker-ce ] && exit 1; printf "install ok installed"'
-        : '[ "$3" = docker-ce ] && { printf "install ok installed|5:29.7.2-1~ubuntu.24.04~noble"; exit 0; }; printf "install ok installed"',
+        : `[ "$3" = docker-ce ] && { printf "${wanted} ok installed|5:29.7.2-1~ubuntu.24.04~noble"; exit 0; }; printf "install ok installed"`,
     );
     file(
       join(root, 'apt'),
@@ -1087,6 +1092,19 @@ describe('setup-dev-workstation.sh — the Docker engine at the workstation pin'
       `install -y --allow-downgrades --allow-change-held-packages docker-ce=${NOBLE_BUILD} docker-ce-cli=${NOBLE_BUILD}`,
     );
     expect(readFileSync(aptMarkLog(), 'utf-8').trim()).toBe('hold docker-ce docker-ce-cli');
+    expect(closingReport(r.stderr)).not.toMatch(/Docker is not ready/);
+  });
+
+  it('moves a held docker-ce to a new pin, the state its own earlier install left', () => {
+    // Defect caught: once this script had held the engine, a later pin bump
+    // reported Docker's apt package as not installed and left the engine off the
+    // pin for good, so every deploy refused the workstation.
+    const seams = engineOffPin({ held: true });
+    const r = run(['--yes'], seams);
+    expect(r.status, r.stderr).toBe(0);
+    expect(aptCalls()).toContain(
+      `install -y --allow-downgrades --allow-change-held-packages docker-ce=${NOBLE_BUILD} docker-ce-cli=${NOBLE_BUILD}`,
+    );
     expect(closingReport(r.stderr)).not.toMatch(/Docker is not ready/);
   });
 

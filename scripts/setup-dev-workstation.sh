@@ -463,7 +463,10 @@ if ! tool_ok docker; then
   DOCKER_ENGINE_WANT="${DOCKER_ENGINE_WANT%%-*}"
   docker_installed="$($DPKG_QUERY -W -f='${Status}|${Version}' docker-ce 2>/dev/null || true)"
   docker_have=""
-  [[ "$docker_installed" == "install ok installed|"* ]] && docker_have="${docker_installed#*|}"
+  # A held package reads "hold ok installed", and this script holds docker-ce
+  # after every install, so both wanted states count as installed.
+  [[ "$docker_installed" == "install ok installed|"* || "$docker_installed" == "hold ok installed|"* ]] \
+    && docker_have="${docker_installed#*|}"
   os_id="$(os_release_value ID)"
   os_version="$(os_release_value VERSION_ID)"
   os_codename="$(os_release_value VERSION_CODENAME)"
