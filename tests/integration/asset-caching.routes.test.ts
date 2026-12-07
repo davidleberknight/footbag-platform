@@ -82,6 +82,8 @@ describe('static asset caching + fingerprinting', () => {
     const res = await request(createApp()).get('/login');
     expect(res.status).toBe(200);
     expect(res.text).toMatch(/<link rel="icon" type="image\/svg\+xml" href="\/img\/favicon\.svg\?v=[0-9a-f]{10}"/);
+    // A phone saving the site to its home screen finds the icon only through this link.
+    expect(res.text).toMatch(/<link rel="apple-touch-icon" href="\/img\/apple-touch-icon\.png\?v=[0-9a-f]{10}"/);
     expect(res.text).toMatch(/\/img\/ifpa-logo\.png\?v=[0-9a-f]{10}/);
   });
 
