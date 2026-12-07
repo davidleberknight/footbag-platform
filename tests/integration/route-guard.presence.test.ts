@@ -65,7 +65,8 @@ open('the public site: pages any visitor reads, with member-only enhancements sh
   'GET /events', 'GET /events/year/:year', 'GET /events/:eventKey',
   'GET /news', 'GET /news/year/:year', 'GET /news/:newsId',
   'GET /blog', 'GET /blog/year/:year', 'GET /blog/:postId',
-  'GET /history/:personId', 'GET /legal', 'GET /community-standards', 'GET /equipment');
+  'GET /history/:personId', 'GET /legal', 'GET /community-standards', 'GET /equipment',
+  'GET /equipment/patterns');
 open('an old footbag.org address an outside page cites; it only redirects to a public page',
   ...LEGACY_REDIRECT_PATHS.map((p) => `GET ${p}`));
 open('typeahead over public vocabulary (tags, events, clubs, tricks); no member is ever matched',

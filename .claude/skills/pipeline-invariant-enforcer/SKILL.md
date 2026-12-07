@@ -84,7 +84,7 @@ returns `QC STATUS: PASS` with zero hard failures. `run_pipeline.sh full` enforc
 
 ### 6. Fresh-clone / clean-`out/` behavior is considered
 
-Before claiming a change is correct, simulate or actually run the pipeline from a clean state (it needs the local mirror, refreshed first, or the run silently drops events; see the stale-mirror trap in `legacy_data/CLAUDE.md`). The operator runs these; Claude proposes them:
+Before claiming a change is correct, simulate or actually run the pipeline from a clean state (it needs the final mirror capture, or the run silently drops events; see the incomplete-mirror trap in `legacy_data/CLAUDE.md`). The operator runs these; Claude proposes them:
 
 ```
 rm -rf legacy_data/out

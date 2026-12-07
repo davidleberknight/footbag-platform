@@ -15,7 +15,7 @@
       "pipeline/historical/export_historical_csvs.py": "c25aa7e95708373fe1e78c1c4e5a1b4747fe6b29df4c76cc686205e2bde00c89",
       "pipeline/05p5_remediate_canonical.py": "8b50619287c5d0981db377dc6b910576431a67a3389fec39e79e65451f7e6f0c"
     },
-    "regenerated_at": "2026-12-06",
-    "commit": "211a260e1"
+    "regenerated_at": "2026-12-07",
+    "commit": "4f282081"
   }
 }

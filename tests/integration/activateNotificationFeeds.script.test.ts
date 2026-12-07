@@ -70,6 +70,12 @@ const OFF_TFVARS = [
   'enable_feed_queues = false',
 ];
 
+const PROD_TFVARS = [
+  'environment        = "production"',
+  'operator_cidrs     = ["203.0.113.7/32"]',
+  'enable_feed_queues = false',
+];
+
 /** A values file from an environment that has never carried the flag. */
 const ABSENT_TFVARS = [
   'environment    = "staging"',
@@ -109,6 +115,21 @@ describe('activate-notification-feeds.sh — argument validation', () => {
     const res = run(['--target', 'staging', '--state', 'on', '--from-step', '9']);
     expect(res.exitCode).toBe(2);
     expect(res.stderr).toMatch(/--from-step takes a step number from 1 to 5/);
+  });
+
+  it('refuses --yes on production, so a production run always has a person at the terminal', () => {
+    // Defect caught: an agent, CI job or scheduled run pipes the production
+    // credential with --yes and changes production with nobody at the keyboard.
+    const tfvars = writeTfvars(PROD_TFVARS);
+    const before = readFileSync(tfvars, 'utf-8');
+    const res = run(['--target', 'production', '--state', 'on', '--tfvars', tfvars, '--yes']);
+    expect(res.exitCode).toBe(2);
+    expect(res.stderr).toMatch(/--yes does not carry a production change/);
+    expect(readFileSync(tfvars, 'utf-8')).toBe(before);
+    // The same production run without --yes is not refused by that guard.
+    const plain = dryRun(['--target', 'production', '--state', 'on'], PROD_TFVARS);
+    expect(plain.stderr).not.toMatch(/--yes does not carry a production change/);
+    expect(plain.exitCode).toBe(0);
   });
 
   it('rejects an unknown argument rather than ignoring it', () => {

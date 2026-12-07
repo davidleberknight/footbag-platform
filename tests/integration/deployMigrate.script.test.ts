@@ -21,6 +21,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import BetterSqlite3 from 'better-sqlite3';
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
+import { HAS_PTY_DRIVER, spawnAtTerminal } from '../fixtures/ptySession';
 import { createTestDb, renderSidecarTemplate } from '../fixtures/testDb';
 import {
   insertEmailTemplate, insertMember, insertMemberTierGrant,
@@ -770,6 +771,68 @@ describe('the operator-facing script', () => {
     rmSync(root, { recursive: true, force: true });
     expect(res.status).toBe(7);
     expect(res.stderr).toMatch(/Errors \(\d+\):[\s\S]*the code deploy carrying ordinary\.sql exited 7/);
+  });
+
+  /**
+   * A throwaway checkout whose stand-in code deploy records the production deploy
+   * acknowledgement it was given. The release-rule library is a stand-in that
+   * passes, because what is under test is the hand-off after the typed word, not
+   * the release rules, which have their own suite.
+   */
+  function stagedAckHandoff(): { root: string; script: string; ackLog: string } {
+    const root = mkdtempSync(join(tmpdir(), 'footbag-test-migrate-ack-'));
+    mkdirSync(join(root, 'scripts', 'lib'), { recursive: true });
+    const script = join(root, 'scripts', 'deploy-migrate.sh');
+    copyFileSync(OPERATOR_SCRIPT, script);
+    copyReportLibs(root);
+    copyFileSync(join(process.cwd(), 'scripts/lib/terminal.sh'), join(root, 'scripts/lib/terminal.sh'));
+    writeFileSync(join(root, 'scripts', 'lib', 'production-release-gate.sh'), [
+      'production_release_gate_deploy() { return 0; }',
+      'production_staging_first_reminder() { :; }',
+    ].join('\n') + '\n');
+    const ackLog = join(root, 'deploy-ack.log');
+    writeFileSync(join(root, 'scripts', 'deploy-code.sh'), [
+      'source "$(dirname "${BASH_SOURCE[0]}")/lib/closing-report.sh"',
+      `printf 'ack=%s\\n' "\${FOOTBAG_PROD_DEPLOY_ACK:-}" > ${JSON.stringify(ackLog)}`,
+      'cr_finish',
+    ].join('\n') + '\n');
+    writeFileSync(join(root, 'oneoff.sql'), 'ALTER TABLE payments ADD COLUMN x TEXT;\n');
+    return { root, script, ackLog };
+  }
+
+  // Defect caught: a production deploy acknowledgement left exported in the
+  // operator's shell rides through a migration deploy into the code deploy, where
+  // it stands in for a typed confirmation that never happened.
+  it('clears an inherited production deploy acknowledgement before the code deploy', () => {
+    const { root, script, ackLog } = stagedAckHandoff();
+    const res = spawnSync('setsid', ['bash', script, '--target', 'staging', '--migration', join(root, 'oneoff.sql'), '--yes'], {
+      env: (() => { const e: NodeJS.ProcessEnv = { ...process.env, FOOTBAG_PROD_DEPLOY_ACK: '1' }; delete e.DEPLOY_TARGET; return e; })(),
+      encoding: 'utf8',
+      input: 'fixture-password\n',
+      ...SPAWN_GUARD,
+    });
+    const seen = existsSync(ackLog) ? readFileSync(ackLog, 'utf8') : '';
+    rmSync(root, { recursive: true, force: true });
+    expect(res.status, res.stderr).toBe(0);
+    expect(seen).toBe('ack=\n');
+  });
+
+  // Defect caught: a production migration deploy, confirmed with the typed APPLY,
+  // reaches the code deploy without the acknowledgement, so the code deploy
+  // refuses and no production migration can ship.
+  it.skipIf(!HAS_PTY_DRIVER)('hands the code deploy the acknowledgement after a typed APPLY on production', () => {
+    const { root, script, ackLog } = stagedAckHandoff();
+    const res = spawnAtTerminal(
+      `printf 'fixture-password\\n' | bash ${JSON.stringify(script)} --target production --migration ${JSON.stringify(join(root, 'oneoff.sql'))}`,
+      {
+        typed: 'APPLY\n',
+        env: (() => { const e: NodeJS.ProcessEnv = { ...process.env }; delete e.DEPLOY_TARGET; delete e.FOOTBAG_PROD_DEPLOY_ACK; return e; })(),
+      },
+    );
+    const seen = existsSync(ackLog) ? readFileSync(ackLog, 'utf8') : '';
+    rmSync(root, { recursive: true, force: true });
+    expect(res.status, res.stdout + res.stderr).toBe(0);
+    expect(seen).toBe('ack=1\n');
   });
 
   it('refuses a migration file that is not there', () => {

@@ -386,11 +386,12 @@ resource "aws_iam_role_policy" "app_backup_metrics" {
 
 # The burst monitor reads this host's CPU burst capacity from Lightsail, which
 # publishes it nowhere else, and republishes it in Footbag/staging under the
-# grant above for the burst-capacity alarm. The read is scoped to the one
-# instance Terraform manages, so the role reads no other instance's metrics; a
-# restore that replaces the instance moves the scope with it on the same apply.
+# grant above for the burst-capacity alarm. Lightsail authorizes this action on
+# "*" only: it defines no resource type and no condition key for it, so a grant
+# naming the instance's ARN never matches and every read is refused. The action
+# is read-only and returns instance metrics, nothing held on any host.
 # Should the read be refused, the monitor publishes nothing, and the gate that
-# arms the alarm refuses while the metric is absent, so a wrong scope surfaces
+# arms the alarm refuses while the metric is absent, so a refused read surfaces
 # at arming rather than as a silent alarm.
 resource "aws_iam_role_policy" "app_burst_metric_read" {
   name = "${local.prefix}-app-runtime-burst-metric-read"
@@ -402,7 +403,7 @@ resource "aws_iam_role_policy" "app_burst_metric_read" {
       Sid      = "BurstCapacityRead"
       Effect   = "Allow"
       Action   = "lightsail:GetInstanceMetricData"
-      Resource = aws_lightsail_instance.web.arn
+      Resource = "*"
     }]
   })
 }

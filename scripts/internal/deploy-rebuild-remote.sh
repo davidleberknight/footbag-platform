@@ -1630,7 +1630,7 @@ fi
 # environment's Terraform apply creates, not on anything this deploy installs,
 # so a failed first reading is the apply still to run, never a broken release.
 systemctl start footbag-burst-monitor.service \
-  || crr_warn "the burst monitor's first reading failed, so no burst capacity is published until it succeeds; see journalctl -u footbag-burst-monitor.service (the environment's Terraform apply creates the instance-name parameter and the read grant it needs)"
+  || crr_warn "the burst monitor's first reading failed, so no burst capacity is published until it succeeds; its journal says why: bash scripts/host-diagnostics.sh --target ${FOOTBAG_ENV} systemd (the environment's Terraform apply creates the instance-name parameter and the read grant it needs)"
 
 # One container reading now, against the stack this deploy just brought up, so a
 # monitor that cannot run fails the deploy that shipped it rather than going

@@ -52,7 +52,7 @@ const EXPECTED: ReadonlyArray<readonly [string, string]> = [
   ['/clubs/show/1230848919', '/clubs/club_montreal'],
   ['/clubs/index', '/clubs'],
   ['/footbags', '/equipment'],
-  ['/footbags/patterns', '/equipment#footbags'],
+  ['/footbags/patterns', '/equipment/patterns'],
 ];
 
 const SOURCES = new Set(EXPECTED.map(([from]) => from.toLowerCase()));

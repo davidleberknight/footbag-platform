@@ -69,8 +69,8 @@ const LEGACY_REDIRECTS: Readonly<Record<string, string>> = Object.freeze({
   // The footbags section, cited for buying and choosing a footbag.
   '/footbags': '/equipment',
   // The sewing patterns for making a footbag, cited by guides to making one;
-  // the equipment page's footbags section carries the making-your-own entry.
-  '/footbags/patterns': '/equipment#footbags',
+  // the equipment section's patterns page carries them.
+  '/footbags/patterns': '/equipment/patterns',
 });
 
 /** The old addresses to register, in the case they are listed. */

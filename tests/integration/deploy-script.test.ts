@@ -20,6 +20,7 @@ import { describe, it, expect } from 'vitest';
 import { spawnSync } from 'child_process';
 
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
+import { HAS_PTY_DRIVER, spawnAtTerminal } from '../fixtures/ptySession';
 import { requireToolInCI } from '../fixtures/toolAvailability';
 import crypto from 'crypto';
 import fs from 'fs';
@@ -2062,6 +2063,14 @@ describe('production database-replacement ack threading', () => {
     expect(unsetAt).toBeGreaterThan(-1);
     expect(promptAt).toBeGreaterThan(unsetAt);
     expect(exportAt).toBeGreaterThan(promptAt);
+    // The code deploy's acknowledgement follows the same order. Defect caught:
+    // a value exported in the operator's shell reaches deploy-code.sh and stands
+    // in for the typed confirmation of a production release.
+    const deployUnsetAt = lines.findIndex((l) => /^\s*unset FOOTBAG_PROD_DEPLOY_ACK$/.test(l));
+    const deployExportAt = lines.findIndex((l) => /^\s*export FOOTBAG_PROD_DEPLOY_ACK=1$/.test(l));
+    expect(deployUnsetAt).toBeGreaterThan(-1);
+    expect(promptAt).toBeGreaterThan(deployUnsetAt);
+    expect(deployExportAt).toBeGreaterThan(promptAt);
     // And nothing anywhere still offers the bypass as a recommendation.
     const wrapper = lines.join('\n');
     expect(wrapper).not.toMatch(/skipping interactive confirmation/);
@@ -3292,6 +3301,51 @@ describe('a production deploy refuses to run unattended', () => {
     });
     expect(r.status).toBe(1);
     expect(r.stderr).not.toMatch(/production deploy requires a terminal/);
+  });
+});
+
+// A terminal says a person is present, not that the person answered the typed
+// confirmation. Run at a terminal with a password piped in, the code leaf would
+// replace what the public is served with nothing typed anywhere. So it also
+// requires the acknowledgement the entry points set only after their typed APPLY.
+describe.skipIf(!HAS_PTY_DRIVER)('a production code deploy requires the typed confirmation, not only a terminal', () => {
+  const ACK_REFUSAL = /production deploy requires the deploy_to_aws\.sh confirmation/;
+
+  it('refuses a direct run at a terminal without the acknowledgement', () => {
+    // Defect caught: an operator at a terminal redirects the production
+    // credential file into the leaf and ships a release with no typed APPLY.
+    const r = spawnAtTerminal("printf 'unused-password\\n' | bash scripts/deploy-code.sh", {
+      cwd: REPO_ROOT,
+      env: { ...process.env, DEPLOY_TARGET: 'footbag-production', FOOTBAG_PROD_DEPLOY_ACK: '' },
+    });
+    expect(r.status, r.stdout + r.stderr).toBe(1);
+    expect(r.stdout).toMatch(ACK_REFUSAL);
+    // The terminal half passed: this is the acknowledgement refusing, not the terminal.
+    expect(r.stdout).not.toMatch(/production deploy requires a terminal/);
+    // Refused before any other precondition or any contact with a host.
+    expect(r.stdout).not.toMatch(/pinned host-key file not found|Deploy target/);
+  });
+
+  it('lets a run carrying the acknowledgement past this gate', () => {
+    // Defect caught: the gate refuses the sanctioned path too, so no production
+    // deploy can ship. It stops later, on this isolated machine, for another reason.
+    const r = spawnAtTerminal("printf 'unused-password\\n' | bash scripts/deploy-code.sh", {
+      cwd: REPO_ROOT,
+      env: { ...process.env, DEPLOY_TARGET: 'footbag-production', FOOTBAG_PROD_DEPLOY_ACK: '1' },
+    });
+    expect(r.status, r.stdout + r.stderr).not.toBe(0);
+    expect(r.stdout).not.toMatch(ACK_REFUSAL);
+    expect(r.stdout).not.toMatch(/production deploy requires a terminal/);
+  });
+
+  it('leaves staging without the acknowledgement, by design', () => {
+    // Defect caught: the gate widened to staging, stopping the unattended
+    // staging deploys the design relies on.
+    const r = spawnAtTerminal("printf 'unused-password\\n' | bash scripts/deploy-code.sh", {
+      cwd: REPO_ROOT,
+      env: { ...process.env, DEPLOY_TARGET: 'footbag-staging', FOOTBAG_PROD_DEPLOY_ACK: '' },
+    });
+    expect(r.stdout).not.toMatch(ACK_REFUSAL);
   });
 });
 

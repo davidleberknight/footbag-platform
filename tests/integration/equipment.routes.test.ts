@@ -4,6 +4,8 @@
  *
  * Covers:
  *   GET /equipment — practical equipment guidance, one anchored section per topic
+ *   GET /equipment/patterns — printable footbag sewing patterns, linked from
+ *     the equipment page, each as a Letter and an A4 PDF
  *   GET /net, /freestyle, /x-square, /golf — each links to its rules and to
  *     its equipment section; /sideline links to neither
  *
@@ -15,6 +17,7 @@
  *   - every equipment deep link from a game page lands on a real section
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import request from 'supertest';
 import { cachedGet } from '../fixtures/cachedGet';
 
 import {
@@ -166,6 +169,64 @@ describe('GET /equipment', () => {
     const pdf = await page(href!);
     expect(pdf.status).toBe(200);
     expect(pdf.headers['content-type']).toMatch(/^application\/pdf/);
+  });
+});
+
+// The nine sewing patterns the old footbag.org published, by the file name the
+// patterns page serves them under.
+const PATTERN_FILES = ['penta', 'triocto', 'ocube', 'ico', 'rhombicube', 'soccer', 'tridodec', 'snub38', 'rhombico'];
+
+// Page size in PDF points for each paper the patterns page offers.
+const PAPER_POINTS: Record<string, string> = { letter: '612 792', a4: '595 842' };
+
+async function getBytes(path: string): Promise<{ status: number; type: string; bytes: string }> {
+  const res = await request(await createApp())
+    .get(path)
+    .buffer(true)
+    .parse((stream, done) => {
+      const chunks: Buffer[] = [];
+      stream.on('data', (chunk: Buffer) => chunks.push(chunk));
+      stream.on('end', () => done(null, Buffer.concat(chunks)));
+    });
+  return { status: res.status, type: String(res.headers['content-type']), bytes: (res.body as Buffer).toString('latin1') };
+}
+
+describe('GET /equipment/patterns', () => {
+  it('is reached from the equipment page, sits in its section and leads back to it', async () => {
+    const equipment = await page('/equipment');
+    const res = await page('/equipment/patterns');
+    expect(res.status).toBe(200);
+    // A visitor who wants to make a bag finds no way from the equipment page
+    // to the patterns, sees another section highlighted, or has no way back.
+    const footbags = equipment.text.match(/id="footbags">([\s\S]*?)<\/section>/)?.[1] ?? '';
+    expect(footbags).toContain('href="/equipment/patterns"');
+    expect(res.text).toMatch(/<a href="\/equipment" class="active">Equipment<\/a>/);
+    expect(mainOf(res.text)).toMatch(/<a href="\/equipment" class="action-link">/);
+  });
+
+  it('offers every pattern as a Letter and an A4 PDF, each versioned and served', async () => {
+    const res = await page('/equipment/patterns');
+    const section = res.text.match(/id="patterns">([\s\S]*?)<\/section>/)?.[1] ?? '';
+    // A pattern with a missing or dead download cannot be printed, and one
+    // without its version token is served stale after the file is replaced.
+    const hrefs = [...section.matchAll(/<a href="(\/img\/patterns\/[^"?]+\.pdf)\?v=[0-9a-f]+">/g)].map((m) => m[1]!);
+    const expected = PATTERN_FILES.flatMap((f) => [`/img/patterns/${f}-letter.pdf`, `/img/patterns/${f}-a4.pdf`]);
+    expect(hrefs.sort()).toEqual(expected.sort());
+  });
+
+  it('serves each PDF at the size of its paper, asking viewers not to scale it', async () => {
+    // A pattern printed shrunk to fit, or on a page sized for other paper,
+    // gives panels that do not fit together and a bag that is not round.
+    for (const file of PATTERN_FILES) {
+      for (const [paper, points] of Object.entries(PAPER_POINTS)) {
+        const path = `/img/patterns/${file}-${paper}.pdf`;
+        const pdf = await getBytes(path);
+        expect(pdf.status, path).toBe(200);
+        expect(pdf.type, path).toMatch(/^application\/pdf/);
+        expect(pdf.bytes, `${path} page size`).toMatch(new RegExp(`/MediaBox\\s*\\[0 0 ${points}\\]`));
+        expect(pdf.bytes, `${path} print scaling`).toMatch(/\/PrintScaling\s*\/None/);
+      }
+    }
   });
 });
 

@@ -4416,6 +4416,7 @@ event_key,discipline_key,discipline_name,discipline_category,team_type,sort_orde
 2026_footbagjam_berlin,mixed_doubles_net,Mixed Doubles Net,net,doubles,3,partial,,0
 2026_footbagjam_berlin,2_square,2-Square,sideline,singles,4,partial,,0
 2026_footbagjam_berlin,freestyle_overall,Freestyle Overall,freestyle,singles,5,partial,,0
+2026_bizkaia_individual,open_singles_net,Open Singles Net,net,singles,1,partial,,0
 2026_bilbao_individual,open_singles_net,Open Singles Net,net,singles,1,partial,,0
 2026_de_france_de,singles_net,Singles Net,net,singles,1,partial,,0
 2026_de_france_de,doubles_net,Doubles Net,net,doubles,2,partial,,0

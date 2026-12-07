@@ -11,4 +11,13 @@ export const equipmentController = {
       handleControllerError(err, res, next, 'equipment controller');
     }
   },
+
+  patterns(_req: Request, res: Response, next: NextFunction): void {
+    try {
+      const vm = equipmentService.getPatternsPage();
+      res.render('equipment/patterns', vm);
+    } catch (err) {
+      handleControllerError(err, res, next, 'equipment controller');
+    }
+  },
 };

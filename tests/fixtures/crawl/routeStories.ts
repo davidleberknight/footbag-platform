@@ -87,6 +87,7 @@ export const ROUTE_STORIES: Readonly<Record<string, RouteStory>> = {
   'GET /rules': { stories: ['V_View_Tutorials'] },
   'GET /rules/:categorySlug/:ruleSlug': { stories: ['V_View_Tutorials'] },
   'GET /equipment': { stories: ['V_View_Tutorials'] },
+  'GET /equipment/patterns': { stories: ['V_View_Tutorials'] },
   'GET /ifpa': { stories: ['V_View_IFPA_Governing_Documents'] },
   'GET /ifpa/roster': { stories: ['A_View_Official_Roster_Reports'] },
   'GET /ifpa/:docSlug': { stories: ['V_View_IFPA_Governing_Documents'] },

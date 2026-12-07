@@ -76,6 +76,7 @@ const STATIC_PUBLIC_PATHS = [
   '/community-standards',
   '/rules',
   '/equipment',
+  '/equipment/patterns',
   '/ifpa',
 ];
 

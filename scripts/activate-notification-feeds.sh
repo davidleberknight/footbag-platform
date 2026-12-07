@@ -61,6 +61,7 @@
 #   < ~/AWS/DEV_TESTER_HOST.txt bash scripts/activate-notification-feeds.sh --target staging --state off
 #   scripts/activate-notification-feeds.sh --target production --state on --dry-run
 #   ... --yes   accept every confirmation, where no terminal is attached
+#               (staging only; production asks at the terminal every time)
 #   < ~/AWS/DEV_TESTER_HOST.txt bash scripts/activate-notification-feeds.sh --target staging --state on --from-step 3
 #
 # --status and --dry-run open no ssh session and need no credential file.
@@ -162,8 +163,8 @@ while [[ $# -gt 0 ]]; do
       ;;
     --yes)
       # Accepts every confirmation, matching the deploy wrapper's -y and the
-      # pause scripts' --yes, so this can run where no terminal is attached.
-      # Every diff is still printed.
+      # pause scripts' --yes, so a staging run can go where no terminal is
+      # attached. Refused for production below. Every diff is still printed.
       ASSUME_YES="yes"
       shift
       ;;
@@ -175,6 +176,13 @@ done
 # No default target. Which environment a feed is brought up on is exactly the
 # decision this script must not make for the operator.
 require_target "$TARGET" staging production || exit 2
+
+# Production asks at the terminal every time: the confirmation establishes that a
+# person is present, which a flag cannot say.
+if [[ "$ASSUME_YES" == "yes" && "$TARGET" == "production" ]]; then
+  echo "ERROR: --yes does not carry a production change; it asks at the terminal every time." >&2
+  exit 2
+fi
 
 if [[ -z "$MODE" ]]; then
   echo "ERROR: one of --status or --state on|off is required." >&2

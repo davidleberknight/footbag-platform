@@ -1,0 +1,67 @@
+{{! /equipment/patterns: printable footbag sewing patterns and how to sew a footbag }}
+
+<div class="hero hero-sm">
+  <div>
+    <h1>{{page.title}}</h1>
+    {{#if page.intro}}<p class="hero-subtitle">{{page.intro}}</p>{{/if}}
+  </div>
+</div>
+
+<div class="wrapper">
+
+  <section class="content-section equipment-section" id="how-to">
+    <div class="section-heading"><h2>How to Make a Footbag</h2></div>
+    <ol class="equipment-list">
+      {{#each content.howToSteps}}
+        <li>
+          <strong>{{lead}}</strong>{{#if text}} {{text}}{{/if}}
+          {{#if bullets.length}}
+            <ul class="equipment-list">
+              {{#each bullets}}
+                <li>{{this}}</li>
+              {{/each}}
+            </ul>
+          {{/if}}
+        </li>
+      {{/each}}
+    </ol>
+    {{#each content.howToNotes}}
+      <p>{{this}}</p>
+    {{/each}}
+  </section>
+
+  <section class="content-section equipment-section" id="patterns">
+    <div class="section-heading"><h2>The Patterns</h2></div>
+    <p>{{content.patternsIntro}}</p>
+    <ul class="equipment-list">
+      {{#each content.patterns}}
+        <li>
+          <strong>{{name}}</strong>, {{shapes}} {{note}} {{sheetLabel}}
+          <span class="equipment-rule">
+            {{#each downloads}}{{#unless @first}} · {{/unless}}<a href="{{siteHref href}}">{{label}}</a>{{/each}}
+          </span>
+        </li>
+      {{/each}}
+    </ul>
+  </section>
+
+  <section class="content-section equipment-section" id="printing">
+    <div class="section-heading"><h2>Printing</h2></div>
+    {{#each content.printingParagraphs}}
+      <p>{{this}}</p>
+    {{/each}}
+  </section>
+
+  <section class="content-section equipment-section" id="technical">
+    <div class="section-heading"><h2>Technical Details</h2></div>
+    <ul class="equipment-list">
+      {{#each content.technicalItems}}
+        <li><strong>{{lead}}:</strong> {{text}}</li>
+      {{/each}}
+    </ul>
+    <p>{{content.attribution}}</p>
+  </section>
+
+  {{> back-link}}
+
+</div>

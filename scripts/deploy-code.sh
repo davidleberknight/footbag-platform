@@ -30,14 +30,14 @@
 # it needs.
 #
 # Production has no direct form, and redirecting a credential file here does not
-# make one: this script refuses a production target unless a terminal is attached,
-# because the confirmation is a person rather than a password. A production run
-# reaches this script one of two ways, and the host password arrives on stdin
-# either way: through deploy_to_aws.sh, which asks for the typed word and takes
-# the password at the terminal in the same gate, or through
-# scripts/deploy-migrate.sh, which asks for its own typed APPLY and is given the
-# password from ~/AWS/AWS_OPERATOR_PRODUCTION.txt, as every production operator
-# script is.
+# make one: this script refuses a production target unless a terminal is attached
+# and the typed word was answered for this run, because the confirmation is a
+# person rather than a password. A production run reaches this script one of two
+# ways, each of which sets the acknowledgement only after its typed APPLY, and
+# the host password arrives on stdin either way: through deploy_to_aws.sh, which
+# asks for the typed word and takes the password at the terminal in the same
+# gate, or through scripts/deploy-migrate.sh, which asks for its own typed APPLY
+# and is given the password from ~/AWS/AWS_OPERATOR_PRODUCTION.txt.
 #
 # Skip the post-deploy direct-IP smoke check (required when nginx X-Origin-Verify
 # enforcement is active, since direct-to-origin curls return 444):
@@ -215,12 +215,14 @@ source "${REPO_ROOT}/scripts/lib/tool-versions.sh"
 #
 # What this leaf replaces is the release the public is served, so it is gated the
 # same way a database replacement is, even though the database is untouched here.
-# The test is a terminal rather than a word or a variable, and the distinction is
-# the point: the typed word lives in deploy_to_aws.sh, which is the only sanctioned
-# way in, and a leaf that accepted an acknowledgement variable instead would hand
-# anyone able to export it the unattended run this refuses. No environment variable
-# can satisfy a terminal, so a scheduled job, a continuous-integration runner and an
-# agent session are all refused here by the same check, whatever they set.
+# The first test is a terminal rather than a word or a variable, and the
+# distinction is the point: a leaf that accepted an acknowledgement variable
+# instead of a terminal would hand anyone able to export it the unattended run
+# this refuses. No environment variable can satisfy a terminal, so a scheduled job,
+# a continuous-integration runner and an agent session are all refused here by the
+# same check, whatever they set. The acknowledgement checked after it is the
+# second half, never a replacement: it says the typed word, which lives in the
+# entry points, was answered for this run.
 #
 # First, ahead of every other precondition, because this one decides whether the run
 # is allowed to happen at all. Behind the host-key check it would report a missing
@@ -235,6 +237,20 @@ if [[ "$REMOTE" == "footbag-production" ]] && ! terminal_present; then
   echo "       the terminal. There is no unattended form of a production deploy," >&2
   echo "       and redirecting a credential file in here does not create one:" >&2
   echo "       it supplies a password without supplying a person." >&2
+  exit 1
+fi
+
+# The second half of the production gate. The terminal says a person is here;
+# this says the typed word was answered for THIS run, by deploy_to_aws.sh or by
+# scripts/deploy-migrate.sh. Each clears the acknowledgement on entry and sets it
+# only after its typed APPLY, so running this leaf directly against production,
+# with a credential file redirected in, is refused even at a terminal.
+if [[ "$REMOTE" == "footbag-production" && "${FOOTBAG_PROD_DEPLOY_ACK:-}" != "1" ]]; then
+  cr_error "a production deploy requires the deploy_to_aws.sh confirmation."
+  echo "       Run: bash deploy_to_aws.sh -k" >&2
+  echo "       It asks for the typed confirmation and threads the acknowledgement" >&2
+  echo "       through to this leaf. A migration deploy goes through" >&2
+  echo "       scripts/deploy-migrate.sh, which asks for its own." >&2
   exit 1
 fi
 

@@ -295,6 +295,14 @@ fi
 # library folds into this run's list, would never be shown. The child keeps the
 # terminal, so the production gates it applies still see one.
 export MIGRATION_SQL MIGRATION_NAME MIGRATION_CHECKSUM MIGRATION_ONE_OFF
+# The code deploy refuses a production release without this acknowledgement.
+# It is set only here, after the typed APPLY above (--yes is refused on
+# production), and any value inherited from the shell is cleared first, so it
+# always says the word was typed for this run.
+unset FOOTBAG_PROD_DEPLOY_ACK
+if [[ "$DEPLOY_TARGET" == "footbag-production" && "${reply:-}" == "APPLY" ]]; then
+  export FOOTBAG_PROD_DEPLOY_ACK=1
+fi
 deploy_rc=0
 bash "${SCRIPT_DIR}/deploy-code.sh" || deploy_rc=$?
 if (( deploy_rc != 0 )); then

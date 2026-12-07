@@ -49,8 +49,8 @@ the step that needs it, and never block unrelated work.
 
 - **The footbag.org mirror**, reached through the repo-root `footbag_legacy_mirror` symlink.
   Besides results, it preserves rendered legacy content pages, so a content domain the mirror
-  captures is not automatically an uncatalogued loss risk. It is a static snapshot: refresh it
-  before regenerating canonical output (see the stale-mirror trap below).
+  captures is not automatically an uncatalogued loss risk. It is the final capture of the legacy
+  site, taken once and never re-crawled (see the incomplete-mirror trap below).
 - **The legacy footbag.org database dump**, reached read-only through the repo-root
   `footbag_legacy_repo` symlink. The complete per-module export from the live site, spanning far
   more than members and results. The legacy refresh is the one program that reads it, writing
@@ -98,10 +98,9 @@ records and their loaders belong to the freestyle subtree, not this one: see `fr
 
 ## Pipeline traps
 
-- **A stale mirror silently deletes events.** The committed canonical CSVs can be ahead of the
-  local mirror. Regenerating from a checkout whose crawl predates recently-completed events drops
-  them, because the parser skips events whose result pages that crawl never captured. Refresh the
-  mirror first, or treat the committed CSVs as source of truth.
+- **An incomplete mirror silently deletes events.** Regenerating from any mirror copy other than
+  the final capture drops every event whose result pages that copy lacks, because the parser skips
+  them. Regenerate only against the final capture, or treat the committed CSVs as source of truth.
 - **A partial dictionary rebuild leaves the curator ledger unapplied.** The corrections in
   `red_corrections_*.csv` are applied late in the freestyle rebuild, so re-running an earlier loader
   on its own puts the columns they own back to the values they were correcting, and the later

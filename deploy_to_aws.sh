@@ -332,6 +332,7 @@ if [[ "${DEPLOY_TARGET:-footbag-staging}" == "footbag-production" ]]; then
   # from a parent process stood in for a person typing, on the one operation that
   # destroys the live database.
   unset FOOTBAG_PROD_DB_REPLACE_ACK
+  unset FOOTBAG_PROD_DEPLOY_ACK
   # Detect TTY availability via [[ -t ]] tests against fds 0/1/2 BEFORE
   # attempting any read. Reading from /dev/tty can succeed even in
   # subprocess contexts by picking up buffered terminal input from
@@ -416,9 +417,11 @@ if [[ "${DEPLOY_TARGET:-footbag-staging}" == "footbag-production" ]]; then
   fi
   echo "  → Confirmed. Proceeding." >&2
   echo "" >&2
-  # Thread the confirmed ack through to the leaf, for the modes that need it:
-  # deploy-rebuild.sh refuses a production database replacement without it, so a
-  # direct leaf invocation cannot bypass this typed confirmation.
+  # Thread the confirmed ack through to the leaves: deploy-code.sh refuses a
+  # production release without the deploy ack, and deploy-rebuild.sh refuses a
+  # production database replacement without the database ack, so a direct leaf
+  # invocation cannot bypass this typed confirmation.
+  export FOOTBAG_PROD_DEPLOY_ACK=1
   if (( PROD_DB_TOUCHING == 1 )); then
     export FOOTBAG_PROD_DB_REPLACE_ACK=1
   fi

@@ -351,6 +351,7 @@ publicRouter.post('/members/:memberKey/media/:mediaId/delete', requireMember, re
 publicRouter.get('/legal',      legalController.index);
 publicRouter.get('/community-standards', legalController.communityStandards);
 publicRouter.get('/equipment',  equipmentController.index);
+publicRouter.get('/equipment/patterns', equipmentController.patterns);
 
 publicRouter.get('/login',      authController.getLogin);
 publicRouter.post('/login',     authController.postLogin);

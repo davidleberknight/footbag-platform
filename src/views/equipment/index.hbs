@@ -27,6 +27,7 @@
           {{#each items}}
             <li>
               <strong>{{lead}}:</strong> {{text}}
+              {{#if moreLink}} <a href="{{moreLink.href}}">{{moreLink.label}}</a>{{/if}}
               {{#if officialRule}}
                 <span class="equipment-rule">Official IFPA rule: <a href="{{officialRule.href}}">{{officialRule.label}}</a></span>
               {{/if}}

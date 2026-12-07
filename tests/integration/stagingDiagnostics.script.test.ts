@@ -195,6 +195,17 @@ describe('systemd reads the backup service beside the application', () => {
     expect(lines).toContain('systemctl status footbag-backup.timer footbag-backup.service --no-pager -l');
     expect(lines.some((l) => /^journalctl -u footbag-backup\.service .*-n 40\b/.test(l)), r.calls).toBe(true);
   });
+
+  // Defect caught: no burst capacity reaches the burst alarm, and the operator
+  // who runs `systemd` to find out why sees nothing of the burst monitor, so the
+  // reason in its own journal stays unread.
+  it('asks for the burst monitor timer and service status and the burst monitor journal', () => {
+    const r = runSystemd();
+    expect(r.status).toBe(0);
+    const lines = r.calls.trim().split('\n');
+    expect(lines).toContain('systemctl status footbag-burst-monitor.timer footbag-burst-monitor.service --no-pager -l');
+    expect(lines.some((l) => /^journalctl -u footbag-burst-monitor\.service .*-n 40\b/.test(l)), r.calls).toBe(true);
+  });
 });
 
 describe('dnf-history reads where the release came from and changes nothing', () => {

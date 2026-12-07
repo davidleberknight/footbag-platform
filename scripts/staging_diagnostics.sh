@@ -434,6 +434,14 @@ cmd_systemd() {
   sudo systemctl status footbag-backup.timer footbag-backup.service --no-pager -l || true
   banner "footbag-backup.service journal, last 40 lines"
   sudo journalctl -u footbag-backup.service --no-pager -n 40 --output=short-iso || true
+  # The burst monitor publishes the CPU burst capacity the burst alarm watches.
+  # When no reading arrives, only its own journal says why (a read the host's
+  # role is not granted, a missing instance-name parameter, no datapoint in
+  # Lightsail's window), so it is read here too.
+  banner "systemctl status footbag-burst-monitor.timer footbag-burst-monitor.service"
+  sudo systemctl status footbag-burst-monitor.timer footbag-burst-monitor.service --no-pager -l || true
+  banner "footbag-burst-monitor.service journal, last 40 lines"
+  sudo journalctl -u footbag-burst-monitor.service --no-pager -n 40 --output=short-iso || true
 }
 
 # ---------------- Host access ----------------
@@ -1844,6 +1852,7 @@ staging_diagnostics.sh — subcommands
                              the minimum reached (default 300s)
     disk                     df -h plus DB file sizes
     systemd                  footbag.service status and journal; backup timer,
+                             service and journal; burst monitor timer,
                              service and journal; the database directory's
                              erasure-replay and declared-restore markers
     host-access              effective sshd settings, the provider default

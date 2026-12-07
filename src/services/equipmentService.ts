@@ -4,6 +4,9 @@
  * Serves:
  *   - GET /equipment (public, unauthenticated): what you need to play each footbag game. It is the
  *     `equipment` top-level nav section, beside Rules.
+ *   - GET /equipment/patterns (public, unauthenticated): printable sewing patterns for making a
+ *     footbag, with a short how-to. The equipment page's "Making your own" item links to it, and
+ *     the old footbag.org patterns address redirects to it.
  *
  * Rendering contract:
  *   - getEquipmentPage() returns PageViewModel<EquipmentContent>.
@@ -17,6 +20,13 @@
  *   - A section may end with a download sentence linking a file the site serves (the Foot-C
  *     set-up PDF); its href carries the asset version token, so a replaced file is never served
  *     stale from the cache.
+ *   - An item may end with `moreLink`, a link to a page that carries more on its topic.
+ *   - getPatternsPage() returns PageViewModel<EquipmentPatternsContent>: the how-to steps, the
+ *     patterns with a Letter and an A4 PDF each, printing advice and the technical details, as
+ *     sections with the stable anchors `how-to`, `patterns`, `printing` and `technical`. Every
+ *     PDF href carries the asset version token. Each PDF's page is the size of its paper and the
+ *     file asks viewers not to scale it when printing, because a pattern works only at its exact
+ *     printed size.
  *
  * Governance:
  *   - Equipment is the site's own practical guidance, written by the IFPA secretary, and a sibling
@@ -37,6 +47,7 @@ export interface EquipmentItemViewModel {
   lead: string;
   text: string;
   officialRule: EquipmentRuleLinkViewModel | null;
+  moreLink?: EquipmentRuleLinkViewModel;
 }
 
 export interface EquipmentSectionViewModel {
@@ -53,6 +64,30 @@ export interface EquipmentLinkedSentenceViewModel {
   linkLabel: string;
   href: string;
   after: string;
+}
+
+export interface EquipmentHowToStepViewModel {
+  lead: string;
+  text: string;
+  bullets: string[];
+}
+
+export interface EquipmentPatternViewModel {
+  name: string;
+  shapes: string;
+  note: string;
+  sheetLabel: string;
+  downloads: EquipmentRuleLinkViewModel[];
+}
+
+export interface EquipmentPatternsContent {
+  howToSteps: EquipmentHowToStepViewModel[];
+  howToNotes: string[];
+  patternsIntro: string;
+  patterns: EquipmentPatternViewModel[];
+  printingParagraphs: string[];
+  technicalItems: EquipmentItemViewModel[];
+  attribution: string;
 }
 
 export interface EquipmentContent {
@@ -115,6 +150,7 @@ const SECTIONS: EquipmentSectionViewModel[] = [
         lead: 'Making your own',
         text: 'many players sew their own bags from a pattern.',
         officialRule: null,
+        moreLink: { label: 'Footbag sewing patterns and how-to', href: '/equipment/patterns' },
       },
     ],
     closingParagraphs: [
@@ -273,6 +309,118 @@ const RULES_POINTER: EquipmentLinkedSentenceViewModel = {
 };
 
 // ---------------------------------------------------------------------------
+// Sewing patterns page content
+// ---------------------------------------------------------------------------
+
+// Adapted from the 1995 pattern index and FAQ by Eric Tiffany. The panel counts
+// follow the solids themselves: the snub cube has 32 triangles, not 26.
+const HOW_TO_STEPS: EquipmentHowToStepViewModel[] = [
+  {
+    lead: 'Gather materials.',
+    text: 'You need:',
+    bullets: [
+      'a non-woven synthetic suede such as Facile or Ultrasuede (woven or knitted fabric unravels at the seams)',
+      'medium-weight polyester thread and a sewing needle',
+      'a fine black pen and a few small binder clips',
+      'plastic pellets to fill the bag',
+    ],
+  },
+  {
+    lead: 'Make templates.',
+    text: 'Print a pattern (see Printing below), glue it to thin card (a file folder works) and cut out each shape exactly on its line.',
+    bullets: [],
+  },
+  {
+    lead: 'Mark and cut.',
+    text: 'On the back of the material, trace the plain template once for each panel. Then line up the notched template and mark the notch corners. Cut out the panels, but not the notches: the marks are your sewing guides.',
+    bullets: [],
+  },
+  {
+    lead: 'Sew inside out.',
+    text: '',
+    bullets: [
+      'Clip two panels face to face and sew from notch corner to notch corner, 12 to 16 small stitches per inch, pulling each seam snug.',
+      'Where cut edges of different lengths meet, center the shorter one on the longer.',
+      'Double the stitch at each corner, where seams tend to loosen.',
+      'Follow the picture of the finished bag to place each panel.',
+    ],
+  },
+  {
+    lead: 'Trim and turn.',
+    text: 'When all but the last seam are sewn, trim the extra material to about 2 mm from the seams. Sew the last seam loosely (the last two on a 32- or 62-panel bag) and turn the bag right side out through the gap.',
+    bullets: [],
+  },
+  {
+    lead: 'Fill and close.',
+    text: 'Pour in pellets through a paper funnel until you can just pinch through the bag, after working the pellets around to stretch the seams. Pull the last seams tight and tie off. To hide the knot, pass the thread ends into the bag at the corner beside it and out at another corner with a blunt needle, pull the knot inside, and trim the ends.',
+    bullets: [],
+  },
+];
+
+const HOW_TO_NOTES = [
+  'Avoid rice, lentils and other food fillers: they break down into dust. To wash a footbag, put it in a mesh laundry bag on a delicate cycle with liquid detergent.',
+  'Watching someone sew makes these steps much easier to follow. YouTube has many footbag-making tutorials, including full walkthroughs of a 32-panel bag sewn by hand, simpler bags with fewer panels, and crocheted bags. Search for "how to sew a 32 panel footbag".',
+];
+
+function pattern(file: string, name: string, shapes: string, note: string, sheetLabel: string): EquipmentPatternViewModel {
+  return {
+    name,
+    shapes,
+    note,
+    sheetLabel: `Labeled "${sheetLabel}".`,
+    downloads: [
+      { label: 'Letter (8.5 × 11 in) PDF', href: assetUrl(`img/patterns/${file}-letter.pdf`) },
+      { label: 'A4 PDF', href: assetUrl(`img/patterns/${file}-a4.pdf`) },
+    ],
+  };
+}
+
+function patterns(): EquipmentPatternViewModel[] {
+  return [
+    pattern('penta', 'Dodecahedron', '12 panels: 12 pentagons.', 'A good bag with few color options.', 'penta'),
+    pattern('triocto', 'Cuboctahedron', '14 panels: 6 squares, 8 triangles.', 'Easy to sew, and a good bag.', 'tri-octo'),
+    pattern('ocube', 'Truncated octahedron', '14 panels: 8 hexagons, 6 squares.', 'Unusual, and quite round.', 'octacube'),
+    pattern('ico', 'Icosahedron', '20 panels: 20 triangles.', 'Hard to sew round, and color patterns are difficult.', 'ico'),
+    pattern('rhombicube', 'Rhombicuboctahedron', '26 panels: 18 squares, 8 triangles.', 'Quick to sew, with many color options. For three colors as pictured, cut 12 squares in one color and 6 in another.', 'Rhombicube'),
+    pattern('soccer', 'Truncated icosahedron', '32 panels: 12 pentagons, 20 hexagons.', 'The classic soccer-ball footbag: very round, and slow to sew.', 'soccer'),
+    pattern('tridodec', 'Icosidodecahedron', '32 panels: 12 pentagons, 20 triangles.', 'Faster to sew than the soccer ball, with more color combinations.', 'tridodec'),
+    pattern('snub38', 'Snub cube', '38 panels: 6 squares, 32 triangles.', 'An unusual design: keep the picture beside you as you sew.', 'Snub-38'),
+    pattern('rhombico', 'Rhombicosidodecahedron', '62 panels: 12 pentagons, 30 squares, 20 triangles.', 'The roundest bag here, and the longest to sew.', 'rhombico'),
+  ];
+}
+
+const PATTERNS_INTRO = 'Each pattern sheet shows the finished bag and every panel shape. It doesn\'t show how many of each shape to cut, so use the counts below.';
+
+const PRINTING_PARAGRAPHS = [
+  'Download the size that matches your paper: Letter (8.5 by 11 inches) in the US, A4 in most other countries. The two are similar in size, but print each on its own paper. Print at 100% or "Actual size", never "Fit to page". Before you cut, measure the two one-inch scale bars on the sheet with a ruler. If either isn\'t exactly one inch, the panels won\'t fit together and the bag won\'t come out round.',
+];
+
+const TECHNICAL_ITEMS: EquipmentItemViewModel[] = [
+  {
+    lead: 'Shapes',
+    text: 'each bag is a Platonic or Archimedean solid: a polyhedron whose faces are regular polygons with edges all the same length, so every seam on a bag is the same length. More panels make a rounder bag, but it takes longer to sew.',
+    officialRule: null,
+  },
+  {
+    lead: 'Size',
+    text: 'every pattern is drawn for a bag with a radius of 1.125 inches (2.9 cm), an average-size footbag about 2¼ inches (5.7 cm) across. Small changes matter: 0.05 inches more radius makes a noticeably larger, heavier bag.',
+    officialRule: null,
+  },
+  {
+    lead: 'Templates',
+    text: 'each shape is drawn twice. The plain template is the panel plus a 0.2-inch (5 mm) seam allowance all round. The notched template marks the true panel: the inner corners of its notches are the panel\'s corners, where each seam starts and ends.',
+    officialRule: null,
+  },
+  {
+    lead: 'Scale bars',
+    text: 'the two one-inch bars, one horizontal and one vertical, show that the sheet printed at exactly the right size in both directions.',
+    officialRule: null,
+  },
+];
+
+const PATTERNS_ATTRIBUTION = 'Patterns by Eric Tiffany, first published in 1995 by Footbag WorldWide.';
+
+// ---------------------------------------------------------------------------
 // Service
 // ---------------------------------------------------------------------------
 
@@ -294,6 +442,31 @@ export const equipmentService = {
         vendorNotice: VENDOR_NOTICE,
         sections: SECTIONS,
         rulesPointer: RULES_POINTER,
+      },
+    };
+  },
+
+  getPatternsPage(): PageViewModel<EquipmentPatternsContent> {
+    return {
+      seo: {
+        title: 'Sewing Patterns',
+        description: 'Free printable patterns for sewing your own footbag, from 12 to 62 panels, with a step-by-step guide.',
+      },
+      page: {
+        sectionKey: 'equipment',
+        pageKey: 'equipment_patterns',
+        title: 'Footbag Sewing Patterns',
+        intro: 'Print a pattern, cut out the panels and sew your own footbag.',
+      },
+      navigation: { contextLinks: [{ label: 'Back to Footbag Equipment', href: '/equipment' }] },
+      content: {
+        howToSteps: HOW_TO_STEPS,
+        howToNotes: HOW_TO_NOTES,
+        patternsIntro: PATTERNS_INTRO,
+        patterns: patterns(),
+        printingParagraphs: PRINTING_PARAGRAPHS,
+        technicalItems: TECHNICAL_ITEMS,
+        attribution: PATTERNS_ATTRIBUTION,
       },
     };
   },
