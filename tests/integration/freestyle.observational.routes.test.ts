@@ -30,7 +30,7 @@ import {
   EXTERNAL_ADJUDICATIONS,
 } from '../../src/content/freestyleObservationalUniverse';
 import { EV_REVIEW_HELD_NAMES } from '../../src/content/freestyleEvReviewHold';
-import { insertFreestyleTrick } from '../fixtures/factories';
+import { insertFreestyleTrick, insertFreestyleTrickAlias } from '../fixtures/factories';
 
 const { dbPath } = setTestEnv('3220');
 
@@ -68,6 +68,50 @@ const LINKED_ARCHIVE = OBSERVATIONAL_UNIVERSE.find(r =>
   && r.resolvedTarget !== `alias:${LINKED_RULING_SLUG}`)!;
 const LINKED_ARCHIVE_SLUG = LINKED_ARCHIVE.resolvedTarget.replace(/^alias:/, '');
 
+// One archive name for each other recorded-target form the generator writes,
+// each seeded so it resolves, or deliberately does not.
+const targetOf = (r: { resolvedTarget: string }) => r.resolvedTarget.replace(/^(canonical|alias|ledger):/, '');
+const TAKEN = new Set([LINKED_RULING_SLUG, LINKED_ARCHIVE_SLUG, targetOf(NOTED_RULING)]);
+const represented = (pattern: RegExp, avoid: Set<string>) => OBSERVATIONAL_UNIVERSE.find(r =>
+  r.groupPrimary && r.publicSection === 'archive' && r.publicationState === 'already-represented'
+  && !EV_REVIEW_HELD_NAMES.has(r.name.trim().toLowerCase())
+  && pattern.test(r.resolvedTarget) && !avoid.has(targetOf(r)))!;
+// 'canonical:<trick>' where the trick is active.
+const CANON_ARCHIVE = represented(/^canonical:[a-z0-9_]+$/, TAKEN);
+TAKEN.add(targetOf(CANON_ARCHIVE));
+// 'canonical:<trick>' where the trick exists but is inactive: no link.
+const INACTIVE_ARCHIVE = represented(/^canonical:[a-z0-9_]+$/, TAKEN);
+TAKEN.add(targetOf(INACTIVE_ARCHIVE));
+// 'ledger:<slug>' where the slug is an alias, hidden from display, of an
+// active trick: the link goes to that trick.
+const ALIAS_TABLE_ARCHIVE = represented(/^ledger:[a-z0-9_]+$/, TAKEN);
+TAKEN.add(targetOf(ALIAS_TABLE_ARCHIVE));
+const ALIAS_HOST_SLUG = 'zz_alias_host_trick';
+// Two recorded targets naming two different active tricks: a conflict, no link.
+const CONFLICT_ARCHIVE = OBSERVATIONAL_UNIVERSE.find(r =>
+  r.groupPrimary && r.publicSection === 'archive' && r.publicationState === 'already-represented'
+  && !EV_REVIEW_HELD_NAMES.has(r.name.trim().toLowerCase())
+  && /^(alias|canonical):[a-z0-9_]+; (alias|canonical):[a-z0-9_]+$/.test(r.resolvedTarget)
+  && r.resolvedTarget.split(';').map(p => targetOf({ resolvedTarget: p.trim() })).every(t => !TAKEN.has(t)))!;
+const CONFLICT_SLUGS = CONFLICT_ARCHIVE.resolvedTarget.split(';').map(p => targetOf({ resolvedTarget: p.trim() }));
+
+const ACTIVE_SLUGS = new Set([LINKED_RULING_SLUG, LINKED_ARCHIVE_SLUG, targetOf(CANON_ARCHIVE), ALIAS_HOST_SLUG, ...CONFLICT_SLUGS]);
+const INACTIVE_SLUGS = [targetOf(INACTIVE_ARCHIVE)];
+const ALIAS_TO_TRICK = new Map([[targetOf(ALIAS_TABLE_ARCHIVE), ALIAS_HOST_SLUG]]);
+
+// The live trick a recorded target resolves to, worked out from the seeded rows:
+// an active trick slug, else an alias slug of an active trick; exactly one
+// distinct trick or none.
+function seededLiveTrick(resolvedTarget: string): string | null {
+  const slugs = new Set<string>();
+  for (const part of resolvedTarget.split(';')) {
+    const t = targetOf({ resolvedTarget: part.trim() });
+    const slug = ACTIVE_SLUGS.has(t) ? t : ALIAS_TO_TRICK.get(t) ?? null;
+    if (slug) slugs.add(slug);
+  }
+  return slugs.size === 1 ? [...slugs][0]! : null;
+}
+
 // Database rows held out of the dictionary: two with no recorded question, one
 // the ledger files under a rules question and one under evidence.
 const HELD_OUT = ['pending zorblax', 'pending quasar'];
@@ -80,8 +124,8 @@ const EXTERNALS = [EXTERNAL_RULING_SLUG, EXTERNAL_EVIDENCE_SLUG].map(slug => ({
   section: EXTERNAL_ADJUDICATIONS[slug]!.publicSection,
 }));
 
-const SEEDED_SLUGS = ['pending-zorblax', 'pending-quasar', LINKED_RULING_SLUG, LINKED_ARCHIVE_SLUG,
-  ...EXTERNALS.map(x => x.slug)];
+const SEEDED_SLUGS = ['pending-zorblax', 'pending-quasar', ...ACTIVE_SLUGS, ...INACTIVE_SLUGS,
+  ...ALIAS_TO_TRICK.keys(), ...EXTERNALS.map(x => x.slug)];
 const seededKeys = new Set(SEEDED_SLUGS.map(key));
 
 // The public rows: a name the database already tracks, or one under review, is
@@ -104,14 +148,15 @@ const EVIDENCE_NAMES = [
 // name needs evidence.
 const EXPECTED_INVESTIGATIONS = OPEN_GROUPS.length + OPEN_QUESTIONS.length
   + (HELD_OUT.length > 0 ? 1 : 0) + (EVIDENCE_NAMES.length > 0 ? 1 : 0);
-// Every name with its source code ('' for a database row held out of the dictionary).
+// Every name with its source code ('external' for a database row the
+// dictionary itself holds out).
 type Named = { name: string; src: string };
 const fromRows = (rows: { name: string; source: string }[]): Named[] => rows.map(r => ({ name: r.name, src: r.source }));
-const fromExternals = (xs: { name: string }[]): Named[] => xs.map(x => ({ name: x.name, src: '' }));
+const fromExternals = (xs: { name: string }[]): Named[] => xs.map(x => ({ name: x.name, src: 'external' }));
 const INVESTIGATION_ENTRIES: Named[] = [
   ...OPEN_GROUPS.flatMap(g => [...fromRows(decideWith(g.id)), ...fromExternals(externalsWith(g.id))]),
   ...OPEN_QUESTIONS.flatMap(q => [...fromRows(rulingWith(q.id)), ...fromExternals(externalsWith(q.id))]),
-  ...HELD_OUT.map(name => ({ name, src: '' })),
+  ...HELD_OUT.map(name => ({ name, src: 'external' })),
   ...fromRows(active.filter(r => r.publicSection === 'evidence')),
   ...fromExternals(EXTERNALS.filter(x => x.section === 'evidence')),
 ];
@@ -137,11 +182,21 @@ beforeAll(async () => {
       category: 'compound', review_status: 'pending', is_active: 0,
     });
   }
-  for (const slug of [LINKED_RULING_SLUG, LINKED_ARCHIVE_SLUG]) {
+  for (const slug of ACTIVE_SLUGS) {
     insertFreestyleTrick(db, {
       slug, canonical_name: slug.replace(/_/g, ' '), adds: '3',
       category: 'compound', review_status: 'expert_reviewed', is_active: 1,
     });
+  }
+  for (const slug of INACTIVE_SLUGS) {
+    insertFreestyleTrick(db, {
+      slug, canonical_name: slug.replace(/_/g, ' '), adds: '3',
+      category: 'compound', review_status: 'expert_reviewed', is_active: 0,
+    });
+  }
+  for (const [aliasSlug, trickSlug] of ALIAS_TO_TRICK) {
+    insertFreestyleTrickAlias(db, aliasSlug, trickSlug, aliasSlug.replace(/_/g, ' '),
+      { alias_type: 'historical', alias_display: 0 });
   }
   db.close();
   createApp = await importApp();
@@ -272,12 +327,20 @@ describe('Open Investigations', () => {
       // Who decides and the next step, each with its value after the label.
       expect(e, `${anchor} who decides`).toMatch(/data-who-decides><strong>[^<]+<\/strong>\s*[^<\s]/);
       expect(e, `${anchor} next step`).toMatch(/data-next-step><strong>[^<]+<\/strong>\s*(<a [^>]*>)?[^<\s]/);
-      // Every investigation but the held-out tricks, which have no recorded
-      // question, states the question it settles.
+      // Only a rules question carries a plain sentence; every investigation but
+      // the held-out tricks, which record no description, says what is open.
       const lines = e.match(/<p class="observed-question-text"[^>]*>[\s\S]*?<\/p>/g) ?? [];
       for (const line of lines) expect(line).toMatch(/observed-question-text"[^>]*>\s*\S/);
       const plain = lines.filter(l => /^<p class="observed-question-text">[^<]/.test(l));
-      expect(plain.length, `${anchor} question`).toBe(anchor === 'held-out' ? 0 : 1);
+      expect(plain.length, `${anchor} question`).toBe(anchor.startsWith('question-') ? 1 : 0);
+      const open = e.match(/data-open><strong>[^<]+<\/strong>\s*([^<]*)<\/p>/);
+      if (anchor === 'held-out') expect(open, `${anchor} what is open`).toBeNull();
+      else expect(open?.[1]?.trim(), `${anchor} what is open`).toBeTruthy();
+    }
+    // A decision group's own description is what it shows as open.
+    for (const g of OPEN_GROUPS) {
+      const open = investigation(html, `decision-${g.id}`).match(/data-open><strong>[^<]+<\/strong>\s*([^<]*)<\/p>/);
+      expect(unescape(open![1]!.trim()), `${g.id} open text`).toBe(g.publicQuestion);
     }
     // Each rules question shows its plain public sentence and open line, never
     // the working text the rules expert drafts against.
@@ -354,8 +417,87 @@ describe('Open Investigations', () => {
     const entry = [...region.matchAll(/<li data-investigation-name>([\s\S]*?)<\/li>/g)]
       .map(m => m[1]!).find(li => entryName(li) === LINKED_RULING.name)!;
     expect(entry).toContain(`href="/freestyle/tricks/${LINKED_RULING_SLUG}"`);
-    const linked = new Set([...html.matchAll(/href="\/freestyle\/tricks\/([^"?#]+)"/g)].map(m => m[1]));
-    expect([...linked].sort()).toEqual([LINKED_ARCHIVE_SLUG, LINKED_RULING_SLUG].sort());
+    const linked = new Set([...html.matchAll(/href="\/freestyle\/tricks\/([^"?#]+)"/g)].map(m => m[1]!));
+    expect(linked.size).toBeGreaterThan(0);
+    for (const slug of linked) expect(ACTIVE_SLUGS.has(slug), `link to ${slug}, not a seeded active trick`).toBe(true);
+    expect(linked.has(INACTIVE_SLUGS[0]!)).toBe(false);
+  });
+
+  // Defect caught: a name the sources record as another name for a Dictionary
+  // trick gives no way to reach that trick, because its recorded target is
+  // written with a prefix, names an alias, or is hidden behind a second
+  // target; or a name whose targets disagree, or whose trick is not live,
+  // links somewhere anyway.
+  it('links every represented archive name whose recorded target resolves to one active trick, and no other', async () => {
+    const html = await page();
+    const entries = archiveEntries(html).filter(e => e.outcome === 'represented');
+    const byName = new Map(entries.map(e => [e.name, e]));
+    const rows = SETTLED.filter(r => r.publicationState === 'already-represented');
+    expect(entries.length).toBe(rows.length);
+    // Each seeded form is present on the page.
+    for (const r of [LINKED_ARCHIVE, CANON_ARCHIVE, ALIAS_TABLE_ARCHIVE, INACTIVE_ARCHIVE, CONFLICT_ARCHIVE]) {
+      expect(byName.has(r.name), `${r.name} missing from the archive`).toBe(true);
+    }
+    expect(seededLiveTrick(ALIAS_TABLE_ARCHIVE.resolvedTarget)).toBe(ALIAS_HOST_SLUG);
+    expect(seededLiveTrick(INACTIVE_ARCHIVE.resolvedTarget)).toBeNull();
+    expect(seededLiveTrick(CONFLICT_ARCHIVE.resolvedTarget)).toBeNull();
+    let linkedCount = 0;
+    for (const r of rows) {
+      const body = byName.get(r.name)!.body;
+      const live = seededLiveTrick(r.resolvedTarget);
+      const href = body.match(/<a href="(\/freestyle\/tricks\/[^"]+)"/)?.[1] ?? null;
+      expect(href, `${r.name} (${r.resolvedTarget})`).toBe(live ? `/freestyle/tricks/${live}` : null);
+      if (live) linkedCount++;
+    }
+    expect(linkedCount).toBeGreaterThanOrEqual(3);
+  });
+
+  // Defect caught: a count of one reads "1 names", or a count of many reads
+  // "names" in the singular.
+  it('reads one name in the singular and many in the plural', async () => {
+    const html = await page();
+    const one = OPEN_GROUPS.find(g => decideWith(g.id).length + externalsWith(g.id).length === 1)!;
+    const many = OPEN_GROUPS.find(g => decideWith(g.id).length + externalsWith(g.id).length > 1)!;
+    expect(one, 'no single-name group in the data').toBeTruthy();
+    const label = (anchor: string) => {
+      const e = investigation(html, anchor);
+      return [e.match(/data-name-count-label>([^<]*)</)?.[1], e.match(/data-waiting-label>([^<]*)</)?.[1]];
+    };
+    expect(label(`decision-${one.id}`)).toEqual(['(1 name)', 'Name waiting on this']);
+    const n = decideWith(many.id).length + externalsWith(many.id).length;
+    expect(label(`decision-${many.id}`)).toEqual([`(${n} names)`, 'Names waiting on this']);
+    // The archive: many names, then a search matching exactly one.
+    expect(html).toMatch(new RegExp(`data-archive-summary>Show all ${EXPECTED_ARCHIVE_TOTAL} names<`));
+    const unique = ARCHIVE_ORACLE.find(e => e.name.length > 12
+      && ARCHIVE_ORACLE.filter(o => o.name.toLowerCase().includes(e.name.toLowerCase())).length === 1)!;
+    const searched = await page(`/freestyle/observational?q=${encodeURIComponent(unique.name)}`);
+    expect(archiveEntries(searched).map(e => e.name)).toEqual([unique.name]);
+    expect(searched).toMatch(new RegExp(`data-archive-summary>1 of ${EXPECTED_ARCHIVE_TOTAL} names matches\\.<`));
+  });
+
+  // Defect caught: a name shows with no source, so a visitor cannot tell where
+  // it was recorded, or with two.
+  it('gives every rendered name exactly one source label', async () => {
+    const html = await page();
+    const region = html.split('id="open-investigations"')[1]!.split('id="sources"')[0]!;
+    const items = [
+      ...region.matchAll(/<li data-(?:investigation|archive)-name[^>]*>([\s\S]*?)<\/li>/g),
+    ].map(m => m[1]!);
+    const cards = region.split('<article class="observed-card"').slice(1).map(c => c.split('</article>')[0]!);
+    expect(items.length).toBeGreaterThan(EXPECTED_ARCHIVE_TOTAL);
+    for (const li of items) {
+      const tags = li.match(/class="tracked-tag">([^<]*)</g) ?? [];
+      expect(tags.length, `${entryName(li)} source tags`).toBe(1);
+      expect(tags[0]!.replace(/.*>/, '').trim(), `${entryName(li)} source`).not.toBe('');
+    }
+    for (const c of cards) {
+      expect(c.match(/observed-card-source-badge--[A-Z]+">[^<]+</g)?.length, 'card source').toBe(1);
+    }
+    // The dictionary's own held-out rows carry a source too.
+    const heldOut = investigation(html, 'held-out');
+    for (const li of heldOut.match(/<li data-investigation-name>[\s\S]*?<\/li>/g) ?? []) {
+      expect(li).toMatch(/class="tracked-tag">[^<]+</);
+    }
   });
 
   // Defect caught: the tricks the dictionary holds out with no recorded
@@ -437,7 +579,8 @@ describe('Name Archive', () => {
     expect(expected.length).toBeGreaterThan(0);
     expect(expected.length).toBeLessThan(EXPECTED_ARCHIVE_TOTAL);
     expect(sorted(shown)).toEqual(sorted(expected));
-    expect(html).toMatch(new RegExp(`data-archive-summary>${expected.length} of ${EXPECTED_ARCHIVE_TOTAL}\\b`));
+    expect(expected.length).toBeGreaterThan(1);
+    expect(html).toMatch(new RegExp(`data-archive-summary>${expected.length} of ${EXPECTED_ARCHIVE_TOTAL} names match\\.<`));
   });
 
   // Defect caught: a search by source label finds nothing, because only the

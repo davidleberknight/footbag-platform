@@ -2543,7 +2543,7 @@ export interface EmergingDecisionClusterVM {
 /** One name waiting on an open investigation. */
 export interface ObservedInvestigationNameViewModel {
   name:    string;
-  /** The source in words; '' for a row the dictionary itself holds out. */
+  /** The source in words ('Dictionary' for a row the dictionary itself holds out). */
   source:  string;
   /** The live Dictionary trick this name already maps to, or null. */
   trickHref: string | null;
@@ -2562,10 +2562,10 @@ export interface ObservedInvestigationViewModel {
   /** Element id the archive's "Under investigation" links point at. */
   anchor:      string;
   title:       string;
-  /** The question the investigation settles; null where none is recorded
-   *  (the dictionary's own held-out tricks). */
+  /** A rules question's plain sentence; null for every other investigation. */
   question:    string | null;
-  /** Rules questions only: what the question leaves open. */
+  /** What remains open: a rules question's open line, or a decision group's or
+   *  the evidence investigation's own description; null where none is recorded. */
   open:        string | null;
   /** Who decides, as a role (never a person). */
   whoDecides:  string;
@@ -2573,6 +2573,10 @@ export interface ObservedInvestigationViewModel {
   nextStep:    readonly SportSectionProseSegment[];
   /** Every name waiting on this, cards and list together. */
   nameCount:   number;
+  /** "(N names)", singular for one name. */
+  nameCountLabel: string;
+  /** "Names waiting on this", singular for one name. */
+  waitingLabel: string;
   /** Curator decision groups only: each name as an observational card, with
    *  its provisional ADD and breakdown where the record has them. */
   cards:       readonly ObservationalCard[];
@@ -2662,10 +2666,10 @@ function observedSourceLabel(badge: string): string {
 }
 
 // A source as the public page names it: in words, never the internal code. A
-// row the dictionary itself holds out of its pages has no outside source, so it
-// carries no source tag.
+// row the dictionary itself holds out of its pages ('external') is named as the
+// Dictionary, so every name on the page carries a source.
 function publicSourceLabel(code: string): string {
-  return code === 'external' ? '' : observedSourceLabel(code);
+  return code === 'external' ? 'Dictionary' : observedSourceLabel(code);
 }
 
 /** The one outcome each Name Archive entry carries; also the outcome filter's values. */
@@ -2680,6 +2684,20 @@ const ARCHIVE_OUTCOME_LABELS: ReadonlyArray<readonly [ObservedArchiveOutcome, st
   ['investigating', 'Under investigation'],
   ['set-aside',     'Set aside after review'],
 ];
+
+// The noun a count reads with: singular for exactly one.
+function countNoun(n: number, singular: string, plural: string): string {
+  return n === 1 ? singular : plural;
+}
+
+// An investigation's two count labels, from its name count.
+function investigationCountLabels(n: number): { nameCount: number; nameCountLabel: string; waitingLabel: string } {
+  return {
+    nameCount: n,
+    nameCountLabel: `(${n} ${countNoun(n, 'name', 'names')})`,
+    waitingLabel: `${countNoun(n, 'Name', 'Names')} waiting on this`,
+  };
+}
 
 // The single site mapping a name's publication state to its archive outcome. A
 // name inside an open investigation is under investigation whatever its state;
@@ -6919,19 +6937,31 @@ export const freestyleService = {
     const visible = primaries.filter(r => r.publicationState !== 'rejected');
     const inSection = (s: string) => visible.filter(r => r.publicSection === s);
 
-    // A name maps to a live Dictionary trick when one of its recorded targets
-    // resolves to an active trick; only then does it link to that trick.
-    const resolveActive = buildActiveTrickSlugResolver();
+    // The one site that resolves a name's recorded target to a live Dictionary
+    // trick. Each recorded target (the generator writes 'canonical:', 'alias:'
+    // or 'ledger:' before it) is looked up as an active trick slug, then as an
+    // alias slug whose trick is active, shown or not. A name links only when its
+    // targets resolve to exactly one active trick: none means the target is
+    // missing or inactive, and two different tricks are a conflict for a curator
+    // to settle, so neither links. Names are never matched by similarity.
     const activeNames = new Map(runSqliteRead('freestyleTricks.listAll', () =>
       (freestyleTricks.listAll.all() as FreestyleTrickRow[]).map(t => [t.slug, t.canonical_name] as const),
     ));
+    const aliasTrick = new Map(runSqliteRead('freestyleTrickAliases.listAllAliasSlugs', () =>
+      (freestyleTrickAliases.listAllAliasSlugs.all() as { alias_slug: string; trick_slug: string }[])
+        .filter(a => activeNames.has(a.trick_slug))
+        .map(a => [a.alias_slug, a.trick_slug] as const),
+    ));
     const liveTrickFor = (resolvedTarget: string): { href: string; name: string } | null => {
+      const slugs = new Set<string>();
       for (const part of resolvedTarget.split(';')) {
         const target = part.trim().replace(/^(canonical|alias|ledger):/, '');
-        const slug = target ? resolveActive(target) : null;
-        if (slug) return { href: `/freestyle/tricks/${slug}`, name: trickDisplayName(activeNames.get(slug) ?? slug) };
+        const slug = !target ? null : activeNames.has(target) ? target : aliasTrick.get(target) ?? null;
+        if (slug) slugs.add(slug);
       }
-      return null;
+      if (slugs.size !== 1) return null;
+      const [slug] = [...slugs] as [string];
+      return { href: `/freestyle/tricks/${slug}`, name: trickDisplayName(activeNames.get(slug) ?? slug) };
     };
 
     // External / unadjudicated rows tracked in the database (is_active=0 +
@@ -6980,8 +7010,9 @@ export const freestyleService = {
       };
     };
     const externalName = (name: string, anchor: string): ObservedInvestigationNameViewModel => {
-      underInvestigation(name, '', anchor);
-      return { name, source: '', trickHref: null, reason: null, missing: null, publishedTarget: null };
+      const source = publicSourceLabel('external');
+      underInvestigation(name, source, anchor);
+      return { name, source, trickHref: null, reason: null, missing: null, publishedTarget: null };
     };
     // A rules-question name whose spelling is recorded against a trick carries
     // that target in words beside it; where the target is a live trick, the
@@ -7015,10 +7046,12 @@ export const freestyleService = {
       const cards = memberRows.map(r => shapeObservationalCard(r, curatorNotes));
       const names = externals.map(x => externalName(x.name, anchor));
       decisionInvestigations.push({
-        anchor, title: g.title, question: g.publicQuestion, open: null,
+        // The group's description is what remains open, so it reads under the
+        // same label as a rules question's open line.
+        anchor, title: g.title, question: null, open: g.publicQuestion,
         whoDecides: whoDecidesLabel(DECISION_GROUP_OWNER),
         nextStep: [{ text: 'A curator confirms each name or sets it aside.' }],
-        nameCount: cards.length + names.length, cards, names,
+        ...investigationCountLabels(cards.length + names.length), cards, names,
       });
     }
 
@@ -7036,7 +7069,7 @@ export const freestyleService = {
         anchor, title: q.publicTitle, question: q.publicSummary, open: q.publicOpen,
         whoDecides: whoDecidesLabel(q.owner),
         nextStep: [{ text: 'The rules expert answers the question; a curator then updates each name.' }],
-        nameCount: names.length, cards: [], names,
+        ...investigationCountLabels(names.length), cards: [], names,
       });
     }
 
@@ -7055,7 +7088,7 @@ export const freestyleService = {
       open: null,
       whoDecides: whoDecidesLabel(HELD_OUT_OWNER),
       nextStep: [{ text: 'A curator settles each trick\'s open question and returns it to the Dictionary or sets it aside.' }],
-      nameCount: heldOutNames.length,
+      ...investigationCountLabels(heldOutNames.length),
       cards: [],
       names: heldOutNames,
     }];
@@ -7089,16 +7122,17 @@ export const freestyleService = {
     const evidenceInvestigations: ObservedInvestigationViewModel[] = evidenceNames.length === 0 ? [] : [{
       anchor: EVIDENCE_ANCHOR,
       title: 'Needs Evidence',
-      question: 'These names are on record, but not enough of each movement is written down to ' +
+      // Its description is what remains open, under the same label.
+      question: null,
+      open: 'These names are on record, but not enough of each movement is written down to ' +
         'describe it. Each one says what is missing and what would help.',
-      open: null,
       whoDecides: whoDecidesLabel('evidence'),
       nextStep: [
         { text: 'Someone finds a source that describes the movement. Share it on the ' },
         { text: 'community forum', href: '/forum' },
         { text: '.' },
       ],
-      nameCount: evidenceNames.length,
+      ...investigationCountLabels(evidenceNames.length),
       cards: [],
       names: evidenceNames,
     }];
@@ -7167,8 +7201,9 @@ export const freestyleService = {
           isOpen,
           names:        archiveNames,
           summaryLabel: isOpen
-            ? `${archiveNames.length} of ${archiveEntries.length} names match.`
-            : `Show all ${archiveEntries.length} names`,
+            ? `${archiveNames.length} of ${archiveEntries.length} ${countNoun(archiveEntries.length, 'name', 'names')} `
+              + `${countNoun(archiveNames.length, 'matches', 'match')}.`
+            : `Show all ${archiveEntries.length} ${countNoun(archiveEntries.length, 'name', 'names')}`,
           query,
           outcomeOptions: [
             { value: 'all', label: 'All Outcomes', selected: chosenOutcome === null },
