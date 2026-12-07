@@ -82,7 +82,16 @@ test('a reader who has scrolled away is not pulled back when the header grows', 
   await page.mouse.wheel(0, -600);
   await expect.poll(scrollY).toBeLessThan(landedAt);
   // Let the wheel's own smooth scroll finish before taking the reader's spot.
-  const readerAt = await scrollSettled(page);
+  await scrollSettled(page);
+  // What the reader is looking at: the element at the middle of the screen.
+  // The raw scroll position is not the measure, because when the header above
+  // grows the browser's own scroll anchoring scrolls by that amount to keep
+  // this content still, everywhere except the very top of the page.
+  const viewTop = () => page.evaluate(() => document.querySelector('[data-reader-view]')!.getBoundingClientRect().top);
+  await page.evaluate(() => {
+    document.elementFromPoint(window.innerWidth / 2, window.innerHeight / 2)!.setAttribute('data-reader-view', '');
+  });
+  const readerView = await viewTop();
   const header = () => page.evaluate(() => document.querySelector('.site-header')!.getBoundingClientRect().height);
   const before = await header();
   await page.evaluate(() => {
@@ -90,11 +99,11 @@ test('a reader who has scrolled away is not pulled back when the header grows', 
   });
   await expect.poll(header).toBeGreaterThan(before);
   // Once the script has measured the grown header, any re-landing would have
-  // begun by the next frame; the reader's own position must hold.
+  // begun by the next frame; what the reader is looking at must hold still.
   await expect.poll(async () => page.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--anchor-offset')))
     .toBe(`${Math.ceil(await header()) + 8}px`);
   await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-  expect(await scrollY()).toBe(readerAt);
+  expect(Math.abs((await viewTop()) - readerView)).toBeLessThanOrEqual(1);
 });
 
 test('an in-page jump lands its section below the header', { tag: ['@a11y'] }, async ({ page }) => {
