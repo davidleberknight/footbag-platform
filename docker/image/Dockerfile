@@ -45,7 +45,7 @@ WORKDIR /app
 # package version FFMPEG_VERSION pins in ops/tool-versions.env, so a rebuild
 # never picks up a different decoder unannounced; the build fails instead once
 # the base's repository stops serving it, which is the moment to re-pin.
-RUN apk add --no-cache ffmpeg=8.1.3-r0
+RUN apk add --no-cache ffmpeg=8.1.4-r0
 
 # Production dependencies, including sharp's musl binaries, arrive prebuilt from
 # the builder stage.

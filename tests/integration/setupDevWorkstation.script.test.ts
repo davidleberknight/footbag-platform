@@ -54,6 +54,12 @@ const DOCKER_PIN_BUILD = (
   /^DOCKER_ENGINE_WORKSTATION=([^~\n]+)/m.exec(readFileSync(join(REPO, 'ops', 'tool-versions.env'), 'utf8')) ?? []
 )[1] ?? '';
 const DOCKER_PIN_ENGINE = DOCKER_PIN_BUILD.replace(/^\d+:/, '').replace(/-.*$/, '');
+// The ffmpeg pin, read the same way, so a re-pin never leaves the ffmpeg and
+// ffprobe stand-ins answering at the previous version. The pin is Alpine's
+// package version with its revision; the tools report it without the revision.
+const FFMPEG_PIN = (
+  /^FFMPEG_VERSION=(\S+)/m.exec(readFileSync(join(REPO, 'ops', 'tool-versions.env'), 'utf8')) ?? []
+)[1]?.replace(/-r\d+$/, '') ?? '';
 // The machine's own jq, which the jq stand-in hands every call but --version to.
 const REAL_JQ = (spawnSync('bash', ['-c', 'command -v jq'], { encoding: 'utf-8', ...SPAWN_GUARD }).stdout ?? '').trim();
 
@@ -120,7 +126,7 @@ function stubCompleteMachine() {
   stub('sqlite3', 'echo "3.51.2 2026-01-09 17:27:48 stub"');
   stub('age', 'echo v1.1.1');
   stub('jq', `[ "$1" = --version ] && { echo jq-1.7.1; exit 0; }\nexec ${REAL_JQ} "$@"`);
-  for (const tool of ['ffmpeg', 'ffprobe']) stub(tool, `echo "${tool} version 8.1.3 Copyright (c) 2000-2026"`);
+  for (const tool of ['ffmpeg', 'ffprobe']) stub(tool, `echo "${tool} version ${FFMPEG_PIN} Copyright (c) 2000-2026"`);
   file(join(home, '.cache', 'ms-playwright', 'chromium-1234', 'INSTALLATION_COMPLETE'), '');
   writeNpmState();
   file(

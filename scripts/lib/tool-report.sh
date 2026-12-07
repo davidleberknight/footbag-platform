@@ -83,7 +83,7 @@ _tool_report_check() {
       command -v python3 >/dev/null 2>&1 || echo "python3 is not installed. Install python3, python3-venv and python3-pip."
       ;;
     ffmpeg|ffprobe)
-      # The pin is the image container's package (8.1.3-r0); the tool reports
+      # The pin is the image container's package (8.1.4-r0); the tool reports
       # the upstream version without Alpine's package revision.
       pin="$(_tool_report_list_pin FFMPEG_VERSION "$root" | sed 's/-r[0-9]*$//')"
       if ! command -v "$tool" >/dev/null 2>&1; then

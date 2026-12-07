@@ -1173,6 +1173,9 @@ describe('activate-payments.sh — prompts never read the credential stream', ()
     chmodSync(join(stubDir, 'ssh'), 0o755);
     const pin = join(caseDir, 'pin');
     writeFileSync(pin, '[203.0.113.20]:22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKE\n');
+    // The mode is set here rather than left to the machine's umask, which on a
+    // group-writable default makes the script refuse the pin before the prompt.
+    chmodSync(pin, 0o644);
 
     const result = spawnSync('setsid', [
       'bash', SCRIPT, '--target', 'production', '--profile', 'footbag-operator',
