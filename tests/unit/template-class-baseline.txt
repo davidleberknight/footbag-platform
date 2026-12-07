@@ -312,6 +312,7 @@ hashtag
 hashtag--media
 hashtag-prefix
 hashtag-prefix-group
+header-top
 hero
 hero-eyebrow
 hero-mascot

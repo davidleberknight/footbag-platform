@@ -549,6 +549,36 @@ section { margin-top: var(--space-2xl); }
 .site-logo:hover { color: var(--primary-ink); text-decoration: none; }
 .site-logo span { color: var(--primary-ink); }
 
+/* The logo and the account links sit together as one centred group, above
+   the centred section links, so they read as a pair rather than two ends of
+   an empty row. The account group holds together (a member's name, Admin and
+   Logout never split), and when the row is too narrow for both it wraps
+   below the logo, still centred. */
+.header-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0 var(--space-lg);
+  width: 100%;
+}
+.nav-auth {
+  display: flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 0 var(--space-xs);
+  min-width: 0;
+  max-width: 100%;
+}
+/* A long member name is the one part of the group that can outgrow a phone:
+   rather than push the page sideways, it breaks onto a second line inside
+   its own link, and the group still holds together. */
+.header-top .nav-auth a {
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 /* The links wrap onto as many rows as they need. Rows sit flush and each link
    carries only a little padding, so a wrapped nav stays compact rather than
    stacking a band of white space per row. */
@@ -561,8 +591,7 @@ section { margin-top: var(--space-2xl); }
   justify-content: center;
 }
 
-.nav-primary,
-.nav-auth {
+.nav-primary {
   display: contents;
 }
 

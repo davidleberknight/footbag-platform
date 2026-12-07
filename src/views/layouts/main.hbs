@@ -35,11 +35,11 @@
 
   <header class="site-header">
     <div class="wrapper">
-      <a href="/" class="site-logo">IFPA <span>Footbag Worldwide</span></a>
-      <nav class="main-nav" aria-label="Main navigation">
-        <div class="nav-primary">
-          {{> nav-links navLinks}}
-        </div>
+      {{! The account links sit beside the logo, centred with it, rather than in
+          the section list, so they never wrap onto a row of their own at the
+          end of it; on a screen too narrow for both, they drop below the logo. }}
+      <div class="header-top">
+        <a href="/" class="site-logo">IFPA <span>Footbag Worldwide</span></a>
         <div class="nav-auth">
           {{#if isAuthenticated}}
             {{! A pending registrant has no profile page yet; the same href
@@ -57,6 +57,11 @@
           {{else}}
             <a href="/login">Login</a>
           {{/if}}
+        </div>
+      </div>
+      <nav class="main-nav" aria-label="Main navigation">
+        <div class="nav-primary">
+          {{> nav-links navLinks}}
         </div>
       </nav>
     </div>
