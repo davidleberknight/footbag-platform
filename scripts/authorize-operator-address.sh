@@ -118,7 +118,8 @@
 #                                  --dev-tester it repeats, one per address the
 #                                  person connects from, and the set given
 #                                  replaces the one their parameter holds
-#   --for <who>                    whose address it is; required to add one
+#   --for '<account>; <where>'     whose address it is, account name first
+#                                  (firstname_lastname); required to add one
 #   --remove                       take it off instead of putting it on
 #   --list-for <account>           print, one per line, each address whose
 #                                  attribution names that account first, as an
@@ -465,6 +466,17 @@ if [[ -z "$LIST_FOR" && -z "$DEV_TESTER" ]] && (( ! REMOVE && ! CHECK && ! VERIF
   if [[ "$ATTRIBUTION" =~ [[:cntrl:]] || "$ATTRIBUTION" == *[\[\]\"]* ]]; then
     echo "ERROR: --for may not carry a line break, a control character, a bracket" >&2
     echo "       or a double quote. It becomes a comment inside the list." >&2
+    exit 2
+  fi
+  # The account name comes first because that is the only form --list-for and
+  # the address audits find. An entry labelled by first name alone is on the
+  # firewall but invisible to every read that asks whose it is, so a departure
+  # or an audit would miss it.
+  if [[ ! "$ATTRIBUTION" =~ ^[a-z][a-z0-9]*(_[a-z0-9]+)+[[:space:]]*\;[[:space:]]*[^[:space:]] ]]; then
+    echo "ERROR: --for must start with the account name (firstname_lastname), then" >&2
+    echo "       a semicolon and where the address is, for example" >&2
+    echo "       --for 'jane_doe; home'. --list-for and the address audits find an" >&2
+    echo "       entry only by that account name." >&2
     exit 2
   fi
 fi

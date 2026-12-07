@@ -40,7 +40,8 @@ export const memberAnnounceController = {
     }
     try {
       const notice = takeFlash(req, res, FLASH_KIND.ANNOUNCE_RESULT) ?? undefined;
-      const vm = broadcastService.getAnnouncePage(String(req.params.memberKey), req.user!.userId, { notice });
+      const presetPlace = typeof req.query.place === 'string' ? req.query.place : undefined;
+      const vm = broadcastService.getAnnouncePage(String(req.params.memberKey), req.user!.userId, { notice, presetPlace });
       if (!vm) {
         renderNotFound(res);
         return;

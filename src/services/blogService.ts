@@ -15,6 +15,9 @@
  *   - The author's attribution: the display name for every viewer, linked to
  *     the author's profile only for a member viewer, because profiles are
  *     member-only (a registrant still onboarding is shaped as a visitor).
+ *   - On `/blog` alone, a Tier 2 or Tier 3 member viewer's two ways to write:
+ *     a blog post and an announcement, each opening the member's announcement
+ *     form with that place ticked. Every other viewer sees neither.
  *
  * Visibility invariant: a hidden post and a post whose publication time has
  *   not arrived appear on no blog surface; such a post's own page is not
@@ -39,10 +42,23 @@ import { getAdjacentArchiveYears } from './eventListing';
 import { newsDateText, newsYearOf } from './newsService';
 import { NotFoundError } from './serviceErrors';
 import { runSqliteRead } from './sqliteRetry';
+import { isTier2Plus } from './tierPredicates';
 
-/** Who is reading: a member sees the author's name as a link to their profile. */
+/**
+ * Who is reading: a member sees the author's name as a link to their profile,
+ * and a Tier 2 or Tier 3 member, known by id and slug, is offered the ways to
+ * write.
+ */
 export interface BlogViewer {
   isMember: boolean;
+  memberId?: string;
+  slug?: string | null;
+}
+
+/** The ways a Tier 2 or Tier 3 member writes, both through the announcement form. */
+export interface BlogWriteLinks {
+  blogPostHref: string;
+  announcementHref: string;
 }
 
 /** A public blog read's row: the post and its author. */
@@ -59,6 +75,7 @@ interface PublicBlogPostRow {
 export interface BlogYearContent {
   year: number;
   items: DatedItemView[];
+  writeLinks: BlogWriteLinks | null;
 }
 
 /** One post's own page. */
@@ -78,6 +95,16 @@ function authorOf(row: PublicBlogPostRow, viewer: BlogViewer): BlogPostContent['
     name: row.author_display_name,
     profileHref: viewer.isMember ? `/members/${row.author_slug}` : null,
   };
+}
+
+// Only the landing page offers the ways to write, because a member writes now,
+// not into an earlier year. The announcement form is the one place a member
+// submits a post or an announcement, and it is open to Tier 2 and up.
+function writeLinksFor(viewer: BlogViewer, isCurrentYear: boolean): BlogWriteLinks | null {
+  if (!isCurrentYear || !viewer.isMember || !viewer.memberId || !viewer.slug) return null;
+  if (!isTier2Plus(viewer.memberId)) return null;
+  const formHref = `/members/${encodeURIComponent(viewer.slug)}/announce`;
+  return { blogPostHref: `${formHref}?place=blog`, announcementHref: `${formHref}?place=list` };
 }
 
 function toBlogDatedItem(row: PublicBlogPostRow, viewer: BlogViewer): DatedItemView {
@@ -146,7 +173,11 @@ export const blogService = {
           },
           ...(isCurrent ? {} : { contextLinks: [{ label: 'Back to Footbag Blog', href: '/blog' }] }),
         },
-        content: { year, items: rows.map((row) => toBlogDatedItem(row, viewer)) },
+        content: {
+          year,
+          items: rows.map((row) => toBlogDatedItem(row, viewer)),
+          writeLinks: writeLinksFor(viewer, isCurrent),
+        },
       };
     });
   },

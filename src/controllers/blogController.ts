@@ -9,7 +9,10 @@ export const blogController = {
   index(req: Request, res: Response, next: NextFunction): void {
     try {
       const nowIso = new Date().toISOString();
-      const vm = blogService.getBlogYearPage(blogService.currentBlogYear(nowIso), nowIso, { isMember: req.isMember });
+      const viewer = req.isMember === true
+        ? { isMember: true, memberId: req.user?.userId, slug: req.user?.slug }
+        : { isMember: false };
+      const vm = blogService.getBlogYearPage(blogService.currentBlogYear(nowIso), nowIso, viewer);
       res.render('blog/index', vm);
     } catch (err) {
       handleControllerError(err, res, next, 'blog controller');

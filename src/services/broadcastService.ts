@@ -659,6 +659,11 @@ export const broadcastService = {
       publishList?: boolean;
       publishFeed?: boolean;
       publishBlog?: boolean;
+      /**
+       * The place a link asked for (`list` or `blog`), ticked on a fresh form
+       * only. Any other value is ignored.
+       */
+      presetPlace?: string;
       fieldErrors?: Record<string, string>;
       notice?: string;
     } = {},
@@ -669,11 +674,13 @@ export const broadcastService = {
       | undefined;
     const isReturned = latest?.status === 'returned';
     // A refusal keeps what was ticked; a sent-back announcement reopens with
-    // its places; a fresh form asks, with neither ticked.
+    // its places; a fresh form ticks the place the link that opened it asked
+    // for, and otherwise asks, with none ticked.
     const returnedPlaces = !opts.submitted && isReturned && latest ? latest.publish_to : null;
-    const publishListChecked = opts.publishList ?? (returnedPlaces ? includesList(returnedPlaces) : false);
+    const preset = !opts.submitted && !returnedPlaces ? opts.presetPlace : undefined;
+    const publishListChecked = opts.publishList ?? (returnedPlaces ? includesList(returnedPlaces) : preset === 'list');
     const publishFeedChecked = opts.publishFeed ?? (returnedPlaces ? includesFeed(returnedPlaces) : false);
-    const publishBlogChecked = opts.publishBlog ?? (returnedPlaces ? includesBlog(returnedPlaces) : false);
+    const publishBlogChecked = opts.publishBlog ?? (returnedPlaces ? includesBlog(returnedPlaces) : preset === 'blog');
     // A sent-back announcement fills a fresh form; a re-rendered refusal keeps
     // what was just typed instead.
     const submitted = opts.submitted

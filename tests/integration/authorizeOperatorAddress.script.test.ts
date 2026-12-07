@@ -458,6 +458,35 @@ describe('authorize-operator-address refuses what it must not do', () => {
     expect(values()).toBe(TFVARS_BEFORE);
     expect(applyRan()).toBe(false);
   });
+
+  // An administrator's entry labelled any way but account name first is on the
+  // firewall yet invisible to --list-for and the address audits, so an
+  // offboarding or an audit would miss it.
+  it.each([
+    ['a first name alone', 'Jane; home'],
+    ['an account name with no semicolon after it', 'jane_doe home'],
+    ['an account name with nothing saying where', 'jane_doe;'],
+    ['the account named only later in the label', 'home of jane_doe; office'],
+  ])('refuses an administrator label with %s', (_why, attribution) => {
+    const r = run({ args: ['--target', 'staging', '--address', NEW_ADDRESS, '--for', attribution, '--yes'] });
+    expect(r.status).toBe(2);
+    expect(r.stderr).toMatch(/--for must start with the account name/);
+    expect(values()).toBe(TFVARS_BEFORE);
+    expect(applyRan()).toBe(false);
+  });
+
+  it('adds an administrator entry labelled account name first, which --list-for then finds', () => {
+    const add = run({
+      args: ['--target', 'staging', '--address', NEW_ADDRESS, '--for', 'jane_doe ; office', '--yes'],
+      before: [EXISTING],
+      after: [EXISTING, NEW_ADDRESS],
+    });
+    expect(add.status, add.stderr).toBe(0);
+    expect(applyRan()).toBe(true);
+    const list = run({ args: ['--target', 'staging', '--list-for', 'jane_doe'], fileBody: values() });
+    expect(list.status, list.stderr).toBe(0);
+    expect(list.stdout.trim().split('\n')).toContain(NEW_ADDRESS);
+  });
 });
 
 describe('authorize-operator-address accepts only a canonical IPv4 range', () => {

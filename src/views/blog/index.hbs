@@ -25,6 +25,15 @@
       {{/if}}
     </div>
 
+    {{! A Tier 2 or Tier 3 member's ways to write, both through the
+        announcement form; the service offers them to nobody else. }}
+    {{#if content.writeLinks}}
+      <div class="quick-actions mb-4">
+        <a href="{{siteHref content.writeLinks.blogPostHref}}" class="btn btn-primary">Write a Blog Post</a>
+        <a href="{{siteHref content.writeLinks.announcementHref}}" class="btn btn-outline">Send an Announcement</a>
+      </div>
+    {{/if}}
+
     {{#if content.items.length}}
       <div class="card-grid" id="blog-posts">
         {{#each content.items}}{{> dated-item this}}{{/each}}

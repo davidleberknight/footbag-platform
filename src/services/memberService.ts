@@ -2559,10 +2559,11 @@ function buildTierStatusView(memberId: string, slug: string): TierStatusView {
 // the section's own reason for existing somewhere else on the page.
 function buildQuickActions(memberId: string, slug: string): QuickAction[] {
   const actions: QuickAction[] = [];
-  // Writing to the community announce list is an organizer-tier capability, so
-  // the shortcut appears only for the members who hold it.
+  // The announcement form is where an organizer-tier member writes for the
+  // announce list, the news feed or the blog, so the shortcut names all three
+  // and appears only for the members who hold that tier.
   if (isTier2Plus(memberId)) {
-    actions.push({ label: 'Send an Announcement', href: `/members/${slug}/announce` });
+    actions.push({ label: 'Write an Announcement, News or Blog Post', href: `/members/${slug}/announce` });
   }
   return actions;
 }

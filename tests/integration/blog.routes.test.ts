@@ -16,7 +16,7 @@ import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import request from 'supertest';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
 import { cachedGet } from '../fixtures/cachedGet';
-import { completeOnboarding, createTestSessionJwt, insertMember, insertNewsItem } from '../fixtures/factories';
+import { completeOnboarding, createTestSessionJwt, insertMember, insertMemberTierGrant, insertNewsItem } from '../fixtures/factories';
 
 const { dbPath } = setTestEnv('7501');
 
@@ -26,6 +26,7 @@ const NOW = new Date('2026-07-01T12:00:00.000Z');
 
 const AUTHOR = 'blog-author';
 const READER = 'blog-reader';
+const ORGANIZER = 'blog-organizer';
 
 let createApp: Awaited<ReturnType<typeof importApp>>;
 let page: (path: string) => Promise<request.Response>;
@@ -38,6 +39,13 @@ beforeAll(async () => {
   completeOnboarding(db, AUTHOR);
   insertMember(db, { id: READER, slug: 'blog_reader', display_name: 'Lee Reader' });
   completeOnboarding(db, READER);
+  // Tier is held in the grant ledger the tier predicates read.
+  insertMember(db, { id: ORGANIZER, slug: 'blog_organizer', display_name: 'Sam Organizer' });
+  completeOnboarding(db, ORGANIZER);
+  insertMemberTierGrant(db, {
+    member_id: ORGANIZER, new_tier_status: 'tier2',
+    new_underlying_tier_status: 'tier2', reason_code: 'purchase.tier2',
+  });
 
   insertNewsItem(db, { id: 'blog_a', published_at: '2026-06-20T09:00:00.000Z', news_type: 'blog_post', title: 'Blog A', body: 'My *own* view on kicking.', author_member_id: AUTHOR });
   insertNewsItem(db, { id: 'blog_b', published_at: '2026-06-25T09:00:00.000Z', news_type: 'blog_post', title: 'Blog B', author_member_id: AUTHOR });
@@ -61,6 +69,7 @@ afterAll(() => {
 });
 
 const memberCookie = (): string => `__Host-footbag_session=${createTestSessionJwt({ memberId: READER })}`;
+const organizerCookie = (): string => `__Host-footbag_session=${createTestSessionJwt({ memberId: ORGANIZER })}`;
 
 function cards(html: string): string[] {
   const start = html.indexOf('id="blog-posts"');
@@ -112,6 +121,37 @@ describe('the blog landing page', () => {
     } finally {
       vi.setSystemTime(NOW);
     }
+  });
+});
+
+describe('the ways to write, on the blog landing page', () => {
+  const WRITE_BLOG = 'href="/members/blog_organizer/announce?place=blog"';
+  const WRITE_ANNOUNCEMENT = 'href="/members/blog_organizer/announce?place=list"';
+
+  // Defect caught: a Tier 2 member, who may write for the blog, finds no way
+  // to do it from the blog, or is sent to a form that is not their own.
+  it('offers a Tier 2 member a blog post and an announcement, each on their own form', async () => {
+    const res = await request(createApp()).get('/blog').set('Cookie', organizerCookie());
+    expect(res.status).toBe(200);
+    expect(res.text).toContain(WRITE_BLOG);
+    expect(res.text).toContain(WRITE_ANNOUNCEMENT);
+  });
+
+  // Defect caught: a visitor, or a member below Tier 2, is offered a form the
+  // tier gate then refuses.
+  it('offers neither to a member below Tier 2 or to a visitor', async () => {
+    const member = await request(createApp()).get('/blog').set('Cookie', memberCookie());
+    const visitor = await page('/blog');
+    for (const res of [member, visitor]) {
+      expect(res.text).not.toContain('/announce?place=');
+    }
+  });
+
+  // Defect caught: an archived year invites writing into a year that is over.
+  it('offers neither on an earlier year\'s page, even to a Tier 2 member', async () => {
+    const res = await request(createApp()).get('/blog/year/2024').set('Cookie', organizerCookie());
+    expect(res.status).toBe(200);
+    expect(res.text).not.toContain('/announce?place=');
   });
 });
 

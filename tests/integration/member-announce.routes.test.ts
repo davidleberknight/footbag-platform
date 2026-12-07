@@ -16,6 +16,8 @@
  *     the news feed, or both), refuses neither, keeps the choice across a
  *     refusal and on a sent-back one, and holds a subject for the feed to a
  *     news title's length
+ *   - a link may preset the list or the blog on a fresh form, never the feed,
+ *     and never over a sent-back announcement's own places
  *   - the same rendered form submitted twice holds one announcement
  *   - one sent back opens in the form with its text and the administrator's note
  *   - the shortcut appears on an organizer's profile and not on a Tier 1 one
@@ -351,6 +353,41 @@ describe('where an announcement is published', () => {
     const page = await request(createApp()).get(ANNOUNCE).set('Cookie', organizerCookie());
     expect(page.text).toMatch(/name="publishFeed" value="1" checked/);
     expect(page.text).not.toMatch(/name="publishList" value="1" checked/);
+  });
+
+  // Defect caught: the blog page's "write a blog post" link opens a form with
+  // nothing ticked, or the wrong place ticked, so the member's post goes to
+  // the announce list or nowhere.
+  it('ticks the place a link asked for on a fresh form, and only that place', async () => {
+    const blog = await request(createApp()).get(`${ANNOUNCE}?place=blog`).set('Cookie', organizerCookie());
+    expect(blog.text).toMatch(/name="publishBlog" value="1" checked/);
+    expect(blog.text).not.toMatch(/name="publishList" value="1" checked/);
+    expect(blog.text).not.toMatch(/name="publishFeed" value="1" checked/);
+
+    const list = await request(createApp()).get(`${ANNOUNCE}?place=list`).set('Cookie', organizerCookie());
+    expect(list.text).toMatch(/name="publishList" value="1" checked/);
+    expect(list.text).not.toMatch(/name="publishBlog" value="1" checked/);
+  });
+
+  // Defect caught: a crafted place ticks a box the member never chose, or the
+  // feed, which a link never presets.
+  it('ignores a place a link may not preset', async () => {
+    for (const place of ['feed', 'bogus']) {
+      const page = await request(createApp()).get(`${ANNOUNCE}?place=${place}`).set('Cookie', organizerCookie());
+      expect(page.text, place).not.toMatch(/value="1" checked/);
+    }
+  });
+
+  // Defect caught: following a link overrides a sent-back announcement's own
+  // places, so resubmitting it as rendered publishes it somewhere else.
+  it('keeps a sent-back announcement\'s places over a link\'s preset', async () => {
+    withDb((db) => insertMemberAnnouncement(db, {
+      member_id: ORGANIZER, subject: 'Returned', body_text: 'Body', status: 'returned',
+      admin_comment: 'Shorten it.', publish_to: 'feed',
+    }));
+    const page = await request(createApp()).get(`${ANNOUNCE}?place=blog`).set('Cookie', organizerCookie());
+    expect(page.text).toMatch(/name="publishFeed" value="1" checked/);
+    expect(page.text).not.toMatch(/name="publishBlog" value="1" checked/);
   });
 });
 

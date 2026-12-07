@@ -261,7 +261,7 @@ describe('getOwnProfile().content.quickActions', () => {
     db.close();
     const vm = memberServiceMod.memberService.getOwnProfile(m.slug);
     expect(vm.content.quickActions).toEqual([
-      { label: 'Send an Announcement', href: `/members/${m.slug}/announce` },
+      { label: 'Write an Announcement, News or Blog Post', href: `/members/${m.slug}/announce` },
     ]);
   });
 
