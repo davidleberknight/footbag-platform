@@ -56,10 +56,6 @@ HOST_CLUB_ALIASES = {
     # (clubs.csv appends an acronym suffix).
     "jyväskylän footbag klubi":
         "jyväskylän footbag klubi, jfk",
-    # "Missoula Footbag Alliance" vs "Missoula Footbag Alliance_"
-    # (clubs.csv has a trailing underscore, likely a legacy artifact).
-    "missoula footbag alliance":
-        "missoula footbag alliance_",
     # "Hradec Kralove Footbag Club" vs "Hradec Králové Footbag Club"
     # (diacritic difference: norm_name does not strip accents).
     "hradec kralove footbag club":
