@@ -7,15 +7,15 @@
     "persons.csv"
   ],
   "produced_by": {
-    "fingerprint": "sha256:35016d9c676dbfbcb0d658162668b5c11169634135f62694205b3920b3360f12",
+    "fingerprint": "sha256:e6596005c644aa580999d58b2375b1fbfdefaf507f660e9528dcf8fcb329b93f",
     "generators": {
       "pipeline/platform/export_canonical_platform.py": "964b1a0ba8ccc3784d2e6c2573cb626c625076e1a3a9289a98c8843aa2e42103",
       "pipeline/platform/output_set.py": "cd32cc99753c08c3540c53237f9f752ed7c4e76c7c1db9bd14d36530c0cce5c3",
       "pipeline/platform/build_platform_exports.py": "b11cdcc1cb8970793d416bde156392d4634f9e443d24d4c09461484e8c0184ae",
       "pipeline/historical/export_historical_csvs.py": "c25aa7e95708373fe1e78c1c4e5a1b4747fe6b29df4c76cc686205e2bde00c89",
-      "pipeline/05p5_remediate_canonical.py": "d292901e4c4833b840127571fc47378875282320dc23b607a78b62afd7213d62"
+      "pipeline/05p5_remediate_canonical.py": "8b50619287c5d0981db377dc6b910576431a67a3389fec39e79e65451f7e6f0c"
     },
-    "regenerated_at": "2026-12-01",
-    "commit": "1c27cacee"
+    "regenerated_at": "2026-12-06",
+    "commit": "211a260e1"
   }
 }
