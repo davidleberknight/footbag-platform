@@ -269,6 +269,15 @@ describe('GET /consecutives', () => {
     expect(singles).toContain('<span>Lions Park, Mount Prospect, Illinois</span>');
   });
 
+  // Defect caught: the competitions section loses its link to the equipment
+  // page's footbags section, the one equipment section consecutives shares,
+  // leaving a reader nowhere to go for what bag to kick.
+  it('links the competitions section to the footbags section of the equipment page', async () => {
+    const res = await page('/consecutives');
+    const section = res.text.match(/<section class="content-section" id="competitions">[\s\S]*?<\/section>/)?.[0] ?? '';
+    expect(section).toMatch(/<a class="action-link" href="\/equipment#footbags">[^<]+<\/a>/);
+  });
+
   // Defect caught: the Largest Circle record, which counts the people in one
   // circle, reads as a count of kicks, while every other record keeps kicks.
   it('counts the Largest Circle record in people and every other record in kicks', async () => {

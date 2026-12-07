@@ -25,6 +25,7 @@
     {{#each content.competitions.paragraphs}}
     <p>{{this}}</p>
     {{/each}}
+    <p><a class="action-link" href="{{siteHref content.footbagsLink.href}}">{{content.footbagsLink.label}}</a></p>
     {{#if content.demoVideo}}
     {{> demo-video content.demoVideo}}
     {{/if}}

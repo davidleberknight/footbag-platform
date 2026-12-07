@@ -61,6 +61,8 @@ export interface ConsecutivesContent {
   explainer:         { heading: string; paragraphs: string[] };
   demoVideo:         SiteVideo | null;
   competitions:      { heading: string; paragraphs: string[] };
+  /** Where the page sends a reader for footbags; the equipment page has no consecutives section of its own. */
+  footbagsLink:      { label: string; href: string };
   worldRecordsIntro: string;
   worldRecords:      ConsecutiveRecordViewModel[];
   highestScores:     ConsecutiveGroup[];
@@ -201,15 +203,21 @@ export const consecutivesService = {
           heading: 'What Are Consecutives?',
           paragraphs: [
             'Consecutive kicks is the discipline of keeping a single footbag aloft for as many uninterrupted kicks as possible. It can be played solo or in a group, and it is the basis for some of footbag\'s longest-standing world records.',
+            'Only the feet and knees may keep the footbag in the air. A run ends when the footbag drops or a player commits a foul.',
           ],
         },
         demoVideo: loadSiteVideo('consecutives_demo'),
         competitions: {
           heading: 'Competitions',
           paragraphs: [
-            'At tournaments, consecutives is contested in several competition categories, including 5-Minute Timed Consecutive, Doubles Distance One-Pass, and Singles and Doubles Consecutive Kicks.',
+            // Only the formats IFPA's published wording documents are described;
+            // the one-pass formats are named, not described, since no surviving
+            // wording says how they are played. Neither is contested today.
+            'In Singles and Doubles Consecutive Kicks, the player or team aims for as many kicks as possible before a drop or foul ends the run. Timed Consecutive sets a time limit; the highest kick count within that time wins. The records include a five-minute category.',
+            'Doubles One-Pass was last contested at the 2001 World Footbag Championships, and Doubles Distance One-Pass survives only as a world record.',
           ],
         },
+        footbagsLink: { label: 'Footbags', href: '/equipment#footbags' },
         worldRecordsIntro: 'Open-ended record attempts can run for many hours, so they are kept as world records rather than contested at tournaments. Most of these records are sanctioned by World Footbag, which has submitted them to Guinness World Records.',
         worldRecords,
         highestScores,
