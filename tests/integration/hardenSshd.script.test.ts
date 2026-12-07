@@ -691,7 +691,7 @@ describe('the operator-facing run', () => {
     ].join('\n'));
     chmodSync(join(stubDir, 'ssh'), 0o755);
     const pin = join(workDir, 'pin');
-    writeFileSync(pin, '[203.0.113.40]:22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKE\n');
+    writeFileSync(pin, '[203.0.113.40]:22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKE\n', { mode: 0o644 });
     return {
       env: { ...process.env, PATH: `${stubDir}:${process.env.PATH ?? ''}`, FOOTBAG_KNOWN_HOSTS: pin },
       sessions,

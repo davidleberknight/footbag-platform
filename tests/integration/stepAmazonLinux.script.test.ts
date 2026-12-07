@@ -395,7 +395,7 @@ describe('the operator half', () => {
       'exit "$rc"',
     ]);
     const known = join(dir, 'pin');
-    writeFileSync(known, '[203.0.113.30]:22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKE\n');
+    writeFileSync(known, '[203.0.113.30]:22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKE\n', { mode: 0o644 });
     exe(join(dir, 'aws'), [
       `echo "aws $*" >> ${JSON.stringify(callLog)}`,
       printsOwnLine

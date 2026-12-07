@@ -208,7 +208,7 @@ beforeEach(() => {
   writeCurl();
   writeDocker();
   writeSsh();
-  writeFileSync(join(dir, 'pin'), '[203.0.113.30]:22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKE\n');
+  writeFileSync(join(dir, 'pin'), '[203.0.113.30]:22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKE\n', { mode: 0o644 });
 });
 
 afterEach(() => removeScratch(dir));

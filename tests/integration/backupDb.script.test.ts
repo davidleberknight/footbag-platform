@@ -531,6 +531,7 @@ function failureCount(): string {
 function writeMarker(lines: Record<string, string>): string {
   const path = join(dbDir, '.declared-restore');
   writeFileSync(path, Object.entries(lines).map(([k, v]) => `${k}=${v}\n`).join(''));
+  chmodSync(path, 0o644);
   return path;
 }
 

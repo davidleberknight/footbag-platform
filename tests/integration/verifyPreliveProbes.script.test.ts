@@ -89,7 +89,7 @@ function estate(o: { reads?: string; errorLine?: string; alarm?: string[]; logAr
     `case "$stream" in *PROBE_MODE=reads*) cat ${JSON.stringify(join(dir, 'reads.out'))} ;; *PROBE_MODE=error-line*) cat ${JSON.stringify(join(dir, 'error-line.out'))} ;; esac`,
   ].join('\n'));
   chmodSync(join(bin, 'ssh'), 0o755);
-  writeFileSync(join(dir, 'pin'), '[203.0.113.40]:22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKE\n');
+  writeFileSync(join(dir, 'pin'), '[203.0.113.40]:22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKE\n', { mode: 0o644 });
   // The alarm's state on successive reads, the last repeating.
   writeFileSync(join(dir, 'alarm-states'), (o.alarm ?? ['OK', 'ALARM']).join('\n') + '\n');
   const aws = join(dir, 'aws');

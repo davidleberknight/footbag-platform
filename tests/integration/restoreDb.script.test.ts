@@ -1848,7 +1848,7 @@ describe('the operator-facing restore script', () => {
     writeFileSync(join(stubDir, 'aws'), '#!/usr/bin/env bash\nexit 0\n');
     chmodSync(join(stubDir, 'aws'), 0o755);
     const pin = join(workDir, 'drill-pin');
-    writeFileSync(pin, '[203.0.113.20]:22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKE\n');
+    writeFileSync(pin, '[203.0.113.20]:22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKE\n', { mode: 0o644 });
 
     const res = spawnSync('setsid', [
       'bash', OPERATOR_SCRIPT, '--target', 'production', '--drill',
@@ -1906,7 +1906,7 @@ describe('the operator-facing restore script', () => {
     writeFileSync(join(stubDir, 'aws'), '#!/usr/bin/env bash\nexit 0\n');
     chmodSync(join(stubDir, 'aws'), 0o755);
     const pin = join(workDir, 'marked-pin');
-    writeFileSync(pin, '[203.0.113.21]:22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKE\n');
+    writeFileSync(pin, '[203.0.113.21]:22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKE\n', { mode: 0o644 });
 
     const res = spawnSync('setsid', [
       'bash', OPERATOR_SCRIPT, '--target', 'production', '--drill',
@@ -2087,7 +2087,7 @@ describe('the operator-facing restore script', () => {
     ].join('\n'));
     chmodSync(join(stubDir, 'ssh'), 0o755);
     const pin = join(workDir, `resume-${env}-pin`);
-    writeFileSync(pin, '[203.0.113.30]:22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKE\n');
+    writeFileSync(pin, '[203.0.113.30]:22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKE\n', { mode: 0o644 });
     return { stubDir, session, pin };
   }
 
@@ -2190,7 +2190,7 @@ describe('the operator-facing restore script', () => {
     writeFileSync(join(stubDir, 'aws'), '#!/usr/bin/env bash\nexit 0\n');
     chmodSync(join(stubDir, 'aws'), 0o755);
     const pin = join(workDir, 'mislabelled-pin');
-    writeFileSync(pin, '[203.0.113.10]:22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKE\n');
+    writeFileSync(pin, '[203.0.113.10]:22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKE\n', { mode: 0o644 });
 
     const res = spawnSync('setsid', [
       'bash', OPERATOR_SCRIPT, '--target', 'staging', '--snapshot', 'routine/2026/09/01/footbag-x.db.gz',
@@ -2253,7 +2253,7 @@ describe('the operator-facing restore script', () => {
     writeFileSync(join(stubDir, 'aws'), '#!/usr/bin/env bash\nexit 0\n');
     chmodSync(join(stubDir, 'aws'), 0o755);
     const pin = join(workDir, 'pre-flip-pin');
-    writeFileSync(pin, '[203.0.113.40]:22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKE\n');
+    writeFileSync(pin, '[203.0.113.40]:22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKE\n', { mode: 0o644 });
 
     const res = spawnSync('setsid', [
       'bash', OPERATOR_SCRIPT, '--target', 'production', '--pre-flip',
@@ -2370,7 +2370,7 @@ describe('the operator-facing restore script', () => {
     writeFileSync(join(stubDir, 'aws'), '#!/usr/bin/env bash\nexit 0\n');
     chmodSync(join(stubDir, 'aws'), 0o755);
     const pin = join(workDir, 'rollback-pin');
-    writeFileSync(pin, '[203.0.113.41]:22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKE\n');
+    writeFileSync(pin, '[203.0.113.41]:22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKE\n', { mode: 0o644 });
     const credFile = join(workDir, 'rollback-cred');
     writeFileSync(credFile, 'fixture-sudo-password\n', { mode: 0o600 });
 

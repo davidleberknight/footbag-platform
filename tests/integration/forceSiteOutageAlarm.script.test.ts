@@ -99,7 +99,7 @@ beforeEach(() => {
     'esac',
   ].join('\n'));
   for (const f of ['restart-host.sh', 'curl', 'terraform', 'ssh', 'aws']) chmodSync(join(bin, f), 0o755);
-  writeFileSync(join(dir, 'pin'), '[203.0.113.40]:22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKE\n');
+  writeFileSync(join(dir, 'pin'), '[203.0.113.40]:22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKE\n', { mode: 0o644 });
 });
 
 afterEach(() => removeScratch(dir));

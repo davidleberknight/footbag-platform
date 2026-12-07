@@ -162,7 +162,7 @@ function hostStub(): string {
     'exit 1',
   ].join('\n'));
   chmodSync(join(binDir, 'ssh'), 0o755);
-  writeFileSync(join(stubDir, 'pin'), '[203.0.113.10]:22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKE\n');
+  writeFileSync(join(stubDir, 'pin'), '[203.0.113.10]:22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKE\n', { mode: 0o644 });
   return binDir;
 }
 

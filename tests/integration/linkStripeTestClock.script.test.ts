@@ -49,7 +49,7 @@ beforeAll(() => {
   mkdirSync(bin);
   mkdirSync(join(dir, 'home', 'AWS'), { recursive: true });
   writeFileSync(join(dir, 'home', 'AWS', 'AWS_OPERATOR_PRODUCTION.txt'), `${PASSWORD}\n`, { mode: 0o600 });
-  writeFileSync(join(dir, 'known_hosts'), '[203.0.113.10]:22 ssh-ed25519 AAAA\n');
+  writeFileSync(join(dir, 'known_hosts'), '[203.0.113.10]:22 ssh-ed25519 AAAA\n', { mode: 0o644 });
   writeFileSync(join(dir, 'host.env'), 'FOOTBAG_ENV=production\n');
 
   // The ssh stand-in: answers alias resolution and the host's identity, then

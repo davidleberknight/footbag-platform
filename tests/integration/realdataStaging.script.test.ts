@@ -130,7 +130,7 @@ beforeAll(() => {
   home = path.join(tmp, 'home');
   credFile = path.join(home, 'AWS', 'AWS_OPERATOR.txt');
   fs.mkdirSync(path.dirname(credFile), { recursive: true });
-  fs.writeFileSync(pinFile, '[203.0.113.10]:22 ssh-ed25519 AAAA\n');
+  fs.writeFileSync(pinFile, '[203.0.113.10]:22 ssh-ed25519 AAAA\n', { mode: 0o644 });
   fs.writeFileSync(credFile, `${PASSWORD}\n`, { mode: 0o600 });
   writeSshStub();
 

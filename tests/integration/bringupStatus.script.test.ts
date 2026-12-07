@@ -1059,7 +1059,7 @@ describe('bringup-status.sh: the host bootstrap probe', () => {
     mkdirSync(bin, { recursive: true });
     mkdirSync(join(home, 'AWS'), { recursive: true });
     const pin = join(work, 'known_hosts');
-    writeFileSync(pin, '[203.0.113.10]:22 ssh-ed25519 AAAA\n');
+    writeFileSync(pin, '[203.0.113.10]:22 ssh-ed25519 AAAA\n', { mode: 0o644 });
     for (const f of ['AWS_OPERATOR.txt', 'AWS_OPERATOR_PRODUCTION.txt']) {
       writeFileSync(join(home, 'AWS', f), 'stub-sudo-pass\n', { mode: 0o600 });
     }
