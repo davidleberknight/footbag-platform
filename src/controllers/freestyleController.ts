@@ -295,10 +295,13 @@ export const freestyleController = {
     }
   },
 
-  /** GET /freestyle/observational — observational-layer trick entries. */
-  observational(_req: Request, res: Response, next: NextFunction): void {
+  /** GET /freestyle/observational — open investigations and the Name Archive;
+   *  ?q= searches the archive by name or source, ?outcome= narrows it. */
+  observational(req: Request, res: Response, next: NextFunction): void {
     try {
-      const vm = freestyleService.getObservationalLayerPage();
+      const query   = typeof req.query['q']       === 'string' ? req.query['q']       : undefined;
+      const outcome = typeof req.query['outcome'] === 'string' ? req.query['outcome'] : undefined;
+      const vm = freestyleService.getObservationalLayerPage({ query, outcome });
       res.render('freestyle/observational', vm);
     } catch (err) {
       handleControllerError(err, res, next, 'freestyle controller');

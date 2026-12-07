@@ -17,7 +17,8 @@
  *     /freestyle/concepts (getConceptsPage; the short conceptual reference), /freestyle/operators
  *     (getOperatorsPage), /freestyle/modifier/:slug (getModifierDetail -> teaching | stub),
  *     /freestyle/notation-article (getJobsNotationArticlePage), /freestyle/observational
- *     (getObservationalLayerPage).
+ *     (getObservationalLayerPage; Open Investigations counted by investigation, then the
+ *     Name Archive, searched by ?q= over name or source and narrowed by ?outcome=).
  *   - Sets: /freestyle/sets (getSetsEncyclopediaPage, with Holden's compilation from
  *     getHoldenCompilation), /freestyle/sets/:slug (getCanonicalSetDetailPage).
  *   - Analysis: /freestyle/records (getRecordsPage), /freestyle/competition
@@ -41,7 +42,8 @@
  *   - Canonical curated tricks are the only first-class structures. The observational / emerging-
  *     vocabulary layer is overlap-safe by construction, never inlines into canonical surfaces, and
  *     its entries carry a distinct tracked tag rather than a canonical hashtag chip, so a visible
- *     tag never implies official status.
+ *     tag never implies official status. An observational name links to a trick page only where
+ *     it already maps to a live Dictionary trick.
  *   - The public family browse layer and modifier clusters are navigation/display layers only and
  *     carry no canonical-ontology weight.
  *   - The deep family / topology / modifier / set doctrine and the curator-content authoring rules
@@ -2521,16 +2523,9 @@ export interface ObservationalSummaryRow {
   source: string;
 }
 
-export interface ObservationalSummarySection {
-  total:       number;
-  intro:       string;
-  sampleCards: readonly ObservationalCard[];
-  fullList:    readonly ObservationalSummaryRow[];
-}
-
-// One decide-now cluster: a compact curator decision whose one answer resolves
-// every member name. Meta comes from the generated decision-group registry;
-// members are live-filtered at request time.
+// One decision group as the admin workbench shows it: a compact curator
+// decision whose one answer resolves every member name. Meta comes from the
+// generated decision-group registry; members are live-filtered at request time.
 export interface EmergingDecisionClusterVM {
   id:             string;
   title:          string;
@@ -2545,54 +2540,90 @@ export interface EmergingDecisionClusterVM {
   externalNames:  readonly ObservationalSummaryRow[];
 }
 
-// One named open doctrine question with the identities it gates. The question
-// meta comes from the committed question registry via the generator; unlock
-// counts are recomputed over the live-filtered rows.
-export interface EmergingQuestionVM {
-  id:          string;
-  title:       string;
-  question:    string;
-  /** What the question leaves open: scoring, notation, naming or the movement. */
-  open:        string;
-  status:      string;
-  owner:       string;
-  vehicle:     string;
-  unlockCount: number;
-  names:       readonly { name: string; source: string; publishedTarget: string }[];
-}
-
-export interface EmergingEvidenceRowVM {
+/** One name waiting on an open investigation. */
+export interface ObservedInvestigationNameViewModel {
   name:    string;
+  /** The source in words; '' for a row the dictionary itself holds out. */
   source:  string;
-  /** What part of the movement the record lacks. */
-  reason:  string;
-  missing: string;
+  /** The live Dictionary trick this name already maps to, or null. */
+  trickHref: string | null;
+  /** Evidence names only: what part of the movement the record lacks. */
+  reason:  string | null;
+  /** Evidence names only: what would help. */
+  missing: string | null;
+  /** Rules-question names only: the trick this spelling is recorded against,
+   *  in words, when that trick is not a live Dictionary page; else null. */
+  publishedTarget: string | null;
 }
 
-// Page organization: four sections derived from the six-dimension lifecycle
-// model stamped on the generated universe (publicSection field): waiting on a
-// curator decision, waiting on a rules question (grouped by question), needs
-// evidence, and the names already resolved. Malformed and rejected rows never
-// render; duplicate identities render once. The curation mechanics behind each
-// section (recommendations, owners, confidence, the working question text) show
-// on the admin workbench only.
+// One open investigation: a curator decision group, a rules question, or the
+// single evidence investigation. Every name it holds waits on this one answer.
+export interface ObservedInvestigationViewModel {
+  /** Element id the archive's "Under investigation" links point at. */
+  anchor:      string;
+  title:       string;
+  /** The question the investigation settles; null where none is recorded
+   *  (the dictionary's own held-out tricks). */
+  question:    string | null;
+  /** Rules questions only: what the question leaves open. */
+  open:        string | null;
+  /** Who decides, as a role (never a person). */
+  whoDecides:  string;
+  /** The one next step, as text and link segments. */
+  nextStep:    readonly SportSectionProseSegment[];
+  /** Every name waiting on this, cards and list together. */
+  nameCount:   number;
+  /** Curator decision groups only: each name as an observational card, with
+   *  its provisional ADD and breakdown where the record has them. */
+  cards:       readonly ObservationalCard[];
+  /** The names shown as a list (every name outside the cards). */
+  names:       readonly ObservedInvestigationNameViewModel[];
+}
+
+/** One name in the Name Archive. */
+export interface ObservedArchiveNameViewModel {
+  name:         string;
+  source:       string;
+  /** The one outcome key (the outcome select's option value). */
+  outcome:      ObservedArchiveOutcome;
+  /** The single outcome label (one of the five archive outcomes). */
+  outcomeLabel: string;
+  /** Under investigation only: the investigation's anchor on this page. */
+  investigationHref: string | null;
+  /** Other name for a Dictionary trick only: that live trick, or null. */
+  trickHref:    string | null;
+  trickName:    string | null;
+}
+
+// Page organization: two newcomer sections, then Open Investigations (one
+// collapsed entry per open question or decision, counted by investigation, not
+// by name), then the Name Archive (every name the page records, each with one
+// outcome, searchable by name or source and filterable by outcome), then the
+// source key. The curation mechanics behind each investigation
+// (recommendations, owner codes, confidence, the working question text) show on
+// the admin workbench only.
 export interface FreestyleObservationalContent {
   layerNote:           string;
-  /** Section 1 — Waiting on a curator decision: names understood well enough to decide. */
-  decideClusters:      readonly EmergingDecisionClusterVM[];
-  decideTotal:         number;
-  /** Section 2 — Waiting on a rules question: grouped by open question. */
-  questions:           readonly EmergingQuestionVM[];
-  rulingTotal:         number;
-  /** Section 3 — Needs evidence: identity unrecoverable without new sources. */
-  evidenceRows:        readonly EmergingEvidenceRowVM[];
-  /** Section 4 — Already resolved: aliases, kept community names, and non-trick terms. */
-  archiveRepresented:  ObservationalSummarySection;
-  archiveObservational: ObservationalSummarySection;
-  archiveTerms:        ObservationalSummarySection;
-  archiveTotal:        number;
-  /** Database rows the dictionary holds out with no ledger adjudication; listed in Section 2. */
-  externalUnadjudicated: readonly ObservationalSummaryRow[];
+  /** Open Investigations, in page order: curator decision groups, rules
+   *  questions, the dictionary's own held-out tricks (one investigation, only
+   *  when there are any), then evidence. */
+  decisionInvestigations: readonly ObservedInvestigationViewModel[];
+  questionInvestigations: readonly ObservedInvestigationViewModel[];
+  heldOutInvestigations:  readonly ObservedInvestigationViewModel[];
+  evidenceInvestigations: readonly ObservedInvestigationViewModel[];
+  /** The section count: investigations, not names. */
+  investigationCount:  number;
+  archive: {
+    total:        number;
+    /** True when a search or an outcome is in the request: the archive opens on the matches. */
+    isOpen:       boolean;
+    names:        readonly ObservedArchiveNameViewModel[];
+    /** The archive disclosure's label: how many names match while a search or outcome is in force. */
+    summaryLabel: string;
+    query:        string;
+    outcomeOptions: readonly { value: string; label: string; selected: boolean }[];
+    showAllHref:  string;
+  };
   /** The footer's three links: the dictionary, then the two reference pages. */
   dictionaryLink:      { label: string; href: string };
   operatorsLink:       { label: string; href: string };
@@ -2636,6 +2667,49 @@ function observedSourceLabel(badge: string): string {
 function publicSourceLabel(code: string): string {
   return code === 'external' ? '' : observedSourceLabel(code);
 }
+
+/** The one outcome each Name Archive entry carries; also the outcome filter's values. */
+export type ObservedArchiveOutcome =
+  | 'represented' | 'not-a-trick' | 'observational' | 'investigating' | 'set-aside';
+
+// The archive's outcome labels, in the order the outcome filter offers them.
+const ARCHIVE_OUTCOME_LABELS: ReadonlyArray<readonly [ObservedArchiveOutcome, string]> = [
+  ['represented',   'Other name for a Dictionary trick'],
+  ['not-a-trick',   'Set or term, not a trick'],
+  ['observational', 'Community name on record'],
+  ['investigating', 'Under investigation'],
+  ['set-aside',     'Set aside after review'],
+];
+
+// The single site mapping a name's publication state to its archive outcome. A
+// name inside an open investigation is under investigation whatever its state;
+// otherwise its generated publication state decides.
+function archiveOutcomeFor(publicationState: string, inInvestigation: boolean): ObservedArchiveOutcome {
+  if (inInvestigation) return 'investigating';
+  switch (publicationState) {
+    case 'already-represented': return 'represented';
+    case 'not-a-trick':         return 'not-a-trick';
+    case 'rejected':            return 'set-aside';
+    case 'observational':       return 'observational';
+    default:                    return 'investigating';
+  }
+}
+
+// The single site mapping a decision owner code to the role the public page
+// names. The page names a role, never a person and never the code.
+function whoDecidesLabel(ownerCode: string): string {
+  switch (ownerCode) {
+    case 'james+red': return 'the rules expert, then the curator';
+    case 'evidence':  return 'anyone with a source';
+    default:          return 'the curator';
+  }
+}
+
+// A decision group is the curator's call by construction: its names' own owner
+// codes record who held them before, not who decides the group. A trick the
+// dictionary holds out with no recorded question is likewise the curator's.
+const DECISION_GROUP_OWNER = 'james';
+const HELD_OUT_OWNER = 'james';
 
 function shapeObservationalCard(
   row: ObservationalUniverseRow,
@@ -6826,43 +6900,38 @@ export const freestyleService = {
     };
   },
 
-  getObservationalLayerPage(): PageViewModel<FreestyleObservationalContent> {
+  getObservationalLayerPage(
+    filter: { query?: string; outcome?: string } = {},
+  ): PageViewModel<FreestyleObservationalContent> {
     // Layer-separation invariant: observational entries surface ONLY here.
-    // Content-module-driven (the generated freestyleObservationalUniverse) per
-    // [[feedback_reversible_content_governance]]. The generated universe is a
-    // pure CSV artifact and carries every documented name, including ones now
-    // published, held, or aliased in the database; that db-tracked-and-alias
-    // exclusion is applied HERE at request time, so an in-app publish / hold /
-    // alias edit takes effect immediately (after cutover the live database owns
-    // publication state). The lifecycle classification (object type, evidence,
-    // blocker, owner, section) is never re-derived at request time; only the
-    // publication membership filter is live. Duplicate identities render once
-    // (groupPrimary); malformed and rejected rows never render.
-    // The public view already excludes DB-published/aliased names and the
-    // review-held publication set (see publicObservationalUniverse); this route only
-    // narrows further to the rendered rows.
+    // Content-module-driven (the generated freestyleObservationalUniverse). The
+    // generated universe is a pure CSV artifact and carries every documented
+    // name, including ones now published, held, or aliased in the database; that
+    // db-tracked-and-alias exclusion is applied at request time
+    // (publicObservationalUniverse), so an in-app publish / hold / alias edit
+    // takes effect immediately. The lifecycle classification (object type,
+    // evidence, blocker, owner, section) is never re-derived at request time.
+    // Duplicate identities render once (groupPrimary). Rejected rows appear only
+    // in the Name Archive, set aside; the generator has already folded junk
+    // scrape strings out of the module.
     const universe = publicObservationalUniverse();
-    const visible = universe.filter(r => r.groupPrimary && r.publicationState !== 'rejected');
-
-    // Curator-note overrides: preserve the hand-authored notes from the legacy
-    // curator module, keyed by slug. Notes only — no lane forcing, no data.
-    const curatorNotes = new Map<string, string>();
-    for (const t of OBSERVATIONAL_TRICKS) {
-      if (t.curatorNote) curatorNotes.set(t.folkSlug, t.curatorNote);
-    }
-    const shape = (r: ObservationalUniverseRow) => shapeObservationalCard(r, curatorNotes);
+    const primaries = universe.filter(r => r.groupPrimary);
+    const visible = primaries.filter(r => r.publicationState !== 'rejected');
     const inSection = (s: string) => visible.filter(r => r.publicSection === s);
 
-    const summarizeRows = (rows: ObservationalUniverseRow[], intro: string): ObservationalSummarySection => {
-      // Sort once so the preview cards (first six) and the full list below them
-      // are the same alphabetical order, not two different source-order slices.
-      const sorted = [...rows].sort((a, b) => a.name.localeCompare(b.name));
-      return {
-        total:       sorted.length,
-        intro,
-        sampleCards: sorted.slice(0, 6).map(shape),
-        fullList:    sorted.map(r => ({ name: r.name, source: publicSourceLabel(r.source) })),
-      };
+    // A name maps to a live Dictionary trick when one of its recorded targets
+    // resolves to an active trick; only then does it link to that trick.
+    const resolveActive = buildActiveTrickSlugResolver();
+    const activeNames = new Map(runSqliteRead('freestyleTricks.listAll', () =>
+      (freestyleTricks.listAll.all() as FreestyleTrickRow[]).map(t => [t.slug, t.canonical_name] as const),
+    ));
+    const liveTrickFor = (resolvedTarget: string): { href: string; name: string } | null => {
+      for (const part of resolvedTarget.split(';')) {
+        const target = part.trim().replace(/^(canonical|alias|ledger):/, '');
+        const slug = target ? resolveActive(target) : null;
+        if (slug) return { href: `/freestyle/tricks/${slug}`, name: trickDisplayName(activeNames.get(slug) ?? slug) };
+      }
+      return null;
     };
 
     // External / unadjudicated rows tracked in the database (is_active=0 +
@@ -6891,60 +6960,109 @@ export const freestyleService = {
     }
     externalUnadjudicated.sort((a, b) => a.name.localeCompare(b.name));
     const externalWithBlocker = (blockerId: string) =>
-      [...externalBySection.values()].flat().filter(x => x.blockerId === blockerId)
-        .map(x => ({ name: x.name, source: publicSourceLabel(x.source) }));
+      [...externalBySection.values()].flat().filter(x => x.blockerId === blockerId);
 
-    // Section 1 — Waiting on a curator decision: the decision clusters. Meta from
-    // the generated decision-group registry; members live-filtered. Empty
-    // clusters vanish (a fully answered group leaves the page on regen).
-    const decideClusters: EmergingDecisionClusterVM[] = EMERGING_DECISION_GROUPS
-      .map((g: EmergingDecisionGroup) => {
-        const memberRows = inSection('decide').filter(r => r.blockerId === g.id);
-        const externalNames = externalWithBlocker(g.id);
-        return {
-          id: g.id, title: g.title, question: g.publicQuestion,
-          recommendation: g.recommendation, alternatives: g.alternatives,
-          evidence: g.evidence, consequences: g.consequences,
-          count: memberRows.length + externalNames.length,
-          cards: memberRows.map(shape),
-          externalNames,
-        };
-      })
-      .filter(c => c.count > 0);
-    const decideTotal = decideClusters.reduce((n, c) => n + c.count, 0);
+    // Every name an investigation holds is also an archive entry, under
+    // investigation and linked to that investigation's anchor.
+    const archiveEntries: ObservedArchiveNameViewModel[] = [];
+    const underInvestigation = (name: string, source: string, anchor: string): void => {
+      archiveEntries.push({
+        name, source, outcome: 'investigating',
+        outcomeLabel: '', investigationHref: `#${anchor}`, trickHref: null, trickName: null,
+      });
+    };
+    const rowName = (r: ObservationalUniverseRow, anchor: string): ObservedInvestigationNameViewModel => {
+      const source = publicSourceLabel(r.source);
+      underInvestigation(r.name, source, anchor);
+      return {
+        name: r.name, source, trickHref: liveTrickFor(r.resolvedTarget)?.href ?? null,
+        reason: null, missing: null, publishedTarget: null,
+      };
+    };
+    const externalName = (name: string, anchor: string): ObservedInvestigationNameViewModel => {
+      underInvestigation(name, '', anchor);
+      return { name, source: '', trickHref: null, reason: null, missing: null, publishedTarget: null };
+    };
+    // A rules-question name whose spelling is recorded against a trick carries
+    // that target in words beside it; where the target is a live trick, the
+    // name's link stands in for the note.
+    const rulingName = (r: ObservationalUniverseRow, anchor: string): ObservedInvestigationNameViewModel => {
+      const entry = rowName(r, anchor);
+      const target = (r.resolvedTarget.replace(/^(canonical|alias|ledger):/, '').split(';')[0] ?? '')
+        .replace(/_/g, ' ');
+      return { ...entry, publishedTarget: entry.trickHref === null && target !== '' ? target : null };
+    };
 
-    // Section 2 — Waiting on a rules question: one card per open question from
-    // the committed question registry, unlock counts recomputed live. A row
-    // renders here ONLY via its ledger blocker referencing a registered
-    // question; a published identity whose name form rides a question carries
-    // its published target beside the name.
-    const questionVMs: EmergingQuestionVM[] = EMERGING_QUESTIONS
-      .map((q: EmergingQuestion) => {
-        const gated = inSection('ruling').filter(r => r.blockerId === q.id);
-        const externalNames = externalWithBlocker(q.id);
-        // The public page shows the question's plain title and sentence from the
-        // registry; the working question text stays on the admin workbench.
-        return {
-          id: q.id, title: q.publicTitle, question: q.publicSummary, open: q.publicOpen,
-          status: q.status,
-          owner: q.owner, vehicle: q.vehicle,
-          unlockCount: gated.length + externalNames.length,
-          names: [
-            ...gated.map(r => ({
-              name: r.name, source: publicSourceLabel(r.source),
-              publishedTarget: (r.resolvedTarget.replace(/^(canonical|alias|ledger):/, '').split(';')[0] ?? '')
-                .replace(/_/g, ' '),
-            })),
-            ...externalNames.map(x => ({ name: x.name, source: x.source, publishedTarget: '' })),
-          ],
-        };
-      })
-      .filter(q => q.unlockCount > 0);
-    const rulingTotal = questionVMs.reduce((n, q) => n + q.unlockCount, 0);
+    // Curator-note overrides: the hand-authored notes from the curator module,
+    // keyed by slug, shown on a decision group's cards.
+    const curatorNotes = new Map<string, string>();
+    for (const t of OBSERVATIONAL_TRICKS) {
+      if (t.curatorNote) curatorNotes.set(t.folkSlug, t.curatorNote);
+    }
 
-    // Section 3 — Needs evidence: the identity is unrecoverable without new
-    // sources; say which part of the movement the record lacks, from the
-    // reason the generator recorded, then what would suffice.
+    // Curator decision groups, in registry order. Meta from the generated
+    // decision-group registry; members live-filtered. A group with no names left
+    // is not an open investigation and does not render.
+    const decisionInvestigations: ObservedInvestigationViewModel[] = [];
+    for (const g of EMERGING_DECISION_GROUPS as readonly EmergingDecisionGroup[]) {
+      const memberRows = inSection('decide').filter(r => r.blockerId === g.id);
+      const externals = externalWithBlocker(g.id);
+      if (memberRows.length + externals.length === 0) continue;
+      const anchor = `decision-${g.id}`;
+      // Each group member renders as its observational card; the database's
+      // own held-out members, which have no card, render as a list.
+      for (const r of memberRows) underInvestigation(r.name, publicSourceLabel(r.source), anchor);
+      const cards = memberRows.map(r => shapeObservationalCard(r, curatorNotes));
+      const names = externals.map(x => externalName(x.name, anchor));
+      decisionInvestigations.push({
+        anchor, title: g.title, question: g.publicQuestion, open: null,
+        whoDecides: whoDecidesLabel(DECISION_GROUP_OWNER),
+        nextStep: [{ text: 'A curator confirms each name or sets it aside.' }],
+        nameCount: cards.length + names.length, cards, names,
+      });
+    }
+
+    // Rules questions, in registry order: the question's plain title, sentence
+    // and open line from the registry; the working question text stays on the
+    // admin workbench. A row joins a question ONLY via its ledger blocker.
+    const questionInvestigations: ObservedInvestigationViewModel[] = [];
+    for (const q of EMERGING_QUESTIONS as readonly EmergingQuestion[]) {
+      const gated = inSection('ruling').filter(r => r.blockerId === q.id);
+      const externals = externalWithBlocker(q.id);
+      if (gated.length + externals.length === 0) continue;
+      const anchor = `question-${q.id}`;
+      const names = [...gated.map(r => rulingName(r, anchor)), ...externals.map(x => externalName(x.name, anchor))];
+      questionInvestigations.push({
+        anchor, title: q.publicTitle, question: q.publicSummary, open: q.publicOpen,
+        whoDecides: whoDecidesLabel(q.owner),
+        nextStep: [{ text: 'The rules expert answers the question; a curator then updates each name.' }],
+        nameCount: names.length, cards: [], names,
+      });
+    }
+
+    // Database rows held out with no recorded question form one investigation
+    // after the rules questions, present only when there are any; their
+    // archive entries point here.
+    const HELD_OUT_ANCHOR = 'held-out';
+    const heldOutNames: ObservedInvestigationNameViewModel[] = externalUnadjudicated.map(x => {
+      underInvestigation(x.name, x.source, HELD_OUT_ANCHOR);
+      return { name: x.name, source: x.source, trickHref: null, reason: null, missing: null, publishedTarget: null };
+    });
+    const heldOutInvestigations: ObservedInvestigationViewModel[] = heldOutNames.length === 0 ? [] : [{
+      anchor: HELD_OUT_ANCHOR,
+      title: 'Tricks Held Out of the Dictionary',
+      question: null,
+      open: null,
+      whoDecides: whoDecidesLabel(HELD_OUT_OWNER),
+      nextStep: [{ text: 'A curator settles each trick\'s open question and returns it to the Dictionary or sets it aside.' }],
+      nameCount: heldOutNames.length,
+      cards: [],
+      names: heldOutNames,
+    }];
+
+    // One evidence investigation: each identity is unrecoverable without new
+    // sources; each name says which part of the movement the record lacks,
+    // from the reason the generator recorded, then what would suffice.
     const EVIDENCE_REASONS: Record<string, string> = {
       'ambiguous-terminal-mechanic': 'How the trick finishes is not on record.',
       'unknown-modifier-token':      'One word in the name has no known meaning.',
@@ -6957,32 +7075,65 @@ export const freestyleService = {
       r.evidenceState === 'none'
         ? 'Needed: video or notation of the movement.'
         : 'Needed: video, notation, or a clearer source for this form.';
-    const evidenceRows: EmergingEvidenceRowVM[] = [
+    const EVIDENCE_ANCHOR = 'needs-evidence';
+    const evidenceNames: ObservedInvestigationNameViewModel[] = [
       ...inSection('evidence').map(r => ({
-        name: r.name, source: publicSourceLabel(r.source), reason: reasonFor(r), missing: missingFor(r),
+        ...rowName(r, EVIDENCE_ANCHOR), reason: reasonFor(r), missing: missingFor(r),
       })),
       ...(externalBySection.get('evidence') ?? []).map(x => ({
-        name: x.name, source: publicSourceLabel(x.source),
+        ...externalName(x.name, EVIDENCE_ANCHOR),
         reason: GENERIC_EVIDENCE_REASON,
         missing: 'Needed: video, notation, or a clearer source.',
       })),
     ];
+    const evidenceInvestigations: ObservedInvestigationViewModel[] = evidenceNames.length === 0 ? [] : [{
+      anchor: EVIDENCE_ANCHOR,
+      title: 'Needs Evidence',
+      question: 'These names are on record, but not enough of each movement is written down to ' +
+        'describe it. Each one says what is missing and what would help.',
+      open: null,
+      whoDecides: whoDecidesLabel('evidence'),
+      nextStep: [
+        { text: 'Someone finds a source that describes the movement. Share it on the ' },
+        { text: 'community forum', href: '/forum' },
+        { text: '.' },
+      ],
+      nameCount: evidenceNames.length,
+      cards: [],
+      names: evidenceNames,
+    }];
+    const investigationCount =
+      decisionInvestigations.length + questionInvestigations.length
+      + heldOutInvestigations.length + evidenceInvestigations.length;
 
-    // Section 4 — Already resolved: history, never active work.
-    // Already-represented names (published canonicals, aliases, duplicates),
-    // observational folk names, and non-trick terms. Malformed fragments were
-    // excluded from `visible` above and never render.
-    const archiveRepresented = summarizeRows(
-      inSection('archive').filter(r => r.publicationState === 'already-represented'),
-      'Other names and spellings for tricks that are already in the dictionary.');
-    const archiveObservational = summarizeRows(
-      inSection('archive').filter(r => r.publicationState === 'observational'),
-      'Community names kept on record. Nothing more is known about the movement behind them.');
-    const archiveTerms = summarizeRows(
-      inSection('archive').filter(r => r.publicationState === 'not-a-trick'),
-      'Words some sources list as tricks that are really sets, modifiers or notation ' +
-      'terms. They are explained on the Operators & Modifiers page and in the glossary.');
-    const archiveTotal = archiveRepresented.total + archiveObservational.total + archiveTerms.total;
+    // The Name Archive: every name the page records, each with exactly one
+    // outcome. The settled names come from the archive section, rejected rows
+    // included (set aside after review); the names under investigation were
+    // collected above as each investigation was shaped.
+    for (const r of primaries.filter(p => p.publicSection === 'archive')) {
+      const outcome = archiveOutcomeFor(r.publicationState, false);
+      const trick = outcome === 'represented' ? liveTrickFor(r.resolvedTarget) : null;
+      archiveEntries.push({
+        name: r.name, source: publicSourceLabel(r.source), outcome, outcomeLabel: '',
+        investigationHref: null, trickHref: trick?.href ?? null, trickName: trick?.name ?? null,
+      });
+    }
+    const outcomeLabel = new Map(ARCHIVE_OUTCOME_LABELS);
+    for (const e of archiveEntries) e.outcomeLabel = outcomeLabel.get(e.outcome) ?? '';
+    archiveEntries.sort((a, b) => a.name.localeCompare(b.name));
+
+    // Search and outcome filter. The query matches a name or a source label,
+    // case-insensitively; an unknown outcome value narrows nothing. Either one
+    // being present opens the archive on its matches.
+    const query = (filter.query ?? '').trim().slice(0, 100);
+    const needle = query.toLowerCase();
+    const outcomeParam = (filter.outcome ?? '').trim();
+    const chosenOutcome = outcomeLabel.has(outcomeParam as ObservedArchiveOutcome)
+      ? (outcomeParam as ObservedArchiveOutcome) : null;
+    const isOpen = query !== '' || outcomeParam !== '';
+    const archiveNames = archiveEntries.filter(e =>
+      (chosenOutcome === null || e.outcome === chosenOutcome)
+      && (needle === '' || e.name.toLowerCase().includes(needle) || e.source.toLowerCase().includes(needle)));
 
     return {
       seo: {
@@ -7004,22 +7155,31 @@ export const freestyleService = {
       },
       content: {
         layerNote:
-          'Any ADD or breakdown shown here is provisional. Only tricks accepted as ' +
-          'canonical get their own Trick Dictionary page.',
-        decideClusters,
-        decideTotal,
-        questions: questionVMs,
-        rulingTotal,
-        evidenceRows,
-        archiveRepresented,
-        archiveObservational,
-        archiveTerms,
-        archiveTotal,
-        externalUnadjudicated,
+          'Every name on this page comes from an outside source. Being listed does not ' +
+          'make a name a trick, and it does not mean the name is waiting to join the Dictionary.',
+        decisionInvestigations,
+        questionInvestigations,
+        evidenceInvestigations,
+        investigationCount,
+        heldOutInvestigations,
+        archive: {
+          total:        archiveEntries.length,
+          isOpen,
+          names:        archiveNames,
+          summaryLabel: isOpen
+            ? `${archiveNames.length} of ${archiveEntries.length} names match.`
+            : `Show all ${archiveEntries.length} names`,
+          query,
+          outcomeOptions: [
+            { value: 'all', label: 'All Outcomes', selected: chosenOutcome === null },
+            ...ARCHIVE_OUTCOME_LABELS.map(([value, label]) => ({ value, label, selected: value === chosenOutcome })),
+          ],
+          showAllHref: '/freestyle/observational?outcome=all#name-archive',
+        },
         dictionaryLink:  { label: 'Trick Dictionary',      href: '/freestyle/tricks' },
         operatorsLink:   { label: 'Operators & Modifiers', href: '/freestyle/operators' },
         addAnalysisLink: { label: 'ADD Analysis',          href: '/freestyle/add-analysis' },
-        isEmpty:     visible.length === 0,
+        isEmpty:     investigationCount === 0 && archiveEntries.length === 0,
       },
     };
   },

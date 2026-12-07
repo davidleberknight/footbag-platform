@@ -447,11 +447,8 @@ observed-card-head
 observed-card-meta
 observed-card-name
 observed-decision-facts
-observed-decision-question
 observed-disclosure
 observed-disclosure-summary
-observed-eco-group
-observed-eco-heading
 observed-fulllist
 observed-fulllist-grid
 observed-fulllist-summary

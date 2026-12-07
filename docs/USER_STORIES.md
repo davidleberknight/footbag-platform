@@ -817,6 +817,8 @@ Success Criteria:
 - The page frames tracking honestly: tracked entries are observations, not official tricks, and tracking is not canonization.
 - Emerging entries are excluded from canonical browse views and from search.
 - Each entry presents its distance to the canonical vocabulary: whether it matches, extends, or stands apart from existing canonical structure, and what would be needed for curation.
+- Open work is listed as investigations: each open question or decision appears once, with the names waiting on it, who decides and the next step, and the section counts investigations, not names.
+- Every recorded name is kept in a Name Archive, collapsed by default and searchable by name or source and by outcome. Each name carries one outcome (another name for a Dictionary trick, a set or term, a community name on record, under investigation, or set aside after review), and a name that maps to a live Dictionary trick links to it.
 - The dictionary's `?view=emerging` parameter redirects here, so the vocabulary is reachable but never mixed into canonical browse.
 
 ### V_View_Freestyle_Media_Hub

@@ -676,18 +676,17 @@ describe('GET /freestyle/observational — observational-layer trick entries', (
     // This test fails if any future PR re-adds these entries to the
     // observational module.
     const res = await page('/freestyle/observational');
-    // Check the card-name <h3> elements specifically, not the full
-    // card region — observational readings legitimately reference
-    // canonical tricks by name (e.g. Big Orange has reading
-    // 'Rev. Big Apple'). The forever-invariant is that no card
-    // *title* matches a canonicalized name.
+    // Check the entry names specifically, not the whole page: an entry may
+    // legitimately link to a canonical trick by name. The forever-invariant
+    // is that no entry's own name is a canonicalized name.
+    const entryNames = [
+      ...res.text.matchAll(/<li data-(?:investigation|archive)-name[^>]*>(?:<a [^>]*>)?([^<]*)/g),
+      ...res.text.matchAll(/class="observed-card-name"[^>]*>([^<]*)</g),
+    ].map(m => m[1]!.trim().toLowerCase());
+    expect(entryNames.length).toBeGreaterThan(0);
     for (const canonicalized of ['Assassin', 'Big Apple', 'Mantis']) {
-      const titlePattern = new RegExp(
-        `class="observed-card-name"[^>]*>\\s*${canonicalized}\\s*<`,
-        'i',
-      );
-      expect(res.text, `${canonicalized} card title appears in observational layer (should be canonical-only)`)
-        .not.toMatch(titlePattern);
+      expect(entryNames, `${canonicalized} appears as an observational entry (should be canonical-only)`)
+        .not.toContain(canonicalized.toLowerCase());
     }
   });
 
@@ -713,29 +712,31 @@ describe('GET /freestyle/observational — observational-layer trick entries', (
     expect(res.text).not.toMatch(/<span[^>]*class="[^"]*hashtag[^"]*"[^>]*>#/);
   });
 
-  it('observational cards have NO trick-detail href (no /freestyle/tricks/{folkSlug})', async () => {
-    // Forever-invariant: observational entries never get a
-    // /freestyle/tricks/{slug} route.
+  // Defect caught: an observational name links to a trick page that does not
+  // exist, as if the name had its own Dictionary entry.
+  it('links an observational name only to a live trick page', async () => {
+    // Forever-invariant: an observational entry never gets a
+    // /freestyle/tricks/{folkSlug} route of its own; a link exists only where
+    // the name already maps to a live Dictionary trick.
     const res = await page('/freestyle/observational');
-    // Pull the observational card region (first observed-card-grid through
-    // the observational-footer). Multiple grids exist (one per ADD
-    // bucket); slicing from the first to the footer captures them all.
-    const cardsStart = res.text.indexOf('class="observed-card-grid"');
+    const entriesStart = res.text.indexOf('id="open-investigations"');
     const footerStart = res.text.indexOf('class="observational-footer"');
-    expect(cardsStart).toBeGreaterThan(0);
-    const cardsRegion = res.text.slice(cardsStart, footerStart);
-    // Inside the card region, no card links to /freestyle/tricks/blizzard
-    // or any other folk slug. Sample covers seeds + Batch B expansion
-    // (apostrophe-derived slugs, all-caps acronyms, multi-word).
-    // Note: assassin / big-apple / mantis are NOT in this iteration —
-    // they are canonical-only and absent from the observational module.
+    expect(entriesStart).toBeGreaterThan(0);
+    const entriesRegion = res.text.slice(entriesStart, footerStart);
+    // None of these folk slugs is a trick in this suite's database. Sample
+    // covers apostrophe-derived slugs, all-caps acronyms and multi-word names.
     for (const folkSlug of [
       'blizzard', 'blaze', 'bedwetter', 'sole-survivor',
       'anonymous', 'bladerunner', 'gdlo', 'gybas',
       'pandora-s-box', 'scorpion-s-tail', 'your-mom',
     ]) {
-      expect(cardsRegion, `forbidden detail-page link for observational ${folkSlug}`)
-        .not.toContain(`/freestyle/tricks/${folkSlug}`);
+      expect(entriesRegion, `forbidden detail-page link for observational ${folkSlug}`)
+        .not.toContain(`/freestyle/tricks/${folkSlug}"`);
+    }
+    // Every trick link the entries do carry opens a live trick page.
+    const linked = [...new Set([...entriesRegion.matchAll(/href="(\/freestyle\/tricks\/[^"?#]+)"/g)].map(m => m[1]!))];
+    for (const href of linked) {
+      expect((await page(href)).status, `${href} is not a live trick page`).toBe(200);
     }
   });
 

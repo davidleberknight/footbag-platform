@@ -8,7 +8,7 @@
  *
  * Pins: active-canonical exclusion, alias exclusion, hyphen/underscore slug
  * normalization at the comparison boundary, an unaffected control row, and the
- * waiting-on-a-ruling count recomputed from the runtime-filtered universe.
+ * rules questions' name counts recomputed from the runtime-filtered universe.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { cachedGet } from '../fixtures/cachedGet';
@@ -16,6 +16,7 @@ import { cachedGet } from '../fixtures/cachedGet';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
 import { insertFreestyleTrick, insertFreestyleTrickAlias } from '../fixtures/factories';
 import { OBSERVATIONAL_UNIVERSE } from '../../src/content/freestyleObservationalUniverse';
+import { EV_REVIEW_HELD_NAMES } from '../../src/content/freestyleEvReviewHold';
 
 const { dbPath } = setTestEnv('3121');
 let createApp: Awaited<ReturnType<typeof importApp>>;
@@ -73,16 +74,34 @@ describe('GET /freestyle/observational — live publication exclusion', () => {
   });
 });
 
+describe('held-out investigation with no held-out rows', () => {
+  // Defect caught: with no trick held out of the dictionary, the page still
+  // shows an empty held-out investigation or counts one that is not there.
+  it('renders no held-out investigation and does not count one', async () => {
+    const res = await page('/freestyle/observational');
+    // This file seeds no pending database rows.
+    expect(res.text).not.toContain('id="held-out"');
+    const rendered = res.text.match(/data-investigation>/g)?.length ?? 0;
+    expect(rendered).toBeGreaterThan(0);
+    expect(Number(res.text.match(/data-investigation-count>(\d+)</)?.[1])).toBe(rendered);
+  });
+});
+
 describe('observational counts recomputed from the runtime-filtered universe', () => {
-  it('the waiting-on-a-ruling count equals the filtered ruling count, not the baked census', async () => {
-    const { freestyleService } = await import('../../src/services/freestyleService');
-    const vm = freestyleService.getObservationalLayerPage();
+  // Defect caught: a rules question keeps counting a name the dictionary has
+  // since published, so its count overstates what is still open.
+  it('the rules questions\' name counts sum to the filtered ruling count, not the baked census', async () => {
+    const res = await page('/freestyle/observational');
     const publishedKeys = new Set([
       key(EXCLUDED_ACTIVE!.slug), key('zzz_alias_target'), key(EXCLUDED_ALIAS!.slug),
     ]);
-    const expectedRuling = RULING.filter(c => !publishedKeys.has(key(c.slug))).length;
-    // The count the section heading shows.
-    expect(vm.content.rulingTotal).toBe(expectedRuling);
+    const expectedRuling = RULING
+      .filter(c => !publishedKeys.has(key(c.slug)) && !EV_REVIEW_HELD_NAMES.has(c.name.trim().toLowerCase()))
+      .length;
+    // The name count each rules question shows, summed.
+    const rendered = [...res.text.matchAll(/id="question-[^"]+" data-investigation>[\s\S]*?data-name-count>\((\d+)\)/g)]
+      .reduce((n, m) => n + Number(m[1]), 0);
+    expect(rendered).toBe(expectedRuling);
     // The seeded active-canonical candidate was a ruling row, so the filtered
     // count is strictly below the raw census (proving at least one live exclusion).
     expect(expectedRuling).toBeLessThan(RULING.length);

@@ -1,0 +1,32 @@
+{{!--
+  One open investigation on /freestyle/observational, collapsed by default:
+  its question when it has one (and, for a rules question, what is open),
+  who decides as a
+  role, the one next step, then every name waiting on it. A curator decision
+  group shows each name as its observational card (provisional ADD and
+  breakdown where recorded). A listed name that already maps to a live
+  Dictionary trick links to that trick; a rules-question name recorded against
+  a trick that is not live says so beside it; an evidence name also says what
+  the record lacks and what would help. Renders an
+  ObservedInvestigationViewModel.
+--}}
+<details class="observed-disclosure" id="{{anchor}}" data-investigation>
+  <summary class="observed-disclosure-summary">{{title}} <span class="text-muted">({{nameCount}} names)</span></summary>
+  {{#if question}}<p class="observed-question-text">{{question}}</p>{{/if}}
+  {{#if open}}<p class="observed-question-text"><strong>What is open:</strong> {{open}}</p>{{/if}}
+  <p class="observed-question-text" data-who-decides><strong>Who decides:</strong> {{whoDecides}}</p>
+  <p class="observed-question-text" data-next-step><strong>Next step:</strong> {{#each nextStep}}{{#if href}}<a href="{{siteHref href}}">{{text}}</a>{{else}}{{text}}{{/if}}{{/each}}</p>
+  <p class="observed-question-text"><strong>Names waiting on this</strong> <span class="text-muted" data-name-count>({{nameCount}})</span></p>
+  {{#if cards.length}}
+  <div class="observed-card-grid">
+    {{#each cards}}{{> observed-card-fields}}{{/each}}
+  </div>
+  {{/if}}
+  {{#if names.length}}
+  <ul class="observational-tracked-list observed-fulllist-grid">
+    {{#each names}}
+    <li data-investigation-name>{{#if trickHref}}<a href="{{siteHref trickHref}}">{{name}}</a>{{else}}{{name}}{{/if}}{{#if source}} <span class="tracked-tag">{{source}}</span>{{/if}}{{#if publishedTarget}} <span class="text-muted" data-published-target>already in the dictionary as {{publishedTarget}}; only this spelling is open</span>{{/if}}{{#if reason}} <span>{{reason}}</span>{{/if}}{{#if missing}} <span>{{missing}}</span>{{/if}}</li>
+    {{/each}}
+  </ul>
+  {{/if}}
+</details>

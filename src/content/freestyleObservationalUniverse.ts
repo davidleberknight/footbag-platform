@@ -1628,12 +1628,12 @@ export const EMERGING_DECISION_GROUPS: readonly EmergingDecisionGroup[] =
     {
       "id": "A0",
       "title": "Author the adjudicated rows",
-      "question": "Author the rows whose identity is already adjudicated and whose notation is derivable (currently POD, ruled from footage).",
+      "question": "The rules question these names waited on is answered. A curator decides whether each becomes a Dictionary entry or stays on record as a name.",
       "recommendation": "Author POD via the standard red_additions + red_corrections path in a promotion batch.",
       "alternatives": "None: the identity ruling is recorded; only the clerical authoring remains.",
       "consequences": "One canonical row per name; full surface propagation per the standing rule.",
       "evidence": "The POD footage ruling (setting leg performs the pixie dex and returns for the second downtime dex).",
-      "publicQuestion": "Author the rows whose identity is already adjudicated and whose notation is derivable (currently POD, ruled from footage).",
+      "publicQuestion": "The rules question these names waited on is answered. A curator decides whether each becomes a Dictionary entry or stays on record as a name.",
       "memberCount": 10,
       "members": [
         "Bubba Butterfly",
