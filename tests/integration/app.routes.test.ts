@@ -679,7 +679,7 @@ describe('game section pages (X-Square, Golf, Sideline)', () => {
     const sideline = await page('/sideline');
     expect(sideline.text).toMatch(/<img class="sport-section-icon" src="\/img\/sideline-icon-hackysack\.svg/);
     const xSquare = await page('/x-square');
-    expect(xSquare.text.match(/<img class="sport-section-icon" src="\/img\/sideline-icon-twosquare\.svg/g)?.length).toBe(2);
+    expect(xSquare.text.match(/<img class="sport-section-icon" src="\/img\/sideline-icon-twosquare\.svg/g)?.length).toBe(3);
   });
 
   // Defect caught: the X-Square hero loses its artwork, unlike every other

@@ -65,6 +65,27 @@ const FOUR_SQUARE: SportSectionGame = {
   ],
 };
 
+// IFPA has no adopted 5-Square wording yet, so the block says only what the
+// site already states: the court's fifth square, and the scoring all three
+// X-Square games share. There is no 5-Square rules page or demo clip.
+const FIVE_SQUARE: SportSectionGame = {
+  slug: 'five-square',
+  title: '5-Square',
+  iconSrc: '/img/sideline-icon-twosquare.svg',
+  iconAlt: 'Players in a five-square footbag layout',
+  paragraphs: [
+    [{ text: '5-Square adds a fifth square in the center of the 4-Square court. The game is the same: score points by landing the footbag in another player\'s square without letting it land in your own.' }],
+  ],
+  demoVideo: null,
+  moreInfo: [
+    {
+      label: 'Court Setup',
+      href: '/equipment#square-games',
+      external: false,
+    },
+  ],
+};
+
 export const xSquareService = {
   getXSquarePage(): PageViewModel<XSquareContent> {
     return {
@@ -83,7 +104,7 @@ export const xSquareService = {
             [{ text: 'X-Square covers 2-Square, 4-Square and 5-Square. Each player defends a square and scores by making the footbag drop in another player\'s square. All three are sideline games. A tournament director may offer X-Square, and each of its games, either for fun or as a competition.' }],
           ],
         },
-        games: [TWO_SQUARE, { ...FOUR_SQUARE, demoVideo: loadSiteVideo('four_square_demo') }],
+        games: [TWO_SQUARE, { ...FOUR_SQUARE, demoVideo: loadSiteVideo('four_square_demo') }, FIVE_SQUARE],
       },
     };
   },

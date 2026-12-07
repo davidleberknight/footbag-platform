@@ -41,7 +41,7 @@ describe('game section landing pages (X-Square, Golf, Sideline)', () => {
   // Defect caught: a game with its own section drifts back onto the open-play page, or
   // the X-Square and golf games go missing from their own sections.
   it('places each game in its own section', () => {
-    expect(pages['x-square'].content.games.map((g) => g.slug)).toEqual(['two-square', 'four-square']);
+    expect(pages['x-square'].content.games.map((g) => g.slug)).toEqual(['two-square', 'four-square', 'five-square']);
     expect(pages.golf.content.games.map((g) => g.slug)).toEqual(['footbag-golf']);
     expect(pages.sideline.content.games.map((g) => g.slug)).toEqual(['hack']);
   });
