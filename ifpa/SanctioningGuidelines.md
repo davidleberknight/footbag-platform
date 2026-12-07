@@ -20,7 +20,7 @@
 4. You meet the after-event requirements below.
 
 **After your event.** Within 20 days of the event's last day:
-- Upload the complete results for every competition on footbag.org. If they aren't uploaded by then, the event shows "sanctioning requirements not met" until they are.
+- Upload the complete results for every competition on footbag.org. If they aren't uploaded by then, the event shows "sanctioning requirements not met" until they are. Results uploaded after the deadline delay the event's inclusion in IFPA's ranking statistics; results never uploaded are excluded from them.
 - Send a brief summary of the event, a paragraph or two on its highlights, to the IFPA announce list (`announce@footbag.org`). Use the Send Announcement form on footbag.org, which emails it to everyone on the list.
 
 **Permits and insurance.** The organizer is responsible for any permits, facility agreements and insurance the venue or local law requires. IFPA does not provide insurance for sanctioned events.
