@@ -108,9 +108,11 @@
 #     certificate). The backup, missed-run and certificate alarms treat missing
 #     data as breaching and would page at once. A failed AWS call is an error
 #     carrying AWS's message, never "absent".
-#   - enable_origin_record turned on before the zone is on Route 53: every
-#     nameserver a public resolver (1.1.1.1) returns for var.domain_name must
-#     be *.awsdns-*. Until then the record would be written to a zone nobody
+#   - enable_origin_record turned on before the zone is on Route 53: the
+#     nameservers the public resolver every delegation check in the tree asks
+#     (DELEGATION_RESOLVER, from scripts/lib/delegation-converged.sh) returns
+#     for var.domain_name must be exactly the zone's own, Terraform's
+#     route53_name_servers output; a failed read of that output refuses. Until then the record would be written to a zone nobody
 #     reads, and Let's Encrypt, which reads the public delegation, could not
 #     see the challenge. A failed lookup is an error, never "delegated".
 #     Turning it off checks nothing.
@@ -774,7 +776,32 @@ delegation_precheck() {
       return 1
     fi
   done <<<"$ns"
-  echo "delegation check: every nameserver ${DELEGATION_RESOLVER} returns for ${domain} is Route 53's."
+  # Route 53's servers are not enough: they must be this zone's own, or the
+  # record lands in a zone (an older one, another account's) the delegation
+  # does not name. Both sets are compared normalised: lowercase, no trailing
+  # dot, sorted and unique.
+  local zone_ns delegated
+  if ! tf_output_read "$TF_DIR" route53_name_servers --json; then
+    cr_error "refusing to turn ${GATE} on: the zone's own nameservers could not be read from Terraform (${TF_OUTPUT_ERROR:-an empty value}), so the delegation cannot be compared with them"
+    return 1
+  fi
+  rc=0
+  zone_ns="$(jq -r 'if type == "array" then .[] else empty end' <<<"$TF_OUTPUT_VALUE" 2>&1)" || rc=$?
+  if [[ "$rc" != 0 ]]; then
+    cr_error "refusing to turn ${GATE} on: route53_name_servers did not read back as a list: $(tail -n 1 <<<"$zone_ns")"
+    return 1
+  fi
+  zone_ns="$(sed '/^$/d' <<<"$zone_ns" | tr '[:upper:]' '[:lower:]' | sed -E 's/\.$//' | LC_ALL=C sort -u)"
+  if [[ -z "$zone_ns" ]]; then
+    cr_error "refusing to turn ${GATE} on: Terraform reports no nameservers for the zone"
+    return 1
+  fi
+  delegated="$(sed '/^$/d' <<<"$ns" | tr '[:upper:]' '[:lower:]' | sed -E 's/\.$//' | LC_ALL=C sort -u)"
+  if [[ "$delegated" != "$zone_ns" ]]; then
+    cr_error "refusing to turn ${GATE} on: ${DELEGATION_RESOLVER} names $(paste -sd ' ' - <<<"$delegated") for ${domain}, but the zone's own nameservers are $(paste -sd ' ' - <<<"$zone_ns"), so the origin record would sit in a zone the delegation does not name. Turn it on once the delegation names exactly the zone's own."
+    return 1
+  fi
+  echo "delegation check: ${DELEGATION_RESOLVER} names exactly the Route 53 zone's own nameservers for ${domain}."
 }
 
 # origin_cert_reading_precheck <why the reading matters>

@@ -71,6 +71,17 @@
 # could not read; a destination with no lifecycle configuration expires
 # nothing. Up to 20 keys are named per rule, with a count of the rest.
 #
+# The replication-stopped alarm must read OK. One that reads INSUFFICIENT_DATA
+# has never evaluated, and since it treats missing data as breaching that state
+# proves nothing either way; the run then ends not proved, never passed.
+#
+# Exit status:
+#   0  every check passed
+#   1  a failure or refusal above
+#   2  a usage error
+#   3  not proved: every other check passed, but the replication-stopped alarm
+#      has not evaluated yet; rerun once it has
+#
 # Usage:
 #   bash scripts/verify-replication.sh --target production
 #   bash scripts/verify-replication.sh --target staging
@@ -174,6 +185,8 @@ cutoff="$(date -u -d "${now} UTC - ${LAG_MINUTES} minutes" +%Y-%m-%dT%H:%M:%S)"
 
 failures=0
 fail() { echo "  FAIL: $*" >&2; failures=$((failures + 1)); }
+# What a run could not judge yet, which ends it not proved rather than passed.
+unproved=""
 
 if [[ -n "$skipped" ]]; then
   echo "== SKIP: archive bucket not checked: terraform/${TARGET} output archive_bucket_name is null, so the archive stack is off here"
@@ -338,7 +351,12 @@ if [[ "$TARGET" == "production" ]]; then
   alarm_state="$("$AWS_BIN" cloudwatch describe-alarms --region us-west-2 --alarm-names "$stopped_alarm" \
     --query 'MetricAlarms[0].StateValue' --output text </dev/null 2>/dev/null)" || alarm_state=""
   case "$alarm_state" in
-    OK|INSUFFICIENT_DATA) echo "    state ${alarm_state}" ;;
+    OK) echo "    state ${alarm_state}" ;;
+    # Never evaluated: the alarm treats missing data as breaching, so this
+    # state proves nothing either way.
+    INSUFFICIENT_DATA)
+      echo "    state ${alarm_state}: never evaluated, so it proves nothing yet"
+      unproved="${stopped_alarm} reads INSUFFICIENT_DATA" ;;
     ALARM) fail "${stopped_alarm} is in ALARM: no hourly snapshot has replicated for three hours" ;;
     ""|None) fail "${stopped_alarm} does not exist; apply the production tree" ;;
     *) fail "${stopped_alarm} reports an unexpected state '${alarm_state}'" ;;
@@ -508,6 +526,10 @@ fi
 echo ""
 if (( failures > 0 )); then
   die "${failures} replication check(s) failed on ${TARGET}"
+fi
+if [[ -n "$unproved" ]]; then
+  echo "== replication on ${TARGET} not proved; rerun once the alarm has evaluated: ${unproved} =="
+  exit 3
 fi
 inventory_note=""
 (( INVENTORY )) && inventory_note=", and every settled object under each rule is in its destination"

@@ -30,9 +30,13 @@
 #     reads anything but Enabled, when a snapshot the add-on took failed, or
 #     when its creation time and add-on cannot be read
 #   - no successful snapshot within the last 26 hours
+#   - a current snapshot whose instance's AutoSnapshot add-on no longer reads
+#     Enabled, or cannot be read: the snapshot already taken says nothing about
+#     the next one
 #
 # Exit status:
-#   0  the newest successful snapshot is within the limit
+#   0  the newest successful snapshot is within the limit and the add-on
+#      reads Enabled
 #   1  a failure or refusal above
 #   2  a usage error
 #   3  not yet due: a new instance, its add-on Enabled, no snapshot yet
@@ -126,21 +130,26 @@ while IFS=$'\t' read -r created status; do
   fi
 done <<< "$listing"
 
+# The instance's creation time and its AutoSnapshot add-on, read on every run:
+# a recent snapshot says nothing about tomorrow's once the add-on is off. Only
+# a read that answers decides anything; a failed one is an error with the
+# tool's own message, never a new instance and never an add-on that is on.
+lack=""
 if [[ -z "$newest_epoch" ]]; then
   if (( seen == 0 )); then
     lack="${INSTANCE} has no automatic snapshots"
   else
     lack="${INSTANCE} has no successful automatic snapshot among the ${seen} listed"
   fi
-  # Whether the instance is too new for its first snapshot to be due. Only a
-  # read that answers decides that; a failed one is an error with the tool's
-  # own message, never a new instance.
-  inst_err="$(mktemp)"
-  trap 'rm -f "$inst_err"' EXIT INT TERM HUP
-  inst_row="$("$AWS_BIN" lightsail get-instance --instance-name "$INSTANCE" \
-    --query "instance.[createdAt,addOns[?name=='AutoSnapshot'].status|[0]]" --output text </dev/null 2>"$inst_err")" \
-    || die "${lack}, and whether it is new enough for none to be due yet could not be read: $(grep -v '^[[:space:]]*$' "$inst_err" | tail -n 1)"
-  IFS=$'\t' read -r inst_created addon_status <<< "$inst_row"
+fi
+inst_err="$(mktemp)"
+trap 'rm -f "$inst_err"' EXIT INT TERM HUP
+inst_row="$("$AWS_BIN" lightsail get-instance --instance-name "$INSTANCE" \
+  --query "instance.[createdAt,addOns[?name=='AutoSnapshot'].status|[0]]" --output text </dev/null 2>"$inst_err")" \
+  || die "${lack:+${lack}, and }the creation time and AutoSnapshot add-on of ${INSTANCE} could not be read: $(grep -v '^[[:space:]]*$' "$inst_err" | tail -n 1)"
+IFS=$'\t' read -r inst_created addon_status <<< "$inst_row"
+
+if [[ -z "$newest_epoch" ]]; then
   # An empty time is refused before it is read: date takes it for midnight.
   [[ -n "${inst_created:-}" ]] && inst_epoch="$(to_epoch "$inst_created")" \
     || die "${lack}, and its creation time '${inst_created:-}' could not be read"
@@ -163,5 +172,7 @@ age_hours=$(( (now_epoch - newest_epoch) / 3600 ))
 if (( now_epoch - newest_epoch > MAX_AGE_HOURS * 3600 )); then
   die "the newest successful snapshot of ${INSTANCE} is ${age_hours} hours old (${newest_at}), past the ${MAX_AGE_HOURS}-hour limit; the daily snapshot has stopped"
 fi
+[[ "${addon_status:-}" == "Enabled" ]] \
+  || die "the newest successful snapshot of ${INSTANCE} is ${age_hours} hours old (${newest_at}), but its AutoSnapshot add-on reads '${addon_status:-}', not Enabled, so no further snapshot will be taken"
 echo ""
 echo "== host snapshots current on ${TARGET}: newest successful snapshot of ${INSTANCE} is ${age_hours} hours old (${newest_at}) =="

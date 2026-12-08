@@ -258,14 +258,54 @@ describe('the units run the breaker', () => {
   it('runs the breaker in the monitor unit, after the reading that records the failures it counts', () => {
     // Defect caught: the breaker counting before this minute's failures are
     // recorded, or never running at all.
-    const starts = unitLines('footbag-container-monitor.service', 'ExecStart');
-    const monitor = starts.findIndex((l) => l.includes('scripts/container-monitor.sh'));
-    const breaker = starts.findIndex((l) => l.includes('scripts/crash-loop-breaker.sh --check'));
+    const starts = unitLines('footbag-container-monitor.service', 'ExecStart').join('\n');
+    const monitor = starts.indexOf('scripts/container-monitor.sh');
+    const breaker = starts.indexOf('scripts/crash-loop-breaker.sh --check');
     expect(monitor).toBeGreaterThanOrEqual(0);
     expect(breaker).toBeGreaterThan(monitor);
+  });
+
+  /**
+   * A unit command split as systemd splits it: words on whitespace, a single-
+   * quoted span kept as one word, and `$$` passed on as a literal `$`.
+   */
+  function unitArgv(line: string): string[] {
+    const words: string[] = [];
+    for (const m of line.matchAll(/'([^']*)'|(\S+)/g)) words.push((m[1] ?? m[2]).replace(/\$\$/g, '$'));
+    return words;
+  }
+
+  it('runs the breaker even when this minute\'s reading fails, and the unit still fails', () => {
+    // Defect caught: a monitor error (Docker's events unreadable) ending the
+    // unit's run before the breaker, as systemd skips every later command of a
+    // oneshot unit once one fails, so a crash-looping container is never
+    // stopped while the monitor keeps erroring; or the breaker's success hiding
+    // the monitor's failure from the deploy, which judges the unit's result.
+    const failingDocker = join(dir, 'docker-failing');
+    writeFileSync(failingDocker, '#!/usr/bin/env bash\necho "Cannot connect to the Docker daemon" >&2\nexit 1\n');
+    chmodSync(failingDocker, 0o755);
     exits([NOW - 30, 'image', 5]);
-    expect(runUnitLine(starts[breaker]).status).toBe(0);
-    expect(runningNow()).not.toContain('image');
+    let status: number | null = 0;
+    for (const line of unitLines('footbag-container-monitor.service', 'ExecStart')) {
+      const [bin, ...args] = unitArgv(line);
+      const res = spawnSync(bin, args, {
+        cwd: process.cwd(),
+        encoding: 'utf8',
+        env: {
+          ...process.env, CALLS: calls, RUNNING: running, STATE_DIRECTORY: stateDir, FOOTBAG_ENV: 'staging',
+          FOOTBAG_BREAKER_DOCKER_BIN: join(dir, 'docker'), FOOTBAG_BREAKER_SYSTEMCTL_BIN: join(dir, 'systemctl'),
+          FOOTBAG_BREAKER_NOW: String(NOW),
+          FOOTBAG_MONITOR_DOCKER_BIN: failingDocker, FOOTBAG_MONITOR_SYSTEMCTL_BIN: join(dir, 'systemctl'),
+          FOOTBAG_MONITOR_STATSD_SINK: join(dir, 'statsd'), FOOTBAG_MONITOR_NOW: String(NOW),
+          FOOTBAG_MONITOR_ORIGIN_CERT: join(dir, 'no-cert'), FOOTBAG_MONITOR_ORIGIN_RENEWAL: join(dir, 'no-renewal'),
+        },
+        ...SPAWN_GUARD,
+      });
+      status = res.status;
+      if (status !== 0) break;
+    }
+    expect(runningNow(), 'the breaker never ran after the failed reading').not.toContain('image');
+    expect(status, 'the unit reported success although its reading failed').not.toBe(0);
   });
 });
 

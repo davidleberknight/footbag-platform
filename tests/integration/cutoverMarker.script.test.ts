@@ -369,6 +369,67 @@ describe('cutover marker writer, confirmed at the operator workstation', () => {
   // in front of the host always answers the prompt; and nothing exported in a
   // shell can stand in for it.
 
+  it('refuses to reverse through an env file it cannot read, leaving every line of it in place', () => {
+    // Defect caught: the reversal rewriting the host env file from a filtered
+    // copy whose read failed, which empties the file every service on the host
+    // starts from; the operator is told the line was removed while the host has
+    // lost its whole configuration.
+    makeDb('1');
+    const before = 'FOOTBAG_ENV=staging\nFOOTBAG_DB_PATH=/srv/footbag/db/footbag.db\nFOOTBAG_CUTOVER_COMPLETE=1\n';
+    fs.writeFileSync(envPath, before, 'utf-8');
+    fs.chmodSync(envPath, 0o200);
+    const r = run(['--set', 'reversed', '--confirmed-at-workstation']);
+    fs.chmodSync(envPath, 0o600);
+    expect(r.status, 'an unreadable env file was treated as readable').not.toBe(0);
+    expect(fs.readFileSync(envPath, 'utf-8')).toBe(before);
+  });
+
+  it('reports an env file it cannot read as unreadable, never as reversed', () => {
+    // Defect caught: a failed read of the env file reported as "reversed", the
+    // state in which the database-replacing rebuild deploy is armed.
+    makeDb('1');
+    fs.writeFileSync(envPath, 'FOOTBAG_ENV=staging\nFOOTBAG_CUTOVER_COMPLETE=1\n', 'utf-8');
+    fs.chmodSync(envPath, 0o200);
+    const r = run(['--status']);
+    fs.chmodSync(envPath, 0o600);
+    expect(r.stdout).not.toMatch(/FOOTBAG_CUTOVER_COMPLETE: reversed/);
+    expect(r.stdout).toMatch(/FOOTBAG_CUTOVER_COMPLETE: unreadable/);
+  });
+
+  it('leaves the env file whole when the read for its rewrite fails after the file was read', () => {
+    // Defect caught: the rewrite's own read failing (the file changing under the
+    // run between the status read and the rewrite) treated as an empty result,
+    // so the renamed copy replaces every line of the host env file with nothing.
+    // A grep that fails only the rewrite's filtering read stands in for it.
+    makeDb('1');
+    const before = 'FOOTBAG_ENV=staging\nFOOTBAG_CUTOVER_COMPLETE=1\nLOG_LEVEL=warn\n';
+    fs.writeFileSync(envPath, before, 'utf-8');
+    const bin = fs.mkdtempSync(path.join(tmp, 'grep-bin-'));
+    const realGrep = spawnSync('bash', ['-c', 'command -v grep'], { encoding: 'utf-8', ...SPAWN_GUARD }).stdout.trim();
+    fs.writeFileSync(path.join(bin, 'grep'),
+      `#!/usr/bin/env bash\n[[ "$1" == -vxF ]] && { echo "grep: read error" >&2; exit 2; }\nexec ${realGrep} "$@"\n`);
+    fs.chmodSync(path.join(bin, 'grep'), 0o755);
+    const r = spawnSync('bash', [SCRIPT, '--set', 'reversed', '--confirmed-at-workstation'], {
+      cwd: REPO_ROOT,
+      env: { ...process.env, ENV_PATH: envPath, DB_PATH: dbPath, PATH: `${bin}:${process.env.PATH ?? ''}` },
+      encoding: 'utf-8',
+      ...SPAWN_GUARD,
+    });
+    expect(r.status, 'a failed read was taken for an empty file').not.toBe(0);
+    expect(fs.readFileSync(envPath, 'utf-8')).toBe(before);
+  });
+
+  it('removes only the marker line on a reversal, keeping the file\'s other lines and its mode', () => {
+    makeDb('1');
+    fs.writeFileSync(envPath, 'FOOTBAG_ENV=staging\nFOOTBAG_CUTOVER_COMPLETE=1\nLOG_LEVEL=warn\n', 'utf-8');
+    fs.chmodSync(envPath, 0o640);
+    const r = run(['--set', 'reversed', '--confirmed-at-workstation']);
+    expect(r.status, r.stderr).toBe(0);
+    expect(fs.readFileSync(envPath, 'utf-8')).toBe('FOOTBAG_ENV=staging\nLOG_LEVEL=warn\n');
+    expect(fs.statSync(envPath).mode & 0o777).toBe(0o640);
+    expect(fs.readdirSync(path.dirname(envPath)).filter((f) => f.startsWith('.env.cutover.'))).toEqual([]);
+  });
+
   it('moves both markers with no prompt when there is no terminal', () => {
     makeDb(null);
     const r = run(['--set', 'complete', '--confirmed-at-workstation']);

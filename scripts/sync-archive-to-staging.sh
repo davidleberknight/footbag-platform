@@ -32,15 +32,17 @@
 #      reach neither archive.
 #   2. Both buckets and staging's distribution come from terraform output in
 #      their own trees, and the two buckets differ.
-#   3. Production holds a published archive (its landing page exists).
-#      Replacing staging with an empty production would empty staging.
+#   3. Production holds a published archive: its landing page exists, and its
+#      listing was read and parsed with an index.html row in it. Replacing
+#      staging with an empty or unread production would empty staging.
 #   4. A typed APPLY, read from the terminal, after the summary of what changes.
 #      --dry-run asks nothing, because it changes nothing.
 #   5. After the sync, staging's keys and sizes outside _gate/ equal
 #      production's, and both of staging's gate pages are still there. Anything
 #      else withholds the invalidation.
-#   6. One invalidation of /* on staging's archive distribution, then the edge
-#      proof, scripts/verify-archive-edge.sh --target staging.
+#   6. One invalidation of /* on staging's archive distribution, a wait until
+#      it completes, then the edge proof,
+#      scripts/verify-archive-edge.sh --target staging.
 #
 # A re-run copies only what differs and proves the same outcome, so a run cut
 # short is finished by running it again.
@@ -170,6 +172,14 @@ SOURCE_COUNT="$(grep -c '' "${WORK_DIR}/source_before.txt" || [[ $? == 1 ]])"
 DEST_COUNT="$(grep -c '' "${WORK_DIR}/dest_before.txt" || [[ $? == 1 ]])"
 REMOVED_COUNT="$(grep -c '' "$REMOVED_KEYS" || [[ $? == 1 ]])"
 
+# The head-object above proves the landing page answers; this proves the listing
+# the sync's --delete acts on was read and parsed. An empty listing, or one in a
+# shape the parser does not read, would look like an empty production and empty
+# staging. Judged before the dry-run branch, so a dry run refuses too.
+if [[ "$SOURCE_COUNT" -le 0 ]] || ! grep -q $'^index.html\t' "${WORK_DIR}/source_before.txt"; then
+  cr_die "production's listing of s3://${SOURCE_BUCKET} holds ${SOURCE_COUNT} parsed object(s) and no index.html row, though the landing page answers; the listing was not read as a published archive, so nothing was copied."
+fi
+
 echo "Production archive  s3://${SOURCE_BUCKET}  ${SOURCE_COUNT} objects outside _gate/"
 echo "Staging archive     s3://${DEST_BUCKET}  ${DEST_COUNT} objects outside _gate/"
 echo "Staging keys production does not hold, to be removed: ${REMOVED_COUNT}"
@@ -261,8 +271,18 @@ cr_proved "staging's archive holds exactly production's keys and sizes outside _
 # Not optional: the edge caches for a year, so without it staging goes on
 # serving the capture it held before.
 INVALIDATION_ID="$("$AWS_BIN" cloudfront create-invalidation --distribution-id "$DEST_DIST_ID" \
-  --paths "/*" --query 'Invalidation.Id' --output text)"
+  --paths "/*" --query 'Invalidation.Id' --output text 2> "${WORK_DIR}/invalidation.err")" \
+  || cr_die "stopped at the invalidation: staging's bucket holds production's capture, but the edge may still serve the old copy: $(grep -v '^[[:space:]]*$' "${WORK_DIR}/invalidation.err" | tail -n 1 || [[ $? == 1 ]]). Safe to re-run."
 echo "Invalidation created: ${INVALIDATION_ID} (distribution ${DEST_DIST_ID})"
+
+# The edge proof reads through the cache, so it waits for the invalidation to
+# finish; run while it is in progress, it reads what staging served before.
+echo "Waiting for invalidation ${INVALIDATION_ID} to complete ..."
+if ! "$AWS_BIN" cloudfront wait invalidation-completed --distribution-id "$DEST_DIST_ID" \
+    --id "$INVALIDATION_ID" > "${WORK_DIR}/wait.txt" 2>&1; then
+  echo "Once it completes, run scripts/verify-archive-edge.sh --target staging." >&2
+  cr_die "invalidation ${INVALIDATION_ID} on distribution ${DEST_DIST_ID} did not report completed: $(grep -v '^[[:space:]]*$' "${WORK_DIR}/wait.txt" | tail -n 1 || [[ $? == 1 ]]). Wait again with: aws cloudfront wait invalidation-completed --distribution-id ${DEST_DIST_ID} --id ${INVALIDATION_ID}"
+fi
 
 if ! bash "$EDGE_VERIFIER" --target staging --signing-key "$SIGNING_KEY"; then
   echo "If the invalidation just ran, the edge may still be settling; retry" >&2

@@ -116,6 +116,9 @@ case "$1" in
     case "\${!#}" in
       cloudfront_distribution_id) printf '%s' "\${STUB_DIST_ID-E2EXAMPLE0DIST}" ;;
       cloudfront_domain) printf '%s' "\${STUB_CF_DOMAIN-d1234abcdef8.cloudfront.net}" ;;
+      # The production zone's own nameservers, as -json prints a list output;
+      # the default is the set ROUTE53_NS answers once the move has converged.
+      route53_name_servers) printf '%s' "\${STUB_ZONE_NS_JSON-[\\"ns-1.awsdns-01.org\\",\\"ns-2.awsdns-02.co.uk\\",\\"ns-3.awsdns-03.com\\",\\"ns-4.awsdns-04.net\\"]}" ;;
       *) printf '%s' "\${STUB_STAGING_IP:-192.0.2.20}" ;;
     esac
     ;;
@@ -1353,6 +1356,8 @@ describe('set-terraform-gate.sh turns the origin record on only once the zone is
   const GATE = 'enable_origin_record';
   const turn = (state: string, env: Record<string, string> = {}) =>
     run(['--target', 'production', '--gate', GATE, '--state', state, '--yes'], {
+      // The zone's own nameservers are a Terraform output, read as a proved identity.
+      ...awsIdentityStubEnv(dir),
       SET_TERRAFORM_GATE_DIG_BIN: join(dir, 'dig'),
       STUB_NS: ROUTE53_NS,
       ...env,
@@ -1389,6 +1394,35 @@ describe('set-terraform-gate.sh turns the origin record on only once the zone is
     expect(r.status).toBe(1);
     expect(r.report).toMatch(/Errors \(1\):/);
     expect(r.report).toContain('ns1.legacy-host.example.');
+    untouched();
+  });
+
+  it('refuses when every nameserver is Route 53\'s but they are another zone\'s, naming both sets', () => {
+    // Defect caught: a domain delegated to some other Route 53 zone (an old
+    // hosted zone, another account's) taken as delegated to this one, so the
+    // record is written where the world does not look.
+    const other = 'ns-9.awsdns-09.org.\\nns-8.awsdns-08.co.uk.\\nns-7.awsdns-07.com.\\nns-6.awsdns-06.net.\\n';
+    const r = turn('on', { STUB_NS: other });
+    expect(r.status).toBe(1);
+    expect(r.report).toContain('ns-9.awsdns-09.org');
+    expect(r.report).toContain('ns-1.awsdns-01.org');
+    untouched();
+  });
+
+  it('refuses when only some of the zone\'s own nameservers are delegated', () => {
+    // Defect caught: a subset of the zone's servers accepted as the whole, so a
+    // half-updated delegation still answers from elsewhere.
+    const r = turn('on', { STUB_NS: 'ns-1.awsdns-01.org.\\nns-2.awsdns-02.co.uk.\\n' });
+    expect(r.status).toBe(1);
+    untouched();
+  });
+
+  it('refuses when the zone\'s own nameservers cannot be read from Terraform', () => {
+    // Defect caught: a failed read treated as nothing to compare against, so
+    // any Route 53 delegation passes.
+    const r = turn('on', { STUB_OUTPUT_RC: '1' });
+    expect(r.status).toBe(1);
+    expect(r.report).toContain('stub output failure');
     untouched();
   });
 

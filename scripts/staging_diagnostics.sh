@@ -80,6 +80,23 @@ compose() {
 
 node_run() { compose exec -T web node; }
 
+# A member's email address is shown as its first letter and its domain wherever
+# a diagnostic prints one: enough to tell rows apart and to see a provider
+# pattern, without putting whole addresses into a terminal's scrollback, a
+# pasted log or a captured session. Lookups still match on the full value typed.
+MASK_EMAIL_JS='const maskEmail = (e) => { if (typeof e !== "string") return e; const at = e.lastIndexOf("@"); return at > 0 ? e[0] + "***" + e.slice(at) : "***"; };
+const maskRows = (rows) => rows.map((r) => { const o = { ...r }; for (const c of ["recipient_email", "login_email", "login_email_normalized"]) if (c in o) o[c] = maskEmail(o[c]); return o; });'
+
+# node_run with maskEmail and maskRows defined ahead of the script on stdin; any
+# arguments (such as -e NAME=value) go to `compose exec`.
+node_masked() { { printf '%s\n' "$MASK_EMAIL_JS"; cat; } | compose exec -T "$@" web node; }
+
+# The same mask for an address the script prints itself; anything that is not
+# an address (a slug) is printed as it is.
+mask_email() {
+  if [[ "$1" == ?*@* ]]; then printf '%s***@%s' "${1:0:1}" "${1##*@}"; else printf '%s' "$1"; fi
+}
+
 banner() { printf '\n== %s\n' "$*"; }
 
 confirm() {
@@ -163,49 +180,49 @@ JS
 
 cmd_outbox() {
   local email="${1:-}"
-  banner "outbox_emails${email:+ for $email}"
-  compose exec -T -e EMAIL="$email" web node <<'JS'
+  banner "outbox_emails${email:+ for $(mask_email "$email")}"
+  node_masked -e EMAIL="$email" <<'JS'
 const db = require('better-sqlite3')('/app/db/footbag.db', { readonly: true });
 const email = process.env.EMAIL || '';
 const rows = email
   ? db.prepare(`SELECT id, recipient_email, status, retry_count, last_attempt_at, sent_at, substr(last_error,1,160) err, created_at FROM outbox_emails WHERE recipient_email = ? ORDER BY created_at DESC LIMIT 20`).all(email)
   : db.prepare(`SELECT id, recipient_email, status, retry_count, substr(last_error,1,80) err, created_at FROM outbox_emails ORDER BY created_at DESC LIMIT 20`).all();
-console.log(rows);
+console.log(maskRows(rows));
 JS
 }
 
 cmd_outbox_pending() {
   banner "outbox_emails status='pending'"
-  node_run <<'JS'
+  node_masked <<'JS'
 const db = require('better-sqlite3')('/app/db/footbag.db', { readonly: true });
-console.log(db.prepare(`SELECT id, recipient_email, scheduled_for, retry_count, last_attempt_at, created_at FROM outbox_emails WHERE status='pending' ORDER BY created_at ASC LIMIT 50`).all());
+console.log(maskRows(db.prepare(`SELECT id, recipient_email, scheduled_for, retry_count, last_attempt_at, created_at FROM outbox_emails WHERE status='pending' ORDER BY created_at ASC LIMIT 50`).all()));
 JS
 }
 
 cmd_outbox_retrying() {
   banner "outbox_emails retry_count > 0 (not yet dead-lettered)"
-  node_run <<'JS'
+  node_masked <<'JS'
 const db = require('better-sqlite3')('/app/db/footbag.db', { readonly: true });
-console.log(db.prepare(`SELECT id, recipient_email, status, retry_count, substr(last_error,1,160) err, last_attempt_at FROM outbox_emails WHERE retry_count > 0 AND status != 'dead_letter' ORDER BY last_attempt_at DESC LIMIT 50`).all());
+console.log(maskRows(db.prepare(`SELECT id, recipient_email, status, retry_count, substr(last_error,1,160) err, last_attempt_at FROM outbox_emails WHERE retry_count > 0 AND status != 'dead_letter' ORDER BY last_attempt_at DESC LIMIT 50`).all()));
 JS
 }
 
 cmd_dead_letter() {
   banner "outbox_emails status='dead_letter'"
-  node_run <<'JS'
+  node_masked <<'JS'
 const db = require('better-sqlite3')('/app/db/footbag.db', { readonly: true });
-console.log(db.prepare(`SELECT id, recipient_email, retry_count, substr(last_error,1,200) err, last_attempt_at, created_at FROM outbox_emails WHERE status='dead_letter' ORDER BY last_attempt_at DESC LIMIT 50`).all());
+console.log(maskRows(db.prepare(`SELECT id, recipient_email, retry_count, substr(last_error,1,200) err, last_attempt_at, created_at FROM outbox_emails WHERE status='dead_letter' ORDER BY last_attempt_at DESC LIMIT 50`).all()));
 JS
 }
 
 cmd_member() {
   local key="${1:?usage: member <email|slug>}"
-  banner "member lookup: $key"
-  compose exec -T -e KEY="$key" web node <<'JS'
+  banner "member lookup: $(mask_email "$key")"
+  node_masked -e KEY="$key" <<'JS'
 const db = require('better-sqlite3')('/app/db/footbag.db', { readonly: true });
 const key = process.env.KEY;
 const rows = db.prepare(`SELECT id, slug, display_name, login_email, login_email_normalized, email_verified_at, created_at FROM members WHERE login_email_normalized = ? OR slug = ? LIMIT 5`).all(key.toLowerCase(), key);
-console.log(rows);
+console.log(maskRows(rows));
 JS
 }
 
@@ -544,11 +561,13 @@ cmd_ses_quota() {
 
 cmd_ses_suppression() {
   local email="${1:?usage: ses-suppression <email>}"
-  banner "SES suppression for $email"
+  banner "SES suppression for $(mask_email "$email")"
   # argv-leak hardening: pipe the email into the container via stdin and
   # rebind inside the in-container shell. Same pattern as cmd_ses_identity.
+  # The provider's answer names the address too, so it is masked on the way out.
   printf '%s' "$email" \
     | compose exec -T web sh -c 'email=$(cat); aws sesv2 get-suppressed-destination --email-address "$email" 2>&1' \
+    | sed -E 's/([[:alnum:]])[[:alnum:]._%+-]*@/\1***@/g' \
     || true
 }
 
@@ -684,11 +703,11 @@ JS
 cmd_unverified_members() {
   local days="${1:-1}"
   banner "Members unverified older than ${days} day(s)"
-  compose exec -T -e DAYS="$days" web node <<'JS'
+  node_masked -e DAYS="$days" <<'JS'
 const db = require('better-sqlite3')('/app/db/footbag.db', { readonly: true });
 const days = parseInt(process.env.DAYS || '1', 10);
 const rows = db.prepare(`SELECT id, slug, login_email, created_at FROM members WHERE email_verified_at IS NULL AND created_at < datetime('now', ?) ORDER BY created_at DESC LIMIT 50`).all('-' + days + ' days');
-console.log(rows);
+console.log(maskRows(rows));
 JS
 }
 
@@ -711,9 +730,9 @@ JS
 
 cmd_email_dupes() {
   banner "login_email_normalized duplicates"
-  node_run <<'JS'
+  node_masked <<'JS'
 const db = require('better-sqlite3')('/app/db/footbag.db', { readonly: true });
-console.log(db.prepare(`SELECT login_email_normalized, COUNT(*) c FROM members GROUP BY login_email_normalized HAVING c > 1`).all());
+console.log(maskRows(db.prepare(`SELECT login_email_normalized, COUNT(*) c FROM members GROUP BY login_email_normalized HAVING c > 1`).all()));
 JS
 }
 

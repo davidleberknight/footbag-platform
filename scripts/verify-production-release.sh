@@ -23,11 +23,14 @@
 # is a refusal.
 #
 # Usage: bash scripts/verify-production-release.sh
+#
+# Exit: 0 the tree may ship; 1 refused; 2 a bad argument; 3 not proved, because
+# a test seam stood in for gh, so every rule may have passed but CI was not asked.
 
 set -euo pipefail
 
 case "${1:-}" in
-  -h|--help) sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  -h|--help) sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
 esac
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -58,7 +61,13 @@ fi
 for blocker in "${PRG_BLOCKERS[@]+"${PRG_BLOCKERS[@]}"}"; do cr_error "$blocker"; done
 for warning in "${PRG_WARNINGS[@]+"${PRG_WARNINGS[@]}"}"; do cr_warn "$warning"; done
 
-if (( GATE_OK )); then
+if (( GATE_OK )) && [[ -n "${FOOTBAG_GH_BIN:-}" ]]; then
+  # Every rule passed, but CI's answer came from the stand-in, so nothing here
+  # says this tree may ship: the run ends not proved, never as a pass a caller
+  # could take for the real one.
+  echo "SYNTHETIC: the release rules passed with a stand-in for gh; CI was not asked."
+  cr_finish_with 3 SYNTHETIC
+elif (( GATE_OK )); then
   echo "PASS: this tree may ship to production."
   cr_proved "this tree may ship to production: it is clean, its origin is ${PRODUCTION_RELEASE_CANONICAL_SLUG}, main contains its HEAD, and CI's \"${PRODUCTION_RELEASE_CI_CHECK}\" check succeeded on every run for that commit"
   cr_unproved "that the release works once deployed: after the deploy, npm run test:deployed -- --target production checks it"

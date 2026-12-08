@@ -360,7 +360,7 @@ PRODUCTION_STEPS=(
   'p06c|read|tty|-|scripts/verify-cwagent-metrics.sh --target production --profile footbag-operator --containers'
   'p06d|read|tty|-|scripts/verify-host-snapshots.sh --target production'
   'p07b|read|tty|stdout=^tfvars .*: payments_armed = dark$ && ^SSM  \(/footbag/production/app/payments_armed\): dark$|scripts/arming.sh --target production --status --profile footbag-operator'
-  'p07c|read|tty|-|scripts/production-live-marker.sh --status --profile footbag-operator'
+  'p07c|read|tty|stdout=currently reads: false$|scripts/production-live-marker.sh --status --profile footbag-operator'
   'p07e|read|cred|stdout=^ 2\. Terraform +DONE  && ^ 3\. Payments +N-A +payments dark && ^ 4\. Backup pipeline +DONE  && ^ 8\. Deployed runtime +DONE |scripts/bringup-status.sh --target production --profile footbag-operator'
   'p07f|read|tty|-|scripts/create-stripe-endpoint.sh --target production --mode live --verify'
   'p07g|read|tty|-|scripts/verify-replication.sh --target production'
@@ -512,7 +512,7 @@ PRODUCTION_STEPS=(
   'p22c|read+act|tty|-|scripts/create-stripe-endpoint.sh --target production --mode test --verify --expect-disabled||Close the test-mode stage (1 of 2). Disable the test endpoint in the Stripe Dashboard (Developers > Webhooks > the endpoint > Disable). This step then reads from Stripe that it is disabled. Next, p22d disarms payments; it reads the endpoint again and asks for APPLY only to disarm.'
   'p22d|once|tty|log|scripts/arming.sh --target production --switch payments --state dark --profile footbag-operator'
   'p22e|once|cred|log|scripts/activate-payments.sh --target production --profile footbag-operator --deactivate'
-  'p22f|read|cred|stdout=^ 2\. Terraform +DONE  && ^ 3\. Payments +N-A +payments dark && ^ 4\. Backup pipeline +DONE  && ^ 8\. Deployed runtime +DONE |scripts/bringup-status.sh --target production --profile footbag-operator'
+  'p22f|read|cred|stdout=^ 2\. Terraform +DONE  && ^ 3\. Payments +N-A +payments dark.* SSM key: placeholder, production-live marker: [a-z]+$ && ^ 4\. Backup pipeline +DONE  && ^ 8\. Deployed runtime +DONE |scripts/bringup-status.sh --target production --profile footbag-operator'
   'p20a|read|tty|-|scripts/verify-account-baseline.sh --profile footbag-operator'
   # Both trees at parity and each applied state matching its tree.
   'p20a1|read|tty|-|scripts/verify-terraform-parity.sh'
@@ -1157,8 +1157,10 @@ declare -A STARTED=() FINISHED=()
 # all of ops for a shipped "ops/***". The trace fails closed: a traced file
 # that sources what no name in it spells (a variable, a glob), or a file that
 # cannot be read, brings in all of scripts/lib and ops. The deploy watches its
-# own scripts, their halves and the container build, and traces from each of
-# them. A command naming none of these watches nothing, and WATCHED is empty.
+# own scripts, their halves, the container build and the release it ships (the
+# application, its dependencies and its migrations), and traces from each of
+# its scripts. A command naming none of these watches nothing, and WATCHED is
+# empty.
 declare -A TRACE_NAMES=() TRACE_FILE=()
 TRACE_LOADED=0
 trace_load() {
@@ -1213,7 +1215,10 @@ watched_paths() {
   for w in $1; do
     case "$w" in
       deploy_to_aws.sh)
-        WATCHED+=(deploy_to_aws.sh ':(glob)scripts/deploy-*.sh' ':(glob)scripts/internal/deploy-*' docker)
+        # The deploy's own scripts and the container build, and the release it
+        # ships: the application, its dependencies and the migrations it runs.
+        WATCHED+=(deploy_to_aws.sh ':(glob)scripts/deploy-*.sh' ':(glob)scripts/internal/deploy-*' docker
+          src ifpa package.json package-lock.json tsconfig.json .dockerignore database/migrations database/schema.sql)
         queue+=(deploy_to_aws.sh)
         for f in "${ROOT}"/scripts/deploy-*.sh "${ROOT}"/scripts/internal/deploy-*; do
           [[ -f "$f" ]] && queue+=("${f#"${ROOT}"/}")
@@ -1364,18 +1369,21 @@ log_last() {
         END { if (line != "") print line }'
 }
 
-# row_lapsed <notes> <command>: sets LAPSE to why an ok row no longer proves
-# its step, or to nothing when it still does. A row proves the code it ran,
-# so it lapses when it names no commit, when its commit is not in this
+# row_lapsed <notes> <command> [<kind>]: sets LAPSE to why an ok row no longer
+# proves its step, or to nothing when it still does. A row proves the code it
+# ran, so it lapses when it names no commit, when its commit is not in this
 # checkout, when what the step runs (WATCHED: its script, the halves and
 # libraries traced from it, and the host configuration they refer to)
 # changed since that commit, or when it ran on uncommitted changes the tree no
-# longer holds. Those changes are fingerprinted over the scope the row was
-# written with: what it runs for a row marked "(what it runs)", the whole
-# tree for an older row, so an older row is judged as it always was.
+# longer holds. A step whose command runs code the trace names no file for (an
+# npm script) is judged on the whole tree, since what it ran cannot be told
+# apart from the rest; a question ran no code, so it is not. Those changes are
+# fingerprinted over the scope the row was written with: what it runs for a
+# row marked "(what it runs)", the whole tree for an older row, so an older row
+# is judged as it always was.
 LAPSE=""
 row_lapsed() {
-  local notes="$1" cmd="$2" sha count fp scoped now_head now_fp
+  local notes="$1" cmd="$2" kind="${3:-}" sha count fp scoped now_head now_fp
   LAPSE=""
   if [[ ! "$notes" =~ ^at\ ([0-9a-f]{40}),\ ([0-9]+)\ uncommitted,\ tree\ ([0-9a-f]{12})( \(what it runs\))? ]]; then
     LAPSE='the row names no commit'
@@ -1389,6 +1397,11 @@ row_lapsed() {
   watched_paths "$cmd"
   if (( ${#WATCHED[@]} )) && ! git -C "$ROOT" --no-optional-locks diff --quiet "$sha" -- "${WATCHED[@]}"; then
     LAPSE="what it runs changed since ${sha:0:8}"
+    return 0
+  fi
+  if (( ! ${#WATCHED[@]} )) && [[ "$kind" != ask* ]] \
+     && ! git -C "$ROOT" --no-optional-locks diff --quiet "$sha"; then
+    LAPSE="the tree changed since ${sha:0:8}, and what the step runs is not traced"
     return 0
   fi
   if (( count > 0 )); then
@@ -1488,16 +1501,23 @@ record_proves() {
   RECORD_SAID="pass ${pass}'s ${first} to ${id} all passed, starting ${first_at}, after ${ref} finished at ${when}"
 }
 
-# runs_lines <UTC time>: every step of this pass that ran a command for this
-# target since that time, one per line as "<start> <finish> <id>", the form
-# scripts/verify-alarm-mail.sh reads its windows in. These are the runs an
-# alarm in that window can have come from; a question's own rows, which ran
-# nothing, are left out.
+# runs_lines <UTC time>: every step of this pass that changed something (a
+# once or idem step) and ran a command for this target since that time, one
+# per line as "<start> <finish> <id>", the form scripts/verify-alarm-mail.sh
+# reads its windows in. These are the runs an alarm in that window can have
+# come from. A read changes nothing, so it explains no alarm: counting its run
+# would widen the windows enough to excuse an alarm nothing in the pass caused.
+# A question's own rows, which ran nothing, are left out too.
 runs_lines() {
+  local rec kind acts=" "
+  for rec in "${STEPS[@]}"; do
+    kind="${rec#*|}"; kind="${kind%%|*}"
+    [[ "$kind" == once* || "$kind" == idem* ]] && acts+="${rec%%|*} "
+  done
   awk -v sec="$SECTION" '$0 == sec { on = 1; next } /^## / { on = 0 } on' "$LOG" \
     | sed 's/\\|/\x01/g' \
-    | awk -F'|' -v t="$TARGET" -v from="$1" '{ for (i = 1; i <= NF; i++) gsub(/^ +| +$/, "", $i) }
-        $4 == t && $2 >= from && $6 != "-" && $6 != "" { print $2, $3, $5 }'
+    | awk -F'|' -v t="$TARGET" -v from="$1" -v acts="$acts" '{ for (i = 1; i <= NF; i++) gsub(/^ +| +$/, "", $i) }
+        $4 == t && $2 >= from && $6 != "-" && $6 != "" && index(acts, " " $5 " ") { print $2, $3, $5 }'
 }
 
 # resolve_ask <text>: sets ASK_TEXT to a question with its window filled in
@@ -1777,7 +1797,7 @@ if [[ "$MODE" == status ]]; then
       pending=1
     elif [[ -z "$row" ]]; then
       state="NOT RUN"; pending=1
-    elif [[ "$r_result" == ok* ]] && row_lapsed "$(cut -f5 <<<"$row")" "$(cut -f4 <<<"$row")" && [[ -n "$LAPSE" ]]; then
+    elif [[ "$r_result" == ok* ]] && row_lapsed "$(cut -f5 <<<"$row")" "$(cut -f4 <<<"$row")" "$S_KIND" && [[ -n "$LAPSE" ]]; then
       # The staging pass is not run again: a staging row whose code has
       # changed since, or that ran beside uncommitted changes since gone,
       # still stands as the record of that pass, and says which. A row naming
@@ -1785,6 +1805,8 @@ if [[ "$MODE" == status ]]; then
       # does not.
       if [[ "$TARGET" == staging && "$LAPSE" == "what it runs changed since "* ]]; then
         state="RECORDED ok at ${r_start}; code changed since ${LAPSE##* }"
+      elif [[ "$TARGET" == staging && "$LAPSE" == "the tree changed since "* ]]; then
+        state="RECORDED ok at ${r_start}; ${LAPSE%%,*}"
       elif [[ "$TARGET" == staging && "$LAPSE" == "it ran on "* ]]; then
         state="RECORDED ok at ${r_start}; ${LAPSE}"
       else
@@ -2193,6 +2215,9 @@ if ! uncommitted="$(git -C "${ROOT}/footbag_private_repo" status --porcelain 2>&
   uncommitted=""
 fi
 [[ -n "${uncommitted// /}" ]] && cr_unproved "the private checkout has uncommitted files (${uncommitted% }); the maintainer commits them"
+if (( FIRST > 0 )); then
+  cr_unproved "the steps before ${FROM_STEP}: not run (--from-step)"
+fi
 if (( LAST < ${#STEPS[@]} - 1 )); then
   cr_unproved "the steps after ${TO_STEP}: not run (--to-step)"
 fi

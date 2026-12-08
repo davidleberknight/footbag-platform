@@ -238,15 +238,17 @@ describe('arming.sh — the deploy it actually runs', () => {
     const argsFile = join(tmpDir, `recorded-args-${fileCounter}.txt`);
     writeFileSync(recorder, `#!/usr/bin/env bash\nprintf '%s\\n' "$@" > ${argsFile}\nexit 0\n`);
     chmodSync(recorder, 0o755);
+    // A resume still takes step 1's reads, so the Stripe ones get stand-ins.
+    const reads = endpointReadStandIns(0);
     const result = spawnSync(
       'bash',
       [ARMING, '--target', 'production', '--state', state, '--from-step', '4',
-        '--tfvars', writeTfvars(BASE_TFVARS)],
+        '--tfvars', writeTfvars(BASE_TFVARS), ...reads.profile],
       {
         cwd: process.cwd(),
         encoding: 'utf-8',
         input: '',
-        env: { ...process.env, ...awsIdentityStubEnv(tmpDir), ARMING_DEPLOY_CMD: recorder },
+        env: { ...process.env, ...reads.env, ARMING_DEPLOY_CMD: recorder },
         ...SPAWN_GUARD,
       },
     );
@@ -479,18 +481,93 @@ describe('arming.sh — disarming cannot proceed past the Stripe endpoint', () =
     expect(readFileSync(tfvars, 'utf-8')).toMatch(/payments_armed\s+= "armed"/);
   });
 
-  it('skips the endpoint confirmation when resuming past it', () => {
+  it('skips the endpoint prompt when resuming past it, and still reads the endpoint from Stripe', () => {
     const tfvars = writeTfvars(['payments_armed   = "armed"']);
+    const { env, profile } = endpointReadStandIns(0);
     const res = run(
       ARMING,
-      ['--target', 'production', '--state', 'dark', '--tfvars', tfvars, '--from-step', '2'],
+      ['--target', 'production', '--state', 'dark', '--tfvars', tfvars, '--from-step', '2', ...profile],
       'APPLY\n',
+      env,
     );
-    expect(res.exitCode).toBe(0);
+    expect(res.exitCode, res.stdout + res.stderr).toBe(0);
     // Keyed on the prompt's own wording, not on the typed word, which is now
     // APPLY everywhere and so cannot tell one prompt from another.
-    expect(res.stdout).not.toMatch(/once you have done it/);
+    expect(res.stdout).not.toMatch(/Press Enter once it is disabled/);
+    expect(res.stdout).toMatch(/ENDPOINT-READ --target production --mode test --verify --expect-disabled/);
     expect(readFileSync(tfvars, 'utf-8')).toMatch(/payments_armed\s+= "dark"/);
+  });
+
+  it('refuses a resume past step 1, applying nothing, when Stripe does not read the endpoint disabled', () => {
+    // Defect caught: --from-step 2 skipping the read-only endpoint check, so a
+    // resume takes the host dark while Stripe still delivers to it.
+    fileCounter += 1;
+    const applyMark = join(tmpDir, `apply-ran-${fileCounter}`);
+    const applyCmd = join(tmpDir, `apply-${fileCounter}.sh`);
+    writeFileSync(applyCmd, `#!/usr/bin/env bash\n: > ${applyMark}\nexit 0\n`, { mode: 0o755 });
+    const tfvars = writeTfvars(['payments_armed   = "armed"']);
+    const { env, profile } = endpointReadStandIns(1);
+    const res = run(
+      ARMING,
+      ['--target', 'production', '--state', 'dark', '--tfvars', tfvars, '--from-step', '2', ...profile],
+      'APPLY\n',
+      { ...env, ARMING_TERRAFORM_APPLY: applyCmd },
+    );
+    expect(res.exitCode).toBe(1);
+    expect(res.stdout).toMatch(/ENDPOINT-READ --target production --mode test --verify --expect-disabled/);
+    expect(readFileSync(tfvars, 'utf-8')).toMatch(/payments_armed\s+= "armed"/);
+    expect(existsSync(applyMark)).toBe(false);
+  });
+});
+
+describe('arming.sh — arming payments reads the Stripe endpoint enabled first', () => {
+  it('refuses, changing nothing, when Stripe does not read exactly one enabled, correct endpoint', () => {
+    // Defect caught: payments armed while the endpoint is still disabled from
+    // the last disarm, so every payout and refund event is lost while checkout
+    // takes money.
+    const tfvars = writeTfvars(BASE_TFVARS);
+    const { env, profile } = endpointReadStandIns(1);
+    const res = run(ARMING, ['--target', 'production', '--state', 'armed', '--tfvars', tfvars, ...profile], 'APPLY\n', env);
+    expect(res.exitCode).toBe(1);
+    expect(res.stdout).toMatch(/ENDPOINT-READ --target production --mode test --verify$/m);
+    expect(res.stdout).not.toMatch(/--expect-disabled/);
+    expect(readFileSync(tfvars, 'utf-8')).toMatch(/payments_armed\s+= "dark"/);
+  });
+
+  it('arms once Stripe reads the endpoint enabled, reading the endpoint of the stored key\'s mode', () => {
+    const tfvars = writeTfvars(BASE_TFVARS);
+    const { env, profile } = endpointReadStandIns(0, 'sk_live_standin');
+    const res = run(ARMING, ['--target', 'production', '--state', 'armed', '--tfvars', tfvars, ...profile], 'APPLY\n', env);
+    expect(res.exitCode, res.stdout + res.stderr).toBe(0);
+    expect(res.stdout).toMatch(/ENDPOINT-READ --target production --mode live --verify$/m);
+    expect(readFileSync(tfvars, 'utf-8')).toMatch(/payments_armed\s+= "armed"/);
+  });
+
+  it('still reads the credentials and the endpoint on a resume past step 1', () => {
+    // Defect caught: --from-step 2 skipping the read-only checks, so a resume
+    // arms payments on a placeholder secret and the host refuses to boot.
+    const tfvars = writeTfvars(BASE_TFVARS);
+    const { env, profile } = endpointReadStandIns(0, 'TODO-placeholder');
+    const res = run(
+      ARMING,
+      ['--target', 'production', '--state', 'armed', '--tfvars', tfvars, '--from-step', '2', ...profile],
+      'APPLY\n',
+      env,
+    );
+    expect(res.exitCode).toBe(1);
+    expect(res.stdout).toMatch(/Stripe API key parameter:\s+placeholder/);
+    expect(readFileSync(tfvars, 'utf-8')).toMatch(/payments_armed\s+= "dark"/);
+  });
+
+  it('without --profile, names the enabled endpoint among what the operator attests to', () => {
+    // Defect caught: an attestation that covers the credentials only, so an
+    // operator arming without a profile is never asked about the endpoint.
+    const tfvars = writeTfvars(BASE_TFVARS);
+    const res = run(ARMING, ['--target', 'production', '--state', 'armed', '--tfvars', tfvars], 'APPLY\nAPPLY\n');
+    expect(res.exitCode).toBe(0);
+    const prompt = res.stdout.indexOf("Type 'APPLY' only if");
+    expect(prompt).toBeGreaterThan(-1);
+    expect(res.stdout.slice(0, prompt)).toMatch(/webhook endpoint[\s\S]*enabled/);
   });
 });
 
@@ -749,6 +826,8 @@ describe('arming.sh — the email switch', () => {
     dmarc?: boolean;
     /** The queue Terraform publishes; absent while the feeds are off. */
     queue?: boolean;
+    /** What the email arming parameter reads; unread unless a case says. */
+    armedParam?: string;
   }
   /**
    * The host stand-ins, plus an `aws` answering every read arming email takes
@@ -774,6 +853,7 @@ describe('arming.sh — the email switch', () => {
         ? '      */app/ses_feedback_queue_url) echo https://sqs.us-east-1.amazonaws.com/123456789012/footbag-production-ses-feedback ;;'
         : '      */app/ses_feedback_queue_url) echo "ParameterNotFound" >&2; exit 254 ;;',
       '      */app/production_live) echo false ;;',
+      `      */app/email_send_armed) echo ${JSON.stringify(f.armedParam ?? 'unread')} ;;`,
       '      *) echo unread ;;',
       '    esac ;;',
       '  "sns list-subscriptions-by-topic")',
@@ -1056,15 +1136,30 @@ describe('arming.sh — the email switch', () => {
     // --from-step is the operator saying which step to start at. A state read that
     // overrides that turns a deliberate resume into a silent no-op.
     const tfvars = writeTfvars(ARMED_TFVARS);
-    const res = runWithHostAndSsm(
+    const res = runEmailArm(
       ['--target', 'production', '--switch', 'email', '--state', 'armed',
        '--tfvars', tfvars, '--from-step', '2'],
-      'APPLY\nAPPLY\n',
-      'EMAIL_SEND_ARMED=armed\nSES_FROM_IDENTITY=noreply@example.org\n',
-      'armed',
+      'APPLY\n',
+      'EMAIL_SEND_ARMED=armed\nSES_FROM_IDENTITY=noreply@example.org\nSES_FEEDBACK_QUEUE_URL=https://sqs.example/queue\n',
+      { armedParam: 'armed' },
     );
-    expect(res.stdout).not.toMatch(/Already armed, in all three places/);
+    expect(res.stdout, res.stderr).not.toMatch(/Already armed, in all three places/);
     expect(res.stdout).toMatch(/step 2: tfvars/);
+  });
+
+  it('a resume still reads SES readiness and refuses on an unmet item, changing nothing', () => {
+    // Defect caught: --from-step 2 skipping the read-only SES checks, so a
+    // resume arms email while DKIM is unsigned and mail lands in spam.
+    const tfvars = writeTfvars(EMAIL_TFVARS);
+    const res = runEmailArm(
+      ['--target', 'production', '--switch', 'email', '--state', 'armed', '--tfvars', tfvars, '--from-step', '2'],
+      'APPLY\n',
+      'SES_FROM_IDENTITY=noreply@example.org\nSES_FEEDBACK_QUEUE_URL=https://sqs.example/queue\n',
+      { dkim: 'PENDING' },
+    );
+    expect(res.exitCode).toBe(1);
+    expect(res.stderr).toMatch(/DKIM signing for example\.org reads PENDING, not SUCCESS/);
+    expect(readFileSync(tfvars, 'utf-8')).toMatch(/email_send_armed\s+= "dark"/);
   });
 
   it('does not ask about the Stripe endpoint when the switch is email', () => {

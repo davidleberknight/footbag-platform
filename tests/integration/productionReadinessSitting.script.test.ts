@@ -943,6 +943,18 @@ describe('resuming', () => {
     expect(rows().map((c) => c[3])).toEqual(['s01c', 's01b', 's04a']);
     expect(calls().slice(callsBefore).map((c) => c.call.split(' ')[0])).not.toContain('scripts/apply-account-baseline.sh');
   });
+
+  // Defect caught: a run resumed part way ending DONE with nothing saying the
+  // steps before it were not proved by this run, so its closing report reads
+  // as the whole pass proved.
+  it('names the steps before --from-step as not proved by this run, and says nothing when it starts at the first step', () => {
+    const resumed = sit(['--target', 'staging', '--from-step', 's04a', '--to-step', 's04a']);
+    expect(resumed.status, resumed.out).toBe(0);
+    expect(resumed.out).toMatch(/the steps before s04a: not run \(--from-step\)/);
+    const first = sit(['--target', 'staging', '--to-step', 's01c']);
+    expect(first.status, first.out).toBe(0);
+    expect(first.out).not.toMatch(/not run \(--from-step\)/);
+  });
 });
 
 describe('the cutover log', () => {
@@ -1837,8 +1849,10 @@ describe('the production steps around email, the zero-logins gate and the archiv
 
   // Defect caught: the unexplained-alarm read judging against runs other than
   // this pass's since the drill began, or the drill's own run missing from the
-  // windows, so its own alarms read as unexplained.
-  it('hands the unexplained-alarm read the runs since the restore began, the restore included', () => {
+  // windows, so its own alarms read as unexplained; or a read's run widening
+  // the windows, so an alarm nothing in the drill caused is excused by a check
+  // that changed nothing.
+  it('hands the unexplained-alarm read the runs since the restore began that change something, the restore included', () => {
     writeFileSync(logReal, LOG_HEAD + [
       '', '## 9. Production-readiness sitting', '', 'One row per step.', '',
       '| Started (UTC) | Finished (UTC) | Target | Step | Command | Result | Notes |', '|---|---|---|---|---|---|---|',
@@ -1846,7 +1860,8 @@ describe('the production steps around email, the zero-logins gate and the archiv
       '| 2026-11-10T10:00:00Z | 2026-11-10T10:20:00Z | production | p90f | scripts/restore-host.sh --target production | ok |  |',
       '| 2026-11-10T10:21:00Z | 2026-11-10T10:22:00Z | staging | s01c | scripts/other-target.sh | ok |  |',
       '| 2026-11-10T10:23:00Z | 2026-11-10T10:24:00Z | production | p90g | - | ok |  |',
-      '| 2026-11-10T10:25:00Z | 2026-11-10T10:30:00Z | production | p90h | scripts/terraform-apply.sh --target production | ok |  |',
+      '| 2026-11-10T10:25:00Z | 2026-11-10T10:30:00Z | production | p90h | scripts/bootstrap-host.sh --target production --status | ok |  |',
+      '| 2026-11-10T10:31:00Z | 2026-11-10T10:40:00Z | production | p90l | scripts/restore-host.sh --target production --delete-old | ok |  |',
       '',
     ].join('\n'));
     // The stand-in keeps a copy of the windows file the step was handed,
@@ -1862,7 +1877,7 @@ describe('the production steps around email, the zero-logins gate and the archiv
     expect(call).toMatch(/^scripts\/verify-alarm-mail\.sh --target production --since 2026-11-10T10:00:00Z --windows-file \S+ --unexplained footbag-production-iam-write footbag-production-alerting-disabled footbag-production-break-glass-host-access$/);
     expect(readFileSync(kept, 'utf-8')).toBe([
       '2026-11-10T10:00:00Z 2026-11-10T10:20:00Z p90f',
-      '2026-11-10T10:25:00Z 2026-11-10T10:30:00Z p90h',
+      '2026-11-10T10:31:00Z 2026-11-10T10:40:00Z p90l',
       '',
     ].join('\n'));
   });
@@ -2145,6 +2160,13 @@ describe('the production steps around email, the zero-logins gate and the archiv
       ['tfvars (/v/production.tfvars): payments_armed = dark', 'tfvars (/v/production.tfvars): payments_armed = armed'],
       ['SSM  (/footbag/production/app/payments_armed): dark', 'SSM  (/footbag/production/app/payments_armed): <unreadable>'],
     ]],
+    // The marker read before go-live: a production that already reads live
+    // must stop pass 1, whose destructive steps it forbids.
+    ['p07c', 'scripts/production-live-marker.sh --status*', [
+      'Marker /footbag/production/app/production_live currently reads: false',
+    ], [
+      ['currently reads: false', 'currently reads: true'],
+    ]],
     ['p07e', 'scripts/bringup-status.sh --target production --profile footbag-operator', [
       ' 2. Terraform                DONE     plan reports no changes in shared, identity or production',
       ' 3. Payments                 N-A      payments dark (stub adapter; fake checkout, no real money)',
@@ -2157,14 +2179,17 @@ describe('the production steps around email, the zero-logins gate and the archiv
       [' 8. Deployed runtime         DONE ', ' 8. Deployed runtime         FAILED '],
     ]],
     // The closing bring-up read after the test-mode payment stage: payments
-    // back to dark and a runtime whose monitor was read, not merely healthy.
+    // back to dark, the test key gone from the key parameter and the host's
+    // signing secret gone with it, and a runtime whose monitor was read.
     ['p22f', 'scripts/bringup-status.sh --target production --profile footbag-operator', [
       ' 2. Terraform                DONE     plan reports no changes in shared, identity or production',
-      ' 3. Payments                 N-A      payments dark (stub adapter; fake checkout, no real money)',
+      ' 3. Payments                 N-A      payments dark (stub adapter; fake checkout, no real money). SSM key: placeholder, production-live marker: false',
       ' 4. Backup pipeline          DONE     timer active',
       ' 8. Deployed runtime         DONE     4 containers healthy',
     ], [
       [' 3. Payments                 N-A      payments dark', ' 3. Payments                 DONE     payments armed'],
+      ['SSM key: placeholder', 'SSM key: test'],
+      ['production-live marker: false', 'production-live marker: false; the host still holds STRIPE_WEBHOOK_SECRET while the key parameter reads placeholder, which is a deactivation that did not finish -- re-run activate-payments.sh --deactivate'],
       [' 8. Deployed runtime         DONE ', ' 8. Deployed runtime         UNKNOWN '],
     ]],
     ['p07j', 'scripts/diagnose-cwagent.sh --target production', [
@@ -2457,6 +2482,38 @@ describe('the run lock, the mute on any exit, and lapsed rows', () => {
     expect(changed.status).toBe(3);
     writeFileSync(logReal, log().replace(/\| at [0-9a-f]{40}, \d+ uncommitted, tree [0-9a-f]{12}[^|]*\|/, '|  |'));
     expect(sit([...p02a, '--status']).out).toMatch(/p02a +LAPSED \(the row names no commit\)/);
+  });
+
+  // Defect caught: a step whose command runs code the trace cannot name (an
+  // npm script) read as proved for ever on a clean tree, whatever changed
+  // since; while a question, which ran no code, is not re-asked for a commit.
+  it('lapses a row whose command traces to no file on any change to the tree, and leaves an answered question standing', () => {
+    const p01b = ['--target', 'production', '--from-step', 'p01b', '--to-step', 'p01b'];
+    const p90k2 = ['--target', 'production', '--from-step', 'p90k2', '--to-step', 'p90k2'];
+    sit(p01b);
+    sit(p90k2, ['yes']);
+    expect(sit([...p01b, '--status']).out).toMatch(/p01b +RECORDED ok/);
+    const head = git('rev-parse', 'HEAD');
+    append('scripts/arming.sh', 'a change elsewhere in the tree');
+    const changed = sit([...p01b, '--status']);
+    expect(changed.out).toMatch(new RegExp(`p01b +LAPSED \\(the tree changed since ${head.slice(0, 8)}, and what the step runs is not traced\\)`));
+    expect(changed.status).toBe(3);
+    expect(sit([...p90k2, '--status']).out).toMatch(/p90k2 +ATTESTED at/);
+  });
+
+  // Defect caught: a deploy recorded ok read as proving a release whose
+  // application code, dependencies or migrations have changed since, because
+  // the deploy row watched only the deploy scripts and the container build.
+  it('lapses a deploy row when the application code it ships changes', () => {
+    mkdirSync(join(root, 'src'), { recursive: true });
+    writeFileSync(join(root, 'src', 'app.ts'), 'export {};\n');
+    git('add', '-A');
+    git('-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', 'application code');
+    const p90g = ['--target', 'production', '--from-step', 'p90g', '--to-step', 'p90g'];
+    sit(p90g);
+    expect(sit([...p90g, '--status']).out).toMatch(/p90g +RECORDED ok/);
+    append('src/app.ts', 'an application change');
+    expect(sit([...p90g, '--status']).out).toMatch(/p90g +LAPSED \(what it runs changed since [0-9a-f]{8}\)/);
   });
 
   // Defect caught: the staging pass, which is never run again, read as pending

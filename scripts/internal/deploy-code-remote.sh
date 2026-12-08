@@ -1428,17 +1428,20 @@ if systemctl is-enabled --quiet footbag-backup.timer 2>/dev/null; then
   _backup_start_rc=0
   systemctl start footbag-backup.service || _backup_start_rc=$?
   _backup_result="$(systemctl show -p Result --value footbag-backup.service)"
-  if [[ "$_backup_result" != "success" ]]; then
+  # Result is the outcome of the unit's last run, so a start systemd refused
+  # leaves an earlier run's success in place: the start's own exit is judged too.
+  if (( _backup_start_rc != 0 )) || [[ "$_backup_result" != "success" ]]; then
     crr_error "the backup after this deploy ended '${_backup_result}' (start exited ${_backup_start_rc}), not success; see journalctl -u footbag-backup.service"
   fi
 elif [[ "${FIRST_INSTALL:-0}" != "1" ]]; then
   if [[ -n "$(awk -F= '$1=="BACKUP_S3_BUCKET" {sub(/^[^=]*=/,""); print}' "$ENV_PATH" | tail -1)" ]]; then
     echo "== Enabling the backup timer and taking its first backup..."
     systemctl enable --now footbag-backup.timer
-    systemctl start footbag-backup.service || true
+    _backup_start_rc=0
+    systemctl start footbag-backup.service || _backup_start_rc=$?
     _backup_result="$(systemctl show -p Result --value footbag-backup.service)"
-    if [[ "$_backup_result" != "success" ]]; then
-      crr_error "the first backup ended '${_backup_result}', not success; see journalctl -u footbag-backup.service"
+    if (( _backup_start_rc != 0 )) || [[ "$_backup_result" != "success" ]]; then
+      crr_error "the first backup ended '${_backup_result}' (start exited ${_backup_start_rc}), not success; see journalctl -u footbag-backup.service"
     fi
   else
     crr_warn "the backup timer is not enabled: BACKUP_S3_BUCKET is not set in ${ENV_PATH}, so this host takes no backups"
@@ -2077,10 +2080,11 @@ systemctl start footbag-burst-monitor.service \
 # cannot report an absent listener, so the agent's StatsD input is checked here
 # too: on the loopback address, and nowhere a container could also reach.
 if systemctl is-enabled --quiet footbag-container-monitor.timer; then
-  systemctl start footbag-container-monitor.service || true
+  _monitor_start_rc=0
+  systemctl start footbag-container-monitor.service || _monitor_start_rc=$?
   _monitor_result="$(systemctl show -p Result --value footbag-container-monitor.service)"
-  if [[ "$_monitor_result" != "success" ]]; then
-    crr_error "the container monitor's first reading ended '${_monitor_result}', not success; see journalctl -u footbag-container-monitor.service"
+  if (( _monitor_start_rc != 0 )) || [[ "$_monitor_result" != "success" ]]; then
+    crr_error "the container monitor's first reading ended '${_monitor_result}' (start exited ${_monitor_start_rc}), not success; see journalctl -u footbag-container-monitor.service"
   fi
   # The agent re-apply above restarts the agent, and its StatsD input binds only
   # once the agent is up, so one read straight after the restart finds nothing

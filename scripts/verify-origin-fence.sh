@@ -21,6 +21,9 @@
 #      origin-fence diagnostic, run through scripts/host-diagnostics.sh). This
 #      is what separates a working gate from a firewall standing in front of an
 #      open one.
+#   4. In Lightsail, the firewall's rules for 80 and 443 admit no IPv6 range.
+#      The host is dual-stack and the probes in 2 go to its IPv4 address, so
+#      an IPv6 range there would open the origin with every probe still fenced.
 #
 # WHAT IT REFUSES TO DO.
 #
@@ -31,9 +34,12 @@
 #   - Count a probe that never reached the address, such as a name that does
 #     not resolve, as fenced.
 #   - Report done when the positive read fails, whatever the refusals said.
+#   - Count a firewall whose rules could not be read as admitting no IPv6 range.
 #
 # It changes nothing anywhere. The host read takes the host sudo password from
-# the operator credential file, as every host diagnostic does.
+# the operator credential file, as every host diagnostic does. The firewall
+# read runs as whichever AWS identity the shell carries, or the operator's
+# profile when it carries none, and says on stderr which.
 #
 # Usage:
 #   bash scripts/verify-origin-fence.sh --target production
@@ -47,6 +53,7 @@
 #   VERIFY_ORIGIN_FENCE_CURL_BIN   replaces curl
 #   VERIFY_ORIGIN_FENCE_HOST_DIAG  replaces scripts/host-diagnostics.sh
 #   TF_OUTPUT_BIN                  replaces terraform (scripts/lib/terraform-output.sh)
+#   VERIFY_ORIGIN_FENCE_AWS_BIN    replaces the aws CLI for the firewall read
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -80,6 +87,9 @@ HOST_DIAG="${VERIFY_ORIGIN_FENCE_HOST_DIAG:-${SCRIPT_DIR}/host-diagnostics.sh}"
   && echo "== NOTE: VERIFY_ORIGIN_FENCE_HOST_DIAG replaces the host diagnostics for this run (${HOST_DIAG})." >&2
 [[ "${TF_OUTPUT_BIN:-terraform}" != terraform ]] \
   && echo "== NOTE: TF_OUTPUT_BIN replaces terraform for this run (${TF_OUTPUT_BIN})." >&2
+AWS_BIN="${VERIFY_ORIGIN_FENCE_AWS_BIN:-aws}"
+[[ -n "${VERIFY_ORIGIN_FENCE_AWS_BIN:-}" ]] \
+  && echo "== NOTE: VERIFY_ORIGIN_FENCE_AWS_BIN replaces the aws CLI for this run (${AWS_BIN})." >&2
 
 TF_DIR="terraform/${TARGET}"
 
@@ -174,6 +184,40 @@ if grep -q '^FENCE NOTE' "$HOST_OUT"; then
   else
     cr_unproved "the TLS listener on the host: nothing listens on 443 yet"
   fi
+fi
+
+echo "== 4. The firewall's web ports (must admit no IPv6 range)"
+# The host is dual-stack, and every direct probe above goes to its IPv4
+# address, so a web port admitting an IPv6 range would leave the origin open
+# around CloudFront with every probe still fenced. The rules are read from
+# Lightsail, from stdout alone, so a notice the CLI prints beside a
+# successful answer never reaches jq.
+aws_profile_ensure || cr_die "no AWS identity to read the firewall with"
+[[ -n "${AWS_IDENTITY_ARN:-}" ]] || aws_identity_resolve "${AWS_PROFILE:-}" \
+  || cr_die "the AWS identity could not be resolved, so the firewall was not read"
+tf_instance_name "$TARGET" || cr_die "could not read the ${TARGET} web instance from ${TF_DIR}, so the firewall was not read"
+INSTANCE="$TF_INSTANCE_NAME"
+PS_CALL=(lightsail get-instance-port-states --region us-east-1 --instance-name "$INSTANCE" --output json)
+if ! STATES="$("$AWS_BIN" "${PS_CALL[@]}" 2>/dev/null)"; then
+  if PS_ERR="$("$AWS_BIN" "${PS_CALL[@]}" 2>&1 >/dev/null)"; then
+    PS_ERR="the read failed, then succeeded when repeated"
+  fi
+  cr_die "the port-state read of ${INSTANCE} failed: $(tail -n 1 <<<"$PS_ERR")"
+fi
+V6_OPEN="$(jq -r '
+  .portStates[]
+  | select(((.protocol // "tcp") | ascii_downcase) as $pr | $pr == "tcp" or $pr == "all")
+  | . as $r | (80, 443) as $p | select($r.fromPort <= $p and $r.toPort >= $p)
+  | ($r.ipv6Cidrs // [])[] | "\($p)\t\(.)"' <<<"$STATES" 2>&1)" \
+  || cr_die "the port-state read of ${INSTANCE} returned nothing that could be parsed: $(tail -n 1 <<<"$V6_OPEN")"
+if [[ -z "$V6_OPEN" ]]; then
+  echo "  OK   ports 80 and 443 admit no IPv6 range"
+  cr_proved "the firewall admits no IPv6 range on 80 or 443 of ${INSTANCE}"
+else
+  while IFS=$'\t' read -r port range; do
+    echo "  FAIL port ${port} admits ${range}"
+    cr_error "port ${port} admits the IPv6 range ${range}: the origin is reachable around CloudFront over IPv6"
+  done < <(LC_ALL=C sort -u <<<"$V6_OPEN")
 fi
 
 (( POSITIVE )) || cr_unproved "the refusals as a fence: the positive read through CloudFront failed"

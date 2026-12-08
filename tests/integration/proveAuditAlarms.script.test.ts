@@ -75,12 +75,23 @@ interface Account {
   failedInvocations?: Record<string, number>;
   /** A topic's NumberOfNotificationsFailed sum, by topic name. */
   topicFailed?: Record<string, number>;
+  /** No GuardDuty detector in us-west-2. */
+  noWestDetector?: boolean;
+  /** The probe key's alias fails, so the run ends with the key created but not yet disabled. */
+  kmsAliasFails?: boolean;
+  /** Cleanup's disable and schedule-deletion calls fail. */
+  kmsCleanupFails?: boolean;
+  /** The probe key's state as describe-key reads it. */
+  keyState?: string;
+  /** What the backup-protection pattern answers for an object-lock change. */
+  lockMatches?: string;
 }
 
 const FINDING_RULES = ['staging', 'production'].flatMap((env) => [
   `footbag-${env}-guardduty-findings`,
   `footbag-${env}-access-analyzer-findings`,
   `footbag-${env}-access-analyzer-findings-usw2`,
+  `footbag-${env}-guardduty-findings-usw2`,
 ]);
 const TOPICS = ['staging', 'production'].flatMap((env) => [`footbag-${env}-alarms`, `footbag-${env}-alarms-usw2`]);
 
@@ -126,17 +137,28 @@ function awsStub(a: Account): string {
       `      [[ " ${(a.keylessMissing ?? []).join(' ')} " == *" $name "* ]] || printf "\\tarn:aws:sns:us-east-1:111122223333:footbag-production-alarms-keyless"`,
       '      printf "\\n"',
       `    else [[ "$name" == ${JSON.stringify(a.missingAlarm ?? '')} ]] && echo 0 || echo 1; fi ;;`,
-      '  "logs describe-metric-filters") echo "{ ($.eventName = \\"ConsoleLogin\\") }" ;;',
-      `  "logs test-metric-filter") echo ${JSON.stringify(a.mfaMatches ?? '1')} ;;`,
+      '  "logs describe-metric-filters")',
+      '    [[ "$*" == *footbag-production-backup-protection-changed* ]] && { echo "{ ($.eventName = \\"PutBucketObjectLockConfiguration\\") }"; exit 0; }',
+      '    echo "{ ($.eventName = \\"ConsoleLogin\\") }" ;;',
+      '  "logs test-metric-filter")',
+      `    [[ "$*" == *PutBucketObjectLockConfiguration* ]] && { echo ${JSON.stringify(a.lockMatches ?? '1')}; exit 0; }`,
+      `    echo ${JSON.stringify(a.mfaMatches ?? '1')} ;;`,
       '  "iam create-policy") echo arn:aws:iam::111122223333:policy/probe ;;',
       '  "kms create-key") echo 1234abcd-key ;;',
+      ...(a.kmsAliasFails
+        ? ['  "kms create-alias") echo "An error occurred (LimitExceededException) when calling the CreateAlias operation" >&2; exit 254 ;;']
+        : []),
+      ...(a.kmsCleanupFails
+        ? ['  "kms disable-key"|"kms schedule-key-deletion") echo "An error occurred (AccessDeniedException) when calling the $2 operation" >&2; exit 254 ;;']
+        : []),
+      `  "kms describe-key") echo ${JSON.stringify(a.keyState ?? 'PendingDeletion')} ;;`,
       `  "sqs create-queue") (( west )) && echo ${WEST_QUEUE_URL} || echo https://sqs.us-east-1.amazonaws.com/111122223333/probe ;;`,
       // The ARN is answered only for the queue the region holds, so a us-west-2
       // queue read without its region is refused as AWS would refuse it.
       '  "sqs get-queue-attributes")',
       `    [[ "$*" == *${WEST_QUEUE_URL}* ]] && { (( west )) && echo ${WEST_QUEUE_ARN} || exit 254; exit 0; }`,
       '    echo arn:aws:sqs:us-east-1:111122223333:probe ;;',
-      '  "guardduty list-detectors") echo d0123 ;;',
+      `  "guardduty list-detectors") (( west )) && echo ${a.noWestDetector ? 'None' : 'dw456'} || echo d0123 ;;`,
       `  "accessanalyzer list-analyzers") (( west )) && echo ${a.noWestAnalyzer ? 'None' : WEST_ANALYZER} || echo arn:aws:access-analyzer:us-east-1:111122223333:analyzer/a ;;`,
       '  "accessanalyzer list-findings")',
       ...(a.westFindsOnPoll
@@ -436,6 +458,60 @@ describe('prove-audit-alarms.sh: judging the outcome', () => {
     const r = run(['--yes'], { mfaMatches: '0' });
     expect(r.status).not.toBe(0);
     expect(r.stdout + r.stderr).toMatch(/matched 0 of one captured sign-in without MFA/);
+  });
+
+  it('asks the us-west-2 GuardDuty detector for its own sample finding and judges that route', () => {
+    // Defect caught: the backup region's GuardDuty route never exercised, so
+    // a us-west-2 finding rule that delivers nothing passes the proof.
+    const r = run(['--yes']);
+    expect(r.status, r.stderr).toBe(0);
+    const samples = calls().split('\n').filter((l) => l.startsWith('guardduty create-sample-findings'));
+    expect(samples.some((l) => l.includes('--detector-id dw456') && l.includes('--region us-west-2'))).toBe(true);
+    expect(samples.some((l) => l.includes('--detector-id d0123') && !l.includes('--region'))).toBe(true);
+    expect(r.stdout + r.stderr).toContain('footbag-production-guardduty-findings-usw2 delivered 1 finding(s) to its topic');
+  });
+
+  it('fails when us-west-2 has no GuardDuty detector, and still removes the probes', () => {
+    // Defect caught: a missing backup-region detector read as a quiet region.
+    const r = run(['--yes'], { noWestDetector: true });
+    expect(r.status).not.toBe(0);
+    expect(r.stdout + r.stderr).toMatch(/no GuardDuty detector in us-west-2/);
+    expect(calls()).toContain(`sqs delete-queue --queue-url ${WEST_QUEUE_URL} --region us-west-2`);
+  });
+
+  it('names a probe key left enabled for removal by hand, rather than claiming it is pending deletion', () => {
+    // Defect caught: the closing report saying the probe key is disabled and
+    // pending deletion when cleanup could not do either, so an enabled probe
+    // key is left in the account with nobody told.
+    const r = run(['--yes'], { kmsAliasFails: true, kmsCleanupFails: true, keyState: 'Enabled' });
+    expect(r.status).not.toBe(0);
+    const out = r.stdout + r.stderr;
+    expect(out).not.toMatch(/1234abcd-key is disabled and pending deletion/);
+    expect(out).toMatch(/1234abcd-key reads 'Enabled'[^\n]*by hand/);
+    expect(out).toContain('AccessDeniedException');
+    expect(calls()).toMatch(/kms describe-key --key-id 1234abcd-key/);
+  });
+
+  it('reports a probe key that reads pending deletion as left for AWS to remove', () => {
+    // Defect caught: the key-state read judging a healthy cleanup as failed.
+    const r = run(['--yes']);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout + r.stderr).toMatch(/1234abcd-key is disabled and pending deletion/);
+  });
+
+  it('tests the backup-protection pattern against an object-lock change, read-only, and fails a miss', () => {
+    // Defect caught: an object-lock change on a backup bucket matching nothing
+    // in the alarm's pattern, so removing the lock that keeps the history
+    // fires no alarm while every other trigger proves green.
+    const ok = run(['--yes']);
+    expect(ok.status, ok.stderr).toBe(0);
+    const lockTests = calls().split('\n').filter((l) => l.startsWith('logs test-metric-filter') && l.includes('PutBucketObjectLockConfiguration'));
+    expect(lockTests).toHaveLength(1);
+    expect(lockTests[0]).toContain('s3.amazonaws.com');
+    expect(calls()).toMatch(/logs describe-metric-filters --log-group-name \/footbag\/production\/cloudtrail --filter-name-prefix footbag-production-backup-protection-changed/);
+    const miss = run(['--yes'], { lockMatches: '0' });
+    expect(miss.status).not.toBe(0);
+    expect(miss.stdout + miss.stderr).toMatch(/backup-protection pattern matched 0 of one captured object-lock change/);
   });
 });
 

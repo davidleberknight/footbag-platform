@@ -57,3 +57,25 @@ describe.each(TREES)('%s archive cookie parameters', (tree) => {
     expect(redirect).toBe('var.enable_archive && !var.archive_require_signed_cookies ? 1 : 0');
   });
 });
+
+describe('production archive signed-cookie switch', () => {
+  it('refuses turning signed cookies off, so production keeps its only archive gate', () => {
+    // Defect caught: a production values file setting the switch off plans
+    // cleanly and publishes the whole archive to anyone who finds its
+    // hostname, because production has no login-redirect gate in front of it.
+    const tf = readFileSync(resolve(__dirname, '../../terraform/production/archive.tf'), 'utf8');
+    const start = tf.search(/^variable\s+"archive_require_signed_cookies"\s*\{/m);
+    expect(start).toBeGreaterThanOrEqual(0);
+    let depth = 0;
+    let end = tf.indexOf('{', start);
+    do {
+      if (tf[end] === '{') depth += 1;
+      else if (tf[end] === '}') depth -= 1;
+      end += 1;
+    } while (depth > 0 && end < tf.length);
+    const body = tf.slice(start, end);
+    const validation = body.match(/^\s*validation\s*\{([\s\S]*?)^\s*\}/m)?.[1];
+    expect(validation, 'no validation block on the production switch').toBeDefined();
+    expect(attr(validation!, 'condition')).toBe('var.archive_require_signed_cookies');
+  });
+});

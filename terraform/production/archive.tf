@@ -49,6 +49,11 @@ variable "archive_require_signed_cookies" {
   description = "Require CloudFront signed cookies on archive content. On, the trusted key group is the whole access control (the production design; stays on here). Off, the distribution serves archive content to anyone who reaches its unpublished hostname, and the platform's login-gated redirect route is the access gate instead: staging's platform and archive sit on two sibling cloudfront.net hosts that can never share a session cookie (cloudfront.net is a public suffix), so the edge gate is unenforceable from a staging login by design."
   type        = bool
   default     = true
+
+  validation {
+    condition     = var.archive_require_signed_cookies
+    error_message = "Production's archive is gated only by signed cookies; turning them off publishes the archive to anyone who finds its hostname."
+  }
 }
 
 variable "archive_platform_url" {

@@ -58,7 +58,10 @@ function awsStub(opts: {
   operatorArn?: string;
   chained?: Record<string, string>;
   keyRows?: string;
+  /** The key id the profile resolves to; null makes the read fail. */
+  inUse?: string | null;
 } = {}): string {
+  const inUse = opts.inUse === undefined ? 'AKIANEW' : opts.inUse;
   const operatorArn = opts.operatorArn ?? 'arn:aws:iam::111122223333:user/footbag-operator';
   const chained = opts.chained ?? {
     'footbag-staging-runtime':
@@ -89,6 +92,9 @@ function awsStub(opts: {
       `      *) echo "${operatorArn}";;`,
       '    esac;;',
       `  list-access-keys) printf '%b' "${keyRows}";;`,
+      inUse === null
+        ? '  export-credentials) echo "Unable to locate credentials" >&2; exit 255;;'
+        : `  export-credentials) echo '{"Version": 1, "AccessKeyId": "${inUse}", "SecretAccessKey": "stub"}';;`,
       '  update-access-key) exit 0;;',
       '  delete-access-key) exit 0;;',
       'esac',
@@ -208,6 +214,23 @@ describe('rotate-operator-key.sh — what a retirement must prove first', () => 
     expect(identityCalls.some((c) => c.includes('footbag-production-runtime'))).toBe(true);
   });
 
+  it('refuses to retire the very key the profile is using', () => {
+    // Defect caught: the operator retires the key their own profile still
+    // authenticates with, locking the workstation out of the account with the
+    // vaulted key as the only way back.
+    const r = run(['--profile', 'p', '--retire', 'AKIAOLD', '--yes'], { inUse: 'AKIAOLD' });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/install the replacement first/);
+    expect(calls().some((c) => c.includes('update-access-key'))).toBe(false);
+  });
+
+  it('refuses when the key the profile uses cannot be read, rather than assuming it is another', () => {
+    const r = run(['--profile', 'p', '--retire', 'AKIAOLD', '--yes'], { inUse: null });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/Unable to locate credentials/);
+    expect(calls().some((c) => c.includes('update-access-key'))).toBe(false);
+  });
+
   it('will not deactivate without a confirmation it has no terminal to take', () => {
     const r = run(['--profile', 'p', '--retire', 'AKIAOLD']);
     expect(r.status).toBe(1);
@@ -221,6 +244,8 @@ describe('rotate-operator-key.sh — what a retirement must prove first', () => 
     const update = calls().find((c) => c.includes('update-access-key'));
     expect(update).toContain('AKIAOLD');
     expect(update).toContain('Inactive');
+    // The key in use was read from the profile being rotated, not another one.
+    expect(calls()).toContain('configure export-credentials --profile p --format process');
   });
 });
 

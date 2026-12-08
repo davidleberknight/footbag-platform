@@ -83,6 +83,7 @@ writeFileSync(join(bin, 'terraform'), [
   `  *cloudfront_domain*) printf "%s" "${'$'}{STUB_CF-${CF}}" ;;`,
   `  *lightsail_static_ip*) printf "%s" "${IP}" ;;`,
   '  *origin_hostname*) printf "%s" "${STUB_ORIGIN-}" ;;',
+  '  *lightsail_instance_name*) printf "%s" "footbag-production-web-r1" ;;',
   '  *) echo "unexpected terraform call: $*" >&2; exit 1 ;;',
   'esac',
 ].join('\n'), { mode: 0o755 });
@@ -94,7 +95,35 @@ writeFileSync(join(bin, 'host-diag'), [
   'exit "${STUB_HOST_RC:-0}"',
 ].join('\n'), { mode: 0o755 });
 
-interface Opts { table?: Table; origin?: string; host?: string; hostRc?: number; cf?: string }
+// The stand-in aws CLI: the port-state read answers with the file the case
+// wrote, in the shape `lightsail get-instance-port-states --output json` gives,
+// or fails with the CLI's own error line.
+writeFileSync(join(bin, 'aws'), [
+  '#!/usr/bin/env bash',
+  'printf "aws %s\\n" "$*" >> "$STUB_CALLS"',
+  'if [[ "${STUB_AWS_RC:-0}" != 0 ]]; then',
+  '  echo "An error occurred (AccessDeniedException) when calling the GetInstancePortStates operation: denied" >&2',
+  '  exit "$STUB_AWS_RC"',
+  'fi',
+  'cat "$STUB_PORTS"',
+].join('\n'), { mode: 0o755 });
+
+interface Port { fromPort: number; toPort: number; protocol?: string; cidrs?: string[]; ipv6Cidrs?: string[] }
+// Production's firewall as the live read showed it: CloudFront's ranges on the
+// web ports, the operators' on SSH, and no IPv6 range on any port.
+const FIREWALL: Port[] = [
+  { fromPort: 80, toPort: 80, cidrs: ['130.176.0.0/18'], ipv6Cidrs: [] },
+  { fromPort: 443, toPort: 443, cidrs: ['130.176.0.0/18'], ipv6Cidrs: [] },
+  { fromPort: 22, toPort: 22, cidrs: ['198.51.100.7/32'], ipv6Cidrs: [] },
+];
+const portStates = (ports: Port[]) => JSON.stringify({
+  portStates: ports.map((p) => ({
+    fromPort: p.fromPort, toPort: p.toPort, protocol: p.protocol ?? 'tcp', state: 'open',
+    cidrs: p.cidrs ?? [], ipv6Cidrs: p.ipv6Cidrs ?? [], cidrListAliases: [],
+  })),
+});
+
+interface Opts { table?: Table; origin?: string; host?: string; hostRc?: number; cf?: string; ports?: Port[]; awsRc?: number }
 
 function run(args: string[], o: Opts = {}) {
   const table = join(dir, 'table.txt');
@@ -103,6 +132,8 @@ function run(args: string[], o: Opts = {}) {
   writeFileSync(table, Object.entries(o.table ?? FENCED).map(([u, v]) => `${u} ${v}`).join('\n') + '\n');
   writeFileSync(hostOut, `${o.host ?? HOST_OK}\n`);
   writeFileSync(calls, '');
+  const ports = join(dir, 'ports.json');
+  writeFileSync(ports, portStates(o.ports ?? FIREWALL));
   const res = spawnSync('bash', [SCRIPT, ...args], {
     cwd: REPO_ROOT,
     encoding: 'utf-8',
@@ -112,6 +143,9 @@ function run(args: string[], o: Opts = {}) {
       VERIFY_ORIGIN_FENCE_CURL_BIN: join(bin, 'curl'),
       VERIFY_ORIGIN_FENCE_HOST_DIAG: join(bin, 'host-diag'),
       TF_OUTPUT_BIN: join(bin, 'terraform'),
+      VERIFY_ORIGIN_FENCE_AWS_BIN: join(bin, 'aws'),
+      STUB_PORTS: ports,
+      STUB_AWS_RC: String(o.awsRc ?? 0),
       STUB_TABLE: table,
       STUB_HOST_OUT: hostOut,
       STUB_HOST_RC: String(o.hostRc ?? 0),
@@ -259,6 +293,7 @@ describe('the fence read', () => {
     expect(r.out).toMatch(/VERIFY_ORIGIN_FENCE_CURL_BIN replaces curl/);
     expect(r.out).toMatch(/VERIFY_ORIGIN_FENCE_HOST_DIAG replaces the host diagnostics/);
     expect(r.out).toMatch(/TF_OUTPUT_BIN replaces terraform/);
+    expect(r.out).toMatch(/VERIFY_ORIGIN_FENCE_AWS_BIN replaces the aws CLI/);
   });
 
   it('refuses an empty CloudFront name rather than reading a blank URL', () => {
@@ -267,5 +302,43 @@ describe('the fence read', () => {
     const r = run(prod, { cf: '' });
     expect(r.status, r.out).toBe(1);
     expect(r.out).toMatch(/cloudfront_domain is empty/);
+  });
+});
+
+describe('the firewall\'s web ports', () => {
+  // Defect caught: a firewall that admits an IPv6 range on a web port reads as
+  // a fenced origin, because every direct probe goes to the IPv4 address, so
+  // the host is reachable around CloudFront over IPv6 with the check passing.
+  it('fails when a web port admits an IPv6 range, and passes the same firewall without it', () => {
+    const open = run(prod, { ports: [FIREWALL[0], { ...FIREWALL[1], ipv6Cidrs: ['::/0'] }, FIREWALL[2]] });
+    expect(open.status, open.out).toBe(1);
+    expect(open.out).toMatch(/port 443 admits the IPv6 range ::\/0: the origin is reachable around CloudFront over IPv6/);
+    const closed = run(prod);
+    expect(closed.status, closed.out).toBe(0);
+    expect(closed.out).toMatch(/the firewall admits no IPv6 range on 80 or 443 of footbag-production-web-r1/);
+    expect(closed.calls).toMatch(/^aws lightsail get-instance-port-states .*--instance-name footbag-production-web-r1/m);
+  });
+
+  // Defect caught: an IPv6 range on a rule spanning the web ports, rather than
+  // naming one, missed because only exact port rules were read.
+  it('fails when a rule spanning a web port admits an IPv6 range', () => {
+    const r = run(prod, { ports: [...FIREWALL, { fromPort: 0, toPort: 65535, protocol: 'all', ipv6Cidrs: ['2001:db8::/32'] }] });
+    expect(r.status, r.out).toBe(1);
+    expect(r.out).toMatch(/port 80 admits the IPv6 range 2001:db8::\/32/);
+  });
+
+  // The SSH ports are the firewall check's to judge, not this one's: an IPv6
+  // range there does not read as an open origin.
+  it('leaves IPv6 ranges on ports other than 80 and 443 to the firewall check', () => {
+    const r = run(prod, { ports: [FIREWALL[0], FIREWALL[1], { ...FIREWALL[2], ipv6Cidrs: ['2001:db8::1/128'] }] });
+    expect(r.status, r.out).toBe(0);
+  });
+
+  // Defect caught: a port read that failed counted as a firewall with no IPv6
+  // range, so a denied or broken read reads as a fenced origin.
+  it('fails when the port states cannot be read, carrying the tool\'s message', () => {
+    const r = run(prod, { awsRc: 255 });
+    expect(r.status, r.out).toBe(1);
+    expect(r.out).toMatch(/the port-state read of footbag-production-web-r1 failed: .*AccessDeniedException/);
   });
 });

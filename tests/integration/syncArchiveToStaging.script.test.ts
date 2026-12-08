@@ -71,6 +71,12 @@ interface RunOpts {
   stagingBucket?: string;
   /** The stand-in edge proof exits with this status. */
   edgeStatus?: number;
+  /** `cloudfront wait invalidation-completed` exits with this status. */
+  invalidationWaitStatus?: number;
+  /** `cloudfront create-invalidation` fails. */
+  invalidationFails?: boolean;
+  /** Production's listing, in place of the published one. */
+  prodListing?: string[];
   env?: Record<string, string>;
 }
 
@@ -83,8 +89,10 @@ function run(args: string[], opts: RunOpts = {}) {
 
   const calls = path.join(dir, 'aws-calls.log');
   const edgeCalls = path.join(dir, 'edge-calls.log');
+  // Both stand-ins also append here, so a case can read which one ran first.
+  const order = path.join(dir, 'order.log');
   const stagingBucket = opts.stagingBucket ?? STAGING;
-  fs.writeFileSync(path.join(dir, `ls-${PROD}`), PROD_LISTING.map((l) => `${l}\n`).join(''));
+  fs.writeFileSync(path.join(dir, `ls-${PROD}`), (opts.prodListing ?? PROD_LISTING).map((l) => `${l}\n`).join(''));
   if (stagingBucket !== PROD) {
     fs.writeFileSync(path.join(dir, `ls-${stagingBucket}`), STAGING_LISTING.map((l) => `${l}\n`).join(''));
   }
@@ -94,6 +102,7 @@ function run(args: string[], opts: RunOpts = {}) {
   writeExec(aws, [
     '#!/usr/bin/env bash',
     'printf "%s\\n" "$*" >> "$STUB_AWS_CALLS"',
+    'printf "aws %s\\n" "$*" >> "$STUB_ORDER"',
     `D=${JSON.stringify(dir)}`,
     'case "$1 $2" in',
     '  "s3api head-object") grep -Fxq "$4/$6" "$D/missing" && { echo "An error occurred (404) when calling the HeadObject operation: Not Found" >&2; exit 254; }; exit 0 ;;',
@@ -107,7 +116,11 @@ function run(args: string[], opts: RunOpts = {}) {
         + (opts.syncFails
           ? ' echo "copy failed: s3://$src/members/page.html to s3://$dst/members/page.html An error occurred (AccessDenied) when calling the CopyObject operation: stub"; exit 1 ;;'
           : ' exit 0 ;;'),
-    '  "cloudfront create-invalidation") echo I-STUBINVALIDATION ;;',
+    opts.invalidationFails
+      ? '  "cloudfront create-invalidation") echo "An error occurred (AccessDenied) when calling the CreateInvalidation operation: stub" >&2; exit 254 ;;'
+      : '  "cloudfront create-invalidation") echo I-STUBINVALIDATION ;;',
+    `  "cloudfront wait") [[ "$3" == invalidation-completed ]] || exit 64; s=${opts.invalidationWaitStatus ?? 0}; ` +
+      '[[ $s == 0 ]] || echo "Waiter InvalidationCompleted failed: Max attempts exceeded" >&2; exit $s ;;',
     '  *) echo "unexpected aws invocation: $*" >&2; exit 64 ;;',
     'esac',
   ].join('\n'));
@@ -124,7 +137,7 @@ function run(args: string[], opts: RunOpts = {}) {
   ].join('\n'));
 
   const edge = path.join(dir, 'verify-edge');
-  writeExec(edge, `#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "$STUB_EDGE_CALLS"\nexit ${opts.edgeStatus ?? 0}\n`);
+  writeExec(edge, `#!/usr/bin/env bash\nprintf "%s\\n" "$*" >> "$STUB_EDGE_CALLS"\nprintf "edge %s\\n" "$*" >> "$STUB_ORDER"\nexit ${opts.edgeStatus ?? 0}\n`);
 
   const env: Record<string, string> = {
     ...(process.env as Record<string, string>),
@@ -135,6 +148,7 @@ function run(args: string[], opts: RunOpts = {}) {
     SYNC_ARCHIVE_EDGE_VERIFIER: edge,
     STUB_AWS_CALLS: calls,
     STUB_EDGE_CALLS: edgeCalls,
+    STUB_ORDER: order,
     FOOTBAG_CR_REPORT_TO: '',
     ...opts.env,
   };
@@ -158,6 +172,7 @@ function run(args: string[], opts: RunOpts = {}) {
     out,
     awsCalls: read(calls),
     edgeCalls: read(edgeCalls),
+    order: read(order),
     stagingListing: read(path.join(dir, `ls-${stagingBucket}`)),
     key,
   };
@@ -205,6 +220,15 @@ describe('sync-archive-to-staging.sh refuses before it copies anything', () => {
     const res = run(['--dry-run'], { stagingBucket: PROD });
     expect(res.status).toBe(1);
     expect(res.out).toContain('name the same archive bucket');
+    expect(syncs(res.awsCalls)).toEqual([]);
+  });
+
+  it('refuses a dry run when production lists no landing page row, though the landing page answers', () => {
+    // Defect caught: a listing that came back empty, or in a shape the parser
+    // does not read, taken for an empty production, so --delete empties staging.
+    const res = run(['--dry-run'], { prodListing: [] });
+    expect(res.status).toBe(1);
+    expect(res.out).toContain('nothing was copied');
     expect(syncs(res.awsCalls)).toEqual([]);
   });
 
@@ -262,6 +286,51 @@ describe.skipIf(!HAS_PTY_DRIVER)('sync-archive-to-staging.sh: an applied run, dr
     expect(res.edgeCalls).toEqual([`--target staging --signing-key ${res.key}`]);
     // Staging's own gate pages survived; production's never replaced them.
     expect(res.stagingListing.filter((l) => l.includes(' _gate/'))).toEqual(GATES);
+  });
+
+  it('refuses an applied run when production lists nothing, leaving staging as it was', () => {
+    const res = run([], { typed: 'APPLY\n', prodListing: [] });
+    expect(res.status).toBe(1);
+    expect(res.out).toContain('nothing was copied');
+    expect(syncs(res.awsCalls)).toEqual([]);
+    expect(res.stagingListing).toEqual(STAGING_LISTING);
+  });
+
+  it('refuses when production lists pages but no landing page row', () => {
+    // Defect caught: a count above zero taken as enough, so a truncated or
+    // mis-parsed listing without the landing page still replaces staging.
+    const res = run([], { typed: 'APPLY\n', prodListing: [...PROD_GATES, ls('members/page.html', 700)] });
+    expect(res.status).toBe(1);
+    expect(syncs(res.awsCalls)).toEqual([]);
+  });
+
+  it('waits for the invalidation to complete before the edge proof reads the edge', () => {
+    // Defect caught: an edge proof run while the invalidation is still in
+    // progress reads what staging served before, failing a good sync or passing
+    // on stale content.
+    const res = run([], { typed: 'APPLY\n' });
+    expect(res.status, res.out).toBe(0);
+    const waitAt = res.order.indexOf(
+      `aws cloudfront wait invalidation-completed --distribution-id ${STAGING_DIST} --id I-STUBINVALIDATION`,
+    );
+    const edgeAt = res.order.findIndex((l) => l.startsWith('edge '));
+    expect(waitAt, res.order.join('\n')).toBeGreaterThan(-1);
+    expect(edgeAt).toBeGreaterThan(waitAt);
+  });
+
+  it('fails without the edge proof when the invalidation does not complete, naming it', () => {
+    const res = run([], { typed: 'APPLY\n', invalidationWaitStatus: 255 });
+    expect(res.status).toBe(1);
+    expect(res.out).toContain('I-STUBINVALIDATION');
+    expect(res.out).toContain('Max attempts exceeded');
+    expect(res.edgeCalls).toEqual([]);
+  });
+
+  it('fails without the edge proof when the invalidation cannot be created', () => {
+    const res = run([], { typed: 'APPLY\n', invalidationFails: true });
+    expect(res.status).toBe(1);
+    expect(res.out).toContain('AccessDenied');
+    expect(res.edgeCalls).toEqual([]);
   });
 
   it('runs nothing when the operator types anything but APPLY', () => {

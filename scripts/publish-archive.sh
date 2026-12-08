@@ -78,7 +78,7 @@
 #      never uploaded from the tree nor removed as stale.
 #   5. One CloudFront invalidation of /*. Not optional: the edge TTL is a
 #      year, so a re-sync without an invalidation serves the old capture
-#      indefinitely.
+#      indefinitely. The run waits for it to complete before the edge proof.
 #   6. Edge verification, always: fetch the landing page through the
 #      distribution with a hand-signed CloudFront cookie (custom policy,
 #      wildcard resource) and expect 200, plus a random missing key
@@ -920,6 +920,15 @@ INVALIDATION_ID="$("$AWS_BIN" cloudfront create-invalidation --distribution-id "
   --paths "/*" --query 'Invalidation.Id' --output text "${AWS_ARGS[@]}")" \
   || cr_die "stopped at the invalidation: the bucket is published and verified, but the CDN may still serve the old copy. Safe to re-run."
 echo "Invalidation created: ${INVALIDATION_ID} (distribution ${DIST_ID})"
+
+# The edge proof reads through the cache, so it waits for the invalidation to
+# finish; run while it is in progress, it reads the capture served before.
+echo "Waiting for invalidation ${INVALIDATION_ID} to complete ..."
+if ! "$AWS_BIN" cloudfront wait invalidation-completed --distribution-id "$DIST_ID" \
+    --id "$INVALIDATION_ID" "${AWS_ARGS[@]}" > "${WORK_DIR}/wait.txt" 2>&1; then
+  echo "Once it completes, run scripts/verify-archive-edge.sh --target ${TARGET_ENV}." >&2
+  cr_die "invalidation ${INVALIDATION_ID} on distribution ${DIST_ID} did not report completed: $(grep -v '^[[:space:]]*$' "${WORK_DIR}/wait.txt" | tail -n 1 || [[ $? == 1 ]]). Wait again with: aws cloudfront wait invalidation-completed --distribution-id ${DIST_ID} --id ${INVALIDATION_ID}"
+fi
 
 # ---- 8. Edge verification ----------------------------------------------------
 #

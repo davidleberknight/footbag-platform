@@ -127,6 +127,8 @@ interface RunOpts {
   archiveSourceSequence?: string[];
   /** `s3 cp` fails with this message. */
   cpFails?: string;
+  /** `cloudfront wait invalidation-completed` exits with this status. */
+  invalidationWaitStatus?: number;
 }
 
 /** How the aws CLI reports a failed call on stderr. */
@@ -142,6 +144,8 @@ function runPublish(args: string[], opts: RunOpts = {}) {
   fs.mkdirSync(dir);
   const calls = path.join(dir, 'aws-calls.log');
   const edgeCalls = path.join(dir, 'edge-calls.log');
+  // Both stand-ins also append here, so a case can read which one ran first.
+  const order = path.join(dir, 'order.log');
   const listing = path.join(dir, 'listing.txt');
   fs.writeFileSync(listing, (opts.listing ?? []).map((l) => `${l}\n`).join(''));
 
@@ -149,6 +153,7 @@ function runPublish(args: string[], opts: RunOpts = {}) {
   writeExec(aws, [
     '#!/usr/bin/env bash',
     'printf "%s\\n" "$*" >> "$STUB_AWS_CALLS"',
+    'printf "aws %s\\n" "$*" >> "$STUB_ORDER"',
     'case "$1 $2" in',
     opts.firstListingFails
       ? `  "s3 ls") if [[ ! -e "${dir}/listed-once" ]]; then : > "${dir}/listed-once"; echo ${JSON.stringify(opts.firstListingFails)} >&2; exit 1; fi; cat "$STUB_LISTING" ;;`
@@ -177,6 +182,8 @@ function runPublish(args: string[], opts: RunOpts = {}) {
     opts.invalidationFails
       ? `  "cloudfront create-invalidation") echo ${JSON.stringify(opts.invalidationFails)} >&2; exit 254 ;;`
       : '  "cloudfront create-invalidation") echo I-STUBINVALIDATION ;;',
+    `  "cloudfront wait") [[ "$3" == invalidation-completed ]] || exit 64; s=${opts.invalidationWaitStatus ?? 0}; ` +
+      '[[ $s == 0 ]] || echo "Waiter InvalidationCompleted failed: Max attempts exceeded" >&2; exit $s ;;',
     '  *) echo "unexpected aws invocation: $*" >&2; exit 64 ;;',
     'esac',
   ].join('\n'));
@@ -197,7 +204,7 @@ function runPublish(args: string[], opts: RunOpts = {}) {
   writeExec(tree, '#!/usr/bin/env bash\necho "  PASS  no excluded surface survived"\n');
 
   const edge = path.join(dir, 'verify-edge');
-  writeExec(edge, ['#!/usr/bin/env bash', 'printf "%s\\n" "$*" >> "$STUB_EDGE_CALLS"', ...(opts.edgeBody ?? [])].join('\n') + '\n');
+  writeExec(edge, ['#!/usr/bin/env bash', 'printf "%s\\n" "$*" >> "$STUB_EDGE_CALLS"', 'printf "edge %s\\n" "$*" >> "$STUB_ORDER"', ...(opts.edgeBody ?? [])].join('\n') + '\n');
 
   const env: Record<string, string> = {
     ...(process.env as Record<string, string>),
@@ -208,6 +215,7 @@ function runPublish(args: string[], opts: RunOpts = {}) {
     PUBLISH_ARCHIVE_EDGE_VERIFIER: edge,
     STUB_AWS_CALLS: calls,
     STUB_EDGE_CALLS: edgeCalls,
+    STUB_ORDER: order,
     STUB_LISTING: listing,
     ...opts.env,
   };
@@ -216,7 +224,7 @@ function runPublish(args: string[], opts: RunOpts = {}) {
   const [command, full] = opts.noTerminal ? ['setsid', ['--wait', 'bash', ...argv]] : ['bash', argv];
   const res = spawnSync(command, full, { cwd: REPO_ROOT, env, encoding: 'utf-8', ...SPAWN_GUARD });
   const read = (f: string) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split('\n').filter(Boolean) : []);
-  return { ...res, awsCalls: read(calls), edgeCalls: read(edgeCalls), uploadedIdentity: read(path.join(dir, 'uploaded-identity.txt')) };
+  return { ...res, awsCalls: read(calls), edgeCalls: read(edgeCalls), order: read(order), uploadedIdentity: read(path.join(dir, 'uploaded-identity.txt')) };
 }
 
 /**
@@ -711,6 +719,27 @@ describe('publish-archive.sh: every problem the run met is in its closing report
     });
     expect(res.status).toBe(1);
     expect(listed(res.stderr, 'Errors')).toMatch(/stopped at the invalidation: .*Safe to re-run/);
+    expect(res.edgeCalls).toEqual([]);
+  });
+
+  it('waits for the invalidation to complete before the edge proof reads the edge', () => {
+    // Defect caught: an edge proof run while the invalidation is still in
+    // progress reads the capture the edge served before, failing a good publish
+    // or passing on stale content.
+    const res = runPublish(['--target', 'staging'], { listing: HEALTHY });
+    expect(res.status, res.stderr).toBe(0);
+    const waitAt = res.order.indexOf(
+      'aws cloudfront wait invalidation-completed --distribution-id EDISTRIBUTIONSTUB --id I-STUBINVALIDATION',
+    );
+    const edgeAt = res.order.findIndex((l) => l.startsWith('edge '));
+    expect(waitAt, res.order.join('\n')).toBeGreaterThan(-1);
+    expect(edgeAt).toBeGreaterThan(waitAt);
+  });
+
+  it('stops when the invalidation does not complete, naming it, and skips the edge proof', () => {
+    const res = runPublish(['--target', 'staging'], { listing: HEALTHY, invalidationWaitStatus: 255 });
+    expect(res.status).toBe(1);
+    expect(listed(res.stderr, 'Errors')).toMatch(/I-STUBINVALIDATION.*Max attempts exceeded/);
     expect(res.edgeCalls).toEqual([]);
   });
 

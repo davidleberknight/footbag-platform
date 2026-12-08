@@ -132,6 +132,30 @@ describe('a current snapshot', () => {
   });
 });
 
+describe('an add-on switched off after its last snapshot', () => {
+  it('fails a recent snapshot when the AutoSnapshot add-on no longer reads Enabled', () => {
+    // Defect caught: the add-on switched off an hour after its last snapshot
+    // passes for a whole day, so the operator learns the host stopped being
+    // snapshotted only when the age limit runs out.
+    const r = run('production', [['2026-10-06T15:00:00+00:00', 'Success']], {
+      createdAt: '2026-01-01T09:00:00+00:00',
+      addOn: 'Disabled',
+    });
+    expect(r.status, r.out).toBe(1);
+    expect(r.calls).toContain('aws lightsail get-instance');
+    expect(r.out).toMatch(/23 hours old/);
+    expect(r.out).toMatch(/AutoSnapshot add-on reads 'Disabled', not Enabled/);
+    expect(r.out).not.toContain('host snapshots current on production');
+  });
+
+  it('fails a recent snapshot when the add-on cannot be read', () => {
+    // Defect caught: a failed read standing in for an add-on that is on.
+    const r = run('production', [['2026-10-06T15:00:00+00:00', 'Success']], { fails: 'AccessDeniedException: denied' });
+    expect(r.status, r.out).toBe(1);
+    expect(r.out).toContain('AccessDeniedException: denied');
+  });
+});
+
 describe('a stopped snapshot', () => {
   it('fails once the newest successful snapshot is older than a day plus grace', () => {
     // An operator restoring the host would find only a two-day-old snapshot.

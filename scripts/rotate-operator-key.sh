@@ -217,6 +217,25 @@ times."
       echo "       so nothing has been retired." >&2
       exit 1
     fi
+    # The identity checks above pass on the old key as well as the new one, so
+    # the key the profile actually resolves to is read and compared: retiring
+    # the one in use locks this workstation out. Piped straight into jq so the
+    # secret half of the credential is never held in a shell variable; the
+    # CLI's own error reaches the terminal unredirected.
+    in_use_key=""
+    if ! in_use_key="$("$AWS_BIN" configure export-credentials --profile "$PROFILE" --format process \
+        | jq -r '.AccessKeyId // empty')" || [[ -z "$in_use_key" ]]; then
+      echo "ERROR: could not read which access key profile '${PROFILE}' uses, so" >&2
+      echo "       ${OLD_KEY} cannot be shown not to be it. Nothing retired." >&2
+      exit 1
+    fi
+    if [[ "$in_use_key" == "$OLD_KEY" ]]; then
+      echo "ERROR: profile '${PROFILE}' is still using ${OLD_KEY}, the key to retire:" >&2
+      echo "       install the replacement first; the vaulted key is the way back." >&2
+      echo "       Nothing retired." >&2
+      exit 1
+    fi
+    echo "Profile '${PROFILE}' uses ${in_use_key}, not the key being retired."
     echo ""
     echo "Deactivating ${OLD_KEY} on ${USER_NAME}. Reversible: a deactivated key"
     echo "can be switched back on if something turns out to have depended on it."

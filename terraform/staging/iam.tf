@@ -96,6 +96,13 @@ resource "aws_iam_role_policy" "app_ssm_read" {
   })
 }
 
+# PARITY NOTE, a deliberate divergence. Production's copy of this policy also
+# lets its host write the copy of production for staging under staging-copy/;
+# staging makes no copy of itself for anyone, so the statement exists on
+# production only. It is proved on production before any DNS change by the
+# first scripts/copy-production-db.sh --to-staging run, whose upload and
+# read-back fail with AccessDenied without it.
+# Parity: production only: Sid WriteStagingCopy
 resource "aws_iam_role_policy" "app_s3_snapshots" {
   name = "s3-snapshots"
   role = aws_iam_role.app_runtime.id
@@ -106,7 +113,9 @@ resource "aws_iam_role_policy" "app_s3_snapshots" {
       {
         # Put, get and list, and deliberately not delete, matching production: the
         # backup script uses get and list for generation promotion, and expiry
-        # belongs entirely to the bucket's lifecycle rules.
+        # belongs entirely to the bucket's lifecycle rules. Objects only under
+        # the three generations the backup writes, the prefixes the lifecycle
+        # and replication rules govern.
         Sid    = "WriteSnapshots"
         Effect = "Allow"
         Action = [
@@ -116,7 +125,9 @@ resource "aws_iam_role_policy" "app_s3_snapshots" {
         ]
         Resource = [
           aws_s3_bucket.snapshots.arn,
-          "${aws_s3_bucket.snapshots.arn}/*"
+          "${aws_s3_bucket.snapshots.arn}/routine/*",
+          "${aws_s3_bucket.snapshots.arn}/hourly/*",
+          "${aws_s3_bucket.snapshots.arn}/daily/*"
         ]
       },
       {

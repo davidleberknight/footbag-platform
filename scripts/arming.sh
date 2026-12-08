@@ -70,6 +70,12 @@
 #     the Dashboard, and the run reads from Stripe that it is disabled (the
 #     endpoint script's --expect-disabled read) before anything local changes.
 #
+#   Arming payments reads the same endpoint the other way: with --profile, the
+#     endpoint script's plain --verify must find exactly one enabled, correct
+#     endpoint, so a host is never armed behind the endpoint a disarm left
+#     disabled. Without --profile the operator attests to it with the
+#     credentials.
+#
 #   url_screening, going armed: the Safe Browsing key must already be a real
 #     value in this environment's Parameter Store. This is the one precondition
 #     the script can settle itself rather than asking, so it does: it classifies
@@ -113,7 +119,10 @@
 # lever's job, done deliberately. Before launch nothing here changes.
 #
 # Steps (referenced by --from-step, so a failure part-way is resumable):
-#   1  the provider-side precondition for this switch and direction
+#   1  the provider-side precondition for this switch and direction. Its reads
+#      (the Stripe credentials and endpoint, the SES readiness items, the
+#      screening key) run on every resume point; only its attestations and
+#      confirmations are skipped by a resume past it
 #   2  rewrite the arming flag in the environment tfvars
 #   3  terraform apply
 #   4  after launch, when disarming payments: set and read back the payments
@@ -717,6 +726,35 @@ classify_secret_param() {
   esac
 }
 
+# Which Stripe endpoint this environment uses: the mode of the key it holds,
+# read from the key's prefix, so a test-mode stage is never told to read the
+# live endpoint. Leaves ENDPOINT_MODE empty when it cannot be read, which
+# includes every run without --profile.
+read_endpoint_mode() {
+  ENDPOINT_MODE=""
+  [[ -n "$AWS_PROFILE_ARG" ]] || return 0
+  local stored_key
+  stored_key="$(aws ssm get-parameter --name "/footbag/$TARGET/secrets/stripe_secret_key" --with-decryption \
+    --query 'Parameter.Value' --output text --profile "$AWS_PROFILE_ARG" 2>/dev/null || true)"
+  case "$stored_key" in
+    rk_live_*|sk_live_*) ENDPOINT_MODE="live" ;;
+    rk_test_*|sk_test_*) ENDPOINT_MODE="test" ;;
+  esac
+  stored_key=""
+}
+
+# Stripe's view of this environment's endpoint, read by the endpoint script
+# itself, which asks for the key at the terminal. Plain --verify passes only on
+# exactly one enabled endpoint with the right events; the caller adds
+# --expect-disabled for a disarm.
+# Test seam (CI only): ARMING_ENDPOINT_CHECK_BIN replaces the endpoint script.
+run_endpoint_check() {
+  local endpoint_check="${ARMING_ENDPOINT_CHECK_BIN:-${REPO_ROOT}/scripts/create-stripe-endpoint.sh}"
+  [[ -n "${ARMING_ENDPOINT_CHECK_BIN:-}" ]] \
+    && echo "SYNTHETIC: ARMING_ENDPOINT_CHECK_BIN='${ARMING_ENDPOINT_CHECK_BIN}' -- this read proves nothing about Stripe." >&2
+  bash "$endpoint_check" --target "$TARGET" --mode "$ENDPOINT_MODE" --verify "$@"
+}
+
 echo "== $SWITCH arming: $TARGET -> $STATE =="
 echo ""
 echo "tfvars: $TFVARS_PATH"
@@ -736,6 +774,8 @@ if (( DRY_RUN )); then
       echo "     armed production REFUSES TO BOOT unless the payment adapter is live"
       echo "     with a webhook secret present, so arming before activation has"
       echo "     finished takes production down instead of turning payments on."
+      echo "     Then, with --profile, read from Stripe that this environment's webhook"
+      echo "     endpoint is ENABLED; without --profile, both are attested."
       ;;
     ses-readiness)
       echo "  1. Read the two SES values that live in the host env file, REFUSE if the"
@@ -942,7 +982,11 @@ if (( FROM_STEP <= 1 )) && [[ "$PRECONDITION" == "inert" ]]; then
   echo ""
 fi
 
-if (( FROM_STEP <= 1 )) && [[ "$PRECONDITION" == "ses-readiness" ]]; then
+# The read-only checks below run on every resume point, not only from step 1:
+# a resume past them is how an operator gets back on track after a failure, and
+# nothing that failed since makes them true. Only the prompts that ask the
+# operator to attest or confirm are step 1's alone.
+if [[ "$PRECONDITION" == "ses-readiness" ]]; then
   echo "-- step 1: SES readiness --"
   echo ""
   read_host_ses_values
@@ -1089,15 +1133,17 @@ if (( FROM_STEP <= 1 )) && [[ "$PRECONDITION" == "ses-readiness" ]]; then
   [[ "$SES_DMARC_PRESENT" == yes ]] \
     || ses_refuse "_dmarc.${SES_SENDER_DOMAIN} serves no DMARC record."
 
-  tty_discard_pending
-  echo "Everything above was read just now, from the host, from AWS or from DNS."
-  printf "Type 'APPLY' to arm email: "
-  read -r TYPED
-  if [[ "$TYPED" != "APPLY" ]]; then
-    echo "Aborted: nothing has been changed. Email stays dark, which is the safe" >&2
-    echo "state: the check-email page keeps rendering the verification link on" >&2
-    echo "screen, so registration still works end to end." >&2
-    exit 1
+  if (( FROM_STEP <= 1 )); then
+    tty_discard_pending
+    echo "Everything above was read just now, from the host, from AWS or from DNS."
+    printf "Type 'APPLY' to arm email: "
+    read -r TYPED
+    if [[ "$TYPED" != "APPLY" ]]; then
+      echo "Aborted: nothing has been changed. Email stays dark, which is the safe" >&2
+      echo "state: the check-email page keeps rendering the verification link on" >&2
+      echo "screen, so registration still works end to end." >&2
+      exit 1
+    fi
   fi
   echo ""
 fi
@@ -1125,8 +1171,10 @@ if (( FROM_STEP <= 1 )) && [[ "$PRECONDITION" == "outbox-drained" ]]; then
   echo ""
 fi
 
-if (( FROM_STEP <= 1 )) && [[ "$PRECONDITION" == "payments-readiness" ]]; then
-  echo "-- step 1: Stripe credentials --"
+# Without --profile nothing here can be read, so the step is an attestation and
+# is step 1's alone; with one, it is a read and runs on every resume point.
+if [[ "$PRECONDITION" == "payments-readiness" ]] && { (( FROM_STEP <= 1 )) || [[ -n "$AWS_PROFILE_ARG" ]]; }; then
+  echo "-- step 1: Stripe credentials and webhook endpoint --"
   echo ""
   echo "Arming payments makes the deploy derive PAYMENT_ADAPTER=live. A production"
   echo "host refuses to boot with the live adapter unless the Stripe webhook secret"
@@ -1134,15 +1182,22 @@ if (( FROM_STEP <= 1 )) && [[ "$PRECONDITION" == "payments-readiness" ]]; then
   echo "on: it takes the site down, and getting back up means editing the values"
   echo "file, applying, and deploying again while it stays down."
   echo ""
+  echo "This environment's webhook endpoint must also be enabled in Stripe. A disarm"
+  echo "leaves it disabled, and an armed host behind a disabled endpoint takes money"
+  echo "while every payout and refund event goes undelivered. Re-enable it in the"
+  echo "Stripe Dashboard, or with scripts/create-stripe-endpoint.sh --target $TARGET"
+  echo "--mode <live|test> --verify --repair."
+  echo ""
   if [[ -z "$AWS_PROFILE_ARG" ]]; then
-    echo "No --profile was given, so this cannot be checked from here. Re-run with"
-    echo "--profile to have it checked, or attest to it."
+    echo "No --profile was given, so neither can be checked from here. Re-run with"
+    echo "--profile to have both checked, or attest to them."
     echo ""
     tty_discard_pending
-    printf "Type 'APPLY' only if activation has already run: "
+    printf "Type 'APPLY' only if activation has already run and the webhook endpoint is enabled: "
     read -r TYPED
     if [[ "$TYPED" != "APPLY" ]]; then
-      echo "Aborted: nothing has been changed. Run scripts/activate-payments.sh first." >&2
+      echo "Aborted: nothing has been changed. Run scripts/activate-payments.sh first," >&2
+      echo "and enable the webhook endpoint." >&2
       exit 1
     fi
   else
@@ -1160,11 +1215,21 @@ if (( FROM_STEP <= 1 )) && [[ "$PRECONDITION" == "payments-readiness" ]]; then
       exit 1
     fi
     echo "  Both parameters hold real values."
+    echo ""
+    read_endpoint_mode
+    if [[ -z "$ENDPOINT_MODE" ]]; then
+      echo "REFUSING: the stored Stripe key has no live or test prefix, so which endpoint to read is not known. Nothing has been changed." >&2
+      exit 1
+    fi
+    if ! run_endpoint_check; then
+      echo "REFUSING: Stripe did not read exactly one enabled, correct ${ENDPOINT_MODE} endpoint for this environment; the read's own report above says why. A disabled endpoint must be re-enabled first, in the Stripe Dashboard or with scripts/create-stripe-endpoint.sh --target $TARGET --mode ${ENDPOINT_MODE} --verify --repair. Nothing has been changed." >&2
+      exit 1
+    fi
   fi
   echo ""
 fi
 
-if (( FROM_STEP <= 1 )) && [[ "$PRECONDITION" == "screening-key" ]]; then
+if [[ "$PRECONDITION" == "screening-key" ]]; then
   echo "-- step 1: URL screening key --"
   echo ""
   echo "Arming screening makes the deploy derive SAFE_BROWSING_ADAPTER=live, and the"
@@ -1208,53 +1273,38 @@ if (( FROM_STEP <= 1 )) && [[ "$PRECONDITION" == "screening-exposure" ]]; then
   echo ""
 fi
 
-if (( FROM_STEP <= 1 )) && [[ "$PRECONDITION" == "stripe-endpoint" ]]; then
+if [[ "$PRECONDITION" == "stripe-endpoint" ]]; then
   echo "-- step 1: Stripe webhook endpoint --"
   echo ""
-  # Which endpoint: the mode of the key the environment holds, read from its
-  # prefix, so a test-mode stage is never told to disable the live endpoint.
-  ENDPOINT_MODE=""
-  if [[ -n "$AWS_PROFILE_ARG" ]]; then
-    stored_key="$(aws ssm get-parameter --name "/footbag/$TARGET/secrets/stripe_secret_key" --with-decryption \
-      --query 'Parameter.Value' --output text --profile "$AWS_PROFILE_ARG" 2>/dev/null || true)"
-    case "$stored_key" in
-      rk_live_*|sk_live_*) ENDPOINT_MODE="live" ;;
-      rk_test_*|sk_test_*) ENDPOINT_MODE="test" ;;
-    esac
-    stored_key=""
-  fi
+  read_endpoint_mode
   if [[ -z "$ENDPOINT_MODE" ]]; then
     echo "REFUSING: the mode of this environment's Stripe key could not be read (${AWS_PROFILE_ARG:+the stored key has no live or test prefix}${AWS_PROFILE_ARG:-no --profile}), so which endpoint to read is not known. Nothing has been changed." >&2
     exit 1
   fi
-  echo "Disable this environment's ${ENDPOINT_MODE} webhook endpoint in the Stripe Dashboard"
-  echo "before this host goes dark (Developers > Webhooks > the endpoint > Disable). Its"
-  echo "path is $WEBHOOK_PATH on this environment's public base URL."
-  echo ""
-  echo "A dark host verifies signatures against the stub secret, so every live"
-  echo "delivery fails with 400. Stripe retries for days and then disables the"
-  echo "endpoint itself — typically right when the payout events arrive."
-  echo ""
-  if (( POST_LAUNCH_PAUSE )); then
-    echo "Production is live, so payments will also be PAUSED by this run, before the"
-    echo "deploy: a dark host's stub checkout records a purchase without taking money,"
-    echo "so new purchases and donations are refused instead. Webhooks keep processing."
-    echo "Re-arming does not clear the pause; scripts/payments-pause.sh --resume does."
+  if (( FROM_STEP <= 1 )); then
+    echo "Disable this environment's ${ENDPOINT_MODE} webhook endpoint in the Stripe Dashboard"
+    echo "before this host goes dark (Developers > Webhooks > the endpoint > Disable). Its"
+    echo "path is $WEBHOOK_PATH on this environment's public base URL."
+    echo ""
+    echo "A dark host verifies signatures against the stub secret, so every live"
+    echo "delivery fails with 400. Stripe retries for days and then disables the"
+    echo "endpoint itself — typically right when the payout events arrive."
+    echo ""
+    if (( POST_LAUNCH_PAUSE )); then
+      echo "Production is live, so payments will also be PAUSED by this run, before the"
+      echo "deploy: a dark host's stub checkout records a purchase without taking money,"
+      echo "so new purchases and donations are refused instead. Webhooks keep processing."
+      echo "Re-arming does not clear the pause; scripts/payments-pause.sh --resume does."
+      echo ""
+    fi
+    tty_discard_pending
+    printf "Press Enter once it is disabled; this run then reads it from Stripe."
+    read -r _ || true
     echo ""
   fi
-  tty_discard_pending
-  printf "Press Enter once it is disabled; this run then reads it from Stripe."
-  read -r _ || true
-  echo ""
-  # The read is the endpoint script's own, which asks for the key at the
-  # terminal and passes only when Stripe lists this environment's endpoint
-  # disabled and none at its address enabled.
-  # Test seam (CI only): ARMING_ENDPOINT_CHECK_BIN replaces the endpoint script.
-  endpoint_check="${ARMING_ENDPOINT_CHECK_BIN:-$(dirname "${BASH_SOURCE[0]}")/create-stripe-endpoint.sh}"
-  [[ -n "${ARMING_ENDPOINT_CHECK_BIN:-}" ]] \
-    && echo "SYNTHETIC: ARMING_ENDPOINT_CHECK_BIN='${ARMING_ENDPOINT_CHECK_BIN}' -- this read proves nothing about Stripe." >&2
-  if ! bash "$endpoint_check" --target "$TARGET" \
-      --mode "$ENDPOINT_MODE" --verify --expect-disabled; then
+  # Passes only when Stripe lists this environment's endpoint disabled and none
+  # at its address enabled.
+  if ! run_endpoint_check --expect-disabled; then
     echo "REFUSING: Stripe did not read this environment's ${ENDPOINT_MODE} endpoint as disabled; the read's own report above says why. Nothing has been changed." >&2
     exit 1
   fi

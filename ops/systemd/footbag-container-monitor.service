@@ -2,9 +2,8 @@
 # /etc/systemd/system/footbag-container-monitor.service
 #
 # One-shot per-container health reading; scheduled by
-# footbag-container-monitor.timer. Installed by
-# scripts/install-container-monitor.sh, which also checks that the CloudWatch
-# agent is listening for its readings.
+# footbag-container-monitor.timer. Both deploys copy this unit and its timer onto
+# the host and enable the timer.
 # =============================================================================
 
 [Unit]
@@ -16,14 +15,19 @@ Wants=docker.service
 [Service]
 Type=oneshot
 WorkingDirectory=/srv/footbag
-ExecStart=/usr/bin/env bash scripts/container-monitor.sh
 
-# Then the crash-loop breaker, which counts the failures the reading just
-# recorded over its window and stops a container that keeps crashing after it
-# has started: the whole site for web or nginx, that container alone for the
+# The reading, then the crash-loop breaker, which counts the failures the reading
+# just recorded over its window and stops a container that keeps crashing after
+# it has started: the whole site for web or nginx, that container alone for the
 # worker or the image processor. It stops footbag.service without waiting, so
 # this run never blocks on the stack's stop and final backup.
-ExecStart=/usr/bin/env bash scripts/crash-loop-breaker.sh --check
+#
+# Both run in one command because systemd skips every later command of a oneshot
+# unit once one fails: as two lines, a reading that errored would leave the
+# breaker unrun for as long as the error lasted. The breaker runs whatever the
+# reading's result, and the command exits with the first failure, so the unit
+# still fails when the reading does and a deploy judging its result sees it.
+ExecStart=/usr/bin/env bash -c 'rc=0; bash scripts/container-monitor.sh || rc=$$?; bash scripts/crash-loop-breaker.sh --check || { b=$$?; (( rc )) || rc=$$b; }; exit $$rc'
 
 # Its state lives in a directory systemd creates and owns for it: the moment its
 # last run read Docker's events up to, the failures inside the breaker's window,

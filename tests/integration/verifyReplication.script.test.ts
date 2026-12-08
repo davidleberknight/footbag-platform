@@ -385,10 +385,20 @@ describe('verifying replication', () => {
       expect(res.status, state).toBe(1);
       expect(res.stderr, state).toContain(`footbag-production-snapshots-hourly-replication-stopped ${message}`);
     }
-    // A fresh alarm with no data yet is not a failure.
+  });
+
+  it('reads an alarm that has never evaluated as not proved, and an OK alarm as passing', () => {
+    // Defect caught: an alarm that has never evaluated, which treats missing
+    // data as breaching and so has proved nothing, read as healthy, so a
+    // replication rule that never ran passes the check.
+    const { buckets, present } = healthyProduction();
     const fresh = run('production', buckets, present, ARCHIVE_OUTPUT, LOCKED, 'INSUFFICIENT_DATA');
-    expect(fresh.status, fresh.stderr).toBe(0);
-    expect(fresh.stdout).toContain('state INSUFFICIENT_DATA');
+    expect(fresh.status, fresh.stderr).toBe(3);
+    expect(fresh.stdout + fresh.stderr).toMatch(/INSUFFICIENT_DATA/);
+    expect(fresh.stdout + fresh.stderr).toMatch(/not proved; rerun once the alarm has evaluated/);
+    expect(fresh.stdout).not.toContain('== replication proven');
+    const ok = run('production', buckets, present, ARCHIVE_OUTPUT, LOCKED, 'OK');
+    expect(ok.status, ok.stderr).toBe(0);
   });
 
   it('fails a database copy that carries no lock, or one ending under 60 days ahead', () => {

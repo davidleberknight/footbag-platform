@@ -122,12 +122,18 @@ if ! command -v sqlite3 >/dev/null 2>&1; then
   exit 1
 fi
 
+# An absent env file is a host with no marker line. One that exists but cannot be
+# read is "unreadable", never "reversed": reversed is the state in which the
+# database-replacing rebuild deploy is armed, so a failed read must not report it.
 read_env_marker() {
-  if [[ -f "$MARKER_ENV_PATH" ]] && grep -qxF 'FOOTBAG_CUTOVER_COMPLETE=1' "$MARKER_ENV_PATH"; then
-    echo "complete"
-  else
-    echo "reversed"
-  fi
+  [[ -f "$MARKER_ENV_PATH" ]] || { echo "reversed"; return; }
+  local status=0
+  grep -qxF 'FOOTBAG_CUTOVER_COMPLETE=1' "$MARKER_ENV_PATH" || status=$?
+  case "$status" in
+    0) echo "complete" ;;
+    1) echo "reversed" ;;
+    *) echo "unreadable" ;;
+  esac
 }
 
 read_db_marker() {
@@ -204,7 +210,7 @@ echo "  env file  $MARKER_ENV_PATH"
 echo "    FOOTBAG_CUTOVER_COMPLETE: $ENV_STATE"
 echo "  database  $MARKER_DB_PATH"
 echo "    post_cutover:             $DB_STATE"
-if [[ "$ENV_STATE" != "$DB_STATE" && "$DB_STATE" != "no-database" && "$DB_STATE" != "unreadable" ]]; then
+if [[ "$ENV_STATE" != "$DB_STATE" && "$ENV_STATE" != "unreadable" && "$DB_STATE" != "no-database" && "$DB_STATE" != "unreadable" ]]; then
   echo "  WARNING: the two disagree. The destructive rebuild deploy refuses in this"
   echo "           state. Run --set complete or --set reversed to bring them together."
 fi
@@ -219,6 +225,12 @@ if [[ "$DB_STATE" == "unreadable" ]]; then
   echo "ERROR: $MARKER_DB_PATH is present but unreadable, so its marker cannot be" >&2
   echo "       moved. Repair or replace the database first; moving only the env" >&2
   echo "       file would leave the two disagreeing." >&2
+  exit 1
+fi
+if [[ "$ENV_STATE" == "unreadable" ]]; then
+  echo "ERROR: $MARKER_ENV_PATH exists but cannot be read, so its marker line cannot" >&2
+  echo "       be moved without risking the file's other lines. Repair its" >&2
+  echo "       permissions first. Neither marker was moved." >&2
   exit 1
 fi
 if [[ "$DB_STATE" == "no-database" ]]; then
@@ -308,16 +320,32 @@ sqlite3 "$MARKER_DB_PATH" "
 echo "    database:  appended post_cutover = '$DB_VALUE'"
 
 if [[ "$TARGET" == "complete" ]]; then
-  if ! grep -qxF 'FOOTBAG_CUTOVER_COMPLETE=1' "$MARKER_ENV_PATH" 2>/dev/null; then
+  if [[ "$(read_env_marker)" != "complete" ]]; then
     printf 'FOOTBAG_CUTOVER_COMPLETE=1\n' >> "$MARKER_ENV_PATH"
   fi
   echo "    env file:  FOOTBAG_CUTOVER_COMPLETE=1 present"
 else
   if [[ -f "$MARKER_ENV_PATH" ]]; then
-    MARKER_TMP="$(mktemp)"
-    grep -vxF 'FOOTBAG_CUTOVER_COMPLETE=1' "$MARKER_ENV_PATH" > "$MARKER_TMP" || true
-    cat "$MARKER_TMP" > "$MARKER_ENV_PATH"
-    rm -f "$MARKER_TMP"
+    # Every service on the host starts from this file, so it is never truncated
+    # in place: the filtered copy is written beside the file it replaces, given
+    # that file's mode (and owner, where this run may set it), and renamed over
+    # it, so a failure at any point leaves the original whole. grep exits 1 when
+    # the marker was the only line, which is a legitimate empty result; any
+    # other failure is a read error and stops the run.
+    MARKER_REAL="$(readlink -f "$MARKER_ENV_PATH")"
+    MARKER_TMP="$(mktemp "$(dirname "$MARKER_REAL")/.env.cutover.XXXXXX")"
+    trap 'rm -f "$MARKER_TMP"' EXIT INT TERM HUP
+    grep_status=0
+    grep -vxF 'FOOTBAG_CUTOVER_COMPLETE=1' "$MARKER_REAL" > "$MARKER_TMP" || grep_status=$?
+    if (( grep_status > 1 )); then
+      echo "ERROR: $MARKER_ENV_PATH could not be read (grep exit ${grep_status}); it was left" >&2
+      echo "       as it was. The database now reads reversed and the env file does not:" >&2
+      echo "       repair the file's permissions and re-run --set reversed." >&2
+      exit 1
+    fi
+    chmod --reference="$MARKER_REAL" "$MARKER_TMP"
+    if (( EUID == 0 )); then chown --reference="$MARKER_REAL" "$MARKER_TMP"; fi
+    mv -f "$MARKER_TMP" "$MARKER_REAL"
   fi
   echo "    env file:  FOOTBAG_CUTOVER_COMPLETE line removed"
 fi

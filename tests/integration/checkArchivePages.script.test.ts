@@ -87,6 +87,10 @@ describe('check-archive-pages.py: each archive promise is refused when broken', 
     ['a script element', { 'a.html': page('<script>alert(1)</script>x') }, 'a.html: code: a <script> element'],
     // A form's backend no longer exists; a surviving control posts nowhere or to the live site.
     ['a form', { 'a.html': page('<form action="/x"><input name="q"></form>x') }, 'a.html: form control:'],
+    // A crawl under an administrator's account captured members' contact
+    // fields only an administrator saw; the publish refuses them, so an edit
+    // pushed back by hand must too.
+    ['an admin-only field', { 'a.html': page('<td class="admin">member@example.invalid</td>x') }, 'a.html: admin-only field:'],
     // The legacy registration form carried the account's password in a hidden field.
     ['a password field', { 'a.html': page('<input type="hidden" name="memberPassword" value="p">x') }, 'a.html: credential field:'],
     // A server-side include is an instruction to the old server, which the archive holds none of.

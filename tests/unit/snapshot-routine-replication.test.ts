@@ -249,3 +249,38 @@ describe('the hourly and daily snapshot copies in production', () => {
     expect(toLocked.map((r) => r.match(/filter \{ prefix = "([a-z]+\/)" \}/)?.[1]).sort()).toEqual(['daily/', 'hourly/']);
   });
 });
+
+/** The object ARNs a statement grants, as the prefix each names ('' for the whole bucket). */
+function objectPrefixes(stmt: string): string[] {
+  return [...stmt.matchAll(/"\$\{aws_s3_bucket\.snapshots\.arn\}\/([^"]*)\*"/g)].map((m) => m[1]).sort();
+}
+
+describe.each(TREES)('the host runtime role on the %s snapshot bucket', (tree) => {
+  const backup = readFileSync(resolve(__dirname, '../../scripts/backup-db.sh'), 'utf8');
+  const generations = (backup.match(/^LINEAGE_PREFIXES=\(([^)]*)\)/m)?.[1] ?? '').trim().split(/\s+/).sort();
+
+  it('writes and reads only the generations the backup writes, never the whole bucket', () => {
+    // Defect caught: a grant on every key lets the host write anywhere in the
+    // snapshot bucket, outside the prefixes its lifecycle and replication rules
+    // govern; a grant missing a generation fails that generation's upload or
+    // promotion with AccessDenied.
+    expect(generations.length, 'LINEAGE_PREFIXES in the backup script').toBeGreaterThan(0);
+    const policy = resource(tree, 'aws_iam_role_policy', 'app_s3_snapshots').body;
+    const write = statement(policy, 'WriteSnapshots');
+    expect(objectPrefixes(write)).toEqual(generations);
+    expect(write).toContain('aws_s3_bucket.snapshots.arn,');
+  });
+
+  it('writes the staging copy only from production, and only under its own prefix', () => {
+    // Defect caught: the production copy for staging failing to upload or read
+    // back with AccessDenied; or staging's host granted a write to a prefix
+    // only production fills.
+    const policy = resource(tree, 'aws_iam_role_policy', 'app_s3_snapshots').body;
+    if (tree === 'production') {
+      expect(objectPrefixes(statement(policy, 'WriteStagingCopy'))).toEqual(['staging-copy/']);
+    } else {
+      expect(policy).not.toMatch(/Sid\s*=\s*"WriteStagingCopy"/);
+      expect(policy).not.toMatch(/snapshots\.arn\}\/staging-copy/);
+    }
+  });
+});

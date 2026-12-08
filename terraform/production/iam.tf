@@ -109,7 +109,9 @@ resource "aws_iam_role_policy" "app_s3_snapshots" {
         # Put, get and list, and deliberately not delete: the backup script uses
         # get and list for generation promotion (it probes each prefix with
         # list-objects-v2 and copies the source object server-side), and expiry
-        # belongs entirely to the bucket's lifecycle rules.
+        # belongs entirely to the bucket's lifecycle rules. Objects only under
+        # the three generations the backup writes, the prefixes the lifecycle
+        # and replication rules govern.
         Sid    = "WriteSnapshots"
         Effect = "Allow"
         Action = [
@@ -119,8 +121,23 @@ resource "aws_iam_role_policy" "app_s3_snapshots" {
         ]
         Resource = [
           aws_s3_bucket.snapshots.arn,
-          "${aws_s3_bucket.snapshots.arn}/*"
+          "${aws_s3_bucket.snapshots.arn}/routine/*",
+          "${aws_s3_bucket.snapshots.arn}/hourly/*",
+          "${aws_s3_bucket.snapshots.arn}/daily/*"
         ]
+      },
+      {
+        # The copy of production for staging (scripts/copy-production-db.sh
+        # --to-staging): put, and get because the upload is proved by reading
+        # the stored object's size and digest back with head-object, which S3
+        # authorizes as GetObject.
+        Sid    = "WriteStagingCopy"
+        Effect = "Allow"
+        Action = [
+          "s3:PutObject",
+          "s3:GetObject"
+        ]
+        Resource = ["${aws_s3_bucket.snapshots.arn}/staging-copy/*"]
       },
       {
         # Read-only, and read-only on purpose. The host performs the restore

@@ -4,8 +4,8 @@
 # Proves that the audit trail is watched, not merely kept: each new audit alarm
 # fires on a deliberate, harmless trigger and clears again, a GuardDuty sample
 # finding and an Access Analyzer finding in each region reach the alarm email,
-# and the console
-# sign-in-without-MFA pattern matches a real sign-in event. Run once by a
+# the console sign-in-without-MFA pattern matches a real sign-in event, and the
+# backup-protection pattern matches an object-lock change. Run once by a
 # footbag-operator holder after the production tree carrying the audit alarms
 # and both environments' finding rules are applied and GuardDuty is on.
 #
@@ -18,8 +18,10 @@
 # history, and cleaned up by the run itself.
 #
 # WHAT IT DOES, in order, all as the directly authenticated footbag-operator:
-#   1  read-only: the MFA pattern tested against a captured sign-in event with
-#      `logs test-metric-filter`; no sign-in is made
+#   1  read-only: the MFA pattern tested against a captured sign-in event, and
+#      the backup-protection pattern against an object-lock change on the
+#      media backup bucket, each with `logs test-metric-filter`; no sign-in
+#      is made and no lock is touched
 #   2  re-sets the trail log group's retention to the 90 days it already holds,
 #      which changes nothing and fires footbag-production-audit-trail-tampered
 #   3  creates and deletes a throwaway IAM policy named footbag-staging-probe-*,
@@ -32,7 +34,8 @@
 #   6  creates a throwaway SQS queue named footbag-staging-probe-* whose policy
 #      admits any principal, in us-east-1 and again in us-west-2, waits for
 #      each region's Access Analyzer to report its queue, then deletes both
-#   7  asks GuardDuty for one high-severity sample finding
+#   7  asks GuardDuty for one high-severity sample finding, in us-east-1 and
+#      again in us-west-2
 #   8  re-sets versioning on footbag-production-media-dr to the Enabled it
 #      already reads, which changes nothing and fires
 #      footbag-production-backup-protection-changed, then re-sets that
@@ -41,7 +44,7 @@
 #   9  waits for each of the six alarms to reach ALARM and then OK in its own
 #      history after the run began, then reads from AWS, for both
 #      environments, that each finding rule (GuardDuty and Access Analyzer in
-#      us-east-1, Access Analyzer in us-west-2) handed its topic at least one
+#      each of us-east-1 and us-west-2) handed its topic at least one
 #      finding with no failed invocation, that each alarm topic (-alarms, and
 #      -alarms-usw2 in us-west-2) counted no failed notification, and that
 #      each topic's email subscription is confirmed
@@ -60,14 +63,17 @@
 #     path, including an interrupt: the policy and alarm deleted, the queues
 #     deleted, the key disabled and scheduled for deletion. A KMS key cannot be
 #     deleted sooner than seven days, so it is left pending deletion, disabled,
-#     and the closing report names it.
+#     and the closing report names it; that is read from the key's own state,
+#     and a key that does not read pending deletion is an error naming it for
+#     removal by hand.
 #   - Run without a typed APPLY, since steps 2 to 8 change AWS.
 #
 # The alarms and the queues are account-wide, so the run proves both
 # environments' finding routes at once: the GuardDuty and Access Analyzer
 # findings reach every environment's alarm topic that carries the rules. Each
-# analyzer sees only its own region and publishes only to that region's event
-# bus, so the us-west-2 queue is what proves the backup region's route.
+# detector and analyzer sees only its own region and publishes only to that
+# region's event bus, so the us-west-2 sample finding and queue are what prove
+# the backup region's routes.
 #
 # Usage:
 #   bash scripts/prove-audit-alarms.sh --dry-run
@@ -106,6 +112,7 @@ AUDIT_ALARMS=(
 # The public access block the run re-sets, in the order the read below lists it.
 BACKUP_BLOCKS="True True True True"
 MFA_FILTER="footbag-production-console-login-without-mfa"
+LOCK_FILTER="footbag-production-backup-protection-changed"
 
 usage() {
   sed -n '2,/^set -eu/{/^set -eu/d;p;}' "$0" | sed 's/^# \{0,1\}//'
@@ -132,19 +139,21 @@ if (( DRY_RUN )); then
   cat <<'PLAN'
 Dry run. A real run would, as footbag-operator, after a typed APPLY:
 
-  1  test the sign-in-without-MFA pattern against a captured event (read-only)
+  1  test the sign-in-without-MFA pattern against a captured event, and the
+     backup-protection pattern against an object-lock change (read-only)
   2  re-set the trail log group's retention to its current 90 days
   3  create and delete a throwaway IAM policy footbag-staging-probe-*
   4  create and delete a throwaway alarm footbag-staging-probe-*
   5  create a throwaway KMS key, disable it, schedule its deletion (7 days)
   6  create a public throwaway SQS queue in us-east-1 and in us-west-2, wait
      for each region's Access Analyzer, delete both
-  7  ask GuardDuty for one high-severity sample finding
+  7  ask GuardDuty for one high-severity sample finding, in us-east-1 and in
+     us-west-2
   8  re-set footbag-production-media-dr's versioning to its current Enabled
      and its public access block to its current four blocks
   9  wait for the six audit alarms to reach ALARM and then OK, and read from
      AWS that each environment's finding rules delivered their findings to
-     its alarm topics, the us-west-2 one by way of the us-west-2 alarm topics,
+     its alarm topics, the us-west-2 ones by way of the us-west-2 alarm topics,
      and that those topics delivered them to confirmed mailboxes
 
 Nothing was read, changed or created.
@@ -236,6 +245,23 @@ else
   cr_error "the sign-in-without-MFA pattern matched ${matches:-nothing} of one captured sign-in without MFA"
 fi
 
+# The object-lock change is the one backup-protection trigger the run cannot
+# make harmlessly (re-setting a lock configuration is a real write to a locked
+# bucket), so the alarm's own pattern is tested against the event CloudTrail
+# records for it instead.
+lock_pattern="$(aws_q logs describe-metric-filters --log-group-name "$TRAIL_LOG_GROUP" \
+  --filter-name-prefix "$LOCK_FILTER" --query 'metricFilters[0].filterPattern' --output text)" \
+  || cr_die "could not read the backup-protection metric filter: $(aws_err)"
+lock_event="{\"eventVersion\":\"1.08\",\"userIdentity\":{\"type\":\"IAMUser\",\"userName\":\"probe\"},\"eventSource\":\"s3.amazonaws.com\",\"eventName\":\"PutBucketObjectLockConfiguration\",\"awsRegion\":\"${BACKUP_REGION}\",\"requestParameters\":{\"bucketName\":\"${BACKUP_BUCKET}\"}}"
+matches="$(aws_q logs test-metric-filter --filter-pattern "$lock_pattern" \
+  --log-event-messages "$lock_event" --query 'length(matches)' --output text)" \
+  || cr_die "could not test the backup-protection pattern: $(aws_err)"
+if [[ "$matches" == "1" ]]; then
+  cr_proved "the backup-protection pattern matches an object-lock change on ${BACKUP_BUCKET}"
+else
+  cr_error "the backup-protection pattern matched ${matches:-nothing} of one captured object-lock change on ${BACKUP_BUCKET}"
+fi
+
 if ! confirm_from_tty "Type 'APPLY' to create the footbag-staging-probe-* probes, re-set the trail log retention to ${EXPECTED_RETENTION} days, re-set ${BACKUP_BUCKET}'s versioning to Enabled and its public access block to all four on, and request a GuardDuty sample finding: " "APPLY"; then
   cr_die "aborted before any change. Nothing was changed."
 fi
@@ -260,10 +286,28 @@ cleanup_probes() {
       || cr_warn "could not delete the probe queue ${WEST_QUEUE_URL}; delete it by hand"
   fi
   if [[ -n "$KEY_ID" ]]; then
-    "$AWS_BIN" kms disable-key --key-id "$KEY_ID" >/dev/null 2>&1 || true
-    "$AWS_BIN" kms schedule-key-deletion --key-id "$KEY_ID" --pending-window-in-days 7 >/dev/null 2>&1 || true
-    cr_warn "probe KMS key ${KEY_ID} is disabled and pending deletion; AWS removes it after 7 days"
+    # Judged by the key's own state, never by these calls' exits: on a run
+    # that reached step 5's end the key is already pending deletion and both
+    # calls are refused, so they are made only for a key not yet there.
+    local state tried=""
+    state="$(probe_key_state)"
+    if [[ "$state" != "PendingDeletion" ]]; then
+      aws_q kms disable-key --key-id "$KEY_ID" >/dev/null || tried+=" disable: $(aws_err);"
+      aws_q kms schedule-key-deletion --key-id "$KEY_ID" --pending-window-in-days 7 >/dev/null \
+        || tried+=" schedule deletion: $(aws_err);"
+      state="$(probe_key_state)"
+    fi
+    if [[ "$state" == "PendingDeletion" ]]; then
+      cr_warn "probe KMS key ${KEY_ID} is disabled and pending deletion; AWS removes it after 7 days"
+    else
+      cr_error "probe KMS key ${KEY_ID} reads '${state}', not pending deletion;${tried:- } disable it and schedule its deletion at 7 days by hand"
+    fi
   fi
+}
+# The probe key's state, or the read's own error in its place.
+probe_key_state() {
+  aws_q kms describe-key --key-id "$KEY_ID" --query KeyMetadata.KeyState --output text \
+    || echo "unreadable: $(aws_err)"
 }
 cr_cleanup cleanup_probes
 
@@ -323,13 +367,20 @@ publicise_queue "$WEST_QUEUE_URL" --region "$BACKUP_REGION"
 west_queue_arn="$QUEUE_ARN_READ"
 
 # ── Step 7: a GuardDuty sample finding ───────────────────────────────────────
-echo "-- step 7: request a GuardDuty sample finding --"
+echo "-- step 7: request a GuardDuty sample finding, in us-east-1 and ${BACKUP_REGION} --"
 detector="$(aws_q guardduty list-detectors --query 'DetectorIds[0]' --output text)" \
   || cr_die "could not read the GuardDuty detector: $(aws_err)"
 [[ -n "$detector" && "$detector" != "None" ]] || cr_die "no GuardDuty detector; run apply-account-baseline.sh --enable-guardduty first"
 aws_q guardduty create-sample-findings --detector-id "$detector" \
   --finding-types "UnauthorizedAccess:IAMUser/InstanceCredentialExfiltration.OutsideAWS" \
   || cr_die "could not create the GuardDuty sample finding: $(aws_err)"
+west_detector="$(aws_q guardduty list-detectors --region "$BACKUP_REGION" --query 'DetectorIds[0]' --output text)" \
+  || cr_die "could not read the ${BACKUP_REGION} GuardDuty detector: $(aws_err)"
+[[ -n "$west_detector" && "$west_detector" != "None" ]] \
+  || cr_die "no GuardDuty detector in ${BACKUP_REGION}; run apply-account-baseline.sh --enable-guardduty first"
+aws_q guardduty create-sample-findings --detector-id "$west_detector" --region "$BACKUP_REGION" \
+  --finding-types "UnauthorizedAccess:IAMUser/InstanceCredentialExfiltration.OutsideAWS" \
+  || cr_die "could not create the ${BACKUP_REGION} GuardDuty sample finding: $(aws_err)"
 
 # ── Step 8: the media backup bucket's versioning, re-set to its own value ───
 echo "-- step 8: re-set ${BACKUP_BUCKET}'s versioning to Enabled --"
@@ -398,8 +449,8 @@ fi
 
 # Delivery is proved from AWS's records, never asked. Both environments carry
 # the finding rules, each sending to its own alarm topic: the GuardDuty and the
-# Access Analyzer rules in us-east-1 to -alarms, and the us-west-2 Access
-# Analyzer rule to -alarms-usw2. Each rule must have handed at least one finding
+# Access Analyzer rules in us-east-1 to -alarms, and the us-west-2 GuardDuty and
+# Access Analyzer rules to -alarms-usw2. Each rule must have handed at least one finding
 # to its topic since the run began, with no failed invocation; each topic must
 # count no failed notification, email included; and each topic's mailbox must
 # be a confirmed subscription, since a pending one receives nothing. The
@@ -420,7 +471,7 @@ events_sum() {
 
 for env in staging production; do
   for entry in "guardduty-findings us-east-1" "access-analyzer-findings us-east-1" \
-               "access-analyzer-findings-usw2 ${BACKUP_REGION}"; do
+               "access-analyzer-findings-usw2 ${BACKUP_REGION}" "guardduty-findings-usw2 ${BACKUP_REGION}"; do
     read -r suffix region <<<"$entry"
     rule="footbag-${env}-${suffix}"
     while :; do

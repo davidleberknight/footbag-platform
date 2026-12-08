@@ -50,6 +50,7 @@ variable "enable_archive_custom_domain" {
 }
 
 # Parity: differs: variable.archive_require_signed_cookies description: each tree's prose describes its own environment
+# Parity: differs: variable.archive_require_signed_cookies validation: production's archive has no other gate, so it refuses the switch off; staging sets it off and gates through the platform's login redirect
 variable "archive_require_signed_cookies" {
   description = "Require CloudFront signed cookies on archive content. On, the trusted key group is the whole access control (the production design). Off, the distribution serves archive content to anyone who reaches its unpublished hostname, and the platform's login-gated redirect route is the access gate instead: staging's platform and archive sit on two sibling cloudfront.net hosts that can never share a session cookie (cloudfront.net is a public suffix), so the edge gate is unenforceable from a staging login by design."
   type        = bool

@@ -116,6 +116,13 @@ function reminder(): string {
   return res.stdout;
 }
 
+/**
+ * The exit of a run that passed every rule with the seam standing in for gh:
+ * not proved, since CI was never asked, and distinct from a refusal (1) and an
+ * argument error (2). Every pass case in this file runs under the seam.
+ */
+const SEAM_PASS = 3;
+
 function runGate(f: Fixture, extraEnv: Record<string, string> = {}): { status: number | null; stdout: string; stderr: string } {
   const res = spawnSync('bash', [join(f.work, 'scripts/verify-production-release.sh')], {
     cwd: f.work, encoding: 'utf8', env: { ...process.env, ...f.env, ...extraEnv }, ...SPAWN_GUARD,
@@ -149,8 +156,7 @@ describe('the production release gate', () => {
   // never be deployed.
   it('passes a clean tree at the tip of the canonical main with CI green', () => {
     const res = runGate(fixture());
-    expect(res.status, res.stderr).toBe(0);
-    expect(res.stdout).toContain('PASS: this tree may ship to production.');
+    expect(res.status, res.stderr).toBe(SEAM_PASS);
     expect(res.stderr).toContain(`TEST SEAM: ${SEAM}=`);
     expect(res.stderr).not.toContain('WARNING');
   });
@@ -159,7 +165,7 @@ describe('the production release gate', () => {
   // the gate no staging host and no staging pass of any kind.
   it('passes with nothing known about staging, and names no staging rule in its output', () => {
     const res = runGate(fixture());
-    expect(res.status, res.stderr).toBe(0);
+    expect(res.status, res.stderr).toBe(SEAM_PASS);
     expect(`${res.stdout}${res.stderr}`.toLowerCase()).not.toContain('staging');
   });
 
@@ -196,7 +202,7 @@ describe('the production release gate', () => {
     advanceMain(f);
     sh(f.work, 'git', ['checkout', '-q', earlier]);
     const res = runGate(f);
-    expect(res.status, res.stderr).toBe(0);
+    expect(res.status, res.stderr).toBe(SEAM_PASS);
     expect(res.stderr).toContain('is an earlier commit of main, not its tip');
     expect(res.stderr).toContain('rolls production back');
     // Defect caught: a rollback ships an earlier commit nobody re-proved on
@@ -268,7 +274,7 @@ describe('the production release gate', () => {
   it('refuses each schema-drift and lock-holder escape hatch', () => {
     for (const hatch of ESCAPE_HATCHES) {
       const f = fixture();
-      expect(runGate(f).status, 'the fixture passes without it').toBe(0);
+      expect(runGate(f).status, 'the fixture passes without it').toBe(SEAM_PASS);
       expectRefused(f, `${hatch} is set`, { [hatch]: '1' });
       // Refused whatever the value: one that reads as "off" is no reason to guess.
       expectRefused(f, `${hatch} is set`, { [hatch]: 'no' });
@@ -313,15 +319,17 @@ describe('the production release gate', () => {
  * so a refusal names its rules there and a pass says so with no warning.
  */
 describe('the standalone check\'s closing report', () => {
-  // Defect caught: a tree that may ship ends with a warning or a failed
-  // verdict, so the operator chases a problem that is not there.
-  it('ends a pass with DONE, no warning, and what it proved', () => {
+  // Defect caught: a run whose CI answer came from a stand-in for gh says the
+  // tree may ship and exits 0, so a sitting or a wrapper with the seam exported
+  // records a production release check as passed when CI was never asked.
+  it('ends a pass under the stand-in as synthetic, not done, claiming nothing about CI', () => {
     const res = runGate(fixture());
-    expect(res.status, res.stderr).toBe(0);
+    expect(res.status, res.stderr).toBe(SEAM_PASS);
+    expect(res.stdout).not.toContain('PASS:');
     const report = closingReport(res.stderr);
     expect(report).toContain('No errors or warnings.');
-    expect(report).toMatch(/Proven:\n {2}- this tree may ship to production/);
-    expect(report).toMatch(/## VERDICT: DONE +\(exit 0\)/);
+    expect(report).not.toMatch(/Proven:\n {2}- this tree may ship to production/);
+    expect(report).toMatch(/## VERDICT: SYNTHETIC +\(exit 3\)/);
   });
 
   // Defect caught: a refused tree ends on a bare exit 1, so the sitting's log
@@ -342,16 +350,16 @@ describe('the standalone check\'s closing report', () => {
 
   // Defect caught: a rollback passes with its warning shown only mid-stream,
   // so nobody reading the end notices production is moving backwards.
-  it('lists the rollback warning and still exits 0', () => {
+  it('lists the rollback warning on a run that otherwise passes', () => {
     const f = fixture();
     const earlier = f.head();
     advanceMain(f);
     sh(f.work, 'git', ['checkout', '-q', earlier]);
     const res = runGate(f);
-    expect(res.status, res.stderr).toBe(0);
+    expect(res.status, res.stderr).toBe(SEAM_PASS);
     const report = closingReport(res.stderr);
     expect(report).toMatch(/Warnings \(1\):\n {2}- HEAD \([0-9a-f]{12}\) is an earlier commit of main/);
-    expect(report).toMatch(/## VERDICT: DONE WITH WARNINGS +\(exit 0\)/);
+    expect(report).toMatch(/## VERDICT: SYNTHETIC +\(exit 3\)/);
   });
 
   // Defect caught: an argument refusal ends without its reason in the report,

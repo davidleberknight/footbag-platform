@@ -14,6 +14,7 @@ What it refuses, one finding per offending file and rule:
   - code of any kind: a script, applet or server program by file type, a
     <script> element, or a server-side include directive left in a comment;
   - a form control, whose backend no longer exists, and a password field;
+  - an admin-only contact field (class="admin"), which a crawl under an elevated account captured;
   - a page with no character-set declaration near its top, where a browser
     falls back to a legacy encoding and every accented name turns to mojibake;
   - image or binary bytes under a page name, and a page under a media name;
@@ -266,6 +267,10 @@ def check_page(key, blob, keys, out):
             break
     if SERVER_DIRECTIVE_RE.search(blob):
         out.append((key, 'code', 'a server-side include directive'))
+    # The same literal match the publish refuses on, so a page the publish
+    # would withhold cannot reach the bucket by an edit pushed back by hand.
+    if b'class="admin"' in blob:
+        out.append((key, 'admin-only field', 'class="admin" marks a field only an administrator saw'))
 
     head = blob[:CHARSET_WINDOW].decode('utf-8', errors='replace')
     if not CHARSET_DECLARATION_RE.search(head):

@@ -33,9 +33,9 @@ import {
   insertMember, insertMemberTierGrant, insertOnboardingTask, insertPayment, insertPaymentStatusTransition,
   insertReconciliationIssue, insertRecurringDonationSubscription, insertRecurringDonationTransition,
   insertRegistration, insertSchemaMigration, insertSesEvent, insertStripeWebhookFailure, insertSystemAlarmEvent,
-  insertSystemConfig, insertSystemJobRun, insertWorkQueueItem, setOnboardingHeldAnswer,
+  insertSystemConfig, insertSystemJobRun, insertWorkQueueItem, setOnboardingHeldAnswer, insertOutboxEmail,
 } from '../fixtures/factories';
-import { isoHoursAgo } from '../fixtures/clock';
+import { isoDaysAgo, isoHoursAgo } from '../fixtures/clock';
 
 const SCRIPT = join(process.cwd(), 'scripts/staging_diagnostics.sh');
 const LIVE_INSTALL = '/srv/footbag';
@@ -1594,5 +1594,74 @@ describe('the sitting reads: onboarding, sign-in-capable accounts, reconciliatio
       expect(r.status).toBe(2);
       expect(r.stderr).toContain('usage: claim-conversion');
     });
+  });
+});
+
+describe('the diagnostics never print a member\'s whole email address', () => {
+  // Defect caught: an operator's captured terminal output, a pasted log or an
+  // agent session holding every listed member's login address in full, when
+  // the first letter and the domain are all a diagnosis needs.
+  let dbPath: string;
+  const OUTBOX_ADDR = 'quentin.outbox@example.org';
+  const UNVERIFIED_ADDR = 'ursula.unverified@example.net';
+  const DUPE_ADDR = 'dora.dupe@example.com';
+
+  beforeEach(() => {
+    dbPath = join(workDir, 'footbag.db');
+    const db = createTestDb(dbPath);
+    insertOutboxEmail(db, { recipient_email: OUTBOX_ADDR, status: 'dead_letter' });
+    insertOutboxEmail(db, { recipient_email: OUTBOX_ADDR, status: 'pending' });
+    insertMember(db, { slug: 'ursula-unverified', login_email: UNVERIFIED_ADDR, email_verified_at: null, created_at: isoDaysAgo(5) });
+    // email-dupes looks for the state the unique email index exists to prevent,
+    // so this scratch database drops the index to hold that state.
+    db.exec('DROP INDEX ux_members_email');
+    insertMember(db, { slug: 'dora-one', login_email: DUPE_ADDR });
+    insertMember(db, { slug: 'dora-two', login_email: DUPE_ADDR });
+    db.close();
+  });
+
+  /** The subcommand run with a docker that hands the shipped JavaScript to node here, on the scratch database. */
+  function diag(sub: string, args: string[] = [], env: Record<string, string> = {}) {
+    const { path } = stubTools();
+    const docker = join(workDir, 'bin', 'docker');
+    writeFileSync(docker, [
+      '#!/usr/bin/env bash',
+      `sed "s#/app/db/footbag.db#${dbPath}#" | NODE_PATH=${JSON.stringify(join(process.cwd(), 'node_modules'))} node`,
+      '',
+    ].join('\n'));
+    chmodSync(docker, 0o755);
+    const res = spawnSync('bash', [SCRIPT, sub, ...args], {
+      encoding: 'utf-8', env: { ...process.env, PATH: path, HOME: workDir, ...env }, ...SPAWN_GUARD,
+    });
+    expect(res.status, res.stderr).toBe(0);
+    return res.stdout;
+  }
+
+  it('masks the outbox listings, keeping the first letter and the domain', () => {
+    for (const [sub, args, env] of [
+      ['outbox', [], {}],
+      ['outbox', [OUTBOX_ADDR], { EMAIL: OUTBOX_ADDR }],
+      ['outbox-pending', [], {}],
+      ['dead-letter', [], {}],
+    ] as [string, string[], Record<string, string>][]) {
+      const out = diag(sub, args, env);
+      expect(out, `${sub} printed the address in full`).not.toContain(OUTBOX_ADDR);
+      expect(out, `${sub} lost the row it lists`).toContain('q***@example.org');
+    }
+  });
+
+  it('masks the member listings and the lookup, while the lookup still finds the member', () => {
+    const lookup = diag('member', [UNVERIFIED_ADDR], { KEY: UNVERIFIED_ADDR });
+    expect(lookup).not.toContain(UNVERIFIED_ADDR);
+    expect(lookup).toContain('ursula-unverified');
+    const bySlug = diag('member', ['ursula-unverified'], { KEY: 'ursula-unverified' });
+    expect(bySlug).not.toContain(UNVERIFIED_ADDR);
+    expect(bySlug).toContain('u***@example.net');
+    const unverified = diag('unverified-members', [], { DAYS: '1' });
+    expect(unverified).not.toContain(UNVERIFIED_ADDR);
+    expect(unverified).toContain('u***@example.net');
+    const dupes = diag('email-dupes');
+    expect(dupes).not.toContain(DUPE_ADDR);
+    expect(dupes).toContain('d***@example.com');
   });
 });

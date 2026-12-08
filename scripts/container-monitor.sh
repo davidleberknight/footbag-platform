@@ -234,8 +234,8 @@ done
 # gone from disk, is sent as 0 days, which the expiry alarm treats exactly as a
 # certificate about to expire, so the failure pages through the alarm once it is
 # armed rather than as missing data. It is a warning here, not an error: an
-# error would fail this unit, and systemd then skips the crash-loop breaker the
-# same unit runs next, every minute until the certificate is put right.
+# error would fail this unit every minute until the certificate is put right,
+# and the alarm already carries the failure.
 if [[ -e "$ORIGIN_CERT" ]]; then
   end=""
   end_epoch=""
