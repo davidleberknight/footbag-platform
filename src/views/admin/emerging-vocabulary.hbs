@@ -34,7 +34,7 @@
     <h2>Curator Decision Packet</h2>
     {{#each content.decisionGroups}}
     <details class="observed-disclosure" id="decision-{{id}}">
-      <summary class="observed-disclosure-summary">{{id}}: {{title}} <span class="text-muted">({{count}} names)</span></summary>
+      <summary class="observed-disclosure-summary">{{id}}: {{title}} <span class="text-muted">{{countLabel}}</span></summary>
       <dl class="observed-decision-facts">
         <dt>Decision</dt><dd>{{question}}</dd>
         <dt>Recommended</dt><dd>{{recommendation}}</dd>

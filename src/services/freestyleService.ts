@@ -2535,6 +2535,8 @@ export interface EmergingDecisionClusterVM {
   evidence:       string;
   consequences:   string;
   count:          number;
+  /** "(N names)", singular for one name. */
+  countLabel:     string;
   cards:          readonly ObservationalCard[];
   /** Database-tracked external members (no universe card). */
   externalNames:  readonly ObservationalSummaryRow[];
@@ -7239,11 +7241,13 @@ export const freestyleService = {
       const externalNames = Object.values(EXTERNAL_ADJUDICATIONS)
         .filter(x => x.blockerId === g.id)
         .map(x => ({ name: x.name, source: 'external' }));
+      const count = memberRows.length + externalNames.length;
       return {
         id: g.id, title: g.title, question: g.question,
         recommendation: g.recommendation, alternatives: g.alternatives,
         evidence: g.evidence, consequences: g.consequences,
-        count: memberRows.length + externalNames.length,
+        count,
+        countLabel: investigationCountLabels(count).nameCountLabel,
         cards: memberRows.map(shape),
         externalNames,
       };

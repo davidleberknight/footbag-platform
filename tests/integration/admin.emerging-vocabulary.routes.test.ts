@@ -68,6 +68,22 @@ describe('workbench content', () => {
     expect(res.text).toContain('Consequence');
   });
 
+  // Defect caught: a group holding one name reads "(1 names)" on the workbench,
+  // as it did while the template wrote the plural itself.
+  it('counts each decision group in the singular for one name and the plural otherwise', async () => {
+    const res = await request(createApp()).get(PATH).set('Cookie', ADMIN_COOKIE);
+    const labels = [...res.text.matchAll(/<summary class="observed-disclosure-summary">([A-Z]\d+): [^<]*<span class="text-muted">\((\d+) (names?)\)<\/span><\/summary>/g)]
+      .map(([, id, n, noun]) => ({ id, n: Number(n), noun }));
+    const populated = EMERGING_DECISION_GROUPS.filter((g) => g.memberCount > 0);
+    expect(labels.map((l) => l.id).sort()).toEqual(populated.map((g) => g.id).sort());
+    for (const l of labels) {
+      expect(l.noun, `${l.id} counts ${l.n}`).toBe(l.n === 1 ? 'name' : 'names');
+    }
+    // Both branches are on the page, so the case cannot pass on one alone.
+    expect(labels.some((l) => l.n === 1)).toBe(true);
+    expect(labels.some((l) => l.n > 1)).toBe(true);
+  });
+
   it('links to the notation backlog, the next stage for a released ruling', async () => {
     // Without it the backlog is reachable only from the dashboard, and a curator
     // finishing a ruling here has no way on to authoring its movement.
