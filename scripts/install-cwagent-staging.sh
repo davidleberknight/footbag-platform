@@ -414,8 +414,8 @@ echo "== Running remote-as-root cwagent install via cat-pipe..."
 # CWAGENT_AKID and CWAGENT_SAK before running the body. cat <body> appends
 # the remote-half. Combined stream -> ssh stdin -> remote sudo -S consumes the
 # password line -> bash inherits the rest, runs the assignments, then the body.
-# Argv stays clean of secrets on every hop. This host keeps the remote-half's
-# default namespace, which production deliberately overrides. The password is
+# Argv stays clean of secrets on every hop. This host takes the remote-half's
+# default namespace, CWAgent/staging; production's installer passes its own. The password is
 # the one line read before the host was confirmed. The client is the one the
 # host check above used, so the session that carries the key goes where the
 # confirmed one went, and a stand-in client under test is announced by the

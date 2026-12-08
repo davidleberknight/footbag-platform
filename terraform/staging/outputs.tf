@@ -95,15 +95,13 @@ output "archive_distribution_id" {
   value       = var.enable_archive ? aws_cloudfront_distribution.archive[0].id : null
 }
 
-# Parity: differs: output.archive_domain description: each tree's prose describes its own environment
 output "archive_domain" {
-  description = "Hostname the archive is served at: the custom domain once its flag is on, otherwise the distribution's own cloudfront.net name, which is the host the hand-signed-cookie edge proof runs against."
+  description = "Hostname the archive is served at: the custom domain once its flag is on, otherwise the distribution's own cloudfront.net name, which is the host the pre-DNS edge proof runs against."
   value       = var.enable_archive ? (var.enable_archive_custom_domain ? local.archive_domain : aws_cloudfront_distribution.archive[0].domain_name) : null
 }
 
-# Parity: differs: output.archive_key_pair_id description: each tree's prose describes its own environment
 output "archive_key_pair_id" {
-  description = "CloudFront public key ID named as CloudFront-Key-Pair-Id when signing archive cookies. Only Terraform knows this value."
+  description = "CloudFront public key ID the application names as CloudFront-Key-Pair-Id when it signs archive cookies. Only Terraform knows this value."
   value       = var.enable_archive ? aws_cloudfront_public_key.archive[0].id : null
 }
 

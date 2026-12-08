@@ -31,7 +31,7 @@ const attr = (b: HclBlock, key: string) => b.body.match(new RegExp(`^\\s*${key}\
 
 /** The container monitor's readings, by the names scripts/container-monitor.sh sends. */
 const monitorScript = readFileSync(resolve(__dirname, '../../scripts/container-monitor.sh'), 'utf8');
-const NAMESPACE: Record<Tree, string> = { staging: '"CWAgent"', production: 'local.cwagent_namespace' };
+const NAMESPACE: Record<Tree, string> = { staging: 'local.cwagent_namespace', production: 'local.cwagent_namespace' };
 
 const CONTAINER_ALARMS = [
   { name: 'container_memory_warning', metric: 'container_memory_percent', severity: 'warning' },
@@ -49,6 +49,7 @@ const CRITICAL: Record<Tree, string[]> = {
     'high_cpu', 'high_memory', 'high_disk', 'cloudfront_5xx', 'db_backup_age', 'db_backup_failures', 'db_backup_promotion',
     'cf_function_validation_errors_media', 'cf_function_execution_errors_media',
     'cf_function_validation_errors_archive', 'cf_function_execution_errors_archive', 'site_unavailable',
+    'acm_archive_cert_expiry',
     // A backup copy that failed and will not retry is a backup that is not
     // there when a restore needs it.
     'replication_failed',
@@ -380,26 +381,6 @@ describe('production-only routing', () => {
     expect(blocks.production.some((b) => b.name === 'alarms_us_east_1')).toBe(false);
   });
 
-  it('watches the archive certificate, created only with the archive custom domain', () => {
-    // Defect caught: a failing renewal of the archive certificate that nobody
-    // hears until members are refused at archive.footbag.org, or an alarm that
-    // exists before the certificate and sits in INSUFFICIENT_DATA.
-    const cert = alarm('production', 'acm_archive_cert_expiry');
-    expect(cert).toBeDefined();
-    expect(attr(cert!, 'count')).toBe('var.enable_archive_custom_domain ? 1 : 0');
-    expect(cert!.body).toMatch(/CertificateArn\s*=\s*aws_acm_certificate\.archive\[0\]\.arn/);
-    expect(attr(cert!, 'metric_name')).toBe('"DaysToExpiry"');
-    expect(attr(cert!, 'namespace')).toBe('"AWS/CertificateManager"');
-    expect(onProvider(cert!, 'aws.us_east_1')).toBe(true);
-    // The same trigger as the platform's certificate alarm, read from that
-    // declaration: an inverted comparison or a lower threshold either pages
-    // constantly or warns too late to renew by hand.
-    const main = alarm('production', 'acm_cert_expiry')!;
-    for (const key of ['comparison_operator', 'evaluation_periods', 'period', 'statistic', 'threshold', 'treat_missing_data']) {
-      expect(attr(cert!, key), key).toBe(attr(main, key));
-    }
-  });
-
   it('watches each host key against its own host\'s address, excluding calls services make for it', () => {
     // Defect caught: a filter that fires on the host's own calls (wrong
     // address), on AWS services acting for the user, or on no host at all.
@@ -524,6 +505,29 @@ describe('production-only routing', () => {
     // contacts as the shared tree, so the two applies overwrite each other.
     for (const tree of ['production', 'staging'] as const) {
       expect(blocks[tree].some((b) => b.type === 'aws_account_alternate_contact'), tree).toBe(false);
+    }
+  });
+});
+
+describe('archive certificate expiry', () => {
+  it.each(['production', 'staging'] as const)('%s: watches the archive certificate, created only with the archive custom domain', (tree) => {
+    // Defect caught: a failing renewal of the archive certificate that nobody
+    // hears until members are refused at archive.footbag.org, or an alarm that
+    // exists before the certificate and sits in INSUFFICIENT_DATA. Staging
+    // declares the same alarm under the same gate, which it keeps off.
+    const cert = alarm(tree, 'acm_archive_cert_expiry');
+    expect(cert).toBeDefined();
+    expect(attr(cert!, 'count')).toBe('var.enable_archive_custom_domain ? 1 : 0');
+    expect(cert!.body).toMatch(/CertificateArn\s*=\s*aws_acm_certificate\.archive\[0\]\.arn/);
+    expect(attr(cert!, 'metric_name')).toBe('"DaysToExpiry"');
+    expect(attr(cert!, 'namespace')).toBe('"AWS/CertificateManager"');
+    expect(onProvider(cert!, 'aws.us_east_1')).toBe(true);
+    // The same trigger as the platform's certificate alarm, read from that
+    // declaration: an inverted comparison or a lower threshold either pages
+    // constantly or warns too late to renew by hand.
+    const main = alarm('production', 'acm_cert_expiry')!;
+    for (const key of ['comparison_operator', 'evaluation_periods', 'period', 'statistic', 'threshold', 'treat_missing_data']) {
+      expect(attr(cert!, key), key).toBe(attr(main, key));
     }
   });
 });

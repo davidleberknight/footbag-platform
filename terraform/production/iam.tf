@@ -358,7 +358,6 @@ resource "aws_iam_user" "source_profile" {
 
   # Recreation breaks the runtime role's trust (see above), so no plan may
   # destroy it.
-  # Parity: differs: aws_iam_user.source_profile lifecycle: a staging rebuild may recreate it, since staging holds nothing that must survive one
   lifecycle {
     prevent_destroy = true
   }

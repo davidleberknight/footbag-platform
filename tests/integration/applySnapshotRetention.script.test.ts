@@ -746,7 +746,7 @@ describe('apply-snapshot-retention.sh: verification', () => {
   });
 
   it('does not hold staging to the alarm assertion, whose subject is not this change', () => {
-    // Staging has no snapshot disaster-recovery bucket, so the alarms its flag
+    // Staging replicates only its routine/ stream, so the alarms its flag
     // governs belong to other replication and are not this script's to fail on.
     writeAwsStub(2, 2, { alarms: 'none' });
     const res = run(['--target', 'staging', '--verify']);

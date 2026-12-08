@@ -1635,7 +1635,7 @@ describe('pruning set-aside database copies after a code deploy', () => {
     const res = runTail('prune_db_copies() { :; }');
 
     expect(res.status, res.stderr).toBe(0);
-    expect(res.log).toMatch(/cwagent keep=1 profile=footbag-staging-cwagent ns=CWAgent version=1\.300074\.0b1920/);
+    expect(res.log).toMatch(/cwagent keep=1 profile=footbag-staging-cwagent ns=CWAgent\/staging version=1\.300074\.0b1920/);
     expect(res.stamp).toMatch(/^[0-9a-f]{64}$/);
   });
 

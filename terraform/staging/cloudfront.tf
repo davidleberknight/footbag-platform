@@ -71,6 +71,22 @@ resource "aws_cloudfront_cache_policy" "static_assets" {
 }
 
 # =============================================================================
+# Origin Access Control for the maintenance bucket.
+# Lets the CloudFront distribution read the maintenance.html object via SigV4
+# without exposing the bucket publicly. Paired with
+# aws_s3_bucket_policy.maintenance_page in s3.tf.
+# =============================================================================
+
+resource "aws_cloudfront_origin_access_control" "maintenance" {
+  count                             = var.enable_cloudfront ? 1 : 0
+  name                              = "${local.prefix}-maintenance-oac"
+  description                       = "OAC for maintenance bucket"
+  origin_access_control_origin_type = "s3"
+  signing_behavior                  = "always"
+  signing_protocol                  = "sigv4"
+}
+
+# =============================================================================
 # Origin Access Control for the media bucket
 # Lets the CloudFront distribution read S3 objects via SigV4 without making the
 # bucket public. Paired with aws_s3_bucket_policy.media in s3.tf.
@@ -113,18 +129,43 @@ resource "aws_cloudfront_function" "strip_media_store_prefix" {
 }
 
 # =============================================================================
+# Planned maintenance
+# Two independent ways the maintenance page reaches a visitor. The automatic one
+# is the 5xx fallback below: the origin breaks, CloudFront substitutes the page.
+# This flag is the deliberate one, for a planned window where the origin is up
+# and must not be shown. Both are rehearsed here before production relies on
+# them, by scripts/rehearse-planned-maintenance.sh --target staging.
+#
+# On, every page path serves the page: the default behaviour swaps to the S3
+# origin, and 403/404 route back to the page because an OAC-read bucket with no
+# ListBucket answers 403 for every key that is not the page itself. The ordered
+# behaviours are not conditioned on the flag: static assets, media, and the
+# health path keep their normal routing, and the page object itself answers 200
+# at its own URL. Off, the 403/404 blocks are absent, so the app's own 403s and
+# 404s reach the viewer untouched.
+#
+# The page is returned as 503, which is what a planned window means.
+# =============================================================================
+
+# Parity: differs: variable.enable_planned_maintenance description: each tree's prose describes its own environment
+variable "enable_planned_maintenance" {
+  description = "Serve the maintenance page for every request on every hostname, regardless of origin health. Default off; turned on for a maintenance window or its rehearsal and off again afterwards."
+  type        = bool
+  default     = false
+}
+
+# =============================================================================
 # CloudFront Distribution
 # Origin: Lightsail public DNS hostname (nginx on port 80)
 # TLS termination at edge using ACM certificate (us-east-1)
+# Maintenance page fallback on 5xx from origin, or for every request while
+# planned maintenance is on
 # =============================================================================
 
-# Parity: differs: aws_cloudfront_distribution.main aliases: staging serves on its cloudfront.net name with no custom domain or certificate; production's is proved on production before any DNS change
-# Parity: differs: aws_cloudfront_distribution.main viewer_certificate: staging serves on its cloudfront.net name with no custom domain or certificate; production's is proved on production before any DNS change
-# Parity: differs: aws_cloudfront_distribution.main dynamic.viewer_certificate: staging serves on its cloudfront.net name with no custom domain or certificate; production's is proved on production before any DNS change
-# Parity: differs: aws_cloudfront_distribution.main custom_error_response: production alone serves the maintenance page from the edge, proved on production by the planned-maintenance rehearsal
-# Parity: differs: aws_cloudfront_distribution.main dynamic.custom_error_response: production alone serves the maintenance page from the edge, proved on production by the planned-maintenance rehearsal
-# Parity: differs: aws_cloudfront_distribution.main ordered_cache_behavior: production alone serves the maintenance page from the edge, proved on production by the planned-maintenance rehearsal
-# Parity: differs: aws_cloudfront_distribution.main default_cache_behavior: production alone serves the maintenance page from the edge, proved on production by the planned-maintenance rehearsal
+# Parity: differs: aws_cloudfront_distribution.main aliases: staging serves on its cloudfront.net name with no custom domain or certificate; production's is proved on production through preview.<domain> by scripts/verify-preview.sh before the apex and www records switch
+# Parity: differs: aws_cloudfront_distribution.main viewer_certificate: staging serves on its cloudfront.net name with no custom domain or certificate; production's is proved on production through preview.<domain> by scripts/verify-preview.sh before the apex and www records switch
+# Parity: differs: aws_cloudfront_distribution.main dynamic.viewer_certificate: staging serves on its cloudfront.net name with no custom domain or certificate; production's is proved on production through preview.<domain> by scripts/verify-preview.sh before the apex and www records switch
+# Parity: differs: aws_cloudfront_distribution.main default_cache_behavior: production alone redirects its apex to www, an apex staging does not have; its function is proved by scripts/verify-cutover-notice.sh --function before any DNS change
 # Parity: differs: aws_cloudfront_distribution.main origin: origin TLS needs origin.<domain> in a zone staging does not have; proved on production by scripts/provision-origin-tls.sh
 # Parity: differs: aws_cloudfront_distribution.main lifecycle: origin TLS needs origin.<domain> in a zone staging does not have; proved on production by scripts/provision-origin-tls.sh
 resource "aws_cloudfront_distribution" "main" {
@@ -136,10 +177,8 @@ resource "aws_cloudfront_distribution" "main" {
   default_root_object = ""
   price_class         = "PriceClass_100" # US + Europe — adjust for global reach
 
-  # DEFERRED: custom domain aliases commented out for initial test deployment.
-  # Uncomment and set domain_name + route53_zone_id in terraform.tfvars when
-  # ready to attach a real domain. Also re-enable acm.tf and route53.tf.
-  # aliases = [var.domain_name, "www.${var.domain_name}"]
+  # No aliases: staging serves on its cloudfront.net name permanently and
+  # attaches no custom domain (see the TLS section below).
 
   # ── Origin: Lightsail nginx ───────────────────────────────────────────────
   # CloudFront requires a resolvable DNS hostname — raw IPs are not supported.
@@ -165,6 +204,13 @@ resource "aws_cloudfront_distribution" "main" {
     }
   }
 
+  # ── Origin: S3 maintenance page (OAC-protected) ──────────────────────────
+  origin {
+    origin_id                = "s3-maintenance"
+    domain_name              = aws_s3_bucket.maintenance_page.bucket_regional_domain_name
+    origin_access_control_id = aws_cloudfront_origin_access_control.maintenance[0].id
+  }
+
   # ── Origin: media bucket via OAC ──────────────────────────────────────────
   # CloudFront reads processed photo objects directly from S3. App writes are
   # handled by the app_runtime IAM policy (Put/Delete/Head only); reads flow
@@ -175,13 +221,6 @@ resource "aws_cloudfront_distribution" "main" {
     origin_access_control_id = aws_cloudfront_origin_access_control.media[0].id
   }
 
-  # Maintenance-page S3 origin deliberately absent here, not deferred. Staging has
-  # no audience to shield from a broken origin, and the production toggle is
-  # rehearsed on production itself before it is relied on: apply it, fetch the
-  # page, turn it off, all while there is no time pressure. That exercises the
-  # real distribution, bucket and certificate, which a staging copy cannot.
-  # The maintenance bucket still exists here so both trees hold the same buckets.
-
   # ── Default cache behaviour ───────────────────────────────────────────────
   # All HTML uses CachingDisabled; origin (Express middleware) sets
   # Cache-Control on every authenticated response.
@@ -190,15 +229,17 @@ resource "aws_cloudfront_distribution" "main" {
   # forwarding to an S3 origin; the AWS-recommended policy for any custom
   # HTTP origin (Lightsail nginx here) is the same. Avoiding AllViewer
   # uniformly prevents the bug class that bit /media/* before the fix.
+  # While planned maintenance is on this points at the S3 page instead, and drops
+  # the origin request policy: OAC signs the request itself.
   default_cache_behavior {
-    target_origin_id       = "lightsail-origin"
+    target_origin_id       = var.enable_planned_maintenance ? "s3-maintenance" : "lightsail-origin"
     viewer_protocol_policy = "redirect-to-https"
     allowed_methods        = ["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"]
     cached_methods         = ["GET", "HEAD"]
     compress               = true
 
-    cache_policy_id          = data.aws_cloudfront_cache_policy.caching_disabled.id
-    origin_request_policy_id = data.aws_cloudfront_origin_request_policy.all_viewer_except_host_header.id
+    cache_policy_id          = var.enable_planned_maintenance ? data.aws_cloudfront_cache_policy.caching_optimized.id : data.aws_cloudfront_cache_policy.caching_disabled.id
+    origin_request_policy_id = var.enable_planned_maintenance ? null : data.aws_cloudfront_origin_request_policy.all_viewer_except_host_header.id
   }
 
   # ── Static assets — longer cache ─────────────────────────────────────────
@@ -303,11 +344,71 @@ resource "aws_cloudfront_distribution" "main" {
     origin_request_policy_id = data.aws_cloudfront_origin_request_policy.all_viewer_except_host_header.id
   }
 
-  # No custom_error_response blocks: they would point at a maintenance page this
-  # tree deliberately does not serve (see the origin section above). A staging 5xx
-  # reaches the viewer as a 5xx, which is what a test environment should do.
-  # Parity: production only: aws_cloudfront_origin_access_control.maintenance
-  # Parity: production only: aws_s3_object.maintenance_page_html
+  # ── Maintenance page (S3 origin via OAC) ─────────────────────────────────
+  # CloudFront serves /maintenance.html from the maintenance S3 bucket via
+  # OAC. No origin_request_policy: OAC handles SigV4 signing, and forwarding
+  # the viewer Host header to an S3 origin breaks virtual-host bucket routing.
+  # Referenced by the custom_error_response blocks below to serve a static
+  # maintenance page during origin 5xx outages.
+  ordered_cache_behavior {
+    path_pattern           = "/maintenance.html"
+    target_origin_id       = "s3-maintenance"
+    viewer_protocol_policy = "redirect-to-https"
+    allowed_methods        = ["GET", "HEAD"]
+    cached_methods         = ["GET", "HEAD"]
+    compress               = true
+
+    cache_policy_id = data.aws_cloudfront_cache_policy.caching_optimized.id
+  }
+
+  # ── Custom error: serve maintenance page on 5xx ──────────────────────────
+  # All four origin-failure statuses are covered, as in production, so the
+  # recovery drills on this distribution show what a visitor will see: 500 when
+  # the origin returns an unhandled server error, 502 and 503 when it is
+  # unreachable or refusing, and 504 when it stops answering in time. The app's
+  # own error lines still reach the logs.
+  custom_error_response {
+    error_code            = 500
+    response_code         = 503
+    response_page_path    = "/maintenance.html"
+    error_caching_min_ttl = 10
+  }
+
+  custom_error_response {
+    error_code            = 502
+    response_code         = 503
+    response_page_path    = "/maintenance.html"
+    error_caching_min_ttl = 10
+  }
+
+  custom_error_response {
+    error_code            = 503
+    response_code         = 503
+    response_page_path    = "/maintenance.html"
+    error_caching_min_ttl = 10
+  }
+
+  custom_error_response {
+    error_code            = 504
+    response_code         = 503
+    response_page_path    = "/maintenance.html"
+    error_caching_min_ttl = 10
+  }
+
+  # ── Planned maintenance: route every other status to the page too ─────────
+  # Only present while the flag is on. The S3 origin answers 403 for every key
+  # that is not the page (no ListBucket), so without these a visitor asking for
+  # anything but /maintenance.html would get a bare S3 error document.
+  dynamic "custom_error_response" {
+    for_each = var.enable_planned_maintenance ? [403, 404] : []
+
+    content {
+      error_code            = custom_error_response.value
+      response_code         = 503
+      response_page_path    = "/maintenance.html"
+      error_caching_min_ttl = 10
+    }
+  }
 
   # ── TLS ──────────────────────────────────────────────────────────────────
   # The default CloudFront certificate is the permanent staging stance:

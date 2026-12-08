@@ -3,15 +3,18 @@
 #
 # Staging serves on its unpublished default *.cloudfront.net URL and never
 # attaches a custom domain; the production tree owns the real-domain
-# certificate. This file stays as the commented reference shape only.
+# certificate. This file stays as a commented sketch only; production's acm.tf
+# is the authoritative shape (its count gate, the preview name and its
+# validation records). Production's certificate is proved on production
+# through preview.<domain> by scripts/verify-preview.sh before the apex and www
+# records switch.
 # Parity: production only: aws_acm_certificate.main, aws_acm_certificate_validation.main
 #
-# If staging ever did attach a domain:
-#   1. Uncomment this file
-#   2. Uncomment route53.tf
-#   3. Uncomment the aliases block in cloudfront.tf
-#   4. Replace viewer_certificate in cloudfront.tf with the ACM cert reference
-#   5. Set domain_name and route53_zone_id in terraform.tfvars
+# If staging ever did attach a domain, it would follow production's files:
+#   1. Copy production's acm.tf and route53.tf shapes
+#   2. Add aliases to the distribution in cloudfront.tf
+#   3. Replace viewer_certificate in cloudfront.tf with the ACM cert reference
+#   4. Set domain_name and route53_zone_id in terraform.tfvars
 # =============================================================================
 
 # resource "aws_acm_certificate" "main" {

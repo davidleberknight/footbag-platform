@@ -95,7 +95,8 @@
 #                                   snapshots: the snapshot bucket into its DR
 #                                   bucket. The last two are production only:
 #                                   staging has no cold copy, and its snapshot
-#                                   bucket replicates nowhere
+#                                   bucket replicates only its routine stream,
+#                                   with no snapshot batch grant on its role
 #   --dry-run                       run every read and precondition, print the
 #                                   job that would be created, create nothing
 #   --status <job-id>               watch an existing job to its end and verify;
@@ -138,7 +139,7 @@ require_target "$TARGET" staging production || exit 2
 [[ "$SOURCE" == "archive" || "$SOURCE" == "archive-cold-copy" || "$SOURCE" == "snapshots" ]] \
   || { echo "backfill-replication: --source must be 'archive', 'archive-cold-copy' or 'snapshots' (got '${SOURCE}'); they are the sources whose replication role carries the batch permissions." >&2; exit 2; }
 if [[ "$SOURCE" == "snapshots" && "$TARGET" != "production" ]]; then
-  echo "backfill-replication: --source snapshots is production only; ${TARGET}'s snapshot bucket replicates nowhere, so there is nothing to backfill." >&2
+  echo "backfill-replication: --source snapshots is production only; ${TARGET}'s snapshot bucket replicates only its routine stream, and its replication role carries no snapshot batch grant." >&2
   exit 2
 fi
 if [[ "$SOURCE" == "archive-cold-copy" && "$TARGET" != "production" ]]; then

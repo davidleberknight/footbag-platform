@@ -32,11 +32,9 @@
 #
 # WHAT IT REFUSES.
 #
-#   - Any target but production. Staging has no maintenance-page resources at
-#     all, by a recorded ruling: no origin, no ordered behaviour, no custom error
-#     responses, and the flag does not exist in that tree. A staging run would be
-#     rehearsing nothing. This refusal is the only thing a staging run can prove,
-#     and it proves it without applying anything.
+#   - Any target but staging or production. Both trees carry the same
+#     maintenance-page resources and the same flag, so the window is rehearsed
+#     on staging first and then on production.
 #   - A run where the page object is not in the bucket. The window would then
 #     serve the storage service's 403 XML on every path, which is the exact
 #     failure the maintenance page exists to prevent, and it is what production
@@ -56,14 +54,14 @@
 # trap is the least attended moment there is.
 #
 # Usage:
+#   scripts/rehearse-planned-maintenance.sh --target staging
 #   scripts/rehearse-planned-maintenance.sh --target production
-#   scripts/rehearse-planned-maintenance.sh --target staging     # refuses, by design
 #
 # It verifies against the target's own distribution domain from terraform
 # output, which is the right answer before the custom domain is live and after.
 #
 # Flags:
-#   --target <env>   Required, no default. Only "production" runs.
+#   --target <env>   Required, no default: staging or production.
 #   --tfvars <path>  Synthetic mode: rewrite a local file, run the injected apply
 #                    command, and never touch a real environment. The test path.
 #   --yes            Accept the confirmations without a terminal. Refused in a
@@ -135,19 +133,12 @@ if [[ -z "$TARGET" ]]; then
   exit 2
 fi
 
-if [[ "$TARGET" != "production" ]]; then
-  echo "ERROR: --target $TARGET has no maintenance page to rehearse." >&2
-  echo "       Only production carries the maintenance-page resources. Staging" >&2
-  echo "       deliberately has none -- no S3 origin, no ordered behaviour, no" >&2
-  echo "       custom error responses -- and the planned-maintenance variable is" >&2
-  echo "       not declared in that tree at all, so there is nothing to flip." >&2
-  echo "       A staging 5xx reaching the viewer as a 5xx is what a test" >&2
-  echo "       environment should do. The reason is recorded in" >&2
-  echo "       terraform/staging/cloudfront.tf where the resources would sit." >&2
+if [[ "$TARGET" != "staging" && "$TARGET" != "production" ]]; then
+  echo "ERROR: --target must be staging or production (got '$TARGET')." >&2
   exit 2
 fi
 
-if [[ "$ASSUME_YES" == "yes" && "$SYNTHETIC" -eq 0 ]]; then
+if [[ "$ASSUME_YES" == "yes" && "$SYNTHETIC" -eq 0 && "$TARGET" == "production" ]]; then
   echo "ERROR: --yes is refused for a real production run." >&2
   echo "       This run applies to production twice. Each apply stops for a" >&2
   echo "       typed confirmation and no flag supplies it in advance." >&2
@@ -226,20 +217,20 @@ cleanup() {
     fi
   fi
   # The live environment is a different matter. If the window went up and the
-  # closing apply did not run, production is still serving the maintenance page
-  # and only an apply brings it back. This run will not apply unattended, so it
-  # says so instead, as loudly as it can.
+  # closing apply did not run, the environment is still serving the maintenance
+  # page and only an apply brings it back. This run will not apply unattended, so
+  # it says so instead, as loudly as it can.
   if (( WINDOW_APPLIED == 1 && CYCLE_COMPLETE == 0 )); then
-    cr_error "production is still serving the maintenance page: this run put the window up and did not take it down"
+    cr_error "${TARGET} is still serving the maintenance page: this run put the window up and did not take it down"
     echo "" >&2
     echo "########################################################################" >&2
-    echo "## PRODUCTION IS STILL SERVING THE MAINTENANCE PAGE." >&2
+    echo "## ${TARGET^^} IS STILL SERVING THE MAINTENANCE PAGE." >&2
     echo "##" >&2
     echo "## This run put the window up and did not take it down. The values" >&2
     echo "## file has been restored to $TFVAR_NAME = false, so the fix is one" >&2
     echo "## apply with no further edit:" >&2
     echo "##" >&2
-    echo "##     bash scripts/terraform-apply.sh --target production" >&2
+    echo "##     bash scripts/terraform-apply.sh --target ${TARGET}" >&2
     echo "##" >&2
     echo "## Nothing will alarm on this state. The CloudFront 5xx alarm counts" >&2
     echo "## the window's own 503s and cannot tell them from an outage." >&2
@@ -294,7 +285,8 @@ fetch_body() {
 
 # The marker comes from the committed page rather than being restated here, so a
 # reworded page cannot leave this check asserting text that no longer exists.
-PAGE_SOURCE="$TF_DIR/maintenance-page/maintenance.html"
+# Both trees place the one page file kept in the production tree.
+PAGE_SOURCE="terraform/production/maintenance-page/maintenance.html"
 if [[ ! -f "$PAGE_SOURCE" ]]; then
   cr_die "no page source at $PAGE_SOURCE."
 fi

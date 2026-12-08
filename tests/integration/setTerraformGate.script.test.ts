@@ -257,7 +257,7 @@ const PRESENT = [
   'us-east-1:AWS/Billing:EstimatedCharges',
   `us-east-1:/footbag/staging/app:${HEARTBEAT_PATTERN}`,
   `us-east-1:/footbag/production/app:${HEARTBEAT_PATTERN}`,
-  'us-east-1:CWAgent:container_monitor_heartbeat',
+  'us-east-1:CWAgent/staging:container_monitor_heartbeat',
   'us-east-1:CWAgent/production:container_monitor_heartbeat',
   'us-east-1:CWAgent/production:origin_cert_days_to_expiry',
   'us-east-1:Footbag/staging:BurstCapacityPercentage',
@@ -1032,7 +1032,7 @@ describe('set-terraform-gate.sh checks the metric an alarm reads before arming i
     {
       gate: 'enable_container_alarms',
       target: 'staging',
-      where: /^aws cloudwatch list-metrics .*--namespace CWAgent --metric-name container_monitor_heartbeat .*--recently-active PT3H/m,
+      where: /^aws cloudwatch list-metrics .*--namespace CWAgent\/staging --metric-name container_monitor_heartbeat .*--recently-active PT3H/m,
     },
     {
       gate: 'enable_container_alarms',

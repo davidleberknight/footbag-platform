@@ -940,10 +940,9 @@ metric_precheck() {
     enable_container_alarms)
       read_region || return 1
       # The container monitor's heartbeat, which the heartbeat alarm treats as
-      # breaching when missing. Staging's agent publishes to the bare CWAgent
-      # namespace; production's to CWAgent/production.
-      local ns="CWAgent"
-      [[ "$TARGET" == "production" ]] && ns="CWAgent/production"
+      # breaching when missing. Each host's agent publishes to
+      # CWAgent/<environment>.
+      local ns="CWAgent/${TARGET}"
       aws_count "listing container_monitor_heartbeat in ${ns} (${REGION})" \
         cloudwatch list-metrics --region "$REGION" --namespace "$ns" \
         --metric-name container_monitor_heartbeat --recently-active PT3H --query 'length(Metrics)' || return 1

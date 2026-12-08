@@ -208,6 +208,14 @@ import {
 
 resource "aws_lightsail_static_ip" "web" {
   name = "${local.prefix}-web-ip"
+
+  # The origin's nip.io name, the firewall's allow-lists and every
+  # dev-and-tester's SSH stanza name this address; a released static IP cannot
+  # be claimed back, so no plan may destroy it. A host replacement reattaches it
+  # and never recreates it.
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 # Replaced with the instance. A replacement keeps the instance's name, so
@@ -229,9 +237,9 @@ resource "aws_lightsail_static_ip_attachment" "web" {
   }
 }
 
-# Parity: differs: aws_lightsail_instance_public_ports.web port_info: dev-and-testers reach staging only, so only staging's runtime role trusts their role and only its port 2222 admits them; production's web ports are the origin-TLS set below
+# Parity: differs: aws_lightsail_instance_public_ports.web port_info: dev-and-testers reach staging only, so only its port 2222 admits their addresses; production's web ports are the origin-TLS set below
 # Parity: differs: aws_lightsail_instance_public_ports.web dynamic.port_info: origin TLS needs origin.<domain> in a zone staging does not have; proved on production by scripts/provision-origin-tls.sh
-# Parity: differs: aws_lightsail_instance_public_ports.web lifecycle: origin TLS needs origin.<domain> in a zone staging does not have; proved on production by scripts/provision-origin-tls.sh
+# Parity: differs: aws_lightsail_instance_public_ports.web lifecycle: origin TLS needs origin.<domain> in a zone staging does not have; proved on production by scripts/provision-origin-tls.sh; staging's address-cap check also counts the dev-and-testers' addresses on 2222
 resource "aws_lightsail_instance_public_ports" "web" {
   instance_name = aws_lightsail_instance.web.name
 

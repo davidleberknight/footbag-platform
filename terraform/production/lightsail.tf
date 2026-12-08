@@ -154,7 +154,6 @@ resource "aws_lightsail_static_ip" "web" {
   # The site's origin record and the firewall's allow-lists name this address;
   # a released static IP cannot be claimed back, so no plan may destroy it. A
   # host replacement reattaches it and never recreates it.
-  # Parity: differs: aws_lightsail_static_ip.web lifecycle: a staging rebuild may replace it, since no outside record names staging's address
   lifecycle {
     prevent_destroy = true
   }

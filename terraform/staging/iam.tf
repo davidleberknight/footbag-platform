@@ -235,7 +235,8 @@ resource "aws_iam_role_policy" "app_s3_media" {
 # here would also be reachable by every dev-and-tester who can assume the shared job
 # role, since that role chains into this one, so withholding it keeps staging
 # from mailing anybody as the project. Real sending is first exercised on
-# production. The resource name keeps its jwt-ses form so the address matches
+# production, where scripts/rehearse-bulk-send.sh --raw-probe proves the send
+# grant. The resource name keeps its jwt-ses form so the address matches
 # production's; renaming it would replace the inline policy for nothing. The
 # same holds for lifting a member's address off the SES suppression list, an
 # account-level SES write staging has no sending identity to need.
@@ -284,6 +285,12 @@ resource "aws_iam_instance_profile" "app_runtime" {
 resource "aws_iam_user" "source_profile" {
   name          = "${local.prefix}-source-profile"
   force_destroy = false
+
+  # Recreation breaks the runtime role's trust (see above), so no plan may
+  # destroy it.
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 
 # Parity: differs: aws_iam_user_policy.source_profile_assume_role policy: origin TLS needs origin.<domain> in a zone staging does not have; proved on production by scripts/provision-origin-tls.sh
@@ -419,7 +426,6 @@ resource "aws_iam_role_policy" "app_burst_metric_read" {
   })
 }
 
-# Parity: differs: aws_iam_user_policy.cwagent_publisher_putmetric policy: staging's agent metrics stay in bare CWAgent until its next agent re-install
 resource "aws_iam_user_policy" "cwagent_publisher_putmetric" {
   name = "${local.prefix}-cwagent-publisher-putmetric"
   user = aws_iam_user.cwagent_publisher.name
@@ -433,7 +439,7 @@ resource "aws_iam_user_policy" "cwagent_publisher_putmetric" {
       Resource = "*"
       Condition = {
         StringEquals = {
-          "cloudwatch:namespace" = "CWAgent"
+          "cloudwatch:namespace" = local.cwagent_namespace
         }
       }
     }]
@@ -446,7 +452,7 @@ resource "aws_iam_user_policy" "cwagent_publisher_putmetric" {
 # not the application. Combining would muddy each role's purpose.
 # =============================================================================
 
-# Parity: differs: aws_iam_role.s3_replication assume_role_policy: production alone keeps the locked hourly and daily history and the legacy mirror backup; proved on production by scripts/verify-replication.sh
+# Parity: differs: aws_iam_role.s3_replication assume_role_policy: production alone re-drives its locked snapshot history by batch job, so it trusts S3 Batch Operations without the archive; proved on production by scripts/backfill-replication.sh --target production --source snapshots --dry-run
 resource "aws_iam_role" "s3_replication" {
   name = "${local.prefix}-s3-replication"
 
@@ -474,7 +480,7 @@ resource "aws_iam_role" "s3_replication" {
   })
 }
 
-# Parity: differs: aws_iam_role_policy.s3_replication policy: production alone keeps the locked hourly and daily history and the legacy mirror backup; proved on production by scripts/verify-replication.sh
+# Parity: differs: aws_iam_role_policy.s3_replication policy: production alone keeps the locked hourly and daily history and the legacy mirror backup, and re-drives the history by batch job; proved on production by scripts/verify-replication.sh and scripts/backfill-replication.sh --target production --source snapshots --dry-run
 resource "aws_iam_role_policy" "s3_replication" {
   name = "s3-replication"
   role = aws_iam_role.s3_replication.id

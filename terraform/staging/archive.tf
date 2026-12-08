@@ -4,13 +4,14 @@
 # A second, self-contained CloudFront stack: its own bucket, its own
 # distribution, its own signing keypair. In staging it serves on the
 # distribution's own cloudfront.net name — like the main staging distribution,
-# no certificate, no alias, no DNS — which is enough to prove everything novel
-# about the archive with hand-signed cookies: the trusted key group, the signing
-# policy's wildcard, OAC read from a private bucket, the viewer-request
-# function, both gate pages, the ListBucket-backed 404, and the content
-# publisher at full object count. The certificate, the alias records and the
-# parent-domain cookie flow cannot be exercised without a real domain and stay
-# production-only.
+# no certificate, no alias, no DNS — which is enough to prove OAC read from a
+# private bucket, the viewer-request function, both gate pages, the
+# ListBucket-backed 404, and the content publisher at full object count. Staging
+# sets archive_require_signed_cookies off (see that variable), so the trusted key
+# group and the signed-cookie gate are proved on production, on its archive's
+# cloudfront.net name before the apex moves. The certificate, the alias records
+# and the parent-domain cookie flow cannot be exercised without a real domain and
+# stay production-only.
 #
 # Access control is CloudFront signed cookies against a trusted key group. The
 # edge verifies the signature natively; the viewer-request function below carries
@@ -50,16 +51,15 @@ variable "enable_archive_custom_domain" {
 }
 
 # Parity: differs: variable.archive_require_signed_cookies description: each tree's prose describes its own environment
-# Parity: differs: variable.archive_require_signed_cookies validation: production's archive has no other gate, so it refuses the switch off; staging sets it off and gates through the platform's login redirect
+# Parity: differs: variable.archive_require_signed_cookies validation: production's archive has no other gate, so it refuses the switch off; staging sets it off and gates through the platform's login redirect; production's signed-cookie gate is proved on production before the apex moves
 variable "archive_require_signed_cookies" {
   description = "Require CloudFront signed cookies on archive content. On, the trusted key group is the whole access control (the production design). Off, the distribution serves archive content to anyone who reaches its unpublished hostname, and the platform's login-gated redirect route is the access gate instead: staging's platform and archive sit on two sibling cloudfront.net hosts that can never share a session cookie (cloudfront.net is a public suffix), so the edge gate is unenforceable from a staging login by design."
   type        = bool
   default     = true
 }
 
-# Parity: differs: variable.archive_platform_url description: each tree's prose describes its own environment
 variable "archive_platform_url" {
-  description = "Base URL of the platform the archive's login redirect and gate pages point back to, without a trailing slash. Empty derives https://<domain_name>, which is right wherever the platform runs on its own domain; staging's platform is reachable only on its CloudFront default URL, so staging supplies that URL here."
+  description = "Base URL of the platform the archive's login redirect and gate pages point back to, without a trailing slash. Empty derives https://www.<domain_name>, which is right only once www serves the platform rather than the legacy site; an environment whose platform is reachable only on a default CloudFront URL supplies that URL here."
   type        = string
   default     = ""
 
@@ -83,10 +83,9 @@ variable "archive_signing_public_key" {
   }
 }
 
-# Parity: differs: local.archive_platform_url value: production's platform moves to www; staging has no domain and always names its distribution
 locals {
   archive_domain       = "archive.${var.domain_name}"
-  archive_platform_url = var.archive_platform_url != "" ? var.archive_platform_url : "https://${var.domain_name}"
+  archive_platform_url = var.archive_platform_url != "" ? var.archive_platform_url : "https://www.${var.domain_name}"
   archive_login_url    = "${local.archive_platform_url}/login"
   archive_site_url     = "${local.archive_platform_url}/"
 
@@ -281,9 +280,9 @@ resource "aws_s3_bucket_lifecycle_configuration" "archive_dr" {
 # Parity: production only: aws_s3_bucket_public_access_block.legacy_mirror_backup
 # Parity: production only: aws_s3_bucket_policy.legacy_mirror_backup
 # Parity: production only: aws_s3_bucket_lifecycle_configuration.legacy_mirror_backup
-# Parity: differs: aws_s3_bucket_replication_configuration.archive depends_on: production alone keeps the locked hourly and daily history and the legacy mirror backup; proved on production by scripts/verify-replication.sh
-# Parity: differs: aws_s3_bucket_replication_configuration.archive dynamic.rule: production alone keeps the locked hourly and daily history and the legacy mirror backup; proved on production by scripts/verify-replication.sh
-# Parity: differs: aws_s3_bucket_replication_configuration.archive rule: production alone keeps the locked hourly and daily history and the legacy mirror backup; proved on production by scripts/verify-replication.sh; a second rule needs a priority
+# Parity: differs: aws_s3_bucket_replication_configuration.archive depends_on: production alone keeps the legacy mirror cold copy, which the archive also replicates into; proved on production by scripts/verify-replication.sh --target production --inventory
+# Parity: differs: aws_s3_bucket_replication_configuration.archive dynamic.rule: production alone keeps the legacy mirror cold copy, which the archive also replicates into; proved on production by scripts/verify-replication.sh --target production --inventory
+# Parity: differs: aws_s3_bucket_replication_configuration.archive rule: production alone keeps the legacy mirror cold copy, which the archive also replicates into; proved on production by scripts/verify-replication.sh --target production --inventory; a second rule needs a priority
 resource "aws_s3_bucket_replication_configuration" "archive" {
   count = var.enable_archive ? 1 : 0
   depends_on = [

@@ -35,10 +35,10 @@ resource "aws_cloudwatch_log_group" "nginx" {
 # it with no administrator until the persona seed or an allowlisted
 # registration restores one, so on staging the line reports a normal state and
 # would fire this alarm once a day. Production keeps it, because there it means
-# the platform has lost every administrator. The production behaviour is proved
-# on production itself: before its first administrator claims the bootstrap
-# token, the sweep logs this line and production's error alarm fires.
-# Parity: differs: aws_cloudwatch_log_metric_filter.app_errors pattern: staging's routine rebuilds leave no administrator, so the sweep's admin.none_left line is excluded there; proved on production before its first administrator claims the bootstrap token
+# the platform has lost every administrator. Production's unfiltered pattern is
+# proved on production itself: scripts/verify-prelive-probes.sh writes one
+# deliberate error line in the production sitting and the alarm fires.
+# Parity: differs: aws_cloudwatch_log_metric_filter.app_errors pattern: staging's routine rebuilds leave no administrator, so the sweep's admin.none_left line is excluded there; production's unfiltered pattern is proved by scripts/verify-prelive-probes.sh probe C in the production sitting
 
 resource "aws_cloudwatch_log_metric_filter" "app_errors" {
   name           = "${local.prefix}-app-errors"
@@ -72,10 +72,9 @@ resource "aws_cloudwatch_metric_alarm" "app_errors" {
 }
 
 # ── Alarms ────────────────────────────────────────────────────────────────────
-# Lightsail does not natively push metrics to CloudWatch.
-# TODO: Install the CloudWatch agent on the Lightsail instance (via
-# scripts/install-cwagent-staging.sh) and configure it to push CPU, memory,
-# and disk metrics to the namespace below. CloudWatch is this project's
+# Lightsail does not natively push metrics to CloudWatch, so the CloudWatch
+# agent on the host pushes CPU, memory and disk metrics to the namespace below.
+# CloudWatch is this project's
 # default monitoring substrate: logs, metrics, dashboards, alarms, and SNS
 # notification fan-out all live here rather than in an external tool.
 
@@ -83,11 +82,9 @@ resource "aws_cloudwatch_metric_alarm" "app_errors" {
 # this host: cpu=cpu-total, path plus fstype for disk, and no dimension at all
 # for mem. The agent publishes no instance dimension, so a datapoint cannot be
 # attributed to a host from the metric alone and environments are told apart by
-# namespace. Production publishes to CWAgent/production. Staging keeps the bare
-# CWAgent namespace it has used since install, because it is the only host
-# publishing there and moving it means re-installing the agent on a working
-# environment; it moves at the next re-install.
-# Parity: differs: aws_cloudwatch_metric_alarm.* namespace: staging's agent metrics stay in bare CWAgent until its next agent re-install; production's are in CWAgent/production
+# namespace: this host publishes to CWAgent/staging (local.cwagent_namespace),
+# and the publisher user's PutMetricData grant in iam.tf is scoped to the same
+# string.
 #
 # Missing data is reportable here, not good news. All three metrics arrive every
 # 60 seconds from a service that should always be running, so their absence means
@@ -107,7 +104,7 @@ resource "aws_cloudwatch_metric_alarm" "high_cpu" {
   comparison_operator       = "GreaterThanThreshold"
   evaluation_periods        = 3
   metric_name               = "cpu_usage_active"
-  namespace                 = "CWAgent"
+  namespace                 = local.cwagent_namespace
   period                    = 60
   statistic                 = "Average"
   threshold                 = 85
@@ -128,7 +125,7 @@ resource "aws_cloudwatch_metric_alarm" "high_memory" {
   comparison_operator       = "GreaterThanThreshold"
   evaluation_periods        = 3
   metric_name               = "mem_used_percent"
-  namespace                 = "CWAgent"
+  namespace                 = local.cwagent_namespace
   period                    = 60
   statistic                 = "Average"
   threshold                 = 85
@@ -149,7 +146,7 @@ resource "aws_cloudwatch_metric_alarm" "high_disk" {
   comparison_operator       = "GreaterThanThreshold"
   evaluation_periods        = 3
   metric_name               = "disk_used_percent"
-  namespace                 = "CWAgent"
+  namespace                 = local.cwagent_namespace
   period                    = 60
   statistic                 = "Average"
   threshold                 = 85
@@ -776,23 +773,56 @@ resource "aws_cloudwatch_log_metric_filter" "login_success" {
   }
 }
 
+# The archive's own certificate renews the same way and can fail the same way,
+# and members reach the archive only while it is valid, so it is watched like
+# the platform's.
+resource "aws_cloudwatch_metric_alarm" "acm_archive_cert_expiry" {
+  # Follows the archive certificate, which exists only with the archive's
+  # custom domain, for the same reason the platform's alarm follows its own.
+  count               = var.enable_archive_custom_domain ? 1 : 0
+  provider            = aws.us_east_1
+  alarm_name          = "${local.prefix}-acm-archive-cert-expiry"
+  comparison_operator = "LessThanThreshold"
+  evaluation_periods  = 1
+  metric_name         = "DaysToExpiry"
+  namespace           = "AWS/CertificateManager"
+  period              = 86400
+  statistic           = "Minimum"
+  threshold           = 30
+  treat_missing_data  = "notBreaching"
+  alarm_description   = "archive.footbag.org certificate expires in under 30 days (ACM auto-renewal is failing)"
+  alarm_actions       = local.critical_alarm_actions
+  ok_actions          = local.critical_alarm_actions
+
+  dimensions = {
+    CertificateArn = aws_acm_certificate.archive[0].arn
+  }
+
+  lifecycle {
+    precondition {
+      condition     = var.aws_region == "us-east-1"
+      error_message = "The archive certificate-expiry alarm publishes to the primary region's alarm topic, which must be in us-east-1 with it."
+    }
+  }
+}
+
 # ── Production-only monitoring, intentionally absent here ─────────────────────
 # These monitoring resources exist in production and not in staging, by design,
 # so this divergence is asserted rather than silent:
 #   - the zero-logins cutover alarm: it watches the production DNS-cutover
 #     window for a login blackout; staging has no cutover. Its metric filter is
-#     declared above, so the count it reads is proved on staging.
-#   - the two ACM certificate-expiry alarms: staging serves on its default
-#     CloudFront name, so production's certificate is not here, and the archive
-#     certificate this tree declares exists only behind
-#     enable_archive_custom_domain, which stays off because staging attaches no
-#     custom domain. There is no expiry to watch.
+#     declared above, so the count it reads is proved on staging, and the alarm
+#     is forced in the production sitting.
+#   - the platform's ACM certificate-expiry alarm: staging serves on its default
+#     CloudFront name, so production's certificate is not here. The alarm is
+#     proved by the production pass that creates it, after the zone move.
 #   - the account's estimated-charges alarm and the monthly budget: billing is
-#     account-wide and both environments share one account, so one alarm and
-#     one budget, on production's topic, cover both.
+#     account-wide and both environments share one account, so one alarm, on
+#     production's topic, and one budget, mailing the same addresses, cover
+#     both. The alarm's notice path is proved by scripts/send-test-alarm.sh in
+#     the production sitting.
 # Parity: production only: aws_cloudwatch_metric_alarm.cutover_zero_logins
 # Parity: production only: aws_cloudwatch_metric_alarm.acm_cert_expiry
-# Parity: production only: aws_cloudwatch_metric_alarm.acm_archive_cert_expiry
 # Parity: production only: aws_cloudwatch_metric_alarm.estimated_charges
 # Parity: production only: aws_budgets_budget.monthly_cost
 #
@@ -801,9 +831,13 @@ resource "aws_cloudwatch_log_metric_filter" "login_success" {
 # account-global and production's alarms read its log group, so a call made
 # against staging raises them there. The trail itself, its bucket and log
 # group, and the role that delivers to the log group are production's for the
-# same reason. They are proved on staging by
-# staging-origin triggers: scripts/prove-audit-alarms.sh, and
-# scripts/host-break-glass.sh --drill --target staging.
+# same reason. Each is proved before go-live as scripts/lib/alarm-proofs.tsv
+# records: break-glass by scripts/host-break-glass.sh --drill --target staging,
+# and the audit alarms by scripts/prove-audit-alarms.sh, whose triggers are
+# staging-named calls; the root-account, SSM-denied, KMS-error,
+# console-auth-failure, console-without-MFA and host-key alarms by
+# scripts/send-test-alarm.sh in the production sitting, because their real
+# triggers may not be made.
 #
 # The alarm topic holding no customer key, with its policy and subscriptions,
 # serves only two of those trail-derived alarms, so it is production's too and
@@ -842,7 +876,6 @@ resource "aws_cloudwatch_log_metric_filter" "login_success" {
 
 # ── Dashboard ─────────────────────────────────────────────────────────────────
 
-# Parity: differs: aws_cloudwatch_dashboard.main dashboard_body: staging's agent metrics stay in bare CWAgent until its next agent re-install
 resource "aws_cloudwatch_dashboard" "main" {
   dashboard_name = local.prefix
 
@@ -885,7 +918,7 @@ resource "aws_cloudwatch_dashboard" "main" {
           title  = "CPU utilization (active %)"
           region = var.aws_region
           metrics = [
-            ["CWAgent", "cpu_usage_active", "cpu", "cpu-total"]
+            [local.cwagent_namespace, "cpu_usage_active", "cpu", "cpu-total"]
           ]
           period = 60
           view   = "timeSeries"
@@ -899,7 +932,7 @@ resource "aws_cloudwatch_dashboard" "main" {
           title  = "Memory used %"
           region = var.aws_region
           metrics = [
-            ["CWAgent", "mem_used_percent"]
+            [local.cwagent_namespace, "mem_used_percent"]
           ]
           period = 60
           view   = "timeSeries"
@@ -913,7 +946,7 @@ resource "aws_cloudwatch_dashboard" "main" {
           title  = "Root disk used %"
           region = var.aws_region
           metrics = [
-            ["CWAgent", "disk_used_percent", "path", "/", "fstype", "xfs"]
+            [local.cwagent_namespace, "disk_used_percent", "path", "/", "fstype", "xfs"]
           ]
           period = 60
           view   = "timeSeries"

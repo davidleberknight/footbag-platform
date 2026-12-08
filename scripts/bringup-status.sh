@@ -429,8 +429,7 @@ else
 
       # The container monitor's heartbeat, which the agent publishes in the
       # host's own namespace with no dimensions, once a minute.
-      CW_NAMESPACE="CWAgent"
-      [[ "$TARGET" == "production" ]] && CW_NAMESPACE="CWAgent/production"
+      CW_NAMESPACE="CWAgent/${TARGET}"
       HEARTBEAT_ERR="$(mktemp "$(_cr_tmp)/heartbeat.XXXXXX")"
       HEARTBEATS="$(aws cloudwatch get-metric-statistics \
         --namespace "$CW_NAMESPACE" --metric-name container_monitor_heartbeat \

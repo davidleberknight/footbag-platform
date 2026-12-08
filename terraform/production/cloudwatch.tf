@@ -67,9 +67,7 @@ resource "aws_cloudwatch_metric_alarm" "app_errors" {
 # so a datapoint cannot be attributed to a host from the metric alone and
 # environments are told apart by namespace: this host publishes to
 # CWAgent/production, and the publisher user's PutMetricData grant in iam.tf is
-# scoped to the same string. Staging still publishes to the bare CWAgent
-# namespace it has used since install; it is the only host there, and it moves at
-# its next agent re-install rather than being disturbed while it is working.
+# scoped to the same string. Staging publishes to CWAgent/staging the same way.
 #
 # CloudWatch is this project's default monitoring substrate: application
 # logs, infrastructure and custom metrics, dashboards, alarms, and SNS

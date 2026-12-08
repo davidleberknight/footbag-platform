@@ -31,11 +31,23 @@ const PAGE_PATH = resolve(
 const S3_TF = resolve(__dirname, '../../terraform/production/s3.tf');
 const STAGING_S3_TF = resolve(__dirname, '../../terraform/staging/s3.tf');
 const CLOUDFRONT_TF = resolve(__dirname, '../../terraform/production/cloudfront.tf');
+const STAGING_CLOUDFRONT_TF = resolve(__dirname, '../../terraform/staging/cloudfront.tf');
 
 const page = readFileSync(PAGE_PATH, 'utf8');
 const s3Tf = readFileSync(S3_TF, 'utf8');
 const stagingS3Tf = readFileSync(STAGING_S3_TF, 'utf8');
 const cloudfrontTf = readFileSync(CLOUDFRONT_TF, 'utf8');
+const stagingCloudfrontTf = readFileSync(STAGING_CLOUDFRONT_TF, 'utf8');
+
+/**
+ * Both trees serve the page, so staging's outage and planned-window rehearsals
+ * show what a production visitor will see. Each reads the one committed page
+ * file, which lives in the production tree.
+ */
+const TREES = [
+  { tree: 'production', s3: s3Tf, cloudfront: cloudfrontTf, pageRef: 'maintenance-page/maintenance.html' },
+  { tree: 'staging', s3: stagingS3Tf, cloudfront: stagingCloudfrontTf, pageRef: '../production/maintenance-page/maintenance.html' },
+];
 
 describe('maintenance page: the artifact', () => {
   it('is a complete HTML document with a body a reader can act on', () => {
@@ -80,24 +92,31 @@ describe('maintenance page: it is the outage page, not the migration notice', ()
 });
 
 describe('maintenance page: Terraform places the object', () => {
-  it('declares the page as a managed object, so it cannot be absent', () => {
-    expect(s3Tf).toMatch(/resource\s+"aws_s3_object"\s+"maintenance_page_html"/);
+  const objectBlock = (s3: string) => {
+    const block = hclBlocks(s3, 'resource').find(
+      (b) => b.type === 'aws_s3_object' && b.name === 'maintenance_page_html',
+    );
+    expect(block, 'no maintenance_page_html object').toBeDefined();
+    return block!.body;
+  };
+
+  it.each(TREES)('$tree: declares the page as a managed object, so it cannot be absent', ({ s3 }) => {
+    objectBlock(s3);
   });
 
-  it('places it at the key the error responses ask for, in the maintenance bucket', () => {
-    const block = s3Tf.slice(s3Tf.indexOf('resource "aws_s3_object" "maintenance_page_html"'));
+  it.each(TREES)('$tree: places it at the key the error responses ask for, in the maintenance bucket', ({ s3 }) => {
+    const block = objectBlock(s3);
     expect(block).toMatch(/bucket\s*=\s*aws_s3_bucket\.maintenance_page\.id/);
     expect(block).toMatch(/key\s*=\s*"maintenance\.html"/);
   });
 
-  it('takes its content from the committed page rather than an inline copy that could drift', () => {
-    const block = s3Tf.slice(s3Tf.indexOf('resource "aws_s3_object" "maintenance_page_html"'));
-    expect(block).toMatch(/content\s*=\s*file\("\$\{path\.module\}\/maintenance-page\/maintenance\.html"\)/);
+  it.each(TREES)('$tree: takes its content from the one committed page rather than a copy that could drift', ({ s3, pageRef }) => {
+    const content = objectBlock(s3).match(/^\s*content\s*=\s*(.+)$/m)?.[1].trim();
+    expect(content).toBe(`file("\${path.module}/${pageRef}")`);
   });
 
-  it('serves it as HTML, since a wrong content type renders the markup as text', () => {
-    const block = s3Tf.slice(s3Tf.indexOf('resource "aws_s3_object" "maintenance_page_html"'));
-    expect(block).toMatch(/content_type\s*=\s*"text\/html; charset=utf-8"/);
+  it.each(TREES)('$tree: serves it as HTML, since a wrong content type renders the markup as text', ({ s3 }) => {
+    expect(objectBlock(s3)).toMatch(/content_type\s*=\s*"text\/html; charset=utf-8"/);
   });
 });
 
@@ -121,13 +140,13 @@ describe('maintenance page: held outside the primary region', () => {
     }
   });
 
-  it('production: CloudFront reads the page from that us-west-2 bucket', () => {
-    const bucket = hclBlocks(s3Tf, 'resource').find(
+  it.each(TREES)('$tree: CloudFront reads the page from that us-west-2 bucket', ({ s3, cloudfront }) => {
+    const bucket = hclBlocks(s3, 'resource').find(
       (b) => b.type === 'aws_s3_bucket' && b.name.startsWith('maintenance')
         && onProvider(b, 'aws.us_west_2'),
     );
     expect(bucket, 'no maintenance bucket in us-west-2').toBeDefined();
-    const origin = cloudfrontTf.match(
+    const origin = cloudfront.match(
       /origin\s*\{[^}]*origin_id\s*=\s*"s3-maintenance"[^}]*\}/,
     );
     expect(origin, 'no s3-maintenance origin').not.toBeNull();
@@ -160,15 +179,15 @@ describe('maintenance page: held outside the primary region', () => {
     expect(deny).toMatch(/variable\s*=\s*"aws:SecureTransport"\s*values\s*=\s*\["false"\]/);
   });
 
-  it('production: the read grant names that same bucket, so the origin it reads is not a 403', () => {
-    const bucket = hclBlocks(s3Tf, 'resource').find(
+  it.each(TREES)('$tree: the read grant names that same bucket, so the origin it reads is not a 403', ({ s3 }) => {
+    const bucket = hclBlocks(s3, 'resource').find(
       (b) => b.type === 'aws_s3_bucket' && b.name.startsWith('maintenance'),
     )!;
-    const policy = hclBlocks(s3Tf, 'resource').find(
+    const policy = hclBlocks(s3, 'resource').find(
       (b) => b.type === 'aws_s3_bucket_policy' && b.name.startsWith('maintenance'),
     )!;
     const docName = policy.body.match(/data\.aws_iam_policy_document\.([a-z_0-9]+)\.json/)![1];
-    const doc = hclBlocks(s3Tf, 'data').find((b) => b.name === docName)!;
+    const doc = hclBlocks(s3, 'data').find((b) => b.name === docName)!;
     const grant = doc.body.slice(doc.body.indexOf('AllowCloudFrontServicePrincipalRead'));
     expect(grant).toContain(`aws_s3_bucket.${bucket.name}.arn`);
     // Read only, by CloudFront only: the page is fetched, never written, through
@@ -184,20 +203,23 @@ describe('maintenance page: every origin failure routes to it', () => {
   // page naming the CDN, which reads as the whole site being broken rather than
   // briefly unavailable. 500 is an unhandled server error, 502 and 503 are the
   // origin unreachable or refusing, 504 is the origin no longer answering in time.
-  it.each([500, 502, 503, 504])('maps origin %i to the page', (code) => {
-    const pattern = new RegExp(
-      `custom_error_response\\s*\\{[^}]*error_code\\s*=\\s*${code}[^}]*` +
-        `response_code\\s*=\\s*503[^}]*response_page_path\\s*=\\s*"/maintenance\\.html"`,
-    );
-    expect(cloudfrontTf).toMatch(pattern);
-  });
+  it.each(TREES.flatMap((t) => [500, 502, 503, 504].map((code) => ({ ...t, code }))))(
+    '$tree: maps origin $code to the page',
+    ({ cloudfront, code }) => {
+      const pattern = new RegExp(
+        `custom_error_response\\s*\\{[^}]*error_code\\s*=\\s*${code}[^}]*` +
+          `response_code\\s*=\\s*503[^}]*response_page_path\\s*=\\s*"/maintenance\\.html"`,
+      );
+      expect(cloudfront).toMatch(pattern);
+    },
+  );
 
-  it('adds 403 and 404 while a planned window is on, and only then', () => {
+  it.each(TREES)('$tree: adds 403 and 404 while a planned window is on, and only then', ({ cloudfront }) => {
     // During a deliberate window the default behaviour points at the bucket, which
     // answers 403 for every key that is not the page. Without these a visitor
     // asking for any other path meets a bare storage-service error. Off, the app's
     // own 403s and 404s must reach viewers untouched, so these are gated.
-    expect(cloudfrontTf).toMatch(
+    expect(cloudfront).toMatch(
       /dynamic\s+"custom_error_response"\s*\{[\s\S]*?for_each\s*=\s*var\.enable_planned_maintenance\s*\?\s*\[403,\s*404\]\s*:\s*\[\]/,
     );
   });

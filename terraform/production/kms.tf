@@ -9,7 +9,6 @@ resource "aws_kms_key" "main" {
 
   # Every SecureString parameter and both primary alarm topics are encrypted
   # under this key, so no plan may schedule its deletion.
-  # Parity: differs: aws_kms_key.main lifecycle: a staging rebuild may replace it, since staging holds nothing that must survive one
   lifecycle {
     prevent_destroy = true
   }

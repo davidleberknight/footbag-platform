@@ -2046,8 +2046,7 @@ _cwagent_creds="${CWAGENT_CREDS_FILE:-/etc/amazon-cloudwatch-agent.aws/credentia
 [[ -n "${CWAGENT_STAMP_FILE:-}${CWAGENT_CREDS_FILE:-}" ]] \
   && echo "SYNTHETIC: CWAGENT_STAMP_FILE or CWAGENT_CREDS_FILE set -- the agent check proves nothing about the estate." >&2
 _cwagent_profile="footbag-${FOOTBAG_ENV_VAL}-cwagent"
-_cwagent_ns="CWAgent"
-[[ "$FOOTBAG_ENV_VAL" == "production" ]] && _cwagent_ns="CWAgent/production"
+_cwagent_ns="CWAgent/${FOOTBAG_ENV_VAL}"
 _cwagent_want="$( { cat "$_cwagent_half"; grep -E '^CWAGENT_(VERSION|URL|SHA256)=' "$LIVE_DIR/ops/tool-versions.env"; } | sha256sum | cut -d' ' -f1)"
 if ! grep -qE "^[[:space:]]*\[${_cwagent_profile}\][[:space:]]*$" "$_cwagent_creds" 2>/dev/null; then
   crr_warn "the CloudWatch agent holds no key on this host yet, so this deploy did not re-apply it; bootstrap-host.sh's agent step installs it"

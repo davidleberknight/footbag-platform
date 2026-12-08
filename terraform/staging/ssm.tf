@@ -170,7 +170,7 @@ resource "aws_ssm_parameter" "app_ses_sender_identity" {
 # Production's other states (preview, then www) are proved on production as
 # each is reached, by scripts/verify-host-env.sh reading this output against
 # the host.
-# Parity: differs: local.platform_url value: production moves to www once it serves the platform; staging has its distribution's name only
+# Parity: differs: local.platform_url value: production's names www once its custom-domain flag is on; staging has its distribution's name only
 # Parity: differs: aws_ssm_parameter.app_public_base_url value: production reads its three-state base address; staging's single state is platform_url
 # Parity: differs: aws_ssm_parameter.app_public_base_url lifecycle: production's preconditions refuse an impossible state among its three; staging has one
 # Parity: differs: output.public_base_url value: production's three-state address; staging's single state
@@ -290,8 +290,8 @@ resource "aws_ssm_parameter" "stripe_secret_key" {
 #     branches that read it (the database restore, the host restore, the host
 #     bootstrap and the migration preflight) take their live path only on
 #     production; each script's suite drives that path through its test seam,
-#     and the first real run is production's own after the go-live marker is
-#     set, proved there by the go-live verification.
+#     and that is its only proof until production sets the marker, when the
+#     first real run is production's own.
 #   - the Turnstile secret key: the production boot mandates the live CAPTCHA
 #     adapter, whose server-side verification needs the secret; staging's
 #     captcha does not resolve through Parameter Store.

@@ -152,12 +152,12 @@ describe('verify-cwagent-metrics.sh queries', () => {
 
     run(['--target', 'staging'], ALL_PUBLISHING);
     expect(metricQueries()).toHaveLength(3);
-    expect(metricQueries().every((c) => c.includes('--namespace CWAgent '))).toBe(true);
+    expect(metricQueries().every((c) => c.includes('--namespace CWAgent/staging '))).toBe(true);
 
     rmSync(join(stubDir, 'calls.log'), { force: true });
     run(['--target', 'production'], ALL_PUBLISHING);
     expect(metricQueries()).toHaveLength(3);
-    expect(metricQueries().every((c) => c.includes('--namespace CWAgent/production'))).toBe(true);
+    expect(metricQueries().every((c) => c.includes('--namespace CWAgent/production '))).toBe(true);
   });
 
   it('with --since, asks only from the next whole minute after it, and never further back than the window', () => {

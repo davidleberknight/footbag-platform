@@ -171,16 +171,10 @@ else
 fi
 
 # The agent publishes no instance dimension, so the namespace is the only thing
-# separating one host's numbers from another's. Production has its own; staging
-# still publishes to the bare default it has used since install, because it is
-# the only host there and moving it means re-installing the agent on a working
-# environment. These strings match the environment's cloudwatch.tf and, for
-# production, the publisher user's PutMetricData condition in its iam.tf.
-if [[ "$TARGET" == "production" ]]; then
-  NAMESPACE="CWAgent/production"
-else
-  NAMESPACE="CWAgent"
-fi
+# separating one host's numbers from another's. Each environment has its own,
+# CWAgent/<environment>, matching that tree's local.cwagent_namespace, which its
+# alarms and the publisher user's PutMetricData condition read.
+NAMESPACE="CWAgent/${TARGET}"
 
 START_EPOCH="$(date -u -d "${WINDOW_MINUTES} minutes ago" +%s)"
 if [[ -n "$SINCE_EPOCH" ]] && (( SINCE_EPOCH > START_EPOCH )); then

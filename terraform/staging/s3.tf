@@ -53,16 +53,24 @@ resource "aws_s3_bucket" "snapshots" {
   lifecycle { prevent_destroy = true }
 }
 
-# The bucket exists so both trees hold the same bucket set; nothing serves from
-# it here. Production also carries the page object itself, and this tree
-# deliberately does not: with no distribution origin, no ordered behaviour and no
-# custom error responses pointing at it, an object here would be a file nothing
-# can ever read. The reason staging serves no maintenance page at all is recorded
-# where those resources would otherwise sit, in cloudfront.tf.
+# The static maintenance page the distribution serves on an origin 5xx and
+# during a planned window, as in production.
 resource "aws_s3_bucket" "maintenance_page" {
   # In the recovery region, as in production, so both trees hold the same shape.
   provider = aws.us_west_2
   bucket   = "${local.prefix}-maintenance-page"
+}
+
+# One page file for both environments, kept in the production tree, so the
+# page staging rehearses is byte for byte the one production serves.
+# Parity: differs: aws_s3_object.maintenance_page_html content: one page file for both environments, kept in the production tree and read from there so the two cannot drift
+resource "aws_s3_object" "maintenance_page_html" {
+  provider      = aws.us_west_2
+  bucket        = aws_s3_bucket.maintenance_page.id
+  key           = "maintenance.html"
+  content       = file("${path.module}/../production/maintenance-page/maintenance.html")
+  content_type  = "text/html; charset=utf-8"
+  cache_control = "public, max-age=60"
 }
 
 # ── Versioning ────────────────────────────────────────────────────────────────
@@ -140,32 +148,30 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "maintenance_page"
 
 # ── Snapshot lifecycle — expire old versions after one day ──────────────────
 
-# Parity: differs: aws_s3_bucket_lifecycle_configuration.snapshots rule: production keeps its snapshot tiers for recovery and stages the copy to staging; staging keeps days of rehearsal snapshots, proved by scripts/apply-snapshot-retention.sh --verify
+# Parity: differs: aws_s3_bucket_lifecycle_configuration.snapshots rule: production keeps each tier for recovery and stages its copy to staging under staging-copy/; staging keeps days of rehearsal snapshots under the same rules, proved by scripts/apply-snapshot-retention.sh --verify
 resource "aws_s3_bucket_lifecycle_configuration" "snapshots" {
   bucket = aws_s3_bucket.snapshots.id
 
   # The bucket is versioned, so each expiry rule below only writes a delete
-  # marker and leaves the expired snapshot behind as a noncurrent version. This
-  # window is therefore how long every expired snapshot is really kept, on top
-  # of its tier's own window. One day, because staging is rebuilt from a seed
-  # and needs no recovery headroom beyond the tier windows below.
+  # marker and leaves the expired snapshot behind as a noncurrent version. Each
+  # tier's noncurrent window is therefore how long an expired snapshot is really
+  # kept, on top of the tier's own window. One day, because staging is rebuilt
+  # from a seed and needs no recovery headroom beyond the tier windows. The
+  # windows sit on the tier rules rather than one bucket-wide rule, as in
+  # production, because S3 honours the shorter of two overlapping expirations.
   rule {
-    id     = "expire-old-snapshot-versions"
+    id     = "abort-incomplete-uploads"
     status = "Enabled"
     filter {}
-    noncurrent_version_expiration {
-      noncurrent_days = 1
-    }
-    # Matches production. A snapshot is above the CLI's multipart threshold, and
-    # parts left by a killed upload are not objects, so no expiration rule here
-    # reaches them.
+    # A snapshot is above the CLI's multipart threshold, and parts left by a
+    # killed upload are not objects, so no expiration rule here reaches them.
     abort_incomplete_multipart_upload { days_after_initiation = 7 }
   }
 
   # The routine backup producer runs on this host too and writes a fresh
   # timestamped key each time. Every object is therefore a current version,
-  # which the noncurrent rule above can never reach, so without these rules the
-  # stream accumulates forever.
+  # which a noncurrent window alone can never reach, so without these expiries
+  # the stream accumulates forever.
   #
   # The producer promotes the first run of each hour and each day into hourly/
   # and daily/, so all three prefixes need a window here even though staging is
@@ -182,6 +188,7 @@ resource "aws_s3_bucket_lifecycle_configuration" "snapshots" {
     status = "Enabled"
     filter { prefix = "routine/" }
     expiration { days = 1 }
+    noncurrent_version_expiration { noncurrent_days = 1 }
   }
 
   rule {
@@ -189,6 +196,7 @@ resource "aws_s3_bucket_lifecycle_configuration" "snapshots" {
     status = "Enabled"
     filter { prefix = "hourly/" }
     expiration { days = 2 }
+    noncurrent_version_expiration { noncurrent_days = 1 }
   }
 
   rule {
@@ -196,6 +204,7 @@ resource "aws_s3_bucket_lifecycle_configuration" "snapshots" {
     status = "Enabled"
     filter { prefix = "daily/" }
     expiration { days = 3 }
+    noncurrent_version_expiration { noncurrent_days = 1 }
   }
 }
 
@@ -258,7 +267,7 @@ resource "aws_s3_bucket_lifecycle_configuration" "routine_dr" {
 # refuses on a rule whose metrics are off, so the metrics here are always on and
 # only the alarms wait for the alarm flag. STANDARD on the destination: the
 # copies live two days and every infrequent-access class bills a 30-day minimum.
-# Parity: differs: aws_s3_bucket_replication_configuration.snapshots depends_on: production alone keeps the locked hourly and daily history and the legacy mirror backup; proved on production by scripts/verify-replication.sh
+# Parity: differs: aws_s3_bucket_replication_configuration.snapshots depends_on: production alone keeps the locked hourly and daily history; proved on production by scripts/verify-replication.sh
 resource "aws_s3_bucket_replication_configuration" "snapshots" {
   depends_on = [
     aws_s3_bucket_versioning.snapshots,
@@ -384,7 +393,7 @@ resource "aws_s3_bucket_lifecycle_configuration" "media" {
 # is the only address an admin page is ever loaded from here. Production's list
 # gains the canonical host and the preview subdomain as their flags turn on.
 
-# Parity: differs: aws_s3_bucket_cors_configuration.media cors_rule: staging serves on its cloudfront.net name with no custom domain or certificate; production's is proved on production before any DNS change
+# Parity: differs: aws_s3_bucket_cors_configuration.media cors_rule: staging serves on its cloudfront.net name with no custom domain or certificate; production's is proved on production through preview.<domain> by scripts/verify-preview.sh before the apex and www records switch
 resource "aws_s3_bucket_cors_configuration" "media" {
   count  = var.enable_cloudfront ? 1 : 0
   bucket = aws_s3_bucket.media.id
@@ -539,7 +548,13 @@ resource "aws_s3_bucket_policy" "snapshots" {
   policy = data.aws_iam_policy_document.snapshots.json
 }
 
-data "aws_iam_policy_document" "maintenance_page" {
+# CloudFront OAC read access on the maintenance bucket. Grants this
+# environment's distribution s3:GetObject scoped via aws:SourceArn so the bucket
+# cannot be read through any other CloudFront distribution.
+
+# Ungated document, gated statement: the deny must not disappear when the
+# distribution is off.
+data "aws_iam_policy_document" "maintenance_page_cloudfront_oac" {
   statement {
     sid    = "DenyPlaintextAccess"
     effect = "Deny"
@@ -558,13 +573,33 @@ data "aws_iam_policy_document" "maintenance_page" {
       values   = ["false"]
     }
   }
+
+  dynamic "statement" {
+    for_each = var.enable_cloudfront ? [1] : []
+    content {
+      sid       = "AllowCloudFrontServicePrincipalRead"
+      effect    = "Allow"
+      actions   = ["s3:GetObject"]
+      resources = ["${aws_s3_bucket.maintenance_page.arn}/*"]
+
+      principals {
+        type        = "Service"
+        identifiers = ["cloudfront.amazonaws.com"]
+      }
+
+      condition {
+        test     = "StringEquals"
+        variable = "AWS:SourceArn"
+        values   = [aws_cloudfront_distribution.main[0].arn]
+      }
+    }
+  }
 }
 
-# Parity: differs: aws_s3_bucket_policy.maintenance_page policy: production alone serves the maintenance page from the edge, proved on production by the planned-maintenance rehearsal
 resource "aws_s3_bucket_policy" "maintenance_page" {
   provider = aws.us_west_2
   bucket   = aws_s3_bucket.maintenance_page.id
-  policy   = data.aws_iam_policy_document.maintenance_page.json
+  policy   = data.aws_iam_policy_document.maintenance_page_cloudfront_oac.json
 }
 
 data "aws_iam_policy_document" "media_dr" {

@@ -44,7 +44,7 @@ const INSTALLERS = [
     environment: 'staging',
     script: 'scripts/install-cwagent-staging.sh',
     publisher: 'footbag-staging-cwagent-publisher',
-    namespace: 'CWAgent',
+    namespace: 'CWAgent/staging',
   },
   {
     environment: 'production',

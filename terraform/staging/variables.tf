@@ -58,7 +58,7 @@ variable "dev_tester_role_arn" {
 
 # ── Domain ────────────────────────────────────────────────────────────────────
 
-# Parity: differs: variable.domain_name default: staging serves on its cloudfront.net name with no custom domain or certificate; production's is proved on production before any DNS change
+# Parity: differs: variable.domain_name default: staging serves on its cloudfront.net name with no custom domain or certificate; production's is proved on production through preview.<domain> by scripts/verify-preview.sh before the apex and www records switch
 # Parity: differs: variable.domain_name description: each tree's prose describes its own environment
 variable "domain_name" {
   description = <<-EOT

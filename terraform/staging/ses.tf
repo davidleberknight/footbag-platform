@@ -1,10 +1,9 @@
 # =============================================================================
 # SES sender identity.
 # LiveSesAdapter (src/adapters/sesAdapter.ts) sends outbound mail via SES
-# with the From: header set to this verified address. Target production
-# value: noreply@footbag.org (once the domain is acquired). Substitute
-# values for staging use a Google Workspace alias on a project-controlled
-# domain; literal value lives in terraform.tfvars (gitignored), not here.
+# with the From: header set to this verified address. Staging names the same
+# address production sends as; the literal value lives in terraform.tfvars
+# (gitignored), not here.
 #
 # Staging's runtime role holds no send grant on this identity: on staging,
 # email is the adapter stub. The address is still declared here because the
@@ -14,10 +13,9 @@
 # Parity: differs: variable.ses_sender_identity description: production's names its move onto the domain identity, a flag staging, whose mail adapter is stubbed, does not carry
 variable "ses_sender_identity" {
   description = <<-EOT
-    SES-verified sender email address used as the From: header for outbound
-    mail. Target canonical value: noreply@footbag.org. If the footbag.org
-    domain is not yet available, use a substitute address on a controlled
-    domain (recorded in local operator notes, not committed).
+    The sender address production sends as; staging names the same address so
+    the host environment and its checks read it, and its mail adapter is
+    stubbed.
   EOT
   type        = string
 
@@ -46,6 +44,9 @@ variable "ses_sender_identity" {
 # real domain in a hosted zone, and staging attaches no custom domain at all. It
 # serves on its unpublished default CloudFront name, so there is no domain here to
 # authenticate and no zone to publish the proving records into.
+# Production's identity, its feedback settings and its domain authentication
+# are proved in the production sitting by scripts/verify-prod-email.sh
+# (--outbox, --bounce-probe, --suppression-proof).
 # Parity: production only: aws_ses_email_identity.sender, aws_ses_domain_identity.main
 # Parity: production only: aws_ses_domain_identity_verification.main, aws_ses_domain_dkim.main
 # Parity: production only: aws_ses_domain_mail_from.main, aws_ses_identity_notification_topic.*

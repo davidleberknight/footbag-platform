@@ -69,7 +69,9 @@ fi
 # CWAGENT_PROFILE=footbag-production-cwagent bash install-cwagent-remote.sh).
 # Mechanical, follows the env-naming convention documented in DD §7.7.
 INSTANCE_NAME="${INSTANCE_NAME:-footbag-staging-web}"
-NAMESPACE="${CWAGENT_NAMESPACE:-CWAgent}"
+# CWAgent/<environment>, the string each tree's alarms and publisher grant read
+# (local.cwagent_namespace); the default is staging's, like the two around it.
+NAMESPACE="${CWAGENT_NAMESPACE:-CWAgent/staging}"
 CWAGENT_PROFILE="${CWAGENT_PROFILE:-footbag-staging-cwagent}"
 # The agent's credentials file. A named test seam, because a test drives this
 # body as an ordinary user with no /etc to write; announced, since a run against

@@ -1,7 +1,7 @@
 /**
  * Integration tests for scripts/rehearse-planned-maintenance.sh.
  *
- * The script raises the deliberate maintenance window on production, proves
+ * The script raises the deliberate maintenance window on staging or production, proves
  * every page path serves the branded page, and takes the window down again. Its
  * refusals are the part worth pinning, because the state it can leave behind is
  * the worst one in the estate: production serving a maintenance page to the
@@ -131,14 +131,33 @@ describe('rehearse-planned-maintenance.sh: invocation contract', () => {
     expect(res.stderr).toContain('There is no default');
   });
 
-  it('refuses staging, and says why rather than just declining', () => {
-    // Staging carries no maintenance-page resources by a recorded ruling, and
-    // the flag is not declared in that tree, so there is nothing to rehearse.
-    const res = run(['--target', 'staging']);
+  it('refuses an environment that carries no maintenance page', () => {
+    // Defect caught: a typo'd target reaching the values-file read and the apply
+    // under an environment name no tree answers to.
+    const res = run(['--target', 'prod', '--tfvars', tfvarsPath, '--yes']);
     expect(res.status).toBe(2);
-    expect(res.stderr).toContain('no maintenance page to rehearse');
-    expect(res.stderr).toContain('not declared in that tree');
+    expect(res.stderr).toContain('must be staging or production');
     expect(fs.readFileSync(applyLog, 'utf-8')).toBe('');
+  });
+
+  it('rehearses staging, which carries the same window, applying only there', () => {
+    // Defect caught: staging refused, so the window is first exercised on
+    // production instead of being rehearsed where a mistake costs nothing.
+    const res = run(['--target', 'staging', '--tfvars', tfvarsPath, '--yes']);
+    expect(res.status, res.stdout + res.stderr).toBe(0);
+    expect(res.stdout).toContain('GATE: PLANNED-MAINTENANCE PASS');
+    const applies = fs.readFileSync(applyLog, 'utf-8').trim().split('\n');
+    expect(applies).toEqual(['apply --target staging', 'apply --target staging']);
+  });
+
+  it('names staging, not production, when a staging window is left up', () => {
+    // Defect caught: the banner sending the operator to apply production when it
+    // was staging that was left serving the page.
+    const res = run(['--target', 'staging', '--tfvars', tfvarsPath, '--yes'], { failFrom: 2 });
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain('STAGING IS STILL SERVING THE MAINTENANCE PAGE');
+    expect(res.stderr).toContain('bash scripts/terraform-apply.sh --target staging');
+    expect(res.stderr).not.toContain('--target production');
   });
 
   it('refuses to accept the confirmations in advance on a real production run', () => {

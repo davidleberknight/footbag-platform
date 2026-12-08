@@ -45,6 +45,11 @@ operator_cidrs = ["TODO-your-public-ip/32"]
 enable_cloudfront    = false
 lightsail_origin_dns = ""
 
+# enable_planned_maintenance serves the maintenance page for every request.
+# scripts/rehearse-planned-maintenance.sh --target staging flips it on and off
+# again; it reads false at every other time.
+enable_planned_maintenance = false
+
 # ── Monitoring gates ──────────────────────────────────────────────────────────
 # All default to false. See variables.tf descriptions before enabling.
 enable_cwagent_alarms       = false
@@ -56,9 +61,7 @@ enable_container_alarms     = false
 rate_limit_refusal_alarm_threshold = 50
 
 # ── SES sender identity ───────────────────────────────────────────────────────
-# Target canonical: noreply@footbag.org (once the footbag.org domain is
-# acquired). Until then, set to a Workspace alias on an institutional
-# domain you control — recorded in local operator notes, not committed.
+# The same address production sends as; staging's mail adapter is stubbed.
 ses_sender_identity = "TODO-noreply@example.org"
 
 # ── Legacy archive rehearsal ──────────────────────────────────────────────────

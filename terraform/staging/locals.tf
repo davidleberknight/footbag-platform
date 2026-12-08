@@ -8,6 +8,15 @@ locals {
   # SSM parameter namespace: /footbag/staging/... or /footbag/production/...
   ssm_prefix = "/footbag/${var.environment}"
 
+  # The metric namespace this host's CloudWatch agent publishes to, read by the
+  # host alarms in cloudwatch.tf and monitoring.tf, the dashboard, and the
+  # publisher user's PutMetricData condition in iam.tf. The agent emits no
+  # instance dimension, so the namespace is the only thing separating this
+  # host's numbers from production's. The install and deploy scripts pass the
+  # same CWAgent/<environment> string to the host and are the one copy Terraform
+  # cannot reach.
+  cwagent_namespace = "CWAgent/${var.environment}"
+
   # The owner grant every topic policy in this tree restates. Attaching any
   # policy to a topic replaces the default one, so without this statement the
   # account keeps access only through identity policies. It is the action set

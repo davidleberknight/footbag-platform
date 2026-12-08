@@ -191,10 +191,10 @@ fi
 
 TF_DIR="$REPO_ROOT/terraform/$TARGET"
 
-# Snapshot cross-region replication exists on production only. Staging has no
-# snapshot disaster-recovery bucket, so its half of this change is the lifecycle
-# generations alone, and step 3 must not report a missing replication rule there as a
-# fault.
+# Replication of the hourly/ and daily/ history into a locked recovery bucket
+# exists on production only. Staging replicates only its routine/ stream, into an
+# unlocked bucket, so its half of this change is the lifecycle generations alone,
+# and step 3 must not report a missing history replication rule there as a fault.
 SNAPSHOT_REPLICATION=0
 [[ "$TARGET" == "production" ]] && SNAPSHOT_REPLICATION=1
 
@@ -679,7 +679,7 @@ elif [[ -z "$ALARMS" ]]; then
   echo ""
   if (( SNAPSHOT_REPLICATION )); then
     # Asserted on production only. The snapshot replication alarms are part of
-    # this change there. Staging has no snapshot disaster-recovery bucket, so the
+    # this change there. Staging replicates only its routine/ stream, so the
     # alarms its flag governs belong to other replication and are not this
     # script's to fail on.
     case "$(replication_alarm_declared)" in
@@ -701,8 +701,8 @@ elif [[ -z "$ALARMS" ]]; then
         ;;
     esac
   else
-    echo "  No replication alarm on $TARGET. Staging has no snapshot disaster-recovery"
-    echo "  bucket, so this change arms no alarm here; nothing is wrong."
+    echo "  No replication alarm on $TARGET. Staging replicates only its routine/ stream,"
+    echo "  so this change arms no alarm here; nothing is wrong."
   fi
 else
   printf '%s\n' "$ALARMS" | sed 's/^/  /'

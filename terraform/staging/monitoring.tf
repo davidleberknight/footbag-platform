@@ -14,10 +14,9 @@
 #
 # The alarms on this host's two IAM user keys being used away from the host are
 # declared in the production tree, beside the account-wide trail whose log group
-# they read. A call signed by a staging key reaches that trail, so they are
-# proved from staging: once production's enable_cloudtrail and
-# enable_host_key_alarm are on, one call signed by a staging key from a
-# workstation raises the staging key's alarm, and its return to OK clears it.
+# they read. Their real trigger is a host credential used away from its host,
+# which no proof may make, so they are proved by notification: their state is
+# set by scripts/send-test-alarm.sh in the production sitting.
 # =============================================================================
 
 # Parity: differs: variable.enable_container_alarms description: each tree's prose describes its own environment
@@ -25,7 +24,7 @@ variable "enable_container_alarms" {
   description = <<-EOT
     Set to true only once the container monitor's readings have arrived for a
     few minutes: a deploy carrying it has run, its first reading succeeded, and
-    container_monitor_heartbeat shows datapoints in the CWAgent namespace.
+    container_monitor_heartbeat shows datapoints in the CWAgent/staging namespace.
     scripts/set-terraform-gate.sh checks that before it flips this. The
     heartbeat alarm treats missing data as breaching, so enabling earlier raises
     it on apply.
@@ -74,7 +73,7 @@ resource "aws_cloudwatch_metric_alarm" "container_memory_warning" {
   comparison_operator       = "GreaterThanOrEqualToThreshold"
   evaluation_periods        = 10
   metric_name               = "container_memory_percent"
-  namespace                 = "CWAgent"
+  namespace                 = local.cwagent_namespace
   period                    = 60
   statistic                 = "Maximum"
   threshold                 = 80
@@ -95,7 +94,7 @@ resource "aws_cloudwatch_metric_alarm" "container_memory_critical" {
   comparison_operator       = "GreaterThanOrEqualToThreshold"
   evaluation_periods        = 3
   metric_name               = "container_memory_percent"
-  namespace                 = "CWAgent"
+  namespace                 = local.cwagent_namespace
   period                    = 60
   statistic                 = "Maximum"
   threshold                 = 90
@@ -116,7 +115,7 @@ resource "aws_cloudwatch_metric_alarm" "container_oom_kills" {
   comparison_operator       = "GreaterThanOrEqualToThreshold"
   evaluation_periods        = 1
   metric_name               = "container_oom_kills"
-  namespace                 = "CWAgent"
+  namespace                 = local.cwagent_namespace
   period                    = 300
   statistic                 = "Sum"
   threshold                 = 1
@@ -137,7 +136,7 @@ resource "aws_cloudwatch_metric_alarm" "container_crashes" {
   comparison_operator       = "GreaterThanOrEqualToThreshold"
   evaluation_periods        = 1
   metric_name               = "container_crashes"
-  namespace                 = "CWAgent"
+  namespace                 = local.cwagent_namespace
   period                    = 300
   statistic                 = "Sum"
   threshold                 = 1
@@ -158,7 +157,7 @@ resource "aws_cloudwatch_metric_alarm" "container_unhealthy" {
   comparison_operator       = "GreaterThanOrEqualToThreshold"
   evaluation_periods        = 3
   metric_name               = "container_unhealthy"
-  namespace                 = "CWAgent"
+  namespace                 = local.cwagent_namespace
   period                    = 60
   statistic                 = "Maximum"
   threshold                 = 1
@@ -179,7 +178,7 @@ resource "aws_cloudwatch_metric_alarm" "container_monitor_heartbeat" {
   comparison_operator       = "LessThanThreshold"
   evaluation_periods        = 5
   metric_name               = "container_monitor_heartbeat"
-  namespace                 = "CWAgent"
+  namespace                 = local.cwagent_namespace
   period                    = 60
   statistic                 = "Sum"
   threshold                 = 1
@@ -198,7 +197,7 @@ resource "aws_cloudwatch_metric_alarm" "high_cpu_warning" {
   comparison_operator       = "GreaterThanThreshold"
   evaluation_periods        = 10
   metric_name               = "cpu_usage_active"
-  namespace                 = "CWAgent"
+  namespace                 = local.cwagent_namespace
   period                    = 60
   statistic                 = "Average"
   threshold                 = 80
@@ -219,7 +218,7 @@ resource "aws_cloudwatch_metric_alarm" "high_memory_warning" {
   comparison_operator       = "GreaterThanThreshold"
   evaluation_periods        = 10
   metric_name               = "mem_used_percent"
-  namespace                 = "CWAgent"
+  namespace                 = local.cwagent_namespace
   period                    = 60
   statistic                 = "Average"
   threshold                 = 80
@@ -295,7 +294,9 @@ resource "aws_cloudwatch_metric_alarm" "rate_limit_refusals" {
 # ── Edge functions ──────────────────────────────────────────────────────────
 # The media-prefix and archive edge functions, the same pair per function as
 # production. Staging carries no apex-redirect function, because it serves on
-# its default CloudFront name with no apex to redirect.
+# its default CloudFront name with no apex to redirect. Production's function is
+# proved before any DNS change by scripts/verify-cutover-notice.sh --function,
+# and its two alarms by scripts/send-test-alarm.sh in the production sitting.
 # Parity: production only: aws_cloudfront_function.apex_redirect
 # Parity: production only: aws_cloudwatch_metric_alarm.cf_function_validation_errors_apex
 # Parity: production only: aws_cloudwatch_metric_alarm.cf_function_execution_errors_apex
