@@ -357,20 +357,21 @@ describe('the Stripe test-mode exercise on production', () => {
   // nothing to run; or a step given the wrong stdin, so the test-clock link (which
   // takes the host password) refuses mid-sitting, or a key-reading script is fed
   // the password where it expects the terminal.
-  it('runs as steps before the blocked tail, each script given the stdin it takes', () => {
+  it('runs as steps before the video walk, each script given the stdin it takes', () => {
     const r = spawnSync('bash', [SCRIPT, '--target', 'production', '--dry-run'], {
       encoding: 'utf-8', env: { ...process.env, ...env() }, ...SPAWN_GUARD,
     });
     expect(r.status, r.stderr).toBe(0);
     const lines = r.stdout.split('\n');
     const at = (re: RegExp) => lines.findIndex((l) => re.test(l));
-    const firstBlocked = at(/^\s+p9\d +blocked/);
+    const videoWalk = at(/^\s+p92a /);
+    expect(videoWalk).toBeGreaterThan(-1);
     for (const script of ['link-stripe-test-clock.sh', 'payments-pause.sh --target production --pause', 'activate-payments.sh --target production --profile footbag-operator --deactivate']) {
       const steps = lines.map((l, i) => ({ l, i }))
         .filter(({ l }) => l.includes(script) && /^\s+p2[12]\S*\s+(once|read|idem)\s/.test(l));
       expect(steps.length, script).toBeGreaterThan(0);
       for (const { l, i } of steps) {
-        expect(i, l).toBeLessThan(firstBlocked);
+        expect(i, l).toBeLessThan(videoWalk);
         expect(l, l).toContain('[password on stdin]');
       }
     }
@@ -386,7 +387,7 @@ describe('the Stripe test-mode exercise on production', () => {
         .filter(({ l }) => l.includes(script) && /^\s+p2[12]\S*\s+(once|read|idem)\s/.test(l));
       expect(steps.length, script).toBeGreaterThan(0);
       for (const { l, i } of steps) {
-        expect(i, l).toBeLessThan(firstBlocked);
+        expect(i, l).toBeLessThan(videoWalk);
         expect(l, l).not.toContain('[password on stdin]');
       }
     }
@@ -2985,10 +2986,12 @@ describe('the run lock, the mute on any exit, and lapsed rows', () => {
   it('judges every restore drill on its members and its newest audit row', () => {
     const text = readFileSync(SCRIPT, 'utf-8');
     const drills = [...text.matchAll(/^ {2}'([ps][0-9][^|']*)\|[^']*restore-db\.sh --target \w+ --drill[^']*'$/gm)];
-    expect(drills.map((m) => m[1])).toEqual(['s11g', 's11m', 'p08a', 'p08b', 'p90j', 'p3-5a', 'p3-5b']);
+    expect(drills.map((m) => m[1])).toEqual(['s11g', 's11m', 'p08a', 'p08b', 'p90j', 'p3-5a', 'p3-5b', 'p4-9a', 'p5-4a', 'p5-4b']);
     for (const m of drills) {
       expect(m[0], m[1]).toMatch(/\|(after=\S+ && )?stdout=\^  Members: \+\[1-9\]/);
-      expect(m[0], m[1]).toMatch(/Newest audit: \+\[0-9\]\{4\}-/);
+      // The rollback snapshot is of a database just loaded, which may hold no
+      // audit row yet.
+      if (m[1] !== 'p4-9a') expect(m[0], m[1]).toMatch(/Newest audit: \+\[0-9\]\{4\}-/);
     }
   });
 

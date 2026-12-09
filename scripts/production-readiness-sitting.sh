@@ -857,11 +857,12 @@ PRODUCTION_PASS4_STEPS=(
   'p4-8b|once|cred|log|scripts/payments-pause.sh --target production --pause --reason paused-until-launch'
   'p4-8c|read|tty|-|scripts/host-diagnostics.sh --target production tier-mapping'
   'p4-8d|read|tty|-|scripts/verify-final-import.sh --target production'
-  # The rollback snapshot, then that exact artifact drilled. The checklist's
+  # The rollback snapshot, then that exact artifact drilled, judged on its
+  # members alone: a database just loaded may hold no audit row yet. The checklist's
   # own outbox check needs a setting no row can give, so it is left to the row
   # after.
   'p4-9|once|cred|log|scripts/pre-cutover-checklist.sh --target production --skip-tests --skip-outbox'
-  'p4-9a|read|cred|-|scripts/restore-db.sh --target production --drill --pre-flip --bucket footbag-production-db-snapshots-dr'
+  'p4-9a|read|cred|stdout=^  Members: +[1-9][0-9]*$|scripts/restore-db.sh --target production --drill --pre-flip --bucket footbag-production-db-snapshots-dr'
   'p4-9b|once|cred|log|scripts/verify-prod-email.sh --profile footbag-production-runtime --read-profile footbag-operator --outbox'
   'p4-10|read|tty|-|scripts/production-live-marker.sh --set live --dry-run --profile footbag-operator'
   'p4-10a|once|tty|log|scripts/production-live-marker.sh --set live --profile footbag-operator'
