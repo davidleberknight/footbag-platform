@@ -21,6 +21,7 @@ import * as path from 'node:path';
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
 import { createScratchDir, removeScratch } from '../fixtures/scratchDir';
 import { awsIdentityStubEnv } from '../fixtures/awsIdentityStub';
+import { spawnAtTerminal } from '../fixtures/ptySession';
 
 const SCRIPT = path.resolve(__dirname, '..', '..', 'scripts', 'production-live-marker.sh');
 
@@ -39,9 +40,12 @@ interface World {
   originPolicy: string | null;
   /** Whether terraform answers the distribution id, fails the read, or answers empty. */
   distributionId?: 'present' | 'fails' | 'empty';
+  /** The write is refused by the role, as the CLI reports a denied call. */
+  putFails?: boolean;
 }
 
-function run(w: World, args: string[]) {
+/** Builds the case's stand-ins and returns the environment that reaches them. */
+function world(w: World) {
   const dir = path.join(root, `case-${++n}`);
   const bin = path.join(dir, 'bin');
   fs.mkdirSync(bin, { recursive: true });
@@ -53,7 +57,9 @@ function run(w: World, args: string[]) {
     w.marker === 'unreadable'
       ? 'if [[ "$1 $2" == "ssm get-parameter" ]]; then echo "An error occurred (AccessDeniedException) when calling the GetParameter operation" >&2; exit 254; fi'
       : 'if [[ "$1 $2" == "ssm get-parameter" ]]; then echo ' + w.marker + '; exit 0; fi',
-    `if [[ "$1 $2" == "ssm put-parameter" ]]; then echo "$*" >> ${JSON.stringify(writes)}; exit 0; fi`,
+    w.putFails
+      ? 'if [[ "$1 $2" == "ssm put-parameter" ]]; then echo "An error occurred (AccessDeniedException) when calling the PutParameter operation: not authorized to perform ssm:PutParameter" >&2; exit 254; fi'
+      : `if [[ "$1 $2" == "ssm put-parameter" ]]; then echo "$*" >> ${JSON.stringify(writes)}; exit 0; fi`,
     'echo "unexpected aws call: $*" >&2; exit 64',
   ]);
   exe('terraform', [
@@ -69,19 +75,33 @@ function run(w: World, args: string[]) {
     w.originPolicy === null ? 'echo "AccessDenied" >&2; exit 255' : `echo ${w.originPolicy}`,
   ]);
 
+  const env = {
+    ...process.env,
+    ...awsIdentityStubEnv(dir),
+    PATH: `${bin}:${process.env.PATH ?? ''}`,
+    TF_OUTPUT_BIN: path.join(bin, 'terraform'),
+    ORIGIN_TLS_AWS_BIN: path.join(bin, 'cloudfront'),
+  };
+  return { env, wrote: () => fs.existsSync(writes) };
+}
+
+function run(w: World, args: string[]) {
+  const { env, wrote } = world(w);
   const res = spawnSync('bash', [SCRIPT, ...args, '--profile', 'footbag-operator'], {
     encoding: 'utf-8',
     input: '',
-    env: {
-      ...process.env,
-      ...awsIdentityStubEnv(dir),
-      PATH: `${bin}:${process.env.PATH ?? ''}`,
-      TF_OUTPUT_BIN: path.join(bin, 'terraform'),
-      ORIGIN_TLS_AWS_BIN: path.join(bin, 'cloudfront'),
-    },
+    env,
     ...SPAWN_GUARD,
   });
-  return { res, wrote: fs.existsSync(writes) };
+  return { res, wrote: wrote() };
+}
+
+/** Runs at a terminal with the confirmation typed, so a run can reach the write. */
+function runAtTerminal(w: World, args: string[], typed: string) {
+  const { env, wrote } = world(w);
+  const quoted = [SCRIPT, ...args, '--profile', 'footbag-operator'].map((a) => `'${a}'`).join(' ');
+  const res = spawnAtTerminal(`bash ${quoted}`, { env, typed });
+  return { res, wrote: wrote() };
 }
 
 describe('production-live-marker.sh going live', () => {
@@ -132,6 +152,37 @@ describe('production-live-marker.sh going live', () => {
     expect(res.status).toBe(1);
     expect(res.stderr).not.toContain('refusing to take production live');
     expect(res.stderr).toContain('requires an interactive terminal');
+  });
+});
+
+describe('production-live-marker.sh moving the marker', () => {
+  // Defect caught: a pre-read that fails is carried on past as an unknown value,
+  // the operator is asked to confirm a move from a state nobody read, and the
+  // read's reason is lost once a later write succeeds.
+  it('refuses to move a marker it cannot read, with the read\'s reason, before the terminal and any write', () => {
+    const unreadable = run({ marker: 'unreadable', originPolicy: 'https-only' }, ['--set', 'pre-live']);
+    expect(unreadable.res.status).toBe(1);
+    expect(unreadable.res.stderr).toMatch(/Errors \(\d+\):\n[^]*could not be read, so it was not moved: An error occurred \(AccessDeniedException\)/);
+    expect(unreadable.res.stderr).not.toContain('requires an interactive terminal');
+    expect(unreadable.wrote).toBe(false);
+
+    // The same request over a marker that reads reaches the terminal guard.
+    const readable = run({ marker: 'true', originPolicy: 'https-only' }, ['--set', 'pre-live']);
+    expect(readable.res.stderr).toContain('requires an interactive terminal');
+  });
+
+  // Defect caught: a write the role refuses ends the run on the CLI's bare exit
+  // status, with no line saying the marker was not moved or why.
+  it('lists a refused write with the CLI\'s reason, beside a write that lands and is read back', () => {
+    const refused = runAtTerminal({ marker: 'true', originPolicy: 'https-only', putFails: true }, ['--set', 'pre-live'], 'APPLY\n');
+    expect(refused.res.status, refused.res.stdout + refused.res.stderr).toBe(1);
+    expect(refused.res.stdout).toMatch(/Errors \(\d+\):\r?\n[^]*write of \/footbag\/production\/app\/production_live failed[^]*not authorized to perform ssm:PutParameter/);
+
+    const landed = runAtTerminal({ marker: 'true', originPolicy: 'https-only' }, ['--set', 'pre-live'], 'APPLY\n');
+    expect(landed.wrote).toBe(true);
+    // The stand-in keeps answering the old value, so the read-back catches it.
+    expect(landed.res.status).toBe(1);
+    expect(landed.res.stdout).toContain('did not take the intended value');
   });
 });
 

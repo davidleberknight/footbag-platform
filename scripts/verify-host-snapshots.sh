@@ -92,14 +92,20 @@ if [[ -z "${VERIFY_HOST_SNAPSHOTS_AWS_BIN:-}" ]]; then
   aws_profile_ensure || exit 1
 fi
 
-INSTANCE="$("$TF_BIN" -chdir="terraform/${TARGET}" output -raw lightsail_instance_name </dev/null 2>/dev/null)" \
-  || die "could not read terraform/${TARGET} output lightsail_instance_name"
+# Each tool call's stderr lands here, so a read that fails is reported with the
+# tool's own last line: an AccessDenied is not the add-on being off.
+inst_err="$(mktemp)"
+trap 'rm -f "$inst_err"' EXIT INT TERM HUP
+tool_reason() { grep -v '^[[:space:]]*$' "$inst_err" | tail -n 1 || [[ $? == 1 ]]; }
+
+INSTANCE="$("$TF_BIN" -chdir="terraform/${TARGET}" output -raw lightsail_instance_name </dev/null 2>"$inst_err")" \
+  || die "could not read terraform/${TARGET} output lightsail_instance_name: $(tool_reason)"
 [[ -n "$INSTANCE" ]] || die "terraform/${TARGET} output lightsail_instance_name is empty"
 echo "== automatic snapshots of ${INSTANCE}"
 
 listing="$("$AWS_BIN" lightsail get-auto-snapshots --resource-name "$INSTANCE" \
-  --query 'autoSnapshots[].[createdAt,status]' --output text </dev/null 2>/dev/null)" \
-  || die "could not read the automatic snapshots of ${INSTANCE}; is the snapshot add-on enabled?"
+  --query 'autoSnapshots[].[createdAt,status]' --output text </dev/null 2>"$inst_err")" \
+  || die "could not read the automatic snapshots of ${INSTANCE} (is the snapshot add-on enabled?): $(tool_reason)"
 
 now_iso="${VERIFY_HOST_SNAPSHOTS_NOW:-$(date -u +%Y-%m-%dT%H:%M:%S)}"
 now_epoch="$(date -u -d "${now_iso} UTC" +%s)"
@@ -142,8 +148,6 @@ if [[ -z "$newest_epoch" ]]; then
     lack="${INSTANCE} has no successful automatic snapshot among the ${seen} listed"
   fi
 fi
-inst_err="$(mktemp)"
-trap 'rm -f "$inst_err"' EXIT INT TERM HUP
 inst_row="$("$AWS_BIN" lightsail get-instance --instance-name "$INSTANCE" \
   --query "instance.[createdAt,addOns[?name=='AutoSnapshot'].status|[0]]" --output text </dev/null 2>"$inst_err")" \
   || die "${lack:+${lack}, and }the creation time and AutoSnapshot add-on of ${INSTANCE} could not be read: $(grep -v '^[[:space:]]*$' "$inst_err" | tail -n 1)"

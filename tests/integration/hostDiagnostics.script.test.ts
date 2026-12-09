@@ -1,23 +1,18 @@
 /**
  * scripts/host-diagnostics.sh — running the host diagnostics from a workstation.
  *
- * The diagnostics were always a script; getting them onto the host was not. The
- * runbook handed an operator an `scp` and then an `ssh`, with a note to upload
- * the file every time rather than reuse a copy already sitting in the home
- * directory, because the deploy ships only the scripts the host itself invokes
- * and any other copy is as old as the last hand upload.
+ * The deploy ships only the scripts the host itself invokes, so a copy of the
+ * diagnostics on a host is as old as whoever put it there, and a hand-typed ssh
+ * carries none of the host-key pinning. This script sends the current
+ * diagnostics over the pinned connection on every run, streamed into one root
+ * shell, writing nothing to the host.
  *
- * Two defects in one step, and this script exists to remove both. A remembered
- * instruction is one that gets skipped under pressure, and then a stale host's
- * answer is read as the current one. And a hand-typed ssh carries none of the
- * host-key pinning the scripts pass on their own command line, so the command
- * somebody ran to inspect a host was the one connection on the whole path with
- * nothing verifying which host had answered.
- *
- * What is pinned here is the refusal surface, and the wire: the one session the
- * script opens is driven against a stand-in host that records what it was sent,
- * so the password's place in the stream, the body it carries and the quoting of
- * the pass-through arguments come from a real run. No host is reached.
+ * What is pinned here is the refusal surface, the wire and the report: the one
+ * session the script opens is driven against a stand-in host that records what
+ * it was sent and answers with what a host half would print, so the password's
+ * place in the stream, the body it carries, the quoting of the pass-through
+ * arguments and how the host's problems reach the closing report come from a
+ * real run. No host is reached.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { spawnSync } from 'node:child_process';
@@ -180,14 +175,19 @@ describe('host-diagnostics.sh — what it refuses before connecting', () => {
 describe('host-diagnostics.sh — the shape of the run', () => {
   const PASSWORD = 'fixture-sudo-password';
   const DIAGNOSTICS = readFileSync(join(process.cwd(), 'scripts/staging_diagnostics.sh'), 'utf-8');
+  const REPORT_LIB = readFileSync(join(process.cwd(), 'scripts/lib/closing-report-remote.sh'), 'utf-8');
 
   /**
    * A stand-in host that records the one session the script opens: its argv
    * and the stream it is sent. It answers the configuration query and the
    * identity question first, as every host does, and an `scp` beside it
-   * records that it was reached at all.
+   * records that it was reached at all. `said` is what the session prints on
+   * stderr, as a host half reporting a problem would.
    */
-  function recordingHost(sessionExit = 0): { argv: string; stream: string; scp: string; env: NodeJS.ProcessEnv } {
+  function recordingHost(
+    sessionExit = 0,
+    said = '',
+  ): { argv: string; stream: string; scp: string; env: NodeJS.ProcessEnv } {
     const bin = join(fakeHome, 'recordbin');
     mkdirSync(bin, { recursive: true });
     const argv = join(fakeHome, 'session-argv.txt');
@@ -201,6 +201,7 @@ describe('host-diagnostics.sh — the shape of the run', () => {
       hostIdentityAnswer(),
       `printf '%s\\n' "$@" > "${argv}"`,
       `cat > "${stream}"`,
+      ...(said ? [`printf '%s\\n' ${JSON.stringify(said)} >&2`] : []),
       `exit ${sessionExit}`,
     ].join('\n'), 'utf-8');
     chmodSync(join(bin, 'ssh'), 0o755);
@@ -209,11 +210,12 @@ describe('host-diagnostics.sh — the shape of the run', () => {
     return { argv, stream, scp, env: { PATH: `${bin}:${process.env.PATH ?? ''}` } };
   }
 
-  it('streams the password as line one and the diagnostics body into one root shell, uploading nothing', () => {
+  it('streams the password as line one, then the reporting functions, then the diagnostics body, uploading nothing', () => {
     // Defect caught: the password reaching the host in argv, where every process
-    // on the workstation can read it; or the body uploaded as a file, which
-    // leaves a copy for the next run to read stale. The stream is the only
-    // carrier, so it is read back whole.
+    // on the workstation can read it; the body uploaded as a file, which leaves a
+    // copy for the next run to read stale; or the body sent without the
+    // reporting functions ahead of it, so the host refuses to run it. The stream
+    // is the only carrier, so it is read back whole.
     writePin();
     writeCredential('staging', `${PASSWORD}\n`);
     const host = recordingHost();
@@ -222,7 +224,7 @@ describe('host-diagnostics.sh — the shape of the run', () => {
     const argv = readFileSync(host.argv, 'utf-8');
     expect(argv).not.toContain(PASSWORD);
     expect(argv).toMatch(/sudo -k -S -p '' bash -s --\n$/);
-    expect(readFileSync(host.stream, 'utf-8')).toBe(`${PASSWORD}\n${DIAGNOSTICS}`);
+    expect(readFileSync(host.stream, 'utf-8')).toBe(`${PASSWORD}\n${REPORT_LIB}${DIAGNOSTICS}`);
     expect(existsSync(host.scp)).toBe(false);
   });
 
@@ -231,9 +233,50 @@ describe('host-diagnostics.sh — the shape of the run', () => {
     // a clean run, because the wrapper exits 0 whatever the session returned.
     writePin();
     writeCredential('staging', `${PASSWORD}\n`);
-    const host = recordingHost(3);
+    const host = recordingHost(1);
     const r = run(['--target', 'staging'], host.env);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/Errors \(1\):\n.*diagnostics on footbag-staging: exit 1/);
+    expect(r.stderr).toMatch(/VERDICT: FAILED/);
+  });
+
+  it('keeps an unreachable host as ssh reported it, so a caller can wait for one', () => {
+    // Defect caught: ssh's 255 for a host that does not answer yet folded into
+    // a 1, so a caller waiting for a host to finish booting gives up on the
+    // first try.
+    writePin();
+    writeCredential('staging', `${PASSWORD}\n`);
+    const host = recordingHost(255);
+    const r = run(['--target', 'staging', 'status'], host.env);
+    expect(r.status).toBe(255);
+    expect(r.stderr).not.toMatch(/the run stopped before the end/);
+  });
+
+  it('lists a problem the host marked in its closing report, and fails', () => {
+    // Defect caught: the diagnostics meet a failure on the host (nginx refusing
+    // its own configuration, say), print it mid-stream, and the run ends on a
+    // report that does not name it, so the operator reading the end reads a
+    // clean host.
+    writePin();
+    writeCredential('staging', `${PASSWORD}\n`);
+    const host = recordingHost(1, '---FOOTBAG-PROBLEM--- ERROR nginx-test: nginx -t: exit 1: emerg in nginx.conf');
+    const r = run(['--target', 'staging', 'nginx-test'], host.env);
+    expect(r.status).toBe(1);
+    const report = r.stderr.slice(r.stderr.lastIndexOf('Errors ('));
+    expect(report, r.stderr).toMatch(/nginx-test: nginx -t: exit 1: emerg in nginx\.conf/);
+  });
+
+  it('closes a not-proved answer as not proved, with its exit and no error', () => {
+    // Defect caught: a check's "not proved" (exit 3) listed as an error, so a
+    // caller branching on 3 to read again meets a failed run instead, or exit 3
+    // swallowed into 1, so the caller cannot tell an answer from a fault.
+    writePin();
+    writeCredential('staging', `${PASSWORD}\n`);
+    const host = recordingHost(3);
+    const r = run(['--target', 'staging', 'ses-bounces', '--since', '2026-01-01T00:00:00Z'], host.env);
     expect(r.status).toBe(3);
+    expect(r.stderr).not.toMatch(/Errors \(/);
+    expect(r.stderr).toMatch(/NOT PROVED/);
   });
 
   it('quotes pass-through arguments so the host receives them unsplit', () => {

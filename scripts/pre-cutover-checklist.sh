@@ -14,8 +14,6 @@
 # Env vars:
 #   FOOTBAG_DB_PATH                  path to SQLite db (default: ./database/footbag.db)
 #   FOOTBAG_SNAPSHOT_DIR             snapshot output dir
-#   FOOTBAG_LEGACY_HOSTED_ZONE_ID    Route 53 zone (required unless --skip-dns-ttl
-#                                    or --mock-aws; only the DNS TTL gate reads it)
 #   FOOTBAG_PRECUTOVER_MOCK_AWS=1    skip AWS calls (equivalent to --mock-aws)
 #   FOOTBAG_PRECUTOVER_SKIP_TESTS=1  skip npm run test:smoke / test:e2e
 #   FOOTBAG_SNAPSHOT_LOCAL_ONLY=1    the snapshot step keeps its artifact local
@@ -518,8 +516,7 @@ else
 fi
 
 # NOTE: the apex MX and TXT lifetimes are not checked here and need no separate
-# shrink step. The Terraform mirror publishes them at an hour and ten minutes
-# from the moment delegation lands, so the zone move performs the shrink itself.
+# shrink step: Terraform publishes them at an hour and ten minutes.
 
 # 11. Certificate transparency for the domain. The apex authorisation record
 #     limits which authority may issue; it does not limit who may prove control

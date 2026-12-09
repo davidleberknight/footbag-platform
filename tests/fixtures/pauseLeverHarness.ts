@@ -43,10 +43,11 @@ export interface LeverRun {
 
 export interface LeverHarness {
   /**
-   * Runs the script with `--db-file <case database>` appended, unless
-   * `bareArgs` is set, for a case about how the script parses its own flags.
+   * Runs the script against the case database, named through the script's
+   * announced seam (FOOTBAG_HOST_DB_FILE). The arguments are passed exactly as
+   * given.
    */
-  run(args: string[], opts?: { recordedEnv?: string; stdin?: string; bareArgs?: boolean }): LeverRun;
+  run(args: string[], opts?: { recordedEnv?: string; stdin?: string }): LeverRun;
   /** The value the application reads for the lever's switch, from the case's database. */
   effective(): string;
   /** The case's host database, for a suite that seeds state the script then reads. */
@@ -108,8 +109,7 @@ export function pauseLeverHarness(scratch: string, script: string, configKey: st
     run(args, opts = {}) {
       writeClient(opts.recordedEnv);
       fs.rmSync(streamFile, { force: true });
-      const argv = opts.bareArgs ? [script, ...args] : [script, ...args, '--db-file', dbFile];
-      const res = spawnSync('bash', argv, {
+      const res = spawnSync('bash', [script, ...args], {
         cwd: REPO_ROOT,
         input: opts.stdin ?? `${STUB_SUDO_PASSWORD}\n`,
         encoding: 'utf-8',
@@ -118,6 +118,7 @@ export function pauseLeverHarness(scratch: string, script: string, configKey: st
           PATH: `${bin}:${process.env.PATH ?? ''}`,
           FOOTBAG_HOST_SSH_BIN: path.join(bin, 'ssh'),
           FOOTBAG_KNOWN_HOSTS: pin,
+          FOOTBAG_HOST_DB_FILE: dbFile,
           HOME: home,
         },
         ...SPAWN_GUARD,
@@ -201,9 +202,43 @@ export function describePauseLever(spec: PauseLeverSpec, makeScratch: (label: st
     it('names the problem when --target is given no value', () => {
       // A run that exits with no message leaves the operator guessing whether the
       // switch moved.
-      const res = h.run(['--pause', '--reason', 'r', '--yes', '--target'], { bareArgs: true });
+      const res = h.run(['--pause', '--reason', 'r', '--yes', '--target']);
       expect(res.status).toBe(2);
       expect(res.stderr).toContain('--target requires an environment name');
+      expect(res.stream).toBeNull();
+    });
+
+    it('names the problem when --reason or --actor is given no value', () => {
+      // Defect caught: a trailing flag with no value dies on a bare shift with
+      // no message, mid-incident, leaving the operator unsure what happened.
+      for (const flag of ['--reason', '--actor']) {
+        const res = h.run(['--target', 'staging', '--pause', '--yes', flag]);
+        expect(res.status, flag).toBe(2);
+        expect(res.stderr, flag).toContain(`${flag} requires a value`);
+        expect(res.stream, flag).toBeNull();
+      }
+      expect(h.effective()).toBe('0');
+    });
+
+    it('refuses --yes on production for a pause and a resume, before reaching the host', () => {
+      // Defect caught: an unattended run, with no one at a terminal, writing a
+      // production switch. The staging cases below show --yes still carries a
+      // staging change.
+      for (const action of ['--pause', '--resume']) {
+        const res = h.run(['--target', 'production', action, '--reason', 'r', '--yes']);
+        expect(res.status, action).toBe(2);
+        expect(res.stderr, action).toContain('--yes does not carry a production change');
+        expect(res.stream, `${action}: nothing may cross the wire`).toBeNull();
+      }
+      expect(h.effective()).toBe('0');
+    });
+
+    it('takes no flag that points the write at another database file', () => {
+      // Defect caught: a command-line override of the production database path,
+      // which no operator needs and which no run announces.
+      const res = h.run(['--target', 'staging', '--status', '--db-file', '/tmp/elsewhere.db']);
+      expect(res.status).toBe(1);
+      expect(res.stderr).toContain("unknown argument '--db-file'");
       expect(res.stream).toBeNull();
     });
 
@@ -238,6 +273,8 @@ export function describePauseLever(spec: PauseLeverSpec, makeScratch: (label: st
       expect(res.stream!.join('\n')).not.toContain('second-line-of-the-credential-file');
       expect(res.stream!.slice(1).join('\n')).not.toContain(STUB_SUDO_PASSWORD);
       expect(res.stderr).toContain('NOTE: using a stand-in for the ssh client');
+      // A run against a stand-in database says so, or it reads as a real write.
+      expect(res.stderr).toContain('NOTE: using a stand-in database file (FOOTBAG_HOST_DB_FILE)');
     });
 
     it('resumes with --yes, and reports the switch clear', () => {

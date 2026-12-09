@@ -2342,12 +2342,11 @@ describe('the operator-facing restore script', () => {
     const stubDir = join(workDir, 'rollback-host-bin');
     mkdirSync(stubDir, { recursive: true });
     const session = join(workDir, 'rollback-session.txt');
-    // Answers the identity question, the env-file read (one section, the
-    // adapters stubbed) and the restore session, which it records.
-    const envSection = Buffer.from('SES_ADAPTER=stub\nPAYMENT_ADAPTER=stub\nFOOTBAG_ENV=production\n').toString('base64');
+    // Answers the identity question, its adapters stubbed, and the restore
+    // session, which it records.
     writeFileSync(join(stubDir, 'ssh'), [
       '#!/usr/bin/env bash',
-      hostIdentityAnswer('production'),
+      hostIdentityAnswer('production', '', { ses: 'stub', payment: 'stub' }),
       'for a in "$@"; do',
       '  if [[ "$a" == "-G" ]]; then printf "hostname 203.0.113.41\\nuser footbag\\n"; exit 0; fi',
       'done',
@@ -2355,7 +2354,6 @@ describe('the operator-facing restore script', () => {
       'if grep -q "Root-side body of scripts/restore-db.sh" <<<"$stream"; then',
       `  printf "%s\\n" "$stream" > "${session}"; echo "DATABASE RESTORED on stand-in"; exit 0`,
       'fi',
-      `printf -- "---FOOTBAG-ENV-B64---\\n%s\\n" "${envSection}"`,
       'exit 0',
     ].join('\n'));
     chmodSync(join(stubDir, 'ssh'), 0o755);
@@ -2396,6 +2394,53 @@ describe('the operator-facing restore script', () => {
     // Defect caught: an operator told the rollback is done, with no word that the
     // restored database still lacks the repairs the snapshot predates.
     expect(out).toContain('post-load repairs');
+  });
+
+  // Defect caught: a staging restore onto a host whose mail or payments are
+  // live, which would bring up a database that mails real members; and the
+  // check fetching the host's whole secret env file to the workstation to
+  // read two settings.
+  it.each([
+    ['mail', { ses: 'live', payment: 'stub' }],
+    ['payments', { ses: 'stub', payment: 'live' }],
+  ])('refuses a staging restore onto a host whose %s adapter is live, reading only the settings', (_label, adapters) => {
+    const stubDir = join(workDir, `armed-${_label}-bin`);
+    mkdirSync(stubDir, { recursive: true });
+    const sessions = join(workDir, `armed-${_label}-sessions.txt`);
+    writeFileSync(join(stubDir, 'ssh'), [
+      '#!/usr/bin/env bash',
+      hostIdentityAnswer('staging', '', adapters),
+      'for a in "$@"; do',
+      '  if [[ "$a" == "-G" ]]; then printf "hostname 203.0.113.42\\nuser footbag\\n"; exit 0; fi',
+      'done',
+      `{ cat; echo "---SESSION-END---"; } >> "${sessions}"`,
+      'exit 0',
+    ].join('\n'));
+    chmodSync(join(stubDir, 'ssh'), 0o755);
+    const awsStub = join(stubDir, 'restore-aws');
+    writeFileSync(awsStub, '#!/usr/bin/env bash\nexit 0\n');
+    chmodSync(awsStub, 0o755);
+    const pin = join(workDir, `armed-${_label}-pin`);
+    writeFileSync(pin, '[203.0.113.42]:22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKE\n', { mode: 0o644 });
+
+    const res = spawnSync('setsid', ['bash', OPERATOR_SCRIPT, '--target', 'staging',
+      '--snapshot', 'routine/2026/08/21/footbag-20260821T000000Z.db.gz'], {
+      encoding: 'utf8',
+      input: 'fixture-sudo-password\n',
+      env: {
+        ...process.env,
+        ...awsIdentityStubEnv(workDir),
+        PATH: `${stubDir}:${process.env.PATH ?? ''}`,
+        FOOTBAG_KNOWN_HOSTS: pin,
+        RESTORE_DB_AWS_BIN: awsStub,
+      },
+      ...SPAWN_GUARD,
+    });
+    expect(res.status, res.stderr).not.toBe(0);
+    expect(res.stderr).toMatch(new RegExp(`outbound adapter armed: SES_ADAPTER=${adapters.ses} PAYMENT_ADAPTER=${adapters.payment}`));
+    // Nothing beyond the identity question reached the host: no env-file read,
+    // no restore.
+    expect(existsSync(sessions) ? readFileSync(sessions, 'utf8') : '').toBe('');
   });
 
   it('refuses a snapshot stream that is not one of the two environments', () => {

@@ -142,14 +142,20 @@ if (( NEEDS_ADMIN_READ )); then
   digest="$(printf '%s' "$ADDRESS" | sha256sum | cut -d' ' -f1)"
   diag_out="$(mktemp "$(_cr_tmp)/ses-admin-read.XXXXXX")"
   diag_rc=0
-  bash "$DIAG_BIN" --target "$TARGET" admin-login-hash "$digest" </dev/null >"$diag_out" 2>&1 || diag_rc=$?
+  # The read decides what this run does next, so its own report goes to a
+  # private file rather than into this one: NO MATCH is an answer, and a failed
+  # read is refused below with its reason. Its one-line summary of that report
+  # is not the reason, so it is passed over when quoting one.
+  diag_report="$(mktemp "$(_cr_tmp)/ses-admin-read-report.XXXXXX")"
+  FOOTBAG_CR_REPORT_TO="$diag_report" bash "$DIAG_BIN" --target "$TARGET" admin-login-hash "$digest" \
+    </dev/null >"$diag_out" 2>&1 || diag_rc=$?
   if (( diag_rc == 3 )) && grep -qx 'ADMIN-LOGIN NO MATCH' "$diag_out"; then
     echo "ERROR: ${TARGET}'s database does not read ${ADDRESS} as the sign-in address of a living administrator; nothing was changed." >&2
     cr_unproved "the removal of ${ADDRESS}: not a living administrator's sign-in address on ${TARGET}, and nothing was changed"
     cr_finish_with 2 REFUSED
   fi
   if (( diag_rc != 0 )) || ! grep -qx 'ADMIN-LOGIN MATCH' "$diag_out"; then
-    cr_die "${TARGET}'s database could not be read for its administrators (exit ${diag_rc}: $(grep -v '^[[:space:]]*$' "$diag_out" | tail -n 1 || [[ $? == 1 ]])). Nothing was changed."
+    cr_die "${TARGET}'s database could not be read for its administrators (exit ${diag_rc}: $(grep -v -e '^[[:space:]]*$' -e '^==== host-diagnostics\.sh: ' "$diag_out" | tail -n 1 || [[ $? == 1 ]])). Nothing was changed."
   fi
   echo "  ${TARGET}'s database reads ${ADDRESS} as a living administrator's sign-in address"
 fi

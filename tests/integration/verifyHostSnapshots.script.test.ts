@@ -179,10 +179,13 @@ describe('a stopped snapshot', () => {
     expect(r.out).toContain('has no automatic snapshots');
   });
 
-  it('refuses to pass when the snapshots cannot be read, as with the add-on off', () => {
+  it('refuses to pass when the snapshots cannot be read, as with the add-on off, carrying the tool\'s message', () => {
+    // Defect caught: the CLI's own reason dropped, so an AccessDenied and an
+    // add-on switched off read the same and the operator chases the wrong one.
     const r = run('production', false);
     expect(r.status).not.toBe(0);
     expect(r.out).toContain('is the snapshot add-on enabled?');
+    expect(r.out).toContain(': NotFoundException');
   });
 });
 

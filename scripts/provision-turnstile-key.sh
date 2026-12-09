@@ -43,12 +43,17 @@
 # Usage:
 #   bash scripts/provision-turnstile-key.sh --target production status
 #   bash scripts/provision-turnstile-key.sh --target production store
+#   bash scripts/provision-turnstile-key.sh --target production rotate
 #   bash scripts/provision-turnstile-key.sh --target production \
 #     hostnames --add <hostname> [--add <hostname> ...]
 #
 # Actions:
 #   status     report absent / placeholder / set, printing no value. Read-only.
-#   store      prompt for the secret, write it, and prove the write.
+#   store      prompt for the secret, write it over the placeholder Terraform
+#              seeded, and prove the write. Refuses a key that is set.
+#   rotate     replace a key that is set, once the rotation is confirmed with
+#              a typed APPLY on the terminal; then prompt, write and prove the
+#              write as store does. Refuses when no key is set yet.
 #   hostnames  add hostnames to the production widget, keeping the ones it
 #              has, and read the list back. Asks at the terminal for a
 #              Cloudflare API token (hidden) and the account id.
@@ -109,7 +114,7 @@ while [[ $# -gt 0 ]]; do
       ADD_HOSTS+=("${2:-}")
       shift 2 || { echo "ERROR: --add requires an argument" >&2; exit 2; }
       ;;
-    status|store|hostnames) ACTION="$1"; shift ;;
+    status|store|rotate|hostnames) ACTION="$1"; shift ;;
     -h|--help) usage 0 ;;
     *) echo "ERROR: unknown argument '$1'" >&2; usage 2 >&2 ;;
   esac
@@ -146,7 +151,7 @@ case "$TARGET_ENV" in
 esac
 
 if [[ -z "$ACTION" ]]; then
-  echo "ERROR: name an action: 'status', 'store' or 'hostnames'." >&2
+  echo "ERROR: name an action: 'status', 'store', 'rotate' or 'hostnames'." >&2
   exit 2
 fi
 
@@ -432,7 +437,8 @@ case "$ACTION" in
     vendor_secret_status "$PARAM" ${AWS_ARGS[@]+"${AWS_ARGS[@]}"}
     if [[ "$VENDOR_SECRET_STATE" == "set" ]]; then
       echo "ERROR: ${PARAM} already holds a real Turnstile secret key; this run never replaces a key that is set." >&2
-      echo "       Nothing was changed." >&2
+      echo "       Nothing was changed. To replace it, rotate it:" >&2
+      echo "         $0 --target ${TARGET_ENV} rotate" >&2
       exit 1
     fi
 
@@ -442,7 +448,7 @@ case "$ACTION" in
       exit 1
     fi
 
-    if ! vendor_secret_put "$PARAM" "$KMS_ALIAS" "$VENDOR_SECRET_VALUE" \
+    if ! vendor_secret_put "$PARAM" "$KMS_ALIAS" "$VENDOR_SECRET_VALUE" 0 \
       ${AWS_ARGS[@]+"${AWS_ARGS[@]}"}; then
       echo "ERROR: ${VENDOR_SECRET_ERROR}." >&2
       exit 1
@@ -455,5 +461,69 @@ case "$ACTION" in
     echo "Store. Confirm with a real challenge on a Turnstile-protected form"
     echo "afterwards: a stored value is not a working one, and the pairing of"
     echo "site key and secret key is what a challenge actually tests."
+    ;;
+
+  rotate)
+    # Rotation replaces a key in service, so it starts from one: first
+    # provisioning is store's, and the named rotation path must not become a
+    # second way to store. An unreadable parameter is not an empty one.
+    vendor_secret_status "$PARAM" ${AWS_ARGS[@]+"${AWS_ARGS[@]}"}
+    case "$VENDOR_SECRET_STATE" in
+      set) ;;
+      unreadable)
+        echo "ERROR: ${PARAM} could not be read, so whether it holds a key to rotate" >&2
+        echo "       is unknown. AWS said:" >&2
+        printf '%s\n' "$VENDOR_SECRET_STATUS_DETAIL" | sed 's/^/         /' >&2
+        echo "       Nothing was changed." >&2
+        exit 1
+        ;;
+      *)
+        echo "ERROR: ${PARAM} holds no real key yet (${VENDOR_SECRET_STATE}), so there is" >&2
+        echo "       nothing to rotate. Nothing was changed. Store the first one:" >&2
+        echo "         $0 --target ${TARGET_ENV} store" >&2
+        exit 1
+        ;;
+    esac
+
+    if ! terminal_present --with-stdin; then
+      echo "ERROR: rotating the key needs a typed confirmation on a terminal, and" >&2
+      echo "       there is none here. Nothing was changed." >&2
+      exit 1
+    fi
+
+    echo "Rotating the Turnstile secret key for ${TARGET_ENV}."
+    echo ""
+    echo "This replaces the key production's sign-in and registration checks run"
+    echo "on. Rotate it on the vendor dashboard first, from the widget this"
+    echo "environment uses, and record the new key in the vault before storing it"
+    echo "here. The running service keeps the old key until the host restarts."
+    echo ""
+    if ! confirm_from_tty "Type 'APPLY' to rotate it, anything else to abort: " "APPLY"; then
+      echo "Aborted. Nothing was read and nothing was written." >&2
+      exit 1
+    fi
+
+    if ! vendor_secret_read "Paste the new Turnstile secret key (input hidden): "; then
+      echo "ERROR: ${VENDOR_SECRET_ERROR}." >&2
+      echo "       Nothing has been written." >&2
+      exit 1
+    fi
+
+    if ! vendor_secret_put "$PARAM" "$KMS_ALIAS" "$VENDOR_SECRET_VALUE" 1 \
+      ${AWS_ARGS[@]+"${AWS_ARGS[@]}"}; then
+      echo "ERROR: ${VENDOR_SECRET_ERROR}." >&2
+      exit 1
+    fi
+    VENDOR_SECRET_VALUE=""
+
+    echo "    rotated, stored and read back: ${PARAM}"
+    echo ""
+    echo "The running service still holds the old key: it reads the key once and"
+    echo "keeps it for the life of the process. Restart the host so it reads the"
+    echo "new one:"
+    echo "  < ~/AWS/AWS_OPERATOR_PRODUCTION.txt \\"
+    echo "    bash scripts/restart-host.sh --target ${TARGET_ENV}"
+    echo "Then pass a real challenge on a Turnstile-protected form: a stored"
+    echo "value is not a working one."
     ;;
 esac

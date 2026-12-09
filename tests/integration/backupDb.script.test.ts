@@ -122,10 +122,12 @@ beforeEach(() => {
     '    exit 1',
     '  fi',
     // An upload that never returns, standing in for a run the service manager
-    // signals while it is still working. It announces itself on stderr so the
-    // test sends the signal on that event rather than after a guessed delay.
+    // signals while it is still working. It announces itself on stdout, which
+    // the script passes through while it keeps the upload's stderr for its
+    // report, so the test sends the signal on that event rather than after a
+    // guessed delay.
     '  if [[ "$dst" == s3://* && -n "${AWS_STUB_UPLOAD_BLOCKS:-}" ]]; then',
-    '    echo "aws-stub: upload blocking" >&2',
+    '    echo "aws-stub: upload blocking"',
     '    exec sleep 60',
     '  fi',
     // Uploads refused a set number of times before one succeeds, counted in a
@@ -271,6 +273,12 @@ function calls(): string {
   return existsSync(callLog) ? readFileSync(callLog, 'utf8') : '';
 }
 
+/** The run's closing report: everything from its heading to the end of stderr. */
+function reportOf(stderr: string): string {
+  const at = stderr.lastIndexOf('==== Closing report');
+  return at < 0 ? '' : stderr.slice(at);
+}
+
 /** UTC day path the producer derives from its own timestamp. */
 function utcDayPrefix(offsetDays = 0): string {
   const d = new Date(Date.now() + offsetDays * 86_400_000);
@@ -390,10 +398,28 @@ describe('thinning the snapshot history by age', () => {
     expect(calls()).toContain('--metric-name BackupPromotionFailures --value 1');
   });
 
-  it('records a clean promotion run as zero failures', () => {
-    runBackup();
+  it('lists a failed promotion in the closing report with the CLI\'s reason, as a warning on a run that still succeeds', () => {
+    // Defect caught: the promotion failure printed mid-journal with the CLI's
+    // reason thrown away, and the run ending on an unqualified success line, so
+    // an operator reading the end of the run never learns the generations
+    // stopped advancing or why.
+    const res = runBackup({ AWS_STUB_COPY_FAILS: '1' });
+
+    expect(res.status, res.stderr).toBe(0);
+    const report = reportOf(res.stderr);
+    expect(report).toMatch(/Warnings \(2\):[^]*hourly promotion failed for hourly\/[^:]*: copy-object refused/);
+    expect(report).toMatch(/daily promotion failed for daily\/[^:]*: copy-object refused/);
+    expect(report).not.toMatch(/Errors \(/);
+    expect(report).toContain('VERDICT: DONE WITH WARNINGS');
+  });
+
+  it('records a clean promotion run as zero failures, with nothing listed', () => {
+    const res = runBackup();
 
     expect(calls()).toContain('--metric-name BackupPromotionFailures --value 0');
+    // A clean run reports no problem, so a warning keeps its meaning.
+    expect(reportOf(res.stderr)).toContain('No errors or warnings.');
+    expect(reportOf(res.stderr)).toMatch(/VERDICT: DONE {3}\(exit 0\)/);
   });
 });
 
@@ -431,10 +457,11 @@ describe('clearing the consecutive-failure counter after a success', () => {
 
     expect(res.status, res.stderr).toBe(0);
     expect(keysUnder('routine/')).toHaveLength(1);
-    // The script's own journal line, the form every other problem it reports
-    // takes, rather than bash's bare redirect error naming a line number.
-    const reported = res.stderr.split('\n').find((l) => l.startsWith('backup-db: '));
+    // A warning in the run's closing report, the form every other problem it
+    // reports takes, rather than bash's bare redirect error naming a line number.
+    const reported = reportOf(res.stderr).split('\n').find((l) => l.includes(unwritable));
     expect(reported, res.stderr).toBeDefined();
+    expect(reportOf(res.stderr)).toMatch(/Warnings \(\d+\):/);
     expect(reported).toContain(unwritable);
     expect(reported).toMatch(/No such file or directory/);
   });
@@ -656,6 +683,11 @@ describe('uploading only a continuation of the stored history', () => {
     expect(calls()).toContain('--metric-name BackupConsecutiveFailures --value 1');
     expect(res.stderr).toContain('audit_written_after_snapshot');
     expect(res.stderr).toContain('scripts/restore-db.sh');
+    // The refusal is the run's listed error and its verdict, not a line the
+    // journal shows above a later one.
+    const report = reportOf(res.stderr);
+    expect(report).toMatch(/Errors \(1\):[^]*does not continue the stored history[^]*audit_written_after_snapshot/);
+    expect(report).toContain('VERDICT: FAILED');
   });
 
   // Defect caught: with the fine-grained stream aged out (a host down for more
@@ -1035,7 +1067,10 @@ describe('taking the copy while the application is using the database', () => {
 
       const res = runBackup();
 
-      expect(res.stderr).toBe('');
+      // Nothing on stderr but a clean closing report: no busy, locked or retry
+      // problem was met on the way.
+      expect(res.stderr.slice(0, res.stderr.indexOf('==== Closing report')).trim()).toBe('');
+      expect(reportOf(res.stderr)).toContain('No errors or warnings.');
       expect(res.status).toBe(0);
     } finally {
       writer.kill('SIGKILL');
@@ -1130,14 +1165,18 @@ describe('a run the service manager kills', () => {
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let stderr = '';
+    let stdout = '';
+    child.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString(); });
     const blocked = new Promise<void>((resolve) => {
-      child.stderr.on('data', (chunk: Buffer) => {
-        stderr += chunk.toString();
-        if (stderr.includes('aws-stub: upload blocking')) resolve();
+      child.stdout.on('data', (chunk: Buffer) => {
+        stdout += chunk.toString();
+        if (stdout.includes('aws-stub: upload blocking')) resolve();
       });
     });
+    // 'close', not 'exit': the report is the last thing the run writes, and the
+    // streams can still be draining when the process has exited.
     const exited = new Promise<number | null>((resolve) => {
-      child.once('exit', (code) => resolve(code));
+      child.once('close', (code) => resolve(code));
     });
 
     await blocked;
@@ -1147,7 +1186,9 @@ describe('a run the service manager kills', () => {
     expect(code).not.toBe(0);
     expect(readFileSync(join(dbDir, '.backup-consecutive-failures'), 'utf8').trim()).toBe('1');
     expect(calls()).toContain('--metric-name BackupConsecutiveFailures --value 1');
-    expect(stderr).toContain('SIGTERM');
+    // Listed as an error in the closing report the journal keeps, not only
+    // printed as the run died.
+    expect(reportOf(stderr)).toMatch(/Errors[^]*killed by SIGTERM/);
     expect(keysUnder('')).toEqual([]);
   });
 });

@@ -23,7 +23,12 @@ export function hostUrlForAlias(alias: string): string {
   return `https://${alias}.example.invalid`;
 }
 
-export function hostIdentityAnswer(recorded?: string, url = ''): string {
+export function hostIdentityAnswer(
+  recorded?: string,
+  url = '',
+  /** What the host records for its mail and payment adapters; empty is none. */
+  adapters: { ses?: string; payment?: string } = {},
+): string {
   const values =
     recorded === undefined
       ? [
@@ -44,6 +49,10 @@ export function hostIdentityAnswer(recorded?: string, url = ''): string {
     '  printf "%s\\n" "$r"',
     '  echo "---FOOTBAG-HOST-URL---"',
     '  printf "%s\\n" "$u"',
+    '  echo "---FOOTBAG-HOST-SES-ADAPTER---"',
+    `  printf "%s\\n" ${JSON.stringify(adapters.ses ?? '')}`,
+    '  echo "---FOOTBAG-HOST-PAYMENT-ADAPTER---"',
+    `  printf "%s\\n" ${JSON.stringify(adapters.payment ?? '')}`,
     '  echo "---FOOTBAG-END---"',
     '  exit 0 ;;',
     'esac',

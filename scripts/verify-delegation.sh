@@ -13,21 +13,19 @@
 #
 # What it checks, in order:
 #   1. RDAP, the registry's own record of the domain: its status and the
-#      nameservers it delegates to. With --expect legacy (before the move) an
-#      update lock is refused, because the registrar would refuse the change.
+#      nameservers it delegates to. An update lock is reported, because a
+#      later nameserver change needs it removed first.
 #   2. Every .org registry nameserver, asked without recursion, so the answer
 #      is the delegation itself and never a cache.
 #   3. Three public resolvers. Each is asked for the zone's start-of-authority
 #      record, which says whose servers it is reading, and for the apex and www
 #      addresses and the apex and my mail routing. Each answer must equal what
-#      the expected zone's own first server answers. Both zones carry the same
-#      values through the move, so a resolver still reading the other zone
-#      answers the same records; a resolver answering DIFFERENT records means
-#      something is wrong whichever zone it reads. A resolver still reading the
-#      other zone is reported as not yet proved, not as an error: it holds a
-#      cached nameserver set for up to the registry's lifetime, or up to about
-#      25 hours where it kept the legacy zone's own set.
-#   4. The legacy site answers plain HTTP on www and the apex.
+#      the expected zone's own first server answers. A resolver answering
+#      DIFFERENT records means something is wrong whichever zone it reads. A
+#      resolver whose start-of-authority names another zone but which answers
+#      the same records is reported as not yet proved, not as an error: it is
+#      answering from a cached nameserver set.
+#   4. The site answers plain HTTP on www and the apex.
 #
 # --record writes the "Delegation converged" time into the cutover log's
 # zone-move section, the time scripts/production-cutover.sh waits 90000 seconds
@@ -48,7 +46,6 @@
 #
 # Usage:
 #   bash scripts/verify-delegation.sh --target production --print-nameservers
-#   bash scripts/verify-delegation.sh --target production --expect legacy
 #   bash scripts/verify-delegation.sh --target production --expect route53
 #   bash scripts/verify-delegation.sh --target production --expect route53 --record
 #
@@ -57,10 +54,10 @@
 #   --print-nameservers  print the four Route 53 nameservers, read from
 #                        Terraform's route53_name_servers output, for the
 #                        registrar's nameserver dialog, and check nothing else.
-#   --expect             route53 (the move has been made) or legacy (before the
-#                        move, or after a rollback): dns1.llic.net and
-#                        dns2.llic.net.
-#   --record             with --expect route53 only: write the convergence time.
+#   --expect             route53, the only value: the registry must name the
+#                        Route 53 set, read from Terraform's
+#                        route53_name_servers output.
+#   --record             write the convergence time.
 #
 # Exits 0 when everything expected is proved; 3 (PENDING) when nothing is wrong
 # but a registry server or RDAP still names the other set, so the run is
@@ -83,7 +80,6 @@ source "${REPO_ROOT}/scripts/lib/host-env-remote.sh"
 source "${REPO_ROOT}/scripts/lib/closing-report.sh"
 
 DOMAIN="footbag.org"
-LEGACY_NS=$'dns1.llic.net\ndns2.llic.net'
 # Three operators' resolvers, so one operator's cache cannot speak for the world.
 RESOLVERS=(8.8.8.8 1.1.1.1 9.9.9.9)
 # The answers a resolver is held to: the two web names and the two mail names
@@ -132,14 +128,10 @@ if (( PRINT_NS )); then
   fi
 else
   case "$EXPECT" in
-    route53|legacy) ;;
-    "") cr_error "--expect is required: route53 or legacy."; exit 2 ;;
-    *)  cr_error "--expect must be route53 or legacy (got '$EXPECT')."; exit 2 ;;
+    route53) ;;
+    "") cr_error "--expect is required: route53."; exit 2 ;;
+    *)  cr_error "--expect must be route53 (got '$EXPECT')."; exit 2 ;;
   esac
-  if (( RECORD )) && [[ "$EXPECT" != route53 ]]; then
-    cr_error "--record needs --expect route53: the time it writes is when the delegation reached Route 53."
-    exit 2
-  fi
 fi
 command -v jq >/dev/null 2>&1 || cr_die "jq is required to read the nameservers and the registry's record."
 
@@ -159,7 +151,7 @@ ZONE_NS="$(jq -r 'if type == "array" then .[] else empty end' <<<"$TF_OUTPUT_VAL
 
 if (( PRINT_NS )); then
   echo "Enter these $(wc -l <<<"$ZONE_NS" | tr -d ' ') nameservers in the registrar's Manage Nameservers dialog,"
-  echo "replacing $(on_one_line <<<"$LEGACY_NS"):"
+  echo "replacing every nameserver the dialog lists now:"
   echo ""
   sed 's/^/  /' <<<"$ZONE_NS"
   echo ""
@@ -167,13 +159,7 @@ if (( PRINT_NS )); then
   cr_finish
 fi
 
-if [[ "$EXPECT" == route53 ]]; then
-  EXPECTED_NS="$ZONE_NS"
-  OTHER="legacy"
-else
-  EXPECTED_NS="$LEGACY_NS"
-  OTHER="Route 53"
-fi
+EXPECTED_NS="$ZONE_NS"
 echo "== footbag.org delegation: expecting ${EXPECT} =="
 echo "  expected set: $(on_one_line <<<"$EXPECTED_NS")"
 echo ""
@@ -195,8 +181,8 @@ dig_answer() {
 }
 
 # The record data a probe is judged on. An address query through a canonical
-# name answers the name first and then the address, and the legacy zone answers
-# www that way, so only the addresses are kept; a mail query keeps the
+# name answers the name first and then the address, and a zone may answer www
+# that way, so only the addresses are kept; a mail query keeps the
 # preference and the exchanger.
 probe_values() {
   local type="$1"
@@ -219,11 +205,7 @@ else
   echo "  status:      $(on_one_line <<<"$RDAP_STATUS")"
   echo "  nameservers: $(on_one_line <<<"${RDAP_NS:-none}")"
   if grep -qiE '^(client|server) update prohibited$' <<<"$RDAP_STATUS"; then
-    if [[ "$EXPECT" == legacy ]]; then
-      cr_error "the domain carries an update lock, so the registrar will refuse a nameserver change until it is removed"
-    else
-      echo "  an update lock is set: a later nameserver change needs it removed first"
-    fi
+    echo "  an update lock is set: a later nameserver change needs it removed first"
   fi
   if [[ "$RDAP_NS" == "$EXPECTED_NS" ]]; then
     cr_proved "RDAP names the ${EXPECT} set"
@@ -296,9 +278,9 @@ for resolver in "${RESOLVERS[@]}"; do
     continue
   fi
   if grep -qxF -- "$mname" <<<"$EXPECTED_NS"; then
-    reading="$EXPECT"
+    reading="the ${EXPECT} zone"
   else
-    reading="$OTHER"
+    reading="another zone"
     cr_unproved "that ${resolver} reads the ${EXPECT} zone: it still reads ${mname}, from a cached nameserver set"
   fi
   bad=0
@@ -317,12 +299,12 @@ for resolver in "${RESOLVERS[@]}"; do
     fi
   done
   if (( ! bad )); then
-    echo "  ${resolver}: reads the ${reading} zone (${mname}); every probe answers as the ${EXPECT} zone does"
+    echo "  ${resolver}: reads ${reading} (${mname}); every probe answers as the ${EXPECT} zone does"
   fi
 done
 echo ""
 
-# ── 4. The legacy site over plain HTTP ──────────────────────────────────────
+# ── 4. The site over plain HTTP ─────────────────────────────────────────────
 echo "-- the site over plain HTTP --"
 http_ok=1
 for host in "www.${DOMAIN}" "$DOMAIN"; do
@@ -387,7 +369,12 @@ fi
 
 NOW="${VERIFY_DELEGATION_NOW:-$(date -u +%s)}"
 STAMP="$(date -u -d "@${NOW}" +%Y-%m-%dT%H:%MZ)"
-NEW_LOG="$(mktemp "${TMPDIR:-/tmp}/footbag-cutover-log.XXXXXX")"
+# The new log is written whole beside the file the path resolves to and renamed
+# onto that file: a run killed part way leaves the old log intact rather than
+# truncated, and the link into the private checkout survives because the link
+# itself is never replaced.
+LOG_REAL="$(readlink -f -- "$LOG_PATH")"
+NEW_LOG="$(mktemp "$(dirname -- "$LOG_REAL")/.$(basename -- "$LOG_REAL").XXXXXX")"
 cr_cleanup rm -f "$NEW_LOG"
 awk -v want="$LOG_ROW" -v head="### ${LOG_SECTION}." -v stamp="$STAMP" '
   index($0, head) == 1 { inside = 1; print; next }
@@ -422,8 +409,10 @@ if ! confirm_from_tty "Type 'APPLY' to write this time into the cutover log: " "
   cr_error "Aborted: the cutover log is unchanged."
   exit 1
 fi
-cat "$NEW_LOG" > "$LOG_PATH"
-cmp -s "$LOG_PATH" "$NEW_LOG" || cr_die "the cutover log does not read back as written: $LOG_PATH"
+written="$(sha256sum < "$NEW_LOG")"
+chmod --reference="$LOG_REAL" -- "$NEW_LOG"
+mv -f -- "$NEW_LOG" "$LOG_REAL"
+[[ "$(sha256sum < "$LOG_PATH")" == "$written" ]] || cr_die "the cutover log does not read back as written: $LOG_PATH"
 echo "  Recorded: ${LOG_ROW} ${STAMP}"
 cr_proved "the cutover log records the delegation converged at ${STAMP}"
 cr_finish

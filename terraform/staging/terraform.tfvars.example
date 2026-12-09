@@ -92,6 +92,9 @@ archive_platform_url         = ""
 #   TODO-paste-archive-signing-key.pub
 #   -----END PUBLIC KEY-----
 # EOT
+# Empty except during a signing-key rotation, when it holds the outgoing key;
+# scripts/provision-archive-signing-key.sh tfvars prints both lines.
+# archive_signing_public_key_retiring = ""
 
 # ── Arming switches ───────────────────────────────────────────────────────────
 # All four default to "armed" here and none needs setting, but they divide into

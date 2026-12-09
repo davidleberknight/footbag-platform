@@ -18,9 +18,14 @@
 #     cat scripts/internal/runtime-pause-remote.sh;
 #   } | ssh REMOTE 'sudo -k -S -p "" bash'
 #
-# The database file is root-owned, so something has to run as root to touch it.
-# This body does that and nothing else: it writes no file anywhere on the host
-# and leaves nothing staged for a crash or an interrupt to skip cleaning up.
+# The database file and its directory belong to the account the containers run
+# as, and the operator's shell cannot reach them, so the body arrives as root.
+# Every sqlite3 call then drops to the database file's own owner. In WAL mode an
+# open creates the -wal and -shm files beside the database, and a root-owned
+# pair left there while the stack is stopped, which is exactly when an incident
+# pulls this lever, is a pair the application cannot open on its next start.
+# Beyond the row it inserts, this body writes no file anywhere on the host and
+# leaves nothing staged for a crash or an interrupt to skip cleaning up.
 #
 # system_config is append-only, enforced by triggers. Setting the switch is
 # therefore an INSERT of a newer effective row, never an UPDATE, and the history
@@ -76,11 +81,25 @@ if [[ ! -r "$DB_FILE" ]]; then
   crr_finish
 fi
 
+DB_OWNER_UID="$(stat -c %u "$DB_FILE")"
+DB_OWNER_GID="$(stat -c %g "$DB_FILE")"
+
+# sqlite3 as the database file's owner. Running as root with a database some
+# other account owns, the call drops to that account; otherwise it already runs
+# as the owner, or the owner is root, and needs no change.
+db_sqlite() {
+  if [[ "$(id -u)" == "0" && "$DB_OWNER_UID" != "0" ]]; then
+    setpriv --reuid="$DB_OWNER_UID" --regid="$DB_OWNER_GID" --clear-groups -- sqlite3 "$@"
+  else
+    sqlite3 "$@"
+  fi
+}
+
 # A read that fails ends the run with sqlite3's own message, so the caller lists
 # why the switch could not be read rather than only that the session failed.
 read_state() {
   local out
-  if ! out="$(sqlite3 "$DB_FILE" \
+  if ! out="$(db_sqlite "$DB_FILE" \
       "SELECT COALESCE((SELECT value_json FROM system_config_current
                         WHERE config_key = '${CONFIG_KEY}'), '0');" 2>&1)"; then
     crr_error "could not read ${CONFIG_KEY} from ${DB_FILE}: $(tail -n 1 <<<"$out")"
@@ -113,7 +132,7 @@ fi
 # twice inside one second. Millisecond resolution matches what the application
 # writes and makes that practically impossible; a collision would abort the
 # INSERT rather than silently overwriting, which is the safe direction anyway.
-now="$(sqlite3 "$DB_FILE" "SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now');")"
+now="$(db_sqlite "$DB_FILE" "SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now');")"
 row_id="pause_$(date -u +%Y%m%dT%H%M%S)_$$"
 
 # SQL string literals cannot span a newline unquoted, and a per-line sed wraps
@@ -133,7 +152,7 @@ else
   actor_sql="NULL"
 fi
 
-if ! insert_out="$(sqlite3 "$DB_FILE" 2>&1 <<SQL
+if ! insert_out="$(db_sqlite "$DB_FILE" 2>&1 <<SQL
 PRAGMA busy_timeout=15000;
 INSERT INTO system_config
   (id, created_at, config_key, value_json, effective_start_at, reason_text, changed_by_member_id)

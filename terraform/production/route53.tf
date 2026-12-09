@@ -66,15 +66,14 @@ output "route53_name_servers" {
   value       = aws_route53_zone.primary.name_servers
 }
 
-# The zone id, for the record-for-record verification that releases the registrar
-# change. That comparison runs in both directions, and DNS cannot answer "what
-# names exist" -- Route 53 refuses a zone transfer -- so the only way to see a
-# name the mirror serves and the capture lacks is to list the record sets, which
+# The zone id, for the scripts that read the zone's record sets directly. DNS
+# cannot answer "what names exist" -- Route 53 refuses a zone transfer -- so the
+# only way to see every record the zone holds is to list the record sets, which
 # needs this id. Read from here for the same reason as the nameservers above: a
 # value transcribed from a console screen is a transcription error waiting to
 # happen at the step where one costs the domain.
 output "route53_zone_id" {
-  description = "The production hosted zone id. Pass it to scripts/verify-zone-mirror.sh, which lists the record sets to compare the mirror against the committed capture in both directions."
+  description = "The production hosted zone id. scripts/dns-ttl-preflight.sh reads it from here to list the zone's record sets."
   value       = aws_route53_zone.primary.zone_id
 }
 
@@ -130,7 +129,7 @@ variable "enable_legacy_mirror_records" {
 }
 
 variable "legacy_apex_ipv4" {
-  description = "IPv4 address the legacy host answers on for the apex, read from the fresh zone snapshot taken before the move. Set in tfvars while enable_legacy_mirror_records is on."
+  description = "IPv4 address the legacy host answers on for the apex, carried from the legacy zone at the zone move. Set in tfvars while enable_legacy_mirror_records is on."
   type        = string
   default     = ""
 }
@@ -162,7 +161,7 @@ resource "aws_route53_record" "apex_a" {
   lifecycle {
     precondition {
       condition     = local.apex_alias_mode || var.legacy_apex_ipv4 != ""
-      error_message = "legacy_apex_ipv4 must be set from the fresh zone snapshot while the apex still answers with the legacy host, or the apex answer is lost the moment delegation moves to Route 53."
+      error_message = "legacy_apex_ipv4 must be set to the legacy zone's apex address while the apex still answers with the legacy host, or the apex answer is lost the moment delegation moves to Route 53."
     }
 
     # apex_alias_mode needs BOTH flags, so setting the flip alone leaves this
@@ -207,7 +206,7 @@ resource "aws_route53_record" "apex_a" {
 # answer.
 #
 # More names than www change behaviour. Every legacy name that is a CNAME onto
-# www (worlds and worldchampionships in the capture) chases www to the apex today
+# www (worlds and worldchampionships in the mirror) chases www to the apex today
 # and reaches the apex mail pair the same way, and afterwards reaches nothing. The
 # names pointing straight at the apex (fi and ftp) are unaffected, so the names
 # affected are www and those riding it, not every name riding the apex or www.
@@ -215,7 +214,7 @@ resource "aws_route53_record" "apex_a" {
 # comparison of the mirror reports nothing for them: what changes is what a
 # chased query returns.
 #
-# Every name that publishes its own mail routing in the zone snapshot is
+# Every name that publishes its own mail routing in the legacy zone is
 # elsewhere, and from the freeze both shapes behave identically because www
 # points at the distribution either way.
 resource "aws_route53_record" "www" {
@@ -239,7 +238,7 @@ resource "aws_route53_record" "www" {
 }
 
 variable "legacy_apex_cname_records" {
-  description = "Legacy names that are CNAMEs onto the apex or www, as name => target, read from the fresh zone snapshot. Set in tfvars while enable_legacy_mirror_records is on. Take the set from the capture (scripts/write-zone-mirror-values.sh writes it), never from a list in a comment. Anything left out of this map is not carried through the zone move at all, and anything left in it after the flip resolves to a distribution that refuses it."
+  description = "Legacy names that are CNAMEs onto the apex or www, as name => target. Set in tfvars while enable_legacy_mirror_records is on; the values file is the source of truth for the set, never a list in a comment, and scripts/production-cutover.sh reads it to decide which names the record switch removes. Anything left out of this map is not carried through the zone move at all, and anything left in it after the flip resolves to a distribution that refuses it."
   type        = map(string)
   default     = {}
 }
@@ -278,7 +277,7 @@ resource "aws_route53_record" "legacy_apex_cnames" {
 # so that changing which servers answer changes nothing about what they answer.
 # The apex, www and the names that ride them are declared above because each
 # has its own switch behaviour. Everything else in the zone is carried here, as
-# values read from the zone snapshot and set in the private values file.
+# values carried from the zone move and set in the private values file.
 #
 # Two of these names are load-bearing rather than legacy debris, which is why
 # omitting them is not a cosmetic gap. The apex mail records name a host inside
@@ -302,25 +301,25 @@ resource "aws_route53_record" "legacy_apex_cnames" {
 # -----------------------------------------------------------------------------
 
 variable "legacy_mirror_a_records" {
-  description = "Legacy names answering with an address record, as name => IPv4, read from the zone snapshot. Set in tfvars while enable_legacy_mirror_records is on. Anything left out of this map is not carried through the zone move and stops resolving the moment delegation lands, with no error anywhere."
+  description = "Legacy names answering with an address record, as name => IPv4, carried from the zone move. Set in tfvars while enable_legacy_mirror_records is on. Anything left out of this map is not carried through the zone move and stops resolving the moment delegation lands, with no error anywhere."
   type        = map(string)
   default     = {}
 }
 
 variable "legacy_mirror_cname_records" {
-  description = "Legacy names that are aliases onto some other host, as name => target, read from the zone snapshot. Excludes www and the names pointing at the apex or www, which are declared separately because they switch with the alias flip. Set in tfvars while enable_legacy_mirror_records is on."
+  description = "Legacy names that are aliases onto some other host, as name => target, carried from the zone move. Excludes www and the names pointing at the apex or www, which are declared separately because they switch with the alias flip. Set in tfvars while enable_legacy_mirror_records is on."
   type        = map(string)
   default     = {}
 }
 
 variable "legacy_mirror_mx_records" {
-  description = "Legacy names carrying their own mail routing, as name => list of records, read from the zone snapshot. The apex set is declared with the mail records rather than here, because it flips to Google on email day. Set in tfvars while enable_legacy_mirror_records is on. Omitting a name here silently stops inbound mail for every address at it."
+  description = "Legacy names carrying their own mail routing, as name => list of records, carried from the zone move. The apex set is declared with the mail records rather than here, because it flips to Google on email day. Set in tfvars while enable_legacy_mirror_records is on. Omitting a name here silently stops inbound mail for every address at it."
   type        = map(list(string))
   default     = {}
 }
 
 variable "legacy_mirror_txt_records" {
-  description = "Legacy names carrying their own TXT strings, as name => list of strings, read from the zone snapshot. Route 53 keeps one TXT set per name, so each list carries every string that name publishes, not only the sender policy. The apex set is declared with the mail records rather than here. Set in tfvars while enable_legacy_mirror_records is on."
+  description = "Legacy names carrying their own TXT strings, as name => list of strings, carried from the zone move. Route 53 keeps one TXT set per name, so each list carries every string that name publishes, not only the sender policy. The apex set is declared with the mail records rather than here. Set in tfvars while enable_legacy_mirror_records is on."
   type        = map(list(string))
   default     = {}
 }
@@ -397,7 +396,7 @@ resource "aws_route53_record" "legacy_mirror_mx" {
   lifecycle {
     precondition {
       condition     = length(each.value) > 0
-      error_message = "A mail-carrying legacy name was listed with no records. An empty set publishes no mail routing for that name, which stops inbound mail for every address at it the moment delegation lands, with no error anywhere. Take the values from the zone snapshot or remove the name from the map."
+      error_message = "A mail-carrying legacy name was listed with no records. An empty set publishes no mail routing for that name, which stops inbound mail for every address at it the moment delegation lands, with no error anywhere. Take the values Route 53 serves for the name or remove the name from the map."
     }
   }
 }
@@ -414,7 +413,7 @@ resource "aws_route53_record" "legacy_mirror_txt" {
   lifecycle {
     precondition {
       condition     = length(each.value) > 0
-      error_message = "A legacy name was listed with an empty TXT set. Route 53 keeps one TXT set per name, so an empty list withdraws every string that name publishes, including any domain-verification token a provider's account recovery rests on. Take the values from the zone snapshot or remove the name from the map."
+      error_message = "A legacy name was listed with an empty TXT set. Route 53 keeps one TXT set per name, so an empty list withdraws every string that name publishes, including any domain-verification token a provider's account recovery rests on. Take the values Route 53 serves for the name or remove the name from the map."
     }
   }
 }
@@ -608,7 +607,7 @@ variable "launch_www_base_address" {
 }
 
 variable "enable_preview_record" {
-  description = "Create the preview.<domain> alias records to CloudFront for the pre-cutover exercises. On after the zone move once the name is re-verified absent from the zone snapshot. It stays on through the freeze: while the public names serve the migration notice this is the only hostname reaching the platform. Turned off in the launch apply, because from go-live the only names served are the apex, www and archive."
+  description = "Create the preview.<domain> alias records to CloudFront for the pre-cutover exercises. On after the zone move once the name is verified absent from the legacy mirror maps. It stays on through the freeze: while the public names serve the migration notice this is the only hostname reaching the platform. Turned off in the launch apply, because from go-live the only names served are the apex, www and archive."
   type        = bool
   default     = false
 }
@@ -738,7 +737,7 @@ locals {
 # closed: see the Closed Namespace decision in DESIGN_DECISIONS, which rules that
 # from go-live every name under footbag.org is operated by IFPA and no subzone is
 # delegated. Do not add an NS record set for a child of this zone. There is none
-# today, the committed zone capture confirms no child delegation exists, and
+# today, no NS record set below the apex is declared in this tree, and
 # scripts/ci/check_closed_namespace.sh refuses one in this tree rather than
 # leaving the absence to convention.
 #

@@ -73,7 +73,8 @@ apex_txt_records = []
 # a flag, which is what makes every switch a planned Terraform change instead of
 # a console edit racing an apply.
 #
-# Read all three values from the fresh zone snapshot, not from memory. Turn the
+# All three carry the legacy zone's values from the zone move; never retype
+# them from memory. Turn the
 # flag on at the zone move and leave it on until the legacy records are removed
 # in the launch apply: the MX and apex TXT count on it too, so clearing it
 # while legacy mail is still a rollback target turns a mail-flag revert into a
@@ -84,12 +85,11 @@ legacy_apex_spf              = ""
 legacy_dmarc_txt             = ""
 legacy_mx_records            = []
 
-# The legacy names that are CNAMEs onto the apex or www, as name => target, taken
-# from the fresh zone capture. They are mirrored with the rest of the zone and
-# removed in the same apply that flips the alias, because each one follows the
-# name it points at to the distribution, which refuses a hostname its certificate
-# does not cover. scripts/write-zone-mirror-values.sh writes the set and the
-# targets from the capture; these lines only show the shape.
+# The legacy names that are CNAMEs onto the apex or www, as name => target. They
+# are mirrored with the rest of the zone and removed in the same apply that flips
+# the alias, because each one follows the name it points at to the distribution,
+# which refuses a hostname its certificate does not cover. The values file is the
+# source of truth for the set; these lines only show the shape.
 legacy_apex_cname_records = {
   # fi     = "footbag.org"
   # worlds = "www.footbag.org"
@@ -99,8 +99,8 @@ legacy_apex_cname_records = {
 # existing record faithfully, so that changing which servers answer changes
 # nothing about what they answer. A name left out of these maps is not carried
 # through the move at all: it stops resolving the moment delegation lands, with
-# no error anywhere. Take every value from the zone capture and diff the maps
-# against a fresh transfer immediately before the delegation change.
+# no error anywhere. The values file and Route 53 are the source of truth for
+# these maps: take every value from the values file as Route 53 serves it.
 #
 # The mail and TXT maps are the dangerous ones. A name omitted from the mail map
 # silently stops inbound mail for every address at it, and an empty TXT list
@@ -203,8 +203,9 @@ lightsail_origin_dns = "TODO-origin.footbag.org"
 # only public name reaching the platform. The name already rides the certificate
 # from its first issuance and already sits in the distribution's alias list, so
 # this flag alone decides whether it resolves. On any time after the zone move,
-# once the name is re-verified absent from the zone snapshot. NOT removed at
-# cutover: it is the read-only reversal hostname, retired in a later apply.
+# once the name is verified absent from the legacy mirror maps. Removed at
+# launch: the launch apply sets it false, so from go-live only the apex, www
+# and archive are served.
 #
 # enable_apex_alias_records moves the apex and www off the mirrored legacy values
 # and onto the distribution. Stays false through the zone move, so those names
@@ -302,6 +303,9 @@ enable_archive_custom_domain = false
 #   TODO-paste-archive-signing-key.pub
 #   -----END PUBLIC KEY-----
 # EOT
+# Empty except during a signing-key rotation, when it holds the outgoing key;
+# scripts/provision-archive-signing-key.sh tfvars prints both lines.
+# archive_signing_public_key_retiring = ""
 
 # The cold copy of the whole legacy site crawl, in a private us-west-2 bucket.
 # Turn on once the crawl on the operator workstation is complete, apply, then

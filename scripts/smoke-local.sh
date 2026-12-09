@@ -25,6 +25,10 @@
 #   # CDN-injected shared secret. Without it every check comes back refused:
 #   X_ORIGIN_VERIFY_SECRET=... BASE_URL=http://<origin> ./scripts/smoke-local.sh
 #
+#   # On the host itself, as root, the script reads the secret from the host's
+#   # env file, so nobody copies it out by hand:
+#   ORIGIN_VERIFY_ENV_FILE=/srv/footbag/env BASE_URL=http://localhost ./scripts/smoke-local.sh
+#
 #   SMOKE_ENV: development (default) | staging | production
 #
 # Exits 0 if all checks pass, 1 if any fail.
@@ -58,6 +62,22 @@ trap 'cleanup; exit 143' TERM
 # onto the command line, because a command line is readable by every account on the
 # host. Absent the variable this is inert, which is the development case.
 CURL_OPTS=()
+# On a host the secret is read from the env file named here, by this script, so
+# no one types it, copies it out of the file by hand, or carries it in a shell
+# variable. A file named that cannot be read, or that holds no secret, is
+# refused: every check would otherwise come back refused, which looks like the
+# outage the run is there to rule out.
+if [ -z "${X_ORIGIN_VERIFY_SECRET:-}" ] && [ -n "${ORIGIN_VERIFY_ENV_FILE:-}" ]; then
+  [ -r "${ORIGIN_VERIFY_ENV_FILE}" ] || {
+    echo "ERROR: ORIGIN_VERIFY_ENV_FILE ${ORIGIN_VERIFY_ENV_FILE} cannot be read (run it as root on the host)." >&2
+    exit 1
+  }
+  X_ORIGIN_VERIFY_SECRET="$(sed -n 's/^X_ORIGIN_VERIFY_SECRET=//p' "${ORIGIN_VERIFY_ENV_FILE}" | tail -n 1)"
+  [ -n "${X_ORIGIN_VERIFY_SECRET}" ] || {
+    echo "ERROR: ${ORIGIN_VERIFY_ENV_FILE} holds no X_ORIGIN_VERIFY_SECRET." >&2
+    exit 1
+  }
+fi
 if [ -n "${X_ORIGIN_VERIFY_SECRET:-}" ]; then
   # The value lands inside a quoted curl config string, where a quote, a
   # backslash or a line break would end the string or start a new directive.

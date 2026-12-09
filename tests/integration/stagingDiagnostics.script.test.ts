@@ -16,12 +16,14 @@
  *     script and reading the arguments it actually passed;
  *   - no path in the file is rooted in a particular person's home directory;
  *   - the upload instructions name the connecting account's own home rather
- *     than a literal one.
+ *     than a literal one;
+ *   - a problem a subcommand meets is a marked line its caller lists, and fails
+ *     the run, while a subcommand that answers with its exit keeps that exit.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync, chmodSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, chmodSync, readFileSync, copyFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -669,7 +671,7 @@ describe('no path belongs to one particular connecting account', () => {
 
   it('uploads to the connecting account own home rather than a literal one', () => {
     const source = readFileSync(SCRIPT, 'utf-8');
-    expect(source).toMatch(/scp scripts\/staging_diagnostics\.sh footbag-staging:~\//);
+    expect(source).toMatch(/scp scripts\/staging_diagnostics\.sh scripts\/lib\/closing-report-remote\.sh footbag-staging:~\//);
   });
 });
 
@@ -744,6 +746,11 @@ describe('split-wal-check opens the host database read-only', () => {
     const bin = join(workDir, 'bin', 'sqlite3');
     writeFileSync(bin, ['#!/usr/bin/env bash', `printf 'sqlite3 %s\\n' "$*" >> ${JSON.stringify(callsFile)}`, 'exit 0', ''].join('\n'), 'utf-8');
     chmodSync(bin, 0o755);
+    // The database files sit at a host path the suite cannot create, so the
+    // listing of them answers as if they were there.
+    const ls = join(workDir, 'bin', 'ls');
+    writeFileSync(ls, ['#!/usr/bin/env bash', 'exit 0', ''].join('\n'), 'utf-8');
+    chmodSync(ls, 0o755);
     const res = spawnSync('bash', [SCRIPT, 'split-wal-check'], {
       encoding: 'utf-8',
       env: { ...process.env, PATH: path, HOME: workDir },
@@ -1663,5 +1670,170 @@ describe('the diagnostics never print a member\'s whole email address', () => {
     const dupes = diag('email-dupes');
     expect(dupes).not.toContain(DUPE_ADDR);
     expect(dupes).toContain('d***@example.com');
+  });
+});
+
+describe('a problem a subcommand meets fails the run and is marked for the caller', () => {
+  const MARK = '---FOOTBAG-PROBLEM--- ERROR ';
+  const WARN = '---FOOTBAG-PROBLEM--- WARN ';
+
+  /**
+   * A docker that fails, with a message of its own on stderr, for any call whose
+   * arguments contain `when`, and succeeds for every other call. The message
+   * stands for what the real tool would say; the case asserts that it reaches
+   * the marked line, not its wording.
+   */
+  function failingDocker(when: string, message: string): string {
+    const { path } = stubTools();
+    writeFileSync(join(workDir, 'bin', 'docker'), [
+      '#!/usr/bin/env bash',
+      `if [[ "$*" == *${JSON.stringify(when)}* ]]; then printf '%s\\n' ${JSON.stringify(message)} >&2; exit 1; fi`,
+      'exit 0',
+      '',
+    ].join('\n'));
+    chmodSync(join(workDir, 'bin', 'docker'), 0o755);
+    return path;
+  }
+
+  /** A docker that hands the script's own JavaScript to node here, pointed at a scratch database. */
+  function nodeDocker(dbPath: string): string {
+    const { path } = stubTools();
+    writeFileSync(join(workDir, 'bin', 'docker'), [
+      '#!/usr/bin/env bash',
+      `sed "s#/app/db/footbag.db#${dbPath}#" | NODE_PATH=${JSON.stringify(join(process.cwd(), 'node_modules'))} node`,
+      '',
+    ].join('\n'));
+    chmodSync(join(workDir, 'bin', 'docker'), 0o755);
+    return path;
+  }
+
+  function runWith(path: string, args: string[]) {
+    const res = spawnSync('bash', [SCRIPT, ...args], {
+      encoding: 'utf-8', env: { ...process.env, PATH: path, HOME: workDir }, ...SPAWN_GUARD,
+    });
+    return { status: res.status, stdout: res.stdout ?? '', stderr: res.stderr ?? '' };
+  }
+
+  // Defect caught: nginx refuses its own configuration, the diagnostic prints
+  // the refusal mid-stream and exits 0, and an operator about to reload reads
+  // the run as clean.
+  it('nginx-test fails, naming the refusal, when nginx refuses its configuration', () => {
+    const r = runWith(failingDocker('nginx -t', 'nginx: [emerg] unknown directive "listn"'), ['nginx-test']);
+    expect(r.status, r.stderr).toBe(1);
+    expect(r.stderr).toContain(`${MARK}nginx-test: nginx -t: exit 1: nginx: [emerg] unknown directive "listn"`);
+  });
+
+  it('nginx-test passes, marking nothing, when nginx accepts its configuration', () => {
+    const r = runWith(failingDocker('never-called', ''), ['nginx-test']);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stderr).not.toContain('---FOOTBAG-PROBLEM---');
+  });
+
+  // Defect caught: the site's own health endpoint does not answer and the
+  // diagnostic says "(wget failed)" and exits 0, so a down site reads as a
+  // finished health check.
+  it('health fails when the health endpoint does not answer', () => {
+    const r = runWith(failingDocker('/health/ready', 'wget: server returned error: HTTP/1.1 503'), ['health']);
+    expect(r.status, r.stderr).toBe(1);
+    expect(r.stderr).toContain(`${MARK}health: GET /health/ready: exit 1: wget: server returned error: HTTP/1.1 503`);
+  });
+
+  describe('integrity reads the database it is pointed at', () => {
+    let dbPath: string;
+
+    // The script's own JavaScript runs against a scratch database standing in
+    // for the container's, so the verdict comes from the shipped check.
+    beforeEach(() => {
+      dbPath = join(workDir, 'integrity.db');
+      const db = new BetterSqlite3(dbPath);
+      db.pragma('journal_mode = DELETE');
+      db.exec('CREATE TABLE probe (n INTEGER, label TEXT); CREATE INDEX probe_label ON probe (label);');
+      const add = db.prepare('INSERT INTO probe VALUES (?, ?)');
+      for (let n = 0; n < 50; n++) add.run(n, `label${n}`);
+      db.close();
+    });
+
+    it('passes a sound database, marking nothing', () => {
+      const r = runWith(nodeDocker(dbPath), ['integrity']);
+      expect(r.status, r.stderr).toBe(0);
+      expect(r.stderr).not.toContain('---FOOTBAG-PROBLEM---');
+    });
+
+    // Defect caught: the integrity check finds a damaged database, prints the
+    // finding and exits 0, so the run an operator reads before trusting a
+    // backup or a restore says nothing went wrong.
+    it('fails a database whose index no longer matches its rows', () => {
+      const db = new BetterSqlite3(dbPath, { readonly: true });
+      const root = (db.prepare("SELECT rootpage FROM sqlite_master WHERE name = 'probe_label'").get() as { rootpage: number }).rootpage;
+      const pageSize = db.pragma('page_size', { simple: true }) as number;
+      db.close();
+      // Every key on the index page is changed in place, so the index no longer
+      // agrees with the rows it indexes while the file still opens.
+      const bytes = readFileSync(dbPath);
+      const page = bytes.subarray((root - 1) * pageSize, root * pageSize);
+      let changed = 0;
+      for (let at = page.indexOf('label'); at !== -1; at = page.indexOf('label', at + 1)) {
+        page[at] = 'L'.charCodeAt(0);
+        changed++;
+      }
+      expect(changed).toBeGreaterThan(0);
+      writeFileSync(dbPath, bytes);
+      const r = runWith(nodeDocker(dbPath), ['integrity']);
+      expect(r.status, r.stderr).toBe(1);
+      expect(r.stderr).toContain(`${MARK}integrity: PRAGMA integrity_check: exit 1: integrity_check did not return ok`);
+    });
+  });
+
+  // Defect caught: a job run left marked running by a worker that died is
+  // either dropped, so nobody looks, or fails the run, so a healthy host with
+  // one old row reads as a broken one.
+  it('stale-runs warns on a job left running, and still passes', () => {
+    const dbPath = join(workDir, 'stale.db');
+    const db = createTestDb(dbPath);
+    insertSystemJobRun(db, { job_name: 'SYS_Stale_Probe', status: 'running', started_at: isoHoursAgo(3) });
+    db.close();
+    const r = runWith(nodeDocker(dbPath), ['stale-runs']);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toMatch(/^FOUND 1 stale running row/m);
+    expect(r.stderr).toContain(`${WARN}stale-runs: exit 1: 1 job run(s) still marked running after an hour`);
+    expect(r.stderr).not.toContain(MARK);
+  });
+
+  // Defect caught: a check that answers "not proved" with exit 3 is turned into
+  // a failure, so a caller that reads again on 3 stops at the first early read.
+  it('keeps the exit a subcommand answers with, marking no problem', () => {
+    const { path } = stubTools();
+    writeFileSync(join(workDir, 'bin', 'docker'), ['#!/usr/bin/env bash', 'cat >/dev/null', 'exit 3', ''].join('\n'));
+    chmodSync(join(workDir, 'bin', 'docker'), 0o755);
+    const r = runWith(path, ['ses-bounces', '--since', '2026-01-01T00:00:00Z']);
+    expect(r.status, r.stderr).toBe(3);
+    expect(r.stderr).not.toContain('---FOOTBAG-PROBLEM---');
+  });
+});
+
+describe('the diagnostics read their reporting functions from beside themselves', () => {
+  function runCopy(files: string[]) {
+    const dir = join(workDir, 'upload');
+    mkdirSync(dir, { recursive: true });
+    for (const f of files) copyFileSync(join(process.cwd(), f), join(dir, f.split('/').pop() ?? f));
+    const { path } = stubTools();
+    const res = spawnSync('bash', [join(dir, 'staging_diagnostics.sh'), 'status'], {
+      encoding: 'utf-8', env: { ...process.env, PATH: path, HOME: workDir }, ...SPAWN_GUARD,
+    });
+    return { status: res.status, stderr: res.stderr ?? '' };
+  }
+
+  // Defect caught: a hand upload of the diagnostics alone runs with no way to
+  // mark a problem, and fails on its first report with a shell error instead of
+  // saying what is missing.
+  it('refuses, naming the missing file, when uploaded alone', () => {
+    const r = runCopy(['scripts/staging_diagnostics.sh']);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('closing-report-remote.sh is not beside');
+  });
+
+  it('runs when the reporting functions were uploaded beside it, as its header says', () => {
+    const r = runCopy(['scripts/staging_diagnostics.sh', 'scripts/lib/closing-report-remote.sh']);
+    expect(r.status, r.stderr).toBe(0);
   });
 });

@@ -24,7 +24,11 @@
 #
 # REFUSED: going live while the CloudFront-to-origin hop is not https-only, read
 # from the live distribution (scripts/lib/origin-tls.sh), because going live is
-# what lets real member data onto production.
+# what lets real member data onto production. Also refused: moving the marker
+# when its current value cannot be read, since a read that fails is not a state.
+#
+# Ends with the closing report (scripts/lib/closing-report.sh) on stderr; the
+# "currently reads:" line stays on stdout, where the readiness sitting reads it.
 #
 # Usage:
 #   scripts/production-live-marker.sh --status --profile <prod-profile>
@@ -38,6 +42,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # answer the go-live confirmation the operator has not yet read.
 # shellcheck source=lib/terminal.sh
 source "$SCRIPT_DIR/lib/terminal.sh"
+# shellcheck source=lib/closing-report.sh
+source "$SCRIPT_DIR/lib/closing-report.sh"
 
 TARGET="production"
 AWS_PROFILE_ARG=""
@@ -57,7 +63,7 @@ while [[ $# -gt 0 ]]; do
     --set)
       MODE="set"
       DESIRED="${2:-}"
-      shift 2 || { echo "ERROR: --set requires 'live' or 'pre-live'" >&2; exit 2; }
+      shift 2 || { cr_error "--set requires 'live' or 'pre-live'"; exit 2; }
       ;;
     --status)
       MODE="status"
@@ -65,11 +71,11 @@ while [[ $# -gt 0 ]]; do
       ;;
     --profile)
       AWS_PROFILE_ARG="${2:-}"
-      shift 2 || { echo "ERROR: --profile requires an argument" >&2; exit 2; }
+      shift 2 || { cr_error "--profile requires an argument"; exit 2; }
       ;;
     --region)
       AWS_REGION_ARG="${2:-}"
-      shift 2 || { echo "ERROR: --region requires an argument" >&2; exit 2; }
+      shift 2 || { cr_error "--region requires an argument"; exit 2; }
       ;;
     --dry-run)
       DRY_RUN=1
@@ -83,7 +89,7 @@ while [[ $# -gt 0 ]]; do
       exit 0
       ;;
     *)
-      echo "ERROR: unknown argument '$1'" >&2
+      cr_error "unknown argument '$1'"
       exit 2
       ;;
   esac
@@ -92,7 +98,7 @@ done
 PARAM="/footbag/$TARGET/app/production_live"
 
 if [[ -z "$MODE" ]]; then
-  echo "ERROR: one of --status or --set live|pre-live is required." >&2
+  cr_error "one of --status or --set live|pre-live is required."
   exit 2
 fi
 
@@ -101,7 +107,7 @@ if [[ "$MODE" == "set" ]]; then
     live)     WANT_VALUE="true" ;;
     pre-live) WANT_VALUE="false" ;;
     *)
-      echo "ERROR: --set takes 'live' or 'pre-live' (got '$DESIRED')." >&2
+      cr_error "--set takes 'live' or 'pre-live' (got '$DESIRED')."
       exit 2
       ;;
   esac
@@ -127,11 +133,12 @@ if (( DRY_RUN )); then
       echo "Returning to pre-live re-arms the database-replacing deploy paths."
     fi
   fi
-  exit 0
+  cr_unproved "the marker's value: a dry run reads and changes nothing"
+  cr_finish
 fi
 
 if [[ -z "$AWS_PROFILE_ARG" ]]; then
-  echo "ERROR: --profile is required (the AWS profile that may read and write $PARAM)" >&2
+  cr_error "--profile is required (the AWS profile that may read and write $PARAM)"
   exit 2
 fi
 
@@ -169,16 +176,23 @@ if [[ "$MODE" == "status" ]]; then
   # Status proves a state only when the marker reads one: anything else is
   # not pre-live and not live, and a caller judging the exit must see that.
   case "$CURRENT" in
-    false|true) exit 0 ;;
-    "<unreadable>") echo "ERROR: the marker could not be read: ${READ_WHY:-no output}" >&2; exit 1 ;;
-    *) echo "ERROR: the marker reads neither false nor true" >&2; exit 1 ;;
+    false|true) cr_proved "the marker reads ${CURRENT}"; cr_finish ;;
+    "<unreadable>") cr_die "the marker could not be read: ${READ_WHY:-no output}" ;;
+    *) cr_die "the marker reads neither false nor true" ;;
   esac
+fi
+
+# A marker that cannot be read is in no known state, so moving it would act on a
+# guess, and the read's own reason would otherwise be lost under a later write.
+if [[ "$CURRENT" == "<unreadable>" ]]; then
+  cr_die "the marker could not be read, so it was not moved: ${READ_WHY:-no output}"
 fi
 
 if [[ "$CURRENT" == "$WANT_VALUE" ]]; then
   echo ""
   echo "Already $DESIRED; nothing to do."
-  exit 0
+  cr_proved "the marker already reads ${CURRENT} ($DESIRED); nothing was written"
+  cr_finish
 fi
 
 # Going live is what lets real member data and real money onto production, so it
@@ -192,7 +206,7 @@ if [[ "$WANT_VALUE" == "true" ]]; then
   source "$REPO_ROOT/scripts/lib/origin-tls.sh"
   if ! origin_hop_encrypted "$REPO_ROOT/terraform/$TARGET" "$AWS_REGION_ARG"; then
     origin_hop_refusal "take production live"
-    exit 1
+    cr_die "refused to take production live: the CloudFront-to-origin hop is not https-only"
   fi
   echo "Origin hop: https-only, so production may go live."
 fi
@@ -205,12 +219,10 @@ fi
 # scriptable in any case. A read-only invocation never reaches this point.
 if ! { [[ -t 0 ]] && [[ -t 1 ]] && [[ -t 2 ]]; }; then
   echo "" >&2
-  echo "ERROR: moving the marker requires an interactive terminal for its typed" >&2
-  echo "       confirmation, but stdin/stdout/stderr are not all TTYs." >&2
-  echo "       Re-run from an interactive shell. Do NOT redirect a credential file" >&2
-  echo "       into this script: its prompt reads stdin, so the credential would be" >&2
-  echo "       consumed as an answer. The marker has not been moved." >&2
-  exit 1
+  echo "Re-run from an interactive shell. Do NOT redirect a credential file into" >&2
+  echo "this script: its prompt reads stdin, so the credential would be consumed as" >&2
+  echo "an answer. The marker has not been moved." >&2
+  cr_die "moving the marker requires an interactive terminal for its typed confirmation, but stdin/stdout/stderr are not all TTYs."
 fi
 
 echo ""
@@ -234,27 +246,39 @@ tty_discard_pending
 printf "Type '%s' to continue: " "$CONFIRM_WORD"
 read -r TYPED
 if [[ "$TYPED" != "$CONFIRM_WORD" ]]; then
-  echo "Aborted: confirmation phrase not entered." >&2
-  exit 1
+  cr_die "Aborted: confirmation phrase not entered. The marker has not been moved."
 fi
 
-aws ssm put-parameter \
+# The CLI's own reason is kept, so a refused write says why in the report.
+if ! PUT_ERR="$(aws ssm put-parameter \
   --name "$PARAM" \
   --value "$WANT_VALUE" \
   --type String \
   --overwrite \
   --region "$AWS_REGION_ARG" \
-  --profile "$AWS_PROFILE_ARG" >/dev/null
+  --profile "$AWS_PROFILE_ARG" 2>&1 >/dev/null)"; then
+  cr_die "the write of ${PARAM} failed, so the marker may not have moved: $(tail -n 1 <<<"${PUT_ERR:-no output from the aws CLI}")"
+fi
 
 # Read back rather than trusting the write: every deploy guard reads this
 # parameter, and a marker that did not actually move is the one failure mode
 # nobody notices until a deploy behaves the wrong way.
-AFTER="$(read_marker)" || AFTER="<unreadable>"
+AFTER_WHY=""
+if AFTER_OUT="$(read_marker 2>&1)"; then
+  AFTER="$AFTER_OUT"
+else
+  AFTER="<unreadable>"
+  AFTER_WHY="$(tail -n 1 <<<"$AFTER_OUT")"
+fi
 echo ""
 echo "Marker now reads: $AFTER"
 echo "  meaning: $(describe_marker "$AFTER")"
 
-if [[ "$AFTER" != "$WANT_VALUE" ]]; then
-  echo "ERROR: the marker did not take the intended value; investigate before deploying." >&2
-  exit 1
+if [[ "$AFTER" == "<unreadable>" ]]; then
+  cr_die "the marker could not be read back after the write, so it is not known to have moved; investigate before deploying: ${AFTER_WHY:-no output}"
 fi
+if [[ "$AFTER" != "$WANT_VALUE" ]]; then
+  cr_die "the marker did not take the intended value; investigate before deploying."
+fi
+cr_proved "the marker reads ${AFTER} ($DESIRED), read back after the write"
+cr_finish

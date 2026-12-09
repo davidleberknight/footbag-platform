@@ -514,10 +514,9 @@ describe('the job role grants what a terraform plan actually calls', () => {
   });
 
   it('grants the reads the operator scripts make, and only the reads', () => {
-    // Three scripts a dev-and-tester runs through this role failed on these:
+    // Two scripts a dev-and-tester runs through this role failed on these:
     // verify-account-baseline.sh on the account controls and the dormant
-    // Identity Center instance, dns-ttl-preflight.sh and verify-zone-mirror.sh
-    // on the zone's records. A refused read reads as a broken credential rather
+    // Identity Center instance, dns-ttl-preflight.sh on the zone's records. A refused read reads as a broken credential rather
     // than as a missing grant, which is the failure mode this policy's header
     // warns about at length.
     expect(actions('ReadsTheOperatorScriptsMake')).toEqual([

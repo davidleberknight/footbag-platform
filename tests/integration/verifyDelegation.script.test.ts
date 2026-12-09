@@ -15,8 +15,8 @@
  *   - `dig +norecurse +noall +authority @v0n0.pir-ns.org footbag.org NS` printed
  *     the referral as "footbag.org.\t\t3600\tIN\tNS\tdns2.llic.net." lines;
  *   - `dig +short @8.8.8.8 www.footbag.org A` printed "footbag.org." and then
- *     the address, because the legacy zone answers www through a canonical name,
- *     while a Route 53 server printed the address alone;
+ *     the address, from a zone answering www through a canonical name, while a
+ *     Route 53 server printed the address alone;
  *   - `dig +short` against an unreachable server printed ";; communications
  *     error to <addr>#53: timed out" and ";; no servers could be reached" on
  *     stdout and exited 9;
@@ -26,7 +26,7 @@
  * reached.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { writeFileSync, readFileSync, mkdirSync, chmodSync, existsSync } from 'node:fs';
+import { writeFileSync, readFileSync, mkdirSync, chmodSync, existsSync, symlinkSync, lstatSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { spawnAtTerminal } from '../fixtures/ptySession';
@@ -36,7 +36,8 @@ import { awsIdentityStubEnv } from '../fixtures/awsIdentityStub';
 const SCRIPT = join(process.cwd(), 'scripts/verify-delegation.sh');
 
 const ZONE_NS = ['ns-203.awsdns-25.com', 'ns-581.awsdns-08.net', 'ns-1507.awsdns-60.org', 'ns-1736.awsdns-25.co.uk'];
-const LEGACY_NS = ['dns1.llic.net', 'dns2.llic.net'];
+/** A delegation that is not the Route 53 set, in the shape a registry server answered. */
+const OTHER_NS = ['dns1.llic.net', 'dns2.llic.net'];
 const REGISTRY = ['v0n0.pir-ns.org', 'v0n1.pir-ns.org', 'v2n0.pir-ns.org'];
 const RESOLVERS = ['8.8.8.8', '1.1.1.1', '9.9.9.9'];
 
@@ -73,8 +74,8 @@ interface World {
   rdapNs?: string[];
   rdapStatus?: string[];
   rdapFails?: boolean;
-  /** Which zone each resolver reads; defaults to the expected one. */
-  resolverReads?: Record<string, 'route53' | 'legacy'>;
+  /** Which zone each resolver reads; defaults to the Route 53 one. */
+  resolverReads?: Record<string, 'route53' | 'other'>;
   /** A resolver whose apex MX answer differs from the zone's. */
   resolverMxDiffers?: string;
   httpCode?: string;
@@ -98,15 +99,15 @@ function answer(server: string, name: string, type: string, lines: string[]) {
 
 function zoneAnswers(server: string, viaCname: boolean, mxDiffers = false) {
   answer(server, 'footbag.org', 'A', [APEX_A]);
-  // The legacy zone answers www through its canonical name, as a resolver
+  // Another zone may answer www through its canonical name, as a resolver
   // reading it does; Route 53 answers the address alone.
   answer(server, 'www.footbag.org', 'A', viaCname ? ['footbag.org.', APEX_A] : [APEX_A]);
   answer(server, 'footbag.org', 'MX', mxDiffers ? ['10 elsewhere.example.net.'] : APEX_MX);
   answer(server, 'my.footbag.org', 'MX', MY_MX);
 }
 
-function world(w: World, expect: 'route53' | 'legacy'): NodeJS.ProcessEnv {
-  const expected = expect === 'route53' ? ZONE_NS : LEGACY_NS;
+function world(w: World): NodeJS.ProcessEnv {
+  const expected = ZONE_NS;
   answer('8.8.8.8', 'org.', 'NS', REGISTRY.map((r) => `${r}.`));
   for (const r of REGISTRY) {
     const got = w.registry && r in w.registry ? w.registry[r] : expected;
@@ -114,12 +115,12 @@ function world(w: World, expect: 'route53' | 'legacy'): NodeJS.ProcessEnv {
     answer(r, 'footbag.org', 'NS', got.map((n) => `footbag.org.\t\t3600\tIN\tNS\t${n}.`));
   }
   // The expected zone's own first server, which the resolvers are judged against.
-  zoneAnswers(expected.slice().sort()[0]!, expect === 'legacy');
+  zoneAnswers(expected.slice().sort()[0]!, false);
   for (const res of RESOLVERS) {
-    const reads = w.resolverReads?.[res] ?? expect;
-    const mname = reads === 'route53' ? 'ns-581.awsdns-08.net.' : 'dns1.llic.net.';
+    const reads = w.resolverReads?.[res] ?? 'route53';
+    const mname = reads === 'route53' ? 'ns-581.awsdns-08.net.' : `${OTHER_NS[0]}.`;
     answer(res, 'footbag.org', 'SOA', [`${mname} hostmaster.example.net. 1 7200 900 1209600 86400`]);
-    zoneAnswers(res, reads === 'legacy', w.resolverMxDiffers === res);
+    zoneAnswers(res, reads === 'other', w.resolverMxDiffers === res);
   }
 
   const dig = stub(
@@ -182,8 +183,7 @@ const shellWord = (a: string) => `'${a.replace(/'/g, `'\\''`)}'`;
 
 /** Runs the script at a pseudo-terminal, typing `answers` at it. */
 function run(w: World, args: string[], answers: string[] = []) {
-  const expectArg = args.includes('legacy') ? 'legacy' : 'route53';
-  const env = world(w, expectArg);
+  const env = world(w);
   const inner = ['bash', SCRIPT, ...args].map(shellWord).join(' ');
   const res = spawnAtTerminal(inner, { env, typed: answers.map((a) => `${a}\n`).join('') });
   return {
@@ -194,7 +194,6 @@ function run(w: World, args: string[], answers: string[] = []) {
 }
 
 const route53 = ['--target', 'production', '--expect', 'route53'];
-const legacy = ['--target', 'production', '--expect', 'legacy'];
 const record = [...route53, '--record'];
 
 beforeEach(() => {
@@ -219,19 +218,19 @@ describe('verify-delegation.sh: arguments', () => {
     expect(run({}, route53).status).toBe(0);
   });
 
-  it('refuses a missing or unknown expectation', () => {
+  it('refuses a missing or unknown expectation, and runs with route53', () => {
     // Defect caught: a run with no stated expectation judges the delegation
     // against nothing and passes whatever it finds.
     expect(run({}, ['--target', 'production']).status).toBe(2);
     expect(run({}, ['--target', 'production', '--expect', 'cloudflare']).status).toBe(2);
-  });
-
-  it('refuses to record a convergence time against the legacy set', () => {
-    const r = run({}, [...legacy, '--record'], ['APPLY']);
-    // Defect caught: a rollback run writes a "converged" time, and the
-    // certificate stages start their 25-hour clock on a delegation that left.
-    expect(r.status).toBe(2);
-    expect(r.log).toBe(LOG_BEFORE);
+    // Defect caught: a run expecting a set other than Route 53's is accepted,
+    // and --record then writes a convergence time for a delegation that is not
+    // the zone's, starting the certificate stages' clock on the wrong moment.
+    const other = run({}, ['--target', 'production', '--expect', 'legacy', '--record'], ['APPLY']);
+    expect(other.status, other.out).toBe(2);
+    expect(other.out).toMatch(/--expect must be route53 \(got 'legacy'\)/);
+    expect(other.log).toBe(LOG_BEFORE);
+    expect(run({}, route53).status).toBe(0);
   });
 
   it('prints the zone\'s own nameservers for the registrar and checks nothing', () => {
@@ -252,7 +251,7 @@ describe('verify-delegation.sh: the registry', () => {
   });
 
   it('reports PENDING, not done and not failed, while one registry server still names the old set', () => {
-    const r = run({ registry: { 'v2n0.pir-ns.org': LEGACY_NS } }, route53);
+    const r = run({ registry: { 'v2n0.pir-ns.org': OTHER_NS } }, route53);
     // Defect caught: a change that has reached some registry servers only is
     // reported as done, or the normal minutes of propagation read as a failure.
     expect(r.status, r.out).toBe(3);
@@ -275,28 +274,31 @@ describe('verify-delegation.sh: the registry', () => {
     expect(r.status, r.out).toBe(1);
   });
 
-  it('refuses an update lock before the move, and accepts one after it', () => {
+  it('reports an update lock without failing the run', () => {
     const locked = ['client transfer prohibited', 'client update prohibited'];
-    const before = run({ rdapStatus: locked }, legacy);
-    // Defect caught: the operator reaches the registrar to find the change
-    // refused part way through the window.
-    expect(before.status, before.out).toBe(1);
-    expect(before.out).toMatch(/update lock/);
-    const after = run({ rdapStatus: locked }, route53);
+    const r = run({ rdapStatus: locked }, route53);
     // Defect caught: the lock recommended once the move has settled turns every
-    // later check red.
-    expect(after.status, after.out).toBe(0);
+    // check red, or goes unmentioned so a later nameserver change is refused
+    // at the registrar without warning.
+    expect(r.status, r.out).toBe(0);
+    expect(r.out).toMatch(/update lock is set/);
+    expect(run({}, route53).out).not.toMatch(/update lock is set/);
   });
 });
 
 describe('verify-delegation.sh: the resolvers', () => {
-  it('treats a resolver still reading the legacy zone as not yet proved, when it answers the same records', () => {
-    const r = run({ resolverReads: { '1.1.1.1': 'legacy' } }, route53);
-    // Defect caught: the hours a resolver legitimately holds the old nameserver
-    // set read as a broken move; and the legacy zone's www, answered through a
-    // canonical name, reads as a different address from Route 53's alias.
+  it('treats a resolver reading another zone as not yet proved, when it answers the same records', () => {
+    const r = run({ resolverReads: { '1.1.1.1': 'other' } }, route53);
+    // Defect caught: the hours a resolver legitimately holds a cached
+    // nameserver set read as a broken delegation; and another zone's www,
+    // answered through a canonical name, reads as a different address from
+    // Route 53's alias.
     expect(r.status, r.out).toBe(0);
     expect(r.out).toMatch(/that 1\.1\.1\.1 reads the route53 zone: it still reads dns1\.llic\.net/);
+    // Defect caught: a resolver on a cached set is reported as reading the
+    // Route 53 zone, so the operator believes the world has converged.
+    expect(r.out).toMatch(/1\.1\.1\.1: reads another zone \(dns1\.llic\.net\)/);
+    expect(r.out).toMatch(/8\.8\.8\.8: reads the route53 zone \(ns-581\.awsdns-08\.net\)/);
     expect(r.out).toMatch(/0 error\(s\)/);
   });
 
@@ -309,10 +311,9 @@ describe('verify-delegation.sh: the resolvers', () => {
     expect(r.out).toMatch(/9\.9\.9\.9 answers footbag\.org MX as 10 elsewhere\.example\.net; the route53 zone answers 10 mail\.footbag\.org 20 backup\.example\.net/);
   });
 
-  it('fails when the legacy site stops answering over HTTP', () => {
-    const r = run({ httpCode: '000' }, legacy);
-    // Defect caught: the legacy site goes dark across the move and every DNS
-    // check still passes.
+  it('fails when the site stops answering over HTTP', () => {
+    const r = run({ httpCode: '000' }, route53);
+    // Defect caught: the site goes dark and every DNS check still passes.
     expect(r.status, r.out).toBe(1);
     expect(r.out).toMatch(/http:\/\/www\.footbag\.org\/ did not answer/);
   });
@@ -330,6 +331,29 @@ describe('verify-delegation.sh: --record', () => {
     expect(r.log.replace(/\| Delegation converged \| 2026-11-26T18:30Z .*\n/, '| Delegation converged | | | |\n')).toBe(LOG_BEFORE);
   });
 
+  it('replaces the log reached through a link by renaming a whole new file onto its target', () => {
+    // The cutover log is reached through the link into the private checkout.
+    const target = join(dir, 'private', 'CUTOVER_LOG.md');
+    mkdirSync(join(dir, 'private'));
+    writeFileSync(target, LOG_BEFORE);
+    chmodSync(target, 0o640);
+    log = join(dir, 'linked-CUTOVER_LOG.md');
+    symlinkSync(target, log);
+    const before = statSync(target).ino;
+    const r = run({}, record, ['APPLY']);
+    expect(r.status, r.out).toBe(0);
+    // Defect caught: the link replaced by a plain file, so the private
+    // checkout never receives the time the cutover stages wait on.
+    expect(lstatSync(log).isSymbolicLink()).toBe(true);
+    expect(readFileSync(target, 'utf-8')).toContain(`| Delegation converged | ${STAMP} |`);
+    // Defect caught: the operator's chosen file mode lost on the rewrite.
+    expect(statSync(target).mode & 0o777).toBe(0o640);
+    // Defect caught: the log truncated and rewritten in place, so a run killed
+    // part way leaves the cutover record half written; a rename leaves either
+    // the old file or the whole new one.
+    expect(statSync(target).ino).not.toBe(before);
+  });
+
   it('leaves the log unchanged when the confirmation is declined', () => {
     const r = run({}, record, ['no']);
     // Defect caught: a declined confirmation still writes the time.
@@ -338,7 +362,7 @@ describe('verify-delegation.sh: --record', () => {
   });
 
   it('refuses to record while the registry has not converged', () => {
-    const r = run({ registry: { 'v0n0.pir-ns.org': LEGACY_NS } }, record, ['APPLY']);
+    const r = run({ registry: { 'v0n0.pir-ns.org': OTHER_NS } }, record, ['APPLY']);
     // Defect caught: the 25-hour clock starts before every registry server
     // hands out the new set, so a certificate stage validates too early.
     expect(r.status).toBe(3);
@@ -354,8 +378,8 @@ describe('verify-delegation.sh: --record', () => {
     expect(kept.status, kept.out).toBe(0);
     expect(kept.log).toBe(recorded);
     // Defect caught: after a rollback and a second move, the first move's time
-    // stayed, so the 25-hour stages ran while resolvers still read the legacy
-    // zone. Confirming replaces it with this run's time, which is always later.
+    // stayed, so the 25-hour stages ran while resolvers still held the earlier
+    // delegation. Confirming replaces it with this run's time, which is always later.
     const replaced = run({}, record, ['APPLY']);
     expect(replaced.status, replaced.out).toBe(0);
     expect(replaced.out).toMatch(/already records the delegation converged at 2026-11-25T09:00Z/);

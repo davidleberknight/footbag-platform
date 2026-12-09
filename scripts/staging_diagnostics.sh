@@ -13,8 +13,11 @@
 #
 # From your local workstation, after pulling latest:
 #
-#   scp scripts/staging_diagnostics.sh footbag-staging:~/
+#   scp scripts/staging_diagnostics.sh scripts/lib/closing-report-remote.sh footbag-staging:~/
 #   ssh footbag-staging
+#
+# The second file is how this script reports the problems it meets (see the
+# closing-report note below), and it is read from beside this one.
 #
 # Then, in that session on the host:
 #
@@ -54,9 +57,55 @@
 # to any `ps -ef` reader). This matches the SUDO_PASS cat-pipe pattern in
 # scripts/internal/deploy-*-remote.sh.
 #
+# Closing report: every problem a subcommand meets (a tool that failed, a check
+# that found something an operator must act on) is printed as one marked line
+# and counted, so the caller lists it in its own closing report and the run
+# exits 1 rather than ending on a listing that hid it. A subcommand that answers
+# a question with its exit (3 for "not proved", 2 for a usage error) still exits
+# with that answer.
+#
 # ----------------------------------------------------------------------------
 
 set -euo pipefail
+
+# The reporting functions. Through scripts/host-diagnostics.sh they arrive on the
+# stream ahead of this body; run from a checkout or by hand, they are read from
+# the file beside this one.
+if ! declare -F crr_finish >/dev/null; then
+  _diag_dir="$(cd "$(dirname "${BASH_SOURCE[0]:-.}")" && pwd)"
+  if [[ -r "${_diag_dir}/lib/closing-report-remote.sh" ]]; then
+    # shellcheck source=lib/closing-report-remote.sh
+    source "${_diag_dir}/lib/closing-report-remote.sh"
+  elif [[ -r "${_diag_dir}/closing-report-remote.sh" ]]; then
+    # shellcheck source=lib/closing-report-remote.sh
+    source "${_diag_dir}/closing-report-remote.sh"
+  else
+    echo "ERROR: closing-report-remote.sh is not beside ${_diag_dir}/staging_diagnostics.sh; upload both files, as the header says. Nothing was run." >&2
+    exit 1
+  fi
+  unset _diag_dir
+fi
+
+# checked <crr_error|crr_warn> <label> -- <command...>
+# Runs a command with its output shown as it runs, and records a failure with
+# the tool's last line of stderr. crr_error where the command is the
+# subcommand's own subject (the health endpoint, nginx's configuration), crr_warn
+# where it is a supporting read beside the listing. Always returns 0: the record
+# is the verdict, and the listing goes on.
+checked() {
+  local kind="$1" label="$2" errf rc=0 last
+  shift 2
+  [[ "${1:-}" == "--" ]] && shift
+  errf="$(mktemp)"
+  "$@" 2>"$errf" || rc=$?
+  cat "$errf" >&2
+  if (( rc != 0 )); then
+    last="$(grep -v '^[[:space:]]*$' "$errf" | tail -n 1 || [[ $? == 1 ]])"
+    "$kind" "${label}: exit ${rc}: ${last:-its output above says why}"
+  fi
+  rm -f "$errf"
+  return 0
+}
 
 # Everything below reads the LIVE install, /srv/footbag, which is where the
 # deploy promotes a release to and where it composes the running stack from.
@@ -135,9 +184,11 @@ cmd_containers() {
 
 cmd_health() {
   banner "GET /health (inside web container)"
-  compose exec -T web sh -c 'wget -q -O- --timeout=3 http://localhost:3000/health && echo' || echo "(wget failed)"
+  checked crr_error "health: GET /health" -- \
+    compose exec -T web sh -c 'wget -q -O- --timeout=3 http://localhost:3000/health && echo'
   banner "GET /health/ready"
-  compose exec -T web sh -c 'wget -q -O- --timeout=3 http://localhost:3000/health/ready && echo' || echo "(wget failed)"
+  checked crr_error "health: GET /health/ready" -- \
+    compose exec -T web sh -c 'wget -q -O- --timeout=3 http://localhost:3000/health/ready && echo'
 }
 
 cmd_time() {
@@ -241,9 +292,17 @@ JS
 
 cmd_integrity() {
   banner "PRAGMA integrity_check (inside container)"
-  node_run <<'JS'
+  # Anything but the single row "ok" is a damaged database, which the operator
+  # must act on before anything else, so it fails the run rather than only
+  # printing.
+  checked crr_error "integrity: PRAGMA integrity_check" -- node_run <<'JS'
 const db = require('better-sqlite3')('/app/db/footbag.db', { readonly: true });
-console.log(db.pragma('integrity_check'));
+const result = db.pragma('integrity_check');
+console.log(result);
+if (!(result.length === 1 && result[0].integrity_check === 'ok')) {
+  console.error(`integrity_check did not return ok: ${result.length} row(s), first ${JSON.stringify(result[0] ?? null)}`);
+  process.exitCode = 1;
+}
 JS
 }
 
@@ -262,7 +321,9 @@ cmd_mem()     { banner "free -h"; free -h; }
 # carry no digits, so stripping everything but digits leaves the value.
 meminfo_kb() {
   local line
-  line=$(grep -m1 "^${1}:" /proc/meminfo 2>/dev/null || true)
+  # grep exits 1 when the line is absent, which is an answer; an unreadable
+  # /proc/meminfo is not, and ends the run with grep's own message.
+  line=$(grep -m1 "^${1}:" /proc/meminfo || [[ $? == 1 ]])
   [[ -n "$line" ]] || { printf ''; return; }
   printf '%s' "$line" | tr -dc '0-9'
 }
@@ -282,22 +343,36 @@ cmd_memory_detail() {
   grep -E '^(MemTotal|MemFree|MemAvailable|Buffers|Cached|SReclaimable|Shmem|SwapTotal|SwapFree):' /proc/meminfo
 
   banner "Swap devices, in priority order (higher priority takes pages first)"
-  sudo swapon --show 2>/dev/null || echo "(no swap devices)"
+  # Reported as empty rather than silent: an operator reading this has to be
+  # able to tell "no such device" from "the command printed nothing", and a
+  # command that failed from either.
+  local out
+  if out=$(sudo swapon --show 2>&1); then
+    if [[ -n "$out" ]]; then echo "$out"; else echo "(no swap devices)"; fi
+  else
+    echo "$out"
+    crr_warn "memory-detail: swapon --show failed: ${out##*$'\n'}"
+  fi
 
   banner "Compressed in-RAM swap store"
-  # Reported as empty rather than silent: an operator reading this has to be
-  # able to tell "no such device" from "the command printed nothing".
-  local out
   if command -v zramctl >/dev/null 2>&1; then
-    out=$(sudo zramctl 2>/dev/null || true)
-    [[ -n "$out" ]] && echo "$out" || echo "(no zram devices)"
+    if out=$(sudo zramctl 2>&1); then
+      if [[ -n "$out" ]]; then echo "$out"; else echo "(no zram devices)"; fi
+    else
+      echo "$out"
+      crr_warn "memory-detail: zramctl failed: ${out##*$'\n'}"
+    fi
   else
     echo "(zramctl not installed)"
   fi
   echo ""
   echo "Units:"
-  out=$(systemctl list-units --all --no-pager --no-legend '*zram*' 2>/dev/null || true)
-  [[ -n "$out" ]] && echo "$out" || echo "(no zram units)"
+  if out=$(systemctl list-units --all --no-pager --no-legend '*zram*' 2>&1); then
+    if [[ -n "$out" ]]; then echo "$out"; else echo "(no zram units)"; fi
+  else
+    echo "$out"
+    crr_warn "memory-detail: systemctl list-units failed: ${out##*$'\n'}"
+  fi
   echo ""
   echo "Generator configuration (decides whether it comes back after a reboot):"
   for f in /etc/systemd/zram-generator.conf /usr/lib/systemd/zram-generator.conf; do
@@ -317,10 +392,12 @@ cmd_memory_detail() {
   fi
 
   banner "Top 15 processes by resident set"
-  ps -eo rss,pid,user,comm --sort=-rss 2>/dev/null | head -16
+  # sed reads the whole listing, so ps is never cut off mid-write, which under
+  # pipefail would end the subcommand on a broken pipe.
+  ps -eo rss,pid,user,comm --sort=-rss | sed -n '1,16p'
 
   banner "Per-container memory"
-  sudo docker stats --no-stream 2>/dev/null || echo "(docker stats unavailable)"
+  checked crr_warn "memory-detail: docker stats" -- sudo docker stats --no-stream
 }
 
 # Samples available memory across a window and reports the minimum reached.
@@ -368,7 +445,7 @@ cmd_disk() {
   banner "df -h /"
   df -h /
   banner "DB file + WAL + SHM sizes on host"
-  sudo ls -lh "$DB_HOST_PATH"* 2>/dev/null || echo "(no host DB file at $DB_HOST_PATH)"
+  checked crr_error "disk: the database files at ${DB_HOST_PATH}" -- sudo ls -lh "$DB_HOST_PATH"*
 }
 # Where the host's Amazon Linux release came from. The release a host runs is
 # meant to move only when the pin does, so a host found past its pin is
@@ -379,9 +456,9 @@ cmd_disk() {
 # Read-only: dnf runs from its cache only and never refreshes metadata.
 cmd_dnf_history() {
   banner "Release now"
-  cat /etc/amazon-linux-release 2>/dev/null || echo "(no /etc/amazon-linux-release)"
-  rpm -q --qf '%{NAME}-%{VERSION}-%{RELEASE} installed %{INSTALLTIME:date}\n' system-release \
-    || echo "(rpm -q system-release failed)"
+  checked crr_warn "dnf-history: /etc/amazon-linux-release" -- cat /etc/amazon-linux-release
+  checked crr_warn "dnf-history: rpm -q system-release" -- \
+    rpm -q --qf '%{NAME}-%{VERSION}-%{RELEASE} installed %{INSTALLTIME:date}\n' system-release
 
   banner "dnf release variable files"
   local f found=0
@@ -393,23 +470,25 @@ cmd_dnf_history() {
   [[ "$found" -eq 1 ]] || echo "(no file in /etc/dnf/vars)"
 
   banner "dnf history list"
-  sudo dnf -C -q history list || echo "(dnf history list failed)"
+  checked crr_warn "dnf-history: dnf history list" -- sudo dnf -C -q history list
 
   # A package name selects every transaction that manipulated it, so no
   # transaction number is read out of dnf's table.
   banner "Transactions that changed system-release"
-  sudo dnf -C -q history info system-release || echo "(dnf history info system-release failed)"
+  checked crr_warn "dnf-history: dnf history info system-release" -- sudo dnf -C -q history info system-release
 
   banner "Commands and release lines dnf logged"
-  # grep exits 1 on no match and 2 on a log that is not there; either is
-  # reported as no line, and only then.
+  # grep exits 1 on no match, which is an answer; 2 is a log it could not read,
+  # which is reported with grep's own message.
   local lines rc
   rc=0
   lines="$(sudo grep -hE 'Command: |releasever' /var/log/dnf.log* 2>&1)" || rc=$?
   if (( rc == 0 )); then
     printf '%s\n' "$lines" | sort | tail -n 80
+  elif (( rc == 1 )); then
+    echo "(no matching line in /var/log/dnf.log*)"
   else
-    echo "(no matching line in /var/log/dnf.log*, grep exit ${rc})"
+    crr_warn "dnf-history: /var/log/dnf.log* could not be read (grep exit ${rc}): ${lines##*$'\n'}"
   fi
 
   banner "Package lines the instance's first boot logged"
@@ -417,18 +496,40 @@ cmd_dnf_history() {
   lines="$(sudo grep -hiE 'dnf|yum|releasever|system-release' /var/log/cloud-init-output.log /var/log/cloud-init.log 2>&1)" || rc=$?
   if (( rc == 0 )); then
     printf '%s\n' "$lines" | tail -n 40
+  elif (( rc == 1 )); then
+    echo "(no matching line in the cloud-init logs)"
   else
-    echo "(no matching line in the cloud-init logs, grep exit ${rc})"
+    crr_warn "dnf-history: the cloud-init logs could not be read (grep exit ${rc}): ${lines##*$'\n'}"
   fi
 }
 
+# show_status <unit...>: systemctl status for the units. It exits 3 for a unit
+# that is not running, which for a oneshot service between its runs is the
+# normal state, so that exit is not the verdict: whether each unit that must run
+# is running is asked with is-active below. Any other failure is reported.
+show_status() {
+  local rc=0
+  sudo systemctl status "$@" --no-pager -l || rc=$?
+  (( rc == 0 || rc == 3 )) || crr_warn "systemd: systemctl status $*: exit ${rc}"
+}
+
+# must_be_active <unit>: a unit the site needs running, reported when it is not.
+must_be_active() {
+  local state rc=0
+  state="$(sudo systemctl is-active "$1" 2>&1)" || rc=$?
+  (( rc == 0 )) || crr_error "systemd: $1 is not active (systemctl is-active: ${state##*$'\n'})"
+}
+
 cmd_systemd() {
-  banner "systemctl status footbag.service"; sudo systemctl status footbag.service --no-pager -l || true
+  banner "systemctl status footbag.service"
+  show_status footbag.service
+  must_be_active footbag.service
   # The service's own journal holds why a start was refused or the stack
   # stopped (a pre-start guard's message, a compose failure), which the status
   # summary truncates.
   banner "footbag.service journal, last 40 lines"
-  sudo journalctl -u footbag.service --no-pager -n 40 --output=short-iso || true
+  checked crr_warn "systemd: footbag.service journal" -- \
+    sudo journalctl -u footbag.service --no-pager -n 40 --output=short-iso
   # Two files beside the database change what the services do: a pending
   # erasure replay keeps the site from starting and the backup refusing, and a
   # declared restore lets the next backup accept a database that does not
@@ -448,17 +549,21 @@ cmd_systemd() {
   # pending erasure replay, an unreadable lineage record), so it is read here
   # beside the service rather than left to a hand-typed journalctl.
   banner "systemctl status footbag-backup.timer footbag-backup.service"
-  sudo systemctl status footbag-backup.timer footbag-backup.service --no-pager -l || true
+  show_status footbag-backup.timer footbag-backup.service
+  must_be_active footbag-backup.timer
   banner "footbag-backup.service journal, last 40 lines"
-  sudo journalctl -u footbag-backup.service --no-pager -n 40 --output=short-iso || true
+  checked crr_warn "systemd: footbag-backup.service journal" -- \
+    sudo journalctl -u footbag-backup.service --no-pager -n 40 --output=short-iso
   # The burst monitor publishes the CPU burst capacity the burst alarm watches.
   # When no reading arrives, only its own journal says why (a read the host's
   # role is not granted, a missing instance-name parameter, no datapoint in
   # Lightsail's window), so it is read here too.
   banner "systemctl status footbag-burst-monitor.timer footbag-burst-monitor.service"
-  sudo systemctl status footbag-burst-monitor.timer footbag-burst-monitor.service --no-pager -l || true
+  show_status footbag-burst-monitor.timer footbag-burst-monitor.service
+  must_be_active footbag-burst-monitor.timer
   banner "footbag-burst-monitor.service journal, last 40 lines"
-  sudo journalctl -u footbag-burst-monitor.service --no-pager -n 40 --output=short-iso || true
+  checked crr_warn "systemd: footbag-burst-monitor.service journal" -- \
+    sudo journalctl -u footbag-burst-monitor.service --no-pager -n 40 --output=short-iso
 }
 
 # ---------------- Host access ----------------
@@ -487,10 +592,14 @@ cmd_systemd() {
 # may hold.
 cmd_host_access() {
   banner "sshd effective settings"
-  sudo sshd -T 2>/dev/null \
-    | grep -iE '^(port|passwordauthentication|permitrootlogin|pubkeyauthentication|allowusers|allowgroups|denyusers|denygroups) ' \
-    | sort \
-    || echo "(sshd -T failed)"
+  local out
+  if out="$(sudo sshd -T 2>&1)"; then
+    # grep exits 1 when no setting matches, which is an answer.
+    grep -iE '^(port|passwordauthentication|permitrootlogin|pubkeyauthentication|allowusers|allowgroups|denyusers|denygroups) ' <<<"$out" \
+      | sort || [[ $? == 1 ]]
+  else
+    crr_error "host-access: sshd -T failed, so the effective sshd settings are unknown: ${out##*$'\n'}"
+  fi
 
   banner "Provider default account"
   local acct found=0 keyfile
@@ -499,13 +608,16 @@ cmd_host_access() {
     found=1
     printf '%s\n' "$acct"
     printf '  shell:    %s\n' "$(getent passwd "$acct" | cut -d: -f7)"
-    printf '  password: %s (P set, L locked, NP none)\n' \
-      "$(sudo passwd -S "$acct" 2>/dev/null | cut -d' ' -f2)"
-    printf '  groups:   %s\n' "$(id -nG "$acct" 2>/dev/null)"
+    if out="$(sudo passwd -S "$acct" 2>&1)"; then
+      printf '  password: %s (P set, L locked, NP none)\n' "$(cut -d' ' -f2 <<<"$out")"
+    else
+      printf '  password: (unread)\n'
+      crr_warn "host-access: passwd -S ${acct} failed: ${out##*$'\n'}"
+    fi
+    printf '  groups:   %s\n' "$(account_groups "$acct")"
     keyfile="$(getent passwd "$acct" | cut -d: -f6)/.ssh/authorized_keys"
     if sudo test -s "$keyfile"; then
-      sudo ssh-keygen -l -f "$keyfile" 2>/dev/null | sed 's/^/  key:      /' \
-        || echo "  key:      (present, unparsable)"
+      key_fingerprints '  key:      ' "$keyfile"
     else
       echo "  key:      absent or empty"
     fi
@@ -513,27 +625,52 @@ cmd_host_access() {
   [[ "$found" -eq 1 ]] || echo "(no provider default account present)"
 
   banner "Provider agent units"
-  systemctl list-units --type=service --all --no-pager --no-legend 2>/dev/null \
-    | grep -i lightsail \
-    || echo "(no service unit name matches lightsail)"
+  if out="$(systemctl list-units --type=service --all --no-pager --no-legend 2>&1)"; then
+    grep -i lightsail <<<"$out" || echo "(no service unit name matches lightsail)"
+  else
+    crr_warn "host-access: systemctl list-units failed, so the provider agent units are unknown: ${out##*$'\n'}"
+  fi
 
   banner "Accounts that can log in"
   local user home shell
   while IFS=: read -r user _ _ _ _ home shell; do
     case "$shell" in */nologin|*/false|'') continue ;; esac
-    printf '%s  shell=%s  groups=%s\n' "$user" "$shell" "$(id -nG "$user" 2>/dev/null)"
+    printf '%s  shell=%s  groups=%s\n' "$user" "$shell" "$(account_groups "$user")"
     if sudo test -s "${home}/.ssh/authorized_keys"; then
-      sudo ssh-keygen -l -f "${home}/.ssh/authorized_keys" 2>/dev/null | sed 's/^/    /' \
-        || echo "    (authorized_keys present, unparsable)"
+      key_fingerprints '    ' "${home}/.ssh/authorized_keys"
     fi
   done < <(getent passwd | sort -t: -k3 -n)
+}
+
+# account_groups <user>: the user's groups, or "(unread)" with a warning.
+account_groups() {
+  local out
+  if out="$(id -nG "$1" 2>&1)"; then
+    printf '%s' "$out"
+  else
+    printf '(unread)'
+    crr_warn "host-access: id -nG $1 failed: ${out##*$'\n'}"
+  fi
+}
+
+# key_fingerprints <prefix> <authorized_keys>: one fingerprint per key, or a
+# warning carrying ssh-keygen's reason when the file cannot be parsed.
+key_fingerprints() {
+  local prefix="$1" file="$2" out
+  if out="$(sudo ssh-keygen -l -f "$file" 2>&1)"; then
+    sed "s/^/${prefix}/" <<<"$out"
+  else
+    echo "${prefix}(present, unparsable)"
+    crr_warn "host-access: ${file} could not be read as keys: ${out##*$'\n'}"
+  fi
 }
 
 # ---------------- AWS ----------------
 
 cmd_aws_whoami() {
   banner "aws sts get-caller-identity (from inside web container)"
-  compose exec -T web sh -c 'aws sts get-caller-identity 2>&1' || echo "(aws cli not present — falling back to host)"
+  checked crr_error "aws-whoami: aws sts get-caller-identity in the web container" -- \
+    compose exec -T web sh -c 'aws sts get-caller-identity 2>&1'
 }
 
 cmd_ses_identity() {
@@ -541,7 +678,7 @@ cmd_ses_identity() {
   local ident
   ident=$(sudo awk -F= '$1=="SES_FROM_IDENTITY"{sub(/^[^=]*=/,""); print}' "$ENV_FILE" | tail -1)
   if [[ -z "$ident" ]]; then
-    echo "SES_FROM_IDENTITY not set in $ENV_FILE"
+    crr_error "ses-identity: SES_FROM_IDENTITY is not set in ${ENV_FILE}, so the site has no sending identity"
     return
   fi
   echo "Identity: $ident"
@@ -550,13 +687,13 @@ cmd_ses_identity() {
   # `sh -c` argument (which lands the value in argv of the docker compose
   # subprocess on the staging host).
   printf '%s' "$ident" \
-    | compose exec -T web sh -c 'ident=$(cat); aws ses get-identity-verification-attributes --identities "$ident" 2>&1' \
-    || true
+    | checked crr_error "ses-identity: get-identity-verification-attributes" -- \
+        compose exec -T web sh -c 'ident=$(cat); aws ses get-identity-verification-attributes --identities "$ident" 2>&1'
 }
 
 cmd_ses_quota() {
   banner "SES send quota"
-  compose exec -T web sh -c 'aws ses get-send-quota 2>&1' || true
+  checked crr_error "ses-quota: aws ses get-send-quota" -- compose exec -T web sh -c 'aws ses get-send-quota 2>&1'
 }
 
 cmd_ses_suppression() {
@@ -565,10 +702,16 @@ cmd_ses_suppression() {
   # argv-leak hardening: pipe the email into the container via stdin and
   # rebind inside the in-container shell. Same pattern as cmd_ses_identity.
   # The provider's answer names the address too, so it is masked on the way out.
-  printf '%s' "$email" \
-    | compose exec -T web sh -c 'email=$(cat); aws sesv2 get-suppressed-destination --email-address "$email" 2>&1' \
-    | sed -E 's/([[:alnum:]])[[:alnum:]._%+-]*@/\1***@/g' \
-    || true
+  # An address that is not suppressed is answered with NotFoundException, which
+  # is the answer and not a failure; any other failed lookup is reported. The
+  # report names no address: the lookup's own output, masked, is above it.
+  local out rc=0
+  out="$(printf '%s' "$email" \
+    | compose exec -T web sh -c 'email=$(cat); aws sesv2 get-suppressed-destination --email-address "$email" 2>&1')" || rc=$?
+  sed -E 's/([[:alnum:]])[[:alnum:]._%+-]*@/\1***@/g' <<<"$out"
+  if (( rc != 0 )) && ! grep -q 'NotFoundException' <<<"$out"; then
+    crr_error "ses-suppression: the lookup failed (exit ${rc}); its masked output above says why"
+  fi
 }
 
 # With --since <UTC time>, it is also the proof that the bounce feed works end to
@@ -663,7 +806,10 @@ JS
 
 cmd_kms_probe() {
   banner "KMS Sign probe (minimal payload against JWT_KMS_KEY_ID)"
-  compose exec -T web sh -c 'node -e "const {KMSClient,SignCommand}=require(\"@aws-sdk/client-kms\"); const c=new KMSClient({region:process.env.AWS_REGION}); c.send(new SignCommand({KeyId:process.env.JWT_KMS_KEY_ID,Message:Buffer.from(\"probe\"),SigningAlgorithm:\"RSASSA_PKCS1_V1_5_SHA_256\"})).then(r=>console.log(\"ok kid=\"+r.KeyId)).catch(e=>console.error(\"KMS probe failed:\",e.name,e.message))"' || true
+  # A failed Sign exits non-zero, so a signer that cannot sign fails the run
+  # rather than printing its reason and exiting as if it had.
+  checked crr_error "kms-probe: KMS Sign against JWT_KMS_KEY_ID" -- \
+    compose exec -T web sh -c 'node -e "const {KMSClient,SignCommand}=require(\"@aws-sdk/client-kms\"); const c=new KMSClient({region:process.env.AWS_REGION}); c.send(new SignCommand({KeyId:process.env.JWT_KMS_KEY_ID,Message:Buffer.from(\"probe\"),SigningAlgorithm:\"RSASSA_PKCS1_V1_5_SHA_256\"})).then(r=>console.log(\"ok kid=\"+r.KeyId)).catch(e=>{console.error(\"KMS probe failed:\",e.name,e.message);process.exitCode=1})"'
 }
 
 cmd_jwt_kid() {
@@ -673,7 +819,17 @@ cmd_jwt_kid() {
   # so the diagnostic actually returns the value. The KMS key id is not a
   # secret (it is logged by `aws kms describe-key` against any principal
   # with kms:DescribeKey), so reading it via sudo is operationally safe.
-  sudo grep '^JWT_KMS_KEY_ID=' "$ENV_FILE" 2>/dev/null || echo "(cannot read $ENV_FILE)"
+  # grep exits 1 when the file has no such line and 2 when it cannot read it;
+  # the signer needs the line, so both are reported.
+  local out rc=0
+  out="$(sudo grep '^JWT_KMS_KEY_ID=' "$ENV_FILE" 2>&1)" || rc=$?
+  if (( rc == 0 )); then
+    printf '%s\n' "$out"
+  elif (( rc == 1 )); then
+    crr_error "jwt-kid: ${ENV_FILE} has no JWT_KMS_KEY_ID line, so the signer has no key"
+  else
+    crr_error "jwt-kid: ${ENV_FILE} could not be read: ${out##*$'\n'}"
+  fi
 }
 
 # ---------------- Data integrity ----------------
@@ -750,12 +906,12 @@ cmd_worker_status() {
   # docker inspect surfaces RestartCount and the timestamps of the last
   # state transitions. Useful to detect crash-loops.
   local cid
-  cid=$(compose ps -q worker || true)
+  cid=$(compose ps -q worker)
   if [[ -z "$cid" ]]; then
-    echo "worker container not running."
+    crr_error "worker-status: the worker container is not running"
     return
   fi
-  docker inspect --format \
+  sudo docker inspect --format \
     'RestartCount: {{.RestartCount}}
 StartedAt:    {{.State.StartedAt}}
 FinishedAt:   {{.State.FinishedAt}}
@@ -765,7 +921,7 @@ Error:        {{.State.Error}}' \
     "$cid"
   echo ""
   banner "process tree inside worker"
-  compose exec -T worker ps -ef 2>/dev/null || true
+  checked crr_warn "worker-status: ps -ef inside the worker" -- compose exec -T worker ps -ef
 }
 
 cmd_image_status() {
@@ -776,12 +932,12 @@ cmd_image_status() {
   compose ps image
   echo ""
   local cid
-  cid=$(compose ps -q image || true)
+  cid=$(compose ps -q image)
   if [[ -z "$cid" ]]; then
-    echo "image container not running."
+    crr_error "image-status: the image container is not running"
     return
   fi
-  docker inspect --format \
+  sudo docker inspect --format \
     'RestartCount: {{.RestartCount}}
 StartedAt:    {{.State.StartedAt}}
 Status:       {{.State.Status}}
@@ -789,7 +945,8 @@ Health:       {{.State.Health.Status}}' \
     "$cid"
   echo ""
   banner "image worker /health probe (from inside web container)"
-  compose exec -T web wget -qO- http://image:4000/health 2>&1 || echo "image /health unreachable"
+  checked crr_error "image-status: GET http://image:4000/health from the web container" -- \
+    compose exec -T web wget -qO- http://image:4000/health
 }
 
 cmd_legacy_claims() {
@@ -1064,7 +1221,9 @@ cmd_stale_runs() {
   # automatically; this command surfaces them so operators can investigate
   # the cause (worker crash? host reboot? OOM?) before the auto-reap fires.
   banner "system_job_runs status='running' older than 1h (likely stale)"
-  compose exec -T web node <<'JS'
+  # A stale row is something to look into, not a failed read, so it is a
+  # warning; the node program exits 1 to say it found one.
+  checked crr_warn "stale-runs" -- compose exec -T web node <<'JS'
 const db = require('better-sqlite3')('/app/db/footbag.db', { readonly: true });
 const cutoff = new Date(Date.now() - 60 * 60 * 1000).toISOString();
 const rows = db.prepare(`
@@ -1078,6 +1237,8 @@ if (rows.length === 0) {
 } else {
   console.log(`FOUND ${rows.length} stale running row(s):`);
   console.log(rows);
+  console.error(`${rows.length} job run(s) still marked running after an hour; a job that died mid-run leaves its row so`);
+  process.exitCode = 1;
 }
 JS
 }
@@ -1643,23 +1804,27 @@ JS
 
 cmd_wal_size() {
   banner "WAL / SHM sizes on host and inside container"
-  sudo ls -lh "$DB_HOST_PATH"* 2>/dev/null || echo "(no host DB file)"
-  compose exec -T web sh -c 'ls -lh /app/db/footbag.db* 2>/dev/null' || true
+  checked crr_error "wal-size: the database files at ${DB_HOST_PATH}" -- sudo ls -lh "$DB_HOST_PATH"*
+  checked crr_error "wal-size: the database files inside the web container" -- \
+    compose exec -T web sh -c 'ls -lh /app/db/footbag.db*'
 }
 
 cmd_split_wal_check() {
   banner "DB view comparison: host vs web vs worker"
   echo "--- HOST ---"
-  sudo ls -lh "$DB_HOST_PATH"* 2>/dev/null || echo "(no host DB files)"
+  checked crr_error "split-wal-check: the database files at ${DB_HOST_PATH}" -- sudo ls -lh "$DB_HOST_PATH"*
   # Read-only, so the comparison cannot itself checkpoint the WAL or create a
   # sidecar on the live database it is comparing views of.
-  sudo sqlite3 -readonly "$DB_HOST_PATH" "SELECT status, COUNT(*) FROM outbox_emails GROUP BY status;" 2>&1 || true
-  sudo sqlite3 -readonly "$DB_HOST_PATH" "SELECT COUNT(*) AS members FROM members;" 2>&1 || true
+  checked crr_error "split-wal-check: outbox by status on the host" -- \
+    sudo sqlite3 -readonly "$DB_HOST_PATH" "SELECT status, COUNT(*) FROM outbox_emails GROUP BY status;"
+  checked crr_error "split-wal-check: member count on the host" -- \
+    sudo sqlite3 -readonly "$DB_HOST_PATH" "SELECT COUNT(*) AS members FROM members;"
 
   echo
   echo "--- WEB (inside container) ---"
-  compose exec -T web sh -c 'ls -lh /app/db/footbag.db* 2>/dev/null' || true
-  compose exec -T web node <<'JS'
+  checked crr_error "split-wal-check: the database files inside the web container" -- \
+    compose exec -T web sh -c 'ls -lh /app/db/footbag.db*'
+  checked crr_error "split-wal-check: the web container's view" -- compose exec -T web node <<'JS'
 const db = require('better-sqlite3')('/app/db/footbag.db', { readonly: true });
 console.log('outbox by status:', db.prepare('SELECT status, COUNT(*) c FROM outbox_emails GROUP BY status').all());
 console.log('members:', db.prepare('SELECT COUNT(*) c FROM members').get().c);
@@ -1667,8 +1832,9 @@ JS
 
   echo
   echo "--- WORKER (inside container) ---"
-  compose exec -T worker sh -c 'ls -lh /app/db/footbag.db* 2>/dev/null' || true
-  compose exec -T worker node <<'JS'
+  checked crr_error "split-wal-check: the database files inside the worker container" -- \
+    compose exec -T worker sh -c 'ls -lh /app/db/footbag.db*'
+  checked crr_error "split-wal-check: the worker container's view" -- compose exec -T worker node <<'JS'
 const db = require('better-sqlite3')('/app/db/footbag.db', { readonly: true });
 console.log('outbox by status:', db.prepare('SELECT status, COUNT(*) c FROM outbox_emails GROUP BY status').all());
 console.log('members:', db.prepare('SELECT COUNT(*) c FROM members').get().c);
@@ -1688,16 +1854,36 @@ cmd_tls_cert() {
   local url
   url=$(sudo awk -F= '$1=="PUBLIC_BASE_URL"{sub(/^[^=]*=/,""); print}' "$ENV_FILE" | tail -1)
   local host="${url#https://}"; host="${host#http://}"; host="${host%%/*}"
-  if [[ -z "$host" ]]; then echo "PUBLIC_BASE_URL not set"; return; fi
+  if [[ -z "$host" ]]; then
+    crr_error "tls-cert: PUBLIC_BASE_URL is not set in ${ENV_FILE}, so there is no host to read a certificate from"
+    return
+  fi
   echo "Host: $host"
-  echo | openssl s_client -servername "$host" -connect "$host:443" 2>/dev/null | openssl x509 -noout -subject -issuer -dates || echo "(openssl failed)"
+  # s_client's handshake chatter goes to stderr and is kept only for the
+  # report; x509 reads the certificate it printed.
+  local errf pem rc=0
+  errf="$(mktemp)"
+  pem="$(openssl s_client -servername "$host" -connect "$host:443" </dev/null 2>"$errf")" || rc=$?
+  if (( rc == 0 )); then
+    checked crr_error "tls-cert: reading the certificate ${host} served" -- \
+      openssl x509 -noout -subject -issuer -dates <<<"$pem"
+  else
+    crr_error "tls-cert: TLS connection to ${host}:443 failed (exit ${rc}): $(grep -v '^[[:space:]]*$' "$errf" | tail -n 1 || [[ $? == 1 ]])"
+  fi
+  rm -f "$errf"
 }
 
 cmd_origin_probe() {
   banner "Fetch /health via PUBLIC_BASE_URL (CloudFront → nginx → web)"
   local url
   url=$(sudo awk -F= '$1=="PUBLIC_BASE_URL"{sub(/^[^=]*=/,""); print}' "$ENV_FILE" | tail -1)
-  curl -sS -o - -w "\n---\nhttp_code=%{http_code}\ntime_total=%{time_total}s\n" "${url%/}/health" || true
+  if [[ -z "$url" ]]; then
+    crr_error "origin-probe: PUBLIC_BASE_URL is not set in ${ENV_FILE}"
+    return
+  fi
+  # --fail-with-body: a 4xx or 5xx is a failed probe, with the body still shown.
+  checked crr_error "origin-probe: GET ${url%/}/health" -- \
+    curl -sS --fail-with-body -o - -w "\n---\nhttp_code=%{http_code}\ntime_total=%{time_total}s\n" "${url%/}/health"
 }
 
 # The origin gate itself, read from the host. From outside, the firewall turns
@@ -1758,6 +1944,7 @@ cmd_origin_fence() {
   done
   if (( fails > 0 )); then
     echo "FENCE VERDICT FAIL: ${fails} check(s) failed"
+    crr_error "origin-fence: ${fails} check(s) failed; the FENCE FAIL lines above name them"
     exit 1
   fi
   echo "FENCE VERDICT OK"
@@ -1765,7 +1952,7 @@ cmd_origin_fence() {
 
 cmd_nginx_test() {
   banner "nginx -t inside nginx container"
-  compose exec -T nginx nginx -t 2>&1 || true
+  checked crr_error "nginx-test: nginx -t" -- compose exec -T nginx nginx -t
 }
 
 cmd_dns_check() {
@@ -1773,7 +1960,12 @@ cmd_dns_check() {
   local url host
   url=$(sudo awk -F= '$1=="PUBLIC_BASE_URL"{sub(/^[^=]*=/,""); print}' "$ENV_FILE" | tail -1)
   host="${url#https://}"; host="${host#http://}"; host="${host%%/*}"
-  [[ -n "$host" ]] && (dig +short "$host" A; dig +short "$host" AAAA) || echo "(no host)"
+  if [[ -z "$host" ]]; then
+    crr_error "dns-check: PUBLIC_BASE_URL is not set in ${ENV_FILE}, so there is no name to look up"
+    return
+  fi
+  checked crr_error "dns-check: dig ${host} A" -- dig +short "$host" A
+  checked crr_error "dns-check: dig ${host} AAAA" -- dig +short "$host" AAAA
 }
 
 # ---------------- Rollback visibility ----------------
@@ -1781,20 +1973,36 @@ cmd_dns_check() {
 cmd_deploy_history() {
   local n="${1:-20}"
   banner "Last $n footbag.service restarts (from journalctl)"
-  sudo journalctl -u footbag.service --no-pager -n "$n" --output=short-iso | grep -E "Started|Stopped|Deactivated|Main process exited" || true
+  local out
+  if out="$(sudo journalctl -u footbag.service --no-pager -n "$n" --output=short-iso 2>&1)"; then
+    # grep exits 1 when none of the lines is a start or a stop, which is an answer.
+    grep -E "Started|Stopped|Deactivated|Main process exited" <<<"$out" || [[ $? == 1 ]]
+  else
+    crr_error "deploy-history: journalctl failed: ${out##*$'\n'}"
+  fi
 }
 
 cmd_previous_release() {
   banner "Live install"
-  sudo ls -ld "$LIVE_DIR" 2>/dev/null || true
+  checked crr_error "previous-release: ${LIVE_DIR}" -- sudo ls -ld "$LIVE_DIR"
   banner "What it was deployed from"
-  sudo cat "${LIVE_DIR}/deployed-from" 2>/dev/null || echo "(no deploy record)"
+  checked crr_error "previous-release: ${LIVE_DIR}/deployed-from" -- sudo cat "${LIVE_DIR}/deployed-from"
   banner "Upload directories, one per account that has deployed"
   # Every deploy uploads into the connecting account's home before the
   # promotion, the shared account's or a dev-and-tester's named one, so this is
   # a glob rather than a path, and naming one would name whichever account it
   # was written for.
-  sudo ls -ld /home/*/footbag-release 2>/dev/null || echo "(none)"
+  # No upload directory is an answer (every account has cleaned up), so only a
+  # failure other than an unmatched glob is reported.
+  local dirs=() d
+  for d in /home/*/footbag-release; do
+    sudo test -d "$d" && dirs+=("$d")
+  done
+  if (( ${#dirs[@]} == 0 )); then
+    echo "(none)"
+  else
+    checked crr_warn "previous-release: the upload directories" -- sudo ls -ld "${dirs[@]}"
+  fi
 }
 
 # ---------------- State-change (force-tick only) ----------------
@@ -1972,14 +2180,18 @@ HELP
 # The host confirms its own environment before anything reports on it: a host
 # recording no deployed environment is not one these diagnostics describe.
 require_deployed_host() {
-  local recorded
-  recorded="$(sudo awk -F= '$1=="FOOTBAG_ENV"{sub(/^[^=]*=/,""); print}' "$ENV_FILE" 2>/dev/null | tail -1 || true)"
+  local recorded out
+  if ! out="$(sudo awk -F= '$1=="FOOTBAG_ENV"{sub(/^[^=]*=/,""); print}' "$ENV_FILE" 2>&1)"; then
+    crr_error "REFUSING: ${ENV_FILE} could not be read (${out##*$'\n'}), so this host cannot confirm its environment. Nothing was run."
+    exit 1
+  fi
+  recorded="${out##*$'\n'}"
   if [[ -z "$recorded" ]]; then
-    echo "REFUSING: ${ENV_FILE} records no FOOTBAG_ENV (missing or unreadable), so this host cannot confirm its environment. Nothing was run." >&2
+    crr_error "REFUSING: ${ENV_FILE} records no FOOTBAG_ENV, so this host cannot confirm its environment. Nothing was run."
     exit 1
   fi
   if [[ "$recorded" != "staging" && "$recorded" != "production" ]]; then
-    echo "REFUSING: ${ENV_FILE} records FOOTBAG_ENV='${recorded}', not staging or production. Nothing was run." >&2
+    crr_error "REFUSING: ${ENV_FILE} records FOOTBAG_ENV='${recorded}', not staging or production. Nothing was run."
     exit 1
   fi
   HOST_ENV="$recorded"
@@ -1990,7 +2202,8 @@ require_deployed_host() {
 HOST_ENV=""
 
 main() {
-  local sub="${1:-help}"; shift || true
+  local sub="${1:-help}"
+  if (( $# > 0 )); then shift; fi
   case "$sub" in
     help|-h|--help) ;;
     *) require_deployed_host ;;
@@ -2084,4 +2297,6 @@ main() {
   esac
 }
 
-main "$@"
+# One line: under `bash -s` a command reading stdin (compose exec -T) could
+# otherwise consume a later line of the stream before bash reads it.
+main "$@"; crr_finish

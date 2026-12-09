@@ -25,7 +25,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, writeFileSync, mkdirSync, statSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import BetterSqlite3 from 'better-sqlite3';
@@ -378,5 +378,70 @@ describe('the wire the operator half actually uses', () => {
     for (const word of ['duplicate', 'sends', 'reported', 'members', "operator's"]) {
       expect(rows[0].reason_text).toContain(word);
     }
+  });
+});
+
+describe('whose account touches the database', () => {
+  // A host runs this body as root, and the database belongs to the account the
+  // containers run as. Stand-ins put in front of PATH play both parts: `id`
+  // answers as root, and `setpriv` records the account it was asked to become
+  // and then runs the command it was given.
+  let bin: string;
+  let calls: string;
+
+  function runAsRoot(env: Record<string, string>): RunResult {
+    const res = spawnSync('bash', [REMOTE_HALF], {
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}`, CONFIG_KEY: PAYMENTS_KEY, ...env },
+      encoding: 'utf8',
+      ...SPAWN_GUARD,
+    });
+    return { exitCode: res.status ?? -1, stdout: res.stdout ?? '', stderr: res.stderr ?? '' };
+  }
+
+  beforeEach(() => {
+    bin = join(workDir, 'bin');
+    calls = join(workDir, 'setpriv-calls.txt');
+    mkdirSync(bin);
+    writeFileSync(
+      join(bin, 'id'),
+      '#!/usr/bin/env bash\n[[ "$1" == "-u" ]] && { echo 0; exit 0; }\nexec /usr/bin/id "$@"\n',
+      { mode: 0o755 },
+    );
+    writeFileSync(
+      join(bin, 'setpriv'),
+      [
+        '#!/usr/bin/env bash',
+        // One line per call: the SQL it carries can span several.
+        `{ printf '%s' "$*" | tr '\\n' ' '; echo; } >> ${JSON.stringify(calls)}`,
+        'while [[ $# -gt 0 && "$1" != "--" ]]; do shift; done',
+        'shift',
+        'exec "$@"',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+  });
+
+  it('as root, runs every sqlite3 call as the database file owner', () => {
+    // Defect caught: root opens the database itself, and with the stack stopped
+    // during an incident leaves root-owned -wal and -shm files the application
+    // cannot open when it starts again.
+    const res = runAsRoot({ DB_FILE: dbFile, ACTION: 'pause', REASON: 'incident' });
+    expect(res.exitCode, res.stderr).toBe(0);
+    expect(reportedState(res)).toBe('1');
+    const { uid, gid } = statSync(dbFile);
+    const owner = `--reuid=${uid} --regid=${gid} --clear-groups -- sqlite3`;
+    const lines = readFileSync(calls, 'utf8').trim().split('\n');
+    // The read before, the timestamp, the insert and the read-back.
+    expect(lines, lines.join('\n')).toHaveLength(4);
+    for (const line of lines) expect(line.startsWith(owner), line).toBe(true);
+  });
+
+  it('run as the database owner itself, changes account for nothing', () => {
+    // Defect caught: the drop applied unconditionally, so a run that already
+    // holds the owner's account fails on a needless setpriv.
+    const res = run({ DB_FILE: dbFile, ACTION: 'pause', REASON: 'incident' });
+    expect(res.exitCode, res.stderr).toBe(0);
+    expect(reportedState(res)).toBe('1');
+    expect(existsSync(calls)).toBe(false);
   });
 });

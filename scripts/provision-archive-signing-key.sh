@@ -11,21 +11,43 @@
 #              key directory (default ~/AWS), named archive-signing-key-<env>
 #              .pem and .pub, 0600 on the private half. Refuses to overwrite an
 #              existing key: a replaced key invalidates every cookie signed with
-#              the old one, so rotation is deliberate (--force) and follows the
-#              additive two-key rotation in the ops guide. Every environment
-#              gets its own keypair, because a shared one makes one
-#              environment's CloudFront key group validate cookies signed by a
-#              key another environment's Parameter Store holds.
-#   store      Upload the private half to the environment's SSM SecureString.
-#              The value travels as a file:// reference, never as an argument.
-#   tfvars     Print the archive_signing_public_key assignment in the exact
+#              the old one, so replacing one is a rotation (below), and --force
+#              is only for a key that was never registered with CloudFront.
+#              Every environment gets its own keypair, because a shared one
+#              makes one environment's CloudFront key group validate cookies
+#              signed by a key another environment's Parameter Store holds.
+#              With --next it creates the rotation's incoming keypair instead,
+#              archive-signing-key-<env>-next.pem and .pub, beside the current
+#              one.
+#   store      Upload the private half to the environment's SSM SecureString,
+#              over the placeholder Terraform seeded. The value travels as a
+#              file:// reference, never as an argument. Refuses a key that is
+#              set.
+#   tfvars     Print the archive_signing_public_key and
+#              archive_signing_public_key_retiring assignments in the exact
 #              heredoc shape terraform.tfvars expects, ready to paste or
 #              redirect. A retyped or line-wrapped key passes the PEM-header
 #              validation and only fails at apply, which is why this is
-#              emitted rather than transcribed.
-#   status     Report what exists: local keypair, SSM parameter, and whether
+#              emitted rather than transcribed. Plain, the current key signs
+#              and nothing is retiring; with --rotation, the next key signs and
+#              the current one is retiring, so both stay trusted.
+#   rotate     Replace the stored private key with the next one, once the
+#              typed APPLY is given on a terminal. Refuses unless a real key is
+#              stored, and unless the key-pair id the platform is published is
+#              the next key's own, read back from CloudFront: a cookie names
+#              the key that signed it, so signing with the next key under any
+#              other id is refused at the edge.
+#   promote    After the rotation, make the next keypair the current one,
+#              destroying the old private key, which signs nothing any more.
+#              Refuses unless Parameter Store holds the next key.
+#   status     Report what exists: local keypairs, SSM parameter, and whether
 #              the stored key matches the local one.
 #   all        generate (if absent), store, then tfvars.
+#
+# A rotation, in order: generate --next; tfvars --rotation into the values
+# file; terraform apply; rotate; deploy; wait one session lifetime (a day: an
+# archive cookie expires with the session it was issued beside); promote;
+# tfvars into the values file, clearing the retiring key; terraform apply.
 #
 # The private key never leaves the operator workstation except into SSM, and
 # is never printed. Only the public half is ever displayed.
@@ -34,13 +56,21 @@
 #   scripts/provision-archive-signing-key.sh --target staging status
 #   scripts/provision-archive-signing-key.sh --target staging --profile <p> all
 #   scripts/provision-archive-signing-key.sh --target production --profile <p> store
+#   scripts/provision-archive-signing-key.sh --target production generate --next
+#   scripts/provision-archive-signing-key.sh --target production tfvars --rotation
+#   scripts/provision-archive-signing-key.sh --target production --profile <p> rotate
+#   scripts/provision-archive-signing-key.sh --target production --profile <p> promote
 #
 # Flags:
 #   --target staging|production   Target environment (required).
 #   --profile <p>              AWS profile; else the identity this workstation's
 #                              tooling supplies and proves for the run.
 #   --key-dir <path>           Operator key directory (default ~/AWS).
-#   --force                    Allow overwriting an existing local keypair.
+#   --force                    Allow overwriting an existing local keypair that
+#                              was never registered with CloudFront.
+#   --next                     With generate: the rotation's incoming keypair.
+#   --rotation                 With tfvars: the next key signs, the current one
+#                              is retiring.
 set -euo pipefail
 
 # The AWS identity this run uses, supplied and proved rather than inherited from
@@ -56,7 +86,14 @@ TARGET_ENV=""
 AWS_PROFILE_ARG=""
 KEY_DIR="${HOME}/AWS"
 FORCE=0
+NEXT=0
+ROTATION=0
 ACTION=""
+
+# The rotation writes the private key through the shared vendor-secret writer,
+# which destroys its temp file when it returns; an interrupt does not return,
+# so the sweep covers it.
+trap secret_file_sweep EXIT INT TERM HUP
 
 usage() {
   # Bounded by the first `set -eu` rather than a line number, so editing the
@@ -80,7 +117,9 @@ while [[ $# -gt 0 ]]; do
       shift 2 || { echo "ERROR: --key-dir requires an argument" >&2; exit 2; }
       ;;
     --force) FORCE=1; shift ;;
-    generate|store|tfvars|status|all) ACTION="$1"; shift ;;
+    --next) NEXT=1; shift ;;
+    --rotation) ROTATION=1; shift ;;
+    generate|store|tfvars|rotate|promote|status|all) ACTION="$1"; shift ;;
     -h|--help) usage ;;
     *) echo "ERROR: unknown argument: $1" >&2; usage ;;
   esac
@@ -91,7 +130,15 @@ if [[ "$TARGET_ENV" != "staging" && "$TARGET_ENV" != "production" ]]; then
   exit 2
 fi
 if [[ -z "$ACTION" ]]; then
-  echo "ERROR: an action is required: generate | store | tfvars | status | all" >&2
+  echo "ERROR: an action is required: generate | store | tfvars | rotate | promote | status | all" >&2
+  exit 2
+fi
+if (( NEXT )) && [[ "$ACTION" != "generate" ]]; then
+  echo "ERROR: --next belongs to the generate action." >&2
+  exit 2
+fi
+if (( ROTATION )) && [[ "$ACTION" != "tfvars" ]]; then
+  echo "ERROR: --rotation belongs to the tfvars action." >&2
   exit 2
 fi
 
@@ -106,7 +153,12 @@ fi
 PRIVATE_KEY="${KEY_DIR}/archive-signing-key-${TARGET_ENV}.pem"
 PUBLIC_KEY="${KEY_DIR}/archive-signing-key-${TARGET_ENV}.pub"
 UNSCOPED_PRIVATE_KEY="${KEY_DIR}/archive-signing-key.pem"
+# The rotation's incoming keypair, beside the current one until promote.
+NEXT_PRIVATE_KEY="${KEY_DIR}/archive-signing-key-${TARGET_ENV}-next.pem"
+NEXT_PUBLIC_KEY="${KEY_DIR}/archive-signing-key-${TARGET_ENV}-next.pub"
 PARAM_NAME="/footbag/${TARGET_ENV}/secrets/archive_signing_private_key"
+# What the deploy syncs into the host as the id every archive cookie names.
+KEY_PAIR_ID_PARAM="/footbag/${TARGET_ENV}/app/archive_key_pair_id"
 KMS_ALIAS="alias/footbag-${TARGET_ENV}"
 
 # A key from before the filename carried the environment belongs to whichever
@@ -145,24 +197,46 @@ needs_aws() {
 }
 
 do_generate() {
+  local private="$PRIVATE_KEY" public="$PUBLIC_KEY"
   refuse_unscoped_key
-  if [[ -e "$PRIVATE_KEY" && "$FORCE" -ne 1 ]]; then
-    echo "REFUSING: ${PRIVATE_KEY} already exists." >&2
-    echo "Replacing the key invalidates every cookie signed with it, so members" >&2
-    echo "holding a valid cookie lose archive access the moment the old public" >&2
-    echo "key leaves the key group. Rotate additively per the ops guide, or pass" >&2
-    echo "--force if this key was never registered with CloudFront." >&2
+  if (( NEXT )); then
+    # The incoming key of a rotation sits beside a current one; with none there
+    # is nothing to rotate from, and the first key is plain generate's.
+    if [[ ! -e "$PRIVATE_KEY" ]]; then
+      echo "ERROR: no ${PRIVATE_KEY}, so there is no current key to rotate from." >&2
+      echo "       Generate the first key without --next." >&2
+      exit 1
+    fi
+    private="$NEXT_PRIVATE_KEY"
+    public="$NEXT_PUBLIC_KEY"
+  fi
+  if [[ -e "$private" && "$FORCE" -ne 1 ]]; then
+    echo "REFUSING: ${private} already exists." >&2
+    if (( NEXT )); then
+      echo "It is the incoming key of a rotation already under way. Carry that" >&2
+      echo "rotation on, or pass --force if this key was never registered with" >&2
+      echo "CloudFront." >&2
+    else
+      echo "Replacing the key invalidates every cookie signed with it, so members" >&2
+      echo "holding a valid cookie lose archive access the moment the old public" >&2
+      echo "key leaves the key group. Rotate instead, starting with:" >&2
+      echo "  $0 --target ${TARGET_ENV} generate --next" >&2
+      echo "or pass --force if this key was never registered with CloudFront." >&2
+    fi
     exit 1
   fi
   mkdir -p "$KEY_DIR"
   chmod 700 "$KEY_DIR" 2>/dev/null || true
   # umask so the private key is never briefly world-readable between creation
   # and chmod.
-  (umask 077 && openssl genrsa -out "$PRIVATE_KEY" 2048 2>/dev/null)
-  openssl rsa -pubout -in "$PRIVATE_KEY" -out "$PUBLIC_KEY" 2>/dev/null
-  chmod 600 "$PRIVATE_KEY"
-  chmod 644 "$PUBLIC_KEY"
-  echo "Generated ${PRIVATE_KEY} (0600) and ${PUBLIC_KEY}."
+  (umask 077 && openssl genrsa -out "$private" 2048 2>/dev/null)
+  openssl rsa -pubout -in "$private" -out "$public" 2>/dev/null
+  chmod 600 "$private"
+  chmod 644 "$public"
+  echo "Generated ${private} (0600) and ${public}."
+  if (( NEXT )); then
+    echo "Next: $0 --target ${TARGET_ENV} tfvars --rotation"
+  fi
 }
 
 do_store() {
@@ -192,7 +266,8 @@ do_store() {
         exit 0
       fi
       echo "ERROR: ${PARAM_NAME} already holds a signing key; this run never replaces a key that is set." >&2
-      echo "       Nothing was changed." >&2
+      echo "       Nothing was changed. To replace it, rotate it, starting with:" >&2
+      echo "         $0 --target ${TARGET_ENV} generate --next" >&2
       exit 1
       ;;
     *)
@@ -233,11 +308,210 @@ do_tfvars() {
     echo "ERROR: ${PUBLIC_KEY} not readable; run the generate action first." >&2
     exit 1
   fi
+  if (( ROTATION )) && [[ ! -r "$NEXT_PUBLIC_KEY" ]]; then
+    echo "ERROR: ${NEXT_PUBLIC_KEY} not readable; run generate --next first." >&2
+    exit 1
+  fi
   echo "# Paste into terraform/${TARGET_ENV}/terraform.tfvars (or redirect this"
-  echo "# action's output), replacing any existing assignment:"
+  echo "# action's output), replacing both existing assignments:"
   echo 'archive_signing_public_key = <<-EOT'
-  sed 's/^/  /' "$PUBLIC_KEY"
-  echo '  EOT'
+  if (( ROTATION )); then
+    # The next key signs from the deploy after rotate; the current one stays
+    # trusted for the cookies it has already signed.
+    sed 's/^/  /' "$NEXT_PUBLIC_KEY"
+    echo '  EOT'
+    echo 'archive_signing_public_key_retiring = <<-EOT'
+    sed 's/^/  /' "$PUBLIC_KEY"
+    echo '  EOT'
+  else
+    sed 's/^/  /' "$PUBLIC_KEY"
+    echo '  EOT'
+    echo 'archive_signing_public_key_retiring = ""'
+  fi
+}
+
+# pem_fingerprint public|private: the sha256 of the DER public key read from a
+# PEM on stdin, so a public key and the private key it belongs to compare
+# equal. Empty when stdin holds no key of that kind.
+pem_fingerprint() {
+  local in=(-pubin) pub
+  [[ "$1" == "private" ]] && in=()
+  # Input that is not a key of that kind is an answer, empty, not a failure.
+  pub="$(openssl pkey "${in[@]}" -pubout 2>/dev/null)" || return 0
+  [[ -n "$pub" ]] || return 0
+  printf '%s\n' "$pub" | openssl pkey -pubin -outform DER | sha256sum | cut -d' ' -f1
+}
+
+# registered_with_cloudfront <fingerprint>: true when some public key
+# registered with CloudFront in this account is that key.
+registered_with_cloudfront() {
+  local want="$1" ids id
+  if ! ids="$(aws cloudfront list-public-keys --query 'PublicKeyList.Items[].Id' \
+      --output text "${AWS_ARGS[@]}")"; then
+    echo "ERROR: could not list the CloudFront public keys. Nothing was changed." >&2
+    exit 1
+  fi
+  for id in $ids; do
+    [[ "$id" == "None" ]] && continue
+    if [[ "$(aws cloudfront get-public-key --id "$id" \
+        --query 'PublicKey.PublicKeyConfig.EncodedKey' --output text "${AWS_ARGS[@]}" \
+        | pem_fingerprint public)" == "$want" ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
+do_rotate() {
+  local next_fp current_fp published_id published_fp err typed
+  refuse_unscoped_key
+  needs_aws
+  if [[ ! -r "$NEXT_PRIVATE_KEY" || ! -r "$NEXT_PUBLIC_KEY" ]]; then
+    echo "ERROR: no next keypair (${NEXT_PRIVATE_KEY}); run generate --next first." >&2
+    exit 1
+  fi
+
+  # Rotation replaces a key in service, so it starts from one: the first key
+  # is store's, and the named rotation path must not become a second way to
+  # store one.
+  vendor_secret_status "$PARAM_NAME" "${AWS_ARGS[@]}"
+  case "$VENDOR_SECRET_STATE" in
+    set) ;;
+    placeholder|absent)
+      echo "ERROR: ${PARAM_NAME} holds no signing key yet (${VENDOR_SECRET_STATE}), so there is" >&2
+      echo "       nothing to rotate. Nothing was changed. Store the first one:" >&2
+      echo "         $0 --target ${TARGET_ENV} store" >&2
+      exit 1
+      ;;
+    *)
+      echo "ERROR: ${PARAM_NAME} could not be read (${VENDOR_SECRET_STATE}): ${VENDOR_SECRET_STATUS_DETAIL}" >&2
+      echo "       Nothing was changed." >&2
+      exit 1
+      ;;
+  esac
+  if ssm_secret_reads_back "$PARAM_NAME" "$(< "$NEXT_PRIVATE_KEY")" "${AWS_ARGS[@]}"; then
+    echo "${PARAM_NAME} already holds the next key; the rotation's write is done."
+    echo "Next: deploy, so the host signs with it under its own key-pair id."
+    exit 0
+  fi
+
+  next_fp="$(pem_fingerprint public < "$NEXT_PUBLIC_KEY")"
+  current_fp="$(aws ssm get-parameter --name "$PARAM_NAME" --with-decryption \
+    --query 'Parameter.Value' --output text "${AWS_ARGS[@]}" | pem_fingerprint private)"
+  if [[ -z "$next_fp" || -z "$current_fp" ]]; then
+    echo "ERROR: the next public key or the stored private key is not a usable key." >&2
+    echo "       Nothing was changed." >&2
+    exit 1
+  fi
+
+  # A cookie names the key that signed it, and the deploy takes that name from
+  # this parameter. Signing with the next key under any other id is refused at
+  # the edge, so the apply that publishes the next key's id comes first.
+  if published_id="$(aws ssm get-parameter --name "$KEY_PAIR_ID_PARAM" \
+      --query 'Parameter.Value' --output text "${AWS_ARGS[@]}" 2>/dev/null)"; then
+    if ! published_fp="$(aws cloudfront get-public-key --id "$published_id" \
+        --query 'PublicKey.PublicKeyConfig.EncodedKey' --output text "${AWS_ARGS[@]}" \
+        | pem_fingerprint public)"; then
+      echo "ERROR: CloudFront key ${published_id}, which ${KEY_PAIR_ID_PARAM} names," >&2
+      echo "       could not be read. Nothing was changed." >&2
+      exit 1
+    fi
+    if [[ "$published_fp" != "$next_fp" ]]; then
+      echo "ERROR: ${KEY_PAIR_ID_PARAM} names CloudFront key ${published_id}, which is" >&2
+      echo "       not the next key. Signing with the next key under that id would be" >&2
+      echo "       refused at the edge. Apply the values first:" >&2
+      echo "         $0 --target ${TARGET_ENV} tfvars --rotation" >&2
+      echo "       into terraform/${TARGET_ENV}/terraform.tfvars, then terraform apply." >&2
+      echo "       Nothing was changed." >&2
+      exit 1
+    fi
+    # The key signing today keeps its grace only while it is still trusted.
+    # Without it every cookie it signed is already refused, so the rotation is
+    # the repair and goes ahead, but the operator has to know.
+    if ! registered_with_cloudfront "$current_fp"; then
+      echo "WARNING: the key signing today is no longer registered with CloudFront," >&2
+      echo "         so every cookie it signed is already refused. The values file" >&2
+      echo "         should carry it as archive_signing_public_key_retiring." >&2
+    fi
+  else
+    # The same read again for its reason alone; only absence lets the run on.
+    if err="$(aws ssm get-parameter --name "$KEY_PAIR_ID_PARAM" "${AWS_ARGS[@]}" 2>&1 >/dev/null)"; then
+      err="the read failed, then succeeded when repeated"
+    fi
+    if [[ "$err" != *ParameterNotFound* ]]; then
+      echo "ERROR: ${KEY_PAIR_ID_PARAM} could not be read: ${err##*$'\n'}" >&2
+      echo "       Nothing was changed." >&2
+      exit 1
+    fi
+    # No published id: the edge gate is off and the platform signs no archive
+    # cookies, so the only precondition is that the next key is registered.
+    if ! registered_with_cloudfront "$next_fp"; then
+      echo "ERROR: the next key is not registered with CloudFront. Apply the values" >&2
+      echo "       first: $0 --target ${TARGET_ENV} tfvars --rotation, then terraform" >&2
+      echo "       apply. Nothing was changed." >&2
+      exit 1
+    fi
+  fi
+
+  if ! terminal_present; then
+    echo "ERROR: rotating the key needs a typed confirmation on a terminal, and" >&2
+    echo "       there is none here. Nothing was changed." >&2
+    exit 1
+  fi
+  echo "This replaces the archive signing key in ${PARAM_NAME} on ${TARGET_ENV}"
+  echo "with ${NEXT_PRIVATE_KEY}. The host keeps signing with the old key until"
+  echo "the deploy that follows, which also gives it the next key's id."
+  if ! confirm_from_tty "Type APPLY to rotate it: " "APPLY"; then
+    echo "       Nothing has been written." >&2
+    exit 1
+  fi
+  if ! vendor_secret_put "$PARAM_NAME" "$KMS_ALIAS" "$(< "$NEXT_PRIVATE_KEY")" 1 "${AWS_ARGS[@]}"; then
+    echo "ERROR: ${VENDOR_SECRET_ERROR}." >&2
+    exit 1
+  fi
+  echo "Rotated ${PARAM_NAME} to the next key, read back and confirmed."
+  echo ""
+  echo "Next:"
+  echo "  1. Deploy ${TARGET_ENV}, so the host signs with the next key and names"
+  echo "     its id: ./deploy_to_aws.sh --target ${TARGET_ENV}"
+  echo "  2. Wait one session lifetime, a day: cookies the old key signed expire"
+  echo "     with their sessions."
+  echo "  3. $0 --target ${TARGET_ENV} --profile <p> promote"
+  echo "  4. $0 --target ${TARGET_ENV} tfvars into the values file, which"
+  echo "     clears the retiring key, then terraform apply."
+}
+
+do_promote() {
+  refuse_unscoped_key
+  needs_aws
+  if [[ ! -r "$NEXT_PRIVATE_KEY" || ! -r "$NEXT_PUBLIC_KEY" ]]; then
+    echo "ERROR: no next keypair (${NEXT_PRIVATE_KEY}), so there is nothing to promote." >&2
+    exit 1
+  fi
+  # The local current key must stay the one Parameter Store holds until the
+  # rotation's write has landed; promoting earlier would leave no local copy
+  # of the key the platform still signs with.
+  if ! ssm_secret_reads_back "$PARAM_NAME" "$(< "$NEXT_PRIVATE_KEY")" "${AWS_ARGS[@]}"; then
+    echo "ERROR: ${PARAM_NAME} does not hold the next key, so the rotation has not" >&2
+    echo "       been written. Run it first: $0 --target ${TARGET_ENV} --profile <p> rotate" >&2
+    echo "       Nothing was changed." >&2
+    exit 1
+  fi
+  echo "This makes ${NEXT_PRIVATE_KEY} the current key, ${PRIVATE_KEY},"
+  echo "and destroys the old private key there, which signs nothing any more."
+  if ! confirm_from_tty "Type APPLY to promote it: " "APPLY"; then
+    echo "       Nothing was changed." >&2
+    exit 1
+  fi
+  if [[ -e "$PRIVATE_KEY" ]]; then
+    shred -u "$PRIVATE_KEY"
+  fi
+  mv -f "$NEXT_PRIVATE_KEY" "$PRIVATE_KEY"
+  mv -f "$NEXT_PUBLIC_KEY" "$PUBLIC_KEY"
+  echo "Promoted: ${PRIVATE_KEY} and ${PUBLIC_KEY} are the key Parameter Store holds."
+  echo "Next, once a day has passed since the rotation's deploy:"
+  echo "  $0 --target ${TARGET_ENV} tfvars into the values file, which clears the"
+  echo "  retiring key, then terraform apply."
 }
 
 do_status() {
@@ -285,6 +559,8 @@ case "$ACTION" in
   generate) do_generate ;;
   store)    do_store ;;
   tfvars)   do_tfvars ;;
+  rotate)   do_rotate ;;
+  promote)  do_promote ;;
   status)   do_status ;;
   all)
     [[ -e "$PRIVATE_KEY" ]] && echo "Local keypair present; skipping generate." || do_generate

@@ -9,7 +9,7 @@
  * password line as sudo would, run the rest in bash).
  *
  * The env file holds the host's whole secret set; the body exists to answer
- * with two non-secret values and nothing else.
+ * with four non-secret values and nothing else.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { spawnSync } from 'node:child_process';
@@ -48,25 +48,40 @@ function answer(file: string) {
   return res;
 }
 
-/** The two values between the sentinels, as the shared library reads them. */
+/** The values between the sentinels, as the shared library reads them. */
 function parsed(stdout: string) {
   const lines = stdout.split('\n');
   const after = (marker: string) => lines[lines.indexOf(marker) + 1];
   return { env: after('---FOOTBAG-HOST-ENV---'), url: after('---FOOTBAG-HOST-URL---') };
 }
 
+function adapters(stdout: string) {
+  const lines = stdout.split('\n');
+  const after = (marker: string) => lines[lines.indexOf(marker) + 1];
+  return {
+    ses: after('---FOOTBAG-HOST-SES-ADAPTER---'),
+    payment: after('---FOOTBAG-HOST-PAYMENT-ADAPTER---'),
+  };
+}
+
 describe('host-identity-remote.sh answers which environment the host records', () => {
-  it('answers the environment and the address, and nothing of the secrets beside them', () => {
+  it('answers the environment, the address and the two adapters, and nothing of the secrets beside them', () => {
+    // Defect caught: a restore deciding whether mail and payments are armed by
+    // fetching the whole secret file, or reading them wrong and restoring onto
+    // a host that would mail real members.
     const res = answer(envFile([
       `SESSION_SECRET=${SECRET}`,
       'FOOTBAG_ENV=staging',
+      'SES_ADAPTER=live',
       'PUBLIC_BASE_URL=https://staging.example.invalid',
+      'PAYMENT_ADAPTER=stub',
       `AWS_SECRET_ACCESS_KEY=${SECRET}`,
     ]));
     expect(res.status, res.stderr).toBe(0);
     expect(parsed(res.stdout)).toEqual({ env: 'staging', url: 'https://staging.example.invalid' });
+    expect(adapters(res.stdout)).toEqual({ ses: 'live', payment: 'stub' });
     expect(res.stdout).not.toContain(SECRET);
-    expect(res.stdout.trim().split('\n')).toHaveLength(5);
+    expect(res.stdout.trim().split('\n')).toHaveLength(9);
   });
 
   it('takes the last assignment, as the services reading the file do', () => {
@@ -93,6 +108,7 @@ describe('host-identity-remote.sh answers which environment the host records', (
     const res = answer(envFile(['OTHER=1']));
     expect(res.status).toBe(0);
     expect(parsed(res.stdout)).toEqual({ env: '', url: '' });
+    expect(adapters(res.stdout)).toEqual({ ses: '', payment: '' });
   });
 
   it('refuses a missing env file rather than answering empty', () => {
@@ -132,5 +148,19 @@ describe('the shared check, answered by the real body', () => {
     const blank = ask('staging', envFile(['OTHER=1']));
     expect(blank.status).toBe(1);
     expect(blank.stderr).toContain('records no FOOTBAG_ENV');
+  });
+
+  it('hands the caller the adapter settings the host records, empty for one it does not', () => {
+    // Defect caught: the restore's armed-adapter refusal reading empty values
+    // for a host whose mail is live, and restoring onto it.
+    const file = envFile(['FOOTBAG_ENV=staging', 'SES_ADAPTER=live']);
+    const res = spawnSync('bash', ['-c',
+      `source "${LIB}"; HOST_SSH_OPTS=(-o BatchMode=yes); HOST_SSH_BIN="${stub()}"; SUDO_PASS=pw; ` +
+      `require_host_is footbag-staging staging "${file}" && echo "ses=[$HOST_SES_ADAPTER] pay=[$HOST_PAYMENT_ADAPTER]"`], {
+      encoding: 'utf-8',
+      ...SPAWN_GUARD,
+    });
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).toContain('ses=[live] pay=[]');
   });
 });

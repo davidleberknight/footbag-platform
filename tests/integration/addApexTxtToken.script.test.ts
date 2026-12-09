@@ -8,10 +8,11 @@
  * another provider's token; a token that is not what the provider matches is
  * published and never verifies; a stop or a declined confirmation leaves the
  * values file holding a token nothing applied, for the next routine apply to
- * publish unchecked; and a run reports success that Route 53 does not bear out.
- * So the cases run the script against stand-ins for the Route 53 listing, the
- * values file and the apply, and judge it by the values file it leaves, what it
- * called, and its exit.
+ * publish unchecked; a run reports success that Route 53 does not bear out; and
+ * the apply changes some other record in the zone while the run reads only the
+ * apex. So the cases run the script against stand-ins for the Route 53 listing,
+ * the values file and the apply, and judge it by the values file it leaves, what
+ * it called, and its exit.
  *
  * Confirmations are answered through a pseudo-terminal, the same gate an
  * operator passes. Nothing real is reached.
@@ -109,25 +110,34 @@ interface World {
   plan?: PlannedChange[];
   /** The read-only plan cannot run. */
   planFails?: boolean;
-  /** The mirror check finds a name that answers differently. */
-  mirrorFails?: boolean;
-  /** The zone's name-and-type listing, tab-separated lines; SERVED when absent. */
-  served?: string;
-  /** The name-and-type listing cannot be read. */
+  /** The whole-zone listing cannot be read, from the first one on. */
   listingFails?: boolean;
+  /** The whole-zone listing cannot be read once the stand-in apply has run. */
+  listingFailsAfterApply?: boolean;
+  /** Every record set but the apex TXT once the stand-in apply has run; REST when absent. */
+  restAfter?: object[];
 }
 
 /**
- * The names and types the zone serves, in the text shape `list-resource-record-sets
- * --query 'ResourceRecordSets[].[Name,Type]' --output text` answers: the shape the
- * production zone listed on 2026-12-06, with the preview and validation names the
- * legacy zone never had.
+ * Every record set in the zone but the apex TXT set, in the JSON shape
+ * `list-resource-record-sets --hosted-zone-id <id> --output json` gives
+ * (a contracted output: each set's Name, Type, and TTL with ResourceRecords or
+ * an AliasTarget). Values are stand-ins.
  */
-const SERVED = [
-  'footbag.org.\tA',
-  'footbag.org.\tTXT',
-  'preview.footbag.org.\tA',
-  '_7272d2cf040b2da56147db3cfc8c7370.preview.footbag.org.\tCNAME',
+const REST: object[] = [
+  { Name: 'footbag.org.', Type: 'A', TTL: 60, ResourceRecords: [{ Value: '192.0.2.10' }] },
+  { Name: 'footbag.org.', Type: 'MX', TTL: 3600, ResourceRecords: [{ Value: '10 mail.footbag.org.' }] },
+  {
+    Name: 'preview.footbag.org.',
+    Type: 'A',
+    AliasTarget: { HostedZoneId: 'Z2FDTNDATAQYW2', DNSName: 'd1234abcdef8.cloudfront.net.', EvaluateTargetHealth: false },
+  },
+  {
+    Name: '_7272d2cf040b2da56147db3cfc8c7370.preview.footbag.org.',
+    Type: 'CNAME',
+    TTL: 300,
+    ResourceRecords: [{ Value: '_0a1b2c3d4e5f.acm-validations.aws.' }],
+  },
 ];
 
 interface PlannedChange {
@@ -141,13 +151,12 @@ const APEX_EDIT: PlannedChange = { type: 'aws_route53_record', address: 'aws_rou
 
 /** The zone's own name servers, as Terraform reports them. */
 const ZONE_NS = ['ns-203.awsdns-25.com', 'ns-1500.awsdns-59.org'];
-/** The legacy host's name servers, which serve footbag.org until the move. */
-const LEGACY_NS = ['dns1.llic.net.', 'dns2.llic.net.'];
+/** Name servers other than the zone's, as a resolver hands them out. */
+const OTHER_NS = ['dns1.llic.net.', 'dns2.llic.net.'];
 
 let dir: string;
 let calls: string;
 let tfvars: string;
-let capture: string;
 
 function stub(name: string, body: string): string {
   const path = join(dir, 'bin', name);
@@ -163,19 +172,24 @@ function world(w: World): NodeJS.ProcessEnv {
   writeFileSync(after, readFileSync(live, 'utf-8'));
   if (w.after !== undefined) writeFileSync(after, listing(w.after));
 
-  const served = join(dir, 'served.txt');
-  writeFileSync(served, `${w.served ?? SERVED.join('\n')}\n`);
+  const rest = join(dir, 'rest.json');
+  const restAfter = join(dir, 'rest-after.json');
+  writeFileSync(rest, JSON.stringify(REST));
+  writeFileSync(restAfter, JSON.stringify(w.restAfter ?? REST));
+  const applied = join(dir, 'applied');
   const failFrom = w.awsFails ? 1 : (w.awsFailsFromCall ?? 0);
+  const denied = 'echo "An error occurred (AccessDenied) when calling the ListResourceRecordSets operation" >&2; exit 254';
   const aws = stub(
     'aws',
     [
       `printf '%s\\n' "aws $*" >> ${JSON.stringify(calls)}`,
-      // The zone's name-and-type listing, asked for by a --query the script
-      // supplies, so the contracted text shape is answered directly.
-      'if [[ " $* " == *" --query "* ]]; then',
-      w.listingFails
-        ? '  echo "An error occurred (AccessDenied) when calling the ListResourceRecordSets operation" >&2; exit 254'
-        : `  cat ${JSON.stringify(served)}; exit 0`,
+      // The whole-zone listing: every other record set, then the apex TXT set
+      // as Route 53 holds it now, so the listing follows what the apply did.
+      'if [[ " $* " != *" --start-record-type "* ]]; then',
+      w.listingFails ? `  ${denied}` : '',
+      w.listingFailsAfterApply ? `  if [[ -f ${JSON.stringify(applied)} ]]; then ${denied}; fi` : '',
+      `  jq '{ResourceRecordSets: (.[0] + [.[1].ResourceRecordSets[] | select(.Name == "footbag.org." and .Type == "TXT")])}' -s ${JSON.stringify(rest)} ${JSON.stringify(live)}`,
+      '  exit 0',
       'fi',
       `n=$(grep -c '^aws route53 .*--start-record-type' ${JSON.stringify(calls)})`,
       `if (( ${failFrom} > 0 && n >= ${failFrom} )); then`,
@@ -193,7 +207,10 @@ function world(w: World): NodeJS.ProcessEnv {
       `printf "Type 'APPLY' to apply the plan shown above: " > /dev/tty`,
       'answer=""; read -r answer < /dev/tty || true',
       '[[ "$answer" == APPLY ]] || { echo "ERROR: Aborted before terraform apply. Nothing was changed." >&2; exit 1; }',
-      w.applyFails ? 'exit 1' : `cp ${JSON.stringify(after)} ${JSON.stringify(live)}`,
+      `touch ${JSON.stringify(applied)}`,
+      w.applyFails
+        ? 'exit 1'
+        : `cp ${JSON.stringify(after)} ${JSON.stringify(live)}; cp ${JSON.stringify(restAfter)} ${JSON.stringify(rest)}`,
       w.applyFailsAfterChange ? 'exit 1' : 'exit 0',
     ].join('\n'),
   );
@@ -224,14 +241,6 @@ function world(w: World): NodeJS.ProcessEnv {
       'exit 1',
     ].join('\n'),
   );
-  // The mirror check stand-in: logs what it was asked and gives the verdict.
-  const verify = stub(
-    'verify',
-    [
-      `printf '%s\\n' "verify $*" >> ${JSON.stringify(calls)}`,
-      w.mirrorFails ? 'echo "FAIL: 1 name(s) answer differently from the capture."; exit 1' : 'echo "PASS"',
-    ].join('\n'),
-  );
   // `dig +short` answers one name server per line, each with its trailing dot.
   const dig = stub(
     'dig',
@@ -254,7 +263,6 @@ function world(w: World): NodeJS.ProcessEnv {
     ADD_APEX_TXT_DIG_BIN: dig,
     ADD_APEX_TXT_APPLY_CMD: apply,
     ADD_APEX_TXT_TFVARS: tfvars,
-    ADD_APEX_TXT_VERIFY_CMD: verify,
   };
 }
 
@@ -275,16 +283,14 @@ function run(w: World, args: string[], answers: string[] = ['APPLY']) {
   };
 }
 
-const withCapture = () => ['--capture', capture];
-const search = (token = SEARCH_TOKEN) => ['--target', 'production', ...withCapture(), '--provider', 'search-console', '--token', token];
-const postmaster = (token = POSTMASTER_TOKEN) => ['--target', 'production', ...withCapture(), '--provider', 'postmaster', '--token', token];
+const search = (token = SEARCH_TOKEN) => ['--target', 'production', '--provider', 'search-console', '--token', token];
+const postmaster = (token = POSTMASTER_TOKEN) => ['--target', 'production', '--provider', 'postmaster', '--token', token];
 const both = () => [...search(), '--provider', 'postmaster', '--token', POSTMASTER_TOKEN];
 const applies = (c: string[]) => c.filter((x) => x.startsWith('apply '));
-/** The apex TXT reads; the name-and-type listing is counted apart. */
-const routeReads = (c: string[]) => c.filter((x) => x.startsWith('aws route53 ') && !x.includes('--query'));
-const listingReads = (c: string[]) => c.filter((x) => x.startsWith('aws route53 ') && x.includes('--query'));
+/** The apex TXT reads; the whole-zone listing is counted apart. */
+const routeReads = (c: string[]) => c.filter((x) => x.startsWith('aws route53 ') && x.includes('--start-record-type'));
+const listingReads = (c: string[]) => c.filter((x) => x.startsWith('aws route53 ') && !x.includes('--start-record-type'));
 const plans = (c: string[]) => c.filter((x) => /^terraform .* plan /.test(x));
-const verifies = (c: string[]) => c.filter((x) => x.startsWith('verify '));
 
 beforeEach(() => {
   dir = createScratchDir('add-apex-txt-token');
@@ -292,9 +298,6 @@ beforeEach(() => {
   calls = join(dir, 'calls');
   tfvars = join(dir, 'production.tfvars');
   writeFileSync(tfvars, values([WORKSPACE_TOKEN]));
-  // The mirror check is a stand-in, so the capture is only named, never parsed.
-  capture = join(dir, 'footbag.org.capture.zone');
-  writeFileSync(capture, 'footbag.org.\t720\tIN\tSOA\tdns1.example.net. hostmaster.example.net. 1 2 3 4 5\n');
 });
 
 afterEach(() => {
@@ -387,11 +390,10 @@ describe('add-apex-txt-token.sh: arguments', () => {
 });
 
 describe('add-apex-txt-token.sh: only once footbag.org is delegated to the zone', () => {
-  it('refuses while the legacy name servers still serve the domain, reading and changing nothing', () => {
-    const r = run({ delegatedTo: LEGACY_NS }, search());
-    // Defect caught: a token published before the nameserver move makes the
-    // zone differ from the legacy zone, and the mirror check that releases
-    // the move fails.
+  it('refuses while a resolver hands out other name servers, reading and changing nothing', () => {
+    const r = run({ delegatedTo: OTHER_NS }, search());
+    // Defect caught: a token is published in a zone the world does not read,
+    // so the provider's own check never finds it and the run reports success.
     expect(r.status).toBe(1);
     expect(r.out).toMatch(/not yet delegated to the Route 53 zone/);
     expect(r.out).toMatch(/dns1\.llic\.net/);
@@ -684,7 +686,7 @@ describe('add-apex-txt-token.sh: several providers in one sitting', () => {
     // provider's verification never succeeds with nothing saying why.
     expect(r.status).toBe(1);
     expect(r.out).toMatch(/FAIL: Route 53 does not serve the postmaster token/);
-    expect(verifies(r.calls)).toEqual([]);
+    expect(r.out).not.toMatch(/is unchanged by this run/);
   });
 
   it('finishes a stopped run that wrote one token when the next run names both, writing only the other', () => {
@@ -704,7 +706,7 @@ describe('add-apex-txt-token.sh: several providers in one sitting', () => {
     // one the provider was shown is left to chance.
     expect(twice.status).toBe(2);
     expect(twice.out).toMatch(/--provider search-console is given twice/);
-    const unpaired = run({}, [...search(), '--provider', 'postmaster', '--capture', capture]);
+    const unpaired = run({}, [...search(), '--provider', 'postmaster']);
     // Defect caught: a provider with no token is silently dropped, and the
     // operator believes it was published.
     expect(unpaired.status).toBe(2);
@@ -767,69 +769,70 @@ describe('add-apex-txt-token.sh: nothing pending in production but DNS records',
   });
 });
 
-describe('add-apex-txt-token.sh: the mirror check closes the run', () => {
-  it('runs the mirror check against the named capture, the zone\'s first name server, and every listed apex string', () => {
-    const r = run({ after: [LEGACY_SPF, WORKSPACE_TOKEN, SEARCH_TOKEN] }, search());
-    // Defect caught: the token is proved served but the zone as a whole is never
-    // checked again, or is checked without the new token excused and fails.
+describe('add-apex-txt-token.sh: the rest of the zone is unchanged by the run', () => {
+  it('lists the whole zone once before anything is written and once after the apply, and passes when they agree', () => {
+    // Route 53 may list the same record sets in another order; only content counts.
+    const r = run({ after: [LEGACY_SPF, WORKSPACE_TOKEN, SEARCH_TOKEN], restAfter: [...REST].reverse() }, search());
+    // Defect caught: the run proves the token served but never looks at the
+    // rest of the zone, or takes its baseline after the apply, so a record the
+    // apply changed is part of what it is compared against.
     expect(r.status, r.out).toBe(0);
-    expect(verifies(r.calls)).toEqual([
-      `verify --capture ${capture} --nameserver ${ZONE_NS[0]} --zone-id ${ZONE_ID} ` +
-        `--allow-apex-txt ${WORKSPACE_TOKEN} --allow-apex-txt ${SEARCH_TOKEN} ` +
-        SERVED.map((s) => `--allow-served ${s.replace('\t', ' ')}`).join(' '),
-    ]);
-    expect(r.calls.indexOf(verifies(r.calls)[0])).toBeGreaterThan(r.calls.indexOf(applies(r.calls)[0]));
+    const listings = listingReads(r.calls);
+    expect(listings).toHaveLength(2);
+    for (const l of listings) expect(l).toMatch(/^aws route53 list-resource-record-sets --hosted-zone-id Z0TESTZONE --output json$/);
+    const applyAt = r.calls.indexOf(applies(r.calls)[0]);
+    expect(r.calls.indexOf(listings[0])).toBeLessThan(applyAt);
+    expect(r.calls.lastIndexOf(listings[1])).toBeGreaterThan(applyAt);
+    expect(r.out).toMatch(/every record set in Z0TESTZONE other than the apex TXT set is unchanged by this run/);
   });
 
-  it('excuses only the names the zone served before anything was written, listed once ahead of the apply', () => {
-    const r = run({ after: [LEGACY_SPF, WORKSPACE_TOKEN, SEARCH_TOKEN] }, search());
-    // Defect caught: since the move the zone serves names the legacy capture never
-    // had, and a run that adds a token reads FAILED for records it did not touch;
-    // or the listing is taken after the apply, so a name the run itself added
-    // would be excused too.
-    expect(r.status, r.out).toBe(0);
-    expect(listingReads(r.calls)).toHaveLength(1);
-    expect(r.calls.indexOf(listingReads(r.calls)[0])).toBeLessThan(r.calls.indexOf(applies(r.calls)[0]));
-    expect(r.out).toMatch(/this run added no name/);
-    expect(r.out).toMatch(/names the zone served beyond the capture before this run/);
+  it('fails, naming the record set, when the zone changed anywhere but the apex TXT set, though the token is served', () => {
+    const [apexA, mx, preview, validation] = REST as Array<Record<string, unknown>>;
+    const changed: Array<[string, object[], RegExp]> = [
+      ['a record set removed', [apexA!, mx!, validation!], /-.*preview\.footbag\.org/],
+      ['a record set added', [...REST, { Name: 'new.footbag.org.', Type: 'A', TTL: 300, ResourceRecords: [{ Value: '192.0.2.99' }] }], /\+.*new\.footbag\.org/],
+      ['a lifetime changed', [{ ...apexA!, TTL: 300 }, mx!, preview!, validation!], /\+.*"TTL":300/],
+    ];
+    for (const [label, restAfter, shown] of changed) {
+      const r = run({ after: [LEGACY_SPF, WORKSPACE_TOKEN, SEARCH_TOKEN], restAfter }, search());
+      // Defect caught: an apply that also removed, added or altered another
+      // record reads DONE because the apex token is there.
+      expect(r.status, label).toBe(1);
+      expect(r.out, label).toMatch(/PASS: Route 53 serves the search-console token/);
+      expect(r.out, label).toMatch(/the zone changed outside the apex TXT set while this run applied/);
+      expect(r.out, label).toMatch(shown);
+    }
   });
 
-  it('refuses, writing and applying nothing, when the zone\'s names cannot be listed', () => {
+  it('fails when the apex TXT set lost a string it served before, though the token is served', () => {
+    const r = run({ after: [LEGACY_SPF, SEARCH_TOKEN] }, search());
+    // Defect caught: the apply publishes the token and drops another
+    // provider's, withdrawing that provider's proof of ownership, and the run
+    // reads DONE because its own token is there.
+    expect(r.status).toBe(1);
+    expect(r.out).toMatch(/PASS: Route 53 serves the search-console token/);
+    expect(r.out).toMatch(/apex TXT set does not hold exactly what it held before this run plus the tokens/);
+  });
+
+  it('refuses, writing and applying nothing, when the zone cannot be listed before the write', () => {
     const before = readFileSync(tfvars, 'utf-8');
     const r = run({ listingFails: true }, search());
-    // Defect caught: a failed listing read as an empty zone, so the mirror check
-    // runs with nothing excused, or the token is published with no baseline to
-    // judge the run's own additions against.
+    // Defect caught: a failed listing read as an empty zone, so the token is
+    // published with no baseline to judge the apply against.
     expect(r.status).toBe(1);
     expect(r.out).toMatch(/could not list the record sets/);
+    expect(r.out).toMatch(/AccessDenied/);
     expect(applies(r.calls)).toEqual([]);
     expect(r.tfvars).toBe(before);
   });
 
-  it('fails the run when the mirror check fails, though the token is served', () => {
-    const r = run({ after: [LEGACY_SPF, WORKSPACE_TOKEN, SEARCH_TOKEN], mirrorFails: true }, search());
-    // Defect caught: the run reads DONE while the zone no longer answers what the
-    // capture holds, and the operator never sees the check's finding.
+  it('fails, keeping the published token, when the zone cannot be listed after the apply', () => {
+    const r = run({ after: [LEGACY_SPF, WORKSPACE_TOKEN, SEARCH_TOKEN], listingFailsAfterApply: true }, search());
+    // Defect caught: an unreadable listing after the apply is taken as "nothing
+    // else changed", or the values file is rolled back under a published token.
     expect(r.status).toBe(1);
-    expect(r.out).toMatch(/PASS: Route 53 serves the search-console token/);
-    expect(r.out).toMatch(/verify-zone-mirror: .*FAIL: 1 name\(s\) answer differently/);
-  });
-
-  it('runs the mirror check on a repeat run too, so a re-run proves the same as the first', () => {
-    writeFileSync(tfvars, values([WORKSPACE_TOKEN, SEARCH_TOKEN]));
-    const r = run({ live: [LEGACY_SPF, WORKSPACE_TOKEN, SEARCH_TOKEN] }, search(), []);
-    // Defect caught: a re-run after a failed mirror check reports success
-    // without checking again.
-    expect(r.status, r.out).toBe(0);
-    expect(verifies(r.calls)).toHaveLength(1);
-  });
-
-  it('refuses to add a token without a capture, reading nothing', () => {
-    const r = run({}, ['--target', 'production', '--provider', 'search-console', '--token', SEARCH_TOKEN]);
-    // Defect caught: the mirror check runs against a capture the run picked on
-    // its own, or does not run at all.
-    expect(r.status).toBe(2);
-    expect(r.out).toMatch(/--capture is required/);
-    expect(r.calls).toEqual([]);
+    expect(r.out).toMatch(/could not list the record sets of Z0TESTZONE after the apply/);
+    expect(r.out).not.toMatch(/is unchanged by this run/);
+    expect(r.tfvars).toBe(values([WORKSPACE_TOKEN, SEARCH_TOKEN]));
   });
 });

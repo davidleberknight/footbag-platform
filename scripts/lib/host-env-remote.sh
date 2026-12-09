@@ -292,7 +292,9 @@ host_env_fetch() {
 # require_host_is <alias> <target> [env-path]
 # Refuses unless the host the alias reaches records itself as <target>. On
 # success HOST_PUBLIC_BASE_URL holds the address the host records it serves
-# (its PUBLIC_BASE_URL), empty when it records none.
+# (its PUBLIC_BASE_URL), and HOST_SES_ADAPTER and HOST_PAYMENT_ADAPTER what its
+# mail and payment adapters are set to; each is empty when the host records
+# none.
 #
 # The label an operator types and the host a connection lands on are two facts,
 # and a run that trusts the first acts on whatever the second turns out to be: a
@@ -306,7 +308,7 @@ host_env_fetch() {
 # waved it through would protect every host except the newly built one, which is
 # exactly where a wrong address in an operator's ssh config goes unnoticed.
 #
-# Only the one value crosses the wire; the env file's secrets stay on the host.
+# Only those values cross the wire; the env file's secrets stay on the host.
 # The remote command names the question as the body's first argument, which the
 # body ignores; it is there so the request is recognisable on the command line
 # alone, which is what a test's stand-in for ssh reads to answer it.
@@ -347,6 +349,18 @@ require_host_is() {
   if grep -q '^---FOOTBAG-HOST-URL---$' <<< "$stream"; then
     HOST_PUBLIC_BASE_URL="$(grep -A1 '^---FOOTBAG-HOST-URL---$' <<< "$stream" | tail -1)"
     [[ "$HOST_PUBLIC_BASE_URL" == ---FOOTBAG-* ]] && HOST_PUBLIC_BASE_URL=""
+  fi
+  # Whether the host's mail and payments are armed, for a run that would bring
+  # a database up there. Empty when the host records none.
+  HOST_SES_ADAPTER=""
+  if grep -q '^---FOOTBAG-HOST-SES-ADAPTER---$' <<< "$stream"; then
+    HOST_SES_ADAPTER="$(grep -A1 '^---FOOTBAG-HOST-SES-ADAPTER---$' <<< "$stream" | tail -1)"
+    [[ "$HOST_SES_ADAPTER" == ---FOOTBAG-* ]] && HOST_SES_ADAPTER=""
+  fi
+  HOST_PAYMENT_ADAPTER=""
+  if grep -q '^---FOOTBAG-HOST-PAYMENT-ADAPTER---$' <<< "$stream"; then
+    HOST_PAYMENT_ADAPTER="$(grep -A1 '^---FOOTBAG-HOST-PAYMENT-ADAPTER---$' <<< "$stream" | tail -1)"
+    [[ "$HOST_PAYMENT_ADAPTER" == ---FOOTBAG-* ]] && HOST_PAYMENT_ADAPTER=""
   fi
 
   if [[ -z "$recorded" ]]; then

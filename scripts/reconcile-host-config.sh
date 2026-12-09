@@ -79,6 +79,13 @@ REASON=""
 ACTOR=""
 KEYS=""
 DB_FILE="${DB_FILE_DEFAULT}"
+# Test seam: FOOTBAG_HOST_DB_FILE names the database file the remote half reads
+# and writes, so a suite can drive it against a scratch copy. An operator run
+# leaves it unset; the database is always the host's own.
+if [[ -n "${FOOTBAG_HOST_DB_FILE:-}" ]]; then
+  DB_FILE="$FOOTBAG_HOST_DB_FILE"
+  echo "NOTE: using a stand-in database file (FOOTBAG_HOST_DB_FILE): ${DB_FILE}" >&2
+fi
 
 die() { echo "reconcile-host-config: $*" >&2; exit 1; }
 
@@ -92,10 +99,12 @@ while [[ $# -gt 0 ]]; do
     --target)  TARGET="${2:-}"; shift 2 ;;
     --status)  ACTION="status"; shift ;;
     --apply)   ACTION="apply"; shift ;;
-    --key)     KEYS="${KEYS:+$KEYS }${2:-}"; shift 2 ;;
-    --reason)  REASON="${2:-}"; shift 2 ;;
-    --actor)   ACTOR="${2:-}"; shift 2 ;;
-    --db-file) DB_FILE="${2:-}"; shift 2 ;;
+    --key)     [[ $# -ge 2 ]] || die "--key requires a value."
+               KEYS="${KEYS:+$KEYS }$2"; shift 2 ;;
+    --reason)  [[ $# -ge 2 ]] || die "--reason requires a value."
+               REASON="$2"; shift 2 ;;
+    --actor)   [[ $# -ge 2 ]] || die "--actor requires a value."
+               ACTOR="$2"; shift 2 ;;
     --yes)     ASSUME_YES="yes"; shift ;;
     -h|--help) usage 0 ;;
     *) die "unknown argument '$1' (try --help)" ;;

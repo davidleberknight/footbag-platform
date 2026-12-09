@@ -30,7 +30,11 @@ describe.each(TREES)('%s archive cookie parameters', (tree) => {
     expect(b).toBeDefined();
     expect(attr(b!.body, 'count')).toBe('var.enable_archive && var.archive_require_signed_cookies ? 1 : 0');
     expect(attr(b!.body, 'name')).toBe('"${local.ssm_prefix}/app/archive_key_pair_id"');
-    expect(attr(b!.body, 'value')).toBe('aws_cloudfront_public_key.archive[0].id');
+    // Through a rotation the edge trusts two keys; the published id is the
+    // one whose private half the app signs with, never the retiring one.
+    expect(attr(b!.body, 'value')).toBe('aws_cloudfront_public_key.archive[local.archive_signing_key].id');
+    const tf = readFileSync(resolve(__dirname, `../../terraform/${tree}/archive.tf`), 'utf8');
+    expect(tf).toMatch(/^\s*archive_signing_key\s*=\s*sha256\(trimspace\(var\.archive_signing_public_key\)\)\s*$/m);
     // The deploy's by-path read copies plain values; a SecureString would reach
     // the host as ciphertext.
     expect(attr(b!.body, 'type')).toBe('"String"');

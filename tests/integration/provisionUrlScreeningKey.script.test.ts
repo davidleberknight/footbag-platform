@@ -31,7 +31,7 @@ import {
   rmSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
 import { spawnAtTerminal } from '../fixtures/ptySession';
@@ -80,7 +80,7 @@ describe('provision-url-screening-key.sh — invocation', () => {
   it('refuses an unnamed action rather than guessing one', () => {
     const result = runScript([]);
     expect(result.exitCode).toBe(2);
-    expect(result.stderr).toMatch(/name an action: status or store/);
+    expect(result.stderr).toMatch(/name an action: status, store or rotate/);
   });
 
   it('refuses an environment that is not staging, production or both', () => {
@@ -367,6 +367,9 @@ describe('provision-url-screening-key.sh — the write path against a stand-in',
     expect(result.exitCode).toBe(1);
     expect(result.stderr).toMatch(/safe_browsing_api_key already holds a real key; this run never replaces a key that is set/);
     expect(result.stderr).toMatch(/Nothing was written/);
+    // Defect caught: the refusal leaves the operator no named route to replace
+    // a compromised key, so they reach for a hand-typed put.
+    expect(result.stderr).toMatch(/--target both rotate/);
     expect(calls(aws.log).filter((c) => c.startsWith('ssm put-parameter'))).toHaveLength(0);
     expect(existsSync(path)).toBe(true);
   });
@@ -408,6 +411,97 @@ describe('provision-url-screening-key.sh — the write path against a stand-in',
     expect(result.stdout).toMatch(new RegExp(`set \\(${KEY.length} characters\\); value not shown`));
     expect(result.stdout).not.toContain(KEY);
     expect(result.stderr).not.toContain(KEY);
+  });
+});
+
+/**
+ * The rotate action: the only route that replaces a key in service. The typed
+ * APPLY needs a terminal, so the allowed runs go through a pseudo-terminal; the
+ * refusals that fire before it run without one.
+ */
+describe('provision-url-screening-key.sh — rotate', () => {
+  const OLD_KEY = 'AIzaSyTheKeyAlreadyInService000000';
+  const NEW_KEY = 'AIzaSyTheRotatedKeyValue0123456789';
+
+  function rotateAtTerminal(aws: ReturnType<typeof awsStub>, path: string, typed: string) {
+    const inner = ['bash', SCRIPT, '--profile', 'fixture-profile', '--target', 'both', '--key-file', path, 'rotate'].join(' ');
+    return spawnAtTerminal(inner, { cwd: process.cwd(), env: { ...process.env, ...aws.env }, typed });
+  }
+
+  it('replaces the key in every environment once APPLY is typed, reading each back', () => {
+    // Defect caught: no route at all to replace a compromised key, or a
+    // rotation that keys one environment and forgets the other.
+    const path = keyFile(NEW_KEY);
+    const aws = awsStub({ value: OLD_KEY });
+    const result = rotateAtTerminal(aws, path, 'APPLY\n');
+    expect(result.status, result.stdout).toBe(0);
+    const made = calls(aws.log);
+    const puts = made.filter((c) => c.startsWith('ssm put-parameter'));
+    expect(puts).toHaveLength(2);
+    expect(puts[0]).toContain('--name /footbag/staging/secrets/safe_browsing_api_key');
+    expect(puts[1]).toContain('--name /footbag/production/secrets/safe_browsing_api_key');
+    const firstPut = made.indexOf(puts[0]);
+    expect(made.slice(firstPut).filter((c) => c.startsWith('ssm get-parameter') && c.includes('--with-decryption'))).toHaveLength(2);
+    expect(existsSync(path)).toBe(false);
+    // Defect caught: the operator left believing the hosts already run on the
+    // new key, which the application reads once per process.
+    expect(result.stdout).toMatch(/restart-host\.sh --target staging/);
+    expect(result.stdout).toMatch(/restart-host\.sh --target production/);
+  });
+
+  it('writes nothing without the typed APPLY, and keeps the key file', () => {
+    // Defect caught: a key in service replaced with nobody confirming it.
+    const path = keyFile(NEW_KEY);
+    const aws = awsStub({ value: OLD_KEY });
+    const result = rotateAtTerminal(aws, path, 'yes\n');
+    expect(result.status).toBe(1);
+    expect(calls(aws.log).filter((c) => c.startsWith('ssm put-parameter'))).toHaveLength(0);
+    expect(existsSync(path)).toBe(true);
+  });
+
+  it('refuses when any environment named holds no key yet, naming store for it, and writes nothing', () => {
+    // Defect caught: rotation used as a second way to store a first key, or a
+    // rotation that replaces staging and then finds production never keyed.
+    const path = keyFile(NEW_KEY);
+    const aws = awsStub();
+    // Staging holds a key in service; production still holds the placeholder.
+    const store = join(dirname(aws.log), 'store');
+    mkdirSync(store, { recursive: true });
+    writeFileSync(join(store, '_footbag_staging_secrets_safe_browsing_api_key'), OLD_KEY);
+    const result = runStore(['--target', 'both', '--key-file', path, 'rotate'], aws.env);
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toMatch(/\/footbag\/production\/secrets\/safe_browsing_api_key holds no real key yet \(placeholder\)/);
+    expect(result.stderr).toMatch(/--target production store/);
+    expect(calls(aws.log).filter((c) => c.startsWith('ssm put-parameter'))).toHaveLength(0);
+    expect(existsSync(path)).toBe(true);
+  });
+
+  it('refuses an environment whose parameter holds an empty value, naming store for it', () => {
+    // Defect caught: an emptied parameter treated as unreadable, so the
+    // operator is told the parameter cannot be read rather than to store
+    // the first key.
+    const path = keyFile(NEW_KEY);
+    const aws = awsStub();
+    const store = join(dirname(aws.log), 'store');
+    mkdirSync(store, { recursive: true });
+    writeFileSync(join(store, '_footbag_staging_secrets_safe_browsing_api_key'), OLD_KEY);
+    writeFileSync(join(store, '_footbag_production_secrets_safe_browsing_api_key'), '');
+    const result = runStore(['--target', 'both', '--key-file', path, 'rotate'], aws.env);
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toMatch(/\/footbag\/production\/secrets\/safe_browsing_api_key holds no real key yet \(empty\)/);
+    expect(result.stderr).toMatch(/--target production store/);
+    expect(calls(aws.log).filter((c) => c.startsWith('ssm put-parameter'))).toHaveLength(0);
+  });
+
+  it('refuses a set key with no terminal to confirm on, and writes nothing', () => {
+    // Defect caught: a run with no terminal taking piped input as the
+    // confirmation, or falling through to a prompt nothing can answer.
+    const path = keyFile(NEW_KEY);
+    const aws = awsStub({ value: OLD_KEY });
+    const result = runStore(['--target', 'both', '--key-file', path, 'rotate'], aws.env);
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toMatch(/needs a typed confirmation on a terminal/);
+    expect(calls(aws.log).filter((c) => c.startsWith('ssm put-parameter'))).toHaveLength(0);
   });
 });
 

@@ -19,24 +19,20 @@ scripts/assert-no-erasure-replay-pending.sh
 scripts/audit-dev-shortcuts.sh
 scripts/authorize-operator-key.sh
 scripts/backfill-replication.sh
-scripts/backup-db.sh
 scripts/bootstrap-shared-state.sh
 scripts/build-sqlite3.sh
 scripts/bulk-send-pause.sh
-scripts/capture-legacy-zone.sh
 scripts/check-certificate-transparency.sh
 scripts/check-media-integrity.sh
 scripts/clean_up_rubbish.sh
 scripts/compose-dev.sh
 scripts/cutover-marker.sh
 scripts/dev.sh
-scripts/dns-ttl-preflight.sh
 scripts/e2e/reclaim-e2e-ports.sh
 scripts/e2e/start-stack.sh
 scripts/extract_tricks_mosaic.sh
 scripts/ffmpeg-pinned.sh
 scripts/harden-sshd.sh
-scripts/host-diagnostics.sh
 scripts/host-shell.sh
 scripts/install-operator-key.sh
 scripts/internal/assert-db-pre-cutover.sh
@@ -61,9 +57,7 @@ scripts/manage-test-personas.sh
 scripts/outbound-mail-pause.sh
 scripts/payments-pause.sh
 scripts/pin-npm-package.sh
-scripts/production-live-marker.sh
 scripts/provision-archive-signing-key.sh
-scripts/provision-ssm-secret.sh
 scripts/provision-turnstile-key.sh
 scripts/provision-url-screening-key.sh
 scripts/realdata-staging.sh
@@ -77,7 +71,6 @@ scripts/setup-operator-workstation.sh
 scripts/setup_private_repo.sh
 scripts/smoke-local.sh
 scripts/smoke-security.sh
-scripts/staging_diagnostics.sh
 scripts/test-deployed.sh
 scripts/test-smoke.sh
 scripts/test-targets.sh
@@ -96,4 +89,3 @@ scripts/verify-host-snapshots.sh
 scripts/verify-mail-records.sh
 scripts/verify-replication.sh
 scripts/verify-test-personas.sh
-scripts/verify-zone-mirror.sh

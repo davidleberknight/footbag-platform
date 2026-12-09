@@ -132,6 +132,10 @@ const pages = {
 };
 http.createServer((req, res) => {
   const url = req.url;
+  // An origin refuses anything not carrying the shared secret the edge injects.
+  if (mode === 'origin' && req.headers['x-origin-verify'] !== 'fixture-origin-secret') {
+    res.writeHead(403); return res.end();
+  }
   if (url === '/health/live' || url === '/health/ready') { res.writeHead(200); return res.end('{}'); }
   if (url === '/payments/webhook' && req.method === 'POST') {
     res.writeHead(mode === 'webhook-open' ? 403 : 400); return res.end();
@@ -206,6 +210,30 @@ describe('smoke-local.sh refuses what a status code alone would pass', () => {
     const res = runSmoke(await stubTarget('good'), { X_ORIGIN_VERIFY_SECRET: 'abc"\nurl = "http://elsewhere' });
     expect(res.status).toBe(1);
     expect(res.out).toContain('contains a quote, backslash or line break');
+  });
+
+  // Defect caught: an operator copying the origin secret out of the host's env
+  // file by hand during an incident, or a smoke run against the origin whose
+  // every check is refused and reads as the outage itself.
+  it('reads the origin secret from the env file it is named, and refuses one holding none', async () => {
+    const port = await stubTarget('origin');
+    const envFile = path.join(scratch, 'host-env');
+    writeFileSync(envFile, 'SESSION_SECRET=x\nX_ORIGIN_VERIFY_SECRET=fixture-origin-secret\n', { mode: 0o600 });
+    const ok = runSmoke(port, { ORIGIN_VERIFY_ENV_FILE: envFile });
+    expect(ok.status, ok.out).toBe(0);
+
+    const without = runSmoke(port);
+    expect(without.status).toBe(1);
+
+    const empty = path.join(scratch, 'host-env-empty');
+    writeFileSync(empty, 'SESSION_SECRET=x\n', { mode: 0o600 });
+    const none = runSmoke(port, { ORIGIN_VERIFY_ENV_FILE: empty });
+    expect(none.status).toBe(1);
+    expect(none.out).toContain('holds no X_ORIGIN_VERIFY_SECRET');
+
+    const missing = runSmoke(port, { ORIGIN_VERIFY_ENV_FILE: path.join(scratch, 'absent') });
+    expect(missing.status).toBe(1);
+    expect(missing.out).toContain('cannot be read');
   });
 
   // Defect caught: the media check passes having found no gallery to take an

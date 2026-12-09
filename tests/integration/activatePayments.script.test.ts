@@ -27,7 +27,8 @@ import { SPAWN_GUARD } from '../fixtures/spawnGuard';
 import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync, chmodSync, existsSync } from 'node:fs';
 import { hostIdentityAnswer } from '../fixtures/hostIdentityStub';
 import { awsIdentityStubEnv } from '../fixtures/awsIdentityStub';
-import { spawnAtTerminal } from '../fixtures/ptySession';
+import { spawnAtTerminal, HAS_PTY_DRIVER } from '../fixtures/ptySession';
+import { NO_AWS_CREDENTIALS } from '../fixtures/awsIsolation';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -820,26 +821,20 @@ describe('activate-payments.sh — write ordering and key-file hygiene', () => {
     expect(existsSync(own)).toBe(true);
   });
 
-  it('refuses to replace an existing Stripe key unless told to', () => {
-    expect(source).toMatch(/already holds a different Stripe API key/);
-    expect(source).toMatch(/Re-run with --replace-key/);
-  });
-
   /**
    * The next steps each mode prints at the end, run rather than read: the block
    * is lifted whole and run with the mode set, since the modes that reach it on
    * a real host need a terminal for the secret prompt.
    */
-  function nextSteps(mode: string, keyReplaced: 0 | 1): string {
-    const blockStart = source.lastIndexOf('NEXT_STEPS="$MODE"');
+  function nextSteps(mode: string): string {
+    const blockStart = source.lastIndexOf('case "$MODE" in\n  activate)\n    echo "== payment credentials provisioned');
     const blockEnd = source.lastIndexOf('\ncr_finish');
     expect(blockStart, 'the next-steps block was not found').toBeGreaterThan(-1);
     expect(blockEnd).toBeGreaterThan(blockStart);
-    const harness = join(tmpDir, `next-steps-${mode}-${keyReplaced}.sh`);
+    const harness = join(tmpDir, `next-steps-${mode}.sh`);
     writeFileSync(harness, [
       'set -euo pipefail',
       `MODE=${mode}`,
-      `KEY_REPLACED=${keyReplaced}`,
       'TARGET=production',
       source.slice(blockStart, blockEnd),
     ].join('\n') + '\n');
@@ -853,48 +848,42 @@ describe('activate-payments.sh — write ordering and key-file hygiene', () => {
     // operator finishing a production rotation deploys staging and production
     // keeps verifying with the old secret it loaded at start.
     for (const mode of ['rotate', 'complete']) {
-      const out = nextSteps(mode, 0);
+      const out = nextSteps(mode);
       expect(out, mode).toMatch(/deploy_to_aws\.sh --target production/);
       expect(out, mode).not.toMatch(/deploy_to_aws\.sh\s*$/m);
     }
   });
 
-  it('marks a run as a key replacement only when it replaced a different key in service', () => {
-    // Defect caught: the replacement path never recording that it replaced a
-    // key, so a replacement prints the first-activation steps after all; or a
-    // first activation with --replace-key given reading as a replacement.
+  it('refuses, at activation, a different key already in service, naming the rotation; lets the rest through', () => {
+    // Defect caught: activation re-run with another key silently replacing the
+    // one in service, which cannot be recovered from here; or a first
+    // activation over the placeholder, or a re-run with the same key, refused.
     const blockStart = source.indexOf('      if [[ -n "$CURRENT_KEY" && "$CURRENT_KEY" != TODO-*');
     const blockEnd = source.indexOf('      put_ssm_secret "$SSM_PARAM" "$STRIPE_KEY"');
     expect(blockStart, 'the replacement check was not found').toBeGreaterThan(-1);
     expect(blockEnd).toBeGreaterThan(blockStart);
-    const replaced = (current: string): string => {
+    const check = (current: string) => {
       const harness = join(tmpDir, `replace-${current || 'none'}.sh`);
       writeFileSync(harness, [
         'set -euo pipefail',
-        'REPLACE_KEY=1; KEY_REPLACED=0; SSM_PARAM=/x',
+        'SSM_PARAM=/x; TARGET=production',
         `CURRENT_KEY=${JSON.stringify(current)}; STRIPE_KEY=rk_test_new`,
         source.slice(blockStart, blockEnd),
-        'echo "KEY_REPLACED=$KEY_REPLACED"',
+        'echo WOULD-WRITE',
       ].join('\n') + '\n');
       const r = spawnSync('bash', [harness], { encoding: 'utf-8', ...SPAWN_GUARD });
-      expect(r.status, r.stderr).toBe(0);
-      return r.stdout;
+      return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
     };
-    expect(replaced('rk_test_old')).toContain('KEY_REPLACED=1');
-    expect(replaced('')).toContain('KEY_REPLACED=0');
-    expect(replaced('TODO-placeholder')).toContain('KEY_REPLACED=0');
-  });
-
-  it('tells a key replacement how the new key reaches the service, not how to arm payments', () => {
-    // Defect caught: a key replacement on an armed host printing the
-    // first-activation steps, so the operator arms an armed switch or deploys
-    // for a test key the service picks up on its own within a minute.
-    const out = nextSteps('activate', 1);
-    expect(out).toMatch(/Stripe API key replaced/);
-    expect(out).toMatch(/deploy_to_aws\.sh --target production/);
-    expect(out).not.toMatch(/Arm payments when ready/);
-    // A first activation still gets the arming steps.
-    expect(nextSteps('activate', 0)).toMatch(/Arm payments when ready/);
+    const different = check('rk_test_old');
+    expect(different.status).toBe(1);
+    expect(different.stdout).not.toContain('WOULD-WRITE');
+    expect(different.stderr).toMatch(/already holds a different Stripe API key/);
+    expect(different.stderr).toMatch(/--target production --profile <profile> --rotate-api-key/);
+    for (const current of ['', 'TODO-placeholder', 'rk_test_new']) {
+      const r = check(current);
+      expect(r.status, `${current}: ${r.stderr}`).toBe(0);
+      expect(r.stdout, current).toContain('WOULD-WRITE');
+    }
   });
 
   /**
@@ -961,10 +950,31 @@ describe('activate-payments.sh — write ordering and key-file hygiene', () => {
     expect(r.stdout).toContain(`KEY=<${SECRETS.STRIPE_SECRET_KEY_VALUE}>`);
   });
 
-  it('accepts --replace-key as an argument', () => {
-    const result = runScript(['--target', 'production', '--replace-key', '--dry-run']);
-    expect(result.exitCode).toBe(0);
-    expect(result.stderr).not.toMatch(/unknown argument/);
+  it('plans the key rotation as a Parameter Store write alone, and refuses the retired override', () => {
+    // Defect caught: the rotation mode missing, so the key in service has no
+    // route to be replaced; or an old command carrying the retired override
+    // running as a plain activation instead of stopping.
+    const plan = runScript(['--target', 'production', '--rotate-api-key', '--dry-run']);
+    expect(plan.exitCode, plan.stderr).toBe(0);
+    expect(plan.stdout).toMatch(/--name \/footbag\/production\/secrets\/stripe_secret_key/);
+    expect(plan.stdout).not.toMatch(/--name \/footbag\/production\/secrets\/stripe_webhook_secret/);
+    const retired = runScript(['--target', 'production', '--replace-key', '--dry-run']);
+    expect(retired.exitCode).toBe(2);
+    expect(retired.stderr).toMatch(/unknown argument '--replace-key'/);
+  });
+
+  it('refuses a key rotation on staging, which never holds a Stripe key, and in the synthetic mode', () => {
+    // Defect caught: a live Stripe key written into staging, whose config
+    // loader refuses the live payment SDK; or a synthetic run reporting a
+    // rotation it never made.
+    const staging = runScript(['--target', 'staging', '--rotate-api-key', '--profile', 'p']);
+    expect(staging.exitCode).toBe(1);
+    expect(staging.stderr).toMatch(/staging never activates live payments/);
+    const synthetic = runScript(
+      ['--target', 'production', '--rotate-api-key', '--env-file', writeEnvFile(['SECRETS_ADAPTER=live'])],
+    );
+    expect(synthetic.exitCode).toBe(2);
+    expect(synthetic.stderr).toMatch(/--rotate-api-key writes Parameter Store alone/);
   });
 
   it('the printed plan states that the checks precede the writes', () => {
@@ -1141,6 +1151,7 @@ describe('activate-payments.sh — prompts never read the credential stream', ()
     // password on this script's path.
     const prompts = source.match(/confirm_from_tty "Type 'APPLY' to continue: " "APPLY"/g) ?? [];
     expect(prompts).toHaveLength(2);
+    expect(source).toMatch(/confirm_from_tty "Type 'APPLY' to rotate it: " "APPLY"/);
     // No bare stdin read is left behind to catch a phrase.
     expect(source).not.toMatch(/^\s*read -r CONFIRM\s*$/m);
   });
@@ -1234,5 +1245,115 @@ describe('activate-payments.sh — prompts never read the credential stream', ()
     expect(result.stderr).toMatch(/records FOOTBAG_ENV=staging/);
     expect(result.stderr).not.toMatch(/no terminal available/);
     expect(existsSync(sessions)).toBe(false);
+  });
+});
+
+/**
+ * --rotate-api-key, the only route that replaces the Stripe API key in
+ * service. Run whole at a pseudo-terminal, typing the key and the
+ * confirmation as an operator would, against a stand-in `aws` that keeps the
+ * parameter's value in a file: get-parameter answers from it and put-parameter
+ * replaces it with the file the run passes, so the run's read-back sees what
+ * the write left. No host is involved: the mode never reaches one.
+ */
+describe.skipIf(!HAS_PTY_DRIVER)('activate-payments.sh — Stripe API key rotation', () => {
+  const OLD_KEY = 'rk_test_in_service_fake';
+  const NEW_KEY = 'rk_test_rotated_fake';
+
+  function rotate(stored: string, typed: string[]) {
+    const caseDir = mkdtempSync(join(tmpDir, 'rotate-key-'));
+    const bin = join(caseDir, 'bin');
+    mkdirSync(bin);
+    const state = join(caseDir, 'param-value');
+    const calls = join(caseDir, 'calls.log');
+    writeFileSync(state, stored);
+    writeFileSync(join(bin, 'aws'), [
+      '#!/usr/bin/env bash',
+      `echo "$*" >> ${JSON.stringify(calls)}`,
+      'case "$2" in',
+      `  get-parameter) cat ${JSON.stringify(state)}; echo ;;`,
+      '  put-parameter)',
+      '    while [[ $# -gt 0 ]]; do',
+      `      if [[ "$1" == "--value" ]]; then cp "\${2#file://}" ${JSON.stringify(state)}; fi`,
+      '      shift',
+      '    done',
+      '    ;;',
+      'esac',
+      'exit 0',
+    ].join('\n'));
+    chmodSync(join(bin, 'aws'), 0o755);
+    const r = spawnAtTerminal(
+      `bash ${SCRIPT} --target production --profile footbag-operator --rotate-api-key`,
+      {
+        cwd: process.cwd(),
+        env: {
+          ...process.env,
+          ...NO_AWS_CREDENTIALS,
+          ...awsIdentityStubEnv(caseDir),
+          PATH: `${bin}:${process.env.PATH ?? ''}`,
+        },
+        typed: typed.map((a) => `${a}\n`).join(''),
+      },
+    );
+    return {
+      status: r.status,
+      out: `${r.stdout}${r.stderr}`.replace(/\r/g, ''),
+      stored: readFileSync(state, 'utf-8'),
+      puts: (existsSync(calls) ? readFileSync(calls, 'utf-8') : '').split('\n').filter((c) => c.startsWith('ssm put-parameter')),
+    };
+  }
+
+  it('replaces the key in service once APPLY is typed, and reads it back', () => {
+    // Defect caught: no route to replace a revoked or compromised key, or one
+    // that writes without the rotation flag and is refused by the shared writer.
+    const r = rotate(OLD_KEY, [NEW_KEY, 'APPLY']);
+    expect(r.status, r.out).toBe(0);
+    expect(r.stored).toBe(NEW_KEY);
+    expect(r.puts).toHaveLength(1);
+    expect(r.puts[0]).toMatch(/--name \/footbag\/production\/secrets\/stripe_secret_key/);
+    expect(r.puts[0]).toMatch(/--value file:\/\//);
+    // Defect caught: more of either key than its public prefix printed.
+    expect(r.out).not.toContain('rotated456');
+    expect(r.out).not.toContain('inservice123');
+    // Defect caught: the operator left believing a live key is already in use,
+    // or told to deploy the wrong environment.
+    expect(r.out).toMatch(/deploy_to_aws\.sh --target production/);
+  });
+
+  it('writes nothing without the typed APPLY', () => {
+    // Defect caught: the key in service replaced with nobody confirming it.
+    const r = rotate(OLD_KEY, [NEW_KEY, 'yes']);
+    expect(r.status).toBe(1);
+    expect(r.stored).toBe(OLD_KEY);
+    expect(r.puts).toHaveLength(0);
+  });
+
+  it('refuses before asking for a key when none is stored yet, naming activation', () => {
+    // Defect caught: rotation used as a second way to store a first key, or
+    // the operator made to paste a key the run then cannot use.
+    const r = rotate('TODO-set-via-cli-after-apply', []);
+    expect(r.status).toBe(1);
+    expect(r.out).toMatch(/holds no Stripe API key yet, so there is nothing to rotate/);
+    expect(r.out).not.toMatch(/Stripe secret API key \(input hidden\)/);
+    expect(r.puts).toHaveLength(0);
+  });
+
+  it('refuses a key of the wrong shape before the confirmation, and writes nothing', () => {
+    // Defect caught: a publishable key, which authenticates no server call,
+    // installed as the server key.
+    const r = rotate(OLD_KEY, ['pk_test_publishable789']);
+    expect(r.status).toBe(1);
+    expect(r.out).toMatch(/Stripe server keys start with rk_live_ or rk_test_/);
+    expect(r.stored).toBe(OLD_KEY);
+    expect(r.puts).toHaveLength(0);
+  });
+
+  it('writes nothing when the pasted key is already the one in service', () => {
+    // Defect caught: a re-run after a rotation that landed rewriting the
+    // parameter and reporting a second rotation.
+    const r = rotate(OLD_KEY, [OLD_KEY]);
+    expect(r.status, r.out).toBe(0);
+    expect(r.out).toMatch(/already holds the pasted key/);
+    expect(r.puts).toHaveLength(0);
   });
 });

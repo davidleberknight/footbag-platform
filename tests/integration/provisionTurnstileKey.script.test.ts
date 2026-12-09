@@ -164,6 +164,9 @@ describe('provision-turnstile-key.sh — status', () => {
     expect(overSet.status).not.toBe(0);
     expect(overSet.stderr).toMatch(/already holds a real Turnstile secret key; this run never replaces a key that is set/);
     expect(overSet.stderr).toMatch(/Nothing was changed/);
+    // Defect caught: the refusal leaves the operator with no named route to
+    // replace a compromised key, so they reach for a hand-typed put.
+    expect(overSet.stderr).toMatch(/--target production rotate/);
     expect(overSet.stderr).not.toMatch(/no terminal to confirm on/);
     expect(calls()).not.toMatch(/put-parameter/);
     // Over the placeholder Terraform seeded there is nothing to lose, so the
@@ -265,7 +268,7 @@ describe('vendor-secret.sh — the value never reaches argv', () => {
         // interrupt path. Ending here leaves the sweep as the only explanation.
         "trap 'secret_file_sweep; exit 130' INT TERM",
         `VENDOR_SECRET_AWS_BIN=${JSON.stringify(join(workDir, 'aws-park'))}`,
-        `vendor_secret_put /footbag/turnstile alias/footbag ${JSON.stringify(value)}`,
+        `vendor_secret_put /footbag/turnstile alias/footbag ${JSON.stringify(value)} 0`,
       ].join('\n') + '\n',
       'utf-8',
     );
@@ -274,9 +277,16 @@ describe('vendor-secret.sh — the value never reaches argv', () => {
     // the signal is raised and the stub then exits: the handler fires with the
     // call still in flight from the function's point of view, which is where an
     // operator's Ctrl-C lands. No sleep: the deferral, not timing, orders it.
+    // The read before the write answers with the placeholder, so the run
+    // reaches the put with the value on disk; the park is on the put.
     writeFileSync(
       park,
-      ['#!/usr/bin/env bash', 'kill -INT "$PPID"', 'exit 130'].join('\n') + '\n',
+      [
+        '#!/usr/bin/env bash',
+        'if [[ "$1 $2" == "ssm get-parameter" ]]; then echo TODO-set-via-cli-after-apply; exit 0; fi',
+        'kill -INT "$PPID"',
+        'exit 130',
+      ].join('\n') + '\n',
     );
     chmodSync(park, 0o755);
 
@@ -334,6 +344,117 @@ describe('provision-turnstile-key.sh — the run sweeps what the library registe
     // The trap settles on an explicit zero, so a successful run stays successful.
     expect(res.status).toBe(0);
     expect(existsSync(registered)).toBe(false);
+  });
+});
+
+/**
+ * An aws stand-in holding one parameter's value in a file: get-parameter
+ * answers from it and put-parameter replaces it with the file the run passes,
+ * so the run's read-back sees what the write left, as Parameter Store would.
+ */
+function statefulAwsStub(initial: string): { bin: string; stored: () => string } {
+  const state = join(workDir, 'param-value');
+  writeFileSync(state, initial);
+  const bin = join(workDir, 'aws-stateful.sh');
+  writeFileSync(
+    bin,
+    [
+      '#!/usr/bin/env bash',
+      `echo "$*" >> "${join(workDir, 'calls.log')}"`,
+      `state=${JSON.stringify(state)}`,
+      'case "$2" in',
+      '  get-parameter) cat "$state"; echo ;;',
+      '  put-parameter)',
+      '    while [[ $# -gt 0 ]]; do',
+      '      if [[ "$1" == "--value" ]]; then cp "${2#file://}" "$state"; fi',
+      '      shift',
+      '    done',
+      '    ;;',
+      'esac',
+      'exit 0',
+    ].join('\n'),
+    'utf-8',
+  );
+  chmodSync(bin, 0o755);
+  return { bin, stored: () => readFileSync(state, 'utf-8') };
+}
+
+/**
+ * The rotate action: the only route that replaces a Turnstile key in service.
+ * Driven at a pseudo-terminal, typing the confirmation and the key as an
+ * operator would, and judged by what the stand-in parameter holds afterwards.
+ */
+describe.skipIf(!HAS_PTY_DRIVER)('provision-turnstile-key.sh — rotate', () => {
+  const OLD_KEY = 'old-turnstile-secret-in-service';
+  const NEW_KEY = 'new-turnstile-secret-from-dashboard';
+
+  function rotateAtTerminal(typed: string[]) {
+    const aws = statefulAwsStub(OLD_KEY);
+    const env = {
+      ...process.env,
+      ...NO_AWS_CREDENTIALS,
+      ...awsIdentityStubEnv(workDir),
+      VENDOR_SECRET_AWS_BIN: aws.bin,
+    };
+    const res = spawnAtTerminal(
+      ['bash', SCRIPT, '--target', 'production', '--profile', 'footbag-operator', 'rotate']
+        .map(shellWord)
+        .join(' '),
+      { env, typed: typed.map((a) => `${a}\n`).join('') },
+    );
+    return { status: res.status, out: `${res.stdout}${res.stderr}`.replace(/\r/g, ''), stored: aws.stored() };
+  }
+
+  // Defect caught: no route at all to replace a compromised key, or one that
+  // writes without proving the write landed.
+  it('replaces a key in service once APPLY is typed, and reads the new key back', () => {
+    const r = rotateAtTerminal(['APPLY', NEW_KEY, NEW_KEY]);
+    expect(r.status, r.out).toBe(0);
+    expect(r.stored).toBe(NEW_KEY);
+    expect(calls()).toMatch(/put-parameter .*--overwrite/);
+    // Defect caught: the key echoed onto the terminal or into the report.
+    expect(r.out).not.toContain(NEW_KEY);
+    // Defect caught: the operator left believing the service already runs on
+    // the new key, which it reads once per process.
+    expect(r.out).toMatch(/restart-host\.sh --target production/);
+  });
+
+  // Defect caught: a key in service replaced with nobody confirming it.
+  it('writes nothing without the typed APPLY', () => {
+    // The key is typed as well, so a run that ignored the answer would go on
+    // to write it rather than stop at an empty prompt.
+    const r = rotateAtTerminal(['yes', NEW_KEY, NEW_KEY]);
+    expect(r.status).toBe(1);
+    expect(r.stored).toBe(OLD_KEY);
+    expect(calls()).not.toMatch(/put-parameter/);
+  });
+
+  // Defect caught: rotation used as a second way to store a first key.
+  it('refuses when no key is set yet, naming store, and writes nothing', () => {
+    const r = run(['--target', 'production', 'rotate'], 'TODO-set-by-provision-script');
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/holds no real key yet \(placeholder\), so there is/);
+    expect(r.stderr).toMatch(/--target production store/);
+    expect(calls()).not.toMatch(/put-parameter/);
+  });
+
+  // Defect caught: a denied read taken as "nothing to rotate", sending the
+  // operator to store, or as "set", letting the write through blind.
+  it('refuses a parameter it cannot read, with AWS\'s reason', () => {
+    const r = run(['--target', 'production', 'rotate'], '__DENIED__');
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/could not be read, so whether it holds a key to rotate/);
+    expect(r.stderr).toMatch(/AccessDenied/);
+    expect(calls()).not.toMatch(/put-parameter/);
+  });
+
+  // Defect caught: a run with no terminal falls through to a prompt nothing
+  // can answer, or takes piped input as the confirmation.
+  it('refuses a set key with no terminal to confirm on, and writes nothing', () => {
+    const r = run(['--target', 'production', 'rotate'], OLD_KEY);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/needs a typed confirmation on a terminal/);
+    expect(calls()).not.toMatch(/put-parameter/);
   });
 });
 

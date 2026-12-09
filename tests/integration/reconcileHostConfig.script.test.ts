@@ -253,6 +253,30 @@ describe.skipIf(!requireToolInCI('sqlite3', '-version'))(
 
       const after = h.run(['--target', 'staging', '--status']);
       expect(after.stdout).toContain('every checked value matches its seeded default');
+      // Defect caught: a stand-in database used without a word, so a stubbed
+      // run reads like one against the host.
+      expect(status.stderr).toContain('NOTE: using a stand-in database file (FOOTBAG_HOST_DB_FILE)');
+    });
+
+    it('names the problem for --reason, --actor or --key given no value, and sends nothing', () => {
+      // Defect caught: a flag at the end of the line with no value ends the run
+      // on a bare shift, with no word of what was wrong.
+      for (const flag of ['--reason', '--actor', '--key']) {
+        const res = h.run(['--target', 'staging', '--apply', flag]);
+        expect(res.status, flag).toBe(1);
+        expect(res.stderr, flag).toContain(`${flag} requires a value`);
+        expect(res.stream, flag).toBeNull();
+      }
+    });
+
+    it('takes no flag that points it at another database file', () => {
+      // Defect caught: a production run aimed at a file other than the host's
+      // own database by a typed flag.
+      drift('2');
+      const res = h.run(['--target', 'staging', '--status', '--db-file', '/tmp/elsewhere.db']);
+      expect(res.status).toBe(1);
+      expect(res.stderr).toContain("unknown argument '--db-file'");
+      expect(res.stream).toBeNull();
     });
   },
 );

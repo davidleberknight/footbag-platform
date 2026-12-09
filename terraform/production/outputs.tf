@@ -130,7 +130,7 @@ output "cutover_notice_enabled" {
 
 output "archive_key_pair_id" {
   description = "CloudFront public key ID the application names as CloudFront-Key-Pair-Id when it signs archive cookies. Only Terraform knows this value."
-  value       = var.enable_archive ? aws_cloudfront_public_key.archive[0].id : null
+  value       = var.enable_archive ? aws_cloudfront_public_key.archive[local.archive_signing_key].id : null
 }
 
 output "archive_requires_signed_cookies" {

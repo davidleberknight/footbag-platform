@@ -163,7 +163,12 @@ if (( CHECK )); then
   elif [[ "$TARGET" == staging ]]; then
     cr_error "${TARGET}'s distribution ${DIST_ID} reaches '${LIVE_ORIGIN}', not ${WANT}. Correct it with: bash scripts/enable-cloudfront.sh --target staging"
   elif [[ "$WANT" == *.nip.io && "$(tfvar lightsail_origin_dns)" != "$WANT" ]]; then
-    cr_error "production's distribution ${DIST_ID} reaches '${LIVE_ORIGIN}', not ${WANT}, and the values file's lightsail_origin_dns ('$(tfvar lightsail_origin_dns)') names the old address too; no script in this tree rewrites production's origin line yet, and it is never edited by hand. Nothing was changed"
+    # No script rewrites production's origin line, and none is needed: the
+    # static address carries prevent_destroy and a rebuild re-attaches it, so
+    # the address the line names cannot change in ordinary operation. Every
+    # other drift above and below has its corrector named. Reaching here means
+    # someone replaced the address on purpose, which a person explains first.
+    cr_error "production's distribution ${DIST_ID} reaches '${LIVE_ORIGIN}', not ${WANT}, and the values file's lightsail_origin_dns ('$(tfvar lightsail_origin_dns)') names the old address too. Production's static address is protected from destruction and a rebuild keeps it, so it has moved only if someone lifted that protection in Terraform: find out who and why before changing anything. Nothing was changed"
   else
     cr_error "production's distribution ${DIST_ID} reaches '${LIVE_ORIGIN}', not ${WANT}, which the values file names. Apply it with: bash scripts/terraform-apply.sh --target production"
   fi

@@ -94,6 +94,80 @@ describe('ssm_secret_reads_back', () => {
   });
 });
 
+/**
+ * Drives vendor_secret_put against a stand-in parameter store held in one
+ * file. `stored` null means the read is refused with `denial`.
+ */
+function put(rotate: string, stored: string | null, denial = 'ParameterNotFound') {
+  const aws = join(dir, 'aws');
+  const storedFile = join(dir, 'stored');
+  if (stored !== null) writeFileSync(storedFile, stored);
+  writeFileSync(aws, [
+    '#!/usr/bin/env bash',
+    `echo "$*" >> ${JSON.stringify(join(dir, 'calls.log'))}`,
+    `f=${JSON.stringify(storedFile)}`,
+    'case "$1 $2" in',
+    '  "ssm get-parameter")',
+    `    [[ -e "$f" ]] || { echo "An error occurred (${denial}) when calling the GetParameter operation" >&2; exit 254; }`,
+    '    cat "$f"; echo; exit 0 ;;',
+    '  "ssm put-parameter")',
+    '    prev=""; src=""',
+    '    for a in "$@"; do [[ "$prev" == --value ]] && src="$a"; prev="$a"; done',
+    '    cp "${src#file://}" "$f"; exit 0 ;;',
+    'esac',
+    'exit 64',
+  ].join('\n') + '\n');
+  chmodSync(aws, 0o755);
+  const res = spawnSync('bash', ['-c', [
+    `source ${JSON.stringify(LIB)}`,
+    `VENDOR_SECRET_AWS_BIN=${JSON.stringify(aws)}`,
+    `if vendor_secret_put ${JSON.stringify(PARAM)} alias/footbag-staging "$NEWVAL" ${rotate} --profile fixture; then echo OK; else echo "FAILED: $VENDOR_SECRET_ERROR"; fi`,
+  ].join('\n')], {
+    encoding: 'utf8',
+    env: { ...process.env, ...NO_AWS_CREDENTIALS, NEWVAL: VALUE },
+    ...SPAWN_GUARD,
+  });
+  let calls = '';
+  try { calls = readFileSync(join(dir, 'calls.log'), 'utf8'); } catch { /* no call made */ }
+  let now: string | null = null;
+  try { now = readFileSync(storedFile, 'utf8').replace(/\n$/, ''); } catch { /* never stored */ }
+  return { out: `${res.stdout ?? ''}${res.stderr ?? ''}`, calls, now };
+}
+
+describe('vendor_secret_put never replaces a key that is set, except as a rotation', () => {
+  it('fills the Terraform placeholder without a rotation', () => {
+    // Defect caught: the guard reading the placeholder as a key in service, so
+    // no environment could ever be given its first vendor key.
+    const r = put('0', 'TODO-set-via-cli-after-apply');
+    expect(r.out).toContain('OK');
+    expect(r.now).toBe(VALUE);
+  });
+
+  it('refuses a key that is set when the caller is not rotating, writing nothing', () => {
+    // Defect caught: a re-run store silently replacing the key production's
+    // sign-in checks run on, with no way back to the old one.
+    const r = put('0', 'live-key-already-in-service');
+    expect(r.out).toContain(`FAILED: ${PARAM} already holds a real value and this write is not a rotation`);
+    expect(r.calls).not.toContain('put-parameter');
+    expect(r.now).toBe('live-key-already-in-service');
+  });
+
+  it('replaces a key that is set when the caller names a rotation', () => {
+    // Defect caught: the guard leaving no way at all to change a vendor key.
+    const r = put('1', 'live-key-already-in-service');
+    expect(r.out).toContain('OK');
+    expect(r.now).toBe(VALUE);
+  });
+
+  it('refuses when the parameter cannot be read, writing nothing', () => {
+    // Defect caught: a denied read taken as "nothing stored", letting the write
+    // replace a key the run could not see.
+    const r = put('0', null, 'AccessDeniedException');
+    expect(r.out).toContain('FAILED:');
+    expect(r.calls).not.toContain('put-parameter');
+  });
+});
+
 describe('every script that writes a secret reads it back after the put', () => {
   // Defect caught: a write reported "stored" on the put's exit status alone.
   // These two scripts' writes are not driven end to end by their own suites,

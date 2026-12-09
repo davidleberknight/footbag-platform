@@ -147,10 +147,13 @@ require_pinned_known_hosts() {
   # StrictHostKeyChecking=yes refuses an unknown host outright instead of
   # learning it. UserKnownHostsFile points at the pin alone, so the operator's
   # personal known_hosts, which is populated by ordinary trust-on-first-use,
-  # cannot vouch for a host the pin does not carry.
+  # cannot vouch for a host the pin does not carry. GlobalKnownHostsFile is
+  # emptied for the same reason: the workstation's system-wide file is written
+  # by whoever administers the machine, not read from the Lightsail API.
   FOOTBAG_SSH_PIN_OPTS=(
     -o "StrictHostKeyChecking=yes"
     -o "UserKnownHostsFile=${pin}"
+    -o "GlobalKnownHostsFile=/dev/null"
   )
   return 0
 }

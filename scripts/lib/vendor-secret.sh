@@ -88,13 +88,32 @@ vendor_secret_read() {
   return 0
 }
 
-# vendor_secret_put <parameter-name> <kms-alias> <value> [aws-args...]
+# vendor_secret_put <parameter-name> <kms-alias> <value> <rotate:0|1> [aws-args...]
 #
-# Writes, then proves the write by reading it back.
+# Writes, then proves the write by reading it back. A parameter that already
+# holds a real value is replaced only when the caller passes rotate as exactly
+# 1: a key in service is what the application runs on, and a store re-run must
+# never swap it out. A parameter it cannot read is refused rather than taken as
+# empty, so a denied read cannot let the write through.
 vendor_secret_put() {
-  local param="$1" alias="$2" value="$3"
-  shift 3
+  local param="$1" alias="$2" value="$3" rotate="$4"
+  shift 4
   VENDOR_SECRET_ERROR=""
+
+  vendor_secret_status "$param" "$@"
+  case "$VENDOR_SECRET_STATE" in
+    placeholder) ;;
+    set)
+      if [[ "$rotate" != "1" ]]; then
+        VENDOR_SECRET_ERROR="${param} already holds a real value and this write is not a rotation; nothing was written"
+        return 1
+      fi
+      ;;
+    *)
+      VENDOR_SECRET_ERROR="${param} could not be read before writing (${VENDOR_SECRET_STATE}: ${VENDOR_SECRET_STATUS_DETAIL##*$'\n'}); nothing was written"
+      return 1
+      ;;
+  esac
 
   # The value reaches the CLI through a file rather than through argv, because
   # `--value "$SECRET"` puts it where `ps` can read it for as long as the call

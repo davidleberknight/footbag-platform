@@ -54,11 +54,14 @@
 #   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/payments-pause.sh --target production --status
 #   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/payments-pause.sh --target production --pause  --reason "duplicate charges reported"
 #   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/payments-pause.sh --target production --resume --reason "fixed in 1a2b3c4"
-#   ... --pause --yes        skip the confirmation prompt (for a scripted incident response)
+#   ... --yes                staging only: skip the confirmation prompt, for
+#                            tests and drills; production asks every time
 #   ... --actor <member-id>  record who flipped it, so the platform's own
 #                            configuration history answers that question rather
 #                            than it falling back to host access logs
-#   ... --db-file <path>  test seam: the database file to read and write
+#
+# Test seam: FOOTBAG_HOST_DB_FILE names the database file to read and write in
+# place of the host's own, and the run says so on stderr.
 #
 # The host sudo password arrives on stdin, as with every other operator script
 # here, so nothing secret reaches an argument list on either machine.
@@ -77,6 +80,12 @@ REASON=""
 ACTOR=""
 ASSUME_YES="no"
 DB_FILE="${DB_FILE_DEFAULT}"
+# The test seam: a suite names its own database file. Said aloud, because a run
+# against a stand-in proves nothing about the host's own database.
+if [[ -n "${FOOTBAG_HOST_DB_FILE:-}" ]]; then
+  DB_FILE="$FOOTBAG_HOST_DB_FILE"
+  echo "NOTE: using a stand-in database file (FOOTBAG_HOST_DB_FILE): ${DB_FILE}" >&2
+fi
 
 die() { echo "payments-pause: $*" >&2; exit 1; }
 
@@ -94,9 +103,10 @@ while [[ $# -gt 0 ]]; do
     --status)  ACTION="status"; shift ;;
     --pause)   ACTION="pause";  shift ;;
     --resume)  ACTION="resume"; shift ;;
-    --reason)  REASON="${2:-}"; shift 2 ;;
-    --actor)   ACTOR="${2:-}"; shift 2 ;;
-    --db-file) DB_FILE="${2:-}"; shift 2 ;;
+    --reason)  [[ $# -ge 2 ]] || { echo "ERROR: --reason requires a value." >&2; exit 2; }
+               REASON="$2"; shift 2 ;;
+    --actor)   [[ $# -ge 2 ]] || { echo "ERROR: --actor requires a value." >&2; exit 2; }
+               ACTOR="$2"; shift 2 ;;
     --yes)     ASSUME_YES="yes"; shift ;;
     -h|--help) usage 0 ;;
     *) die "unknown argument '$1' (try --help)" ;;
@@ -106,9 +116,9 @@ done
 [[ -n "$ACTION" ]] || die "one of --status, --pause or --resume is required"
 [[ "$TARGET" == "production" || "$TARGET" == "staging" ]] \
   || die "--target must be production or staging (got '${TARGET}')"
-# A pause only stops something, so --yes may carry it; a resume restarts
-# production and asks at the terminal every time.
-if [[ "$ASSUME_YES" == "yes" && "$TARGET" == "production" && "$ACTION" == "resume" ]]; then
+# A production change is confirmed at the terminal every time, a pause as much
+# as a resume, so nothing unattended writes production. --yes is for staging.
+if [[ "$ASSUME_YES" == "yes" && "$TARGET" == "production" ]]; then
   echo "ERROR: --yes does not carry a production change; it asks at the terminal every time." >&2
   exit 2
 fi

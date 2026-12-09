@@ -30,12 +30,15 @@
 #                                   Neither is for a command whose output can carry
 #                                   a secret (a privileged ssh session): both keep
 #                                   its whole output on disk while the run lasts.
-#   cr_run_marked [--errors ERE] [--warnings ERE] <label> -- <cmd...>
+#   cr_run_marked [--errors ERE] [--warnings ERE] [--answers S[,S...]] <label> -- <cmd...>
 #   cr_tolerate_marked <label> -- <cmd...>
 #                                   the same two for such a command: stdout passed
 #                                   through untouched, stderr shown as it arrives,
 #                                   and only the marked lines (and any a grammar
-#                                   given matches) ever written down
+#                                   given matches) ever written down. --answers
+#                                   names exit statuses the command documents as
+#                                   answers rather than failures (a check's "not
+#                                   proved"), returned without an error
 #   cr_keep_marked <log>            a stdout filter keeping only the lines a half
 #                                   printed under a ---FOOTBAG-<NAME>--- marker
 #   cr_harvest [--errors ERE] [--warnings ERE] [--sentinels-only] <label> <log>
@@ -303,16 +306,20 @@ _cr_marked_exec() {
 # given here matches, are written down, read into this run's report and then
 # removed. A grammar reads both streams, line by line. A non-zero exit is an
 # error naming the status; the tool's last line is not kept, because it may be
-# anything the session printed. Returns the command's status. A child script on
+# anything the session printed. An exit status listed in --answers is one the
+# command documents as an answer (a check reporting "not proved" with 3), so it
+# is returned for the caller to branch on and recorded as nothing. Returns the
+# command's status. A child script on
 # this library reports into this run's report, as under cr_run. The lists live in
 # this shell, so redirect the command's stdout rather than wrapping the call in a
 # command substitution, whose subshell would keep them.
 cr_run_marked() {
-  local errs="" warns="" label rc log
+  local errs="" warns="" answers="" label rc log
   while [[ $# -gt 0 ]]; do
     case "$1" in
       --errors) errs="$2"; shift 2 ;;
       --warnings) warns="$2"; shift 2 ;;
+      --answers) answers=",$2,"; shift 2 ;;
       *) break ;;
     esac
   done
@@ -324,7 +331,7 @@ cr_run_marked() {
   rc="${rc:-0}"
   cr_harvest --sentinels-only --errors "$errs" --warnings "$warns" "$label" "$log"
   rm -f -- "$log" "${log}.rc"
-  if [[ "$rc" != 0 ]]; then
+  if [[ "$rc" != 0 && "$answers" != *",${rc},"* ]]; then
     cr_error "${label}: exit ${rc}; its own lines above say why"
   fi
   return "$rc"

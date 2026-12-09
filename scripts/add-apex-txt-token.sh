@@ -12,13 +12,15 @@
 # whole operation.
 #
 # What it does, in order:
-#   1. Reads the hosted zone id from Terraform's outputs, the apex TXT set
-#      from Route 53 itself, and the names and types the zone serves.
+#   1. Reads the hosted zone id from Terraform's outputs and the apex TXT set
+#      from Route 53 itself.
 #   2. Compares the strings Route 53 serves, other than SPF, with
 #      apex_txt_records in the values file.
 #   3. Plans production read-only, with no state lock, and stops before writing
 #      or asking anything when the tree holds a change that is not a Route 53
 #      record created or updated in place: the apply below would refuse it.
+#      Then lists every record set in the zone from Route 53, before anything
+#      is written: the baseline the run's own change is judged against.
 #   4. Shows the values-file change and writes it through the symlink, keeping
 #      a copy of what it replaced. Every token given goes in this one write. It
 #      asks nothing here: the run's one typed APPLY is the apply's, below.
@@ -30,16 +32,10 @@
 #      back as it was; when Route 53 has changed, or cannot be read, the file
 #      keeps the tokens and the closing report says so.
 #   6. Reads the apex TXT set back from Route 53 and passes only when every
-#      token is in it.
-#   7. Runs scripts/verify-zone-mirror.sh against the named capture of the
-#      legacy zone and the zone's first name server, with each apex string the
-#      values file lists excused as an addition, and each name the zone served
-#      before the run (listed from Route 53 in step 1, before anything is
-#      written) excused as served beyond the capture, and folds its verdict into
-#      the closing report: the whole zone must still answer what the capture
-#      holds, and the run must have added no name. Since the move the zone
-#      legitimately serves names the legacy zone never had, so the names it
-#      already served are reported, not judged.
+#      token is in it and it holds exactly what it held before plus the tokens.
+#   7. Lists every record set in the zone again and requires it to be identical
+#      to the baseline from step 3 in everything but the apex TXT set: the proof
+#      that this run added, removed or changed no other record.
 #
 # What it refuses to do:
 #   - Run against anything but production, the only tree that holds the zone.
@@ -58,26 +54,20 @@
 #     --token.
 #   - Remove or replace a token. Changing which providers are verified is a
 #     decision for a person reading their own plan.
-#   - Run before footbag.org is delegated to the Route 53 zone. Until then the
-#     zone must answer exactly what the legacy zone does, and the mirror check
-#     that releases the nameserver change reads an extra apex string as a
-#     difference; the provider's own Verify cannot succeed before it either.
-#   - Pick a capture for you. Which capture the mirror check compares against
-#     must not be inherited from ambient state.
+#   - Run while footbag.org is not delegated to the Route 53 zone: each
+#     provider's own Verify reads public DNS, which answers from the zone only
+#     once the registry delegates to it.
 #   - Touch the registrar or the delegation.
 #
-# A re-run with every token already published changes nothing, says so, and
-# runs the mirror check again. A re-run after a stop between the values-file
-# write and the apply finds the file holding the tokens beyond what Route 53
-# serves, and applies them.
+# A re-run with every token already published changes nothing and says so. A
+# re-run after a stop between the values-file write and the apply finds the
+# file holding the tokens beyond what Route 53 serves, and applies them.
 #
 # Usage:
 #   bash scripts/add-apex-txt-token.sh --target production \
-#        --capture <legacy zone capture> \
 #        --provider search-console --token "google-site-verification=<value>" \
 #        --provider postmaster --token "<the TXT value Postmaster Tools shows>"
 #   bash scripts/add-apex-txt-token.sh --target production \
-#        --capture <legacy zone capture> \
 #        --provider postmaster --token "<the TXT value Postmaster Tools shows>"
 #   bash scripts/add-apex-txt-token.sh --target production \
 #        --provider search-console --status
@@ -90,25 +80,22 @@
 #   --token     the whole TXT string the provider shows. One per --provider. A
 #               verification token is public, so it may be given on the command
 #               line.
-#   --capture   the RFC-format capture of the legacy zone the mirror check
-#               compares against, in the private checkout's zone-capture
-#               evidence. Required when adding tokens.
 #   --status    with one --provider search-console and no --token: read only.
 #               Passes when Route 53 serves a google-site-verification string
 #               at the apex and the values file lists exactly what the zone
 #               serves, which keeps Search Console's verification standing.
 #
-# Exits 0 when Route 53 serves every token in the apex TXT set and the mirror
-# check passes. 2 when an argument is refused; 1 when a precondition is
-# refused, a confirmation is declined, the apply does not complete, the
-# read-back does not find a token, or the mirror check fails.
+# Exits 0 when Route 53 serves every token in the apex TXT set and every other
+# record set is as it was. 2 when an argument is refused; 1 when a
+# precondition is refused, a confirmation is declined, the apply does not
+# complete, the read-back does not find a token, or the zone changed outside
+# the apex TXT set.
 #
 # Test seams (CI only; operators never set these), each announced on stderr:
 # ADD_APEX_TXT_AWS_BIN replaces the AWS CLI for the Route 53 reads,
 # ADD_APEX_TXT_DIG_BIN replaces dig for the delegation check,
-# ADD_APEX_TXT_TFVARS replaces the values file, ADD_APEX_TXT_APPLY_CMD
-# replaces scripts/terraform-apply.sh, and ADD_APEX_TXT_VERIFY_CMD replaces
-# scripts/verify-zone-mirror.sh. TF_OUTPUT_BIN replaces terraform for the
+# ADD_APEX_TXT_TFVARS replaces the values file, and ADD_APEX_TXT_APPLY_CMD
+# replaces scripts/terraform-apply.sh. TF_OUTPUT_BIN replaces terraform for the
 # output reads and the read-only plan.
 
 set -euo pipefail
@@ -116,12 +103,8 @@ set -euo pipefail
 TARGET=""
 PROVIDERS=()
 TOKENS=()
-CAPTURE=""
 STATUS=0
 
-# A capture named relative to where the operator stood still names that file
-# once the run moves to the repository root.
-CALLER_DIR="$(pwd)"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 # shellcheck source=lib/host-env-remote.sh
@@ -143,9 +126,8 @@ RESOLVER="8.8.8.8"
 AWS_BIN="${ADD_APEX_TXT_AWS_BIN:-aws}"
 DIG_BIN="${ADD_APEX_TXT_DIG_BIN:-dig}"
 APPLY_CMD="${ADD_APEX_TXT_APPLY_CMD:-$REPO_ROOT/scripts/terraform-apply.sh}"
-VERIFY_CMD="${ADD_APEX_TXT_VERIFY_CMD:-$REPO_ROOT/scripts/verify-zone-mirror.sh}"
 for seam in ADD_APEX_TXT_AWS_BIN ADD_APEX_TXT_DIG_BIN ADD_APEX_TXT_TFVARS ADD_APEX_TXT_APPLY_CMD \
-            ADD_APEX_TXT_VERIFY_CMD TF_OUTPUT_BIN; do
+            TF_OUTPUT_BIN; do
   if [[ -n "${!seam:-}" ]]; then
     echo "SYNTHETIC: ${seam}='${!seam}' -- this run proves nothing about the estate." >&2
   fi
@@ -163,7 +145,6 @@ while [[ $# -gt 0 ]]; do
     --target)   TARGET="${2:-}";      shift 2 || { cr_error "--target requires an argument"; exit 2; } ;;
     --provider) PROVIDERS+=("${2:-}"); shift 2 || { cr_error "--provider requires an argument"; exit 2; } ;;
     --token)    TOKENS+=("${2:-}");    shift 2 || { cr_error "--token requires an argument"; exit 2; } ;;
-    --capture)  CAPTURE="${2:-}";     shift 2 || { cr_error "--capture requires a path"; exit 2; } ;;
     --status)   STATUS=1; shift ;;
     --help|-h)  usage 0 ;;
     *) cr_error "unknown argument '$1'"; exit 2 ;;
@@ -197,7 +178,6 @@ if (( STATUS )); then
   # which carries Google's fixed prefix, can be told apart in the zone.
   (( ${#TOKENS[@]} == 0 )) || { cr_error "--status reads what the zone serves; it takes no --token."; exit 2; }
   [[ "${PROVIDERS[*]}" == search-console ]] || { cr_error "--status reads the Search Console token only: no other provider's token can be told apart in the zone."; exit 2; }
-  [[ -z "$CAPTURE" ]] || { cr_error "--status reads the apex TXT set only; it takes no --capture."; exit 2; }
 elif (( ${#TOKENS[@]} == 0 )); then
   cr_error "--token is required: the whole TXT string the provider shows."
   exit 2
@@ -239,14 +219,6 @@ for i in "${!TOKENS[@]}"; do
     exit 2
   fi
 done
-if [[ -z "$CAPTURE" ]]; then
-  cr_error "--capture is required: the capture of the legacy zone the mirror check compares the zone against."
-  exit 2
-fi
-[[ "$CAPTURE" == /* ]] || CAPTURE="${CALLER_DIR}/${CAPTURE}"
-if [[ ! -f "$CAPTURE" || ! -r "$CAPTURE" ]]; then
-  cr_die "the capture is not a readable file: $CAPTURE. Nothing has changed."
-fi
 fi
 
 # Every read below parses JSON. Without a parser they would read as empty, and an
@@ -293,8 +265,6 @@ fi
 # set it leaves is then refused below.
 ZONE_NS="$(ns_set "$(jq -r 'if type == "array" then .[] else empty end' <<< "$TF_OUTPUT_VALUE")")"
 [[ -n "$ZONE_NS" ]] || cr_die "Terraform reports no name servers for the $DOMAIN zone. Nothing has changed."
-# The server the mirror check asks, as Terraform lists it first.
-FIRST_NS="$(jq -r 'if type == "array" then (.[0] // "") else "" end' <<< "$TF_OUTPUT_VALUE")"
 
 # The world is delegated to the zone when a public resolver hands out exactly
 # the zone's own name servers. A failed query is never read as delegated.
@@ -305,9 +275,10 @@ if [[ "$(ns_set "$delegated_ns")" != "$ZONE_NS" ]]; then
   echo "  $RESOLVER names: $(ns_set "$delegated_ns" | paste -sd ' ' -)" >&2
   echo "  the zone's own:  $(paste -sd ' ' - <<< "$ZONE_NS")" >&2
   echo "" >&2
-  echo "       Until the nameserver move the zone must answer exactly what the legacy" >&2
-  echo "       zone does, and an extra apex string fails the mirror check that releases" >&2
-  echo "       the move. Run this once the delegation has converged and that check passed." >&2
+  echo "       Each provider's own check reads public DNS, which answers from the zone" >&2
+  echo "       only once the registry delegates to it. Run this once the delegation" >&2
+  echo "       has converged (bash scripts/verify-delegation.sh --target production" >&2
+  echo "       --expect route53)." >&2
   cr_die "REFUSING: $DOMAIN is not yet delegated to the Route 53 zone. Nothing has changed."
 fi
 echo "  $DOMAIN is delegated to the Route 53 zone ($RESOLVER agrees)."
@@ -382,45 +353,6 @@ if (( STATUS )); then
   cr_finish
 fi
 
-# The names the zone serves before this run changes anything. Since the move
-# the zone legitimately serves names the legacy zone never had (the preview,
-# archive and origin names and their certificate validation records), and a
-# capture of the legacy zone can never carry them. This run changes only the
-# apex text set, so what it must prove is that it added no name and broke no
-# captured one: the mirror check excuses exactly these and fails on any other.
-BASELINE_SERVED=""
-BASELINE_SERVED="$("$AWS_BIN" route53 list-resource-record-sets --hosted-zone-id "$ZONE_ID" \
-  --query 'ResourceRecordSets[].[Name,Type]' --output text)" \
-  || cr_die "could not list the record sets of $ZONE_ID (the CLI's own words are above). Nothing has changed."
-[[ -n "$BASELINE_SERVED" ]] \
-  || cr_die "Route 53 lists no record sets in $ZONE_ID, so there is no zone to add a token to. Nothing has changed."
-
-# mirror_check: the whole zone still answers what the legacy capture holds,
-# with each apex string the values file now lists excused as an addition, so a
-# token added here is not read as a difference while any other one still is,
-# and each name the zone served before this run excused as served beyond the
-# capture, so only a name this run added fails that direction.
-# It reads and never writes. Its findings reach this run's report by name.
-mirror_check() {
-  local allow=() s name rtype rc=0
-  while IFS= read -r s; do
-    [[ -n "$s" ]] && allow+=(--allow-apex-txt "$s")
-  done < <(top_strings "$LIST_NAME" < "$TFVARS_PATH")
-  while read -r name rtype; do
-    [[ -n "$name" && -n "$rtype" ]] && allow+=(--allow-served "$name $rtype")
-  done <<< "$BASELINE_SERVED"
-  echo ""
-  echo "-- The mirror check: every name against the capture --"
-  cr_run "verify-zone-mirror" -- bash "$VERIFY_CMD" --capture "$CAPTURE" \
-    --nameserver "$FIRST_NS" --zone-id "$ZONE_ID" "${allow[@]+"${allow[@]}"}" || rc=$?
-  if (( rc == 0 )); then
-    cr_proved "the zone answers what the capture $CAPTURE holds, the listed apex strings excused, and this run added no name"
-    cr_unproved "the names the zone served beyond the capture before this run: excused here, not judged"
-  else
-    cr_unproved "that the zone answers what the capture holds (the mirror check failed; its findings are listed above)"
-  fi
-}
-
 # The tokens this run publishes, and the set the zone and the file must reach.
 TOKEN_LIST="$(printf '%s\n' "${TOKENS[@]}")"
 WANT_SET="$(as_set "$(printf '%s\n%s\n' "$LIVE_OTHER" "$TOKEN_LIST")")"
@@ -429,7 +361,6 @@ if [[ "$LIVE_SET" == "$WANT_SET" && "$FILE_SET" == "$WANT_SET" ]]; then
   echo "Route 53 already serves every token given and the values file lists each; nothing to do."
   cr_proved "Route 53 serves the tokens in the $DOMAIN apex TXT set"
   cr_unproved "that ${PROVIDERS[*]} verified them (each provider's own check reads public DNS)"
-  mirror_check
   cr_finish
 fi
 
@@ -475,6 +406,58 @@ if [[ -n "$RECORDS_PLAN_RECORD_OTHER" ]]; then
 fi
 echo "  Nothing but DNS record edits is pending."
 echo ""
+
+# zone_rest: every record set in the zone except the apex TXT set, one per
+# line in a fixed order with its keys sorted, as Route 53 lists them (the CLI
+# follows every page). This run changes the apex TXT set only, so this listing
+# taken before anything is written must read back identical after the apply:
+# that is the proof it added, removed or changed no other record. Fails, with
+# the CLI's or jq's own words on stderr, when Route 53 cannot be read.
+zone_rest() {
+  local answer
+  answer="$("$AWS_BIN" route53 list-resource-record-sets --hosted-zone-id "$ZONE_ID" --output json)" \
+    || return 1
+  printf '%s' "$answer" | jq -c -S --arg apex "${DOMAIN}." '
+    [.ResourceRecordSets[] | select((.Name == $apex and .Type == "TXT") | not)]
+    | sort_by(.Name, .Type, (.SetIdentifier // ""))
+    | .[]'
+}
+BEFORE_REST=""
+BEFORE_REST="$(zone_rest)" \
+  || cr_die "could not list the record sets of $ZONE_ID (the CLI's own words are above). Nothing has changed."
+[[ -n "$BEFORE_REST" ]] \
+  || cr_die "Route 53 lists no record set in $ZONE_ID besides the apex TXT set, so there is no zone to add a token to. Nothing has changed."
+
+# zone_unchanged_check: the apex TXT set holds exactly what it held before plus
+# the tokens, and every other record set reads back as it did before the write.
+# It reads and never writes; each difference reaches this run's report.
+zone_unchanged_check() {
+  local after_rest="" want_all
+  want_all="$(as_set "$(printf '%s\n%s\n' "$LIVE" "$TOKEN_LIST")")"
+  echo ""
+  echo "-- The rest of the zone: unchanged by this run --"
+  if [[ "$(as_set "$AFTER")" == "$want_all" ]]; then
+    cr_proved "the $DOMAIN apex TXT set holds what it held before this run, plus the tokens, and nothing else"
+  else
+    echo "  apex TXT strings expected: $(paste -sd ' ' - <<< "$want_all")" >&2
+    echo "  apex TXT strings served:   $(as_set "$AFTER" | paste -sd ' ' -)" >&2
+    cr_error "the $DOMAIN apex TXT set does not hold exactly what it held before this run plus the tokens"
+  fi
+  if ! after_rest="$(zone_rest)"; then
+    cr_error "could not list the record sets of $ZONE_ID after the apply (the CLI's own words are above)."
+    cr_unproved "that this run changed no record set but the apex TXT set; re-run the same command to read the zone again"
+    return 0
+  fi
+  if [[ "$after_rest" == "$BEFORE_REST" ]]; then
+    echo "  Every other record set reads back as it did before the write."
+    cr_proved "every record set in $ZONE_ID other than the apex TXT set is unchanged by this run"
+  else
+    echo "  Record sets other than the apex TXT set, before (-) and after (+) the apply:" >&2
+    diff -u <(printf '%s\n' "$BEFORE_REST") <(printf '%s\n' "$after_rest") | tail -n +3 | sed 's/^/    /' >&2 \
+      || [[ $? == 1 ]]
+    cr_error "the zone changed outside the apex TXT set while this run applied; read the record sets listed above"
+  fi
+}
 
 VALUES_TMP=""
 VALUES_BACKUP=""
@@ -583,7 +566,7 @@ if (( served_all )); then
   fi
   cr_proved "Route 53 serves the tokens in the $DOMAIN apex TXT set"
   cr_unproved "that ${PROVIDERS[*]} verified them (each provider's own check reads public DNS)"
-  mirror_check
+  zone_unchanged_check
   cr_finish
 fi
 

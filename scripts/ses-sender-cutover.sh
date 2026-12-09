@@ -260,13 +260,15 @@ outbox() {
   # $1 is --pause, --resume or --status. The credential this run read is handed
   # on, because a single stdin cannot serve two readers. Both of the lever's
   # streams are kept, so a failure leaves its own last line in OUTBOX_SAID for
-  # the closing report.
+  # the closing report. A pause or resume is confirmed by the lever itself at
+  # the operator's terminal: it prompts on the terminal device, not on the
+  # output captured here, and it takes no --yes on production.
   local action="$1" out rc=0
   if [[ "$action" == "--status" ]]; then
     out="$(printf '%s\n' "$SUDO_PASS" | bash "$PAUSE_CMD" --target "$TARGET" --status 2>&1)" || rc=$?
   else
     out="$(printf '%s\n' "$SUDO_PASS" | bash "$PAUSE_CMD" --target "$TARGET" "$action" \
-      --reason "SES sender cutover to ${CANONICAL_SENDER}" --yes 2>&1)" || rc=$?
+      --reason "SES sender cutover to ${CANONICAL_SENDER}" 2>&1)" || rc=$?
   fi
   printf '%s\n' "$out" | sed 's/^/  /'
   if (( rc != 0 )); then

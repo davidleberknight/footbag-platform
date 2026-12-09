@@ -220,7 +220,7 @@ describe('enable-cloudfront.sh', () => {
     it.each([
       ['staging, asking a static address the host no longer holds', 'staging', ON_STAGING, '198.51.100.7.nip.io', /reaches '198\.51\.100\.7\.nip\.io', not 203\.0\.113\.20\.nip\.io\. Correct it with: bash scripts\/enable-cloudfront\.sh --target staging/],
       ['production, its values file naming the right address but not applied', 'production', ON_PRODUCTION(false), '198.51.100.7.nip.io', /not 203\.0\.113\.20\.nip\.io, which the values file names\. Apply it with: bash scripts\/terraform-apply\.sh --target production/],
-      ['production, its values file naming the old address too', 'production', ON_PRODUCTION(false, '198.51.100.7.nip.io'), '198.51.100.7.nip.io', /names the old address too; no script in this tree rewrites production's origin line yet/],
+      ['production, its values file naming the old address too', 'production', ON_PRODUCTION(false, '198.51.100.7.nip.io'), '198.51.100.7.nip.io', /names the old address too\. Production's static address is protected from destruction and a rebuild keeps it, so it has moved only if someone lifted that protection in Terraform/],
       ['production https-only, still asking the nip.io name', 'production', ON_PRODUCTION(true), '203.0.113.20.nip.io', /reaches '203\.0\.113\.20\.nip\.io', not origin\.footbag\.org/],
     ])('fails on %s, changing nothing', (_label, target, values, live, message) => {
       // Defect caught: a restore or fresh instance that moved the static

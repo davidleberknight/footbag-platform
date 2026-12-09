@@ -407,6 +407,35 @@ if [[ -n "$KEYS_FILE" ]]; then
     confirm_from_tty "Type APPLY to continue: " "APPLY" || cr_die "Aborted: nothing was installed."
   fi
   confirm_host
+  # A keys file never replaces a key the host is still using: that is a
+  # rotation, whose own path keeps the old key working until the new one is
+  # proved and then retires it. A host holding no key, the same key, or a key
+  # IAM has already deactivated is a reinstall and goes ahead. Every read here
+  # fails closed.
+  if (( ROTATE == 0 )); then
+    # shellcheck source=internal/bootstrap-host-rebuild-keys.sh
+    source "${SCRIPT_DIR}/internal/bootstrap-host-rebuild-keys.sh"
+    host_key_id_read "$SSH_ALIAS" /root/.aws/credentials "$SOURCE_PROFILE_USER" || exit 1
+    if [[ -n "$HOST_KEY_ID" && "$HOST_KEY_ID" != "$AKID" ]]; then
+      held_status="$("$IAM_KEY_AWS_BIN" iam list-access-keys --user-name "$SOURCE_PROFILE_USER" \
+        ${IAM_KEY_AWS_ARGS[@]+"${IAM_KEY_AWS_ARGS[@]}"} \
+        --query "AccessKeyMetadata[?AccessKeyId=='${HOST_KEY_ID}'].Status" --output text)" \
+        || cr_die "cannot read the access keys of ${SOURCE_PROFILE_USER}, so whether the host's key ${HOST_KEY_ID} is still in service is unknown; nothing was installed"
+      if [[ "$held_status" == "Active" ]]; then
+        _cred="<operator credential file>"
+        operator_credential_select "$SSH_ALIAS" "$TARGET" 2>/dev/null \
+          && _cred="$OPERATOR_CREDENTIAL_DISPLAY"
+        echo "REFUSING: this host holds the access key ${HOST_KEY_ID}, still active on ${SOURCE_PROFILE_USER}," >&2
+        echo "          and ${KEYS_FILE} holds a different key (${AKID}). Installing it would replace a" >&2
+        echo "          key in service; replacing one is a rotation:" >&2
+        echo "            < ${_cred} bash scripts/install-host-credentials.sh --target ${TARGET} --rotate" >&2
+        echo "          then, once the host is seen working on the new key:" >&2
+        echo "            < ${_cred} bash scripts/install-host-credentials.sh --target ${TARGET} --retire ${HOST_KEY_ID}" >&2
+        echo "          Nothing was installed." >&2
+        exit 1
+      fi
+    fi
+  fi
 else
   confirm_host
   # A bare install onto a host holding none of the user's keys, while the user

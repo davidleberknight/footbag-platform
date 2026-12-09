@@ -94,7 +94,7 @@ const list = (xs: string[]) => `[${xs.map((x) => `"${x}"`).join(', ')}]`;
 
 /**
  * A values file in the production file's shape, written by hand: the legacy
- * ifpa routing over several lines as the zone capture was transcribed, every
+ * ifpa routing over several lines as the production file carries it, every
  * other entry on one line, and the Workspace maps the my and g moves filled.
  */
 function values(v: Values = {}): string {

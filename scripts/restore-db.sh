@@ -807,24 +807,11 @@ if (( DRILL )); then
   echo "  snapshot: s3://${BUCKET}/${SNAPSHOT_KEY}"
   echo ""
 else
-HOST_ENV_FILE="$(mktemp)"
-# The copy holds the host's whole env file, secrets included, so it is shredded,
-# and deleted anyway when the shred fails.
-shred_host_env_copy() {
-  [[ -e "$HOST_ENV_FILE" ]] || return 0
-  if ! shred -u -- "$HOST_ENV_FILE"; then
-    cr_warn "could not shred the copy of the host env file ${HOST_ENV_FILE}; it was deleted without overwriting"
-    rm -f -- "$HOST_ENV_FILE"
-  fi
-}
-cr_cleanup shred_host_env_copy
-host_env_fetch "$SSH_ALIAS" "$HOST_ENV_FILE" || die "could not read the env file on ${SSH_ALIAS}"
-
-# A key the env file does not carry reads as unset: grep keeping no line exits
-# 1, which under pipefail would otherwise end the run here without a word.
-host_value() { { grep -E "^$1=" "$HOST_ENV_FILE" || [[ $? == 1 ]]; } | tail -1 | cut -d= -f2-; }
-SES_ADAPTER_ON_HOST="$(host_value SES_ADAPTER)"
-PAYMENT_ADAPTER_ON_HOST="$(host_value PAYMENT_ADAPTER)"
+# The host's answer to which environment it is also carries its two adapter
+# settings, read on the host, so the env file and its secrets never leave it.
+# A key the file does not carry reads as unset.
+SES_ADAPTER_ON_HOST="${HOST_SES_ADAPTER:-}"
+PAYMENT_ADAPTER_ON_HOST="${HOST_PAYMENT_ADAPTER:-}"
 
 # The refusal that matters most, and the one with no second chance. A restored
 # database carries the outbox and every member's address; a worker draining it

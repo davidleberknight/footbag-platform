@@ -393,7 +393,7 @@ resource "aws_route53_record" "ses_mail_from_spf" {
 # land inside the mail-cutover window, which is the worst place to discover it.
 
 variable "legacy_apex_spf" {
-  description = "Apex SPF string the previous mail host published, read from the fresh zone snapshot and carried through the zone-move window so outbound authorisation is unchanged until email day. Set in tfvars while enable_legacy_mirror_records is on."
+  description = "Apex SPF string the previous mail host published, carried from the legacy zone at the zone move and through the zone-move window so outbound authorisation is unchanged until email day. Set in tfvars while enable_legacy_mirror_records is on."
   type        = string
   default     = ""
 }
@@ -419,12 +419,12 @@ resource "aws_route53_record" "spf" {
 
     precondition {
       condition     = var.ses_enable_mail_records || var.legacy_apex_spf != ""
-      error_message = "legacy_apex_spf must be set from the fresh zone snapshot while the previous host still sends for the domain, or its senders lose SPF authorisation the moment delegation moves to Route 53."
+      error_message = "legacy_apex_spf must be set to the legacy zone's apex SPF string while the previous host still sends for the domain, or its senders lose SPF authorisation the moment delegation moves to Route 53."
     }
 
     precondition {
       condition     = length(var.apex_txt_records) > 0
-      error_message = "apex_txt_records must list every apex TXT string other than the SPF record this file builds, read from the fresh zone snapshot. An empty list destroys the provider domain-verification tokens that share the apex TXT record set."
+      error_message = "apex_txt_records must list every apex TXT string other than the SPF record this file builds, read from the live zone. An empty list destroys the provider domain-verification tokens that share the apex TXT record set."
     }
   }
 }
@@ -444,7 +444,7 @@ resource "aws_route53_record" "spf" {
 # records move, since allow_overwrite stays at its default.
 
 variable "legacy_dmarc_txt" {
-  description = "The reporting-policy string the legacy zone publishes at _dmarc, read from the fresh zone snapshot by scripts/write-zone-mirror-values.sh and carried through the zone-move window. Empty while the legacy zone publishes none, which is the case in the 2026-11-23 snapshot."
+  description = "The reporting-policy string mirrored at _dmarc, carried through the zone-move window. Empty when the mirrored zone publishes none."
   type        = string
   default     = ""
 }
@@ -481,7 +481,7 @@ resource "aws_route53_record" "dmarc" {
 # mail when its operator powers it down.
 
 variable "legacy_mx_records" {
-  description = "MX set the legacy mail host answers with, read from the fresh zone snapshot and carried through the zone-move window so inbound mail is unchanged until email day. Set in tfvars while enable_legacy_mirror_records is on."
+  description = "MX set the legacy mail host answers with, carried from the legacy zone at the zone move and through the zone-move window so inbound mail is unchanged until email day. Set in tfvars while enable_legacy_mirror_records is on."
   type        = list(string)
   default     = []
 }
@@ -490,18 +490,22 @@ variable "legacy_mx_records" {
 # from the zone move, the Google MX from email day. Declaring only the second
 # would collide with the mirrored legacy record on the day inbound moves, since
 # allow_overwrite stays at its default.
+# The short TTL lets resolvers see the mail-day switch to Google, and a revert,
+# within a minute, so the outside mail tests after the switch wait a minute
+# rather than an hour. It is applied well before mail day, so no resolver still
+# holds an hour-long copy when the records change.
 resource "aws_route53_record" "mx" {
   count   = var.ses_enable_mail_records || var.enable_legacy_mirror_records ? 1 : 0
   zone_id = local.zone_id
   name    = var.domain_name
   type    = "MX"
-  ttl     = 3600
+  ttl     = 60
   records = var.ses_enable_mail_records ? ["1 smtp.google.com"] : var.legacy_mx_records
 
   lifecycle {
     precondition {
       condition     = var.ses_enable_mail_records || length(var.legacy_mx_records) > 0
-      error_message = "legacy_mx_records must be set from the fresh zone snapshot while the legacy host still receives mail, or inbound mail stops the moment delegation moves to Route 53."
+      error_message = "legacy_mx_records must be set to the legacy zone's apex MX set while the legacy host still receives mail, or inbound mail stops the moment delegation moves to Route 53."
     }
 
     # The mail apply replaces the apex sender policy, after which mail sent from

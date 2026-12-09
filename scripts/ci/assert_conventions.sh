@@ -2714,6 +2714,11 @@ delegate "every package, library, runtime and image pinned exactly" check_versio
 # can run it against a stand-in tree.
 delegate "every tool version has one home, the version list" check_tool_versions_single_home.sh
 
+# Rule: each pin in ops/tool-versions.env agrees with itself: its download
+# address names its version, its digest is well formed, and its image tag is its
+# version. Delegated so its own suite can run it against a stand-in tree.
+delegate "every tool pin's address, digest and image agree with its version" check_tool_pins_consistent.sh
+
 # Rule: every static import of a production-stripped subtree has a no-op stub in
 # the web image.
 # Reason: the production web image deletes dist/testkit and dist/dev-bootstrap,

@@ -6,28 +6,28 @@
 #
 # WHY THIS EXISTS.
 #
-# The diagnostics themselves have always been a script. Getting them onto the
-# host was not: the runbook handed an operator an `scp` and then an `ssh`, with a
-# note telling them to upload it every time rather than reuse a copy sitting in
-# the home directory, because the deploy ships only the scripts the host itself
-# invokes and any other copy is as old as the last hand upload.
+# The deploy ships only the scripts the host itself invokes, so any copy of the
+# diagnostics on a host is as old as whoever last put it there, and a hand-typed
+# ssh carries none of the host-key pinning the scripts pass on their own command
+# line. This script sends the diagnostics from this checkout on every run, over a
+# pinned connection, so the answer comes from the current script and from the
+# host that was meant.
 #
-# That is two defects in one step. A remembered instruction is one an operator
-# skips under pressure, and then reads a stale host's answer as the current one.
-# And a hand-typed ssh carries none of the host-key pinning the scripts pass on
-# their own command line, so the one command somebody ran to check the state of a
-# host was the single connection on the whole path with nothing verifying which
-# host had answered.
+# One ssh session carries one stream into `sudo -k -S -p '' bash -s`: the sudo
+# password as line one, then scripts/lib/closing-report-remote.sh, then
+# scripts/staging_diagnostics.sh. Nothing is written to the host, so there is no
+# copy to go stale and nothing to remove afterwards.
 #
-# So the upload is unconditional and the connection is pinned, and neither is
-# something a person has to remember.
+# Every problem the diagnostics meet on the host is a marked line, listed in this
+# script's closing report; a run nested in another script on that library is
+# listed in the caller's report instead. The exit is the diagnostic's own: 0 with
+# no error, 3 when a check answers "not proved" (closed as NOT PROVED, not as a
+# failure), and otherwise non-zero with the reason in the report.
 #
 # WHAT IT REFUSES TO DO.
 #
 #   - Connect without the pinned host-key file. Same refusal as the deploy, for
 #     the same reason: the sudo password goes out as line one of the stream.
-#   - Leave the uploaded copy behind. It is removed on every path out, including
-#     an interrupt, so the next run cannot read an old one.
 #   - Take the sudo password from anywhere but the operator credential file that
 #     every other script on this path reads.
 #
@@ -62,8 +62,8 @@ usage() {
   cat <<'EOF'
 Usage: bash scripts/host-diagnostics.sh --target <staging|production> [subcommand [args...]]
 
-Uploads the diagnostics script to the host over the pinned connection, runs it
-there, brings the output back, and removes the uploaded copy.
+Streams the diagnostics script to the host over the pinned connection, runs it
+there as root and brings the output back. Nothing is written to the host.
 
   --target <env>   staging or production. Required; never defaulted.
 
@@ -87,16 +87,19 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+# After the flags, so --help prints usage alone.
+# shellcheck source=lib/closing-report.sh
+source "${SCRIPT_DIR}/lib/closing-report.sh"
+REPORT_LIB="${SCRIPT_DIR}/lib/closing-report-remote.sh"
+
 # The shared refusal rather than another copy of it, so an operator meets the
 # same words here as in every other script that names an environment.
 require_target "$TARGET" staging production || exit 2
 
 ALIAS="footbag-${TARGET}"
 
-[[ -r "$DIAGNOSTICS" ]] || {
-  echo "ERROR: cannot read ${DIAGNOSTICS}" >&2
-  exit 1
-}
+[[ -r "$DIAGNOSTICS" ]] || cr_die "cannot read ${DIAGNOSTICS}"
+[[ -r "$REPORT_LIB" ]] || cr_die "cannot read ${REPORT_LIB}"
 
 # The shared rule rather than another copy of it. The diagnostics use sudo on the
 # host, so they need the sudo password of whatever account the alias connects as,
@@ -113,35 +116,52 @@ SSH_OPTS=("${FOOTBAG_SSH_PIN_OPTS[@]}" -o "ConnectTimeout=10")
 SUDO_PASS=""
 IFS= read -r SUDO_PASS < "$CRED_FILE" || SUDO_PASS=""
 if [[ -z "$SUDO_PASS" ]]; then
-  echo "ERROR: the first line of ${CRED_FILE} is empty; expected the host sudo password." >&2
-  exit 1
+  cr_die "the first line of ${CRED_FILE} is empty; expected the host sudo password."
 fi
 require_host_is "$ALIAS" "$TARGET" || exit 1
 
-# Nothing is uploaded, and that is the point: the body is streamed into one root
-# shell, which is the wire pattern every privileged step in this tree uses. There
-# is no file on the host, so there is no staging path to choose, no copy for two
-# operators to collide over, and no cleanup for a crash or an interrupt to skip.
-# The "upload it each time rather than reusing an old copy" instruction the
-# runbook carried simply stops being a thing anybody can get wrong.
+# Nothing is uploaded: the body is streamed into one root shell, which is the
+# wire pattern every privileged step in this tree uses. There is no file on the
+# host, so there is no staging path to choose, no copy for two operators to
+# collide over, and no cleanup for a crash or an interrupt to skip.
 #
 # The whole script runs AS ROOT, under one `sudo -k -S -p ""`, rather than each of
-# its own `sudo` calls being answered separately. Those calls expect an
-# interactive terminal, which a one-shot ssh does not allocate, and that is
-# exactly why the runbook told an operator to log in and run it by hand. Run as
-# root, each one is a no-op that succeeds, and the password crosses once as line
-# one of the stream rather than being cached on the host for a later command to
-# inherit. `-k` ignores any cached timestamp so the host consumes precisely the
-# line supplied.
+# its own `sudo` calls being answered separately: those calls would need a
+# terminal, which a one-shot ssh does not allocate. Run as root, each one is a
+# no-op that succeeds, and the password crosses once as line one of the stream
+# rather than being cached on the host for a later command to inherit. `-k`
+# ignores any cached timestamp so the host consumes precisely the line supplied.
 DIAG_ARGS=""
 if (( $# > 0 )); then
   DIAG_ARGS="$(printf ' %q' "$@")"
 fi
 
-DIAG_STATUS=0
-{
-  printf '%s\n' "$SUDO_PASS"
-  cat "$DIAGNOSTICS"
-} | ssh "${SSH_OPTS[@]}" "$ALIAS" "sudo -k -S -p '' bash -s --${DIAG_ARGS}" || DIAG_STATUS=$?
+# The reporting functions go ahead of the body, so the diagnostics find them
+# already defined and mark every problem they meet for this report.
+send_session() {
+  {
+    printf '%s\n' "$SUDO_PASS"
+    cat "$REPORT_LIB" "$DIAGNOSTICS"
+  } | ssh "${SSH_OPTS[@]}" "$ALIAS" "sudo -k -S -p '' bash -s --${DIAG_ARGS}"
+}
 
-exit "$DIAG_STATUS"
+# Marked, never cr_run: a privileged session's output is not kept on disk. Exit 3
+# is a check's "not proved", an answer and not a failure.
+DIAG_STATUS=0
+cr_run_marked --answers 3 "diagnostics on ${ALIAS}" -- send_session || DIAG_STATUS=$?
+
+case "$DIAG_STATUS" in
+  0)
+    cr_proved "the diagnostics ran to the end on ${ALIAS}"
+    cr_finish
+    ;;
+  3)
+    cr_unproved "a check on ${ALIAS} answered not proved; its lines above say which"
+    cr_finish_with 3 "NOT PROVED"
+    ;;
+  *)
+    # Already listed by cr_run_marked; the exit stays the diagnostic's own, so
+    # a caller can still tell an unreachable host (ssh's 255) from a failed check.
+    cr_finish_with "$DIAG_STATUS" FAILED
+    ;;
+esac

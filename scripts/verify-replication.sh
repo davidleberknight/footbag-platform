@@ -128,8 +128,19 @@ if [[ -z "${VERIFY_REPLICATION_AWS_BIN:-}" ]]; then
   aws_profile_ensure || exit 1
 fi
 
+# Each tool call's stderr lands here, so a read that fails is reported with the
+# tool's own last line. Without it an AccessDenied or a throttle reads as the
+# condition being checked (no rule, no object, no copy), which sends an
+# operator after the wrong cause.
+AWS_ERR="$(mktemp)"
+INV_DIR=""
+trap 'rm -f "$AWS_ERR"; [[ -z "$INV_DIR" ]] || rm -rf "$INV_DIR"' EXIT
+trap "trap '' HUP INT TERM; exit 130" INT
+trap "trap '' HUP INT TERM; exit 143" TERM
+aws_reason() { tail -n 1 "$AWS_ERR" 2>/dev/null || true; }
+
 tf_output() {
-  "$TF_BIN" -chdir="terraform/${TARGET}" output -raw "$1" </dev/null 2>/dev/null
+  "$TF_BIN" -chdir="terraform/${TARGET}" output -raw "$1" </dev/null 2>"$AWS_ERR"
 }
 
 # Source bucket, prefix, whether the copy must carry an Object Lock, and the
@@ -143,13 +154,13 @@ tf_output() {
 # a lock that is configured but not applied protects nothing. The routine copy
 # goes to its own unlocked bucket, which keeps two days.
 declare -a CHECKS=()
-MEDIA_BUCKET="$(tf_output media_bucket_name)" || die "could not read terraform/${TARGET} output media_bucket_name"
+MEDIA_BUCKET="$(tf_output media_bucket_name)" || die "could not read terraform/${TARGET} output media_bucket_name: $(aws_reason)"
 CHECKS+=("${MEDIA_BUCKET}|||")
-SNAP_BUCKET="$(tf_output snapshots_bucket_name)" || die "could not read terraform/${TARGET} output snapshots_bucket_name"
-ROUTINE_DR_BUCKET="$(tf_output routine_dr_bucket_name)" || die "could not read terraform/${TARGET} output routine_dr_bucket_name"
+SNAP_BUCKET="$(tf_output snapshots_bucket_name)" || die "could not read terraform/${TARGET} output snapshots_bucket_name: $(aws_reason)"
+ROUTINE_DR_BUCKET="$(tf_output routine_dr_bucket_name)" || die "could not read terraform/${TARGET} output routine_dr_bucket_name: $(aws_reason)"
 declare -a MARKER_BUCKETS=("$SNAP_BUCKET")
 if [[ "$TARGET" == "production" ]]; then
-  SNAP_DR_BUCKET="$(tf_output dr_bucket_name)" || die "could not read terraform/${TARGET} output dr_bucket_name"
+  SNAP_DR_BUCKET="$(tf_output dr_bucket_name)" || die "could not read terraform/${TARGET} output dr_bucket_name: $(aws_reason)"
   CHECKS+=("${SNAP_BUCKET}|hourly/|locked|${SNAP_DR_BUCKET}" "${SNAP_BUCKET}|daily/|locked|${SNAP_DR_BUCKET}")
   MARKER_BUCKETS+=("$SNAP_DR_BUCKET")
 fi
@@ -167,8 +178,8 @@ MIN_LOCK_DAYS=60
 # whole set tells the two apart: a failed read refuses, an absent name is the
 # stack off. JSON also keeps an empty string distinct from absent.
 skipped=""
-all_outputs="$("$TF_BIN" -chdir="terraform/${TARGET}" output -json </dev/null 2>/dev/null)" \
-  || die "could not read terraform/${TARGET} outputs"
+all_outputs="$("$TF_BIN" -chdir="terraform/${TARGET}" output -json </dev/null 2>"$AWS_ERR")" \
+  || die "could not read terraform/${TARGET} outputs: $(aws_reason)"
 archive_json="$(jq -c 'if type == "object" then (.archive_bucket_name.value // null) else error("not an object") end' \
   <<<"$all_outputs" 2>/dev/null)" \
   || die "terraform/${TARGET} outputs are not a JSON object of outputs"
@@ -202,9 +213,12 @@ for check in "${CHECKS[@]}"; do
   # filter names this prefix; a whole-bucket source has its one rule.
   rule_query="ReplicationConfiguration.Rules[?Status=='Enabled']"
   [[ -n "$prefix" ]] && rule_query="ReplicationConfiguration.Rules[?Status=='Enabled' && Filter.Prefix=='${prefix}']"
-  dest_arn="$("$AWS_BIN" s3api get-bucket-replication --bucket "$src" \
-    --query "${rule_query} | [0].Destination.Bucket" \
-    --output text </dev/null 2>/dev/null)" || dest_arn=""
+  if ! dest_arn="$("$AWS_BIN" s3api get-bucket-replication --bucket "$src" \
+      --query "${rule_query} | [0].Destination.Bucket" \
+      --output text </dev/null 2>"$AWS_ERR")"; then
+    fail "the replication configuration of ${src} could not be read: $(aws_reason)"
+    continue
+  fi
   if [[ -z "$dest_arn" || "$dest_arn" == "None" ]]; then
     if [[ -n "$prefix" ]]; then
       fail "${src} has no enabled replication rule for ${prefix}"
@@ -223,8 +237,11 @@ for check in "${CHECKS[@]}"; do
   # Newest key whose LastModified is before the cutoff. ISO timestamps compare
   # correctly as strings on their first nineteen characters.
   key=""
-  listing="$("$AWS_BIN" s3api list-objects-v2 --bucket "$src" --prefix "$prefix" \
-    --query 'Contents[].[LastModified,Key]' --output text </dev/null 2>/dev/null)" || listing=""
+  if ! listing="$("$AWS_BIN" s3api list-objects-v2 --bucket "$src" --prefix "$prefix" \
+      --query 'Contents[].[LastModified,Key]' --output text </dev/null 2>"$AWS_ERR")"; then
+    fail "s3://${src}/${prefix} could not be listed: $(aws_reason)"
+    continue
+  fi
   while IFS=$'\t' read -r modified k; do
     [[ -z "${k:-}" || "$modified" == "None" ]] && continue
     if [[ "${modified:0:19}" < "$cutoff" || "${modified:0:19}" == "$cutoff" ]]; then
@@ -237,46 +254,52 @@ for check in "${CHECKS[@]}"; do
   fi
   echo "    newest settled object: ${key} (${newest})"
 
-  status="$("$AWS_BIN" s3api head-object --bucket "$src" --key "$key" \
-    --query ReplicationStatus --output text </dev/null 2>/dev/null)" || status=""
-  [[ "$status" == "COMPLETED" ]] || fail "${key} in ${src} reports replication status '${status:-none}', not COMPLETED"
+  if ! status="$("$AWS_BIN" s3api head-object --bucket "$src" --key "$key" \
+      --query ReplicationStatus --output text </dev/null 2>"$AWS_ERR")"; then
+    fail "the replication status of ${key} in ${src} could not be read: $(aws_reason)"
+  elif [[ "$status" != "COMPLETED" ]]; then
+    fail "${key} in ${src} reports replication status '${status:-none}', not COMPLETED"
+  fi
 
   # The copy is read in its own bucket's region, asked of AWS, so the read
   # never rides a redirect through the source region the copy exists to
   # outlive. us-east-1 answers as None.
   dest_region="$("$AWS_BIN" s3api get-bucket-location --bucket "$dest" \
-    --query LocationConstraint --output text </dev/null 2>/dev/null)" || dest_region=""
+    --query LocationConstraint --output text </dev/null 2>"$AWS_ERR")" || dest_region=""
   [[ "$dest_region" == "None" ]] && dest_region="us-east-1"
   if [[ ! "$dest_region" =~ ^[a-z]{2}-[a-z]+-[0-9]$ ]]; then
-    fail "the region of ${dest} could not be read, so its copy of ${key} cannot be checked"
+    fail "the region of ${dest} could not be read, so its copy of ${key} cannot be checked: $(aws_reason)"
     continue
   fi
-  if "$AWS_BIN" s3api head-object --region "$dest_region" --bucket "$dest" --key "$key" </dev/null >/dev/null 2>&1; then
+  # A missing copy is S3's own 404; any other failure is a read that could not
+  # be made, reported as such rather than as a lost copy.
+  if "$AWS_BIN" s3api head-object --region "$dest_region" --bucket "$dest" --key "$key" </dev/null >/dev/null 2>"$AWS_ERR"; then
     echo "    present in ${dest}"
-  else
+  elif grep -q -e '(404)' -e 'Not Found' "$AWS_ERR"; then
     fail "${key} is missing from ${dest}"
+    continue
+  else
+    fail "the copy of ${key} in ${dest} could not be read: $(aws_reason)"
     continue
   fi
 
   [[ "$lock" == "locked" ]] || continue
+  # An object with no retention is answered with an error, so the tool's own
+  # line is carried on the failure: it says whether the lock is absent or the
+  # read was refused.
+  retention_said=""
   retention="$("$AWS_BIN" s3api get-object-retention --region "$dest_region" --bucket "$dest" --key "$key" \
-    --query 'Retention.[Mode,RetainUntilDate]' --output text </dev/null 2>/dev/null)" || retention=""
+    --query 'Retention.[Mode,RetainUntilDate]' --output text </dev/null 2>"$AWS_ERR")" \
+    || { retention=""; retention_said=" ($(aws_reason))"; }
   read -r lock_mode lock_until <<<"$retention"
   if [[ "${lock_mode:-}" != "GOVERNANCE" && "${lock_mode:-}" != "COMPLIANCE" ]]; then
-    fail "${key} in ${dest} carries no Object Lock retention, so it could be deleted early"
+    fail "${key} in ${dest} carries no Object Lock retention, so it could be deleted early${retention_said}"
   elif [[ "${lock_until:0:19}" < "$lock_floor" ]]; then
     fail "${key} in ${dest} is locked only until ${lock_until}, less than ${MIN_LOCK_DAYS} days ahead"
   else
     echo "    locked (${lock_mode}) until ${lock_until}"
   fi
 done
-
-AWS_ERR="$(mktemp)"
-INV_DIR=""
-trap 'rm -f "$AWS_ERR"; [[ -z "$INV_DIR" ]] || rm -rf "$INV_DIR"' EXIT
-trap "trap '' HUP INT TERM; exit 130" INT
-trap "trap '' HUP INT TERM; exit 143" TERM
-aws_reason() { tail -n 1 "$AWS_ERR" 2>/dev/null || true; }
 
 # Epoch seconds of the snapshot time a key's name carries, or nothing when it
 # carries none.
@@ -348,9 +371,12 @@ done
 if [[ "$TARGET" == "production" ]]; then
   stopped_alarm="footbag-production-snapshots-hourly-replication-stopped"
   echo "== alarm ${stopped_alarm} (us-west-2)"
-  alarm_state="$("$AWS_BIN" cloudwatch describe-alarms --region us-west-2 --alarm-names "$stopped_alarm" \
-    --query 'MetricAlarms[0].StateValue' --output text </dev/null 2>/dev/null)" || alarm_state=""
+  if ! alarm_state="$("$AWS_BIN" cloudwatch describe-alarms --region us-west-2 --alarm-names "$stopped_alarm" \
+      --query 'MetricAlarms[0].StateValue' --output text </dev/null 2>"$AWS_ERR")"; then
+    alarm_state="unreadable"
+  fi
   case "$alarm_state" in
+    unreadable) fail "${stopped_alarm} could not be read: $(aws_reason)" ;;
     OK) echo "    state ${alarm_state}" ;;
     # Never evaluated: the alarm treats missing data as breaching, so this
     # state proves nothing either way.

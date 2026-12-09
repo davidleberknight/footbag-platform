@@ -304,6 +304,99 @@ describe('install-host-credentials.sh — a bare install onto a rebuilt host', (
   });
 });
 
+describe('install-host-credentials.sh — a keys file never replaces a key in service', () => {
+  /**
+   * A keys-file install on staging against a stand-in host reporting the key it
+   * holds and a stand-in IAM answering that key's status. Every session's
+   * arguments are logged, so the install session can be seen to open or not.
+   */
+  function runKeysFile(hostKey: string, heldStatus: string, extra: string[] = []) {
+    const sessions = join(workDir, 'sessions.log');
+    const ssh = join(workDir, 'ssh-host.sh');
+    writeFileSync(ssh, [
+      '#!/usr/bin/env bash',
+      `echo "== $*" >> ${JSON.stringify(sessions)}`,
+      'cat >/dev/null',
+      'case "$*" in',
+      '  *footbag-host-identity*) printf -- "---FOOTBAG-HOST-ENV---\\nstaging\\n---FOOTBAG-HOST-URL---\\n\\n---FOOTBAG-END---\\n" ;;',
+      `  *footbag-host-key-id*) printf -- "---FOOTBAG-KEY-ID---\\n%s\\n---FOOTBAG-END---\\n" ${JSON.stringify(hostKey)} ;;`,
+      'esac',
+      'exit 0',
+    ].join('\n'));
+    chmodSync(ssh, 0o755);
+    const aws = join(workDir, 'iam.sh');
+    writeFileSync(aws, [
+      '#!/usr/bin/env bash',
+      `echo "$*" >> ${JSON.stringify(join(workDir, 'iam.log'))}`,
+      `case "$*" in *list-access-keys*Status*) echo ${JSON.stringify(heldStatus)} ;; esac`,
+      'exit 0',
+    ].join('\n'));
+    chmodSync(aws, 0o755);
+    const pin = join(workDir, 'known_hosts');
+    writeFileSync(pin, 'footbag-staging ssh-ed25519 AAAAstub\n', { mode: 0o600 });
+    const keys = keysFile(0o600, JSON.stringify({
+      AccessKey: { AccessKeyId: 'AKIAEXAMPLEEXAMPLE02', SecretAccessKey: 'secret-value-not-real' },
+    }));
+    const r = spawnSync('bash', [SCRIPT, '--target', 'staging', ...extra, keys], {
+      cwd: process.cwd(),
+      encoding: 'utf-8',
+      input: 'fixture-sudo-password\n',
+      env: {
+        ...process.env,
+        ...NO_AWS_CREDENTIALS,
+        ...connectingAs(SHARED_ACCOUNT, workDir),
+        IAM_KEY_AWS_BIN: aws,
+        FOOTBAG_HOST_SSH_BIN: ssh,
+        FOOTBAG_KNOWN_HOSTS: pin,
+      },
+      ...SPAWN_GUARD,
+    });
+    let log = '';
+    try { log = readFileSync(sessions, 'utf-8'); } catch { /* no session opened */ }
+    // The install session is the one carrying no read label of its own.
+    const installed = log.split('\n').some((l) => l.startsWith('== ') && !/footbag-host-(identity|key-id)/.test(l));
+    return { status: r.status, stderr: r.stderr ?? '', installed };
+  }
+
+  it('refuses a different key while the host\'s key is still active, naming the rotation', () => {
+    // Defect caught: a keys file swapping out the key the site is running on,
+    // with nothing left to fall back to and no retirement of the old one.
+    const r = runKeysFile('AKIAEXAMPLEEXAMPLE01', 'Active');
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/this host holds the access key AKIAEXAMPLEEXAMPLE01, still active/);
+    expect(r.stderr).toMatch(/install-host-credentials\.sh --target staging --rotate/);
+    expect(r.stderr).toMatch(/install-host-credentials\.sh --target staging --retire AKIAEXAMPLEEXAMPLE01/);
+    expect(r.installed).toBe(false);
+  });
+
+  it('reinstalls the same key the host already holds', () => {
+    // Defect caught: the guard blocking a re-run that only repairs the files.
+    const r = runKeysFile('AKIAEXAMPLEEXAMPLE02', 'Active');
+    expect(r.stderr).not.toMatch(/REFUSING/);
+    expect(r.installed).toBe(true);
+  });
+
+  it('installs onto a host holding no key, as a lost host reinstalled from the vault', () => {
+    const r = runKeysFile('', '');
+    expect(r.stderr).not.toMatch(/REFUSING/);
+    expect(r.installed).toBe(true);
+  });
+
+  it('installs over a key IAM has already deactivated', () => {
+    // Defect caught: a host stranded on a dead key with no way to be given the
+    // replacement from the vault.
+    const r = runKeysFile('AKIAEXAMPLEEXAMPLE01', 'Inactive');
+    expect(r.stderr).not.toMatch(/REFUSING/);
+    expect(r.installed).toBe(true);
+  });
+
+  it('installs a different key when the run is a named rotation', () => {
+    const r = runKeysFile('AKIAEXAMPLEEXAMPLE01', 'Active', ['--rotate']);
+    expect(r.stderr).not.toMatch(/REFUSING/);
+    expect(r.installed).toBe(true);
+  });
+});
+
 describe('install-host-credentials.sh --retire, against a stand-in host and IAM', () => {
   /**
    * A host confirming staging and reporting the key it holds, which records

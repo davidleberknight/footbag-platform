@@ -24,8 +24,20 @@
 #      topic is an error; any other is a warning. --wait-minutes waits up to that
 #      long for the critical ones to return to OK first, so the read after a
 #      deploy can let the deploy's own expected alarms clear.
+#   3. With --incident, the reads an incident starts from, every one made from
+#      here so they answer while the host cannot be reached: the instance's
+#      state and its two Lightsail status checks; whether SES may send for the
+#      account; the state of the environment's two KMS keys; on production,
+#      the site certificate's status, renewal and expiry; the age of the newest
+#      database snapshot in the snapshot bucket and in its recovery copy; and
+#      the CloudFront 5xx rate over the last fifteen minutes; and the address
+#      of the AWS Health Dashboard, since on Basic support no API reads the
+#      events AWS declares. A read that fails
+#      is an error carrying the tool's own message, and the rest still run, so
+#      one refused read never hides the others.
 #
-# It changes nothing. Exit 0 when both pass (warnings listed), 1 otherwise.
+# It changes nothing. Exit 0 when every read passes (warnings listed), 1
+# otherwise.
 #
 # WHAT IT REFUSES.
 #
@@ -39,6 +51,7 @@
 #   bash scripts/check-env-health.sh --target staging --alarms-only --wait-minutes 10
 #   bash scripts/check-env-health.sh --target staging --allow-site-down --fresh-instance
 #   bash scripts/check-env-health.sh --target production --min-burst 30
+#   bash scripts/check-env-health.sh --target production --incident
 #
 # Flags:
 #   --target <staging|production>  required; never defaulted.
@@ -60,10 +73,12 @@
 #                                  critical alarm still stops it.
 #   --wait-minutes <n>             wait up to n minutes for critical alarms to
 #                                  return to OK before judging them (0).
+#   --incident                     also make the incident reads in step 3.
 #
 # Test seams (CI only; operators never set these), each announced on stderr:
 # CHECK_ENV_HEALTH_AWS_BIN and CHECK_ENV_HEALTH_TERRAFORM_BIN replace the two
-# tools; CHECK_ENV_HEALTH_POLL_SECS sets the wait between alarm reads (30).
+# tools; CHECK_ENV_HEALTH_POLL_SECS sets the wait between alarm reads (30);
+# CHECK_ENV_HEALTH_NOW fixes the clock the incident reads judge ages by.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -88,6 +103,7 @@ ALARMS_ONLY=0
 ALLOW_SITE_DOWN=0
 FRESH_INSTANCE=0
 WAIT_MINUTES=0
+INCIDENT=0
 
 usage() {
   sed -n '2,/^set -eu/{/^set -eu/d;p;}' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
@@ -101,6 +117,7 @@ while [[ $# -gt 0 ]]; do
     --alarms-only) ALARMS_ONLY=1; shift ;;
     --allow-site-down) ALLOW_SITE_DOWN=1; shift ;;
     --fresh-instance) FRESH_INSTANCE=1; shift ;;
+    --incident) INCIDENT=1; shift ;;
     --wait-minutes) WAIT_MINUTES="${2:-}"; shift 2 || { cr_error "--wait-minutes requires an argument"; exit 2; } ;;
     -h|--help) usage 0 ;;
     *) cr_error "unknown argument '$1' (try --help)"; exit 2 ;;
@@ -116,7 +133,7 @@ require_target "$TARGET" staging production || exit 2
 AWS_BIN="${CHECK_ENV_HEALTH_AWS_BIN:-aws}"
 TF_OUTPUT_BIN="${CHECK_ENV_HEALTH_TERRAFORM_BIN:-terraform}"
 POLL_SECS="${CHECK_ENV_HEALTH_POLL_SECS:-30}"
-for seam in CHECK_ENV_HEALTH_AWS_BIN CHECK_ENV_HEALTH_TERRAFORM_BIN CHECK_ENV_HEALTH_POLL_SECS; do
+for seam in CHECK_ENV_HEALTH_AWS_BIN CHECK_ENV_HEALTH_TERRAFORM_BIN CHECK_ENV_HEALTH_POLL_SECS CHECK_ENV_HEALTH_NOW; do
   [[ -n "${!seam:-}" ]] && echo "SYNTHETIC: ${seam}='${!seam}' -- this run proves nothing about the estate." >&2
 done
 [[ "$POLL_SECS" =~ ^[0-9]+$ ]] || cr_die "the poll interval must be a whole number of seconds, not '${POLL_SECS}'"
@@ -205,4 +222,233 @@ for name in "${CRITICAL[@]+"${CRITICAL[@]}"}"; do
   cr_error "critical alarm ${name} is in ALARM: find what it watches before going on"
 done
 (( ${#CRITICAL[@]} == 0 )) && cr_proved "no critical ${TARGET} alarm is in ALARM"
+
+# ── 3. Incident reads ────────────────────────────────────────────────────────
+# Every read here is a fact AWS holds, so it answers while the host is down or
+# unreachable, which is when an incident needs it. Each failure is recorded and
+# the next read still runs.
+TF_DIR="${REPO_ROOT}/terraform/${TARGET}"
+NOW_EPOCH="$(date -u -d "${CHECK_ENV_HEALTH_NOW:-now}" +%s)"
+
+# tf_value <output>: sets TF_VAL to the output's value, or records why it could
+# not and returns 1. It sets a variable rather than printing, because a
+# failure it records inside $(...) would end with that subshell.
+tf_value() {
+  TF_VAL=""
+  if ! tf_output_read "$TF_DIR" "$1"; then
+    cr_error "could not read terraform/${TARGET} output $1: $(tail -n 1 <<<"$TF_OUTPUT_ERROR")"
+    return 1
+  fi
+  [[ -n "$TF_OUTPUT_VALUE" ]] || { cr_error "terraform/${TARGET} output $1 is empty"; return 1; }
+  TF_VAL="$TF_OUTPUT_VALUE"
+}
+
+# Minutes since an ISO time or an epoch second, as the CLI may print either.
+minutes_since() {
+  local t="$1" e
+  if [[ "$t" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then e="${t%%.*}"; else e="$(date -u -d "$t" +%s)" || return 1; fi
+  echo $(( (NOW_EPOCH - e) / 60 ))
+}
+
+# status_check <instance> <metric>: prints ok or impaired from the latest
+# minute's reading, none when there is no reading, or unread:<reason>.
+status_check() {
+  local points latest
+  if ! points="$("$AWS_BIN" lightsail get-instance-metric-data --region "$REGION" \
+      --instance-name "$1" --metric-name "$2" --period 60 --unit Count --statistics Maximum \
+      --start-time "$(date -u -d "@$(( NOW_EPOCH - 600 ))" +%Y-%m-%dT%H:%M:%SZ)" \
+      --end-time "$(date -u -d "@${NOW_EPOCH}" +%Y-%m-%dT%H:%M:%SZ)" \
+      --query 'metricData[].[timestamp,maximum]' --output text </dev/null 2>"$ERR_FILE")"; then
+    echo "unread:$(aws_said)"
+    return 0
+  fi
+  latest="$(sort <<<"$points" | awk 'NF == 2 { last = $2 } END { print last }')"
+  case "$latest" in
+    "") echo none ;;
+    0|0.0) echo ok ;;
+    *) echo impaired ;;
+  esac
+}
+
+incident_instance() {
+  local name state inst sys
+  if [[ -z "${INSTANCE:-}" ]]; then
+    tf_instance_name "$TARGET" || { cr_error "could not read the ${TARGET} instance name from Terraform"; return 0; }
+    INSTANCE="$TF_INSTANCE_NAME"
+  fi
+  name="$INSTANCE"
+  if ! state="$("$AWS_BIN" lightsail get-instance --region "$REGION" --instance-name "$name" \
+      --query 'instance.state.name' --output text </dev/null 2>"$ERR_FILE")"; then
+    cr_error "could not read the state of ${name}: $(aws_said)"
+    return 0
+  fi
+  [[ "$state" == "running" ]] || { cr_error "${name} is ${state:-in no state AWS reports}, not running"; return 0; }
+  # Each status check is a metric Lightsail publishes every minute, 0 passed
+  # and 1 failed, read here over the last ten minutes; the metric read works on
+  # every CLI version, where the instance read's health option does not.
+  inst="$(status_check "$name" StatusCheckFailed_Instance)"
+  sys="$(status_check "$name" StatusCheckFailed_System)"
+  echo "== ${name}: state ${state}, instance check ${inst}, system check ${sys}"
+  if [[ "$sys" == unread:* || "$inst" == unread:* ]]; then
+    [[ "$sys" == unread:* ]] && cr_error "could not read ${name}'s system status check: ${sys#unread:}"
+    [[ "$inst" == unread:* ]] && cr_error "could not read ${name}'s instance status check: ${inst#unread:}"
+    return 0
+  fi
+  if [[ "$sys" == none || "$inst" == none ]]; then
+    cr_warn "${name} reported no status check in the last ten minutes, so whether it is answering is unknown"
+    return 0
+  fi
+  if [[ "$sys" != "ok" ]]; then
+    cr_error "${name}'s system status check reads '${sys:-none}', not ok: the fault is AWS's hardware or network under the instance; a stop and start moves it to healthy hardware"
+  fi
+  if [[ "$inst" != "ok" ]]; then
+    cr_error "${name}'s instance status check reads '${inst:-none}', not ok: the instance itself is not answering (its kernel, memory or disk); scripts/restart-host.sh cannot reach it, so reboot it from Lightsail"
+  fi
+  [[ "$sys" == "ok" && "$inst" == "ok" ]] && cr_proved "${name} is running with both status checks ok"
+  return 0
+}
+
+incident_ses() {
+  local row enabled enforcement
+  if ! row="$("$AWS_BIN" sesv2 get-account --region "$REGION" \
+      --query '[SendingEnabled,EnforcementStatus]' --output text </dev/null 2>"$ERR_FILE")"; then
+    cr_error "could not read the SES account: $(aws_said)"
+    return 0
+  fi
+  read -r enabled enforcement <<<"$row"
+  echo "== SES account: sending ${enabled:-unknown}, enforcement ${enforcement:-unknown}"
+  case "$enforcement" in
+    HEALTHY) ;;
+    PROBATION) cr_warn "SES has the account on PROBATION: read the reputation dashboard for the bounce and complaint rates before sending anything more" ;;
+    *) cr_error "SES enforcement reads '${enforcement:-none}': AWS has paused or is about to pause sending for the account; it is lifted by replying, in Support Center, to the case AWS opened, with the root cause and the changes already made" ;;
+  esac
+  # SendingEnabled is the account owner's own switch: an AWS pause leaves it
+  # unchanged and shows in the enforcement status above.
+  [[ "$enabled" == "True" ]] || cr_error "SES sending is switched off for the account by its owner (SendingEnabled reads '${enabled:-none}')"
+  [[ "$enabled" == "True" && "$enforcement" == "HEALTHY" ]] && cr_proved "SES may send for the account, enforcement HEALTHY"
+  return 0
+}
+
+incident_kms() {
+  local output arn state
+  for output in kms_key_arn jwt_signing_key_arn; do
+    tf_value "$output" || continue
+    arn="$TF_VAL"
+    if ! state="$("$AWS_BIN" kms describe-key --region "$REGION" --key-id "$arn" \
+        --query KeyMetadata.KeyState --output text </dev/null 2>"$ERR_FILE")"; then
+      cr_error "could not read the key ${output} names: $(aws_said)"
+      continue
+    fi
+    echo "== KMS key ${output}: ${state}"
+    if [[ "$state" == "Enabled" ]]; then
+      cr_proved "the KMS key ${output} is Enabled"
+    else
+      cr_error "the KMS key ${output} is ${state}, not Enabled: nothing it protects can be read or signed until it is"
+    fi
+  done
+  return 0
+}
+
+incident_certificate() {
+  local arn row status renewal not_after left
+  # Staging's certificate is not a Terraform output, so it is read on
+  # production only, the environment whose expiry takes the public site down.
+  [[ "$TARGET" == "production" ]] || return 0
+  tf_value acm_certificate_arn || return 0
+  arn="$TF_VAL"
+  if ! row="$("$AWS_BIN" acm describe-certificate --region us-east-1 --certificate-arn "$arn" \
+      --query 'Certificate.[Status,RenewalSummary.RenewalStatus,NotAfter]' --output text </dev/null 2>"$ERR_FILE")"; then
+    cr_error "could not read the site certificate: $(aws_said)"
+    return 0
+  fi
+  read -r status renewal not_after <<<"$row"
+  echo "== site certificate: ${status:-unknown}, renewal ${renewal:-none}, expires ${not_after:-unknown}"
+  [[ "$status" == "ISSUED" ]] || { cr_error "the site certificate is ${status:-in no status}, not ISSUED"; return 0; }
+  case "$renewal" in
+    FAILED) cr_error "the site certificate's renewal FAILED: ACM names the reason in RenewalSummary; the usual cause is a validation record gone from DNS" ;;
+    PENDING_VALIDATION) cr_warn "the site certificate's renewal is waiting on DNS validation" ;;
+  esac
+  if left="$(minutes_since "$not_after")"; then
+    left=$(( -left / 1440 ))
+    if (( left < 14 )); then
+      cr_error "the site certificate expires in ${left} days"
+    else
+      cr_proved "the site certificate is ISSUED and has ${left} days left"
+    fi
+  else
+    cr_error "the site certificate's expiry '${not_after}' could not be read as a time"
+  fi
+  return 0
+}
+
+# The newest routine snapshot in a bucket, under today's and yesterday's day
+# prefixes, so a read just after midnight still finds the last one.
+incident_snapshot_age() {
+  local label="$1" bucket="$2" limit="$3" day newest="" listing age
+  for day in "$(date -u -d "@${NOW_EPOCH}" +%Y/%m/%d)" "$(date -u -d "@$(( NOW_EPOCH - 86400 ))" +%Y/%m/%d)"; do
+    if ! listing="$("$AWS_BIN" s3api list-objects-v2 --bucket "$bucket" --prefix "routine/${day}/" \
+        --query 'Contents[].LastModified' --output text </dev/null 2>"$ERR_FILE")"; then
+      cr_error "could not list the ${label} s3://${bucket}/routine/${day}/: $(aws_said)"
+      return 0
+    fi
+    listing="$(tr '\t' '\n' <<<"$listing" | grep -v '^None$' | sort | tail -n 1 || [[ $? == 1 ]])"
+    [[ -n "$listing" && "$listing" > "$newest" ]] && newest="$listing"
+  done
+  if [[ -z "$newest" ]]; then
+    cr_error "no routine snapshot in the ${label} since yesterday (s3://${bucket}/routine/)"
+    return 0
+  fi
+  age="$(minutes_since "$newest")" || { cr_error "the ${label}'s newest time '${newest}' is not a time"; return 0; }
+  echo "== newest snapshot in the ${label}: ${newest} (${age} minutes old)"
+  if (( age > limit )); then
+    cr_error "the newest snapshot in the ${label} is ${age} minutes old, more than ${limit}"
+  else
+    cr_proved "the ${label} holds a snapshot ${age} minutes old, within ${limit}"
+  fi
+  return 0
+}
+
+incident_cloudfront() {
+  local id points latest
+  tf_value cloudfront_distribution_id || return 0
+  id="$TF_VAL"
+  # The alarm's own measure: the Average 5xx rate per minute, above 5% is bad.
+  if ! points="$("$AWS_BIN" cloudwatch get-metric-statistics --region us-east-1 --namespace AWS/CloudFront \
+      --metric-name 5xxErrorRate --dimensions "Name=DistributionId,Value=${id}" Name=Region,Value=Global \
+      --start-time "$(date -u -d "@$(( NOW_EPOCH - 900 ))" +%Y-%m-%dT%H:%M:%SZ)" \
+      --end-time "$(date -u -d "@${NOW_EPOCH}" +%Y-%m-%dT%H:%M:%SZ)" \
+      --period 60 --statistics Average --unit Percent \
+      --query 'Datapoints[].[Timestamp,Average]' --output text </dev/null 2>"$ERR_FILE")"; then
+    cr_error "could not read the CloudFront 5xx rate: $(aws_said)"
+    return 0
+  fi
+  latest="$(sort <<<"$points" | awk 'NF == 2 { last = $2 } END { print last }')"
+  if [[ ! "$latest" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
+    # No requests in the window gives no datapoint: no data, not no errors.
+    cr_warn "CloudFront reported no 5xx rate in the last fifteen minutes, so the edge's view of the site is unknown"
+    return 0
+  fi
+  echo "== CloudFront 5xx rate, latest minute: ${latest}%"
+  if awk -v v="$latest" 'BEGIN { exit !(v + 0 > 5) }'; then
+    cr_error "CloudFront is answering ${latest}% of requests with a 5xx, above the 5% the alarm fires at"
+  else
+    cr_proved "CloudFront 5xx rate ${latest}%, at most 5%"
+  fi
+  return 0
+}
+
+if (( INCIDENT )); then
+  # Events AWS itself declares are not readable here: the Health API needs a
+  # Business or Enterprise support plan, so the dashboard is named instead.
+  echo "== AWS-side events: https://health.aws.amazon.com/health/home (the account's own event log)"
+  incident_instance
+  incident_ses
+  incident_kms
+  incident_certificate
+  # The backup alarm fires at fifteen minutes; the recovery copy is allowed the
+  # replication's own fifteen on top.
+  tf_value snapshots_bucket_name && incident_snapshot_age "snapshot bucket" "$TF_VAL" 15
+  tf_value routine_dr_bucket_name && incident_snapshot_age "recovery copy" "$TF_VAL" 30
+  incident_cloudfront
+fi
 cr_finish

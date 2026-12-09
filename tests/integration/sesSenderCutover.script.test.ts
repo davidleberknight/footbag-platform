@@ -365,6 +365,12 @@ describe('ses-sender-cutover.sh: a full move', () => {
       'pause --resume',
     ]);
     expect(r.outbox).toBe('DRAINING');
+    // Defect caught: the run hands the production outbox lever --yes, which it
+    // refuses, so the pause or the resume fails mid-cutover. The lever confirms
+    // at the operator's terminal itself.
+    for (const c of r.calls.filter((call) => call.startsWith('pause '))) {
+      expect(c.split(' '), c).not.toContain('--yes');
+    }
     // The send check refuses any principal but the runtime role, and a send as
     // that role is what proves the rewritten From-address condition.
     expect(r.calls.find((c) => c.startsWith('verify-email'))).toContain('--profile footbag-production-runtime');

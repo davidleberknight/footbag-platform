@@ -151,11 +151,16 @@ describe('an accepted pin produces options that fail closed', () => {
     // StrictHostKeyChecking=yes refuses an unknown host instead of learning it,
     // and pointing UserKnownHostsFile at the pin alone stops the operator's own
     // trust-on-first-use history vouching for a host the pin does not carry.
+    // Defect caught: the system-wide known_hosts file left in play, so a key
+    // any administrator of the workstation added there vouches for a host the
+    // pin does not carry.
     expect(r.optsLines).toEqual([
       '-o',
       'StrictHostKeyChecking=yes',
       '-o',
       `UserKnownHostsFile=${pin}`,
+      '-o',
+      'GlobalKnownHostsFile=/dev/null',
     ]);
   });
 

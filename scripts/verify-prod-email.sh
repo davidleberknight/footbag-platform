@@ -449,16 +449,23 @@ if [[ "$BOUNCE_PROBE" -eq 1 ]]; then
   [[ -n "${VERIFY_PROD_EMAIL_BOUNCE_WAIT_SECS:-}${VERIFY_PROD_EMAIL_POLL_SECS:-}" ]] \
     && echo "NOTE: the bounce feed is read for ${BOUNCE_WAIT_SECS}s, every ${POLL_SECS}s (test seam)." >&2
   echo "Reading the bounce feed for the probe, for up to five minutes..."
+  # Each read only decides whether to read again, so its own report goes to a
+  # private file: a "not yet" on an early read is no problem of this run, and a
+  # failed read is listed below with its reason. Its one-line summary of that
+  # report is not the reason, so it is passed over when quoting one.
+  feed_report="$(mktemp "$(_cr_tmp)/bounce-feed-report.XXXXXX")"
   deadline=$(( SECONDS + BOUNCE_WAIT_SECS ))
   while :; do
     feed_rc=0
-    feed="$(bash "$DIAGNOSTICS" --target production ses-bounces --since "$probe_sent" < /dev/null 2>&1)" || feed_rc=$?
+    : > "$feed_report"
+    feed="$(FOOTBAG_CR_REPORT_TO="$feed_report" bash "$DIAGNOSTICS" --target production ses-bounces --since "$probe_sent" < /dev/null 2>&1)" || feed_rc=$?
     if (( feed_rc == 0 )) && grep -qE "mail=${probe_id}( |$)" <<< "$feed"; then
       cr_proved "the bounce feed recorded the probe (MessageId ${probe_id})"
       break
     fi
     if (( feed_rc != 0 && feed_rc != 3 )); then
-      cr_error "the bounce feed could not be read (exit ${feed_rc}): ${feed##*$'\n'}"
+      feed_reason="$(grep -v -e '^[[:space:]]*$' -e '^==== host-diagnostics\.sh: ' <<< "$feed" | tail -n 1 || [[ $? == 1 ]])"
+      cr_error "the bounce feed could not be read (exit ${feed_rc}): ${feed_reason}"
       break
     fi
     if (( SECONDS >= deadline )); then

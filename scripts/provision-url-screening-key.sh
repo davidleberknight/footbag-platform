@@ -16,7 +16,12 @@
 #              destination is checked before any is written, so a partial write
 #              is not possible; the key file is shredded once all of them have
 #              taken it, unless --keep-key-file. A failure leaves the file,
-#              because the vault is the only other copy.
+#              because the vault is the only other copy. Fills only Terraform's
+#              placeholder, and refuses a key that is set.
+#   rotate     Replace a key that is set, in every environment named, once the
+#              rotation is confirmed with a typed APPLY on the terminal. Every
+#              destination must hold a set key before anything is read or
+#              written; the key then travels and is proved as for store.
 #
 # Write the key file restricted and without a trailing newline, in a shell that
 # is not recording history:
@@ -41,6 +46,7 @@
 #   scripts/provision-url-screening-key.sh --profile <p> status
 #   scripts/provision-url-screening-key.sh --target both store
 #   scripts/provision-url-screening-key.sh --target production store
+#   scripts/provision-url-screening-key.sh --target both rotate
 #
 # store with no --key-file prompts for the key with input hidden, writes its own
 # restricted file, and shreds it afterwards. That is the ordinary way to run it:
@@ -95,7 +101,7 @@ while [[ $# -gt 0 ]]; do
     -h|--help)
       usage
       ;;
-    status|store)
+    status|store|rotate)
       ACTION="$1"
       shift
       ;;
@@ -106,7 +112,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-[[ -n "$ACTION" ]] || { echo "ERROR: name an action: status or store." >&2; usage; }
+[[ -n "$ACTION" ]] || { echo "ERROR: name an action: status, store or rotate." >&2; usage; }
 
 # shellcheck source=lib/host-env-remote.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/host-env-remote.sh"
@@ -249,9 +255,8 @@ interrupt_key_file() {
 }
 trap interrupt_key_file INT TERM
 
-do_store() {
-  local env param kms state written=()
-
+# Leaves a restricted file holding the key in KEY_FILE, checked for shape.
+acquire_key_file() {
   # No --key-file: read the key from the terminal without echoing it, and write
   # the restricted file ourselves. This is the ordinary way to run store. The
   # alternative asks an operator to compose a redirection containing the key,
@@ -333,9 +338,17 @@ do_store() {
     echo "ERROR: --key-file '$KEY_FILE' holds Terraform's placeholder, not a key." >&2
     exit 1
   fi
+}
 
-  # Every destination is checked before any of them is written, so --target both
-  # cannot write one environment and then discover the other is unreachable.
+# check_destinations store|rotate
+#
+# Every destination is checked before any of them is written, so --target both
+# cannot write one environment and then discover the other is unreachable, or
+# is in the other state. Store fills only the placeholder Terraform seeded (or
+# an empty value) and never replaces a key that is set; rotate replaces only a
+# key that is set, so it cannot become a second way to store a first one.
+check_destinations() {
+  local want="$1" env param state
   for env in "${ENVS[@]}"; do
     param="$(param_for "$env")"
     if ! aws ssm get-parameter --name "$param" "${AWS_ARGS[@]}" >/dev/null 2>&1; then
@@ -344,14 +357,19 @@ do_store() {
       echo "       does not exist, or this profile cannot read it. Nothing was written." >&2
       exit 1
     fi
-    # Store fills only the placeholder Terraform seeded (or an empty value);
-    # it never replaces a key that is set.
     state="$(key_state_for "$env")"
-    case "$state" in
-      placeholder|empty) ;;
-      set:*)
+    case "${want}:${state}" in
+      store:placeholder|store:empty|rotate:set:*) ;;
+      store:set:*)
         echo "ERROR: ${param} already holds a real key; this run never replaces a key that is set." >&2
-        echo "       Nothing was written." >&2
+        echo "       Nothing was written. To replace it, rotate it:" >&2
+        echo "         $0 --target ${TARGET_ENV} rotate" >&2
+        exit 1
+        ;;
+      rotate:placeholder|rotate:empty)
+        echo "ERROR: ${param} holds no real key yet (${state}), so there is nothing to rotate." >&2
+        echo "       Nothing was written. Store the first one:" >&2
+        echo "         $0 --target ${env} store" >&2
         exit 1
         ;;
       *)
@@ -360,7 +378,12 @@ do_store() {
         ;;
     esac
   done
+}
 
+# Writes the key file to every destination and proves each write by reading it
+# back, then shreds the local copy once every destination holds it.
+write_key_everywhere() {
+  local env param kms written=()
   for env in "${ENVS[@]}"; do
     param="$(param_for "$env")"
     kms="$(kms_for "$env")"
@@ -401,6 +424,12 @@ do_store() {
     shred_key_file
     (( PROMPTED_KEY_FILE )) || echo "Shredded ${KEY_FILE}."
   fi
+}
+
+do_store() {
+  acquire_key_file
+  check_destinations store
+  write_key_everywhere
 
   echo ""
   echo "The application resolves this lazily on the first lookup of the process,"
@@ -410,7 +439,45 @@ do_store() {
   echo "Re-run this script's status action to see both halves."
 }
 
+do_rotate() {
+  local env
+
+  # Before anything is read, so a rotation that cannot happen asks for no key.
+  check_destinations rotate
+
+  if ! terminal_present; then
+    echo "ERROR: rotating the key needs a typed confirmation on a terminal, and" >&2
+    echo "       there is none here. Nothing was written." >&2
+    exit 1
+  fi
+  echo "Rotating the Safe Browsing API key in: ${ENVS[*]}."
+  echo "This replaces the key every URL-bearing form is screened with. Create the"
+  echo "new key in the Google Cloud console and record it in the vault first, and"
+  echo "delete the old key there only once every host below has restarted."
+  if ! confirm_from_tty "Type 'APPLY' to rotate it, anything else to abort: " "APPLY"; then
+    echo "Aborted. Nothing was read and nothing was written." >&2
+    exit 1
+  fi
+
+  acquire_key_file
+  write_key_everywhere
+
+  echo ""
+  echo "Each running host keeps the old key until its service restarts: the"
+  echo "application reads the key once and keeps it for the life of the process."
+  echo "Restart each environment rotated:"
+  for env in "${ENVS[@]}"; do
+    if [[ "$env" == "production" ]]; then
+      echo "  < ~/AWS/AWS_OPERATOR_PRODUCTION.txt \\"
+    else
+      echo "  < ~/AWS/AWS_OPERATOR.txt \\"
+    fi
+    echo "    bash scripts/restart-host.sh --target ${env}"
+  done
+}
+
 case "$ACTION" in
   status) do_status ;;
   store)  do_store ;;
+  rotate) do_rotate ;;
 esac

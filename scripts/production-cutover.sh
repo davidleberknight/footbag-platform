@@ -124,15 +124,15 @@
 #     records and every one of those the state holds, and creates exactly the
 #     cutover-window alarms the notice keeps absent (the zero-logins watch only
 #     when it was armed);
-#   - the fresh zone capture taken for the launch (--capture, from
-#     scripts/capture-legacy-zone.sh, a complete transfer): every name in it
-#     leaves the zone in this plan, unless a Workspace map entry keeps it or
-#     it is one of the legacy webmaster's retained names, and the run prints
-#     each name's outcome for the cutover log;
+#   - every name the values file mirrors (the keys of the legacy_mirror_*
+#     maps and of legacy_apex_cname_records, read before anything is
+#     written) leaves the zone in this plan, unless a Workspace map entry
+#     keeps it or it is one of the legacy webmaster's retained names, and the
+#     run prints each name's outcome for the cutover log;
 #   - the retained names (legacy_retained_names, one line, with
 #     legacy_retained_until): IFPA agreed to keep the legacy webmaster's own
 #     subdomains until 2027-01-31 at the latest, so each listed name must be
-#     in the capture and a mirror map, ride neither the apex nor www, and not
+#     in a mirror map, ride neither the apex nor www, and not
 #     be one of IFPA's own names, and the end date must be set, a real day,
 #     not past 2027-01-31 and not already gone; the plan must keep every one
 #     of their mirror records, and destroying one is refused.
@@ -161,19 +161,12 @@
 # it writes anything the stage proves:
 #   - the window: the custom domain, the preview, the notice and the legacy
 #     mirror all on, and no launch rehearsal in progress;
-#   - the newest zone capture (--capture, from scripts/capture-legacy-zone.sh,
-#     which names it footbag.org.<date>.zone), taken just in time while the
-#     legacy nameservers answer: a complete transfer, no older than the
-#     capture the cutover log's zone-move section records the mirror verified
-#     against, its changes since that one listed by record for the typed APPLY
-#     to accept, and its names riding the apex and www exactly the values
-#     file's legacy_apex_cname_records;
 #   - nothing else is pending in the tree;
 #   - the plan with the new values is exactly the switch, read from
 #     Terraform's JSON plan: it switches the apex and www records, creates
 #     their IPv6 pair, destroys every apex-riding CNAME the state holds, each
-#     name the capture shows riding the apex among them, and destroys nothing
-#     else.
+#     name the values file's legacy_apex_cname_records lists among them, and
+#     destroys nothing else.
 # What must precede the switch (the last crawls, the saved election results,
 # the sealed group-message containers) cannot be read from
 # here, so the sentence before the typed APPLY states it and the operator's
@@ -255,10 +248,8 @@
 #     or with footbag.org not delegated to the Route 53 zone now.
 #   - Every stage but the launch while the launch's first run has published
 #     www, and every stage but the window's return during the rehearsal.
-#   - A zone capture that is not a complete transfer, and for the record
-#     switch one not named for the day it was taken, one named for a day after
-#     today, one older than the verified capture the cutover log records, or
-#     one whose verified capture is not recorded, not verified or not beside it.
+#   - A launch whose values file names no mirrored legacy name, since it would
+#     have nothing to check the plan's removals against.
 #   - A values file that is missing, or a symlink pointing at nothing: the
 #     private operations checkout is absent, and nothing is improvised.
 #   - A tree with other changes pending before the write, or, on a re-run, any
@@ -273,7 +264,7 @@
 #   - The my removal before launch, or with a plan that touches anything but
 #     the my and *.my records.
 #   - A launch whose retained-name list is not one line, names a name the
-#     capture or the mirror maps lack, one riding the apex or www or one of
+#     mirror maps lack, one riding the apex or www or one of
 #     IFPA's own, or carries no end date, an unreal one, one past 2027-01-31
 #     or one already gone; or a launch plan destroying a retained record.
 #   - The retained-name removal before launch, or with a plan that touches
@@ -291,12 +282,9 @@
 #   scripts/production-cutover.sh --target production --stage window
 #   scripts/production-cutover.sh --target production --stage window --undo
 #   scripts/production-cutover.sh --target production --stage rehearsal
-#   scripts/production-cutover.sh --target production --stage launch \
-#     --capture <fresh zone capture> --dry-run
-#   scripts/production-cutover.sh --target production --stage launch \
-#     --capture <fresh zone capture>
-#   scripts/production-cutover.sh --target production --stage record-switch \
-#     --capture <newest zone capture>
+#   scripts/production-cutover.sh --target production --stage launch --dry-run
+#   scripts/production-cutover.sh --target production --stage launch
+#   scripts/production-cutover.sh --target production --stage record-switch
 #   scripts/production-cutover.sh --target production --stage notice-raise
 #   scripts/production-cutover.sh --target production --stage nip-io-removal
 #   scripts/production-cutover.sh --target production --stage my-removal
@@ -310,10 +298,6 @@
 #                                 notice-raise, my-removal or retained-removal.
 #   --undo                        Take the custom domain or the window down
 #                                 again (those two stages only).
-#   --capture <file>              The fresh zone capture (required for launch
-#                                 and record-switch, refused otherwise); the
-#                                 record switch takes the newest, no older than
-#                                 the verified capture in the cutover log.
 #   --dry-run                     Show what the stage would change, and stop.
 #   --yes                         Take the values-file confirmation as given.
 #                                 The production apply still asks its own.
@@ -331,8 +315,8 @@
 #   PRODUCTION_CUTOVER_LOG             the cutover log
 #   PRODUCTION_CUTOVER_NOW             now, in epoch seconds, against which
 #                                      the delegation wait is measured
-#   PRODUCTION_CUTOVER_TODAY           today's date, YYYY-MM-DD, after which
-#                                      no record-switch capture can be named
+#   PRODUCTION_CUTOVER_TODAY           today's date, YYYY-MM-DD, against which
+#                                      legacy_retained_until is judged
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -345,7 +329,6 @@ source "${REPO_ROOT}/scripts/lib/delegation-converged.sh"
 
 TARGET=""
 STAGE=""
-CAPTURE=""
 DRY_RUN=0
 UNDO=0
 
@@ -362,10 +345,6 @@ while [[ $# -gt 0 ]]; do
     --stage)
       STAGE="${2:-}"
       shift 2 || { cr_error "--stage requires a stage name"; exit 2; }
-      ;;
-    --capture)
-      CAPTURE="${2:-}"
-      shift 2 || { cr_error "--capture requires a path"; exit 2; }
       ;;
     --dry-run) DRY_RUN=1; shift ;;
     --undo) UNDO=1; shift ;;
@@ -399,14 +378,6 @@ if (( UNDO )) && [[ "$STAGE" != custom-domain && "$STAGE" != window ]]; then
 fi
 if [[ "$STAGE" != archive-base && "$TARGET" != production ]]; then
   cr_error "the ${STAGE} stage runs on production only: ${TARGET} has no cutover notice and no legacy mirror"
-  exit 2
-fi
-if [[ ( "$STAGE" == launch || "$STAGE" == record-switch ) && -z "$CAPTURE" ]]; then
-  cr_error "the ${STAGE} stage needs --capture <file>: the fresh zone capture taken with scripts/capture-legacy-zone.sh, which the names it removes are checked against"
-  exit 2
-fi
-if [[ "$STAGE" != launch && "$STAGE" != record-switch && -n "$CAPTURE" ]]; then
-  cr_error "--capture is the launch and record-switch stages'; stage ${STAGE} takes none"
   exit 2
 fi
 
@@ -537,6 +508,19 @@ plan_tree() {
     esac
   done <<<"$PLAN_OUT"
 }
+
+# A jq definition the stage plan checks share: a resource change's actions
+# joined by commas, except that a replacement Terraform plans because the
+# object is tainted reads as a create. An apply that fails part way leaves what
+# it half made tainted, and the re-run that finishes the stage plans to replace
+# it; read as a create, it passes only where the stage may create that address.
+# Terraform marks such a change with the action reason replace_because_tainted.
+# Its reasons are display hints that may change, so a replacement without that
+# reason is still refused, as every other replacement is.
+TAINTED_AS_CREATE='
+  def tainted_as_create: (.change.actions | join(",")) as $x
+    | if ($x == "delete,create" or $x == "create,delete") and .action_reason == "replace_because_tainted"
+      then "create" else $x end;'
 
 # Reads a saved plan as Terraform's JSON plan representation and prints one
 # line per pending change that is not the archive base stack's; nothing printed
@@ -709,7 +693,7 @@ load_retained() {
 }
 
 # Refuses a retained list the launch could not keep faithfully. Each name is
-# one the fresh capture holds and a key of a mirror map, never a name riding
+# a key of a mirror map, never a name riding
 # the apex or www and never IFPA's own; the end date is set, a real day, not
 # past the agreed last day and not already gone. Prints each kept name.
 require_retained_sound() {
@@ -732,10 +716,6 @@ require_retained_sound() {
     esac
     grep -qx -- "$n" <<<"$(map_keys legacy_apex_cname_records "$TFVARS_PATH")" \
       && cr_die "legacy_retained_names names ${n}, which rides the apex or www and would follow it onto the platform rather than keep serving the legacy host. Nothing was changed."
-    if [[ -n "${CAPTURE_JSON:-}" ]]; then
-      jq -e --arg n "$n" 'index($n) != null' <<<"$CAPTURE_JSON" >/dev/null \
-        || cr_die "legacy_retained_names names ${n}, which the fresh zone capture does not hold: check the list against the secretary's. Nothing was changed."
-    fi
     local m held=0
     for m in legacy_mirror_a_records legacy_mirror_cname_records legacy_mirror_mx_records legacy_mirror_txt_records; do
       grep -qx -- "$n" <<<"$(map_keys "$m" "$TFVARS_PATH")" && held=1
@@ -805,19 +785,25 @@ launch_log_gate() {
 # Created: exactly the cutover-window alarms the notice keeps absent, the
 # zero-logins watch only when it was armed. Updated in place: allowed (the
 # notice function and the addresses that follow the base address). And every
-# name in the fresh zone capture leaves the zone in this plan, unless what keeps
-# it is a Workspace map entry, which is IFPA's and stays, or it is one of the
-# legacy webmaster's retained names, whose mirror records the plan must keep.
+# name the values file mirrors (mirror_names) leaves the zone in this plan,
+# unless what keeps it is a Workspace map entry, which is IFPA's and stays, or
+# it is one of the legacy webmaster's retained names, whose mirror records the
+# plan must keep: the one check that catches a mirrored name still held by a
+# keyed record outside the launch's delete set. On a re-run that finishes a
+# launch whose apply stopped part way, an alarm the state already holds counts
+# as created, and a replacement of a tainted object counts as a create, by the
+# rule above PLAN_PRELUDE.
 launch_plan_problems() {
-  jq -r --argjson login "$1" --argjson cap "$2" --argjson ret "${3:-[]}" '
+  jq -r --argjson login "$1" --argjson names "$2" --argjson ret "${3:-[]}" '
     def may_go: test("^aws_route53_record\\.(legacy_mirror_(a|cname|mx|txt)\\[\"[^\"]+\"\\]|preview_(a|aaaa)\\[0\\]|workspace_(mx|txt|cname)\\[\"g\"\\])$");
     def kept: . as $a | test("^aws_route53_record\\.legacy_mirror_(a|cname|mx|txt)\\[") and any($ret[]; . as $n | $a | endswith("[\"" + $n + "\"]"));
+    '"${TAINTED_AS_CREATE}"'
     (["aws_route53_health_check.site_ready[0]",
       "aws_cloudwatch_metric_alarm.site_unavailable[0]",
       "aws_cloudwatch_metric_alarm.cloudfront_5xx[0]"]
       + (if $login then ["aws_cloudwatch_metric_alarm.cutover_zero_logins[0]"] else [] end)) as $want
     | [.resource_changes[]? | select(.mode == "managed")
-        | {a: .address, x: (.change.actions | join(","))}] as $ch
+        | {a: .address, x: tainted_as_create}] as $ch
     | ($ch | map(select(.x == "delete") | .a)) as $del
     | ($ch | map(select(.x == "create") | .a)) as $cre
     | [.prior_state.values.root_module? // {} | .. | objects
@@ -828,30 +814,30 @@ launch_plan_problems() {
       ($del[] | select(may_go | not) | "would destroy \(.)"),
       ($del[] | select(kept) | "would destroy \(.), a name kept for the legacy webmaster"),
       ($cre[] | select(IN($want[]) | not) | "would create \(.)"),
-      ($want[] | select(IN($cre[]) | not) | "does not create \(.)"),
+      ($want[] | select(IN($cre[]) | not) | select(IN($prior[]) | not) | "does not create \(.)"),
       ($prior[] | select(may_go) | select(kept | not) | select(IN($del[]) | not) | "leaves \(.) in place"),
-      ($cap[] | select(IN($ret[]) | not) as $l
+      ($names[] | select(IN($ret[]) | not) as $l
         | [$prior[] | select(endswith("[\"" + $l + "\"]")) | select(IN($del[]) | not)
             | select(test("^aws_route53_record\\.workspace_") | not)]
         | select(length > 0)
-        | "the fresh capture names \($l), which stays served by \(join(", "))")
+        | "the values file mirrors \($l), which stays served by \(join(", "))")
   '
 }
 
-# One line per name in the fresh capture: kept for the legacy webmaster until
-# its end date, removed by this plan, kept by a
-# Workspace map entry, or held by no per-name Terraform record (removed at an
-# earlier apply, or served by a fixed record). Printed for the cutover log's
-# removal-set row.
-launch_capture_report() {
-  jq -r --argjson cap "$1" --argjson ret "${2:-[]}" --arg until "${3:-}" '
+# One line per name the values file mirrors: kept for the legacy webmaster
+# until its end date, removed by this plan, kept by a Workspace map entry, or
+# held by no per-name Terraform record (removed at an earlier apply, as the
+# record switch removes the names riding the apex and www). Printed for the
+# cutover log's removal-set row.
+launch_removal_report() {
+  jq -r --argjson names "$1" --argjson ret "${2:-[]}" --arg until "${3:-}" '
     [.resource_changes[]? | select(.change.actions == ["delete"]) | .address] as $del
     | [.prior_state.values.root_module? // {} | .. | objects
         | select(has("address") and (.mode? == "managed")) | .address] as $prior
-    | $cap[] as $l
+    | $names[] as $l
     | [$prior[] | select(endswith("[\"" + $l + "\"]"))] as $held
     | if ($l | IN($ret[])) then "  \($l): kept until \($until) for the legacy webmaster"
-      elif ($held | length) == 0 then "  \($l): no per-name record in Terraform (removed by an earlier apply, or served by a fixed record such as the www alias)"
+      elif ($held | length) == 0 then "  \($l): no per-name record in Terraform (removed by an earlier apply)"
       elif ([$held[] | select(IN($del[]))] | length) == ($held | length) then "  \($l): removed by this plan"
       elif ([$held[] | select(IN($del[]) | not) | select(test("^aws_route53_record\\.workspace_"))] | length) > 0
         and ([$held[] | select(IN($del[]))] | length) > 0 then "  \($l): partly removed; its Workspace entry stays"
@@ -859,92 +845,20 @@ launch_capture_report() {
   '
 }
 
-# The fresh zone capture's names, as relative labels: the transfer must open
-# and close with the zone's SOA, as a complete transfer does, and name at
-# least one record below the apex.
-read_capture_labels() {
-  [[ -r "$CAPTURE" ]] || cr_die "the zone capture ${CAPTURE} cannot be read. Nothing was changed."
-  records="$(grep -vE '^[[:space:]]*(;|$)' "$CAPTURE" || [[ $? == 1 ]])"
-  first="$(head -n 1 <<<"$records" | awk '{print toupper($4)}')"
-  last="$(tail -n 1 <<<"$records" | awk '{print toupper($4)}')"
-  if [[ "$first" != SOA || "$last" != SOA ]]; then
-    cr_die "the zone capture ${CAPTURE} does not open and close with the zone's SOA record, so it is not a complete transfer. Take a fresh one with scripts/capture-legacy-zone.sh. Nothing was changed."
-  fi
-  labels="$(awk '{print tolower($1)}' <<<"$records" | sed -n 's/\.footbag\.org\.$//p' | sort -u)"
-  [[ -n "$labels" ]] || cr_die "the zone capture ${CAPTURE} names no record below the apex. Nothing was changed."
-  CAPTURE_JSON="$(jq -R . <<<"$labels" | jq -cs .)"
-  # The names riding the apex or www: CNAMEs onto either, www itself aside,
-  # which has its own record.
-  CAPTURE_RIDING="$(awk 'toupper($4) == "CNAME" && (tolower($5) == "footbag.org." || tolower($5) == "www.footbag.org.") { print tolower($1) }' <<<"$records" \
-    | sed -n 's/\.footbag\.org\.$//p' | grep -vx 'www' | sort -u || [[ $? == 1 ]])"
-  echo "  zone capture: ${CAPTURE} ($(wc -l <<<"$labels") names below the apex)"
-}
-
-# The record switch's capture is the newest one taken, and is checked against
-# the capture the Route 53 mirror was last written from and verified against,
-# which the cutover log's zone-move section records. The fresh one is taken just
-# in time while the legacy nameservers still answer; once they stop, the newest
-# capture on file is the reference, and it can be no older than the verified
-# one. The legacy operator may still edit his zone, so whatever changed since
-# the verified capture is listed by record and the typed APPLY accepts it; a
-# change to a name riding the apex or www is refused further on, because the
-# mirror has to be re-synced for it first. A transfer carries no time of its
-# own, so when it was taken is the date scripts/capture-legacy-zone.sh is told
-# to name it by, and that script never overwrites a capture. A date after today
-# is refused; today is read in local time and in UTC, since an evening run is
-# already tomorrow in UTC.
-capture_day() {
-  local base
-  base="$(basename "$1")"
-  [[ "$base" =~ ^footbag\.org\.([0-9]{4}-[0-9]{2}-[0-9]{2})\.zone$ ]] || return 1
-  printf '%s\n' "${BASH_REMATCH[1]}"
-}
-
-# A capture's records, one per line, without the transfer's comments, the SOA
-# (whose serial moves on every edit) or the cache lifetimes, as
-# scripts/capture-legacy-zone.sh compares them.
-capture_records() {
-  grep -vE '^[[:space:]]*(;|$)' "$1" \
-    | sed -E 's/[[:space:]]+/ /g; s/ $//' \
-    | awk 'toupper($4) != "SOA" { $2 = ""; print }' | sed 's/  / /' | sort -u \
-    || [[ $? == 1 ]]
-}
-
-CAPTURE_CHANGES=""
-require_capture_current() {
-  local taken today verified verified_day verified_path verification added removed
-  taken="$(capture_day "$CAPTURE")" \
-    || cr_die "the zone capture ${CAPTURE} is not named footbag.org.<YYYY-MM-DD>.zone, as scripts/capture-legacy-zone.sh is told to name it, so the day it was taken is unknown. Nothing was changed."
-  today="${PRODUCTION_CUTOVER_TODAY:-$(date -u +%F)}"
-  if [[ -z "${PRODUCTION_CUTOVER_TODAY:-}" && "$(date +%F)" > "$today" ]]; then today="$(date +%F)"; fi
-  [[ ! "$taken" > "$today" ]] \
-    || cr_die "the zone capture ${CAPTURE} is named for ${taken}, after today (${today}), so the day it was taken is not that. Nothing was changed."
-
-  [[ -f "$LOG_PATH" ]] || cr_die "no cutover log at ${LOG_PATH}: the record switch checks the capture against the verified one recorded there, and the private operations checkout is missing. Nothing was changed."
-  verified="$(log_value "Fresh capture and diff" 4a)" || verified=""
-  verified="$(grep -oE 'footbag\.org\.[0-9]{4}-[0-9]{2}-[0-9]{2}\.zone' <<<"$verified" | head -n 1 || [[ $? == 1 ]])"
-  [[ -n "$verified" ]] \
-    || cr_die "the cutover log's zone-move section names no verified capture (its 'Fresh capture and diff' row), so there is nothing to check this capture against. Nothing was changed."
-  verification="$(log_value "Name and apex CAA verification" 4a)" || verification=""
-  [[ "$verification" == pass* ]] \
-    || cr_die "the cutover log's zone-move section does not record the mirror verified against ${verified} (its 'Name and apex CAA verification' row reads '${verification}', not pass); re-sync with scripts/resync-zone-mirror.sh --with-removals first. Nothing was changed."
-  verified_day="$(capture_day "$verified")"
-  [[ ! "$taken" < "$verified_day" ]] \
-    || cr_die "the zone capture ${CAPTURE} was taken ${taken}, before the verified capture ${verified}: use the newest capture. Nothing was changed."
-  verified_path="$(dirname "$CAPTURE")/${verified}"
-  [[ -r "$verified_path" ]] \
-    || cr_die "the verified capture ${verified} the cutover log names is not beside ${CAPTURE}, so the change since it cannot be read. Nothing was changed."
-
-  added="$(comm -13 <(capture_records "$verified_path") <(capture_records "$CAPTURE"))"
-  removed="$(comm -23 <(capture_records "$verified_path") <(capture_records "$CAPTURE"))"
-  if [[ -z "$added" && -z "$removed" ]]; then
-    echo "  zone capture: unchanged since the verified capture ${verified}"
-    return 0
-  fi
-  echo "  zone capture: changed since the verified capture ${verified}:"
-  [[ -z "$added" ]] || sed 's/^/    added   /' <<<"$added"
-  [[ -z "$removed" ]] || sed 's/^/    removed /' <<<"$removed"
-  CAPTURE_CHANGES="$(( $(grep -c . <<<"$added" || [[ $? == 1 ]]) + $(grep -c . <<<"$removed" || [[ $? == 1 ]]) ))"
+# mirror_names <values file>: the names the values file mirrors into the zone,
+# as a JSON array of relative labels, lower-cased and sorted: the keys of the
+# four legacy_mirror_* maps and of legacy_apex_cname_records. Route 53 serves
+# exactly these until launch, so they are the removal set the launch plan is
+# held to and the names the record switch must take off the apex and www. The
+# launch and switch writes leave these maps as they are, so a re-run after a
+# write reads the same set.
+MIRROR_MAPS=(legacy_mirror_a_records legacy_mirror_cname_records legacy_mirror_mx_records
+             legacy_mirror_txt_records legacy_apex_cname_records)
+mirror_names() {
+  local m
+  for m in "${MIRROR_MAPS[@]}"; do
+    map_keys "$m" "$1"
+  done | tr '[:upper:]' '[:lower:]' | LC_ALL=C sort -u | jq -R . | jq -cs 'map(select(. != ""))'
 }
 
 # Plans with the given extra arguments into a private saved plan and checks it.
@@ -969,7 +883,7 @@ check_launch_plan() {
   esac
   json="$("$TF_BIN" -chdir="$TF_DIR" show -json "$plan_file" 2>/dev/null)" \
     || cr_die "terraform show -json of the launch plan failed; the values file is unchanged and nothing was applied."
-  problems="$(launch_plan_problems "$login" "$CAPTURE_JSON" "$RETAINED_JSON" <<<"$json")" \
+  problems="$(launch_plan_problems "$login" "$MIRROR_JSON" "$RETAINED_JSON" <<<"$json")" \
     || cr_die "the launch plan could not be read as Terraform's JSON plan; the values file is unchanged and nothing was applied."
   if [[ -n "$problems" ]]; then
     local p
@@ -979,8 +893,11 @@ check_launch_plan() {
   fi
   echo "The launch plan is exactly the launch: it destroys $(jq '[.resource_changes[]? | select(.change.actions == ["delete"])] | length' <<<"$json") records, creates the cutover-window alarms, and updates $(jq '[.resource_changes[]? | select(.change.actions == ["update"])] | length' <<<"$json") resources in place:"
   jq -r '.resource_changes[]? | select(.change.actions == ["update"]) | "  updated in place: \(.address)"' <<<"$json"
-  echo "The fresh zone capture against the plan, for the cutover log's removal-set row:"
-  launch_capture_report "$CAPTURE_JSON" "$RETAINED_JSON" "$RETAINED_UNTIL" <<<"$json"
+  jq -r "${TAINTED_AS_CREATE}"'.resource_changes[]? | select(.mode == "managed")
+    | select((.change.actions | join(",")) != "create" and tainted_as_create == "create")
+    | "  replaced, left tainted by an earlier apply: \(.address)"' <<<"$json"
+  echo "The values file's mirrored names against the plan, for the cutover log's removal-set row:"
+  launch_removal_report "$MIRROR_JSON" "$RETAINED_JSON" "$RETAINED_UNTIL" <<<"$json"
 }
 
 # The reverse lookups of the legacy webmaster's addresses, read before the
@@ -1007,7 +924,10 @@ launch_stage() {
   LAUNCH_TMP="$(mktemp -d)"
   chmod 700 "$LAUNCH_TMP"
   cr_cleanup rm -rf "$LAUNCH_TMP"
-  read_capture_labels
+  MIRROR_JSON="$(mirror_names "$TFVARS_PATH")"
+  [[ "$MIRROR_JSON" != '[]' ]] \
+    || cr_die "the values file's mirror maps (${MIRROR_MAPS[*]}) name no legacy name, so the launch has no removal set to check its plan against. Nothing was changed."
+  echo "  mirrored names: $(jq -r 'length' <<<"$MIRROR_JSON"), from the values file's mirror maps"
 
   CUR_NOTICE="$(read_bool enable_cutover_notice "$TFVARS_PATH")"
   CUR_PREVIEW="$(read_bool enable_preview_record "$TFVARS_PATH")"
@@ -1285,10 +1205,12 @@ rewrite_assignments() {
 # A saved plan's changes and prior state as the plan checks below read them.
 # Each check prints one line per way the plan differs from its stage; nothing
 # printed means the plan is exactly the stage. Updates in place are allowed
-# and listed, as in the launch.
-PLAN_PRELUDE='
+# and listed, as in the launch. A tainted object's replacement counts as a
+# create (TAINTED_AS_CREATE).
+PLAN_PRELUDE="
+  ${TAINTED_AS_CREATE}"'
   [.resource_changes[]? | select(.mode == "managed")
-    | {a: .address, x: (.change.actions | join(","))}] as $ch
+    | {a: .address, x: tainted_as_create}] as $ch
   | ($ch | map(select(.x == "delete") | .a)) as $del
   | ($ch | map(select(.x == "create") | .a)) as $cre
   | ($ch | map(select(.x == "update") | .a)) as $upd
@@ -1299,7 +1221,7 @@ PLAN_PRELUDE='
       | "would \(.x) \(.a)"),'
 
 # The record switch: destroyed, only the CNAMEs riding the apex and www, every
-# one the state holds and each the capture shows riding them; created, only
+# one the state holds and each legacy_apex_cname_records lists; created, only
 # the IPv6 pair the alias brings (already held counts, on a resume); and, on a
 # fresh write, the apex and www records switched in place.
 record_switch_plan_problems() {
@@ -1310,7 +1232,7 @@ record_switch_plan_problems() {
       ($prior[] | select(may_go) | select(IN($del[]) | not) | "leaves \(.) in place"),
       ($riding[] as $l | "aws_route53_record.legacy_apex_cnames[\"" + $l + "\"]"
         | select(IN($del[]) | not) | select($fresh or IN($prior[]))
-        | "does not remove \($l), which rides the apex or www in the capture"),
+        | "does not remove \($l), which legacy_apex_cname_records lists riding the apex or www"),
       ($cre[] | select(IN("aws_route53_record.apex_aaaa[0]", "aws_route53_record.www_aaaa[0]") | not) | "would create \(.)"),
       ("aws_route53_record.apex_aaaa[0]", "aws_route53_record.www_aaaa[0]"
         | select(IN($cre[]) | not) | select(IN($prior[]) | not) | "does not create \(.)"),
@@ -1373,9 +1295,11 @@ check_stage_plan() {
     cr_finish
   fi
   echo "The ${STAGE} plan is exactly the ${what}:"
-  jq -r '.resource_changes[]? | select(.mode == "managed")
-    | (.change.actions | join(",")) as $x
+  jq -r "${TAINTED_AS_CREATE}"'
+    .resource_changes[]? | select(.mode == "managed")
+    | (.change.actions | join(",")) as $raw | tainted_as_create as $x
     | if $x == "delete" then "  removed by this plan: \(.address)"
+      elif $x == "create" and $raw != "create" then "  replaced, left tainted by an earlier apply: \(.address)"
       elif $x == "create" then "  created by this plan: \(.address)"
       elif $x == "update" then "  updated in place: \(.address)"
       else empty end' <<<"$json"
@@ -1677,8 +1601,6 @@ if [[ "$STAGE" == record-switch ]]; then
   STAGE_TMP="$(mktemp -d)"
   chmod 700 "$STAGE_TMP"
   cr_cleanup rm -rf "$STAGE_TMP"
-  require_capture_current
-  read_capture_labels
 
   for f in enable_platform_custom_domain enable_preview_record enable_cutover_notice \
            enable_legacy_mirror_records enable_apex_alias_records enable_cutover_login_alarm; do
@@ -1695,15 +1617,12 @@ if [[ "$STAGE" == record-switch ]]; then
   refuse_rehearsal
   refuse_launch_base_address
 
-  # The names riding the apex and www leave with the switch, and the mirror
-  # carries them from the capture: a difference means the mirror is stale.
-  MIRRORED="$(map_keys legacy_apex_cname_records "$TFVARS_PATH" | sort -u)"
-  if [[ "$MIRRORED" != "$CAPTURE_RIDING" ]]; then
-    cr_error "the capture's names riding the apex and www ($(tr '\n' ' ' <<<"$CAPTURE_RIDING")) differ from the mirrored legacy_apex_cname_records ($(tr '\n' ' ' <<<"$MIRRORED"))"
-    cr_die "the mirror is stale against this capture; re-sync it with scripts/resync-zone-mirror.sh --with-removals against this capture, then re-run. Nothing was changed."
-  fi
-  echo "  riding the apex and www, in the capture and the mirror: $(tr '\n' ' ' <<<"$CAPTURE_RIDING")"
-  RIDING_JSON="$(jq -R . <<<"$CAPTURE_RIDING" | jq -cs 'map(select(. != ""))')"
+  # The names riding the apex and www leave with the switch: the values file's
+  # legacy_apex_cname_records, which the switch write leaves as it is, so a
+  # re-run after the write reads the same list.
+  RIDING="$(map_keys legacy_apex_cname_records "$TFVARS_PATH" | tr '[:upper:]' '[:lower:]' | LC_ALL=C sort -u)"
+  echo "  riding the apex and www, from legacy_apex_cname_records: $(tr '\n' ' ' <<<"${RIDING:-none}")"
+  RIDING_JSON="$(jq -R . <<<"$RIDING" | jq -cs 'map(select(. != ""))')"
 
   CUR_ALIAS="$(read_bool enable_apex_alias_records "$TFVARS_PATH")"
   CUR_LOGIN="$(read_bool enable_cutover_login_alarm "$TFVARS_PATH")"
@@ -1730,16 +1649,12 @@ if [[ "$STAGE" == record-switch ]]; then
 
   URL_PAIR=()
   grep -qE "$URL_PATTERN" "$TFVARS_PATH" && URL_PAIR=('archive_platform_url=""')
-  CHANGES_SENTENCE=""
-  [[ -z "$CAPTURE_CHANGES" ]] || CHANGES_SENTENCE="
-The zone capture differs from the verified capture by ${CAPTURE_CHANGES} record(s), listed
-above; APPLY also accepts them as the legacy zone the switch leaves behind."
   run_settings_stage "record switch" \
     "This is the record switch: the apex and www move to the platform behind the migration
 notice, and the legacy names riding them are removed. The final crawl and any top-up
 must already be finished, election 191's results saved and the two final group-message
 containers sealed and committed, because nothing reaches the legacy site by name after
-this; the legacy site's freeze is not a precondition. APPLY attests that they are.${CHANGES_SENTENCE}" \
+this; the legacy site's freeze is not a precondition. APPLY attests that they are." \
     "what is served: the record lookups against a Route 53 nameserver and verify-cutover-notice.sh --front-door --expect-notice follow as their own steps" \
     record_switch_plan_problems true "$RIDING_JSON" -- record_switch_plan_problems false "$RIDING_JSON" -- \
     enable_apex_alias_records=true enable_cutover_login_alarm=true "${URL_PAIR[@]}"

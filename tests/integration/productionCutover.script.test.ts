@@ -926,29 +926,6 @@ function cutoverLog(rows: Record<string, string> = LOG_ROWS, launchSection = '')
   ].join('\n');
 }
 
-/** A fresh zone capture as scripts/capture-legacy-zone.sh saves it: dig's
- *  transfer output, tab-separated, opening and closing with the zone's SOA. The
- *  layout is that of the newest committed capture in the private operations
- *  checkout; the names are a subset of it and the addresses are
- *  documentation-range stand-ins. */
-const CAPTURE_LINES = [
-  '; <<>> DiG 9.18.28 <<>> axfr footbag.org @ns1.example.',
-  'footbag.org.\t\t86400\tIN\tSOA\tns1.example. hostmaster.example. 2026111401 86400 7200 2419200 3600',
-  'footbag.org.\t\t86400\tIN\tA\t192.0.2.1',
-  'fi.footbag.org.\t86400\tIN\tCNAME\tfootbag.org.',
-  'g.footbag.org.\t\t86400\tIN\tMX\t10 ASPMX.L.GOOGLE.COM.',
-  'ifpa.footbag.org.\t86400\tIN\tA\t192.0.2.10',
-  'ifpa.footbag.org.\t86400\tIN\tMX\t10 rimu3.footbag.org.',
-  'list.footbag.org.\t86400\tIN\tCNAME\trimu3.footbag.org.',
-  'my.footbag.org.\t\t86400\tIN\tMX\t10 ASPMX.L.GOOGLE.COM.',
-  'rimu.footbag.org.\t86400\tIN\tA\t192.0.2.11',
-  'rimu3.footbag.org.\t86400\tIN\tA\t192.0.2.12',
-  'www.footbag.org.\t86400\tIN\tCNAME\tfootbag.org.',
-  'footbag.org.\t\t86400\tIN\tSOA\tns1.example. hostmaster.example. 2026111401 86400 7200 2419200 3600',
-  ';; XFR size: 13 records (messages 1, bytes 512)',
-];
-const CAPTURE = `${CAPTURE_LINES.join('\n')}\n`;
-
 const MUST_GO = [
   'aws_route53_record.legacy_mirror_a["ifpa"]',
   'aws_route53_record.legacy_mirror_mx["rimu"]',
@@ -979,19 +956,23 @@ interface PlanShape {
   creates?: string[];
   updates?: string[];
   noop?: string[];
-  other?: Array<[string, string[]]>;
+  /** Further changes: address, actions, and the action reason Terraform
+   *  attaches when it has one (replace_because_tainted for a tainted object). */
+  other?: Array<[string, string[], string?]>;
 }
 
 /** A plan in Terraform's documented JSON plan representation, holding only the
- *  fields the stage reads: each resource change's address, mode and actions,
- *  and the prior state's managed resources. By default, exactly the launch
- *  with the zero-logins watch armed. */
+ *  fields the stage reads: each resource change's address, mode, actions and
+ *  action reason, and the prior state's managed resources. By default, exactly
+ *  the launch with the zero-logins watch armed. */
 function planJson(shape: PlanShape = {}): string {
   const prior = shape.prior === undefined ? [...MUST_GO, ...STAYS] : shape.prior;
   const deletes = shape.deletes ?? MUST_GO;
   const creates = shape.creates ?? [...ALARMS, ZERO_LOGINS];
   const updates = shape.updates ?? ['aws_cloudfront_function.apex_redirect[0]'];
-  const change = (address: string, actions: string[]) => ({ address, mode: 'managed', change: { actions } });
+  const change = (address: string, actions: string[], reason?: string) => ({
+    address, mode: 'managed', change: { actions }, ...(reason ? { action_reason: reason } : {}),
+  });
   return JSON.stringify({
     format_version: '1.2',
     resource_changes: [
@@ -999,7 +980,7 @@ function planJson(shape: PlanShape = {}): string {
       ...creates.map((a) => change(a, ['create'])),
       ...updates.map((a) => change(a, ['update'])),
       ...(shape.noop ?? STAYS).map((a) => change(a, ['no-op'])),
-      ...(shape.other ?? []).map(([a, x]) => change(a, x)),
+      ...(shape.other ?? []).map(([a, x, reason]) => change(a, x, reason)),
       { address: 'data.aws_caller_identity.current', mode: 'data', change: { actions: ['read'] } },
     ],
     prior_state:
@@ -1018,28 +999,20 @@ function planJson(shape: PlanShape = {}): string {
   });
 }
 
-/** The day the stand-in runs are pinned to, through the script's date seam,
- *  and the capture named for it the way scripts/capture-legacy-zone.sh is told
- *  to name one. */
+/** The day the stand-in runs are pinned to, through the script's date seam. */
 const TODAY = '2026-12-17';
-function capturePath(day = TODAY): string {
-  return join(dir, `footbag.org.${day}.zone`);
-}
 
 function launchSetup(
-  opts: { values?: string; log?: string | null; plan?: PlanShape; capture?: string } = {},
+  opts: { values?: string; log?: string | null; plan?: PlanShape } = {},
 ): void {
   setValues(opts.values ?? WINDOW_VALUES);
   if (opts.log !== null) writeFileSync(join(dir, 'CUTOVER_LOG.md'), opts.log ?? cutoverLog(), 'utf-8');
   writeFileSync(join(dir, 'plan.json'), planJson(opts.plan), 'utf-8');
-  writeFileSync(capturePath(), opts.capture ?? CAPTURE, 'utf-8');
 }
 
-/** Runs the script with the launch seams, passing the fresh capture unless the
- *  case is about its absence. */
-function runLaunch(args: string[], env: Record<string, string> = {}, opts: { noCapture?: boolean } = {}) {
-  const withCapture = opts.noCapture ? args : [...args, '--capture', capturePath()];
-  return run(withCapture, {
+/** Runs the script with the launch seams. */
+function runLaunch(args: string[], env: Record<string, string> = {}) {
+  return run(args, {
     PRODUCTION_CUTOVER_DIG_BIN: join(dir, 'dig'),
     PRODUCTION_CUTOVER_CURL_BIN: join(dir, 'curl'),
     PRODUCTION_CUTOVER_AWS_BIN: join(dir, 'aws'),
@@ -1076,51 +1049,67 @@ describe('production-cutover.sh launch: where and when it may run, each beside a
     expect(ok.status, ok.stderr).toBe(0);
   });
 
-  // Defect caught: a launch with no fresh zone capture would decide the
-  // removal set with nothing taken from the zone just before it, and a
-  // capture handed to another stage would be silently ignored.
-  it('requires the fresh capture for launch and refuses it for any other stage', () => {
+  // Defect caught: a values file whose mirror maps read as empty (absent, or
+  // in a shape the reader misses) gives the launch no removal set, so a plan
+  // leaving every mirrored name served would pass the name check unseen.
+  it('refuses a values file whose mirror maps name no legacy name, before anything is planned', () => {
+    const noMirror = WINDOW_VALUES
+      .replace('legacy_mirror_mx_records = {\n  "rimu"  = ["10 rimu.llic.net."]\n  "rimu3" = ["10 rimu3.llic.net."]\n}\n', '')
+      .replace('legacy_mirror_txt_records = {\n  "rimu3" = ["v=spf1 a mx ip4:192.0.2.10 a:google.com ~all"]\n}\n', '');
+    expect(noMirror).not.toMatch(/legacy_mirror_\w+_records|legacy_apex_cname_records/);
+    launchSetup({ values: noMirror });
+    const r = runLaunch([...LAUNCH, '--yes']);
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).toMatch(/mirror maps .* name no legacy name/);
+    expect(values()).toBe(noMirror);
+    expect(callLog()).not.toMatch(/^terraform plan/m);
+
     launchSetup();
-    const none = runLaunch([...LAUNCH, '--yes'], {}, { noCapture: true });
-    expect(none.status).toBe(2);
-    expect(none.stderr).toMatch(/needs --capture/);
-    const other = runLaunch([...PROD, '--yes']);
-    expect(other.status).toBe(2);
-    expect(other.stderr).toMatch(/--capture is the launch and record-switch stages'/);
-    const raise = runLaunch(['--target', 'production', '--stage', 'notice-raise', '--yes']);
-    expect(raise.status).toBe(2);
-    expect(raise.stderr).toMatch(/--capture is the launch and record-switch stages'/);
-    expect(callLog()).toBe('');
-    expect(values()).toBe(WINDOW_VALUES);
+    writeFileSync(calls, '', 'utf-8');
+    const ok = runLaunch([...LAUNCH, '--yes']);
+    expect(ok.status, ok.stderr).toBe(0);
+    expect(values()).toBe(LAUNCHED_VALUES);
   });
 
-  // Defect caught: a truncated or refused transfer read as the zone, so every
-  // name it lost would look deliberately absent.
-  it('refuses a capture that is not a complete transfer, before anything is planned', () => {
-    for (const [name, content] of [
-      ['no closing SOA', `${CAPTURE_LINES.slice(0, -2).join('\n')}\n`],
-      ['no opening SOA', `${CAPTURE_LINES.filter((_, i) => i !== 1).join('\n')}\n`],
-      ['empty', ''],
+  // Defect caught: a name the values file mirrors, from any of the mirror
+  // maps or the names riding the apex, stays served after launch by a keyed
+  // record outside the launch's delete set, so a legacy name answers from
+  // Route 53 after go-live; or a clean plan over the same maps is refused.
+  it('holds the plan to every name the mirror maps carry, refusing one left served and passing a clean plan', () => {
+    const extraMaps = [
+      'legacy_mirror_a_records = {',
+      '  "brat" = "192.0.2.20"',
+      '}',
+      'legacy_apex_cname_records = {',
+      '  "fi" = "footbag.org."',
+      '}',
+      '',
+    ].join('\n');
+    const withMaps = `${WINDOW_VALUES}${extraMaps}`;
+    const BRAT = 'aws_route53_record.legacy_mirror_a["brat"]';
+    const clean: PlanShape = { prior: [...MUST_GO, ...STAYS, BRAT], deletes: [...MUST_GO, BRAT] };
+    for (const [label, holder] of [
+      ['a name from legacy_mirror_a_records', 'aws_route53_record.extra_a["brat"]'],
+      ['a name from legacy_apex_cname_records', 'aws_route53_record.legacy_apex_cnames["fi"]'],
     ] as Array<[string, string]>) {
-      launchSetup({ capture: content });
+      launchSetup({ values: withMaps, plan: { ...clean, prior: [...clean.prior!, holder] } });
       writeFileSync(calls, '', 'utf-8');
       const r = runLaunch([...LAUNCH, '--yes']);
-      expect(r.status, name).not.toBe(0);
-      expect(r.stderr, name).toMatch(/not a complete transfer/);
-      expect(values(), name).toBe(WINDOW_VALUES);
-      expect(callLog(), name).not.toMatch(/^terraform plan/m);
+      expect(r.status, label).not.toBe(0);
+      const name = holder.replace(/.*\["(.*)"\]$/, '$1');
+      expect(r.report, label).toContain(`the values file mirrors ${name}, which stays served by ${holder}`);
+      expect(values(), label).toBe(withMaps);
+      expect(callLog(), label).not.toMatch(/^apply /m);
     }
-  });
 
-  // Defect caught: the launch run again to lift the notice after a rollback
-  // refused for want of a same-day capture, when by then the legacy
-  // nameservers that a capture is taken from may no longer answer.
-  it('takes a complete capture from an earlier day', () => {
-    launchSetup();
-    writeFileSync(join(dir, 'capture.zone'), CAPTURE, 'utf-8');
-    const r = runLaunch([...LAUNCH, '--yes', '--capture', join(dir, 'capture.zone')], {}, { noCapture: true });
-    expect(r.status, r.stderr).toBe(0);
-    expect(values()).toBe(LAUNCHED_VALUES);
+    launchSetup({ values: withMaps, plan: clean });
+    writeFileSync(calls, '', 'utf-8');
+    const ok = runLaunch([...LAUNCH, '--yes']);
+    expect(ok.status, ok.stderr).toBe(0);
+    // Each mirrored name is accounted for, for the cutover log.
+    expect(ok.stdout).toMatch(/^ {2}brat: removed by this plan$/m);
+    expect(ok.stdout).toMatch(/^ {2}fi: no per-name record in Terraform/m);
+    expect(ok.stdout).toMatch(/^ {2}rimu: removed by this plan$/m);
   });
 
   // Defect caught: a launch outside the window would lift the notice before the
@@ -1266,9 +1255,9 @@ describe('production-cutover.sh launch: the plan must be exactly the launch', ()
       ['a replacement', { other: [['aws_cloudfront_distribution.main[0]', ['delete', 'create']]] }, /would delete,create aws_cloudfront_distribution\.main\[0\]/],
       ['no prior state', { prior: null }, /no prior state/],
       [
-        'a captured name stays served by a record outside the launch set',
-        { prior: [...MUST_GO, ...STAYS, 'aws_route53_record.legacy_apex_cname["list"]'] },
-        /the fresh capture names list, which stays served by aws_route53_record\.legacy_apex_cname\["list"\]/,
+        'a mirrored name stays served by a record outside the launch set',
+        { prior: [...MUST_GO, ...STAYS, 'aws_route53_record.legacy_apex_cname["rimu3"]'] },
+        /the values file mirrors rimu3, which stays served by aws_route53_record\.legacy_apex_cname\["rimu3"\]/,
       ],
     ];
     for (const [name, shape, why] of cases) {
@@ -1350,14 +1339,9 @@ describe('production-cutover.sh launch: the write and the apply', () => {
     }
     expect(r.report).toMatch(/launch apply in production: applied/);
     expect(r.report).toMatch(/admin@ receive-and-reply test/);
-    // Each name in the fresh capture is accounted for, for the cutover log.
+    // Each name the values file mirrors is accounted for, for the cutover log.
     expect(r.stdout).toMatch(/^ {2}rimu: removed by this plan$/m);
-    expect(r.stdout).toMatch(/^ {2}list: removed by this plan$/m);
-    expect(r.stdout).toMatch(/^ {2}g: removed by this plan$/m);
-    expect(r.stdout).toMatch(/^ {2}my: kept by its Workspace entry$/m);
-    expect(r.stdout).toMatch(/^ {2}ifpa: partly removed; its Workspace entry stays$/m);
-    expect(r.stdout).toMatch(/^ {2}fi: no per-name record in Terraform/m);
-    expect(r.stdout).toMatch(/^ {2}www: no per-name record in Terraform/m);
+    expect(r.stdout).toMatch(/^ {2}rimu3: removed by this plan$/m);
     // The saved plan can carry secrets: it is planned into a directory only
     // the operator can read, and nothing of it is left once the run ends.
     expect(log).toMatch(/^plan-dir-mode 700$/m);
@@ -1434,6 +1418,28 @@ describe('production-cutover.sh launch: the write and the apply', () => {
     expect(callLog()).not.toMatch(/^apply /m);
   });
 
+  // Defect caught: a launch apply that stopped part way, having already made
+  // the window alarms and left one of them tainted, could never be finished:
+  // the re-run refused the alarms it no longer needed to create and the
+  // replacement Terraform plans for the tainted one, so the cutover stalled at
+  // T-0 with the notice down and the legacy records half removed.
+  it('finishes a launch whose apply stopped part way, with the alarms already made and one left tainted', () => {
+    const [tainted, ...held] = [...ALARMS, ZERO_LOGINS];
+    launchSetup({
+      values: LAUNCHED_VALUES,
+      plan: {
+        prior: [...MUST_GO, ...STAYS, ...ALARMS, ZERO_LOGINS],
+        creates: [],
+        other: [[tainted, ['delete', 'create'], 'replace_because_tainted']],
+      },
+    });
+    const r = runLaunch([...LAUNCH, '--yes'], { STUB_CURRENT_PLAN_RC: '2' });
+    expect(r.status, r.stderr).toBe(0);
+    expect(callLog()).toMatch(/^apply --target production$/m);
+    expect(r.stdout).toContain(`replaced, left tainted by an earlier apply: ${tainted}`);
+    for (const a of held) expect(r.report).not.toContain(a);
+  });
+
   // Defect caught: a dry run that planned, wrote or applied.
   it('changes nothing on a dry run, after checking the window and the log', () => {
     launchSetup();
@@ -1498,24 +1504,6 @@ const SWITCHED_VALUES = [
   '',
 ].join('\n');
 
-/** A capture taken the day of the switch, in the layout of the newest
- *  committed capture: the four names riding the apex or www, www itself, and
- *  a CNAME elsewhere that does not ride them. One line keeps the space-
- *  separated layout the real transfer printed for its longest name. */
-const SWITCH_CAPTURE_LINES = [
-  '; <<>> DiG 9.18.28 <<>> axfr footbag.org @ns1.example.',
-  'footbag.org.\t\t86400\tIN\tSOA\tns1.example. hostmaster.example. 2026121701 86400 7200 2419200 3600',
-  'footbag.org.\t\t86400\tIN\tA\t192.0.2.1',
-  'fi.footbag.org.\t\t86400\tIN\tCNAME\tfootbag.org.',
-  'ftp.footbag.org.\t86400\tIN\tCNAME\tfootbag.org.',
-  'list.footbag.org.\t86400\tIN\tCNAME\trimu3.footbag.org.',
-  'worldchampionships.footbag.org.\t86400 IN CNAME\twww.footbag.org.',
-  'worlds.footbag.org.\t86400\tIN\tCNAME\twww.footbag.org.',
-  'www.footbag.org.\t86400\tIN\tCNAME\tfootbag.org.',
-  'footbag.org.\t\t86400\tIN\tSOA\tns1.example. hostmaster.example. 2026121701 86400 7200 2419200 3600',
-];
-const SWITCH_CAPTURE = `${SWITCH_CAPTURE_LINES.join('\n')}\n`;
-
 const RIDING = ['fi', 'ftp', 'worldchampionships', 'worlds'].map(
   (n) => `aws_route53_record.legacy_apex_cnames["${n}"]`,
 );
@@ -1537,61 +1525,9 @@ function switchPlan(shape: PlanShape = {}): PlanShape {
   };
 }
 
-/** The day of the capture the mirror was last written from and verified
- *  against, a week before the switch: the re-capture taken just before the
- *  nameserver move. */
-const VERIFIED_DAY = '2026-12-10';
-
-/** The cutover log's zone-move section as the zone move leaves it: the
- *  verified capture named in its capture row, in the form the real log
- *  records it (which also names the older capture it was diffed against),
- *  and the mirror verification against it passed. */
-function zoneMoveLog(
-  captureValue = `\`footbag.org.${VERIFIED_DAY}.zone\`, serial 2026121001, 6 names (1 removed since \`footbag.org.2026-11-23.zone\`, nothing added or changed)`,
-  verification = 'pass: 6 names, 0 differing, none served here only, apex CAA served',
-): string {
-  return [
-    '# Cutover log',
-    '',
-    '## 4. Step timings',
-    '',
-    '### 4a. The zone move and the mail preparation',
-    '',
-    '| Reading | Value | When measured | Notes |',
-    '|---|---|---|---|',
-    `| Fresh capture and diff (\`scripts/capture-legacy-zone.sh\`) | ${captureValue} | ${VERIFIED_DAY} | |`,
-    `| Name and apex CAA verification (\`scripts/verify-zone-mirror.sh\`) | ${verification} | ${VERIFIED_DAY} | |`,
-    '| Delegation converged | | | |',
-    '',
-    '### 4b. T-0: the alias flip, then the mail apply',
-    '',
-    '| Reading | Value | When measured | Notes |',
-    '|---|---|---|---|',
-    '| Alias flip applied (T-0) | | | |',
-    '',
-  ].join('\n');
-}
-
-/** The verified capture: the same records as the switch-day capture, under an
- *  older serial, with the transfer's own comment lines and one cache lifetime
- *  different, as two real transfers of an unchanged zone differ; none of
- *  those is a change to the zone. */
-const VERIFIED_CAPTURE = `${SWITCH_CAPTURE.replaceAll('2026121701', '2026121001')
-  .replace('; <<>> DiG 9.18.28 <<>>', '; <<>> DiG 9.18.30 <<>>')
-  .replace('list.footbag.org.\t86400', 'list.footbag.org.\t3600')};; Query time: 41 msec\n`;
-
-function switchSetup(
-  opts: { values?: string; plan?: PlanShape; capture?: string; log?: string | null; verified?: string | null } = {},
-): void {
+function switchSetup(opts: { values?: string; plan?: PlanShape } = {}): void {
   setValues(opts.values ?? PRE_SWITCH_VALUES);
   writeFileSync(join(dir, 'plan.json'), planJson(switchPlan(opts.plan)), 'utf-8');
-  writeFileSync(capturePath(), opts.capture ?? SWITCH_CAPTURE, 'utf-8');
-  const log = join(dir, 'CUTOVER_LOG.md');
-  if (opts.log === null) rmSync(log, { force: true });
-  else writeFileSync(log, opts.log ?? zoneMoveLog(), 'utf-8');
-  const verified = capturePath(VERIFIED_DAY);
-  if (opts.verified === null) rmSync(verified, { force: true });
-  else writeFileSync(verified, opts.verified ?? VERIFIED_CAPTURE, 'utf-8');
 }
 
 /** Asserts a refused run changed and applied nothing. */
@@ -1614,104 +1550,6 @@ describe('production-cutover.sh record-switch: where and when it may run, each b
     expect(callLog()).toBe('');
     const ok = runLaunch([...SWITCH, '--yes']);
     expect(ok.status, ok.stderr).toBe(0);
-  });
-
-  // Defect caught: the switch removing the apex-riding names with no capture
-  // to check them against, a truncated one, or one whose day is unknown or
-  // still to come.
-  it('requires a complete capture named for a day that has come', () => {
-    switchSetup();
-    const none = runLaunch([...SWITCH, '--yes'], {}, { noCapture: true });
-    expect(none.status).toBe(2);
-    expect(none.stderr).toMatch(/record-switch stage needs --capture/);
-    expect(callLog()).toBe('');
-
-    for (const [name, file, why] of [
-      ['taken the day after', capturePath('2026-12-18'), /named for 2026-12-18, after today/],
-      ['named with no date', join(dir, 'capture.zone'), /not named footbag\.org\.<YYYY-MM-DD>\.zone/],
-    ] as Array<[string, string, RegExp]>) {
-      switchSetup();
-      writeFileSync(file, SWITCH_CAPTURE, 'utf-8');
-      writeFileSync(calls, '', 'utf-8');
-      expectRefusedUntouched(
-        runLaunch([...SWITCH, '--yes', '--capture', file], {}, { noCapture: true }),
-        name, PRE_SWITCH_VALUES, why,
-      );
-    }
-
-    switchSetup({ capture: `${SWITCH_CAPTURE_LINES.slice(0, -1).join('\n')}\n` });
-    expectRefusedUntouched(runLaunch([...SWITCH, '--yes']), 'truncated', PRE_SWITCH_VALUES, /not a complete transfer/);
-  });
-
-  // Defect caught: once the legacy nameservers stop answering, a same-day
-  // capture cannot be taken, so the switch must run on the newest capture on
-  // file; the verified capture itself, a week old, lets the switch through.
-  it('takes the newest capture on file, the verified one included, with no change since it', () => {
-    switchSetup();
-    const today = runLaunch([...SWITCH, '--yes']);
-    expect(today.status, today.stderr).toBe(0);
-    expect(today.stdout).toMatch(new RegExp(`unchanged since the verified capture footbag\\.org\\.${VERIFIED_DAY}\\.zone`));
-
-    switchSetup();
-    writeFileSync(calls, '', 'utf-8');
-    const verified = runLaunch([...SWITCH, '--yes', '--capture', capturePath(VERIFIED_DAY)], {}, { noCapture: true });
-    expect(verified.status, verified.stderr).toBe(0);
-    expect(callLog()).toMatch(/^apply /m);
-  });
-
-  // Defect caught: a capture older than the one the mirror was verified
-  // against would check the removals against a zone already superseded, and a
-  // missing or failed verification record would let the switch run on a
-  // mirror nobody compared with the zone.
-  it('refuses a capture older than the verified one, or no verified capture to check it against', () => {
-    switchSetup();
-    writeFileSync(capturePath('2026-12-09'), SWITCH_CAPTURE, 'utf-8');
-    writeFileSync(calls, '', 'utf-8');
-    expectRefusedUntouched(
-      runLaunch([...SWITCH, '--yes', '--capture', capturePath('2026-12-09')], {}, { noCapture: true }),
-      'older than verified', PRE_SWITCH_VALUES, /taken 2026-12-09, before the verified capture/,
-    );
-
-    const cases: Array<[string, Parameters<typeof switchSetup>[0], RegExp]> = [
-      ['no cutover log', { log: null }, /no cutover log/],
-      ['no verified capture recorded', { log: zoneMoveLog('') }, /names no verified capture/],
-      ['verification not passed', { log: zoneMoveLog(undefined, 'fail: 1 differing') }, /does not record the mirror verified/],
-      ['verified capture missing', { verified: null }, /is not beside/],
-    ];
-    for (const [name, opts, why] of cases) {
-      switchSetup(opts);
-      writeFileSync(calls, '', 'utf-8');
-      expectRefusedUntouched(runLaunch([...SWITCH, '--yes']), name, PRE_SWITCH_VALUES, why);
-    }
-  });
-
-  // Defect caught: a last-minute edit by the legacy operator, away from the
-  // names riding the apex, would pass unseen, or would block the switch
-  // outright although it needs no re-sync.
-  it('lists each record changed since the verified capture and lets the switch through', () => {
-    const tweaked = SWITCH_CAPTURE
-      .replace('footbag.org.\t\t86400\tIN\tA\t192.0.2.1\n', 'footbag.org.\t\t86400\tIN\tA\t192.0.2.1\nnew.footbag.org.\t86400\tIN\tA\t192.0.2.9\n')
-      .replace('list.footbag.org.\t86400\tIN\tCNAME\trimu3.footbag.org.\n', '');
-    switchSetup({ capture: tweaked });
-    const r = runLaunch([...SWITCH, '--yes']);
-    expect(r.status, r.stderr).toBe(0);
-    expect(r.stdout).toMatch(/changed since the verified capture/);
-    expect(r.stdout).toMatch(/added +new\.footbag\.org\. IN A 192\.0\.2\.9/);
-    expect(r.stdout).toMatch(/removed +list\.footbag\.org\. IN CNAME rimu3\.footbag\.org\./);
-    expect(r.stdout).toMatch(/differs from the verified capture by 2 record/);
-    expect(r.stdout).not.toMatch(/added +footbag\.org\. IN SOA/);
-
-    // An edit that only adds, or only removes, is a change all the same.
-    for (const [name, capture, line] of [
-      ['added only', SWITCH_CAPTURE.replace('footbag.org.\t\t86400\tIN\tA\t192.0.2.1\n', 'footbag.org.\t\t86400\tIN\tA\t192.0.2.1\nnew.footbag.org.\t86400\tIN\tA\t192.0.2.9\n'), /added +new\.footbag\.org\./],
-      ['removed only', SWITCH_CAPTURE.replace('list.footbag.org.\t86400\tIN\tCNAME\trimu3.footbag.org.\n', ''), /removed +list\.footbag\.org\./],
-    ] as Array<[string, string, RegExp]>) {
-      switchSetup({ capture });
-      const one = runLaunch([...SWITCH, '--yes']);
-      expect(one.status, `${name}: ${one.stderr}`).toBe(0);
-      expect(one.stdout, name).toMatch(line);
-      expect(one.stdout, name).toMatch(/differs from the verified capture by 1 record/);
-    }
   });
 
   // Defect caught: the switch outside the window would put the apex on the
@@ -1737,18 +1575,26 @@ describe('production-cutover.sh record-switch: where and when it may run, each b
     }
   });
 
-  // Defect caught: a legacy name added onto the apex since the mirror was
-  // written would be left resolving to a distribution that refuses it, or a
-  // name the legacy operator removed would still be mirrored as if live.
-  it('refuses when the names riding the apex in the capture differ from the mirrored ones', () => {
-    const added = SWITCH_CAPTURE.replace('www.footbag.org.\t86400', 'new.footbag.org.\t86400\tIN\tCNAME\twww.footbag.org.\nwww.footbag.org.\t86400');
-    switchSetup({ capture: added });
-    expectRefusedUntouched(runLaunch([...SWITCH, '--yes']), 'added', PRE_SWITCH_VALUES, /resync-zone-mirror\.sh --with-removals/);
+  // Defect caught: the switch removes a different set of names from the one
+  // the values file lists riding the apex and www, so a listed name is left
+  // resolving to a distribution that refuses it; or a plan removing exactly
+  // the listed names is refused.
+  it('takes the names riding the apex and www from legacy_apex_cname_records', () => {
+    switchSetup();
+    const ok = runLaunch([...SWITCH, '--yes']);
+    expect(ok.status, ok.stderr).toBe(0);
+    expect(ok.stdout).toMatch(/riding the apex and www, from legacy_apex_cname_records: fi ftp worldchampionships worlds/);
 
-    const dropped = PRE_SWITCH_VALUES.replace('  "ftp"                = "footbag.org."\n', '');
-    switchSetup({ values: dropped });
+    // A name listed there that the plan neither holds nor removes is refused
+    // on a fresh write, though nothing else in the plan names it.
+    const listed = PRE_SWITCH_VALUES.replace('  "worlds"             = "www.footbag.org."\n', '  "worlds"             = "www.footbag.org."\n  "zine"               = "www.footbag.org."\n');
+    switchSetup({ values: listed });
     writeFileSync(calls, '', 'utf-8');
-    expectRefusedUntouched(runLaunch([...SWITCH, '--yes']), 'dropped', dropped, /resync-zone-mirror\.sh --with-removals/);
+    const r = runLaunch([...SWITCH, '--yes']);
+    expect(r.status).not.toBe(0);
+    expect(r.report).toMatch(/does not remove zine, which legacy_apex_cname_records lists riding the apex or www/);
+    expect(values()).toBe(listed);
+    expect(callLog()).not.toMatch(/^apply /m);
   });
 });
 
@@ -1770,7 +1616,7 @@ describe('production-cutover.sh record-switch: the plan must be exactly the swit
       ['destroys a mirrored name', { deletes: [...RIDING, ...SWITCH_STAYS] }, /would destroy aws_route53_record\.legacy_mirror_cname\["list"\]/],
       ['leaves a riding name the state holds', { deletes: RIDING.filter((a) => !a.includes('"ftp"')) }, /leaves aws_route53_record\.legacy_apex_cnames\["ftp"\] in place/],
       [
-        'a riding name in the capture the plan does not remove',
+        'a listed riding name the plan does not remove',
         { prior: [...RIDING.filter((a) => !a.includes('"worlds"')), ...FLIPPED, ...SWITCH_STAYS], deletes: RIDING.filter((a) => !a.includes('"worlds"')) },
         /does not remove worlds/,
       ],
@@ -1881,7 +1727,7 @@ describe('production-cutover.sh record-switch: the write and the apply', () => {
   });
 
   // Defect caught: a dry run that planned, wrote or applied.
-  it('changes nothing on a dry run, after checking the window and the capture', () => {
+  it('changes nothing on a dry run, after checking the window', () => {
     switchSetup();
     const r = runLaunch([...SWITCH, '--dry-run']);
     expect(r.status, r.stderr).toBe(0);
@@ -1939,7 +1785,7 @@ function raiseSetup(opts: { values?: string; plan?: PlanShape } = {}): void {
 }
 
 function runRaise(args: string[], env: Record<string, string> = {}) {
-  return runLaunch(args, env, { noCapture: true });
+  return runLaunch(args, env);
 }
 
 describe('production-cutover.sh notice-raise: where and when it may run, each beside a run it lets through', () => {
@@ -2076,6 +1922,42 @@ describe('production-cutover.sh notice-raise: the write and the apply', () => {
     expect(done.status, done.stderr).toBe(0);
     expect(done.report).toMatch(/already in production/);
     expect(callLog()).not.toMatch(/^apply /m);
+  });
+
+  // Defect caught: a raise whose apply stopped part way and left the preview
+  // record it was making tainted could never be finished, because the re-run
+  // refused the replacement Terraform plans for it; or, read too loosely, a
+  // re-run would replace something the raise never makes, or a replacement
+  // Terraform gives no tainted reason for.
+  it('finishes a raise that left its own record tainted, and still refuses any other replacement', () => {
+    const PREVIEW_AAAA = PREVIEW_PAIR[1];
+    const resumePlan = (other: Array<[string, string[], string?]>): PlanShape => ({
+      prior: [...ALARMS, ...RAISE_STAYS, NOTICE_FUNCTION, ...PREVIEW_PAIR],
+      creates: [],
+      deletes: ALARMS,
+      updates: [],
+      other,
+    });
+
+    raiseSetup({ values: RAISED_VALUES, plan: resumePlan([[PREVIEW_AAAA, ['delete', 'create'], 'replace_because_tainted']]) });
+    const r = runRaise([...RAISE, '--yes'], { STUB_CURRENT_PLAN_RC: '2' });
+    expect(r.status, r.stderr).toBe(0);
+    expect(callLog()).toMatch(/^apply --target production$/m);
+    expect(r.stdout).toContain(`replaced, left tainted by an earlier apply: ${PREVIEW_AAAA}`);
+
+    const refused: Array<[string, Array<[string, string[], string?]>, RegExp]> = [
+      ['a tainted record the raise never makes', [[RAISE_STAYS[0], ['create', 'delete'], 'replace_because_tainted']], /would create aws_route53_record\.apex_a\[0\]/],
+      ['its own record replaced with no reason', [[PREVIEW_AAAA, ['delete', 'create']]], /would delete,create aws_route53_record\.preview_aaaa\[0\]/],
+      ['its own record replaced for another reason', [[PREVIEW_AAAA, ['delete', 'create'], 'replace_because_cannot_update']], /would delete,create aws_route53_record\.preview_aaaa\[0\]/],
+    ];
+    for (const [name, other, why] of refused) {
+      raiseSetup({ values: RAISED_VALUES, plan: resumePlan(other) });
+      writeFileSync(calls, '', 'utf-8');
+      const no = runRaise([...RAISE, '--yes'], { STUB_CURRENT_PLAN_RC: '2' });
+      expect(no.status, name).not.toBe(0);
+      expect(no.report, name).toMatch(why);
+      expect(callLog(), name).not.toMatch(/^apply /m);
+    }
   });
 });
 
@@ -2324,7 +2206,7 @@ function runPass2(args: string[], env: Record<string, string> = {}) {
     STUB_OUT_route53_name_servers: JSON.stringify(ZONE_NS),
     STUB_DELEGATED_NS: ZONE_NS.map((n) => `${n.toUpperCase()}.`).join(' '),
     ...env,
-  }, { noCapture: true });
+  });
 }
 
 const CUSTOM = ['--target', 'production', '--stage', 'custom-domain'];
@@ -3246,7 +3128,7 @@ describe('production-cutover.sh my-removal: the write, the apply and the lookups
 // ── The legacy webmaster's retained names ────────────────────────────────────
 
 /** The two settings keeping one of the legacy webmaster's subdomains, rimu,
- *  which the fresh capture holds and the mirror mail map carries. */
+ *  which the mirror mail map carries. */
 const RETAIN_LINES = 'legacy_retained_names = ["rimu"]\nlegacy_retained_until = "2027-01-31"\n';
 const RETAINED_WINDOW_VALUES = `${WINDOW_VALUES}${RETAIN_LINES}`;
 const KEPT = 'aws_route53_record.legacy_mirror_mx["rimu"]';
@@ -3281,7 +3163,7 @@ describe('production-cutover.sh launch: the legacy webmaster\'s retained names',
   });
 
   // Defect caught: a list the launch cannot keep faithfully (a misread
-  // multi-line list, a name the zone or the mirror lacks, a name riding the
+  // multi-line list, a name the mirror maps lack, a name riding the
   // apex, one of IFPA's own names, or an end date missing, unreal, beyond
   // the agreed day or already gone) reaches the go-live apply.
   it('refuses an unsound retained list before planning, with the file unchanged, and passes sound ones', () => {
@@ -3292,7 +3174,6 @@ describe('production-cutover.sh launch: the legacy webmaster\'s retained names',
       ['unreal date', `${WINDOW_VALUES}legacy_retained_names = ["rimu"]\nlegacy_retained_until = "2027-01-32"\n`, /not a day written YYYY-MM-DD/],
       ['past the agreed day', `${WINDOW_VALUES}legacy_retained_names = ["rimu"]\nlegacy_retained_until = "2027-02-01"\n`, /after 2027-01-31/],
       ['already gone', `${WINDOW_VALUES}legacy_retained_names = ["rimu"]\nlegacy_retained_until = "2026-12-16"\n`, /already past .*clear the list instead/],
-      ['not in the capture', `${WINDOW_VALUES}legacy_retained_names = ["zzz"]\nlegacy_retained_until = "2027-01-31"\n`, /zzz, which the fresh zone capture does not hold/],
       ['in no mirror map', `${WINDOW_VALUES}legacy_retained_names = ["list"]\nlegacy_retained_until = "2027-01-31"\n`, /list, which no legacy mirror map carries/],
       ['IFPA\'s own name', `${WINDOW_VALUES}legacy_retained_names = ["g"]\nlegacy_retained_until = "2027-01-31"\n`, /names g, one of IFPA's own names/],
       ['rides the apex', `${WINDOW_VALUES}${apex}legacy_retained_names = ["fi"]\nlegacy_retained_until = "2027-01-31"\n`, /names fi, which rides the apex or www/],

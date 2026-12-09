@@ -202,6 +202,8 @@ function run(
   lines.push('      max="${FAKE_PAGE_ITEMS:-$max}"');
   lines.push(`      exec jq --arg b "$bucket" --arg p "$prefix" --arg t "$token" --argjson n "$max" '[(.[$b] // [])[] | select(.Key | startswith($p))] as $all | (if $t == "" then 0 else ($t | tonumber) end) as $o | $all[$o:$o + $n] as $page | (if ($page | length) > 0 then {Contents: $page} else {} end) + (if $o + $n < ($all | length) then {NextToken: (($o + $n) | tostring)} else {} end)' ${wd}/listing.json`);
   lines.push('    fi');
+  // FAKE_DENY_TEXT_LIST names buckets whose newest-object listing is refused.
+  lines.push('    [[ ",${FAKE_DENY_TEXT_LIST:-}," == *",$bucket,"* ]] && { echo "An error occurred (AccessDenied) when calling the ListObjectsV2 operation: Access Denied" >&2; exit 254; }');
   for (const [name, b] of Object.entries(buckets)) {
     for (const [m, k] of b.objects) {
       lines.push(`    [[ "$bucket" == ${JSON.stringify(name)} && ${JSON.stringify(k)} == "$prefix"* ]] && printf '%s\\t%s\\n' ${JSON.stringify(m)} ${JSON.stringify(k)}`);
@@ -218,6 +220,8 @@ function run(
   }
   lines.push('    echo "An error occurred (NoSuchObjectLockConfiguration)" >&2; exit 254 ;;');
   lines.push('  head-object)');
+  // FAKE_DENY_HEAD names a bucket whose objects cannot be read at all.
+  lines.push('    [[ "$bucket" == "${FAKE_DENY_HEAD:-}" ]] && { echo "An error occurred (403) when calling the HeadObject operation: Forbidden" >&2; exit 254; }');
   for (const [name, b] of Object.entries(buckets)) {
     for (const [, k] of b.objects) {
       const s = b.status?.[k] ?? 'COMPLETED';
@@ -231,7 +235,8 @@ function run(
       lines.push(`    [[ "$bucket" == ${JSON.stringify(name)} && "$key" == ${JSON.stringify(k)} && " $* " == *" --region us-west-2 "* ]] && { echo "{}"; exit 0; }`);
     }
   }
-  lines.push('    exit 254 ;;');
+  // What the CLI prints for an absent object.
+  lines.push('    echo "An error occurred (404) when calling the HeadObject operation: Not Found" >&2; exit 254 ;;');
   // The stopped alarm lives in the backup region, where S3 publishes the
   // latency metric it watches; asked for anywhere else, AWS has no such alarm.
   lines.push(`  describe-alarms) [[ " $* " == *" --region us-west-2 "* ]] || { echo None; exit 0; }; echo ${JSON.stringify(alarmState)}; exit 0 ;;`);
@@ -542,6 +547,31 @@ describe('verifying replication', () => {
     const res = run('production', buckets, present);
     expect(res.status).toBe(1);
     expect(res.stderr).toContain('missing from footbag-env-media-dr');
+  });
+
+  it('reports a refused copy read as a read it could not make, not as a missing copy', () => {
+    // Defect caught: an AccessDenied on the recovery bucket reads as "missing
+    // from the DR bucket", and the operator chases a replication fault that is
+    // a permissions fault. The case above shows a real 404 still reads missing.
+    const { buckets, present } = healthyProduction();
+    const res = run('production', buckets, present, ARCHIVE_OUTPUT, LOCKED, 'OK', {
+      env: { FAKE_DENY_HEAD: 'footbag-env-media-dr' },
+    });
+    expect(res.status).toBe(1);
+    expect(res.stderr).toMatch(/in footbag-env-media-dr could not be read: .*\(403\)/);
+    expect(res.stderr).not.toContain('missing from footbag-env-media-dr');
+  });
+
+  it('reports a refused source listing with the reason, not as nothing old enough to judge', () => {
+    // Defect caught: a refused listing reads as an empty bucket, "no object
+    // older than fifteen minutes", which hides the AccessDenied behind it.
+    const { buckets, present } = healthyProduction();
+    const res = run('production', buckets, present, ARCHIVE_OUTPUT, LOCKED, 'OK', {
+      env: { FAKE_DENY_TEXT_LIST: 'footbag-env-media' },
+    });
+    expect(res.status).toBe(1);
+    expect(res.stderr).toMatch(/s3:\/\/footbag-env-media\/ could not be listed: .*AccessDenied/);
+    expect(res.stderr).not.toMatch(/no object under s3:\/\/footbag-env-media\/ older/);
   });
 
   it('fails when the source reports the copy as anything but COMPLETED', () => {

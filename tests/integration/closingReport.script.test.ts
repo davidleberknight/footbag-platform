@@ -282,6 +282,26 @@ describe('closing report: a command whose output can carry a secret', () => {
     expect(report(res.stderr)).toMatch(/Errors[^]*chain proof: exit 3/);
   });
 
+  it('returns an exit the command documents as an answer without recording it, and still records any other', () => {
+    // Defect caught: a diagnostic whose "not proved" exit (3) fails the run that
+    // asked the question, so a caller cannot branch on the answer; or the
+    // allowance swallowing a real failure that happens to share the call.
+    const answered = run([`${RUN} --answers 3 "bounce feed" -- bash -c 'exit 3' || echo "returned $?"`, 'cr_finish']);
+    expect(answered.stdout).toContain('returned 3');
+    expect(answered.exitCode).toBe(0);
+    expect(report(answered.stderr)).not.toMatch(/Errors \(/);
+
+    const failed = run([`${RUN} --answers 3 "bounce feed" -- bash -c 'exit 1' || echo "returned $?"`, 'cr_finish']);
+    expect(failed.stdout).toContain('returned 1');
+    expect(failed.exitCode).toBe(1);
+    expect(report(failed.stderr)).toMatch(/Errors[^]*bounce feed: exit 1/);
+
+    // A marked error from an answered session is still an error.
+    const marked = run([`${RUN} --answers 3 "bounce feed" -- bash -c 'echo "---FOOTBAG-PROBLEM--- ERROR feed unreadable" >&2; exit 3' || true`, 'cr_finish']);
+    expect(marked.exitCode).toBe(1);
+    expect(report(marked.stderr)).toMatch(/Errors[^]*bounce feed: feed unreadable/);
+  });
+
   it('returns zero and records nothing for a clean session', () => {
     // Defect caught: a clean session reported as a problem, which teaches the
     // operator to ignore the report.

@@ -404,11 +404,11 @@ locals {
       Resource = "*"
     }
 
-    # The reads three operator scripts make that nothing above covers, and every
+    # The reads two operator scripts make that nothing above covers, and every
     # one of them is a read. verify-account-baseline.sh asks the account for its
     # public-access block, its analyzers, its alternate contacts and the dormant
-    # Identity Center instance; dns-ttl-preflight.sh and verify-zone-mirror.sh
-    # list the zone's records before a cutover. Without these the scripts fail
+    # Identity Center instance; dns-ttl-preflight.sh lists the zone's records
+    # before a cutover. Without these the scripts fail
     # part way through, and a refused read reads as a broken credential rather
     # than as a missing grant, which is the failure this policy's own header
     # warns about at length.

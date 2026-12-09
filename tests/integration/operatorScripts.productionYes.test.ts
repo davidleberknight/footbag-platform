@@ -6,8 +6,8 @@
  * scheduled job, a wrapper or an agent session changes production with nobody
  * at the terminal. Each row is one script's production change refused with
  * --yes before anything outside the run is reached, beside the same script
- * letting the flag through where it is legitimate: staging, a pause (which only
- * stops something), a dry run, or the checklist's outbox leg.
+ * letting the flag through where it is legitimate: staging, a dry run, or the
+ * checklist's outbox leg.
  *
  * The stand-ins on PATH log every call and fail, so a refusal that came after
  * the run reached AWS, a host or Terraform shows up as a logged call.
@@ -42,9 +42,12 @@ const ROWS: Row[] = [
   { script: 'reconfirm-alarm-subscriptions.sh', refused: [['--target', 'production', '--yes']], allowed: [['--target', 'staging', '--tfvars', '{TFVARS}', '--yes']] },
   ...['payments-pause.sh', 'outbound-mail-pause.sh', 'bulk-send-pause.sh'].map((script) => ({
     script,
-    refused: [['--target', 'production', '--resume', '--reason', 'r', '--yes']],
-    allowed: [
+    refused: [
+      ['--target', 'production', '--resume', '--reason', 'r', '--yes'],
       ['--target', 'production', '--pause', '--reason', 'r', '--yes'],
+    ],
+    allowed: [
+      ['--target', 'staging', '--pause', '--reason', 'r', '--yes'],
       ['--target', 'staging', '--resume', '--reason', 'r', '--yes'],
     ],
   })),

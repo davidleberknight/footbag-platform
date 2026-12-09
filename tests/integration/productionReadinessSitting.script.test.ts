@@ -65,6 +65,12 @@ const DEFAULT_RULES: Rule[] = [
     match: 'scripts/arming.sh --target production --switch reachability --status*',
     stdout: 'tfvars (x.tfvars): reachability_armed = armed\\nSSM  (/footbag/production/app/reachability_armed): armed',
   },
+  // The URL-screening key's status line for one environment holding a key, as
+  // provision-url-screening-key.sh prints it.
+  {
+    match: 'scripts/provision-url-screening-key.sh --target * status*',
+    stdout: '== URL screening key and switch ==\\n\\n  x\\n    key:      set (39 characters); value not shown\\n    switch:   url_screening_armed = armed',
+  },
   // The archive cookie values as verify-host-env.sh passes them once published.
   {
     match: 'scripts/verify-host-env.sh --target production',
@@ -329,7 +335,14 @@ describe('the Stripe test-mode exercise on production', () => {
         expect(l, l).toContain('[password on stdin]');
       }
     }
-    for (const script of ['capture-stripe-golden-payloads.sh', 'create-stripe-endpoint.sh --target production --mode test']) {
+    for (const script of [
+      'capture-stripe-golden-payloads.sh',
+      'create-stripe-endpoint.sh --target production --mode test',
+      // The key rotation writes Parameter Store alone and reads its prompts
+      // from the terminal, so a password on its stdin is a credential handed
+      // to a script that never asked for it.
+      'activate-payments.sh --target production --profile footbag-operator --rotate-api-key',
+    ]) {
       const steps = lines.map((l, i) => ({ l, i }))
         .filter(({ l }) => l.includes(script) && /^\s+p2[12]\S*\s+(once|read|idem)\s/.test(l));
       expect(steps.length, script).toBeGreaterThan(0);
@@ -420,7 +433,8 @@ describe('a full staging run', () => {
     expect(digest(0)).toBeLessThan(firstCall(/deploy-migrate\.sh/));
     expect(firstCall(/deploy-migrate\.sh/)).toBeLessThan(digest(1));
     const deployAfterRotation = calls().findIndex((c, i) => i > firstCall(/rotate-jwt-signing-key/) && /^scripts\/deploy-migrate\.sh/.test(c.call));
-    expect(firstCall(/provision-ssm-secret\.sh .*store/)).toBeLessThan(deployAfterRotation);
+    expect(firstCall(/provision-ssm-secret\.sh .*rotate/)).toBeGreaterThan(-1);
+    expect(firstCall(/provision-ssm-secret\.sh .*rotate/)).toBeLessThan(deployAfterRotation);
     expect(firstCall(/--state dark/)).toBeLessThan(firstCall(/--state armed/));
     // Staging always has administrators, and the first-admin claim grants only
     // while none exists, so staging provisions no claim token it could never
@@ -2292,6 +2306,23 @@ describe('the production steps around email, the zero-logins gate and the archiv
     const r = spawnSync('bash', ['-c', `${fn}\nSTEPS=('p1|read|tty|-|x' 'p2|read|tty|-|x' 'p3|read|tty|-|x')\nbad_need_pair "$1"`, 'lifted', pairs], { encoding: 'utf-8', ...SPAWN_GUARD });
     expect(r.stdout).toBe(bad);
     expect(r.status).toBe(bad ? 1 : 0);
+  });
+
+  // Defect caught: a session-secret replacement run through store, which never
+  // replaces a set value, so the drill's rotation silently stops happening; and
+  // the URL-screening key read passing whatever it finds, since its status
+  // exits 0 even on a placeholder.
+  it('rotates the session secret by name and proves each URL-screening key set', () => {
+    const steps = readFileSync(SCRIPT, 'utf-8');
+    for (const [id, row] of [
+      ['s07c', "'s07c|once|tty|log|scripts/provision-ssm-secret.sh --target staging --secret session_secret rotate'"],
+      ['p12c', "'p12c|once|tty|log|scripts/provision-ssm-secret.sh --target production --secret session_secret rotate'"],
+      ['p18b', "'p18b|read|tty|stdout=^    key:      set \\(|scripts/provision-url-screening-key.sh --target staging status'"],
+      ['p18c', "'p18c|read|tty|stdout=^    key:      set \\(|scripts/provision-url-screening-key.sh --target production status'"],
+    ] as const) {
+      expect(steps, id).toContain(row);
+    }
+    expect(steps).not.toMatch(/session_secret store'/);
   });
 
   // Defect caught: section 1's reads attested by a question and never run.

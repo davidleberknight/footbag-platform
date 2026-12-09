@@ -83,6 +83,17 @@ variable "archive_signing_public_key" {
   }
 }
 
+variable "archive_signing_public_key_retiring" {
+  description = "Set only while the archive's signing key is being rotated: the PEM public key that signed cookies before archive_signing_public_key replaced it. It stays registered and in the key group, so a cookie the old key signed keeps opening the archive until it expires; once one cookie lifetime has passed since the deploy that switched signing, set this back to empty and apply, which removes the old key."
+  type        = string
+  default     = ""
+
+  validation {
+    condition     = trimspace(var.archive_signing_public_key_retiring) == "" || startswith(trimspace(var.archive_signing_public_key_retiring), "-----BEGIN PUBLIC KEY-----")
+    error_message = "archive_signing_public_key_retiring must be empty or a PEM-encoded public key (beginning -----BEGIN PUBLIC KEY-----)."
+  }
+}
+
 locals {
   archive_domain       = "archive.${var.domain_name}"
   archive_platform_url = var.archive_platform_url != "" ? var.archive_platform_url : "https://www.${var.domain_name}"
@@ -406,16 +417,32 @@ resource "aws_s3_bucket_policy" "archive" {
 
 # ── Signing keypair ──────────────────────────────────────────────────────────
 # Only the public half is Terraform-managed input, so the private half never
-# lands in state. Rotation is additive: register a second public key, add it to
-# the group, wait out a cookie lifetime so every cookie signed by the old key
-# has expired, then remove the old key.
+# lands in state. Rotation is additive: the new key becomes
+# archive_signing_public_key and the old one moves to
+# archive_signing_public_key_retiring, so both are registered and trusted while
+# the platform switches to signing with the new one; once a cookie lifetime
+# has passed, clearing the retiring key removes the old one.
+#
+# Each key is keyed by the sha256 of the key itself, so a key keeps its
+# resource address, and with it its CloudFront id, for as long as it is
+# registered, whichever variable carries it. The published key-pair id below
+# follows the signing key, because a cookie names the key that signed it.
+locals {
+  archive_public_keys = var.enable_archive ? {
+    for pem in distinct(compact([
+      trimspace(var.archive_signing_public_key),
+      trimspace(var.archive_signing_public_key_retiring),
+    ])) : sha256(pem) => pem
+  } : {}
+  archive_signing_key = sha256(trimspace(var.archive_signing_public_key))
+}
 
 # Parity: differs: aws_cloudfront_public_key.archive comment: production's archive has its custom domain; staging's answers on cloudfront.net only
 resource "aws_cloudfront_public_key" "archive" {
-  count       = var.enable_archive ? 1 : 0
-  name        = "${local.prefix}-archive-signing-key"
-  comment     = "Public half of the keypair signing the archive's cookies"
-  encoded_key = var.archive_signing_public_key
+  for_each    = local.archive_public_keys
+  name        = "${local.prefix}-archive-signing-key-${substr(each.key, 0, 16)}"
+  comment     = "Public half of a keypair signing the archive's cookies"
+  encoded_key = "${each.value}\n"
 
   # A key group holds a reference to the public key, so any change forcing
   # replacement has to create the new one first.
@@ -429,7 +456,7 @@ resource "aws_cloudfront_key_group" "archive" {
   count   = var.enable_archive ? 1 : 0
   name    = "${local.prefix}-archive-signers"
   comment = "Trusted signers for the legacy archive"
-  items   = [aws_cloudfront_public_key.archive[0].id]
+  items   = sort([for key in aws_cloudfront_public_key.archive : key.id])
 }
 
 # The private half, operator-supplied after apply, in the same
@@ -493,7 +520,7 @@ resource "aws_ssm_parameter" "app_archive_key_pair_id" {
   count = var.enable_archive && var.archive_require_signed_cookies ? 1 : 0
   name  = "${local.ssm_prefix}/app/archive_key_pair_id"
   type  = "String"
-  value = aws_cloudfront_public_key.archive[0].id
+  value = aws_cloudfront_public_key.archive[local.archive_signing_key].id
 }
 
 resource "aws_ssm_parameter" "app_archive_cookie_domain" {

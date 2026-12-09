@@ -1,0 +1,199 @@
+/**
+ * scripts/preserve-host-evidence.sh: the first step of a suspected compromise,
+ * preserving the host's disk and its logs before anything is touched, from
+ * outside the host. What these pin: the snapshot starts before the logs are
+ * read; every log group under the target's prefix is exported with a manifest
+ * of counts and checksums; a refused group or a failed snapshot is an error
+ * while the rest still runs; nothing ever connects to the host; and the
+ * refusals of a missing target and of an output directory that exists, is
+ * relative, or sits inside the repository.
+ */
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { SPAWN_GUARD } from '../fixtures/spawnGuard';
+import { createScratchDir, removeScratch } from '../fixtures/scratchDir';
+import { isoFromNow } from '../fixtures/clock';
+
+const REPO = process.cwd();
+const SCRIPT = join(REPO, 'scripts/preserve-host-evidence.sh');
+const INSTANCE = 'footbag-production-web-r202611231837';
+
+let work: string;
+let bin: string;
+let callLog: string;
+
+function exe(path: string, body: string[]): void {
+  writeFileSync(path, ['#!/usr/bin/env bash', ...body].join('\n') + '\n');
+  chmodSync(path, 0o755);
+}
+
+beforeEach(() => {
+  work = createScratchDir('preserve-host-evidence');
+  bin = join(work, 'bin');
+  callLog = join(work, 'calls.log');
+  mkdirSync(bin);
+  // LOG_GROUPS: the log group names, tab-separated as text output prints them
+  // (not GROUPS, which bash itself defines).
+  // DENY_GROUP refuses one group's export; SNAP_FAIL refuses the snapshot;
+  // SNAP_STATE is what the snapshot read reports.
+  exe(join(bin, 'aws'), [
+    `echo "aws $*" >> ${JSON.stringify(callLog)}`,
+    'arg() { local want="$1"; shift; while [[ $# -gt 0 ]]; do [[ "$1" == "$want" ]] && { echo "$2"; return; }; shift; done; }',
+    'case "$1 $2" in',
+    '  "lightsail create-instance-snapshot")',
+    '    [[ -n "${SNAP_FAIL:-}" ]] && { echo "An error occurred (OperationFailureException) when calling the CreateInstanceSnapshot operation: stand-in" >&2; exit 254; }',
+    `    [[ "$(arg --instance-name "$@")" == ${JSON.stringify(INSTANCE)} ]] || { echo "wrong instance" >&2; exit 254; }`,
+    '    echo "{}" ;;',
+    '  "lightsail get-instance-snapshot")',
+    `    printf "%s\\t%s\\n" "\${SNAP_STATE:-available}" ${JSON.stringify(isoFromNow(-60_000))} ;;`,
+    '  "logs describe-log-groups")',
+    '    [[ "$(arg --log-group-name-prefix "$@")" == "/footbag/production/" ]] || { echo None; exit 0; }',
+    '    printf "%b\\n" "${LOG_GROUPS-/footbag/production/nginx\\t/footbag/production/web}" ;;',
+    '  "logs filter-log-events")',
+    '    g="$(arg --log-group-name "$@")"',
+    '    [[ "$g" == "${DENY_GROUP:-none}" ]] && { echo "An error occurred (AccessDeniedException) when calling the FilterLogEvents operation: stand-in" >&2; exit 254; }',
+    '    s="$(arg --start-time "$@")"; e="$(arg --end-time "$@")"',
+    '    echo "$g $s $e" >> "${WINDOW_LOG:-/dev/null}"',
+    '    printf \'[[1796731200000, "s1", "%s line one"], [1796731201000, "s1", "%s line two"]]\\n\' "$g" "$g" ;;',
+    '  *) echo "stand-in aws: unhandled $*" >&2; exit 2 ;;',
+    'esac',
+  ]);
+  exe(join(bin, 'terraform'), [
+    `[[ "$*" == *"output -raw lightsail_instance_name"* ]] && { printf %s ${JSON.stringify(INSTANCE)}; exit 0; }`,
+    'exit 1',
+  ]);
+  exe(join(bin, 'identity'), ["printf '%s\\n' 'arn:aws:iam::111111111111:user/footbag-operator'"]);
+  // Any attempt to reach the host is recorded.
+  exe(join(bin, 'ssh'), [`echo "ssh $*" >> ${JSON.stringify(callLog)}`, 'exit 255']);
+});
+
+afterEach(() => removeScratch(work));
+
+const calls = () => (existsSync(callLog) ? readFileSync(callLog, 'utf8').split('\n').filter(Boolean) : []);
+
+function run(args: string[], extra: NodeJS.ProcessEnv = {}) {
+  const res = spawnSync('bash', [SCRIPT, ...args], {
+    encoding: 'utf8',
+    input: '',
+    env: {
+      ...process.env,
+      PATH: `${bin}:${process.env.PATH ?? ''}`,
+      PRESERVE_HOST_EVIDENCE_AWS_BIN: join(bin, 'aws'),
+      PRESERVE_HOST_EVIDENCE_TERRAFORM_BIN: join(bin, 'terraform'),
+      PRESERVE_HOST_EVIDENCE_POLL_SECS: '0',
+      FOOTBAG_HOST_SSH_BIN: join(bin, 'ssh'),
+      AWS_PROFILE: 'stub-profile',
+      AWS_IDENTITY_BIN: join(bin, 'identity'),
+      AWS_PROFILE_BIN: join(bin, 'identity'),
+      ...extra,
+    },
+    ...SPAWN_GUARD,
+  });
+  return { status: res.status ?? -1, out: `${res.stdout ?? ''}${res.stderr ?? ''}` };
+}
+
+describe('preserving a host', () => {
+  it('starts the snapshot first, exports each log group with a manifest, and never reaches the host', () => {
+    // Defect caught: the disk snapshotted after the logs were read, or not at
+    // all; a group silently left out; an export no one can later show is
+    // unchanged; or a login to the host under suspicion.
+    const out = join(work, 'incident');
+    const res = run(['--target', 'production', '--out', out]);
+    expect(res.status, res.out).toBe(0);
+
+    const c = calls();
+    expect(c.findIndex((l) => l.includes('create-instance-snapshot')))
+      .toBeLessThan(c.findIndex((l) => l.includes('filter-log-events')));
+    expect(c.some((l) => l.startsWith('ssh '))).toBe(false);
+
+    const files = ['footbag_production_nginx.json', 'footbag_production_web.json'];
+    const manifest = readFileSync(join(out, 'MANIFEST.txt'), 'utf8');
+    for (const f of files) {
+      const body = readFileSync(join(out, f));
+      expect(JSON.parse(body.toString())).toHaveLength(2);
+      const sha = createHash('sha256').update(body).digest('hex');
+      expect(manifest).toContain(`| 2 | ${sha} | ${f}`);
+    }
+    expect(manifest).toMatch(/snapshot: footbag-production-evidence-\d{8}T\d{6}Z \(available\)/);
+    // The export holds personal data: readable by the operator alone.
+    expect(statSync(out).mode & 0o077).toBe(0);
+    expect(statSync(join(out, files[0])).mode & 0o077).toBe(0);
+  });
+
+  it('exports the hours asked for, seventy-two by default', () => {
+    const windows = join(work, 'windows.log');
+    run(['--target', 'production', '--out', join(work, 'a')], { WINDOW_LOG: windows });
+    run(['--target', 'production', '--out', join(work, 'b'), '--hours', '1'], { WINDOW_LOG: windows });
+    const spans = readFileSync(windows, 'utf8').trim().split('\n')
+      .map((l) => l.split(' ')).map(([, s, e]) => Number(e) - Number(s));
+    expect(spans).toEqual([72 * 3600_000, 72 * 3600_000, 3600_000, 3600_000]);
+  });
+
+  it('reports a group it could not export with the reason, and still exports the rest', () => {
+    // Defect caught: an unread group taken as an empty one, so the log that
+    // shows the intrusion is the one missing from the evidence.
+    const out = join(work, 'incident');
+    const res = run(['--target', 'production', '--out', out], { DENY_GROUP: '/footbag/production/nginx' });
+    expect(res.status).toBe(1);
+    expect(res.out).toMatch(/could not export \/footbag\/production\/nginx: .*AccessDeniedException/);
+    expect(existsSync(join(out, 'footbag_production_web.json'))).toBe(true);
+    expect(readFileSync(join(out, 'MANIFEST.txt'), 'utf8')).not.toContain('nginx.json');
+  });
+
+  it('fails when no log group exists to export', () => {
+    const res = run(['--target', 'production', '--out', join(work, 'incident')], { LOG_GROUPS: 'None' });
+    expect(res.status).toBe(1);
+    expect(res.out).toMatch(/no log group under \/footbag\/production\/ was exported/);
+  });
+
+  it('stops before anything else when Lightsail will not start the snapshot', () => {
+    const out = join(work, 'incident');
+    const res = run(['--target', 'production', '--out', out], { SNAP_FAIL: '1' });
+    expect(res.status).toBe(1);
+    expect(res.out).toMatch(/refused the snapshot .*OperationFailureException/);
+    expect(existsSync(out)).toBe(false);
+  });
+
+  it('fails a snapshot that ends in error, keeping the logs it exported', () => {
+    const out = join(work, 'incident');
+    const res = run(['--target', 'production', '--out', out], { SNAP_STATE: 'error' });
+    expect(res.status).toBe(1);
+    expect(res.out).toMatch(/is 'error', not complete/);
+    expect(existsSync(join(out, 'footbag_production_web.json'))).toBe(true);
+  });
+});
+
+describe('refusals, each before anything is started', () => {
+  it.each([
+    ['no target', ['--out', '/nonexistent/incident'], /target/i],
+    ['no --out', ['--target', 'production'], /--out is required/],
+    ['a relative --out', ['--target', 'production', '--out', 'incident'], /--out must be an absolute path/],
+    ['an --out inside the repository', ['--target', 'production', '--out', join(process.cwd(), 'evidence-here')], /inside this repository/],
+    ['--hours of zero', ['--target', 'production', '--out', '/nonexistent/incident', '--hours', '0'], /--hours must be a whole number above 0/],
+    ['a flag with no value', ['--target', 'production', '--out'], /--out requires a value/],
+  ])('refuses %s', (_label, args, said) => {
+    const res = run(args as string[]);
+    expect(res.status).toBe(2);
+    expect(res.out).toMatch(said);
+    expect(calls()).toEqual([]);
+  });
+
+  it('refuses an --out that already exists, and lets a new one through', () => {
+    const existing = join(work, 'already');
+    mkdirSync(existing);
+    const res = run(['--target', 'production', '--out', existing]);
+    expect(res.status).toBe(2);
+    expect(res.out).toMatch(/already exists/);
+    expect(calls()).toEqual([]);
+    expect(run(['--target', 'production', '--out', join(work, 'fresh')]).status).toBe(0);
+  });
+
+  it('says on stderr that a stand-in is in use', () => {
+    const res = run(['--target', 'production', '--out', join(work, 'incident')]);
+    expect(res.out).toMatch(/SYNTHETIC: PRESERVE_HOST_EVIDENCE_AWS_BIN=/);
+  });
+});

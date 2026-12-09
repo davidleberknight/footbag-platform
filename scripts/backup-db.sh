@@ -63,6 +63,12 @@
 # stop, counts as a failed run, so a backup that is killed every time raises the
 # consecutive-failure metric instead of leaving only a journal line.
 #
+# Every problem a run meets, the ones it rides out included (a retried upload, a
+# metric that was not published, a promotion that failed), is listed in one
+# closing report at the end of the run on stderr, which the journal keeps, with
+# the tool's own message; the exit status says whether any of them failed the
+# run (scripts/lib/closing-report.sh, shipped beside this script).
+#
 # Cross-region DR copies ride the bucket's S3 replication: the six-minute stream
 # goes to its own unlocked bucket under Replication Time Control, and the promoted
 # hourly and daily generations to the locked one. The pre-cutover snapshot script
@@ -84,6 +90,9 @@
 # the consecutive-failure counter and raise its metric before exiting non-zero.
 set -uo pipefail
 
+# shellcheck source=lib/closing-report.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/closing-report.sh"
+
 DB_DIR="${FOOTBAG_DB_DIR:-/srv/footbag/db}"
 DB_FILE="${DB_DIR}/footbag.db"
 # Health timestamp: epoch of the last SUCCESSFUL backup (drives BackupAgeMinutes).
@@ -101,52 +110,96 @@ DECLARED_RESTORE="${DB_DIR}/.declared-restore"
 # The generations searched for the newest stored snapshot, newest-grained first.
 LINEAGE_PREFIXES=(routine/ hourly/ daily/)
 
-fail() { echo "backup-db: $*" >&2; exit 1; }
+# A precondition the host does not meet: refused before anything is copied, and
+# not counted as a failed backup run.
+fail() { cr_die "$*"; }
 
 # Every AWS call is bounded, so a hung connection fails this run, which counts
 # it and leaves the timer free for the next one, instead of holding the backup
 # until the service manager's own start limit kills it. A call that runs out
 # exits 124 and is handled like any other failed call.
 BACKUP_AWS_TIMEOUT_SECS="${BACKUP_AWS_TIMEOUT_SECS:-60}"
+#
+# AWS_ERR_TO names a file for the call's stderr. It is applied to the CLI
+# process inside, never as a redirect on a call of this function: a redirect on
+# a shell function moves this script's own stderr for as long as the call runs,
+# so a stop signalled mid-upload would write the closing report into that file.
 aws() {
   local real
   real="$(type -P aws)" || return 127
   # --foreground keeps the call in this script's process group, so a stop
   # signalled to the run (the service manager's, an operator's) reaches it too.
-  timeout --foreground --kill-after=10 "${BACKUP_AWS_TIMEOUT_SECS}" "$real" "$@"
+  if [[ -n "${AWS_ERR_TO:-}" ]]; then
+    timeout --foreground --kill-after=10 "${BACKUP_AWS_TIMEOUT_SECS}" "$real" "$@" 2>"${AWS_ERR_TO}"
+  else
+    timeout --foreground --kill-after=10 "${BACKUP_AWS_TIMEOUT_SECS}" "$real" "$@"
+  fi
 }
 
 put_metric() {
   # Best-effort: a metric-publish failure must not mask the backup outcome. It
-  # is still logged with the CLI's own reason, because an alarm fed by a metric
-  # that silently stopped arriving reads as healthy or as missing data, and the
-  # journal is the only place that says why.
+  # is still reported with the CLI's own reason, because an alarm fed by a
+  # metric that silently stopped arriving reads as healthy or as missing data,
+  # and the journal is the only place that says why.
   local err
   if ! err="$(aws cloudwatch put-metric-data \
     --namespace "Footbag/${FOOTBAG_ENV}" \
     --metric-name "$1" --value "$2" --unit None 2>&1 >/dev/null)"; then
-    echo "backup-db: metric $1 was not published: $(tail -n 1 <<<"${err:-no output from the aws CLI}")" >&2
+    cr_warn "metric $1 was not published: $(tail -n 1 <<<"${err:-no output from the aws CLI}")"
   fi
 }
 
-record_failure() {
-  local reason="$1"
-  local count=1
+# Adds this run to the consecutive-failure counter and publishes it, leaving the
+# new count in FAILURE_COUNT. Never exits, so the cleanup that counts a run a
+# signal ended can call it too.
+FAILURE_COUNT=0
+count_failure() {
+  local count=1 prev
   if [[ -f "${FAIL_FILE}" ]]; then
-    local prev
-    prev=$(cat "${FAIL_FILE}" 2>/dev/null || echo 0)
-    [[ "${prev}" =~ ^[0-9]+$ ]] && count=$(( prev + 1 ))
+    # An unreadable counter is reported rather than read as zero in silence.
+    if prev="$(cat -- "${FAIL_FILE}" 2>&1)"; then
+      [[ "${prev}" =~ ^[0-9]+$ ]] && count=$(( prev + 1 ))
+    else
+      cr_warn "consecutive-failure counter ${FAIL_FILE} could not be read, so this failure counts as the first: ${prev##*$'\n'}"
+    fi
   fi
   # A counter that cannot be written still leaves the failure metric to publish,
-  # so the write is logged with the shell's reason rather than ending the run.
+  # so the write is reported with the shell's reason rather than ending the run.
   local write_err
   if ! write_err="$( { echo "${count}" > "${FAIL_FILE}"; } 2>&1 )"; then
-    echo "backup-db: consecutive-failure counter ${FAIL_FILE} was not written: $(tail -n 1 <<<"${write_err:-no message from the shell}")" >&2
+    cr_warn "consecutive-failure counter ${FAIL_FILE} was not written: $(tail -n 1 <<<"${write_err:-no message from the shell}")"
   fi
   put_metric BackupConsecutiveFailures "${count}"
-  echo "backup-db: FAILURE (${count} consecutive): ${reason}" >&2
-  exit 1
+  FAILURE_COUNT="${count}"
 }
+
+# Ends the run as a failed backup. cr_finish ends it through the report, whose
+# exit status is 1 for the error just recorded.
+record_failure() {
+  count_failure
+  cr_error "backup failed (${FAILURE_COUNT} consecutive): $1"
+  cr_finish
+}
+
+# A signal ends the run through the library's exit handling, which runs this
+# with the signals ignored, so a second signal cannot cut it short. A run a
+# signal ended, the final backup the service unit takes on stop included,
+# counts as a failed run.
+count_signalled_run() {
+  # A signal can land inside a call that named an error file for the CLI, and
+  # that file's directory is removed by the time this runs, so the metric call
+  # here must not inherit it.
+  local signal AWS_ERR_TO=''
+  case "$(cr_exit_status)" in
+    129) signal=SIGHUP ;;
+    130) signal=SIGINT ;;
+    143) signal=SIGTERM ;;
+    *) return 0 ;;
+  esac
+  count_failure
+  cr_error "backup failed (${FAILURE_COUNT} consecutive): killed by ${signal}"
+}
+cr_cleanup count_signalled_run
 
 command -v sqlite3 >/dev/null || fail "sqlite3 CLI not installed (apt-get install -y sqlite3)"
 command -v aws >/dev/null     || fail "aws CLI not installed"
@@ -164,14 +217,9 @@ command -v aws >/dev/null     || fail "aws CLI not installed"
 [[ -e "${DB_DIR}/.erasure-replay-pending" ]] \
   && record_failure "a restore's erasure replay has not completed (${DB_DIR}/.erasure-replay-pending); refusing to back up. Finish it with scripts/restore-db.sh --target ${FOOTBAG_ENV} --resume-erasure-replay"
 
-WORK_DIR=$(mktemp -d /tmp/footbag-backup.XXXXXX)
-trap 'rm -rf "${WORK_DIR}"' EXIT
-# A signal ends the run as a counted failure and then through the EXIT trap,
-# never through bash's own fatal-signal handling, where a second signal can cut
-# the cleanup short. The traps are cleared first so the failure is recorded once.
-trap "trap '' HUP INT TERM; record_failure 'killed by SIGHUP'" HUP
-trap "trap '' HUP INT TERM; record_failure 'killed by SIGINT'" INT
-trap "trap '' HUP INT TERM; record_failure 'killed by SIGTERM'" TERM
+WORK_DIR="$(mktemp -d /tmp/footbag-backup.XXXXXX 2>&1)" \
+  || record_failure "no working directory could be made for the snapshot: ${WORK_DIR##*$'\n'}"
+cr_cleanup rm -rf -- "${WORK_DIR}"
 
 TS=$(date -u +%Y%m%dT%H%M%SZ)
 # Derived from TS rather than read from a second clock call, so the key and the
@@ -183,10 +231,11 @@ SNAP="${WORK_DIR}/footbag-${TS}.db"
 
 # 1. Consistent point-in-time copy from one read transaction, write-ahead log
 #    included. The busy_timeout pragma prints its value, hence the redirect.
-sqlite3 "${DB_FILE}" "PRAGMA busy_timeout=${COPY_BUSY_TIMEOUT_MS}; VACUUM INTO '${SNAP}';" >/dev/null \
-  || record_failure "snapshot (VACUUM INTO) failed"
+copy_err="$(sqlite3 "${DB_FILE}" "PRAGMA busy_timeout=${COPY_BUSY_TIMEOUT_MS}; VACUUM INTO '${SNAP}';" 2>&1 >/dev/null)" \
+  || record_failure "snapshot (VACUUM INTO) failed: ${copy_err##*$'\n'}"
 
-integrity=$(sqlite3 "${SNAP}" "PRAGMA integrity_check;" 2>/dev/null || echo "unreadable")
+integrity="$(sqlite3 "${SNAP}" "PRAGMA integrity_check;" 2>&1)" \
+  || record_failure "snapshot integrity check could not run: ${integrity##*$'\n'}"
 [[ "${integrity}" == "ok" ]] || record_failure "snapshot integrity check failed: ${integrity}"
 
 # 2. Lineage: upload only a continuation of the stored history, or a database
@@ -194,7 +243,13 @@ integrity=$(sqlite3 "${SNAP}" "PRAGMA integrity_check;" 2>/dev/null || echo "unr
 AWS_ERR="${WORK_DIR}/aws.err"
 TS_RE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$'
 ID_RE='^[A-Za-z0-9_]+$'
-last_aws_error() { tail -n 1 "${AWS_ERR}" 2>/dev/null || true; }
+last_aws_error() {
+  if [[ -s "${AWS_ERR}" ]]; then
+    tail -n 1 -- "${AWS_ERR}"
+  else
+    printf 'no message from the aws CLI'
+  fi
+}
 
 # The audit rows that can serve as the lineage record: every row except those
 # the testkit writes or the persona rebuild deletes. On staging a code-only
@@ -263,14 +318,22 @@ if [[ -e "${DECLARED_RESTORE}" ]]; then
   else
     # Ignored rather than refused: whether this database may be uploaded is then
     # the lineage check's to decide, exactly as if the marker were absent.
-    echo "backup-db: WARNING: ignoring the declared-restore marker ${DECLARED_RESTORE} (by '${m_by}', since '${m_since}', expires '${m_expires}', owner uid ${m_owner}, mode ${m_mode}): it is expired, malformed, or not this account's alone. The lineage check decides this run." >&2
+    cr_warn "ignoring the declared-restore marker ${DECLARED_RESTORE} (by '${m_by}', since '${m_since}', expires '${m_expires}', owner uid ${m_owner}, mode ${m_mode}): it is expired, malformed, or not this account's alone. The lineage check decides this run."
     rm_err="$( { rm -f "${DECLARED_RESTORE}"; } 2>&1 )" \
-      || echo "backup-db: WARNING: the ignored marker was not removed: ${rm_err##*$'\n'}" >&2
+      || cr_warn "the ignored marker ${DECLARED_RESTORE} was not removed: ${rm_err##*$'\n'}"
   fi
 fi
 
 if (( declared == 0 )); then
   newest=""
+  # The newest stored snapshot is the last key in name order. Each key carries
+  # the UTC timestamp of the run that wrote it, the same timestamp every key, day
+  # folder and promotion window in this script is built from, and
+  # scripts/restore-db.sh picks the newest snapshot by key the same way, so the
+  # backup checks against the snapshot a restore would put back. S3's upload
+  # time is not used: a copy into the hourly and daily generations, or a
+  # replication, rewrites it. A host whose clock is wrong is a failure of its
+  # own, which no choice of order here could correct.
   for prefix in "${LINEAGE_PREFIXES[@]}"; do
     listing="$(aws s3api list-objects-v2 --bucket "${BACKUP_S3_BUCKET}" --prefix "${prefix}" \
                  --query 'Contents[].Key' --output text 2>"${AWS_ERR}")" \
@@ -288,7 +351,7 @@ if (( declared == 0 )); then
       || record_failure "could not read the lineage record of s3://${BACKUP_S3_BUCKET}/${newest}; nothing was uploaded: $(last_aws_error)"
     IFS=$'\t' read -r S_ID S_AT S_SINCE S_JOBS_ID <<<"${meta}"
     if [[ "${S_ID:-None}" == None ]]; then
-      echo "backup-db: WARNING: the newest stored snapshot ${newest} carries no lineage record, so this run cannot check that the database continues it; uploading, and every later run is checked against this one." >&2
+      cr_warn "the newest stored snapshot ${newest} carries no lineage record, so this run cannot check that the database continues it; uploading, and every later run is checked against this one."
     else
       [[ "${S_SINCE:-None}" == None ]] && S_SINCE=none
       [[ ( "${S_ID}" == none || "${S_ID}" =~ ${ID_RE} ) && ( "${S_SINCE}" == none || "${S_SINCE}" =~ ${TS_RE} ) ]] \
@@ -317,9 +380,11 @@ fi
 META_JSON="$(printf '{"audit-newest-id":"%s","audit-newest-at":"%s","lineage-since":"%s","jobs-newest-id":"%s"}' \
   "${LOCAL_ID}" "${LOCAL_AT}" "${LINEAGE_SINCE}" "${LOCAL_JOBS_ID}")"
 
-gzip -9 "${SNAP}" || record_failure "gzip failed"
-gzip -t "${SNAP}.gz" || record_failure "the compressed snapshot does not test intact, so it was not uploaded"
-LOCAL_SIZE="$(stat -c '%s' "${SNAP}.gz")" || record_failure "could not read the compressed snapshot's size"
+gz_err="$(gzip -9 "${SNAP}" 2>&1)" || record_failure "gzip failed: ${gz_err##*$'\n'}"
+gz_err="$(gzip -t "${SNAP}.gz" 2>&1)" \
+  || record_failure "the compressed snapshot does not test intact, so it was not uploaded: ${gz_err##*$'\n'}"
+LOCAL_SIZE="$(stat -c '%s' "${SNAP}.gz" 2>&1)" \
+  || record_failure "could not read the compressed snapshot's size: ${LOCAL_SIZE##*$'\n'}"
 KEY="routine/${DAY_PREFIX}/footbag-${TS}.db.gz"
 
 # 3. Upload with bounded retry and exponential backoff (1s, 2s between tries),
@@ -328,18 +393,25 @@ KEY="routine/${DAY_PREFIX}/footbag-${TS}.db.gz"
 #    An attempt counts only once the stored object reads back at the local
 #    file's size: a copy that exits 0 and stores nothing, or stores a short
 #    object, would otherwise reset the failure alarm with no usable backup.
+#    An attempt the retry rides out is still reported, with the CLI's reason.
 uploaded=0
 for attempt in $(seq 1 "${UPLOAD_MAX_ATTEMPTS}"); do
-  if aws s3 cp --only-show-errors --metadata "${META_JSON}" "${SNAP}.gz" "s3://${BACKUP_S3_BUCKET}/${KEY}"; then
-    stored_size="$(aws s3api head-object --bucket "${BACKUP_S3_BUCKET}" --key "${KEY}" \
-      --query ContentLength --output text 2>&1)" || stored_size=""
+  if AWS_ERR_TO="${AWS_ERR}" aws s3 cp --only-show-errors --metadata "${META_JSON}" "${SNAP}.gz" "s3://${BACKUP_S3_BUCKET}/${KEY}"; then
+    if ! stored_size="$(aws s3api head-object --bucket "${BACKUP_S3_BUCKET}" --key "${KEY}" \
+           --query ContentLength --output text 2>"${AWS_ERR}")"; then
+      stored_size=""
+    fi
     if [[ "${stored_size}" == "${LOCAL_SIZE}" ]]; then
       uploaded=1
       break
     fi
-    echo "backup-db: upload attempt ${attempt}/${UPLOAD_MAX_ATTEMPTS} reported success, but s3://${BACKUP_S3_BUCKET}/${KEY} reads back as ${stored_size:-absent}, not ${LOCAL_SIZE} bytes" >&2
+    if [[ -n "${stored_size}" ]]; then
+      cr_warn "upload attempt ${attempt}/${UPLOAD_MAX_ATTEMPTS} reported success, but s3://${BACKUP_S3_BUCKET}/${KEY} reads back as ${stored_size}, not ${LOCAL_SIZE} bytes"
+    else
+      cr_warn "upload attempt ${attempt}/${UPLOAD_MAX_ATTEMPTS} reported success, but s3://${BACKUP_S3_BUCKET}/${KEY} reads back as absent, not ${LOCAL_SIZE} bytes: $(last_aws_error)"
+    fi
   else
-    echo "backup-db: upload attempt ${attempt}/${UPLOAD_MAX_ATTEMPTS} failed" >&2
+    cr_warn "upload attempt ${attempt}/${UPLOAD_MAX_ATTEMPTS} failed: $(last_aws_error)"
   fi
   if (( attempt < UPLOAD_MAX_ATTEMPTS )); then
     step_ms=$(( 1000 * 2 ** (attempt - 1) ))
@@ -353,31 +425,34 @@ done
 # snapshot, and every later run is checked against it.
 if (( declared == 1 )); then
   rm_err="$( { rm -f "${DECLARED_RESTORE}"; } 2>&1 )" \
-    || echo "backup-db: WARNING: the declared-restore marker ${DECLARED_RESTORE} was used but not removed, so the next run may skip the lineage check too: ${rm_err##*$'\n'}" >&2
+    || cr_warn "the declared-restore marker ${DECLARED_RESTORE} was used but not removed, so the next run may skip the lineage check too: ${rm_err##*$'\n'}"
 fi
 
 # 4. Success: clear the failure counter and refresh the health timestamp.
 # A counter left standing makes the next single failure count on top of it and
-# raise the failing-backup alarm early, so a failed reset is logged with the
+# raise the failing-backup alarm early, so a failed reset is reported with the
 # shell's reason. It does not fail the run: the snapshot is already uploaded.
 if ! reset_err="$( { echo "0" > "${FAIL_FILE}"; } 2>&1 )"; then
-  echo "backup-db: consecutive-failure counter ${FAIL_FILE} was not reset: $(tail -n 1 <<<"${reset_err:-no message from the shell}")" >&2
+  cr_warn "consecutive-failure counter ${FAIL_FILE} was not reset: $(tail -n 1 <<<"${reset_err:-no message from the shell}")"
 fi
 put_metric BackupConsecutiveFailures 0
 
 NOW_EPOCH=$(date -u +%s)
 AGE_MINUTES=0
 if [[ -f "${STATE_FILE}" ]]; then
-  PREV_EPOCH=$(cat "${STATE_FILE}" 2>/dev/null || echo "${NOW_EPOCH}")
+  if ! PREV_EPOCH="$(cat -- "${STATE_FILE}" 2>&1)"; then
+    cr_warn "health timestamp ${STATE_FILE} could not be read, so the backup age is published as 0: ${PREV_EPOCH##*$'\n'}"
+    PREV_EPOCH="${NOW_EPOCH}"
+  fi
   if [[ "${PREV_EPOCH}" =~ ^[0-9]+$ ]]; then
     AGE_MINUTES=$(( (NOW_EPOCH - PREV_EPOCH) / 60 ))
     (( AGE_MINUTES < 0 )) && AGE_MINUTES=0
   fi
 fi
 # The snapshot is already uploaded, so a timestamp that cannot be written is
-# logged with the shell's reason and the age metric still goes out.
+# reported with the shell's reason and the age metric still goes out.
 if ! state_err="$( { echo "${NOW_EPOCH}" > "${STATE_FILE}"; } 2>&1 )"; then
-  echo "backup-db: health timestamp ${STATE_FILE} was not written: $(tail -n 1 <<<"${state_err:-no message from the shell}")" >&2
+  cr_warn "health timestamp ${STATE_FILE} was not written: $(tail -n 1 <<<"${state_err:-no message from the shell}")"
 fi
 put_metric BackupAgeMinutes "${AGE_MINUTES}"
 
@@ -388,12 +463,12 @@ put_metric BackupAgeMinutes "${AGE_MINUTES}"
 promotion_failed=0
 
 maybe_promote() {
-  local probe_prefix="$1" dest_key="$2" generation="$3" found
-  found=$(aws s3api list-objects-v2 --bucket "${BACKUP_S3_BUCKET}" \
+  local probe_prefix="$1" dest_key="$2" generation="$3" found copied
+  if ! found="$(aws s3api list-objects-v2 --bucket "${BACKUP_S3_BUCKET}" \
             --prefix "${probe_prefix}" --max-keys 1 \
-            --query 'length(Contents || `[]`)' --output text 2>/dev/null)
-  if [[ -z "${found}" ]]; then
-    echo "backup-db: ${generation} retention probe failed; run left unpromoted" >&2
+            --query 'length(Contents || `[]`)' --output text 2>"${AWS_ERR}")" \
+     || [[ ! "${found}" =~ ^[0-9]+$ ]]; then
+    cr_warn "${generation} retention probe failed; run left unpromoted: $(last_aws_error)"
     promotion_failed=1
     return
   fi
@@ -411,12 +486,14 @@ maybe_promote() {
   # changed. CopyObject carries tags server-side without the caller touching
   # them, so it does the same job inside the permissions the backup already
   # holds, at any size, instead of widening the role to suit a wrapper.
-  if aws s3api copy-object --bucket "${BACKUP_S3_BUCKET}" \
+  # The output goes to /dev/null inside a substitution, never as a redirect on
+  # the function's call (see aws above).
+  if copied="$(AWS_ERR_TO="${AWS_ERR}" aws s3api copy-object --bucket "${BACKUP_S3_BUCKET}" \
        --copy-source "${BACKUP_S3_BUCKET}/${KEY}" \
-       --key "${dest_key}" --output text >/dev/null; then
+       --key "${dest_key}" --output text)"; then
     echo "backup-db: promoted to ${dest_key}"
   else
-    echo "backup-db: ${generation} promotion failed for ${dest_key}" >&2
+    cr_warn "${generation} promotion failed for ${dest_key}: $(last_aws_error)"
     promotion_failed=1
   fi
 }
@@ -430,3 +507,5 @@ maybe_promote "daily/${DAY_PREFIX}/" \
 put_metric BackupPromotionFailures "${promotion_failed}"
 
 echo "backup-db: uploaded s3://${BACKUP_S3_BUCKET}/${KEY} (age since previous: ${AGE_MINUTES}m)"
+cr_proved "the snapshot s3://${BACKUP_S3_BUCKET}/${KEY} is stored at its full size"
+cr_finish

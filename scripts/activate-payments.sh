@@ -112,10 +112,16 @@
 #   asks for the vault's standard secret key of the same mode for the endpoint
 #   calls alone; that key is never stored.
 #
-#   --replace-key allows activation to overwrite a Stripe API key parameter that
-#   already holds a different real key. Without it, activation refuses: the
-#   current value cannot be recovered from here, and hosts keep using the old key
-#   until their next deploy, so a silent replacement is invisible and one-way.
+#   --rotate-api-key replaces the Stripe API key already in service, and is the
+#   only mode that does: activation refuses a parameter holding a different
+#   real key, because the current value cannot be recovered from here and a
+#   silent replacement is invisible and one-way. It refuses when no real key is
+#   stored yet, which is activation's job; checks the new key's shape, and the
+#   origin hop for a live key, exactly as activation does; and writes only after
+#   a typed APPLY, reading the parameter back. It writes Parameter Store alone
+#   and never reaches the host, so it reads no credential line on stdin.
+#
+#     scripts/activate-payments.sh --target production --profile <p> --rotate-api-key
 #
 # Synthetic mode (CI tests only; operators never use these):
 #   --env-file <path> treats the local file as the host env, skips ssh and
@@ -145,9 +151,6 @@ ENV_FILE_OVERRIDE=""
 # dying on an unbound variable.
 HOST_ENV_SHA_AT_READ=""
 DRY_RUN=0
-REPLACE_KEY=0
-# Set once --replace-key has actually replaced a key already in service.
-KEY_REPLACED=0
 CREATE_ENDPOINT=0
 MODE="activate"
 HOST_ENV_PATH="/srv/footbag/env"
@@ -308,8 +311,8 @@ while [[ $# -gt 0 ]]; do
       DRY_RUN=1
       shift
       ;;
-    --replace-key)
-      REPLACE_KEY=1
+    --rotate-api-key)
+      MODE="rotate-key"
       shift
       ;;
     --create-endpoint)
@@ -356,7 +359,7 @@ esac
 # its deploy-seeded signing secret are staging's permanent shape. Rotation
 # modes are not refused by target: their own precondition (an env file already
 # on the live adapter) refuses a stub host naturally.
-if [[ "$MODE" == "activate" && "$TARGET" == "staging" && -z "$ENV_FILE_OVERRIDE" ]]; then
+if [[ ( "$MODE" == "activate" || "$MODE" == "rotate-key" ) && "$TARGET" == "staging" && -z "$ENV_FILE_OVERRIDE" ]]; then
   echo "ERROR: staging never activates live payments; the live payment SDK boots only on" >&2
   echo "       production, and every real-Stripe exercise (test mode included) runs on" >&2
   echo "       pre-cutover production. There is no staging Stripe key to provision." >&2
@@ -443,6 +446,9 @@ payments_cleanup() {
   fi
 }
 cr_cleanup payments_cleanup
+# The shared vendor-secret writer the key rotation uses destroys its own temp
+# file when it returns; an interrupt does not return, so the sweep covers it.
+cr_cleanup secret_file_sweep
 
 # Reads a Parameter Store value without decrypting it into a variable any longer
 # than the comparison needs. Returns empty when the parameter is absent or
@@ -511,7 +517,7 @@ if (( DRY_RUN )); then
       echo "  3. Read $HOST_ENV_PATH down from $SSH_ALIAS over the shared wire"
       echo "  4. Check every refusal BEFORE anything is written: key shape, whsec_ shape,"
       echo "     SECRETS_ADAPTER=live on the host, no signing secret already in service, and"
-      echo "     no different Stripe key already in $SSM_PARAM (override: --replace-key)"
+      echo "     no different Stripe key already in $SSM_PARAM (replacing one is --rotate-api-key)"
       echo "  5. aws ssm put-parameter --name $SSM_PARAM --type SecureString \\"
       echo "       --key-id $KMS_ALIAS --overwrite --profile <profile> --value file://<0600 temp>"
       echo "  6. aws ssm put-parameter --name $SSM_WEBHOOK_PARAM --type SecureString \\"
@@ -538,6 +544,22 @@ if (( DRY_RUN )); then
       echo "  5. Shift the current secret to STRIPE_WEBHOOK_SECRET_PREVIOUS and install"
       echo "     the new STRIPE_WEBHOOK_SECRET (secrets masked in the diff)"
       echo "  6. Confirm, push back, run the PAYMENTS-BOOT gate, print the completion step"
+      ;;
+    rotate-key)
+      echo "== dry run: rotate the Stripe API key on $TARGET =="
+      echo ""
+      echo "Would run, in order:"
+      echo "  1. Read $SSM_PARAM and refuse unless it holds a real key"
+      echo "     (storing the first one is activation's job)"
+      echo "  2. Prompt (silent) for the new Stripe API key and check its shape; a live"
+      echo "     key also needs the CloudFront-to-origin hop to be https-only"
+      echo "  3. Show the old and new key prefixes and require the typed APPLY"
+      echo "  4. aws ssm put-parameter --name $SSM_PARAM --type SecureString \\"
+      echo "       --key-id $KMS_ALIAS --overwrite --profile <profile> --value file://<0600 temp>"
+      echo "     then read it back"
+      echo "  5. Print how the new key reaches the running service"
+      echo ""
+      echo "The host env file and the webhook signing secrets are not touched."
       ;;
     complete)
       echo "== dry run: complete a webhook-secret rotation on $TARGET (ssh alias: $SSH_ALIAS) =="
@@ -610,6 +632,11 @@ if [[ -n "$ENV_FILE_OVERRIDE" ]]; then
     deactivate)
       : # deactivation only removes env lines and resets parameters
       ;;
+    rotate-key)
+      echo "ERROR: --rotate-api-key writes Parameter Store alone, which the synthetic" >&2
+      echo "       --env-file mode never reaches, so it has nothing to do there." >&2
+      exit 2
+      ;;
   esac
 else
   # Every real-host mode now writes Parameter Store, so every one needs a
@@ -634,14 +661,19 @@ else
   # secret key, worked through the Stripe Dashboard, and typed the signing
   # secret -- and then throws all of it away. Nothing is written either way, so
   # the cost is the operator's time and a second trip to the Dashboard.
-  require_operator_stdin "scripts/activate-payments.sh --target $TARGET --profile <profile>" \
-    "$SSH_ALIAS" "$TARGET" || exit 1
-  # The host confirms it is the target before the first prompt, for the same
-  # reason: the parameter paths follow the label and the env file follows the
-  # host, so a host that is not the target would split one activation across two
-  # environments, and that is discovered only after the operator's work is done.
-  require_ssh_alias "$SSH_ALIAS" || exit 1
-  require_host_is "$SSH_ALIAS" "$TARGET" "$HOST_ENV_PATH" || exit 1
+  # Key rotation writes Parameter Store alone and never reaches the host, so it
+  # takes no credential line and asks the host nothing.
+  if [[ "$MODE" != "rotate-key" ]]; then
+    require_operator_stdin "scripts/activate-payments.sh --target $TARGET --profile <profile>" \
+      "$SSH_ALIAS" "$TARGET" || exit 1
+    # The host confirms it is the target before the first prompt, for the same
+    # reason: the parameter paths follow the label and the env file follows the
+    # host, so a host that is not the target would split one activation across
+    # two environments, and that is discovered only after the operator's work is
+    # done.
+    require_ssh_alias "$SSH_ALIAS" || exit 1
+    require_host_is "$SSH_ALIAS" "$TARGET" "$HOST_ENV_PATH" || exit 1
+  fi
   # Every prompt on this path reads from the terminal, never stdin. Stdin is the
   # credential pipe, so a prompt reading from it would silently take the next
   # line of the operator's credential file as the typed answer: a Stripe key
@@ -653,7 +685,20 @@ else
     echo "ERROR: no terminal available; this mode has to prompt for secrets." >&2
     exit 1
   fi
-  if [[ "$MODE" == "activate" ]]; then
+  if [[ "$MODE" == "rotate-key" ]]; then
+    # Rotation replaces a key in service, so it starts from one, and asks for no
+    # key when there is none: storing the first is activation's job, and the
+    # named rotation path must not become a second way to store one. A read
+    # that fails for any reason but absence stops the run here.
+    read_current_stripe_key
+    if [[ -z "$CURRENT_KEY" || "$CURRENT_KEY" == TODO-* ]]; then
+      echo "ERROR: $SSM_PARAM holds no Stripe API key yet, so there is nothing to rotate." >&2
+      echo "       Nothing was read and nothing was written. Store the first key by" >&2
+      echo "       activating: scripts/activate-payments.sh --target $TARGET --profile <profile>" >&2
+      exit 1
+    fi
+  fi
+  if [[ "$MODE" == "activate" || "$MODE" == "rotate-key" ]]; then
     # The confirmation that names live or test money comes after the paste,
     # where the pasted key's own prefix decides which it is.
     printf '%s\n' "Paste a restricted key (rk_live_, or rk_test_ made in the Stripe sandbox) created under Developers, API keys, Create restricted key, with the permission set the runbook's Stripe steps list." > /dev/tty
@@ -674,7 +719,7 @@ else
   fi
 fi
 
-if [[ "$MODE" == "activate" ]]; then
+if [[ "$MODE" == "activate" || "$MODE" == "rotate-key" ]]; then
   # Stripe's guidance is a restricted key scoped to the calls the service makes;
   # a standard secret key is still accepted.
   case "$STRIPE_KEY" in
@@ -717,6 +762,50 @@ if [[ "$MODE" == "activate" && "$TARGET" == "production" && -z "$ENV_FILE_OVERRI
     echo "Aborted: confirmation phrase not entered." >&2
     exit 1
   fi
+fi
+
+# Key rotation: the key in service gives way to the pasted one, in Parameter
+# Store only. The webhook signing secrets and the host env file are not this
+# mode's, so the run ends here, before anything reads the host.
+if [[ "$MODE" == "rotate-key" ]]; then
+  if [[ "$CURRENT_KEY" == "$STRIPE_KEY" ]]; then
+    echo "$SSM_PARAM already holds the pasted key. Nothing was written."
+    cr_proved "$SSM_PARAM already holds the pasted key"
+    cr_finish
+  fi
+  echo "This rotates the Stripe API key on $TARGET: the key in service (${CURRENT_KEY:0:8})"
+  echo "gives way to the pasted one (${STRIPE_KEY:0:8}) in $SSM_PARAM."
+  case "$STRIPE_KEY" in
+    *_live_*) echo "The pasted key is a live key, so payments made with it take real money." ;;
+    *)        echo "The pasted key is a test key, so no money moves with it." ;;
+  esac
+  echo "The key in service cannot be read back from here once replaced; keep it in"
+  echo "the vault until the new one is proved."
+  if ! confirm_from_tty "Type 'APPLY' to rotate it: " "APPLY"; then
+    echo ""
+    echo "Aborted: confirmation phrase not entered. Nothing was written." >&2
+    exit 1
+  fi
+  # The shared writer refuses to replace a set key unless told this is a
+  # rotation, keeps the key off the command line, and proves the write by
+  # reading it back.
+  if ! vendor_secret_put "$SSM_PARAM" "$KMS_ALIAS" "$STRIPE_KEY" 1 --profile "$AWS_PROFILE_ARG"; then
+    cr_die "${VENDOR_SECRET_ERROR}."
+  fi
+  STRIPE_KEY=""
+  echo "  rotated $SSM_PARAM, read back and confirmed"
+  cr_proved "$SSM_PARAM holds the new key, read back after the write"
+  cr_unproved "that the running service uses it: see how it gets there below"
+  echo ""
+  # The adapter re-reads a test key on its own; a live key is cached for the
+  # life of the process.
+  echo "== Stripe API key rotated for $TARGET =="
+  echo ""
+  echo "A test key (rk_test_ or sk_test_) reaches the running service within a"
+  echo "minute, with no restart. A live key is held until the service restarts:"
+  echo "  ./deploy_to_aws.sh --target $TARGET"
+  echo "Then revoke the old key in the Stripe Dashboard."
+  cr_finish
 fi
 
 # The Stripe key is NOT written here. Replacing it is the one irreversible write
@@ -949,21 +1038,17 @@ if [[ -z "$ENV_FILE_OVERRIDE" ]]; then
       # whatever is there. That is right for a first activation and wrong for a
       # second one: the previous key is not recoverable from here, and a running
       # host keeps working against the old key until the next deploy, so a silent
-      # replacement is a change nobody can see and nobody can undo. Refuse unless
-      # the operator says explicitly that replacement is the intent. Matches the
+      # replacement is a change nobody can see and nobody can undo. Replacing a
+      # key in service is a rotation, which has its own named mode. Matches the
       # protection the signing secret already has.
       read_current_stripe_key
       if [[ -n "$CURRENT_KEY" && "$CURRENT_KEY" != TODO-* && "$CURRENT_KEY" != "$STRIPE_KEY" ]]; then
-        if (( REPLACE_KEY )); then
-          echo "  --replace-key given: replacing the existing Stripe API key."
-          KEY_REPLACED=1
-        else
-          echo "ERROR: $SSM_PARAM already holds a different Stripe API key." >&2
-          echo "Activation will not replace it silently: the current value cannot be recovered" >&2
-          echo "from here, and hosts keep using the old key until their next deploy." >&2
-          echo "Re-run with --replace-key if replacing it is what you mean to do." >&2
-          exit 1
-        fi
+        echo "ERROR: $SSM_PARAM already holds a different Stripe API key." >&2
+        echo "Activation never replaces it: the current value cannot be recovered from" >&2
+        echo "here, and hosts keep using the old key until their next deploy." >&2
+        echo "To replace it, rotate it, which asks for a typed APPLY:" >&2
+        echo "  scripts/activate-payments.sh --target $TARGET --profile <profile> --rotate-api-key" >&2
+        exit 1
       fi
       put_ssm_secret "$SSM_PARAM" "$STRIPE_KEY"
       put_ssm_secret "$SSM_WEBHOOK_PARAM" "$WEBHOOK_SECRET"
@@ -1157,23 +1242,7 @@ else
 fi
 
 echo ""
-# A key replacement is an activation run against a key already in service, and
-# its next steps differ: arming is not its business, and how the new key reaches
-# the running service depends on the key's mode.
-NEXT_STEPS="$MODE"
-if [[ "$MODE" == "activate" ]] && (( KEY_REPLACED )); then
-  NEXT_STEPS="replace-key"
-fi
-case "$NEXT_STEPS" in
-  replace-key)
-    # The adapter re-reads a test key on its own; a live key is cached for the
-    # life of the process.
-    echo "== Stripe API key replaced for $TARGET =="
-    echo ""
-    echo "A test key (rk_test_ or sk_test_) reaches the running service within a"
-    echo "minute, with no restart. A live key is held until the service restarts:"
-    echo "  ./deploy_to_aws.sh --target $TARGET"
-    ;;
+case "$MODE" in
   activate)
     echo "== payment credentials provisioned for $TARGET =="
     echo ""
