@@ -16,7 +16,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
@@ -160,8 +160,17 @@ describe('the root-side body', () => {
     for (const tool of ['timedatectl', 'systemctl']) {
       writeFileSync(join(noChrony, tool), readFileSync(join(bin, tool)), { mode: 0o755 });
     }
-    // Only the stand-ins and the shell's own tools: no chronyc anywhere.
-    const path = `${noChrony}:/usr/bin:/bin`;
+    // Every system tool except chronyc, linked into a folder of the case's own,
+    // because a machine with chrony installed keeps chronyc in /usr/bin.
+    const linked = new Set(readdirSync(noChrony));
+    for (const dir of ['/usr/bin', '/bin']) {
+      for (const tool of readdirSync(dir)) {
+        if (tool === 'chronyc' || linked.has(tool)) continue;
+        symlinkSync(join(dir, tool), join(noChrony, tool));
+        linked.add(tool);
+      }
+    }
+    const path = noChrony;
     const probe = spawnSync('bash', ['-c', 'command -v chronyc'], { env: { ...process.env, PATH: path }, encoding: 'utf8', ...SPAWN_GUARD });
     expect(probe.status, 'this machine has chronyc on its system path, so the case cannot hide it').not.toBe(0);
     const res = runRemote({ APPLY: '1' }, path);
