@@ -255,11 +255,20 @@ describe('bootstrap-shared-state.sh — restoring lost state from a bucket versi
         'for a in "$@"; do case "$prev" in --version-id) vid="$a" ;; --copy-source) src="$a" ;; esac; prev="$a"; last="$a"; done',
         'case "$1 $2" in',
         '  "s3api head-bucket") exit 0 ;;',
-        `  "s3api head-object") [[ -e ${world}/object ]] && exit 0; echo "An error occurred (404) when calling the HeadObject operation: Not Found" >&2; exit 254 ;;`,
+        // The drill's own calls: the current version's id, the lock Terraform
+        // creates only when nobody holds it, and the delete marker.
+        `  "s3api put-object") [[ -e ${world}/lock ]] && { echo "An error occurred (PreconditionFailed) when calling the PutObject operation" >&2; exit 254; }; touch ${world}/lock; exit 0 ;;`,
+        '  "s3api delete-object")',
+        `    if [[ "$*" == *.tflock* ]]; then [[ -e ${world}/lockstuck ]] && exit 1; rm -f ${world}/lock; exit 0; fi`,
+        `    if [[ -n "$vid" ]]; then [[ "$vid" == marker-1 ]] && touch ${world}/object; exit 0; fi`,
+        `    [[ -e ${world}/markernone ]] && { echo None; exit 0; }`,
+        `    rm -f ${world}/object; echo marker-1; exit 0 ;;`,
+        `  "s3api head-object") [[ -e ${world}/object ]] && { head -1 ${world}/current_id 2>/dev/null; exit 0; }; echo "An error occurred (404) when calling the HeadObject operation: Not Found" >&2; exit 254 ;;`,
         `  "s3api list-object-versions") cat ${world}/versions; exit 0 ;;`,
         '  "s3api get-object")',
         `    if [[ -n "$vid" ]]; then cp ${world}/v_"$vid" "$last"; else ${opts.badReadBack ? 'echo tampered > "$last"' : `cp ${world}/current "$last"`}; fi; exit 0 ;;`,
-        `  "s3api copy-object") cp ${world}/v_"\${src##*versionId=}" ${world}/current; touch ${world}/object; exit 0 ;;`,
+        `  "s3api copy-object") [[ -e ${world}/copyfail ]] && exit 254; [[ -e ${world}/copyterm ]] && { kill -TERM "$PPID"; exit 254; }`,
+        `    cp ${world}/v_"\${src##*versionId=}" ${world}/current; touch ${world}/object; exit 0 ;;`,
         'esac',
         'exit 0',
       ].join('\n'),
@@ -421,5 +430,151 @@ describe('bootstrap-shared-state.sh — restoring lost state from a bucket versi
     const r = run(['--restore-state', '--yes']);
     expect(r.status).toBe(1);
     expect(r.stderr).toContain('plans changes against it');
+  });
+
+  describe('the drill', () => {
+    const DRILL = ['--restore-state', '--tree', 'staging', '--drill'];
+    const LOCK = 'staging/terraform.tfstate.tflock';
+
+    /** Staging's state in the bucket, its newest version current. */
+    function healthy(opts: { planExit?: number } = {}) {
+      versioned(
+        [
+          ['v-old', '2026-09-01T00:00:00+00:00', STATE(7)],
+          ['v-new', '2026-10-01T00:00:00+00:00', STATE(9)],
+        ],
+        opts,
+      );
+      stateInBucket();
+      writeFileSync(join(world, 'current_id'), 'v-new\n');
+    }
+    const at = (re: RegExp) => calls().split('\n').findIndex((l) => re.test(l));
+    const DELETED = /s3api delete-object .*--key staging\/terraform\.tfstate (?!.*--version-id)/;
+
+    it.skipIf(!HAS_PTY_DRIVER)('loses the state and recovers the version it lost, under the lock', () => {
+      // Defect caught: a drill that restores without ever losing the state, or
+      // brings back an older version; or one that leaves the state missing with
+      // no lock, where a plan started meanwhile would recreate every resource.
+      healthy();
+      const r = atTerminal(DRILL, 'APPLY');
+      expect(r.status, r.stdout).toBe(0);
+      const order = [
+        at(/ plan -input=false -detailed-exitcode/),
+        at(new RegExp(`s3api put-object .*--key ${LOCK} .*--if-none-match \\*`)),
+        at(DELETED),
+        at(/s3api copy-object .*versionId=v-new$/),
+        at(new RegExp(`s3api delete-object .*--key ${LOCK}`)),
+      ];
+      expect(order).not.toContain(-1);
+      expect(order).toEqual([...order].sort((a, b) => a - b));
+      // The recovered tree is planned once more, after the lock is released.
+      expect(calls().lastIndexOf(' plan -input=false')).toBeGreaterThan(calls().lastIndexOf(LOCK));
+      expect(r.stdout).toContain('current state of the staging tree and it plans with no changes');
+      expect(existsSync(join(world, 'object'))).toBe(true);
+      // No version, and not the marker the restore superseded, is ever deleted.
+      expect(calls()).not.toMatch(/delete-object .*--version-id/);
+    });
+
+    it('refuses every other tree and every flag that skips the question, before reading anything', () => {
+      // Defect caught: production's or the identity roster's state lost on
+      // purpose by a drill, or a flag standing in for the typed APPLY. Refused
+      // ahead of the settings that find the account, so it cannot reach it.
+      healthy();
+      for (const args of [
+        ['--restore-state', '--tree', 'production', '--drill'],
+        ['--restore-state', '--tree', 'identity', '--drill'],
+        ['--restore-state', '--tree', 'shared', '--drill'],
+        ['--restore-state', '--drill'],
+        ['--drill'],
+        [...DRILL, '--yes'],
+        [...DRILL, '--version-id', 'v-old'],
+      ]) {
+        const r = run(args);
+        expect(r.status, args.join(' ')).toBe(2);
+        expect(r.stderr, args.join(' ')).toContain('--drill');
+      }
+      expect(calls()).toBe('');
+    });
+
+    it.skipIf(!HAS_PTY_DRIVER)('deletes nothing when it must not start', () => {
+      // Defect caught: the state lost while somebody is applying the tree, over
+      // a tree whose drift would make the recovery unreadable, over a state
+      // already missing, or on a word that is not consent.
+      const cases: Array<[string, () => void, string]> = [
+        ['the lock is held', () => { healthy(); writeFileSync(join(world, 'lock'), ''); }, 'APPLY'],
+        ['the tree plans changes', () => healthy({ planExit: 2 }), 'APPLY'],
+        ['the plan fails', () => healthy({ planExit: 1 }), 'APPLY'],
+        ['the state is already missing', () => { healthy(); rmSync(join(world, 'object')); }, 'APPLY'],
+        ['the state has no version id', () => { healthy(); writeFileSync(join(world, 'current_id'), 'null\n'); }, 'APPLY'],
+        ['the word is not APPLY', () => healthy(), 'apply'],
+      ];
+      for (const [label, arrange, word] of cases) {
+        for (const f of ['lock', 'object']) rmSync(join(world, f), { force: true });
+        writeFileSync(callLog, '');
+        arrange();
+        const r = atTerminal(DRILL, word);
+        expect(r.status, label).toBe(1);
+        expect(at(DELETED), label).toBe(-1);
+        expect(calls(), label).not.toContain('copy-object');
+      }
+      // A lock this run took is given back; one it found is never removed.
+      expect(existsSync(join(world, 'lock'))).toBe(false);
+      writeFileSync(join(world, 'lock'), '');
+      writeFileSync(callLog, '');
+      atTerminal(DRILL, 'APPLY');
+      expect(existsSync(join(world, 'lock'))).toBe(true);
+    });
+
+    it.skipIf(!HAS_PTY_DRIVER)('refuses a state that changed between the plan and the lock', () => {
+      // Defect caught: an apply that landed while the drill was planning has
+      // its state lost and the one before it brought back as the recovery.
+      healthy();
+      stub('terraform', [`echo "$*" >> ${callLog}`, `[[ " $* " == *" plan "* ]] && echo v-newer > ${world}/current_id`, 'exit 0'].join('\n'));
+      const r = atTerminal(DRILL, 'APPLY');
+      expect(r.status).toBe(1);
+      expect(r.stdout).toContain('changed while this run was checking');
+      expect(at(DELETED)).toBe(-1);
+      expect(existsSync(join(world, 'lock'))).toBe(false);
+    });
+
+    it.skipIf(!HAS_PTY_DRIVER)('puts the state back when it is stopped before the restore', () => {
+      // Defect caught: a drill that fails or is interrupted leaves staging with
+      // no state and a lock on it; or removes anything but its own marker.
+      for (const stop of ['copyfail', 'copyterm']) {
+        healthy();
+        writeFileSync(callLog, '');
+        writeFileSync(join(world, stop), '');
+        const r = atTerminal(DRILL, 'APPLY');
+        rmSync(join(world, stop));
+        expect(r.status, stop).not.toBe(0);
+        expect(at(DELETED), stop).toBeGreaterThan(-1);
+        expect(existsSync(join(world, 'object')), stop).toBe(true);
+        expect(existsSync(join(world, 'lock')), stop).toBe(false);
+        expect(calls().match(/--version-id (\S+) --region \S+$/gm)?.filter((l) => !l.includes('v-new')), stop)
+          .toEqual(['--version-id marker-1 --region us-east-1']);
+      }
+    });
+
+    it.skipIf(!HAS_PTY_DRIVER)('fails, naming the lock, when its lock cannot be removed', () => {
+      // Defect caught: a drill that reads as clean while every later plan of
+      // the tree is refused by the lock it left.
+      healthy();
+      writeFileSync(join(world, 'lockstuck'), '');
+      const r = atTerminal(DRILL, 'APPLY');
+      expect(r.status).toBe(1);
+      expect(r.stdout).toContain(`${LOCK} could not be removed`);
+      expect(existsSync(join(world, 'object'))).toBe(true);
+    });
+
+    it.skipIf(!HAS_PTY_DRIVER)('names the recovery when its deletion cannot be undone', () => {
+      // Defect caught: a deletion AWS never named a marker for is reported as
+      // undone, and staging is left with no state and nobody told.
+      healthy();
+      writeFileSync(join(world, 'markernone'), '');
+      const r = atTerminal(DRILL, 'APPLY');
+      expect(r.status).toBe(1);
+      expect(r.stdout).toContain('bash scripts/bootstrap-shared-state.sh --restore-state --tree staging');
+      expect(r.stdout).not.toContain('its delete marker is removed');
+    });
   });
 });

@@ -64,6 +64,9 @@
 #     user may assume the role.
 #   - Force a renewal while CloudFront still reaches the origin over plaintext,
 #     or on a host with no certificate that holds.
+#   - Issue or renew when the public certificate logs show Let's Encrypt has
+#     already issued the five certificates it allows the name in seven days.
+#     Logs that cannot be read are a warning.
 #   - Issue or renew without a typed APPLY at a terminal, or as anyone but the
 #     directly authenticated footbag-operator.
 #   - Report success unless nginx serves the certificate on disk.
@@ -229,6 +232,8 @@ send() {
     printf 'ROLE_ARN=%q\n' "$ROLE_ARN"
     printf 'FOOTBAG_ENV_VAL=%q\n' "$TARGET"
     printf 'AWS_REGION_VAL=%q\n' "$AWS_REGION_VAL"
+    printf 'CERTS_THIS_WEEK=%q\n' "$CERTS_THIS_WEEK"
+    printf 'CERTS_FREE_AT=%q\n' "$CERTS_FREE_AT"
     cat "$REPORT_LIB" "$REMOTE_HALF"
   } | "$HOST_SSH_BIN" "${HOST_SSH_OPTS[@]}" "$ALIAS" 'sudo -k -S -p "" bash'
 }
@@ -241,6 +246,46 @@ send_reported() {
 }
 _send_into() { local log="$1"; shift; send "$@" | cr_keep_marked "$log"; return "${PIPESTATUS[0]}"; }
 marked() { grep -m1 -e "^---FOOTBAG-$1--- " -- "$LAST_LOG" | cut -d' ' -f2- || [[ $? == 1 ]]; }
+
+# ── How many certificates the name has had this week ────────────────────────
+# Let's Encrypt issues at most this many for one exact name in seven days, and
+# refuses the rest, so a run that would meet that refusal says so first.
+CERT_LIMIT=5
+# CERTS_THIS_WEEK is the count the public certificate logs show, empty when
+# they could not be read (CERTS_WHY then says why); CERTS_FREE_AT, at or over
+# the limit, is when the count falls below it. A log that cannot be read does
+# not stop a run: Let's Encrypt holds its own limit, and the log's site being
+# down must not block an issue.
+CERTS_THIS_WEEK="" CERTS_FREE_AT="" CERTS_WHY=""
+count_certificates() {
+  local raw err now counted fifth
+  err="$(mktemp "$(_cr_tmp)/crt.XXXXXX")"
+  now="${FOOTBAG_ORIGIN_TLS_NOW:-$(date -u +%s)}"
+  if ! raw="$("$CURL_BIN" -sS --fail --retry 2 --max-time 60 -H 'Accept: application/json' \
+      "https://crt.sh/?q=${ORIGIN_HOST}&output=json" 2>"$err")"; then
+    CERTS_WHY="$(sed '/^[[:space:]]*$/d' "$err" | tail -n 1)"
+    CERTS_WHY="${CERTS_WHY:-curl failed and printed no error}"
+    return 0
+  fi
+  [[ -n "${raw//[[:space:]]/}" ]] || raw="[]"
+  # A certificate and its pre-certificate are two log entries with one serial.
+  if ! counted="$(jq -er --arg host "$ORIGIN_HOST" --argjson now "$now" '
+      [ .[] | select(.issuer_name | contains("Let'"'"'s Encrypt"))
+            | select((.name_value | split("\n") | unique) == [$host])
+            | {serial: .serial_number, at: ((.not_before[0:19] + "Z") | fromdateiso8601)} ]
+      | unique_by(.serial) | map(.at) | map(select(. >= $now - 604800)) | sort | reverse
+      | "\(length) \(.['"$(( CERT_LIMIT - 1 ))"'] // 0)"' <<<"$raw" 2>"$err")"; then
+    CERTS_WHY="their answer did not parse"
+    return 0
+  fi
+  read -r CERTS_THIS_WEEK fifth <<<"$counted"
+  if (( CERTS_THIS_WEEK >= CERT_LIMIT )); then
+    CERTS_FREE_AT="$(date -u -d "@$(( fifth + 604800 ))" +%Y-%m-%dT%H:%M:%SZ)"
+  fi
+}
+certificates_unread() {
+  cr_warn "the certificate logs could not be read (${CERTS_WHY}), so how many certificates Let's Encrypt issued for ${ORIGIN_HOST} this week is not known; its limit is ${CERT_LIMIT}"
+}
 
 if [[ "$MODE" == status ]]; then
   echo "== Origin TLS on ${ALIAS} (${ORIGIN_HOST})"
@@ -280,6 +325,12 @@ if [[ "$MODE" == renew ]]; then
   read_output EDGE_DOMAIN cloudfront_domain
   [[ -n "$EDGE_DOMAIN" ]] || cr_die "the production distribution's domain reads empty in Terraform; nothing was changed"
   cr_proved "CloudFront reaches ${ORIGIN_HOST} https-only"
+  count_certificates
+  if [[ -z "$CERTS_THIS_WEEK" ]]; then
+    certificates_unread
+  elif (( CERTS_THIS_WEEK >= CERT_LIMIT )); then
+    cr_die "Let's Encrypt has issued ${CERTS_THIS_WEEK} certificates for ${ORIGIN_HOST} in the last 7 days, which is its limit; nothing was changed. Run this again after ${CERTS_FREE_AT}."
+  fi
   echo ""
   echo "About to force a renewal of the origin certificate for ${ORIGIN_HOST} on ${ALIAS}:"
   echo "Let's Encrypt issues a new certificate now, which counts against its limit of"
@@ -486,9 +537,16 @@ confirm_from_tty "Type 'APPLY' to issue the origin certificate on production: " 
   || cr_die "not confirmed; nothing was changed"
 
 # ── 5 and 6. Issue, renew, serve, prove ─────────────────────────────────────
+# The count goes to the host, which alone knows whether a certificate would
+# really be issued: a re-run on one that holds issues nothing, so it is neither
+# refused nor warned about.
+count_certificates
 echo "== Issuing and serving the origin certificate on ${ALIAS}"
-send_reported "issue" issue || cr_die "the origin certificate was not issued and served on ${ALIAS}; the report above names where it stopped"
+rc=0
+send_reported "issue" issue || rc=$?
 ISSUED="$(marked ISSUED)"
+[[ -z "$CERTS_THIS_WEEK" && "$ISSUED" != existing ]] && certificates_unread
+(( rc == 0 )) || cr_die "the origin certificate was not issued and served on ${ALIAS}; the report above names where it stopped"
 DISK="$(marked FINGERPRINT-DISK)"
 SERVED="$(marked FINGERPRINT-SERVED)"
 NOT_AFTER="$(marked NOT-AFTER)"

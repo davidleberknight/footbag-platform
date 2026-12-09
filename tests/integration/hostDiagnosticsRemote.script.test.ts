@@ -118,6 +118,69 @@ describe('the diagnostics read the live install', () => {
   });
 });
 
+describe('memory-detail --check judges a quiet host', () => {
+  // vmstat's own header lines and column order, captured 2026-12-10 from a real
+  // run. The sample rows are that run's, with only si and so changed.
+  const VMSTAT_HEAD = [
+    'procs -----------memory---------- ---swap-- -----io---- -system-- ------cpu-----',
+    ' r  b   swpd   free   buff  cache   si   so    bi    bo   in   cs us sy id wa st',
+  ];
+  const sample = (si: number, so: number) => ` 1  0    136 499776 561844 5743728    ${si}    ${so}     0    52 6899 9409  2  4 94  0  0`;
+  const QUIET = [...VMSTAT_HEAD, sample(0, 0), sample(0, 0), sample(0, 0)];
+
+  function memory(args: string[], o: { vmstat?: string[]; totalKb?: number; availKb?: number } = {}) {
+    const { path } = stubTools();
+    const bin = join(workDir, 'bin');
+    for (const tool of ['free', 'swapon', 'zramctl', 'systemctl', 'ps']) {
+      writeFileSync(join(bin, tool), '#!/usr/bin/env bash\nexit 0\n');
+      chmodSync(join(bin, tool), 0o755);
+    }
+    writeFileSync(join(workDir, 'vmstat.out'), `${(o.vmstat ?? QUIET).join('\n')}\n`);
+    writeFileSync(join(bin, 'vmstat'), `#!/usr/bin/env bash\ncat ${JSON.stringify(join(workDir, 'vmstat.out'))}\n`);
+    chmodSync(join(bin, 'vmstat'), 0o755);
+    const meminfo = join(workDir, 'meminfo');
+    writeFileSync(meminfo, [
+      `MemTotal:       ${o.totalKb ?? 2000000} kB`,
+      ...(o.availKb === -1 ? [] : [`MemAvailable:   ${o.availKb ?? 900000} kB`]),
+      '',
+    ].join('\n'));
+    const r = spawnSync('bash', [SCRIPT, 'memory-detail', ...args], {
+      encoding: 'utf-8',
+      env: { ...process.env, PATH: path, HOME: workDir, FOOTBAG_DIAG_MEMINFO: meminfo },
+      ...SPAWN_GUARD,
+    });
+    return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+  }
+
+  it('passes a host with a fifth of its memory available and nothing swapping, whatever it swapped since boot', () => {
+    // Defect caught: vmstat's first sample, an average since boot, read as the
+    // host swapping now; or the fifth drawn one kilobyte high.
+    const r = memory(['--check'], { availKb: 400000, vmstat: [...VMSTAT_HEAD, sample(7, 9), sample(0, 0), sample(0, 0)] });
+    expect(r.status, r.stderr).toBe(0);
+  });
+
+  it.each([
+    ['under a fifth of memory is available', { availKb: 399999 }, /under a fifth/],
+    ['the host swapped in', { vmstat: [...QUIET, sample(1, 0)] }, /the host swapped/],
+    ['the host swapped out', { vmstat: [...QUIET, sample(0, 1)] }, /the host swapped/],
+    ['the memory available is not listed', { availKb: -1 }, /could not be read/],
+    ['vmstat printed only its since-boot sample', { vmstat: [...VMSTAT_HEAD, sample(0, 0)] }, /no paging samples/],
+    ['vmstat printed no swap columns', { vmstat: QUIET.map((l) => l.replace('si', 'xx')) }, /no paging samples/],
+  ])('fails when %s', (_label, o, why) => {
+    // Defect caught: a host short of memory, or one whose reading never came,
+    // passing the check that once rested on a person reading the numbers.
+    const r = memory(['--check'], o);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(why);
+  });
+
+  it('judges nothing without the flag, and refuses another', () => {
+    // Defect caught: a plain diagnostic failing on a busy host.
+    expect(memory([], { availKb: 1 }).status).toBe(0);
+    expect(memory(['--chekc']).status).toBe(2);
+  });
+});
+
 describe('systemd reads the backup service beside the application', () => {
   // Stand-ins that record the arguments they were given, one line per call;
   // the case asserts which units were asked about, not how either tool prints.

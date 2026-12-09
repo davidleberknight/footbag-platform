@@ -70,6 +70,8 @@ describe('provision-origin-tls.sh, the operator half', () => {
     // The edge: the status code curl's -w asks for, from EDGE_STATUS.
     exec(join(work, 'curl'), [
       `echo "curl $*" >> ${JSON.stringify(calls)}`,
+      // The public certificate logs, as crt.sh answers for one name.
+      `if [[ "$*" == *crt.sh* ]]; then [[ -z "\${CRT_FAIL:-}" ]] || { echo "curl: (22) The requested URL returned error: 502" >&2; exit 22; }; cat ${JSON.stringify(join(work, 'crt.json'))}; exit 0; fi`,
       'printf "%s" "${EDGE_STATUS:-200}"',
     ]);
     // iam simulate-principal-policy: a model of the challenge and application
@@ -121,12 +123,14 @@ describe('provision-origin-tls.sh, the operator half', () => {
       'case "$*" in *footbag-host-identity*) cat >/dev/null; printf -- "---FOOTBAG-HOST-ENV---\\nproduction\\n---FOOTBAG-HOST-URL---\\n\\n---FOOTBAG-END---\\n"; exit 0 ;; esac',
       'IFS= read -r pass',
       `body="$(cat)"; mode="$(grep -m1 '^MODE=' <<<"$body")"; echo "session $mode" >> ${JSON.stringify(calls)}`,
+      `grep '^CERTS_' <<<"$body" >> ${JSON.stringify(calls)}`,
       '[[ "$mode" == MODE=renew ]] && echo "---FOOTBAG-FINGERPRINT-BEFORE--- ${MARK_BEFORE-AA}"',
       '[[ "$mode" == MODE=issue ]] && echo "---FOOTBAG-ISSUED--- ${ISSUED-new}"',
       'echo "---FOOTBAG-FINGERPRINT-DISK--- ${MARK_DISK-AA}"; echo "---FOOTBAG-FINGERPRINT-SERVED--- ${MARK_SERVED-AA}"; echo "---FOOTBAG-NOT-AFTER--- 2027-02-23 12:00:00Z"',
       '[[ "$mode" == MODE=status ]] || echo "---FOOTBAG-FINGERPRINT-COPY--- ${MARK_COPY-${MARK_DISK-AA}}"',
     ]);
-    writeFileSync(join(work, 'known_hosts'), 'footbag-production ssh-ed25519 AAAAstub\n', { mode: 0o600 });
+    writeFileSync(join(work, 'crt.json'), '[]');
+    writeFileSync(join(work, 'known_hosts'),'footbag-production ssh-ed25519 AAAAstub\n', { mode: 0o600 });
     // The challenge role's trust as Terraform writes it.
     writeFileSync(join(work, 'trust.json'), JSON.stringify(trust(SOURCE_USER), null, 4));
     // The cutover log's zone-move section, as the operator records the
@@ -472,6 +476,83 @@ describe('provision-origin-tls.sh, the operator half', () => {
     expect(r.out).toMatch(/did not report the Parameter Store copy holding the renewed certificate \(BB\)/);
   });
 
+  // The public certificate logs. Let's Encrypt allows five certificates for one
+  // exact name in seven days, and a refused sixth stops go-live for days.
+  const NOW_SEC = CONVERGED_EPOCH + 90000 + 60;
+  const DAY = 86400;
+  /**
+   * One log entry as crt.sh returns it: the fields and time format of the row
+   * captured from crt.sh on 2026-11-08 in the certificate-transparency suite,
+   * with this name and Let's Encrypt's issuer.
+   */
+  const logged = (serial: string, agoSec: number, o: Record<string, unknown> = {}) => ({
+    issuer_ca_id: 295814,
+    issuer_name: "C=US, O=Let's Encrypt, CN=R11",
+    common_name: HOST,
+    name_value: HOST,
+    id: 10034592,
+    not_before: new Date((NOW_SEC - agoSec) * 1000).toISOString().slice(0, 19),
+    not_after: new Date((NOW_SEC - agoSec + 90 * DAY) * 1000).toISOString().slice(0, 19),
+    serial_number: serial,
+    result_count: 2,
+    ...o,
+  });
+  const logs = (entries: unknown) => writeFileSync(join(work, 'crt.json'), JSON.stringify(entries));
+  const five = () => [1, 2, 3, 4, 5].map((n) => logged(`0${n}`, n * DAY));
+
+  it('refuses a sixth renewal in seven days before asking, naming when the next may run', () => {
+    // Defect caught: a renewal spent against Let's Encrypt's refusal, or the
+    // operator told a time at which it would still be refused.
+    logs(five());
+    const r = renewAtTerminal({});
+    expect(r.status).toBe(1);
+    const free = new Date((NOW_SEC - 5 * DAY + 7 * DAY) * 1000).toISOString().slice(0, 19);
+    expect(r.out).toContain(`issued 5 certificates for ${HOST} in the last 7 days, which is its limit; nothing was changed. Run this again after ${free}Z.`);
+    expect(r.out).not.toMatch(/Type 'APPLY'/);
+    expect(r.calls).not.toMatch(/session MODE=renew/);
+  });
+
+  it('counts each certificate once, and only this name\'s, from Let\'s Encrypt, inside seven days', () => {
+    // Defect caught: a pre-certificate, an older certificate, another name's
+    // or another authority's counted, so a renewal that would succeed is
+    // refused.
+    logs([
+      ...five().slice(0, 4),
+      logged('01', DAY),
+      logged('06', 7 * DAY + 60),
+      logged('07', DAY, { name_value: `${HOST}\nwww.example.org` }),
+      logged('08', DAY, { name_value: `x.${HOST}` }),
+      logged('09', DAY, { issuer_name: 'C=US, O=Google Trust Services, CN=WR1' }),
+    ]);
+    const r = renewAtTerminal({ MARK_BEFORE: 'AA', MARK_DISK: 'BB', MARK_SERVED: 'BB' });
+    expect(r.status, r.out).toBe(0);
+    expect(r.calls).toMatch(/session MODE=renew/);
+  });
+
+  it('sends an issue the count, so the host refuses only one it would really make', () => {
+    // Defect caught: a re-run on a certificate that holds refused at the
+    // limit, though it issues nothing; or a count the host never hears of.
+    logs(five());
+    const r = issueAtTerminal({ ISSUED: 'existing' });
+    expect(r.status, r.out).toBe(0);
+    expect(readFileSync(calls, 'utf-8')).toMatch(/^CERTS_THIS_WEEK=5$/m);
+  });
+
+  it('warns and carries on when the logs cannot be read, and only when one was issued', () => {
+    // Defect caught: the log site being down blocking go-live, or the run
+    // saying nothing about a limit it could not check.
+    for (const broken of [{ CRT_FAIL: '1' }, {}]) {
+      writeFileSync(join(work, 'crt.json'), '<html>502 Bad Gateway</html>');
+      const r = renewAtTerminal({ MARK_BEFORE: 'AA', MARK_DISK: 'BB', MARK_SERVED: 'BB', ...broken });
+      expect(r.status, r.out).toBe(0);
+      expect(r.out).toMatch(/the certificate logs could not be read \(.+\), so how many/);
+    }
+    const issued = issueAtTerminal({ CRT_FAIL: '1' });
+    expect(issued.status, issued.out).toBe(0);
+    expect(issued.out).toMatch(/the certificate logs could not be read/);
+    expect(issueAtTerminal({ CRT_FAIL: '1', ISSUED: 'existing' }).out).not.toMatch(/the certificate logs could not be read/);
+  });
+
   it('after a forced renewal, proves nginx serves the new certificate and CloudFront still answers through the hop', () => {
     // Defect caught: a renewal reported done while the reload hook never ran
     // or CloudFront refuses the new certificate, found only sixty days later
@@ -642,6 +723,8 @@ describe('provision-origin-tls-remote.sh, the host half', () => {
       `ROLE_ARN=${env.ORIGIN_HOST === '' ? '' : ROLE}`,
       'FOOTBAG_ENV_VAL=production',
       'AWS_REGION_VAL=us-east-1',
+      `CERTS_THIS_WEEK=${env.CERTS_THIS_WEEK ?? '0'}`,
+      'CERTS_FREE_AT=2026-12-09T10:00:00Z',
       `ORIGIN_TLS_LE_DIR=${le}`,
       `ORIGIN_TLS_AWS_CONFIG=${awsConfig}`,
       `ORIGIN_TLS_AWS_CREDENTIALS=${join(work, 'aws-credentials')}`,
@@ -996,6 +1079,28 @@ describe('provision-origin-tls-remote.sh, the host half', () => {
     expect(r.calls).not.toMatch(/^certbot certonly/m);
     expect(r.calls).not.toMatch(/^dnf /m);
     expect(r.calls).not.toMatch(/^docker restart/m);
+  });
+
+  it('refuses to issue a sixth certificate in seven days, changing nothing, and not to re-run on one that holds', () => {
+    // Defect caught: the issue spent against Let's Encrypt's refusal; or a
+    // host whose certificate is good refused for a limit it would not touch.
+    const refused = half({ CERTS_THIS_WEEK: '5' });
+    expect(refused.status).toBe(1);
+    expect(refused.stderr).toMatch(/issued 5 certificates for origin\.example\.org in the last 7 days.*nothing was changed\. Run this again after 2026-12-09T10:00:00Z/);
+    expect(refused.calls).not.toMatch(/^(certbot|dnf|systemctl enable)/m);
+
+    lineage('PROD-CERT');
+    writeFileSync(served, 'PROD-CERT\n');
+    writeFileSync(join(work, 'installed'), '');
+    expect(half({ CERTS_THIS_WEEK: '5' }).marked('ISSUED')).toBe('existing');
+  });
+
+  it('issues when four were issued this week, and when the count could not be read', () => {
+    // Defect caught: the limit drawn one certificate early, or an unread log
+    // blocking the issue.
+    expect(half({ CERTS_THIS_WEEK: '4' }).marked('ISSUED')).toBe('new');
+    freshInstance();
+    expect(half({ CERTS_THIS_WEEK: '' }).marked('ISSUED')).toBe('new');
   });
 
   it('replaces a certificate near expiry in place, keeping the listener\'s paths', () => {

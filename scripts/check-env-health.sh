@@ -57,6 +57,9 @@
 #   --target <staging|production>  required; never defaulted.
 #   --min-burst <0-100>            the lowest burst capacity accepted (50).
 #   --alarms-only                  skip the burst read.
+#   --report-burst                 with --alarms-only, print the burst capacity
+#                                  without judging it: the read after a heavy
+#                                  step, which measures what the step spent.
 #   --allow-site-down              count the alarms a down site raises (the
 #                                  distribution's 5xx and latency, the container
 #                                  alarms) as warnings: the read before a rebuild
@@ -100,6 +103,7 @@ REGION="us-east-1"
 TARGET=""
 MIN_BURST=50
 ALARMS_ONLY=0
+REPORT_BURST=0
 ALLOW_SITE_DOWN=0
 FRESH_INSTANCE=0
 WAIT_MINUTES=0
@@ -115,6 +119,7 @@ while [[ $# -gt 0 ]]; do
     --target) TARGET="${2:-}"; shift 2 || { cr_error "--target requires an argument"; exit 2; } ;;
     --min-burst) MIN_BURST="${2:-}"; shift 2 || { cr_error "--min-burst requires an argument"; exit 2; } ;;
     --alarms-only) ALARMS_ONLY=1; shift ;;
+    --report-burst) REPORT_BURST=1; shift ;;
     --allow-site-down) ALLOW_SITE_DOWN=1; shift ;;
     --fresh-instance) FRESH_INSTANCE=1; shift ;;
     --incident) INCIDENT=1; shift ;;
@@ -125,6 +130,10 @@ while [[ $# -gt 0 ]]; do
 done
 
 require_target "$TARGET" staging production || exit 2
+if (( REPORT_BURST && ! ALARMS_ONLY )); then
+  cr_error "--report-burst goes with --alarms-only; without it the burst capacity is read and judged already"
+  exit 2
+fi
 [[ "$MIN_BURST" =~ ^[0-9]+$ ]] && (( MIN_BURST <= 100 )) \
   || { cr_error "--min-burst must be a whole number from 0 to 100, not '${MIN_BURST}'"; exit 2; }
 [[ "$WAIT_MINUTES" =~ ^[0-9]+$ ]] \
@@ -145,8 +154,12 @@ cr_cleanup rm -f -- "$ERR_FILE"
 aws_said() { tail -n 1 "$ERR_FILE"; }
 
 # ── 1. Burst capacity ────────────────────────────────────────────────────────
-if (( ! ALARMS_ONLY )); then
-  tf_instance_name "$TARGET" || cr_die "could not read the ${TARGET} instance name from Terraform"
+# read_burst: sets INSTANCE and BURST_READ, the latest reading, or sets
+# BURST_WHY and returns 1.
+BURST_READ="" BURST_WHY=""
+read_burst() {
+  local start end points latest
+  tf_instance_name "$TARGET" || { BURST_WHY="could not read the ${TARGET} instance name from Terraform"; return 1; }
   INSTANCE="$TF_INSTANCE_NAME"
   end="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   start="$(date -u -d '-30 minutes' +%Y-%m-%dT%H:%M:%SZ)"
@@ -157,11 +170,23 @@ if (( ! ALARMS_ONLY )); then
       --period 300 --unit Percent --statistics Average \
       --start-time "$start" --end-time "$end" \
       --query 'metricData[].[timestamp,average]' --output text </dev/null 2>"$ERR_FILE")" \
-    || cr_die "could not read the burst capacity of ${INSTANCE}: $(aws_said)"
+    || { BURST_WHY="could not read the burst capacity of ${INSTANCE}: $(aws_said)"; return 1; }
   latest="$(sort <<<"$points" | awk 'NF == 2 { last = $2 } END { print last }')"
   [[ "$latest" =~ ^[0-9]+(\.[0-9]+)?$ ]] \
-    || cr_die "${INSTANCE} reported no burst capacity in the last 30 minutes, so its headroom is unknown"
-  latest="$(awk -v v="$latest" 'BEGIN { s = sprintf("%.1f", v); sub(/\.0$/, "", s); print s }')"
+    || { BURST_WHY="${INSTANCE} reported no burst capacity in the last 30 minutes, so its headroom is unknown"; return 1; }
+  BURST_READ="$(awk -v v="$latest" 'BEGIN { s = sprintf("%.1f", v); sub(/\.0$/, "", s); print s }')"
+}
+if (( REPORT_BURST )); then
+  if read_burst; then
+    echo "== ${INSTANCE} burst capacity: ${BURST_READ}%"
+    cr_proved "${INSTANCE} burst capacity ${BURST_READ}%, read and not judged"
+  else
+    cr_unproved "the burst capacity: ${BURST_WHY}"
+  fi
+fi
+if (( ! ALARMS_ONLY )); then
+  read_burst || cr_die "$BURST_WHY"
+  latest="$BURST_READ"
   if awk -v v="$latest" -v m="$MIN_BURST" 'BEGIN { exit !(v + 0 < m + 0) }'; then
     cr_error "${INSTANCE} has ${latest}% of its CPU burst capacity, below the ${MIN_BURST}% a heavy step needs: it would run at baseline CPU. Let the host idle (take the stack down or cold-restart it if it is busy) and read again."
   else

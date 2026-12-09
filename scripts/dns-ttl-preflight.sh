@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# scripts/dns-ttl-preflight.sh -- the T-48h DNS TTL gate before the apex/www flip.
+# scripts/dns-ttl-preflight.sh -- the DNS TTL gate before the apex/www flip.
 #
 # The zone is served by Route 53 and the operator applies every record there
 # through Terraform; no DNS action at the cutover belongs to anyone else.
 #
 # This script OBSERVES and never writes. The gate it serves asks for the 60-second
 # TTL on the apex and www to be seen coming out of the authoritative nameservers
-# 48 hours before the freeze, with the value recorded, so that the previously
-# cached TTL has certainly expired before the records change. Terraform already
+# on the day, inside the pre-cutover checklist, with the value recorded, before
+# the records change. Terraform already
 # sets that TTL, in both the legacy-mirror state and the alias state, precisely so
 # there is no separate drop step to forget -- which is why lowering it here would
 # be a second writer for a value Terraform owns, and the collision between a

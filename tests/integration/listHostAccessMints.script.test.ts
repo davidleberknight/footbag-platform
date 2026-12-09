@@ -54,10 +54,13 @@ function run(args: string[], events: Record<string, unknown>[]) {
     ].join('\n'),
   );
   chmodSync(aws, 0o755);
+  // The operators' addresses, as the private values file lists them.
+  const tfvars = join(dir, 'terraform.tfvars');
+  writeFileSync(tfvars, 'operator_cidrs = [\n  "203.0.113.0/28",  # jane_doe; home\n  "198.51.100.7/32",  # john_roe; home\n]\n');
   const r = spawnSync('bash', [SCRIPT, ...args], {
     encoding: 'utf-8',
     input: '',
-    env: { ...process.env, ...awsIdentityStubEnv(dir), LIST_HOST_ACCESS_MINTS_AWS_BIN: aws },
+    env: { ...process.env, ...awsIdentityStubEnv(dir), LIST_HOST_ACCESS_MINTS_AWS_BIN: aws, TFVARS_OVERRIDE: tfvars },
     ...SPAWN_GUARD,
   });
   const rows = (r.stdout ?? '').split('\n').filter(Boolean).map((l) => l.split('\t'));
@@ -209,5 +212,66 @@ describe('list-host-access-mints.sh: the window', () => {
   it('refuses no window and two windows', () => {
     expect(run([], []).status).toBe(2);
     expect(run(['--days', '1', '--since', SINCE], []).status).toBe(2);
+  });
+});
+
+describe('list-host-access-mints.sh: the mints held to one operator', () => {
+  const FROM_JANE = '203.0.113.10';
+  const FROM_JOHN = '198.51.100.7';
+  const mint = (time: string, sourceIPAddress: string | undefined, errorCode?: string): Record<string, unknown> => ({
+    ...mintEvent({ time, instance: 'footbag-staging-web', appId: 'footbag-host-break-glass' }),
+    sourceIPAddress,
+    ...(errorCode ? { errorCode } : {}),
+  });
+  const expectJane = ['--since', SINCE, '--expect-operator', 'jane_doe', '--target', 'staging'];
+
+  it('passes mints made from that operator\'s allowed range, wherever a denied attempt came from', () => {
+    // Defect caught: an allowed range read as one address, or an attempt that
+    // minted nothing failing a drill it took no part in.
+    const r = run(expectJane, [mint('2026-11-09T01:00:00Z', FROM_JANE), mint('2026-11-09T02:00:00Z', FROM_JOHN, 'AccessDenied')]);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stderr).toMatch(/every mint that succeeded came from an address staging allows jane_doe/);
+  });
+
+  it.each([
+    ['another operator\'s address', FROM_JOHN],
+    ['no recorded address', undefined],
+    ['a source that is not an address', 'lightsail.amazonaws.com'],
+  ])('fails when any mint came from %s', (_label, source) => {
+    // Defect caught: the maintainer running the second operator's drill at
+    // the maintainer's own keyboard, and it passing as the second operator's.
+    const r = run(expectJane, [mint('2026-11-09T01:00:00Z', FROM_JANE), mint('2026-11-09T03:00:00Z', source)]);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/mint at 2026-11-09T03:00:00Z .* is not an address staging allows jane_doe/);
+    expect(r.stderr).not.toMatch(/mint at 2026-11-09T01:00:00Z .* is not an address/);
+  });
+
+  it('fails when nothing was minted, a denied attempt included', () => {
+    // Defect caught: an empty listing read as proof the operator got in.
+    for (const events of [[], [mint('2026-11-09T02:00:00Z', FROM_JANE, 'AccessDenied')]]) {
+      const r = run(expectJane, events);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toMatch(/no mint has succeeded since/);
+    }
+  });
+
+  it('refuses an operator with no allowed address, reading no trail', () => {
+    // Defect caught: a mint judged against an empty list.
+    const r = run(
+      ['--since', SINCE, '--expect-operator', 'nobody_here', '--target', 'staging'],
+      [mint('2026-11-09T01:00:00Z', FROM_JANE)],
+    );
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/staging allows nobody_here no address/);
+    expect(existsSync(log())).toBe(false);
+  });
+
+  it('refuses either flag without the other', () => {
+    // Defect caught: a run that named an operator but no environment listing
+    // the mints as if it had judged them.
+    for (const args of [['--expect-operator', 'jane_doe'], ['--target', 'staging'], ['--expect-operator', 'Jane', '--target', 'staging']]) {
+      expect(run(['--since', SINCE, ...args], []).status, args.join(' ')).toBe(2);
+    }
+    expect(existsSync(log())).toBe(false);
   });
 });

@@ -40,7 +40,7 @@ footbag-production-high-cpu-warning	us-east-1	notified	p94g p94i	the trigger is 
 footbag-production-high-memory-warning	us-east-1	notified	p94g p94i	the trigger is ten minutes of memory pressure on the database's host
 footbag-production-burst-capacity-low	us-east-1	notified	p94g p94i	the trigger is the host's CPU burst spent, which slows it for hours while it refills
 footbag-production-db-backup-stale	us-east-1	notified	p94g p94i	the trigger is the backup stopped, a data-protection control; it is forced on staging by the restore drills
-footbag-production-db-backup-failing	us-east-1	notified	p94g p94i	the trigger is the backup failing, a data-protection control; it is forced on staging by the restore drills
+footbag-production-db-backup-failing	us-east-1	notified	p94g p94i	the trigger is the backup failing, a data-protection control
 footbag-production-db-restore-test-stale	us-east-1	notified	p94g p94i	the trigger is eight days without a passing restore test, too slow to force in a sitting
 footbag-production-db-backup-promotion-failing	us-east-1	notified	p94g p94i	the trigger is the backup generations failing, a data-protection control
 footbag-production-snapshots-hourly-replication-failed	us-east-1	notified	p94g p94i	the trigger is backup replication broken, a data-protection control

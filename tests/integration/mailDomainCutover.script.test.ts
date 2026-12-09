@@ -329,7 +329,7 @@ describe('mail-domain-cutover.sh: arguments', () => {
   it('takes exactly the flags each stage uses', () => {
     for (const args of [
       ['--stage', 'ifpa-move', '--token', TOKEN],
-      ['--stage', 'ifpa-verify', '--resolver', RESOLVER],
+      ['--stage', 'ifpa-verify', '--token', TOKEN],
       ['--stage', 'ops-alert'],
       ['--stage', 'revert'],
       ['--stage', 'unknown'],
@@ -485,6 +485,37 @@ describe('mail-domain-cutover.sh: ifpa-verify', () => {
     expect(r.status, r.out).toBe(0);
     expect(r.tfvars).toBe(values(withToken));
     expect(terraformCalls(r.calls)).toEqual(['terraform plan', 'terraform show', 'terraform apply']);
+  });
+
+  // Defect caught: a run given no token publishing nothing and saying it did,
+  // or publishing whatever was typed without the check the flag gets.
+  it('given no token, asks for it at the terminal and holds it to the same form', () => {
+    const asked = args.filter((a) => a !== '--token' && a !== TOKEN);
+    const withToken: Values = { ...moved, ifpaTxt: [LEGACY_IFPA_SPF, TOKEN] };
+    const w: World = { plan: VERIFY_CHANGE, dns: servedAsValues(moved), dnsAfterApply: servedAsValues(withToken) };
+    for (const [typed, status] of [['google-site-verification=short', 2], ['', 1]] as const) {
+      writeFileSync(tfvars, values(moved));
+      const bad = run(w, asked, [typed, 'APPLY', 'APPLY']);
+      expect(bad.status, typed).toBe(status);
+      expect(bad.calls).toEqual([]);
+      expect(bad.tfvars).toBe(values(moved));
+    }
+    const r = run(w, asked, [TOKEN, 'APPLY', 'APPLY']);
+    expect(r.status, r.out).toBe(0);
+    expect(r.tfvars).toBe(values(withToken));
+  });
+
+  // Defect caught: a run with no terminal waiting for ever on a token nobody
+  // can type.
+  it('given no token and no terminal, refuses', () => {
+    writeFileSync(tfvars, values(moved));
+    const asked = args.filter((a) => a !== '--token' && a !== TOKEN);
+    const r = spawnSync('bash', [SCRIPT, '--target', 'production', ...asked], {
+      encoding: 'utf-8', input: `${TOKEN}\n`, env: { ...process.env, ...world({ dns: servedAsValues(moved) }) }, ...SPAWN_GUARD,
+    });
+    expect(r.status).toBe(2);
+    expect(r.stderr).toMatch(/requires --token, or a terminal/);
+    expect(readFileSync(tfvars, 'utf-8')).toBe(values(moved));
   });
 
   // Defect caught: the stage reports the token published while the world cannot

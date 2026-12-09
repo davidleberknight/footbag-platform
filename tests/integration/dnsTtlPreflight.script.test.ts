@@ -1,5 +1,5 @@
 /**
- * Contract tests for scripts/dns-ttl-preflight.sh: the T-48h gate that the apex
+ * Contract tests for scripts/dns-ttl-preflight.sh: the gate that the apex
  * and www serve the low TTL before the operator flips them to the distribution.
  *
  * The gate asks for an observation from the zone's own nameservers, and the

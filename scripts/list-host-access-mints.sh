@@ -55,6 +55,11 @@
 #   --since <UTC time>  List calls from this time on: YYYY-MM-DDTHH:MM:SSZ
 #                       (seconds optional).
 #   --days <n>          List calls from n days ago on, 1 to 90.
+#   --expect-operator <account> --target <staging|production>
+#                       Also require the mints to be that operator's: at least
+#                       one succeeded, and every one that did came from an
+#                       address the target's values file allows that account
+#                       (firstname_lastname). Given together or not at all.
 #
 # Output: one line per call on stdout, tab-separated: time, class, principal,
 # source address, instance, error code, application id. The closing report on
@@ -70,6 +75,8 @@ cd "$REPO_ROOT"
 HISTORY_DAYS=90
 SINCE=""
 DAYS=""
+EXPECT_OPERATOR=""
+TARGET=""
 
 usage() {
   sed -n '2,/^set -eu/{/^set -eu/d;p;}' "$0" | sed 's/^# \{0,1\}//'
@@ -80,6 +87,8 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --since) SINCE="${2:-}"; shift 2 || { echo "ERROR: --since needs a value" >&2; exit 2; } ;;
     --days)  DAYS="${2:-}"; shift 2 || { echo "ERROR: --days needs a value" >&2; exit 2; } ;;
+    --expect-operator) EXPECT_OPERATOR="${2:-}"; shift 2 || { echo "ERROR: --expect-operator needs a value" >&2; exit 2; } ;;
+    --target) TARGET="${2:-}"; shift 2 || { echo "ERROR: --target needs a value" >&2; exit 2; } ;;
     -h|--help) usage 0 ;;
     *) echo "ERROR: unknown argument '$1'" >&2; usage 2 ;;
   esac
@@ -92,6 +101,16 @@ fi
 if [[ -z "$SINCE" && -z "$DAYS" ]]; then
   echo "ERROR: give the window to list: --since <UTC time> or --days <n>." >&2
   exit 2
+fi
+if [[ -n "$EXPECT_OPERATOR$TARGET" ]]; then
+  if [[ ! "$EXPECT_OPERATOR" =~ ^[a-z][a-z0-9]*(_[a-z0-9]+)+$ ]]; then
+    echo "ERROR: --target goes with --expect-operator, an account name (firstname_lastname; got '${EXPECT_OPERATOR}')." >&2
+    exit 2
+  fi
+  if [[ "$TARGET" != staging && "$TARGET" != production ]]; then
+    echo "ERROR: --expect-operator needs --target staging or --target production (got '${TARGET}')." >&2
+    exit 2
+  fi
 fi
 
 now_epoch="$(date -u +%s)"
@@ -131,6 +150,20 @@ source "${REPO_ROOT}/scripts/lib/aws-profile.sh"
 # a new caller is attributable here the day it is added there.
 # shellcheck source=lib/host-access-mint.sh
 source "${REPO_ROOT}/scripts/lib/host-access-mint.sh"
+# egress_cidr_contains.
+# shellcheck source=lib/egress-allowlist.sh
+source "${REPO_ROOT}/scripts/lib/egress-allowlist.sh"
+
+# The expected operator's addresses, read before the trail so a run that could
+# not judge the mints never lists them as if it had.
+ALLOWED=()
+if [[ -n "$EXPECT_OPERATOR" ]]; then
+  allowed="$(bash "${REPO_ROOT}/scripts/authorize-operator-address.sh" --target "$TARGET" --list-for "$EXPECT_OPERATOR" </dev/null)" \
+    || cr_die "could not read the addresses ${TARGET} allows ${EXPECT_OPERATOR}"
+  [[ -n "$allowed" ]] \
+    || cr_die "${TARGET} allows ${EXPECT_OPERATOR} no address, so no mint could be judged theirs"
+  mapfile -t ALLOWED <<<"$allowed"
+fi
 
 aws_profile_ensure || cr_die "could not settle the AWS identity this listing reads as"
 
@@ -170,7 +203,17 @@ known_app_id() {
   return 1
 }
 
-claimed=0 denied=0 unattributed=0
+# from_allowed <address>: whether it is inside one of the expected operator's
+# ranges. An address that is not an IPv4 one is inside none.
+from_allowed() {
+  local cidr
+  for cidr in "${ALLOWED[@]}"; do
+    egress_cidr_contains "$cidr" "$1" && return 0
+  done
+  return 1
+}
+
+claimed=0 denied=0 unattributed=0 elsewhere=0
 APP_TOKEN_RE='(^|[[:space:]])app/([^[:space:]]+)'
 while IFS="$FS" read -r time principal source instance error agent; do
   [[ -n "$time$principal$source$agent" ]] || continue
@@ -198,11 +241,22 @@ while IFS="$FS" read -r time principal source instance error agent; do
     fi
     cr_error "unattributed mint at ${time} by ${shown_principal} from ${shown_source} on ${shown_instance}: ${why}; match it by time and source address, and investigate it if nothing does"
   fi
+  if [[ -n "$EXPECT_OPERATOR" && -z "$error" ]] && ! from_allowed "$source"; then
+    elsewhere=$(( elsewhere + 1 ))
+    cr_error "mint at ${time} by ${shown_principal} on ${shown_instance} came from ${shown_source}, which is not an address ${TARGET} allows ${EXPECT_OPERATOR}"
+  fi
   printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$time" "$class" "$shown_principal" "$shown_source" \
     "$shown_instance" "${error:--}" "${app:--}"
 done <<<"$rows"
 
 cr_proved "every GetInstanceAccessDetails call since ${SINCE} is listed: ${claimed} claimed, ${denied} denied, ${unattributed} unattributed"
+if [[ -n "$EXPECT_OPERATOR" ]]; then
+  if (( claimed + unattributed == 0 )); then
+    cr_error "no mint has succeeded since ${SINCE}, so ${EXPECT_OPERATOR} has not reached a host through one"
+  elif (( elsewhere == 0 )); then
+    cr_proved "every mint that succeeded came from an address ${TARGET} allows ${EXPECT_OPERATOR}"
+  fi
+fi
 cr_unproved "that each claimed mint came from the run its application id names: claimed is not proved, and the person who ran that script confirms the run"
 
 cr_finish

@@ -387,13 +387,19 @@ cmd_journal() {
 
 cmd_mem()     { banner "free -h"; free -h; }
 
+# Test seam: a file in /proc/meminfo's shape, in place of it.
+MEMINFO="${FOOTBAG_DIAG_MEMINFO:-/proc/meminfo}"
+if [[ "$MEMINFO" != /proc/meminfo ]]; then
+  echo "SYNTHETIC: FOOTBAG_DIAG_MEMINFO='${MEMINFO}' -- these memory figures are not this host's." >&2
+fi
+
 # One /proc/meminfo figure in kB, empty when the line is absent. The key names
 # carry no digits, so stripping everything but digits leaves the value.
 meminfo_kb() {
   local line
   # grep exits 1 when the line is absent, which is an answer; an unreadable
   # /proc/meminfo is not, and ends the run with grep's own message.
-  line=$(grep -m1 "^${1}:" /proc/meminfo || [[ $? == 1 ]])
+  line=$(grep -m1 "^${1}:" "$MEMINFO" || [[ $? == 1 ]])
   [[ -n "$line" ]] || { printf ''; return; }
   printf '%s' "$line" | tr -dc '0-9'
 }
@@ -405,12 +411,22 @@ meminfo_kb() {
 # services, and any in-RAM compressed swap store, which holds real RAM that
 # never appears as available. Swap is reported with priorities because which
 # device takes a page first decides whether a spike lands on disk or in RAM.
+#
+# With --check it also judges a quiet host: at least a fifth of memory
+# available, and no page swapped in or out over the samples. A figure it could
+# not read is an error, never a pass.
 cmd_memory_detail() {
+  local check=0 paging=""
+  case "${1:-}" in
+    "") ;;
+    --check) check=1 ;;
+    *) echo "usage: memory-detail [--check]" >&2; exit 2 ;;
+  esac
   banner "free -h"
   free -h
 
   banner "/proc/meminfo (the figures the admission floor is compared against)"
-  grep -E '^(MemTotal|MemFree|MemAvailable|Buffers|Cached|SReclaimable|Shmem|SwapTotal|SwapFree):' /proc/meminfo
+  grep -E '^(MemTotal|MemFree|MemAvailable|Buffers|Cached|SReclaimable|Shmem|SwapTotal|SwapFree):' "$MEMINFO"
 
   banner "Swap devices, in priority order (higher priority takes pages first)"
   # Reported as empty rather than silent: an operator reading this has to be
@@ -456,7 +472,8 @@ cmd_memory_detail() {
 
   banner "Paging and CPU over five seconds (vmstat 1 5; si/so above 0 is the host swapping, st is CPU stolen while burst runs out)"
   if command -v vmstat >/dev/null 2>&1; then
-    vmstat 1 5
+    paging="$(vmstat 1 5)"
+    printf '%s\n' "$paging"
   else
     echo "(vmstat not installed)"
   fi
@@ -468,6 +485,35 @@ cmd_memory_detail() {
 
   banner "Per-container memory"
   checked crr_warn "memory-detail: docker stats" -- sudo docker stats --no-stream
+
+  if (( check )); then judge_memory "$paging"; fi
+}
+
+# judge_memory <vmstat output>: memory-detail's --check.
+judge_memory() {
+  local total avail swapping
+  banner "Quiet-host check"
+  total="$(meminfo_kb MemTotal)"
+  avail="$(meminfo_kb MemAvailable)"
+  if [[ -z "$total" || -z "$avail" ]]; then
+    crr_error "memory-detail: the memory total or the memory available could not be read, so the check proves nothing"
+  elif (( avail * 5 < total )); then
+    crr_error "memory-detail: ${avail} kB of ${total} kB is available, under a fifth"
+  else
+    echo "MEMORY OK: ${avail} kB of ${total} kB available, at least a fifth"
+  fi
+  # vmstat names its columns on the second line; its first sample is an average
+  # since the host booted, so it is left out. Prints the samples that swapped,
+  # or "unread" when the columns or the samples are not there.
+  swapping="$(awk '
+      { for (i = 1; i <= NF; i++) { if ($i == "si") si = i; if ($i == "so") so = i } }
+      si && so && $si ~ /^[0-9]+$/ && $so ~ /^[0-9]+$/ { n++; if (n > 1 && ($si > 0 || $so > 0)) bad++ }
+      END { if (n < 2) print "unread"; else print bad + 0 }' <<<"$1")"
+  case "$swapping" in
+    unread) crr_error "memory-detail: vmstat gave no paging samples, so the check proves nothing" ;;
+    0) echo "PAGING OK: no page was swapped in or out" ;;
+    *) crr_error "memory-detail: the host swapped in ${swapping} of its samples" ;;
+  esac
 }
 
 # Samples available memory across a window and reports the minimum reached.
@@ -2167,8 +2213,10 @@ host diagnostics: subcommands (bash scripts/host-diagnostics.sh --target <env> <
 
   Host
     mem                      free -h
-    memory-detail            where the RAM goes: meminfo, swap priorities,
-                             compressed in-RAM swap, top processes, containers
+    memory-detail [--check]  where the RAM goes: meminfo, swap priorities,
+                             compressed in-RAM swap, top processes, containers;
+                             --check fails unless a fifth of memory is available
+                             and nothing swapped
     memory-watch [seconds]   sample available memory across an upload and report
                              the minimum reached (default 300s)
     disk                     df -h, DB file sizes, docker and journal usage, set-aside DB copies
@@ -2326,7 +2374,7 @@ main() {
     all-logs)             cmd_all_logs "${1:-80}" ;;
 
     mem)                  cmd_mem ;;
-    memory-detail)        cmd_memory_detail ;;
+    memory-detail)        cmd_memory_detail "$@" ;;
     memory-watch)         cmd_memory_watch "${1:-300}" ;;
     disk)                 cmd_disk ;;
     systemd)              cmd_systemd ;;

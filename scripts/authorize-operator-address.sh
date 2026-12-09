@@ -1071,12 +1071,15 @@ else
   esac
 fi
 
-# The instance as Terraform records it, which a restore from snapshot renames.
-if ! tf_instance_name "$TARGET"; then
-  (( VERIFY_FIREWALL )) && verify_unknown "the ${TARGET} instance name could not be read from Terraform"
-  exit 1
+# The instance as Terraform records it, which a restore from snapshot renames. A
+# listing reads the values file alone, so it needs no Terraform either.
+if [[ -z "$LIST_FOR" ]]; then
+  if ! tf_instance_name "$TARGET"; then
+    (( VERIFY_FIREWALL )) && verify_unknown "the ${TARGET} instance name could not be read from Terraform"
+    exit 1
+  fi
+  INSTANCE="$TF_INSTANCE_NAME"
 fi
-INSTANCE="$TF_INSTANCE_NAME"
 
 # A values file that cannot be read leaves a verify with nothing to hold the
 # firewall to, which is unknown rather than a mismatch; every other run that

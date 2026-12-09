@@ -175,6 +175,24 @@ describe('the burst capacity read', () => {
     expect(res.status, res.out).toBe(0);
     expect(calls().some((c) => c.includes('get-instance-metric-data'))).toBe(false);
   });
+
+  // Defect caught: the read after a heavy step failing the run for the burst
+  // the step rightly spent, or for a metric not there to read.
+  it('with --report-burst, prints the reading and judges nothing, readable or not', () => {
+    const after = ['--target', 'staging', '--alarms-only', '--report-burst'];
+    const spent = run(after, { BURST: point('2026-11-24T15:00:00Z', 4.2) });
+    expect(spent.status, spent.out).toBe(0);
+    expect(spent.out).toContain(`${INSTANCE} burst capacity: 4.2%`);
+    for (const unread of [{ BURST: '' }, { BURST_FAIL: '1' }]) {
+      const res = run(after, unread);
+      expect(res.status, res.out).toBe(0);
+      expect(res.out).not.toMatch(/burst capacity: \d/);
+      expect(res.out).toMatch(/Not proven:\s+- the burst capacity:/);
+    }
+    // The alarms are still judged.
+    expect(run(after, { BURST: point('2026-11-24T15:00:00Z', 80), ALARMS: `footbag-staging-cpu-high\\t${CRITICAL}\\n` }).status).toBe(1);
+    expect(run(['--target', 'staging', '--report-burst']).status).toBe(2);
+  });
 });
 
 describe('the alarm read', () => {

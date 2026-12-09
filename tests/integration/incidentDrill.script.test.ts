@@ -7,8 +7,8 @@
  * unhealthy, an unannounced or unconfirmed start, and stops nothing in those
  * cases; a full run takes the steps in the incident flow's order, hands the
  * password only on stdin, and writes a postmortem naming the induced failure,
- * the commands, who received the alarm and the drafted notice; a drill that
- * stops part way still restarts staging; and no earlier write-up is
+ * the commands, whether AWS recorded the notices as delivered and the drafted
+ * member notice; a drill that stops part way still restarts staging; and no earlier write-up is
  * overwritten. The root-side stop body runs here with docker stubbed.
  *
  * Every child script, curl, ssh and terraform is a stand-in. The stand-in edge
@@ -76,7 +76,14 @@ beforeEach(() => {
     '  *) exit "${PRE_RC:-0}" ;;',
     'esac',
   ].join('\n'));
-  stub('host-diagnostics.sh', 'echo "diagnostics output for ${3}"; exit "${DIAG_RC:-0}"');
+  // The mail proof records the size of the windows file it is given, read while
+  // the drill still holds the file.
+  stub('verify-alarm-mail.sh', [
+    `wc -c < "\${@: -1}" >> ${JSON.stringify(join(dir, 'windows.size'))}`,
+    'exit "${MAIL_RC:-0}"',
+  ].join('\n'));
+  // Told to, it interrupts the drill, as a Ctrl-C during the outage would.
+  stub('host-diagnostics.sh', '[ -n "${DIAG_INTERRUPT:-}" ] && kill -TERM "$PPID"; echo "diagnostics output for ${3}"; exit "${DIAG_RC:-0}"');
   // The restart brings the origin back unless told to fail; RESTART_RCS gives
   // the exit for each successive call.
   stub('restart-host.sh', [
@@ -125,7 +132,8 @@ function env(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
     INCIDENT_DRILL_ALARM_SCRIPT: join(bin, 'send-test-alarm.sh'),
     INCIDENT_DRILL_DIAGNOSTICS: join(bin, 'host-diagnostics.sh'),
     INCIDENT_DRILL_RESTART: join(bin, 'restart-host.sh'),
-    INCIDENT_DRILL_CURL_BIN: join(bin, 'curl'),
+    INCIDENT_DRILL_ALARM_MAIL: join(bin, 'verify-alarm-mail.sh'),
+    INCIDENT_DRILL_CURL_BIN:join(bin, 'curl'),
     INCIDENT_DRILL_POSTMORTEM_DIR: postmortems,
     INCIDENT_DRILL_POLL_TRIES: '3',
     INCIDENT_DRILL_POLL_SECS: '0',
@@ -156,9 +164,9 @@ const count = (re: RegExp) => logged().filter((c) => re.test(c.call)).length;
 const stopped = () => existsSync(sessions) && readFileSync(sessions, 'utf-8').includes('compose stop web');
 const writeups = () => readdirSync(postmortems).filter((f) => f.endsWith('.md'));
 
-// The operator answers three things: the announcement, the APPLY, and whether
-// the ALARM email arrived. Everything else the drill writes itself.
-const FULL = ['yes', 'APPLY', 'yes'];
+// The operator answers two things: the announcement and the APPLY. Everything
+// else the drill reads or writes itself.
+const FULL = ['yes', 'APPLY'];
 
 describe('refusals before anything is stopped', () => {
   // Defect caught: an operator rehearses on production and takes the public
@@ -253,7 +261,7 @@ describe('a full drill', () => {
     const doc = readFileSync(join(postmortems, writeups()[0]), 'utf-8');
     // Classified from the edge's answer, recorded without asking.
     expect(doc).toContain('Severity as classified: SEV-1');
-    expect(doc).toContain('Received by: the operations mailbox');
+    expect(doc).toContain('Received by: every confirmed email subscription');
     expect(doc).toContain('edge answered 502');
     // The notice the drill drafts carries the four things, each as a quoted line.
     const notice = doc.split('## Member notice (drafted, not sent)')[1].split('## ')[0];
@@ -267,25 +275,36 @@ describe('a full drill', () => {
     expect(doc).not.toContain(PASSWORD);
   });
 
-  // Defect caught: an operator asked too early is forced to answer no, and an
-  // email that was only slow is recorded as an alarm path that does not work.
-  it('asks again after a wait, and records the email once it arrives', () => {
-    const r = drill(['--target', 'staging'], ['yes', 'APPLY', 'wait', 'yes']);
+  // Defect caught: the notices judged before the alarm cleared, so the return to
+  // OK is never proved; a mail proof that covers another alarm or an earlier
+  // drill; or one given a run that explains away an account-wide alarm.
+  it('proves the notices from AWS after recovery, for this alarm since this drill started', () => {
+    const r = drill(['--target', 'staging'], FULL);
     expect(r.status, r.out).toBe(0);
+    const at = first(/^verify-alarm-mail\.sh /);
+    expect(at).toBeGreaterThan(first(/^send-test-alarm\.sh .*--expect OK --wait-minutes/));
+    const call = logged()[at].call;
+    expect(call).toContain('--target staging');
+    expect(call).toContain(`--cycle ${ALARM} `);
+    expect(call).toContain('--unexplained footbag-production-iam-write footbag-production-alerting-disabled footbag-production-break-glass-host-access --windows-file ');
     const doc = readFileSync(join(postmortems, writeups()[0]), 'utf-8');
-    expect(doc).toContain('Email arrived: yes');
+    expect(doc).toContain(`- ${call.match(/--since (\S+)/)![1]}: drill started`);
+    expect(doc).toContain('Notices delivered: yes');
+    expect(readFileSync(join(dir, 'windows.size'), 'utf-8').trim()).toBe('0');
   });
 
-  // Defect caught: a missing alarm email recorded as reaching someone, or left
-  // out of the steps that did not work, so the broken alarm path is never fixed.
-  it('records an email that never arrived as reaching nobody, and lists it as a step that did not work', () => {
-    const r = drill(['--target', 'staging'], ['yes', 'APPLY', 'no']);
+  // Defect caught: notices nobody can show were delivered recorded as reaching
+  // someone, or left out of the steps that did not work, so a broken alarm path
+  // is never fixed.
+  it('fails the run and lists it when AWS records do not prove the notices', () => {
+    const r = drill(['--target', 'staging'], FULL, { MAIL_RC: '1' });
     expect(r.status).toBe(1);
     expect(count(/^restart-host\.sh /)).toBe(1);
     const doc = readFileSync(join(postmortems, writeups()[0]), 'utf-8');
-    expect(doc).toContain('Received by: nobody');
+    expect(doc).toContain('Notices delivered: not proved');
+    expect(doc).toContain('Received by: not proved');
     const steps = doc.split('## Contributing factors and steps that did not work')[1].split('## ')[0];
-    expect(steps).toContain(`- the ${ALARM} email did not arrive in the operations mailbox`);
+    expect(steps).toContain(`- AWS's records do not prove the notices for ${ALARM}`);
   });
 
   // Defect caught: an earlier drill's write-up replaced by a second drill on
@@ -328,7 +347,7 @@ describe('a drill that goes wrong', () => {
 
   // Defect caught: a drill abandoned after the stop leaves staging down.
   it('restarts staging on the way out when it stops before recovery', () => {
-    const r = drill(['--target', 'staging'], ['yes', 'APPLY']);
+    const r = drill(['--target', 'staging'], FULL, { DIAG_INTERRUPT: '1' });
     expect(r.status).not.toBe(0);
     expect(stopped()).toBe(true);
     expect(count(/^restart-host\.sh /)).toBe(1);

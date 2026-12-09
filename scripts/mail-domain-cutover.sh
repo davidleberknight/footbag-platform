@@ -79,7 +79,7 @@
 #
 #   bash scripts/mail-domain-cutover.sh --target production --stage ifpa-move
 #   bash scripts/mail-domain-cutover.sh --target production --stage ifpa-verify \
-#        --token google-site-verification=<token> --resolver 8.8.8.8
+#        [--token google-site-verification=<token>] --resolver 8.8.8.8
 #   bash scripts/mail-domain-cutover.sh --target production --stage mail-day \
 #        --resolver 8.8.8.8
 #   bash scripts/mail-domain-cutover.sh --target production --stage ops-alert \
@@ -88,6 +88,8 @@
 #        --resolver 8.8.8.8
 #   bash scripts/mail-domain-cutover.sh --target production --stage <stage> --dry-run
 #
+#   --token     Google's verification token; left out, ifpa-verify asks for it
+#               at the terminal.
 #   --resolver  a public resolver to ask as the world does. Required, with no
 #               default, by the stages that check what is served.
 #   --dry-run   says what the stage would do and touches nothing.
@@ -181,9 +183,27 @@ flag_matches_stage() {
     exit 2
   fi
 }
-flag_matches_stage --token "$WANTS_TOKEN" "$TOKEN"
+if [[ "$STAGE" != ifpa-verify ]]; then
+  flag_matches_stage --token "$WANTS_TOKEN" "$TOKEN"
+fi
 flag_matches_stage --address "$WANTS_ADDRESS" "$ADDRESS"
 flag_matches_stage --resolver "$WANTS_RESOLVER" "$RESOLVER"
+
+# The token is Google's, read by the secretary in the Workspace console, so a
+# run given none asks for it. It is published in DNS, so it is no secret.
+if [[ "$STAGE" == ifpa-verify && -z "$TOKEN" ]] && (( ! DRY_RUN )); then
+  if ! terminal_present; then
+    cr_error "--stage ifpa-verify requires --token, or a terminal to ask for it on."
+    exit 2
+  fi
+  tty_discard_pending
+  printf "Google's verification token for %s, as Julie reads it in the Workspace console (google-site-verification=...): " "$IFPA_NAME" > /dev/tty
+  read -r TOKEN < /dev/tty || TOKEN=""
+  if [[ -z "$TOKEN" ]]; then
+    cr_error "--stage ifpa-verify requires the token, and none was given. Nothing was changed."
+    exit 1
+  fi
+fi
 
 # Google's token is a fixed prefix and a base64url value. Anything else would be
 # published as a string Google never matches, and the domain would never verify.
@@ -203,7 +223,7 @@ if (( DRY_RUN )); then
   echo "== Mail-domain cutover, stage $STAGE: $TARGET (dry run) =="
   case "$STAGE" in
     ifpa-move)   echo "Would move the ifpa entries from the legacy-mirror maps into the Workspace maps, values unchanged, and apply a plan carrying only the two moves." ;;
-    ifpa-verify) echo "Would check footbag.org is delegated to the Route 53 zone, add $TOKEN to the ifpa text records, apply that one update and check it is served." ;;
+    ifpa-verify) echo "Would check footbag.org is delegated to the Route 53 zone, add ${TOKEN:-the token, asked for at the terminal,} to the ifpa text records, apply that one update and check it is served." ;;
     mail-day)    echo "Would set ses_enable_mail_records = true, route ifpa mail to Google, carry the live apex text strings, apply exactly the mail records and run verify-mail-records.sh --stage mail-day." ;;
     ops-alert)   echo "Would set ops_alert_email = \"$ADDRESS\" no sooner than $ALERT_WAIT_SECONDS seconds after the mail-day apply, and apply the two alert subscriptions and the budget's notification change." ;;
     revert)      echo "Would set ses_enable_mail_records = false, apply the reversal of the apex mail records and run verify-mail-records.sh --stage rollback." ;;

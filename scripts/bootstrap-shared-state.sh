@@ -58,12 +58,27 @@
 # With no earlier version to restore from it refuses: that is a rebuild for a
 # person to decide, not something to attempt by default.
 #
+# REHEARSING IT (--restore-state --tree staging --drill).
+#
+# The drill loses staging's state on purpose and gets it back by the recovery
+# above. It proves the tree plans with no changes, takes Terraform's own lock on
+# the state so nobody can plan or apply while the state is missing, asks for
+# APPLY once, and places a delete marker over the state object; the recovery then
+# restores the newest version and proves it as it always does. No version is ever
+# deleted. A run that fails or is interrupted before the restore removes its own
+# marker, by that marker's version id, and its own lock.
+#
+# It refuses every tree but staging, --yes and --version-id; a state object that
+# is already missing; a lock someone else holds; a tree that plans changes; and a
+# state that changed between the plan and the lock.
+#
 # Usage:
 #   bash scripts/bootstrap-shared-state.sh
 #   bash scripts/bootstrap-shared-state.sh --check
 #   bash scripts/bootstrap-shared-state.sh --restore-state
 #   bash scripts/bootstrap-shared-state.sh --restore-state --version-id <id>
 #   bash scripts/bootstrap-shared-state.sh --restore-state --tree production
+#   bash scripts/bootstrap-shared-state.sh --restore-state --tree staging --drill
 #
 # Flags:
 #   --check          Report where the account stands and what would run; change
@@ -77,7 +92,9 @@
 #   --version-id     With --restore-state, the version to restore. Required when
 #                    a current state object exists, since then the newest version
 #                    is the one in place.
-#   --yes            Accept the typed confirmation in advance. Refused with
+#   --drill          With --restore-state --tree staging, lose the state first
+#                    and recover it. Staging only.
+#   --yes           Accept the typed confirmation in advance. Refused with
 #                    --tree production or --tree identity: a state rollback
 #                    there always takes the typed APPLY.
 set -euo pipefail
@@ -97,12 +114,14 @@ source "${REPO_ROOT}/scripts/lib/aws-profile.sh"
 
 CHECK_ONLY=0
 RESTORE=0
+DRILL=0
 VERSION_ID=""
 TREE_NAME=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --check) CHECK_ONLY=1; shift ;;
     --restore-state) RESTORE=1; shift ;;
+    --drill) DRILL=1; shift ;;
     --version-id) VERSION_ID="${2:-}"; shift 2 || { echo "ERROR: --version-id requires a version" >&2; exit 2; } ;;
     --tree) TREE_NAME="${2:-}"; shift 2 || { echo "ERROR: --tree requires a tree name" >&2; exit 2; } ;;
     --yes) ASSUME_YES="yes"; shift ;;
@@ -130,6 +149,16 @@ if [[ -n "$TREE_NAME" ]] && (( ! RESTORE )); then
   exit 2
 fi
 TREE_NAME="${TREE_NAME:-shared}"
+if (( DRILL )); then
+  if (( ! RESTORE )) || [[ "$TREE_NAME" != "staging" ]]; then
+    echo "ERROR: --drill runs only as --restore-state --tree staging: no other tree's state is lost on purpose. Nothing changed." >&2
+    exit 2
+  fi
+  if [[ "$ASSUME_YES" == "yes" || -n "$VERSION_ID" ]] || (( CHECK_ONLY )); then
+    echo "ERROR: --drill takes no --yes, --version-id or --check: it asks for APPLY and restores the version it removed. Nothing changed." >&2
+    exit 2
+  fi
+fi
 # A rollback of production's or the identity roster's state is confirmed by a
 # person reading what is about to become current, as an apply of those trees
 # is, so --yes does not carry it.
@@ -193,6 +222,116 @@ if (( RESTORE )); then
     echo "         account is bootstrapped by running this script without --restore-state." >&2
     exit 1
   }
+
+  # plan_tree: the tree's own plan against the bucket's state; exits 0 for no
+  # changes, 2 for changes, anything else for a plan that failed.
+  plan_tree() {
+    local var_args=(-var-file="${REPO_ROOT}/${TREE}/terraform.tfvars")
+    [[ -e "${TREE}/secrets.auto.tfvars" ]] && var_args+=(-var-file="${REPO_ROOT}/${TREE}/secrets.auto.tfvars")
+    "$TF_BIN" -chdir="$TREE" init -input=false >/dev/null || return 1
+    "$TF_BIN" -chdir="$TREE" plan -input=false -detailed-exitcode "${var_args[@]}"
+  }
+
+  # Every exit shreds the copies of state, and undoes what an unfinished drill
+  # still holds: its marker, by its own version id, and its lock. Neither undo
+  # touches anything this run did not create.
+  STATE_COPY=""
+  CURRENT_COPY=""
+  LOCK_BODY=""
+  LOCK_HELD=0
+  DELETING=0
+  MARKER_ID=""
+  release_lock() {
+    (( LOCK_HELD )) || return 0
+    if "$AWS_BIN" s3api delete-object --bucket "$BUCKET" --key "${KEY}.tflock" --region "$REGION" >/dev/null; then
+      LOCK_HELD=0
+    else
+      echo "ERROR: the drill's lock at s3://${BUCKET}/${KEY}.tflock could not be removed, so every ${TREE_NAME} plan is refused until it is." >&2
+      return 1
+    fi
+  }
+  restore_cleanup() {
+    local copy
+    for copy in "$STATE_COPY" "$CURRENT_COPY"; do
+      [[ -z "$copy" ]] || shred -u "$copy" 2>/dev/null || rm -f "$copy"
+    done
+    [[ -z "$LOCK_BODY" ]] || rm -f "$LOCK_BODY"
+    if (( DELETING )); then
+      if [[ -n "$MARKER_ID" ]] && "$AWS_BIN" s3api delete-object --bucket "$BUCKET" --key "$KEY" \
+           --version-id "$MARKER_ID" --region "$REGION" >/dev/null; then
+        echo "The drill stopped before the restore; its delete marker is removed and the ${TREE_NAME} state is as it was." >&2
+      else
+        echo "ERROR: the drill stopped before the restore and could not undo its deletion, so the ${TREE_NAME} state may be missing." >&2
+        echo "       Recover it with: bash scripts/bootstrap-shared-state.sh --restore-state --tree ${TREE_NAME}" >&2
+      fi
+    fi
+    release_lock || true
+  }
+  trap restore_cleanup EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
+
+  if (( DRILL )); then
+    state_in_bucket || {
+      echo "REFUSING: s3://${BUCKET}/${KEY} is already missing, which is the real thing and not a drill." >&2
+      echo "         Recover it with --restore-state --tree ${TREE_NAME}. Nothing changed." >&2
+      exit 1
+    }
+    current_version() {
+      "$AWS_BIN" s3api head-object --bucket "$BUCKET" --key "$KEY" --region "$REGION" --query VersionId --output text
+    }
+    DRILLED_VERSION="$(current_version)" && [[ "$DRILLED_VERSION" =~ ^[A-Za-z0-9._-]+$ && "$DRILLED_VERSION" != "null" && "$DRILLED_VERSION" != "None" ]] || {
+      echo "REFUSING: the current state has no version id, so a deletion of it could not be recovered. Nothing changed." >&2
+      exit 1
+    }
+    echo "== The ${TREE_NAME} tree must plan with no changes before its state is lost"
+    plan_status=0
+    plan_tree || plan_status=$?
+    if (( plan_status != 0 )); then
+      echo "REFUSING: the ${TREE_NAME} tree does not plan with no changes, so a recovery could not be told from drift." >&2
+      echo "         Reconcile it through scripts/terraform-apply.sh --target ${TREE_NAME}, then drill. Nothing changed." >&2
+      exit 1
+    fi
+
+    # Terraform's own lock: a conditional create, refused when anyone holds it,
+    # and held until the state is back. Without it a plan or apply started while
+    # the state is missing would set about creating every resource again.
+    LOCK_BODY="$(mktemp)"
+    printf '{"ID":"%s","Operation":"state recovery drill","Info":"","Who":"bootstrap-shared-state.sh --drill","Version":"","Created":"%s","Path":"%s/%s"}\n' \
+      "$(cat /proc/sys/kernel/random/uuid)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$BUCKET" "$KEY" > "$LOCK_BODY"
+    if ! "$AWS_BIN" s3api put-object --bucket "$BUCKET" --key "${KEY}.tflock" --region "$REGION" \
+         --if-none-match '*' --body "$LOCK_BODY" >/dev/null; then
+      echo "REFUSING: the lock on the ${TREE_NAME} state could not be taken, so somebody may be planning or applying it. Nothing changed." >&2
+      exit 1
+    fi
+    LOCK_HELD=1
+    if [[ "$(current_version)" != "$DRILLED_VERSION" ]]; then
+      echo "REFUSING: the ${TREE_NAME} state changed while this run was checking it. Run the drill again. Nothing changed." >&2
+      exit 1
+    fi
+
+    echo ""
+    echo "About to LOSE the ${TREE_NAME} tree's Terraform state on purpose, and recover it."
+    echo "  A delete marker goes over s3://${BUCKET}/${KEY}"
+    echo "  (version ${DRILLED_VERSION}), then that version is copied back as the current one."
+    echo "  No version is deleted, and no ${TREE_NAME} plan or apply can run meanwhile."
+    echo ""
+    if ! confirm_from_tty "Type 'APPLY' to run the drill: " "APPLY"; then
+      echo "Not confirmed; nothing was deleted." >&2
+      exit 1
+    fi
+    DELETING=1
+    MARKER_ID="$("$AWS_BIN" s3api delete-object --bucket "$BUCKET" --key "$KEY" --region "$REGION" \
+      --query VersionId --output text)" || { MARKER_ID=""; echo "ERROR: the state object could not be deleted." >&2; exit 1; }
+    [[ -n "$MARKER_ID" && "$MARKER_ID" != "None" ]] || { MARKER_ID=""; echo "ERROR: AWS named no delete marker for the deletion." >&2; exit 1; }
+    if state_in_bucket; then
+      echo "ERROR: the state object still reads as present after the delete marker, so there is no loss to recover from." >&2
+      exit 1
+    fi
+    echo "== The state object now reads as missing; recovering it"
+  fi
+
   if state_in_bucket && [[ -z "$VERSION_ID" ]]; then
     echo "REFUSING: a current state object exists, so the newest version is the one in place." >&2
     echo "         Name the version to roll back to with --version-id <id>. Nothing changed." >&2
@@ -218,6 +357,10 @@ if (( RESTORE )); then
     echo "REFUSING: ${VERSION_ID} is not a version of s3://${BUCKET}/${KEY}. Nothing changed." >&2
     exit 1
   fi
+  if (( DRILL )) && [[ "$VERSION_ID" != "$DRILLED_VERSION" ]]; then
+    echo "ERROR: the newest version of the state is ${VERSION_ID}, not ${DRILLED_VERSION}, the one the drill removed." >&2
+    exit 1
+  fi
   version_date="$(printf '%s\n' "$versions" | awk -F'\t' -v v="$VERSION_ID" '$1 == v { print $2 }')"
 
   # Downloaded to a private file and shredded on every exit: it is a full copy
@@ -225,7 +368,6 @@ if (( RESTORE )); then
   STATE_COPY="$(mktemp)"
   CURRENT_COPY="$(mktemp)"
   chmod 600 "$STATE_COPY" "$CURRENT_COPY"
-  trap 'shred -u "$STATE_COPY" "$CURRENT_COPY" 2>/dev/null || rm -f "$STATE_COPY" "$CURRENT_COPY"' EXIT INT TERM
   "$AWS_BIN" s3api get-object --bucket "$BUCKET" --key "$KEY" --version-id "$VERSION_ID" --region "$REGION" \
     "$STATE_COPY" >/dev/null || { echo "ERROR: could not download version ${VERSION_ID}. Nothing changed." >&2; exit 1; }
   if ! jq -e '(.version | type == "number") and (.lineage | type == "string") and (.resources | type == "array")' \
@@ -243,13 +385,17 @@ if (( RESTORE )); then
   echo "  resources: ${resources}"
   echo "  Every other version stays in the bucket's history."
   echo ""
-  if ! confirm_from_tty "Type 'APPLY' to restore this version: " "APPLY"; then
+  # The drill's APPLY covered the loss and the recovery together, so the state is
+  # never left missing while a second question waits.
+  if (( ! DRILL )) && ! confirm_from_tty "Type 'APPLY' to restore this version: " "APPLY"; then
     echo "Not confirmed; nothing was restored." >&2
     exit 1
   fi
   "$AWS_BIN" s3api copy-object --bucket "$BUCKET" --key "$KEY" --region "$REGION" \
     --copy-source "${BUCKET}/${KEY}?versionId=${VERSION_ID}" >/dev/null \
     || { echo "ERROR: the copy failed; the current state is as it was." >&2; exit 1; }
+  # The state is back, so there is no deletion left to undo.
+  DELETING=0
 
   # Proved, not assumed: the bucket's current object must be the version that
   # was verified, byte for byte, and the tree must plan clean against it.
@@ -260,12 +406,11 @@ if (( RESTORE )); then
     echo "       before any apply of the ${TREE_NAME} tree." >&2
     exit 1
   fi
+  # The lock goes only now: the plan takes the same lock for itself.
+  release_lock || exit 1
   echo "== Restored. Planning the ${TREE_NAME} tree against it."
-  VAR_ARGS=(-var-file="${REPO_ROOT}/${TREE}/terraform.tfvars")
-  [[ -e "${TREE}/secrets.auto.tfvars" ]] && VAR_ARGS+=(-var-file="${REPO_ROOT}/${TREE}/secrets.auto.tfvars")
-  "$TF_BIN" -chdir="$TREE" init -input=false >/dev/null
   plan_status=0
-  "$TF_BIN" -chdir="$TREE" plan -input=false -detailed-exitcode "${VAR_ARGS[@]}" || plan_status=$?
+  plan_tree || plan_status=$?
   case "$plan_status" in
     0) echo "Restored: version ${VERSION_ID} is the current state of the ${TREE_NAME} tree and it plans with no changes." ;;
     2) echo "WARNING: the state is restored, but the ${TREE_NAME} tree plans changes against it: the resources" >&2

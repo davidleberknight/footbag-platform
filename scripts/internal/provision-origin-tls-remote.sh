@@ -13,6 +13,10 @@
 #   FOOTBAG_ENV_VAL  the environment, which names the host's AWS profiles, the
 #                    copy's parameters and the key that encrypts them
 #   AWS_REGION_VAL   the region the copy's parameters live in (all but status)
+# And, for an issue, what the public certificate logs show:
+#   CERTS_THIS_WEEK  how many certificates the name was issued in seven days;
+#                    empty when the logs could not be read
+#   CERTS_FREE_AT    at the limit, when the count falls below it
 #
 # What it marks on stdout for the caller, one line each:
 #   ---FOOTBAG-ISSUED--- new|existing           (issue)
@@ -681,6 +685,13 @@ fi
 [[ "$MODE" == issue ]] || { crr_error "unknown mode '${MODE}'"; crr_finish; }
 
 require_nginx_can_serve "nothing was issued"
+# The wrapper's count of the certificates issued for the name in the last seven
+# days, empty when it could not be read. Judged before anything is installed,
+# and only when one would really be issued.
+if [[ -n "${CERTS_THIS_WEEK:-}" ]] && (( CERTS_THIS_WEEK >= 5 )) && ! certificate_holds; then
+  crr_error "Let's Encrypt has issued ${CERTS_THIS_WEEK} certificates for ${ORIGIN_HOST} in the last 7 days, which is its limit; nothing was changed. Run this again after ${CERTS_FREE_AT:-}."
+  crr_finish
+fi
 install_certbot
 ensure_profile
 install_renewal

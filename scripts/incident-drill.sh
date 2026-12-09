@@ -24,9 +24,8 @@
 #      502), the failure the drill induces.
 #   4. Reads the edge until /health/ready returns a 5xx, and waits for
 #      footbag-staging-site-unavailable to reach ALARM: the first signal.
-#   5. Says which email to look for and where, and asks whether it arrived
-#      (yes, no, or wait to be asked again): the acknowledgment. The severity
-#      is classified from what the edge answered, not asked.
+#   5. Classifies the severity from what the edge answered: the acknowledgment,
+#      taken at the moment the alarm fired.
 #   6. Runs scripts/host-diagnostics.sh --target staging for the status, health
 #      and all-logs groups, keeping their output for the write-up, as evidence
 #      is captured before any recovery.
@@ -37,6 +36,9 @@
 #   9. Proves health: /health/live and /health/ready answer 200 at the edge, and
 #      the alarm is back to OK. Then runs the integrity check, which runs inside
 #      the web container and so cannot run while the outage has it stopped.
+#      Then proves from AWS's own records, with scripts/verify-alarm-mail.sh,
+#      that the alarm's ALARM and OK notices were both delivered and that no
+#      account-wide alarm fired during the drill.
 #  10. Lists the steps that did not work from the run's own recorded errors.
 #  11. Writes the drill up under evidence/postmortems/ in the private
 #      operations checkout, named YYYY-MM-DD-staging-incident-drill.md (with a
@@ -70,6 +72,7 @@
 # INCIDENT_DRILL_ALARM_SCRIPT, INCIDENT_DRILL_DIAGNOSTICS and
 # INCIDENT_DRILL_RESTART replace scripts/send-test-alarm.sh,
 # scripts/host-diagnostics.sh and scripts/restart-host.sh;
+# INCIDENT_DRILL_ALARM_MAIL replaces scripts/verify-alarm-mail.sh;
 # INCIDENT_DRILL_CURL_BIN replaces curl; INCIDENT_DRILL_POSTMORTEM_DIR replaces
 # the write-up directory; INCIDENT_DRILL_POLL_TRIES, INCIDENT_DRILL_POLL_SECS and
 # INCIDENT_DRILL_WAIT_MINUTES bound the edge reads and the alarm waits.
@@ -112,12 +115,14 @@ require_target "$TARGET" staging || exit 2
 ALARM_SCRIPT="${INCIDENT_DRILL_ALARM_SCRIPT:-${SCRIPT_DIR}/send-test-alarm.sh}"
 DIAGNOSTICS="${INCIDENT_DRILL_DIAGNOSTICS:-${SCRIPT_DIR}/host-diagnostics.sh}"
 RESTART="${INCIDENT_DRILL_RESTART:-${SCRIPT_DIR}/restart-host.sh}"
+ALARM_MAIL="${INCIDENT_DRILL_ALARM_MAIL:-${SCRIPT_DIR}/verify-alarm-mail.sh}"
 CURL_BIN="${INCIDENT_DRILL_CURL_BIN:-curl}"
 POSTMORTEM_DIR="${INCIDENT_DRILL_POSTMORTEM_DIR:-${REPO_ROOT}/footbag_private_repo/evidence/postmortems}"
 POLL_TRIES="${INCIDENT_DRILL_POLL_TRIES:-30}"
 POLL_SECS="${INCIDENT_DRILL_POLL_SECS:-10}"
 WAIT_MINUTES="${INCIDENT_DRILL_WAIT_MINUTES:-10}"
 for seam in INCIDENT_DRILL_ALARM_SCRIPT INCIDENT_DRILL_DIAGNOSTICS INCIDENT_DRILL_RESTART \
+            INCIDENT_DRILL_ALARM_MAIL \
             INCIDENT_DRILL_CURL_BIN INCIDENT_DRILL_POSTMORTEM_DIR INCIDENT_DRILL_POLL_TRIES \
             INCIDENT_DRILL_POLL_SECS INCIDENT_DRILL_WAIT_MINUTES; do
   [[ -n "${!seam:-}" ]] && echo "SYNTHETIC: ${seam}='${!seam}' -- this run proves nothing about the estate." >&2
@@ -306,28 +311,8 @@ else
   cr_error "${ALARM} did not reach ALARM within ${WAIT_MINUTES} minutes of the stop"
 fi
 
-# ── 5. Alarm path, severity: acknowledgment ──────────────────────────────────
+# ── 5. Severity: acknowledgment ──────────────────────────────────────────────
 
-echo ""
-echo "AWS Notifications (no-reply@sns.amazonaws.com) now emails the operations"
-echo "mailbox, subject starting 'ALARM: \"${ALARM}\"'. It can take a few minutes."
-# Search by sender, not by the alarm name: Gmail's search can miss the quoted,
-# hyphenated alarm name while the sender search lists the same message.
-echo "In Gmail, search:  from:no-reply@sns.amazonaws.com in:anywhere newer_than:1d"
-echo "and look in the results for that subject. Gmail can file it inside an"
-echo "older conversation with the same subject, so open the newest one."
-while true; do
-  ask_choice "Has that ALARM email arrived? (yes, no, or wait to be asked again in $(( POLL_SECS * 6 )) seconds)" yes no wait
-  [[ "$ANSWER" == "wait" ]] || break
-  sleep $(( POLL_SECS * 6 ))
-done
-MAIL_ARRIVED="$ANSWER"
-if [[ "$MAIL_ARRIVED" == "yes" ]]; then
-  RECEIVED_BY="the operations mailbox"
-else
-  RECEIVED_BY="nobody"
-  cr_error "the ${ALARM} email did not arrive in the operations mailbox"
-fi
 # The induced outage is the guide's SEV-1 case: the site unreachable or
 # actively erroring. It is classified from what the edge answered, not asked.
 if [[ "$EDGE_DOWN" =~ ^5 ]]; then
@@ -336,7 +321,7 @@ else
   SEVERITY="not classified: the edge never answered an error"
 fi
 echo "Severity: ${SEVERITY}"
-T_ACK="$(now_utc)"
+T_ACK="$T_SIGNAL"
 
 # ── 6. Diagnostics, before recovery ──────────────────────────────────────────
 
@@ -411,6 +396,25 @@ if (( RECOVERED )); then
   diagnose integrity "after recovery"
 fi
 
+# The notices, from AWS's records rather than anybody's mailbox. The drill
+# explains none of the account-wide alarms, so the list of runs that would is
+# empty and any of them firing since the start is a finding.
+NO_WINDOWS="$(mktemp)"
+cr_cleanup rm -f -- "$NO_WINDOWS"
+echo "== Proving from AWS's records that the notices for ${ALARM} were delivered"
+if bash "$ALARM_MAIL" --target "$TARGET" --since "$T_START" --cycle "$ALARM" \
+     --unexplained footbag-production-iam-write footbag-production-alerting-disabled \
+                   footbag-production-break-glass-host-access \
+     --windows-file "$NO_WINDOWS" </dev/null; then
+  MAIL_DELIVERED="yes, from AWS's records"
+  RECEIVED_BY="every confirmed email subscription on the ${TARGET} alarm topics"
+  cr_proved "AWS's records show the notices for ${ALARM} delivered, and no unexplained account-wide alarm"
+else
+  MAIL_DELIVERED="not proved"
+  RECEIVED_BY="not proved"
+  cr_error "AWS's records do not prove the notices for ${ALARM} were delivered with no unexplained alarm since the drill started"
+fi
+
 # ── 10. What did not work, from the run's own record ─────────────────────────
 
 CORRECTIONS=""
@@ -435,14 +439,14 @@ indent_quote() { sed 's/^/> /'; }
   printf -- '- %s: drill started (announced, confirmed)\n' "$T_START"
   printf -- '- %s: web container stopped (failure induced)\n' "$T_STOPPED"
   printf -- '- %s: first signal (%s reached ALARM)\n' "$(or_unrecorded "$T_SIGNAL")" "$ALARM"
-  printf -- '- %s: acknowledged (severity %s)\n' "$T_ACK" "$SEVERITY"
+  printf -- '- %s: acknowledged (severity %s)\n' "$(or_unrecorded "$T_ACK")" "$SEVERITY"
   printf -- '- %s: member notice drafted\n' "$T_NOTICE"
   printf -- '- %s: recovery started (scripts/restart-host.sh)\n' "$T_RECOVERY"
   printf -- '- %s: health green (edge 200, alarm OK)\n\n' "$(or_unrecorded "$T_GREEN")"
   printf '## Induced failure\n\n'
   printf 'The web container stopped with docker compose stop web, nginx left up. The edge answered %s on /health/ready.\n\n' "$EDGE_DOWN"
   printf '## Alarm path\n\n'
-  printf -- '- Alarm: %s\n- Email arrived: %s\n- Received by: %s\n\n' "$ALARM" "$MAIL_ARRIVED" "$RECEIVED_BY"
+  printf -- '- Alarm: %s\n- Notices delivered: %s\n- Received by: %s\n\n' "$ALARM" "$MAIL_DELIVERED" "$RECEIVED_BY"
   printf '## Commands run\n\n'
   printf -- '- scripts/send-test-alarm.sh --target %s --alarm %s --status --expect ALARM: %s\n' \
     "$TARGET" "$ALARM" "$( [[ -n "$T_SIGNAL" ]] && echo worked || echo 'did not see ALARM' )"
