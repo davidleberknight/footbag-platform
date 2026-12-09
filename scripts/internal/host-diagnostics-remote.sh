@@ -1910,9 +1910,19 @@ JS
 # Rows are hashed in sorted order, so the digest follows the contents, never the
 # order the database happens to return them in. A table the schema lacks is
 # named in the hash, so a dropped table changes the digest too.
+#
+# --records-before <UTC time> adds the payment tables and the audit rows written
+# up to that time, since the running site goes on writing audit rows, and names
+# each migration in the ledger that is neither a numbered one nor the baseline.
 cmd_table_digests() {
+  local before=""
+  if (( $# )); then
+    [[ $# -eq 2 && "$1" == --records-before && "$2" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$ ]] \
+      || { echo "usage: table-digests [--records-before <YYYY-MM-DDTHH:MM:SSZ>]" >&2; exit 2; }
+    before="$2"
+  fi
   banner "Row count and content digest per table group"
-  node_run <<'JS'
+  node_with RECORDS_BEFORE="$before" <<'JS'
 const db = require('better-sqlite3')('/app/db/footbag.db', { readonly: true });
 const crypto = require('crypto');
 const present = new Set(db.prepare(`SELECT name FROM sqlite_master WHERE type='table'`).all().map(r => r.name));
@@ -1923,12 +1933,23 @@ const groups = {
   members: ['member_tier_grants', 'members'],
   freestyle: [...present].filter(t => t.startsWith('freestyle_')).concat(['consecutive_kicks_records']).sort(),
 };
+const before = process.env.RECORDS_BEFORE;
+if (before) {
+  groups.payments = [...new Set(['payments', ...[...present].filter(t => /^(payment_|recurring_donation_|reconciliation_)/.test(t))])].sort();
+  groups.audit = ['audit_entries'];
+  const ledger = present.has('schema_migrations')
+    ? db.prepare("SELECT filename FROM schema_migrations WHERE filename NOT GLOB '[0-9][0-9][0-9][0-9]_*' AND filename != 'baseline:schema.sql' ORDER BY filename").pluck().all() : [];
+  for (const name of ledger) console.log(`LEDGER ${name}`);
+}
 for (const [group, tables] of Object.entries(groups)) {
   const hash = crypto.createHash('sha256');
   let rows = 0;
   for (const t of tables) {
     if (!present.has(t)) { hash.update(`${t}:absent\n`); continue; }
-    const lines = db.prepare(`SELECT * FROM "${t}"`).all().map(r => JSON.stringify(r)).sort();
+    const found = t === 'audit_entries'
+      ? db.prepare('SELECT * FROM audit_entries WHERE occurred_at <= ?').all(before)
+      : db.prepare(`SELECT * FROM "${t}"`).all();
+    const lines = found.map(r => JSON.stringify(r)).sort();
     rows += lines.length;
     hash.update(`${t}:${lines.length}\n`);
     for (const l of lines) hash.update(l + '\n');
@@ -2296,6 +2317,9 @@ host diagnostics: subcommands (bash scripts/host-diagnostics.sh --target <env> <
   Performance
     db-sizes                 per-table row counts
     table-digests            row count + content hash per table group
+    table-digests --records-before <UTC time>
+                             the same, with payments, the audit rows up to the
+                             time, and any one-off migration in the ledger
     wal-size                WAL/SHM sizes (host + container)
     split-wal-check          compare host vs web vs worker DB views
 
@@ -2421,7 +2445,7 @@ main() {
 
 
     db-sizes)             cmd_db_sizes ;;
-    table-digests)        cmd_table_digests ;;
+    table-digests)        cmd_table_digests "$@" ;;
     wal-size)             cmd_wal_size ;;
     split-wal-check)      cmd_split_wal_check ;;
 

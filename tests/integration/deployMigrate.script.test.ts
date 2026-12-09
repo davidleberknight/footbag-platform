@@ -252,6 +252,33 @@ describe('applying a schema migration to a live database', () => {
       .toBe(1);
   });
 
+  it('reports the checksums of the copy and of the restored file before the service restarts', () => {
+    // Defect caught: a restore reported byte-identical from one file read
+    // twice, or read after the service could already have written to it. The
+    // stand-in service writes to the database as it starts.
+    const res = applyMigration('ALTER TABLE nonexistent ADD COLUMN one TEXT;', undefined, {
+      systemctl: `systemctl() { if [ "$*" = "start footbag" ]; then echo written >> ${JSON.stringify(dbPath)}; fi; }`,
+    });
+    expect(res.status).toBe(1);
+    const mark = res.stdout.match(/^---FOOTBAG-MIGRATION--- RESTORED ([0-9a-f]{64}) ([0-9a-f]{64})$/m);
+    expect(mark, res.stdout).not.toBeNull();
+    const sum = spawnSync('bash', ['-c', `cat ${JSON.stringify(dbPath)}.pre-migration.* | sha256sum | cut -d' ' -f1`],
+      { encoding: 'utf8', ...SPAWN_GUARD }).stdout.trim();
+    expect(mark!.slice(1)).toEqual([sum, sum]);
+    expect(readFileSync(dbPath, 'latin1').endsWith('written\n'), 'the stand-in service started').toBe(true);
+  });
+
+  it('reports different checksums when the file put back is not the copy', () => {
+    // Defect caught: the copy compared with itself, so a restore that lost
+    // bytes on the way back reads as exact.
+    const res = applyMigration('ALTER TABLE nonexistent ADD COLUMN one TEXT;', undefined, {
+      systemctl: `systemctl() { :; }; mv() { command mv "$@"; if [ "\${@: -1}" = ${JSON.stringify(dbPath)} ]; then echo damaged >> ${JSON.stringify(dbPath)}; fi; }`,
+    });
+    const mark = res.stdout.match(/^---FOOTBAG-MIGRATION--- RESTORED ([0-9a-f]{64}) ([0-9a-f]{64})$/m);
+    expect(mark, res.stdout).not.toBeNull();
+    expect(mark![1]).not.toBe(mark![2]);
+  });
+
   it('keeps rows that were still in the write-ahead log when a migration fails', () => {
     // The service is stopped before the copy is taken, and a clean stop folds
     // the WAL into the database file on the way down. An unclean one does not:

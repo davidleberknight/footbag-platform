@@ -303,7 +303,7 @@ function callLog(): string {
  */
 function refusesYes(args: string[]): boolean {
   const stage = args[args.indexOf('--stage') + 1];
-  return args.includes('--yes') && !args.includes('--dry-run') && (stage === 'my-removal' || stage === 'nip-io-removal' || stage === 'retained-removal');
+  return args.includes('--yes') && !args.includes('--dry-run') && (stage === 'my-removal' || stage === 'nip-io-removal' || stage === 'retained-names' || stage === 'retained-removal');
 }
 
 function run(args: string[], env: Record<string, string> = {}) {
@@ -3191,6 +3191,73 @@ describe('production-cutover.sh launch: the legacy webmaster\'s retained names',
       const ok = runLaunch([...LAUNCH, '--yes']);
       expect(ok.status, `${until}: ${ok.stderr}`).toBe(0);
     }
+  });
+});
+
+const RETAINED_NAMES = ['--target', 'production', '--stage', 'retained-names'];
+/** The window's values with the legacy webmaster's hosts mirrored as well: two
+ *  names of his, one riding the apex and one of IFPA's own. */
+const NAMED_VALUES = `${PRE_LAUNCH_VALUES}legacy_mirror_a_records = {\n  "db" = "192.0.2.10"\n  "fi" = "192.0.2.10"\n  "ifpa" = "192.0.2.10"\n}\nlegacy_mirror_cname_records = {\n  "list.rimu3" = "rimu3.footbag.org."\n}\nlegacy_apex_cname_records = {\n  "fi" = "apex"\n}\n`;
+
+describe('production-cutover.sh retained-names', () => {
+  const kept = () => values().split('\n').filter((l) => /^legacy_retained_/.test(l));
+  const choose = (content: string, args: string[] = []) => {
+    setValues(content);
+    writeFileSync(calls, '', 'utf-8');
+    return run([...RETAINED_NAMES, ...args, '--yes']);
+  };
+
+  // Defect caught: a name of his left off the list, which the launch then
+  // deletes; a name that cannot be kept put on it, which stops the launch; or
+  // another line of the values file lost, or anything applied.
+  it('keeps every mirrored name that can be kept, and names those that cannot', () => {
+    const r = choose(NAMED_VALUES);
+    expect(r.status, r.stderr).toBe(0);
+    expect(values()).toBe(`${NAMED_VALUES}legacy_retained_names = ["db", "list.rimu3", "rimu", "rimu3"]\nlegacy_retained_until = "2027-01-31"\n`);
+    expect(r.stdout).toMatch(/^ {2}cannot be kept: fi ifpa$/m);
+    expect(r.stdout).not.toContain(SENSITIVE);
+    expect(callLog()).not.toMatch(/^apply |^terraform plan/m);
+
+    // Again: nothing to write, so nothing is asked.
+    const again = run([...RETAINED_NAMES]);
+    expect(again.status, again.stderr).toBe(0);
+    expect(again.report).toMatch(/were already: db list\.rimu3 rimu rimu3/);
+  });
+
+  // Defect caught: a list narrowed or emptied on the IFPA secretary's word
+  // left as it was, or an emptied one keeping an end date.
+  it('narrows the list, and empties it again', () => {
+    expect(choose(`${NAMED_VALUES}${RETAIN_LINES}`, ['--names', 'rimu3 db']).status).toBe(0);
+    expect(kept()).toEqual(['legacy_retained_names = ["db", "rimu3"]', 'legacy_retained_until = "2027-01-31"']);
+    expect(choose(`${NAMED_VALUES}${RETAIN_LINES}`, ['--names', '']).status).toBe(0);
+    expect(kept()).toEqual(['legacy_retained_names = []', 'legacy_retained_until = ""']);
+  });
+
+  // Defect caught: a list the launch would refuse on the day, or one written
+  // once there is nothing left to keep.
+  it('refuses a list the launch could not keep, with the file unchanged', () => {
+    for (const [name, content, args, why] of [
+      ['rides the apex', NAMED_VALUES, ['--names', 'fi'], /names fi, which rides the apex/],
+      ['IFPA\'s own', NAMED_VALUES, ['--names', 'ifpa'], /names ifpa, one of IFPA's own/],
+      ['in no mirror map', NAMED_VALUES, ['--names', 'nowhere'], /nowhere, which no legacy mirror map carries/],
+      ['not a name', NAMED_VALUES, ['--names', 'a"b'], /--names takes lowercase names/],
+      ['after launch', NAMED_VALUES.replace('enable_legacy_mirror_records = true', 'enable_legacy_mirror_records = false'), [], /enable_legacy_mirror_records is false, not true/],
+      ['between the launch\'s runs', `${NAMED_VALUES}launch_www_base_address = true\n`, [], /launch_www_base_address is on/],
+    ] as Array<[string, string, string[], RegExp]>) {
+      expectRefusedUntouched(choose(content, args), name, content, why);
+    }
+  });
+
+  // Defect caught: a dry run, or a declined one, that wrote the file.
+  it('writes nothing on a dry run, without the typed word, or under --yes', () => {
+    setValues(NAMED_VALUES);
+    expect(run([...RETAINED_NAMES, '--dry-run']).status).toBe(0);
+    expect(run([...RETAINED_NAMES]).status).not.toBe(0);
+    const yes = spawnSync('bash', [join(repo, 'scripts/production-cutover.sh'), ...RETAINED_NAMES, '--yes'], {
+      cwd: dir, encoding: 'utf-8', env: { ...process.env, ...cutoverEnv() }, ...SPAWN_GUARD,
+    });
+    expect(yes.status).toBe(2);
+    expect(values()).toBe(NAMED_VALUES);
   });
 });
 

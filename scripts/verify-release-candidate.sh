@@ -33,6 +33,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/closing-report.sh
 source "${SCRIPT_DIR}/lib/closing-report.sh"
+# shellcheck source=lib/release-candidate.sh
+source "${SCRIPT_DIR}/lib/release-candidate.sh"
 
 case "${1:-}" in
   -h|--help) sed -n '2,/^set -eu/{/^set -eu/d;p;}' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
@@ -64,13 +66,7 @@ if [[ -n "$TAG" ]]; then pass "1 a tag points at HEAD" "$(paste -sd ' ' - <<< "$
 
 # HEAD may carry several tags; the candidate's is whichever the log names
 # beside the full SHA.
-logged=""
-if [[ -n "$TAGS" && -r "$LOG" ]]; then
-  while IFS= read -r t; do
-    tagged_lines="$(grep -F -- "$t" "$LOG" || [[ $? == 1 ]])"
-    if [[ -n "$tagged_lines" ]] && grep -qF -- "$HEAD_SHA" <<< "$tagged_lines"; then logged="$t"; break; fi
-  done <<< "$TAGS"
-fi
+logged="$(rc_logged_tag "$ROOT" "$LOG" --points-at)" || logged=""
 [[ -z "$logged" ]] || TAG="$logged"
 if [[ ! -r "$LOG" ]]; then
   fail "2 the cutover log names the tag and SHA" "no cutover log at ${LOG}"

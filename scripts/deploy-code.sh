@@ -790,8 +790,26 @@ send_remote_half() {
 # From here the host can be changed, so the verdict can no longer say that
 # nothing was deployed if the run stops.
 cr_fact host-half-started
+host_half_rc=0
 cr_run_marked --errors "$REMOTE_HALF_ERRORS" --warnings "$REMOTE_HALF_WARNINGS" \
-  "host half on $REMOTE" -- send_remote_half || exit 1
+  "host half on $REMOTE" -- send_remote_half || host_half_rc=$?
+if (( host_half_rc != 0 )); then
+  # A failed migration was put back before the half ended: whether the database
+  # is byte for byte the one it copied first, which a rehearsal of the failure
+  # rests on.
+  restored_line="$(grep -e '^---FOOTBAG-MIGRATION--- RESTORED ' -- "$HALF_MARKS" | tail -n 1)" || [[ $? == 1 ]]
+  if [[ "$restored_line" =~ RESTORED\ ([0-9a-f]{64})\ ([0-9a-f]{64})$ ]]; then
+    if [[ "${BASH_REMATCH[1]}" == "${BASH_REMATCH[2]}" ]]; then
+      cr_fact migration-restored
+      cr_proved "the database restored after the failed migration is byte-identical to the copy taken before it (sha256 ${BASH_REMATCH[1]})"
+    else
+      cr_error "the database restored after the failed migration differs from the copy taken before it (sha256 ${BASH_REMATCH[2]}, not ${BASH_REMATCH[1]})"
+    fi
+  elif [[ -n "$restored_line" ]]; then
+    cr_unproved "that the restored database matches the copy taken before the migration: a checksum could not be read"
+  fi
+  exit 1
+fi
 # A skipped migration changed nothing yet succeeds, so a caller that must know a
 # migration really ran (a durability rehearsal) tests these facts.
 if grep -q -e '^---FOOTBAG-MIGRATION--- APPLIED' -- "$HALF_MARKS"; then

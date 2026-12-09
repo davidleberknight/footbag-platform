@@ -894,13 +894,98 @@ describe('scripts/deploy-local-data.sh member-intake dispatch', () => {
   });
 
   it('deploy-to-aws.sh --final-member-load on production --all-data dispatches the final load', () => {
-    const r = run('bash', ['scripts/deploy-to-aws.sh', '--all-data', '--final-member-load', '-ny'], {
-      input: 'fake-pw\n',
-      env: { DEPLOY_TARGET: 'footbag-production' },
-    });
-    expect(r.status).toBe(0);
-    const combined = (r.stderr ?? '') + (r.stdout ?? '');
-    expect(combined).toMatch(/deploy-local-data\.sh --all-data --apply-members --final-load/);
+    const tree = certifiedTree();
+    try {
+      const r = finalLoad(tree.dir);
+      expect(r.status, r.stderr).toBe(0);
+      expect((r.stderr ?? '') + (r.stdout ?? '')).toMatch(/deploy-local-data\.sh --all-data --apply-members --final-load/);
+    } finally {
+      fs.rmSync(tree.dir, { recursive: true, force: true });
+    }
+  });
+
+  // A throwaway repository: one commit, tagged, its tag and SHA in the cutover
+  // log, then one later commit that changes data alone.
+  function certifiedTree(): { dir: string; git: (...args: string[]) => string; write: (rel: string, body: string) => void } {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'footbag-test-final-load-'));
+    const git = (...args: string[]) => {
+      const res = run('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args]);
+      expect(res.status, res.stderr).toBe(0);
+      return (res.stdout ?? '').trim();
+    };
+    const write = (rel: string, body: string) => {
+      fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+      fs.writeFileSync(path.join(dir, rel), body);
+    };
+    git('init', '-q');
+    for (const rel of ['src/app.ts', 'database/schema.sql', 'package.json', 'legacy_data/members.csv']) write(rel, 'v1\n');
+    git('add', '-A');
+    git('commit', '-qm', 'certified');
+    git('tag', '-a', 'rc-1', '-m', 'candidate');
+    write('footbag_private_repo/cutover/CUTOVER_LOG.md', `| T-0 | rc-1 at ${git('rev-parse', 'HEAD')} |\n`);
+    write('legacy_data/members.csv', 'v2\n');
+    git('add', 'legacy_data');
+    git('commit', '-qm', 'data');
+    return { dir, git, write };
+  }
+  const finalLoad = (tree: string) => run('bash', ['scripts/deploy-to-aws.sh', '--all-data', '--final-member-load', '-ny'], {
+    input: 'fake-pw\n',
+    env: { DEPLOY_TARGET: 'footbag-production', DEPLOY_TO_AWS_RC_ROOT: tree },
+  });
+
+  // Defect caught: code nobody certified put on production with the one load
+  // that cannot be run again, because it rode along with the last data.
+  it.each([
+    ['a source file committed since', (t: ReturnType<typeof certifiedTree>) => { t.write('src/app.ts', 'v2\n'); t.git('commit', '-qam', 'code'); }, 'src/app.ts'],
+    ['the schema changed and not committed', (t: ReturnType<typeof certifiedTree>) => t.write('database/schema.sql', 'v2\n'), 'database/schema.sql'],
+    ['a file nothing has committed', (t: ReturnType<typeof certifiedTree>) => t.write('scripts/new.sh', 'v1\n'), 'scripts/new.sh'],
+    ...['terraform/production/main.tf', 'docker/web.Dockerfile', 'ops/tool-versions.env', 'package.json', 'package-lock.json'].map((file) =>
+      [`${file} committed since`, (t: ReturnType<typeof certifiedTree>) => { t.write(file, 'v2\n'); t.git('add', file); t.git('commit', '-qm', 'change'); }, file] as const),
+  ] as ReadonlyArray<readonly [string, (t: ReturnType<typeof certifiedTree>) => void, string]>)('refuses the final load when code changed since the certified release: %s', (_, alter, file) => {
+    const tree = certifiedTree();
+    try {
+      alter(tree);
+      const r = finalLoad(tree.dir);
+      const said = (r.stderr ?? '') + (r.stdout ?? '');
+      expect(r.status, said).toBe(1);
+      expect(said).toContain(`  ${file}`);
+      expect(said).toMatch(/changed since rc-1/);
+      expect(said).not.toMatch(/deploy-local-data\.sh --all-data/);
+    } finally {
+      fs.rmSync(tree.dir, { recursive: true, force: true });
+    }
+  });
+
+  // Defect caught: a release nothing certified read as one nothing changed.
+  it.each([
+    ['no tag', (t: ReturnType<typeof certifiedTree>) => { t.git('tag', '-d', 'rc-1'); }],
+    ['no log', (t: ReturnType<typeof certifiedTree>) => fs.rmSync(path.join(t.dir, 'footbag_private_repo'), { recursive: true })],
+    ['a log naming the tag with another SHA', (t: ReturnType<typeof certifiedTree>) => t.write('footbag_private_repo/cutover/CUTOVER_LOG.md', `| rc-1 at ${'0'.repeat(40)} |\n`)],
+  ])('refuses the final load when the certified release cannot be found: %s', (_, alter) => {
+    const tree = certifiedTree();
+    try {
+      alter(tree);
+      const r = finalLoad(tree.dir);
+      expect(r.status).toBe(1);
+      expect((r.stderr ?? '') + (r.stdout ?? '')).toMatch(/no certified release could be found/);
+    } finally {
+      fs.rmSync(tree.dir, { recursive: true, force: true });
+    }
+  });
+
+  // Defect caught: changes measured from an earlier candidate than the one
+  // last certified, so a correct final load is refused.
+  it('measures from the release the log records last', () => {
+    const tree = certifiedTree();
+    try {
+      tree.write('src/app.ts', 'v2\n');
+      tree.git('commit', '-qam', 'fix');
+      tree.git('tag', 'rc-2');
+      fs.appendFileSync(path.join(tree.dir, 'footbag_private_repo/cutover/CUTOVER_LOG.md'), `| T-0 | rc-2 at ${tree.git('rev-parse', 'HEAD')} |\n`);
+      expect(finalLoad(tree.dir).status).toBe(0);
+    } finally {
+      fs.rmSync(tree.dir, { recursive: true, force: true });
+    }
   });
 
   it('deploy-to-aws.sh refuses --final-member-load anywhere but a production --all-data deploy', () => {

@@ -133,6 +133,11 @@
 # a day after the instance is created, reads INFO until then and is not counted.
 # A reboot the host reports needed is listed in its closing report.
 #
+# --check-blueprint reads the release a new instance would boot and refuses one
+# past the pin, as --replace-instance does before it starts, so a drill that
+# restores a host learns of it before it takes the first step. It changes
+# nothing.
+#
 # --replace-instance is the only route that replaces aws_lightsail_instance.web,
 # the instance Terraform records, under whatever name a restore gave it. Before
 # it asks or changes anything, on either environment, it reads the release the
@@ -251,10 +256,14 @@ while [[ $# -gt 0 ]]; do
       TARGET="${2:-}"
       shift 2 || { cr_error "--target requires an argument"; exit 2; }
       ;;
-    --status) [[ "$MODE" == "apply" ]] || { cr_error "--status and --replace-instance are separate runs."; exit 2; }
-              MODE="status"; shift ;;
-    --replace-instance) [[ "$MODE" == "apply" ]] || { cr_error "--status and --replace-instance are separate runs."; exit 2; }
-              MODE="replace"; shift ;;
+    --status|--replace-instance|--check-blueprint)
+      [[ "$MODE" == "apply" ]] || { cr_error "--status, --replace-instance and --check-blueprint are separate runs."; exit 2; }
+      case "$1" in
+        --status) MODE="status" ;;
+        --replace-instance) MODE="replace" ;;
+        --check-blueprint) MODE="blueprint" ;;
+      esac
+      shift ;;
     --restore-database) RESTORE_DATABASE=1; shift ;;
     -h|--help) usage ;;
     *) cr_error "unknown argument '$1'"; exit 2 ;;
@@ -263,7 +272,7 @@ done
 
 require_target "$TARGET" staging production || { cr_error "no environment to run against"; exit 2; }
 if (( RESTORE_DATABASE )) && [[ "$MODE" != "apply" ]]; then
-  cr_error "--restore-database chooses how a bootstrap run brings back a host's database; it does not go with --status or --replace-instance."
+  cr_error "--restore-database chooses how a bootstrap run brings back a host's database; it does not go with --status, --replace-instance or --check-blueprint."
   exit 2
 fi
 
@@ -298,6 +307,11 @@ operator_credential_select "$ALIAS" "$TARGET" 2>/dev/null && BH_CRED="$OPERATOR_
 aws_profile_ensure || cr_die "the AWS profile for this run could not be settled; nothing was read or changed"
 aws_identity_require_direct_user footbag-operator \
   || cr_die "this run needs the directly authenticated footbag-operator user; nothing was read or changed"
+
+if [[ "$MODE" == "blueprint" ]]; then
+  bh_require_blueprint_at_pin "$TARGET"
+  cr_finish
+fi
 
 # ── Shared pieces ────────────────────────────────────────────────────────────
 
@@ -469,23 +483,7 @@ if [[ "$MODE" == "replace" ]]; then
   # environments; a read that fails or answers nothing is an error, never
   # "not past the pin".
   say "The release the replacement boots"
-  tool_pin AMAZON_LINUX_RELEASE || cr_die "the tool-version list names no Amazon Linux release. Nothing was changed."
-  al_pin="$TOOL_PIN_VALUE"
-  bh_blueprint_id "$TARGET" \
-    || cr_die "could not read the Lightsail blueprint the ${TARGET} tree boots: ${BH_BLUEPRINT_ERROR}. Nothing was changed."
-  bp_version="$("$BH_AWS_BIN" lightsail get-blueprints --region us-east-1 \
-      --query "blueprints[?blueprintId=='${BH_BLUEPRINT_ID}'].version" --output text </dev/null 2>"${BH_WORK}/aws.err")" \
-    || cr_die "could not read the Lightsail blueprint ${BH_BLUEPRINT_ID} ($(tail -n 1 "${BH_WORK}/aws.err")). Nothing was changed."
-  # The version is the release with a build number after it, 2023.12.20261120.0.
-  [[ "$bp_version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)\.[0-9]+$ ]] \
-    || cr_die "could not read the Lightsail blueprint ${BH_BLUEPRINT_ID}: Lightsail answered '${bp_version}', not a release. Nothing was changed."
-  bp_release="${BASH_REMATCH[1]}"
-  if [[ "$bp_release" != "$al_pin" \
-        && "$(printf '%s\n%s\n' "$al_pin" "$bp_release" | sort -V | tail -n 1)" == "$bp_release" ]]; then
-    cr_die "the Lightsail blueprint ${BH_BLUEPRINT_ID} boots Amazon Linux ${bp_release}, past the pinned ${al_pin}, and dnf cannot step a host back to its pin, so the replacement would be refused by its own bootstrap. The pin moves first: bash scripts/bump-tool.sh AMAZON_LINUX_RELEASE ${bp_release} --apply. Nothing was changed."
-  fi
-  echo "    ${BH_BLUEPRINT_ID} boots Amazon Linux ${bp_release}; the pin is ${al_pin}"
-  cr_proved "the blueprint ${BH_BLUEPRINT_ID} boots Amazon Linux ${bp_release}, not past the pinned ${al_pin}"
+  bh_require_blueprint_at_pin "$TARGET"
 
   # The host's AWS access keys are read off it below, and a live host is also
   # stopped and backed up, so the password is settled before anything is asked

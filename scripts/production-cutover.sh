@@ -9,7 +9,8 @@
 # file's symlink, applies through scripts/terraform-apply.sh, and verifies what
 # is served. In run order: archive-base (pass 1), custom-domain, ses-domain,
 # window and rehearsal (pass 2, after the zone move), with nip-io-removal once
-# the origin hop is encrypted, record-switch (the freeze), launch, notice-raise
+# the origin hop is encrypted, and retained-names, which applies nothing, any
+# time before record-switch (the freeze), launch, notice-raise
 # (the rollback), my-removal (after launch, once the Workspace's primary
 # domain has moved), and retained-removal (after launch, by the end date IFPA
 # agreed for the legacy webmaster's kept names).
@@ -222,6 +223,15 @@
 # re-run after the apply landed no longer knows the *.my names, so it asks for
 # my alone and says so.
 #
+# STAGE retained-names: which of the legacy webmaster's names the launch keeps,
+# production only, any time before launch.
+#
+# Writes legacy_retained_names and legacy_retained_until, and applies nothing:
+# the launch reads them when it takes the mirror down. With no --names it keeps
+# every mirrored name that can be kept, which is all but those riding the apex
+# and IFPA's own, and prints the ones that cannot. --names narrows the list,
+# and --names "" empties it again. Running it again replaces the list.
+#
 # STAGE retained-removal: the legacy webmaster's kept names, production only,
 # after launch, on or before legacy_retained_until.
 #
@@ -267,6 +277,8 @@
 #     mirror maps lack, one riding the apex or www or one of
 #     IFPA's own, or carries no end date, an unreal one, one past 2027-01-31
 #     or one already gone; or a launch plan destroying a retained record.
+#   - Choosing the retained names once the launch has taken the mirror down,
+#     during the launch rehearsal or between the launch's two runs.
 #   - The retained-name removal before launch, or with a plan that touches
 #     anything but legacy mirror records.
 #   - A write without a terminal to confirm on, unless --yes is given; the
@@ -287,6 +299,7 @@
 #   scripts/production-cutover.sh --target production --stage record-switch
 #   scripts/production-cutover.sh --target production --stage notice-raise
 #   scripts/production-cutover.sh --target production --stage nip-io-removal
+#   scripts/production-cutover.sh --target production --stage retained-names
 #   scripts/production-cutover.sh --target production --stage my-removal
 #   scripts/production-cutover.sh --target production --stage retained-removal
 #
@@ -294,10 +307,13 @@
 #   --target staging|production   The environment (required).
 #   --stage <stage>               The stage to run (required): archive-base,
 #                                 custom-domain, ses-domain, window, rehearsal,
-#                                 nip-io-removal, record-switch, launch,
-#                                 notice-raise, my-removal or retained-removal.
+#                                 nip-io-removal, retained-names,
+#                                 record-switch, launch, notice-raise,
+#                                 my-removal or retained-removal.
 #   --undo                        Take the custom domain or the window down
 #                                 again (those two stages only).
+#   --names "<a> <b>"             The names to keep, in place of all that can be
+#                                 (the retained-names stage only).
 #   --dry-run                     Show what the stage would change, and stop.
 #   --yes                         Take the values-file confirmation as given.
 #                                 The production apply still asks its own.
@@ -331,6 +347,8 @@ TARGET=""
 STAGE=""
 DRY_RUN=0
 UNDO=0
+NAMES=""
+NAMES_GIVEN=0
 
 usage() {
   sed -n '2,/^set -eu/{/^set -eu/d;p;}' "$0"
@@ -348,6 +366,10 @@ while [[ $# -gt 0 ]]; do
       ;;
     --dry-run) DRY_RUN=1; shift ;;
     --undo) UNDO=1; shift ;;
+    --names)
+      NAMES="${2:-}"; NAMES_GIVEN=1
+      shift 2 || { cr_error "--names requires an argument"; exit 2; }
+      ;;
     # Parsed after the library is sourced, which assigns ASSUME_YES
     # unconditionally, so only this flag can set it.
     --yes) ASSUME_YES="yes"; shift ;;
@@ -357,18 +379,22 @@ while [[ $# -gt 0 ]]; do
 done
 
 require_target "$TARGET" staging production || exit 2
-# These three stages rewrite the values file and retire a name for good, so --yes,
+# These four stages rewrite the values file and decide which names last, so --yes,
 # which would answer their typed APPLY in advance, is refused; a dry run
 # changes nothing.
-if [[ "$ASSUME_YES" == "yes" && ( "$STAGE" == "my-removal" || "$STAGE" == "nip-io-removal" || "$STAGE" == "retained-removal" ) ]] && (( ! DRY_RUN )); then
+if [[ "$ASSUME_YES" == "yes" && ( "$STAGE" == "my-removal" || "$STAGE" == "nip-io-removal" || "$STAGE" == "retained-names" || "$STAGE" == "retained-removal" ) ]] && (( ! DRY_RUN )); then
   cr_error "--yes does not carry this stage; it asks at the terminal every time."
   exit 2
 fi
 
-STAGES_IN_ORDER="archive-base, custom-domain, ses-domain, window, rehearsal, nip-io-removal, record-switch, launch, notice-raise, my-removal, retained-removal"
+STAGES_IN_ORDER="archive-base, custom-domain, ses-domain, window, rehearsal, nip-io-removal, retained-names, record-switch, launch, notice-raise, my-removal, retained-removal"
 
+if (( NAMES_GIVEN )) && [[ "$STAGE" != retained-names ]]; then
+  cr_error "--names is the retained-names stage's own"
+  exit 2
+fi
 case "$STAGE" in
-  archive-base|custom-domain|ses-domain|window|rehearsal|nip-io-removal|record-switch|launch|notice-raise|my-removal|retained-removal) ;;
+  archive-base|custom-domain|ses-domain|window|rehearsal|nip-io-removal|retained-names|record-switch|launch|notice-raise|my-removal|retained-removal) ;;
   "") cr_error "--stage is required (one of: ${STAGES_IN_ORDER})"; exit 2 ;;
   *) cr_error "unknown stage '${STAGE}' (one of: ${STAGES_IN_ORDER})"; exit 2 ;;
 esac
@@ -2051,6 +2077,91 @@ if [[ "$STAGE" == my-removal ]]; then
     cr_unproved "the *.my site names: a re-run after the write no longer knows them, so only my was asked; the run that removed them asked each"
   fi
   cr_unproved "the cutover log: record this run's plan output there, as the after-launch item asks"
+  cr_finish
+fi
+
+# ── STAGE retained-names ─────────────────────────────────────────────────────
+
+if [[ "$STAGE" == retained-names ]]; then
+  require_set enable_legacy_mirror_records
+  load_flags enable_legacy_mirror_records
+  require_flags true "the launch has already taken the mirror down, so there is no record left to keep" enable_legacy_mirror_records
+  refuse_rehearsal
+  refuse_launch_base_address
+
+  # Read first, so a list this stage could not rewrite whole is refused.
+  load_retained
+  MIRRORED="$(for m in legacy_mirror_a_records legacy_mirror_cname_records legacy_mirror_mx_records legacy_mirror_txt_records; do
+    map_keys "$m" "$TFVARS_PATH"; done | sort -u)"
+  RIDERS="$(map_keys legacy_apex_cname_records "$TFVARS_PATH" | sort -u)"
+  # A name riding the apex follows it onto the platform, and IFPA's own names
+  # are not the legacy webmaster's, so neither can be kept.
+  CANNOT="$(sort -u <<<"${RIDERS}
+$(grep -xE 'g|ifpa|my|www|preview|archive|origin' <<<"$MIRRORED" || [[ $? == 1 ]])" | grep . || [[ $? == 1 ]])"
+  if (( NAMES_GIVEN )); then
+    RETAINED="$(tr -s '[:space:]' '\n' <<<"$NAMES" | grep . | sort -u || [[ $? == 1 ]])"
+    [[ -z "$RETAINED" ]] || ! grep -qvxE '[a-z0-9.-]+' <<<"$RETAINED" \
+      || cr_die "--names takes lowercase names below footbag.org, such as \"lists db\". Nothing was changed."
+  else
+    RETAINED="$(grep -vxFf <(printf '%s\n' "$CANNOT") <<<"$MIRRORED" | grep . || [[ $? == 1 ]])"
+    [[ -n "$RETAINED" ]] || cr_die "the values file mirrors no name that can be kept. Nothing was changed."
+  fi
+  RETAINED_UNTIL=""
+  [[ -z "$RETAINED" ]] || RETAINED_UNTIL="$RETAINED_LAST_DAY"
+  require_retained_sound
+  echo "  cannot be kept: $(paste -sd ' ' <<<"${CANNOT:-none}")"
+  DROPPED="$(grep -vxFf <(printf '%s\n' "$CANNOT" "$RETAINED" | grep . || [[ $? == 1 ]]) <<<"$MIRRORED" | grep . || [[ $? == 1 ]])"
+  [[ -z "$DROPPED" ]] || echo "  leaving at launch: $(paste -sd ' ' <<<"$DROPPED")"
+
+  NAMES_LINE="legacy_retained_names = [$([[ -z "$RETAINED" ]] || sed 's/.*/"&"/' <<<"$RETAINED" | paste -sd ',' | sed 's/,/, /g')]"
+  UNTIL_LINE="legacy_retained_until = \"${RETAINED_UNTIL}\""
+  NEW_CONTENT="$(NAMES_LINE="$NAMES_LINE" UNTIL_LINE="$UNTIL_LINE" awk '
+    /^[ \t]*legacy_retained_names[ \t]*=/ { if (!n++) print ENVIRON["NAMES_LINE"]; next }
+    /^[ \t]*legacy_retained_until[ \t]*=/ { if (!u++) print ENVIRON["UNTIL_LINE"]; next }
+    { print }
+    END { if (!n) print ENVIRON["NAMES_LINE"]; if (!u) print ENVIRON["UNTIL_LINE"] }
+  ' "$TFVARS_PATH")"
+  DIFF_RC=0
+  DIFF_OUT="$(diff "$TFVARS_PATH" <(printf '%s\n' "$NEW_CONTENT"))" || DIFF_RC=$?
+  if (( DIFF_RC == 0 )); then
+    echo "The values file already reads so."
+    cr_proved "the names kept for the legacy webmaster were already: $(paste -sd ' ' <<<"${RETAINED:-none}")"
+    cr_finish
+  fi
+  (( DIFF_RC == 1 )) || cr_die "the rewrite could not be compared with the values file (diff exit ${DIFF_RC}); the values file is unchanged."
+  REMOVED="$(sed -n 's/^< //p' <<<"$DIFF_OUT")"
+  ADDED="$(sed -n 's/^> //p' <<<"$DIFF_OUT")"
+  rewrite_ok=1
+  [[ -z "$REMOVED" ]] || ! grep -vqE "${RETAINED_NAMES_PATTERN}|${RETAINED_UNTIL_PATTERN}" <<<"$REMOVED" || rewrite_ok=0
+  ! grep -vqxF -e "$NAMES_LINE" -e "$UNTIL_LINE" <<<"$ADDED" || rewrite_ok=0
+  (( rewrite_ok )) || cr_die "the rewrite did not come out as exactly the two settings; the values file is unchanged."
+
+  echo ""
+  echo "Values-file change in ${TFVARS_PATH}:"
+  { [[ -z "$REMOVED" ]] || sed 's/^/-/' <<<"$REMOVED"; sed 's/^/+/' <<<"$ADDED"; } | tfvars_mask /dev/stdin
+  echo ""
+  if (( DRY_RUN )); then
+    cr_unproved "the values file: a dry run writes nothing"
+    cr_finish
+  fi
+  echo "Nothing is applied to AWS: the launch reads these settings when it takes the"
+  echo "mirror down, and keeps the names listed until ${RETAINED_LAST_DAY}."
+  echo "Type APPLY to write this to the values file."
+  if ! confirm_from_tty "Type APPLY to continue: " "APPLY"; then
+    cr_die "Aborted: the values file is unchanged."
+  fi
+  ASKED="$RETAINED"
+  ASKED_UNTIL="$RETAINED_UNTIL"
+  printf '%s\n' "$NEW_CONTENT" | tfvars_replace "$TFVARS_PATH" \
+    || cr_die "the values file could not be written."
+  load_retained
+  [[ "$RETAINED" == "$ASKED" && "$RETAINED_UNTIL" == "$ASKED_UNTIL" ]] \
+    || cr_die "the two settings do not read back from ${TFVARS_PATH} as written."
+  if [[ -n "$RETAINED" ]]; then
+    cr_proved "the launch keeps $(wc -l <<<"$RETAINED" | tr -d ' ') names for the legacy webmaster until ${RETAINED_UNTIL}: $(paste -sd ' ' <<<"$RETAINED")"
+  else
+    cr_proved "the launch keeps no name for the legacy webmaster"
+  fi
   cr_finish
 fi
 

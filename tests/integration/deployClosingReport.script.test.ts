@@ -563,6 +563,19 @@ describe('scripts/deploy-code.sh records whether a migration really ran', () => 
     expect(r.status).toBe(1);
     expect(r.stdout).not.toMatch(/FACT=/);
   });
+
+  // Defect caught: a failed migration reported as put back exactly when the
+  // restored file differs from the copy, or when nothing could compare them.
+  it.each([
+    ['the same bytes', 'a'.repeat(64), 'a'.repeat(64), /byte-identical/],
+    ['other bytes', 'a'.repeat(64), 'b'.repeat(64), /differs from the copy taken before it/],
+    ['a checksum nothing could read', 'unread', 'unread', /a checksum could not be read/],
+  ])('says what the restore after a failed migration put back: %s', (_, kept, restored, said) => {
+    const r = migrate(`---FOOTBAG-MIGRATION--- RESTORED ${kept} ${restored}\\n`, 1);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(said);
+    expect(/byte-identical/.test(r.stderr)).toBe(kept === restored && kept !== 'unread');
+  });
 });
 
 describe('scripts/deploy-to-aws.sh judges the canonical CSVs from git', () => {

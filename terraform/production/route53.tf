@@ -333,7 +333,7 @@ variable "legacy_mirror_txt_records" {
 # name riding the apex or www is never kept: it would follow the switched
 # name onto the platform rather than keep serving his host.
 variable "legacy_retained_names" {
-  description = "The legacy webmaster's subdomains (relative labels, lowercase) whose mirror records survive the launch apply until legacy_retained_until. Set in tfvars from the list the IFPA secretary supplies; empty once they are removed."
+  description = "The legacy webmaster's subdomains (relative labels, lowercase) whose mirror records survive the launch apply until legacy_retained_until. Written to tfvars by the retained-names stage of scripts/production-cutover.sh; empty once they are removed."
   type        = set(string)
   default     = []
 

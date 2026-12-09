@@ -1968,6 +1968,12 @@ if [[ -n "${MIGRATION_SQL:-}" ]]; then
       service_stopped_for_migration=0
       exit 1
     fi
+    # Read before the service can write to the file. A checksum that cannot be
+    # read proves nothing and never holds back the restart.
+    local kept_sum restored_sum
+    kept_sum="$(sha256sum < "$migration_backup" | cut -d' ' -f1)" || kept_sum=unread
+    restored_sum="$(sha256sum < "$DB_PATH" | cut -d' ' -f1)" || restored_sum=unread
+    echo "---FOOTBAG-MIGRATION--- RESTORED ${kept_sum} ${restored_sum}"
     restart_after_refusal
     echo "" >&2
     echo "       STATE OF THIS HOST: the database is back as it was, but the code" >&2

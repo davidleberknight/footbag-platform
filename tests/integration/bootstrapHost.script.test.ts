@@ -1572,7 +1572,7 @@ describe('bootstrap-host.sh --replace-instance', () => {
     // Defect caught: a replacement refused while the image it boots is at the
     // pin, or one the bootstrap can step forward to it, so no host can ever be
     // replaced; or the blueprint check never asked Lightsail at all.
-    for (const version of [`${AL_PIN}.0`, '2023.11.20260901.2']) {
+    for (const version of [`${AL_PIN}.0`, '2023.9.20260601.0']) {
       writeFileSync(join(state, 'blueprint-version'), `${version}\n`);
       rmSync(join(state, 'calls.log'), { force: true });
       const r = runTty(['--target', 'staging', '--replace-instance'], 'APPLY\\n');
@@ -1603,6 +1603,35 @@ describe('bootstrap-host.sh --replace-instance', () => {
       expect(sessions().some((s) => s.args.includes('footbag-bootstrap-quiesce')), target).toBe(false);
       expect(siblingCalls(), target).toHaveLength(0);
     }
+  });
+
+  // Defect caught: a drill told the blueprint is fine when it is past the pin or
+  // unread, so it takes the host down before finding out; or the check itself
+  // asking for a word, or changing something.
+  it('answers the blueprint question on its own, changing nothing', () => {
+    const check = () => {
+      rmSync(join(state, 'calls.log'), { force: true });
+      const r = runTty(['--target', 'production', '--check-blueprint'], '');
+      expect(lightsailCalls().filter((c) => !c.startsWith('aws lightsail get-blueprints'))).toEqual([]);
+      expect(sessions()).toEqual([]);
+      expect(siblingCalls()).toEqual([]);
+      return r;
+    };
+    const ok = check();
+    expect(ok.status, ok.out).toBe(0);
+    expect(ok.out).toMatch(/not past the pinned/);
+
+    writeFileSync(join(state, 'blueprint-version'), '2023.12.20261120.0\n');
+    const past = check();
+    expect(past.status, past.out).toBe(1);
+    expect(past.out).toContain('bash scripts/bump-tool.sh AMAZON_LINUX_RELEASE 2023.12.20261120 --apply');
+
+    writeFileSync(join(state, 'blueprints-fail'), '');
+    const unread = check();
+    expect(unread.status, unread.out).toBe(1);
+    expect(unread.out).toMatch(/could not read the Lightsail blueprint/);
+
+    expect(runTty(['--target', 'production', '--check-blueprint', '--status'], '').status).toBe(2);
   });
 
   it('refuses, with nothing changed, when the blueprint cannot be read', () => {

@@ -345,6 +345,31 @@ if [[ "$FINAL_MEMBER_LOAD" == "yes" ]] && \
   exit 1
 fi
 
+# The final load ships the release the last readiness pass certified, with
+# newer data: what changed since that release's tag may be data and nothing
+# else, uncommitted changes included. A tag or a log that cannot be read proves
+# nothing, so it refuses too.
+if [[ "$FINAL_MEMBER_LOAD" == "yes" ]]; then
+  # Test seam (CI only): the tree whose tags, log and changes are read.
+  rc_root="${DEPLOY_TO_AWS_RC_ROOT:-$REPO_ROOT}"
+  [[ -n "${DEPLOY_TO_AWS_RC_ROOT:-}" ]] \
+    && echo "SYNTHETIC: DEPLOY_TO_AWS_RC_ROOT='${rc_root}' -- this run proves nothing about the release." >&2
+  # shellcheck source=lib/release-candidate.sh
+  source "${SCRIPT_DIR}/lib/release-candidate.sh"
+  rc_tag="$(rc_logged_tag "$rc_root" "${rc_root}/footbag_private_repo/cutover/CUTOVER_LOG.md" --merged)" \
+    || cr_die "no certified release could be found: the cutover log must name a tag of this history beside its full SHA. Nothing was built or deployed."
+  rc_code=(src scripts database terraform docker ops package.json package-lock.json)
+  # A new file git does not track yet ships too, and no diff lists it.
+  rc_changed="$(git -C "$rc_root" diff --name-only "refs/tags/${rc_tag}" -- "${rc_code[@]}" \
+      && git -C "$rc_root" ls-files --others --exclude-standard -- "${rc_code[@]}")" \
+    || cr_die "what changed since ${rc_tag} could not be read. Nothing was built or deployed."
+  if [[ -n "$rc_changed" ]]; then
+    sed 's/^/  /' <<< "$rc_changed" >&2
+    cr_die "the final member load ships data only, and the files above changed since ${rc_tag}, the release the last readiness pass certified. Run that pass again on this code. Nothing was built or deployed."
+  fi
+  cr_proved "no code, schema or infrastructure file changed since ${rc_tag}, the certified release"
+fi
+
 # Production has exactly two modes: code-only, and code with a database built in
 # this run by --all-data, which is all the data except the test personas, from
 # committed inputs. Staging may use any mode. Refused here as well as in

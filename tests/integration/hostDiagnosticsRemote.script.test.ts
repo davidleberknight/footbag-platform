@@ -372,7 +372,7 @@ describe('table-digests proves a deploy left the preserved rows as they were', (
    * node on this machine, pointed at the scratch database instead of the
    * container's path, so the digest code under test is the shipped code.
    */
-  function digests(): Record<string, string> {
+  function run(...args: string[]): string {
     const { path } = stubTools();
     const docker = join(workDir, 'bin', 'docker');
     writeFileSync(docker, [
@@ -381,12 +381,15 @@ describe('table-digests proves a deploy left the preserved rows as they were', (
       '',
     ].join('\n'));
     chmodSync(docker, 0o755);
-    const res = spawnSync('bash', [SCRIPT, 'table-digests'], {
+    const res = spawnSync('bash', [SCRIPT, 'table-digests', ...args], {
       encoding: 'utf-8', env: { ...process.env, PATH: path, HOME: workDir }, ...SPAWN_GUARD,
     });
     expect(res.status, res.stderr).toBe(0);
+    return res.stdout;
+  }
+  function digests(...args: string[]): Record<string, string> {
     const out: Record<string, string> = {};
-    for (const m of res.stdout.matchAll(/^DIGEST (\S+) (rows=\d+ sha256=[0-9a-f]{64})$/gm)) out[m[1]] = m[2];
+    for (const m of run(...args).matchAll(/^DIGEST (\S+) (rows=\d+ sha256=[0-9a-f]{64})$/gm)) out[m[1]] = m[2];
     return out;
   }
   const change = (sql: string) => { const db = new BetterSqlite3(dbPath); db.exec(sql); db.close(); };
@@ -418,6 +421,41 @@ describe('table-digests proves a deploy left the preserved rows as they were', (
     const before = digests();
     change('CREATE TABLE sitting_durability_probe (id INTEGER PRIMARY KEY); INSERT INTO sitting_durability_probe VALUES (1);');
     expect(digests()).toEqual(before);
+  });
+
+  describe('with the records before a time', () => {
+    const CUTOFF = '2026-01-02T00:00:00Z';
+    const add = (occurredAt: string) => {
+      const db = new BetterSqlite3(dbPath);
+      insertAuditEntry(db, { action_type: 'member.profile_updated', entity_id: 'digest', occurred_at: occurredAt });
+      db.close();
+    };
+
+    // Defect caught: an audit row rewritten or lost by a migration not
+    // noticed; or the rows the running site goes on writing read as damage.
+    it('notices a change to an audit row before the time, and not a row written after it', () => {
+      add('2026-01-01T00:00:00.000Z');
+      const before = digests('--records-before', CUTOFF);
+      expect(before.audit).toMatch(/^rows=1 /);
+      expect(before.payments).toMatch(/^rows=0 /);
+      add('2026-01-03T00:00:00.000Z');
+      expect(digests('--records-before', CUTOFF)).toEqual(before);
+      // The table refuses an update while its trigger stands.
+      change("DROP TRIGGER trg_audit_no_update; UPDATE audit_entries SET reason_text = 'rewritten' WHERE occurred_at < '2026-01-02'");
+      expect(digests('--records-before', CUTOFF).audit).not.toEqual(before.audit);
+    });
+
+    // Defect caught: a rehearsal's leftover migration not seen, or every
+    // committed one read as a leftover.
+    it('names the one-off migrations the ledger holds, and no numbered one', () => {
+      const db = new BetterSqlite3(dbPath);
+      for (const name of ['baseline:schema.sql', '0001_first.sql', 'matrix_20260101000000_additive.sql']) {
+        insertSchemaMigration(db, { filename: name, checksum: 'a'.repeat(64) });
+      }
+      db.close();
+      expect(run('--records-before', CUTOFF).match(/^LEDGER .*$/gm)).toEqual(['LEDGER matrix_20260101000000_additive.sql']);
+      expect(run()).not.toMatch(/^LEDGER/m);
+    });
   });
 
   // Defect caught: a deleted row in the freestyle tables not noticed.

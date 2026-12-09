@@ -430,7 +430,12 @@ describe('the production alarm proofs', () => {
     for (const id of ['p94b', 'p94d', 'p94f', 'p94g', 'p94h', 'p94i']) {
       const cmd = step.get(id)!;
       const named = cmd.includes('send-test-alarm.sh') ? flag(cmd, 'alarm', 'alarm-prefix') : flag(cmd, 'cycle', 'cycle-prefix');
-      expect([...named].sort(), id).toEqual([...(claimed.get(id) ?? [])].sort());
+      const rowsFor = [...(claimed.get(id) ?? [])];
+      // A step may name a family by its prefix, covering several table rows.
+      const covers = (n: string, row: string) => n === row
+        || (n.endsWith('*') && !row.includes('@') && row.startsWith(n.slice(0, -1)));
+      expect(rowsFor.filter((row) => ![...named].some((n) => covers(n, row))), `${id} proves none of these`).toEqual([]);
+      expect([...named].filter((n) => !rowsFor.some((row) => covers(n, row))), `${id} names these, which no row gives it`).toEqual([]);
     }
     // The us-west-2 raise is made in that region, and the mail read finds it there.
     expect(step.get('p94h')).toContain('--region us-west-2');
@@ -454,7 +459,7 @@ describe('a full staging run', () => {
   it('runs every step once, in order, to the end', () => {
     // Well clear of 14:00Z, before which the snapshot read is due within the hour.
     pinClock('16:00');
-    const r = sit(['--target', 'staging'], YES(10));
+    const r = sit(['--target', 'staging'], YES(7));
     // The fresh instance's first snapshot is due a day after the replacement
     // this run made, so the run defers that one read and ends pending on it.
     expect(r.status, r.out).toBe(3);
@@ -468,9 +473,6 @@ describe('a full staging run', () => {
     const digest = (n: number) => calls().map((c, i) => [c, i] as const).filter(([c]) => /table-digests/.test(c.call))[n][1];
     expect(digest(0)).toBeLessThan(firstCall(/deploy-migrate\.sh/));
     expect(firstCall(/deploy-migrate\.sh/)).toBeLessThan(digest(1));
-    const deployAfterRotation = calls().findIndex((c, i) => i > firstCall(/rotate-jwt-signing-key/) && /^scripts\/deploy-migrate\.sh/.test(c.call));
-    expect(firstCall(/provision-ssm-secret\.sh .*rotate/)).toBeGreaterThan(-1);
-    expect(firstCall(/provision-ssm-secret\.sh .*rotate/)).toBeLessThan(deployAfterRotation);
     expect(firstCall(/--state dark/)).toBeLessThan(firstCall(/--state armed/));
     // Staging always has administrators, and the first-admin claim grants only
     // while none exists, so staging provisions no claim token it could never
@@ -484,10 +486,10 @@ describe('a full staging run', () => {
   // answer or a link, or missing from one that needs it, or put in argv.
   it('gives the password on stdin to exactly the steps that take it', () => {
     pinClock('16:00');
-    sit(['--target', 'staging'], YES(9));
+    sit(['--target', 'staging'], YES(7));
     // Every form of bootstrap-host takes the password, the replacement included:
     // it reads the host's AWS access keys off the old instance to carry them over.
-    const takesIt = /^scripts\/(bootstrap-host\.sh --target staging( --status| --restore-database| --replace-instance)?$|(deploy-migrate|install-backup-timer|restore-db|restore-host|rotate-jwt-signing-key|incident-drill|verify-prelive-probes|step-amazon-linux|harden-sshd|verify-host-env|reclaim-host-disk|resync-host-clock|payments-pause|outbound-mail-pause|bulk-send-pause)\.sh )/;
+    const takesIt = /^scripts\/(bootstrap-host\.sh --target staging( --status| --restore-database| --replace-instance)?$|(deploy-migrate|install-backup-timer|restore-db|restore-host|incident-drill|verify-prelive-probes|step-amazon-linux|harden-sshd|verify-host-env|reclaim-host-disk|resync-host-clock|payments-pause|outbound-mail-pause|bulk-send-pause)\.sh )/;
     expect(calls().some((c) => /^scripts\/restore-host\.sh --target staging --delete-old$/.test(c.call))).toBe(true);
     expect(calls().length).toBeGreaterThan(10);
     // The drill stops and restarts the host, so it needs the password; a table
@@ -746,12 +748,7 @@ describe('the host rebuild drills', () => {
 
     writeRules([]);
     writeFileSync(stubLog, '');
-    const toWait = sit(['--target', 'production', '--from-step', 'p90a', '--to-step', 'p90o'], YES(3));
-    expect(toWait.status, toWait.out).toBe(0);
-    // The disaster-recovery drill waits for a backup taken after the cooldown
-    // to replicate; that wait is over once the cooldown is a day old.
-    writeFileSync(logReal, log().replace(/^\| [^|]+ \| [^|]+ \| production \| p90n2 \|/m, '| 2026-11-24T00:00:00Z | 2026-11-24T00:01:00Z | production | p90n2 |'));
-    const dark = sit(['--target', 'production', '--from-step', 'p90p', '--to-step', 'p90s'], YES(1));
+    const dark = sit(['--target', 'production', '--from-step', 'p90a', '--to-step', 'p90s']);
     const restore = at(/^scripts\/restore-host\.sh --target production$/);
     expect(restore).toBeGreaterThan(at(/arming\.sh --target production --switch email --status/));
     expect(restore).toBeGreaterThan(at(/terraform-apply-all\.sh --target production --check/));
@@ -766,8 +763,7 @@ describe('the host rebuild drills', () => {
     expect(stepCalls()[replace].line).toBe(PASSWORD);
     expect(at(/^scripts\/bootstrap-host\.sh --target production --restore-database$/)).toBeGreaterThan(replace);
     const result = (id: string) => rows().find((c) => c[3] === id)?.[5];
-    for (const id of ['p90m', 'p90n', 'p90o', 'p90p', 'p90q', 'p90r', 'p90s']) expect(result(id), id).toBe('ok');
-    expect(at(/restore-db\.sh --target production --drill --bucket footbag-production-db-snapshots-dr/)).toBeGreaterThan(-1);
+    for (const id of ['p90m', 'p90n', 'p90o', 'p90q', 'p90r', 'p90s']) expect(result(id), id).toBe('ok');
     expect(at(/^deploy_to_aws\.sh --target production --all-data/)).toBe(-1);
   });
 
@@ -829,22 +825,63 @@ describe('stopping', () => {
 
   // Defect caught: resuming at a blocked step reads as done.
   it('stays pending when resumed at a blocked step', () => {
-    const r = sit(['--target', 'production', '--from-step', 'p91', '--to-step', 'p91']);
+    const r = sit(['--target', 'production', '--from-step', 'p92', '--to-step', 'p92']);
     expect(r.status).toBe(3);
-    expect(r.out).toMatch(/VERDICT: PENDING: blocked p91/);
+    expect(r.out).toMatch(/VERDICT: PENDING: blocked p92/);
   });
 
   // Defect caught: a blocked step that ends the run, so every runnable step
   // after it waits on work nobody can do yet.
   it('carries on past a blocked step to the steps after it, and names every blocked one', () => {
-    const r = sit(['--target', 'production', '--from-step', 'p91', '--to-step', 'p95']);
+    const r = sit(['--target', 'production', '--from-step', 'p92', '--to-step', 'p95']);
     expect(r.status, r.out).toBe(3);
-    expect(r.out).toMatch(/VERDICT: PENDING: blocked p91 +\(exit 3\)/);
+    expect(r.out).toMatch(/VERDICT: PENDING: blocked p92 +\(exit 3\)/);
     expect(rows().map((c) => c[3])).toContain('p95');
     // The alarm proofs run rather than wait as a placeholder.
     for (const id of ['p94a', 'p94c', 'p94e', 'p94g', 'p94h', 'p94j']) {
       expect(rows().find((c) => c[3] === id)?.[5], id).toBe('ok');
     }
+  });
+
+  describe('the migration cases', () => {
+    const run = ['--target', 'production', '--from-step', 'p91a', '--to-step', 'p91e'];
+    const stagingFile = () => join(dir, 'home', 'AWS', 'AWS_OPERATOR.txt');
+
+    // Defect caught: production's password sent to staging's host or staging's
+    // to production's, or production migrated before staging met every case.
+    it('sends each host its own password, staging before production', () => {
+      writeFileSync(stagingFile(), 'fixture-staging-password\nnot the password\n', { mode: 0o600 });
+      const r = sit(run);
+      expect(r.status, r.out).toBe(0);
+      expect(stepCalls().map((c) => [c.call, c.tty ? 'tty' : c.line])).toEqual([
+        ['scripts/copy-production-db.sh --target production --to-staging', PASSWORD],
+        ['scripts/restore-db.sh --target staging --production-copy', 'fixture-staging-password'],
+        ['scripts/migration-case-matrix.sh --target staging', 'fixture-staging-password'],
+        ['deploy_to_aws.sh --target staging --from-csv -m', 'tty'],
+        ['scripts/migration-case-matrix.sh --target production', PASSWORD],
+        ['scripts/load-check.sh --target production', PASSWORD],
+      ]);
+      expect(r.out).not.toContain('fixture-staging-password');
+    });
+
+    // Defect caught: a staging password file others can read used anyway, or a
+    // missing one replaced by production's password.
+    it.each([['readable by others', 0o644], ['missing', 0]])('stops at the staging step when staging\'s password file is %s', (_, mode) => {
+      if (mode) chmodSync(stagingFile(), mode);
+      else rmSync(stagingFile());
+      const r = sit(run);
+      expect(r.status, r.out).toBe(1);
+      expect(r.out).toMatch(/VERDICT: STOPPED AT p91b/);
+      expect(stepCalls().map((c) => c.call)).toEqual(['scripts/copy-production-db.sh --target production --to-staging']);
+    });
+
+    // Defect caught: production migrated though the cases failed on staging.
+    it('keeps the cases off production until they have passed on staging', () => {
+      const r = sit(['--target', 'production', '--from-step', 'p91', '--to-step', 'p91']);
+      expect(r.status, r.out).toBe(3);
+      expect(rows().at(-1)!.slice(3, 6)).toEqual(['p91', expect.any(String), 'skipped (needs p91c)']);
+      expect(stepCalls()).toEqual([]);
+    });
   });
 
   // Defect caught: the staging restore's account-wide alarms judged by a person
@@ -903,10 +940,10 @@ describe('stopping', () => {
   // question the operator has not read, so the steps after it run on an
   // attestation nobody gave, and the "no" typed at the question is never read.
   it('does not take a yes typed before the question as its answer', () => {
-    const r = sit(['--target', 'staging', '--from-step', 's07a', '--to-step', 's07b'], ['no'], { typeAhead: 'yes\n' });
+    const r = sit(['--target', 'staging', '--from-step', 's05a', '--to-step', 's05b'], ['no'], { typeAhead: 'yes\n' });
     expect(r.status, r.out).toBe(1);
-    expect(r.out).toMatch(/VERDICT: STOPPED AT s07a/);
-    expect(firstCall(/rotate-jwt-signing-key/)).toBe(-1);
+    expect(r.out).toMatch(/VERDICT: STOPPED AT s05a/);
+    expect(firstCall(/table-digests/)).toBe(-1);
   });
 
   // Defect caught: a restore from some other host's snapshot (production's, or
@@ -1250,11 +1287,11 @@ describe('derived values', () => {
   });
 
   // Defect caught: a probe table left on staging, or brought back by the
-  // restore, surviving into the deploy after the secret rotation, which then
-  // refuses on schema drift. That deploy is a
-  // migration deploy that removes the probe table s05c's run created, read
-  // from this run or, on a resume, from s05c's recorded row.
-  it('removes the probe table of the recorded durability run in the deploy after the rotation', async () => {
+  // restore, surviving into the next ordinary deploy, which then refuses on
+  // schema drift. The cleanup is a migration deploy that removes the probe
+  // table s05c's run created, read from this run or, on a resume, from s05c's
+  // recorded row.
+  it('removes the probe table of the recorded durability run', async () => {
     writeFileSync(logReal, LOG_HEAD + [
       '', '## 9. Production-readiness sitting', '', 'One row per step.', '',
       '| Started (UTC) | Finished (UTC) | Target | Step | Command | Result | Notes |', '|---|---|---|---|---|---|---|',
@@ -1273,7 +1310,7 @@ describe('derived values', () => {
 
   it('removes the probe table of the durability run in the same run', async () => {
     const kept = keepMigrations();
-    const r = sit(['--target', 'staging', '--from-step', 's05b', '--to-step', 's07d'], YES(3));
+    const r = sit(['--target', 'staging', '--from-step', 's05b', '--to-step', 's07d'], YES(1));
     expect(r.status, r.out).toBe(0);
     const [probe, cleanup] = kept();
     const stamp = probe.match(/sitting_durability_(\d{14})/)![1];
@@ -1288,7 +1325,7 @@ describe('derived values', () => {
     }
   });
 
-  it('stops the deploy after the rotation when no durability run is recorded', () => {
+  it('stops the cleanup deploy when no durability run is recorded', () => {
     const r = sit(['--target', 'staging', '--from-step', 's07d', '--to-step', 's07d']);
     expect(r.status).toBe(1);
     expect(r.out).toMatch(/step s05c has no ok row/);
@@ -1343,16 +1380,16 @@ describe('the restore fallback and the archive edge wait', () => {
     expect(r.out).toMatch(/and its fallback exit 2/);
   });
 
-  // Defect caught: a live endpoint missing events left for the operator to
+  // Defect caught: an endpoint missing events left for the operator to
   // repair by hand, or a repaired endpoint recorded as still short.
-  it('offers the endpoint repair when the live endpoint check fails, and records it', () => {
+  it('offers the endpoint repair when the endpoint check fails, and records it', () => {
     writeRules([
-      { match: 'scripts/create-stripe-endpoint.sh --target production --mode live --verify', codes: [1] },
-      { match: 'scripts/create-stripe-endpoint.sh --target production --mode live --verify --repair', codes: [0] },
+      { match: 'scripts/create-stripe-endpoint.sh --target production --mode test --verify', codes: [1] },
+      { match: 'scripts/create-stripe-endpoint.sh --target production --mode test --verify --repair', codes: [0] },
     ]);
-    const r = sit(['--target', 'production', '--from-step', 'p19b', '--to-step', 'p19b'], []);
+    const r = sit(['--target', 'production', '--from-step', 'p21a', '--to-step', 'p21a'], []);
     expect(r.status, r.out).toBe(0);
-    expect(firstCall(/--verify --repair$/)).toBeGreaterThan(firstCall(/--mode live --verify$/));
+    expect(firstCall(/--verify --repair$/)).toBeGreaterThan(firstCall(/--mode test --verify$/));
     const row = rows().at(-1)!;
     expect(row[5]).toBe('ok');
     expect(row[6]).toMatch(/finished by --repair/);
@@ -1901,7 +1938,7 @@ describe('passes 2 and 3', () => {
   });
 
   describe('the fresh-instance proof, read from the log', () => {
-    const DRILL = ['p90m', 'p90n', 'p90o', 'p90p', 'p90q', 'p90q1', 'p90q2', 'p90q3', 'p90r', 'p90s', 'p90t'];
+    const DRILL = ['p90m', 'p90n', 'p90o', 'p90q', 'p90q1', 'p90q2', 'p90q3', 'p90r', 'p90s', 'p90t'];
     const head = '| Started (UTC) | Finished (UTC) | Target | Step | Command | Result | Notes |\n|---|---|---|---|---|---|---|\n';
     const row = (id: string, at: string, result = 'ok') => `| ${at} | ${at} | production | ${id} | x | ${result} |  |\n`;
     // The certificate issued on the 10th; the pass-1 drill rows as given.
@@ -2011,15 +2048,26 @@ describe('the production steps around email, the zero-logins gate and the archiv
     writeFileSync(logReal, LOG_HEAD + [
       '', '## 9. Production-readiness sitting', '', 'One row per step.', '',
       '| Started (UTC) | Finished (UTC) | Target | Step | Command | Result | Notes |', '|---|---|---|---|---|---|---|',
-      '| 2026-11-10T10:00:00Z | 2026-11-10T10:01:00Z | production | p13c | scripts/send-test-alarm.sh --target production | ok |  |',
-      '| 2026-11-10T10:02:00Z | 2026-11-10T10:03:00Z | production | p13e | scripts/send-test-alarm.sh --target production | ok |  |',
+      '| 2026-11-10T10:00:00Z | 2026-11-10T10:01:00Z | production | p94g | scripts/send-test-alarm.sh --target production | ok |  |',
+      '| 2026-11-10T10:02:00Z | 2026-11-10T10:03:00Z | production | p94h | scripts/send-test-alarm.sh --target production | ok |  |',
       '',
     ].join('\n'));
-    const r = sit(['--target', 'production', '--from-step', 'p13f', '--to-step', 'p13f']);
+    const r = sit(['--target', 'production', '--from-step', 'p94i', '--to-step', 'p94i']);
     expect(r.status, r.out).toBe(0);
     const proof = stepCalls().map((c) => c.call);
     expect(proof).toHaveLength(1);
-    expect(proof[0]).toMatch(/^scripts\/verify-alarm-mail\.sh --target production --since 2026-11-10T10:00:00Z --cycle footbag-production-snapshots-hourly-replication-stopped@us-west-2 /);
+    expect(proof[0]).toMatch(/^scripts\/verify-alarm-mail\.sh --target production --since 2026-11-10T10:00:00Z --cycle /);
+  });
+
+  // Defect caught: an alarm raised whose mail nothing then checks, or a mail
+  // waited for from an alarm nothing raised.
+  it('checks the mail of exactly the alarms the two raise steps raise', () => {
+    const words = (id: string) => dry().match(new RegExp(`^ {2}${id} +(.*)$`, 'm'))![1]!.split(' ');
+    const named = (id: string, flag: string, region = '') =>
+      words(id).flatMap((w, i, all) => (all[i - 1] === flag ? [w + region] : []));
+    expect(named('p94i', '--cycle').sort()).toEqual([...named('p94g', '--alarm'), ...named('p94h', '--alarm', '@us-west-2')].sort());
+    expect(named('p94i', '--cycle-prefix').sort()).toEqual(named('p94g', '--alarm-prefix').sort());
+    expect(named('p94g', '--alarm-prefix')).toContain('footbag-production-container-');
   });
 
   // Defect caught: the unexplained-alarm read judging against runs other than
@@ -2148,16 +2196,13 @@ describe('the production steps around email, the zero-logins gate and the archiv
     expect(cmd('p13m1')).toBe(cmd('p13m'));
   });
 
-  // Defect caught: a range handed to the operator as one command that signs
-  // everyone out half way, or that stands on a step outside it.
-  it.each([['p11a1', 'p15d'], ['p18b', 'p20b']])('keeps the rotation drills out of the range %s to %s', (from, to) => {
-    const ids = order(dry());
-    const range = ids.slice(ids.indexOf(from), ids.indexOf(to) + 1);
-    expect(range.length).toBeGreaterThan(5);
-    const cmds = dry().split('\n').filter((l) => range.includes(l.trim().split(' ')[0]!));
-    expect(cmds.filter((l) => /rotate-jwt|session_secret rotate|rotate-webhook-secret/.test(l))).toEqual([]);
-    expect(ids.indexOf('p12a')).toBe(ids.indexOf('p20b') + 1);
-    expect(ids.indexOf('p90a')).toBe(ids.indexOf('p12e') + 1);
+  // Defect caught: a sitting that replaces a login key, signing everyone out
+  // half way, when a login key is replaced only for cause.
+  it.each([['staging', '1'], ['production', '1'], ['production', '2'], ['production', '3']])('replaces no login key on %s in pass %s', (target, pass) => {
+    const r = spawnSync('bash', [SCRIPT, '--target', target, '--pass', pass, '--dry-run'], { encoding: 'utf-8', ...SPAWN_GUARD });
+    expect(r.status, r.stderr).toBe(0);
+    expect([...r.stdout.matchAll(/^ {2}[ps]\d\S* /gm)].length).toBeGreaterThan(5);
+    expect(r.stdout.split('\n').filter((l) => /rotate-jwt|session_secret rotate/.test(l))).toEqual([]);
   });
 
   it('leaves the gate alone when the gate was never turned on', () => {
@@ -2282,7 +2327,7 @@ describe('the production steps around email, the zero-logins gate and the archiv
     const reads: Record<string, string[]> = {
       '1': ['p10a', 'p13q', 'p18e', 'p21c1', 'p21f', 'p21g', 'p21j', 'p21k', 'p21l', 'p21m', 'p21n', 'p93a', 'p93b',
         'p21s1', 'p21u', 'p21w', 'p21z', 'p21f2', 'p93b2', 'p22b', 'p22b1', 'p22c'],
-      '2': ['p2-7d', 'p2-8b', 'p2-9a', 'p2-9d'],
+      '2': ['p2-7d', 'p2-9a', 'p2-9d'],
       '3': ['p3-1', 'p3-1a', 'p3-3a', 'p3-4c', 'p3-4d', 'p3-4e', 'p3-4j'],
     };
     for (const [pass, ids] of Object.entries(reads)) {
@@ -2437,7 +2482,7 @@ describe('the production steps around email, the zero-logins gate and the archiv
       // An act rides only on a read, and every such read carries one.
       expect(f.length === 7, row).toBe(kind === 'read+act');
       if (kind === 'read+act') expect(act, row).toMatch(/\S.{40,}/);
-      expect(stdin, row).toMatch(/^(cred|tty|-)$/);
+      expect(stdin, row).toMatch(/^(cred|scred|tty|-)$/);
       if (kind === 'record') {
         // A log check names the step it follows and the steps of the pass it reads.
         expect(proof, row).toMatch(/^since=[a-z0-9-]+$/);
@@ -2488,21 +2533,16 @@ describe('the production steps around email, the zero-logins gate and the archiv
     expect(r.status).toBe(bad ? 1 : 0);
   });
 
-  // Defect caught: a session-secret replacement run through store, which never
-  // replaces a set value, so the drill's rotation silently stops happening; and
-  // the URL-screening key read passing whatever it finds, since its status
-  // exits 0 even on a placeholder.
-  it('rotates the session secret by name and proves each URL-screening key set', () => {
+  // Defect caught: the URL-screening key read passing whatever it finds, since
+  // its status exits 0 even on a placeholder.
+  it('proves each URL-screening key set', () => {
     const steps = readFileSync(SCRIPT, 'utf-8');
     for (const [id, row] of [
-      ['s07c', "'s07c|once|tty|log|scripts/provision-ssm-secret.sh --target staging --secret session_secret rotate'"],
-      ['p12c', "'p12c|once|tty|log|scripts/provision-ssm-secret.sh --target production --secret session_secret rotate'"],
       ['p18b', "'p18b|read|tty|stdout=^    key:      set \\(|scripts/provision-url-screening-key.sh --target staging status'"],
       ['p18c', "'p18c|read|tty|stdout=^    key:      set \\(|scripts/provision-url-screening-key.sh --target production status'"],
     ] as const) {
       expect(steps, id).toContain(row);
     }
-    expect(steps).not.toMatch(/session_secret store'/);
   });
 
   // Defect caught: section 1's reads attested by a question and never run.
@@ -2824,14 +2864,14 @@ describe('the run lock, the mute on any exit, and lapsed rows', () => {
     git('add', '-A');
     git('-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', 'libraries');
     const p02a = ['--target', 'production', '--from-step', 'p02a', '--to-step', 'p02a'];
-    const p12d = ['--target', 'production', '--from-step', 'p12d', '--to-step', 'p12d'];
+    const p21c = ['--target', 'production', '--from-step', 'p21c', '--to-step', 'p21c'];
     sit(p02a);
-    sit(p12d);
+    sit(p21c);
     append('scripts/lib/unused.sh', 'a library nothing uses changed');
     expect(sit([...p02a, '--status']).out).toMatch(/p02a +RECORDED ok/);
-    expect(sit([...p12d, '--status']).out).toMatch(/p12d +RECORDED ok/);
+    expect(sit([...p21c, '--status']).out).toMatch(/p21c +RECORDED ok/);
     append('scripts/internal/host-tool-versions-remote.sh', 'the shipped half changed');
-    expect(sit([...p12d, '--status']).out).toMatch(/p12d +LAPSED \(what it runs changed since/);
+    expect(sit([...p21c, '--status']).out).toMatch(/p21c +LAPSED \(what it runs changed since/);
     expect(sit([...p02a, '--status']).out).toMatch(/p02a +RECORDED ok/);
     append('scripts/lib/nested.sh', 'a library the used one sources changed');
     expect(sit([...p02a, '--status']).out).toMatch(/p02a +LAPSED \(what it runs changed since/);
@@ -2925,7 +2965,7 @@ describe('the run lock, the mute on any exit, and lapsed rows', () => {
   it('judges every restore drill on its members and its newest audit row', () => {
     const text = readFileSync(SCRIPT, 'utf-8');
     const drills = [...text.matchAll(/^ {2}'([ps][0-9][^|']*)\|[^']*restore-db\.sh --target \w+ --drill[^']*'$/gm)];
-    expect(drills.map((m) => m[1])).toEqual(['s11g', 's11m', 'p08a', 'p08b', 'p90j', 'p90p', 'p3-5a', 'p3-5b']);
+    expect(drills.map((m) => m[1])).toEqual(['s11g', 's11m', 'p08a', 'p08b', 'p90j', 'p3-5a', 'p3-5b']);
     for (const m of drills) {
       expect(m[0], m[1]).toMatch(/\|(after=\S+ && )?stdout=\^  Members: \+\[1-9\]/);
       expect(m[0], m[1]).toMatch(/Newest audit: \+\[0-9\]\{4\}-/);
@@ -3064,27 +3104,36 @@ describe('the fresh instance\'s first snapshot, and the alarm subscriptions befo
     });
   });
 
+  /** A pass-3 log in which the first administrator's claim (p3-4c) finished `minutesAgo` ago, after the rebuild. */
+  const claimedAgo = (minutesAgo: number): void => {
+    const at = iso(Date.now() - minutesAgo * 60_000);
+    const before = iso(Date.now() - (minutesAgo + 60) * 60_000);
+    writeFileSync(logReal, `${LOG_HEAD}\n## 11. Production-readiness sitting, pass 3\n\n| Started (UTC) | Finished (UTC) | Target | Step | Command | Result | Notes |\n|---|---|---|---|---|---|---|\n`
+      + `| ${before} | ${before} | production | p3-3b | x | ok |  |\n| ${at} | ${at} | production | p3-4c | x | ok |  |\n`);
+  };
+
   // Defect caught: the disaster-recovery drill run before a backup holding the
-  // cooldown's audit row can have replicated, so it reads an older copy.
+  // claim's audit row can have replicated, so it reads an older copy.
   it('holds a read that waits and matches output until its wait is over', () => {
-    finishedAgo('production', 'p90n2', 10);
-    const r = sit(['--target', 'production', '--from-step', 'p90p', '--to-step', 'p90p'], [], { wrap: 'timeout --preserve-status -s INT 3', env: { SITTING_POLL_SECS: '30' } });
-    expect(r.out).toMatch(/p90p runs no sooner than \d{2}:\d{2}:\d{2}Z \(25 minutes after p90n2\)/);
+    claimedAgo(10);
+    const r = sit(['--target', 'production', '--pass', '3', '--from-step', 'p3-5b', '--to-step', 'p3-5b'], [], { wrap: 'timeout --preserve-status -s INT 3', env: { SITTING_POLL_SECS: '30' } });
+    expect(r.out).toMatch(/p3-5b runs no sooner than \d{2}:\d{2}:\d{2}Z \(25 minutes after p3-4c\)/);
     expect(firstCall(/restore-db\.sh/)).toBe(-1);
   });
 
   // Defect caught: a wait in front of a stdout proof that drops the proof, so
   // a drill printing no members, or none of the named audit row, passes.
   it('judges a read that has waited by the stdout proof after the wait', () => {
-    finishedAgo('production', 'p90n2', 26);
-    const passed = sit(['--target', 'production', '--from-step', 'p90p', '--to-step', 'p90p']);
+    const read = ['--target', 'production', '--pass', '3', '--from-step', 'p3-5b', '--to-step', 'p3-5b'];
+    claimedAgo(26);
+    const passed = sit(read);
     expect(passed.status, passed.out).toBe(0);
-    expect(firstCall(/^scripts\/restore-db\.sh --target production --drill --bucket footbag-production-db-snapshots-dr --audit-action auth\.login_rate_limited --audit-since \d{4}-\d{2}-\d{2}T/)).toBeGreaterThan(-1);
-    finishedAgo('production', 'p90n2', 26);
+    expect(firstCall(/^scripts\/restore-db\.sh --target production --drill --bucket footbag-production-db-snapshots-dr --audit-action admin\.bootstrap_grant --audit-since \d{4}-\d{2}-\d{2}T/)).toBeGreaterThan(-1);
+    claimedAgo(26);
     writeRules([{ match: 'scripts/restore-db.sh * --drill*', stdout: '  RESTORE DRILL PASSED on host\\n  Members:       0\\n  Newest audit:  2026-11-24T10:00:00.000Z' }]);
-    const failed = sit(['--target', 'production', '--from-step', 'p90p', '--to-step', 'p90p']);
+    const failed = sit(read);
     expect(failed.status, failed.out).toBe(1);
-    expect(rows().find((c) => c[3] === 'p90p')?.[5]).toMatch(/^failed \(its output did not match \^  Members/);
+    expect(rows().find((c) => c[3] === 'p3-5b')?.[5]).toMatch(/^failed \(its output did not match \^  Members/);
   });
 
   it('runs the read once it is due', () => {
@@ -3099,7 +3148,7 @@ describe('the fresh instance\'s first snapshot, and the alarm subscriptions befo
   // receives mail, failing that read.
   it('reads the production alarm subscriptions before the drills, passing when they are confirmed by a click', () => {
     const out = dry('production');
-    expect(ids(out)[ids(out).indexOf('p13c') - 1]).toBe('p13b');
+    expect(ids(out)[ids(out).indexOf('p13d') - 1]).toBe('p13b');
     expect(out).toMatch(/^ {2}p13b +read\+mail +scripts\/reconfirm-alarm-subscriptions\.sh --target production --status$/m);
     writeRules([{ match: 'scripts/reconfirm-alarm-subscriptions.sh --target production --status', codes: [4] }]);
     const clicked = sit(['--target', 'production', '--from-step', 'p13b', '--to-step', 'p13b']);
@@ -3253,10 +3302,10 @@ describe('the staging apply, deploy and gate steps, and the staging groups', () 
   const dryArgs = (...args: string[]) => spawnSync('bash', [SCRIPT, '--target', 'staging', ...args, '--dry-run'], { encoding: 'utf-8', ...SPAWN_GUARD });
   const ids = (out: string) => [...out.matchAll(/^ {2}(s\d+[a-z]?\d*) /gm)].map((m) => m[1]);
   // The drills sitting, written out by hand: every step that takes staging
-  // down or acts on a session.
-  const DRILLS = ['s05a', 's05b', 's05c', 's05d', 's05e', 's06', 's07a', 's07b', 's07c', 's07d', 's07e', 's10a',
-    's11a', 's11b', 's11c', 's11d', 's11e', 's11f', 's11g', 's11h', 's11i', 's11j', 's11k', 's11k1', 's11l', 's11m', 's11n',
-    's11o', 's11p', 's11q', 's11q1', 's11r', 's11s', 's11t', 's11u', 's11v', 's11w', 's13a', 's13b', 's13c', 's13d', 's13k', 's13l', 's13m', 's13n', 's13o',
+  // down.
+  const DRILLS = ['s05a', 's05b', 's05c', 's05d', 's05e', 's06', 's07d', 's10a',
+    's11a', 's11b', 's11b1', 's11c', 's11d', 's11e', 's11g', 's11h', 's11i', 's11j', 's11k', 's11k1', 's11l', 's11m', 's11n',
+    's11o', 's11p', 's11q', 's11r', 's11s', 's11t', 's11u', 's11v', 's11w', 's13a', 's13b', 's13c', 's13d', 's13k', 's13l', 's13m', 's13n', 's13o',
     's13p', 's13q', 's13r', 's13s', 's13t', 's13u', 's13v'];
 
   // Defect caught: GuardDuty enabled before the trees it stands on are
@@ -3370,7 +3419,7 @@ describe('the staging apply, deploy and gate steps, and the staging groups', () 
     const r = sit(['--target', 'staging', '--group', 'proofs'], YES(1));
     expect(r.status, r.out).toBe(0);
     expect(rows().map((c) => c[3])).toEqual(ids(dryArgs('--group', 'proofs').stdout));
-    expect(firstCall(/restore-host|restore-db|incident-drill|deploy-migrate|rotate-jwt-signing-key|--replace-instance|--restore-database/)).toBe(-1);
+    expect(firstCall(/restore-host|restore-db|incident-drill|deploy-migrate|--replace-instance|--restore-database/)).toBe(-1);
     expect(r.out).toMatch(/the staging steps outside the proofs group: not run \(--group\)/);
   });
 

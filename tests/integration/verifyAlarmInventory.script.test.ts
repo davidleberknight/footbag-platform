@@ -186,7 +186,7 @@ describe('the lists compared', () => {
     // claim one alarm, leaving which step proves it ambiguous.
     const table = join(st, 'proofs.tsv');
     const real = readFileSync(join(process.cwd(), 'scripts/lib/alarm-proofs.tsv'), 'utf-8');
-    writeFileSync(table, `${real}footbag-production-container-unhealthy-*\tus-east-1\tnotified\tp13e p13f\ta second row\n`);
+    writeFileSync(table, `${real}footbag-production-container-unhealthy-*\tus-east-1\tnotified\tp94g p94i\ta second row\n`);
     const res = run(['--target', 'production'], { EAST: ALL_OK_EAST, VERIFY_ALARM_INVENTORY_TABLE: table });
     expect(res.status).toBe(1);
     expect(res.out).toMatch(new RegExp(`${WEB} has 2 rows in the proof table, not one`));
