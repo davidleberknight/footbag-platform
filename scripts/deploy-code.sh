@@ -81,6 +81,10 @@ Skip post-deploy direct-IP smoke check (staging only; production refuses it):
 --first-install --target <env> (passed by scripts/bootstrap-host.sh only): onto a host with no
 database and no running service, promote the release, load the images and
 install the unit without starting or enabling it, for the restore that follows.
+
+--accept-older-release (through deploy_to_aws.sh -k --accept-older-release): ship a
+release older than production's database, lacking a contraction migration it has
+had, as an emergency rollback does. Refused by the host without it.
 EOF
 }
 
@@ -100,11 +104,23 @@ EOF
 # It names its host with --target, as every operator command does, because its
 # caller is not one of the deploy entry points that hand the environment over in
 # DEPLOY_TARGET; a DEPLOY_TARGET naming anything else is refused.
+#
+# --accept-older-release declares a release older than production's database, one
+# lacking a contraction migration the database has had, as an emergency rollback
+# does. The host refuses such a release without it.
 FIRST_INSTALL=0
 FIRST_INSTALL_TARGET=""
+ACCEPT_OLDER_RELEASE=0
 if [[ $# -gt 0 ]]; then
   case "$1" in
     --help|-h) usage; exit 0 ;;
+    --accept-older-release)
+      if [[ $# -ne 1 ]]; then
+        cr_error "--accept-older-release takes no other argument."
+        exit 2
+      fi
+      ACCEPT_OLDER_RELEASE=1
+      ;;
     --first-install)
       FIRST_INSTALL=1
       shift
@@ -162,6 +178,9 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 # then reported a smoke failure that was really a missing file.
 cd "$REPO_ROOT"
 REMOTE_HALF="${SCRIPT_DIR}/internal/deploy-code-remote.sh"
+# Travels ahead of the remote half on the same stream and defines the host-wide
+# lock that keeps one database operation at a time on the host.
+LOCK_LIB="${SCRIPT_DIR}/lib/host-db-lock-remote.sh"
 # Travels ahead of the remote half on the same stream and defines the function
 # that deletes set-aside database copies once they are more than seven days old.
 PRUNE_LIB="${SCRIPT_DIR}/internal/prune-db-copies.sh"
@@ -291,6 +310,16 @@ if [[ "$REMOTE" == "footbag-production" ]]; then
   production_staging_first_reminder
 fi
 
+# Every migration this checkout's branches have committed, and which were
+# contractions, for the host to judge a release older than its ledger.
+# Production only, and refused when git cannot read it: an empty history would
+# make every migration the release lacks unknown, never safe.
+MIGRATION_HISTORY=""
+if [[ "$REMOTE" == "footbag-production" ]]; then
+  MIGRATION_HISTORY="$(release_migration_history "$REPO_ROOT")" \
+    || cr_die "could not read the migration history from git in ${REPO_ROOT}; the host needs it to judge a release older than its database."
+fi
+
 # shellcheck source=lib/image-transfer.sh
 source "${REPO_ROOT}/scripts/lib/image-transfer.sh"
 # shellcheck source=lib/host-pin-preflight.sh
@@ -380,6 +409,7 @@ infra_sync_require "$REPO_ROOT" "$FOOTBAG_ENV" || exit 1
 [[ -r "$PRUNE_LIB" ]] || cr_die "missing pruning helper: $PRUNE_LIB"
 [[ -r "$REMOTE_REPORT_LIB" ]] || cr_die "missing remote-half report library: $REMOTE_REPORT_LIB"
 [[ -r "$READINESS_LIB" ]] || cr_die "missing readiness library: $READINESS_LIB"
+[[ -r "$LOCK_LIB" ]] || cr_die "missing host lock library: $LOCK_LIB"
 command -v docker >/dev/null || cr_die "docker required locally for image build"
 
 HOST_IP=$(ssh -G "$REMOTE" | awk '/^hostname / {print $2}')
@@ -736,9 +766,14 @@ send_remote_half() {
   printf 'MIGRATION_NAME=%q\n'              "${MIGRATION_NAME:-}"
   printf 'MIGRATION_CHECKSUM=%q\n'          "${MIGRATION_CHECKSUM:-}"
   printf 'MIGRATION_ONE_OFF=%q\n'           "$MIGRATION_ONE_OFF"
+  # Only scripts/deploy-migrate.sh sets it, from its --skip-rehearsal flag, and
+  # only a migrating deploy carries it.
+  [[ -n "${MIGRATION_SQL:-}" ]] && printf 'SKIP_REHEARSAL_REASON=%q\n' "${SKIP_REHEARSAL_REASON:-}"
   printf 'CUTOVER_GUARD_SUBJECT=%q\n'       "$( [[ "$MIGRATION_ONE_OFF" == "1" ]] && echo one-off )"
   printf 'DEPLOY_ACTOR=%q\n'                "$DEPLOY_ACTOR"
   printf 'RELEASE_MIGRATIONS=%q\n'          "$RELEASE_MIGRATIONS"
+  printf 'MIGRATION_HISTORY=%q\n'           "$MIGRATION_HISTORY"
+  printf 'ACCEPT_OLDER_RELEASE=%q\n'        "$ACCEPT_OLDER_RELEASE"
   printf 'FIRST_INSTALL=%q\n'               "$FIRST_INSTALL"
   printf 'REBOOT_FOLLOWS=%q\n'              "${FOOTBAG_BOOTSTRAP_REBOOT_FOLLOWS:-0}"
   printf 'EXPECTED_SQLITE_VERSION=%q\n'     "$PIN_SQLITE_VERSION"
@@ -749,7 +784,7 @@ send_remote_half() {
   # data and functions and run nothing, so the remote half can call them: the
   # report functions throughout, the pruner once the new release reports ready,
   # the catalogue's sync where the parameters land.
-  cat "$REMOTE_REPORT_LIB" "$ONE_OFF_GUARD" "$PRUNE_LIB" "$DNF_PARSER_LIB" "$HOST_TOOL_VERSIONS_LIB" "$HOST_VALUES_LIB" "$RELEASE_LEDGER_LIB" "$MIGRATION_PREFLIGHT_LIB" "$READINESS_LIB" "$REMOTE_HALF"
+  cat "$REMOTE_REPORT_LIB" "$ONE_OFF_GUARD" "$LOCK_LIB" "$PRUNE_LIB" "$DNF_PARSER_LIB" "$HOST_TOOL_VERSIONS_LIB" "$HOST_VALUES_LIB" "$RELEASE_LEDGER_LIB" "$MIGRATION_PREFLIGHT_LIB" "$READINESS_LIB" "$REMOTE_HALF"
 } | ssh "${SSH_OPTS[@]}" "$REMOTE" 'sudo -k -S -p "" bash' | cr_keep_marked "$HALF_MARKS"
 }
 # From here the host can be changed, so the verdict can no longer say that
@@ -764,6 +799,25 @@ if grep -q -e '^---FOOTBAG-MIGRATION--- APPLIED' -- "$HALF_MARKS"; then
 elif grep -q -e '^---FOOTBAG-MIGRATION--- SKIPPED' -- "$HALF_MARKS"; then
   cr_fact migration-skipped
 fi
+# Whether the migration was rehearsed on a copy of production, or skipped as
+# declared, named in the closing report.
+rehearsal_line="$(grep -e '^---FOOTBAG-MIGRATION--- REHEARS' -- "$HALF_MARKS" | tail -n 1)" || [[ $? == 1 ]]
+case "$rehearsal_line" in
+  "---FOOTBAG-MIGRATION--- REHEARSAL-SKIPPED "*)
+    cr_proved "the migration ran without a rehearsal on staging, as declared: ${rehearsal_line#---FOOTBAG-MIGRATION--- REHEARSAL-SKIPPED }" ;;
+  "---FOOTBAG-MIGRATION--- REHEARSED "*)
+    cr_proved "the migration was rehearsed on staging on a copy of production (copy, applied: ${rehearsal_line#---FOOTBAG-MIGRATION--- REHEARSED })" ;;
+esac
+# A release older than the database, shipped as declared, named in the closing
+# report with the migrations it lacks.
+older_line="$(grep -e '^---FOOTBAG-RELEASE--- OLDER ' -- "$HALF_MARKS" | tail -n 1)" || [[ $? == 1 ]]
+[[ -n "$older_line" ]] \
+  && cr_proved "a release older than the database was shipped as declared (--accept-older-release); the database has had: ${older_line#---FOOTBAG-RELEASE--- OLDER }"
+# Where the way back from the migration is kept, named in the closing report so
+# the operator has it without reading the stream.
+pinned_line="$(grep -e '^---FOOTBAG-MIGRATION--- PINNED ' -- "$HALF_MARKS" | tail -n 1)" || [[ $? == 1 ]]
+[[ -n "$pinned_line" ]] \
+  && cr_proved "the database before the migration is pinned off the host at ${pinned_line#---FOOTBAG-MIGRATION--- PINNED }, kept thirty days (the host half read it back)"
 
 # Nothing is serving yet, so there is nothing to smoke-check and the env file is
 # not yet the one a running site reads; the code deploy that follows the restore

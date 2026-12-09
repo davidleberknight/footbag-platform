@@ -36,7 +36,7 @@ import {
   insertResultEntry, insertResultParticipant, insertResultsUpload,
   insertFreestyleEvAdjudication, insertFreestyleTrick, insertFreestyleTrickAlias, insertFreestyleTrickModifier,
   insertHistoricalPerson, insertLegacyMember, insertMediaItem, insertMediaJob, insertMember,
-  insertMemberClubAffiliation, insertMemberGallery, insertPayment,
+  insertMemberClubAffiliation, insertMemberGallery, insertNewsItem, insertPayment,
   insertRecurringDonationSubscription, insertRegistration, insertRegistrationDisciplineSelection,
   insertSystemJobRun, insertTag, insertWorkQueueItem,
 } from '../fixtures/factories';
@@ -106,6 +106,7 @@ test.beforeAll(() => {
   insertRegistrationDisciplineSelection(db, REACH_ROWS.correctionsRegistrationId, correctionsDoubles, { partner_member_id: member });
   insertMemberGallery(db, { id: REACH_ROWS.memberGalleryId, owner_member_id: member, created_by: member, name: 'Rendered Style Gallery', description: '', is_default: 0 });
   insertMediaItem(db, { id: REACH_ROWS.memberMediaId, uploader_member_id: member, caption: 'Rendered style upload' });
+  insertNewsItem(db, { id: REACH_ROWS.memberPostId, news_type: 'blog_post', title: 'Rendered Style Blog Post', author_member_id: 'member_persona_admin_t2' });
   insertPayment(db, { id: REACH_ROWS.paymentId, member_id: member, status: 'succeeded', stripe_checkout_session_id: REACH_ROWS.checkoutSessionId });
   insertRecurringDonationSubscription(db, { member_id: member, stripe_subscription_id: REACH_ROWS.recurringSubscriptionId, status: 'active', amount_cents: 2500 });
   insertCuratorVideo(db, { uploaderMemberId: 'crawl-fh-system', sourceFilename: 'rendered-style.mp4', slotTag: '#rendered_style_demo', mediaId: REACH_ROWS.curatorMediaId });

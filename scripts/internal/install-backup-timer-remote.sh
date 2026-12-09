@@ -41,6 +41,8 @@ set -euo pipefail
 
 : "${UNIT_SERVICE_B64:?remote half requires UNIT_SERVICE_B64}"
 : "${UNIT_TIMER_B64:?remote half requires UNIT_TIMER_B64}"
+: "${RESTORE_TEST_SERVICE_B64:?remote half requires RESTORE_TEST_SERVICE_B64}"
+: "${RESTORE_TEST_TIMER_B64:?remote half requires RESTORE_TEST_TIMER_B64}"
 
 umask 077
 tmpdir="$(mktemp -d)"
@@ -51,8 +53,11 @@ trap 'exit 143' TERM
 
 printf '%s' "$UNIT_SERVICE_B64" | base64 -d > "$tmpdir/footbag-backup.service"
 printf '%s' "$UNIT_TIMER_B64"   | base64 -d > "$tmpdir/footbag-backup.timer"
+printf '%s' "$RESTORE_TEST_SERVICE_B64" | base64 -d > "$tmpdir/footbag-restore-test.service"
+printf '%s' "$RESTORE_TEST_TIMER_B64"   | base64 -d > "$tmpdir/footbag-restore-test.timer"
 
-if [[ ! -s "$tmpdir/footbag-backup.service" || ! -s "$tmpdir/footbag-backup.timer" ]]; then
+if [[ ! -s "$tmpdir/footbag-backup.service" || ! -s "$tmpdir/footbag-backup.timer" \
+      || ! -s "$tmpdir/footbag-restore-test.service" || ! -s "$tmpdir/footbag-restore-test.timer" ]]; then
   crr_error "a unit file decoded empty; nothing was installed."
   crr_finish
 fi
@@ -65,12 +70,19 @@ SYSTEMD_WARNINGS='^Warning'
 echo "== installing unit files"
 install -m 0644 -o root -g root "$tmpdir/footbag-backup.service" /etc/systemd/system/footbag-backup.service
 install -m 0644 -o root -g root "$tmpdir/footbag-backup.timer"   /etc/systemd/system/footbag-backup.timer
+install -m 0644 -o root -g root "$tmpdir/footbag-restore-test.service" /etc/systemd/system/footbag-restore-test.service
+install -m 0644 -o root -g root "$tmpdir/footbag-restore-test.timer"   /etc/systemd/system/footbag-restore-test.timer
 
 echo "== reloading systemd and enabling the timer"
 crr_run --errors "$SYSTEMD_ERRORS" --warnings "$SYSTEMD_WARNINGS" "systemctl daemon-reload" -- \
   systemctl daemon-reload || crr_finish
 crr_run --errors "$SYSTEMD_ERRORS" --warnings "$SYSTEMD_WARNINGS" "enabling footbag-backup.timer" -- \
   systemctl enable --now footbag-backup.timer || crr_finish
+crr_run --errors "$SYSTEMD_ERRORS" --warnings "$SYSTEMD_WARNINGS" "enabling footbag-restore-test.timer" -- \
+  systemctl enable --now footbag-restore-test.timer || crr_finish
+if ! systemctl is-active --quiet footbag-restore-test.timer; then
+  crr_error "footbag-restore-test.timer is not active after enabling it, so no restore test will run on schedule."
+fi
 
 echo "== running the first snapshot now"
 # The journal is read from this moment on, so the lines judged below are this
@@ -94,4 +106,13 @@ echo
 crr_run --errors 'backup-db: FAILURE' --warnings 'backup-db: .*(failed|was not published)' \
   "first backup run, journal" -- \
   journalctl -u footbag-backup.service --since "$run_started" --no-pager || true
+
+# The restore test, once now, so a missing prerequisite shows here and not a
+# week later. A host whose backups have not yet reached the DR bucket has
+# nothing to restore, so a failure here is a warning to re-run, not a failed
+# install; the alarm stays gated until a test has passed.
+echo "== running the first restore test now"
+if ! out="$(systemctl start footbag-restore-test.service 2>&1)"; then
+  crr_warn "the first restore test did not pass (${out##*$'\n'}); its reason is in journalctl -u footbag-restore-test.service. Re-run this install once the DR bucket holds today's backups."
+fi
 crr_finish

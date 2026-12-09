@@ -1,0 +1,17 @@
+# Scripts that write a stored parameter or open a deployed host's database, and
+# do not call confirm_from_tty themselves. Read by
+# scripts/ci/check_production_writes.sh, which fails on a line that no longer
+# matches one. One per line: the path, a tab, and why production is still never
+# changed without somebody asking for it.
+scripts/backup-db.sh	only reads the live database: VACUUM INTO writes the snapshot beside it
+scripts/cutover-marker.sh	its own typed APPLY, or the one scripts/cutover-marker-host.sh takes before it runs on the host
+scripts/internal/deploy-code-remote.sh	a production deploy takes its typed APPLY in deploy_to_aws.sh or scripts/deploy-migrate.sh
+scripts/internal/deploy-rebuild-remote.sh	a production rebuild takes its typed APPLY in deploy_to_aws.sh, and a live production refuses it
+scripts/internal/provision-origin-tls-remote.sh	scripts/provision-origin-tls.sh takes the typed APPLY to issue; the renewal hook it installs only mirrors the certificate the host serves
+scripts/internal/reconcile-host-config-remote.sh	scripts/reconcile-host-config.sh takes the typed APPLY
+scripts/internal/rehearse-curation-cutover-remote.sh	scripts/rehearse-curation-cutover.sh refuses production
+scripts/internal/restore-db-remote.sh	scripts/restore-db.sh takes the typed APPLY
+scripts/internal/runtime-pause-remote.sh	the pause scripts take the typed APPLY, and scripts/arming.sh takes its own and refuses to run without a terminal
+scripts/lib/vendor-secret.sh	a library: it refuses a value already set unless its caller rotates, and each rotating caller takes the typed APPLY first
+scripts/production-live-marker.sh	its own typed APPLY, refused without a terminal
+scripts/provision-ssm-secret.sh	store refuses a value already set; rotate takes its own typed APPLY at the terminal

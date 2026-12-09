@@ -12,6 +12,11 @@
 #   - Is the database production's own, not a copy of production? A copy has
 #     every credential and payment-provider identifier stripped, so it never
 #     stands in for production. A marker that cannot be read is refused too.
+#   - For a committed migration, was it rehearsed: applied on staging, with the
+#     same bytes, to a copy of production? Staging's code deploy publishes each
+#     such application to /footbag/staging/app/rehearsals/<migration>. A
+#     declared skip (SKIP_REHEARSAL_REASON, from deploy-migrate.sh
+#     --skip-rehearsal) lets one through, named in the run's report.
 #   - For a pre-live one-off migration (MIGRATION_ONE_OFF=1, a file written
 #     outside the tree, sent by scripts/deploy-migrate.sh), is production still
 #     before launch? Only while the production-live marker reads exactly
@@ -23,6 +28,46 @@
 #
 # Reads from the caller's shell: MIGRATION_ONE_OFF, and, from the cutover
 # guard, CUTOVER_GUARD_RAN and CUTOVER_GUARD_DB_MARKER.
+
+# migration_rehearsed <aws-profile> <aws-region>
+#
+# Returns 0 when staging's rehearsal record for MIGRATION_NAME carries
+# MIGRATION_CHECKSUM, or the skip was declared; 1 after printing why not. Only
+# the parameter's own not-found means "no rehearsal"; any other failed read is
+# refused with the tool's words.
+migration_rehearsed() {
+  local profile="$1" region="$2" name="${MIGRATION_NAME%.sql}" record err sum copied applied
+  if [[ -n "${SKIP_REHEARSAL_REASON:-}" ]]; then
+    echo "    rehearsal skipped as declared: ${SKIP_REHEARSAL_REASON}"
+    echo "---FOOTBAG-MIGRATION--- REHEARSAL-SKIPPED ${SKIP_REHEARSAL_REASON}"
+    return 0
+  fi
+  err="$(mktemp)"
+  if ! record="$(AWS_PROFILE="$profile" aws ssm get-parameter --region "$region" \
+        --name "/footbag/staging/app/rehearsals/${name}" --query Parameter.Value --output text 2>"$err")"; then
+    if grep -q 'ParameterNotFound' "$err"; then
+      echo "ERROR: ${MIGRATION_NAME} has no rehearsal: it was never applied on staging to a copy of" >&2
+      echo "       production. Copy production to staging, apply it there, then re-run; or declare" >&2
+      echo "       the skip with --skip-rehearsal \"<reason>\". Nothing was promoted." >&2
+    else
+      echo "ERROR: could not read the rehearsal record of ${MIGRATION_NAME}: $(tail -n 1 "$err")." >&2
+      echo "       Nothing was promoted." >&2
+    fi
+    rm -f "$err"
+    return 1
+  fi
+  rm -f "$err"
+  read -r sum copied applied <<< "$record"
+  if [[ "$sum" != "${MIGRATION_CHECKSUM:-}" ]]; then
+    echo "ERROR: ${MIGRATION_NAME} was rehearsed on staging with other bytes than these (the file" >&2
+    echo "       changed after the rehearsal). Rehearse this version on a fresh production copy," >&2
+    echo "       then re-run. Nothing was promoted." >&2
+    return 1
+  fi
+  echo "    rehearsed on staging ${applied:-at an unrecorded time}, on the production copy of ${copied:-an unrecorded date}"
+  echo "---FOOTBAG-MIGRATION--- REHEARSED ${copied:-} ${applied:-}"
+  return 0
+}
 
 # migration_preflight <db-file> <aws-profile> <aws-region>
 #
@@ -47,7 +92,10 @@ migration_preflight() {
     return 1
   fi
 
-  [[ "${MIGRATION_ONE_OFF:-0}" == "1" ]] || return 0
+  if [[ "${MIGRATION_ONE_OFF:-0}" != "1" ]]; then
+    migration_rehearsed "$profile" "$region"
+    return
+  fi
 
   if [[ "${CUTOVER_GUARD_RAN:-}" != "1" ]]; then
     echo "ERROR: the cutover guard did not run in this shell, so a one-off migration" >&2

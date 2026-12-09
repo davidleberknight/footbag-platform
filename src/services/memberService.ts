@@ -162,7 +162,7 @@
 import { randomUUID } from 'crypto';
 import { logger } from '../config/logger';
 import { account, publicPlayers, memberClubAffiliations, memberLinks, clubLeaders, clubs as clubsDb, clubInsightNotes, clubMemberReports,declaredAnchors, emailArchives, erasureLog, legacyMembers, mailingListSubscriptions, memberAnnouncements, memberPurge, memberMessages, mediaFlags, memberOnboarding, outbox, recurringDonationSubscriptions, workQueue, transaction, MemberProfileRow, MemberResultRow, MemberSearchRow, HistoricalPersonSearchRow, IdentityLinksRow } from '../db/db';
-import { eventOrganizers, eventRegistrations } from '../db/db';
+import { eventOrganizers, eventRegistrations, newsItems } from '../db/db';
 import { toEventDatedItem, type EventListingRow } from './eventListing';
 import type { DatedItemView } from '../types/datedItem';
 import { formatDateRange } from '../lib/handlebarsHelpers';
@@ -311,9 +311,12 @@ export interface TierStatusView {
   tier2PriceDisplay: string;
 }
 
-export interface QuickAction {
-  label: string;
-  href: string;
+/** The Posts section of the member's own profile: their posts list, and for a
+ *  Tier 2 or Tier 3 member the form that writes a new one. */
+export interface OwnPostsView {
+  myPostsHref: string;
+  /** Null for a member who no longer holds the tier to write. */
+  writeHref: string | null;
 }
 
 /** The Media section as the member's own profile renders it: what mediaService
@@ -459,7 +462,8 @@ export interface OwnProfileContent {
   actions?: MemberActions;
   membership?: TierStatusView;
   identity?: IdentityLinkView;
-  quickActions?: QuickAction[];
+  /** Null for a member with no tier to write and nothing written. */
+  posts?: OwnPostsView | null;
   search?: SearchBlockView;
   memberSlug?: string;
   myClubs?: MyClubsView;
@@ -1465,7 +1469,7 @@ export const memberService = {
         actions:      memberActionService.collectFor({ memberId: row.id, slug }),
         membership:   buildTierStatusView(row.id, slug),
         identity:     buildIdentityLinkView(row.id, slug),
-        quickActions: buildQuickActions(row.id, slug),
+        posts:        buildOwnPostsView(row.id, slug),
         search,
         myClubs:      buildMyClubsView(row.id, slug),
         myEvents:     buildMyEventsView(row.id, slug),
@@ -2546,26 +2550,21 @@ function buildTierStatusView(memberId: string, slug: string): TierStatusView {
   };
 }
 
-// The profile editor is reached from the sidebar button beside the member's own
-// avatar, so it is deliberately absent here: a second control to the same place
-// competes with that one, and the site header already spends the words "My
-// Profile" on a link to the profile itself.
-// Standing shortcuts only. An outstanding administrator question is an
-// obligation, not a shortcut, and is carried by the action block above the
-// profile; offering it here as well would put the same thing on one page twice.
-// Media is not here. Both media shortcuts moved into the Media section, which
-// is where a member looks for their own photos and videos and is now rendered
-// whether they have any or not; offering the same two destinations twice put
-// the section's own reason for existing somewhere else on the page.
-function buildQuickActions(memberId: string, slug: string): QuickAction[] {
-  const actions: QuickAction[] = [];
-  // The announcement form is where an organizer-tier member writes for the
-  // announce list, the news feed or the blog, so the shortcut names all three
-  // and appears only for the members who hold that tier.
-  if (isTier2Plus(memberId)) {
-    actions.push({ label: 'Write an Announcement, News or Blog Post', href: `/members/${slug}/announce` });
-  }
-  return actions;
+// The Posts section is where a member finds what they wrote, as the Media
+// section is for what they shared: their posts list, and the announcement
+// form, which is where an organizer-tier member writes for the announce list,
+// the news feed or the blog. It shows for a member holding that tier, and for
+// one who has lost it but still has posts or an announcement waiting, so they
+// can read and withdraw what is theirs.
+function buildOwnPostsView(memberId: string, slug: string): OwnPostsView | null {
+  const canWrite = isTier2Plus(memberId);
+  const hasPosts = newsItems.listMemberPostsForAuthor.all(memberId).length > 0
+    || Boolean(memberAnnouncements.findPendingForMember.get(memberId));
+  if (!canWrite && !hasPosts) return null;
+  return {
+    myPostsHref: `/members/${slug}/posts`,
+    writeHref: canWrite ? `/members/${slug}/announce` : null,
+  };
 }
 
 interface CurrentAffiliationRow {

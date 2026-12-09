@@ -8,10 +8,11 @@
  * running schema at boot, so the first symptom is a query failing against a column
  * that exists in one place and not the other.
  *
- * The check: apply a migration to a database built from `schema.sql` and require the
- * schema to be unchanged afterwards. A migration already folded into `schema.sql`
- * either errors on the duplicate or is a pure data change, and both leave the schema
- * identical. One that was never folded in applies cleanly and changes it, which fails.
+ * The check: apply a migration to a database built from `schema.sql`, one statement at
+ * a time, and require the schema to be unchanged afterwards. A statement already folded
+ * into `schema.sql` either errors on the duplicate or is a pure data change, and both
+ * leave the schema identical. One that was never folded in applies cleanly and changes
+ * it, which fails, even when an earlier statement in the same file was folded in.
  *
  * An error counts as "already present" only when it is SQLite refusing a duplicate
  * column or an existing object. Any other error is a migration that cannot run at
@@ -76,6 +77,23 @@ function schemaFingerprint(db: BetterSqlite3.Database): string {
 }
 
 /**
+ * The migration's statements, split by the same module the additivity gate and
+ * the migrating deploy use, so a trigger body's inner semicolons stay inside it.
+ */
+function splitStatements(sql: string): string[] {
+  const split = spawnSync('python3', ['-I', '-c', [
+    'import sys, json',
+    `sys.path.insert(0, ${JSON.stringify(join(process.cwd(), 'scripts/lib'))})`,
+    'import sql_statements',
+    'statements, _ = sql_statements.split(sys.stdin.read())',
+    'print(json.dumps([s.text for s in statements if s.text]))',
+  ].join('\n')], { input: sql, encoding: 'utf8', ...SPAWN_GUARD });
+  if (split.error) throw split.error;
+  if (split.status !== 0) throw new Error(`splitting the migration failed: ${split.stderr.trim()}`);
+  return JSON.parse(split.stdout) as string[];
+}
+
+/**
  * Builds a database from the committed schema, applies the migration to it
  * through the pinned sqlite3 shell exactly as the migrating deploy does, and
  * reports whether the schema moved. SQLite refusing a duplicate column or table
@@ -97,16 +115,20 @@ function schemaMovedBy(sql: string): boolean {
   } finally {
     build.close();
   }
-  const applied = spawnSync('sqlite3', ['-safe', path], {
-    input: `.bail on\nBEGIN;\n${sql}\nCOMMIT;\n`, encoding: 'utf8', ...SPAWN_GUARD,
-  });
-  if (applied.error) throw applied.error;
-  if (applied.status !== 0) {
-    // Only SQLite's refusal of a duplicate means "already folded in"; any other
-    // error is a migration that cannot run at all, which is not parity.
-    const message = (applied.stderr || `sqlite3 exited ${applied.status}`).trim();
-    if (!/duplicate column name|already exists/i.test(message)) {
-      throw new Error(`the migration does not apply to a database built from schema.sql: ${message}`);
+  // Each statement is applied on its own, so a duplicate refused early cannot
+  // roll back, and hide, a later statement the schema file lacks.
+  for (const statement of splitStatements(sql)) {
+    const applied = spawnSync('sqlite3', ['-safe', path], {
+      input: `.bail on\nBEGIN;\n${statement};\nCOMMIT;\n`, encoding: 'utf8', ...SPAWN_GUARD,
+    });
+    if (applied.error) throw applied.error;
+    if (applied.status !== 0) {
+      // Only SQLite's refusal of a duplicate means "already folded in"; any other
+      // error is a migration that cannot run at all, which is not parity.
+      const message = (applied.stderr || `sqlite3 exited ${applied.status}`).trim();
+      if (!/duplicate column name|already exists/i.test(message)) {
+        throw new Error(`the migration does not apply to a database built from schema.sql: ${message}`);
+      }
     }
   }
   const after = new BetterSqlite3(path, { readonly: true });
@@ -155,6 +177,17 @@ describe('the schema-parity check itself', () => {
     // production passed as matching the schema.
     expect(() => schemaMovedBy('ALTER TABLE no_such_table ADD COLUMN x TEXT;')).toThrow(/does not apply/);
     expect(() => schemaMovedBy('ALTR TABLE members ADD COLUMN x TEXT;')).toThrow(/does not apply/);
+  });
+
+  it('sees movement from a migration only partly folded into the schema', () => {
+    // Defect caught: the first statement is already in schema.sql, so applying
+    // the file whole stops at its duplicate and rolls back, and the second
+    // statement, which the schema file lacks, is never applied or compared. The
+    // check passes while production gains a column no fresh build has.
+    expect(schemaMovedBy([
+      "ALTER TABLE audit_entries ADD COLUMN data_origin TEXT NOT NULL DEFAULT 'unknown';",
+      'ALTER TABLE members ADD COLUMN never_in_the_schema_file TEXT;',
+    ].join('\n'))).toBe(true);
   });
 
   it('sees no movement from a migration that only touches data', () => {

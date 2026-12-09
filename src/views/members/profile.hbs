@@ -55,13 +55,6 @@
           {{> member-block-search content.search}}
         </div>
 
-        {{! Only an organizer-tier member has a shortcut left here, so the block
-            is absent for everyone else rather than standing empty. It sits with
-            the other things a tier buys. }}
-        {{#if content.quickActions.length}}
-          {{> member-block-quick-actions content.quickActions}}
-        {{/if}}
-
         {{> member-block-my-clubs content.myClubs}}
 
         {{> member-block-my-events content.myEvents}}
@@ -69,6 +62,11 @@
         {{! Rendered whether or not the member has media: this is where sharing
             is found, so a member with none needs it most. }}
         {{> member-block-media content.media}}
+
+        {{! Absent for a member with no tier to write and nothing written. }}
+        {{#if content.posts}}
+          {{> member-block-posts content.posts}}
+        {{/if}}
 
         {{#if content.playerMedia}}
         <div class="profile-section" id="player-media">

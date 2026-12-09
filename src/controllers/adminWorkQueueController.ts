@@ -73,6 +73,7 @@ function disputeTarget(choice: string): { legacyMemberId: string; historicalPers
 const rejectForm = z.object({ reason: formText('Reason'), ...listFields });
 const approveAnnouncementForm = z.object({
   allow_extra: formCheckbox('Allow an extra announcement today', '0'),
+  seen_version: formOptionalText('The announcement version read'),
   ...listFields,
 });
 const sendBackForm = z.object({ comment: formText('Note to the member'), ...listFields });
@@ -687,6 +688,8 @@ export const adminWorkQueueController = {
         queueItemId,
         adminMemberId: req.user!.userId,
         allowExtra: form.allow_extra === '1',
+        // A form without the version it was read at cannot prove what was read.
+        seenVersion: Number(form.seen_version ?? ''),
       });
       redirectAnnouncementDecision(req, res, result, form);
     } catch (err) {

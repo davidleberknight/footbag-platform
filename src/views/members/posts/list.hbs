@@ -1,0 +1,53 @@
+{{!-- The member's own posts: any announcement waiting for review, then their
+      blog posts and Community posts. Owner-only view. --}}
+<div class="hero hero-sm">
+  <div>
+    <h1>{{page.title}}</h1>
+  </div>
+</div>
+
+<div class="wrapper">
+  <p>{{page.intro}}</p>
+
+  {{> outcome-notice text=content.notice tone=content.noticeTone}}
+  {{#if content.tierNotice}}<p class="notice-card notice-card--info" data-posts-tier-notice>{{content.tierNotice}}</p>{{/if}}
+
+  {{#if content.hasRows}}
+    <div class="records-table-wrap" tabindex="0" role="region" aria-label="{{page.title}}">
+    <table class="data-table" id="member-posts">
+      <thead>
+        <tr>
+          <th>Title</th>
+          <th>Where</th>
+          <th>Published</th>
+          <th>Status</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{#each content.rows}}
+          <tr>
+            <td>{{title}}</td>
+            <td>{{whereLabel}}</td>
+            <td>{{publishedText}}</td>
+            <td>{{statusLabel}}</td>
+            <td>
+              {{#if editHref}}<a href="{{siteHref editHref}}" class="btn btn-outline btn-sm" data-post-edit>Edit</a>{{/if}}
+              {{#if viewHref}}<a href="{{siteHref viewHref}}" class="btn btn-outline btn-sm">View</a>{{/if}}
+              {{#if withdrawAction}}
+                <form method="POST" action="{{withdrawAction}}" class="inline-form" data-post-withdraw>
+                  <button type="submit" class="btn btn-outline btn-sm">Withdraw</button>
+                </form>
+              {{/if}}
+            </td>
+          </tr>
+        {{/each}}
+      </tbody>
+    </table>
+    </div>
+  {{else}}
+    <div class="empty-state"><p>You have not written any posts yet.</p></div>
+  {{/if}}
+
+  {{> back-link}}
+</div>

@@ -273,10 +273,22 @@ describe('the deletion itself', () => {
       const ann = insertMemberAnnouncement(db, {
         member_id: id, status: 'approved', publish_to: 'both', email_archive_id: archive, news_item_id: mine,
       });
-      return { mine, hidden, asAdmin, others, blog, othersBlog, archive, ann };
+      // An after-publication review open on the member's post, and one on
+      // another member's post.
+      const review = insertWorkQueueItem(db, { task_type: 'member_post_review', entity_type: 'news_item', entity_id: blog, created_by: id });
+      const othersReview = insertWorkQueueItem(db, { task_type: 'member_post_review', entity_type: 'news_item', entity_id: othersBlog, created_by: otherId });
+      return { mine, hidden, asAdmin, others, blog, othersBlog, archive, ann, review, othersReview };
     });
     await deleteAccount(slug, id);
     expect(deletedAtOf(id)).not.toBeNull();
+    // Defect caught: a review stays open on a post that no longer exists, or
+    // another member's review is closed with it.
+    withDb((db) => {
+      expect(db.prepare('SELECT status, resolved_by_member_id FROM work_queue_items WHERE id = ?').get(seeded.review))
+        .toEqual({ status: 'dismissed', resolved_by_member_id: null });
+      expect(db.prepare('SELECT status FROM work_queue_items WHERE id = ?').get(seeded.othersReview))
+        .toEqual({ status: 'open' });
+    });
 
     withDb((db) => {
       const left = (db.prepare('SELECT id FROM news_items WHERE id IN (?, ?, ?, ?, ?, ?)')

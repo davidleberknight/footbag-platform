@@ -16,6 +16,10 @@
     </div>
 
     {{{content.bodyHtml}}}
+
+    {{#if content.ownerEditHref}}
+    <p><a href="{{siteHref content.ownerEditHref}}" class="btn btn-outline" id="blog-post-edit">Edit This Post</a></p>
+    {{/if}}
   </section>
 
   {{> back-link}}

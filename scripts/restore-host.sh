@@ -268,9 +268,9 @@ if [[ -n "$INSTANCE_SNAPSHOT" ]]; then
   [[ "$MODE" == "restore" ]] || die "--instance-snapshot applies only when starting a restore"
   [[ -z "$RESTORE_DATE" ]] || die "--instance-snapshot and --restore-date name two different sources; give one"
 fi
-# The one shape a database backup key has. Every key this run hands to the
+# The one shape a database backup key has (BACKUP_KEY_RE, from the backup key
+# library the database restore shares). Every key this run hands to the
 # database restore is held to it, whether typed, read from a tag or listed.
-BACKUP_KEY_RE='^(routine|hourly|daily)/[0-9]{4}/[0-9]{2}/[0-9]{2}/footbag-[0-9]{8}T[0-9]{6}Z\.db\.gz$'
 if [[ -n "$DB_SNAPSHOT" ]]; then
   [[ "$MODE" == "restore" ]] || die "--db-snapshot applies only to a restore run"
   [[ "$DB_SNAPSHOT" =~ $BACKUP_KEY_RE ]] \
@@ -1286,9 +1286,11 @@ if [[ -z "$REC_BACKUP" ]]; then
     bucket="$(tf_output snapshots_bucket_name)"
     day="$(date -u -d "@$(now_epoch)" +%Y/%m/%d)"
     prev="$(date -u -d "@$(( $(now_epoch) - 86400 ))" +%Y/%m/%d)"
+    # Newest by the time the backup names in its key, as the database restore
+    # orders them: an object's upload time is rewritten by any copy of it.
     for prefix in "routine/${day}/" "routine/${prev}/"; do
       key="$("$AWS_BIN" s3api list-objects-v2 --bucket "$bucket" --prefix "$prefix" --region "$REGION" \
-        --query 'sort_by(Contents || `[]`, &LastModified)[-1].Key' --output text </dev/null)" \
+        --query 'sort_by(Contents || `[]`, &Key)[-1].Key' --output text </dev/null)" \
         || die "could not list ${prefix} in ${bucket}"
       [[ -n "$key" && "$key" != "None" ]] && break
       key=""

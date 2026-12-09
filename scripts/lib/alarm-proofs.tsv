@@ -27,6 +27,7 @@ footbag-production-audit-trail-tampered	us-east-1	forced	p13k	-
 footbag-production-alerting-disabled	us-east-1	forced	p13k	-
 footbag-production-backup-protection-changed	us-east-1	forced	p13k	-
 footbag-production-backup-access-changed	us-east-1	forced	p13k	-
+footbag-production-host-snapshot-removed	us-east-1	notified	p13k p94g p94i	the trigger removes a host's snapshots, a recovery path; its pattern is tested against each recorded call instead
 footbag-production-iam-write	us-east-1	forced	p13k	-
 footbag-production-kms-key-disabled	us-east-1	forced	p13k	-
 footbag-production-console-login-without-mfa	us-east-1	notified	p13k p94g p94i	the trigger is a console sign-in without MFA; its pattern is tested against a captured event instead
@@ -40,6 +41,7 @@ footbag-production-high-memory-warning	us-east-1	notified	p94g p94i	the trigger 
 footbag-production-burst-capacity-low	us-east-1	notified	p94g p94i	the trigger is the host's CPU burst spent, which slows it for hours while it refills
 footbag-production-db-backup-stale	us-east-1	notified	p94g p94i	the trigger is the backup stopped, a data-protection control; it is forced on staging by the restore drills
 footbag-production-db-backup-failing	us-east-1	notified	p94g p94i	the trigger is the backup failing, a data-protection control; it is forced on staging by the restore drills
+footbag-production-db-restore-test-stale	us-east-1	notified	p94g p94i	the trigger is eight days without a passing restore test, too slow to force in a sitting
 footbag-production-db-backup-promotion-failing	us-east-1	notified	p94g p94i	the trigger is the backup generations failing, a data-protection control
 footbag-production-snapshots-hourly-replication-failed	us-east-1	notified	p94g p94i	the trigger is backup replication broken, a data-protection control
 footbag-production-snapshots-daily-replication-failed	us-east-1	notified	p94g p94i	the trigger is backup replication broken, a data-protection control

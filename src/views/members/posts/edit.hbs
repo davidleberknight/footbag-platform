@@ -1,0 +1,28 @@
+{{!-- The form that changes one of the member's own published posts: its
+      title and its text. Owner-only view. --}}
+<div class="hero hero-sm">
+  <div>
+    <h1>{{page.title}}</h1>
+    {{#if page.intro}}<p class="hero-subtitle">{{page.intro}}</p>{{/if}}
+  </div>
+</div>
+
+<div class="wrapper">
+  <section>
+    {{> outcome-notice lines=content.errorList tone='no'}}
+
+    <form method="POST" action="{{content.formAction}}" class="form-block" id="member-post-edit">
+      <div class="form-field">
+        <label for="title">Title</label>
+        <input type="text" id="title" name="title" value="{{content.title}}" maxlength="{{content.titleMax}}" required />
+      </div>
+      <div class="form-field">
+        <label for="body">Body</label>
+        <textarea id="body" name="body" rows="16" maxlength="{{content.bodyMax}}" required>{{content.body}}</textarea>
+      </div>
+      <button type="submit" class="btn btn-primary">Save Changes</button>
+    </form>
+  </section>
+
+  {{> back-link}}
+</div>

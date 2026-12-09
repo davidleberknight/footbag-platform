@@ -147,6 +147,15 @@ locals {
       "arn:aws:s3:::footbag-staging-archive-dr/*",
     ]
 
+    # Staging's backups, their cross-region copy, and its uploaded media. Once
+    # staging carries a copy of production these hold member data, which stays
+    # inside AWS: a developer reads it on the staging host, never on a laptop.
+    staging_data_objects = [
+      "arn:aws:s3:::footbag-staging-snapshots/*",
+      "arn:aws:s3:::footbag-staging-snapshots-routine-dr/*",
+      "arn:aws:s3:::footbag-staging-media/*",
+    ]
+
     # The staging tree's one dashboard, named for the environment prefix alone.
     # Dashboard ARNs carry no region, so the alarm pattern above, which does,
     # never matched it: refreshing the dashboard was denied and the put and
@@ -709,6 +718,17 @@ locals {
       }
     }
 
+    # The staging bucket wildcard above reaches staging's backups and media,
+    # which hold member data once staging carries a copy of production. No
+    # Terraform-placed object lives in them, so nothing a staging plan refreshes
+    # is refused.
+    never_read_staging_backups_or_media = {
+      Sid      = "NeverReadStagingBackupsOrMedia"
+      Effect   = "Deny"
+      Action   = ["s3:GetObject", "s3:GetObjectVersion"]
+      Resource = local.scope.staging_data_objects
+    }
+
     # A budget action applies an IAM policy on its own schedule, under a role it
     # is passed, after the person who created it has gone. The budgets wildcard
     # that made it reachable is not granted, and this role holds no PassRole;
@@ -868,6 +888,7 @@ locals {
       local.statements.never_rewrite_a_production_edge_function,
       local.statements.never_touch_a_production_edge_surface,
       local.statements.never_read_the_staging_archive_capture,
+      local.statements.never_read_staging_backups_or_media,
       local.statements.never_pass_a_role_to_budgets,
       local.statements.never_mint_host_access,
       local.statements.never_reach_a_non_staging_host,

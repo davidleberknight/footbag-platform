@@ -20,6 +20,8 @@ const REPORT_LIB = join(ROOT, 'scripts/lib/closing-report-remote.sh');
 const GUARD = join(ROOT, 'scripts/internal/deploy-rebuild-cutover-guard.sh');
 const PREFLIGHT_LIB = join(ROOT, 'scripts/lib/migration-preflight-remote.sh');
 const HAS_SQLITE = requireToolInCI('sqlite3');
+/** The checksum of the migration the preflight is asked about. */
+const CHECKSUM = '4'.repeat(64);
 
 let dir: string;
 let dbPath: string;
@@ -49,14 +51,25 @@ function addConfig(key: string, value: string): void {
  * Runs the preflight as the host does: report library, then (for a one-off)
  * the cutover guard, then the preflight, with `aws` answering the marker read.
  */
-function preflight(opts: { oneOff: boolean; live?: string; awsFails?: boolean; withGuard?: boolean }) {
+function preflight(opts: {
+  oneOff: boolean; live?: string; awsFails?: boolean; withGuard?: boolean;
+  /** Staging's rehearsal record for the migration; null when there is none. */
+  rehearsal?: string | null; skip?: string;
+}) {
   const bin = join(dir, 'bin');
   mkdirSync(bin, { recursive: true });
   const awsCalls = join(dir, 'aws.log');
+  const rehearsal = opts.rehearsal === undefined ? `${CHECKSUM} 2026-12-01T09:00:00.000Z 2026-12-02T10:00:00Z` : opts.rehearsal;
   writeFileSync(join(bin, 'aws'), [
     '#!/usr/bin/env bash',
     `echo "$*" >> ${JSON.stringify(awsCalls)}`,
-    opts.awsFails ? 'echo "An error occurred (AccessDenied)" >&2; exit 254' : `echo ${JSON.stringify(opts.live ?? 'false')}`,
+    opts.awsFails ? 'echo "An error occurred (AccessDenied)" >&2; exit 254' : '',
+    'case "$*" in',
+    rehearsal === null
+      ? '  *"/footbag/staging/app/rehearsals/"*) echo "An error occurred (ParameterNotFound) when calling the GetParameter operation: Parameter not found" >&2; exit 254 ;;'
+      : `  *"/footbag/staging/app/rehearsals/"*) echo ${JSON.stringify(rehearsal)} ;;`,
+    `  *) echo ${JSON.stringify(opts.live ?? 'false')} ;;`,
+    'esac',
   ].join('\n'));
   chmodSync(join(bin, 'aws'), 0o755);
   const withGuard = opts.withGuard ?? opts.oneOff;
@@ -64,6 +77,8 @@ function preflight(opts: { oneOff: boolean; live?: string; awsFails?: boolean; w
     `source ${JSON.stringify(REPORT_LIB)}`,
     `ENV_PATH=${JSON.stringify(envPath)}`,
     `MIGRATION_ONE_OFF=${opts.oneOff ? 1 : 0}`,
+    `MIGRATION_NAME=0042_add_club_region.sql MIGRATION_CHECKSUM=${CHECKSUM}`,
+    `SKIP_REHEARSAL_REASON=${JSON.stringify(opts.skip ?? '')}`,
     opts.oneOff ? 'CUTOVER_GUARD_SUBJECT=one-off' : '',
     withGuard ? `source ${JSON.stringify(GUARD)}` : '',
     `source ${JSON.stringify(PREFLIGHT_LIB)}`,
@@ -82,10 +97,40 @@ function preflight(opts: { oneOff: boolean; live?: string; awsFails?: boolean; w
 
 describe.skipIf(!HAS_SQLITE)('a migration onto production, before anything is promoted', () => {
   // Defect caught: the refusal blocks production's own database.
-  it('lets a committed migration onto production\'s own database without reading the live marker', () => {
+  it('lets a rehearsed committed migration onto production\'s own database without reading the live marker', () => {
     const r = preflight({ oneOff: false });
     expect(r.status, r.stderr).toBe(0);
     expect(r.stdout).toContain('PREFLIGHT_PASSED');
+    expect(r.stdout).toMatch(/^---FOOTBAG-MIGRATION--- REHEARSED 2026-12-01T09:00:00\.000Z 2026-12-02T10:00:00Z$/m);
+    expect(r.awsCalls).toContain('--name /footbag/staging/app/rehearsals/0042_add_club_region');
+    expect(r.awsCalls).not.toContain('production_live');
+  });
+
+  // Defect caught: a migration reaches production's data without ever having
+  // run on a copy of it, or after the file changed since its rehearsal, or
+  // with the record unreadable and taken as rehearsed.
+  it.each([
+    ['was never rehearsed', null, /has no rehearsal: it was never applied on staging/],
+    ['was rehearsed with other bytes', `${'5'.repeat(64)} 2026-12-01T09:00:00.000Z 2026-12-02T10:00:00Z`, /rehearsed on staging with other bytes/],
+  ])('refuses a committed migration that %s', (_label, rehearsal, message) => {
+    const r = preflight({ oneOff: false, rehearsal });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(message);
+    expect(r.stdout).not.toContain('PREFLIGHT_PASSED');
+  });
+
+  it('refuses when the rehearsal record cannot be read', () => {
+    const r = preflight({ oneOff: false, awsFails: true });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/could not read the rehearsal record of 0042_add_club_region\.sql: An error occurred \(AccessDenied\)/);
+  });
+
+  // Defect caught: an emergency migration with no rehearsal cannot be applied
+  // at all, or is applied with nothing on record saying the rehearsal was skipped.
+  it('lets an unrehearsed migration through only as declared, saying so', () => {
+    const r = preflight({ oneOff: false, rehearsal: null, skip: 'payments outage fix, approved by the board' });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toMatch(/^---FOOTBAG-MIGRATION--- REHEARSAL-SKIPPED payments outage fix, approved by the board$/m);
     expect(r.awsCalls).toBe('');
   });
 

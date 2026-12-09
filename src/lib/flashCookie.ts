@@ -111,6 +111,10 @@ export const FLASH_KIND = {
   // A member's community announcement. The payload is the outcome code the
   // broadcast service turns back into a sentence and tone.
   ANNOUNCE_RESULT: 'announce_result',
+  // A member's act on their own posts: a blog post published, an edit saved,
+  // or an announcement withdrawn. The payload is the outcome code the broadcast
+  // service turns back into a sentence and tone on the member's posts list.
+  MEMBER_POST_RESULT: 'member_post_result',
   // An administrator's change to a mailing list, or a broadcast sent to one.
   // The payload is the outcome code the mailing-list page turns back into a
   // sentence and tone.

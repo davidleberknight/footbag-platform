@@ -35,6 +35,9 @@ const NOW_EPOCH = '1796731200';
 const OLD = 'footbag.db.pre-restore.20261120T120000Z';
 const OLD_MIGRATION = 'footbag.db.pre-migration.20261101T000000Z';
 const RECENT = 'footbag.db.pre-migration.20261206T120000Z';
+// The newest restore copy, which the prune keeps whatever its age; its
+// presence is what lets the older one above go.
+const RECENT_RESTORE = 'footbag.db.pre-restore.20261205T120000Z';
 const LIVE = ['footbag.db', 'footbag.db-wal', 'footbag.db-shm'];
 
 let work: string;
@@ -54,7 +57,7 @@ beforeEach(() => {
   callLog = join(work, 'calls.log');
   mkdirSync(bin);
   mkdirSync(dbDir);
-  for (const f of [...LIVE, OLD, OLD_MIGRATION, RECENT]) writeFileSync(join(dbDir, f), 'x');
+  for (const f of [...LIVE, OLD, OLD_MIGRATION, RECENT, RECENT_RESTORE]) writeFileSync(join(dbDir, f), 'x');
   // FAIL_STEP names a command line ("docker image prune") that fails.
   for (const tool of ['docker', 'journalctl']) {
     exe(join(bin, tool), [
@@ -113,7 +116,7 @@ describe('the root-side body', () => {
     expect(calls().some((c) => / -a\b|system prune|container/.test(c.replace('builder prune -af', '')))).toBe(false);
     expect(existsSync(join(dbDir, OLD))).toBe(false);
     expect(existsSync(join(dbDir, OLD_MIGRATION))).toBe(false);
-    for (const f of [...LIVE, RECENT]) expect(existsSync(join(dbDir, f)), f).toBe(true);
+    for (const f of [...LIVE, RECENT, RECENT_RESTORE]) expect(existsSync(join(dbDir, f)), f).toBe(true);
   });
 
   it('reports a failed step with the tool\'s own line and still runs the rest', () => {

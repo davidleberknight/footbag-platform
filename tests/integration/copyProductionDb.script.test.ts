@@ -173,8 +173,10 @@ describe('copy-production-db host half: the copy for staging', () => {
     expect(spawnSync('gzip', ['-dc', stored], { encoding: 'utf-8', ...SPAWN_GUARD }).stdout).toBe('new copy');
     expect(res.stdout).toContain(`STAGING_COPY_KEY=staging-copy/${object}`);
     expect(fs.readFileSync(awsLog, 'utf-8')).toMatch(/^AWS_PROFILE=footbag-production-runtime s3 cp /m);
-    // Defect caught: the compressed upload, which holds member data, left on the host.
-    expect(fs.readdirSync(copyDir)).toEqual(['footbag-copy.db']);
+    // Defect caught: the compressed upload, or the finished copy once staging
+    // has it, left on the production host: a second full copy of every
+    // member's data beside the live one.
+    expect(fs.readdirSync(copyDir)).toEqual([]);
   });
 
   // Defect caught: an upload cut short taken as done, so staging later
@@ -183,6 +185,8 @@ describe('copy-production-db host half: the copy for staging', () => {
     const res = toStaging('short');
     expect(res.status).not.toBe(0);
     expect(res.stderr).toMatch(/reads back as 5 bytes/);
+    // Defect caught: the only good copy deleted although staging never got it.
+    expect(fs.readFileSync(copyFile, 'utf-8')).toBe('new copy');
     // Defect caught: an object of the right size but other content, or one
     // stored without the digest it was sent with, taken as the copy.
     const digest = toStaging('wrong-digest');

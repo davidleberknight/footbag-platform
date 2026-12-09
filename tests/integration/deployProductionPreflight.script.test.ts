@@ -187,7 +187,7 @@ function drivePreflight({ leaf, last, remote, host, mainOmits = [], mainExtra = 
     `REPO_ROOT=${JSON.stringify(world)}; SCRIPT_DIR="$REPO_ROOT/scripts"`,
     `REMOTE=${remote}; SUDO_PASS=fixture-password; SKIP_SMOKE=no`,
     'KEEP_MEDIA=yes; FOOTBAG_PROD_DB_REPLACE_ACK=1',
-    `REMOTE_HALF=${JSON.stringify(join(world, 'remote-half.sh'))}; PRUNE_LIB=${JSON.stringify(join(world, 'prune.sh'))}`,
+    `REMOTE_HALF=${JSON.stringify(join(world, 'remote-half.sh'))}; PRUNE_LIB=${JSON.stringify(join(world, 'prune.sh'))}; LOCK_LIB=/dev/null`,
     `CUTOVER_GUARD=${JSON.stringify(join(world, 'cutover-guard.sh'))}; PROD_LIVE_GUARD=${JSON.stringify(join(world, 'live-guard.sh'))}`,
     `HOST_TOOL_VERSIONS_LIB=${JSON.stringify(HOST_CHECK)}; DNF_PARSER_LIB=${JSON.stringify(DNF_PARSER)}`,
     // What the leaf sourced before its preflight, standing in for the libraries.
@@ -196,6 +196,7 @@ function drivePreflight({ leaf, last, remote, host, mainOmits = [], mainExtra = 
     'operator_credential_select() { return 0; }',
     'aws_profile_ensure() { return 0; }',
     'dev_tester_identity_agreement_require() { return 0; }',
+    'release_migration_history() { return 0; }',
     preflightOf(leaf, last),
     'echo REACHED-FIRST-SHIPPING-STEP',
     ...(host ? [

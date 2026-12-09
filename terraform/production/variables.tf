@@ -205,6 +205,18 @@ variable "enable_backup_alarm" {
   default     = false
 }
 
+variable "enable_restore_test_alarm" {
+  description = <<-EOT
+    Set to true only after the weekly restore test (footbag-restore-test.timer,
+    installed by scripts/install-backup-timer.sh) has passed once on the host
+    and the backup is publishing RestoreTestAgeHours to Footbag/{environment}.
+    The alarm treats missing data as breaching; enabling before the first pass
+    fires it on apply.
+  EOT
+  type        = bool
+  default     = false
+}
+
 variable "enable_jobs_heartbeat_alarm" {
   description = <<-EOT
     Set to true only after a worker running the job registry is deployed here and

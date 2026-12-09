@@ -48,3 +48,7 @@ reconciliation, a backfill, any write to staging or production data):
 
 `legacy_data/member_data_scripts/apply_reconciled_links.py` is the model. Such data is never
 changed by hand-typed SQL; write the script.
+
+A migration carrying a `-- DATA CHANGE:` line writes no audit CSV or rollback SQL: its rollback
+is the pre-migration snapshot the migrating deploy pins off the host under
+`pre-migration/<migration>/`, kept thirty days.

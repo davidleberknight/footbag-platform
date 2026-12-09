@@ -10976,6 +10976,29 @@ export const workQueue = {
       AND status = 'open'
       AND entity_id IN (SELECT id FROM member_announcements WHERE member_id = ?)
   `); },
+
+  // Close every open after-publication review of a member's posts, when their
+  // account deletion request deletes those posts: a review of a post that no
+  // longer exists is not work. Run before the posts are deleted, since the
+  // queue item names the post and is found through it. No administrator
+  // settled it, so no resolver is named.
+  // Params: (nowIso, reasonText, nowIso, actorId, memberId).
+  get closeOpenMemberPostReviewsForMember() { return db.prepare(`
+    UPDATE work_queue_items
+    SET status = 'dismissed',
+        resolved_at = ?,
+        resolved_by_member_id = NULL,
+        reason_text = ?,
+        updated_at = ?,
+        updated_by = ?,
+        version = version + 1
+    WHERE task_type = 'member_post_review' AND entity_type = 'news_item'
+      AND status = 'open'
+      AND entity_id IN (
+        SELECT id FROM news_items
+        WHERE author_member_id = ? AND news_type IN ('community_post','blog_post')
+      )
+  `); },
 };
 
 // ── newsItems ───────────────────────────────────────────────────────────────
@@ -11081,6 +11104,33 @@ export const newsItems = {
     DELETE FROM news_items WHERE id = ?
   `); },
 
+  // A member's own Community posts and blog posts, hidden ones included, for
+  // the list they edit them from. Newest first. Params: (memberId).
+  get listMemberPostsForAuthor() { return db.prepare(`
+    SELECT id, news_type, title, published_at, is_public
+    FROM news_items
+    WHERE author_member_id = ? AND news_type IN ('community_post','blog_post')
+    ORDER BY published_at DESC, id DESC
+  `); },
+
+  // One of a member's own posts, for its edit form. Params: (id, memberId).
+  get getMemberPostForAuthor() { return db.prepare(`
+    SELECT id, news_type, title, body, published_at, is_public
+    FROM news_items
+    WHERE id = ? AND author_member_id = ? AND news_type IN ('community_post','blog_post')
+  `); },
+
+  // The author's own edit of their published post: the title and the body
+  // only. Its date, its link and whether it shows stay as they were, and a
+  // post an administrator hid is not reached. Params: (title, body, nowIso,
+  // actorId, id, memberId).
+  get updateAuthorContent() { return db.prepare(`
+    UPDATE news_items
+    SET title = ?, body = ?, updated_at = ?, updated_by = ?, version = version + 1
+    WHERE id = ? AND author_member_id = ?
+      AND news_type IN ('community_post','blog_post') AND is_public = 1
+  `); },
+
   // A member's Community posts and blog posts, deleted at their account
   // deletion request. An item they wrote as administrator is an act on the
   // platform and stays. Params: (memberId).
@@ -11170,9 +11220,34 @@ export const memberAnnouncements = {
     ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, 'pending', ?, ?)
   `); },
 
+  // A blog-only announcement, published as it is submitted: it is written
+  // approved, with no administrator as its decider, and names the post it made.
+  // Recording it as approved is what counts it against the daily limit.
+  // Params: (id, nowIso, memberId, nowIso, memberId, memberId, submitToken,
+  //          subject, bodyText, nowIso, newsItemId).
+  get insertPublished() { return db.prepare(`
+    INSERT INTO member_announcements (
+      id, created_at, created_by, updated_at, updated_by, version,
+      member_id, submit_token, subject, body_text, status, summary_event_id,
+      publish_to, decided_by_member_id, decided_at, news_item_id
+    ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, 'approved', NULL, 'blog', NULL, ?, ?)
+  `); },
+
+  // The member's own change to the announcement still waiting for review. The
+  // form's new token replaces the old one, so a repeat of this save is found
+  // by it. Params: (subject, bodyText, publishTo, summaryEventId, submitToken,
+  // nowIso, memberId, id, memberId).
+  get updatePending() { return db.prepare(`
+    UPDATE member_announcements
+    SET subject = ?, body_text = ?, publish_to = ?, summary_event_id = ?,
+        submit_token = ?, updated_at = ?, updated_by = ?, version = version + 1
+    WHERE id = ? AND member_id = ? AND status = 'pending'
+  `); },
+
   // A member's announcements approved since a cutoff, whatever their places:
-  // the daily limit is counted at approval, so an announcement sent back
-  // never counts. Params: (memberId, sinceIso).
+  // the daily limit is counted at approval, or at publication for a blog-only
+  // one that goes up as it is submitted, so an announcement sent back never
+  // counts. Params: (memberId, sinceIso).
   get countApprovedSince() { return db.prepare(`
     SELECT COUNT(*) AS n FROM member_announcements
     WHERE member_id = ? AND status = 'approved' AND decided_at >= ?
@@ -11197,20 +11272,29 @@ export const memberAnnouncements = {
 
   // What a repeated submit of one form finds: the row its first submit wrote.
   get findBySubmitToken() { return db.prepare(`
-    SELECT id, member_id, subject, body_text, status, summary_event_id, publish_to
+    SELECT id, member_id, subject, body_text, status, summary_event_id, publish_to,
+           version, news_item_id
     FROM member_announcements
     WHERE submit_token = ?
   `); },
 
   get findById() { return db.prepare(`
     SELECT id, member_id, subject, body_text, status, admin_comment,
-           decided_by_member_id, decided_at, email_archive_id, publish_to
+           decided_by_member_id, decided_at, email_archive_id, publish_to, version
     FROM member_announcements
     WHERE id = ?
   `); },
 
   get findPendingForMember() { return db.prepare(`
     SELECT id FROM member_announcements
+    WHERE member_id = ? AND status = 'pending'
+  `); },
+
+  // The member's announcement waiting for review, whole, for the form that
+  // changes it and the list that shows it.
+  get findPendingForMemberFull() { return db.prepare(`
+    SELECT id, subject, body_text, publish_to, summary_event_id, created_at
+    FROM member_announcements
     WHERE member_id = ? AND status = 'pending'
   `); },
 
@@ -11224,16 +11308,17 @@ export const memberAnnouncements = {
     LIMIT 1
   `); },
 
-  // Guarded on the pending status, so two decisions cannot both land. The
-  // archive id is null when the list was not among its places, the news item
-  // id when the feed was not. Params: (adminId, nowIso, archiveId, newsItemId,
-  // nowIso, adminId, id).
+  // Guarded on the pending status, so two decisions cannot both land, and on
+  // the version the administrator read, so a change the member made after it
+  // was read is never approved unread. The archive id is null when the list
+  // was not among its places, the news item id when no post was. Params:
+  // (adminId, nowIso, archiveId, newsItemId, nowIso, adminId, id, version).
   get markApproved() { return db.prepare(`
     UPDATE member_announcements
     SET status = 'approved', decided_by_member_id = ?, decided_at = ?,
         email_archive_id = ?, news_item_id = ?,
         updated_at = ?, updated_by = ?, version = version + 1
-    WHERE id = ? AND status = 'pending'
+    WHERE id = ? AND status = 'pending' AND version = ?
   `); },
 
   // Params: (comment, adminId, nowIso, nowIso, adminId, id).
@@ -11244,8 +11329,9 @@ export const memberAnnouncements = {
     WHERE id = ? AND status = 'pending'
   `); },
 
-  // An account deletion request withdraws the member's pending announcement:
-  // it can no longer be sent, so it is marked returned, with no comment.
+  // The member withdrawing their pending announcement, or an account deletion
+  // request doing it for them: it can no longer be sent, so it is marked
+  // returned, with no comment and no decider.
   // Params: (nowIso, actorId, memberId).
   get withdrawPendingForMember() { return db.prepare(`
     UPDATE member_announcements

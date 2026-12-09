@@ -226,6 +226,7 @@ source "${REPO_ROOT}/scripts/lib/maintenance-page-check.sh"
 # turned on here in pass 1 only; outside it, turning it on is refused below.
 ALLOWED_GATES=(
   enable_backup_alarm
+  enable_restore_test_alarm
   enable_jobs_heartbeat_alarm
   enable_billing_alarm
   enable_cutover_login_alarm
@@ -919,6 +920,13 @@ metric_precheck() {
         cloudwatch list-metrics --region "$REGION" --namespace "Footbag/${TARGET}" \
         --metric-name BackupAgeMinutes --recently-active PT3H --query 'length(Metrics)' || return 1
       present_msg="BackupAgeMinutes has had no data in Footbag/${TARGET} (${REGION}) in the last three hours: the staleness alarm treats missing data as breaching and would page at once. Install the backup timer (scripts/install-backup-timer.sh) and let it run first."
+      ;;
+    enable_restore_test_alarm)
+      read_region || return 1
+      aws_count "listing RestoreTestAgeHours in Footbag/${TARGET} (${REGION})" \
+        cloudwatch list-metrics --region "$REGION" --namespace "Footbag/${TARGET}" \
+        --metric-name RestoreTestAgeHours --recently-active PT3H --query 'length(Metrics)' || return 1
+      present_msg="RestoreTestAgeHours has had no data in Footbag/${TARGET} (${REGION}) in the last three hours: no restore test has passed on the host, and the alarm treats missing data as breaching and would fire at once. Run scripts/install-backup-timer.sh --target ${TARGET}, whose first restore test must pass, first."
       ;;
     enable_burst_alarm)
       # The host's burst monitor republishes Lightsail's reading every five

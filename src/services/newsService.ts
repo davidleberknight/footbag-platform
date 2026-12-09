@@ -24,7 +24,8 @@
  *     approved post in the feed; Blog, on the administrators' pages only, for
  *     a blog post), and the body rendered from Markdown to HTML. No item
  *     carries a byline: an author who wants their name on a Community post
- *     writes it into the text the administrator approves.
+ *     writes it into the text. The author's own edit of a member post, and
+ *     its after-publication review, belong to the broadcast service.
  *   - The public news pages, for any visitor, rendered identically for every
  *     viewer whether signed in or not:
  *       - `/news`, the current UTC year's items, with an empty state when it

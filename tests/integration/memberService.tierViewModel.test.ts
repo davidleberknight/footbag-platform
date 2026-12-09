@@ -240,29 +240,30 @@ describe('getOwnProfile().content.membership.rosterStatusText', () => {
   });
 });
 
-describe('getOwnProfile().content.quickActions', () => {
-  it('offers nothing to a member whose every shortcut has a home elsewhere', () => {
+describe('getOwnProfile().content.posts', () => {
+  // Defect caught: a member with no tier to write and nothing written is
+  // shown a Posts section with nothing behind it.
+  it('offers no Posts section to a Tier 1 member with nothing written', () => {
     const db = new BetterSqlite3(dbPath);
     const m = nextMember();
     createMemberAtTier(db, { id: m.id, slug: m.slug, tier: 'tier1' });
     db.close();
     const vm = memberServiceMod.memberService.getOwnProfile(m.slug);
-    // The profile editor is reached from the sidebar button, and both media
-    // routes from the Media section, which is where a member looks for their
-    // own photos and videos. Repeating either here would put one destination
-    // on the page twice.
-    expect(vm.content.quickActions).toEqual([]);
+    expect(vm.content.posts).toBeNull();
   });
 
-  it('offers the announcement shortcut to an organizer-tier member', () => {
+  // Defect caught: an organizer-tier member loses the way to write or to
+  // reach what they wrote.
+  it('offers an organizer-tier member their posts list and the write form', () => {
     const db = new BetterSqlite3(dbPath);
     const m = nextMember();
     createMemberAtTier(db, { id: m.id, slug: m.slug, tier: 'tier2' });
     db.close();
     const vm = memberServiceMod.memberService.getOwnProfile(m.slug);
-    expect(vm.content.quickActions).toEqual([
-      { label: 'Write an Announcement, News or Blog Post', href: `/members/${m.slug}/announce` },
-    ]);
+    expect(vm.content.posts).toEqual({
+      myPostsHref: `/members/${m.slug}/posts`,
+      writeHref: `/members/${m.slug}/announce`,
+    });
   });
 
   it('gives a member the media routes in the Media section, gated on the benefit', () => {

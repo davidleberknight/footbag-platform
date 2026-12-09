@@ -86,7 +86,10 @@ SSH_ALIAS="footbag-$TARGET"
 
 UNIT_SERVICE="ops/systemd/footbag-backup.service"
 UNIT_TIMER="ops/systemd/footbag-backup.timer"
-for unit in "$UNIT_SERVICE" "$UNIT_TIMER"; do
+# The weekly restore test of the newest DR copy travels with the backup units.
+RESTORE_TEST_SERVICE="ops/systemd/footbag-restore-test.service"
+RESTORE_TEST_TIMER="ops/systemd/footbag-restore-test.timer"
+for unit in "$UNIT_SERVICE" "$UNIT_TIMER" "$RESTORE_TEST_SERVICE" "$RESTORE_TEST_TIMER"; do
   if [[ ! -f "$unit" ]]; then
     echo "ERROR: $unit not found (run from the project root)" >&2
     exit 2
@@ -102,8 +105,9 @@ if (( DRY_RUN )); then
   echo "  1. Read the sudo password from stdin, line 1"
   echo "  2. Pipe it, both unit files as base64 assignments, and the root-side"
   echo "     body (${REMOTE_HALF#"$SCRIPT_DIR"/}) into one ssh session"
-  echo "  3. That body installs both units, reloads systemd, enables the timer,"
-  echo "     runs the service once, and prints the status and journal tail"
+  echo "  3. That body installs the backup and restore-test units, reloads systemd,"
+  echo "     enables both timers, runs the backup and the restore test once, and"
+  echo "     prints the status and journal tail"
   echo ""
   echo "Nothing is staged on the host, so nothing needs cleaning up afterwards."
   echo ""
@@ -133,6 +137,8 @@ echo ""
 
 UNIT_SERVICE_B64="$(base64 -w0 < "$UNIT_SERVICE")"
 UNIT_TIMER_B64="$(base64 -w0 < "$UNIT_TIMER")"
+RESTORE_TEST_SERVICE_B64="$(base64 -w0 < "$RESTORE_TEST_SERVICE")"
+RESTORE_TEST_TIMER_B64="$(base64 -w0 < "$RESTORE_TEST_TIMER")"
 
 # The client is the one the host check above used, so the install goes where the
 # confirmed session went. Only marked lines are read: the half's output is
@@ -143,6 +149,8 @@ send_install() {
     printf '%s\n' "$SUDO_PASS"
     printf 'UNIT_SERVICE_B64=%q\n' "$UNIT_SERVICE_B64"
     printf 'UNIT_TIMER_B64=%q\n'   "$UNIT_TIMER_B64"
+    printf 'RESTORE_TEST_SERVICE_B64=%q\n' "$RESTORE_TEST_SERVICE_B64"
+    printf 'RESTORE_TEST_TIMER_B64=%q\n'   "$RESTORE_TEST_TIMER_B64"
     cat "$REMOTE_REPORT_LIB" "$REMOTE_HALF"
   } | "$HOST_SSH_BIN" "${HOST_SSH_OPTS[@]}" "$SSH_ALIAS" 'sudo -k -S -p "" bash'
 }
@@ -162,6 +170,7 @@ if ! cr_run_marked "unit install on ${SSH_ALIAS}" -- send_install \
 fi
 cr_proved "footbag-backup.timer is active on ${TARGET} and its first run succeeded (the host half's checks)"
 cr_unproved "the backup alarms: they go live only once scripts/set-terraform-gate.sh turns enable_backup_alarm on"
+cr_unproved "the restore-test alarm: it goes live only once a restore test has passed and scripts/set-terraform-gate.sh turns enable_restore_test_alarm on"
 
 echo ""
 echo "== footbag-backup.timer installed and active on $TARGET =="

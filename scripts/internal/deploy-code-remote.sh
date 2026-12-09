@@ -89,6 +89,11 @@ trap "trap '' HUP INT TERM; exit 129" HUP
 trap "trap '' HUP INT TERM; exit 130" INT
 trap "trap '' HUP INT TERM; exit 143" TERM
 
+# One database operation at a time on the host (the lock library sent ahead of
+# this half): a deploy restarts the service and may migrate, so a restore or a
+# rebuild running beside it would interleave with both.
+host_db_lock "code deploy" || exit 1
+
 # Appending to a file whose last line carries no newline concatenates onto that
 # line, producing one malformed variable and silently losing another. The
 # grep -v-based rewrites below are immune, because grep terminates every line it
@@ -598,6 +603,39 @@ if [[ "$(read_env FOOTBAG_ENV)" == "production" && "${FIRST_INSTALL:-0}" != "1" 
   fi
   echo "    every committed migration is recorded, with the bytes this release carries"
   unset _rl_dir _rl_rc _rl_gaps
+fi
+
+# On production, the other direction: a release older than the database. Code
+# from before a contraction reads the columns or tables it removed, so a ledger
+# holding a contraction, or a migration whose history this checkout lacks, that
+# the release does not carry is refused unless the operator declared the older
+# release (--accept-older-release), as an emergency rollback does. Additive
+# migrations the release lacks are harmless and pass.
+if [[ "$(read_env FOOTBAG_ENV)" == "production" && "${FIRST_INSTALL:-0}" != "1" ]]; then
+  _ra_dir="$(read_env FOOTBAG_DB_DIR)"
+  [[ -n "$_ra_dir" ]] || _ra_dir="/srv/footbag/db"
+  _ra_rc=0
+  _ra_ahead="$(release_ledger_ahead "${_ra_dir}/footbag.db" "${RELEASE_MIGRATIONS:-}" "${MIGRATION_HISTORY:-}")" || _ra_rc=$?
+  if (( _ra_rc != 0 )); then
+    echo "ERROR: could not read the migration ledger in ${_ra_dir}/footbag.db, so this release" >&2
+    echo "       cannot be shown to be no older than the database. Nothing was promoted." >&2
+    exit 1
+  fi
+  if [[ -n "$_ra_ahead" && "${ACCEPT_OLDER_RELEASE:-0}" != "1" ]]; then
+    echo "ERROR: this release is older than the database: it lacks migrations the database has had" >&2
+    echo "       that older code cannot run beside:" >&2
+    printf '%s\n' "$_ra_ahead" | sed 's/^/         /' >&2
+    echo "       Deploy a release that carries them. If this is an emergency rollback, re-run with" >&2
+    echo "       --accept-older-release, and restore the database the contraction changed from its" >&2
+    echo "       pinned pre-migration snapshot if the old code needs it. Nothing was promoted." >&2
+    exit 1
+  fi
+  if [[ -n "$_ra_ahead" ]]; then
+    echo "    older release accepted as declared, though the database has had:"
+    printf '%s\n' "$_ra_ahead" | sed 's/^/      /'
+    echo "---FOOTBAG-RELEASE--- OLDER $(printf '%s' "$_ra_ahead" | tr '\n' ' ')"
+  fi
+  unset _ra_dir _ra_rc _ra_ahead
 fi
 
 echo "== Promoting release (preserving env, DB, media)..."
@@ -1747,6 +1785,40 @@ if [[ -n "${MIGRATION_SQL:-}" ]]; then
     service_stopped_for_migration=0
   }
 
+  # pin_pre_migration_snapshot <stamp>: copies the backup the service just took
+  # (the newest routine/ key named at or after <stamp>) to pre-migration/, under
+  # the migration's name, reads the copy back, and prints its s3:// address. On
+  # failure prints why and returns 1. Keys sort by the time in their name, which
+  # the backup takes from its own start.
+  pin_pre_migration_snapshot() {
+    local from="$1" bucket region profile day listing err newest stamp dest out size
+    bucket="$(read_env BACKUP_S3_BUCKET)"
+    region="$(read_env AWS_REGION)"
+    profile="$(read_env AWS_PROFILE)"
+    [[ -n "$bucket" ]] || { echo "this host's env names no BACKUP_S3_BUCKET"; return 1; }
+    day="${from:0:4}/${from:4:2}/${from:6:2}"
+    err="$(mktemp)"
+    if ! listing="$(AWS_PROFILE="$profile" aws s3api list-objects-v2 --region "$region" --bucket "$bucket" \
+          --prefix "routine/${day}/" --query 'Contents[].Key' --output text 2>"$err")"; then
+      echo "could not list routine/${day}/: $(tail -n 1 "$err")"; rm -f "$err"; return 1
+    fi
+    rm -f "$err"
+    newest="$(tr '\t' '\n' <<<"$listing" | grep -oE 'footbag-[0-9]{8}T[0-9]{6}Z\.db\.gz$' | sort | tail -n 1)" || newest=""
+    stamp="${newest#footbag-}"; stamp="${stamp%.db.gz}"
+    [[ -n "$stamp" && ! "$stamp" < "$from" ]] \
+      || { echo "no backup in routine/${day}/ is newer than the service stop at ${from} (newest: ${newest:-none})"; return 1; }
+    local name="${MIGRATION_NAME%.sql}"
+    dest="pre-migration/${name:-unnamed}/${newest}"
+    out="$(AWS_PROFILE="$profile" aws s3api copy-object --region "$region" --bucket "$bucket" \
+          --copy-source "${bucket}/routine/${day}/${newest}" --key "$dest" 2>&1 >/dev/null)" \
+      || { echo "copy to ${dest} refused: ${out##*$'\n'}"; return 1; }
+    size="$(AWS_PROFILE="$profile" aws s3api head-object --region "$region" --bucket "$bucket" \
+          --key "$dest" --query ContentLength --output text 2>&1)" \
+      || { echo "could not read back ${dest}: ${size##*$'\n'}"; return 1; }
+    [[ "$size" =~ ^[1-9][0-9]*$ ]] || { echo "${dest} reads back as ${size} bytes"; return 1; }
+    echo "s3://${bucket}/${dest}"
+  }
+
   # Folded into the main file before the copy is taken. The stop above normally
   # checkpoints as each container takes SIGTERM, but the stop ends in SIGKILL
   # after its timeout, so a container killed there never checkpoints, and the
@@ -1833,6 +1905,7 @@ if [[ -n "${MIGRATION_SQL:-}" ]]; then
   # the log checkpointed, the snapshot is exactly the pre-migration database.
   # Production refuses without it; a staging host without the service warns.
   if systemctl cat footbag-backup.service >/dev/null 2>&1; then
+    pin_from="$(date -u +%Y%m%dT%H%M%SZ)"
     if ! systemctl start footbag-backup.service; then
       echo "ERROR: the off-host snapshot before the migration failed (footbag-backup.service)." >&2
       echo "       Refusing to migrate without it; nothing was migrated. Restarting the service." >&2
@@ -1841,6 +1914,18 @@ if [[ -n "${MIGRATION_SQL:-}" ]]; then
       exit 1
     fi
     echo "    off-host snapshot taken (footbag-backup.service)"
+    # The snapshot lands in routine/, which keeps two days, and a migration's
+    # damage can show later than that. So it is copied server-side to
+    # pre-migration/, kept thirty days, and the copy is read back; a migration
+    # with no pinned way back is refused.
+    if ! pinned_key="$(pin_pre_migration_snapshot "$pin_from")"; then
+      echo "ERROR: could not pin the pre-migration snapshot under pre-migration/ (${pinned_key##*$'\n'})." >&2
+      echo "       Refusing to migrate without it; nothing was migrated. Restarting the service." >&2
+      restart_after_refusal
+      exit 1
+    fi
+    echo "    pre-migration snapshot pinned: ${pinned_key}"
+    echo "---FOOTBAG-MIGRATION--- PINNED ${pinned_key}"
   elif [[ "$(read_env FOOTBAG_ENV)" == "production" ]]; then
     echo "ERROR: this production host has no footbag-backup.service, so no off-host snapshot" >&2
     echo "       can be taken before the migration. Install it (scripts/install-backup-timer.sh)" >&2
@@ -1966,6 +2051,25 @@ if [[ -n "${MIGRATION_SQL:-}" ]]; then
   echo "======================================================================"
   echo ""
   echo "---FOOTBAG-MIGRATION--- APPLIED ${MIGRATION_NAME:-(unnamed)}"
+
+  # The rehearsal record. A numbered migration applied on staging to a copy of
+  # production is published, with its checksum and the copy's date, where the
+  # production host's migration preflight reads it: production refuses a
+  # migration with no rehearsal of the same bytes on its own data.
+  if [[ "$(read_env FOOTBAG_ENV)" == "staging" && "${MIGRATION_NAME:-}" =~ ^[0-9]{4}_ ]]; then
+    copied_at="$(sqlite3 -readonly "$DB_PATH" \
+      "SELECT MAX(json_extract(value_json, '\$.copied_at')) FROM system_config WHERE config_key = 'production_copy';" 2>&1)" \
+      || copied_at="unread: ${copied_at##*$'\n'}"
+    if [[ ! "$copied_at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T ]]; then
+      crr_warn "${MIGRATION_NAME} was applied to a staging database that is not a copy of production (${copied_at:-no copy marker}), so it counts as no rehearsal: production will refuse it until it is applied to a fresh copy (scripts/copy-production-db.sh --to-staging, then restore-db.sh --target staging --production-copy)."
+    else
+      rehearsal_out="$(AWS_PROFILE="$(read_env AWS_PROFILE)" aws ssm put-parameter --region "$(read_env AWS_REGION)" \
+          --name "/footbag/staging/app/rehearsals/${MIGRATION_NAME%.sql}" --type String --overwrite \
+          --value "${MIGRATION_CHECKSUM:-} ${copied_at} $(date -u +%Y-%m-%dT%H:%M:%SZ)" 2>&1 >/dev/null)" \
+        && echo "    rehearsal recorded for production: ${MIGRATION_NAME} on the production copy of ${copied_at}" \
+        || crr_warn "could not record the rehearsal of ${MIGRATION_NAME} (${rehearsal_out##*$'\n'}); production will refuse it until this staging migration is recorded. Re-apply it to a fresh production copy."
+    fi
+  fi
 fi
 
 echo "== Restarting service (compose up via systemctl, --no-build)..."

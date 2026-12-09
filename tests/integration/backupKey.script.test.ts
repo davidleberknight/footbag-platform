@@ -39,6 +39,49 @@ describe('backup_key_age_line', () => {
   });
 });
 
+function kindOf(key: string): { status: number; kind: string } {
+  const r = spawnSync('bash', ['-c', `source ${JSON.stringify(LIB)}\nbackup_key_kind "$1"`, '_', key], {
+    encoding: 'utf8', ...SPAWN_GUARD,
+  });
+  return { status: r.status ?? -1, kind: r.stdout };
+}
+
+describe('backup_key_kind', () => {
+  // Defect caught: a key a writer really produces refused, so its database
+  // can never be restored; the keys are written here as each writer builds
+  // them, from the backup, a migration's pin, a declared-loss restore's kept
+  // copy, the cutover snapshot and the production copy.
+  it.each([
+    ['routine/2026/12/08/footbag-20261208T101500Z.db.gz', 'backup'],
+    ['hourly/2026/12/08/footbag-20261208T100000Z.db.gz', 'backup'],
+    ['daily/2026/12/08/footbag-20261208T000500Z.db.gz', 'backup'],
+    ['pre-migration/0042_add_club_region/footbag-20261208T101500Z.db.gz', 'pre-migration'],
+    ['quarantine/20261208T101500Z/footbag-20261208T101502Z.db.gz', 'discarded'],
+    ['pre-flip/pre-cutover-20261215T000000Z/pre-cutover-20261215T000000Z.db.gz', 'pre-flip'],
+    ['staging-copy/footbag-20261208T101500Z-copy.db.gz', 'staging-copy'],
+  ])('names %s as a %s key', (key, kind) => {
+    expect(kindOf(key)).toEqual({ status: 0, kind });
+  });
+
+  // Defect caught: a key no writer produces accepted and fetched.
+  it.each([
+    'routine/footbag-20261208T101500Z.db.gz',
+    'routine/2026/12/08/footbag-20261208T101500Z.db',
+    'routine/2026/12/08/../footbag-20261208T101500Z.db.gz',
+    'quarantine/20261208T101500Z/footbag.db',
+    'quarantine/20261208T101500Z/footbag.db-wal',
+    'quarantine/../routine/footbag-20261208T101500Z.db.gz',
+    'pre-migration/../routine/footbag-20261208T101500Z.db.gz',
+    'pre-migration/../footbag-20261208T101500Z.db.gz',
+    'pre-migration/0042_add_club_region/nested/footbag-20261208T101500Z.db.gz',
+    'pre-flip/pre-cutover-20261215T000000Z/pre-cutover-20261216T000000Z.db.gz',
+    'pre-flip/pre-cutover-20261215T000000Z/pre-cutover-20261215T000000Z.manifest.json',
+    'staging-copy/../routine/footbag-20261208T101500Z-copy.db.gz',
+  ])('refuses %s', (key) => {
+    expect(kindOf(key)).toEqual({ status: 1, kind: '' });
+  });
+});
+
 describe('scripts/restore-db.sh', () => {
   // Defect caught: a named --snapshot restored behind the confirmation with
   // nothing saying how old it is.

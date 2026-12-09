@@ -2248,6 +2248,7 @@ delegate "no operator output line reads as a redirect when pasted" check_output_
 delegate "every operator script ends with the shared closing report" check_closing_report.sh
 delegate "AWS identity resolution" check_aws_identity.sh
 delegate "every terraform apply runs through terraform-apply.sh or an allowlisted gated script" check_terraform_apply_route.sh
+delegate "every script that writes production asks for a typed confirmation or says who does" check_production_writes.sh
 delegate "append-only triggers present" check_append_only_triggers.sh
 delegate "GitHub Actions SHA-pinning" check_action_pinning.sh
 delegate "container hardening" check_dockerfile_hardening.sh

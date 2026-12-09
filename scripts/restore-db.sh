@@ -142,6 +142,24 @@
 #                       cannot be read. A drill needs no flag; the readiness
 #                       sitting never passes it.
 #
+#   --accept-loss-since <time>
+#                       Declares that a restore onto live production goes back
+#                       in time. Once production is live the host refuses a
+#                       snapshot that does not hold the newest audit row of the
+#                       database in place, and its refusal prints that row's
+#                       time and how many rows the restore would discard. This
+#                       flag takes that time exactly; a row written after it was
+#                       read changes the time and refuses again.
+#
+#   --live-db-damaged   Declares the database on live production too damaged
+#                       to read or back up. Once production is live the host
+#                       replaces a database only once it is proved off the
+#                       host: its final backup must report success and be in
+#                       the bucket. A damaged one fails that, so under this flag
+#                       it is uploaded as it stands, with its write-ahead log,
+#                       to quarantine/ (kept thirty days), each upload's size is
+#                       read back, and only then is it replaced.
+#
 # What it reports rather than judges: the row counts of the snapshot and of the
 # database it would replace, side by side. A script that decided a count was
 # "too low" would be guessing at which snapshot was meant; an operator reading
@@ -194,6 +212,8 @@ BUCKET=""
 AWS_PROFILE_ARG=""
 DRY_RUN=0
 LIVE_RECOVERY=0
+ACCEPT_LOSS_SINCE=""
+LIVE_DB_DAMAGED=0
 PRE_FLIP=0
 DRILL=0
 RESUME=0
@@ -219,6 +239,8 @@ while [[ $# -gt 0 ]]; do
     --resume-erasure-replay) RESUME=1; shift ;;
     --dry-run)   DRY_RUN=1; shift ;;
     --live-recovery) LIVE_RECOVERY=1; shift ;;
+    --accept-loss-since) ACCEPT_LOSS_SINCE="${2:-}"; shift 2 || { cr_error "--accept-loss-since requires an argument"; exit 2; } ;;
+    --live-db-damaged) LIVE_DB_DAMAGED=1; shift ;;
     --help|-h)
       # Bounded by the first `set -eu` rather than a line number, so editing the
       # header cannot silently truncate the help text.
@@ -256,6 +278,38 @@ if [[ -n "$AUDIT_SINCE$AUDIT_ACTION" ]]; then
     || die "--audit-action takes an audit action type such as auth.login_rate_limited, not '${AUDIT_ACTION}'"
 fi
 
+# Declaring a loss belongs to an in-place restore onto a live production, the
+# one restore the content check guards, and takes the newest audit time exactly
+# as the refusal printed it, since the value reaches a comparison on the host.
+if [[ -n "$ACCEPT_LOSS_SINCE" ]]; then
+  [[ "$TARGET" == production ]] && (( ! DRILL && ! RESUME )) \
+    || die "--accept-loss-since declares the writes an in-place restore onto live production discards: use it with --target production alone, not with --drill, --to-local or --resume-erasure-replay"
+  [[ "$ACCEPT_LOSS_SINCE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z$ ]] \
+    || die "--accept-loss-since takes the newest audit time the refusal printed, such as 2026-08-21T05:59:00.123Z, not '${ACCEPT_LOSS_SINCE}'"
+fi
+# A named key is held to the shapes the writers produce (the backup key library
+# restore-host.sh shares), before anything is fetched. A resume takes no key and
+# a production copy only its own kind; each mode refuses those itself.
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/backup-key.sh"
+if [[ -n "$SNAPSHOT_KEY" ]] && (( ! RESUME && ! PRODUCTION_COPY )) && ! backup_key_kind "$SNAPSHOT_KEY" >/dev/null; then
+  die "--snapshot '${SNAPSHOT_KEY}' is not a database key: a backup is routine/, hourly/ or daily/YYYY/MM/DD/footbag-YYYYMMDDTHHMMSSZ.db.gz, a migration's pinned snapshot pre-migration/<migration>/footbag-<stamp>.db.gz, the writes a declared-loss restore discarded quarantine/<stamp>/footbag-<stamp>.db.gz, the rollback artifact pre-flip/pre-cutover-<stamp>/pre-cutover-<stamp>.db.gz, a production copy staging-copy/footbag-<stamp>-copy.db.gz"
+fi
+# The cutover rollback artifact and the flag that pauses payments and mail on it
+# travel together. Named without the flag it would come up with both open, from
+# an outbox the members were already sent; the flag naming another key would
+# pause a database that is not the rollback point.
+if [[ "$SNAPSHOT_KEY" == pre-flip/* ]] && (( ! PRE_FLIP )); then
+  die "${SNAPSHOT_KEY} is the cutover rollback artifact, which restores only with --pre-flip, so payments and outbound mail come up paused on it. Add --pre-flip."
+fi
+if (( PRE_FLIP )) && [[ -n "$SNAPSHOT_KEY" && "$SNAPSHOT_KEY" != pre-flip/* ]]; then
+  die "--pre-flip restores the cutover rollback artifact under pre-flip/, not '${SNAPSHOT_KEY}'. Name a pre-flip/ key, or leave --snapshot out to take the newest one."
+fi
+
+if (( LIVE_DB_DAMAGED )); then
+  [[ "$TARGET" == production ]] && (( ! DRILL && ! RESUME )) && [[ -z "$ACCEPT_LOSS_SINCE" ]] \
+    || die "--live-db-damaged declares the database on live production too damaged to read or back up: use it with --target production alone, not with --accept-loss-since, --drill, --to-local or --resume-erasure-replay"
+fi
+
 # A copy of production for staging: the one object a staging host may take from
 # production's bucket, and only one the copy builder marked (the host half
 # refuses anything else). It is installed in place like any restore, so it takes
@@ -266,7 +320,7 @@ if (( PRODUCTION_COPY )); then
   if (( DRILL || PRE_FLIP || ONTO_EMPTY || RESUME )) || [[ -n "$SOURCE_ENV$BUCKET$AUDIT_SINCE$AUDIT_ACTION" ]]; then
     die "--production-copy takes only --target staging, with --snapshot, --profile or --dry-run"
   fi
-  [[ -z "$SNAPSHOT_KEY" || "$SNAPSHOT_KEY" =~ ^staging-copy/[^/]+$ ]] \
+  [[ -z "$SNAPSHOT_KEY" || "$SNAPSHOT_KEY" =~ $STAGING_COPY_KEY_RE ]] \
     || die "--production-copy reads only staging-copy/ keys (got '${SNAPSHOT_KEY}')."
   SOURCE_ENV="production"
   BUCKET="footbag-production-db-snapshots"
@@ -315,6 +369,9 @@ RELEASE_LEDGER_LIB="${SCRIPT_DIR}/lib/release-ledger-remote.sh"
 # Travels the same way and defines the readiness wait the half runs once the
 # service is started again, the one every half that starts the stack shares.
 READINESS_LIB="${SCRIPT_DIR}/lib/stack-readiness-remote.sh"
+# Travels the same way and defines the host-wide lock that keeps one database
+# operation at a time on the host.
+LOCK_LIB="${SCRIPT_DIR}/lib/host-db-lock-remote.sh"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 # shellcheck source=lib/release-migrations.sh
 source "${SCRIPT_DIR}/lib/release-migrations.sh"
@@ -342,11 +399,14 @@ send_to_host() {
   local kv
   {
     printf '%s\n' "$SUDO_PASS"
+    # The environment the operator named, which the half checks against the
+    # host's own record in the same session that changes it.
+    printf 'EXPECTED_ENV=%q\n' "$TARGET"
     for kv in "$@"; do printf '%s=%q\n' "${kv%%=*}" "${kv#*=}"; done
     # The committed migrations of the release this checkout carries, so the half
     # can say when the snapshot it puts back is behind them.
     printf 'RELEASE_MIGRATIONS=%q\n' "$(release_migrations_list "$REPO_ROOT")"
-    cat "$REPORT_LIB" "$PRUNE_LIB" "$RELEASE_LEDGER_LIB" "$READINESS_LIB" "$REMOTE_HALF"
+    cat "$REPORT_LIB" "$LOCK_LIB" "$PRUNE_LIB" "$RELEASE_LEDGER_LIB" "$READINESS_LIB" "$REMOTE_HALF"
   } | "$HOST_SSH_BIN" "${HOST_SSH_OPTS[@]}" "$SSH_ALIAS" 'sudo -k -S -p "" bash'
 }
 
@@ -381,6 +441,7 @@ if (( RESUME )); then
   [[ -r "$PRUNE_LIB" ]] || die "missing pruning helper: $PRUNE_LIB"
   [[ -r "$REPORT_LIB" ]] || die "missing remote-half report library: $REPORT_LIB"
   [[ -r "$READINESS_LIB" ]] || die "missing readiness library: $READINESS_LIB"
+  [[ -r "$LOCK_LIB" ]] || die "missing host lock library: $LOCK_LIB"
   echo ""
   echo "This re-runs the erasure replay against the database in place on ${SSH_ALIAS}"
   echo "and, only if it succeeds, starts the site and resumes backups."
@@ -519,6 +580,55 @@ fi
 [[ "$PRE_FLIP" -eq 0 && "$ROUTINE_BUCKET" != "$BUCKET" ]] \
   && SEARCH_PREFIX="${SEARCH_PREFIX} (routine/ in ${ROUTINE_BUCKET})"
 
+command -v "$AWS_BIN" >/dev/null 2>&1 || die "aws CLI not installed"
+
+# Armed below once production reads live.
+CONTENT_CHECK=0
+
+# The cutover rollback onto production goes ahead only while the email switch
+# reads dark. The pre-flip snapshot holds the outbox unpaused, and both pause
+# levers are rows in the database this restore replaces, so the switch, which
+# lives in Parameter Store and survives the restore, is the one lever that holds
+# across it. Read before the host is reached, and anything but dark refuses,
+# a value that cannot be read included. The parameter lives beside the
+# application, so it is read there and not in the DR bucket's region. Below
+# production the mail adapter is a stub whatever the switch says. A dry run
+# reads it too, so it refuses where the real run would.
+if [[ "$TARGET" == "production" && "$PRE_FLIP" -eq 1 && "$DRILL" -eq 0 ]]; then
+  email_param="/footbag/production/app/email_send_armed"
+  ssm_args=()
+  [[ -n "$AWS_PROFILE_ARG" ]] && ssm_args=(--profile "$AWS_PROFILE_ARG")
+  email_value="$("$AWS_BIN" "${ssm_args[@]+"${ssm_args[@]}"}" ssm get-parameter --name "$email_param" \
+      --region us-east-1 --query 'Parameter.Value' --output text </dev/null 2>&1)" \
+    || die "could not read ${email_param}, so whether the restored service could resend mail is unknown: ${email_value##*$'\n'}"
+  [[ "$email_value" == "dark" ]] \
+    || die "the production email switch reads '${email_value}', not dark: the restored service would send from the pre-flip snapshot's outbox. Disarm it first with scripts/arming.sh --target production --switch email --state dark, then run again."
+  echo "    production email switch reads dark"
+fi
+
+# An in-place restore replaces the database members write to, so on a live
+# production it runs only as a deliberate recovery: the operator passes
+# --live-recovery, and the readiness sitting never does. Anything but the
+# marker's exact "false" without the flag is refused, an unreadable marker
+# included. A drill restores into a scratch copy and is not gated. A dry run
+# reads it too, so it refuses where the real run would.
+if [[ "$TARGET" == "production" ]] && (( ! DRILL )); then
+  live_param="/footbag/production/app/production_live"
+  live_args=()
+  [[ -n "$AWS_PROFILE_ARG" ]] && live_args=(--profile "$AWS_PROFILE_ARG")
+  live_value="$("$AWS_BIN" "${live_args[@]+"${live_args[@]}"}" ssm get-parameter --name "$live_param" \
+      --region us-east-1 --query 'Parameter.Value' --output text </dev/null 2>&1)" \
+    || die "REFUSING: could not read ${live_param} (${live_value##*$'\n'}), so whether production is live is unknown. Nothing was changed."
+  if [[ "$live_value" != "false" ]]; then
+    (( LIVE_RECOVERY )) \
+      || die "REFUSING: production is live (${live_param} reads ${live_value}), and this restore replaces the database members are writing to. For a real recovery of live production, run it again with --live-recovery. Nothing was changed."
+    echo "Production is live: restoring under --live-recovery."
+    # Once production is live the host refuses a snapshot that does not hold
+    # the newest audit row of the database in place, unless the loss is declared.
+    CONTENT_CHECK=1
+  fi
+fi
+
 if (( DRY_RUN )); then
   echo "== dry run: restore from ${SOURCE_ENV} snapshots (bucket ${BUCKET}, prefix ${SEARCH_PREFIX}) =="
   echo ""
@@ -553,47 +663,6 @@ if (( DRY_RUN )); then
     fi
   fi
   exit 0
-fi
-
-command -v "$AWS_BIN" >/dev/null 2>&1 || die "aws CLI not installed"
-
-# The cutover rollback onto production goes ahead only while the email switch
-# reads dark. The pre-flip snapshot holds the outbox unpaused, and both pause
-# levers are rows in the database this restore replaces, so the switch, which
-# lives in Parameter Store and survives the restore, is the one lever that holds
-# across it. Read before the host is reached, and anything but dark refuses,
-# a value that cannot be read included. The parameter lives beside the
-# application, so it is read there and not in the DR bucket's region. Below
-# production the mail adapter is a stub whatever the switch says.
-if [[ "$TARGET" == "production" && "$PRE_FLIP" -eq 1 && "$DRILL" -eq 0 ]]; then
-  email_param="/footbag/production/app/email_send_armed"
-  ssm_args=()
-  [[ -n "$AWS_PROFILE_ARG" ]] && ssm_args=(--profile "$AWS_PROFILE_ARG")
-  email_value="$("$AWS_BIN" "${ssm_args[@]+"${ssm_args[@]}"}" ssm get-parameter --name "$email_param" \
-      --region us-east-1 --query 'Parameter.Value' --output text </dev/null 2>&1)" \
-    || die "could not read ${email_param}, so whether the restored service could resend mail is unknown: ${email_value##*$'\n'}"
-  [[ "$email_value" == "dark" ]] \
-    || die "the production email switch reads '${email_value}', not dark: the restored service would send from the pre-flip snapshot's outbox. Disarm it first with scripts/arming.sh --target production --switch email --state dark, then run again."
-  echo "    production email switch reads dark"
-fi
-
-# An in-place restore replaces the database members write to, so on a live
-# production it runs only as a deliberate recovery: the operator passes
-# --live-recovery, and the readiness sitting never does. Anything but the
-# marker's exact "false" without the flag is refused, an unreadable marker
-# included. A drill restores into a scratch copy and is not gated.
-if [[ "$TARGET" == "production" ]] && (( ! DRILL )); then
-  live_param="/footbag/production/app/production_live"
-  live_args=()
-  [[ -n "$AWS_PROFILE_ARG" ]] && live_args=(--profile "$AWS_PROFILE_ARG")
-  live_value="$("$AWS_BIN" "${live_args[@]+"${live_args[@]}"}" ssm get-parameter --name "$live_param" \
-      --region us-east-1 --query 'Parameter.Value' --output text </dev/null 2>&1)" \
-    || die "REFUSING: could not read ${live_param} (${live_value##*$'\n'}), so whether production is live is unknown. Nothing was changed."
-  if [[ "$live_value" != "false" ]]; then
-    (( LIVE_RECOVERY )) \
-      || die "REFUSING: production is live (${live_param} reads ${live_value}), and this restore replaces the database members are writing to. For a real recovery of live production, run it again with --live-recovery. Nothing was changed."
-    echo "Production is live: restoring under --live-recovery."
-  fi
 fi
 
 # Latest unless the operator named one. Named explicitly is the normal case for
@@ -796,6 +865,7 @@ require_host_is "$SSH_ALIAS" "$TARGET" || die "the host behind ${SSH_ALIAS} did 
 [[ -r "$PRUNE_LIB" ]] || die "missing pruning helper: $PRUNE_LIB"
 [[ -r "$REPORT_LIB" ]] || die "missing remote-half report library: $REPORT_LIB"
 [[ -r "$READINESS_LIB" ]] || die "missing readiness library: $READINESS_LIB"
+[[ -r "$LOCK_LIB" ]] || die "missing host lock library: $LOCK_LIB"
 
 # The drill changes nothing the host serves: it restores into a scratch
 # directory, starts nothing, and leaves the live database and the service alone.
@@ -876,6 +946,7 @@ cr_run_marked "$run_label" -- \
     "AUDIT_SINCE=${AUDIT_SINCE}" "AUDIT_ACTION=${AUDIT_ACTION}" \
     "PRE_FLIP=${PAUSE_ON_HOST}" "PAUSE_BODY_B64=${PAUSE_BODY_B64}" \
     "PRODUCTION_COPY=${PRODUCTION_COPY}" \
+    "CONTENT_CHECK=${CONTENT_CHECK}" "ACCEPT_LOSS_SINCE=${ACCEPT_LOSS_SINCE}" "LIVE_DB_DAMAGED=${LIVE_DB_DAMAGED}" \
   || restore_status=$?
 # Judged by the errors the host marked as well as by its exit, so a half that
 # marked an error and still exited 0 is never followed by a success line.

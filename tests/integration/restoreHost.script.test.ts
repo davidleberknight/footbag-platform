@@ -814,6 +814,10 @@ describe.skipIf(!HAS_PTY_DRIVER)('restore-host.sh, a full restore at a terminal'
     expect(recordRow()?.[7]).toBe(LAST_BACKUP);
     const tagged = callLines().findIndex((l) => l.includes('tag-resource') && l.includes('footbag-restore-last-backup'));
     expect(tagged).toBeLessThan(callLines().findIndex((l) => l.includes('create-instances-from-snapshot')));
+    // Defect caught: the newest backup picked by upload time, which a copy
+    // rewrites, rather than by the time the backup names in its key.
+    const lookup = callLines().find((l) => l.includes('list-objects-v2') && !l.includes('--start-after'));
+    expect(lookup).toContain('sort_by(Contents || `[]`, &Key)[-1].Key');
   });
 
   it.each([

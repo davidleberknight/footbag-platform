@@ -44,6 +44,9 @@ function copyReportLibs(root: string): void {
   for (const lib of ['closing-report.sh', 'closing-report-remote.sh', 'verdict-banner.sh', 'deploy-verdict.sh', 'sql_statements.py']) {
     copyFileSync(join(process.cwd(), 'scripts/lib', lib), join(root, 'scripts/lib', lib));
   }
+  // The additive gate the script runs on the file it ships.
+  mkdirSync(join(root, 'scripts', 'ci'), { recursive: true });
+  copyFileSync(join(process.cwd(), 'scripts/ci/check_migrations_additive.sh'), join(root, 'scripts/ci/check_migrations_additive.sh'));
 }
 
 let workDir: string;
@@ -72,6 +75,18 @@ afterAll(() => {
   rmSync(workDir, { recursive: true, force: true });
 });
 
+/** The snapshots bucket as the migration's pin step meets it on a healthy host. */
+const DEFAULT_AWS = [
+  'aws() {',
+  '  echo "aws $*" >> "$AWS_LOG"',
+  '  case " $* " in',
+  '    *" list-objects-v2 "*) printf "routine/%s/footbag-%s.db.gz\\n" "$(date -u +%Y/%m/%d)" "$(date -u +%Y%m%dT%H%M%SZ)" ;;',
+  '    *" copy-object "*) echo "{}" ;;',
+  '    *" head-object "*) echo 4096 ;;',
+  '  esac',
+  '}',
+].join('\n');
+
 /**
  * Runs only the migration half of the remote body, against a real database.
  * The surrounding host steps need systemd, docker and root, none of which a
@@ -81,7 +96,7 @@ afterAll(() => {
 function applyMigration(
   sql: string,
   named?: { name: string; checksum: string },
-  opts: { systemctl?: string; env?: string; extraEnv?: NodeJS.ProcessEnv; withExitTrap?: boolean } = {},
+  opts: { systemctl?: string; aws?: string; env?: string; extraEnv?: NodeJS.ProcessEnv; withExitTrap?: boolean } = {},
 ): { status: number; stderr: string; stdout: string } {
   const remote = readFileSync(
     join(process.cwd(), 'scripts/internal/deploy-code-remote.sh'), 'utf8',
@@ -100,7 +115,10 @@ function applyMigration(
   // default is the case that matters, since the defaulted resolution could not
   // express it.
   const envPath = join(workDir, 'env');
-  writeFileSync(envPath, `FOOTBAG_ENV=${opts.env ?? 'staging'}\nFOOTBAG_DB_DIR=${workDir}\n`);
+  writeFileSync(envPath, [
+    `FOOTBAG_ENV=${opts.env ?? 'staging'}`, `FOOTBAG_DB_DIR=${workDir}`,
+    'BACKUP_S3_BUCKET=footbag-test-snapshots', 'AWS_REGION=us-east-1', 'AWS_PROFILE=footbag-test-runtime', '',
+  ].join('\n'));
 
   // Ends on a closing brace in the first column, not the next brace of any kind:
   // the function body holds an awk program whose own braces come first.
@@ -116,6 +134,11 @@ function applyMigration(
     // systemd is not present in a test; the migration must not depend on the
     // service actually stopping for its data handling to be correct.
     opts.systemctl ?? 'systemctl() { :; }',
+    // The snapshots bucket: the backup the service just took is listed as the
+    // newest routine object, named for now, which is after the service stop;
+    // the copy into pre-migration/ lands and reads back. Every call is logged.
+    opts.aws ?? DEFAULT_AWS,
+    `AWS_LOG=${JSON.stringify(join(workDir, 'aws-calls.log'))}`,
     `ENV_PATH=${JSON.stringify(envPath)}`,
     // The remote half's own exit trap, taken from the script, where a case is
     // about what the run leaves behind when it ends part-way.
@@ -498,6 +521,66 @@ describe('the record of which migrations have been applied', () => {
   });
 });
 
+describe('staging records a migration it rehearsed on a copy of production', () => {
+  const awsLog = () => join(workDir, 'aws-calls.log');
+  const markCopy = () => readDb((db) => db.prepare("INSERT INTO system_config (config_key, value_json) VALUES ('production_copy', ?)")
+    .run(JSON.stringify({ copied_at: '2026-12-01T09:00:00.000Z' })));
+
+  // Defect caught: a rehearsal on staging that production can never see, so
+  // every production migration is refused; or a record carrying other bytes
+  // than the ones that ran, so a changed file passes as rehearsed.
+  it('publishes the checksum and the copy\'s date for production to read', () => {
+    markCopy();
+    rmSync(awsLog(), { force: true });
+    const res = applyMigration('ALTER TABLE payments ADD COLUMN r1 TEXT;', { name: '0001_add_r1.sql', checksum: '9'.repeat(64) });
+    expect(res.status, res.stderr).toBe(0);
+    const put = readFileSync(awsLog(), 'utf8').split('\n').find((l) => l.includes('put-parameter')) ?? '';
+    expect(put).toMatch(new RegExp(`--name /footbag/staging/app/rehearsals/0001_add_r1 --type String --overwrite --value ${'9'.repeat(64)} 2026-12-01T09:00:00\\.000Z \\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z`));
+    expect(res.stderr).not.toMatch(/WARN/);
+  });
+
+  // Defect caught: a migration applied to staging's own built data counted as
+  // a rehearsal on production's, or a lost record passed over in silence.
+  it('records nothing for a database that is not a copy of production, and says so', () => {
+    rmSync(awsLog(), { force: true });
+    const res = applyMigration('ALTER TABLE payments ADD COLUMN r2 TEXT;', { name: '0001_add_r2.sql', checksum: '8'.repeat(64) });
+    expect(res.status, res.stderr).toBe(0);
+    expect(existsSync(awsLog()) ? readFileSync(awsLog(), 'utf8') : '').not.toContain('put-parameter');
+    expect(res.stderr).toMatch(/WARN 0001_add_r2\.sql was applied to a staging database that is not a copy of production/);
+  });
+
+  // Defect caught: a one-off, which production never checks for a rehearsal,
+  // leaves a record behind on every run, so each readiness sitting's
+  // throwaway probe migration adds a parameter nothing reads or removes.
+  it('records nothing for a one-off migration, even on a copy of production', () => {
+    markCopy();
+    rmSync(awsLog(), { force: true });
+    const res = applyMigration('ALTER TABLE payments ADD COLUMN r5 TEXT;', { name: 'probe_r5.sql', checksum: '5'.repeat(64) });
+    expect(res.status, res.stderr).toBe(0);
+    expect(readFileSync(awsLog(), 'utf8')).toContain('copy-object');
+    expect(readFileSync(awsLog(), 'utf8')).not.toContain('put-parameter');
+  });
+
+  it('warns, naming the tool\'s words, when the record cannot be written', () => {
+    markCopy();
+    const aws = DEFAULT_AWS.replace('  case " $* " in', '  case " $* " in\n    *" put-parameter "*) echo "An error occurred (AccessDeniedException) when calling the PutParameter operation" >&2; return 254 ;;');
+    const res = applyMigration('ALTER TABLE payments ADD COLUMN r3 TEXT;', { name: '0001_add_r3.sql', checksum: '7'.repeat(64) }, { aws });
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stderr).toMatch(/WARN could not record the rehearsal of 0001_add_r3\.sql \(An error occurred \(AccessDeniedException\)/);
+  });
+
+  // Defect caught: production publishes rehearsals of its own, which would
+  // let it vouch for itself.
+  it('records nothing from production', () => {
+    markCopy();
+    rmSync(awsLog(), { force: true });
+    const res = applyMigration('ALTER TABLE payments ADD COLUMN r4 TEXT;', { name: '0001_add_r4.sql', checksum: '6'.repeat(64) },
+      { env: 'production', extraEnv: { SKIP_REHEARSAL_REASON: 'unused here' } });
+    expect(readFileSync(awsLog(), 'utf8')).not.toContain('put-parameter');
+    expect(res.stdout + res.stderr).not.toMatch(/rehearsal recorded/);
+  });
+});
+
 describe('the off-host snapshot and the service around a migration', () => {
   /** A systemctl that logs each call and fails the backup service when told to. */
   const recordingSystemctl = (
@@ -539,6 +622,42 @@ describe('the off-host snapshot and the service around a migration', () => {
     expect(readFileSync(log, 'utf8')).toContain('systemctl start footbag\n');
     expect(readDb((db) => db.prepare('PRAGMA table_info(payments)').all()))
       .not.toContainEqual(expect.objectContaining({ name: 's' }));
+  });
+
+  // Defect caught: the way back from a migration lives only in routine/, which
+  // keeps two days, so a migration whose damage shows on the third day has no
+  // pre-migration database left to return to.
+  it('pins the snapshot it took under pre-migration/, named for the migration, and reads it back', () => {
+    const awsLog = join(workDir, 'aws-calls.log');
+    rmSync(awsLog, { force: true });
+    const res = applyMigration('ALTER TABLE payments ADD COLUMN pin1 TEXT;', { name: 'add_pin1.sql', checksum: '7'.repeat(64) },
+      { systemctl: recordingSystemctl(join(workDir, 'systemctl.log')) });
+    expect(res.status, res.stderr).toBe(0);
+    const calls = readFileSync(awsLog, 'utf8');
+    const copy = calls.split('\n').find((l) => l.includes('copy-object')) ?? '';
+    expect(copy).toMatch(/--bucket footbag-test-snapshots --copy-source footbag-test-snapshots\/routine\/\d{4}\/\d{2}\/\d{2}\/footbag-\d{8}T\d{6}Z\.db\.gz --key pre-migration\/add_pin1\/footbag-\d{8}T\d{6}Z\.db\.gz/);
+    expect(calls).toMatch(/head-object .*--key pre-migration\/add_pin1\//);
+    expect(res.stdout).toMatch(/^---FOOTBAG-MIGRATION--- PINNED s3:\/\/footbag-test-snapshots\/pre-migration\/add_pin1\/footbag-\d{8}T\d{6}Z\.db\.gz$/m);
+  });
+
+  // Defect caught: a migration runs with no pinned way back because the copy
+  // was refused, or because the backup it would pin never reached the bucket.
+  it.each([
+    ['the copy is refused', '    *" copy-object "*) echo "An error occurred (AccessDenied) when calling the CopyObject operation" >&2; return 254 ;;', /copy to pre-migration\/add_pin2\/footbag-\d{8}T\d{6}Z\.db\.gz refused: An error occurred \(AccessDenied\)/],
+    ['no backup newer than the stop is listed', '    *" list-objects-v2 "*) echo "routine/2020/01/01/footbag-20200101T000000Z.db.gz" ;;', /no backup in routine\/\S+ is newer than the service stop/],
+    ['the pinned copy reads back empty', '    *" head-object "*) echo 0 ;;', /pre-migration\/add_pin2\/footbag-\d{8}T\d{6}Z\.db\.gz reads back as 0 bytes/],
+  ])('refuses to migrate, and restarts the service, when %s', (_label, override, message) => {
+    const log = join(workDir, 'systemctl.log');
+    rmSync(log, { force: true });
+    const aws = DEFAULT_AWS.replace('  case " $* " in', `  case " $* " in\n${override}`);
+    const res = applyMigration('ALTER TABLE payments ADD COLUMN pin2 TEXT;', { name: 'add_pin2.sql', checksum: '8'.repeat(64) },
+      { systemctl: recordingSystemctl(log), aws });
+    expect(res.status).toBe(1);
+    expect(res.stderr).toMatch(message);
+    expect(res.stderr).toContain('nothing was migrated');
+    expect(readFileSync(log, 'utf8')).toContain('systemctl start footbag\n');
+    expect(readDb((db) => db.prepare('PRAGMA table_info(payments)').all()))
+      .not.toContainEqual(expect.objectContaining({ name: 'pin2' }));
   });
 
   // Defect caught: a refused migration whose restart of the service fails,
@@ -758,6 +877,26 @@ describe('the operator-facing script', () => {
     expect(res.stderr).toMatch(/Warnings \(1\):\n  - deploy-code\.sh: stand-in code deploy warning/);
   });
 
+  // Defect caught: a skip left exported in the operator's shell reaching the
+  // host as though --skip-rehearsal had been typed for this run.
+  it('never hands the code deploy a rehearsal skip inherited from the shell', () => {
+    const { root, script } = stagedHandoff(0);
+    const seen = join(root, 'skip-seen.log');
+    writeFileSync(join(root, 'scripts', 'deploy-code.sh'), [
+      'source "$(dirname "${BASH_SOURCE[0]}")/lib/closing-report.sh"',
+      `printf '[%s]\\n' "\${SKIP_REHEARSAL_REASON-unset}" > ${JSON.stringify(seen)}`,
+      'cr_finish',
+    ].join('\n') + '\n');
+    const res = spawnSync('setsid', ['bash', script, '--target', 'staging', '--migration', 'ordinary.sql', '--yes'], {
+      env: (() => { const e: NodeJS.ProcessEnv = { ...process.env, SKIP_REHEARSAL_REASON: 'left over' }; delete e.DEPLOY_TARGET; return e; })(),
+      encoding: 'utf8', input: 'fixture-password\n', ...SPAWN_GUARD,
+    });
+    const handed = existsSync(seen) ? readFileSync(seen, 'utf8') : '';
+    rmSync(root, { recursive: true, force: true });
+    expect(res.status, res.stderr).toBe(0);
+    expect(handed).toBe('[]\n');
+  });
+
   // Defect caught: a failed code deploy reported as a migration that succeeded,
   // or its exit status lost on the way out.
   it('fails with the code deploy\'s exit status when the code deploy fails', () => {
@@ -835,6 +974,31 @@ describe('the operator-facing script', () => {
     expect(seen).toBe('ack=1\n');
   });
 
+  // Defect caught: a one-off migration outside database/migrations, which
+  // continuous integration never reads, drops a column or rewrites rows on
+  // production with no declaration, so a failed run leaves the new code on a
+  // schema it cannot serve and a restore cannot bring the rows back.
+  it.each([
+    ['drops a column', 'ALTER TABLE payments DROP COLUMN x;\n', 'CONTRACTION'],
+    ['rewrites rows', "UPDATE payments SET x = 'y';\n", 'DATA CHANGE'],
+  ])('refuses a file that %s without declaring it, before asking anything', (_label, sql, marker) => {
+    const file = join(workDir, 'one-off.sql');
+    writeFileSync(file, sql);
+    const res = runOperator(['--target', 'staging', '--migration', file]);
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain(`[needs ${marker}]`);
+    expect(res.stderr).toContain('one-off.sql is not additive');
+  });
+
+  // Defect caught: the gate refuses a declared change, so the expand and
+  // contract it exists to allow can never ship.
+  it('lets a declared data change past the additive gate', () => {
+    const file = join(workDir, 'declared.sql');
+    writeFileSync(file, "-- DATA CHANGE: fills the new column; an earlier snapshot simply lacks it.\nUPDATE payments SET x = 'y';\n");
+    const res = runOperator(['--target', 'staging', '--migration', file]);
+    expect(res.stderr).not.toContain('is not additive');
+  });
+
   it('refuses a migration file that is not there', () => {
     const res = runOperator(['--migration', join(workDir, 'absent.sql')]);
     expect(res.status).toBe(1);
@@ -884,6 +1048,18 @@ describe('the operator-facing script', () => {
     });
     expect(res.status).toBe(1);
     expect(res.stderr).toContain('DEPLOY_TARGET is set in this shell');
+  });
+
+  // Defect caught: a skip with no reason on record, or one accepted on staging,
+  // where the rehearsal itself happens and a skip means nothing.
+  it.each([
+    ['with no reason', ['--target', 'production', '--skip-rehearsal', ' '], 2, '--skip-rehearsal requires a reason'],
+    ['on staging', ['--target', 'staging', '--skip-rehearsal', 'urgent'], 1, '--skip-rehearsal applies only to a production migration'],
+  ])('refuses a rehearsal skip %s, before showing the SQL', (_label, args, status, message) => {
+    const res = runOperator([...args, '--migration', ordinaryMigration()]);
+    expect(res.status).toBe(status);
+    expect(res.stderr).toContain(message);
+    expect(res.stderr).not.toContain('ALTER TABLE');
   });
 
   it('refuses --yes on production, because a flag cannot say a person is there', () => {

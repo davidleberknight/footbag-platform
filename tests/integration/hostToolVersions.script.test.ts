@@ -225,12 +225,12 @@ const DEPLOYS = [
   {
     sender: 'scripts/deploy-code.sh', remote: 'scripts/internal/deploy-code-remote.sh',
     steps: ['SRV_AVAIL_KB=', '\nseed_committed_host_config apply', '\nsystemctl ', 'rsync '],
-    ships: /cat "\$REMOTE_REPORT_LIB" "\$ONE_OFF_GUARD" "\$PRUNE_LIB" "\$DNF_PARSER_LIB" "\$HOST_TOOL_VERSIONS_LIB" "\$HOST_VALUES_LIB" "\$RELEASE_LEDGER_LIB" "\$MIGRATION_PREFLIGHT_LIB" "\$READINESS_LIB" "\$REMOTE_HALF"/,
+    ships: /cat "\$REMOTE_REPORT_LIB" "\$ONE_OFF_GUARD" "\$LOCK_LIB" "\$PRUNE_LIB" "\$DNF_PARSER_LIB" "\$HOST_TOOL_VERSIONS_LIB" "\$HOST_VALUES_LIB" "\$RELEASE_LEDGER_LIB" "\$MIGRATION_PREFLIGHT_LIB" "\$READINESS_LIB" "\$REMOTE_HALF"/,
   },
   {
     sender: 'scripts/deploy-rebuild.sh', remote: 'scripts/internal/deploy-rebuild-remote.sh',
     steps: ['SRV_AVAIL_KB=', '\nseed_committed_host_config apply', 'rsync '],
-    ships: /cat "\$REMOTE_REPORT_LIB" "\$CUTOVER_GUARD" "\$PROD_LIVE_GUARD" "\$DNF_PARSER_LIB" "\$HOST_TOOL_VERSIONS_LIB" "\$HOST_VALUES_LIB" "\$READINESS_LIB" "\$REMOTE_HALF"/,
+    ships: /cat "\$REMOTE_REPORT_LIB" "\$LOCK_LIB" "\$CUTOVER_GUARD" "\$PROD_LIVE_GUARD" "\$DNF_PARSER_LIB" "\$HOST_TOOL_VERSIONS_LIB" "\$HOST_VALUES_LIB" "\$READINESS_LIB" "\$REMOTE_HALF"/,
   },
 ];
 

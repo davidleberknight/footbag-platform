@@ -134,7 +134,155 @@ describe('the ledger against the release', () => {
   });
 });
 
+/** A throwaway repository; each commit writes the named migration files. */
+function repo(): { root: string; commit: (files: Record<string, string>, branch?: string) => void } {
+  const root = join(dir, 'repo');
+  mkdirSync(join(root, 'database', 'migrations'), { recursive: true });
+  const git = (args: string[]) => {
+    const r = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], {
+      cwd: root, encoding: 'utf8', env: { ...process.env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_SYSTEM: '/dev/null' }, ...SPAWN_GUARD,
+    });
+    expect(r.status, r.stderr).toBe(0);
+  };
+  git(['init', '-q', '-b', 'main']);
+  return {
+    root,
+    commit: (files, branch) => {
+      if (branch) git(['checkout', '-q', '-B', branch]);
+      for (const [name, text] of Object.entries(files)) writeFileSync(join(root, 'database', 'migrations', name), text);
+      git(['add', '-A']);
+      git(['commit', '-q', '-m', 'm']);
+      if (branch) git(['checkout', '-q', 'main']);
+    },
+  };
+}
+
+function history(root: string): { status: number; stdout: string; stderr: string } {
+  const r = spawnSync('bash', ['-c', `source ${JSON.stringify(LIST_LIB)}; release_migration_history "$1"`, 'x', root], {
+    encoding: 'utf8', ...SPAWN_GUARD,
+  });
+  return { status: r.status ?? -1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+}
+
+describe('the migration history a production deploy sends', () => {
+  it('marks a file contraction when any commit on any branch gave it the declaration', () => {
+    // Defect caught: a contraction committed on a branch the release was not
+    // cut from, or declared in a later edit, read as additive, so an older
+    // release is waved onto a database that no longer has what it reads.
+    const r = repo();
+    r.commit({ '0001_add_x.sql': 'ALTER TABLE a ADD COLUMN x TEXT;\n' });
+    r.commit({ '0002_drop_y.sql': 'ALTER TABLE a DROP COLUMN y;\n' });
+    r.commit({ '0002_drop_y.sql': '-- CONTRACTION: y is read by nothing since the release before\nALTER TABLE a DROP COLUMN y;\n' });
+    r.commit({ '0003_drop_z.sql': '-- CONTRACTION: z retired\nALTER TABLE a DROP COLUMN z;\n' }, 'later');
+    const h = history(r.root);
+    expect(h.status, h.stderr).toBe(0);
+    expect(h.stdout).toBe('0001_add_x.sql additive\n0002_drop_y.sql contraction\n0003_drop_z.sql contraction\n');
+  });
+
+  it('fails when the checkout holds no history to read', () => {
+    // Defect caught: a tree with no git history sends an empty history, and
+    // the host then cannot tell a contraction from an additive migration.
+    mkdirSync(join(dir, 'bare'), { recursive: true });
+    const h = history(join(dir, 'bare'));
+    expect(h.status).not.toBe(0);
+  });
+});
+
+describe('the ledger against a release older than the database', () => {
+  const HISTORY = '0001_a.sql additive\n0002_b.sql additive\n0003_c.sql contraction\n';
+  const ahead = (list: string) => {
+    const r = spawnSync('bash', ['-c', `source ${JSON.stringify(LEDGER_LIB)}; release_ledger_ahead "$1" "$2" "$3"`, 'x', db, list, HISTORY], {
+      encoding: 'utf8', ...SPAWN_GUARD,
+    });
+    return { status: r.status ?? -1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+  };
+  const rows: Array<[string, string]> = [
+    ['0001_a.sql', 'a'.repeat(64)], ['0002_b.sql', 'b'.repeat(64)], ['0003_c.sql', 'c'.repeat(64)],
+    ['0004_d.sql', 'd'.repeat(64)], ['probe_one_off.sql', 'e'.repeat(64)],
+  ];
+
+  it('names each contraction and each migration of unknown history the release lacks, and passes additive ones', () => {
+    // Defect caught: code from before a contraction promoted onto the database
+    // it changed, so its first read of the removed column fails on production;
+    // or a migration the checkout knows nothing of taken to be safe.
+    ledger(rows);
+    const r = ahead(`0001_a.sql ${'a'.repeat(64)}`);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toBe('contraction 0003_c.sql\nunknown 0004_d.sql\n');
+  });
+
+  it('names nothing for a release that carries every numbered migration the ledger holds', () => {
+    ledger(rows);
+    const all = rows.slice(0, 4).map(([n, s]) => `${n} ${s}`).join('\n');
+    const r = ahead(all);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toBe('');
+  });
+
+  /** The remote half's own older-release step, run against this file's ledger on a stand-in production host. */
+  function hostStep(list: string, accept: string): { status: number; stdout: string; stderr: string } {
+    const remote = readFileSync(join(process.cwd(), 'scripts/internal/deploy-code-remote.sh'), 'utf8');
+    const start = remote.indexOf('# On production, the other direction');
+    const end = remote.indexOf('  unset _ra_dir _ra_rc _ra_ahead\nfi\n');
+    expect(start, 'the older-release step not found').toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    const envFile = join(dir, 'env');
+    writeFileSync(envFile, `FOOTBAG_ENV=production\nFOOTBAG_DB_DIR=${dir}\n`);
+    const readEnv = remote.match(/^read_env\(\) \{\n[\s\S]*?^\}$/m)![0];
+    const script = [
+      'set -euo pipefail', `source ${JSON.stringify(LEDGER_LIB)}`, `ENV_PATH=${JSON.stringify(envFile)}`, readEnv,
+      remote.slice(start, end), '  unset _ra_dir _ra_rc _ra_ahead', 'fi', 'echo STEP_PASSED',
+    ].join('\n');
+    const r = spawnSync('bash', ['-c', script], {
+      encoding: 'utf8', env: { ...process.env, RELEASE_MIGRATIONS: list, MIGRATION_HISTORY: HISTORY, ACCEPT_OLDER_RELEASE: accept }, ...SPAWN_GUARD,
+    });
+    return { status: r.status ?? -1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+  }
+
+  it('refuses a release older than a contraction before anything is promoted, and lets it through only as declared', () => {
+    // Defect caught: an older release promoted onto the database a
+    // contraction changed, or an emergency rollback refused with no way to
+    // declare it, or a declared one shipped with nothing said of what it lacks.
+    ledger(rows);
+    const lacking = `0001_a.sql ${'a'.repeat(64)}`;
+    const refused = hostStep(lacking, '0');
+    expect(refused.status).toBe(1);
+    expect(refused.stderr).toMatch(/contraction 0003_c\.sql[\s\S]*unknown 0004_d\.sql[\s\S]*Nothing was promoted/);
+    expect(refused.stdout).not.toContain('STEP_PASSED');
+
+    const declared = hostStep(lacking, '1');
+    expect(declared.status, declared.stderr).toBe(0);
+    expect(declared.stdout).toMatch(/^---FOOTBAG-RELEASE--- OLDER contraction 0003_c\.sql unknown 0004_d\.sql$/m);
+
+    const current = hostStep(rows.slice(0, 4).map(([n, s]) => `${n} ${s}`).join('\n'), '0');
+    expect(current.status, current.stderr).toBe(0);
+    expect(current.stdout).not.toContain('FOOTBAG-RELEASE');
+  });
+
+  it('fails distinctly when the ledger cannot be read', () => {
+    // Defect caught: an unreadable ledger read as "nothing ahead".
+    writeFileSync(db, 'this is not a database');
+    const r = ahead('');
+    expect(r.status).toBe(2);
+    expect(r.stdout).toBe('');
+  });
+});
+
 describe('the code deploy checks the ledger before it promotes anything', () => {
+  it('sends the history and the declaration, and judges a release older than the database before the promotion', () => {
+    // Defect caught: the check after the promotion, so the older code is live
+    // before it is refused; or the history never sent, so every migration the
+    // release lacks reads as unknown, or the declaration never reaching the host.
+    const sender = readFileSync(join(process.cwd(), 'scripts/deploy-code.sh'), 'utf8');
+    expect(sender).toMatch(/MIGRATION_HISTORY="\$\(release_migration_history "\$REPO_ROOT"\)"/);
+    expect(sender).toMatch(/printf 'MIGRATION_HISTORY=%q\\n'/);
+    expect(sender).toMatch(/printf 'ACCEPT_OLDER_RELEASE=%q\\n'/);
+    const remote = readFileSync(join(process.cwd(), 'scripts/internal/deploy-code-remote.sh'), 'utf8');
+    const call = remote.indexOf('release_ledger_ahead ');
+    expect(call, 'the remote half never judges an older release').toBeGreaterThan(-1);
+    expect(call).toBeLessThan(remote.indexOf('echo "== Promoting release'));
+  });
+
   it('sends the release list and the helper, and refuses on production before the promotion', () => {
     // Defect caught: the check written after the promotion, so the new code is
     // live by the time the gap is reported; or the helper never sent, so the

@@ -62,6 +62,10 @@ MODES (mutually exclusive)
                                ./database/footbag.db to staging as-is.
   -k, --keep-staging-db        Don't touch staging DB at all. Code + media
                                still ship. (Now equivalent to no flags.)
+  --accept-older-release       With -k on production only: ship a release
+                               older than the database, lacking a
+                               contraction migration it has had, as an
+                               emergency rollback does.
 
 DATA SOURCE (opt-in DB rebuild; mutually exclusive)
 ─────────────────────────────────────────────────────────────────────
@@ -223,6 +227,7 @@ NO_S3_WIPE_FLAG="no"
 SYNC_MEDIA_FLAG="no" # -m / --sync-media: opt in to the S3 media cycle
 NO_MEDIA_FLAG="no"       # --no-media: opt OUT of soup-to-nuts media sync
 NO_PERSONAS_FLAG="no"    # --no-personas: opt OUT of soup-to-nuts persona seed
+ACCEPT_OLDER_RELEASE="no" # --accept-older-release: a code deploy older than production's database
 DRY_RUN="no"
 FROM_CSV="no"        # explicit alias for default rebuild source
 SOUP_TO_NUTS="no"    # full clean rebuild from legacy mirror
@@ -288,6 +293,7 @@ for arg in "${EXPANDED_ARGS[@]+"${EXPANDED_ARGS[@]}"}"; do
     --no-refresh-personas) NO_REFRESH_FLAG="yes" ;;
     --no-media)            NO_MEDIA_FLAG="yes" ;;
     --no-personas)         NO_PERSONAS_FLAG="yes" ;;
+    --accept-older-release) ACCEPT_OLDER_RELEASE="yes" ;;
     *)
       cr_error "unknown flag '$arg'"
       echo "" >&2
@@ -511,6 +517,13 @@ case "$MODE" in
     ;;
 esac
 
+# A release older than the database matters only where a code deploy meets a
+# database that outlives it: production, code only.
+if [[ "$ACCEPT_OLDER_RELEASE" == "yes" && ( "$REPLACE_STAGING" != "no" || "${DEPLOY_TARGET:-footbag-staging}" != "footbag-production" ) ]]; then
+  cr_error "--accept-older-release applies only to a production code deploy (--target production, code only)."
+  exit 1
+fi
+
 # The media sync follows the database rebuild, because they are two halves of one
 # artifact. The rebuild runs the curator seeder, which mints content-addressed
 # storage keys from the source bytes and writes rows referencing them; shipping
@@ -721,7 +734,11 @@ fi
 # -----------------------------------------------------------------------------
 if [[ "$REPLACE_STAGING" == "no" ]]; then
   echo "== Step: scripts/deploy-code.sh (code only; staging DB + media untouched)"
-  exec_step bash "${SCRIPT_DIR}/deploy-code.sh"
+  if [[ "$ACCEPT_OLDER_RELEASE" == "yes" ]]; then
+    exec_step bash "${SCRIPT_DIR}/deploy-code.sh" --accept-older-release
+  else
+    exec_step bash "${SCRIPT_DIR}/deploy-code.sh"
+  fi
 fi
 
 if [[ "$REBUILD_LOCAL" == "no" ]]; then

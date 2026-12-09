@@ -70,6 +70,20 @@
       <p data-announcement-places>{{evidence.announcement.placesLine}}</p>
     {{/if}}
 
+    {{! A member's post read after it went up: its words as they now stand,
+        and whether it was published unreviewed, edited, or both. }}
+    {{#if evidence.isMemberPost}}
+      {{#with evidence.memberPost}}
+        <h3>{{title}}</h3>
+        {{#each bodyParagraphs}}
+          <p>{{this}}</p>
+        {{/each}}
+        {{#each eventLines}}
+          <p data-member-post-event>{{this}}</p>
+        {{/each}}
+      {{/with}}
+    {{/if}}
+
     {{! A request to excuse one division of a sanctioned event from the
         results requirement: who asked, for which division, and why. }}
     {{#if evidence.isResultsException}}
@@ -285,6 +299,7 @@
         {{else}}
           <form method="POST" action="{{this.actionPath}}" id="{{this.formId}}" class="form-block">
             <input type="hidden" name="kind" value="{{@root.content.state.kind}}" /><input type="hidden" name="topic" value="{{@root.content.state.topic}}" /><input type="hidden" name="unclaimed" value="{{@root.content.state.unclaimed}}" /><input type="hidden" name="page" value="{{@root.content.state.page}}" /><input type="hidden" name="from" value="item" />
+            {{#each this.hiddenFields}}<input type="hidden" name="{{this.name}}" value="{{this.value}}" />{{/each}}
             {{#if this.targetPickers}}
               {{> member-picker this.targetPickers.accountPicker}}
               {{> member-picker this.targetPickers.recordPicker}}

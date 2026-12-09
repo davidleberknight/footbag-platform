@@ -85,6 +85,8 @@ interface Account {
   keyState?: string;
   /** What the backup-protection pattern answers for an object-lock change. */
   lockMatches?: string;
+  /** What the host-snapshot pattern answers for a Lightsail DeleteInstanceSnapshot. */
+  hostSnapshotMatches?: string;
 }
 
 const FINDING_RULES = ['staging', 'production'].flatMap((env) => [
@@ -139,9 +141,12 @@ function awsStub(a: Account): string {
       `    else [[ "$name" == ${JSON.stringify(a.missingAlarm ?? '')} ]] && echo 0 || echo 1; fi ;;`,
       '  "logs describe-metric-filters")',
       '    [[ "$*" == *footbag-production-backup-protection-changed* ]] && { echo "{ ($.eventName = \\"PutBucketObjectLockConfiguration\\") }"; exit 0; }',
+      '    [[ "$*" == *footbag-production-host-snapshot-removed* ]] && { echo "{ ($.eventSource = \\"lightsail.amazonaws.com\\") }"; exit 0; }',
       '    echo "{ ($.eventName = \\"ConsoleLogin\\") }" ;;',
       '  "logs test-metric-filter")',
       `    [[ "$*" == *PutBucketObjectLockConfiguration* ]] && { echo ${JSON.stringify(a.lockMatches ?? '1')}; exit 0; }`,
+      `    [[ "$*" == *DeleteInstanceSnapshot* ]] && { echo ${JSON.stringify(a.hostSnapshotMatches ?? '1')}; exit 0; }`,
+      '    [[ "$*" == *lightsail.amazonaws.com* ]] && { echo 1; exit 0; }',
       `    echo ${JSON.stringify(a.mfaMatches ?? '1')} ;;`,
       '  "iam create-policy") echo arn:aws:iam::111122223333:policy/probe ;;',
       '  "kms create-key") echo 1234abcd-key ;;',
@@ -512,6 +517,24 @@ describe('prove-audit-alarms.sh: judging the outcome', () => {
     const miss = run(['--yes'], { lockMatches: '0' });
     expect(miss.status).not.toBe(0);
     expect(miss.stdout + miss.stderr).toMatch(/backup-protection pattern matched 0 of one captured object-lock change/);
+  });
+
+  it('tests the host-snapshot pattern against each Lightsail call it watches, read-only, and fails a miss', () => {
+    // Defect caught: a host's snapshots switched off or deleted matching
+    // nothing in the alarm's pattern, so a recovery path disappears with no
+    // alarm while every other proof reads green.
+    const ok = run(['--yes']);
+    expect(ok.status, ok.stderr).toBe(0);
+    const tests = calls().split('\n').filter((l) => l.startsWith('logs test-metric-filter') && l.includes('lightsail.amazonaws.com'));
+    for (const name of ['DisableAddOn', 'DeleteAutoSnapshot', 'DeleteInstanceSnapshot', 'DeleteInstance']) {
+      expect(tests.filter((l) => l.includes(`"eventName":"${name}"`)), name).toHaveLength(1);
+    }
+    expect(calls()).toMatch(/logs describe-metric-filters --log-group-name \/footbag\/production\/cloudtrail --filter-name-prefix footbag-production-host-snapshot-removed/);
+    // Nothing in Lightsail is called: the proof never removes a snapshot.
+    expect(calls()).not.toMatch(/^lightsail /m);
+    const miss = run(['--yes'], { hostSnapshotMatches: '0' });
+    expect(miss.status).not.toBe(0);
+    expect(miss.stdout + miss.stderr).toMatch(/host-snapshot pattern matched 0 of one Lightsail DeleteInstanceSnapshot call/);
   });
 });
 

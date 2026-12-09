@@ -76,7 +76,7 @@ is_exempt() {
     # pin, which reaches no AWS account, so it needs no operator identity.
     scripts/check-versions.sh) return 0 ;;
     # They run on the deployed host, on its own credential chain.
-    scripts/backup-db.sh|scripts/burst-monitor.sh) return 0 ;;
+    scripts/backup-db.sh|scripts/burst-monitor.sh|scripts/restore-test.sh) return 0 ;;
     scripts/take-pre-cutover-snapshot.sh) return 0 ;;
     # Libraries invoked with the caller's own arguments. The caller is the run,
     # and the caller is what this gate holds to account.

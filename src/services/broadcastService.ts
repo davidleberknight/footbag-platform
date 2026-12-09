@@ -6,25 +6,34 @@
  *   - The compose surface: validating a subject and a plain-text body, applying
  *     the list's subject prefix, and handing the send to the one enqueue path
  *     by naming the audience.
- *   - The community announcement an organizer-tier member writes, held for
- *     review: the member's form (with its Community Standards agreement and
- *     its places: the announce list, the news feed as a Community post, or
- *     the blog as the member's own post, or the list with one of the other
- *     two, never the feed and the blog together), the held row, and the two
- *     decisions on it. Submitting writes the
- *     row and raises an `announcement_review` work-queue item; nothing is
- *     published. Another administrator approves it as written, which publishes
- *     it to each place the member chose in one step: the announce list under
- *     the member's name, and a Community post in the news feed or a blog post
- *     on the blog with the member as its author and the subject as its title.
- *     Or the administrator sends
- *     it back with a note the member is emailed. A member has at most one
- *     awaiting review. An organizer of a sanctioned event that has ended may
+ *   - The community announcement an organizer-tier member writes: the
+ *     member's form (with its Community Standards agreement and its places:
+ *     the announce list, the news feed as a Community post, or the blog as the
+ *     member's own post, or the list with one of the other two, never the feed
+ *     and the blog together), the announcement row, and the decisions on it.
+ *     A post only on the blog publishes on submit, as the member's blog post,
+ *     recorded as an approved announcement with no deciding administrator, and
+ *     raises a `member_post_review` work-queue item an administrator clears
+ *     afterwards. Any other places hold the row and raise an
+ *     `announcement_review` item; nothing is published. Another administrator
+ *     approves it as written, which publishes it to each place the member
+ *     chose in one step: the announce list under the member's name, and a
+ *     Community post in the news feed or a blog post on the blog with the
+ *     member as its author and the subject as its title. Or the administrator
+ *     sends it back with a note the member is emailed. A member has at most
+ *     one awaiting review; while it waits the form reopens it, a submit
+ *     changes it in place, and the member may withdraw it, which closes its
+ *     review item. An organizer of a sanctioned event that has ended may
  *     mark the announcement as that event's after-event summary; only an
  *     event the member currently organizes and whose summary has not been sent
  *     is accepted, a summary must include the announce list among its places,
  *     and once the announcement is approved it meets that sanctioning
  *     obligation.
+ *   - The member's own posts: the My Posts list of their blog posts and
+ *     Community posts with any announcement waiting, and the author's edit of
+ *     a published post's title and body. An edit is live at once, keeps the
+ *     post's date, places and visibility, and opens (or updates) the post's
+ *     one `member_post_review` item. A hidden post is not editable.
  *   - The broadcast archive: one row per send, written when the send lands, and
  *     the admin surfaces that read it back.
  *
@@ -66,6 +75,11 @@
  *     member, counts the daily limit from the member's announcements approved
  *     in the last 24 hours whatever their places (a sent-back one never
  *     counts), and lets a ticked override through, recorded on its audit row.
+ *     A blog-only post published on submit counts toward the same limit, and
+ *     one over it is held for review instead. Approval refuses an
+ *     announcement whose version changed after the administrator opened it,
+ *     and publishes the text it reads inside its transaction, so a member's
+ *     change is never published unread.
  *     With the list among its places, a list nobody can receive refuses the
  *     approval and leaves it waiting. The send, the archive row, the post, the
  *     decision, the item's close, the audit row and the member's
@@ -76,18 +90,23 @@
  *     submitted again is recognised from the administrator's standing audit
  *     row before the shared work-queue rate limit is touched.
  *   - The audit rows carry no member text: the words stay on the announcement
- *     and archive rows, which erasure reaches and the ledger does not.
+ *     and archive rows, which erasure reaches and the ledger does not. An
+ *     author's edit records the changed field names only.
+ *   - One open review item per post: a new or edited post updates the open
+ *     `member_post_review` item's payload rather than raising a second.
  *
  * Persistence: email_archives (write/read), mailing_lists (read),
  * member_announcements (write/read), news_items (insert: the Community post or
- * blog post, through the news service's authored-item rules), events and
- * event_organizers (read: the summary choices), work_queue_items (resolve,
- * through the work-queue enqueue for the review item), outbox_emails (through
- * the enqueue path, never directly).
+ * blog post, through the news service's authored-item rules; update: the
+ * author's title and body; read: the author's posts), events and
+ * event_organizers (read: the summary choices), work_queue_items (insert,
+ * payload update and resolve, through the work-queue enqueue for the review
+ * items), outbox_emails (through the enqueue path, never directly).
  *
- * Side effects: outbox enqueue, audit_entries append, work-queue insert and
- * resolve, news emission (the Community post or blog post), member act-notice
- * email.
+ * Side effects: outbox enqueue, audit_entries append (including
+ * `announce.published` and `news.item.author_updated`), work-queue insert,
+ * update and resolve, news emission (the Community post or blog post), member
+ * act-notice email.
  */
 import { createHash, randomUUID } from 'crypto';
 
@@ -109,7 +128,7 @@ import { getCommunicationService } from './communicationService';
 import { readIntConfig } from './configReader';
 import { emailService } from './emailService';
 import { enforceWorkQueueResolveLimit } from './identityAccessService';
-import { NEWS_TITLE_MAX_LENGTH, newsService } from './newsService';
+import { NEWS_TITLE_MAX_LENGTH, newsDateText, newsService } from './newsService';
 import { isTier2Plus } from './tierPredicates';
 import { workQueueService } from './workQueueService';
 import { ConflictError, NotFoundError, ValidationError } from './serviceErrors';
@@ -138,12 +157,23 @@ const FORM_EXPIRED = 'This form has expired. Open the compose page again and res
 /** The work-queue task type a held announcement raises. */
 const ANNOUNCEMENT_REVIEW_TASK_TYPE = 'announcement_review';
 
+/** The work-queue task type a post raises when it goes up or changes with no
+ *  administrator reading it first. */
+const MEMBER_POST_REVIEW_TASK_TYPE = 'member_post_review';
+
+const POST_BODY_TOO_LONG = `Body must be ${BODY_MAX} characters or fewer.`;
+const STALE_APPROVAL =
+  'The member changed this announcement after you opened it. Read the new text, then decide.';
+const WITHDRAWN_REASON = 'Closed: the member withdrew the announcement.';
+
 const RETURN_COMMENT_MAX = 500;
 
 const AGREE_REQUIRED =
   'Tick the box to confirm you have read and agree to the Community Standards.';
 const ONE_PENDING =
   'You already have an announcement waiting for review. You can submit another once it is decided.';
+const PENDING_EDITABLE =
+  'Your announcement is waiting for review. You can change it below, or withdraw it.';
 const SELF_APPROVE =
   'You cannot approve your own announcement. Another administrator must review it.';
 const OVER_LIMIT =
@@ -196,8 +226,73 @@ function summaryEventChoices(memberId: string): Array<{ id: string; title: strin
 export type SubmitAnnouncementResult =
   /** The announcement is held for review and its review item raised. */
   | { status: 'submitted' }
-  /** This form was already submitted; the first submit's row stands. */
-  | { status: 'own_repeat' };
+  /** A blog-only announcement went up as it was submitted, and its
+   *  after-publication review item was raised. */
+  | { status: 'published'; newsItemId: string }
+  /** A blog-only announcement over the daily limit, held for review instead. */
+  | { status: 'held'; reason: 'daily_limit' }
+  /** The member's change to the announcement already waiting for review. */
+  | { status: 'saved' }
+  /** This form was already submitted; the first submit's outcome stands. */
+  | { status: 'own_repeat'; outcome: 'submitted' | 'published' | 'saved' };
+
+export type UpdateOwnPostResult =
+  | { status: 'updated' }
+  /** Nothing differed from the post as stored, so nothing was written. */
+  | { status: 'unchanged' };
+
+export type WithdrawAnnouncementResult =
+  | { status: 'withdrawn' }
+  /** Nothing of theirs was waiting for review. */
+  | { status: 'already_held' };
+
+/** What the payload of a post's review item records happened to it. */
+interface MemberPostReviewPayload {
+  published: boolean;
+  edited: boolean;
+}
+
+/**
+ * Raises the after-publication review of one post, or adds to the open one:
+ * a post has one open review however often it changes, so the item that is
+ * already waiting records the change rather than a second item being raised.
+ * Runs inside the caller's transaction.
+ */
+function raiseMemberPostReview(
+  newsItemId: string,
+  happened: 'published' | 'edited',
+  actorId: string,
+  nowIso: string,
+): string {
+  const open = workQueue.findOpenByEntity.get(MEMBER_POST_REVIEW_TASK_TYPE, 'news_item', newsItemId) as
+    | { id: string }
+    | undefined;
+  if (open) {
+    const row = workQueue.findById.get(open.id) as { reason_text: string | null } | undefined;
+    const payload = { ...parseMemberPostReviewPayload(row?.reason_text ?? null), [happened]: true };
+    workQueue.updateOpenPayload.run(JSON.stringify(payload), nowIso, actorId, open.id);
+    return open.id;
+  }
+  const payload: MemberPostReviewPayload = { published: happened === 'published', edited: happened === 'edited' };
+  return workQueueService.enqueue({
+    actorId,
+    taskType: MEMBER_POST_REVIEW_TASK_TYPE,
+    entityType: 'news_item',
+    entityId: newsItemId,
+    reasonText: JSON.stringify(payload),
+    detailText: null,
+  }).id;
+}
+
+/** The review payload as stored, or neither flag where it cannot be read. */
+export function parseMemberPostReviewPayload(raw: string | null): MemberPostReviewPayload {
+  try {
+    const parsed = JSON.parse(raw ?? '') as Partial<MemberPostReviewPayload>;
+    return { published: parsed.published === true, edited: parsed.edited === true };
+  } catch {
+    return { published: false, edited: false };
+  }
+}
 
 export type AnnouncementDecisionResult =
   /** Published: the archive row when the list was among its places, the
@@ -217,6 +312,7 @@ interface AnnouncementRow {
   status: 'pending' | 'approved' | 'returned';
   admin_comment: string | null;
   publish_to: PublishTo;
+  version: number;
 }
 
 /**
@@ -378,6 +474,16 @@ const COMPOSE_NOTICES: Record<string, [OutcomeTone, string]> = {
   // The member's announcement form: nothing is sent yet, so it says what
   // happens next instead.
   submitted:     ['ok',   'Submitted for review. You will get an email when it is published, or if an administrator sends it back with a note.'],
+  saved:         ['ok',   'Saved. Your announcement is still waiting for review.'],
+  held_daily_limit: ['info', 'You have already published today, so this one waits for an administrator. You will get an email when it is published.'],
+};
+
+/** What each outcome on the member's own posts says on their posts list. */
+const MEMBER_POST_NOTICES: Record<string, [OutcomeTone, string]> = {
+  published:      ['ok',   'Published on the blog. An administrator reads every new post after it goes up.'],
+  saved:          ['ok',   'Saved. Your changes are live.'],
+  withdrawn:      ['ok',   'Withdrawn. Nothing was published. Your text is kept on the announcement form.'],
+  nothing_pending: ['info', 'There is no announcement waiting for review.'],
 };
 
 /** The member's announcement form: the compose form plus the agreement box and
@@ -390,6 +496,12 @@ export interface AnnounceContent extends ComposeContent {
   publishBlogChecked: boolean;
   /** Said while one of theirs awaits review. */
   pendingNotice: string | null;
+  /** True while the form holds the announcement waiting for review, which a
+   *  submit changes rather than adding a second. */
+  isEditingPending: boolean;
+  submitLabel: string;
+  /** Where the withdraw form posts, while one is waiting; null otherwise. */
+  withdrawAction: string | null;
   /** The administrator's note on the one sent back, while it is the latest. */
   returnedNotice: string | null;
   /** How many subscribers receive these, in the singular for one. */
@@ -398,6 +510,42 @@ export interface AnnounceContent extends ComposeContent {
    *  their organizers; empty for everyone else, and the choice is not shown. */
   summaryEventOptions: Array<{ value: string; label: string; selected: boolean }>;
   hasSummaryEventOptions: boolean;
+}
+
+/** One row of the member's own posts: the announcement waiting for review, or
+ *  a published or hidden post. */
+export interface MemberPostRowViewModel {
+  title: string;
+  /** Where a post appears; null for the announcement still waiting. */
+  whereLabel: string | null;
+  publishedText: string | null;
+  statusLabel: string;
+  /** The post's public page, while it shows. */
+  viewHref: string | null;
+  /** Where the member changes it, while they may. */
+  editHref: string | null;
+  /** Where the waiting announcement's withdraw form posts. */
+  withdrawAction: string | null;
+}
+
+export interface MemberPostsContent {
+  rows: MemberPostRowViewModel[];
+  hasRows: boolean;
+  /** Said to a member who has posts but no longer holds the tier to edit them. */
+  tierNotice: string | null;
+  notice: string;
+  noticeTone?: OutcomeTone;
+}
+
+export interface MemberPostEditContent {
+  formAction: string;
+  title: string;
+  body: string;
+  titleMax: number;
+  bodyMax: number;
+  fieldErrors: Record<string, string>;
+  errorList: string[];
+  hasErrors: boolean;
 }
 
 export interface BroadcastRowViewModel {
@@ -673,18 +821,26 @@ export const broadcastService = {
       | { subject: string; body_text: string; status: string; admin_comment: string | null; publish_to: PublishTo }
       | undefined;
     const isReturned = latest?.status === 'returned';
-    // A refusal keeps what was ticked; a sent-back announcement reopens with
-    // its places; a fresh form ticks the place the link that opened it asked
-    // for, and otherwise asks, with none ticked.
-    const returnedPlaces = !opts.submitted && isReturned && latest ? latest.publish_to : null;
+    const pending = memberAnnouncements.findPendingForMemberFull.get(memberId) as
+      | { subject: string; body_text: string; publish_to: PublishTo; summary_event_id: string | null }
+      | undefined;
+    // A refusal keeps what was ticked; a sent-back or waiting announcement
+    // reopens with its places; a fresh form ticks the place the link that
+    // opened it asked for, and otherwise asks, with none ticked.
+    const returnedPlaces = !opts.submitted
+      ? (pending ? pending.publish_to : isReturned && latest ? latest.publish_to : null)
+      : null;
     const preset = !opts.submitted && !returnedPlaces ? opts.presetPlace : undefined;
     const publishListChecked = opts.publishList ?? (returnedPlaces ? includesList(returnedPlaces) : preset === 'list');
     const publishFeedChecked = opts.publishFeed ?? (returnedPlaces ? includesFeed(returnedPlaces) : false);
     const publishBlogChecked = opts.publishBlog ?? (returnedPlaces ? includesBlog(returnedPlaces) : preset === 'blog');
-    // A sent-back announcement fills a fresh form; a re-rendered refusal keeps
-    // what was just typed instead.
+    // A waiting or sent-back announcement fills a fresh form; a re-rendered
+    // refusal keeps what was just typed instead.
     const submitted = opts.submitted
-      ?? (isReturned && latest ? { subject: latest.subject, bodyText: latest.body_text } : undefined);
+      ?? (pending
+        ? { subject: pending.subject, bodyText: pending.body_text }
+        : isReturned && latest ? { subject: latest.subject, bodyText: latest.body_text } : undefined);
+    const summaryEventId = opts.summaryEventId ?? (!opts.submitted ? pending?.summary_event_id ?? undefined : undefined);
     const vm = this.getComposePage(ANNOUNCE_LIST_SLUG, { ...opts, submitted });
     if (!vm) return null;
     const n = vm.content.recipientCount;
@@ -698,7 +854,7 @@ export const broadcastService = {
       page: {
         ...vm.page,
         title: 'Send a Community Announcement',
-        intro: `Share news with the footbag community: an event you are running, a project, news worth the community's attention. Send it by email to the members who subscribed to community announcements, publish it in the news feed as a Community post or on the blog as your own post, or both. Emails go out from ${vm.content.fromIdentityDisplay}. An administrator reads each announcement before it is published.`,
+        intro: `Share news with the footbag community: an event you are running, a project, news worth the community's attention. Send it by email to the members who subscribed to community announcements, publish it in the news feed as a Community post or on the blog as your own post, or both. Emails go out from ${vm.content.fromIdentityDisplay}. A post only on the blog goes up as soon as you submit it, and an administrator reads it afterwards. An email or a news feed post waits for an administrator to approve it first.`,
       },
       navigation: { contextLinks: [{ label: 'Back to My Profile', href: `/members/${memberKey}` }] },
       content: {
@@ -709,8 +865,11 @@ export const broadcastService = {
         publishListChecked,
         publishFeedChecked,
         publishBlogChecked,
-        pendingNotice: latest?.status === 'pending' ? ONE_PENDING : null,
-        returnedNotice: isReturned && comment
+        pendingNotice: pending ? PENDING_EDITABLE : null,
+        isEditingPending: Boolean(pending),
+        submitLabel: pending ? 'Save Changes' : 'Submit',
+        withdrawAction: pending ? `/members/${memberKey}/announce/withdraw` : null,
+        returnedNotice: !pending && isReturned && comment
           ? `An administrator sent your last announcement back with this note: "${comment}"${afterQuote} Your text is below to change and submit again.`
           : null,
         recipientLine: n === 1
@@ -719,7 +878,7 @@ export const broadcastService = {
         summaryEventOptions: summaryChoices.map((e) => ({
           value: e.id,
           label: `${e.title} (ended ${e.end_date})`,
-          selected: e.id === opts.summaryEventId,
+          selected: e.id === summaryEventId,
         })),
         hasSummaryEventOptions: summaryChoices.length > 0,
       },
@@ -727,11 +886,15 @@ export const broadcastService = {
   },
 
   /**
-   * A member's community announcement, held for an administrator's approval.
-   * Nothing is sent here: the submit writes the announcement and raises its
-   * review item, and the send happens only when another administrator approves
-   * it. The same form submitted twice finds the row its first submit wrote and
-   * reports that success; a member already waiting on one is refused a second.
+   * A member's community announcement. One only for the blog goes up now as
+   * the member's blog post, and an administrator reads it afterwards; over the
+   * member's daily allowance it waits instead. Anything for the announcements
+   * list or the news feed is held: the submit writes the announcement and
+   * raises its review item, and the send happens only when another
+   * administrator approves it. A member already waiting on one changes that
+   * one rather than starting a second, and it stays waiting. The same form
+   * submitted twice finds the row its first submit wrote and reports that
+   * outcome.
    */
   submitAnnouncement(
     input: ComposeInput & {
@@ -777,33 +940,84 @@ export const broadcastService = {
     const valid = compose;
     const places = publishTo;
 
+    const perDay = readIntConfig('announce_send_rate_limit_per_day', 1);
     let result: SubmitAnnouncementResult = { status: 'submitted' };
     try {
       transaction(() => {
         const prior = memberAnnouncements.findBySubmitToken.get(valid.sendToken) as
           | {
-            member_id: string; subject: string; body_text: string;
-            summary_event_id: string | null; publish_to: PublishTo;
+            id: string; member_id: string; subject: string; body_text: string; status: string;
+            summary_event_id: string | null; publish_to: PublishTo; version: number;
+            news_item_id: string | null;
           }
           | undefined;
+        const pending = memberAnnouncements.findPendingForMember.get(memberId) as { id: string } | undefined;
         if (prior) {
           if (prior.member_id === memberId && prior.subject === valid.subject
             && prior.body_text === valid.bodyText && prior.publish_to === places
             && prior.summary_event_id === summaryEventId) {
-            result = { status: 'own_repeat' };
+            // The first submit's outcome, read from the row it left: a post
+            // that went up, a change saved to the one waiting, or a new one
+            // waiting.
+            const outcome = prior.status === 'approved' && prior.news_item_id && places === 'blog'
+              ? 'published'
+              : prior.status === 'pending' && prior.version > 1 ? 'saved' : 'submitted';
+            result = { status: 'own_repeat', outcome };
             return;
           }
-          // The token belongs to a submit this form can no longer stand for;
-          // a fresh form carries a fresh one.
-          if (!memberAnnouncements.findPendingForMember.get(memberId)) {
+          // The token belongs to a submit this form can no longer stand for,
+          // unless it is the waiting announcement's own form saved again with
+          // more changes; a fresh form carries a fresh one.
+          if (!pending || pending.id !== prior.id) {
             throw new ValidationError(FORM_EXPIRED, { fieldErrors: { bodyText: FORM_EXPIRED } });
           }
         }
-        if (memberAnnouncements.findPendingForMember.get(memberId)) {
-          throw new ConflictError(ONE_PENDING);
+        const now = new Date().toISOString();
+        // The member's change to the one already waiting: it stays waiting,
+        // whatever places it now names, and keeps its one review item.
+        if (pending) {
+          memberAnnouncements.updatePending.run(
+            valid.subject, valid.bodyText, places, summaryEventId, valid.sendToken,
+            now, memberId, pending.id, memberId,
+          );
+          result = { status: 'saved' };
+          return;
+        }
+        // A post only on the blog goes up now, unless the member has already
+        // published their day's allowance; then it waits like any other, so
+        // an administrator can allow the extra one.
+        if (places === 'blog') {
+          const since = new Date(Date.parse(now) - DAY_IN_MINUTES * 60_000).toISOString();
+          const publishedToday = (memberAnnouncements.countApprovedSince.get(memberId, since) as { n: number }).n;
+          if (publishedToday < perDay) {
+            const post = newsService.validateAuthoredInput({ title: valid.subject, body: valid.bodyText }, now);
+            const newsItemId = `news_${randomUUID().replace(/-/g, '').slice(0, 24)}`;
+            newsItems.insertAuthored.run(
+              newsItemId, now, memberId, now, memberId,
+              post.publishedAt, 'blog_post', post.title, post.body, null, null, memberId,
+            );
+            const annId = `mann_${randomUUID().replace(/-/g, '').slice(0, 24)}`;
+            memberAnnouncements.insertPublished.run(
+              annId, now, memberId, now, memberId,
+              memberId, valid.sendToken, valid.subject, valid.bodyText, now, newsItemId,
+            );
+            const queueItemId = raiseMemberPostReview(newsItemId, 'published', memberId, now);
+            appendAuditEntry({
+              actionType: 'announce.published',
+              actorType: 'member',
+              actorMemberId: memberId,
+              entityType: 'member_announcement',
+              entityId: annId,
+              // The words are on the post and the announcement row; the
+              // ledger keeps none.
+              metadata: { publishTo: places, newsItemId, work_queue_item_id: queueItemId },
+            });
+            result = { status: 'published', newsItemId };
+            return;
+          }
+          result = { status: 'held', reason: 'daily_limit' };
         }
         const id = `mann_${randomUUID().replace(/-/g, '').slice(0, 24)}`;
-        const now = new Date().toISOString();
         memberAnnouncements.insert.run(
           id, now, memberId, now, memberId,
           memberId, valid.sendToken, valid.subject, valid.bodyText, summaryEventId, places,
@@ -828,6 +1042,168 @@ export const broadcastService = {
   },
 
   /**
+   * The member withdraws the announcement waiting for review: nothing of it is
+   * published, its review item closes, and its text stays for the form to
+   * reopen. Withdrawing when nothing is waiting changes nothing and says so.
+   * The queue row records the close; a pending state withdrawn writes no audit
+   * row.
+   */
+  withdrawPendingAnnouncement(memberId: string): WithdrawAnnouncementResult {
+    let result: WithdrawAnnouncementResult = { status: 'already_held' };
+    transaction(() => {
+      if (!memberAnnouncements.findPendingForMember.get(memberId)) return;
+      const nowIso = new Date().toISOString();
+      workQueue.closeOpenAnnouncementReviewsForMember.run(nowIso, WITHDRAWN_REASON, nowIso, memberId, memberId);
+      memberAnnouncements.withdrawPendingForMember.run(nowIso, memberId, memberId);
+      result = { status: 'withdrawn' };
+    });
+    return result;
+  },
+
+  /**
+   * The member's own posts: the announcement waiting for review first, then
+   * every blog post and Community post they wrote, newest first, hidden ones
+   * included so the member sees what became of them. A post they may change
+   * carries its edit link; a hidden one, or any post once the member no longer
+   * holds Tier 2 or Tier 3, carries none.
+   */
+  getMemberPostsPage(
+    memberKey: string,
+    memberId: string,
+    opts: { notice?: string } = {},
+  ): PageViewModel<MemberPostsContent> {
+    const canEdit = isTier2Plus(memberId);
+    const pending = memberAnnouncements.findPendingForMemberFull.get(memberId) as
+      | { subject: string; created_at: string }
+      | undefined;
+    const posts = newsItems.listMemberPostsForAuthor.all(memberId) as Array<{
+      id: string; news_type: 'community_post' | 'blog_post'; title: string; published_at: string; is_public: 0 | 1;
+    }>;
+    const rows: MemberPostRowViewModel[] = [];
+    if (pending) {
+      rows.push({
+        title: pending.subject,
+        whereLabel: null,
+        publishedText: null,
+        statusLabel: 'Waiting for review',
+        viewHref: null,
+        editHref: `/members/${memberKey}/announce`,
+        withdrawAction: `/members/${memberKey}/announce/withdraw`,
+      });
+    }
+    for (const p of posts) {
+      const isBlog = p.news_type === 'blog_post';
+      const isPublic = p.is_public === 1;
+      rows.push({
+        title: p.title,
+        whereLabel: isBlog ? 'Blog' : 'News feed (Community post)',
+        publishedText: newsDateText(p.published_at),
+        statusLabel: isPublic ? 'Published' : 'Hidden by an administrator',
+        viewHref: isPublic ? `/${isBlog ? 'blog' : 'news'}/${p.id}` : null,
+        editHref: isPublic && canEdit ? `/members/${memberKey}/posts/${p.id}/edit` : null,
+        withdrawAction: null,
+      });
+    }
+    const outcome = opts.notice ? MEMBER_POST_NOTICES[opts.notice] : undefined;
+    return {
+      seo: { title: 'My Posts', noindex: true },
+      page: {
+        sectionKey: 'members', pageKey: 'member_posts_list', title: 'My Posts',
+        intro: 'Your blog posts, your Community posts in the news feed, and any announcement waiting for review. A change to a published post shows straight away, and an administrator reads it afterwards.',
+      },
+      navigation: { contextLinks: [{ label: 'Back to My Profile', href: `/members/${memberKey}` }] },
+      content: {
+        rows,
+        hasRows: rows.length > 0,
+        tierNotice: canEdit || rows.length === 0
+          ? null
+          : 'Editing your posts needs Tier 2 or Tier 3. You can still read them here.',
+        notice: outcome ? outcome[1] : '',
+        ...(outcome ? { noticeTone: outcome[0] } : {}),
+      },
+    };
+  },
+
+  /**
+   * The form for changing one of the member's own published posts: its title
+   * and its text. Null for a post that is not theirs, not a member post, gone,
+   * or hidden by an administrator, which the controller answers as not found.
+   */
+  getMemberPostEditPage(
+    memberKey: string,
+    memberId: string,
+    postId: string,
+    opts: { submitted?: { title: string; body: string }; fieldErrors?: Record<string, string> } = {},
+  ): PageViewModel<MemberPostEditContent> | null {
+    const post = newsItems.getMemberPostForAuthor.get(postId, memberId) as
+      | { id: string; title: string; body: string; is_public: 0 | 1 }
+      | undefined;
+    if (!post || post.is_public !== 1) return null;
+    const fieldErrors = opts.fieldErrors ?? {};
+    const errorList = Object.values(fieldErrors);
+    return {
+      seo: { title: 'Edit Your Post', noindex: true },
+      page: {
+        sectionKey: 'members', pageKey: 'member_post_edit', title: 'Edit Your Post',
+        intro: 'Change the title or the text. Your changes show as soon as you save, and an administrator reads the post again afterwards. The date and where it appears stay as they are.',
+      },
+      navigation: { contextLinks: [{ label: 'Back to My Posts', href: `/members/${memberKey}/posts` }] },
+      content: {
+        formAction: `/members/${memberKey}/posts/${post.id}/edit`,
+        title: opts.submitted?.title ?? post.title,
+        body: opts.submitted?.body ?? post.body,
+        titleMax: NEWS_TITLE_MAX_LENGTH,
+        bodyMax: BODY_MAX,
+        fieldErrors,
+        errorList,
+        hasErrors: errorList.length > 0,
+      },
+    };
+  },
+
+  /**
+   * The author changes the title and text of their own published post. The
+   * change shows at once; its date, where it appears and whether it shows stay
+   * as they were, and the post's after-publication review item is raised or
+   * added to. The audit row names the fields changed, never their words. A
+   * save that changes nothing writes nothing.
+   */
+  updateOwnPost(memberId: string, postId: string, input: { title?: string; body?: string }): UpdateOwnPostResult {
+    if (!isTier2Plus(memberId)) throw new NotFoundError('Post not found.');
+    const nowIso = new Date().toISOString();
+    const valid = newsService.validateAuthoredInput({ title: input.title, body: input.body }, nowIso);
+    if (valid.body.length > BODY_MAX) {
+      throw new ValidationError('Some fields need attention.', { fieldErrors: { body: POST_BODY_TOO_LONG } });
+    }
+    let result: UpdateOwnPostResult = { status: 'unchanged' };
+    transaction(() => {
+      const post = newsItems.getMemberPostForAuthor.get(postId, memberId) as
+        | { id: string; news_type: string; title: string; body: string; is_public: 0 | 1 }
+        | undefined;
+      if (!post || post.is_public !== 1) throw new NotFoundError('Post not found.');
+      const fields = [
+        ...(post.title !== valid.title ? ['title'] : []),
+        ...(post.body !== valid.body ? ['body'] : []),
+      ];
+      if (fields.length === 0) return;
+      if (newsItems.updateAuthorContent.run(valid.title, valid.body, nowIso, memberId, postId, memberId).changes !== 1) {
+        throw new NotFoundError('Post not found.');
+      }
+      raiseMemberPostReview(postId, 'edited', memberId, nowIso);
+      appendAuditEntry({
+        actionType: 'news.item.author_updated',
+        actorType: 'member',
+        actorMemberId: memberId,
+        entityType: 'news_item',
+        entityId: postId,
+        metadata: { newsType: post.news_type, fields },
+      });
+      result = { status: 'updated' };
+    });
+    return result;
+  },
+
+  /**
    * Another administrator approves a held announcement as written, which
    * publishes it to each place the member chose: the announce list under the
    * member's name, and a Community post in the news feed or a blog post on the
@@ -841,6 +1217,9 @@ export const broadcastService = {
     queueItemId: string;
     adminMemberId: string;
     allowExtra: boolean;
+    /** The announcement's version as the administrator read it: a change the
+     *  member made since is refused rather than published unread. */
+    seenVersion: number;
   }): AnnouncementDecisionResult {
     const { item, announcement } = loadAnnouncementReview(input.queueItemId);
     const settled = settledDecision(announcement, input.adminMemberId, 'announce.approved');
@@ -860,18 +1239,26 @@ export const broadcastService = {
       throw new ValidationError(TIER_LAPSED);
     }
 
+    if (announcement.version !== input.seenVersion) throw new ValidationError(STALE_APPROVAL);
     const places = announcement.publish_to;
     const list = includesList(places) ? sendableList(ANNOUNCE_LIST_SLUG) : null;
-    const compose = validateCompose({
-      subject: announcement.subject,
-      bodyText: announcement.body_text,
-      // The announcement's own id is the send's token, so a second approval
-      // can never mail the list twice.
-      sendToken: announcement.id,
-    }, 'markdown');
     const perDay = readIntConfig('announce_send_rate_limit_per_day', 1);
     let result: AnnouncementDecisionResult = { status: 'approved', archiveId: null, newsItemId: null };
     transaction(() => {
+      // Read again inside the transaction: what is published is what the
+      // administrator read, never a change the member saved in between.
+      const current = memberAnnouncements.findById.get(announcement.id) as AnnouncementRow | undefined;
+      if (!current || current.status !== 'pending' || current.version !== input.seenVersion
+        || current.publish_to !== places) {
+        throw new ValidationError(STALE_APPROVAL);
+      }
+      const compose = validateCompose({
+        subject: current.subject,
+        bodyText: current.body_text,
+        // The announcement's own id is the send's token, so a second approval
+        // can never mail the list twice.
+        sendToken: current.id,
+      }, 'markdown');
       const now = new Date();
       const nowIso = now.toISOString();
       const since = new Date(now.getTime() - DAY_IN_MINUTES * 60_000).toISOString();
@@ -918,7 +1305,7 @@ export const broadcastService = {
 
       if (memberAnnouncements.markApproved.run(
         input.adminMemberId, nowIso, archiveId, newsItemId, nowIso, input.adminMemberId,
-        announcement.id,
+        announcement.id, input.seenVersion,
       ).changes !== 1) {
         throw new Error(`announcement ${announcement.id} left pending between its read and its approval`);
       }

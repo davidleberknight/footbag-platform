@@ -1,0 +1,9 @@
+{{!-- The member's own posts, on their own profile: the list of what they
+      wrote, and for an organizer-tier member the form that writes more. --}}
+<div class="profile-section" id="profile-posts">
+  <h2 class="profile-section-heading">Posts</h2>
+  <p class="mt-4">
+    <a href="{{myPostsHref}}" class="btn btn-outline">My Posts</a>
+    {{#if writeHref}}<a href="{{writeHref}}" class="btn btn-primary">Write an Announcement, News or Blog Post</a>{{/if}}
+  </p>
+</div>

@@ -151,8 +151,9 @@
  */
 import {
   workQueue, workQueueTopicOwners, memberMessages, account, payments, outbox, transaction,
-  memberAnnouncements,
+  memberAnnouncements, newsItems,
 } from '../db/db';
+import { parseMemberPostReviewPayload } from './broadcastService';
 import {
   enforceWorkQueueResolveLimit, identityAccessService,
   type ClaimEvidence,
@@ -237,6 +238,7 @@ const ENTITY_REFERENCE_LABELS: Record<string, string> = {
   recurring_donation_subscription: 'Recurring donation',
   reconciliation_issue:            'Reconciliation issue',
   member_announcement:             'Community announcement',
+  news_item:                       'Member post',
   event:                           'Event',
 };
 const MAX_OPEN_PER_MEMBER = 3;
@@ -585,6 +587,9 @@ export interface WorkQueueActionView {
   /** A dispute revert's choice among the records the dispute named. Null on
    *  every other action. */
   disputeChoices: Array<{ value: string; label: string; inputId: string }> | null;
+  /** Values the form carries unseen: an announcement approval's record of the
+   *  version the administrator read. Empty on every other action. */
+  hiddenFields: Array<{ name: string; value: string }>;
 }
 
 /**
@@ -612,7 +617,11 @@ export interface WorkQueueEvidenceView {
   isLinkHelp: boolean;
   /** A member's held community announcement, in their own words. */
   isAnnouncement: boolean;
-  announcement: { subject: string; bodyParagraphs: string[]; placesLine: string } | null;
+  announcement: { subject: string; bodyParagraphs: string[]; placesLine: string; version: number } | null;
+  /** A member's post read after it went up: its words as they now stand, and
+   *  what happened to it. */
+  isMemberPost: boolean;
+  memberPost: { title: string; bodyParagraphs: string[]; eventLines: string[] } | null;
   /** An organizer's sanction request, every answer the administrator decides on. */
   isSanctionRequest: boolean;
   sanctionRequest: SanctionReviewEvidence | null;
@@ -1125,6 +1134,9 @@ function shapeActions(
   /** The prefilled bug-report form for a problem report, or null where there
    *  is no report or no form address is configured. */
   bugReportHref: string | null = null,
+  /** The held announcement's version as this page read it, or null where the
+   *  item is not one. */
+  announcementVersion: number | null = null,
 ): WorkQueueActionView[] {
   const descriptor = workQueueDescriptorFor(taskType);
   if (!descriptor) return [];
@@ -1141,7 +1153,7 @@ function shapeActions(
         isLink: true, href, opensNewTab: prefilled, actionPath: null,
         decisions: [], hasDecisions: false, fixedDecision: null, decisionInputId: '',
         fields: [], hasFields: false, note: null, hint: null,
-        formId: '', targetPickers: null, disputeChoices: null,
+        formId: '', targetPickers: null, disputeChoices: null, hiddenFields: [],
       });
       continue;
     }
@@ -1188,6 +1200,11 @@ function shapeActions(
       decisionInputId: inputIdFor(itemId, action.key, 'decision'),
       fields,
       hasFields:       fields.length > 0,
+      // The approval names the version read, so a change the member saves
+      // after this page was opened is refused rather than published unread.
+      hiddenFields:    action.key === 'announcement/approve' && announcementVersion !== null
+        ? [{ name: 'seen_version', value: String(announcementVersion) }]
+        : [],
       note,
       hint:            action.kind === 'act' || action.kind === 'close' || action.kind === 'park'
         ? action.hint ?? null
@@ -1238,16 +1255,56 @@ function shapeLinkCandidates(memberId: string): LinkCandidatesView {
  */
 function shapeAnnouncementEvidence(
   announcementId: string,
-): { subject: string; bodyParagraphs: string[]; placesLine: string } | null {
+): { subject: string; bodyParagraphs: string[]; placesLine: string; version: number } | null {
   const row = memberAnnouncements.findById.get(announcementId) as
-    | { subject: string; body_text: string; publish_to: 'list' | 'feed' | 'both' | 'blog' | 'list_blog' }
+    | {
+      subject: string; body_text: string; publish_to: 'list' | 'feed' | 'both' | 'blog' | 'list_blog';
+      version: number;
+    }
     | undefined;
   if (!row) return null;
   return {
     subject: row.subject,
-    bodyParagraphs: row.body_text.split(/\r?\n\s*\r?\n/).map((p) => p.trim()).filter((p) => p.length > 0),
+    bodyParagraphs: paragraphsOf(row.body_text),
     // The places the member chose, which an approval publishes to as chosen.
     placesLine: ANNOUNCEMENT_PLACES_LINE[row.publish_to],
+    // The version read here, which the approval carries back.
+    version: row.version,
+  };
+}
+
+/** The member who wrote a post, or null for an item with no author or one gone. */
+function postAuthorId(newsItemId: string): string | null {
+  const row = newsItems.getForAdmin.get(newsItemId) as { author_member_id: string | null } | undefined;
+  return row?.author_member_id ?? null;
+}
+
+/** Member-written text split into its paragraphs, so it reads as written. */
+function paragraphsOf(text: string): string[] {
+  return text.split(/\r?\n\s*\r?\n/).map((p) => p.trim()).filter((p) => p.length > 0);
+}
+
+/**
+ * The post as it now stands, and what the item records
+ * happened to it: published with no review beforehand, edited after
+ * publication, or both. Null where the post has gone.
+ */
+function shapeMemberPostEvidence(
+  newsItemId: string,
+  reasonText: string | null,
+): { title: string; bodyParagraphs: string[]; eventLines: string[] } | null {
+  const row = newsItems.getForAdmin.get(newsItemId) as
+    | { title: string; body: string }
+    | undefined;
+  if (!row) return null;
+  const happened = parseMemberPostReviewPayload(reasonText);
+  return {
+    title: row.title,
+    bodyParagraphs: paragraphsOf(row.body),
+    eventLines: [
+      ...(happened.published ? ['Published on the blog without review beforehand.'] : []),
+      ...(happened.edited ? ['Edited by its author after publication.'] : []),
+    ],
   };
 }
 
@@ -1264,6 +1321,7 @@ function shapeEvidence(raw: ContactRequestRow): WorkQueueEvidenceView {
   const evidence = workQueueDescriptorFor(raw.taskType)?.evidence ?? { kind: 'reason_text' as const };
   const isLinkHelp = evidence.kind === 'structured' && evidence.payload === 'link_help';
   const isAnnouncement = evidence.kind === 'structured' && evidence.payload === 'announcement';
+  const isMemberPost = evidence.kind === 'structured' && evidence.payload === 'member_post';
   const isSanctionRequest = evidence.kind === 'structured' && evidence.payload === 'sanction_request';
   const isResultsException = evidence.kind === 'structured' && evidence.payload === 'results_exception';
   const isProblemReport = evidence.kind === 'structured' && evidence.payload === 'problem_report';
@@ -1284,6 +1342,8 @@ function shapeEvidence(raw: ContactRequestRow): WorkQueueEvidenceView {
     isLinkHelp,
     isAnnouncement,
     announcement: isAnnouncement ? shapeAnnouncementEvidence(raw.entityId) : null,
+    isMemberPost,
+    memberPost: isMemberPost ? shapeMemberPostEvidence(raw.entityId, raw.reasonText) : null,
     isSanctionRequest,
     sanctionRequest: isSanctionRequest ? eventService.getSanctionReviewEvidence(raw.entityId) : null,
     // A structured payload holds JSON in the same column, so the raw text is
@@ -1517,6 +1577,9 @@ function toAdminRow(r: OpenItemRow): ContactRequestRow {
     // administrator judges the words knowing whose they are.
     const a = memberAnnouncements.findById.get(r.entity_id) as { member_id: string } | undefined;
     subjectMemberId = a?.member_id ?? null;
+  } else if (r.entity_type === 'news_item') {
+    // A member's post: its author, named as an announcement's is.
+    subjectMemberId = postAuthorId(r.entity_id);
   } else if (r.entity_type === 'event' && r.task_type === SANCTION_REQUEST_TASK_TYPE) {
     // The organizer who sent the request, named so the administrator knows whom
     // to contact before deciding.
@@ -1645,9 +1708,12 @@ function shapeWorkQueueItem(
       text:  eventTitle ?? raw.entityId,
       // A payment is the platform's own record and has a page; a Stripe id
       // belongs to the provider's dashboard and gets no link from here.
+      // A member's post opens on the admin news page that hides or deletes it.
       href:  raw.entityType === 'payment'
         ? `/admin/payments/${raw.entityId}`
-        : eventTitle !== null ? `/admin/events/${encodeURIComponent(raw.entityId)}` : null,
+        : raw.entityType === 'news_item'
+          ? `/admin/news/${encodeURIComponent(raw.entityId)}`
+          : eventTitle !== null ? `/admin/events/${encodeURIComponent(raw.entityId)}` : null,
     };
 
   return {
@@ -1666,7 +1732,8 @@ function shapeWorkQueueItem(
     entityReference,
     evidence,
     actions: shapeActions(raw.id, raw.taskType, evidence.linkHelp, linkPick,
-      evidence.isProblemReport ? problemReportBugHref(raw) : null),
+      evidence.isProblemReport ? problemReportBugHref(raw) : null,
+      evidence.announcement?.version ?? null),
     isClaimed,
     claimedByMe: isClaimed && raw.claimedByMemberId === viewingAdminId,
     claimedByName: raw.claimedByName,
@@ -2893,6 +2960,11 @@ export const adminWorkQueueService = {
     // reason is what tells the next administrator the item was looked at.
     if (closeAction.note.required && note.length === 0) {
       throw new ValidationError('A note is required.', { fieldErrors: { note: 'A note is required.' } });
+    }
+    // A review of an administrator's own post is no review.
+    if (closeAction.selfActionBarred && row!.entity_type === 'news_item'
+      && postAuthorId(row!.entity_id) === input.adminMemberId) {
+      throw new ValidationError('You cannot review your own post. Another administrator must review it.');
     }
     const nowIso = new Date().toISOString();
     transaction(() => {

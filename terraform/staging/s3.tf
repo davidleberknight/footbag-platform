@@ -206,6 +206,33 @@ resource "aws_s3_bucket_lifecycle_configuration" "snapshots" {
     expiration { days = 3 }
     noncurrent_version_expiration { noncurrent_days = 1 }
   }
+
+  # What a live restore discards: the database file it found too damaged to
+  # back up, uploaded as it stood with its write-ahead log
+  # (scripts/restore-db.sh --live-db-damaged), or the final backup of a
+  # database replaced under a declared loss (--accept-loss-since). Each is the
+  # last copy of the writes the restore set aside, so it is kept thirty days,
+  # and no replication rule names the prefix: the restore search never reads it.
+  rule {
+    id     = "expire-quarantine"
+    status = "Enabled"
+    filter { prefix = "quarantine/" }
+    expiration { days = 30 }
+    noncurrent_version_expiration { noncurrent_days = 7 }
+  }
+
+  # The snapshot a migration takes of the database just before it runs,
+  # copied here out of routine/, which keeps two days. It is the way back from
+  # a migration whose damage is found late, so it is kept thirty days, and no
+  # replication rule names the prefix. A restore from it re-applies the
+  # erasures it records, as from any backup.
+  rule {
+    id     = "expire-pre-migration"
+    status = "Enabled"
+    filter { prefix = "pre-migration/" }
+    expiration { days = 30 }
+    noncurrent_version_expiration { noncurrent_days = 7 }
+  }
 }
 
 # ── Routine DR bucket (cross-region copy of the five-minute stream) ──────────
@@ -541,6 +568,27 @@ data "aws_iam_policy_document" "snapshots" {
       values   = ["false"]
     }
   }
+
+  # A stored backup version leaves only by lifecycle expiry. Nobody deletes one
+  # through the data path but the operator user, whose own use is
+  # restore-bucket.sh removing a mistaken delete marker, which S3 counts as a
+  # version delete; the runtime role, the replication role and every other
+  # principal are refused, so no credential on the host can erase the history.
+  statement {
+    sid    = "DenyBackupVersionDeletion"
+    effect = "Deny"
+    principals {
+      type        = "AWS"
+      identifiers = ["*"]
+    }
+    actions   = ["s3:DeleteObjectVersion"]
+    resources = ["${aws_s3_bucket.snapshots.arn}/*"]
+    condition {
+      test     = "ArnNotEquals"
+      variable = "aws:PrincipalArn"
+      values   = ["arn:aws:iam::${var.aws_account_id}:user/footbag-operator"]
+    }
+  }
 }
 
 resource "aws_s3_bucket_policy" "snapshots" {
@@ -646,6 +694,24 @@ data "aws_iam_policy_document" "routine_dr" {
       test     = "Bool"
       variable = "aws:SecureTransport"
       values   = ["false"]
+    }
+  }
+
+  # As on the primary: only lifecycle expiry removes a stored version, and
+  # only the operator user removes a delete marker by hand.
+  statement {
+    sid    = "DenyBackupVersionDeletion"
+    effect = "Deny"
+    principals {
+      type        = "AWS"
+      identifiers = ["*"]
+    }
+    actions   = ["s3:DeleteObjectVersion"]
+    resources = ["${aws_s3_bucket.routine_dr.arn}/*"]
+    condition {
+      test     = "ArnNotEquals"
+      variable = "aws:PrincipalArn"
+      values   = ["arn:aws:iam::${var.aws_account_id}:user/footbag-operator"]
     }
   }
 }

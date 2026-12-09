@@ -22,6 +22,7 @@ import {
   insertMemberAnnouncement,
   insertNewsItem,
   insertTag,
+  insertWorkQueueItem,
 } from '../fixtures/factories';
 
 const { dbPath } = setTestEnv('7404');
@@ -314,6 +315,32 @@ describe('hiding and restoring', () => {
     expect(res.status).toBe(303);
     expect(newsRow(id)!.is_public).toBe(0);
     expect((db.prepare('SELECT COUNT(*) AS n FROM outbox_emails').get() as { n: number }).n).toBe(outboxBefore);
+  });
+});
+
+describe('a member post\'s after-publication review', () => {
+  function reviewOf(postId: string) {
+    return db.prepare(
+      "SELECT status, resolved_by_member_id, decision_label FROM work_queue_items WHERE task_type = 'member_post_review' AND entity_id = ?",
+    ).get(postId) as { status: string; resolved_by_member_id: string | null; decision_label: string | null };
+  }
+
+  // Defect caught: hiding a post leaves its review open, so the queue asks an
+  // administrator to review what another already took down.
+  it('closes when an administrator hides the post, naming them', async () => {
+    const id = insertNewsItem(db, { news_type: 'blog_post', title: 'Reviewed by hiding', author_member_id: MEMBER_ID });
+    insertWorkQueueItem(db, { task_type: 'member_post_review', entity_type: 'news_item', entity_id: id, created_by: MEMBER_ID });
+    expect((await post(`/admin/news/${id}/reject`, admin(), { reason: 'Off topic.' })).status).toBe(303);
+    expect(reviewOf(id)).toEqual({ status: 'resolved', resolved_by_member_id: ADMIN_ID, decision_label: 'hidden' });
+  });
+
+  // Defect caught: deleting a post leaves its review open on a post that no
+  // longer exists.
+  it('closes when an administrator deletes the post, naming them', async () => {
+    const id = insertNewsItem(db, { news_type: 'blog_post', title: 'Reviewed by deleting', author_member_id: MEMBER_ID });
+    insertWorkQueueItem(db, { task_type: 'member_post_review', entity_type: 'news_item', entity_id: id, created_by: MEMBER_ID });
+    expect((await post(`/admin/news/${id}/delete`, admin(), { reason: 'Spam.' })).status).toBe(303);
+    expect(reviewOf(id)).toEqual({ status: 'resolved', resolved_by_member_id: ADMIN_ID, decision_label: 'deleted' });
   });
 });
 

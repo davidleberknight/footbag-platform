@@ -85,9 +85,21 @@ function seedHeld(
   return { annId, itemId };
 }
 
+/** The announcement version the item page renders into its approve form. */
+function renderedVersion(itemId: string): number {
+  const row = db.prepare(
+    `SELECT a.version FROM member_announcements AS a
+       JOIN work_queue_items AS w ON w.entity_id = a.id WHERE w.id = ?`,
+  ).get(itemId) as { version: number } | undefined;
+  return row?.version ?? 0;
+}
+
+/** The approve form as posted from an item page opened just before: it
+ *  carries the version that page read, unless the case supplies its own. */
 function approve(itemId: string, body: string, as = ADMIN) {
+  const withVersion = body.includes('seen_version=') ? body : `${body}&seen_version=${renderedVersion(itemId)}`;
   return request(createApp()).post(`/admin/work-queue/${itemId}/announcement/approve`)
-    .set('Cookie', cookieFor(as)).type('form').send(body);
+    .set('Cookie', cookieFor(as)).type('form').send(withVersion);
 }
 function sendBack(itemId: string, comment: string, as = ADMIN) {
   return request(createApp()).post(`/admin/work-queue/${itemId}/announcement/send-back`)
@@ -210,6 +222,41 @@ describe('the held announcement on its item page', () => {
       .set('Cookie', cookieFor(AUTHOR, false)).type('form').send(UNTICKED);
     expect(res.status).toBe(403);
     expect(annRow(annId).status).toBe('pending');
+  });
+});
+
+describe('approving what was read', () => {
+  // Defect caught: the approve form carries no version, so every approval
+  // from the page is refused, or one carrying an old version is taken.
+  it('carries the version the page read in its approve form', async () => {
+    const { itemId } = seedHeld();
+    const res = await request(createApp()).get(`/admin/work-queue/${itemId}`).set('Cookie', cookieFor(ADMIN));
+    expect(res.text).toContain('<input type="hidden" name="seen_version" value="1" />');
+  });
+
+  // Defect caught: a member saves a change after the administrator opened
+  // the item, and the approval publishes and mails text nobody read.
+  it('refuses an approval read before the member changed it, publishing and mailing nothing', async () => {
+    const { itemId, annId } = seedHeld(AUTHOR, { publish_to: 'list' });
+    const pageBefore = await request(createApp()).get(`/admin/work-queue/${itemId}`).set('Cookie', cookieFor(ADMIN));
+    const seen = /name="seen_version" value="(\d+)"/.exec(pageBefore.text)![1]!;
+    // The member's own save from their form.
+    db.prepare("UPDATE member_announcements SET body_text = 'Changed after it was read', version = version + 1 WHERE id = ?").run(annId);
+    const count = (table: string) => (db.prepare(`SELECT COUNT(*) AS c FROM ${table}`).get() as { c: number }).c;
+    const outboxBefore = count('outbox_emails');
+    const archivesBefore = count('email_archives');
+
+    const res = await approve(itemId, `${UNTICKED}&seen_version=${seen}`);
+    expect(res.status).toBe(422);
+    expect(annRow(annId).status).toBe('pending');
+    expect(itemRow(itemId).status).toBe('open');
+    expect(count('outbox_emails')).toBe(outboxBefore);
+    expect(count('email_archives')).toBe(archivesBefore);
+
+    // Read again, it approves.
+    const again = await approve(itemId, UNTICKED);
+    expect(again.status).toBe(303);
+    expect(annRow(annId).status).toBe('approved');
   });
 });
 

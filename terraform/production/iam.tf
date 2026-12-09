@@ -75,6 +75,15 @@ resource "aws_iam_role_policy" "app_ssm_read" {
         Resource = "arn:aws:ssm:${var.aws_region}:${var.aws_account_id}:parameter${local.ssm_prefix}/app/bootstrap/admin_token"
       },
       {
+        # Staging's rehearsal records, read-only: the migration preflight refuses
+        # a committed migration that staging never applied, with the same bytes,
+        # to a copy of production. Plain-text parameters under that path only.
+        Sid      = "ReadStagingRehearsals"
+        Effect   = "Allow"
+        Action   = ["ssm:GetParameter"]
+        Resource = "arn:aws:ssm:${var.aws_region}:${var.aws_account_id}:parameter/footbag/staging/app/rehearsals/*"
+      },
+      {
         # Reading a SecureString parameter needs Decrypt and nothing else. The
         # application never encrypts under this key: it writes no parameters, and
         # ballot envelope encryption, when the voting subsystem lands, will take
@@ -98,6 +107,10 @@ resource "aws_iam_role_policy" "app_ssm_read" {
 # by the first copy-to-staging run, whose restore-db.sh --production-copy fetch
 # fails with AccessDenied without them.
 # Parity: staging only: Sid ReadProductionCopyFromThisHost, Sid ListProductionCopyFromThisHost
+# Staging alone rehearses migrations, so only its host writes the rehearsal
+# record; proved by the first staging migration applied to a production copy,
+# whose closing report names the record or warns that it could not be written.
+# Parity: staging only: Sid RecordMigrationRehearsal
 resource "aws_iam_role_policy" "app_s3_snapshots" {
   name = "s3-snapshots"
   role = aws_iam_role.app_runtime.id
@@ -138,6 +151,33 @@ resource "aws_iam_role_policy" "app_s3_snapshots" {
           "s3:GetObject"
         ]
         Resource = ["${aws_s3_bucket.snapshots.arn}/staging-copy/*"]
+      },
+      {
+        # A restore over a database too damaged to back up uploads it as it
+        # stood, with its write-ahead log, before replacing it: put, and get
+        # because the upload is proved by reading the stored size back with
+        # head-object, which S3 authorizes as GetObject.
+        Sid    = "WriteQuarantinedDatabase"
+        Effect = "Allow"
+        Action = [
+          "s3:PutObject",
+          "s3:GetObject"
+        ]
+        Resource = ["${aws_s3_bucket.snapshots.arn}/quarantine/*"]
+      },
+      {
+        # The off-host snapshot a migration takes before it runs, copied
+        # server-side out of the two-day routine/ stream into pre-migration/,
+        # where it is kept long enough to be the rollback for a migration whose
+        # damage shows late: put, and get because the copy is proved by reading
+        # the stored object back with head-object.
+        Sid    = "PinPreMigrationSnapshot"
+        Effect = "Allow"
+        Action = [
+          "s3:PutObject",
+          "s3:GetObject"
+        ]
+        Resource = ["${aws_s3_bucket.snapshots.arn}/pre-migration/*"]
       },
       {
         # Read-only, and read-only on purpose. The host performs the restore

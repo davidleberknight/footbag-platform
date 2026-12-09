@@ -50,6 +50,11 @@ resource "aws_iam_role" "app_runtime" {
   })
 }
 
+# Production alone refuses an unrehearsed migration, so only its host reads
+# staging's rehearsal records; proved on production before any DNS change by
+# the first scripts/deploy-migrate.sh --target production, whose preflight
+# names the rehearsal or fails with AccessDenied without it.
+# Parity: production only: Sid ReadStagingRehearsals
 resource "aws_iam_role_policy" "app_ssm_read" {
   name = "ssm-read"
   role = aws_iam_role.app_runtime.id
@@ -77,6 +82,16 @@ resource "aws_iam_role_policy" "app_ssm_read" {
         Effect   = "Allow"
         Action   = ["ssm:DeleteParameter"]
         Resource = "arn:aws:ssm:${var.aws_region}:${var.aws_account_id}:parameter${local.ssm_prefix}/app/bootstrap/admin_token"
+      },
+      {
+        # The rehearsal record: the code deploy's host half, having applied a
+        # numbered migration to a copy of production, writes its checksum and
+        # the copy's date here, plain text, under its own path only. Production's
+        # migration preflight reads it and refuses a migration without one.
+        Sid      = "RecordMigrationRehearsal"
+        Effect   = "Allow"
+        Action   = ["ssm:PutParameter"]
+        Resource = "arn:aws:ssm:${var.aws_region}:${var.aws_account_id}:parameter${local.ssm_prefix}/app/rehearsals/*"
       },
       {
         # Reading a SecureString parameter needs Decrypt and nothing else. The
@@ -129,6 +144,33 @@ resource "aws_iam_role_policy" "app_s3_snapshots" {
           "${aws_s3_bucket.snapshots.arn}/hourly/*",
           "${aws_s3_bucket.snapshots.arn}/daily/*"
         ]
+      },
+      {
+        # A restore over a database too damaged to back up uploads it as it
+        # stood, with its write-ahead log, before replacing it: put, and get
+        # because the upload is proved by reading the stored size back with
+        # head-object, which S3 authorizes as GetObject.
+        Sid    = "WriteQuarantinedDatabase"
+        Effect = "Allow"
+        Action = [
+          "s3:PutObject",
+          "s3:GetObject"
+        ]
+        Resource = ["${aws_s3_bucket.snapshots.arn}/quarantine/*"]
+      },
+      {
+        # The off-host snapshot a migration takes before it runs, copied
+        # server-side out of the two-day routine/ stream into pre-migration/,
+        # where it is kept long enough to be the rollback for a migration whose
+        # damage shows late: put, and get because the copy is proved by reading
+        # the stored object back with head-object.
+        Sid    = "PinPreMigrationSnapshot"
+        Effect = "Allow"
+        Action = [
+          "s3:PutObject",
+          "s3:GetObject"
+        ]
+        Resource = ["${aws_s3_bucket.snapshots.arn}/pre-migration/*"]
       },
       {
         # The host pulls a restore's snapshot itself with this role, so a

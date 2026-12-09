@@ -297,7 +297,13 @@ export function createAccountDeletionService(deps: AccountDeletionServiceDeps) {
         memberAnnouncements.withdrawPendingForMember.run(nowIso, actorId, input.memberId);
         // The member's Community posts and blog posts go now and for good, as
         // their media does. An announcement that was also mailed keeps its
-        // broadcast record; its link to the post clears with the post.
+        // broadcast record; its link to the post clears with the post. Each
+        // post's open after-publication review closes first, found through
+        // the posts while they still exist.
+        workQueue.closeOpenMemberPostReviewsForMember.run(
+          nowIso, 'Closed: the member deleted their account; the post was deleted.',
+          nowIso, actorId, input.memberId,
+        );
         newsItems.deleteMemberPostsForMember.run(input.memberId);
         // Enqueued after the dead-letter sweep below, or it would be caught by
         // it, and addressed by the literal address read before the soft delete,

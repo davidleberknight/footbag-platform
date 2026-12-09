@@ -48,15 +48,26 @@
 # Resolves its own root through git, so a test can stand up a throwaway
 # repository and run this inside it rather than writing a fixture into the real
 # tree. Delegated from scripts/ci/assert_conventions.sh.
+#
+# With --file <path> it checks that one file instead, wherever it lives: the
+# migrating deploy runs it on the file it is about to ship, so a one-off
+# migration outside database/migrations meets the same gate as a committed one.
 set -euo pipefail
 
-ROOT="$(git rev-parse --show-toplevel)"
-MIGRATIONS_DIR="${ROOT}/database/migrations"
 # The splitter is found beside this script, not under the repository being
 # checked, which in a test is a throwaway one holding only migrations.
 LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../lib" && pwd)"
 
-if [ ! -d "$MIGRATIONS_DIR" ]; then
+if [[ "${1:-}" == "--file" ]]; then
+  [[ -n "${2:-}" && -f "$2" && $# -eq 2 ]] \
+    || { echo "[migrations-additive] --file takes one readable migration file" >&2; exit 2; }
+  MIGRATIONS_DIR="$2"
+else
+  ROOT="$(git rev-parse --show-toplevel)"
+  MIGRATIONS_DIR="${ROOT}/database/migrations"
+fi
+
+if [ ! -e "$MIGRATIONS_DIR" ]; then
   echo "[migrations-additive] pass (no migrations directory)"
   exit 0
 fi
@@ -78,7 +89,7 @@ WHY = {
 root = pathlib.Path(sys.argv[1])
 findings = []
 
-for path in sorted(root.rglob('*.sql')):
+for path in ([root] if root.is_file() else sorted(root.rglob('*.sql'))):
     text = path.read_text(encoding='utf-8', errors='replace')
     statements, _ = sql_statements.split(text)
     # A marker counts only among the statement's own comments: those written
@@ -108,5 +119,9 @@ if findings:
     sys.exit(1)
 PY
 
+if [[ -f "$MIGRATIONS_DIR" ]]; then
+  echo "[migrations-additive] pass (${MIGRATIONS_DIR##*/})"
+  exit 0
+fi
 migration_count=$(find "$MIGRATIONS_DIR" -name '*.sql' -type f | wc -l | tr -d ' ')
 echo "[migrations-additive] pass (${migration_count} migration file(s))"

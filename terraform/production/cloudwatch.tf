@@ -200,6 +200,27 @@ resource "aws_cloudwatch_metric_alarm" "db_backup_age" {
   ok_actions          = local.critical_alarm_actions
 }
 
+# The weekly restore test (scripts/restore-test.sh) restores the newest routine
+# DR copy into scratch and records a pass; the five-minute backup publishes the
+# pass's age. Eight days without a pass means a week's test failed or never
+# ran, so the backups have gone unproved. Missing data breaches: the backup
+# publishes the age every five minutes once a test has passed.
+resource "aws_cloudwatch_metric_alarm" "db_restore_test_age" {
+  count               = var.enable_restore_test_alarm ? 1 : 0
+  alarm_name          = "${local.prefix}-db-restore-test-stale"
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = 1
+  metric_name         = "RestoreTestAgeHours"
+  namespace           = "Footbag/${var.environment}"
+  period              = 3600
+  statistic           = "Maximum"
+  threshold           = 192 # eight days
+  treat_missing_data  = "breaching"
+  alarm_description   = "No weekly restore test of the newest DR backup has passed in eight days; journalctl -u footbag-restore-test.service on the host says why."
+  alarm_actions       = local.warning_alarm_actions
+  ok_actions          = local.warning_alarm_actions
+}
+
 resource "aws_cloudwatch_metric_alarm" "db_backup_failures" {
   count               = var.enable_backup_alarm ? 1 : 0
   alarm_name          = "${local.prefix}-db-backup-failing"
@@ -360,15 +381,90 @@ resource "aws_sqs_queue_policy" "replication_failures" {
   })
 }
 
+# A bucket holds one notification configuration, so the snapshots bucket's is
+# declared once and carries both what it sends: every event to EventBridge,
+# always, where the backup-deletion rule reads it, and failed replications to
+# the queue once the replication alarm is on.
 resource "aws_s3_bucket_notification" "snapshots_replication_failures" {
-  count      = var.enable_replication_alarm ? 1 : 0
-  bucket     = aws_s3_bucket.snapshots.id
-  depends_on = [aws_sqs_queue_policy.replication_failures]
+  bucket      = aws_s3_bucket.snapshots.id
+  eventbridge = true
+  depends_on  = [aws_sqs_queue_policy.replication_failures]
 
-  queue {
-    queue_arn = aws_sqs_queue.replication_failures[0].arn
-    events    = ["s3:Replication:OperationFailedReplication"]
+  dynamic "queue" {
+    for_each = var.enable_replication_alarm ? [1] : []
+    content {
+      queue_arn = aws_sqs_queue.replication_failures[0].arn
+      events    = ["s3:Replication:OperationFailedReplication"]
+    }
   }
+}
+
+moved {
+  from = aws_s3_bucket_notification.snapshots_replication_failures[0]
+  to   = aws_s3_bucket_notification.snapshots_replication_failures
+}
+
+# ── A backup deleted by hand ─────────────────────────────────────────────────
+# Every backup bucket is versioned, so a delete through the API writes a
+# delete marker and the backup stays recoverable as a version for its tier's
+# noncurrent window; nobody but the operator user can remove the version. That
+# window is only worth having if someone learns of the delete inside it, so
+# each backup bucket sends its events to EventBridge and a delete made by any
+# principal through the API reaches the alarm topic in the bucket's region.
+# Lifecycle expiry deletes under its own reason and is not matched, so the
+# rules stay quiet on an ordinary day.
+resource "aws_s3_bucket_notification" "dr_events" {
+  provider    = aws.us_west_2
+  bucket      = aws_s3_bucket.dr.id
+  eventbridge = true
+}
+
+resource "aws_s3_bucket_notification" "routine_dr_events" {
+  provider    = aws.us_west_2
+  bucket      = aws_s3_bucket.routine_dr.id
+  eventbridge = true
+}
+
+resource "aws_cloudwatch_event_rule" "backup_deleted" {
+  name        = "${local.prefix}-backup-deleted"
+  description = "A database backup deleted through the API, not by lifecycle expiry, delivered to the alarm topic"
+
+  event_pattern = jsonencode({
+    source        = ["aws.s3"]
+    "detail-type" = ["Object Deleted"]
+    detail = {
+      bucket = { name = [aws_s3_bucket.snapshots.bucket] }
+      reason = ["DeleteObject"]
+    }
+  })
+}
+
+resource "aws_cloudwatch_event_target" "backup_deleted_to_alarms" {
+  rule      = aws_cloudwatch_event_rule.backup_deleted.name
+  target_id = "alarms-topic"
+  arn       = aws_sns_topic.alarms.arn
+}
+
+resource "aws_cloudwatch_event_rule" "backup_deleted_us_west_2" {
+  provider    = aws.us_west_2
+  name        = "${local.prefix}-backup-deleted-usw2"
+  description = "A database backup deleted through the API in the backup region, not by lifecycle expiry, delivered to that region's alarm topic"
+
+  event_pattern = jsonencode({
+    source        = ["aws.s3"]
+    "detail-type" = ["Object Deleted"]
+    detail = {
+      bucket = { name = [aws_s3_bucket.dr.bucket, aws_s3_bucket.routine_dr.bucket] }
+      reason = ["DeleteObject"]
+    }
+  })
+}
+
+resource "aws_cloudwatch_event_target" "backup_deleted_us_west_2_to_alarms" {
+  provider  = aws.us_west_2
+  rule      = aws_cloudwatch_event_rule.backup_deleted_us_west_2.name
+  target_id = "alarms-topic"
+  arn       = aws_sns_topic.alarms_us_west_2.arn
 }
 
 resource "aws_s3_bucket_notification" "media_replication_failures" {

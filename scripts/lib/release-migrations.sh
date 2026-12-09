@@ -20,3 +20,23 @@ release_migrations_list() {
     printf '%s %s\n' "$(basename "$f")" "$(sha256sum "$f" | cut -d' ' -f1)"
   done
 }
+
+# release_migration_history <repo-root>: one "<filename> contraction" or
+# "<filename> additive" line per migration any branch of this checkout has ever
+# committed, in filename order. A file is a contraction when any commit gave it
+# a "-- CONTRACTION:" line. The host reads this to judge a release older than
+# its ledger: running code that predates a contraction reads what the
+# contraction removed. Fails, with git's words, when the history cannot be read.
+release_migration_history() {
+  local root="$1" all contracted name
+  all="$(git -C "$root" log --all --format= --name-only -- 'database/migrations/*.sql')" || return 1
+  contracted="$(git -C "$root" log --all --format= --name-only -G '^-- CONTRACTION:' -- 'database/migrations/*.sql')" || return 1
+  while read -r name; do
+    [[ -n "$name" ]] || continue
+    if grep -qxF -e "$name" <<< "$contracted"; then
+      printf '%s contraction\n' "$(basename "$name")"
+    else
+      printf '%s additive\n' "$(basename "$name")"
+    fi
+  done < <(sort -u <<< "$all")
+}

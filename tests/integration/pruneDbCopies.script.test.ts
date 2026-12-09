@@ -87,10 +87,33 @@ describe('pruning set-aside database copies', () => {
   it('prunes the migrating deploy\'s copies as well as the restore\'s', () => {
     const migration = seed(`footbag.db.pre-migration.${stampAged(8 * DAY)}`);
     const restore = seed(`footbag.db.pre-restore.${stampAged(8 * DAY)}`);
+    const restoreWal = seed(`footbag.db.pre-restore-wal.${stampAged(8 * DAY)}`);
+    seed(`footbag.db.pre-migration.${stampAged(DAY)}`);
+    seed(`footbag.db.pre-restore.${stampAged(DAY)}`);
+    seed(`footbag.db.pre-restore-wal.${stampAged(DAY)}`);
 
     expect(prune().status).toBe(0);
     expect(existsSync(migration)).toBe(false);
     expect(existsSync(restore)).toBe(false);
+    expect(existsSync(restoreWal)).toBe(false);
+  });
+
+  // Defect caught: a host that has not deployed or restored for a week loses
+  // its last set-aside copy, the only way back left on it.
+  it('keeps the newest copy of each kind however old it is', () => {
+    const olderMigration = seed(`footbag.db.pre-migration.${stampAged(30 * DAY)}`);
+    const newestMigration = seed(`footbag.db.pre-migration.${stampAged(20 * DAY)}`);
+    const newestRestore = seed(`footbag.db.pre-restore.${stampAged(20 * DAY)}`);
+    // A stray name sorting after the newest must not take its place.
+    seed(`footbag.db.pre-restore.${stampAged(20 * DAY)}.bak`);
+    const olderRestore = seed(`footbag.db.pre-restore.${stampAged(30 * DAY)}`);
+
+    const res = prune();
+    expect(res.status, res.stderr).toBe(0);
+    expect(existsSync(newestMigration)).toBe(true);
+    expect(existsSync(newestRestore)).toBe(true);
+    expect(existsSync(olderMigration)).toBe(false);
+    expect(existsSync(olderRestore)).toBe(false);
   });
 
   // Defect caught: a pattern wide enough to reach the live database, its
@@ -164,6 +187,8 @@ describe('pruning set-aside database copies', () => {
   it('ages a copy by the timestamp in its name, never by its modification time', () => {
     const oldByName = seed(`footbag.db.pre-restore.${stampAged(8 * DAY)}`);
     utimesSync(oldByName, NOW_EPOCH, NOW_EPOCH);
+    // A newer copy of the same kind, so the old one is not the newest and kept.
+    seed(`footbag.db.pre-restore.${stampAged(HOUR)}`);
     const newByName = seed(`footbag.db.pre-migration.${stampAged(DAY)}`);
     const monthAgo = NOW_EPOCH - 30 * 86_400;
     utimesSync(newByName, monthAgo, monthAgo);

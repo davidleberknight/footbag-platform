@@ -837,6 +837,25 @@ simulate_allowed "staging refresh of the archive gate pages" s3:GetObject \
   "arn:aws:s3:::footbag-staging-archive/_gate/denied.html" \
   --context-entries "$ARCHIVE_TF_TAG"
 
+# ── 19. Staging's member data ────────────────────────────────────────────────
+#
+# Staging's backups, their cross-region copy and its uploaded media hold member
+# data once staging carries a copy of production, so no object in them is
+# readable by this role: real data is read on the staging host, never fetched
+# to a workstation. Each is judged on an object of the shape its writer leaves.
+
+echo ""
+echo "Staging's member data"
+simulate_denied "staging backups" \
+  "arn:aws:s3:::footbag-staging-snapshots/routine/2026/01/01/footbag-20260101T000000Z.db.gz" \
+  s3:GetObject s3:GetObjectVersion
+simulate_denied "staging backup replica" \
+  "arn:aws:s3:::footbag-staging-snapshots-routine-dr/routine/2026/01/01/footbag-20260101T000000Z.db.gz" \
+  s3:GetObject s3:GetObjectVersion
+simulate_denied "staging media" \
+  "arn:aws:s3:::footbag-staging-media/photos/probe.jpg" \
+  s3:GetObject s3:GetObjectVersion
+
 # ── Verdict ──────────────────────────────────────────────────────────────────
 
 echo ""

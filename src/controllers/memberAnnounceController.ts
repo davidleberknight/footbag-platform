@@ -1,6 +1,8 @@
 /**
- * The community announcement an organizer-tier member submits for review: the
- * form and the submit.
+ * The community announcement an organizer-tier member submits: the form, the
+ * submit (a blog-only one goes up at once, anything else waits for review, and
+ * one already waiting is changed in place), and the withdrawal of the one
+ * waiting.
  *
  * The tier gate is applied at the route; ownership of the path's member key is
  * checked here, and a mismatch is a 404 rather than a 403, so the path cannot be
@@ -102,9 +104,18 @@ export const memberAnnounceController = {
     const input = parsed.data;
 
     try {
-      // A repeat of this member's own submit reports the first submit's success.
-      broadcastService.submitAnnouncement(input, memberId);
-      writeFlash(res, req, FLASH_KIND.ANNOUNCE_RESULT, 'submitted');
+      // A repeat of this member's own submit reports the first submit's outcome.
+      const result = broadcastService.submitAnnouncement(input, memberId);
+      const outcome = result.status === 'own_repeat' ? result.outcome
+        : result.status === 'held' ? 'held_daily_limit' : result.status;
+      // A post that went up is found on the member's posts; anything waiting
+      // is shown on the form that holds it.
+      if (outcome === 'published') {
+        writeFlash(res, req, FLASH_KIND.MEMBER_POST_RESULT, 'published');
+        res.redirect(303, `/members/${memberKey}/posts`);
+        return;
+      }
+      writeFlash(res, req, FLASH_KIND.ANNOUNCE_RESULT, outcome);
       res.redirect(303, `/members/${memberKey}/announce`);
     } catch (err) {
       if (err instanceof ValidationError) {
@@ -119,6 +130,22 @@ export const memberAnnounceController = {
         renderNotFound(res);
         return;
       }
+      next(err);
+    }
+  },
+
+  /** POST /members/:memberKey/announce/withdraw */
+  postWithdraw(req: Request, res: Response, next: NextFunction): void {
+    if (!isOwnMemberRoute(req)) {
+      renderNotFound(res);
+      return;
+    }
+    try {
+      // Nothing waiting is said so, informationally, rather than refused.
+      const result = broadcastService.withdrawPendingAnnouncement(req.user!.userId);
+      writeFlash(res, req, FLASH_KIND.MEMBER_POST_RESULT, result.status === 'withdrawn' ? 'withdrawn' : 'nothing_pending');
+      res.redirect(303, `/members/${String(req.params.memberKey)}/posts`);
+    } catch (err) {
       next(err);
     }
   },

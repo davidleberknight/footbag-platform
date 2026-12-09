@@ -110,6 +110,11 @@ the password, not the person.
   --yes               Skip the confirmation prompt, on STAGING only (for a
                       scripted recovery). Refused on production, which asks
                       every time.
+  --skip-rehearsal "<reason>"
+                      Production only. Apply a committed migration that was
+                      never rehearsed on staging against a copy of production,
+                      which the host otherwise refuses. The reason is shown at
+                      the confirmation and named in the closing report.
   -h, --help          This message.
 
 Every environment variable behaves exactly as in scripts/deploy-code.sh, which
@@ -121,10 +126,16 @@ USAGE
 MIGRATION_FILE=""
 ASSUME_YES="no"
 TARGET=""
+# Set only from the flag: one inherited from the shell cannot skip the check.
+SKIP_REHEARSAL_REASON=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --target)    TARGET="${2:-}"; shift 2 || { cr_error "--target requires an argument"; exit 2; } ;;
+    --skip-rehearsal)
+      SKIP_REHEARSAL_REASON="${2:-}"; shift 2 || { cr_error "--skip-rehearsal requires a reason"; exit 2; }
+      [[ "$SKIP_REHEARSAL_REASON" =~ [^[:space:]] ]] || { cr_error "--skip-rehearsal requires a reason"; exit 2; }
+      ;;
     --migration) MIGRATION_FILE="${2:-}"; shift 2 || { cr_error "--migration requires an argument"; exit 2; } ;;
     --yes)       ASSUME_YES="yes"; shift ;;
     -h|--help)   usage 0 ;;
@@ -194,6 +205,14 @@ if ! migration_problems="$(python3 -I "${SCRIPT_DIR}/lib/sql_statements.py" depl
   die "migration file carries a line the sqlite3 shell would run as a command, not SQL"
 fi
 
+# The additive gate, on the file this run ships. Continuous integration runs it
+# over database/migrations, which a one-off file outside it never meets, and a
+# file edited after its last CI run would reach the host unchecked.
+if ! additive_out="$(bash "${SCRIPT_DIR}/ci/check_migrations_additive.sh" --file "$MIGRATION_FILE" 2>&1)"; then
+  printf '%s\n' "$additive_out" >&2
+  die "${MIGRATION_NAME} is not additive: each statement that drops, renames or rewrites rows declares itself with -- CONTRACTION: or -- DATA CHANGE:, as listed above"
+fi
+
 # Named rather than defaulted. The shared deploy defaults its target to staging,
 # and staging is rebuilt from scratch and ships with every committed migration
 # already recorded as applied: a migration aimed there is skipped, the deploy
@@ -218,6 +237,10 @@ export DEPLOY_TARGET="footbag-${TARGET}"
 # cannot reach it.
 if [[ "$DEPLOY_TARGET" == "footbag-production" && "$ASSUME_YES" == "yes" ]]; then
   die "--yes does not apply to a production migration: it asks every time, from the terminal, because a flag cannot establish that somebody is there. Re-run without --yes"
+fi
+# A rehearsal is production's requirement; staging is where it happens.
+if [[ "$DEPLOY_TARGET" != "footbag-production" && -n "$SKIP_REHEARSAL_REASON" ]]; then
+  die "--skip-rehearsal applies only to a production migration; staging is where the rehearsal happens"
 fi
 
 MIGRATION_ONE_OFF=0
@@ -260,6 +283,10 @@ echo "           where the host has its backup service; this SQL and its ledger 
 echo "           are applied in one transaction; integrity and foreign keys are"
 echo "           checked, and the copy is restored if any of that fails; the"
 echo "           service restarts and the site is smoke-checked."
+if [[ -n "$SKIP_REHEARSAL_REASON" ]]; then
+  echo "Rehearsal: SKIPPED as declared, so this SQL has not been proved on a copy of"
+  echo "           production's data. Reason: ${SKIP_REHEARSAL_REASON}"
+fi
 echo "The following SQL will be applied to the LIVE database:"
 echo "----------------------------------------------------------------------"
 printf '%s\n' "$MIGRATION_SQL"
@@ -295,6 +322,8 @@ fi
 # library folds into this run's list, would never be shown. The child keeps the
 # terminal, so the production gates it applies still see one.
 export MIGRATION_SQL MIGRATION_NAME MIGRATION_CHECKSUM MIGRATION_ONE_OFF
+# The declared skip, from the flag only (cleared at the top of this run).
+export SKIP_REHEARSAL_REASON
 # The code deploy refuses a production release without this acknowledgement.
 # It is set only here, after the typed APPLY above (--yes is refused on
 # production), and any value inherited from the shell is cleared first, so it

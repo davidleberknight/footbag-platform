@@ -19,14 +19,16 @@
 #
 # The build file and the builder's snapshot hold member data, and the snapshot
 # still holds every credential, so both are removed on every exit, interrupts
-# included. The finished copy stays on this host.
+# included. The finished copy stays on this host unless it is sent to staging.
 #
 # With COPY_TO_STAGING=1 on the stream (the wrapper's --to-staging, production
 # only), the finished copy is then compressed and uploaded under staging-copy/
 # in this host's own snapshot bucket, with its SHA-256 in the object's metadata,
 # for restore-db.sh --production-copy to install on staging. The bucket keeps
 # that prefix two days. The upload is proved by reading the object back: its
-# stored size and recorded digest must equal the file sent.
+# stored size and recorded digest must equal the file sent. Once it is, the
+# finished copy is removed from this host, which then holds no second copy of
+# the members' data; an upload that is not proved leaves it in place.
 #
 # Refuses, before building:
 #   - a host with no live database;
@@ -180,5 +182,10 @@ if [[ "$COPY_TO_STAGING" == 1 ]]; then
   fi
   echo "  uploaded: s3://${PRODUCTION_SNAPSHOT_BUCKET}/${key} (${up_bytes} bytes, sha256 ${up_sha})"
   echo "STAGING_COPY_KEY=${key}"
+  # The copy has reached staging, proved by its read-back, so the production
+  # host keeps no second full copy of every member's data beside the live one.
+  if command -v shred >/dev/null 2>&1; then rm_out="$(shred -u "$COPY" 2>&1)"; else rm_out="$(rm -f "$COPY" 2>&1)"; fi \
+    || crr_warn "the copy reached staging, but ${COPY} could not be removed from this host: ${rm_out##*$'\n'}"
+  [[ -e "$COPY" ]] || echo "  removed from this host: ${COPY}"
 fi
 crr_finish

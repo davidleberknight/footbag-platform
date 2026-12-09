@@ -4,8 +4,9 @@
 # Proves that the audit trail is watched, not merely kept: each new audit alarm
 # fires on a deliberate, harmless trigger and clears again, a GuardDuty sample
 # finding and an Access Analyzer finding in each region reach the alarm email,
-# the console sign-in-without-MFA pattern matches a real sign-in event, and the
-# backup-protection pattern matches an object-lock change. Run once by a
+# the console sign-in-without-MFA pattern matches a real sign-in event, the
+# backup-protection pattern matches an object-lock change, and the
+# host-snapshot pattern matches each Lightsail call it watches. Run once by a
 # footbag-operator holder after the production tree carrying the audit alarms
 # and both environments' finding rules are applied and GuardDuty is on.
 #
@@ -18,10 +19,11 @@
 # history, and cleaned up by the run itself.
 #
 # WHAT IT DOES, in order, all as the directly authenticated footbag-operator:
-#   1  read-only: the MFA pattern tested against a captured sign-in event, and
-#      the backup-protection pattern against an object-lock change on the
-#      media backup bucket, each with `logs test-metric-filter`; no sign-in
-#      is made and no lock is touched
+#   1  read-only: the MFA pattern tested against a captured sign-in event, the
+#      backup-protection pattern against an object-lock change on the media
+#      backup bucket, and the host-snapshot pattern against each of the four
+#      Lightsail calls it watches, each with `logs test-metric-filter`; no
+#      sign-in is made, no lock is touched and no snapshot is removed
 #   2  re-sets the trail log group's retention to the 90 days it already holds,
 #      which changes nothing and fires footbag-production-audit-trail-tampered
 #   3  creates and deletes a throwaway IAM policy named footbag-staging-probe-*,
@@ -113,6 +115,7 @@ AUDIT_ALARMS=(
 BACKUP_BLOCKS="True True True True"
 MFA_FILTER="footbag-production-console-login-without-mfa"
 LOCK_FILTER="footbag-production-backup-protection-changed"
+HOST_SNAPSHOT_FILTER="footbag-production-host-snapshot-removed"
 
 usage() {
   sed -n '2,/^set -eu/{/^set -eu/d;p;}' "$0" | sed 's/^# \{0,1\}//'
@@ -139,8 +142,9 @@ if (( DRY_RUN )); then
   cat <<'PLAN'
 Dry run. A real run would, as footbag-operator, after a typed APPLY:
 
-  1  test the sign-in-without-MFA pattern against a captured event, and the
-     backup-protection pattern against an object-lock change (read-only)
+  1  test the sign-in-without-MFA pattern against a captured event, the
+     backup-protection pattern against an object-lock change, and the
+     host-snapshot pattern against each Lightsail call it watches (read-only)
   2  re-set the trail log group's retention to its current 90 days
   3  create and delete a throwaway IAM policy footbag-staging-probe-*
   4  create and delete a throwaway alarm footbag-staging-probe-*
@@ -261,6 +265,24 @@ if [[ "$matches" == "1" ]]; then
 else
   cr_error "the backup-protection pattern matched ${matches:-nothing} of one captured object-lock change on ${BACKUP_BUCKET}"
 fi
+
+# Removing a host's snapshots is a real loss of a recovery path, so the
+# host-snapshot alarm is never forced: its pattern is tested against the event
+# CloudTrail records for each of its four calls instead.
+host_snap_pattern="$(aws_q logs describe-metric-filters --log-group-name "$TRAIL_LOG_GROUP" \
+  --filter-name-prefix "$HOST_SNAPSHOT_FILTER" --query 'metricFilters[0].filterPattern' --output text)" \
+  || cr_die "could not read the host-snapshot metric filter: $(aws_err)"
+for host_event_name in DisableAddOn DeleteAutoSnapshot DeleteInstanceSnapshot DeleteInstance; do
+  host_event="{\"eventVersion\":\"1.08\",\"userIdentity\":{\"type\":\"IAMUser\",\"userName\":\"probe\"},\"eventSource\":\"lightsail.amazonaws.com\",\"eventName\":\"${host_event_name}\",\"awsRegion\":\"us-east-1\"}"
+  matches="$(aws_q logs test-metric-filter --filter-pattern "$host_snap_pattern" \
+    --log-event-messages "$host_event" --query 'length(matches)' --output text)" \
+    || cr_die "could not test the host-snapshot pattern: $(aws_err)"
+  if [[ "$matches" == "1" ]]; then
+    cr_proved "the host-snapshot pattern matches a Lightsail ${host_event_name} call"
+  else
+    cr_error "the host-snapshot pattern matched ${matches:-nothing} of one Lightsail ${host_event_name} call"
+  fi
+done
 
 if ! confirm_from_tty "Type 'APPLY' to create the footbag-staging-probe-* probes, re-set the trail log retention to ${EXPECTED_RETENTION} days, re-set ${BACKUP_BUCKET}'s versioning to Enabled and its public access block to all four on, and request a GuardDuty sample finding: " "APPLY"; then
   cr_die "aborted before any change. Nothing was changed."

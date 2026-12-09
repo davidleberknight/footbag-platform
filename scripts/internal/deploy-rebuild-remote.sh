@@ -107,6 +107,11 @@ trap "trap '' HUP INT TERM; exit 129" HUP
 trap "trap '' HUP INT TERM; exit 130" INT
 trap "trap '' HUP INT TERM; exit 143" TERM
 
+# One database operation at a time on the host (the lock library sent ahead of
+# this half): a rebuild replaces the database, so a restore or a deploy running
+# beside it would interleave with the swap.
+host_db_lock "database rebuild" || exit 1
+
 # Appending to a file whose last line carries no newline concatenates onto that
 # line, producing one malformed variable and silently losing another. The
 # grep -v-based rewrites below are immune, because grep terminates every line it

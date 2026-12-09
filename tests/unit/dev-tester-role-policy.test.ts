@@ -142,6 +142,7 @@ describe('the job role carries exactly the statements it is meant to', () => {
         'never_rewrite_a_production_edge_function',
         'never_touch_a_production_edge_surface',
         'never_read_the_staging_archive_capture',
+        'never_read_staging_backups_or_media',
         'never_pass_a_role_to_budgets',
         'never_mint_host_access',
         'never_reach_a_non_staging_host',
@@ -347,6 +348,21 @@ describe('the job role writes no infrastructure', () => {
       'arn:aws:s3:::footbag-staging-archive-dr/*',
     ]);
     expect(s).toMatch(/StringNotEquals = \{ "s3:ExistingObjectTag\/ManagedBy" = "terraform" \}/);
+  });
+
+  it('refuses object reads of staging backups and media, which hold a copy of member data', () => {
+    // Defect caught: once staging carries a copy of production, its backups and
+    // uploaded media hold real member data, and the staging bucket wildcard lets
+    // a developer copy them to a laptop, which no developer machine may hold.
+    const s = statement('NeverReadStagingBackupsOrMedia');
+    expect(s).toMatch(/Effect\s+= "Deny"/);
+    expect(actions('NeverReadStagingBackupsOrMedia')).toEqual(['s3:GetObject', 's3:GetObjectVersion']);
+    expect(resourcePatterns('NeverReadStagingBackupsOrMedia')).toEqual([
+      'arn:aws:s3:::footbag-staging-snapshots/*',
+      'arn:aws:s3:::footbag-staging-snapshots-routine-dr/*',
+      'arn:aws:s3:::footbag-staging-media/*',
+    ]);
+    expect(s).not.toContain('Condition');
   });
 
   it('reads the edge a staging plan refreshes, and changes none of it', () => {

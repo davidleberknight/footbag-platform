@@ -172,6 +172,17 @@ describe('work-queue task-type declarations', () => {
     expect(workQueueActionFor('not_a_task_type', 'resolve')).toBeNull();
   });
 
+  // Defect caught: a member post's review can only be cleared through the
+  // dismiss endpoint, so a close action keyed anything else leaves a card no
+  // administrator can clear; and without the bar an administrator clears the
+  // review of their own post.
+  it('clears a member post review through dismiss, barred to the post\'s author', () => {
+    const action = workQueueActionFor('member_post_review', 'dismiss');
+    expect(action?.kind).toBe('close');
+    expect(action && action.kind === 'close' ? action.selfActionBarred : undefined).toBe(true);
+    expect(WORK_QUEUE_TASK_TYPES.member_post_review!.entityTypes).toEqual(['news_item']);
+  });
+
   it('answers null for an undeclared type rather than inventing a descriptor', () => {
     expect(workQueueDescriptorFor('not_a_task_type')).toBeNull();
   });

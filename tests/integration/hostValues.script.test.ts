@@ -269,12 +269,14 @@ describe('the catalogue agrees with every list it must match', () => {
   // Parameters each tree publishes that are not host values: the application
   // reads them at run time through its secrets adapter, the deploy's guards
   // read them, or the host's burst monitor reads its instance name afresh on
-  // every run (a restore renames the instance), so nothing copies them onto
-  // the host.
+  // every run (a restore renames the instance), or the hosts write and read
+  // them themselves (staging records each migration it rehearsed, production
+  // reads that record before migrating), so nothing copies them onto the host.
   const NOT_HOST_VALUES = new Set([
     'app/bootstrap',
     'app/lightsail_instance_name',
     'app/production_live',
+    'app/rehearsals',
     'secrets/archive_signing_private_key',
     'secrets/safe_browsing_api_key',
     'secrets/stripe_secret_key',

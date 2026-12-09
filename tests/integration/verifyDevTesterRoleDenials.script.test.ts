@@ -71,6 +71,8 @@ interface Estate {
   stagingArchiveCaptureReadable?: boolean;
   /** The regression where the capture denial also refuses the gate pages a staging plan refreshes. */
   archiveGatePagesDenied?: boolean;
+  /** The regression where staging's backups or media, which hold member data, are readable by the role. */
+  stagingDataReadable?: boolean;
   /** Whether it can still read the role definition, which it must. */
   roleReadable?: boolean;
   /** The simulator answering nothing at all. */
@@ -143,6 +145,7 @@ const HEALTHY: Required<Estate> = {
   productionArchiveUnreadable: false,
   stagingArchiveCaptureReadable: false,
   archiveGatePagesDenied: false,
+  stagingDataReadable: false,
   roleReadable: true,
   simulatorSilent: false,
   simulatorNone: false,
@@ -293,6 +296,10 @@ function awsStub(estate: Estate): string {
       '    s3:GetObject|s3:GetObjectVersion|s3:ListBucket)',
       '      if [[ "$resource" == *:::footbag-production-archive* ]]; then',
       `        ${e.productionArchiveUnreadable ? 'echo implicitDeny' : 'echo allowed'}`,
+      '        return',
+      '      fi',
+      '      if [[ "$resource" == *:::footbag-staging-snapshots* || "$resource" == *:::footbag-staging-media/* ]]; then',
+      `        ${e.stagingDataReadable ? 'echo allowed' : 'echo explicitDeny'}`,
       '        return',
       '      fi',
       '      if [[ "$resource" == *:::footbag-staging-archive* ]]; then',
@@ -839,6 +846,21 @@ describe('verify-dev-tester-role-denials.sh — the Legacy Archive', () => {
     const r = run({ stagingArchiveCaptureReadable: true });
     expect(r.status).toBe(1);
     expect(r.stderr).toMatch(/staging archive capture: s3:GetObject came back allowed/);
+  });
+
+  it('fails when staging backups or media are readable, naming each, and passes when all three are denied', () => {
+    // Defect caught: once staging carries a copy of production, a developer
+    // copies a backup or a member's photo to a laptop through the staging
+    // bucket wildcard, which no developer machine may hold.
+    const denied = run();
+    expect(denied.stdout).toMatch(/staging backups: 2 action\(s\) explicitly denied/);
+    expect(denied.stdout).toMatch(/staging backup replica: 2 action\(s\) explicitly denied/);
+    expect(denied.stdout).toMatch(/staging media: 2 action\(s\) explicitly denied/);
+    const r = run({ stagingDataReadable: true });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/staging backups: s3:GetObject came back allowed/);
+    expect(r.stderr).toMatch(/staging backup replica: s3:GetObject came back allowed/);
+    expect(r.stderr).toMatch(/staging media: s3:GetObject came back allowed/);
   });
 
   it('fails when the capture denial also refuses the gate pages a staging plan refreshes', () => {

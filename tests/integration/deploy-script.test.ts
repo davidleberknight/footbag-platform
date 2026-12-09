@@ -652,6 +652,31 @@ describe('deploy --public-data rebuilds staging from public inputs only', () => 
 // runner gets --load --apply). The AWS deploy path passes the opt-in on any
 // --all-data deploy (the full migration load).
 
+describe('a code deploy older than production\'s database is declared', () => {
+  // Defect caught: the declaration accepted where it means nothing (staging, or
+  // a deploy that replaces the database), teaching it as a habit; or, where it
+  // applies, never handed to the code deploy, so an emergency rollback cannot
+  // be shipped at all.
+  it('is refused off production and on a deploy that replaces the database, and passed on to the code deploy', () => {
+    const staging = run('bash', ['scripts/deploy-to-aws.sh', '--accept-older-release', '-ny'], { input: 'fake-pw\n' });
+    expect(staging.status).toBe(1);
+    expect((staging.stderr ?? '') + (staging.stdout ?? '')).toMatch(/--accept-older-release applies only to a production code deploy/);
+
+    const reuse = run('bash', ['scripts/deploy-to-aws.sh', '--accept-older-release', '--all-data', '-ny'], {
+      input: 'fake-pw\n', env: { DEPLOY_TARGET: 'footbag-production' },
+    });
+    expect(reuse.status).toBe(1);
+    expect((reuse.stderr ?? '') + (reuse.stdout ?? '')).toMatch(/--accept-older-release applies only to a production code deploy/);
+
+    const code = run('bash', ['scripts/deploy-to-aws.sh', '--accept-older-release', '-k', '-ny'], {
+      input: 'fake-pw\n', env: { DEPLOY_TARGET: 'footbag-production' },
+    });
+    const out = (code.stderr ?? '') + (code.stdout ?? '');
+    expect(out).not.toMatch(/--accept-older-release applies only/);
+    expect(out).toMatch(/DRY RUN: would run: bash \S*deploy-code\.sh --accept-older-release$/m);
+  });
+});
+
 describe('scripts/deploy-local-data.sh member-intake dispatch', () => {
   // The script runs only from an entry point; this stands in for ./run_dev.sh.
   const ENTRY = { FOOTBAG_DATA_BUILD_ENTRY: 'run_dev' };

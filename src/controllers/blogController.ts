@@ -42,7 +42,11 @@ export const blogController = {
   /** GET /blog/:postId: one post's own page. */
   post(req: Request, res: Response, next: NextFunction): void {
     try {
-      const vm = blogService.getBlogPostPage(req.params.postId, new Date().toISOString(), { isMember: req.isMember });
+      // Known by id and slug so the post's own author is offered its edit link.
+      const viewer = req.isMember === true
+        ? { isMember: true, memberId: req.user?.userId, slug: req.user?.slug }
+        : { isMember: false };
+      const vm = blogService.getBlogPostPage(req.params.postId, new Date().toISOString(), viewer);
       res.render('blog/post', vm);
     } catch (err) {
       handleControllerError(err, res, next, 'blog controller');

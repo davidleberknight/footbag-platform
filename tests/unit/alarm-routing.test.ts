@@ -82,6 +82,7 @@ const CRITICAL: Record<Tree, string[]> = {
  */
 const AUDIT_CRITICAL = [
   'audit-trail-tampered', 'alerting-disabled', 'backup-protection-changed', 'backup-access-changed', 'kms-key-disabled',
+  'host-snapshot-removed',
 ];
 /** The audit keys that fire on routine operator work and stay warnings. */
 const AUDIT_WARNING = ['iam-write', 'console-login-without-mfa'];

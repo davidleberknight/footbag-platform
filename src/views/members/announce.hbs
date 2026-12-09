@@ -67,8 +67,13 @@
         <label><input type="checkbox" id="agree" name="agree" value="1" {{#if content.agreeChecked}}checked{{/if}} /> I have read and agree to the <a href="/community-standards">Community Standards</a>.</label>
       </div>
       {{> volunteer-admin-notice}}
-      <button type="submit" class="btn btn-primary">Submit for Review</button>
+      <button type="submit" class="btn btn-primary">{{content.submitLabel}}</button>
     </form>
+    {{#if content.withdrawAction}}
+    <form method="POST" action="{{content.withdrawAction}}" class="form-block" data-announce-withdraw>
+      <button type="submit" class="btn btn-outline">Withdraw Announcement</button>
+    </form>
+    {{/if}}
   </section>
 
   {{> back-link}}

@@ -1,0 +1,38 @@
+# =============================================================================
+# /etc/systemd/system/footbag-restore-test.service
+#
+# One-shot weekly restore test; scheduled by footbag-restore-test.timer and
+# installed with the backup units by scripts/install-backup-timer.sh.
+#
+# Restores the newest routine DR copy into a private scratch directory and
+# checks it opens whole; never touches the live database or the stack. On
+# success it writes the health file the backup turns into RestoreTestAgeHours.
+# =============================================================================
+
+[Unit]
+Description=Footbag weekly restore test of the newest DR backup
+Documentation=https://github.com/davidleberknight/footbag-platform
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/srv/footbag
+EnvironmentFile=/srv/footbag/env
+ExecStart=/usr/bin/env bash scripts/restore-test.sh
+# A download and two full reads of the database; an hour is far past what a
+# healthy run needs and still frees the timer if a call hangs.
+TimeoutStartSec=3600
+# Runs beside the site, so it yields the CPU and disk to it.
+Nice=10
+IOSchedulingClass=idle
+
+# Sandboxing, as the backup unit: the file system is read-only apart from the
+# database directory, which holds the scratch copy and the health file, and the
+# AWS client's credential cache.
+ProtectSystem=strict
+ReadWritePaths=/srv/footbag/db
+PrivateTmp=yes
+ProtectHome=read-only
+ReadWritePaths=-/root/.aws/cli
+NoNewPrivileges=yes

@@ -84,6 +84,10 @@ beforeEach(() => {
     started_at TEXT NOT NULL,
     details_json TEXT NOT NULL DEFAULT '{}'
   );`);
+  // The two tables the row-count record counts beside the ledger; only their
+  // keys, since the count is all the backup reads of them.
+  db.exec('CREATE TABLE members (id TEXT PRIMARY KEY);');
+  db.exec('CREATE TABLE payments (id TEXT PRIMARY KEY);');
   db.close();
 
   // The bucket stands in as a directory tree, so a promotion is observable as a
@@ -211,7 +215,8 @@ beforeEach(() => {
       'const fs = require("fs"); const f = process.argv[1];' +
       ' const m = fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, "utf8")) : {};' +
       ' const v = (k) => (k in m ? m[k] : "None");' +
-      ' console.log([v("audit-newest-id"), v("audit-newest-at"), v("lineage-since"), v("jobs-newest-id")].join("\\t"));' +
+      ' console.log([v("audit-newest-id"), v("audit-newest-at"), v("lineage-since"), v("jobs-newest-id"),' +
+      ' v("members-count"), v("payments-count"), v("audit-count")].join("\\t"));' +
       `' "$META/$bucket/$key"`,
     '  exit 0',
     'fi',
@@ -444,6 +449,23 @@ describe('a metric the backup could not publish', () => {
     expect(calls()).toContain('--metric-name BackupConsecutiveFailures --value 0');
     expect(res.stderr).not.toContain('was not published');
   });
+
+  // Defect caught: the weekly restore test's pass never reaches its alarm, so
+  // the alarm reads silence; or a host where no test has passed publishes an
+  // age that reads as fresh.
+  it('publishes the age of the last passed restore test in hours, and nothing where none has passed', () => {
+    const state = join(dbDir, 'restore-test-epoch');
+    writeFileSync(state, `${Math.floor(Date.now() / 1000) - 3 * 3600 - 60}\n`);
+    const res = runBackup({ FOOTBAG_RESTORE_TEST_STATE: state });
+    expect(res.status, res.stderr).toBe(0);
+    expect(calls()).toContain('--metric-name RestoreTestAgeHours --value 3 ');
+
+    rmSync(state);
+    rmSync(callLog, { force: true });
+    const none = runBackup({ FOOTBAG_RESTORE_TEST_STATE: state });
+    expect(none.status, none.stderr).toBe(0);
+    expect(calls()).not.toContain('RestoreTestAgeHours');
+  });
 });
 
 describe('clearing the consecutive-failure counter after a success', () => {
@@ -521,7 +543,18 @@ function deleteAuditRows(ids: string[]): void {
   db.close();
 }
 
-interface Lineage { 'audit-newest-id'?: string; 'audit-newest-at'?: string; 'lineage-since'?: string; 'jobs-newest-id'?: string }
+interface Lineage {
+  'audit-newest-id'?: string; 'audit-newest-at'?: string; 'lineage-since'?: string; 'jobs-newest-id'?: string;
+  'members-count'?: string; 'payments-count'?: string; 'audit-count'?: string;
+}
+
+/** Adds rows to the live database's members or payments table, by id. */
+function addRows(table: 'members' | 'payments', ids: string[]): void {
+  const db = new BetterSqlite3(join(dbDir, 'footbag.db'));
+  const insert = db.prepare(`INSERT INTO ${table} (id) VALUES (?)`);
+  for (const id of ids) insert.run(id);
+  db.close();
+}
 
 /** Records a scheduled job run in the database being backed up. */
 function addJobRun(id: string, startedAt: string, detailsJson = '{}'): void {
@@ -590,6 +623,9 @@ describe('uploading only a continuation of the stored history', () => {
       'audit-newest-at': '2026-11-02T00:00:00.000Z',
       'lineage-since': 'none',
       'jobs-newest-id': 'run_newest',
+      'members-count': '0',
+      'payments-count': '0',
+      'audit-count': '2',
     };
     for (const generation of ['routine/', 'hourly/', 'daily/']) {
       const [key] = keysUnder(generation);
@@ -795,6 +831,99 @@ describe('uploading only a continuation of the stored history', () => {
     expect(res.status, res.stderr).toBe(0);
     expect(keysUnder('routine/')).toHaveLength(2);
   });
+
+  // Defect caught: after the cutover, a snapshot something else wrote into
+  // the stream is taken as one from before the record existed, and the
+  // database is uploaded unchecked against it.
+  it('refuses over a newest snapshot with no record once the cutover is complete', () => {
+    addAuditRow('audit_a', '2026-11-01T00:00:00.000Z');
+    seedSnapshot(yesterdayRoutineKey());
+
+    const res = runBackup({ FOOTBAG_CUTOVER_COMPLETE: '1' });
+
+    expect(res.status).toBe(1);
+    expect(keysUnder('routine/')).toHaveLength(1);
+    expect(res.stderr).toContain('since the cutover every backup carries one, so it was not written by this backup');
+  });
+});
+
+describe('refusing a database whose rows fell behind the newest snapshot', () => {
+  const stored = (counts: { members: number; payments: number; audits: number }): void => {
+    seedSnapshot(yesterdayRoutineKey(), {
+      'audit-newest-id': 'audit_a', 'audit-newest-at': '2026-11-01T00:00:00.000Z', 'lineage-since': 'none', 'jobs-newest-id': 'none',
+      'members-count': String(counts.members), 'payments-count': String(counts.payments), 'audit-count': String(counts.audits),
+    });
+  };
+  const ids = (prefix: string, n: number): string[] => Array.from({ length: n }, (_, i) => `${prefix}_${i}`);
+
+  beforeEach(() => {
+    addAuditRow('audit_a', '2026-11-01T00:00:00.000Z');
+    addRows('members', ids('member', 9));
+    addRows('payments', ids('payment', 5));
+  });
+
+  // Defect caught: a payment row deleted, which nothing ever does, uploaded
+  // as the newest restore point while the snapshots holding it age out.
+  it('refuses a database holding fewer payments than the newest snapshot, and uploads one holding as many', () => {
+    stored({ members: 9, payments: 6, audits: 1 });
+    const fewer = runBackup();
+    expect(fewer.status).toBe(1);
+    expect(keysUnder('routine/')).toHaveLength(1);
+    expect(fewer.stderr).toContain('this database holds 5 payments, fewer than the 6');
+
+    rmSync(join(s3Dir, BUCKET), { recursive: true, force: true });
+    rmSync(`${s3Dir}.meta`, { recursive: true, force: true });
+    stored({ members: 9, payments: 5, audits: 1 });
+    const same = runBackup();
+    expect(same.status, same.stderr).toBe(0);
+  });
+
+  // Defect caught: a mass delete of members or audit rows behind the newest
+  // row, which the lineage check cannot see, uploaded as the newest point; or
+  // an ordinary erasure refused for it.
+  it.each([
+    ['members', { members: 11, payments: 5, audits: 1 }, /holds 9 members, more than a tenth fewer than the 11/],
+    ['audit rows', { members: 9, payments: 5, audits: 2 }, /holds 1 audit rows, more than a tenth fewer than the 2/],
+  ])('refuses a database whose %s fell by more than a tenth', (_label, counts, message) => {
+    stored(counts);
+    const res = runBackup();
+    expect(res.status).toBe(1);
+    expect(res.stderr).toMatch(message);
+    expect(keysUnder('routine/')).toHaveLength(1);
+  });
+
+  it('uploads a database whose members fell by exactly a tenth', () => {
+    stored({ members: 10, payments: 5, audits: 1 });
+    const res = runBackup();
+    expect(res.status, res.stderr).toBe(0);
+    expect(keysUnder('routine/')).toHaveLength(2);
+  });
+
+  // Defect caught: a restore that deliberately went back is refused by the
+  // counts its own declaration was meant to let through.
+  it('lets a declared restore through whatever the counts', () => {
+    stored({ members: 100, payments: 50, audits: 10 });
+    writeMarker({ since: '2026-11-19T10:00:00Z', by: 'restore-db.sh', expires: String(nowEpoch() + 3600) });
+    const res = runBackup();
+    expect(res.status, res.stderr).toBe(0);
+  });
+});
+
+describe('the space a copy needs', () => {
+  // Defect caught: a copy started without room for it, which fails part way
+  // and fills the disk the service writes to.
+  it('refuses before copying when the working directory cannot hold the database', () => {
+    writeFileSync(join(binDir, 'df'), [
+      '#!/usr/bin/env bash',
+      'echo "Filesystem 1-blocks Used Available Capacity Mounted on"',
+      'echo "/dev/stand-in 1000 999 1 100% /tmp"',
+    ].join('\n'));
+    chmodSync(join(binDir, 'df'), 0o755);
+    const res = runBackup();
+    expect(res.status).toBe(1);
+    expect(res.stderr).toMatch(/not enough free space for the copy: the database and its log are \d+ bytes, \S+ has 1 free/);
+    expect(keysUnder('routine/')).toHaveLength(0);
+  });
 });
 
 // On staging a code-only deploy rebuilds the personas, which deletes the audit
@@ -877,6 +1006,10 @@ describe('a lineage record the persona rebuild cannot delete', () => {
       'audit-newest-at': '2026-11-01T00:00:00.000Z',
       'lineage-since': 'none',
       'jobs-newest-id': 'none',
+      'members-count': '0',
+      'payments-count': '0',
+      // The one real row: rows a persona or the persona seed wrote are not counted.
+      'audit-count': '1',
     });
   });
 
@@ -895,6 +1028,7 @@ describe('a lineage record the persona rebuild cannot delete', () => {
     const [key] = keysUnder('routine/');
     expect(lineageOf(key)).toEqual({
       'audit-newest-id': 'none', 'audit-newest-at': 'none', 'lineage-since': 'none', 'jobs-newest-id': 'none',
+      'members-count': '0', 'payments-count': '0', 'audit-count': '0',
     });
   });
 });
@@ -930,6 +1064,9 @@ describe('a database put back on purpose', () => {
       'audit-newest-at': '2026-11-01T00:00:00.000Z',
       'lineage-since': '2026-11-19T10:00:00Z',
       'jobs-newest-id': 'none',
+      'members-count': '0',
+      'payments-count': '0',
+      'audit-count': '1',
     });
 
     // The next run is checked against the upload the marker let through.

@@ -508,10 +508,9 @@ describe('scripts/deploy-code.sh records whether a migration really ran', () => 
       'set -eo pipefail',
       `source ${JSON.stringify(REPORT_LIB)}`,
       'REMOTE=footbag-staging; SSH_OPTS=()',
-      'REMOTE_REPORT_LIB=/dev/null; PRUNE_LIB=/dev/null; DNF_PARSER_LIB=/dev/null; HOST_TOOL_VERSIONS_LIB=/dev/null; HOST_VALUES_LIB=/dev/null; RELEASE_LEDGER_LIB=/dev/null; MIGRATION_PREFLIGHT_LIB=/dev/null; READINESS_LIB=/dev/null; ONE_OFF_GUARD=/dev/null; MIGRATION_ONE_OFF=0; RELEASE_MIGRATIONS=; REMOTE_HALF=/dev/null',
+      'REMOTE_REPORT_LIB=/dev/null; LOCK_LIB=/dev/null; PRUNE_LIB=/dev/null; DNF_PARSER_LIB=/dev/null; HOST_TOOL_VERSIONS_LIB=/dev/null; HOST_VALUES_LIB=/dev/null; RELEASE_LEDGER_LIB=/dev/null; MIGRATION_PREFLIGHT_LIB=/dev/null; READINESS_LIB=/dev/null; ONE_OFF_GUARD=/dev/null; MIGRATION_ONE_OFF=0; RELEASE_MIGRATIONS=; REMOTE_HALF=/dev/null',
       `ssh() { cat >/dev/null; printf '%b' ${JSON.stringify(hostOut)}; return ${code}; }`,
-      stretch('scripts/deploy-code.sh', "REMOTE_HALF_ERRORS='", '  cr_fact migration-skipped'),
-      'fi',
+      stretch('scripts/deploy-code.sh', "REMOTE_HALF_ERRORS='", '  && cr_proved "the database before the migration is pinned'),
       'cr_has_fact migration-applied && echo FACT=applied',
       'cr_has_fact migration-skipped && echo FACT=skipped',
       'cr_finish',
@@ -541,6 +540,20 @@ describe('scripts/deploy-code.sh records whether a migration really ran', () => 
       expect(r.status, r.stderr).toBe(0);
       expect(r.stdout, out).not.toMatch(/FACT=/);
     }
+  });
+
+  // Defect caught: the operator finishes a migration with no word of where the
+  // database from before it is kept, and goes looking in routine/, which keeps
+  // two days, when its damage shows on the third.
+  it('names the pinned pre-migration snapshot the host half read back, and claims none it did not', () => {
+    const key = 's3://footbag-staging-snapshots/pre-migration/0042_add_club_region/footbag-20261208T101500Z.db.gz';
+    const pinned = migrate(`---FOOTBAG-MIGRATION--- PINNED ${key}\\n---FOOTBAG-MIGRATION--- APPLIED probe.sql\\n`);
+    expect(pinned.status, pinned.stderr).toBe(0);
+    expect(pinned.stdout + pinned.stderr).toContain(`the database before the migration is pinned off the host at ${key}`);
+
+    const none = migrate('---FOOTBAG-MIGRATION--- APPLIED probe.sql\\n');
+    expect(none.status, none.stderr).toBe(0);
+    expect(none.stdout + none.stderr).not.toContain('pinned off the host');
   });
 
   // Defect caught: a host half that failed after marking the migration (the

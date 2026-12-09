@@ -56,6 +56,17 @@
 #                  read back paused. Needs PAUSE_BODY_B64.
 #   PAUSE_BODY_B64 scripts/internal/runtime-pause-remote.sh, base64 on one line,
 #                  the body that writes every pause lever.
+#   CONTENT_CHECK  1 once production is live: refuse a snapshot that does not
+#                  hold the newest audit row of the database in place, unless
+#                  ACCEPT_LOSS_SINCE names that row's time exactly.
+#   ACCEPT_LOSS_SINCE
+#                  the newest audit time of the database in place, declaring
+#                  that the writes after the snapshot are to be discarded; the
+#                  final backup holding them is kept in quarantine/.
+#   LIVE_DB_DAMAGED
+#                  1, with CONTENT_CHECK, for a database in place too damaged
+#                  to read or back up: it is not compared, and is uploaded with
+#                  its write-ahead log to quarantine/ before it is replaced.
 #   RESUME_ERASURE_REPLAY
 #                  1 to finish a restore whose erasure replay did not complete:
 #                  re-run the replay against the database in place and, only on
@@ -99,6 +110,21 @@ set -a
 # shellcheck disable=SC1090
 source "$ENV_PATH"
 set +a
+
+# The wrapper confirmed the host's identity in an earlier session; this session
+# is the one that replaces the database, so it checks again, from the host's
+# own record, that it is the environment the operator named. A host whose
+# alias was repointed in between is refused before anything is touched.
+if [[ -z "${EXPECTED_ENV:-}" || "${FOOTBAG_ENV:-}" != "$EXPECTED_ENV" ]]; then
+  crr_error "this host records FOOTBAG_ENV=${FOOTBAG_ENV:-<unset>}, but the restore was sent for ${EXPECTED_ENV:-<no environment>}. Nothing was stopped and nothing was changed."
+  exit 1
+fi
+
+# One database operation at a time on the host (the lock library sent ahead of
+# this half). A drill restores into scratch and changes nothing in place.
+if [[ "${DRILL:-0}" != "1" ]]; then
+  host_db_lock "database restore" || exit 1
+fi
 
 DB_DIR="${FOOTBAG_DB_DIR:-/srv/footbag/db}"
 # The release's compose files, which the erasure replay and the readiness probe
@@ -164,6 +190,8 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+# A dropped connection hangs the session up; it ends the run the same way.
+trap 'exit 129' HUP
 
 # Written before the snapshot replaces anything, so even a crash between the
 # replacement and the replay leaves the window marked. The flag is raised only
@@ -268,13 +296,38 @@ if [[ "${RESUME_ERASURE_REPLAY:-0}" == "1" ]]; then
   # The timer is restarted on success unless the interrupted restore recorded
   # that it was not running before the restore began.
   grep -qx 'backup_timer_paused=0' "$MARKER" || backup_timer_paused=1
+  # The replay is finished only on the file the restore put here. A marker
+  # naming no installed file is one the restore wrote and then stopped before
+  # replacing anything: the database in place is the one that was always here,
+  # so the replay runs on it but no break in the backup history is declared.
+  recorded_inode="$(sed -n 's/^installed_inode=//p' "$MARKER" | tail -n 1)"
+  recorded_audit="$(sed -n 's/^installed_audit_id=//p' "$MARKER" | tail -n 1)"
+  if [[ -n "$recorded_inode" ]]; then
+    actual_inode="$(stat -c '%i' "$DB_FILE")"
+    [[ "$actual_inode" == "$recorded_inode" ]] || {
+      crr_error "${DB_FILE} is not the file the restore put in place (inode ${actual_inode}, the restore's was ${recorded_inode}): something replaced it since. Find out what; the marker stays, so backups stay paused and the site stays down."
+      exit 1
+    }
+    if [[ "$recorded_audit" != "none" ]]; then
+      held="$(sqlite3 -readonly "$DB_FILE" "SELECT count(*) FROM audit_entries WHERE id = '${recorded_audit//\'/\'\'}';" 2>&1)" \
+        || { crr_error "could not read ${DB_FILE} to check it is the restored database: ${held##*$'\n'}. The marker stays."; exit 1; }
+      [[ "$held" == "1" ]] || {
+        crr_error "${DB_FILE} does not hold audit row ${recorded_audit}, the newest of the snapshot the restore put in place: it is not that database. Find out what replaced it; the marker stays, so backups stay paused and the site stays down."
+        exit 1
+      }
+    fi
+  fi
   if ! run_erasure_replay; then
     echo "" >&2
     crr_error "the erasure replay did not complete again; nothing was started."
     exit 1
   fi
   clear_replay_pending
-  declare_restore || true
+  if [[ -n "$recorded_inode" ]]; then
+    declare_restore || true
+  else
+    echo "    the restore stopped before replacing the database, so no break in the backup history is declared"
+  fi
   echo "== Starting the service"
   start_service || exit 1
   if ! stack_wait_ready; then
@@ -456,6 +509,72 @@ fi
 echo "    snapshot contents:  $(counts_for "${work}/snapshot.db")"
 echo "    database in place:  $(counts_for "$DB_FILE")"
 
+# Once production is live, a restore never silently goes back in time. The
+# snapshot must hold the newest audit row of the database in place, the same
+# record the backups judge continuity by; one that does not would discard every
+# action members and administrators took after it. Going back deliberately is
+# declared by passing the time of that newest row, which the refusal prints:
+# an operator cannot accept a loss without reading what is lost, and a write
+# landing after they read it changes the time and refuses again. Job runs are
+# not compared: the worker records one every few minutes whatever anyone does,
+# so the database in place always holds one newer than any snapshot.
+# Run twice: here, so a wrong snapshot is refused while the site still serves,
+# and again once the service is stopped, when no further row can be written.
+LINEAGE_ROWS="action_type NOT GLOB 'testkit.*' AND created_by <> 'dev-shortcuts/personas' AND (actor_member_id IS NULL OR actor_member_id NOT LIKE 'member_persona_%')"
+CONTENT_CHECK="${CONTENT_CHECK:-0}"
+ACCEPT_LOSS_SINCE="${ACCEPT_LOSS_SINCE:-}"
+# Declared by the operator for a database too damaged to read: the content
+# check cannot judge it, so it is uploaded as it stands instead.
+LIVE_DB_DAMAGED="${LIVE_DB_DAMAGED:-0}"
+content_check_failed=""
+content_check() {
+  local live snap_held lost_rows snap_newest
+  content_check_failed=""
+  if ! live="$(sqlite3 -readonly "$DB_FILE" \
+      "SELECT id || '|' || occurred_at FROM audit_entries WHERE ${LINEAGE_ROWS} ORDER BY occurred_at DESC, id DESC LIMIT 1;" 2>&1)"; then
+    content_check_failed="could not read the newest audit row of the database in place (${live##*$'\n'}), so what this restore would discard is unknown"
+    return 1
+  fi
+  [[ -z "$live" ]] && return 0
+  LIVE_AUDIT_ID="${live%%|*}"
+  LIVE_AUDIT_AT="${live#*|}"
+  if ! snap_held="$(sqlite3 -readonly "${work}/snapshot.db" \
+      "SELECT COUNT(*) FROM audit_entries WHERE id = '${LIVE_AUDIT_ID//\'/\'\'}';" 2>&1)" \
+     || [[ ! "$snap_held" =~ ^[0-9]+$ ]]; then
+    content_check_failed="could not look up the newest audit row of the database in place in the snapshot (${snap_held##*$'\n'})"
+    return 1
+  fi
+  (( snap_held > 0 )) && return 0
+  snap_newest="$(sqlite3 -readonly "${work}/snapshot.db" \
+      "SELECT COALESCE(MAX(occurred_at), 'none') FROM audit_entries WHERE ${LINEAGE_ROWS};" 2>/dev/null)" || snap_newest="unreadable"
+  lost_rows="$(sqlite3 -readonly "$DB_FILE" \
+      "SELECT COUNT(*) FROM audit_entries WHERE ${LINEAGE_ROWS} AND occurred_at > '${snap_newest//\'/\'\'}';" 2>/dev/null)" || lost_rows="an unknown number of"
+  LOSS_SUMMARY="${lost_rows} audit row(s) written between ${snap_newest} (the snapshot's newest) and ${LIVE_AUDIT_AT} (the database in place's newest)"
+  if [[ -n "$ACCEPT_LOSS_SINCE" && "$ACCEPT_LOSS_SINCE" == "$LIVE_AUDIT_AT" ]]; then
+    return 0
+  fi
+  if [[ -n "$ACCEPT_LOSS_SINCE" ]]; then
+    content_check_failed="--accept-loss-since ${ACCEPT_LOSS_SINCE} does not match the newest audit row of the database in place, which is now ${LIVE_AUDIT_AT}: something was written after the loss was read. This restore would discard ${LOSS_SUMMARY}. To accept that, run it again with --accept-loss-since ${LIVE_AUDIT_AT}"
+  else
+    content_check_failed="the snapshot is older than the database in place: it does not hold audit row ${LIVE_AUDIT_ID}, so this restore would discard ${LOSS_SUMMARY}. Restore a newer snapshot, or, to go back deliberately, run it again with --accept-loss-since ${LIVE_AUDIT_AT}"
+  fi
+  return 1
+}
+LOSS_SUMMARY=""
+if [[ "$CONTENT_CHECK" == "1" && "$DRILL" != "1" && "$LIVE_DB_DAMAGED" == "1" ]]; then
+  echo "    declared damaged: the database in place is not compared, and is uploaded as it stands before it is replaced"
+elif [[ "$CONTENT_CHECK" == "1" && "$DRILL" != "1" ]]; then
+  if ! content_check; then
+    crr_error "${content_check_failed}. Nothing was stopped and nothing was changed."
+    exit 1
+  fi
+  if [[ -n "$LOSS_SUMMARY" ]]; then
+    echo "    declared loss accepted: ${LOSS_SUMMARY}"
+  else
+    echo "    the snapshot holds the newest audit row of the database in place"
+  fi
+fi
+
 # The drill stops here, before anything the host serves is touched. What it
 # proves beyond the integrity check is that the restored data answers queries:
 # the members and payments are there to count, and the newest audit row says how
@@ -573,9 +692,25 @@ systemctl stop footbag
 # in the WAL.
 # tail -1 because `PRAGMA busy_timeout` returns a row of its own, so the output
 # is two lines and the checkpoint result is the second.
-checkpoint_row="$(sqlite3 "$DB_FILE" 'PRAGMA busy_timeout=5000; PRAGMA wal_checkpoint(TRUNCATE);' 2>/dev/null | tail -1)" || checkpoint_row=""
+if [[ "$LIVE_DB_DAMAGED" == "1" ]]; then
+  # Never checkpointed: a checkpoint writes into the damaged file and truncates
+  # its log, which may hold the only copy of rows the file lost. The file and
+  # its write-ahead log are copied and uploaded as they stand, together.
+  checkpoint_row="0|skipped"
+  echo "    declared damaged: no checkpoint; the write-ahead log is kept beside the file"
+else
+  checkpoint_row="$(sqlite3 "$DB_FILE" 'PRAGMA busy_timeout=5000; PRAGMA wal_checkpoint(TRUNCATE);' 2>/dev/null | tail -1)" || checkpoint_row=""
+fi
 if [[ -z "$checkpoint_row" || "${checkpoint_row%%|*}" != "0" ]]; then
   crr_error "could not checkpoint the write-ahead log before setting the current database aside (wal_checkpoint returned '${checkpoint_row:-no result}'; a leading 1 means it was busy and did not complete). Refusing to restore over a database whose copy would be incomplete. Restarting the service; nothing was replaced."
+  restart_if_was_active
+  exit 1
+fi
+
+# The second content check, now that the service is stopped and nothing more
+# can be written: a row that landed after the first check is caught here.
+if [[ "$CONTENT_CHECK" == "1" && "$LIVE_DB_DAMAGED" != "1" ]] && ! content_check; then
+  crr_error "${content_check_failed}. Nothing was replaced; restarting the service."
   restart_if_was_active
   exit 1
 fi
@@ -613,6 +748,14 @@ if ! cp -a "$DB_FILE" "$superseded"; then
   exit 1
 fi
 echo "    database in place copied to ${superseded}"
+# A damaged file's write-ahead log may hold committed rows its main file lacks,
+# and the checkpoint that would fold them in is the step a damaged file refuses.
+superseded_wal="${DB_FILE}.pre-restore-wal.${superseded##*.}"
+if [[ "$LIVE_DB_DAMAGED" == "1" && -f "${DB_FILE}-wal" ]]; then
+  cp -a "${DB_FILE}-wal" "$superseded_wal" \
+    || { crr_error "could not copy the damaged database's write-ahead log aside; nothing was replaced. Restarting the service."; restart_if_was_active; exit 1; }
+  echo "    its write-ahead log copied to ${superseded_wal}"
+fi
 
 # One last backup of the database being replaced, so its newest writes also
 # exist off this host. It is not a precondition: the restore stays available
@@ -620,14 +763,84 @@ echo "    database in place copied to ${superseded}"
 # the one that fails, and the design accepts losing at most the writes since
 # the last completed backup. A failure is reported, naming the copy above as
 # the only place those writes remain.
-echo "== Taking a final backup of the database being replaced"
-final_start_rc=0
-systemctl start footbag-backup.service || final_start_rc=$?
-final_result="$(systemctl show -p Result --value footbag-backup.service 2>/dev/null)" || final_result="unreadable"
-if [[ "$final_result" == "success" && "$final_start_rc" == 0 ]]; then
-  echo "    final backup taken"
+#
+# Once production is live that changes: the copy above is on the same disk as
+# the database it copies, so the restore goes ahead only once the database
+# being replaced is proved off the host. Either the final backup reports
+# success and a routine object newer than the service stop is in the bucket,
+# or, declared damaged, the file and its write-ahead log are uploaded as they
+# stand to quarantine/ and each upload's size is read back.
+SNAPSHOT_BUCKET="${BACKUP_S3_BUCKET:-}"
+backup_proof_failed() {
+  crr_error "$1 Refusing to replace a database that is not proved off this host. Nothing was replaced; restarting the service."
+  restart_if_was_active
+  exit 1
+}
+quarantine_upload() {
+  local src="$1" key="$2" local_size stored_size out
+  local_size="$(stat -c '%s' "$src")" || backup_proof_failed "could not measure ${src} for its upload."
+  out="$(aws s3 cp "$src" "s3://${SNAPSHOT_BUCKET}/${key}" --only-show-errors 2>&1)" \
+    || backup_proof_failed "could not upload ${src} to s3://${SNAPSHOT_BUCKET}/${key}: ${out##*$'\n'}"
+  stored_size="$(aws s3api head-object --bucket "$SNAPSHOT_BUCKET" --key "$key" --query ContentLength --output text 2>&1)" \
+    || backup_proof_failed "could not read back s3://${SNAPSHOT_BUCKET}/${key}: ${stored_size##*$'\n'}"
+  [[ "$stored_size" == "$local_size" ]] \
+    || backup_proof_failed "s3://${SNAPSHOT_BUCKET}/${key} holds ${stored_size} bytes, not the ${local_size} of ${src}."
+  echo "    uploaded and read back: s3://${SNAPSHOT_BUCKET}/${key} (${local_size} bytes)"
+}
+if [[ "$CONTENT_CHECK" == "1" && "$LIVE_DB_DAMAGED" == "1" ]]; then
+  [[ -n "$SNAPSHOT_BUCKET" ]] || backup_proof_failed "this host's env names no BACKUP_S3_BUCKET, so the damaged database has nowhere to go."
+  echo "== Uploading the damaged database as it stands"
+  quarantine_prefix="quarantine/$(date -u +%Y%m%dT%H%M%SZ)"
+  quarantine_upload "$superseded" "${quarantine_prefix}/footbag.db"
+  [[ -f "$superseded_wal" ]] && quarantine_upload "$superseded_wal" "${quarantine_prefix}/footbag.db-wal"
 else
-  crr_warn "the final backup of the database being replaced ended '${final_result:-unknown}' (start exited ${final_start_rc}): its writes since the last completed backup are only in ${superseded} on this host, kept seven days; see journalctl -u footbag-backup.service"
+  echo "== Taking a final backup of the database being replaced"
+  final_from="$(date -u +%Y%m%dT%H%M%SZ)"
+  final_start_rc=0
+  systemctl start footbag-backup.service || final_start_rc=$?
+  final_result="$(systemctl show -p Result --value footbag-backup.service 2>/dev/null)" || final_result="unreadable"
+  if [[ "$final_result" == "success" && "$final_start_rc" == 0 ]]; then
+    echo "    final backup taken"
+  elif [[ "$CONTENT_CHECK" == "1" ]]; then
+    backup_proof_failed "the final backup of the database being replaced ended '${final_result:-unknown}' (start exited ${final_start_rc}); see journalctl -u footbag-backup.service. If the database is too damaged to back up, run the restore again with --live-db-damaged, which uploads it as it stands."
+  else
+    crr_warn "the final backup of the database being replaced ended '${final_result:-unknown}' (start exited ${final_start_rc}): its writes since the last completed backup are only in ${superseded} on this host, kept seven days; see journalctl -u footbag-backup.service"
+  fi
+  if [[ "$CONTENT_CHECK" == "1" ]]; then
+    [[ -n "$SNAPSHOT_BUCKET" ]] || backup_proof_failed "this host's env names no BACKUP_S3_BUCKET, so the final backup cannot be found."
+    # Keys sort by the time in their name, which the backup takes from its own
+    # start; the listing's own times are rewritten by replication.
+    # The CLI exits 1 with nothing on stderr for a prefix holding no objects,
+    # which is an empty listing; anything on stderr is a failed one.
+    list_err="${work}/list.err"
+    if ! listing="$(aws s3 ls "s3://${SNAPSHOT_BUCKET}/routine/${final_from:0:4}/${final_from:4:2}/${final_from:6:2}/" 2>"$list_err")"; then
+      [[ -s "$list_err" ]] \
+        && backup_proof_failed "could not list the final backup in s3://${SNAPSHOT_BUCKET}/routine/: $(tail -n 1 "$list_err")"
+      listing=""
+    fi
+    newest_final="$(printf '%s\n' "$listing" | grep -oE 'footbag-[0-9]{8}T[0-9]{6}Z\.db\.gz' | sort | tail -n 1)" || newest_final=""
+    newest_stamp="${newest_final#footbag-}"
+    newest_stamp="${newest_stamp%.db.gz}"
+    [[ -n "$newest_stamp" && ! "$newest_stamp" < "$final_from" ]] \
+      || backup_proof_failed "no backup in s3://${SNAPSHOT_BUCKET}/routine/ is newer than the service stop at ${final_from} (newest: ${newest_final:-none})."
+    final_key="s3://${SNAPSHOT_BUCKET}/routine/${final_from:0:4}/${final_from:4:2}/${final_from:6:2}/${newest_final}"
+    echo "    final backup proved off the host: ${final_key}"
+    # A declared loss is exported by this backup: it holds every write the
+    # restore discards. routine/ keeps it two days, less than re-applying
+    # members' actions can take, so it is copied to quarantine/, kept thirty,
+    # and read back before anything is replaced; the operator is told where.
+    if [[ -n "$LOSS_SUMMARY" ]]; then
+      kept_key="quarantine/${final_from}/${newest_final}"
+      kept_out="$(aws s3api copy-object --bucket "$SNAPSHOT_BUCKET" \
+            --copy-source "${SNAPSHOT_BUCKET}/${final_key#"s3://${SNAPSHOT_BUCKET}/"}" --key "$kept_key" 2>&1 >/dev/null)" \
+        || backup_proof_failed "could not keep the discarded writes for thirty days: copying ${final_key} to s3://${SNAPSHOT_BUCKET}/${kept_key} was refused: ${kept_out##*$'\n'}."
+      kept_size="$(aws s3api head-object --bucket "$SNAPSHOT_BUCKET" --key "$kept_key" --query ContentLength --output text 2>&1)" \
+        || backup_proof_failed "could not read back s3://${SNAPSHOT_BUCKET}/${kept_key}: ${kept_size##*$'\n'}."
+      [[ "$kept_size" =~ ^[1-9][0-9]*$ ]] \
+        || backup_proof_failed "s3://${SNAPSHOT_BUCKET}/${kept_key} reads back as ${kept_size} bytes, so the discarded writes are not kept."
+      echo "    the ${LOSS_SUMMARY} are kept for thirty days in s3://${SNAPSHOT_BUCKET}/${kept_key}; restore it with --drill to read them back"
+    fi
+  fi
 fi
 
 # The pending window opens here, before the database is touched: from the next
@@ -669,6 +882,20 @@ swap_in() {
 
 if ! swap_in "${work}/snapshot.db"; then
   crr_error "could not put the snapshot in place. The database that was here is still in place, and a copy of it is at ${superseded}; restarting."
+  previous_database_back
+  exit 1
+fi
+
+# Which file the pending replay belongs to: the inode the rename gave it and
+# the newest audit row the snapshot holds, which the replay never removes. A
+# resume finishes the replay only on this file, so one put here by hand in the
+# meantime is never declared to the backups as this restore.
+installed_audit_id="$(sqlite3 -readonly "$DB_FILE" \
+    "SELECT COALESCE((SELECT id FROM audit_entries ORDER BY occurred_at DESC, id DESC LIMIT 1), 'none');" 2>/dev/null)" \
+  || installed_audit_id="unreadable"
+if ! printf 'installed_inode=%s\ninstalled_audit_id=%s\n' "$(stat -c '%i' "$DB_FILE")" "$installed_audit_id" >> "$MARKER"; then
+  crr_error "could not record the restored database in ${MARKER}; putting the previous database back and restarting."
+  swap_in "$superseded" || { crr_error "putting the previous database back ALSO failed. It is intact at ${superseded} and must be restored by hand before the service is used."; exit 1; }
   previous_database_back
   exit 1
 fi
@@ -763,6 +990,22 @@ if ! stack_wait_ready; then
   systemctl status footbag --no-pager -l >&2 || true
   stack_stop_failed
   exit 1
+fi
+
+# A copy of production on staging carries the synthetic personas, so testers
+# work as personas and never as the real members the copy holds. Seeded in the
+# running web container, as the code deploy's seed is; the runner skips any
+# persona already present. A copy left without them is not finished: the site
+# stays up, but the run fails, naming the seed's own words.
+if [[ "${PRODUCTION_COPY:-0}" == 1 ]]; then
+  echo "== Seeding the synthetic personas into the copy"
+  seed_status=0
+  seed_out="$("${STACK_COMPOSE[@]}" exec -T web node dist/testkit/personaSeedRunner.js </dev/null 2>&1)" || seed_status=$?
+  [[ -n "$seed_out" ]] && printf '%s\n' "$seed_out" | sed 's/^/    /'
+  if (( seed_status != 0 )); then
+    crr_error "the copy is installed and serving, but the persona seed failed (${seed_out##*$'\n'}), so testers have no personas to work as. Re-run the seed with a code-only staging deploy (deploy_to_aws.sh --target staging --seed-test-personas) before anyone uses the copy."
+    exit 1
+  fi
 fi
 
 # A prune that fails costs disk, not data, so it warns and never fails a

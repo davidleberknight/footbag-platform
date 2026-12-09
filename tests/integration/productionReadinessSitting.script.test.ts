@@ -450,7 +450,7 @@ describe('a full staging run', () => {
     sit(['--target', 'staging'], YES(9));
     // Every form of bootstrap-host takes the password, the replacement included:
     // it reads the host's AWS access keys off the old instance to carry them over.
-    const takesIt = /^scripts\/(bootstrap-host\.sh --target staging( --status| --restore-database| --replace-instance)?$|(deploy-migrate|restore-db|restore-host|rotate-jwt-signing-key|incident-drill|verify-prelive-probes|step-amazon-linux|harden-sshd|verify-host-env|reclaim-host-disk|resync-host-clock|payments-pause|outbound-mail-pause|bulk-send-pause)\.sh )/;
+    const takesIt = /^scripts\/(bootstrap-host\.sh --target staging( --status| --restore-database| --replace-instance)?$|(deploy-migrate|install-backup-timer|restore-db|restore-host|rotate-jwt-signing-key|incident-drill|verify-prelive-probes|step-amazon-linux|harden-sshd|verify-host-env|reclaim-host-disk|resync-host-clock|payments-pause|outbound-mail-pause|bulk-send-pause)\.sh )/;
     expect(calls().some((c) => /^scripts\/restore-host\.sh --target staging --delete-old$/.test(c.call))).toBe(true);
     expect(calls().length).toBeGreaterThan(10);
     // The drill stops and restarts the host, so it needs the password; a table

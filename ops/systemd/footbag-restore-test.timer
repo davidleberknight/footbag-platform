@@ -1,0 +1,20 @@
+# =============================================================================
+# /etc/systemd/system/footbag-restore-test.timer
+#
+# Drives footbag-restore-test.service once a week. The db-restore-test-stale
+# CloudWatch alarm breaches when no test has passed for eight days, so one
+# missed or failed week pages before a second goes by.
+# Install: scripts/install-backup-timer.sh.
+# =============================================================================
+
+[Unit]
+Description=Footbag weekly restore test
+
+[Timer]
+OnCalendar=Sun *-*-* 09:30:00 UTC
+RandomizedDelaySec=30min
+Persistent=true
+Unit=footbag-restore-test.service
+
+[Install]
+WantedBy=timers.target

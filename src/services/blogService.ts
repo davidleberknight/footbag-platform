@@ -18,6 +18,8 @@
  *   - On `/blog` alone, a Tier 2 or Tier 3 member viewer's two ways to write:
  *     a blog post and an announcement, each opening the member's announcement
  *     form with that place ticked. Every other viewer sees neither.
+ *   - On a post's own page, its author's link to edit it, offered to the
+ *     author alone while they hold Tier 2 or Tier 3.
  *
  * Visibility invariant: a hidden post and a post whose publication time has
  *   not arrived appear on no blog surface; such a post's own page is not
@@ -25,9 +27,9 @@
  *   the news reads exclude blog posts, so a post appears on the blog alone.
  *
  * Does not own:
- *   - Writing a post: a member's announcement approved with the blog among its
- *     places creates it (broadcast service), under the news service's
- *     authored-item rules.
+ *   - Writing or editing a post: a member's announcement for the blog creates
+ *     it, and its author's edits change it (broadcast service), under the news
+ *     service's authored-item rules.
  *   - Hiding, restoring and deleting a post (admin news service).
  *
  * Persistence: `news_items` (the public blog reads, `news_type = 'blog_post'`),
@@ -83,6 +85,9 @@ export interface BlogPostContent {
   dateText: string;
   bodyHtml: string;
   author: { name: string; profileHref: string | null };
+  /** The author's way to change their post, offered to them alone while they
+   *  hold Tier 2 or Tier 3; null for every other viewer. */
+  ownerEditHref: string | null;
 }
 
 /** The address of a year's posts: the current year's is the blog landing page. */
@@ -203,6 +208,10 @@ export const blogService = {
           // A member's words: their links carry the user-content relation.
           bodyHtml: renderNewsMarkdown(row.body, { memberAuthored: true }),
           author: authorOf(row, viewer),
+          ownerEditHref: viewer.isMember && viewer.slug && viewer.memberId
+            && viewer.slug === row.author_slug && isTier2Plus(viewer.memberId)
+            ? `/members/${row.author_slug}/posts/${row.id}/edit`
+            : null,
         },
       };
     });

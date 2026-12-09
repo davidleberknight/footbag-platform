@@ -46,6 +46,7 @@ import {
   insertMediaItem,
   insertWorkQueueItem,
   insertNewsItem,
+  insertMemberAnnouncement,
   completeOnboarding,
   seedPrivateFieldCanaries,
   type PrivateFieldCanaries,
@@ -158,6 +159,16 @@ export function seedCrawlWorld(db: BetterSqlite3.Database): PrivateFieldCanaries
   insertNewsItem(db, {
     id: 'news_crawl_event', published_at: anHourAgo, news_type: 'event_published', title: 'Crawl Open Is Open',
     entity_type: 'event', entity_id: crawlEventId,
+  });
+  // The administrator, who holds the tier to write, has a blog post of their
+  // own and an announcement waiting, so their posts list offers the edit form
+  // and the withdraw form, and the post's page offers its author the edit link.
+  insertNewsItem(db, {
+    id: 'news_crawl_admin_blog', published_at: anHourAgo, news_type: 'blog_post', title: 'Crawl Admin Blog Post',
+    author_member_id: CRAWL_ADMIN_ID,
+  });
+  insertMemberAnnouncement(db, {
+    member_id: CRAWL_ADMIN_ID, subject: 'Crawl Waiting Announcement', publish_to: 'list',
   });
   insertNewsItem(db, { id: 'news_crawl_earlier', published_at: '2024-05-01T12:00:00.000Z', title: 'Crawl Earlier News' });
   insertNewsItem(db, { id: 'news_crawl_hidden', published_at: anHourAgo, title: 'Crawl Hidden News', is_public: 0 });

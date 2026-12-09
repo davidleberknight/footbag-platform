@@ -14,7 +14,7 @@ import request from '../fixtures/supertestWithOrigin';
 import BetterSqlite3 from 'better-sqlite3';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
 import {
-  insertMember, insertWorkQueueItem, insertLegacyMember, createTestSessionJwt,
+  insertMember, insertWorkQueueItem, insertLegacyMember, insertNewsItem, createTestSessionJwt,
 } from '../fixtures/factories';
 import { WORK_QUEUE_TASK_TYPES } from '../../src/services/workQueueTaskTypes';
 
@@ -335,5 +335,57 @@ describe('the confirm pages cancel back to the item', () => {
     });
     expect(res.status).toBe(200);
     expect(hrefsOf(res.text)).toContain(`/admin/work-queue/${id}?kind=waiting&unclaimed=1`);
+  });
+});
+
+describe('a member post read after it went up', () => {
+  function seedPostReview(authorId: string, payload: { published: boolean; edited: boolean }): { postId: string; itemId: string } {
+    return withDb((db) => {
+      const postId = insertNewsItem(db, {
+        news_type: 'blog_post', title: `Post by ${authorId}`, body: 'First paragraph.\n\nSecond paragraph.',
+        author_member_id: authorId,
+      });
+      const itemId = insertWorkQueueItem(db, {
+        task_type: 'member_post_review', entity_type: 'news_item', entity_id: postId,
+        created_by: authorId, reason_text: JSON.stringify(payload),
+      });
+      return { postId, itemId };
+    });
+  }
+
+  // Defect caught: the card hides the post's words or its author, gives no
+  // way to the page that hides or deletes it, or says nothing of what happened.
+  it('shows the post as it stands, its author, the admin news link and what happened, with Mark Reviewed', async () => {
+    const { postId, itemId } = seedPostReview(MEMBER, { published: true, edited: true });
+    const res = await itemPage(itemId);
+    expect(res.status).toBe(200);
+    expect(res.text).toContain(`<h3>Post by ${MEMBER}</h3>`);
+    expect(res.text).toContain('<p>Second paragraph.</p>');
+    expect(hrefsOf(res.text)).toContain('/members/wqi_member');
+    expect(hrefsOf(res.text)).toContain(`/admin/news/${postId}`);
+    expect(res.text.match(/data-member-post-event/g)).toHaveLength(2);
+    expect(formActionsOf(res.text)).toContain(`/admin/work-queue/${itemId}/dismiss`);
+  });
+
+  // Defect caught: the review cannot be cleared in one step, or clearing it
+  // leaves no trail of who read it.
+  it('closes on Mark Reviewed with no note, writing the review audit row', async () => {
+    const { postId, itemId } = seedPostReview(MEMBER, { published: true, edited: false });
+    const res = await post(`/admin/work-queue/${itemId}/dismiss`, { note: '' });
+    expect(res.status).toBe(303);
+    expect(statusOf(itemId)).toBe('dismissed');
+    const audit = withDb((db) => db.prepare(
+      "SELECT actor_member_id, entity_id FROM audit_entries WHERE action_type = 'news.member_post_reviewed' AND entity_id = ?",
+    ).all(postId));
+    expect(audit).toEqual([{ actor_member_id: ADMIN, entity_id: postId }]);
+  });
+
+  // Defect caught: an administrator marks their own post reviewed, so what
+  // they published as a member is never read by anyone else.
+  it('refuses an administrator marking their own post reviewed, leaving it open', async () => {
+    const { itemId } = seedPostReview(ADMIN, { published: true, edited: false });
+    const res = await post(`/admin/work-queue/${itemId}/dismiss`, { note: '' });
+    expect(res.status).toBe(422);
+    expect(statusOf(itemId)).toBe('open');
   });
 });

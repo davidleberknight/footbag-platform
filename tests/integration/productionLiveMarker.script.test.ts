@@ -42,6 +42,11 @@ interface World {
   distributionId?: 'present' | 'fails' | 'empty';
   /** The write is refused by the role, as the CLI reports a denied call. */
   putFails?: boolean;
+  /**
+   * What the host's cutover guard answers: the abort path still open (the
+   * default), the cutover recorded complete, or no answer at all.
+   */
+  cutover?: 'open' | 'closed' | 'unreachable';
 }
 
 /** Builds the case's stand-ins and returns the environment that reaches them. */
@@ -75,12 +80,21 @@ function world(w: World) {
     w.originPolicy === null ? 'echo "AccessDenied" >&2; exit 255' : `echo ${w.originPolicy}`,
   ]);
 
+  // Answers as scripts/cutover-marker-host.sh --check-guard does: exit 0 and
+  // allow, exit 3 and refuse with the guard's reason, or a failure to connect.
+  exe('cutover-check', [{
+    open: 'echo "cutover guard on production: allow (a database-replacing deploy would be let through)"; exit 0',
+    closed: 'echo "cutover guard on production: refuse (FOOTBAG_CUTOVER_COMPLETE=1 and post_cutover read complete)"; exit 3',
+    unreachable: 'echo "ssh: connect to host footbag-production port 22: Connection timed out" >&2; exit 1',
+  }[w.cutover ?? 'open']]);
+
   const env = {
     ...process.env,
     ...awsIdentityStubEnv(dir),
     PATH: `${bin}:${process.env.PATH ?? ''}`,
     TF_OUTPUT_BIN: path.join(bin, 'terraform'),
     ORIGIN_TLS_AWS_BIN: path.join(bin, 'cloudfront'),
+    PRODUCTION_LIVE_CUTOVER_CHECK_BIN: path.join(bin, 'cutover-check'),
   };
   return { env, wrote: () => fs.existsSync(writes) };
 }
@@ -152,6 +166,41 @@ describe('production-live-marker.sh going live', () => {
     expect(res.status).toBe(1);
     expect(res.stderr).not.toContain('refusing to take production live');
     expect(res.stderr).toContain('requires an interactive terminal');
+  });
+});
+
+describe('production-live-marker.sh returning to pre-live', () => {
+  // Defect caught: after the cutover's close an operator returns production to
+  // pre-live, re-arming the deploy that replaces the only true database.
+  it('refuses once the cutover is recorded complete on the host, before the terminal and any write', () => {
+    const { res, wrote } = runAtTerminal({ marker: 'true', originPolicy: 'https-only', cutover: 'closed' }, ['--set', 'pre-live'], 'APPLY\n');
+    expect(res.stdout).toContain('refused to return production to pre-live: the cutover is recorded complete on production (cutover guard on production: refuse');
+    expect(res.stdout).not.toContain("Type 'APPLY'");
+    expect(wrote).toBe(false);
+  });
+
+  // Defect caught: a host that cannot be reached is taken as one where the
+  // abort path is still open.
+  it('refuses when the host cannot say whether the cutover is complete', () => {
+    const { res, wrote } = runAtTerminal({ marker: 'true', originPolicy: 'https-only', cutover: 'unreachable' }, ['--set', 'pre-live'], 'APPLY\n');
+    expect(res.stdout).toContain('whether the cutover is recorded complete on production could not be read (ssh: connect to host footbag-production port 22: Connection timed out)');
+    expect(wrote).toBe(false);
+  });
+
+  // Defect caught: the guard closes the abort path the cutover relies on
+  // between the flip and its close.
+  it('returns to pre-live while the cutover is not yet recorded complete', () => {
+    const { res, wrote } = runAtTerminal({ marker: 'true', originPolicy: 'https-only', cutover: 'open' }, ['--set', 'pre-live'], 'APPLY\n');
+    expect(res.stdout).toContain('the return to pre-live is still open');
+    expect(wrote).toBe(true);
+  });
+
+  // Defect caught: going live asks the host about a close that only governs
+  // the way back.
+  it('does not ask the host when going live', () => {
+    const { res, wrote } = runAtTerminal({ marker: 'false', originPolicy: 'https-only', cutover: 'unreachable' }, ['--set', 'live'], 'APPLY\n');
+    expect(res.stdout).not.toContain('cutover is recorded complete');
+    expect(wrote).toBe(true);
   });
 });
 

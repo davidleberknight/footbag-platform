@@ -180,7 +180,7 @@ describe('install-backup-timer.sh — the host half\'s problems reach the closin
   });
   afterEach(() => removeScratch(work));
 
-  function runInstall(opts: { startFails: boolean; journal: string[] }) {
+  function runInstall(opts: { startFails: boolean; journal: string[]; restoreTestFails?: boolean }) {
     const bin = join(work, 'bin');
     mkdirSync(bin);
     const passSeen = join(work, 'pass-seen');
@@ -190,6 +190,10 @@ describe('install-backup-timer.sh — the host half\'s problems reach the closin
       writeFileSync(join(bin, name), ['#!/usr/bin/env bash', ...lines].join('\n') + '\n', { mode: 0o755 });
     exec('install', ['exit 0']);
     exec('systemctl', [
+      `echo "systemctl $*" >> ${JSON.stringify(join(work, 'systemctl.log'))}`,
+      ...(opts.restoreTestFails
+        ? ['[[ "$*" == "start footbag-restore-test.service" ]] && { echo "Job for footbag-restore-test.service failed because the control process exited with error code." >&2; exit 1; }']
+        : []),
       'case "$1" in',
       opts.startFails
         ? '  start) echo "Job for footbag-backup.service failed because the control process exited with error code." >&2; exit 1 ;;'
@@ -270,5 +274,26 @@ describe('install-backup-timer.sh — the host half\'s problems reach the closin
     expect(r.report).toContain(retry);
     expect(r.report).not.toMatch(/Errors \(/);
     expect(r.stdout).toMatch(/installed and active/);
+  });
+
+  const okJournal = ['Nov 04 07:00:05 host bash[123]: backup-db: uploaded s3://bucket/key (age since previous: 5m)'];
+
+  // Defect caught: the weekly restore test installed but never enabled, or
+  // never run, so backups go unproved with nothing on the schedule to say so.
+  it('installs, enables and first-runs the weekly restore test beside the backup', () => {
+    const r = runInstall({ startFails: false, journal: okJournal });
+    expect(r.status, r.stderr).toBe(0);
+    const calls = readFileSync(join(work, 'systemctl.log'), 'utf-8');
+    expect(calls).toContain('systemctl enable --now footbag-restore-test.timer');
+    expect(calls).toContain('systemctl start footbag-restore-test.service');
+    expect(r.report).not.toMatch(/Warnings \(/);
+  });
+
+  // Defect caught: a host whose backups have not reached the DR bucket yet
+  // cannot finish its install, or a first test that failed passes in silence.
+  it('warns, without failing the install, when the first restore test does not pass', () => {
+    const r = runInstall({ startFails: false, journal: okJournal, restoreTestFails: true });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.report).toMatch(/Warnings \(1\):[\s\S]*the first restore test did not pass \(Job for footbag-restore-test\.service failed/);
   });
 });

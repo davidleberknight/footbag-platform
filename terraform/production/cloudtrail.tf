@@ -544,6 +544,12 @@ locals {
       pattern     = "{ $.eventSource = \"s3.amazonaws.com\" && (${join(" || ", [for b in local.backup_protection_buckets : "$.requestParameters.bucketName = \"${b}\""])}) && (${join(" || ", [for e in local.backup_access_events : "$.eventName = \"${e}\""])}) }"
       description = "The policy, ACL, public access block or encryption of a backup bucket or the bucket it copies was changed, or the bucket deleted, or one of those was attempted. A mistaken change there could expose a backup, lock its owner out of it or remove it. Expected only during a deliberate Terraform apply of those buckets."
     }
+    host-snapshot-removed = {
+      critical    = true
+      metric      = "HostSnapshotRemoved"
+      pattern     = "{ $.eventSource = \"lightsail.amazonaws.com\" && ($.eventName = \"DisableAddOn\" || $.eventName = \"DeleteAutoSnapshot\" || $.eventName = \"DeleteInstanceSnapshot\" || $.eventName = \"DeleteInstance\") }"
+      description = "A Lightsail host, one of its snapshots, or its automatic snapshots were deleted or switched off, or one of those was attempted, in either environment. The host's snapshots are a recovery path beside the database backups. Expected only when scripts/restore-host.sh retires a replaced host or discards a failed new one; match each firing to such a run."
+    }
     iam-write = {
       critical    = false
       metric      = "IamWrite"

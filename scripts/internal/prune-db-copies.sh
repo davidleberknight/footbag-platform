@@ -16,7 +16,9 @@
 # What it deletes, and nothing else:
 #   footbag.db.pre-migration.<YYYYMMDDTHHMMSSZ>
 #   footbag.db.pre-restore.<YYYYMMDDTHHMMSSZ>
-# strictly older than seven days by the UTC timestamp in the name. The name is
+#   footbag.db.pre-restore-wal.<YYYYMMDDTHHMMSSZ>  (a damaged database's log)
+# strictly older than seven days by the UTC timestamp in the name, except the
+# newest of each kind, which is always kept. The name is
 # the clock, not the file's modification time: both copies are taken with
 # `cp -a`, which keeps the original's modification time, so a copy taken today
 # of a database last written a month ago would look a month old and be deleted
@@ -51,6 +53,17 @@ _prune_warn() {
   fi
 }
 
+# Prints the epoch second a copy's name carries, and succeeds, only for a
+# regular file whose name ends in a real UTC timestamp.
+_prune_stamp_epoch() {
+  local path="$1" stamp epoch
+  stamp="${path##*.}"
+  [[ "$stamp" =~ ^([0-9]{4})([0-9]{2})([0-9]{2})T([0-9]{2})([0-9]{2})([0-9]{2})Z$ ]] || return 1
+  epoch="$(date -u -d "${BASH_REMATCH[1]}-${BASH_REMATCH[2]}-${BASH_REMATCH[3]} ${BASH_REMATCH[4]}:${BASH_REMATCH[5]}:${BASH_REMATCH[6]}" +%s 2>/dev/null)" || return 1
+  [[ "$epoch" =~ ^[0-9]+$ && -f "$path" && ! -L "$path" ]] || return 1
+  printf '%s\n' "$epoch"
+}
+
 prune_db_copies() {
   local db_dir="${1:-}"
   local now max_age=$(( 7 * 24 * 60 * 60 ))
@@ -75,9 +88,23 @@ prune_db_copies() {
 
   saved_nullglob="$(shopt -p nullglob)"
   shopt -s nullglob
-  for path in "${db_dir}"/footbag.db.pre-migration.* "${db_dir}"/footbag.db.pre-restore.*; do
+  # The newest copy of each kind is kept whatever its age: on a host that has
+  # not deployed or restored for a week it is still the last way back, and
+  # deleting it would leave none on the host.
+  # Chosen among the copies this helper would otherwise judge by age, so a
+  # stray name, an impossible date or a symlink sorting after them cannot stand
+  # in for the newest copy and leave it unprotected.
+  local newest_migration="" newest_restore="" newest_restore_wal=""
+  for path in "${db_dir}"/footbag.db.pre-migration.*; do _prune_stamp_epoch "$path" >/dev/null && newest_migration="${path##*/}"; done
+  for path in "${db_dir}"/footbag.db.pre-restore.*; do _prune_stamp_epoch "$path" >/dev/null && newest_restore="${path##*/}"; done
+  for path in "${db_dir}"/footbag.db.pre-restore-wal.*; do _prune_stamp_epoch "$path" >/dev/null && newest_restore_wal="${path##*/}"; done
+  for path in "${db_dir}"/footbag.db.pre-migration.* "${db_dir}"/footbag.db.pre-restore.* "${db_dir}"/footbag.db.pre-restore-wal.*; do
     name="${path##*/}"
     stamp="${name##*.}"
+    if [[ "$name" == "$newest_migration" || "$name" == "$newest_restore" || "$name" == "$newest_restore_wal" ]]; then
+      echo "prune-db-copies: kept ${name} (the newest of its kind)"
+      continue
+    fi
     if [[ ! "$stamp" =~ ^([0-9]{4})([0-9]{2})([0-9]{2})T([0-9]{2})([0-9]{2})([0-9]{2})Z$ ]]; then
       _prune_warn "kept ${name}: its name carries no readable timestamp."
       continue

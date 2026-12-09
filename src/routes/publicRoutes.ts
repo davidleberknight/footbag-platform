@@ -23,6 +23,7 @@ import { authController } from '../controllers/authController';
 import { memberOnboardingController } from '../controllers/memberOnboardingController';
 import { emailPreferenceController } from '../controllers/emailPreferenceController';
 import { memberAnnounceController } from '../controllers/memberAnnounceController';
+import { memberPostController } from '../controllers/memberPostController';
 import { memberVouchController } from '../controllers/memberVouchController';
 import { UNSUBSCRIBE_PATH } from '../services/communicationService';
 import { hofController } from '../controllers/hofController';
@@ -291,6 +292,15 @@ publicRouter.post('/members/:memberKey/recurring-donations/:stripeSubscriptionId
 // beside the member gate; ownership of the member key is checked in the handler.
 publicRouter.get('/members/:memberKey/announce',  requireMember, requireTier2Plus(), memberAnnounceController.getForm);
 publicRouter.post('/members/:memberKey/announce', requireMember, requireTier2Plus(), memberAnnounceController.postSend);
+// Withdrawing takes no tier: a member who lost theirs can still pull back what
+// is waiting.
+publicRouter.post('/members/:memberKey/announce/withdraw', requireMember, memberAnnounceController.postWithdraw);
+// The member's own posts. The list stays open to every owner, as the gallery
+// list does, and tells a member who lost their tier why it offers no edits;
+// the edit form carries the gate.
+publicRouter.get('/members/:memberKey/posts',                 requireMember, memberPostController.getList);
+publicRouter.get('/members/:memberKey/posts/:postId/edit',    requireMember, requireTier2Plus(), memberPostController.getEdit);
+publicRouter.post('/members/:memberKey/posts/:postId/edit',   requireMember, requireTier2Plus(), memberPostController.postUpdate);
 // The member's own mailing choices. The signed-in member is who the write acts
 // on; the path's member key must be theirs, and a mismatch is a 404.
 publicRouter.get('/members/:memberKey/email-preferences',  requireMember, emailPreferenceController.getSubscriptions);

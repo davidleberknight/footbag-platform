@@ -27,6 +27,14 @@
 # what lets real member data onto production. Also refused: moving the marker
 # when its current value cannot be read, since a read that fails is not a state.
 #
+# REFUSED: returning to pre-live once the cutover is recorded complete on the
+# host, asked of the host's own cutover guard (scripts/cutover-marker-host.sh
+# --check-guard, which reads the host's sudo credential, chosen by the account
+# the alias connects as); a host that cannot answer refuses too.
+#
+# Test seam: PRODUCTION_LIVE_CUTOVER_CHECK_BIN replaces that host check,
+# announced on stderr.
+#
 # Ends with the closing report (scripts/lib/closing-report.sh) on stderr; the
 # "currently reads:" line stays on stdout, where the readiness sitting reads it.
 #
@@ -209,6 +217,45 @@ if [[ "$WANT_VALUE" == "true" ]]; then
     cr_die "refused to take production live: the CloudFront-to-origin hop is not https-only"
   fi
   echo "Origin hop: https-only, so production may go live."
+fi
+
+# Returning to pre-live is the abort path of the cutover, open from the flip
+# until the cutover is recorded complete at its close. From then on production's
+# database is the only truth, and pre-live would re-arm the deploy that replaces
+# it, so the return is refused for good. Whether the close is recorded is asked
+# of the host's own cutover guard, the same check the database-replacing deploy
+# runs, and anything but its clear allow refuses: a host that cannot be reached
+# or answers nothing has not shown the abort path is still open.
+if [[ "$WANT_VALUE" == "false" ]]; then
+  CUTOVER_CHECK_OUT="$(mktemp)"
+  CUTOVER_CHECK_REPORT="$(mktemp)"
+  cr_cleanup rm -f -- "$CUTOVER_CHECK_OUT" "$CUTOVER_CHECK_REPORT"
+  cutover_status=0
+  if [[ -n "${PRODUCTION_LIVE_CUTOVER_CHECK_BIN:-}" ]]; then
+    echo "SYNTHETIC: PRODUCTION_LIVE_CUTOVER_CHECK_BIN='${PRODUCTION_LIVE_CUTOVER_CHECK_BIN}' -- this run proves nothing about the estate." >&2
+    FOOTBAG_CR_REPORT_TO="$CUTOVER_CHECK_REPORT" "$PRODUCTION_LIVE_CUTOVER_CHECK_BIN" \
+      </dev/null >"$CUTOVER_CHECK_OUT" 2>&1 || cutover_status=$?
+  else
+    # shellcheck source=lib/operator-credential.sh
+    source "$SCRIPT_DIR/lib/operator-credential.sh"
+    require_operator_credential "footbag-${TARGET}" "$TARGET" \
+      || cr_die "refused to return production to pre-live: the host's sudo credential is needed to ask whether the cutover is recorded complete, and it could not be chosen. The marker has not been moved."
+    echo "Asking footbag-${TARGET} whether the cutover is recorded complete (credential: ${OPERATOR_CREDENTIAL_DISPLAY})."
+    FOOTBAG_CR_REPORT_TO="$CUTOVER_CHECK_REPORT" bash "$SCRIPT_DIR/cutover-marker-host.sh" \
+      --target "$TARGET" --check-guard <"$OPERATOR_CREDENTIAL_FILE" >"$CUTOVER_CHECK_OUT" 2>&1 || cutover_status=$?
+  fi
+  cutover_answer="$(grep -E '^cutover guard on ' "$CUTOVER_CHECK_OUT" | tail -n 1)" || cutover_answer=""
+  case "$cutover_status" in
+    0)
+      echo "The cutover is not recorded complete on ${TARGET}, so the return to pre-live is still open."
+      ;;
+    3)
+      cr_die "refused to return production to pre-live: the cutover is recorded complete on ${TARGET} (${cutover_answer:-the guard refuses}). From the cutover's close production stays live; recover its database with scripts/restore-db.sh, never a rebuild. The marker has not been moved."
+      ;;
+    *)
+      cr_die "refused to return production to pre-live: whether the cutover is recorded complete on ${TARGET} could not be read ($(tail -n 1 "$CUTOVER_CHECK_OUT" 2>/dev/null || echo 'no output')). The marker has not been moved."
+      ;;
+  esac
 fi
 
 # The confirmation below is read from stdin, and this script expects stdin to be

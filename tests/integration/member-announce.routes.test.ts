@@ -123,6 +123,18 @@ function formBody(
   return p.toString();
 }
 
+function postCount(): number {
+  return withDb((db) => (db.prepare(
+    "SELECT COUNT(*) AS c FROM news_items WHERE news_type IN ('blog_post','community_post')",
+  ).get() as { c: number }).c);
+}
+
+function postReviews(): Array<{ entity_id: string; reason_text: string | null }> {
+  return withDb((db) => db.prepare(
+    "SELECT entity_id, reason_text FROM work_queue_items WHERE task_type = 'member_post_review' AND status = 'open'",
+  ).all() as Array<{ entity_id: string; reason_text: string | null }>);
+}
+
 function heldPlaces(): string[] {
   return withDb((db) => (db.prepare(
     'SELECT publish_to FROM member_announcements WHERE member_id = ? ORDER BY created_at, id',
@@ -158,8 +170,9 @@ afterAll(() => cleanupTestDb(dbPath));
 
 beforeEach(() => {
   withDb((db) => {
-    db.prepare("DELETE FROM work_queue_items WHERE task_type = 'announcement_review'").run();
+    db.prepare("DELETE FROM work_queue_items WHERE task_type IN ('announcement_review','member_post_review')").run();
     db.prepare('DELETE FROM member_announcements').run();
+    db.prepare('DELETE FROM news_items').run();
     db.prepare('DELETE FROM outbox_emails').run();
   });
 });
@@ -279,27 +292,27 @@ describe('where an announcement is published', () => {
 
   // Defect caught: a resubmit of one form with its places changed is taken
   // for the first submit, so the change is silently dropped.
-  it('does not take a resubmit with changed places for the first submit', async () => {
+  it('does not take a resubmit with changed places for a post already published', async () => {
     const token = await formToken();
     const fields = { subject: 'Changed places', bodyText: 'Body', sendToken: token };
-    expect((await submit(formBody(fields, true, { list: true }))).status).toBe(303);
-    const changed = await submit(formBody(fields, true, { feed: true }));
+    expect((await submit(formBody(fields, true, { blog: true }))).status).toBe(303);
+    const changed = await submit(formBody(fields, true, { list: true }));
     expect(changed.status).toBe(422);
-    expect(heldPlaces()).toEqual(['list']);
-    expect(reviewItems()).toHaveLength(1);
+    expect(heldPlaces()).toEqual(['blog']);
+    expect(reviewItems()).toHaveLength(0);
+    expect(postCount()).toBe(1);
   });
 
-  // Defect caught: the blog box is ignored, so a member's own post is held for
-  // no place or for the wrong one, and its approval publishes it elsewhere.
-  it('holds the blog alone as the blog, and the list with the blog as both of them', async () => {
-    expect((await submit(formBody(
-      { subject: 'My view', bodyText: 'Body', sendToken: await formToken() }, true, { blog: true },
-    ))).status).toBe(303);
-    withDb((db) => db.prepare("UPDATE member_announcements SET status = 'returned'").run());
+  // Defect caught: the list with the blog goes up unreviewed, mailing the
+  // list with no administrator having read it.
+  it('holds the list with the blog for review, publishing nothing', async () => {
     expect((await submit(formBody(
       { subject: 'My view, mailed', bodyText: 'Body', sendToken: await formToken() }, true, { list: true, blog: true },
     ))).status).toBe(303);
-    expect(heldPlaces().sort()).toEqual(['blog', 'list_blog']);
+    expect(heldPlaces()).toEqual(['list_blog']);
+    expect(heldRows()[0]!.status).toBe('pending');
+    expect(reviewItems()).toHaveLength(1);
+    expect(postCount()).toBe(0);
   });
 
   // Defect caught: a post is held for the news feed and the blog together, so
@@ -466,19 +479,46 @@ describe('submitting an announcement', () => {
   });
 
   // Defect caught: a member queues several announcements before anyone has
-  // looked at the first.
-  it('refuses a second announcement while one awaits review, keeping the text', async () => {
+  // looked at the first, or cannot correct the one waiting.
+  it('reopens the waiting announcement and changes it in place, keeping one review item', async () => {
     expect((await submit(formBody({ subject: 'First', bodyText: 'Body one', sendToken: await formToken() }, true))).status).toBe(303);
 
     const page = await request(createApp()).get(ANNOUNCE).set('Cookie', organizerCookie());
     expect(page.text).toContain('data-announce-pending');
+    expect(page.text).toContain('value="First"');
+    expect(page.text).toContain('Body one');
+    expect(page.text).toMatch(/name="publishList" value="1" checked/);
+    expect(page.text).toContain(`action="${ANNOUNCE}/withdraw"`);
 
-    const second = await submit(formBody({ subject: 'Second', bodyText: 'Body kept', sendToken: tokenFrom(page.text) }, true));
-    expect(second.status).toBe(422);
-    expect(second.text).toContain('Body kept');
-    expect(second.text).toContain('class="form-error-banner"');
-    expect(heldRows()).toHaveLength(1);
+    // Resubmitted as rendered, with the body changed and the feed added.
+    const saved = await submit(formBody({ subject: 'First', bodyText: 'Body changed', sendToken: tokenFrom(page.text) }, true, { list: true, feed: true }));
+    expect(saved.status).toBe(303);
+    expect(saved.headers.location).toBe(ANNOUNCE);
+    expect(flashValueOf(saved)).toBe('announce_result:saved');
+    const held = heldRows();
+    expect(held).toHaveLength(1);
+    expect(held[0]).toMatchObject({ body_text: 'Body changed', status: 'pending' });
+    expect(heldPlaces()).toEqual(['both']);
     expect(reviewItems()).toHaveLength(1);
+    expect(listMailCount()).toBe(0);
+
+    // The same save submitted twice reports the save and changes nothing more.
+    const again = await submit(formBody({ subject: 'First', bodyText: 'Body changed', sendToken: tokenFrom(page.text) }, true, { list: true, feed: true }));
+    expect(again.status).toBe(303);
+    expect(flashValueOf(again)).toBe('announce_result:saved');
+    expect(heldRows()).toHaveLength(1);
+  });
+
+  // Defect caught: a waiting announcement changed to the blog alone goes up
+  // unreviewed although an administrator is already reading it.
+  it('keeps a waiting announcement waiting when it is changed to the blog alone', async () => {
+    expect((await submit(formBody({ subject: 'Held', bodyText: 'Body', sendToken: await formToken() }, true))).status).toBe(303);
+    const page = await request(createApp()).get(ANNOUNCE).set('Cookie', organizerCookie());
+    const saved = await submit(formBody({ subject: 'Held', bodyText: 'Body', sendToken: tokenFrom(page.text) }, true, { blog: true }));
+    expect(saved.status).toBe(303);
+    expect(heldRows()[0]!.status).toBe('pending');
+    expect(heldPlaces()).toEqual(['blog']);
+    expect(postCount()).toBe(0);
   });
 
   // Defect caught: a sent-back announcement leaves the member a blank form and
@@ -501,6 +541,116 @@ describe('submitting an announcement', () => {
     const resubmit = await submit(formBody({ subject: 'Returned subject', bodyText: 'Returned body text, at the park.', sendToken: tokenFrom(page.text) }, true));
     expect(resubmit.status).toBe(303);
     expect(heldRows().map((r) => r.status)).toEqual(['returned', 'pending']);
+  });
+});
+
+describe('a post only on the blog', () => {
+  // Defect caught: a blog-only post still waits for an administrator, goes up
+  // with no after-the-fact review, goes up under the wrong author or type, or
+  // mails the list.
+  it('publishes at once as the member\'s blog post and raises one after-publication review', async () => {
+    const res = await submit(formBody(
+      { subject: 'My view on kicks', bodyText: 'Opinion, welcome.', sendToken: await formToken() }, true, { blog: true },
+    ));
+    expect(res.status).toBe(303);
+    expect(res.headers.location).toBe(`/members/${ORG_SLUG}/posts`);
+    expect(flashValueOf(res)).toBe('member_post_result:published');
+
+    const post = withDb((db) => db.prepare(
+      "SELECT id, title, body, news_type, author_member_id, is_public FROM news_items WHERE news_type IN ('blog_post','community_post')",
+    ).all()) as Array<{ id: string; title: string; body: string; news_type: string; author_member_id: string; is_public: number }>;
+    expect(post).toHaveLength(1);
+    expect(post[0]).toMatchObject({
+      title: 'My view on kicks', body: 'Opinion, welcome.', news_type: 'blog_post', author_member_id: ORGANIZER, is_public: 1,
+    });
+
+    // Recorded as published, with no administrator as its decider, so it
+    // counts against the day's allowance.
+    const ann = withDb((db) => db.prepare(
+      'SELECT status, decided_by_member_id, news_item_id, publish_to FROM member_announcements WHERE member_id = ?',
+    ).all(ORGANIZER));
+    expect(ann).toEqual([{ status: 'approved', decided_by_member_id: null, news_item_id: post[0]!.id, publish_to: 'blog' }]);
+
+    expect(reviewItems()).toHaveLength(0);
+    const reviews = postReviews();
+    expect(reviews).toHaveLength(1);
+    expect(reviews[0]!.entity_id).toBe(post[0]!.id);
+    expect(JSON.parse(reviews[0]!.reason_text!)).toEqual({ published: true, edited: false });
+    expect(WORK_QUEUE_TASK_TYPES.member_post_review!.routeTopic).toBe('moderation');
+
+    const audit = withDb((db) => db.prepare(
+      "SELECT actor_type, actor_member_id, metadata_json FROM audit_entries WHERE action_type = 'announce.published' AND metadata_json LIKE ?",
+    ).all(`%${post[0]!.id}%`)) as Array<{ actor_type: string; actor_member_id: string; metadata_json: string }>;
+    expect(audit).toHaveLength(1);
+    expect(audit[0]).toMatchObject({ actor_type: 'member', actor_member_id: ORGANIZER });
+    expect(audit[0]!.metadata_json).not.toContain('Opinion');
+
+    expect(listMailCount()).toBe(0);
+    expect(archiveCount()).toBe(0);
+    // It is live on the blog.
+    const page = await request(createApp()).get(`/blog/${post[0]!.id}`);
+    expect(page.status).toBe(200);
+  });
+
+  // Defect caught: a double click publishes the post twice or raises two reviews.
+  it('publishes once when the same form is submitted twice, reporting the first outcome', async () => {
+    const body = formBody({ subject: 'Once on the blog', bodyText: 'Body', sendToken: await formToken() }, true, { blog: true });
+    expect((await submit(body)).status).toBe(303);
+    const second = await submit(body);
+    expect(second.status).toBe(303);
+    expect(second.headers.location).toBe(`/members/${ORG_SLUG}/posts`);
+    expect(flashValueOf(second)).toBe('member_post_result:published');
+    expect(postCount()).toBe(1);
+    expect(postReviews()).toHaveLength(1);
+  });
+
+  // Defect caught: the daily allowance is skipped for blog posts, so a member
+  // floods the blog unreviewed; or one over it is refused instead of waiting.
+  it('holds a second blog post the same day for review instead of publishing it', async () => {
+    expect((await submit(formBody({ subject: 'First today', bodyText: 'Body', sendToken: await formToken() }, true, { blog: true }))).status).toBe(303);
+    const second = await submit(formBody({ subject: 'Second today', bodyText: 'Body', sendToken: await formToken() }, true, { blog: true }));
+    expect(second.status).toBe(303);
+    expect(second.headers.location).toBe(ANNOUNCE);
+    expect(flashValueOf(second)).toBe('announce_result:held_daily_limit');
+    expect(postCount()).toBe(1);
+    const statuses = heldRows().map((r) => `${r.subject}:${r.status}`).sort();
+    expect(statuses).toEqual(['First today:approved', 'Second today:pending']);
+    expect(reviewItems()).toHaveLength(1);
+  });
+});
+
+describe('withdrawing the announcement waiting for review', () => {
+  // Defect caught: a member cannot pull back what is waiting, the review item
+  // stays open for an administrator to approve, or the text is lost.
+  it('withdraws it, closes its review, and keeps the text for the form', async () => {
+    expect((await submit(formBody({ subject: 'Changed my mind', bodyText: 'Kept text', sendToken: await formToken() }, true))).status).toBe(303);
+    const res = await request(createApp()).post(`${ANNOUNCE}/withdraw`).set('Cookie', organizerCookie()).type('form').send('');
+    expect(res.status).toBe(303);
+    expect(res.headers.location).toBe(`/members/${ORG_SLUG}/posts`);
+    expect(flashValueOf(res)).toBe('member_post_result:withdrawn');
+    expect(heldRows().map((r) => r.status)).toEqual(['returned']);
+    expect(reviewItems()).toHaveLength(0);
+    expect(listMailCount()).toBe(0);
+
+    const page = await request(createApp()).get(ANNOUNCE).set('Cookie', organizerCookie());
+    expect(page.text).toContain('Kept text');
+    expect(page.text).not.toContain('data-announce-pending');
+
+    // A second withdraw finds nothing waiting and says so, changing nothing.
+    const again = await request(createApp()).post(`${ANNOUNCE}/withdraw`).set('Cookie', organizerCookie()).type('form').send('');
+    expect(again.status).toBe(303);
+    expect(flashValueOf(again)).toBe('member_post_result:nothing_pending');
+    expect(heldRows().map((r) => r.status)).toEqual(['returned']);
+  });
+
+  // Defect caught: a member withdraws someone else's announcement through
+  // their path, or the path tells a probe which slugs exist.
+  it('404s a withdraw on another member\'s path, leaving theirs waiting', async () => {
+    withDb((db) => insertMemberAnnouncement(db, { member_id: PLAIN, subject: 'Plain waiting' }));
+    const res = await request(createApp()).post(`/members/${PLAIN_SLUG}/announce/withdraw`)
+      .set('Cookie', organizerCookie()).type('form').send('');
+    expect(res.status).toBe(404);
+    expect(withDb((db) => db.prepare("SELECT status FROM member_announcements WHERE member_id = ?").get(PLAIN))).toEqual({ status: 'pending' });
   });
 });
 

@@ -98,6 +98,9 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 # ship another.
 cd "$REPO_ROOT"
 REMOTE_HALF="${SCRIPT_DIR}/internal/deploy-rebuild-remote.sh"
+# Travels ahead of the remote half on the same stream and defines the host-wide
+# lock that keeps one database operation at a time on the host.
+LOCK_LIB="${SCRIPT_DIR}/lib/host-db-lock-remote.sh"
 # Travels ahead of the remote half on the same stream and declares every host
 # value with its owner, plus the sync the remote half calls to write the
 # Terraform-published ones. Defines data and functions and runs nothing.
@@ -286,6 +289,7 @@ fi
 [[ -r "$PROD_LIVE_GUARD" ]] || cr_die "missing production-live guard: $PROD_LIVE_GUARD"
 [[ -r "$REMOTE_REPORT_LIB" ]] || cr_die "missing remote-half report library: $REMOTE_REPORT_LIB"
 [[ -r "$READINESS_LIB" ]] || cr_die "missing readiness library: $READINESS_LIB"
+[[ -r "$LOCK_LIB" ]] || cr_die "missing host lock library: $LOCK_LIB"
 command -v docker >/dev/null || cr_die "docker required locally for image build"
 
 # No `exit` in the awk body, and the last match rather than the first. `exit`
@@ -733,7 +737,7 @@ send_remote_half() {
   # they exit non-zero before the remote half, so nothing live is touched. The
   # tool-version helper defines one function and runs nothing. The report
   # library goes ahead of them all, because the guards report through it.
-  cat "$REMOTE_REPORT_LIB" "$CUTOVER_GUARD" "$PROD_LIVE_GUARD" "$DNF_PARSER_LIB" "$HOST_TOOL_VERSIONS_LIB" "$HOST_VALUES_LIB" "$READINESS_LIB" "$REMOTE_HALF"
+  cat "$REMOTE_REPORT_LIB" "$LOCK_LIB" "$CUTOVER_GUARD" "$PROD_LIVE_GUARD" "$DNF_PARSER_LIB" "$HOST_TOOL_VERSIONS_LIB" "$HOST_VALUES_LIB" "$READINESS_LIB" "$REMOTE_HALF"
 } | ssh "${SSH_OPTS[@]}" "$REMOTE" 'sudo -k -S -p "" bash'
 }
 # From here the host can be changed, so the verdict can no longer say that

@@ -34,3 +34,33 @@ release_ledger_gaps() {
   done <<< "$list"
   return 0
 }
+
+# release_ledger_ahead <db-file> <release-list> <history>
+#
+# The other direction: migrations the ledger records that the release does not
+# carry, so the release is older than the database. Additive ones are harmless,
+# since older code never reads what they added. Prints one line for each that is
+# not: "contraction <filename>" for one the history marks as a contraction,
+# "unknown <filename>" for one the history does not hold at all, which is not
+# known to be safe. Only numbered names are judged: after go-live a production
+# migration is always a numbered, committed file. <history> is
+# release_migration_history's output. Returns 0 when the ledger was read, 2 when
+# it could not be, with sqlite3's words on stderr.
+release_ledger_ahead() {
+  local db="$1" list="$2" history="$3" names name kind
+  if ! names="$(sqlite3 -readonly "$db" "SELECT filename FROM schema_migrations ORDER BY filename;" 2>&1)"; then
+    printf '%s\n' "$names" >&2
+    return 2
+  fi
+  while read -r name; do
+    [[ "$name" =~ ^[0-9]{4}_ ]] || continue
+    awk -v n="$name" '$1 == n { found = 1 } END { exit !found }' <<< "$list" && continue
+    kind="$(awk -v n="$name" '$1 == n { print $2; exit }' <<< "$history")"
+    case "$kind" in
+      additive) ;;
+      contraction) echo "contraction ${name}" ;;
+      *) echo "unknown ${name}" ;;
+    esac
+  done <<< "$names"
+  return 0
+}

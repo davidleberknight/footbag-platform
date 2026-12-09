@@ -98,7 +98,7 @@ export type WorkQueueEvidence =
    *  holds JSON or a bare code and is never printed raw. */
   | {
       kind: 'structured';
-      payload: 'link_help' | 'announcement' | 'sanction_request' | 'results_exception' | 'problem_report';
+      payload: 'link_help' | 'announcement' | 'member_post' | 'sanction_request' | 'results_exception' | 'problem_report';
     };
 
 /**
@@ -167,6 +167,13 @@ export type WorkQueueAction =
        *  reviews can say opposite things about an applied link. Absent where
        *  dismissing undoes nothing and the label says all there is to say. */
       hint?: string;
+      /**
+       * True where the member the item is about may not close it themselves. A
+       * review of what an administrator published as a member is no review if
+       * that administrator can mark it reviewed, the same reasoning that keeps
+       * an administrator from approving their own announcement.
+       */
+      selfActionBarred?: boolean;
     }
   | {
       kind: 'elsewhere';
@@ -560,7 +567,7 @@ export const WORK_QUEUE_TASK_TYPES: Readonly<Record<string, WorkQueueTaskTypeDes
     kind:          'waiting',
     alertTemplate: null,
     brief: {
-      what: 'A member wrote a community announcement and it waits for an administrator before it is published to the places they chose: the announcements list, the news feed or the blog, or the list with one of the two.',
+      what: 'A member wrote a community announcement for the announcements list or the news feed, and it waits for an administrator before it is published.',
       why:  'The member is waiting, and nothing is published until it is approved.',
       todo: 'Read it against the Community Standards, then approve and publish it as written, or send it back with a note saying what to change. A post for the news feed must be news for the community, not opinion; send an opinion piece back, saying it belongs on the blog. A blog post is the member\'s own writing and only has to keep to the Community Standards.',
     },
@@ -587,6 +594,35 @@ export const WORK_QUEUE_TASK_TYPES: Readonly<Record<string, WorkQueueTaskTypeDes
         ],
       },
     ],
+  },
+
+  // A member's post read after it went up: a blog post published as it was
+  // submitted, or any post its author changed after publication. One item per
+  // post however often it changes, so the row points at the post and its
+  // reason text records which of the two happened. Hiding or deleting the post
+  // on the admin news page closes it; otherwise it is marked reviewed.
+  member_post_review: {
+    label:         'Member post published or edited',
+    kind:          'housekeeping',
+    alertTemplate: null,
+    brief: {
+      what: 'A member published a blog post, or changed a post that is already published. It is already live.',
+      why:  'Members publish to the blog and edit their own posts without waiting, so an administrator reads each one afterwards.',
+      todo: 'Read the post. If it breaks the Community Standards, hide or delete it on the admin news page; otherwise mark it reviewed.',
+    },
+    entityTypes:   ['news_item'],
+    routeTopic:    'moderation',
+    evidence:      { kind: 'structured', payload: 'member_post' },
+    actions: [{
+      kind:             'close',
+      key:              'dismiss',
+      label:            'Mark Reviewed',
+      style:            'primary',
+      note:             REVIEW_NOTE,
+      auditActionType:  'news.member_post_reviewed',
+      auditReasonText:  'Member post reviewed after publication and closed.',
+      selfActionBarred: true,
+    }],
   },
 
   // An organizer's request that IFPA sanction their event. The Sanctioning

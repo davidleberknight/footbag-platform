@@ -42,13 +42,18 @@
  *
  * Persistence: `news_items` (insert, update, delete, the admin reads), reading
  *   an item's event through `events` and its club through `clubs_all`, and the
- *   hashtag field through `tags`.
+ *   hashtag field through `tags`; `work_queue_items` (resolve: hiding or
+ *   deleting a member's post settles its open after-publication review).
  * Side effects: audit `news.item.created`, `.updated`, `.rejected`,
  *   `.restored` and `.deleted`; the `news_post_hidden` and `news_post_deleted`
- *   notices to a Community post's or blog post's member.
+ *   notices to a Community post's or blog post's member; work-queue resolve.
  */
 import { randomUUID } from 'node:crypto';
-import { account, newsItems, transaction } from '../db/db';
+import { account, newsItems, transaction, workQueue } from '../db/db';
+
+/** The after-publication review a member's post raises, which hiding or
+ *  deleting the post settles. */
+const MEMBER_POST_REVIEW_TASK_TYPE = 'member_post_review';
 import { appendAuditEntry } from './auditService';
 import { emailService } from './emailService';
 import { normalizeTagToken } from './mediaService';
@@ -551,6 +556,11 @@ export const adminNewsService = {
     if (row.is_public !== 1) return { status: 'already_held' };
     transaction(() => {
       newsItems.setPublic.run(0, nowIso, actorMemberId, id, 0);
+      // Hiding is the review's outcome, so the post's open review closes with it.
+      workQueue.resolveOpenByEntity.run(
+        nowIso, actorMemberId, 'hidden', 'Closed: an administrator hid the post.',
+        nowIso, actorMemberId, MEMBER_POST_REVIEW_TASK_TYPE, 'news_item', id,
+      );
       const auditId = appendAuditEntry({
         actionType: 'news.item.rejected',
         actorType: 'admin',
@@ -591,6 +601,12 @@ export const adminNewsService = {
     const reason = validateReason(rawReason);
     const row = loadItem(id);
     transaction(() => {
+      // Deleting is the review's outcome, so the post's open review closes with it.
+      const nowIso = new Date().toISOString();
+      workQueue.resolveOpenByEntity.run(
+        nowIso, actorMemberId, 'deleted', 'Closed: an administrator deleted the post.',
+        nowIso, actorMemberId, MEMBER_POST_REVIEW_TASK_TYPE, 'news_item', id,
+      );
       newsItems.deleteById.run(id);
       const auditId = appendAuditEntry({
         actionType: 'news.item.deleted',

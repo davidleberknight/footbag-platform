@@ -282,4 +282,18 @@ describe('production copy: the plan agrees with the register', () => {
       .map(([key]) => key).sort();
     expect([...TOKEN_LINK_TEMPLATE_KEYS].sort()).toEqual(carrying);
   });
+
+  // Defect caught: a new one-time link under a field name nobody listed (a
+  // claim link, say) on a restricted message, so its sent bodies, plaintext
+  // token included, reach staging in every copy.
+  it('clears every restricted template that carries any link, whatever the link field is called', async () => {
+    const { TEMPLATE_VARIANTS } = await import('../../src/services/emailTemplateRegistry');
+    const restrictedWithLinks = Object.entries(TEMPLATE_VARIANTS)
+      .filter(([, def]) => def.classification === 'restricted' && def.mergeFields.some((f) => /url$/i.test(f)))
+      .map(([key]) => key);
+    for (const key of restrictedWithLinks) {
+      expect(TOKEN_LINK_TEMPLATE_KEYS, `${key} is restricted and carries a link, but its sent bodies are kept`).toContain(key);
+    }
+    expect(restrictedWithLinks.sort()).toEqual(['account_verify', 'password_reset_request']);
+  });
 });

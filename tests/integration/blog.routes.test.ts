@@ -46,6 +46,11 @@ beforeAll(async () => {
     member_id: ORGANIZER, new_tier_status: 'tier2',
     new_underlying_tier_status: 'tier2', reason_code: 'purchase.tier2',
   });
+  // The posts' author holds the tier to write, so their own post offers them its edit link.
+  insertMemberTierGrant(db, {
+    member_id: AUTHOR, new_tier_status: 'tier2',
+    new_underlying_tier_status: 'tier2', reason_code: 'purchase.tier2',
+  });
 
   insertNewsItem(db, { id: 'blog_a', published_at: '2026-06-20T09:00:00.000Z', news_type: 'blog_post', title: 'Blog A', body: 'My *own* view on kicking.', author_member_id: AUTHOR });
   insertNewsItem(db, { id: 'blog_b', published_at: '2026-06-25T09:00:00.000Z', news_type: 'blog_post', title: 'Blog B', author_member_id: AUTHOR });
@@ -232,6 +237,30 @@ describe('the blog and the news feed never share an item', () => {
     }
     for (const path of ['/blog/year/2026', '/blog/year/2023', '/blog/blog_hidden', '/blog/blog_future', '/news/blog_a', '/blog/news_n']) {
       expect(res.text, path).not.toContain(`${path}</loc>`);
+    }
+  });
+});
+
+describe('the author\'s way to edit their post', () => {
+  const EDIT_HREF = '/members/blog_author/posts/blog_a/edit';
+
+  // Defect caught: the author has no way from their post to change it, or
+  // another reader (a visitor, a member, another organizer) is offered a
+  // control onto someone else's post.
+  it('offers Edit This Post to the post\'s author alone', async () => {
+    const authorCookie = `__Host-footbag_session=${createTestSessionJwt({ memberId: AUTHOR })}`;
+    const asAuthor = await request(createApp()).get('/blog/blog_a').set('Cookie', authorCookie);
+    expect(asAuthor.status).toBe(200);
+    expect(asAuthor.text).toContain(`href="${EDIT_HREF}"`);
+
+    const readers: Array<[string, string | null]> = [
+      ['visitor', null], ['member', memberCookie()], ['other organizer', organizerCookie()],
+    ];
+    for (const [who, cookie] of readers) {
+      const req = request(createApp()).get('/blog/blog_a');
+      const res = cookie ? await req.set('Cookie', cookie) : await req;
+      expect(res.status, who).toBe(200);
+      expect(res.text, who).not.toContain('id="blog-post-edit"');
     }
   });
 });
