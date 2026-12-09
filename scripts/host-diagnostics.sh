@@ -14,8 +14,9 @@
 # host that was meant.
 #
 # One ssh session carries one stream into `sudo -k -S -p '' bash -s`: the sudo
-# password as line one, then scripts/lib/closing-report-remote.sh, then
-# scripts/staging_diagnostics.sh. Nothing is written to the host, so there is no
+# password as line one, then the subcommand and its arguments as a `set --`
+# line, then scripts/lib/closing-report-remote.sh, then
+# scripts/internal/host-diagnostics-remote.sh. Nothing is written to the host, so there is no
 # copy to go stale and nothing to remove afterwards.
 #
 # Every problem the diagnostics meet on the host is a marked line, listed in this
@@ -55,7 +56,7 @@ source "${SCRIPT_DIR}/lib/ssh-known-hosts.sh"
 # shellcheck source=lib/host-env-remote.sh
 source "${SCRIPT_DIR}/lib/host-env-remote.sh"
 
-DIAGNOSTICS="${SCRIPT_DIR}/staging_diagnostics.sh"
+DIAGNOSTICS="${SCRIPT_DIR}/internal/host-diagnostics-remote.sh"
 TARGET=""
 
 usage() {
@@ -131,18 +132,25 @@ require_host_is "$ALIAS" "$TARGET" || exit 1
 # no-op that succeeds, and the password crosses once as line one of the stream
 # rather than being cached on the host for a later command to inherit. `-k`
 # ignores any cached timestamp so the host consumes precisely the line supplied.
+#
+# The subcommand and its arguments travel on the stream as a `set --` line,
+# never on the host's command line: an argument is often a member's email or id,
+# and a command line is readable by every process on the host. printf is a
+# builtin, so the values reach no process's argv here either.
 DIAG_ARGS=""
 if (( $# > 0 )); then
   DIAG_ARGS="$(printf ' %q' "$@")"
 fi
 
 # The reporting functions go ahead of the body, so the diagnostics find them
-# already defined and mark every problem they meet for this report.
+# already defined and mark every problem they meet for this report. The client
+# is the one require_host_is used, so the run reaches the host it checked.
 send_session() {
   {
     printf '%s\n' "$SUDO_PASS"
+    printf 'set --%s\n' "$DIAG_ARGS"
     cat "$REPORT_LIB" "$DIAGNOSTICS"
-  } | ssh "${SSH_OPTS[@]}" "$ALIAS" "sudo -k -S -p '' bash -s --${DIAG_ARGS}"
+  } | "$HOST_SSH_BIN" "${SSH_OPTS[@]}" "$ALIAS" "sudo -k -S -p '' bash -s"
 }
 
 # Marked, never cr_run: a privileged session's output is not kept on disk. Exit 3

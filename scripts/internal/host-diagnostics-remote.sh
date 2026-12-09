@@ -1,61 +1,36 @@
 #!/usr/bin/env bash
 #
-# staging_diagnostics.sh: single-file diagnostic toolkit for a footbag host,
-# staging by hand or either environment through scripts/host-diagnostics.sh.
+# host-diagnostics-remote.sh: the diagnostic toolkit for a deployed footbag
+# host, staging or production. It is the remote half of
+# scripts/host-diagnostics.sh, which streams it into one root shell on the host
+# over the pinned connection, with the subcommand and its arguments on the
+# stream, and brings the output back:
+#
+#   bash scripts/host-diagnostics.sh --target staging help
+#   bash scripts/host-diagnostics.sh --target production outbox <recipient-email>
+#   bash scripts/host-diagnostics.sh --target staging worker-logs 60
+#
 # Read-only by default. The only state-changing operation is `force-tick`,
 # which must be invoked explicitly with `-y` and refuses any host but staging.
-# Every subcommand but `help`
-# refuses a host whose recorded FOOTBAG_ENV is not staging or production.
+# Every subcommand but `help` refuses a host whose recorded FOOTBAG_ENV is not
+# staging or production.
 #
-# ----------------------------------------------------------------------------
-# Upload instructions
-# ----------------------------------------------------------------------------
-#
-# From your local workstation, after pulling latest:
-#
-#   scp scripts/staging_diagnostics.sh scripts/lib/closing-report-remote.sh footbag-staging:~/
-#   ssh footbag-staging
-#
-# The second file is how this script reports the problems it meets (see the
-# closing-report note below), and it is read from beside this one.
-#
-# Then, in that session on the host:
-#
-#   chmod +x ~/staging_diagnostics.sh
-#   ~/staging_diagnostics.sh help
-#   ~/staging_diagnostics.sh outbox <recipient-email>
-#   ~/staging_diagnostics.sh worker-logs 60
-#   ~/staging_diagnostics.sh force-tick -y
-#
-# Log in and run it there, rather than passing it as a command to ssh. Every
-# subcommand goes through sudo, and sudo needs a terminal to prompt on: a
-# one-shot `ssh host '<command>'` allocates none, so the run fails on sudo
-# rather than on anything diagnostic. An interactive session has one. Asking
-# ssh for a terminal instead is not the alternative here, because a privileged
-# remote step in this tree never drives an interactive sudo prompt.
-#
-# The destination is the connecting account's own home, written as ~, never a
-# literal path: administrators connect as the shared account and each
-# dev-and-tester as their own named account, so a literal names one account's
-# home and fails or writes to the wrong place for everybody else.
-#
-# Upload it each time rather than reaching for a copy already on the host. The
-# deploy carries only the scripts the host itself invokes, so this file is not
-# among what a release ships, and any copy in a home directory is as old as the
-# last hand upload.
+# It is never copied to a host and run there by hand: that needs an
+# interactive sudo prompt, and a privileged remote step in this tree never
+# drives one.
 #
 # Requires: sudo docker, node inside the web container (already present),
 # and outbound AWS credentials for the aws-* subcommands (already present via
 # /root/.aws on staging).
 #
-# argv-leak rule: when invoking `compose exec -T web sh -c '...'` with a value
-# read from /srv/footbag/env, the operator's argv, or another sensitive
-# source, pipe the value to stdin and rebind inside the in-container shell
-# (e.g. `printf '%s' "$val" | compose exec -T web sh -c 'v=$(cat); cmd "$v"'`).
-# Do NOT inline the value into the `sh -c` string (interpolation lands the
-# value in argv of the docker compose subprocess on the staging host, visible
-# to any `ps -ef` reader). This matches the SUDO_PASS cat-pipe pattern in
-# scripts/internal/deploy-*-remote.sh.
+# argv-leak rule: a value read from /srv/footbag/env, typed by the operator, or
+# from another sensitive source never goes on a command line, which every user
+# on the host can read. Into a `compose exec -T web sh -c '...'`, pipe it to
+# stdin and rebind it inside the container's shell (e.g.
+# `printf '%s' "$val" | compose exec -T web sh -c 'v=$(cat); cmd "$v"'`); into
+# a node script, pass it with node_with or node_masked. Never inline it into the
+# `sh -c` string, and never pass it as `compose exec -e NAME=value`. This
+# matches the SUDO_PASS cat-pipe pattern in scripts/internal/deploy-*-remote.sh.
 #
 # Closing report: every problem a subcommand meets (a tool that failed, a check
 # that found something an operator must act on) is printed as one marked line
@@ -69,22 +44,25 @@
 set -euo pipefail
 
 # The reporting functions. Through scripts/host-diagnostics.sh they arrive on the
-# stream ahead of this body; run from a checkout or by hand, they are read from
-# the file beside this one.
+# stream ahead of this body; run from a checkout, as the test suite does, they
+# are read from the library in that checkout.
 if ! declare -F crr_finish >/dev/null; then
-  _diag_dir="$(cd "$(dirname "${BASH_SOURCE[0]:-.}")" && pwd)"
-  if [[ -r "${_diag_dir}/lib/closing-report-remote.sh" ]]; then
-    # shellcheck source=lib/closing-report-remote.sh
-    source "${_diag_dir}/lib/closing-report-remote.sh"
-  elif [[ -r "${_diag_dir}/closing-report-remote.sh" ]]; then
-    # shellcheck source=lib/closing-report-remote.sh
-    source "${_diag_dir}/closing-report-remote.sh"
+  _diag_lib="$(cd "$(dirname "${BASH_SOURCE[0]:-.}")" && pwd)/../lib/closing-report-remote.sh"
+  if [[ -r "$_diag_lib" ]]; then
+    # shellcheck source=../lib/closing-report-remote.sh
+    source "$_diag_lib"
   else
-    echo "ERROR: closing-report-remote.sh is not beside ${_diag_dir}/staging_diagnostics.sh; upload both files, as the header says. Nothing was run." >&2
+    echo "ERROR: cannot read ${_diag_lib}; run this through scripts/host-diagnostics.sh. Nothing was run." >&2
     exit 1
   fi
-  unset _diag_dir
+  unset _diag_lib
 fi
+
+# Every scratch file goes in one directory, removed on any exit, so an operator
+# interrupting a read leaves nothing behind on the host.
+DIAG_TMP="$(mktemp -d)"
+trap 'rm -rf "$DIAG_TMP"' EXIT
+trap 'rm -rf "$DIAG_TMP"; exit 130' INT TERM HUP
 
 # checked <crr_error|crr_warn> <label> -- <command...>
 # Runs a command with its output shown as it runs, and records a failure with
@@ -96,7 +74,7 @@ checked() {
   local kind="$1" label="$2" errf rc=0 last
   shift 2
   [[ "${1:-}" == "--" ]] && shift
-  errf="$(mktemp)"
+  errf="$(mktemp "${DIAG_TMP}/err.XXXXXX")"
   "$@" 2>"$errf" || rc=$?
   cat "$errf" >&2
   if (( rc != 0 )); then
@@ -106,6 +84,26 @@ checked() {
   rm -f "$errf"
   return 0
 }
+
+# redact_tokens: the account token in a verify or password-reset path replaced
+# with [redacted], wherever the path appears (an access-log request line, an
+# error log's `request: "..."`, a referrer). Logs never carry raw tokens, and a
+# log written before the log format withheld them still holds some.
+redact_tokens() { sed -E 's#(/(verify|password/reset)/)[^/?[:space:]"]+#\1[redacted]#g'; }
+
+# line_count <value> <label>: prints the value when it is a whole number from 1
+# to 5000, the most any log read shows; otherwise marks a usage error.
+line_count() {
+  if [[ "$1" =~ ^[0-9]{1,4}$ ]] && (( 10#$1 >= 1 && 10#$1 <= 5000 )); then
+    printf '%d' "$((10#$1))"
+  else
+    crr_error "$2: the line count must be a whole number from 1 to 5000 (got '$1')"
+    return 2
+  fi
+}
+
+# compose_logs_redacted <compose logs args...>: the service logs, tokens withheld.
+compose_logs_redacted() { compose logs "$@" 2>&1 | redact_tokens; }
 
 # Everything below reads the LIVE install, /srv/footbag, which is where the
 # deploy promotes a release to and where it composes the running stack from.
@@ -136,9 +134,28 @@ node_run() { compose exec -T web node; }
 MASK_EMAIL_JS='const maskEmail = (e) => { if (typeof e !== "string") return e; const at = e.lastIndexOf("@"); return at > 0 ? e[0] + "***" + e.slice(at) : "***"; };
 const maskRows = (rows) => rows.map((r) => { const o = { ...r }; for (const c of ["recipient_email", "login_email", "login_email_normalized"]) if (c in o) o[c] = maskEmail(o[c]); return o; });'
 
-# node_run with maskEmail and maskRows defined ahead of the script on stdin; any
-# arguments (such as -e NAME=value) go to `compose exec`.
-node_masked() { { printf '%s\n' "$MASK_EMAIL_JS"; cat; } | compose exec -T "$@" web node; }
+# js_env NAME=value...
+# One JavaScript line per value, setting process.env.NAME inside node, for
+# printing ahead of a script piped to it. An operator's value (a member's email,
+# an id) reaches the container on stdin this way, never as `compose exec -e`,
+# which would put it on the command line of a host process every user can read.
+# The value crosses as base64, so no character in it can end the string or run
+# as code, and base64 reads it from a pipe rather than from its own arguments.
+js_env() {
+  local kv name
+  for kv in "$@"; do
+    name="${kv%%=*}"
+    [[ "$name" =~ ^[A-Z_]+$ && "$kv" == *=* ]] || { echo "js_env: bad pair '${name}'" >&2; return 2; }
+    printf "process.env.%s = Buffer.from('%s', 'base64').toString('utf8');\n" \
+      "$name" "$(printf '%s' "${kv#*=}" | base64 -w0)"
+  done
+}
+
+# node_run with the given NAME=value pairs set in its environment first.
+node_with() { { js_env "$@"; cat; } | node_run; }
+
+# node_with, with maskEmail and maskRows also defined ahead of the script.
+node_masked() { { js_env "$@"; printf '%s\n' "$MASK_EMAIL_JS"; cat; } | node_run; }
 
 # The same mask for an address the script prints itself; anything that is not
 # an address (a slug) is printed as it is.
@@ -183,9 +200,9 @@ cmd_containers() {
 }
 
 cmd_health() {
-  banner "GET /health (inside web container)"
-  checked crr_error "health: GET /health" -- \
-    compose exec -T web sh -c 'wget -q -O- --timeout=3 http://localhost:3000/health && echo'
+  banner "GET /health/live (inside web container)"
+  checked crr_error "health: GET /health/live" -- \
+    compose exec -T web sh -c 'wget -q -O- --timeout=3 http://localhost:3000/health/live && echo'
   banner "GET /health/ready"
   checked crr_error "health: GET /health/ready" -- \
     compose exec -T web sh -c 'wget -q -O- --timeout=3 http://localhost:3000/health/ready && echo'
@@ -194,6 +211,32 @@ cmd_health() {
 cmd_time() {
   banner "Host UTC"; date -u
   banner "Container UTC"; compose exec -T web date -u
+}
+
+# A host clock out of step breaks Stripe's webhook signatures (five minutes of
+# tolerance), sign-in tokens' expiry checks and every signed AWS request. The
+# verdict is the system's own "synchronized" answer, not that a time daemon is
+# installed or running: a running daemon with no reachable source keeps neither.
+cmd_clock() {
+  local synced
+  banner "timedatectl"
+  checked crr_error "clock: timedatectl" -- timedatectl
+  # A failed read is already marked by the timedatectl call above.
+  synced="$(timedatectl show -p NTPSynchronized --value 2>&1)" || synced=""
+  if [[ "$synced" != "yes" ]]; then
+    crr_error "clock: the host clock is not synchronized (NTPSynchronized=${synced:-unread}); resync-host-clock.sh reports and repairs it"
+  fi
+  if command -v chronyc >/dev/null 2>&1; then
+    banner "chronyc tracking"
+    checked crr_error "clock: chronyc tracking" -- chronyc tracking
+    banner "chronyc sources -v"
+    checked crr_warn "clock: chronyc sources" -- chronyc sources -v
+  else
+    crr_error "clock: chronyc is not installed, so nothing on this host keeps its clock in step"
+  fi
+  banner "Host UTC"; date -u
+  banner "Container UTC"
+  checked crr_warn "clock: the web container's clock" -- compose exec -T web date -u
 }
 
 cmd_git_sha() {
@@ -232,7 +275,7 @@ JS
 cmd_outbox() {
   local email="${1:-}"
   banner "outbox_emails${email:+ for $(mask_email "$email")}"
-  node_masked -e EMAIL="$email" <<'JS'
+  node_masked EMAIL="$email" <<'JS'
 const db = require('better-sqlite3')('/app/db/footbag.db', { readonly: true });
 const email = process.env.EMAIL || '';
 const rows = email
@@ -269,7 +312,7 @@ JS
 cmd_member() {
   local key="${1:?usage: member <email|slug>}"
   banner "member lookup: $(mask_email "$key")"
-  node_masked -e KEY="$key" <<'JS'
+  node_masked KEY="$key" <<'JS'
 const db = require('better-sqlite3')('/app/db/footbag.db', { readonly: true });
 const key = process.env.KEY;
 const rows = db.prepare(`SELECT id, slug, display_name, login_email, login_email_normalized, email_verified_at, created_at FROM members WHERE login_email_normalized = ? OR slug = ? LIMIT 5`).all(key.toLowerCase(), key);
@@ -280,7 +323,7 @@ JS
 cmd_config() {
   local key="${1:-}"
   banner "system_config_current${key:+ for config_key LIKE %$key%}"
-  compose exec -T -e KEY="$key" web node <<'JS'
+  node_with KEY="$key" <<'JS'
 const db = require('better-sqlite3')('/app/db/footbag.db', { readonly: true });
 const key = process.env.KEY || '';
 const rows = key
@@ -308,10 +351,37 @@ JS
 
 # ---------------- Logs ----------------
 
-cmd_worker_logs() { banner "worker logs --tail=${1:-80}"; compose logs worker --tail="${1:-80}"; }
-cmd_web_logs()    { banner "web logs --tail=${1:-80}";    compose logs web    --tail="${1:-80}"; }
-cmd_nginx_logs()  { banner "nginx logs --tail=${1:-80}";  compose logs nginx  --tail="${1:-80}"; }
-cmd_all_logs()    { banner "all logs --tail=${1:-80}";    compose logs        --tail="${1:-80}"; }
+# service_logs <label> <n> [service]: the last n lines of one service's logs, or
+# of every service's, with account tokens withheld.
+service_logs() {
+  local label="$1" n
+  n="$(line_count "$2" "$label")" || return 2
+  banner "${label} --tail=${n}"
+  checked crr_error "${label}: docker compose logs" -- compose_logs_redacted ${3:+"$3"} --tail="$n"
+}
+cmd_worker_logs() { service_logs "worker logs" "${1:-80}" worker; }
+cmd_web_logs()    { service_logs "web logs" "${1:-80}" web; }
+cmd_nginx_logs()  { service_logs "nginx logs" "${1:-80}" nginx; }
+cmd_all_logs()    { service_logs "all logs" "${1:-80}"; }
+
+# The units an operator reads during an incident: the container monitor and
+# crash-loop breaker, the backup, the burst monitor, and the certificate
+# renewal. Any other unit is refused, so the read stays the one the runbook
+# names rather than whatever was typed.
+JOURNAL_UNITS='footbag-container-monitor.service footbag-backup.service footbag-backup.timer footbag-burst-monitor.service certbot-renew.service'
+
+journal_redacted() { journalctl --no-pager --output=short-iso -u "$1" -n "$2" 2>&1 | redact_tokens; }
+
+cmd_journal() {
+  local unit="${1:-}" n
+  if [[ " ${JOURNAL_UNITS} " != *" ${unit} "* || -z "$unit" ]]; then
+    crr_error "journal: name one of: ${JOURNAL_UNITS} (got '${unit}')"
+    return 2
+  fi
+  n="$(line_count "${2:-100}" "journal ${unit}")" || return 2
+  banner "journal ${unit} (last ${n})"
+  checked crr_error "journal ${unit}: journalctl" -- journal_redacted "$unit" "$n"
+}
 
 # ---------------- Host ----------------
 
@@ -446,6 +516,23 @@ cmd_disk() {
   df -h /
   banner "DB file + WAL + SHM sizes on host"
   checked crr_error "disk: the database files at ${DB_HOST_PATH}" -- sudo ls -lh "$DB_HOST_PATH"*
+  banner "Docker images, containers, volumes and build cache"
+  checked crr_warn "disk: docker system df" -- sudo docker system df
+  banner "systemd journal"
+  checked crr_warn "disk: journalctl --disk-usage" -- sudo journalctl --disk-usage
+  # Set aside by a restore and by a migrating deploy, each named for the UTC
+  # moment it was taken, and pruned after seven days; reclaim-host-disk.sh
+  # removes the older ones.
+  banner "Set-aside database copies (name carries when each was taken)"
+  local copies=()
+  shopt -s nullglob
+  copies=("${DB_HOST_PATH}".pre-restore.* "${DB_HOST_PATH}".pre-migration.*)
+  shopt -u nullglob
+  if (( ${#copies[@]} == 0 )); then
+    echo "(none)"
+  else
+    checked crr_warn "disk: the set-aside database copies" -- sudo du -h -- "${copies[@]}"
+  fi
 }
 # Where the host's Amazon Linux release came from. The release a host runs is
 # meant to move only when the pin does, so a host found past its pin is
@@ -685,7 +772,7 @@ cmd_ses_identity() {
   # argv-leak hardening: pipe the identity into the container via stdin and
   # rebind inside the in-container shell. Avoids inlining $ident into the
   # `sh -c` argument (which lands the value in argv of the docker compose
-  # subprocess on the staging host).
+  # subprocess on the host).
   printf '%s' "$ident" \
     | checked crr_error "ses-identity: get-identity-verification-attributes" -- \
         compose exec -T web sh -c 'ident=$(cat); aws ses get-identity-verification-attributes --identities "$ident" 2>&1'
@@ -859,7 +946,7 @@ JS
 cmd_unverified_members() {
   local days="${1:-1}"
   banner "Members unverified older than ${days} day(s)"
-  node_masked -e DAYS="$days" <<'JS'
+  node_masked DAYS="$days" <<'JS'
 const db = require('better-sqlite3')('/app/db/footbag.db', { readonly: true });
 const days = parseInt(process.env.DAYS || '1', 10);
 const rows = db.prepare(`SELECT id, slug, login_email, created_at FROM members WHERE email_verified_at IS NULL AND created_at < datetime('now', ?) ORDER BY created_at DESC LIMIT 50`).all('-' + days + ' days');
@@ -955,7 +1042,7 @@ cmd_legacy_claims() {
   # exercised in staging and for investigating disputed merges.
   local n="${1:-20}"
   banner "audit_entries — recent claim merges (last $n)"
-  compose exec -T -e N="$n" web node <<'JS'
+  node_with N="$n" <<'JS'
 const db = require('better-sqlite3')('/app/db/footbag.db', { readonly: true });
 const n = parseInt(process.env.N || '20', 10);
 const rows = db.prepare(`
@@ -1116,7 +1203,7 @@ cmd_account_tokens() {
   # flows. Useful for "the user says their link doesn't work" investigations.
   local member="${1:-}"
   banner "account_tokens${member:+ for $member}"
-  compose exec -T -e MEMBER="$member" web node <<'JS'
+  node_with MEMBER="$member" <<'JS'
 const db = require('better-sqlite3')('/app/db/footbag.db', { readonly: true });
 const member = process.env.MEMBER || '';
 const sql = member
@@ -1146,7 +1233,7 @@ cmd_work_queue() {
   # The reason text is cut short because it can quote a member's own words.
   local task_type="${1:-}"
   banner "work_queue_items${task_type:+ type=$task_type}"
-  compose exec -T -e TASK_TYPE="$task_type" web node <<'JS'
+  node_with TASK_TYPE="$task_type" <<'JS'
 const db = require('better-sqlite3')('/app/db/footbag.db', { readonly: true });
 const t = process.env.TASK_TYPE || '';
 const cols = `id, task_type, entity_type, entity_id, status,
@@ -1169,12 +1256,12 @@ cmd_tier_status() {
   # (raw data) and "what does the gate decide" (effective behavior).
   local member="${1:?usage: tier-status <member-id-or-slug>}"
   banner "tier predicates for $member"
-  compose exec -T -e MEMBER="$member" web node <<'JS'
+  node_with MEMBER="$member" <<'JS'
 const db = require('better-sqlite3')('/app/db/footbag.db', { readonly: true });
 const m = process.env.MEMBER;
 const memberRow = db.prepare(`
   SELECT id, slug, is_admin FROM members
-  WHERE id = ? OR slug = ? AND personal_data_purged_at IS NULL
+  WHERE (id = ? OR slug = ?) AND personal_data_purged_at IS NULL
   LIMIT 1
 `).get(m, m);
 if (!memberRow) {
@@ -1187,7 +1274,7 @@ const tier = db.prepare(`
 `).get(memberRow.id);
 console.log('tier_current    :', tier);
 const ap = db.prepare(`
-  SELECT * FROM active_player_current WHERE member_id = ?
+  SELECT * FROM member_active_player_current WHERE member_id = ?
 `).get(memberRow.id);
 console.log('ap_current      :', ap);
 console.log('admin short-circuit:', memberRow.is_admin === 1
@@ -1201,14 +1288,14 @@ cmd_ap_reminders() {
   # which reminders (idempotency-marker-table for the AP expiry worker).
   local member="${1:-}"
   banner "active_player_reminder_sent${member:+ for $member}"
-  compose exec -T -e MEMBER="$member" web node <<'JS'
+  node_with MEMBER="$member" <<'JS'
 const db = require('better-sqlite3')('/app/db/footbag.db', { readonly: true });
 const m = process.env.MEMBER || '';
 const sql = m
-  ? `SELECT id, member_id, expires_at, offset_days, sent_at
+  ? `SELECT id, member_id, expires_at, offset_label, sent_at
      FROM active_player_reminder_sent WHERE member_id = ?
      ORDER BY sent_at DESC LIMIT 20`
-  : `SELECT id, member_id, expires_at, offset_days, sent_at
+  : `SELECT id, member_id, expires_at, offset_label, sent_at
      FROM active_player_reminder_sent ORDER BY sent_at DESC LIMIT 20`;
 const rows = m ? db.prepare(sql).all(m) : db.prepare(sql).all();
 console.log(rows);
@@ -1312,7 +1399,7 @@ JS
     return
   fi
   banner "system_job_runs (latest 10${job_filter:+ for $job_filter})"
-  compose exec -T -e JOB_FILTER="$job_filter" web node <<'JS'
+  node_with JOB_FILTER="$job_filter" <<'JS'
 const db = require('better-sqlite3')('/app/db/footbag.db', { readonly: true });
 const filter = process.env.JOB_FILTER || '';
 const sql = filter
@@ -1483,6 +1570,9 @@ const one = (sql, ...a) => db.prepare(sql).get(...a);
 let failed = 0;
 const check = (ok, claim) => { console.log(`CHECK ${ok ? 'PASS' : 'FAIL'} ${claim}`); if (!ok) failed++; };
 const id = (kind, value) => { if (value) console.log(`ID ${kind} ${value}`); };
+// A donor's note is their own words, so only its hash leaves the host: enough
+// for the workstation to prove Stripe carries the same text, and nothing more.
+const noteHash = (note) => require('node:crypto').createHash('sha256').update(note, 'utf8').digest('hex');
 const meta = (row) => { try { return JSON.parse(row.metadata_json || '{}'); } catch { return {}; } };
 const audits = (action) => all(`SELECT * FROM audit_entries WHERE action_type = ? AND occurred_at >= ? ORDER BY occurred_at, id`, action, SINCE);
 const grants = (paymentId) => one(`SELECT COUNT(*) n FROM member_tier_grants WHERE related_payment_id = ?`, paymentId).n;
@@ -1527,7 +1617,7 @@ switch (FLOW) {
     });
     check(own.length > 0, 'a recurring donation with a note is active, carrying the Stripe subscription id and the member customer id');
     id('SUBSCRIPTION', own[0]?.stripe_subscription_id);
-    if (own[0]) id('NOTE_B64', Buffer.from(own[0].donation_note, 'utf-8').toString('base64'));
+    if (own[0]) id('NOTE_SHA256', noteHash(own[0].donation_note));
     break;
   }
   case 'renewal': {
@@ -1545,7 +1635,7 @@ switch (FLOW) {
       && r.s.last_stripe_event_created >= latest.last_stripe_event_created,
       "the subscription's event watermark advanced to the renewal");
     id('SUBSCRIPTION', r?.s.stripe_subscription_id);
-    if (r?.s.donation_note) id('NOTE_B64', Buffer.from(r.s.donation_note, 'utf-8').toString('base64'));
+    if (r?.s.donation_note) id('NOTE_SHA256', noteHash(r.s.donation_note));
     id('RENEWAL_INVOICE', latest?.stripe_invoice_id);
     id('RENEWAL_CURRENCY', latest?.currency);
     id('RENEWAL_INTENT', latest?.stripe_payment_intent_id);
@@ -1711,7 +1801,7 @@ cmd_ap_expiry_health() {
   # successful pass exists (within ~26h: a day plus the daily job's two-hour
   # missed-run grace).
   # Useful as a post-deploy smoke from the operator workstation:
-  #   bash scripts/staging_diagnostics.sh ap-expiry-health
+  #   bash scripts/host-diagnostics.sh --target staging ap-expiry-health
   banner "AP expiry worker health (SYS_Check_Active_Player_Expiry)"
   compose exec -T web node <<'JS'
 const db = require('better-sqlite3')('/app/db/footbag.db', { readonly: true });
@@ -1748,7 +1838,7 @@ JS
 cmd_admin_audit() {
   local n="${1:-20}"
   banner "Recent admin audit_entries (last $n)"
-  compose exec -T -e N="$n" web node <<'JS'
+  node_with N="$n" <<'JS'
 const db = require('better-sqlite3')('/app/db/footbag.db', { readonly: true });
 const n = parseInt(process.env.N || '20', 10);
 console.log(db.prepare(`SELECT occurred_at, action_type, entity_type, entity_id, actor_member_id, category FROM audit_entries WHERE actor_type = 'admin' ORDER BY occurred_at DESC LIMIT ?`).all(n));
@@ -1862,7 +1952,7 @@ cmd_tls_cert() {
   # s_client's handshake chatter goes to stderr and is kept only for the
   # report; x509 reads the certificate it printed.
   local errf pem rc=0
-  errf="$(mktemp)"
+  errf="$(mktemp "${DIAG_TMP}/tls.XXXXXX")"
   pem="$(openssl s_client -servername "$host" -connect "$host:443" </dev/null 2>"$errf")" || rc=$?
   if (( rc == 0 )); then
     checked crr_error "tls-cert: reading the certificate ${host} served" -- \
@@ -2035,14 +2125,18 @@ JS
 
 cmd_help() {
   cat <<'HELP'
-staging_diagnostics.sh — subcommands
+host diagnostics: subcommands (bash scripts/host-diagnostics.sh --target <env> <subcommand>)
 
   Runtime
     status                   docker compose ps
     containers               every compose container, exited ones too, with
                              its state, exit code and the engine's error
-    health                   GET /health and /health/ready
+    health                   GET /health/live and /health/ready
     time                     host and container UTC
+    clock                    is the host clock synchronized: timedatectl, chrony tracking and sources
+    journal <unit> [n]       last n journal lines (default 100) of footbag-container-monitor.service,
+                             footbag-backup.service, footbag-backup.timer,
+                             footbag-burst-monitor.service or certbot-renew.service
     git-sha                  release dir git SHA
 
   DB inspection
@@ -2077,7 +2171,7 @@ staging_diagnostics.sh — subcommands
                              compressed in-RAM swap, top processes, containers
     memory-watch [seconds]   sample available memory across an upload and report
                              the minimum reached (default 300s)
-    disk                     df -h plus DB file sizes
+    disk                     df -h, DB file sizes, docker and journal usage, set-aside DB copies
     systemd                  footbag.service status and journal; backup timer,
                              service and journal; burst monitor timer,
                              service and journal; the database directory's
@@ -2213,6 +2307,8 @@ main() {
     containers)           cmd_containers ;;
     health)               cmd_health ;;
     time)                 cmd_time ;;
+    clock)                cmd_clock ;;
+    journal)              cmd_journal "${1:-}" "${2:-100}" ;;
     git-sha)              cmd_git_sha ;;
 
     db-counts)            cmd_db_counts ;;

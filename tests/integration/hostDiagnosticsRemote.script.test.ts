@@ -1,6 +1,6 @@
 /**
- * scripts/staging_diagnostics.sh — the diagnostic toolkit uploaded to the
- * staging host and run there.
+ * scripts/internal/host-diagnostics-remote.sh — the diagnostic toolkit that
+ * scripts/host-diagnostics.sh streams to a deployed host and runs there.
  *
  * The contract it has to keep is which installation it reads. The deploy
  * promotes a release into the live install and composes the running stack from
@@ -15,15 +15,13 @@
  *   - the subcommands compose against the live install, proved by driving the
  *     script and reading the arguments it actually passed;
  *   - no path in the file is rooted in a particular person's home directory;
- *   - the upload instructions name the connecting account's own home rather
- *     than a literal one;
  *   - a problem a subcommand meets is a marked line its caller lists, and fails
  *     the run, while a subcommand that answers with its exit keeps that exit.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync, chmodSync, readFileSync, copyFileSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, chmodSync, readFileSync, copyFileSync, mkdirSync, existsSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -39,7 +37,7 @@ import {
 } from '../fixtures/factories';
 import { isoDaysAgo, isoHoursAgo } from '../fixtures/clock';
 
-const SCRIPT = join(process.cwd(), 'scripts/staging_diagnostics.sh');
+const SCRIPT = join(process.cwd(), 'scripts/internal/host-diagnostics-remote.sh');
 const LIVE_INSTALL = '/srv/footbag';
 
 let workDir: string;
@@ -668,11 +666,6 @@ describe('no path belongs to one particular connecting account', () => {
       .filter(({ line }) => /\/home\/[a-z_][a-z0-9_-]*\//.test(line));
     expect(homeRooted.map(({ n, line }) => `${n}: ${line.trim()}`)).toEqual([]);
   });
-
-  it('uploads to the connecting account own home rather than a literal one', () => {
-    const source = readFileSync(SCRIPT, 'utf-8');
-    expect(source).toMatch(/scp scripts\/staging_diagnostics\.sh scripts\/lib\/closing-report-remote\.sh footbag-staging:~\//);
-  });
 });
 
 describe('containers lists every compose container with its state and error', () => {
@@ -884,7 +877,7 @@ describe('the subcommands are run from a session on the host', () => {
     const source = readFileSync(SCRIPT, 'utf-8');
     const oneShot = source
       .split('\n')
-      .filter((line) => /ssh\s+\S+\s+['"].*staging_diagnostics\.sh/.test(line));
+      .filter((line) => /ssh\s+\S+\s+['"].*host-diagnostics-remote\.sh/.test(line));
     expect(oneShot).toEqual([]);
   });
 });
@@ -1057,7 +1050,7 @@ describe('the sitting reads: onboarding, sign-in-capable accounts, reconciliatio
         expect(m, file).not.toBeNull();
         return m![0];
       };
-      expect(query('scripts/staging_diagnostics.sh')).toBe(query('scripts/internal/deploy-rebuild-production-live-guard.sh'));
+      expect(query('scripts/internal/host-diagnostics-remote.sh')).toBe(query('scripts/internal/deploy-rebuild-production-live-guard.sh'));
     });
   });
 
@@ -1155,7 +1148,10 @@ describe('the sitting reads: onboarding, sign-in-capable accounts, reconciliatio
       const ok = run('payment-flows', ['recurring-signup', '--since', SINCE]);
       expect(ok.status, ok.stdout).toBe(0);
       expect(ok.stdout).toMatch(/^ID SUBSCRIPTION sub_ok$/m);
-      expect(ok.stdout).toMatch(new RegExp(`^ID NOTE_B64 ${Buffer.from('note').toString('base64')}$`, 'm'));
+      // Defect caught: the donor's own words printed to the operator's terminal
+      // (base64 is not a disguise) when the checker needs only to compare them.
+      expect(ok.stdout).toMatch(new RegExp(`^ID NOTE_SHA256 ${createHash('sha256').update('note', 'utf8').digest('hex')}$`, 'm'));
+      expect(ok.stdout).not.toContain(Buffer.from('note').toString('base64'));
       freshDb();
       seed((db) => {
         const m = insertMember(db, { stripe_customer_id: 'cus_member' });
@@ -1627,44 +1623,102 @@ describe('the diagnostics never print a member\'s whole email address', () => {
     db.close();
   });
 
-  /** The subcommand run with a docker that hands the shipped JavaScript to node here, on the scratch database. */
-  function diag(sub: string, args: string[] = [], env: Record<string, string> = {}) {
-    const { path } = stubTools();
+  /**
+   * The subcommand run with a docker that records its own arguments and hands
+   * the shipped JavaScript to node here, on the scratch database. Nothing is set
+   * in the environment for the script, so a value the lookup finds can only
+   * have arrived on stdin.
+   */
+  function diagRun(sub: string, args: string[] = []) {
+    const { path, argsFile } = stubTools();
     const docker = join(workDir, 'bin', 'docker');
     writeFileSync(docker, [
       '#!/usr/bin/env bash',
+      `printf '%s\\n' "$*" >> ${JSON.stringify(argsFile)}`,
       `sed "s#/app/db/footbag.db#${dbPath}#" | NODE_PATH=${JSON.stringify(join(process.cwd(), 'node_modules'))} node`,
       '',
     ].join('\n'));
     chmodSync(docker, 0o755);
     const res = spawnSync('bash', [SCRIPT, sub, ...args], {
-      encoding: 'utf-8', env: { ...process.env, PATH: path, HOME: workDir, ...env }, ...SPAWN_GUARD,
+      encoding: 'utf-8', env: { ...process.env, PATH: path, HOME: workDir }, ...SPAWN_GUARD,
     });
+    const dockerArgs = existsSync(argsFile) ? readFileSync(argsFile, 'utf-8') : '';
+    return { status: res.status, stdout: res.stdout, stderr: res.stderr, dockerArgs };
+  }
+
+  function diag(sub: string, args: string[] = []) {
+    const res = diagRun(sub, args);
     expect(res.status, res.stderr).toBe(0);
     return res.stdout;
   }
 
   it('masks the outbox listings, keeping the first letter and the domain', () => {
-    for (const [sub, args, env] of [
-      ['outbox', [], {}],
-      ['outbox', [OUTBOX_ADDR], { EMAIL: OUTBOX_ADDR }],
-      ['outbox-pending', [], {}],
-      ['dead-letter', [], {}],
-    ] as [string, string[], Record<string, string>][]) {
-      const out = diag(sub, args, env);
+    for (const [sub, args] of [
+      ['outbox', []],
+      ['outbox', [OUTBOX_ADDR]],
+      ['outbox-pending', []],
+      ['dead-letter', []],
+    ] as [string, string[]][]) {
+      const out = diag(sub, args);
       expect(out, `${sub} printed the address in full`).not.toContain(OUTBOX_ADDR);
       expect(out, `${sub} lost the row it lists`).toContain('q***@example.org');
     }
   });
 
+  it('puts no operator value on a host command line, and each lookup still receives its value', () => {
+    // Defect caught: a member's email or id typed by the operator passed to the
+    // container as `-e NAME=value`, which sits on the command line of a host
+    // process that every user on the host can read; or the value lost on the
+    // way, so the lookup silently lists everything instead of the one asked for.
+    const lookupDb = new BetterSqlite3(dbPath, { readonly: true });
+    const ursulaId = lookupDb.prepare('SELECT id FROM members WHERE slug = ?').get('ursula-unverified') as { id: string };
+    lookupDb.close();
+    for (const [sub, value] of [
+      ['outbox', OUTBOX_ADDR],
+      ['member', UNVERIFIED_ADDR],
+      ['config', 'probe_config_key'],
+      ['unverified-members', '913'],
+      ['legacy-claims', '917'],
+      ['account-tokens', ursulaId.id],
+      ['work-queue', 'probe_task_type'],
+      ['tier-status', ursulaId.id],
+      ['ap-reminders', ursulaId.id],
+      ['job-runs', 'probe_job_name'],
+      ['admin-audit', '919'],
+    ] as [string, string][]) {
+      const r = diagRun(sub, [value]);
+      expect(r.status, `${sub}: ${r.stderr}`).toBe(0);
+      expect(r.dockerArgs, `${sub} put the value on docker's command line`).not.toContain(value);
+    }
+    // The value arrived: the lookup by address finds exactly that member.
+    expect(diag('member', [UNVERIFIED_ADDR])).toContain('ursula-unverified');
+    expect(diag('tier-status', [ursulaId.id])).toContain('ursula-unverified');
+  });
+
+  it('tier-status finds no purged member, whether asked by id or by slug', () => {
+    // Defect caught: an operator asking for a purged member's tier by id is
+    // shown that member's row, because the purge filter bound only to the slug
+    // half of the lookup.
+    const db = new BetterSqlite3(dbPath);
+    const purgedId = insertMember(db, { slug: 'pat-purged', personal_data_purged_at: isoDaysAgo(3) });
+    db.close();
+    for (const key of [purgedId, 'pat-purged']) {
+      const r = diagRun('tier-status', [key]);
+      expect(r.status, `tier-status ${key} found a purged member: ${r.stdout}`).toBe(2);
+    }
+    // The same lookup still finds a live member.
+    const live = diagRun('tier-status', ['ursula-unverified']);
+    expect(live.status, live.stderr).toBe(0);
+  });
+
   it('masks the member listings and the lookup, while the lookup still finds the member', () => {
-    const lookup = diag('member', [UNVERIFIED_ADDR], { KEY: UNVERIFIED_ADDR });
+    const lookup = diag('member', [UNVERIFIED_ADDR]);
     expect(lookup).not.toContain(UNVERIFIED_ADDR);
     expect(lookup).toContain('ursula-unverified');
-    const bySlug = diag('member', ['ursula-unverified'], { KEY: 'ursula-unverified' });
+    const bySlug = diag('member', ['ursula-unverified']);
     expect(bySlug).not.toContain(UNVERIFIED_ADDR);
     expect(bySlug).toContain('u***@example.net');
-    const unverified = diag('unverified-members', [], { DAYS: '1' });
+    const unverified = diag('unverified-members', ['1']);
     expect(unverified).not.toContain(UNVERIFIED_ADDR);
     expect(unverified).toContain('u***@example.net');
     const dupes = diag('email-dupes');
@@ -1811,29 +1865,180 @@ describe('a problem a subcommand meets fails the run and is marked for the calle
   });
 });
 
-describe('the diagnostics read their reporting functions from beside themselves', () => {
+describe('run outside the stream, the diagnostics read their reporting functions from the checkout library', () => {
+  /** A copy of the checkout holding only the given files, at their checkout paths. */
   function runCopy(files: string[]) {
-    const dir = join(workDir, 'upload');
-    mkdirSync(dir, { recursive: true });
-    for (const f of files) copyFileSync(join(process.cwd(), f), join(dir, f.split('/').pop() ?? f));
+    const dir = join(workDir, 'checkout');
+    for (const f of files) {
+      mkdirSync(join(dir, f, '..'), { recursive: true });
+      copyFileSync(join(process.cwd(), f), join(dir, f));
+    }
     const { path } = stubTools();
-    const res = spawnSync('bash', [join(dir, 'staging_diagnostics.sh'), 'status'], {
+    const res = spawnSync('bash', [join(dir, 'scripts/internal/host-diagnostics-remote.sh'), 'status'], {
       encoding: 'utf-8', env: { ...process.env, PATH: path, HOME: workDir }, ...SPAWN_GUARD,
     });
     return { status: res.status, stderr: res.stderr ?? '' };
   }
 
-  // Defect caught: a hand upload of the diagnostics alone runs with no way to
-  // mark a problem, and fails on its first report with a shell error instead of
-  // saying what is missing.
-  it('refuses, naming the missing file, when uploaded alone', () => {
-    const r = runCopy(['scripts/staging_diagnostics.sh']);
+  // Defect caught: the diagnostics run without the reporting library have no
+  // way to mark a problem, and fail on their first report with a shell error
+  // instead of saying what is missing.
+  it('refuses, naming the missing library, when the library is not there', () => {
+    const r = runCopy(['scripts/internal/host-diagnostics-remote.sh']);
     expect(r.status).toBe(1);
-    expect(r.stderr).toContain('closing-report-remote.sh is not beside');
+    expect(r.stderr).toContain('lib/closing-report-remote.sh');
+    expect(r.stderr).toContain('Nothing was run');
   });
 
-  it('runs when the reporting functions were uploaded beside it, as its header says', () => {
-    const r = runCopy(['scripts/staging_diagnostics.sh', 'scripts/lib/closing-report-remote.sh']);
+  it('runs when the library sits where the checkout keeps it', () => {
+    const r = runCopy(['scripts/internal/host-diagnostics-remote.sh', 'scripts/lib/closing-report-remote.sh']);
     expect(r.status, r.stderr).toBe(0);
+  });
+});
+
+describe('the incident reads: logs, journal, clock and disk', () => {
+  const TOKEN = 'redactmeredactmeredactme';
+  const MARK = '---FOOTBAG-PROBLEM--- ERROR ';
+
+  /**
+   * Runs a subcommand with stand-ins written into the stub bin: each tool named
+   * records its arguments, one line per call, and runs the given body. Scratch
+   * files go to a directory of the case's own, so whether the run left any
+   * behind can be read afterwards.
+   */
+  function runWith(sub: string, args: string[], tools: Record<string, string>) {
+    const { path } = stubTools();
+    const callsFile = join(workDir, 'tool-calls.txt');
+    rmSync(callsFile, { force: true });
+    for (const [tool, body] of Object.entries(tools)) {
+      const bin = join(workDir, 'bin', tool);
+      writeFileSync(bin, [
+        '#!/usr/bin/env bash',
+        `printf '${tool} %s\\n' "$*" >> ${JSON.stringify(callsFile)}`,
+        body,
+        '',
+      ].join('\n'), 'utf-8');
+      chmodSync(bin, 0o755);
+    }
+    const tmp = join(workDir, 'scratch');
+    mkdirSync(tmp, { recursive: true });
+    const res = spawnSync('bash', [SCRIPT, sub, ...args], {
+      encoding: 'utf-8', env: { ...process.env, PATH: path, HOME: workDir, TMPDIR: tmp }, ...SPAWN_GUARD,
+    });
+    const calls = existsSync(callsFile) ? readFileSync(callsFile, 'utf-8') : '';
+    return { status: res.status, stdout: res.stdout ?? '', stderr: res.stderr ?? '', calls, leftBehind: readdirSync(tmp) };
+  }
+
+  const LOG_LINES = [
+    `203.0.113.5 - - [08/Dec/2026:10:00:00 +0000] "GET /verify/${TOKEN} HTTP/1.1" 502 157 "-" "Mozilla/5.0"`,
+    `2026/12/08 10:00:00 [error] 29#29: *7 connect() failed (111: Connection refused) while connecting to upstream, client: 203.0.113.5, server: _, request: "GET /password/reset/${TOKEN}?x=1 HTTP/1.1", upstream: "http://172.18.0.3:3000/password/reset/${TOKEN}?x=1"`,
+  ];
+  const printLogs = `printf '%s\\n' ${LOG_LINES.map((l) => `'${l}'`).join(' ')}`;
+
+  it('withholds the account token from every log read, in the access and the error log forms', () => {
+    // Defect caught: a verify or password-reset link's token, written to the
+    // logs before the log format withheld it or by nginx's error log (which no
+    // format reaches), printed in full to the operator's terminal, where any
+    // reader can use an unexpired link.
+    for (const sub of ['nginx-logs', 'web-logs', 'worker-logs', 'all-logs']) {
+      const r = runWith(sub, [], { docker: printLogs });
+      expect(r.status, `${sub}: ${r.stderr}`).toBe(0);
+      expect(r.stdout + r.stderr, `${sub} printed the token`).not.toContain(TOKEN);
+      expect(r.stdout, `${sub} lost the line it was redacting`).toContain('"GET /verify/[redacted] HTTP/1.1" 502');
+      expect(r.stdout).toContain('request: "GET /password/reset/[redacted]?x=1 HTTP/1.1"');
+    }
+  });
+
+  it('takes a log line count from 1 to 5000 and refuses anything else before reading', () => {
+    // Defect caught: a mistyped count passed straight to docker, so the read
+    // fails with docker's own error and no marked line, or an unbounded count
+    // floods the terminal during an incident.
+    const ok = runWith('nginx-logs', ['5000'], { docker: printLogs });
+    expect(ok.status, ok.stderr).toBe(0);
+    expect(ok.calls).toMatch(/ logs nginx --tail=5000$/m);
+    for (const bad of ['5001', '0', 'abc', '10;id']) {
+      const r = runWith('nginx-logs', [bad], { docker: printLogs });
+      expect(r.status, `count ${bad} was not refused`).toBe(2);
+      expect(r.stderr).toContain(`${MARK}nginx logs: the line count must be a whole number`);
+      expect(r.calls, `count ${bad} reached docker`).not.toContain(' logs ');
+    }
+  });
+
+  it('marks a failed log read for the caller rather than ending clean', () => {
+    // Defect caught: docker refusing the read (the stack down, the daemon
+    // gone) ends the run with no line the caller lists, so the report reads
+    // clean over an empty listing.
+    const r = runWith('nginx-logs', [], { docker: 'echo "Cannot connect to the Docker daemon"; exit 1' });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain(`${MARK}nginx logs: docker compose logs: exit 1`);
+  });
+
+  it('reads the journal of a listed unit only, with tokens withheld', () => {
+    // Defect caught: an operator sent to a unit's journal by a hand-typed
+    // journalctl during an incident, or a typo reading some other unit's
+    // journal and answering confidently about the wrong service.
+    const journal = `printf '%s\\n' '${LOG_LINES[0]}'`;
+    const ok = runWith('journal', ['footbag-backup.service'], { journalctl: journal });
+    expect(ok.status, ok.stderr).toBe(0);
+    expect(ok.calls).toContain('journalctl --no-pager --output=short-iso -u footbag-backup.service -n 100');
+    expect(ok.stdout).not.toContain(TOKEN);
+    expect(ok.stdout).toContain('/verify/[redacted]');
+    for (const unit of ['sshd.service', '', 'footbag-backup']) {
+      const r = runWith('journal', unit ? [unit] : [], { journalctl: journal });
+      expect(r.status, `unit '${unit}' was not refused`).toBe(2);
+      expect(r.calls, `unit '${unit}' reached journalctl`).not.toContain('journalctl');
+    }
+  });
+
+  it('judges the clock by whether the host reports it synchronized', () => {
+    // Defect caught: a host whose clock has drifted (Stripe signatures and
+    // sign-in token expiry then fail) reported healthy because a time daemon
+    // is installed, or a synchronized host reported as drifting.
+    const chronyc = 'echo "Leap status     : Normal"';
+    const synced = runWith('clock', [], {
+      timedatectl: 'if [[ "$1" == show ]]; then echo yes; else echo "System clock synchronized: yes"; fi',
+      chronyc,
+      docker: 'date -u',
+    });
+    expect(synced.status, synced.stderr).toBe(0);
+    expect(synced.stderr).not.toContain(MARK);
+    expect(synced.calls).toContain('timedatectl show -p NTPSynchronized --value');
+    expect(synced.calls).toContain('chronyc tracking');
+    const drifted = runWith('clock', [], {
+      timedatectl: 'if [[ "$1" == show ]]; then echo no; else echo "System clock synchronized: no"; fi',
+      chronyc,
+      docker: 'date -u',
+    });
+    expect(drifted.status).toBe(1);
+    expect(drifted.stderr).toContain(`${MARK}clock: the host clock is not synchronized (NTPSynchronized=no)`);
+  });
+
+  it('asks the app only for health paths its health router serves', () => {
+    // Defect caught: the health read asking a path the app does not route, so
+    // a healthy web container reads as failing at the first check of an
+    // incident and sends the operator after the wrong fault.
+    const router = readFileSync(join(process.cwd(), 'src/routes/healthRoutes.ts'), 'utf-8');
+    const served = [...router.matchAll(/healthRouter\.get\('([^']+)'/g)].map((m) => `/health${m[1]}`);
+    expect(served.length, 'no route read out of the health router').toBeGreaterThan(0);
+    const r = runWith('health', [], { docker: 'echo ok' });
+    expect(r.status, r.stderr).toBe(0);
+    const asked = [...r.calls.matchAll(/localhost:3000(\/\S*?)(?= |&|'|$)/gm)].map((m) => m[1]);
+    expect(asked.length, 'the health read asked nothing').toBeGreaterThan(0);
+    for (const p of asked) expect(served, `${p} is not a route the app serves`).toContain(p);
+  });
+
+  it('names docker and journal usage in the disk read and leaves no scratch file on the host', () => {
+    // Defect caught: disk filling with images, build cache or journal that the
+    // disk read never names, so the operator cannot see what to reclaim; or a
+    // read leaving its scratch files behind on the host.
+    const r = runWith('disk', [], {
+      docker: 'echo "Build Cache 12 0 342MB 342MB"',
+      journalctl: 'echo "Archived and active journals take up 365.0M in the file system."',
+    });
+    expect(r.calls).toContain('docker system df');
+    expect(r.calls).toContain('journalctl --disk-usage');
+    expect(r.stdout).toContain('Build Cache 12 0 342MB 342MB');
+    expect(r.stdout).toContain('journals take up 365.0M');
+    expect(r.leftBehind, 'scratch files were left behind').toEqual([]);
   });
 });

@@ -14,6 +14,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -218,20 +219,25 @@ describe("Stripe's half", () => {
     expect(log('curl.log')).toBe('');
   });
 
-  it('reads the note as the comment on the subscription, and fails on another', () => {
-    // Defect caught: a donor's note that never reached Stripe reads as carried.
-    const note = 'for the club';
-    host(0, [PASS('active'), 'ID SUBSCRIPTION sub_1', `ID NOTE_B64 ${Buffer.from(note).toString('base64')}`]);
+  it('reads the note as the comment on the subscription, by its hash, and fails on another', () => {
+    // Defect caught: a donor's note that never reached Stripe reads as carried;
+    // or a comment that differs only in its last character (a trailing space or
+    // newline dropped on the way) reads as the same note.
+    const note = 'for the club — à bientôt';
+    const sha = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex');
+    host(0, [PASS('active'), 'ID SUBSCRIPTION sub_1', `ID NOTE_SHA256 ${sha(note)}`]);
     stripe('v1/subscriptions/sub_1', { metadata: { comment: note } });
     expect(run('recurring-signup').status).toBe(0);
     stripe('v1/subscriptions/sub_1', { metadata: { comment: 'something else' } });
+    expect(run('recurring-signup').status).toBe(1);
+    stripe('v1/subscriptions/sub_1', { metadata: { comment: `${note}\n` } });
     expect(run('recurring-signup').status).toBe(1);
   });
 
   it('reads the renewal invoice currency and the settled intent, failing on either', () => {
     // Defect caught: a renewal booked in the wrong currency, or recording an
     // intent that never settled, reads as booked.
-    host(0, [PASS('two rows'), 'ID SUBSCRIPTION sub_r', `ID NOTE_B64 ${Buffer.from('n').toString('base64')}`,
+    host(0, [PASS('two rows'), 'ID SUBSCRIPTION sub_r', `ID NOTE_SHA256 ${createHash('sha256').update('n', 'utf8').digest('hex')}`,
       'ID RENEWAL_INVOICE in_2', 'ID RENEWAL_CURRENCY usd', 'ID RENEWAL_INTENT pi_2']);
     stripe('v1/subscriptions/sub_r', { metadata: { comment: 'n' } });
     stripe('v1/invoices/in_2', { currency: 'usd' });

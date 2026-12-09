@@ -16,13 +16,19 @@
 # script owns the whole operation, so a runbook step names it rather than
 # saying "set the variable and apply".
 #
-# It sets alarm gates, and four gates that are not alarms:
+# It sets alarm gates, and five gates that are not alarms:
 # enable_legacy_mirror_backup, which creates the legacy-mirror backup bucket
 # and is turned on only; enable_origin_record, which creates the origin's
 # own name, the certificate-authority record scoped to it, the 443 firewall
 # rule and the role certbot uses, all on that one flag; enable_origin_https,
-# which points CloudFront at that name over https-only; and
-# close_origin_port_80, which closes the origin's plaintext port after it.
+# which points CloudFront at that name over https-only;
+# close_origin_port_80, which closes the origin's plaintext port after it; and
+# enable_planned_maintenance, which serves the maintenance page for every
+# request while the origin keeps running unseen: the first move while
+# diagnosing an incident, and the window for a change that needs one. After
+# its apply the run reads the site through CloudFront: raised, every page path
+# answers 503 carrying the page and the page's own address answers 200;
+# lowered, every page path answers 200. A failure there names the way back.
 # enable_origin_record is the one DNS record it sets, because nothing else
 # changes with it. Every other DNS record and every mail setting belongs to an
 # apply that changes several values together, and each of those is refused by
@@ -162,6 +168,8 @@
 #   bash scripts/set-terraform-gate.sh --target production --gate enable_host_key_alarm --state on
 #   bash scripts/set-terraform-gate.sh --target production --gate enable_origin_record --state on
 #   bash scripts/set-terraform-gate.sh --target production --gate enable_origin_cert_alarm --state on
+#   bash scripts/set-terraform-gate.sh --target production --gate enable_planned_maintenance --state on
+#   bash scripts/set-terraform-gate.sh --target production --gate enable_planned_maintenance --state off
 #
 # Before arming, enable_container_alarms needs the container monitor's
 # heartbeat flowing, and enable_host_key_alarm (production only, where the
@@ -211,6 +219,8 @@ source "${REPO_ROOT}/scripts/lib/closing-report.sh"
 source "${REPO_ROOT}/scripts/lib/host-env-remote.sh"
 # shellcheck source=lib/delegation-converged.sh
 source "${REPO_ROOT}/scripts/lib/delegation-converged.sh"
+# shellcheck source=lib/maintenance-page-check.sh
+source "${REPO_ROOT}/scripts/lib/maintenance-page-check.sh"
 
 # The gates this script may set, and the only list of them. The login alarm is
 # turned on here in pass 1 only; outside it, turning it on is refused below.
@@ -227,6 +237,7 @@ ALLOWED_GATES=(
   enable_origin_cert_alarm
   enable_origin_https
   close_origin_port_80
+  enable_planned_maintenance
 )
 
 TARGET=""
@@ -877,6 +888,22 @@ origin_hop_precheck() {
   echo "origin check: distribution ${DIST_ID} reaches its origin https-only and reads Deployed."
 }
 
+# Before raising the window: the page's own address answers 200 through
+# CloudFront, so the object the window serves is in its bucket.
+planned_maintenance_precheck() {
+  local status
+  if ! tf_output_read "$TF_DIR" cloudfront_domain || [[ -z "$TF_OUTPUT_VALUE" ]]; then
+    cr_error "the distribution's domain could not be read from Terraform (${TF_OUTPUT_ERROR:-an empty value}), so the maintenance page could not be checked before raising the window"
+    return 1
+  fi
+  status="$(mpc_status "$CURL_BIN" "$TF_OUTPUT_VALUE" "$MPC_PAGE_PATH")"
+  if [[ "$status" != 200 ]]; then
+    cr_error "https://${TF_OUTPUT_VALUE}${MPC_PAGE_PATH} answered ${status}, not 200: the page object is not in place, so raising the window would serve the storage service's error on every path; apply ${TARGET} first (bash scripts/terraform-apply.sh --target ${TARGET}), which places it"
+    return 1
+  fi
+  echo "maintenance page check: ${MPC_PAGE_PATH} answers 200 through CloudFront."
+}
+
 # Before an alarm is armed, what it reads must be there: the backup and
 # missed-run alarms treat missing data as breaching, so arming them over
 # nothing pages at once, and the billing alarm over no metric watches nothing.
@@ -971,6 +998,13 @@ metric_precheck() {
       ;;
     close_origin_port_80)
       origin_hop_precheck || return 1
+      return 0
+      ;;
+    enable_planned_maintenance)
+      # Not an alarm. The window serves the page object from its bucket; with
+      # the object missing, every visitor would get the storage service's
+      # error instead of the page, so its own address must answer first.
+      planned_maintenance_precheck || return 1
       return 0
       ;;
     *)
@@ -1126,9 +1160,37 @@ origin_https_postcheck() {
   cr_proved "distribution ${DIST_ID} deployed, reaches its origin https-only, and https://${domain}/health/live answered 200 through it"
 }
 
+# After the planned-maintenance flag lands: the site read through CloudFront the
+# way a visitor meets it. Raised, every page path answers 503 carrying the page
+# and the page's own address answers 200; lowered, every page path answers 200.
+# Any of that failing is the run's error, and names the way back.
+planned_maintenance_postcheck() {
+  [[ "$GATE" == enable_planned_maintenance ]] || return 0
+  local want=down other=on
+  [[ "$WANTED" == true ]] && { want=up; other=off; }
+  local back="to put it back: bash scripts/set-terraform-gate.sh --target ${TARGET} --gate enable_planned_maintenance --state ${other}"
+  if ! tf_output_read "$TF_DIR" cloudfront_domain || [[ -z "$TF_OUTPUT_VALUE" ]]; then
+    cr_error "the distribution's domain could not be read from Terraform (${TF_OUTPUT_ERROR:-an empty value}), so the site was not read through CloudFront; ${back}"
+    return 1
+  fi
+  if [[ "$want" == up ]] && ! mpc_page_marker "$REPO_ROOT"; then
+    cr_error "the maintenance page has no heading to check the raised window against; ${back}"
+    return 1
+  fi
+  echo "== reading ${TARGET} through CloudFront, the window ${want}"
+  if ! mpc_verify "$CURL_BIN" "$TF_OUTPUT_VALUE" "$want"; then
+    cr_error "the site through CloudFront does not show the window ${want}; the lines above say which address answered what; ${back}"
+    return 1
+  fi
+  cr_proved "the site through CloudFront shows the maintenance window ${want}"
+}
+
 # What the closing report cannot claim even when the read-back holds.
 not_proved_by_readback() {
-  if [[ "$GATE" == enable_legacy_mirror_backup ]]; then
+  if [[ "$GATE" == enable_planned_maintenance ]]; then
+    # Proved live by planned_maintenance_postcheck below.
+    :
+  elif [[ "$GATE" == enable_legacy_mirror_backup ]]; then
     cr_unproved "that the backup bucket exists in AWS: the read-back proves var.${GATE} = true and the apply ran, not the resource"
   elif [[ "$GATE" == enable_origin_record ]]; then
     cr_unproved "that the origin's records resolve publicly: the read-back proves var.${GATE} = ${WANTED} and the apply ran; scripts/provision-origin-tls.sh --target production reads the A and CAA records through a public resolver before it issues"
@@ -1159,6 +1221,7 @@ if (( FILE_AT_STATE )); then
         not_proved_by_readback
         # A re-run after a switch whose proof failed proves it again.
         origin_https_postcheck || cr_unproved "the https-only switch through CloudFront"
+        planned_maintenance_postcheck || cr_unproved "the maintenance window through CloudFront"
       fi
       cr_finish
       ;;
@@ -1252,5 +1315,6 @@ if prove_gate; then
   cr_proved "${GATE} = ${WANTED} on ${TARGET}: applied and read back from terraform"
   not_proved_by_readback
   origin_https_postcheck || cr_unproved "the https-only switch through CloudFront"
+  planned_maintenance_postcheck || cr_unproved "the maintenance window through CloudFront"
 fi
 cr_finish

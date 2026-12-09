@@ -42,7 +42,10 @@ http {
     # password-reset link carries its single-use token in the path, and this log
     # goes to the shared log store, where a raw token would let any reader use
     # an unexpired link. Only the token segment is replaced, so the log still
-    # shows which page was requested and with what query.
+    # shows which page was requested and with what query. The error log below
+    # writes the raw request line into each request error and takes no format,
+    # so its copy of the token is masked by the log group's data protection
+    # policy as it is ingested instead.
     map $request $loggable_request {
         "~^(?<lr_head>\S+ /(?:verify|password/reset)/)[^/?\s]+(?<lr_tail>.*)$" "${lr_head}[redacted]${lr_tail}";
         default $request;

@@ -69,9 +69,10 @@ echo "  (synthetic apply: $*)"
  * A fake edge. Reads the declared flag to decide what the window is doing, so
  * the answers track the run's own rewrites. `pageStatus` overrides what the
  * page's own URL returns, which is how the missing-object precondition is
- * exercised.
+ * exercised; `windowBody`, when set, is what a page path serves with the
+ * window up in place of the page.
  */
-function stubCurl(pageStatus = '200'): string {
+function stubCurl(pageStatus = '200', windowBody = ''): string {
   const p = path.join(workDir, 'curl.sh');
   fs.writeFileSync(p, `#!/usr/bin/env bash
 set -euo pipefail
@@ -89,7 +90,7 @@ fi
 window="$(grep -E '^[[:space:]]*enable_planned_maintenance[[:space:]]*=' "${tfvarsPath}" | sed 's/.*=[[:space:]]*//' | tr -d ' "')"
 if [[ "$window" == "true" ]]; then
   (( want_status )) && { printf '503'; exit 0; }
-  cat "${PAGE}"; exit 0
+  ${windowBody ? `printf '%s' '${windowBody}'; exit 0` : `cat "${PAGE}"; exit 0`}
 fi
 (( want_status )) && { printf '200'; exit 0; }
 printf '<html>the platform</html>'
@@ -98,21 +99,21 @@ printf '<html>the platform</html>'
   return p;
 }
 
-function run(args: string[], opts: { failFrom?: number; pageStatus?: string } = {}) {
+function run(args: string[], opts: { failFrom?: number; pageStatus?: string; windowBody?: string } = {}) {
   return spawnSync('bash', [SCRIPT, ...args], {
     cwd: REPO_ROOT,
     encoding: 'utf-8',
     env: {
       ...process.env,
       FOOTBAG_MAINT_APPLY_CMD: stubApply(opts.failFrom ?? 0),
-      FOOTBAG_MAINT_CURL_CMD: stubCurl(opts.pageStatus ?? '200'),
+      FOOTBAG_MAINT_CURL_CMD: stubCurl(opts.pageStatus ?? '200', opts.windowBody ?? ''),
     },
     ...SPAWN_GUARD,
   });
 }
 
 /** The full synthetic cycle, which every refusal test is a deviation from. */
-function runCycle(opts: { failFrom?: number; pageStatus?: string } = {}) {
+function runCycle(opts: { failFrom?: number; pageStatus?: string; windowBody?: string } = {}) {
   return run(
     ['--target', 'production', '--tfvars', tfvarsPath, '--yes'],
     opts,
@@ -216,6 +217,17 @@ describe('rehearse-planned-maintenance.sh: the cycle', () => {
     expect(res.stdout).toMatch(/\/events: 503 carrying the maintenance page/);
     expect(res.stdout).toMatch(/\/maintenance\.html: still 200 while the window is up/);
     expect(res.stdout).toMatch(/\/events: 200, serving the platform again/);
+  });
+
+  it('fails a window whose 503 carries the storage error rather than the page, and still takes it down', () => {
+    // Defect caught: a window serving the bucket's XML error passing the
+    // rehearsal on its status alone, so the real incident shows visitors a
+    // raw error where the page was promised.
+    const res = runCycle({ windowBody: '<Error><Code>AccessDenied</Code></Error>' });
+    expect(res.status).toBe(1);
+    expect(res.stdout).toContain('GATE: PLANNED-MAINTENANCE FAIL');
+    expect(res.stdout).toMatch(/\/events: 503 but not the branded page/);
+    expect(flagNow()).toBe('false');
   });
 
   it('applies exactly twice, both at the named environment', () => {

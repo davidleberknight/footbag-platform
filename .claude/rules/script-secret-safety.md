@@ -24,7 +24,7 @@ A secret must never appear in any process's argv on any host: `ps -ef` (any read
 - Write a secret destined for a file via a restricted (`umask 077` / mode `0600`) temp file and `install`/`file://`, then `shred` it; suppress shell history for any pasted-key step.
 - Do not `echo`/`printf` a secret into another command's argv, and do not log it.
 - Emit a secret meant for a human to `/dev/tty`, never to stdout, which a wrapper, a CI job, or an agent session may be capturing. Verify the terminal exists before minting or storing the secret: a credential nobody can read is not a failed run, it is a live credential needing cleanup. Model: `scripts/admin-bootstrap-token.sh`.
-- A script that prompts verifies stdin is a terminal before reading. The `/dev/tty` rule above protects scripts that expect a credential on stdin; this protects the ones that do not, because nothing stops a caller redirecting a credential file into them and `read` will then consume the password as the answer to a confirmation. Either read the answer from `/dev/tty`, or refuse unless stdin, stdout and stderr are all TTYs. Models: `scripts/staging_diagnostics.sh` and `scripts/arming.sh` respectively.
+- A script that prompts verifies stdin is a terminal before reading. The `/dev/tty` rule above protects scripts that expect a credential on stdin; this protects the ones that do not, because nothing stops a caller redirecting a credential file into them and `read` will then consume the password as the answer to a confirmation. Either read the answer from `/dev/tty`, or refuse unless stdin, stdout and stderr are all TTYs. Models: `scripts/internal/host-diagnostics-remote.sh` and `scripts/arming.sh` respectively.
 
 ## Do not
 

@@ -243,6 +243,9 @@ SECTION="$(section_of "$PASS")"
 #   {ROUTE53_NS}               the first of production's Route 53 nameservers
 #   {MIGRATION}                a probe migration made fresh for this run
 #   {PROBE_CLEANUP<id>}        a migration removing step <id>'s probe table
+#   {EVIDENCE_DIR}             a new folder for exported evidence:
+#                              ~/footbag-evidence/<target>-<UTC time>, not yet
+#                              made, outside the repository
 # fallback: offered, when the step fails, as one more command to finish it.
 # act: (read+act only) the instruction shown before the read, as a seventh field.
 
@@ -333,6 +336,30 @@ STAGING_STEPS=(
   # daily job is allowed.
   's13c|read|tty|after=s11j+1560|scripts/verify-host-snapshots.sh --target staging --require-taken'
   's13d|read|tty|-|scripts/host-diagnostics.sh --target staging job-runs SYS_Cleanup_Expired_Tokens --within-hours 26'
+  # The incident reads, each as an operator would first reach for it.
+  's13e|read|tty|-|scripts/check-env-health.sh --target staging --incident'
+  's13f|read|tty|-|scripts/host-diagnostics.sh --target staging clock'
+  's13g|read|tty|-|scripts/host-diagnostics.sh --target staging disk'
+  's13h|read|tty|-|scripts/host-diagnostics.sh --target staging journal footbag-backup.service'
+  's13i|read|cred|-|scripts/reclaim-host-disk.sh --target staging'
+  's13j|read|cred|-|scripts/resync-host-clock.sh --target staging'
+  # The incident levers, each pulled and put back. A pause reads its switch
+  # back itself, so its own exit is the proof; the gate's after-apply check
+  # reads the site through CloudFront in both states.
+  's13k|once|cred|log|scripts/payments-pause.sh --target staging --pause --reason readiness-drill'
+  's13l|once|cred|log|scripts/payments-pause.sh --target staging --resume --reason readiness-drill-ended'
+  's13m|once|cred|log|scripts/outbound-mail-pause.sh --target staging --pause --reason readiness-drill'
+  's13n|once|cred|log|scripts/outbound-mail-pause.sh --target staging --resume --reason readiness-drill-ended'
+  's13o|once|cred|log|scripts/bulk-send-pause.sh --target staging --pause --reason readiness-drill'
+  's13p|once|cred|log|scripts/bulk-send-pause.sh --target staging --resume --reason readiness-drill-ended'
+  's13q|idem|tty|rerun|scripts/set-terraform-gate.sh --target staging --gate enable_planned_maintenance --state on'
+  's13r|idem|tty|rerun|scripts/set-terraform-gate.sh --target staging --gate enable_planned_maintenance --state off'
+  's13s|once|cred|log|scripts/resync-host-clock.sh --target staging --apply'
+  's13t|once|cred|log|scripts/reclaim-host-disk.sh --target staging --apply'
+  # Adds one instance snapshot, which costs until it is deleted, and writes
+  # the exported logs to a new folder in the operator's home, outside the
+  # repository.
+  's13u|once|tty|log|scripts/preserve-host-evidence.sh --target staging --out {EVIDENCE_DIR}'
   's95|once+mail|cred|log|scripts/verify-prelive-probes.sh --target staging'
   's98|ask+mail|-|log|Second-operator check. The next step, s99, runs the staging incident drill again and records whoever runs it as the second operator; the second operator runs it from their own workstation, with their own credential, in their remote session. Is the second operator the one at this keyboard now, on their own workstation? If not, answer no: this run stops here.'
   's99|once+mail|cred|log|scripts/incident-drill.sh --target staging'
@@ -796,8 +823,8 @@ PRODUCTION_PASS3_NEEDS+=" p3-4g:p3-4f p3-4h:p3-4f p3-4h:p3-4g1 p3-4i:p3-4h p3-4j
 # secret rotation, the incident drills, the host rebuilds and what reads
 # them); "proofs" holds every other step.
 STAGING_GROUPS=(
-  'proofs:s01c s01b s01d s01e s02 s02a s02b s02c s02d s02e s02e1 s02f s03 s04a s04b s04c s04d s04e s08a s08b s08c s08d s08e s09e s09f s12 s95'
-  'drills:s05a s05b s05c s05d s05e s06 s07a s07b s07c s07d s07e s10a s11a s11b s11c s11d s11e s11f s11g s11h s11i s11j s11k s11l s11m s11n s11o s11p s11q s11q1 s13a s13b s13c s13d s98 s99'
+  'proofs:s01c s01b s01d s01e s02 s02a s02b s02c s02d s02e s02e1 s02f s03 s04a s04b s04c s04d s04e s08a s08b s08c s08d s08e s09e s09f s12 s13e s13f s13g s13h s13i s13j s95'
+  'drills:s05a s05b s05c s05d s05e s06 s07a s07b s07c s07d s07e s10a s11a s11b s11c s11d s11e s11f s11g s11h s11i s11j s11k s11l s11m s11n s11o s11p s11q s11q1 s13a s13b s13c s13d s13k s13l s13m s13n s13o s13p s13q s13r s13s s13t s13u s98 s99'
 )
 
 case "${TARGET}:${PASS}" in
@@ -1625,6 +1652,12 @@ resolve_word() {
         else echo "no routine backup was found in ${bucket}" >&2; fi
         return 1
       fi
+      printf '%s' "$key" ;;
+    '{EVIDENCE_DIR}')
+      # The evidence export refuses a folder that exists or one inside the
+      # repository, so each run gets a new one, named for when it was made.
+      key="${HOME}/footbag-evidence/${TARGET}-$(date -u +%Y%m%dT%H%M%SZ)"
+      [[ ! -e "$key" ]] || { echo "the evidence folder ${key} already exists" >&2; return 1; }
       printf '%s' "$key" ;;
     '{'*) echo "unknown placeholder ${word}" >&2; return 1 ;;
     *) printf '%s' "$word" ;;

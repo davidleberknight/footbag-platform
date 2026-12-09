@@ -450,7 +450,7 @@ describe('a full staging run', () => {
     sit(['--target', 'staging'], YES(9));
     // Every form of bootstrap-host takes the password, the replacement included:
     // it reads the host's AWS access keys off the old instance to carry them over.
-    const takesIt = /^scripts\/(bootstrap-host\.sh --target staging( --status| --restore-database| --replace-instance)?$|(deploy-migrate|restore-db|restore-host|rotate-jwt-signing-key|incident-drill|verify-prelive-probes|step-amazon-linux|harden-sshd|verify-host-env)\.sh )/;
+    const takesIt = /^scripts\/(bootstrap-host\.sh --target staging( --status| --restore-database| --replace-instance)?$|(deploy-migrate|restore-db|restore-host|rotate-jwt-signing-key|incident-drill|verify-prelive-probes|step-amazon-linux|harden-sshd|verify-host-env|reclaim-host-disk|resync-host-clock|payments-pause|outbound-mail-pause|bulk-send-pause)\.sh )/;
     expect(calls().some((c) => /^scripts\/restore-host\.sh --target staging --delete-old$/.test(c.call))).toBe(true);
     expect(calls().length).toBeGreaterThan(10);
     // The drill stops and restarts the host, so it needs the password; a table
@@ -3036,7 +3036,8 @@ describe('the staging apply, deploy and gate steps, and the staging groups', () 
   // down or acts on a session.
   const DRILLS = ['s05a', 's05b', 's05c', 's05d', 's05e', 's06', 's07a', 's07b', 's07c', 's07d', 's07e', 's10a',
     's11a', 's11b', 's11c', 's11d', 's11e', 's11f', 's11g', 's11h', 's11i', 's11j', 's11k', 's11l', 's11m', 's11n',
-    's11o', 's11p', 's11q', 's11q1', 's13a', 's13b', 's13c', 's13d', 's98', 's99'];
+    's11o', 's11p', 's11q', 's11q1', 's13a', 's13b', 's13c', 's13d', 's13k', 's13l', 's13m', 's13n', 's13o',
+    's13p', 's13q', 's13r', 's13s', 's13t', 's13u', 's98', 's99'];
 
   // Defect caught: GuardDuty enabled before the trees it stands on are
   // applied; a listed step that prints fixed text and can never fail recorded
@@ -3085,6 +3086,19 @@ describe('the staging apply, deploy and gate steps, and the staging groups', () 
     expect(proofs.filter((id) => drills.includes(id))).toEqual([]);
     expect(proofs).toEqual(all.filter((id) => !DRILLS.includes(id)));
     expect(proofs.length).toBeGreaterThan(20);
+  });
+
+  // Defect caught: the evidence drill given a fixed folder, which the export
+  // refuses once it exists so every later sitting stops there, or one inside
+  // the tree, where exported request logs could be committed.
+  it('gives the evidence drill a new folder in the home directory, named for the run', () => {
+    const r = sit(['--target', 'staging', '--from-step', 's13u', '--to-step', 's13u']);
+    expect(r.status, r.out).toBe(0);
+    const call = calls().find((c) => c.call.startsWith('scripts/preserve-host-evidence.sh'));
+    expect(call, 'the evidence drill did not run').toBeDefined();
+    const out = call!.call.match(/--out (\S+)$/)?.[1] ?? '';
+    expect(out).toMatch(new RegExp(`^${join(dir, 'home')}/footbag-evidence/staging-\\d{8}T\\d{6}Z$`));
+    expect(out.startsWith(root)).toBe(false);
   });
 
   // Defect caught: a group list naming a step the list lacks, holding one

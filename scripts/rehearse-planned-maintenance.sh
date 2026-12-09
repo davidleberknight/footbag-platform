@@ -261,39 +261,18 @@ if [[ "$SYNTHETIC" -eq 0 ]]; then
 fi
 DOMAIN="${DOMAIN:-synthetic.invalid}"
 
-PAGE_PATH="/maintenance.html"
-# Page paths, chosen to span the routing rather than repeat it: the site root,
-# a top-level section, and a deep path. Asset and health prefixes are
-# deliberately absent -- they ride ordered behaviours the flag does not touch,
-# so including them would assert the opposite of the contract.
-PAGE_PATHS=(/ /events /freestyle/tricks)
-
+# The page checks are shared with the gate setter, which raises and lowers the
+# same window for an incident, so the two cannot disagree on what a raised
+# window looks like. This run counts the results for its own gate line.
+# shellcheck source=lib/maintenance-page-check.sh
+source "${REPO_ROOT}/scripts/lib/maintenance-page-check.sh"
 PASS=0
 FAIL=0
-pass() { printf '  ok    %s\n' "$1"; PASS=$((PASS + 1)); }
-fail() { printf '  FAIL  %s\n' "$1"; FAIL=$((FAIL + 1)); cr_error "$1"; }
+mpc_pass() { printf '  ok    %s\n' "$1"; PASS=$((PASS + 1)); }
+mpc_fail() { printf '  FAIL  %s\n' "$1"; FAIL=$((FAIL + 1)); cr_error "$1"; }
 
-# Status and body together. Status alone is not the outcome: an empty bucket
-# answers 403 and CloudFront hands that status straight to the viewer, and a
-# window that served the storage service's XML would still have a 5xx in it.
-fetch_status() {
-  "$CURL_CMD" -s -o /dev/null -w '%{http_code}' --max-time 20 "https://${DOMAIN}$1" 2>/dev/null || echo "000"
-}
-fetch_body() {
-  "$CURL_CMD" -s --max-time 20 "https://${DOMAIN}$1" 2>/dev/null || true
-}
-
-# The marker comes from the committed page rather than being restated here, so a
-# reworded page cannot leave this check asserting text that no longer exists.
-# Both trees place the one page file kept in the production tree.
-PAGE_SOURCE="terraform/production/maintenance-page/maintenance.html"
-if [[ ! -f "$PAGE_SOURCE" ]]; then
-  cr_die "no page source at $PAGE_SOURCE."
-fi
-PAGE_MARKER="$(sed -n 's/.*<h1>\(.*\)<\/h1>.*/\1/p' "$PAGE_SOURCE" | head -1)"
-if [[ -z "$PAGE_MARKER" ]]; then
-  cr_die "could not read a heading out of $PAGE_SOURCE to verify against."
-fi
+# The reason is printed above by the check itself.
+mpc_page_marker "$REPO_ROOT" || cr_die "the maintenance page has no heading to verify the window against; nothing changed."
 
 run_apply() {
   echo ""
@@ -347,9 +326,9 @@ echo "Between 1 and 4 the site is down to the public. There is no timer: the"
 echo "window stays up for as long as you take over the plans."
 echo ""
 echo "-- precondition: the page object is in place --"
-PAGE_STATUS="$(fetch_status "$PAGE_PATH")"
+PAGE_STATUS="$(mpc_status "$CURL_CMD" "$DOMAIN" "$MPC_PAGE_PATH")"
 if [[ "$PAGE_STATUS" != "200" ]]; then
-  cr_error "$PAGE_PATH answered $PAGE_STATUS, expected 200."
+  cr_error "$MPC_PAGE_PATH answered $PAGE_STATUS, expected 200."
   echo "       The page object is not in the bucket, so raising the window would" >&2
   echo "       serve the storage service's error on every path instead of the" >&2
   echo "       branded page. Terraform places the object; run the apply first:" >&2
@@ -357,7 +336,7 @@ if [[ "$PAGE_STATUS" != "200" ]]; then
   echo "           bash scripts/terraform-apply.sh --target $TARGET" >&2
   exit 1
 fi
-pass "$PAGE_PATH: 200 before the window"
+mpc_pass "$MPC_PAGE_PATH: 200 before the window"
 
 # ── Raise the window ─────────────────────────────────────────────────────────
 
@@ -380,26 +359,9 @@ WINDOW_APPLIED=1
 
 echo ""
 echo "-- verifying the window --"
-for p in "${PAGE_PATHS[@]}"; do
-  status="$(fetch_status "$p")"
-  body="$(fetch_body "$p")"
-  if [[ "$status" != "503" ]]; then
-    fail "$p: expected 503 while the window is up, got $status"
-  elif [[ "$body" != *"$PAGE_MARKER"* ]]; then
-    fail "$p: 503 but not the branded page; the body does not carry the page heading"
-  else
-    pass "$p: 503 carrying the maintenance page"
-  fi
-done
-
-# The page's own URL has to keep answering: the custom-error routing resolves
-# against it, so a window where this broke would be serving nothing at all.
-status="$(fetch_status "$PAGE_PATH")"
-if [[ "$status" == "200" ]]; then
-  pass "$PAGE_PATH: still 200 while the window is up"
-else
-  fail "$PAGE_PATH: expected 200 while the window is up, got $status"
-fi
+# Every failure is counted and reported by mpc_fail; the run goes on to take
+# the window down whatever the check found.
+mpc_verify "$CURL_CMD" "$DOMAIN" up || [[ $? == 1 ]]
 
 # ── Take it down ─────────────────────────────────────────────────────────────
 
@@ -415,14 +377,7 @@ CYCLE_COMPLETE=1
 
 echo ""
 echo "-- verifying normal service --"
-for p in "${PAGE_PATHS[@]}"; do
-  status="$(fetch_status "$p")"
-  if [[ "$status" == "200" ]]; then
-    pass "$p: 200, serving the platform again"
-  else
-    fail "$p: expected 200 after the window, got $status"
-  fi
-done
+mpc_verify "$CURL_CMD" "$DOMAIN" down || [[ $? == 1 ]]
 
 echo ""
 echo "  passed: ${PASS}   failed: ${FAIL}"

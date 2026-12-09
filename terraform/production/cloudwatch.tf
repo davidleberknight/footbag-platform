@@ -17,6 +17,38 @@ resource "aws_cloudwatch_log_group" "nginx" {
   retention_in_days = 30
 }
 
+# Masks the account token of a verify or password-reset link in the nginx log
+# group as each event is ingested. The access log withholds it in its own
+# format, but nginx's error log writes the raw request line into every request
+# error and has no format to change, so a link opened during a restart or a
+# rate limit would otherwise land in the log store whole, usable by any reader
+# while unexpired. The token is a base64url string of 43 characters; the
+# pattern takes 20 or more so a shortened one is still caught.
+resource "aws_cloudwatch_log_data_protection_policy" "nginx" {
+  log_group_name = aws_cloudwatch_log_group.nginx.name
+  policy_document = jsonencode({
+    Name    = "footbag-nginx-account-tokens"
+    Version = "2021-06-01"
+    Configuration = {
+      CustomDataIdentifier = [
+        { Name = "AccountLinkToken", Regex = "/(verify|password/reset)/[A-Za-z0-9_-]{20,}" },
+      ]
+    }
+    Statement = [
+      {
+        Sid            = "audit"
+        DataIdentifier = ["AccountLinkToken"]
+        Operation      = { Audit = { FindingsDestination = {} } }
+      },
+      {
+        Sid            = "redact"
+        DataIdentifier = ["AccountLinkToken"]
+        Operation      = { Deidentify = { MaskConfig = {} } }
+      },
+    ]
+  })
+}
+
 # ── Application error alarm ──────────────────────────────────────────────────
 # logger.error() in src/config/logger.ts emits a JSON line with level="error".
 # The metric filter increments AppErrorCount once per matching line; the alarm

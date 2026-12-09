@@ -18,6 +18,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  rmSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -1635,5 +1636,108 @@ describe('set-terraform-gate.sh closes port 80 only once the live distribution i
     expect(r.status, r.stderr).toBe(0);
     expect(callLog()).not.toMatch(/^aws /m);
     expect(callLog()).toMatch(/^apply --target production$/m);
+  });
+});
+
+describe('set-terraform-gate.sh raises and lowers the maintenance window and reads the site through CloudFront after', () => {
+  const GATE = 'enable_planned_maintenance';
+  const HEADING = 'Stand-in heading for the window check';
+  /** The stand-in for curl, answering by path the way the edge does with the
+   *  window in STUB_WINDOW's state: up serves the page with 503 on every page
+   *  path and 200 at its own address; down serves the platform with 200;
+   *  xml serves the storage error a bucket without the page object returns. */
+  const EDGE_STUB = `#!/usr/bin/env bash
+echo "curl $*" >> "$STUB_CALLS"
+url="\${!#}"; path="/\${url#https://*/}"
+wants_status=0; for a in "$@"; do [[ "$a" == -w ]] && wants_status=1; done
+case "\${STUB_WINDOW:-down}:$path" in
+  up:/maintenance.html|xml:/maintenance.html) status=200; body="<h1>${HEADING}</h1>" ;;
+  up:*) status=503; body="<html><h1>${HEADING}</h1></html>" ;;
+  xml:*) status=503; body="<Error><Code>AccessDenied</Code></Error>" ;;
+  nopage:/maintenance.html) status=403; body="<Error><Code>AccessDenied</Code></Error>" ;;
+  *) status=200; body="<html>the platform</html>" ;;
+esac
+if (( wants_status )); then printf '%s' "$status"; else printf '%s' "$body"; fi
+`;
+  beforeEach(() => {
+    writeFileSync(join(dir, 'curl'), EDGE_STUB, { mode: 0o755 });
+    mkdirSync(join(repo, 'terraform/production/maintenance-page'), { recursive: true });
+    writeFileSync(join(repo, 'terraform/production/maintenance-page/maintenance.html'),
+      `<!DOCTYPE html>\n<html><body>\n  <h1>${HEADING}</h1>\n</body></html>\n`, 'utf-8');
+  });
+  const turn = (state: string, env: Record<string, string> = {}) =>
+    run(['--target', 'production', '--gate', GATE, '--state', state, '--yes'], {
+      ...awsIdentityStubEnv(dir),
+      SET_TERRAFORM_GATE_CURL_BIN: join(dir, 'curl'),
+      ...env,
+    });
+  const raised = () => writeFileSync(join(dir, 'private', 'production.tfvars'), `${VALUES}${GATE} = true\n`, 'utf-8');
+  const edgeReads = () => callLog().split('\n').filter((l) => l.startsWith('curl '));
+
+  it('raises the window, then proves every page path serves the page with 503 and the page itself answers 200', () => {
+    // Defect caught: a window reported raised when only Terraform's variable
+    // changed, so the operator diagnoses an incident believing visitors see
+    // the page while they meet the failing site.
+    const r = turn('on', { STUB_WINDOW: 'up' });
+    expect(r.status, r.stderr).toBe(0);
+    const log = callLog();
+    const apply = log.indexOf('apply --target production');
+    expect(apply).toBeGreaterThan(-1);
+    for (const p of ['/', '/events', '/freestyle/tricks', '/maintenance.html']) {
+      const at = log.indexOf(`https://d1234abcdef8.cloudfront.net${p}\n`, apply);
+      expect(at, `${p} was not read through CloudFront after the apply`).toBeGreaterThan(apply);
+    }
+    expect(values('production')).toMatch(new RegExp(`^${GATE} = true$`, 'm'));
+    expect(r.report).toMatch(/Proven:[\s\S]*maintenance window up/);
+    expect(r.report).not.toMatch(/Errors \(/);
+  });
+
+  it('lowers the window, then proves every page path answers 200 again', () => {
+    // Defect caught: the site left serving the maintenance page to the
+    // public after the incident, with the run reporting it lowered.
+    raised();
+    const r = turn('off', { STUB_WINDOW: 'down' });
+    expect(r.status, r.stderr).toBe(0);
+    expect(edgeReads().length).toBe(3);
+    expect(r.report).toMatch(/Proven:[\s\S]*maintenance window down/);
+    expect(r.report).not.toMatch(/Errors \(/);
+  });
+
+  it.each([
+    ['on', 'down', /\/events: expected 503 while the window is up, got 200/, '--state off'],
+    ['on', 'xml', /503 but not the branded page/, '--state off'],
+    ['off', 'up', /expected 200 after the window, got 503/, '--state on'],
+  ])('reports an error naming the way back when turned %s and the edge shows %s', (state, edge, message, back) => {
+    // Defect caught: a window that never reached visitors, one serving the
+    // storage service's error instead of the page, or a site still down after
+    // lowering, reported as done with no word of how to undo it.
+    if (state === 'off') raised();
+    const r = turn(state, { STUB_WINDOW: edge });
+    expect(r.status).toBe(1);
+    expect(r.report).toMatch(message);
+    expect(r.report).toContain(`--gate ${GATE} ${back}`);
+  });
+
+  it('refuses to raise the window while the page object does not answer, and writes nothing', () => {
+    // Defect caught: a window raised over a bucket without its page, so every
+    // visitor gets the storage service's error, the state the window exists
+    // to avoid.
+    const r = turn('on', { STUB_WINDOW: 'nopage' });
+    expect(r.status).toBe(1);
+    expect(r.report).toMatch(/maintenance\.html answered 403, not 200/);
+    expect(values('production')).toBe(VALUES);
+    expect(callLog()).not.toMatch(/^apply /m);
+    // The same check lets the raise through once the page answers.
+    expect(turn('on', { STUB_WINDOW: 'up' }).status).toBe(0);
+  });
+
+  it('checks a raised window against the committed page heading, and refuses to call it proved without one', () => {
+    // Defect caught: the check asserting a heading it carries itself, so a
+    // reworded page fails every raise, or a missing page passes as proved.
+    rmSync(join(repo, 'terraform/production/maintenance-page/maintenance.html'));
+    const r = turn('on', { STUB_WINDOW: 'up' });
+    expect(r.status).toBe(1);
+    expect(r.report).toMatch(/no heading to check the raised window against/);
+    expect(r.report).not.toMatch(/maintenance window up/);
   });
 });

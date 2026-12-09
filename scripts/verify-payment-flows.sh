@@ -165,12 +165,14 @@ if needs_stripe; then
   # jq_true <file> <filter>: whether the filter reads true on the object.
   jq_true() { [[ "$(jq -r "$2" "$1" 2>/dev/null)" == true ]]; }
   have() { [[ -n "${IDS[$1]:-}" ]] || { claim 0 "the host named no ${1} for Stripe to show"; return 1; }; }
+  # The host sends only the note's SHA-256, never the donor's words; the
+  # comment Stripe holds is hashed here, byte for byte, and the two compared.
   note_check() {
-    local note
-    have SUBSCRIPTION && have NOTE_B64 || return 0
+    local comment_sha
+    have SUBSCRIPTION && have NOTE_SHA256 || return 0
     read_ok "/v1/subscriptions/${IDS[SUBSCRIPTION]}" "$WORK/sub.json" "Stripe shows the subscription" || return 0
-    note="$(printf '%s' "${IDS[NOTE_B64]}" | base64 -d)"
-    [[ "$(jq -r '.metadata.comment // empty' "$WORK/sub.json")" == "$note" ]] && claim 1 "the note is the comment on the Stripe subscription" \
+    comment_sha="$(jq -j '.metadata.comment // empty' "$WORK/sub.json" | sha256sum)"
+    [[ "${comment_sha%% *}" == "${IDS[NOTE_SHA256]}" ]] && claim 1 "the note is the comment on the Stripe subscription" \
       || claim 0 "the note is the comment on the Stripe subscription"
   }
 

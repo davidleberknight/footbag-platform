@@ -174,7 +174,7 @@ describe('host-diagnostics.sh — what it refuses before connecting', () => {
 
 describe('host-diagnostics.sh — the shape of the run', () => {
   const PASSWORD = 'fixture-sudo-password';
-  const DIAGNOSTICS = readFileSync(join(process.cwd(), 'scripts/staging_diagnostics.sh'), 'utf-8');
+  const DIAGNOSTICS = readFileSync(join(process.cwd(), 'scripts/internal/host-diagnostics-remote.sh'), 'utf-8');
   const REPORT_LIB = readFileSync(join(process.cwd(), 'scripts/lib/closing-report-remote.sh'), 'utf-8');
 
   /**
@@ -223,8 +223,8 @@ describe('host-diagnostics.sh — the shape of the run', () => {
     expect(r.status, r.stderr).toBe(0);
     const argv = readFileSync(host.argv, 'utf-8');
     expect(argv).not.toContain(PASSWORD);
-    expect(argv).toMatch(/sudo -k -S -p '' bash -s --\n$/);
-    expect(readFileSync(host.stream, 'utf-8')).toBe(`${PASSWORD}\n${REPORT_LIB}${DIAGNOSTICS}`);
+    expect(argv).toMatch(/sudo -k -S -p '' bash -s\n$/);
+    expect(readFileSync(host.stream, 'utf-8')).toBe(`${PASSWORD}\nset --\n${REPORT_LIB}${DIAGNOSTICS}`);
     expect(existsSync(host.scp)).toBe(false);
   });
 
@@ -279,21 +279,26 @@ describe('host-diagnostics.sh — the shape of the run', () => {
     expect(r.stderr).toMatch(/NOT PROVED/);
   });
 
-  it('quotes pass-through arguments so the host receives them unsplit', () => {
-    // Defect caught: an argument carrying a space arriving as two, so the
+  it('sends pass-through arguments on the stream, never on the host command line, unsplit', () => {
+    // Defect caught: an operator argument (a member's email, an id) placed on the
+    // remote command line, where any process on the host can read it from the
+    // process table; or an argument carrying a space arriving as two, so the
     // diagnostics run a different subcommand from the one the operator typed.
     writePin();
     writeCredential('staging', `${PASSWORD}\n`);
     const host = recordingHost();
-    const r = run(['--target', 'staging', 'host-access', 'two words'], host.env);
+    const r = run(['--target', 'staging', 'member', 'someone@example.com', 'two words'], host.env);
     expect(r.status, r.stderr).toBe(0);
-    const command = readFileSync(host.argv, 'utf-8').trimEnd().split('\n').pop() ?? '';
-    expect(command).toBe("sudo -k -S -p '' bash -s -- host-access two\\ words");
-    // The quoting round-trips: a shell reading that command sees the two
-    // arguments the operator gave, not three.
-    const parsed = spawnSync('bash', ['-c', `set -- ${command.slice(command.indexOf('-- ') + 3)}; printf '%s\\n' "$@"`], {
+    const argv = readFileSync(host.argv, 'utf-8');
+    expect(argv).not.toContain('someone@example.com');
+    expect(argv).not.toContain('two');
+    const setLine = readFileSync(host.stream, 'utf-8').split('\n')[1] ?? '';
+    expect(setLine.startsWith('set -- ')).toBe(true);
+    // The quoting round-trips: a shell reading that line sees the three
+    // arguments the operator gave, not four.
+    const parsed = spawnSync('bash', ['-c', `${setLine}; printf '%s\\n' "$@"`], {
       encoding: 'utf-8', ...SPAWN_GUARD,
     });
-    expect(parsed.stdout).toBe('host-access\ntwo words\n');
+    expect(parsed.stdout).toBe('member\nsomeone@example.com\ntwo words\n');
   });
 });
