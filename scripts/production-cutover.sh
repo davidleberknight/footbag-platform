@@ -168,9 +168,8 @@
 #     their IPv6 pair, destroys every apex-riding CNAME the state holds, each
 #     name the values file's legacy_apex_cname_records lists among them, and
 #     destroys nothing else.
-# What must precede the switch (the last crawls, the saved election results,
-# the sealed group-message containers) cannot be read from
-# here, so the sentence before the typed APPLY states it and the operator's
+# What must precede the switch (the final crawl, the saved election results)
+# cannot be read from here, so the sentence before the typed APPLY states it and the operator's
 # APPLY attests it. A run that stops after the write is finished by running it
 # again. The record lookups and the notice check that follow are their own
 # steps.
@@ -1677,10 +1676,9 @@ if [[ "$STAGE" == record-switch ]]; then
   grep -qE "$URL_PATTERN" "$TFVARS_PATH" && URL_PAIR=('archive_platform_url=""')
   run_settings_stage "record switch" \
     "This is the record switch: the apex and www move to the platform behind the migration
-notice, and the legacy names riding them are removed. The final crawl and any top-up
-must already be finished, election 191's results saved and the two final group-message
-containers sealed and committed, because nothing reaches the legacy site by name after
-this; the legacy site's freeze is not a precondition. APPLY attests that they are." \
+notice, and the legacy names riding them are removed. The final crawl must already
+be finished and election 191's results saved, because nothing reaches the legacy site by
+name after this; the legacy site's freeze is not a precondition. APPLY attests that they are." \
     "what is served: the record lookups against a Route 53 nameserver and verify-cutover-notice.sh --front-door --expect-notice follow as their own steps" \
     record_switch_plan_problems true "$RIDING_JSON" -- record_switch_plan_problems false "$RIDING_JSON" -- \
     enable_apex_alias_records=true enable_cutover_login_alarm=true "${URL_PAIR[@]}"

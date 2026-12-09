@@ -34,6 +34,8 @@ import { awsIdentityStubEnv } from '../fixtures/awsIdentityStub';
 const REPO_ROOT = process.cwd();
 const SCRIPT = join(REPO_ROOT, 'scripts/production-readiness-sitting.sh');
 const PASSWORD = 'fixture-sudo-password';
+/** Every production pass after the first, as dry-run arguments. */
+const LATER_PASSES = ['2', '3', '4', '5', '6'].map((n) => ['production', '--pass', n]);
 const LOG_HEAD = '# Cutover log\n\n## 8. The 14-day close-watch\n\nNothing yet.\n';
 
 let dir: string;
@@ -153,7 +155,7 @@ function writeRules(rules: Rule[]): void {
 
 /** Every child path the dry run lists, each a stand-in in the stub tree. */
 function stageTree(): void {
-  for (const args of [['staging'], ['production'], ['production', '--pass', '2'], ['production', '--pass', '3']]) {
+  for (const args of [['staging'], ['production'], ...LATER_PASSES]) {
     const r = spawnSync('bash', [SCRIPT, '--target', ...args, '--dry-run'], { encoding: 'utf-8', ...SPAWN_GUARD });
     expect(r.status, r.stderr).toBe(0);
     for (const m of r.stdout.matchAll(/(?:^|\] |\s)((?:scripts|legacy_data)\/\S+\.sh|deploy_to_aws\.sh)/gm)) {
@@ -305,11 +307,11 @@ function env(extra: Record<string, string> = {}, arn?: string): NodeJS.ProcessEn
 }
 
 /** At a terminal, the credential on stdin unless `stdin` says otherwise, answering each question in turn. */
-function sit(args: string[], answers: string[] = [], o: { stdin?: string; env?: Record<string, string>; arn?: string; wrap?: string; typeAhead?: string } = {}) {
+function sit(args: string[], answers: string[] = [], o: { stdin?: string; env?: Record<string, string>; arn?: string; wrap?: string; typeAhead?: string; script?: string } = {}) {
   const target = args[args.indexOf('--target') + 1];
   const cred = join(dir, 'home', 'AWS', target === 'production' ? 'AWS_OPERATOR_PRODUCTION.txt' : 'AWS_OPERATOR.txt');
   const redirect = o.stdin ?? `< ${JSON.stringify(cred)}`;
-  const inner = `${o.wrap ?? ''} bash ${JSON.stringify(SCRIPT)} ${args.join(' ')} ${redirect}; echo "EXIT=$?"`;
+  const inner = `${o.wrap ?? ''} bash ${JSON.stringify(o.script ?? SCRIPT)} ${args.join(' ')} ${redirect}; echo "EXIT=$?"`;
   const r = spawnAtTerminal(inner, {
     typed: answers.map((a) => `${a}\n`).join(''),
     typeAhead: o.typeAhead,
@@ -823,9 +825,21 @@ describe('stopping', () => {
     expect(stepCalls()).toEqual([]);
   });
 
+  /** A copy of the script whose video walk (p92) is blocked; no shipped row is. */
+  function withBlockedRow(): string {
+    const copy = join(dir, 'copy', 'scripts');
+    mkdirSync(copy, { recursive: true });
+    symlinkSync(join(REPO_ROOT, 'scripts', 'lib'), join(copy, 'lib'));
+    const text = readFileSync(SCRIPT, 'utf-8').replace(/^ {2}'p92\|ask\|.*$/m, "  'p92|blocked|-|-|Not yet scriptable'");
+    expect(text).toContain("'p92|blocked|");
+    const path = join(copy, 'production-readiness-sitting.sh');
+    writeFileSync(path, text);
+    return path;
+  }
+
   // Defect caught: resuming at a blocked step reads as done.
   it('stays pending when resumed at a blocked step', () => {
-    const r = sit(['--target', 'production', '--from-step', 'p92', '--to-step', 'p92']);
+    const r = sit(['--target', 'production', '--from-step', 'p92', '--to-step', 'p92'], [], { script: withBlockedRow() });
     expect(r.status).toBe(3);
     expect(r.out).toMatch(/VERDICT: PENDING: blocked p92/);
   });
@@ -833,12 +847,17 @@ describe('stopping', () => {
   // Defect caught: a blocked step that ends the run, so every runnable step
   // after it waits on work nobody can do yet.
   it('carries on past a blocked step to the steps after it, and names every blocked one', () => {
-    const r = sit(['--target', 'production', '--from-step', 'p92', '--to-step', 'p95']);
+    const r = sit(['--target', 'production', '--from-step', 'p92', '--to-step', 'p92b'], [], { script: withBlockedRow() });
     expect(r.status, r.out).toBe(3);
     expect(r.out).toMatch(/VERDICT: PENDING: blocked p92 +\(exit 3\)/);
-    expect(rows().map((c) => c[3])).toContain('p95');
-    // The alarm proofs run rather than wait as a placeholder.
-    for (const id of ['p94a', 'p94c', 'p94e', 'p94g', 'p94h', 'p94j']) {
+    expect(rows().map((c) => [c[3], c[5]])).toEqual([['p92', 'blocked'], ['p92b', 'ok']]);
+  });
+
+  // Defect caught: an alarm proof left as a placeholder rather than run.
+  it('runs the production alarm proofs to the end of the pass', () => {
+    const r = sit(['--target', 'production', '--from-step', 'p94a', '--to-step', 'p95']);
+    expect(r.status, r.out).toBe(0);
+    for (const id of ['p94a', 'p94c', 'p94e', 'p94g', 'p94h', 'p94j', 'p95']) {
       expect(rows().find((c) => c[3] === id)?.[5], id).toBe('ok');
     }
   });
@@ -1771,7 +1790,7 @@ describe('passes 2 and 3', () => {
   // reads as the other's, a resume starts at the wrong one, and a step that
   // needs one is satisfied by the other.
   it('gives every step of every pass an id of its own', () => {
-    for (const args of [['staging'], ['production'], ['production', '--pass', '2'], ['production', '--pass', '3']]) {
+    for (const args of [['staging'], ['production'], ...LATER_PASSES]) {
       const out = spawnSync('bash', [SCRIPT, '--target', ...args, '--dry-run'], { encoding: 'utf-8', ...SPAWN_GUARD }).stdout;
       const ids = [...out.matchAll(/^ {2}([ps]\S+) /gm)].map((m) => m[1]);
       expect(ids.length, args.join(' ')).toBeGreaterThan(10);
@@ -1780,7 +1799,7 @@ describe('passes 2 and 3', () => {
   });
 
   it('refuses a later pass on staging and a pass it does not know', () => {
-    for (const args of [['--target', 'staging', '--pass', '2'], ['--target', 'production', '--pass', '4']]) {
+    for (const args of [['--target', 'staging', '--pass', '2'], ['--target', 'staging', '--pass', '4'], ['--target', 'production', '--pass', '7']]) {
       const r = spawnSync('bash', [SCRIPT, ...args, '--dry-run'], { encoding: 'utf-8', ...SPAWN_GUARD });
       expect(r.status, args.join(' ')).toBe(2);
     }
@@ -2030,9 +2049,10 @@ describe('the production steps around email, the zero-logins gate and the archiv
   // only a person can click their links, and they ask nothing about an
   // email's arrival.
   it('leaves no staging or production step asking about an inbox, an arrival, Show original or Gmail', () => {
-    for (const args of [['staging'], ['production', '--pass', '1'], ['production', '--pass', '2'], ['production', '--pass', '3']]) {
+    for (const args of [['staging'], ['production', '--pass', '1'], ...LATER_PASSES]) {
       const out = spawnSync('bash', [SCRIPT, '--target', ...args, '--dry-run'], { encoding: 'utf-8', ...SPAWN_GUARD }).stdout;
-      const steps = out.split('\n').filter((l) => /^ {2}[ps]\d/.test(l));
+      // A send's own --inbox argument names where it goes, and asks nothing.
+      const steps = out.split('\n').filter((l) => /^ {2}[ps]\d/.test(l)).map((l) => l.replace(/ --inbox \S+/, ''));
       expect(steps.length, args.join(' ')).toBeGreaterThan(0);
       // An arrival counts only in a sentence about mail or a message: a
       // payment webhook arriving (the Stripe test-mode question) is not one.
@@ -2198,7 +2218,7 @@ describe('the production steps around email, the zero-logins gate and the archiv
 
   // Defect caught: a sitting that replaces a login key, signing everyone out
   // half way, when a login key is replaced only for cause.
-  it.each([['staging', '1'], ['production', '1'], ['production', '2'], ['production', '3']])('replaces no login key on %s in pass %s', (target, pass) => {
+  it.each([['staging', '1'], ['production', '1'], ...LATER_PASSES.map((p) => [p[0], p[2]])])('replaces no login key on %s in pass %s', (target, pass) => {
     const r = spawnSync('bash', [SCRIPT, '--target', target, '--pass', pass, '--dry-run'], { encoding: 'utf-8', ...SPAWN_GUARD });
     expect(r.status, r.stderr).toBe(0);
     expect([...r.stdout.matchAll(/^ {2}[ps]\d\S* /gm)].length).toBeGreaterThan(5);
@@ -2503,7 +2523,7 @@ describe('the production steps around email, the zero-logins gate and the archiv
   // A needs list naming a step its pass lacks, or two pairs run together,
   // gates nothing; the pass refuses to list itself until it is fixed.
   it('gives every row of every pass its own id, and every need two of its steps', () => {
-    for (const args of [['staging'], ['production'], ['production', '--pass', '2'], ['production', '--pass', '3']]) {
+    for (const args of [['staging'], ['production'], ...LATER_PASSES]) {
       const r = spawnSync('bash', [SCRIPT, '--target', ...args, '--dry-run'], { encoding: 'utf-8', ...SPAWN_GUARD });
       expect(r.status, `${args.join(' ')}: ${r.stderr}`).toBe(0);
       const out = r.stdout;
@@ -2601,7 +2621,7 @@ describe('the production steps around email, the zero-logins gate and the archiv
   // production run and its row reads as production evidence. p11a and p14c
   // run staging commands by design and keep production ids.
   it('lists no staging row in any production pass', () => {
-    for (const args of [[], ['--pass', '2'], ['--pass', '3']]) {
+    for (const args of [[], ...LATER_PASSES.map((p) => p.slice(1))]) {
       const r = spawnSync('bash', [SCRIPT, '--target', 'production', ...args, '--dry-run'], { encoding: 'utf-8', ...SPAWN_GUARD });
       expect(r.status, r.stderr).toBe(0);
       expect(r.stdout.split('\n').filter((l) => /^ {2}s[0-9]/.test(l)), args.join(' ')).toEqual([]);
@@ -3472,5 +3492,250 @@ describe('the staging apply, deploy and gate steps, and the staging groups', () 
     expect(sit(['--target', 'staging', '--from-step', 's05a', '--to-step', 's05e'], YES(2)).status).toBe(1);
     const s = sit(['--target', 'staging', '--group', 'drills', '--changed', '--status']);
     expect(ids(s.out).slice(0, 5)).toEqual(['s05a', 's05b', 's05c', 's05d', 's05e']);
+  });
+});
+
+describe('the video walk and the cutover marker proof', () => {
+  const GUARD = { match: 'scripts/cutover-marker-host.sh * --check-guard', codes: [0, 3, 0] };
+  const walk = (answers: string[]) => sit(['--target', 'production', '--from-step', 'p92a', '--to-step', 'p92i'], answers);
+
+  // Defect caught: the marker left set on production, the guard read before it
+  // is set, or a step taking the password that should not.
+  it('walks, then proves the guard allows, refuses while the marker is set, and allows again', () => {
+    writeRules([GUARD]);
+    const r = walk(YES(2));
+    expect(r.status, r.out).toBe(0);
+    const marker = 'scripts/cutover-marker-host.sh --target production';
+    expect(stepCalls().map((c) => [c.call, c.line])).toEqual([
+      ['deploy_to_aws.sh --target production', ''],
+      ['deploy_to_aws.sh --target production', ''],
+      [`${marker} --check-guard`, PASSWORD],
+      [`${marker} --set complete`, PASSWORD],
+      [`${marker} --check-guard`, PASSWORD],
+      [`${marker} --set reversed`, PASSWORD],
+      [`${marker} --check-guard`, PASSWORD],
+      ['deploy_to_aws.sh --target production', ''],
+    ]);
+  });
+
+  // Defect caught: a guard that lets a database-replacing deploy through while
+  // the marker is set, recorded as proof that it refuses.
+  it('stops when the guard allows with the marker set', () => {
+    const r = walk(YES(2));
+    expect(r.status).toBe(1);
+    expect(r.out).toMatch(/VERDICT: STOPPED AT p92f/);
+    // Defect caught: a stop after the marker is set leaving it set, so every
+    // later database-replacing deploy on production refuses.
+    expect(calls().filter((c) => /--set reversed/.test(c.call)).map((c) => c.line)).toEqual([PASSWORD]);
+    expect(rows().at(-1)!.slice(3, 6)).toEqual(['p92g', expect.any(String), 'ok']);
+  });
+
+  // Defect caught: the marker put back on a run that never set it.
+  it('touches no marker when the walk stops before setting it', () => {
+    const r = walk(['no']);
+    expect(r.status).toBe(1);
+    expect(firstCall(/cutover-marker-host/)).toBe(-1);
+  });
+});
+
+describe('the cutover passes', () => {
+  const pass = (n: string, ...rest: string[]) => ['--target', 'production', '--pass', n, ...rest];
+  const ids = () => rows().map((c) => c[3]);
+  const result = (id: string) => rows().filter((c) => c[3] === id).at(-1)?.[5];
+  const HEADER = '| Started (UTC) | Finished (UTC) | Target | Step | Command | Result | Notes |\n|---|---|---|---|---|---|---|';
+  const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, 'Z');
+  const AT = '2026-11-24T10:00:00Z';
+  /** A log whose section for pass `n` holds ok rows for `done`, finished at `at`. */
+  function logged(n: string, done: string[], at = AT): void {
+    writeFileSync(logReal, `${LOG_HEAD}\n## ${Number(n) + 8}. Production-readiness sitting, pass ${n}\n\n${HEADER}\n${done.map((id) => `| ${at} | ${at} | production | ${id} | x | ok |  |`).join('\n')}\n`);
+  }
+  const LIVE: Rule = { match: 'scripts/production-live-marker.sh --status*', stdout: 'Marker /footbag/production/app/production_live currently reads: true' };
+  const EMPTY_OUTBOX: Rule = { match: 'scripts/host-diagnostics.sh * outbox-pending', stdout: '[]' };
+  const PAYMENTS_ARMED: Rule = {
+    match: 'scripts/arming.sh --target production --status*',
+    stdout: 'tfvars (x.tfvars): payments_armed = armed\\nSSM  (/footbag/production/app/payments_armed): armed',
+  };
+  const PAUSE = 'scripts/payments-pause.sh --target production --pause --reason paused-until-launch';
+  const pauses = () => calls().filter((c) => c.call === PAUSE);
+
+  // Defect caught: the load run before the question that certifies its data,
+  // payments left open past it, or production made live before its rollback
+  // snapshot exists and has been drilled.
+  it('loads, pauses, snapshots, drills and only then goes live, recording it in its own section', () => {
+    writeRules([LIVE]);
+    const r = sit(pass('4', '--from-step', 'p4-8'), YES(1));
+    expect(r.status, r.out).toBe(0);
+    expect(stepCalls().map((c) => [c.call.replace(/^scripts\//, ''), c.line])).toEqual([
+      ['deploy_to_aws.sh --target production --all-data -W --final-member-load', ''],
+      [PAUSE.replace('scripts/', ''), PASSWORD],
+      ['host-diagnostics.sh --target production tier-mapping', ''],
+      ['verify-final-import.sh --target production', ''],
+      ['pre-cutover-checklist.sh --target production --skip-tests --skip-outbox', PASSWORD],
+      ['restore-db.sh --target production --drill --pre-flip --bucket footbag-production-db-snapshots-dr', PASSWORD],
+      ['verify-prod-email.sh --profile footbag-production-runtime --read-profile footbag-operator --outbox', PASSWORD],
+      ['production-live-marker.sh --set live --dry-run --profile footbag-operator', ''],
+      ['production-live-marker.sh --set live --profile footbag-operator', ''],
+      ['production-live-marker.sh --status --profile footbag-operator', ''],
+    ]);
+    expect(log().indexOf('| p4-10a |')).toBeGreaterThan(log().indexOf('## 12. Production-readiness sitting, pass 4'));
+  });
+
+  // Defect caught: production made live on a resume, with no rollback drill
+  // taken in that run.
+  it.each([
+    ['drilled the rollback snapshot', ['p4-9', 'p4-9a'], /^skipped \(needs p4-9a\)/],
+    ['taken the rollback snapshot', [], /^skipped \(needs p4-9 /],
+  ] as [string, string[], RegExp][])('does not go live in a run that has not %s', (_why, done, why) => {
+    logged('4', done);
+    sit(pass('4', '--from-step', 'p4-10a', '--to-step', 'p4-10a'));
+    expect(result('p4-10a')).toMatch(why);
+    expect(firstCall(/--set live/)).toBe(-1);
+  });
+
+  // Defect caught: a marker read that passes on a production still reading
+  // pre-live.
+  it('stops when the marker does not read live after the flip', () => {
+    const r = sit(pass('4', '--from-step', 'p4-10b', '--to-step', 'p4-10b'));
+    expect(r.out).toMatch(/VERDICT: STOPPED AT p4-10b/);
+  });
+
+  // Defect caught: a load that fails after replacing the database, or a run
+  // ended right after it, leaving payments open on a stub that grants tiers.
+  it.each([
+    ['the load fails', [{ match: 'deploy_to_aws.sh *', codes: [1] }], 1],
+    ['the run ends at the load', [], 0],
+  ] as [string, Rule[], number][])('pauses payments at once when %s', (_why, rules, status) => {
+    writeRules(rules);
+    const r = sit(pass('4', '--from-step', 'p4-8a', '--to-step', 'p4-8a'));
+    expect(r.status, r.out).toBe(status);
+    expect(pauses().map((c) => c.line)).toEqual([PASSWORD]);
+    expect(result('p4-8b')).toBe('ok');
+  });
+
+  // Defect caught: a pause that could not be made reported as nothing owed,
+  // or asked for a second time the moment it is declined.
+  it('reports payments still open when the pause itself fails, without trying it again', () => {
+    writeRules([{ match: 'scripts/payments-pause.sh *', codes: [1] }]);
+    const r = sit(pass('4', '--from-step', 'p4-8a', '--to-step', 'p4-8b'));
+    expect(r.status).toBe(1);
+    expect(r.out).toMatch(/payments are not paused after the final load/);
+    expect(pauses()).toHaveLength(1);
+  });
+
+  // Defect caught: a pause already made run again at every later stop, or one
+  // made before any load; a pause older than the newest load taken as enough.
+  it('pauses only when no pause has followed the newest load', () => {
+    const stop = () => {
+      rmSync(stubLog, { force: true });
+      sit(pass('4', '--from-step', 'p4-8d', '--to-step', 'p4-8d'));
+      return pauses().length;
+    };
+    writeRules([{ match: 'scripts/verify-final-import.sh *', codes: [1] }]);
+    expect(stop()).toBe(0);
+    logged('4', ['p4-8a', 'p4-8b']);
+    expect(stop()).toBe(0);
+    logged('4', ['p4-8b', 'p4-8a']);
+    writeFileSync(logReal, log().replace(`| ${AT} | ${AT} | production | p4-8a`, '| 2026-11-24T11:00:00Z | 2026-11-24T11:00:00Z | production | p4-8a'));
+    expect(stop()).toBe(1);
+  });
+
+  // Defect caught: an interrupt after the load leaving payments open unsaid,
+  // or prompting in a cleanup the next keystroke would answer.
+  it('names the pause, without running it, when an interrupt ends a run after the load', () => {
+    // The load holds on a pipe nobody writes, so the interrupt always lands
+    // while it runs; its read gives up on its own so the run can end.
+    const hold = join(dir, 'hold');
+    expect(spawnSync('mkfifo', [hold], SPAWN_GUARD).status).toBe(0);
+    writeFileSync(join(root, 'deploy_to_aws.sh'), `#!/usr/bin/env bash\nread -r -t 4 _ <> ${JSON.stringify(hold)}\n`);
+    const r = sit(pass('4', '--from-step', 'p4-8a', '--to-step', 'p4-8b'), [], { wrap: 'timeout --preserve-status -s INT 2' });
+    expect(r.status, r.out).toBe(130);
+    expect(result('p4-8a')).toBe('interrupted');
+    expect(r.out).toContain(`payments are not paused after the final load; put it right now with < <credential file> bash ${PAUSE}`);
+    expect(pauses()).toEqual([]);
+  });
+
+  // Defect caught: an earlier pass's drill, whose backup predates the final
+  // load, taken as proof of a backup after it.
+  it('drills backups after the marker only as ones holding this pass\'s administrator claim', () => {
+    logged('5', ['p5-2a', 'p5-2c']);
+    const r = sit(pass('5', '--from-step', 'p5-4a', '--to-step', 'p5-4b'));
+    expect(r.status, r.out).toBe(0);
+    const want = `--audit-action admin.bootstrap_grant --audit-since ${AT}`;
+    expect(stepCalls().map((c) => c.call)).toEqual([
+      `scripts/restore-db.sh --target production --drill ${want}`,
+      `scripts/restore-db.sh --target production --drill --bucket footbag-production-db-snapshots-dr ${want}`,
+    ]);
+  });
+
+  // Defect caught: the launch started without the go: declined, or reached by
+  // a resume past the question.
+  it('launches nothing on a declined go, nor from any step past an unanswered one', () => {
+    writeRules([EMPTY_OUTBOX, PAYMENTS_ARMED]);
+    const declined = sit(pass('6'), ['no']);
+    expect(declined.out).toMatch(/VERDICT: STOPPED AT p6-0/);
+    expect(stepCalls()).toEqual([]);
+    const past = sit(pass('6', '--from-step', 'p6-0a'));
+    expect(past.status, past.out).toBe(3);
+    expect(stepCalls()).toEqual([]);
+    // Only the declined go itself ran: every step after it is held.
+    expect(rows().filter((c) => !/^skipped/.test(c[5])).map((c) => c[3])).toEqual(['p6-0']);
+    expect(ids().length).toBeGreaterThan(15);
+  });
+
+  // Defect caught: the notice lifted before the deploy that moves the host
+  // onto www, mail paused while the queue still drains or left paused, or
+  // payments resumed before they are armed.
+  it('launches in order and leaves the 48-hour close deferred', () => {
+    writeRules([EMPTY_OUTBOX, PAYMENTS_ARMED]);
+    const r = sit(pass('6'), YES(4));
+    expect(r.status, r.out).toBe(3);
+    expect(stepCalls().map((c) => c.call.replace(/^scripts\//, ''))).toEqual([
+      'check-certificate-transparency.sh --domain footbag.org',
+      'production-cutover.sh --target production --stage launch --dry-run',
+      'host-diagnostics.sh --target production outbox-pending',
+      'outbound-mail-pause.sh --target production --pause --reason launch-base-address-change',
+      'production-cutover.sh --target production --stage launch',
+      'deploy_to_aws.sh --target production',
+      'production-cutover.sh --target production --stage launch',
+      'verify-cutover-notice.sh --front-door --expect-live',
+      'verify-host-env.sh --target production',
+      'npm run test:smoke -- --target production',
+      'outbound-mail-pause.sh --target production --resume --reason launch-complete',
+      'create-stripe-endpoint.sh --target production --mode live --verify --repair',
+      'create-stripe-endpoint.sh --target production --mode live --verify',
+      'arming.sh --target production --switch payments --state armed --profile footbag-operator',
+      'payments-pause.sh --target production --resume --reason launch',
+      'arming.sh --target production --status --profile footbag-operator',
+    ]);
+    expect(result('p6-7a')).toMatch(/^deferred \(not due until /);
+    for (const id of ['p6-7b', 'p6-7c', 'p6-7d']) expect(result(id), id).toMatch(/^skipped/);
+  });
+
+  // Defect caught: mail paused over a queue still holding messages that carry
+  // the old address.
+  it('does not pause mail or launch while the outbox holds anything', () => {
+    writeRules([{ match: 'scripts/host-diagnostics.sh * outbox-pending', stdout: '[ { id: 1 } ]' }]);
+    const r = sit(pass('6'), YES(1));
+    expect(r.out).toMatch(/VERDICT: STOPPED AT p6-1 /);
+    expect(firstCall(/outbound-mail-pause|stage launch$/)).toBe(-1);
+  });
+
+  // Defect caught: a launch that its own preconditions refuse, found only
+  // after mail is paused, which leaves mail paused.
+  it('finds a refused launch before it pauses mail', () => {
+    writeRules([EMPTY_OUTBOX, { match: 'scripts/production-cutover.sh * --dry-run', codes: [1] }]);
+    const r = sit(pass('6'), YES(1));
+    expect(r.status).toBe(1);
+    expect(firstCall(/outbound-mail-pause/)).toBe(-1);
+  });
+
+  // Defect caught: the close never runnable once 48 hours have passed, or
+  // passed with a guard that would still let a rebuild through.
+  it.each([[3, 0], [0, 1]])('closes after 48 hours on a guard exit of %d with status %d', (guard, status) => {
+    logged('6', ['p6-0', 'p6-2d'], iso(Date.now() - 49 * 60 * 60_000));
+    writeRules([{ match: 'scripts/cutover-marker-host.sh * --check-guard', codes: [guard] }]);
+    const r = sit(pass('6', '--from-step', 'p6-7a'));
+    expect(r.status, r.out).toBe(status);
+    expect(result('p6-7c')).toBe('ok');
   });
 });
