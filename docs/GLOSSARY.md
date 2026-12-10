@@ -10,6 +10,8 @@
 
 **ADD (freestyle)**: Additional Degree of Difficulty: a freestyle trick's count of scoring components, which measures its structure rather than how hard it feels to execute. A trick's ADD is stored on its dictionary row; a modifier's ADD is stored in the modifier registry and edited in the modifier editor. Public definition: `/freestyle/glossary#term-add`.
 
+**Adjudication (Emerging Vocabulary)**: The ruling recorded on one Emerging Vocabulary name, with its reason. It records one of six outcomes: another name for a trick already in the Dictionary; a set or term rather than a trick; a community name kept on record; set aside after review; still under investigation, which includes names held on an open doctrine question or waiting for their notation; or published, when a curator turns the name into a new Dictionary trick and the adjudication then points to it.
+
 **AES-256-GCM**: Authenticated encryption algorithm providing both confidentiality and integrity through authentication tags. Used for voting ballot encryption with server-side envelope encryption: member submits vote over HTTPS, server requests a fresh data key from AWS KMS (GenerateDataKey), encrypts the ballot payload using AES-256-GCM, and stores only the ciphertext alongside the encrypted data key. The plaintext data key is never persisted. Admin tallying decrypts ballots using a separate privileged role after polls close.
 
 **age**: A small open-source file-encryption tool that encrypts a file to an SSH public key, so only the holder of the matching private key can open it. Footbag.org uses it for one job, sealing a dev-and-tester's onboarding to the public key they sent. The holder who onboards them, the dev-and-tester, and the CI runner need it (`sudo apt install age` on Ubuntu).
@@ -23,6 +25,8 @@
 **AWS (Amazon Web Services)**: Cloud computing platform providing infrastructure services including S3 storage, CloudFront CDN, Lightsail hosting, SES email, Parameter Store, KMS, and CloudTrail.
 
 **better-sqlite3**: Synchronous Node.js library for SQLite providing a simple, high-performance API. Footbag.org uses better-sqlite3 as its only database dependency; it auto-resets prepared statements after execution, supports typed results, and enforces synchronous-only transactions, which aligns with the platform's constraint that transactions cannot span async operations.
+
+**BOP**: Butterfly, Osis and Paradox Mirage, the three most basic tricks of 3 or more ADD; a string that is Guiltless without them is Genuine. Public definition: `/freestyle/glossary#term-bop`.
 
 **Bug report**: A report of a defect, an error or confusing wording, filed by a developer or tester in the private dev-tester repository and triaged once by the maintainer.
 
@@ -48,6 +52,8 @@
 
 **Controller**: Application layer component handling HTTP requests and responses. Footbag.org controllers receive requests from Express routes, validate inputs, invoke service layer methods, and format responses as JSON or HTML. Controllers contain no business logic; only request/response orchestration.
 
+**Core atom (freestyle)**: One of the twelve foundational tricks the dictionary treats as irreducible; every other trick is read as built from them.
+
 **Correlation ID**: Unique identifier attached to every incoming request and included in all log entries produced while handling that request. Footbag.org uses correlation IDs to trace a single user action across controllers, services, adapters, and background workers in CloudWatch Logs, making debugging significantly faster.
 
 **Cross-Site Scripting (XSS)**: Security vulnerability where malicious scripts are injected into web pages and executed in users' browsers, potentially stealing credentials or performing unauthorized actions. Footbag.org prevents XSS through input sanitization, output encoding, and Handlebars automatic HTML escaping.
@@ -63,6 +69,8 @@
 **Closed namespace**: The rule that from go-live every name under footbag.org is operated by IFPA, with no subzone delegated to a third party. It exists because browsers and mail systems attach credentials and trust by name without regard to who serves the content, so a name IFPA does not control can collect member credentials, receive the archive's access cookies, obtain a certificate under the domain, and send mail that authenticates as the domain. None of that is preventable by agreement with whoever operates the name, which is why the control is the namespace rather than the arrangement.
 
 **Cursor-Based Pagination**: Pagination technique using opaque tokens that encode the last item's sort key (e.g., base64 of {lastCreatedAt, lastId}). More consistent than offset-based pagination when underlying data changes between requests.
+
+**Cutover marker**: A setting stored inside a database that holds live data. Every destructive seeder and loader checks it before writing and refuses when it is set, so a rebuild can never wipe live data. Because it lives in the database, it travels with every copy, snapshot and restore.
 
 **Dead Letter**: Final status for an outbox email entry that has exhausted all retry attempts without successful delivery. Footbag.org moves failed outbox entries to dead-letter status after maximum retries, triggering an alert for admin review so no email is silently lost.
 
@@ -84,6 +92,12 @@
 
 **Docker Compose**: Tool for defining and running multi-container Docker applications using YAML configuration files. Footbag.org developers use docker compose up to start local development environment with web app, workers, and stub services.
 
+**Doctrine (freestyle)**: The rulings in force on freestyle questions of identity, scoring and naming, the rules they establish, and their evidence.
+
+**Doctrine-blocked**: Held back because an open doctrine question decides it. A doctrine-blocked trick cannot reach first-class status, and a doctrine-blocked Emerging Vocabulary name cannot be published until the question is ruled.
+
+**Downtime (freestyle)**: The phase of a trick after the bag's peak, while it falls toward the catch. Public definition: `/freestyle/glossary#term-downtime`.
+
 **Edge Server**: A server in a Content Delivery Network located geographically close to users. CloudFront edge servers cache Footbag.org content in 400+ locations worldwide, reducing latency from 500ms (cross-continental) to under 100ms (local edge).
 
 **Eligibility Snapshot**: Frozen list of voter member IDs captured when election opens, preventing manipulation by retroactively adjusting membership dates or tiers. Only members eligible at snapshot time can vote, even if their status changes during voting period.
@@ -104,9 +118,13 @@
 
 **Family (freestyle)**: A lineage of freestyle tricks that share a conserved terminal, the structure they land into. The family roster is the `freestyle_families` table, edited in the family editor. Public definition: `/freestyle/glossary#term-family`.
 
+**First-class (freestyle)**: The fuller trick-page treatment, with both notation and ADD, given to a trick that is foundational or of publication quality, whose structure is settled, and whose notation, breakdown and ADD agree. Which tricks qualify is a curator's choice, made outside the admin workbench. It never means elite or high ADD.
+
 **footbag-operator**: The directly authenticated AWS IAM user, held only by the project's AWS administrators, and the default identity for every operator run. It is also the name of the workstation profile that holds its key: a profile is a local configuration entry naming which key to sign with, not an identity. Administrators have no named identity as administrators; one who has also been onboarded as a dev-and-tester switches any one command to that identity with `scripts/as-dev-tester.sh --account <name>`. Distinct from `footbag`, the shared Linux account on each host.
 
 **FootbagDevTester**: The one staging-only AWS IAM role every dev-and-tester assumes, and also the name of the workstation profile that assumes it. The role's trust policy makes each session carry the assuming person's own name, so the AWS trail records who acted. It is reached only through `scripts/as-dev-tester.sh --account <name>`, never automatically, and cannot touch production.
+
+**FootbagMoves**: An outside freestyle reference site with its own trick list and notation. Its readings sometimes differ from those used by this site's Dictionary.
 
 **Freeform Hashtag**: User-chosen hashtag without enforced format or validation beyond security checks. Members create organic vocabulary for content discovery, complementing standardized event/club hashtags. Clicking any hashtag shows all content with that tag.
 
@@ -176,6 +194,8 @@
 
 **Node.js:** JavaScript runtime built on Chrome's V8 engine enabling server-side JavaScript execution. Footbag.org uses the exact Node.js LTS (Long Term Support) version pinned in `.nvmrc` as the application runtime for both web server and background workers. Single language (TypeScript/JavaScript) across frontend and backend.
 
+**Observational (freestyle)**: Describes a name or grouping seen in outside sources but not canonical in the dictionary. Observational tricks appear only on the Emerging Vocabulary page, and an observational grouping never changes a trick's family.
+
 **OOM (Out of Memory)**: Condition where a process attempts to allocate more memory than its limit allows. Docker kills a container that exceeds its mem_limit with an OOM error; Footbag.org configures restart policies so killed containers restart automatically and CloudWatch alerts fire when container memory usage approaches 80-90% to provide advance warning.
 
 **Operational notation**: The token-by-token spelling of a freestyle trick, and the source of truth for what it scores. Public definition: `/freestyle/glossary#term-operational-notation`.
@@ -186,9 +206,13 @@
 
 **Parameter Store**: AWS Systems Manager service storing configuration values and secrets with encryption and access control. Footbag.org stores Stripe API keys, Stripe webhook secrets, and other operational credentials in Parameter Store SecureString parameters. JWT signing and ballot encryption keys are managed exclusively in AWS KMS (non-exportable) and are never stored in Parameter Store.
 
+**PassBack (freestyle source)**: An outside freestyle resource with tutorial videos and a passback world-records list, curated here as media galleries. In play, a passback is giving the previous player another turn. Public definition: `/freestyle/glossary#term-passback`.
+
 **Payment Intent**: Stripe object tracking a single payment's lifecycle from creation through confirmation to settlement. Footbag.org creates payment intents for event registrations and membership upgrades, storing intent IDs in the database for reconciliation. All payment state transitions are keyed by Stripe's payment_intent_id to ensure idempotent handling regardless of webhook retry count.
 
 **PCI DSS (Payment Card Industry Data Security Standard)**: Security standards governing credit card data handling. Footbag.org achieves PCI compliance by never touching card data; Stripe Checkout handles collection and processing entirely, card numbers never reach Footbag.org servers.
+
+**Persona guard**: The pre-go-live check that refuses curated-content and freestyle admin writes from a seeded test persona on a developer checkout, so a persona's test edits never reach the committed content files. It recognises a test persona by its member id.
 
 **Pin**: An exact version fixed for a tool, a dependency, a container image or the host's operating-system release, so every machine runs the same thing and nothing changes until a person changes it. Footbag.org keeps its pins in `ops/tool-versions.env`, with `.nvmrc`, `.python-version` and the lockfiles, each carrying a checksum or image digest wherever the artifact is downloaded, so a tampered or repointed download is refused; a version range or floating tag is refused by the conventions gate. Moving a pin, a bump, is a reviewed change made through the pin's owning script, and the System Administrator's patching decision is what moves one.
 
@@ -210,6 +234,10 @@
 
 **Route 53**: AWS DNS service providing domain name management. Footbag.org uses Route 53 for footbag.org DNS records (alias to the CloudFront distribution). There is no Route 53 health check or automatic failover; when the origin is unavailable, CloudFront serves a static maintenance page from S3.
 
+**Ruling (freestyle)**: A decision in force on a freestyle question of identity, scoring or naming.
+
+**Run (freestyle)**: A continuous, unplanned flow of tricks linked one after another, counted in contacts. Public definition: `/freestyle/glossary#term-run`.
+
 **S3 (Simple Storage Service)**: AWS object storage service providing scalable, durable file storage. Footbag.org uses S3 to store uploaded photos (two processed variants per photo), SQLite database backup snapshots uploaded every 5 minutes, and the legacy archive. Application state (members, events, registrations, etc.) is stored in a SQLite database, not in S3.
 
 **S3 Lifecycle Rules**: Automated policies transitioning objects between storage classes or deleting after expiration. Footbag.org uses lifecycle rules to expire noncurrent object versions (30 days on the media buckets, 90 days on the snapshots bucket), to age the snapshot prefixes out at two days for the routine stream, thirty days for hourly and four hundred days for daily, and to abort incomplete multipart uploads, preventing unbounded storage growth.
@@ -220,6 +248,8 @@
 
 **SameSite=Lax**: Cookie attribute instructing browsers to send the cookie on same-site requests and top-level navigations, but not on cross-site subrequests (e.g., image or form loads from other domains). Footbag.org pairs SameSite=Lax with strict HTTP verb discipline and Origin-header pinning on state-changing requests (see the CSRF entry) instead of synchronizer tokens; all session cookies are set with this attribute.
 
+**Scoring bracket**: In execution notation, a bracketed flag marking one scoring component, such as `[DEX]`, `[BOD]`, `[XBD]`, `[DEL]`, `[UNS]`, `[PDX]` or `[XDEX]`. When a trick's execution notation carries them, their count must equal its ADD. `[KICK]` marks a kick ending and never scores.
+
 **Sealed delivery**: The file a dev-and-tester receives when onboarded: their host account's one-time password, their IAM access key, the account's role ARNs and the staging host's pinned keys, sealed with `age` to their own SSH public key. `scripts/onboard-dev-tester.sh` makes it on a `footbag-operator` holder's machine, and `scripts/accept-dev-tester-onboarding.sh` opens it on the newcomer's, which is the same machine when a holder onboards themselves.
 
 **Service Layer**: Business logic layer implementing domain rules and coordinating data operations. Footbag.org services contain all business logic (membership tier validation, event state transitions, payment processing workflows) isolated from controllers (HTTP concerns) and adapters (storage concerns). Services are pure TypeScript functions for easy testing.
@@ -229,6 +259,8 @@
 **Session Manager**: AWS service providing IAM-authenticated shell access to managed instances. The project does not use it. Adopting it for Lightsail would require Systems Manager Hybrid Activations, installing the SSM Agent on each instance, and turning on the advanced-instances tier (approximately $5/month per Lightsail instance for non-EC2 Session Manager access). The added cost and operational surface conflict with the volunteer-maintainability and cost-ceiling principles in DD §1.6 and §9.2. Host shell access uses hardened SSH instead, on separate paths for administrators and dev-and-testers; see DEVOPS_GUIDE.md (private GitHub repo), "Host shell access".
 
 **Set (freestyle)**: The launch action that begins a freestyle trick and positions the bag; also the named launch systems. Public definition: `/freestyle/glossary#term-set`.
+
+**Sidecar (curated media)**: The small data file kept beside each curated clip or gallery in the curated media folder, holding its metadata. Before go-live, the curated-media seeder builds the curated media rows from the sidecars.
 
 **SSH (Secure Shell)**: Standard secure remote shell protocol for host administration. Footbag.org uses hardened SSH on Lightsail for exceptional operational tasks, administrators to the shared `footbag` account with their own keys and dev-and-testers to their own named staging accounts such as troubleshooting, deployment verification, restore work, patching, and manual recovery. Private keys are never shared between people; shell access is controlled through individual accounts, key lifecycle management, and source-IP-restricted port-22 rules.
 
@@ -251,6 +283,8 @@
 **SSE-S3 (Server-Side Encryption with S3-Managed Keys)**: S3's default encryption mode that transparently encrypts all stored objects using AES-256 with keys managed entirely by Amazon. Footbag.org enables SSE-S3 on all S3 buckets; encryption and decryption are automatic and transparent to the application, meeting security requirements for non-regulated data at zero additional cost or configuration.
 
 **Staging**: Three different things share this word. The *environment*, `FOOTBAG_ENV=staging`, is a configuration of the application. The *staging host* is the AWS Lightsail instance `footbag-staging-web`, or the name a restore from snapshot gave it, that runs it. `footbag-staging` is also an *SSH alias*: an entry in each person's own `~/.ssh/config` naming that host's address and port, written by script, which operator scripts connect through. None of these is local development, which is `FOOTBAG_ENV=development` on a contributor's own machine.
+
+**Stall (freestyle)**: Holding the bag still on a contact surface, such as a toe stall or a clipper stall. Older sources, and the `[DEL]` scoring bracket, call it a delay. Public definition: `/freestyle/glossary#term-stall`.
 
 **Standardized Hashtag**: Enforced-format hashtag with uniqueness validation for events (for example `#event_2025_beaver_open`) and clubs (for example `#club_wellington_hack_crew`). Members uploading media can tag with these hashtags for automatic gallery linking; the system validates uniqueness at event or club creation.
 
@@ -276,9 +310,13 @@
 
 **Trick (freestyle)**: A recognized freestyle movement pattern that resolves to a defined outcome, usually a stall or a kick. Each trick is a row in the dictionary table `freestyle_tricks`, edited in the trick editor. Public definition: `/freestyle/glossary#term-trick`.
 
+**Tricks of the Trade**: A freestyle tutorial video series, curated as a media gallery and cited as a tutorial source.
+
 **TypeScript**: Typed superset of JavaScript adding static type checking at compile time. Footbag.org uses TypeScript for all application code (server, worker, optional client enhancement) catching type errors during development instead of production. Compiles to JavaScript for Node.js execution.
 
 **Unicode Normalization (NFC)**: Process converting Unicode text to canonical composed form, eliminating visually identical but byte-different representations. Footbag.org normalizes all user input (hashtags, captions, names) to NFC preventing homograph attacks and ensuring consistent string comparisons.
+
+**Uptime (freestyle)**: The phase of a trick before the bag's peak, while it rises; an uptime set or dexterity happens then. Public definition: `/freestyle/glossary#term-uptime`.
 
 **UUID (Universally Unique Identifier)**: 128-bit identifier formatted as 32 hexadecimal digits in five groups (8-4-4-4-12). Footbag.org uses UUID v4 (random) for entity IDs (member IDs, event IDs, media IDs) eliminating collision risk and preventing ID enumeration attacks. Example: 550e8400-e29b-41d4-a716-446655440000.
 
@@ -289,6 +327,8 @@
 **Webhook**: HTTP callback allowing external services to notify applications of events. Footbag.org receives Stripe webhooks for payment events (payment succeeded, subscription canceled) validated using HMAC SHA-256 signatures. Webhook handlers process each event synchronously and idempotently (deduplicated via the `stripe_events` table), so Stripe retries are safe.
 
 **WAL (Write-Ahead Logging):** SQLite journal mode where changes are written to a separate WAL file before being committed to the main database file, allowing unlimited concurrent readers while a writer is active. Footbag.org enables WAL mode via journal_mode=WAL PRAGMA; SQLite checkpoints automatically to merge WAL changes back into the main database file, and the application checkpoints at graceful shutdown; the backup's copy reads the WAL directly, so it never depends on a checkpoint.
+
+**X-Dex**: An extra dexterity worth +1 ADD, scored wherever a trick's execution notation carries the `[XDEX]` marker on a dex. Its +1 is kept in the modifier registry like any modifier's, and the operator definitions say where it fires. Public definition: `/freestyle/glossary#term-x-dex`.
 
 **Zod**: TypeScript schema validation library providing runtime type checking. Footbag.org uses Zod at controller boundaries to validate all incoming request data (required fields, types, formats, lengths) before reaching business logic.
 
