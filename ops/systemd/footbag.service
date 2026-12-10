@@ -127,7 +127,10 @@ ExecReload=/usr/bin/docker compose \
 # directive on this Type=oneshot unit would never fire on one, and the unit
 # carries no Restart= or RestartSec=. This unit only owns start/stop of the
 # stack.
-TimeoutStartSec=120s
+# The start waits for the image container's healthcheck, then the web
+# container's, so this outlasts both verdicts: a start still inside them is
+# slow, not failed.
+TimeoutStartSec=360s
 # The stop limit bounds the whole stop phase, the post-stop take-down and the
 # final backup included. On a small host whose CPU burst allowance is spent, a
 # 60-second limit killed the take-down after a failed start with the containers

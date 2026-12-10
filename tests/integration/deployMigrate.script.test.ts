@@ -839,7 +839,7 @@ describe('the operator-facing script', () => {
     const inherited = { ...process.env };
     delete inherited.DEPLOY_TARGET;
     const res = spawnSync('setsid', ['bash', script, ...args], {
-      env: { ...inherited, ...extraEnv },
+      env: { ...inherited, FOOTBAG_CPU_CHECK_CMD: 'true', ...extraEnv },
       encoding: 'utf8',
       input: '',
       ...SPAWN_GUARD,
@@ -902,6 +902,40 @@ describe('the operator-facing script', () => {
     expect(reports).toHaveLength(1);
     expect(res.stderr).toContain('==== Closing report: deploy-migrate.sh ====');
     expect(res.stderr).toMatch(/Warnings \(1\):\n  - deploy-code\.sh: stand-in code deploy warning/);
+  });
+
+  // Defect caught: a migration stopping the site on a host with no CPU left to
+  // start it again; a reading nobody could take refusing the migration or
+  // passing as enough; or no way through for a site already down.
+  it.each([
+    ['staging', 4, [], false], ['production', 4, [], false],
+    ['staging', 4, ['--despite-low-cpu'], true], ['staging', 0, [], true], ['staging', 1, [], true],
+  ] as [string, number, string[], boolean][])('on %s, a CPU check exiting %d with %j reaches the code deploy: %s', (target, verdict, flags, deploys) => {
+    const { root, script, stdinLog } = stagedHandoff(0);
+    writeFileSync(join(root, 'scripts', 'lib', 'production-release-gate.sh'), 'production_release_gate_deploy() { return 0; }\n');
+    writeFileSync(join(root, 'database', 'migrations', '0001_ordinary.sql'), 'ALTER TABLE payments ADD COLUMN x TEXT;\n');
+    const asked = join(root, 'asked.log');
+    const check = join(root, 'cpu-check.sh');
+    writeFileSync(check, `#!/usr/bin/env bash\nprintf '%s|' "$*" > ${JSON.stringify(asked)}; cat >> ${JSON.stringify(asked)}\necho "ERROR: burst reading" >&2\nexit ${verdict}\n`, { mode: 0o755 });
+    const yes = target === 'staging' ? ['--yes'] : [];
+    const res = spawnSync('setsid', ['bash', script, '--target', target, '--migration', '0001_ordinary.sql', ...yes, ...flags], {
+      env: (() => { const e: NodeJS.ProcessEnv = { ...process.env, FOOTBAG_CPU_CHECK_CMD: check }; delete e.DEPLOY_TARGET; return e; })(),
+      encoding: 'utf8', input: 'fixture-password\n', ...SPAWN_GUARD,
+    });
+    const password = existsSync(stdinLog) ? readFileSync(stdinLog, 'utf8') : '';
+    const read = readFileSync(asked, 'utf8');
+    rmSync(root, { recursive: true, force: true });
+    // Asked of this migration's own host, and never handed the password.
+    expect(read).toBe(`--target ${target} --burst-only --min-burst 20|`);
+    expect(res.stderr).toContain('ERROR: burst reading');
+    expect(res.status, res.stderr).toBe(deploys ? 0 : 1);
+    expect(password).toBe(deploys ? 'fixture-password\n' : '');
+    const report = res.stderr.slice(res.stderr.indexOf('==== Closing report'));
+    const listed = !deploys ? /Errors \(\d+\):\n {2}- .*--despite-low-cpu/
+      : verdict === 4 ? /Warnings \(2\):\n(?: {2}- .*\n)* {2}- .*CPU allowance/
+        : verdict === 0 ? /Proven:\n(?: {2}- .*\n)* {2}- .*CPU allowance/ : /Not proven:\n(?: {2}- .*\n)* {2}- .*CPU allowance/;
+    expect(report).toMatch(listed);
+    if (!deploys) expect(res.stdout).not.toContain('ALTER TABLE');
   });
 
   // Defect caught: a skip left exported in the operator's shell reaching the

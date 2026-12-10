@@ -6,7 +6,7 @@
 # Invoked via:
 #   { printf '%s\n' "$SUDO_PASS"; cat scripts/lib/closing-report-remote.sh \
 #       scripts/lib/stack-readiness-remote.sh scripts/internal/restart-host-remote.sh; } \
-#     | ssh REMOTE 'sudo -k -S -p "" timeout 360 bash'
+#     | ssh REMOTE 'sudo -k -S -p "" timeout 540 bash'
 #
 # It reports its problems with crr_error and ends with crr_finish, so the
 # wrapper lists them in its own closing report. A restart that does not come

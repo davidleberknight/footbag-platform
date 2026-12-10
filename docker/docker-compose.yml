@@ -198,7 +198,10 @@ services:
       test: ["CMD", "wget", "-qO-", "http://localhost:3000/health/live"]
       interval: 10s
       timeout: 5s
-      start_period: 15s
+      # Long, because a host short of CPU starts slowly and one judged
+      # unhealthy takes the whole stack down. A start that is quicker is
+      # healthy at its first passing check.
+      start_period: 120s
       retries: 3
 
   # ── Image processing worker ───────────────────────────────────────────────
@@ -232,7 +235,8 @@ services:
       test: ["CMD", "wget", "-qO-", "http://localhost:4000/health"]
       interval: 10s
       timeout: 5s
-      start_period: 15s
+      # Long for the web container's reason: web waits on this one.
+      start_period: 60s
       retries: 3
 
   # ── Background worker ─────────────────────────────────────────────────────

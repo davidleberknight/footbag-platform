@@ -170,8 +170,12 @@ MODIFIERS
   --target staging|production  The environment to deploy to (default: staging).
                                Read by deploy_to_aws.sh; a DEPLOY_TARGET already
                                set in the shell is refused.
+  --despite-low-cpu            Deploy to a host whose CPU allowance is nearly
+                               spent, which is refused otherwise because the
+                               site may not start again. For a site already
+                               down. Read by deploy_to_aws.sh.
   -n, --dry-run                Print planned actions; run nothing.
-  -h, --help                   Show this message.
+  -h, --help                  Show this message.
 
 Combinations work: `-rmW` = reuse local DB, sync media, additive (no S3 wipe).
 
@@ -358,7 +362,12 @@ if [[ "$FINAL_MEMBER_LOAD" == "yes" ]]; then
   source "${SCRIPT_DIR}/lib/release-candidate.sh"
   rc_tag="$(rc_logged_tag "$rc_root" "${rc_root}/footbag_private_repo/cutover/CUTOVER_LOG.md" --merged)" \
     || cr_die "no certified release could be found: the cutover log must name a tag of this history beside its full SHA. Nothing was built or deployed."
-  rc_code=(src scripts database terraform docker ops package.json package-lock.json)
+  # The load also runs the loaders kept among the data, so their code counts
+  # while the data beside them does not. freestyle/inputs holds curated content,
+  # some of it in .ts files, and is data.
+  rc_code=(src scripts database terraform docker ops package.json package-lock.json
+    'legacy_data/*.py' 'legacy_data/*.sh' legacy_data/requirements.txt
+    'freestyle/*.py' 'freestyle/*.sh' 'freestyle/*.ts' ':(exclude)freestyle/inputs')
   # A new file git does not track yet ships too, and no diff lists it.
   rc_changed="$(git -C "$rc_root" diff --name-only "refs/tags/${rc_tag}" -- "${rc_code[@]}" \
       && git -C "$rc_root" ls-files --others --exclude-standard -- "${rc_code[@]}")" \

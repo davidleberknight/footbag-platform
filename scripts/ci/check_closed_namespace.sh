@@ -61,8 +61,10 @@ tf_files="$(find terraform -type f \( -name '*.tf' -o -name '*.tf.json' \) 2>/de
 
 # And nothing declaring infrastructure outside that tree. There is none today,
 # and a gate that only looks where the files currently are stops being a gate the
-# day somebody puts one somewhere else.
-stray="$(find . -path ./node_modules -prune -o -path ./terraform -prune -o -type f \( -name '*.tf' -o -name '*.tf.json' \) -print | sort)"
+# day somebody puts one somewhere else. A linked worktree under
+# .claude/worktrees is another checkout of this repository, never committed from
+# here, and its own run of this gate judges its files.
+stray="$(find . -path ./node_modules -prune -o -path ./terraform -prune -o -path ./.claude/worktrees -prune -o -type f \( -name '*.tf' -o -name '*.tf.json' \) -print | sort)"
 if [ -n "$stray" ]; then
   violations="${violations}terraform files outside terraform/, which this gate does not scan:"$'\n'
   violations="${violations}$(printf '%s\n' "$stray" | sed 's/^/  /')"$'\n'

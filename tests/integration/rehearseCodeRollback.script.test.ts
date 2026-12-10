@@ -89,6 +89,11 @@ beforeEach(() => {
   executable(join(bin, 'terraform'), [
     'for a in "$@"; do case "$a" in -chdir=*) touch "${a#-chdir=}/initialized" ;; esac; done',
   ]);
+  // The host's CPU allowance: enough, unless HEALTH_EXIT says otherwise.
+  executable(join(bin, 'health'), [
+    `echo "$*" >> ${JSON.stringify(join(dir, 'health.log'))}`,
+    'exit "${HEALTH_EXIT:-0}"',
+  ]);
   writeFileSync(join(dir, 'pin'), '[203.0.113.30]:22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKE\n', { mode: 0o644 });
 });
 
@@ -106,6 +111,7 @@ function env(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
     FOOTBAG_HOST_SSH_BIN: join(bin, 'ssh'),
     REHEARSE_ROLLBACK_REPO: repo,
     REHEARSE_ROLLBACK_TF_BIN: join(bin, 'terraform'),
+    REHEARSE_ROLLBACK_HEALTH_BIN: join(bin, 'health'),
     ...extra,
   };
 }
@@ -133,6 +139,21 @@ describe.skipIf(!HAS_PTY_DRIVER)('a full rehearsal', () => {
     expect(readFileSync(record, 'utf-8')).toContain(`commit=${original} `);
     expect(git('worktree', 'list').split('\n')).toHaveLength(1);
     expect(readdirSync(tmp)).toEqual([]);
+  });
+
+  // Defect caught: two deploys started on a host with no CPU left to bring the
+  // site back up, leaving staging down. An allowance that cannot be read is no
+  // better than a spent one.
+  it('deploys nothing to a host short of CPU, or whose CPU allowance it cannot read', () => {
+    commit('src/app.ts', 'one\n');
+    hostRuns(commit('src/app.ts', 'two\n'));
+    for (const code of ['4', '1']) {
+      const r = rehearse('APPLY', { HEALTH_EXIT: code });
+      expect(r.status, r.out).toBe(1);
+      expect(r.out).toMatch(/nothing was deployed/);
+      expect(made()).toEqual([]);
+    }
+    expect(readFileSync(join(dir, 'health.log'), 'utf-8')).toContain('--target staging --burst-only --min-burst 50');
   });
 
   // Defect caught: code put on a database or host it was not written for,

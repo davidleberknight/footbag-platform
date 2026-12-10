@@ -18,8 +18,8 @@
 # A container that has exited or died, or that its healthcheck has judged
 # unhealthy, is a verdict at once: waiting longer cannot change it. Anything
 # still settling is waited on up to one bound. The bound outlasts the slowest
-# healthcheck's own verdict (the worker's: a 15 s start period and three checks
-# 30 s apart, each allowed 5 s, about 120 s) by half again, so a crash-looping
+# healthcheck's own verdict (the web container's: a 120 s start period and three
+# checks 10 s apart, each allowed 5 s, 165 s) by half again, so a crash-looping
 # container is judged by its healthcheck before the wait gives up. Reaching the
 # bound is undecided, not a container's failure, and the caller says so.
 #
@@ -35,7 +35,7 @@
 # overridable for the tests. The stop's own bound allows each container its
 # 30-second grace period and the daemon time to answer.
 
-READINESS_BOUND_SECS="${READINESS_BOUND_SECS:-180}"
+READINESS_BOUND_SECS="${READINESS_BOUND_SECS:-270}"
 READINESS_POLL_SECS="${READINESS_POLL_SECS:-2}"
 READINESS_PROBE_SECS="${READINESS_PROBE_SECS:-10}"
 READINESS_STOP_SECS="${READINESS_STOP_SECS:-60}"

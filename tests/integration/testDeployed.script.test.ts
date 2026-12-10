@@ -10,7 +10,7 @@
  */
 import { describe, it, expect, afterAll } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { writeFileSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { createScratchDir, removeScratch } from '../fixtures/scratchDir';
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
@@ -30,7 +30,7 @@ writeFileSync(
 function run(args: string[]): { status: number | null; stderr: string } {
   const res = spawnSync('bash', [SCRIPT, ...args], {
     encoding: 'utf8',
-    env: { ...process.env, DEPLOYED_BASE_URL: 'https://staging.example.test', FOOTBAG_PLAYWRIGHT_BIN: STUB },
+    env: { ...process.env, DEPLOYED_BASE_URL: 'https://staging.example.test', FOOTBAG_PLAYWRIGHT_BIN: STUB, FOOTBAG_CURL_BIN: 'true' },
     ...SPAWN_GUARD,
   });
   return { status: res.status, stderr: res.stderr ?? '' };
@@ -67,6 +67,43 @@ describe('test-deployed.sh', () => {
       expect(call).toContain('base=https://staging.example.test');
       expect(res.stderr).toContain('TEST SEAM');
     }
+  });
+
+  // Defect caught: the check run on a host just rebuilt, whose CPU allowance is
+  // spent, failing on a page's time limit for a site that is only slow for a
+  // few minutes.
+  it('waits for a slow site to answer quickly before the browser check, and for no other answer', () => {
+    const seen = path.join(dir, 'curl-calls');
+    const curl = path.join(dir, 'curl');
+    const withCurl = (body: string): { status: number | null; stderr: string; reads: number; ran: boolean } => {
+      rmSync(seen, { force: true });
+      rmSync(RECORD, { force: true });
+      writeFileSync(curl, `#!/usr/bin/env bash\necho x >> ${JSON.stringify(seen)}\nn="$(wc -l < ${JSON.stringify(seen)})"\n${body}\n`, { mode: 0o755 });
+      const res = spawnSync('bash', [SCRIPT, '--target', 'staging'], {
+        encoding: 'utf8',
+        env: {
+          ...process.env, DEPLOYED_BASE_URL: 'https://staging.example.test', FOOTBAG_PLAYWRIGHT_BIN: STUB,
+          FOOTBAG_CURL_BIN: curl, TEST_DEPLOYED_POLL_SECS: '0',
+        },
+        ...SPAWN_GUARD,
+      });
+      return {
+        status: res.status, stderr: res.stderr ?? '',
+        reads: readFileSync(seen, 'utf8').trim().split('\n').length, ran: existsSync(RECORD),
+      };
+    };
+    // Two reads time out, a third is slow to fail the run of quick ones, then
+    // three quick ones in a row let the browser check start.
+    const slow = withCurl('[ "$n" = 1 ] && exit 28; [ "$n" = 2 ] && exit 0; [ "$n" = 3 ] && exit 28; exit 0');
+    expect(slow).toMatchObject({ status: 0, reads: 6, ran: true });
+    // A site already quick is read three times and no more.
+    expect(withCurl('exit 0')).toMatchObject({ status: 0, reads: 3, ran: true });
+    // A site that refuses the connection is not slow: the browser check says so at once.
+    expect(withCurl('exit 7')).toMatchObject({ status: 0, reads: 1, ran: true });
+    // One that never quickens is waited on for a bounded time, then checked anyway.
+    const never = withCurl('exit 28');
+    expect(never).toMatchObject({ status: 0, reads: 30, ran: true });
+    expect(never.stderr).toContain('still slow');
   });
 
   // Defect caught: the check against a deployed environment signs in through the

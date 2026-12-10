@@ -15,7 +15,8 @@
 # one nobody exercises.
 #
 # What it does, in order:
-#   1. Refuses without a migration file, and refuses a file it cannot read.
+#   1. Refuses without a migration file, refuses a file it cannot read, and
+#      refuses a host too short of CPU to start the site again.
 #   2. Shows the operator the migration and requires them to confirm it.
 #   3. Hands the file to the shared deploy, which promotes the code.
 #   4. Stops the service, copies the database, applies the migration and its
@@ -115,6 +116,9 @@ the password, not the person.
                       never rehearsed on staging against a copy of production,
                       which the host otherwise refuses. The reason is shown at
                       the confirmation and named in the closing report.
+  --despite-low-cpu   Migrate a host whose CPU allowance is nearly spent, which
+                      is refused otherwise because the site may not start
+                      again. For a site already down.
   -h, --help          This message.
 
 Every environment variable behaves exactly as in scripts/deploy-code.sh, which
@@ -128,6 +132,7 @@ ASSUME_YES="no"
 TARGET=""
 # Set only from the flag: one inherited from the shell cannot skip the check.
 SKIP_REHEARSAL_REASON=""
+DESPITE_LOW_CPU=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -138,6 +143,7 @@ while [[ $# -gt 0 ]]; do
       ;;
     --migration) MIGRATION_FILE="${2:-}"; shift 2 || { cr_error "--migration requires an argument"; exit 2; } ;;
     --yes)       ASSUME_YES="yes"; shift ;;
+    --despite-low-cpu) DESPITE_LOW_CPU=1; shift ;;
     -h|--help)   usage 0 ;;
     # Refused here rather than handed on: the code deploy this reuses takes no
     # options of its own, so an unknown one would be refused there, after the
@@ -271,6 +277,36 @@ if [[ "$DEPLOY_TARGET" == "footbag-production" ]]; then
   source "${SCRIPT_DIR}/lib/production-release-gate.sh"
   production_release_gate_deploy "$(cd "${SCRIPT_DIR}/.." && pwd)" || exit 1
 fi
+
+# A migrating deploy stops the site and starts it again, and a host with its CPU
+# burst allowance spent may not be able to start it. Read before the operator is
+# asked to confirm anything. A reading that cannot be taken is not a refusal,
+# and stdin is closed to the check so it can never consume the password.
+#
+# Test seam (CI only; operators never set this): FOOTBAG_CPU_CHECK_CMD replaces
+# the check, and the run says so.
+cpu_check=(bash "${SCRIPT_DIR}/check-env-health.sh")
+if [[ -n "${FOOTBAG_CPU_CHECK_CMD:-}" ]]; then
+  echo "== NOTE: the CPU check is a stand-in for this run (${FOOTBAG_CPU_CHECK_CMD}); it proves nothing about the host." >&2
+  cpu_check=("$FOOTBAG_CPU_CHECK_CMD")
+fi
+echo "== Checking the ${TARGET} host has CPU left to restart the site" >&2
+# Its problems go to a report of its own, since a low reading is this run's to
+# judge below; its own lines still say what it read.
+cpu_dir="$(mktemp -d)"
+cr_cleanup rm -rf -- "$cpu_dir"
+: > "${cpu_dir}/report"
+cpu_rc=0
+FOOTBAG_CR_REPORT_TO="${cpu_dir}/report" "${cpu_check[@]}" --target "$TARGET" --burst-only --min-burst 20 \
+  < /dev/null > "${cpu_dir}/said" 2>&1 || cpu_rc=$?
+grep -v -e '^---FOOTBAG-PROBLEM--- ' \
+  -e '; listed in the closing report of the run that started it ====$' "${cpu_dir}/said" >&2 || [[ $? == 1 ]]
+case "${cpu_rc}:${DESPITE_LOW_CPU}" in
+  0:*) cr_proved "the ${TARGET} host has the CPU allowance a restart needs" ;;
+  4:0) die "the ${TARGET} host has too little CPU allowance left to be sure of starting the site again, so nothing was deployed and nothing was migrated. Let it recover and run this again. If the site is already down and cannot wait, add --despite-low-cpu." ;;
+  4:*) cr_warn "the ${TARGET} host has too little CPU allowance left to be sure of starting the site again" ;;
+  *) cr_unproved "the ${TARGET} host's CPU allowance: the check did not finish (exit ${cpu_rc}; its lines above say why)" ;;
+esac
 
 # Shown rather than summarised. This is the one deploy step that can destroy
 # data no rebuild can recreate, and an operator who has not read the statements

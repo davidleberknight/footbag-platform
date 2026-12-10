@@ -97,8 +97,10 @@ if [[ -n "${MIGRATION_SQL:-}" ]]; then
 fi
 TARGET="staging"
 PASSTHROUGH_ARGS=()
+DESPITE_LOW_CPU=0   # --despite-low-cpu: read here, never passed on.
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --despite-low-cpu) DESPITE_LOW_CPU=1; shift ;;
     --target)
       TARGET="${2:-}"
       shift 2 || { cr_error "--target requires an argument"; exit 2; }
@@ -594,6 +596,39 @@ case "$_addr_rc" in
     exit 1
     ;;
   *) cr_unproved "whether this machine's address is on the ${_addr_target} SSH allow-list: the check did not finish (exit ${_addr_rc}; its lines above say why)" ;;
+esac
+
+# The host's CPU allowance, before any step.
+# A deploy stops the site and starts it again, and a host with its burst
+# allowance spent may not be able to start it: the deploy then takes the site
+# down. The level is the one the burst-capacity alarm fires at. As with the
+# address above, a check that cannot finish is not a refusal, and stdin is
+# closed to it so it can never consume the credential pipe.
+#
+# Test seam (CI only; operators never set this): FOOTBAG_CPU_CHECK_CMD replaces
+# the check, and the run says so.
+_cpu_check=(bash "${SCRIPT_DIR}/scripts/check-env-health.sh")
+if [[ -n "${FOOTBAG_CPU_CHECK_CMD:-}" ]]; then
+  echo "== NOTE: the CPU check is a stand-in for this run (${FOOTBAG_CPU_CHECK_CMD}); it proves nothing about the host." >&2
+  _cpu_check=("$FOOTBAG_CPU_CHECK_CMD")
+fi
+echo "== Preflight: checking the ${TARGET} host has CPU left to restart the site" >&2
+_cpu_report="$(mktemp)"
+_cpu_said="$(mktemp)"
+_cpu_rc=0
+FOOTBAG_CR_REPORT_TO="$_cpu_report" "${_cpu_check[@]}" --target "$TARGET" --burst-only --min-burst 20 \
+  < /dev/null > "$_cpu_said" 2>&1 || _cpu_rc=$?
+grep -v -e '^---FOOTBAG-PROBLEM--- ' \
+  -e '; listed in the closing report of the run that started it ====$' "$_cpu_said" >&2 || [[ $? == 1 ]]
+rm -f -- "$_cpu_report" "$_cpu_said"
+case "${_cpu_rc}:${DESPITE_LOW_CPU}${DRY_RUN_ASKED}" in
+  0:*) cr_proved "the ${TARGET} host has the CPU allowance a restart needs" ;;
+  4:00)
+    cr_error "the ${TARGET} host has too little CPU allowance left to be sure of starting the site again, so nothing was deployed. Let it recover and run this again. If the site is already down and cannot wait, add --despite-low-cpu."
+    exit 1
+    ;;
+  4:*) cr_warn "the ${TARGET} host has too little CPU allowance left to be sure of starting the site again" ;;
+  *) cr_unproved "the ${TARGET} host's CPU allowance: the check did not finish (exit ${_cpu_rc}; its lines above say why)" ;;
 esac
 
 # Workstation disk-space preflight: docker save tarballs + sqlite rebuild

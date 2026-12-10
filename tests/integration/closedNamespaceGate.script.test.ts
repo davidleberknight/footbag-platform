@@ -358,6 +358,17 @@ resource "aws_route53_record" "bridge" {
     expect(r.stderr).toMatch(/outside terraform\//);
   });
 
+  // Defect caught: a second checkout of the repository blocking every commit
+  // here; or the exemption widened past it, so a stray file beside it passes.
+  it('leaves a linked worktree to its own run, and nothing else under that folder', () => {
+    const own = { 'terraform/production/main.tf': APEX_NS };
+    expect(inFixtureRepoFiles({ ...own, '.claude/worktrees/copy/terraform/production/main.tf': APEX_NS }).exitCode).toBe(0);
+    const beside = inFixtureRepoFiles({ ...own, '.claude/dns.tf': APEX_NS, 'infra/.claude/worktrees/copy/dns.tf': APEX_NS });
+    expect(beside.exitCode).not.toBe(0);
+    expect(beside.stderr).toContain('./.claude/dns.tf');
+    expect(beside.stderr).toContain('./infra/.claude/worktrees/copy/dns.tf');
+  });
+
   // One unmatched brace inside a quoted value kept the block open forever, so
   // the record was never emitted and never judged. The global count could not
   // see one record go missing, and the pass line read as evidence.

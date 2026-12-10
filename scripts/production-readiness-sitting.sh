@@ -6,9 +6,10 @@
 # pass 2 (after the nameserver move, the go-live window rehearsed), pass 3 (the
 # final pass on the frozen commit) and the cutover itself are production's
 # alone. The cutover is pass 4 (the final load, to the go decision, with the
-# legacy site still up), pass 5 (the notice window, from the record switch) and
-# pass 6 (launch and the 48-hour close): three passes, so no one command carries
-# on into the notice or the launch.
+# legacy site still up), pass 5 (the go and the notice window, up to the
+# opening) and pass 6 (the opening and the 48-hour close): three passes, so no
+# one command carries on into the notice or the opening. Pass 5 also fills in
+# the cutover log's mail and alarm results, which the opening refuses without.
 #
 # WHY THIS EXISTS.
 #
@@ -250,7 +251,7 @@ SECTION="$(section_of "$PASS")"
 #                           so a read waits and is then judged by that proof
 #   exit=<codes>            (read) the step's own exits that count as done
 # Placeholders, each checked against a strict pattern before use:
-#   {SNAPSHOT}, {SNAPSHOT>id}  the newest routine backup key (newer than <id>)
+#   {SNAPSHOT}                 the newest routine backup key
 #   {SINCE<id>}                the UTC time step <id> started
 #   {RUNS_FILE<id>}            a file of the runs since step <id> started, one
 #                              per line: "<start> <finish> <step>"
@@ -440,8 +441,6 @@ PRODUCTION_STEPS=(
   # proved on a disposable member the proof creates and deletes.
   'p08h|once|tty|log|scripts/rehearse-bulk-send.sh --target production --scenario success --count 50 --raw-probe'
   'p08i|once|cred|log|scripts/verify-prod-email.sh --profile footbag-production-runtime --read-profile footbag-operator --suppression-proof'
-  'p08g|read|tty|stdout=currently reads: false$|scripts/production-live-marker.sh --status --profile footbag-operator'
-  'p09|once|cred|log|scripts/restore-db.sh --target production --snapshot {SNAPSHOT>p04a}|scripts/restore-db.sh --target production --resume-erasure-replay'
   'p10a|read+act|tty|-|scripts/host-diagnostics.sh --target production onboarding --since {SINCE<p04a}||First admin. In a browser on preview.footbag.org, register the person who will be the first admin at /register as an ordinary member, verify their email, and finish the sign-up wizard: the claim page sends anyone mid-wizard back to it. This step then reads that a member registered since the rebuild at p04a is verified and through the wizard. Next, p10b mints a one-time admin claim token and prints it here; paste it at /admin/bootstrap-claim rather than typing it, since five wrong tries lock the claim for an hour.'
   'p10b|once|tty|log|scripts/admin-bootstrap-token.sh --target production --profile footbag-operator provision'
   'p10c|read|tty|stdout=^ABSENT:|scripts/admin-bootstrap-token.sh --target production --profile footbag-operator status --wait-minutes 30'
@@ -457,8 +456,9 @@ PRODUCTION_STEPS=(
   'p13d1|idem|tty|rerun|scripts/set-terraform-gate.sh --target production --gate enable_burst_alarm --state on'
   # The weekly restore test, proved on staging at s02g and s02h: installed
   # beside the backup timer, which a host bootstrapped before it never gained.
-  # Its alarm's gate, p13d3, follows p13l: armed at once, it is deferred for
-  # want of the test's age metric, which takes up to a quarter of an hour.
+  # Its alarm's gate, p13d3, waits until later in the list: armed at once, it
+  # is deferred for want of the test's age metric, which takes up to a quarter
+  # of an hour.
   'p13d2|idem|cred|rerun|scripts/install-backup-timer.sh --target production'
   'p13f3|read+mail|tty|-|scripts/host-diagnostics.sh --target production active-alarms'
   'p13g|idem|tty|rerun|scripts/set-terraform-gate.sh --target production --gate enable_host_key_alarm --state on'
@@ -466,27 +466,20 @@ PRODUCTION_STEPS=(
   'p13i|read|tty|-|scripts/send-test-alarm.sh --target production --status --expect OK --wait-minutes 30 --alarm footbag-production-jobs-missed-run --alarm footbag-production-captcha-unavailable'
   'p13j|idem|tty|rerun|scripts/apply-account-baseline.sh --enable-guardduty'
   'p13k|once+mail|tty|log|scripts/prove-audit-alarms.sh'
-  'p13l|once|tty|log|scripts/rehearse-planned-maintenance.sh --target production'
   'p13d3|idem|tty|defer=3|scripts/set-terraform-gate.sh --target production --gate enable_restore_test_alarm --state on'
-  'p13m|idem|tty|rerun|scripts/set-terraform-gate.sh --target production --gate enable_cutover_login_alarm --state on'
   'p14a|once+mail|tty|log|scripts/host-break-glass.sh --drill --target production'
   'p14a1|read+mail|tty|-|scripts/host-diagnostics.sh --target production alarm-events --since {SINCE<p14a} --alarm footbag-production-break-glass-host-access'
   'p14b|read+mail|tty|-|scripts/list-host-access-mints.sh --since {SINCE<p14a}'
-  'p17b|read|tty|-|legacy_data/legacy_mirror/verify_mirror.sh'
-  'p15b|read|tty|-|scripts/publish-archive.sh --target production --dry-run'
-  'p15c|once|tty|log|scripts/publish-archive.sh --target production'
+  # The production archive is final and published, so it is not published or
+  # copied again: one pull check and the replication rule are left.
   'p15c1|read|tty|-|scripts/rehearse-archive-edit.sh --target production --pull-check-only'
   'p16a|idem|tty|rerun|scripts/set-terraform-gate.sh --target production --gate enable_legacy_mirror_backup --state on'
-  'p16b|read|tty|-|scripts/backup-legacy-mirror.sh --target production --dry-run'
-  'p16c|once|tty|log|scripts/backup-legacy-mirror.sh --target production'
-  # The zero-logins alarm, armed at p13m, fires after two hours with no sign-in;
-  # the steps since ran inside them. The gate is turned on again first, because
-  # a stop since p13m turned it off; still on, this changes nothing.
-  'p13m1|idem|tty|rerun|scripts/set-terraform-gate.sh --target production --gate enable_cutover_login_alarm --state on'
+  # The zero-logins alarm fires after two hours with no sign-in, so nothing
+  # signs in between arming it and the read that it fired.
+  'p13m|idem|tty|rerun|scripts/set-terraform-gate.sh --target production --gate enable_cutover_login_alarm --state on'
   'p13n|read|tty|-|scripts/send-test-alarm.sh --target production --status --expect ALARM --wait-minutes 240 --alarm footbag-production-cutover-zero-logins'
   'p13o|idem|tty|rerun|scripts/set-terraform-gate.sh --target production --gate enable_cutover_login_alarm --state off'
   'p13q|read+act|tty|-|scripts/send-test-alarm.sh --target production --status --metric LoginSuccessCount --wait-minutes 10||Login count check. Sign out of production, then sign in again at /login with your own password: only the /login form counts as a sign-in, so the session the email-verification link opened does not. This step then reads that CloudWatch counted the sign-in, which proves the login filter the zero-logins alarm rests on matches a real sign-in.'
-  'p15d|read|tty|after=p15c+60|scripts/verify-archive-edge.sh --target production --profile footbag-operator --check-logs'
   'p18b|read|tty|stdout=^    key:      set \(|scripts/provision-url-screening-key.sh --target staging status'
   'p18c|read|tty|stdout=^    key:      set \(|scripts/provision-url-screening-key.sh --target production status'
   # The two protections armed through their switch and read back, once the
@@ -500,15 +493,15 @@ PRODUCTION_STEPS=(
   'p19a|ask|-|log|Stripe live settings. In the Stripe Dashboard with Test mode off, is every setting in the runbook'"'"'s Stripe live dashboard settings step applied and read back?'
   'p21a|read|tty|-|scripts/create-stripe-endpoint.sh --target production --mode test --verify|scripts/create-stripe-endpoint.sh --target production --mode test --verify --repair'
   'p21b|read|tty|-|scripts/verify-production-release.sh'
-  'p21c|once|tty|log|deploy_to_aws.sh --target production'
-  'p21c0|read|tty|-|npm run test:deployed -- --target production'
   # Before the test key goes in, the key production holds reads as a
   # placeholder or a test key (bring-up status names each key placeholder,
   # test, live or unknown, so [pt] admits exactly the first two); a live one is
   # taken off first, with payments dark.
   'p21c1|read|cred|stdout=^ 3\. Payments +N-A +payments dark .*SSM key: [pt][a-z]*,|scripts/bringup-status.sh --target production --profile footbag-operator|scripts/activate-payments.sh --target production --profile footbag-operator --deactivate'
   'p21d|once|cred|log|scripts/activate-payments.sh --target production --profile footbag-operator'
+  # Arming deploys, so the pages are read after it.
   'p21e|once|tty|log|scripts/arming.sh --target production --switch payments --state armed --profile footbag-operator'
+  'p21c0|read|tty|-|npm run test:deployed -- --target production'
   # Each Stripe test-mode act is read from the platform's own rows and from
   # Stripe with the key Parameter Store holds, over everything since payments
   # were armed at p21e, so a re-run reads the act already made.
@@ -523,12 +516,9 @@ PRODUCTION_STEPS=(
   'p21n|read+act|tty|-|scripts/verify-payment-flows.sh --target production --profile footbag-operator --flow dispute --since {SINCE<p21e}||Stripe test mode, dispute. Pay with the dispute test card 4000 0000 0000 0259, then close the dispute in the Dashboard. This step then reads that each stage raised an audit entry and a work-queue item carrying the Stripe ids and amounts, and that the payment still reads succeeded.'
   # Paid event registration inside the same test-key window.
   'p93a|read+act|tty|-|scripts/verify-payment-flows.sh --target production --profile footbag-operator --flow registration --since {SINCE<p21e}||Stripe test mode, paid event registration. As a Tier 2 or Tier 3 member, create an event with a competitor registration fee and have an administrator approve it. Then, as another member, register for it and pay with 4242 4242 4242 4242. This step then reads that the registration was made before its payment settled and is confirmed with that payment, booked as an event registration, and that the member gained no tier.'
-  'p93b|read+act|tty|-|scripts/verify-payment-flows.sh --target production --profile footbag-operator --flow registration-withdrawn --since {SINCE<p21e}||Paid registration, expiry and withdrawal. Start a second paid registration and leave its checkout at the cancel page. Then withdraw the confirmed one from p93a. This step then reads that the withdrawal is recorded and the registration is out of the participant count; p93b2 reads later that the abandoned one was canceled when its checkout session expired.'
-  'p21s1|read+act|tty|-|scripts/verify-payment-flows.sh --target production --profile footbag-operator --flow key-revoked --since {SINCE<p21e}||Key rotation (1 of 2). Roll the restricted test key (rk_test_) in the Dashboard, so the key the platform holds is revoked. This step then reads that Stripe refuses the key Parameter Store holds. Next, p21t installs the fresh key; paste it at its prompt.'
-  'p21t|once|tty|log|scripts/activate-payments.sh --target production --profile footbag-operator --rotate-api-key'
-  'p21u|read+act|tty|-|scripts/verify-payment-flows.sh --target production --profile footbag-operator --flow key-reload --since {SINCE<p21t}||Key rotation (2 of 2). The platform reloads a test key from Parameter Store within a minute. Wait a minute without restarting or deploying anything, then start a checkout. Then start one more and leave it open at Stripe'"'"'s payment page: p21w completes it once payments are paused. This step then reads that a checkout made since p21t reached Stripe, which only the fresh key can do now, and that the web service has not restarted since p21t.'
+  'p93b|read+act|tty|-|scripts/verify-payment-flows.sh --target production --profile footbag-operator --flow registration-withdrawn --since {SINCE<p21e}||Paid registration, expiry and withdrawal. Start a second paid registration and leave its checkout at the cancel page. Then withdraw the confirmed one from p93a. Then start one donation checkout and leave it open at Stripe'"'"'s payment page: p21w completes it once payments are paused. This step then reads that the withdrawal is recorded and the registration is out of the participant count; p93b2 reads later that the abandoned one was canceled when its checkout session expired.'
   'p21v|once|cred|log|scripts/payments-pause.sh --target production --pause --reason stripe-test-mode-kill-switch-drill'
-  'p21w|read+act|tty|-|scripts/verify-payment-flows.sh --target production --profile footbag-operator --flow kill-switch --since {SINCE<p21v}||Kill switch. With payments paused, try a new donation and a new purchase; each should be refused. Then complete the checkout you left open at p21u. This step then reads that payments read paused (the admin payments-health page reads the same switch), that no payment was started since p21v, and that the checkout opened before the pause settled.'
+  'p21w|read+act|tty|-|scripts/verify-payment-flows.sh --target production --profile footbag-operator --flow kill-switch --since {SINCE<p21v}||Kill switch. With payments paused, try a new donation and a new purchase; each should be refused. Then complete the checkout you left open at p93b. This step then reads that payments read paused (the admin payments-health page reads the same switch), that no payment was started since p21v, and that the checkout opened before the pause settled.'
   'p21x|once|cred|log|scripts/payments-pause.sh --target production --resume --reason stripe-test-mode-kill-switch-drill-ended'
   'p21y|read|tty|-|scripts/capture-stripe-golden-payloads.sh --target production --list --since {SINCE<p21f}'
   'p21z|read+act|tty|-|scripts/capture-stripe-golden-payloads.sh --target production --manifest footbag_private_repo/cutover/stripe-golden-manifest.txt --check --since {SINCE<p21f}||Golden payloads. Give Claude the listing p21y printed; Claude writes footbag_private_repo/cutover/stripe-golden-manifest.txt with one line per event to keep, in the order its flow replays: event id, what it shows, processed or duplicate or ignored, and its sequence group, separated by the bar character. Keep each flow whole, renewal invoices first. This step then checks the file against Stripe: every id is an event since p21f, and the file holds a renewal invoice.payment_succeeded, a customer.subscription.created, an invoice.payment_failed, a partial and a full charge.refunded, and a one-time payment_intent.succeeded.'
@@ -560,7 +550,7 @@ PRODUCTION_STEPS=(
   # read dark: a restored host's worker sends with the switch its snapshot
   # carries until the restore holds it, and restore-host.sh also refuses a
   # switch changed since that snapshot. Every run reaching here has deployed
-  # this tree at p21c, so the backup guards the drills prove are on the host.
+  # at p04a, so the backup guards the drills prove are on the host.
   'p90a|read|tty|stdout=currently reads: false$|scripts/production-live-marker.sh --status --profile footbag-operator'
   'p90b|read|tty|-|scripts/terraform-apply-all.sh --target production --check'
   # The deploy onto the restored host refuses on these rules, by when the host
@@ -603,30 +593,21 @@ PRODUCTION_STEPS=(
   'p90s|once|tty|log|scripts/restore-bucket.sh --target production --bucket archive --drill'
   # As at s13c, the fresh instance's first automatic snapshot.
   'p90t|read|tty|after=p90m@15:00+45|scripts/verify-host-snapshots.sh --target production --require-taken'
-  # The daily token cleanup ran on the fresh instance, which by now has been
-  # up longer than the job's day.
-  'p90t1|read|tty|-|scripts/host-diagnostics.sh --target production job-runs SYS_Cleanup_Expired_Tokens --within-hours 26'
-  # The video-curation walk, by a person, and a code-only deploy that must leave
-  # its work standing, then the proof
-  # that the cutover marker refuses a database-replacing deploy: the deploy's
-  # own guard allows before the marker is set, refuses (exit 3) while it is,
-  # and allows again once it is reversed. A run that stops with it set puts it
-  # back (offer_owed_steps).
+  # The daily token cleanup ran on the fresh instance, so it is read once the
+  # UTC day has turned. A run the replaced instance made, carried over in the
+  # restored database, is older than the replacement and does not count.
+  'p90t1|read|tty|after=p90m@00:00+15|scripts/host-diagnostics.sh --target production job-runs SYS_Cleanup_Expired_Tokens --since {SINCE<p90m}'
+  # The video-curation walk, by a person, whose work the migration cases' deploys
+  # must leave standing (p92c).
   'p92|ask|-|log|Video curation on production. Upload an MP4, reach "Transcode succeeded.", then delete it. Add one YouTube item, edit it, and leave it there. Did all of it work?'
-  'p92b|once|tty|log|deploy_to_aws.sh --target production'
-  'p92c|ask|-|log|After that deploy, is the YouTube item still there with its edits?'
-  'p92d|read|cred|-|scripts/cutover-marker-host.sh --target production --check-guard'
-  'p92e|once|cred|log|scripts/cutover-marker-host.sh --target production --set complete'
-  'p92f|read|cred|exit=3|scripts/cutover-marker-host.sh --target production --check-guard'
-  'p92g|once|cred|log|scripts/cutover-marker-host.sh --target production --set reversed'
-  'p92h|read|cred|-|scripts/cutover-marker-host.sh --target production --check-guard'
-  # The migration cases: all of them on staging, on a copy of production, then
-  # staging rebuilt; the short form on production only once those passed.
+  # The migration cases: all of them on staging, on a copy of production; the
+  # short form on production only once those passed. Staging is rebuilt without
+  # that copy at the end of the pass (p91d).
   'p91a|once|cred|log|scripts/copy-production-db.sh --target production --to-staging'
   'p91b|once|scred|log|scripts/restore-db.sh --target staging --production-copy'
   'p91c|once|scred|log|scripts/migration-case-matrix.sh --target staging'
-  'p91d|once|tty|log|deploy_to_aws.sh --target staging --from-csv -m'
   'p91|once|cred|log|scripts/migration-case-matrix.sh --target production'
+  'p92c|ask|-|log|Production was deployed and restored since you made it: is the YouTube item from p92 still there with its edits?'
   'p91e|read|cred|-|scripts/load-check.sh --target production'
   # Every production alarm is proved here or by an earlier step, as the proof
   # table in scripts/lib/alarm-proofs.tsv lists: forced for real where the
@@ -641,7 +622,8 @@ PRODUCTION_STEPS=(
   'p94h|once+mail|tty|log|scripts/send-test-alarm.sh --target production --region us-west-2 --alarm footbag-production-snapshots-routine-replication-latency --alarm footbag-production-snapshots-hourly-replication-backlog --alarm footbag-production-snapshots-daily-replication-backlog --alarm footbag-production-snapshots-routine-replication-backlog --alarm footbag-production-media-replication-backlog --alarm footbag-production-archive-replication-backlog --alarm footbag-production-archive-cold-copy-replication-backlog --alarm footbag-production-snapshots-hourly-replication-stopped'
   'p94i|read+mail|tty|-|scripts/verify-alarm-mail.sh --target production --since {SINCE<p94g} --cycle footbag-production-origin-spike --cycle footbag-production-origin-latency --cycle footbag-production-high-disk --cycle footbag-production-high-cpu-warning --cycle footbag-production-high-memory-warning --cycle footbag-production-burst-capacity-low --cycle footbag-production-db-backup-stale --cycle footbag-production-db-backup-failing --cycle footbag-production-db-restore-test-stale --cycle footbag-production-db-backup-promotion-failing --cycle footbag-production-jobs-missed-run --cycle footbag-production-captcha-unavailable --cycle footbag-production-outbox-backlog --cycle footbag-production-webhook-delivery-failures --cycle footbag-production-ses-feedback-feed-age --cycle footbag-production-ses-bounce-rate --cycle footbag-production-ses-complaint-rate --cycle footbag-production-monthly-cost-exceeded --cycle footbag-production-root-account-used --cycle footbag-production-ssm-access-denied --cycle footbag-production-kms-errors --cycle footbag-production-console-auth-failure --cycle footbag-production-console-login-without-mfa --cycle footbag-production-host-snapshot-removed --cycle-prefix footbag-production-host-key-off-host- --cycle footbag-production-snapshots-hourly-replication-failed --cycle footbag-production-snapshots-daily-replication-failed --cycle footbag-production-snapshots-routine-replication-failed --cycle footbag-production-media-replication-failed --cycle footbag-production-archive-replication-failed --cycle footbag-production-archive-cold-copy-replication-failed --cycle footbag-production-snapshots-routine-replication-latency@us-west-2 --cycle footbag-production-snapshots-hourly-replication-backlog@us-west-2 --cycle footbag-production-snapshots-daily-replication-backlog@us-west-2 --cycle footbag-production-snapshots-routine-replication-backlog@us-west-2 --cycle footbag-production-media-replication-backlog@us-west-2 --cycle footbag-production-archive-replication-backlog@us-west-2 --cycle footbag-production-archive-cold-copy-replication-backlog@us-west-2 --cycle footbag-production-snapshots-hourly-replication-stopped@us-west-2 --cycle-prefix footbag-production-container- --cycle-prefix footbag-production-cf-function- --cycle footbag-production-high-cpu --cycle footbag-production-high-memory --cycle footbag-production-rate-limit-refusals'
   'p94j|read|tty|-|scripts/verify-alarm-inventory.sh --target production --wait-minutes 30'
-  'p95|once+mail|cred|log|scripts/verify-prelive-probes.sh --target production')
+  'p95|once+mail|cred|log|scripts/verify-prelive-probes.sh --target production'
+  'p91d|once|tty|log|deploy_to_aws.sh --target staging --from-csv -m')
 
 # Pass 2, production only: after the nameserver move, the go-live window
 # rehearsed (runbook P2-1 to P2-9). Every stage that takes a typed APPLY reads
@@ -674,7 +656,7 @@ PRODUCTION_PASS2_STEPS=(
   # it or fails, so the drill's rows reading ok after p2-5b prove a rebuilt
   # host serves it. Port 80 closes behind this, after which a rebuilt host
   # without the certificate would answer every visitor with 502.
-  'p2-5d|record|-|since=p2-5b|1:p90m p90n p90o p90q p90q1 p90q2 p90q3 p90r p90s p90t'
+  'p2-5d|record|-|since=p2-5b|1:p90m p90n p90o p90q p90q1 p90q2 p90q3'
   # Email is armed here, once the host drills just read, which need it dark, are
   # done.
   'p2-3e|once|tty|log|scripts/arming.sh --target production --switch email --state armed --profile footbag-operator'
@@ -697,17 +679,10 @@ PRODUCTION_PASS2_STEPS=(
   # nip.io name leaves the values file.
   'p2-5k|idem|tty|rerun|scripts/production-cutover.sh --target production --stage nip-io-removal'
   'p2-6a|once|tty|log|scripts/production-cutover.sh --target production --stage window'
-  'p2-6b|once|tty|log|deploy_to_aws.sh --target production'
-  'p2-6b1|read|tty|-|npm run test:deployed -- --target production'
-  'p2-6c|read|cred|-|scripts/verify-host-env.sh --target production'
   'p2-6d|read|tty|-|scripts/verify-cutover-notice.sh --function --expect-notice --profile footbag-operator'
   'p2-7a|read|tty|-|scripts/verify-archive-edge.sh --target production --profile footbag-operator'
   'p2-7b|read|tty|-|scripts/verify-preview.sh --target production --profile footbag-operator'
   'p2-7b1|read|tty|-|scripts/smoke-security.sh --base-url https://preview.footbag.org'
-  # One probe next is refused by the live screening service alone, so the switch
-  # it stands on is read armed first.
-  'p2-7b2|read|tty|stdout=^tfvars .*: url_screening_armed = armed$ && ^SSM  \(/footbag/production/app/url_screening_armed\): armed$|scripts/arming.sh --target production --switch url_screening --status --profile footbag-operator'
-  'p2-7c|once+mail|cred|log|scripts/verify-prelive-probes.sh --target production'
   # Search Console keeps footbag.org verified while the zone serves its token.
   'p2-7d|read|tty|-|scripts/add-apex-txt-token.sh --target production --provider search-console --status'
   # The three archive cookie values on the host, which the archive walk stands
@@ -725,7 +700,6 @@ PRODUCTION_PASS2_STEPS=(
   'p2-9d|read+act|tty|-|scripts/verify-dress-rehearsal.sh --target production --profile footbag-operator||Dress rehearsal (gate OR15). Have the testers walk www.footbag.org through a CloudFront edge address, as the runbook'"'"'s rehearsal step gives it. This step then reads, through an edge address with curl --resolve, that www serves the platform and the apex answers 301 to www.'
   'p2-9e|once|tty|log|scripts/production-cutover.sh --target production --stage window'
   'p2-9f|once|tty|log|deploy_to_aws.sh --target production'
-  'p2-9f1|read|tty|-|npm run test:deployed -- --target production'
   'p2-9g|read|cred|-|scripts/verify-host-env.sh --target production'
 )
 
@@ -755,11 +729,11 @@ PRODUCTION_PASS3_STEPS=(
   # gate, named with its tag in the cutover log, and staging deployed from it.
   'p3-1|read|tty|-|scripts/verify-release-candidate.sh'
   'p3-1a|read|tty|-|scripts/check-public-personal-data.sh'
-  # Production rebuilt from the frozen commit, under the same member-load check
-  # the final load makes, so a refusal shows here and not on cutover day; then
-  # every read of it, and the testers' walk.
-  'p3-3a|read+act|tty|-|scripts/host-diagnostics.sh --target production login-capable||Remove the test accounts from P1-9a, P1-17 and P2-8 through the member account-deletion flow. This step then reads that three or fewer sign-in-capable accounts are left on production, the most the rebuild at p3-3b allows.'
-  'p3-3b|once|tty|log|deploy_to_aws.sh --target production --all-data -W --final-member-load'
+  # The frozen commit's code on production, its database left alone: pass 1
+  # proved a full load, and the final load makes its own checks. The deploy
+  # refuses a schema that differs from the database's, which would need a full
+  # load here first. Then every read of it, and the testers' walk.
+  'p3-3b|once|tty|log|deploy_to_aws.sh --target production'
   'p3-3b1|read|tty|-|npm run test:deployed -- --target production'
   "${PASS3_READS_3[@]}"
   'p3-2p|read|tty|-|scripts/verify-archive-edge.sh --target production --profile footbag-operator'
@@ -772,14 +746,12 @@ PRODUCTION_PASS3_STEPS=(
   'p3-3p2|read|tty|-|scripts/verify-preflip-write.sh --target production'
   'p3-3q|read|cred|stdout=jwt_expiry_hours current=24([[:space:]].*)?$|scripts/reconcile-host-config.sh --target production --status --key jwt_expiry_hours'
   'p3-3r|read|tty|-|scripts/verify-terraform-parity.sh'
-  'p3-4a|once|tty|log|scripts/admin-bootstrap-token.sh --target production --profile footbag-operator provision'
-  'p3-4b|read|tty|stdout=^ABSENT:|scripts/admin-bootstrap-token.sh --target production --profile footbag-operator status --wait-minutes 30'
   'p3-4c|read+act|tty|-|scripts/host-diagnostics.sh --target production onboarding --admins||First administrator identity match. The first administrator, having claimed at /admin/bootstrap-claim on preview, finishes the onboarding wizard'"'"'s claim task (go-live plan step 13a). This step then reads that every administrator is through the wizard and linked to their historical record.'
   # The one real-money test before launch, on this database, which the final
   # load replaces: a $10 donation through the live key, its webhook resent.
-  # Pass 1 left payments dark on placeholders. The rebuild at p3-3b left the
-  # pause off, so payments are paused before they are armed and never take a
-  # charge unpaused before the test. After it, the endpoint is disabled and
+  # Pass 1 left payments dark on placeholders, with the pause off, so payments
+  # are paused before they are armed and never take a charge unpaused before
+  # the test. After it, the endpoint is disabled and
   # payments go dark again with the live key kept: the final load resets the
   # pause, and a dark host then runs the stub, which the load's own pause
   # covers, never the live adapter. Launch day re-enables the endpoint, arms
@@ -800,16 +772,10 @@ PRODUCTION_PASS3_STEPS=(
   'p3-4l|read+act|tty|-|scripts/create-stripe-endpoint.sh --target production --mode live --verify --expect-disabled||Close the live test (1 of 2). Disable the live endpoint in the Stripe Dashboard, live mode (Developers > Webhooks > the endpoint > Disable); launch day re-enables it. This step then reads from Stripe that it is disabled, which the disarm next needs.'
   'p3-4m|once|tty|log|scripts/arming.sh --target production --switch payments --state dark --profile footbag-operator'
   'p3-4n|read|cred|stdout=^ 3\. Payments +N-A +payments dark .*SSM key: live,|scripts/bringup-status.sh --target production --profile footbag-operator'
-  'p3-5a|read|cred|stdout=^  Members: +[1-9][0-9]*$ && ^  Newest audit: +[0-9]{4}-|scripts/restore-db.sh --target production --drill'
-  # The disaster-recovery copy is of the rebuilt database: it holds the first
-  # administrator's claim, made after the rebuild, once a backup replicated.
-  'p3-5b|read|cred|after=p3-4c+25 && stdout=^  Members: +[1-9][0-9]*$ && ^  Newest audit: +[0-9]{4}-|scripts/restore-db.sh --target production --drill --bucket footbag-production-db-snapshots-dr --audit-action admin.bootstrap_grant --audit-since {SINCE<p3-3b}'
-  # The archive's last publish, its copies and the switch of its source to the
-  # bucket, days before the cutover and left to run: the copies are too large
-  # for the cutover's window, which only reads that the switch is made.
-  'p3-6|once|tty|log|scripts/publish-archive.sh --target production'
+  # The archive is already published and copied. Its replication is read, then
+  # its source is switched to the bucket, one way, days before the cutover,
+  # whose window only reads that the switch is made.
   'p3-6a|read|tty|-|scripts/verify-replication.sh --target production'
-  'p3-6b|once|tty|log|scripts/backup-legacy-mirror.sh --target production'
   'p3-6c|idem|tty|rerun|scripts/archive-source-switch.sh --target production'
 )
 
@@ -819,7 +785,7 @@ PRODUCTION_PASS3_STEPS=(
 # administrator, the walk on preview, and the go decision.
 PRODUCTION_PASS4_STEPS=(
   'p4-7|read|tty|stdout=^The production archive bucket is already the source of truth|scripts/archive-source-switch.sh --target production --dry-run'
-  'p4-7a|read+act|tty|-|scripts/host-diagnostics.sh --target production login-capable||Remove every test account made since pass 3 through the member account-deletion flow. This step then reads that three or fewer sign-in-capable accounts are left on production, the most the load at p4-8a allows.'
+  'p4-7a|read+act|tty|-|scripts/host-diagnostics.sh --target production login-capable||Remove every test account through the member account-deletion flow. This step then reads that three or fewer sign-in-capable accounts are left on production, the most the load at p4-8a allows.'
   # The load resets the payments pause, and the stub checkout grants a tier
   # without payment, so the pause follows it at once; a run that stops after
   # the load began runs the pause itself (offer_owed_steps).
@@ -827,6 +793,8 @@ PRODUCTION_PASS4_STEPS=(
   'p4-8b|once|cred|log|scripts/payments-pause.sh --target production --pause --reason paused-until-launch'
   'p4-8c|read|tty|-|scripts/host-diagnostics.sh --target production tier-mapping'
   'p4-8d|read|tty|-|scripts/verify-final-import.sh --target production'
+  # Here, while a reload is still the way out of a failure.
+  'p5-6|read|tty|-|npm run test:smoke -- --target production'
   # The rollback snapshot, then that exact artifact drilled, judged on its
   # members alone: a database just loaded may hold no audit row yet. The checklist's
   # own outbox check needs a setting no row can give, so it is left to the row
@@ -844,46 +812,43 @@ PRODUCTION_PASS4_STEPS=(
   'p5-2a|once|tty|log|scripts/admin-bootstrap-token.sh --target production --profile footbag-operator provision'
   'p5-2b|read|tty|stdout=^ABSENT:|scripts/admin-bootstrap-token.sh --target production --profile footbag-operator status --wait-minutes 30'
   'p5-2c|read+act|tty|-|scripts/host-diagnostics.sh --target production onboarding --admins||First administrator identity match. The first administrator, having claimed at /admin/bootstrap-claim on preview, finishes the onboarding wizard'"'"'s claim task (go-live plan step 13a). This step then reads that every administrator is through the wizard and linked to their historical record.'
+  # A second person who can act if the first administrator's account fails. One
+  # who signs in with a footbag.org address waits until its mail has moved, so
+  # the window asks again (p5-3b), before anything there depends on it.
+  'p5-3a|ask|-|log|A second administrator. Has a co-administrator been granted and signed in once? If every one signs in with a footbag.org address, answer yes: the window asks again once that mail has moved.'
   # Each drill's copy must hold the claim, so it is a backup taken after the
   # final load.
   'p5-4a|read|cred|after=p5-2c+10 && stdout=^  Members: +[1-9][0-9]*$ && ^  Newest audit: +[0-9]{4}-|scripts/restore-db.sh --target production --drill --audit-action admin.bootstrap_grant --audit-since {SINCE<p5-2a}'
   'p5-4b|read|cred|after=p5-2c+25 && stdout=^  Members: +[1-9][0-9]*$ && ^  Newest audit: +[0-9]{4}-|scripts/restore-db.sh --target production --drill --bucket footbag-production-db-snapshots-dr --audit-action admin.bootstrap_grant --audit-since {SINCE<p5-2a}'
   'p5-5|read|cred|stdout=jwt_expiry_hours current=24([[:space:]].*)?$|scripts/reconcile-host-config.sh --target production --status --key jwt_expiry_hours'
-  'p5-6|read|tty|-|npm run test:smoke -- --target production'
   'p5-7|ask|-|log|Admin verification on preview. Have the critical flows been walked, and is every competition record the Hall of Fame director named marked deceased?'
   'p5-8|ask|-|log|Certification. Has a fresh Claude session run the go-live plan'"'"'s certification prompt for the second time, and does it read GO?'
 )
 
-# Pass 5, production only: the notice window, from the record switch, which puts
-# the migration notice on footbag.org, to the last thing launch waits on. Only
-# what needs the moved records or the moved mail is here.
+# Pass 5, production only: the go, then the notice window, from the record
+# switch, which puts the migration notice on footbag.org, to the last thing the
+# opening waits on. Every minute of it is the notice in front of visitors, so it
+# holds only what needs the moved records or the moved mail, and the host moves
+# onto www while the mail tests run.
 PRODUCTION_PASS5_STEPS=(
-  # Nothing waits in Terraform for the switch's apply to carry along.
+  # What would stop the window part way is read before it opens. Nothing waits
+  # in Terraform for the switch's apply to carry along.
   'p4-0|read|tty|-|scripts/terraform-apply-all.sh --target production --check'
   # The final load is done and live, so the notice never waits on it.
   'p4-0a|read|tty|stdout=currently reads: true$|scripts/production-live-marker.sh --status --profile footbag-operator'
+  'p6-0a|read|tty|-|scripts/check-certificate-transparency.sh --domain footbag.org'
+  # The release rules the deploy at p6-2c refuses on.
+  'p6-0c|read|tty|-|scripts/verify-production-release.sh'
+  # That deploy also refuses a host with under 20% of its CPU allowance left,
+  # so a margin above that is read here, where waiting costs visitors nothing.
+  'p6-0d|read|tty|-|scripts/check-env-health.sh --target production --burst-only --min-burst 30'
+  'p6-0|ask|-|log|Launch. Pass 4 is finished and certification reads GO. This puts the migration notice on footbag.org. Launch now?'
   'p4-1|once|tty|log|scripts/production-cutover.sh --target production --stage record-switch'
   'p4-1a|read|tty|-|scripts/verify-cutover-notice.sh --front-door --expect-notice'
   'p4-2|ask|-|log|Workspace mail on. Has Julie turned Workspace mail on for footbag.org and ifpa.footbag.org, and have the inside tests and the inside certificate test passed and been recorded in the cutover log?'
   'p4-2a|once|tty|log|scripts/mail-domain-cutover.sh --target production --stage mail-day --resolver 8.8.8.8'
   # The reporting policy the mail apply just published.
   'p2-3d1|read|tty|-|scripts/verify-prod-email.sh --profile footbag-production-runtime --read-profile footbag-operator --dmarc-alignment'
-  # Each work-queue area group takes the platform's mail: off the suppression
-  # list, then one send SES accepts.
-  'p4-3a1|idem|tty|rerun|scripts/ses-remove-suppressed-destination.sh --target production --address queue-finance@footbag.org'
-  'p4-3a2|once|tty|log|scripts/verify-prod-email.sh --profile footbag-production-runtime --read-profile footbag-operator --inbox queue-finance@footbag.org'
-  'p4-3b1|idem|tty|rerun|scripts/ses-remove-suppressed-destination.sh --target production --address queue-membership@footbag.org'
-  'p4-3b2|once|tty|log|scripts/verify-prod-email.sh --profile footbag-production-runtime --read-profile footbag-operator --inbox queue-membership@footbag.org'
-  'p4-3c1|idem|tty|rerun|scripts/ses-remove-suppressed-destination.sh --target production --address queue-platform@footbag.org'
-  'p4-3c2|once|tty|log|scripts/verify-prod-email.sh --profile footbag-production-runtime --read-profile footbag-operator --inbox queue-platform@footbag.org'
-  'p4-3d1|idem|tty|rerun|scripts/ses-remove-suppressed-destination.sh --target production --address queue-sanctioning@footbag.org'
-  'p4-3d2|once|tty|log|scripts/verify-prod-email.sh --profile footbag-production-runtime --read-profile footbag-operator --inbox queue-sanctioning@footbag.org'
-  'p4-3e1|idem|tty|rerun|scripts/ses-remove-suppressed-destination.sh --target production --address queue-freestyle@footbag.org'
-  'p4-3e2|once|tty|log|scripts/verify-prod-email.sh --profile footbag-production-runtime --read-profile footbag-operator --inbox queue-freestyle@footbag.org'
-  'p4-3f1|idem|tty|rerun|scripts/ses-remove-suppressed-destination.sh --target production --address queue-moderation@footbag.org'
-  'p4-3f2|once|tty|log|scripts/verify-prod-email.sh --profile footbag-production-runtime --read-profile footbag-operator --inbox queue-moderation@footbag.org'
-  # The treasurer's address, which takes the payment reconciliation digest.
-  'p4-3g1|idem|tty|rerun|scripts/ses-remove-suppressed-destination.sh --target production --address ifpa-treasurer@footbag.org'
   'p4-4|once|tty|log|scripts/verify-prod-email.sh --profile footbag-production-runtime --read-profile footbag-operator'
   'p4-6|once|tty|log|scripts/mail-domain-cutover.sh --target production --stage ops-alert --address ops-alert@footbag.org'
   'p4-6a|mailwalk|tty|log|scripts/confirm-alarm-subscription.sh --target production'
@@ -891,36 +856,32 @@ PRODUCTION_PASS5_STEPS=(
   # the keyless one, then one on us-west-2's.
   'p4-6b|once+mail|tty|log|scripts/send-test-alarm.sh --target production --alarm footbag-production-alerting-disabled'
   'p4-6c|once+mail|tty|log|scripts/send-test-alarm.sh --target production --region us-west-2 --alarm footbag-production-snapshots-hourly-replication-stopped'
-  # Asked last of the mail steps, so the outside tests run while the steps
-  # above do.
-  'p4-3|ask|-|log|Outside mail tests. At least a minute after the mail apply, has Julie run them, and are the results recorded in the cutover log'"'"'s mail table?'
-  # Some co-administrators sign in with footbag.org addresses, whose mail has
-  # only just moved.
-  'p5-3|ask|-|log|Administrators and area owners. Has each co-administrator been granted and signed in once, does every @footbag.org administrator login read clear of the suppression list, and are the six Area Owners saved and recorded in the cutover log?'
-)
-
-# Pass 6, production only: the launch and its 48-hour close. The launch stage runs twice, with the code-only deploy that
-# moves the host onto www between.
-PRODUCTION_PASS6_STEPS=(
-  'p6-0|ask|-|log|Launch. Pass 5 is finished and certification reads GO. Launch now?'
-  'p6-0a|read|tty|-|scripts/check-certificate-transparency.sh --domain footbag.org'
-  # The dry run reads the launch's preconditions, the cutover log's mail
-  # results among them, before anything changes:
-  # a refusal after the mail pause would leave mail paused.
-  'p6-0b|read|tty|-|scripts/production-cutover.sh --target production --stage launch --dry-run'
-  # The release rules the deploy at p6-2c refuses on, for the same reason.
-  'p6-0c|read|tty|-|scripts/verify-production-release.sh'
-  # Mail queued under the preview address drains before the pause: a paused
+  # Asked while preview's sign-in still works and before mail is paused, since
+  # a co-administrator's first sign-in may wait on an email.
+  'p5-3b|ask|-|log|A second administrator. Has at least one co-administrator signed in once on preview?'
+  # The host moves onto www while the outside mail tests run; the notice stays
+  # up. Mail queued under the preview address drains before the pause: a paused
   # outbox fills rather than empties.
   'p6-1|read|tty|stdout=^\[\]$|scripts/host-diagnostics.sh --target production outbox-pending'
   'p6-1a|once|cred|log|scripts/outbound-mail-pause.sh --target production --pause --reason launch-base-address-change'
   'p6-2b|once|tty|log|scripts/production-cutover.sh --target production --stage launch'
   'p6-2c|once|tty|log|deploy_to_aws.sh --target production'
+  'p4-3|ask|-|log|Mail and alarm results. Did Julie'"'"'s outside tests pass, did admin@ pass its receive-and-reply test, did the certificate-address messages bounce, and have all three watchers had the test alarm? Yes records all four as passed.'
+)
+
+# Pass 6, production only: the opening and its 48-hour close. The launch
+# stage's second run opens the site, and itself refuses while the host is not
+# on www or a mail or alarm result is not recorded as passed.
+PRODUCTION_PASS6_STEPS=(
   'p6-2d|once|tty|log|scripts/production-cutover.sh --target production --stage launch'
   'p6-3a|read|tty|-|scripts/verify-cutover-notice.sh --front-door --expect-live'
   'p6-3b|read|cred|-|scripts/verify-host-env.sh --target production'
   'p6-3c|read|tty|-|npm run test:smoke -- --target production'
   'p6-4|once|cred|log|scripts/outbound-mail-pause.sh --target production --resume --reason launch-complete'
+  'p5-3|ask|-|log|Administrators and area owners. Has each co-administrator been granted and signed in once, does every @footbag.org administrator login read clear of the suppression list, and are the six Area Owners saved and recorded in the cutover log?'
+  # Each work-queue area group takes the platform's mail, before its digests
+  # are turned on.
+  'p4-3a|once|tty|log|scripts/verify-queue-addresses.sh --target production'
   'p6-4a|read+act|tty|-|scripts/host-diagnostics.sh --target production topic-routes||Area digests. On the System Parameters page, set all six work_queue_topic_route settings to 1. This step then reads that every one is on.'
   # Live payments. The live key has been in place since pass 3's one $10 test,
   # so this replaces no key and takes no donation.
@@ -958,7 +919,7 @@ STAGING_NEEDS+=" s11k1:s11j s13c:s11j s14b:s14a s14c:s14a"
 # host, so each stands on a marker read (production is not live) and an email
 # read (the restored host cannot resend) of this same run: the restore on p90a
 # and p90c, the rebuild on p90l1 and p90l2, taken just before it.
-PRODUCTION_NEEDS="p90n:p90m p90n1:p90m p90q:p90m p09:p08g p90f:p90a p90f:p90c p90m:p90l1 p90m:p90l2"
+PRODUCTION_NEEDS="p90n:p90m p90n1:p90m p90q:p90m p90f:p90a p90f:p90c p90m:p90l1 p90m:p90l2"
 # The break-glass drill's site-record read judges the alarm that drill raised:
 # without the drill's ok row there is no start time to read from.
 PRODUCTION_NEEDS+=" p14a1:p14a"
@@ -967,12 +928,12 @@ PRODUCTION_NEEDS+=" p14a1:p14a"
 PRODUCTION_NEEDS+=" p94b:p94a p94d:p94c p94i:p94g p94i:p94h"
 # Production meets the migration cases only once all of them passed on staging,
 # on the copy of production put there for them.
-PRODUCTION_NEEDS+=" p91b:p91a p91c:p91b p91:p91c"
+PRODUCTION_NEEDS+=" p91b:p91a p91c:p91b p91:p91c p92c:p92 p92c:p91"
 # The Stripe test-mode stretch acts on a host holding the test key (p21d) with
 # payments armed (p21e); a yes row without them would read as proof of payments
 # that never ran. The renewal and dunning steps act on the member and clock p21i
 # linked.
-for id in p21f p21g p21h p21i p21j p21k p21l p21m p21n p93a p93b p21s1 p21t p21u p21v p21w p21x p21f2 p93b2; do
+for id in p21f p21g p21h p21i p21j p21k p21l p21m p21n p93a p93b p21v p21w p21x p21f2 p93b2; do
   PRODUCTION_NEEDS+=" ${id}:p21d ${id}:p21e"
 done
 PRODUCTION_NEEDS+=" p21j:p21i p21k:p21i"
@@ -981,41 +942,54 @@ PRODUCTION_NEEDS+=" p21j:p21i p21k:p21i"
 # read once the key is off. So while any of those reads is deferred, the run
 # carries on past the close without making it.
 PRODUCTION_NEEDS+=" p22c:p21f2 p22c:p93b2 p22c:p22b p22c:p22b1 p22d:p22c p22e:p22d p22f:p22e"
+# The fixture is written uncommitted into the tree, which every later rebuild's
+# deploy refuses, so it is written only once the stage is closed.
+PRODUCTION_NEEDS+=" p22a:p22f"
 # Pass 2: the window, the checks on the real names, the walks and the dress
 # rehearsal all stand on the hop from CloudFront to the origin being encrypted
 # first, since each rehearses what members will use; the archive walk stands on
-# the cookie values its publisher sets, which the deploy at p2-6b carries to
-# the host.
-PRODUCTION_PASS2_NEEDS="p2-8b:p2-8a p2-8a:p2-6b"
+# the cookie values read on the host.
+PRODUCTION_PASS2_NEEDS="p2-8b:p2-8a"
 # The host drills need email dark, so it is armed only once they have passed.
 PRODUCTION_PASS2_NEEDS+=" p2-3e:p2-5d"
 # Nothing that depends on the certificate runs before a fresh instance is
 # proved to restore it, and port 80 closes only behind the https-only switch.
 PRODUCTION_PASS2_NEEDS+=" p2-5e:p2-5d p2-5f:p2-5d p2-5g:p2-5f p2-5h:p2-5g p2-5i:p2-5d p2-5j:p2-5i p2-5j:p2-5g p2-5k:p2-5j"
-for id in p2-6a p2-6b p2-6b1 p2-6c p2-6d p2-7a p2-7b p2-7b1 p2-7c p2-7d p2-8a p2-8b p2-9a0 p2-9a p2-9b p2-9c p2-9d p2-9e p2-9f p2-9f1 p2-9g; do
+for id in p2-6a p2-6d p2-7a p2-7b p2-7b1 p2-7d p2-8a p2-8b p2-9a0 p2-9a p2-9b p2-9c p2-9d p2-9e p2-9f p2-9g; do
   PRODUCTION_PASS2_NEEDS+=" ${id}:p2-5i"
 done
-# The first administrator's claim reads the token p3-4a provisioned; without
-# that row, an absent token reads the same as a claimed one.
-PRODUCTION_PASS3_NEEDS="p3-4b:p3-4a"
 # Nothing is built from a freeze nobody has said is ready.
-PRODUCTION_PASS3_NEEDS+=" p3-0a:p3-0 p3-3b:p3-0 p3-3b:p3-1"
+PRODUCTION_PASS3_NEEDS="p3-0a:p3-0 p3-3b:p3-0 p3-3b:p3-1"
 # The live test acts on a host holding the live key (p3-4f) with payments
 # paused (p3-4g1) and then armed (p3-4h); a pass row without them would read
 # as proof of a charge the stub took. Going dark again stands on the endpoint
 # read disabled.
 PRODUCTION_PASS3_NEEDS+=" p3-4g:p3-4f p3-4h:p3-4f p3-4h:p3-4g1 p3-4i:p3-4h p3-4j:p3-4f p3-4j:p3-4h p3-4m:p3-4l"
 # Going live ends the reload that recovers a failed load, so it stands on the
-# rollback snapshot and that snapshot's own drill, taken in this run, with
-# payments paused over the stub.
-PRODUCTION_PASS4_NEEDS="p4-10a:p4-8b p4-10a:p4-9 p4-10a:p4-9a p5-2b:p5-2a"
-# The records move only once production reads live.
-PRODUCTION_PASS5_NEEDS="p4-1:p4-0a"
-# Nothing in the launch pass runs without the go, wherever the run starts; the
-# close stands on its 48-hour read.
-PRODUCTION_PASS6_NEEDS="p6-7b:p6-7a p6-7c:p6-7a p6-7d:p6-7c"
-for id in p6-0a p6-0b p6-0c p6-1 p6-1a p6-2b p6-2c p6-2d p6-3a p6-3b p6-3c p6-4 p6-4a p6-5a p6-5b p6-5c p6-5d p6-5e p6-5f p6-6 p6-6a p6-6b p6-7a; do
-  PRODUCTION_PASS6_NEEDS+=" ${id}:p6-0"
+# loaded data's own checks and the smoke test, on the rollback snapshot and that
+# snapshot's own drill, taken in this run, with payments paused over the stub.
+PRODUCTION_PASS4_NEEDS="p4-10a:p4-8b p4-10a:p4-8c p4-10a:p4-8d p4-10a:p5-6 p4-10a:p4-9 p4-10a:p4-9a p5-2b:p5-2a"
+# The records move only once production reads live and what would stop the
+# window part way has been read, and nothing in the window runs without the go,
+# wherever the run starts. The read that nothing waits in Terraform (p4-0) is
+# not among them: a switch that stopped part way leaves its own change waiting,
+# which a rerun must be free to finish.
+PRODUCTION_PASS5_NEEDS="p4-1:p4-0a p4-1:p6-0a p4-1:p6-0c p4-1:p6-0d"
+for id in p4-1 p4-1a p4-2 p4-2a p2-3d1 p4-4 p4-6 p4-6a p4-6b p4-6c p5-3b p6-1 p6-1a p6-2b p6-2c p4-3; do
+  PRODUCTION_PASS5_NEEDS+=" ${id}:p6-0"
+done
+# Mail moves only to a Google that takes it. What tests the moved mail stands on
+# the move, and the results are asked for only once the alarms were raised.
+PRODUCTION_PASS5_NEEDS+=" p4-2a:p4-2 p4-4:p4-2a p5-3b:p4-2a p4-3:p4-2a p4-3:p4-6b p4-3:p4-6c"
+# The sender check and a second administrator's sign-in both need mail unpaused
+# and preview still serving its forms, so they come before the www move ends
+# that; the move then runs in order.
+PRODUCTION_PASS5_NEEDS+=" p6-1a:p4-4 p6-1a:p5-3b p6-1a:p6-1 p6-2b:p6-1a p6-2c:p6-2b"
+# Everything after the opening stands on it, wherever the run starts; the close
+# stands on its 48-hour read.
+PRODUCTION_PASS6_NEEDS="p6-4a:p4-3a p6-7b:p6-7a p6-7c:p6-7a p6-7d:p6-7c"
+for id in p6-3a p6-3b p6-3c p6-4 p5-3 p4-3a p6-4a p6-5a p6-5b p6-5c p6-5d p6-5e p6-5f p6-6 p6-6a p6-6b p6-7a; do
+  PRODUCTION_PASS6_NEEDS+=" ${id}:p6-2d"
 done
 
 # The staging groups, as "<name>:<id> <id> ...", for the reason the header
@@ -1593,6 +1567,63 @@ log_row() {
   mv -f -- "$LOG_TMP" "$real"
   LOG_TMP=""
 }
+
+# The cutover log's cutover-day results the launch stage refuses to open the
+# site without, as "<pass>:<step>|<how the row starts>|<value>": each filled in
+# once the step that proves it is ok.
+LAUNCH_RESULT_ROWS=(
+  '5:p4-2a|Mail apply|applied'
+  '5:p4-2a|`scripts/verify-mail-records.sh --stage mail-day` passes|pass'
+  '5:p4-6a|Alarm subscriptions confirmed|pass'
+  '5:p4-3|Outside tests|pass'
+  '5:p4-3|`admin@` receive-and-reply test|pass'
+  '5:p4-3|Certificate-address bounce test|pass'
+  '5:p4-3|Test alarm|pass'
+)
+# record_launch_results <id>: fills in the rows that step proves, in the
+# cutover-day section (4b). A row already reading its value is left as it is,
+# and its notes always are. A row the log lacks is an error, not a stop: the
+# launch stage refuses on it.
+record_launch_results() {
+  local entry row value real rc
+  [[ "$TARGET" == production ]] || return 0
+  for entry in "${LAUNCH_RESULT_ROWS[@]}"; do
+    [[ "${entry%%|*}" == "${PASS}:$1" ]] || continue
+    row="${entry#*|}"; value="${row##*|}"; row="${row%|*}"
+    real="$(readlink -f -- "$LOG")"
+    LOG_TMP="$(mktemp "$(dirname -- "$real")/.$(basename -- "$real").XXXXXX")"
+    rc=0
+    WANT="$row" VALUE="$value" SAID="${value} (sitting step $1)" AT="$(now_utc)" awk '
+      index($0, "### 4b.") == 1 { inside = 1; print; next }
+      inside && /^#/ { inside = 0 }
+      inside && !found && /^[|]/ {
+        n = split($0, cell, "|")
+        r = cell[2]; gsub(/^[ \t]+|[ \t]+$/, "", r)
+        if (index(r, ENVIRON["WANT"]) == 1 && n >= 5) {
+          found = 1
+          v = cell[3]; gsub(/^[ \t]+|[ \t]+$/, "", v)
+          if (index(tolower(v), ENVIRON["VALUE"]) != 1) {
+            line = "|" cell[2] "| " ENVIRON["SAID"] " | " ENVIRON["AT"] " "
+            for (i = 5; i <= n; i++) line = line "|" cell[i]
+            print line; next
+          }
+        }
+      }
+      { print }
+      END { exit !found }' "$LOG" > "$LOG_TMP" || rc=$?
+    if (( rc == 0 )); then
+      chmod --reference="$real" -- "$LOG_TMP"
+      mv -f -- "$LOG_TMP" "$real"
+      LOG_TMP=""
+      echo "LOG: ${row}: ${value}"
+    else
+      rm -f -- "$LOG_TMP"
+      LOG_TMP=""
+      cr_error "the cutover log's cutover-day table has no row \"${row}\" to fill in, and launch refuses without it"
+    fi
+  done
+}
+
 # A new log a run was killed before renaming into place, removed on any exit.
 LOG_TMP=""
 rm_log_tmp() { [[ -z "$LOG_TMP" ]] || rm -f -- "$LOG_TMP"; }
@@ -1697,7 +1728,7 @@ resume_from() {
   local from="$1" need at
   local -a todo=("$1")
   # The zero-logins read stands on the gate the stop turned off.
-  [[ "$1" == p13n ]] && { printf '%s' p13m1; return 0; }
+  [[ "$1" == p13n ]] && { printf '%s' p13m; return 0; }
   # The durability check's comparison (s05e) holds only against the digests
   # its save (s05b) took in the same run, so a stop at it resumes at that save.
   [[ "$1" == s05e ]] && { printf '%s' s05b; return 0; }
@@ -1889,9 +1920,7 @@ resolve_word() {
       key="$(jq -r 'if type == "array" then .[0] // "" else "" end' <<<"$TF_OUTPUT_VALUE" 2>/dev/null)" || key=""
       [[ "$key" =~ ^[a-z0-9.-]+\.[a-z]+$ ]] || { echo "the route53_name_servers output holds no nameserver ('${key}')" >&2; return 1; }
       printf '%s' "$key" ;;
-    '{SNAPSHOT}'|'{SNAPSHOT>'*'}')
-      ref=""
-      [[ "$word" == '{SNAPSHOT>'* ]] && { ref="${word#'{SNAPSHOT>'}"; ref="${ref%'}'}"; }
+    '{SNAPSHOT}')
       # The two snapshot buckets are not named alike: production's carries a
       # db- infix and staging's does not, as restore-db.sh reads them.
       local bucket
@@ -1902,22 +1931,13 @@ resolve_word() {
       listing="$("$AWS_BIN" s3api list-objects-v2 --bucket "$bucket" --prefix routine/ \
         --query 'Contents[].[LastModified,Key]' --output text 2>&1)" \
         || { echo "the routine backups could not be listed: ${listing##*$'\n'}" >&2; return 1; }
-      epoch_after=0
-      if [[ -n "$ref" ]]; then
-        when="$(step_time finished "$ref")" || { echo "step ${ref} has not finished, so no backup can be newer than it" >&2; return 1; }
-        epoch_after="$(date -u -d "$when" +%s)"
-      fi
       key=""; best=0
       while IFS=$'\t' read -r modified k; do
         [[ "$k" =~ ^routine/[0-9]{4}/[0-9]{2}/[0-9]{2}/footbag-[A-Za-z0-9._:-]+\.db\.gz$ ]] || continue
         e="$(date -u -d "$modified" +%s 2>/dev/null)" || continue
-        (( e > epoch_after && e > best )) && { best="$e"; key="$k"; }
+        (( e > best )) && { best="$e"; key="$k"; }
       done <<<"$listing"
-      if [[ -z "$key" ]]; then
-        if [[ -n "$ref" ]]; then echo "no routine backup is newer than step ${ref}: wait for the next routine backup" >&2
-        else echo "no routine backup was found in ${bucket}" >&2; fi
-        return 1
-      fi
+      [[ -n "$key" ]] || { echo "no routine backup was found in ${bucket}" >&2; return 1; }
       printf '%s' "$key" ;;
     '{EVIDENCE_DIR}')
       # The evidence export refuses a folder that exists or one inside the
@@ -2000,22 +2020,40 @@ hand_on() {
 
 first_error() { grep -m1 $'^ERROR\t' "$1" | cut -f2- || [[ $? == 1 ]]; }
 
-# proof_passes <proof> <report-out>: runs a <stdin>:<codes>=<cmd> proof.
+# proof_passes <proof>: runs a <stdin>:<codes>=<cmd> proof. What it printed and
+# reported is kept in PROOF_OUT and PROOF_REPORT, so a caller that stops on a
+# failed proof can say what failed.
 PROOF_SAID=""
+PROOF_OUT="${SCRATCH}/proof.out"
+PROOF_REPORT="${SCRATCH}/proof.report"
 proof_passes() {
-  local proof="$1" stdin codes cmd rc=0 report
+  local proof="$1" stdin codes cmd rc=0
   stdin="${proof%%:*}"; codes="${proof#*:}"; codes="${codes%%=*}"; cmd="${proof#*=}"
   PROOF_SAID="$cmd"
   if [[ "$stdin" == cred ]] && (( ! HAVE_CRED )); then return 2; fi
   # The step's own words are kept, so a read made between preparing a step and
   # running it cannot replace them.
   local -a step_words=("${CMD_WORDS[@]+"${CMD_WORDS[@]}"}")
+  : > "$PROOF_OUT"
+  : > "$PROOF_REPORT"
   resolve_command "$cmd" || { CMD_WORDS=("${step_words[@]+"${step_words[@]}"}"); return 1; }
-  report="$(new_report)"
-  run_child "$stdin" "$report" "" "${CMD_WORDS[@]}" >/dev/null 2>&1 || rc=$?
-  rm -f -- "$report"
+  run_child "$stdin" "$PROOF_REPORT" "" "${CMD_WORDS[@]}" >"$PROOF_OUT" 2>&1 || rc=$?
   CMD_WORDS=("${step_words[@]+"${step_words[@]}"}")
   [[ ",${codes}," == *",${rc},"* ]]
+}
+
+# step_proves <proof>: the proof of a step that just ran. A host just rebuilt or
+# rebooted can read unfinished for a few minutes (its next backup not landed
+# yet), so a proof that fails is read again, a poll apart, before it counts.
+PROOF_TRIES=10
+step_proves() {
+  local try
+  for (( try = 1; ; try++ )); do
+    proof_passes "$1" && return 0
+    (( try < PROOF_TRIES )) || return 1
+    echo "${S_ID} finished, but ${PROOF_SAID} does not prove it done yet (read ${try} of ${PROOF_TRIES}); reading it again in ${POLL_SECS} seconds."
+    sleep "$POLL_SECS"
+  done
 }
 
 ask_yes() {
@@ -2216,13 +2254,9 @@ offer_gate_off() {
   [[ "$TARGET" == production ]] || return 0
   local ask=1 on off on_done off_done k gate_cmd="" report rc=0
   [[ "${1:-}" == --no-ask ]] && ask=0
-  # p13m1 turns the gate on again, so it last went on at the later of the two.
-  on_done=""
-  for k in p13m p13m1; do
-    on="$(log_last "$k")"
-    if [[ "$(cut -f3 <<<"$on")" == ok* && "$(cut -f2 <<<"$on")" > "$on_done" ]]; then on_done="$(cut -f2 <<<"$on")"; fi
-  done
-  [[ -n "$on_done" ]] || return 0
+  on="$(log_last p13m)"
+  [[ "$(cut -f3 <<<"$on")" == ok* ]] || return 0
+  on_done="$(cut -f2 <<<"$on")"
   off="$(log_last p13o)"
   if [[ -n "$off" && "$(cut -f3 <<<"$off")" == ok* ]]; then
     off_done="$(cut -f2 <<<"$off")"
@@ -2294,14 +2328,11 @@ offer_owed() {
   fi
 }
 
-# offer_owed_steps [<stopped step>|--no-ask]: in pass 1, the cutover marker the
-# video walk's proof sets is put back, or it would refuse every later
-# database-replacing deploy. In pass 4, payments are paused after the final
-# load, which resets the pause while the stub checkout still grants a tier
-# without payment.
+# offer_owed_steps [<stopped step>|--no-ask]: in pass 4, payments are paused
+# after the final load, which resets the pause while the stub checkout still
+# grants a tier without payment.
 offer_owed_steps() {
   case "${TARGET}:${PASS}" in
-    production:1) offer_owed p92e p92g "the cutover marker is still set on production" "$@" ;;
     production:4) offer_owed p4-8a p4-8b "payments are not paused after the final load" "$@" ;;
   esac
 }
@@ -2362,6 +2393,7 @@ for (( i = FIRST; i <= LAST; i++ )); do
       fi
       if ask_yes "$ASK_TEXT"; then
         log_row "$S_ID" "$started" "-" ok "answered yes: ${S_CMD}"
+        record_launch_results "$S_ID"
         cr_proved "${S_ID}: answered yes: ${S_CMD}"
       else
         log_row "$S_ID" "$started" "-" declined "not answered yes: ${S_CMD}"
@@ -2551,13 +2583,17 @@ for (( i = FIRST; i <= LAST; i++ )); do
 
   # A proof command after an apply or an act confirms it.
   if [[ "$S_KIND" == once || "$S_KIND" == idem ]] && is_proof_command "$S_PROOF"; then
-    if ! proof_passes "$S_PROOF"; then
-      log_row "$S_ID" "$started" "$CURRENT_CMD" "failed (proof)" "${PROOF_SAID} does not prove it done"
+    if ! step_proves "$S_PROOF"; then
+      cat -- "$PROOF_OUT"
+      said="$(first_error "$PROOF_REPORT")"
+      hand_on "$PROOF_REPORT"
+      log_row "$S_ID" "$started" "$CURRENT_CMD" "failed (proof)" "${PROOF_SAID} does not prove it done${said:+: ${said}}"
       stop_at "$i" STOPPED "finished, but ${PROOF_SAID} does not prove it done"
     fi
     notes="${notes:+${notes}; }proved by ${PROOF_SAID}"
   fi
   log_row "$S_ID" "$started" "$CURRENT_CMD" ok "$notes"
+  record_launch_results "$S_ID"
   cr_proved "${S_ID}: ${CURRENT_CMD}"
   CURRENT=""
 

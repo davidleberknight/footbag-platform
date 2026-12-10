@@ -57,6 +57,10 @@
 #   --target <staging|production>  required; never defaulted.
 #   --min-burst <0-100>            the lowest burst capacity accepted (50).
 #   --alarms-only                  skip the burst read.
+#   --burst-only                   read the burst capacity and no alarms: the
+#                                  read before a deploy, which may be there to
+#                                  fix whatever an alarm reports. Exits 4, not
+#                                  1, when it was read and is too low.
 #   --report-burst                 with --alarms-only, print the burst capacity
 #                                  without judging it: the read after a heavy
 #                                  step, which measures what the step spent.
@@ -103,6 +107,7 @@ REGION="us-east-1"
 TARGET=""
 MIN_BURST=50
 ALARMS_ONLY=0
+BURST_ONLY=0
 REPORT_BURST=0
 ALLOW_SITE_DOWN=0
 FRESH_INSTANCE=0
@@ -119,6 +124,7 @@ while [[ $# -gt 0 ]]; do
     --target) TARGET="${2:-}"; shift 2 || { cr_error "--target requires an argument"; exit 2; } ;;
     --min-burst) MIN_BURST="${2:-}"; shift 2 || { cr_error "--min-burst requires an argument"; exit 2; } ;;
     --alarms-only) ALARMS_ONLY=1; shift ;;
+    --burst-only) BURST_ONLY=1; shift ;;
     --report-burst) REPORT_BURST=1; shift ;;
     --allow-site-down) ALLOW_SITE_DOWN=1; shift ;;
     --fresh-instance) FRESH_INSTANCE=1; shift ;;
@@ -130,6 +136,10 @@ while [[ $# -gt 0 ]]; do
 done
 
 require_target "$TARGET" staging production || exit 2
+if (( BURST_ONLY && (ALARMS_ONLY || INCIDENT) )); then
+  cr_error "--burst-only reads no alarms, so it does not go with --alarms-only or --incident"
+  exit 2
+fi
 if (( REPORT_BURST && ! ALARMS_ONLY )); then
   cr_error "--report-burst goes with --alarms-only; without it the burst capacity is read and judged already"
   exit 2
@@ -189,11 +199,14 @@ if (( ! ALARMS_ONLY )); then
   latest="$BURST_READ"
   if awk -v v="$latest" -v m="$MIN_BURST" 'BEGIN { exit !(v + 0 < m + 0) }'; then
     cr_error "${INSTANCE} has ${latest}% of its CPU burst capacity, below the ${MIN_BURST}% a heavy step needs: it would run at baseline CPU. Let the host idle (take the stack down or cold-restart it if it is busy) and read again."
+    (( BURST_ONLY )) && exit 4
   else
     echo "== ${INSTANCE} burst capacity: ${latest}% (at least ${MIN_BURST}% needed)"
     cr_proved "${INSTANCE} burst capacity ${latest}%, at least ${MIN_BURST}%"
   fi
 fi
+
+(( BURST_ONLY )) && cr_finish
 
 # ── 2. Alarms in ALARM ───────────────────────────────────────────────────────
 CRITICAL_TOPIC=":footbag-${TARGET}-alarms-critical"

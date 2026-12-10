@@ -170,6 +170,21 @@ describe('the burst capacity read', () => {
     expect(calls().find((c) => c.includes('get-instance-metric-data'))).toContain(`--instance-name ${INSTANCE}`);
   });
 
+  // Defect caught: a deploy told its host is out of CPU when the reading could
+  // not be taken, or let onto a spent host, or refused over an unrelated alarm
+  // the deploy may be there to fix.
+  it('with --burst-only, judges the allowance alone, and tells a low one from an unread one', () => {
+    const only = ['--target', 'staging', '--burst-only', '--min-burst', '20'];
+    const alarm = { ALARMS: `footbag-staging-high-cpu\\t${CRITICAL}\\n` };
+    const ok = run(only, { ...alarm, BURST: point('2026-11-24T15:00:00Z', 20) });
+    expect(ok.status, ok.out).toBe(0);
+    expect(ok.out).toMatch(/burst capacity 20%, at least 20%/);
+    expect(run(only, { ...alarm, BURST: point('2026-11-24T15:00:00Z', 19.9) }).status).toBe(4);
+    expect(calls().some((c) => c.includes('describe-alarms'))).toBe(false);
+    for (const unread of [{ BURST: '' }, { BURST_FAIL: '1' }]) expect(run(only, unread).status).toBe(1);
+    for (const clash of ['--alarms-only', '--incident']) expect(run([...only, clash]).status).toBe(2);
+  });
+
   it('skips the burst read with --alarms-only', () => {
     const res = run(['--target', 'staging', '--alarms-only']);
     expect(res.status, res.out).toBe(0);

@@ -193,6 +193,28 @@ describe('stack_wait_ready: the bound', () => {
   });
 });
 
+describe('the limits on the stack\'s start', () => {
+  // Defect caught: a host short of CPU, which brings the site up slowly, having
+  // its start judged a failure and the whole stack taken down. On staging's
+  // host with its allowance spent, the web container was still not answering a
+  // minute after it started.
+  it('let a slow start finish, and outlast the healthchecks the start waits on', () => {
+    const compose = parse(readFileSync(join(ROOT, 'docker/docker-compose.yml'), 'utf8')) as {
+      services: Record<string, { healthcheck: { interval: string; timeout: string; retries: number; start_period: string } }>;
+    };
+    const secs = (v: string) => Number(v.replace(/s$/, ''));
+    const verdict = (name: string) => {
+      const h = compose.services[name].healthcheck;
+      return secs(h.start_period) + h.retries * (secs(h.interval) + secs(h.timeout));
+    };
+    expect(secs(compose.services.web.healthcheck.start_period)).toBeGreaterThanOrEqual(120);
+    const unit = readFileSync(join(ROOT, 'ops/systemd/footbag.service'), 'utf8').match(/^TimeoutStartSec=(\d+)s$/m);
+    // The web container starts once the image container is healthy, so a start
+    // waits on one verdict after the other, plus the containers' own creation.
+    expect(Number(unit?.[1])).toBeGreaterThanOrEqual(verdict('image') + verdict('web') + 60);
+  });
+});
+
 describe('the all-data rebuild stops a stack that never came up', () => {
   /**
    * The shipped stretch of the rebuild's host half, from its readiness wait to

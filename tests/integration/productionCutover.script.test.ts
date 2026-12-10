@@ -906,8 +906,6 @@ const LOG_ROWS: Record<string, string> = {
   'Bounce domain healthy (`scripts/verify-prod-email.sh`)': '',
   'Alarm subscriptions confirmed (root mailbox and `ops-alert@`)': 'pass',
   'Test alarm (`scripts/send-test-alarm.sh`) received by all three watchers': 'Passed',
-  'Work-queue area groups receive the platform\'s mail (six live SES sends)': 'pass',
-  'Work-queue area owners saved (after the load)': 'pass',
 };
 
 function cutoverLog(rows: Record<string, string> = LOG_ROWS, launchSection = ''): string {
@@ -1159,10 +1157,6 @@ describe('production-cutover.sh launch: the cutover log gate', () => {
       'Certificate-address bounce test',
       'Alarm subscriptions confirmed (root mailbox and `ops-alert@`)',
       'Test alarm (`scripts/send-test-alarm.sh`) received by all three watchers',
-      // Defect caught: launch with the work-queue area emails unproven or
-      // switched off, so an area's group receives nothing from the first day.
-      'Work-queue area groups receive the platform\'s mail (six live SES sends)',
-      'Work-queue area owners saved (after the load)',
     ];
     for (const row of required) {
       for (const [how, rows] of [
@@ -1178,7 +1172,7 @@ describe('production-cutover.sh launch: the cutover log gate', () => {
         expect(r.status, label).not.toBe(0);
         expect(r.report, label).toContain(row.split(' (')[0].split(', incl.')[0]);
         expect(values(), label).toBe(WINDOW_VALUES);
-        expect(callLog(), label).not.toMatch(/^terraform plan/m);
+        expect(callLog(), label).not.toMatch(/^apply /m);
       }
     }
   });
@@ -1218,6 +1212,42 @@ describe('production-cutover.sh launch: the cutover log gate', () => {
     expect(ok.status, ok.stderr).toBe(0);
   });
 
+  // Defect caught: the first run would wait on the mail results, so the deploy
+  // it starts could not run beside the mail tests and the notice would stay up
+  // that much longer; a first run whose apply did not land would be stuck too.
+  it('publishes www before any mail result is recorded, and lifts the notice only after', () => {
+    for (const [name, opts, env] of [
+      ['first run', { values: PRE_LAUNCH_VALUES, plan: PUBLISH_PLAN }, {}],
+      ['first run left half done', { values: PUBLISHED_VALUES, plan: PUBLISH_PLAN }, { STUB_CURRENT_PLAN_RC: '2' }],
+    ] as Array<[string, { values: string; plan: PlanShape }, Record<string, string>]>) {
+      launchSetup({ ...opts, log: cutoverLog({}) });
+      writeFileSync(calls, '', 'utf-8');
+      const first = runLaunch([...LAUNCH, '--yes'], env);
+      expect(first.status, `${name}: ${first.stderr}`).toBe(0);
+      expect(values(), name).toBe(PUBLISHED_VALUES);
+      expect(callLog(), name).toMatch(/^apply --target production$/m);
+      expect(first.report, name).toMatch(/launch base address in production: applied/);
+    }
+
+    for (const args of [['--yes'], ['--dry-run']]) {
+      launchSetup({ log: cutoverLog({}) });
+      writeFileSync(calls, '', 'utf-8');
+      const second = runLaunch([...LAUNCH, ...args]);
+      expect(second.status, args[0]).not.toBe(0);
+      expect(second.report, args[0]).toMatch(/no row "Mail apply"/);
+      expect(values(), args[0]).toBe(WINDOW_VALUES);
+      expect(callLog(), args[0]).not.toMatch(/^apply /m);
+    }
+
+    // A launch written but not applied still opens the site, so it waits too.
+    launchSetup({ values: LAUNCHED_VALUES, log: cutoverLog({}) });
+    writeFileSync(calls, '', 'utf-8');
+    const resumed = runLaunch([...LAUNCH, '--yes'], { STUB_CURRENT_PLAN_RC: '2' });
+    expect(resumed.status).not.toBe(0);
+    expect(resumed.report).toMatch(/no row "Mail apply"/);
+    expect(callLog()).not.toMatch(/^apply /m);
+  });
+
   // Defect caught: a machine without the private checkout would launch with
   // no record of the mail results at all.
   it('refuses when the cutover log is missing', () => {
@@ -1226,7 +1256,7 @@ describe('production-cutover.sh launch: the cutover log gate', () => {
     expect(r.status).not.toBe(0);
     expect(r.stderr).toMatch(/no cutover log/);
     expect(values()).toBe(WINDOW_VALUES);
-    expect(callLog()).not.toMatch(/^terraform plan/m);
+    expect(callLog()).not.toMatch(/^apply /m);
   });
 });
 

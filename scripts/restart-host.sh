@@ -55,8 +55,8 @@ REPORT_LIB="${SCRIPT_DIR}/lib/closing-report-remote.sh"
 # Travels just ahead of the remote half and defines the readiness wait it runs,
 # the one every half that starts the stack shares.
 READINESS_LIB="${SCRIPT_DIR}/lib/stack-readiness-remote.sh"
-# The remote session below runs under `timeout 360`, twice the readiness wait's
-# bound of 180 s: the restart and the wait are the whole of it, so nothing on
+# The remote session below runs under `timeout 540`, twice the readiness wait's
+# bound of 270 s: the restart and the wait are the whole of it, so nothing on
 # the host can hold the session open past that.
 
 TARGET=""
@@ -114,7 +114,7 @@ send_restart() {
   {
     printf '%s\n' "$SUDO_PASS"
     cat "$REPORT_LIB" "$READINESS_LIB" "$REMOTE_HALF"
-  } | ssh "${HOST_SSH_OPTS[@]}" "$ALIAS" 'sudo -k -S -p "" timeout 360 bash'
+  } | ssh "${HOST_SSH_OPTS[@]}" "$ALIAS" 'sudo -k -S -p "" timeout 540 bash'
 }
 # The session carries the sudo password, so only the lines the half marked are
 # kept, never its whole output.

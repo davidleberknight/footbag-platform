@@ -115,10 +115,12 @@
 #     cutover-day mail apply is on, without which removing the mirror deletes
 #     the apex mail records;
 #   - the ifpa mail records have left the mirror maps for the Workspace maps;
-#   - the cutover log (footbag_private_repo/cutover/CUTOVER_LOG.md, its T-0
-#     section) records the cutover-day mail results as passed, the admin@
-#     receive-and-reply test among them, since the legal page links admin@ as
-#     the public contact from the moment of launch;
+#   - on the second run only, the cutover log
+#     (footbag_private_repo/cutover/CUTOVER_LOG.md, its T-0 section) records
+#     the cutover-day mail results as passed, the admin@ receive-and-reply test
+#     among them, since the legal page links admin@ as the public contact from
+#     the moment of launch. The first run does not wait on them, so it and its
+#     deploy can go ahead while the mail is still being tested;
 #   - nothing else is pending in the tree;
 #   - the plan with the new values is exactly the launch, read from Terraform's
 #     JSON plan: it destroys only legacy mirror, preview and Workspace g
@@ -763,13 +765,12 @@ log_value() { cutover_log_value "$LOG_PATH" "$1" "${2:-4b}"; }
 # Launch opens the site to every visitor, so it waits on the cutover-day mail
 # results being recorded: the mail apply, its record check, the outside tests,
 # the admin@ receive-and-reply test the legal page's contact link depends on,
-# the certificate-address bounce test, the alarm receipts, each work-queue
-# area group receiving the platform's own mail, and the area owners saved
-# after the load, which replaces the database and would wipe an earlier
-# setting. The area digests are not among them: they are switched on after
-# launch, once mail is built against www, because a digest queued before it
-# would carry preview links the launch removes. Each row's first cell, then
-# the word its value must start with.
+# the certificate-address bounce test and the alarm receipts. The work-queue
+# area groups, their owners and their digests are not among them: no visitor
+# depends on them, and all are set up after launch, the digests once mail is
+# built against www, because one queued before it would carry preview links the
+# launch removes. Each row's first cell, then the word its value must start
+# with.
 LAUNCH_LOG_ROWS=(
   "Mail apply|applied"
   "\`scripts/verify-mail-records.sh --stage mail-day\` passes|pass"
@@ -778,8 +779,6 @@ LAUNCH_LOG_ROWS=(
   "Certificate-address bounce test|pass"
   "Alarm subscriptions confirmed|pass"
   "Test alarm|pass"
-  "Work-queue area groups receive the platform's mail|pass"
-  "Work-queue area owners saved|pass"
 )
 
 launch_log_gate() {
@@ -1016,8 +1015,6 @@ launch_stage() {
     cr_die "the launch settings are half set (the notice is off but the preview, the mirror or a g entry remains); this is neither the launch window nor a finished launch write. Nothing was changed."
   fi
 
-  launch_log_gate
-
   # The base address comes first: published as www while the notice is up, put
   # on the host by a code-only deploy, and proved served before the notice
   # lifts, so www accepts form posts from the moment it serves the platform.
@@ -1056,6 +1053,12 @@ launch_stage() {
           ;;
       esac
     fi
+  fi
+  # Only now, past the base-address run: that run leaves the notice up, so it
+  # may go ahead while the mail tests are still running. Everything below opens
+  # the site.
+  launch_log_gate
+  if (( ! RESUME )); then
     require_host_on_www
   fi
 

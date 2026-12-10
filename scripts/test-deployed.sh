@@ -30,7 +30,8 @@
 #
 # Test seams (announced on stderr): DEPLOYED_BASE_URL supplies the address
 # instead of reading Terraform; FOOTBAG_PLAYWRIGHT_BIN replaces the Playwright
-# runner.
+# runner; FOOTBAG_CURL_BIN replaces curl; TEST_DEPLOYED_POLL_SECS replaces the
+# seconds between reads of a slow site.
 
 set -euo pipefail
 
@@ -65,6 +66,29 @@ fi
 
 PLAYWRIGHT_BIN="${FOOTBAG_PLAYWRIGHT_BIN:-${REPO_ROOT}/node_modules/.bin/playwright}"
 [[ -n "${FOOTBAG_PLAYWRIGHT_BIN:-}" ]] && echo "TEST SEAM: Playwright is ${FOOTBAG_PLAYWRIGHT_BIN}." >&2
+
+# A host just rebuilt starts with its CPU allowance spent and serves pages
+# slowly for some minutes, which reads as broken pages. Wait for three quick
+# answers in a row, up to about ten minutes. Only a timeout is waited on; any
+# other failure is the browser check's to report.
+CURL_BIN="${FOOTBAG_CURL_BIN:-curl}"
+[[ -n "${FOOTBAG_CURL_BIN:-}" ]] && echo "TEST SEAM: curl is ${FOOTBAG_CURL_BIN}." >&2
+WAIT_SECS="${TEST_DEPLOYED_POLL_SECS:-15}"
+[[ -n "${TEST_DEPLOYED_POLL_SECS:-}" ]] && echo "TEST SEAM: slow-site wait is ${TEST_DEPLOYED_POLL_SECS} seconds." >&2
+quick=0
+for (( read_no = 1; read_no <= 30 && quick < 3; read_no++ )); do
+  rc=0
+  "$CURL_BIN" -sS -o /dev/null --max-time 5 "${BASE_URL}/clubs/club_new_york" 2>/dev/null || rc=$?
+  case "$rc" in
+    0) quick=$(( quick + 1 )) ;;
+    28)
+      quick=0
+      echo "${TARGET} is answering slowly; waiting for it to speed up (try ${read_no} of 30)." >&2
+      sleep "$WAIT_SECS" ;;
+    *) break ;;
+  esac
+done
+(( rc != 28 )) || echo "WARNING: ${TARGET} is still slow after ten minutes; checking its pages anyway." >&2
 
 echo "== Read-only browser check: ${TARGET} at ${BASE_URL}"
 DEPLOYED_BASE_URL="$BASE_URL" DEPLOYED_TARGET="$TARGET" \

@@ -1130,8 +1130,8 @@ describe('the sitting reads: onboarding, sign-in-capable accounts, reconciliatio
   });
 
   describe("login-capable: the rebuild guard's own count", () => {
-    // Defect caught: p3-3a reads the accounts as cleared while the rebuild at
-    // p3-3b will refuse, or counts personas the guard leaves out.
+    // Defect caught: p4-7a reads the accounts as cleared while the load at
+    // p4-8a will refuse, or counts personas the guard leaves out.
     it('passes at three sign-in-capable accounts beside personas, and fails at four', () => {
       seed((db) => {
         for (let i = 0; i < 3; i++) insertMember(db, {});

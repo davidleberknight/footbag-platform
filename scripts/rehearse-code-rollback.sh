@@ -37,6 +37,7 @@
 #     it back.
 #   - A commit this checkout does not hold.
 #   - A run where none of the ten commits before it qualifies.
+#   - A host with under half its CPU burst capacity, or whose reading fails.
 #   - A run with no terminal, or any word but APPLY.
 #
 # If the return fails or the run is interrupted before it, staging is left on
@@ -51,7 +52,8 @@
 #
 # Test seams (CI only; operators never set these), each announced on stderr:
 # REHEARSE_ROLLBACK_REPO replaces the repository whose commits are deployed,
-# REHEARSE_ROLLBACK_TF_BIN replaces terraform, and FOOTBAG_HOST_SSH_BIN replaces
+# REHEARSE_ROLLBACK_TF_BIN replaces terraform, REHEARSE_ROLLBACK_HEALTH_BIN
+# replaces the CPU check, and FOOTBAG_HOST_SSH_BIN replaces
 # the ssh client.
 set -euo pipefail
 
@@ -89,7 +91,7 @@ require_target "$TARGET" staging || exit 2
 
 REPO="${REHEARSE_ROLLBACK_REPO:-$REPO_ROOT}"
 TF_BIN="${REHEARSE_ROLLBACK_TF_BIN:-terraform}"
-for seam in REHEARSE_ROLLBACK_REPO REHEARSE_ROLLBACK_TF_BIN; do
+for seam in REHEARSE_ROLLBACK_REPO REHEARSE_ROLLBACK_TF_BIN REHEARSE_ROLLBACK_HEALTH_BIN; do
   [[ -n "${!seam:-}" ]] && echo "SYNTHETIC: ${seam}='${!seam}' -- this run proves nothing about the estate." >&2
 done
 
@@ -145,6 +147,12 @@ while IFS= read -r commit; do
 done < <(git -C "$REPO" rev-list --first-parent --skip=1 --max-count="$CANDIDATES" "$ORIGINAL")
 [[ -n "$EARLIER" ]] \
   || cr_die "none of the ${CANDIDATES} commits before ${RECORDED} has the same migrations, schema and host tools, so a code-only deploy cannot roll back to any of them"
+
+# Two deploys, each restarting the site, so the host needs CPU allowance for
+# both: run short of it, the site does not start and neither release is left up.
+HEALTH_BIN="${REHEARSE_ROLLBACK_HEALTH_BIN:-${SCRIPT_DIR}/check-env-health.sh}"
+bash "$HEALTH_BIN" --target "$TARGET" --burst-only --min-burst 50 </dev/null \
+  || cr_die "${ALIAS} was not shown to have the CPU allowance two deploys need; nothing was deployed. Let it recover and run this again."
 
 describe() { git -C "$REPO" log -1 --format='%h %s' "$1"; }
 

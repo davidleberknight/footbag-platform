@@ -924,7 +924,10 @@ describe('scripts/deploy-local-data.sh member-intake dispatch', () => {
     git('tag', '-a', 'rc-1', '-m', 'candidate');
     write('footbag_private_repo/cutover/CUTOVER_LOG.md', `| T-0 | rc-1 at ${git('rev-parse', 'HEAD')} |\n`);
     write('legacy_data/members.csv', 'v2\n');
-    git('add', 'legacy_data');
+    write('legacy_data/inputs/worlds.txt', 'v1\n');
+    write('freestyle/inputs/tricks.csv', 'v1\n');
+    write('freestyle/inputs/curator_content/terms.ts', 'v1\n');
+    git('add', 'legacy_data', 'freestyle');
     git('commit', '-qm', 'data');
     return { dir, git, write };
   }
@@ -939,7 +942,11 @@ describe('scripts/deploy-local-data.sh member-intake dispatch', () => {
     ['a source file committed since', (t: ReturnType<typeof certifiedTree>) => { t.write('src/app.ts', 'v2\n'); t.git('commit', '-qam', 'code'); }, 'src/app.ts'],
     ['the schema changed and not committed', (t: ReturnType<typeof certifiedTree>) => t.write('database/schema.sql', 'v2\n'), 'database/schema.sql'],
     ['a file nothing has committed', (t: ReturnType<typeof certifiedTree>) => t.write('scripts/new.sh', 'v1\n'), 'scripts/new.sh'],
-    ...['terraform/production/main.tf', 'docker/web.Dockerfile', 'ops/tool-versions.env', 'package.json', 'package-lock.json'].map((file) =>
+    ['a loader nothing has committed', (t: ReturnType<typeof certifiedTree>) => t.write('legacy_data/member_data_scripts/new.py', 'v1\n'), 'legacy_data/member_data_scripts/new.py'],
+    ...['terraform/production/main.tf', 'docker/web.Dockerfile', 'ops/tool-versions.env', 'package.json', 'package-lock.json',
+      // The load runs these from the data's own folders.
+      'legacy_data/pipeline/load.py', 'legacy_data/run_pipeline.sh', 'legacy_data/requirements.txt',
+      'freestyle/loaders/load.py', 'freestyle/loaders/seed.ts', 'freestyle/run_freestyle.sh'].map((file) =>
       [`${file} committed since`, (t: ReturnType<typeof certifiedTree>) => { t.write(file, 'v2\n'); t.git('add', file); t.git('commit', '-qm', 'change'); }, file] as const),
   ] as ReadonlyArray<readonly [string, (t: ReturnType<typeof certifiedTree>) => void, string]>)('refuses the final load when code changed since the certified release: %s', (_, alter, file) => {
     const tree = certifiedTree();

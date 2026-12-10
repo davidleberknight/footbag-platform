@@ -302,7 +302,7 @@ _restart() {
   {
     printf '%s\n' "$SUDO_PASS"
     cat "$REPORT_LIB" "$READINESS_LIB" "$RESTART_HALF"
-  } | "$HOST_SSH_BIN" "${HOST_SSH_OPTS[@]}" "$ALIAS" 'sudo -k -S -p "" timeout 360 bash'
+  } | "$HOST_SSH_BIN" "${HOST_SSH_OPTS[@]}" "$ALIAS" 'sudo -k -S -p "" timeout 540 bash'
 }
 cr_run_marked --errors "$FOOTBAG_FAILURE_GRAMMAR" --warnings "$FOOTBAG_NOTICE_GRAMMAR" \
   "start and prove the stack" -- _restart || cr_die "the stack did not come back healthy"
