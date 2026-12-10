@@ -53,7 +53,9 @@ BH_SCRIPTS="${BOOTSTRAP_HOST_SCRIPTS_DIR:-${BH_REPO_ROOT}/scripts}"
 BH_DEPLOY="${BOOTSTRAP_HOST_SCRIPTS_DIR:+${BOOTSTRAP_HOST_SCRIPTS_DIR}/deploy_to_aws.sh}"
 BH_DEPLOY="${BH_DEPLOY:-${BH_REPO_ROOT}/deploy_to_aws.sh}"
 BH_DEPLOY_CODE="${BH_SCRIPTS}/deploy-code.sh"
+BH_SCHEMA_REPO="${BOOTSTRAP_HOST_SCHEMA_REPO:-${BH_REPO_ROOT}}"
 bh_announce_seams() {
+  [[ -n "${BOOTSTRAP_HOST_SCHEMA_REPO:-}" ]] && echo "SYNTHETIC: the schema file from '${BH_SCHEMA_REPO}' -- this run proves nothing about the estate." >&2
   [[ -n "${BOOTSTRAP_HOST_TF_BIN:-}" ]] && echo "SYNTHETIC: terraform='${BH_TF_BIN}' -- this run proves nothing about the estate." >&2
   [[ -n "${BOOTSTRAP_HOST_AWS_BIN:-}" ]] && echo "SYNTHETIC: aws='${BH_AWS_BIN}' -- this run proves nothing about the estate." >&2
   [[ -n "${BOOTSTRAP_HOST_SCRIPTS_DIR:-}" ]] && echo "SYNTHETIC: sibling scripts from '${BH_SCRIPTS}' -- this run proves nothing about the estate." >&2
@@ -520,6 +522,30 @@ bh_extra_keys_verdict() {
   return 0
 }
 
+# bh_schema_statements
+# The schema file on stdin without its blank lines and whole-line comments. A
+# comment after a statement stays, since the same marks can sit inside a value.
+bh_schema_statements() { sed -E '/^[[:space:]]*(--.*)?$/d'; }
+
+# bh_schema_differs_only_in_comments <checksum>
+# Whether the schema file a database was built from, known only by its
+# checksum, says the same as this checkout's apart from comment lines. The
+# built one is found among the file's recent committed versions. One not found
+# there, or any failed read, counts as different.
+bh_schema_differs_only_in_comments() {
+  local file="${BH_SCHEMA_REPO}/database/schema.sql" commits commit sum built now
+  commits="$(git -C "$BH_SCHEMA_REPO" log -n 30 --format=%H -- database/schema.sql 2>/dev/null)" || return 1
+  for commit in $commits; do
+    sum="$(git -C "$BH_SCHEMA_REPO" show "${commit}:database/schema.sql" 2>/dev/null | sha256sum | cut -d' ' -f1)" || continue
+    [[ "$sum" == "$1" ]] || continue
+    built="$(git -C "$BH_SCHEMA_REPO" show "${commit}:database/schema.sql" | bh_schema_statements)" || return 1
+    now="$(bh_schema_statements < "$file")" || return 1
+    [[ -n "$built" && "$built" == "$now" ]]
+    return
+  done
+  return 1
+}
+
 # bh_verdict <step>
 # Sets BH_TITLE, BH_STATE (DONE, PENDING, UNKNOWN, N-A or INFO), BH_DETAIL and
 # BH_NEXT, the command that finishes the step, from P alone.
@@ -822,12 +848,12 @@ bh_verdict() {
       # changes by migration instead, which the deploy's own drift check owns.
       if [[ "$t" == "staging" || "${P[MARKER]:-unknown}" == "false" ]]; then
         local want_schema have_schema="${P[DB_SCHEMA_BASELINE]:-unread}"
-        want_schema="$(sha256sum "${BH_REPO_ROOT}/database/schema.sql" 2>/dev/null | cut -d' ' -f1)"
+        want_schema="$(sha256sum "${BH_SCHEMA_REPO}/database/schema.sql" 2>/dev/null | cut -d' ' -f1)"
         if [[ -z "$want_schema" || "$have_schema" == "unread" ]]; then
           BH_STATE=UNKNOWN
           BH_DETAIL="containers healthy, but which database/schema.sql the deployed database was built from could not be compared"
           BH_NEXT="< ${cred} $self --status   (re-read; the closing report names the read that failed)"
-        elif [[ "$have_schema" != "$want_schema" ]]; then
+        elif [[ "$have_schema" != "$want_schema" ]] && ! bh_schema_differs_only_in_comments "$have_schema"; then
           BH_STATE=PENDING
           BH_DETAIL="containers healthy, but the deployed database was built from a different database/schema.sql; the rebuild replaces every account on it, a first administrator included"
         fi

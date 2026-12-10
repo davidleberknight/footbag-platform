@@ -65,7 +65,7 @@
 #       its --rotate as the maintainer's call.
 #   10  the first deploy, and again on staging or a production not yet live
 #       whose database was built from a schema file other than the one this
-#       release carries, since a code-only deploy never reapplies the schema; a
+#       release carries, its comments apart, since a code-only deploy never reapplies the schema; a
 #       host whose database could not be compared is refused, never rebuilt.
 #       On production after go-live, which refuses the
 #       rebuild deploy for good, the database comes back by restore and the
@@ -198,6 +198,7 @@
 # FOOTBAG_HOST_SSH_BIN (the ssh client, from the shared wire library),
 # BOOTSTRAP_HOST_TF_BIN, BOOTSTRAP_HOST_AWS_BIN, BOOTSTRAP_HOST_SCRIPTS_DIR (the
 # directory the sibling scripts are run from, the sqlite3 build among them),
+# BOOTSTRAP_HOST_SCHEMA_REPO (the checkout the schema file is read from),
 # BOOTSTRAP_HOST_TFVARS, FOOTBAG_TOOL_VERSIONS, BOOTSTRAP_HOST_SQLITE3_BIN (a
 # file shipped in place of the built sqlite3), BOOTSTRAP_HOST_POLL_SECS (the
 # pause between polls of a snapshot, a reboot, a first login or the agent's

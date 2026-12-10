@@ -908,6 +908,37 @@ describe('bootstrap-host.sh --status: a finished host, then each step taken away
     expect(rowFor(live.stdout, 'Deployed runtime').line).toMatch(/\sDONE\s/);
   });
 
+  it('keeps a database whose schema file differs only in its comments, and not one whose statements differ', () => {
+    // Defects caught: a reworded comment in the schema file sends a healthy host
+    // to a rebuild that replaces its database; or the allowance for comments
+    // passes a database that lacks a column the release reads.
+    const repo = join(work, 'schema-repo');
+    const git = (...args: string[]) => {
+      const r = spawnSync('git', ['-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.com', ...args],
+        { encoding: 'utf-8', ...SPAWN_GUARD });
+      expect(r.status, r.stderr).toBe(0);
+    };
+    const schema = join(repo, 'database', 'schema.sql');
+    const built = "-- the table\nCREATE TABLE t (\n  -- the old words\n  id TEXT DEFAULT '-- kept'\n);\n";
+    mkdirSync(join(repo, 'database'), { recursive: true });
+    git('init', '-q');
+    writeFileSync(schema, built);
+    git('add', '.');
+    git('commit', '-q', '-m', 'built');
+    writeHost({ ...finishedHost('staging'), DB_SCHEMA_BASELINE: createHash('sha256').update(built).digest('hex') });
+    const deployRow = () => rowFor(
+      run(['--target', 'staging', '--status'], { BOOTSTRAP_HOST_SCHEMA_REPO: repo }).stdout, 'Deployed runtime').line;
+
+    writeFileSync(schema, built.replace('the old words', 'the new words'));
+    expect(deployRow(), 'reworded, uncommitted').toMatch(/\sDONE\s/);
+    git('commit', '-q', '-am', 'reworded');
+    expect(deployRow(), 'reworded, committed').toMatch(/\sDONE\s/);
+    writeFileSync(schema, built.replace('id TEXT', 'id TEXT, added TEXT'));
+    expect(deployRow(), 'a column added').toMatch(/\sPENDING\s/);
+    writeFileSync(schema, built.replace("'-- kept'", "'-- changed'"));
+    expect(deployRow(), 'a value changed').toMatch(/\sPENDING\s/);
+  });
+
   it('reads a database whose schema could not be read as unknown, never done', () => {
     // Defect caught: a failed read on the host passes the step, so a release on
     // the wrong schema reads ready.

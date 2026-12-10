@@ -447,8 +447,12 @@ describe('restoring a snapshot onto a host', () => {
   // Defect caught: a run that died part way leaves a lock nobody can clear, so
   // every later restore is refused until someone breaks it by hand.
   it('runs once the operation that held the host has ended, however it ended', async () => {
-    const holder = spawn('flock', ['-n', lockFile(), '-c', 'exec sleep 60'], { stdio: 'ignore' });
+    // One process from lock to sleep: forked, the sleep would inherit the lock
+    // and hold it past the kill whenever the fork won the race.
+    const holder = spawn('flock', ['-n', '--no-fork', lockFile(), '-c', 'echo held; exec sleep 60'], { stdio: ['ignore', 'pipe', 'ignore'] });
     const ended = new Promise((resolve) => holder.once('exit', resolve));
+    await Promise.race([new Promise((resolve) => holder.stdout.once('data', resolve)), ended]);
+    expect(holder.exitCode, 'the holder took the lock').toBeNull();
     holder.kill('SIGKILL');
     await ended;
     const res = runRemote(publishSnapshot(['snapshot-1']));
