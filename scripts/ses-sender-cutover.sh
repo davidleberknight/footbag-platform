@@ -39,7 +39,7 @@
 #     whose sender is already at the domain without the retire flag.
 #   - A plan carrying anything beyond the retirement: the interim identity and
 #     its two notification settings destroyed, and the runtime role's send policy
-#     updated. Anything else pending in the tree is refused as drift, so it is not
+#     and the published sender updated. Anything else pending in the tree is refused as drift, so it is not
 #     applied under cover of this change.
 #   - A confirmation from anywhere but a terminal. There is no flag that answers
 #     in advance, because the step is one-way.
@@ -594,7 +594,8 @@ if (( FROM_STEP <= 2 )); then
       | grep -vxF -e 'aws_ses_email_identity.sender[0] delete' \
         -e 'aws_ses_identity_notification_topic.sender_bounce[0] delete' \
         -e 'aws_ses_identity_notification_topic.sender_complaint[0] delete' \
-        -e 'aws_iam_role_policy.app_jwt_ses update' || [[ $? == 1 ]])"; then
+        -e 'aws_iam_role_policy.app_jwt_ses update' \
+        -e 'aws_ssm_parameter.app_ses_sender_identity update' || [[ $? == 1 ]])"; then
     cr_error "REFUSING: the plan could not be compared with the retirement (grep failed; its message is above). Nothing was applied."
     stop 2
   fi
@@ -628,7 +629,7 @@ if (( FROM_STEP <= 2 )); then
   if (( ! RETIRED_ALREADY )); then
     echo ""
     echo "The plan retires the interim identity and its two notification settings, and"
-    echo "updates the send policy. Nothing else."
+    echo "updates the send policy and the published sender. Nothing else."
     echo ""
     if ! confirm_from_tty "Type 'APPLY' to apply this plan: " "APPLY"; then
       cr_error "Aborted before the apply."

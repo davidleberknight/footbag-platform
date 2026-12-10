@@ -22,7 +22,8 @@
 #   1. Proves the host records production, the AWS identity is the directly
 #      authenticated footbag-operator, and production is not live.
 #   2. Reads that the edge answers 200 on /health/ready and that the three
-#      alarms exist and read OK.
+#      alarms exist, and waits for all three to read OK: one still clearing
+#      after a deploy or a restart is no fault.
 #   3. Asks for APPLY, then stops the web container, through the same root-side
 #      half the staging incident drill uses.
 #   4. Requests /health/ready at the edge every few seconds, which keeps the 5xx
@@ -42,8 +43,9 @@
 #   - Production marked live, or a marker that cannot be read: a real outage is
 #     made only before launch.
 #   - An alarm that does not exist (the 5xx alarm and the availability check
-#     are absent while the migration notice is up) or that is not OK, or an
-#     edge not answering 200: a proof over a real fault hides it.
+#     are absent while the migration notice is up) or that is still not OK
+#     when the wait ends, or an edge not answering 200: a proof over a real
+#     fault hides it.
 #   - A run with no terminal, or any answer but APPLY.
 #
 # Usage. The host sudo password is read from stdin, line 1; the confirmations
@@ -159,15 +161,53 @@ states() {
   aws_q cloudwatch describe-alarms --alarm-names "${ALARMS[@]}" \
     --query 'MetricAlarms[].[AlarmName,StateValue]' --output text
 }
+# wait_for <state> <feed-edge>: true once all three alarms read the state,
+# within the bound; 1 when the bound runs out, 2 when the alarms cannot be
+# read. With feed-edge 1, each pass also requests the edge, so the
+# distribution's error rate has requests to count. LAST_STATES and EDGE_LAST
+# hold the last reads.
+LAST_STATES=""
+EDGE_LAST=""
+wait_for() {
+  local want="$1" feed="$2" deadline
+  deadline=$(( $(date +%s) + WAIT_MINUTES * 60 ))
+  while :; do
+    (( feed )) && EDGE_LAST="$(edge_status)"
+    LAST_STATES="$(states)" || { cr_error "could not read the outage alarms: $(said)"; return 2; }
+    [[ "$(awk -v w="$want" '$2 == w' <<<"$LAST_STATES" | wc -l)" -eq "${#ALARMS[@]}" ]] && return 0
+    (( $(date +%s) >= deadline )) && return 1
+    sleep "$POLL_SECS"
+  done
+}
+
+# not_ok <states>: the alarms among them not reading OK, "<name> (<state>)" each.
+not_ok() { awk 'NF && $2 != "OK" { printf "%s%s (%s)", sep, $1, $2; sep = ", " }' <<<"$1"; }
+
+require_edge_up() {
+  local code
+  code="$(edge_status)"
+  [[ "$code" == "200" ]] || cr_die "https://${DOMAIN}/health/ready answers ${code}, not 200: ${TARGET} is already unhealthy. Nothing was stopped."
+}
+
 before="$(states)" || cr_die "could not read the outage alarms: $(said). Nothing was stopped."
 for a in "${ALARMS[@]}"; do
   state="$(awk -v n="$a" '$1 == n { print $2 }' <<<"$before")"
   [[ -n "$state" ]] \
     || cr_die "the alarm ${a} does not exist: the 5xx alarm and the availability check are absent while the migration notice is up, and the container alarms until their gate is on. Nothing was stopped."
-  [[ "$state" == "OK" ]] || cr_die "the alarm ${a} reads ${state}, not OK: a proof over a real fault hides it. Nothing was stopped."
 done
-code="$(edge_status)"
-[[ "$code" == "200" ]] || cr_die "https://${DOMAIN}/health/ready answers ${code}, not 200: ${TARGET} is already unhealthy. Nothing was stopped."
+require_edge_up
+unsettled="$(not_ok "$before")"
+if [[ -n "$unsettled" ]]; then
+  echo "== Waiting up to ${WAIT_MINUTES} minutes for the outage alarms to read OK: ${unsettled}. Nothing has been stopped."
+  wait_rc=0
+  wait_for OK 0 || wait_rc=$?
+  case "$wait_rc" in
+    0) ;;
+    1) cr_die "the outage alarms did not all read OK within ${WAIT_MINUTES} minutes: $(not_ok "$LAST_STATES"). A proof over a real fault hides it. Nothing was stopped." ;;
+    *) cr_die "the outage alarms could not be read while waiting for OK. Nothing was stopped." ;;
+  esac
+  require_edge_up
+fi
 echo "== The edge answers 200 and the three outage alarms read OK"
 
 echo ""
@@ -206,24 +246,6 @@ if ! cr_run_marked "stop the web container on ${ALIAS}" -- send_stop \
   cr_die "the web container could not be stopped, so no outage was made"
 fi
 cr_proved "the web container on ${ALIAS} was stopped and read back as not running"
-
-# wait_for <state> <feed-edge>: true once all three alarms read the state,
-# within the bound. With feed-edge 1, each pass also requests the edge, so the
-# distribution's error rate has requests to count. LAST_STATES and EDGE_LAST
-# hold the last reads.
-LAST_STATES=""
-EDGE_LAST=""
-wait_for() {
-  local want="$1" feed="$2" deadline
-  deadline=$(( $(date +%s) + WAIT_MINUTES * 60 ))
-  while :; do
-    (( feed )) && EDGE_LAST="$(edge_status)"
-    LAST_STATES="$(states)" || { cr_error "could not read the outage alarms: $(said)"; return 1; }
-    [[ "$(awk -v w="$want" '$2 == w' <<<"$LAST_STATES" | wc -l)" -eq "${#ALARMS[@]}" ]] && return 0
-    (( $(date +%s) >= deadline )) && return 1
-    sleep "$POLL_SECS"
-  done
-}
 
 echo "== Requesting the edge and waiting up to ${WAIT_MINUTES} minutes for all three alarms to read ALARM"
 if wait_for ALARM 1; then

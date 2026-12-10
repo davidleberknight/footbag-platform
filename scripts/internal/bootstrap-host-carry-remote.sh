@@ -32,7 +32,7 @@
 #              { printf 'MODE=install\n'; printf 'TARGET_ENV=%q\n' staging;
 #                <the five assignments, written from the values read above>;
 #                cat scripts/lib/closing-report-remote.sh <this file>;
-#              } | ssh -p 22 -l ec2-user ALIAS 'sudo -n bash -s footbag-bootstrap-carry'
+#              } | ssh -p <2222 or 22> -l ec2-user ALIAS 'sudo -n bash -s footbag-bootstrap-carry'
 #            Decodes all three files into root-side restricted temp files
 #            before promoting any with install, so a value that does not decode
 #            installs none of them; checks each installed file holds the key id

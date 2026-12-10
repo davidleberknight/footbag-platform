@@ -842,9 +842,9 @@ PRODUCTION_PASS4_STEPS=(
   'p4-4|once|tty|log|scripts/verify-prod-email.sh --profile footbag-production-runtime --read-profile footbag-operator'
   'p4-6|once|tty|log|scripts/mail-domain-cutover.sh --target production --stage ops-alert --address ops-alert@footbag.org'
   'p4-6a|mailwalk|tty|log|scripts/confirm-alarm-subscription.sh --target production'
-  # One alarm on each topic the group joined: the critical one, then
-  # us-west-2's.
-  'p4-6b|once+mail|tty|log|scripts/send-test-alarm.sh --target production --alarm footbag-production-container-unhealthy-web'
+  # The group's three topics: one alarm that publishes to both the critical and
+  # the keyless one, then one on us-west-2's.
+  'p4-6b|once+mail|tty|log|scripts/send-test-alarm.sh --target production --alarm footbag-production-alerting-disabled'
   'p4-6c|once+mail|tty|log|scripts/send-test-alarm.sh --target production --region us-west-2 --alarm footbag-production-snapshots-hourly-replication-stopped'
   # Asked last of the mail steps, so the outside tests run while the steps
   # above do.

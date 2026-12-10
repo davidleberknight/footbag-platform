@@ -169,10 +169,13 @@ resource "aws_lightsail_instance" "web" {
   bundle_id         = var.lightsail_bundle_id
   key_pair_name     = aws_lightsail_key_pair.operator.name
 
-  # user_data is intentionally omitted.
-  # All host bootstrap (Docker CE install, /srv/footbag directory setup,
-  # systemd service install) is performed manually via SSH after first apply.
-  # See AWS_OPERATIONS.md (private GitHub repo), "Host bootstrap".
+  # The one thing a new host does for itself: sshd on 2222 as well as 22, since
+  # a network that blocks outbound port 22 could otherwise never log in to it.
+  # Everything else a host carries is put there over that login by
+  # scripts/bootstrap-host.sh. Lightsail runs this once, as root, when the
+  # instance is created, and accepts a single line. The drop-in is the one the
+  # bootstrap's own account step writes; one sshd rejects is taken away again.
+  user_data = "printf 'Port 22\\nPort 2222\\n' > /etc/ssh/sshd_config.d/05-footbag-ports.conf && chmod 600 /etc/ssh/sshd_config.d/05-footbag-ports.conf && if sshd -t; then systemctl reload-or-restart sshd; else rm -f /etc/ssh/sshd_config.d/05-footbag-ports.conf; fi"
 
   # Host-level recovery, matching production. The bootstrap above is exactly why
   # this matters: none of it is declared, so without a snapshot a lost instance
@@ -190,6 +193,14 @@ resource "aws_lightsail_instance" "web" {
 
   tags = {
     Role = "web"
+  }
+
+  # A changed launch script forces a replacement, and one Lightsail never
+  # reports back reads as changed on an imported host, so without this the next
+  # apply would propose to destroy a serving host. A deliberate replacement
+  # still runs the script as written here.
+  lifecycle {
+    ignore_changes = [user_data]
   }
 }
 

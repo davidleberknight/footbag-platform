@@ -20,7 +20,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { writeFileSync, readFileSync, rmSync, mkdirSync, chmodSync, existsSync } from 'node:fs';
+import { writeFileSync, readFileSync, rmSync, mkdirSync, chmodSync, existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
@@ -115,6 +115,7 @@ const RETIREMENT: [string, string][] = [
   ['aws_ses_identity_notification_topic.sender_bounce[0]', 'delete'],
   ['aws_ses_identity_notification_topic.sender_complaint[0]', 'delete'],
   ['aws_iam_role_policy.app_jwt_ses', 'update'],
+  ['aws_ssm_parameter.app_ses_sender_identity', 'update'],
 ];
 
 function stub(name: string, body: string): string {
@@ -488,6 +489,24 @@ describe('ses-sender-cutover.sh: refused before anything changes', () => {
 });
 
 describe('ses-sender-cutover.sh: the plan, and where a stop leaves the outbox', () => {
+  // Defect caught: a resource production's Terraform keys on the sender missing
+  // from the change the script accepts, so it refuses its own plan on the day.
+  // The other cases hold the script to this list.
+  it('plans every resource production\'s Terraform keys on the sender', () => {
+    const tree = join(process.cwd(), 'terraform', 'production');
+    const moved = /var\.ses_sender_identity|var\.ses_sender_on_domain_identity|local\.ses_from_addresses/;
+    const keyed: string[] = [];
+    for (const name of readdirSync(tree).filter((n) => n.endsWith('.tf'))) {
+      const text = readFileSync(join(tree, name), 'utf-8');
+      for (const [, type, label, body] of text.matchAll(/^resource "([^"]+)" "([^"]+)" \{\n([\s\S]*?)^\}/gm)) {
+        if (!moved.test(body)) continue;
+        const gated = /^\s*count\s*=.*var\.ses_sender_on_domain_identity/m.test(body);
+        keyed.push(gated ? `${type}.${label}[0] delete` : `${type}.${label} update`);
+      }
+    }
+    expect(keyed.sort()).toEqual(RETIREMENT.map((c) => c.join(' ')).sort());
+  });
+
   // Defect caught: unrelated pending changes are applied under cover of the
   // sender move, or a plan that never retires the identity is applied as if it
   // did, and the host is then pointed at a sender nothing authorises.

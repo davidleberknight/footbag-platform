@@ -88,7 +88,7 @@ bh_parse_status() {
 # three states that call for opposite actions, and folding them together is what
 # once sent a re-run down the first-login path on a working host:
 #   unreachable     nothing answered on the alias's port. On a fresh instance
-#                   that is expected, since only port 22 listens there.
+#                   that is expected while it boots.
 #   login-refused   the host answered and refused footbag's key: no account yet,
 #                   or an account without the key.
 #   sudo-refused    footbag logged in, and sudo refused the password. That is an
@@ -584,16 +584,16 @@ bh_verdict() {
         case "${P[HOST_PROBE]:-}" in
           sudo-refused)
             BH_DETAIL="footbag logs in on the alias, but sudo refuses the password on line 1 of ${cred}. The account exists and is in use, so this is reported and never repaired: the bootstrap does not reset an existing account's password"
-            BH_NEXT="check line 1 of ${cred} against the vault entry for the ${t} host account; a password that must change is changed on the host, through the Lightsail browser console"
+            BH_NEXT="check line 1 of ${cred} against the vault entry for the ${t} host account; once the right one is on line 1, bash scripts/rotate-host-password.sh --target ${t} changes it"
             ;;
           login-refused)
-            BH_DETAIL="the host refuses footbag's key (${said:-no reason given}); a fresh instance has no footbag account yet, and its first login is ec2-user on port 22"
+            BH_DETAIL="the host refuses footbag's key (${said:-no reason given}); a fresh instance has no footbag account yet, and its first login is ec2-user"
             ;;
           unreachable)
-            BH_DETAIL="nothing answered as footbag on the alias's port (${said:-no reason given}); a fresh instance listens on port 22 only, and its first login is ec2-user there"
+            BH_DETAIL="nothing answered as footbag on the alias's port (${said:-no reason given}); a fresh instance may still be booting, and its first login is ec2-user"
             ;;
           *)
-            BH_DETAIL="the shared footbag account does not answer on the alias with its sudo password (a fresh instance: first login is ec2-user on port 22)"
+            BH_DETAIL="the shared footbag account does not answer on the alias with its sudo password (a fresh instance: first login is ec2-user)"
             ;;
         esac
       elif [[ "$reached" != "yes" ]]; then

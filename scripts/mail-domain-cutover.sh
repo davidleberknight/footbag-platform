@@ -38,8 +38,9 @@
 #   ops-alert     No sooner than 60 seconds after mail-day, so the confirmation
 #                 reaches Google rather than a cached route to the legacy host:
 #                 subscribes the operations alert group to the critical alarm
-#                 topic and the us-west-2 Health topic, and adds it to the
-#                 monthly cost budget's notifications, which mail it directly.
+#                 topic, the keyless alarm topic and the us-west-2 Health
+#                 topic, and adds it to the monthly cost budget's
+#                 notifications, which mail it directly.
 #   revert        Turns the apex mail records off again, restoring the mirrored
 #                 legacy mail routing and sender policy. The IFPA list domain stays
 #                 on Google and is fixed forward. Refused once the legacy mirror is
@@ -225,7 +226,7 @@ if (( DRY_RUN )); then
     ifpa-move)   echo "Would move the ifpa entries from the legacy-mirror maps into the Workspace maps, values unchanged, and apply a plan carrying only the two moves." ;;
     ifpa-verify) echo "Would check footbag.org is delegated to the Route 53 zone, add ${TOKEN:-the token, asked for at the terminal,} to the ifpa text records, apply that one update and check it is served." ;;
     mail-day)    echo "Would set ses_enable_mail_records = true, route ifpa mail to Google, carry the live apex text strings, apply exactly the mail records and run verify-mail-records.sh --stage mail-day." ;;
-    ops-alert)   echo "Would set ops_alert_email = \"$ADDRESS\" no sooner than $ALERT_WAIT_SECONDS seconds after the mail-day apply, and apply the two alert subscriptions and the budget's notification change." ;;
+    ops-alert)   echo "Would set ops_alert_email = \"$ADDRESS\" no sooner than $ALERT_WAIT_SECONDS seconds after the mail-day apply, and apply the three alert subscriptions and the budget's notification change." ;;
     revert)      echo "Would set ses_enable_mail_records = false, apply the reversal of the apex mail records and run verify-mail-records.sh --stage rollback." ;;
   esac
   cr_unproved "anything: a dry run checks and changes nothing"
@@ -885,21 +886,21 @@ stage_ops_alert() {
     echo "  The mail-day apply ran $elapsed seconds ago."
   fi
   set_assignment ops_alert_email "\"$ADDRESS\"" < "$TFVARS_PATH" > "$VALUES_TMP"
-  propose_values "This subscribes $ADDRESS to the critical alarm topic and the us-west-2 Health topic, and adds it to the monthly cost budget's notifications. Each subscription sends it a confirmation email, and AWS Budgets may send one more, confirmed by its link and a sign-in to this AWS account."
+  propose_values "This subscribes $ADDRESS to the critical alarm topic, the keyless alarm topic and the us-west-2 Health topic, and adds it to the monthly cost budget's notifications. Each subscription sends it a confirmation email, and AWS Budgets may send one more, confirmed by its link and a sign-in to this AWS account."
   plan_and_apply \
-    $'aws_sns_topic_subscription.alarm_ops_alert[0] create\naws_sns_topic_subscription.alarm_ops_alert_us_west_2[0] create\naws_budgets_budget.monthly_cost update' \
+    $'aws_sns_topic_subscription.alarm_ops_alert[0] create\naws_sns_topic_subscription.alarm_ops_alert_keyless[0] create\naws_sns_topic_subscription.alarm_ops_alert_us_west_2[0] create\naws_budgets_budget.monthly_cost update' \
     "" \
-    "The plan creates the alert group's two subscriptions and adds the group to the monthly cost budget's notifications. Nothing else."
+    "The plan creates the alert group's three subscriptions and adds the group to the monthly cost budget's notifications. Nothing else."
   if (( PLAN_EMPTY )); then
     cr_proved "$ADDRESS is already subscribed in the values file and in Terraform's state"
   else
-    cr_proved "$ADDRESS is subscribed to the critical and us-west-2 topics, pending its confirmations"
+    cr_proved "$ADDRESS is subscribed to the critical, keyless and us-west-2 topics, pending its confirmations"
   fi
   echo ""
   echo "Next: confirm each subscription with the link from its confirmation email, then"
   echo "send one test alarm to each topic and record every watcher's receipt:"
   echo "  bash scripts/confirm-alarm-subscription.sh --target production"
-  echo "  bash scripts/send-test-alarm.sh --target production --alarm <critical alarm name>"
+  echo "  bash scripts/send-test-alarm.sh --target production --alarm footbag-production-alerting-disabled"
   echo "  bash scripts/send-test-alarm.sh --target production --region us-west-2 \\"
   echo "    --alarm footbag-production-snapshots-hourly-replication-stopped"
 }

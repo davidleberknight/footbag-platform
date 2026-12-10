@@ -62,6 +62,7 @@ const MAIL_DAY: [string, string][] = [
 // notifications, an in-place update of the budget.
 const OPS_ALERT: [string, string][] = [
   ['aws_sns_topic_subscription.alarm_ops_alert[0]', 'create'],
+  ['aws_sns_topic_subscription.alarm_ops_alert_keyless[0]', 'create'],
   ['aws_sns_topic_subscription.alarm_ops_alert_us_west_2[0]', 'create'],
   ['aws_budgets_budget.monthly_cost', 'update'],
 ];
@@ -715,6 +716,23 @@ describe('mail-domain-cutover.sh: mail-day', () => {
 
 describe('mail-domain-cutover.sh: ops-alert', () => {
   const args = ['--stage', 'ops-alert', '--address', 'ops-alert@footbag.org'];
+
+  // Defect caught: a resource production's Terraform keys on the alert address
+  // missing from the change the stage accepts, so the stage refuses its own
+  // plan on cutover day. The cases below hold the script to this list.
+  it('plans every resource production\'s Terraform keys on the alert address', () => {
+    const tree = join(__dirname, '..', '..', 'terraform', 'production');
+    const keyed: string[] = [];
+    for (const name of readdirSync(tree).filter((n) => n.endsWith('.tf'))) {
+      const text = readFileSync(join(tree, name), 'utf-8');
+      for (const [, type, label, body] of text.matchAll(/^resource "([^"]+)" "([^"]+)" \{\n([\s\S]*?)^\}/gm)) {
+        if (!body.includes('var.ops_alert_email')) continue;
+        const gated = /^\s*count\s*=.*var\.ops_alert_email/m.test(body);
+        keyed.push(gated ? `${type}.${label}[0] create` : `${type}.${label} update`);
+      }
+    }
+    expect(keyed.sort()).toEqual(OPS_ALERT.map((c) => c.join(' ')).sort());
+  });
 
   // Defect caught: the subscription is created while resolvers may still route
   // its confirmation to the legacy host, so it is never confirmed and the alert

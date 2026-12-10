@@ -44,7 +44,8 @@
 #
 # Flags:
 #   --target <staging|production>  required; never defaulted.
-#   --out <absolute dir>           required; must not exist yet.
+#   --out <absolute dir>           required; must not exist yet. The directories
+#                                 above it are made when missing.
 #   --hours <n>                    how far back the logs are exported (72).
 #
 # Test seams (CI only; operators never set these), each announced on stderr:
@@ -97,8 +98,8 @@ require_target "$TARGET" staging production || exit 2
 [[ -n "$OUT" ]] || { cr_error "--out is required: the directory the export is written to"; exit 2; }
 [[ "$OUT" == /* ]] || { cr_error "--out must be an absolute path, not '${OUT}'"; exit 2; }
 [[ ! -e "$OUT" ]] || { cr_error "--out ${OUT} already exists; name a new directory"; exit 2; }
-out_parent="$(cd "$(dirname "$OUT")" 2>/dev/null && pwd -P)" \
-  || { cr_error "the directory --out sits in, $(dirname "$OUT"), does not exist"; exit 2; }
+out_parent="$(realpath -m -- "$(dirname "$OUT")")" \
+  || { cr_error "the directory --out sits in, $(dirname "$OUT"), could not be resolved"; exit 2; }
 repo_real="$(cd "$REPO_ROOT" && pwd -P)"
 if [[ "${out_parent}/" == "${repo_real}/"* ]]; then
   cr_error "--out lies inside this repository; the export holds request logs and member data, so put it in the private operations checkout or another private place"
@@ -129,7 +130,9 @@ host_snapshot_create "$AWS_BIN" "$INSTANCE" "$SNAP" || cr_die "$HS_ERROR; nothin
 
 # ── 2. Export the logs while it is taken ─────────────────────────────────────
 umask 077
-mkdir -- "$OUT" || cr_die "could not create ${OUT}"
+# -p sets the mode of the last directory alone, so each one it makes takes the
+# umask; the last must be new.
+{ mkdir -p -- "$out_parent" && mkdir -- "$OUT"; } || cr_die "could not create ${OUT}"
 end_ms="$(( $(date -u +%s) * 1000 ))"
 start_ms="$(( end_ms - HOURS * 3600 * 1000 ))"
 declare -a GROUPS_DONE=()

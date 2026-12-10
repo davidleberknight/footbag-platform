@@ -13,8 +13,10 @@
 #
 #   --cycle: each named alarm went to ALARM and then back to OK since --since,
 #   both changes were published successfully to every topic the alarm names,
-#   those topics report no failed notification since then, and every email
-#   subscription on the environment's alarm topics is confirmed. Proves a test
+#   those topics report no failed notification since then, at least one of them
+#   has a subscriber, and every email subscription on the environment's alarm
+#   topics is confirmed. A topic nobody is subscribed to yet (the critical one,
+#   until the watch group joins it) has no delivery to judge. Proves a test
 #   raise (scripts/send-test-alarm.sh) reached everyone it should.
 #
 #   --unexplained: every change of the named alarms to ALARM since --since falls
@@ -202,7 +204,7 @@ if (( ${#CYCLES[@]} + ${#CYCLE_PREFIXES[@]} )); then
   done
   mapfile -t TARGETS < <(printf '%s\n' "${TARGETS[@]}" | awk 'NF && !seen[$0]++')
 
-  declare -A TOPICS_SEEN=()
+  declare -A TOPICS_SEEN=() TOPICS_OF=() UNSUBSCRIBED=()
   for entry in "${TARGETS[@]}"; do
     read -r alarm region <<<"$entry"
     if ! an_change_notified "$alarm" "$region" "$SINCE" ALARM; then
@@ -218,6 +220,7 @@ if (( ${#CYCLES[@]} + ${#CYCLE_PREFIXES[@]} )); then
     all_topics=("${raised_topics[@]}" "${AN_TOPICS[@]}")
     mapfile -t all_topics < <(printf '%s\n' "${all_topics[@]}" | awk 'NF && !seen[$0]++')
     for topic in "${all_topics[@]}"; do TOPICS_SEEN["$topic"]=1; done
+    TOPICS_OF["$entry"]="${all_topics[*]}"
     cr_proved "AWS delivered the ALARM and the OK notice for ${alarm} to ${all_topics[*]}"
   done
   # SNS counts a topic's deliveries some minutes after it publishes, so a topic
@@ -234,7 +237,19 @@ if (( ${#CYCLES[@]} + ${#CYCLE_PREFIXES[@]} )); then
       cr_error "$AN_REASON"
       continue 2
     done
-    cr_proved "${topic} reports no failed notification since ${SINCE}"
+    if (( AN_UNSUBSCRIBED )); then
+      UNSUBSCRIBED["$topic"]=1
+      echo "  ${topic} has no subscriber, so it had no notice to deliver"
+    else
+      cr_proved "${topic} reports no failed notification since ${SINCE}"
+    fi
+  done
+  for entry in "${!TOPICS_OF[@]}"; do
+    heard=0
+    for topic in ${TOPICS_OF["$entry"]}; do
+      [[ -n "${UNSUBSCRIBED[$topic]:-}" ]] || heard=1
+    done
+    (( heard )) || cr_error "no topic ${entry% *} publishes to has a subscriber, so its notices reached nobody"
   done
 
   # Delivery to a topic reaches only its confirmed subscriptions, so a pending

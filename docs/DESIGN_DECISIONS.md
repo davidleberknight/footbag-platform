@@ -5486,7 +5486,7 @@ Terraform manages AWS API resources. Host-side filesystem and systemd state on t
 
 Constraints driving the split:
 
-- Lightsail provides no `user_data` mechanism, so the EC2 cloud-init bootstrap pattern is unavailable.
+- Lightsail runs an instance's `user_data` launch script once, when the instance is created, so it cannot maintain a host's state. It does one thing: sshd answers on port 2222 as well as 22, so the first login works from a network that blocks outbound port 22.
 - SSM Hybrid Activation is deferred. Documented CVE history (CVE-2022-29527 sudoers privilege escalation, March 2025 path-traversal RCE-to-root, CVE-2025-21613 go-git dependency); the SSM Agent vends credentials at `/root/.aws/credentials`, widening the host's attack surface; the 30-minute credential refresh has no cached fallback under network disruption. Re-evaluate when a second SSM-driven need amortizes the activation cost.
 - Terraform provisioners couple state to SSH reachability, fail opaquely on partial success, and resist safe re-running. HashiCorp recommends them as last resort.
 

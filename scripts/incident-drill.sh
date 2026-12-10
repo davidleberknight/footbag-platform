@@ -15,8 +15,9 @@
 #
 # WHAT IT DOES, in order:
 #
-#   1. Checks staging is healthy at the edge and its site-unavailable alarm is
-#      OK, so the drill starts from a known state.
+#   1. Checks staging is healthy at the edge and waits for its site-unavailable
+#      alarm to read OK, so the drill starts from a known state: an alarm still
+#      clearing after a deploy is no fault.
 #   2. Asks whether everyone who watches staging alarms or the staging site has
 #      been told a drill is starting, so a rehearsal is never taken for the
 #      real thing, then asks for APPLY.
@@ -55,8 +56,8 @@
 #   - Any target but staging. A failure is never induced on production to
 #     rehearse.
 #   - A host that does not record staging, before anything is changed.
-#   - A start while staging is already unhealthy at the edge or its alarm is
-#     not OK: a drill over a real fault hides it.
+#   - A start while staging is already unhealthy at the edge, or its alarm is
+#     still not OK when the wait ends: a drill over a real fault hides it.
 #   - A run with no terminal, a "no" to the announcement, or any word but APPLY.
 #   - A run with no private operations checkout to write the drill up in.
 #
@@ -184,15 +185,22 @@ alarm() {
 }
 
 echo "== Checking ${TARGET} is healthy before the drill"
-for path in /health/live /health/ready; do
-  code="$(edge_status "$path")"
-  [[ "$code" == "200" ]] \
-    || cr_die "https://${DOMAIN}${path} answers ${code}, not 200. Staging is already unhealthy; investigate that rather than drilling over it."
-done
+require_edge_up() {
+  local path code
+  for path in /health/live /health/ready; do
+    code="$(edge_status "$path")"
+    [[ "$code" == "200" ]] \
+      || cr_die "https://${DOMAIN}${path} answers ${code}, not 200. Staging is already unhealthy; investigate that rather than drilling over it."
+  done
+}
+require_edge_up
 probe_report="$(mktemp)"
 cr_cleanup rm -f -- "$probe_report"
-FOOTBAG_CR_REPORT_TO="$probe_report" alarm --expect OK >/dev/null 2>&1 \
-  || cr_die "${ALARM} is not OK before the drill. Read it with: bash scripts/send-test-alarm.sh --target ${TARGET} --alarm ${ALARM} --status"
+echo "== Waiting up to ${WAIT_MINUTES} minutes for ${ALARM} to read OK. Nothing has been stopped."
+FOOTBAG_CR_REPORT_TO="$probe_report" alarm --expect OK --wait-minutes "$WAIT_MINUTES" \
+  || cr_die "${ALARM} did not read OK within ${WAIT_MINUTES} minutes. Nothing was stopped. Read it with: bash scripts/send-test-alarm.sh --target ${TARGET} --alarm ${ALARM} --status"
+# The site can fail while the alarm clears.
+require_edge_up
 echo "    the edge answers 200 and ${ALARM} is OK"
 
 # ── The write-up's name, settled before anything changes ─────────────────────
@@ -329,25 +337,41 @@ DIAG_OUT="$(mktemp)"
 cr_cleanup rm -f -- "$DIAG_OUT"
 DIAG_RESULTS=()
 # The groups describe an origin that is down on purpose, so what they print is
-# not judged here; whether each one ran is. A group exits non-zero only when the
-# tool itself failed, which is a step that did not work. The integrity check
-# runs inside the web container, which this outage stops, so it runs after
-# recovery instead.
-# diagnose <group> <when>: one group, its output kept for the write-up.
+# not judged here; whether each one ran is. A group that exits non-zero is a step
+# that did not work, but for health: it asks the web container, so with that
+# stopped it works only by failing and saying so. The integrity check runs inside
+# the web container too, and has nothing to say about the outage, so it runs
+# after recovery instead.
+WEB_DOWN='service "web" is not running'
+PROBE_REPORT="$(mktemp)"
+cr_cleanup rm -f -- "$PROBE_REPORT"
+# diagnose <group> <when> [<finding>]: one group, its output kept for the
+# write-up. With a finding, the group must exit non-zero having printed it, and
+# the errors it reports in saying so are not this run's.
 diagnose() {
-  local group="$1" when="$2" one rc=0
+  local group="$1" when="$2" finding="${3:-}" one rc=0 found=0 report="$FOOTBAG_CR_REPORT_TO"
   echo "== scripts/host-diagnostics.sh --target ${TARGET} ${group}"
   one="$(mktemp)"
-  bash "$DIAGNOSTICS" --target "$TARGET" "$group" </dev/null >"$one" 2>&1 || rc=$?
+  [[ -z "$finding" ]] || report="$PROBE_REPORT"
+  FOOTBAG_CR_REPORT_TO="$report" bash "$DIAGNOSTICS" --target "$TARGET" "$group" </dev/null >"$one" 2>&1 || rc=$?
   cat "$one"
+  if [[ -n "$finding" ]] && (( rc != 0 )) && grep -qF -- "$finding" "$one"; then found=1; fi
   { printf '### %s, %s (exit %s)\n\n```\n' "$group" "$when" "$rc"; cat "$one"; printf '```\n\n'; } >> "$DIAG_OUT"
   rm -f -- "$one"
   DIAG_RESULTS+=("scripts/host-diagnostics.sh --target ${TARGET} ${group} (${when}): exit ${rc}")
-  (( rc == 0 )) || cr_error "scripts/host-diagnostics.sh --target ${TARGET} ${group} failed (exit ${rc}); its output is in the write-up"
+  if [[ -n "$finding" ]]; then
+    if (( found )); then
+      cr_proved "scripts/host-diagnostics.sh --target ${TARGET} ${group} reported the stopped web container"
+    else
+      cr_error "scripts/host-diagnostics.sh --target ${TARGET} ${group} did not report the stopped web container (exit ${rc}); its output is in the write-up"
+    fi
+  elif (( rc != 0 )); then
+    cr_error "scripts/host-diagnostics.sh --target ${TARGET} ${group} failed (exit ${rc}); its output is in the write-up"
+  fi
 }
-for group in status health all-logs; do
-  diagnose "$group" "before recovery"
-done
+diagnose status "before recovery"
+diagnose health "before recovery" "$WEB_DOWN"
+diagnose all-logs "before recovery"
 
 # ── 7. Member notice, drafted and not sent ───────────────────────────────────
 

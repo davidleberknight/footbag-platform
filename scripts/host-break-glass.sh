@@ -533,6 +533,7 @@ if [[ "$MODE" == drill ]]; then
         done
       fi
     fi
+    heard=0
     for topic in "${notice_topics[@]+"${notice_topics[@]}"}"; do
       while ! an_topic_clean "$topic" "$STARTED" published; do
         if [[ "$AN_REASON" == "SNS has not yet counted"* ]] && (( $(date +%s) < deadline )); then
@@ -542,7 +543,11 @@ if [[ "$MODE" == drill ]]; then
         cr_error "$AN_REASON"
         break
       done
+      (( AN_UNSUBSCRIBED )) || heard=1
     done
+    if (( ${#notice_topics[@]} && ! heard )); then
+      cr_error "no topic ${ALARM_NAME} publishes to has a subscriber, so its notices reached nobody"
+    fi
   fi
   echo ""
   echo "Next: the site's own record of the alarm raising and clearing:"

@@ -25,8 +25,11 @@
 #     metric alarms only.
 #   - Read an empty metric as no failures when the topic should have published.
 #     SNS writes a zero failure count for each period it delivers in, so an empty
-#     read after a publish is a read that cannot judge, never a clean one. A
-#     failed read is always an error.
+#     read after a publish is a read that cannot judge, never a clean one. The
+#     one exception is a topic with no subscriber at all, which SNS never counts
+#     for because it has nobody to deliver to: it passes, and AN_UNSUBSCRIBED
+#     says so, for the caller to require that some other topic reached somebody.
+#     A failed read is always an error.
 #
 # FUNCTIONS. Each returns 0 when proved and 1 otherwise, with AN_REASON saying
 # why in one sentence.
@@ -40,7 +43,9 @@
 #   an_topic_clean <topic arn> <since> [published]
 #       The topic's NumberOfNotificationsFailed sums to zero since <since>. With
 #       "published", the caller knows the topic published in the window, so a
-#       read with no datapoints is an error. Sets AN_FAILED to the sum.
+#       read with no datapoints is an error, unless the topic has no subscriber.
+#       Sets AN_FAILED to the sum, and AN_UNSUBSCRIBED to 1 when it passed
+#       because the topic has no subscriber, else to 0.
 #
 # <since> is a UTC time (YYYY-MM-DDTHH:MM:SSZ) or epoch milliseconds.
 #
@@ -60,6 +65,7 @@ AN_TOPICS=()
 AN_AT=""
 AN_TYPE=""
 AN_FAILED=""
+AN_UNSUBSCRIBED=0
 
 # _an_since_ms <since>: prints epoch milliseconds, or fails on anything else.
 _an_since_ms() {
@@ -151,8 +157,8 @@ an_change_notified() {
 }
 
 an_topic_clean() {
-  local topic="$1" since="$2" published="${3:-}" since_ms region name start end period json count sum pub
-  AN_REASON=""; AN_FAILED=""
+  local topic="$1" since="$2" published="${3:-}" since_ms region name start end period json count sum pub subs
+  AN_REASON=""; AN_FAILED=""; AN_UNSUBSCRIBED=0
   [[ "$topic" =~ ^arn:aws:sns:([a-z0-9-]+):[0-9]{12}:([A-Za-z0-9_-]+)$ ]] \
     || { AN_REASON="'${topic}' is not an SNS topic ARN"; return 1; }
   region="${BASH_REMATCH[1]}"; name="${BASH_REMATCH[2]}"
@@ -183,6 +189,17 @@ an_topic_clean() {
     return 1
   fi
   if [[ "$published" == published ]] && (( count == 0 )); then
+    if ! json="$("$ALARM_NOTICE_AWS_BIN" sns list-subscriptions-by-topic --region "$region" \
+          --topic-arn "$topic" --output json 2>&1)" \
+        || ! subs="$(jq -r '.Subscriptions | arrays | length' <<<"$json" 2>/dev/null)" \
+        || [[ ! "$subs" =~ ^[0-9]+$ ]]; then
+      AN_REASON="the subscriptions of ${topic} could not be read: ${json##*$'\n'}"
+      return 1
+    fi
+    if (( subs == 0 )); then
+      AN_UNSUBSCRIBED=1
+      return 0
+    fi
     if ! json="$(_an_metric_sum NumberOfMessagesPublished)"; then
       AN_REASON="the published count of ${topic} could not be read: ${json##*$'\n'}"
       return 1

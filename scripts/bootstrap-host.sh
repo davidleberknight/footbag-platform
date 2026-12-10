@@ -6,10 +6,11 @@
 #
 # WHY THIS EXISTS.
 #
-# Lightsail runs no user_data here, so everything a host carries beyond the
-# image was put there by hand: the shared footbag account, the second sshd port,
-# Docker and the Compose plugin, /srv/footbag and its env file, the database
-# directory's owner. A snapshot restore carries that state; any new instance
+# A new instance does one thing for itself, through the launch script Terraform
+# gives it: sshd answers on 2222 as well as 22. Everything else a host carries
+# beyond the image was put there by hand: the shared footbag account, Docker and
+# the Compose plugin, /srv/footbag and its env file, the database directory's
+# owner. A snapshot restore carries that state; any new instance
 # starts without it, and the runbook steps that recreated it were held in a
 # person's head. A new instance is always in us-east-1: the region is fixed
 # there, where the SES sender identity and the CloudFront certificate are bound,
@@ -32,8 +33,9 @@
 #       minted; --status judges it the same way. Before the host
 #       records which environment it is, this pin is what proves the host is
 #       footbag-<target>-web: it is that instance's key, read from AWS.
-#    3  first login as ec2-user on port 22 with the Terraform key pair: sshd on
-#       2222 as well, the shared footbag account in wheel with ec2-user's keys
+#    3  first login as ec2-user with the Terraform key pair, on port 2222 and
+#       then on 22, since some networks drop outbound 22: sshd on both, the
+#       shared footbag account in wheel with ec2-user's keys
 #       copied, its sudo password set from line 1 of the operator credential
 #       file. Done when footbag logs in on the alias and sudo takes the password.
 #       Taken only when footbag's login is refused or does not answer; an
@@ -160,7 +162,7 @@
 # or holds no such file, since a lost host is reinstalled from the vault rather
 # than by this route. After the apply it pins the new instance's host key from
 # the Lightsail API, again on every try until the instance answers its first
-# login as ec2-user on port 22, since a booting instance may report no key yet;
+# login as ec2-user on port 2222 or 22, since a booting instance may report no key yet;
 # then it installs the files there,
 # root-owned, and proves the runtime profile resolves the runtime role. The
 # content is held in one restricted file in the run's private temp directory,
@@ -507,7 +509,12 @@ if [[ "$MODE" == "replace" ]]; then
 
   # The maintainer's call when the keys did not reach the new instance: each
   # installer's rotation mints a key, installs it and asks for it in the vault.
+  # The snapshot taken before the replacement still holds them, so bringing the
+  # old host back from it needs no new key, and is named first.
   carry_rotation_named() {
+    if [[ -n "${snap:-}" ]]; then
+      printf '%s' "the snapshot ${snap} still holds them, so to bring the host back with no new key: < ${BH_CRED} bash scripts/restore-host.sh --target ${TARGET} --instance-snapshot ${snap}. Otherwise "
+    fi
     printf '%s' "the maintainer decides whether to give the new instance new keys: < ${BH_CRED} bash scripts/install-host-credentials.sh --target ${TARGET} --rotate, and < ${BH_CRED} bash scripts/install-cwagent-${TARGET}.sh --rotate"
   }
   # Reported on any end after the destroy and before the install proved,
@@ -541,7 +548,28 @@ if [[ "$MODE" == "replace" ]]; then
       cat "$REMOTE_REPORT_LIB" "$CARRY_HALF"
     } | "$HOST_SSH_BIN" "${HOST_SSH_OPTS[@]}" "$ALIAS" 'sudo -k -S -p "" bash -s footbag-bootstrap-carry'
   }
-  # The fresh instance answers only as ec2-user on port 22, whose sudo takes no
+  # Which port the new instance answers ec2-user on: 2222, which its launch
+  # script opens and some networks need, then 22, for an instance whose script
+  # has not run. Sets FRESH_PORT, or FRESH_SAID to each port's last word.
+  FRESH_PORT=2222
+  fresh_port_find() {
+    local port out said
+    FRESH_SAID=""
+    for port in 2222 22; do
+      # Judged on the sentinel: a failed login is a "not this port", and its
+      # reason is kept for the report.
+      out="$(timeout "$CARRY_LOGIN_TRY_SECS" "$HOST_SSH_BIN" "${HOST_SSH_OPTS[@]}" -p "$port" -l ec2-user "$ALIAS" "echo ${CARRY_LOGIN_SENTINEL}" </dev/null 2>&1)" \
+        || out+=$'\n'"(exit $?)"
+      if grep -qxF -- "$CARRY_LOGIN_SENTINEL" <<< "$out"; then
+        FRESH_PORT="$port"
+        return 0
+      fi
+      said="$(grep -v -e '^[[:space:]]*$' -e '^(exit [0-9]*)$' <<< "$out" | tail -n 1 || [[ $? == 1 ]])"
+      FRESH_SAID+="${FRESH_SAID:+; }${said:-port ${port}: no reason given}"
+    done
+    return 1
+  }
+  # The fresh instance answers only as ec2-user, whose sudo takes no
   # password, so the stream starts with the values: a password line would run
   # as a command. The carried content goes only on the install, as the five
   # assignments written from the parsed values, each name fixed here and each
@@ -553,7 +581,7 @@ if [[ "$MODE" == "replace" ]]; then
       printf 'TARGET_ENV=%q\n' "$TARGET"
       if [[ "$1" == install ]]; then carry_emit_values; fi
       cat "$REMOTE_REPORT_LIB" "$CARRY_HALF"
-    } | timeout "$CARRY_SESSION_SECS" "$HOST_SSH_BIN" "${HOST_SSH_OPTS[@]}" -p 22 -l ec2-user "$ALIAS" 'sudo -n bash -s footbag-bootstrap-carry'
+    } | timeout "$CARRY_SESSION_SECS" "$HOST_SSH_BIN" "${HOST_SSH_OPTS[@]}" -p "$FRESH_PORT" -l ec2-user "$ALIAS" 'sudo -n bash -s footbag-bootstrap-carry'
   }
   carry_emit_values() {
     local name
@@ -615,7 +643,7 @@ if [[ "$MODE" == "replace" ]]; then
     bash "${BH_SCRIPTS}/install-known-hosts.sh" --target "$TARGET" </dev/null \
       || cr_die "the host key for ${ALIAS} could not be pinned from the Lightsail API, so nothing connects to it. Nothing was changed."
     held=0
-    if capture_send "carried keys on the new instance" carry_fresh_send check \
+    if fresh_port_find && capture_send "carried keys on the new instance" carry_fresh_send check \
         && grep -qx -- '---FOOTBAG-CARRY-HELD---' <<< "$SEND_OUT"; then
       held=1
     fi
@@ -831,30 +859,27 @@ if [[ "$MODE" == "replace" ]]; then
   # API before anything connects to it, as the bootstrap's own pin step does.
   # Lightsail may report no key for an instance still booting, and a new
   # instance takes a few minutes to start sshd, so the pin and the first login,
-  # ec2-user on port 22, are tried together until both answer. A try that fails
+  # ec2-user on port 2222 or 22, are tried together until both answer. A try that fails
   # is this wait's to judge, not the run's: its report goes to a private file,
   # and only the last reason is kept for the closing report.
-  say "Waiting for the new instance's host key and first login (ec2-user, port 22)"
+  say "Waiting for the new instance's host key and first login (ec2-user, port 2222 or 22)"
   carry_deadline=$(( $(date +%s) + CARRY_LOGIN_WAIT ))
   carry_said=""
   # In the run's own scratch, so an interrupt mid-try leaves nothing behind.
   carry_pin_report="${BH_WORK}/pin-report"
   while :; do
-    carry_rc=0
     : > "$carry_pin_report"
     if FOOTBAG_CR_REPORT_TO="$carry_pin_report" bash "${BH_SCRIPTS}/install-known-hosts.sh" --target "$TARGET" </dev/null; then
-      carry_out="$(timeout "$CARRY_LOGIN_TRY_SECS" "$HOST_SSH_BIN" "${HOST_SSH_OPTS[@]}" -p 22 -l ec2-user "$ALIAS" "echo ${CARRY_LOGIN_SENTINEL}" </dev/null 2>&1)" || carry_rc=$?
-      grep -qxF -- "$CARRY_LOGIN_SENTINEL" <<< "$carry_out" && break
-      carry_said="$(grep -v '^[[:space:]]*$' <<< "$carry_out" | tail -n 1 || [[ $? == 1 ]])"
+      fresh_port_find && break
+      carry_said="$FRESH_SAID"
     else
-      carry_rc=$?
       carry_said="the host key could not be pinned from the Lightsail API: $(bh_reason "" "$carry_pin_report")"
     fi
     (( $(date +%s) < carry_deadline )) \
-      || cr_die "the new instance did not take its host key pin and answer ec2-user on port 22 within ${CARRY_LOGIN_WAIT}s (exit ${carry_rc}: ${carry_said:-no reason given})."
+      || cr_die "the new instance did not take its host key pin and answer ec2-user on port 2222 or 22 within ${CARRY_LOGIN_WAIT}s (${carry_said:-no reason given})."
     sleep "$POLL_SECS"
   done
-  proved "the new instance answers ec2-user on port 22 with the host key pinned from the Lightsail API"
+  proved "the new instance answers ec2-user on port ${FRESH_PORT} with the host key pinned from the Lightsail API"
 
   say "Installing the carried keys on the new instance"
   # Judged on what the half reports it did, not on the session's exit alone: a
@@ -1108,9 +1133,9 @@ else
   say "First login as ec2-user"
   echo "    footbag did not answer: ${P[HOST_PROBE]:-unknown}${P[HOST_PROBE_SAID]:+ (${P[HOST_PROBE_SAID]})}"
   require_host_ssh_opts || cr_die "the pinned host key for ${ALIAS} is not installed"
-  # Port 22 is the only one a fresh instance listens on. 2222 is tried second,
-  # for an operator whose network drops 22 and who has added 2222 from the
-  # browser console; both are covered by the pin.
+  # 2222 first, which the instance's launch script opens, since an operator's
+  # network may drop 22; then 22, for an instance whose script has not run.
+  # Both are covered by the pin.
   first_login() {
     {
       printf 'FOOTBAG_PASSWORD=%q\n' "$SUDO_PASS"
@@ -1118,23 +1143,20 @@ else
       cat "$ACCOUNT_HALF"
     } | "$HOST_SSH_BIN" "${HOST_SSH_OPTS[@]}" -p "$1" -l ec2-user "$ALIAS" 'sudo -n bash -s footbag-bootstrap-account'
   }
-  if ! capture_send "first login (port 22)" first_login 22; then
-    said_22="$(grep -v -e '^[[:space:]]*$' -e "^${CRR_SENTINEL}" <<< "$SEND_OUT" | tail -1 || true)"
-    if capture_send "first login (port 2222)" first_login 2222; then
-      cr_warn "the first login on port 22 did not complete (${said_22:-no reason given}); it went through on 2222, so this network may drop port 22"
+  first_login_said() {
+    grep -v -e '^[[:space:]]*$' -e "^${CRR_SENTINEL}" <<< "$SEND_OUT" | tail -n 1 || [[ $? == 1 ]]
+  }
+  if ! capture_send "first login (port 2222)" first_login 2222; then
+    said_2222="$(first_login_said)"
+    if capture_send "first login (port 22)" first_login 22; then
+      cr_warn "the first login on port 2222 did not complete (${said_2222:-no reason given}); it went through on 22, so the instance's launch script may not have run"
     else
-      # The one step left to the operator, and why it cannot be a script step:
-      # at this point nothing in the estate answers. footbag has no account
-      # yet, ec2-user answers on neither port, and Lightsail offers no other
-      # way to run a command on the instance from here (no agent, no user_data
-      # on an instance already running). The browser console reaches it from
-      # inside AWS, and the one line it needs is stated in full.
-      cr_error "the first login as ec2-user on port 22 did not complete (${said_22:-no reason given}), and neither did port 2222."
-      echo "       If port 22 timed out, your network may drop it. Open the Lightsail" >&2
-      echo "       browser console (Lightsail, the instance, Connect), which reaches the" >&2
-      echo "       host from inside AWS, and add the second port there:" >&2
-      echo "         printf 'Port 22\\nPort 2222\\n' | sudo tee /etc/ssh/sshd_config.d/05-footbag-ports.conf >/dev/null && sudo systemctl reload sshd" >&2
-      echo "       then re-run; the first login goes through on 2222 after that." >&2
+      said_22="$(first_login_said)"
+      cr_error "the first login as ec2-user did not complete on port 2222 (${said_2222:-no reason given}) or on port 22 (${said_22:-no reason given})."
+      echo "       An instance still booting answers within a few minutes: re-run this then." >&2
+      echo "       One that never does is brought back from its snapshot:" >&2
+      echo "         < ${BH_CRED} bash scripts/restore-host.sh --target ${TARGET} \\" >&2
+      echo "           --instance-snapshot <the snapshot the replacement took>" >&2
       exit 1
     fi
   fi

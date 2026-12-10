@@ -217,6 +217,10 @@ beforeEach(() => {
     // A pin left from the instance a replacement destroyed: every session is
     // refused, as OpenSSH refuses a changed host key, until the pin step runs.
     '[[ -e "$STATE/pin-stale" ]] && { echo "Host key verification failed." >&2; exit 255; }',
+    // A network that drops outbound port 22, or an instance whose launch script
+    // never opened 2222: each session on that port fails as OpenSSH reports it.
+    'if [[ -e "$STATE/port-22-blocked" && "$*" == *"-p 22 "* ]]; then echo "ssh: connect to host 203.0.113.10 port 22: Connection timed out" >&2; exit 255; fi',
+    'if [[ -e "$STATE/port-2222-closed" && "$*" == *"-p 2222 "* ]]; then echo "ssh: connect to host 203.0.113.10 port 2222: Connection refused" >&2; exit 255; fi',
     'case "$*" in',
     // The unprivileged login probe. The refusal text is OpenSSH's own format
     // ("%s@%s: Permission denied (%s)." in sshconnect2.c, exit 255); the
@@ -237,7 +241,6 @@ beforeEach(() => {
     '    printf -- "---FOOTBAG-HOST-ENV---\\n%s\\n---FOOTBAG-HOST-URL---\\nhttps://example.test\\n---FOOTBAG-END---\\n" "$(fact FOOTBAG_ENV)" ;;',
     '  *footbag-bootstrap-account*)',
     '    [[ -e "$STATE/exit/account" ]] && exit "$(cat "$STATE/exit/account")"',
-    '    if [[ -e "$STATE/exit/account-22" && "$*" == *"-p 22 "* ]]; then echo "ssh: connect to host 203.0.113.10 port 22: Connection timed out" >&2; exit 255; fi',
     '    rm -f "$STATE/unreachable" "$STATE/login-refused"; apply_fix account ;;',
     // The provision half: the release preview answers the package count the
     // case sets, and a case can have the half report a problem on its stream.
@@ -700,7 +703,7 @@ describe('bootstrap-host.sh --status: a finished host, then each step taken away
     { step: 'sshd listening on the port its configuration names', title: 'Shared account', next: /bootstrap-host\.sh --target staging/, take: () => writeHost({ ...finishedHost('staging'), SSHD_LISTEN: '22' }) },
     { step: 'sshd listening on port 22 as its configuration names', title: 'Shared account', next: /bootstrap-host\.sh --target staging/, take: () => writeHost({ ...finishedHost('staging'), SSHD_LISTEN: '2222' }) },
     { step: 'the running sshd reloaded onto its configuration', title: 'sshd posture', next: /harden-sshd\.sh --target staging --apply/, take: () => writeHost({ ...finishedHost('staging'), SSHD_PORTS: '22 2222 2223' }) },
-    { step: 'sudo taking the password on an account that logs in', title: 'Shared account', next: /check line 1 of .* the bootstrap|Lightsail browser console/, take: () => writeFileSync(join(state, 'sudo-refused'), '') },
+    { step: 'sudo taking the password on an account that logs in', title: 'Shared account', next: /check line 1 of .*scripts\/rotate-host-password\.sh --target staging/, take: () => writeFileSync(join(state, 'sudo-refused'), '') },
     { step: 'the agent metrics', title: 'CloudWatch agent', next: /verify-cwagent-metrics\.sh --target staging/, take: () => setExit('verify-cwagent-metrics.sh', 1) },
     { step: 'a healthy worker', title: 'Deployed runtime', next: /deploy_to_aws\.sh --target staging --from-csv/, take: () => writeHost({ ...finishedHost('staging'), CONTAINERS: finishedHost('staging').CONTAINERS.replace('worker-1 Up 2 hours (healthy)', 'worker-1 Up 2 hours (unhealthy)') }) },
     { step: 'log shipping', title: 'Deployed runtime', next: /deploy_to_aws\.sh/, take: () => writeHost({ ...finishedHost('staging'), LOG_DRIVERS: 'footbag-web-1:json-file footbag-worker-1:awslogs footbag-nginx-1:awslogs' }) },
@@ -1116,16 +1119,19 @@ describe('bootstrap-host.sh: the bootstrap', () => {
     expect(siblingCalls().some((c) => /activate-payments|admin-bootstrap/.test(c))).toBe(false);
   });
 
-  it('logs in first as ec2-user on port 22, carrying the password on the stream', () => {
-    // A fresh instance answers only as ec2-user on 22. Defect caught: the
-    // password travels in an argument, or the step is skipped and every later
-    // step fails against an account that does not exist.
+  it('logs in first as ec2-user, where port 22 is blocked, carrying the password on the stream', () => {
+    // A fresh instance answers only as ec2-user. Defects caught: the password
+    // travels in an argument; the step is skipped and every later step fails
+    // against an account that does not exist; an operator whose network drops
+    // port 22 cannot bootstrap a host, or is warned about a port nothing needs.
     writeFileSync(join(state, 'unreachable'), '');
+    writeFileSync(join(state, 'port-22-blocked'), '');
     const r = runTty(['--target', 'staging']);
     expect(r.status, r.out).toBe(0);
+    expect(closingReport(r.out)).not.toMatch(/port 22\b/);
     const login = sessions().find((s) => s.args.includes('footbag-bootstrap-account'));
     expect(login, 'a first-login session').toBeTruthy();
-    expect(login!.args).toMatch(/-p 22 -l ec2-user footbag-staging/);
+    expect(login!.args).toMatch(/-p 2222 -l ec2-user footbag-staging/);
     expect(login!.args).toMatch(/sudo -n bash/);
     expect(login!.stream.split('\n')[0]).toMatch(/^FOOTBAG_PASSWORD=stub-sudo-pass$/);
     expect(login!.args).not.toContain('stub-sudo-pass');
@@ -1136,7 +1142,7 @@ describe('bootstrap-host.sh: the bootstrap', () => {
     setExit('account', 255);
     const r = runTty(['--target', 'staging']);
     expect(r.status).toBe(1);
-    expect(r.out).toMatch(/first login as ec2-user .* did not complete/);
+    expect(r.out).toMatch(/first login as ec2-user did not complete/);
     expect(sessions().some((s) => s.args.includes('footbag-bootstrap-provision'))).toBe(false);
   });
 
@@ -1831,7 +1837,7 @@ describe('bootstrap-host.sh --replace-instance: the host AWS access keys are car
 
     const install = sessions().find((s) => s.args.includes('-l ec2-user') && /^MODE=install$/m.test(s.stream))!;
     expect(install, 'an install session on the new instance').toBeTruthy();
-    expect(install.args).toMatch(/-p 22 -l ec2-user footbag-staging sudo -n bash -s footbag-bootstrap-carry/);
+    expect(install.args).toMatch(/-p 2222 -l ec2-user footbag-staging sudo -n bash -s footbag-bootstrap-carry/);
     expect(install.stream.split('\n')[0]).toBe('MODE=install');
     expect(install.stream).not.toContain('stub-sudo-pass');
     const sent = (name: string) => Buffer.from(new RegExp(`^${name}=(\\S+)$`, 'm').exec(install.stream)![1], 'base64').toString();
@@ -2017,6 +2023,28 @@ describe('bootstrap-host.sh --replace-instance: the host AWS access keys are car
     expect(readFileSync(join(state, 'newhost/root/.aws/credentials'), 'utf-8')).toBe(OLD_HOST_FILES['root/.aws/credentials']);
   });
 
+  it.each([
+    { name: 'the network drops port 22', fact: 'port-22-blocked', port: 2222 },
+    { name: 'the launch script never opened 2222', fact: 'port-2222-closed', port: 22 },
+  ])('carries the keys on the port that answers when $name, and a re-run finds them there', ({ fact, port }) => {
+    // Defect caught: the first login, the install or the re-run's check is held
+    // to one port, so an operator whose network drops it replaces a host, never
+    // reaches the new one, and loses the only copy of its keys.
+    writeFileSync(join(state, fact), '');
+    const r = replace();
+    expect(r.status, r.out).toBe(0);
+    expect(readFileSync(join(state, 'newhost/root/.aws/credentials'), 'utf-8')).toBe(OLD_HOST_FILES['root/.aws/credentials']);
+    const install = sessions().filter((s) => /^MODE=install$/m.test(s.stream));
+    expect(install.map((s) => /-p (\d+) /.exec(s.args)?.[1])).toEqual([String(port)]);
+
+    writeFileSync(join(state, 'unreachable'), '');
+    rmSync(join(state, 'siblings.log'));
+    const again = replace();
+    expect(again.status, again.out).toBe(0);
+    expect(again.out).toMatch(/already holding the carried keys/);
+    expect(applied()).toBe(false);
+  });
+
   // A failure after the apply, each way it can come: the new instance never
   // answers, the install lands and its proof fails, or the run is interrupted.
   // Defects caught: the run withdraws or rotates a key on its way out, which
@@ -2034,6 +2062,8 @@ describe('bootstrap-host.sh --replace-instance: the host AWS access keys are car
     const report = closingReport(r.out);
     expect(report).toMatch(new RegExp(`${SRC_KEY} \\(footbag-staging-source-profile\\) and ${CW_KEY} \\(footbag-staging-cwagent-publisher\\) are live in IAM and on no host`));
     for (const cmd of ROTATE_BOTH) expect(report).toMatch(cmd);
+    // Defect caught: the operator is sent to mint keys the snapshot still holds.
+    expect(report).toMatch(/restore-host\.sh --target staging --instance-snapshot footbag-staging-web-pre-replace-\d{8}T\d{6}Z/);
     expect(report).toMatch(/Nothing was deleted, deactivated or withdrawn/);
     expect(callsLog()).not.toMatch(KEY_CALL);
     expect(carryShredded()).toBe(true);
@@ -2338,14 +2368,27 @@ describe('bootstrap-host.sh: the closing report', () => {
     }
   });
 
-  it('lists a first login that failed on port 22 and went through on 2222', () => {
-    // Defect caught: the operator's network drops port 22 and nothing says so,
-    // so the next host's first login fails with no clue why.
+  it('lists a first login that failed on port 2222 and went through on 22', () => {
+    // Defect caught: the launch script never opened 2222 and nothing says so,
+    // so an operator whose network drops port 22 meets it first on a lost host.
     writeFileSync(join(state, 'unreachable'), '');
-    setExit('account-22', 255);
+    writeFileSync(join(state, 'port-2222-closed'), '');
     const r = runTty(['--target', 'staging']);
     expect(r.status, r.out).toBe(0);
-    expect(closingReport(r.out)).toContain('port 22: Connection timed out');
+    expect(closingReport(r.out)).toContain('port 2222: Connection refused');
+  });
+
+  it('a first login refused on both ports names each reason and never sends anyone to a console', () => {
+    // Defect caught: the way out of a blocked network is a command typed into a
+    // browser console, which no script owns.
+    writeFileSync(join(state, 'unreachable'), '');
+    writeFileSync(join(state, 'port-22-blocked'), '');
+    writeFileSync(join(state, 'port-2222-closed'), '');
+    const r = runTty(['--target', 'staging']);
+    expect(r.status).toBe(1);
+    expect(r.out).toContain('port 22: Connection timed out');
+    expect(closingReport(r.out)).toContain('port 2222: Connection refused');
+    expect(r.out).not.toMatch(/browser console|sudo tee/);
   });
 
   it('removes the sqlite3 build directory it made, and gives the build no stdin', () => {

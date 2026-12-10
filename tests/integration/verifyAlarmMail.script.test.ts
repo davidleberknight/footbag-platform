@@ -108,6 +108,10 @@ beforeEach(() => {
     '    elif [[ -f "$FAKE_DIR/metric-$m.json" ]]; then cat "$FAKE_DIR/metric-$m.json"',
     '    elif [[ "$m" == NumberOfNotificationsFailed ]]; then echo \'{"Datapoints":[{"Sum":0.0},{"Sum":0.0}]}\'',
     '    else echo \'{"Datapoints":[{"Sum":2.0}]}\'; fi; exit 0 ;;',
+    // A topic's subscriptions, where the case wrote them; else one mailbox.
+    '  list-subscriptions-by-topic)',
+    '    t="$(arg --topic-arn "$@")"; t="${t##*:}"',
+    '    cat "$FAKE_DIR/subs-$t.json" 2>/dev/null || echo \'{"Subscriptions":[{"Protocol":"email"}]}\'; exit 0 ;;',
     'esac',
     'echo "unexpected aws call: $*" >&2; exit 64',
     '',
@@ -220,6 +224,53 @@ describe('--cycle proves an alarm raise and return reached its topics', () => {
     const later = cycle();
     expect(later.status, later.out).toBe(1);
     expect(later.out).toContain(`SNS has not yet counted the notices on ${SAMPLE_TOPIC}`);
+  });
+
+  describe('an alarm that also notifies a topic nobody is subscribed to yet', () => {
+    // SNS writes no failure count for a topic with no subscriber, as read on
+    // staging's critical topic on 2026-12-10.
+    const EMPTY = SAMPLE_TOPIC.replace('footbag-production-alarms', 'footbag-production-alarms-critical');
+    const both = [SAMPLE_TOPIC, EMPTY];
+    const subscribers = (topic: string, body: string) => put(`subs-${topic.split(':').pop()}.json`, body);
+    beforeEach(() => {
+      metricAlarm(SAMPLE_ALARM, { alarmTopics: both, okTopics: both });
+      actions(SAMPLE_ALARM, history(both.flatMap((topic) => [
+        actionItem({ state: 'ALARM', ms: SAMPLE_RAISE_MS, topic }),
+        actionItem({ state: 'OK', ms: SAMPLE_CLEAR_MS, topic }),
+      ])));
+      put('metric-NumberOfNotificationsFailed-footbag-production-alarms-critical.json', JSON.stringify({ Datapoints: [] }));
+    });
+
+    // Defect caught: every critical alarm's proof failing until the watch
+    // group is subscribed, though the account mailbox received each notice.
+    it('passes on the topic that has a subscriber, and says the other had none', () => {
+      subscribers(EMPTY, '{"Subscriptions":[]}');
+      const r = cycle();
+      expect(r.status, r.out).toBe(0);
+      expect(r.out).toContain(`${SAMPLE_TOPIC} reports no failed notification since ${SINCE}`);
+      expect(r.out).toContain(`${EMPTY} has no subscriber`);
+      expect(r.out).not.toContain(`${EMPTY} reports no failed notification`);
+    });
+
+    // Defect caught: notices that reached nobody at all reported as delivered.
+    it('refuses an alarm none of whose topics has a subscriber', () => {
+      put('metric-NumberOfNotificationsFailed.json', JSON.stringify({ Datapoints: [] }));
+      for (const t of both) subscribers(t, '{"Subscriptions":[]}');
+      const r = cycle();
+      expect(r.status, r.out).toBe(1);
+      expect(r.out).toContain(`no topic ${SAMPLE_ALARM} publishes to has a subscriber`);
+    });
+
+    // Defect caught: subscriptions that could not be read taken for none, so
+    // an uncounted topic passes.
+    it.each([
+      ['a failed read', () => ({ FAKE_FAIL: 'list-subscriptions-by-topic' })],
+      ['an answer that lists none of them', () => { subscribers(EMPTY, '{}'); return {}; }],
+    ])('refuses %s of the subscriptions', (_label, prepare) => {
+      const r = cycle(prepare());
+      expect(r.status, r.out).toBe(1);
+      expect(r.out).toContain(`the subscriptions of ${EMPTY} could not be read`);
+    });
   });
 
   // Defect caught: a run straight after a test raise failing because SNS

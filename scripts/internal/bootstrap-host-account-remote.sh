@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Root-side body of the first login onto a fresh instance, run by
-# scripts/bootstrap-host.sh as the image's default ec2-user account on port 22.
+# scripts/bootstrap-host.sh as the image's default ec2-user account.
 # Never run directly: it expects the assignment its caller emits ahead of it on
 # the same stdin stream.
 #
@@ -8,15 +8,15 @@
 #   { printf 'FOOTBAG_PASSWORD=%q\n' "$SUDO_PASS";
 #     cat scripts/lib/closing-report-remote.sh;
 #     cat scripts/internal/bootstrap-host-account-remote.sh;
-#   } | ssh -p 22 -l ec2-user REMOTE 'sudo -n bash -s footbag-bootstrap-account'
+#   } | ssh -p 2222 -l ec2-user REMOTE 'sudo -n bash -s footbag-bootstrap-account'
 #
 # Every refusal is marked with crr_error, from the remote reporting library the
 # caller sends ahead of this body, so it lands in the caller's closing report;
 # crr_finish ends the run, non-zero when any was an error.
 #
-# Why this account and this port. A fresh instance carries only the image's
-# default account, holding the key Terraform injected through the Lightsail key
-# pair, with password-free sudo, and an sshd listening on port 22 alone. Every
+# Why this account. A fresh instance carries only the image's default account,
+# holding the key Terraform injected through the Lightsail key pair, with
+# password-free sudo, and an sshd its launch script opens on port 2222. Every
 # other script in the tree connects as the shared footbag account on port 2222
 # with a sudo password, so none of them can reach the host until this has run.
 # The password is therefore not a sudo password here: it is the value the shared
@@ -24,8 +24,9 @@
 # never as an argument, and reaches chpasswd on its standard input.
 #
 # What it sets, each idempotent and each left alone when already right:
-#   - sshd listens on 2222 as well as 22, through a drop-in, validated before
-#     the reload and removed again if validation fails. Some operator ISPs drop
+#   - sshd listens on 2222 as well as 22, for an instance whose launch script
+#     did not run: through the same drop-in, validated before the reload and
+#     removed again if validation fails. Some operator ISPs drop
 #     outbound port 22 to AWS, and the deploy alias uses 2222.
 #   - the shared footbag account exists and is in wheel.
 #   - ec2-user's authorized keys are copied to it, line by line, never retyped

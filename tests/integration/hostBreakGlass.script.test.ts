@@ -73,6 +73,8 @@ interface Account {
   actions?: AlarmHistoryItem[];
   /** The topic's NumberOfNotificationsFailed datapoints. */
   failed?: number[];
+  /** The topic's subscriptions; one mailbox unless the case says otherwise. */
+  subscriptions?: Record<string, unknown>[];
   /** lookup-events events. */
   events?: Record<string, unknown>[];
 }
@@ -132,6 +134,7 @@ function stubs(a: Account, h: Host): Record<string, string> {
     MetricAlarms: [{ AlarmName: ALARM, AlarmActions: [TOPIC], OKActions: [TOPIC] }], CompositeAlarms: [],
   }));
   writeFileSync(file('failed.json'), JSON.stringify({ Datapoints: (a.failed ?? [0]).map((Sum) => ({ Sum })) }));
+  writeFileSync(file('subs.json'), JSON.stringify({ Subscriptions: a.subscriptions ?? [{ Protocol: 'email' }] }));
   writeFileSync(file('events.json'), lookupEventsOutput(a.events ?? [OWN_MINT]));
 
   const aws = file('aws');
@@ -146,6 +149,7 @@ function stubs(a: Account, h: Host): Record<string, string> {
     `  "cloudwatch describe-alarm-history") if [[ "$*" == *"--history-item-type Action"* ]]; then cat ${JSON.stringify(file('actions.json'))}; else cat ${JSON.stringify(file('history.json'))}; fi ;;`,
     `  "cloudwatch describe-alarms") cat ${JSON.stringify(file('alarm.json'))} ;;`,
     `  "cloudwatch get-metric-statistics") cat ${JSON.stringify(file('failed.json'))} ;;`,
+    `  "sns list-subscriptions-by-topic") cat ${JSON.stringify(file('subs.json'))} ;;`,
     `  "cloudtrail lookup-events") cat ${JSON.stringify(file('events.json'))} ;;`,
     '  *) echo "unexpected aws call: $*" >&2; exit 64 ;;',
     'esac',
@@ -535,6 +539,14 @@ describe('host-break-glass.sh: the drill is judged by the alarm\'s own history',
     const r = drill({ failed: [0, 2] });
     expect(r.status).not.toBe(0);
     expect(closingReport(r.stderr)).toContain(`${TOPIC} reports 2 failed notification(s) since`);
+  });
+
+  // Defect caught: a notice published where nobody is subscribed passing as
+  // though someone had been told of the break-glass.
+  it('fails when no topic it publishes to has a subscriber', () => {
+    const r = drill({ failed: [], subscriptions: [] });
+    expect(r.status).not.toBe(0);
+    expect(closingReport(r.stderr)).toContain(`no topic ${ALARM} publishes to has a subscriber`);
   });
 
   it.skipIf(!HAS_PTY_DRIVER)('asks nothing after the typed APPLY, even at a terminal', () => {

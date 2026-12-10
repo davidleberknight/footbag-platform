@@ -1,7 +1,7 @@
 # =============================================================================
 # Lightsail — web instance + static IP
-# Bootstrap (Docker, /srv/footbag, systemd) is performed manually via SSH
-# after first apply. user_data is intentionally not used (DD §7.2).
+# Bootstrap (Docker, /srv/footbag, systemd) is scripts/bootstrap-host.sh's, over
+# SSH after first apply; the launch script only opens the port it logs in on.
 # =============================================================================
 
 # CloudFront's IPv4 ranges, fetched at plan time from the AWS-published list.
@@ -111,6 +111,14 @@ resource "aws_lightsail_instance" "web" {
   bundle_id         = var.lightsail_bundle_id
   key_pair_name     = aws_lightsail_key_pair.operator.name
 
+  # The one thing a new host does for itself: sshd on 2222 as well as 22, since
+  # a network that blocks outbound port 22 could otherwise never log in to it.
+  # Everything else a host carries is put there over that login by
+  # scripts/bootstrap-host.sh. Lightsail runs this once, as root, when the
+  # instance is created, and accepts a single line. The drop-in is the one the
+  # bootstrap's own account step writes; one sshd rejects is taken away again.
+  user_data = "printf 'Port 22\\nPort 2222\\n' > /etc/ssh/sshd_config.d/05-footbag-ports.conf && chmod 600 /etc/ssh/sshd_config.d/05-footbag-ports.conf && if sshd -t; then systemctl reload-or-restart sshd; else rm -f /etc/ssh/sshd_config.d/05-footbag-ports.conf; fi"
+
   # Host-level recovery. The database ships to S3 every few minutes, but nothing
   # else on this host does: Docker, the systemd units, /srv/footbag/env, the AWS
   # credential files and the pinned host key are all hand-bootstrapped and
@@ -132,6 +140,14 @@ resource "aws_lightsail_instance" "web" {
 
   tags = {
     Role = "web"
+  }
+
+  # A changed launch script forces a replacement, and one Lightsail never
+  # reports back reads as changed on an imported host, so without this the next
+  # apply would propose to destroy a serving host. A deliberate replacement
+  # still runs the script as written here.
+  lifecycle {
+    ignore_changes = [user_data]
   }
 }
 

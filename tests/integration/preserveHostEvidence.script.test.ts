@@ -158,6 +158,16 @@ describe('preserving a host', () => {
     expect(existsSync(out)).toBe(false);
   });
 
+  it('makes the folder the export goes in, when it is not there yet', () => {
+    // Defect caught: an incident's first step refused because nobody had made
+    // the folder beforehand, so nothing is preserved.
+    const out = join(work, 'not-there-yet', 'incident');
+    const res = run(['--target', 'production', '--out', out]);
+    expect(res.status, res.out).toBe(0);
+    expect(existsSync(join(out, 'MANIFEST.txt'))).toBe(true);
+    expect(statSync(join(work, 'not-there-yet')).mode & 0o077).toBe(0);
+  });
+
   it('fails a snapshot that ends in error, keeping the logs it exported', () => {
     const out = join(work, 'incident');
     const res = run(['--target', 'production', '--out', out], { SNAP_STATE: 'error' });

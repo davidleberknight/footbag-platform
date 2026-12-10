@@ -43,8 +43,9 @@
 #   confirmation link from standard input. Each environment has three alarm
 #   topics: the main one, which the account mailbox subscribes to; the critical
 #   one, which the group subscribes to; and the us-west-2 one AWS Health's
-#   backup copy publishes to, which both subscribe to. So each address brings
-#   two links per environment.
+#   backup copy publishes to, which both subscribe to. Production adds the
+#   keyless one, which both subscribe to. So each address brings two links on
+#   staging and three on production.
 #
 #   --target  the environment whose alarm topic the link must belong to.
 #             Required, with no default.

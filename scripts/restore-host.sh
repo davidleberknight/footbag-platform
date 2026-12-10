@@ -219,10 +219,12 @@ TAG_SOURCE="footbag-restore-source"
 TAG_STARTED="footbag-restore-started"
 TAG_BACKUP="footbag-restore-last-backup"
 TAG_DB="footbag-restore-db"
-# The three Terraform addresses the adoption touches.
+# The Terraform addresses the adoption touches: the instance, what is built on
+# it, and the parameter publishing its name, which the rename updates.
 TF_INSTANCE="aws_lightsail_instance.web"
 TF_PORTS="aws_lightsail_instance_public_ports.web"
 TF_ATTACH="aws_lightsail_static_ip_attachment.web"
+TF_NAME_PARAM="aws_ssm_parameter.app_lightsail_instance_name"
 # The port CloudFront reaches the origin on. Kept closed on the restored host
 # until its database is the real one.
 ORIGIN_PORT=80
@@ -598,8 +600,11 @@ plan_json() {
 # outside Terraform while it is resolved.
 check_pre_plan() {
   local json="$1" problems
-  problems="$(printf '%s' "$json" | jq -r --arg inst "$TF_INSTANCE" --arg ports "$TF_PORTS" --arg attach "$TF_ATTACH" '
-    [ .resource_changes[]? | select(.address != $inst and .address != $ports and .address != $attach) ] as $other
+  problems="$(printf '%s' "$json" | jq -r --arg inst "$TF_INSTANCE" --arg ports "$TF_PORTS" --arg attach "$TF_ATTACH" \
+      --arg param "$TF_NAME_PARAM" --arg new "$NEW" '
+    def renamed: .address == $param and .change.actions == ["update"] and .change.after.value == $new;
+    [ .resource_changes[]? | select(.address != $inst and .address != $ports and .address != $attach)
+        | select(renamed | not) ] as $other
     | [ ( $other[] | select(.change.actions | index("delete")) | "\(.address) would be destroyed or replaced" ),
         ( $other[] | select((.change.actions | index("delete")) | not)
                    | select(.change.actions != ["no-op"] and .change.actions != ["read"])
@@ -648,7 +653,8 @@ check_new_matches() {
 check_adoption_plan() {
   local json="$1" problems
   problems="$(printf '%s' "$json" | jq -r --arg inst "$TF_INSTANCE" --arg ports "$TF_PORTS" \
-      --arg attach "$TF_ATTACH" --arg new "$NEW" '
+      --arg param "$TF_NAME_PARAM" --arg new "$NEW" '
+    def renamed: .address == $param and .change.actions == ["update"] and .change.after.value == $new;
     [ .resource_changes[]? ] as $rc
     | ( [ $rc[] | select(.address == $inst) ][0] ) as $i
     | ( [ $rc[] | select(.address == $ports) ][0] ) as $p
@@ -661,6 +667,7 @@ check_adoption_plan() {
           then "\($ports) is not a create on \($new)" else empty end ),
         ( $rc[] | select(.change.actions | index("delete")) | "\(.address) would be destroyed or replaced" ),
         ( $rc[] | select(.address != $inst and .address != $ports)
+                | select(renamed | not)
                 | select(.change.actions != ["no-op"] and .change.actions != ["read"])
                 | "\(.address) plans \(.change.actions | join("+")), which is not part of the adoption" )
       ] | unique | .[]')"
@@ -1480,7 +1487,7 @@ else
 
   json="$(plan_json)"
   check_adoption_plan "$json" || die "stopped before applying. Run again once the plan shows only the adoption."
-  echo "    the plan imports ${NEW}, creates its firewall, and changes nothing else"
+  echo "    the plan imports ${NEW}, creates its firewall, publishes its name, and changes nothing else"
   echo "== Applying through scripts/terraform-apply.sh"
   bash "$TF_APPLY" --target "$TARGET" </dev/null || die "the Terraform apply did not complete; run again to resume"
   tf_now="$(tf_output lightsail_instance_name)"

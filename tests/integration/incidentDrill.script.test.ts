@@ -72,9 +72,14 @@ beforeEach(() => {
   stub('send-test-alarm.sh', [
     'case "$*" in',
     '  *"--expect ALARM"*) exit "${ALARM_RC:-0}" ;;',
-    '  *--wait-minutes*) exit "${CLEAR_RC:-0}" ;;',
-    '  *) exit "${PRE_RC:-0}" ;;',
     'esac',
+    // After the stop it is the wait for OK; before, the precondition. An alarm
+    // still clearing reads OK only to a caller that waits for it, and a site
+    // that fails during that wait is down by the time the alarm is OK.
+    `if grep -qs 'compose stop web' ${JSON.stringify(sessions)}; then exit "\${CLEAR_RC:-0}"; fi`,
+    '[[ -n "${PRE_CLEARING:-}" && "$*" != *--wait-minutes* ]] && exit 3',
+    `[[ -n "\${PRE_FAILS:-}" ]] && touch ${JSON.stringify(marker)}`,
+    'exit "${PRE_RC:-0}"',
   ].join('\n'));
   // The mail proof records the size of the windows file it is given, read while
   // the drill still holds the file.
@@ -83,7 +88,23 @@ beforeEach(() => {
     'exit "${MAIL_RC:-0}"',
   ].join('\n'));
   // Told to, it interrupts the drill, as a Ctrl-C during the outage would.
-  stub('host-diagnostics.sh', '[ -n "${DIAG_INTERRUPT:-}" ] && kill -TERM "$PPID"; echo "diagnostics output for ${3}"; exit "${DIAG_RC:-0}"');
+  // Its health group asks the web container, so while the outage has that
+  // stopped it fails in compose's words (captured on staging 2026-12-10) and
+  // reports an error to the caller's report, as a nested run does.
+  stub('host-diagnostics.sh', [
+    '[ -n "${DIAG_INTERRUPT:-}" ] && kill -TERM "$PPID"',
+    'echo "diagnostics output for ${3}"',
+    'if [ "$3" = health ]; then',
+    '  case "${HEALTH:-down}" in',
+    '    down) echo \'service "web" is not running\'',
+    '          printf "ERROR\\tfrom the health group\\n" >> "$FOOTBAG_CR_REPORT_TO"; exit 1 ;;',
+    '    up) echo \'{"ok":true,"check":"live"}\'; exit 0 ;;',
+    '    unfailing) echo \'service "web" is not running\'; exit 0 ;;',
+    '    unreachable) echo "ssh: connect to host 203.0.113.30 port 22: Connection timed out"; exit 255 ;;',
+    '  esac',
+    'fi',
+    'exit "${DIAG_RC:-0}"',
+  ].join('\n'));
   // The restart brings the origin back unless told to fail; RESTART_RCS gives
   // the exit for each successive call.
   stub('restart-host.sh', [
@@ -160,6 +181,7 @@ function logged(): Call[] {
   });
 }
 const first = (re: RegExp) => logged().findIndex((c) => re.test(c.call));
+const last = (re: RegExp) => logged().map((c) => re.test(c.call)).lastIndexOf(true);
 const count = (re: RegExp) => logged().filter((c) => re.test(c.call)).length;
 const stopped = () => existsSync(sessions) && readFileSync(sessions, 'utf-8').includes('compose stop web');
 const writeups = () => readdirSync(postmortems).filter((f) => f.endsWith('.md'));
@@ -186,13 +208,22 @@ describe('refusals before anything is stopped', () => {
   // and makes the drill's alarm and timings meaningless.
   it.each([
     ['the edge is already failing', { CURL_FORCE: '503' }],
-    ['the alarm is not OK', { PRE_RC: '3' }],
+    ['the alarm never reads OK', { PRE_RC: '3' }],
+    ['the edge fails while the alarm clears', { PRE_FAILS: '1' }],
   ])('refuses when %s, and stops nothing', (_label, extra) => {
     const r = drill(['--target', 'staging'], FULL, extra);
     expect(r.status).not.toBe(0);
     expect(stopped()).toBe(false);
     expect(count(/^restart-host\.sh /)).toBe(0);
     expect(writeups()).toEqual([]);
+  });
+
+  // Defect caught: an alarm still clearing after the deploy before the drill
+  // read as a fault, so the sitting stops on a healthy site.
+  it('waits for an alarm still clearing, then drills', () => {
+    const r = drill(['--target', 'staging'], FULL, { PRE_CLEARING: '1' });
+    expect(r.status, r.out).toBe(0);
+    expect(stopped()).toBe(true);
   });
 
   // Defect caught: the site taken down before the watchers were told, so the
@@ -253,7 +284,7 @@ describe('a full drill', () => {
     // run before recovery it can only fail; it runs once the restart is proved.
     expect(count(/^host-diagnostics\.sh --target staging integrity$/)).toBe(1);
     expect(first(/^host-diagnostics\.sh --target staging integrity$/)).toBeGreaterThan(first(/^restart-host\.sh /));
-    expect(first(/^restart-host\.sh /)).toBeLessThan(first(/^send-test-alarm\.sh .*--expect OK --wait-minutes/));
+    expect(first(/^restart-host\.sh /)).toBeLessThan(last(/^send-test-alarm\.sh .*--expect OK --wait-minutes/));
     expect(count(/^restart-host\.sh /)).toBe(1);
 
     expect(writeups()).toHaveLength(1);
@@ -271,6 +302,10 @@ describe('a full drill', () => {
     expect(notice).toMatch(/^> The next update comes by \d{2}:\d{2} UTC\.$/m);
     expect(doc).toContain('Every step worked as the drill ran it.');
     expect(doc).toContain('diagnostics output for all-logs');
+    // Defect caught: the health check failing because the drill stopped the
+    // web container, listed as a step that did not work.
+    expect(doc).toContain('service "web" is not running');
+    expect(r.out).not.toContain('from the health group');
     expect(doc).not.toContain('not reached');
     expect(doc).not.toContain(PASSWORD);
   });
@@ -282,7 +317,7 @@ describe('a full drill', () => {
     const r = drill(['--target', 'staging'], FULL);
     expect(r.status, r.out).toBe(0);
     const at = first(/^verify-alarm-mail\.sh /);
-    expect(at).toBeGreaterThan(first(/^send-test-alarm\.sh .*--expect OK --wait-minutes/));
+    expect(at).toBeGreaterThan(last(/^send-test-alarm\.sh .*--expect OK --wait-minutes/));
     const call = logged()[at].call;
     expect(call).toContain('--target staging');
     expect(call).toContain(`--cycle ${ALARM} `);
@@ -343,6 +378,20 @@ describe('a drill that goes wrong', () => {
     expect(r.status).toBe(1);
     expect(r.out).toMatch(/host-diagnostics\.sh --target staging status failed/);
     expect(count(/^restart-host\.sh /)).toBe(1);
+  });
+
+  // Defect caught: a health check that says the stopped site is fine, or that
+  // never reached the host, passing as the failure the outage explains.
+  it.each([
+    ['answers that the stopped site is up', 'up', 'exit 0'],
+    ['never reaches the host', 'unreachable', 'exit 255'],
+    ['finds the site down but exits as though it were well', 'unfailing', 'exit 0'],
+  ])('fails the run when the health check %s', (_label, health, said) => {
+    const r = drill(['--target', 'staging'], FULL, { HEALTH: health });
+    expect(r.status).toBe(1);
+    const doc = readFileSync(join(postmortems, writeups()[0]), 'utf-8');
+    const steps = doc.split('## Contributing factors and steps that did not work')[1].split('## ')[0];
+    expect(steps).toMatch(new RegExp(`--target staging health did not report .*\\(${said}\\)`));
   });
 
   // Defect caught: a drill abandoned after the stop leaves staging down.

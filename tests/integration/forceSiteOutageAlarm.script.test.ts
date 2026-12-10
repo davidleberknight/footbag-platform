@@ -38,6 +38,10 @@ const stops = () => read(sessions);
 
 /** describe-alarms text answers: the three alarms in one state. */
 const all = (s: string) => [FIVE, SITE, WEB].map((n) => `${n}\\t${s}\\n`).join('');
+/** The same, with the availability alarm still firing. */
+const siteFiring = `${FIVE}\\tOK\\n${SITE}\\tALARM\\n${WEB}\\tOK\\n`;
+/** How many times the alarms were read. */
+const alarmReads = () => Number(read(join(dir, 'alarm-calls')).trim() || 0);
 
 beforeEach(() => {
   dir = createScratchDir('force-site-outage-alarm');
@@ -65,7 +69,11 @@ beforeEach(() => {
   ].join('\n'));
   writeFileSync(join(bin, 'curl'), [
     '#!/usr/bin/env bash',
-    'if [ -n "${CURL_FORCE:-}" ]; then printf "%s" "$CURL_FORCE"',
+    // CURL_SEQ: successive answers split on ",", the last repeating.
+    'if [ -n "${CURL_SEQ:-}" ]; then',
+    `  n="$(cat ${JSON.stringify(join(dir, 'curl-calls'))} 2>/dev/null || echo 0)"; echo $((n + 1)) > ${JSON.stringify(join(dir, 'curl-calls'))}`,
+    '  IFS=, read -r -a codes <<<"$CURL_SEQ"; printf "%s" "${codes[$n]:-${codes[-1]}}"',
+    'elif [ -n "${CURL_FORCE:-}" ]; then printf "%s" "$CURL_FORCE"',
     `elif [ -e ${JSON.stringify(stopped)} ]; then printf 503`,
     'else printf 200; fi',
   ].join('\n'));
@@ -83,7 +91,8 @@ beforeEach(() => {
     `touch ${JSON.stringify(stopped)}`,
   ].join('\n'));
   // STUB_ALARMS: successive describe-alarms answers split on "~", the last
-  // repeating. Not ALARMS, which the script's own array would overwrite.
+  // repeating. Not ALARMS, which the script's own array would overwrite. The
+  // answer FAIL is a read AWS refuses.
   writeFileSync(join(bin, 'aws'), [
     '#!/usr/bin/env bash',
     `S=${JSON.stringify(dir)}`,
@@ -94,7 +103,9 @@ beforeEach(() => {
     '  "cloudwatch describe-alarms")',
     '    n="$(cat "$S/alarm-calls" 2>/dev/null || echo 0)"; echo $((n + 1)) > "$S/alarm-calls"',
     '    IFS="~" read -r -a answers <<<"${STUB_ALARMS-}"',
-    '    if (( ${#answers[@]} )); then printf "%b" "${answers[$n]:-${answers[-1]}}"; fi ;;',
+    '    answer=""; if (( ${#answers[@]} )); then answer="${answers[$n]:-${answers[-1]}}"; fi',
+    '    [[ "$answer" == FAIL ]] && { echo "An error occurred (Throttling)" >&2; exit 254; }',
+    '    printf "%b" "$answer" ;;',
     '  *) echo "stand-in aws: unhandled $*" >&2; exit 2 ;;',
     'esac',
   ].join('\n'));
@@ -156,7 +167,9 @@ describe.skipIf(!HAS_PTY_DRIVER)('refusals before the stop', () => {
     ['production marked live', { LIVE: 'true' }, /the production-live marker reads 'true', not 'false'/],
     ['an unread live marker', { LIVE_FAIL: '1' }, /could not read the production-live marker: An error occurred \(AccessDeniedException\)/],
     ['an alarm absent under the migration notice', { STUB_ALARMS: `${SITE}\\tOK\\n${WEB}\\tOK\\n` }, new RegExp(`the alarm ${FIVE} does not exist`)],
-    ['an alarm already firing', { STUB_ALARMS: `${FIVE}\\tOK\\n${SITE}\\tALARM\\n${WEB}\\tOK\\n` }, new RegExp(`the alarm ${SITE} reads ALARM, not OK`)],
+    ['an alarm still firing when the wait ends', { STUB_ALARMS: `${siteFiring}~${FIVE}\\tOK\\n${SITE}\\tOK\\n${WEB}\\tINSUFFICIENT_DATA\\n`, FORCE_SITE_OUTAGE_WAIT_MINUTES: '0' }, new RegExp(`did not all read OK within 0 minutes: ${WEB} \\(INSUFFICIENT_DATA\\)\\.`)],
+    ['alarms that stop being readable while it waits', { STUB_ALARMS: `${siteFiring}~FAIL` }, /could not be read while waiting for OK\. Nothing was stopped/],
+    ['a site that goes down while it waits', { STUB_ALARMS: `${siteFiring}~${all('OK')}`, CURL_SEQ: '200,502' }, /answers 502, not 200/],
     ['an edge already failing', { CURL_FORCE: '502' }, /answers 502, not 200/],
   ])('refuses %s, stopping nothing', (_label, extra, said) => {
     // Defect caught: a real outage made on a live production, or over a fault
@@ -166,6 +179,16 @@ describe.skipIf(!HAS_PTY_DRIVER)('refusals before the stop', () => {
     expect(r.out).toMatch(said);
     expect(stops()).toBe('');
     expect(restarts()).toEqual([]);
+  });
+
+  it('refuses a site that is down at once, without waiting on its alarm', () => {
+    // Defect caught: an operator held through the whole wait, on a site that
+    // was already down, before being told so.
+    const r = force([], { STUB_ALARMS: siteFiring, CURL_FORCE: '502' });
+    expect(r.status).toBe(1);
+    expect(r.out).toMatch(/answers 502, not 200/);
+    expect(alarmReads()).toBe(1);
+    expect(stops()).toBe('');
   });
 
   it('stops nothing on any answer but APPLY', () => {
@@ -192,6 +215,20 @@ describe.skipIf(!HAS_PTY_DRIVER)('the outage and its recovery', () => {
     expect(restarts()).toEqual([`restart-host.sh --target production\t0\t${PASSWORD}`]);
     expect(r.out).toMatch(/all three outage alarms fired on a real outage \(the edge answered 503\)/);
     expect(r.out).toMatch(/all three outage alarms cleared and the edge answers 200/);
+  });
+
+  it.each([
+    ['still firing', siteFiring],
+    ['not yet holding data', siteFiring.replace('ALARM', 'INSUFFICIENT_DATA')],
+  ])('waits for an alarm %s after a deploy, then makes its outage', (_label, unsettled) => {
+    // Defect caught: the production sitting stopped by an alarm that was only
+    // clearing, with no fault behind it.
+    const r = force(['APPLY'], { STUB_ALARMS: `${unsettled}~${unsettled}~${all('OK')}~${all('ALARM')}~${all('OK')}` });
+    expect(r.status, r.out).toBe(0);
+    expect(r.out).toContain('Nothing has been stopped.');
+    expect(r.out).toMatch(/all three outage alarms fired on a real outage/);
+    expect(r.out).toMatch(/all three outage alarms cleared and the edge answers 200/);
+    expect(restarts()).toHaveLength(1);
   });
 
   it('fails when an alarm never fires, and still brings the site back', () => {

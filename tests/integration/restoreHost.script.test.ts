@@ -275,7 +275,13 @@ function writeTerraformStub(): void {
     `newname() { local n; n="$(sed -n 's/^lightsail_instance_name = "\\(.*\\)"$/\\1/p' "$VALUES" | tail -1)"; printf '%s' "\${n:-${OLD}}"; }`,
     'placement() { printf \'"blueprint_id":"ubuntu_24_04","bundle_id":"%s","key_pair_name":"footbag-staging-operator","availability_zone":"us-east-1a"\' "${TREE_BUNDLE:-small_3_0}"; }',
     'plan() {',
-    '  local inst ports attach extra="${PLAN_EXTRA:-}" n; n="$(newname)"',
+    '  local inst ports attach param extra="${PLAN_EXTRA:-}" n; n="$(newname)"',
+    // The parameter publishing the instance's name, which the rename updates.
+    '  if [[ "$(cat "$S/tfname")" == "$n" || -n "${TREE_IGNORES_NAME:-}" ]]; then',
+    '    param=\'{"address":"aws_ssm_parameter.app_lightsail_instance_name","change":{"actions":["no-op"],"after":{}}}\'',
+    '  else',
+    '    param=\'{"address":"aws_ssm_parameter.app_lightsail_instance_name","change":{"actions":["\'"${PARAM_ACTION:-update}"\'"],"after":{"value":"\'"${PARAM_VALUE:-$n}"\'"}}}\'',
+    '  fi',
     '  if grep -qx aws_lightsail_instance.web "$S/tfstate"; then',
     '    if [[ "$(cat "$S/tfname")" == "$n" || -n "${TREE_IGNORES_NAME:-}" ]]; then',
     '      inst=\'{"address":"aws_lightsail_instance.web","change":{"actions":["no-op"],"after":{"name":"\'"$(cat "$S/tfname")"\'",\'"$(placement)"\'}}}\'',
@@ -292,7 +298,7 @@ function writeTerraformStub(): void {
     '    attach=\'{"address":"aws_lightsail_static_ip_attachment.web","change":{"actions":["no-op"],"after":{}}}\'',
     '    [[ -n "${PLAN_EXTRA_AFTER_RM:-}" ]] && extra="$PLAN_EXTRA_AFTER_RM"',
     '  fi',
-    '  printf \'{"resource_changes":[%s,%s,%s%s]}\' "$inst" "$ports" "$attach" "${extra:+,$extra}"',
+    '  printf \'{"resource_changes":[%s,%s,%s,%s%s]}\' "$inst" "$ports" "$attach" "$param" "${extra:+,$extra}"',
     '}',
     'case "$1" in',
     '  output)',
@@ -1153,6 +1159,39 @@ describe.skipIf(!HAS_PTY_DRIVER)('restore-host.sh, nothing leaves Terraform stat
     expect(calls()).not.toContain('terraform-apply');
     // The address has moved and stays moved: the refusal reverts nothing.
     expect(staticIpOn()).toBe(NEW);
+  });
+
+  it.each([
+    ['another host\'s name', { PARAM_VALUE: 'footbag-staging-web-r202001010000' }],
+    ['nothing', { PARAM_ACTION: 'delete' }],
+  ])('leaves state alone when the published name would become %s', (_label, plan) => {
+    // Defect caught: any change to the published name waved through as the
+    // rename, so the host's own readings ask about the wrong instance.
+    const r = runAtTerminal(['--target', 'staging'], 'APPLY\n', plan);
+    expect(r.status).toBe(1);
+    expect(r.out).toContain('aws_ssm_parameter.app_lightsail_instance_name');
+    expect(calls()).not.toContain('terraform state rm');
+    expect(calls()).not.toContain('terraform-apply');
+  });
+
+  it.each(['staging', 'production'])('allows for everything %s\'s Terraform builds from the instance', (env) => {
+    // Defect caught: a resource added on top of the instance that the checks do
+    // not know, so the restore refuses its own plan with the site down. The
+    // other cases hold the script to these addresses.
+    const tree = join(process.cwd(), 'terraform', env);
+    const built: string[] = [];
+    for (const name of readdirSync(tree).filter((n) => n.endsWith('.tf'))) {
+      const text = readFileSync(join(tree, name), 'utf-8');
+      for (const [, type, label, body] of text.matchAll(/^resource "([^"]+)" "([^"]+)" \{\n([\s\S]*?)^\}/gm)) {
+        if (/aws_lightsail_instance\.web\.|local\.web_instance_name|var\.lightsail_instance_name/.test(body)) built.push(`${type}.${label}`);
+      }
+    }
+    expect(built.sort()).toEqual([
+      'aws_lightsail_instance.web',
+      'aws_lightsail_instance_public_ports.web',
+      'aws_lightsail_static_ip_attachment.web',
+      'aws_ssm_parameter.app_lightsail_instance_name',
+    ]);
   });
 
   it('applies nothing when the plan made after the removal changes something else', () => {
