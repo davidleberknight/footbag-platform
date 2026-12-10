@@ -41,6 +41,21 @@ pieces:
   tooling and is deleted, with its tests and CI gates, once the final production
   load is signed off. See section 5 and the `freestyle/README.md` runbook.
 
+### The vocabulary in plain words
+
+A one-line reading aid for each term a newcomer meets first. These are not
+definitions: each term's entry in `docs/GLOSSARY.md` is authoritative and governs
+where the wording differs.
+
+- **Trick**: a named movement that ends in a stall or a kick. See [Trick (freestyle)](GLOSSARY.md).
+- **Set**: the launch that starts a trick and places the bag. See [Set (freestyle)](GLOSSARY.md).
+- **Dex**: a foot or leg circling the bag while it is in the air. See [Dex](GLOSSARY.md).
+- **Surface**: the part of the foot or body that meets the bag. See [Surface (freestyle)](GLOSSARY.md).
+- **Modifier**: a change applied to an existing trick. See [Modifier (freestyle)](GLOSSARY.md).
+- **Operator**: a named piece that combines with a base trick to build a new one. See [Operator (freestyle)](GLOSSARY.md).
+- **Family**: tricks that land into the same structure. See [Family (freestyle)](GLOSSARY.md).
+- **ADD**: the count of a trick's scoring components. See [ADD (freestyle)](GLOSSARY.md).
+
 ## 2. Post-cutover authority boundaries
 
 After cutover the live production database is the single source of truth for
@@ -93,6 +108,223 @@ Nineteen tables are freestyle-owned: thirteen `freestyle_*` tables,
 described in `docs/DATA_MODEL.md` (Pipeline-produced canonical content), and
 column-level detail lives in the inline comments in `database/schema.sql`.
 
+### Where the code lives
+
+Each file's header comment is its contract; read it before changing the file.
+This map says only what each one owns.
+
+**Controllers**
+
+- `src/controllers/freestyleController.ts`: the public freestyle routes. Thin;
+  every page is shaped by `freestyleService`.
+- `src/controllers/adminFreestyleController.ts`: the admin editors under
+  `/admin/freestyle/*`. It parses each form, calls the owning curation service,
+  and re-renders with field errors or redirects with the outcome message.
+- `src/controllers/emergingVocabController.ts`: the admin Emerging Vocabulary
+  workbench. Read-only; a ruling is resolved by publishing its trick.
+
+**Public page services**
+
+- `src/services/freestyleService.ts`: every public freestyle page, read-only,
+  plus the admin Emerging Vocabulary workbench page. It also holds the
+  first-class trick rule and its lists (see "How notation and difficulty work").
+- `src/services/freestyleRelatedTricks.ts`: what kind of row a dictionary row is,
+  the family a row is filed under, and the related-tricks panel built from the
+  dictionary.
+- `src/services/freestyleResolvableSlugs.ts`: which slugs a record's trick name
+  or a content-authored slug can link to (active tricks and their aliases).
+- `src/services/freestyleRecordShaping.ts`: the one record view model, record
+  type names, and the name-to-slug and slug-to-hashtag rules the record pages
+  and the dictionary share. Its `trickNameToSlug` is the slug rule.
+- `src/services/freestyleRecordVisibility.ts`: the confidence levels at which a
+  world record shows publicly.
+- `src/services/freestyleQuantityLadders.ts`: repetition ladders (spin, double
+  spin, triple spin), a code-held overlay keyed by trick slug.
+- `src/services/coreTrickRegistry.ts`: the twelve core atoms, the set that
+  decides whether a trick page renders a trick as atomic or as decomposable.
+- `src/services/conceptsAnchors.ts`: the deep links from the modifier teaching
+  pages into Freestyle Concepts.
+
+**Registries and their rules (database-backed, editor-shared)**
+
+Each registry reads one table and caches or re-reads it; each rules file holds
+the checks that both the admin editor and the pre-go-live rebuild seeder apply,
+so one accepts exactly what the other does.
+
+- `freestyleFamilyRegistry.ts` and `freestyleFamilyRules.ts`: the family roster,
+  each family's tier, parent and page text, and whether it has a page.
+- `freestyleSetRegistry.ts` and `freestyleSetRules.ts`: the sets the Set
+  Encyclopedia lists, and which old set routes redirect.
+- `freestyleOperatorRegistry.ts` and `freestyleOperatorRules.ts`: the operators,
+  and each modifier's place in the browse-by-modifier view.
+- `freestyleGlossaryRegistry.ts` and `freestyleGlossaryRules.ts`: the A–Z
+  glossary entries.
+
+**Teaching guides and notation display**
+
+- `src/services/symbolicModifierEducation.ts`: the hand-written modifier
+  teaching pages. A core operator's one-line definition is read from the
+  operator table; everything else on the page is written here.
+- `src/services/symbolicSetEducation.ts`: the hand-written set teaching pages,
+  kept apart from the set rows on purpose.
+- `src/services/symbolicTrickPanels.ts`: a trick page's "Educational" links,
+  decided from the trick's base trick and modifier links when the page renders.
+- `src/services/symbolicGrammarService.ts`: reads the five `symbolic_*` tables
+  (the observational symbolic-grammar layer) and never touches the canonical
+  tables.
+- `src/services/notationRendering.ts`: colours the tokens of a trick's movement
+  notation for display. Never affects ADD.
+- `src/services/operationalNotationRendering.ts`: colours the tokens of a
+  trick's execution notation for display. Never affects ADD.
+- `src/lib/freestyleNotation.ts`: counts the scoring brackets in an execution
+  notation and checks that count against a stored ADD.
+
+**Curation (write) services**
+
+- `src/services/freestyleCurationService.ts`: every freestyle admin write except
+  records. The trick editor (fields, aliases, source links, modifier links), the
+  provenance-source registry, the modifier, family, set, glossary and operator
+  editors, and the notation backlog with its author and publish steps. Each save
+  writes one audit row in the same transaction.
+- `src/services/freestyleRecordCurationService.ts`: freestyle world records:
+  browse, create and edit. Records are retired by pointing them at the record
+  that beat them, never deleted.
+- `src/services/consecutiveKicksCurationService.ts`: consecutive-kicks records:
+  browse, create, edit and delete. Its public page is the Consecutives section,
+  shaped by `consecutivesService.ts`.
+
+**Code-side content (`src/content/`)**
+
+Data and rules kept in code:
+
+- `freestyleDisplayNameExceptions.ts`: the approved exceptions to the rule that
+  a trick's display name folds back to its slug.
+- `freestyleNotationProvenance.ts`: the fixed answers a curator picks when
+  recording where an authored notation came from and how it was made.
+- `freestyleFamilyTiers.ts`: the rules behind a family's display tier (which tier
+  each family holds is in the database).
+- `freestyleSemanticOverrides.ts`: the rules for when a trick's description is
+  shown, and the explainer under a reverse-pair formula.
+- `freestyleEvReviewHold.ts`: names kept off the public Emerging Vocabulary page
+  while their reconciliation runs.
+- `freestyleObservationalTricks.ts`: observed tricks that are not canonical; they
+  appear only on the Emerging Vocabulary page.
+- `freestyleObservationalUniverse.ts`: the Emerging Vocabulary universe, a
+  generated file that ships frozen at go-live (section 2, tier 5).
+- `freestyleCanonicalSets.ts`: the Set Encyclopedia's groups and the redirects
+  for slugs that are not sets.
+- `freestyleTricksMosaic.ts`: the twelve atoms in the landing mosaic, in reading
+  order.
+- `freestyleMedia.ts` and `siteMedia.ts`: the freestyle media folders, and the
+  fixed media slots pages feature.
+
+Page prose kept in code:
+
+- `freestyleAddAnalysisContent.ts`: the ADD Analysis page, including its worked
+  examples.
+- `freestyleComboAnalysisContent.ts`: the Combo Analysis page.
+- `freestyleCompetitionFormats.ts`: plain introductions to the competition
+  formats.
+- `freestyleHistoryNarrative.ts`: the History page.
+- `freestyleLandingContent.ts`: the order in which the landing teaches the
+  twelve foundational moves.
+- `freestyleStartNextSteps.ts`: the six lessons that close the getting-started
+  page.
+- `freestyleModifierClusters.ts` and `freestyleOperatorIndex.ts`: the group
+  headings of the browse-by-modifier view and of the operators page.
+- `jobsNotationArticle.ts`: the reproduced 1995 notation article.
+
+**Doctrine**
+
+- `freestyle/doctrine/`: the rulings in force and their evidence (section 6).
+  Its `README.md` indexes it.
+
+### How notation and difficulty work
+
+**Two notations.** Every trick row can carry two notations, in two columns of
+`freestyle_tricks`:
+
+- **Movement notation** (`notation`): the trick written as what the movement is,
+  in the Jobs notation tradition. Its form is governed by
+  `freestyle/doctrine/JOB_NOTATION.md`. The admin trick editor calls it the
+  movement notation.
+- **Execution notation** (`operational_notation`): the trick written token by
+  token along its path, with each scoring component as a bracket flag, for
+  example `CLIP > OP IN [DEX] >> OP IN [DEX] [PDX] > OP TOE [DEL]`. The glossary
+  calls it operational notation; the admin trick editor calls it the execution
+  notation. It is the source of truth for what a trick scores. The notation
+  backlog authors this notation; a trick published from the backlog gets its
+  movement notation afterwards in the trick editor.
+
+**Scoring brackets.** The scoring flags are `[BOD]`, `[DEX]`, `[XBD]`, `[DEL]`,
+`[UNS]`, `[PDX]` and `[XDEX]`. `[KICK]` marks a kick ending and never scores, and
+other brackets such as `[set]` are ignored. When an execution notation carries
+scoring flags, their count must equal the trick's ADD; a notation without any is
+not checked. `src/lib/freestyleNotation.ts` is the one counter.
+
+**Four ADD representations and checks.** Only the first is the official value;
+the other three explain it or check it.
+
+1. **The stored ADD** (`freestyle_tricks.adds`). The official value. Every public
+   surface shows it, including a record's ADD when the record's trick resolves.
+2. **The composed ADD**: the base trick's ADD plus the ADD of each linked
+   modifier (from the modifier registry). It explains the stored number and never
+   replaces it. It feeds the first-class check, the trick-page breakdown for
+   tricks with no curator formula, and the modifier editor's confirm page.
+3. **The published breakdown**: a curator's operator-by-operator formula
+   (`add_derivation`), stored without its total, because the total is always the
+   stored ADD. Two more breakdowns are held in `freestyleService.ts`, outside the
+   admin workbench: the core atoms' (`ATOMIC_FLAG_DECOMPOSITIONS`), and the
+   composite readings of the few tricks read as a named trick plus modifiers
+   (`COMPOSITE_DERIVATIONS`).
+4. **The scoring-bracket count** of the execution notation, described above.
+
+Which wins where:
+
+- **Display:** the stored ADD, always.
+- **The trick page's Difficulty breakdown:** the curator formula when there is
+  one; else, for a core atom, its held breakdown; else the composed breakdown,
+  shown only when its sum equals the stored ADD; else none. The composite
+  readings are not shown here.
+- **The first-class check:** a trick's composite reading when it has one, since
+  that is the curator's reading of how the trick is built; else its curator
+  formula or atom breakdown, with the composed ADD. Either way the result must
+  equal the stored ADD.
+- **Save time:** when the execution notation carries scoring flags, their count
+  must equal the stored ADD (below).
+- **An outside source's number** is recorded on that source's link row as its
+  asserted ADD and is never adopted.
+
+These four were identified by reading `shapeTrickAddAnalysis`,
+`deriveComputedAdd`, `assertFirstClassConvergence` and the editorial
+decomposition in `freestyleService.ts`, and `checkAddMatchesScoringBrackets` in
+`src/lib/freestyleNotation.ts`.
+
+**The save-time bracket check.** The admin trick editor refuses a save when the
+ADD is a whole number, the execution notation carries scoring brackets, and the
+two counts differ. A row whose execution notation has no scoring brackets is not
+checked, because a blank notation is the recorded state of rows whose operator
+value is still unruled. Publishing a trick from an authored notation applies the
+same check. The rule and its reasons are in the header of
+`freestyleCurationService.ts`.
+
+**Changing a modifier's ADD.** The modifier editor saves an ADD change only after
+a confirm page lists every linked trick whose stored ADD matches its composed ADD
+now and would not after. It never rewrites a trick's stored ADD.
+
+**First-class status.** A trick page shows its first-class treatment only when
+two things hold. First, `assertFirstClassConvergence` passes: the row has a
+movement notation and a stored ADD, a breakdown exists (a curator formula, a
+code-held atom breakdown or a composite reading), the composed ADD equals the
+stored ADD, and the slug is not on the doctrine-blocked list. Second, the slug is
+on one of the two first-class lists in `freestyleService.ts`. First-class means
+foundational and publication quality, not elite or high ADD. The criteria for
+adding a slug are in the comment above those lists.
+
+**Who owns each fact.** `freestyle/doctrine/AUTHORITY.md` names the one home of
+every freestyle fact and the order in which a published ADD, a bracket count and
+an outside source's number are reconciled.
+
 ## 4. In-app curation surfaces and the code-managed exceptions
 
 Every built curation surface writes through a prepared statement in one
@@ -137,6 +369,49 @@ exception below.
   cutover the committed spreadsheets are authoritative; after cutover the database
   tables are, and the curated layers change only through a reviewed database
   migration.
+
+### What an in-app edit does not reach
+
+An admin edit changes its database row and every surface that reads that row.
+These surfaces are held elsewhere, so an edit does not change them:
+
+- **First-class status.** The first-class lists, the doctrine-blocked list, the
+  atom breakdowns and the composite readings are held in `freestyleService.ts`.
+  Promoting or demoting a trick, or changing one of those breakdowns, is made
+  outside the admin workbench.
+- **A modifier's ADD and the tricks built on it.** Changing a modifier's ADD
+  never rewrites a linked trick's stored ADD, its published breakdown or its
+  execution notation. The confirm page lists the tricks that will disagree; each
+  is then corrected in the trick editor.
+- **A trick's ADD and its published breakdown.** The breakdown is stored as text
+  without its total. Changing the ADD does not re-check that text; the save
+  checks only its length.
+- **Hand-written pages that quote a trick's facts.** The ADD Analysis worked
+  examples state each example trick's ADD and breakdown in
+  `freestyleAddAnalysisContent.ts`; the teaching guides in
+  `symbolicModifierEducation.ts` and `symbolicSetEducation.ts` are maintained
+  outside the admin workbench. A trick, set or modifier edit does not change them.
+- **Slugs named outside the database.** The landing teaching order, the mosaic,
+  the core-atom set, the getting-started lessons, the quantity ladders and the
+  teaching guides name tricks by slug. Retiring a trick checks database
+  references only (aliases, modifier links, live media, family members, tricks
+  built on it, open rulings); a slug named outside the database is not checked. Content-authored slugs that no longer
+  resolve render as plain text, never as a dead link.
+- **Display-name exceptions.** A new exception to the name-folds-to-slug rule is
+  an edit to `freestyleDisplayNameExceptions.ts`, not an in-app action.
+- **Emerging Vocabulary.** A ruling is resolved in the app only by publishing its
+  trick through the notation backlog. Any other ruling, and the frozen universe
+  file, change outside the admin workbench; recording other rulings in the app is
+  version 2 scope
+  (the Emerging Vocabulary workbench story in `docs/USER_STORIES.md`). Names on the
+  public review hold are cleared in `freestyleEvReviewHold.ts`.
+- **Operator definitions outside the operator table.** The operator editor
+  changes an operator's definition where the operators page and the modifier
+  teaching pages read it. The A–Z glossary entry for the same term is a separate
+  row, edited in the glossary editor. `freestyle/doctrine/AUTHORITY.md` lists the
+  concepts still written in more than one place.
+- **The symbolic-grammar layers.** They change only through a reviewed database
+  migration (this section, above).
 
 ## 5. Pre-go-live CSV provenance (history, not the current edit model)
 
@@ -187,6 +462,37 @@ directory's own `README.md` is the authoritative index of what lives where; the
 dated working history that produced these consolidations is held in the
 maintainers' private archive.
 
+### Who decides
+
+Freestyle decisions go to roles, not to named people. Any qualified admin can
+hold a role; every in-app edit is made by an admin on behalf of the platform's
+freestyle curator identity.
+
+- **The external rules expert** decides questions of footbag doctrine: what a
+  movement physically is, how it scores, and what a word means in the movement. The
+  doctrine files call the current rules expert "Red" (Red Husted), and two of
+  them carry that name: `RED_QUEUE.md` holds the open questions for the rules
+  expert or the curator, and `RED_RULINGS.md` is the ledger of rulings in force.
+  Everywhere else this guide says "the rules expert".
+- **The curator** owns the site's notation (how a ruled movement is written),
+  whether an old folk name stays as an alternate name, promotion of anything
+  observational to canonical, and approval of a new browse view. A conflict
+  between dictionary layers goes to the curator before implementation.
+- **The freestyle maintainer** owns the freestyle data and its generators, pulls
+  scoped freestyle work from the maintainers' private tracker, and refreshes the
+  freestyle test fixtures.
+- **The primary maintainer** owns platform services, templates and tests outside
+  the freestyle data.
+- **The IFPA governing documents** own the published competition rules, including
+  the three run-quality terms the IFPA rules define (section 8).
+
+The split between the rules expert and the curator is recorded in
+`freestyle/doctrine/RED_RULINGS.md`, "Where rulings live". Where the rules expert
+is unavailable, documentary evidence and precedent can resolve a question;
+otherwise it stays open in the doctrine queue (`freestyle/doctrine/RED_QUEUE.md`).
+Observed names that depend on an open question may stay under investigation in
+Emerging Vocabulary.
+
 ## 7. Publication governance (the canonical-trick publication contract)
 
 This section is the publication gate. A trick must not be promoted to accepted
@@ -236,7 +542,7 @@ the `freestyle_operators` table for operator structure and X-Dex. The
 reader-facing explanation of terms is the public Freestyle Concepts page, with the
 public A–Z glossary giving each term a one-line definition that links there. `docs/GLOSSARY.md`
 is the project technical glossary, with a one-line developer definition of each freestyle term. This guide points to those homes and never
-copies their content, so a term's meaning has exactly one authoritative source.
+copies their content, so a term's meaning has exactly one authoritative source. The orientation may give a brief plain-language reading aid for each term. These aids are not full definitions; the glossary remains authoritative and governs where wording differs.
 
 One class of terms is owned here directly, because it describes strings of
 tricks, never individual tricks, and therefore lives in no dictionary table: the
@@ -263,8 +569,9 @@ instructions; the local rebuild runbook is `freestyle/README.md`.
 Each document owns one thing:
 
 - `docs/FREESTYLE.md` (this guide) - freestyle orientation, authority boundaries,
-  the table-level data model, the trick publication gate, the run-quality
-  ladder, and the doc map.
+  the table-level data model and code map, how notation and difficulty work, what
+  an in-app edit does not reach, who decides, the trick publication gate, the
+  run-quality ladder, and the doc map.
 - `database/schema.sql` - column-level table detail.
 - DEVOPS_GUIDE.md (private GitHub repo) - operational commands, the cutover
   model, deploy, backup, and rollback.
@@ -278,3 +585,37 @@ Each document owns one thing:
 - `freestyle/README.md` - the pipeline runbook (pre-go-live migration tooling).
 - The freestyle skills and the path-scoped `.claude/rules/*` - the agent-facing
   procedures and per-path rules for the area.
+
+### Invariants every change must respect
+
+Each home below owns its rules. Read it; this guide does not restate it.
+
+- `freestyle/doctrine/AUTHORITY.md`: the one home of each freestyle fact, and the
+  ADD reconciliation order.
+- `freestyle/doctrine/` (indexed by its `README.md`): the doctrine rulings in
+  force and their proofs.
+- `.claude/skills/footbag-freestyle-dictionary/SKILL.md` (with its
+  `REFERENCE.md`): keeping the dictionary, modifier, alias, glossary and
+  sequence layers apart, and carrying every change to every affected surface
+  before the change is done.
+- `.claude/skills/freestyle-dictionary-surface/SKILL.md`: what a public
+  freestyle page or admin editor shows, and the wording rules for anything a
+  visitor reads.
+- `.claude/skills/add-browse-view/SKILL.md`: the shared trick row every browse
+  view renders, and its contract test.
+- `.claude/skills/footbag-curated-media/SKILL.md`: the curated media lane.
+- `.claude/rules/service-layer.md`, `db-layer.md`, `controller-conventions.md`,
+  `view-layer.md` and `comments.md`: the per-path rules for services, SQL,
+  controllers, templates and code comments.
+- `freestyle/CLAUDE.md`: the rules for the pre-go-live rebuild pipeline.
+
+### Testing the freestyle section
+
+- `docs/TESTING.md`: the testing strategy and what belongs in each test layer.
+- `.claude/rules/testing.md`: the binding test rules.
+- `tests/CLAUDE.md`: test layout, fixtures and naming, including the freestyle
+  dictionary snapshot fixture and who refreshes it.
+- `.claude/skills/write-tests/SKILL.md`: the procedure for writing or fixing a
+  test.
+- `scripts/test-targets.sh`: given the changed paths, prints the test commands to
+  run.
