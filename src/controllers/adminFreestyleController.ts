@@ -32,6 +32,7 @@ import {
   type FreestyleOperatorInput,
   type FreestyleFamilyInput,
   type CurationLinkOutcome,
+  type CurationActionOutcome,
 } from '../services/freestyleCurationService';
 import {
   freestyleRecordCurationService,
@@ -44,7 +45,7 @@ import {
 import { NotFoundError, ValidationError } from '../services/serviceErrors';
 import { renderNotFound } from '../lib/controllerErrors';
 import { FLASH_KIND, takeFlash, writeFlash } from '../lib/flashCookie';
-import { outcomeNotice } from '../lib/outcomeNotice';
+import { outcomeNotice, type OutcomeNoticeView } from '../lib/outcomeNotice';
 import { redirectWithOutcome } from '../lib/actionOutcome';
 import { z } from 'zod';
 import { parseFormBody, formText, formOptionalText, type FormParse } from '../lib/parseFormBody';
@@ -295,19 +296,31 @@ function savedHere(req: Request, res: Response, editPath: string): boolean {
   return takeFlash(req, res, FLASH_KIND.ADMIN_SAVED) === editPath;
 }
 
-/** Return to the trick edit page after an attach. The first attach and the
- *  curator's own repeat return as they always have; a link someone else had
- *  already made says so in the informational tone. */
-function redirectAfterAttach(req: Request, res: Response, slug: string, outcome: CurationLinkOutcome): void {
-  const editPath = `/admin/freestyle/tricks/${slug}/edit`;
-  if (outcome.notice) {
-    redirectWithOutcome(req, res, {
-      flash: FLASH_KIND.FREESTYLE_EDIT_OUTCOME, to: editPath, ending: outcome.ending, text: outcome.notice,
-    });
+/** Return to a page after a curator action, carrying the action's message in
+ *  its tone: a change reports success, and a link someone else had already made
+ *  says so in the informational tone. The curator's own repeat changed nothing,
+ *  so it returns with no message rather than claim the change again. */
+function redirectAfterCuration(
+  req: Request,
+  res: Response,
+  to: string,
+  outcome: CurationLinkOutcome | CurationActionOutcome,
+): void {
+  if (outcome.ending === 'own_repeat') {
+    res.redirect(303, to);
     return;
   }
-  res.redirect(303, editPath);
+  redirectWithOutcome(req, res, {
+    flash: FLASH_KIND.FREESTYLE_EDIT_OUTCOME, to, ending: outcome.ending, text: outcome.text,
+  });
 }
+
+/** The message a curator action just carried here, taken once. */
+function takeCurationOutcome(req: Request, res: Response): OutcomeNoticeView | null {
+  return outcomeNotice(takeFlash(req, res, FLASH_KIND.FREESTYLE_EDIT_OUTCOME));
+}
+
+const trickEditPath = (slug: string): string => `/admin/freestyle/tricks/${slug}/edit`;
 
 export const adminFreestyleController = {
   /** GET /admin/freestyle/notation-backlog */
@@ -469,7 +482,7 @@ export const adminFreestyleController = {
       const vm = freestyleCurationService.getTrickEditPage(slug, {
         saved: savedHere(req, res, editPath),
         published: takeFlash(req, res, FLASH_KIND.TRICK_PUBLISHED) === editPath,
-        outcome: outcomeNotice(takeFlash(req, res, FLASH_KIND.FREESTYLE_EDIT_OUTCOME)),
+        outcome: takeCurationOutcome(req, res),
       });
       if (!vm) {
         renderNotFound(res);
@@ -563,7 +576,7 @@ export const adminFreestyleController = {
 
     try {
       refuseShape(parsed);
-      redirectAfterAttach(req, res, slug, freestyleCurationService.addAlias(slug, input, req.user!.userId));
+      redirectAfterCuration(req, res, trickEditPath(slug),freestyleCurationService.addAlias(slug, input, req.user!.userId));
     } catch (err) {
       if (err instanceof ValidationError) {
         const vm = freestyleCurationService.getTrickEditPage(slug, {
@@ -608,8 +621,8 @@ export const adminFreestyleController = {
 
     try {
       refuseShape(parsed);
-      freestyleCurationService.updateAlias(slug, aliasSlug, input, req.user!.userId);
-      res.redirect(303, `/admin/freestyle/tricks/${slug}/edit`);
+      redirectAfterCuration(req, res, trickEditPath(slug),
+        freestyleCurationService.updateAlias(slug, aliasSlug, input, req.user!.userId));
     } catch (err) {
       if (err instanceof ValidationError) {
         const vm = freestyleCurationService.getTrickEditPage(slug, {
@@ -637,8 +650,8 @@ export const adminFreestyleController = {
     const slug = String(req.params.slug);
     const aliasSlug = String(req.params.aliasSlug);
     try {
-      freestyleCurationService.removeAlias(slug, aliasSlug, req.user!.userId);
-      res.redirect(303, `/admin/freestyle/tricks/${slug}/edit`);
+      redirectAfterCuration(req, res, trickEditPath(slug),
+        freestyleCurationService.removeAlias(slug, aliasSlug, req.user!.userId));
     } catch (err) {
       if (err instanceof NotFoundError) {
         renderNotFound(res);
@@ -663,7 +676,7 @@ export const adminFreestyleController = {
 
     try {
       refuseShape(parsed);
-      redirectAfterAttach(req, res, slug, freestyleCurationService.attachSource(slug, input, req.user!.userId));
+      redirectAfterCuration(req, res, trickEditPath(slug),freestyleCurationService.attachSource(slug, input, req.user!.userId));
     } catch (err) {
       if (err instanceof ValidationError) {
         const vm = freestyleCurationService.getTrickEditPage(slug, {
@@ -692,8 +705,8 @@ export const adminFreestyleController = {
     const slug = String(req.params.slug);
     const sourceId = String(req.params.sourceId);
     try {
-      freestyleCurationService.detachSource(slug, sourceId, req.user!.userId);
-      res.redirect(303, `/admin/freestyle/tricks/${slug}/edit`);
+      redirectAfterCuration(req, res, trickEditPath(slug),
+        freestyleCurationService.detachSource(slug, sourceId, req.user!.userId));
     } catch (err) {
       if (err instanceof NotFoundError) {
         renderNotFound(res);
@@ -717,7 +730,7 @@ export const adminFreestyleController = {
 
     try {
       refuseShape(parsed);
-      redirectAfterAttach(req, res, slug, freestyleCurationService.attachModifier(slug, input, req.user!.userId));
+      redirectAfterCuration(req, res, trickEditPath(slug),freestyleCurationService.attachModifier(slug, input, req.user!.userId));
     } catch (err) {
       if (err instanceof ValidationError) {
         const vm = freestyleCurationService.getTrickEditPage(slug, {
@@ -752,8 +765,8 @@ export const adminFreestyleController = {
       return;
     }
     try {
-      freestyleCurationService.detachModifier(slug, modifierSlug, applyOrder, req.user!.userId);
-      res.redirect(303, `/admin/freestyle/tricks/${slug}/edit`);
+      redirectAfterCuration(req, res, trickEditPath(slug),
+        freestyleCurationService.detachModifier(slug, modifierSlug, applyOrder, req.user!.userId));
     } catch (err) {
       if (err instanceof NotFoundError) {
         renderNotFound(res);
@@ -876,10 +889,12 @@ export const adminFreestyleController = {
     }
   },
 
-  // Browse consecutive-kicks records, grouped by section and record type.
-  consecutiveIndex(_req: Request, res: Response, next: NextFunction): void {
+  // Browse consecutive-kicks records, grouped by section and record type. A
+  // delete that just returned here reports it.
+  consecutiveIndex(req: Request, res: Response, next: NextFunction): void {
     try {
-      res.render('admin/consecutive-records', consecutiveKicksCurationService.getBrowsePage());
+      res.render('admin/consecutive-records',
+        consecutiveKicksCurationService.getBrowsePage({ outcome: takeCurationOutcome(req, res) }));
     } catch (err) {
       next(err);
     }
@@ -986,8 +1001,8 @@ export const adminFreestyleController = {
   // the browse; an unknown id is a 404.
   consecutiveDelete(req: Request, res: Response, next: NextFunction): void {
     try {
-      consecutiveKicksCurationService.deleteRow(String(req.params.id), req.user!.userId);
-      res.redirect(303, '/admin/freestyle/consecutive-records');
+      redirectAfterCuration(req, res, '/admin/freestyle/consecutive-records',
+        consecutiveKicksCurationService.deleteRow(String(req.params.id), req.user!.userId));
     } catch (err) {
       if (err instanceof NotFoundError) {
         renderNotFound(res);
@@ -998,10 +1013,11 @@ export const adminFreestyleController = {
   },
 
   // The dictionary provenance-source registry: the existing sources plus the
-  // create form.
+  // create form. A create that just returned here reports it.
   sources(req: Request, res: Response, next: NextFunction): void {
     try {
-      res.render('admin/freestyle-sources', freestyleCurationService.getSourceRegistryPage());
+      res.render('admin/freestyle-sources',
+        freestyleCurationService.getSourceRegistryPage({ outcome: takeCurationOutcome(req, res) }));
     } catch (err) {
       next(err);
     }
@@ -1023,8 +1039,8 @@ export const adminFreestyleController = {
     };
     try {
       refuseShape(parsed);
-      freestyleCurationService.createSource(input, req.user!.userId);
-      res.redirect(303, '/admin/freestyle/sources');
+      redirectAfterCuration(req, res, '/admin/freestyle/sources',
+        freestyleCurationService.createSource(input, req.user!.userId));
     } catch (err) {
       if (err instanceof ValidationError) {
         res.status(422).render('admin/freestyle-sources', freestyleCurationService.getSourceRegistryPage({
@@ -1038,9 +1054,11 @@ export const adminFreestyleController = {
     }
   },
 
+  // The modifier registry. A create or save that just returned here reports it.
   modifiers(req: Request, res: Response, next: NextFunction): void {
     try {
-      res.render('admin/freestyle-modifiers', freestyleCurationService.getModifierRegistryPage());
+      res.render('admin/freestyle-modifiers',
+        freestyleCurationService.getModifierRegistryPage({ outcome: takeCurationOutcome(req, res) }));
     } catch (err) {
       next(err);
     }
@@ -1053,8 +1071,8 @@ export const adminFreestyleController = {
     const input = modifierInputFrom(typedFields(parsed));
     try {
       refuseShape(parsed);
-      freestyleCurationService.createModifier(input, req.user!.userId);
-      res.redirect(303, '/admin/freestyle/modifiers');
+      redirectAfterCuration(req, res, '/admin/freestyle/modifiers',
+        freestyleCurationService.createModifier(input, req.user!.userId));
     } catch (err) {
       if (err instanceof ValidationError) {
         res.status(422).render('admin/freestyle-modifiers', freestyleCurationService.getModifierRegistryPage({
@@ -1092,6 +1110,12 @@ export const adminFreestyleController = {
       });
       if (result.status === 'confirm') {
         res.render('admin/freestyle-modifier-add-confirm', result.page);
+        return;
+      }
+      // A save reports itself; a submit that changed nothing returns quietly,
+      // as the other edit pages do.
+      if (result.status === 'saved') {
+        redirectAfterCuration(req, res, '/admin/freestyle/modifiers', { ending: 'advance', text: result.text });
         return;
       }
       res.redirect(303, '/admin/freestyle/modifiers');
@@ -1255,10 +1279,11 @@ export const adminFreestyleController = {
     }
   },
 
-  /** GET /admin/freestyle/glossary */
-  glossary(_req: Request, res: Response, next: NextFunction): void {
+  /** GET /admin/freestyle/glossary. A removal that just returned here reports it. */
+  glossary(req: Request, res: Response, next: NextFunction): void {
     try {
-      res.render('admin/freestyle-glossary', freestyleCurationService.getGlossaryListPage());
+      res.render('admin/freestyle-glossary',
+        freestyleCurationService.getGlossaryListPage({ outcome: takeCurationOutcome(req, res) }));
     } catch (err) {
       next(err);
     }
@@ -1451,8 +1476,8 @@ export const adminFreestyleController = {
   // Remove one glossary term. Success returns to the glossary list; unknown is a 404.
   removeGlossaryTerm(req: Request, res: Response, next: NextFunction): void {
     try {
-      freestyleCurationService.removeGlossaryTerm(str(req.params.slug), req.user!.userId);
-      res.redirect(303, '/admin/freestyle/glossary');
+      redirectAfterCuration(req, res, '/admin/freestyle/glossary',
+        freestyleCurationService.removeGlossaryTerm(str(req.params.slug), req.user!.userId));
     } catch (err) {
       if (err instanceof NotFoundError) {
         renderNotFound(res);

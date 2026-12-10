@@ -9,6 +9,7 @@
 
 <div class="wrapper">
   {{> admin-instructions}}
+  {{> outcome-notice text=content.outcome.text tone=content.outcome.tone}}
   <section>
     <p><a href="{{siteHref content.newHref}}" class="btn btn-primary">New Glossary Term</a></p>
     {{#if content.hasRows}}

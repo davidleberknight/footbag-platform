@@ -33,6 +33,8 @@ import { consecutiveKicksRecords, transaction } from '../db/db';
 import { appendAuditEntry, findOwnLatestAudit } from './auditService';
 import { ForbiddenError, NotFoundError, ValidationError } from './serviceErrors';
 import { PageViewModel } from '../types/page';
+import type { OutcomeNoticeView } from '../lib/outcomeNotice';
+import { CURATION_SUCCESS } from './freestyleCurationService';
 import { getCuratedAuthoringAdapter, type CuratedSaveReceipt } from '../adapters/curatedAuthoringAdapter';
 import { writeFileThenCommit } from './curatedSaveFlow';
 import { isSeededTestPersonaMemberId } from '../lib/personaGuards';
@@ -97,6 +99,8 @@ export interface ConsecutiveSectionGroup {
 export interface ConsecutiveBrowseContent {
   sections: ConsecutiveSectionGroup[];
   hasRows: boolean;
+  /** The result of the action that just returned here (a delete), or null. */
+  outcome: OutcomeNoticeView | null;
 }
 
 export interface ConsecutiveEditFields {
@@ -197,7 +201,7 @@ function joinPlayers(p1: string | null, p2: string | null): string {
 }
 
 export const consecutiveKicksCurationService = {
-  getBrowsePage(): PageViewModel<ConsecutiveBrowseContent> {
+  getBrowsePage(opts: { outcome?: OutcomeNoticeView | null } = {}): PageViewModel<ConsecutiveBrowseContent> {
     const rows = consecutiveKicksRecords.listAllForCuration.all() as ConsecutiveCurationDbRow[];
 
     // Group by section, then by record type, preserving the sort_order ordering the
@@ -237,7 +241,7 @@ export const consecutiveKicksCurationService = {
           ],
         },
       },
-      content: { sections, hasRows: rows.length > 0 },
+      content: { sections, hasRows: rows.length > 0, outcome: opts.outcome ?? null },
     };
   },
 
@@ -445,7 +449,7 @@ export const consecutiveKicksCurationService = {
   // transaction. The audit metadata carries the row's section, record type, and
   // display position so the removal is recoverable. Throws NotFoundError for an
   // unknown id.
-  deleteRow(id: string, actorMemberId: string): void {
+  deleteRow(id: string, actorMemberId: string): { ending: 'advance'; text: string } {
     assertActorMayCurateFreestyle(actorMemberId);
     const current = consecutiveKicksRecords.getForCurationById.get(id) as ConsecutiveCurationDbRow | undefined;
     if (!current) throw new NotFoundError(`No consecutive-kicks record "${id}"`);
@@ -468,6 +472,8 @@ export const consecutiveKicksCurationService = {
         },
       });
     }));
+    // The browse the delete returns to reports it, so the curator sees it took.
+    return { ending: 'advance', text: CURATION_SUCCESS.recordDeleted };
   },
 };
 

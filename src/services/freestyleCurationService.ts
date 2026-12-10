@@ -175,6 +175,14 @@
  * existing rows use and is never silently defaulted. URL and notes are optional.
  * The insert and its one audit entry commit together behind the persona guard.
  *
+ * Reported outcomes: each alias, source-link and modifier-link action, source and
+ * modifier create, modifier save and glossary-term removal returns its ending with
+ * the message the page it returns to shows, from CURATION_SUCCESS (which the
+ * consecutive-kicks record delete also reads), so a curator sees that the change
+ * took. A link someone else had already made carries an informational sentence
+ * instead; the curator's own repeat is reported as such and the page shows no
+ * message for it, since it changed nothing.
+ *
  * Persistence: reads and writes freestyle_tricks, freestyle_trick_aliases,
  * freestyle_trick_source_links, freestyle_trick_modifier_links,
  * freestyle_trick_sources, freestyle_ev_adjudications, freestyle_families,
@@ -578,14 +586,39 @@ export interface FreestyleTrickScalarInput {
 }
 
 /**
- * How an attach on the trick edit page ended. A link that already exists is a
- * repeat and writes nothing: the curator's own standing attach returns to the
- * page as the first submit did, and one someone else made carries the
- * informational sentence the page shows.
+ * The success message each curator action reports on the page it returns to,
+ * so a curator sees that the change took.
+ */
+export const CURATION_SUCCESS = {
+  aliasAdded:       'Alias added.',
+  aliasSaved:       'Alias saved.',
+  aliasRemoved:     'Alias removed.',
+  sourceAttached:   'Source attached.',
+  sourceDetached:   'Source detached.',
+  modifierAttached: 'Modifier attached.',
+  modifierDetached: 'Modifier detached.',
+  sourceCreated:    'Source created.',
+  modifierCreated:  'Modifier created.',
+  modifierSaved:    'Modifier saved.',
+  recordDeleted:    'Record deleted.',
+  termRemoved:      'Term removed.',
+} as const;
+
+/**
+ * How an attach on the trick edit page ended, with its message. A link that
+ * already exists is a repeat and writes nothing: the curator's own standing
+ * attach is an own repeat, which the page returns to with no message, and one
+ * someone else made carries the informational sentence.
  */
 export interface CurationLinkOutcome {
   ending: Exclude<ActionEnding, 'refused'>;
-  notice: string | null;
+  text: string;
+}
+
+/** A curator action that landed, with the success message the page shows. */
+export interface CurationActionOutcome {
+  ending: 'advance' | 'own_repeat';
+  text: string;
 }
 
 function linkRepeat(
@@ -595,10 +628,11 @@ function linkRepeat(
   entityType: string,
   entityId: string,
   heldText: string,
+  doneText: string,
 ): CurationLinkOutcome {
   return findStandingOwnAct(actorMemberId, createdAction, deletedAction, entityType, entityId)
-    ? { ending: 'own_repeat', notice: null }
-    : { ending: 'already_held', notice: heldText };
+    ? { ending: 'own_repeat', text: doneText }
+    : { ending: 'already_held', text: heldText };
 }
 
 /** Options for re-rendering the edit page after a save or a validation failure. */
@@ -1407,6 +1441,8 @@ export interface FreestyleSourceRegistryContent {
   error?: string;
   /** A refused field's message keyed by its name, shown beside its input. */
   fieldErrors: Record<string, string>;
+  /** The result of the action that just returned here (a create), or null. */
+  outcome: OutcomeNoticeView | null;
 }
 
 export const freestyleCurationService = {
@@ -2716,6 +2752,7 @@ export const freestyleCurationService = {
         return linkRepeat(
           actorMemberId, 'freestyle.trick_alias.created', 'freestyle.trick_alias.deleted',
           'freestyle_trick_alias', aliasSlug, `"${aliasSlug}" is already an alias of this trick.`,
+          CURATION_SUCCESS.aliasAdded,
         );
       }
       throw new ValidationError(`"${aliasSlug}" is already an alias of another trick ("${existing.trick_slug}").`);
@@ -2763,7 +2800,7 @@ export const freestyleCurationService = {
       }
       throw err;
     }
-    return { ending: 'advance', notice: null };
+    return { ending: 'advance', text: CURATION_SUCCESS.aliasAdded };
   },
 
   // Set an existing alias's semantic class and its public-display state. Both
@@ -2780,7 +2817,7 @@ export const freestyleCurationService = {
     aliasSlug: string,
     input: FreestyleAliasClassInput,
     actorMemberId: string,
-  ): void {
+  ): CurationActionOutcome {
     assertActorMayCurateFreestyle(actorMemberId);
     const existing = freestyleTrickAliases.getByAliasSlug.get(aliasSlug) as FullAliasDbRow | undefined;
     if (!existing || existing.trick_slug !== trickSlug) {
@@ -2875,6 +2912,7 @@ export const freestyleCurationService = {
         },
       });
     }));
+    return { ending: 'advance', text: CURATION_SUCCESS.aliasSaved };
   },
 
   // Remove one alias from a trick. Scoped to the trick both in the ownership check
@@ -2882,13 +2920,15 @@ export const freestyleCurationService = {
   // alias. The delete and its audit entry (carrying the removed text and type, so
   // the change is recoverable) commit in one transaction. Unknown or wrong-trick
   // alias is a NotFoundError (mapped to 404).
-  removeAlias(trickSlug: string, aliasSlug: string, actorMemberId: string): void {
+  removeAlias(trickSlug: string, aliasSlug: string, actorMemberId: string): CurationActionOutcome {
     assertActorMayCurateFreestyle(actorMemberId);
     const existing = freestyleTrickAliases.getByAliasSlug.get(aliasSlug) as FullAliasDbRow | undefined;
     if (!existing || existing.trick_slug !== trickSlug) {
       // This actor's own removal of the alias from this trick: their repeat has
       // nothing left to remove, and reports that removal's success.
-      if (ownAliasRemovalStands(trickSlug, aliasSlug, actorMemberId)) return;
+      if (ownAliasRemovalStands(trickSlug, aliasSlug, actorMemberId)) {
+        return { ending: 'own_repeat', text: CURATION_SUCCESS.aliasRemoved };
+      }
       throw new NotFoundError(`No alias "${aliasSlug}" on trick "${trickSlug}"`);
     }
 
@@ -2908,6 +2948,7 @@ export const freestyleCurationService = {
         },
       });
     }));
+    return { ending: 'advance', text: CURATION_SUCCESS.aliasRemoved };
   },
 
   // Attach one existing registry source to a trick. Rejected (ValidationError,
@@ -2933,6 +2974,7 @@ export const freestyleCurationService = {
         actorMemberId, 'freestyle.trick_source_link.created', 'freestyle.trick_source_link.deleted',
         'freestyle_trick_source_link', `${trickSlug}:${sourceId}`,
         `This trick is already linked to "${source.source_label}".`,
+        CURATION_SUCCESS.sourceAttached,
       );
     }
 
@@ -2966,7 +3008,7 @@ export const freestyleCurationService = {
       }
       throw err;
     }
-    return { ending: 'advance', notice: null };
+    return { ending: 'advance', text: CURATION_SUCCESS.sourceAttached };
   },
 
   // Detach one source link from a trick. getLink is keyed on both the trick and
@@ -2974,7 +3016,7 @@ export const freestyleCurationService = {
   // 404) and an edit page can never detach another trick's link. The delete and
   // its audit entry (carrying the removed link's fields for recovery) commit in
   // one transaction.
-  detachSource(trickSlug: string, sourceId: string, actorMemberId: string): void {
+  detachSource(trickSlug: string, sourceId: string, actorMemberId: string): CurationActionOutcome {
     assertActorMayCurateFreestyle(actorMemberId);
     const link = freestyleTrickSourceLinks.getLink.get(trickSlug, sourceId) as SourceLinkKeyDbRow | undefined;
     if (!link) {
@@ -2984,7 +3026,7 @@ export const freestyleCurationService = {
         actorMemberId, 'freestyle.trick_source_link.deleted', 'freestyle.trick_source_link.created',
         'freestyle_trick_source_link', `${trickSlug}:${sourceId}`,
       );
-      if (ownDetach) return;
+      if (ownDetach) return { ending: 'own_repeat', text: CURATION_SUCCESS.sourceDetached };
       throw new NotFoundError(`No source link "${sourceId}" on trick "${trickSlug}"`);
     }
 
@@ -3004,6 +3046,7 @@ export const freestyleCurationService = {
         },
       });
     }));
+    return { ending: 'advance', text: CURATION_SUCCESS.sourceDetached };
   },
 
   // Attach one registry modifier to a trick at an apply order. The apply order
@@ -3040,6 +3083,7 @@ export const freestyleCurationService = {
         actorMemberId, 'freestyle.trick_modifier_link.created', 'freestyle.trick_modifier_link.deleted',
         'freestyle_trick_modifier_link', `${trickSlug}:${modifierSlug}:${applyOrder}`,
         `"${modifier.modifier_name}" is already linked at apply order ${applyOrder}.`,
+        CURATION_SUCCESS.modifierAttached,
       );
     }
 
@@ -3061,14 +3105,14 @@ export const freestyleCurationService = {
       }
       throw err;
     }
-    return { ending: 'advance', notice: null };
+    return { ending: 'advance', text: CURATION_SUCCESS.modifierAttached };
   },
 
   // Detach one modifier link from a trick. Keyed on the full triple (trick,
   // modifier, apply order), so an unknown or wrong-trick link is a NotFoundError
   // (mapped to 404) and an edit page can never detach a different link. The delete
   // and its audit entry commit in one transaction.
-  detachModifier(trickSlug: string, modifierSlug: string, applyOrder: number, actorMemberId: string): void {
+  detachModifier(trickSlug: string, modifierSlug: string, applyOrder: number, actorMemberId: string): CurationActionOutcome {
     assertActorMayCurateFreestyle(actorMemberId);
     const link = freestyleTrickModifierLinks.getLink.get(trickSlug, modifierSlug, applyOrder) as ModifierLinkKeyDbRow | undefined;
     if (!link) {
@@ -3086,6 +3130,7 @@ export const freestyleCurationService = {
         metadata:      { trickSlug, modifierSlug, applyOrder },
       });
     }));
+    return { ending: 'advance', text: CURATION_SUCCESS.modifierDetached };
   },
 
   // The dictionary provenance-source registry: the existing registry rows plus the
@@ -3094,7 +3139,10 @@ export const freestyleCurationService = {
   // media-source registry. Read-only; no persona guard on the read. `opts` re-renders
   // the create form after a validation failure with the submitted values and error.
   getSourceRegistryPage(
-    opts: { submitted?: FreestyleSourceInput; error?: string; fieldErrors?: Record<string, string> } = {},
+    opts: {
+      submitted?: FreestyleSourceInput; error?: string; fieldErrors?: Record<string, string>;
+      outcome?: OutcomeNoticeView | null;
+    } = {},
   ): PageViewModel<FreestyleSourceRegistryContent> {
     const dbRows = freestyleTrickSources.listForCuration.all() as SourceCurationDbRow[];
     const rows: FreestyleSourceRegistryRow[] = dbRows.map((r) => ({
@@ -3134,6 +3182,7 @@ export const freestyleCurationService = {
         retrievedAtValue: (submitted.retrievedAt ?? '').trim() || new Date().toISOString(),
         error: opts.error,
         fieldErrors: opts.fieldErrors ?? {},
+        outcome: opts.outcome ?? null,
       },
     };
   },
@@ -3146,7 +3195,7 @@ export const freestyleCurationService = {
   // (never silently defaulted, since it is provenance that may describe an earlier
   // retrieval). URL and notes are optional. The insert and its audit entry commit in
   // one transaction behind the persona guard; no other row is created or edited.
-  createSource(input: FreestyleSourceInput, actorMemberId: string): void {
+  createSource(input: FreestyleSourceInput, actorMemberId: string): CurationActionOutcome {
     assertActorMayCurateFreestyle(actorMemberId);
 
     const id = (input.id ?? '').trim();
@@ -3217,12 +3266,16 @@ export const freestyleCurationService = {
       }
       throw err;
     }
+    return { ending: 'advance', text: CURATION_SUCCESS.sourceCreated };
   },
 
   // The modifier registry: every modifier with its ADD and type, and the form
   // that creates one. A failed create re-renders with the submitted values.
   getModifierRegistryPage(
-    opts: { submitted?: FreestyleModifierInput; error?: string; fieldErrors?: Record<string, string> } = {},
+    opts: {
+      submitted?: FreestyleModifierInput; error?: string; fieldErrors?: Record<string, string>;
+      outcome?: OutcomeNoticeView | null;
+    } = {},
   ): PageViewModel<FreestyleModifierRegistryContent> {
     const rows = (freestyleTrickModifiers.listAll.all() as ModifierDbRow[]).map((r) => ({
       slug:      r.slug,
@@ -3254,6 +3307,7 @@ export const freestyleCurationService = {
         submitted,
         error: opts.error,
         fieldErrors: opts.fieldErrors ?? {},
+        outcome: opts.outcome ?? null,
       },
     };
   },
@@ -3307,7 +3361,7 @@ export const freestyleCurationService = {
   // modifier, trick or alias slug, nor be a word the notation renderer reads as
   // something else. The registry row, its save file and its audit entry land
   // together behind the persona guard.
-  createModifier(input: FreestyleModifierInput, actorMemberId: string): void {
+  createModifier(input: FreestyleModifierInput, actorMemberId: string): CurationActionOutcome {
     assertActorMayCurateFreestyle(actorMemberId);
     const slug = (input.slug ?? '').trim();
     if (!slug) throw new ValidationError('Modifier slug is required.');
@@ -3346,6 +3400,7 @@ export const freestyleCurationService = {
       if (isDuplicateKeyError(err)) throw new ValidationError(`A modifier "${slug}" already exists.`);
       throw err;
     }
+    return { ending: 'advance', text: CURATION_SUCCESS.modifierCreated };
   },
 
   // Edit one modifier. A change to its ADD is not saved until it comes back
@@ -3400,7 +3455,7 @@ export const freestyleCurationService = {
         });
       }),
     );
-    return { status: 'saved' };
+    return { status: 'saved', text: CURATION_SUCCESS.modifierSaved };
   },
 
   // The family roster: every family with its tier and parent, each linking to its
@@ -3743,7 +3798,7 @@ export const freestyleCurationService = {
 
   // Every glossary entry in A to Z order, each linking to its edit form, and the
   // link to add one.
-  getGlossaryListPage(): PageViewModel<FreestyleGlossaryListContent> {
+  getGlossaryListPage(opts: { outcome?: OutcomeNoticeView | null } = {}): PageViewModel<FreestyleGlossaryListContent> {
     const rows = sortedGlossary(glossaryTerms()).map((t) => ({
       slug:       t.slug,
       term:       t.term,
@@ -3765,7 +3820,9 @@ export const freestyleCurationService = {
           ],
         },
       },
-      content: { rows, hasRows: rows.length > 0, newHref: '/admin/freestyle/glossary/new' },
+      content: {
+        rows, hasRows: rows.length > 0, newHref: '/admin/freestyle/glossary/new', outcome: opts.outcome ?? null,
+      },
     };
   },
 
@@ -3937,7 +3994,7 @@ export const freestyleCurationService = {
   // Remove one glossary term. Its save file records the removal so a rebuild does
   // not bring it back from the staged content. Throws NotFoundError for an unknown
   // slug, including a second removal of the same term.
-  removeGlossaryTerm(slug: string, actorMemberId: string): void {
+  removeGlossaryTerm(slug: string, actorMemberId: string): CurationActionOutcome {
     const current = findGlossaryTerm(slug);
     if (!current) throw new NotFoundError(`No glossary term "${slug}"`);
     assertActorMayCurateFreestyle(actorMemberId);
@@ -3955,6 +4012,7 @@ export const freestyleCurationService = {
         });
       }),
     );
+    return { ending: 'advance', text: CURATION_SUCCESS.termRemoved };
   },
 
   // Every operator, each linking to its edit form, and the link to add one.
@@ -4356,6 +4414,8 @@ export interface FreestyleGlossaryListContent {
   rows:    FreestyleGlossaryListRow[];
   hasRows: boolean;
   newHref: string;
+  /** The result of the action that just returned here (a removal), or null. */
+  outcome: OutcomeNoticeView | null;
 }
 
 export interface FreestyleGlossaryTermFormContent {
@@ -4950,6 +5010,8 @@ export interface FreestyleModifierRegistryContent {
   error?: string;
   /** A refused field's message keyed by its name, shown beside its input. */
   fieldErrors: Record<string, string>;
+  /** The result of the action that just returned here (a create or save), or null. */
+  outcome: OutcomeNoticeView | null;
 }
 
 export interface FreestyleModifierEditContent {
@@ -4986,7 +5048,7 @@ export interface FreestyleModifierConfirmContent {
 }
 
 export type UpdateModifierResult =
-  | { status: 'saved' }
+  | { status: 'saved'; text: string }
   | { status: 'unchanged' }
   | { status: 'confirm'; page: PageViewModel<FreestyleModifierConfirmContent> };
 
