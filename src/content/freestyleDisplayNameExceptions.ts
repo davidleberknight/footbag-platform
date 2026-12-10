@@ -20,7 +20,7 @@
  * so a curator adding an exception there and forgetting this one is a failing
  * test rather than a save the pipeline will later refuse.
  *
- * Forever-rules:
+ * Rules that always hold:
  *   - The curated file is where a decision is made and where its reason lives.
  *     Reasons deliberately do not travel here; a reader wanting to know why an
  *     exception exists goes to the file that records it.

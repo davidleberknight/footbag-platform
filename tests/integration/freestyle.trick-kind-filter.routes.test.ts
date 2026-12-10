@@ -12,8 +12,8 @@
  * freestyle_tricks but are structurally primitives (set operators /
  * body modifiers), not compound tricks. Mixing them into the
  * difficulty ladder distorts the trick browse and breaks the
- * operator/trick semantic separation the glossary §6 /
- * SEMANTIC_COMPRESSION_DOCTRINE rests on. Surfaces are distinguished
+ * separation between operators and tricks that the dictionary rests on.
+ * Surfaces are distinguished
  * by the DB `category` field, not by kind: tricks that end in bag
  * contact (every stall, the Clipper Kick) stay in the ADD ladder.
  *

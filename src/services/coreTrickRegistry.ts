@@ -5,7 +5,7 @@
  * The 12 canonical core tricks per curator direction; the boundary that
  * gates atomic-vs-decomposable rendering decisions on /freestyle/tricks/:slug.
  *
- * Forever-rules:
+ * Rules that always hold:
  *   - A trick is irreducibly atomic ONLY if its slug is in this set.
  *   - Non-membership = decomposable. Missing structural data on a non-core
  *     trick is a curation gap, not proof of atomicity.

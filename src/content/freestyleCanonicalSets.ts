@@ -8,7 +8,7 @@
  * the freestyle_sets table, read through the set registry and edited in the set
  * editor.
  *
- * Forever-rules:
+ * Rules that always hold:
  *
  * - Surface mechanics (sole, cloud, head, etc.) are NOT sets.
  * - Component mechanics (ducking, diving, bare spinning/inspinning,

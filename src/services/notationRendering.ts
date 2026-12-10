@@ -9,7 +9,7 @@
 //     not in the DB (rotation, direction, delay/unusual surface, body
 //     component, footedness, multiplicity, suffix); DB-driven lookups
 //     for modifier slugs+types and core-family slugs+aliases.
-//   - Restraint principle (§0): only the four primary roles
+//   - Restraint principle: only the four primary roles
 //     (core_family, set, rotation, modifier) carry color saturation. Others
 //     render muted; unresolved is amber dashed (NOT red error styling).
 
@@ -89,7 +89,7 @@ export function isFixedNotationWord(word: string): boolean {
   ].some((set) => set.has(upper));
 }
 
-// ── Educational tooltip text (harmonized with operational renderer; ratified §5.4a) ─
+// ── Educational tooltip text (worded to match the execution-notation renderer's tooltips) ─
 
 const ROLE_LABELS: Record<NotationRole, string> = {
   core_family:      'Base trick family',
@@ -190,7 +190,7 @@ const WORD_TOKEN_LABELS: Record<string, string> = {
   OUT:  'Out (semantic), outward-arc indicator',
 
   // ── Multiplicity prefixes ─────────────────────────────────────────────
-  DOUBLE:    'Double, repetition prefix (per pt8: stabilized examples only)',
+  DOUBLE:    'Double, repetition prefix',
   TRIPLE:    'Triple, repetition prefix',
   QUADRUPLE: 'Quadruple, repetition prefix',
   QUINTUPLE: 'Quintuple, repetition prefix',

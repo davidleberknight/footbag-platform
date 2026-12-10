@@ -264,10 +264,10 @@ beforeAll(async () => {
     adds: '3',
     base_trick: 'mirage',
   });
-  // ── Seeds for CANONICAL-SURFACE-REALIGNMENT-1 S2 + S3 tests ──────────
-  // S2: canon-locked compound rows for ≡ chain readings (torque, blender,
-  //     drifter all in freestyleSymbolicEquivalences.ts after S2).
-  // S3: around-the-world + its 'atw' shorthand, held out of display as the
+  // ── Seeds for the equivalence-reading and alias-display tests ──────────
+  // Compound rows for ≡ chain readings (torque, blender, drifter, all in
+  //     freestyleSymbolicEquivalences.ts).
+  // around-the-world and its 'atw' shorthand, held out of display as the
   //     committed alias overrides hold it (a technical alias, search only).
   insertFreestyleTrick(db, { slug: 'torque',   canonical_name: 'torque',   adds: '4', notation: 'TORQUE'   });
   insertFreestyleTrick(db, { slug: 'blender',  canonical_name: 'blender',  adds: '4', notation: 'BLENDER'  });
@@ -1250,7 +1250,7 @@ describe('Formula accountability contracts', () => {
   //   1. Landing Core Tricks carry editorial atom readings (see portal test)
   //   2. Dictionary cleanup — spyro filtered, illusion alias suppressed, ATW atom-labeled
   //   3. ADD Analysis derivation lines
-  //   4. Paradox formula visibility — §3 + connective panel + ADD Analysis
+  //   4. Paradox formula visibility on the trick page, its connective panel and ADD Analysis
 
   it('dictionary surface does NOT include spyro (Formula Accountability retire)', async () => {
     // spyro's stored kind is modifier, so it is filtered out of every browse
@@ -1385,9 +1385,9 @@ describe('Freestyle landing — Featured strip', () => {
 });
 
 // ---------------------------------------------------------------------------
-// CANONICAL-SURFACE-REALIGNMENT-1 — S1 + S3 + S2
+// Equivalence readings and alias display on the dictionary
 
-describe('Freestyle dictionary — S1+S3: ≡ equivalence rendering on dict cards', () => {
+describe('Freestyle dictionary: ≡ equivalence rendering on dict cards', () => {
   // Defect caught: a chain reading leaks onto a browse row, beside the name a
   // reader is scanning for.
   it('no browse row carries a ≡ chain reading', async () => {
@@ -1412,7 +1412,7 @@ describe('Freestyle dictionary — S2: held chain readings (drifter)', () => {
   });
 });
 
-describe('Freestyle dictionary — S3: alias-governance allow-list filtering', () => {
+describe('Freestyle dictionary: alias-governance allow-list filtering', () => {
   it('filters out orthographic-only alias rows (legover ≡ leg-over hidden)', async () => {
     const res = await page('/freestyle/tricks?view=add');
     expect(res.text).not.toContain('leg over');

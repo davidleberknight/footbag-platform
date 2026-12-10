@@ -14,9 +14,6 @@ distinct from, and never a substitute for, the surfaces it sits beside:
 This file governs only which *form* the JOB label takes. It does not rule identity,
 ADD, or movement anatomy; those stay in `RED_RULINGS.md` and the doctrine queue.
 
-`JOB_NOTATION.md` supersedes the former `NOTATION_STYLE_GUIDE` §6.5 as the canonical
-authority for semantic JOB-label form.
-
 ## Form categories
 
 **Decomposition form** — the component operators and base written left to right,

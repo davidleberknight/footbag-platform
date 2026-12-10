@@ -336,7 +336,6 @@ describe('First-class rendering parity — tautological-chain suppression', () =
 });
 
 describe('First-class rendering parity — honest incomplete-state', () => {
-  // Bucket A backfill:
   // symposium-mirage and ripwalk carry an execution notation; only
   // paradox-mirage and atomic-butterfly are JOB-pending in this cohort.
   it.each([

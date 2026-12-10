@@ -5,7 +5,8 @@
  * 4 ADD = quantum(+1) + symposium-mirage(3). FB.org-confirmed JOB
  * from fborg-4add.txt. Promoted under the modern "Quantum" naming
  * per Red's retirement of the "toe-" prefix; the folk-name
- * "Backside Symposium Toe Blur" is wired as a pure S3 alias.
+ * "Backside Symposium Toe Blur" is wired as an alias shown on the trick
+ * page's "Also known as" line.
  *
  * Mirrors the toe-blur ≡ quantum-mirage / toe-blizzard ≡ quantum-illusion
  * pattern established in earlier slices.
@@ -64,7 +65,7 @@ describe('quantum-symposium-mirage detail page — first-class JOB + ADD', () =>
     }
   });
 
-  it('detail page surfaces "backside symposium toe blur" as folk-name alias in S3 "Also known as"', async () => {
+  it('detail page surfaces "backside symposium toe blur" as folk-name alias in its "Also known as" line', async () => {
     const res = await page('/freestyle/tricks/quantum_symposium_mirage');
     expect(res.text).toContain('Also known as');
     expect(res.text).toMatch(/backside symposium toe blur/i);

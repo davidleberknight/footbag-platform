@@ -182,7 +182,7 @@ describe('GET /freestyle/sets/:slug — set detail page', () => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────
-// S5 — Subtype-internal sibling navigation (prev/next strip)
+// Subtype-internal sibling navigation (prev/next strip)
 // ─────────────────────────────────────────────────────────────────────────
 //
 // True-core display order in the seeded sets:
@@ -191,7 +191,7 @@ describe('GET /freestyle/sets/:slug — set detail page', () => {
 // Middle (stepping): prev = fairy, next = quantum
 // Last (tapping): prev = slapping, no next
 
-describe('GET /freestyle/sets/:slug — S5 sibling navigation strip', () => {
+describe('GET /freestyle/sets/:slug — sibling navigation strip', () => {
   it('first-in-subtype (toe): renders next=clipper, no previous', async () => {
     const res = await page('/freestyle/sets/toe');
     expect(res.text).toContain('class="set-detail-sibling-nav"');

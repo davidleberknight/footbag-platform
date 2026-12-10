@@ -371,7 +371,7 @@ export function createApp(): express.Express {
         externalLink: externalLinkHelper,
         siteHref: siteHrefHelper,
         // Splits curator-authored prose on blank lines into paragraph
-        // strings. Used by trick-detail ontology partials (L2-L4) so
+        // strings. Used by the trick detail page's ontology partials so
         // multi-paragraph entries render as separate <p> blocks.
         splitParagraphs: (text: unknown) => {
           if (typeof text !== 'string') return [];

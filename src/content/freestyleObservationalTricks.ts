@@ -378,10 +378,8 @@ export const OBSERVATIONAL_TRICKS: readonly ObservationalTrick[] = [
     unresolvedBlockers: [],
   },
   // 'predator' is omitted: promoted to canonical via the
-  // doctrine-divergence pilot. IFPA-derived ADD 4 (atomic + dlo); the
-  // PB-source claim of 3 is documented as historical-divergence (strongest
-  // single-row evidence for Q7 hypothesis B: pt10 implicit paradox-atomic
-  // framing).
+  // doctrine-divergence pilot. IFPA-derived ADD 4 (atomic + dlo); PassBack's
+  // claim of 3 is documented as a historical divergence.
   // 'reactor' is omitted: now canonical in freestyle_tricks.
   // 'ripped-warrior' is omitted: now canonical in freestyle_tricks.
   {

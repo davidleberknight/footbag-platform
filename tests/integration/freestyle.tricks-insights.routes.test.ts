@@ -884,7 +884,7 @@ describe('GET /freestyle/tricks/:slug — notation display', () => {
   it('classifies ATW as core_family via alias resolution to around-the-world', async () => {
     const res = await page('/freestyle/tricks/around_the_world');
     // Alias 'atw' resolves to slug 'around-the-world'; tooltip carries the
-    // resolved canonical name per the §5.4a ratification.
+    // resolved canonical name.
     expect(res.text).toMatch(/<span class="notation-token notation-core-family" data-role="core_family" title="Base trick family: around_the_world">ATW<\/span>/);
   });
 

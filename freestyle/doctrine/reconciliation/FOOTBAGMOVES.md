@@ -306,7 +306,8 @@ differences, not scoring disputes, with a few substantive exceptions.
 - **FootbagMoves-only operators with no platform equivalent** (Fairy, Gyro, Blazing,
   Surging, Splicing, Surfing, and others). Most are open Red-question-class vocabulary.
   Several once on this list have since been resolved elsewhere (Furious and Railing
-  now carry structural weight 2; Terraging is +3 per Red pt6), which means the
+  now carry structural weight 2; Terraging is +3 by the rules expert's Terraging
+  ruling in `RED_RULINGS.md`), which means the
   operator inventory file, dated 2026-05-11, is itself stale for those three and
   should not be read as current status without cross-checking the doctrine file.
 

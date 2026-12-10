@@ -1917,7 +1917,7 @@ export interface FreestyleSetDetailContent {
   /** This set's section of the dictionary's By set view; null when the set has
    *  no section there. */
   setBrowseHref:        string | null;
-  /** S5 subtype-internal sibling navigation: previous/next set within
+  /** Subtype-internal sibling navigation: previous/next set within
    *  the same subtype, in set display order (the same order the
    *  encyclopedia card grid uses). Null on the first/last
    *  set within the subtype; the sibling-nav strip suppresses entirely
@@ -2220,7 +2220,7 @@ export interface FreestylePartnershipsContent {
 // ---------------------------------------------------------------------------
 
 // ── Set-modifier registry entry ───────────────────────────
-// One row in the glossary §10 "Set modifiers" grid. Renders as a compact
+// One row in a grid of set modifiers. Renders as a compact
 // registry tile: name + one-line meaning + optional decomposition + a
 // deeplink anchor for cross-reference. Source-agnostic at the view-model
 // layer: the service projects Tier-1 set operators (PIX / AT / Q / BL /
@@ -2235,14 +2235,14 @@ export interface FreestyleSetModifierEntry {
   href:            string | null;           // optional cross-link (e.g. /freestyle/sets#move-pixie)
 }
 
-// One row in the glossary §7 abbreviation tables. Plain shape: short
+// One row in an abbreviation table. Plain shape: short
 // form on the left, plain-language meaning on the right.
 export interface FreestyleGlossaryAbbreviationEntry {
   short:   string;                           // 'PDX', 'SS', 'DATW'
   meaning: string;                           // 'Paradox (dex relationship).'
 }
 
-// One §6 "Common Advanced Modifiers" feel card. Player-facing pedagogical
+// One modifier feel card. Player-facing pedagogical
 // view of a modifier: a short movement-first description ("feel"), a
 // structural intuition line, a canonical example, and an optional family
 // adjacency hint. Distinct from the Surface-B intermediate-operators
@@ -2271,8 +2271,8 @@ export interface ModifierFeelCardVM extends ModifierFeelCard {
 }
 
 // Curator-authored. 9 set-cluster cards, rendered top-to-bottom in the
-// order below. Doctrine-aware phrasing per SEMANTIC_COMPRESSION_DOCTRINE
-// §3 verb levels.
+// order below. Each card's phrasing follows the doctrine's wording for what
+// the set does to the trick it launches.
 const SET_MODIFIER_FEEL_CARDS: readonly ModifierFeelCard[] = [
   {
     slug:        'pixie',
@@ -6220,7 +6220,7 @@ export const freestyleService = {
     // Only `kind === 'trick'`
     // rows surface on the five trick-browse views. Modifiers, set operators,
     // catch surfaces, and pending-review rows are routed to their own homes
-    // (operator board, /freestyle/sets, glossary §2), by the row's trick_kind.
+    // (the operators page, /freestyle/sets, the glossary), by the row's trick_kind.
     const isTrickRow = (row: { trick_kind: string | null }): boolean =>
       trickKindOf(row) === 'trick';
 
@@ -7772,7 +7772,7 @@ export const freestyleService = {
         : null;
     const education = buildSetEducationContent(set.slug, allActiveRows);
 
-    // S5 sibling navigation: previous / next set within the same subtype,
+    // Sibling navigation: previous / next set within the same subtype,
     // in set display order (matches the encyclopedia card grid order). Null
     // on the first / last set within the subtype.
     const subtypeSiblings = canonicalSets().filter(s => s.subtype === set.subtype);
