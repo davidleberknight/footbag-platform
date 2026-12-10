@@ -181,7 +181,10 @@ if (( ! read_ok )); then
 fi
 
 # An empty body and the literal empty array both mean no certificate is logged.
-if [[ -z "${RAW//[[:space:]]/}" || "${RAW//[[:space:]]/}" == "[]" ]]; then
+# A pattern match, not a substitution that strips the spaces: bash takes minutes
+# to strip a long answer.
+NOTHING_LOGGED='^[[:space:]]*(\[[[:space:]]*\])?[[:space:]]*$'
+if [[ "$RAW" =~ $NOTHING_LOGGED ]]; then
   add_line "  No certificate is logged for any name under ${DOMAIN}."
   add_line ""
   add_line "  pass (nothing logged)"

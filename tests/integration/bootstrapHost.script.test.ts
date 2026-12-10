@@ -387,11 +387,8 @@ beforeEach(() => {
     '    grep -E "\\s(${want})$" "$STATE/snapshots" | { if [[ "$*" == *",state]"* ]]; then cat; else cut -f1,2; fi; }',
     '    exit 0 ;;',
     // The blueprint a new instance boots from: its version names the release
-    // with a trailing build number. Asked about any other blueprint than the
-    // one the tree declares, the listing holds nothing.
+    // with a trailing build number.
     '  "lightsail get-blueprints")',
-    '    [[ -e "$STATE/blueprints-fail" ]] && { echo "An error occurred (AccessDeniedException) when calling the GetBlueprints operation: stand-in refusal" >&2; exit 254; }',
-    '    [[ "$*" == *"--region us-east-1"* && "$*" == *"blueprintId==\'amazon_linux_2023\'"* ]] || exit 0',
     `    if [[ -e "$STATE/blueprint-version" ]]; then cat "$STATE/blueprint-version"; else echo ${AL_PIN}.0; fi; exit 0 ;;`,
     '  "lightsail create-instance-snapshot") date -u -d "-${FAKE_SNAP_CREATED_AGO:-0} seconds" +%Y-%m-%dT%H:%M:%S+00:00 > "$STATE/snapcreated"; exit 0 ;;',
     '  "lightsail get-instance-snapshot") printf "%s\\t%s\\n" "$(cat "$STATE/snapstate" 2>/dev/null || echo available)" "$(cat "$STATE/snapcreated" 2>/dev/null || date -u +%Y-%m-%dT%H:%M:%S+00:00)"; exit 0 ;;',
@@ -1568,92 +1565,14 @@ describe('bootstrap-host.sh --replace-instance', () => {
     expect(r.out).toContain(snap);
   });
 
-  it('goes ahead when the blueprint a new instance boots from is at or before the pin', () => {
-    // Defect caught: a replacement refused while the image it boots is at the
-    // pin, or one the bootstrap can step forward to it, so no host can ever be
-    // replaced; or the blueprint check never asked Lightsail at all.
-    for (const version of [`${AL_PIN}.0`, '2023.9.20260601.0']) {
-      writeFileSync(join(state, 'blueprint-version'), `${version}\n`);
-      rmSync(join(state, 'calls.log'), { force: true });
-      const r = runTty(['--target', 'staging', '--replace-instance'], 'APPLY\\n');
-      expect(r.status, `${version}: ${r.out}`).toBe(0);
-      const calls = lightsailCalls();
-      const asked = calls.findIndex((c) => c.startsWith('aws lightsail get-blueprints'));
-      expect(asked, version).toBeGreaterThanOrEqual(0);
-      expect(asked, version).toBeLessThan(calls.findIndex((c) => c.includes('create-instance-snapshot')));
-    }
-  });
-
-  it('refuses, with nothing changed, when the blueprint has moved past the pin, naming the bump', () => {
-    // Defect caught: an instance is snapshotted and destroyed, and its
-    // replacement boots a release past the pin that dnf cannot step back, so
-    // the bootstrap refuses the new host and the environment is left with no
-    // host it will accept.
-    for (const target of ['staging', 'production'] as const) {
-      writeHost(finishedHost(target));
-      writeFileSync(join(state, 'marker'), 'true\n');
-      writeFileSync(join(state, 'backup-age'), '60');
-      writeFileSync(join(state, 'blueprint-version'), '2023.12.20261120.0\n');
-      rmSync(join(state, 'calls.log'), { force: true });
-      const r = runTty(['--target', target, '--replace-instance'], 'APPLY\\n');
-      expect(r.status, `${target}: ${r.out}`).toBe(1);
-      expect(r.out, target).toMatch(new RegExp(`2023\\.12\\.20261120, past the pinned ${AL_PIN.replace(/[.]/g, '\\.')}`));
-      expect(r.out, target).toContain('bash scripts/bump-tool.sh AMAZON_LINUX_RELEASE 2023.12.20261120 --apply');
-      expect(lightsailCalls().some((c) => c.includes('create-instance-snapshot')), target).toBe(false);
-      expect(sessions().some((s) => s.args.includes('footbag-bootstrap-quiesce')), target).toBe(false);
-      expect(siblingCalls(), target).toHaveLength(0);
-    }
-  });
-
-  // Defect caught: a drill told the blueprint is fine when it is past the pin or
-  // unread, so it takes the host down before finding out; or the check itself
-  // asking for a word, or changing something.
-  it('answers the blueprint question on its own, changing nothing', () => {
-    const check = () => {
-      rmSync(join(state, 'calls.log'), { force: true });
-      const r = runTty(['--target', 'production', '--check-blueprint'], '');
-      expect(lightsailCalls().filter((c) => !c.startsWith('aws lightsail get-blueprints'))).toEqual([]);
-      expect(sessions()).toEqual([]);
-      expect(siblingCalls()).toEqual([]);
-      return r;
-    };
-    const ok = check();
-    expect(ok.status, ok.out).toBe(0);
-    expect(ok.out).toMatch(/not past the pinned/);
-
-    writeFileSync(join(state, 'blueprint-version'), '2023.12.20261120.0\n');
-    const past = check();
-    expect(past.status, past.out).toBe(1);
-    expect(past.out).toContain('bash scripts/bump-tool.sh AMAZON_LINUX_RELEASE 2023.12.20261120 --apply');
-
-    writeFileSync(join(state, 'blueprints-fail'), '');
-    const unread = check();
-    expect(unread.status, unread.out).toBe(1);
-    expect(unread.out).toMatch(/could not read the Lightsail blueprint/);
-
-    expect(runTty(['--target', 'production', '--check-blueprint', '--status'], '').status).toBe(2);
-  });
-
-  it('refuses, with nothing changed, when the blueprint cannot be read', () => {
-    // Defect caught: a failed or empty blueprint read taken as "nothing past
-    // the pin", so the replacement goes ahead on an image nobody checked.
-    const cases: Array<{ label: string; take: () => void; said: RegExp }> = [
-      { label: 'the read fails', take: () => writeFileSync(join(state, 'blueprints-fail'), ''), said: /AccessDeniedException/ },
-      { label: 'the blueprint is not listed', take: () => writeFileSync(join(state, 'blueprint-version'), ''), said: /amazon_linux_2023/ },
-      { label: 'the version is not a release', take: () => writeFileSync(join(state, 'blueprint-version'), 'latest\n'), said: /'latest'/ },
-    ];
-    for (const c of cases) {
-      rmSync(join(state, 'blueprints-fail'), { force: true });
-      rmSync(join(state, 'blueprint-version'), { force: true });
-      rmSync(join(state, 'calls.log'), { force: true });
-      c.take();
-      const r = runTty(['--target', 'staging', '--replace-instance'], 'APPLY\\n');
-      expect(r.status, `${c.label}: ${r.out}`).toBe(1);
-      expect(r.out, c.label).toMatch(/could not read the Lightsail blueprint/);
-      expect(r.out, c.label).toMatch(c.said);
-      expect(lightsailCalls().some((l) => l.includes('create-instance-snapshot')), c.label).toBe(false);
-      expect(siblingCalls(), c.label).toHaveLength(0);
-    }
+  it('goes ahead on an image past the pinned release, asking for no pin change', () => {
+    // Defect caught: the replacement refuses until the maintainer moves the
+    // pinned release to the one the provider's image has reached.
+    writeFileSync(join(state, 'blueprint-version'), '2099.1.20990101.0\n');
+    const r = runTty(['--target', 'staging', '--replace-instance'], 'APPLY\\n');
+    expect(r.status, r.out).toBe(0);
+    expect(lightsailCalls().some((c) => c.includes('create-instance-snapshot'))).toBe(true);
+    expect(r.out).not.toContain('bump-tool.sh');
   });
 
   it('takes no snapshot and replaces nothing without the typed word', () => {
@@ -2733,6 +2652,8 @@ describe('bootstrap-host remote halves, against stand-in host tools', () => {
       checkUpdate?: { rc: number; out: string };
       /** The host already has its disk swap file active. */
       swapActive?: boolean;
+      /** Packages the step back leaves off the pin, or a boot loader that keeps its old kernel. */
+      stepBack?: 'leaves-packages' | 'keeps-kernel' | 'fails';
       /** The system-release the repositories dnf resolves for the pin serve (default: the pin). */
       reposServe?: string;
     }
@@ -2741,12 +2662,27 @@ describe('bootstrap-host remote halves, against stand-in host tools', () => {
     let dnfConf: string;
     let swapFile: string;
     let fstabFile: string;
+    let srvDir: string;
+    let stepBackMark: string;
+    let bootDir: string;
 
     /** A host in the given state; the stand-ins answer the way the real tools do. */
     function provisionTools(h: HostTools): void {
       releaseFile = join(work, 'amazon-linux-release');
       sqliteTarget = join(work, 'usr-bin-sqlite3');
       dnfConf = join(work, 'dnf.conf');
+      srvDir = join(work, 'srv-footbag');
+      stepBackMark = join(work, 'step-back-mark');
+      bootDir = join(work, 'boot');
+      rmSync(srvDir, { recursive: true, force: true });
+      rmSync(stepBackMark, { force: true });
+      rmSync(bootDir, { recursive: true, force: true });
+      mkdirSync(bootDir);
+      writeFileSync(join(bootDir, 'vmlinuz-6.12.115-140.210.amzn2023.x86_64'), '');
+      tool('grubby', [
+        '[[ "$1" == --set-default ]] && { echo "$2" > "$LOG.boot-kernel"; exit 0; }',
+        h.stepBack === 'keeps-kernel' ? 'echo /boot/vmlinuz-newer' : 'cat "$LOG.boot-kernel"',
+      ]);
       writeFileSync(dnfConf, h.dnfConf ?? '[main]\ngpgcheck=1\ninstallonly_limit=3\n');
       writeFileSync(releaseFile, `Amazon Linux release ${h.release} (Amazon Linux)\n`);
       rmSync(sqliteTarget, { force: true });
@@ -2801,12 +2737,19 @@ describe('bootstrap-host remote halves, against stand-in host tools', () => {
         // filtering for argument: sqlite ... Nothing to do."). Only
         // --disableexcludes lifts it.
         `if [[ "$1" == remove ]]; then if grep -qE '^[[:space:]]*excludepkgs[[:space:]]*=.*sqlite' ${JSON.stringify(dnfConf)} && [[ "$*" != *--disableexcludes* ]]; then echo "All matches were filtered out by exclude filtering for argument: sqlite"; echo "No packages marked for removal."; echo "Nothing to do."; exit 0; fi; rm -f "$LOG.distro-sqlite"; exit 0; fi`,
-        '[[ "$1" =~ ^(upgrade|repoquery)$ && ! -e "$LOG.swap-on" ]] && { echo "Amazon Linux 2023 repository  76 MB/s |  90 MB  00:01"; exit 137; }',
+        '[[ "$1" =~ ^(upgrade|distro-sync|repoquery)$ && ! -e "$LOG.swap-on" ]] && { echo "Amazon Linux 2023 repository  76 MB/s |  90 MB  00:01"; exit 137; }',
         `[[ "$1" == repoquery && "$*" == *"--qf %{version}\\n system-release"* ]] && { echo ${serves}; exit 0; }`,
         // dnf upgrade only moves forward: a host already past the release the
         // repositories serve is left where it is ("Nothing to do"), as on staging.
         `cur="$(sed -n 's/^Amazon Linux release \\([0-9.]*\\).*/\\1/p' ${JSON.stringify(releaseFile)})"`,
         `[[ "$1" == upgrade && "$(printf '%s\\n%s\\n' "$cur" ${serves} | sort -V | tail -n 1)" == ${serves} ]] && echo "Amazon Linux release ${serves} (Amazon Linux)" > ${JSON.stringify(releaseFile)}`,
+        // distro-sync moves every package to the release named, down as well as
+        // up, and installs that release's kernel beside the newer one. Asked
+        // with --assumeno it exits 0 with nothing to do and 1 otherwise. As seen
+        // on the Amazon Linux 2023 image, 2026-12-10.
+        `[[ "$1" == distro-sync && "$*" == *--assumeno* ]] && exit ${h.stepBack === 'leaves-packages' ? 1 : 0}`,
+        h.stepBack === 'fails' ? '[[ "$1" == distro-sync ]] && exit 1' : ':',
+        `[[ "$1" == distro-sync ]] && { echo "Amazon Linux release ${serves} (Amazon Linux)" > ${JSON.stringify(releaseFile)}; touch ${JSON.stringify(join(bootDir, 'vmlinuz-6.12.103-127.188.amzn2023.x86_64'))}; }`,
         h.dnfSays ? `[[ "$1" == install ]] && echo ${JSON.stringify(h.dnfSays)}` : ':',
         h.checkUpdate
           ? `[[ "$1" == check-update ]] && { printf '%b' ${JSON.stringify(h.checkUpdate.out)}; exit ${h.checkUpdate.rc}; }`
@@ -2827,6 +2770,7 @@ describe('bootstrap-host remote halves, against stand-in host tools', () => {
         `COMPOSE_VERSION=${COMPOSE}`, 'COMPOSE_URL=https://example.test/compose', `COMPOSE_SHA256=${DIGEST}`,
         `AL_RELEASE_FILE=${releaseFile}`, `SQLITE_INSTALL_PATH=${sqliteTarget}`,
         'FOOTBAG_ENV=staging', `SWAPFILE_PATH=${swapFile}`, `FSTAB_FILE=${fstabFile}`,
+        `SRV_DIR=${srvDir}`, `STEP_BACK_MARK=${stepBackMark}`, `BOOT_DIR=${bootDir}`,
       ].join('\n') + '\n';
     }
 
@@ -2845,36 +2789,69 @@ describe('bootstrap-host remote halves, against stand-in host tools', () => {
       expect(readFileSync(fstabFile, 'utf-8')).toBe(`${swapFile} none swap sw 0 0\n`);
     });
 
-    it('refuses a staging host one release past its pin before the swap file or any package is touched', () => {
-      // Defect caught: a fresh staging instance whose image is one release past
-      // the pin is provisioned with a warning, so staging rehearses a release on
-      // an operating system production would refuse.
-      const newer = '2023.12.20261120';
-      provisionTools({ engine: 'none', release: newer, distroSqlite: true });
-      const r = runHalf(PROVISION_HALF, pins());
-      expect(r.status, r.out).toBe(1);
-      expect(r.out).not.toMatch(/---FOOTBAG-PROBLEM--- WARN/);
-      expect(problems(r.out)).toHaveLength(1);
-      expect(problems(r.out)[0]).toContain(`runs Amazon Linux ${newer}, newer than the pinned ${AL_PIN}`);
-      expect(problems(r.out)[0]).toContain('nothing was changed on the host');
-      expect(logged()).not.toMatch(/^(dnf|fallocate|mkswap) /m);
-      expect(existsSync(swapFile)).toBe(false);
+    it('brings a new host whose image is past the pin back to it, on either environment', () => {
+      // Defect caught: a server cannot be built until the maintainer moves the
+      // pin to whatever release the provider's image has reached; or one is
+      // built that production deploys then refuse, or that boots the newer
+      // release's kernel.
+      for (const env of ['staging', 'production']) {
+        rmSync(log, { force: true });
+        provisionTools({ engine: 'none', release: '2023.12.20261120', distroSqlite: true });
+        const r = runHalf(PROVISION_HALF, pins().replace('FOOTBAG_ENV=staging', `FOOTBAG_ENV=${env}`));
+        expect(r.status, `${env}: ${r.out}`).toBe(0);
+        expect(problems(r.out), env).toEqual([]);
+        expect(readFileSync(releaseFile, 'utf-8'), env).toBe(`Amazon Linux release ${AL_PIN} (Amazon Linux)\n`);
+        const ran = logged();
+        expect(ran, env).toContain(`dnf distro-sync -y --releasever=${AL_PIN}\n`);
+        expect(ran.indexOf('swapon'), env).toBeLessThan(ran.indexOf('dnf distro-sync'));
+        expect(ran.indexOf('dnf repoquery'), env).toBeLessThan(ran.indexOf('dnf distro-sync'));
+        expect(ran, env).not.toContain('dnf upgrade');
+        expect(readFileSync(`${log}.boot-kernel`, 'utf-8'), env).toBe(`${join(bootDir, 'vmlinuz-6.12.103-127.188.amzn2023.x86_64')}\n`);
+        expect(existsSync(stepBackMark), env).toBe(false);
+      }
     });
 
-    it('refuses a production host past its pin before the swap file or any package is touched', () => {
-      // Defect caught: a fresh production instance whose image is past the pin
-      // has its swap file made and a dnf upgrade run that cannot reach the pin,
-      // and is refused only afterwards, so the refusal reports a changed host
-      // for a step that could never have landed.
-      const newer = '2099.1.20990101';
-      provisionTools({ engine: 'none', release: newer, distroSqlite: true });
-      const r = runHalf(PROVISION_HALF, pins().replace('FOOTBAG_ENV=staging', 'FOOTBAG_ENV=production'));
-      expect(r.status).toBe(1);
+    it('never steps back a host already set up, and changes nothing on it', () => {
+      // Defect caught: a serving host's packages are downgraded under the site
+      // by a re-run of the bootstrap.
+      provisionTools({ engine: 'pinned', release: '2023.12.20261120', distroSqlite: true });
+      mkdirSync(srvDir);
+      const r = runHalf(PROVISION_HALF, pins());
+      expect(r.status, r.out).toBe(1);
       expect(problems(r.out)).toHaveLength(1);
       expect(problems(r.out)[0]).toContain('nothing was changed on the host');
       expect(logged()).not.toMatch(/^(dnf|fallocate|mkswap) /m);
-      expect(existsSync(swapFile)).toBe(false);
-      expect(readFileSync(releaseFile, 'utf-8')).toContain(newer);
+      expect(existsSync(stepBackMark)).toBe(false);
+    });
+
+    it('finishes a step back an earlier run left part way, even where the release already reads at the pin', () => {
+      // Defect caught: a run killed mid-transaction leaves packages past the
+      // pin under a release that reads right, and the next run calls it done.
+      provisionTools({ engine: 'none', release: '2023.12.20261120', distroSqlite: true, stepBack: 'fails' });
+      const first = runHalf(PROVISION_HALF, pins());
+      expect(first.status).toBe(1);
+      expect(problems(first.out).join('\n')).toContain('ran dnf distro-sync');
+      const mark = readFileSync(stepBackMark, 'utf-8');
+      expect(mark).toBe(`${join(bootDir, 'vmlinuz-6.12.115-140.210.amzn2023.x86_64')}\n`);
+
+      provisionTools({ engine: 'none', release: AL_PIN, distroSqlite: true });
+      writeFileSync(stepBackMark, mark);
+      rmSync(log, { force: true });
+      const again = runHalf(PROVISION_HALF, pins());
+      expect(again.status, again.out).toBe(0);
+      expect(logged()).toContain(`dnf distro-sync -y --releasever=${AL_PIN}\n`);
+      expect(existsSync(stepBackMark)).toBe(false);
+    });
+
+    it('refuses a step back that left packages or the boot kernel past the pin, keeping its record', () => {
+      // Defect caught: a half-stepped host is reported at its pin.
+      for (const stepBack of ['leaves-packages', 'keeps-kernel'] as const) {
+        provisionTools({ engine: 'none', release: '2023.12.20261120', distroSqlite: true, stepBack });
+        const r = runHalf(PROVISION_HALF, pins());
+        expect(r.status, `${stepBack}: ${r.out}`).toBe(1);
+        expect(problems(r.out), stepBack).toHaveLength(1);
+        expect(existsSync(stepBackMark), stepBack).toBe(true);
+      }
     });
 
     it('refuses before any package moves when the repositories for the pin would carry the host past it', () => {

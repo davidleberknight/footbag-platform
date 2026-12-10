@@ -159,12 +159,12 @@ send_install() {
 if ! cr_run_marked "unit install on ${SSH_ALIAS}" -- send_install \
      || (( ${#CR_ERRORS[@]} )); then
   echo "" >&2
-  echo "Unit install or first backup run failed on $SSH_ALIAS; the closing report below names every error." >&2
+  echo "Unit install, first backup run or first restore test failed on $SSH_ALIAS; the closing report below names every error." >&2
   echo "Common causes:" >&2
   echo "  - the credential file's first line is not the host sudo password" >&2
   echo "  - BACKUP_S3_BUCKET unset in /srv/footbag/env (backup-db.sh refuses to run)" >&2
   echo "  - sqlite3 or aws CLI missing on the host" >&2
-  echo "  - /srv/footbag/scripts/backup-db.sh absent (no deploy has shipped it yet)" >&2
+  echo "  - /srv/footbag/scripts/backup-db.sh or restore-test.sh absent (no deploy has shipped it yet)" >&2
   cr_unproved "footbag-backup.timer active on ${TARGET} with a first snapshot uploaded"
   cr_finish
 fi

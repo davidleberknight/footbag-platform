@@ -21,7 +21,7 @@ import { spawnSync } from 'node:child_process';
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
 import { connectingAs, SHARED_ACCOUNT, NAMED_ACCOUNT } from '../fixtures/sshConfigStub';
 import { createScratchDir, removeScratch } from '../fixtures/scratchDir';
-import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdirSync, existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
 const SCRIPT = join(process.cwd(), 'scripts/install-backup-timer.sh');
@@ -180,7 +180,9 @@ describe('install-backup-timer.sh — the host half\'s problems reach the closin
   });
   afterEach(() => removeScratch(work));
 
-  function runInstall(opts: { startFails: boolean; journal: string[]; restoreTestFails?: boolean }) {
+  // restoreTestExit: the status the restore test's own process ended with, which
+  // systemctl show reports; absent, the test passes.
+  function runInstall(opts: { startFails: boolean; journal: string[]; restoreTestExit?: string }) {
     const bin = join(work, 'bin');
     mkdirSync(bin);
     const passSeen = join(work, 'pass-seen');
@@ -191,8 +193,11 @@ describe('install-backup-timer.sh — the host half\'s problems reach the closin
     exec('install', ['exit 0']);
     exec('systemctl', [
       `echo "systemctl $*" >> ${JSON.stringify(join(work, 'systemctl.log'))}`,
-      ...(opts.restoreTestFails
-        ? ['[[ "$*" == "start footbag-restore-test.service" ]] && { echo "Job for footbag-restore-test.service failed because the control process exited with error code." >&2; exit 1; }']
+      ...(opts.restoreTestExit !== undefined
+        ? [
+            '[[ "$*" == "start footbag-restore-test.service" ]] && { echo "Job for footbag-restore-test.service failed because the control process exited with error code." >&2; exit 1; }',
+            `[[ "$*" == "show --property=ExecMainStatus --value footbag-restore-test.service" ]] && { echo ${JSON.stringify(opts.restoreTestExit)}; exit 0; }`,
+          ]
         : []),
       'case "$1" in',
       opts.startFails
@@ -292,8 +297,22 @@ describe('install-backup-timer.sh — the host half\'s problems reach the closin
   // Defect caught: a host whose backups have not reached the DR bucket yet
   // cannot finish its install, or a first test that failed passes in silence.
   it('warns, without failing the install, when the first restore test does not pass', () => {
-    const r = runInstall({ startFails: false, journal: okJournal, restoreTestFails: true });
+    const r = runInstall({ startFails: false, journal: okJournal, restoreTestExit: '1' });
     expect(r.status, r.stderr).toBe(0);
     expect(r.report).toMatch(/Warnings \(1\):[\s\S]*the first restore test did not pass \(Job for footbag-restore-test\.service failed/);
+  });
+
+  // Defect caught: a host the deploy never sent the restore test to reads as an
+  // installed one, and every weekly test then fails without running. The shell
+  // answers 127 for a script that is not there; systemd, its own codes from 200
+  // up for a unit it could not start, and 0 where nothing ran at all.
+  it('fails the install when the restore test could not run', () => {
+    for (const status of ['127', '200', '0', '']) {
+      rmSync(join(work, 'bin'), { recursive: true, force: true });
+      const r = runInstall({ startFails: false, journal: okJournal, restoreTestExit: status });
+      expect(r.status, `status '${status}': ${r.stderr}`).toBe(1);
+      expect(r.report, `status '${status}'`).toMatch(/Errors \(\d+\):[\s\S]*the first restore test could not run/);
+      expect(r.stdout, `status '${status}'`).not.toMatch(/installed and active/);
+    }
   });
 });

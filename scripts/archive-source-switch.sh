@@ -2,11 +2,11 @@
 # archive-source-switch.sh
 #
 # Moves the Legacy Archive's source of truth from the crawl to the archive
-# bucket, once, at go-live.
+# bucket, once, days before go-live.
 #
 # Before go-live the workstation crawl is the archive's source and
 # scripts/publish-archive.sh publishes it with a sync that deletes whatever the
-# crawl lacks. From the cutover the archive bucket is the source of truth,
+# crawl lacks. From this switch the archive bucket is the source of truth,
 # changed only by scripts/archive-edit.sh, and a publish would overwrite and
 # delete those edits. The SSM parameter /footbag/<env>/archive-source records
 # which phase an environment is in: Terraform declares it with the archive

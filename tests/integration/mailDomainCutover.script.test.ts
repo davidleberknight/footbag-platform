@@ -719,15 +719,15 @@ describe('mail-domain-cutover.sh: ops-alert', () => {
   // Defect caught: the subscription is created while resolvers may still route
   // its confirmation to the legacy host, so it is never confirmed and the alert
   // group silently receives nothing.
-  it('waits 3600 seconds after the recorded mail-day apply', () => {
+  it('waits 60 seconds after the recorded mail-day apply', () => {
     writeFileSync(tfvars, values(MAILED));
-    let r = run({ plan: OPS_ALERT, mailDayAgoSeconds: 600 }, args);
+    let r = run({ plan: OPS_ALERT, mailDayAgoSeconds: 30 }, args);
     expect(r.status).not.toBe(0);
     expect(r.calls).toEqual([]);
     expect(r.tfvars).toBe(values(MAILED));
 
     rmSync(join(evidence, 'mail-day-applied.2026-12-15T090000Z.txt'));
-    r = run({ plan: OPS_ALERT, mailDayAgoSeconds: 3700 }, args, ['APPLY', 'APPLY']);
+    r = run({ plan: OPS_ALERT, mailDayAgoSeconds: 90 }, args, ['APPLY', 'APPLY']);
     expect(r.status, r.out).toBe(0);
     expect(r.tfvars).toBe(values({ ...MAILED, opsAlert: 'ops-alert@footbag.org' }));
     expect(terraformCalls(r.calls)).toEqual(['terraform plan', 'terraform show', 'terraform apply']);

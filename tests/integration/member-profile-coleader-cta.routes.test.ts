@@ -5,7 +5,8 @@
  *     no-co-leader prompt;
  *   - an eligible member of an already-led club sees the plain volunteer link;
  *   - a member who already co-leads the club sees the step-down action and no
- *     volunteer link.
+ *     volunteer link;
+ *   - a member with no club is suggested none.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from '../fixtures/supertestWithOrigin';
@@ -85,5 +86,26 @@ describe('My Clubs volunteer-to-co-lead affordance', () => {
     expect(res.status).toBe(200);
     expect(res.text).toContain('Step Down as Co-leader');
     expect(res.text).not.toContain('Volunteer to co-lead');
+  });
+});
+
+describe('My Clubs for a member with no club', () => {
+  it('offers the club directory and suggests no club', async () => {
+    // Defect caught: a member's own profile lists clubs they never asked about,
+    // picked only because they are somewhere in the member's country.
+    _n += 1;
+    const id = `clubless-${_n}`;
+    const slug = `clubless_${_n}`;
+    createMemberAtTier(db, { id, slug, tier: 'tier1', memberOverrides: { country: 'New Zealand' } });
+    completeOnboarding(db, id);
+    const clubId = insertClub(db, { name: 'Kiwi Footbag', country: 'New Zealand', publiclyVisible: true });
+    const { tag } = db.prepare(
+      'SELECT t.tag_normalized AS tag FROM clubs c JOIN tags t ON t.id = c.hashtag_tag_id WHERE c.id = ?',
+    ).get(clubId) as { tag: string };
+
+    const res = await request(createApp()).get(`/members/${slug}`).set('Cookie', cookieFor(id));
+    expect(res.status).toBe(200);
+    expect(res.text).toContain('my-clubs-ctas');
+    expect(res.text).not.toContain(`/clubs/${tag.slice(1)}`);
   });
 });

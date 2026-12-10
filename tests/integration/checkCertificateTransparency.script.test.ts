@@ -131,6 +131,29 @@ describe('judging a logged certificate by its validity window', () => {
     expect(r.stdout).toMatch(/outside it:\s+0/);
   });
 
+  it('judges a long log without stalling on its size', () => {
+    // Defect caught: work on the answer whose cost grows with the square of its
+    // text leaves the operator waiting minutes on a check that looks hung. The
+    // rows are the captured one repeated, so each is a real row's size; how many
+    // the log holds is not known here, so the count is simply large: 4,000 rows,
+    // over a megabyte, every certificate a domain renewing several names could
+    // log across many years. The spawn guard kills a stalled run.
+    const rows = Array.from({ length: 4000 }, (_, id) => ({ ...CAPTURED_EXPIRED_ROW, id }));
+    const r = run(['--domain', 'footbag.org'], writeReader(JSON.stringify(rows, null, 1)));
+    expect(r.status, String(r.stderr)).toBe(0);
+    expect(r.stdout).toMatch(/HISTORICAL\s+rimu2\.footbag\.org/);
+  });
+
+  it('reads an empty log as nothing logged, however it is spaced', () => {
+    // Defect caught: an answer holding no certificate reaches the parser as an
+    // unreadable one, or one that holds a certificate passes as holding none.
+    for (const body of ['', '[]', ' [ ] ', '\n[\n]\n']) {
+      const r = run(['--domain', 'footbag.org'], writeReader(body));
+      expect(r.status, JSON.stringify(body)).toBe(0);
+      expect(r.stdout, JSON.stringify(body)).toContain('pass (nothing logged)');
+    }
+  });
+
   it('fails on a certificate outside the served set that is still valid', () => {
     const body = JSON.stringify([
       CAPTURED_EXPIRED_ROW,

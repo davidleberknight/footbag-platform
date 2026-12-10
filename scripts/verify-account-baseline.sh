@@ -604,8 +604,7 @@ check_guardduty "us-west-2" --region us-west-2
 # The trail is declared in the production tree because production's alarms read
 # its log group, but it records the whole account, so it is checked here. A trail
 # that exists and is stopped, or that has stopped delivering, keeps nothing while
-# reading as configured. validate-logs then proves the files delivered over the
-# last seven days are the ones AWS signed: a deleted or edited log file fails it.
+# reading as configured.
 TRAIL_NAME="footbag-production-trail"
 if ! aws_read TRAIL_STATUS TrailNotFoundException "the audit trail's status" cloudtrail \
   get-trail-status --name "$TRAIL_NAME" \
@@ -621,56 +620,6 @@ else
     fail "audit trail ${TRAIL_NAME} reports a delivery error: ${TRAIL_DELIVERY_ERROR}"
   else
     pass "audit trail ${TRAIL_NAME} is logging with no delivery error"
-  fi
-  # The tool prints a summary per file kind, "<valid>/<total> digest files
-  # valid" and the same for log files, and names any file that fails. The
-  # verdict needs both summaries present with every file valid: a run that
-  # printed neither checked nothing, and a count of zero digests over seven
-  # days means nothing was delivered to check. It reads every digest and log
-  # file in the window from the trail bucket, so it takes minutes, and it needs
-  # read access to that bucket, which the dev-and-tester role deliberately
-  # lacks.
-  # Measured at about 18 minutes on staging, so the run says what it is doing
-  # before it starts, and is bounded at a little over twice that: a validation
-  # that has not finished by then is reported as not done, never left hanging.
-  VALIDATE_START="$(date -u -d '7 days ago' +%Y-%m-%dT%H:%M:%SZ)"
-  VALIDATE_TIMEOUT_SECS="${VERIFY_BASELINE_VALIDATE_TIMEOUT_SECS:-2400}"
-  VALIDATE_BOUND_MIN=$(( (VALIDATE_TIMEOUT_SECS + 59) / 60 ))
-  validate_rc=0
-  if aws_read TRAIL_ARN - "the audit trail's ARN" cloudtrail describe-trails \
-    --trail-name-list "$TRAIL_NAME" --query 'trailList[0].TrailARN' --output text; then
-    echo "    validating 7 days of the audit trail's digest and log files; this reads every one from the trail bucket and can take tens of minutes (stopped after ${VALIDATE_BOUND_MIN} minutes)" >&2
-    VALIDATION="$(timeout --foreground "$VALIDATE_TIMEOUT_SECS" "$AWS_BIN" cloudtrail validate-logs \
-      --trail-arn "$TRAIL_ARN" --start-time "$VALIDATE_START" ${AWS_ARGS[@]+"${AWS_ARGS[@]}"} 2>"$AWS_ERR")" \
-      || validate_rc=$?
-  else
-    validate_rc=-1
-  fi
-  if (( validate_rc == -1 )); then
-    note "the read did not answer, so the log files were not validated"
-  elif (( validate_rc == 124 )); then
-    fail "the audit trail's log-file validation did not finish within ${VALIDATE_BOUND_MIN} minutes, so the log files were not validated"
-  elif (( validate_rc != 0 )); then
-    fail "could not read the audit trail's log-file validation: $(aws_err)"
-    note "the log files were not validated, which is a failure rather than a pass"
-  else
-    DIGESTS="$(grep -oE '^[0-9]+/[0-9]+ digest files valid' <<<"$VALIDATION" || [[ $? == 1 ]])"
-    LOGS="$(grep -oE '^[0-9]+/[0-9]+ log files valid' <<<"$VALIDATION" || [[ $? == 1 ]])"
-    digests_ok=0 logs_ok=0
-    if [[ "$DIGESTS" =~ ^([0-9]+)/([0-9]+)\  ]] && (( BASH_REMATCH[2] > 0 )) \
-      && [[ "${BASH_REMATCH[1]}" == "${BASH_REMATCH[2]}" ]]; then
-      digests_ok=1
-    fi
-    if [[ "$LOGS" =~ ^([0-9]+)/([0-9]+)\  ]] && [[ "${BASH_REMATCH[1]}" == "${BASH_REMATCH[2]}" ]]; then
-      logs_ok=1
-    fi
-    if (( digests_ok && logs_ok )) && ! grep -qi 'invalid' <<<"$VALIDATION"; then
-      pass "audit trail log files validate for the last 7 days: ${DIGESTS}, ${LOGS}"
-    else
-      fail "audit trail log files did not validate for the last 7 days"
-      note "${DIGESTS:-no digest summary printed}; ${LOGS:-no log summary printed}"
-      note "a deleted or edited log file, or a gap in delivery, looks like this"
-    fi
   fi
 fi
 

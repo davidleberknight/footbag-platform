@@ -29,13 +29,14 @@ import BetterSqlite3 from 'better-sqlite3';
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
 import { createTestDb } from '../fixtures/testDb';
 import {
-  insertAuditEntry, insertEvent, insertFreestyleTrick, insertHistoricalPerson, insertLegacyMember, insertMediaSource,
+  insertAuditEntry, insertDiscipline, insertEvent, insertFreestyleTrick, insertHistoricalPerson, insertLegacyMember, insertMediaSource,
   insertMember, insertMemberTierGrant, insertOnboardingTask, insertPayment, insertPaymentStatusTransition,
   insertReconciliationIssue, insertRecurringDonationSubscription, insertRecurringDonationTransition,
   insertRegistration, insertSchemaMigration, insertSesEvent, insertStripeWebhookFailure, insertSystemAlarmEvent,
-  insertSystemConfig, insertSystemJobRun, insertWorkQueueItem, setOnboardingHeldAnswer, insertOutboxEmail,
+  insertResultEntry, insertResultParticipant, insertResultsUpload, insertSystemConfig, insertSystemJobRun, insertWorkQueueItem, setOnboardingHeldAnswer, insertOutboxEmail,
 } from '../fixtures/factories';
 import { isoDaysAgo, isoHoursAgo } from '../fixtures/clock';
+import { WORK_QUEUE_TOPIC_KEYS } from '../../src/services/workQueueTaskTypes';
 
 const SCRIPT = join(process.cwd(), 'scripts/internal/host-diagnostics-remote.sh');
 const LIVE_INSTALL = '/srv/footbag';
@@ -1155,6 +1156,82 @@ describe('the sitting reads: onboarding, sign-in-capable accounts, reconciliatio
     });
   });
 
+  describe('topic-routes: every area digest turned on', () => {
+    const TOPICS = ['finance', 'membership', 'platform', 'sanctioning', 'freestyle', 'moderation'];
+    const on = (db: BetterSqlite3.Database, topics: string[], value = '1') => {
+      for (const t of topics) insertSystemConfig(db, { config_key: `work_queue_topic_route_${t}`, value_json: value });
+    };
+    // Defect caught: the launch pass recording the area digests on while one
+    // area's owners are mailed nothing.
+    it('passes with all six at 1', () => {
+      seed((db) => on(db, TOPICS));
+      const r = run('topic-routes', []);
+      expect(r.status, r.stdout + r.stderr).toBe(0);
+    });
+    it('fails when none is set, naming each area', () => {
+      const r = run('topic-routes', []);
+      expect(r.status).toBe(3);
+      for (const t of TOPICS) expect(r.stdout).toContain(`ROUTE ${t} off`);
+    });
+    it('fails when one is 0, and when one is unset', () => {
+      seed((db) => { on(db, TOPICS.slice(1)); on(db, ['finance'], '0'); });
+      expect(run('topic-routes', []).status).toBe(3);
+      freshDb();
+      seed((db) => on(db, TOPICS.slice(1)));
+      expect(run('topic-routes', []).status).toBe(3);
+    });
+    // Defect caught: a seventh area added to the site that this never reads.
+    it('reads the areas the site routes, and no other', () => {
+      const r = run('topic-routes', []);
+      expect([...r.stdout.matchAll(/^ROUTE (\S+) /gm)].map((m) => m[1]).sort()).toEqual([...WORK_QUEUE_TOPIC_KEYS].sort());
+    });
+  });
+
+  describe('claimable-player: a record the data-rights proof may claim and delete', () => {
+    /** A past player with one old account and one event result; `o` overrides. */
+    function player(db: BetterSqlite3.Database, id: string, o: {
+      legacy?: Parameters<typeof insertLegacyMember>[1]; person?: Parameters<typeof insertHistoricalPerson>[1]; result?: boolean;
+    } = {}) {
+      insertLegacyMember(db, { legacy_member_id: id, real_name: 'Casey Kicker', ...o.legacy });
+      const person = insertHistoricalPerson(db, { legacy_member_id: id, person_name: 'Casey Kicker', ...o.person });
+      if (o.result === false) return;
+      const admin = insertMember(db, {});
+      const event = insertEvent(db, { status: 'completed' });
+      const entry = insertResultEntry(db, event, insertResultsUpload(db, event, admin), insertDiscipline(db, event));
+      insertResultParticipant(db, entry, 'Casey Kicker', { historical_person_id: person });
+    }
+    it('names an unclaimed past player with a result, alone on its line', () => {
+      seed((db) => player(db, '777'));
+      const r = run('claimable-player', []);
+      expect(r.status, r.stdout + r.stderr).toBe(0);
+      expect(r.stdout).toMatch(/^CLAIMABLE 777$/m);
+      expect(r.stdout).not.toContain('Casey');
+    });
+    // Defect caught: the proof claiming, then deleting, an account a person
+    // holds, or one the deletion rules treat differently from an ordinary
+    // member's, or one with no event result to read afterwards.
+    it.each<[string, (db: BetterSqlite3.Database) => void]>([
+      ['already claimed', (db) => { const m = insertMember(db, {}); player(db, '777', { legacy: { claimed_by_member_id: m, claimed_at: isoHoursAgo(1) } }); }],
+      ['in the Hall of Fame', (db) => player(db, '777', { person: { hof_member: 1 } })],
+      ['a Big Add Posse member', (db) => player(db, '777', { person: { bap_member: 1 } })],
+      ['a Hall of Fame old account', (db) => player(db, '777', { legacy: { is_hof: 1 } })],
+      ['a Big Add Posse old account', (db) => player(db, '777', { legacy: { is_bap: 1 } })],
+      ['deceased', (db) => player(db, '777', { person: { is_deceased: 1 } })],
+      ['without a result', (db) => player(db, '777', { result: false })],
+      ['with a name nobody can register under', (db) => player(db, '777', { legacy: { real_name: 'Casey' } })],
+      ['with a number in the name', (db) => player(db, '777', { legacy: { real_name: 'Casey Kicker 2' } })],
+      ['whose person a member already holds', (db) => {
+        player(db, '777', { person: { person_id: 'person-held' } });
+        insertMember(db, { historical_person_id: 'person-held' });
+      }],
+    ])('passes over one %s', (_label, put) => {
+      seed(put);
+      const r = run('claimable-player', []);
+      expect(r.status, r.stdout + r.stderr).toBe(3);
+      expect(r.stdout).not.toMatch(/^CLAIMABLE /m);
+    });
+  });
+
   describe('reconciliation-issues: nothing raised by the test flows, nothing left outstanding', () => {
     // Defect caught: p22b passes while reconciliation flagged the test flows.
     it('passes when the only issue was raised before the time and is resolved', () => {
@@ -2084,6 +2161,11 @@ describe('the incident reads: logs, journal, clock and disk', () => {
     expect(ok.calls).toContain('journalctl --no-pager --output=short-iso -u footbag-backup.service -n 100');
     expect(ok.stdout).not.toContain(TOKEN);
     expect(ok.stdout).toContain('/verify/[redacted]');
+    // Defect caught: the backup install's report sends the operator to the
+    // restore test's journal, which this read then refuses to show.
+    const restoreTest = runWith('journal', ['footbag-restore-test.service'], { journalctl: journal });
+    expect(restoreTest.status, restoreTest.stderr).toBe(0);
+    expect(restoreTest.calls).toContain('-u footbag-restore-test.service -n 100');
     for (const unit of ['sshd.service', '', 'footbag-backup']) {
       const r = runWith('journal', unit ? [unit] : [], { journalctl: journal });
       expect(r.status, `unit '${unit}' was not refused`).toBe(2);

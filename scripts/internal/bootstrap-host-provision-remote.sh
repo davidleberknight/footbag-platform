@@ -40,11 +40,14 @@
 #
 # What it refuses: a pin still holding its placeholder, a digest that does not
 # match, a machine that is not x86_64, since the pinned binary is built for
-# that and nothing else, and a release step that would not land on the pin:
-# a host already past the pin, on any environment, refused before anything
-# changes, and
-# repositories that would carry the upgrade to any other release, refused
-# before any package moves.
+# that and nothing else, a host already set up that runs a release past the pin,
+# refused before anything changes, and repositories that would carry a release
+# step to any other release than the pin, refused before any package moves.
+#
+# A new instance boots whatever release its provider's image has reached, so one
+# past the pin is brought back to it with `dnf distro-sync`, and the pin never
+# has to move for a server to be built. Only a new one: a host already set up
+# goes back by the snapshot taken before its last step.
 #
 # A refusal says what this run had already changed on the host before it, or
 # that it had changed nothing, so the operator is never told a host is as it
@@ -62,7 +65,9 @@
 #                 /etc/amazon-linux-release), SQLITE_INSTALL_PATH the
 #                 binary's path (default /usr/bin/sqlite3) and DNF_CONF the
 #                 package manager's configuration (default /etc/dnf/dnf.conf);
-#                 only the suite sets any of them.
+#                 SRV_DIR, STEP_BACK_MARK and BOOT_DIR name the layout
+#                 directory, the unfinished step-back's record and the kernels'
+#                 directory. Only the suite sets any of them.
 #   for dbdir:    APP_UID (the containers' numeric account)
 
 set -euo pipefail
@@ -104,7 +109,13 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 
-SRV="/srv/footbag"
+SRV="${SRV_DIR:-/srv/footbag}"
+# Written before a new host is stepped back and removed once the step is proved,
+# so a run stopped part way is finished by the next one: the release can already
+# read at the pin while packages are still past it. Holds the kernels the host
+# had before the step.
+STEP_BACK_MARK="${STEP_BACK_MARK:-/var/lib/footbag-release-step-back}"
+BOOT_DIR="${BOOT_DIR:-/boot}"
 ENV_FILE="${SRV}/env"
 DB_DIR="${SRV}/db"
 PLUGIN_DIR="/usr/local/lib/docker/cli-plugins"
@@ -142,6 +153,46 @@ ensure_swapfile() {
   grep -q "^${swapfile} " "$fstab" || echo "${swapfile} none swap sw 0 0" >> "$fstab"
 }
 
+host_kernels() {
+  find "$BOOT_DIR" -maxdepth 1 -name 'vmlinuz-*' ! -name 'vmlinuz-0-rescue-*' | LC_ALL=C sort
+}
+
+# Brings a new host past the pin back to it, proved three ways: the release
+# reads at the pin, dnf finds no package left to change in either direction, and
+# the kernel the pinned release installed is the one the next boot takes. dnf
+# keeps the newer kernel beside it, since a running kernel is not removed.
+step_back_to_pin() {
+  local rel kernel got
+  # Recorded before the transaction: a failure part way has still changed
+  # packages, and the refusal must not say otherwise.
+  CHANGED+=("ran dnf distro-sync to Amazon Linux ${AMAZON_LINUX_RELEASE}")
+  if [[ ! -e "$STEP_BACK_MARK" ]]; then
+    conf_tmp="$(mktemp)"
+    host_kernels > "$conf_tmp" || refuse "the kernels under ${BOOT_DIR} could not be listed"
+    install -m 600 "$conf_tmp" "$STEP_BACK_MARK"
+    rm -f "$conf_tmp"
+  fi
+  crr_run --errors "$DNF_ERRORS" --warnings "$DNF_WARNINGS" "dnf distro-sync" -- \
+    dnf distro-sync -y --releasever="$AMAZON_LINUX_RELEASE" || refuse "stepping the release back failed"
+  rel="$(release_now)"
+  [[ "$rel" == "$AMAZON_LINUX_RELEASE" ]] \
+    || refuse "after the step back the host reports Amazon Linux ${rel:-unknown}, not ${AMAZON_LINUX_RELEASE}"
+  # With nothing to change this exits 0; with anything to change, or an error, 1.
+  dnf distro-sync -q --assumeno --releasever="$AMAZON_LINUX_RELEASE" >/dev/null 2>&1 \
+    || refuse "after the step back dnf does not report every package at ${AMAZON_LINUX_RELEASE}"
+  kernel="$(host_kernels | LC_ALL=C comm -13 "$STEP_BACK_MARK" - | sort -V | tail -n 1)"
+  if [[ -n "$kernel" ]]; then
+    crr_run "set the boot kernel" -- grubby --set-default "$kernel" \
+      || refuse "the pinned release's kernel ${kernel} could not be set to boot"
+    got="$(grubby --default-kernel)" || got=""
+    [[ "$got" == "$kernel" ]] \
+      || refuse "the next boot takes the kernel ${got:-unknown}, not the pinned release's ${kernel}"
+    echo "    the next boot takes ${kernel}"
+  fi
+  rm -f "$STEP_BACK_MARK"
+  echo "    Amazon Linux ${AMAZON_LINUX_RELEASE} verified"
+}
+
 case "$MODE" in
   preview)
     [[ -n "${AMAZON_LINUX_RELEASE:-}" ]] || refuse "remote half requires AMAZON_LINUX_RELEASE"
@@ -173,30 +224,36 @@ case "$MODE" in
     # every package below, docker included, comes from that one release. Stepping
     # forward is the same command step-amazon-linux.sh runs later.
     #
-    # The release is judged before anything on the host changes. A fresh
-    # instance boots whatever release its provider's image has reached, which
-    # can be past the pin, and `dnf upgrade --releasever` only moves a host
-    # forward: it leaves a newer one where it is. A host past its pin is
-    # refused on every environment, staging as production, before the swap
-    # file or any package is touched.
+    # The release is judged before anything on the host changes. A host with no
+    # layout yet is new, and is brought to the pin in either direction.
     rel="$(release_now)"
     newest="$(printf '%s\n%s\n' "$AMAZON_LINUX_RELEASE" "${rel:-0}" | sort -V | tail -n 1)"
-    step_release=0
-    if [[ "$rel" == "$AMAZON_LINUX_RELEASE" ]]; then
+    step_release=""
+    if [[ -e "$STEP_BACK_MARK" ]]; then
+      step_release=back
+    elif [[ "$rel" == "$AMAZON_LINUX_RELEASE" ]]; then
       echo "    Amazon Linux already at the pinned release ${AMAZON_LINUX_RELEASE}"
     elif [[ -n "$rel" && "$newest" == "$rel" ]]; then
-      refuse "the host runs Amazon Linux ${rel}, newer than the pinned ${AMAZON_LINUX_RELEASE}; dnf upgrade does not step a release back, so the host cannot be brought to the pin"
+      [[ ! -e "$SRV" ]] \
+        || refuse "the host runs Amazon Linux ${rel}, newer than the pinned ${AMAZON_LINUX_RELEASE}, and is already set up; a host in use goes back by the snapshot taken before its last step"
+      step_release=back
     else
-      step_release=1
+      step_release=forward
+    fi
+    if [[ -n "$step_release" ]]; then
       declare -F dnf_release_target >/dev/null || refuse "dnf-check-update-remote.sh was not sent ahead of this body"
     fi
 
     ensure_swapfile
-    if (( step_release )); then
+    if [[ -n "$step_release" ]]; then
       # Asked after the swap file, since loading the release's metadata is
       # what runs a small host out of memory, and before any package moves.
       dnf_release_target "$AMAZON_LINUX_RELEASE" "$(changed_so_far)." || crr_finish
       echo "== Stepping Amazon Linux from ${rel:-an unknown release} to the pinned release ${AMAZON_LINUX_RELEASE}"
+    fi
+    if [[ "$step_release" == back ]]; then
+      step_back_to_pin
+    elif [[ "$step_release" == forward ]]; then
       # Recorded before the transaction: a failure part way has still changed
       # packages, and the refusal must not say otherwise.
       CHANGED+=("ran dnf upgrade from Amazon Linux ${rel:-unknown} to ${AMAZON_LINUX_RELEASE}")

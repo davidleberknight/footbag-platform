@@ -3,11 +3,11 @@
 #
 # Proves, end to end on staging, that a human-verification outage refuses the
 # sign-in form with a retry-later answer and reaches an operator: the login form
-# answers 503 with Retry-After, the app logs captcha.unavailable, and the
-# captcha-unavailable CloudWatch alarm fires. The route tests prove the 503 and
-# the Terraform declares the alarm; only a real post through the front door
-# shows the log line reaches the log group, the metric filter matches it and the
-# alarm watches that metric.
+# answers 503, the app logs captcha.unavailable, and the captcha-unavailable
+# CloudWatch alarm fires. The route tests prove the 503 and the Terraform
+# declares the alarm; only a real post through the front door shows the log line
+# reaches the log group, the metric filter matches it and the alarm watches that
+# metric.
 #
 # Staging only. Staging runs the stub captcha, whose outage sentinel answer
 # drives the outage on demand; production runs the live verifier, where no
@@ -24,7 +24,8 @@
 #     ALARM, because a state the run did not cause proves nothing
 #   - a login page without the stub card's captcha answer (staging is not
 #     running a build that has this check)
-#   - the post answering anything but 503 with a numeric Retry-After
+#   - the post answering anything but 503 with either a numeric Retry-After or
+#     the maintenance page, which the front door puts in place of any 503
 #   - no captcha.unavailable line in the app log group after the post
 #   - the alarm not reaching ALARM before the deadline
 #
@@ -50,6 +51,8 @@ TARGET=""
 ALARM_POLLS=24
 LOG_POLLS=8
 OUTAGE_ANSWER="stub-captcha-unavailable"
+# The one page file both environments serve in place of an origin error.
+MAINTENANCE_PAGE="terraform/production/maintenance-page/maintenance.html"
 
 die() { echo "verify-captcha-outage-alarm: $*" >&2; exit 1; }
 
@@ -132,7 +135,8 @@ fi
 
 start_ms="$(( $(date +%s) * 1000 - 60000 ))"
 headers="${WORK}/headers.txt"
-status="$("$CURL_BIN" -s --max-time 20 -o /dev/null -D "$headers" -w '%{http_code}' \
+refusal="${WORK}/refusal.html"
+status="$("$CURL_BIN" -s --max-time 20 -o "$refusal" -D "$headers" -w '%{http_code}' \
   -H "Origin: ${BASE_URL}" \
   --data-urlencode "email=verify-captcha-alarm@example.invalid" \
   --data-urlencode "password=not-a-real-password" \
@@ -141,8 +145,12 @@ status="$("$CURL_BIN" -s --max-time 20 -o /dev/null -D "$headers" -w '%{http_cod
 retry_after="$(grep -i '^retry-after:' "$headers" 2>/dev/null | tr -d '\r' | sed 's/^[^:]*: *//' | head -n 1 || true)"
 if [[ "$status" == "503" && "$retry_after" =~ ^[0-9]+$ ]]; then
   pass "the login post with the verifier unavailable answers 503, Retry-After ${retry_after}"
+elif [[ "$status" == "503" ]] && cmp -s "$refusal" "$MAINTENANCE_PAGE"; then
+  # CloudFront replaces an origin's 503 with the maintenance page and keeps none
+  # of the origin's headers, so the app's own Retry-After does not arrive.
+  pass "the login post with the verifier unavailable answers 503 with the maintenance page"
 else
-  fail "the login post with the verifier unavailable answered ${status}, Retry-After '${retry_after}'; expected 503 with a number"
+  fail "the login post with the verifier unavailable answered ${status}, Retry-After '${retry_after}'; expected 503 with a number, or 503 with the maintenance page"
 fi
 
 logged=0

@@ -416,8 +416,9 @@ inv_list() {
       --max-items "$INV_PAGE_ITEMS" "${from[@]}" --output json </dev/null 2>"$AWS_ERR")" || return 1
     # jq reads empty input as no values and exits 0, so a listing that printed
     # nothing would pass as an empty bucket; JSON output is an object even
-    # for an empty listing.
-    if [[ -z "${page//[[:space:]]/}" ]]; then
+    # for an empty listing. A pattern match, not a substitution that strips
+    # the spaces: bash takes most of a minute to strip a full page.
+    if [[ "$page" != *[![:space:]]* ]]; then
       echo "the listing printed nothing" >"$AWS_ERR"
       return 1
     fi

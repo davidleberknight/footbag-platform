@@ -120,10 +120,9 @@
 #     changes.
 #   - An alias whose HostName is not the address Terraform reports.
 #   - A host recording the other environment, at any step.
-#   - A host off any of its pins, staging as production, including a release
-#     newer than the pin, which dnf cannot step back.
-#   - A replacement whose blueprint boots past the pinned release, or whose
-#     blueprint cannot be read, before anything is stopped or snapshotted.
+#   - A host off any of its pins, staging as production, including one already
+#     set up on a release newer than the pin. A new instance is brought to the
+#     pinned release whichever side of it its image boots.
 #   - On production, a deploy step while the go-live marker cannot be read.
 #
 # --status reads every step's outcome and prints each as DONE, PENDING (with the
@@ -133,18 +132,9 @@
 # a day after the instance is created, reads INFO until then and is not counted.
 # A reboot the host reports needed is listed in its closing report.
 #
-# --check-blueprint reads the release a new instance would boot and refuses one
-# past the pin, as --replace-instance does before it starts, so a drill that
-# restores a host learns of it before it takes the first step. It changes
-# nothing.
-#
 # --replace-instance is the only route that replaces aws_lightsail_instance.web,
-# the instance Terraform records, under whatever name a restore gave it. Before
-# it asks or changes anything, on either environment, it reads the release the
-# tree's Lightsail blueprint boots a new instance at, and refuses one past the
-# pinned Amazon Linux release, naming bump-tool.sh, since dnf cannot step the
-# replacement back to its pin; a blueprint it cannot read is refused the same
-# way. It asks for its own typed APPLY naming the instance and the snapshot. On
+# the instance Terraform records, under whatever name a restore gave it. It asks
+# for its own typed APPLY naming the instance and the snapshot. On
 # production after go-live it first refuses unless the snapshots bucket holds a
 # database backup newer than one backup interval, and after the APPLY it stops
 # footbag.service and runs one backup to completion, proved by a new object in
@@ -256,12 +246,11 @@ while [[ $# -gt 0 ]]; do
       TARGET="${2:-}"
       shift 2 || { cr_error "--target requires an argument"; exit 2; }
       ;;
-    --status|--replace-instance|--check-blueprint)
-      [[ "$MODE" == "apply" ]] || { cr_error "--status, --replace-instance and --check-blueprint are separate runs."; exit 2; }
+    --status|--replace-instance)
+      [[ "$MODE" == "apply" ]] || { cr_error "--status and --replace-instance are separate runs."; exit 2; }
       case "$1" in
         --status) MODE="status" ;;
         --replace-instance) MODE="replace" ;;
-        --check-blueprint) MODE="blueprint" ;;
       esac
       shift ;;
     --restore-database) RESTORE_DATABASE=1; shift ;;
@@ -272,7 +261,7 @@ done
 
 require_target "$TARGET" staging production || { cr_error "no environment to run against"; exit 2; }
 if (( RESTORE_DATABASE )) && [[ "$MODE" != "apply" ]]; then
-  cr_error "--restore-database chooses how a bootstrap run brings back a host's database; it does not go with --status, --replace-instance or --check-blueprint."
+  cr_error "--restore-database chooses how a bootstrap run brings back a host's database; it does not go with --status or --replace-instance."
   exit 2
 fi
 
@@ -307,11 +296,6 @@ operator_credential_select "$ALIAS" "$TARGET" 2>/dev/null && BH_CRED="$OPERATOR_
 aws_profile_ensure || cr_die "the AWS profile for this run could not be settled; nothing was read or changed"
 aws_identity_require_direct_user footbag-operator \
   || cr_die "this run needs the directly authenticated footbag-operator user; nothing was read or changed"
-
-if [[ "$MODE" == "blueprint" ]]; then
-  bh_require_blueprint_at_pin "$TARGET"
-  cr_finish
-fi
 
 # ── Shared pieces ────────────────────────────────────────────────────────────
 
@@ -474,16 +458,6 @@ if [[ "$MODE" == "replace" ]]; then
   echo "    ${INSTANCE}: ${inst_state}, created ${inst_created}"
   inst_epoch="$(date -u -d "$inst_created" +%s 2>/dev/null)" \
     || cr_die "${INSTANCE} reports no readable creation time ('${inst_row}'). Nothing was changed."
-
-  # ── The release the replacement boots ──
-  # A new instance boots whatever release its blueprint has reached, and dnf
-  # cannot step a host back to its pin, so a blueprint past the pin would leave
-  # the environment with the old instance gone and a replacement the bootstrap
-  # refuses. Judged before anything is asked, stopped or snapshotted, on both
-  # environments; a read that fails or answers nothing is an error, never
-  # "not past the pin".
-  say "The release the replacement boots"
-  bh_require_blueprint_at_pin "$TARGET"
 
   # The host's AWS access keys are read off it below, and a live host is also
   # stopped and backed up, so the password is settled before anything is asked

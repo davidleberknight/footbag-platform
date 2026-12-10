@@ -492,6 +492,7 @@ echo "== Rsyncing source to host (code only, no database)..."
 # unit and before and after every start of the main unit, so it ships with them.
 # burst-monitor.sh runs on its own timer every five minutes and reports through
 # the same library, so it ships beside the container monitor.
+# restore-test.sh is run by the weekly restore test's timer, so it ships too.
 # The CloudWatch agent's installer half is the sixth: the
 # deploy re-applies the agent from it whenever its pin or configuration changed.
 # The rest of scripts/ is operator tooling that has no business on a host, so the
@@ -510,6 +511,7 @@ rsync -av --delete -e "ssh ${SSH_OPTS[*]}" \
   --include='/scripts/container-monitor.sh' \
   --include='/scripts/crash-loop-breaker.sh' \
   --include='/scripts/burst-monitor.sh' \
+  --include='/scripts/restore-test.sh' \
   --include='/scripts/lib/' \
   --include='/scripts/lib/closing-report.sh' \
   --include='/scripts/lib/closing-report-remote.sh' \

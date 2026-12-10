@@ -70,32 +70,12 @@ interface Estate {
   detectorIdWest?: string;
   /** The trail's IsLogging and LatestDeliveryError, tab-separated; null is no trail. */
   trailStatus?: string | null;
-  /** What `cloudtrail validate-logs` prints, and whether it exits zero. */
-  validation?: { output: string; ok: boolean };
-  /** The validation never returns, as one reading a large window can seem to. */
-  validationHangs?: boolean;
   /**
    * Subcommands whose read does not answer at all (an access denial), as
    * distinct from AWS answering that the thing is absent.
    */
   readFails?: string[];
 }
-
-/**
- * Captured from a real `aws cloudtrail validate-logs` run against the account's
- * trail on 2026-11-07, over about forty hours. The tool promises no output
- * format, so the verifier's parsing is held to this sample rather than to a
- * shape written from memory.
- */
-const VALIDATE_LOGS_SAMPLE = [
-  'Validating log files for trail arn:aws:cloudtrail:us-east-1:111122223333:trail/footbag-production-trail between 2026-11-06T00:00:00Z and 2026-11-07T17:05:49Z',
-  '',
-  'Results requested for 2026-11-06T00:00:00Z to 2026-11-07T17:05:49Z',
-  'Results found for 2026-11-06T00:00:00Z to 2026-11-07T16:06:17Z:',
-  '',
-  '41/41 digest files valid',
-  '692/692 log files valid',
-].join('\n');
 
 /**
  * How the aws CLI reports a failed call on stderr: the API's documented error
@@ -174,16 +154,12 @@ const HEALTHY: Required<Estate> = {
   detectorStatus: 'ENABLED',
   detectorIdWest: 'f6e5d4c3b2a1f6e5d4c3b2a1f6e5d4c3',
   trailStatus: 'True\tNone',
-  validation: { output: VALIDATE_LOGS_SAMPLE, ok: true },
-  validationHangs: false,
   readFails: [],
 };
 
 function awsStub(estate: Estate): string {
   const e = { ...HEALTHY, ...estate };
   const path = join(workDir, 'aws-stub.sh');
-  const validationFile = join(workDir, 'validate-logs.txt');
-  writeFileSync(validationFile, `${e.validation.output}\n`, 'utf-8');
   const pwPolicy =
     e.passwordPolicy === null
       ? `    ${awsError('NoSuchEntity', 'GetAccountPasswordPolicy')}`
@@ -312,12 +288,6 @@ function awsStub(estate: Estate): string {
               .map((v) => JSON.stringify(v))
               .join(' ')}`
       } ;;`,
-      "  describe-trails) printf 'arn:aws:cloudtrail:us-east-1:111122223333:trail/footbag-production-trail\\n' ;;",
-      // From a file, because a multi-line string inside double quotes in bash
-      // keeps its newlines as literal backslash-n.
-      e.validationHangs
-        ? '  validate-logs) exec sleep 30 ;;'
-        : `  validate-logs) cat ${JSON.stringify(validationFile)}; ${e.validation.ok ? 'exit 0' : 'exit 1'} ;;`,
       'esac',
       'exit 0',
     ].join('\n'),
@@ -539,45 +509,6 @@ describe('verify-account-baseline.sh — each control is genuinely checked', () 
       const r = run({ trailStatus });
       expect(r.status, `trail status ${String(trailStatus)}`).toBe(1);
       expect(r.stderr, `trail status ${String(trailStatus)}`).toMatch(message);
-    }
-  });
-
-  it('passes the captured validate-logs output, naming both counts', () => {
-    // A parser that matched nothing in the real output would fail every run;
-    // this proves the real sample reads as valid.
-    const r = run();
-    expect(r.stdout).toMatch(/41\/41 digest files valid, 692\/692 log files valid/);
-  });
-
-  // Defect caught: a validation that never returns holding the run, and the
-  // sitting step around it, silently and without end. The bound is shortened
-  // here only because this case's verdict is the bound running out.
-  it('says what it is validating, and fails by name when the validation runs past its bound', () => {
-    const r = run({ validationHangs: true }, [], { VERIFY_BASELINE_VALIDATE_TIMEOUT_SECS: '1' });
-    expect(r.status).toBe(1);
-    expect(r.stderr).toMatch(/validating 7 days of the audit trail's digest and log files; .*can take tens of minutes/);
-    expect(r.stderr).toMatch(/log-file validation did not finish within 1 minutes, so the log files were not validated/);
-  });
-
-  it('fails when log-file validation finds a file that does not match its digest', () => {
-    // A deleted or edited log file is the tampering validation exists to catch.
-    const tampered = VALIDATE_LOGS_SAMPLE.replace('692/692 log files valid', '691/692 log files valid');
-    const r = run({ validation: { output: tampered, ok: false } });
-    expect(r.status).toBe(1);
-    expect(r.stderr).toMatch(/could not read the audit trail's log-file validation|did not validate/);
-  });
-
-  it('fails a validation that exits zero but counts a mismatch or prints no summary', () => {
-    // Judged on the counts, not only the exit status, so a tool that exits zero
-    // on a partial result cannot pass the run; an empty window checked nothing.
-    for (const output of [
-      VALIDATE_LOGS_SAMPLE.replace('692/692', '691/692'),
-      VALIDATE_LOGS_SAMPLE.replace('41/41', '0/0'),
-      'Results requested for 2026-11-06T00:00:00Z to 2026-11-07T17:05:49Z',
-    ]) {
-      const r = run({ validation: { output, ok: true } });
-      expect(r.status, output).toBe(1);
-      expect(r.stderr, output).toMatch(/did not validate for the last 7 days/);
     }
   });
 

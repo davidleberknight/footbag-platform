@@ -15,7 +15,7 @@
 #   2. how many packages the step changes, read without changing any, and a
 #      typed APPLY on production;
 #   3. a manual Lightsail snapshot of the instance, complete before anything
-#      moves: dnf cannot step a release back, so the snapshot is the way back;
+#      moves: this step never goes back a release, so the snapshot is the way back;
 #   4. footbag.service stopped and one database backup run to completion and
 #      proved in the snapshots bucket, so no write is lost if the host is rebuilt;
 #   5. production only: the branded maintenance page checked as what visitors

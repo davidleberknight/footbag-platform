@@ -44,22 +44,7 @@ import { memberService } from '../services/memberService';
 import { memberOnboardingService } from '../services/memberOnboardingService';
 import { clubService } from '../services/clubService';
 import { TEST_PERSONA_BIO_PREFIX } from './personaFactory';
-
-// A throwaway registration password for the built account. It is never used to
-// log in — the build-claim route issues a session cookie directly — so its only
-// job is to satisfy the registration password policy. Kept as a local literal
-// (not imported from the persona-secret module, whose import-time env guard
-// would otherwise bind this builder to dev/staging and break app boot elsewhere).
-const PASSWORD = 'realclaim-journey-pw';
-
-// Synthetic, id-unique login address for a built claimant account. Only the login
-// email is synthetic; the account's name and profile slug come from the real record.
-// The email is never a real mailbox and is never an identity key -- the journey links
-// the legacy record by its id, not by an email match.
-function realClaimEmail(legacyMemberId: string): string {
-  const suffix = legacyMemberId.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
-  return `real_claim_${suffix}@personas.test`;
-}
+import { REAL_CLAIM_PASSWORD, realClaimEmail } from './realClaimLogin';
 
 const bioFor = (): string =>
   `${TEST_PERSONA_BIO_PREFIX} This account is built by the real register, verify, ` +
@@ -147,7 +132,7 @@ export async function buildRealClaimJourney(legacyMemberId: string): Promise<Bui
   // 1. Register through the real path. No slug is supplied, so registration derives
   //    the profile slug from the real name the way a real member's registration does.
   await identityAccessService.registerMember(
-    email, PASSWORD, PASSWORD,
+    email, REAL_CLAIM_PASSWORD, REAL_CLAIM_PASSWORD,
     realName.split(/\s+/).slice(0, -1).join(' '),
     realName.split(/\s+/).slice(-1)[0] ?? '',
     realName, '127.0.0.1', true,

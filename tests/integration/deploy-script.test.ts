@@ -2697,6 +2697,28 @@ describe('both deploy paths start from an empty upload directory', () => {
     },
   );
 
+  // Defect caught: a service unit installed on the host whose script the deploy
+  // never uploads. Its timer reads active while every run fails with no such
+  // file, so the job it schedules silently never happens.
+  it.each(['scripts/deploy-code.sh', 'scripts/deploy-rebuild.sh'])(
+    '%s ships every script a host unit runs',
+    (file) => {
+      const source = read(file);
+      const unitDir = path.join(REPO_ROOT, 'ops/systemd');
+      const run: string[] = [];
+      for (const unit of fs.readdirSync(unitDir)) {
+        const text = fs.readFileSync(path.join(unitDir, unit), 'utf-8');
+        for (const line of text.split('\n').filter((l) => l.startsWith('Exec'))) {
+          for (const [script] of line.matchAll(/\bscripts\/[\w./-]+\.sh\b/g)) run.push(`${unit}: ${script}`);
+        }
+      }
+      // The main unit's own scripts prove the reading above finds anything.
+      expect(run).toContain('footbag.service: scripts/backup-db.sh');
+      const unshipped = run.filter((entry) => !source.includes(`--include='/${entry.split(': ')[1]}'`));
+      expect(unshipped).toEqual([]);
+    },
+  );
+
   // Defect caught: a deploy that ships the monitor's units but never installs or
   // enables them, leaving every host unwatched until someone runs a separate
   // install step nobody is reminded of.

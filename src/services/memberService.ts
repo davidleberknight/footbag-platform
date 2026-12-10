@@ -161,7 +161,7 @@
  */
 import { randomUUID } from 'crypto';
 import { logger } from '../config/logger';
-import { account, publicPlayers, memberClubAffiliations, memberLinks, clubLeaders, clubs as clubsDb, clubInsightNotes, clubMemberReports,declaredAnchors, emailArchives, erasureLog, legacyMembers, mailingListSubscriptions, memberAnnouncements, memberPurge, memberMessages, mediaFlags, memberOnboarding, outbox, recurringDonationSubscriptions, workQueue, transaction, MemberProfileRow, MemberResultRow, MemberSearchRow, HistoricalPersonSearchRow, IdentityLinksRow } from '../db/db';
+import { account, publicPlayers, memberClubAffiliations, memberLinks, clubLeaders, clubInsightNotes, clubMemberReports,declaredAnchors, emailArchives, erasureLog, legacyMembers, mailingListSubscriptions, memberAnnouncements, memberPurge, memberMessages, mediaFlags, memberOnboarding, outbox, recurringDonationSubscriptions, workQueue, transaction, MemberProfileRow, MemberResultRow, MemberSearchRow, HistoricalPersonSearchRow, IdentityLinksRow } from '../db/db';
 import { eventOrganizers, eventRegistrations, newsItems } from '../db/db';
 import { toEventDatedItem, type EventListingRow } from './eventListing';
 import type { DatedItemView } from '../types/datedItem';
@@ -399,12 +399,6 @@ export interface MyClubsClubView {
   makePrimaryClubKey: string | null;
 }
 
-export interface NearbyClubSuggestion {
-  clubName: string;
-  city: string | null;
-  clubHref: string;
-}
-
 export interface MyClubsView {
   clubs: MyClubsClubView[];
   canAddClub: boolean;
@@ -412,7 +406,6 @@ export interface MyClubsView {
   browseClubsHref: string;
   createClubHref: string | null;
   createTierNotice: TierBenefitNotice | null;
-  nearbySuggestions: NearbyClubSuggestion[];
 }
 
 /** A validated external link shown on a member's profile: member-supplied
@@ -2709,23 +2702,6 @@ function buildMyClubsView(memberId: string, slug: string): MyClubsView {
     };
   });
 
-  let nearbySuggestions: NearbyClubSuggestion[] = [];
-  if (rows.length === 0) {
-    const personalDetails = account.findPersonalDetails.get(memberId) as
-      | { country: string | null }
-      | undefined;
-    const country = personalDetails?.country ?? null;
-    if (country) {
-      const nearby = clubsDb.listOpenByCountry.all(country) as
-        Array<{ club_id: string; name: string; city: string | null; club_key: string }>;
-      nearbySuggestions = nearby.map((r) => ({
-        clubName: r.name,
-        city: r.city,
-        clubHref: `/clubs/${encodeURIComponent(r.club_key)}`,
-      }));
-    }
-  }
-
   return {
     clubs: clubViews,
     canAddClub: rows.length < MAX_CURRENT_CLUBS_PER_MEMBER,
@@ -2742,7 +2718,6 @@ function buildMyClubsView(memberId: string, slug: string): MyClubsView {
     createTierNotice: canCreateClubBenefits || atColeadCap
       ? null
       : buildTierBenefitNotice(slug, 'club'),
-    nearbySuggestions,
   };
 }
 

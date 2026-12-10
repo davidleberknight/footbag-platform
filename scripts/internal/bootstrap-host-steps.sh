@@ -406,57 +406,6 @@ bh_probe_cw_metrics() {
   bh_probe_report_done
 }
 
-# bh_blueprint_id <target>
-# Sets BH_BLUEPRINT_ID to the Lightsail blueprint the environment's tree boots
-# a new instance from: the values file's lightsail_blueprint_id where it sets
-# one, else the variable's default. Returns 1, with BH_BLUEPRINT_ERROR saying
-# why, when neither can be read, so a caller never judges a blueprint it did
-# not name.
-BH_BLUEPRINT_ID=""
-BH_BLUEPRINT_ERROR=""
-bh_blueprint_id() {
-  local tfvars="${BOOTSTRAP_HOST_TFVARS:-${BH_REPO_ROOT}/terraform/$1/terraform.tfvars}"
-  local vars="${BH_REPO_ROOT}/terraform/$1/variables.tf" id=""
-  BH_BLUEPRINT_ID=""
-  BH_BLUEPRINT_ERROR=""
-  [[ -r "$tfvars" ]] || { BH_BLUEPRINT_ERROR="the values file ${tfvars} cannot be read"; return 1; }
-  id="$(sed -nE 's/^[[:space:]]*lightsail_blueprint_id[[:space:]]*=[[:space:]]*"([^"]*)".*/\1/p' "$tfvars" | tail -n 1)"
-  if [[ -z "$id" ]]; then
-    [[ -r "$vars" ]] || { BH_BLUEPRINT_ERROR="${vars} cannot be read"; return 1; }
-    id="$(awk '/^variable "lightsail_blueprint_id"/ { f = 1 }
-               f && /^[[:space:]]*default[[:space:]]*=/ { if (match($0, /"[^"]*"/)) print substr($0, RSTART + 1, RLENGTH - 2); exit }
-               f && /^}/ { exit }' "$vars")"
-  fi
-  [[ "$id" =~ ^[a-z0-9_]+$ ]] \
-    || { BH_BLUEPRINT_ERROR="no blueprint id could be read from ${tfvars} or ${vars}, which gave '${id}'"; return 1; }
-  BH_BLUEPRINT_ID="$id"
-}
-
-# bh_require_blueprint_at_pin <target>
-# Ends the run unless a new instance of the environment would boot a release no
-# later than the pinned one. Read-only. Needs the caller's BH_WORK directory,
-# the closing report and the tool-version list.
-bh_require_blueprint_at_pin() {
-  local al_pin bp_version bp_release
-  tool_pin AMAZON_LINUX_RELEASE || cr_die "the tool-version list names no Amazon Linux release. Nothing was changed."
-  al_pin="$TOOL_PIN_VALUE"
-  bh_blueprint_id "$1" \
-    || cr_die "could not read the Lightsail blueprint the $1 tree boots: ${BH_BLUEPRINT_ERROR}. Nothing was changed."
-  bp_version="$("$BH_AWS_BIN" lightsail get-blueprints --region us-east-1 \
-      --query "blueprints[?blueprintId=='${BH_BLUEPRINT_ID}'].version" --output text </dev/null 2>"${BH_WORK}/aws.err")" \
-    || cr_die "could not read the Lightsail blueprint ${BH_BLUEPRINT_ID} ($(tail -n 1 "${BH_WORK}/aws.err")). Nothing was changed."
-  # The version is the release with a build number after it, 2023.12.20261120.0.
-  [[ "$bp_version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)\.[0-9]+$ ]] \
-    || cr_die "could not read the Lightsail blueprint ${BH_BLUEPRINT_ID}: Lightsail answered '${bp_version}', not a release. Nothing was changed."
-  bp_release="${BASH_REMATCH[1]}"
-  if [[ "$bp_release" != "$al_pin" \
-        && "$(printf '%s\n%s\n' "$al_pin" "$bp_release" | sort -V | tail -n 1)" == "$bp_release" ]]; then
-    cr_die "the Lightsail blueprint ${BH_BLUEPRINT_ID} boots Amazon Linux ${bp_release}, past the pinned ${al_pin}, and dnf cannot step a host back to its pin, so the replacement would be refused by its own bootstrap. The pin moves first: bash scripts/bump-tool.sh AMAZON_LINUX_RELEASE ${bp_release} --apply. Nothing was changed."
-  fi
-  echo "    ${BH_BLUEPRINT_ID} boots Amazon Linux ${bp_release}; the pin is ${al_pin}"
-  cr_proved "the blueprint ${BH_BLUEPRINT_ID} boots Amazon Linux ${bp_release}, not past the pinned ${al_pin}"
-}
-
 # bh_tfvars_flag <target> <name>
 # Prints true or false as the environment's values file declares the flag, false
 # when it does not mention it (every gate defaults off), unknown when the file
@@ -676,8 +625,8 @@ bh_verdict() {
       local pin_sqlite="${P[PIN_SQLITE_VERSION]:-}" pin_docker="${P[PIN_DOCKER_ENGINE_HOST]:-}" pin_al="${P[PIN_AMAZON_LINUX_RELEASE]:-}"
       # Every required package is pinned, and a tool at any other version than
       # its pin holds the row pending, on staging as on production. A release
-      # newer than the pin holds it pending too, though dnf cannot step it
-      # back: the bootstrap refuses that host rather than report it finished.
+      # newer than the pin holds it pending too: the bootstrap brings a new host
+      # back to the pin, and refuses one already set up.
       local al_have="${P[AL_RELEASE]:-}"
       pin_check() { # <label> <pin> <have, empty when absent>
         [[ -n "$2" && -n "$3" && "$3" == "$2" ]] || missing+="$1 ${2:-<unpinned>} (host has ${3:-none}); "

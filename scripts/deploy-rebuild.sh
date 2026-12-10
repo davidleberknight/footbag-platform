@@ -494,6 +494,7 @@ RSYNC_INCLUDES=(
   --include='/scripts/container-monitor.sh'
   --include='/scripts/crash-loop-breaker.sh'
   --include='/scripts/burst-monitor.sh'
+  --include='/scripts/restore-test.sh'
   --include='/scripts/lib/'
   --include='/scripts/lib/closing-report.sh'
   --include='/scripts/lib/closing-report-remote.sh'

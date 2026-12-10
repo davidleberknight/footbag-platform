@@ -48,18 +48,6 @@
       </ul>
     {{else}}
       <p>You have no club affiliations yet.</p>
-      {{#if nearbySuggestions.length}}
-        <h3 class="mt-4">Clubs in Your Area</h3>
-        <ul class="candidate-list">
-          {{#each nearbySuggestions}}
-            <li class="card">
-              <div class="card-title">{{this.clubName}}</div>
-              {{#if this.city}}<div class="card-meta">{{this.city}}</div>{{/if}}
-              <a href="{{this.clubHref}}" class="btn btn-outline card-link">View Club</a>
-            </li>
-          {{/each}}
-        </ul>
-      {{/if}}
     {{/if}}
 
     <div class="my-clubs-ctas">

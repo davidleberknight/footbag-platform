@@ -109,10 +109,18 @@ crr_run --errors 'backup-db: FAILURE' --warnings 'backup-db: .*(failed|was not p
 
 # The restore test, once now, so a missing prerequisite shows here and not a
 # week later. A host whose backups have not yet reached the DR bucket has
-# nothing to restore, so a failure here is a warning to re-run, not a failed
-# install; the alarm stays gated until a test has passed.
+# nothing to restore, so a test that ran and failed is a warning to re-run, not
+# a failed install; the alarm stays gated until a test has passed. The test
+# itself only ever fails with status 1, so any other status means it could not
+# run, as on a host no deploy has sent it to: no later run would do better.
 echo "== running the first restore test now"
 if ! out="$(systemctl start footbag-restore-test.service 2>&1)"; then
-  crr_warn "the first restore test did not pass (${out##*$'\n'}); its reason is in journalctl -u footbag-restore-test.service. Re-run this install once the DR bucket holds today's backups."
+  test_status="$(systemctl show --property=ExecMainStatus --value footbag-restore-test.service 2>&1)" \
+    || test_status="unread: ${test_status##*$'\n'}"
+  if [[ "$test_status" == 1 ]]; then
+    crr_warn "the first restore test did not pass (${out##*$'\n'}); its reason is in journalctl -u footbag-restore-test.service. Re-run this install once the DR bucket holds today's backups."
+  else
+    crr_error "the first restore test could not run (exit status ${test_status:-unknown}: ${out##*$'\n'}); its reason is in journalctl -u footbag-restore-test.service. Status 127 means /srv/footbag/scripts/restore-test.sh is not on the host: deploy, then re-run this install."
+  fi
 fi
 crr_finish

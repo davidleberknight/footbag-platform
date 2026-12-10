@@ -67,7 +67,7 @@ export interface LegalContent {
 // Static content
 // ---------------------------------------------------------------------------
 
-const LAST_UPDATED = '2026-12-03';
+const LAST_UPDATED = '2026-12-10';
 
 const COMMUNITY_STANDARDS_PATH = '/community-standards';
 const COMMUNITY_STANDARDS_LAST_UPDATED = '2026-11-16';
@@ -253,7 +253,7 @@ const COPYRIGHT_SECTION: LegalSection = {
         { text: 'admin@footbag.org', email: 'admin@footbag.org' },
         { text: '. Under the US Digital Millennium Copyright Act the notice must include: your physical or electronic signature; the work you say is infringed; the material on footbag.org you say infringes it, with its page address; your name, address, phone number and email; a statement that you believe in good faith the use is not authorized by you, your agent or the law; and a statement, under penalty of perjury, that the notice is accurate and that you are the owner or authorized to act for the owner. We remove the material and tell the member who posted it. A member who repeatedly posts work they have no right to share loses the right to post, as the ' },
         { text: 'Community Standards', path: `${COMMUNITY_STANDARDS_PATH}#enforcement` },
-        { text: ' set out.' },
+        { text: " set out. IFPA's copyright agent registration number with the US Copyright Office is DMCA-1088809." },
       ],
     },
     {

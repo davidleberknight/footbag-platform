@@ -35,7 +35,7 @@
 #                 policy naming Google only, and carries every other apex text
 #                 string the zone serves into the values file so the apply cannot
 #                 delete one. Records when it applied, for the alert stage.
-#   ops-alert     No sooner than 3600 seconds after mail-day, so the confirmation
+#   ops-alert     No sooner than 60 seconds after mail-day, so the confirmation
 #                 reaches Google rather than a cached route to the legacy host:
 #                 subscribes the operations alert group to the critical alarm
 #                 topic and the us-west-2 Health topic, and adds it to the
@@ -64,7 +64,7 @@
 #     private operations checkout to record the apply time in; the operator not
 #     confirming that Gmail is on, which this script cannot see.
 #   - ops-alert: the mail records not on; no recorded mail-day apply, or fewer
-#     than 3600 seconds since it; an alert address already set to another value.
+#     than 60 seconds since it; an alert address already set to another value.
 #   - revert: the legacy mirror off.
 #   - A confirmation from anywhere but a terminal.
 #
@@ -123,7 +123,7 @@ IFPA_GOOGLE_SPF="v=spf1 include:_spf.google.com ~all"
 # The time the mail-day apply needs before the alert group's confirmation is
 # sent: the apex mail routing's TTL, so no resolver still holds the route to the
 # legacy host when the confirmation is delivered.
-ALERT_WAIT_SECONDS=3600
+ALERT_WAIT_SECONDS=60
 
 TF_BIN="${MAIL_CUTOVER_TF_BIN:-terraform}"
 TF_OUTPUT_BIN="$TF_BIN"

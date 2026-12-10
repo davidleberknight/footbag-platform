@@ -139,12 +139,19 @@ function run(
   // replication configuration, every current object in each bucket, and each
   // destination's lifecycle configuration.
   const size = (b: string, k: string) => inv.sizes?.[`${b}/${k}`] ?? 100;
-  const listing: Record<string, Array<{ Key: string; Size: number; LastModified: string }>> = {};
+  // The fields the script ignores are listed too, as S3 lists them, so a page
+  // here is the size of a real one.
+  const listed = (b: string, k: string, modified: string) => ({
+    Key: k, LastModified: modified, ETag: '"0123456789abcdef0123456789abcdef"',
+    ChecksumAlgorithm: ['CRC64NVME'], ChecksumType: 'FULL_OBJECT',
+    Size: size(b, k), StorageClass: 'INTELLIGENT_TIERING',
+  });
+  const listing: Record<string, Array<ReturnType<typeof listed>>> = {};
   for (const [name, b] of Object.entries(buckets)) {
-    listing[name] = b.objects.map(([m, k]) => ({ Key: k, Size: size(name, k), LastModified: m }));
+    listing[name] = b.objects.map(([m, k]) => listed(name, k, m));
   }
   for (const [name, keys] of Object.entries(present)) {
-    listing[name] = keys.map((k) => ({ Key: k, Size: size(name, k), LastModified: '2026-10-07T07:00:00+00:00' }));
+    listing[name] = keys.map((k) => listed(name, k, '2026-10-07T07:00:00+00:00'));
   }
   // S3 lists keys in lexicographic order.
   for (const objs of Object.values(listing)) objs.sort((x, y) => (x.Key < y.Key ? -1 : x.Key > y.Key ? 1 : 0));
@@ -200,7 +207,7 @@ function run(
   lines.push('      [[ ",${FAKE_EMPTY_LIST:-}," == *",$bucket,"* ]] && exit 0');
   lines.push(`      [[ " ${destBuckets.join(' ')} " == *" $bucket "* && " $* " != *" --region us-west-2 "* ]] && { echo "An error occurred (PermanentRedirect)" >&2; exit 254; }`);
   lines.push('      max="${FAKE_PAGE_ITEMS:-$max}"');
-  lines.push(`      exec jq --arg b "$bucket" --arg p "$prefix" --arg t "$token" --argjson n "$max" '[(.[$b] // [])[] | select(.Key | startswith($p))] as $all | (if $t == "" then 0 else ($t | tonumber) end) as $o | $all[$o:$o + $n] as $page | (if ($page | length) > 0 then {Contents: $page} else {} end) + (if $o + $n < ($all | length) then {NextToken: (($o + $n) | tostring)} else {} end)' ${wd}/listing.json`);
+  lines.push(`      exec jq --indent 4 --arg b "$bucket" --arg p "$prefix" --arg t "$token" --argjson n "$max" '[(.[$b] // [])[] | select(.Key | startswith($p))] as $all | (if $t == "" then 0 else ($t | tonumber) end) as $o | $all[$o:$o + $n] as $page | (if ($page | length) > 0 then {Contents: $page} else {} end) + (if $o + $n < ($all | length) then {NextToken: (($o + $n) | tostring)} else {} end)' ${wd}/listing.json`);
   lines.push('    fi');
   // FAKE_DENY_TEXT_LIST names buckets whose newest-object listing is refused.
   lines.push('    [[ ",${FAKE_DENY_TEXT_LIST:-}," == *",$bucket,"* ]] && { echo "An error occurred (AccessDenied) when calling the ListObjectsV2 operation: Access Denied" >&2; exit 254; }');
@@ -1040,6 +1047,21 @@ describe('the inventory comparison of every settled object', () => {
     const res = inventory('production', buckets, present, {}, { FAKE_PAGE_ITEMS: '1' });
     expect(res.status, res.stderr).toBe(0);
     expect(res.stdout).toContain("rule 'all' to footbag-env-media-dr\n    3 settled object(s) judged, 0 missing");
+  });
+
+  it('compares full-size pages without stalling on them', () => {
+    // Defect caught: work on a page whose cost grows with the square of its
+    // text holds the operator for most of a minute per thousand objects, and
+    // for hours over the archive, whose thousand-object page is about 400 KB of
+    // indented JSON. The spawn guard kills such a run; a page read in linear
+    // time is nowhere near it.
+    const { buckets, present } = complete();
+    const keys = Array.from({ length: 1000 }, (_, i) => `photos/some/path/to/a/file/number-${String(i).padStart(4, '0')}.jpg`);
+    for (const k of keys) buckets['footbag-env-media'].objects.push(['2026-10-07T05:00:00+00:00', k]);
+    present['footbag-env-media-dr'].push(...keys);
+    const res = inventory('production', buckets, present);
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).toContain("rule 'all' to footbag-env-media-dr\n    1002 settled object(s) judged, 0 missing");
   });
 
   it('names at most twenty missing keys per rule, with a count of the rest', () => {

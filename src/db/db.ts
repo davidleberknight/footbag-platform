@@ -876,23 +876,6 @@ export const clubs = {
       c.name    COLLATE NOCASE ASC
   `); },
 
-  get listOpenByCountry() { return db.prepare(`
-    SELECT
-      c.id          AS club_id,
-      c.name,
-      c.city,
-      c.country,
-      REPLACE(t.tag_normalized, '#', '') AS club_key
-    FROM clubs_open AS c
-    INNER JOIN tags AS t
-      ON t.id = c.hashtag_tag_id
-    WHERE c.country = ? COLLATE NOCASE
-      AND t.is_standard = 1
-      AND t.standard_type = 'club'
-    ORDER BY c.name COLLATE NOCASE ASC
-    LIMIT 10
-  `); },
-
   // Per-country member count for the clubs index tiles. Two populations, in
   // one shape a person can only appear in once per country.
   //

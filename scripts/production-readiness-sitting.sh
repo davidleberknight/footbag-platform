@@ -302,10 +302,8 @@ STAGING_STEPS=(
   # A real outage line through the log group and the metric filter to the
   # alarm, so the alarm is proved watching its metric, not only set by hand.
   's04e|once+mail|tty|log|scripts/verify-captcha-outage-alarm.sh --target staging'
-  's05a|ask|-|log|Durability check (1 of 2). In a browser signed in as a staging admin, change one small thing now (for example, add a word to a gallery'"'"'s description under /admin/curator/galleries) and note what you changed. Next, the tables are snapshotted, a throwaway migration is deployed, and you are asked whether your change survived. Made the change?'
   's05b|digest|tty|save|scripts/host-diagnostics.sh --target staging table-digests'
   's05c|once|cred|fact=migration-applied|scripts/deploy-migrate.sh --target staging --migration {MIGRATION}'
-  's05d|ask|-|log|Durability check (2 of 2). Reload the page where you made the change at s05a. Is your change still there? A no means the throwaway migration lost data.'
   's05e|digest|tty|match|scripts/host-diagnostics.sh --target staging table-digests'
   's06|once|cred|log|scripts/restore-db.sh --target staging --snapshot {SNAPSHOT}|scripts/restore-db.sh --target staging --resume-erasure-replay'
   's07d|once|cred|log|scripts/deploy-migrate.sh --target staging --migration {PROBE_CLEANUP<s05c}'
@@ -316,15 +314,14 @@ STAGING_STEPS=(
   's08e|read|tty|stdout=^tfvars .*: payments_armed = armed$ && ^SSM  \(/footbag/staging/app/payments_armed\): armed$|scripts/arming.sh --target staging --status --profile footbag-operator'
   's09e|idem|tty|rerun|scripts/admin-bootstrap-token.sh --target staging cleanup'
   's09f|read|tty|stdout=^ABSENT:|scripts/admin-bootstrap-token.sh --target staging status'
-  's09g|ask|-|log|Data rights check. On staging, sign in as a test member who is not an administrator, is not in the Hall of Fame or BAP, and is linked to a past player record. Press Download my data, then delete that account. Did the JSON file download, does the old sign-in now fail, and does that player'"'"'s name in an old event result now open the history page instead of the member page? Answer yes only if all three are true.'
+  # A throwaway test account built on a past player's record, its data
+  # downloaded, then deleted: each run uses one such record on staging up.
+  's09g|once|tty|log|scripts/verify-data-rights.sh --target staging'
   's10a|once+mail|cred|log|scripts/incident-drill.sh --target staging'
   # The host rebuild drills, timed by their log rows against the four-hour
   # objective: a restore from the automatic snapshot, then a fresh instance.
   's11a|read|tty|-|scripts/verify-host-snapshots.sh --target staging'
   's11b|read|cred|-|scripts/bootstrap-host.sh --target staging --status'
-  # A system image newer than the pinned release fails the rebuild part way,
-  # with the host already gone, so it is read before either drill begins.
-  's11b1|read|tty|-|scripts/bootstrap-host.sh --target staging --check-blueprint'
   's11c|once+heavy|cred|log|scripts/restore-host.sh --target staging'
   's11d|once|tty|log|deploy_to_aws.sh --target staging'
   's11e|read|cred|-|scripts/bootstrap-host.sh --target staging --status'
@@ -474,10 +471,10 @@ PRODUCTION_STEPS=(
   'p13d|idem|tty|rerun|scripts/set-terraform-gate.sh --target production --gate enable_container_alarms --state on'
   'p13d1|idem|tty|rerun|scripts/set-terraform-gate.sh --target production --gate enable_burst_alarm --state on'
   # The weekly restore test, proved on staging at s02g and s02h: installed
-  # beside the backup timer, which a host bootstrapped before it never gained,
-  # then its alarm's gate, deferred until the test's age metric is arriving.
+  # beside the backup timer, which a host bootstrapped before it never gained.
+  # Its alarm's gate, p13d3, follows p13l: armed at once, it is deferred for
+  # want of the test's age metric, which takes up to a quarter of an hour.
   'p13d2|idem|cred|rerun|scripts/install-backup-timer.sh --target production'
-  'p13d3|idem|tty|defer=3|scripts/set-terraform-gate.sh --target production --gate enable_restore_test_alarm --state on'
   'p13f3|read+mail|tty|-|scripts/host-diagnostics.sh --target production active-alarms'
   'p13g|idem|tty|rerun|scripts/set-terraform-gate.sh --target production --gate enable_host_key_alarm --state on'
   'p13h|idem|tty|rerun|scripts/set-terraform-gate.sh --target production --gate enable_jobs_heartbeat_alarm --state on'
@@ -485,6 +482,7 @@ PRODUCTION_STEPS=(
   'p13j|idem|tty|rerun|scripts/apply-account-baseline.sh --enable-guardduty'
   'p13k|once+mail|tty|log|scripts/prove-audit-alarms.sh'
   'p13l|once|tty|log|scripts/rehearse-planned-maintenance.sh --target production'
+  'p13d3|idem|tty|defer=3|scripts/set-terraform-gate.sh --target production --gate enable_restore_test_alarm --state on'
   'p13m|idem|tty|rerun|scripts/set-terraform-gate.sh --target production --gate enable_cutover_login_alarm --state on'
   'p14a|once+mail|tty|log|scripts/host-break-glass.sh --drill --target production'
   'p14a1|read+mail|tty|-|scripts/host-diagnostics.sh --target production alarm-events --since {SINCE<p14a} --alarm footbag-production-break-glass-host-access'
@@ -581,7 +579,6 @@ PRODUCTION_STEPS=(
   'p90c|read|tty|stdout=^SSM .*email_send_armed\): dark$|scripts/arming.sh --target production --switch email --status --profile footbag-operator'
   'p90d|read|tty|-|scripts/verify-host-snapshots.sh --target production'
   'p90e|read|cred|-|scripts/bootstrap-host.sh --target production --status'
-  'p90e1|read|tty|-|scripts/bootstrap-host.sh --target production --check-blueprint'
   'p90f|once+heavy|cred|log|scripts/restore-host.sh --target production'
   # CloudFront's applied origin still names the address the restored host
   # answers on.
@@ -810,6 +807,13 @@ PRODUCTION_PASS3_STEPS=(
   # The disaster-recovery copy is of the rebuilt database: it holds the first
   # administrator's claim, made after the rebuild, once a backup replicated.
   'p3-5b|read|cred|after=p3-4c+25 && stdout=^  Members: +[1-9][0-9]*$ && ^  Newest audit: +[0-9]{4}-|scripts/restore-db.sh --target production --drill --bucket footbag-production-db-snapshots-dr --audit-action admin.bootstrap_grant --audit-since {SINCE<p3-3b}'
+  # The archive's last publish, its copies and the switch of its source to the
+  # bucket, days before the cutover and left to run: the copies are too large
+  # for the cutover's window, which only reads that the switch is made.
+  'p3-6|once|tty|log|scripts/publish-archive.sh --target production'
+  'p3-6a|read|tty|-|scripts/verify-replication.sh --target production'
+  'p3-6b|once|tty|log|scripts/backup-legacy-mirror.sh --target production'
+  'p3-6c|idem|tty|rerun|scripts/archive-source-switch.sh --target production'
 )
 
 # Pass 4, production only: the T-0 window, from the record switch to the
@@ -821,7 +825,6 @@ PRODUCTION_PASS4_STEPS=(
   'p4-2|ask|-|log|Workspace mail on. Has Julie turned Workspace mail on for footbag.org and ifpa.footbag.org, and have the inside tests and the inside certificate test passed and been recorded in the cutover log?'
   'p4-2a|once|tty|log|scripts/mail-domain-cutover.sh --target production --stage mail-day --resolver 8.8.8.8'
   'p4-2b|read|tty|-|scripts/verify-mail-records.sh --stage mail-day --nameserver {ROUTE53_NS} --resolver 8.8.8.8 --tfvars terraform/production/terraform.tfvars'
-  'p4-3|ask|-|log|Outside mail tests. At least a minute after the mail apply, has Julie run them, and are the results recorded in the cutover log'"'"'s mail table?'
   # Each work-queue area group takes the platform's mail: off the suppression
   # list, then one send SES accepts.
   'p4-3a1|idem|tty|rerun|scripts/ses-remove-suppressed-destination.sh --target production --address queue-finance@footbag.org'
@@ -837,18 +840,16 @@ PRODUCTION_PASS4_STEPS=(
   'p4-3f1|idem|tty|rerun|scripts/ses-remove-suppressed-destination.sh --target production --address queue-moderation@footbag.org'
   'p4-3f2|once|tty|log|scripts/verify-prod-email.sh --profile footbag-production-runtime --read-profile footbag-operator --inbox queue-moderation@footbag.org'
   'p4-4|once|tty|log|scripts/verify-prod-email.sh --profile footbag-production-runtime --read-profile footbag-operator'
-  'p4-5|ask|-|log|Outward contacts. Are the Stripe support email, the Network Solutions contacts and the Google organization contacts all on footbag.org addresses?'
   'p4-6|once|tty|log|scripts/mail-domain-cutover.sh --target production --stage ops-alert --address ops-alert@footbag.org'
   'p4-6a|mailwalk|tty|log|scripts/confirm-alarm-subscription.sh --target production'
   # One alarm on each topic the group joined: the critical one, then
   # us-west-2's.
   'p4-6b|once+mail|tty|log|scripts/send-test-alarm.sh --target production --alarm footbag-production-container-unhealthy-web'
   'p4-6c|once+mail|tty|log|scripts/send-test-alarm.sh --target production --region us-west-2 --alarm footbag-production-snapshots-hourly-replication-stopped'
-  'p4-6d|idem|tty|rerun|scripts/apply-account-baseline.sh --enable-alternate-contacts'
-  'p4-7|once|tty|log|scripts/publish-archive.sh --target production'
-  'p4-7a|read|tty|-|scripts/verify-replication.sh --target production'
-  'p4-7b|once|tty|log|scripts/backup-legacy-mirror.sh --target production'
-  'p4-7c|idem|tty|rerun|scripts/archive-source-switch.sh --target production'
+  # Asked last of the mail steps, so the outside tests run while the steps
+  # above do.
+  'p4-3|ask|-|log|Outside mail tests. At least a minute after the mail apply, has Julie run them, and are the results recorded in the cutover log'"'"'s mail table?'
+  'p4-7|read|tty|stdout=^The production archive bucket is already the source of truth|scripts/archive-source-switch.sh --target production --dry-run'
   # The load resets the payments pause, and the stub checkout grants a tier
   # without payment, so the pause follows it at once; a run that stops after
   # the load began runs the pause itself (offer_owed_steps).
@@ -909,7 +910,7 @@ PRODUCTION_PASS6_STEPS=(
   'p6-3b|read|cred|-|scripts/verify-host-env.sh --target production'
   'p6-3c|read|tty|-|npm run test:smoke -- --target production'
   'p6-4|once|cred|log|scripts/outbound-mail-pause.sh --target production --resume --reason launch-complete'
-  'p6-4a|ask|-|log|Area digests. On the System Parameters page, are all six work_queue_topic_route settings now 1, and recorded in the cutover log?'
+  'p6-4a|read+act|tty|-|scripts/host-diagnostics.sh --target production topic-routes||Area digests. On the System Parameters page, set all six work_queue_topic_route settings to 1. This step then reads that every one is on.'
   # Live payments. The live key has been in place since pass 3's one $10 test,
   # so this replaces no key and takes no donation.
   'p6-5a|once|tty|log|scripts/create-stripe-endpoint.sh --target production --mode live --verify --repair'
@@ -919,6 +920,9 @@ PRODUCTION_PASS6_STEPS=(
   'p6-5e|read|tty|stdout=^tfvars .*: payments_armed = armed$ && ^SSM  \(/footbag/production/app/payments_armed\): armed$|scripts/arming.sh --target production --status --profile footbag-operator'
   'p6-5f|ask|-|log|Payment reconciliation. Are both earlier canary charges resolved as unmatched settlements, each with a note naming its Stripe payment id?'
   'p6-6|ask|-|log|Search engines. Does www robots.txt allow everything, is the sitemap submitted, and is the maintenance page the outage page?'
+  # Two account chores no launch step stands on, kept out of the notice.
+  'p6-6a|ask|-|log|Outward contacts. Are the Stripe support email, the Network Solutions contacts and the Google organization contacts all on footbag.org addresses?'
+  'p6-6b|idem|tty|rerun|scripts/apply-account-baseline.sh --enable-alternate-contacts'
   # The close, 48 hours after the launch apply. Until then the read is
   # recorded as deferred, and what stands on it does not run.
   'p6-7a|read|tty|after=p6-2d+2880|scripts/verify-cutover-notice.sh --front-door --expect-live'
@@ -940,7 +944,7 @@ STAGING_NEEDS="s04b:s04a"
 # that took it, and each read or deletion after a host is replaced stands on
 # that replacement. The archive is refilled and edited only once it is
 # switched, and the switch is what makes an edit allowed.
-STAGING_NEEDS+=" s11k1:s11j s11r:s11j s11u:s11r s11v:s11r s13c:s11r s14b:s14a s14c:s14b"
+STAGING_NEEDS+=" s11k1:s11j s11r:s11j s11u:s11r s11v:s11r s13c:s11r s14b:s14a s14c:s14a"
 # The host restore and the fresh-instance rebuild each replace the serving
 # host, so each stands on a marker read (production is not live) and an email
 # read (the restored host cannot resend) of this same run: the restore on p90a
@@ -997,7 +1001,7 @@ PRODUCTION_PASS5_NEEDS="p5-2b:p5-2a"
 # Nothing in the launch pass runs without the go, wherever the run starts; the
 # close stands on its 48-hour read.
 PRODUCTION_PASS6_NEEDS="p6-7b:p6-7a p6-7c:p6-7a p6-7d:p6-7c"
-for id in p6-0a p6-0b p6-1 p6-1a p6-2b p6-2c p6-2d p6-3a p6-3b p6-3c p6-4 p6-4a p6-5a p6-5b p6-5c p6-5d p6-5e p6-5f p6-6 p6-7a; do
+for id in p6-0a p6-0b p6-1 p6-1a p6-2b p6-2c p6-2d p6-3a p6-3b p6-3c p6-4 p6-4a p6-5a p6-5b p6-5c p6-5d p6-5e p6-5f p6-6 p6-6a p6-6b p6-7a; do
   PRODUCTION_PASS6_NEEDS+=" ${id}:p6-0"
 done
 
@@ -1007,7 +1011,7 @@ done
 # step.
 STAGING_GROUPS=(
   'proofs:s01c s01b s01d s01e s02 s02a s02b s02c s02d s02e s02e1 s02g s02h s02i s02f s03 s04a s04b s04c s04d s04e s08a s08b s08c s08d s08e s09e s09f s09g s12 s13e s13f s13g s13h s13i s13j s14a s14b s14c s95'
-  'drills:s05a s05b s05c s05d s05e s06 s07d s10a s11a s11b s11b1 s11c s11d s11e s11g s11h s11i s11j s11k s11k1 s11l s11m s11n s11o s11p s11q s11r s11s s11t s11u s11v s11w s13a s13b s13c s13d s13k s13l s13m s13n s13o s13p s13q s13r s13s s13t s13u s13v'
+  'drills:s05b s05c s05e s06 s07d s10a s11a s11b s11c s11d s11e s11g s11h s11i s11j s11k s11k1 s11l s11m s11n s11o s11p s11q s11r s11s s11t s11u s11v s11w s13a s13b s13c s13d s13k s13l s13m s13n s13o s13p s13q s13r s13s s13t s13u s13v'
 )
 
 case "${TARGET}:${PASS}" in
@@ -1668,9 +1672,8 @@ resume_from() {
   # The zero-logins read stands on the gate the stop turned off.
   [[ "$1" == p13n ]] && { printf '%s' p13m1; return 0; }
   # The durability check's comparison (s05e) holds only against the digests
-  # its save (s05b) took in the same run, after the change s05a asks for, so a
-  # stop at it resumes at that change.
-  [[ "$1" == s05e ]] && { printf '%s' s05a; return 0; }
+  # its save (s05b) took in the same run, so a stop at it resumes at that save.
+  [[ "$1" == s05e ]] && { printf '%s' s05b; return 0; }
   # A read it stands on may stand on reads of its own, taken again as well.
   while (( ${#todo[@]} )); do
     at="${todo[0]}"; todo=("${todo[@]:1}")

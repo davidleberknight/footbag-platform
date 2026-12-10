@@ -6,8 +6,9 @@
  * name; it refuses to start when the alarm is missing or already firing, or
  * when staging is not serving the stub captcha answer; it posts the outage
  * answer through the front door with the site's own Origin; and it passes only
- * when the post answers 503 with a numeric Retry-After, the outage line reaches
- * the log group and the alarm fires, failing by name on each one that does not.
+ * when the post answers 503 with a numeric Retry-After or the maintenance page,
+ * the outage line reaches the log group and the alarm fires, failing by name on
+ * each one that does not.
  *
  * AWS, Terraform and curl are stand-ins answering from fixtures; every call is
  * recorded so a case can assert what was, and was not, sent.
@@ -44,6 +45,8 @@ interface Estate {
   postStatus?: string;
   /** Retry-After the login POST carries, or '' for none. */
   retryAfter?: string;
+  /** Page the login POST answers with. */
+  postBody?: string;
   /** Outage lines the log group reports. */
   loggedLines?: number;
 }
@@ -64,6 +67,7 @@ function run(target: string | null, estate: Estate = {}) {
   rmSync(counter, { force: true });
   rmSync(callLog, { force: true });
   writeFileSync(join(workDir, 'login.html'), estate.loginPage ?? STUB_LOGIN_PAGE);
+  writeFileSync(join(workDir, 'post.html'), estate.postBody ?? '');
 
   const aws = stub('aws', [
     'case "$1 $2" in',
@@ -87,6 +91,7 @@ function run(target: string | null, estate: Estate = {}) {
     'for a in "$@"; do case "$prev" in -o) out="$a" ;; -D) dump="$a" ;; esac; [[ "$a" == --data-urlencode ]] && post=1; prev="$a"; done',
     'if [[ -n "$post" ]]; then',
     `  printf "HTTP/2 ${estate.postStatus ?? '503'}\\r\\n${retryLine}\\r\\n" > "$dump"`,
+    `  [[ -n "$out" && "$out" != /dev/null ]] && cp ${JSON.stringify(join(workDir, 'post.html'))} "$out"`,
     `  printf "${estate.postStatus ?? '503'}"; exit 0`,
     'fi',
     `[[ -n "$out" && "$out" != /dev/null ]] && cp ${JSON.stringify(join(workDir, 'login.html'))} "$out"`,
@@ -125,6 +130,18 @@ describe('verify-captcha-outage-alarm.sh', () => {
     expect(posts[0]).toContain('cf-turnstile-response=stub-captcha-unavailable');
     expect(posts[0]).toContain(`${BASE_URL}/login`);
     expect(r.stderr).toContain('TEST SEAM');
+  });
+
+  // Defect caught: the proof fails on a healthy site, because the front door
+  // replaces every 503 with the maintenance page and drops the app's headers.
+  it('accepts the maintenance page the front door puts in place of the 503, and no other page', () => {
+    const page = readFileSync(join(process.cwd(), 'terraform/production/maintenance-page/maintenance.html'), 'utf8');
+    const served = run('staging', { retryAfter: '', postBody: page });
+    expect(served.status, served.stdout + served.stderr).toBe(0);
+    const other = run('staging', { retryAfter: '', postBody: '<h1>503</h1>' });
+    expect(other.status).toBe(1);
+    const wrongStatus = run('staging', { retryAfter: '', postStatus: '200', postBody: page });
+    expect(wrongStatus.status).toBe(1);
   });
 
   it('refuses production and a missing target before touching anything', () => {

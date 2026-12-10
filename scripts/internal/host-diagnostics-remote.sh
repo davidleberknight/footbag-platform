@@ -365,10 +365,10 @@ cmd_nginx_logs()  { service_logs "nginx logs" "${1:-80}" nginx; }
 cmd_all_logs()    { service_logs "all logs" "${1:-80}"; }
 
 # The units an operator reads during an incident: the container monitor and
-# crash-loop breaker, the backup, the burst monitor, and the certificate
-# renewal. Any other unit is refused, so the read stays the one the runbook
+# crash-loop breaker, the backup and its weekly restore test, the burst monitor,
+# and the certificate renewal. Any other unit is refused, so the read stays the one the runbook
 # names rather than whatever was typed.
-JOURNAL_UNITS='footbag-container-monitor.service footbag-backup.service footbag-backup.timer footbag-burst-monitor.service certbot-renew.service'
+JOURNAL_UNITS='footbag-container-monitor.service footbag-backup.service footbag-backup.timer footbag-restore-test.service footbag-burst-monitor.service certbot-renew.service'
 
 journal_redacted() { journalctl --no-pager --output=short-iso -u "$1" -n "$2" 2>&1 | redact_tokens; }
 
@@ -1538,6 +1538,59 @@ console.log(`LOGIN-CAPABLE OK: ${n} sign-in-capable non-persona account(s), with
 JS
 }
 
+cmd_topic_routes() {
+  # A check: every area's work-queue digest is switched on. The site reads an
+  # unset switch as off, and so does this. Exits 3 naming each area that is
+  # off; a test holds the list of areas to the site's own.
+  [[ $# -eq 0 ]] || { echo "usage: topic-routes" >&2; exit 2; }
+  banner "system_config_current: the area digest switches"
+  node_run <<'JS'
+const db = require('better-sqlite3')('/app/db/footbag.db', { readonly: true });
+const read = db.prepare('SELECT value_json FROM system_config_current WHERE config_key = ?').pluck();
+const off = [];
+for (const area of ['finance', 'membership', 'platform', 'sanctioning', 'freestyle', 'moderation']) {
+  const value = read.get('work_queue_topic_route_' + area);
+  console.log(`ROUTE ${area} ${value === '1' ? 'on' : 'off'}`);
+  if (value !== '1') off.push(area);
+}
+if (off.length > 0) {
+  console.log(`TOPIC ROUTES: ${off.length} area digest(s) off.`);
+  process.exit(3);
+}
+console.log('TOPIC ROUTES OK: every area digest is on');
+JS
+}
+
+cmd_claimable_player() {
+  # One old account the data-rights proof may claim and then delete on staging:
+  # unclaimed, not deceased, in neither honor group (whose name and deletion
+  # rules differ), with a name an account can be registered under, and whose
+  # past player has an event result to read afterwards. Prints the account's id
+  # and never the name; exits 3 when there is none.
+  [[ $# -eq 0 ]] || { echo "usage: claimable-player" >&2; exit 2; }
+  banner "legacy_members: an unclaimed past player"
+  node_run <<'JS'
+const db = require('better-sqlite3')('/app/db/footbag.db', { readonly: true });
+const rows = db.prepare(`
+  SELECT lm.legacy_member_id AS id,
+    COALESCE(NULLIF(TRIM(lm.real_name), ''), NULLIF(TRIM(hp.person_name), ''), NULLIF(TRIM(lm.display_name), '')) AS name
+  FROM legacy_members AS lm
+  JOIN historical_persons AS hp ON hp.legacy_member_id = lm.legacy_member_id
+  WHERE lm.claimed_by_member_id IS NULL AND lm.is_hof = 0 AND lm.is_bap = 0
+    AND hp.hof_member = 0 AND hp.bap_member = 0 AND hp.is_deceased = 0
+    AND EXISTS (SELECT 1 FROM event_result_entry_participants AS erp WHERE erp.historical_person_id = hp.person_id)
+    AND NOT EXISTS (SELECT 1 FROM members AS m WHERE m.historical_person_id = hp.person_id)
+  ORDER BY lm.legacy_member_id`).all();
+const usable = rows.find((r) => /^[A-Za-z0-9_-]{1,64}$/.test(r.id)
+  && (r.name ?? '').split(/\s+/).filter(Boolean).length >= 2 && !/\d/.test(r.name));
+if (!usable) {
+  console.log('NO CLAIMABLE PLAYER: no unclaimed old account of a past player fits the data-rights proof.');
+  process.exit(3);
+}
+console.log(`CLAIMABLE ${usable.id}`);
+JS
+}
+
 cmd_admin_login_hash() {
   # Whether a living administrator signs in with the address whose SHA-256 is
   # given. The suppression-removal script asks this before it lifts suppression
@@ -2203,6 +2256,7 @@ host diagnostics: subcommands (bash scripts/host-diagnostics.sh --target <env> <
     clock                    is the host clock synchronized: timedatectl, chrony tracking and sources
     journal <unit> [n]       last n journal lines (default 100) of footbag-container-monitor.service,
                              footbag-backup.service, footbag-backup.timer,
+                             footbag-restore-test.service,
                              footbag-burst-monitor.service or certbot-renew.service
     git-sha                  release dir git SHA
 
@@ -2224,6 +2278,9 @@ host diagnostics: subcommands (bash scripts/host-diagnostics.sh --target <env> <
                              exit 3 unless a living administrator signs in with
                              the address whose SHA-256 this is
     config [key-substr]      system_config (optionally filtered)
+    topic-routes             exit 3 unless every area's digest is switched on
+    claimable-player         one unclaimed old account of a past player, by id;
+                             exit 3 if there is none
     integrity                PRAGMA integrity_check
 
   Logs
@@ -2427,6 +2484,8 @@ main() {
     onboarding)           cmd_onboarding "$@" ;;
     login-capable)        cmd_login_capable "$@" ;;
     admin-login-hash)     cmd_admin_login_hash "$@" ;;
+    topic-routes)         cmd_topic_routes "$@" ;;
+    claimable-player)     cmd_claimable_player "$@" ;;
     reconciliation-issues) cmd_reconciliation_issues "$@" ;;
     payment-flows)        cmd_payment_flows "$@" ;;
     ap-expiry-health)     cmd_ap_expiry_health ;;

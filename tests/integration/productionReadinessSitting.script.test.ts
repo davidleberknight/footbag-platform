@@ -812,16 +812,16 @@ describe('stopping', () => {
     expect(r.status).toBe(1);
     expect(r.out).toMatch(/VERDICT: STOPPED AT s04a/);
     expect(r.out).toMatch(/--from-step s04a/);
-    expect(r.out).toMatch(/not run: s04b s04c s04d s04e s05a/);
+    expect(r.out).toMatch(/not run: s04b s04c s04d s04e s05b/);
     expect(firstCall(/table-digests|deploy-migrate/)).toBe(-1);
     expect(rows().at(-1)!.slice(3, 6)).toEqual(['s04a', expect.any(String), 'failed (exit 1)']);
   });
 
   // Defect caught: a hurried "y" or a bare Enter taken as yes.
   it.each([['y'], ['']])('treats %j as a decline and stops there', (answer) => {
-    const r = sit(['--target', 'staging', '--from-step', 's05a'], [answer, 'yes']);
+    const r = sit(['--target', 'production', '--from-step', 'p19a'], [answer, 'yes']);
     expect(r.status).toBe(1);
-    expect(r.out).toMatch(/VERDICT: STOPPED AT s05a/);
+    expect(r.out).toMatch(/VERDICT: STOPPED AT p19a/);
     expect(rows().at(-1)![5]).toBe('declined');
     expect(stepCalls()).toEqual([]);
   });
@@ -960,10 +960,10 @@ describe('stopping', () => {
   // question the operator has not read, so the steps after it run on an
   // attestation nobody gave, and the "no" typed at the question is never read.
   it('does not take a yes typed before the question as its answer', () => {
-    const r = sit(['--target', 'staging', '--from-step', 's05a', '--to-step', 's05b'], ['no'], { typeAhead: 'yes\n' });
+    const r = sit(['--target', 'production', '--from-step', 'p19a', '--to-step', 'p21a'], ['no'], { typeAhead: 'yes\n' });
     expect(r.status, r.out).toBe(1);
-    expect(r.out).toMatch(/VERDICT: STOPPED AT s05a/);
-    expect(firstCall(/table-digests/)).toBe(-1);
+    expect(r.out).toMatch(/VERDICT: STOPPED AT p19a/);
+    expect(firstCall(/create-stripe-endpoint/)).toBe(-1);
   });
 
   // Defect caught: a restore from some other host's snapshot (production's, or
@@ -999,7 +999,7 @@ describe('stopping', () => {
     expect(byId()).toMatchObject({ s11r: 'skipped (needs s11j)', s11u: 'skipped (needs s11r)', s11v: 'skipped (needs s11r)' });
     expect(firstCall(/restore-host\.sh/)).toBe(-1);
     sit(['--target', 'staging', '--from-step', 's14b', '--to-step', 's14c']);
-    expect(byId()).toMatchObject({ s14b: 'skipped (needs s14a)', s14c: 'skipped (needs s14b)' });
+    expect(byId()).toMatchObject({ s14b: 'skipped (needs s14a)', s14c: 'skipped (needs s14a)' });
     expect(firstCall(/sync-archive-to-staging|rehearse-archive-edit/)).toBe(-1);
   });
 });
@@ -1330,7 +1330,7 @@ describe('derived values', () => {
 
   it('removes the probe table of the durability run in the same run', async () => {
     const kept = keepMigrations();
-    const r = sit(['--target', 'staging', '--from-step', 's05b', '--to-step', 's07d'], YES(1));
+    const r = sit(['--target', 'staging', '--from-step', 's05b', '--to-step', 's07d']);
     expect(r.status, r.out).toBe(0);
     const [probe, cleanup] = kept();
     const stamp = probe.match(/sitting_durability_(\d{14})/)![1];
@@ -1356,18 +1356,19 @@ describe('derived values', () => {
   it('passes the digests that match and fails the ones that differ', () => {
     const same = 'DIGEST members rows=3 sha256=' + 'b'.repeat(64);
     writeRules([{ match: 'scripts/host-diagnostics.sh * table-digests', stdout: same }]);
-    expect(sit(['--target', 'staging', '--from-step', 's05b', '--to-step', 's05e'], ['yes']).status).toBe(0);
+    // Nobody is asked anything: the two digest reads are the whole proof.
+    expect(sit(['--target', 'staging', '--from-step', 's05b', '--to-step', 's05e']).status).toBe(0);
 
     writeRules([{ match: 'scripts/host-diagnostics.sh * table-digests',
       stdout: `${same}~DIGEST members rows=3 sha256=${'c'.repeat(64)}` }]);
-    const r = sit(['--target', 'staging', '--from-step', 's05b', '--to-step', 's05e'], ['yes']);
+    const r = sit(['--target', 'staging', '--from-step', 's05b', '--to-step', 's05e']);
     expect(r.status).toBe(1);
     expect(r.out).toMatch(/VERDICT: STOPPED AT s05e/);
     expect(rows().at(-1)![6]).toMatch(/the preserved tables changed: > DIGEST members rows=3 sha256=c{64}/);
     // Defect caught: the stop handing the operator a resume at the comparison,
     // which has no digests saved in a new run and can only fail again; the
-    // check restarts at the change it asks for.
-    expect(r.out).toMatch(/--from-step s05a --to-step s05e/);
+    // check restarts at the save.
+    expect(r.out).toMatch(/--from-step s05b --to-step s05e/);
   });
 });
 
@@ -1610,7 +1611,7 @@ describe('steps that need alarm mail', () => {
   // test alarm sent while nothing can receive it.
   it('defers them while the subscriptions are pending, and carries on with the rest', () => {
     writeRules([PENDING]);
-    const r = sit(['--target', 'staging', '--from-step', 's04a', '--to-step', 's05a'], ['yes']);
+    const r = sit(['--target', 'staging', '--from-step', 's04a', '--to-step', 's05b']);
     // Defect caught: a run whose alarm work was all deferred passing as done.
     expect(r.status, r.out).toBe(3);
     expect(r.out).toMatch(/VERDICT: PENDING: skipped s04b; deferred s04a s04c s04d s04e +\(exit 3\)/);
@@ -1620,7 +1621,7 @@ describe('steps that need alarm mail', () => {
       ['s04c', 'deferred (alarm mail not confirmed)'],
       ['s04d', 'deferred (alarm mail not confirmed)'],
       ['s04e', 'deferred (alarm mail not confirmed)'],
-      ['s05a', 'ok'],
+      ['s05b', 'ok'],
     ]);
     expect(firstCall(/send-test-alarm/)).toBe(-1);
     expect(firstCall(/active-alarms/)).toBe(-1);
@@ -2342,6 +2343,7 @@ describe('the production steps around email, the zero-logins gate and the archiv
       '1': dry(),
       '2': spawnSync('bash', [SCRIPT, '--target', 'production', '--pass', '2', '--dry-run'], { encoding: 'utf-8', ...SPAWN_GUARD }).stdout,
       '3': spawnSync('bash', [SCRIPT, '--target', 'production', '--pass', '3', '--dry-run'], { encoding: 'utf-8', ...SPAWN_GUARD }).stdout,
+      '6': spawnSync('bash', [SCRIPT, '--target', 'production', '--pass', '6', '--dry-run'], { encoding: 'utf-8', ...SPAWN_GUARD }).stdout,
     };
     const kindOf = (out: string, id: string) => out.match(new RegExp(`^ {2}${id} +(\\S+) `, 'm'))?.[1];
     for (const id of ['p07a', 'p13p', 'p17a', 'p18a', 'p21c2', 'p21o']) expect(kindOf(passes['1']!, id), id).toBeUndefined();
@@ -2350,6 +2352,7 @@ describe('the production steps around email, the zero-logins gate and the archiv
         'p21s1', 'p21u', 'p21w', 'p21z', 'p21f2', 'p93b2', 'p22b', 'p22b1', 'p22c'],
       '2': ['p2-7d', 'p2-9a', 'p2-9d'],
       '3': ['p3-1', 'p3-1a', 'p3-3a', 'p3-4c', 'p3-4d', 'p3-4e', 'p3-4j'],
+      '6': ['p6-4a'],
     };
     for (const [pass, ids] of Object.entries(reads)) {
       for (const id of ids) expect(kindOf(passes[pass]!, id), `${pass}:${id}`).toMatch(/^read(\+act)?$/);
@@ -3322,12 +3325,20 @@ describe('the origin fence, firewall, replication, bulk-send, suppression, heade
 });
 
 describe('the staging apply, deploy and gate steps, and the staging groups', () => {
+  // Defect caught: a staging question whose answer a script can read, so a
+  // person must sit through a run that otherwise needs nobody.
+  it('asks nothing on staging, and proves a member\'s download and deletion with a script', () => {
+    const out = dryArgs().stdout;
+    expect(out).not.toMatch(/^ {2}s\S+ +ask /m);
+    expect(out).toMatch(/^ {2}s09g +once +scripts\/verify-data-rights\.sh --target staging$/m);
+  });
+
   const dryArgs = (...args: string[]) => spawnSync('bash', [SCRIPT, '--target', 'staging', ...args, '--dry-run'], { encoding: 'utf-8', ...SPAWN_GUARD });
   const ids = (out: string) => [...out.matchAll(/^ {2}(s\d+[a-z]?\d*) /gm)].map((m) => m[1]);
   // The drills sitting, written out by hand: every step that takes staging
   // down.
-  const DRILLS = ['s05a', 's05b', 's05c', 's05d', 's05e', 's06', 's07d', 's10a',
-    's11a', 's11b', 's11b1', 's11c', 's11d', 's11e', 's11g', 's11h', 's11i', 's11j', 's11k', 's11k1', 's11l', 's11m', 's11n',
+  const DRILLS = ['s05b', 's05c', 's05e', 's06', 's07d', 's10a',
+    's11a', 's11b', 's11c', 's11d', 's11e', 's11g', 's11h', 's11i', 's11j', 's11k', 's11k1', 's11l', 's11m', 's11n',
     's11o', 's11p', 's11q', 's11r', 's11s', 's11t', 's11u', 's11v', 's11w', 's13a', 's13b', 's13c', 's13d', 's13k', 's13l', 's13m', 's13n', 's13o',
     's13p', 's13q', 's13r', 's13s', 's13t', 's13u', 's13v'];
 
@@ -3456,7 +3467,7 @@ describe('the staging apply, deploy and gate steps, and the staging groups', () 
     expect(r.status).toBe(1);
     expect(r.out).toMatch(/VERDICT: STOPPED AT s04a/);
     expect(r.out).toMatch(/not run: s04b s04c s04d s04e s08a s08b/);
-    expect(r.out).not.toMatch(/not run: [^\n]*s05a/);
+    expect(r.out).not.toMatch(/not run: [^\n]*s05b/);
     expect(r.out).toMatch(/--target staging --group proofs --changed/);
     expect(r.out).not.toMatch(/--from-step/);
 
@@ -3488,13 +3499,13 @@ describe('the staging apply, deploy and gate steps, and the staging groups', () 
 
   // Defect caught: --changed taking up the durability comparison alone, which
   // has no digests saved in its run and can only fail again, rather than the
-  // stretch from the change it asks for.
+  // stretch from the save it is compared with.
   it('brings the stretch a step resumes from into --changed', () => {
     const same = 'DIGEST members rows=3 sha256=' + 'b'.repeat(64);
     writeRules([{ match: 'scripts/host-diagnostics.sh * table-digests', stdout: `${same}~DIGEST members rows=3 sha256=${'c'.repeat(64)}` }]);
-    expect(sit(['--target', 'staging', '--from-step', 's05a', '--to-step', 's05e'], YES(2)).status).toBe(1);
+    expect(sit(['--target', 'staging', '--from-step', 's05b', '--to-step', 's05e']).status).toBe(1);
     const s = sit(['--target', 'staging', '--group', 'drills', '--changed', '--status']);
-    expect(ids(s.out).slice(0, 5)).toEqual(['s05a', 's05b', 's05c', 's05d', 's05e']);
+    expect(ids(s.out).slice(0, 3)).toEqual(['s05b', 's05c', 's05e']);
   });
 });
 
@@ -3560,6 +3571,23 @@ describe('the cutover passes', () => {
   };
   const PAUSE = 'scripts/payments-pause.sh --target production --pause --reason paused-until-launch';
   const pauses = () => calls().filter((c) => c.call === PAUSE);
+
+  // Defect caught: a copy of the whole archive, hours long, run while the site
+  // is down behind the notice; or cutover day going ahead with the archive's
+  // source never switched, or starting the switch and its copy that day.
+  it('copies the archive and switches its source before cutover day, which only reads that it is done', () => {
+    const COPIES = /publish-archive|backup-legacy-mirror|backfill-replication|sync-archive|archive-source-switch(?!.*--dry-run)/;
+    const dry = (n: string) => spawnSync('bash', [SCRIPT, ...pass(n), '--dry-run'], { encoding: 'utf-8', ...SPAWN_GUARD }).stdout.split('\n');
+    expect(['4', '5', '6'].flatMap((n) => dry(n).filter((l) => COPIES.test(l)))).toEqual([]);
+    expect(dry('3').filter((l) => COPIES.test(l)).map((l) => l.trim().split(/\s+/)[0])).toEqual(['p3-6', 'p3-6b', 'p3-6c']);
+
+    const SWITCH = 'scripts/archive-source-switch.sh --target production --dry-run';
+    const check = pass('4', '--from-step', 'p4-7', '--to-step', 'p4-7');
+    writeRules([{ match: SWITCH, stdout: 'Dry run: every precondition holds; nothing changed.' }]);
+    expect(sit(check).status).toBe(1);
+    writeRules([{ match: SWITCH, stdout: 'The production archive bucket is already the source of truth; nothing to do.' }]);
+    expect(sit(check).status).toBe(0);
+  });
 
   // Defect caught: the load run before the question that certifies its data,
   // payments left open past it, or production made live before its rollback
@@ -3690,7 +3718,7 @@ describe('the cutover passes', () => {
   // payments resumed before they are armed.
   it('launches in order and leaves the 48-hour close deferred', () => {
     writeRules([EMPTY_OUTBOX, PAYMENTS_ARMED]);
-    const r = sit(pass('6'), YES(4));
+    const r = sit(pass('6'), YES(5));
     expect(r.status, r.out).toBe(3);
     expect(stepCalls().map((c) => c.call.replace(/^scripts\//, ''))).toEqual([
       'check-certificate-transparency.sh --domain footbag.org',
@@ -3704,11 +3732,13 @@ describe('the cutover passes', () => {
       'verify-host-env.sh --target production',
       'npm run test:smoke -- --target production',
       'outbound-mail-pause.sh --target production --resume --reason launch-complete',
+      'host-diagnostics.sh --target production topic-routes',
       'create-stripe-endpoint.sh --target production --mode live --verify --repair',
       'create-stripe-endpoint.sh --target production --mode live --verify',
       'arming.sh --target production --switch payments --state armed --profile footbag-operator',
       'payments-pause.sh --target production --resume --reason launch',
       'arming.sh --target production --status --profile footbag-operator',
+      'apply-account-baseline.sh --enable-alternate-contacts',
     ]);
     expect(result('p6-7a')).toMatch(/^deferred \(not due until /);
     for (const id of ['p6-7b', 'p6-7c', 'p6-7d']) expect(result(id), id).toMatch(/^skipped/);
