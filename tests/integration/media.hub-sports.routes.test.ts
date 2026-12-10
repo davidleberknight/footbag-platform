@@ -107,9 +107,9 @@ describe('GET /media sport row', () => {
 
     const cards = allCardHrefs(res.text);
     expect(cards.length, cards.join(', ')).toBe(new Set(cards).size);
-    // ordering-is-the-contract: the browse card, the sport row, then the
-    // Curated galleries card (its gallery now has an item); a visitor holds no
-    // member gallery or share card here, and no other card exists.
+    // ordering-is-the-contract: the browse card, then the sport row; curated
+    // galleries have no card of their own, a visitor holds no member gallery
+    // or share card here, and no other card exists.
     expect(cards).toEqual([
       '/media/browse',
       '/freestyle/media',
@@ -117,7 +117,6 @@ describe('GET /media sport row', () => {
       '/media/browse?tag=sideline',
       '/media/browse?tag=consecutives',
       '/media/gallery_chinlone',
-      '/media/curated-galleries',
     ]);
   });
 });

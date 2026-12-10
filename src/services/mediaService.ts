@@ -9,10 +9,10 @@
  *   - /media hub page read (collection cards: the browse card, then one card
  *     per sport whose hashtag at least one live item carries, leading to the
  *     sport's collection page where one exists and to its hashtag browse page
- *     otherwise; then the Curated galleries card, linking to the
- *     curated-galleries list page, and the Member galleries card, linking to
- *     the member-galleries list page). A member viewer also gets a Share Your
- *     Media card after those two: the upload form for a member holding Tier 1
+ *     otherwise; then the Member galleries card, linking to the
+ *     member-galleries list page). Curated galleries have no hub card: each is
+ *     reached through its sport's page. A member viewer also gets a Share Your
+ *     Media card after the Member galleries card: the upload form for a member holding Tier 1
  *     benefits, the Tier 1 benefit text and upgrade link otherwise; a visitor
  *     or a registrant still onboarding never sees it
  *   - /media/member-galleries and /media/curated-galleries list page reads
@@ -21,7 +21,12 @@
  *     paged with `?page=` at the shared page size, excluding the auto-default
  *     Personal Gallery; a page past the last is not found). Both are shaped by
  *     one helper, so their order, paging and entries match; only the member
- *     list carries an owner line. Each hub card appears on the same has-items
+ *     list carries an owner line. The curated list leaves out a gallery whose
+ *     hashtags include all of another listed curated gallery's, since it can
+ *     only hold part of that gallery's items; it stays reachable at its URL.
+ *     The curated list is linked from no visitor page and left out of the
+ *     sitemap; it stays reachable at its URL.
+ *     The Member galleries hub card appears on the same has-items
  *     rule. Every gallery's item count and newest matching upload are read in
  *     one statement per list (`listNamedGallerySummariesByOwnerKind`), never
  *     per gallery
@@ -1169,6 +1174,31 @@ function namedGallerySummaries(kind: GalleryOwnerKind): NamedGallerySummaryRow[]
   return media.listNamedGallerySummariesByOwnerKind.all(kind === 'curated' ? 1 : 0) as NamedGallerySummaryRow[];
 }
 
+// A gallery holds the items carrying all of its hashtags and none of its
+// excluded ones. So a gallery whose hashtags include all of another listed
+// gallery's, and which excludes at least what that gallery excludes, can only
+// ever hold part of that gallery's items: the individual-shred era galleries
+// within Individual Shred Videos. The curated list shows the wider gallery
+// alone, so it does not repeat the same clips; each part stays reachable at
+// its own URL. Galleries with identical hashtags are both kept.
+function withoutPartGalleries(rows: NamedGallerySummaryRow[]): NamedGallerySummaryRow[] {
+  const criteria = new Map(rows.map((row) => {
+    const tags = media.listGalleryTagSetsNormalized.all(row.id, row.id) as
+      Array<{ kind: 'criteria' | 'exclude'; tag_normalized: string }>;
+    const of = (kind: string) => new Set(tags.filter((t) => t.kind === kind).map((t) => t.tag_normalized));
+    return [row.id, { include: of('criteria'), exclude: of('exclude') }];
+  }));
+  const holdsAll = (outer: Set<string>, inner: Set<string>) => [...inner].every((t) => outer.has(t));
+  return rows.filter((part) => {
+    const p = criteria.get(part.id)!;
+    return !rows.some((whole) => {
+      if (whole.id === part.id) return false;
+      const w = criteria.get(whole.id)!;
+      return p.include.size > w.include.size && holdsAll(p.include, w.include) && holdsAll(p.exclude, w.exclude);
+    });
+  });
+}
+
 // One gallery list page, member or curated: the same order, paging, covers and
 // entry layout, so the two lists cannot drift apart. A gallery with no matching
 // items offers a visitor nothing, so it is left off the list; it stays
@@ -1658,19 +1688,18 @@ export const mediaService = {
       const galleries = media.listAllNamedGalleries.all() as NamedGalleryWithOwnerRow[];
 
       // The hub does not list each gallery inline: member-owned named
-      // galleries live behind the Member galleries card and its list page, and
-      // the system member's curated galleries behind the Curated galleries card
-      // and its list page. Each card links to its list page only while at least
-      // one such gallery has a matching item; an empty gallery offers a visitor
-      // nothing, so it does not count.
+      // galleries live behind the Member galleries card and its list page,
+      // which links only while at least one such gallery has a matching item;
+      // an empty gallery offers a visitor nothing, so it does not count. The
+      // system member's curated galleries are reached through their sport's
+      // card rather than a card of their own, since every clip on the hub's
+      // sport row is already curated.
       const hasMemberGalleries = namedGallerySummaries('member').length > 0;
-      const hasCuratedGalleries = namedGallerySummaries('curated').length > 0;
 
       // The browse-by-hashtag card leads with a distinct green treatment. The
       // sport row follows, so a visitor can choose a sport without knowing its
-      // hashtag; each sport is its one card on the hub. Then the Curated
-      // galleries card, the Member galleries card and, for a member, Share
-      // Your Media.
+      // hashtag; each sport is its one card on the hub. Then the Member
+      // galleries card and, for a member, Share Your Media.
       const browseCard: MediaHubCard = {
         title: 'Browse by Hashtag',
         description: 'Find every photo and video matching a set of hashtags.',
@@ -1679,12 +1708,6 @@ export const mediaService = {
         accent: true,
       };
       const cards: MediaHubCard[] = [
-        {
-          title: 'Curated Galleries',
-          description: 'Photo and video galleries curated by IFPA.',
-          href: hasCuratedGalleries ? '/media/curated-galleries' : null,
-          cta: hasCuratedGalleries ? 'Browse Curated Galleries' : null,
-        },
         {
           title: 'Member Galleries',
           description: 'Photo and video galleries created by IFPA members.',
@@ -1736,7 +1759,7 @@ export const mediaService = {
   // one is IFPA's. Takes no viewer, because nothing on it varies by viewer.
   getCuratedGalleriesPage(rawPage?: unknown): PageViewModel<NamedGalleryListContent> {
     return runSqliteRead('mediaService.getCuratedGalleriesPage', () => shapeGalleryListPage({
-      rows: namedGallerySummaries('curated'),
+      rows: withoutPartGalleries(namedGallerySummaries('curated')),
       rawPage,
       basePath: '/media/curated-galleries',
       title: 'Curated Galleries',

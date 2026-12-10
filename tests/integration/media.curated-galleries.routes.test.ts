@@ -1,5 +1,6 @@
 /**
- * The /media hub Curated galleries card and the curated-galleries list page.
+ * The curated-galleries list page, which the /media hub does not link, and
+ * the hub without a curated card.
  *
  * The list holds the system member's named galleries that have at least one
  * matching item, entry for entry like the member-galleries list but with no
@@ -99,12 +100,13 @@ beforeAll(async () => {
 afterAll(() => cleanupTestDb(dbPath));
 
 describe('GET /media (hub) with a curated gallery that has items', () => {
-  it('links the Curated galleries card to the curated-galleries list', async () => {
+  it('offers no curated-galleries card, while the Member galleries card stays', async () => {
     const res = await page('/media');
     expect(res.status).toBe(200);
-    // Catches: curated galleries with content but no way to reach their list from the hub.
-    expect(res.text).toContain(`href="${LIST}"`);
-    // Catches: the new card displacing the member-galleries card it sits beside.
+    // Catches: the hub sending visitors to a curated list that repeats the
+    // galleries its sport cards already reach.
+    expect(res.text).not.toContain(`href="${LIST}"`);
+    // Catches: dropping the curated card taking the member-galleries card with it.
     expect(res.text).toContain(`href="${MEMBER_LIST}"`);
   });
 });

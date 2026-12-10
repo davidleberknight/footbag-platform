@@ -1,9 +1,8 @@
 /**
- * The /media hub Curated galleries card and the curated-galleries list page in
- * the empty state: a curated gallery exists, but no item matches it, while a
- * member gallery has items. An empty gallery offers a visitor nothing, so the
- * hub hides the curated card while keeping the member card, and the list page
- * renders its empty state, while the gallery's own URL keeps working.
+ * The curated-galleries list page in the empty state: a curated gallery
+ * exists, but no item matches it, while a member gallery has items. The hub
+ * keeps the member card and offers no curated card, the list page renders its
+ * empty state, and the gallery's own URL keeps working.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
@@ -48,12 +47,12 @@ beforeAll(async () => {
 afterAll(() => cleanupTestDb(dbPath));
 
 describe('GET /media (hub) when no curated gallery has items', () => {
-  it('hides the Curated galleries card and keeps the Member galleries card', async () => {
+  it('offers no curated card and keeps the Member galleries card', async () => {
     const res = await page('/media');
     expect(res.status).toBe(200);
     // Catches: a curated card linking to a list that has nothing on it.
     expect(res.text).not.toContain('href="/media/curated-galleries"');
-    // Catches: the curated has-content check hiding the member card too.
+    // Catches: an empty curated gallery hiding the member card too.
     expect(res.text).toContain('href="/media/member-galleries"');
   });
 });
