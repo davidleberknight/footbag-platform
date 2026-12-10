@@ -364,8 +364,10 @@ exception below.
 - **The five symbolic layers are doctrine-blocked or code-managed.** A trick
   page's educational links are decided from the trick's own base trick and
   modifier links when it renders, so no symbolic layer changes when a trick does.
-  Equivalence clusters are doctrine-blocked; movement archetypes, topology groups,
-  modifier groups, and glossary crosslinks are intentionally code-managed. Before
+  Equivalence clusters (tricks that reduce to the same symbolic reading) are
+  doctrine-blocked; movement archetypes (shared uptime, midtime and downtime
+  patterns), topology groups (tricks grouped by movement mechanic), modifier
+  groups, and glossary crosslinks are intentionally code-managed. Before
   cutover the committed spreadsheets are authoritative; after cutover the database
   tables are, and the curated layers change only through a reviewed database
   migration.
@@ -421,8 +423,8 @@ they were hand-edited and loaded by
 the disposable rebuild, with git as the audit trail. The input classes and what
 each owned:
 
-- The base-dictionary tricks, modifiers, and aliases CSVs (the curated-v1
-  foundation).
+- The base-dictionary tricks, modifiers, and aliases CSVs (the original curated
+  dictionary the overlays below build on).
 - The alias additions and override CSVs.
 - The curated expert-review addition and correction overlays.
 - The records masters.

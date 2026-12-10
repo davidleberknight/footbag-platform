@@ -943,7 +943,7 @@ export function buildModifierFamilyPage(
       adds:          row?.adds ?? null,
       detailHref:    `/freestyle/tricks/${step.slug}`,
       stepNumber:    idx + 1,
-      isPilot:       !!row,   // pilot rendering decision deferred to template
+      isPilot:       !!row,   // the step is a dictionary row, so its name links to the trick's page
     };
   });
 

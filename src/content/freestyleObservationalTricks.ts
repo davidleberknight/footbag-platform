@@ -139,9 +139,8 @@ export const OBSERVATIONAL_TRICKS: readonly ObservationalTrick[] = [
   // The FootbagMoves reading of 5 (recursive atomic naming) is
   // non-authoritative.
   // 'bling-blang' is omitted: now canonical in freestyle_tricks.
-  // 'blurrage' is omitted: promoted to canonical via the
-  // doctrine-divergence pilot. IFPA-derived ADD 4 (stepping + barrage);
-  // the PB-source claim of 3 is a historical divergence (linked to Red Q7).
+  // 'blurrage' is omitted: promoted to canonical with its IFPA-derived ADD 4
+  // (stepping + barrage); PassBack's claim of 3 is a historical divergence.
   {
     folkSlug:           'blurrier',
     displayName:        'Blurrier',
@@ -377,9 +376,8 @@ export const OBSERVATIONAL_TRICKS: readonly ObservationalTrick[] = [
     curatorNote:        null,
     unresolvedBlockers: [],
   },
-  // 'predator' is omitted: promoted to canonical via the
-  // doctrine-divergence pilot. IFPA-derived ADD 4 (atomic + dlo); PassBack's
-  // claim of 3 is documented as a historical divergence.
+  // 'predator' is omitted: promoted to canonical with its IFPA-derived ADD 4
+  // (atomic + dlo); PassBack's claim of 3 is a historical divergence.
   // 'reactor' is omitted: now canonical in freestyle_tricks.
   // 'ripped-warrior' is omitted: now canonical in freestyle_tricks.
   {
@@ -394,9 +392,8 @@ export const OBSERVATIONAL_TRICKS: readonly ObservationalTrick[] = [
     curatorNote:        null,
     unresolvedBlockers: [],
   },
-  // 'schmoe' is omitted: promoted to canonical via the doctrine-divergence
-  // pilot. IFPA-derived ADD 3 (stepping + legover); the PB-source claim of
-  // 2 is documented as historical-divergence.
+  // 'schmoe' is omitted: promoted to canonical with its IFPA-derived ADD 3
+  // (stepping + legover); PassBack's claim of 2 is a historical divergence.
   {
     folkSlug:           'scorpion_s_tail',
     displayName:        'Scorpion\'s Tail',

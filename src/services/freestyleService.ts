@@ -1290,10 +1290,9 @@ export interface FreestyleTrickContent {
   // after About. Null when the
   // trick has none of those facts (e.g. a bare family-base atom).
   structuralFacts: TrickStructuralFacts | null;
-  // Single-page pilot. Populated only for the flagship
-  // pilot trick (montage). Null for every other trick so the legacy template
-  // continues to render unchanged. When populated, the universal shell
-  // renders the single-page section sequence instead of the legacy ordering.
+  // The trick's curator-written prose: the hero's short description and the
+  // technique notes (execution, learning and prerequisite paragraphs), with
+  // its featured media. Null when the trick has none of that prose.
   ux2Pilot: Ux2PilotData | null;
   // Density classification. Derived from existing data only
   // (modifier count, notation presence, operational notation presence, records,
@@ -1347,9 +1346,9 @@ export interface FreestyleTrickContent {
   // Renders in the universal notation card (below Execution notation) for
   // every trick that has a derivation, bases and derivatives alike.
   addAnalysis: TrickAddAnalysisDisclosure | null;
-  // First-class trick promotion flag (pilot). True when the slug passes
-  // the First-Class ADD Convergence Rule AND appears in the pilot
-  // allow-list. Drives first-class-only surfaces elsewhere on the page.
+  // True when the trick is first-class: it passes the ADD convergence check
+  // and is on one of the first-class lists. Drives first-class-only surfaces
+  // elsewhere on the page.
   isFirstClass: boolean;
   // Reverse-pair transform overlay.
   // Populated only for the five curator-locked reverse-direction
@@ -3300,12 +3299,11 @@ const FIRST_CLASS_TIER_2: ReadonlySet<string> = new Set([
   'paradox_high_plains_drifter', // paradox(+1) + HPD(4) = 5 ADD (FB.org)
   'stepping_ducking_paradox_blender', // stepping(+1) + ducking(+1) + paradox(+1) + blender(4) = 7 ADD (FB.org)
   'paradox_blizzard',        // paradox(+1) + blizzard(3) = 4 ADD (FB.org; stepwise via blizzard)
-  // ── Doctrine-divergence pilot batch. Each carries a +1 gap between
-  //    IFPA-grammar derivation (canonical) and the PassBack source claim;
-  //    the canonical value is published.
-  'blurrage',                // stepping(+1) + barrage(3) = 4 ADD (PB-source: 3)
-  'predator',                // atomic(+1) + dlo(3) = 4 ADD (PB-source: 3)
-  'schmoe',                  // stepping(+1) + legover(2) = 3 ADD (PB-source: 2)
+  // ── Tricks whose IFPA-derived ADD is 1 more than PassBack's figure;
+  //    the IFPA-derived value is the one published.
+  'blurrage',                // stepping(+1) + barrage(3) = 4 ADD (PassBack: 3)
+  'predator',                // atomic(+1) + dlo(3) = 4 ADD (PassBack: 3)
+  'schmoe',                  // stepping(+1) + legover(2) = 3 ADD (PassBack: 2)
   // ── Polish promotions: three ATW-family promoted
   //    rows + three held-stall leg-over family rows + butterfly-kick
   //    correction. Each has its operational notation populated;
@@ -3776,7 +3774,7 @@ export interface FirstClassConvergenceResult {
  * null when derivation is impossible (missing base, missing modifier-
  * table row, non-numeric ADD).
  *
- * The pilot scope handles atomic + simple +1-stack patterns. Composite-
+ * This derivation handles atomic tricks and simple +1 stacks. Composite-
  * modifier expansion (blurry = stepping + paradox; see workbook's
  * MODIFIER_COMPOSITIONS) is NOT applied at the TS layer — slugs whose
  * official ADD depends on composite-modifier expansion remain
