@@ -266,11 +266,15 @@
 
 **Stripe Webhook**: HTTP callback from Stripe notifying Footbag.org of payment events (payment succeeded, subscription canceled, payment failed). Footbag.org validates webhook signatures using HMAC-SHA256 and processes each event synchronously and idempotently, deduplicated via the `stripe_events` table.
 
+**Surface (freestyle)**: Short for contact surface: the part of the foot or body that meets the bag, such as the toe or the clipper. Public definition: `/freestyle/glossary#term-contact-surface`.
+
 **Terraform**: Open-source infrastructure-as-code tool using declarative configuration files (.tf) to provision and manage cloud resources. Footbag.org defines all AWS infrastructure in Terraform under the /terraform directory; running terraform plan shows a diff of planned changes and terraform apply creates or updates resources, enabling reproducible environment creation and infrastructure change review via pull requests.
 
 **Tier**: On this site, a member's membership tier, Tier 0 to Tier 3, set out in the user stories' Membership Tiers and Flags section. Freestyle uses two other senses, always with their qualifier: an ADD level, the group of tricks sharing one ADD value on the dictionary's by-ADD view; and a string-quality level, a named minimum ADD for every trick in a string, such as Tiltless (at least 2 ADD).
 
 **TLS (Transport Layer Security)**: Cryptographic protocol encrypting internet communications between browsers and servers. Footbag.org uses TLS 1.2+ for all HTTPS connections via CloudFront and nginx, protecting credentials and personal data in transit.
+
+**Trick (freestyle)**: A recognized freestyle movement pattern that resolves to a defined outcome, usually a stall or a kick. Each trick is a row in the dictionary table `freestyle_tricks`, edited in the trick editor. Public definition: `/freestyle/glossary#term-trick`.
 
 **TypeScript**: Typed superset of JavaScript adding static type checking at compile time. Footbag.org uses TypeScript for all application code (server, worker, optional client enhancement) catching type errors during development instead of production. Compiles to JavaScript for Node.js execution.
 
