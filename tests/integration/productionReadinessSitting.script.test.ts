@@ -158,7 +158,7 @@ function stageTree(): void {
   for (const args of [['staging'], ['production'], ...LATER_PASSES]) {
     const r = spawnSync('bash', [SCRIPT, '--target', ...args, '--dry-run'], { encoding: 'utf-8', ...SPAWN_GUARD });
     expect(r.status, r.stderr).toBe(0);
-    for (const m of r.stdout.matchAll(/(?:^|\] |\s)((?:scripts|legacy_data)\/\S+\.sh|deploy_to_aws\.sh)/gm)) {
+    for (const m of r.stdout.matchAll(/(?:^|\] |\s)((?:scripts|legacy_data)\/\S+\.sh|deploy_to_aws\.sh|run_all_tests\.sh)/gm)) {
       const path = join(root, m[1]);
       mkdirSync(dirname(path), { recursive: true });
       writeFileSync(path, STUB);
@@ -173,28 +173,12 @@ function stageTree(): void {
   chmodSync(status, 0o755);
 }
 
-/** The snapshot of staging's replaced instance a restore should choose among INSTANCE_SNAPSHOTS. */
-const REPLACED_SNAPSHOT = 'footbag-staging-web-r202611260110-pre-replace-20261126T041209Z';
-/** Lightsail's complete instance snapshots: newest last, so neither end of the list is the one to choose. */
-const INSTANCE_SNAPSHOTS: [string, string][] = [
-  ['2026-11-23T20:18:00+00:00', 'footbag-staging-web-pre-replace-20261123T201747Z'],
-  ['2026-11-26T04:13:00+00:00', REPLACED_SNAPSHOT],
-  ['2026-11-25T04:13:00+00:00', 'footbag-staging-web-pre-replace-20261125T041209Z'],
-  ['2026-11-27T04:13:00+00:00', 'footbag-production-web-pre-replace-20261127T041209Z'],
-  ['2026-11-28T04:13:00+00:00', 'footbag-staging-web-pre-step-20261128T041209Z'],
-  ['2026-11-29T04:13:00+00:00', 'footbag-staging-web-pre-replace-20261129T041209Z --dry-run'],
-];
-
-/** The aws stand-in: the routine backups, one modified `offsetSecs` from now, and the instance snapshots. */
-function awsStub(offsetSecs: number, snapshots = INSTANCE_SNAPSHOTS): string {
+/** The aws stand-in: the routine backups, one modified `offsetSecs` from now. */
+function awsStub(offsetSecs: number): string {
   const path = join(dir, `aws-s3-${offsetSecs}`);
   writeFileSync(path, [
     '#!/usr/bin/env bash',
     `echo "aws $*" >> ${JSON.stringify(stubLog)}`,
-    'if [ "$1 $2" = "lightsail get-instance-snapshots" ]; then',
-    ...snapshots.map(([at, name]) => `  printf '%s\\t%s\\n' '${at}' '${name}'`),
-    '  exit 0',
-    'fi',
     'old="$(date -u -d "-3 days" +%Y-%m-%dT%H:%M:%S+00:00)"',
     `new="$(date -u -d "${offsetSecs >= 0 ? '+' : ''}${offsetSecs} seconds" +%Y-%m-%dT%H:%M:%S+00:00)"`,
     'printf "%s\\troutine/2026/11/07/footbag-20261107T000000Z.db.gz\\n" "$old"',
@@ -364,7 +348,7 @@ describe('the Stripe test-mode exercise on production', () => {
     expect(r.status, r.stderr).toBe(0);
     const lines = r.stdout.split('\n');
     const at = (re: RegExp) => lines.findIndex((l) => re.test(l));
-    const videoWalk = at(/^\s+p92a /);
+    const videoWalk = at(/^\s+p92 /);
     expect(videoWalk).toBeGreaterThan(-1);
     for (const script of ['link-stripe-test-clock.sh', 'payments-pause.sh --target production --pause', 'activate-payments.sh --target production --profile footbag-operator --deactivate']) {
       const steps = lines.map((l, i) => ({ l, i }))
@@ -391,6 +375,10 @@ describe('the Stripe test-mode exercise on production', () => {
         expect(l, l).not.toContain('[password on stdin]');
       }
     }
+    // Defect caught: the capture writing a tracked file while the stage still
+    // has a deploy to make, which refuses uncommitted work and leaves payments
+    // half switched off.
+    expect(at(/^\s+p22a /)).toBeGreaterThan(at(/^\s+p22f /));
     // The capture lists the events since the exercise's first flow began.
     expect(r.stdout).toMatch(/capture-stripe-golden-payloads\.sh --target production --list --since \{SINCE<p21f\}/);
   });
@@ -430,7 +418,7 @@ describe('the production alarm proofs', () => {
         claimed.get(id)!.add(key);
       }
     }
-    for (const id of ['p94b', 'p94d', 'p94f', 'p94g', 'p94h', 'p94i']) {
+    for (const id of ['p94b', 'p94d', 'p94g', 'p94h', 'p94i']) {
       const cmd = step.get(id)!;
       const named = cmd.includes('send-test-alarm.sh') ? flag(cmd, 'alarm', 'alarm-prefix') : flag(cmd, 'cycle', 'cycle-prefix');
       const rowsFor = [...(claimed.get(id) ?? [])];
@@ -523,15 +511,14 @@ describe('the host rebuild drills', () => {
     const drills = stepCalls().map((c, i) => [c, i] as const).filter(([c]) => /^scripts\/restore-db\.sh --target staging --drill$/.test(c.call)).map(([, i]) => i);
     const deleteOlds = stepCalls().map((c, i) => [c, i] as const).filter(([c]) => /^scripts\/restore-host\.sh --target staging --delete-old$/.test(c.call)).map(([, i]) => i);
     const deleteOld = deleteOlds[0];
-    const fromSnapshot = at(new RegExp(`^scripts/restore-host\\.sh --target staging --instance-snapshot ${REPLACED_SNAPSHOT}$`));
     const rollback = at(/^scripts\/rehearse-code-rollback\.sh --target staging$/);
     const replace = at(/^scripts\/bootstrap-host\.sh --target staging --replace-instance$/);
     const bootstrap = at(/^scripts\/bootstrap-host\.sh --target staging --restore-database$/);
     const deploys = stepCalls().map((c, i) => [c, i] as const).filter(([c]) => /^deploy_to_aws\.sh --target staging$/.test(c.call)).map(([, i]) => i);
     expect(restore).toBeGreaterThan(-1);
-    // One deploy after each restore; the fresh instance's deploy is the
+    // One deploy, after the restore; the fresh instance's deploy is the
     // bootstrap's own, so another there would only redeploy what it shipped.
-    expect(deploys).toHaveLength(2);
+    expect(deploys).toHaveLength(1);
     expect(restore).toBeLessThan(deploys[0]);
     expect(deploys[0]).toBeLessThan(drills[0]);
     expect(drills[0]).toBeLessThan(deleteOld);
@@ -544,17 +531,9 @@ describe('the host rebuild drills', () => {
     expect(stepCalls()[deleteOld].line).toBe(PASSWORD);
     expect(stepCalls()[bootstrap].line).toBe(PASSWORD);
     expect(stepCalls()[replace].line).toBe(PASSWORD);
-    // Then the replaced instance's snapshot brought back: deployed to, its
-    // predecessor deleted only once the alarms it raised are read, and the
-    // code rollback rehearsed on the host that stays.
-    expect(drills[1]).toBeLessThan(fromSnapshot);
-    expect(stepCalls()[fromSnapshot].line).toBe(PASSWORD);
-    expect(fromSnapshot).toBeLessThan(deploys[1]);
-    const unexplained = stepCalls().findIndex((c, i) => i > deploys[1] && /^scripts\/verify-alarm-mail\.sh .*--unexplained/.test(c.call));
-    expect(unexplained).toBeGreaterThan(deploys[1]);
-    expect(deleteOlds).toHaveLength(2);
-    expect(unexplained).toBeLessThan(deleteOlds[1]);
-    expect(deleteOlds[1]).toBeLessThan(rollback);
+    // The code rollback is rehearsed last, on the host that stays.
+    expect(deleteOlds).toHaveLength(1);
+    expect(drills[1]).toBeLessThan(rollback);
     // Then the retention read and both buckets' restore drills.
     for (const re of [/^scripts\/apply-snapshot-retention\.sh --target staging --verify/, /^scripts\/restore-bucket\.sh --target staging --bucket media --drill$/, /^scripts\/restore-bucket\.sh --target staging --bucket archive --drill$/]) {
       expect(at(re), String(re)).toBeGreaterThan(drills[1]);
@@ -562,9 +541,9 @@ describe('the host rebuild drills', () => {
   });
 
   // Defect caught: a host rebuild, restore or fresh-instance bootstrap started
-  // on a host whose CPU burst allowance is spent, so it ran at baseline CPU and
-  // failed six times in one night; or a critical alarm left firing after one,
-  // with the run carrying on regardless.
+  // over a critical alarm, or refused on a host just built, whose CPU burst
+  // allowance is always spent; or a critical alarm left firing after one, with
+  // the run carrying on regardless.
   it('reads the host\'s health before and the alarms after each heavy step', () => {
     const r = sit(['--target', 'staging', '--from-step', 's11a', '--to-step', 's13b'], YES(3));
     expect(r.status, r.out).toBe(0);
@@ -576,14 +555,10 @@ describe('the host rebuild drills', () => {
     // it, and it waits the usual ten minutes.
     const pairs: [RegExp, RegExp, string, string][] = [
       [/^scripts\/restore-host\.sh --target staging$/, /^deploy_to_aws\.sh --target staging$/,
-        'scripts/check-env-health.sh --target staging --allow-site-down',
-        'scripts/check-env-health.sh --target staging --alarms-only --report-burst --wait-minutes 10'],
-      // The snapshot's host carries a database, so it is held to the usual read.
-      [/^scripts\/restore-host\.sh --target staging --instance-snapshot /, /^deploy_to_aws\.sh --target staging$/,
-        'scripts/check-env-health.sh --target staging --allow-site-down',
+        'scripts/check-env-health.sh --target staging --allow-site-down --alarms-only --report-burst --wait-minutes 15',
         'scripts/check-env-health.sh --target staging --alarms-only --report-burst --wait-minutes 10'],
       [/^scripts\/bootstrap-host\.sh --target staging --restore-database$/, /^scripts\/verify-alarm-mail\.sh .*--cycle footbag-staging-db-backup-stale$/,
-        'scripts/check-env-health.sh --target staging --allow-site-down --fresh-instance',
+        'scripts/check-env-health.sh --target staging --allow-site-down --fresh-instance --alarms-only --report-burst --wait-minutes 15',
         'scripts/check-env-health.sh --target staging --alarms-only --report-burst --wait-minutes 25'],
     ];
     const all = stepCalls().map((c) => c.call);
@@ -619,7 +594,7 @@ describe('the host rebuild drills', () => {
     expect(at(/^scripts\/bootstrap-host\.sh --target staging --restore-database$/)).toBe(-1);
     // Nothing was muted for a step that never started.
     expect(at(/^scripts\/mute-expected-alarms\.sh/)).toBe(-1);
-    expect(rows().at(-1)!.slice(3, 6)).toEqual(['s11k', 'scripts/check-env-health.sh --target staging --allow-site-down --fresh-instance', 'failed (health)']);
+    expect(rows().at(-1)!.slice(3, 6)).toEqual(['s11k', 'scripts/check-env-health.sh --target staging --allow-site-down --fresh-instance --alarms-only --report-burst --wait-minutes 15', 'failed (health)']);
     // The resume a stop prints keeps the stretch's end, so it does not run on
     // past the drills into the steps after them.
     expect(r.out).toMatch(/--from-step s11k --to-step s13b/);
@@ -755,6 +730,11 @@ describe('the host rebuild drills', () => {
     const restore = at(/^scripts\/restore-host\.sh --target production$/);
     expect(restore).toBeGreaterThan(at(/arming\.sh --target production --switch email --status/));
     expect(restore).toBeGreaterThan(at(/terraform-apply-all\.sh --target production --check/));
+    // Defect caught: the deploy onto the restored host refused for an
+    // uncommitted file, found only after the host has been replaced.
+    const release = at(/^scripts\/verify-production-release\.sh/);
+    expect(release).toBeGreaterThan(-1);
+    expect(release).toBeLessThan(restore);
     expect(stepCalls()[restore].line).toBe(PASSWORD);
     // Defect caught: the fresh-instance rebuild held back on production, so the
     // drill never proves on production the replacement that carries the host's
@@ -858,7 +838,7 @@ describe('stopping', () => {
   it('runs the production alarm proofs to the end of the pass', () => {
     const r = sit(['--target', 'production', '--from-step', 'p94a', '--to-step', 'p95']);
     expect(r.status, r.out).toBe(0);
-    for (const id of ['p94a', 'p94c', 'p94e', 'p94g', 'p94h', 'p94j', 'p95']) {
+    for (const id of ['p94a', 'p94c', 'p94g', 'p94h', 'p94j', 'p95']) {
       expect(rows().find((c) => c[3] === id)?.[5], id).toBe('ok');
     }
   });
@@ -966,38 +946,16 @@ describe('stopping', () => {
     expect(firstCall(/create-stripe-endpoint/)).toBe(-1);
   });
 
-  // Defect caught: a restore from some other host's snapshot (production's, or
-  // one a step took), from the oldest replacement rather than the last, or from
-  // one still being taken; or a word out of AWS run as a flag.
-  it('restores the host from the newest snapshot a staging replacement took, and stops when there is none', () => {
-    const row = '| 2026-11-26T04:12:09Z | 2026-11-26T04:27:35Z | staging | s11j | scripts/bootstrap-host.sh --target staging --replace-instance | ok |  |';
-    const log = LOG_HEAD + ['', '## 9. Production-readiness sitting', '', 'One row per step.', '',
-      '| Started (UTC) | Finished (UTC) | Target | Step | Command | Result | Notes |', '|---|---|---|---|---|---|---|', row, ''].join('\n');
-    writeFileSync(logReal, log);
-    const r = sit(['--target', 'staging', '--from-step', 's11r', '--to-step', 's11r']);
-    expect(r.status, r.out).toBe(0);
-    expect(stepCalls().map((c) => c.call)).toContain(`scripts/restore-host.sh --target staging --instance-snapshot ${REPLACED_SNAPSHOT}`);
-    expect(readFileSync(stubLog, 'utf-8')).toMatch(/^aws lightsail get-instance-snapshots .*\[\?state=='available'\]/m);
-
-    writeFileSync(logReal, log);
-    rmSync(stubLog, { force: true });
-    const none = INSTANCE_SNAPSHOTS.filter(([, name]) => !/^footbag-staging-web(-r\d+)?-pre-replace-\S+Z$/.test(name));
-    expect(none).toHaveLength(3);
-    const bare = sit(['--target', 'staging', '--from-step', 's11r', '--to-step', 's11r'], [], { env: { SITTING_AWS_BIN: awsStub(0, none) } });
-    expect(bare.status).toBe(1);
-    expect(bare.out).toMatch(/VERDICT: STOPPED AT s11r/);
-    expect(firstCall(/restore-host\.sh/)).toBe(-1);
-  });
-
-  // Defect caught: a restore of an instance nobody replaced, which would put an
-  // old host in place of the one serving; or the archive refilled and edited on
+  // Defect caught: a read of an instance nobody replaced recorded as proof of
+  // the replacement; or the archive refilled and edited on
   // a staging still fed by the crawl.
-  it('does not restore, refill or edit what the step before it did not make ready', () => {
+  it('does not read, refill or edit what the step before it did not make ready', () => {
     writeRules([{ match: 'scripts/archive-source-switch.sh *', codes: [1] }]);
-    sit(['--target', 'staging', '--from-step', 's11r', '--to-step', 's11v']);
+    sit(['--target', 'staging', '--from-step', 's11k1', '--to-step', 's11k1']);
+    sit(['--target', 'staging', '--from-step', 's13c', '--to-step', 's13c']);
     const byId = () => Object.fromEntries(rows().map((c) => [c[3], c[5]]));
-    expect(byId()).toMatchObject({ s11r: 'skipped (needs s11j)', s11u: 'skipped (needs s11r)', s11v: 'skipped (needs s11r)' });
-    expect(firstCall(/restore-host\.sh/)).toBe(-1);
+    expect(byId()).toMatchObject({ s11k1: 'skipped (needs s11j)', s13c: 'skipped (needs s11j)' });
+    expect(firstCall(/verify-alarm-mail|verify-host-snapshots/)).toBe(-1);
     sit(['--target', 'staging', '--from-step', 's14b', '--to-step', 's14c']);
     expect(byId()).toMatchObject({ s14b: 'skipped (needs s14a)', s14c: 'skipped (needs s14a)' });
     expect(firstCall(/sync-archive-to-staging|rehearse-archive-edit/)).toBe(-1);
@@ -1260,8 +1218,8 @@ describe('derived values', () => {
   // Defect caught: the mint listing given a time other than the drill's own
   // start, so it attributes the wrong firings.
   it('lists mints since the drill step started', () => {
-    sit(['--target', 'production', '--from-step', 'p11a', '--to-step', 'p11b']);
-    const drill = rows().find((c) => c[3] === 'p11a')!;
+    sit(['--target', 'production', '--from-step', 'p14a', '--to-step', 'p14b']);
+    const drill = rows().find((c) => c[3] === 'p14a')!;
     const listing = calls().find((c) => /list-host-access-mints/.test(c.call))!;
     expect(drill[0]).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
     expect(listing.call).toBe(`scripts/list-host-access-mints.sh --since ${drill[0]}`);
@@ -1274,10 +1232,10 @@ describe('derived values', () => {
     writeFileSync(logReal, LOG_HEAD + [
       '', '## 9. Production-readiness sitting', '', 'One row per step.', '',
       '| Started (UTC) | Finished (UTC) | Target | Step | Command | Result | Notes |', '|---|---|---|---|---|---|---|',
-      '| 2026-11-10T10:00:00Z | 2026-11-10T10:05:00Z | production | p11a | scripts/host-break-glass.sh --drill --target staging | ok |  |',
+      '| 2026-11-10T10:00:00Z | 2026-11-10T10:05:00Z | production | p14a | scripts/host-break-glass.sh --drill --target production | ok |  |',
       '',
     ].join('\n'));
-    sit(['--target', 'production', '--from-step', 'p11b', '--to-step', 'p11b']);
+    sit(['--target', 'production', '--from-step', 'p14b', '--to-step', 'p14b']);
     expect(stepCalls().map((c) => c.call)).toEqual([
       'scripts/list-host-access-mints.sh --since 2026-11-10T10:00:00Z',
     ]);
@@ -1388,6 +1346,26 @@ describe('the restore fallback and the archive edge wait', () => {
     const row = rows().at(-1)!;
     expect(row[5]).toBe('ok');
     expect(row[6]).toMatch(/finished by --resume-erasure-replay/);
+  });
+
+  // Defect caught: a secret rotation stopped before its deploy that no resume
+  // can carry on, so every later step of the pass is held, or that a resume
+  // rotates a second time.
+  it('finishes a secret rotation that stopped before its deploy, without rotating again', () => {
+    sit(['--target', 'production', '--pass', '2', '--from-step', 'p2-1', '--to-step', 'p2-1']);
+    writeFileSync(logReal, `${log().trimEnd()}\n| 2026-11-24T00:00:00Z | 2026-11-24T01:00:00Z | production | p2-5d | - | ok |  |\n`);
+    writeFileSync(stubLog, '');
+    writeRules([
+      { match: 'scripts/rotate-origin-verify-secret.sh --target production', codes: [1] },
+      { match: 'scripts/rotate-origin-verify-secret.sh --target production --finish', codes: [0] },
+    ]);
+    const r = sit(['--target', 'production', '--pass', '2', '--from-step', 'p2-5i', '--to-step', 'p2-5i'], []);
+    expect(r.status, r.out).toBe(0);
+    expect(stepCalls().map((c) => c.call)).toEqual([
+      'scripts/rotate-origin-verify-secret.sh --target production',
+      'scripts/rotate-origin-verify-secret.sh --target production --finish',
+    ]);
+    expect(rows().at(-1)!.slice(3, 6)).toEqual(['p2-5i', expect.any(String), 'ok']);
   });
 
   it('keeps the step failed when the replay fails too', () => {
@@ -1604,7 +1582,8 @@ describe('steps that need alarm mail', () => {
     const lines = r.stdout.split('\n');
     const walkAt = ids.findIndex((id) => lines.some((l) => l.startsWith(`  ${id} `) && /confirm-alarm-subscription\.sh --target production/.test(l)));
     expect(walkAt).toBeGreaterThan(-1);
-    expect(walkAt).toBeLessThan(ids.indexOf('p11a'));
+    expect(walkAt).toBeLessThan(ids.indexOf('p13b'));
+    expect(ids.indexOf('p13b')).toBeGreaterThan(-1);
   });
 
   // Defect caught: a pass stopped by alarm mail nobody can confirm yet, or a
@@ -1660,9 +1639,13 @@ describe('steps that need alarm mail', () => {
   // run without mail, so it can only fail; its mint listing deferred with it.
   it('defers the production drills and the audit-alarm proof while mail is pending', () => {
     writeRules([PENDING]);
-    const r = sit(['--target', 'production', '--from-step', 'p11a', '--to-step', 'p11b']);
+    const r = sit(['--target', 'production', '--from-step', 'p14a', '--to-step', 'p14b']);
     expect(r.status, r.out).toBe(3);
-    expect(rows().map((c) => c[5])).toEqual(['deferred (alarm mail not confirmed)', 'deferred (alarm mail not confirmed)']);
+    expect(rows().map((c) => [c[3], c[5]])).toEqual([
+      ['p14a', 'deferred (alarm mail not confirmed)'],
+      ['p14a1', 'skipped (needs p14a)'],
+      ['p14b', 'deferred (alarm mail not confirmed)'],
+    ]);
     expect(firstCall(/host-break-glass|list-host-access-mints/)).toBe(-1);
     const audit = sit(['--target', 'production', '--from-step', 'p13k', '--to-step', 'p13k']);
     expect(audit.status).toBe(3);
@@ -1674,7 +1657,7 @@ describe('steps that need alarm mail', () => {
   // gates and state reads around them, which need no mail, still run.
   it('defers every production step that sends or awaits alarm mail, across the whole alarm stretch', () => {
     writeRules([PENDING]);
-    const r = sit(['--target', 'production', '--from-step', 'p11a', '--to-step', 'p14b'], YES(4));
+    const r = sit(['--target', 'production', '--from-step', 'p13b', '--to-step', 'p14b'], YES(4));
     expect(r.status, r.out).toBe(3);
     expect(stepCalls().filter((c) => /send-test-alarm\.sh(?!.*--status)|host-break-glass|prove-audit-alarms|list-host-access-mints/.test(c.call))).toEqual([]);
     expect(firstCall(/set-terraform-gate\.sh --target production --gate enable_container_alarms --state on/)).toBeGreaterThan(-1);
@@ -1742,11 +1725,29 @@ describe('passes 2 and 3', () => {
       ['p2-9b', 'scripts/production-cutover.sh --target production --stage rehearsal'],
       ['p2-9e', 'scripts/production-cutover.sh --target production --stage window'],
     ]) expect(steps.get(id), id).toBe(cmd);
+    // Defect caught: the sender cutover's own deploy refused only after it has
+    // paused mail and retired the old sender.
+    const order = [...steps.keys()];
+    expect(steps.get(order[order.indexOf('p2-3b') - 1]!)).toBe('scripts/verify-production-release.sh');
+  });
+
+  // Defect caught: the certificate's expiry read before the host has reported
+  // it, so a good certificate stops the run.
+  it('gives the host five minutes to report a new certificate before reading its expiry', () => {
+    const ok = (at: string) => `| ${at} | ${at} | production | p2-5b | x | ok |  |`;
+    sit(['--target', 'production', '--pass', '2', '--from-step', 'p2-1', '--to-step', 'p2-1']);
+    // Issued far enough ahead that the five minutes alone put the read past the
+    // hour a run waits for, so it is deferred rather than waited out here.
+    const issued = new Date(Date.now() + 59 * 60_000).toISOString().slice(0, 19);
+    writeFileSync(logReal, `${log().trimEnd()}\n${ok(`${issued}Z`)}\n`);
+    const r = sit(['--target', 'production', '--pass', '2', '--from-step', 'p2-5c', '--to-step', 'p2-5c']);
+    expect(r.out).toMatch(/Deferred: p2-5c /);
+    expect(firstCall(/verify-cwagent-metrics/)).toBe(-1);
   });
 
   // Defect caught: pass 3's battery drifting from pass 1's reads, or still
   // expecting the site live while production rests behind the notice.
-  it('runs pass 1\'s section-1 reads again in pass 3, twice, with the notice expected on', () => {
+  it('runs pass 1\'s section-1 reads again in pass 3, with the notice expected on', () => {
     const pass1 = listed(spawnSync('bash', [SCRIPT, '--target', 'production', '--dry-run'], { encoding: 'utf-8', ...SPAWN_GUARD }).stdout);
     const pass3 = listed(dryPass('3').stdout);
     // p07d, the dry run of going live, proved nothing and is not a step.
@@ -1754,10 +1755,9 @@ describe('passes 2 and 3', () => {
     for (const letter of 'bceghijklmno') {
       expect(pass1.get(`p07${letter}`), letter).toBeDefined();
       const want = pass1.get(`p07${letter}`)!.replace('--expect-live', '--expect-notice');
-      expect(pass3.get(`p3-2-${letter}`), `p3-2-${letter}`).toBe(want);
       expect(pass3.get(`p3-3-${letter}`), `p3-3-${letter}`).toBe(want);
     }
-    expect(pass3.get('p3-2-l')).toContain('--expect-notice');
+    expect(pass3.get('p3-3-l')).toContain('--expect-notice');
   });
 
   // Defect caught: the one real-money test before launch runs out of order
@@ -1812,9 +1812,9 @@ describe('passes 2 and 3', () => {
   // pass, so the resume runs pass 1 instead.
   it('writes under its own section and resumes within its own pass', () => {
     writeRules([{ match: 'scripts/ses-sender-cutover.sh *', codes: [1] }]);
-    const r = sit(['--target', 'production', '--pass', '2', '--from-step', 'p2-3a', '--to-step', 'p2-3c']);
+    const r = sit(['--target', 'production', '--pass', '2', '--from-step', 'p2-3a', '--to-step', 'p2-3g']);
     expect(r.status).toBe(1);
-    expect(r.out).toMatch(/--target production --pass 2 --from-step p2-3b --to-step p2-3c/);
+    expect(r.out).toMatch(/--target production --pass 2 --from-step p2-3b --to-step p2-3g/);
     const text = log();
     expect(text).toMatch(/^## 10\. Production-readiness sitting, pass 2$/m);
     expect(text).not.toMatch(/^## 9\. /m);
@@ -1890,6 +1890,9 @@ describe('passes 2 and 3', () => {
     const r = sit(['--target', 'production', '--from-step', 'p21f2', '--to-step', 'p22f'], ['']);
     expect(r.status, r.out).not.toBe(0);
     expect(rows().find((c) => c[3] === 'p21f2' && /^deferred/.test(c[5])), r.out).toBeDefined();
+    // Defect caught: a resume that runs on past the close into the host
+    // restore and the instance replacement already done.
+    expect(r.out).toMatch(/Deferred: p21f2 .* --from-step p21f2 --to-step p22f\./);
     const closing = (id: string) => rows().find((c) => c[3] === id)?.[5];
     for (const id of ['p22c', 'p22d', 'p22e', 'p22f']) expect(closing(id) ?? 'not reached', id).toMatch(/^(skipped|not reached)/);
     expect(firstCall(/arming\.sh .*--state dark|activate-payments\.sh .*--deactivate/)).toBe(-1);
@@ -2127,15 +2130,13 @@ describe('the production steps around email, the zero-logins gate and the archiv
     ].join('\n'));
   });
 
-  // Defect caught: the drills' site-record reads run before their drill, or
+  // Defect caught: the drill's site-record read run before its drill, or
   // without it and so judged on no start time.
-  it('reads each break-glass drill\'s site record from production, after the drill', () => {
+  it('reads the break-glass drill\'s site record from production, after the drill', () => {
     const out = dry();
     const ids = order(out);
-    expect(ids.indexOf('p11a1')).toBe(ids.indexOf('p11b') + 1);
-    expect(ids.indexOf('p11a1')).toBeLessThan(ids.indexOf('p13b'));
     expect(ids.indexOf('p14a1')).toBe(ids.indexOf('p14a') + 1);
-    for (const [read, drill] of [['p11a1', 'p11a'], ['p14a1', 'p14a']]) {
+    for (const [read, drill] of [['p14a1', 'p14a']]) {
       expect(out).toMatch(new RegExp(`^ {2}${read} +read\\+mail +scripts/host-diagnostics\\.sh --target production alarm-events --since \\{SINCE<${drill}\\} --alarm footbag-production-break-glass-host-access$`, 'm'));
     }
     writeFileSync(logReal, LOG_HEAD + [
@@ -2143,8 +2144,8 @@ describe('the production steps around email, the zero-logins gate and the archiv
       '| Started (UTC) | Finished (UTC) | Target | Step | Command | Result | Notes |', '|---|---|---|---|---|---|---|',
       '',
     ].join('\n'));
-    const r = sit(['--target', 'production', '--from-step', 'p11a1', '--to-step', 'p11a1']);
-    expect(rows().find((c) => c[3] === 'p11a1')?.[5]).toBe('skipped (needs p11a)');
+    const r = sit(['--target', 'production', '--from-step', 'p14a1', '--to-step', 'p14a1']);
+    expect(rows().find((c) => c[3] === 'p14a1')?.[5]).toBe('skipped (needs p14a)');
     expect(firstCall(/alarm-events/)).toBe(-1);
     expect(r.out).not.toMatch(/no start time recorded/);
   });
@@ -2251,10 +2252,10 @@ describe('the production steps around email, the zero-logins gate and the archiv
       return { before: lines[k - 2], after: lines[k + 1] };
     };
     const fresh = around('p90n');
-    expect(fresh.before).toMatch(/before +scripts\/check-env-health\.sh --target production --allow-site-down --fresh-instance$/);
+    expect(fresh.before).toMatch(/before +scripts\/check-env-health\.sh --target production --allow-site-down --fresh-instance --alarms-only --report-burst --wait-minutes 15$/);
     expect(fresh.after).toMatch(/after +scripts\/check-env-health\.sh --target production --alarms-only --report-burst --wait-minutes 25$/);
     const restore = around('p90f');
-    expect(restore.before).toMatch(/before +scripts\/check-env-health\.sh --target production --allow-site-down$/);
+    expect(restore.before).toMatch(/before +scripts\/check-env-health\.sh --target production --allow-site-down --alarms-only --report-burst --wait-minutes 15$/);
     expect(restore.after).toMatch(/after +scripts\/check-env-health\.sh --target production --alarms-only --report-burst --wait-minutes 10$/);
   });
 
@@ -2495,7 +2496,7 @@ describe('the production steps around email, the zero-logins gate and the archiv
     const text = readFileSync(SCRIPT, 'utf-8');
     const rowLines = [...text.matchAll(/^ {2}'([ps][0-9][^|']*\|.*)'$/gm)].map((m) => m[1].replace(/'"'"'/g, "'"));
     expect(rowLines.length).toBeGreaterThan(150);
-    const runnable = /^(scripts\/|legacy_data\/|npm |deploy_to_aws\.sh)/;
+    const runnable = /^(scripts\/|legacy_data\/|npm |deploy_to_aws\.sh|run_all_tests\.sh)/;
     for (const row of rowLines) {
       const f = row.split('|');
       expect(f.length, row).toBeGreaterThanOrEqual(5);
@@ -2622,8 +2623,8 @@ describe('the production steps around email, the zero-logins gate and the archiv
 
   // Defect caught: a staging step (a drill that stops the host, a staging
   // apply) listed in a production pass, where it runs against staging inside a
-  // production run and its row reads as production evidence. p11a and p14c
-  // run staging commands by design and keep production ids.
+  // production run and its row reads as production evidence. A few production
+  // steps run a staging command by design and keep production ids.
   it('lists no staging row in any production pass', () => {
     for (const args of [[], ...LATER_PASSES.map((p) => p.slice(1))]) {
       const r = spawnSync('bash', [SCRIPT, '--target', 'production', ...args, '--dry-run'], { encoding: 'utf-8', ...SPAWN_GUARD });
@@ -2741,13 +2742,14 @@ describe('the run lock, the mute on any exit, and lapsed rows', () => {
   // Defect caught: a staging command run from the production list recorded as
   // though it acted on production.
   it('says in the notes when a step\'s command acts on the other environment, and still finds the row', () => {
-    sit(['--target', 'production', '--from-step', 'p11a', '--to-step', 'p11b']);
+    sit(['--target', 'production', '--from-step', 'p91d', '--to-step', 'p91d']);
+    sit(['--target', 'production', '--from-step', 'p14a', '--to-step', 'p14b']);
     const byId = Object.fromEntries(rows().map((c) => [c[3], c]));
-    expect(byId.p11a[2]).toBe('production');
-    expect(byId.p11a[6]).toContain('runs against staging');
-    expect(byId.p11b[6]).not.toContain('runs against');
-    const s = sit(['--target', 'production', '--from-step', 'p11a', '--to-step', 'p11a', '--status']);
-    expect(s.out).not.toMatch(/p11a +NOT RUN/);
+    expect(byId.p91d[2]).toBe('production');
+    expect(byId.p91d[6]).toContain('runs against staging');
+    expect(byId.p14b[6]).not.toContain('runs against');
+    const s = sit(['--target', 'production', '--from-step', 'p91d', '--to-step', 'p91d', '--status']);
+    expect(s.out).not.toMatch(/p91d +NOT RUN/);
   });
 
   // Defect caught: a row recorded by code that has since changed, or by no
@@ -2865,6 +2867,68 @@ describe('the run lock, the mute on any exit, and lapsed rows', () => {
     expect(sit([...p02a, '--status']).out).toMatch(/p02a +RECORDED ok/);
     writeFileSync(logReal, log().replace(/ \(what it runs\)/g, ''));
     expect(sit([...p02a, '--status']).out).toMatch(/p02a +LAPSED \(it ran on 1 uncommitted change\(s\)/);
+  });
+
+  // Defect caught: a step run on an uncommitted edit is handed back to be run
+  // again, at once or as soon as that same edit is committed; or it still
+  // reads as done once the edit is changed or undone.
+  it('keeps a row run on an uncommitted edit standing while that edit stands, committed or not', () => {
+    const p02a = ['--target', 'production', '--from-step', 'p02a', '--to-step', 'p02a'];
+    const script = join(root, 'scripts', 'check-versions.sh');
+    const before = readFileSync(script, 'utf8');
+    const edited = `${before}# an edit not yet committed\n`;
+    writeFileSync(script, edited);
+    sit(p02a);
+    expect(rows().at(-1)![6]).toMatch(/^at [0-9a-f]{40}, 1 uncommitted, /);
+    expect(sit([...p02a, '--status']).out).toMatch(/p02a +RECORDED ok/);
+    git('add', '-A');
+    git('-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', 'the edit');
+    expect(sit([...p02a, '--status']).out).toMatch(/p02a +RECORDED ok/);
+    writeFileSync(script, `${edited}# a further edit\n`);
+    expect(sit([...p02a, '--status']).out).toMatch(/p02a +LAPSED/);
+    writeFileSync(script, before);
+    expect(sit([...p02a, '--status']).out).toMatch(/p02a +LAPSED/);
+    writeFileSync(script, edited);
+    expect(sit([...p02a, '--status']).out).toMatch(/p02a +RECORDED ok/);
+  });
+
+  // Defect caught: committing a file that was new when a step ran reads as a
+  // change to what the step ran; or a later edit to that file goes unseen.
+  it('counts a file new when the step ran the same before and after it is committed', () => {
+    const p02a = ['--target', 'production', '--from-step', 'p02a', '--to-step', 'p02a'];
+    const half = join(root, 'scripts', 'internal', 'check-versions-remote.sh');
+    mkdirSync(dirname(half), { recursive: true });
+    writeFileSync(half, 'echo one\n');
+    sit(p02a);
+    git('add', '-A');
+    expect(sit([...p02a, '--status']).out).toMatch(/p02a +RECORDED ok/);
+    git('-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', 'the new half');
+    expect(sit([...p02a, '--status']).out).toMatch(/p02a +RECORDED ok/);
+    writeFileSync(half, 'echo two\n');
+    expect(sit([...p02a, '--status']).out).toMatch(/p02a +LAPSED/);
+  });
+
+  // Defect caught: a script only mentioned in a comment counted as code the
+  // step runs, so an edit to it sends finished steps back; or one named in
+  // code, or in a shellcheck source line, no longer counted.
+  it('does not count a script named only in a comment as code the step runs', () => {
+    mkdirSync(join(root, 'scripts', 'lib'), { recursive: true });
+    writeFileSync(join(root, 'scripts', 'check-versions.sh'),
+      '#!/usr/bin/env bash\n# As mentioned-only.sh does.\n  # shellcheck source=lib/noted.sh\nbash "$(dirname "$0")/handed-off.sh"\nexit 0\n');
+    for (const f of ['mentioned-only.sh', 'handed-off.sh', 'lib/noted.sh']) {
+      writeFileSync(join(root, 'scripts', f), '#!/usr/bin/env bash\nexit 0\n');
+    }
+    git('add', '-A');
+    git('-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', 'a mention');
+    const p02a = ['--target', 'production', '--from-step', 'p02a', '--to-step', 'p02a'];
+    sit(p02a);
+    append('scripts/mentioned-only.sh', 'changed');
+    expect(sit([...p02a, '--status']).out).toMatch(/p02a +RECORDED ok/);
+    append('scripts/lib/noted.sh', 'changed');
+    expect(sit([...p02a, '--status']).out).toMatch(/p02a +LAPSED/);
+    sit(p02a);
+    append('scripts/handed-off.sh', 'changed');
+    expect(sit([...p02a, '--status']).out).toMatch(/p02a +LAPSED/);
   });
 
   // Defect caught: a row lapsed by a change to a library its script never
@@ -3080,10 +3144,11 @@ describe('the fresh instance\'s first snapshot, and the alarm subscriptions befo
   it('defers a read due more than an hour off, recording when it is due, and ends pending', () => {
     // It is 13:30Z and the restore finished at 12:30Z: 14:45Z is 75 minutes off.
     const now = pinClock('13:30');
-    finishedAt('staging', 's11r', now - 60 * 60_000);
+    finishedAt('staging', 's11j', now - 60 * 60_000);
     const r = sit(['--target', 'staging', '--from-step', 's13c', '--to-step', 's13c']);
     expect(r.status, r.out).toBe(3);
     expect(r.out).toMatch(/VERDICT: PENDING: deferred s13c/);
+    expect(r.out).toMatch(/Deferred: s13c .* --from-step s13c --to-step s13c\./);
     expect(firstCall(/verify-host-snapshots/)).toBe(-1);
     expect(rows().at(-1)!.slice(3, 6)).toEqual(['s13c', 'scripts/verify-host-snapshots.sh --target staging --require-taken', `deferred (not due until 14:45:00Z ${dateOnly(now)})`]);
     const s = sit(['--target', 'staging', '--from-step', 's13c', '--to-step', 's13c', '--status']);
@@ -3094,9 +3159,9 @@ describe('the fresh instance\'s first snapshot, and the alarm subscriptions befo
   // Defect caught: a read due within the hour deferred, so the operator
   // leaves and resumes for a wait the terminal could have held.
   it('waits at the terminal for a read due within the hour', () => {
-    finishedAt('staging', 's11r', pinClock('14:00') - 60 * 60_000);
+    finishedAt('staging', 's11j', pinClock('14:00') - 60 * 60_000);
     const r = sit(['--target', 'staging', '--from-step', 's13c', '--to-step', 's13c'], [], { wrap: 'timeout --preserve-status -s INT 3', env: { SITTING_POLL_SECS: '30' } });
-    expect(r.out).toContain('s13c runs no sooner than 14:45:00Z (45 minutes after the first 14:00Z since s11r)');
+    expect(r.out).toContain('s13c runs no sooner than 14:45:00Z (45 minutes after the first 14:00Z since s11j)');
     expect(r.status).toBe(130);
     expect(firstCall(/verify-host-snapshots/)).toBe(-1);
   });
@@ -3126,7 +3191,7 @@ describe('the fresh instance\'s first snapshot, and the alarm subscriptions befo
     const text = readFileSync(SCRIPT, 'utf-8');
     const waits = Object.fromEntries([...text.matchAll(/^ {2}'([ps][0-9][^|']*)\|[^|]*\|[^|]*\|after=([^ |']+)/gm)].map((m) => [m[1], m[2]]));
     expect(waits).toMatchObject({
-      s13c: 's11r@14:00+45', p90t: 'p90m@15:00+45', p21f2: 'p21f^hour+125', p93b2: 'p93b^hour+125', p22b: 'p21y@00:00+15',
+      s13c: 's11j@14:00+45', p90t: 'p90m@15:00+45', p21f2: 'p21f^hour+125', p93b2: 'p93b^hour+125', p22b: 'p21y@00:00+15',
     });
   });
 
@@ -3294,22 +3359,17 @@ describe('the origin fence, firewall, replication, bulk-send, suppression, heade
     expect(line(p1, 'p08i')).toMatch(/\[password on stdin\] scripts\/verify-prod-email\.sh --profile footbag-production-runtime --read-profile footbag-operator --suppression-proof$/);
   });
 
-  it('reads DMARC alignment right after the sender moves and the outbox proves sending', () => {
-    // Read before the move, the sender is still its own address identity and
-    // cannot align; the read means something only once the domain identity sends.
-    const p2 = dry('production', '2');
-    expect(after(p2, 'p2-3d1', 'p2-3d')).toBe(true);
-    expect(line(p2, 'p2-3d1')).toMatch(/--dmarc-alignment$/);
+  it('reads DMARC alignment right after the mail apply, which publishes the policy it reads', () => {
+    const p5 = dry('production', '5');
+    expect(after(p5, 'p2-3d1', 'p4-2a')).toBe(true);
+    expect(line(p5, 'p2-3d1')).toMatch(/--dmarc-alignment$/);
   });
 
-  it('reads the security headers on preview after its checks, and on www during the dress rehearsal', () => {
-    // www serves the platform only between the rehearsal stage and the return
-    // to the window; read outside it, www answers with the notice.
+  it('reads the security headers on preview after its checks, and never on www, which still reaches the legacy host', () => {
     const p2 = dry('production', '2');
     expect(after(p2, 'p2-7b1', 'p2-7b')).toBe(true);
     expect(line(p2, 'p2-7b1')).toMatch(/smoke-security\.sh --base-url https:\/\/preview\.footbag\.org$/);
-    expect(after(p2, 'p2-9c2', 'p2-9c1')).toBe(true);
-    expect(line(p2, 'p2-9c2')).toMatch(/smoke-security\.sh --base-url https:\/\/www\.footbag\.org$/);
+    expect(p2).not.toMatch(/--base-url https:\/\/www\./);
   });
 
   it('adds the Turnstile hostnames by script, leaving no question about the dashboard', () => {
@@ -3339,7 +3399,7 @@ describe('the staging apply, deploy and gate steps, and the staging groups', () 
   // down.
   const DRILLS = ['s05b', 's05c', 's05e', 's06', 's07d', 's10a',
     's11a', 's11b', 's11c', 's11d', 's11e', 's11g', 's11h', 's11i', 's11j', 's11k', 's11k1', 's11l', 's11m', 's11n',
-    's11o', 's11p', 's11q', 's11r', 's11s', 's11t', 's11u', 's11v', 's11w', 's13a', 's13b', 's13c', 's13d', 's13k', 's13l', 's13m', 's13n', 's13o',
+    's11o', 's11p', 's11q', 's11w', 's13a', 's13b', 's13c', 's13d', 's13k', 's13l', 's13m', 's13n', 's13o',
     's13p', 's13q', 's13r', 's13s', 's13t', 's13u', 's13v'];
 
   // Defect caught: GuardDuty enabled before the trees it stands on are
@@ -3511,7 +3571,7 @@ describe('the staging apply, deploy and gate steps, and the staging groups', () 
 
 describe('the video walk and the cutover marker proof', () => {
   const GUARD = { match: 'scripts/cutover-marker-host.sh * --check-guard', codes: [0, 3, 0] };
-  const walk = (answers: string[]) => sit(['--target', 'production', '--from-step', 'p92a', '--to-step', 'p92i'], answers);
+  const walk = (answers: string[]) => sit(['--target', 'production', '--from-step', 'p92', '--to-step', 'p92h'], answers);
 
   // Defect caught: the marker left set on production, the guard read before it
   // is set, or a step taking the password that should not.
@@ -3522,13 +3582,11 @@ describe('the video walk and the cutover marker proof', () => {
     const marker = 'scripts/cutover-marker-host.sh --target production';
     expect(stepCalls().map((c) => [c.call, c.line])).toEqual([
       ['deploy_to_aws.sh --target production', ''],
-      ['deploy_to_aws.sh --target production', ''],
       [`${marker} --check-guard`, PASSWORD],
       [`${marker} --set complete`, PASSWORD],
       [`${marker} --check-guard`, PASSWORD],
       [`${marker} --set reversed`, PASSWORD],
       [`${marker} --check-guard`, PASSWORD],
-      ['deploy_to_aws.sh --target production', ''],
     ]);
   });
 
@@ -3589,33 +3647,103 @@ describe('the cutover passes', () => {
     expect(sit(check).status).toBe(0);
   });
 
-  // Defect caught: the load run before the question that certifies its data,
+  // Defect caught: the load run before the accounts it refuses are read,
   // payments left open past it, or production made live before its rollback
   // snapshot exists and has been drilled.
   it('loads, pauses, snapshots, drills and only then goes live, recording it in its own section', () => {
     writeRules([LIVE]);
-    const r = sit(pass('4', '--from-step', 'p4-8'), YES(1));
+    const r = sit(pass('4', '--from-step', 'p4-7a', '--to-step', 'p4-10c'), YES(1));
     expect(r.status, r.out).toBe(0);
     expect(stepCalls().map((c) => [c.call.replace(/^scripts\//, ''), c.line])).toEqual([
+      ['host-diagnostics.sh --target production login-capable', ''],
       ['deploy_to_aws.sh --target production --all-data -W --final-member-load', ''],
       [PAUSE.replace('scripts/', ''), PASSWORD],
       ['host-diagnostics.sh --target production tier-mapping', ''],
       ['verify-final-import.sh --target production', ''],
-      ['pre-cutover-checklist.sh --target production --skip-tests --skip-outbox', PASSWORD],
+      ['pre-cutover-checklist.sh --target production --skip-tests --skip-outbox --skip-dns-ttl', PASSWORD],
       ['restore-db.sh --target production --drill --pre-flip --bucket footbag-production-db-snapshots-dr', PASSWORD],
       ['verify-prod-email.sh --profile footbag-production-runtime --read-profile footbag-operator --outbox', PASSWORD],
       ['production-live-marker.sh --set live --dry-run --profile footbag-operator', ''],
       ['production-live-marker.sh --set live --profile footbag-operator', ''],
       ['production-live-marker.sh --status --profile footbag-operator', ''],
+      // The site reads the marker as it starts, so without this the first
+      // administrator's own record is kept as test data.
+      ['restart-host.sh --target production', PASSWORD],
     ]);
     expect(log().indexOf('| p4-10a |')).toBeGreaterThan(log().indexOf('## 12. Production-readiness sitting, pass 4'));
   });
 
+  // Defect caught: the notice put up and then held up for work that needs
+  // neither the moved records nor the moved mail: the load, its drills, the
+  // first administrator, the walk or the go decision.
+  it('finishes the load and the go decision before the records move, and begins the notice with the switch', () => {
+    const steps = (n: string) => spawnSync('bash', [SCRIPT, ...pass(n), '--dry-run'], { encoding: 'utf-8', ...SPAWN_GUARD }).stdout
+      .split('\n').filter((l) => /^ {2}p\S/.test(l));
+    const load = steps('4');
+    const notice = steps('5');
+    for (const work of [/--final-member-load/, /--pause --reason paused-until-launch/, /--drill --pre-flip/, /production-live-marker\.sh --set live --profile/, /admin-bootstrap-token\.sh .*provision/, /test:smoke/, /Certification\./]) {
+      expect(load.filter((l) => work.test(l)), String(work)).toHaveLength(1);
+      expect(notice.filter((l) => work.test(l)), String(work)).toEqual([]);
+    }
+    for (const moves of [/--stage record-switch/, /--stage mail-day/, /--stage ops-alert/]) {
+      expect(load.filter((l) => moves.test(l)), String(moves)).toEqual([]);
+      expect(notice.filter((l) => moves.test(l)), String(moves)).toHaveLength(1);
+    }
+    // Nothing but reads of what Terraform still holds, and of the load being
+    // live, stands before the switch.
+    expect(notice[0]).toMatch(/ read +scripts\/terraform-apply-all\.sh --target production --check$/);
+    expect(notice[1]).toMatch(/ read +scripts\/production-live-marker\.sh --status /);
+    expect(notice[2]).toMatch(/--stage record-switch$/);
+    // Defect caught: an address the old host bounced left suppressed, so the
+    // payment digest or a work queue's mail is dropped from launch on.
+    for (const box of ['ifpa-treasurer', ...['finance', 'membership', 'platform', 'sanctioning', 'freestyle', 'moderation'].map((q) => `queue-${q}`)]) {
+      const cleared = notice.findIndex((l) => l.includes(`ses-remove-suppressed-destination.sh --target production --address ${box}@footbag.org`));
+      expect(cleared, box).toBeGreaterThan(notice.findIndex((l) => l.includes('--stage mail-day')));
+    }
+  });
+
+  // Defect caught: the frozen release read before it is what staging and
+  // production run; its load's own check first met on cutover day; or the
+  // testers walking the release before it.
+  it('puts the frozen commit on staging and production before anything reads or walks it, and nothing before the freeze is said ready', () => {
+    const ids = spawnSync('bash', [SCRIPT, ...pass('3'), '--dry-run'], { encoding: 'utf-8', ...SPAWN_GUARD }).stdout;
+    const at = (re: RegExp) => { const m = re.exec(ids); expect(m, String(re)).not.toBeNull(); return m!.index; };
+    const rebuild = at(/deploy_to_aws\.sh --target production --all-data -W --final-member-load/);
+    expect(at(/ {2}p3-0 +ask /)).toBeLessThan(at(/deploy_to_aws\.sh --target staging$/m));
+    expect(at(/deploy_to_aws\.sh --target staging$/m)).toBeLessThan(at(/verify-release-candidate\.sh/));
+    expect(at(/run_all_tests\.sh --zap --audit/)).toBeLessThan(at(/verify-release-candidate\.sh/));
+    expect(at(/verify-release-candidate\.sh/)).toBeLessThan(rebuild);
+    expect(at(/ {2}p3-3a /)).toBeLessThan(rebuild);
+    for (const read of [/ {2}p3-3-b /, /verify-archive-edge\.sh/, /verify-preview\.sh/, /verify-prelive-probes\.sh/, /The prompted checklist on preview/]) {
+      expect(at(read), String(read)).toBeGreaterThan(rebuild);
+    }
+
+    sit(pass('3', '--from-step', 'p3-0a', '--to-step', 'p3-0a'));
+    sit(pass('3', '--from-step', 'p3-3b', '--to-step', 'p3-3b'));
+    expect([result('p3-0a'), result('p3-3b')]).toEqual(['skipped (needs p3-0)', 'skipped (needs p3-0 p3-1)']);
+    expect(firstCall(/deploy_to_aws/)).toBe(-1);
+  });
+
+  // Defect caught: footbag.org moved to the notice before the load is live, by
+  // a pass 5 started on its own, so the notice stays up for the whole load.
+  it('does not move the records while production still reads pre-live', () => {
+    writeRules([{ match: LIVE.match, stdout: LIVE.stdout!.replace('true', 'false') }]);
+    const r = sit(pass('5', '--from-step', 'p4-0', '--to-step', 'p4-1'));
+    expect(r.out).toMatch(/VERDICT: STOPPED AT p4-0a/);
+    sit(pass('5', '--from-step', 'p4-1', '--to-step', 'p4-1'));
+    expect(result('p4-1')).toBe('skipped (needs p4-0a)');
+    expect(firstCall(/record-switch/)).toBe(-1);
+    writeRules([LIVE]);
+    expect(sit(pass('5', '--from-step', 'p4-0', '--to-step', 'p4-1')).status).toBe(0);
+    expect(firstCall(/record-switch/)).toBeGreaterThan(-1);
+  });
+
   // Defect caught: production made live on a resume, with no rollback drill
-  // taken in that run.
+  // taken in that run, or with payments still open on the stub.
   it.each([
-    ['drilled the rollback snapshot', ['p4-9', 'p4-9a'], /^skipped \(needs p4-9a\)/],
-    ['taken the rollback snapshot', [], /^skipped \(needs p4-9 /],
+    ['drilled the rollback snapshot', ['p4-8b', 'p4-9', 'p4-9a'], /^skipped \(needs p4-9a\)/],
+    ['taken the rollback snapshot', ['p4-8b'], /^skipped \(needs p4-9 /],
+    ['paused payments', ['p4-9', 'p4-9a'], /^skipped \(needs p4-8b /],
   ] as [string, string[], RegExp][])('does not go live in a run that has not %s', (_why, done, why) => {
     logged('4', done);
     sit(pass('4', '--from-step', 'p4-10a', '--to-step', 'p4-10a'));
@@ -3688,8 +3816,8 @@ describe('the cutover passes', () => {
   // Defect caught: an earlier pass's drill, whose backup predates the final
   // load, taken as proof of a backup after it.
   it('drills backups after the marker only as ones holding this pass\'s administrator claim', () => {
-    logged('5', ['p5-2a', 'p5-2c']);
-    const r = sit(pass('5', '--from-step', 'p5-4a', '--to-step', 'p5-4b'));
+    logged('4', ['p5-2a', 'p5-2c']);
+    const r = sit(pass('4', '--from-step', 'p5-4a', '--to-step', 'p5-4b'));
     expect(r.status, r.out).toBe(0);
     const want = `--audit-action admin.bootstrap_grant --audit-since ${AT}`;
     expect(stepCalls().map((c) => c.call)).toEqual([
@@ -3720,9 +3848,12 @@ describe('the cutover passes', () => {
     writeRules([EMPTY_OUTBOX, PAYMENTS_ARMED]);
     const r = sit(pass('6'), YES(5));
     expect(r.status, r.out).toBe(3);
-    expect(stepCalls().map((c) => c.call.replace(/^scripts\//, ''))).toEqual([
+    expect(stepCalls().map((c) => c.call.replace(/^scripts\//, '').trimEnd())).toEqual([
       'check-certificate-transparency.sh --domain footbag.org',
       'production-cutover.sh --target production --stage launch --dry-run',
+      // The launch deploy refuses on these rules, which would leave mail
+      // paused half way through the launch.
+      'verify-production-release.sh',
       'host-diagnostics.sh --target production outbox-pending',
       'outbound-mail-pause.sh --target production --pause --reason launch-base-address-change',
       'production-cutover.sh --target production --stage launch',

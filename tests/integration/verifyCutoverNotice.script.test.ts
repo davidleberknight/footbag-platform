@@ -95,11 +95,12 @@ exit 0
   fs.chmodSync(p, 0o755);
 }
 
-function run(args: string[]) {
+/** Runs the script, its front-door check asked once unless `env` says otherwise. */
+function run(args: string[], env: Record<string, string> = {}) {
   return spawnSync('bash', [SCRIPT, ...args], {
     cwd: REPO_ROOT,
     encoding: 'utf-8',
-    env: { ...process.env, PATH: `${binDir}:${process.env.PATH}` },
+    env: { ...process.env, PATH: `${binDir}:${process.env.PATH}`, VERIFY_NOTICE_TRIES: '1', ...env },
     ...SPAWN_GUARD,
   });
 }
@@ -240,13 +241,21 @@ function curlLogPath(): string {
  * "could not resolve host", and like real curl the stub still writes 000 for
  * the status when the request never happened.
  */
-function stubCurl(answers: Record<string, CurlAnswer>): void {
-  const table = Object.entries(answers)
+function stubCurl(answers: Record<string, CurlAnswer>, firstRound?: Record<string, CurlAnswer>): void {
+  const caseOf = (round: Record<string, CurlAnswer>) => Object.entries(round)
     .map(
       ([url, a]) =>
         `  ${JSON.stringify(url)}) code=${JSON.stringify(a.code)}; loc=${JSON.stringify(a.location ?? '')}; rc=${a.rc ?? 0} ;;`,
     )
     .join('\n');
+  const table = caseOf(answers);
+  // A URL's first request answers from the first round, where one is given.
+  const early = firstRound ? `if [[ "$(grep -cxF -- "$url" ${JSON.stringify(curlLogPath())})" == 1 ]]; then
+case "$url" in
+${caseOf(firstRound)}
+  *) code="000"; loc=""; rc=6 ;;
+esac
+fi` : '';
   const script = `#!/usr/bin/env bash
 fmt=""
 url=""
@@ -261,6 +270,7 @@ case "$url" in
 ${table}
   *) code="000"; loc=""; rc=6 ;;
 esac
+${early}
 out="\${fmt//'%{http_code}'/$code}"
 out="\${out//'%{redirect_url}'/$loc}"
 printf '%s' "$out"
@@ -293,6 +303,28 @@ describe('verify-cutover-notice.sh: the front door after launch', () => {
     const urls = fs.readFileSync(curlLogPath(), 'utf-8').split('\n');
     expect(urls).toContain(PREVIEW_PAGE);
     expect(urls).toContain(APEX_PROBE);
+  });
+
+  // Defect caught: the check run seconds after the records move failing on a
+  // name not yet resolving everywhere, or passing on an earlier round's
+  // failure; or a wait that never gives up.
+  it('asks again while the records spread, judges the last round alone, and gives up after its tries', () => {
+    const served = { [WWW_PAGE]: { code: '200' }, [APEX_PROBE]: { code: '301', location: APEX_TARGET } };
+    const spreading = { [WWW_PAGE]: { code: '000', rc: 6 }, [APEX_PROBE]: { code: '000', rc: 6 } };
+    const tries = { VERIFY_NOTICE_TRIES: '3', VERIFY_NOTICE_WAIT_SECS: '0' };
+    const asked = () => fs.readFileSync(curlLogPath(), 'utf-8').split('\n').filter((u) => u === APEX_PROBE).length;
+    stubCurl(served, spreading);
+    const res = run(['--front-door', '--expect-live'], tries);
+    expect(res.status, res.stdout + res.stderr).toBe(0);
+    expect(res.stdout).toMatch(/failed: 0/);
+    expect(asked()).toBe(2);
+
+    fs.rmSync(curlLogPath());
+    stubCurl(spreading);
+    const never = run(['--front-door', '--expect-live'], tries);
+    expect(never.status).toBe(1);
+    expect(never.stdout).toContain('GATE: CUTOVER-NOTICE FAIL: 2 expectation(s) unmet');
+    expect(asked()).toBe(3);
   });
 
   it('fails when preview still answers after launch, because its record was not removed', () => {

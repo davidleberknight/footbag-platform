@@ -98,8 +98,10 @@
 # Test seams (CI only; operators never set these). Each says so on stderr when set:
 #   MAIL_CUTOVER_TF_BIN, MAIL_CUTOVER_DIG_BIN, MAIL_CUTOVER_VERIFY_CMD (the
 #   served-records verdict), MAIL_CUTOVER_TFVARS (a values file in place of the
-#   environment's) and MAIL_CUTOVER_RECORD_DIR (where the mail-day apply time
-#   is recorded).
+#   environment's), MAIL_CUTOVER_RECORD_DIR (where the mail-day apply time
+#   is recorded), and MAIL_CUTOVER_VERIFY_TRIES and
+#   MAIL_CUTOVER_VERIFY_WAIT_SECS (the mail-day check's rounds and the seconds
+#   between them).
 set -euo pipefail
 
 TARGET=""
@@ -130,9 +132,12 @@ TF_BIN="${MAIL_CUTOVER_TF_BIN:-terraform}"
 TF_OUTPUT_BIN="$TF_BIN"
 DIG_BIN="${MAIL_CUTOVER_DIG_BIN:-dig}"
 VERIFY_CMD="${MAIL_CUTOVER_VERIFY_CMD:-$REPO_ROOT/scripts/verify-mail-records.sh}"
+VERIFY_TRIES="${MAIL_CUTOVER_VERIFY_TRIES:-16}"
+VERIFY_WAIT_SECS="${MAIL_CUTOVER_VERIFY_WAIT_SECS:-20}"
 
 for seam in MAIL_CUTOVER_TF_BIN MAIL_CUTOVER_DIG_BIN MAIL_CUTOVER_VERIFY_CMD \
-    MAIL_CUTOVER_TFVARS MAIL_CUTOVER_RECORD_DIR; do
+    MAIL_CUTOVER_TFVARS MAIL_CUTOVER_RECORD_DIR \
+    MAIL_CUTOVER_VERIFY_TRIES MAIL_CUTOVER_VERIFY_WAIT_SECS; do
   if [[ -n "${!seam:-}" ]]; then
     echo "SYNTHETIC: ${seam}='${!seam}' -- this run proves nothing about the estate." >&2
   fi
@@ -614,6 +619,19 @@ run_verifier() {
   fi
 }
 
+# run_verifier, asked again for up to five minutes while it fails: a record just
+# applied takes minutes to reach the public resolver.
+run_verifier_until_served() {
+  local try
+  run_verifier "$@" && return 0
+  for (( try = 1; try < VERIFY_TRIES; try++ )); do
+    echo "  Checking again in ${VERIFY_WAIT_SECS} seconds, while the records reach the resolver (${try} of $(( VERIFY_TRIES - 1 )))."
+    sleep "$VERIFY_WAIT_SECS"
+    run_verifier "$@" && return 0
+  done
+  return 1
+}
+
 IFPA_IN_LEGACY_MX="$(map_entry legacy_mirror_mx_records ifpa < "$TFVARS_PATH")"
 IFPA_IN_LEGACY_TXT="$(map_entry legacy_mirror_txt_records ifpa < "$TFVARS_PATH")"
 IFPA_IN_WORKSPACE_MX="$(map_entry workspace_mx_records ifpa < "$TFVARS_PATH")"
@@ -847,13 +865,13 @@ aws_route53_record.workspace_txt[\"ifpa\"] update" \
 
   echo ""
   echo "-- what is served --"
-  if run_verifier --stage mail-day --nameserver "$NAMESERVER" --resolver "$RESOLVER" --tfvars "$TFVARS_PATH"; then
+  if run_verifier_until_served --stage mail-day --nameserver "$NAMESERVER" --resolver "$RESOLVER" --tfvars "$TFVARS_PATH"; then
     cr_proved "verify-mail-records.sh --stage mail-day passed on $NAMESERVER and $RESOLVER"
     echo ""
     echo "Next, no sooner than $ALERT_WAIT_SECONDS seconds after the apply: the outside tests, and"
     echo "  bash scripts/mail-domain-cutover.sh --target production --stage ops-alert --address ops-alert@footbag.org"
   else
-    cr_error "the served mail records do not all pass yet. If only the resolver failed, that is propagation: re-run this stage later, which applies nothing more and checks again."
+    cr_error "the served mail records do not all pass after five minutes of checking. If only the resolver failed, that is propagation: re-run this stage later, which applies nothing more and checks again."
   fi
 }
 

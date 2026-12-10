@@ -687,20 +687,24 @@ map_block() {
 
 # The legacy webmaster's subdomains the launch keeps, from the values file:
 # legacy_retained_names, one line, as RETAINED (one name per line) and
-# RETAINED_JSON, and legacy_retained_until as RETAINED_UNTIL. Only the
+# RETAINED_JSON, with RETAINED_SET 1 when the file sets it at all, even to an
+# empty list, and legacy_retained_until as RETAINED_UNTIL. Only the
 # one-line form is read, so a list spread over several lines is refused
 # rather than half read. IFPA agreed an end date of 2027-01-31 at the latest.
 RETAINED_LAST_DAY="2027-01-31"
 RETAINED_NAMES_PATTERN='^[[:space:]]*legacy_retained_names[[:space:]]*='
 RETAINED_UNTIL_PATTERN='^[[:space:]]*legacy_retained_until[[:space:]]*='
 RETAINED=""
+RETAINED_SET=0
 RETAINED_JSON='[]'
 RETAINED_UNTIL=""
 load_retained() {
   local lines last
   lines="$(grep -E "$RETAINED_NAMES_PATTERN" "$TFVARS_PATH" || [[ $? == 1 ]])"
   RETAINED=""
+  RETAINED_SET=0
   if [[ -n "$lines" ]]; then
+    RETAINED_SET=1
     while IFS= read -r last; do
       [[ "$last" =~ ^[[:space:]]*legacy_retained_names[[:space:]]*=[[:space:]]*\[([[:space:]]*\"[a-z0-9.-]+\"[[:space:]]*,?)*[[:space:]]*\][[:space:]]*(#.*)?$ ]] \
         || cr_die "legacy_retained_names in the values file is not one line of quoted lowercase names in brackets, such as legacy_retained_names = [\"lists\", \"juggle\"]; it is read only in that form. Nothing was changed."
@@ -992,6 +996,10 @@ launch_stage() {
     fi
   done
   load_retained
+  # The launch removes every mirrored name the list does not keep, so a file
+  # that never set the list would take the kept names with it, in silence.
+  (( RETAINED_SET )) \
+    || cr_die "legacy_retained_names is not set, so the launch would delete every name IFPA agreed to keep for the legacy webmaster. Run scripts/production-cutover.sh --target production --stage retained-names first; an empty list, legacy_retained_names = [], keeps none. Nothing was changed."
   require_retained_sound
   [[ "$CUR_LOGIN" == true || "$CUR_LOGIN" == false || -z "$CUR_LOGIN" ]] \
     || cr_die "enable_cutover_login_alarm reads '${CUR_LOGIN}', neither true nor false. Nothing was changed."

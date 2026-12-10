@@ -49,8 +49,15 @@
 #   scripts/verify-cutover-notice.sh --function --expect-notice --profile <prod-profile>
 #   scripts/verify-cutover-notice.sh --front-door --expect-live
 #
+# The front door is asked again every 20 seconds for up to five minutes while any
+# expectation fails, because a record just changed takes minutes to reach every
+# resolver; the last round decides.
+#
 # Exits 0 when every expectation holds, 1 when any fails, 2 on invalid
 # invocation. Never applies, never publishes, never writes to the tree.
+#
+# Test seams (CI only), each announced on stderr: VERIFY_NOTICE_TRIES (rounds)
+# and VERIFY_NOTICE_WAIT_SECS (seconds between them).
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -89,6 +96,14 @@ done
   echo "       agrees with the world by construction and proves nothing." >&2
   exit 2
 }
+
+TRIES="${VERIFY_NOTICE_TRIES:-16}"
+WAIT_SECS="${VERIFY_NOTICE_WAIT_SECS:-20}"
+for seam in VERIFY_NOTICE_TRIES VERIFY_NOTICE_WAIT_SECS; do
+  [[ -n "${!seam:-}" ]] && echo "SYNTHETIC: ${seam}='${!seam}' -- this run does not wait as an operator's would." >&2
+done
+[[ "$TRIES" =~ ^[1-9][0-9]*$ && "$WAIT_SECS" =~ ^[0-9]+$ ]] \
+  || { echo "ERROR: VERIFY_NOTICE_TRIES and VERIFY_NOTICE_WAIT_SECS must be whole numbers" >&2; exit 2; }
 
 PASS=0
 FAIL=0
@@ -202,11 +217,15 @@ EVENT
   done
 fi
 
-if [[ "$MODE" == "front-door" ]]; then
-  echo "== cutover notice: front door =="
-  echo "   expecting the notice to be: ${EXPECT}"
+# One round of front-door checks, counted from nothing so a repeat judges what
+# is served now.
+front_door() {
+  PASS=0
+  FAIL=0
 
-  status_of() { curl -s -o /dev/null -w '%{http_code}' --max-time 15 "$1"; }
+  # A name that does not resolve yet reads 000, for the verdict to judge, rather
+  # than ending the run under set -e.
+  status_of() { local rc=0; curl -s -o /dev/null -w '%{http_code}' --max-time 15 "$1" || rc=$?; }
 
   www_status="$(status_of "https://www.footbag.org/events")"
   if [[ "$EXPECT" == "notice" ]]; then
@@ -279,6 +298,19 @@ if [[ "$MODE" == "front-door" ]]; then
   else
     pass "apex: 301 to ${apex_want} (path and query carried to www, unaffected by the notice)"
   fi
+}
+
+if [[ "$MODE" == "front-door" ]]; then
+  echo "== cutover notice: front door =="
+  echo "   expecting the notice to be: ${EXPECT}"
+  # A record just changed reaches resolvers over the minutes after, so a round
+  # with a failure is asked again, up to five minutes in all, before it counts.
+  front_door
+  for (( try = 1; try < TRIES && FAIL > 0; try++ )); do
+    echo "  Asking again in ${WAIT_SECS} seconds, while the change reaches every resolver (${try} of $(( TRIES - 1 )))."
+    sleep "$WAIT_SECS"
+    front_door
+  done
 fi
 
 echo ""

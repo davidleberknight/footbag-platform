@@ -19,7 +19,7 @@
 # reputation.
 footbag-production-monthly-cost-exceeded	us-east-1	notified	p94g p94i	spend cannot be raised past the ceiling on purpose without spending it
 footbag-production-root-account-used	us-east-1	notified	p94g p94i	the trigger is a sign-in as the account root, which no proof may make
-footbag-production-break-glass-host-access	us-east-1	forced	p11a1 p14a1	-
+footbag-production-break-glass-host-access	us-east-1	forced	p14a1	-
 footbag-production-ssm-access-denied	us-east-1	notified	p94g p94i	the trigger needs a principal refused by policy, and the operator identity is refused nothing
 footbag-production-kms-errors	us-east-1	notified	p94g p94i	the trigger is an error on a key sign-in depends on
 footbag-production-console-auth-failure	us-east-1	notified	p94g p94i	the trigger is a failed sign-in to the production account, a record of its own security
@@ -59,7 +59,7 @@ footbag-production-snapshots-hourly-replication-stopped	us-west-2	notified	p94h 
 footbag-production-snapshots-routine-replication-latency	us-west-2	notified	p94h p94i	the trigger is the routine backup copy delayed, a data-protection control
 footbag-production-cloudfront-5xx	us-east-1	forced	p94a p94b	-
 footbag-production-site-unavailable	us-east-1	forced	p94a p94b	-
-footbag-production-origin-spike	us-east-1	forced	p94e p94f	-
+footbag-production-origin-spike	us-east-1	notified	p94g p94i	a load heavy enough to trip it for certain would slow the only production host
 footbag-production-origin-latency	us-east-1	notified	p94g p94i	the trigger is the origin held slow for minutes, which needs the host degraded
 footbag-production-outbox-backlog	us-east-1	notified	p94g p94i	the trigger is outbound mail held back, which needs the email switch armed; it stays dark before go-live
 footbag-production-jobs-missed-run	us-east-1	notified	p13i p94g p94i	the trigger is the scheduled jobs stopped for longer than their window

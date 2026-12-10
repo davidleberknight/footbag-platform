@@ -25,7 +25,11 @@
 #      the host env file
 #   3  prove the site answers through CloudFront again
 #
+# --finish takes steps 2 and 3 of a run that stopped after replacing the secret,
+# which it knows by the site refusing every request through CloudFront.
+#
 # What it refuses:
+#   - --finish while the site answers, because nothing is left half done
 #   - a target it was not given; there is no default
 #   - rotating while the site already fails through CloudFront, because the run
 #     could then not tell its own breakage from one it walked into
@@ -42,6 +46,7 @@
 #   < ~/AWS/AWS_OPERATOR.txt bash scripts/rotate-origin-verify-secret.sh --target staging
 #   bash scripts/rotate-origin-verify-secret.sh --target production
 #   bash scripts/rotate-origin-verify-secret.sh --target production --from-step 2
+#   bash scripts/rotate-origin-verify-secret.sh --target production --finish
 #
 # Test seams (CI only; operators never set these), each announced on stderr when
 # set: ROTATE_TF_APPLY and ROTATE_DEPLOY replace the two scripts it runs;
@@ -55,6 +60,7 @@ cd "$REPO_ROOT"
 
 TARGET=""
 FROM_STEP=1
+FINISH=0
 
 die() { echo "rotate-origin-verify-secret: $*" >&2; exit 1; }
 
@@ -67,6 +73,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --target)    TARGET="${2:-}"; shift 2 || { echo "rotate-origin-verify-secret: --target requires an argument" >&2; exit 2; } ;;
     --from-step) FROM_STEP="${2:-}"; shift 2 || { echo "rotate-origin-verify-secret: --from-step requires a step number" >&2; exit 2; } ;;
+    --finish)    FINISH=1; shift ;;
     -h|--help)   usage 0 ;;
     *) echo "rotate-origin-verify-secret: unknown argument '$1' (try --help)" >&2; exit 2 ;;
   esac
@@ -75,6 +82,10 @@ done
 [[ "$TARGET" == "staging" || "$TARGET" == "production" ]] \
   || die "--target must be staging or production (got '${TARGET}')"
 [[ "$FROM_STEP" =~ ^[123]$ ]] || die "--from-step must be 1, 2 or 3 (got '${FROM_STEP}')"
+if (( FINISH )); then
+  (( FROM_STEP == 1 )) || die "--finish and --from-step do not go together"
+  FROM_STEP=2
+fi
 
 TF_APPLY="${ROTATE_TF_APPLY:-${SCRIPT_DIR}/terraform-apply.sh}"
 DEPLOY="${ROTATE_DEPLOY:-${REPO_ROOT}/deploy_to_aws.sh}"
@@ -122,6 +133,10 @@ answers_through_cloudfront() {
   code="$("$CURL_BIN" -s -o /dev/null -w '%{http_code}' --max-time 10 "$PROBE_URL" </dev/null 2>/dev/null)" || code=""
   [[ "$code" == "200" ]]
 }
+
+if (( FINISH )) && answers_through_cloudfront; then
+  die "the site answers through CloudFront (${PROBE_URL}), so there is nothing to finish; run it again from step 1 to rotate."
+fi
 
 # Step 2's production deploy holds the release gate, so a tree it would refuse
 # must stop the run here: once step 1 has replaced the secret, CloudFront sends

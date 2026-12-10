@@ -170,6 +170,8 @@ interface World {
   /** Answers the stand-in apply puts in place, as the zone serves them afterwards. */
   dnsAfterApply?: Record<string, string[]>;
   verifyFails?: boolean;
+  /** How many served-records checks fail before one passes. */
+  verifyFailsFirst?: number;
   /** The zone's nameserver answers without the authoritative flag. */
   nsNotAuthoritative?: boolean;
   /** Epoch seconds of a recorded mail-day apply, relative to now. */
@@ -276,7 +278,7 @@ function world(w: World): NodeJS.ProcessEnv {
       'exit 0',
     ].join('\n'),
   );
-  const verify = stub('verify', `${log('verify')}\nexit ${w.verifyFails ? 1 : 0}`);
+  const verify = stub('verify', `${log('verify')}\n(( $(grep -c '^verify ' ${JSON.stringify(calls)}) > ${w.verifyFails ? 99 : w.verifyFailsFirst ?? 0} ))`);
 
   const home = join(dir, 'home');
   mkdirSync(home, { recursive: true });
@@ -289,6 +291,8 @@ function world(w: World): NodeJS.ProcessEnv {
     MAIL_CUTOVER_VERIFY_CMD: verify,
     MAIL_CUTOVER_TFVARS: tfvars,
     MAIL_CUTOVER_RECORD_DIR: evidence,
+    MAIL_CUTOVER_VERIFY_TRIES: '3',
+    MAIL_CUTOVER_VERIFY_WAIT_SECS: '0',
   };
 }
 
@@ -711,6 +715,18 @@ describe('mail-domain-cutover.sh: mail-day', () => {
     const r = run({ plan: MAIL_DAY, dns: servedAsValues(VERIFIED), verifyFails: true }, args);
     expect(r.status).not.toBe(0);
     expect(r.tfvars).toBe(values(MAILED));
+    // It gives up after its tries rather than waiting for ever.
+    expect(r.calls.filter((c) => c.startsWith('verify'))).toHaveLength(3);
+  });
+
+  // Defect caught: the mail apply, seconds old, read as failed on cutover day
+  // because the public resolver has not caught up.
+  it('checks again while the records reach the resolver', () => {
+    writeFileSync(tfvars, values(VERIFIED));
+    const r = run({ plan: MAIL_DAY, dns: servedAsValues(VERIFIED), verifyFailsFirst: 2 }, args);
+    expect(r.status, r.out).toBe(0);
+    expect(r.calls.filter((c) => c.startsWith('verify'))).toHaveLength(3);
+    expect(terraformCalls(r.calls).filter((c) => c === 'terraform apply')).toHaveLength(1);
   });
 });
 

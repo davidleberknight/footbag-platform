@@ -208,6 +208,22 @@ describe('rotating the origin-verify secret', () => {
     expect(calls()).not.toContain('tf-apply');
   });
 
+  it('finishes a rotation stopped before its deploy, and refuses where there is none to finish', () => {
+    // Defect caught: a run stopped between the replacement and the deploy has
+    // no way on but a second rotation; or a declined replacement, the site
+    // still answering, is deployed over and reported as a rotation.
+    const stopped = run(['--target', 'staging', '--finish'], { statusBefore: '000' });
+    expect(stopped.status, stopped.stderr).toBe(0);
+    expect(calls()).toContain('deploy --target staging -k');
+    expect(calls()).not.toContain('tf-apply');
+    rmSync(callLog, { force: true });
+    rmSync(join(workDir, 'deployed.marker'), { force: true });
+    const answering = run(['--target', 'staging', '--finish']);
+    expect(answering.status).toBe(1);
+    expect(answering.stderr).toContain('nothing to finish');
+    expect(calls()).not.toContain('deploy');
+  });
+
   it('says on stderr that its test seams are in use', () => {
     const res = run(['--target', 'staging']);
     expect(res.stderr).toContain('TEST SEAM ROTATE_TF_APPLY is set');

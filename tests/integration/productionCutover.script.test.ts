@@ -793,6 +793,9 @@ describe('production-cutover.sh archive-base: re-runs', () => {
 
 const LAUNCH = ['--target', 'production', '--stage', 'launch'];
 
+/** The decision to keep none of the legacy webmaster's names, spelled out. */
+const NONE_RETAINED = 'legacy_retained_names       = []';
+
 /** The production values file in the launch window: the apex already on the
  *  platform, the mail apply on, the ifpa mail records already moved into the
  *  Workspace maps, and the notice, the preview and the mirror still up. */
@@ -837,6 +840,7 @@ const WINDOW_VALUES = [
   'ses_enable_mail_records     = true',
   'enable_cutover_login_alarm  = true',
   'launch_www_base_address     = true',
+  NONE_RETAINED,
   '',
 ].join('\n');
 
@@ -887,6 +891,7 @@ const LAUNCHED_VALUES = [
   'ses_enable_mail_records     = true',
   'enable_cutover_login_alarm  = true',
   'launch_www_base_address = false',
+  NONE_RETAINED,
   '',
 ].join('\n');
 
@@ -3130,7 +3135,8 @@ describe('production-cutover.sh my-removal: the write, the apply and the lookups
 /** The two settings keeping one of the legacy webmaster's subdomains, rimu,
  *  which the mirror mail map carries. */
 const RETAIN_LINES = 'legacy_retained_names = ["rimu"]\nlegacy_retained_until = "2027-01-31"\n';
-const RETAINED_WINDOW_VALUES = `${WINDOW_VALUES}${RETAIN_LINES}`;
+const UNSET_WINDOW_VALUES = WINDOW_VALUES.replace(`${NONE_RETAINED}\n`, '');
+const RETAINED_WINDOW_VALUES = `${UNSET_WINDOW_VALUES}${RETAIN_LINES}`;
 const KEPT = 'aws_route53_record.legacy_mirror_mx["rimu"]';
 
 describe('production-cutover.sh launch: the legacy webmaster\'s retained names', () => {
@@ -3151,6 +3157,25 @@ describe('production-cutover.sh launch: the legacy webmaster\'s retained names',
     expect(r.report).toMatch(/would destroy aws_route53_record\.legacy_mirror_mx\["rimu"\], a name kept for the legacy webmaster/);
     expect(values()).toBe(RETAINED_WINDOW_VALUES);
     expect(callLog()).not.toMatch(/^apply /m);
+  });
+
+  // Defect caught: the retained list never written, or lost from the values
+  // file, so the launch deletes every name IFPA agreed to keep and says
+  // nothing; or the dry run, the last chance to see it, passing over it.
+  it('refuses to launch, or to dry-run one, until the retained names are decided', () => {
+    for (const args of [['--yes'], ['--dry-run']]) {
+      launchSetup({ values: UNSET_WINDOW_VALUES });
+      writeFileSync(calls, '', 'utf-8');
+      const r = runLaunch([...LAUNCH, ...args]);
+      expect(r.status, args[0]).not.toBe(0);
+      expect(r.report, args[0]).toMatch(/legacy_retained_names is not set/);
+      expect(r.report, args[0]).toMatch(/--stage retained-names/);
+      expect(values(), args[0]).toBe(UNSET_WINDOW_VALUES);
+      expect(callLog(), args[0]).not.toMatch(/^terraform plan|^apply /m);
+    }
+    // An empty list is a decision: nothing is kept.
+    launchSetup();
+    expect(runLaunch([...LAUNCH, '--dry-run']).status).toBe(0);
   });
 
   // Defect caught: with nothing retained, a record left standing would pass
@@ -3197,7 +3222,7 @@ describe('production-cutover.sh launch: the legacy webmaster\'s retained names',
 const RETAINED_NAMES = ['--target', 'production', '--stage', 'retained-names'];
 /** The window's values with the legacy webmaster's hosts mirrored as well: two
  *  names of his, one riding the apex and one of IFPA's own. */
-const NAMED_VALUES = `${PRE_LAUNCH_VALUES}legacy_mirror_a_records = {\n  "db" = "192.0.2.10"\n  "fi" = "192.0.2.10"\n  "ifpa" = "192.0.2.10"\n}\nlegacy_mirror_cname_records = {\n  "list.rimu3" = "rimu3.footbag.org."\n}\nlegacy_apex_cname_records = {\n  "fi" = "apex"\n}\n`;
+const NAMED_VALUES = `${PRE_LAUNCH_VALUES.replace(`${NONE_RETAINED}\n`, '')}legacy_mirror_a_records = {\n  "db" = "192.0.2.10"\n  "fi" = "192.0.2.10"\n  "ifpa" = "192.0.2.10"\n}\nlegacy_mirror_cname_records = {\n  "list.rimu3" = "rimu3.footbag.org."\n}\nlegacy_apex_cname_records = {\n  "fi" = "apex"\n}\n`;
 
 describe('production-cutover.sh retained-names', () => {
   const kept = () => values().split('\n').filter((l) => /^legacy_retained_/.test(l));
