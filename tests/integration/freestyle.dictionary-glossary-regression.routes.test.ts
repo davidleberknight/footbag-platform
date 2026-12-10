@@ -43,6 +43,7 @@ import {
 import {
   insertMember,
   insertMemberGallery,
+  insertVideoMediaItem,
 } from '../fixtures/factories';
 import { insertTrickAsRebuilt } from '../fixtures/stagedFormula';
 
@@ -73,6 +74,17 @@ beforeAll(async () => {
 
   // Gallery rows used by item 3 assertions.
   insertGalleryRow(db, 'gallery_passback_tutorials', 'PassBack Tutorials', fhId);
+  // A live #freestyle clip, so the media hub shows its Freestyle card (a sport
+  // card appears only while a live clip carries the sport's hashtag).
+  insertVideoMediaItem(db, {
+    id: 'media_video_glossary_regression_freestyle',
+    uploader_member_id: fhId,
+    video_platform: 'youtube',
+    video_id: 'ytglossreg1',
+    video_url: 'https://www.youtube.com/watch?v=ytglossreg1',
+    uploaded_at: TS,
+    tags: ['#freestyle'],
+  });
 
   // Atomic-ish trick used by items 5+6+8 (compound-description slot,
   // formula row order, UNS rendering).

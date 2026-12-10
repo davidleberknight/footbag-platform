@@ -37,6 +37,9 @@
       </div>
       {{/each}}
     </div>
+    {{#if content.browseNetVideos}}
+    <p><a href="{{siteHref content.browseNetVideos.href}}" class="action-link">{{content.browseNetVideos.label}}</a></p>
+    {{/if}}
   </section>
 
   {{! ── Explore (portal cards to events, rules and equipment) ─────── }}

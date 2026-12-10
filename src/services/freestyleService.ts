@@ -76,6 +76,7 @@ import { PUBLIC_FREESTYLE_RECORD_CONFIDENCES } from './freestyleRecordVisibility
 const FEARLESS_RECORD_NAME = 'Unique Fearless';
 import { personHref } from './personLink';
 import { PLAYER_TAG_PREFIX } from './slugify';
+import { SPORT_MEDIA_HASHTAGS } from './sportCategories';
 import { VideoMedia, expandVideoFromMediaItem } from './videoMedia';
 import { shapePartnershipPair } from './playerShaping';
 import {
@@ -283,7 +284,7 @@ const MEDIA_TAG_KNOWN_SOURCES = new Set([
   '#anz_trikz', '#footbag_finland', '#footbag_hof_archive',
 ]);
 const MEDIA_TAG_KNOWN_CONTENT_TYPES = new Set(['#tutorial', '#demo', '#record']);
-const MEDIA_TAG_KNOWN_SPORTS = new Set(['#freestyle', '#net', '#chinlone']);
+const MEDIA_TAG_KNOWN_SPORTS = new Set(SPORT_MEDIA_HASHTAGS);
 const MEDIA_TAG_KNOWN_QUALITY = new Set(['#curated']);
 
 function classifyMediaTag(tag: string, trickTags: ReadonlySet<string>): MediaTagDisplay['kind'] {

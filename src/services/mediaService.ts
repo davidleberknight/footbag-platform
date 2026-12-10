@@ -6,9 +6,12 @@
  * `avatarService.ts` via the factory `createAvatarService`.)
  *
  * Owns:
- *   - /media hub page read (collection cards; the Member galleries card links
- *     to the member-galleries list page, the Curated galleries card to the
- *     curated-galleries list page). A member viewer also gets a Share Your
+ *   - /media hub page read (collection cards: the browse card, then one card
+ *     per sport whose hashtag at least one live item carries, leading to the
+ *     sport's collection page where one exists and to its hashtag browse page
+ *     otherwise; then the Curated galleries card, linking to the
+ *     curated-galleries list page, and the Member galleries card, linking to
+ *     the member-galleries list page). A member viewer also gets a Share Your
  *     Media card after those two: the upload form for a member holding Tier 1
  *     benefits, the Tier 1 benefit text and upgrade link otherwise; a visitor
  *     or a registrant still onboarding never sees it
@@ -199,6 +202,12 @@ import {
   tagToBrowseHref,
   type HashtagIndexContent,
 } from './hashtagDiscoveryService';
+import {
+  RELATED_SPORTS_HASHTAG,
+  SPORT_LABELS,
+  sportHashtag,
+  type SportCategory,
+} from './sportCategories';
 import { FOUNDATIONS_SECTION_ID, FREESTYLE_MEDIA_STRUCTURE } from '../content/freestyleMedia';
 import { TRICKS_MOSAIC, mosaicClipFilename, type MosaicAtom } from '../content/freestyleTricksMosaic';
 
@@ -614,9 +623,22 @@ export interface MediaHubCard {
   accent?: boolean;
 }
 
+// One sport's card in the hub's Watch by Sport row: its title links to the
+// sport's collection, so the card needs no button of its own.
+export interface MediaHubSportCard {
+  title: string;
+  description: string;
+  href: string;
+}
+
 export interface MediaHubContent {
-  // The media-collection cards rendered in the hub grid; the browse-by-hashtag
-  // card leads.
+  // The browse-by-hashtag card, which leads the hub.
+  browseCard: MediaHubCard;
+  // One card per sport that has media, in the hub's sport order; empty when
+  // no sport has any, and the row is then not drawn.
+  sportCards: MediaHubSportCard[];
+  // The gallery-list cards and the member's Share Your Media card, after the
+  // sport row; each one shown has a live destination.
   cards: MediaHubCard[];
 }
 
@@ -1532,6 +1554,79 @@ function buildItemPage(
   };
 }
 
+// How many live items carry the hashtag.
+function hashtagMediaCount(tagNormalized: string): number {
+  const tagIds = queryTagIdsByNormalized([tagNormalized]).map((t) => t.id);
+  return countGalleryItemsByCriteria(tagIds);
+}
+
+// Whether at least one live item carries the hashtag. A hashtag is linked only
+// where media carries it, so a link never opens an empty set.
+function hashtagHasMedia(tagNormalized: string): boolean {
+  return hashtagMediaCount(tagNormalized) > 0;
+}
+
+// A labelled link to the browse page for one hashtag, or null unless more live
+// items carry it than `ownClipCount`. A section page offers it after its own
+// videos, so a visitor can go on to every clip carrying the section's hashtag;
+// a page passes the count of its own demo clip, so the link appears only when
+// it leads to more media than the clip the page already plays.
+export function hashtagBrowseLink(
+  tagNormalized: string,
+  label: string,
+  ownClipCount = 0,
+): { label: string; href: string } | null {
+  return hashtagMediaCount(tagNormalized) > ownClipCount
+    ? { label, href: tagToBrowseHref(tagNormalized) }
+    : null;
+}
+
+// The hub's sport row, in its display order, one entry for every sport, so a
+// sport added to the sport list cannot be left off. A sport's media title is
+// its sport name unless given here (sideline play is Hack on the media
+// pages). `collectionHref` is the sport's own collection page where it has
+// one; every other sport leads to the browse page for its hashtag.
+const MEDIA_HUB_SPORTS: Record<SportCategory, { title?: string; description: string; collectionHref?: string }> = {
+  freestyle: {
+    description: 'Tutorials and demos, records footage, and curated freestyle videos.',
+    collectionHref: '/freestyle/media',
+  },
+  net: { description: 'Net matches and demonstrations.' },
+  sideline: { title: 'Hack', description: 'Circle kicking and open play.' },
+  golf: { description: 'Footbag golf demonstrations.' },
+  x_square: { description: '2-Square, 4-Square and 5-Square demonstrations.' },
+  consecutives: { description: 'Consecutive kicks demonstrations.' },
+};
+
+const RELATED_SPORTS_GALLERY_ID = 'gallery_chinlone';
+
+// One card per sport whose hashtag at least one live item carries, then
+// Related Sports on the same rule. Related Sports leads to the chinlone
+// gallery while it is seeded, else to the browse page for its hashtag.
+function mediaHubSportCards(galleries: NamedGalleryWithOwnerRow[]): MediaHubSportCard[] {
+  const cards: MediaHubSportCard[] = [];
+  for (const sport of Object.keys(MEDIA_HUB_SPORTS) as SportCategory[]) {
+    const tag = sportHashtag(sport);
+    if (!hashtagHasMedia(tag)) continue;
+    const card = MEDIA_HUB_SPORTS[sport];
+    cards.push({
+      title: card.title ?? SPORT_LABELS[sport],
+      description: card.description,
+      href: card.collectionHref ?? tagToBrowseHref(tag),
+    });
+  }
+  if (hashtagHasMedia(RELATED_SPORTS_HASHTAG)) {
+    cards.push({
+      title: 'Related Sports',
+      description: 'Media from sports closely related to footbag.',
+      href: galleries.some((g) => g.id === RELATED_SPORTS_GALLERY_ID)
+        ? `/media/${RELATED_SPORTS_GALLERY_ID}`
+        : tagToBrowseHref(RELATED_SPORTS_HASHTAG),
+    });
+  }
+  return cards;
+}
+
 // The hub's Share Your Media card, the same route in as the profile's Upload
 // Media control. Upload controls render only for a member holding Tier 1
 // benefits; a member without them sees the benefit text and its upgrade link in
@@ -1565,30 +1660,30 @@ export const mediaService = {
       // The hub does not list each gallery inline: member-owned named
       // galleries live behind the Member galleries card and its list page, and
       // the system member's curated galleries behind the Curated galleries card
-      // and its list page; the curated collection cards still lead to the
-      // curated galleries they group. Three facts drive the cards here: whether
-      // any member gallery, and whether any curated gallery, has at least one
-      // matching item (each card links to its list page when so; an empty
-      // gallery offers a visitor nothing, so it does not count), and whether
-      // the chinlone collection is seeded (the Related Sports link).
+      // and its list page. Each card links to its list page only while at least
+      // one such gallery has a matching item; an empty gallery offers a visitor
+      // nothing, so it does not count.
       const hasMemberGalleries = namedGallerySummaries('member').length > 0;
       const hasCuratedGalleries = namedGallerySummaries('curated').length > 0;
-      const relatedSportsHref = galleries.some((g) => g.id === 'gallery_chinlone')
-        ? '/media/gallery_chinlone' : null;
 
-      // The browse-by-hashtag card leads the grid with a distinct green treatment.
-      // The Member galleries card sits second and the Curated galleries card
-      // third. A single Freestyle card opens into
-      // the shared Freestyle Media section (tutorials and demos, records, curated
-      // trick videos, shred clips), so the hub and /freestyle/media present one
-      // structure. Related Sports absorbs chinlone and (future) sepak takraw.
+      // The browse-by-hashtag card leads with a distinct green treatment. The
+      // sport row follows, so a visitor can choose a sport without knowing its
+      // hashtag; each sport is its one card on the hub. Then the Curated
+      // galleries card, the Member galleries card and, for a member, Share
+      // Your Media.
+      const browseCard: MediaHubCard = {
+        title: 'Browse by Hashtag',
+        description: 'Find every photo and video matching a set of hashtags.',
+        href: '/media/browse',
+        cta: 'Browse Tags',
+        accent: true,
+      };
       const cards: MediaHubCard[] = [
         {
-          title: 'Browse by Hashtag',
-          description: 'Find every photo and video matching a set of hashtags.',
-          href: '/media/browse',
-          cta: 'Browse Tags',
-          accent: true,
+          title: 'Curated Galleries',
+          description: 'Photo and video galleries curated by IFPA.',
+          href: hasCuratedGalleries ? '/media/curated-galleries' : null,
+          cta: hasCuratedGalleries ? 'Browse Curated Galleries' : null,
         },
         {
           title: 'Member Galleries',
@@ -1596,44 +1691,12 @@ export const mediaService = {
           href: hasMemberGalleries ? '/media/member-galleries' : null,
           cta: hasMemberGalleries ? 'Browse member galleries' : null,
         },
-        {
-          title: 'Curated Galleries',
-          description: 'Photo and video galleries curated by IFPA.',
-          href: hasCuratedGalleries ? '/media/curated-galleries' : null,
-          cta: hasCuratedGalleries ? 'Browse Curated Galleries' : null,
-        },
         ...shareMediaCard(viewer),
-        {
-          title: 'Freestyle',
-          description: 'Tutorials and demos, records footage, and curated freestyle videos.',
-          href: '/freestyle/media',
-          cta: 'Browse Freestyle',
-        },
-        {
-          title: 'Net',
-          description: 'Net footage, instructional content, and future net media collections.',
-          href: null,
-          cta: null,
-        },
-        {
-          title: 'Sideline',
-          description: 'Sideline and circle-kicking footage.',
-          href: null,
-          cta: null,
-        },
-        {
-          title: 'Related Sports',
-          description: 'Media from sports closely related to footbag.',
-          href: relatedSportsHref,
-          cta: relatedSportsHref == null ? null : 'Browse',
-        },
       ];
 
-      // Only surface a category that has a live destination. Empty or not-yet-built
-      // categories (Net, Sideline, an empty Member or Curated galleries, or an
-      // unseeded Related Sports) are hidden until they have content, so the hub
-      // never reads as a list of placeholders. Each reappears the moment its
-      // href resolves (a gallery gains its first item, the Net collection is seeded).
+      // Only surface a card that has a live destination, so the hub never
+      // reads as a list of placeholders. A gallery-list card reappears the
+      // moment one of its galleries gains a matching item, as a sport does.
       const liveCards = cards.filter((c) => c.href != null);
 
       return {
@@ -1644,7 +1707,7 @@ export const mediaService = {
           title: 'Footbag Media',
           intro: 'Browse by hashtag or visit named galleries.',
         },
-        content: { cards: liveCards },
+        content: { browseCard, sportCards: mediaHubSportCards(galleries), cards: liveCards },
       };
     });
   },
@@ -1754,10 +1817,7 @@ export const mediaService = {
           return [{ label: f.label, description: g.description, itemCount, href: `/media/${g.id}` }];
         }),
       })).filter((section) => section.folders.length > 0);
-      const freestyleTagIds = queryTagIdsByNormalized([FREESTYLE_HASHTAG]).map((t) => t.id);
-      const browseByHashtag = countGalleryItemsByCriteria(freestyleTagIds) > 0
-        ? { label: 'Browse All Freestyle Media by Hashtag', href: tagToBrowseHref(FREESTYLE_HASHTAG) }
-        : null;
+      const browseByHashtag = hashtagBrowseLink(FREESTYLE_HASHTAG, 'Browse All Freestyle Media by Hashtag');
       return {
         seo: { title: 'Freestyle Media' },
         page: {

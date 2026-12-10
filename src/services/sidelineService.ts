@@ -10,7 +10,8 @@
  *   - Static hero titled Hack with the circle-kicking mascot, then one circle kicking section with
  *     its cartoon icon, whose last paragraph places it within sideline play and names 2-Square and
  *     4-Square, linking the X-Square page (also played as open play), then its curated demo clip
- *     (absent until the curator seed stores it). It carries no "More info" links. There is no
+ *     (absent until the curator seed stores it), followed by a link to browse every #sideline clip
+ *     once a live clip beyond the demo carries it. It carries no "More info" links. There is no
  *     separate explainer, so no fact is told twice.
  *   - Paragraphs are prose segments; a segment carrying `href` renders as an internal link inside
  *     the sentence.
@@ -18,6 +19,8 @@
 import { PageViewModel } from '../types/page';
 import { SportSectionContent, SportSectionGame } from '../types/sportSection';
 import { loadSiteVideo } from './siteMediaService';
+import { hashtagBrowseLink } from './mediaService';
+import { sportHashtag } from './sportCategories';
 
 export type SidelineContent = SportSectionContent;
 
@@ -34,13 +37,19 @@ const CIRCLE_KICKING: SportSectionGame = {
       { text: '), juggling, and more. The most fun wins.' },
     ],
   ],
-  // Filled per request from the curated circle kicking demo slot.
+  // Filled per request from the curated circle kicking demo slot, with the
+  // link on to every Hack clip.
   demoVideo: null,
+  browseVideos: null,
   moreInfo: [],
 };
 
 export const sidelineService = {
   getSidelinePage(): PageViewModel<SidelineContent> {
+    const demoVideo = loadSiteVideo('circle_kicking_demo');
+    const browseVideos = hashtagBrowseLink(
+      sportHashtag('sideline'), 'Browse Hack Videos', demoVideo ? 1 : 0,
+    );
     return {
       seo: { title: 'Hack' },
       page: {
@@ -52,7 +61,7 @@ export const sidelineService = {
       content: {
         mascot: { src: '/img/sideline-hackysack-hero.svg', alt: 'Two figures circle-kicking a footbag' },
         explainer: null,
-        games: [{ ...CIRCLE_KICKING, demoVideo: loadSiteVideo('circle_kicking_demo') }],
+        games: [{ ...CIRCLE_KICKING, demoVideo, browseVideos }],
       },
     };
   },

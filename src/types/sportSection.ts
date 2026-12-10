@@ -22,6 +22,10 @@ export interface SportSectionGame {
   iconAlt: string;
   paragraphs: SportSectionProseSegment[][];
   demoVideo: SportSectionDemoVideo | null;
+  // The way on from the game's demo to every clip carrying the sport's
+  // hashtag; null unless a live clip beyond the demo carries it, so the link
+  // never repeats the clip the page already plays.
+  browseVideos: { label: string; href: string } | null;
   moreInfo: SportSectionMoreInfoLink[];
 }
 

@@ -29,6 +29,9 @@
     {{#if content.demoVideo}}
     {{> demo-video content.demoVideo}}
     {{/if}}
+    {{#if content.browseVideos}}
+    <p><a href="{{siteHref content.browseVideos.href}}" class="action-link">{{content.browseVideos.label}}</a></p>
+    {{/if}}
   </section>
 
   {{#if content.worldRecords}}

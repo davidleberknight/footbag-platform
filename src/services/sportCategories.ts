@@ -1,7 +1,7 @@
 /**
  * The footbag sports a competition belongs to, and their names: the one home
- * the event page, the organizer's competition form, the results upload and
- * the administrator's results correction all read.
+ * the event page, the organizer's competition form, the results upload, the
+ * administrator's results correction and the sport media hashtags all read.
  *
  * Sideline games appear only on past events, so the organizer's form and the
  * results upload offer the five current sports; the administrator's
@@ -28,6 +28,20 @@ export const ALL_SPORTS: readonly SportCategory[] = [...CURRENT_SPORTS, 'sidelin
 export function sportLabel(category: string): string {
   return (SPORT_LABELS as Record<string, string>)[category] ?? category;
 }
+
+/** A sport's media hashtag: its key in the stored hashtag form (`#net`). */
+export function sportHashtag(sport: SportCategory): string {
+  return `#${sport}`;
+}
+
+/** The hashtag media from sports closely related to footbag carries. */
+export const RELATED_SPORTS_HASHTAG = '#chinlone';
+
+/** Every sport hashtag: each footbag sport's, then the related sports' one. */
+export const SPORT_MEDIA_HASHTAGS: readonly string[] = [
+  ...(Object.keys(SPORT_LABELS) as SportCategory[]).map(sportHashtag),
+  RELATED_SPORTS_HASHTAG,
+];
 
 /** The sports as form options. */
 export function sportOptions(sports: readonly SportCategory[]): Array<{ value: string; label: string }> {

@@ -11,7 +11,8 @@
  *   - getConsecutivesPage() returns PageViewModel<ConsecutivesContent>.
  *   - Orientation first: the explainer (with the featured timed-consecutives clip, an upright
  *     video shown in a portrait frame, when its site media slot is seeded) and
- *     the competitions sentence, then consecutive-kicks world records, highest scores, progression
+ *     the competitions sentence, followed by a link to browse every #consecutives clip once a
+ *     live clip beyond the demo carries it, then consecutive-kicks world records, highest scores, progression
  *     and milestones. A records section with no rows renders nothing.
  *   - Freestyle passback records are freestyle records, not official IFPA records, and are not
  *     shown or linked here.
@@ -27,6 +28,8 @@
 import { consecutiveKicksRecords, ConsecutiveKicksRow, ConsecutiveHolderMatchRow } from '../db/db';
 import { runSqliteRead } from './sqliteRetry';
 import { SiteVideo, loadSiteVideo } from './siteMediaService';
+import { hashtagBrowseLink } from './mediaService';
+import { sportHashtag } from './sportCategories';
 import { personHref } from './personLink';
 import { PageViewModel } from '../types/page';
 
@@ -60,6 +63,9 @@ export interface ConsecutivesContent {
   mascot:            { src: string; alt: string };
   explainer:         { heading: string; paragraphs: string[] };
   demoVideo:         SiteVideo | null;
+  // The way on from the demo to every clip carrying #consecutives; null unless
+  // a live clip beyond the demo carries it, so it never repeats the demo.
+  browseVideos:      { label: string; href: string } | null;
   competitions:      { heading: string; paragraphs: string[] };
   /** Where the page sends a reader for footbags; the equipment page has no consecutives section of its own. */
   footbagsLink:      { label: string; href: string };
@@ -188,6 +194,7 @@ export const consecutivesService = {
     const highestScores = groupBySubsection(highScoreRows, links);
     const progression   = groupBySubsection(progressionRows, links);
     const milestones    = groupBySubsection(milestoneRows, links);
+    const demoVideo     = loadSiteVideo('consecutives_demo');
 
     return {
       seo:  { title: 'Consecutives and World Records' },
@@ -206,7 +213,10 @@ export const consecutivesService = {
             'Only the feet and knees may keep the footbag in the air. A run ends when the footbag drops or a player commits a foul.',
           ],
         },
-        demoVideo: loadSiteVideo('consecutives_demo'),
+        demoVideo,
+        browseVideos: hashtagBrowseLink(
+          sportHashtag('consecutives'), 'Browse Consecutives Videos', demoVideo ? 1 : 0,
+        ),
         competitions: {
           heading: 'Competitions',
           paragraphs: [

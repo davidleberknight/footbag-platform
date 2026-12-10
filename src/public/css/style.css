@@ -872,6 +872,9 @@ section { margin-top: var(--space-2xl); }
   gap: var(--space-lg);
 }
 .card-grid-2col { grid-template-columns: repeat(2, 1fr); }
+/* A line after a card grid, such as a link on to the full collection, keeps
+   the grid's own gap above it rather than sitting against the cards. */
+.card-grid + p { margin-top: var(--space-lg); }
 /* Small cards headed by a picture, such as gallery cards: several to a row,
    so each picture stays a preview. The doubled class outranks the narrow-screen
    one-column rule, since these cards already fit a phone at their minimum. */

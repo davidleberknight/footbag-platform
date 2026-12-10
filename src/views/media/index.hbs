@@ -12,14 +12,43 @@
       content-section margin on top of it just pushed the cards down. }}
   <section>
     <div class="media-hub-grid">
-      {{#each content.cards}}
+      {{#with content.browseCard}}
       <div class="card{{#if accent}} media-hub-card--browse{{/if}}">
         <div class="card-title">{{title}}</div>
         <p>{{description}}</p>
-        <a href="{{href}}" class="btn {{#if accent}}btn-inverse{{else}}btn-outline{{/if}} card-link">{{cta}}</a>
+        <a href="{{siteHref href}}" class="btn {{#if accent}}btn-inverse{{else}}btn-outline{{/if}} card-link">{{cta}}</a>
+      </div>
+      {{/with}}
+    </div>
+  </section>
+
+  {{! ── One card per sport with media; the title is the card's one link ─── }}
+  {{#if content.sportCards}}
+  <section>
+    <div class="section-heading"><h2>Watch by Sport</h2></div>
+    <div class="media-hub-grid">
+      {{#each content.sportCards}}
+      <div class="card">
+        <div class="card-title"><a href="{{siteHref href}}" class="card-link">{{title}}</a></div>
+        <p>{{description}}</p>
       </div>
       {{/each}}
     </div>
   </section>
+  {{/if}}
+
+  {{#if content.cards}}
+  <section>
+    <div class="media-hub-grid">
+      {{#each content.cards}}
+      <div class="card">
+        <div class="card-title">{{title}}</div>
+        <p>{{description}}</p>
+        <a href="{{siteHref href}}" class="btn btn-outline card-link">{{cta}}</a>
+      </div>
+      {{/each}}
+    </div>
+  </section>
+  {{/if}}
 
 </div>

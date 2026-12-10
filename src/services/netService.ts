@@ -3,7 +3,9 @@
  *
  * Serves (public):
  *   - GET /net: portal landing (hero/mascot, narrative, Singles/Doubles competition-format cards,
- *     and Explore cards linking the events pages, the net rules and the net equipment section).
+ *     a link to browse every #net video once a live clip beyond the page's demo carries #net, and
+ *     Explore cards linking
+ *     the events pages, the net rules and the net equipment section).
  *
  * Rendering contract:
  *   - The page method returns PageViewModel<NetHomeContent>. Its content is authored in this file,
@@ -12,6 +14,8 @@
 import { PageViewModel } from '../types/page';
 import { loadSiteVideo, loadSiteVideoMedia } from './siteMediaService';
 import { VideoMedia } from './videoMedia';
+import { hashtagBrowseLink } from './mediaService';
+import { sportHashtag } from './sportCategories';
 
 // ---------------------------------------------------------------------------
 // View-model types
@@ -49,6 +53,10 @@ interface NetHomeContent {
   intro:                 NetLandingExplainer;
   demoVideo:             NetDemoVideo | null;
   competitionFormats:    NetCompetitionFormat[];
+  // The way on from the page's videos to every clip carrying #net; null while
+  // no live clip beyond the page's demo carries it, so the link always leads
+  // to more than the demo the page already plays.
+  browseNetVideos:       { label: string; href: string } | null;
   exploreCards:          NetExploreCard[];
 }
 
@@ -93,6 +101,7 @@ const NET_EXPLORE_CARDS: NetExploreCard[] = [
 
 export const netService = {
   getNetHomePage(): PageViewModel<NetHomeContent> {
+    const demoVideo = loadSiteVideo('net_demo');
     return {
       seo:  { title: 'Net' },
       page: {
@@ -105,8 +114,9 @@ export const netService = {
         mascotSrc:           '/img/net-mascot.svg',
         mascotAlt:           'Footbag net icon',
         intro:               NET_LANDING_INTRO,
-        demoVideo:           loadSiteVideo('net_demo'),
+        demoVideo,
         competitionFormats:  netCompetitionFormats(),
+        browseNetVideos:     hashtagBrowseLink(sportHashtag('net'), 'Browse Net Videos', demoVideo ? 1 : 0),
         exploreCards:        NET_EXPLORE_CARDS,
       },
     };

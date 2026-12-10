@@ -37,6 +37,9 @@
     {{#if demoVideo}}
     {{> demo-video demoVideo}}
     {{/if}}
+    {{#if browseVideos}}
+    <p><a href="{{siteHref browseVideos.href}}" class="action-link">{{browseVideos.label}}</a></p>
+    {{/if}}
     {{#if moreInfo.length}}
     <div class="sport-section-more-info">
       <strong>More info</strong>
