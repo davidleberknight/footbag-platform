@@ -7,7 +7,7 @@ points at them.
 
 ---
 
-## Description templates (Trick Dictionary Layer §1)
+## Description templates (see "Trick Dictionary Layer" in SKILL.md)
 
 Active dictionary descriptions follow these templates; apply the same when adding new
 active rows or normalizing future ones:
