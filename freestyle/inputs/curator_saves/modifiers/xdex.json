@@ -1,0 +1,12 @@
+{
+  "slug": "xdex",
+  "modifier_name": "xdex",
+  "add_bonus": 1,
+  "add_bonus_rotational": 1,
+  "modifier_type": "body",
+  "notes": "X-Dex contributes +1 ADD per instance. Worked example: Atom Smasher = 2 dex + 1 del + 1 X-Dex = 4 ADD. The Freestyle Concepts terminology describes X-Dex as representing the added difficulty of dexterities involving complete circling of the footbag, similar to symposium and paradox. The dictionary currently marks X-Dex in specific constructions as [XDEX]. Whether it should also act as a general prefix modifier remains open.",
+  "beginner_note": null,
+  "browse_group": null,
+  "browse_order": null,
+  "browse_full_section": 0
+}
