@@ -971,6 +971,7 @@ sqlite3_assignment() {
 
 PROVISION_HALF="${SCRIPT_DIR}/internal/bootstrap-host-provision-remote.sh"
 DNF_PARSER="${SCRIPT_DIR}/internal/dnf-check-update-remote.sh"
+BOOT_KERNEL_LIB="${SCRIPT_DIR}/internal/boot-kernel-remote.sh"
 ACCOUNT_HALF="${SCRIPT_DIR}/internal/bootstrap-host-account-remote.sh"
 REBOOT_HALF="${SCRIPT_DIR}/internal/bootstrap-host-reboot-remote.sh"
 
@@ -984,6 +985,7 @@ provision_send() {
     if [[ "$mode" == "packages" ]]; then printf '%s\n' "$SQLITE_LINE"; printf 'FOOTBAG_ENV=%q\n' "$TARGET"; fi
     cat "$REMOTE_REPORT_LIB"
     cat "$DNF_PARSER"
+    cat "$BOOT_KERNEL_LIB"
     cat "$PROVISION_HALF"
   } | "$HOST_SSH_BIN" "${HOST_SSH_OPTS[@]}" "$ALIAS" 'sudo -k -S -p "" bash -s footbag-bootstrap-provision'
 }

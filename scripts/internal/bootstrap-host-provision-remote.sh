@@ -10,6 +10,7 @@
 #     printf 'COMPOSE_VERSION=%q\n' ...;   (and the other pins, for packages)
 #     cat scripts/lib/closing-report-remote.sh;
 #     cat scripts/internal/dnf-check-update-remote.sh;
+#     cat scripts/internal/boot-kernel-remote.sh;
 #     cat scripts/internal/bootstrap-host-provision-remote.sh;
 #   } | ssh REMOTE 'sudo -k -S -p "" bash -s footbag-bootstrap-provision'
 #
@@ -172,6 +173,12 @@ step_back_to_pin() {
     install -m 600 "$conf_tmp" "$STEP_BACK_MARK"
     rm -f "$conf_tmp"
   fi
+  # The kernel goes in on its own, after everything else. Its package builds the
+  # initramfs with the host's own libraries, and while a transaction is moving
+  # one of those back its link is briefly gone, so the build fails.
+  crr_run --errors "$DNF_ERRORS" --warnings "$DNF_WARNINGS" "dnf distro-sync" -- \
+    dnf distro-sync -y --releasever="$AMAZON_LINUX_RELEASE" --exclude=kernel \
+    || refuse "stepping the release back failed"
   crr_run --errors "$DNF_ERRORS" --warnings "$DNF_WARNINGS" "dnf distro-sync" -- \
     dnf distro-sync -y --releasever="$AMAZON_LINUX_RELEASE" || refuse "stepping the release back failed"
   rel="$(release_now)"
@@ -182,6 +189,8 @@ step_back_to_pin() {
     || refuse "after the step back dnf does not report every package at ${AMAZON_LINUX_RELEASE}"
   kernel="$(host_kernels | LC_ALL=C comm -13 "$STEP_BACK_MARK" - | sort -V | tail -n 1)"
   if [[ -n "$kernel" ]]; then
+    boot_kernel_ready "$kernel" \
+      || refuse "the pinned release's kernel ${kernel} is not set up, so it was not set to boot"
     crr_run "set the boot kernel" -- grubby --set-default "$kernel" \
       || refuse "the pinned release's kernel ${kernel} could not be set to boot"
     got="$(grubby --default-kernel)" || got=""

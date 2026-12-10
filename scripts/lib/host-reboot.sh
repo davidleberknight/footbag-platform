@@ -17,6 +17,7 @@
 # Nothing here exits: a failure returns non-zero with the reason in HR_ERROR.
 
 _HR_REPORT_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/closing-report-remote.sh"
+_HR_KERNEL_LIB="$(cd "$(dirname "${BASH_SOURCE[0]}")/../internal" && pwd)/boot-kernel-remote.sh"
 
 # host_reboot_and_wait <alias> <reboot-half> <poll-secs> <tries>
 # Sets HR_OLD_BOOT_ID and HR_BOOT_ID. Returns 0 once the host answers over ssh
@@ -31,6 +32,7 @@ host_reboot_and_wait() {
   {
     printf '%s\n' "$SUDO_PASS"
     cat "$_HR_REPORT_LIB"
+    cat "$_HR_KERNEL_LIB"
     cat "$half"
   } | "$HOST_SSH_BIN" "${HOST_SSH_OPTS[@]}" "$alias" 'sudo -k -S -p "" bash -s footbag-reboot' \
       > "$out" 2> "$err" || rc=$?

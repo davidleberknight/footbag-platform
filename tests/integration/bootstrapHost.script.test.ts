@@ -2462,7 +2462,8 @@ describe('bootstrap-host.sh: stepping the release on a host that is serving', ()
     const preview = sessions().find((s) => /^MODE=preview$/m.test(s.stream));
     const parser = readFileSync(join(process.cwd(), 'scripts/internal/dnf-check-update-remote.sh'), 'utf-8');
     const half = readFileSync(join(process.cwd(), 'scripts/internal/bootstrap-host-provision-remote.sh'), 'utf-8');
-    expect(preview!.stream).toContain(`${parser}${half}`);
+    const kernelLib = readFileSync(join(process.cwd(), 'scripts/internal/boot-kernel-remote.sh'), 'utf-8');
+    expect(preview!.stream).toContain(`${parser}${kernelLib}${half}`);
   });
 
   it('steps nothing without the typed APPLY', () => {
@@ -2626,11 +2627,13 @@ describe('bootstrap-host remote halves, against stand-in host tools', () => {
     sh(join(tools, name), [`LOG=${JSON.stringify(log)}`, 'printf "%s %s\\n" "$(basename "$0")" "$*" >> "$LOG"', ...lines]);
   }
   // Every half is sent behind the remote reporting library, and the provision
-  // half behind the dnf listing parser too, as the callers send them.
+  // half behind the dnf listing parser and the boot-kernel check too, as the
+  // callers send them.
+  const KERNEL_LIB = join(process.cwd(), 'scripts/internal/boot-kernel-remote.sh');
   const REMOTE_LIB = join(process.cwd(), 'scripts/lib/closing-report-remote.sh');
   const DNF_PARSER = join(process.cwd(), 'scripts/internal/dnf-check-update-remote.sh');
   function runHalf(half: string, input: string, extra: NodeJS.ProcessEnv = {}) {
-    const parser = half === PROVISION_HALF ? readFileSync(DNF_PARSER, 'utf-8') : '';
+    const parser = half === PROVISION_HALF ? readFileSync(DNF_PARSER, 'utf-8') + readFileSync(KERNEL_LIB, 'utf-8') : '';
     const r = spawnSync('bash', ['-s'], {
       input: input + readFileSync(REMOTE_LIB, 'utf-8') + parser + readFileSync(half, 'utf-8'),
       encoding: 'utf-8',
@@ -2727,7 +2730,7 @@ describe('bootstrap-host remote halves, against stand-in host tools', () => {
       /** The host already has its disk swap file active. */
       swapActive?: boolean;
       /** Packages the step back leaves off the pin, or a boot loader that keeps its old kernel. */
-      stepBack?: 'leaves-packages' | 'keeps-kernel' | 'fails';
+      stepBack?: 'leaves-packages' | 'keeps-kernel' | 'kernel-unfinished' | 'fails';
       /** The system-release the repositories dnf resolves for the pin serve (default: the pin). */
       reposServe?: string;
     }
@@ -2739,6 +2742,10 @@ describe('bootstrap-host remote halves, against stand-in host tools', () => {
     let srvDir: string;
     let stepBackMark: string;
     let bootDir: string;
+
+    /** A file of the kernel a step back installs: its image or its initramfs. */
+    const steppedKernel = (file: 'vmlinuz' | 'initramfs'): string =>
+      join(bootDir, `${file}-6.12.103-127.188.amzn2023.x86_64${file === 'initramfs' ? '.img' : ''}`);
 
     /** A host in the given state; the stand-ins answer the way the real tools do. */
     function provisionTools(h: HostTools): void {
@@ -2757,6 +2764,7 @@ describe('bootstrap-host remote halves, against stand-in host tools', () => {
         '[[ "$1" == --set-default ]] && { echo "$2" > "$LOG.boot-kernel"; exit 0; }',
         h.stepBack === 'keeps-kernel' ? 'echo /boot/vmlinuz-newer' : 'cat "$LOG.boot-kernel"',
       ]);
+      tool('kernel-install', ['exit 0']);
       writeFileSync(dnfConf, h.dnfConf ?? '[main]\ngpgcheck=1\ninstallonly_limit=3\n');
       writeFileSync(releaseFile, `Amazon Linux release ${h.release} (Amazon Linux)\n`);
       rmSync(sqliteTarget, { force: true });
@@ -2823,7 +2831,16 @@ describe('bootstrap-host remote halves, against stand-in host tools', () => {
         // on the Amazon Linux 2023 image, 2026-12-10.
         `[[ "$1" == distro-sync && "$*" == *--assumeno* ]] && exit ${h.stepBack === 'leaves-packages' ? 1 : 0}`,
         h.stepBack === 'fails' ? '[[ "$1" == distro-sync ]] && exit 1' : ':',
-        `[[ "$1" == distro-sync ]] && { echo "Amazon Linux release ${serves} (Amazon Linux)" > ${JSON.stringify(releaseFile)}; touch ${JSON.stringify(join(bootDir, 'vmlinuz-6.12.103-127.188.amzn2023.x86_64'))}; }`,
+        // A kernel installed by the transaction that moves the libraries back
+        // is set up while one of them is missing, so rpm warns and leaves it
+        // without its initramfs, and dnf still exits 0. The warning is the
+        // staging host's own, 2026-12-10.
+        'if [[ "$1" == distro-sync && "$*" != *--exclude=kernel* ]]; then',
+        `  touch ${JSON.stringify(`${steppedKernel('vmlinuz')}`)}`,
+        `  if [[ "$cur" == ${serves} ]] && ${h.stepBack === 'kernel-unfinished' ? 'false' : 'true'}; then echo initramfs > ${JSON.stringify(steppedKernel('initramfs'))}`,
+        '  else echo "warning: %posttrans(kernel-1:6.1.190-237.442.amzn2023.x86_64) scriptlet failed, exit status 127"; fi',
+        'fi',
+        `[[ "$1" == distro-sync ]] && echo "Amazon Linux release ${serves} (Amazon Linux)" > ${JSON.stringify(releaseFile)}`,
         h.dnfSays ? `[[ "$1" == install ]] && echo ${JSON.stringify(h.dnfSays)}` : ':',
         h.checkUpdate
           ? `[[ "$1" == check-update ]] && { printf '%b' ${JSON.stringify(h.checkUpdate.out)}; exit ${h.checkUpdate.rc}; }`
@@ -2926,6 +2943,17 @@ describe('bootstrap-host remote halves, against stand-in host tools', () => {
         expect(problems(r.out), stepBack).toHaveLength(1);
         expect(existsSync(stepBackMark), stepBack).toBe(true);
       }
+    });
+
+    it('never sets the next boot to a kernel with no initramfs', () => {
+      // Defect caught: a kernel whose package failed to set it up is made the
+      // one the host starts from, and its next reboot is its last.
+      rmSync(`${log}.boot-kernel`, { force: true });
+      provisionTools({ engine: 'none', release: '2023.12.20261120', distroSqlite: true, stepBack: 'kernel-unfinished' });
+      const r = runHalf(PROVISION_HALF, pins());
+      expect(r.status, r.out).toBe(1);
+      expect(existsSync(`${log}.boot-kernel`)).toBe(false);
+      expect(existsSync(stepBackMark)).toBe(true);
     });
 
     it('refuses before any package moves when the repositories for the pin would carry the host past it', () => {

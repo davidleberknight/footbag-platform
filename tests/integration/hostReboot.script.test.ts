@@ -8,7 +8,7 @@
  * The contract pinned: the reboot is proved by a boot id different from the
  * one the host reported before it, never by the host answering at all; a host
  * that cannot be asked, or that never comes back changed, fails with the reason;
- * only the password line, the remote reporting library and the half travel on
+ * only the password line, the remote libraries and the half travel on
  * the stream; and what the half marks as a problem is listed in the caller's
  * closing report and never read as the boot id.
  *
@@ -25,6 +25,7 @@ import { createScratchDir, removeScratch } from '../fixtures/scratchDir';
 const LIB = join(process.cwd(), 'scripts/lib/host-reboot.sh');
 const REPORT = join(process.cwd(), 'scripts/lib/closing-report.sh');
 const REPORT_REMOTE = join(process.cwd(), 'scripts/lib/closing-report-remote.sh');
+const KERNEL_LIB = join(process.cwd(), 'scripts/internal/boot-kernel-remote.sh');
 const HALF = join(process.cwd(), 'scripts/internal/bootstrap-host-reboot-remote.sh');
 
 let work: string;
@@ -147,22 +148,40 @@ describe('host_reboot_and_wait', () => {
     expect(polls()).toBe(0);
   });
 
-  it('sends the password as the stream\'s first line, the reporting library and the half after it, and never in an argument', () => {
+  it('sends the password as the stream\'s first line, the libraries and the half after it, and never in an argument', () => {
     // Defect caught: the password reaches the host's process list, a line other
-    // than the library and the half runs as root, or the half arrives without
-    // the library and stops at its first report.
+    // than the libraries and the half runs as root, or the half arrives without
+    // a library and stops at its first use.
     reboot();
     const stream = readFileSync(join(work, 'reboot-stream'), 'utf-8');
-    expect(stream).toBe(`stub-reboot-pass\n${readFileSync(REPORT_REMOTE, 'utf-8')}${readFileSync(HALF, 'utf-8')}`);
+    expect(stream).toBe(`stub-reboot-pass\n${readFileSync(REPORT_REMOTE, 'utf-8')}${readFileSync(KERNEL_LIB, 'utf-8')}${readFileSync(HALF, 'utf-8')}`);
     expect(readFileSync(join(work, 'calls.log'), 'utf-8')).not.toContain('stub-reboot-pass');
   });
 });
 
 describe('the root-side reboot half', () => {
-  /** Runs the half behind the reporting library with a stand-in systemd-run. */
-  function half(scheduleRc: number) {
+  const VERSION = '6.1.190-237.442.amzn2023.x86_64';
+  type Kernel = 'whole' | 'unfinished' | 'cannot-finish' | 'unreadable';
+
+  /**
+   * Runs the half behind its libraries with a stand-in systemd-run, on a host
+   * whose boot kernel is whole, or has no initramfs because its package's
+   * setup scriptlet failed, as a step back to an older release left it.
+   */
+  function half(scheduleRc: number, kernel: Kernel = 'whole') {
     const bin = join(work, 'host-bin');
     mkdirSync(bin, { recursive: true });
+    const boot = join(work, 'boot');
+    mkdirSync(boot, { recursive: true });
+    const initramfs = join(boot, `initramfs-${VERSION}.img`);
+    writeFileSync(initramfs, kernel === 'whole' ? 'initramfs' : '');
+    const stub = (name: string, line: string) => {
+      writeFileSync(join(bin, name), `#!/usr/bin/env bash\n${line}\n`);
+      chmodSync(join(bin, name), 0o755);
+    };
+    stub('grubby', kernel === 'unreadable' ? 'exit 1' : `[[ "$1" == --default-kernel ]] && echo ${JSON.stringify(join(boot, `vmlinuz-${VERSION}`))}`);
+    stub('kernel-install', `printf '%s\\n' "$*" >> ${JSON.stringify(join(work, 'kernel-install.log'))}`
+      + (kernel === 'unfinished' ? `; echo built > ${JSON.stringify(initramfs)}` : ''));
     writeFileSync(join(bin, 'systemd-run'), [
       '#!/usr/bin/env bash',
       `printf '%s\\n' "$*" >> ${JSON.stringify(join(work, 'systemd-run.log'))}`,
@@ -170,7 +189,7 @@ describe('the root-side reboot half', () => {
     ].join('\n') + '\n');
     chmodSync(join(bin, 'systemd-run'), 0o755);
     const r = spawnSync('bash', ['-s'], {
-      input: readFileSync(REPORT_REMOTE, 'utf-8') + readFileSync(HALF, 'utf-8'),
+      input: readFileSync(REPORT_REMOTE, 'utf-8') + readFileSync(KERNEL_LIB, 'utf-8') + readFileSync(HALF, 'utf-8'),
       encoding: 'utf-8', env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}` }, ...SPAWN_GUARD,
     });
     return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
@@ -182,6 +201,31 @@ describe('the root-side reboot half', () => {
     expect(r.stdout).toMatch(/^---FOOTBAG-BOOT-ID---\n[0-9a-f-]{36}\n---FOOTBAG-END---\n$/);
     expect(readFileSync(join(work, 'systemd-run.log'), 'utf-8')).toMatch(/--on-active=5 .*systemctl reboot/);
     expect(r.stderr).not.toMatch(/---FOOTBAG-PROBLEM---/);
+  });
+
+  it('finishes the setup of a boot kernel left without its initramfs, then reboots', () => {
+    // Defect caught: a host whose kernel package failed part way is rebooted
+    // into a kernel it cannot start, and never comes back.
+    const r = half(0, 'unfinished');
+    expect(r.status, r.stderr).toBe(0);
+    expect(readFileSync(join(work, 'kernel-install.log'), 'utf-8')).toBe(`add ${VERSION} /lib/modules/${VERSION}/vmlinuz\n`);
+    expect(existsSync(join(work, 'systemd-run.log'))).toBe(true);
+    expect(r.stdout).toMatch(/---FOOTBAG-BOOT-ID---\n[0-9a-f-]{36}\n---FOOTBAG-END---\n$/);
+  });
+
+  it('leaves a whole boot kernel alone', () => {
+    // Defect caught: every reboot rebuilds the kernel of a host that needs none.
+    half(0);
+    expect(existsSync(join(work, 'kernel-install.log'))).toBe(false);
+  });
+
+  it.each(['cannot-finish', 'unreadable'] as const)('schedules nothing when the boot kernel is %s', (kernel) => {
+    // Defect caught: a host is taken down with nothing to say it would start.
+    const r = half(0, kernel);
+    expect(r.status).toBe(1);
+    expect(existsSync(join(work, 'systemd-run.log'))).toBe(false);
+    expect(r.stdout).not.toMatch(/---FOOTBAG-END---/);
+    expect(r.stderr).toMatch(/^---FOOTBAG-PROBLEM--- ERROR .*nothing was scheduled$/m);
   });
 
   it('marks a reboot it could not schedule as an error with the tool\'s own words', () => {

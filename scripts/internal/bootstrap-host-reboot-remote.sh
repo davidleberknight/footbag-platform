@@ -4,8 +4,12 @@
 #
 #   { printf '%s\n' "$SUDO_PASS";
 #     cat scripts/lib/closing-report-remote.sh;
+#     cat scripts/internal/boot-kernel-remote.sh;
 #     cat scripts/internal/bootstrap-host-reboot-remote.sh;
 #   } | ssh REMOTE 'sudo -k -S -p "" bash -s footbag-reboot'
+#
+# Nothing is scheduled until the kernel the host starts from is proved able to
+# start it.
 #
 # The reboot is scheduled a few seconds out rather than run in this session, so
 # the session that asked for it ends cleanly and its exit status means "the
@@ -28,6 +32,14 @@ set -uo pipefail
 
 if ! boot_id="$(cat /proc/sys/kernel/random/boot_id)" || [[ -z "$boot_id" ]]; then
   crr_error "could not read the boot id, so a reboot could not be proved; nothing was scheduled"
+  crr_finish
+fi
+if ! kernel="$(grubby --default-kernel)" || [[ -z "$kernel" ]]; then
+  crr_error "could not read which kernel the host starts from, so nothing proved it would come back; nothing was scheduled"
+  crr_finish
+fi
+if ! boot_kernel_ready "$kernel"; then
+  crr_error "the host would not come back from a reboot; nothing was scheduled"
   crr_finish
 fi
 echo "---FOOTBAG-BOOT-ID---"

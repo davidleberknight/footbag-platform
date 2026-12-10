@@ -122,6 +122,10 @@ function writeHostTools(): void {
     'while [[ "$1" == -* ]]; do shift; done',
     'exec "$@"',
   ]);
+  // The kernel the host starts from, set up whole.
+  mkdirSync(join(dir, 'boot'), { recursive: true });
+  writeFileSync(join(dir, 'boot', 'initramfs-6.1.150.img'), 'initramfs');
+  exe(join(hostBin, 'grubby'), [`echo ${JSON.stringify(join(dir, 'boot', 'vmlinuz-6.1.150'))}`]);
   exe(join(hostBin, 'df'), [
     'echo "Filesystem 1048576-blocks Used Available Capacity Mounted on"',
     `echo "/dev/root 40000 10000 $(cat ${st}/free-mb 2>/dev/null || echo 30000) 25% /"`,
