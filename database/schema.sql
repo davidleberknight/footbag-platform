@@ -5955,7 +5955,7 @@ CREATE TABLE freestyle_ev_adjudications (
   published_trick_slug    TEXT REFERENCES freestyle_tricks(slug),
 
   -- ── Notation authoring: the funnel's draft ───────────────────────────────
-  -- The movement notation a curator authors for a candidate, held here until
+  -- The execution notation a curator authors for a candidate, held here until
   -- publication creates the canonical row from it. The adjudication is the
   -- authorship record for every candidate however it entered: a corpus name
   -- with no trick row and a held-out database-native row both author here, so

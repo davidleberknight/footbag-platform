@@ -1,5 +1,5 @@
 /**
- * How an authored movement notation came to be: the two claims a curator records
+ * How an authored execution notation came to be: the two claims a curator records
  * with it, and the conventions a derivation may name.
  *
  * Provenance is two orthogonal questions, not one class. Where the notation came

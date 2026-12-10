@@ -57,7 +57,7 @@
     {{#if content.authorable}}
     <form method="POST" action="{{content.saveHref}}" class="form-block">
       <div class="form-field">
-        <label for="notation">Movement notation</label>
+        <label for="notation">Execution notation</label>
         <textarea id="notation" name="notation" rows="3" maxlength="500" aria-describedby="notation-hint">{{content.fields.notation}}</textarea>
         {{#if content.fieldErrors.notation}}<p class="form-field-error" role="alert">{{content.fieldErrors.notation}}</p>{{/if}}
         {{! Information, not a verdict: the difficulty this count has to match is
@@ -115,7 +115,7 @@
     {{else}}
     {{#if content.fields.notation}}
     <dl class="trick-structural-facts-list">
-      <dt>Movement notation</dt>
+      <dt>Execution notation</dt>
       <dd><code>{{content.fields.notation}}</code></dd>
     </dl>
     {{/if}}

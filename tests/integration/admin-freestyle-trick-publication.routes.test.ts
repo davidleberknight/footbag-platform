@@ -228,7 +228,7 @@ describe('rulings publication refuses', () => {
     });
     const res = await post(publishHref(id), validForm());
     expect(res.status).toBe(422);
-    expect(res.text).toContain('Author the movement notation before publishing');
+    expect(res.text).toContain('Author the execution notation before publishing');
   });
 
   it('refuses a ruling about something that is not a trick', async () => {

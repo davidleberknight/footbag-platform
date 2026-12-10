@@ -79,7 +79,7 @@
  *     `freestyle.operator.created` or `freestyle.operator.updated` audit row in
  *     one transaction.
  *   - The notation authoring funnel: the backlog of Emerging Vocabulary rulings
- *     that still need a movement notation, authoring a notation draft for one
+ *     that still need an execution notation, authoring a notation draft for one
  *     with its provenance, and publishing an authored candidate as a new active
  *     canonical trick. A resolved ruling is history: authoring refuses it, in the
  *     service, so its draft cannot drift from the trick published from it.
@@ -1127,7 +1127,7 @@ const DECISION_GROUP_TITLES: Record<string, string> = Object.fromEntries(
   EMERGING_DECISION_GROUPS.map((g) => [g.id, g.title]),
 );
 
-// A movement notation is a line, not an essay: the longest in the corpus is well
+// An execution notation is a line, not an essay: the longest in the corpus is well
 // under this, and the cap is here to reject a pasted document rather than to
 // shape authoring.
 const NOTATION_MAX = 500;
@@ -1225,7 +1225,7 @@ function publicationRefusal(row: AuthoringDbRow): string | null {
     return 'This ruling is already resolved, so there is nothing left to publish.';
   }
   if (!row.authored_notation) {
-    return 'Author the movement notation before publishing.';
+    return 'Author the execution notation before publishing.';
   }
   if (row.object_type !== 'complete-trick') {
     return `This ruling is about a ${row.object_type}, which is not a trick.`;
@@ -1239,7 +1239,7 @@ function publicationRefusal(row: AuthoringDbRow): string | null {
   }
   if (row.blocker_id === 'source-recovery') {
     return 'This name is held pending recovery of its source, so its attestation is '
-         + 'not established. A movement notation does not settle that.';
+         + 'not established. An execution notation does not settle that.';
   }
   return null;
 }
@@ -1552,7 +1552,7 @@ export const freestyleCurationService = {
         pageKey:    'admin_freestyle_notation_backlog',
         title:      'Notation Authoring Backlog',
         instructions: {
-          what: 'Lists rulings whose identity and difficulty are settled and whose movement notation is not yet written.',
+          what: 'Lists rulings whose identity and difficulty are settled and whose execution notation is not yet written.',
           why: 'Each needs a notation before it can become a trick in the dictionary.',
           how: 'Open a ruling to write its notation.',
         },
@@ -1597,7 +1597,7 @@ export const freestyleCurationService = {
         pageKey:    'admin_freestyle_notation_authoring',
         title:      `Author notation: ${row.submitted_name}`,
         instructions: {
-          what: 'Writes the movement notation for one ruling, with where it came from and what was done to produce it.',
+          what: 'Writes the execution notation for one ruling, with where it came from and what was done to produce it.',
           how: 'Fill in the notation and its provenance, then save the draft.',
           headsUp: [
             'Saving a draft does not create a trick.',
@@ -1678,7 +1678,7 @@ export const freestyleCurationService = {
     if (fieldErrors.notation) {
       // Already refused as unreadable.
     } else if (!notation) {
-      fieldErrors.notation = 'A movement notation is required.';
+      fieldErrors.notation = 'An execution notation is required.';
     } else if (notation.length > NOTATION_MAX) {
       fieldErrors.notation = `Notation must be ${NOTATION_MAX} characters or fewer.`;
     }

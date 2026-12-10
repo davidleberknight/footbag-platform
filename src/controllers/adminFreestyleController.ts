@@ -54,7 +54,7 @@ import { parsePickIntent, type PickIntent } from '../services/memberPicker';
 // One schema per form, each label the field's visible label on its page.
 
 const notationAuthorForm = z.object({
-  notation:         formText('Movement notation'),
+  notation:         formText('Execution notation'),
   evidenceBasis:    formText('Where did the notation come from?'),
   derivationMethod: formText('How was it produced?'),
   conventionId:     formText('Which convention, if it was derived under one?'),

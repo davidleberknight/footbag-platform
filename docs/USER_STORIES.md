@@ -3494,7 +3494,7 @@ Success Criteria:
 
 Access: Only admins can use the notation backlog, the drafts list, and the authoring form, on behalf of the platform's freestyle curator identity. Non-admin authenticated members receive 403; unauthenticated visitors receive 302 to login. Authoring a ruling that does not exist returns 404.
 
-Story: As an admin, I can see the Emerging Vocabulary rulings whose identity and difficulty are settled but whose movement is not, and author the movement notation and where it came from onto one of them, so that a name can later become a canonical trick without a curator re-establishing what is already settled.
+Story: As an admin, I can see the Emerging Vocabulary rulings whose identity and difficulty are settled but whose movement is not, and author the execution notation and where it came from onto one of them, so that a name can later become a canonical trick without a curator re-establishing what is already settled.
 
 Success Criteria:
 
@@ -3516,7 +3516,7 @@ Success Criteria:
 - The publication form shows the draft's notation and provenance and does not ask for them again. The curator supplies the canonical name, ADD, base trick, category, an optional family override, description, aliases, source link and modifier links.
 - Publication is refused, with the reason stated and no form offered, when the ruling is already resolved, has no authored notation, is not about a complete trick, is held on an identity or open doctrine question, or is held pending recovery of its source.
 - A save is refused, writing nothing, when the ADD is not a whole number or disagrees with the scoring-bracket count; the name or its slug is already a trick or an alias; the name is written as a slug; the base, category or family override is not in the dictionary; an alias collides with a canonical slug or repeats the trick's name; a source is missing where the notation rests on one; the source's own notation is missing for a source-notation basis; or a modifier is unregistered.
-- A published trick is active and curated, carries the draft's notation and provenance, takes its family from its base unless overridden, sorts after the existing dictionary, and gets the aliases, source link and modifier links it was given.
+- A published trick is active and curated, carries the draft's notation as its execution notation, with its provenance, takes its family from its base unless overridden, sorts after the existing dictionary, and gets the aliases, source link and modifier links it was given. Its movement notation is added afterwards in the trick editor (A_Edit_Freestyle_Trick).
 - The ruling resolves to the new trick in the same transaction and stays as history; a ruling cannot be published twice, and a ruling already recorded against a different trick is refused. A published trick's slug is permanent: the trick editor can hide it but never delete it, and hiding it does not reopen the ruling.
 - Audit: one `freestyle.trick.published` row names the new slug, the ruling and the curator's choices, in the same transaction as the writes.
 

@@ -1,5 +1,5 @@
 /**
- * Authoring a movement notation onto a ruling, and what the save refuses.
+ * Authoring an execution notation onto a ruling, and what the save refuses.
  *
  * The draft stage writes a movement and says where it came from and what was done
  * to produce it. It creates no canonical trick: the ruling keeps every fact it
@@ -318,7 +318,7 @@ describe('what else the save refuses', () => {
   it('refuses an empty notation', async () => {
     const res = await post(`/admin/freestyle/notation-backlog/${CANDIDATES[3]}/author`, validForm({ notation: '   ' }));
     expect(res.status).toBe(422);
-    expect(res.text).toContain('A movement notation is required.');
+    expect(res.text).toContain('An execution notation is required.');
   });
 
   it('refuses a notation with no answer to where it came from', async () => {
@@ -352,7 +352,7 @@ describe('what else the save refuses', () => {
     const res = await post(`/admin/freestyle/notation-backlog/${CANDIDATES[3]}/author`,
       validForm({ notation: '\u0000\u0007 \t' }));
     expect(res.status).toBe(422);
-    expect(res.text).toContain('A movement notation is required.');
+    expect(res.text).toContain('An execution notation is required.');
   });
 
   it('writes nothing at all when it refuses', async () => {
