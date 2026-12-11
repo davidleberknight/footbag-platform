@@ -47,7 +47,7 @@ export interface ModifierRelatedModifier {
 //
 // Pages use the concept-first frozen template: the page teaches the concept
 // through a few short sections (Definition / How it changes the base trick /
-// Progression / Representative examples / Related concepts). Tier-1 operators leave
+// Progression / Representative examples / Related concepts). Foundational operators leave
 // `definition` unset and take their canonical definition line from the operator
 // reference at build time.
 export interface ModifierEducationInput {

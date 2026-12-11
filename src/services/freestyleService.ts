@@ -1228,12 +1228,11 @@ export interface FreestyleTrickContent {
   // outside-source note, a teaching-page link, a family link or a further
   // family chip.
   hasRelatedSection: boolean;
-  // Reference Media — split by source tier:
-  // - tutorialMedia: instructional sources (TT, AnzTrikz, FootbagSpot,
-  //   Shred Global, Polini Pointers, Footbag Foundations, Everything Footbag)
-  // - demoMedia: named-trick performance footage (Footbag Finland, Flipsider)
-  // passback_records media items are filtered out of both arrays and render
-  // in the Passback Records table below instead.
+  // Reference Media, split by each clip's own content-type tag:
+  // - tutorialMedia: clips tagged #tutorial
+  // - demoMedia: every other clip, including one with no content-type tag
+  // A clip tagged #record is left out of both and renders in the Passback
+  // Records table below instead.
   tutorialMedia: TrickReferenceMediaItem[];
   demoMedia: TrickReferenceMediaItem[];
   hasReferenceMedia: boolean;            // pre-shaped: tutorialMedia.length || demoMedia.length
@@ -1724,8 +1723,8 @@ export interface FreestyleModifierEntry {
 }
 
 // Media-coverage indicator for the trick-dictionary ADD view, in priority order:
-//   'tutorial' — at least one tutorial-tier source covers this trick
-//   'demo'     — only demo-tier or record-tier media sources cover (no tutorial)
+//   'tutorial' — at least one clip tagged #tutorial covers this trick
+//   'demo'     — clips cover it, but none is tagged #tutorial
 //   'record'   — no reference media, but a freestyle record carries its own video
 //   'none'     — no media of any kind for this trick
 export type TrickMediaCoverage = 'tutorial' | 'demo' | 'record' | 'none';
@@ -1760,7 +1759,7 @@ export interface FreestyleTrickIndexRow {
   aliases: string[];
   detailHref: string;           // always /freestyle/tricks/:slug for all dict entries
   hasMedia: boolean;            // back-compat boolean; equals (mediaCoverage !== 'none')
-  mediaCoverage: TrickMediaCoverage;  // tier-aware coverage classification
+  mediaCoverage: TrickMediaCoverage;  // coverage classification by content type
   isExternalOnly: boolean;      // true when row is is_active=0 + review_status='pending' (external placeholder)
   statusBadge: string | null;   // pre-shaped status text; null for plain canonical rows
   placeholderNote: string | null; // pre-shaped note rendered under the row when isExternalOnly = true
@@ -2222,13 +2221,13 @@ export interface FreestylePartnershipsContent {
 // One row in a grid of set modifiers. Renders as a compact
 // registry tile: name + one-line meaning + optional decomposition + a
 // deeplink anchor for cross-reference. Source-agnostic at the view-model
-// layer: the service projects Tier-1 set operators (PIX / AT / Q / BL /
+// layer: the service projects the foundational set operators (PIX / AT / Q / BL /
 // FAIRY / STEP) AND the full operator reference entries (atomic / quantum /
 // blurry / nuclear / barraging / furious) onto the same shape.
 export interface FreestyleSetModifierEntry {
   slug:            string;                  // 'atomic', 'pixie', etc. — anchor target
   name:            string;                  // 'Atomic', 'Pixie'
-  glyph:           string | null;           // 'AT', 'PIX'; null for non-Tier-1 entries
+  glyph:           string | null;           // 'AT', 'PIX'; null for entries that are not foundational operators
   oneLineMeaning:  string;                  // short prose; max ~2 sentences
   decomposition:   string | null;           // semantic decomposition string when curator-authoritative
   href:            string | null;           // optional cross-link (e.g. /freestyle/sets#move-pixie)
@@ -2254,7 +2253,7 @@ export interface FreestyleGlossaryAbbreviationEntry {
 export interface ModifierFeelCard {
   slug:         string;                   // 'pixie', 'paradox' — anchors at `modifier-{slug}`
   name:         string;                   // 'Pixie', 'Paradox'
-  glyph:        string | null;            // 'PIX', 'STEP' for Tier-1 set; null otherwise
+  glyph:        string | null;            // 'PIX', 'STEP' for a foundational set; null otherwise
   feel:         string;                   // one-sentence movement description
   intuition:    string;                   // one-line structural intuition
   example:      string;                   // canonical worked example(s)
@@ -3153,7 +3152,7 @@ const FIRST_CLASS_TIER_2: ReadonlySet<string> = new Set([
   'whirling_rake',
   // Blazing Butterfly: the blazing set (an uptime whirl) on butterfly.
   'blazing_butterfly',
-  // Clean Tier-1 sweep (settled operators on canonical bases).
+  // Settled foundational operators on canonical bases.
   'stepping_guay',
   'diving_guay',
   'tapping_guay',
@@ -3930,9 +3929,9 @@ interface TrickIndexShapingContext {
    *  the deprecated aliases_json fallback fires only for tricks the table does
    *  not cover and never undoes a curator's display decision. */
   slugsWithAnyAlias?: Set<string>;
-  // Tier-aware media coverage. Map<slug, 'tutorial' | 'demo'>; absence
+  // Media coverage by content type. Map<slug, 'tutorial' | 'demo'>; absence
   // from the map means 'none'. shapeTrickIndexRow derives the row's
-  // hasMedia boolean and mediaCoverage tier from this lookup.
+  // hasMedia boolean and mediaCoverage value from this lookup.
   mediaCoverageBySlug: Map<string, TrickMediaCoverage>;
   // Per-row status overrides for the listAllWithPending path; absent when
   // shaping a plain active row (defaults: isActive=1, reviewStatus='curated').
@@ -4161,7 +4160,7 @@ function shapeTrickIndexRow(
 
 // Assemble the row-shaping context for the trick-dictionary surfaces from the
 // full (active + pending) row set: per-row status, alias-table aliases,
-// tier-aware media coverage, record coverage, and the modifier-link data the
+// media coverage by content type, record coverage, and the modifier-link data the
 // ADD-formula derivation reads. Also returns the raw modifier-link rows so
 // callers can derive the operator-rung lookup without a second query.
 function buildTrickIndexShapingContext(
@@ -5542,12 +5541,12 @@ export const freestyleService = {
           addsOf(dictRow?.adds),
         );
 
-        // Load all curator-tagged media for this trick once. Split into
-        // three buckets by source tier:
-        //   - tutorialMedia: instructional (TT, AnzTrikz, FootbagSpot, etc.)
-        //   - demoMedia: named-trick performance (Footbag Finland, Flipsider)
-        //   - dropped (passback_records): renders in the Passback Records
-        //     table below instead, to avoid duplicating record-clip data
+        // Load all curator-tagged media for this trick once. Split by each
+        // clip's content-type tag:
+        //   - tutorialMedia: tagged #tutorial
+        //   - demoMedia: every other clip
+        //   - dropped (#record): renders in the Passback Records table below
+        //     instead, to avoid duplicating record-clip data
         const allRefMedia = runSqliteRead('media.listMediaByTrickTag', () =>
           media.listMediaByTrickTag.all(`#${slug}`) as TrickRefMediaRow[],
         );
