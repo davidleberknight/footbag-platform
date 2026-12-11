@@ -1481,7 +1481,7 @@ export interface HeroDecompositionToken {
 // Relationship surfaces.
 // Parallel tricks: same family + same ADD value + different slug. Up to 4
 // rows. Pedagogical lens: "alternative structural solutions at the same
-// difficulty tier." Each row carries the canonical name, ADD value, and a
+// ADD level." Each row carries the canonical name, ADD value, and a
 // concise decomposition string showing the modifier set + base.
 export interface ParallelTrick {
   slug: string;
@@ -4919,7 +4919,7 @@ function buildModifierLinkMap(
 
 // Parallel tricks builder. Definition: same trick_family
 // + same adds value + different slug. Restricted to numeric adds (parallels
-// only make sense at a defined difficulty tier). Cap at 4 results. Returns
+// only make sense at a defined ADD level). Cap at 4 results. Returns
 // rows sorted by canonical_name for stable rendering.
 function buildParallelTricks(
   trick: FreestyleTrickRow,
@@ -6564,7 +6564,7 @@ export const freestyleService = {
           : 'Freestyle Trick Dictionary',
         description: addTier != null
           ? `${addTier}-ADD tricks in the freestyle footbag trick dictionary: ` +
-            `${tierCardCount} documented at this difficulty tier.`
+            `${tierCardCount} documented at this ADD level.`
           : `The freestyle footbag trick dictionary: ${canonicalCount} named tricks, ` +
             'browsable by difficulty, family, set, and modifier.',
       },

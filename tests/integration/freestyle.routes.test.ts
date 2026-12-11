@@ -1201,7 +1201,7 @@ describe('Freestyle Concepts framing paragraphs + history page contracts', () =>
     expect(res.text).not.toMatch(/[Ww]orkbook/);
   });
 
-  it('combo-analysis page carries anchor IDs on each run-quality tier + format term', async () => {
+  it('combo-analysis page carries anchor IDs on each run-quality level + format term', async () => {
     // /freestyle/combo-analysis is the canonical home for run-level
     // vocabulary, so these anchors live there rather than on the
     // Concepts page. The combo-analysis route-test file also covers these;
