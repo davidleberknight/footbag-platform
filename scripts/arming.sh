@@ -1536,6 +1536,13 @@ verify_outcome() {
     if [[ "$payments_row" =~ DONE[[:space:]]+armed: && "$payments_row" == *"PAYMENT_ADAPTER=live"* ]]; then
       echo "VERIFIED: $TARGET reads payments armed, on the live adapter."
       cr_proved "the status view reads payments armed on the live adapter on $TARGET"
+    elif [[ "$payments_row" == *"PAYMENTS_ARMED: armed, SSM key: test, PAYMENT_ADAPTER: live, webhook secret: set, production-live marker: false"* ]]; then
+      # Before go-live the test-mode exercise arms production on a test key by
+      # design, and the status view leaves that row pending because a test key
+      # is not the launch key. Only that exact state passes here: armed, the
+      # live adapter, a test key, the signing secret set and the marker false.
+      echo "VERIFIED: $TARGET reads payments armed, on the live adapter with a test-mode key, before go-live."
+      cr_proved "the status view reads payments armed on the live adapter on $TARGET, with a test-mode key while the production-live marker reads false"
     else
       cr_error "$TARGET does not read payments armed and live after the deploy."
       echo "       It reads: ${payments_row:-<no Payments row in the status view>}" >&2

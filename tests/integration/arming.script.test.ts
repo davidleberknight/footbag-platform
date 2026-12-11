@@ -1727,6 +1727,29 @@ describe.skipIf(!sqliteAvailable)('arming.sh — payments, judged from what the 
     expect(res.stderr).toMatch(/payments dark \(stub adapter/);
   });
 
+  it('before launch, arming with a test-mode key verifies once the host reads armed on the live adapter', () => {
+    // Defect caught: verification accepted only a live key, so the pre-launch
+    // test-mode exercise, which arms production on a test key by design, failed
+    // its own arming step with production correctly armed.
+    const testKeyProbe = ['ENV_FETCHED=yes', 'ENV_PAYMENTS_ARMED=armed', 'ENV_PAYMENT_ADAPTER=live',
+      'ENV_WEBHOOK_SECRET=set', 'SSM_STRIPE_KEY=test', 'SSM_PRODUCTION_LIVE=false'];
+    const s = stage({ marker: 'false', probe: testKeyProbe, tfvarsState: 'dark' });
+    const res = go(s, 'armed', 'APPLY\n');
+    expect(res.exitCode, `${res.stdout}\n${res.stderr}`).toBe(0);
+    expect(res.stdout).toMatch(/VERIFIED: production reads payments armed/);
+  });
+
+  it('after launch, arming on a test-mode key still fails verification', () => {
+    // The other side: once the go-live marker reads live, a test key takes no
+    // real money, so an armed host on one is not a successful arm.
+    const testKeyLiveProbe = ['ENV_FETCHED=yes', 'ENV_PAYMENTS_ARMED=armed', 'ENV_PAYMENT_ADAPTER=live',
+      'ENV_WEBHOOK_SECRET=set', 'SSM_STRIPE_KEY=test', 'SSM_PRODUCTION_LIVE=true'];
+    const s = stage({ marker: 'true', probe: testKeyLiveProbe, tfvarsState: 'dark' });
+    const res = go(s, 'armed', 'APPLY\n');
+    expect(res.exitCode).toBe(1);
+    expect(res.stderr).toMatch(/does not read payments armed and live/);
+  });
+
   it('fails a disarm whose host still reads armed and live', () => {
     // The other side of the same verdict: a disarm deploy that left the live
     // adapter running must not report success.
