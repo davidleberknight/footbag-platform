@@ -67,7 +67,7 @@ owned by DEVOPS_GUIDE.md (private GitHub repo), "Freestyle content source of
 truth"; this guide points there and does not restate it.
 
 Not everything is database-owned. Freestyle content falls into five authority
-tiers, and knowing which tier a datum sits in is the whole of making a safe edit:
+classes, and knowing which class a datum sits in is the whole of making a safe edit:
 
 1. **Live-database-owned curation.** Everything a curator edits in the running
    app: trick scalar and editorial-prose fields, aliases, source links, modifier
@@ -96,7 +96,7 @@ tiers, and knowing which tier a datum sits in is the whole of making a safe edit
    TypeScript in the app is generated, and curator data lives in the database,
    not in code.
 
-The single-authority rule (tier 2), the alias and slug identity rules, and the
+The single-authority rule (authority class 2), the alias and slug identity rules, and the
 surface-propagation-by-pointer rule are the invariants every curation edit must
 respect. Where a source appears to contradict another, resolve it through the
 authority order in the root `CLAUDE.md`.
@@ -210,7 +210,7 @@ Data and rules kept in code:
 - `freestyleObservationalTricks.ts`: observed tricks that are not canonical; they
   appear only on the Emerging Vocabulary page.
 - `freestyleObservationalUniverse.ts`: the Emerging Vocabulary universe, a
-  generated file that ships frozen at go-live (section 2, tier 5).
+  generated file that ships frozen at go-live (section 2, authority class 5).
 - `freestyleCanonicalSets.ts`: the Set Encyclopedia's groups and the redirects
   for slugs that are not sets.
 - `freestyleTricksMosaic.ts`: the twelve atoms in the landing mosaic, in reading

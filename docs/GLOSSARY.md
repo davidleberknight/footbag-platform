@@ -306,7 +306,7 @@
 
 **Terraform**: Open-source infrastructure-as-code tool using declarative configuration files (.tf) to provision and manage cloud resources. Footbag.org defines all AWS infrastructure in Terraform under the /terraform directory; running terraform plan shows a diff of planned changes and terraform apply creates or updates resources, enabling reproducible environment creation and infrastructure change review via pull requests.
 
-**Tier**: On this site, a member's membership tier, Tier 0 to Tier 3, set out in the user stories' Membership Tiers and Flags section. Freestyle uses two other senses, always with their qualifier: an ADD level, the group of tricks sharing one ADD value on the dictionary's by-ADD view; and a string-quality level, a named minimum ADD for every trick in a string, such as Tiltless (at least 2 ADD).
+**Tier**: On this site, a member's membership tier, Tier 0 to Tier 3, set out in the user stories' Membership Tiers and Flags section. Freestyle uses three other senses, always with their qualifier: an ADD level, the group of tricks sharing one ADD value on the dictionary's by-ADD view; a string-quality level, a named minimum ADD for every trick in a string, such as Tiltless (at least 2 ADD); and a family tier, the display rank a curator gives a trick family: Family Parent, a lineage taught with its own page; Minor Lineage, a real but secondary lineage; or Foundational Terminal Surface, a catch surface such as toe or clipper that nearly every trick lands on.
 
 **TLS (Transport Layer Security)**: Cryptographic protocol encrypting internet communications between browsers and servers. Footbag.org uses TLS 1.2+ for all HTTPS connections via CloudFront and nginx, protecting credentials and personal data in transit.
 
