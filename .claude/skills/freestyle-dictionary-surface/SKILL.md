@@ -23,7 +23,7 @@ Invoke this skill when work touches:
 - Per-section disclosure controls (collapsible regions)
 - Alias rendering decisions across any user-facing surface
 - Pedagogical authoring (family intros, trick descriptions)
-- Media tier ordering on dictionary surfaces
+- Media ordering by content type on dictionary surfaces
 - Cross-cutting browse views (by ADD, by family, by set, by modifier); grouping, ordering and the row contract belong to `add-browse-view`
 
 If the work is purely ontology / data-layer (canonical naming decisions, alias additions, modifier table edits, dictionary CSV changes), this skill is **adjacent** but not authoritative: fall through to `footbag-freestyle-dictionary` and the doctrine of record in `freestyle/doctrine/`.
@@ -62,7 +62,7 @@ A trick-detail page always shows its structural decomposition (`gyro + torque = 
 
 ### Single mapping site
 
-The single-mapping-site pattern: status enums, alias categories, media tier orderings all map to display values at **one** site in the service layer. Templates branch on field presence (`badgeLabel`, `showContact`, `decomposition_formula`), never on enum values for text rendering. New statuses or categories add a branch to the mapping function, not to templates or queries.
+The single-mapping-site pattern: status enums, alias categories, media content-type orderings all map to display values at **one** site in the service layer. Templates branch on field presence (`badgeLabel`, `showContact`, `decomposition_formula`), never on enum values for text rendering. New statuses or categories add a branch to the mapping function, not to templates or queries.
 
 ### Search resolves all aliases; display surfaces only what helps
 
@@ -198,9 +198,9 @@ It does NOT include:
 
 For design intent, not implementation:
 
-- `docs/FREESTYLE.md`: the freestyle maintainer guide (authority tiers, table-level data model, publication gate, doc map)
+- `docs/FREESTYLE.md`: the freestyle maintainer guide (authority classes, table-level data model, publication gate, doc map)
 - `freestyle/doctrine/` (index: its `README.md`): the doctrine of record for ontology governance and alias policy
 - `.claude/skills/footbag-freestyle-dictionary/SKILL.md`: ontology layer rules (dictionary / modifiers / aliases / glossary / sequence / canonical results / media / navigation)
-- `.claude/skills/footbag-curated-media/SKILL.md`: media pipeline + tier semantics + source registry
+- `.claude/skills/footbag-curated-media/SKILL.md`: media pipeline + content-type tags + source registry
 
 For implementation specifics (current production routes, service signatures, template paths), consult the codebase at the time of work. Those details rot; the principles in this skill do not.
