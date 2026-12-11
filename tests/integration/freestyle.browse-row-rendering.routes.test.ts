@@ -20,7 +20,7 @@
  *     difficulty value and the notation; never an authoring-status marker
  *   - Sparse and deep tricks render through the one shared row template
  *   - Rows are grouped under their ADD / family / category section anchors
- *   - Tier-4 executable-accounting prose stays off browse rows
+ *   - The worked ADD breakdown stays off browse rows
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { cachedGet } from '../fixtures/cachedGet';
@@ -264,9 +264,9 @@ describe('dictionary trick row — required slots', () => {
     }
   });
 
-  it('Tier-4 executable-accounting prose is absent across all browse views', async () => {
-    // 4-tier rendering hierarchy contract: Tier-4 executable-accounting
-    // prose patterns (xbody(N), dex(N), stall(N), spin(N), "= N ADD"
+  it('the worked ADD breakdown is absent across all browse views', async () => {
+    // The worked ADD breakdown's
+    // terms (xbody(N), dex(N), stall(N), spin(N), "= N ADD"
     // results) render ONLY on /freestyle/add-analysis, (future)
     // trick-detail disclosure surfaces, AND the compact first-class
     // secondary row on the governed first-class cohort. The dictionary

@@ -1335,13 +1335,12 @@ export interface FreestyleTrickContent {
   // parallelTricks. The swap visualisation is the load-bearing signal:
   // "replace ducking with spinning and you get Spender."
   substitutions: ModifierSubstitution[];
-  // Tier-4 executable-accounting disclosure: human-readable ADD derivation
-  // for curator-published mechanically-derivable compounds. Null when no
-  // resolved formula is published for this slug (silent suppression =
-  // Tier-3 absence). The 4-tier rendering hierarchy contract forbids
-  // Tier-4 patterns on browse cards + landing; trick-detail pages are the
-  // only public surface (alongside /freestyle/add-analysis) where this
-  // surfaces. Provenance is curator-internal language and is NOT exposed.
+  // The worked ADD breakdown: a human-readable ADD derivation for
+  // curator-published mechanically-derivable compounds. Null when no
+  // resolved formula is published for this slug, and then nothing shows.
+  // Browse cards and the landing never show a worked breakdown; trick-detail
+  // pages are the only public surface (alongside /freestyle/add-analysis)
+  // where it appears. Provenance is curator-internal language and is NOT exposed.
   // Renders in the universal notation card (below Execution notation) for
   // every trick that has a derivation, bases and derivatives alike.
   addAnalysis: TrickAddAnalysisDisclosure | null;

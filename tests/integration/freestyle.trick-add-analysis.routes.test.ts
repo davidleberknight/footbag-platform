@@ -11,7 +11,7 @@
  *   - The disclosure exposes ONLY the human-readable `derivation` line
  *     and the `totalAdd` value; provenance is curator-internal and
  *     never renders publicly.
- *   - Tier-4 patterns ('paradox(+1) + mirage(2) = 3 ADD', xbody(N),
+ *   - Worked ADD breakdown terms ('paradox(+1) + mirage(2) = 3 ADD', xbody(N),
  *     dex(N), stall(N), spin(N)) remain forbidden on browse cards and
  *     landing (verified by sibling test files
  *     freestyle.portal.routes.test.ts +
@@ -143,10 +143,10 @@ describe('Trick-detail Tier-4 ADD block — silent suppression', () => {
   });
 });
 
-describe('Trick-detail Tier-4 ADD-analysis disclosure — 4-tier hierarchy contract', () => {
+describe('Trick-detail worked ADD breakdown: shown on the trick page, never on browse cards or the landing', () => {
   it('trick-detail ADD-analysis disclosure is absent from the dictionary browse view', async () => {
     // /freestyle/tricks is the By ADD ladder of registry cards; the
-    // trick-detail Tier-4 executable-accounting disclosure renders only
+    // trick page's worked ADD breakdown renders only
     // on trick-detail pages, never on the browse ladder.
     const res = await page('/freestyle/tricks');
     expect(res.status).toBe(200);

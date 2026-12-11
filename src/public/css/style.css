@@ -4687,7 +4687,7 @@ a.hashtag--media:hover {
   font-weight: 600;
   color: var(--text);
 }
-/* Tier-4 executable-accounting values on trick-detail.
+/* The worked ADD breakdown's values on trick-detail.
    The value leads and the components support it, so the two are sized apart
    rather than sharing one weight. */
 .trick-add-analysis-total {

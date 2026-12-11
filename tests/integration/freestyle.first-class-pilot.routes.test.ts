@@ -14,8 +14,8 @@
  *   - The ADD derivation surfaces the curator-published breakdown
  *     (e.g. osis -> spin(1) + xbod(1) + stall(1), paradox-mirage ->
  *     paradox(+1) + mirage(2)) and never a tautological self-identity.
- *   - The 4-tier rendering hierarchy contract is preserved: Tier-4
- *     patterns (xbody(N), dex(N), stall(N), spin(N), = N ADD) do NOT
+ *   - The worked ADD breakdown stays off browse surfaces: its terms
+ *     (xbody(N), dex(N), stall(N), spin(N), = N ADD) do NOT
  *     appear on /freestyle/tricks browse / landing surfaces.
  *   - Curator-internal language (provenance, source citations) never
  *     reaches the rendered HTML.
@@ -313,7 +313,7 @@ describe('First-class trick pilot — uniform browse row', () => {
   });
 });
 
-describe('First-class trick pilot — 4-tier hierarchy contract preservation', () => {
+describe('First-class tricks: the worked ADD breakdown stays off browse surfaces', () => {
   it('trick-detail ADD-derivation section is absent from the dictionary browse view', async () => {
     // /freestyle/tricks is the By ADD ladder of registry cards; the
     // trick-detail notation card (Execution notation, ADD derivation)
