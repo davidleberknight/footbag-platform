@@ -11,7 +11,7 @@
  */
 import { describe, it, expect, afterAll } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, symlinkSync } from 'node:fs';
+import { copyFileSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, symlinkSync } from 'node:fs';
 import * as path from 'node:path';
 
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
@@ -32,7 +32,7 @@ describe('the pentest harness switch that leaves ZAP out', () => {
     const ok = harness(['--no-zap', '--help']);
     expect(ok.status, ok.stderr).toBe(0);
     expect(ok.stdout).toContain('--no-zap');
-    for (const scan of ['--zap-active', '--all']) {
+    for (const scan of ['--zap-active', '--all', '--require-zap']) {
       const clash = harness(['--no-zap', scan]);
       expect(clash.status, scan).toBe(2);
       expect(clash.stderr).toContain('contradict');
@@ -128,6 +128,73 @@ describe('zap-baseline.sh reading how the scan ended', () => {
     const r = run(SCRIPT, dockerExiting('clean', 0, 'PASS: everything'));
     expect(r.status, r.stderr).toBe(0);
     expect(warningsListed(r.stderr)).toBe('');
+  });
+});
+
+describe('the pentest harness when the ZAP scan is asked for by name', () => {
+  /**
+   * The harness run whole in a throwaway checkout: its own copy and the real
+   * scan legs, with the local stack and every probe stood in for as passing, so
+   * only the scan can decide the run. `dockerExit` is how the scan container
+   * ends; null leaves Docker out of PATH, which holds nothing else of the
+   * machine's beyond the tools the harness names.
+   */
+  function runHarness(key: string, dockerExit: number | null, args: string[]) {
+    const root = path.join(scratch, `harness-${key}`);
+    const bin = path.join(root, 'bin');
+    for (const d of ['scripts/pentest', 'scripts/e2e', 'database', 'bin', 'tmp']) {
+      mkdirSync(path.join(root, d), { recursive: true });
+    }
+    symlinkSync(path.join(REPO_ROOT, 'scripts', 'lib'), path.join(root, 'scripts', 'lib'));
+    for (const f of ['run-heavy.sh', 'zap-baseline.sh', 'zap-active.sh']) {
+      copyFileSync(path.join(REPO_ROOT, 'scripts', 'pentest', f), path.join(root, 'scripts', 'pentest', f));
+    }
+    writeFileSync(path.join(root, 'scripts', 'e2e', 'start-stack.sh'), 'exit 0\n');
+    writeFileSync(path.join(root, 'database', 'schema.sql'), '');
+    for (const tool of ['node', 'sqlite3', 'curl']) {
+      writeFileSync(path.join(bin, tool), '#!/bin/bash\nexit 0\n', { mode: 0o755 });
+    }
+    if (dockerExit !== null) {
+      writeFileSync(
+        path.join(bin, 'docker'),
+        ['#!/bin/bash', `[ "$1" = "run" ] && { echo "scan ended"; exit ${dockerExit}; }`, 'exit 0'].join('\n') + '\n',
+        { mode: 0o755 },
+      );
+    }
+    for (const tool of ['bash', 'env', 'mktemp', 'dirname', 'basename', 'rm', 'cat', 'tail', 'head', 'grep', 'sed', 'awk', 'tee', 'timeout', 'sleep', 'seq', 'shred', 'sort', 'tr', 'date', 'wc']) {
+      const from = ['/usr/bin', '/bin'].map((d) => path.join(d, tool)).find((p) => existsSync(p));
+      if (from) symlinkSync(from, path.join(bin, tool));
+    }
+    return spawnSync('/bin/bash', [path.join(root, 'scripts', 'pentest', 'run-heavy.sh'), ...args], {
+      encoding: 'utf8',
+      env: { ...process.env, PATH: bin, TMPDIR: path.join(root, 'tmp') },
+      ...SPAWN_GUARD,
+    });
+  }
+
+  // Defect caught: the scan that must run before a production deploy is
+  // skipped or dies, and the check that requires it still passes.
+  it.each([
+    ['Docker is missing', 'no-docker', null, []],
+    ['the scan did not complete', 'broken', 125, []],
+    ['the active scan did not complete', 'broken-active', 125, ['--zap-active']],
+  ])('fails when %s, which a run that did not ask only lists', (_label, key, dockerExit, scan) => {
+    const asked = runHarness(`${key}-asked`, dockerExit, ['--require-zap', ...scan]);
+    expect(asked.status, asked.stdout + asked.stderr).not.toBe(0);
+    expect(asked.stderr).toContain('the ZAP scan was asked for and did not complete');
+    expect(warningsListed(asked.stderr)).toContain('NOT RUN');
+    const unasked = runHarness(`${key}-unasked`, dockerExit, scan);
+    expect(unasked.status, unasked.stdout + unasked.stderr).toBe(0);
+  });
+
+  // Defect caught: a scan that did run fails the check, for its findings or at all.
+  it.each([
+    ['a clean baseline', 'clean', 0, ['--require-zap']],
+    ['a baseline with findings', 'findings', 2, ['--require-zap']],
+    ['an active scan with findings', 'active', 2, ['--require-zap', '--zap-active']],
+  ])('passes after %s', (_label, key, dockerExit, args) => {
+    const r = runHarness(key, dockerExit, args);
+    expect(r.status, r.stdout + r.stderr).toBe(0);
   });
 });
 

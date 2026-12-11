@@ -1351,7 +1351,9 @@ describe('bootstrap-host.sh: the bootstrap', () => {
     expect(deploys).toEqual([
       'deploy-code.sh --first-install --target production | stdin=stub-sudo-pass',
       'restore-db.sh --target production --onto-empty | stdin=stub-sudo-pass',
-      'deploy_to_aws.sh --target production | stdin=',
+      // A new server starts with almost no CPU allowance, and nothing is
+      // serving yet for the deploy's low-allowance refusal to protect.
+      'deploy_to_aws.sh --target production --despite-low-cpu | stdin=',
     ]);
     // The service is up from the restore, and the code deploy has enabled it.
     expect(hostFacts().DB_FILE).toBe('present');
@@ -1379,9 +1381,20 @@ describe('bootstrap-host.sh: the bootstrap', () => {
     expect(siblingCalls().filter((c) => /^(restore-db|deploy_to_aws|deploy-code)/.test(c))).toEqual([
       `deploy-code.sh --first-install --target ${target} | stdin=stub-sudo-pass`,
       `restore-db.sh --target ${target} --onto-empty | stdin=stub-sudo-pass`,
-      `deploy_to_aws.sh --target ${target} | stdin=`,
+      `deploy_to_aws.sh --target ${target} --despite-low-cpu | stdin=`,
     ]);
     expect(hostFacts().DB_FILE).toBe('present');
+  });
+
+  it('with --restore-database and the database already back, deploys without waiting for CPU', () => {
+    // Defect caught: a rebuild stopped after its restore cannot be resumed,
+    // because the new server still has almost no CPU allowance.
+    writeHost({ ...finishedHost('staging'), CONTAINERS: '', SERVICE_ENABLED: 'disabled' });
+    const r = runTty(['--target', 'staging', '--restore-database']);
+    expect(r.status, r.out).toBe(0);
+    expect(siblingCalls().filter((c) => /^(restore-db|deploy_to_aws|deploy-code)/.test(c))).toEqual([
+      'deploy_to_aws.sh --target staging --despite-low-cpu | stdin=',
+    ]);
   });
 
   it('without --restore-database a fresh staging host still takes the rebuild, never the restore', () => {
@@ -1390,7 +1403,7 @@ describe('bootstrap-host.sh: the bootstrap', () => {
     writeHost({ ...finishedHost('staging'), DB_FILE: 'absent', CONTAINERS: '', SERVICE_ENABLED: 'disabled' });
     const r = runTty(['--target', 'staging']);
     expect(r.status, r.out).toBe(0);
-    expect(siblingCalls().some((c) => c.startsWith('deploy_to_aws.sh --target staging --from-csv'))).toBe(true);
+    expect(siblingCalls().some((c) => c.startsWith('deploy_to_aws.sh --target staging --from-csv --despite-low-cpu'))).toBe(true);
     expect(siblingCalls().some((c) => /^(restore-db|deploy-code)/.test(c))).toBe(false);
   });
 
@@ -1429,6 +1442,20 @@ describe('bootstrap-host.sh: the bootstrap', () => {
     expect(r.status, r.out).toBe(0);
     expect(siblingCalls().filter((c) => c.startsWith('deploy_to_aws.sh'))[0]).toMatch(/--target production --all-data -W/);
     expect(siblingCalls().some((c) => c.startsWith('restore-db.sh'))).toBe(false);
+    // Defect caught: a host with its database in place, which may be serving,
+    // restarted by a deploy whose low-allowance refusal was waived.
+    expect(siblingCalls().some((c) => c.includes('--despite-low-cpu'))).toBe(false);
+  });
+
+  it('on production before go-live with no database yet, rebuilds without waiting for CPU', () => {
+    // Defect caught: the deploy onto a new production server refused because a
+    // new server has almost no CPU allowance, leaving the host with no site.
+    writeHost({ ...finishedHost('production'), DB_FILE: 'absent', CONTAINERS: '', SERVICE_ENABLED: 'disabled' });
+    const r = runTty(['--target', 'production']);
+    expect(r.status, r.out).toBe(0);
+    expect(siblingCalls().filter((c) => c.startsWith('deploy_to_aws.sh'))).toEqual([
+      'deploy_to_aws.sh --target production --all-data -W --despite-low-cpu | stdin=',
+    ]);
   });
 
   // Defect caught: the first deploy started on a secret still holding

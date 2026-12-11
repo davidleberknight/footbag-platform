@@ -2767,6 +2767,13 @@ describe('the run lock, the mute on any exit, and lapsed rows', () => {
     expect(sit([...p19a, '--status']).out).toMatch(/p19a +ATTESTED at/);
   });
 
+  // Defect caught: the host rebuild drill's deploy refused on a new server,
+  // which starts with almost no CPU allowance, with the site already down.
+  it('never makes the host rebuild drill\'s deploy wait for CPU', () => {
+    const r = spawnSync('bash', [SCRIPT, '--target', 'production', '--from-step', 'p90g', '--to-step', 'p90g', '--dry-run'], { encoding: 'utf-8', ...SPAWN_GUARD });
+    expect(r.stdout, r.stderr).toMatch(/deploy_to_aws\.sh --target production --despite-low-cpu$/m);
+  });
+
   // Defect caught: a deploy recorded ok read as proving a release whose
   // application code, dependencies or migrations have changed since, because
   // the deploy row watched only the deploy scripts and the container build.

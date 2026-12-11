@@ -1628,13 +1628,13 @@ gate_a11y() {
 
 gate_pentest() {
   # Boots a throwaway stack on 3000/4001, so reclaim those ports first like the
-  # e2e gate. The ZAP leg self-skips when Docker is absent; the scriptable probes
-  # still run. The harness writes only to os.tmpdir(), so the no-real-data guard
-  # stays satisfied.
+  # e2e gate. Under --zap a ZAP scan that did not complete, Docker's absence
+  # included, fails the gate once the scriptable probes have run. The harness
+  # writes only to os.tmpdir(), so the no-real-data guard stays satisfied.
   reclaim_port 3000
   reclaim_port 4001
   if (( ZAP == 1 )); then
-    npm run test:pentest:heavy
+    npm run test:pentest:heavy -- --require-zap
   else
     npm run test:pentest:heavy -- --no-zap
   fi

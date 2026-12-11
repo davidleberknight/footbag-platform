@@ -1298,6 +1298,14 @@ elif [[ "$BH_STATE" == "UNKNOWN" && "${P[DB_FILE]:-}" == "present" ]]; then
 else
   require_boot_secrets
   confirm_identity
+  # A new server starts with almost no CPU allowance, which the deploy refuses
+  # so that it never stops a serving site it may not be able to start again. A
+  # host with no database, or one whose database is being brought back, has no
+  # site to protect. Read before the restore, which puts a database there.
+  DEPLOY_CPU=()
+  if [[ "${P[DB_FILE]:-}" == "absent" ]] || (( RESTORE_DATABASE )); then
+    DEPLOY_CPU=(--despite-low-cpu)
+  fi
   # The database back from its newest backup, then the code deploy: the only
   # path once production is live, and the one --restore-database takes before.
   # In this order and no other. The restore's erasure replay runs in a
@@ -1329,7 +1337,7 @@ else
       echo "         < ${BH_CRED} bash scripts/restore-db.sh --target ${TARGET} --resume-erasure-replay" >&2
       exit 1
     fi
-    bash "$BH_DEPLOY" --target "$TARGET" </dev/tty || cr_die "the ${TARGET} code deploy did not complete."
+    bash "$BH_DEPLOY" --target "$TARGET" "${DEPLOY_CPU[@]+"${DEPLOY_CPU[@]}"}" </dev/tty || cr_die "the ${TARGET} code deploy did not complete."
   }
   if [[ "$TARGET" == "staging" ]]; then
     if (( RESTORE_DATABASE )); then
@@ -1337,7 +1345,7 @@ else
       restore_then_deploy
     else
       say "First deploy: a rebuild from the committed data"
-      bash "$BH_DEPLOY" --target staging --from-csv </dev/tty || cr_die "the first deploy did not complete."
+      bash "$BH_DEPLOY" --target staging --from-csv "${DEPLOY_CPU[@]+"${DEPLOY_CPU[@]}"}" </dev/tty || cr_die "the first deploy did not complete."
     fi
   else
     case "${P[MARKER]:-unknown}" in
@@ -1347,7 +1355,7 @@ else
           restore_then_deploy
         else
           say "First deploy: the full rebuild production takes before go-live"
-          bash "$BH_DEPLOY" --target production --all-data -W </dev/tty || cr_die "the first deploy did not complete."
+          bash "$BH_DEPLOY" --target production --all-data -W "${DEPLOY_CPU[@]+"${DEPLOY_CPU[@]}"}" </dev/tty || cr_die "the first deploy did not complete."
         fi
         ;;
       true)

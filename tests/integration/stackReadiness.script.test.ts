@@ -122,6 +122,9 @@ describe('stack_wait_ready: a stack that becomes ready within the bound', () => 
     expect(r.rc, r.stderr).toBe(0);
     expect(r.polls).toBe(4);
     expect(r.probes).toBe(2);
+    // How long it took against the bound, the figure a host's readiness bound
+    // is judged by.
+    expect(r.stderr).toMatch(/^ {4}stack ready after \d+s \(bound 60s\)$/m);
   });
 });
 
@@ -154,6 +157,7 @@ describe('stack_wait_ready: the bound', () => {
     const r = wait(host as Host, { READINESS_BOUND_SECS: '2' });
     expect(r.rc).toBe(2);
     expect(r.reason).toBe(`not ready after 2s; ${missing}`);
+    expect(r.stderr).not.toContain('stack ready after');
   });
 
   it('bounds a compose call that hangs, so one stuck probe cannot outlast the bound', () => {

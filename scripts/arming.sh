@@ -472,15 +472,22 @@ read_ses_production_access() {
 #   SES_SENDER_DOMAIN its domain
 #   SES_QUEUE_SUBSCRIBED  yes | no: the feedback queue Terraform publishes is a
 #                     confirmed subscriber of the feedback topic
-#   SES_SENDER_VERIFIED   the identity's VerifiedForSendingStatus
+#   SES_SENDER_VERIFIED   VerifiedForSendingStatus of the sender's own identity,
+#                     or of its domain's when SES answers that the address has
+#                     none: SES authorises an address at a verified domain
+#                     through the domain. Any other failed read is unread.
 #   SES_DKIM_STATUS   the domain identity's DKIM status
 #   SES_DMARC_PRESENT yes | no: _dmarc.<domain> serves a DMARC record, read at
 #                     a public resolver
+#   SES_MAIL_DAY_DONE yes | no: SES holds a bounce domain for the domain. The
+#                     mail-day apply configures it together with the domain's
+#                     mail records, DMARC included, so until then DMARC's
+#                     absence is expected
 # Each from the account or public DNS, never from the operator. Without
 # --profile nothing here can be read, and arming refuses rather than asking.
 read_ses_send_facts() {
   SES_FACTS_UNREAD=""; SES_SENDER=""; SES_SENDER_DOMAIN=""; SES_QUEUE_SUBSCRIBED=""
-  SES_SENDER_VERIFIED=""; SES_DKIM_STATUS=""; SES_DMARC_PRESENT=""
+  SES_SENDER_VERIFIED=""; SES_DKIM_STATUS=""; SES_DMARC_PRESENT=""; SES_MAIL_DAY_DONE=""
   if [[ -z "$AWS_PROFILE_ARG" ]]; then
     SES_FACTS_UNREAD="no --profile"
     return 0
@@ -510,13 +517,29 @@ read_ses_send_facts() {
     fi
     [[ "$subs" == arn:aws:sns:* ]] && SES_QUEUE_SUBSCRIBED="yes"
   fi
+  local said mail_from
   if ! SES_SENDER_VERIFIED="$(aws sesv2 get-email-identity --email-identity "$SES_SENDER" \
-        --query 'VerifiedForSendingStatus' --output text --profile "$AWS_PROFILE_ARG" 2>/dev/null)" \
-     || ! SES_DKIM_STATUS="$(aws sesv2 get-email-identity --email-identity "$SES_SENDER_DOMAIN" \
-        --query 'DkimAttributes.Status' --output text --profile "$AWS_PROFILE_ARG" 2>/dev/null)"; then
-    SES_FACTS_UNREAD="the sender identity or its domain could not be read from SES"
+        --query 'VerifiedForSendingStatus' --output text --profile "$AWS_PROFILE_ARG" 2>/dev/null)"; then
+    SES_SENDER_VERIFIED=""
+    said="$(aws sesv2 get-email-identity --email-identity "$SES_SENDER" \
+        --query 'VerifiedForSendingStatus' --output text --profile "$AWS_PROFILE_ARG" 2>&1 >/dev/null || true)"
+    if ! grep -q 'NotFoundException' <<<"$said" \
+       || ! SES_SENDER_VERIFIED="$(aws sesv2 get-email-identity --email-identity "$SES_SENDER_DOMAIN" \
+          --query 'VerifiedForSendingStatus' --output text --profile "$AWS_PROFILE_ARG" 2>/dev/null)"; then
+      SES_FACTS_UNREAD="the sender identity could not be read from SES"
+      return 0
+    fi
+  fi
+  if ! SES_DKIM_STATUS="$(aws sesv2 get-email-identity --email-identity "$SES_SENDER_DOMAIN" \
+        --query 'DkimAttributes.Status' --output text --profile "$AWS_PROFILE_ARG" 2>/dev/null)" \
+     || ! mail_from="$(aws sesv2 get-email-identity --email-identity "$SES_SENDER_DOMAIN" \
+        --query 'MailFromAttributes.MailFromDomain' --output text --profile "$AWS_PROFILE_ARG" 2>/dev/null)"; then
+    SES_FACTS_UNREAD="the sender's domain could not be read from SES"
     return 0
   fi
+  # "None" is what the CLI prints for a field SES does not hold.
+  SES_MAIL_DAY_DONE="yes"
+  [[ -z "$mail_from" || "$mail_from" == None ]] && SES_MAIL_DAY_DONE="no"
   local dmarc
   if ! dmarc="$(dig +short TXT "_dmarc.${SES_SENDER_DOMAIN}" @8.8.8.8 2>/dev/null)"; then
     SES_FACTS_UNREAD="_dmarc.${SES_SENDER_DOMAIN} could not be read at 8.8.8.8"
@@ -1098,6 +1121,9 @@ if [[ "$PRECONDITION" == "ses-readiness" ]]; then
   if [[ -z "$SES_FACTS_UNREAD" ]]; then
     echo "  e. DKIM signing for ${SES_SENDER_DOMAIN} ............... CHECKED, ${SES_DKIM_STATUS} (aws)"
     echo "     DMARC record at _dmarc.${SES_SENDER_DOMAIN} ......... CHECKED, $([[ "$SES_DMARC_PRESENT" == yes ]] && echo present || echo ABSENT) (dns)"
+    if [[ "$SES_DMARC_PRESENT" != yes && "$SES_MAIL_DAY_DONE" == no ]]; then
+      echo "     Expected before mail day: the mail-day apply publishes it."
+    fi
   fi
   echo ""
 
@@ -1130,7 +1156,7 @@ if [[ "$PRECONDITION" == "ses-readiness" ]]; then
     || ses_refuse "the sender identity ${SES_SENDER} is not verified for sending with AWS (it reads ${SES_SENDER_VERIFIED})."
   [[ "$SES_DKIM_STATUS" == SUCCESS ]] \
     || ses_refuse "DKIM signing for ${SES_SENDER_DOMAIN} reads ${SES_DKIM_STATUS}, not SUCCESS, so mail would land in spam at the major providers."
-  [[ "$SES_DMARC_PRESENT" == yes ]] \
+  [[ "$SES_DMARC_PRESENT" == yes || "$SES_MAIL_DAY_DONE" == no ]] \
     || ses_refuse "_dmarc.${SES_SENDER_DOMAIN} serves no DMARC record."
 
   if (( FROM_STEP <= 1 )); then

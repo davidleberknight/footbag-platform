@@ -353,7 +353,7 @@ variable "legacy_retained_until" {
   default     = ""
 
   validation {
-    condition     = var.legacy_retained_until == "" || (can(regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}$", var.legacy_retained_until)) && can(formatdate("YYYY", "${var.legacy_retained_until}T00:00:00Z")) && var.legacy_retained_until <= "2027-01-31")
+    condition     = var.legacy_retained_until == "" || (can(regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}$", var.legacy_retained_until)) && try(timecmp("${var.legacy_retained_until}T00:00:00Z", "2027-01-31T00:00:00Z") <= 0, false))
     error_message = "legacy_retained_until is a date written YYYY-MM-DD, no later than 2027-01-31, the end date IFPA agreed for the legacy webmaster's subdomains."
   }
 }

@@ -149,7 +149,8 @@ describe('the ZAP scan', () => {
   // running the scan at all.
   it('leaves the ZAP scan out of the pentest row unless --zap asks for it', () => {
     expect(pentestArgs(0)).toBe('run test:pentest:heavy -- --no-zap');
-    expect(pentestArgs(1)).toBe('run test:pentest:heavy');
+    // Asked for by name, a scan that does not run fails the row.
+    expect(pentestArgs(1)).toBe('run test:pentest:heavy -- --require-zap');
   });
 
   // Defect caught: the scan a production deploy needs has no switch to run it by.

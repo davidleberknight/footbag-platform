@@ -43,11 +43,12 @@ STACK_READY_REASON=""
 
 # stack_wait_ready
 #
-# Returns 0 once the stack is ready; 1 as soon as a container has failed, with
+# Returns 0 once the stack is ready, saying on stderr how long that took
+# against the bound; 1 as soon as a container has failed, with
 # STACK_READY_REASON naming it; 2 when the bound is reached first, with
 # STACK_READY_REASON saying what was still missing.
 stack_wait_ready() {
-  local deadline=$(( SECONDS + READINESS_BOUND_SECS )) listing svc state health missing
+  local began=$SECONDS deadline=$(( SECONDS + READINESS_BOUND_SECS )) listing svc state health missing
   STACK_READY_REASON=""
   while :; do
     missing=""
@@ -71,6 +72,7 @@ stack_wait_ready() {
       if [[ -z "$missing" ]]; then
         if timeout "$READINESS_PROBE_SECS" "${STACK_COMPOSE[@]}" exec -T web \
             wget -qO- --timeout=3 http://localhost:3000/health/ready >/dev/null 2>&1 </dev/null; then
+          echo "    stack ready after $(( SECONDS - began ))s (bound ${READINESS_BOUND_SECS}s)" >&2
           return 0
         fi
         missing="the readiness route did not answer"

@@ -703,11 +703,14 @@ read_region() {
 
 # The host-key alarms fire on any call signed by a host's key from an address
 # other than the one the tree expects for that host. Arming them is safe only
-# when the trail's last week agrees: every call each key made came from its
-# expected address. The users and addresses are read from the tree itself
-# (local.host_keys), so the check and the filter cannot disagree about either.
+# when the trail's last day agrees: every call each key made came from its
+# expected address. The alarm judges five minutes at a time, so a call days old
+# cannot hold it on; one from earlier in the week is a warning to look into. A
+# call whose time does not parse is refused, never taken as old. The users and
+# addresses are read from the tree itself (local.host_keys), so the check and
+# the filter cannot disagree about either.
 host_key_precheck() {
-  local out rc=0 keys start key user ip events seen
+  local out rc=0 keys start day key user ip events seen recent older
   out="$(printf 'jsonencode(local.host_keys)\n' | "$TF_BIN" -chdir="$TF_DIR" console 2>&1)" || rc=$?
   if [[ "$rc" != 0 ]]; then
     cr_error "the read of local.host_keys failed (exit ${rc}): $(error_titles <<<"$out")"
@@ -719,6 +722,7 @@ host_key_precheck() {
     return 1
   }
   start="$(date -u -d '7 days ago' +%Y-%m-%dT%H:%M:%SZ)"
+  day="$(date -u -d '24 hours ago' +%s)"
   while read -r key user ip; do
     [[ -n "$key" ]] || continue
     if [[ -z "$ip" ]]; then
@@ -735,7 +739,8 @@ host_key_precheck() {
     fi
     # Addresses of the calls the key signed itself; calls a service made on its
     # behalf carry the service and are not what the filter watches.
-    seen="$(jq -r '.[] | fromjson | select(.userIdentity.invokedBy == null) | .sourceIPAddress' <<<"$events" 2>&1 | sort -u)" || {
+    seen="$(jq -r --argjson day "$day" '.[] | fromjson | select(.userIdentity.invokedBy == null)
+      | "\(if (.eventTime | fromdateiso8601) >= $day then "recent" else "older" end) \(.sourceIPAddress)"' <<<"$events" 2>&1 | sort -u)" || {
       cr_error "the trail's events for ${user} did not parse: $(tail -n 1 <<<"$seen")"
       return 1
     }
@@ -743,9 +748,15 @@ host_key_precheck() {
       echo "host-key check: ${user} made no call of its own in the last week; nothing contradicts ${ip}."
       continue
     fi
-    if [[ "$seen" != "$ip" ]]; then
-      cr_error "refusing to arm ${GATE}: in the last week ${user} signed calls from $(tr '\n' ' ' <<<"$seen")but the alarm expects ${ip} only; arming it would hold the alarm in ALARM. Find each address in the trail first."
+    recent="$(awk -v ip="$ip" '$1 == "recent" && $2 != ip { print $2 }' <<<"$seen")"
+    older="$(awk -v ip="$ip" '$1 == "older" && $2 != ip { print $2 }' <<<"$seen")"
+    if [[ -n "$recent" ]]; then
+      cr_error "refusing to arm ${GATE}: in the last 24 hours ${user} signed calls from $(tr '\n' ' ' <<<"$recent")but the alarm expects ${ip} only; arming it would raise the alarm. Find each address in the trail first."
       return 1
+    fi
+    if [[ -n "$older" ]]; then
+      cr_warn "${user} signed calls earlier in the last week from $(tr '\n' ' ' <<<"$older")as well as ${ip}, none of them in the last 24 hours; a host restored or rebuilt this week explains it, and anything else needs finding in the trail."
+      continue
     fi
     echo "host-key check: every call ${user} signed in the last week came from ${ip}."
   done <<<"$keys"

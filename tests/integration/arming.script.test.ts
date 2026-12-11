@@ -826,6 +826,12 @@ describe('arming.sh — the email switch', () => {
     dmarc?: boolean;
     /** The queue Terraform publishes; absent while the feeds are off. */
     queue?: boolean;
+    /** The bounce domain SES holds for the domain: None before mail day, and
+     *  `unreadable` when SES refuses the read. */
+    mailFrom?: string;
+    /** What SES says of the sender's own address: an identity, none (it sends
+     *  through its domain's), or a refused read. */
+    address?: 'identity' | 'not-found' | 'denied';
     /** What the email arming parameter reads; unread unless a case says. */
     armedParam?: string;
   }
@@ -837,7 +843,7 @@ describe('arming.sh — the email switch', () => {
    */
   function runEmailArm(args: string[], input: string, envContent: string, facts: SendFacts = {}): RunResult {
     const { binDir, pinFile } = writeHostStandIns(envContent);
-    const f = { subscribed: true, verified: 'True', dkim: 'SUCCESS', dmarc: true, queue: true, ...facts };
+    const f = { subscribed: true, verified: 'True', dkim: 'SUCCESS', dmarc: true, queue: true, mailFrom: 'None', address: 'identity', ...facts };
     const queueArn = 'arn:aws:sqs:us-east-1:123456789012:footbag-production-ses-feedback';
     writeFileSync(join(binDir, 'aws'), [
       '#!/usr/bin/env bash',
@@ -861,7 +867,19 @@ describe('arming.sh — the email switch', () => {
       f.subscribed ? '    echo arn:aws:sns:us-east-1:123456789012:footbag-production-ses-feedback:0b1c' : '    echo PendingConfirmation',
       '    ;;',
       '  "sesv2 get-email-identity")',
-      `    if [[ "$id" == "noreply@example.org" ]]; then echo ${JSON.stringify(f.verified)}; else echo ${JSON.stringify(f.dkim)}; fi ;;`,
+      f.address === 'not-found'
+        ? '    [[ "$id" == noreply@example.org ]] && { echo "An error occurred (NotFoundException) when calling the GetEmailIdentity operation: Email identity $id does not exist." >&2; exit 254; }'
+        : f.address === 'denied'
+          ? '    [[ "$id" == noreply@example.org ]] && { echo "An error occurred (AccessDeniedException) when calling the GetEmailIdentity operation: stand-in" >&2; exit 254; }'
+          : '    :',
+      '    case "$id $*" in',
+      `      *VerifiedForSendingStatus*) echo ${JSON.stringify(f.verified)} ;;`,
+      `      "example.org "*DkimAttributes.Status*) echo ${JSON.stringify(f.dkim)} ;;`,
+      f.mailFrom === 'unreadable'
+        ? '      "example.org "*MailFromDomain*) echo "stand-in refusal" >&2; exit 254 ;;'
+        : `      "example.org "*MailFromDomain*) echo ${JSON.stringify(f.mailFrom)} ;;`,
+      '      *) echo unread ;;',
+      '    esac ;;',
       '  *) echo unread ;;',
       'esac',
     ].join('\n') + '\n', { mode: 0o755 });
@@ -912,16 +930,37 @@ describe('arming.sh — the email switch', () => {
     ['the sender is not verified', { verified: 'False' }, /sender identity noreply@example\.org is not verified for sending with AWS \(it reads False\)/],
     ['the sender\'s verification reads as nothing', { verified: 'None' }, /is not verified for sending with AWS \(it reads None\)/],
     ['DKIM is still pending', { dkim: 'PENDING' }, /DKIM signing for example\.org reads PENDING, not SUCCESS/],
-    ['the domain serves no DMARC record', { dmarc: false }, /_dmarc\.example\.org serves no DMARC record/],
+    ['mail day has come and the domain serves no DMARC record', { dmarc: false, mailFrom: 'mail.example.org' }, /_dmarc\.example\.org serves no DMARC record/],
+    ['whether mail day has come cannot be read', { dmarc: false, mailFrom: 'unreadable' }, /could not be read/],
+    ['the sender has no identity of its own and its domain is not verified', { address: 'not-found', verified: 'False' }, /sender identity noreply@example\.org is not verified/],
+    ['the sender could not be read, which is not having no identity', { address: 'denied' }, /could not be read/],
   ])('refuses, changing nothing, when %s', (_label, facts, why) => {
     // Defect caught: mail turned on while bounces go unrecorded, while SES
     // still refuses the sender, or while every message lands in spam.
     const tfvars = writeTfvars(EMAIL_TFVARS);
-    const res = runEmailArm(EMAIL_ARGS(tfvars), 'APPLY\nAPPLY\n', HOST_ENV, facts);
+    const res = runEmailArm(EMAIL_ARGS(tfvars), 'APPLY\nAPPLY\n', HOST_ENV, facts as SendFacts);
     expect(res.exitCode).toBe(1);
     expect(res.stderr).toMatch(why);
     expect(res.stderr).toMatch(/Email stays dark, which is the safe state/);
     expect(readFileSync(tfvars, 'utf-8')).toMatch(/email_send_armed\s+= "dark"/);
+  });
+
+  it('arms before mail day with no DMARC record yet, saying it is absent', () => {
+    // Defect caught: email cannot be armed ahead of cutover at all, because the
+    // record it waits for is published only by the mail-day apply.
+    const tfvars = writeTfvars(EMAIL_TFVARS);
+    const res = runEmailArm(EMAIL_ARGS(tfvars), 'APPLY\nAPPLY\n', HOST_ENV, { dmarc: false });
+    expect(res.exitCode, res.stdout + res.stderr).toBe(0);
+    expect(res.stdout).toMatch(/DMARC record at _dmarc\.example\.org \.+ CHECKED, ABSENT/);
+    expect(readFileSync(tfvars, 'utf-8')).toMatch(/^email_send_armed\s+= "armed"$/m);
+  });
+
+  it('arms a sender with no identity of its own, verified through its domain', () => {
+    // Defect caught: a sender at a verified domain read as missing and refused.
+    const tfvars = writeTfvars(EMAIL_TFVARS);
+    const res = runEmailArm(EMAIL_ARGS(tfvars), 'APPLY\nAPPLY\n', HOST_ENV, { address: 'not-found' });
+    expect(res.exitCode, res.stdout + res.stderr).toBe(0);
+    expect(res.stdout).toMatch(/c\. Sender identity noreply@example\.org \.+ CHECKED, verified \(aws\)/);
   });
 
   it('refuses to arm email when the host env file has no sender identity', () => {

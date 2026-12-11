@@ -468,7 +468,7 @@ Exits non-zero on moderate-or-higher advisories when run by hand; CI and `./run_
 
 #### Pentest tooling
 
-**OWASP ZAP.** Heavyweight pentest scanner, run as a Docker image rather than an npm package. The pentest scripts under `scripts/pentest/` pin the image by digest (`ghcr.io/zaproxy/zaproxy@sha256:...`) and Docker pulls it automatically on first use, so there is nothing to install; the ZAP leg of `test:pentest:heavy` needs a running Docker and skips without one. A scan that does not finish within its time limit is stopped and reported NOT RUN, so a hung container cannot stall the run.
+**OWASP ZAP.** Heavyweight pentest scanner, run as a Docker image rather than an npm package. The pentest scripts under `scripts/pentest/` pin the image by digest (`ghcr.io/zaproxy/zaproxy@sha256:...`) and Docker pulls it automatically on first use, so there is nothing to install; the ZAP leg of `test:pentest:heavy` needs a running Docker and skips without one. A scan that does not finish within its time limit is stopped and reported NOT RUN, so a hung container cannot stall the run. `./run_all_tests.sh --zap` fails when the scan did not complete.
 
 Per `docs/TESTING.md` §9.3. Operator-invoked; never runs unattended against production.
 

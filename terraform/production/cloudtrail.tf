@@ -624,10 +624,11 @@ variable "enable_host_key_alarm" {
   description = <<-EOT
     Set to true only once the trail's history shows every call by each host key
     coming from that host's static IPv4 address: scripts/set-terraform-gate.sh
-    reads the last week of CloudTrail events for each user and refuses to flip
-    this while any came from elsewhere, because an address the host really uses
-    but this filter does not expect would hold the alarm in ALARM. Requires
-    enable_cloudtrail and a real staging_web_static_ip.
+    reads the last week of CloudTrail events for each user, refuses to flip
+    this while any in the last 24 hours came from elsewhere, because an address
+    the host really uses but this filter does not expect would keep raising the
+    alarm, and warns of an older one. Requires enable_cloudtrail and a real
+    staging_web_static_ip.
   EOT
   type        = bool
   default     = false

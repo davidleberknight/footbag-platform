@@ -1155,12 +1155,13 @@ describe('set-terraform-gate.sh arms the host-key alarms only when the trail agr
   }));
   /** A trail lookup's answer: each event is a JSON string, as CloudTrail returns
    *  them, signed by the user from the address given, or made by a service on
-   *  the user's behalf. */
-  const trail = (user: string, events: Array<{ ip: string; invokedBy?: string }>) => {
+   *  the user's behalf; an hour ago unless the case says. */
+  const trail = (user: string, events: Array<{ ip: string; invokedBy?: string; hoursAgo?: number }>) => {
     mkdirSync(join(dir, 'trail'), { recursive: true });
     writeFileSync(join(dir, 'trail', `${user}.json`), JSON.stringify(events.map((e) => JSON.stringify({
       userIdentity: { type: 'IAMUser', userName: user, ...(e.invokedBy ? { invokedBy: e.invokedBy } : {}) },
       sourceIPAddress: e.ip,
+      eventTime: new Date(Date.now() - (e.hoursAgo ?? 1) * 3_600_000).toISOString().replace(/\.\d+Z$/, 'Z'),
     }))));
   };
   /** A production values file already carrying the staging address the staging
@@ -1204,6 +1205,42 @@ describe('set-terraform-gate.sh arms the host-key alarms only when the trail agr
     expect(r.report).toContain('2001:db8::7');
     expect(r.report).toContain('198.51.100.10');
     expect(values('production')).toBe(WITH_ADDRESS);
+    expect(callLog()).not.toMatch(/^apply /m);
+  });
+
+  it('arms past a foreign call more than a day old, warning of it, and refuses the same call inside the day', () => {
+    // Defects caught: a host rebuilt days ago, whose key was used from the new
+    // server's first address, blocks the alarm for the rest of the week; or a
+    // host still calling from a second address today is armed over.
+    trail('footbag-production-source-profile', [{ ip: '198.51.100.10' }]);
+    trail('footbag-staging-source-profile', [{ ip: '192.0.2.20' }, { ip: '203.0.113.9', hoursAgo: 23 }]);
+    const recent = arm();
+    expect(recent.status).toBe(1);
+    expect(recent.report).toContain('refusing to arm enable_host_key_alarm');
+    expect(values('production')).toBe(WITH_ADDRESS);
+    expect(callLog()).not.toMatch(/^apply /m);
+
+    trail('footbag-staging-source-profile', [{ ip: '192.0.2.20' }, { ip: '203.0.113.9', hoursAgo: 25 }]);
+    // An old call from the key's own host is nothing to look into.
+    trail('footbag-production-source-profile', [{ ip: '198.51.100.10', hoursAgo: 48 }]);
+    const old = arm();
+    expect(old.status, old.stderr).toBe(0);
+    expect(old.report).toMatch(/footbag-staging-source-profile.*203\.0\.113\.9/);
+    expect(old.report).not.toContain('footbag-production-source-profile');
+    expect(old.stdout).toContain('every call footbag-production-source-profile signed');
+    expect(old.stdout).not.toContain('every call footbag-staging-source-profile signed');
+    expect(callLog()).toMatch(/^apply --target production$/m);
+  });
+
+  it('refuses a call it cannot date, rather than taking it as old', () => {
+    // Defect caught: the alarm armed over a call that may be minutes old.
+    trail('footbag-production-source-profile', [{ ip: '198.51.100.10' }]);
+    writeFileSync(join(dir, 'trail', 'footbag-staging-source-profile.json'), JSON.stringify([JSON.stringify({
+      userIdentity: { type: 'IAMUser', userName: 'footbag-staging-source-profile' }, sourceIPAddress: '203.0.113.9',
+    })]));
+    const r = arm();
+    expect(r.status).toBe(1);
+    expect(r.report).toContain('did not parse');
     expect(callLog()).not.toMatch(/^apply /m);
   });
 

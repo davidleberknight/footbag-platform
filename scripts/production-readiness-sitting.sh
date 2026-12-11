@@ -563,7 +563,9 @@ PRODUCTION_STEPS=(
   # CloudFront's applied origin still names the address the restored host
   # answers on.
   'p90f1|read|tty|-|scripts/enable-cloudfront.sh --target production --check'
-  'p90g|once|tty|log|deploy_to_aws.sh --target production'
+  # A restored host starts with almost no CPU allowance and the drill never
+  # waits for it, so the deploy's refusal becomes a warning.
+  'p90g|once|tty|log|deploy_to_aws.sh --target production --despite-low-cpu'
   'p90g1|read|tty|-|npm run test:deployed -- --target production'
   'p90h|read|cred|-|scripts/bootstrap-host.sh --target production --status'
   'p90j|read|cred|stdout=^  Members: +[1-9][0-9]*$ && ^  Newest audit: +[0-9]{4}-|scripts/restore-db.sh --target production --drill'
