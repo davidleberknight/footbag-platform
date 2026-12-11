@@ -1,6 +1,6 @@
 ---
 name: doc-sync
-description: Detect documentation drift against current code and confirmed decisions, then apply or propose only the smallest accurate doc updates. Settled drift your own change caused is applied and shown; any other edit needs explicit human approval. Use when user asks whether docs need updating, code behavior has changed, interfaces or identifiers have changed, or suspected drift needs investigation. Not the whole-repository audit, which is the separate extended-doc-sync skill.
+description: Detect documentation drift against current code and confirmed decisions, then apply or propose only the smallest accurate doc updates. Settled drift your own change caused is applied and shown; any other edit needs explicit human approval. Use when user asks whether docs need updating, code behavior has changed, interfaces or identifiers have changed, or suspected drift needs investigation. Not the full drift audit, which is the separate extended-doc-sync skill.
 ---
 
 # Doc Sync
@@ -16,9 +16,9 @@ Do not use this skill for:
 - speculative architecture work
 - broad documentation improvement passes unrelated to actual drift
 
-## Whole-repository audit
+## Full drift audit
 
-The whole-repository drift audit is the separate `extended-doc-sync` skill, run only when the
+The drift audit of the documents and service headers is the separate `extended-doc-sync` skill, run only when the
 maintainer asks for it by name. A pre-existing discrepancy this per-change pass notices goes on
 its "also noticed" list for that audit.
 

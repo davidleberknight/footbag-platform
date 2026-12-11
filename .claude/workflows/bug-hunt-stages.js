@@ -58,7 +58,8 @@ if (args.stage === 'oracle') {
   for (let i = 0; i < args.stories.length; i += ORACLE_SLICE) slices.push(args.stories.slice(i, i + ORACLE_SLICE))
   const done = await parallel(slices.map((s, i) => () => agent(
     `Read the "Oracle: the expectation table" section of ${BRIEFS}DESIGN.md and follow it. Read no code.\n` +
-    `Stories, by id, file and line:\n${JSON.stringify(s)}\nWrite one file per story, named <id>.json, to: ${args.oracleDir}`,
+    `Stories, by id, file, line and hash:\n${JSON.stringify(s)}\nWrite one file per story, named <id>.json, to: ${args.oracleDir}, ` +
+    'as { "hash": <the story\'s hash exactly as given>, "rows": [...] }, so a later run rewrites it only when the story changes.',
     { label: `oracle:${i + 1}`, phase: 'Oracle', model: 'opus', effort: 'medium', schema: WRITTEN },
   )))
   const failed = slices.filter((_, i) => !done[i]).map((s) => s.map((x) => x.id).join(','))
@@ -68,12 +69,16 @@ if (args.stage === 'oracle') {
 
 if (args.stage === 'hunt') {
   phase('Hunt')
-  const probes = args.probes
-    ? `allowed: write them in ${args.scratchDir} and run them against the local dev stack at ${args.devUrl}`
-    : 'not allowed this run: record each probe as not-run'
+  const probes = !args.probes
+    ? 'not allowed this run: record each probe as not-run'
+    : `allowed: write them in ${args.scratchDir}; run them as a test run, or a script run with every external binary stubbed through its test seam` +
+      (args.devUrl ? `, or a request to the local dev stack at ${args.devUrl}` : '') + ', never against a real environment'
   const tracked = args.tracked && args.tracked.length ? `\nTracked already, skip: ${args.tracked.join('; ')}` : ''
+  const ruled = args.priorRulings && args.priorRulings.length
+    ? `\nAlready ruled by the maintainer, do not report again:\n${JSON.stringify(args.priorRulings)}`
+    : ''
   const found = await parallel(args.packs.map((p) => () => agent(
-    `Read ${BRIEFS}HUNT_BRIEF.md and follow it.\nPack: ${p.file}\nOracle rows: ${args.oracleDir}\nProbes: ${probes}${tracked}`,
+    `Read ${BRIEFS}HUNT_BRIEF.md and follow it.\nPack: ${p.file}\nOracle rows: ${args.oracleDir}\nProbes: ${probes}${tracked}${ruled}`,
     { label: `hunt:${p.file.split('/').pop()}`, phase: 'Hunt', model: p.model, effort: p.model === 'opus' ? 'high' : 'medium', schema: CANDIDATES },
   )))
   const missing = args.packs.filter((_, i) => !found[i]).map((p) => p.file)

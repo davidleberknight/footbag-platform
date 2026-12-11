@@ -1,28 +1,32 @@
 # Hunt one pack
 
-You hunt defects in one pack: one cross-cutting class over the whole route matrix, or a set of
-files with the routes they handle and the search-recipe hits in them. Your model and effort are
+You hunt defects in one pack: one cross-cutting class over the run's routes, or a set of
+units with the routes they handle and the search-recipe hits in them. Your model and effort are
 set; work through this checklist and do not deliberate past it. What it cannot settle is a
 question, not a guess.
 
-Read first: the pack file; the oracle rows, in the oracle directory, for the stories the pack's
-routes serve; in `.claude/skills/bug-hunt/REFERENCE.md`, only the categories the pack's class or
+Read first: the pack file; each unit's text file (its `textPath`) whole, never in parts: the
+full source, the headers of the libraries it uses, and the document lines that name it, which
+the doc sync has checked against the code and which state what the unit must do; the oracle
+rows, in the oracle directory, for the stories the pack's routes serve, when it has any; in `.claude/skills/bug-hunt/REFERENCE.md`, only the categories the pack's class or
 files invite; the `.claude/rules/*.md` its paths attach; and the do-not-flag list in the bug
 hunt skill's "Anti-patterns: what not to flag" section.
 
 1. For each unit, or each route in a class pack, apply every category that applies. Trace
    request input to controller, service, database, adapters and templates, to the response,
-   audit row and outbox. Invert the question: build the input or request sequence that would
+   audit row and outbox; for an operational script, trace each flag, environment read and
+   remote half to what it changes, its confirmation, trap and closing report. Invert the question: build the input or request sequence that would
    break the oracle row or invariant, and show whether the code defeats it.
-2. When probes are allowed, probe every candidate: a throwaway test or request in the scratch
-   directory, against the local dev stack only, never staging or production, seeding its own
+2. When probes are allowed, probe every candidate: a throwaway test, request or script run in
+   the scratch directory, as your task's Probes line allows, never staging, production or any
+   real AWS account or host, seeding its own
    rows so it disturbs no other probe; never edit a tracked file. A failing probe is the
    evidence; a passing one refutes the candidate, which you then drop.
 3. Report a candidate only at 80% confidence or more that it is real and matters; report one
-   below that with its confidence, for the Leads. Skip the do-not-flag list and the tracked
-   issues your task names.
-4. Stay within about 25 file reads and 10 probe runs on an Opus pack, 10 and 4 on a Sonnet
-   pack. A unit you did not reach is marked not-reached, never skipped silently.
+   below that with its confidence, for the Leads. Skip the do-not-flag list, and the tracked
+   issues and prior rulings your task names.
+4. There is no read cap: read every unit's text whole and any further file a trace needs. A
+   unit you did not reach is marked not-reached, never skipped silently.
 
 Return, per candidate: id, title, layer, file and line, trace (the oracle row, decision or
 invariant it breaks), class (a REFERENCE.md category), severity by the skill's rubric,

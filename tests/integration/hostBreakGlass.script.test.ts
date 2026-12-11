@@ -501,6 +501,32 @@ describe('host-break-glass.sh: the drill is judged by the alarm\'s own history',
     }
   });
 
+  it('reads history the CLI rendered in the operator\'s own time zone', () => {
+    // Defect caught: a drill that reports the alarm never fired, though it
+    // fired and cleared, because the AWS CLI renders each Timestamp in the
+    // machine's local zone and the parser accepted UTC alone. The shape is
+    // from a real run on a machine at UTC+13, captured 2026-12-11.
+    const r = drill({ history: [
+      { t: `${AFTER}:10:00.146000+13:00`, s: 'Alarm updated from ALARM to OK' },
+      { t: `${AFTER}:05:00.147000+13:00`, s: 'Alarm updated from OK to ALARM' },
+    ] });
+    expect(r.status, r.out).toBe(0);
+    expect(r.stderr).toMatch(/fired on this run's mint and returned to OK/);
+  });
+
+  it('orders transitions by the instant, not by the clock reading in each zone', () => {
+    // Defect caught: an offset stripped rather than applied. The ALARM, at
+    // 21:00 UTC the day before, reads 10:00 at UTC+13; the OK, at 05:30 UTC,
+    // reads 00:30 at UTC-5. By clock reading the OK comes first and the drill
+    // would wrongly report an alarm that never cleared.
+    const r = drill({ history: [
+      { t: `${AFTER}:30:00.000000-05:00`, s: 'Alarm updated from ALARM to OK' },
+      { t: '2099-01-01T10:00:00.000000+13:00', s: 'Alarm updated from OK to ALARM' },
+    ] });
+    expect(r.status, r.out).toBe(0);
+    expect(r.stderr).toMatch(/fired on this run's mint and returned to OK/);
+  });
+
   it('does not count an OK that came before the ALARM as clearing it', () => {
     // Defect caught: a dashboard alarm still raised, passed as cleared.
     const r = drill({ history: [

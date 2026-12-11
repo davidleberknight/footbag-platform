@@ -33,14 +33,14 @@
 #      rule is what makes every later edit recoverable: it carries every write
 #      to the cold copy and never a delete.
 #   4. States the change and takes a typed APPLY, read from the terminal.
-#   5. Production only: copies the objects the archive held before that rule
-#      existed into the cold copy, by running scripts/backfill-replication.sh as
-#      a child with --source archive-cold-copy. Live replication copies only
-#      objects written after the rule, so without this the cold copy would hold
-#      the edits but not the archive they edited. The child takes its own typed
-#      APPLY on production and proves its copy by sampling; the switch goes no
-#      further unless it succeeds. Re-running it is safe: a job with nothing
-#      left to copy is that script's expected outcome.
+#   5. Production only: copies any object the archive holds that the cold copy
+#      lacks, by running scripts/backfill-replication.sh as a child with
+#      --source archive-cold-copy. Live replication copies only objects written
+#      after the rule, so without this the cold copy could hold the edits but
+#      not the archive they edited. The child compares the two first and
+#      creates no job when nothing is missing; otherwise it takes its own typed
+#      APPLY on production. Either way it proves every object is in the cold
+#      copy, and the switch goes no further unless it does.
 #   6. Writes "bucket" and reads it back.
 #
 # Staging has no cold copy (no legacy-mirror-backup bucket and no rule to one),
@@ -200,7 +200,7 @@ fi
 echo ""
 echo "This makes the ${TARGET} archive bucket the archive's source of truth:"
 if [[ "$TARGET" == "production" ]]; then
-  echo "  first    copies every object ${ARCHIVE_BUCKET} already holds into"
+  echo "  first    copies any object ${ARCHIVE_BUCKET} holds that is missing from"
   echo "           ${COLD_BUCKET} by S3 Batch Replication (it asks its own APPLY)"
 else
   echo "  skipped  the cold-copy backfill: staging has no cold copy"
@@ -230,7 +230,7 @@ if [[ "$TARGET" == "production" ]]; then
   if ! bash "$BACKFILL" --target "$TARGET" --source archive-cold-copy; then
     cr_die "the backfill into ${COLD_BUCKET} did not prove its copy (its message is above). ${PARAM} still reads 'crawl'; re-run this script once it is resolved."
   fi
-  cr_proved "the objects the archive held before its cold-copy rule are in ${COLD_BUCKET} (the backfill's sample)"
+  cr_proved "every current object of ${ARCHIVE_BUCKET} is in ${COLD_BUCKET} (the backfill's comparison)"
 else
   echo "Skipping the cold-copy backfill: staging has no cold copy."
   cr_unproved "a cold copy of the staging archive: staging has none by design"

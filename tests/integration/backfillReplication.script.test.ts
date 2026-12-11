@@ -7,7 +7,9 @@
  * live rule uses and only when that rule names the expected destination and
  * the role trusts S3 Batch Operations; S3 generates the manifest, limited to
  * objects never replicated or failed, and writes it and the report under the
- * prefix the role may write; only the directly authenticated operator user in
+ * prefix the role may write, except for the legacy mirror cold copy, which is
+ * compared with the archive and given a manifest of exactly what it lacks, or
+ * no job when it lacks nothing, and is proved on every object; only the directly authenticated operator user in
  * this account creates a job; production takes a typed confirmation and is
  * refused with no terminal; an unfinished job is resumed rather than doubled;
  * the run is judged on the job's end state and on sampled keys being present in
@@ -23,6 +25,7 @@ import { writeFileSync, readFileSync, existsSync, chmodSync, rmSync } from 'node
 import { join } from 'node:path';
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
 import { createScratchDir } from '../fixtures/scratchDir';
+import { HAS_PTY_DRIVER, spawnAtTerminal } from '../fixtures/ptySession';
 
 const SCRIPT = join(process.cwd(), 'scripts/backfill-replication.sh');
 // The project's account id is fixed in the identity library, not configurable,
@@ -66,6 +69,8 @@ interface World {
   status: Record<string, string>;
   /** Keys present in the destination bucket. */
   present: string[];
+  /** Keys present in the destination once a job has been created, as the job's copying would leave it. */
+  presentAfterJob?: string[];
 }
 
 function healthy(): World {
@@ -90,7 +95,8 @@ function healthy(): World {
   };
 }
 
-function run(args: string[], w: World) {
+/** Runs the script; with `typed`, at a terminal, typing it when the script asks. */
+function run(args: string[], w: World, typed?: string) {
   const f = (name: string) => join(dir, name);
   writeFileSync(f('archive'), w.archiveOutput);
   writeFileSync(f('snap'), w.snapOutput ?? 'null');
@@ -114,6 +120,8 @@ function run(args: string[], w: World) {
   writeFileSync(f('keys.json'), JSON.stringify(w.keys));
   writeFileSync(f('status.tsv'), w.keys.map((k) => `${k}\t${w.status[k] ?? 'COMPLETED'}`).join('\n') + '\n');
   writeFileSync(f('present'), w.present.join('\n') + '\n');
+  rmSync(f('present-after'), { force: true });
+  if (w.presentAfterJob) writeFileSync(f('present-after'), w.presentAfterJob.join('\n') + '\n');
 
   const aws = f('aws');
   writeFileSync(aws, [
@@ -127,14 +135,26 @@ function run(args: string[], w: World) {
     '  "s3api get-bucket-replication") [[ -f "$F/replication.json" ]] || exit 254; cat "$F/replication.json" ;;',
     '  "iam get-role") jq . "$F/trust.json" ;;',
     '  "s3control list-jobs") cat "$F/jobs.json" ;;',
-    '  "s3control create-job") printf "%s\\n" "$@" > "$F/create-args"; echo job-new-0001 ;;',
+    '  "s3control create-job")',
+    '    printf "%s\\n" "$@" > "$F/create-args"',
+    '    [[ -f "$F/present-after" ]] && cp "$F/present-after" "$F/present"',
+    '    echo job-new-0001 ;;',
     '  "s3control describe-job")',
     '    if [[ "$query" == *FailureReasons* ]]; then cat "$F/reasons"; exit 0; fi',
     '    n=$(( $(cat "$F/polls" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$F/polls"',
     '    line="$(sed -n "${n}p" "$F/describe")"; [[ -n "$line" ]] || line="$(tail -n 1 "$F/describe")"',
     '    printf "%s\\n" "$line" ;;',
-    // Filtered by --prefix, as S3 does.
-    '  "s3api list-objects-v2") jq -c --arg p "$prefix" \'map(select(startswith($p)))\' "$F/keys.json" ;;',
+    // A source answers its keys, filtered by --prefix as S3 does; any other
+    // bucket answers the keys present in it.
+    '  "s3api list-objects-v2")',
+    '    if grep -qxF -- "$bucket" "$F/srcnames"; then jq -c --arg p "$prefix" \'map(select(startswith($p)))\' "$F/keys.json"; exit 0; fi',
+    '    jq -R . "$F/present" | jq -sc \'map(select(length > 0))\' ;;',
+    // The current version of each source key, in the shape the --query asks for.
+    '  "s3api list-object-versions")',
+    '    jq -c \'map({Key: ., VersionId: ("v-" + .), LastModified: "2026-12-01T00:00:00+00:00"})\' "$F/keys.json" ;;',
+    '  "s3api put-object")',
+    '    body=""; prev=""; for a in "$@"; do [[ "$prev" == --body ]] && body="$a"; prev="$a"; done',
+    '    cp "$body" "$F/manifest.csv"; printf "%s\\n" "$bucket/$key" > "$F/manifest-at"; echo \'"etag-0001"\' ;;',
     '  "s3api head-object")',
     `    if grep -qxF -- "$bucket" "$F/srcnames"; then awk -F'\\t' -v k="$key" '$1==k{print $2; found=1} END{exit !found}' "$F/status.tsv"; exit $?; fi`,
     '    grep -qxF -- "$key" "$F/present" && echo "{}" && exit 0',
@@ -161,16 +181,19 @@ function run(args: string[], w: World) {
   ].join('\n'));
   chmodSync(tf, 0o755);
 
-  const res = spawnSync('bash', [SCRIPT, ...args], {
-    encoding: 'utf8',
-    env: {
-      ...process.env,
-      BACKFILL_REPLICATION_AWS_BIN: aws,
-      BACKFILL_REPLICATION_TERRAFORM_BIN: tf,
-      BACKFILL_REPLICATION_POLL_SECONDS: '0',
-    },
-    ...SPAWN_GUARD,
-  });
+  const env = {
+    ...process.env,
+    BACKFILL_REPLICATION_AWS_BIN: aws,
+    BACKFILL_REPLICATION_TERRAFORM_BIN: tf,
+    BACKFILL_REPLICATION_POLL_SECONDS: '0',
+  };
+  if (typed !== undefined) {
+    // At a terminal, which shows stdout and stderr together.
+    const quoted = [SCRIPT, ...args].map((a) => `'${a.replace(/'/g, `'\\''`)}'`).join(' ');
+    const t = spawnAtTerminal(`bash ${quoted}`, { typed, env });
+    return { status: t.status ?? -1, stdout: t.stdout, stderr: t.stdout };
+  }
+  const res = spawnSync('bash', [SCRIPT, ...args], { encoding: 'utf8', env, ...SPAWN_GUARD });
   return { status: res.status ?? -1, stdout: res.stdout ?? '', stderr: res.stderr ?? '' };
 }
 
@@ -513,19 +536,73 @@ describe('backfilling the archive into the legacy mirror cold copy', () => {
     return w;
   }
 
-  // Defects caught: the cold-copy rule arrives after the archive is loaded, so
-  // every archive object already reports COMPLETED from the replica; a job
-  // taking only never-replicated or failed objects finds nothing, and the run
-  // reports nothing missing while the cold copy is empty. Or the run is refused
+  // Defects caught: every archive object already reports COMPLETED from the
+  // replica, so a job chosen by status either finds nothing while the cold
+  // copy is short, or re-copies the whole archive. Or the run is refused
   // because the cold copy's rule is not the first one the source lists.
-  it('targets the cold copy through its own rule and takes objects the replica already holds', () => {
-    const res = run(COLD_RUN.concat('--dry-run'), coldCopy());
+  it('targets the cold copy through its own rule and counts only what it lacks', () => {
+    const w = coldCopy();
+    w.present = w.keys.filter((k) => k !== 'index.html');
+    const res = run(COLD_RUN.concat('--dry-run'), w);
 
     expect(res.status, res.stderr).toBe(0);
     expect(res.stdout).toContain(`${SRC} -> ${COLD} (production)`);
-    expect(res.stdout).toContain('replication status is NONE, FAILED, COMPLETED');
-    expect(res.stdout).toContain(`s3://${LOGS}/batch-replication/`);
+    expect(res.stdout).toContain(`3 current object(s) in ${SRC}; 1 missing from ${COLD}`);
+    expect(res.stdout).toContain('copies   the 1 current object(s)');
     expect(calls()).not.toContain('create-job');
+    expect(calls()).not.toContain('put-object');
+  });
+
+  // Defect caught: a cold copy already complete, as the rule keeps it once
+  // filled, is copied again in full each time the archive switch runs the fill.
+  it('creates no job, and proves every object, when the cold copy lacks nothing', () => {
+    const res = run(COLD_RUN, coldCopy());
+
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).toContain('nothing to backfill: no job created');
+    expect(res.stdout).toContain(`all 3 current object(s) in ${SRC} are in ${COLD}`);
+    expect(calls()).not.toContain('create-job');
+    expect(calls()).not.toContain('put-object');
+  });
+
+  // Defects caught: a manifest naming the whole archive, or a key S3 cannot
+  // parse, or a version other than the current one; a job built from status
+  // rather than from the manifest; a manifest the job cannot find by its ETag.
+  it.skipIf(!HAS_PTY_DRIVER)('gives the job a manifest of exactly the missing objects, by current version', () => {
+    const w = coldCopy();
+    w.present = ['index.html'];
+    w.presentAfterJob = [...w.keys];
+    const res = run(COLD_RUN, w, 'APPLY\n');
+
+    expect(res.status, res.stdout).toBe(0);
+    const manifest = readFileSync(join(dir, 'manifest.csv'), 'utf8').trim().split('\n').sort();
+    expect(manifest).toEqual([
+      `${SRC},_gate%2Fdenied.html,v-_gate/denied.html`,
+      `${SRC},members%2Fa%20b.html,v-members/a b.html`,
+    ]);
+    const args = createArgs();
+    expect(args['--manifest-generator']).toBeUndefined();
+    const spec = JSON.parse(args['--manifest']) as {
+      Spec: { Format: string; Fields: string[] }; Location: { ObjectArn: string; ETag: string };
+    };
+    expect(spec.Spec).toEqual({ Format: 'S3BatchOperations_CSV_20180820', Fields: ['Bucket', 'Key', 'VersionId'] });
+    const at = readFileSync(join(dir, 'manifest-at'), 'utf8').trim();
+    expect(at.startsWith(`${LOGS}/batch-replication/manifests/`)).toBe(true);
+    expect(spec.Location).toEqual({ ObjectArn: `arn:aws:s3:::${at}`, ETag: 'etag-0001' });
+    expect(res.stdout).toContain(`all 3 current object(s) in ${SRC} are in ${COLD}`);
+  });
+
+  // Defect caught: a clean job judged as proof while an object it was given
+  // never reached the cold copy.
+  it.skipIf(!HAS_PTY_DRIVER)('fails, naming the key, when an object is still missing after the job', () => {
+    const w = coldCopy();
+    w.present = ['index.html'];
+    w.presentAfterJob = ['index.html', '_gate/denied.html'];
+    const res = run(COLD_RUN, w, 'APPLY\n');
+
+    expect(res.status).toBe(1);
+    expect(res.stdout).toContain(`missing from ${COLD}: members/a b.html`);
+    expect(res.stdout).toContain(`1 of 3 current object(s) in ${SRC} are not in ${COLD}`);
   });
 
   // Defect caught: an archive backfill into the replica re-copies every object
@@ -538,21 +615,21 @@ describe('backfilling the archive into the legacy mirror cold copy', () => {
     expect(res.stdout).toContain('replication status is NONE, FAILED\n');
   });
 
-  // Defect caught: the proof samples the replica, which holds every key, and
-  // passes a backfill that never reached the cold copy.
-  it('proves the copy by sampling the cold copy', () => {
+  // Defect caught: the proof reads the replica, which holds every key, or a
+  // sample that skips the missing one, and passes a cold copy still short.
+  it('proves a watched job against every object of the cold copy', () => {
     const w = coldCopy();
     w.present = w.keys.filter((k) => k !== 'index.html');
     const res = run(COLD_RUN.concat('--status', 'job-cold-0001'), w);
 
     expect(res.status).toBe(1);
-    expect(res.stderr).toContain(`index.html is missing from ${COLD}`);
+    expect(res.stderr).toContain(`missing from ${COLD}: index.html`);
 
     const ok = coldCopy();
     rmSync(join(dir, 'polls'), { force: true });
     const passed = run(COLD_RUN.concat('--status', 'job-cold-0001'), ok);
     expect(passed.status, passed.stderr).toBe(0);
-    expect(passed.stdout).toContain(`3 sampled key(s) from ${SRC} are in ${COLD}`);
+    expect(passed.stdout).toContain(`all 3 current object(s) in ${SRC} are in ${COLD}`);
   });
 
   // Defect caught: a job created while the archive has no rule to the cold

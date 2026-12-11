@@ -1,17 +1,16 @@
 /**
- * Extended doc sync inventory: the deterministic half of the whole-repository drift
- * audit. It must enumerate every documentation section and commented source file so
- * no unit goes unread, find the mechanical drift exactly (and only that), let a
- * rerun read only what changed, and group claims so every source's statements about
- * one thing are compared together.
+ * Extended doc sync inventory: the deterministic half of the drift audit. It must put
+ * every source about one service in one slice so a reader sees them together, rank the
+ * slices so what must be correct at go-live is read first, read again only what changed,
+ * and find the mechanical drift exactly (and only that).
  *
  * Each case drives the script against a throwaway repository it builds, with the
- * canonical document paths pointed at fixture files through the script's
- * environment seam.
+ * canonical document paths pointed at fixture files through the script's environment
+ * seam.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
@@ -27,6 +26,7 @@ const SEAM = {
   EXTENDED_DOC_SYNC_JOBS_DOC: 'jobs.md',
   EXTENDED_DOC_SYNC_DECISIONS_DOC: 'decisions.md',
   EXTENDED_DOC_SYNC_DATA_MODEL_DOC: 'model.md',
+  EXTENDED_DOC_SYNC_GOVERNANCE_DOC: 'governance.md',
   EXTENDED_DOC_SYNC_GLOSSARY_DOC: 'glossary.md',
   EXTENDED_DOC_SYNC_SCHEMA: 'schema.sql',
   EXTENDED_DOC_SYNC_CANONICAL: 'guide.md',
@@ -69,11 +69,31 @@ function run(args: string[]) {
   return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
 }
 
-function inventory(name: string, ledger?: string) {
+interface SliceOut { id: string; tier: string; writePath: boolean; stale: boolean; units: string[] }
+
+function inventory(name: string, extra: string[] = []) {
   const out = join(scratch, `${name}.json`);
-  const r = run(['--inventory', '--out', out, ...(ledger ? ['--ledger', ledger] : [])]);
+  const r = run(['--inventory', '--out', out, ...extra]);
   expect(r.status, r.stderr).toBe(0);
-  return JSON.parse(readFileSync(out, 'utf8'));
+  const inv = JSON.parse(readFileSync(out, 'utf8'));
+  return { ...inv, slice: (id: string): SliceOut => inv.slices.find((s: SliceOut) => s.id === id) };
+}
+
+// An approved scope covering every slice, for cases about something other than the scope.
+const ALL_SCOPE = { slices: ['service:', 'dir:', 'doc:', 'stories:'] };
+
+function recordRun(name: string, from: string, results: object): string {
+  const ledger = join(scratch, `${name}-ledger.json`);
+  try {
+    readFileSync(ledger);
+  } catch {
+    writeFileSync(ledger, JSON.stringify({ scope: ALL_SCOPE }));
+  }
+  const res = join(scratch, `${name}-results.json`);
+  writeFileSync(res, JSON.stringify(results));
+  const r = run(['--record', '--results', res, '--ledger', ledger, '--from', join(scratch, `${from}.json`)]);
+  expect(r.status, r.stderr).toBe(0);
+  return ledger;
 }
 
 beforeAll(() => {
@@ -85,10 +105,15 @@ beforeAll(() => {
   git('config', 'user.name', 'Fixture');
   git('config', 'commit.gpgsign', 'false');
 
-  write('stories.md', '# Stories\n\n### V_Browse_Things\n\nVisitors browse things.\n');
+  // A story a route serves, one marked for a later release, and one no route serves.
+  write('stories.md', [
+    '# Stories', '', '### V_Browse_Things', '', 'Visitors browse things.', '',
+    '### M_Trade_Things', '', '<< V2 SCOPE >> Members trade things.', '',
+    '### V_Read_Rules', '', 'Visitors read the rules.', '',
+  ].join('\n'));
   write('jobs.md', '# Jobs\n\n### SYS_Do_Thing\n\nDoes the thing.\n');
-  write('decisions.md', '# Decisions\n\n## 1.1 Things Are Rows\n\nRationale.\n');
-  write('model.md', '# Model\n\n### things\n\nThe `things` table.\n');
+  write('decisions.md', '# Decisions\n\n## 1.1 Things Are Rows\n\nThe `thingService` owns every thing.\n\n## 1.2 Plain Pages\n\nPages work without scripts.\n');
+  write('model.md', '# Model\n\n### 4.1 Things\n\nThe `things` table.\n');
   // Both entry forms the real glossary uses.
   write('glossary.md', '**Thing:** a row.\n**Gizmo**: a part.\n');
   write('schema.sql', 'CREATE TABLE things (\n  thing_name TEXT\n);\nCREATE TABLE orphans (\n  orphan_code TEXT\n);\n');
@@ -99,15 +124,56 @@ beforeAll(() => {
   write('costs-c.md', '# Costs C\n\n- Gizmo: $3.00\n');
   write('src/read.ts', "export const q = 'SELECT thing_name FROM things';\n");
   write('src/ops.ts', '// Recovery steps are in AWS_OPERATIONS.md.\nexport const ops = 1;\n');
+  write('src/config.ts', "// The one mode switch.\nexport const mode = process.env.FOOTBAG_THING_MODE;\n");
   write('notes.md', '# Notes\n\nRotation is in AWS_OPERATIONS.md (private GitHub repo).\n');
-  write('tests/orphan.test.ts', "// Reads orphan_code only to check the fixture.\nexport const t = 'orphan_code';\n");
-  write('src/services/thingService.ts', [
-    '/**',
-    ' * Owns things: creates and lists them.',
-    ' */',
-    'export function listThings() { return []; }',
-    '',
+  // Addresses and settings a document names, each beside one the code does have.
+  write('addresses.md', [
+    '# Addresses', '',
+    'Browse `/things/abc` or `GET /things`; the old `/things/archive/x` is gone.',
+    'Host paths such as `/etc/hosts` and `/dev/null` are not site addresses; `/things/<key>` is a placeholder.',
+    'Set `FOOTBAG_THING_MODE`, not `FOOTBAG_GONE_FLAG`.', '',
   ].join('\n'));
+  write('tests/orphan.test.ts', "// Reads orphan_code only to check the fixture.\nexport const t = 'orphan_code';\n");
+  write('tests/fixtures/crawl/routeStories.ts', "export const R = {\n  'GET /things': { stories: ['V_Browse_Things'] },\n};\n");
+
+  // What production runs: the server reaches the router, the controller, the service and
+  // its statement group. The second service nothing imports.
+  write('src/server.ts', "import './app';\n");
+  write('src/app.ts', [
+    '// Builds the application from its routers.',
+    "import { publicRouter } from './routes/publicRoutes';",
+    'export function buildThing() { return publicRouter; }', '',
+  ].join('\n'));
+  write('src/routes/publicRoutes.ts', [
+    "import { thingController } from '../controllers/thingController';",
+    'export const publicRouter = { get: (..._a: unknown[]) => undefined };',
+    "publicRouter.get('/things',      thingController.index);",
+    "publicRouter.get('/things/:key', thingController.byKey);", '',
+  ].join('\n'));
+  write('src/controllers/thingController.ts', [
+    '// Shows things to visitors.',
+    "import { thingService } from '../services/thingService';",
+    "export const thingController = { index: (res: { render: (v: string) => void }) => res.render('things/index'), byKey: () => thingService };", '',
+  ].join('\n'));
+  write('src/views/things/index.hbs', '{{!-- Lists every thing. --}}\n<ul></ul>\n');
+  write('src/services/thingService.ts', [
+    '/**', ' * Owns things: creates and lists them.', ' */',
+    "import { things } from '../db/db';",
+    'export const thingService = { list: () => things };', '',
+  ].join('\n'));
+  write('src/db/db.ts', [
+    '/** Opens the database and prepares every statement group. */',
+    'export const things = {',
+    '  // Adds a thing.',
+    "  insert: 'INSERT INTO things (thing_name) VALUES (?)',",
+    '};',
+    'export const orphans = {',
+    '  // Lists orphans.',
+    "  list: 'SELECT * FROM orphans',",
+    '};', '',
+  ].join('\n'));
+  write('src/services/ghostService.ts', '/**\n * Owns ghosts.\n */\nexport const ghostService = {};\n');
+
   // The private checkout lives outside this repository and is reached through a link
   // this repository ignores, as the real one is.
   const privy = join(scratch, 'private');
@@ -118,7 +184,8 @@ beforeAll(() => {
   };
   pgit('init', '-q');
   // The operations document the audit reads, naming itself bare as the real one does.
-  // Its section locators in the forms a private document may not use, beside their titled forms.
+  // Its section locators in the forms a private document may not use, beside their titled
+  // forms, and the script commands a runbook gives.
   writeFileSync(join(privy, 'AWS_OPERATIONS.md'), [
     '# Operations',
     '',
@@ -127,6 +194,13 @@ beforeAll(() => {
     'Journal logs (§6.6 Reading the journal).',
     'Apply the §4.7 update first.',
     'Recover the host using §4.8 first.',
+    'Deploy with `scripts/deploy.sh --target staging --verbose --bogus`.',
+    '',
+    '```',
+    'bash scripts/as-wrapper.sh --account me \\',
+    '  ./other.sh --anything',
+    'bash scripts/nope.sh --target staging',
+    '```',
     '',
   ].join('\n'));
   writeFileSync(join(privy, 'WALK.md'), '# Walk position\n');
@@ -150,7 +224,6 @@ beforeAll(() => {
     'Apply the §4.8 `restart` step first.',
     '',
   ].join('\n'));
-  write('src/app.ts', '// Builds a thing from its row.\nexport function buildThing() { return 1; }\n');
   write('src/plain.ts', 'export const plain = 2;\n');
   write('src/long.ts', [
     '/**',
@@ -167,53 +240,215 @@ beforeAll(() => {
   ].join('\n'));
   write('scripts/ok.sh', 'exit 0\n');
   write('scripts/bad.sh', 'echo "catalogue drift: things.removed"\nexit 1\n');
+  // A flag the script parses itself, one a helper it names parses, and a wrapper.
+  write('scripts/deploy.sh', 'source "$DIR/lib/flags.sh"\ncase "$1" in --target) ;; esac\n');
+  write('scripts/lib/flags.sh', 'case "$1" in --verbose) ;; esac\n');
+  write('scripts/as-wrapper.sh', 'case "$1" in --account) ;; esac\n');
   git('add', '-A');
   git('commit', '-q', '-m', 'fixture');
 });
 
 afterAll(() => removeScratch(scratch));
 
-describe('extended-doc-sync-inventory: enumeration', () => {
-  it('makes every heading section and every commented file a unit, each in exactly one extraction batch', () => {
-    // A section or commented file left out of the enumeration is never read, and the
-    // audit would report the repository consistent without having looked.
-    const inv = inventory('enumerate');
-    const guideHeadings = inv.units.docs.filter((u: { file: string }) => u.file === 'guide.md').map((u: { heading: string }) => u.heading);
-    // The document opens with its heading, so there is no preamble section to read.
-    expect(guideHeadings).toEqual(['Guide', 'Second']);
-    const commentFiles = inv.units.comments.map((u: { file: string }) => u.file);
-    expect(commentFiles).toContain('src/app.ts');
-    expect(commentFiles).not.toContain('src/plain.ts');
-    const all = [...inv.units.docs, ...inv.units.comments].map((u: { id: string }) => u.id).sort();
-    const batched = [...inv.extract.docBatches.flat(), ...inv.extract.commentBatches.flat()]
-      .map((u: { id: string }) => u.id).sort();
-    expect(batched).toEqual(all);
-    // Each batched unit carries its range, because the workflow cannot read this inventory.
-    const second = inv.extract.docBatches.flat().find((u: { id: string }) => u.id === 'doc:guide.md#9');
-    expect(second).toMatchObject({ file: 'guide.md', start: 9, end: 12 });
-    // Extraction agents read the names from a small file beside the inventory, never
-    // the inventory itself, which carries every unit and hash in the repository.
-    const vocab = JSON.parse(readFileSync(join(scratch, 'enumerate.vocab.json'), 'utf8'));
-    expect(vocab.tables).toEqual(['things', 'orphans']);
-    expect(vocab.stories).toEqual(['V_Browse_Things']);
-    expect(vocab.units).toBeUndefined();
+describe('extended-doc-sync-inventory: slices', () => {
+  it('puts a service with its controller, template, statement group, story, data-model and decision sections in one slice', () => {
+    // A reader handed a service without the story it serves or the table section it
+    // writes cannot see the two disagree, which is the drift the audit exists to find.
+    const inv = inventory('slices');
+    const thing = inv.slice('service:thingService');
+    expect(thing.units).toEqual(expect.arrayContaining([
+      'comments:src/services/thingService.ts', 'comments:src/controllers/thingController.ts',
+      'comments:src/views/things/index.hbs', 'comments:src/db/db.ts#2',
+      'doc:stories.md#3', 'doc:model.md#3', 'doc:decisions.md#3',
+    ]));
+    // The statement group it does not import, and the decision that does not name it, stay out.
+    expect(thing.units).not.toContain('comments:src/db/db.ts#6');
+    expect(thing.units).not.toContain('doc:decisions.md#7');
+    // Its statement group inserts, so it is read among the write paths first.
+    expect(thing.writePath).toBe(true);
+    // Every unit is read once: no unit sits in two slices.
+    const all = inv.slices.flatMap((s: SliceOut) => s.units);
+    expect(new Set(all).size).toBe(all.length);
   });
 
-  it('writes each batch as one numbered text: doc sections whole, and only comments with the code line each describes', () => {
-    // An extraction agent that opens whole source files reads every line of code to
-    // find a few comments, which multiplied the audit's cost; one missing a comment
-    // or a section line would leave a claim unread.
-    const inv = inventory('texts');
-    const dir = join(scratch, 'texts.batches');
-    const docText = inv.extract.docBatches.map((_: unknown, i: number) => readFileSync(join(dir, `doc-${i}.txt`), 'utf8')).join('\n');
-    expect(docText).toContain('=== doc:guide.md#9 ===\n9: ## Second\n10: \n11: Handled per §4 for now.');
-    const commentText = inv.extract.commentBatches
-      .map((_: unknown, i: number) => readFileSync(join(dir, `comments-${i}.txt`), 'utf8')).join('\n');
-    expect(commentText).toContain(
+  it('writes a selected slice as one numbered text: doc sections whole, and only comments with the code line each describes', () => {
+    // A reader that opens whole source files reads every line of code to find a few
+    // comments; one missing a comment or a section line leaves a claim unread.
+    const inv = inventory('texts', ['--slice', 'service:thingService,dir:src']);
+    const text = (id: string): string => readFileSync(inv.read.find((r: { id: string }) => r.id === id).textPath, 'utf8');
+    expect(text('service:thingService')).toContain('=== doc:stories.md#3 ===\n3: ### V_Browse_Things\n4: \n5: Visitors browse things.');
+    expect(text('service:thingService')).toContain('=== comments:src/db/db.ts#2 ===\n3:   // Adds a thing.\n4:   insert:');
+    expect(text('service:thingService')).not.toContain('Lists orphans');
+    expect(text('dir:src')).toContain(
       '=== comments:src/long.ts ===\n1: /**\n2:  * Counts things.\n3:  */\n5: export function countThings() {\n' +
       '...\n8:   // Every thing counts once.\n9:   return unseenBody + alsoUnseen;',
     );
-    expect(commentText).not.toContain('const unseenBody');
+    expect(text('dir:src')).not.toContain('const unseenBody');
+  });
+
+  it('ranks a service production reaches and the design documents for go-live, and a service nothing reaches and a later-release story after it', () => {
+    // A go-live pass that read an unreachable service or a deferred story first would
+    // spend its budget on what launch does not depend on; one that ranked the live
+    // service late would leave launch-critical drift unread.
+    const inv = inventory('tiers');
+    expect(inv.slice('service:thingService').tier).toBe('A');
+    expect(inv.slice('service:ghostService').tier).toBe('B');
+    expect(inv.slice('stories:deferred').tier).toBe('B');
+    expect(inv.slice('stories:deferred').units).toEqual(['doc:stories.md#7']);
+    // A design section no service claims is still read before launch; another document is not.
+    expect(inv.slice('doc:stories.md').tier).toBe('A');
+    expect(inv.slice('doc:stories.md').units).toContain('doc:stories.md#11');
+    expect(inv.slice('doc:notes.md').tier).toBe('B');
+    // Tier A is read first, write paths at its head.
+    const order = inv.slices.map((s: SliceOut) => s.id);
+    expect(order[0]).toBe('service:thingService');
+    expect(order.indexOf('service:ghostService')).toBeGreaterThan(order.indexOf('doc:stories.md'));
+  });
+
+  it('gives a new service its own slice with nothing to maintain', () => {
+    // A grouping kept by hand goes stale with every new service, and the new one is never read.
+    write('src/services/newService.ts', '/**\n * Owns new things.\n */\nexport const newService = {};\n');
+    try {
+      const inv = inventory('new-service');
+      expect(inv.slice('service:newService').units).toEqual(['comments:src/services/newService.ts']);
+    } finally {
+      rmSync(join(repo, 'src/services/newService.ts'));
+    }
+  });
+});
+
+describe('extended-doc-sync-inventory: reading only what changed', () => {
+  it('reads tier A until it is recorded, then tier B, and reopens only the slice whose source changed', () => {
+    // Without this a rerun pays for the whole repository again; a change that did not
+    // reopen its slice would leave the drift it caused unread.
+    const first = inventory('first');
+    expect(first.tier).toBe('A');
+    expect(first.read.every((r: { tier: string }) => r.tier === 'A')).toBe(true);
+    const ledger = recordRun('first', 'first', { findings: [], rulings: [{ id: 'r1' }] });
+
+    const next = inventory('after-a', ['--ledger', ledger]);
+    expect(next.tier).toBe('B');
+    expect(next.read.map((r: { id: string }) => r.id)).toContain('service:ghostService');
+    expect(next.priorRulings).toEqual([{ id: 'r1' }]);
+
+    const before = readFileSync(join(repo, 'src/services/thingService.ts'), 'utf8');
+    try {
+      write('src/services/thingService.ts', before.replace('creates and lists', 'creates, lists and retires'));
+      const changed = inventory('changed', ['--ledger', ledger]);
+      expect(changed.tier).toBe('A');
+      expect(changed.read.map((r: { id: string }) => r.id)).toEqual(['service:thingService']);
+    } finally {
+      write('src/services/thingService.ts', before);
+    }
+  });
+
+  it('records only the slices a limited run read, so the rest are read next time', () => {
+    // A run that read one slice and recorded every slice would mark the unread ones
+    // checked, and their drift would never be looked at.
+    const one = inventory('limited', ['--limit', '1']);
+    expect(one.read.map((r: { id: string }) => r.id)).toEqual(['service:thingService']);
+    const ledger = recordRun('limited', 'limited', { findings: [], rulings: [] });
+    const after = inventory('after-limited', ['--ledger', ledger]);
+    expect(after.slice('service:thingService').stale).toBe(false);
+    expect(after.slice('doc:stories.md').stale).toBe(true);
+    expect(after.read.map((r: { id: string }) => r.id)).toContain('doc:stories.md');
+  });
+
+  it('keeps open findings until a ruling carries them, and reports the position from the ledger', () => {
+    // A finding dropped before it is ruled is never asked; one kept after its ruling is
+    // asked twice; a position kept by hand drifts from what the ledger holds.
+    inventory('status-run', ['--limit', '1']);
+    const ledger = recordRun('status', 'status-run', {
+      findings: [{ id: 'f1', severity: 'S1' }, { id: 'f2', severity: 'S2' }], rulings: [],
+    });
+    let saved = JSON.parse(readFileSync(ledger, 'utf8'));
+    expect(saved.findings.map((f: { id: string }) => f.id)).toEqual(['f1', 'f2']);
+
+    const st = run(['--status', '--ledger', ledger]);
+    expect(st.status, st.stderr).toBe(0);
+    expect(st.stdout).toMatch(/tier A: 1\/\d+ slices recorded/);
+    // The next slices are the stale ones of tier A in reading order, the recorded one gone.
+    expect(st.stdout).toContain('next: dir:src (');
+    expect(st.stdout).not.toContain('next: service:thingService');
+    expect(st.stdout).toContain('open findings: S1: 1');
+
+    inventory('status-run-2', ['--ledger', ledger, '--limit', '1']);
+    const res = join(scratch, 'status-2-results.json');
+    writeFileSync(res, JSON.stringify({ findings: [], rulings: [{ id: 'f1', ruling: 'not drift' }] }));
+    const r = run(['--record', '--results', res, '--ledger', ledger, '--from', join(scratch, 'status-run-2.json')]);
+    expect(r.status, r.stderr).toBe(0);
+    saved = JSON.parse(readFileSync(ledger, 'utf8'));
+    expect(saved.findings.map((f: { id: string }) => f.id)).toEqual(['f2']);
+    expect(Object.keys(saved.slices)).toHaveLength(2);
+  });
+});
+
+describe('extended-doc-sync-inventory: the approved scope', () => {
+  function scopedLedger(name: string, extra: object): string {
+    const p = join(scratch, `${name}-ledger.json`);
+    writeFileSync(p, JSON.stringify({ rulings: [], findings: [], ...extra }));
+    return p;
+  }
+
+  it('reads only inside the approved scope, in its order, at most its count a run, and reports only its files\' findings', () => {
+    // A session told "extended doc sync" with no scope would read whatever the tool ranks
+    // first, which is not what the maintainer approved; a run past the count spends what was
+    // never agreed; a finding outside the scope would be asked though no one approved it.
+    const ledger = scopedLedger('scoped', { scope: { slices: ['doc:guide.md', 'doc:addresses.md'], perRun: 1 } });
+    const first = inventory('scoped-1', ['--ledger', ledger]);
+    expect(first.read.map((r: { id: string }) => r.id)).toEqual(['doc:guide.md']);
+    const files = new Set(first.mechanical.map((f: { file: string }) => f.file));
+    expect([...files].sort()).toEqual(['addresses.md', 'guide.md']);
+    // The same findings exist outside the scope, and a run with no ledger still reports them.
+    expect(inventory('unscoped').mechanical.some((f: { file: string }) => f.file === 'src/ops.ts')).toBe(true);
+    expect(files.has('src/ops.ts')).toBe(false);
+
+    recordRun('scoped', 'scoped-1', { findings: [], rulings: [] });
+    const second = inventory('scoped-2', ['--ledger', ledger]);
+    expect(second.read.map((r: { id: string }) => r.id)).toEqual(['doc:addresses.md']);
+    // The record kept the maintainer's scope.
+    expect(JSON.parse(readFileSync(ledger, 'utf8')).scope.perRun).toBe(1);
+  });
+
+  it('refuses a ledger with no scope, a slice outside it, and a run asking for more than its count', () => {
+    // Each would let a session read what the maintainer never approved.
+    const out = join(scratch, 'scope-refusals.json');
+    const none = scopedLedger('no-scope', {});
+    const scoped = scopedLedger('scope-guards', { scope: { slices: ['doc:guide.md', 'doc:addresses.md'], perRun: 1 } });
+    const cases: Array<[string[], string]> = [
+      [['--ledger', none], 'the ledger records no approved scope'],
+      [['--ledger', scoped, '--slice', 'service:thingService'], 'slices outside the approved scope: service:thingService'],
+      [['--ledger', scoped, '--limit', '2'], 'the approved scope allows 1 slice(s) a run'],
+      [['--ledger', scoped, '--slice', 'doc:guide.md,doc:addresses.md'], 'the approved scope allows 1 slice(s) a run'],
+    ];
+    for (const [args, message] of cases) {
+      const r = run(['--inventory', '--out', out, ...args]);
+      expect(r.status, args.join(' ')).toBe(2);
+      expect(r.stderr, args.join(' ')).toContain(message);
+    }
+    // A named slice inside the scope, within the count, goes through.
+    expect(inventory('scope-ok', ['--ledger', scoped, '--slice', 'doc:addresses.md']).read.map((r: { id: string }) => r.id))
+      .toEqual(['doc:addresses.md']);
+  });
+
+  it('keeps parked findings out of the open list and reports the scope\'s position', () => {
+    // A parked finding asked anyway pulls the session outside the scope; one lost on record
+    // is never asked once the scope covers it.
+    const ledger = scopedLedger('parked', {
+      scope: { slices: ['doc:guide.md'], perRun: 1, ruling: 'runbooks first' },
+      parked: [{ id: 'p1', severity: 'S1' }],
+    });
+    inventory('parked-run', ['--ledger', ledger]);
+    recordRun('parked', 'parked-run', { findings: [{ id: 'f1', severity: 'S2' }], rulings: [] });
+    const saved = JSON.parse(readFileSync(ledger, 'utf8'));
+    expect(saved.parked.map((f: { id: string }) => f.id)).toEqual(['p1']);
+    expect(saved.findings.map((f: { id: string }) => f.id)).toEqual(['f1']);
+    const st = run(['--status', '--ledger', ledger]);
+    expect(st.status, st.stderr).toBe(0);
+    expect(st.stdout).toContain('approved scope: 1/1 slices recorded, 1 slice(s) a run; runbooks first');
+    expect(st.stdout).toContain('parked findings, outside the scope and not asked: 1');
+    expect(st.stdout).toContain('open findings: S2: 1');
+    expect(st.stdout).not.toContain('open findings: S1');
   });
 });
 
@@ -240,12 +475,26 @@ describe('extended-doc-sync-inventory: mechanical checks', () => {
     expect(has('table things is never named')).toBe(false);
   });
 
+  it('flags a site address no route serves, and leaves a served one, a placeholder and a host path alone', () => {
+    // A story or runbook sending a reader to an address that moved lands them on the
+    // not-found page; a file path read as an address would bury the real ones.
+    const inv = inventory('routes');
+    const hits = inv.mechanical.filter((f: { check: string }) => f.check === 'unknown-route').map((f: { detail: string }) => f.detail);
+    expect(hits).toEqual(['/things/archive/x matches no served route']);
+  });
+
+  it('flags a setting a document names that no code or configuration has, and leaves one the code reads', () => {
+    // An operator who sets a renamed variable changes nothing and believes the change made.
+    const inv = inventory('identifiers');
+    const hits = inv.mechanical.filter((f: { check: string }) => f.check === 'unknown-identifier').map((f: { detail: string }) => f.detail);
+    expect(hits).toEqual(['FOOTBAG_GONE_FLAG appears in no code or configuration file']);
+  });
+
   it('flags a quantity restated with two values, and only the values that belong to it', () => {
     // A price or retention period copied into several documents drifts when one copy is
     // updated, and a reader of the stale copy plans with the wrong number; a range, or an
     // amount in another clause, attributed to the term would raise a mismatch that is not one.
     const inv = inventory('quantities');
-    expect(inv.vocabulary.glossary).toEqual(['Thing', 'Gizmo']);
     const q = inv.mechanical.filter((f: { check: string }) => f.check === 'quantity-mismatch');
     expect(q.map((f: { detail: string }) => f.detail)).toEqual([
       'Thing (money) is stated as 5 at costs-a.md:3; 7 at costs-b.md:3',
@@ -282,52 +531,18 @@ describe('extended-doc-sync-inventory: mechanical checks', () => {
   });
 });
 
-describe('extended-doc-sync-inventory: incremental reruns', () => {
-  it('extracts nothing on an unchanged tree and reopens a changed code file and the entities it names', () => {
-    // Without this a rerun pays for the whole repository again; worse, a changed code
-    // file whose documents did not change would never have those documents rechecked.
-    inventory('first');
-    const results = join(scratch, 'results.json');
-    const ledger = join(scratch, 'ledger.json');
-    // The run's results carry only findings and rulings; the hashes come from its inventory.
-    writeFileSync(results, JSON.stringify({ findings: [], rulings: [{ id: 'r1' }] }));
-    expect(run(['--record', '--results', results, '--ledger', ledger, '--from', join(scratch, 'first.json')]).status).toBe(0);
-
-    const unchanged = inventory('unchanged', ledger);
-    expect(unchanged.extract.docBatches.flat()).toEqual([]);
-    expect(unchanged.extract.commentBatches.flat()).toEqual([]);
-    expect(unchanged.incremental.priorRulings).toEqual([{ id: 'r1' }]);
-
-    const before = readFileSync(join(repo, 'src/app.ts'), 'utf8');
-    try {
-      write('src/app.ts', '// Builds a thing from its row and its tags.\nexport function buildThing() { return 2; }\n');
-      const changed = inventory('changed', ledger);
-      expect(changed.extract.commentBatches.flat().map((u: { id: string }) => u.id)).toEqual(['comments:src/app.ts']);
-      expect(changed.extract.docBatches.flat()).toEqual([]);
-      expect(changed.incremental.reopenEntities).toContain('export:buildThing');
-    } finally {
-      // Other cases read this file; leave it as the fixture built it.
-      write('src/app.ts', before);
-    }
-  });
-});
-
 describe('extended-doc-sync-inventory: private documents', () => {
-  it('makes the private checkout\'s operations documents units only when asked, nothing else there, and refuses a link that is not a checkout', () => {
-    // An operations document in the private checkout describes this code and drifts from
-    // it; left out, it is never compared. Its plans, working files and archive record work,
-    // not the system, and would bury the real findings; a missing link reported as
-    // consistent would hide that nothing was read.
+  it('reads the private go-live documents only when asked, before launch, nothing else there, and refuses a link that is not a checkout', () => {
+    // An operations document describes this code and drifts from it; left out, it is never
+    // compared. Its plans, working files and archive record work, not the system, and would
+    // bury the real findings; a missing link reported as consistent would hide that
+    // nothing was read.
     const without = inventory('no-private');
-    expect(without.units.docs.some((u: { file: string }) => u.file.startsWith('privy/'))).toBe(false);
-    const out = join(scratch, 'with-private.json');
-    const r = run(['--inventory', '--out', out, '--private-root', 'privy']);
-    expect(r.status, r.stderr).toBe(0);
-    const inv = JSON.parse(readFileSync(out, 'utf8'));
-    const files = [...new Set(inv.units.docs.map((u: { file: string }) => u.file))]
-      .filter((f) => (f as string).startsWith('privy/'));
-    expect(files).toEqual(['privy/AWS_OPERATIONS.md']);
-    expect(inv.files['privy/AWS_OPERATIONS.md']).toMatch(/^[0-9a-f]{64}$/);
+    expect(without.slices.some((s: SliceOut) => s.id.includes('privy/'))).toBe(false);
+    const inv = inventory('with-private', ['--private-root', 'privy']);
+    const priv = inv.slices.filter((s: SliceOut) => s.id.includes('privy/'));
+    expect(priv.map((s: SliceOut) => s.id)).toEqual(['doc:privy/AWS_OPERATIONS.md']);
+    expect(priv[0].tier).toBe('A');
     // Its quantities are compared with the public documents', and the file itself, which
     // is the private document, is not asked to call itself private.
     const q = inv.mechanical.find((f: { check: string }) => f.check === 'quantity-mismatch');
@@ -348,339 +563,409 @@ describe('extended-doc-sync-inventory: private documents', () => {
     expect(refused.status).toBe(2);
     expect(refused.stderr).toContain('--private-root nope is not a git checkout');
   });
-});
 
-describe('extended-doc-sync-inventory: recording part of a run', () => {
-  it('marks only the files of the units a run read, so the rest are read next time', () => {
-    // A walk that read one part of the repository and recorded every file would mark the
-    // unread part checked, and its drift would never be looked at.
-    inventory('partial');
-    const results = join(scratch, 'partial-results.json');
-    const units = join(scratch, 'partial-units.json');
-    const ledger = join(scratch, 'partial-ledger.json');
-    writeFileSync(results, JSON.stringify({ findings: [], rulings: [] }));
-    writeFileSync(units, JSON.stringify(['comments:src/app.ts']));
-    const r = run(['--record', '--results', results, '--ledger', ledger, '--from', join(scratch, 'partial.json'), '--units', units]);
-    expect(r.status, r.stderr).toBe(0);
-    expect(Object.keys(JSON.parse(readFileSync(ledger, 'utf8')).files)).toEqual(['src/app.ts']);
-    const next = inventory('after-partial', ledger);
-    const ids = [...next.extract.docBatches.flat(), ...next.extract.commentBatches.flat()].map((u: { id: string }) => u.id);
-    expect(ids).not.toContain('comments:src/app.ts');
-    expect(ids).toContain('comments:src/long.ts');
-  });
-
-  it('records a partly read document by section, so its unread sections and any edited one are read next time', () => {
-    // Marking a whole document checked after one section was read would leave every other
-    // section's drift unread for good; keying the record to line numbers would lose it the
-    // moment an earlier edit shifted them.
-    const from = join(scratch, 'sections.json');
-    const first = run(['--inventory', '--out', from]);
-    expect(first.status, first.stderr).toBe(0);
-    const docIds = (file: string): string[] =>
-      JSON.parse(readFileSync(from, 'utf8')).units.docs.filter((u: { file: string }) => u.file === file).map((u: { id: string }) => u.id);
-    const [guideFirst, guideSecond] = docIds('guide.md');
-    expect(guideSecond, 'the fixture guide has two sections').toBeDefined();
-    const results = join(scratch, 'sections-results.json');
-    const units = join(scratch, 'sections-units.json');
-    const ledger = join(scratch, 'sections-ledger.json');
-    writeFileSync(results, JSON.stringify({ findings: [], rulings: [] }));
-    // One section of the guide, and every section of the stories document.
-    writeFileSync(units, JSON.stringify([guideFirst, ...docIds('stories.md')]));
-    const rec = run(['--record', '--results', results, '--ledger', ledger, '--from', from, '--units', units]);
-    expect(rec.status, rec.stderr).toBe(0);
-    expect(Object.keys(JSON.parse(readFileSync(ledger, 'utf8')).files).sort()).toEqual(['stories.md']);
-
-    const extracted = (name: string): string[] => {
-      const inv = inventory(name, ledger);
-      return inv.extract.docBatches.flat().map((u: { id: string }) => u.id);
-    };
-    const after = extracted('after-sections');
-    expect(after).toContain(guideSecond);
-    expect(after).not.toContain(guideFirst);
-    expect(after.filter((id) => id.startsWith('doc:stories.md'))).toEqual([]);
-
-    const before = readFileSync(join(repo, 'guide.md'), 'utf8');
-    try {
-      // An edit to the unread section leaves the recorded one recorded.
-      write('guide.md', `${before}More on the second section.\n`);
-      expect(extracted('second-edited')).not.toContain(guideFirst);
-      // An edit inside the recorded section reopens it.
-      write('guide.md', before.replace('Last updated: today.', 'Last updated: yesterday.'));
-      expect(extracted('first-edited')).toContain(guideFirst);
-    } finally {
-      // Other cases read this file; leave it as the fixture built it.
-      write('guide.md', before);
-    }
-  });
-
-  it('extracts only the named units, with batch texts numbered for that subset, and refuses an unknown one', () => {
-    // A domain walk handed whole batches pays for every unrelated unit packed beside its
-    // own, and a subset of batches handed to the workflow would be read under the wrong
-    // batch numbers.
-    const all = inventory('named-all');
-    const docId = all.units.docs.find((u: { file: string }) => u.file === 'guide.md').id;
-    const units = join(scratch, 'named-units.json');
-    writeFileSync(units, JSON.stringify([docId, 'comments:src/app.ts']));
-    const out = join(scratch, 'named.json');
-    const r = run(['--inventory', '--out', out, '--units', units]);
-    expect(r.status, r.stderr).toBe(0);
-    const inv = JSON.parse(readFileSync(out, 'utf8'));
-    expect(inv.extract.docBatches.flat().map((u: { id: string }) => u.id)).toEqual([docId]);
-    expect(inv.extract.commentBatches.flat().map((u: { id: string }) => u.id)).toEqual(['comments:src/app.ts']);
-    expect(readFileSync(join(scratch, 'named.batches', 'doc-0.txt'), 'utf8')).toContain('# Guide');
-    // The full unit list still describes the whole repository, so a later record can resolve any id.
-    expect(inv.units.docs.length).toBe(all.units.docs.length);
-
-    const ghost = join(scratch, 'named-ghost.json');
-    writeFileSync(ghost, JSON.stringify(['comments:src/ghost.ts']));
-    const bad = run(['--inventory', '--out', join(scratch, 'named-bad.json'), '--units', ghost]);
-    expect(bad.status).toBe(2);
-    expect(bad.stderr).toContain('units not in the inventory: comments:src/ghost.ts');
-  });
-
-  it('refuses a unit the inventory does not hold, and unit ids without the inventory', () => {
-    // A mistyped id would record nothing for it while the run believed it was recorded.
-    inventory('partial-refusals');
-    const results = join(scratch, 'refusal-results.json');
-    const units = join(scratch, 'bad-units.json');
-    writeFileSync(results, JSON.stringify({ findings: [], rulings: [] }));
-    writeFileSync(units, JSON.stringify(['comments:src/ghost.ts']));
-    const ghost = run(['--record', '--results', results, '--ledger', join(scratch, 'g.json'), '--from', join(scratch, 'partial-refusals.json'), '--units', units]);
-    expect(ghost.status).toBe(2);
-    expect(ghost.stderr).toContain('units not in the inventory: comments:src/ghost.ts');
-    const bare = run(['--record', '--results', results, '--ledger', join(scratch, 'g.json'), '--units', units]);
-    expect(bare.status).toBe(2);
-    expect(bare.stderr).toContain('--units needs --from');
-  });
-});
-
-describe('extended-doc-sync-inventory: the domain map', () => {
-  // Two domains: one placing a guide section and a source file, and one placing a directory,
-  // the same guide section again, and a document that does not exist.
-  const DOMAINS = [
-    { id: 'guides', title: 'Guides', scope: [{ doc: 'guide.md', sections: ['Second'] }, { dir: 'src/', files: ['app.ts'] }] },
-    { id: 'code', title: 'Code', scope: [{ dir: 'src/services/' }, { doc: 'guide.md', sections: ['Second'] }, { doc: 'gone.md', whole: true }] },
-  ];
-
-  function mapLedger(name: string, extra: object = {}): string {
-    const p = join(scratch, `${name}-ledger.json`);
-    writeFileSync(p, JSON.stringify({ files: {}, sections: {}, findings: [], rulings: [], domains: DOMAINS, askOrder: ['guides', 'code'], ...extra }));
-    return p;
-  }
-
-  it('extracts only one domain\'s units and reports units the map misplaces, beside the ones it places', () => {
-    // A domain walk handed every unit pays for the whole repository; a unit no domain
-    // names is never walked, one two domains name is asked twice, and an entry naming a
-    // renamed section silently drops it.
-    const ledger = mapLedger('domain-run');
-    const out = join(scratch, 'domain-run.json');
-    const r = run(['--inventory', '--out', out, '--ledger', ledger, '--domain', 'guides']);
-    expect(r.status, r.stderr).toBe(0);
-    const inv = JSON.parse(readFileSync(out, 'utf8'));
-    const second = inv.units.docs.find((u: { file: string; heading: string }) => u.file === 'guide.md' && u.heading === 'Second').id;
-    expect(inv.extract.docBatches.flat().map((u: { id: string }) => u.id)).toEqual([second]);
-    expect(inv.extract.commentBatches.flat().map((u: { id: string }) => u.id)).toEqual(['comments:src/app.ts']);
-
-    const map = (check: string): string[] => inv.mechanical.filter((f: { check: string }) => f.check === check)
-      .map((f: { detail: string }) => f.detail);
-    expect(map('domain-overlap')).toEqual([`${second} is in domains guides and code`]);
-    expect(map('domain-stale-scope')).toEqual(['domain code names gone.md (whole document), which holds no unit']);
-    const unclaimed = map('domain-unclaimed');
-    expect(unclaimed.some((d) => d.startsWith('comments:src/long.ts '))).toBe(true);
-    expect(unclaimed.some((d) => d.startsWith('comments:src/services/thingService.ts '))).toBe(false);
-    expect(unclaimed.some((d) => d.startsWith('comments:src/app.ts '))).toBe(false);
-  });
-
-  it('records one domain, keeps the map and the notes not yet ruled, and reports the walk position from it', () => {
-    // A record that dropped the map would lose the walk's partition on its first run; a
-    // carried note never cleared would be asked again after its ruling; a position kept by
-    // hand drifts from what the ledger actually holds.
-    const ledger = mapLedger('domain-record', {
-      carried: [
-        { id: 'note-ruled', domain: 'guides', note: 'settled this run' },
-        { id: 'note-open', domain: 'code', note: 'the code domain has a carried question' },
-      ],
-    });
-    const from = join(scratch, 'domain-record.json');
-    expect(run(['--inventory', '--out', from, '--ledger', ledger]).status).toBe(0);
-    const results = join(scratch, 'domain-record-results.json');
-    writeFileSync(results, JSON.stringify({
-      findings: [{ check: 'bare-locator', file: 'guide.md', line: 11, detail: '"per §4" has no title beside it' }],
-      rulings: [{ id: 'note-ruled', ruling: 'not drift' }],
-    }));
-    const rec = run(['--record', '--results', results, '--ledger', ledger, '--from', from, '--domain', 'guides']);
-    expect(rec.status, rec.stderr).toBe(0);
-    const after = JSON.parse(readFileSync(ledger, 'utf8'));
-    expect(after.domains).toEqual(DOMAINS);
-    expect(after.askOrder).toEqual(['guides', 'code']);
-    expect(after.carried.map((c: { id: string }) => c.id)).toEqual(['note-open']);
-    // Only the guides domain's commented file is marked whole; its guide section is
-    // recorded alone, because the guide's other section was not read.
-    expect(Object.keys(after.files)).toEqual(['src/app.ts']);
-    expect(after.sections['guide.md']).toHaveLength(1);
-
-    const st = run(['--status', '--ledger', ledger]);
-    expect(st.status, st.stderr).toBe(0);
-    expect(st.stdout).toContain('walked guides: 2/2 units recorded');
-    expect(st.stdout).toMatch(/open {3}code: 1\/\d+ units recorded/);
-    expect(st.stdout).toContain('next domain: code');
-    expect(st.stdout).toContain('carried note-open: the code domain has a carried question');
-    expect(st.stdout).not.toContain('note-ruled');
-    // A fresh session sees the open findings waiting to be asked before the next domain.
-    expect(st.stdout).toContain('open findings: bare-locator: 1');
-  });
-
-  it('refuses a domain the map lacks, two unit selections at once, and a domain run without its ledger', () => {
-    // An unknown domain would extract nothing and record nothing while the run believed it
-    // had walked it; two selections leave unclear which one was recorded.
-    const ledger = mapLedger('domain-refusals');
-    const out = join(scratch, 'domain-refusals.json');
-    const ghost = run(['--inventory', '--out', out, '--ledger', ledger, '--domain', 'ghost']);
-    expect(ghost.status).toBe(2);
-    expect(ghost.stderr).toContain("no domain 'ghost' in the ledger's domain map");
-    const units = join(scratch, 'domain-refusals-units.json');
-    writeFileSync(units, JSON.stringify(['comments:src/app.ts']));
-    const both = run(['--inventory', '--out', out, '--ledger', ledger, '--domain', 'guides', '--units', units]);
-    expect(both.status).toBe(2);
-    expect(both.stderr).toContain('--units and --domain cannot be given together');
-    const noLedger = run(['--inventory', '--out', out, '--domain', 'guides']);
-    expect(noLedger.status).toBe(2);
-    expect(noLedger.stderr).toContain('--domain needs --ledger');
-    const valid = run(['--inventory', '--out', out, '--ledger', ledger, '--domain', 'code']);
-    expect(valid.status, valid.stderr).toBe(0);
-    const noMap = join(scratch, 'domain-nomap-ledger.json');
-    writeFileSync(noMap, JSON.stringify({ files: {} }));
-    const st = run(['--status', '--ledger', noMap]);
-    expect(st.status).toBe(2);
-    expect(st.stderr).toContain('the ledger holds no domain map');
-  });
-});
-
-describe('extended-doc-sync-inventory: grouping claims', () => {
-  it('buckets claims by entity, sends requirement buckets to the stronger model and drops a lone claim naming nothing', () => {
-    // Two sources' claims about one table compared apart can never be seen to
-    // disagree; a requirement compared by the weaker model is the hard direction the
-    // audit most needs right.
-    // Two extraction agents' files, merged from the directory as the workflow leaves them.
-    const claimsDir = join(scratch, 'claims');
-    const out = join(scratch, 'grouped');
-    mkdirSync(claimsDir, { recursive: true });
-    writeFileSync(join(claimsDir, 'doc-0.json'), JSON.stringify([
-      { id: 'c1', unit: 'doc:stories.md#3', entities: ['table:things'], type: 'requirement' },
-      { id: 'c4', unit: 'doc:guide.md#9', entities: [], type: 'behavior' },
-    ]));
-    writeFileSync(join(claimsDir, 'comments-0.json'), JSON.stringify([
-      { id: 'c2', unit: 'comments:src/app.ts', entities: ['table:things'], type: 'comment' },
-      { id: 'c3', unit: 'comments:src/app.ts', entities: ['export:buildThing'], type: 'comment' },
-      // A lone claim about a story has no code to be compared with.
-      { id: 'c5', unit: 'doc:guide.md#9', entities: ['story:V_Browse_Things'], type: 'behavior' },
-    ]));
-    expect(run(['--group', '--claims', claimsDir, '--out', out]).status).toBe(0);
-    const g = JSON.parse(readFileSync(join(out, 'summary.json'), 'utf8'));
-    const things = g.buckets.find((b: { entity: string }) => b.entity === 'table:things');
-    expect(things.claimIds).toEqual(['c1', 'c2']);
-    expect(things.model).toBe('opus');
-    const build = g.buckets.find((b: { entity: string }) => b.entity === 'export:buildThing');
-    expect(build.model).toBe('sonnet');
-    expect(g.buckets.some((b: { claimIds: string[] }) => b.claimIds.includes('c4'))).toBe(false);
-    // A comparison of a lone claim with nothing beside it costs a model read and can find
-    // nothing; the lone claim about an export is kept, because its code is read beside it.
-    expect(g.buckets.some((b: { claimIds: string[] }) => b.claimIds.includes('c5'))).toBe(false);
-    // The strong batch file carries both sources' claims about the table in full.
-    const strong = JSON.parse(readFileSync(g.files.opus[0], 'utf8'));
-    expect(strong[0].entity).toBe('table:things');
-    expect(strong[0].claims.map((c: { id: string }) => c.id)).toEqual(['c1', 'c2']);
-    // The coherence pass sees the requirement, and only design claims.
-    const coherence = JSON.parse(readFileSync(g.files.coherence[0], 'utf8'));
-    expect(coherence.map((c: { id: string }) => c.id)).toEqual(['c1']);
-  });
-});
-
-describe('extended-doc-sync-inventory: large buckets and evidence', () => {
-  // Over the comparison budget of 60 claims a bucket is too large for one careful read.
-  const BUDGET = 60;
-
-  function groupClaims(name: string, claims: object[]) {
-    const claimsFile = join(scratch, `${name}-claims.json`);
-    const out = join(scratch, name);
-    writeFileSync(claimsFile, JSON.stringify(claims));
-    const r = run(['--group', '--claims', claimsFile, '--out', out]);
-    expect(r.status, r.stderr).toBe(0);
-    const summary = JSON.parse(readFileSync(join(out, 'summary.json'), 'utf8'));
-    const batchFiles = [...summary.files.opus, ...summary.files.sonnet] as string[];
-    const entries = batchFiles.flatMap((f) => JSON.parse(readFileSync(f, 'utf8')));
-    return { summary, entries };
-  }
-
-  it('splits an oversized bucket by the other thing its claims name, losing and doubling no claim', () => {
-    // One agent handed hundreds of claims compares them carelessly or runs out of room;
-    // a split that dropped or repeated a claim would leave it unread or asked twice.
-    const withColumn = Array.from({ length: 40 }, (_, i) => ({
-      id: `w${String(i).padStart(2, '0')}`, unit: 'doc:model.md#3', entities: ['table:things', 'column:thing_name'], type: 'behavior',
-    }));
-    const tableOnly = Array.from({ length: 30 }, (_, i) => ({
-      id: `t${String(i).padStart(2, '0')}`, unit: 'doc:model.md#3', entities: ['table:things'], type: 'behavior',
-    }));
-    const { summary } = groupClaims('split', [...withColumn, ...tableOnly]);
-    const parts = summary.buckets.filter((b: { entity: string }) => b.entity.startsWith('table:things'));
-    expect(parts.map((b: { entity: string }) => b.entity).sort()).toEqual([
-      'table:things > column:thing_name', 'table:things > part 1',
+  it('flags a script or flag a go-live document gives that the script lacks, and leaves flags the script, its helper or a wrapped command take', () => {
+    // A cutover step run as written fails at the moment it is needed when its script was
+    // renamed or its flag dropped.
+    const inv = inventory('script-flags', ['--private-root', 'privy']);
+    const hits = inv.mechanical.filter((f: { check: string }) => /script/.test(f.check))
+      .map((f: { check: string; detail: string }) => `${f.check}: ${f.detail}`);
+    expect(hits).toEqual([
+      'unknown-script-flag: scripts/deploy.sh takes no --bogus',
+      'missing-script: scripts/nope.sh does not exist',
     ]);
-    for (const p of parts) expect(p.claimIds.length).toBeLessThanOrEqual(BUDGET);
-    const placed = parts.flatMap((b: { claimIds: string[] }) => b.claimIds).sort();
-    expect(placed).toEqual([...withColumn, ...tableOnly].map((c) => c.id).sort());
-    // A bucket within the budget is left whole.
-    const column = summary.buckets.find((b: { entity: string }) => b.entity === 'column:thing_name');
-    expect(column.claimIds).toHaveLength(40);
-  });
-
-  it('cuts an oversized per-file bucket in line order, so neighbouring claims are compared together', () => {
-    // Cutting by id order would put a claim beside unrelated ones from the far end of
-    // the file and part it from the lines around it.
-    const claims = Array.from({ length: 65 }, (_, i) => ({
-      id: `comments:src/long.ts@${65 - i}`, unit: 'comments:src/long.ts', line: 65 - i, entities: [], type: 'comment',
-    }));
-    const { summary } = groupClaims('split-unit', claims);
-    const part1 = summary.buckets.find((b: { entity: string }) => b.entity === 'unit:comments:src/long.ts > part 1');
-    const part2 = summary.buckets.find((b: { entity: string }) => b.entity === 'unit:comments:src/long.ts > part 2');
-    const lines = (b: { claimIds: string[] }): number[] => b.claimIds.map((id) => Number(id.split('@')[1])).sort((a, c) => a - c);
-    expect(lines(part1)).toEqual(Array.from({ length: BUDGET }, (_, i) => i + 1));
-    expect(lines(part2)).toEqual([61, 62, 63, 64, 65]);
-  });
-
-  it('hands each bucket the code its entity names, and none to a kind with no code home', () => {
-    // Without the definition beside the claims, each comparison agent searches the
-    // repository itself, which was most of the audit's cost; evidence from a test file
-    // would show a fixture, not the application.
-    const pair = (entity: string, n: number) => [0, 1].map((i) => ({
-      id: `${entity}-${n}-${i}`, unit: 'doc:model.md#3', entities: [entity], type: 'behavior',
-    }));
-    const { entries } = groupClaims('evidence', [
-      ...pair('table:things', 1), ...pair('column:orphan_code', 2), ...pair('service:thingService', 3),
-      ...pair('export:buildThing', 4), ...pair('story:V_Browse_Things', 5),
-    ]);
-    const ev = (entity: string): string => entries.find((e: { entity: string }) => e.entity === entity)
-      .evidence.map((x: { file: string; text: string }) => `${x.file}\n${x.text}`).join('\n');
-    expect(ev('table:things')).toContain('1: CREATE TABLE things (\n2:   thing_name TEXT\n3: );');
-    expect(ev('table:things')).not.toContain('orphans');
-    expect(ev('column:orphan_code')).toContain('schema.sql\n5:   orphan_code TEXT');
-    expect(ev('column:orphan_code')).not.toContain('tests/orphan.test.ts');
-    expect(ev('service:thingService')).toContain(' * Owns things: creates and lists them.');
-    expect(ev('service:thingService')).toContain('4: export function listThings()');
-    expect(ev('export:buildThing')).toContain('src/app.ts\n2: export function buildThing()');
-    expect(ev('story:V_Browse_Things')).toBe('');
   });
 });
 
 describe('extended-doc-sync-inventory: argument guards', () => {
-  it('refuses an unknown option and a mode missing its required file', () => {
-    // A silently ignored flag would write nowhere or read the wrong ledger, and the
-    // audit would proceed on an inventory it never built.
-    const unknown = run(['--inventory', '--nope']);
-    expect(unknown.status).toBe(2);
-    expect(unknown.stderr).toContain("unknown option '--nope'");
-    const missing = run(['--group', '--out', join(scratch, 'x.json')]);
-    expect(missing.status).toBe(2);
-    expect(missing.stderr).toContain('--group needs --claims');
+  it('refuses an unknown option, a mode missing its required file, a bad tier or limit, and an unknown or conflicting slice', () => {
+    // A silently ignored flag would write nowhere or read the wrong ledger; a record
+    // without its inventory would mark nothing read while the run believed it had.
+    const out = join(scratch, 'guards.json');
+    const cases: Array<[string[], string]> = [
+      [['--inventory', '--nope'], "unknown option '--nope'"],
+      [['--record', '--results', 'r.json', '--ledger', 'l.json'], '--record needs --from'],
+      [['--inventory', '--out', out, '--tier', 'C'], "--tier must be A or B, not 'C'"],
+      [['--inventory', '--out', out, '--limit', '0'], "--limit must be a positive whole number, not '0'"],
+      [['--inventory', '--out', out, '--slice', 'service:ghostService', '--limit', '1'], '--slice cannot be given with --tier or --limit'],
+      [['--inventory', '--out', out, '--slice', 'service:nobodyService'], 'slices not in the inventory: service:nobodyService'],
+      [['--status', '--ledger', join(scratch, 'no-ledger.json')], 'no ledger at'],
+    ];
+    for (const [args, message] of cases) {
+      const r = run(args);
+      expect(r.status, args.join(' ')).toBe(2);
+      expect(r.stderr, args.join(' ')).toContain(message);
+    }
+    // The same flags in their valid form go through.
+    const ok = inventory('guards-ok', ['--tier', 'B', '--limit', '1']);
+    expect(ok.read).toHaveLength(1);
+    expect(ok.read[0].tier).toBe('B');
+  });
+});
+
+// A second throwaway repository holding one operations document cut into areas, the
+// scripts, Terraform and configuration it names, and a design decision it cites.
+describe('extended-doc-sync-inventory: areas and file units', () => {
+  let ops = '';
+  const PLAN = [
+    '# Plan', '',
+    'The cutover runs from the operator workstation.', '',
+    '## Cutover', '',
+    'Run `scripts/cut.sh --target production`.',
+    'Feed it: `bash scripts/cut.sh --target production < ~/AWS/AWS_OPERATOR_PRODUCTION.txt`.',
+    'Or `bash scripts/feed.sh < ~/AWS/AWS_OPERATOR_PRODUCTION.txt`.',
+    'The `aws_s3_bucket.archive` bucket stays; `aws_s3_bucket.gone` is new.',
+    'Keys live at `/footbag/production/secrets/api_key` and `/footbag/production/secrets/vanished_key`.',
+    'This follows the "Things Are Rows" decision, not the "No Such Rule" decision.',
+    'The guard.py check runs first; `scripts/old_loader.py` is retired.', '',
+    '### Staging notes', '',
+    'Staging only: `scripts/stage.sh`.', '',
+    '## Rollback', '',
+    'Use rollback.sh to restore. Terraform lives in `terraform/production`.', '',
+    '## History', '',
+    'Old text about `scripts/old.sh`.', '',
+  ].join('\n');
+  const SCOPE = {
+    ruling: 'areas first',
+    areas: [
+      { id: 'area:1-cutover', title: 'Cutover', sections: ['plan.md#Plan', 'plan.md#Cutover'] },
+      { id: 'area:2-rollback', title: 'Rollback', sections: ['plan.md#Rollback'] },
+      { id: 'area:3-code', title: 'Code', sections: [], files: ['src/config'] },
+    ],
+    exclude: ['plan.md#Staging notes', 'plan.md#History'],
+  };
+  const AREA1_FILES = ['file:scripts/cut.sh', 'file:scripts/feed.sh', 'file:scripts/internal/cut-remote.sh', 'file:scripts/lib/guard.py'];
+
+  function put(rel: string, body: string): void {
+    const abs = join(ops, rel);
+    mkdirSync(dirname(abs), { recursive: true });
+    writeFileSync(abs, body);
+  }
+  function runOps(args: string[]) {
+    const r = spawnSync(TSX, [SCRIPT, ...args], { cwd: ops, encoding: 'utf8', env: { ...process.env, ...SEAM }, ...SPAWN_GUARD });
+    return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+  }
+  function ok(args: string[]) {
+    const r = runOps(args);
+    expect(r.status, r.stderr).toBe(0);
+    return r;
+  }
+  function setScope(name: string, scope: object): string {
+    const ledger = join(scratch, `${name}-ledger.json`);
+    const file = join(scratch, `${name}-scope.json`);
+    writeFileSync(file, JSON.stringify(scope));
+    ok(['--set-scope', '--scope', file, '--ledger', ledger]);
+    return ledger;
+  }
+  function inv(name: string, args: string[]) {
+    const out = join(scratch, `${name}.json`);
+    ok(['--inventory', '--out', out, ...args]);
+    return JSON.parse(readFileSync(out, 'utf8'));
+  }
+  function rec(ledger: string, from: string, results: object, extra: string[] = []): void {
+    const res = join(scratch, `${from}-results.json`);
+    writeFileSync(res, JSON.stringify(results));
+    ok(['--record', '--results', res, '--ledger', ledger, '--from', join(scratch, `${from}.json`), ...extra]);
+  }
+  const readIds = (i: { read: Array<{ id: string; kind: string }> }): string[] => i.read.map((r) => `${r.kind} ${r.id}`);
+
+  beforeAll(() => {
+    ops = join(scratch, 'ops-repo');
+    mkdirSync(ops, { recursive: true });
+    const g = (...args: string[]): void => {
+      const r = spawnSync('git', args, { cwd: ops, encoding: 'utf8', ...SPAWN_GUARD });
+      if (r.status !== 0) throw new Error(`git ${args.join(' ')} failed: ${r.stderr}`);
+    };
+    g('init', '-q');
+    put('decisions.md', '# Decisions\n\n## 1.1 Things Are Rows\n\nEvery thing is a row.\n\n## 1.2 Plain Pages\n\nPages work without scripts.\n');
+    put('plan.md', PLAN);
+    put('scripts/cut.sh', [
+      '#!/usr/bin/env bash',
+      '# cut.sh',
+      '#',
+      '# Cuts production over. Flags: --target and --dry-run.',
+      '# The work runs in scripts/internal/cut-remote.sh; scripts/missing.sh is gone.',
+      'source "$DIR/lib/creds.sh"',
+      'require_operator_credential footbag-production production',
+      'case "$1" in --target) ;; esac',
+      'python3 "$DIR/lib/guard.py"',
+      'cat "$DIR/internal/cut-remote.sh"', '',
+    ].join('\n'));
+    put('scripts/lib/creds.sh', '# Reads the operator credential.\nrequire_operator_credential() { :; }\n');
+    put('scripts/lib/guard.py', '# Refuses a rebuild over live data.\nprint("ok")\n');
+    put('scripts/old_loader.py', '# Loads the retired data.\nprint(1)\n');
+    put('scripts/internal/cut-remote.sh', '# Runs on the host.\necho remote\n');
+    put('scripts/feed.sh', '# Takes the password on standard input.\nif [[ -t 0 ]]; then exit 1; fi\n');
+    put('scripts/rollback.sh', '# Restores the last release.\necho back\n');
+    put('scripts/stage.sh', '# Staging only.\necho stage\n');
+    put('scripts/old.sh', '# Old.\necho old\n');
+    put('terraform/production/main.tf', [
+      '# The archive bucket and the API key parameter.',
+      'resource "aws_s3_bucket" "archive" {',
+      '}',
+      'resource "aws_ssm_parameter" "api_key" {',
+      '  name = "/footbag/production/secrets/api_key"',
+      '}', '',
+    ].join('\n'));
+    put('src/config/env.ts', '// Reads the environment.\nexport const env = process.env;\n');
+    put('src/config/limits.ts', '// Request limits.\nexport const limit = 5;\n');
+    // Four files that pack into two reads only when the largest go first: 1,000, 1,000,
+    // 1,500 and 1,500 lines of unit text, in path order.
+    const body = (n: number): string => `${Array.from({ length: n }, (_, k) => `export const v${k} = ${k};`).join('\n')}\n`;
+    put('src/big/a.ts', body(999));
+    put('src/big/b.ts', body(999));
+    put('src/big/c.ts', body(1499));
+    put('src/big/d.ts', body(1499));
+    g('add', '-A');
+    g('-c', 'user.email=f@example.com', '-c', 'user.name=F', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'ops');
+  });
+
+  it('sets a scope only when every section of its documents lands in one area or the exclusion', () => {
+    // A section left out of every area is never checked, and nothing would say so; a
+    // heading renamed since the scope was written would silently cover nothing.
+    const file = join(scratch, 'bad-scope.json');
+    const ledger = join(scratch, 'bad-scope-ledger.json');
+    const cases: Array<[object, string]> = [
+      [{
+        ...SCOPE,
+        areas: [{ ...SCOPE.areas[0], sections: ['plan.md#Cutover'] }, ...SCOPE.areas.slice(1)],
+        exclude: ['plan.md#Staging notes'],
+      }, 'sections no area or exclusion claims: plan.md#Plan; plan.md#History'],
+      [{ ...SCOPE, exclude: [...SCOPE.exclude, 'plan.md#Nope'] }, "no heading 'Nope' in plan.md"],
+      [{ ...SCOPE, exclude: [...SCOPE.exclude, 'plan.md#Rollback'] }, 'section plan.md#Rollback is named by both area:2-rollback and (excluded)'],
+      [{ ...SCOPE, runLines: 0 }, 'runLines must be a positive whole number'],
+    ];
+    for (const [scope, message] of cases) {
+      writeFileSync(file, JSON.stringify(scope));
+      const r = runOps(['--set-scope', '--scope', file, '--ledger', ledger]);
+      expect(r.status, message).toBe(2);
+      expect(r.stderr, message).toContain(message);
+    }
+    // The valid scope is written with the areas as its slices, keeping the ledger's other records.
+    writeFileSync(ledger, JSON.stringify({ rulings: [{ id: 'kept', title: 't', ruling: 'r' }] }));
+    writeFileSync(file, JSON.stringify(SCOPE));
+    const r = ok(['--set-scope', '--scope', file, '--ledger', ledger]);
+    expect(r.stdout).toContain('area:1-cutover: 2 sections');
+    const saved = JSON.parse(readFileSync(ledger, 'utf8'));
+    expect(saved.scope.slices).toEqual(['area:1-cutover', 'area:2-rollback', 'area:3-code']);
+    expect(saved.rulings.map((x: { id: string }) => x.id)).toEqual(['kept']);
+  });
+
+  it('reads an area as every document section on it plus every operational file those sections name, nothing excluded and nothing retired', () => {
+    // Drift between two accounts of one subject is found only when one reader sees both;
+    // a file named only in an excluded section, or a retired loader, would spend a read
+    // on what go-live does not run.
+    const ledger = setScope('areas', SCOPE);
+    const i = inv('areas-1', ['--ledger', ledger]);
+    const slice = (id: string) => i.slices.find((s: { id: string }) => s.id === id);
+    expect(slice('area:1-cutover').units).toEqual(['doc:plan.md#1', 'doc:plan.md#5']);
+    expect(slice('area:1-cutover').files).toEqual(AREA1_FILES);
+    expect(slice('area:2-rollback').units).toEqual(['doc:plan.md#19']);
+    expect(slice('area:2-rollback').files).toEqual(['file:scripts/rollback.sh', 'file:terraform/production/main.tf']);
+    expect(slice('area:3-code').files).toEqual(['file:src/config/env.ts', 'file:src/config/limits.ts']);
+    expect(slice('deferred:plan.md').units).toEqual(['doc:plan.md#15', 'doc:plan.md#23']);
+    expect(slice('deferred:plan.md').tier).toBe('B');
+    expect(i.slices.some((s: { id: string }) => s.id === 'doc:plan.md')).toBe(false);
+    const files = i.fileUnits.map((u: { id: string }) => u.id);
+    for (const gone of ['file:scripts/stage.sh', 'file:scripts/old.sh', 'file:scripts/old_loader.py']) expect(files, gone).not.toContain(gone);
+    // Each area's files are read before its documents, the areas in the scope's order,
+    // as far as one run's budget goes; this fixture fits in one.
+    expect(readIds(i)).toEqual([
+      'file area:1-cutover/files#1', 'doc area:1-cutover', 'file area:2-rollback/files#1', 'doc area:2-rollback', 'file area:3-code/files#1',
+    ]);
+  });
+
+  it('gives a file reader the whole file, its libraries\' headers and every line that names it, and a document reader the decisions it cites', () => {
+    // A reader that sees only part of a file samples it; one that misses the document's
+    // claim cannot compare them; a restated rule read without its home cannot drift-check.
+    const ledger = setScope('texts', SCOPE);
+    const i = inv('texts-1', ['--ledger', ledger]);
+    const fileText = readFileSync(i.read[0].textPath, 'utf8');
+    expect(fileText).toContain('=== file:scripts/cut.sh ===');
+    expect(fileText).toContain('7: require_operator_credential footbag-production production');
+    expect(fileText).toContain('--- header of scripts/lib/creds.sh ---\n1: # Reads the operator credential.');
+    expect(fileText).toContain('8: Feed it: `bash scripts/cut.sh --target production < ~/AWS/AWS_OPERATOR_PRODUCTION.txt`.');
+    // The remote half is read with the lines about the script that sends it.
+    expect(fileText).toMatch(/=== file:scripts\/internal\/cut-remote\.sh ===\n1: # Runs on the host\.\n2: echo remote\n--- plan\.md: the lines that name this file ---\n[^=]*7: Run `scripts\/cut\.sh/);
+    const docText = readFileSync(i.read[1].textPath, 'utf8');
+    expect(docText).toContain('Every thing is a row.');
+    expect(docText).not.toContain('Pages work without scripts.');
+  });
+
+  it('reads each file once, a file-only area by its files, and again only the file that changed', () => {
+    // Rereading unchanged code spends the budget on nothing; a changed script never
+    // reread leaves its new behaviour unchecked against the documents.
+    const ledger = setScope('reuse', SCOPE);
+    inv('reuse-1', ['--ledger', ledger, '--slice', 'area:1-cutover']);
+    rec(ledger, 'reuse-1', { findings: [], rulings: [] });
+    const second = inv('reuse-2', ['--ledger', ledger]);
+    expect(readIds(second)).toEqual(['file area:2-rollback/files#1', 'doc area:2-rollback', 'file area:3-code/files#1']);
+    rec(ledger, 'reuse-2', { findings: [], rulings: [] });
+    expect(inv('reuse-3', ['--ledger', ledger]).read).toEqual([]);
+    const st = ok(['--status', '--ledger', ledger]);
+    expect(st.stdout).toContain('approved scope: 3/3 slices recorded, 20000 lines a run; areas first');
+    expect(st.stdout).toContain('file units: 8/8 recorded');
+    put('scripts/rollback.sh', '# Restores the last release.\necho back again\n');
+    try {
+      const after = inv('reuse-4', ['--ledger', ledger]);
+      expect(after.read.map((r: { id: string; units: string[] }) => [r.id, r.units])).toEqual([
+        ['area:2-rollback/files#1', ['file:scripts/rollback.sh']],
+      ]);
+    } finally {
+      put('scripts/rollback.sh', '# Restores the last release.\necho back\n');
+    }
+  });
+
+  it('stops a run at its line budget and resumes there, reading an area\'s documents only after all its files', () => {
+    // An area too large for one session's agents fails part way; documents judged before
+    // the code they describe has been checked are judged against unverified code.
+    const ledger = setScope('budget', { ...SCOPE, runLines: 1 });
+    const seen: string[][] = [];
+    for (let k = 1; k <= 6; k++) {
+      const i = inv(`budget-${k}`, ['--ledger', ledger]);
+      seen.push(readIds(i));
+      rec(ledger, `budget-${k}`, { findings: [], rulings: [] });
+    }
+    expect(seen).toEqual([
+      ['file area:1-cutover/files#1'], ['file area:1-cutover/files#1'], ['file area:1-cutover/files#1'],
+      ['file area:1-cutover/files#1'], ['doc area:1-cutover'], ['file area:2-rollback/files#1'],
+    ]);
+  });
+
+  it('flags what a go-live document or a script header states that the code contradicts, and leaves each valid neighbour', () => {
+    // Each is a step that fails, or leaks, when run as written: a password fed into a
+    // confirmation prompt, a resource or parameter that is not there, a decision that
+    // does not exist, a header flag the script ignores, a path that moved.
+    const ledger = setScope('checks', SCOPE);
+    const i = inv('checks-1', ['--ledger', ledger]);
+    const hits = i.mechanical
+      .filter((f: { check: string }) => ['credential-redirect', 'unknown-terraform-reference', 'unknown-parameter-path', 'unknown-decision', 'header-flag', 'header-path'].includes(f.check))
+      .map((f: { check: string; file: string; line: number; detail: string }) => `${f.check} ${f.file}:${f.line} ${f.detail}`);
+    expect(hits.sort()).toEqual([
+      'credential-redirect plan.md:8 scripts/cut.sh opens the credential file itself, so the redirect feeds the password to its first prompt',
+      'header-flag scripts/cut.sh:4 the header names --dry-run, which the code never reads',
+      'header-path scripts/cut.sh:5 the header names scripts/missing.sh, which does not exist',
+      'unknown-decision plan.md:12 no design decision is titled "No Such Rule"',
+      'unknown-parameter-path plan.md:11 /footbag/production/secrets/vanished_key: no code or Terraform names vanished_key',
+      'unknown-terraform-reference plan.md:10 aws_s3_bucket.gone is defined by no Terraform file',
+    ]);
+  });
+
+  it('hunts an area only after the doc sync has recorded it, each file once, keeping rulings and never a scope', () => {
+    // A hunt over documents not yet in sync reads stale claims as expected behaviour; a
+    // hunt ledger with its own scope would drift from the doc sync's; a defect written to
+    // the ledger would bypass the bug list the maintainer approves.
+    const docLedger = setScope('hunt-doc', SCOPE);
+    const huntLedger = join(scratch, 'hunt-ledger.json');
+    const hunt = (name: string, extra: string[] = []) =>
+      inv(name, ['--purpose', 'hunt', '--scope-from', docLedger, '--ledger', huntLedger, ...extra]);
+    const before = hunt('hunt-0');
+    expect(before.read).toEqual([]);
+    expect(before.waitingOnDocSync).toEqual(['area:1-cutover', 'area:2-rollback', 'area:3-code']);
+    const early = runOps(['--inventory', '--out', join(scratch, 'hunt-x.json'), '--purpose', 'hunt', '--scope-from', docLedger, '--ledger', huntLedger, '--slice', 'area:1-cutover']);
+    expect(early.status).toBe(2);
+    expect(early.stderr).toContain('not yet recorded, or with findings unruled, by the doc sync: area:1-cutover');
+
+    // The doc sync records the first area only.
+    const first = inv('hunt-doc-1', ['--ledger', docLedger, '--slice', 'area:1-cutover']);
+    expect(readIds(first)).toEqual(['file area:1-cutover/files#1', 'doc area:1-cutover']);
+    rec(docLedger, 'hunt-doc-1', { findings: [], rulings: [] });
+    const h1 = hunt('hunt-1');
+    expect(h1.read.map((r: { id: string; units: string[] }) => [r.id, r.units])).toEqual([['area:1-cutover', AREA1_FILES]]);
+    expect(h1.waitingOnDocSync).toEqual(['area:2-rollback', 'area:3-code']);
+    expect(readFileSync(h1.huntUnits[0].textPath, 'utf8')).toContain('=== file:scripts/cut.sh ===');
+
+    const res = join(scratch, 'hunt-1-results.json');
+    writeFileSync(res, JSON.stringify({ findings: [{ id: 'x' }] }));
+    const refused = runOps(['--record', '--purpose', 'hunt', '--results', res, '--ledger', huntLedger, '--from', join(scratch, 'hunt-1.json')]);
+    expect(refused.status).toBe(2);
+    expect(refused.stderr).toContain('a hunt records rulings only');
+    rec(huntLedger, 'hunt-1', { rulings: [{ id: 'r1', title: 't', ruling: 'not a defect' }] }, ['--purpose', 'hunt']);
+    const saved = JSON.parse(readFileSync(huntLedger, 'utf8'));
+    expect(Object.keys(saved.units).sort()).toEqual(AREA1_FILES);
+    expect(saved.scope).toBeUndefined();
+    const h2 = hunt('hunt-2');
+    expect(h2.read).toEqual([]);
+    expect(h2.priorRulings.map((r: { id: string }) => r.id)).toEqual(['r1']);
+
+    writeFileSync(huntLedger, JSON.stringify({ ...saved, scope: SCOPE }));
+    const scoped = runOps(['--inventory', '--out', join(scratch, 'hunt-y.json'), '--purpose', 'hunt', '--scope-from', docLedger, '--ledger', huntLedger]);
+    expect(scoped.status).toBe(2);
+    expect(scoped.stderr).toContain('the hunt ledger holds no scope');
+  });
+
+  it('holds an area\'s hunt while a doc sync finding on it is unruled, and frees it once ruled', () => {
+    // A hunter given a document line already found wrong, but not yet ruled on, would take
+    // the wrong line as what the code must do.
+    const docLedger = setScope('unruled-doc', SCOPE);
+    const huntLedger = join(scratch, 'unruled-hunt-ledger.json');
+    inv('unruled-1', ['--ledger', docLedger, '--slice', 'area:1-cutover']);
+    rec(docLedger, 'unruled-1', { findings: [{ id: 'f1', slice: 'area:1-cutover/files#1' }], rulings: [] });
+    const held = inv('unruled-h1', ['--purpose', 'hunt', '--scope-from', docLedger, '--ledger', huntLedger]);
+    expect(held.read).toEqual([]);
+    expect(held.waitingOnDocSync).toContain('area:1-cutover');
+    rec(docLedger, 'unruled-1', { findings: [], rulings: [{ id: 'f1', title: 't', ruling: 'fixed' }] });
+    const freed = inv('unruled-h2', ['--purpose', 'hunt', '--scope-from', docLedger, '--ledger', huntLedger]);
+    expect(freed.read.map((r: { id: string }) => r.id)).toEqual(['area:1-cutover']);
+  });
+
+  it('accepts the approved doc edits without rereading unchanged code, and still rereads code that changed', () => {
+    // Without this every approved edit makes each file it cites stale, so the run after
+    // each asking session rereads whole scripts to recheck what was just ruled; with it
+    // applied blindly, a script changed meanwhile would be recorded unread.
+    const ledger = setScope('accept', SCOPE);
+    inv('accept-1', ['--ledger', ledger]);
+    rec(ledger, 'accept-1', { findings: [{ id: 'f1', slice: 'area:2-rollback' }], rulings: [] });
+    put('plan.md', PLAN.replace('Use rollback.sh to restore.', 'Use rollback.sh to restore the last release.'));
+    put('scripts/cut.sh', `${readFileSync(join(ops, 'scripts/cut.sh'), 'utf8')}echo changed\n`);
+    try {
+      inv('accept-2', ['--ledger', ledger]);
+      const open = runOps(['--accept-edits', '--ledger', ledger, '--from', join(scratch, 'accept-2.json')]);
+      expect(open.status).toBe(2);
+      expect(open.stderr).toContain('1 findings are still open');
+      rec(ledger, 'accept-1', { rulings: [{ id: 'f1', title: 't', ruling: 'edit the rollback line' }] });
+      const r = ok(['--accept-edits', '--ledger', ledger, '--from', join(scratch, 'accept-2.json')]);
+      expect(r.stdout).toContain('area:2-rollback');
+      expect(r.stdout).toContain('file:scripts/rollback.sh');
+      const after = inv('accept-3', ['--ledger', ledger]);
+      expect(after.read.map((x: { id: string; units: string[] }) => [x.id, x.units])).toEqual([
+        ['area:1-cutover/files#1', ['file:scripts/cut.sh']],
+      ]);
+    } finally {
+      put('plan.md', PLAN);
+      put('scripts/cut.sh', readFileSync(join(ops, 'scripts/cut.sh'), 'utf8').replace('echo changed\n', ''));
+    }
+  });
+
+  it('packs files into the fewest reads, and lets a run take a tail that fits within a tenth over its budget', () => {
+    // Files packed in path order need a third reader for the same lines; a budget held to
+    // the line spends a whole session on a few hundred lines left over.
+    const big = { ruling: 'big', areas: [{ id: 'area:big', title: 'Big', sections: [], files: ['src/big'] }] };
+    const two = inv('big-1', ['--ledger', setScope('big', { ...big, runLines: 4600 })]);
+    expect(two.read.map((x: { units: string[] }) => x.units)).toEqual([
+      ['file:src/big/a.ts', 'file:src/big/c.ts'], ['file:src/big/b.ts', 'file:src/big/d.ts'],
+    ]);
+    const short = inv('big-2', ['--ledger', setScope('big-short', { ...big, runLines: 4500 })]);
+    expect(short.read.flatMap((x: { units: string[] }) => x.units)).toHaveLength(3);
+  });
+
+  it('refuses a bad purpose, a hunt without its two ledgers, and a doc run given the hunt\'s scope source', () => {
+    // A hunt with no doc sync ledger would have no scope to follow; a scope source given
+    // to a doc run would be silently ignored.
+    const out = join(scratch, 'purpose.json');
+    const cases: Array<[string[], string]> = [
+      [['--inventory', '--out', out, '--purpose', 'find'], "--purpose must be doc or hunt, not 'find'"],
+      [['--inventory', '--out', out, '--purpose', 'hunt', '--ledger', 'h.json'], '--purpose hunt needs --scope-from'],
+      [['--inventory', '--out', out, '--purpose', 'hunt', '--scope-from', 'd.json'], '--purpose hunt needs --ledger'],
+      [['--inventory', '--out', out, '--scope-from', 'd.json'], '--scope-from goes only with --purpose hunt'],
+      [['--set-scope', '--scope', 's.json'], '--set-scope needs --ledger'],
+      [['--accept-edits', '--ledger', 'd.json'], '--accept-edits needs --from'],
+      [['--accept-edits', '--ledger', 'd.json', '--from', 'i.json', '--purpose', 'hunt', '--scope-from', 'd.json'], 'the hunt accepts no edits'],
+    ];
+    for (const [args, message] of cases) {
+      const r = runOps(args);
+      expect(r.status, args.join(' ')).toBe(2);
+      expect(r.stderr, args.join(' ')).toContain(message);
+    }
   });
 });

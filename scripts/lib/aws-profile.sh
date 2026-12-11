@@ -114,6 +114,15 @@ if [[ "$FOOTBAG_DEV_TESTER_PROFILE" != "FootbagDevTester" ]]; then
   echo "== NOTE: the profile name '${FOOTBAG_DEV_TESTER_PROFILE}' comes from the environment, not the default." >&2
 fi
 
+# Every time a run reads or prints is UTC, whatever zone the workstation is set
+# to. The AWS CLI renders each timestamp it returns in the local zone, and the
+# scripts compare and slice those readings against UTC instants and the UTC
+# cutover log, so a workstation set to another zone would shift every such
+# reading by its offset: an alarm already raised read as not yet raised, an
+# object hours old read as just written. Assigned, not defaulted, so no
+# exported value in an operator's shell can move it.
+export TZ=UTC
+
 # The IAM role itself, which is the fact a run acting as the job role has to
 # prove. Every script that needs the role's name takes it from here rather than
 # spelling it again, so a rename cannot leave one copy behind.

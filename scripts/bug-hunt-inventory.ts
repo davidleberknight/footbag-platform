@@ -4,32 +4,33 @@
  * The hunt's cost was its hunters each rediscovering the surface for themselves: which
  * routes exist and what guards them, where the risky calls sit, which files matter most.
  * That is mechanical, so this script does it once, exactly, and hands every hunter the
- * part it needs. It also enumerates every hunted file as a unit, so coverage comes from
- * the enumeration rather than from a hunter's judgement of what to open, and keeps a
- * ledger so a rerun hunts only what changed.
+ * part it needs. Which files a run hunts is not decided here: the extended doc sync's area
+ * scope and line budget decide it (its inventory with `--purpose hunt`), and its hunt
+ * ledger keeps the hunt's progress, so a file is hunted only once the doc sync has checked
+ * the documents that describe it, and again only when it changes.
  *
  * Modes:
- *   --inventory --out <file> [--ledger <file>]
- *       Enumerate every hunted code file as a unit with its risk rank, build the
- *       route-by-middleware matrix (each route's full guard chain: the application's own
- *       middleware, its router's, and its own), run the search recipes, hash every story
- *       and job section the oracle reads, and, given the previous ledger, mark the units
- *       and stories that changed. A route declaration the parser cannot read is listed,
- *       never dropped.
+ *   --inventory --from <hunt inventory> --oracle <dir> --out <file>
+ *       Take the run's units from the hunt inventory (`huntUnits`), each with the path of
+ *       its text (the whole file, its library headers and the document lines that name
+ *       it), and give each its risk rank, model, owning skill and search-recipe hits. Build
+ *       the route-by-middleware matrix of the whole application (each route's full guard
+ *       chain: the application's own middleware, its router's, and its own), keep the
+ *       routes whose route or handler file is a unit, and list the stories those routes
+ *       serve, each marked changed when the oracle directory holds no row file for it
+ *       written from its current text. A route declaration the parser cannot read is
+ *       listed, never dropped.
  *   --pack --inventory <file> --out <dir>
- *       Cut the hunt into work packs: one per cross-cutting class, carrying the whole route
- *       matrix and the recipe hits that class reads, so each class is checked once across
- *       the repository; and packs of changed units, every one in exactly one pack, each
- *       carrying its files' routes and recipe hits. Writes one file per pack and a summary.
- *   --record --ledger <file> --from <inventory file> [--units <file>]
- *       Fold the run's file and story hashes into the ledger the next run reads. Findings
- *       are not recorded here: they live in the findings file until their fix lands.
- *       `--units` (a JSON array of unit files) records only those files.
+ *       Cut the run into work packs: packs of units, every unit in exactly one, each
+ *       carrying its files' routes and recipe hits and at most PACK_MAX_LINES lines of unit
+ *       text (a single larger unit is a pack alone); and, only when the run holds a route,
+ *       one pack per cross-cutting class carrying the run's routes and that class's recipe
+ *       hits. Writes one file per pack and a summary.
  *
  * Rank decides which model hunts a unit and in what order, never whether it is hunted.
  *
  * Read-only against the repository: it writes only the files its flags name. Refuses an
- * unknown mode or option, a missing required flag, and a unit the inventory does not hold.
+ * unknown mode or option, a missing required flag, and an inventory that is not a hunt's.
  *
  * Run: npx tsx scripts/bug-hunt-inventory.ts <mode> [flags]
  */
@@ -46,11 +47,12 @@ const CONTROLLERS_DIR = 'src/controllers/';
 // Every served route's stories, kept complete by the route-wiring crawl.
 const ROUTE_STORIES = 'tests/fixtures/crawl/routeStories.ts';
 
-// Trees whose code the hunt reads. Tests are the hunt's evidence, not its target.
-const HUNT_TREES = /^(src|scripts|terraform|docker|ops|database|legacy_data|freestyle|\.claude\/hooks)\//;
-const CODE_EXT = /\.(ts|tsx|js|mjs|cjs|hbs|css|sh|py|sql|tf|service|timer)$/;
-const SKIP = /^(node_modules\/|legacy_data\/footbag_venv\/|scripts\/\.venv\/|legacy_data\/legacy_mirror\/mirror_footbag_org\/)/;
+// The application code the route matrix is built from, whatever the run hunts, so every
+// route's middleware chain and named path constants resolve.
+const APP_CODE = /^src\/.*\.ts$/;
 const PACK_MAX_FILES = 12;
+// One hunter's reading, in lines of unit text: the size of one doc sync reader's pack, so
+// a hunter reads its files whole and keeps room for its probes and the catalog.
 const PACK_MAX_LINES = 2500;
 
 // The rank rule the hunt uses: the cost of a defect in the file. Five is a surface where
@@ -80,12 +82,16 @@ const RECIPES: Array<{ name: string; re: RegExp; roots: RegExp; classes: string[
   { name: 'client-side-script', re: /innerHTML|insertAdjacentHTML|eval\(|localStorage|sessionStorage|fetch\(/, roots: /^src\/public\/js\//, classes: [] },
 ];
 
-// The classes checked once across the whole route matrix rather than file by file, because
+// The classes checked once across the run's route matrix rather than file by file, because
 // each one is a property of how every route is guarded, and a file-by-file pass would re-sweep
 // it partially in every pack.
 const CROSS_CUTTING = ['auth-gate', 'csrf', 'rate-limit', 'anti-enumeration', 'cache', 'cookies', 'redirects', 'pii-logs', 'headers'];
 
-interface Unit { file: string; rank: number; skill: string; lines: number; recipeHits: number; changed: boolean }
+interface Unit {
+  id: string; file: string; textPath: string; hash: string; slices: string[];
+  rank: number; model: string; skill: string; lines: number; recipeHits: number;
+}
+interface HuntUnit { id: string; file: string; hash: string; lines: number; textPath: string; slices?: string[] }
 interface Route {
   verb: string; path: string; router: string; middleware: string[]; handler: string; stories: string[];
   handlerFile: string | null; handlerLine: number | null; file: string; line: number;
@@ -94,9 +100,8 @@ interface Hit { recipe: string; file: string; line: number; text: string }
 
 function usage(code: number): never {
   (code === 0 ? process.stdout : process.stderr).write(
-    'Usage: npx tsx scripts/bug-hunt-inventory.ts --inventory --out <file> [--ledger <file>]\n' +
-    '       npx tsx scripts/bug-hunt-inventory.ts --pack --inventory <file> --out <dir>\n' +
-    '       npx tsx scripts/bug-hunt-inventory.ts --record --ledger <file> --from <inventory file> [--units <file>]\n',
+    'Usage: npx tsx scripts/bug-hunt-inventory.ts --inventory --from <hunt inventory> --oracle <dir> --out <file>\n' +
+    '       npx tsx scripts/bug-hunt-inventory.ts --pack --inventory <file> --out <dir>\n',
   );
   process.exit(code);
 }
@@ -107,7 +112,7 @@ function fail(message: string): never {
 }
 
 function parseArgs(argv: string[]): { mode: string; flags: Record<string, string> } {
-  const modes = ['--inventory', '--pack', '--record'];
+  const modes = ['--inventory', '--pack'];
   let mode = '';
   const flags: Record<string, string> = {};
   for (let i = 0; i < argv.length; i++) {
@@ -116,14 +121,14 @@ function parseArgs(argv: string[]): { mode: string; flags: Record<string, string
     if (modes.includes(a) && !(a === '--inventory' && mode === 'pack')) {
       if (mode) usage(2);
       mode = a.slice(2);
-    } else if (['--out', '--ledger', '--from', '--units', '--inventory'].includes(a) && argv[i + 1]) {
+    } else if (['--out', '--from', '--oracle', '--inventory'].includes(a) && argv[i + 1]) {
       flags[a.slice(2)] = argv[++i];
     } else {
       fail(`unknown option '${a}'`);
     }
   }
   if (!mode) usage(2);
-  const need: Record<string, string[]> = { inventory: ['out'], pack: ['inventory', 'out'], record: ['ledger', 'from'] };
+  const need: Record<string, string[]> = { inventory: ['from', 'oracle', 'out'], pack: ['inventory', 'out'] };
   for (const f of need[mode]) if (!flags[f]) fail(`--${mode} needs --${f}`);
   return { mode, flags };
 }
@@ -257,7 +262,7 @@ function routeMatrix(root: string, files: string[]): { routes: Route[]; unparsed
   return { routes, unparsed };
 }
 
-/** Each story and job section's text hash, so the oracle rewrites only the rows whose story changed. */
+/** Each story and job section's text hash, so the oracle writes only the rows whose story changed. */
 function storySections(root: string): Array<{ id: string; file: string; line: number; hash: string }> {
   const out: Array<{ id: string; file: string; line: number; hash: string }> = [];
   for (const file of [STORIES_DOC, JOBS_DOC]) {
@@ -272,12 +277,32 @@ function storySections(root: string): Array<{ id: string; file: string; line: nu
   return out;
 }
 
-function inventory(root: string, out: string, ledgerPath?: string): void {
-  const files = git(['ls-files', '--cached', '--others', '--exclude-standard'], root).split('\n')
-    .filter((f) => f && HUNT_TREES.test(f) && CODE_EXT.test(f) && !SKIP.test(f) && existsSync(path.join(root, f)));
-  const texts = new Map(files.map((f) => [f, read(root, f)]));
-  const { routes, unparsed } = routeMatrix(root, files);
-  const writeHandlers = new Set(routes.filter((r) => r.verb !== 'GET' && r.handlerFile).map((r) => r.handlerFile!));
+/** The hash an oracle row file was written from, or nothing when there is none to trust. */
+function oracleHash(oracleDir: string, id: string): string | undefined {
+  const f = path.join(oracleDir, `${id}.json`);
+  if (!existsSync(f)) return undefined;
+  try {
+    return JSON.parse(readFileSync(f, 'utf8')).hash;
+  } catch {
+    return undefined;
+  }
+}
+
+function inventory(root: string, fromPath: string, oracleDir: string, out: string): void {
+  const hunt = JSON.parse(readFileSync(fromPath, 'utf8'));
+  if (hunt.purpose !== 'hunt' || !Array.isArray(hunt.huntUnits)) fail(`${fromPath} is not a hunt inventory`);
+  const given: HuntUnit[] = hunt.huntUnits;
+  const unitFiles = new Set(given.map((u) => u.file));
+  const appFiles = git(['ls-files', '--cached', '--others', '--exclude-standard'], root).split('\n')
+    .filter((f) => f && APP_CODE.test(f) && existsSync(path.join(root, f)));
+  const whole = routeMatrix(root, appFiles);
+  const inRun = (r: { file: string; handlerFile?: string | null }): boolean =>
+    unitFiles.has(r.file) || (!!r.handlerFile && unitFiles.has(r.handlerFile));
+  const routes = whole.routes.filter(inRun);
+  const unparsed = whole.unparsed.filter(inRun);
+  // A write handler ranks high whichever run hunts it, so the whole matrix decides it.
+  const writeHandlers = new Set(whole.routes.filter((r) => r.verb !== 'GET' && r.handlerFile).map((r) => r.handlerFile!));
+  const texts = new Map([...unitFiles].map((f) => [f, read(root, f)]));
   const hits: Hit[] = [];
   for (const [file, text] of texts) {
     text.split('\n').forEach((l, i) => {
@@ -286,29 +311,26 @@ function inventory(root: string, out: string, ledgerPath?: string): void {
   }
   const hitCount = new Map<string, number>();
   for (const h of hits) hitCount.set(h.file, (hitCount.get(h.file) ?? 0) + 1);
-  const previous = ledgerPath && existsSync(ledgerPath) ? JSON.parse(readFileSync(ledgerPath, 'utf8')) : null;
-  const prevFiles: Record<string, string> = previous?.files ?? {};
-  const prevStories: Record<string, string> = previous?.stories ?? {};
-  const hashes = Object.fromEntries([...texts].map(([f, t]) => [f, sha(t)]));
-  const units: Unit[] = files.map((f) => ({
-    file: f,
-    rank: rankOf(f, texts.get(f)!, writeHandlers.has(f)),
-    skill: skillOf(f),
-    lines: texts.get(f)!.split('\n').length,
-    recipeHits: hitCount.get(f) ?? 0,
-    changed: !previous || prevFiles[f] !== hashes[f],
-  })).sort((a, b) => b.rank - a.rank || a.file.localeCompare(b.file));
-  const stories = storySections(root).map((s) => ({ ...s, changed: !previous || prevStories[s.id] !== s.hash }));
+  const units: Unit[] = given.map((u) => {
+    const rank = rankOf(u.file, texts.get(u.file)!, writeHandlers.has(u.file));
+    return {
+      id: u.id, file: u.file, textPath: u.textPath, hash: u.hash, slices: u.slices ?? [],
+      rank, model: rank >= 4 ? 'opus' : 'sonnet', skill: skillOf(u.file), lines: u.lines, recipeHits: hitCount.get(u.file) ?? 0,
+    };
+  }).sort((a, b) => b.rank - a.rank || a.file.localeCompare(b.file));
+  // The stories the run's routes serve; a story's oracle rows are written again only when
+  // its row file is missing or was written from other text.
+  const served = new Set(routes.flatMap((r) => r.stories));
+  const stories = storySections(root).filter((s) => served.has(s.id))
+    .map((s) => ({ ...s, changed: oracleHash(oracleDir, s.id) !== s.hash }));
   const result = {
     head: git(['rev-parse', 'HEAD'], root).trim(),
     units, routes, unparsedRoutes: unparsed, recipeHits: hits, stories,
-    files: hashes,
   };
   writeFileSync(out, `${JSON.stringify(result, null, 2)}\n`);
-  const changed = units.filter((u) => u.changed).length;
   process.stdout.write(
-    `units: ${units.length} (${changed} to hunt); ranks 5-1: ${[5, 4, 3, 2, 1].map((r) => units.filter((u) => u.rank === r).length).join('/')}; ` +
-    `routes: ${routes.length} (${unparsed.length} unparsed); recipe hits: ${hits.length}; ` +
+    `units: ${units.length} (${units.reduce((n, u) => n + u.lines, 0)} lines); ranks 5-1: ${[5, 4, 3, 2, 1].map((r) => units.filter((u) => u.rank === r).length).join('/')}; ` +
+    `routes: ${routes.length} of ${whole.routes.length} (${unparsed.length} unparsed); recipe hits: ${hits.length}; ` +
     `stories: ${stories.length} (${stories.filter((s) => s.changed).length} changed)\n`,
   );
 }
@@ -316,86 +338,68 @@ function inventory(root: string, out: string, ledgerPath?: string): void {
 function pack(inventoryPath: string, outDir: string): void {
   const inv = JSON.parse(readFileSync(inventoryPath, 'utf8'));
   mkdirSync(outDir, { recursive: true });
-  const written: Array<{ file: string; kind: string; model: string; skill: string; units: number }> = [];
-  const emit = (name: string, body: object, meta: { kind: string; model: string; skill: string; units: number }): void => {
+  const written: Array<{ file: string; kind: string; model: string; skill: string; units: number; lines: number }> = [];
+  const emit = (name: string, body: object, meta: { kind: string; model: string; skill: string; units: number; lines: number }): void => {
     const file = path.join(outDir, `${name}.json`);
     writeFileSync(file, `${JSON.stringify(body, null, 2)}\n`);
     written.push({ file, ...meta });
   };
-  for (const cls of CROSS_CUTTING) {
-    const recipes = RECIPES.filter((r) => r.classes.includes(cls)).map((r) => r.name);
-    emit(`class-${cls}`, {
-      class: cls, routes: inv.routes, unparsedRoutes: inv.unparsedRoutes,
-      recipeHits: inv.recipeHits.filter((h: Hit) => recipes.includes(h.recipe)),
-    }, { kind: 'class', model: 'opus', skill: 'bug-hunt', units: 0 });
+  // A class is a property of how every route is guarded: with no route in the run there is
+  // nothing for it to check. A declaration the parser could not read still counts as one.
+  if (inv.routes.length || inv.unparsedRoutes.length) {
+    for (const cls of CROSS_CUTTING) {
+      const recipes = RECIPES.filter((r) => r.classes.includes(cls)).map((r) => r.name);
+      emit(`class-${cls}`, {
+        class: cls, routes: inv.routes, unparsedRoutes: inv.unparsedRoutes,
+        recipeHits: inv.recipeHits.filter((h: Hit) => recipes.includes(h.recipe)),
+      }, { kind: 'class', model: 'opus', skill: 'bug-hunt', units: 0, lines: 0 });
+    }
   }
-  // Changed units in rank order, packed by skill and top-level tree so a hunter reads
-  // neighbouring code together; a file larger than the budget is a pack alone.
-  const changed: Unit[] = inv.units.filter((u: Unit) => u.changed);
+  // Every unit, packed by skill and model, largest first into the first pack it fits, so a
+  // run needs as few hunters as its lines allow (each is one agent of the workflow's few); a
+  // unit larger than the budget is a pack alone. A pack lists its units in path order.
+  const units: Unit[] = inv.units;
   const groups = new Map<string, Unit[]>();
-  for (const u of changed) {
-    const key = `${u.skill}|${u.file.split('/').slice(0, 2).join('/')}|${u.rank >= 4 ? 'high' : 'low'}`;
+  for (const u of units) {
+    const key = `${u.skill}|${u.model}`;
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key)!.push(u);
   }
   let n = 0;
   for (const [key, members] of groups) {
-    const [skill, , band] = key.split('|');
-    let cur: Unit[] = [];
-    let lines = 0;
-    const flush = (): void => {
-      if (!cur.length) return;
+    const [skill, model] = key.split('|');
+    const bins: Array<{ units: Unit[]; lines: number }> = [];
+    for (const u of [...members].sort((a, b) => b.lines - a.lines || a.file.localeCompare(b.file))) {
+      const bin = bins.find((b) => b.units.length < PACK_MAX_FILES && b.lines + u.lines <= PACK_MAX_LINES);
+      if (bin) {
+        bin.units.push(u);
+        bin.lines += u.lines;
+      } else {
+        bins.push({ units: [u], lines: u.lines });
+      }
+    }
+    for (const bin of bins) {
+      const cur = bin.units.sort((a, b) => a.file.localeCompare(b.file));
       const set = new Set(cur.map((u) => u.file));
       emit(`units-${++n}`, {
         skill, units: cur,
         routes: inv.routes.filter((r: Route) => set.has(r.file) || (r.handlerFile && set.has(r.handlerFile))),
         recipeHits: inv.recipeHits.filter((h: Hit) => set.has(h.file)),
-      }, { kind: 'units', model: band === 'high' ? 'opus' : 'sonnet', skill, units: cur.length });
-      cur = [];
-      lines = 0;
-    };
-    for (const u of members) {
-      if (cur.length && (cur.length >= PACK_MAX_FILES || lines + u.lines > PACK_MAX_LINES)) flush();
-      cur.push(u);
-      lines += u.lines;
+      }, { kind: 'units', model, skill, units: cur.length, lines: bin.lines });
     }
-    flush();
   }
   writeFileSync(path.join(outDir, 'summary.json'), `${JSON.stringify({ packs: written }, null, 2)}\n`);
   process.stdout.write(
     `packs: ${written.filter((p) => p.kind === 'class').length} cross-cutting, ${written.filter((p) => p.kind === 'units').length} of units ` +
-    `(${changed.length} units)\n`,
+    `(${units.length} units)\n`,
   );
-}
-
-function record(ledgerPath: string, inventoryPath: string, unitsPath?: string): void {
-  const inv = JSON.parse(readFileSync(inventoryPath, 'utf8'));
-  const prior = existsSync(ledgerPath) ? JSON.parse(readFileSync(ledgerPath, 'utf8')) : {};
-  let files: Record<string, string> = inv.files ?? {};
-  let stories = Object.fromEntries((inv.stories ?? []).map((s: { id: string; hash: string }) => [s.id, s.hash]));
-  if (unitsPath) {
-    const wanted: string[] = JSON.parse(readFileSync(unitsPath, 'utf8'));
-    const unknown = wanted.filter((f) => !(f in files));
-    if (unknown.length) fail(`units not in the inventory: ${unknown.join(', ')}`);
-    files = Object.fromEntries(wanted.map((f) => [f, files[f]]));
-    // A partial run did not run the whole oracle, so it records no story as read.
-    stories = {};
-  }
-  const ledger = {
-    head: inv.head,
-    files: { ...(prior.files ?? {}), ...files },
-    stories: { ...(prior.stories ?? {}), ...stories },
-  };
-  writeFileSync(ledgerPath, `${JSON.stringify(ledger, null, 2)}\n`);
-  process.stdout.write(`ledger: ${Object.keys(ledger.files).length} files, ${Object.keys(ledger.stories).length} stories\n`);
 }
 
 function main(): void {
   const { mode, flags } = parseArgs(process.argv.slice(2));
   const root = git(['rev-parse', '--show-toplevel'], process.cwd()).trim();
-  if (mode === 'inventory') inventory(root, flags.out, flags.ledger);
-  else if (mode === 'pack') pack(flags.inventory, flags.out);
-  else record(flags.ledger, flags.from, flags.units);
+  if (mode === 'inventory') inventory(root, flags.from, flags.oracle, flags.out);
+  else pack(flags.inventory, flags.out);
 }
 
 main();

@@ -445,10 +445,20 @@ if [[ "$MODE" == drill ]]; then
 
   # The alarm's state transitions since this run began, oldest first. The
   # start date is given to AWS and applied again here, so a transition from
-  # before the run can never count as this run's proof.
+  # before the run can never count as this run's proof. The CLI renders each
+  # Timestamp in the operator's own time zone, so its offset is applied, not
+  # assumed to be UTC, and a Timestamp in no form read here is an error rather
+  # than a transition quietly left out.
   judge_history() {
     jq -r --argjson start "$STARTED_EPOCH" '
-      def ep: sub("\\.[0-9]+"; "") | sub("(\\+00:00|Z)$"; "") | . + "Z" | fromdateiso8601;
+      def ep: . as $raw
+        | (capture("^(?<d>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\\.[0-9]+)?(?<z>Z|[+-][0-9]{2}:?[0-9]{2})$")
+           // error("an alarm history Timestamp in no form this run reads: \($raw)"))
+        | ((.d + "Z") | fromdateiso8601)
+          - (if .z == "Z" then 0
+             else (.z | capture("^(?<s>[+-])(?<h>[0-9]{2}):?(?<m>[0-9]{2})$")
+                   | ((.h | tonumber) * 3600 + (.m | tonumber) * 60) * (if .s == "+" then 1 else -1 end))
+             end);
       (.AlarmHistoryItems // [])
       | map({t: (.Timestamp | ep), s: (.HistorySummary // "")})
       | map(select(.t >= $start)) | sort_by(.t)

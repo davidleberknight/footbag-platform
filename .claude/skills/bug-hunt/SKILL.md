@@ -1,7 +1,7 @@
 ---
 name: bug-hunt
 disable-model-invocation: true
-description: Runs an adversarial bug hunt over every hunted file in the footbag-platform repository for defects against the design intent - implementation (security and correctness, checked against expected outcomes written from the stories before the code is read), unsafe design on the highest-risk surfaces, and code that breaks clear intent, including harness guards that do not guard. Runs after an extended doc sync, which owns document drift. Orchestrates in plan mode in the MAIN session through a saved workflow whose hunters probe their own candidates against the local dev stack, has every candidate refuted in fresh context, and writes findings to BUGS.md only after plan approval; remediation happens in later sessions. Invoke ONLY when the user explicitly asks for a "bug hunt", "bug sweep" or "design bug hunt" by name. Do NOT infer it from "adversarial review", "security pass", "review the code", or "doc sync". Not a testing strategy, not a documentation audit and not browser QA.
+description: Runs an adversarial bug hunt, one approved run at a time over the extended doc sync's area scope, for defects against the design intent - implementation (security and correctness, checked against expected outcomes written from the stories before the code is read), unsafe design on the highest-risk surfaces, and code that breaks clear intent, including harness guards that do not guard. Follows the extended doc sync area by area, which owns document drift. Orchestrates in plan mode in the MAIN session through a saved workflow whose hunters probe their own candidates, has every candidate refuted in fresh context, and writes findings to BUGS.md only after plan approval; remediation happens in later sessions. Invoke ONLY when the user explicitly asks for a "bug hunt", "bug sweep" or "design bug hunt" by name. Do NOT infer it from "adversarial review", "security pass", "review the code", or "doc sync". Not a testing strategy, not a documentation audit and not browser QA.
 ---
 
 # Bug Hunt: adversarial defect hunt across design, code and the discrepancies between them
@@ -64,7 +64,7 @@ finding-count target: a short findings list is a valid result.
   because only the main session can ask the human. The repository is never written: the
   sole writes are the hunters' throwaway probes in the session scratchpad, the run directory
   `footbag_private_repo/bug-hunt-run/<date>/`, `BUGS.md` after the maintainer approves the
-  finalized plan, and the run position in `position.md` inside the run directory.
+  finalized plan, and the hunt ledger through the hunt record command (section 11).
 - **Single deliverable, then a clean handoff.** Triage and fresh-context re-verification
   happen in a later session; the `BUGS.md` header carries the standing re-audit
   instruction (section 9).
@@ -81,7 +81,9 @@ finding-count target: a short findings list is a valid result.
   context and a recommendation.
 - **Reproduce before recording.** An implementation finding carries one concrete
   reproduction, run by the hunter that found it: a request against the local dev server
-  (`./run_dev.sh`, which the orchestrator starts before the hunt, local database only), a
+  (`./run_dev.sh`, which the orchestrator starts only for a run that holds a route, local
+  database only), a run of an operational script with every external binary stubbed through
+  its test seam, a
   `sqlite3 -readonly` query against the local real-data build, a run of an existing test
   with `npx vitest run <file>`, or a throwaway probe in the session scratchpad, never
   committed. Never staging or production. A candidate with no reproduction is a Lead naming
@@ -95,14 +97,17 @@ finding-count target: a short findings list is a valid result.
 
 ## 4. Scope
 
-- **Whole-repository run, the default.** "Run the bug hunt" hunts every unit the inventory
-  (`scripts/bug-hunt-inventory.ts`) lists, or on a rerun every unit its ledger
-  (`footbag_private_repo/BUG_HUNT_LEDGER.json`) shows changed. A unit the inventory marks for
-  the freestyle hunt goes to `freestyle-bug-hunt`, and a pipeline unit is hunted under the
-  pipeline invariant gate. The run directory's `position.md` holds the run position.
-  When the private checkout is absent, say so in one line, keep the run directory and ledger
+- **The doc sync's scope, one run at a time.** A run hunts what the extended doc sync's
+  approved area scope and line budget hand it (its inventory with `--purpose hunt`): area by
+  area, only as far as the doc sync has recorded and the maintainer has ruled, each unit once
+  until its code changes. The hunt ledger (`footbag_private_repo/BUG_HUNT_LEDGER.json`) holds
+  the run position and the rulings. A run starts only on the maintainer's go for that run,
+  after its size is reported. A unit the inventory marks for the freestyle hunt goes to
+  `freestyle-bug-hunt`, and a pipeline unit is hunted under the pipeline invariant gate. When
+  the private checkout is absent, say so in one line, keep the run directory and hunt ledger
   in the session scratchpad, and hunt as usual.
-- **Implementation layer:** the deployed surface, derived fresh every run per
+- **Implementation layer:** the run's units; for a run holding a route, the deployed
+  surface, derived fresh per
   `.claude/skills/deployed-surface/SKILL.md`.
 - **Design layer:** the threat model over the five-ranked surfaces and the stories behind
   them, undelivered ones included. "Not built yet" is a status fact, never a finding.
@@ -124,9 +129,12 @@ finding-count target: a short findings list is a valid result.
 
 1. This file and the two briefs' tables of contents.
 2. Root `CLAUDE.md`: the authority order (do not restate it).
-3. Run `npx tsx scripts/bug-hunt-inventory.ts --inventory --out <run>/inventory.json --ledger <ledger>`,
-   then `--pack --inventory <run>/inventory.json --out <run>/packs`. Read the summary lines;
-   every unparsed route is read by the auth-gate class pack, and say how many there are.
+3. `npx tsx scripts/extended-doc-sync-inventory.ts --status --purpose hunt --scope-from footbag_private_repo/DOC_SYNC_LEDGER.json --ledger footbag_private_repo/BUG_HUNT_LEDGER.json --private-root footbag_private_repo`,
+   then the same with `--inventory --out <run>/hunt.json` in place of `--status`. Then
+   `npx tsx scripts/bug-hunt-inventory.ts --inventory --from <run>/hunt.json --oracle footbag_private_repo/bug-hunt-run/oracle --out <run>/inventory.json`
+   and `--pack --inventory <run>/inventory.json --out <run>/packs`. Tell the maintainer the
+   areas, units, lines and packs, and go on only on their go for this run. Every unparsed
+   route is read by the auth-gate class pack; say how many there are.
 4. One Sonnet agent builds the tracked-work exclusion list: open issues from the
    maintainers' private tracker (`gh issue list -R "$FOOTBAG_PRIVATE_REPO" --state open`,
    read-only) plus `footbag_private_repo/BUGS.md`, and audits every existing `BUGS.md` entry
@@ -134,25 +142,29 @@ finding-count target: a short findings list is a valid result.
    landed fixes for removal). If `FOOTBAG_PRIVATE_REPO` is unset, say one line that the
    tracker is not wired here and proceed with `BUGS.md` alone. Corrections land in the
    final approved write.
-5. Check the drift pass ran: run the extended doc sync inventory against its ledger
-   (`footbag_private_repo/DOC_SYNC_LEDGER.json`); if the ledger is missing or lists any
-   document as changed, say so in one line and recommend running `extended-doc-sync`
-   first, because the oracle reads those documents.
-6. Start the dev stack (`./run_dev.sh`) for the hunters' probes, unless the kickoff says
-   not to; then every probe is recorded not-run and unreproduced candidates stay Leads.
+5. The hunt inventory hands out no unit of an area the doc sync has not recorded and the
+   maintainer has not ruled, and lists those areas as waiting; when it hands out none, say so
+   in one line and recommend the next doc sync run. Each unit's text ends with the document
+   lines that name it, checked by the doc sync: they state what the unit must do.
+6. Start the dev stack (`./run_dev.sh`) only when the pack summary has a class pack (the run
+   holds a route) and the kickoff allows it. Otherwise a probe is a test run, a throwaway
+   probe in the scratchpad, or a script run with every external binary stubbed through its
+   test seam; a candidate only a running stack could reproduce stays a Lead.
 
 Governance and IFPA pre-reads (`docs/DATA_GOVERNANCE.md`, `ifpa/*`) are loaded by the lane
 whose candidate touches them and re-read by the orchestrator when it verifies.
 
 ## 6. Method: oracle, hunt, refute, resolve
 
-1. Oracle: `Workflow({ name: 'bug-hunt-stages', args: { stage: 'oracle', stories: <the inventory's changed stories>, oracleDir: 'footbag_private_repo/bug-hunt-run/oracle' } })`.
-   The oracle directory persists across runs, so an unchanged story keeps its rows.
-2. Hunt: `Workflow({ name: 'bug-hunt-stages', args: { stage: 'hunt', packs: <the pack summary's packs>, oracleDir, probes: <true unless the kickoff says not>, devUrl, scratchDir: <session scratchpad>/probes, tracked: <the exclusion list>, resultsPath: '<run>/results.json' } })`.
+1. Oracle, only when the inventory lists a changed story: `Workflow({ name: 'bug-hunt-stages', args: { stage: 'oracle', stories: <the inventory's changed stories>, oracleDir: 'footbag_private_repo/bug-hunt-run/oracle' } })`.
+   The oracle directory persists across runs and each row file carries the hash of the story
+   text it was written from, so an unchanged story keeps its rows.
+2. Hunt: `Workflow({ name: 'bug-hunt-stages', args: { stage: 'hunt', packs: <the pack summary's packs>, oracleDir, probes: <true unless the kickoff says not>, devUrl: <only when the stack runs>, priorRulings: <hunt.json's priorRulings>, scratchDir: <session scratchpad>/probes, tracked: <the exclusion list>, resultsPath: '<run>/results.json' } })`.
    It hunts every pack, keeps candidates below the confidence floor as Leads, pools the rest
    to fresh-context refuters, and writes the proposed findings, Leads and questions.
 3. Every unit it returns as not reached is hunted again in a pack of its own, until none is.
-4. The UI/UX pass (`REFERENCE.md` 4.4.54) runs as its own agent on the dev stack:
+4. When the run holds a route that renders a page, the UI/UX pass (`REFERENCE.md` 4.4.54)
+   runs as its own agent on the dev stack:
    `general-purpose` with the Playwright MCP tools, one snapshot per page per viewport,
    measured with the rendered-style helper, no screenshots.
 5. Re-verify in the main session only a finding above Low with no failing probe, and spot-
@@ -165,9 +177,12 @@ story, from the rows the hunters return: probe-verified, test-verified, traced o
 ### Phase H: resolve, then finalize
 
 No finding is finalized while it rests on a guess. Work every discrepancy through the
-sources first; where they clearly determine the answer, record the finding with that
-answer as its recommendation, for the maintainer to rule on with the plan. Where they do
-not, the question goes to the human BEFORE the report is finalized, one at a time, each
+sources first. Where unambiguous design intent, or, only where the design is silent, the
+AWS Well-Architected Framework or the vendor's published guidance (researched this session,
+the page cited) settles the answer, the finding goes on one ratify-only list, one plain
+sentence each naming the fix and what settled it; one approval covers the list, and any item
+the maintainer names is pulled out and asked on its own. Only what neither settles goes to the
+human BEFORE the report is finalized, one at a time, at most ten in a session, each
 self-contained with a recommendation derived from design intent. Classify each open design
 decision by owner (CTO (project maintainer), IFPA secretary, IFPA Board (bylaw votes only:
 funds account, dues and membership levels, election timing), legacy-site webmaster,
@@ -304,17 +319,18 @@ yes or no.
 ## 11. Stopping condition: every unit, once
 
 Every unit the inventory lists for this run is hunted with every category that applies. Rank
-decides the model, effort, read budget and order, never whether a unit is hunted. The hunt is
+decides the model, effort and order, never whether a unit is hunted. The run is
 done when:
 
-- (a) the deployed surface was re-derived this run and every story classified per
+- (a) when the run holds a route, the deployed surface was re-derived this run and every story classified per
   `.claude/skills/deployed-surface/SKILL.md`, each deployed story's expected outcomes written
   from its text before the code was read (the oracle);
 - (b) every pack has returned, and every unit is marked read (none not-reached);
-- (c) every cross-cutting class pack has returned over the whole route matrix;
+- (c) every cross-cutting class pack, when the run has any, has returned over the run's routes;
 - (d) every candidate is probed where it can be and judged real, not real, or kept as a Lead
   by a fresh-context refuter, and a final sweep for each major noun in the findings has run;
-- (e) the coverage ledger has a row for every success criterion of a deployed story, and none
+- (e) the coverage ledger has a row for every success criterion of a deployed story the
+  run's routes serve, and none
   behind a five-ranked surface is unchecked;
 - (f) every question was resolved one at a time before the plan was finalized, and output
   is restricted to `BUGS.md`.
@@ -322,8 +338,12 @@ done when:
 One discipline is mandatory: **invert the question** (the hunt brief's first step). The
 scenario tabletop in `DESIGN.md` is optional: run it when the kickoff names a design area, or
 when the leads cluster on one flow. A short findings list is a valid result; never re-sweep
-to reach a count. After the approved write, record the ledger:
-`npx tsx scripts/bug-hunt-inventory.ts --record --ledger <ledger> --from <run>/inventory.json`.
+to reach a count. After the approved write, record the run and the maintainer's rulings:
+write `{ "rulings": [{ "id", "title", "ruling" }] }` (a `findings` key is refused; defects
+live in `BUGS.md`) and run
+`npx tsx scripts/extended-doc-sync-inventory.ts --record --purpose hunt --results <run>/rulings.json --ledger footbag_private_repo/BUG_HUNT_LEDGER.json --from <run>/hunt.json`.
+The next run's hunters are told never to raise a ruled finding again. Then stop: the next run
+starts only on the maintainer's go.
 
 ## 12. After the write
 

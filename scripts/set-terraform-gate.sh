@@ -667,7 +667,10 @@ freeze_window_check() {
 
 # The count an aws call answers through --query 'length(...)', in AWS_COUNT. A
 # failed call is an error carrying AWS's own last line, never "absent", and an
-# answer that is not a count is an error too.
+# answer that is not a count is an error too. Text output answers the query once
+# per page of results, so every line is a count and they are added up. A call
+# cut short by --max-items is not one to make here: the CLI then runs the query
+# over its continuation record as well, and the length of nothing fails it.
 AWS_COUNT=""
 aws_count() {
   local label="$1" out rc=0
@@ -677,11 +680,11 @@ aws_count() {
     cr_error "${label} failed (exit ${rc}): $(tail -n 1 <<<"$out")"
     return 1
   fi
-  AWS_COUNT="$(tail -n 1 <<<"$out" | tr -d '[:space:]')"
-  if [[ ! "$AWS_COUNT" =~ ^[0-9]+$ ]]; then
+  if [[ ! "$out" =~ ^[0-9]+($'\n'[0-9]+)*$ ]]; then
     cr_error "${label} answered something other than a count"
     return 1
   fi
+  AWS_COUNT="$(awk '{ n += $1 } END { print n }' <<<"$out")"
 }
 
 # The tree's primary region, where its alarms and the app log group live, read
@@ -959,7 +962,7 @@ metric_precheck() {
       aws_count "searching /footbag/${TARGET}/app (${REGION}) for jobs.heartbeat" \
         logs filter-log-events --region "$REGION" --log-group-name "/footbag/${TARGET}/app" \
         --filter-pattern '{ $.msg = "jobs.heartbeat" }' --start-time "$since_ms" \
-        --max-items 1 --query 'length(events)' || return 1
+        --query 'length(events || `[]`)' || return 1
       present_msg="no jobs.heartbeat line in /footbag/${TARGET}/app (${REGION}) in the last fifteen minutes: the missed-run alarm treats missing data as breaching and would page at once. Deploy the worker and wait for its heartbeat first."
       ;;
     enable_billing_alarm)

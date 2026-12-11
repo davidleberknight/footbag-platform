@@ -31,7 +31,9 @@
  *     command that installs one rather than leaving the SDK to explain;
  *   - the run says which identity it is using, once, not once per read;
  *   - a stubbed AWS binary says so, because a stubbed run proves nothing about
- *     the workstation.
+ *     the workstation;
+ *   - every run, and every tool it starts, reads and prints time in UTC,
+ *     whatever zone the workstation is set to.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { spawnSync } from 'node:child_process';
@@ -409,6 +411,25 @@ describe('the job role is a fixed name', () => {
       FOOTBAG_DEV_TESTER_ROLE: 'SomeOtherRole',
     });
     expect(r.stdout).toContain('role=FootbagDevTester');
+  });
+});
+
+describe('every run reads and prints time in UTC', () => {
+  it('sets UTC for the run and its child processes, whatever zone the shell carries', () => {
+    // Defect caught: on a workstation set to another zone the AWS CLI renders
+    // every timestamp in that zone, and a script comparing it with a UTC
+    // instant misreads it by the offset: a break-glass drill reporting that an
+    // alarm which fired never did. The zone is a POSIX rule string, thirteen
+    // hours ahead, so no zone database is needed for the shell to honour it.
+    const before = spawnSync('bash', ['-c', 'date +%z'], {
+      encoding: 'utf-8',
+      env: { PATH: process.env.PATH ?? '', TZ: 'NZT-13' },
+      ...SPAWN_GUARD,
+    });
+    expect(before.stdout.trim(), 'the shell must honour the zone for this case to mean anything').toBe('+1300');
+    const r = withLib('echo "tz=$TZ"; bash -c "date +%z"', { TZ: 'NZT-13' });
+    expect(r.stdout).toContain('tz=UTC');
+    expect(r.stdout).toContain('+0000');
   });
 });
 

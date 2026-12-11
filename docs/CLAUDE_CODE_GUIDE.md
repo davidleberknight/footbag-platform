@@ -214,7 +214,7 @@ The skills, by purpose:
 - Design and scope: `design-intent`, `deployed-surface` (background method), `tracker-ops`.
 - Docs and pull requests: `doc-sync`, `prepare-pr`.
 - Freestyle and data: `footbag-freestyle-dictionary`, `freestyle-dictionary-surface`, `footbag-curated-media`, `pipeline-invariant-enforcer`, `legacy-delivery` (processing a legacy webmaster delivery end to end, started only by the maintainer).
-- Explicit-only reviews: `extended-doc-sync` (the whole-repository drift audit, run before a bug hunt), `bug-hunt`, `freestyle-bug-hunt`, `audit-memory`.
+- Explicit-only reviews: `extended-doc-sync` (the drift audit of the documents, service headers and the operational files the go-live documents name, by critical area; each area's bug hunt follows once its findings are ruled), `bug-hunt`, `freestyle-bug-hunt`, `audit-memory`.
 - Bug intake: `file-bug`, `triage-bugs`.
 - Operations, explicit-only: `check-vulnerabilities` (the on-request vulnerability report, ranked most urgent first) and `patch-versions` (security patching, on the maintainer's request).
 - The harness: `update-config`.

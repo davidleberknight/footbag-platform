@@ -203,9 +203,10 @@ if [[ "$1" == cloudtrail ]]; then
   if [[ -r "$STUB_TRAIL_DIR/$user.json" ]]; then cat "$STUB_TRAIL_DIR/$user.json"; else echo '[]'; fi
   exit 0
 fi
-region="" namespace="" metric="" group="" pattern="" start=""
+region="" namespace="" metric="" group="" pattern="" start="" maxitems=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --max-items) maxitems=1; shift 2 ;;
     --region) region="$2"; shift 2 ;;
     --namespace) namespace="$2"; shift 2 ;;
     --metric-name) metric="$2"; shift 2 ;;
@@ -222,7 +223,18 @@ if [[ -n "$group" ]]; then
 else
   key="$region:$namespace:$metric"
 fi
-if [[ "|\${STUB_PRESENT:-}|" == *"|$key|"* ]]; then echo 1; else echo 0; fi
+# A count is answered once per page of results, and a later page can be empty.
+# Cut short by --max-items, the CLI then runs the query over its own
+# continuation record, which holds no results, and fails as it did against a
+# live log group on 2026-12-11.
+if [[ "|\${STUB_PRESENT:-}|" == *"|$key|"* ]]; then
+  printf '1\\n'
+  if [[ "$maxitems" == 1 ]]; then
+    echo "aws: [ERROR]: In function length(), invalid type for value: None, expected one of: ['string', 'array', 'object'], received: \\"null\\"" >&2
+    exit 255
+  fi
+fi
+echo 0
 `;
 
 /** The stand-in for dig: records its arguments and prints STUB_NS, one

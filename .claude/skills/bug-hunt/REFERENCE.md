@@ -331,4 +331,4 @@ Calibration lenses for what classes to look for, never a compliance exercise, an
 
 ## High-signal static search recipes
 
-Accelerators, never substitutes for reading the call path. A recipe hit alone is never a finding; trace `request input -> controller -> service -> DB/adapters/templates -> response/audit/outbox`. The recipes live in `scripts/bug-hunt-inventory.ts`, which runs them once per hunt; each pack carries the hits in its own files, and each cross-cutting class pack the hits for its class.
+Accelerators, never substitutes for reading the call path. A recipe hit alone is never a finding; trace `request input -> controller -> service -> DB/adapters/templates -> response/audit/outbox`. The recipes live in `scripts/bug-hunt-inventory.ts`, which runs them once per run over that run's units; each pack carries the hits in its own files, and each cross-cutting class pack the hits for its class.
