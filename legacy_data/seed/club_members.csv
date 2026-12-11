@@ -32,7 +32,7 @@ legacy_club_key,mirror_member_id,display_name,alias
 1018615368,54108,Edgar Camargo,edgarcamargo
 1018615368,79113,Carlos Salamanca,elprofe
 1018615368,37291,Santiago J. Luque,Santiagoluque
-1018615368,44115,John H. Patiño rodriguez,johnblo
+1018615368,44115,John H. Patiño Rodriguez,johnblo
 1018615368,48197,Andres F. Candela Otero,cadc_kikin
 1018615368,54107,Santiago Giraldo,santiagogiraldo
 1018615368,54109,Edison J. Forero,JulianForero
@@ -111,7 +111,7 @@ legacy_club_key,mirror_member_id,display_name,alias
 1021573277,82856,Suzanne Misso,hacknee
 1025613544,67563,Damian P. Piechocki,Piechu
 1025613544,52379,Hubert G. Godlewski,godi
-1025613544,53184,Lukasz &. Furmanski,darrell
+1025613544,53184,Lukasz Ł. Furmanski,darrell
 1025613544,53322,Adam S. Czeszkiel,szczegolny
 1025613544,58893,DorOta D. Nelc,nelc
 1025613544,58894,Magdalena Skołowska,wcm1
@@ -770,7 +770,7 @@ legacy_club_key,mirror_member_id,display_name,alias
 1191142197,82301,Bettina Knobel,Better
 1199591758,78291,Diego Mejia Galeano,diemeji
 1199591758,78316,Giordano Aldana Cardenas,giorthamivust
-1199591758,78475,Cesar A. Rodriguez vivas,carv
+1199591758,78475,Cesar A. Rodriguez Vivas,carv
 1207087428,78591,Dinko D. Dimitrov,locoto
 1207087428,76678,Lili Dimitrova,lilito__
 1207087428,78592,Spurloz Dimitrov,Gorskiq_4ovek
@@ -891,7 +891,7 @@ legacy_club_key,mirror_member_id,display_name,alias
 1240323964,66045,Alberto Giraldo,agiraldo
 1240323964,72582,Luis Manrique,Chinno
 1240323964,77398,Elías A. González Calzadilla,augquim20
-1240323964,78293,Jose N. Mantilla paredes,nelsonmantilla
+1240323964,78293,Jose N. Mantilla Paredes,nelsonmantilla
 1240323964,79909,Roberto A. Da Silva,djportu
 1240323964,80297,Diego Chavez Diaz,mrdiego
 1240323964,80300,Ramon A. Zambrano De La Torre,Marron2
@@ -1273,7 +1273,7 @@ legacy_club_key,mirror_member_id,display_name,alias
 937589938,19284,Johannes Korff,Dr.Jones
 937589938,20049,David Latotzky,dragonhunter
 937589938,20191,Mikko Lepisto,uniqueo
-937589938,27690,henna dohmen,henna
+937589938,27690,Henna Dohmen,henna
 937589938,42914,Yves Kreil,koma
 937589938,43663,Philippe Spring,phisp
 937589938,43681,Fine Schwengbeck,fine
@@ -1403,7 +1403,7 @@ legacy_club_key,mirror_member_id,display_name,alias
 945727621,14016,Toomas Jakobson,T.J.
 945727621,20331,Marko Sool,Maxz
 945727621,20358,Priit Eylandt,shorty1
-945727621,27142,ronald r. pihlapson,ronny
+945727621,27142,Ronald R. Pihlapson,ronny
 945727621,27665,Janar Stamm,helper
 945727621,39456,Priit Kruus,kruus_p
 945727621,39601,Henri Raska,henri
@@ -1699,9 +1699,9 @@ legacy_club_key,mirror_member_id,display_name,alias
 995103575,37113,Ali Dastrandj,spinnin
 995103575,37266,Magdalena Thanhoffer,mcdaleen
 995103575,37269,Xenia Poole,ybab
-995103575,37288,mohammad dastranj,mc_modee
+995103575,37288,Mohammad Dastranj,mc_modee
 995103575,37289,Denise Kurz,mcDissy
-995103575,37293,flo hofhansl,kiefer
+995103575,37293,Flo Hofhansl,kiefer
 995103575,37300,Verena Scharf,holla
 995103575,37301,Eva Schindlegger,sonne
 995103575,37762,Elisabeth Sonnweber,mc.zap
@@ -1709,7 +1709,7 @@ legacy_club_key,mirror_member_id,display_name,alias
 995103575,37767,Sandra Harwalik,sandrina
 995103575,15023,Georg Schenk,elpresente
 995103575,37771,Martin Petrnousek,minime
-995103575,37785,vladimir Billich,otis
+995103575,37785,Vladimir Billich,otis
 995103575,38203,Parastu Gharehgozloo,McParpari
 995103575,39679,Johannes Leitner,snakerjoseph
 995103575,42686,Severin Weber,wisel
@@ -1952,7 +1952,7 @@ czech-republic,25359,Martin Mracek,toxyc
 czech-republic,36833,Pavel Cerveny,Pavel
 czech-republic,37422,Giulio De Blasio,mastarasta
 czech-republic,39732,Thomas Laboutka,labic
-czech-republic,43636,Daniel S ebek,danmastersebek
+czech-republic,43636,Daniel Šebek,danmastersebek
 czech-republic,43686,John Weber,johnweber
 czech-republic,53583,Jan Weber,honza
 czech-republic,65967,Michal Daněk,michal
@@ -2015,7 +2015,7 @@ dallas-tx,78688,Tomas Lopez,hellbassist
 dallas-tx,78741,Craig W. Lord,clloco
 dallas-tx,79824,Stephen Beare,Razorwire
 dallas-tx,79935,Karl Easley,karlo
-dallas-tx,79982,Sebastian Palao ricketts,sebastianwins
+dallas-tx,79982,Sebastian Palao Ricketts,sebastianwins
 dallas-tx,80528,Chris McCort,warlord
 dallas-tx,80566,Jon Spencer,dibs812
 dallas-tx,82836,Ethan Rohr,Varn
@@ -2034,7 +2034,7 @@ ffa,16129,Seppo Silvennoinen,seppo
 ffa,20573,Johannes Koivisto,johannes.koivisto
 ffa,20724,Ville Luotonen,VL
 ffa,27500,Mikko Walamies,walamies
-ffa,32979,Tony m. Westerlund,skangster76
+ffa,32979,Tony M. Westerlund,skangster76
 ffa,33133,Petteri Matikainen,menace
 ffa,33552,Mikko Hassinen,kimbrok
 ffa,36458,Mikko Honkonen,Daosis
@@ -2194,7 +2194,7 @@ nyfa,78966,Bryce Ledner,SpontaneousSpaz
 nyfa,79251,Albert Yau,fanclocker
 nyfa,79315,Declan B. Sleeper,epazepic
 nyfa,79590,Josh J. Newtown,D3M0NJ1NX
-nyfa,79693,Min jung Shin,chonggo2001
+nyfa,79693,Min Jung Shin,chonggo2001
 nyfa,79718,Radek Decowski,radek
 nyfa,79807,Matt Fliegel,fleegs
 nyfa,79968,Joshua Clark,joshuac3
@@ -2296,7 +2296,7 @@ seattle-freestyle,28004,Ryan Wasell,wasell
 seattle-freestyle,28099,Jen Luk,mooargyle
 seattle-freestyle,30722,Matt Dickson,spinningspaz
 seattle-freestyle,33191,Mike Strumpf,strumpfm
-seattle-freestyle,36030,James k Heath,hackmaster73
+seattle-freestyle,36030,James K Heath,hackmaster73
 seattle-freestyle,36889,Galen A. Gilmore,galen
 seattle-freestyle,39307,Mike Mirth,F0K0FF
 seattle-freestyle,39449,Kyle Thornton,kthornton

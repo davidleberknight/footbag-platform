@@ -29,7 +29,9 @@ upstream only, QC before done) and this file does not restate them.
   dump is the only source that knows a deleted row existed. Clubs are the exception: the club list
   is the mirror's club pages with the curated corrections applied, and the dump supplies no clubs,
   because a club the live site no longer served was deleted in effect.
-- **A correction belongs upstream, never in a regenerated artifact.** No stage of
+- **A correction to results or players is made by hand in `event_results/canonical_input/`, the
+  source of truth, which is never regenerated; any other correction belongs upstream, never in a
+  regenerated artifact.** No stage of
   any pipeline mode writes into the curated or overrides trees. Those files are
   changed by hand or by the dedicated curation tools, never by a run.
 - Mirror HTML is the highest-priority source for 1997-present results; structured curated CSVs are

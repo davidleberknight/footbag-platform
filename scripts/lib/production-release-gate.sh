@@ -31,13 +31,21 @@
 #   - a main that cannot be fetched, so where HEAD stands cannot be known;
 #   - a HEAD that main does not contain;
 #   - a CI aggregate check ("Type-check and test") that did not succeed on every
-#     run of this commit: finished red, still running, or not readable at all,
-#     as for an unpushed commit.
+#     run of this commit: finished red, still running (but see below), or not
+#     readable at all, as for an unpushed commit.
 #
 # WARNED, and allowed: a HEAD that is an earlier commit of main rather than its
 # tip. That is a rollback to a commit CI already proved, the fastest safe answer
 # to a bad release. The warning carries the staging-first reminder below, for
 # that earlier commit.
+#
+# WARNED, and allowed, only before go-live: CI still running, or not started,
+# on a pushed commit, while the production-live marker reads exactly "false".
+# Testing on production then does not wait for CI. Setting the marker live ends
+# it, with nothing to switch back, and a marker that cannot be read counts as
+# live. Red CI, or a CI result that cannot be read, is refused all the same.
+# The Amazon Linux step, and a check asked with --ci-green (the launch sequence
+# asks before the final member load), are held to finished CI throughout.
 #
 # Staging first, as a reminder and never as a check. No production script reads
 # staging, because what staging runs is no evidence about the tree being
@@ -117,7 +125,7 @@ _prg_slug() {
     | sed -E 's#/+$##; s#\.git$##'
 }
 
-# production_release_gate_require <repo-root> [--allow-seams]
+# production_release_gate_require <repo-root> [--allow-seams] [--ci-green]
 # The standalone question: would a production deploy of this tree be allowed?
 # Prints every refusal with what to do about it and returns 1, or prints any
 # warning and the pass line and returns 0.
@@ -144,20 +152,48 @@ _prg_report() {
     printf '  - %s\n' "${PRG_WARNINGS[@]}" >&2
   fi
   (( ${#PRG_BLOCKERS[@]} > 0 )) && return 1
-  echo "== Production release gate: clean, on main, CI green on every run for this commit." >&2
+  if (( PRG_CI_GREEN )); then
+    echo "== Production release gate: clean, on main, CI green on every run for this commit." >&2
+  else
+    echo "== Production release gate: clean, on main; CI not finished, allowed before go-live." >&2
+  fi
   return 0
 }
 
-# _prg_collect <repo-root> [--allow-seams]
-# Fills PRG_BLOCKERS with every rule that refuses and PRG_WARNINGS with the
-# rollback warning, each with what to do about it. Reads only: it changes nothing
-# anywhere, apart from fetching the canonical main into this repository's
-# origin/main.
+# _prg_not_live
+# Whether production is not live yet: the production-live marker reads exactly
+# "false". Anything else, an unreadable marker included, is live.
+_prg_not_live() {
+  local value
+  value="$(timeout "$PRODUCTION_RELEASE_TIMEOUT" aws ssm get-parameter \
+    --name /footbag/production/app/production_live --region us-east-1 \
+    --profile "${AWS_PROFILE:-footbag-operator}" \
+    --query Parameter.Value --output text </dev/null 2>/dev/null)" || return 1
+  [[ "$value" == "false" ]]
+}
+
+# _prg_collect <repo-root> [--allow-seams] [--ci-green]
+# Fills PRG_BLOCKERS with every rule that refuses, PRG_WARNINGS with the
+# warnings, each with what to do about it, and PRG_CI_GREEN with 1 only when
+# every run of the CI check succeeded. --ci-green holds the tree to finished CI
+# whatever the marker reads. Reads only: it changes nothing anywhere, apart from
+# fetching the canonical main into this repository's origin/main.
 _prg_collect() {
-  local root="$1" allow_seams=0
-  [[ "${2:-}" == "--allow-seams" ]] && allow_seams=1
+  local root="$1" allow_seams=0 ci_green_only=0 ci_read=0 unfinished=""
+  shift
+  while (( $# )); do
+    case "$1" in
+      --allow-seams) allow_seams=1 ;;
+      --ci-green)    ci_green_only=1 ;;
+    esac
+    shift
+  done
+  # Stepping the host's operating system holds its pin to a commit CI proved,
+  # and says so, so it waits for CI even before go-live.
+  [[ "${0##*/}" == "step-amazon-linux.sh" ]] && ci_green_only=1
   PRG_BLOCKERS=()
   PRG_WARNINGS=()
+  PRG_CI_GREEN=0
   local blockers=() warnings=() head main slug status_out
   local gh_bin=gh runs
 
@@ -216,17 +252,29 @@ _prg_collect() {
   # Every run of the aggregate check on this commit (a push and a pull request can
   # each produce one) must have succeeded, and at least one must exist.
   runs=""
-  if [[ -n "$head" && "$slug" == "$PRODUCTION_RELEASE_CANONICAL_SLUG" ]]; then
-    runs="$(timeout "$PRODUCTION_RELEASE_TIMEOUT" "$gh_bin" api "repos/${slug}/commits/${head}/check-runs" --paginate \
+  if [[ -n "$head" && "$slug" == "$PRODUCTION_RELEASE_CANONICAL_SLUG" ]] \
+    && runs="$(timeout "$PRODUCTION_RELEASE_TIMEOUT" "$gh_bin" api "repos/${slug}/commits/${head}/check-runs" --paginate \
       --jq ".check_runs[] | select(.name == \"${PRODUCTION_RELEASE_CI_CHECK}\") | (.conclusion // \"in_progress\")" \
-      </dev/null 2>/dev/null || true)"
+      </dev/null 2>/dev/null)"; then
+    ci_read=1
   fi
-  if [[ -z "$runs" ]]; then
-    blockers+=("the CI check \"${PRODUCTION_RELEASE_CI_CHECK}\" for ${head:0:12} could not be read (gh not signed in, or no run for this commit, such as an unpushed one)")
+  if (( ci_read == 0 )); then
+    unfinished="the CI check \"${PRODUCTION_RELEASE_CI_CHECK}\" for ${head:0:12} could not be read (gh not signed in, or an unpushed commit)"
+  elif [[ -z "$runs" ]]; then
+    unfinished="the CI check \"${PRODUCTION_RELEASE_CI_CHECK}\" for ${head:0:12} could not be read (no run for this commit, such as an unpushed one)"
   elif grep -qvxE 'success|in_progress' <<< "$runs"; then
     blockers+=("the CI check \"${PRODUCTION_RELEASE_CI_CHECK}\" for ${head:0:12} finished red ($(sort -u <<< "$runs" | paste -sd, -)); fix what failed, push, and let CI pass")
   elif grep -qvx 'success' <<< "$runs"; then
-    blockers+=("the CI check \"${PRODUCTION_RELEASE_CI_CHECK}\" for ${head:0:12} is not green on every run yet ($(sort -u <<< "$runs" | paste -sd, -)); wait for it to finish green")
+    unfinished="the CI check \"${PRODUCTION_RELEASE_CI_CHECK}\" for ${head:0:12} is not green on every run yet ($(sort -u <<< "$runs" | paste -sd, -)); wait for it to finish green"
+  else
+    PRG_CI_GREEN=1
+  fi
+  if [[ -n "$unfinished" ]]; then
+    if (( ci_read && ! ci_green_only )) && _prg_not_live; then
+      warnings+=("the CI check \"${PRODUCTION_RELEASE_CI_CHECK}\" has not finished for ${head:0:12}; production is not live yet, so this deploy may go on without it")
+    else
+      blockers+=("$unfinished")
+    fi
   fi
 
   PRG_BLOCKERS=(${blockers[@]+"${blockers[@]}"})

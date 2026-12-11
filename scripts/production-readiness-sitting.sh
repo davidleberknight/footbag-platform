@@ -788,6 +788,9 @@ PRODUCTION_PASS3_STEPS=(
 PRODUCTION_PASS4_STEPS=(
   'p4-7|read|tty|stdout=^The production archive bucket is already the source of truth|scripts/archive-source-switch.sh --target production --dry-run'
   'p4-7a|read+act|tty|-|scripts/host-diagnostics.sh --target production login-capable||Remove every test account through the member account-deletion flow. This step then reads that three or fewer sign-in-capable accounts are left on production, the most the load at p4-8a allows.'
+  # The members' real data goes on only with code CI has finished with, though
+  # production is not marked live until after the load.
+  'p4-7z|read|tty|-|scripts/verify-production-release.sh --ci-green'
   # The load resets the payments pause, and the stub checkout grants a tier
   # without payment, so the pause follows it at once; a run that stops after
   # the load began runs the pause itself (offer_owed_steps).
@@ -970,7 +973,7 @@ PRODUCTION_PASS3_NEEDS+=" p3-4g:p3-4f p3-4h:p3-4f p3-4h:p3-4g1 p3-4i:p3-4h p3-4j
 # Going live ends the reload that recovers a failed load, so it stands on the
 # loaded data's own checks and the smoke test, on the rollback snapshot and that
 # snapshot's own drill, taken in this run, with payments paused over the stub.
-PRODUCTION_PASS4_NEEDS="p4-10a:p4-8b p4-10a:p4-8c p4-10a:p4-8d p4-10a:p5-6 p4-10a:p4-9 p4-10a:p4-9a p5-2b:p5-2a"
+PRODUCTION_PASS4_NEEDS="p4-8a:p4-7z p4-10a:p4-8b p4-10a:p4-8c p4-10a:p4-8d p4-10a:p5-6 p4-10a:p4-9 p4-10a:p4-9a p5-2b:p5-2a"
 # The records move only once production reads live and what would stop the
 # window part way has been read, and nothing in the window runs without the go,
 # wherever the run starts. The read that nothing waits in Terraform (p4-0) is
@@ -1437,6 +1440,7 @@ watched_paths() {
       scripts/*.sh|legacy_data/*.sh)
         stem="${w##*/}"; stem="${stem%.sh}"
         WATCHED+=("$w" ":(glob)scripts/internal/${stem}*")
+        if [[ "$stem" == verify-production-release ]]; then WATCHED+=(scripts/lib/production-release-gate.sh); fi
         queue+=("$w")
         for f in "${ROOT}/scripts/internal/${stem}"*; do
           [[ -f "$f" ]] && queue+=("${f#"${ROOT}"/}")
@@ -1463,6 +1467,10 @@ watched_paths() {
           [[ -n "${TRACE_NAMES[$tok]:-}" ]] || continue
           for w in ${TRACE_NAMES[$tok]}; do
             [[ -n "${listed[$w]:-}" ]] && continue
+            # The release rules decide whether a deploy may start, not what it
+            # does, so a change to them lapses only a step that runs the check
+            # of them itself.
+            case "$w" in scripts/lib/production-release-gate.sh|scripts/verify-production-release.sh) continue ;; esac
             listed["$w"]=1
             WATCHED+=("$w"); queue+=("$w")
           done ;;

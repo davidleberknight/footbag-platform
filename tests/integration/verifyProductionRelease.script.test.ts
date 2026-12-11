@@ -20,7 +20,7 @@
  */
 import { describe, it, expect, afterAll } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, writeFileSync, copyFileSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync, copyFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createScratchDir, removeScratch } from '../fixtures/scratchDir';
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
@@ -470,6 +470,151 @@ describe('the release rules on a production deploy', () => {
     expect(res.rc, res.stderr).toBe('rc=1');
     expect(res.stderr).toContain(`${SEAM} is set; test seams are never honoured on a production deploy`);
     expect(res.stderr).not.toContain(`TEST SEAM: ${SEAM}=`);
+  });
+});
+
+/**
+ * The one relaxation: while the production-live marker reads exactly "false",
+ * CI that has not finished warns instead of refusing. aws is a stub on PATH that
+ * answers only the marker read, as gh is; a stub given no answer fails the way
+ * an unreadable parameter does.
+ */
+describe('unfinished CI before go-live', () => {
+  const MARKER = '/footbag/production/app/production_live';
+  const WARNED = 'has not finished for';
+
+  function marker(f: Fixture, answer: string | null): void {
+    writeFileSync(
+      join(f.bin, 'aws'),
+      '#!/usr/bin/env bash\n'
+        + `printf 'called\\n' >> ${JSON.stringify(join(f.bin, 'aws-calls'))}\n`
+        + `[[ "$1 $2" == "ssm get-parameter" && " $* " == *" --name ${MARKER} "* && " $* " == *" --region us-east-1 "* ]] || exit 1\n`
+        + (answer === null ? 'echo "AccessDenied" >&2; exit 1\n' : `printf '%s\\n' ${JSON.stringify(answer)}\n`),
+      { mode: 0o755 },
+    );
+  }
+  const onPath = (f: Fixture): Record<string, string> => ({ PATH: `${f.bin}:${process.env.PATH ?? ''}` });
+
+  // Defect caught: testing on production before go-live waits out a CI run on
+  // every fix, whether the run is still going or GitHub has not started it.
+  it('lets a deploy go on with a warning while production is not live, claiming no green', () => {
+    for (const answer of [['in_progress'], ['success', 'in_progress'], []]) {
+      const f = fixture();
+      f.answerCi(answer);
+      marker(f, 'false');
+      const res = runDeploy(f);
+      expect(res.rc, `${answer}: ${res.stderr}`).toBe('rc=0');
+      expect(res.stderr, `${answer}`).toContain(WARNED);
+      expect(res.stderr, `${answer}`).not.toContain('CI green');
+    }
+  });
+
+  // Defect caught: live production takes a commit CI has not proved, because the
+  // marker reads live, says something nobody meant, or cannot be read at all.
+  it('refuses unless the marker reads exactly false', () => {
+    for (const answer of ['true', 'False', 'false ', 'falsey', 'None', '', null]) {
+      const f = fixture();
+      f.answerCi(['in_progress']);
+      marker(f, answer);
+      const res = runDeploy(f);
+      expect(res.rc, `${answer}: ${res.stderr}`).toBe('rc=1');
+      expect(res.stderr, `${answer}`).toContain('is not green on every run yet');
+    }
+  });
+
+  // Defect caught: a marker read that failed is taken at its word, because it
+  // printed something before it failed.
+  it('refuses when the marker read fails, whatever it printed', () => {
+    const f = fixture();
+    f.answerCi(['in_progress']);
+    writeFileSync(join(f.bin, 'aws'), '#!/usr/bin/env bash\necho false\nexit 1\n', { mode: 0o755 });
+    const res = runDeploy(f);
+    expect(res.rc, res.stderr).toBe('rc=1');
+    expect(res.stderr).toContain('is not green on every run yet');
+  });
+
+  // Defect caught: the relaxation lets through what it was never meant to:
+  // code CI has rejected, code with no record on main, a CI answer nobody
+  // could read, or a safety step switched off.
+  it('still refuses everything else while production is not live', () => {
+    const cases: Array<[string, (f: Fixture) => Record<string, string>, string]> = [
+      ['red CI', (f) => { f.answerCi(['failure']); return {}; }, 'finished red'],
+      ['red beside running', (f) => { f.answerCi(['failure', 'in_progress']); return {}; }, 'finished red'],
+      ['a cancelled run', (f) => { f.answerCi(['cancelled']); return {}; }, 'finished red'],
+      ['CI unreadable', (f) => { f.answerCi(null); return {}; }, 'could not be read'],
+      ['uncommitted', (f) => { writeFileSync(join(f.work, 'scratch.txt'), 'x\n'); return {}; }, 'not clean'],
+      ['unpushed', (f) => {
+        writeFileSync(join(f.work, 'extra.txt'), 'x\n');
+        sh(f.work, 'git', ['add', '-A']);
+        sh(f.work, 'git', ['commit', '-q', '-m', 'not pushed']);
+        f.answerCi([]);
+        return {};
+      }, 'is not on main'],
+      ['a fork', (f) => {
+        sh(f.work, 'git', ['config', 'remote.origin.url', 'git@github.com:someone/footbag-platform.git']);
+        return {};
+      }, "origin is 'someone/footbag-platform'"],
+      ['a safety switch', () => ({ SKIP_SMOKE: 'yes' }), 'SKIP_SMOKE=yes'],
+    ];
+    for (const [name, arrange, fragment] of cases) {
+      const f = fixture();
+      f.answerCi(['in_progress']);
+      marker(f, 'false');
+      const res = runDeploy(f, arrange(f));
+      expect(res.rc, `${name}: ${res.stderr}`).toBe('rc=1');
+      expect(res.stderr, name).toContain(fragment);
+    }
+  });
+
+  // Defect caught: a deploy of proven code starts to depend on AWS answering.
+  it('does not read the marker when CI is green', () => {
+    const f = fixture();
+    marker(f, 'true');
+    expect(runDeploy(f).rc).toBe('rc=0');
+    expect(existsSync(join(f.bin, 'aws-calls'))).toBe(false);
+  });
+
+  // Defect caught: stepping the host's operating system reports its commit as
+  // proven by CI when CI had not finished.
+  it('holds the Amazon Linux step to green CI', () => {
+    const f = fixture();
+    f.answerCi(['in_progress']);
+    marker(f, 'false');
+    const step = join(f.work, 'scripts/step-amazon-linux.sh');
+    writeFileSync(step, 'source scripts/lib/production-release-gate.sh\nproduction_release_gate_deploy "$PWD"; echo "rc=$?"\n');
+    sh(f.work, 'git', ['add', '-A']);
+    sh(f.work, 'git', ['commit', '-q', '-m', 'the step']);
+    sh(f.work, 'git', ['push', '-q', 'origin', 'main']);
+    const env: NodeJS.ProcessEnv = { ...f.env, ...onPath(f) };
+    delete env[SEAM];
+    const res = spawnSync('bash', [step], { cwd: f.work, encoding: 'utf8', env, ...SPAWN_GUARD });
+    expect(res.stdout.trim(), res.stderr).toBe('rc=1');
+    expect(res.stderr).toContain('is not green on every run yet');
+  });
+
+  // Defect caught: the standalone check says CI proved a commit it did not, or
+  // the final member load runs on code CI has not finished with.
+  it('warns in the standalone check, claiming no CI result, and refuses it with --ci-green', () => {
+    const f = fixture();
+    f.answerCi(['in_progress']);
+    marker(f, 'false');
+    const env: NodeJS.ProcessEnv = { ...f.env, ...onPath(f) };
+    delete env[SEAM];
+    const check = (...args: string[]) => spawnSync('bash', [join(f.work, 'scripts/verify-production-release.sh'), ...args], {
+      cwd: f.work, encoding: 'utf8', env, ...SPAWN_GUARD,
+    });
+    const relaxed = check();
+    expect(relaxed.status, relaxed.stderr).toBe(0);
+    const report = closingReport(relaxed.stderr);
+    expect(report).toMatch(/Warnings \(1\):/);
+    expect(report).toContain(WARNED);
+    expect(report).not.toContain('succeeded on every run');
+    expect(report).toMatch(/Not proven:[\s\S]*CI/);
+    const strict = check('--ci-green');
+    expect(strict.status).toBe(1);
+    expect(closingReport(strict.stderr)).toContain('is not green on every run yet');
+    f.answerCi(['success']);
+    expect(check('--ci-green').status, 'green CI passes it').toBe(0);
   });
 });
 

@@ -89,11 +89,11 @@ def test_deploy_script_wires_the_guards_ahead_of_the_remote_half():
     executable = "\n".join(
         line for line in deploy.splitlines() if not line.lstrip().startswith("#")
     )
-    # The report library the guards print through travels first; libraries the
-    # remote half needs may sit between the guards and it. The guards must
-    # still run in this order, ahead of the remote half.
+    # The report library the guards print through travels first; libraries may
+    # sit on either side of the guards. The guards must still run in this
+    # order, ahead of the remote half.
     assert re.search(
-        r'cat "\$REMOTE_REPORT_LIB" "\$CUTOVER_GUARD" "\$PROD_LIVE_GUARD"'
+        r'cat "\$REMOTE_REPORT_LIB"( "\$[A-Z_]+_LIB")* "\$CUTOVER_GUARD" "\$PROD_LIVE_GUARD"'
         r'( "\$[A-Z_]+")* "\$REMOTE_HALF"',
         executable,
     ), (

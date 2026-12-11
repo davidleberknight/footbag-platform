@@ -51,15 +51,15 @@ Verify by mentally walking the orchestrator from a clean checkout. Flag any step
 
 ### 3. Canonical CSVs and derived artifacts are never patched
 
-`out/canonical/*.csv` and `event_results/canonical_input/*.csv` are pipeline outputs. Never:
+`event_results/canonical_input/*.csv` is the source of truth: correct it by hand, never by running the mirror pipeline again. `out/canonical/*.csv` is copied from it. Never:
 
-- Hand-edit them
+- Hand-edit `out/canonical/*.csv`
 - Patch them downstream inside a loader, workbook builder, or platform export
-- Treat them as inputs to upstream pipeline stages
+- Regenerate `event_results/canonical_input/*.csv` from the mirror
 
-The same holds for every derived artifact: the workbook (`out/Footbag_Results_Release.xlsx`), seed CSVs (`event_results/seed/mvfp_full/*.csv`), DB tables loaded from canonical, and scraper outputs (`out/scraped_footbag_moves.csv`, etc.); if a patch on one is the proposed fix, stop and trace upstream.
+Never patch any derived artifact: the workbook (`out/Footbag_Results_Release.xlsx`), seed CSVs (`event_results/seed/mvfp_full/*.csv`), DB tables loaded from canonical, and scraper outputs (`out/scraped_footbag_moves.csv`, etc.); if a patch on one is the proposed fix, stop and trace upstream.
 
-Fixes land at the source: parser, override file, identity-lock patch, or curated CSV. Then rebuild.
+Fixes land at the source: `event_results/canonical_input/*.csv`, the override file, or the curated CSV. Then reload.
 
 ### 4. Identity resolution happens upstream
 

@@ -22,7 +22,10 @@
 # attached; it reads CI through a signed-in gh, and a question it cannot answer
 # is a refusal.
 #
-# Usage: bash scripts/verify-production-release.sh
+# Before go-live, CI that has not finished warns rather than refuses.
+#
+# Usage: bash scripts/verify-production-release.sh [--ci-green]
+#   --ci-green  Refuse unfinished CI before go-live too.
 #
 # Exit: 0 the tree may ship; 1 refused; 2 a bad argument; 3 not proved, because
 # a test seam stood in for gh, so every rule may have passed but CI was not asked.
@@ -30,7 +33,7 @@
 set -euo pipefail
 
 case "${1:-}" in
-  -h|--help) sed -n '2,28p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  -h|--help) sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
 esac
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -44,7 +47,9 @@ source "${REPO_ROOT}/scripts/lib/closing-report.sh"
 # shellcheck source=scripts/lib/production-release-gate.sh
 source "${REPO_ROOT}/scripts/lib/production-release-gate.sh"
 
-[[ -z "${1:-}" ]] || { cr_error "unknown argument '$1'. This script takes none."; exit 2; }
+CI_GREEN=()
+if [[ "${1:-}" == "--ci-green" ]]; then CI_GREEN=(--ci-green); shift; fi
+[[ -z "${1:-}" ]] || { cr_error "unknown argument '$1'. This script takes only --ci-green."; exit 2; }
 
 # The standalone check honours the test seams, announced, so its suite can drive
 # it; the deploys never do.
@@ -53,7 +58,7 @@ source "${REPO_ROOT}/scripts/lib/production-release-gate.sh"
 
 # The rules leave what they found in PRG_BLOCKERS and PRG_WARNINGS; each becomes
 # an error or a warning here, so the exit follows from the list.
-if production_release_gate_require "$REPO_ROOT" --allow-seams; then
+if production_release_gate_require "$REPO_ROOT" --allow-seams "${CI_GREEN[@]+"${CI_GREEN[@]}"}"; then
   GATE_OK=1
 else
   GATE_OK=0
@@ -69,7 +74,12 @@ if (( GATE_OK )) && [[ -n "${FOOTBAG_GH_BIN:-}" ]]; then
   cr_finish_with 3 SYNTHETIC
 elif (( GATE_OK )); then
   echo "PASS: this tree may ship to production."
-  cr_proved "this tree may ship to production: it is clean, its origin is ${PRODUCTION_RELEASE_CANONICAL_SLUG}, main contains its HEAD, and CI's \"${PRODUCTION_RELEASE_CI_CHECK}\" check succeeded on every run for that commit"
+  if (( PRG_CI_GREEN )); then
+    cr_proved "this tree may ship to production: it is clean, its origin is ${PRODUCTION_RELEASE_CANONICAL_SLUG}, main contains its HEAD, and CI's \"${PRODUCTION_RELEASE_CI_CHECK}\" check succeeded on every run for that commit"
+  else
+    cr_proved "this tree may ship to production before go-live: it is clean, its origin is ${PRODUCTION_RELEASE_CANONICAL_SLUG}, and main contains its HEAD"
+    cr_unproved "the CI result: the check has not finished for this commit"
+  fi
   cr_unproved "that the release works once deployed: after the deploy, npm run test:deployed -- --target production checks it"
 elif (( ${#PRG_BLOCKERS[@]} == 0 )); then
   cr_error "the release rules refused this tree without naming a rule"

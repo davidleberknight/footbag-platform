@@ -71,6 +71,13 @@ describe('the frozen release candidate', () => {
     expect(r.status, r.out).toBe(0);
     expect(r.out).toContain(`RELEASE CANDIDATE OK: rc-1 at ${head}`);
   });
+  it('holds the candidate to finished CI', () => {
+    // Defect caught: a candidate frozen while CI was still running on it,
+    // because the release gate only warns about that before go-live.
+    writeFileSync(join(dir, 'gate'), '#!/usr/bin/env bash\n[[ " $* " == *" --ci-green "* ]]\n');
+    const r = run();
+    expect(r.status, r.out).toBe(0);
+  });
   it('passes when HEAD carries several tags and the log names any one of them', () => {
     // Defect caught: an arbitrary tag of several taken as the candidate's,
     // so a correctly logged candidate is refused.

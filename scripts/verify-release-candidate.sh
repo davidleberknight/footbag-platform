@@ -13,7 +13,8 @@
 #   1. A tag points at HEAD.
 #   2. The cutover log has a line naming that tag and HEAD's full SHA.
 #   3. The production release gate passes for this tree
-#      (scripts/verify-production-release.sh).
+#      (scripts/verify-production-release.sh --ci-green, since a frozen
+#      candidate is one CI has finished proving).
 #   4. Staging's deploy record names HEAD's commit, with no uncommitted path.
 #
 # Read-only: it reads git, the cutover log and staging's deploy record, and
@@ -77,7 +78,7 @@ else
 fi
 
 rc=0
-bash "$GATE_BIN" </dev/null > "${WORK}/gate.out" 2>&1 || rc=$?
+bash "$GATE_BIN" --ci-green </dev/null > "${WORK}/gate.out" 2>&1 || rc=$?
 if (( rc == 0 )); then pass "3 the production release gate passes" "verify-production-release.sh"
 else fail "3 the production release gate passes" "verify-production-release.sh exited ${rc}; run it for its reasons"; fi
 

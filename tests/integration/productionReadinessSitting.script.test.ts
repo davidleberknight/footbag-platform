@@ -2970,6 +2970,30 @@ describe('the run lock, the mute on any exit, and lapsed rows', () => {
     expect(sit([...p02a, '--status']).out).toMatch(/p02a +LAPSED \(what it runs changed since/);
   });
 
+  // Defect caught: changing who may deploy sends every finished step, the
+  // rebuild included, back to be run again, though no step's work changed; or
+  // the check of those rules itself reads as proved after it changes.
+  it('keeps a row standing when only the release rules it traces to change, and lapses the check of those rules', () => {
+    mkdirSync(join(root, 'scripts', 'lib'), { recursive: true });
+    writeFileSync(join(root, 'scripts', 'lib', 'production-release-gate.sh'), 'gate=1\n');
+    writeFileSync(join(root, 'scripts', 'verify-production-release.sh'), '#!/usr/bin/env bash\n# shellcheck source=lib/production-release-gate.sh\nexit 0\n');
+    writeFileSync(join(root, 'scripts', 'check-versions.sh'),
+      '#!/usr/bin/env bash\n# shellcheck source=lib/production-release-gate.sh\nbash "$(dirname "$0")/verify-production-release.sh"\nexit 0\n');
+    git('add', '-A');
+    git('-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', 'the release rules');
+    const p01a = ['--target', 'production', '--from-step', 'p01a', '--to-step', 'p01a'];
+    const p02a = ['--target', 'production', '--from-step', 'p02a', '--to-step', 'p02a'];
+    sit(p01a);
+    sit(p02a);
+    append('scripts/lib/production-release-gate.sh', 'a rule changed');
+    expect(sit([...p02a, '--status']).out).toMatch(/p02a +RECORDED ok/);
+    expect(sit([...p01a, '--status']).out).toMatch(/p01a +LAPSED \(what it runs changed since/);
+    append('scripts/verify-production-release.sh', 'the check of the rules changed');
+    expect(sit([...p02a, '--status']).out).toMatch(/p02a +RECORDED ok/);
+    append('scripts/check-versions.sh', 'the step\'s own script changed');
+    expect(sit([...p02a, '--status']).out).toMatch(/p02a +LAPSED \(what it runs changed since/);
+  });
+
   // Defect caught: a library that sources what no name in it spells, so the
   // trace cannot follow it, read as using nothing more, and a row standing
   // over a change to a library it may well load.
@@ -3611,6 +3635,7 @@ describe('the cutover passes', () => {
     expect(r.status, r.out).toBe(0);
     expect(stepCalls().map((c) => [c.call.replace(/^scripts\//, ''), c.line])).toEqual([
       ['host-diagnostics.sh --target production login-capable', ''],
+      ['verify-production-release.sh --ci-green', ''],
       ['deploy_to_aws.sh --target production --all-data -W --final-member-load', ''],
       [PAUSE.replace('scripts/', ''), PASSWORD],
       ['host-diagnostics.sh --target production tier-mapping', ''],
@@ -3698,6 +3723,17 @@ describe('the cutover passes', () => {
     expect(firstCall(/record-switch/)).toBeGreaterThan(-1);
   });
 
+  // Defect caught: the members' real data loaded by code continuous
+  // integration has not finished with, in one run or on a resume at the load.
+  it('does not load the members until CI is green on the commit', () => {
+    writeRules([{ match: 'scripts/verify-production-release.sh --ci-green', codes: [1] }]);
+    const r = sit(pass('4', '--from-step', 'p4-7z', '--to-step', 'p4-8a'));
+    expect(r.out).toMatch(/VERDICT: STOPPED AT p4-7z/);
+    sit(pass('4', '--from-step', 'p4-8a', '--to-step', 'p4-8a'));
+    expect(result('p4-8a')).toBe('skipped (needs p4-7z)');
+    expect(firstCall(/final-member-load/)).toBe(-1);
+  });
+
   // Defect caught: production made live on a resume, with no rollback drill
   // taken in that run, or with payments still open on the stub.
   it.each([
@@ -3730,7 +3766,7 @@ describe('the cutover passes', () => {
     ['the run ends at the load', [], 0],
   ] as [string, Rule[], number][])('pauses payments at once when %s', (_why, rules, status) => {
     writeRules(rules);
-    const r = sit(pass('4', '--from-step', 'p4-8a', '--to-step', 'p4-8a'));
+    const r = sit(pass('4', '--from-step', 'p4-7z', '--to-step', 'p4-8a'));
     expect(r.status, r.out).toBe(status);
     expect(pauses().map((c) => c.line)).toEqual([PASSWORD]);
     expect(result('p4-8b')).toBe('ok');
@@ -3740,7 +3776,7 @@ describe('the cutover passes', () => {
   // or asked for a second time the moment it is declined.
   it('reports payments still open when the pause itself fails, without trying it again', () => {
     writeRules([{ match: 'scripts/payments-pause.sh *', codes: [1] }]);
-    const r = sit(pass('4', '--from-step', 'p4-8a', '--to-step', 'p4-8b'));
+    const r = sit(pass('4', '--from-step', 'p4-7z', '--to-step', 'p4-8b'));
     expect(r.status).toBe(1);
     expect(r.out).toMatch(/payments are not paused after the final load/);
     expect(pauses()).toHaveLength(1);
@@ -3770,8 +3806,8 @@ describe('the cutover passes', () => {
     // while it runs; its read gives up on its own so the run can end.
     const hold = join(dir, 'hold');
     expect(spawnSync('mkfifo', [hold], SPAWN_GUARD).status).toBe(0);
-    writeFileSync(join(root, 'deploy_to_aws.sh'), `#!/usr/bin/env bash\nread -r -t 4 _ <> ${JSON.stringify(hold)}\n`);
-    const r = sit(pass('4', '--from-step', 'p4-8a', '--to-step', 'p4-8b'), [], { wrap: 'timeout --preserve-status -s INT 2' });
+    writeFileSync(join(root, 'deploy_to_aws.sh'), `#!/usr/bin/env bash\nread -r -t 8 _ <> ${JSON.stringify(hold)}\n`);
+    const r = sit(pass('4', '--from-step', 'p4-7z', '--to-step', 'p4-8b'), [], { wrap: 'timeout --preserve-status -s INT 4' });
     expect(r.status, r.out).toBe(130);
     expect(result('p4-8a')).toBe('interrupted');
     expect(r.out).toContain(`payments are not paused after the final load; put it right now with < <credential file> bash ${PAUSE}`);
