@@ -420,15 +420,13 @@ PRODUCTION_STEPS=(
   'p07e|read|cred|stdout=^ 2\. Terraform +DONE  && ^ 3\. Payments +N-A +payments dark && ^ 4\. Backup pipeline +DONE  && ^ 8\. Deployed runtime +DONE |scripts/bringup-status.sh --target production --profile footbag-operator'
   'p07g|read|tty|-|scripts/verify-replication.sh --target production'
   'p07g1|read|tty|-|scripts/verify-replication.sh --target production --inventory'
-  'p08a|read|cred|stdout=^  Members: +[1-9][0-9]*$ && ^  Newest audit: +[0-9]{4}-|scripts/restore-db.sh --target production --drill'
-  'p08b|read|cred|stdout=^  Members: +[1-9][0-9]*$ && ^  Newest audit: +[0-9]{4}-|scripts/restore-db.sh --target production --drill --bucket footbag-production-db-snapshots-dr'
   'p08c|read|cred|-|scripts/pre-cutover-checklist.sh --target production --no-snapshot --skip-tests --skip-outbox'
   # The application role may write the cutover's rollback artifact, and only
   # that, into the locked recovery bucket.
   'p08c1|read|tty|-|scripts/verify-preflip-write.sh --target production'
   'p07h|read|tty|-|scripts/apply-snapshot-retention.sh --target production --verify --profile footbag-operator'
   'p07i|read|tty|-|scripts/apply-bucket-tls-baseline.sh --verify-only --profile footbag-operator'
-  'p07j|read|cred|stdout=^  enabled: enabled$ && ^  active:  active$ && ^  toml: .*namespace *= *.CWAgent/production.|scripts/diagnose-cwagent.sh --target production'
+  'p07j|read|cred|stdout=^  enabled: enabled$ && ^  active:  active$ && ^  json: .namespace.: *.CWAgent/production.$|scripts/diagnose-cwagent.sh --target production'
   'p07k|read|tty|-|scripts/provision-ssm-secret.sh --target production --secret session_secret status --profile footbag-operator'
   'p07l|read|tty|-|scripts/verify-cutover-notice.sh --function --expect-live --profile footbag-operator'
   'p07m|read|cred|stdout=^live feed queues: .*/footbag-production-alarm-feed([[:space:]].*)?$ && ^live feed queues: .*/footbag-production-ses-feedback-feed([[:space:]].*)?$|scripts/activate-notification-feeds.sh --target production --status --profile footbag-operator'
@@ -445,6 +443,10 @@ PRODUCTION_STEPS=(
   'p10b|once|tty|log|scripts/admin-bootstrap-token.sh --target production --profile footbag-operator provision'
   'p10c|read|tty|stdout=^ABSENT:|scripts/admin-bootstrap-token.sh --target production --profile footbag-operator status --wait-minutes 30'
   'p10d|read|cred|stdout=6\. First admin +DONE|scripts/bringup-status.sh --target production --profile footbag-operator'
+  # A freshly loaded database may hold no audit row, and these drills want one,
+  # so each restores a backup taken after the first admin's claim wrote it.
+  'p08a|read|cred|after=p10c+10 && stdout=^  Members: +[1-9][0-9]*$ && ^  Newest audit: +[0-9]{4}-|scripts/restore-db.sh --target production --drill'
+  'p08b|read|cred|after=p10c+25 && stdout=^  Members: +[1-9][0-9]*$ && ^  Newest audit: +[0-9]{4}-|scripts/restore-db.sh --target production --drill --bucket footbag-production-db-snapshots-dr'
   'p10f|mailwalk|tty|log|scripts/confirm-alarm-subscription.sh --target production'
   # Every email subscription on production's alarm topics, main and critical
   # (and the us-west-2 one), read and recorded with its warnings before the

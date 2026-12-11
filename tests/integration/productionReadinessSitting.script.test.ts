@@ -2381,6 +2381,10 @@ describe('the production steps around email, the zero-logins gate and the archiv
   it('reads that an administrator now exists after the claim, and stops when none does', () => {
     const ids = order(dry());
     expect(ids.indexOf('p10d')).toBe(ids.indexOf('p10c') + 1);
+    // Defect caught: a restore drill of a database just rebuilt, whose audit
+    // log nobody has written to, stopping the pass on a sound backup.
+    expect(ids.indexOf('p08a')).toBeGreaterThan(ids.indexOf('p10d'));
+    expect(ids.indexOf('p08b')).toBeGreaterThan(ids.indexOf('p10d'));
     writeRules([{ match: 'scripts/bringup-status.sh *', stdout: ' 6. First admin               DONE     1 administrator(s) on the host database can sign in and act' }]);
     const ok = sit(['--target', 'production', '--from-step', 'p10d', '--to-step', 'p10d']);
     expect(ok.status, ok.out).toBe(0);
@@ -2435,7 +2439,10 @@ describe('the production steps around email, the zero-logins gate and the archiv
       [' 8. Deployed runtime         DONE ', ' 8. Deployed runtime         UNKNOWN '],
     ]],
     ['p07j', 'scripts/diagnose-cwagent.sh --target production', [
-      '  enabled: enabled', '  active:  active', '  toml: namespace = "CWAgent/production"',
+      // The agent's translated TOML names no namespace for host metrics, so
+      // the settings the service reads are what the step is judged on.
+      '  enabled: enabled', '  active:  active', '  json: "namespace": "CWAgent/production"',
+      '  toml: present, no namespace line (/opt/aws/amazon-cloudwatch-agent/etc/amazon-cloudwatch-agent.toml)',
     ], [
       ['  enabled: enabled', '  enabled: disabled'],
       ['  active:  active', '  active:  inactive'],
@@ -2458,8 +2465,9 @@ describe('the production steps around email, the zero-logins gate and the archiv
     ]],
   ] as const)('%s passes only on the expected state', (id, match, good, breaks) => {
     const lines = good.join('\n');
-    // The closing bring-up read runs only once the test key is recorded removed.
-    writeFileSync(logReal, `${LOG_HEAD}\n## 9. Production-readiness sitting\n\n| Started (UTC) | Finished (UTC) | Target | Step | Command | Result | Notes |\n|---|---|---|---|---|---|---|\n| 2026-11-24T00:00:00Z | 2026-11-24T01:00:00Z | production | p22e | x | ok |  |\n`);
+    // The closing bring-up read runs only once the test key is recorded removed,
+    // and a restore drill only after the first admin's claim.
+    writeFileSync(logReal, `${LOG_HEAD}\n## 9. Production-readiness sitting\n\n| Started (UTC) | Finished (UTC) | Target | Step | Command | Result | Notes |\n|---|---|---|---|---|---|---|\n| 2026-11-24T00:00:00Z | 2026-11-24T01:00:00Z | production | p22e | x | ok |  |\n| 2026-11-24T00:00:00Z | 2026-11-24T01:00:00Z | production | p10c | x | ok |  |\n`);
     writeRules([{ match, stdout: lines.replace(/\n/g, '\\n').replace(/\t/g, '\\t') }]);
     expect(sit(['--target', 'production', '--from-step', id, '--to-step', id]).status, id).toBe(0);
     for (const [from, to] of breaks) {

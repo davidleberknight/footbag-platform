@@ -19,8 +19,8 @@
 #   1. The application role may put an object under pre-flip/.
 #   2. It may not put one under routine/, the replicated stream.
 #   3. It may not delete anything under pre-flip/.
-#   4. The bucket's own policy holds nothing but denials of plaintext access.
-#      AWS's simulator does not evaluate a bucket policy for a role, so this
+#   4. The bucket's own policy holds nothing but denials of plaintext access and
+#      of deleting a stored version, which refuses no write. AWS's simulator does not evaluate a bucket policy for a role, so this
 #      read is what stands in for it: a policy statement of any other shape
 #      could refuse or widen the write, and the simulation would not show it.
 #      The CLI always connects over TLS, so a deny of plaintext access does
@@ -141,23 +141,27 @@ policy_err="$(mktemp)"
 cr_cleanup rm -f "$policy_err"
 if policy="$("$AWS_BIN" s3api get-bucket-policy --bucket "$BUCKET" --region "$BUCKET_REGION" \
       --query Policy --output text 2>"$policy_err")"; then
-  # Each statement that is anything but a denial of plaintext access is named.
+  # Each statement that is anything but a denial of plaintext access, or of
+  # deleting a stored version and nothing else, is named.
   if ! others="$(jq -r '
       [.Statement] | flatten | .[]
       | select(
           (.Effect != "Deny")
-          or (.Condition != {"Bool": {"aws:SecureTransport": "false"}})
+          or (
+            (.Condition != {"Bool": {"aws:SecureTransport": "false"}})
+            and (([.Action] | flatten) != ["s3:DeleteObjectVersion"])
+          )
         )
       | (.Sid // "(no Sid)")' <<<"$policy" 2>&1)"; then
     cr_error "the policy of ${BUCKET} did not parse as a policy document: ${others##*$'\n'}"
   elif [[ -n "$others" ]]; then
-    echo "  FAIL statements other than a plaintext deny: ${others//$'\n'/, }"
-    cr_error "the policy of ${BUCKET} holds statements other than a denial of plaintext access (${others//$'\n'/, }); the simulator does not evaluate a bucket policy for a role, so their effect on the cutover's write is unproven"
+    echo "  FAIL statements other than a denial of plaintext access or of deleting a version: ${others//$'\n'/, }"
+    cr_error "the policy of ${BUCKET} holds statements other than a denial of plaintext access or of deleting a version (${others//$'\n'/, }); the simulator does not evaluate a bucket policy for a role, so their effect on the cutover's write is unproven"
   elif [[ "$(jq '[.Statement] | flatten | length' <<<"$policy")" == 0 ]]; then
     cr_error "the policy of ${BUCKET} holds no statement; the tree declares a denial of plaintext access"
   else
-    echo "  OK   only denials of plaintext access"
-    cr_proved "the policy of ${BUCKET} holds only denials of plaintext access, which a TLS write passes"
+    echo "  OK   only denials of plaintext access or of deleting a version"
+    cr_proved "the policy of ${BUCKET} holds only denials of plaintext access or of deleting a version, which a TLS write passes"
   fi
 else
   cr_error "could not read the policy of ${BUCKET}: $(tail -n 1 "$policy_err")"

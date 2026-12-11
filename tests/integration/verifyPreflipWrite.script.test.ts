@@ -28,8 +28,9 @@ const SCRIPT = join(REPO_ROOT, 'scripts', 'verify-preflip-write.sh');
 const ROLE = 'arn:aws:iam::000000000000:role/footbag-production-app-runtime';
 const BUCKET_ARN = 'arn:aws:s3:::footbag-production-db-snapshots-dr';
 
-// The policy production's tree declares on the recovery bucket: one denial of
-// plaintext access (terraform/production/s3.tf, data "aws_iam_policy_document" "dr").
+// The policy production's tree declares on the recovery bucket: a denial of
+// plaintext access, and one of deleting a stored version by anyone but the
+// operator (terraform/production/s3.tf, data "aws_iam_policy_document" "dr").
 const DENY_PLAINTEXT = {
   Sid: 'DenyPlaintextAccess',
   Effect: 'Deny',
@@ -37,6 +38,14 @@ const DENY_PLAINTEXT = {
   Action: 's3:*',
   Resource: [BUCKET_ARN, `${BUCKET_ARN}/*`],
   Condition: { Bool: { 'aws:SecureTransport': 'false' } },
+};
+const DENY_VERSION_DELETION = {
+  Sid: 'DenyBackupVersionDeletion',
+  Effect: 'Deny',
+  Principal: { AWS: '*' },
+  Action: 's3:DeleteObjectVersion',
+  Resource: `${BUCKET_ARN}/*`,
+  Condition: { ArnNotEquals: { 'aws:PrincipalArn': 'arn:aws:iam::000000000000:user/footbag-operator' } },
 };
 const policyDoc = (...statements: object[]) =>
   JSON.stringify({ Version: '2012-10-17', Statement: statements });
@@ -99,7 +108,7 @@ function run(args: string[], o: Opts = {}) {
   const calls = join(dir, 'calls.log');
   const policy = join(dir, 'policy.json');
   writeFileSync(calls, '');
-  writeFileSync(policy, o.policy ?? policyDoc(DENY_PLAINTEXT));
+  writeFileSync(policy, o.policy ?? policyDoc(DENY_PLAINTEXT, DENY_VERSION_DELETION));
   const res = spawnSync('bash', [SCRIPT, ...args], {
     cwd: REPO_ROOT,
     encoding: 'utf-8',
@@ -143,7 +152,7 @@ describe('arguments', () => {
 });
 
 describe('the pre-flip write', () => {
-  it('passes the granted write, the two refusals and a plaintext-only bucket policy', () => {
+  it('passes the granted write, the two refusals and the bucket policy the tree declares', () => {
     // The positive case every failure below stands beside.
     const r = run(prod);
     expect(r.status, r.out).toBe(0);
@@ -192,13 +201,19 @@ describe('the pre-flip write', () => {
 });
 
 describe('the bucket policy', () => {
-  it('fails on any statement but a denial of plaintext access', () => {
+  it('fails on any statement but a denial of plaintext access or of deleting a version', () => {
     // The simulator does not evaluate a bucket policy for a role, so a
     // statement of another shape could refuse or widen the write unseen.
     const allow = { Sid: 'AllowSomething', Effect: 'Allow', Principal: { AWS: '*' }, Action: 's3:PutObject', Resource: `${BUCKET_ARN}/*` };
     const denyOther = { ...DENY_PLAINTEXT, Sid: 'DenyOther', Condition: { StringNotEquals: { 'aws:PrincipalAccount': '000000000000' } } };
     const denyAll = { ...DENY_PLAINTEXT, Sid: 'DenyAll', Condition: undefined };
-    for (const [name, stmt] of [['allow', allow], ['deny on another condition', denyOther], ['unconditional deny', denyAll]] as const) {
+    // Near misses of the version-deletion denial: one that reaches the write
+    // too, one that denies everything it does not name, and a grant.
+    const denyMore = { ...DENY_VERSION_DELETION, Sid: 'DenyMore', Action: ['s3:DeleteObjectVersion', 's3:PutObject'] };
+    const denyRest = { ...DENY_VERSION_DELETION, Sid: 'DenyRest', Action: undefined, NotAction: 's3:DeleteObjectVersion' };
+    const allowDeletion = { ...DENY_VERSION_DELETION, Sid: 'AllowDeletion', Effect: 'Allow' };
+    for (const [name, stmt] of [['allow', allow], ['deny on another condition', denyOther], ['unconditional deny', denyAll],
+      ['deny of the write beside a deletion', denyMore], ['deny of all but a deletion', denyRest], ['grant of a deletion', allowDeletion]] as const) {
       const r = run(prod, { policy: policyDoc(DENY_PLAINTEXT, stmt) });
       expect(r.status, name).toBe(1);
       expect(r.out, name).toContain((stmt as { Sid: string }).Sid);
