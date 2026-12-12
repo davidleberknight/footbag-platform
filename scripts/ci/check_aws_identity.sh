@@ -85,6 +85,9 @@ is_exempt() {
     # Reads alarm history and topic counts for scripts that settle their own
     # identity before calling it.
     scripts/lib/alarm-notice.sh) return 0 ;;
+    # Reads a feed topic's subscriptions for scripts that settle their own
+    # identity first, and takes any --profile from its caller.
+    scripts/lib/feed-subscriptions.sh) return 0 ;;
     # Each one's AWS call runs on the deployed host, inside a deploy half, and names
     # the host's runtime profile, which the caller passes in. The operator
     # identity must never be supplied underneath it.

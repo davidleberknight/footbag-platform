@@ -216,18 +216,30 @@ describe('Fields carrying money, which are the ones a wrong read costs real mone
       .toBe(true);
   });
 
-  it('invoice exposes the payments list the renewal booking reads its intent from', () => {
-    // The renewal's payment row takes its payment intent from here, and that id
-    // is the only thing a later refund of that charge can be matched on: the
-    // charge a refund arrives with carries no invoice reference at this version.
-    // If this list moves, every recurring-donation refund silently becomes
-    // unattributable again.
+  it('invoice carries no intent of its own, so the invoice-payment event is where it comes from', () => {
+    // A subscription charge's payment row takes its payment intent from the
+    // invoice_payment.paid event, and that id is the only thing a later refund
+    // of the charge can be matched on: the charge a refund arrives with carries
+    // no invoice reference at this version. The invoice's payments list is
+    // optional because it is includable, returned only when expanded, which a
+    // webhook payload never is; reading the intent from there found nothing on
+    // every real renewal. If the invoice ever regains a top-level intent, or the
+    // invoice payment stops naming its invoice and intent, this handler needs
+    // revisiting before the assertion is relaxed.
     const invoices = typeSource('Invoices');
-    expect(invoices).toContain('payments?: ApiList<InvoicePayment>');
-    expect(
-      objectInterfaceBody(typeSource('InvoicePayments'), 'InvoicePayment'),
-    ).toMatch(/payment: InvoicePayment\.Payment/);
-    expect(typeSource('InvoicePayments')).toMatch(/payment_intent\?: string \| PaymentIntent/);
+    const invoiceObject = objectInterfaceBody(invoices, 'Invoice');
+    expect(declaresObjectField(invoiceObject, 'payment_intent')).toBe(false);
+    expect(invoiceObject).toContain('payments?: ApiList<InvoicePayment>');
+
+    const invoicePayments = typeSource('InvoicePayments');
+    const invoicePayment = objectInterfaceBody(invoicePayments, 'InvoicePayment');
+    expect(declaresObjectField(invoicePayment, 'invoice')).toBe(true);
+    expect(declaresObjectField(invoicePayment, 'amount_paid')).toBe(true);
+    expect(invoicePayment).toMatch(/payment: InvoicePayment\.Payment/);
+    expect(invoicePayments).toMatch(/payment_intent\?: string \| PaymentIntent/);
+    expect(invoicePayments).toMatch(/type Type = 'charge' \| 'payment_intent' \| 'payment_record'/);
+    // The event itself must be one an endpoint can subscribe to.
+    expect(typeSource('WebhookEndpoints')).toContain("'invoice_payment.paid'");
   });
 
   it('refund exposes everything the reconciliation refund pass compares', () => {

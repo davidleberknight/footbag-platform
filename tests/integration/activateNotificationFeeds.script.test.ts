@@ -408,9 +408,106 @@ describe('activate-notification-feeds.sh — the operator-address check before t
  * The verification step, run rather than read, with the closing-report library
  * the script uses. Synthetic mode stops before it, so the step is sliced out of
  * the script and run against a stand-in repository whose host env check prints
- * the rows the test chooses and exits as the test says.
+ * the rows the test chooses and exits as the test says, and against an `aws`
+ * stand-in answering the account's side: the parameters the apply publishes and
+ * each topic's subscriptions.
+ *
+ * The stand-in answers on contracted shapes only: a `--query` scalar for a
+ * parameter, the subscription ARN list the script's own filter asks for, and
+ * the not-found error code for a parameter the account does not hold. A topic
+ * lists a subscription only when it is asked in the topic's own region and
+ * filtered on the queue ARN Terraform subscribes, so a read in the wrong region
+ * or against the wrong queue reads as no subscription.
  */
-function runVerifyStep(rows: string[], exitCode: number): RunResult & { stdinSeen: string } {
+const ACCOUNT = '123456789012';
+const SES_TOPIC = `arn:aws:sns:us-east-1:${ACCOUNT}:footbag-staging-ses-feedback`;
+const ALARM_TOPIC = `arn:aws:sns:us-east-1:${ACCOUNT}:footbag-staging-alarms`;
+const ALARM_USW2_TOPIC = `arn:aws:sns:us-west-2:${ACCOUNT}:footbag-staging-alarms-usw2`;
+const SES_QUEUE_URL = `https://sqs.us-east-1.amazonaws.com/${ACCOUNT}/footbag-staging-ses-feedback-feed`;
+const ALARM_QUEUE_URL = `https://sqs.us-east-1.amazonaws.com/${ACCOUNT}/footbag-staging-alarm-feed`;
+const SES_QUEUE_ARN = `arn:aws:sqs:us-east-1:${ACCOUNT}:footbag-staging-ses-feedback-feed`;
+const ALARM_QUEUE_ARN = `arn:aws:sqs:us-east-1:${ACCOUNT}:footbag-staging-alarm-feed`;
+const ALL_TOPICS = [SES_TOPIC, ALARM_TOPIC, ALARM_USW2_TOPIC];
+
+interface FeedAccount {
+  /** Whether the queue URL parameters exist, as they do only while the feeds are on. */
+  queueParams: boolean;
+  /** Topics listing their feed queue as a confirmed sqs subscriber. */
+  subscribed: string[];
+  /** Topics whose subscription listing is refused. */
+  denied?: string[];
+}
+
+const FEEDS_ON: FeedAccount = { queueParams: true, subscribed: ALL_TOPICS };
+
+function writeFeedAws(dir: string, account: FeedAccount): string {
+  const queueFor: Record<string, string> = {
+    [SES_TOPIC]: SES_QUEUE_ARN,
+    [ALARM_TOPIC]: ALARM_QUEUE_ARN,
+    [ALARM_USW2_TOPIC]: ALARM_QUEUE_ARN,
+  };
+  const notFound = (name: string) =>
+    `echo "An error occurred (ParameterNotFound) when calling the GetParameter operation: Parameter /footbag/staging/app/${name} not found." >&2; exit 254`;
+  const queueParam = (name: string, url: string) =>
+    account.queueParams ? `echo ${url}` : notFound(name);
+  const lines = [
+    '#!/usr/bin/env bash',
+    'args=" $* "',
+    'case "$1 $2" in',
+    '  "ssm get-parameter")',
+    '    case "$args" in',
+    `      *" --name /footbag/staging/app/ses_feedback_topic_arn "*) echo ${SES_TOPIC} ;;`,
+    `      *" --name /footbag/staging/app/ses_feedback_queue_url "*) ${queueParam('ses_feedback_queue_url', SES_QUEUE_URL)} ;;`,
+    `      *" --name /footbag/staging/app/alarm_queue_url "*) ${queueParam('alarm_queue_url', ALARM_QUEUE_URL)} ;;`,
+    '      *) echo "unexpected parameter: $args" >&2; exit 2 ;;',
+    '    esac',
+    '    exit 0 ;;',
+    '  "sns list-subscriptions-by-topic")',
+  ];
+  for (const topic of account.denied ?? []) {
+    lines.push(
+      `    if [[ "$args" == *" --topic-arn ${topic} "* ]]; then`,
+      '      echo "An error occurred (AuthorizationError) when calling the ListSubscriptionsByTopic operation: stub denial" >&2',
+      '      exit 254',
+      '    fi',
+    );
+  }
+  for (const topic of account.subscribed) {
+    const region = topic.split(':')[3];
+    lines.push(
+      `    if [[ "$args" == *" --topic-arn ${topic} "* && "$args" == *" --region ${region} "* \\`,
+      `          && "$args" == *"Endpoint=='${queueFor[topic]}'"* ]]; then`,
+      `      echo ${topic}:0b1c2d3e`,
+      '      exit 0',
+      '    fi',
+    );
+  }
+  lines.push('    exit 0 ;;', 'esac', 'echo "unexpected aws call: $args" >&2', 'exit 2');
+  const bin = join(dir, 'aws');
+  writeFileSync(bin, lines.join('\n') + '\n', { mode: 0o755 });
+  return bin;
+}
+
+/**
+ * One section of the closing report: from its heading up to whichever later
+ * heading comes first. A section with nothing in it is not printed, so the
+ * next heading present is not always the same one.
+ */
+const REPORT_HEADINGS = ['Errors (', 'Warnings (', 'No errors or warnings.', 'Proven:', 'Not proven:', '## VERDICT'];
+function reportSection(stderr: string, heading: string): string {
+  const report = stderr.slice(stderr.indexOf('==== Closing report'));
+  const from = report.indexOf(heading);
+  if (from < 0) return '';
+  const ends = REPORT_HEADINGS.map((h) => report.indexOf(h, from + heading.length)).filter((i) => i > from);
+  return ends.length ? report.slice(from, Math.min(...ends)) : report.slice(from);
+}
+
+function runVerifyStep(
+  rows: string[],
+  exitCode: number,
+  account: FeedAccount = FEEDS_ON,
+  state: 'on' | 'off' = 'on',
+): RunResult & { stdinSeen: string } {
   const script = readFileSync(SCRIPT, 'utf-8');
   const start = script.indexOf('# ── Step 5: prove it');
   expect(start, 'the verification step was not found in the script').toBeGreaterThan(-1);
@@ -428,16 +525,19 @@ function runVerifyStep(rows: string[], exitCode: number): RunResult & { stdinSee
       `exit ${exitCode}`,
     ].join('\n') + '\n',
   );
+  const awsBin = writeFeedAws(fakeRoot, account);
   const harness = join(tmpDir, `verify-${fileCounter}.sh`);
   writeFileSync(
     harness,
     [
       'set -euo pipefail',
       `source ${JSON.stringify(join(process.cwd(), 'scripts/lib/closing-report.sh'))}`,
+      `source ${JSON.stringify(join(process.cwd(), 'scripts/lib/feed-subscriptions.sh'))}`,
       'TARGET=staging',
-      'STATE=on',
+      `STATE=${state}`,
       'SUDO_PASS=stub-sudo-pass',
       'AWS_PROFILE_ARG=""',
+      `AWS_IDENTITY_ARN=arn:aws:iam::${ACCOUNT}:user/footbag-operator`,
       `REPO_ROOT=${JSON.stringify(fakeRoot)}`,
       script.slice(start),
     ].join('\n') + '\n',
@@ -445,7 +545,7 @@ function runVerifyStep(rows: string[], exitCode: number): RunResult & { stdinSee
   const r = spawnSync('bash', [harness], {
     cwd: process.cwd(),
     encoding: 'utf-8',
-    env: { ...process.env, FOOTBAG_CR_REPORT_TO: '' },
+    env: { ...process.env, FOOTBAG_CR_REPORT_TO: '', FEED_SUBS_AWS_BIN: awsBin },
     ...SPAWN_GUARD,
   });
   const seen = existsSync(stdinSeen) ? readFileSync(stdinSeen, 'utf-8') : '';
@@ -504,5 +604,71 @@ describe('activate-notification-feeds.sh — the verification decides the run', 
     expect(report).toContain(warnRow.trim());
     expect(report).not.toMatch(/Errors \(/);
     expect(res.stdinSeen).toBe('stub-sudo-pass\n');
+  });
+
+  it('fails the run, naming the topic, when the host check passes but a feed queue is not subscribed', () => {
+    // Defect caught: the verification read only the host, so a run whose
+    // us-west-2 alarm subscription never came up ended green and the backup
+    // copy of every AWS Health alarm went nowhere the worker reads.
+    const res = runVerifyStep(['  PASS  FEED_ALARM_QUEUE_URL'], 0, {
+      queueParams: true,
+      subscribed: [SES_TOPIC, ALARM_TOPIC],
+    });
+    expect(res.exitCode, res.stderr).toBe(1);
+    const errors = reportSection(res.stderr, 'Errors (');
+    expect(errors).toMatch(/Errors \(1\):/);
+    expect(errors).toContain(ALARM_USW2_TOPIC);
+    expect(errors).not.toContain(`${ALARM_TOPIC} `);
+  });
+
+  it('passes a turned-on run only with a proved line for each of the three live subscriptions', () => {
+    // Defect caught: a subscription the run never read (a region skipped, a
+    // topic misnamed) was claimed as live; each must be read back and proved.
+    const res = runVerifyStep(['  PASS  FEED_SES_QUEUE_URL'], 0);
+    expect(res.exitCode, res.stderr).toBe(0);
+    const proven = reportSection(res.stderr, 'Proven:');
+    for (const topic of ALL_TOPICS) {
+      expect(proven, `no proved subscription for ${topic}`).toContain(`${topic} delivers to the queue`);
+    }
+    expect(res.stderr).not.toMatch(/Errors \(/);
+  });
+
+  it('fails a turned-off run when a topic still delivers to a feed queue', () => {
+    // Defect caught: turning the feeds off left an alarm subscription standing,
+    // so the topic kept delivering to a queue being torn down, and the run
+    // still reported the feeds off.
+    const res = runVerifyStep(['  PASS  host env'], 0, {
+      queueParams: true,
+      subscribed: [ALARM_TOPIC],
+    }, 'off');
+    expect(res.exitCode, res.stderr).toBe(1);
+    const errors = reportSection(res.stderr, 'Errors (');
+    expect(errors).toMatch(/Errors \(1\):/);
+    expect(errors).toContain(ALARM_TOPIC);
+  });
+
+  it('passes a turned-off run whose queue parameters are gone and no topic delivers to a feed queue', () => {
+    // Defect caught: a turned-off check that refused everything, the parameter
+    // the account no longer holds included, would fail every clean teardown.
+    const res = runVerifyStep(['  PASS  host env'], 0, { queueParams: false, subscribed: [] }, 'off');
+    expect(res.exitCode, res.stderr).toBe(0);
+    const proven = reportSection(res.stderr, 'Proven:');
+    for (const topic of ALL_TOPICS) {
+      expect(proven, `no proved absence for ${topic}`).toContain(`${topic} delivers to no feed queue`);
+    }
+  });
+
+  it('fails a turned-off run whose subscription listing is refused, carrying the account\'s reason', () => {
+    // Defect caught: a denied listing read as "no subscription", so a teardown
+    // nothing had checked was reported as proved.
+    const res = runVerifyStep(['  PASS  host env'], 0, {
+      queueParams: true,
+      subscribed: [],
+      denied: [SES_TOPIC],
+    }, 'off');
+    expect(res.exitCode, res.stderr).toBe(1);
+    const errors = reportSection(res.stderr, 'Errors (');
+    expect(errors).toContain(SES_TOPIC);
+    expect(errors).toContain('AuthorizationError');
   });
 });

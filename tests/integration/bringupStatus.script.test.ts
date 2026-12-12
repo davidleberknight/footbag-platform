@@ -424,6 +424,50 @@ describe('bringup-status.sh — alarm gates, alarm subscriptions and GuardDuty',
     expect(line).toMatch(/Alarm gates\s+PENDING\s+off in the values file: enable_container_alarms enable_host_key_alarm$/);
   });
 
+  it('still renders every row, marking Terraform UNKNOWN, when the AWS identity cannot be settled', () => {
+    // Defect caught: the status view, which an operator reaches for exactly
+    // when something is wrong, dies with no rows at all because the AWS
+    // credential is missing, so the host and gate rows it could still read are
+    // never shown and the dashboard behaves as a gate.
+    const root = join(tmpDir, `tf-root-${++fileCounter}`);
+    const tree = join(root, 'production');
+    mkdirSync(tree, { recursive: true });
+    writeFileSync(join(tree, 'variables.tf'), [
+      'variable "enable_backup_alarm" {', '  type    = bool', '  default = false', '}',
+    ].join('\n') + '\n');
+    writeFileSync(join(tree, 'terraform.tfvars'), 'enable_backup_alarm = true\n');
+    const tf = join(root, 'bin');
+    mkdirSync(tf, { recursive: true });
+    const tfLog = join(root, 'terraform.log');
+    writeFileSync(join(tf, 'terraform'), `#!/usr/bin/env bash\necho "$*" >> ${JSON.stringify(tfLog)}\nexit 0\n`);
+    chmodSync(join(tf, 'terraform'), 0o755);
+    // The identity does not authenticate: the profile is configured, but the
+    // key behind it was rotated away, so no identity can be settled.
+    const identity = join(root, 'aws-identity-fails.sh');
+    writeFileSync(identity, [
+      '#!/usr/bin/env bash',
+      'if [[ "$1" == "configure" && "$2" == "list-profiles" ]]; then echo footbag-operator; exit 0; fi',
+      'echo "An error occurred (InvalidClientTokenId) when calling the GetCallerIdentity operation" >&2',
+      'exit 254',
+    ].join('\n'));
+    chmodSync(identity, 0o755);
+    const result = runScript(['--target', 'production', '--skip-remote', '--skip-aws'], {
+      ...process.env,
+      AWS_PROFILE_BIN: identity,
+      AWS_IDENTITY_BIN: identity,
+      BRINGUP_STATUS_TF_ROOT: root,
+      PATH: `${tf}:${process.env.PATH ?? ''}`,
+    });
+    expect(result.exitCode, result.stderr).toBe(0);
+    const tfRow = result.stdout.split('\n').find(l => /2\. Terraform/.test(l)) ?? '';
+    expect(tfRow).toMatch(/UNKNOWN.*AWS identity could not be settled/);
+    // The values-file read needs no AWS, so its row still reads.
+    const gates = result.stdout.split('\n').find(l => /11\. Alarm gates/.test(l)) ?? '';
+    expect(gates).toMatch(/Alarm gates\s+DONE|Alarm gates\s+PENDING/);
+    expect(result.stderr).toMatch(/AWS identity for the terraform probe could not be settled/);
+    expect(existsSync(tfLog)).toBe(false);
+  });
+
   it('reports UNKNOWN, never DONE, when the tree declares no alarm gate to read', () => {
     // Defect caught: a tree whose gate variables could not be found (renamed,
     // moved, or the wrong directory read) reported as every alarm armed, so
@@ -718,7 +762,7 @@ describe('bringup-status.sh — pending steps name their next command', () => {
     const result = runScript(['--target', 'staging', '--probe-file', probe]);
     expect(result.stdout).toMatch(/4\. Backup pipeline\s+PENDING/);
     expect(result.stdout).toMatch(/wait for two timer runs/);
-    expect(result.stdout).not.toMatch(/next: scripts\/install-backup-timer\.sh/);
+    expect(result.stdout).not.toMatch(/install-backup-timer\.sh/);
   });
 
   it('a flowing metric with the alarm unarmed advises the terraform flag flip', () => {

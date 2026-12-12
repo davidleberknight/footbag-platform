@@ -6,8 +6,7 @@
 #
 # This script OBSERVES and never writes. The gate it serves asks for the 60-second
 # TTL on the apex and www to be seen coming out of the authoritative nameservers
-# on the day, inside the pre-cutover checklist, with the value recorded, before
-# the records change. Terraform already
+# in pass 3's data gates, with the value recorded, before the records change. Terraform already
 # sets that TTL, in both the legacy-mirror state and the alias state, precisely so
 # there is no separate drop step to forget -- which is why lowering it here would
 # be a second writer for a value Terraform owns, and the collision between a
@@ -27,7 +26,6 @@
 # at a zone other than the one Terraform manages.
 #
 # Optional:
-#   FOOTBAG_DNS_ZONE                 Zone apex (default: footbag.org)
 #   FOOTBAG_LEGACY_RECORDS           Comma-separated record names, trailing dot,
 #                                    overriding the per-phase default
 #   FOOTBAG_DNS_TTL_SECONDS          TTL the gate requires (default: 60)
@@ -81,7 +79,7 @@ if [[ "${MOCK}" -eq 1 ]]; then
   cr_finish
 fi
 
-ZONE="${FOOTBAG_DNS_ZONE:-footbag.org}"
+ZONE="footbag.org"
 RECORDS="${FOOTBAG_LEGACY_RECORDS:-${DEFAULT_RECORDS}}"
 TTL="${FOOTBAG_DNS_TTL_SECONDS:-60}"
 

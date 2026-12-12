@@ -305,6 +305,9 @@ export type StubSubscriptionEventKind =
    *  band, which the other event never reports. */
   | 'invoice_paid'
   | 'invoice_failed'
+  /** The provider's `invoice_payment.paid`, the one event naming the payment
+   *  intent that settled an invoice; the invoice events never carry it. */
+  | 'invoice_payment_paid'
   | 'updated'
   | 'deleted';
 
@@ -335,8 +338,8 @@ export interface StubSubscriptionEventOpts {
    *  whose collection an administrator paused in the dashboard, which leaves the
    *  status reading active while nothing is collected. */
   collectionPaused?: boolean;
-  /** The intent that settled a renewal invoice, so a test can refund that exact
-   *  charge afterwards. Defaults to a fresh stub id. */
+  /** The intent an invoice-payment event names as settling the invoice, so a
+   *  test can refund that exact charge afterwards. Defaults to a fresh stub id. */
   paymentIntentId?: string;
   /** The invoice's billing reason: `subscription_create` for the first invoice
    *  raised at signup, `subscription_cycle` for a renewal. Defaults to a
@@ -691,6 +694,36 @@ function buildStubSubscriptionEventObject(
   };
   const amountCents = opts.amountCents ?? session.amountCents;
 
+  if (kind === 'invoice_payment_paid') {
+    // One payment against one invoice, as the provider reports it. It names the
+    // invoice by id only and carries no subscription linkage or metadata, so a
+    // test pairing it with an invoice event states the same invoiceId on both.
+    return {
+      id: eventId,
+      type: 'invoice_payment.paid',
+      created,
+      data: {
+        object: {
+          id: newStubId('inpay_stub'),
+          object: 'invoice_payment',
+          amount_paid: amountCents,
+          amount_requested: amountCents,
+          created,
+          currency: session.currency.toLowerCase(),
+          invoice: opts.invoiceId ?? newStubId('in_stub'),
+          is_default: true,
+          livemode: false,
+          payment: {
+            type: 'payment_intent',
+            payment_intent: opts.paymentIntentId ?? newStubId('pi_stub'),
+          },
+          status: 'paid',
+          status_transitions: { canceled_at: null, paid_at: created },
+        },
+      },
+    };
+  }
+
   if (kind === 'invoice_succeeded' || kind === 'invoice_paid' || kind === 'invoice_failed') {
     const settled = kind !== 'invoice_failed';
     return {
@@ -725,26 +758,12 @@ function buildStubSubscriptionEventObject(
           customer: session.stripeCustomerId,
           amount_paid: settled ? amountCents : 0,
           currency: session.currency.toLowerCase(),
-          // Where the provider surfaces the intent that settled the invoice,
-          // since the top-level payment_intent field was removed. A settled
-          // invoice carries one entry; an unpaid one carries none, which is why
-          // this is emitted only on the settled shapes. Without it the renewal's
-          // payment row has no intent id, and a later refund of that charge
-          // arrives as a charge carrying only an intent, so nothing can match.
-          ...(settled
-            ? {
-                payments: {
-                  data: [
-                    {
-                      payment: {
-                        type: 'payment_intent',
-                        payment_intent: opts.paymentIntentId ?? newStubId('pi_stub'),
-                      },
-                    },
-                  ],
-                },
-              }
-            : {}),
+          // NO payments list. The provider returns an invoice's payments only
+          // when the request expands them, and a webhook payload is never
+          // expanded, so no invoice event carries the intent that settled it.
+          // A stub that emitted the list let the handlers read the intent from
+          // here and pass every test while every real renewal was booked
+          // without one; the intent comes from the invoice_payment_paid kind.
           // NO invoice-level metadata. The provider does not copy a
           // subscription's metadata onto its invoices, so emitting it here would
           // be the stub inventing a field production never sends — and a handler

@@ -570,8 +570,15 @@ printf '\nSigning secret. It goes straight into the activation prompt; it stays 
 jq -r '"  " + .secret' "$WORK/created.json" > /dev/tty
 printf '\n' > /dev/tty
 
+# The activation script takes the host sudo password on stdin, so the next
+# command carries the credential redirect, naming the file the shared rule picks.
+if operator_credential_select "footbag-${TARGET}" "$TARGET" 2>/dev/null; then
+  NEXT_CRED="$OPERATOR_CREDENTIAL_DISPLAY"
+else
+  NEXT_CRED="~/AWS/<your credential file>"
+fi
 echo ""
-echo "Next: scripts/activate-payments.sh --target $TARGET --profile <profile>"
+echo "Next: < ${NEXT_CRED} bash scripts/activate-payments.sh --target $TARGET --profile <profile>"
 echo "      It prompts for the key and this signing secret, and installs both together."
 cr_proved "endpoint $CREATED_ID created at $URL on api_version $API_VERSION, carrying exactly the dispatcher's $EVENT_COUNT events as Stripe returned them"
 cr_unproved "that the signing secret reached the activation script: it was shown on the terminal only"

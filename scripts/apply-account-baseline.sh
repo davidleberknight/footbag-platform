@@ -68,8 +68,9 @@
 # Test seams (CI only; operators never set these): TERRAFORM_APPLY_BIN points
 # the terraform command at a stub, ACCOUNT_BASELINE_VERIFIER points the
 # verification at a stub script, ACCOUNT_BASELINE_AWS_BIN replaces the aws CLI
-# for the finding-route check, and ACCOUNT_BASELINE_TFVARS points the values
-# file at a scratch copy. Each is announced loudly when set, because a
+# for the finding-route check, ACCOUNT_BASELINE_TFVARS points the values file
+# at a scratch copy, and ACCOUNT_BASELINE_SECRETS points the shared tree's
+# secrets file at a scratch copy. Each is announced loudly when set, because a
 # run that silently used a stub would prove nothing about the account.
 set -euo pipefail
 

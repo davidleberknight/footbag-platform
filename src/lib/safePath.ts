@@ -20,3 +20,26 @@ export function isSafePath(value: unknown): value is string {
     !CONTROL_CHARACTER.test(value)
   );
 }
+
+/**
+ * Pages that are valid only for the one payment they show, opened by the
+ * redirect that completes or abandons a checkout and carrying its reference.
+ * Sign-in never returns to one. Logging out returns to the page's path alone,
+ * so the reference is gone; and a return address taken from a page the
+ * departing member was on names their payment, not the next member's. Either
+ * way the page would answer not-found.
+ */
+const ONE_PAYMENT_PAGES = ['/payments/success', '/payments/cancel'];
+const ONE_PAYMENT_PAGE_PREFIXES = ['/payments/checkout/'];
+
+/**
+ * Where sign-in may send a member afterwards: a safe path that is not one of
+ * the pages bound to a single payment. Routing is case-insensitive and
+ * tolerates a trailing slash, so the comparison is too.
+ */
+export function isLoginReturnTarget(value: unknown): value is string {
+  if (!isSafePath(value)) return false;
+  const path = value.split(/[?#]/, 1)[0].toLowerCase().replace(/\/+$/, '');
+  return !ONE_PAYMENT_PAGES.includes(path)
+    && !ONE_PAYMENT_PAGE_PREFIXES.some((prefix) => `${path}/`.startsWith(prefix));
+}

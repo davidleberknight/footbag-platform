@@ -189,7 +189,9 @@ if needs_stripe; then
     renewal)
       note_check
       if have RENEWAL_INVOICE && have RENEWAL_CURRENCY && read_ok "/v1/invoices/${IDS[RENEWAL_INVOICE]}" "$WORK/in.json" "Stripe shows the renewal invoice"; then
-        [[ "$(jq -r '.currency' "$WORK/in.json")" == "${IDS[RENEWAL_CURRENCY]}" ]] \
+        # Stripe reports a currency code in lower case and the platform stores it
+        # upper case, so the two are compared case-insensitively.
+        [[ "$(jq -r '.currency | ascii_downcase' "$WORK/in.json")" == "${IDS[RENEWAL_CURRENCY],,}" ]] \
           && claim 1 "the renewal is booked in the invoice currency" || claim 0 "the renewal is booked in the invoice currency"
       fi
       if have RENEWAL_INTENT && read_ok "/v1/payment_intents/${IDS[RENEWAL_INTENT]}" "$WORK/pi.json" "Stripe shows the renewal's payment intent"; then

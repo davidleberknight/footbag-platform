@@ -60,7 +60,9 @@
 #     subscription, the sender identity's verification, its domain's DKIM
 #     status and its DMARC record are read too, with the same profile and a
 #     public resolver. Nothing is attested: an item that reads unmet, or that
-#     this run could not read, refuses the arming and leaves email dark.
+#     this run could not read, refuses the arming and leaves email dark. The
+#     one exception is a missing DMARC record before mail day (SES holds no
+#     bounce domain yet), when its absence is expected and only reported.
 #
 #     Both host reads need the credential file for the account the ssh alias
 #     connects as (see The credential file below). Without a usable one they
@@ -153,8 +155,8 @@
 #   read the sudo password of whatever account the alias footbag-<target>
 #   connects as, from the one file that permanently holds it, and the alias's
 #   `User` line is the whole of the choice. Without a usable file, step 1 cannot
-#   check the two SES values that live in the host env file and asks you to
-#   confirm them by hand, and step 5's host-side rows come back UNKNOWN, which
+#   check the two SES values that live in the host env file and refuses to arm
+#   email, and step 5's host-side rows come back UNKNOWN, which
 #   reads like a verification that ran and found nothing rather than one that did
 #   not run. Either way the reason is printed, naming the file.
 #
@@ -492,7 +494,7 @@ read_ses_send_facts() {
     SES_FACTS_UNREAD="no --profile"
     return 0
   fi
-  local prefix="/footbag/$TARGET/app" topic queue_url queue_arn subs
+  local prefix="/footbag/$TARGET/app" topic queue_url
   if ! topic="$(aws ssm get-parameter --name "$prefix/ses_feedback_topic_arn" --query 'Parameter.Value' \
         --output text --profile "$AWS_PROFILE_ARG" 2>/dev/null)" \
      || ! SES_SENDER="$(aws ssm get-parameter --name "$prefix/ses_sender_identity" --query 'Parameter.Value' \
@@ -506,17 +508,14 @@ read_ses_send_facts() {
   # an answer (no queue to subscribe), not a failed read.
   queue_url="$(aws ssm get-parameter --name "$prefix/ses_feedback_queue_url" --query 'Parameter.Value' \
     --output text --profile "$AWS_PROFILE_ARG" 2>/dev/null || true)"
-  SES_QUEUE_SUBSCRIBED="no"
-  if [[ "$queue_url" =~ ^https://sqs\.([a-z0-9-]+)\.amazonaws\.com/([0-9]{12})/([A-Za-z0-9_-]+)$ ]]; then
-    queue_arn="arn:aws:sqs:${BASH_REMATCH[1]}:${BASH_REMATCH[2]}:${BASH_REMATCH[3]}"
-    if ! subs="$(aws sns list-subscriptions-by-topic --topic-arn "$topic" \
-          --query "Subscriptions[?Protocol=='sqs' && Endpoint=='${queue_arn}'].SubscriptionArn" \
-          --output text --profile "$AWS_PROFILE_ARG" 2>/dev/null)"; then
-      SES_FACTS_UNREAD="the feedback topic's subscriptions could not be read"
-      return 0
-    fi
-    [[ "$subs" == arn:aws:sns:* ]] && SES_QUEUE_SUBSCRIBED="yes"
+  # shellcheck source=lib/feed-subscriptions.sh
+  source "${REPO_ROOT}/scripts/lib/feed-subscriptions.sh"
+  feed_queue_subscribed "$topic" "$queue_url" "" --profile "$AWS_PROFILE_ARG"
+  if [[ "$FEED_SUB" == "unread" ]]; then
+    SES_FACTS_UNREAD="the feedback topic's subscriptions could not be read"
+    return 0
   fi
+  SES_QUEUE_SUBSCRIBED="$FEED_SUB"
   local said mail_from
   if ! SES_SENDER_VERIFIED="$(aws sesv2 get-email-identity --email-identity "$SES_SENDER" \
         --query 'VerifiedForSendingStatus' --output text --profile "$AWS_PROFILE_ARG" 2>/dev/null)"; then
@@ -684,7 +683,7 @@ read_host_ses_values() {
 
   if ! arming_select_credential; then
     echo "  Host env file NOT read: ${ARMING_CRED_WHY}, so the two values below"
-    echo "  marked (host) have to be confirmed by hand."
+    echo "  marked (host) go unread and email arming is refused."
     return 0
   fi
 
@@ -698,7 +697,7 @@ read_host_ses_values() {
   require_ssh_alias "$alias" || return 0
   if ! require_host_is "$alias" "$TARGET"; then
     echo "  Host env file NOT read: the host did not confirm it is $TARGET, so the two"
-    echo "  values below marked (host) have to be confirmed by hand."
+    echo "  values below marked (host) go unread and email arming is refused."
     return 0
   fi
 
@@ -1069,13 +1068,13 @@ if [[ "$PRECONDITION" == "ses-readiness" ]]; then
       echo "  0. SES_FROM_IDENTITY in /srv/footbag/env ..... CHECKED, present (host)"
       ;;
     *)
-      echo "  0. SES_FROM_IDENTITY is present in /srv/footbag/env on the host. (host)"
+      echo "  0. SES_FROM_IDENTITY in /srv/footbag/env ..... NOT READ (host)"
       echo "     This is the one that takes production DOWN rather than degrading"
       echo "     it: the live adapter requires it at boot, the compose file has no"
       echo "     default for it, and a code-only deploy neither writes nor checks"
       echo "     it. verify-host-env.sh cannot warn you while the host is still"
       echo "     dark, because its SES checks self-neutralise until the adapter is"
-      echo "     live. Read the host env file and confirm the line is there."
+      echo "     live. It was not read on this run, so arming is refused below."
       ;;
   esac
   case "$HOST_SES_QUEUE_STATE" in
@@ -1095,11 +1094,10 @@ if [[ "$PRECONDITION" == "ses-readiness" ]]; then
       echo "     (the flag, the apply that publishes the queue, and the deploy that syncs it)"
       ;;
     *)
-      echo "  a. The bounce and complaint queue is on the host, as (host)"
-      echo "     SES_FEEDBACK_QUEUE_URL. Without it nothing records a bounce: sending"
-      echo "     carries on while the platform's view of which mailboxes are dead"
-      echo "     stops being updated. Turn the feeds on with"
-      echo "     scripts/activate-notification-feeds.sh --target $TARGET --state on"
+      echo "  a. SES_FEEDBACK_QUEUE_URL in /srv/footbag/env . NOT READ (host)"
+      echo "     Without it nothing records a bounce: sending carries on while the"
+      echo "     platform's view of which mailboxes are dead stops being updated."
+      echo "     It was not read on this run, so arming is refused below."
       ;;
   esac
   read_ses_send_facts
@@ -1304,7 +1302,9 @@ if [[ "$PRECONDITION" == "stripe-endpoint" ]]; then
   echo ""
   read_endpoint_mode
   if [[ -z "$ENDPOINT_MODE" ]]; then
-    echo "REFUSING: the mode of this environment's Stripe key could not be read (${AWS_PROFILE_ARG:+the stored key has no live or test prefix}${AWS_PROFILE_ARG:-no --profile}), so which endpoint to read is not known. Nothing has been changed." >&2
+    mode_why="no --profile"
+    [[ -n "$AWS_PROFILE_ARG" ]] && mode_why="the stored key could not be read or has no live or test prefix"
+    echo "REFUSING: the mode of this environment's Stripe key could not be read (${mode_why}), so which endpoint to read is not known. Nothing has been changed." >&2
     exit 1
   fi
   if (( FROM_STEP <= 1 )); then

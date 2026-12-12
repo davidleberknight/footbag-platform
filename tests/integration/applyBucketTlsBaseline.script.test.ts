@@ -67,6 +67,8 @@ function terraformStub(planJson: string): string {
   return path;
 }
 
+type LogsMode = 'key' | 'newer' | 'none' | 'unreadable';
+
 /**
  * A stand-in AWS CLI on PATH, for the access-log delivery check.
  *
@@ -76,13 +78,20 @@ function terraformStub(planJson: string): string {
  * succeeded and matched nothing, and `unreadable` is the call failing — which is
  * a different answer and must stay one.
  */
-function awsStubOnPath(logs: 'key' | 'none' | 'unreadable'): string {
+function awsStubOnPath(logs: LogsMode): string {
+  // `newer` answers each listing with a later key than the one before it, as a
+  // bucket does while CloudFront is still delivering.
   const listing =
     logs === 'unreadable'
       ? ['    echo "An error occurred (AccessDenied)" >&2; exit 254 ;;']
       : logs === 'none'
         ? ['    echo "None" ;;']
-        : ['    echo "AWSLogs/123456789012/CloudFront/E1EXAMPLE.2026-09-17.gz" ;;'];
+        : logs === 'newer'
+          ? [
+              `    n=$(( $(cat "${join(stubDir, 'listings')}" 2>/dev/null || echo 0) + 1 )); echo "$n" > "${join(stubDir, 'listings')}"`,
+              '    echo "AWSLogs/123456789012/CloudFront/E1EXAMPLE.2026-09-17-${n}.gz" ;;',
+            ]
+          : ['    echo "AWSLogs/123456789012/CloudFront/E1EXAMPLE.2026-09-17.gz" ;;'];
   const path = join(stubDir, 'aws');
   writeFileSync(
     path,
@@ -107,7 +116,7 @@ function awsStubOnPath(logs: 'key' | 'none' | 'unreadable'): string {
   return path;
 }
 
-function run(args: string[], planJson?: string, logs?: 'key' | 'none' | 'unreadable') {
+function run(args: string[], planJson?: string, logs?: LogsMode) {
   // The run settles and proves its identity before it plans or applies.
   const env: NodeJS.ProcessEnv = { ...process.env, ...awsIdentityStubEnv(stubDir) };
   if (planJson !== undefined) env.TERRAFORM_APPLY_BIN = terraformStub(planJson);
@@ -280,8 +289,8 @@ describe('apply-bucket-tls-baseline.sh — the access-log delivery precondition'
     expect(r.exitCode).not.toBe(0);
     expect(r.stderr).toMatch(/could not list the staging access-log bucket/);
     expect(r.stderr).toMatch(/a live delivery from one the new policy stopped/);
-    // The sentence that must never be reached on an unreadable pair.
-    expect(r.stdout).not.toMatch(/Delivery is batched/);
+    // Neither verdict on delivery may be reached on an unreadable pair.
+    expect(r.stdout).not.toMatch(/NOT YET PROVED|delivery is proved/);
   });
 
   it('accepts a listing that succeeded and matched nothing, which is not the same answer', () => {
@@ -297,6 +306,44 @@ describe('apply-bucket-tls-baseline.sh — the access-log delivery precondition'
     const r = run(['--from-step', '1', '--yes'], NO_SECRET_CHANGE, 'key');
     expect(r.stderr).not.toMatch(/could not list the staging access-log bucket/);
     expect(r.stdout).toMatch(/newest staging access-log key is now AWSLogs\//);
+  });
+
+  it('ends saying delivery is not yet proved when no newer log arrived, naming the later check', () => {
+    // Defect caught: an unchanged newest key, which is also what a policy that
+    // stopped delivery looks like, closes as "log delivery was checked", so the
+    // operator never comes back and the stopped logs go unnoticed until wanted.
+    const r = run(['--from-step', '1', '--yes'], NO_SECRET_CHANGE, 'key');
+    expect(r.stdout).toMatch(/NOT YET PROVED for: staging/);
+    expect(r.stdout).toMatch(/--verify-only/);
+    expect(r.stdout).not.toMatch(/delivery is proved/);
+  });
+
+  it('ends saying delivery is proved when a newer log arrived after the apply', () => {
+    const r = run(['--from-step', '1', '--yes'], NO_SECRET_CHANGE, 'newer');
+    expect(r.exitCode, r.stdout).toBe(0);
+    expect(r.stdout).toMatch(/Access-log delivery is proved/);
+    expect(r.stdout).not.toMatch(/NOT YET PROVED/);
+  });
+});
+
+describe('apply-bucket-tls-baseline.sh — the closing claims only what the run did', () => {
+  it('says nothing was applied on --verify-only, and claims no full run', () => {
+    // Defect caught: a verification-only run closes with the full run's claim,
+    // so its log reads as though the deny had just been applied and delivery
+    // checked either side of that apply.
+    const r = run(['--verify-only'], NO_SECRET_CHANGE, 'key');
+    expect(r.exitCode, r.stdout + r.stderr).toBe(0);
+    expect(r.stdout).toMatch(/nothing was applied/);
+    expect(r.stdout).not.toMatch(/^Done\. All three/m);
+  });
+
+  it('says which steps a resumed run skipped, and claims no full run', () => {
+    // Defect caught: a run resumed at the shared tree closes claiming all three
+    // trees were applied and verified, though staging and production were not
+    // touched or checked on this run.
+    const r = run(['--from-step', '3', '--yes'], NO_SECRET_CHANGE, 'key');
+    expect(r.stdout).toMatch(/Done from step 3\. Steps before it were neither applied nor/);
+    expect(r.stdout).not.toMatch(/^Done\. All three/m);
   });
 });
 

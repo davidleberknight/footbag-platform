@@ -134,12 +134,16 @@
  *     status or the amount. A change comparison watching only those two dropped
  *     them, which left a gift reading as ending while the provider renewed it,
  *     and a paused gift reading as collecting normally.
- *   - A renewal's payment row records the payment intent that settled its
- *     invoice, read from the invoice's own payments list. Nothing in the
- *     donation flow needs it, but a refund arrives as a charge carrying only its
- *     intent, and the charge has no invoice reference at the pinned API version:
- *     without it no refund of a recurring donation could ever be attributed to
- *     the charge it reversed.
+ *   - A subscription charge's payment row records the payment intent that
+ *     settled its invoice, taken from invoice_payment.paid: the invoice events
+ *     never carry it, since the invoice's payments list is returned only when
+ *     expanded. Nothing in the donation flow needs it, but a refund arrives as a
+ *     charge carrying only its intent, and the charge has no invoice reference
+ *     at the pinned API version: without it no refund of a recurring donation
+ *     could ever be attributed to the charge it reversed. The intent is written
+ *     once, where the row has none and no other payment holds it; the event
+ *     arriving before the invoice's row is booked is answered as recoverable,
+ *     since the provider raises both together in no fixed order.
  *   - Locally, canceled is terminal. Events can still arrive against an ended
  *     subscription (a final invoice settling or failing late, a Dashboard edit),
  *     and none of them revives it: the row keeps its canceled status and its
@@ -1343,6 +1347,10 @@ export const REQUIRED_WEBHOOK_EVENTS = [
   'invoice.paid',
   'invoice.payment_succeeded',
   'invoice.payment_failed',
+  // The only event that names the payment intent settling a subscription
+  // invoice: the invoice events never carry it, so without this a refund of a
+  // recurring donation matches no payment row.
+  'invoice_payment.paid',
 ] as const;
 
 function dispatchEvent(event: StripeWebhookEvent): WebhookOutcome {
@@ -1377,6 +1385,8 @@ function dispatchEvent(event: StripeWebhookEvent): WebhookOutcome {
       return handleInvoicePaymentSucceeded(event);
     case 'invoice.payment_failed':
       return handleInvoicePaymentFailed(event);
+    case 'invoice_payment.paid':
+      return handleInvoicePaymentPaid(event);
     default:
       // Every other type Stripe sends that we do not subscribe to is
       // acknowledged so Stripe stops retrying. Record the id for the
@@ -1863,9 +1873,9 @@ function handleChargeRefunded(event: StripeWebhookEvent): WebhookOutcome {
   const refundCurrency = typeof obj?.currency === 'string' ? obj.currency : CURRENCY;
   const refundedOn = event.createdAt.slice(0, 10);
 
-  // A refund the platform cannot attribute to one of its own payment rows. A
-  // per-cycle donation charge is the ordinary case: it is settled through an
-  // invoice, so its row carries no payment intent to match on. A charge with no
+  // A refund the platform cannot attribute to one of its own payment rows: a
+  // charge made outside the platform, or a subscription charge whose
+  // invoice-payment event has not recorded its intent. A charge with no
   // payment intent at all reaches the same place: the provider leaves that
   // reference empty for charges it did not create from one. Retrying would never
   // resolve either, so this is acknowledged and put in front of an administrator
@@ -3007,7 +3017,6 @@ function handleInvoicePaymentSucceeded(event: StripeWebhookEvent): WebhookOutcom
   const { row: sub, stripeSubscriptionId } = found;
   const obj = eventObject(event);
   const invoiceId = typeof obj.id === 'string' ? obj.id : null;
-  const chargePaymentIntentId = invoicePaymentIntentId(obj);
 
   // An invoice that collected nothing moved no money, so there is no charge to
   // book, no receipt to send and nothing to audit. The event is claimed rather
@@ -3072,7 +3081,9 @@ function handleInvoicePaymentSucceeded(event: StripeWebhookEvent): WebhookOutcom
       sub.stripe_customer_id,
       stripeSubscriptionId,
       invoiceId,
-      chargePaymentIntentId,
+      // The invoice event never names the settling intent; invoice_payment.paid
+      // records it on this row.
+      null,
       sub.id,
       // Read off the invoice event itself: a renewal is booked with no checkout
       // session behind it, so the event is the only place the mode is carried.
@@ -3411,30 +3422,80 @@ function handleSubscriptionDeleted(event: StripeWebhookEvent): WebhookOutcome {
 }
 
 /**
- * The payment intent that settled an invoice, read from the invoice's own
- * payments list.
+ * Records the payment intent that settled a subscription invoice on the
+ * payment row booked from that invoice.
  *
- * A renewal is booked from the invoice, so its payment row needs the intent id
- * as well as the invoice id. That matters at refund time: a refund arrives as a
- * charge carrying its payment intent and nothing else, and the charge object
- * has no invoice reference at the API version this codebase pins. With no
- * intent id on the row there is nothing to match on, so every refund of a
- * recurring donation would land in the unattributable pile and the member's
- * history would go on showing the charge as settled.
+ * A subscription charge is booked from the invoice, so its row needs the intent
+ * id as well as the invoice id. That matters at refund time: a refund arrives as
+ * a charge carrying its payment intent and nothing else, and the charge has no
+ * invoice reference at the API version this codebase pins. With no intent on
+ * the row there is nothing to match on, so every refund of a recurring donation
+ * would land in the unattributable pile and the member's history would go on
+ * showing the charge as settled. The invoice events cannot supply it: the
+ * invoice carries no top-level intent at this version, and its payments list
+ * is returned only when expanded, which a webhook payload never is. This event
+ * is the provider's own record of one payment against one invoice, and it
+ * names the intent.
  *
- * The invoice carries no top-level `payment_intent` field at the pinned API
- * version; the payments list is where the provider surfaces it, and an invoice
- * settled in one attempt carries exactly one entry.
+ * The row is the invoice's single payment row, and the intent is written only
+ * where none is recorded yet. A row already carrying another intent keeps it,
+ * as does an intent already recorded on a different payment: re-pointing either
+ * would detach a later refund from the money it actually reverses, and no
+ * redelivery could change the answer, so the event is acknowledged with a
+ * warning rather than retried. The provider raises this event and the invoice
+ * events together, in no fixed order, so an invoice with no row yet is asked
+ * for again: its invoice event may simply not have been booked. Nothing in this
+ * payload says whose invoice it is, so that rule cannot tell this platform's
+ * invoices from any other; an event that could never apply is acknowledged
+ * instead, namely one naming no intent (an invoice paid out of band, which
+ * reports a charge or a payment record) or one that moved no money, for which
+ * no row is ever booked.
  */
-function invoicePaymentIntentId(obj: Record<string, unknown>): string | null {
-  const payments = (obj.payments as { data?: unknown } | undefined)?.data;
-  if (!Array.isArray(payments)) return null;
-  for (const entry of payments) {
-    const payment = (entry as { payment?: unknown } | undefined)?.payment;
-    const id = stripeIdFrom((payment as { payment_intent?: unknown } | undefined)?.payment_intent);
-    if (id !== null) return id;
+function handleInvoicePaymentPaid(event: StripeWebhookEvent): WebhookOutcome {
+  const obj = eventObject(event);
+  const invoiceId = stripeIdFrom(obj.invoice);
+  const payment = obj.payment as { type?: unknown; payment_intent?: unknown } | undefined;
+  const paymentIntentId =
+    payment?.type === 'payment_intent' ? stripeIdFrom(payment.payment_intent) : null;
+  if (invoiceId === null || paymentIntentId === null) {
+    return recordIdempotentNoop(event, 'ignored');
   }
-  return null;
+
+  const recorded = paymentsDb.findByStripeInvoiceId.get(invoiceId) as PaymentRow | undefined;
+  if (!recorded) {
+    if (typeof obj.amount_paid === 'number' && obj.amount_paid <= 0) {
+      return recordIdempotentNoop(event, 'ignored');
+    }
+    throw new RecoverableWebhookError(
+      `no payment row booked yet for invoice ${invoiceId} (event ${event.id})`,
+    );
+  }
+  if (recorded.stripe_payment_intent_id === paymentIntentId) {
+    return recordIdempotentNoop(event, 'duplicate');
+  }
+
+  const holder = paymentsDb.findByPaymentIntentId.get(paymentIntentId) as PaymentRow | undefined;
+  if (recorded.stripe_payment_intent_id !== null || holder !== undefined) {
+    if (!claimEvent(event)) return { outcome: 'duplicate' };
+    logger.warn('invoice payment names an intent that cannot be recorded on its row; acknowledged', {
+      paymentId: recorded.id,
+      stripeInvoiceId: invoiceId,
+      eventId: event.id,
+      reason: recorded.stripe_payment_intent_id !== null
+        ? 'row already records another intent'
+        : 'intent already recorded on another payment',
+    });
+    return { outcome: 'ignored' };
+  }
+
+  const claimed = transaction((): boolean => {
+    if (!claimEvent(event)) return false;
+    paymentsDb.setPaymentIntentIdIfNull.run(
+      paymentIntentId, new Date().toISOString(), 'payment_service', recorded.id,
+    );
+    return true;
+  });
+  return { outcome: claimed ? 'processed' : 'duplicate' };
 }
 
 function handleSubscriptionUpdated(event: StripeWebhookEvent): WebhookOutcome {

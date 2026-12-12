@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 #
 # One wire for every privileged step an operator script runs against a deployed
-# host, so the seven scripts that touch /srv/footbag/env do not each carry their
+# host, so the scripts that touch /srv/footbag/env do not each carry their
 # own copy of it. The companion file host-env-expectations.sh states what the
 # operator-owned values should be; this one states how they travel.
 #

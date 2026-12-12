@@ -25,7 +25,10 @@
 #      by hand from the archive log bucket. If they are wrong, nothing errors:
 #      CloudFront simply stops delivering access logs, and nobody notices until
 #      the logs are wanted. This records the newest delivered key before the
-#      apply and re-checks after, so a stopped delivery is caught here.
+#      apply and re-checks after. Delivery is proved only once a newer log
+#      arrives; until then the run ends saying it is not yet proved and names
+#      the later check, because an unchanged key is also what a stopped
+#      delivery looks like.
 #
 #   3. The shared tree keeps its own state in the bucket it manages. Its deny
 #      takes effect the instant PutBucketPolicy returns, on the run that then
@@ -56,7 +59,8 @@
 #   --profile <p>   AWS profile for the aws calls. terraform takes none, so both
 #                   it and any unflagged call use the identity this run settles
 #                   and proves.
-#   --yes           Accept confirmations where no terminal is attached.
+#   --yes           Refused except with --dry-run: every real run applies the
+#                   production and shared trees, which ask at the terminal.
 #
 # Test seam (CI only; operators never set this): TERRAFORM_APPLY_BIN points the
 # terraform command at a stub, announced loudly when set, because a run that
@@ -134,6 +138,11 @@ AWS_ARGS=()
 
 STATE_BUCKET="footbag-terraform-state-a1b2c3d4e5"
 
+# The access-log buckets whose delivery this run proved (a newer log arrived
+# after the apply) and those it did not, for the closing lines.
+LOG_DELIVERY_PROVED=()
+LOG_DELIVERY_UNPROVED=()
+
 if (( DRY_RUN )); then
   cat <<'PLAN'
 Dry run. A real run would, in this order:
@@ -142,8 +151,10 @@ Dry run. A real run would, in this order:
                               app_session_secret, show the plan, take a typed
                               APPLY, apply that exact plan, then verify: the
                               deny statement is present, an authenticated call
-                              forced onto plaintext is refused, and CloudFront
-                              access-log delivery is still arriving.
+                              forced onto plaintext is refused, and whether a
+                              CloudFront access log newer than the one before
+                              the apply has arrived (proved if so, otherwise
+                              reported not yet proved).
   step 2  terraform/production the same, against the production buckets.
   step 3  terraform/shared    the same, and then prove Terraform can still read
                               its own state. On failure, print the one recovery
@@ -295,10 +306,10 @@ assert_log_delivery() {
   fi
 
   echo "  note: newest ${label} access-log key is now ${after}"
-  if [[ "${before:-unset}" != "unset" && "$after" == "$before" ]]; then
-    echo "  note: unchanged since before the apply. Delivery is batched, so this is"
-    echo "        expected immediately afterwards; re-run --verify-only later and"
-    echo "        treat a still-unchanged key as a stopped delivery."
+  if [[ "${before:-unset}" == "unset" || "$after" == "$before" ]]; then
+    LOG_DELIVERY_UNPROVED+=("${label} (newest key ${after})")
+  else
+    LOG_DELIVERY_PROVED+=("$label")
   fi
   return 0
 }
@@ -532,10 +543,33 @@ if (( FROM_STEP <= 4 )); then
   echo ""
 fi
 
-echo "Done. All three bucket-bearing trees carry the deny, plaintext is refused,"
-echo "log delivery was checked either side of the apply, and Terraform still"
-echo "reaches its own state."
-echo ""
-echo "The session secret was not rotated: Terraform no longer owns that value, and"
-echo "the plan gate above refuses any apply that would change it. Confirm with:"
-echo "  scripts/provision-ssm-secret.sh --target production --secret session_secret status"
+if (( VERIFY_ONLY )); then
+  echo "Done, verifying the estate as it stands; nothing was applied. All three"
+  echo "bucket-bearing trees carry the deny, plaintext is refused, the newest"
+  echo "access-log keys are listed above, and Terraform still reaches its own state."
+elif (( FROM_STEP > 1 )); then
+  echo "Done from step ${FROM_STEP}. Steps before it were neither applied nor"
+  echo "verified on this run; what the steps from it on proved is shown above."
+else
+  echo "Done. All three bucket-bearing trees carry the deny, plaintext is refused,"
+  echo "and Terraform still reaches its own state."
+fi
+if (( ${#LOG_DELIVERY_UNPROVED[@]} )); then
+  echo "Access-log delivery is NOT YET PROVED for: ${LOG_DELIVERY_UNPROVED[*]}."
+  if (( VERIFY_ONLY )); then
+    echo "This run applied nothing, so it had no earlier key to compare against."
+  else
+    echo "No access log newer than the one before the apply has arrived on this run."
+  fi
+  echo "Delivery is batched; run"
+  echo "  scripts/apply-bucket-tls-baseline.sh --verify-only"
+  echo "later, and a newest key still equal to the one above is a stopped delivery."
+elif (( ${#LOG_DELIVERY_PROVED[@]} )); then
+  echo "Access-log delivery is proved: a newer log arrived after the apply for: ${LOG_DELIVERY_PROVED[*]}."
+fi
+if (( ! VERIFY_ONLY )); then
+  echo ""
+  echo "The session secret was not rotated: Terraform no longer owns that value, and"
+  echo "the plan gate above refuses any apply that would change it. Confirm with:"
+  echo "  scripts/provision-ssm-secret.sh --target production --secret session_secret status"
+fi

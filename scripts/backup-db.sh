@@ -3,15 +3,17 @@
 #
 # Copies the live SQLite database with `VACUUM INTO`, checks the copy's
 # integrity, gzips it, uploads it to the primary snapshots bucket under
-# routine/YYYY/MM/DD/ with bounded retry, and emits three CloudWatch metrics:
+# routine/YYYY/MM/DD/ with bounded retry, and emits four CloudWatch metrics:
 # BackupAgeMinutes (the db-backup-stale alarm watches it; threshold 15 minutes,
 # treat_missing_data=breaching), BackupConsecutiveFailures (the count of
 # consecutive failed runs, published on every run and zero on success; the
 # db-backup-failing alarm fires at three, so a persistently failing backup
-# surfaces even while older snapshots keep the age metric healthy), and
+# surfaces even while older snapshots keep the age metric healthy),
 # BackupPromotionFailures (the db-backup-promotion-failing alarm watches it, and
 # fires only when every run in an hour failed to promote; see the retention
-# generations below).
+# generations below), and RestoreTestAgeHours (hours since the weekly restore
+# test last passed on this host, published once one has; the
+# db-restore-test-stale alarm watches it).
 #
 # Retention generations. Every run writes routine/, which the bucket lifecycle keeps
 # for two days. The first run of each hour is additionally copied to hourly/ and
@@ -20,7 +22,7 @@
 # copies are server-side, so a promotion moves no bytes out of S3. Without the
 # generations the stream is roughly a hundred gigabytes of near-identical full copies
 # at any moment and still falls off a cliff at the routine window, which is the
-# wrong shape both ways: nobody needs six-minute precision three weeks back, and
+# wrong shape both ways: nobody needs five-minute precision three weeks back, and
 # a corruption found after the window has nothing to restore from at all.
 #
 # "First of the window" is decided by asking S3 whether that window already
@@ -69,7 +71,7 @@
 # the tool's own message; the exit status says whether any of them failed the
 # run (scripts/lib/closing-report.sh, shipped beside this script).
 #
-# Cross-region DR copies ride the bucket's S3 replication: the six-minute stream
+# Cross-region DR copies ride the bucket's S3 replication: the five-minute stream
 # goes to its own unlocked bucket under Replication Time Control, and the promoted
 # hourly and daily generations to the locked one. The pre-cutover snapshot script
 # uploads its own artifact to a distinct DR path so routine retention never ages it out.

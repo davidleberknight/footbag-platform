@@ -196,8 +196,11 @@ const ROWS: SweepRow[] = [
 // Every required event either has a row above, or records nothing outside a
 // transaction it already shares with its claim, pinned by its own fault test:
 // the dispute stages and the failed payout in the money-events suite, the refund
-// outcomes beside the partial refund in the refund-expiry suite.
+// outcomes beside the partial refund in the refund-expiry suite, and the
+// invoice payment, which writes no audit row and whose one update shares the
+// claim's transaction, in the recurring-donation refund-attribution suite.
 const ATOMIC_ELSEWHERE = [
+  'invoice_payment.paid',
   'refund.failed',
   'refund.updated',
   'charge.dispute.created',

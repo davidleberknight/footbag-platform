@@ -509,7 +509,9 @@ PRODUCTION_STEPS=(
   # were armed at p21e, so a re-run reads the act already made.
   'p21f|read+act|tty|-|scripts/verify-payment-flows.sh --target production --profile footbag-operator --flow one-time --since {SINCE<p21e}||Stripe test mode, one-time payments. Signed in as a member on preview.footbag.org, pay with the test cards: 4242 4242 4242 4242 for a success, a declined card, the authentication-required card, and a decline then a second card inside one checkout. Buy a membership; start another, leave it at the cancel page and choose another tier; make a donation with a note, and one with a note of the maximum length. This step then reads the payments, the tier grants and the transition ledger, and from Stripe that checkout offered cards only and the donation line item reads exactly Donation.'
   'p21g|read+act|tty|-|scripts/verify-payment-flows.sh --target production --profile footbag-operator --flow recurring-signup --since {SINCE<p21e}||Stripe test mode, recurring signup. As a member, start a recurring donation with a note. That member now holds a Stripe customer, so the renewal steps next use a different member. This step then reads that the subscription row is active with the Stripe subscription id and the member'"'"'s customer id, and from Stripe that the note is the comment on the subscription.'
-  'p21h|read|cred|-|scripts/link-stripe-test-clock.sh --target production --member-from-tty'
+  # One run, not a dry run first: --apply makes every check the dry run makes
+  # before it asks for the typed APPLY, so the operator gives the member and
+  # the key once.
   'p21i|once|cred|log|scripts/link-stripe-test-clock.sh --target production --member-from-tty --apply --record-dir footbag_private_repo/cutover'
   'p21j|read+act|tty|-|scripts/verify-payment-flows.sh --target production --profile footbag-operator --flow renewal --since {SINCE<p21e}||Stripe test mode, renewal. Sign in as the member p21i linked and start a recurring donation with a note, then in the Stripe Dashboard (Billing, Test clocks) advance the clock p21i printed by a year. This step then reads that the signup and the renewal each booked one payment row in the invoice currency, that the renewal row records the payment intent that settled it, that the subscription'"'"'s event watermark advanced, and from Stripe that the note is still the comment on the subscription.'
   'p21k|read+act|tty|-|scripts/verify-payment-flows.sh --target production --profile footbag-operator --flow dunning --since {SINCE<p21e}||Stripe test mode, dunning. In the Dashboard, give that customer the card 4000 0000 0000 0341 and advance the clock through the retry schedule. This step then reads that the subscription went past due on the first failure with a declined-charge work item, and reached canceled when Stripe gave up, so the member'"'"'s past-due item has cleared.'
@@ -940,7 +942,7 @@ PRODUCTION_NEEDS+=" p91b:p91a p91c:p91b p91:p91c p92c:p92 p92c:p91"
 # payments armed (p21e); a yes row without them would read as proof of payments
 # that never ran. The renewal and dunning steps act on the member and clock p21i
 # linked.
-for id in p21f p21g p21h p21i p21j p21k p21l p21m p21n p93a p93b p21v p21w p21x p21f2 p93b2; do
+for id in p21f p21g p21i p21j p21k p21l p21m p21n p93a p93b p21v p21w p21x p21f2 p93b2; do
   PRODUCTION_NEEDS+=" ${id}:p21d ${id}:p21e"
 done
 PRODUCTION_NEEDS+=" p21j:p21i p21k:p21i"

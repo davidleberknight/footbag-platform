@@ -717,6 +717,7 @@ describe('activate-payments.sh — write ordering and key-file hygiene', () => {
       'webhook signing secrets start with whsec_',
       'SECRETS_ADAPTER=live is not set in the host env file',
       'plain activation will not overwrite it',
+      'already holds a different Stripe API key',
     ]) {
       const at = source.indexOf(refusal);
       expect(at, refusal).toBeGreaterThan(-1);
@@ -735,6 +736,7 @@ describe('activate-payments.sh — write ordering and key-file hygiene', () => {
       'host_env_fetch "$SSH_ALIAS" "$OLD_LOCAL"',
       'SECRETS_ADAPTER=live is not set in the host env file',
       'CURRENT_WS="$(env_value STRIPE_WEBHOOK_SECRET)"',
+      'already holds a different Stripe API key',
     ]) {
       const at = source.indexOf(refusal);
       expect(at, refusal).toBeGreaterThan(-1);
@@ -744,6 +746,122 @@ describe('activate-payments.sh — write ordering and key-file hygiene', () => {
     // a newly created endpoint's secret can never equal the one already set.
     const createBranch = source.slice(source.lastIndexOf('\nif ', create), create);
     expect(createBranch).toMatch(/-n "\$CURRENT_WS"/);
+  });
+
+  /**
+   * The run from the host env read through the endpoint step and the refusals
+   * after it, lifted whole, against stand-ins: a host read that hands back a
+   * fixture env file, a Parameter Store whose stripe_secret_key holds the given
+   * answer, and a Stripe that records every endpoint it is asked to create.
+   */
+  function activationThroughEndpoint(stored: 'different-key' | 'not-found') {
+    const defsStart = source.indexOf('# Reads a Parameter Store value without decrypting');
+    const defsEnd = source.indexOf('if (( DRY_RUN )); then');
+    const createStart = source.indexOf('create_endpoint_via_api() {');
+    const createEnd = source.indexOf('\n}\n', createStart) + 3;
+    const regionStart = source.indexOf('if [[ -n "$ENV_FILE_OVERRIDE" ]]; then\n  OLD_LOCAL="$ENV_FILE_OVERRIDE"');
+    const regionEnd = source.indexOf('# Parameter Store is the declared source for the signing secrets');
+    for (const [name, at] of Object.entries({ defsStart, defsEnd, createStart, regionStart, regionEnd })) {
+      expect(at, `${name} anchor not found in the script`).toBeGreaterThan(-1);
+    }
+    const caseDir = mkdtempSync(join(tmpDir, `endpoint-order-${stored}-`));
+    const bin = join(caseDir, 'bin');
+    mkdirSync(bin);
+    const created = join(caseDir, 'endpoints-created');
+    const hostEnv = join(caseDir, 'host.env');
+    writeFileSync(hostEnv, 'FOOTBAG_ENV=production\nSECRETS_ADAPTER=live\n');
+    writeFileSync(join(bin, 'terraform'), '#!/usr/bin/env bash\necho distribution.example.test\n');
+    writeFileSync(join(bin, 'curl'), [
+      '#!/usr/bin/env bash',
+      'out=""; post=0',
+      'while [[ $# -gt 0 ]]; do case "$1" in -o) out="$2"; shift 2;; -d) post=1; shift 2;; *) shift;; esac; done',
+      'if (( post )); then',
+      `  echo create >> ${JSON.stringify(created)}`,
+      `  printf '{"id":"we_1","status":"enabled","api_version":"v","secret":"whsec_fixture","enabled_events":["payment_intent.succeeded"]}' > "$out"`,
+      'else',
+      `  printf '{"data":[]}' > "$out"`,
+      'fi',
+    ].join('\n') + '\n');
+    writeFileSync(join(bin, 'aws'), stored === 'different-key'
+      ? '#!/usr/bin/env bash\necho rk_test_key_in_service\n'
+      : '#!/usr/bin/env bash\necho "An error occurred (ParameterNotFound) when calling the GetParameter operation: " >&2; exit 254\n');
+    for (const tool of ['terraform', 'curl', 'aws']) chmodSync(join(bin, tool), 0o755);
+    const harness = join(caseDir, 'harness.sh');
+    writeFileSync(harness, [
+      'set -euo pipefail',
+      `source ${JSON.stringify(join(process.cwd(), 'scripts/lib/closing-report.sh'))}`,
+      'MODE=activate; CREATE_ENDPOINT=1; ENV_FILE_OVERRIDE=""; TARGET=production',
+      'SSH_ALIAS=footbag-production; HOST_ENV_PATH=/srv/footbag/env; AWS_PROFILE_ARG=stub',
+      'SSM_PARAM=/footbag/production/secrets/stripe_secret_key',
+      'STRIPE_API_VERSION=v; REQUIRED_WEBHOOK_EVENTS=payment_intent.succeeded',
+      'STRIPE_KEY=sk_test_pasted_now; ENDPOINT_WORK=""; WEBHOOK_SECRET=""',
+      `host_env_fetch() { cp ${JSON.stringify(hostEnv)} "$2"; HOST_ENV_FETCHED_SHA256=stub; }`,
+      source.slice(defsStart, defsEnd),
+      source.slice(createStart, createEnd),
+      source.slice(regionStart, regionEnd),
+      'echo REACHED-THE-WRITES',
+      'cr_finish',
+    ].join('\n') + '\n');
+    const r = spawnSync('bash', [harness], {
+      encoding: 'utf-8',
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}`, FOOTBAG_CR_REPORT_TO: '' },
+      ...SPAWN_GUARD,
+    });
+    const creates = existsSync(created) ? readFileSync(created, 'utf-8').split('\n').filter(Boolean).length : 0;
+    return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '', creates };
+  }
+
+  it('refuses a different key already in service before creating the endpoint at Stripe', () => {
+    // Defect caught: activation with --create-endpoint created a live webhook
+    // endpoint at Stripe and only then refused because Parameter Store already
+    // held a different key, leaving an enabled endpoint, receiving every event,
+    // that nothing records and whose secret is lost.
+    const refused = activationThroughEndpoint('different-key');
+    expect(refused.status).toBe(1);
+    expect(refused.stderr).toMatch(/already holds a different Stripe API key/);
+    expect(refused.creates).toBe(0);
+    expect(refused.stdout).not.toContain('REACHED-THE-WRITES');
+  });
+
+  it('creates the endpoint once when no key is in service yet', () => {
+    // The control: the same guard lets a first activation through to the
+    // endpoint step and on to the writes.
+    const first = activationThroughEndpoint('not-found');
+    expect(first.status, first.stderr).toBe(0);
+    expect(first.creates).toBe(1);
+    expect(first.stdout).toContain('REACHED-THE-WRITES');
+  });
+
+  it('asks about the key in service only when activating, never in the modes that keep it', () => {
+    // Defect caught: the early key check running for a signing-secret rotation,
+    // its completion or a deactivation, none of which supplies a Stripe key, so
+    // every one of them is refused on a host whose key is already in service.
+    const start = source.indexOf('# The API key parameter is written with --overwrite');
+    expect(start, 'the early key check was not found').toBeGreaterThan(-1);
+    const end = source.indexOf('\nfi\n', start) + '\nfi\n'.length;
+    const run = (mode: string, override: string) => {
+      const harness = join(tmpDir, `early-key-${mode}-${override ? 'synthetic' : 'real'}.sh`);
+      writeFileSync(harness, [
+        'set -euo pipefail',
+        `MODE=${mode}; ENV_FILE_OVERRIDE=${JSON.stringify(override)}; STRIPE_KEY=""`,
+        'SSM_PARAM=/x; TARGET=production',
+        'read_current_stripe_key() { CURRENT_KEY=rk_test_key_in_service; }',
+        source.slice(start, end),
+        'echo PASSED',
+      ].join('\n') + '\n');
+      const r = spawnSync('bash', [harness], { encoding: 'utf-8', ...SPAWN_GUARD });
+      return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+    };
+    for (const mode of ['rotate', 'complete', 'deactivate']) {
+      const r = run(mode, '');
+      expect(r.status, `${mode}: ${r.stderr}`).toBe(0);
+      expect(r.stdout, mode).toContain('PASSED');
+    }
+    const activating = run('activate', '');
+    expect(activating.status).toBe(1);
+    expect(activating.stderr).toMatch(/already holds a different Stripe API key/);
+    // The synthetic mode reaches no AWS, so it has no parameter to ask about.
+    expect(run('activate', '/some/env').status).toBe(0);
   });
 
   it('the temp file holding the key is the one the registered cleanup shreds', () => {
@@ -858,9 +976,9 @@ describe('activate-payments.sh — write ordering and key-file hygiene', () => {
     // Defect caught: activation re-run with another key silently replacing the
     // one in service, which cannot be recovered from here; or a first
     // activation over the placeholder, or a re-run with the same key, refused.
-    const blockStart = source.indexOf('      if [[ -n "$CURRENT_KEY" && "$CURRENT_KEY" != TODO-*');
-    const blockEnd = source.indexOf('      put_ssm_secret "$SSM_PARAM" "$STRIPE_KEY"');
+    const blockStart = source.indexOf('  if [[ -n "$CURRENT_KEY" && "$CURRENT_KEY" != TODO-*');
     expect(blockStart, 'the replacement check was not found').toBeGreaterThan(-1);
+    const blockEnd = source.indexOf('\n  fi\n', blockStart) + '\n  fi\n'.length;
     expect(blockEnd).toBeGreaterThan(blockStart);
     const check = (current: string) => {
       const harness = join(tmpDir, `replace-${current || 'none'}.sh`);

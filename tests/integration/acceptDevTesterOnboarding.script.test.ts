@@ -550,11 +550,16 @@ describe('accept-dev-tester-onboarding.sh — refused before anything changes', 
 });
 
 /**
- * Nothing on this machine and nothing on the host changed: no profile, no pin,
- * no stanza, no credential file, the host's password as it was (so nothing was
- * sent to it), and the delivery still in the person's home.
+ * Nothing on this machine and nothing on the host changed: no key pair copied to
+ * the path the tooling uses, no profile, no pin, no stanza, no credential file,
+ * the host's password as it was (so nothing was sent to it), and the delivery
+ * still in the person's home. Every caller starts with the pair only at its
+ * original path, so a named pair here is one the run copied.
  */
 function expectUntouched(): void {
+  const named = join(home, '.ssh', `id_ed25519_${ACCOUNT}`);
+  expect(existsSync(named), 'private half copied before the delivery was proved').toBe(false);
+  expect(existsSync(`${named}.pub`), 'public half copied before the delivery was proved').toBe(false);
   expect(read('.aws', 'credentials')).toBe(OPERATOR_CRED);
   expect(read('.aws', 'config')).toBe(OPERATOR_CONFIG);
   expect(existsSync(join(home, 'AWS', 'footbag_known_hosts'))).toBe(false);
@@ -579,6 +584,16 @@ describe('accept-dev-tester-onboarding.sh — a delivery is trusted only once pr
     const r = runInTerminal(FIRST_RUN, { ACCEPT_AWS_BIN: awsStub({ account: OTHER_ACCOUNT }) });
     expect(r.status).toBe(1);
     expect(r.out).toMatch(/the key in this delivery authenticates as arn:aws:iam::111122223333:user/);
+    expectUntouched();
+  });
+
+  it('copies no key pair into place for a delivery whose grant AWS refuses, as its "nothing was written" promises', () => {
+    // Defect caught: the pair the delivery was sealed to copied to the path the
+    // tooling uses before the delivery is proved, so a refused delivery leaves a
+    // file behind while the run tells the person nothing was written.
+    const r = runInTerminal(FIRST_RUN, { ACCEPT_AWS_BIN: awsStub({ fresh: 'refused' }) });
+    expect(r.status).toBe(1);
+    expect(r.out).toMatch(/a fresh session of FootbagDevTester, signed with your new key, was not/);
     expectUntouched();
   });
 

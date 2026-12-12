@@ -287,7 +287,15 @@ else
     # a bring-up that has not happened.
     # shellcheck source=lib/aws-profile.sh
     source "${SCRIPT_DIR}/lib/aws-profile.sh"
-    aws_profile_ensure || cr_die "the AWS identity for the status read could not be settled; no AWS probe ran"
+    # A view, not a gate: an identity that cannot be settled marks the plan and
+    # state rows UNKNOWN and says why, and every row that needs no AWS still
+    # reads.
+    TF_IDENTITY=yes
+    if ! aws_profile_ensure; then
+      TF_IDENTITY=no
+      P[TF_WHY]="the AWS identity could not be settled, so no plan or state read ran"
+      cr_warn "the AWS identity for the terraform probe could not be settled, so the Terraform rows read UNKNOWN; the lines above say why"
+    fi
     # Anchored on this script, so a run started outside the repository root
     # still reads the trees rather than reporting every one as unknown.
     TF_ROOT="$SCRIPT_DIR/../terraform"
@@ -304,6 +312,7 @@ else
       key=TF_PLAN
       [[ "$tf_tree" == shared ]] && key=TF_PLAN_SHARED
       [[ "$tf_tree" == identity ]] && key=TF_PLAN_IDENTITY
+      [[ "$TF_IDENTITY" == yes ]] || continue
       [[ -d "$TF_ROOT/$tf_tree" ]] || continue
       set +e
       tf_out="$(terraform -chdir="$TF_ROOT/$tf_tree" plan -detailed-exitcode -input=false -lock=false -no-color 2>&1)"
@@ -327,7 +336,7 @@ else
         P[GUARDDUTY_SWITCH]=off
       fi
     fi
-    if [[ -d "$TF_DIR" ]]; then
+    if [[ "$TF_IDENTITY" == yes && -d "$TF_DIR" ]]; then
       STATE_LIST="$(terraform -chdir="$TF_DIR" state list 2>/dev/null || true)"
       if [[ -n "$STATE_LIST" ]]; then
         grep -q 'aws_cloudwatch_metric_alarm\.db_backup_age' <<< "$STATE_LIST" \
@@ -663,11 +672,11 @@ elif [[ "${P[ENV_PAYMENTS_ARMED]}" == "dark" && "${P[ENV_PAYMENT_ADAPTER]}" != "
   fi
 elif [[ "${P[SSM_STRIPE_KEY]}" == "live" && "${P[ENV_PAYMENT_ADAPTER]}" == "live" && "${P[ENV_WEBHOOK_SECRET]}" == "set" ]]; then
   row 3 "Payments" DONE "armed: SSM key live, PAYMENT_ADAPTER=live, webhook secret set; production-live marker: ${P[SSM_PRODUCTION_LIVE]}${ROTATION_NOTE}"
-  [[ -n "$ROTATION_NOTE" ]] && next_cmd "scripts/activate-payments.sh --target $TARGET --complete-webhook-rotation   (close the open rotation window)"
+  [[ -n "$ROTATION_NOTE" ]] && next_cmd "< $(operator_cred_file) bash scripts/activate-payments.sh --target $TARGET --profile <profile> --complete-webhook-rotation   (close the open rotation window)"
 else
   DETAIL="PAYMENTS_ARMED: ${P[ENV_PAYMENTS_ARMED]:-unset}, SSM key: ${P[SSM_STRIPE_KEY]}, PAYMENT_ADAPTER: ${P[ENV_PAYMENT_ADAPTER]:-unset}, webhook secret: ${P[ENV_WEBHOOK_SECRET]}, production-live marker: ${P[SSM_PRODUCTION_LIVE]}${ROTATION_NOTE}${ABANDONED_DEACTIVATION}"
   row 3 "Payments" PENDING "$DETAIL"
-  next_cmd "scripts/activate-payments.sh --target $TARGET --profile <profile>   (at the payments-activation milestone, not before)"
+  next_cmd "< $(operator_cred_file) bash scripts/activate-payments.sh --target $TARGET --profile <profile>   (at the payments-activation milestone, not before)"
 fi
 
 # 4. Backup pipeline
@@ -681,7 +690,7 @@ else
     row 4 "Backup pipeline" PENDING "$DETAIL"
   fi
   if [[ "${P[TIMER_ACTIVE]}" != "active" ]]; then
-    next_cmd "scripts/install-backup-timer.sh --target $TARGET"
+    next_cmd "< $(operator_cred_file) bash scripts/install-backup-timer.sh --target $TARGET"
   elif [[ "${P[CW_BACKUP_METRIC]}" != "flowing" ]]; then
     next_cmd "wait for two timer runs; inspect: ssh $SSH_ALIAS journalctl -u footbag-backup.service -n 20"
   else

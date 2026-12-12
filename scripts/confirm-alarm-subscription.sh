@@ -34,7 +34,8 @@
 #   - a link for any topic other than this environment's alarm topics, and, at
 #     the terminal, a link for a topic other than the one asked for.
 #   - to proceed without the typed confirmation, or without a terminal to type
-#     it on, unless --yes is given.
+#     it on, unless --yes is given on staging.
+#   - --yes on production, which asks at the terminal every time.
 #
 # Usage:
 #   bash scripts/confirm-alarm-subscription.sh --target <staging|production> [--yes]
@@ -49,7 +50,8 @@
 #
 #   --target  the environment whose alarm topic the link must belong to.
 #             Required, with no default.
-#   --yes     confirm without the typed prompt.
+#   --yes     confirm without the typed prompt. Staging only: production
+#             refuses it and asks at the terminal every time.
 #
 # Exits 0 when every subscription it was given is confirmed: with authentication
 # required on unsubscribe for a pasted or piped link, or, at a terminal, by a
@@ -136,7 +138,13 @@ print(token)
   region="$(printf '%s' "$TOPIC_ARN" | cut -d: -f4)"
   case "$topic_name" in
     "footbag-${TARGET}-alarms" | "footbag-${TARGET}-alarms-critical") ;;
-    "footbag-production-alarms-keyless")
+    "footbag-${TARGET}-alarms-keyless")
+      # Only production has a keyless topic, so on any other target this name
+      # is another environment's topic, or none at all.
+      if [[ "$TARGET" != "production" ]]; then
+        PARSE_ERR="the link is for topic '${topic_name}', which is not one of ${TARGET}'s alarm topics."
+        return 1
+      fi
       if [[ "$region" != "us-east-1" ]]; then
         PARSE_ERR="the link names production's keyless alarm topic in ${region}, where it does not live."
         return 1

@@ -33,7 +33,7 @@ import { join, resolve } from 'node:path';
 
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
 import { createScratchDir } from '../fixtures/scratchDir';
-import { awsIdentityStubEnv } from '../fixtures/awsIdentityStub';
+import { awsIdentityStubEnv, STUB_OPERATOR_ARN } from '../fixtures/awsIdentityStub';
 import { requireToolInCI } from '../fixtures/toolAvailability';
 
 const REPO_ROOT = resolve(__dirname, '..', '..');
@@ -285,6 +285,39 @@ describe('admin-bootstrap-token.sh guards the first-admin credential', () => {
     // real one in a log an operator later trusts.
     const r = run(['--target', 'staging', 'cleanup']);
     expect(r.stderr).toContain('using a stand-in for the AWS CLI');
+  });
+
+  it('proves the identity a named --profile reaches before reading the token', () => {
+    // Defect caught: the documented form, which always names a profile, reads
+    // and writes the token as whatever that profile happens to reach, and the
+    // operator is never told which principal handled a live admin credential.
+    const r = run(['--target', 'staging', '--profile', 'footbag-operator', 'status']);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stderr).toContain('== AWS identity:');
+    expect(r.stderr).toContain(STUB_OPERATOR_ARN);
+  });
+
+  it('refuses, reading and writing nothing, when the named --profile does not authenticate', () => {
+    // Defect caught: a profile whose key was rotated away goes on to read the
+    // token, and its failure surfaces as a token read error rather than as the
+    // credential that needs replacing.
+    const failing = join(dir, 'aws-identity-fails.sh');
+    writeFileSync(
+      failing,
+      [
+        '#!/usr/bin/env bash',
+        'if [[ "$1" == "configure" && "$2" == "list-profiles" ]]; then echo footbag-operator; exit 0; fi',
+        'echo "An error occurred (InvalidClientTokenId) when calling the GetCallerIdentity operation" >&2',
+        'exit 254',
+      ].join('\n'),
+    );
+    chmodSync(failing, 0o755);
+    const r = run(['--target', 'staging', '--profile', 'footbag-operator', 'status'], {
+      extraEnv: { AWS_PROFILE_BIN: failing, AWS_IDENTITY_BIN: failing },
+    });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain('does not authenticate');
+    expect(verbs(r).filter((v) => v.startsWith('ssm '))).toEqual([]);
   });
 });
 

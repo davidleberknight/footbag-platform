@@ -236,9 +236,11 @@ describe("Stripe's half", () => {
 
   it('reads the renewal invoice currency and the settled intent, failing on either', () => {
     // Defect caught: a renewal booked in the wrong currency, or recording an
-    // intent that never settled, reads as booked.
+    // intent that never settled, reads as booked; or a renewal booked in the
+    // right currency failing the check, because the platform stores the code
+    // upper case and Stripe reports it lower case, so the claim can never pass.
     host(0, [PASS('two rows'), 'ID SUBSCRIPTION sub_r', `ID NOTE_SHA256 ${createHash('sha256').update('n', 'utf8').digest('hex')}`,
-      'ID RENEWAL_INVOICE in_2', 'ID RENEWAL_CURRENCY usd', 'ID RENEWAL_INTENT pi_2']);
+      'ID RENEWAL_INVOICE in_2', 'ID RENEWAL_CURRENCY USD', 'ID RENEWAL_INTENT pi_2']);
     stripe('v1/subscriptions/sub_r', { metadata: { comment: 'n' } });
     stripe('v1/invoices/in_2', { currency: 'usd' });
     stripe('v1/payment_intents/pi_2', { status: 'succeeded' });

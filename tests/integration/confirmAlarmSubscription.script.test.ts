@@ -137,6 +137,16 @@ describe('confirm-alarm-subscription: confirming', () => {
     expect(staging.stderr).toContain('not one of staging');
   });
 
+  it('refuses production\'s keyless alarm topic when the target is staging', () => {
+    // Defect caught: a staging run confirms a production subscription, so the
+    // operator believes staging's alarms are wired while the confirmation went
+    // to the other environment's topic.
+    const res = run(['--target', 'staging', '--yes'], link('footbag-production-alarms-keyless'));
+    expect(res.status, res.stderr).toBe(2);
+    expect(confirmCalls()).toHaveLength(0);
+    expect(res.stderr).toContain('not one of staging');
+  });
+
   it('refuses the us-west-2 topic named in another region', () => {
     const res = run(['--target', 'staging', '--yes'], link('footbag-staging-alarms-usw2'));
     expect(res.status).toBe(2);

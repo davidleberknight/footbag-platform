@@ -132,12 +132,14 @@ AWS_BIN="${ADMIN_BOOTSTRAP_AWS_BIN:-aws}"
 AWS_ARGS=()
 if [[ -n "$AWS_PROFILE_ARG" ]]; then
   AWS_ARGS+=(--profile "$AWS_PROFILE_ARG")
-else
-  # No profile named on the command line, so the identity is the one the shared
-  # library settles and proves: whatever this shell already carries, or the
-  # operator profile. Nothing here asks the operator to export anything.
-  aws_profile_ensure || exit 1
+  # A named profile is not a principal: what it reaches is proved below like
+  # any other identity.
+  export AWS_PROFILE="$AWS_PROFILE_ARG"
 fi
+# With no profile named, the identity is whatever this shell carries, or the
+# operator profile the shared library supplies. Either way it is proved here,
+# before the token is read or written.
+aws_profile_ensure || exit 1
 
 # True when the parameter exists, false when AWS says it does not. Any other
 # failure stops the run: a read that failed is not an absent token, and taking it
@@ -184,7 +186,7 @@ case "$ACTION" in
     # does not hold it is one nobody can ever redeem.
     VENDOR_SECRET_AWS_BIN="$AWS_BIN"
     if ! ssm_secret_reads_back "$PARAM_NAME" "$TOKEN" "${AWS_ARGS[@]}"; then
-      echo "ERROR: ${VENDOR_SECRET_ERROR}. No token is shown; re-run to provision one." >&2
+      echo "ERROR: ${VENDOR_SECRET_ERROR}. No token is shown. The parameter was written, so run the cleanup action, then provision again." >&2
       exit 1
     fi
     echo "Provisioned ${PARAM_NAME} on ${TARGET}, read back and confirmed."

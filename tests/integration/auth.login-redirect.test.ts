@@ -11,7 +11,8 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from '../fixtures/supertestWithOrigin';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
-import { insertMember } from '../fixtures/factories';
+import { insertMember, createTestSessionJwt } from '../fixtures/factories';
+import { hashTestPassword } from '../fixtures/hashTestPassword';
 
 const { dbPath } = setTestEnv('4612');
 
@@ -25,9 +26,20 @@ const EDIT_PAGE = `/members/${SLUG}/edit`;
 const WIZARD_POST = '/register/wizard/club_affiliations/none';
 const WIZARD_PAGE = '/register/wizard/club_affiliations';
 
+// A second member, who signs in on the same browser after the first logs out.
+const NEXT_SLUG = 'login_redirect_next';
+const NEXT_EMAIL = 'login-redirect-next@example.com';
+
 beforeAll(async () => {
   const db = createTestDb(dbPath);
   insertMember(db, { id: 'login-redirect-001', slug: SLUG, login_email: 'login-redirect@example.com' });
+  insertMember(db, {
+    id: 'login-redirect-002',
+    slug: NEXT_SLUG,
+    login_email: NEXT_EMAIL,
+    password_hash: await hashTestPassword(process.env.STUB_PASSWORD!),
+    email_verified_at: '2025-01-01T00:00:00.000Z',
+  });
   db.close();
   createApp = await importApp();
 });
@@ -119,5 +131,95 @@ describe('sign-in gate on a GET', () => {
       .set('Referer', 'http://127.0.0.1/clubs');
     expect(res.status).toBe(302);
     expect(res.headers.location).toBe(`/login?returnTo=${encodeURIComponent(`${EDIT_PAGE}?tab=photo`)}`);
+  });
+});
+
+describe('sign-in never returns to a page bound to one transaction', () => {
+  // Defect caught: a member logs out on a payment's confirmation or cancel page
+  // (or the checkout page), the logout returns to that page's path, its gate
+  // sends the visitor to sign in returning there, and whoever signs in next
+  // lands on a not-found page under the signed-in banner, because the page is
+  // valid only with the payment reference it was opened with, for the member
+  // who paid.
+  it('after logging out on one, the next member to sign in lands on their own page', async () => {
+    const departing = `__Host-footbag_session=${createTestSessionJwt({ memberId: 'login-redirect-001' })}`;
+    const pages = [
+      `/payments/success?session_id=cs_test_one&returnTo=${encodeURIComponent(`/members/${SLUG}`)}`,
+      `/payments/cancel?session_id=cs_test_one&returnTo=${encodeURIComponent(`/members/${SLUG}`)}`,
+      '/payments/checkout/cs_test_one',
+    ];
+    for (const page of pages) {
+      const app = createApp();
+      const logout = await request(app)
+        .post('/logout')
+        .set('Cookie', departing)
+        .set('Referer', `http://127.0.0.1${page}`)
+        .type('form')
+        .send({});
+      expect(logout.status, page).toBe(303);
+
+      // The logout lands on the page's address, now signed out, and its gate
+      // sends the visitor to sign in.
+      const landing = await request(app).get(logout.headers.location);
+      expect(landing.status, page).toBe(302);
+      const loginPage = await request(app).get(landing.headers.location);
+      expect(loginPage.status, page).toBe(200);
+
+      // The sign-in form carries no return address to the page, so it neither
+      // says the visitor was reaching gated content nor sends them back there.
+      expect(loginPage.text, page).not.toMatch(/name="returnTo"/);
+      const signIn = await request(app)
+        .post('/login')
+        .type('form')
+        .send({ email: NEXT_EMAIL, password: process.env.STUB_PASSWORD! });
+      expect(signIn.status, page).toBe(303);
+      expect(signIn.headers.location, page).toBe(`/members/${NEXT_SLUG}`);
+    }
+  });
+
+  // Defect caught: a sign-in carrying one of these pages, reference and all,
+  // as its return address sends the member there, though the reference is the
+  // one the payment provider's redirect carried and need not be theirs.
+  it('a sign-in naming such a page, reference included, lands on the member\'s own page', async () => {
+    const res = await request(createApp())
+      .post('/login')
+      .type('form')
+      .send({
+        email: NEXT_EMAIL,
+        password: process.env.STUB_PASSWORD!,
+        returnTo: '/payments/success?session_id=cs_test_two',
+      });
+    expect(res.status).toBe(303);
+    expect(res.headers.location).toBe(`/members/${NEXT_SLUG}`);
+  });
+
+  // Defect caught: a failed sign-in re-renders the form still carrying such a
+  // page as its return address, so the member's next, successful try lands on
+  // the not-found page; an ordinary return address survives the same failure.
+  it('a failed sign-in drops such a page from the re-rendered form and keeps an ordinary one', async () => {
+    const refused = await request(createApp())
+      .post('/login')
+      .type('form')
+      .send({ email: NEXT_EMAIL, password: 'not-the-password', returnTo: '/payments/success?session_id=cs_test_three' });
+    expect(refused.text).toMatch(/name="password"/);
+    expect(refused.text).not.toMatch(/name="returnTo"/);
+    const kept = await request(createApp())
+      .post('/login')
+      .type('form')
+      .send({ email: NEXT_EMAIL, password: 'not-the-password', returnTo: '/donate' });
+    expect(kept.text).toMatch(/name="returnTo" value="\/donate"/);
+  });
+
+  // Defect caught: the rule over-reaches and drops an ordinary return address,
+  // so a member signing in from a gated page loses the way back to it.
+  it('still returns to an ordinary page', async () => {
+    const loginPage = await request(createApp()).get(`/login?returnTo=${encodeURIComponent('/donate')}`);
+    expect(loginPage.text).toMatch(/name="returnTo" value="\/donate"/);
+    const res = await request(createApp())
+      .post('/login')
+      .type('form')
+      .send({ email: NEXT_EMAIL, password: process.env.STUB_PASSWORD!, returnTo: '/donate' });
+    expect(res.status).toBe(303);
+    expect(res.headers.location).toBe('/donate');
   });
 });

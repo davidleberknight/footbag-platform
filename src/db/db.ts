@@ -13759,8 +13759,10 @@ export const payments = {
   `); },
 
   // Backfills the intent id on a row inserted before Stripe created the
-  // PaymentIntent (Stripe may defer intent creation until the buyer pays).
-  // Guarded on IS NULL so a bound row is never re-pointed at another intent.
+  // PaymentIntent (Stripe may defer intent creation until the buyer pays), and
+  // on a subscription charge booked from an invoice, whose settling intent the
+  // invoice-payment event names. Guarded on IS NULL so a bound row is never
+  // re-pointed at another intent.
   get setPaymentIntentIdIfNull() { return db.prepare(`
     UPDATE payments
     SET stripe_payment_intent_id = ?, updated_at = ?, updated_by = ?, version = version + 1
@@ -13875,9 +13877,11 @@ export const payments = {
   // the succeeded transition writes a status-transition row like every other
   // status change. The invoice id is a column rather than metadata because it is
   // the row's identity against the provider and is matched on by reconciliation.
-  // The payment intent is recorded too, read off the invoice's payments list,
-  // because a refund arrives as a charge carrying only its intent: without it
-  // no refund of a recurring donation could ever be attributed to its row.
+  // The payment intent column takes whatever the caller passes; the invoice
+  // event names none, so the intent arrives later through
+  // setPaymentIntentIdIfNull, because a refund arrives as a charge carrying only
+  // its intent: without it no refund of a recurring donation could ever be
+  // attributed to its row.
   get insertSubscriptionChargePayment() { return db.prepare(`
     INSERT INTO payments (
       id, created_at, created_by, updated_at, updated_by, version,

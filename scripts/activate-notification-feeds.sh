@@ -93,15 +93,19 @@ source "${REPO_ROOT}/scripts/lib/host-env-remote.sh"
 # reads them from stdin.
 # shellcheck source=lib/egress-allowlist.sh
 source "${REPO_ROOT}/scripts/lib/egress-allowlist.sh"
+# Step 5's read of each live subscription, and the seam that stubs its aws.
+# shellcheck source=lib/feed-subscriptions.sh
+source "${REPO_ROOT}/scripts/lib/feed-subscriptions.sh"
 
 TFVAR_NAME="enable_feed_queues"
 
 # The deploy command and its flags live in one place so the preview printed in
 # synthetic mode and the command actually run in step 4 cannot drift apart. The
-# -k is load-bearing: a bare wrapper invocation treats schema drift as an
-# invitation to rebuild and offers to replace the deployed database on a prompt
-# that defaults to yes. Activating a feed must never be able to become a
-# database replace, whatever is answered.
+# -k is load-bearing: it states a code-only deploy, so activating a feed can
+# never become a database replace, whatever is answered. Without it a deploy
+# onto a drifted schema refuses outright. With it, drift still asks for a typed
+# APPLY before shipping code onto the deployed database, so step 4 can stop
+# there after the queues already exist; resume with --from-step 4.
 DEPLOY_CMD="${FEEDS_DEPLOY_CMD:-$REPO_ROOT/deploy_to_aws.sh}"
 DEPLOY_ARGS=(-k)
 
@@ -498,13 +502,103 @@ VERIFIED=1
 cr_run_marked --errors "$FOOTBAG_FAILURE_GRAMMAR" --warnings "$FOOTBAG_NOTICE_GRAMMAR" \
   "host env verification on ${TARGET}" -- verify_host_env || VERIFIED=0
 echo ""
-if [[ -n "$AWS_PROFILE_ARG" ]]; then
-  read_live_queues
-  echo "Live feed queues: ${LIVE_QUEUES}"
-  echo ""
+
+# The host holding the queue URLs says nothing about whether anything is
+# delivered to those queues: a missing or unconfirmed subscription leaves the
+# worker polling an empty queue, and a subscription that outlives --state off
+# keeps the topic delivering to a queue being torn down. So each of the three
+# subscriptions Terraform makes is read back from the account, through the
+# identity proved before step 1: the SES feedback topic into the feedback
+# queue, and the alarm topic in each region into the alarm queue. Turned on,
+# each must be a confirmed subscriber; turned off, none may be.
+#
+# Topic names and regions are the ones Terraform gives them; the account is
+# the proved caller's. Queue URLs come from the parameters the apply
+# publishes, which exist only while the feeds are on, so a parameter the
+# account reports not found is the answer "no queue", while any other failed
+# read is an error carrying the tool's message.
+FEED_HOME_REGION="us-east-1"
+FEED_ALARM_BACKUP_REGION="us-west-2"
+
+# read_feed_param <name>: sets FEED_PARAM_STATE to found, absent or unread,
+# FEED_PARAM to the value when found and FEED_PARAM_WHY to the tool's last
+# line when unread.
+read_feed_param() {
+  local out
+  FEED_PARAM=""
+  FEED_PARAM_WHY=""
+  if out="$("$FEED_SUBS_AWS_BIN" ssm get-parameter --name "/footbag/${TARGET}/app/$1" \
+        --query 'Parameter.Value' --output text --region "$FEED_HOME_REGION" 2>&1)"; then
+    FEED_PARAM_STATE="found"
+    FEED_PARAM="$out"
+  elif grep -q 'ParameterNotFound' <<<"$out"; then
+    FEED_PARAM_STATE="absent"
+  else
+    FEED_PARAM_STATE="unread"
+    FEED_PARAM_WHY="$(tail -n 1 <<<"$out")"
+  fi
+}
+
+# verify_feed_subscription <topic-arn> <queue-parameter> <topic-region>
+verify_feed_subscription() {
+  local topic="$1" param="$2" region="$3" got want="no"
+  [[ "$STATE" == "on" ]] && want="yes"
+  read_feed_param "$param"
+  case "$FEED_PARAM_STATE" in
+    unread)
+      cr_error "the subscription of ${topic} could not be checked: /footbag/${TARGET}/app/${param} could not be read: ${FEED_PARAM_WHY}"
+      VERIFIED=0
+      return 0
+      ;;
+    absent)
+      got="no"
+      ;;
+    found)
+      feed_queue_subscribed "$topic" "$FEED_PARAM" "$region"
+      if [[ "$FEED_SUB" == "unread" ]]; then
+        cr_error "the subscriptions of ${topic} could not be read: ${FEED_SUB_WHY}"
+        VERIFIED=0
+        return 0
+      fi
+      got="$FEED_SUB"
+      ;;
+  esac
+  if [[ "$got" != "$want" ]]; then
+    if [[ "$want" == "yes" ]]; then
+      cr_error "${topic} has no confirmed subscription from the queue in /footbag/${TARGET}/app/${param}: nothing it publishes reaches the worker"
+    else
+      cr_error "${topic} still delivers to the queue in /footbag/${TARGET}/app/${param} after the feeds were turned off"
+    fi
+    VERIFIED=0
+    return 0
+  fi
+  if [[ "$want" == "yes" ]]; then
+    cr_proved "${topic} delivers to the queue in /footbag/${TARGET}/app/${param} (a confirmed sqs subscription)"
+  else
+    cr_proved "${topic} delivers to no feed queue"
+  fi
+}
+
+FEED_ACCOUNT="$(cut -d: -f5 <<<"${AWS_IDENTITY_ARN:-}")"
+if [[ ! "$FEED_ACCOUNT" =~ ^[0-9]{12}$ ]]; then
+  cr_error "the live subscriptions could not be checked: no account in the proved identity '${AWS_IDENTITY_ARN:-}'"
+  VERIFIED=0
+else
+  read_feed_param "ses_feedback_topic_arn"
+  if [[ "$FEED_PARAM_STATE" != "found" || ! "$FEED_PARAM" =~ ^arn:aws:sns: ]]; then
+    cr_error "the SES feedback subscription could not be checked: /footbag/${TARGET}/app/ses_feedback_topic_arn did not read as a topic ARN${FEED_PARAM_WHY:+: ${FEED_PARAM_WHY}}"
+    VERIFIED=0
+  else
+    verify_feed_subscription "$FEED_PARAM" "ses_feedback_queue_url" "$(cut -d: -f4 <<<"$FEED_PARAM")"
+  fi
+  verify_feed_subscription "arn:aws:sns:${FEED_HOME_REGION}:${FEED_ACCOUNT}:footbag-${TARGET}-alarms" \
+    "alarm_queue_url" "$FEED_HOME_REGION"
+  verify_feed_subscription "arn:aws:sns:${FEED_ALARM_BACKUP_REGION}:${FEED_ACCOUNT}:footbag-${TARGET}-alarms-usw2" \
+    "alarm_queue_url" "$FEED_ALARM_BACKUP_REGION"
 fi
+
 if (( ! VERIFIED )); then
-  cr_unproved "the feeds ${STATE} on ${TARGET}'s host: the host env verification failed; resume with --from-step 5 once fixed"
+  cr_unproved "the feeds ${STATE} on ${TARGET}: the host env verification or a live subscription failed; resume with --from-step 5 once fixed"
   cr_finish
 fi
 cr_proved "the host env on ${TARGET} passed its critical checks after the feeds were turned ${STATE}"

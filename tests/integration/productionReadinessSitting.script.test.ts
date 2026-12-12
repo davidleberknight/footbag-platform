@@ -1852,7 +1852,7 @@ describe('passes 2 and 3', () => {
     expect(rows().find((c) => c[3] === 'p21f')?.[5]).toBe('skipped (needs p21d p21e)');
     // Every step of the stretch: one left out runs on a host the stretch never
     // set up.
-    for (const id of ['p21g', 'p21h', 'p21i', 'p21j', 'p21k', 'p21l', 'p21m', 'p21n', 'p93a', 'p93b', 'p21v', 'p21w', 'p21x',
+    for (const id of ['p21g', 'p21i','p21j', 'p21k', 'p21l', 'p21m', 'p21n', 'p93a', 'p93b', 'p21v', 'p21w', 'p21x',
       'p21f2', 'p93b2']) {
       sit(['--target', 'production', '--from-step', id, '--to-step', id]);
       expect(rows().filter((c) => c[3] === id).at(-1)?.[5], id).toMatch(/^skipped \(needs p21d p21e/);

@@ -159,7 +159,7 @@ HOST_ENV_PATH="/srv/footbag/env"
 # API version in the application source; a unit test asserts the three match, so
 # editing one side without the others fails the suite. An endpoint subscribed to
 # a narrower list silently drops the rest: money moves and nothing records it.
-REQUIRED_WEBHOOK_EVENTS="payment_intent.succeeded payment_intent.payment_failed charge.refunded refund.failed refund.updated charge.dispute.created charge.dispute.updated charge.dispute.closed charge.dispute.funds_withdrawn charge.dispute.funds_reinstated payout.failed checkout.session.expired customer.subscription.created customer.subscription.updated customer.subscription.deleted invoice.paid invoice.payment_succeeded invoice.payment_failed"
+REQUIRED_WEBHOOK_EVENTS="payment_intent.succeeded payment_intent.payment_failed charge.refunded refund.failed refund.updated charge.dispute.created charge.dispute.updated charge.dispute.closed charge.dispute.funds_withdrawn charge.dispute.funds_reinstated payout.failed checkout.session.expired customer.subscription.created customer.subscription.updated customer.subscription.deleted invoice.paid invoice.payment_succeeded invoice.payment_failed invoice_payment.paid"
 STRIPE_API_VERSION="2026-07-29.dahlia"
 
 # Prints the Stripe Dashboard webhook-endpoint setup an operator must complete
@@ -502,33 +502,40 @@ if (( DRY_RUN )); then
       echo "== dry run: activate live payments on $TARGET (ssh alias: $SSH_ALIAS) =="
       echo ""
       echo "Would run, in order:"
-      echo "  1. Prompt (silent) for the Stripe secret API key"
+      echo "  1. Take the host sudo password from stdin and confirm $SSH_ALIAS is $TARGET, then"
+      echo "     prompt (silent) for the Stripe secret API key and check its shape"
       echo "     (rk_test_ or sk_test_ while the production-live marker reads pre-live; rk_live_ or sk_live_ from the canary on)"
+      if [[ "$TARGET" == "production" ]]; then
+        echo "     Production: state whether the key moves live or test money, and require the typed APPLY"
+      fi
+      echo "  2. Read $HOST_ENV_PATH down from $SSH_ALIAS over the shared wire, and refuse"
+      echo "     unless SECRETS_ADAPTER=live is set there"
+      echo "  3. Refuse if $SSM_PARAM already holds a different Stripe key"
+      echo "     (replacing one is --rotate-api-key)"
       if [[ "$CREATE_ENDPOINT" == "1" ]]; then
-        echo "  2. Create the webhook endpoint through the Stripe API with that key, refusing if"
-        echo "     one is already enabled, and diff its events against the dispatcher's list."
+        echo "  4. Refuse if a signing secret is already in service, then create the webhook"
+        echo "     endpoint through the Stripe API with that key, refusing if one is already"
+        echo "     enabled, and diff its events against the dispatcher's list."
         echo "     The signing secret is taken from the response and never displayed."
       else
-        echo "  2. Pause: create the webhook endpoint in the Stripe Dashboard"
+        echo "  4. Pause: create the webhook endpoint in the Stripe Dashboard"
         echo "     (the distribution's cloudfront.net address + /payments/webhook), then prompt"
         echo "     (silent) for its whsec_ secret"
         echo "     (--create-endpoint does this step through the API instead, with no copy-paste)"
       fi
-      echo "  3. Read $HOST_ENV_PATH down from $SSH_ALIAS over the shared wire"
-      echo "  4. Check every refusal BEFORE anything is written: key shape, whsec_ shape,"
-      echo "     SECRETS_ADAPTER=live on the host, no signing secret already in service, and"
-      echo "     no different Stripe key already in $SSM_PARAM (replacing one is --rotate-api-key)"
-      echo "  5. aws ssm put-parameter --name $SSM_PARAM --type SecureString \\"
+      echo "  5. Check every refusal BEFORE anything is written: whsec_ shape, and no signing"
+      echo "     secret already in service"
+      echo "  6. aws ssm put-parameter --name $SSM_PARAM --type SecureString \\"
       echo "       --key-id $KMS_ALIAS --overwrite --profile <profile> --value file://<0600 temp>"
-      echo "  6. aws ssm put-parameter --name $SSM_WEBHOOK_PARAM --type SecureString \\"
+      echo "  7. aws ssm put-parameter --name $SSM_WEBHOOK_PARAM --type SecureString \\"
       echo "       --key-id $KMS_ALIAS --overwrite --profile <profile> --value file://<0600 temp>"
-      echo "  7. Rewrite STRIPE_WEBHOOK_SECRET=... (the deploy"
+      echo "  8. Rewrite STRIPE_WEBHOOK_SECRET=... (the deploy"
       echo "     derives PAYMENT_ADAPTER from the arming flag, so it is not written here)"
-      echo "  8. Show a secret-masked diff, confirm, push back (no .bak left on host)"
-      echo "  9. Run the PAYMENTS-BOOT gate against the updated file"
-      echo " 10. Print the deploy (./deploy_to_aws.sh) and checkout+refund verification steps"
+      echo "  9. Show a secret-masked diff, confirm, push back (no .bak left on host)"
+      echo " 10. Run the PAYMENTS-BOOT gate against the updated file"
+      echo " 11. Print the deploy (./deploy_to_aws.sh) and checkout+refund verification steps"
       echo ""
-      echo "The webhook endpoint (step 2) must be created in the Stripe Dashboard with:"
+      echo "The webhook endpoint (step 4) must be created in the Stripe Dashboard with:"
       print_endpoint_requirements
       ;;
     rotate)
@@ -858,6 +865,27 @@ env_value() {
 CURRENT_WS="$(env_value STRIPE_WEBHOOK_SECRET)"
 PREVIOUS_WS="$(env_value STRIPE_WEBHOOK_SECRET_PREVIOUS)"
 
+# The API key parameter is written with --overwrite, so a re-run replaces
+# whatever is there. That is right for a first activation and wrong for a
+# second one: the previous key is not recoverable from here, and a running host
+# keeps working against the old key until the next deploy, so a silent
+# replacement is a change nobody can see and nobody can undo. Replacing a key in
+# service is a rotation, which has its own named mode. Matches the protection
+# the signing secret already has. Refused here, before the endpoint step, so a
+# refusal leaves nothing created at Stripe and nothing written anywhere. The
+# synthetic env-file mode reaches no AWS and has no parameter to read.
+if [[ "$MODE" == "activate" && -z "$ENV_FILE_OVERRIDE" ]]; then
+  read_current_stripe_key
+  if [[ -n "$CURRENT_KEY" && "$CURRENT_KEY" != TODO-* && "$CURRENT_KEY" != "$STRIPE_KEY" ]]; then
+    echo "ERROR: $SSM_PARAM already holds a different Stripe API key." >&2
+    echo "Activation never replaces it: the current value cannot be recovered from" >&2
+    echo "here, and hosts keep using the old key until their next deploy." >&2
+    echo "To replace it, rotate it, which asks for a typed APPLY:" >&2
+    echo "  scripts/activate-payments.sh --target $TARGET --profile <profile> --rotate-api-key" >&2
+    exit 1
+  fi
+fi
+
 # Step 2: the endpoint and its signing secret. Activation creates the endpoint;
 # rotation rolls its signing secret. Completion supplies no secret and skips this.
 #
@@ -1034,22 +1062,7 @@ if [[ -z "$ENV_FILE_OVERRIDE" ]]; then
   echo "Storing the webhook signing secret(s) in Parameter Store..."
   case "$MODE" in
     activate)
-      # The API key parameter is written with --overwrite, so a re-run replaces
-      # whatever is there. That is right for a first activation and wrong for a
-      # second one: the previous key is not recoverable from here, and a running
-      # host keeps working against the old key until the next deploy, so a silent
-      # replacement is a change nobody can see and nobody can undo. Replacing a
-      # key in service is a rotation, which has its own named mode. Matches the
-      # protection the signing secret already has.
-      read_current_stripe_key
-      if [[ -n "$CURRENT_KEY" && "$CURRENT_KEY" != TODO-* && "$CURRENT_KEY" != "$STRIPE_KEY" ]]; then
-        echo "ERROR: $SSM_PARAM already holds a different Stripe API key." >&2
-        echo "Activation never replaces it: the current value cannot be recovered from" >&2
-        echo "here, and hosts keep using the old key until their next deploy." >&2
-        echo "To replace it, rotate it, which asks for a typed APPLY:" >&2
-        echo "  scripts/activate-payments.sh --target $TARGET --profile <profile> --rotate-api-key" >&2
-        exit 1
-      fi
+      # The key already in service was refused before the endpoint step.
       put_ssm_secret "$SSM_PARAM" "$STRIPE_KEY"
       put_ssm_secret "$SSM_WEBHOOK_PARAM" "$WEBHOOK_SECRET"
       ;;

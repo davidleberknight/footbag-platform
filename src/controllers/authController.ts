@@ -18,7 +18,7 @@ import { FLASH_KIND, writeFlash, readFlash, clearFlash, takeFlash } from '../lib
 import { logger } from '../config/logger';
 import { config } from '../config/env';
 import { memberOnboardingService } from '../services/memberOnboardingService';
-import { isSafePath } from '../lib/safePath';
+import { isLoginReturnTarget, isSafePath } from '../lib/safePath';
 import { z } from 'zod';
 import { parseFormBody, formText, formCheckbox } from '../lib/parseFormBody';
 
@@ -62,7 +62,7 @@ function getLogin(req: Request, res: Response): void {
     res.redirect(303, `/members/${req.user!.slug}`);
     return;
   }
-  const returnTo = isSafePath(req.query.returnTo) ? req.query.returnTo : undefined;
+  const returnTo = isLoginReturnTarget(req.query.returnTo) ? req.query.returnTo : undefined;
   res.render('auth/login', buildLoginViewModel({
     returnTo,
     authReason: returnTo ? 'The content you are trying to reach requires an IFPA Member account.' : undefined,
@@ -85,7 +85,7 @@ async function postLogin(req: Request, res: Response, next: NextFunction): Promi
     res.status(status).render('auth/login', buildLoginViewModel({
       error: msg,
       fieldErrors,
-      returnTo: isSafePath(returnTo) ? returnTo : undefined,
+      returnTo: isLoginReturnTarget(returnTo) ? returnTo : undefined,
     }));
   };
 
@@ -117,7 +117,7 @@ async function postLogin(req: Request, res: Response, next: NextFunction): Promi
       // Structured success line: the cutover zero-logins alarm counts these
       // via a CloudWatch metric filter (no PII beyond the member id).
       logger.warn('auth.login_success', { memberId: member.id });
-      res.redirect(303, isSafePath(returnTo) ? returnTo : `/members/${memberSlug}`);
+      res.redirect(303, isLoginReturnTarget(returnTo) ? returnTo : `/members/${memberSlug}`);
       return;
     }
 

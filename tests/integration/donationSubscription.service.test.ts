@@ -1118,12 +1118,12 @@ describe('customer.subscription.updated', () => {
 
   it('attributes a refund of a renewal charge to the row that charge booked', async () => {
     // A renewal is settled from an invoice, so its payment row records the
-    // intent the invoice reports as having settled it. A refund arrives as a
-    // charge carrying only its intent, and the charge has no invoice reference
-    // at the API version this codebase pins. Defect caught: a row carrying only
-    // the invoice id, leaving nothing to match on, so every refund of a
-    // recurring donation goes to the unattributable pile and the member's
-    // history keeps showing the charge as settled.
+    // intent the provider's invoice-payment event names as having settled it.
+    // A refund arrives as a charge carrying only its intent, and the charge has
+    // no invoice reference at the API version this codebase pins. Defect
+    // caught: a row carrying only the invoice id, leaving nothing to match on,
+    // so every refund of a recurring donation goes to the unattributable pile
+    // and the member's history keeps showing the charge as settled.
     const paymentService = await svc();
     const stub = await stubAdapter();
     const { sessionId, subscriptionId } = await activateSubscription(M_RENEWAL_REFUND, {
@@ -1131,9 +1131,15 @@ describe('customer.subscription.updated', () => {
     });
 
     const invoice = stub.buildSignedStubSubscriptionEvent(sessionId, 'invoice_succeeded', {
-      amountCents: 2500, paymentIntentId: 'pi_renewal_refund_1',
+      amountCents: 2500, invoiceId: 'in_renewal_refund_1',
     });
     expect(paymentService.handleWebhook(invoice.rawBody, invoice.signature)).toEqual({
+      outcome: 'processed',
+    });
+    const invoicePayment = stub.buildSignedStubSubscriptionEvent(sessionId, 'invoice_payment_paid', {
+      amountCents: 2500, invoiceId: 'in_renewal_refund_1', paymentIntentId: 'pi_renewal_refund_1',
+    });
+    expect(paymentService.handleWebhook(invoicePayment.rawBody, invoicePayment.signature)).toEqual({
       outcome: 'processed',
     });
 

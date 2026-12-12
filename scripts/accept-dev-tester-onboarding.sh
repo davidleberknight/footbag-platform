@@ -60,8 +60,11 @@
 #   - Need the private operations checkout. Nothing here, nor in the workstation
 #     setup it ends with, reads it.
 #
-# Every step is shown before it changes anything, confirmed with APPLY, and
-# skipped when its outcome is already proven, so a run that stopped part way is
+# Every step that changes your setup is shown before it changes anything,
+# confirmed with APPLY, and skipped when its outcome is already proven. Two
+# follow without a prompt because they only close out what was confirmed:
+# writing the acceptance marker beside your key pair, and deleting the
+# delivery from the host. So a run that stopped part way is
 # finished by running the same command again: the copy on the host stays until
 # the last step, so the re-run fetches it again. Once it is gone, a run finds
 # nothing to fetch, proves the password it filed still works, and says the
@@ -465,6 +468,7 @@ if [[ -f "${NAMED_KEY}.pub" ]]; then
   fi
   require_pair "$NAMED_KEY" "${NAMED_KEY}.pub"
   echo "  ${NAMED_KEY} is the pair this delivery was sealed to"
+  OPEN_KEY="$NAMED_KEY"
 else
   FOUND=()
   for candidate in "${HOME}"/.ssh/*.pub; do
@@ -479,44 +483,14 @@ else
   require_pair "${FOUND[0]}" "${FOUND[0]}.pub"
   # Copied, never moved. The pair may be the one this machine signs everything
   # else with, and moving it would break each of those without a word; a copy
-  # leaves every other use of it as it was.
+  # leaves every other use of it as it was. The delivery is opened from where
+  # the pair is, and the copy waits until the delivery is proved, so a delivery
+  # that fails the proof leaves nothing on this machine.
   echo "  The delivery was sealed to ${FOUND[0]}. The tooling expects that pair at"
-  echo "  ${NAMED_KEY}, so both halves are copied there, unchanged. The original"
-  echo "  stays where it is, and nothing else that uses it changes:"
-  echo "    ${FOUND[0]}      -> ${NAMED_KEY}"
-  echo "    ${FOUND[0]}.pub  -> ${NAMED_KEY}.pub"
-  if ! confirm_from_tty "Type 'APPLY' to copy the pair: " "APPLY"; then
-    cr_error "Not confirmed; nothing copied."
-    exit 1
-  fi
-  cp -n -p -- "${FOUND[0]}" "$NAMED_KEY"
-  cp -n -p -- "${FOUND[0]}.pub" "${NAMED_KEY}.pub"
-  chmod 600 -- "$NAMED_KEY"
-  [[ -f "$NAMED_KEY" && -f "${NAMED_KEY}.pub" ]] || cr_die "the copy did not land."
-  require_pair "$NAMED_KEY" "${NAMED_KEY}.pub"
-  echo "  copied"
-fi
-
-# A key with a passphrase is asked for it on every connection the staging work
-# makes, which is dozens per deploy. An agent holding it for a working day asks
-# once. Offered, never done unasked, and only where an agent is running; the
-# lifetime means the key leaves the agent on its own.
-if [[ -n "${SSH_AUTH_SOCK:-}" ]] && command -v "$SSH_ADD_BIN" >/dev/null 2>&1; then
-  AGENT_KEYS="$("$SSH_ADD_BIN" -l 2>/dev/null || true)"
-  NAMED_FP="$(ssh-keygen -l -f "${NAMED_KEY}.pub" 2>/dev/null | awk '{print $2}')"
-  if [[ -n "$NAMED_FP" ]] && ! grep -qF -- "$NAMED_FP" <<<"$AGENT_KEYS"; then
-    echo "  Your SSH agent (the program on this computer that holds unlocked SSH keys)"
-    echo "  is running and does not hold this key. This only matters if your key has a"
-    echo "  passphrase: adding it for eight hours means the passphrase is asked for"
-    echo "  once, rather than on each of the dozens of connections a staging deploy"
-    echo "  makes. If your key has no passphrase, either answer is fine."
-    if confirm_from_tty "Type 'APPLY' to add it to the agent for eight hours: " "APPLY"; then
-      "$SSH_ADD_BIN" -t 8h "$NAMED_KEY" \
-        || cr_warn "ssh-add could not add ${NAMED_KEY} to the agent; every connection will ask for its passphrase instead"
-    else
-      echo "  not added; every connection will ask for the passphrase instead"
-    fi
-  fi
+  echo "  ${NAMED_KEY}, so both halves are copied there, unchanged, after the"
+  echo "  delivery is proved. The original stays where it is, and nothing else that"
+  echo "  uses it changes."
+  OPEN_KEY="${FOUND[0]}"
 fi
 
 # ── 3. Open the delivery ─────────────────────────────────────────────────────
@@ -525,8 +499,8 @@ step "Opening the delivery"
 BUNDLE="$(umask 077 && mktemp)"
 secret_file_register "$BUNDLE"
 # age asks for the key's passphrase itself, on the terminal, if it has one.
-if ! "$AGE_BIN" -d -i "$NAMED_KEY" -o "$BUNDLE" "$SEALED"; then
-  cr_error "age could not open the delivery with ${NAMED_KEY}."
+if ! "$AGE_BIN" -d -i "$OPEN_KEY" -o "$BUNDLE" "$SEALED"; then
+  cr_error "age could not open the delivery with ${OPEN_KEY}."
   exit 1
 fi
 if ! delivery_bundle_parse "$BUNDLE"; then
@@ -679,6 +653,47 @@ if (( ! HOST_KEY_PINNED )); then
   exit 1
 fi
 echo "  its ${FETCHED_HOST_KEY%% *} key is one of staging's pinned keys"
+
+# The pair the delivery was sealed to, copied to the path the tooling uses now
+# that the delivery and the host are proved, so a delivery that fails either
+# proof leaves nothing on this machine.
+if [[ "$OPEN_KEY" != "$NAMED_KEY" ]]; then
+  step "Your key pair, where the tooling expects it"
+  echo "    ${OPEN_KEY}      -> ${NAMED_KEY}"
+  echo "    ${OPEN_KEY}.pub  -> ${NAMED_KEY}.pub"
+  if ! confirm_from_tty "Type 'APPLY' to copy the pair: " "APPLY"; then
+    cr_error "Not confirmed; nothing copied."
+    exit 1
+  fi
+  cp -n -p -- "$OPEN_KEY" "$NAMED_KEY"
+  cp -n -p -- "${OPEN_KEY}.pub" "${NAMED_KEY}.pub"
+  chmod 600 -- "$NAMED_KEY"
+  [[ -f "$NAMED_KEY" && -f "${NAMED_KEY}.pub" ]] || cr_die "the copy did not land."
+  require_pair "$NAMED_KEY" "${NAMED_KEY}.pub"
+  echo "  copied"
+fi
+
+# A key with a passphrase is asked for it on every connection the staging work
+# makes, which is dozens per deploy. An agent holding it for a working day asks
+# once. Offered, never done unasked, and only where an agent is running; the
+# lifetime means the key leaves the agent on its own.
+if [[ -n "${SSH_AUTH_SOCK:-}" ]] && command -v "$SSH_ADD_BIN" >/dev/null 2>&1; then
+  AGENT_KEYS="$("$SSH_ADD_BIN" -l 2>/dev/null || true)"
+  NAMED_FP="$(ssh-keygen -l -f "${NAMED_KEY}.pub" 2>/dev/null | awk '{print $2}')"
+  if [[ -n "$NAMED_FP" ]] && ! grep -qF -- "$NAMED_FP" <<<"$AGENT_KEYS"; then
+    echo "  Your SSH agent (the program on this computer that holds unlocked SSH keys)"
+    echo "  is running and does not hold this key. This only matters if your key has a"
+    echo "  passphrase: adding it for eight hours means the passphrase is asked for"
+    echo "  once, rather than on each of the dozens of connections a staging deploy"
+    echo "  makes. If your key has no passphrase, either answer is fine."
+    if confirm_from_tty "Type 'APPLY' to add it to the agent for eight hours: " "APPLY"; then
+      "$SSH_ADD_BIN" -t 8h "$NAMED_KEY" \
+        || cr_warn "ssh-add could not add ${NAMED_KEY} to the agent; every connection will ask for its passphrase instead"
+    else
+      echo "  not added; every connection will ask for the passphrase instead"
+    fi
+  fi
+fi
 
 # ── 6. Your AWS profiles ─────────────────────────────────────────────────────
 
