@@ -1164,6 +1164,78 @@ describe('scripts/deploy-local-data.sh member-intake dispatch', () => {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
+
+  // A fix to the source data can remove the person or proposal a recorded account
+  // ruling was made about. Only the member load reads the rulings, so the local
+  // rebuild runs the runner's read-only fit check after building, and a ruling
+  // that no longer fits is reported then rather than at the next deploy. The
+  // pipeline and the runner are stand-ins: the runner's own check is driven for
+  // real in its script test.
+  function scaffoldFromCsvRoot(fit: 'fit' | 'unfit' | 'absent'): string {
+    const tmpRoot = scaffoldAllDataRoot();
+    fs.writeFileSync(path.join(tmpRoot, 'legacy_data/run_pipeline.sh'), 'exit 0\n', { mode: 0o755 });
+    const overrides = path.join(tmpRoot, 'footbag_private_repo/private_data/stage_a_overrides');
+    if (fit !== 'absent') fs.mkdirSync(overrides, { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpRoot, 'legacy_data/member_data_scripts/run_legacy_members.sh'),
+      `printf '%s\\n' "$*" >> "$(dirname "$0")/RUNNER_ARGS"\n` +
+        (fit === 'unfit'
+          ? `echo "account rulings that no longer fit this delivery: person_link_holds.csv: duplicate_person master_person::gone1 (group_or_candidate_gone)" >&2\nexit 1\n`
+          : `echo "run_legacy_members: every recorded account ruling fits this build."\nexit 0\n`),
+    );
+    return tmpRoot;
+  }
+  const runnerArgs = (tmpRoot: string) => {
+    const f = path.join(tmpRoot, 'legacy_data/member_data_scripts/RUNNER_ARGS');
+    return fs.existsSync(f) ? fs.readFileSync(f, 'utf-8').trim() : '';
+  };
+
+  it('--from-csv warns, naming the ruling, when a recorded account ruling no longer fits the rebuilt data', () => {
+    // Defect: a data fix orphans a ruling and the local rebuild reports a clean
+    // run, so the mismatch first appears as a failed --all-data deploy.
+    const tmpRoot = scaffoldFromCsvRoot('unfit');
+    try {
+      const r = run('bash', ['scripts/deploy-local-data.sh', '--from-csv'], { cwd: tmpRoot, env: ENTRY });
+      const out = (r.stderr ?? '') + (r.stdout ?? '');
+      expect(r.status, out).toBe(0);
+      expect(runnerArgs(tmpRoot)).toBe('--check-rulings');
+      expect(out).toMatch(/WARNING: .*no longer all fit.*master_person::gone1/);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('--from-csv records the fit as proven when every ruling fits', () => {
+    // Defect: the check is skipped or its success is never stated, so a clean
+    // report cannot be told apart from one that never looked.
+    const tmpRoot = scaffoldFromCsvRoot('fit');
+    try {
+      const r = run('bash', ['scripts/deploy-local-data.sh', '--from-csv'], { cwd: tmpRoot, env: ENTRY });
+      const out = (r.stderr ?? '') + (r.stdout ?? '');
+      expect(r.status, out).toBe(0);
+      expect(runnerArgs(tmpRoot)).toBe('--check-rulings');
+      // The proven list, not the runner's own echo of its result.
+      expect(out).toMatch(/Proven:\n(?:  - .*\n)*  - every recorded account ruling fits this build\n/);
+      expect(out).not.toMatch(/WARNING:/);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('--from-csv on a checkout without the rulings skips the check and says it did not run', () => {
+    // Defect: a machine without the rulings fails every rebuild on a check it
+    // cannot make, or reports a fit nothing checked.
+    const tmpRoot = scaffoldFromCsvRoot('absent');
+    try {
+      const r = run('bash', ['scripts/deploy-local-data.sh', '--from-csv'], { cwd: tmpRoot, env: ENTRY });
+      const out = (r.stderr ?? '') + (r.stdout ?? '');
+      expect(r.status, out).toBe(0);
+      expect(runnerArgs(tmpRoot)).toBe('');
+      expect(out).toMatch(/recorded account rulings fit this build: this machine has no/);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
 });
 
 // ── reset-local-db.sh preflight ───────────────────────────────────────────────

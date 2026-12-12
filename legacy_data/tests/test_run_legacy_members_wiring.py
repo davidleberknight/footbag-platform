@@ -340,13 +340,18 @@ def test_every_ruling_is_checked_against_the_delivery_before_stage_a_and_never_r
     # Stage B stops at the first stale ruling, so without this check a new delivery
     # costs one failed run per ruling. Restamping inside the load would let a build
     # rewrite the human record of a decision; only the maintainer's --apply may.
-    i_check = TEXT.index('refit_rulings.py" --members-csv "${CSV}" --db "${DB}"')
+    # The check sits ahead of the dry-run exit, so the preview build refuses on a
+    # ruling that no longer fits rather than leaving it for the real deploy.
+    i_check = TEXT.index('check_rulings_fit "${CSV}"')
     i_stage_a = TEXT.index('reconcile_legacy_members.py" --stage-a')
-    assert TEXT.index("dry-run complete") < i_check < i_stage_a
+    assert TEXT.index('load_legacy_export.py" --export "${CSV}"') < i_check
+    assert i_check < TEXT.index("dry-run complete") < i_stage_a
     guard = TEXT.rindex('if [[ "${ADJUDICATIONS_READY}" -eq 1 ]]', 0, i_check)
     assert TEXT.index("\n  fi\n", guard) > i_check
-    after = TEXT[i_check:TEXT.index("NOTFITTED\n      exit 1", i_check) + 40]
-    assert "exit 1" in after and "refit_rulings.py --apply" in after
+    fn = TEXT[TEXT.index("check_rulings_fit() {"):]
+    fn = fn[:fn.index("\n}\n")]
+    assert 'refit_rulings.py" --members-csv "$1" --db "${DB}"' in fn
+    assert "exit 1" in fn and "refit_rulings.py --apply" in fn
     for line in TEXT.splitlines():
         if "refit_rulings.py" in line and '"${PY}"' in line:
             assert "--apply" not in line, line

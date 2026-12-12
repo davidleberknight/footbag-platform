@@ -23,6 +23,11 @@
 # Stage:
 #   --load             validate + preview, run Stage A / Stage B / the QC gate /
 #                      the honors re-run, then stop before applying (read-only).
+#   --check-rulings    read-only: check every recorded account ruling still fits
+#                      the built database and the published member CSV, and stop.
+#                      A source-data fix can remove the person or proposal a
+#                      ruling was made about; the local rebuild runs this so that
+#                      shows up when the data changes, not at the next deploy.
 #
 # Modifiers:
 #   --apply            with --load, perform the real writes after the gate passes:
@@ -57,8 +62,10 @@ MERGE_MAP_CSV="${OUT_DIR}/stage_a_merged_accounts.csv"
 usage() {
   cat >&2 <<'USAGE'
 Usage: run_legacy_members.sh --load [--apply] [--dry-run] [--final-load] [--db PATH]
+       run_legacy_members.sh --check-rulings [--db PATH]
 
   --load             Validate + preview, run reconciliation (Stage A, Stage B, QC gate, honors re-run), then stop before applying (read-only).
+  --check-rulings    Read-only: check every recorded account ruling still fits the built database and the published member CSV, then stop.
   --apply            With --load, perform the real writes after the gate passes (reconciled members, then proposed links). Refused on production/staging.
   --dry-run          Validate + preview and stop cleanly (no write attempted).
   --final-load       The final cutover load: refuse unless every membership-only person carries a proposed link or a recorded disposition.
@@ -89,6 +96,7 @@ USAGE
 }
 
 DO_LOAD=0
+DO_CHECK=0
 DO_APPLY=0
 DRY_RUN=0
 FINAL_LOAD=0
@@ -97,6 +105,7 @@ DB="${FOOTBAG_DB_PATH:-database/footbag.db}"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --load)          DO_LOAD=1; shift ;;
+    --check-rulings) DO_CHECK=1; shift ;;
     --apply)         DO_APPLY=1; shift ;;
     --dry-run)       DRY_RUN=1; shift ;;
     --final-load)    FINAL_LOAD=1; shift ;;
@@ -123,9 +132,13 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ "${DO_LOAD}" -eq 0 ]]; then
-  echo "run_legacy_members: choose --load." >&2
+if [[ "$(( DO_LOAD + DO_CHECK ))" -ne 1 ]]; then
+  echo "run_legacy_members: choose one of --load or --check-rulings." >&2
   usage
+  exit 2
+fi
+if [[ "${DO_CHECK}" -eq 1 && "$(( DO_APPLY + DRY_RUN + FINAL_LOAD ))" -ne 0 ]]; then
+  echo "run_legacy_members: --check-rulings reads only; --apply, --dry-run and --final-load belong to --load." >&2
   exit 2
 fi
 
@@ -191,6 +204,65 @@ NOPROD
   exit 1
 fi
 
+# The recorded Stage B rulings are fingerprinted against the people and proposals
+# they rule on, and the Stage B run stops at the first that no longer fits. This
+# checks them all, read-only, so one run lists every ruling that needs restamping
+# or a person instead of failing on them one at a time. It never restamps: that is
+# the maintainer's explicit refit_rulings.py --apply.
+#   $1  the honours-joined member CSV the load reads
+check_rulings_fit() {
+  local report="${OUT_DIR}/refit_report.csv" unfit
+  mkdir -p "${OUT_DIR}"
+  echo "==> account rulings: check every ruling fits this delivery"
+  if ! "${PY}" "${MDS}/refit_rulings.py" --members-csv "$1" --db "${DB}" --report "${report}"; then
+    # A closing report quotes a failed step's last line, so that line names the
+    # rulings rather than ending on boilerplate.
+    unfit="$("${PY}" -c 'import csv, sys
+rows = [r for r in csv.DictReader(open(sys.argv[1], newline="", encoding="utf-8"))
+        if r["status"] != "current"]
+print("; ".join("%s: %s (%s)" % (r["file"], r["ruling"], r["status"]) for r in rows))' "${report}")"
+    cat >&2 <<'NOTFITTED'
+
+run_legacy_members: REFUSING. The recorded account rulings do not all fit this delivery.
+
+  The list above names each one. Rulings marked only for restamping need
+    legacy_data/footbag_venv/bin/python legacy_data/member_data_scripts/refit_rulings.py --apply
+  and every ruling marked "needs a person" is re-adjudicated in its file under
+  private_data/stage_a_overrides/ in the private checkout: a ruling whose person
+  or proposal is gone usually means a source-data fix removed the duplicate it
+  was made about, and the ruling is deleted. Then re-run.
+  Nothing was written.
+NOTFITTED
+    echo "account rulings that no longer fit this delivery: ${unfit:-see the list above}" >&2
+    exit 1
+  fi
+}
+
+if [[ "${DO_CHECK}" -eq 1 ]]; then
+  # Every input is required: the caller asks for the check only on a machine that
+  # holds the private checkout, where a missing piece is itself a fault.
+  if [[ "${ADJUDICATIONS_READY}" -eq 0 ]]; then
+    echo "run_legacy_members --check-rulings: REFUSING. The four account-ruling files are not all present and non-empty in ${PRIVATE_OVERRIDES}." >&2
+    exit 1
+  fi
+  if [[ ! -s "${PUBLISHED_CSV}" ]]; then
+    echo "run_legacy_members --check-rulings: REFUSING. The published member CSV is missing: ${PUBLISHED_CSV} (written by legacy_data/scripts/publish_legacy_repo_data.py into the private checkout)." >&2
+    exit 1
+  fi
+  if ! db_has_historical_persons; then
+    echo "run_legacy_members --check-rulings: needs a built database with historical_persons at ${DB}. Build it first (./run_dev.sh --from-csv)." >&2
+    exit 1
+  fi
+  # The honours join goes to a private temporary file, so this check leaves the
+  # load's working copy under out/ as the last load wrote it.
+  JOINED="$(mktemp)"
+  trap 'rm -f "${JOINED}"' EXIT INT TERM HUP
+  "${PY}" "${MDS}/extract_legacy_honors.py" --members-csv "${PUBLISHED_CSV}" --db "${DB}" --out "${JOINED}" >/dev/null
+  check_rulings_fit "${JOINED}"
+  echo "run_legacy_members: every recorded account ruling fits this build."
+  exit 0
+fi
+
 echo "==> member intake: $([[ "${PRODUCTION_LOAD}" -eq 1 ]] && echo 'PRODUCTION load' || echo 'development load')"
 echo "    account rulings: $([[ "${ADJUDICATIONS_READY}" -eq 1 ]] && echo "applied from ${PRIVATE_OVERRIDES}" || echo "NOT APPLIED (nothing readable at ${PRIVATE_OVERRIDES}; duplicate accounts merge on the mechanical rule alone)")"
 echo "    completeness:    $([[ "${FINAL_LOAD}" -eq 1 ]] && echo 'required (final load)' || echo 'not asserted (not the final load; the cutover load passes --final-load)')"
@@ -238,6 +310,12 @@ with open(sys.argv[1], newline="", encoding="utf-8") as fh:
   echo "==> load: dry-run preview (writes nothing)"
   "${PY}" "${MDS}/load_legacy_export.py" --export "${CSV}" --db "${DB}"
 
+  # Ahead of the dry-run exit, so the preview build reports a ruling that no
+  # longer fits as well as the real load does.
+  if [[ "${ADJUDICATIONS_READY}" -eq 1 ]]; then
+    check_rulings_fit "${CSV}"
+  fi
+
   if [[ "${DRY_RUN}" -eq 1 ]]; then
     echo "run_legacy_members: dry-run complete (validated and previewed; no write)."
     exit 0
@@ -250,28 +328,6 @@ with open(sys.argv[1], newline="", encoding="utf-8") as fh:
   # ones aside; the QC gate fails if the proposals would duplicate a link or
   # auto-apply a set-aside candidate. All three read only and write git-ignored
   # artifacts under out/; none writes to the database.
-  # The recorded Stage B rulings are fingerprinted against the delivery they were
-  # fitted to, and the Stage B run stops at the first that no longer fits. Check
-  # them all first, read-only, so one run lists every ruling that needs restamping
-  # or a person instead of failing on them one at a time. This run never restamps:
-  # that is the maintainer's explicit refit_rulings.py --apply.
-  if [[ "${ADJUDICATIONS_READY}" -eq 1 ]]; then
-    echo "==> account rulings: check every ruling fits this delivery"
-    if ! "${PY}" "${MDS}/refit_rulings.py" --members-csv "${CSV}" --db "${DB}"; then
-      cat >&2 <<'NOTFITTED'
-
-run_legacy_members --load: REFUSING. The recorded account rulings do not all fit this delivery.
-
-  The list above names each one. Rulings marked only for restamping need
-    legacy_data/footbag_venv/bin/python legacy_data/member_data_scripts/refit_rulings.py --apply
-  and every ruling marked "needs a person" is re-adjudicated in its file under
-  private_data/stage_a_overrides/ in the private checkout. Then re-run --load.
-  Nothing was written.
-NOTFITTED
-      exit 1
-    fi
-  fi
-
   echo "==> reconcile: Stage A duplicate-account review"
   "${PY}" "${MDS}/reconcile_legacy_members.py" --stage-a --csv "${CSV}"
 

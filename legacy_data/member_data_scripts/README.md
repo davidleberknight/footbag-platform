@@ -42,7 +42,10 @@ machines; it is not run against the production database after go-live. Local and
 CI builds run against the inert default columns and seeded fixtures.
 
 There is one load path, no modes, entered through `run_legacy_members.sh --load`;
-every run prints what it found. The recorded account rulings live in the private
+every run prints what it found. Beside it, `run_legacy_members.sh --check-rulings`
+only checks that the recorded rulings still fit the built database, and the local
+`--from-csv` and `--soup-to-nuts` rebuilds run it, so a source-data fix that
+removes what a ruling was made about is reported then, not at the next deploy. The recorded account rulings live in the private
 checkout under `private_data/stage_a_overrides/`, which the runner resolves by
 canonical path rather than from any variable. A production build (`deploy_to_aws.sh
 --target production`) makes them mandatory, and the final cutover load (the same
@@ -82,8 +85,8 @@ The Goldberg member-account data family lives here:
   moved, is restamped with `--apply` (the fingerprint alone changes); a ruling
   whose facts changed, or whose subject is gone, is listed for a person and never
   dropped. It records the delivery the rulings fit in the private
-  `FITTED_EXPORT.tsv`. The runner runs it read-only before Stage A, so one run lists
-  every ruling that no longer fits.
+  `FITTED_EXPORT.tsv`. The runner runs it read-only before Stage A and before the
+  dry-run preview stops, so one run lists every ruling that no longer fits.
 - `propose_person_dispositions.py` drafts a disposition for each membership-only
   person: `no_account`, or `duplicate_person` when another row holds the one
   account bearing the name or a variant of it with a middle name or initial added.

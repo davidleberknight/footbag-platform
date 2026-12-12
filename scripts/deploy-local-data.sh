@@ -70,6 +70,11 @@ Modes (exactly one required):
   database and bash deploy_to_aws.sh --public-data rebuilds staging from the
   committed inputs alone.
 
+  After the build, --soup-to-nuts and --from-csv check read-only that every
+  recorded account ruling in the private checkout still fits the rebuilt data
+  (run_legacy_members.sh --check-rulings). A ruling that no longer fits is a
+  warning naming it, because the next --all-data deploy refuses on it.
+
   Run this through ./run_dev.sh or deploy_to_aws.sh, the two entry points; a
   direct invocation is refused.
 
@@ -295,6 +300,33 @@ run_from_csv() {
   run_or_print bash "${SCRIPT_DIR}/reset-local-db.sh" --post-canonical
 }
 
+# A source-data fix can remove the person or proposal a recorded account ruling
+# was made about, and only the member load reads the rulings, so without this the
+# mismatch surfaces at the next --all-data deploy rather than when the data
+# changed. A build that ships no member data is still a good build, so a mismatch
+# is a warning here; the member load itself refuses on it.
+check_account_rulings() {
+  local overrides="footbag_private_repo/private_data/stage_a_overrides"
+  if [[ ! -s "${REPO_ROOT}/${PUBLISHED_MEMBERS_INPUT}" || ! -d "${REPO_ROOT}/${overrides}" ]]; then
+    cr_unproved "the recorded account rulings fit this build: this machine has no published member CSV or no ${overrides}"
+    return 0
+  fi
+  local runner="${REPO_ROOT}/legacy_data/member_data_scripts/run_legacy_members.sh"
+  echo "== account rulings: read-only fit check against this build"
+  if [[ "$DRY_RUN" == "yes" ]]; then
+    run_or_print bash "$runner" --check-rulings
+    return 0
+  fi
+  local log
+  log="$(mktemp)"
+  cr_cleanup rm -f "$log"
+  if bash "$runner" --check-rulings 2>&1 | tee "$log"; then
+    cr_proved "every recorded account ruling fits this build"
+  else
+    cr_warn "the recorded account rulings no longer all fit this build, and the next --all-data deploy will refuse: $(tail -n 1 "$log")"
+  fi
+}
+
 run_db_only() {
   echo "== deploy-local-data: --db-only"
   # The skip is what --db-only asks for, so it is listed among what the run did
@@ -388,8 +420,8 @@ run_all_data() {
 }
 
 case "$MODE" in
-  --soup-to-nuts) run_soup_to_nuts ;;
-  --from-csv)     run_from_csv ;;
+  --soup-to-nuts) run_soup_to_nuts; check_account_rulings ;;
+  --from-csv)     run_from_csv; check_account_rulings ;;
   --db-only)      run_db_only ;;
   --all-data)     run_all_data ;;
 esac
