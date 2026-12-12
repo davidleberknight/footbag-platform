@@ -268,20 +268,6 @@ Each is separable and answered on its own.
   re-registering tapping guay would make it identical to tapping reverse guay.
   Close condition: record the ruling and remove this entry.
 
-- **Quantum butterfly's derived formula.** Two sources agree on what quantum
-  butterfly is: FootbagMoves names Tripwalk's form "Quantum Butterfly", and
-  footbag.org newmoves 135 gives the same dual naming, both with the planted
-  form `TOE > OP IN [DEX] >> OP OUT [DEX] > OP CLIP [XBD] [DEL]`. The
-  separate quantum_butterfly canonical carries a sibling-derived formula
-  (`TOE > OP IN [DEX] > SAME OUT [DEX] > OP CLIP [XBD] [DEL]`, no plant,
-  same-side second dex) with no external attestation. Either the derived
-  chassis is wrong and the row duplicates Tripwalk, or it is a real distinct
-  movement that needs its own name. The Tripwalk / Toe Ripwalk identity merge
-  stands independently of this question. quantum_butterfly is unchanged until
-  ruled. Close condition: rule the true quantum-butterfly chassis, then
-  merge, rename, or retain the derived row accordingly, and remove this
-  entry.
-
 
 - **Spun Down compounds vs the Barfly cell: frame-inversion identity.** The
   spinning and gyro forms of Barfly and Double-Over-Down (four rows), and the

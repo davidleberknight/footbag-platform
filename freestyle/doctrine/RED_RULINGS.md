@@ -375,6 +375,14 @@ Each lives as a row (with pt-cited provenance) in the curated CSVs; the notable 
   pt10 adjudication, recorded here as "Toe Blur = Stepping Paradox Mirage
   (supersedes the pt2 'Quantum Mirage' equivalence, whose math did not close)",
   is **superseded** by this ruling and kept for the record.
+- **Tripwalk and Quantum Butterfly Same Side are distinct movements** (curator
+  ruling, 2026-12-12). The unqualified Quantum Butterfly is the far-side, planted
+  Tripwalk form (`TOE > OP IN [DEX] >> OP OUT [DEX] > OP CLIP [XBD] [DEL]`), as
+  footbag.org move 135 and FootbagMoves name it. The same-side form (`TOE > OP IN
+  [DEX] > SAME OUT [DEX] > OP CLIP [XBD] [DEL]`) is a distinct canonical under the
+  positional-identity core rule, attested by FootbagMoves' "Quantum Butterfly (same
+  side)" and PassBack's "Quantum near Butterfly". Pixie Quantum Butterfly, named
+  without a qualifier, is built on Tripwalk.
 - Quantum is the modern naming replacing the older "toe" prefix (pt2); toe-X names
   are aliases of quantum-X canonicals.
 - Omelette = Illusioning Pickup (pt6); Omelette resolves to the atomic_illusion

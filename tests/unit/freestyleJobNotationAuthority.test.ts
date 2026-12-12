@@ -33,8 +33,9 @@ const RETIRED_GUIDE = 'NOTATION_' + 'STYLE_GUIDE';
 // The 39 corrections that historically cited the retired guide, partitioned by
 // disposition. Held rows keep a name-form value the default rule does not bless;
 // every other row is repointed to the JOB-notation default or its registry.
-const HELD = ['blur', 'sailing', 'tripwalk'];
+const HELD = ['blur', 'sailing'];
 const REPOINTED = [
+  'tripwalk',
   'head-stall', 'toe-stall', 'heel-stall', 'inside-stall', 'outside-stall',
   'mirage', 'whirl', 'butterfly', 'osis', 'illusion', 'legover', 'torque',
   'drifter', 'clipper', 'swirl', 'around-the-world', 'paradox-whirl',
@@ -62,9 +63,9 @@ describe('JOB-notation authority migration', () => {
     expect(corrections.includes(RETIRED_GUIDE)).toBe(false);
   });
 
-  it('repoints 36 locks to the JOB-notation authority and holds 3', () => {
-    expect(REPOINTED.length).toBe(36);
-    expect(HELD.length).toBe(3);
+  it('repoints 37 locks to the JOB-notation authority and holds 2', () => {
+    expect(REPOINTED.length).toBe(37);
+    expect(HELD.length).toBe(2);
 
     for (const slug of REPOINTED) {
       const rows = notationRows(slug);

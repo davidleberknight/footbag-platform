@@ -536,7 +536,7 @@ const QUANTUM_SET_CONTENT: SetEducationInput = {
           'Quantum opening a whirl; the launch changes while the whirl dex is unchanged, 4 ADD.',
       },
       {
-        slug:      'quantum_butterfly',
+        slug:      'tripwalk',
         baseLabel: 'Butterfly family',
         prose:
           'Quantum opening a butterfly, the inward launch delivering the bag into the butterfly, 4 ADD.',

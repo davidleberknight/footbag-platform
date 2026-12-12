@@ -10,6 +10,11 @@
  * footbag.org source linker resolves names before the alias loader runs;
  * an alias override then makes it non-display.
  *
+ * The unqualified name Quantum Butterfly is Tripwalk's structural name, the
+ * far-side planted form both sources give. The same-side execution is a
+ * distinct movement on its own row, quantum butterfly same side, and the
+ * unqualified Pixie Quantum Butterfly is built on Tripwalk.
+ *
  * Bedwetter's operational formula had been flattened to a 4-bracket
  * stepping-eggbeater reading from a divergent source, while its own JOB
  * notation, display alias, and the footbag.org record all assert the 5-ADD
@@ -83,11 +88,20 @@ describe('Tripwalk merge and Bedwetter correction: committed source outcomes', (
     expect([ov![1], ov![2], ov![3]]).toEqual(['retype', 'technical', '0']);
   });
 
-  it('never introduces a Quantum Butterfly alias: that canonical row is separately unresolved', () => {
+  it('routes the unqualified Quantum Butterfly to Tripwalk and keeps the same-side form a distinct row', () => {
     const aliasAdditions = parseCsv(join(REPO_ROOT, 'freestyle/inputs/base_dictionary/alias_additions.csv')).slice(1);
-    expect(aliasAdditions.some(r => r[0].toLowerCase() === 'quantum butterfly')).toBe(false);
-    const trip = additions.find(r => toSlug(r[0]) === 'tripwalk')!;
-    expect(trip[4].toLowerCase()).not.toContain('quantum butterfly');
+    const unqualified = aliasAdditions.filter(r => r[0].trim().toLowerCase() === 'quantum butterfly');
+    expect(unqualified.map(r => r[1])).toEqual(['tripwalk']);
+    expect(additions.some(r => toSlug(r[0]) === 'quantum_butterfly')).toBe(false);
+    expect(additions.some(r => toSlug(r[0]) === 'quantum_butterfly_same_side')).toBe(true);
+
+    const lastNotation = (slug: string) =>
+      corrections.filter(r => toSlug(r[0]) === slug && r[1] === 'operational_notation').pop()![3];
+    expect(lastNotation('tripwalk')).toContain('>> OP OUT [DEX]');
+    expect(lastNotation('quantum_butterfly_same_side')).toContain('> SAME OUT [DEX]');
+
+    const pixieBase = corrections.filter(r => toSlug(r[0]) === 'pixie_quantum_butterfly' && r[1] === 'base_trick').pop()!;
+    expect(pixieBase[3]).toBe('tripwalk');
   });
 
   it('corrects bedwetter to the 5-ADD stepping paradox eggbeater form with the either-start eligibility', () => {
