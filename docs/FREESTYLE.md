@@ -143,7 +143,8 @@ This map says only what each one owns.
   or a content-authored slug can link to (active tricks and their aliases).
 - `src/services/freestyleRecordShaping.ts`: the one record view model, record
   type names, and the name-to-slug and slug-to-hashtag rules the record pages
-  and the dictionary share. Its `trickNameToSlug` is the slug rule.
+  and the dictionary share. Its `trickNameToSlug` is the slug rule, and after
+  go-live its only implementation.
 - `src/services/freestyleRecordVisibility.ts`: the confidence levels at which a
   world record shows publicly.
 - `src/services/freestyleQuantityLadders.ts`: repetition ladders (spin, double
@@ -408,7 +409,9 @@ These surfaces are held elsewhere, so an edit does not change them:
   built on it, open rulings); a slug named outside the database is not checked. Content-authored slugs that no longer
   resolve render as plain text, never as a dead link.
 - **Display-name exceptions.** A new exception to the name-folds-to-slug rule is
-  an edit to `freestyleDisplayNameExceptions.ts`, not an in-app action.
+  an edit to `freestyleDisplayNameExceptions.ts`, not an in-app action. After
+  go-live that module is the single source, and each exception's reason is
+  recorded beside its entry there.
 - **Emerging Vocabulary.** A ruling is resolved in the app only by publishing its
   trick through the notation backlog. Any other ruling, and the frozen universe
   file, change outside the admin workbench; recording other rulings in the app is
