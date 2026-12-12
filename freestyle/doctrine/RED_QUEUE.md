@@ -302,9 +302,10 @@ Each is separable and answered on its own.
   Within-segment bracket order is formatting, not evidence of structural
   difference ([DEL] [XBD] versus [XBD] [DEL]; [DEX] [BOD] versus [BOD] [DEX]).
   No merge, alias change, formula change, bracket-order normalization, scoring
-  change, or family change is authorized. Close when the frame-inversion
-  question is ruled and the cell identities of the spun compounds are recorded
-  accordingly.
+  change, or family change is authorized. Close only after the frame-inversion
+  question is ruled, the spun compounds' cell identities are recorded
+  accordingly, and the seven barfly-family finishes are written in the
+  standard flag order (`OP CLIP [XBD] [DEL]`).
 - **Near nuclear forms move the catch too (Barfry, Hurl).** Barfry
   (`CLIP > SAME OUT [PDX] [DEX] > SAME OUT [DEX] > SAME CLIP [XBD] [DEL]`, built on
   Matador) and Hurl (`CLIP > SAME OUT [PDX] [DEX] > SAME IN [DEX] > SAME CLIP [XBD] [DEL]`,
@@ -459,12 +460,6 @@ in the maintainers' private tracker.
   operator-reference entry (a pixie dexterity then an atomic one, by the rules
   expert's ruling) is also still to write. Close: dispose the pair, write the entry,
   and remove this entry.
-- **Path or catch terminal syntax (registry Q07).** How a trick that ends on a path
-  or a catch, rather than a stall, is written in operational notation. This is a
-  notation-syntax rule for the curator to write, not a question for the rules
-  expert; it goes to the rules expert only where a particular movement's physical
-  ending is in doubt. It decides how the ambiguous-terminal formula names read.
-  Close: the syntax rule is recorded and the affected notations follow it.
 - **Orbit canonical name.** Direction is structural, so orbit and around-the-world
   are separate tricks; that is settled and not at issue. What is open is which name
   the orbit row carries as canonical. The dictionary names it by the folk name

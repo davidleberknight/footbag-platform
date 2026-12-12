@@ -271,6 +271,34 @@ other brackets such as `[set]` are ignored. When an execution notation carries
 scoring flags, their count must equal the trick's ADD; a notation without any is
 not checked. `src/lib/freestyleNotation.ts` is the one counter.
 
+**How a trick finishes.** The last segment of an execution notation, after its
+final `>`, is the trick's finish, written as one terminal:
+
+- **The catch.** A side (`SAME` or `OP`, or `SAME/OP` when either side is the
+  same trick), then the surface the bag finishes on (`TOE`, `CLIP`, `INSIDE`,
+  `SOLE`, `OSIS`, `DRAGON` and the rest), then its flags in a fixed order:
+  `[BOD]`, `[XBD]`, `[UNS]`, and last the ending, `[DEL]` for a stall or
+  `[KICK]` for a kick. So `OP CLIP [XBD] [DEL]`, never `OP CLIP [DEL] [XBD]`.
+  A qualifier that changes neither the catch nor its scoring follows the ending
+  in parentheses, as in `(same foot)`.
+- **A named finish is written as its catch.** When a name ends on a structure
+  that is not a core atom (flapper, rake, a named base), the terminal is the
+  catch that structure resolves to, never its name: a flapper finish is
+  `SOLE [XBD] [UNS] [DEL]`.
+- **One terminal.** In a name with several contacts, the terminal is the last
+  contact the bag is stalled or kicked from; every earlier contact is its own
+  segment before it. The path to the terminal is those earlier segments; the
+  terminal segment never carries a dexterity or a path.
+- **A finish that is not a catch** is written in parentheses and scores
+  nothing: `(land)` after a body trick ends on the ground, and a set or
+  transition that hands the bag on ends at the hand-off, `(into clipper)` or
+  `(contact)`.
+
+A name whose finish cannot be written this way, because its final word maps to
+no known structure or it ends on an operator with no contact, is an identity or
+completeness question, not a notation one, and gets no execution notation until
+it is settled.
+
 **Four ADD representations and checks.** Only the first is the official value;
 the other three explain it or check it.
 
