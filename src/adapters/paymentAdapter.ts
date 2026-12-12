@@ -265,6 +265,16 @@ export interface PaymentAdapter {
   deleteCustomer(stripeCustomerId: string): Promise<{ status: 'deleted' | 'already_gone' }>;
   listPaymentIntents(window: LedgerWindow): Promise<StripePaymentIntentSummary[]>;
   listSubscriptions(): Promise<StripeSubscriptionSummary[]>;
+  /**
+   * One subscription read by its id, or null when the provider holds no such
+   * subscription. The provider's list leaves out every subscription attached
+   * to a test clock unless asked for that clock or customer, so a subscription
+   * absent from `listSubscriptions()` is not yet evidence that it is gone; this
+   * read is what decides. Any refusal other than "no such subscription" is
+   * thrown, because an outage says nothing about whether the subscription
+   * exists.
+   */
+  retrieveSubscription(stripeSubscriptionId: string): Promise<StripeSubscriptionSummary | null>;
   listInvoices(window: LedgerWindow): Promise<StripeInvoiceSummary[]>;
   /** Every refund the provider recorded in the window. Read because a refund
    *  leaves no mark on any other object the reconciliation compares. */
@@ -417,6 +427,9 @@ export interface StubPaymentAdapter extends PaymentAdapter {
   /** The next `deleteCustomer` call rejects with this error, as an unreachable
    *  provider would, and the customer stays undeleted. */
   failNextCustomerDelete(err: Error): void;
+  /** The next `retrieveSubscription` call rejects with this error, as an
+   *  unreachable provider would. */
+  failNextSubscriptionRetrieve(err: Error): void;
   /** The mode `loadedCredentialMode()` reports; test mode unless a test says
    *  otherwise. `clear()` restores test mode. */
   setLoadedCredentialModeForTests(mode: 'live' | 'test' | 'unknown'): void;
@@ -435,10 +448,14 @@ export interface StubPaymentAdapter extends PaymentAdapter {
   ): void;
   removeLedgerPaymentIntent(id: string): void;
   /** `createdAt` defaults to long ago, so a test about something other than
-   *  the grace period never has its subscription left for a later run. */
+   *  the grace period never has its subscription left for a later run.
+   *  `onTestClock` attaches it to a simulated test clock: as at the provider,
+   *  the subscription list then leaves it out while a read by its id still
+   *  finds it. */
   setLedgerSubscription(
     summary: Omit<StripeSubscriptionSummary, 'createdAt'>
       & Partial<Pick<StripeSubscriptionSummary, 'createdAt'>>,
+    opts?: { onTestClock?: boolean },
   ): void;
   removeLedgerSubscription(id: string): void;
   setLedgerInvoice(summary: StripeInvoiceSummary): void;
@@ -935,8 +952,9 @@ function buildStubAccountEventObject(
  * worker and the testkit (see `stubPaymentLedgerStore.ts`). `ledgerDir` names
  * that store's directory; without it the records live in this instance's
  * memory, which is what a test file wants. The test controls below (the next
- * outcome, the next delete failure, the reported mode) are a test's
- * instruments, not provider state, so they stay with the instance.
+ * outcome, the next delete failure, the next subscription read failure, the
+ * reported mode) are a test's instruments, not provider state, so they stay
+ * with the instance.
  */
 export function createStubPaymentAdapter(
   opts: { ledgerDir?: string | null } = {},
@@ -950,6 +968,9 @@ export function createStubPaymentAdapter(
   const sessionsView = tableAsReadonlyMap(sessions);
   const ledgerIntents = store.table<StripePaymentIntentSummary>('intents');
   const ledgerSubscriptions = store.table<StripeSubscriptionSummary>('subscriptions');
+  // Subscriptions attached to a simulated test clock. Provider state, so it
+  // lives in the shared store beside the subscriptions themselves.
+  const testClockSubscriptions = store.table<true>('test_clock_subscriptions');
   const ledgerInvoices = store.table<StripeInvoiceSummary>('invoices');
   const ledgerRefunds = store.table<StripeRefundSummary>('refunds');
   // Sessions a buyer walked away from and the caller closed, or that expired.
@@ -959,6 +980,7 @@ export function createStubPaymentAdapter(
   const completedSessions = store.table<true>('completed_sessions');
   const deletedCustomers = store.table<true>('deleted_customers');
   let nextCustomerDeleteError: Error | null = null;
+  let nextSubscriptionRetrieveError: Error | null = null;
   let nextOutcome: StubOutcome = 'success';
   let reportedMode: 'live' | 'test' | 'unknown' = 'test';
 
@@ -1105,12 +1127,14 @@ export function createStubPaymentAdapter(
       sessions.clear();
       ledgerIntents.clear();
       ledgerSubscriptions.clear();
+      testClockSubscriptions.clear();
       ledgerInvoices.clear();
       ledgerRefunds.clear();
       closedSessions.clear();
       completedSessions.clear();
       deletedCustomers.clear();
       nextCustomerDeleteError = null;
+      nextSubscriptionRetrieveError = null;
       nextOutcome = 'success';
       reportedMode = 'test';
     },
@@ -1120,14 +1144,17 @@ export function createStubPaymentAdapter(
     removeLedgerPaymentIntent(id) {
       ledgerIntents.delete(id);
     },
-    setLedgerSubscription(summary) {
+    setLedgerSubscription(summary, opts = {}) {
       ledgerSubscriptions.set(summary.id, {
         ...summary,
         createdAt: summary.createdAt ?? STUB_LEDGER_LONG_AGO,
       });
+      if (opts.onTestClock) testClockSubscriptions.set(summary.id, true);
+      else testClockSubscriptions.delete(summary.id);
     },
     removeLedgerSubscription(id) {
       ledgerSubscriptions.delete(id);
+      testClockSubscriptions.delete(id);
     },
     setLedgerInvoice(summary) {
       ledgerInvoices.set(summary.id, summary);
@@ -1145,7 +1172,17 @@ export function createStubPaymentAdapter(
       return ledgerIntents.values().filter((i) => inWindow(i.createdAt, window));
     },
     async listSubscriptions() {
-      return ledgerSubscriptions.values();
+      // As at the provider, a subscription on a test clock is left out of the
+      // unfiltered list.
+      return ledgerSubscriptions.values().filter((s) => !testClockSubscriptions.has(s.id));
+    },
+    async retrieveSubscription(stripeSubscriptionId) {
+      if (nextSubscriptionRetrieveError) {
+        const err = nextSubscriptionRetrieveError;
+        nextSubscriptionRetrieveError = null;
+        throw err;
+      }
+      return ledgerSubscriptions.get(stripeSubscriptionId) ?? null;
     },
     async listInvoices(window) {
       return ledgerInvoices.values().filter((i) => inWindow(i.createdAt, window));
@@ -1263,6 +1300,9 @@ export function createStubPaymentAdapter(
     },
     failNextCustomerDelete(err) {
       nextCustomerDeleteError = err;
+    },
+    failNextSubscriptionRetrieve(err) {
+      nextSubscriptionRetrieveError = err;
     },
     async openCheckoutUrl(sessionId) {
       // Mirrors the provider: only a session neither paid nor closed can still
@@ -1511,7 +1551,7 @@ export interface StripeClientLike {
   };
   subscriptions: {
     update(id: string, params: { cancel_at_period_end: boolean }): Promise<unknown>;
-    retrieve(id: string): Promise<{ status: string }>;
+    retrieve(id: string): Promise<StripeSubscriptionLike>;
     list(params: StripeListParams): Promise<StripeListPage<StripeSubscriptionLike>>;
   };
   paymentIntents: {
@@ -1903,17 +1943,21 @@ export function createLivePaymentAdapter(deps: LivePaymentAdapterDeps = {}): Pay
           (params) => stripe.subscriptions.list(params),
           { status: 'all' },
         );
-        return raw.map((s) => {
-          const price = s.items?.data?.[0]?.price;
-          return {
-            id: s.id,
-            customerId: typeof s.customer === 'string' ? s.customer : s.customer?.id ?? null,
-            status: s.status,
-            amountCents: typeof price?.unit_amount === 'number' ? price.unit_amount : null,
-            currency: price?.currency ? price.currency.toUpperCase() : null,
-            createdAt: new Date(s.created * 1000).toISOString(),
-          };
-        });
+        return raw.map(toSubscriptionSummary);
+      });
+    },
+
+    async retrieveSubscription(stripeSubscriptionId) {
+      return withClient(async (stripe) => {
+        try {
+          return toSubscriptionSummary(await stripe.subscriptions.retrieve(stripeSubscriptionId));
+        } catch (err) {
+          // The documented answer for a subscription the provider does not hold.
+          if (err instanceof Stripe.errors.StripeInvalidRequestError && err.code === 'resource_missing') {
+            return null;
+          }
+          throw err;
+        }
       });
     },
 
@@ -1959,6 +2003,20 @@ export function createLivePaymentAdapter(deps: LivePaymentAdapterDeps = {}): Pay
 }
 
 const STRIPE_LIST_PAGE_SIZE = 100;
+
+/** One provider subscription as the comparison reads it, the same whether it
+ *  came from the list or from a read by its id. */
+function toSubscriptionSummary(s: StripeSubscriptionLike): StripeSubscriptionSummary {
+  const price = s.items?.data?.[0]?.price;
+  return {
+    id: s.id,
+    customerId: typeof s.customer === 'string' ? s.customer : s.customer?.id ?? null,
+    status: s.status,
+    amountCents: typeof price?.unit_amount === 'number' ? price.unit_amount : null,
+    currency: price?.currency ? price.currency.toUpperCase() : null,
+    createdAt: new Date(s.created * 1000).toISOString(),
+  };
+}
 
 function windowParams(window: LedgerWindow): Partial<StripeListParams> {
   return {

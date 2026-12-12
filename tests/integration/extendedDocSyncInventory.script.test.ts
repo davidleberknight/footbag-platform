@@ -10,7 +10,8 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
@@ -975,6 +976,69 @@ describe('extended-doc-sync-inventory: areas and file units', () => {
     } finally {
       put('scripts/cut.sh', cut);
       put('scripts/internal/cut-remote.sh', remote);
+    }
+  });
+
+  it('leaves a file recorded when a document edit only moves the lines about it, and rereads it when one of them changes', () => {
+    // A line added near the top of a runbook moves the number of every line below it; if
+    // that made each script cited further down due, every parallel fix to a document would
+    // send whole scripts back to be read with nothing about them changed. A line about the
+    // script that really changed must still bring it back.
+    const ledger = setScope('moved', SCOPE);
+    inv('moved-1', ['--ledger', ledger, '--slice', 'area:1-cutover']);
+    rec(ledger, 'moved-1', { findings: [], rulings: [] });
+    const files = (i: { read: Array<{ kind: string; units: string[] }> }): string[] =>
+      i.read.filter((x) => x.kind === 'file').flatMap((x) => x.units);
+    put('plan.md', PLAN.replace('The cutover runs from the operator workstation.', 'The cutover runs from the operator workstation.\nIt takes an hour.'));
+    try {
+      const moved = inv('moved-2', ['--ledger', ledger]);
+      expect(files(moved).filter((u) => AREA1_FILES.includes(u))).toEqual([]);
+      put('plan.md', PLAN.replace('Run `scripts/cut.sh --target production`.', 'Run `scripts/cut.sh --target production --dry-run` first.'));
+      const edited = inv('moved-3', ['--ledger', ledger]);
+      expect(files(edited)).toContain('file:scripts/cut.sh');
+    } finally {
+      put('plan.md', PLAN);
+    }
+  });
+
+  it('carries a ledger recorded under the old fingerprint forward only for text provably unchanged', () => {
+    // Without this, changing how a unit is fingerprinted makes every recorded file due and
+    // the next runs reread everything already checked; carrying forward a unit whose
+    // lines changed since would record unchecked text as read.
+    const ledger = setScope('rebase', SCOPE);
+    const runDir = join(scratch, 'rebase-run');
+    mkdirSync(runDir, { recursive: true });
+    inv('rebase-run/inventory', ['--ledger', ledger, '--slice', 'area:1-cutover']);
+    rec(ledger, 'rebase-run/inventory', { findings: [], rulings: [] });
+    // Rewrite each recorded unit to the fingerprint the old scheme gave it: the hash of
+    // the whole saved text, line numbers and all.
+    const saved = readdirSync(join(runDir, 'inventory.slices')).map((f) => readFileSync(join(runDir, 'inventory.slices', f), 'utf8'));
+    const oldHash: Record<string, string> = {};
+    for (const part of saved.flatMap((t) => t.split(/^(?==== file:)/m))) {
+      const m = /^=== (file:\S+) ===/.exec(part);
+      if (m) oldHash[m[1]] = createHash('sha256').update(part.replace(/\n+$/, '')).digest('hex');
+    }
+    expect(Object.keys(oldHash).sort()).toEqual([...AREA1_FILES].sort());
+    const led = JSON.parse(readFileSync(ledger, 'utf8'));
+    writeFileSync(ledger, JSON.stringify({ ...led, units: { ...led.units, ...oldHash } }));
+    const files = (i: { read: Array<{ kind: string; units: string[] }> }): string[] =>
+      i.read.filter((x) => x.kind === 'file').flatMap((x) => x.units);
+    const feed = readFileSync(join(ops, 'scripts/feed.sh'), 'utf8');
+    put('scripts/feed.sh', `${feed}echo changed since\n`);
+    try {
+      inv('rebase-fresh', ['--ledger', ledger]);
+      const fresh = join(scratch, 'rebase-fresh.json');
+      const r = ok(['--rebase-fingerprints', '--ledger', ledger, '--from', fresh, '--texts', runDir]);
+      expect(r.stdout).toContain('rebased 3 file units; 1 changed and stay due: file:scripts/feed.sh');
+      expect(files(inv('rebase-after', ['--ledger', ledger])).filter((u) => AREA1_FILES.includes(u))).toEqual(['file:scripts/feed.sh']);
+      const hunt = runOps(['--rebase-fingerprints', '--ledger', ledger, '--from', fresh, '--texts', runDir, '--purpose', 'hunt']);
+      expect(hunt.status).toBe(2);
+      expect(hunt.stderr).toContain('the hunt rebases nothing');
+      const stray = runOps(['--accept-edits', '--ledger', ledger, '--from', fresh, '--texts', runDir]);
+      expect(stray.status).toBe(2);
+      expect(stray.stderr).toContain('--texts goes only with --rebase-fingerprints');
+    } finally {
+      put('scripts/feed.sh', feed);
     }
   });
 

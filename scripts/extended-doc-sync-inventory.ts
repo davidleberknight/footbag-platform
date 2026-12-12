@@ -71,6 +71,11 @@
  *       session itself fixed, code or document lines, at their current fingerprints, with
  *       other findings still open; each must have been read and be named by no open
  *       finding. A change anyone else makes still makes a file due.
+ *   --rebase-fingerprints --ledger <file> --from <fresh inventory file> --texts <run dir>[,<run dir>...]
+ *       Carry every recorded file unit to the current fingerprint where the only difference
+ *       is how the fingerprint is taken: the unit's text as it was read, found in the named
+ *       run folders by its recorded fingerprint, must fingerprint now exactly as the fresh
+ *       inventory's unit does. Any other unit stays due. Writes only the ledger's units.
  *   --purpose hunt --scope-from <doc sync ledger>, with --inventory, --status or --record
  *       The bug hunt's view of the same scope: `--ledger` is then the hunt's own ledger,
  *       which holds file units hunted and rulings and never a scope; the inventory writes
@@ -87,7 +92,7 @@
  */
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 
 import { commentLines, extractEntities, isSearchable } from './lib/doc-entities';
@@ -158,6 +163,7 @@ function usage(code: number): never {
     '       npx tsx scripts/extended-doc-sync-inventory.ts --status --ledger <file> [--private-root <dir>]\n' +
     '       npx tsx scripts/extended-doc-sync-inventory.ts --set-scope --scope <file> --ledger <file> [--private-root <dir>]\n' +
     '       npx tsx scripts/extended-doc-sync-inventory.ts --accept-edits --ledger <file> --from <fresh inventory file> [--units <id>[,<id>...]]\n' +
+    '       npx tsx scripts/extended-doc-sync-inventory.ts --rebase-fingerprints --ledger <file> --from <fresh inventory file> --texts <run dir>[,<run dir>...]\n' +
     '       add --purpose hunt --scope-from <doc sync ledger> to --inventory, --status or --record for the bug hunt\n',
   );
   process.exit(code);
@@ -169,8 +175,8 @@ function refuse(message: string): never {
 }
 
 function parseArgs(argv: string[]): { mode: string; flags: Record<string, string> } {
-  const modes = ['--inventory', '--record', '--status', '--set-scope', '--accept-edits'];
-  const valued = ['--out', '--ledger', '--results', '--from', '--private-root', '--tier', '--limit', '--slice', '--scope', '--purpose', '--scope-from', '--units'];
+  const modes = ['--inventory', '--record', '--status', '--set-scope', '--accept-edits', '--rebase-fingerprints'];
+  const valued = ['--out', '--ledger', '--results', '--from', '--private-root', '--tier', '--limit', '--slice', '--scope', '--purpose', '--scope-from', '--units', '--texts'];
   let mode = '';
   const flags: Record<string, string> = {};
   for (let i = 0; i < argv.length; i++) {
@@ -188,7 +194,7 @@ function parseArgs(argv: string[]): { mode: string; flags: Record<string, string
   }
   if (!mode) usage(2);
   const need: Record<string, string[]> = {
-    inventory: ['out'], record: ['results', 'ledger', 'from'], status: ['ledger'], 'set-scope': ['scope', 'ledger'], 'accept-edits': ['ledger', 'from'],
+    inventory: ['out'], record: ['results', 'ledger', 'from'], status: ['ledger'], 'set-scope': ['scope', 'ledger'], 'accept-edits': ['ledger', 'from'], 'rebase-fingerprints': ['ledger', 'from', 'texts'],
   };
   for (const f of need[mode]) {
     if (!flags[f]) refuse(`--${mode} needs --${f}`);
@@ -198,6 +204,8 @@ function parseArgs(argv: string[]): { mode: string; flags: Record<string, string
   if (flags.purpose && !['doc', 'hunt'].includes(flags.purpose)) refuse(`--purpose must be doc or hunt, not '${flags.purpose}'`);
   if (flags.purpose === 'hunt' && mode === 'set-scope') refuse('the hunt sets no scope; it reads the doc sync\'s');
   if (flags.purpose === 'hunt' && mode === 'accept-edits') refuse('the hunt accepts no edits; the doc sync does');
+  if (flags.purpose === 'hunt' && mode === 'rebase-fingerprints') refuse('the hunt rebases nothing; the doc sync does');
+  if (flags.texts && mode !== 'rebase-fingerprints') refuse('--texts goes only with --rebase-fingerprints');
   if (flags.purpose === 'hunt' && mode !== 'record' && !flags['scope-from']) refuse('--purpose hunt needs --scope-from <doc sync ledger>');
   if (flags.purpose === 'hunt' && mode !== 'record' && !flags.ledger) refuse('--purpose hunt needs --ledger <hunt ledger>');
   if (flags['scope-from'] && flags.purpose !== 'hunt') refuse('--scope-from goes only with --purpose hunt');
@@ -1071,7 +1079,10 @@ function namedFiles(root: string, units: Unit[], candidates: string[]): { cites:
   return { cites, unresolved };
 }
 
-/** A file unit's text: the whole file numbered with blank lines dropped, its libraries' headers, and every document line that names it. */
+/**
+ * A file unit's text: the whole file numbered with blank lines dropped, its libraries' headers,
+ * and every document line that names it, each with its line number so the reader can cite it.
+ */
 function fileUnitText(root: string, file: string, cites: Cite[]): string {
   const src = read(root, file);
   const lines = src.split('\n');
@@ -1101,6 +1112,24 @@ function fileUnitText(root: string, file: string, cites: Cite[]): string {
     return `--- ${f}: the lines that name this file ---\n${out.join('\n')}`;
   });
   return [`=== file:${file} ===`, ...body, ...libText, ...citeText].join('\n');
+}
+
+const CITES_HEADING = /^--- .+: the lines that name this file ---$/;
+
+/**
+ * A file unit's fingerprint: its text with the document lines' numbers left out. An edit
+ * elsewhere in a document moves the numbers of every line below it, and a unit whose file
+ * and whose lines are unchanged is not due for that. The file's own numbering stays in, since
+ * it moves only when the file changes.
+ */
+function unitFingerprint(text: string): string {
+  let cited = false;
+  const kept = text.split('\n').map((l) => {
+    if (l.startsWith('--- ')) cited = CITES_HEADING.test(l);
+    else if (cited) return l.replace(/^\d+: /, '');
+    return l;
+  });
+  return sha(kept.join('\n'));
 }
 
 /**
@@ -1138,7 +1167,7 @@ function buildFileUnits(root: string, scope: Scope, assigned: Map<string, string
     const text = fileUnitText(root, file, cs);
     return {
       id: `file:${file}`, file, start: 1, end: read(root, file).split('\n').length, heading: '(file)',
-      lines: text.split('\n').length, hash: sha(text), codeHash: sha(fileUnitText(root, file, [])), cites: cs,
+      lines: text.split('\n').length, hash: unitFingerprint(text), codeHash: sha(fileUnitText(root, file, [])), cites: cs,
     };
   });
   return { units, areasOf, unresolved: [...unresolved].sort() };
@@ -1651,6 +1680,48 @@ function acceptOwnChanges(ledger: Ledger, flags: Record<string, string>): void {
   process.stdout.write(`accepted ${named.length} checked files: ${named.join(', ')}\n`);
 }
 
+/**
+ * When the way a unit is fingerprinted changes, every recorded unit would read as due and
+ * the next runs would reread text already checked. This carries a recorded unit to its
+ * current fingerprint only when that is provably the same text: the text it was read as,
+ * found in a run folder by the fingerprint the ledger holds for it, fingerprints now exactly
+ * as the fresh inventory's unit does. A unit whose saved text is missing, or whose file or
+ * lines changed since, stays due.
+ */
+function rebaseFingerprints(flags: Record<string, string>): void {
+  const ledger = loadLedger(flags.ledger);
+  if (!ledger) refuse(`no ledger at ${flags.ledger}`);
+  const inv = JSON.parse(readFileSync(flags.from, 'utf8'));
+  if (inv.purpose !== 'doc') refuse(`${flags.from} is not a doc sync inventory`);
+  const saved = new Map<string, string>();
+  for (const dir of flags.texts.split(',').map((d) => d.trim()).filter(Boolean)) {
+    if (!existsSync(dir) || !statSync(dir).isDirectory()) refuse(`no run folder at ${dir}`);
+    for (const sub of readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory())) {
+      for (const f of readdirSync(path.join(dir, sub.name)).filter((n) => n.endsWith('.txt'))) {
+        for (const part of readFileSync(path.join(dir, sub.name, f), 'utf8').split(/^(?==== file:)/m)) {
+          if (!part.startsWith('=== file:')) continue;
+          const text = part.replace(/\n+$/, '');
+          saved.set(sha(text), text);
+        }
+      }
+    }
+  }
+  const units = { ...(ledger.units ?? {}) };
+  const rebased: string[] = [];
+  const due: string[] = [];
+  for (const u of inv.fileUnits as Array<{ id: string; hash: string }>) {
+    const was = units[u.id];
+    if (!was || was === u.hash) continue;
+    const text = saved.get(was);
+    if (text && unitFingerprint(text) === u.hash) {
+      units[u.id] = u.hash;
+      rebased.push(u.id);
+    } else due.push(u.id);
+  }
+  writeFileSync(flags.ledger, `${JSON.stringify({ ...ledger, units }, null, 2)}\n`);
+  process.stdout.write(`rebased ${rebased.length} file units; ${due.length} changed and stay due${due.length ? `: ${due.join(', ')}` : ''}\n`);
+}
+
 function record(flags: Record<string, string>): void {
   const results = JSON.parse(readFileSync(flags.results, 'utf8'));
   // The hashes come from the inventory the run read, never through a model.
@@ -1807,6 +1878,7 @@ function main(): void {
   else if (mode === 'status') status(root, flags);
   else if (mode === 'set-scope') setScope(root, flags);
   else if (mode === 'accept-edits') acceptEdits(flags);
+  else if (mode === 'rebase-fingerprints') rebaseFingerprints(flags);
   else record(flags);
 }
 

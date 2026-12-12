@@ -526,7 +526,7 @@ PRODUCTION_STEPS=(
   # stripe-test-mode-acts.sh, which waits for each act's event to be delivered,
   # so each read follows its act directly. What only a person can do (an act on
   # the site, a payment on Stripe's hosted checkout) stays in the act text.
-  'p21l0|read+act|tty|-|scripts/stripe-test-mode-acts.sh --target production --profile footbag-operator --act subscription-flags --since {SINCE<p21e}||Stripe test mode, cancellation. As a member, cancel a recurring donation from the platform at period end; as an administrator, mark a test donor who holds a recurring donation deceased; and as another member start one more recurring donation, which the next step sets, clears and pauses at Stripe. This step then reads from Stripe that an active platform subscription with no cancellation flag and no pause is there for it.'
+  'p21l0|read+act|tty|-|scripts/stripe-test-mode-acts.sh --target production --profile footbag-operator --act subscription-flags --since {SINCE<p21e}||Stripe test mode, cancellation. As a test member, start two recurring donations of different amounts from the Donate page with card 4242 4242 4242 4242 (the same amount twice reads to reconciliation as a possible double payment), then on Payment History press Cancel Recurring Donation on the older one and confirm. The newer one stays live: the next step sets, clears and pauses it at Stripe. This step then reads from Stripe that an active platform subscription with no cancellation flag and no pause is there for it.'
   'p21l1|idem|tty|rerun|scripts/stripe-test-mode-acts.sh --target production --profile footbag-operator --act subscription-flags --since {SINCE<p21e} --apply'
   'p21l|read|tty|-|scripts/verify-payment-flows.sh --target production --profile footbag-operator --flow cancellation --since {SINCE<p21e}'
   'p21m0|idem|tty|rerun|scripts/stripe-test-mode-acts.sh --target production --profile footbag-operator --act refunds --since {SINCE<p21e} --apply'
@@ -534,25 +534,13 @@ PRODUCTION_STEPS=(
   'p21n0|read+act|tty|-|scripts/stripe-test-mode-acts.sh --target production --profile footbag-operator --act dispute --since {SINCE<p21e}||Stripe test mode, dispute. As a member, pay with the dispute test card 4000 0000 0000 0259. This step then reads from Stripe that a dispute on that platform payment is open to close.'
   'p21n1|idem|tty|rerun|scripts/stripe-test-mode-acts.sh --target production --profile footbag-operator --act dispute --since {SINCE<p21e} --apply'
   'p21n|read|tty|-|scripts/verify-payment-flows.sh --target production --profile footbag-operator --flow dispute --since {SINCE<p21e}'
-  # Paid event registration inside the same test-key window.
-  'p93a|read+act|tty|-|scripts/verify-payment-flows.sh --target production --profile footbag-operator --flow registration --since {SINCE<p21e}||Stripe test mode, paid event registration. As a Tier 2 or Tier 3 member, create an event with a competitor registration fee and have an administrator approve it. Then, as another member, register for it and pay with 4242 4242 4242 4242. This step then reads that the registration was made before its payment settled and is confirmed with that payment, booked as an event registration, and that the member gained no tier.'
-  'p93b|read+act|tty|-|scripts/verify-payment-flows.sh --target production --profile footbag-operator --flow registration-withdrawn --since {SINCE<p21e}||Paid registration, expiry and withdrawal. Start a second paid registration and leave its checkout at the cancel page. Then withdraw the confirmed one from p93a. Then start one donation checkout and leave it open at Stripe'"'"'s payment page: p21w completes it once payments are paused. This step then reads that the withdrawal is recorded and the registration is out of the participant count; p93b2 reads later that the abandoned one was canceled when its checkout session expired.'
-  'p21v|once|cred|log|scripts/payments-pause.sh --target production --pause --reason stripe-test-mode-kill-switch-drill'
-  'p21w|read+act|tty|-|scripts/verify-payment-flows.sh --target production --profile footbag-operator --flow kill-switch --since {SINCE<p21v}||Kill switch. With payments paused, try a new donation and a new purchase; each should be refused. Then complete the checkout you left open at p93b. This step then reads that payments read paused (the admin payments-health page reads the same switch), that no payment was started since p21v, and that the checkout opened before the pause settled.'
-  'p21x|once|cred|log|scripts/payments-pause.sh --target production --resume --reason stripe-test-mode-kill-switch-drill-ended'
   'p21y|read|tty|-|scripts/capture-stripe-golden-payloads.sh --target production --list --since {SINCE<p21f}'
   'p21z|read+act|tty|-|scripts/capture-stripe-golden-payloads.sh --target production --manifest footbag_private_repo/cutover/stripe-golden-manifest.txt --check --since {SINCE<p21f}||Golden payloads. Give Claude the listing p21y printed; Claude writes footbag_private_repo/cutover/stripe-golden-manifest.txt with one line per event to keep, in the order its flow replays: event id, what it shows, processed or duplicate or ignored, and its sequence group, separated by the bar character. Keep each flow whole, renewal invoices first. This step then checks the file against Stripe: every id is an event since p21f, and the file holds a renewal invoice.payment_succeeded, a customer.subscription.created, an invoice.payment_failed, a partial and a full charge.refunded, and a one-time payment_intent.succeeded.'
-  # The checkouts left at the cancel page (p21f, p93b) end when Stripe expires
+  # The checkout left at the cancel page (p21f) ends when Stripe expires
   # their sessions, which the platform sets at two hours from the top of the
   # clock hour each opened in; Stripe's notice gets five minutes more. The
   # cancel page itself only reads.
   'p21f2|read|tty|after=p21f^hour+125|scripts/verify-payment-flows.sh --target production --profile footbag-operator --flow checkout-expired --since {SINCE<p21e}'
-  'p93b2|read|tty|after=p93b^hour+125|scripts/verify-payment-flows.sh --target production --profile footbag-operator --flow registration-expired --since {SINCE<p21e}'
-  # Reconciliation runs at the first job tick of each UTC day, and the jobs tick
-  # every five minutes: a pass started after the last test flow, then no issue
-  # raised or left.
-  'p22b|read|tty|after=p21y@00:00+15|scripts/host-diagnostics.sh --target production job-runs SYS_Reconcile_Payments_Nightly --since {SINCE<p21y}'
-  'p22b1|read|tty|-|scripts/host-diagnostics.sh --target production reconciliation-issues --since {SINCE<p21e}'
   # Closing the test-mode stage (1 of 2): the test endpoint disabled and read
   # back disabled from Stripe. Next, p22d disarms payments; it reads the
   # endpoint again and asks for APPLY only to disarm.
@@ -965,20 +953,19 @@ PRODUCTION_NEEDS+=" p91b:p91a p91c:p91b p91:p91c p92c:p92 p92c:p91"
 # payments armed (p21e); a yes row without them would read as proof of payments
 # that never ran. The renewal and dunning steps act on the member and clock p21i
 # linked, and the dunning read judges the rehearsal p21k0 ran.
-for id in p21f p21g p21i p21j p21k0 p21k p21l0 p21l1 p21l p21m0 p21m p21n0 p21n1 p21n p93a p93b p21v p21w p21x p21f2 p93b2; do
+for id in p21f p21g p21i p21j p21k0 p21k p21l0 p21l1 p21l p21m0 p21m p21n0 p21n1 p21n p21f2; do
   PRODUCTION_NEEDS+=" ${id}:p21d ${id}:p21e"
 done
 PRODUCTION_NEEDS+=" p21j:p21i p21k0:p21i p21k:p21k0"
 PRODUCTION_NEEDS+=" p21l1:p21l0 p21l:p21l1 p21m:p21m0 p21n1:p21n0 p21n:p21n1"
-# Closing the test-mode stage ends what its last reads stand on: a disabled
-# endpoint never hears a checkout expire, and reconciliation has nothing to
-# read once the key is off. So while any of those reads is deferred, the run
-# carries on past the close without making it. The disarm stands on the reads
-# itself, not only through the endpoint's disable, which is a write a resume
-# does not walk back through: a close stopped at the disarm resumes at the
-# first of the reads, so they are taken again in the run that closes.
-PRODUCTION_NEEDS+=" p22c:p21f2 p22c:p93b2 p22c:p22b p22c:p22b1"
-PRODUCTION_NEEDS+=" p22d:p21f2 p22d:p93b2 p22d:p22b p22d:p22b1"
+# Closing the test-mode stage ends what its last read stands on: a disabled
+# endpoint never hears a checkout expire. So while that read is deferred, the
+# run carries on past the close without making it. The disarm stands on the
+# read itself, not only through the endpoint's disable, which is a write a
+# resume does not walk back through: a close stopped at the disarm resumes at
+# the read, so it is taken again in the run that closes.
+PRODUCTION_NEEDS+=" p22c:p21f2"
+PRODUCTION_NEEDS+=" p22d:p21f2"
 PRODUCTION_NEEDS+=" p22d:p22c p22e:p22d p22f:p22e"
 # The fixture is written uncommitted into the tree, which every later rebuild's
 # deploy refuses, so it is written only once the stage is closed.

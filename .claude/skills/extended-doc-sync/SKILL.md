@@ -108,7 +108,10 @@ mechanical findings and the cards, so each question is asked from a small contex
   build a fresh inventory and run `--accept-edits --ledger <ledger> --from <fresh inventory>
   --units <file unit ids>`, naming only the files this session changed. It refuses a file an
   open finding still names. Any session that fixes a bug in a read file does the same. A file
-  someone else changed stays due and is read again. Once no finding is open, run it without
+  someone else changed is cleared the same way once its changed lines, diffed against the text
+  last read with line numbers ignored, have been checked beside the file; it is read whole
+  again only when an open finding still names it or the change is too large to check that way.
+  Once no finding is open, run it without
   `--units` to mark the edited area documents checked.
 
 ## Sensitive data

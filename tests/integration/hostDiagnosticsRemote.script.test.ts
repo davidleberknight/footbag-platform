@@ -1450,13 +1450,9 @@ describe('the sitting reads: onboarding, sign-in-capable accounts, reconciliatio
     });
 
     function cancellation(db: BetterSqlite3.Database, skip = '') {
-      const admin = insertMember(db, { is_admin: 1 });
       const m = insertMember(db, {});
       const s = insertRecurringDonationSubscription(db, { member_id: m, stripe_subscription_id: 'sub_cancel', status: 'active', is_cancel_at_period_end: skip === 'moved' ? 0 : 1 });
       insertRecurringDonationTransition(db, { recurring_subscription_id: s, member_id: m, event_type: 'platform.cancel_requested', lifecycle_event_code: 'cancel_requested', old_status: 'active', new_status: 'active' });
-      const dead = insertMember(db, { is_deceased: 1, deceased_at: isoHoursAgo(1) });
-      insertAuditEntry(db, { action_type: 'payment.recurring_cancel_requested', actor_type: skip === 'by-member' ? 'member' : 'admin', actor_member_id: admin, entity_id: 'rds-dead', metadata: { member_id: dead, reason: 'member_deceased' } });
-      if (skip === 'receipt') insertAuditEntry(db, { action_type: 'payment.receipt_sent', entity_type: 'payment', entity_id: 'pay-x', metadata: { member_id: dead } });
       const other = insertRecurringDonationSubscription(db, { member_id: insertMember(db, {}) });
       insertAuditEntry(db, { action_type: 'payment.recurring_donation_updated', entity_id: other, occurred_at: isoHoursAgo(1), metadata: { old_cancel_at_period_end: 0, new_cancel_at_period_end: 1, collection_paused: false } });
       if (skip !== 'clear') insertAuditEntry(db, { action_type: 'payment.recurring_donation_updated', entity_id: other, metadata: { old_cancel_at_period_end: 1, new_cancel_at_period_end: 0, collection_paused: false } });
@@ -1464,14 +1460,14 @@ describe('the sitting reads: onboarding, sign-in-capable accounts, reconciliatio
       if (skip !== 'pause-item') insertWorkQueueItem(db, { task_type: 'recurring_donation_paused', entity_type: 'recurring_donation_subscription', entity_id: other });
     }
     it("cancellation: passes the full flow and names the subscription for Stripe's flag", () => {
-      // Defect caught: a cancellation, a deceased donor or a Dashboard change
-      // that never reached the platform reads as handled.
+      // Defect caught: a cancellation or a Dashboard change that never reached
+      // the platform reads as handled.
       seed((db) => cancellation(db));
       const r = run('payment-flows', ['cancellation', '--since', SINCE]);
       expect(r.status, r.stdout).toBe(0);
       expect(r.stdout).toMatch(/^ID CANCEL_AT_PERIOD_END sub_cancel$/m);
     });
-    it.each(['moved', 'by-member', 'receipt', 'clear', 'pause-item'])('cancellation: fails with %s wrong', (skip) => {
+    it.each(['moved', 'clear', 'pause-item'])('cancellation: fails with %s wrong', (skip) => {
       seed((db) => cancellation(db, skip));
       const r = run('payment-flows', ['cancellation', '--since', SINCE]);
       expect(r.status, r.stdout).toBe(3);

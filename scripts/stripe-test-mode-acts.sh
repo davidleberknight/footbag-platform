@@ -133,6 +133,8 @@ command -v jq >/dev/null || cr_die "jq is required"
 CURL_BIN="${FOOTBAG_STRIPE_ACTS_CURL_BIN:-curl}"
 AWS_BIN="${FOOTBAG_STRIPE_ACTS_AWS_BIN:-aws}"
 WAIT_SECONDS=300
+# The name link-stripe-test-clock.sh gives the rehearsal's test clock.
+REHEARSAL_CLOCK_NAME="footbag payment rehearsal"
 SYNTHETIC_KEY=""
 if [[ -n "${FOOTBAG_STRIPE_ACTS_CURL_BIN:-}${FOOTBAG_STRIPE_ACTS_AWS_BIN:-}" ]]; then
   echo "SYNTHETIC: a test seam is in use -- this run proves nothing about the account or the marker." >&2
@@ -276,6 +278,20 @@ act_refunds() {
   : > "$WORK/donation.jsonl"
   echo "Reading renewal charges and one-time donations since ${SINCE}..."
   stripe_list /v1/invoices "$WORK/invoices.jsonl" --data-urlencode "status=paid"
+  # A renewal is made by advancing the rehearsal's test clock, and Stripe's
+  # lists leave out a test clock's customers unless asked for that clock, so
+  # the renewal invoices are read customer by customer from the clock.
+  local clock cus
+  stripe_get /v1/test_helpers/test_clocks "$WORK/clocks.json" --data-urlencode "limit=100"
+  while IFS= read -r clock; do
+    stripe_get /v1/customers "$WORK/customers.json" --data-urlencode "limit=100" --data-urlencode "test_clock=${clock}"
+    while IFS= read -r cus; do
+      stripe_list /v1/invoices "$WORK/clock-invoices.jsonl" --data-urlencode "status=paid" --data-urlencode "customer=${cus}"
+      cat "$WORK/clock-invoices.jsonl" >> "$WORK/invoices.jsonl"
+    done < <(jq -r '.data[].id' "$WORK/customers.json")
+  done < <(jq -r --arg name "$REHEARSAL_CLOCK_NAME" '.data[] | select(.name == $name and .livemode == false) | .id' "$WORK/clocks.json")
+  jq -s -c 'reduce .[] as $i ({seen: {}, out: []}; if .seen[$i.id] then . else .seen[$i.id] = true | .out += [$i] end) | .out[]' "$WORK/invoices.jsonl" > "$WORK/invoices.unique.jsonl"
+  mv -f "$WORK/invoices.unique.jsonl" "$WORK/invoices.jsonl"
   local inv pi sess
   while IFS= read -r inv; do
     stripe_list /v1/invoice_payments "$WORK/ip.jsonl" --data-urlencode "invoice=${inv}" --data-urlencode "status=paid"

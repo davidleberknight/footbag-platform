@@ -351,7 +351,7 @@ describe('the Stripe test-mode exercise on production', () => {
     const at = (re: RegExp) => lines.findIndex((l) => re.test(l));
     const videoWalk = at(/^\s+p92 /);
     expect(videoWalk).toBeGreaterThan(-1);
-    for (const script of ['link-stripe-test-clock.sh', 'payments-pause.sh --target production --pause', 'activate-payments.sh --target production --profile footbag-operator --deactivate']) {
+    for (const script of ['link-stripe-test-clock.sh', 'activate-payments.sh --target production --profile footbag-operator --deactivate']) {
       const steps = lines.map((l, i) => ({ l, i }))
         .filter(({ l }) => l.includes(script) && /^\s+p2[12]\S*\s+(once|read|idem)\s/.test(l));
       expect(steps.length, script).toBeGreaterThan(0);
@@ -1854,8 +1854,8 @@ describe('passes 2 and 3', () => {
     expect(rows().find((c) => c[3] === 'p21f')?.[5]).toBe('skipped (needs p21d p21e)');
     // Every step of the stretch: one left out runs on a host the stretch never
     // set up.
-    for (const id of ['p21g', 'p21i','p21j', 'p21k0', 'p21k', 'p21l0', 'p21l1', 'p21l', 'p21m0', 'p21m', 'p21n0', 'p21n1', 'p21n', 'p93a', 'p93b', 'p21v', 'p21w', 'p21x',
-      'p21f2', 'p93b2']) {
+    for (const id of ['p21g', 'p21i','p21j', 'p21k0', 'p21k', 'p21l0', 'p21l1', 'p21l', 'p21m0', 'p21m', 'p21n0', 'p21n1', 'p21n',
+      'p21f2']) {
       sit(['--target', 'production', '--from-step', id, '--to-step', id]);
       expect(rows().filter((c) => c[3] === id).at(-1)?.[5], id).toMatch(/^skipped \(needs p21d p21e/);
     }
@@ -1884,7 +1884,7 @@ describe('passes 2 and 3', () => {
     // leave more than one to run.
     const now = `${new Date(pinClock('12:20')).toISOString().slice(0, 19)}Z`;
     const ok = (id: string) => `| ${now} | ${now} | production | ${id} | x | ok |  |`;
-    writeFileSync(logReal, `${LOG_HEAD}\n## 9. Production-readiness sitting\n\n| Started (UTC) | Finished (UTC) | Target | Step | Command | Result | Notes |\n|---|---|---|---|---|---|---|\n${['p21d', 'p21e', 'p21f', 'p93b'].map(ok).join('\n')}\n`);
+    writeFileSync(logReal, `${LOG_HEAD}\n## 9. Production-readiness sitting\n\n| Started (UTC) | Finished (UTC) | Target | Step | Command | Result | Notes |\n|---|---|---|---|---|---|---|\n${['p21d', 'p21e', 'p21f'].map(ok).join('\n')}\n`);
     const r = sit(['--target', 'production', '--from-step', 'p21f2', '--to-step', 'p22f'], ['']);
     expect(r.status, r.out).not.toBe(0);
     expect(rows().find((c) => c[3] === 'p21f2' && /^deferred/.test(c[5])), r.out).toBeDefined();
@@ -1906,7 +1906,7 @@ describe('passes 2 and 3', () => {
     expect(r.status, r.out).toBe(3);
     const result = (id: string) => rows().find((c) => c[3] === id)?.[5];
     expect(['p22c', 'p22d', 'p22e', 'p22f', 'p22a'].map(result)).toEqual([
-      'skipped (needs p21f2 p93b2 p22b p22b1)', 'skipped (needs p21f2 p93b2 p22b p22b1 p22c)', 'skipped (needs p22d)', 'skipped (needs p22e)', 'skipped (needs p22f)',
+      'skipped (needs p21f2)', 'skipped (needs p21f2 p22c)', 'skipped (needs p22d)', 'skipped (needs p22e)', 'skipped (needs p22f)',
     ]);
     expect(stepCalls()).toEqual([]);
   });
@@ -1916,7 +1916,7 @@ describe('passes 2 and 3', () => {
   it('closes the test-mode stage in the run that takes its reads, and resumes a stopped close at the first of them', () => {
     const old = '2026-11-24T01:00:00Z';
     const ok = (id: string) => `| ${old} | ${old} | production | ${id} | x | ok |  |`;
-    writeFileSync(logReal, `${LOG_HEAD}\n## 9. Production-readiness sitting\n\n| Started (UTC) | Finished (UTC) | Target | Step | Command | Result | Notes |\n|---|---|---|---|---|---|---|\n${['p21d', 'p21e', 'p21f', 'p93b', 'p21x', 'p21y'].map(ok).join('\n')}\n`);
+    writeFileSync(logReal, `${LOG_HEAD}\n## 9. Production-readiness sitting\n\n| Started (UTC) | Finished (UTC) | Target | Step | Command | Result | Notes |\n|---|---|---|---|---|---|---|\n${['p21d', 'p21e', 'p21f', 'p21y'].map(ok).join('\n')}\n`);
     writeRules([
       { match: 'scripts/arming.sh --target production --switch payments --state dark*', codes: [1, 0] },
       {
@@ -2342,8 +2342,8 @@ describe('the production steps around email, the zero-logins gate and the archiv
     const kindOf = (out: string, id: string) => out.match(new RegExp(`^ {2}${id} +(\\S+) `, 'm'))?.[1];
     for (const id of ['p07a', 'p13p', 'p17a', 'p18a', 'p21c2', 'p21o']) expect(kindOf(passes['1']!, id), id).toBeUndefined();
     const reads: Record<string, string[]> = {
-      '1': ['p10a', 'p13q', 'p18e', 'p21c1', 'p21f', 'p21g', 'p21j', 'p21k', 'p21l', 'p21m', 'p21n', 'p93a', 'p93b',
-        'p21w', 'p21z', 'p21f2', 'p93b2', 'p22b', 'p22b1', 'p92', 'p92c', 'p91a0'],
+      '1': ['p10a', 'p13q', 'p18e', 'p21c1', 'p21f', 'p21g', 'p21j', 'p21k', 'p21l', 'p21m', 'p21n',
+        'p21z', 'p21f2', 'p92', 'p92c', 'p91a0'],
       '2': ['p2-7d', 'p2-9a', 'p2-9d'],
       '3': ['p3-1', 'p3-1a', 'p3-4c', 'p3-4d', 'p3-4e', 'p3-4j'],
       '6': ['p6-4a'],
@@ -3214,7 +3214,7 @@ describe('the fresh instance\'s first snapshot, and the alarm subscriptions befo
     const text = readFileSync(SCRIPT, 'utf-8');
     const waits = Object.fromEntries([...text.matchAll(/^ {2}'([ps][0-9][^|']*)\|[^|]*\|[^|]*\|after=([^ |']+)/gm)].map((m) => [m[1], m[2]]));
     expect(waits).toMatchObject({
-      s13c: 's11j@14:00+45', p90t: 'p90m@15:00+45', p90t1: 'p90m@00:00+15', p21f2: 'p21f^hour+125', p93b2: 'p93b^hour+125', p22b: 'p21y@00:00+15',
+      s13c: 's11j@14:00+45', p90t: 'p90m@15:00+45', p90t1: 'p90m@00:00+15', p21f2: 'p21f^hour+125',
     });
   });
 

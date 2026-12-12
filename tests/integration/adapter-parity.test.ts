@@ -2133,9 +2133,11 @@ describe('adapter-parity: PaymentAdapter (Stub vs. Live interface)', () => {
       retrievedSessions: string[];
       expiredSessions: string[];
       deletedCustomers: string[];
+      retrievedSubscriptions: string[];
     } = {
       sessions: [], subscriptionUpdates: [], listCalls: [], intentPageIndex: 0,
       sessionOptions: [], retrievedSessions: [], expiredSessions: [], deletedCustomers: [],
+      retrievedSubscriptions: [],
     };
     const client: import('../../src/adapters/paymentAdapter').StripeClientLike = {
       checkout: {
@@ -2181,8 +2183,18 @@ describe('adapter-parity: PaymentAdapter (Stub vs. Live interface)', () => {
           captured.subscriptionUpdates.push({ id, params });
           return {};
         },
-        async retrieve() {
-          return { status: 'active' };
+        async retrieve(id) {
+          captured.retrievedSubscriptions.push(id);
+          const held = ledger.subscriptions.find((s) => s.id === id)
+            ?? ledger.testClockSubscriptions.find((s) => s.id === id);
+          if (held) return held;
+          // The provider's documented answer for a subscription it does not hold.
+          if (id.startsWith('sub_missing')) {
+            throw new Stripe.errors.StripeInvalidRequestError({
+              message: `No such subscription: '${id}'`, code: 'resource_missing', type: 'invalid_request_error',
+            });
+          }
+          return { id, status: 'active', created: 1700000300 };
         },
         async list(params) {
           captured.listCalls.push({ endpoint: 'subscriptions', params });
@@ -2237,6 +2249,17 @@ describe('adapter-parity: PaymentAdapter (Stub vs. Live interface)', () => {
         status: 'active',
         created: 1700000300,
         items: { data: [{ price: { unit_amount: 2500, currency: 'usd' } }] },
+      },
+    ],
+    // Attached to a test clock: the provider leaves these out of an unfiltered
+    // subscription list, and a read by id still finds them.
+    testClockSubscriptions: [
+      {
+        id: 'sub_clock',
+        customer: { id: 'cus_clock' },
+        status: 'past_due',
+        created: 1700000400,
+        items: { data: [{ price: { unit_amount: 1500, currency: 'eur' } }] },
       },
     ],
     invoices: [
@@ -2553,6 +2576,71 @@ describe('adapter-parity: PaymentAdapter (Stub vs. Live interface)', () => {
     expect(subs.map((s) => s.createdAt)).toEqual([new Date(1700000300 * 1000).toISOString()]);
   });
 
+  // Defect caught: a subscription on a test clock, which the provider's
+  // unfiltered list leaves out, is reported missing at the provider every
+  // night, or the stub lists it where the provider would not, so the gap the
+  // read-back closes is never exercised below production.
+  it('both implementations find a test-clock subscription by id that their list leaves out, and answer null for one the provider does not hold', async () => {
+    const stub = createStubPaymentAdapter();
+    stub.setLedgerSubscription(
+      { id: 'sub_clock', customerId: 'cus_clock', status: 'past_due', amountCents: 1500, currency: 'EUR',
+        createdAt: new Date(1700000400 * 1000).toISOString() },
+      { onTestClock: true },
+    );
+    const { adapter: live, captured } = makeLive();
+
+    const expected = {
+      id: 'sub_clock', customerId: 'cus_clock', status: 'past_due', amountCents: 1500, currency: 'EUR',
+      createdAt: new Date(1700000400 * 1000).toISOString(),
+    };
+    for (const [name, adapter] of [['stub', stub], ['live', live]] as const) {
+      expect((await adapter.listSubscriptions()).map((s) => s.id), name).not.toContain('sub_clock');
+      expect(await adapter.retrieveSubscription('sub_clock'), name).toEqual(expected);
+      expect(await adapter.retrieveSubscription('sub_missing_1'), name).toBeNull();
+    }
+    expect(captured.retrievedSubscriptions).toEqual(['sub_clock', 'sub_missing_1']);
+
+    // Attaching it to no clock puts it back in the stub's list, as a
+    // subscription created without one is listed at the provider.
+    stub.setLedgerSubscription({
+      id: 'sub_clock', customerId: 'cus_clock', status: 'past_due', amountCents: 1500, currency: 'EUR',
+    });
+    expect((await stub.listSubscriptions()).map((s) => s.id)).toContain('sub_clock');
+  });
+
+  // Defect caught: a provider outage during the read-back is answered as "no
+  // such subscription", so the nightly pass reports a live donation missing at
+  // the provider, or as found, so a genuinely missing one goes unreported.
+  it('live retrieveSubscription passes any refusal but "no such subscription" through, and the stub can fail on demand', async () => {
+    const { client } = makeFakeStripe();
+    const secrets = createStubSecretsAdapter();
+    secrets.setSecret('stripe_secret_key', 'sk_test_parity_fake');
+    const outage = new Stripe.errors.StripeAPIError({ message: 'An unknown error occurred', type: 'api_error' });
+    const codedOther = new Stripe.errors.StripeInvalidRequestError({
+      message: 'Invalid id', code: 'parameter_invalid_empty', type: 'invalid_request_error',
+    });
+    for (const refusal of [outage, codedOther]) {
+      const live = createLivePaymentAdapter({
+        secrets,
+        stripeFactory: () => ({
+          ...client,
+          subscriptions: { ...client.subscriptions, async retrieve() { throw refusal; } },
+        }),
+      });
+      await expect(live.retrieveSubscription('sub_x'), refusal.message).rejects.toBe(refusal);
+    }
+
+    const stub = createStubPaymentAdapter();
+    stub.setLedgerSubscription({
+      id: 'sub_y', customerId: 'cus_y', status: 'active', amountCents: 2500, currency: 'USD',
+    });
+    const unreachable = new Error('provider unreachable');
+    stub.failNextSubscriptionRetrieve(unreachable);
+    await expect(stub.retrieveSubscription('sub_y')).rejects.toBe(unreachable);
+    // One failure only: the next read answers from the ledger again.
+    expect((await stub.retrieveSubscription('sub_y'))?.id).toBe('sub_y');
+  });
+
   // A cancel asked of a subscription that has already ended, or that the
   // provider no longer holds, is not a failure of the cancel: the subscription
   // is ended either way. Both implementations name that case with one typed
@@ -2593,7 +2681,7 @@ describe('adapter-parity: PaymentAdapter (Stub vs. Live interface)', () => {
           subscriptions: {
             ...client.subscriptions,
             async update() { throw refusal; },
-            async retrieve() { return { status: readBackStatus }; },
+            async retrieve() { return { id: 'sub_gone', status: readBackStatus, created: 1700000300 }; },
           },
         }),
       });
@@ -3284,6 +3372,24 @@ describe('adapter-parity: the stub payment provider is one ledger every process 
     expect((await after.listPaymentIntents(WINDOW)).map((i) => i.id)).toEqual([paymentIntentId]);
     expect(after.isCustomerDeleted('cus_ledger_1')).toBe(true);
     expect([...after.sessions.keys()]).toEqual([sessionId]);
+  });
+
+  // Defect caught: the test-clock attachment lives only with the process that
+  // set it, so the worker's nightly comparison lists a subscription the
+  // provider would leave out, and the read-back path never runs on a stack.
+  it('a subscription attached to a test clock in one process is left out of the list another process reads, and still found by id', async () => {
+    const testkit = createStubPaymentAdapter({ ledgerDir });
+    const worker = createStubPaymentAdapter({ ledgerDir });
+    testkit.setLedgerSubscription(
+      { id: 'sub_ledger_clock', customerId: 'cus_ledger_clock', status: 'active', amountCents: 4200, currency: 'EUR' },
+      { onTestClock: true },
+    );
+    testkit.setLedgerSubscription(
+      { id: 'sub_ledger_plain', customerId: 'cus_ledger_plain', status: 'active', amountCents: 4200, currency: 'EUR' },
+    );
+
+    expect((await worker.listSubscriptions()).map((s) => s.id)).toEqual(['sub_ledger_plain']);
+    expect((await worker.retrieveSubscription('sub_ledger_clock'))?.customerId).toBe('cus_ledger_clock');
   });
 
   it('an outcome a test sets stays with the process that set it', async () => {

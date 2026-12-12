@@ -73,7 +73,13 @@ const event = (type, object) => s.events.unshift({ id: 'evt_' + (s.events.length
 let body; let m;
 if ((m = path.match(/^\/v1\/charges\/(ch_\w+)$/))) body = s.charges.find((c) => c.id === m[1]);
 else if (path === '/v1/charges') body = list(s.charges.filter((c) => c.payment_intent === params.payment_intent));
-else if (path === '/v1/invoices') body = list(s.invoices.filter((x) => !params.status || x.status === params.status));
+else if (path === '/v1/invoices') {
+  // Stripe leaves a test clock's customers out of a list unless it names them.
+  const clocked = new Set((s.customers ?? []).filter((c) => c.test_clock).map((c) => c.id));
+  body = list(s.invoices.filter((x) => (!params.status || x.status === params.status)
+    && (params.customer ? x.customer === params.customer : !clocked.has(x.customer))));
+} else if (path === '/v1/test_helpers/test_clocks') body = { object: 'list', has_more: false, data: s.clocks ?? [] };
+else if (path === '/v1/customers') body = { object: 'list', has_more: false, data: (s.customers ?? []).filter((c) => c.test_clock === params.test_clock) };
 else if (path === '/v1/invoice_payments') body = list(s.invoicePayments.filter((x) => x.invoice === params.invoice && (!params.status || x.status === params.status)));
 else if (path === '/v1/checkout/sessions') body = list(s.sessions.filter((x) => !params.status || x.status === params.status));
 else if ((m = path.match(/^\/v1\/checkout\/sessions\/(\w+)\/line_items$/))) body = { object: 'list', has_more: false, data: s.lineItems[m[1]] ?? [] };
@@ -131,6 +137,8 @@ interface Account {
   disputes: Record<string, unknown>[];
   subscriptions: Record<string, unknown>[];
   events: Record<string, unknown>[];
+  clocks?: Record<string, unknown>[];
+  customers?: Record<string, unknown>[];
 }
 
 const charge = (id: string, pi: string, amount: number, extra: Record<string, unknown> = {}) => ({
@@ -158,15 +166,28 @@ function refundAccount(): Account {
     // filter that lets one through picks it.
     invoices: [
       { id: 'in_old_renewal', billing_reason: 'subscription_cycle', status: 'paid', livemode: false, created: BEFORE },
-      { id: 'in_signup', billing_reason: 'subscription_create', status: 'paid', livemode: false, created: AFTER },
-      { id: 'in_renewal', billing_reason: 'subscription_cycle', status: 'paid', livemode: false, created: AFTER },
+      { id: 'in_other_clock', billing_reason: 'subscription_cycle', status: 'paid', livemode: false, created: AFTER, customer: 'cus_other_clock' },
+      { id: 'in_signup', billing_reason: 'subscription_create', status: 'paid', livemode: false, created: AFTER, customer: 'cus_clock' },
+      // The renewal belongs to the rehearsal clock's customer, so only a read
+      // through that clock finds it.
+      { id: 'in_renewal', billing_reason: 'subscription_cycle', status: 'paid', livemode: false, created: AFTER, customer: 'cus_clock' },
+    ],
+    clocks: [
+      { id: 'clock_other', name: 'another clock', livemode: false },
+      { id: 'clock_rehearsal', name: 'footbag payment rehearsal', livemode: false },
+    ],
+    customers: [
+      { id: 'cus_other_clock', test_clock: 'clock_other' },
+      { id: 'cus_clock', test_clock: 'clock_rehearsal' },
     ],
     invoicePayments: [
+      { id: 'inpay_0', invoice: 'in_other_clock', status: 'paid', payment: { type: 'payment_intent', payment_intent: 'pi_other_clock' } },
       { id: 'inpay_1', invoice: 'in_renewal', status: 'paid', payment: { type: 'payment_intent', payment_intent: 'pi_renewal' } },
       { id: 'inpay_2', invoice: 'in_signup', status: 'paid', payment: { type: 'payment_intent', payment_intent: 'pi_signup' } },
       { id: 'inpay_3', invoice: 'in_old_renewal', status: 'paid', payment: { type: 'payment_intent', payment_intent: 'pi_old_renewal' } },
     ],
     charges: [
+      charge('ch_other_clock', 'pi_other_clock', 2500),
       charge('ch_renewal', 'pi_renewal', 2501),
       charge('ch_signup', 'pi_signup', 2500),
       charge('ch_old_renewal', 'pi_old_renewal', 2500, { created: BEFORE }),

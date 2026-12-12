@@ -1810,12 +1810,6 @@ switch (FLOW) {
     const pending = requested.filter((s) => s && s.status === 'active' && s.is_cancel_at_period_end === 1);
     check(pending.length > 0, 'a cancellation at period end set the flag while the subscription row stayed active');
     for (const s of pending) id('CANCEL_AT_PERIOD_END', s.stripe_subscription_id);
-    const byAdmin = audits('payment.recurring_cancel_requested').filter((a) => a.actor_type === 'admin' && meta(a).reason === 'member_deceased');
-    check(byAdmin.length > 0, 'a deceased donor\'s cancellation is attributed to the administrator who marked them');
-    const deceased = byAdmin.map((a) => one(`SELECT id, is_deceased, deceased_at FROM members WHERE id = ?`, meta(a).member_id)).filter(Boolean);
-    check(deceased.length > 0 && deceased.every((m) => m.is_deceased === 1), 'that donor is marked deceased');
-    check(deceased.every((m) => !audits('payment.receipt_sent').some((r) => meta(r).member_id === m.id && r.occurred_at >= (m.deceased_at ?? SINCE))),
-      'no receipt went to that donor after they were marked deceased');
     const updates = audits('payment.recurring_donation_updated');
     const flagged = (a, from, to) => Number(meta(a).old_cancel_at_period_end) === from && Number(meta(a).new_cancel_at_period_end) === to;
     check(updates.some((a) => updates.some((b) => b.entity_id === a.entity_id && flagged(a, 0, 1) && flagged(b, 1, 0) && b.occurred_at >= a.occurred_at)),

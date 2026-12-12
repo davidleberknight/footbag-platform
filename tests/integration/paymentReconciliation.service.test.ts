@@ -726,6 +726,135 @@ describe('pass 2: subscriptions and renewal invoices', () => {
     expect(issueTypes()).toContain('subscription_status_mismatch');
   });
 
+  describe('a subscription the provider list leaves out', () => {
+    // The provider's unfiltered subscription list omits every subscription
+    // attached to a test clock, so absence from the list is not evidence the
+    // subscription is gone. Each local one absent from it is read back by id.
+
+    function issuesBySubscription(type: string): string[] {
+      const db = openDb();
+      try {
+        return (db.prepare(
+          'SELECT stripe_subscription_id FROM reconciliation_issues WHERE issue_type = ? ORDER BY stripe_subscription_id',
+        ).all(type) as { stripe_subscription_id: string }[]).map((r) => r.stripe_subscription_id);
+      } finally {
+        db.close();
+      }
+    }
+
+    // Defect caught: a live recurring donation on a test clock is reported to
+    // the treasurer as missing at the provider every night, while the provider
+    // is in fact billing it.
+    it('does not report a subscription the list leaves out when the provider finds it by id', async () => {
+      seed((db) => {
+        insertRecurringDonationSubscription(db, {
+          member_id: MEMBER, stripe_subscription_id: 'sub_clock_ok', status: 'active',
+        });
+      });
+      const adapter = await stub();
+      adapter.setLedgerSubscription(
+        { id: 'sub_clock_ok', customerId: 'cus_clock', status: 'active', amountCents: 2500, currency: 'USD' },
+        { onTestClock: true },
+      );
+      const result = await (await svc()).runReconciliation({ now: NOW });
+      expect(issueTypes()).toEqual([]);
+      // Counted as compared, since it was: the report does not understate what
+      // the run looked at.
+      expect(result.providerSubscriptionsCompared).toBe(1);
+    });
+
+    // Defect caught: the read-back only clears the missing report and skips the
+    // comparison, so a donation the provider has stopped collecting on reads as
+    // healthy locally and nobody is told.
+    it('still reports a status disagreement on a subscription found only by id', async () => {
+      seed((db) => {
+        insertRecurringDonationSubscription(db, {
+          member_id: MEMBER, stripe_subscription_id: 'sub_clock_drift', status: 'active',
+        });
+      });
+      const adapter = await stub();
+      adapter.setLedgerSubscription(
+        { id: 'sub_clock_drift', customerId: 'cus_clock', status: 'past_due', amountCents: 2500, currency: 'USD' },
+        { onTestClock: true },
+      );
+      await (await svc()).runReconciliation({ now: NOW });
+      expect(issuesBySubscription('subscription_status_mismatch')).toEqual(['sub_clock_drift']);
+      expect(issuesBySubscription('subscription_missing_at_provider')).toEqual([]);
+    });
+
+    // Defect caught: a subscription the provider answers "no such subscription"
+    // for is taken as found, so a donation the member believes is running and
+    // the provider no longer holds is never reported.
+    it('reports a subscription the provider holds no record of, beside one it found by id', async () => {
+      seed((db) => {
+        insertRecurringDonationSubscription(db, {
+          member_id: MEMBER, stripe_subscription_id: 'sub_truly_gone', status: 'active',
+        });
+        insertRecurringDonationSubscription(db, {
+          member_id: MEMBER, stripe_subscription_id: 'sub_clock_found', status: 'active',
+        });
+      });
+      const adapter = await stub();
+      adapter.setLedgerSubscription(
+        { id: 'sub_clock_found', customerId: 'cus_clock', status: 'active', amountCents: 2500, currency: 'USD' },
+        { onTestClock: true },
+      );
+      await (await svc()).runReconciliation({ now: NOW });
+      expect(issuesBySubscription('subscription_missing_at_provider')).toEqual(['sub_truly_gone']);
+    });
+
+    // Defect caught: a provider outage during the read-back is guessed at,
+    // either reporting a running donation missing or passing a missing one as
+    // present; the run must fail as a failed list read fails it, recording
+    // nothing.
+    it('fails the run on a read-back failure other than "no such subscription", raising nothing', async () => {
+      seed((db) => {
+        insertRecurringDonationSubscription(db, {
+          member_id: MEMBER, stripe_subscription_id: 'sub_unreadable', status: 'active',
+        });
+      });
+      const adapter = await stub();
+      const outage = new Error('provider unreachable');
+      adapter.failNextSubscriptionRetrieve(outage);
+      await expect((await svc()).runReconciliation({ now: NOW })).rejects.toBe(outage);
+      expect(issueTypes()).toEqual([]);
+    });
+
+    // Defect caught: every local subscription is read back one call at a time
+    // every night, so the run's provider calls grow with the whole donor base
+    // rather than with the gaps.
+    it('reads back only the subscriptions the list left out', async () => {
+      seed((db) => {
+        insertRecurringDonationSubscription(db, {
+          member_id: MEMBER, stripe_subscription_id: 'sub_listed', status: 'active',
+        });
+        insertRecurringDonationSubscription(db, {
+          member_id: MEMBER, stripe_subscription_id: 'sub_unlisted', status: 'active',
+        });
+      });
+      const mod = await import('../../src/adapters/paymentAdapter');
+      const base = await stub();
+      base.setLedgerSubscription({
+        id: 'sub_listed', customerId: 'cus_l', status: 'active', amountCents: 2500, currency: 'USD',
+      });
+      base.setLedgerSubscription(
+        { id: 'sub_unlisted', customerId: 'cus_u', status: 'active', amountCents: 2500, currency: 'USD' },
+        { onTestClock: true },
+      );
+      const retrieved: string[] = [];
+      mod.setPaymentAdapterForTests({
+        ...base,
+        async retrieveSubscription(id: string) {
+          retrieved.push(id);
+          return base.retrieveSubscription(id);
+        },
+      });
+      await (await svc()).runReconciliation({ now: NOW });
+      expect(retrieved).toEqual(['sub_unlisted']);
+      expect(issueTypes()).toEqual([]);
+    });
+  });
+
   it('reports a paid invoice on a donation that has already ended locally', async () => {
     // The costly gap: the provider collects a final dunning attempt after the
     // subscription is canceled locally, and the webhook recording it is lost.
@@ -1643,6 +1772,93 @@ describe('duplicate charges', () => {
     });
     await (await svc()).runReconciliation({ now: NOW });
     expect(issueTypes()).not.toContain('duplicate_provider_charge');
+  });
+
+  // Defect caught, both ways in one run. A recurring donation whose signup
+  // charge and first renewal the provider billed minutes apart (as a test
+  // clock does) is put to the treasurer as a possible double payment, when the
+  // two are successive billing periods. And the exclusion reaching too far: a
+  // member charged the same amount on two different recurring donations minutes
+  // apart is no longer asked about, though that is the double signup this pass
+  // exists to surface.
+  it('never asks about two billing periods of one recurring donation, and still asks about two donations started together', async () => {
+    seed((db) => {
+      insertRecurringDonationSubscription(db, {
+        id: 'rds-one', member_id: MEMBER, stripe_subscription_id: 'sub_one', status: 'active',
+      });
+      insertRecurringDonationSubscription(db, {
+        id: 'rds-a', member_id: ADMIN, stripe_subscription_id: 'sub_a', status: 'active',
+      });
+      insertRecurringDonationSubscription(db, {
+        id: 'rds-b', member_id: ADMIN, stripe_subscription_id: 'sub_b', status: 'active',
+      });
+      // One donation: its signup invoice and its first renewal, five minutes apart.
+      insertPayment(db, {
+        id: 'pay-one-signup', member_id: MEMBER, payment_type: 'donation',
+        created_at: '2026-07-18T12:00:00.000Z', status: 'succeeded', amount_cents: 1000,
+        recurring_subscription_id: 'rds-one', stripe_subscription_id: 'sub_one', stripe_invoice_id: 'in_one_1',
+      });
+      insertPayment(db, {
+        id: 'pay-one-renewal', member_id: MEMBER, payment_type: 'donation',
+        created_at: '2026-07-18T12:05:00.000Z', status: 'succeeded', amount_cents: 1000,
+        recurring_subscription_id: 'rds-one', stripe_subscription_id: 'sub_one', stripe_invoice_id: 'in_one_2',
+      });
+      // Two donations started by one member, each billed once, five minutes apart.
+      insertPayment(db, {
+        id: 'pay-a-signup', member_id: ADMIN, payment_type: 'donation',
+        created_at: '2026-07-18T12:00:00.000Z', status: 'succeeded', amount_cents: 1000,
+        recurring_subscription_id: 'rds-a', stripe_subscription_id: 'sub_a', stripe_invoice_id: 'in_a_1',
+      });
+      insertPayment(db, {
+        id: 'pay-b-signup', member_id: ADMIN, payment_type: 'donation',
+        created_at: '2026-07-18T12:05:00.000Z', status: 'succeeded', amount_cents: 1000,
+        recurring_subscription_id: 'rds-b', stripe_subscription_id: 'sub_b', stripe_invoice_id: 'in_b_1',
+      });
+    });
+    await (await svc()).runReconciliation({ now: NOW });
+
+    const db = openDb();
+    try {
+      const rows = db.prepare(
+        `SELECT payment_id, details_json FROM reconciliation_issues
+          WHERE issue_type = 'duplicate_provider_charge'`,
+      ).all() as { payment_id: string; details_json: string }[];
+      expect(rows.map((r) => r.payment_id)).toEqual(['pay-b-signup']);
+      expect(JSON.parse(rows[0].details_json).first_payment_id).toBe('pay-a-signup');
+    } finally {
+      db.close();
+    }
+  });
+
+  // Defect caught: the billing-period exclusion matches two payments that
+  // belong to no recurring donation at all, because "no donation" equals "no
+  // donation", so a member charged twice would go unasked about whenever the
+  // two rows carry invoice ids. The write paths set an invoice id only beside a
+  // recurring donation; the schema does not require that, so this shape is
+  // built here deliberately to hold the exclusion to its own case.
+  it('still asks about two payments of no recurring donation, even when each names an invoice', async () => {
+    seed((db) => {
+      insertPayment(db, {
+        id: 'pay-noinv-first', member_id: MEMBER, payment_type: 'donation',
+        created_at: '2026-07-18T12:00:00.000Z', status: 'succeeded', amount_cents: 3000,
+        stripe_invoice_id: 'in_loose_1',
+      });
+      insertPayment(db, {
+        id: 'pay-noinv-second', member_id: MEMBER, payment_type: 'donation',
+        created_at: '2026-07-18T12:04:00.000Z', status: 'succeeded', amount_cents: 3000,
+        stripe_invoice_id: 'in_loose_2',
+      });
+    });
+    await (await svc()).runReconciliation({ now: NOW });
+    const db = openDb();
+    try {
+      const rows = db.prepare(
+        `SELECT payment_id FROM reconciliation_issues WHERE issue_type = 'duplicate_provider_charge'`,
+      ).all() as { payment_id: string }[];
+      expect(rows.map((r) => r.payment_id)).toEqual(['pay-noinv-second']);
+    } finally {
+      db.close();
+    }
   });
 });
 

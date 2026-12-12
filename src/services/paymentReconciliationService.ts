@@ -19,7 +19,8 @@
  *     disagreement; it never silently "corrects" either side. An administrator
  *     decides what a discrepancy means and records that decision as the
  *     resolution note.
- *   - The Stripe SDK calls (delegated to PaymentAdapter's ledger reads)
+ *   - The Stripe SDK calls (delegated to PaymentAdapter's ledger reads and
+ *     its read of one subscription by id)
  *   - Job-run bookkeeping (the operations platform service wraps each pass in
  *     recordJobRun)
  *
@@ -46,6 +47,16 @@
  *     run, as every other record is. Ended provider subscriptions are listed
  *     too, so their customers still mark a renewal settlement as the invoice
  *     pass's to judge.
+ *   - A local subscription absent from the provider's list is read back by its
+ *     id before it is reported missing, because the list leaves out every
+ *     subscription attached to a test clock. Only the provider's "no such
+ *     subscription" answer makes it missing; one the read finds is compared as
+ *     a listed one is; any other failed read fails the run, as a failed list
+ *     does, rather than guessing either way. Only the absent ones are read.
+ *   - Two settled charges for two different invoices of the same recurring
+ *     donation are successive billing periods, never a possible double
+ *     payment, however close together they were billed. Charges on two
+ *     different subscriptions, and one-time payments, are still asked about.
  *   - A record is left alone until it is older than the delivery grace period.
  *     A webhook and a ledger read do not land at the same instant, so judging a
  *     record seconds old reports two systems catching up as a disagreement.
@@ -694,13 +705,30 @@ export const paymentReconciliationService = {
         .map((r) => r.stripe_subscription_id),
     );
 
-    const [providerIntents, providerSubscriptions, providerInvoices, providerRefunds] =
+    const [providerIntents, listedSubscriptions, providerInvoices, providerRefunds] =
       await Promise.all([
         adapter.listPaymentIntents(window),
         adapter.listSubscriptions(),
         adapter.listInvoices(window),
         adapter.listRefunds(window),
       ]);
+
+    // The provider's list leaves out every subscription attached to a test
+    // clock, so a local subscription absent from it is read back by its id
+    // before it is called missing, and one the read finds is compared exactly
+    // as a listed one is. Only the absent ones are read, so the cost is one
+    // call per gap rather than one per subscription. A read that fails for any
+    // reason other than "no such subscription" fails the run, as a failed list
+    // does: an outage is evidence of nothing, and reporting the subscription
+    // either way would be a guess.
+    const listedIds = new Set(listedSubscriptions.map((s) => s.id));
+    const retrievedSubscriptions: StripeSubscriptionSummary[] = [];
+    for (const sub of localSubscriptions) {
+      if (!sub.stripe_subscription_id || listedIds.has(sub.stripe_subscription_id)) continue;
+      const found = await adapter.retrieveSubscription(sub.stripe_subscription_id);
+      if (found) retrievedSubscriptions.push(found);
+    }
+    const providerSubscriptions = [...listedSubscriptions, ...retrievedSubscriptions];
 
     const graceMinutes = readGraceMinutes();
     const graceCutoff = new Date(now.getTime() - graceMinutes * MINUTE_MS).toISOString();
@@ -2853,6 +2881,18 @@ function flagDuplicateCharges(local: LocalPaymentRow[]): IssueDraft[] {
       if (later.payment_type !== earlier.payment_type) continue;
       if (later.amount_cents !== earlier.amount_cents) continue;
       if (later.currency.toUpperCase() !== earlier.currency.toUpperCase()) continue;
+      // Two charges for two invoices of one recurring donation are successive
+      // billing periods, not the same purpose paid twice, however close
+      // together the provider billed them (a test clock puts a signup and its
+      // first renewal minutes apart). Charges on two different subscriptions,
+      // or two one-time gifts, are still asked about.
+      if (
+        earlier.recurring_subscription_id !== null
+        && later.recurring_subscription_id === earlier.recurring_subscription_id
+        && earlier.stripe_invoice_id !== null
+        && later.stripe_invoice_id !== null
+        && later.stripe_invoice_id !== earlier.stripe_invoice_id
+      ) continue;
       const apartMs = Date.parse(later.created_at) - Date.parse(earlier.created_at);
       if (Number.isNaN(apartMs) || apartMs > DUPLICATE_CHARGE_WINDOW_MINUTES * MINUTE_MS) continue;
       drafts.push({
