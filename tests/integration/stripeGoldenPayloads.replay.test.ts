@@ -14,11 +14,11 @@
  * group at a time and in the order the flow produced them, against the rows the
  * group's own events name.
  *
- * The committed set is empty until the operator-run production exercise captures
- * it, because these can only come from real provider deliveries. The harness
- * lands first so a capture has somewhere to go and a passing suite the moment it
- * arrives. The guard below is what stops that emptiness becoming permanent and
- * invisible.
+ * The set must hold at least one real delivery of every event type whose shape
+ * a handler depends on for money to land: the recurring signup, a renewal, a
+ * failed renewal, a one-time settlement, a partial and a full refund, and a
+ * dispute opening and closing. An empty set, or one a re-capture left without
+ * one of those, fails here rather than passing on whatever remains.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 
@@ -48,16 +48,50 @@ beforeAll(async () => {
 afterAll(() => cleanupTestDb(dbPath));
 
 describe('the golden payload set itself', () => {
-  it('is either populated or honestly empty, never quietly stale', async () => {
-    // An empty set is a legitimate state: nothing has been captured yet. What
-    // must not happen is the set silently drifting out of agreement with the API
-    // version the handlers are written against, because a golden payload from a
-    // superseded version proves the handlers understand a shape the provider no
-    // longer sends — which is worse than no evidence, since it reads as evidence.
-    if (GOLDEN_PAYLOADS.length === 0) {
-      expect(GOLDEN_PAYLOADS).toEqual([]);
-      return;
+  it('holds a real delivery of every event type the money paths depend on', () => {
+    // Each entry is a shape a handler reads to move money or a membership. With
+    // one missing, a provider change to that shape passes the whole suite and
+    // fails a donor instead: the stub shares the handlers' assumptions.
+    const object = (p: GoldenPayload): Record<string, unknown> =>
+      JSON.parse(p.rawBody).data.object as Record<string, unknown>;
+    const required: Array<[string, (p: GoldenPayload) => boolean]> = [
+      ['a recurring signup (customer.subscription.created)',
+        (p) => p.eventType === 'customer.subscription.created'],
+      ['a renewal charge (invoice.payment_succeeded on a billing cycle)',
+        (p) => p.eventType === 'invoice.payment_succeeded' && object(p).billing_reason === 'subscription_cycle'],
+      ['a failed renewal (invoice.payment_failed)',
+        (p) => p.eventType === 'invoice.payment_failed'],
+      ['a one-time settlement (payment_intent.succeeded naming a platform payment)',
+        (p) => p.eventType === 'payment_intent.succeeded'
+          && typeof (object(p).metadata as Record<string, unknown> | undefined)?.paymentId === 'string'],
+      ['a partial refund (charge.refunded for less than the charge)',
+        (p) => p.eventType === 'charge.refunded'
+          && (object(p).amount_refunded as number) < (object(p).amount as number)],
+      ['a full refund (charge.refunded for the whole charge)',
+        (p) => p.eventType === 'charge.refunded'
+          && (object(p).amount_refunded as number) >= (object(p).amount as number)],
+      ['a dispute opening (charge.dispute.created)',
+        (p) => p.eventType === 'charge.dispute.created'],
+      ['a dispute closing (charge.dispute.closed)',
+        (p) => p.eventType === 'charge.dispute.closed'],
+    ];
+    expect(
+      GOLDEN_PAYLOADS.length,
+      'The golden payload set is empty. Re-capture it from the production test-mode exercise '
+      + 'through the capture script.',
+    ).toBeGreaterThan(0);
+    for (const [what, matches] of required) {
+      expect(
+        GOLDEN_PAYLOADS.some(matches),
+        `The golden payload set is missing ${what}. Re-capture a group that includes one.`,
+      ).toBe(true);
     }
+  });
+
+  it('matches the API version the adapter pins, and names each capture', async () => {
+    // A golden payload from a superseded version proves the handlers understand
+    // a shape the provider no longer sends, which is worse than no evidence,
+    // since it reads as evidence.
     const { STRIPE_API_VERSION } = await import('../../src/adapters/paymentAdapter');
     for (const payload of GOLDEN_PAYLOADS) {
       expect(
@@ -109,22 +143,6 @@ describe('replaying captured provider payloads through the real handlers', () =>
         + 'the recorded outcome. Either the provider changed the shape, or a handler changed '
         + 'what it reads.',
       ).toEqual({ outcome: payload.expectedOutcome });
-    }
-  });
-
-  it('reports plainly when there is nothing captured yet', () => {
-    // Not a skip: skips are forbidden here and would hide the gap. A passing
-    // assertion that names the gap keeps it visible in the suite output without
-    // failing a build over work that is scheduled rather than missed.
-    if (GOLDEN_PAYLOADS.length === 0) {
-      expect(
-        GOLDEN_PAYLOADS.length,
-        'No provider payloads have been captured yet. Until they are, the handlers are '
-        + 'verified against a stub that shares their assumptions, plus the SDK type '
-        + 'declarations. Capture during the operator-run production exercise.',
-      ).toBe(0);
-    } else {
-      expect(GOLDEN_PAYLOADS.length).toBeGreaterThan(0);
     }
   });
 });

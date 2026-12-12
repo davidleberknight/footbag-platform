@@ -66,9 +66,10 @@ export const GOLDEN_SOURCE = 'Stripe test mode, pre-cutover production';
 /**
  * A string value shaped like a provider or platform identifier: a lowercase
  * prefix (Stripe's checkout sessions carry a second `test` or `live` part), an
- * underscore, then a body of letters and digits holding at least one digit.
- * The digit is what separates an id from an enum value such as
- * `charge_automatically`, which has the same outline and no digit.
+ * underscore, then a body of letters and digits holding a digit or a capital.
+ * That is what separates an id from an enum value such as
+ * `charge_automatically`, which has the same outline and is all lowercase;
+ * Stripe's mixed-case bodies sometimes draw no digit at all.
  */
 const ID_SHAPE = /^([a-z]+(?:_test|_live)?)_([A-Za-z0-9]{8,})$/;
 
@@ -77,7 +78,7 @@ const SYNTHETIC_BODY = /^gold0*[0-9]+$/;
 
 export function isIdShaped(value: string): boolean {
   const m = ID_SHAPE.exec(value);
-  return m !== null && /[0-9]/.test(m[2]);
+  return m !== null && /[0-9A-Z]/.test(m[2]);
 }
 
 export function isSyntheticId(value: string): boolean {
@@ -89,6 +90,9 @@ export function isSyntheticId(value: string): boolean {
 const PERSONAL_BLOCKS = new Set([
   'address', 'billing_details', 'customer_details', 'shipping', 'shipping_details',
   'customer_address', 'customer_shipping',
+  // A dispute's evidence: what the merchant gathered on the cardholder, their
+  // contact details, IP, addresses, own words and uploaded files.
+  'evidence',
 ]);
 
 /** Keys whose string value is personal, a link, or a secret, at any depth. */

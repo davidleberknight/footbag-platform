@@ -46,9 +46,9 @@
  * exercised by its own suite against the real verifier; what these prove is
  * that the handlers understand the provider's SHAPE.
  *
- * A capture whose sanitisation is uncertain is not committed. An empty set here
- * is honest; a set of stub output relabelled as golden would be worse than
- * nothing, because it would read as evidence.
+ * A capture whose sanitisation is uncertain is not committed. A set of stub
+ * output relabelled as golden would be worse than nothing, because it would
+ * read as evidence.
  */
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -74,30 +74,25 @@ export interface GoldenPayload {
 }
 
 /**
- * The committed set.
+ * The committed set, captured from real provider deliveries on production in
+ * test mode, the one source these can come from.
  *
- * EMPTY UNTIL THE OPERATOR EXERCISE RUNS. These can only come from real
- * provider deliveries, which means the test-clock rehearsal and the live canary
- * on production — the one thing in this programme that cannot be done from a
- * workstation. The harness and its test land now so a capture session has
- * somewhere to put its output and a green suite the moment it does, rather than
- * the capture arriving and finding nothing ready to receive it.
+ * The replay suite requires it to hold at least these shapes, each one the stub
+ * would otherwise invent or omit:
  *
- * Priority order for the first captures, highest value first, because each one
- * covers a shape the stub currently invents or omits:
- *
- *   1. `invoice.payment_succeeded` for a renewal — the shape that already broke
- *      once, and the only way to prove the parent-based subscription linkage and
- *      the metadata placement are read correctly.
- *   2. `customer.subscription.created` — carries the status field the handler now
- *      reads rather than assuming, which no stub event has ever set to anything
- *      but active.
- *   3. `invoice.payment_failed` — the dunning path, and the out-of-order pair
- *      with the success above.
- *   4. `charge.refunded`, both partial and full — the classification is terminal
- *      in one direction, so the amounts must be read from the real shape.
- *   5. `payment_intent.succeeded` for a one-time donation — the flow that has
- *      actually run live, so the easiest to capture and the cheapest to verify.
+ *   - `invoice.payment_succeeded` for a renewal: the shape that already broke
+ *     once, and the only way to prove the parent-based subscription linkage and
+ *     the metadata placement are read correctly.
+ *   - `customer.subscription.created`: carries the status field the handler
+ *     reads rather than assuming, which no stub event has ever set to anything
+ *     but active.
+ *   - `invoice.payment_failed`: the dunning path, and the out-of-order pair
+ *     with the success above.
+ *   - `charge.refunded`, both partial and full: the classification is terminal
+ *     in one direction, so the amounts must be read from the real shape.
+ *   - `payment_intent.succeeded` for a one-time donation.
+ *   - `charge.dispute.created` and `charge.dispute.closed`: the dispute record
+ *     an administrator works from.
  */
 export const GOLDEN_PAYLOADS: GoldenPayload[] = JSON.parse(
   readFileSync(path.join(__dirname, 'stripeGoldenPayloads.json'), 'utf8'),

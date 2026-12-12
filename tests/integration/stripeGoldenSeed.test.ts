@@ -55,7 +55,51 @@ const recurring = [
   }, null, 2),
 ];
 
-const plan = planGoldenSeed([...oneTime, ...recurring]);
+// Sequences captured without the event that opened their row on production: a
+// refund of a payment whose settlement the set does not carry, and Dashboard
+// edits to a subscription whose creation it does not carry. On production the
+// earlier event had already run when these arrived.
+const SETTLED_ELSEWHERE = 'pay_gold00000012';
+const SETTLED_INTENT = 'pi_gold00000013';
+const MIRRORED_ELSEWHERE = 'rds_gold00000014';
+const MIRRORED_SUB = 'sub_gold00000015';
+const MIRRORED_CUSTOMER = 'cus_gold00000016';
+
+const refundOnly = [
+  JSON.stringify({
+    id: 'evt_gold00000017', object: 'event', type: 'charge.refunded', created: 1767225800,
+    livemode: false,
+    data: {
+      object: {
+        id: 'ch_gold00000018', object: 'charge', status: 'succeeded', paid: true,
+        payment_intent: SETTLED_INTENT, amount: 5000, amount_refunded: 5000, currency: 'usd',
+        refunded: true, metadata: { paymentId: SETTLED_ELSEWHERE, memberId: MEMBER },
+      },
+      previous_attributes: { amount_refunded: 0, refunded: false },
+    },
+  }, null, 2),
+];
+
+const flagOnly = [
+  JSON.stringify({
+    id: 'evt_gold00000019', object: 'event', type: 'customer.subscription.updated', created: 1767225900,
+    livemode: false,
+    data: {
+      object: {
+        id: MIRRORED_SUB, object: 'subscription', customer: MIRRORED_CUSTOMER, status: 'active',
+        cancel_at_period_end: true, pause_collection: null,
+        items: { data: [{ price: { unit_amount: 5000 } }] },
+        metadata: {
+          paymentId: MIRRORED_ELSEWHERE, subscriptionRecordId: MIRRORED_ELSEWHERE,
+          memberId: MEMBER, amountCents: '5000',
+        },
+      },
+      previous_attributes: { cancel_at_period_end: false },
+    },
+  }, null, 2),
+];
+
+const plan = planGoldenSeed([...oneTime, ...recurring, ...refundOnly, ...flagOnly]);
 
 beforeAll(async () => {
   const db = createTestDb(dbPath);
@@ -80,12 +124,68 @@ describe('planGoldenSeed', () => {
     // A member named twice would collide on seeding; a payment seeded for the
     // wrong amount raises an amount-mismatch discrepancy the capture never had.
     expect(plan.members).toEqual([MEMBER]);
-    expect(plan.payments).toEqual([{
-      id: PAYMENT, memberId: MEMBER, amountCents: 1500, currency: 'USD', tier: null, checkoutSessionId: SESSION,
-    }]);
-    expect(plan.subscriptions).toEqual([{
-      id: RECORD, memberId: MEMBER, amountCents: 2500, checkoutSessionId: null,
-    }]);
+    // A row whose opening event the set carries is left for that event to open:
+    // seeded already settled or already mirrored, the replayed opening event
+    // would answer duplicate and the handler's real transition would go untested.
+    expect(plan.payments).toEqual([
+      {
+        id: PAYMENT, memberId: MEMBER, amountCents: 1500, currency: 'USD', tier: null,
+        checkoutSessionId: SESSION, settledIntentId: null,
+      },
+      {
+        id: SETTLED_ELSEWHERE, memberId: MEMBER, amountCents: 5000, currency: 'USD', tier: null,
+        checkoutSessionId: null, settledIntentId: SETTLED_INTENT,
+      },
+    ]);
+    expect(plan.subscriptions).toEqual([
+      { id: RECORD, memberId: MEMBER, amountCents: 2500, checkoutSessionId: null, mirroredAs: null },
+      {
+        id: MIRRORED_ELSEWHERE, memberId: MEMBER, amountCents: 5000, checkoutSessionId: null,
+        mirroredAs: {
+          stripeSubscriptionId: MIRRORED_SUB, stripeCustomerId: MIRRORED_CUSTOMER,
+          status: 'active', isCancelAtPeriodEnd: 0,
+        },
+      },
+    ]);
+  });
+
+  it('leaves a payment pending when the set carries its settlement beside a later refund', () => {
+    // Seeded already settled, the captured settlement would replay as a
+    // duplicate and the tier grant and transition it drives would go unexercised.
+    const whole = planGoldenSeed([
+      JSON.stringify({
+        type: 'payment_intent.succeeded',
+        data: { object: {
+          id: 'pi_gold00000022', object: 'payment_intent', amount: 2000, currency: 'usd',
+          metadata: { paymentId: 'pay_gold00000023', memberId: MEMBER },
+        } },
+      }),
+      JSON.stringify({
+        type: 'charge.refunded',
+        data: { object: {
+          id: 'ch_gold00000024', object: 'charge', status: 'succeeded', payment_intent: 'pi_gold00000022',
+          amount: 2000, amount_refunded: 2000, currency: 'usd',
+          metadata: { paymentId: 'pay_gold00000023', memberId: MEMBER },
+        } },
+      }),
+    ]);
+    expect(whole.payments).toEqual([expect.objectContaining({ id: 'pay_gold00000023', settledIntentId: null })]);
+  });
+
+  it('leaves a subscription unmirrored when its prior state is one the mirror cannot hold', () => {
+    // Inventing a state the provider never reported would replay the sequence
+    // against a row production never had; unmirrored, the replay fails instead.
+    const odd = planGoldenSeed([JSON.stringify({
+      type: 'customer.subscription.updated',
+      data: {
+        object: {
+          id: 'sub_gold00000020', object: 'subscription', customer: CUSTOMER, status: 'active',
+          metadata: { subscriptionRecordId: 'rds_gold00000021', memberId: MEMBER, amountCents: '2500' },
+        },
+        previous_attributes: { status: 'trialing' },
+      },
+    })]);
+    expect(odd.subscriptions[0]).toMatchObject({ id: 'rds_gold00000021', mirroredAs: null });
   });
 
   it('reads a membership purchase as one, carrying its tier', () => {
@@ -129,7 +229,38 @@ describe('a seeded sequence replayed through the real handlers', () => {
     expect(row(
       'SELECT status, stripe_customer_id, created_by FROM recurring_donation_subscriptions WHERE id = ?', RECORD,
     )).toEqual({ status: 'active', stripe_customer_id: CUSTOMER, created_by: 'system' });
-    expect(row('SELECT COUNT(*) AS c FROM recurring_donation_subscriptions WHERE member_id = ?', MEMBER))
-      .toEqual({ c: 1 });
+    expect(row(
+      'SELECT COUNT(*) AS c FROM recurring_donation_subscriptions WHERE member_id = ? AND id != ?',
+      MEMBER, MIRRORED_ELSEWHERE,
+    )).toEqual({ c: 1 });
+  });
+
+  it('refunds a payment whose settlement happened before the captured sequence', async () => {
+    const { paymentService } = await import('../../src/services/paymentService');
+    const { signStripeWebhook } = await import('../../src/adapters/stripeWebhook');
+    const { STUB_WEBHOOK_SECRET } = await import('../../src/adapters/paymentAdapter');
+    const body = refundOnly[0];
+    // Seeded pending and unlinked, the refund matches no payment intent and is
+    // raised as an unattributed refund, so the replay would pin the work-queue
+    // path as what production did with a refund of the platform's own payment.
+    expect(paymentService.handleWebhook(body, signStripeWebhook(body, STUB_WEBHOOK_SECRET)))
+      .toEqual({ outcome: 'processed' });
+    expect(row('SELECT status, stripe_payment_intent_id FROM payments WHERE id = ?', SETTLED_ELSEWHERE))
+      .toEqual({ status: 'refunded', stripe_payment_intent_id: SETTLED_INTENT });
+  });
+
+  it('applies a Dashboard edit to a subscription mirrored before the captured sequence', async () => {
+    const { paymentService } = await import('../../src/services/paymentService');
+    const { signStripeWebhook } = await import('../../src/adapters/stripeWebhook');
+    const { STUB_WEBHOOK_SECRET } = await import('../../src/adapters/paymentAdapter');
+    const body = flagOnly[0];
+    // Seeded as an unconfirmed checkout row, the edit finds no mirrored
+    // subscription and is refused as a retry, which production never did.
+    expect(paymentService.handleWebhook(body, signStripeWebhook(body, STUB_WEBHOOK_SECRET)))
+      .toEqual({ outcome: 'processed' });
+    expect(row(
+      'SELECT status, stripe_subscription_id, is_cancel_at_period_end FROM recurring_donation_subscriptions WHERE id = ?',
+      MIRRORED_ELSEWHERE,
+    )).toEqual({ status: 'active', stripe_subscription_id: MIRRORED_SUB, is_cancel_at_period_end: 1 });
   });
 });

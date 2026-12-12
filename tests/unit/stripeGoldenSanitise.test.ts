@@ -95,6 +95,16 @@ describe('identifier shapes', () => {
     expect(isIdShaped('2026-07-29.dahlia')).toBe(false);
   });
 
+  it('treats a mixed-case body with no digit as an id', () => {
+    // Stripe's random bodies are mixed-case letters and digits, and some draw
+    // no digit at all; such an id left unrewritten publishes a real customer
+    // or request. Enum values are lowercase, so the capital tells them apart.
+    expect(isIdShaped('cus_VnDnnuNxnSINXp')).toBe(true);
+    expect(isIdShaped('req_dmhqbKdvwSenTo')).toBe(true);
+    expect(findSanitisationViolations(JSON.stringify({ livemode: false, customer: 'cus_VnDnnuNxnSINXp' })))
+      .toEqual(['$.customer holds an identifier off the synthetic pattern']);
+  });
+
   it('maps one real id to one synthetic id of the same prefix and length, every time', () => {
     // Inconsistent mapping breaks the links between events (an invoice no longer
     // names its subscription), so the replay would test an unlinked set.
@@ -168,6 +178,36 @@ describe('sanitiseEvent', () => {
 
   it('produces a body the shared check finds clean', () => {
     expect(findSanitisationViolations(serialiseEvent(out))).toEqual([]);
+  });
+
+  it('clears every string of a dispute\'s evidence, keeping its keys and its non-text values', () => {
+    // A dispute event carries the evidence a merchant gathers on the
+    // cardholder: their email, name, IP, billing address and own words, and
+    // the ids of uploaded files. Any of it left in publishes a donor's
+    // details, including a field Stripe adds to the block later.
+    const dispute = {
+      id: 'evt_1Dd2Ee3Ff4Gg5Hh6', object: 'event', livemode: false,
+      data: { object: {
+        id: 'du_1Kk2Ll3Mm4Nn5Oo6', object: 'dispute', amount: 2500, status: 'won',
+        evidence: {
+          customer_email_address: 'pat@example.org', customer_name: 'Pat Donor',
+          customer_purchase_ip: '203.0.113.7', billing_address: '1 Main St, Boulder',
+          uncategorized_text: 'Spoke with the donor', receipt: 'file_1Pp2Qq3Rr4Ss5Tt6',
+          enhanced_evidence: {}, submission_count: 1,
+        },
+        evidence_details: { has_evidence: true, submission_count: 1 },
+      } },
+    };
+    const cleaned = sanitiseEvent(dispute, new IdMapper()) as typeof dispute;
+    expect(cleaned.data.object.evidence).toEqual({
+      customer_email_address: null, customer_name: null, customer_purchase_ip: null,
+      billing_address: null, uncategorized_text: null, receipt: null,
+      enhanced_evidence: {}, submission_count: 1,
+    });
+    expect(cleaned.data.object.evidence_details).toEqual({ has_evidence: true, submission_count: 1 });
+    expect(findSanitisationViolations(serialiseEvent(cleaned))).toEqual([]);
+    expect(findSanitisationViolations(serialiseEvent(dispute)).join('\n'))
+      .toMatch(/\$\.data\.object\.evidence still carries text/);
   });
 });
 
