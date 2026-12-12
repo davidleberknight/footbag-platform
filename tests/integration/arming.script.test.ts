@@ -29,6 +29,7 @@ import {
   symlinkSync,
   chmodSync,
   existsSync,
+  readdirSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1080,6 +1081,7 @@ describe('arming.sh — the email switch', () => {
     input: string,
     envContent: string,
     ssmValue: string,
+    extraEnv: Record<string, string> = {},
   ): RunResult {
     const { binDir, pinFile } = writeHostStandIns(envContent);
     fileCounter += 1;
@@ -1099,6 +1101,7 @@ describe('arming.sh — the email switch', () => {
         PATH: `${binDir}:${process.env.PATH ?? ''}`,
         FOOTBAG_KNOWN_HOSTS: pinFile,
         HOME: fakeHomeWithCredential(true),
+        ...extraEnv,
       },
       ...SPAWN_GUARD,
     });
@@ -1138,6 +1141,27 @@ describe('arming.sh — the email switch', () => {
     expect(res.stdout).not.toMatch(/step 1: SES readiness/);
     expect(res.stdout).not.toMatch(/Type 'APPLY'/);
     expect(res.stdout).not.toMatch(/step 2: tfvars/);
+  });
+
+  it('leaves no copy of the host env file behind after reading whether the three places agree', () => {
+    // Defect caught: the host env file, which carries the session signing key and
+    // the worker channel secret, left in the operator's temp directory after every
+    // state run, because the read that fetched it ran in a command substitution and
+    // its cleanup registration died with that subshell.
+    const scratch = join(tmpDir, `tmpdir-${fileCounter}`);
+    mkdirSync(scratch);
+    const tfvars = writeTfvars(ARMED_TFVARS);
+    const res = runWithHostAndSsm(
+      ['--target', 'production', '--switch', 'email', '--state', 'armed', '--tfvars', tfvars],
+      '',
+      'EMAIL_SEND_ARMED=armed\nSES_FROM_IDENTITY=noreply@example.org\n',
+      'armed',
+      { TMPDIR: scratch },
+    );
+    // The host value was read from the fetched copy, so the copy was made here.
+    expect(res.stdout, res.stderr).toMatch(/host footbag-production \(\/srv\/footbag\/env\): EMAIL_SEND_ARMED=armed/);
+    const left = readdirSync(scratch).filter((f) => f.startsWith('footbag-arming-env.'));
+    expect(left, 'host env copies left in the temp directory').toEqual([]);
   });
 
   it('still runs when the host has not caught up with the flag', () => {

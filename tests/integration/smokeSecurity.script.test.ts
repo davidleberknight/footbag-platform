@@ -257,6 +257,56 @@ describe('smoke-security.sh', () => {
     expect(res.stdout).toContain('dev harness present');
   });
 
+  // Each probe whose request gets no HTTP answer at all. Port 1 on the loopback
+  // refuses the connection, so the real curl exits non-zero there at once, as it
+  // does on a timeout or a reset.
+  it.each([
+    ['/members/placeholder/edit', /✗ {2}member-only route gated — expected 302 to \/login, got 000 → \(no answer from the site, curl exit 7\)/],
+    ['/internal/', /✗ {2}internal tooling absent: \/internal\/ — expected 404, got 000 \(no answer from the site, curl exit 7\)/],
+    ['/password/forgot', /✗ {2}password-forgot equivalence — registered 000 \(no answer from the site, curl exit 7\)/],
+    ['/login', /✗ {2}security headers — \(no answer from the site, curl exit 7\) {2}\[\/login\]/],
+    ['/dev/switch', /✗ {2}session cookie — \(no answer from the site, curl exit 7\) {2}\[\/dev\/switch\]/],
+  ])('names the probe whose request to %s gets no answer, and runs the rest', async (unanswered, named) => {
+    // Defect caught: a deploy's security smoke ending at the first request that
+    // got no answer, with no probe named and none of the later probes run, so
+    // the operator is told only that the smoke failed and the evidence of which
+    // request failed is gone by the time anyone looks.
+    const port = await startTarget('compliant');
+    const dir = createScratchDir('smoke-security-no-answer');
+    const curl = path.join(dir, 'curl-stub.sh');
+    writeFileSync(
+      curl,
+      [
+        '#!/usr/bin/env bash',
+        'args=()',
+        'for a in "$@"; do',
+        `  if [[ "$a" == http://127.0.0.1:${port}${unanswered}* ]]; then a="http://127.0.0.1:1\${a#http://127.0.0.1:${port}}"; fi`,
+        '  args+=("$a")',
+        'done',
+        'exec curl "${args[@]}"',
+      ].join('\n'),
+    );
+    chmodSync(curl, 0o755);
+    const res = spawnSync('bash', ['scripts/smoke-security.sh'], {
+      cwd: REPO_ROOT,
+      encoding: 'utf-8',
+      env: {
+        ...process.env,
+        BASE_URL: `http://127.0.0.1:${port}`,
+        SMOKE_ENV: 'staging',
+        SMOKE_SECURITY_CURL_BIN: curl,
+      },
+      ...SPAWN_GUARD,
+    });
+    rmSync(dir, { recursive: true, force: true });
+    expect(res.status, res.stdout + res.stderr).toBe(1);
+    expect(res.stdout).toMatch(named);
+    // Exactly one failure: the unanswered probe, and no others reported in its wake.
+    expect(res.stdout).toMatch(/Failed: 1$/m);
+    // The run reached its end rather than stopping at the unanswered request.
+    expect(res.stdout).toContain('SECURITY SMOKE FAILED');
+  });
+
   it('fails when a member-only route serves content anonymously', async () => {
     const port = await startTarget('open-member');
     const res = runSmoke(port, 'staging');

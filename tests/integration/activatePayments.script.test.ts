@@ -24,7 +24,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { spawnSync } from 'node:child_process';
 
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
-import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync, chmodSync, existsSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync, chmodSync, existsSync, readdirSync } from 'node:fs';
 import { hostIdentityAnswer } from '../fixtures/hostIdentityStub';
 import { awsIdentityStubEnv } from '../fixtures/awsIdentityStub';
 import { spawnAtTerminal, HAS_PTY_DRIVER } from '../fixtures/ptySession';
@@ -804,9 +804,17 @@ describe('activate-payments.sh — write ordering and key-file hygiene', () => {
     ].join('\n') + '\n');
     const r = spawnSync('bash', [harness], {
       encoding: 'utf-8',
-      env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}`, FOOTBAG_CR_REPORT_TO: '' },
+      // The lifted region fetches the host env into a temp file and this harness
+      // carries no cleanup, so the copy is kept inside the case directory.
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}`, FOOTBAG_CR_REPORT_TO: '', TMPDIR: caseDir },
       ...SPAWN_GUARD,
     });
+    // Defect caught: the host env copy written to the system temp directory
+    // whatever the operator's TMPDIR says, where nothing of this run removes it.
+    expect(
+      readdirSync(caseDir).filter((f) => f.startsWith('footbag-env-old.')),
+      'the host env copy did not land in the TMPDIR the run was given',
+    ).toHaveLength(1);
     const creates = existsSync(created) ? readFileSync(created, 'utf-8').split('\n').filter(Boolean).length : 0;
     return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '', creates };
   }
@@ -868,7 +876,7 @@ describe('activate-payments.sh — write ordering and key-file hygiene', () => {
     // A cleanup naming KEY_TMP while the function assigned a local would leave
     // the plaintext secret behind after an interrupt between creating the file
     // and shredding it. The interrupt itself is run in the next case.
-    expect(source).toMatch(/KEY_TMP="\$\(mktemp \/tmp\/footbag-ssm-val\.XXXXXX\)"/);
+    expect(source).toMatch(/KEY_TMP="\$\(mktemp "\$\{TMPDIR:-\/tmp\}\/footbag-ssm-val\.XXXXXX"\)"/);
     expect(source).toMatch(/^cr_cleanup payments_cleanup$/m);
     expect(source).toMatch(/--value "file:\/\/\$KEY_TMP"/);
   });

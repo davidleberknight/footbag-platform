@@ -648,34 +648,42 @@ arming_select_credential() {
 }
 
 # Reads this switch's arming value off the host, for the already-there check
-# above. Every failure to read returns the same sentinel rather than a guess: the
-# caller treats anything but the exact state as "not agreement", so a host that
-# could not be reached can never be mistaken for a host that agrees. Quiet by
-# design, because it runs before the script has announced anything, and the
-# caller prints what it found.
+# above, into HOST_ARMED_VALUE. Every failure to read sets the same sentinel
+# rather than a guess: the caller treats anything but the exact state as "not
+# agreement", so a host that could not be reached can never be mistaken for a
+# host that agrees. Quiet by design, because it runs before the script has
+# announced anything, and the caller prints what it found.
+#
+# It sets a variable rather than printing, and is called directly, never inside
+# $( ): the copy of the host env file it fetches holds the host's secrets and is
+# registered in ARMING_TMPS for the exit sweep, and a registration made in a
+# command substitution's subshell never reaches the shell that runs the sweep.
+HOST_ARMED_VALUE=""
 read_host_armed_value() {
   local alias="footbag-$TARGET" env_local="" pass="" value=""
+  HOST_ARMED_VALUE=""
 
-  arming_select_credential || { echo "(not read: no usable credential file)"; return 0; }
+  arming_select_credential || { HOST_ARMED_VALUE="(not read: no usable credential file)"; return 0; }
   IFS= read -r pass < "$ARMING_CRED_FILE" || true
-  [[ -n "$pass" ]] || { echo "(not read: credential file has no first line)"; return 0; }
-  require_ssh_alias "$alias" >/dev/null 2>&1 || { echo "(not read: no ssh alias)"; return 0; }
+  [[ -n "$pass" ]] || { HOST_ARMED_VALUE="(not read: credential file has no first line)"; return 0; }
+  require_ssh_alias "$alias" >/dev/null 2>&1 || { HOST_ARMED_VALUE="(not read: no ssh alias)"; return 0; }
   SUDO_PASS="$pass" require_host_is "$alias" "$TARGET" >/dev/null 2>&1 \
-    || { echo "(not read: the host did not confirm it is $TARGET)"; return 0; }
+    || { HOST_ARMED_VALUE="(not read: the host did not confirm it is $TARGET)"; return 0; }
 
   env_local="$(mktemp "${TMPDIR:-/tmp}/footbag-arming-env.XXXXXX")"
   chmod 600 "$env_local"
   ARMING_TMPS+=("$env_local")
   SUDO_PASS="$pass" host_env_fetch "$alias" "$env_local" >/dev/null 2>&1 \
-    || { echo "(not read: host env fetch failed)"; return 0; }
+    || { HOST_ARMED_VALUE="(not read: host env fetch failed)"; return 0; }
 
   # `|| [[ $? -eq 1 ]]`, not `|| true`: grep exits 1 when the key is simply absent,
   # which is a real answer here, and 2 on a read error, which is not an answer at
   # all and must not read as one.
   value="$(grep -E "^${HOST_ARMED_VAR}=" "$env_local" | tail -1 | cut -d= -f2-)" \
-    || [[ $? -eq 1 ]]
-  [[ -n "$value" ]] || { echo "(not read: $HOST_ARMED_VAR absent from the host env file)"; return 0; }
-  printf '%s\n' "$value"
+    || [[ $? -eq 1 ]] \
+    || { HOST_ARMED_VALUE="(not read: the fetched host env file could not be read)"; return 0; }
+  [[ -n "$value" ]] || { HOST_ARMED_VALUE="(not read: $HOST_ARMED_VAR absent from the host env file)"; return 0; }
+  HOST_ARMED_VALUE="$value"
 }
 
 read_host_ses_values() {
@@ -922,7 +930,8 @@ fi
 if (( FROM_STEP <= 1 )) && [[ "$MODE" != "status" ]]; then
   read_ssm_armed
   sc_ssm="$SSM_ARMED"
-  sc_host="$(read_host_armed_value)"
+  read_host_armed_value
+  sc_host="$HOST_ARMED_VALUE"
   if [[ "$CURRENT_TFVARS" == "$STATE" && "$sc_ssm" == "$STATE" && "$sc_host" == "$STATE" ]]; then
     echo "Already $STATE, in all three places that have to agree:"
     echo "  tfvars ($TFVARS_PATH): $TFVAR_NAME = $CURRENT_TFVARS"

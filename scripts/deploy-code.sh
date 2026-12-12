@@ -61,6 +61,9 @@ set -euo pipefail
 
 # shellcheck source=lib/closing-report.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/closing-report.sh"
+# run_post_deploy_smoke.
+# shellcheck source=lib/post-deploy-smoke.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/post-deploy-smoke.sh"
 
 # ── Args / help ───────────────────────────────────────────────────────────────
 
@@ -883,18 +886,7 @@ elif [[ -z "$smoke_url" ]]; then
   echo "       Terraform publishes once CloudFront is enabled; apply the tree and redeploy." >&2
   exit 1
 else
-  echo "== Running smoke check against $smoke_url ..."
-  if ! BASE_URL="$smoke_url" SMOKE_ENV="$FOOTBAG_ENV" bash "$REPO_ROOT/scripts/smoke-local.sh"; then
-    cr_error "post-deploy smoke check failed against $smoke_url"
-    echo "Inspect the host logs over the pinned connection: bash scripts/host-diagnostics.sh --target $FOOTBAG_ENV web-logs 200" >&2
-    exit 1
-  fi
-  # Blocking security probes (auth gates, anti-enumeration equivalence, the
-  # dev-harness environment contract). Same fail-hard stance as the route
-  # smoke above.
-  echo "== Running security smoke probes against $smoke_url ..."
-  if ! BASE_URL="$smoke_url" SMOKE_ENV="$FOOTBAG_ENV" bash "$REPO_ROOT/scripts/smoke-security.sh"; then
-    cr_error "security smoke probes failed against $smoke_url"
+  if ! run_post_deploy_smoke "$smoke_url" "$FOOTBAG_ENV"; then
     echo "Inspect the host logs over the pinned connection: bash scripts/host-diagnostics.sh --target $FOOTBAG_ENV web-logs 200" >&2
     exit 1
   fi

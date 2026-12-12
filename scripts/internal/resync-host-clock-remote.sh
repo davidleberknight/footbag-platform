@@ -19,7 +19,10 @@
 #   - steps the clock to the measured time at once (chronyc makestep), rather
 #     than slewing it back over hours while signatures and token expiry fail;
 #   - waits up to a minute for chronyd to report the clock within half a
-#     second, and reads back that the system reports it synchronized.
+#     second, then up to two minutes for the system to report it synchronized.
+#     Setting the clock makes the kernel mark it unsynchronized, and the mark
+#     clears only at chronyd's next update of the kernel, so a single read
+#     straight after the step can say "no" of a clock that is already right.
 #
 # It changes nothing else: no configuration, no time source, no time zone.
 #
@@ -27,10 +30,15 @@
 #   APPLY     1 to resynchronize, 0 to report only
 # Optional, overridable so this body also runs standalone for its tests:
 #   WAITSYNC_TRIES  how many ten-second waits chronyc makes (default 6)
+#   SYNCED_WAIT_SECS  how long to wait for the system to report the clock
+#                     synchronized after the step (default 120)
+#   SYNCED_POLL_SECS  how often it is asked meanwhile (default 2)
 set -euo pipefail
 
 : "${APPLY:?remote half requires APPLY}"
 WAITSYNC_TRIES="${WAITSYNC_TRIES:-6}"
+SYNCED_WAIT_SECS="${SYNCED_WAIT_SECS:-120}"
+SYNCED_POLL_SECS="${SYNCED_POLL_SECS:-2}"
 [[ "$APPLY" == 0 || "$APPLY" == 1 ]] || { crr_error "APPLY must be 0 or 1, not '${APPLY}'"; crr_finish; }
 
 # show <label> -- <command...>: one read. A failure is already recorded by
@@ -86,8 +94,18 @@ act "wait for sync" -- chronyc waitsync "$WAITSYNC_TRIES" 0.5 0 10
 
 echo "== clock after"
 show "chronyc tracking" -- chronyc tracking
+# The kernel marks a clock it was told to set as unsynchronized until chronyd
+# next updates it, every poll of the selected source, so the system's report is
+# read until it says yes, within a bound several of those updates long.
+waited_from=$SECONDS
 state="$(synced)"
-if [[ "$state" != yes ]]; then
-  crr_error "after the resync the system still does not report the clock synchronized (NTPSynchronized=${state})"
+while [[ "$state" != yes ]] && (( SECONDS - waited_from < SYNCED_WAIT_SECS )); do
+  sleep "$SYNCED_POLL_SECS"
+  state="$(synced)"
+done
+if [[ "$state" == yes ]]; then
+  echo "the system reports the clock synchronized, $(( SECONDS - waited_from ))s after the step"
+else
+  crr_error "after the resync the system still does not report the clock synchronized (NTPSynchronized=${state}), after waiting $(( SECONDS - waited_from ))s"
 fi
 crr_finish

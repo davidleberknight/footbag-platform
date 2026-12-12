@@ -910,9 +910,10 @@ describe('stopping', () => {
   });
 
   // Defect caught: the staging restore's account-wide alarms judged by a person
-  // searching a mailbox, or judged against runs other than this pass's since
-  // the restore began (a run before it, a question that ran nothing), or over a
-  // window whose start nothing recorded, so any verdict is a guess.
+  // searching a mailbox; judged against a run before the restore began or a
+  // question that ran nothing; production's runs in the same stretch left out,
+  // so an alarm a production drill tripped stops the staging sitting; or judged
+  // over a window whose start nothing recorded, so any verdict is a guess.
   it('reads the staging restore\'s unexplained alarms from AWS against the runs since the restore began, and not without a window', () => {
     const head = ['', '## 9. Production-readiness sitting', '', 'One row per step.', '',
       '| Started (UTC) | Finished (UTC) | Target | Step | Command | Result | Notes |', '|---|---|---|---|---|---|---|'];
@@ -921,6 +922,14 @@ describe('stopping', () => {
       '| 2026-11-26T01:10:28Z | 2026-11-26T01:30:39Z | staging | s11c | scripts/restore-host.sh --target staging | ok |  |',
       '| 2026-11-26T01:31:00Z | 2026-11-26T01:40:00Z | staging | s11d | deploy_to_aws.sh --target staging | ok |  |',
       '| 2026-11-26T01:41:00Z | 2026-11-26T01:41:00Z | staging | s11e | - | ok | answered yes |',
+      // The three alarms are account-wide: a production run in the stretch
+      // can trip them too, wherever its pass is logged; its reads cannot.
+      '| 2026-11-26T02:00:00Z | 2026-11-26T02:10:00Z | production | p02b | scripts/bootstrap-host.sh --target production | ok |  |',
+      '| 2026-11-26T02:11:00Z | 2026-11-26T02:12:00Z | production | p90q | scripts/verify-alarm-mail.sh --target production | ok |  |',
+      '',
+      '## 10. Production-readiness sitting, pass 2', '', 'One row per step.', '',
+      '| Started (UTC) | Finished (UTC) | Target | Step | Command | Result | Notes |', '|---|---|---|---|---|---|---|',
+      '| 2026-11-26T03:00:00Z | 2026-11-26T03:05:00Z | production | p2-1 | scripts/production-cutover.sh --target production | ok |  |',
       '',
     ].join('\n'));
     // The stand-in keeps a copy of the windows file the step was handed,
@@ -937,6 +946,8 @@ describe('stopping', () => {
     expect(readFileSync(kept, 'utf-8')).toBe([
       '2026-11-26T01:10:28Z 2026-11-26T01:30:39Z s11c',
       '2026-11-26T01:31:00Z 2026-11-26T01:40:00Z s11d',
+      '2026-11-26T02:00:00Z 2026-11-26T02:10:00Z p02b',
+      '2026-11-26T03:00:00Z 2026-11-26T03:05:00Z p2-1',
       '',
     ].join('\n'));
 
@@ -2094,12 +2105,13 @@ describe('the production steps around email, the zero-logins gate and the archiv
     expect(named('p94g', '--alarm-prefix')).toContain('footbag-production-container-');
   });
 
-  // Defect caught: the unexplained-alarm read judging against runs other than
-  // this pass's since the drill began, or the drill's own run missing from the
-  // windows, so its own alarms read as unexplained; or a read's run widening
-  // the windows, so an alarm nothing in the drill caused is excused by a check
-  // that changed nothing.
-  it('hands the unexplained-alarm read the runs since the restore began that change something, the restore included', () => {
+  // Defect caught: the unexplained-alarm read judging against runs from before
+  // the drill began, or the drill's own run missing from the windows, so its
+  // own alarms read as unexplained; a staging run in the same stretch left out,
+  // so an account-wide alarm it tripped reads as unexplained on production; or
+  // a read's run widening the windows, so an alarm nothing in the drill caused
+  // is excused by a check that changed nothing.
+  it('hands the unexplained-alarm read the runs since the restore began that change something, the restore and the other environment\'s included', () => {
     writeFileSync(logReal, LOG_HEAD + [
       '', '## 9. Production-readiness sitting', '', 'One row per step.', '',
       '| Started (UTC) | Finished (UTC) | Target | Step | Command | Result | Notes |', '|---|---|---|---|---|---|---|',
@@ -2124,6 +2136,7 @@ describe('the production steps around email, the zero-logins gate and the archiv
     expect(call).toMatch(/^scripts\/verify-alarm-mail\.sh --target production --since 2026-11-10T10:00:00Z --windows-file \S+ --unexplained footbag-production-iam-write footbag-production-alerting-disabled footbag-production-break-glass-host-access$/);
     expect(readFileSync(kept, 'utf-8')).toBe([
       '2026-11-10T10:00:00Z 2026-11-10T10:20:00Z p90f',
+      '2026-11-10T10:21:00Z 2026-11-10T10:22:00Z s01c',
       '2026-11-10T10:31:00Z 2026-11-10T10:40:00Z p90l',
       '',
     ].join('\n'));

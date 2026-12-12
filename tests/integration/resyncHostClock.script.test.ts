@@ -44,14 +44,18 @@ function exe(path: string, body: string[]): void {
  * what the next read sees: `synced` holds what timedatectl reports, `chronyd`
  * what systemctl reports. CHRONYD_START_FAILS and MAKESTEP_FAILS refuse those
  * changes; WAITSYNC_FAILS times the wait out; STAYS_UNSYNCED leaves the clock
- * unsynchronized whatever chronyc does.
+ * unsynchronized whatever chronyc does. SYNC_LAGS=<n> is the kernel after a
+ * step: the clock holds, but the system reports it unsynchronized for the next
+ * n reads, until chronyd's next update of the kernel.
  */
 function stubTools(): void {
   const log = JSON.stringify(callLog);
   const synced = JSON.stringify(join(stateDir, 'synced'));
+  const lag = JSON.stringify(join(stateDir, 'lag'));
   const chronyd = JSON.stringify(join(stateDir, 'chronyd'));
   exe(join(bin, 'timedatectl'), [
     `echo "timedatectl $*" >> ${log}`,
+    `if [[ -f ${lag} ]]; then n="$(cat ${lag})"; if (( n > 0 )); then echo $(( n - 1 )) > ${lag}; echo no > ${synced}; else echo yes > ${synced}; fi; fi`,
     `if [[ "$1" == show ]]; then cat ${synced}; else echo "System clock synchronized: $(cat ${synced})"; fi`,
   ]);
   exe(join(bin, 'systemctl'), [
@@ -64,7 +68,8 @@ function stubTools(): void {
     `case "$1" in`,
     `  makestep) [[ -n "\${MAKESTEP_FAILS:-}" ]] && { echo "506 Cannot talk to daemon" >&2; exit 1; }; echo 200 OK ;;`,
     `  waitsync) [[ -n "\${WAITSYNC_FAILS:-}" ]] && { echo "try: $2, refid: 00000000, correction: 4.2, skew: 0.0"; exit 1; }`,
-    `            [[ -z "\${STAYS_UNSYNCED:-}" ]] && echo yes > ${synced}; echo "try: 1, refid: 9C6F5832, correction: 0.000012, skew: 0.043" ;;`,
+    `            if [[ -n "\${SYNC_LAGS:-}" ]]; then echo "$SYNC_LAGS" > ${lag}; elif [[ -z "\${STAYS_UNSYNCED:-}" ]]; then echo yes > ${synced}; fi`,
+    `            echo "try: 1, refid: 9C6F5832, correction: 0.000012, skew: 0.043" ;;`,
     `  *) echo "Leap status     : Normal" ;;`,
     `esac`,
   ]);
@@ -127,6 +132,18 @@ describe('the root-side body', () => {
     expect(res.out).not.toContain(MARK);
   });
 
+  it('with APPLY waits for the system to report the clock synchronized again after the step', () => {
+    // Defect caught: a resync that worked reported as failed, because the one
+    // read came straight after the step, while the kernel still marked the
+    // clock unsynchronized and before chronyd's next update set it right, which
+    // stops a readiness sitting and sends an operator chasing a healthy clock.
+    const res = runRemote({ APPLY: '1', SYNC_LAGS: '2', SYNCED_POLL_SECS: '0' });
+    expect(res.status, res.out).toBe(0);
+    expect(res.out).not.toContain(MARK);
+    const reads = calls().filter((c) => c === 'timedatectl show -p NTPSynchronized --value');
+    expect(reads, 'the system was asked until it said yes').toHaveLength(3);
+  });
+
   it('with APPLY starts a stopped chronyd before stepping the clock', () => {
     // Defect caught: a step asked of a daemon that is not running, failing
     // with no word that the daemon was the cause.
@@ -140,7 +157,8 @@ describe('the root-side body', () => {
     ['chronyd will not start', { CHRONYD_START_FAILS: '1' }, 'inactive', /start chronyd: exit 1: Job for chronyd.service failed/, ['systemctl restart chronyd']],
     ['the step is refused', { MAKESTEP_FAILS: '1' }, 'active', /step the clock: exit 1: 506 Cannot talk to daemon/, ['chronyc makestep']],
     ['the clock never holds', { WAITSYNC_FAILS: '1' }, 'active', /wait for sync: exit 1: try: 6/, ['chronyc makestep', 'chronyc waitsync 6 0.5 0 10']],
-    ['the system still reports it unsynchronized', { STAYS_UNSYNCED: '1' }, 'active', /still does not report the clock synchronized \(NTPSynchronized=no\)/, ['chronyc makestep', 'chronyc waitsync 6 0.5 0 10']],
+    // The wait for the system's report is shortened: this case's verdict is that wait running out.
+    ['the system still reports it unsynchronized', { STAYS_UNSYNCED: '1', SYNCED_WAIT_SECS: '0' }, 'active', /still does not report the clock synchronized \(NTPSynchronized=no\)/, ['chronyc makestep', 'chronyc waitsync 6 0.5 0 10']],
   ])('with APPLY reports an error and stops when %s', (_label, env, daemon, said, ran) => {
     // Defect caught: a resync that did not take reported as done, so the
     // signatures and links go on failing while the operator believes the

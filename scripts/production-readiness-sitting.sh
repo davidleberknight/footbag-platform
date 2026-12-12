@@ -1854,23 +1854,30 @@ record_proves() {
   RECORD_SAID="pass ${pass}'s ${first} to ${id} all passed, starting ${first_at}, after ${ref} finished at ${when}"
 }
 
-# runs_lines <UTC time>: every step of this pass that changed something (a
-# once or idem step) and ran a command for this target since that time, one
-# per line as "<start> <finish> <id>", the form scripts/verify-alarm-mail.sh
-# reads its windows in. These are the runs an alarm in that window can have
-# come from. A read changes nothing, so it explains no alarm: counting its run
-# would widen the windows enough to excuse an alarm nothing in the pass caused.
-# A question's own rows, which ran nothing, are left out too.
+# runs_lines <UTC time>: every sitting step that changed something (a once or
+# idem step) and ran a command since that time, one per line as "<start>
+# <finish> <id>", the form scripts/verify-alarm-mail.sh reads its windows in.
+# These are the runs an alarm in that window can have come from. The alarms
+# judged this way are account-wide, so a run of either environment, logged in
+# any pass, can trip them, and every pass's steps are counted; step ids are
+# unique across the passes. A read changes nothing, so it explains no alarm:
+# counting its run would widen the windows enough to excuse an alarm nothing
+# caused. A question's own rows, which ran nothing, are left out too.
 runs_lines() {
-  local rec kind acts=" "
-  for rec in "${STEPS[@]}"; do
+  local rec kind acts=" " pass sections=""
+  for rec in "${STAGING_STEPS[@]}" "${PRODUCTION_STEPS[@]}" "${PRODUCTION_PASS2_STEPS[@]}" \
+             "${PRODUCTION_PASS3_STEPS[@]}" "${PRODUCTION_PASS4_STEPS[@]}" \
+             "${PRODUCTION_PASS5_STEPS[@]}" "${PRODUCTION_PASS6_STEPS[@]}"; do
     kind="${rec#*|}"; kind="${kind%%|*}"
     [[ "$kind" == once* || "$kind" == idem* ]] && acts+="${rec%%|*} "
   done
-  awk -v sec="$SECTION" '$0 == sec { on = 1; next } /^## / { on = 0 } on' "$LOG" \
+  for pass in 1 2 3 4 5 6; do sections+="$(section_of "$pass")"$'\x02'; done
+  awk -v secs="$sections" 'BEGIN { n = split(secs, s, "\x02"); for (i = 1; i <= n; i++) if (s[i] != "") want[s[i]] = 1 }
+        /^## / { on = ($0 in want); next } on' "$LOG" \
     | sed 's/\\|/\x01/g' \
-    | awk -F'|' -v t="$TARGET" -v from="$1" -v acts="$acts" '{ for (i = 1; i <= NF; i++) gsub(/^ +| +$/, "", $i) }
-        $4 == t && $2 >= from && $6 != "-" && $6 != "" && index(acts, " " $5 " ") { print $2, $3, $5 }'
+    | awk -F'|' -v from="$1" -v acts="$acts" '{ for (i = 1; i <= NF; i++) gsub(/^ +| +$/, "", $i) }
+        $2 >= from && $6 != "-" && $6 != "" && index(acts, " " $5 " ") { print $2, $3, $5 }' \
+    | sort
 }
 
 # resolve_ask <text>: sets ASK_TEXT to a question with its window filled in

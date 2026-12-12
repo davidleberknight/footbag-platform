@@ -49,7 +49,12 @@ beforeEach(() => {
     `    [[ "$(arg --instance-name "$@")" == ${JSON.stringify(INSTANCE)} ]] || { echo "wrong instance" >&2; exit 254; }`,
     '    echo "{}" ;;',
     '  "lightsail get-instance-snapshot")',
+    `    if [[ -n "\${SNAP_MISSING:-}" || -e ${JSON.stringify(join(work, 'deleted'))} ]]; then echo "An error occurred (NotFoundException) when calling the GetInstanceSnapshot operation: The InstanceSnapshot does not exist." >&2; exit 254; fi`,
     `    printf "%s\\t%s\\n" "\${SNAP_STATE:-available}" ${JSON.stringify(isoFromNow(-60_000))} ;;`,
+    '  "lightsail delete-instance-snapshot")',
+    '    [[ -n "${DELETE_FAIL:-}" ]] && { echo "An error occurred (AccessDeniedException) when calling the DeleteInstanceSnapshot operation: stand-in" >&2; exit 254; }',
+    `    [[ -n "\${DELETE_IGNORED:-}" ]] || : > ${JSON.stringify(join(work, 'deleted'))}`,
+    '    echo "{}" ;;',
     '  "logs describe-log-groups")',
     '    [[ "$(arg --log-group-name-prefix "$@")" == "/footbag/production/" ]] || { echo None; exit 0; }',
     '    printf "%b\\n" "${LOG_GROUPS-/footbag/production/nginx\\t/footbag/production/web}" ;;',
@@ -205,5 +210,68 @@ describe('refusals, each before anything is started', () => {
   it('says on stderr that a stand-in is in use', () => {
     const res = run(['--target', 'production', '--out', join(work, 'incident')]);
     expect(res.out).toMatch(/SYNTHETIC: PRESERVE_HOST_EVIDENCE_AWS_BIN=/);
+  });
+});
+
+describe('deleting an evidence snapshot a drill left', () => {
+  const STAGING_SNAP = 'footbag-staging-evidence-20261212T084355Z';
+  const PROD_SNAP = 'footbag-production-evidence-20261212T084355Z';
+  const deletes = () => calls().filter((l) => l.includes('delete-instance-snapshot'));
+
+  it('deletes the named staging evidence snapshot and reads back that it is gone', () => {
+    // Defect caught: a drill's duplicate snapshot billed forever because the
+    // delete never ran, or reported deleted while Lightsail still holds it.
+    const res = run(['--target', 'staging', '--delete-snapshot', STAGING_SNAP, '--yes']);
+    expect(res.status, res.out).toBe(0);
+    expect(deletes()).toEqual([expect.stringContaining(`--instance-snapshot-name ${STAGING_SNAP}`)]);
+    expect(res.out).toContain(`snapshot ${STAGING_SNAP} is deleted`);
+  });
+
+  it('reports an error when the snapshot still reads back after the delete', () => {
+    // Defect caught: a delete Lightsail accepted but did not carry out
+    // reported done, so nobody looks again at a snapshot that is still billed.
+    const res = run(['--target', 'staging', '--delete-snapshot', STAGING_SNAP, '--yes'],
+      { DELETE_IGNORED: '1', PRESERVE_HOST_EVIDENCE_DELETE_WAIT_SECS: '0' });
+    expect(res.status).toBe(1);
+    expect(res.out).toContain(`${STAGING_SNAP} still reads back`);
+  });
+
+  it('reports the refusal Lightsail gives the delete', () => {
+    // Defect caught: a refused delete reported as done.
+    const res = run(['--target', 'staging', '--delete-snapshot', STAGING_SNAP, '--yes'], { DELETE_FAIL: '1' });
+    expect(res.status).toBe(1);
+    expect(res.out).toMatch(/AccessDeniedException/);
+  });
+
+  it.each([
+    ['another target\'s snapshot', ['--target', 'staging', '--delete-snapshot', PROD_SNAP, '--yes'], /not an evidence snapshot of staging/],
+    ['a snapshot that is not an evidence snapshot', ['--target', 'staging', '--delete-snapshot', 'footbag-staging-pre-replace-20261212T084355Z', '--yes'], /not an evidence snapshot of staging/],
+    ['--yes for production', ['--target', 'production', '--delete-snapshot', PROD_SNAP, '--yes'], /--yes is refused for production/],
+    ['--out beside a delete', ['--target', 'staging', '--delete-snapshot', STAGING_SNAP, '--out', '/nonexistent/x'], /--delete-snapshot takes no --out or --hours/],
+    ['--yes without a delete', ['--target', 'staging', '--out', '/nonexistent/x', '--yes'], /--yes is read only with --delete-snapshot/],
+  ])('refuses %s, touching nothing', (_label, args, said) => {
+    // Defect caught: a production incident's evidence, or a snapshot that is
+    // not evidence at all, deleted by a run that should never have reached it.
+    const res = run(args as string[]);
+    expect(res.status).toBe(2);
+    expect(res.out).toMatch(said);
+    expect(calls()).toEqual([]);
+  });
+
+  it('refuses a snapshot that does not exist, deleting nothing', () => {
+    // Defect caught: a mistyped name reported as deleted.
+    const res = run(['--target', 'staging', '--delete-snapshot', STAGING_SNAP, '--yes'], { SNAP_MISSING: '1' });
+    expect(res.status).toBe(1);
+    expect(res.out).toMatch(/does not exist/);
+    expect(deletes()).toEqual([]);
+  });
+
+  it('asks for APPLY at a terminal on production and deletes nothing without one', () => {
+    // Defect caught: a production evidence snapshot deleted by an unattended
+    // run, with no person confirming it.
+    const res = run(['--target', 'production', '--delete-snapshot', PROD_SNAP]);
+    expect(res.status).toBe(1);
+    expect(res.out).toMatch(/no terminal to confirm on/);
+    expect(deletes()).toEqual([]);
   });
 });

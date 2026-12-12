@@ -389,7 +389,7 @@ put_ssm_secret() {
   # interrupt there leaves the plaintext secret in /tmp unless the cleanup names
   # this very variable and it has been assigned. The cleanup that covers it,
   # payments_cleanup, is registered immediately below this definition.
-  KEY_TMP="$(mktemp /tmp/footbag-ssm-val.XXXXXX)"
+  KEY_TMP="$(mktemp "${TMPDIR:-/tmp}/footbag-ssm-val.XXXXXX")"
   printf '%s' "$param_value" > "$KEY_TMP"
   if ! aws ssm put-parameter \
     --name "$param_name" \
@@ -839,7 +839,7 @@ else
   # first prompt.
   OLD_LOCAL_OWNED=1
   umask 077
-  OLD_LOCAL="$(mktemp /tmp/footbag-env-old.XXXXXX)"
+  OLD_LOCAL="$(mktemp "${TMPDIR:-/tmp}/footbag-env-old.XXXXXX")"
   echo ""
   echo "Reading $HOST_ENV_PATH from $SSH_ALIAS."
   host_env_fetch "$SSH_ALIAS" "$OLD_LOCAL" "" "$HOST_ENV_PATH" || exit 1
@@ -1095,7 +1095,7 @@ if [[ -z "$ENV_FILE_OVERRIDE" ]]; then
 fi
 
 umask 077
-NEW_LOCAL="$(mktemp /tmp/footbag-env-new.XXXXXX)"
+NEW_LOCAL="$(mktemp "${TMPDIR:-/tmp}/footbag-env-new.XXXXXX")"
 # Replace-or-append, collapsing duplicate assignments so last-wins parsing
 # cannot diverge from what the diff shows. Secrets travel via the environment,
 # not argv, so they never appear in the process table.

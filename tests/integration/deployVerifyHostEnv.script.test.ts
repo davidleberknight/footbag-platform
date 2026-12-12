@@ -110,8 +110,10 @@ describe.each(LEAVES)('%s verifies the host env file before reporting done', (le
   // answered, or skip verification on the path that smoke-checks.
   it('runs after the last smoke check, with no exit 0 between it and completion', () => {
     const { lines, start, end } = sectionOf(leaf);
-    const lastSmoke = lines.map((l, i) => (l.includes('scripts/smoke-security.sh') ? i : -1)).filter((i) => i >= 0).pop();
-    expect(lastSmoke, `${leaf} runs the security smoke`).toBeDefined();
+    // Both smoke checks run inside the one shared call; the order within it is
+    // the post-deploy smoke library's own contract and tested there.
+    const lastSmoke = lines.map((l, i) => (l.includes('run_post_deploy_smoke "') ? i : -1)).filter((i) => i >= 0).pop();
+    expect(lastSmoke, `${leaf} runs the post-deploy smoke`).toBeDefined();
     expect(start).toBeGreaterThan(lastSmoke!);
     const earlyExit = lines.slice(lastSmoke!, start).filter((l) => /^\s*exit 0\b/.test(l));
     expect(earlyExit).toEqual([]);

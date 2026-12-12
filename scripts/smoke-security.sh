@@ -126,8 +126,16 @@ FAIL=0
 pass() { echo "  ✓  $1"; PASS=$((PASS + 1)); }
 fail() { echo "  ✗  $1"; FAIL=$((FAIL + 1)); }
 
+# A probe that gets no HTTP answer at all (curl timed out, or the connection was
+# refused or reset) fails by name like any other, and the run goes on to the
+# next probe. Each capture below appends this marker and curl's exit status
+# instead of failing: under set -e a failed capture would end the whole run at
+# that line, naming no probe and running none of the rest.
+NO_ANSWER="no answer from the site, curl exit"
+
 status_of() {
-  "$CURL_BIN" -s -o /dev/null -w "%{http_code}" --max-time 10 "${BASE_URL}$1"
+  "$CURL_BIN" -s -o /dev/null -w "%{http_code}" --max-time 10 "${BASE_URL}$1" \
+    || printf ' (%s %s)' "$NO_ANSWER" "$?"
 }
 
 # Assert an unauthenticated GET is turned away to the login page (302 with a
@@ -136,7 +144,8 @@ check_login_redirect() {
   local label="$1"
   local path="$2"
   local out status location
-  out=$("$CURL_BIN" -s -o /dev/null -w "%{http_code} %{redirect_url}" --max-time 10 "${BASE_URL}${path}")
+  out=$("$CURL_BIN" -s -o /dev/null -w "%{http_code} %{redirect_url}" --max-time 10 "${BASE_URL}${path}" \
+    || printf '(%s %s)' "$NO_ANSWER" "$?")
   status="${out%% *}"
   location="${out#* }"
   if [[ "$status" == "302" && "$location" == *"/login"* ]]; then
@@ -202,7 +211,8 @@ else
       --data-urlencode "email=$1" \
       --data-urlencode "cf-turnstile-response=smoke-security-probe" \
       -w '\n%{http_code}' \
-      "${BASE_URL}/password/forgot"
+      "${BASE_URL}/password/forgot" \
+      || printf ' (%s %s)' "$NO_ANSWER" "$?"
   }
   UNREGISTERED_PROBE_EMAIL="smoke-probe-unregistered@example.com"
   registered_raw=$(post_forgot "$REGISTERED_PROBE_EMAIL")
@@ -213,7 +223,11 @@ else
     | normalize_body "$REGISTERED_PROBE_EMAIL")
   unregistered_body=$(printf '%s' "${unregistered_raw%$'\n'*}" \
     | normalize_body "$UNREGISTERED_PROBE_EMAIL")
-  if [[ "$registered_status" != "$unregistered_status" ]]; then
+  if [[ "$registered_status" == *"$NO_ANSWER"* || "$unregistered_status" == *"$NO_ANSWER"* ]]; then
+    # Not a difference by account existence: one of the two posts got no answer,
+    # so there is nothing to compare.
+    fail "password-forgot equivalence — registered ${registered_status}, unregistered ${unregistered_status}  [/password/forgot]"
+  elif [[ "$registered_status" != "$unregistered_status" ]]; then
     fail "password-forgot equivalence — status differs by account existence (${registered_status} vs ${unregistered_status})"
   elif [[ "$registered_body" != "$unregistered_body" ]]; then
     fail "password-forgot equivalence — response body differs by account existence (status ${registered_status})"
@@ -240,8 +254,13 @@ fi
 # ── Security headers ──────────────────────────────────────────────────────────
 # Read from a public page as a visitor receives it, so a proxy or edge that drops
 # or rewrites a header fails here even when the application set it.
-headers=$("$CURL_BIN" -s -D - -o /dev/null --max-time 10 "${BASE_URL}/login" | tr -d '\r' | tr 'A-Z' 'a-z')
-header_value() { printf '%s\n' "$headers" | sed -n "s/^$1: //p" | head -n 1; }
+headers=$( { "$CURL_BIN" -s -D - -o /dev/null --max-time 10 "${BASE_URL}/login" \
+  || printf '\n(%s %s)\n' "$NO_ANSWER" "$?"; } | tr -d '\r')
+header_value() { printf '%s\n' "$headers" | tr 'A-Z' 'a-z' | sed -n "s/^$1: //p" | head -n 1; }
+if [[ "$headers" == *"$NO_ANSWER"* ]]; then
+  # One failure, named once, rather than every header reported absent.
+  fail "security headers — $(printf '%s\n' "$headers" | grep -F "$NO_ANSWER")  [/login]"
+else
 csp=$(header_value content-security-policy)
 if [[ -z "$csp" ]]; then
   fail "content security policy — header absent on /login"
@@ -295,15 +314,21 @@ if [[ "$BASE_URL" == https://* ]]; then
     pass "Strict-Transport-Security max-age ${hsts_max_age}, includeSubDomains, no preload"
   fi
 fi
+fi
 
 # ── Session cookie flags ──────────────────────────────────────────────────────
 if [[ "$SMOKE_ENV" == "production" ]]; then
   echo "  -  session-cookie flags not probed on production (no persona switch; the operator's post-deploy sign-in covers it)"
 else
   # A cookie carrying a value, not one clearing a session (empty value).
-  cookie=$("$CURL_BIN" -s -D - -o /dev/null --max-time 10 "${BASE_URL}/dev/switch?as=${REGISTERED_PROBE_EMAIL%@*}" \
-    | tr -d '\r' | grep -i '^set-cookie: __Host-footbag_session=[^;]' | head -n 1 || true)
-  if [[ -z "$cookie" ]]; then
+  switch_headers=$("$CURL_BIN" -s -D - -o /dev/null --max-time 10 "${BASE_URL}/dev/switch?as=${REGISTERED_PROBE_EMAIL%@*}" \
+    || printf '\n(%s %s)\n' "$NO_ANSWER" "$?")
+  # grep finding no cookie line is an answer (exit 1); anything else is not.
+  cookie=$(printf '%s\n' "$switch_headers" | tr -d '\r' \
+    | grep -i '^set-cookie: __Host-footbag_session=[^;]' | head -n 1) || [[ $? == 1 ]]
+  if [[ "$switch_headers" == *"$NO_ANSWER"* ]]; then
+    fail "session cookie — $(printf '%s\n' "$switch_headers" | grep -F "$NO_ANSWER")  [/dev/switch]"
+  elif [[ -z "$cookie" ]]; then
     fail "session cookie — the persona switch issued no __Host-footbag_session cookie with a value"
   else
     lower=$(printf '%s' "$cookie" | tr 'A-Z' 'a-z')

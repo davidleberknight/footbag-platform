@@ -37,21 +37,39 @@
 #   - A snapshot Lightsail will not start, or one that does not complete.
 #   - A log group it cannot read: an unread group is not an empty one.
 #
+# DELETING A DRILL'S SNAPSHOT (--delete-snapshot).
+#
+# A drill of this script leaves an evidence snapshot that preserves nothing
+# anyone needs, and nothing else ever deletes one: snapshot retention leaves
+# evidence alone, as it must after a real incident. --delete-snapshot deletes
+# one named evidence snapshot of the target, after a typed APPLY, and reads
+# back that Lightsail no longer holds it. It refuses a name that is not
+# footbag-<target>-evidence-<UTC time>, so it can reach no other snapshot, and a
+# snapshot that does not exist. --yes confirms in advance on staging only: a
+# production evidence snapshot is deleted only by a person at the terminal. The
+# export folder the run wrote is the operator's and is never touched.
+#
 # Usage:
 #
 #   bash scripts/preserve-host-evidence.sh --target production --out /path/to/incident-dir
 #   bash scripts/preserve-host-evidence.sh --target production --out /path/to/dir --hours 168
+#   bash scripts/preserve-host-evidence.sh --target staging \
+#     --delete-snapshot footbag-staging-evidence-20261212T084355Z
 #
 # Flags:
 #   --target <staging|production>  required; never defaulted.
-#   --out <absolute dir>           required; must not exist yet. The directories
-#                                 above it are made when missing.
+#   --out <absolute dir>           required to preserve; must not exist yet. The
+#                                 directories above it are made when missing.
 #   --hours <n>                    how far back the logs are exported (72).
+#   --delete-snapshot <name>       delete this evidence snapshot instead.
+#   --yes                          with --delete-snapshot on staging, confirm
+#                                 without asking.
 #
 # Test seams (CI only; operators never set these), each announced on stderr:
 # PRESERVE_HOST_EVIDENCE_AWS_BIN and PRESERVE_HOST_EVIDENCE_TERRAFORM_BIN replace
 # the two tools; PRESERVE_HOST_EVIDENCE_POLL_SECS sets the wait between snapshot
-# reads (30).
+# reads (30); PRESERVE_HOST_EVIDENCE_DELETE_WAIT_SECS how long a deleted
+# snapshot may go on reading back (300).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -72,6 +90,8 @@ source "${SCRIPT_DIR}/lib/host-snapshot.sh"
 TARGET=""
 OUT=""
 HOURS=72
+HOURS_GIVEN=0
+DELETE_SNAP=""
 
 usage() {
   sed -n '2,/^set -eu/{/^set -eu/d;p;}' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
@@ -80,22 +100,83 @@ usage() {
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --target|--out|--hours)
+    --target|--out|--hours|--delete-snapshot)
       [[ $# -ge 2 ]] || { cr_error "$1 requires a value"; exit 2; }
       case "$1" in
         --target) TARGET="$2" ;;
         --out) OUT="$2" ;;
-        --hours) HOURS="$2" ;;
+        --hours) HOURS="$2"; HOURS_GIVEN=1 ;;
+        --delete-snapshot) DELETE_SNAP="$2" ;;
       esac
       shift 2 ;;
+    --yes) ASSUME_YES="yes"; shift ;;
     -h|--help) usage 0 ;;
     *) cr_error "unknown argument '$1' (try --help)"; exit 2 ;;
   esac
 done
 
 require_target "$TARGET" staging production || exit 2
-[[ "$HOURS" =~ ^[1-9][0-9]*$ ]] || { cr_error "--hours must be a whole number above 0, not '${HOURS}'"; exit 2; }
+
+AWS_BIN="${PRESERVE_HOST_EVIDENCE_AWS_BIN:-aws}"
+for seam in PRESERVE_HOST_EVIDENCE_AWS_BIN PRESERVE_HOST_EVIDENCE_TERRAFORM_BIN PRESERVE_HOST_EVIDENCE_POLL_SECS PRESERVE_HOST_EVIDENCE_DELETE_WAIT_SECS; do
+  [[ -n "${!seam:-}" ]] && echo "SYNTHETIC: ${seam}='${!seam}' -- this run proves nothing about the estate." >&2
+done
+
+if [[ -n "$DELETE_SNAP" ]]; then
+  if [[ -n "$OUT" ]] || (( HOURS_GIVEN )); then
+    cr_error "--delete-snapshot takes no --out or --hours: it deletes a snapshot and preserves nothing"; exit 2
+  fi
+  if [[ ! "$DELETE_SNAP" =~ ^footbag-${TARGET}-evidence-[0-9]{8}T[0-9]{6}Z$ ]]; then
+    cr_error "'${DELETE_SNAP}' is not an evidence snapshot of ${TARGET} (footbag-${TARGET}-evidence-<UTC time>); nothing was deleted"; exit 2
+  fi
+  if [[ "$ASSUME_YES" == "yes" && "$TARGET" == production ]]; then
+    cr_error "--yes is refused for production: a production evidence snapshot is deleted only by a person at the terminal"; exit 2
+  fi
+  DELETE_WAIT_SECS="${PRESERVE_HOST_EVIDENCE_DELETE_WAIT_SECS:-300}"
+  [[ "$DELETE_WAIT_SECS" =~ ^[0-9]+$ ]] || cr_die "the delete wait must be a whole number of seconds, not '${DELETE_WAIT_SECS}'"
+  aws_profile_ensure || cr_die "no AWS identity is available to read and delete the snapshot"
+
+  # A read that fails for any reason but NotFound is an error, never "absent".
+  if ! row="$("$AWS_BIN" lightsail get-instance-snapshot --region us-east-1 \
+      --instance-snapshot-name "$DELETE_SNAP" --query 'instanceSnapshot.[state,createdAt]' \
+      --output text </dev/null 2>&1)"; then
+    if [[ "$row" == *NotFoundException* ]]; then
+      cr_die "snapshot ${DELETE_SNAP} does not exist; nothing was deleted"
+    fi
+    cr_die "could not read snapshot ${DELETE_SNAP}: ${row##*$'\n'}"
+  fi
+  read -r snap_state snap_created <<<"$row"
+  echo "Snapshot ${DELETE_SNAP}: ${snap_state}, taken ${snap_created}."
+  echo "Deleting it removes this copy of the ${TARGET} host's disk for good."
+  if ! confirm_from_tty "Type 'APPLY' to delete ${DELETE_SNAP}: " "APPLY"; then
+    cr_die "not confirmed; nothing was deleted"
+  fi
+  if ! said="$("$AWS_BIN" lightsail delete-instance-snapshot --region us-east-1 \
+      --instance-snapshot-name "$DELETE_SNAP" </dev/null 2>&1)"; then
+    cr_die "Lightsail refused to delete ${DELETE_SNAP}: ${said##*$'\n'}"
+  fi
+  # Lightsail removes a snapshot shortly after accepting the delete; it is
+  # gone only once a read says it does not exist.
+  waited_from=$SECONDS
+  while :; do
+    if ! row="$("$AWS_BIN" lightsail get-instance-snapshot --region us-east-1 \
+        --instance-snapshot-name "$DELETE_SNAP" --query 'instanceSnapshot.state' \
+        --output text </dev/null 2>&1)"; then
+      if [[ "$row" == *NotFoundException* ]]; then
+        cr_proved "snapshot ${DELETE_SNAP} is deleted: Lightsail no longer holds it"
+        cr_finish
+      fi
+      cr_die "could not read ${DELETE_SNAP} back after the delete: ${row##*$'\n'}"
+    fi
+    (( SECONDS - waited_from < DELETE_WAIT_SECS )) || break
+    sleep "${PRESERVE_HOST_EVIDENCE_POLL_SECS:-10}"
+  done
+  cr_die "${DELETE_SNAP} still reads back (${row}) $(( SECONDS - waited_from ))s after Lightsail accepted the delete"
+fi
+
 [[ -n "$OUT" ]] || { cr_error "--out is required: the directory the export is written to"; exit 2; }
+[[ "$ASSUME_YES" != "yes" ]] || { cr_error "--yes is read only with --delete-snapshot"; exit 2; }
+[[ "$HOURS" =~ ^[1-9][0-9]*$ ]] || { cr_error "--hours must be a whole number above 0, not '${HOURS}'"; exit 2; }
 [[ "$OUT" == /* ]] || { cr_error "--out must be an absolute path, not '${OUT}'"; exit 2; }
 [[ ! -e "$OUT" ]] || { cr_error "--out ${OUT} already exists; name a new directory"; exit 2; }
 out_parent="$(realpath -m -- "$(dirname "$OUT")")" \
@@ -106,12 +187,8 @@ if [[ "${out_parent}/" == "${repo_real}/"* ]]; then
   exit 2
 fi
 
-AWS_BIN="${PRESERVE_HOST_EVIDENCE_AWS_BIN:-aws}"
 TF_OUTPUT_BIN="${PRESERVE_HOST_EVIDENCE_TERRAFORM_BIN:-terraform}"
 POLL_SECS="${PRESERVE_HOST_EVIDENCE_POLL_SECS:-30}"
-for seam in PRESERVE_HOST_EVIDENCE_AWS_BIN PRESERVE_HOST_EVIDENCE_TERRAFORM_BIN PRESERVE_HOST_EVIDENCE_POLL_SECS; do
-  [[ -n "${!seam:-}" ]] && echo "SYNTHETIC: ${seam}='${!seam}' -- this run proves nothing about the estate." >&2
-done
 [[ "$POLL_SECS" =~ ^[0-9]+$ ]] || cr_die "the poll interval must be a whole number of seconds, not '${POLL_SECS}'"
 
 aws_profile_ensure || cr_die "no AWS identity is available for the snapshot and the export"

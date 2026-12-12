@@ -22,7 +22,8 @@
 #   3. With --apply (production asks for a typed APPLY first): starts chronyd
 #      if it is not running, steps the clock to the measured time at once,
 #      waits up to a minute for chronyd to hold it within half a second, and
-#      reads back that the system reports it synchronized.
+#      then up to two minutes for the system to report it synchronized, which
+#      it does only once chronyd next updates the kernel after the step.
 #
 # WHAT IT REFUSES TO TOUCH: chronyd's configuration, the time sources, the time
 # zone, and every service but chronyd. Without --apply it changes nothing.
