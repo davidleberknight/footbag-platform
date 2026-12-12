@@ -452,7 +452,11 @@ beforeEach(() => {
     '[[ -e "$STATE/unset-turnstile" ]] && { echo "  state:     placeholder"; exit 1; }',
     'echo "  state:     set"',
   ]);
+  // The real leaf refuses any production release that does not carry the
+  // acknowledgement a typed APPLY sets for this run, so a caller that asks for
+  // its own APPLY must hand that acknowledgement on.
   hook('deploy-code.sh--first-install', [
+    '[[ "$*" == *"--target production"* && "${FOOTBAG_PROD_DEPLOY_ACK:-}" != "1" ]] && { echo "first-install stand-in: a production deploy requires the deploy_to_aws.sh confirmation" >&2; exit 1; }',
     'grep -qx "DB_FILE=present" "$STATE/host.status" && { echo "first-install stand-in: a database exists" >&2; exit 1; }',
     'touch "$STATE/release-installed"',
   ]);

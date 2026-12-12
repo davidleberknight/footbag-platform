@@ -1323,7 +1323,10 @@ else
       echo "restore that follows has re-applied the erasures its snapshot records."
       confirm_from_tty "Type 'APPLY' to install the release on ${ALIAS} without starting it: " "APPLY" \
         || cr_die "not confirmed. Nothing was deployed."
-      with_pass "$BH_DEPLOY_CODE" --first-install --target "$TARGET" \
+      # deploy-code.sh refuses a production release that carries no
+      # acknowledgement of a typed APPLY for this run. The APPLY just above is
+      # that confirmation, so the acknowledgement goes to this one call only.
+      FOOTBAG_PROD_DEPLOY_ACK=1 with_pass "$BH_DEPLOY_CODE" --first-install --target "$TARGET" \
         || cr_die "the release was not installed on ${ALIAS}."
       with_pass "${BH_SCRIPTS}/restore-db.sh" --target "$TARGET" --onto-empty \
         || cr_die "the database was not restored onto ${ALIAS}."

@@ -263,10 +263,12 @@ if [[ "$REMOTE" == "footbag-production" ]] && ! terminal_present; then
 fi
 
 # The second half of the production gate. The terminal says a person is here;
-# this says the typed word was answered for THIS run, by deploy_to_aws.sh or by
-# scripts/deploy-migrate.sh. Each clears the acknowledgement on entry and sets it
-# only after its typed APPLY, so running this leaf directly against production,
-# with a credential file redirected in, is refused even at a terminal.
+# this says the typed word was answered for THIS run, by deploy_to_aws.sh, by
+# scripts/deploy-migrate.sh, or by scripts/bootstrap-host.sh before its first
+# install. Each sets it only after its typed APPLY, and none takes it from the
+# shell: the first two clear it on entry, and bootstrap-host.sh hands it to its
+# one call alone. So running this leaf directly against production, with a
+# credential file redirected in, is refused even at a terminal.
 if [[ "$REMOTE" == "footbag-production" && "${FOOTBAG_PROD_DEPLOY_ACK:-}" != "1" ]]; then
   cr_error "a production deploy requires the deploy_to_aws.sh confirmation."
   echo "       Run: bash deploy_to_aws.sh -k" >&2
