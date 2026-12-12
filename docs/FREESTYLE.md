@@ -86,8 +86,10 @@ classes, and knowing which class a datum sits in is the whole of making a safe e
    run inside a general live rebuild. After cutover they change only through a
    reviewed database migration.
 4. **Sealed provenance inputs.** `freestyle/inputs/footbag_org_moves_metadata.ndjson`
-   is a sealed, immutable archive artifact preserved for provenance and as a
-   future description-upgrade source. No loader consumes it.
+   is a sealed, immutable archive artifact: 303 rows of footbag.org move metadata
+   (pronunciation, author or holder, and similar) extracted from the legacy dump,
+   recorded in the seal manifest in the maintainers' private repository, and preserved
+   for provenance and as a future description-upgrade source. No loader consumes it.
 5. **Public content derived from the corpus.** In version 2 the Emerging
    Vocabulary universe is computed at request time from database rows: the
    documented names, doctrine questions and decision groups are rows, and
@@ -95,6 +97,12 @@ classes, and knowing which class a datum sits in is the whole of making a safe e
    exception module named above, which ships frozen at go-live. No other
    TypeScript in the app is generated, and curator data lives in the database,
    not in code.
+
+Research material sits outside all five classes. The repository-root `exploration/`
+tree and `freestyle/research/` hold research and dated working history; both live in
+the maintainers' private repository, each path a symlink into it on a checkout wired to
+that repository and absent on a clone without it. Nothing in the build or the
+application reads either.
 
 The single-authority rule (authority class 2), the alias and slug identity rules, and the
 surface-propagation-by-pointer rule are the invariants every curation edit must
