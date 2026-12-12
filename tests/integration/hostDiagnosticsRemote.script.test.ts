@@ -33,7 +33,7 @@ import {
   insertMember, insertMemberTierGrant, insertOnboardingTask, insertPayment, insertPaymentStatusTransition,
   insertReconciliationIssue, insertRecurringDonationSubscription, insertRecurringDonationTransition,
   insertRegistration, insertSchemaMigration, insertSesEvent, insertStripeWebhookFailure, insertSystemAlarmEvent,
-  insertResultEntry, insertResultParticipant, insertResultsUpload, insertSystemConfig, insertSystemJobRun, insertWorkQueueItem, setOnboardingHeldAnswer, insertOutboxEmail,
+  insertResultEntry, insertResultParticipant, insertResultsUpload, insertSystemConfig, insertSystemJobRun, insertWorkQueueItem, setOnboardingHeldAnswer, insertOutboxEmail, insertVideoMediaItem,
 } from '../fixtures/factories';
 import { isoDaysAgo, isoHoursAgo } from '../fixtures/clock';
 import { WORK_QUEUE_TOPIC_KEYS } from '../../src/services/workQueueTaskTypes';
@@ -1184,6 +1184,70 @@ describe('the sitting reads: onboarding, sign-in-capable accounts, reconciliatio
     it('reads the areas the site routes, and no other', () => {
       const r = run('topic-routes', []);
       expect([...r.stdout.matchAll(/^ROUTE (\S+) /gm)].map((m) => m[1]).sort()).toEqual([...WORK_QUEUE_TOPIC_KEYS].sort());
+    });
+  });
+
+  describe('curation-walk --since: what the production video-curation walk left, and that it survived', () => {
+    const EARLIER = isoHoursAgo(1.5);
+    const LATER = isoHoursAgo(1);
+    const audit = (db: BetterSqlite3.Database, action: string, entityId: string, metadata: Record<string, unknown>, at: string) =>
+      insertAuditEntry(db, { action_type: action, actor_type: 'admin', entity_type: 'media_item', entity_id: entityId, metadata, occurred_at: at });
+    /** The upload: transcoded, then deleted, its row gone. */
+    const upload = (db: BetterSqlite3.Database, o: { id?: string; mediaType?: string; deleted?: boolean; at?: string } = {}) => {
+      const id = o.id ?? 'media-walk-upload';
+      audit(db, 'media.curated_uploaded', id, { mediaType: o.mediaType ?? 'video', tags: '' }, o.at ?? EARLIER);
+      if (o.deleted ?? true) audit(db, 'media.curated_deleted', id, { mediaId: id, mediaType: o.mediaType ?? 'video' }, LATER);
+      return id;
+    };
+    /** The YouTube item: added, edited, and its row standing. */
+    const youtube = (db: BetterSqlite3.Database, o: { platform?: 'youtube' | 'vimeo'; edited?: string | null; row?: 'active' | 'removed_by_admin' | 'none'; at?: string } = {}) => {
+      const id = 'media-walk-youtube';
+      const platform = o.platform ?? 'youtube';
+      audit(db, 'media.curated_url_reference_added', id, { mediaId: id, videoPlatform: platform }, o.at ?? EARLIER);
+      const edited = o.edited === undefined ? id : o.edited;
+      if (edited) audit(db, 'media.curated_url_reference_edited', edited, { mediaId: edited }, LATER);
+      if ((o.row ?? 'active') !== 'none') {
+        insertVideoMediaItem(db, {
+          id, uploader_member_id: insertMember(db), video_platform: platform, video_id: 'dQw4w9WgXcQ',
+          video_url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', moderation_status: o.row === 'removed_by_admin' ? 'removed_by_admin' : 'active',
+        });
+      }
+    };
+    // Defect caught: the walk recorded as done, or the item's survival through
+    // the migration cases' deploys and restore recorded, on the walker's word
+    // while the database shows otherwise.
+    it('passes when the upload was transcoded and deleted and the YouTube item was added, edited and stands', () => {
+      seed((db) => { upload(db); youtube(db); });
+      const r = run('curation-walk', ['--since', SINCE]);
+      expect(r.status, r.stdout + r.stderr).toBe(0);
+      expect(r.stdout).toMatch(/^CURATION WALK OK/m);
+    });
+    it.each([
+      ['the upload was never deleted', (db: BetterSqlite3.Database) => { upload(db, { deleted: false }); youtube(db); }],
+      // A restore to a point before the delete brings the upload back.
+      ['the deleted upload is stored again', (db: BetterSqlite3.Database) => {
+        insertVideoMediaItem(db, { id: upload(db), uploader_member_id: insertMember(db), video_platform: 's3', video_id: 'k-video.mp4' });
+        youtube(db);
+      }],
+      ['the only upload was a photo', (db: BetterSqlite3.Database) => { upload(db, { mediaType: 'photo' }); youtube(db); }],
+      ['the upload came before the time', (db: BetterSqlite3.Database) => { upload(db, { at: BEFORE }); youtube(db); }],
+      ['the YouTube item was never edited', (db: BetterSqlite3.Database) => { upload(db); youtube(db, { edited: null }); }],
+      ['the edit was of another item', (db: BetterSqlite3.Database) => { upload(db); youtube(db, { edited: 'media-other' }); }],
+      // A restore that lost the item, or a moderator who took it down.
+      ['the YouTube item is gone', (db: BetterSqlite3.Database) => { upload(db); youtube(db, { row: 'none' }); }],
+      ['the YouTube item was removed', (db: BetterSqlite3.Database) => { upload(db); youtube(db, { row: 'removed_by_admin' }); }],
+      ['the item added was a Vimeo link', (db: BetterSqlite3.Database) => { upload(db); youtube(db, { platform: 'vimeo' }); }],
+      ['the YouTube item came before the time', (db: BetterSqlite3.Database) => { upload(db); youtube(db, { at: BEFORE }); }],
+    ])('fails when %s', (_label, make) => {
+      seed(make);
+      const r = run('curation-walk', ['--since', SINCE]);
+      expect(r.status, r.stdout + r.stderr).toBe(3);
+      expect(r.stdout).not.toMatch(/^CURATION WALK OK/m);
+    });
+    it.each([[[]], [['--since']], [['--since', '2026-12-12 10:00:00']], [['--since', SINCE, 'extra']]])('refuses the arguments %j', (args) => {
+      const r = run('curation-walk', args);
+      expect(r.status).toBe(2);
+      expect(r.stderr).toContain('usage: curation-walk');
     });
   });
 

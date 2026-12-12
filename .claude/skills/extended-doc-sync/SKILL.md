@@ -103,9 +103,13 @@ mechanical findings and the cards, so each question is asked from a small contex
 - Record the rulings: write `{ "findings": [], "rulings": [{ "id", "title", "ruling" }] }`,
   each id the finding's, and run step 5's `--record` with it and the run's inventory. A ruled
   finding leaves the open list, and the next run is told never to raise it again.
-- Once no finding is open, mark the approved edits as checked so they cost no reread: build a
-  fresh inventory and run `--accept-edits --ledger <ledger> --from <fresh inventory>`. A file
-  whose code changed stays due.
+- As soon as a file's fixes are in and tested (its code, its header or a document line about
+  it), mark that file checked so the fix costs no reread, even with other findings open:
+  build a fresh inventory and run `--accept-edits --ledger <ledger> --from <fresh inventory>
+  --units <file unit ids>`, naming only the files this session changed. It refuses a file an
+  open finding still names. Any session that fixes a bug in a read file does the same. A file
+  someone else changed stays due and is read again. Once no finding is open, run it without
+  `--units` to mark the edited area documents checked.
 
 ## Sensitive data
 

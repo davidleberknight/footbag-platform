@@ -63,11 +63,14 @@
  *       Prove the maintainer's approved scope (every section named exists once, every
  *       section of its documents lands in one area or the exclusion) and write it into the
  *       ledger, keeping its other records; print each area's size and the runs it needs.
- *   --accept-edits --ledger <file> --from <fresh inventory file>
+ *   --accept-edits --ledger <file> --from <fresh inventory file> [--units <id>[,<id>...]]
  *       After the asking session applies the approved edits, with no finding left open:
  *       record the edited area documents and every file unit whose code is unchanged at
  *       their new fingerprints, so the approved edits cost no reread. A unit whose code
- *       changed stays due.
+ *       changed stays due. With `--units`, record at once exactly the named file units the
+ *       session itself fixed, code or document lines, at their current fingerprints, with
+ *       other findings still open; each must have been read and be named by no open
+ *       finding. A change anyone else makes still makes a file due.
  *   --purpose hunt --scope-from <doc sync ledger>, with --inventory, --status or --record
  *       The bug hunt's view of the same scope: `--ledger` is then the hunt's own ledger,
  *       which holds file units hunted and rulings and never a scope; the inventory writes
@@ -154,7 +157,7 @@ function usage(code: number): never {
     '       npx tsx scripts/extended-doc-sync-inventory.ts --record --results <file> --ledger <file> --from <inventory file>\n' +
     '       npx tsx scripts/extended-doc-sync-inventory.ts --status --ledger <file> [--private-root <dir>]\n' +
     '       npx tsx scripts/extended-doc-sync-inventory.ts --set-scope --scope <file> --ledger <file> [--private-root <dir>]\n' +
-    '       npx tsx scripts/extended-doc-sync-inventory.ts --accept-edits --ledger <file> --from <fresh inventory file>\n' +
+    '       npx tsx scripts/extended-doc-sync-inventory.ts --accept-edits --ledger <file> --from <fresh inventory file> [--units <id>[,<id>...]]\n' +
     '       add --purpose hunt --scope-from <doc sync ledger> to --inventory, --status or --record for the bug hunt\n',
   );
   process.exit(code);
@@ -167,7 +170,7 @@ function refuse(message: string): never {
 
 function parseArgs(argv: string[]): { mode: string; flags: Record<string, string> } {
   const modes = ['--inventory', '--record', '--status', '--set-scope', '--accept-edits'];
-  const valued = ['--out', '--ledger', '--results', '--from', '--private-root', '--tier', '--limit', '--slice', '--scope', '--purpose', '--scope-from'];
+  const valued = ['--out', '--ledger', '--results', '--from', '--private-root', '--tier', '--limit', '--slice', '--scope', '--purpose', '--scope-from', '--units'];
   let mode = '';
   const flags: Record<string, string> = {};
   for (let i = 0; i < argv.length; i++) {
@@ -198,6 +201,7 @@ function parseArgs(argv: string[]): { mode: string; flags: Record<string, string
   if (flags.purpose === 'hunt' && mode !== 'record' && !flags['scope-from']) refuse('--purpose hunt needs --scope-from <doc sync ledger>');
   if (flags.purpose === 'hunt' && mode !== 'record' && !flags.ledger) refuse('--purpose hunt needs --ledger <hunt ledger>');
   if (flags['scope-from'] && flags.purpose !== 'hunt') refuse('--scope-from goes only with --purpose hunt');
+  if (flags.units && mode !== 'accept-edits') refuse('--units goes only with --accept-edits');
   if (flags.tier && !['A', 'B'].includes(flags.tier)) refuse(`--tier must be A or B, not '${flags.tier}'`);
   if (flags.limit && !/^[1-9]\d*$/.test(flags.limit)) refuse(`--limit must be a positive whole number, not '${flags.limit}'`);
   // A named slice is read whatever its tier; naming both leaves unclear which selection was meant.
@@ -1586,6 +1590,10 @@ function huntInventory(root: string, flags: Record<string, string>): void {
 function acceptEdits(flags: Record<string, string>): void {
   const ledger = loadLedger(flags.ledger);
   if (!ledger) refuse(`no ledger at ${flags.ledger}`);
+  if (flags.units) {
+    acceptOwnChanges(ledger, flags);
+    return;
+  }
   if (ledger.findings?.length) refuse(`${ledger.findings.length} findings are still open; rule them before accepting edits`);
   const inv = JSON.parse(readFileSync(flags.from, 'utf8'));
   if (inv.purpose !== 'doc') refuse(`${flags.from} is not a doc sync inventory`);
@@ -1607,6 +1615,40 @@ function acceptEdits(flags: Record<string, string>): void {
   }
   writeFileSync(flags.ledger, `${JSON.stringify({ ...ledger, head: inv.head, slices, units }, null, 2)}\n`);
   process.stdout.write(`accepted ${accepted.length} edited entries${accepted.length ? `: ${accepted.join(', ')}` : ''}\n`);
+}
+
+/**
+ * The asking session's own fix to a file, code or a line about it, is checked against the
+ * file's header and tested as it is made, so rereading the whole file for it spends a run
+ * on nothing. This records, at their current fingerprints, exactly the file units the
+ * session names, as soon as their fixes are in, without waiting for the rest of the ledger.
+ * Anything not named stays due, and a later change by anyone moves the fingerprint again,
+ * so a file someone else changed is still read. It refuses a unit never read, since there
+ * is no check to carry forward, and a unit an open finding still names on either side,
+ * since its fix is not done.
+ */
+function acceptOwnChanges(ledger: Ledger, flags: Record<string, string>): void {
+  const inv = JSON.parse(readFileSync(flags.from, 'utf8'));
+  if (inv.purpose !== 'doc') refuse(`${flags.from} is not a doc sync inventory`);
+  const fresh = new Map<string, { hash: string; codeHash: string }>(
+    (inv.fileUnits as Array<{ id: string; hash: string; codeHash: string }>).map((u) => [u.id, u]),
+  );
+  const named = flags.units.split(',').map((id) => id.trim()).filter(Boolean);
+  const open = (ledger.findings ?? []) as Array<{ id?: string; sideA?: { file?: string }; sideB?: { file?: string } }>;
+  const units = { ...(ledger.units ?? {}) };
+  const code = { ...(ledger.code ?? {}) };
+  for (const id of named) {
+    if (!units[id] || !fresh.has(id)) refuse(`${id} has never been read; only a read file carries a check forward`);
+    const file = id.replace(/^file:/, '');
+    const naming = open.filter((f) => f.sideA?.file === file || f.sideB?.file === file).map((f) => f.id);
+    if (naming.length) refuse(`${id} is still named by open findings (${naming.join(', ')}); rule them first`);
+  }
+  for (const id of named) {
+    units[id] = fresh.get(id)!.hash;
+    code[id] = fresh.get(id)!.codeHash;
+  }
+  writeFileSync(flags.ledger, `${JSON.stringify({ ...ledger, units, code }, null, 2)}\n`);
+  process.stdout.write(`accepted ${named.length} checked files: ${named.join(', ')}\n`);
 }
 
 function record(flags: Record<string, string>): void {

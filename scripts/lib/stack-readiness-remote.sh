@@ -31,11 +31,15 @@
 #
 # The caller sets STACK_COMPOSE to the compose command words for its host
 # (docker compose with its env file and compose files). READINESS_BOUND_SECS,
-# READINESS_POLL_SECS, READINESS_PROBE_SECS and READINESS_STOP_SECS are
-# overridable for the tests. The stop's own bound allows each container its
+# READINESS_NEAR_SECS, READINESS_POLL_SECS, READINESS_PROBE_SECS and
+# READINESS_STOP_SECS are overridable for the tests. The stop's own bound allows each container its
 # 30-second grace period and the daemon time to answer.
 
 READINESS_BOUND_SECS="${READINESS_BOUND_SECS:-270}"
+# A start that takes four fifths of the bound or more is ready, but close
+# enough that a slightly slower host would have been stopped as undecided, so
+# it is a warning naming the time: the bound wants raising before that day.
+READINESS_NEAR_SECS="${READINESS_NEAR_SECS:-$(( READINESS_BOUND_SECS * 4 / 5 ))}"
 READINESS_POLL_SECS="${READINESS_POLL_SECS:-2}"
 READINESS_PROBE_SECS="${READINESS_PROBE_SECS:-10}"
 READINESS_STOP_SECS="${READINESS_STOP_SECS:-60}"
@@ -72,7 +76,11 @@ stack_wait_ready() {
       if [[ -z "$missing" ]]; then
         if timeout "$READINESS_PROBE_SECS" "${STACK_COMPOSE[@]}" exec -T web \
             wget -qO- --timeout=3 http://localhost:3000/health/ready >/dev/null 2>&1 </dev/null; then
-          echo "    stack ready after $(( SECONDS - began ))s (bound ${READINESS_BOUND_SECS}s)" >&2
+          local took=$(( SECONDS - began ))
+          echo "    stack ready after ${took}s (bound ${READINESS_BOUND_SECS}s)" >&2
+          if (( took >= READINESS_NEAR_SECS )); then
+            crr_warn "the stack took ${took}s to become ready, close to the ${READINESS_BOUND_SECS}s bound a slower start is stopped at; raise READINESS_BOUND_SECS in scripts/lib/stack-readiness-remote.sh before it is reached"
+          fi
           return 0
         fi
         missing="the readiness route did not answer"

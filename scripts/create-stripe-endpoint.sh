@@ -47,6 +47,16 @@
 #   scripts/create-stripe-endpoint.sh --target production --mode live --dry-run
 #   scripts/create-stripe-endpoint.sh --target production --mode live --verify
 #   scripts/create-stripe-endpoint.sh --target production --mode live --verify --repair
+#   scripts/create-stripe-endpoint.sh --target production --mode test --verify \
+#     --expect-disabled --disable
+#
+# --disable, alongside --verify --expect-disabled and only in test mode, is the
+# step that closes the test-mode stage: where exactly one endpoint at this
+# environment's address is enabled and none there is disabled, it disables that
+# one after a typed APPLY, then reads the account again and holds it to the same
+# proof as --expect-disabled. An endpoint already disabled is reported as done
+# and nothing is changed, so a re-run is its own proof. The live endpoint is
+# never disabled from here.
 #
 # --verify changes nothing and exits non-zero on any disagreement, so it can be
 # used as a gate. --repair is only meaningful alongside it.
@@ -87,6 +97,7 @@ DRY_RUN=0
 VERIFY=0
 REPAIR=0
 EXPECT_DISABLED=0
+DISABLE=0
 
 usage() {
   sed -n '2,/^set -eu/{/^set -eu/d;p;}' "$0" | sed 's/^# \{0,1\}//'
@@ -101,6 +112,7 @@ while [[ $# -gt 0 ]]; do
     --verify)  VERIFY=1; shift ;;
     --repair)  REPAIR=1; shift ;;
     --expect-disabled) EXPECT_DISABLED=1; shift ;;
+    --disable) DISABLE=1; shift ;;
     --yes)     ASSUME_YES="yes"; shift ;;
     -h|--help) usage ;;
     *)         cr_error "unknown argument: $1"; usage ;;
@@ -122,10 +134,17 @@ if (( REPAIR )) && (( ! VERIFY )); then
   exit 2
 fi
 # --expect-disabled turns the verify into the read that a disarm waits on: the
-# endpoint the operator was told to disable in the Dashboard is disabled. It
+# endpoint the stage's close disabled (--disable) is disabled. It
 # never repairs, since re-enabling is the opposite of what it checks.
 if (( EXPECT_DISABLED )) && { (( ! VERIFY )) || (( REPAIR )); }; then
   cr_error "--expect-disabled applies alongside --verify, and never with --repair."
+  exit 2
+fi
+# --disable is the write that --expect-disabled then proves, so it never stands
+# alone; and it is for the rehearsal's test endpoint only, never the one that
+# carries real money.
+if (( DISABLE )) && { (( ! EXPECT_DISABLED )) || [[ "$MODE" != test ]]; }; then
+  cr_error "--disable applies alongside --verify --expect-disabled, and only with --mode test."
   exit 2
 fi
 
@@ -329,6 +348,32 @@ if (( VERIFY && EXPECT_DISABLED )); then
   # exactly one there, disabled, and none there enabled.
   jq -r --arg u "$URL" --arg c "$CANONICAL_URL" \
     '[.data[] | select(.url==$u or ($c != "" and .url==$c))]' "$WORK/existing.json" > "$WORK/here.json"
+  if (( DISABLE )) && [[ "$(jq -r '[.[] | select(.status=="enabled")] | length' "$WORK/here.json")" != "0" ]]; then
+    # Only the unambiguous case is acted on: one endpoint here, and it enabled.
+    # Anything else is not guessed at, and the proof below names what it found.
+    if [[ "$(jq -r 'length' "$WORK/here.json")" == "1" ]]; then
+      EP_ID="$(jq -r '.[0].id' "$WORK/here.json")"
+      echo ""
+      echo "--disable disables ${MODE} endpoint ${EP_ID} at $(jq -r '.[0].url' "$WORK/here.json"),"
+      echo "so Stripe delivers nothing to it until it is re-enabled."
+      confirm_from_tty "Type 'APPLY' to continue: " "APPLY" || cr_die "Not confirmed; nothing was changed."
+      stripe_call "disabling endpoint $EP_ID" "https://api.stripe.com/v1/webhook_endpoints/$EP_ID" \
+        -d "disabled=true" -o "$WORK/disabled.json" \
+        || cr_die "whether endpoint $EP_ID was disabled is unknown; re-run to read it."
+      REFUSAL="$(stripe_refusal "$WORK/disabled.json")"
+      [[ -z "$REFUSAL" ]] || cr_die "Stripe refused disabling endpoint $EP_ID: $REFUSAL"
+      echo "  Disabled $EP_ID; reading the account again."
+      # The proof below reads the account afresh, never the write's own echo.
+      stripe_call "re-listing the account's webhook endpoints" \
+        https://api.stripe.com/v1/webhook_endpoints -o "$WORK/existing.json" || exit 1
+      REFUSAL="$(stripe_refusal "$WORK/existing.json")"
+      [[ -z "$REFUSAL" ]] || cr_die "Stripe refused re-listing the account's webhook endpoints: $REFUSAL"
+      jq -r --arg u "$URL" --arg c "$CANONICAL_URL" \
+        '[.data[] | select(.url==$u or ($c != "" and .url==$c))]' "$WORK/existing.json" > "$WORK/here.json"
+    fi
+  elif (( DISABLE )); then
+    echo "  Nothing to disable: no ${MODE} endpoint at this environment's address is enabled."
+  fi
   if [[ "$(jq -r '[.[] | select(.status=="enabled")] | length' "$WORK/here.json")" != "0" ]]; then
     jq -r '.[] | select(.status=="enabled") | "  enabled: \(.id)  \(.url)"' "$WORK/here.json" >&2
     cr_die "Stripe still lists this environment's ${MODE} endpoint as enabled. Disable it, then re-run. Nothing has been changed."

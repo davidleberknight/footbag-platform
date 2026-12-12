@@ -128,6 +128,51 @@ describe('stack_wait_ready: a stack that becomes ready within the bound', () => 
   });
 });
 
+describe('stack_wait_ready: a start that came close to the bound is a warning', () => {
+  /** The wait behind the real report library, as a host half runs it. */
+  function reportedWait(env: Record<string, string>) {
+    standIn({});
+    const script = [
+      `source ${JSON.stringify(REPORT_LIB)}`,
+      `source ${JSON.stringify(LIB)}`,
+      'STACK_COMPOSE=(docker compose --env-file /srv/footbag/env -f a.yml -f b.yml)',
+      'rc=0; stack_wait_ready || rc=$?',
+      'echo "RC=$rc NEAR=$READINESS_NEAR_SECS"',
+      'crr_finish',
+    ].join('\n');
+    const res = spawnSync('bash', ['-c', script], {
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}`, READINESS_POLL_SECS: '1', ...env },
+      encoding: 'utf8', ...SPAWN_GUARD,
+    });
+    return { status: res.status, stdout: res.stdout ?? '', stderr: res.stderr ?? '' };
+  }
+  const warned = (stderr: string) => stderr.split('\n').filter((l) => / WARN .*close to the \d+s bound/.test(l));
+
+  it('warns, naming the time, when the start took at least the near mark, and the start still counts as ready', () => {
+    // Defect caught: a production start that came within seconds of being
+    // stopped passes in silence, so the bound is raised only after a deploy
+    // has failed on it.
+    const r = reportedWait({ READINESS_BOUND_SECS: '60', READINESS_NEAR_SECS: '0' });
+    expect(r.stdout, r.stderr).toContain('RC=0');
+    expect(r.status, r.stderr).toBe(0);
+    expect(warned(r.stderr)).toHaveLength(1);
+    expect(warned(r.stderr)[0]).toMatch(/took \d+s to become ready, close to the 60s bound/);
+  });
+
+  it('says nothing when the start was well inside the bound', () => {
+    const r = reportedWait({ READINESS_BOUND_SECS: '60' });
+    expect(r.stdout, r.stderr).toContain('RC=0');
+    expect(warned(r.stderr)).toEqual([]);
+  });
+
+  it('puts the near mark at four fifths of the bound unless a test sets it', () => {
+    // Defect caught: a near mark at or past the bound, so the warning can
+    // never fire before the start is stopped instead.
+    expect(reportedWait({}).stdout).toContain('NEAR=216');
+    expect(reportedWait({ READINESS_BOUND_SECS: '100' }).stdout).toContain('NEAR=80');
+  });
+});
+
 describe('stack_wait_ready: a verdict as soon as one is reached', () => {
   it.each([
     ['a healthcheck has judged a container unhealthy', 'web running healthy\nworker running unhealthy\n', 'container worker is running (unhealthy)'],

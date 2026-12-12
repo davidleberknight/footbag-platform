@@ -43,7 +43,7 @@ State-changing requests are HTML form POSTs, because forms send only GET and POS
 
 ## Safe-path redirects
 
-Any redirect target derived from `?returnTo=`, `Referer`, or other request input is validated through `isSafePath(value)` before use. Invalid values fall back to a known-safe default (e.g. `/members/{slug}`).
+Any redirect target derived from `?returnTo=`, `Referer`, or other request input is validated through `isSafePath(value)` before use. Invalid values fall back to a known-safe default (e.g. `/members/{slug}`). Sign-in's return target goes through `isLoginReturnTarget(value)`, which adds to that check by refusing the pages bound to one payment.
 
 ## Auth gates
 

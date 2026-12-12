@@ -937,6 +937,47 @@ describe('extended-doc-sync-inventory: areas and file units', () => {
     }
   });
 
+  it('accepts the files the asking session fixed at once, and still rereads one anyone else changed', () => {
+    // Without this a fix made while other findings stay open makes its file due, and the
+    // next run rereads whole scripts to recheck what was just fixed; accepting a file not
+    // named, never read, or still under an open finding would record unchecked text read.
+    const ledger = setScope('own', SCOPE);
+    inv('own-1', ['--ledger', ledger, '--slice', 'area:1-cutover']);
+    rec(ledger, 'own-1', {
+      findings: [
+        { id: 'f1', slice: 'area:1-cutover/files#1', sideA: { file: 'scripts/cut.sh' }, sideB: { file: 'plan.md' } },
+        { id: 'f2', slice: 'area:1-cutover/files#1', sideA: { file: 'scripts/feed.sh' }, sideB: { file: 'plan.md' } },
+      ],
+      rulings: [],
+    });
+    const cut = readFileSync(join(ops, 'scripts/cut.sh'), 'utf8');
+    const remote = readFileSync(join(ops, 'scripts/internal/cut-remote.sh'), 'utf8');
+    put('scripts/cut.sh', `${cut}echo fixed\n`);
+    put('scripts/internal/cut-remote.sh', `${remote}echo someone else\n`);
+    try {
+      inv('own-2', ['--ledger', ledger]);
+      const accept = (units: string) =>
+        runOps(['--accept-edits', '--ledger', ledger, '--from', join(scratch, 'own-2.json'), '--units', units]);
+      const pending = accept('file:scripts/cut.sh');
+      expect(pending.status).toBe(2);
+      expect(pending.stderr).toContain('file:scripts/cut.sh is still named by open findings (f1)');
+      const unreadFile = accept('file:scripts/rollback.sh');
+      expect(unreadFile.status).toBe(2);
+      expect(unreadFile.stderr).toContain('file:scripts/rollback.sh has never been read');
+      rec(ledger, 'own-1', { rulings: [{ id: 'f1', title: 't', ruling: 'fixed in cut.sh' }] });
+      const r = accept('file:scripts/cut.sh');
+      expect(r.status, r.stderr).toBe(0);
+      expect(JSON.parse(readFileSync(ledger, 'utf8')).findings.map((f: { id: string }) => f.id)).toEqual(['f2']);
+      const next = inv('own-3', ['--ledger', ledger]);
+      const files = next.read.filter((x: { kind: string }) => x.kind === 'file').flatMap((x: { units: string[] }) => x.units);
+      expect(files).toContain('file:scripts/internal/cut-remote.sh');
+      expect(files).not.toContain('file:scripts/cut.sh');
+    } finally {
+      put('scripts/cut.sh', cut);
+      put('scripts/internal/cut-remote.sh', remote);
+    }
+  });
+
   it('packs files into the fewest reads, and lets a run take a tail that fits within a tenth over its budget', () => {
     // Files packed in path order need a third reader for the same lines; a budget held to
     // the line spends a whole session on a few hundred lines left over.
@@ -958,6 +999,7 @@ describe('extended-doc-sync-inventory: areas and file units', () => {
       [['--inventory', '--out', out, '--purpose', 'hunt', '--ledger', 'h.json'], '--purpose hunt needs --scope-from'],
       [['--inventory', '--out', out, '--purpose', 'hunt', '--scope-from', 'd.json'], '--purpose hunt needs --ledger'],
       [['--inventory', '--out', out, '--scope-from', 'd.json'], '--scope-from goes only with --purpose hunt'],
+      [['--inventory', '--out', out, '--units', 'file:a.sh'], '--units goes only with --accept-edits'],
       [['--set-scope', '--scope', 's.json'], '--set-scope needs --ledger'],
       [['--accept-edits', '--ledger', 'd.json'], '--accept-edits needs --from'],
       [['--accept-edits', '--ledger', 'd.json', '--from', 'i.json', '--purpose', 'hunt', '--scope-from', 'd.json'], 'the hunt accepts no edits'],

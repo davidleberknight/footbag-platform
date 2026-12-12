@@ -1561,6 +1561,53 @@ console.log('TOPIC ROUTES OK: every area digest is on');
 JS
 }
 
+cmd_curation_walk() {
+  # A check: the production half of the video-curation walk, read from what
+  # its acts left in the database rather than from the walker's word. Since the
+  # time: an uploaded video reached a finished transcode (its upload record is
+  # written only then) and was deleted, and is no longer stored; and a YouTube
+  # item was added and then edited, and still stands, active. The audit rows
+  # and the items share one database, so after a deploy or a restore the same
+  # read also proves the item came through with its edit, and the deleted
+  # upload did not come back. Exits 3 when not proved.
+  local since_iso="${2:-}"
+  [[ "${1:-}" == --since && "$since_iso" =~ $ISO_UTC_RE && $# -eq 2 ]] \
+    || { echo "usage: curation-walk --since <YYYY-MM-DDTHH:MM:SSZ>" >&2; exit 2; }
+  banner "curated media: the video-curation walk since ${since_iso}"
+  # The time passed the strict pattern above.
+  { printf "const SINCE_ISO = '%s';\n" "$(with_ms "$since_iso")"; cat <<'JS'
+const db = require('better-sqlite3')('/app/db/footbag.db', { readonly: true });
+const audits = (action) => db.prepare(`SELECT entity_id, occurred_at,
+    json_extract(metadata_json, '$.mediaId') AS media_id,
+    json_extract(metadata_json, '$.mediaType') AS media_type,
+    json_extract(metadata_json, '$.videoPlatform') AS platform
+  FROM audit_entries WHERE action_type = ? AND occurred_at >= ? ORDER BY occurred_at, id`).all(action, SINCE_ISO);
+const item = db.prepare(`SELECT media_type, video_platform, moderation_status FROM media_items WHERE id = ?`);
+const deleted = audits('media.curated_deleted');
+let uploadOk = false;
+for (const u of audits('media.curated_uploaded').filter((r) => r.media_type === 'video')) {
+  const del = deleted.find((d) => d.media_id === u.entity_id && d.occurred_at >= u.occurred_at);
+  const stored = !!item.get(u.entity_id);
+  console.log(`UPLOAD ${u.entity_id} transcoded ${u.occurred_at} deleted ${del ? del.occurred_at : 'no'} still stored ${stored ? 'yes' : 'no'}`);
+  if (del && !stored) uploadOk = true;
+}
+const edits = audits('media.curated_url_reference_edited');
+let youtubeOk = false;
+for (const a of audits('media.curated_url_reference_added').filter((r) => r.platform === 'youtube')) {
+  const edit = edits.find((e) => e.media_id === a.media_id && e.occurred_at >= a.occurred_at);
+  const row = item.get(a.media_id);
+  const standing = !!row && row.media_type === 'video' && row.video_platform === 'youtube' && row.moderation_status === 'active';
+  console.log(`YOUTUBE ${a.media_id} added ${a.occurred_at} edited ${edit ? edit.occurred_at : 'no'} standing ${standing ? 'yes' : 'no'}`);
+  if (edit && standing) youtubeOk = true;
+}
+if (!uploadOk) console.log(`NO UPLOADED VIDEO since ${SINCE_ISO} both finished its transcode and was deleted.`);
+if (!youtubeOk) console.log(`NO YOUTUBE ITEM added since ${SINCE_ISO} was edited and still stands.`);
+if (!uploadOk || !youtubeOk) process.exit(3);
+console.log(`CURATION WALK OK: an upload transcoded and deleted, and a YouTube item added, edited and standing, since ${SINCE_ISO}`);
+JS
+  } | node_run
+}
+
 cmd_claimable_player() {
   # One old account the data-rights proof may claim and then delete on staging:
   # unclaimed, not deceased, in neither honor group (whose name and deletion
@@ -2279,6 +2326,10 @@ host diagnostics: subcommands (bash scripts/host-diagnostics.sh --target <env> <
                              the address whose SHA-256 this is
     config [key-substr]      system_config (optionally filtered)
     topic-routes             exit 3 unless every area's digest is switched on
+    curation-walk --since <UTC time>
+                             exit 3 unless, since the time, an uploaded video
+                             finished its transcode and was deleted, and a
+                             YouTube item was added, edited and still stands
     claimable-player         one unclaimed old account of a past player, by id;
                              exit 3 if there is none
     integrity                PRAGMA integrity_check
@@ -2485,6 +2536,7 @@ main() {
     login-capable)        cmd_login_capable "$@" ;;
     admin-login-hash)     cmd_admin_login_hash "$@" ;;
     topic-routes)         cmd_topic_routes "$@" ;;
+    curation-walk)        cmd_curation_walk "$@" ;;
     claimable-player)     cmd_claimable_player "$@" ;;
     reconciliation-issues) cmd_reconciliation_issues "$@" ;;
     payment-flows)        cmd_payment_flows "$@" ;;

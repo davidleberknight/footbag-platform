@@ -142,6 +142,11 @@ beforeAll(() => {
       'if [[ -n "${FAKE_CURL_FAIL:-}" ]]; then',
       `  echo ${JSON.stringify(CURL_CONNECT_FAILURE)} >&2; exit 7`,
       'fi',
+      // A write disabling an endpoint changes what the account lists from then
+      // on, as Stripe does, when the case supplies the list that follows it.
+      'if [[ " $* " == *" disabled=true "* && -n "${FAKE_LIST_AFTER_DISABLE:-}" ]]; then',
+      '  cp "$FAKE_LIST_AFTER_DISABLE" "$FAKE_LIST"',
+      'fi',
       'OUT=""; URL=""; prev=""',
       'for arg in "$@"; do',
       '  if [[ "$prev" == "-o" ]]; then OUT="$arg"; fi',
@@ -189,6 +194,8 @@ interface RunOptions {
   listBody?: Record<string, unknown>;
   /** What a single-endpoint GET or POST returns; defaults to a corrected one. */
   single?: Record<string, unknown>;
+  /** The endpoint list the account reads once an endpoint has been disabled. */
+  listAfterDisable?: Record<string, unknown>[];
   /** Omit the key so the run has neither a synthetic key nor a terminal. */
   withKey?: boolean;
   /** Detach from the controlling terminal, so the run genuinely has none. */
@@ -205,6 +212,10 @@ function runScript(args: string[], opts: RunOptions = {}): RunResult {
   writeFileSync(listPath, JSON.stringify(opts.listBody ?? { object: 'list', data: opts.list ?? [endpoint()] }));
   writeFileSync(singlePath, JSON.stringify(opts.single ?? endpoint()));
   writeFileSync(logPath, '');
+  const afterDisablePath = join(tmpDir, `list-after-disable-${caseCounter}.json`);
+  if (opts.listAfterDisable) {
+    writeFileSync(afterDisablePath, JSON.stringify({ object: 'list', data: opts.listAfterDisable }));
+  }
 
   const env: Record<string, string> = {
     ...process.env,
@@ -215,6 +226,7 @@ function runScript(args: string[], opts: RunOptions = {}): RunResult {
     FAKE_LIST: listPath,
     FAKE_SINGLE: singlePath,
     FAKE_LOG: logPath,
+    ...(opts.listAfterDisable ? { FAKE_LIST_AFTER_DISABLE: afterDisablePath } : {}),
     ...opts.env,
   };
   if (opts.withKey !== false) env.FOOTBAG_STRIPE_ENDPOINT_KEY_VALUE = SYNTHETIC_KEY;
@@ -432,6 +444,77 @@ describe('create-stripe-endpoint.sh --verify --expect-disabled', () => {
     // Defect caught: a check meant to read becoming one that re-enables.
     expect(runScript(['--target', 'production', '--mode', 'live', '--expect-disabled']).exitCode).toBe(2);
     expect(runScript([...ARGS, '--repair']).exitCode).toBe(2);
+  });
+});
+
+describe('create-stripe-endpoint.sh --verify --expect-disabled --disable', () => {
+  // The test endpoint is the only one this disables, so these runs carry a test key.
+  const ARGS = ['--target', 'production', '--mode', 'test', '--verify', '--expect-disabled', '--disable'];
+  const TEST_KEY = { FOOTBAG_STRIPE_ENDPOINT_KEY_VALUE: 'sk_test_synthetic' };
+  const writes = (r: RunResult) => r.curlCalls.filter((c) => c.includes('-d '));
+
+  // Defect caught: the operator still sent to the Dashboard to switch the test
+  // endpoint off, or a write trusted without reading the account again.
+  it('disables the one enabled test endpoint here, then proves it from a fresh listing', () => {
+    const result = runScript([...ARGS, '--yes'], {
+      withKey: false, env: TEST_KEY,
+      list: [endpoint({ id: 'we_here', status: 'enabled' })],
+      listAfterDisable: [endpoint({ id: 'we_here', status: 'disabled' })],
+    });
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(writes(result)).toEqual([expect.stringMatching(/webhook_endpoints\/we_here .*-d disabled=true/)]);
+    // The list, the write, and the list again: the proof reads after the write.
+    expect(result.curlCalls).toHaveLength(3);
+    expect(result.curlCalls[2]).toMatch(/webhook_endpoints -o/);
+    expect(result.stdout).toMatch(/test endpoint we_here: disabled \(stripe\)/);
+  });
+
+  // Defect caught: a re-run of a finished close writing again, or failing on
+  // the state it was asked to reach.
+  it('changes nothing and passes when the endpoint is already disabled', () => {
+    const result = runScript([...ARGS, '--yes'], {
+      withKey: false, env: TEST_KEY, list: [endpoint({ id: 'we_here', status: 'disabled' })],
+    });
+    expect(result.exitCode, result.stderr).toBe(0);
+    expect(writes(result)).toHaveLength(0);
+    expect(result.stdout).toMatch(/Nothing to disable/);
+  });
+
+  // Defect caught: a disable that Stripe did not hold reported as done.
+  it('fails when the account still lists the endpoint enabled after the write', () => {
+    const result = runScript([...ARGS, '--yes'], {
+      withKey: false, env: TEST_KEY,
+      list: [endpoint({ id: 'we_here', status: 'enabled' })],
+      listAfterDisable: [endpoint({ id: 'we_here', status: 'enabled' })],
+    });
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toMatch(/still lists this environment's test endpoint as enabled/);
+  });
+
+  // Defect caught: one of two endpoints at the address picked by guess.
+  it('writes nothing when more than one endpoint is at this address', () => {
+    const result = runScript([...ARGS, '--yes'], {
+      withKey: false, env: TEST_KEY,
+      list: [endpoint({ id: 'we_a', status: 'enabled' }), endpoint({ id: 'we_b', status: 'disabled' })],
+    });
+    expect(result.exitCode).toBe(1);
+    expect(writes(result)).toHaveLength(0);
+  });
+
+  // Defect caught: the endpoint disabled with nobody having typed APPLY.
+  it('writes nothing without a confirmation', () => {
+    const result = runScript(ARGS, {
+      withKey: false, env: TEST_KEY, list: [endpoint({ id: 'we_here', status: 'enabled' })],
+    });
+    expect(result.exitCode).toBe(1);
+    expect(writes(result)).toHaveLength(0);
+  });
+
+  // Defect caught: the live endpoint, which carries real money, switched off
+  // from here, or a disable with no proof behind it.
+  it('refuses --disable in live mode, or without --verify --expect-disabled', () => {
+    expect(runScript(['--target', 'production', '--mode', 'live', '--verify', '--expect-disabled', '--disable', '--yes']).exitCode).toBe(2);
+    expect(runScript(['--target', 'production', '--mode', 'test', '--verify', '--disable', '--yes'], { withKey: false, env: TEST_KEY }).exitCode).toBe(2);
   });
 });
 

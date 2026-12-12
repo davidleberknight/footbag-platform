@@ -363,6 +363,8 @@ describe('the Stripe test-mode exercise on production', () => {
     for (const script of [
       'capture-stripe-golden-payloads.sh',
       'create-stripe-endpoint.sh --target production --mode test',
+      // Reads its key and its APPLY at the terminal and takes nothing on stdin.
+      'rehearse-stripe-dunning.sh --target production --apply',
     ]) {
       const steps = lines.map((l, i) => ({ l, i }))
         .filter(({ l }) => l.includes(script) && /^\s+p2[12]\S*\s+(once|read|idem)\s/.test(l));
@@ -823,7 +825,7 @@ describe('stopping', () => {
     const copy = join(dir, 'copy', 'scripts');
     mkdirSync(copy, { recursive: true });
     symlinkSync(join(REPO_ROOT, 'scripts', 'lib'), join(copy, 'lib'));
-    const text = readFileSync(SCRIPT, 'utf-8').replace(/^ {2}'p92\|ask\|.*$/m, "  'p92|blocked|-|-|Not yet scriptable'");
+    const text = readFileSync(SCRIPT, 'utf-8').replace(/^ {2}'p92\|read\+act\|.*$/m, "  'p92|blocked|-|-|Not yet scriptable'");
     expect(text).toContain("'p92|blocked|");
     const path = join(copy, 'production-readiness-sitting.sh');
     writeFileSync(path, text);
@@ -843,7 +845,7 @@ describe('stopping', () => {
     const r = sit(['--target', 'production', '--from-step', 'p92', '--to-step', 'p91a'], [], { script: withBlockedRow() });
     expect(r.status, r.out).toBe(3);
     expect(r.out).toMatch(/VERDICT: PENDING: blocked p92 +\(exit 3\)/);
-    expect(rows().map((c) => [c[3], c[5]])).toEqual([['p92', 'blocked'], ['p91a', 'ok']]);
+    expect(rows().map((c) => [c[3], c[5]])).toEqual([['p92', 'blocked'], ['p91a0', 'ok'], ['p91a', 'ok']]);
   });
 
   // Defect caught: an alarm proof left as a placeholder rather than run.
@@ -1852,7 +1854,7 @@ describe('passes 2 and 3', () => {
     expect(rows().find((c) => c[3] === 'p21f')?.[5]).toBe('skipped (needs p21d p21e)');
     // Every step of the stretch: one left out runs on a host the stretch never
     // set up.
-    for (const id of ['p21g', 'p21i','p21j', 'p21k', 'p21l', 'p21m', 'p21n', 'p93a', 'p93b', 'p21v', 'p21w', 'p21x',
+    for (const id of ['p21g', 'p21i','p21j', 'p21k0', 'p21k', 'p21l0', 'p21l1', 'p21l', 'p21m0', 'p21m', 'p21n0', 'p21n1', 'p21n', 'p93a', 'p93b', 'p21v', 'p21w', 'p21x',
       'p21f2', 'p93b2']) {
       sit(['--target', 'production', '--from-step', id, '--to-step', id]);
       expect(rows().filter((c) => c[3] === id).at(-1)?.[5], id).toMatch(/^skipped \(needs p21d p21e/);
@@ -1865,10 +1867,12 @@ describe('passes 2 and 3', () => {
     const r = sit(['--target', 'production', '--from-step', 'p21f', '--to-step', 'p21f'], ['']);
     expect(r.status, r.out).toBe(0);
     expect(rows().filter((c) => c[3] === 'p21f').at(-1)?.[5]).toBe('ok');
-    // The renewal and dunning steps act on the member and clock p21i linked.
-    for (const id of ['p21j', 'p21k']) {
+    // The renewal and dunning steps act on the member and clock p21i linked,
+    // and the dunning read judges the rehearsal p21k0 ran: without it the read
+    // finds no dunned subscription and fails for a reason that is not a defect.
+    for (const [id, needs] of [['p21j', 'p21i'], ['p21k0', 'p21i'], ['p21k', 'p21k0']] as const) {
       sit(['--target', 'production', '--from-step', id, '--to-step', id]);
-      expect(rows().filter((c) => c[3] === id).at(-1)?.[5], id).toBe('skipped (needs p21i)');
+      expect(rows().filter((c) => c[3] === id).at(-1)?.[5], id).toBe(`skipped (needs ${needs})`);
     }
   });
 
@@ -1902,7 +1906,7 @@ describe('passes 2 and 3', () => {
     expect(r.status, r.out).toBe(3);
     const result = (id: string) => rows().find((c) => c[3] === id)?.[5];
     expect(['p22c', 'p22d', 'p22e', 'p22f', 'p22a'].map(result)).toEqual([
-      'skipped (needs p21f2 p93b2 p22b p22b1)', 'skipped (needs p22c)', 'skipped (needs p22d)', 'skipped (needs p22e)', 'skipped (needs p22f)',
+      'skipped (needs p21f2 p93b2 p22b p22b1)', 'skipped (needs p21f2 p93b2 p22b p22b1 p22c)', 'skipped (needs p22d)', 'skipped (needs p22e)', 'skipped (needs p22f)',
     ]);
     expect(stepCalls()).toEqual([]);
   });
@@ -2339,7 +2343,7 @@ describe('the production steps around email, the zero-logins gate and the archiv
     for (const id of ['p07a', 'p13p', 'p17a', 'p18a', 'p21c2', 'p21o']) expect(kindOf(passes['1']!, id), id).toBeUndefined();
     const reads: Record<string, string[]> = {
       '1': ['p10a', 'p13q', 'p18e', 'p21c1', 'p21f', 'p21g', 'p21j', 'p21k', 'p21l', 'p21m', 'p21n', 'p93a', 'p93b',
-        'p21w', 'p21z', 'p21f2', 'p93b2', 'p22b', 'p22b1', 'p22c'],
+        'p21w', 'p21z', 'p21f2', 'p93b2', 'p22b', 'p22b1', 'p92', 'p92c', 'p91a0'],
       '2': ['p2-7d', 'p2-9a', 'p2-9d'],
       '3': ['p3-1', 'p3-1a', 'p3-4c', 'p3-4d', 'p3-4e', 'p3-4j'],
       '6': ['p6-4a'],
