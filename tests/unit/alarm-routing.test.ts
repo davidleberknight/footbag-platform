@@ -53,6 +53,9 @@ const CRITICAL: Record<Tree, string[]> = {
     // A backup copy that failed and will not retry is a backup that is not
     // there when a restore needs it.
     'replication_failed',
+    // A bulk delete of member photos is undone only from versions that expire
+    // after 30 days, so the watch must hear of it while they still exist.
+    'media_mass_delete',
   ],
   production: [
     'container_memory_critical', 'container_oom_kills', 'container_crashes', 'container_unhealthy',
@@ -71,7 +74,7 @@ const CRITICAL: Record<Tree, string[]> = {
     // must reach every alarm subscriber, not only the account mailbox the root
     // credential itself recovers.
     'root_account_used', 'break_glass_host_access',
-    'replication_failed',
+    'replication_failed', 'media_mass_delete',
   ],
 };
 

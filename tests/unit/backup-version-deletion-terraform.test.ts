@@ -22,6 +22,13 @@ const BUCKETS = {
   staging: ['snapshots', 'routine_dr'],
 } as const;
 
+/**
+ * The photo backup copy holds no database backup and has no delete alarm of its
+ * own, but its superseded versions are the only undo for member photos deleted
+ * in bulk, so it carries the same refusal.
+ */
+const VERSION_GUARDED_ONLY = ['media_dr'] as const;
+
 const s3 = (tree: string): string =>
   readFileSync(resolve(__dirname, `../../terraform/${tree}/s3.tf`), 'utf-8');
 
@@ -40,7 +47,7 @@ describe.each(Object.entries(BUCKETS))('the %s tree\'s backup buckets', (tree, b
   // Defect caught: the runtime role's credential, taken from the host, or any
   // other principal, erases the backup history version by version, past every
   // retention window the buckets promise.
-  it.each(buckets)('refuse version deletion on %s to every principal but the operator user', (bucket) => {
+  it.each([...buckets, ...VERSION_GUARDED_ONLY])('refuse version deletion on %s to every principal but the operator user', (bucket) => {
     const s = denyStatement(tree, bucket);
     expect(s).toMatch(/effect = "Deny"/);
     expect(s).toMatch(/identifiers = \["\*"\]/);
@@ -85,11 +92,11 @@ describe.each(Object.entries(BUCKETS))('the %s tree\'s backup buckets', (tree, b
   });
 
   // Defect caught: a backup bucket added to the tree without the refusal.
-  it('names every policy document whose bucket holds database backups', () => {
+  it('names every policy document whose bucket holds a backup', () => {
     const docs = hclBlocks(s3(tree), 'data')
       .filter((b) => b.type === 'aws_iam_policy_document' && b.body.includes('DenyBackupVersionDeletion'))
       .map((b) => b.name)
       .sort();
-    expect(docs).toEqual([...buckets].sort());
+    expect(docs).toEqual([...buckets, ...VERSION_GUARDED_ONLY].sort());
   });
 });

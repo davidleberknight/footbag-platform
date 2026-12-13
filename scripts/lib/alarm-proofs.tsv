@@ -49,6 +49,7 @@ footbag-production-snapshots-routine-replication-failed	us-east-1	notified	p94g 
 footbag-production-media-replication-failed	us-east-1	notified	p94g p94i	the trigger is backup replication broken, a data-protection control
 footbag-production-archive-replication-failed	us-east-1	notified	p94g p94i	the trigger is backup replication broken, a data-protection control
 footbag-production-archive-cold-copy-replication-failed	us-east-1	notified	p94g p94i	the trigger is backup replication broken, a data-protection control
+footbag-production-media-mass-delete	us-east-1	notified	p94g p94i	the trigger is a bulk delete whose cleanup removes versions from the photo backup copy, a data-protection control; it is forced on staging by scripts/force-media-delete-alarm.sh
 footbag-production-snapshots-hourly-replication-backlog	us-west-2	notified	p94h p94i	the trigger is backup replication held back, a data-protection control
 footbag-production-snapshots-daily-replication-backlog	us-west-2	notified	p94h p94i	the trigger is backup replication held back, a data-protection control
 footbag-production-snapshots-routine-replication-backlog	us-west-2	notified	p94h p94i	the trigger is backup replication held back, a data-protection control
