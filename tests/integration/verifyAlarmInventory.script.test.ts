@@ -235,6 +235,13 @@ describe('unread state', () => {
     expect(res.out).toMatch(said);
   });
 
+  it('refuses a poll interval that is not a whole number, as a usage error', () => {
+    // Defect caught: a mistyped tunable reads as a failed inventory (exit 1).
+    const res = run(['--target', 'production'], { VERIFY_ALARM_INVENTORY_POLL_SECS: 'soon' });
+    expect(res.status).toBe(2);
+    expect(res.out).toMatch(/the poll interval must be a whole number of seconds/);
+  });
+
   it('refuses a state that declares no alarm', () => {
     // Defect caught: a tree never applied reading as "nothing missing".
     writeFileSync(join(st, 'state.json'), state([]));

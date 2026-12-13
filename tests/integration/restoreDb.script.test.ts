@@ -2041,13 +2041,13 @@ describe('the operator-facing restore script', () => {
 
   it('refuses without a destination rather than choosing one', () => {
     const res = runOperator([]);
-    expect(res.status).toBe(1);
+    expect(res.status).toBe(2);
     expect(res.stderr).toContain('name a destination');
   });
 
   it('refuses two destinations at once', () => {
     const res = runOperator(['--target', 'staging', '--to-local', join(workDir, 'out.db')]);
-    expect(res.status).toBe(1);
+    expect(res.status).toBe(2);
     expect(res.stderr).toContain('mutually exclusive');
   });
 
@@ -2081,7 +2081,7 @@ describe('the operator-facing restore script', () => {
       env: { ...env, AWS_PROFILE_BIN: join(stubDir, 'aws'), AWS_IDENTITY_BIN: join(stubDir, 'aws') },
       ...SPAWN_GUARD,
     });
-    expect(real.status).toBe(1);
+    expect(real.status).toBe(2);
     expect(real.stderr).toContain(refusal);
     expect(existsSync(marker), 'the refusal reached AWS or the host first').toBe(false);
 
@@ -2112,7 +2112,7 @@ describe('the operator-facing restore script', () => {
       env: { ...env, AWS_PROFILE_BIN: join(stubDir, 'aws'), AWS_IDENTITY_BIN: join(stubDir, 'aws') },
       ...SPAWN_GUARD,
     });
-    expect(viaStream.status).toBe(1);
+    expect(viaStream.status).toBe(2);
     expect(viaStream.stderr).toContain(refusal);
     expect(existsSync(marker), 'the stream refusal reached AWS or the host first').toBe(false);
 
@@ -2151,22 +2151,26 @@ describe('the operator-facing restore script', () => {
 
     // Each run is real, not a dry run, so a refusal placed after the identity
     // lookup or the snapshot listing would leave a line in the marker.
-    const leaks: string[][] = [
-      ['--to-local', join(workDir, 'prod-copy.db'), '--source', 'production'],
-      ['--to-local', join(workDir, 'dr-copy.db'), '--source', 'staging', '--bucket', 'footbag-production-db-snapshots-dr'],
-      ['--target', 'staging', '--source', 'production'],
-      ['--target', 'staging', '--bucket', 'footbag-production-db-snapshots'],
-      ['--target', 'staging', '--drill', '--source', 'production'],
+    // The stream check is decided from the flags before anything is looked at,
+    // so it refuses with the usage status 2. The bucket check comes after the
+    // local destination's checks have looked at the workstation, so it refuses
+    // with 1.
+    const leaks: Array<[string[], number]> = [
+      [['--to-local', join(workDir, 'prod-copy.db'), '--source', 'production'], 2],
+      [['--to-local', join(workDir, 'dr-copy.db'), '--source', 'staging', '--bucket', 'footbag-production-db-snapshots-dr'], 1],
+      [['--target', 'staging', '--source', 'production'], 2],
+      [['--target', 'staging', '--bucket', 'footbag-production-db-snapshots'], 1],
+      [['--target', 'staging', '--drill', '--source', 'production'], 2],
       // A staging bucket passes the bucket check, so only the stream check
       // stands between these runs and the staging host or the workstation.
-      ['--target', 'staging', '--source', 'production', '--bucket', 'footbag-staging-snapshots'],
-      ['--to-local', join(workDir, 'stream-copy.db'), '--source', 'production', '--bucket', 'footbag-staging-snapshots'],
+      [['--target', 'staging', '--source', 'production', '--bucket', 'footbag-staging-snapshots'], 2],
+      [['--to-local', join(workDir, 'stream-copy.db'), '--source', 'production', '--bucket', 'footbag-staging-snapshots'], 2],
     ];
-    for (const args of leaks) {
+    for (const [args, status] of leaks) {
       const res = spawnSync('setsid', ['bash', OPERATOR_SCRIPT, ...args], {
         encoding: 'utf8', input: '', env, ...SPAWN_GUARD,
       });
-      expect(res.status, args.join(' ')).toBe(1);
+      expect(res.status, args.join(' ')).toBe(status);
       expect(res.stderr, args.join(' ')).toContain(refusal);
     }
     expect(existsSync(marker), 'a refusal reached AWS or the host first').toBe(false);
@@ -2190,7 +2194,7 @@ describe('the operator-facing restore script', () => {
     // is. One that fell through to a local destination would quietly bring
     // back the workstation copy it replaced.
     const res = runOperator(['--drill', '--to-local', join(workDir, 'x.db'), '--source', 'staging']);
-    expect(res.status).toBe(1);
+    expect(res.status).toBe(2);
     expect(res.stderr).toContain('--drill runs on a host');
     expect(existsSync(join(workDir, 'x.db'))).toBe(false);
   });
@@ -2203,7 +2207,7 @@ describe('the operator-facing restore script', () => {
     // Defect caught: an in-place restore run where a drill check was meant, or
     // a value of the wrong shape sent toward a query on the host.
     const res = runOperator(args);
-    expect(res.status).not.toBe(0);
+    expect(res.status).toBe(2);
     expect(res.stderr).toMatch(message);
   });
 
@@ -2400,7 +2404,7 @@ describe('the operator-facing restore script', () => {
       const log = join(workDir, 'search-calls.log');
       rmSync(log, { force: true });
       const res = runOperator(args, { ...process.env, RESTORE_DB_AWS_BIN: searchStub() });
-      expect(res.status).toBe(1);
+      expect(res.status).toBe(2);
       expect(res.stderr).toMatch(why);
       expect(existsSync(log)).toBe(false);
     });
@@ -2527,13 +2531,13 @@ describe('the operator-facing restore script', () => {
 
   it('refuses a resume with no host, or with a snapshot to restore', () => {
     const noHost = runOperator(['--resume-erasure-replay']);
-    expect(noHost.status).toBe(1);
+    expect(noHost.status).toBe(2);
     expect(noHost.stderr).toContain('name a destination');
 
     const withSnapshot = runOperator([
       '--target', 'staging', '--resume-erasure-replay', '--snapshot', 'routine/x.db.gz',
     ]);
-    expect(withSnapshot.status).toBe(1);
+    expect(withSnapshot.status).toBe(2);
     expect(withSnapshot.stderr).toContain('--resume-erasure-replay takes only --target');
   });
 
@@ -2761,9 +2765,15 @@ describe('the operator-facing restore script', () => {
     ['a key no writer produces', ['--target', 'staging', '--snapshot', 'routine/2026/08/21/footbag-x.db.gz'], /is not a database key/],
     ['a key climbing out of its prefix', ['--target', 'staging', '--snapshot', 'routine/../pre-flip/footbag-20260821T055900Z.db.gz'], /is not a database key/],
     ['a rollback artifact filed under another id', ['--target', 'production', '--pre-flip', '--snapshot', 'pre-flip/pre-cutover-20261215T000000Z/pre-cutover-20261216T000000Z.db.gz'], /is not a database key/],
+    // Defect caught: a restore onto an empty host run as a drill or a resume,
+    // where the empty-host path would skip the checks those modes need.
+    ['an empty host as a drill', ['--target', 'staging', '--onto-empty', '--drill'], /--onto-empty restores onto a named host that has no database/],
+    // Defect caught: a resume with nowhere to run the replay falling through
+    // to a local restore.
+    ['a resume with a local destination', ['--to-local', '/nonexistent/footbag-resume.db', '--source', 'staging', '--resume-erasure-replay'], /--resume-erasure-replay runs on a host/],
   ])('refuses a declaration made on %s, before reaching anything', (_label, args, message) => {
     const res = spawnSync('bash', [OPERATOR_SCRIPT, ...args], { encoding: 'utf8', input: '', ...SPAWN_GUARD });
-    expect(res.status).toBe(1);
+    expect(res.status).toBe(2);
     expect(res.stderr).toMatch(message);
   });
 
@@ -2900,7 +2910,7 @@ describe('the operator-facing restore script', () => {
 
   it('refuses a snapshot stream that is not one of the two environments', () => {
     const res = runOperator(['--to-local', join(workDir, 'out.db'), '--source', 'prod']);
-    expect(res.status).toBe(1);
+    expect(res.status).toBe(2);
     expect(res.stderr).toContain("must be 'staging' or 'production'");
   });
 

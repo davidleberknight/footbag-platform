@@ -290,9 +290,11 @@ describe('requiring a snapshot to have been taken', () => {
 
 describe('the target', () => {
   it('is required, with no default environment', () => {
+    // Defect caught: a missing target reported as a failed check (exit 1), so a
+    // caller reading the status takes a mistyped command for a stopped snapshot.
     const r = run(null, [['2026-10-06T15:01:40+00:00', 'Success']]);
-    expect(r.status).not.toBe(0);
-    expect(r.out).toContain('--target must be staging or production');
+    expect(r.status).toBe(2);
+    expect(r.out).toContain('verify-host-snapshots: --target must be staging or production');
     expect(r.calls).toBe('');
   });
 });

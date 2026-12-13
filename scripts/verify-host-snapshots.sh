@@ -78,7 +78,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ "$TARGET" == "staging" || "$TARGET" == "production" ]] \
-  || die "--target must be staging or production (got '${TARGET}')"
+  || { echo "verify-host-snapshots: --target must be staging or production (got '${TARGET}')" >&2; exit 2; }
 
 AWS_BIN="${VERIFY_HOST_SNAPSHOTS_AWS_BIN:-aws}"
 TF_BIN="${VERIFY_HOST_SNAPSHOTS_TERRAFORM_BIN:-terraform}"

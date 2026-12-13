@@ -133,7 +133,7 @@ if [[ -n "$DELETE_SNAP" ]]; then
     cr_error "--yes is refused for production: a production evidence snapshot is deleted only by a person at the terminal"; exit 2
   fi
   DELETE_WAIT_SECS="${PRESERVE_HOST_EVIDENCE_DELETE_WAIT_SECS:-300}"
-  [[ "$DELETE_WAIT_SECS" =~ ^[0-9]+$ ]] || cr_die "the delete wait must be a whole number of seconds, not '${DELETE_WAIT_SECS}'"
+  [[ "$DELETE_WAIT_SECS" =~ ^[0-9]+$ ]] || { cr_error "the delete wait must be a whole number of seconds, not '${DELETE_WAIT_SECS}'"; exit 2; }
   aws_profile_ensure || cr_die "no AWS identity is available to read and delete the snapshot"
 
   # A read that fails for any reason but NotFound is an error, never "absent".
@@ -189,7 +189,7 @@ fi
 
 TF_OUTPUT_BIN="${PRESERVE_HOST_EVIDENCE_TERRAFORM_BIN:-terraform}"
 POLL_SECS="${PRESERVE_HOST_EVIDENCE_POLL_SECS:-30}"
-[[ "$POLL_SECS" =~ ^[0-9]+$ ]] || cr_die "the poll interval must be a whole number of seconds, not '${POLL_SECS}'"
+[[ "$POLL_SECS" =~ ^[0-9]+$ ]] || { cr_error "the poll interval must be a whole number of seconds, not '${POLL_SECS}'"; exit 2; }
 
 aws_profile_ensure || cr_die "no AWS identity is available for the snapshot and the export"
 tf_instance_name "$TARGET" || cr_die "could not read the ${TARGET} instance name from Terraform"

@@ -195,8 +195,8 @@ describe('the operator-facing restart', () => {
     const { env, sessions } = standInHost();
     for (const args of [[], ['--target', 'prod']]) {
       const res = runOperator(args, env);
-      expect(res.status, args.join(' ')).toBe(1);
-      expect(res.stderr).toContain('--target must be production or staging');
+      expect(res.status, args.join(' ')).toBe(2);
+      expect(res.stderr).toContain('restart-host: --target must be production or staging');
     }
     expect(existsSync(sessions)).toBe(false);
   });

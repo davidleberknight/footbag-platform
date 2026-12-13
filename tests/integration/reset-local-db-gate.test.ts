@@ -94,6 +94,33 @@ describe('scripts/reset-local-db.sh — environment refusal gate', () => {
       fs.rmSync(sandbox, { recursive: true, force: true });
     }
   });
+
+  it('refuses an unknown argument with exit 2 before any work, and lets a known phase through', () => {
+    // Defect caught: a mistyped phase refused only after the preflights and the
+    // environment build, so the run reads as a broken tool rather than a typo,
+    // or a typo taken as a request for the full reset.
+    // The sandbox cwd makes a run that got past the argument check stop at the
+    // missing-fixture preflight, which exits 1 and writes nothing.
+    const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'footbag-test-reset-gate-'));
+    const spawn = (arg: string) =>
+      spawnSync('bash', [path.join(REPO_ROOT, SCRIPT), arg], {
+        cwd: sandbox,
+        env: { PATH: process.env.PATH ?? '', FOOTBAG_DB_PATH: './database/footbag-gate-test.db', CURATOR_SEED: 'no' },
+        encoding: 'utf-8',
+        ...SPAWN_GUARD,
+      });
+    try {
+      const typo = spawn('--slates');
+      expect(typo.status, typo.stderr).toBe(2);
+      expect(typo.stderr).toMatch(/unknown argument '--slates'/);
+      expect(typo.stderr).not.toMatch(/MISSING:|not found/);
+      const known = spawn('--slate');
+      expect(known.status, known.stderr).not.toBe(2);
+      expect(known.stderr).not.toMatch(/unknown argument/);
+    } finally {
+      fs.rmSync(sandbox, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('the database built for a host carries no local-only affordances', () => {

@@ -158,16 +158,20 @@ done
 if [[ -n "${DEPLOY_TARGET:-}" ]]; then
   cr_error "DEPLOY_TARGET is set in this shell ('${DEPLOY_TARGET}'). Name the host with"
   echo "       --target instead; this script sets DEPLOY_TARGET itself." >&2
-  exit 1
+  exit 2
 fi
 
 die() { cr_die "$*"; }
+# A refusal of the invocation itself, decided from the flags alone: the usage
+# status 2, where die's 1 is a refusal made after reading the migration file or
+# reaching the host.
+refuse_usage() { cr_error "$*"; exit 2; }
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 MIGRATIONS_DIR="$(cd "${SCRIPT_DIR}/../database/migrations" 2>/dev/null && pwd || true)"
 
 [[ -n "$MIGRATION_FILE" ]] \
-  || die "--migration is required; use scripts/deploy-code.sh for a code-only deploy"
+  || refuse_usage "--migration is required; use scripts/deploy-code.sh for a code-only deploy"
 
 # A bare name resolves against the migrations directory, so the usual invocation
 # names the migration rather than a path into the checkout. A path still works,

@@ -85,11 +85,13 @@ For a brand-new view, add a `*Group` interface in `freestyleService.ts`, add the
 ### Required invariants (every browse view)
 
 - **Sort within groups: ADD ascending, then trick name alphabetical.** Documented per-view
-  exception: the family view puts the family anchor first, then ADD ascending.
-- **Empty groups hidden** via an `entries.length > 0` filter. A per-view exception needs curator
+  exception: the family view puts the family's base trick first, then operator rung ascending,
+  then trick name alphabetical.
+- **Empty groups hidden** via a `cards.length > 0` filter. A per-view exception needs curator
   approval.
-- **Modifier-stub rows excluded** at the row-filtering step. Modifier rows are foreign-key targets,
-  not public tricks, and never render on a browse view.
+- **Modifier-stub rows excluded** at the row-filtering step. Modifier rows are not public tricks
+  and never render on a browse view; modifier links point at `freestyle_trick_modifiers`, not at
+  these rows.
 - **Rows built via `shapeDictionaryTrickCard()`.** Never inline the shaping, never bypass the helper.
 - **`FreestyleTrickRowWithStatus`** is the row type the shaper needs; the operational-notation column
   lives there, not on the base `FreestyleTrickRow`.

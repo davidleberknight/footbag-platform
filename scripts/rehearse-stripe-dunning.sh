@@ -110,11 +110,17 @@ usage() {
   sed -n '2,/^set -eu/{/^set -eu/d;p;}' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
   exit 2
 }
+# An invocation refused before any work exits 2, not 1, so a caller can tell a
+# mistyped command from a run that found a problem.
+usage_error() {
+  cr_error "$*"
+  exit 2
+}
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --target) TARGET="${2:-}";    shift 2 || cr_die "--target requires an argument" ;;
-    --clock)  CLOCK_ARG="${2:-}"; shift 2 || cr_die "--clock requires a clock id" ;;
+    --target) TARGET="${2:-}";    shift 2 || usage_error "--target requires an argument" ;;
+    --clock)  CLOCK_ARG="${2:-}"; shift 2 || usage_error "--clock requires a clock id" ;;
     --apply)  APPLY=1; shift ;;
     -h|--help) usage ;;
     *)        echo "ERROR: unknown argument: $1" >&2; usage ;;
@@ -122,9 +128,9 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ "$TARGET" == "production" ]] \
-  || cr_die "--target must be production: it is the only host whose payment adapter can hold a test key"
+  || usage_error "--target must be production: it is the only host whose payment adapter can hold a test key"
 [[ -z "$CLOCK_ARG" || "$CLOCK_ARG" =~ ^clock_[A-Za-z0-9]+$ ]] \
-  || cr_die "--clock must be a test clock id (clock_...)"
+  || usage_error "--clock must be a test clock id (clock_...)"
 command -v jq >/dev/null || cr_die "jq is required"
 
 # Test seams. A stubbed run proves nothing about the account, so it says so.

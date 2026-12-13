@@ -855,7 +855,7 @@ describe('the operator-facing script', () => {
 
   it('refuses without a migration file, so it can never be a code-only deploy by accident', () => {
     const res = runOperator([]);
-    expect(res.status).toBe(1);
+    expect(res.status).toBe(2);
     expect(res.stderr).toContain('--migration is required');
   });
 
@@ -1107,7 +1107,7 @@ describe('the operator-facing script', () => {
     const res = runOperator(['--target', 'staging', '--migration', ordinaryMigration()], {
       DEPLOY_TARGET: 'footbag-production',
     });
-    expect(res.status).toBe(1);
+    expect(res.status).toBe(2);
     expect(res.stderr).toContain('DEPLOY_TARGET is set in this shell');
   });
 

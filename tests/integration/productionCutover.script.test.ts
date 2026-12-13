@@ -3303,6 +3303,17 @@ describe('production-cutover.sh retained-names', () => {
     }
   });
 
+  // Defect caught: a malformed --names value written into the values file, or
+  // let through as a run that succeeded. The refusal comes after the values
+  // file is read, so it is a refused step (exit 1). The list the narrowing case
+  // above passes is the valid run through the same check.
+  it('refuses a --names value that is not a list of names and changes nothing', () => {
+    const r = choose(NAMED_VALUES, ['--names', 'a"b']);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/--names takes lowercase names/);
+    expect(values()).toBe(NAMED_VALUES);
+  });
+
   // Defect caught: a dry run, or a declined one, that wrote the file.
   it('writes nothing on a dry run, without the typed word, or under --yes', () => {
     setValues(NAMED_VALUES);

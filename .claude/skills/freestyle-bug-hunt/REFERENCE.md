@@ -158,10 +158,10 @@ collapse; observational topology never masquerades as canonical ontology.
 ### §F5 Modifier single-authority drift
 
 The modifier registry (`freestyle_trick_modifiers`) is the canonical source for every
-operator's ADD value, and the `freestyle_operators` table for its structure and cross-axis
-behavior; drift between them and any rendered surface is a bug. Compare against the
-registry, not the `category = 'modifier'` rows of `freestyle_tricks`, which are link
-targets. Corollaries: no primitive-modifier row for compound concepts the doctrine defines
+modifier's ADD value, and the `freestyle_operators` table for an operator's structure and
+cross-axis behavior; drift between them and any rendered surface is a bug. Compare against the
+registry, not the `category = 'modifier'` rows of `freestyle_tricks`: modifier links point at
+the registry, never at those rows. Corollaries: no primitive-modifier row for compound concepts the doctrine defines
 as compositions (the dictionary skill names the canonical example), and operator pages
 agree with the registry and the operators table.
 
@@ -250,8 +250,9 @@ Every browse view renders the shared dictionary trick row (the row contract, pin
 browse-row-contract route test, which loops a hand-written `BROWSE_VIEWS` list over seeded
 fixtures: diff that list against the service's `allowedViews`, and grade the pin partial
 for any view it omits): rows shaped only by the service row shaper, no row-internal markup
-in templates, ADD-ascending-then-name sort (the family view puts the family anchor first,
-then ADD ascending), empty groups hidden (except a curator-approved per-view exception),
+in templates, ADD-ascending-then-name sort (the family view puts the family's base trick
+first, then operator rung ascending, then name alphabetical), empty groups hidden (except a
+curator-approved per-view exception),
 modifier-stub rows excluded, one heading
 system across views, no authoring status on a row, and observational views carrying their
 exploratory status label and non-override footer.
@@ -440,8 +441,7 @@ Records render honestly: an unknown value stays unknown and a placeholder date n
 as real; precision and confidence values come from their fixed vocabularies; a superseded
 record points at a real row and the chain has no cycle; a holder name that does not resolve
 renders as plain text; leader aggregates recompute from the rows; a historical person's
-display follows `docs/DATA_GOVERNANCE.md`. The freestyle records and leaders pages read the
-same tables: diff the facts they show for the same record.
+display follows `docs/DATA_GOVERNANCE.md`.
 
 ### §F24 Trick-reference media contract
 

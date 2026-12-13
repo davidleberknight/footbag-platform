@@ -75,13 +75,19 @@ usage() {
   sed -n '2,/^set -eu/{/^set -eu/d;p;}' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
   exit 2
 }
+# An invocation refused before any work exits 2, not 1, so a caller can tell a
+# mistyped command from a run that found a problem.
+usage_error() {
+  cr_error "$*"
+  exit 2
+}
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --target)     TARGET="${2:-}";     shift 2 || cr_die "--target requires an argument" ;;
-    --member)     MEMBER="${2:-}";     shift 2 || cr_die "--member requires a slug" ;;
+    --target)     TARGET="${2:-}";     shift 2 || usage_error "--target requires an argument" ;;
+    --member)     MEMBER="${2:-}";     shift 2 || usage_error "--member requires a slug" ;;
     --member-from-tty) MEMBER_FROM_TTY=1; shift ;;
-    --record-dir) RECORD_DIR="${2:-}"; shift 2 || cr_die "--record-dir requires a directory" ;;
+    --record-dir) RECORD_DIR="${2:-}"; shift 2 || usage_error "--record-dir requires a directory" ;;
     --apply)      APPLY=1; shift ;;
     -h|--help)    usage ;;
     *)            echo "ERROR: unknown argument: $1" >&2; usage ;;
@@ -89,9 +95,9 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ "$TARGET" == "production" ]] \
-  || cr_die "--target must be production: it is the only host whose payment adapter can hold a test key"
+  || usage_error "--target must be production: it is the only host whose payment adapter can hold a test key"
 if (( MEMBER_FROM_TTY )); then
-  [[ -z "$MEMBER" ]] || cr_die "give the member with --member or --member-from-tty, not both"
+  [[ -z "$MEMBER" ]] || usage_error "give the member with --member or --member-from-tty, not both"
   # Asked at the terminal, so a run named in advance (the readiness sitting)
   # can link whichever member the operator chooses on the day.
   terminal_present || cr_die "no terminal to ask for the member on. Run it from an interactive shell."

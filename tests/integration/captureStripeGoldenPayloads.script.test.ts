@@ -170,23 +170,41 @@ describe('capture-stripe-golden-payloads.sh: arguments', () => {
 
   it('refuses every target but production, and lets production through', () => {
     // Staging runs the stub adapter, so nothing it holds is the provider's shape.
+    // A wrong target is refused before any work, as a usage error (exit 2).
     const refused = runScript(['--target', 'staging', '--list', '--since', '2026-11-20']);
-    expect(refused.exitCode).toBe(1);
+    expect(refused.exitCode).toBe(2);
     expect(refused.output).toMatch(/--target must be production/);
     expect(refused.curlCalls).toHaveLength(0);
     expect(runScript(['--target', 'production', '--list', '--since', '2026-11-20']).exitCode).toBe(0);
   });
 
   it('needs a date to list from, and a manifest and an output to capture', () => {
-    expect(runScript(['--target', 'production', '--list']).output).toMatch(/--list needs --since/);
-    expect(runScript(['--target', 'production', '--list', '--since', '20 Nov']).output)
-      .toMatch(/--since must be YYYY-MM-DD/);
+    // Defect caught: a malformed invocation reads as a failed capture (exit 1),
+    // so a caller cannot tell a mistyped command from a run that found a problem.
+    const noSince = runScript(['--target', 'production', '--list']);
+    expect(noSince.output).toMatch(/--list needs --since/);
+    expect(noSince.exitCode).toBe(2);
+    // The date's shape is checked after a capture or a --check has read the
+    // manifest, so it is refused as a failure (exit 1) in every mode alike.
+    const badSince = runScript(['--target', 'production', '--list', '--since', '20 Nov']);
+    expect(badSince.output).toMatch(/--since must be YYYY-MM-DD/);
+    expect(badSince.exitCode).toBe(1);
     // The readiness sitting passes the UTC time a step started.
     expect(runScript(['--target', 'production', '--list', '--since', '2026-11-20T09:15:00Z']).exitCode).toBe(0);
     expect(runScript(['--target', 'production', '--list', '--since', '2026-11-20T09:15']).output)
       .toMatch(/--since must be YYYY-MM-DD or a UTC time/);
-    expect(runScript(['--target', 'production', '--manifest', manifest(ONE_LINE)]).output)
-      .toMatch(/needs both --manifest <file> and --out <file>/);
+    const noOut = runScript(['--target', 'production', '--manifest', manifest(ONE_LINE)]);
+    expect(noOut.output).toMatch(/needs both --manifest <file> and --out <file>/);
+    expect(noOut.exitCode).toBe(2);
+    expect(runScript(['--target']).exitCode).toBe(2);
+  });
+
+  it('refuses an unreadable manifest as a failure, not a usage error', () => {
+    // Defect caught: a refusal made after looking at the filesystem is reported
+    // as a mistyped command, so the operator fixes the wrong thing.
+    const r = runScript(CAPTURE(join(dir, 'no-such-manifest'), join(dir, 'never.json')));
+    expect(r.exitCode).toBe(1);
+    expect(r.output).toMatch(/cannot read the manifest/);
   });
 
   it('refuses a manifest line that names no event', () => {
@@ -280,8 +298,8 @@ describe('capture-stripe-golden-payloads.sh --check: the manifest the readiness 
 
   it('refuses --check beside --out or --list', () => {
     const m = manifestOf(kinds());
-    expect(runScript([...CHECK(m), '--out', join(dir, 'never.json')]).exitCode).toBe(1);
-    expect(runScript([...CHECK(m), '--list']).exitCode).toBe(1);
+    expect(runScript([...CHECK(m), '--out', join(dir, 'never.json')]).exitCode).toBe(2);
+    expect(runScript([...CHECK(m), '--list']).exitCode).toBe(2);
   });
 });
 

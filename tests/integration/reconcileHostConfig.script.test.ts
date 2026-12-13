@@ -255,9 +255,24 @@ describe.skipIf(!requireToolInCI('sqlite3', '-version'))(
 
     it('refuses to apply without a reason, before reaching the host', () => {
       const res = h.run(['--target', 'staging', '--apply', '--yes']);
-      expect(res.status).toBe(1);
+      expect(res.status).toBe(2);
       expect(res.stderr).toContain('--reason is required');
       expect(res.stream).toBeNull();
+    });
+
+    it('refuses a run that names no action, or a --target with no value, as a usage error', () => {
+      // Defect caught: a mistyped command reported as a failed run (exit 1)
+      // rather than a refused invocation (exit 2), or a trailing --target
+      // ending the run on a bare shift with no word of what was wrong.
+      const noAction = h.run(['--target', 'staging', '--reason', 'r', '--yes']);
+      expect(noAction.status).toBe(2);
+      expect(noAction.stderr).toContain('one of --status or --apply is required');
+      expect(noAction.stream).toBeNull();
+
+      const noTarget = h.run(['--status', '--target']);
+      expect(noTarget.status).toBe(2);
+      expect(noTarget.stderr).toContain('--target requires an environment name');
+      expect(noTarget.stream).toBeNull();
     });
 
     it('refuses a host that records another environment, and writes nothing', () => {
@@ -303,7 +318,7 @@ describe.skipIf(!requireToolInCI('sqlite3', '-version'))(
       // on a bare shift, with no word of what was wrong.
       for (const flag of ['--reason', '--actor', '--key']) {
         const res = h.run(['--target', 'staging', '--apply', flag]);
-        expect(res.status, flag).toBe(1);
+        expect(res.status, flag).toBe(2);
         expect(res.stderr, flag).toContain(`${flag} requires a value`);
         expect(res.stream, flag).toBeNull();
       }
@@ -314,7 +329,7 @@ describe.skipIf(!requireToolInCI('sqlite3', '-version'))(
       // own database by a typed flag.
       drift('2');
       const res = h.run(['--target', 'staging', '--status', '--db-file', '/tmp/elsewhere.db']);
-      expect(res.status).toBe(1);
+      expect(res.status).toBe(2);
       expect(res.stderr).toContain("unknown argument '--db-file'");
       expect(res.stream).toBeNull();
     });

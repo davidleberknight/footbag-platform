@@ -71,6 +71,8 @@ interface World {
   present: string[];
   /** Keys present in the destination once a job has been created, as the job's copying would leave it. */
   presentAfterJob?: string[];
+  /** The poll interval the run is given; zero unless named. */
+  pollSeconds?: string;
 }
 
 function healthy(): World {
@@ -185,7 +187,7 @@ function run(args: string[], w: World, typed?: string) {
     ...process.env,
     BACKFILL_REPLICATION_AWS_BIN: aws,
     BACKFILL_REPLICATION_TERRAFORM_BIN: tf,
-    BACKFILL_REPLICATION_POLL_SECONDS: '0',
+    BACKFILL_REPLICATION_POLL_SECONDS: w.pollSeconds ?? '0',
   };
   if (typed !== undefined) {
     // At a terminal, which shows stdout and stderr together.
@@ -448,6 +450,14 @@ describe('backfilling replication', () => {
 
     const res = run(STAGING.concat('--dry-run'), healthy());
     expect(res.stderr).toContain('TEST SEAM BACKFILL_REPLICATION_AWS_BIN is set');
+  });
+
+  it('refuses a poll interval that is not a whole number, as a usage error, before any call', () => {
+    // Defect caught: a mistyped tunable reads as a failed backfill (exit 1).
+    const res = run(STAGING.concat('--dry-run'), { ...healthy(), pollSeconds: 'soon' });
+    expect(res.status).toBe(2);
+    expect(res.stderr).toContain('backfill-replication: BACKFILL_REPLICATION_POLL_SECONDS must be a whole number of seconds');
+    expect(calls()).toBe('');
   });
 });
 

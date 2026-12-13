@@ -499,6 +499,15 @@ describe('refusals', () => {
     expect(calls()).toEqual([]);
   });
 
+  it('refuses a poll interval that is not a whole number before reading anything', () => {
+    // Defect caught: a mistyped tunable reads as a failed health read (exit 1),
+    // so a caller waiting on the burst takes it for an unhealthy host.
+    const res = run(['--target', 'staging', '--alarms-only'], { CHECK_ENV_HEALTH_POLL_SECS: 'soon' });
+    expect(res.status).toBe(2);
+    expect(res.out).toMatch(/the poll interval must be a whole number of seconds/);
+    expect(calls()).toEqual([]);
+  });
+
   it('says on stderr that a stand-in is in use', () => {
     const res = run(['--target', 'staging', '--alarms-only']);
     expect(res.out).toMatch(/SYNTHETIC: CHECK_ENV_HEALTH_AWS_BIN=/);

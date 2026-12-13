@@ -64,7 +64,7 @@ Notes:
   - Allows FOOTBAG_ENV in {development, staging}; unset defaults to development.
   - Reads FOOTBAG_DB_PATH (default: ./database/footbag.db).
 EOF
-  exit 1
+  exit "${1:-2}"
 }
 
 # Positive guards: refuse production. Allow development and staging.
@@ -144,7 +144,7 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     -h|--help)
-      usage
+      usage 0
       ;;
     *)
       echo "Unknown action: $1" >&2

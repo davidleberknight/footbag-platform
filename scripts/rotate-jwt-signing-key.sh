@@ -53,6 +53,9 @@
 # set: ROTATE_JWT_TF_APPLY and ROTATE_JWT_RESTART replace the two scripts it runs;
 # ROTATE_JWT_AWS_BIN, ROTATE_JWT_TERRAFORM_BIN and ROTATE_JWT_CURL_BIN replace
 # the tools; ROTATE_JWT_PROBE_TRIES shortens the post-restart wait.
+#
+# Exit: 0 rotated and proved; 1 failed, not confirmed, or refused after
+# looking at the environment; 2 usage error, refused before any work.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -78,9 +81,10 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+usage_die() { echo "rotate-jwt-signing-key: $*" >&2; exit 2; }
 [[ "$TARGET" == "staging" || "$TARGET" == "production" ]] \
-  || die "--target must be staging or production (got '${TARGET}')"
-[[ "$FROM_STEP" =~ ^[123]$ ]] || die "--from-step must be 1, 2 or 3 (got '${FROM_STEP}')"
+  || usage_die "--target must be staging or production (got '${TARGET}')"
+[[ "$FROM_STEP" =~ ^[123]$ ]] || usage_die "--from-step must be 1, 2 or 3 (got '${FROM_STEP}')"
 
 TF_APPLY="${ROTATE_JWT_TF_APPLY:-${SCRIPT_DIR}/terraform-apply.sh}"
 RESTART="${ROTATE_JWT_RESTART:-${SCRIPT_DIR}/restart-host.sh}"

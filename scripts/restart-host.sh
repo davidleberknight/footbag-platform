@@ -44,6 +44,9 @@
 #
 #   < ~/AWS/AWS_OPERATOR.txt bash scripts/restart-host.sh --target staging
 #   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/restart-host.sh --target production
+#
+# Exit: 0 restarted and ready; 1 failed, not confirmed, or refused after
+# looking at the environment; 2 usage error, refused before any work.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -63,8 +66,6 @@ READINESS_LIB="${SCRIPT_DIR}/lib/stack-readiness-remote.sh"
 
 TARGET=""
 
-die() { echo "restart-host: $*" >&2; exit 1; }
-
 usage() {
   # Bounded by the first `set -eu` rather than a line number, so editing the
   # header cannot silently truncate the help text.
@@ -81,7 +82,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ "$TARGET" == "production" || "$TARGET" == "staging" ]] \
-  || die "--target must be production or staging (got '${TARGET}')"
+  || { echo "restart-host: --target must be production or staging (got '${TARGET}')" >&2; exit 2; }
 
 # One closing report from here on: every problem the run or the host meets is
 # listed once at the end. Sourced after the usage checks, so they keep their

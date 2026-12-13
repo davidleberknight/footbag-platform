@@ -105,13 +105,19 @@ usage() {
   sed -n '2,/^set -eu/{/^set -eu/d;p;}' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
   exit 2
 }
+# An invocation refused before any work exits 2, not 1, so a caller can tell a
+# mistyped command from a run that found a problem.
+usage_error() {
+  cr_error "$*"
+  exit 2
+}
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --target)  TARGET="${2:-}";          shift 2 || cr_die "--target requires an argument" ;;
-    --act)     ACT="${2:-}";             shift 2 || cr_die "--act requires an act" ;;
-    --since)   SINCE="${2:-}";           shift 2 || cr_die "--since requires a UTC time" ;;
-    --profile) AWS_PROFILE_ARG="${2:-}"; shift 2 || cr_die "--profile requires a profile" ;;
+    --target)  TARGET="${2:-}";          shift 2 || usage_error "--target requires an argument" ;;
+    --act)     ACT="${2:-}";             shift 2 || usage_error "--act requires an act" ;;
+    --since)   SINCE="${2:-}";           shift 2 || usage_error "--since requires a UTC time" ;;
+    --profile) AWS_PROFILE_ARG="${2:-}"; shift 2 || usage_error "--profile requires a profile" ;;
     --apply)   APPLY=1; shift ;;
     -h|--help) usage ;;
     *)         echo "ERROR: unknown argument: $1" >&2; usage ;;
@@ -119,14 +125,14 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ "$TARGET" == "production" ]] \
-  || cr_die "--target must be production: it is the only host whose payment adapter can hold a test key"
+  || usage_error "--target must be production: it is the only host whose payment adapter can hold a test key"
 case "$ACT" in
   refunds|dispute|subscription-flags) ;;
-  *) cr_die "--act must be refunds, dispute or subscription-flags (got '${ACT}')" ;;
+  *) usage_error "--act must be refunds, dispute or subscription-flags (got '${ACT}')" ;;
 esac
 [[ "$SINCE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] \
-  || cr_die "--since takes a UTC time, YYYY-MM-DDTHH:MM:SSZ (got '${SINCE}')"
-SINCE_EPOCH="$(date -u -d "$SINCE" +%s 2>/dev/null)" || cr_die "--since is not a real time: ${SINCE}"
+  || usage_error "--since takes a UTC time, YYYY-MM-DDTHH:MM:SSZ (got '${SINCE}')"
+SINCE_EPOCH="$(date -u -d "$SINCE" +%s 2>/dev/null)" || usage_error "--since is not a real time: ${SINCE}"
 command -v jq >/dev/null || cr_die "jq is required"
 
 # Test seams. A stubbed run proves nothing about the account, so it says so.

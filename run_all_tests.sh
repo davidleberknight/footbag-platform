@@ -27,7 +27,11 @@
 #
 # Prints a per-gate summary with each gate's elapsed seconds, then ends every run,
 # however it ends, with one verdict banner as the last output, carrying the exit
-# code it returns; non-zero if any gate fails. In the bare run the set of gates
+# code it returns: 0 every scheduled gate passed; 1 a gate failed, or the run was
+# refused for a missing tool; 2 the command line was refused before any gate;
+# 3 INCOMPLETE, a gate that stands for a push-gate job did not run; 4 VOID, the
+# tree changed while the run was in flight; 5 FATAL, a real-data tree changed
+# during the run; 129, 130 or 143 interrupted. In the bare run the set of gates
 # matches CI, save for the two GitHub-hosted jobs listed below that cannot run
 # here, and the report-only dependency audit, which reads the package registry at
 # the moment it runs and so runs on request (--audit) before a production deploy.
@@ -120,7 +124,7 @@ for arg in "$@"; do
     --quick)              QUICK=1 ;;
     --full)
       echo "ERROR: --full is retired. The bare ./run_all_tests.sh is the thorough local gate; run it with no mode." >&2
-      exit 1 ;;
+      exit 2 ;;
     --staging)            STAGING=1 ;;
     --plan)               PLAN=1 ;;
     --with-persona-crawl) WITH_PERSONA_CRAWL=1 ;;
@@ -250,7 +254,7 @@ Not run here:
 USAGE
       exit 0
       ;;
-    *) echo "unknown arg: $arg" >&2; exit 1 ;;
+    *) echo "unknown arg: $arg" >&2; exit 2 ;;
   esac
 done
 
@@ -258,11 +262,11 @@ done
 # reader has to ask for. --staging adds to either mode and implies neither.
 if (( QUICK == 0 && SKIP_SECRET_SCAN == 1 )); then
   echo "ERROR: --skip-secret-scan is a --quick switch: the bare run is the whole gate." >&2
-  exit 1
+  exit 2
 fi
 if (( SKIP_PY == 1 && (QUICK == 1 || WITH_LEGACY_MIRROR == 1) )); then
   echo "ERROR: --skip-py is a switch of the bare run, and cannot be combined with --quick or --with-legacy-mirror." >&2
-  exit 1
+  exit 2
 fi
 FULL=$(( QUICK == 0 ? 1 : 0 ))
 
@@ -1225,7 +1229,7 @@ run_gate() {
       dump_failures
       LOCAL_VERDICT="stopped"
       if ! assert_real_data_untouched; then
-        end_run FATAL 2 "a real-data tree changed during this run (the FATAL lines above); do not trust any result" \
+        end_run FATAL 5 "a real-data tree changed during this run (the FATAL lines above); do not trust any result" \
           "find what wrote into the real-data tree before re-running"
       fi
       end_run FAILED 1 "--fail-fast stopped the run at its first failing gate, ${name}" "fix ${name} and re-run"
@@ -1444,7 +1448,7 @@ final_verdict() {
   local uncovered local_why=""
   if ! assert_real_data_untouched; then
     LOCAL_VERDICT="not trusted"
-    end_run FATAL 2 "a real-data tree changed during this run (the FATAL lines above); do not trust any result" \
+    end_run FATAL 5 "a real-data tree changed during this run (the FATAL lines above); do not trust any result" \
       "find what wrote into the real-data tree before re-running"
   fi
   if ! assert_source_tree_unchanged; then

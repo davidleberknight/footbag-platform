@@ -121,9 +121,22 @@ describe('rotating the origin-verify secret', () => {
   it('refuses a missing or unknown target before doing anything', () => {
     for (const args of [[], ['--target', 'prod']]) {
       const res = run(args);
-      expect(res.status, args.join(' ')).toBe(1);
+      expect(res.status, args.join(' ')).toBe(2);
       expect(res.stderr).toContain('--target must be staging or production');
     }
+    expect(calls()).toBe('');
+  });
+
+  it('refuses a bad --from-step, or --finish with --from-step, as a usage error, before doing anything', () => {
+    // Defect caught: a mistyped resume reported as a failed rotation (exit 1)
+    // rather than a refused invocation (exit 2). The resume and --finish cases
+    // below show the valid forms still run.
+    const bad = run(['--target', 'staging', '--from-step', '4']);
+    expect(bad.status).toBe(2);
+    expect(bad.stderr).toContain("--from-step must be 1, 2 or 3 (got '4')");
+    const both = run(['--target', 'staging', '--finish', '--from-step', '2']);
+    expect(both.status).toBe(2);
+    expect(both.stderr).toContain('--finish and --from-step do not go together');
     expect(calls()).toBe('');
   });
 

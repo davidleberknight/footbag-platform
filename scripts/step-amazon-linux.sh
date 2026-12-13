@@ -54,6 +54,9 @@
 #
 # A re-run on a host already at the pin, with nothing left to install and no
 # reboot pending, changes nothing and says so.
+#
+# Exit: 0 done; 1 failed, not confirmed, or refused after looking at the
+# environment; 2 usage error, refused before any work.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -109,7 +112,7 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 [[ "$TARGET" == "production" || "$TARGET" == "staging" ]] \
-  || cr_die "--target must be production or staging (got '${TARGET}')"
+  || { cr_error "--target must be production or staging (got '${TARGET}')"; exit 2; }
 local_file() { [[ -r "$1" ]] || cr_die "missing ${1#"${REPO_ROOT}/"}"; }
 local_file "$REMOTE_HALF"; local_file "$REPORT_LIB"; local_file "$VERSIONS_HALF"; local_file "$DNF_PARSER"
 local_file "$QUIESCE_HALF"; local_file "$REBOOT_HALF"; local_file "$RESTART_HALF"; local_file "$READINESS_LIB"

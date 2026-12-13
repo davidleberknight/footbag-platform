@@ -187,10 +187,29 @@ describe('link-stripe-test-clock.sh: arguments', () => {
   });
 
   it('refuses every target but production, a malformed slug, and a record directory out of place', () => {
-    expect(runScript(['--target', 'staging', '--member', MEMBER]).output).toMatch(/--target must be production/);
-    expect(runScript(['--target', 'production', '--member', 'Bad Slug']).output).toMatch(/--member must be a member's slug/);
-    expect(runScript([...DRY, '--apply']).output).toMatch(/--apply needs --record-dir/);
-    expect(runScript([...DRY, '--record-dir', dir]).output).toMatch(/--record-dir is only for --apply/);
+    // Defect caught: a malformed invocation let through, or a mistyped target
+    // read as a failed run. The target is refused before any work (exit 2); the
+    // slug and the record directory are checked after the terminal may have
+    // been read for the member, so they are refused as failures (exit 1).
+    for (const [args, message, status] of [
+      [['--target', 'staging', '--member', MEMBER], /--target must be production/, 2],
+      [['--target'], /--target requires an argument/, 2],
+      [['--target', 'production', '--member', 'Bad Slug'], /--member must be a member's slug/, 1],
+      [[...DRY, '--apply'], /--apply needs --record-dir/, 1],
+      [[...DRY, '--record-dir', dir], /--record-dir is only for --apply/, 1],
+    ] as const) {
+      const r = runScript([...args]);
+      expect(r.output, args.join(' ')).toMatch(message);
+      expect(r.exitCode, args.join(' ')).toBe(status);
+    }
+  });
+
+  it('refuses a record directory that does not exist as a failure', () => {
+    // Defect caught: a refusal made after looking at the filesystem is reported
+    // as a mistyped command, so the operator fixes the wrong thing.
+    const r = runScript([...DRY, '--apply', '--record-dir', join(dir, 'no-such-dir')]);
+    expect(r.output).toMatch(/--apply needs --record-dir/);
+    expect(r.exitCode).toBe(1);
   });
 });
 
@@ -271,7 +290,7 @@ describe('link-stripe-test-clock.sh: --member-from-tty', () => {
 
   it('refuses both ways of naming the member at once', () => {
     const r = runScript([...DRY, '--member-from-tty']);
-    expect(r.exitCode).toBe(1);
+    expect(r.exitCode).toBe(2);
     expect(r.output).toMatch(/not both/);
   });
 });

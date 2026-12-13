@@ -273,7 +273,7 @@ done
 set_mode() {
   if [[ -n "$MODE" ]]; then
     cr_error "$1 conflicts with prior mode flag"
-    exit 1
+    exit 2
   fi
   MODE="$2"
 }
@@ -302,7 +302,7 @@ for arg in "${EXPANDED_ARGS[@]+"${EXPANDED_ARGS[@]}"}"; do
       cr_error "unknown flag '$arg'"
       echo "" >&2
       usage >&2
-      exit 1
+      exit 2
       ;;
   esac
 done
@@ -315,7 +315,7 @@ _rebuild_modes=0
 [[ "$PUBLIC_DATA" == "yes" ]]  && _rebuild_modes=$((_rebuild_modes + 1))
 if (( _rebuild_modes > 1 )); then
   cr_error "--from-csv, --soup-to-nuts, --all-data, and --public-data are mutually exclusive."
-  exit 1
+  exit 2
 fi
 # Any database rebuild, whichever source it builds from.
 ANY_REBUILD="no"
@@ -323,11 +323,11 @@ ANY_REBUILD="no"
 if [[ "$ANY_REBUILD" == "yes" ]]; then
   if [[ "$MODE" == "reuse" ]]; then
     cr_error "--from-csv / --soup-to-nuts / --all-data / --public-data conflict with -r/--reuse-local-db (cannot rebuild and reuse simultaneously)."
-    exit 1
+    exit 2
   fi
   if [[ "$MODE" == "keep" ]]; then
     cr_error "--from-csv / --soup-to-nuts / --all-data / --public-data conflict with -k/--keep-staging-db (rebuild has no effect when staging DB is untouched). Use ./run_dev.sh --all-data to rebuild locally without deploying."
-    exit 1
+    exit 2
   fi
 fi
 
@@ -337,7 +337,7 @@ fi
 if [[ "$PUBLIC_DATA" == "yes" &&"${DEPLOY_TARGET:-footbag-staging}" != "footbag-staging" ]]; then
   cr_error "--public-data is staging only. Production's database is built from the full"
   echo "       sources, never from the public inputs alone." >&2
-  exit 1
+  exit 2
 fi
 
 # The final member load is the production cutover load, so the flag that marks it
@@ -346,7 +346,7 @@ fi
 if [[ "$FINAL_MEMBER_LOAD" == "yes" ]] && \
    [[ "${DEPLOY_TARGET:-footbag-staging}" != "footbag-production" || "$ALL_DATA" != "yes" ]]; then
   cr_error "--final-member-load is only meaningful on a production --all-data deploy."
-  exit 1
+  exit 2
 fi
 
 # The final load ships the release the last readiness pass certified, with
@@ -387,23 +387,23 @@ if [[ "${DEPLOY_TARGET:-footbag-staging}" == "footbag-production" ]]; then
   if [[ "$SOUP_TO_NUTS" == "yes" ]]; then
     cr_error "--soup-to-nuts is not a production mode: it rebuilds from the legacy mirror, and"
     echo "       production's database is built from committed inputs only. Use --all-data." >&2
-    exit 1
+    exit 2
   fi
   if [[ "$FROM_CSV" == "yes" ]]; then
     cr_error "--from-csv alone is not a production mode: production's database is all the"
     echo "       data, member intake included. Use --all-data." >&2
-    exit 1
+    exit 2
   fi
   if [[ "$MODE" == "reuse" ]]; then
     cr_error "-r/--reuse-local-db is not a production mode: production never ships an existing"
     echo "       local database, which may carry test personas or development settings. Its" >&2
     echo "       database is built in the run, by --all-data." >&2
-    exit 1
+    exit 2
   fi
   if [[ "$SEED_TEST_PERSONAS" == "yes" || "$REFRESH_ASKED_EXPLICITLY" == "yes" ]]; then
     cr_error "the test personas never reach production. Remove --seed-test-personas and"
     echo "       --refresh-test-personas." >&2
-    exit 1
+    exit 2
   fi
   # The typed confirmation lives in the wrapper alone, so a real production run
   # of this file is refused unless the wrapper started it. The parent is read
@@ -420,15 +420,15 @@ fi
 # Opt-out / opt-in conflicts.
 if [[ "$SYNC_MEDIA_FLAG" == "yes" && "$NO_MEDIA_FLAG" == "yes" ]]; then
   cr_error "-m/--sync-media and --no-media are contradictory."
-  exit 1
+  exit 2
 fi
 if [[ "$SEED_TEST_PERSONAS" == "yes" && "$NO_PERSONAS_FLAG" == "yes" ]]; then
   cr_error "--seed-test-personas and --no-personas are contradictory."
-  exit 1
+  exit 2
 fi
 if [[ "$REFRESH_ASKED_EXPLICITLY" == "yes" && "$NO_REFRESH_FLAG" == "yes" ]]; then
   cr_error "--refresh-test-personas and --no-refresh-personas are contradictory."
-  exit 1
+  exit 2
 fi
 
 # The refresh is on by default, so every condition that makes it inapplicable
@@ -439,7 +439,7 @@ fi
 refresh_off() {  # $1 = reason shown either way
   if [[ "$REFRESH_ASKED_EXPLICITLY" == "yes" ]]; then
     cr_error "--refresh-test-personas $1"
-    exit 1
+    exit 2
   fi
   if [[ "$REFRESH_TEST_PERSONAS" == "yes" ]]; then
     echo "NOTE: persona refresh skipped: $1" >&2
@@ -484,11 +484,11 @@ fi
 if [[ "$SOUP_TO_NUTS" != "yes" ]]; then
   if [[ "$NO_MEDIA_FLAG" == "yes" && "$ANY_REBUILD" != "yes" ]]; then
     cr_error "--no-media is only meaningful with --from-csv, --all-data, --public-data, or --soup-to-nuts (the media sync is off by default otherwise)."
-    exit 1
+    exit 2
   fi
   if [[ "$NO_PERSONAS_FLAG" == "yes" && "$ANY_REBUILD" != "yes" ]]; then
     cr_error "--no-personas is only meaningful with --from-csv, --all-data, --public-data, or --soup-to-nuts (personas are off by default otherwise)."
-    exit 1
+    exit 2
   fi
 fi
 

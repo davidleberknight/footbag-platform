@@ -449,7 +449,7 @@ describe('the operator half', () => {
     const { env, sessions } = standInHost();
     for (const args of [[], ['--target', 'prod']]) {
       const r = runOperator(args, env);
-      expect(r.status, args.join(' ')).toBe(1);
+      expect(r.status, args.join(' ')).toBe(2);
       expect(r.stderr).toContain('--target must be production or staging');
     }
     expect(existsSync(sessions)).toBe(false);

@@ -378,7 +378,8 @@ describe('dns-ttl-preflight: preconditions', () => {
   it('refuses a TTL that is not a whole number of seconds rather than emitting it into a comparison', () => {
     seedZone({});
     const res = run(['--phase', 'handover'], { FOOTBAG_DNS_TTL_SECONDS: 'sixty' });
-    expect(res.status).toBe(1);
+    // A bad tunable is refused before any work, as a usage error (exit 2).
+    expect(res.status).toBe(2);
     expect(res.stderr).toContain('whole number of seconds');
   });
 

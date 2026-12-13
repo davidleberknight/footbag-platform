@@ -166,7 +166,10 @@ POLL_SECONDS="${BACKFILL_REPLICATION_POLL_SECONDS:-30}"
 for seam in BACKFILL_REPLICATION_AWS_BIN BACKFILL_REPLICATION_TERRAFORM_BIN BACKFILL_REPLICATION_POLL_SECONDS; do
   [[ -n "${!seam:-}" ]] && echo "backfill-replication: TEST SEAM ${seam} is set; this run proves nothing about the estate." >&2
 done
-[[ "$POLL_SECONDS" =~ ^[0-9]+$ ]] || die "BACKFILL_REPLICATION_POLL_SECONDS must be a whole number of seconds"
+if [[ ! "$POLL_SECONDS" =~ ^[0-9]+$ ]]; then
+  echo "backfill-replication: BACKFILL_REPLICATION_POLL_SECONDS must be a whole number of seconds" >&2
+  exit 2
+fi
 
 if [[ -z "${BACKFILL_REPLICATION_AWS_BIN:-}" ]]; then
   # shellcheck source=lib/aws-profile.sh

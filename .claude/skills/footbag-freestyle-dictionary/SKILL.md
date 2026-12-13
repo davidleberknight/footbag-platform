@@ -132,7 +132,7 @@ Public-facing descriptions are neutral and instructional. No reviewer names or p
 Use the modifier system for structural components that alter tricks (atomic, paradox, gyro, spinning, stepping, symposium, pogo).
 
 - Some modifiers add ADDs; some do not. Pogo the modifier adds +1, while the standalone pogo set is 0 ADD (`freestyle/doctrine/RED_RULINGS.md`).
-- Some concepts exist both as a trick and a modifier form (Barrage is a standalone trick; barraging modifies another trick).
+- Some concepts exist both as a trick and a modifier form (Whirl is a standalone trick; whirling modifies another trick).
 - Do not enforce ADD math globally unless expert-reviewed.
 
 ### Surging modeling rule
@@ -169,9 +169,9 @@ Glossary terms describe runs, style, scoring concepts, or community vocabulary (
 
 The run-quality ladder (Tiltless to Godly, and BOP) is defined in `docs/FREESTYLE.md`; do not restate it here.
 
-Rules: do not store glossary terms in `freestyle_tricks` or `freestyle_trick_modifiers`; prefer editorial markdown / static content first; only create a glossary DB table if there is a clear product need.
+Rules: do not store glossary terms in `freestyle_tricks` or `freestyle_trick_modifiers`; they live in `freestyle_glossary_terms` and are edited in the admin glossary editor.
 
-Public surfaces for this layer: `/freestyle/glossary` is the alphabetical A–Z term lookup (a TS content module of one-line definitions, each linking to its deeper home); `/freestyle/concepts` (Freestyle Concepts) is the chapter-based conceptual reference where those terms are explained in depth. The trick dictionary stays at `/freestyle/tricks`. Glossary entries shorten existing Concepts / operator-reference copy and never introduce doctrine of their own.
+Public surfaces for this layer: `/freestyle/glossary` is the alphabetical A–Z term lookup (one-line definitions stored in `freestyle_glossary_terms`, each linking to its deeper home); `/freestyle/concepts` (Freestyle Concepts) is the chapter-based conceptual reference where those terms are explained in depth. The trick dictionary stays at `/freestyle/tricks`. Glossary entries shorten existing Concepts / operator-reference copy and never introduce doctrine of their own.
 
 ---
 
@@ -185,7 +185,7 @@ Sequence and combo analysis is future work (streaks, transitions, connector tric
 
 Curated trick media (videos/images attached to tricks, players, events, records) and member-uploaded gallery content are **two parallel systems; never merge them.** Mixing breaks GOVERNANCE layer separation.
 
-Do not build new curated media on the legacy `freestyle_media_*` tables; the unified `media_items` + `media_tags` model is authoritative (fed by curated sidecars before go-live only), and the polymorphic media→entity edge is expressed as namespaced tag conventions. What a clip is for is one of those tags (`#tutorial`, `#demo`, `#record`), not a separate field or a lookup from its source. The **media pipeline, source registry, content-type classification, primary-promotion rules, reset-compatibility, and coverage dashboard are owned by the `footbag-curated-media` skill and detailed in `REFERENCE.md`.**
+The unified `media_items` + `media_tags` model is authoritative (fed by curated sidecars before go-live only), and the polymorphic media→entity edge is expressed as namespaced tag conventions. The **media pipeline, source registry, content types and the primary clip are owned by the `footbag-curated-media` skill; the dictionary-side detail, reset-compatibility included, is in `REFERENCE.md`.**
 
 ---
 
@@ -229,7 +229,7 @@ All public queries on `freestyle_tricks` MUST filter `is_active = 1`. Enforced i
 
 ### Modifier rows are not tricks
 
-`freestyle_tricks` rows with `category='modifier'` (paradox, gyro, barraging, blazing) are excluded from public category groupings; they exist only as FK targets for `freestyle_trick_modifier_links`. The proper rules table for modifier ADD bonuses is `freestyle_trick_modifiers`; do not derive modifier ADD math from `freestyle_tricks` rows.
+`freestyle_tricks` rows with `category='modifier'` (paradox, gyro, spinning, stepping and the rest) are excluded from public category groupings, and the trick route redirects each to its modifier page. Modifier links point at `freestyle_trick_modifiers`, not at these rows, and that table holds every modifier's ADD; do not derive modifier ADD math from `freestyle_tricks` rows.
 
 **The Modifier Reference does not render on the trick pages** (neither the trick dictionary index `tricks.hbs` nor the trick detail `trick-shell.hbs` carries a Modifier Reference section — editorial decision). The reference table renders on `/freestyle/concepts` (Freestyle Concepts, via the `freestyle-modifier-reference` partial) and on `/freestyle/operators`. Do not add it to the trick pages without explicit human approval. Public modifier editorial content belongs on `/freestyle/concepts` only, in plain language; the A–Z `/freestyle/glossary` carries one-line definitions that link there.
 

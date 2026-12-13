@@ -433,7 +433,7 @@ describe('what the bare run turns on, read from the script', () => {
   // --quick-only switch, and still reports on what ran as the whole gate.
   it('refuses a switch that would narrow it', () => {
     const noScan = spawnSync('bash', [RUNNER, '--skip-secret-scan'], { cwd: REPO_ROOT, encoding: 'utf8', ...SPAWN_GUARD });
-    expect(noScan.status).toBe(1);
+    expect(noScan.status).toBe(2);
     expect(noScan.stderr).toContain('--skip-secret-scan is a --quick switch: the bare run is the whole gate');
   });
 
@@ -611,7 +611,9 @@ describe('the verdict, printed last on every way a run ends', () => {
   // above the report, or loses the gate counts the reader needs to judge it.
   it('ends FATAL when a real-data tree changed, still carrying the gate counts', () => {
     const r = finish(LOCAL_GREEN, { source: 'none', realDataChanged: true });
-    expect(r.status, r.out).toBe(2);
+    // Its own status, apart from 2, which every script keeps for a refused
+    // command line: a caller must never read a real-data alarm as a typo.
+    expect(r.status, r.out).toBe(5);
     const banner = expectBanner(r, 'FATAL');
     expect(banner).toMatch(/Gates: 13 passed/);
     expect(r.out).not.toContain('SHOULD NOT REACH');
@@ -713,6 +715,18 @@ describe('the verdict, printed last on every way a run ends', () => {
 
 describe('every test that did not run is named, on every exit that reports', () => {
   const failing = 'failing_gate() { echo "broke"; return 1; }';
+
+  // Defect caught: a fail-fast stop whose real-data tree changed ends as an
+  // ordinary failure, or with the status a refused command line carries, so the
+  // alarm reads as a failing gate or a typo.
+  it('ends FATAL, with its own status, when a fail-fast stop finds a real-data tree changed', () => {
+    const r = drive(
+      `FULL=1\nFAIL_FAST=1\nassert_real_data_untouched() { echo "FATAL: 'legacy_data/' (real-data tree) changed during this run." >&2; return 1; }\n${failing}\nrun_gate audit failing_gate\necho "SHOULD NOT REACH"`,
+    );
+    expect(r.status, r.out).toBe(5);
+    expect(expectBanner(r, 'FATAL')).toContain('a real-data tree changed during this run');
+    expect(r.out).not.toContain('SHOULD NOT REACH');
+  });
 
   it('names what the run did not check when --fail-fast stops it', () => {
     const r = drive(`FULL=1\nFAIL_FAST=1\nassert_real_data_untouched() { :; }\n${failing}\nrun_gate audit failing_gate`);

@@ -237,6 +237,10 @@ INSTANCE_SNAPSHOT=""
 DB_SNAPSHOT=""
 
 die() { cr_die "restore-host: $*"; }
+# A refusal of the invocation itself, decided from the flags alone before AWS
+# or the host is reached: the usage status 2, where die's 1 is a refusal made
+# after looking.
+refuse_usage() { cr_error "restore-host: $*"; exit 2; }
 
 usage() {
   sed -n '2,/^set -eu/{/^set -eu/d;p;}' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
@@ -263,20 +267,20 @@ done
 
 require_target "$TARGET" staging production || exit 2
 if [[ -n "$RESTORE_DATE" ]]; then
-  [[ "$MODE" == "restore" ]] || die "--restore-date applies only when starting a restore"
-  [[ "$RESTORE_DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || die "--restore-date must be YYYY-MM-DD (got '${RESTORE_DATE}')"
+  [[ "$MODE" == "restore" ]] || refuse_usage "--restore-date applies only when starting a restore"
+  [[ "$RESTORE_DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || refuse_usage "--restore-date must be YYYY-MM-DD (got '${RESTORE_DATE}')"
 fi
 if [[ -n "$INSTANCE_SNAPSHOT" ]]; then
-  [[ "$MODE" == "restore" ]] || die "--instance-snapshot applies only when starting a restore"
-  [[ -z "$RESTORE_DATE" ]] || die "--instance-snapshot and --restore-date name two different sources; give one"
+  [[ "$MODE" == "restore" ]] || refuse_usage "--instance-snapshot applies only when starting a restore"
+  [[ -z "$RESTORE_DATE" ]] || refuse_usage "--instance-snapshot and --restore-date name two different sources; give one"
 fi
 # The one shape a database backup key has (BACKUP_KEY_RE, from the backup key
 # library the database restore shares). Every key this run hands to the
 # database restore is held to it, whether typed, read from a tag or listed.
 if [[ -n "$DB_SNAPSHOT" ]]; then
-  [[ "$MODE" == "restore" ]] || die "--db-snapshot applies only to a restore run"
+  [[ "$MODE" == "restore" ]] || refuse_usage "--db-snapshot applies only to a restore run"
   [[ "$DB_SNAPSHOT" =~ $BACKUP_KEY_RE ]] \
-    || die "--db-snapshot must be a backup key such as routine/YYYY/MM/DD/footbag-YYYYMMDDTHHMMSSZ.db.gz (got '${DB_SNAPSHOT}')"
+    || refuse_usage "--db-snapshot must be a backup key such as routine/YYYY/MM/DD/footbag-YYYYMMDDTHHMMSSZ.db.gz (got '${DB_SNAPSHOT}')"
 fi
 
 ALIAS="footbag-${TARGET}"

@@ -58,7 +58,8 @@
 # Test seam: SMOKE_SECURITY_CURL_BIN replaces curl. A run using it says so on
 # stderr, because a stubbed run proves nothing about the site.
 #
-# Exits 0 if all probes pass, 1 if any fail.
+# Exits 0 if all probes pass, 1 if any fail, and 2 when the command line or
+# SMOKE_ENV is refused before any probe runs.
 
 set -euo pipefail
 
@@ -66,7 +67,7 @@ BASE_URL_ARG=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --base-url)
-      [[ $# -ge 2 && -n "$2" ]] || { echo "ERROR: --base-url requires an argument." >&2; exit 1; }
+      [[ $# -ge 2 && -n "$2" ]] || { echo "ERROR: --base-url requires an argument." >&2; exit 2; }
       BASE_URL_ARG="$2"
       shift 2
       ;;
@@ -76,7 +77,7 @@ while [[ $# -gt 0 ]]; do
       ;;
     *)
       echo "ERROR: unknown argument: $1" >&2
-      exit 1
+      exit 2
       ;;
   esac
 done
@@ -85,7 +86,7 @@ if [[ -n "$BASE_URL_ARG" ]]; then
   if [[ "$BASE_URL_ARG" != https://* \
       && ! "$BASE_URL_ARG" =~ ^http://(localhost|127\.0\.0\.1)(:[0-9]+)?(/.*)?$ ]]; then
     echo "ERROR: --base-url must be https:// (or plain HTTP on localhost); got '${BASE_URL_ARG}'." >&2
-    exit 1
+    exit 2
   fi
   BASE_URL="$BASE_URL_ARG"
   SMOKE_ENV="${SMOKE_ENV:-production}"
@@ -102,7 +103,7 @@ case "$SMOKE_ENV" in
   development|staging|production) ;;
   *)
     echo "ERROR: SMOKE_ENV must be 'development', 'staging', or 'production' (got '${SMOKE_ENV}')." >&2
-    exit 1
+    exit 2
     ;;
 esac
 

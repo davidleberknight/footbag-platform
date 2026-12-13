@@ -67,8 +67,17 @@ describe('the bare run', () => {
   // it keep circulating, or it is refused without saying what to run instead.
   it('refuses the retired --full flag, naming the bare command', () => {
     const res = plan(['--full']);
-    expect(res.status).toBe(1);
+    expect(res.status).toBe(2);
     expect(res.out).toContain('--full is retired. The bare ./run_all_tests.sh is the thorough local gate');
+  });
+
+  // Defect caught: a misspelt flag ignored, so the run silently becomes a
+  // different gate from the one asked for, or its refusal reads as a failed gate.
+  it('refuses an unknown argument as a usage error', () => {
+    const res = plan(['--bogus']);
+    expect(res.status).toBe(2);
+    expect(res.out).toContain('unknown arg: --bogus');
+    expect(res.rows).toEqual([]);
   });
 
   // Defect caught: --plan does its planning after the runner has already
@@ -179,7 +188,7 @@ describe('--skip-py', () => {
   it('refuses --quick and --with-legacy-mirror', () => {
     for (const other of ['--quick', '--with-legacy-mirror']) {
       const res = plan(['--skip-py', other]);
-      expect(res.status, res.out).toBe(1);
+      expect(res.status, res.out).toBe(2);
       expect(res.out).toContain('--skip-py is a switch of the bare run');
     }
   });

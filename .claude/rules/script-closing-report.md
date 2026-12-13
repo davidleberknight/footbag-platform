@@ -15,6 +15,21 @@ and warning the run met, and its exit status follows from them: non-zero when an
 zero otherwise with the warnings still listed. A problem shown mid-stream and then followed by
 success is a failed check.
 
+The exit status means the same in every script, so a caller or a test can branch on it:
+
+- 0: done, or every check passed; warnings may still be listed.
+- 1: failed. A check found a problem, a step failed, or the script could not finish, including a
+  refusal after it looked at the environment (`cr_die`, `die`).
+- 2: the invocation is refused before any work: an unknown or malformed flag or argument, a
+  missing or invalid `--target`, flags that conflict, or an environment variable holding a value
+  the script does not accept.
+- 3: finished, but the outcome is pending or not proved (`cr_finish_with 3 PENDING`).
+- 77: a gate that did not run, which the full test runner reports as SKIP.
+- 129, 130, 143: interrupted by a hang-up, an interrupt or a terminate signal.
+
+Any other status is the script's own, and its header lists it with its meaning. No script exits
+126 or 127, which the shell reports for a command it could not run.
+
 - Collect, never drop: what the script finds itself, every tolerated failure with the tool's own
   message, and what the tools it runs print — a package manager's scriptlet errors and warnings,
   a service's error lines since the run began, a remote half's errors. Output streamed to the

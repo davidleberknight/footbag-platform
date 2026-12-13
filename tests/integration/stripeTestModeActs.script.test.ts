@@ -250,6 +250,7 @@ interface RunOptions {
   typed?: string;
   pending?: number;
   writeIgnored?: boolean;
+  waitSeconds?: string;
 }
 
 interface RunResult {
@@ -274,7 +275,7 @@ function runScript(args: string[], opts: RunOptions = {}): RunResult {
     FOOTBAG_STRIPE_ACTS_AWS_BIN: join(bin, 'aws-marker'),
     // Long enough that a delivered event is always seen; zero where the case
     // is that the delivery never comes.
-    FOOTBAG_STRIPE_ACTS_WAIT_SECONDS: opts.pending ? '0' : '60',
+    FOOTBAG_STRIPE_ACTS_WAIT_SECONDS: opts.waitSeconds ?? (opts.pending ? '0' : '60'),
     FAKE_LOG: f('calls'), FAKE_AWS_LOG: f('aws'), FAKE_STATE: f('state'),
     FAKE_PENDING: String(opts.pending ?? 0),
     FAKE_MARKER: opts.marker ?? 'false', FAKE_MARKER_RC: String(opts.markerRc ?? 0),
@@ -319,11 +320,22 @@ describe('stripe-test-mode-acts.sh: arguments', () => {
       ['--target', 'production', '--act', 'chargebacks', '--since', SINCE],
       ['--target', 'production', '--act', 'refunds', '--since', '2026-01-01'],
       ['--target', 'production', '--act', 'refunds', '--since', SINCE, '--bogus'],
+      ['--target'],
     ]) {
+      // Refused before any work, so a usage error (exit 2), never a failed act.
       const r = runScript(args);
-      expect(r.exitCode, args.join(' ')).not.toBe(0);
+      expect(r.exitCode, args.join(' ')).toBe(2);
       expect(r.calls, args.join(' ')).toHaveLength(0);
     }
+  });
+
+  it('refuses a wait that is not a whole number of seconds before reaching Stripe or AWS', () => {
+    // Defect caught: a mistyped tunable used as given. Checked after the jq
+    // lookup, so it is a failure (exit 1).
+    const r = runScript(ARGS('refunds'), { waitSeconds: 'later' });
+    expect(r.exitCode).toBe(1);
+    expect(r.output).toMatch(/FOOTBAG_STRIPE_ACTS_WAIT_SECONDS must be a whole number/);
+    expect(r.calls).toHaveLength(0);
   });
 });
 

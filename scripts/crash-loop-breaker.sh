@@ -36,6 +36,9 @@
 #
 # Refuses: an unknown mode; a missing or unwritable state directory in --check.
 #
+# Exit: 0 done; 1 a failure, a refusal of the state directory, or (with
+# --start-guard) the site's own container tripped; 2 an unknown mode.
+#
 # Test seams (each says on stderr when in use):
 #   FOOTBAG_BREAKER_DOCKER_BIN     docker client
 #   FOOTBAG_BREAKER_SYSTEMCTL_BIN  systemctl
@@ -77,7 +80,7 @@ CLEAR_CMD="bash scripts/crash-loop-host.sh --target ${ENV_NAME:-<environment>} -
 MODE="${1:-}"
 case "$MODE" in
   --check|--start-guard|--start-hold) ;;
-  *) cr_die "unknown mode '${MODE}'; use --check, --start-guard or --start-hold" ;;
+  *) cr_error "unknown mode '${MODE}'; use --check, --start-guard or --start-hold"; exit 2 ;;
 esac
 
 # The tripped container named by the marker, or "unknown" when a marker stands

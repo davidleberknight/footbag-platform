@@ -65,6 +65,10 @@
 #   < ~/AWS/AWS_OPERATOR.txt bash scripts/harden-sshd.sh --target staging --apply
 #   < ~/AWS/AWS_OPERATOR.txt bash scripts/harden-sshd.sh --target staging --confirm   # finish an unconfirmed change
 #   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/harden-sshd.sh --target production --apply
+#
+# Exit: 0 done; 1 failed, not confirmed, refused after looking at the
+# environment, or the host not hardened under --expect-hardened; 2 usage
+# error, refused before any work.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -103,7 +107,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ "$TARGET" == "production" || "$TARGET" == "staging" ]] \
-  || die "--target must be production or staging (got '${TARGET}')"
+  || { echo "harden-sshd: --target must be production or staging (got '${TARGET}')" >&2; exit 2; }
 [[ -r "$REMOTE_HALF" ]] || die "missing remote half: $REMOTE_HALF"
 
 ALIAS="footbag-${TARGET}"

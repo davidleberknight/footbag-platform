@@ -84,7 +84,7 @@ RECORDS="${FOOTBAG_LEGACY_RECORDS:-${DEFAULT_RECORDS}}"
 TTL="${FOOTBAG_DNS_TTL_SECONDS:-60}"
 
 [[ "${TTL}" =~ ^[0-9]+$ ]] \
-  || cr_die "FOOTBAG_DNS_TTL_SECONDS must be a whole number of seconds, got '${TTL}'"
+  || { cr_error "FOOTBAG_DNS_TTL_SECONDS must be a whole number of seconds, got '${TTL}'"; exit 2; }
 
 # python3 reads the zone's record sets below; without it every record would
 # read as unreadable rather than the missing tool being named.

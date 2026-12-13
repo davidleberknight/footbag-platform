@@ -185,7 +185,7 @@ export function describePauseLever(spec: PauseLeverSpec, makeScratch: (label: st
       // exactly when nobody remembers.
       for (const action of ['--pause', '--resume']) {
         const res = h.run(['--target', 'staging', action, '--yes']);
-        expect(res.status, action).toBe(1);
+        expect(res.status, action).toBe(2);
         expect(res.stderr, action).toContain('--reason is required');
         expect(res.stream, `${action}: nothing may cross the wire`).toBeNull();
       }
@@ -194,8 +194,18 @@ export function describePauseLever(spec: PauseLeverSpec, makeScratch: (label: st
 
     it('refuses a target it does not know', () => {
       const res = h.run(['--target', 'prod', '--pause', '--reason', 'r', '--yes']);
-      expect(res.status).toBe(1);
+      expect(res.status).toBe(2);
       expect(res.stderr).toContain("--target must be production or staging (got 'prod')");
+      expect(res.stream).toBeNull();
+    });
+
+    it('refuses a run that names no action, as a usage error', () => {
+      // Defect caught: a run missing its action reported as a failed run
+      // (exit 1) rather than a refused invocation (exit 2), so a caller
+      // branching on the status mistakes a mistyped command for a host fault.
+      const res = h.run(['--target', 'staging', '--reason', 'r', '--yes']);
+      expect(res.status).toBe(2);
+      expect(res.stderr).toContain('one of --status, --pause or --resume is required');
       expect(res.stream).toBeNull();
     });
 
@@ -237,7 +247,7 @@ export function describePauseLever(spec: PauseLeverSpec, makeScratch: (label: st
       // Defect caught: a command-line override of the production database path,
       // which no operator needs and which no run announces.
       const res = h.run(['--target', 'staging', '--status', '--db-file', '/tmp/elsewhere.db']);
-      expect(res.status).toBe(1);
+      expect(res.status).toBe(2);
       expect(res.stderr).toContain("unknown argument '--db-file'");
       expect(res.stream).toBeNull();
     });

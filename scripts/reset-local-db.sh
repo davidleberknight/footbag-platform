@@ -11,6 +11,16 @@ set -euo pipefail
 # shellcheck source=lib/closing-report.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/closing-report.sh"
 
+# The phase is checked before anything else runs, so a typo is refused as a
+# usage error rather than after the preflights and the environment build.
+case "${1:-all}" in
+  --slate|--post-canonical|all) ;;
+  *)
+    cr_error "unknown argument '${1}'; usage: $(basename "$0") [--slate|--post-canonical]"
+    exit 2
+    ;;
+esac
+
 # Every Python loader runs with its output shown and then read, so an error
 # line, a warning line or a skipped row it printed is listed in the closing
 # report; a non-zero exit fails the reset there. The loaders mark a row they
@@ -410,10 +420,6 @@ echo "Reset complete: ${DB_FILE}"
 case "${1:-all}" in
   --slate)          phase_slate ;;
   --post-canonical) phase_post_canonical ;;
-  all|"")           phase_slate; phase_canonical_seed; phase_post_canonical ;;
-  *)
-    cr_error "unknown argument '${1}'; usage: $(basename "$0") [--slate|--post-canonical]"
-    exit 1
-    ;;
+  all)              phase_slate; phase_canonical_seed; phase_post_canonical ;;
 esac
 cr_finish

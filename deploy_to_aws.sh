@@ -84,7 +84,7 @@ if [[ -n "${DEPLOY_TARGET:-}" ]]; then
   cr_error "DEPLOY_TARGET is set in this shell ('${DEPLOY_TARGET}'). Name the environment"
   echo "       with --target staging or --target production instead; this script sets" >&2
   echo "       DEPLOY_TARGET itself. Run 'unset DEPLOY_TARGET' and re-run." >&2
-  exit 1
+  exit 2
 fi
 # MIGRATION_SQL is scripts/deploy-migrate.sh's hand-off to the code deploy, which
 # applies it to the target's database. That script runs the code deploy itself,
@@ -93,7 +93,7 @@ fi
 if [[ -n "${MIGRATION_SQL:-}" ]]; then
   cr_error "MIGRATION_SQL is set in this shell. A migration reaches a deploy only through scripts/deploy-migrate.sh."
   echo "       Run 'unset MIGRATION_SQL' and re-run." >&2
-  exit 1
+  exit 2
 fi
 TARGET="staging"
 PASSTHROUGH_ARGS=()

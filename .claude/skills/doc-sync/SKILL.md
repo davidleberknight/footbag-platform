@@ -6,7 +6,7 @@ description: Detect documentation drift against current code and confirmed decis
 # Doc Sync
 
 ## Purpose
-Check whether documentation still matches the current codebase and confirmed decisions, and propose the smallest precise edits that restore alignment. Maintenance and synchronization, not broad rewriting.
+Check whether documentation is still correct and complete for the current codebase and confirmed decisions, and propose the smallest precise edits that make it so. Maintenance and synchronization, not broad rewriting.
 
 Beyond the description's triggers, a changed boundary, assumption or contract also qualifies, and so does a public route added, removed, renamed or changed in indexability: the sitemap's hand-maintained `STATIC_PUBLIC_PATHS` drifts (the `add-public-page` skill, Step 5).
 
@@ -75,6 +75,8 @@ Ignore cosmetic refactors unless they create real drift.
 Locate the most relevant existing document or section for the affected topic.
 
 The matching documentation is not only prose docs. The path-scoped `.claude/rules/*` files whose glob covers the touched code, the `.claude/skills/*` procedures for that area, and the touched service's file-header JSDoc are all canonical and drift like any doc. For every changed behavior, identifier, boundary, or contract, grep these for the OLD behavior or identifier and drift-check each hit, the same as a prose doc: a change under `src/services/**` is drift in `service-layer.md` if that rule still states the old contract; a renamed identifier is drift wherever a rule or skill still names the old one. This grep is mandatory, not optional, because reading a rule for context does not by itself surface a stale clause buried in it; skipping it is how rule and skill drift survives a doc-sync pass.
+
+That grep finds stale text only. A change that adds a behaviour, contract or convention has no old text to grep for, so also list every reader who needs the new fact and where they learn it: the rule or skill governing that kind of code, the derived doc a developer reads, the runbook an operator follows, the code's own header. For each place, say whether it must state the fact and why; one that must and does not is the omission drift step 3 names. Never judge a place by searching it for a keyword.
 
 Extend that same grep to code comments in the touched area: a comment that names the renamed identifier or describes the superseded behavior is stale and fixed in the same change, judged by `.claude/rules/comments.md`. Where the change renames a symbol or renumbers a section, reword the bare locators pointing at it to state the reason in words.
 

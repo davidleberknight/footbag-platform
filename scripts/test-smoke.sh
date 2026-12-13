@@ -31,7 +31,7 @@ cd "$(dirname "$0")/.."
 if [[ -n "${SMOKE_TARGET_ENV:-}" ]]; then
   echo "ERROR: SMOKE_TARGET_ENV is set in this shell ('${SMOKE_TARGET_ENV}'). Name the" >&2
   echo "       environment with --target instead; this script sets it for the suites." >&2
-  exit 1
+  exit 2
 fi
 
 TARGET=""
@@ -40,7 +40,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --target)
       TARGET="${2:-}"
-      shift 2 || { echo "ERROR: --target requires an argument" >&2; exit 1; }
+      shift 2 || { echo "ERROR: --target requires an argument" >&2; exit 2; }
       ;;
     *)
       suite_arg="$1"
@@ -48,7 +48,7 @@ while [[ $# -gt 0 ]]; do
       if [[ ! "$suite_arg" =~ ^[A-Za-z0-9._-]+$ ]]; then
         echo "ERROR: suite filter must be a bare suite name (letters, digits, dot, underscore, hyphen), got '$suite_arg'." >&2
         echo "       Example: npm run test:smoke -- --target staging captcha" >&2
-        exit 1
+        exit 2
       fi
       if ! compgen -G "tests/smoke/${suite_arg}*.test.ts" >/dev/null; then
         echo "ERROR: no smoke suite matches 'tests/smoke/${suite_arg}*.test.ts'." >&2
@@ -64,7 +64,7 @@ done
 
 # shellcheck source=lib/host-env-remote.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/host-env-remote.sh"
-require_target "$TARGET" staging production || exit 1
+require_target "$TARGET" staging production || exit 2
 SMOKE_TARGET_ENV="$TARGET"
 TF_DIR="terraform/${SMOKE_TARGET_ENV}"
 

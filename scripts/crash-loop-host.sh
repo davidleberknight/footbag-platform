@@ -85,12 +85,12 @@ done
 
 if [[ "$TARGET" != "production" && "$TARGET" != "staging" ]]; then
   echo "crash-loop-host: --target must be production or staging (got '${TARGET}')" >&2
-  exit 1
+  exit 2
 fi
 [[ -n "$ACTION" ]] || { echo "crash-loop-host: one of --status, --clear or --drill worker|image is required" >&2; exit 2; }
 if [[ "$ACTION" == drill && "$TARGET" != staging ]]; then
   echo "crash-loop-host: the drill runs on staging only" >&2
-  exit 1
+  exit 2
 fi
 
 # shellcheck source=lib/closing-report.sh

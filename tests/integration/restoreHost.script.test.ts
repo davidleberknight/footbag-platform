@@ -1016,8 +1016,24 @@ describe.skipIf(!HAS_PTY_DRIVER)('restore-host.sh --instance-snapshot', () => {
     // Defect caught: one of two sources silently winning.
     writeFileSync(p('instance-snapshots'), snapshotRow(STEP_SNAP, 'available', OLD));
     const r = runAtTerminal(['--target', 'staging', '--instance-snapshot', STEP_SNAP, '--restore-date', '2026-10-25']);
-    expect(r.status).toBe(1);
+    expect(r.status).toBe(2);
     expect(mutatingCalls()).toEqual([]);
+  });
+
+  // Defect caught: a source flag given to a mode that ignores it, or in a shape
+  // no snapshot or backup carries, read as a refused restore (exit 1) rather
+  // than a mistyped command, or let through to AWS before being refused.
+  it.each([
+    ['--restore-date on a status read', ['--status', '--restore-date', '2026-10-25'], /--restore-date applies only when starting a restore/],
+    ['--restore-date not a date', ['--restore-date', '25/10/2026'], /--restore-date must be YYYY-MM-DD/],
+    ['--instance-snapshot on a delete', ['--delete-old', '--instance-snapshot', STEP_SNAP], /--instance-snapshot applies only when starting a restore/],
+    ['--db-snapshot on a status read', ['--status', '--db-snapshot', 'routine/2026/10/25/footbag-20261025T055900Z.db.gz'], /--db-snapshot applies only to a restore run/],
+    ['--db-snapshot not a backup key', ['--db-snapshot', 'routine/../footbag.db.gz'], /--db-snapshot must be a backup key/],
+  ])('refuses %s as a usage error, before reaching AWS', (_label, args, message) => {
+    const r = runDetached(['--target', 'staging', ...args]);
+    expect(r.status).toBe(2);
+    expect(r.out).toMatch(message);
+    expect(calls()).toBe('');
   });
 
   it('resumes from the recorded instance snapshot, not from the newest automatic one', () => {

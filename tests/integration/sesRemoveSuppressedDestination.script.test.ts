@@ -283,7 +283,9 @@ describe("ses-remove-suppressed-destination.sh: an administrator's sign-in addre
     writeFileSync(join(state, 'admin-digest'), sha256(ADMIN));
     suppress(addr);
     const r = run(['--target', 'production', '--address', addr, '--admin-login']);
-    expect(r.status, r.out).toBe(2);
+    // Refused after reading the database, so a failure (exit 1), not a usage
+    // error: the operator's command was well formed and the address stays on.
+    expect(r.status, r.out).toBe(1);
     expect(r.out).toMatch(/does not read .* as the sign-in address of a living administrator; nothing was changed/);
     expect(calls()).toEqual([]);
     expect(isSuppressed(addr)).toBe(true);

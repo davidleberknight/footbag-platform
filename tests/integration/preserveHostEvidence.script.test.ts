@@ -197,6 +197,14 @@ describe('refusals, each before anything is started', () => {
     expect(calls()).toEqual([]);
   });
 
+  it('refuses a poll interval that is not a whole number, as a usage error', () => {
+    // Defect caught: a mistyped tunable reads as a failed preservation (exit 1).
+    const res = run(['--target', 'production', '--out', '/nonexistent/incident'], { PRESERVE_HOST_EVIDENCE_POLL_SECS: 'soon' });
+    expect(res.status).toBe(2);
+    expect(res.out).toMatch(/the poll interval must be a whole number of seconds/);
+    expect(calls()).toEqual([]);
+  });
+
   it('refuses an --out that already exists, and lets a new one through', () => {
     const existing = join(work, 'already');
     mkdirSync(existing);
@@ -234,6 +242,15 @@ describe('deleting an evidence snapshot a drill left', () => {
       { DELETE_IGNORED: '1', PRESERVE_HOST_EVIDENCE_DELETE_WAIT_SECS: '0' });
     expect(res.status).toBe(1);
     expect(res.out).toContain(`${STAGING_SNAP} still reads back`);
+  });
+
+  it('refuses a delete wait that is not a whole number before deleting anything', () => {
+    // Defect caught: a mistyped tunable reads as a failed delete (exit 1).
+    const res = run(['--target', 'staging', '--delete-snapshot', STAGING_SNAP, '--yes'],
+      { PRESERVE_HOST_EVIDENCE_DELETE_WAIT_SECS: 'soon' });
+    expect(res.status).toBe(2);
+    expect(res.out).toMatch(/the delete wait must be a whole number of seconds/);
+    expect(deletes()).toEqual([]);
   });
 
   it('reports the refusal Lightsail gives the delete', () => {

@@ -58,6 +58,9 @@
 #
 # Confirmations are read from the terminal, never from stdin: stdin carries the
 # credential file, and a prompt reading it would swallow the password.
+#
+# Exit: 0 done; 1 failed, not confirmed, or refused after looking at the
+# environment; 2 usage error, refused before any work.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -88,6 +91,8 @@ if [[ -n "${FOOTBAG_HOST_DB_FILE:-}" ]]; then
 fi
 
 die() { echo "reconcile-host-config: $*" >&2; exit 1; }
+# A refused invocation, before any work: exit 2, not a failed run.
+usage_die() { echo "reconcile-host-config: $*" >&2; exit 2; }
 
 usage() {
   sed -n '2,/^set -eu/{/^set -eu/d;p;}' "$0"
@@ -96,18 +101,18 @@ usage() {
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --target)  TARGET="${2:-}"; shift 2 ;;
+    --target)  TARGET="${2:-}"; shift 2 || usage_die "--target requires an environment name." ;;
     --status)  ACTION="status"; shift ;;
     --apply)   ACTION="apply"; shift ;;
-    --key)     [[ $# -ge 2 ]] || die "--key requires a value."
+    --key)     [[ $# -ge 2 ]] || usage_die "--key requires a value."
                KEYS="${KEYS:+$KEYS }$2"; shift 2 ;;
-    --reason)  [[ $# -ge 2 ]] || die "--reason requires a value."
+    --reason)  [[ $# -ge 2 ]] || usage_die "--reason requires a value."
                REASON="$2"; shift 2 ;;
-    --actor)   [[ $# -ge 2 ]] || die "--actor requires a value."
+    --actor)   [[ $# -ge 2 ]] || usage_die "--actor requires a value."
                ACTOR="$2"; shift 2 ;;
     --yes)     ASSUME_YES="yes"; shift ;;
     -h|--help) usage 0 ;;
-    *) die "unknown argument '$1' (try --help)" ;;
+    *) usage_die "unknown argument '$1' (try --help)" ;;
   esac
 done
 
@@ -117,13 +122,13 @@ if [[ "$ASSUME_YES" == "yes" && "$TARGET" == "production" ]]; then
   exit 2
 fi
 
-[[ -n "$ACTION" ]] || die "one of --status or --apply is required"
+[[ -n "$ACTION" ]] || usage_die "one of --status or --apply is required"
 
 if [[ "$ACTION" == "apply" && -z "$REASON" ]]; then
   # The reason lands on the permanent row and is the only thing telling the next
   # reader why the value moved. A correction with no reason reads, later, like
   # an unexplained configuration change.
-  die "--reason is required when applying; it is recorded permanently"
+  usage_die "--reason is required when applying; it is recorded permanently"
 fi
 
 [[ -n "$KEYS" ]] || KEYS="$DEFAULT_KEYS"

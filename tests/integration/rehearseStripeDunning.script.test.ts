@@ -193,6 +193,7 @@ interface RunOptions {
   noTerminal?: boolean;
   typed?: string;
   waitSecs?: number;
+  pollSecs?: string;
 }
 
 interface RunResult {
@@ -215,7 +216,7 @@ function runScript(args: string[], opts: RunOptions = {}): RunResult {
     ...awsIdentityStubEnv(dir),
     FOOTBAG_STRIPE_DUNNING_CURL_BIN: join(bin, 'curl'),
     FOOTBAG_STRIPE_DUNNING_AWS_BIN: join(bin, 'aws-marker'),
-    FOOTBAG_STRIPE_DUNNING_POLL_SECS: '0',
+    FOOTBAG_STRIPE_DUNNING_POLL_SECS: opts.pollSecs ?? '0',
     // Well above what a passing case needs; a case about the bound sets it to 0.
     FOOTBAG_STRIPE_DUNNING_WAIT_SECS: String(opts.waitSecs ?? 30),
     FAKE_CURL_LOG: f('curl'), FAKE_ARGV: f('argv'), FAKE_AWS_LOG: f('aws'), FAKE_CONFIGS: f('configs'), FAKE_STATE: f('state'),
@@ -259,13 +260,25 @@ describe('rehearse-stripe-dunning.sh: arguments', () => {
   });
 
   it('refuses every target but production and a clock that is not a clock id', () => {
+    // Defect caught: a malformed invocation reads as a failed rehearsal (exit 1),
+    // so a caller cannot tell a mistyped command from a run that found a problem.
     const staging = runScript(['--target', 'staging']);
-    expect(staging.exitCode).toBe(1);
+    expect(staging.exitCode).toBe(2);
     expect(staging.output).toMatch(/--target must be production/);
     const badClock = runScript([...DRY, '--clock', 'sub_x;rm']);
-    expect(badClock.exitCode).toBe(1);
+    expect(badClock.exitCode).toBe(2);
     expect(badClock.output).toMatch(/--clock must be a test clock id/);
+    expect(runScript(['--target']).exitCode).toBe(2);
     expect([...staging.calls, ...badClock.calls]).toEqual([]);
+  });
+
+  it('refuses a poll interval that is not a whole number before reaching Stripe or AWS', () => {
+    // Defect caught: a mistyped tunable used as given, so the run loops on a
+    // bad interval. Checked after the jq lookup, so it is a failure (exit 1).
+    const r = runScript(DRY, { pollSecs: 'soon' });
+    expect(r.exitCode).toBe(1);
+    expect(r.output).toMatch(/must be whole numbers/);
+    expect(r.calls).toEqual([]);
   });
 });
 

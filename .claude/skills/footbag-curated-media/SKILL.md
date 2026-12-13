@@ -126,15 +126,15 @@ python3 scripts/promote_snippet_candidates.py --dry-run
 # 2. Apply: emits sidecars under curated/freestyle_tricks/ from approved rows
 python3 scripts/promote_snippet_candidates.py
 
-# 3. Full DB rebuild: required for sidecar changes to land in media_items
-bash scripts/reset-local-db.sh
+# 3. Land sidecar and gallery JSON changes in the database (standalone, idempotent)
+python3 scripts/seed_fh_curator.py --db database/footbag.db
 
 # 4. Post-load QC: every active media_items row's tags start with # and are
 #    lowercase; confirm zero violations
 python3 freestyle/loaders/25_qc_media_tag_invariant.py
 
 # 5. (optional) Coverage dashboard: per-trick primary-strength delta
-python3 freestyle/loaders/24_qc_freestyle_media_coverage.py
+python3 freestyle/loaders/24_qc_freestyle_media_coverage.py --db database/footbag.db
 ```
 
 ## 8. Gallery readiness
@@ -198,9 +198,10 @@ A curated trick clip says what it is for with one of three freeform tags:
 | `#demo` | The clip shows the trick performed clearly, without teaching it. |
 | `#record` | The clip is record evidence, with countable reps. |
 
-Nothing requires them: they are freeform tags. A promotion gives every trick clip
-one, and a clip that names no trick (a shred routine, a chinlone film, a net
-demonstration, an event clip) usually carries none.
+A trick clip carries at most one of them, and a promotion gives every trick clip
+one. None is required: a clip that names no trick (a shred routine, a chinlone
+film, a net demonstration, an event clip) usually carries none, and the coverage
+QC reports a clip carrying two.
 
 ### The default
 
@@ -227,11 +228,10 @@ the tag exists for: a curator marks the individual clip that genuinely teaches.
 The coverage dashboard's strength labels are its own vocabulary, defined in
 `freestyle/loaders/24_qc_freestyle_media_coverage.py`; no sidecar carries one.
 
-### A wrong content type is curator judgment; a missing one is a defect
+### A wrong content type is curator judgment
 
 Choosing `#demo` where `#tutorial` fits better is a review finding, not a
-data-integrity violation. A trick clip with no content type at all is a different
-thing: the invariant refuses it, and the refusal names the clip.
+data-integrity violation.
 
 A sidecar carries no separate field naming what a clip is for.
 
@@ -246,26 +246,24 @@ A sidecar carries no separate field naming what a clip is for.
 - **Multi-trick tutorial promotion:** only when each target trick is explicitly
   named in the title.
 
-## 12. Registering a new source — three coordinated points
+## 12. Registering a new source
 
-A new `source_id` (e.g. `passback_demos`, `footbag_org`) requires three coordinated
-edits. Doing only the obvious one causes failures partway through
-promote → seed → QC:
+A new `source_id` (e.g. `passback_demos`, `footbag_org`) needs one row, and two
+optional edits:
 
 1. `legacy_data/inputs/curated/media/media_sources.csv` — a row for the source.
    **FK target:** `media_items.source_id REFERENCES media_sources(source_id)`;
    missing it makes `seed_fh_curator.py` fail mid-seed with
    `FOREIGN KEY constraint failed` (the txn rolls back). This is the only one
    whose absence stops a run.
-2. `src/services/freestyleService.ts` `SOURCE_LABELS` — the public source label,
-   or the raw id renders.
-3. `scripts/promote_snippet_candidates.py` `CONTENT_TYPE_BY_SOURCE` — the content
-   type a promoted sidecar from this source starts with. Optional: omit it and
-   the source falls to `#demo`, which is a correct default rather than an error.
+2. Optional: `src/services/mediaService.ts` `TAG_LABELS`: a readable label for the
+   source's gallery tag; an unlisted tag shows as its title-cased body.
+3. Optional: `scripts/promote_snippet_candidates.py` `CONTENT_TYPE_BY_SOURCE`: the
+   content type a promoted sidecar from this source starts with; omit it and the
+   source falls to `#demo`, which is a correct default rather than an error.
 
-Classification is the clip's own tag, so an unregistered source is not a hard
-failure anywhere past the first point: it renders under its raw id and its clips default to
-demonstrations until someone says otherwise.
+Classification is the clip's own tag, so a source missing from items 2 and 3
+fails nothing: its clips default to demonstrations until someone says otherwise.
 
 ## Cross-references
 

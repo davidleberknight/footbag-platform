@@ -264,7 +264,9 @@ describe('the operator-facing crash-loop script', () => {
       [['--target', 'production', '--drill', 'image'], 'the drill runs on staging only'],
     ] as const) {
       const res = runOperator([...args], env);
-      expect(res.status, args.join(' ')).not.toBe(0);
+      // Defect caught: a mistyped command reported as a failed run (exit 1)
+      // rather than a refused invocation (exit 2).
+      expect(res.status, args.join(' ')).toBe(2);
       expect(res.stderr, args.join(' ')).toContain(message);
     }
     expect(sent(streams)).toBe('');

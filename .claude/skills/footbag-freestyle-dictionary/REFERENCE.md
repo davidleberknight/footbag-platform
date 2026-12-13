@@ -47,7 +47,7 @@ different tricks. Verify external URLs before reviewer sign-off.
 
 ### Content type, primary clip and new sources
 
-Content-type tags, which clip leads a page, the multi-trick tagging rule and registering a new source: the `footbag-curated-media` skill, "Content type: what a clip is for" and "Registering a new source". Within the tutorial tier, prefer an AnzTrikz single or double-trick lesson, then a Tricks-of-the-Trade single-trick lesson, then a PassBack tutorial, then any other verified instructional clip. The primary clip is computed at report/render time, never stored; media for a pending (`is_active=0`) trick is still tagged and carried, but the trick surfaces no primary until it is active.
+Content-type tags, which clip leads a page, the multi-trick tagging rule and registering a new source: the `footbag-curated-media` skill, "Content type: what a clip is for" and "Registering a new source". The primary clip is computed at report/render time, never stored; media for a pending (`is_active=0`) trick is still tagged and carried, but the trick surfaces no primary until it is active.
 
 ### Reset-compatibility (HOLD / STAGED / SAFE)
 

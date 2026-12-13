@@ -122,7 +122,8 @@ describe.skipIf(!HAS_PTY_DRIVER)('a full rehearsal on staging', () => {
   // operator who named production at a real terminal.
   it('refuses a full rehearsal on production', () => {
     const r = spawnAtTerminal(`bash ${JSON.stringify(SCRIPT)} --target production; echo "EXIT=$?"`, { env: env() });
-    expect(r.stdout ?? '').toContain('EXIT=1');
+    // Refused before any work, so a usage error (exit 2), never a failed rehearsal.
+    expect(r.stdout ?? '').toContain('EXIT=2');
     expect(logged()).toEqual([]);
   });
 
@@ -179,7 +180,7 @@ describe('what it accepts', () => {
   // practise, or production refused the one form that changes nothing.
   it('touches production only to pull and check', () => {
     const r = unattended(['--target', 'production']);
-    expect(r.status).toBe(1);
+    expect(r.status).toBe(2);
     expect(logged()).toEqual([]);
 
     const only = unattended(['--target', 'production', '--pull-check-only']);

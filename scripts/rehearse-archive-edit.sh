@@ -85,7 +85,8 @@ done
 
 require_target "$TARGET" staging production || exit 2
 if [[ "$TARGET" == "production" ]] && (( ! PULL_CHECK_ONLY )); then
-  cr_die "an archive edit is rehearsed on staging only; on production this runs with --pull-check-only, which changes nothing"
+  cr_error "an archive edit is rehearsed on staging only; on production this runs with --pull-check-only, which changes nothing"
+  exit 2
 fi
 
 EDIT="${REHEARSE_ARCHIVE_EDIT_SCRIPT:-${SCRIPT_DIR}/archive-edit.sh}"

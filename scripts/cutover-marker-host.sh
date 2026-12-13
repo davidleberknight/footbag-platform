@@ -91,7 +91,7 @@ done
 
 if [[ "$TARGET" != "production" && "$TARGET" != "staging" ]]; then
   echo "cutover-marker-host: --target must be production or staging (got '${TARGET}')" >&2
-  exit 1
+  exit 2
 fi
 [[ -n "$ACTION" ]] || { echo "cutover-marker-host: one of --status, --check-guard or --set complete|reversed is required" >&2; exit 2; }
 if [[ "$ACTION" == check-guard && "$DRY_RUN" == yes ]]; then

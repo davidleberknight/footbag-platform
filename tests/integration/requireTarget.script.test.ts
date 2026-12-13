@@ -87,12 +87,12 @@ describe('every operator script that reaches an environment has the guard', () =
    */
   const EXEMPT: Record<string, string> = {
     'restore-db.sh':
-      'reports through die (exit 1) and its --target is optional, since an absent one means a local restore',
+      'its --target is optional, since an absent one means a local restore, and its --source names a snapshot stream rather than a destination',
     'pre-cutover-checklist.sh': 'its --target is optional; an absent one runs the local checks',
     'deploy_to_aws.sh':
       'it defaults an omitted --target to staging by design, which the shared check exists to refuse, and it validates before sourcing anything so its production gate runs first',
     'deploy-migrate.sh':
-      'it reports refusals through die (exit 1), as the code deploy it hands off to does, and its refusal explains why this deploy in particular never defaults',
+      'its refusal explains why this deploy in particular never defaults, which the shared check\'s wording does not',
     'arming.sh': 'takes a lever name and a state; its environment is a property of the lever',
     'activate-payments.sh': 'payments exist in production only; the environment is not a choice',
     'smoke-security.sh':

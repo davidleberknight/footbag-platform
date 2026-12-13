@@ -115,7 +115,7 @@ POLL_SECS="${MUTE_ALARMS_POLL_SECS:-30}"
 for seam in MUTE_ALARMS_AWS_BIN MUTE_ALARMS_NOW MUTE_ALARMS_POLL_SECS; do
   [[ -n "${!seam:-}" ]] && echo "SYNTHETIC: ${seam}='${!seam}' -- this run proves nothing about the estate." >&2
 done
-[[ "$POLL_SECS" =~ ^[0-9]+$ ]] || cr_die "the poll interval must be a whole number of seconds, not '${POLL_SECS}'"
+[[ "$POLL_SECS" =~ ^[0-9]+$ ]] || { cr_error "the poll interval must be a whole number of seconds, not '${POLL_SECS}'"; exit 2; }
 
 RULE="footbag-${TARGET}-heavy-step"
 ERR_FILE="$(mktemp)"

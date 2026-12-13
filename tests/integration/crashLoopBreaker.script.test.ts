@@ -200,8 +200,10 @@ describe('crash-loop-breaker.sh --check', () => {
   });
 
   it('refuses an unknown mode', () => {
+    // Defect caught: a unit started with a mistyped mode reported as a failed
+    // breaker run (exit 1) rather than a refused invocation (exit 2).
     const res = run('--trip');
-    expect(res.status).not.toBe(0);
+    expect(res.status).toBe(2);
     expect(res.stderr).toMatch(/unknown mode '--trip'/);
   });
 

@@ -81,13 +81,19 @@ usage() {
   sed -n '2,/^set -eu/{/^set -eu/d;p;}' "$0" | sed 's/^# \{0,1\}//'
   exit 2
 }
+# An invocation refused before any work exits 2, not 1, so a caller can tell a
+# mistyped command from a run that found a problem.
+usage_error() {
+  cr_error "$*"
+  exit 2
+}
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --target)   TARGET="${2:-}";   shift 2 || cr_die "--target requires an argument" ;;
-    --since)    SINCE="${2:-}";    shift 2 || cr_die "--since requires a date" ;;
-    --manifest) MANIFEST="${2:-}"; shift 2 || cr_die "--manifest requires a file" ;;
-    --out)      OUT="${2:-}";      shift 2 || cr_die "--out requires a file" ;;
+    --target)   TARGET="${2:-}";   shift 2 || usage_error "--target requires an argument" ;;
+    --since)    SINCE="${2:-}";    shift 2 || usage_error "--since requires a date" ;;
+    --manifest) MANIFEST="${2:-}"; shift 2 || usage_error "--manifest requires a file" ;;
+    --out)      OUT="${2:-}";      shift 2 || usage_error "--out requires a file" ;;
     --list)     LIST=1; shift ;;
     --check)    CHECK=1; shift ;;
     --dry-run)  DRY_RUN=1; shift ;;
@@ -97,19 +103,19 @@ while [[ $# -gt 0 ]]; do
 done
 
 [[ "$TARGET" == "production" ]] \
-  || cr_die "--target must be production: the live payment adapter runs nowhere else, so no other environment's events are the provider's"
+  || usage_error "--target must be production: the live payment adapter runs nowhere else, so no other environment's events are the provider's"
 
 if (( LIST && CHECK )); then
-  cr_die "--list and --check are two different reads; pass one"
+  usage_error "--list and --check are two different reads; pass one"
 elif (( LIST )); then
-  [[ -n "$SINCE" ]] || cr_die "--list needs --since <YYYY-MM-DD>"
-  [[ -z "$MANIFEST" && -z "$OUT" ]] || cr_die "--list reads only; it takes no --manifest or --out"
+  [[ -n "$SINCE" ]] || usage_error "--list needs --since <YYYY-MM-DD>"
+  [[ -z "$MANIFEST" && -z "$OUT" ]] || usage_error "--list reads only; it takes no --manifest or --out"
 elif (( CHECK )); then
-  [[ -n "$SINCE" && -n "$MANIFEST" ]] || cr_die "--check needs --manifest <file> and --since <time>"
-  [[ -z "$OUT" ]] || cr_die "--check reads only; it takes no --out"
+  [[ -n "$SINCE" && -n "$MANIFEST" ]] || usage_error "--check needs --manifest <file> and --since <time>"
+  [[ -z "$OUT" ]] || usage_error "--check reads only; it takes no --out"
   [[ -r "$MANIFEST" ]] || cr_die "cannot read the manifest: $MANIFEST"
 else
-  [[ -n "$MANIFEST" && -n "$OUT" ]] || cr_die "a capture needs both --manifest <file> and --out <file> (or --list to see the events)"
+  [[ -n "$MANIFEST" && -n "$OUT" ]] || usage_error "a capture needs both --manifest <file> and --out <file> (or --list to see the events)"
   [[ -r "$MANIFEST" ]] || cr_die "cannot read the manifest: $MANIFEST"
   [[ -d "$(dirname "$OUT")" ]] || cr_die "the directory for --out does not exist: $(dirname "$OUT")"
 fi

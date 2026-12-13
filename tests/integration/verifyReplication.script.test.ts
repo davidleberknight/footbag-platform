@@ -685,8 +685,8 @@ describe('verifying replication', () => {
 
   it('refuses a missing or unknown target', () => {
     const res = run('prod', {}, {});
-    expect(res.status).toBe(1);
-    expect(res.stderr).toContain('--target must be staging or production');
+    expect(res.status).toBe(2);
+    expect(res.stderr).toContain('verify-replication: --target must be staging or production');
     expect(calls()).toBe('');
   });
 });

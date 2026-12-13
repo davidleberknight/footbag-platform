@@ -73,6 +73,22 @@ describe('manage-test-personas.sh', () => {
     }
   });
 
+  it('refuses no action or an unknown one as a usage error, and answers --help with success', () => {
+    // Defect caught: a mistyped command reported as a failed run (exit 1), so a
+    // caller cannot tell it from a refused database; or --help, which did what
+    // was asked, read as a failure.
+    for (const args of [[], ['--seed-personas']]) {
+      const res = run(args);
+      expect(res.status, args.join(' ')).toBe(2);
+      expect(res.stderr, args.join(' ')).toContain('Usage: ./scripts/manage-test-personas.sh');
+      expect(res.calls, args.join(' ')).toEqual([]);
+    }
+    expect(run(['--seed-personas']).stderr).toContain('Unknown action: --seed-personas');
+    const help = run(['--help']);
+    expect(help.status).toBe(0);
+    expect(help.calls).toEqual([]);
+  });
+
   it('refuses a database that is not there rather than letting a runner create one', () => {
     const res = run(['--seed-test-personas'], { FOOTBAG_DB_PATH: path.join(root, 'absent.db') });
     expect(res.status).toBe(1);

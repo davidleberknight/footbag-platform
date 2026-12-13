@@ -244,7 +244,7 @@ describe('smoke-security.sh', () => {
       env: { ...process.env, SMOKE_ENV: 'prod' },
       ...SPAWN_GUARD,
     });
-    expect(res.status).toBe(1);
+    expect(res.status).toBe(2);
     expect(res.stderr).toContain("SMOKE_ENV must be 'development', 'staging', or 'production'");
   });
 
@@ -418,7 +418,7 @@ describe('smoke-security.sh', () => {
     // the site's transport security as verified.
     const port = await startTarget('production');
     const r = runWithSeam(port, ['--base-url', 'http://preview.example.test']);
-    expect(r.status).toBe(1);
+    expect(r.status).toBe(2);
     expect(r.stderr).toContain('--base-url must be https://');
     expect(r.urls).toEqual([]);
     expect(r.stdout).not.toContain('SECURITY SMOKE');
@@ -439,8 +439,18 @@ describe('smoke-security.sh', () => {
     const r = spawnSync('bash', ['scripts/smoke-security.sh', '--base', HTTPS_NAME], {
       cwd: REPO_ROOT, encoding: 'utf-8', env: { ...process.env, SMOKE_ENV: 'production' }, ...SPAWN_GUARD,
     });
-    expect(r.status).toBe(1);
+    expect(r.status).toBe(2);
     expect(r.stderr).toContain('unknown argument: --base');
+  });
+
+  it('refuses --base-url with no address, before any request', () => {
+    // Defect caught: an empty --base-url read as absent, so the run probes the
+    // default address and reports on a site the operator never named.
+    const r = spawnSync('bash', ['scripts/smoke-security.sh', '--base-url'], {
+      cwd: REPO_ROOT, encoding: 'utf-8', env: { ...process.env, SMOKE_ENV: 'production' }, ...SPAWN_GUARD,
+    });
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('--base-url requires an argument');
   });
 
   // Each row weakens one header the design fixes the value of, on an otherwise

@@ -37,7 +37,8 @@
 #      one refused read never hides the others.
 #
 # It changes nothing. Exit 0 when every read passes (warnings listed), 1
-# otherwise.
+# otherwise, 2 on a usage error, and 4 with --burst-only when the burst
+# capacity was read and is too low.
 #
 # WHAT IT REFUSES.
 #
@@ -155,7 +156,7 @@ POLL_SECS="${CHECK_ENV_HEALTH_POLL_SECS:-30}"
 for seam in CHECK_ENV_HEALTH_AWS_BIN CHECK_ENV_HEALTH_TERRAFORM_BIN CHECK_ENV_HEALTH_POLL_SECS CHECK_ENV_HEALTH_NOW; do
   [[ -n "${!seam:-}" ]] && echo "SYNTHETIC: ${seam}='${!seam}' -- this run proves nothing about the estate." >&2
 done
-[[ "$POLL_SECS" =~ ^[0-9]+$ ]] || cr_die "the poll interval must be a whole number of seconds, not '${POLL_SECS}'"
+[[ "$POLL_SECS" =~ ^[0-9]+$ ]] || { cr_error "the poll interval must be a whole number of seconds, not '${POLL_SECS}'"; exit 2; }
 
 aws_profile_ensure || cr_die "no AWS identity is available for the reads"
 

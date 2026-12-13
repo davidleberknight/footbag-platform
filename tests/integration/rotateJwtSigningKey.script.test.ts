@@ -168,9 +168,19 @@ describe('rotating the JWT signing key', () => {
   it('refuses a missing or unknown target before doing anything', () => {
     for (const args of [[], ['--target', 'prod']]) {
       const res = run(args);
-      expect(res.status, args.join(' ')).toBe(1);
+      expect(res.status, args.join(' ')).toBe(2);
       expect(res.stderr).toContain('--target must be staging or production');
     }
+    expect(calls()).toBe('');
+  });
+
+  it('refuses a --from-step that names no step, as a usage error, before doing anything', () => {
+    // Defect caught: a mistyped resume point reported as a failed rotation
+    // (exit 1) rather than a refused invocation (exit 2). The resume cases
+    // below show a valid step still runs.
+    const res = run(['--target', 'staging', '--from-step', '4']);
+    expect(res.status).toBe(2);
+    expect(res.stderr).toContain("--from-step must be 1, 2 or 3 (got '4')");
     expect(calls()).toBe('');
   });
 

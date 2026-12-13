@@ -389,7 +389,7 @@ place by what it catches there.
 ## 13. Boundaries
 
 - **`freestyle-bug-hunt`** owns trick CONTENT accuracy: the freestyle domain invariants and
-  whether the doctrine is right. Everything else on the freestyle surfaces is fair game
+  consistency with the recorded doctrine. Everything else on the freestyle surfaces is fair game
   here. Only a candidate grounded in a freestyle domain rule hands off there.
 - **`extended-doc-sync`** owns drift between documents, design intent, comments and code,
   and runs first; `doc-sync` owns the per-change check. This hunt lists a stale document

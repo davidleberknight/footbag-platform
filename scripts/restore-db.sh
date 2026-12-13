@@ -252,30 +252,34 @@ while [[ $# -gt 0 ]]; do
 done
 
 die() { cr_die "$*"; }
+# A refusal of the invocation itself, decided from the flags alone before
+# anything is read or reached: the usage status 2, where die's 1 is a refusal
+# made after looking at the environment.
+refuse_usage() { cr_error "$*"; exit 2; }
 
 # One destination, named. Two would be ambiguous and none would be a guess.
 if [[ -n "$TARGET" && -n "$TO_LOCAL" ]]; then
-  die "--target and --to-local are mutually exclusive: name one destination"
+  refuse_usage "--target and --to-local are mutually exclusive: name one destination"
 fi
 if [[ -z "$TARGET" && -z "$TO_LOCAL" ]]; then
-  die "name a destination: --target <staging|production> --drill for a drill, --target to restore a host, or --to-local <path> for a staging snapshot"
+  refuse_usage "name a destination: --target <staging|production> --drill for a drill, --target to restore a host, or --to-local <path> for a staging snapshot"
 fi
 # The drill runs on the host whose data it is, so it needs a host to run on.
 if (( ONTO_EMPTY )) && { [[ -z "$TARGET" ]] || (( DRILL )) || (( RESUME )); }; then
-  die "--onto-empty restores onto a named host that has no database: use it with --target alone, not with --drill, --to-local or --resume-erasure-replay"
+  refuse_usage "--onto-empty restores onto a named host that has no database: use it with --target alone, not with --drill, --to-local or --resume-erasure-replay"
 fi
 if (( DRILL )) && [[ -z "$TARGET" ]]; then
-  die "--drill runs on a host: name it with --target <staging|production>"
+  refuse_usage "--drill runs on a host: name it with --target <staging|production>"
 fi
 # The audit check proves a drilled snapshot was taken after a known row was
 # written, so it belongs to the drill alone and takes strict shapes, since both
 # values reach a query on the host.
 if [[ -n "$AUDIT_SINCE$AUDIT_ACTION" ]]; then
-  (( DRILL )) || die "--audit-since and --audit-action check a drill's restored copy: use them with --drill"
+  (( DRILL )) || refuse_usage "--audit-since and --audit-action check a drill's restored copy: use them with --drill"
   [[ "$AUDIT_SINCE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] \
-    || die "--audit-since takes a UTC time as YYYY-MM-DDTHH:MM:SSZ, not '${AUDIT_SINCE}'"
+    || refuse_usage "--audit-since takes a UTC time as YYYY-MM-DDTHH:MM:SSZ, not '${AUDIT_SINCE}'"
   [[ -z "$AUDIT_ACTION" || "$AUDIT_ACTION" =~ ^[a-z][a-z0-9_.]*$ ]] \
-    || die "--audit-action takes an audit action type such as auth.login_rate_limited, not '${AUDIT_ACTION}'"
+    || refuse_usage "--audit-action takes an audit action type such as auth.login_rate_limited, not '${AUDIT_ACTION}'"
 fi
 
 # Declaring a loss belongs to an in-place restore onto a live production, the
@@ -283,31 +287,31 @@ fi
 # as the refusal printed it, since the value reaches a comparison on the host.
 if [[ -n "$ACCEPT_LOSS_SINCE" ]]; then
   [[ "$TARGET" == production ]] && (( ! DRILL && ! RESUME )) \
-    || die "--accept-loss-since declares the writes an in-place restore onto live production discards: use it with --target production alone, not with --drill, --to-local or --resume-erasure-replay"
+    || refuse_usage "--accept-loss-since declares the writes an in-place restore onto live production discards: use it with --target production alone, not with --drill, --to-local or --resume-erasure-replay"
   [[ "$ACCEPT_LOSS_SINCE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z$ ]] \
-    || die "--accept-loss-since takes the newest audit time the refusal printed, such as 2026-08-21T05:59:00.123Z, not '${ACCEPT_LOSS_SINCE}'"
+    || refuse_usage "--accept-loss-since takes the newest audit time the refusal printed, such as 2026-08-21T05:59:00.123Z, not '${ACCEPT_LOSS_SINCE}'"
 fi
 # A named key is held to the shapes the writers produce (the backup key library
 # restore-host.sh shares), before anything is fetched. A resume takes no key and
 # a production copy only its own kind; each mode refuses those itself.
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/backup-key.sh"
 if [[ -n "$SNAPSHOT_KEY" ]] && (( ! RESUME && ! PRODUCTION_COPY )) && ! backup_key_kind "$SNAPSHOT_KEY" >/dev/null; then
-  die "--snapshot '${SNAPSHOT_KEY}' is not a database key: a backup is routine/, hourly/ or daily/YYYY/MM/DD/footbag-YYYYMMDDTHHMMSSZ.db.gz, a migration's pinned snapshot pre-migration/<migration>/footbag-<stamp>.db.gz, the writes a declared-loss restore discarded quarantine/<stamp>/footbag-<stamp>.db.gz, the rollback artifact pre-flip/pre-cutover-<stamp>/pre-cutover-<stamp>.db.gz, a production copy staging-copy/footbag-<stamp>-copy.db.gz"
+  refuse_usage "--snapshot '${SNAPSHOT_KEY}' is not a database key: a backup is routine/, hourly/ or daily/YYYY/MM/DD/footbag-YYYYMMDDTHHMMSSZ.db.gz, a migration's pinned snapshot pre-migration/<migration>/footbag-<stamp>.db.gz, the writes a declared-loss restore discarded quarantine/<stamp>/footbag-<stamp>.db.gz, the rollback artifact pre-flip/pre-cutover-<stamp>/pre-cutover-<stamp>.db.gz, a production copy staging-copy/footbag-<stamp>-copy.db.gz"
 fi
 # The cutover rollback artifact and the flag that pauses payments and mail on it
 # travel together. Named without the flag it would come up with both open, from
 # an outbox the members were already sent; the flag naming another key would
 # pause a database that is not the rollback point.
 if [[ "$SNAPSHOT_KEY" == pre-flip/* ]] && (( ! PRE_FLIP )); then
-  die "${SNAPSHOT_KEY} is the cutover rollback artifact, which restores only with --pre-flip, so payments and outbound mail come up paused on it. Add --pre-flip."
+  refuse_usage "${SNAPSHOT_KEY} is the cutover rollback artifact, which restores only with --pre-flip, so payments and outbound mail come up paused on it. Add --pre-flip."
 fi
 if (( PRE_FLIP )) && [[ -n "$SNAPSHOT_KEY" && "$SNAPSHOT_KEY" != pre-flip/* ]]; then
-  die "--pre-flip restores the cutover rollback artifact under pre-flip/, not '${SNAPSHOT_KEY}'. Name a pre-flip/ key, or leave --snapshot out to take the newest one."
+  refuse_usage "--pre-flip restores the cutover rollback artifact under pre-flip/, not '${SNAPSHOT_KEY}'. Name a pre-flip/ key, or leave --snapshot out to take the newest one."
 fi
 
 if (( LIVE_DB_DAMAGED )); then
   [[ "$TARGET" == production ]] && (( ! DRILL && ! RESUME )) && [[ -z "$ACCEPT_LOSS_SINCE" ]] \
-    || die "--live-db-damaged declares the database on live production too damaged to read or back up: use it with --target production alone, not with --accept-loss-since, --drill, --to-local or --resume-erasure-replay"
+    || refuse_usage "--live-db-damaged declares the database on live production too damaged to read or back up: use it with --target production alone, not with --accept-loss-since, --drill, --to-local or --resume-erasure-replay"
 fi
 
 # A copy of production for staging: the one object a staging host may take from
@@ -316,12 +320,12 @@ fi
 # no flag that names another source, bucket or kind of restore.
 if (( PRODUCTION_COPY )); then
   [[ "$TARGET" == staging ]] \
-    || die "--production-copy installs on staging only: a copy of production never restores onto production."
+    || refuse_usage "--production-copy installs on staging only: a copy of production never restores onto production."
   if (( DRILL || PRE_FLIP || ONTO_EMPTY || RESUME )) || [[ -n "$SOURCE_ENV$BUCKET$AUDIT_SINCE$AUDIT_ACTION" ]]; then
-    die "--production-copy takes only --target staging, with --snapshot, --profile or --dry-run"
+    refuse_usage "--production-copy takes only --target staging, with --snapshot, --profile or --dry-run"
   fi
   [[ -z "$SNAPSHOT_KEY" || "$SNAPSHOT_KEY" =~ $STAGING_COPY_KEY_RE ]] \
-    || die "--production-copy reads only staging-copy/ keys (got '${SNAPSHOT_KEY}')."
+    || refuse_usage "--production-copy reads only staging-copy/ keys (got '${SNAPSHOT_KEY}')."
   SOURCE_ENV="production"
   BUCKET="footbag-production-db-snapshots"
 fi
@@ -333,24 +337,23 @@ fi
 # Both checks here stay hand-rolled, deliberately, and this is the one script
 # where that is the right answer.
 #
-# `--source` names a snapshot STREAM rather than a destination, and this script
-# reports its refusals through `die`, which exits 1: the shared check exits 2 as
-# a usage error, and a caller distinguishing "bad arguments" from "refused to
-# restore" would see the wrong one. `--target` is OPTIONAL here, because an
-# absent target means a local restore and that is the ordinary case, while the
-# shared check exists precisely to refuse an absent value.
+# `--source` names a snapshot STREAM rather than a destination, so the shared
+# check's wording, which speaks of a destination, would mislead. `--target` is
+# OPTIONAL here, because an absent target means a local restore and that is the
+# ordinary case, while the shared check exists precisely to refuse an absent
+# value. Both refuse with the usage status 2, as the shared check does.
 #
 # Recorded rather than left looking like an oversight: the shared check is for a
 # required destination named with one flag, and neither of these is that.
 case "$SOURCE_ENV" in
   staging|production) ;;
-  *) die "--source must be 'staging' or 'production' (got '${SOURCE_ENV:-}')" ;;
+  *) refuse_usage "--source must be 'staging' or 'production' (got '${SOURCE_ENV:-}')" ;;
 esac
 
 if [[ -n "$TARGET" ]]; then
   case "$TARGET" in
     staging|production) ;;
-    *) die "--target must be 'staging' or 'production' (got '$TARGET')" ;;
+    *) refuse_usage "--target must be 'staging' or 'production' (got '$TARGET')" ;;
   esac
 fi
 
@@ -415,9 +418,9 @@ send_to_host() {
 # replay, the marker, the service and the backup timer have to move in one
 # order, and only on the replay's success.
 if (( RESUME )); then
-  [[ -n "$TARGET" ]] || die "--resume-erasure-replay runs on a host: name it with --target <staging|production>"
+  [[ -n "$TARGET" ]] || refuse_usage "--resume-erasure-replay runs on a host: name it with --target <staging|production>"
   if (( DRILL )) || [[ -n "$TO_LOCAL" || -n "$SNAPSHOT_KEY" || -n "$BUCKET" || "$PRE_FLIP" == "1" || "$SOURCE_ENV" != "$TARGET" ]]; then
-    die "--resume-erasure-replay takes only --target (and --dry-run): it re-runs the replay against the database already in place"
+    refuse_usage "--resume-erasure-replay takes only --target (and --dry-run): it re-runs the replay against the database already in place"
   fi
   SSH_ALIAS="footbag-$TARGET"
   if (( DRY_RUN )); then
@@ -478,10 +481,10 @@ fi
 # The one object that crosses is a copy of production, credentials and payment
 # identifiers removed, which --production-copy installs on staging.
 if [[ "$TARGET" == "production" && "$SOURCE_ENV" != "production" ]]; then
-  die "a staging snapshot never restores onto production: --target production reads only --source production"
+  refuse_usage "a staging snapshot never restores onto production: --target production reads only --source production"
 fi
 if [[ "$SOURCE_ENV" == "production" && "$TARGET" != "production" ]] && (( ! PRODUCTION_COPY )); then
-  die "a production snapshot never leaves production: restore or drill it with --target production"
+  refuse_usage "a production snapshot never leaves production: restore or drill it with --target production"
 fi
 
 # Everything a local destination needs before the network is touched. Both of

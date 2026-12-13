@@ -286,4 +286,12 @@ describe('refusals', () => {
     expect(res.out).toMatch(said);
     expect(calls()).toEqual([]);
   });
+
+  it('refuses a poll interval that is not a whole number before reaching AWS', () => {
+    // Defect caught: a mistyped tunable reads as a failed mute (exit 1).
+    const res = run(['--target', 'staging', '--clear', '--wait-minutes', '15'], { MUTE_ALARMS_POLL_SECS: 'soon' });
+    expect(res.status).toBe(2);
+    expect(res.out).toMatch(/the poll interval must be a whole number of seconds/);
+    expect(calls()).toEqual([]);
+  });
 });

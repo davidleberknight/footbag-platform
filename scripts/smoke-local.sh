@@ -31,7 +31,8 @@
 #
 #   SMOKE_ENV: development (default) | staging | production
 #
-# Exits 0 if all checks pass, 1 if any fail.
+# Exits 0 if all checks pass, 1 if any fail, and 2 when SMOKE_ENV is refused
+# before any check runs.
 
 set -euo pipefail
 
@@ -43,7 +44,7 @@ BASE_URL="${BASE_URL%/}"
 SMOKE_ENV="${SMOKE_ENV:-development}"
 case "$SMOKE_ENV" in
   development|staging|production) ;;
-  *) echo "ERROR: SMOKE_ENV must be development, staging or production (got '${SMOKE_ENV}')." >&2; exit 1 ;;
+  *) echo "ERROR: SMOKE_ENV must be development, staging or production (got '${SMOKE_ENV}')." >&2; exit 2 ;;
 esac
 PASS=0
 FAIL=0

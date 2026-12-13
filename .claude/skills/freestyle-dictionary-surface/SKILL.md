@@ -4,7 +4,8 @@ description: "Use when building or changing a freestyle public page or /admin/fr
 paths:
   - "src/views/freestyle/**"
   - "src/views/admin/freestyle-*"
-  - "src/views/partials/{dictionary,trick,freestyle,symbolic,family,set,glossary,observed,equivalence,operator,core-tricks}-*"
+  - "src/views/partials/{dictionary,trick,freestyle,observed}-*"
+  - "src/views/partials/_set-*"
 ---
 
 # Skill: freestyle-dictionary-surface
@@ -66,7 +67,7 @@ The single-mapping-site pattern: status enums, alias categories, media content-t
 
 ### Search resolves all aliases; display surfaces only what helps
 
-An alias carries a curator-set type (the `alias_type` classes in `database/schema.sql`) and, separately, a display flag (`alias_display`). Search resolves any alias to the canonical trick regardless of the flag, so a misspelling or an internal shorthand still finds the move. A trick's page renders one "Also called" list holding exactly the aliases whose display flag is set; a browse row prints only a shown community nickname beside the trick name. The type sets the flag's default (common and structural shown, every other class search-only), and a curator sets the flag against it only with a recorded reason.
+An alias carries a curator-set type (the `alias_type` classes in `database/schema.sql`) and, separately, a display flag (`alias_display`). Search resolves any alias to the canonical trick regardless of the flag, so a misspelling or an internal shorthand still finds the move. A trick's page renders one "Also called" list holding exactly the aliases whose display flag is set; a browse row prints only a shown community nickname beside the trick name. The type sets the flag's default (common and structural shown, every other class search-only). An alias whose flag differs from its class default carries a `display_reason` saying why; the trick editor refuses the save without one.
 
 ### The ontology is the joint model
 
@@ -152,7 +153,7 @@ Family pages weight Q3 high (selling the family). Trick pages downweight Q3 (int
 
 Two rules bind every word a visitor reads on a freestyle page: rendered template text, service-shaped copy, and curator prose stored in the database (descriptions and technique notes).
 
-- **No individual named as a source or contributor.** A freestyle page never credits a person for a trick, a notation, a description, a ruling or a reference. The one standing exception is Ben Job, named as the author of the Job notation system on the notation article. A record holder named for the record is not attribution and is outside this rule. Any further exception needs an explicit ruling from the freestyle maintainer before it is written. This is the single home of the rule; the dictionary skill's description policy points here.
+- **No individual named as a source or contributor.** A freestyle page never credits a person for a trick, a notation, a description, a ruling or a reference, except in the places the freestyle maintainer has ruled: Ben Job as the author of the Job notation system on the notation article, in one line of the Set Encyclopedia's Sources section, and in the "Ben Job's 1995 Notation Paper" link on the History page; Chris Holden in one line of the Set Encyclopedia's Sources section and in that page's reference to his compilation. "Jobs notation", the system's name, is not a credit. Source data in code, such as a per-set citation, may name a person but never renders. A record holder named for the record is not attribution and is outside this rule. Any further exception needs an explicit ruling from the freestyle maintainer before it is written. This is the single home of the rule; the dictionary skill's description policy points here.
 - **No internal-process language.** Rendered prose never carries the working vocabulary of curation: the rules expert's name, ruling identifiers, "adjudication", maintainer names, sprint or phase labels, or dated "curator-reviewed" notes. A specific outside source is named as "an outside source", except on the surfaces whose job is attribution: the glossary's sources sections, media, the observational pages, the sets pages and the notation article.
 
 Verify both against the rendered HTML, not only the source data.

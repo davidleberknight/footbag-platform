@@ -274,7 +274,7 @@ describe('smoke-local.sh refuses what a status code alone would pass', () => {
 
   it('refuses an unknown environment name', () => {
     const res = runSmoke('1', { SMOKE_ENV: 'prod' });
-    expect(res.status).toBe(1);
+    expect(res.status).toBe(2);
     expect(res.out).toContain('SMOKE_ENV must be development, staging or production');
   });
 });

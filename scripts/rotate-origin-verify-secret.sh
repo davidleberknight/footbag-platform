@@ -52,6 +52,9 @@
 # set: ROTATE_TF_APPLY and ROTATE_DEPLOY replace the two scripts it runs;
 # ROTATE_AWS_BIN, ROTATE_TERRAFORM_BIN and ROTATE_CURL_BIN replace the tools;
 # ROTATE_PROBE_TRIES shortens the post-deploy wait.
+#
+# Exit: 0 rotated and proved; 1 failed, not confirmed, or refused after
+# looking at the environment; 2 usage error, refused before any work.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -79,11 +82,12 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+usage_die() { echo "rotate-origin-verify-secret: $*" >&2; exit 2; }
 [[ "$TARGET" == "staging" || "$TARGET" == "production" ]] \
-  || die "--target must be staging or production (got '${TARGET}')"
-[[ "$FROM_STEP" =~ ^[123]$ ]] || die "--from-step must be 1, 2 or 3 (got '${FROM_STEP}')"
+  || usage_die "--target must be staging or production (got '${TARGET}')"
+[[ "$FROM_STEP" =~ ^[123]$ ]] || usage_die "--from-step must be 1, 2 or 3 (got '${FROM_STEP}')"
 if (( FINISH )); then
-  (( FROM_STEP == 1 )) || die "--finish and --from-step do not go together"
+  (( FROM_STEP == 1 )) || usage_die "--finish and --from-step do not go together"
   FROM_STEP=2
 fi
 

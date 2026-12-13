@@ -93,7 +93,7 @@ POLL_SECS="${VERIFY_ALARM_INVENTORY_POLL_SECS:-60}"
 for seam in VERIFY_ALARM_INVENTORY_AWS_BIN VERIFY_ALARM_INVENTORY_TERRAFORM_BIN VERIFY_ALARM_INVENTORY_POLL_SECS VERIFY_ALARM_INVENTORY_TABLE; do
   [[ -n "${!seam:-}" ]] && echo "SYNTHETIC: ${seam}='${!seam}' -- this run proves nothing about the estate." >&2
 done
-[[ "$POLL_SECS" =~ ^[0-9]+$ ]] || cr_die "the poll interval must be a whole number of seconds, not '${POLL_SECS}'"
+[[ "$POLL_SECS" =~ ^[0-9]+$ ]] || { cr_error "the poll interval must be a whole number of seconds, not '${POLL_SECS}'"; exit 2; }
 [[ -r "$TABLE" ]] || cr_die "the proof table ${TABLE} is missing"
 
 aws_profile_ensure || cr_die "no AWS identity is available for the reads"

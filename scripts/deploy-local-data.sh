@@ -105,9 +105,12 @@ see scripts/deploy-rebuild.sh.
 USAGE
 }
 
+# A refused command line ends the run with 2, before anything is touched.
+usage_die() { cr_error "$*"; exit 2; }
+
 if [[ $# -lt 1 ]]; then
   usage
-  cr_die "no mode given"
+  usage_die "no mode given"
 fi
 
 MODE=""
@@ -119,8 +122,7 @@ for arg in "$@"; do
   case "$arg" in
     --soup-to-nuts|--from-csv|--db-only|--all-data)
       if [[ -n "$MODE" ]]; then
-        cr_error "only one mode may be specified (got '$MODE' and '$arg')"
-        exit 1
+        usage_die "only one mode may be specified (got '$MODE' and '$arg')"
       fi
       MODE="$arg"
       ;;
@@ -144,7 +146,7 @@ for arg in "$@"; do
       cr_error "unknown argument '$arg'"
       echo "" >&2
       usage >&2
-      exit 1
+      exit 2
       ;;
   esac
 done
@@ -153,7 +155,7 @@ if [[ -z "$MODE" ]]; then
   cr_error "no mode specified"
   echo "" >&2
   usage >&2
-  exit 1
+  exit 2
 fi
 
 # The two entry points, ./run_dev.sh and the AWS deploy orchestrator, set this
@@ -164,25 +166,25 @@ if [[ "${FOOTBAG_DATA_BUILD_ENTRY:-}" != "run_dev" && "${FOOTBAG_DATA_BUILD_ENTR
   cr_error "deploy-local-data.sh is not run directly."
   echo "       Rebuild a local database with ./run_dev.sh (--reset, --from-csv, --soup-to-nuts" >&2
   echo "       or --all-data), or deploy one with bash deploy_to_aws.sh." >&2
-  exit 1
+  exit 2
 fi
 
 # --apply-members writes real member data, which only the --all-data intake
 # carries; anywhere else it is almost certainly a mistake, so fail loud.
 if [[ "$APPLY_MEMBERS" == "yes" && "$MODE" != "--all-data" ]]; then
-  cr_die "--apply-members is only meaningful with --all-data"
+  usage_die "--apply-members is only meaningful with --all-data"
 fi
 
 # --final-load marks the cutover member load, which is an applied intake; on a
 # preview or another mode it would assert nothing, so fail loud.
 if [[ "$FINAL_LOAD" == "yes" && ( "$MODE" != "--all-data" || "$APPLY_MEMBERS" != "yes" ) ]]; then
-  cr_die "--final-load is only meaningful with --all-data --apply-members"
+  usage_die "--final-load is only meaningful with --all-data --apply-members"
 fi
 
 # --cutover-clubs shapes the cutover build, which is the --all-data path;
 # anywhere else it is almost certainly a mistake, so fail loud.
 if [[ "$CUTOVER_CLUBS" == "yes" && "$MODE" != "--all-data" ]]; then
-  cr_die "--cutover-clubs is only meaningful with --all-data"
+  usage_die "--cutover-clubs is only meaningful with --all-data"
 fi
 if [[ "$CUTOVER_CLUBS" == "yes" || "$MODE" == "--all-data" ]]; then
   # Assigned here rather than inherited, and --all-data implies it rather than

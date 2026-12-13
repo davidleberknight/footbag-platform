@@ -81,6 +81,11 @@
 # --results writes `label<TAB>PASS|FAIL|NOTRUN<TAB>detail` per gate, so
 # run_all_tests.sh can give each gate run here its own row rather than one row
 # for the whole room.
+#
+# Exit: 0 every gate ran and passed; 1 a gate failed, the room refused a
+# precondition or stopped before its summary; 2 usage error; 77 incomplete,
+# every gate that ran passed but some did not run, which the full runner
+# reports as SKIP; 129, 130 or 143 interrupted.
 set -euo pipefail
 
 CALLER_DIR="$PWD"

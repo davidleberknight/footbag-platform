@@ -717,8 +717,8 @@ describe('the operator-facing run', () => {
     const { env, sessions } = standInHost();
     for (const args of [['--apply'], ['--target', 'prod', '--apply']]) {
       const res = runOperator(args, env);
-      expect(res.status, args.join(' ')).toBe(1);
-      expect(res.stderr).toContain('--target must be production or staging');
+      expect(res.status, args.join(' ')).toBe(2);
+      expect(res.stderr).toContain('harden-sshd: --target must be production or staging');
     }
     expect(read(sessions)).toBe('');
   });

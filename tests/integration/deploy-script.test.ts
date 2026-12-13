@@ -134,20 +134,20 @@ describe('deploy_to_aws.sh wrapper', () => {
     expect(r.stdout).toContain('--dry-run');
   });
 
-  it('-r and -k are mutually exclusive (exits 1)', () => {
+  it('-r and -k are mutually exclusive (exits 2)', () => {
     const r = run('bash', ['scripts/deploy-to-aws.sh', '-r', '-k'], {
       input: 'fake-pw\n',
     });
-    expect(r.status).toBe(1);
+    expect(r.status).toBe(2);
     const combined = (r.stderr ?? '') + (r.stdout ?? '');
     expect(combined).toMatch(/conflicts with prior mode/);
   });
 
-  it('unknown flag exits 1', () => {
+  it('unknown flag exits 2', () => {
     const r = run('bash', ['scripts/deploy-to-aws.sh', '--bogus-flag'], {
       input: 'fake-pw\n',
     });
-    expect(r.status).toBe(1);
+    expect(r.status).toBe(2);
     const combined = (r.stderr ?? '') + (r.stdout ?? '');
     expect(combined).toMatch(/unknown flag/);
   });
@@ -477,7 +477,7 @@ describe('deploy_to_aws.sh wrapper', () => {
     const r = run('bash', ['deploy_to_aws.sh', '-k'], {
       env: { DEPLOY_TARGET: 'footbag-production' },
     });
-    expect(r.status).toBe(1);
+    expect(r.status).toBe(2);
     const combined = (r.stderr ?? '') + (r.stdout ?? '');
     expect(combined).toMatch(/DEPLOY_TARGET is set in this shell/);
     expect(combined).not.toMatch(/PRODUCTION DEPLOY/);
@@ -511,7 +511,7 @@ describe('deploy_to_aws.sh wrapper', () => {
     const r = run('bash', ['deploy_to_aws.sh', '-k'], {
       env: { MIGRATION_SQL: 'DROP TABLE members;' },
     });
-    expect(r.status).toBe(1);
+    expect(r.status).toBe(2);
     const combined = (r.stderr ?? '') + (r.stdout ?? '');
     expect(combined).toMatch(/MIGRATION_SQL is set in this shell/);
     expect(combined).not.toMatch(/PRODUCTION DEPLOY/);
@@ -562,14 +562,14 @@ describe('deploy --public-data rebuilds staging from public inputs only', () => 
       input: 'fake-pw\n',
       env: { DEPLOY_TARGET: 'footbag-production' },
     });
-    expect(r.status).toBe(1);
+    expect(r.status).toBe(2);
     expect((r.stderr ?? '') + (r.stdout ?? '')).toMatch(/--public-data is staging only/);
   });
 
   it('cannot be combined with another rebuild source or with reuse', () => {
     for (const extra of ['--from-csv', '-r']) {
       const r = run('bash', ['scripts/deploy-to-aws.sh', '--public-data', extra, '-ny'], { input: 'fake-pw\n' });
-      expect(r.status, extra).toBe(1);
+      expect(r.status, extra).toBe(2);
       expect((r.stderr ?? '') + (r.stdout ?? ''), extra).toMatch(/mutually exclusive|conflict with -r/);
     }
   });
@@ -801,21 +801,21 @@ describe('scripts/deploy-local-data.sh member-intake dispatch', () => {
     }
   });
 
-  it('--final-load without an applied --all-data intake exits 1 (it would assert nothing)', () => {
+  it('--final-load without an applied --all-data intake exits 2 (it would assert nothing)', () => {
     for (const args of [['--all-data'], ['--from-csv']]) {
       const r = run('bash', ['scripts/deploy-local-data.sh', ...args, '--final-load'], { env: ENTRY });
-      expect(r.status, args.join(' ')).toBe(1);
+      expect(r.status, args.join(' ')).toBe(2);
       expect((r.stderr ?? '') + (r.stdout ?? ''), args.join(' ')).toMatch(
         /--final-load is only meaningful with --all-data --apply-members/,
       );
     }
   });
 
-  it('--apply-members outside --all-data exits 1 (no other mode carries the member intake)', () => {
+  it('--apply-members outside --all-data exits 2 (no other mode carries the member intake)', () => {
     const r = run('bash', ['scripts/deploy-local-data.sh', '--from-csv', '--apply-members'], {
       env: ENTRY,
     });
-    expect(r.status).toBe(1);
+    expect(r.status).toBe(2);
     const combined = (r.stderr ?? '') + (r.stdout ?? '');
     expect(combined).toMatch(/--apply-members is only meaningful with --all-data/);
   });
@@ -857,11 +857,11 @@ describe('scripts/deploy-local-data.sh member-intake dispatch', () => {
     }
   });
 
-  it('--cutover-clubs outside --all-data exits 1 (the cutover build is the --all-data path)', () => {
+  it('--cutover-clubs outside --all-data exits 2 (the cutover build is the --all-data path)', () => {
     const r = run('bash', ['scripts/deploy-local-data.sh', '--from-csv', '--cutover-clubs'], {
       env: ENTRY,
     });
-    expect(r.status).toBe(1);
+    expect(r.status).toBe(2);
     const combined = (r.stderr ?? '') + (r.stdout ?? '');
     expect(combined).toMatch(/--cutover-clubs is only meaningful with --all-data/);
   });
@@ -1006,7 +1006,7 @@ describe('scripts/deploy-local-data.sh member-intake dispatch', () => {
         env: { DEPLOY_TARGET: target },
       });
       const label = `${target} ${args.join(' ')}`;
-      expect(r.status, label).toBe(1);
+      expect(r.status, label).toBe(2);
       expect((r.stderr ?? '') + (r.stdout ?? ''), label).toMatch(
         /--final-member-load is only meaningful on a production --all-data deploy/,
       );
@@ -1115,7 +1115,7 @@ describe('scripts/deploy-local-data.sh member-intake dispatch', () => {
         cwd: tmpRoot,
         env: { FOOTBAG_DATA_BUILD_ENTRY: '' },
       });
-      expect(r.status).toBe(1);
+      expect(r.status).toBe(2);
       expect(r.stderr).toMatch(/not run directly/);
       expect(r.stderr).toMatch(/\.\/run_dev\.sh/);
       expect(r.stderr).toMatch(/deploy_to_aws\.sh/);
@@ -3892,7 +3892,25 @@ describe('production has two modes: code-only, and a database built in the run b
         env: { DEPLOY_TARGET: 'footbag-production' },
       });
       const combined = (r.stderr ?? '') + (r.stdout ?? '');
-      expect(r.status, `${args.join(' ')}: ${combined}`).toBe(1);
+      expect(r.status, `${args.join(' ')}: ${combined}`).toBe(2);
+      expect(combined, args.join(' ')).toMatch(message);
+    }
+  });
+
+  // Defect caught: a persona refresh asked for by name where it cannot apply is
+  // quietly dropped, or refused as a failed deploy rather than a command line
+  // that names two things that do not go together.
+  it('refuses a named persona refresh where it cannot apply, as a refused command line', () => {
+    const cases: Array<[string[], RegExp]> = [
+      [['--no-personas'], /--refresh-test-personas conflicts with --no-personas/],
+      [['--seed-test-personas'], /--refresh-test-personas would rebuild the personas the requested seed only adds to/],
+      [['--from-csv'], /--refresh-test-personas is for code-only deploys; a DB rebuild/],
+      [['-r'], /--refresh-test-personas is for code-only deploys; -r\/--reuse-local-db/],
+    ];
+    for (const [args, message] of cases) {
+      const r = run('bash', ['scripts/deploy-to-aws.sh', '--refresh-test-personas', ...args, '-ny'], { input: 'fake-pw\n' });
+      const combined = (r.stderr ?? '') + (r.stdout ?? '');
+      expect(r.status, `${args.join(' ')}: ${combined}`).toBe(2);
       expect(combined, args.join(' ')).toMatch(message);
     }
   });

@@ -67,6 +67,9 @@
 #
 # The host sudo password arrives on stdin, as with every other operator script
 # here, so nothing secret reaches an argument list on either machine.
+#
+# Exit: 0 done; 1 failed, not confirmed, or refused after looking at the
+# environment; 2 usage error, refused before any work.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -90,6 +93,8 @@ if [[ -n "${FOOTBAG_HOST_DB_FILE:-}" ]]; then
 fi
 
 die() { echo "payments-pause: $*" >&2; exit 1; }
+# A refused invocation, before any work: exit 2, not a failed run.
+usage_die() { echo "payments-pause: $*" >&2; exit 2; }
 
 usage() {
   # Bounded by the first `set -eu` rather than a line number, so editing the
@@ -111,13 +116,13 @@ while [[ $# -gt 0 ]]; do
                ACTOR="$2"; shift 2 ;;
     --yes)     ASSUME_YES="yes"; shift ;;
     -h|--help) usage 0 ;;
-    *) die "unknown argument '$1' (try --help)" ;;
+    *) usage_die "unknown argument '$1' (try --help)" ;;
   esac
 done
 
-[[ -n "$ACTION" ]] || die "one of --status, --pause or --resume is required"
+[[ -n "$ACTION" ]] || usage_die "one of --status, --pause or --resume is required"
 [[ "$TARGET" == "production" || "$TARGET" == "staging" ]] \
-  || die "--target must be production or staging (got '${TARGET}')"
+  || usage_die "--target must be production or staging (got '${TARGET}')"
 # A production change is confirmed at the terminal every time, a pause as much
 # as a resume, so nothing unattended writes production. --yes is for staging.
 if [[ "$ASSUME_YES" == "yes" && "$TARGET" == "production" ]]; then
@@ -129,7 +134,7 @@ if [[ "$ACTION" != "status" && -z "$REASON" ]]; then
   # The reason lands on the permanent config row and is the only thing that
   # tells the next person why payments stopped. An incident is exactly when
   # nobody remembers, so it is required rather than defaulted.
-  die "--reason is required when pausing or resuming; it is recorded permanently"
+  usage_die "--reason is required when pausing or resuming; it is recorded permanently"
 fi
 
 ALIAS="footbag-${TARGET}"

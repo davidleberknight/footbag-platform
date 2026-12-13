@@ -152,7 +152,7 @@ if (( NEEDS_ADMIN_READ )); then
   if (( diag_rc == 3 )) && grep -qx 'ADMIN-LOGIN NO MATCH' "$diag_out"; then
     echo "ERROR: ${TARGET}'s database does not read ${ADDRESS} as the sign-in address of a living administrator; nothing was changed." >&2
     cr_unproved "the removal of ${ADDRESS}: not a living administrator's sign-in address on ${TARGET}, and nothing was changed"
-    cr_finish_with 2 REFUSED
+    cr_finish_with 1 REFUSED
   fi
   if (( diag_rc != 0 )) || ! grep -qx 'ADMIN-LOGIN MATCH' "$diag_out"; then
     cr_die "${TARGET}'s database could not be read for its administrators (exit ${diag_rc}: $(grep -v -e '^[[:space:]]*$' -e '^==== host-diagnostics\.sh: ' "$diag_out" | tail -n 1 || [[ $? == 1 ]])). Nothing was changed."
