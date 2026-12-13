@@ -3110,8 +3110,8 @@ const FIRST_CLASS_TIER_2: ReadonlySet<string> = new Set([
   // Furious-set + base batch (two-dex +2 chassis; furious=+2; historical name barraging; all bases canonical).
   'barraging_barfly',
   'jani_walker',
+  'flurry',
   'furious_illusion',
-  'furious_legover',
   'furious_mirage',
   'furious_pickup',
   'genesis',

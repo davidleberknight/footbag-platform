@@ -247,7 +247,11 @@ ruling batches.
   ruling, 2026-10-19): "Barraging Barfly is Nemesis, but it's explained more like
   Furious Barfly", and "Barraging Eggbeater is actually Furious Eggbeater, which is
   Clownface." Barraging Barfly folds into Nemesis and Barraging Eggbeater into Clown
-  Face, each former name kept as an alias.
+  Face, each former name kept as an alias. Barraging Legover is Flurry by the same
+  rule (curator ruling, 2026-12-12): footbag.org move 110 gives Flurry as a leg
+  over straight after a barrage and PassBack lists "Flurry (Barraging Legover)",
+  so the Furious Legover row folds into Flurry, and "barraging legover" and
+  "furious legover" are its aliases.
 - **Inspinning** (pt14): any spin counts the same, so inspinning carries spinning's
   weight; it differs in rotation direction (front where spinning is back).
 - **Nuclear** (pt9, pt14): structurally a paradox dex plus a downtime illusioning

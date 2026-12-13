@@ -668,7 +668,7 @@ const FURIOUS_SET_CONTENT: SetEducationInput = {
           'The furious launch opening a butterfly, 5 ADD.',
       },
       {
-        slug:      'furious_legover',
+        slug:      'flurry',
         baseLabel: 'Legover family',
         prose:
           'The furious launch opening a legover, furious(+2) + legover(2) = 4.',

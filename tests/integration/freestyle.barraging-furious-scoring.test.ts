@@ -2,7 +2,9 @@
  * Barraging is retired as a scored operator: where a trick's structure is ruled
  * Furious, its prose and ADD decomposition resolve to Furious, not to a scored
  * barraging operator. Historical barraging trick names and the preserved
- * "furious legover" / "furious osis" readings are unaffected.
+ * "furious osis" reading are unaffected. A barraging compound with an
+ * established name is that trick: Barraging Legover is Flurry, and "furious
+ * legover" is a hidden name that resolves to it.
  *
  * Pins: Nemesis renders as a Furious Barfly (never a barraging barfly), and the
  * curated source stores the ruled Furious readings rather than a scored
@@ -58,5 +60,21 @@ describe('curated source resolves barraging scoring to Furious', () => {
     expect(row, 'nebula row').toBeDefined();
     expect(row!).toContain('furious(2)+double-leg-over(3)');
     expect(row!).not.toContain('barraging(+2)');
+  });
+
+  it('Barraging Legover is Flurry: no separate furious legover row, and both old names resolve to Flurry', () => {
+    const additions = readFileSync(join(root, 'freestyle/inputs/curated/tricks/red_additions_2026_04_20.csv'), 'utf8');
+    expect(additions.split('\n').some(l => l.startsWith('furious legover,'))).toBe(false);
+
+    const base = readFileSync(join(root, 'freestyle/inputs/base_dictionary/tricks.csv'), 'utf8');
+    const flurry = base.split('\n').find(l => l.startsWith('flurry,'));
+    expect(flurry, 'flurry base row').toBeDefined();
+    const aliases = flurry!.split(',')[4].split('|').map(a => a.trim());
+    expect(aliases).toEqual(expect.arrayContaining(['barraging legover', 'furious legover']));
+
+    const overrides = readFileSync(join(root, 'freestyle/inputs/base_dictionary/alias_overrides.csv'), 'utf8');
+    const furious = overrides.split('\n').find(l => l.startsWith('furious_legover,'));
+    expect(furious, 'furious legover override').toBeDefined();
+    expect(furious!.split(',').slice(1, 4)).toEqual(['retype', 'structural', '0']);
   });
 });

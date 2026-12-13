@@ -101,7 +101,7 @@ describe('the curated overrides that diverge from their class', () => {
   it('keeps the Red-only structural names hidden by ruling, each still a structural name', () => {
     const hidden = ruledHidden();
     expect(hidden.map(o => o.aliasSlug).sort()).toEqual([
-      'atomic_double_leg_over', 'furious_barfly', 'furious_paradox_mirage',
+      'atomic_double_leg_over', 'furious_barfly', 'furious_legover', 'furious_paradox_mirage',
       'pixie_double_leg_over', 'pixie_ducking_double_leg_over', 'spinning_symposium_whirl',
       'stepping_barrage', 'stepping_double_leg_over', 'stepping_illusion', 'surging_ducking_blender',
       'symposium_hatchet',
