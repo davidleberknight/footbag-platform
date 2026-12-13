@@ -361,8 +361,31 @@ describe('the job role writes no infrastructure', () => {
       'arn:aws:s3:::footbag-staging-snapshots/*',
       'arn:aws:s3:::footbag-staging-snapshots-routine-dr/*',
       'arn:aws:s3:::footbag-staging-media/*',
+      'arn:aws:s3:::footbag-staging-media-dr/*',
     ]);
     expect(s).not.toContain('Condition');
+  });
+
+  it('refuses object reads of every staging bucket that holds backups or media, replicas included', () => {
+    // Defect caught: a staging bucket that holds a backup or a copy of members'
+    // media (a cross-region replica above all) is declared in the staging tree
+    // but left off the deny, so the staging bucket wildcard lets a developer
+    // copy it to a laptop. The bucket list is read from the staging tree's own
+    // declarations, so a bucket added there without a deny fails here.
+    const stagingS3 = readFileSync(resolve(__dirname, '../../terraform/staging/s3.tf'), 'utf-8');
+    const prefix = readFileSync(resolve(__dirname, '../../terraform/staging/locals.tf'), 'utf-8')
+      .match(/\n\s+prefix\s+= "([^"]+)"/)?.[1]
+      ?.replace('${var.environment}', 'staging');
+    expect(prefix, 'the staging tree declares no bucket prefix').toBe('footbag-staging');
+    const declared = [...stagingS3.matchAll(/resource "aws_s3_bucket" "\w+" \{\n(?:[^\n]*\n)*?\s+bucket\s+= "([^"]+)"/g)]
+      .map((m) => m[1].replace('${local.prefix}', prefix!));
+    const dataBuckets = declared.filter((name) => /snapshots|media/.test(name));
+    // The parse must find the source buckets themselves, or an empty match
+    // would pass every bucket by construction.
+    expect(dataBuckets).toEqual(expect.arrayContaining(['footbag-staging-snapshots', 'footbag-staging-media']));
+    const denied = resourcePatterns('NeverReadStagingBackupsOrMedia');
+    const missing = dataBuckets.filter((name) => !denied.includes(`arn:aws:s3:::${name}/*`));
+    expect(missing, 'staging data buckets the deny does not name').toEqual([]);
   });
 
   it('reads the edge a staging plan refreshes, and changes none of it', () => {

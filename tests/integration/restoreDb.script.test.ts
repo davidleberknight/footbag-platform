@@ -2681,6 +2681,15 @@ describe('the operator-facing restore script', () => {
     expect(r.sessions, 'nothing was sent to the host').toEqual([]);
   });
 
+  it('hands the operator a production disarm command that names an operator profile', () => {
+    // Defect caught: the refusal hands over a production arming command with no
+    // --profile, so the operator pastes a command missing the operator profile
+    // every production arming or disarm runs under.
+    const r = runPreFlip({ EMAIL_VALUE: 'armed' });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/arming\.sh --target production --switch email --state dark --profile \S+/);
+  });
+
   it('reads the production email switch in its own region, and goes on to the host when it reads dark', () => {
     // Defect caught: a guard that refuses every rollback, or one that asks the
     // DR bucket's region for a parameter that lives beside the application.

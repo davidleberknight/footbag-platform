@@ -607,6 +607,17 @@ else
     sleep "$RETIRE_POLL"
     retire_try=$(( retire_try + 1 ))
   done
+  # Only AWS refusing the credential is the proof. The attempt also fails when
+  # it never reaches STS (no network, a DNS failure, throttling, an unreadable
+  # credentials file), and that answers nothing about the retired key.
+  if ! grep -Eq '\((InvalidClientTokenId|AccessDenied)\) when calling the AssumeRole operation' \
+       <<< "$REAL_ASSUME"; then
+    cr_error "the real role session attempt failed without AWS refusing the retired key: ${REAL_ASSUME##*$'\n'}"
+    echo "       Nothing here proves the key no longer authenticates. Re-run once" >&2
+    echo "       the attempt can reach AWS:" >&2
+    echo "         bash scripts/offboard-dev-tester.sh --target staging --account ${DEV_TESTER} --from-step 2" >&2
+    exit 1
+  fi
   echo "    a real role session: refused, as required. The [ERROR] below is AWS"
   echo "      rejecting the retired key, which is the proof the offboarding worked;"
   echo "      it is kept verbatim as evidence:"

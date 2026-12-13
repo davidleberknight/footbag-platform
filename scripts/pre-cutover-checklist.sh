@@ -15,7 +15,8 @@
 #   FOOTBAG_DB_PATH                  path to SQLite db (default: ./database/footbag.db)
 #   FOOTBAG_SNAPSHOT_DIR             snapshot output dir
 #   FOOTBAG_PRECUTOVER_MOCK_AWS=1    skip AWS calls (equivalent to --mock-aws)
-#   FOOTBAG_PRECUTOVER_SKIP_TESTS=1  skip npm run test:smoke / test:e2e
+#   FOOTBAG_PRECUTOVER_SKIP_TESTS=1  skip npm run test:integration (the claim-
+#                                    safety gate) / test:smoke / test:e2e
 #   FOOTBAG_SNAPSHOT_LOCAL_ONLY=1    the snapshot step keeps its artifact local
 #                                    instead of uploading to the cross-region DR
 #                                    bucket. A rehearsal needs this: --mock-aws
@@ -36,9 +37,11 @@
 #   FOOTBAG_PRECUTOVER_EMAIL_PROFILE     AWS profile for the live outbox smoke (step 8a)
 #
 # Flags:
-#   --mock-aws     run the DNS TTL and QC gates in mock mode (no AWS calls, and
-#                  the DNS gate then proves nothing about the zone)
-#   --skip-tests   skip the smoke + e2e suites
+#   --mock-aws     run the DNS TTL, QC and certificate-transparency gates in
+#                  mock mode (no AWS calls, and the DNS gate then proves nothing
+#                  about the zone), and leave out the live outbox gate (G10)
+#   --skip-tests   skip the claim-safety integration suite and the smoke + e2e
+#                  suites
 #   --target <env> certify a deployed environment rather than this workstation.
 #                  Without it every data gate reads ./database/footbag.db, which
 #                  is the operator's own build -- fine for a rehearsal, and the

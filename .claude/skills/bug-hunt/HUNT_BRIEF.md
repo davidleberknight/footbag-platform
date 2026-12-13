@@ -17,6 +17,16 @@ hunt skill's "Anti-patterns: what not to flag" section.
    audit row and outbox; for an operational script, trace each flag, environment read and
    remote half to what it changes, its confirmation, trap and closing report. Invert the question: build the input or request sequence that would
    break the oracle row or invariant, and show whether the code defeats it.
+   Apply the data-durability lens to every unit, weighted toward any step that writes,
+   replaces, moves or deletes data, or changes a versioning, retention, lock or deletion
+   protection. After go-live the production database is the source of truth and nothing may
+   be lost or corrupted on any path; backup, restore and DR are judged by "lose nothing" plus
+   industry best practice and AWS guidance, never as preference. The same holds for the media
+   store and the archive: a verified copy of anything before it is replaced or deleted; no
+   safety copy skipped on a heuristic; outcomes proved, not invocations; no day or page
+   boundary missed; deletes only after the new copy proves itself; nothing lost on interrupt;
+   no retention window anyone can silently shorten. The lens is part of the unit's one hunt,
+   never a separate pass, and never repeated for a unit already hunted at its current text.
 2. When probes are allowed, probe every candidate: a throwaway test, request or script run in
    the scratch directory, as your task's Probes line allows, never staging, production or any
    real AWS account or host, seeding its own

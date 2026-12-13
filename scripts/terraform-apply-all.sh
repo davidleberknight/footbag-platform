@@ -178,7 +178,8 @@ if (( DRY_RUN )); then
     step=$(( step + 1 ))
   done
   echo ""
-  echo "Each tree with changes prints its plan and asks for its own typed APPLY;"
+  echo "Each tree with changes prints its plan and, but for staging, which"
+  echo "applies straight through, asks for its own typed APPLY;"
   echo "a tree with nothing pending ends without a prompt."
   cr_unproved "every tree (a dry run plans nothing)"
   cr_finish

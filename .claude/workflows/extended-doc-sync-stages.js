@@ -70,9 +70,11 @@ const WRITTEN = {
   required: ['written', 'file'],
 }
 
-const ruled = args.priorRulings && args.priorRulings.length
-  ? `\nAlready ruled by the maintainer, do not report again:\n${JSON.stringify(args.priorRulings)}`
-  : ''
+const ruled = args.priorRulingsPath
+  ? `\nAlready ruled by the maintainer, do not report again: the "priorRulings" array in ${args.priorRulingsPath}`
+  : args.priorRulings && args.priorRulings.length
+    ? `\nAlready ruled by the maintainer, do not report again:\n${JSON.stringify(args.priorRulings)}`
+    : ''
 
 phase('Read')
 // A pack of whole files is read against the lines that name them; a slice of documents
@@ -89,7 +91,9 @@ let more = 0
 const candidates = found.flatMap((f, i) => {
   if (!f) return []
   more += f.more
-  return f.candidates.map((c) => ({ ...c, id: `${args.slices[i].id}:${c.id}`, slice: args.slices[i].id }))
+  // The run prefix keeps ids unique across runs: read ids are positional, and the record
+  // drops any finding whose id is already ruled.
+  return f.candidates.map((c) => ({ ...c, id: `${args.runId ? `${args.runId}:` : ''}${args.slices[i].id}:${c.id}`, slice: args.slices[i].id }))
 })
 
 phase('Verify')

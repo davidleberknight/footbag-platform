@@ -23,7 +23,8 @@
 # Usage:
 #   bash scripts/verify-release-candidate.sh
 #
-# Exit: 0 every claim holds; 1 any claim failed, or an error.
+# Exit: 0 every claim holds; 1 any claim failed, or an error; 2 a usage error
+# (an argument, which this script takes none of).
 #
 # Test seams (CI only), each announced on stderr:
 #   VERIFY_RC_ROOT      the tree whose HEAD and cutover log are read

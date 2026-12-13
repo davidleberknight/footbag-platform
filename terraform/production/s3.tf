@@ -401,9 +401,10 @@ resource "aws_s3_bucket_lifecycle_configuration" "snapshots" {
   # without keeping personal data past the retention the deletion policy relies
   # on. The windows sit on the tier rules rather than one bucket-wide rule,
   # because S3 honours the shorter of two overlapping expirations and a
-  # bucket-wide week would silently override daily/'s 90 days. The staging copy
-  # prefix has its own short rule below; a key outside these four prefixes has
-  # no noncurrent rule and is kept until someone decides.
+  # bucket-wide week would silently override daily/'s 90 days. The staging
+  # copy, quarantine and pre-migration prefixes have their own short rules
+  # below; a key outside these six prefixes has no noncurrent rule and is kept
+  # until someone decides.
   rule {
     id     = "abort-incomplete-uploads"
     status = "Enabled"
@@ -419,17 +420,17 @@ resource "aws_s3_bucket_lifecycle_configuration" "snapshots" {
   # of each day to daily/, so the history thins as it ages instead of holding
   # every full copy at full grain and then stopping dead.
   #
-  # Measured inputs: a snapshot is ~13.7 MB and the timer yields ~240 a day, so
-  # an undifferentiated 30-day routine window is ~7,200 objects and ~98 GB, and
-  # nothing at all survives day 31. These windows hold ~1,600 objects and ~22 GB
+  # Measured inputs: a snapshot is ~13.7 MB and the timer yields ~288 a day, so
+  # an undifferentiated 30-day routine window is ~8,640 objects and ~118 GB, and
+  # nothing at all survives day 31. These windows hold ~1,700 objects and ~23 GB
   # while adding a year of daily restore points that did not exist before. The
   # figure holds only because each tier's noncurrent window removes its expired
   # snapshots soon after the tier lets them go: a week for routine/ and hourly/,
   # 90 days for daily/'s one point a day (about 1 GB). A long window on routine/
-  # would keep every one of its six-minute points for that whole window.
+  # would keep every one of its five-minute points for that whole window.
   #
   # What this costs in recovery terms: a corruption found within two days still
-  # restores to within six minutes of it, one found inside a month to within an
+  # restores to within five minutes of it, one found inside a month to within an
   # hour, and one found inside a year to within a day. Only the fine grain ages
   # out, never the most recent snapshot, so the recovery point objective for an
   # ordinary failure is unchanged.
@@ -613,7 +614,7 @@ resource "aws_s3_bucket_policy" "dr" {
 
 # Replication carries the promoted hourly and daily generations here, not the routine
 # stream, which goes to the unlocked routine_dr bucket below, so this bucket holds roughly one point an hour rather than one every
-# six minutes. Without expiry rules those still accumulate with no end, and the
+# five minutes. Without expiry rules those still accumulate with no end, and the
 # routine rule below remains because copies replicated under the earlier
 # every-object scope have to age out; nothing new arrives under that prefix.
 #
@@ -682,8 +683,8 @@ resource "aws_s3_bucket_lifecycle_configuration" "dr" {
 # Losing the whole primary region costs no more than the five-minute backup
 # window, the same as every other failure, so every routine/ snapshot is copied
 # to the recovery region as it is written. It lands here rather than in the
-# locked DR bucket above, because Object Lock would hold each six-minute copy
-# for 90 days: about 98 GB of near-identical snapshots that nothing could thin.
+# locked DR bucket above, because Object Lock would hold each five-minute copy
+# for 90 days: about 355 GB of near-identical snapshots that nothing could thin.
 # This bucket is unlocked and keeps two days, matching the primary's routine/
 # window, so the copy is the same short stream the primary keeps and no more.
 # Older recovery points come from the locked bucket's hourly and daily copies.

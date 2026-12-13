@@ -7,8 +7,9 @@
 #
 # WHY IT EXISTS.
 # The CloudFront origin-latency alarm fires on p95 OriginLatency above 2000 ms
-# sustained across two five-minute periods, and the origin-spike alarm fires on
-# more than 5,000 requests in a five-minute period, which is 1,000 a minute.
+# sustained across two five-minute periods, counting only a period with at least
+# 10 origin requests, and the origin-spike alarm fires on more than 5,000
+# requests in each of two five-minute periods, which is 1,000 a minute.
 # Both exist in both environments. A threshold nothing has measured is a
 # monitoring precondition the go/no-go walk cannot honestly check, so this
 # script produces the baseline both of them rest on.
@@ -327,7 +328,8 @@ read_back() {
   else
     echo "  highest five-minute p95 origin latency: ${worst} ms"
   fi
-  echo "  the deployed alarm fires at 2000 ms, two consecutive periods."
+  echo "  the deployed alarm fires at 2000 ms, two consecutive periods,"
+  echo "  each with at least 10 origin requests."
   echo
 }
 

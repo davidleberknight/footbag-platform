@@ -45,9 +45,9 @@ interface RunResult {
   stderr: string;
 }
 
-function runScript(args: string[], extraEnv: Record<string, string> = {}): RunResult {
+function runScript(args: string[], extraEnv: Record<string, string> = {}, cwd: string = process.cwd()): RunResult {
   const result = spawnSync('bash', [SCRIPT, ...args], {
-    cwd: process.cwd(),
+    cwd,
     env: { ...process.env, ...extraEnv },
     encoding: 'utf-8',
     ...SPAWN_GUARD,
@@ -132,6 +132,16 @@ describe('activate-payments.sh — the signing secret is written to Parameter St
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toMatch(/\/footbag\/production\/secrets\/stripe_webhook_secret\b/);
     expect(result.stdout).toMatch(/\/footbag\/production\/secrets\/stripe_webhook_secret_previous/);
+    // Defect caught: the plan listed the secret prompt first, so an operator
+    // expected to type the secret before the host was reached, while the real
+    // run takes the sudo password, confirms the host and reads its env file first.
+    const out = result.stdout;
+    const sudo = out.indexOf('sudo password from stdin');
+    const stage = out.indexOf('Stage /srv/footbag/env');
+    const prompt = out.indexOf('NEW whsec_');
+    expect(sudo, out).toBeGreaterThan(-1);
+    expect(stage).toBeGreaterThan(sudo);
+    expect(prompt).toBeGreaterThan(stage);
   });
 
   it('completing a rotation plans a return of the outgoing parameter to its placeholder', () => {
@@ -464,6 +474,29 @@ describe('activate-payments.sh — env-file rewrite contract', () => {
     expect(readFileSync(envFile, 'utf-8')).toContain('PAYMENT_ADAPTER=stub');
   });
 
+  it('names the SECRETS_ADAPTER=live refusal in the dry run of every mode that reads the host, and makes it in each', () => {
+    // Defect caught: the rotate, complete and deactivate dry runs listed no
+    // such refusal, so an operator who checked the plan first was refused by a
+    // real run on a host without the line; and the refusal explained itself by
+    // the activation's key lookup, which a deactivation never makes.
+    for (const flag of ['--rotate-webhook-secret', '--complete-webhook-rotation', '--deactivate']) {
+      const plan = runScript(['--target', 'production', '--dry-run', flag]);
+      expect(plan.exitCode, flag).toBe(0);
+      expect(plan.stdout, flag).toContain('SECRETS_ADAPTER=live');
+    }
+    const keyOnly = runScript(['--target', 'production', '--dry-run', '--rotate-api-key']);
+    expect(keyOnly.stdout).not.toContain('SECRETS_ADAPTER=live');
+
+    const envFile = writeEnvFile(['SECRETS_ADAPTER=stub', 'STRIPE_WEBHOOK_SECRET=whsec_x']);
+    const refused = runScript(['--target', 'staging', '--env-file', envFile, '--deactivate']);
+    expect(refused.exitCode).toBe(1);
+    expect(refused.stderr).toMatch(/SECRETS_ADAPTER=live is not set/);
+    expect(refused.stderr).not.toMatch(/resolves the Stripe key/);
+    expect(readFileSync(envFile, 'utf-8')).toContain('STRIPE_WEBHOOK_SECRET=whsec_x');
+    const allowed = runScript(['--target', 'staging', '--env-file', writeEnvFile(['SECRETS_ADAPTER=live']), '--deactivate']);
+    expect(allowed.stderr).not.toMatch(/SECRETS_ADAPTER=live is not set/);
+  });
+
   it('appends the webhook secret and leaves PAYMENT_ADAPTER untouched (the deploy derives it)', () => {
     const envFile = writeEnvFile(['SECRETS_ADAPTER=live', 'PAYMENT_ADAPTER=stub', 'PAYMENTS_ARMED=dark', 'OTHER=untouched']);
     const result = runScript(['--target', 'staging', '--env-file', envFile], SECRETS);
@@ -474,6 +507,16 @@ describe('activate-payments.sh — env-file rewrite contract', () => {
     expect(rewritten).not.toContain('PAYMENT_ADAPTER=live');
     expect(rewritten).toContain(`STRIPE_WEBHOOK_SECRET=${SECRETS.STRIPE_WEBHOOK_SECRET_VALUE}`);
     expect(rewritten).toContain('OTHER=untouched');
+  });
+
+  it('reaches the PAYMENTS-BOOT gate when run from a directory outside the repository', () => {
+    // Defect caught: the gate was called by a working-directory path, so an
+    // operator running the script from anywhere but the repository root saw a
+    // completed activation reported as failed, after the host was changed.
+    const envFile = writeEnvFile(['SECRETS_ADAPTER=live', 'PAYMENTS_ARMED=dark']);
+    const result = runScript(['--target', 'staging', '--env-file', envFile], SECRETS, tmpdir());
+    expect(result.stdout).toMatch(/GATE: PAYMENTS-BOOT PASS/);
+    expect(result.exitCode).toBe(0);
   });
 
   it('collapses duplicate webhook-secret assignments instead of stacking new ones', () => {
@@ -962,6 +1005,9 @@ describe('activate-payments.sh — write ordering and key-file hygiene', () => {
       'set -euo pipefail',
       `MODE=${mode}`,
       'TARGET=production',
+      // What require_operator_stdin selected earlier in a real production run.
+      'OPERATOR_CREDENTIAL_DISPLAY="~/AWS/AWS_OPERATOR_PRODUCTION.txt"',
+      'payments_cred_file() { echo "${OPERATOR_CREDENTIAL_DISPLAY:-~/AWS/<your credential file>}"; }',
       source.slice(blockStart, blockEnd),
     ].join('\n') + '\n');
     const r = spawnSync('bash', [harness], { encoding: 'utf-8', ...SPAWN_GUARD });
@@ -978,6 +1024,20 @@ describe('activate-payments.sh — write ordering and key-file hygiene', () => {
       expect(out, mode).toMatch(/deploy_to_aws\.sh --target production/);
       expect(out, mode).not.toMatch(/deploy_to_aws\.sh\s*$/m);
     }
+  });
+
+  it('prints next-step commands that run as pasted: a profile, and the credential file where the host is reached', () => {
+    // Defect caught: the completion command printed without --profile or the
+    // credential redirect, so the operator closing a rotation window pastes it
+    // and the run exits on the missing profile; and the arming command printed
+    // without --profile, so arming falls back to an attestation instead of
+    // reading the key parameters and the Stripe endpoint.
+    const completion = nextSteps('rotate').replace(/\\\n\s*/g, '');
+    expect(completion).toMatch(
+      /< ~\/AWS\/AWS_OPERATOR_PRODUCTION\.txt bash scripts\/activate-payments\.sh --target production --profile \S+ --complete-webhook-rotation/,
+    );
+    const arming = nextSteps('activate').replace(/\\\n\s*/g, '');
+    expect(arming).toMatch(/scripts\/arming\.sh --target production --switch payments --state armed --profile \S+/);
   });
 
   it('refuses, at activation, a different key already in service, naming the rotation; lets the rest through', () => {
@@ -1165,7 +1225,9 @@ describe('activate-payments.sh — deactivation leaves nothing behind', () => {
 
     expect(result.exitCode).toBe(1);
     expect(result.stderr).toMatch(/disarm payments before removing/);
-    expect(result.stderr).toMatch(/--switch payments --state dark/);
+    // Defect caught: the disarm command printed without --profile, so the
+    // operator following it reaches arming's attestation path, not the read.
+    expect(result.stderr.replace(/\\\n\s*/g, '')).toMatch(/--switch payments --state dark --profile \S+/);
     expect(readFileSync(envFile, 'utf-8')).toEqual(before);
   });
 

@@ -7,8 +7,9 @@ resource "aws_kms_key" "main" {
   deletion_window_in_days = 30
   enable_key_rotation     = true
 
-  # Every SecureString parameter and both primary alarm topics are encrypted
-  # under this key, so no plan may schedule its deletion.
+  # Every SecureString parameter, both primary alarm topics and the SES
+  # feedback topic are encrypted under this key, so no plan may schedule its
+  # deletion.
   lifecycle {
     prevent_destroy = true
   }
@@ -51,7 +52,7 @@ resource "aws_kms_key" "main" {
         }
       },
       {
-        # The two notification topics are encrypted under this key, and a
+        # The three notification topics are encrypted under this key, and a
         # service can only publish into an encrypted topic if it may produce a
         # data key under that key. Without this the mail service's bounce
         # notifications and the monitoring service's alarms both fail to

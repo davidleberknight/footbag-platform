@@ -368,6 +368,13 @@ fi
 
 SSH_ALIAS="footbag-$TARGET"
 
+# The credential file a printed next command needs is the one this run's
+# require_operator_stdin already selected by the account rule; a placeholder
+# only where no selection was made.
+payments_cred_file() {
+  echo "${OPERATOR_CREDENTIAL_DISPLAY:-~/AWS/<your credential file>}"
+}
+
 SSM_PARAM="/footbag/$TARGET/secrets/stripe_secret_key"
 SSM_WEBHOOK_PARAM="/footbag/$TARGET/secrets/stripe_webhook_secret"
 SSM_WEBHOOK_PREV_PARAM="/footbag/$TARGET/secrets/stripe_webhook_secret_previous"
@@ -542,15 +549,18 @@ if (( DRY_RUN )); then
       echo "== dry run: rotate the webhook signing secret on $TARGET (ssh alias: $SSH_ALIAS) =="
       echo ""
       echo "Would run, in order:"
-      echo "  1. Prompt (silent) for the NEW whsec_ signing secret (no API key is read)"
-      echo "  2. Stage $HOST_ENV_PATH down from $SSH_ALIAS"
-      echo "  3. Refuse unless STRIPE_WEBHOOK_SECRET is already set, PAYMENT_ADAPTER=live,"
+      echo "  1. Take the host sudo password from stdin and confirm $SSH_ALIAS is $TARGET"
+      echo "  2. Stage $HOST_ENV_PATH down from $SSH_ALIAS, and refuse unless"
+      echo "     SECRETS_ADAPTER=live is set there"
+      echo "  3. Pause to roll the signing secret in the Stripe Dashboard, then prompt"
+      echo "     (silent) for the NEW whsec_ signing secret (no API key is read)"
+      echo "  4. Refuse unless STRIPE_WEBHOOK_SECRET is already set, PAYMENT_ADAPTER=live,"
       echo "     no rotation window is already open, and the new secret differs"
-      echo "  4. Write the new secret to $SSM_WEBHOOK_PARAM and the outgoing one to"
+      echo "  5. Write the new secret to $SSM_WEBHOOK_PARAM and the outgoing one to"
       echo "     $SSM_WEBHOOK_PREV_PARAM, so a deploy mid-roll reinstalls the pair"
-      echo "  5. Shift the current secret to STRIPE_WEBHOOK_SECRET_PREVIOUS and install"
+      echo "  6. Shift the current secret to STRIPE_WEBHOOK_SECRET_PREVIOUS and install"
       echo "     the new STRIPE_WEBHOOK_SECRET (secrets masked in the diff)"
-      echo "  6. Confirm, push back, run the PAYMENTS-BOOT gate, print the completion step"
+      echo "  7. Confirm, push back, run the PAYMENTS-BOOT gate, print the completion step"
       ;;
     rotate-key)
       echo "== dry run: rotate the Stripe API key on $TARGET =="
@@ -571,7 +581,8 @@ if (( DRY_RUN )); then
     complete)
       echo "== dry run: complete a webhook-secret rotation on $TARGET (ssh alias: $SSH_ALIAS) =="
       echo ""
-      echo "Would stage $HOST_ENV_PATH from $SSH_ALIAS, read"
+      echo "Would stage $HOST_ENV_PATH from $SSH_ALIAS, refuse unless"
+      echo "SECRETS_ADAPTER=live is set there, read"
       echo "$SSM_WEBHOOK_PREV_PARAM (refusing if it cannot be read), and judge"
       echo "the window from both. Then return the parameter to its placeholder and"
       echo "remove the STRIPE_WEBHOOK_SECRET_PREVIOUS line, push back and run the"
@@ -584,7 +595,8 @@ if (( DRY_RUN )); then
       echo ""
       echo "Would run, in order:"
       echo "  1. Require the typed APPLY confirmation"
-      echo "  2. Stage $HOST_ENV_PATH down from $SSH_ALIAS and REFUSE if"
+      echo "  2. Stage $HOST_ENV_PATH down from $SSH_ALIAS; refuse unless"
+      echo "     SECRETS_ADAPTER=live is set there, and REFUSE if"
       echo "     PAYMENT_ADAPTER=live: disarm payments first, or the host fails every"
       echo "     delivery at once and refuses to boot on its next restart"
       echo "  3. Return all three parameters to the placeholder:"
@@ -701,7 +713,10 @@ else
     if [[ -z "$CURRENT_KEY" || "$CURRENT_KEY" == TODO-* ]]; then
       echo "ERROR: $SSM_PARAM holds no Stripe API key yet, so there is nothing to rotate." >&2
       echo "       Nothing was read and nothing was written. Store the first key by" >&2
-      echo "       activating: scripts/activate-payments.sh --target $TARGET --profile <profile>" >&2
+      echo "       activating:" >&2
+      echo "         < $(payments_cred_file) \\" >&2
+      echo "         bash scripts/activate-payments.sh --target $TARGET \\" >&2
+      echo "         --profile $AWS_PROFILE_ARG" >&2
       exit 1
     fi
   fi
@@ -826,7 +841,7 @@ fi
 # -----------------------------------------------------------------------------
 # Before step 2: read the host env file (or use the local override) and run its
 # refusals, so a refusal stops the run before anything is created at Stripe.
-# The rewrite is step 3.
+# The rewrite is step 4.
 # -----------------------------------------------------------------------------
 # The env-file copies made below are destroyed by payments_cleanup, registered
 # with the closing-report library before the first secret was read.
@@ -851,7 +866,8 @@ fi
 
 if ! grep -qE '^SECRETS_ADAPTER=["'"'"']?live["'"'"']?$' "$OLD_LOCAL"; then
   echo "ERROR: SECRETS_ADAPTER=live is not set in the host env file." >&2
-  echo "The live payment adapter resolves the Stripe key through the live SecretsAdapter;" >&2
+  echo "Every mode that reads the host env file requires it, since the payment" >&2
+  echo "credentials this script manages are read through the live SecretsAdapter;" >&2
   echo "set SECRETS_ADAPTER=live (and its FOOTBAG_ENV companion) first." >&2
   exit 1
 fi
@@ -1043,7 +1059,8 @@ case "$MODE" in
     if grep -qE '^PAYMENT_ADAPTER=["'"'"']?live["'"'"']?$' "$OLD_LOCAL"; then
       echo "ERROR: PAYMENT_ADAPTER=live on this host; disarm payments before removing" >&2
       echo "       the credentials. Disable the Stripe webhook endpoint in the Dashboard," >&2
-      echo "       then: scripts/arming.sh --target $TARGET --switch payments --state dark" >&2
+      echo "       then: scripts/arming.sh --target $TARGET --switch payments --state dark \\" >&2
+      echo "         --profile ${AWS_PROFILE_ARG:-<profile>}" >&2
       exit 1
     fi
     if [[ -z "$CURRENT_WS" && -z "$PREVIOUS_WS" ]]; then
@@ -1171,8 +1188,8 @@ diff -u <(mask "$OLD_LOCAL") <(mask "$NEW_LOCAL") || [[ $? == 1 ]]
 echo ""
 
 # -----------------------------------------------------------------------------
-# Step 4: push the rewritten file back (or finish in place in override mode),
-# then run the PAYMENTS-BOOT gate against the result.
+# Step 4, continued: push the rewritten file back (or finish in place in
+# override mode); then step 5, the PAYMENTS-BOOT gate against the result.
 # -----------------------------------------------------------------------------
 if [[ -n "$ENV_FILE_OVERRIDE" ]]; then
   cp "$NEW_LOCAL" "$ENV_FILE_OVERRIDE"
@@ -1248,7 +1265,7 @@ else
   # The gate's FAIL lines are errors and its NOTICE lines (an open rotation
   # window, say) warnings, read into the closing report rather than left in
   # the scroll above it.
-  payments_boot_gate() { FOOTBAG_ENV_FILE="$GATE_FILE" bash scripts/validate-payments-boot.sh; }
+  payments_boot_gate() { FOOTBAG_ENV_FILE="$GATE_FILE" bash "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/validate-payments-boot.sh"; }
   cr_run --errors 'PAYMENTS-BOOT FAIL' --warnings 'PAYMENTS-BOOT NOTICE' "PAYMENTS-BOOT gate" -- \
     payments_boot_gate || exit 1
   cr_proved "the PAYMENTS-BOOT gate passed against the env file as installed"
@@ -1261,7 +1278,8 @@ case "$MODE" in
     echo ""
     echo "Activation provisions; arming is separate and is never a hand edit. Next:"
     echo "  1. Arm payments when ready:"
-    echo "       scripts/arming.sh --target $TARGET --switch payments --state armed"
+    echo "       scripts/arming.sh --target $TARGET --switch payments --state armed \\"
+    echo "         --profile ${AWS_PROFILE_ARG:-<profile>}"
     echo "     That one script owns all three actions in order (the values file, the"
     echo "     apply that publishes SSM app/payments_armed, and the deploy that"
     echo "     derives PAYMENT_ADAPTER=live). Doing them by hand is how a half-armed"
@@ -1288,7 +1306,9 @@ case "$MODE" in
     echo "     secret only when it starts: ./deploy_to_aws.sh --target $TARGET"
     echo "  2. Confirm webhook deliveries succeed under the new secret."
     echo "  3. Once every delivery signs with the new secret, close the window:"
-    echo "     scripts/activate-payments.sh --target $TARGET --complete-webhook-rotation"
+    echo "     < $(payments_cred_file) \\"
+    echo "       bash scripts/activate-payments.sh --target $TARGET \\"
+    echo "       --profile ${AWS_PROFILE_ARG:-<profile>} --complete-webhook-rotation"
     ;;
   complete)
     echo "== webhook-secret rotation completed for $TARGET =="

@@ -60,10 +60,12 @@ finding-count target: a short findings list is a valid result.
 
 ## 3. Hard constraints
 
-- **Plan mode, end to end, in the MAIN session.** The orchestrator is not a forked skill,
-  because only the main session can ask the human. The repository is never written: the
+- **Plan mode in the MAIN session, from resolution on.** The orchestrator is not a forked
+  skill, because only the main session can ask the human. The hunt stage starts before plan
+  mode, because plan mode stops its hunters writing probes and its results file; plan mode
+  starts when the results come back to be resolved. The repository is never written: the
   sole writes are the hunters' throwaway probes in the session scratchpad, the run directory
-  `footbag_private_repo/bug-hunt-run/<date>/`, `BUGS.md` after the maintainer approves the
+  `footbag_private_repo/bug-hunt-run/<date>-<n>/`, `BUGS.md` after the maintainer approves the
   finalized plan, and the hunt ledger through the hunt record command (section 11).
 - **Single deliverable, then a clean handoff.** Triage and fresh-context re-verification
   happen in a later session; the `BUGS.md` header carries the standing re-audit
@@ -127,21 +129,37 @@ finding-count target: a short findings list is a valid result.
 
 ## 5. Orient (orchestrator): load the minimum
 
-1. This file and the two briefs' tables of contents.
+1. When the private checkout holds a handover for this process (a `HANDOVER_*.md` whose
+   title names the bug hunt or the extended doc sync), read it whole first: it carries the
+   coordination state across sessions (the run in flight, the batch, the chunk) and the
+   maintainer's rulings for this stretch of work, which win over a step here they
+   contradict. Then this file and the two briefs' tables of contents.
 2. Root `CLAUDE.md`: the authority order (do not restate it).
 3. `npx tsx scripts/extended-doc-sync-inventory.ts --status --purpose hunt --scope-from footbag_private_repo/DOC_SYNC_LEDGER.json --ledger footbag_private_repo/BUG_HUNT_LEDGER.json --private-root footbag_private_repo`,
    then the same with `--inventory --out <run>/hunt.json` in place of `--status`. Then
    `npx tsx scripts/bug-hunt-inventory.ts --inventory --from <run>/hunt.json --oracle footbag_private_repo/bug-hunt-run/oracle --out <run>/inventory.json`
-   and `--pack --inventory <run>/inventory.json --out <run>/packs`. Tell the maintainer the
-   areas, units, lines and packs, and go on only on their go for this run. Every unparsed
-   route is read by the auth-gate class pack; say how many there are.
-4. One Sonnet agent builds the tracked-work exclusion list: open issues from the
-   maintainers' private tracker (`gh issue list -R "$FOOTBAG_PRIVATE_REPO" --state open`,
-   read-only) plus `footbag_private_repo/BUGS.md`, and audits every existing `BUGS.md` entry
-   against the current repo (re-resolve each location, confirm the defect persists, mark
-   landed fixes for removal). If `FOOTBAG_PRIVATE_REPO` is unset, say one line that the
-   tracker is not wired here and proceed with `BUGS.md` alone. Corrections land in the
-   final approved write.
+   and `--pack --inventory <run>/inventory.json --out <run>/packs`. `<run>` is
+   `<date>-<n>`, the next unused n; a run directory with no `rulings.json` was never
+   recorded and is not a batch, and nothing but this batch's files goes in it. Tell the
+   maintainer first where the hunt stands within the area, as "batch N of area X: U units,
+   L lines, P packs; H of the area's T units hunted before it, R left after it". The status
+   line counts whole areas (`0/9 scope slices hunted` stays 0 until an area's last unit is
+   hunted), and `next: <area> (<k> units)` is units due, not the area's size; H is the sum
+   of `huntUnits` in the recorded run directories whose `hunt.json` reads that area, N is
+   their count plus one, T is H plus the units due. A unit two areas share is due under both
+   until hunted, so a later area's count falls as earlier batches record. An area "waiting on
+   doc sync" waits for its own doc sync to be recorded and ruled, which the maintainer runs
+   chunk by chunk: say "areas X to Y wait for their own doc sync, as planned", and call it a
+   problem only when the area this run should hunt is waiting. Go on only on their go for
+   this run. Every unparsed route is read by the auth-gate class pack; say how many there are.
+4. The main session builds the tracked-work list itself, with no agent: each finding in
+   `footbag_private_repo/BUGS.md` as `B<N>: <title>`, each Lead by its title, and each open
+   issue title from the maintainers' private tracker (`gh issue list -R "$FOOTBAG_PRIVATE_REPO" --state open`,
+   read-only); it goes to the workflow as an array of strings, one item each. If
+   `FOOTBAG_PRIVATE_REPO` is unset, say one line that the tracker is not wired here and
+   proceed with `BUGS.md` alone. A hunt run never re-audits existing `BUGS.md` entries; that
+   is the triage the `BUGS.md` header instructs, which starts only once every unit of the
+   current chunk's areas is hunted.
 5. The hunt inventory hands out no unit of an area the doc sync has not recorded and the
    maintainer has not ruled, and lists those areas as waiting; when it hands out none, say so
    in one line and recommend the next doc sync run. Each unit's text ends with the document
@@ -159,7 +177,7 @@ whose candidate touches them and re-read by the orchestrator when it verifies.
 1. Oracle, only when the inventory lists a changed story: `Workflow({ name: 'bug-hunt-stages', args: { stage: 'oracle', stories: <the inventory's changed stories>, oracleDir: 'footbag_private_repo/bug-hunt-run/oracle' } })`.
    The oracle directory persists across runs and each row file carries the hash of the story
    text it was written from, so an unchanged story keeps its rows.
-2. Hunt: `Workflow({ name: 'bug-hunt-stages', args: { stage: 'hunt', packs: <the pack summary's packs>, oracleDir, probes: <true unless the kickoff says not>, devUrl: <only when the stack runs>, priorRulings: <hunt.json's priorRulings>, scratchDir: <session scratchpad>/probes, tracked: <the exclusion list>, resultsPath: '<run>/results.json' } })`.
+2. Hunt: `Workflow({ name: 'bug-hunt-stages', args: { stage: 'hunt', packs: <the pack summary's packs>, oracleDir, probes: <true unless the kickoff says not>, devUrl: <only when the stack runs>, priorRulingsPath: '<run>/hunt.json', scratchDir: <session scratchpad>/probes, tracked: <step 4's list, an array of strings>, resultsPath: '<run>/results.json' } })`.
    It hunts every pack, keeps candidates below the confidence floor as Leads, pools the rest
    to fresh-context refuters, and writes the proposed findings, Leads and questions.
 3. Every unit it returns as not reached is hunted again in a pack of its own, until none is.
@@ -179,9 +197,9 @@ story, from the rows the hunters return: probe-verified, test-verified, traced o
 No finding is finalized while it rests on a guess. Work every discrepancy through the
 sources first. Where unambiguous design intent, or, only where the design is silent, the
 AWS Well-Architected Framework or the vendor's published guidance (researched this session,
-the page cited) settles the answer, the finding goes on one ratify-only list, one plain
-sentence each naming the fix and what settled it; one approval covers the list, and any item
-the maintainer names is pulled out and asked on its own. Only what neither settles goes to the
+the page cited) settles the answer, the finding is recorded as the sources settle it and
+never asked, not even to ratify: its proposed `BUGS.md` entry names what settled it, and the
+maintainer sees it in the plan they approve. Only what neither settles goes to the
 human BEFORE the report is finalized, one at a time, at most ten in a session, each
 self-contained with a recommendation derived from design intent. Classify each open design
 decision by owner (CTO (project maintainer), IFPA secretary, IFPA Board (bylaw votes only:
@@ -342,8 +360,10 @@ to reach a count. After the approved write, record the run and the maintainer's 
 write `{ "rulings": [{ "id", "title", "ruling" }] }` (a `findings` key is refused; defects
 live in `BUGS.md`) and run
 `npx tsx scripts/extended-doc-sync-inventory.ts --record --purpose hunt --results <run>/rulings.json --ledger footbag_private_repo/BUG_HUNT_LEDGER.json --from <run>/hunt.json`.
-The next run's hunters are told never to raise a ruled finding again. Then stop: the next run
-starts only on the maintainer's go.
+The record prints the units it marked hunted; check that it equals the batch's unit count.
+The next run's hunters are told never to raise a ruled finding again. When a handover
+coordinates the process, rewrite its position: the area, batches recorded, units hunted and
+left, and what the next session does. Then stop: the next run starts only on the maintainer's go.
 
 ## 12. After the write
 

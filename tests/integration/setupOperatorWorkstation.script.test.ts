@@ -396,6 +396,17 @@ describe('the alias itself must be pinned, not only the deploy scripts', () => {
     expect(block).toMatch(/diff -u/);
   });
 
+  it('names the run\'s own target on every deploy command its ready verdict hands on', () => {
+    // Defect caught: a workstation made ready for production hands on deploy
+    // commands with no --target, and the deploy, which defaults to staging,
+    // goes to the environment the operator did not set up for.
+    const src = readFileSync(SCRIPT, 'utf-8');
+    const verdict = src.slice(src.indexOf('This workstation is ready to deploy to'));
+    const deploys = verdict.split('\n').filter((l) => /bash deploy_to_aws\.sh/.test(l));
+    expect(deploys.length).toBeGreaterThan(0);
+    for (const l of deploys) expect(l, l).toMatch(/--target \$\{TARGET\}/);
+  });
+
   it('writes no stanza under --check, and says what running without it does', () => {
     const r = run(['--target', 'staging', '--check'], stubSshOnPath(['hostname footbag-staging', 'user nobody', 'port 22']));
     expect(r.stderr).toMatch(/footbag-staging does not resolve — run this without --check and it writes the stanza/);

@@ -684,7 +684,7 @@ resource "aws_cloudwatch_metric_alarm" "webhook_delivery_failures" {
   statistic          = "Sum"
   threshold          = 5
   treat_missing_data = "notBreaching"
-  alarm_description  = "More than 5 payment webhook deliveries rejected in 5 minutes; check the reason field (signature = secret mismatch, recoverable = processing)"
+  alarm_description  = "More than 5 payment webhook deliveries failed in 5 minutes; check the reason field (signature = secret mismatch, recoverable = processing, error = unexpected failure)"
   alarm_actions      = [aws_sns_topic.alarms.arn]
   ok_actions         = [aws_sns_topic.alarms.arn]
 }

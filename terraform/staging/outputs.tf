@@ -121,7 +121,7 @@ output "alarm_topic_arn" {
 }
 
 output "ses_feedback_topic_arn" {
-  description = "ARN of the SNS topic carrying SES bounce and complaint notifications. The app checks an inbound notification's publishing topic against this value, so it is set on the host by scripts/set-host-env.sh."
+  description = "ARN of the SNS topic carrying SES bounce and complaint notifications. The app checks an inbound notification's publishing topic against this value, so every deploy copies it onto the host from app/ses_feedback_topic_arn."
   value       = aws_sns_topic.ses_feedback.arn
 }
 
@@ -136,21 +136,21 @@ output "jwt_signing_key_arn" {
 }
 
 output "ses_sender_identity" {
-  description = "SES verified sender identity used as the From: header for outbound mail. Read by scripts/test-smoke.sh."
+  description = "SES verified sender identity used as the From: header for outbound mail. Read by scripts/verify-host-env.sh and the other operator scripts that send or check mail."
   value       = var.ses_sender_identity
 }
 
 output "ses_configuration_set_bulk" {
-  description = "SES configuration set carrying the bulk sending reputation. Read by scripts/test-smoke.sh so the raw-MIME probe names a set that exists in the environment under test."
+  description = "SES configuration set carrying the bulk sending reputation. Read by scripts/rehearse-bulk-send.sh so the rehearsal names a set that exists in the environment under test."
   value       = aws_ses_configuration_set.bulk.name
 }
 
 output "ses_feedback_queue_url" {
-  description = "URL of the SQS queue carrying SES bounce and complaint notifications. The worker polls it; it is set on the host by scripts/set-host-env.sh, and is empty until the feed queues are enabled."
+  description = "URL of the SQS queue carrying SES bounce and complaint notifications. The worker polls it; every deploy copies it onto the host from app/ses_feedback_queue_url, and it is empty until the feed queues are enabled."
   value       = var.enable_feed_queues ? aws_sqs_queue.ses_feedback_feed[0].url : ""
 }
 
 output "alarm_queue_url" {
-  description = "URL of the SQS queue carrying platform alarm notifications. The worker polls it; it is set on the host by scripts/set-host-env.sh, and is empty until the feed queues are enabled."
+  description = "URL of the SQS queue carrying platform alarm notifications. The worker polls it; every deploy copies it onto the host from app/alarm_queue_url, and it is empty until the feed queues are enabled."
   value       = var.enable_feed_queues ? aws_sqs_queue.alarm_feed[0].url : ""
 }

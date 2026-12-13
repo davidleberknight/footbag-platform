@@ -188,11 +188,18 @@ require_host_is "$SSH_ALIAS" "$TARGET" || exit 1
 if [[ "$SSH_BIN" != "ssh" || -n "$DEPLOY_CMD" ]]; then
   echo "NOTE: a test seam is in use; this run proves nothing about the estate." >&2
 fi
-DEPLOY_CMD="${DEPLOY_CMD:-bash deploy_to_aws.sh}"
-# Split once into an argv array rather than relying on word splitting at each
-# call site, so a seam carrying flags cannot reassemble differently in the two
-# places it is used.
-read -ra DEPLOY_ARGV <<< "$DEPLOY_CMD"
+# The deploy this tree ships, reached from this script's own location: a
+# relative path would run whatever deploy_to_aws.sh sits in the operator's
+# working directory, and the rehearsal would certify some other tree's deploy.
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+if [[ -n "$DEPLOY_CMD" ]]; then
+  # Split once into an argv array rather than relying on word splitting at each
+  # call site, so a seam carrying flags cannot reassemble differently in the two
+  # places it is used.
+  read -ra DEPLOY_ARGV <<< "$DEPLOY_CMD"
+else
+  DEPLOY_ARGV=(bash "${REPO_ROOT}/deploy_to_aws.sh")
+fi
 # The deploy is told which environment on its command line, the same one this
 # rehearsal confirmed above; it never takes it from the shell.
 DEPLOY_ARGV+=(--target "$TARGET")
@@ -307,6 +314,12 @@ fail_precondition() {
 
 BEFORE_ENV_MARKER="$(probe_value "$BEFORE" REHEARSAL_ENV_MARKER)"
 BEFORE_DB_MARKER="$(probe_value "$BEFORE" REHEARSAL_DB_MARKER)"
+if [[ "$BEFORE_ENV_MARKER" == "unknown" || "$BEFORE_DB_MARKER" == "unknown" ]]; then
+  fail_precondition \
+    "the host's cutover marker could not be read (env: ${BEFORE_ENV_MARKER}, database: ${BEFORE_DB_MARKER})." \
+    "A marker this run cannot see may be one somebody meant to set, so it will not" \
+    "mark the host. The probe's own error above says why; fix that, then re-run."
+fi
 if [[ "$BEFORE_ENV_MARKER" != "absent" || "$BEFORE_DB_MARKER" != "absent" ]]; then
   fail_precondition \
     "the host already carries a cutover marker (env: ${BEFORE_ENV_MARKER}, database: ${BEFORE_DB_MARKER})." \
@@ -394,8 +407,12 @@ echo "    leg 1 holds: the in-app edit survived a code-only deploy"
 
 echo ""
 echo "== leg 2: recording the cutover marker"
-remote_action marker-set "$PHRASE_COMPLETE"
+# Owned before the call, not after it: a session that drops once the host has
+# written the marker returns non-zero with the host already marked. The
+# preflight proved the marker absent, so reversing a host the call never
+# reached only appends a superseding reversed row, which reads as unmarked.
 MARKER_SET_BY_THIS_RUN=1
+remote_action marker-set "$PHRASE_COMPLETE"
 
 MARKED="$(remote_action probe)"
 if [[ "$(probe_value "$MARKED" REHEARSAL_ENV_MARKER)" != "1" \
@@ -430,7 +447,10 @@ if (( ! REFUSED )); then
   exit 1
 fi
 
-if ! grep -qi "cutover" "$ATTEMPT_LOG"; then
+# The guard's own refusal line, matched exactly. A looser match on the word
+# "cutover" is satisfied by the deploy's file listing, which names the marker
+# writer, so a deploy that failed for any reason after its sync would pass.
+if ! grep -qF "refusing the database-replacing deploy: this host is post-cutover" "$ATTEMPT_LOG"; then
   echo "" >&2
   echo "FAILED: the deploy exited non-zero but its output does not name the cutover" >&2
   echo "        marker, so it was refused for some other reason and this proves" >&2

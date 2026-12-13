@@ -298,7 +298,7 @@ function awsStub(estate: Estate): string {
       `        ${e.productionArchiveUnreadable ? 'echo implicitDeny' : 'echo allowed'}`,
       '        return',
       '      fi',
-      '      if [[ "$resource" == *:::footbag-staging-snapshots* || "$resource" == *:::footbag-staging-media/* ]]; then',
+      '      if [[ "$resource" == *:::footbag-staging-snapshots* || "$resource" == *:::footbag-staging-media/* || "$resource" == *:::footbag-staging-media-dr/* ]]; then',
       `        ${e.stagingDataReadable ? 'echo allowed' : 'echo explicitDeny'}`,
       '        return',
       '      fi',
@@ -848,19 +848,22 @@ describe('verify-dev-tester-role-denials.sh — the Legacy Archive', () => {
     expect(r.stderr).toMatch(/staging archive capture: s3:GetObject came back allowed/);
   });
 
-  it('fails when staging backups or media are readable, naming each, and passes when all three are denied', () => {
+  it('fails when staging backups or media are readable, naming each, and passes when all four are denied', () => {
     // Defect caught: once staging carries a copy of production, a developer
-    // copies a backup or a member's photo to a laptop through the staging
-    // bucket wildcard, which no developer machine may hold.
+    // copies a backup or a member's photo, or its cross-region replica, to a
+    // laptop through the staging bucket wildcard, which no developer machine
+    // may hold.
     const denied = run();
     expect(denied.stdout).toMatch(/staging backups: 2 action\(s\) explicitly denied/);
     expect(denied.stdout).toMatch(/staging backup replica: 2 action\(s\) explicitly denied/);
     expect(denied.stdout).toMatch(/staging media: 2 action\(s\) explicitly denied/);
+    expect(denied.stdout).toMatch(/staging media replica: 2 action\(s\) explicitly denied/);
     const r = run({ stagingDataReadable: true });
     expect(r.status).toBe(1);
     expect(r.stderr).toMatch(/staging backups: s3:GetObject came back allowed/);
     expect(r.stderr).toMatch(/staging backup replica: s3:GetObject came back allowed/);
     expect(r.stderr).toMatch(/staging media: s3:GetObject came back allowed/);
+    expect(r.stderr).toMatch(/staging media replica: s3:GetObject came back allowed/);
   });
 
   it('fails when the capture denial also refuses the gate pages a staging plan refreshes', () => {
@@ -948,5 +951,15 @@ describe('verify-dev-tester-role-denials.sh — the operating contract', () => {
   it('refuses --dev-tester with no value', () => {
     const r = run({}, ['--dev-tester']);
     expect(r.status).toBe(2);
+  });
+
+  it('proves and prints the identity a named --profile reaches before simulating', () => {
+    // Defect caught: a run naming a profile simulates as whatever that profile
+    // reaches without saying which principal it is, so the verdict cannot be
+    // tied to the identity that produced it.
+    const r = run({}, ['--profile', 'footbag-operator']);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stderr).toContain('== AWS identity:');
+    expect(r.stderr).toContain('user/footbag-operator');
   });
 });

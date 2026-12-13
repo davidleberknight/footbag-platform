@@ -393,3 +393,52 @@ describe('apply-bucket-tls-baseline.sh — Terraform can still reach its own sta
     expect(calls).not.toMatch(/\bapply\b/);
   });
 });
+
+describe('apply-bucket-tls-baseline.sh — a named --profile is the identity the whole run acts as', () => {
+  it('proves the named profile and runs terraform as it, not as the ambient identity', () => {
+    // Defect caught: --profile reaches only the flagged aws calls, while the
+    // identity proof and terraform's production and shared applies run as
+    // whatever the shell carries, so the run proves one principal and changes
+    // the estate as another.
+    const seen = join(stubDir, 'profiles-seen.log');
+    const identity = join(stubDir, 'aws-identity-records.sh');
+    writeFileSync(
+      identity,
+      [
+        '#!/usr/bin/env bash',
+        'if [[ "$1" == "configure" && "$2" == "list-profiles" ]]; then echo footbag-operator; exit 0; fi',
+        `if [[ "$1" == "sts" ]]; then printf 'sts %s\\n' "\${AWS_PROFILE:-}" >> ${JSON.stringify(seen)}; echo arn:aws:iam::000000000000:user/footbag-operator; exit 0; fi`,
+        'exit 64',
+      ].join('\n'),
+      'utf-8',
+    );
+    chmodSync(identity, 0o755);
+    const tf = join(stubDir, 'terraform-records.sh');
+    writeFileSync(
+      tf,
+      ['#!/usr/bin/env bash', `printf 'terraform %s\\n' "\${AWS_PROFILE:-}" >> ${JSON.stringify(seen)}`, 'exit 0'].join('\n'),
+      'utf-8',
+    );
+    chmodSync(tf, 0o755);
+    awsStubOnPath('key');
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      AWS_PROFILE_BIN: identity,
+      AWS_IDENTITY_BIN: identity,
+      TERRAFORM_APPLY_BIN: tf,
+      PATH: `${stubDir}:${process.env.PATH ?? ''}`,
+    };
+    delete env.AWS_PROFILE;
+    const r = spawnSync('bash', [SCRIPT, '--verify-only', '--profile', 'named-for-this-run'], {
+      cwd: process.cwd(),
+      encoding: 'utf-8',
+      env,
+      ...SPAWN_GUARD,
+    });
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    const lines = readFileSync(seen, 'utf8').split('\n').filter(Boolean);
+    expect(lines).toContain('sts named-for-this-run');
+    expect(lines.filter((l) => l.startsWith('terraform '))).not.toHaveLength(0);
+    for (const l of lines) expect(l, 'a call ran as an identity the run did not prove').toMatch(/ named-for-this-run$/);
+  });
+});

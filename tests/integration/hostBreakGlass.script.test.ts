@@ -456,6 +456,17 @@ describe('host-break-glass.sh: the drill is judged by the alarm\'s own history',
     expect(r.stderr).toMatch(/the listing shows this run's mint on footbag-staging-web under the application id footbag-host-break-glass/);
   });
 
+  it('records the mint APPLY as not proven when --yes answered it, and not when it was typed', () => {
+    // Defect caught: a drill run with --yes reads as though an operator typed
+    // the consent, so the record never shows that nobody confirmed the mint.
+    const accepted = drill();
+    expect(accepted.status, accepted.out).toBe(0);
+    expect(closingReport(accepted.out)).toMatch(/Not proven:[\s\S]*typed APPLY to mint[\s\S]*--yes/);
+    const typed = atTerminal(['APPLY'], {}, {}, ['--target', 'staging', '--drill']);
+    expect(typed.status, typed.out).toBe(0);
+    expect(closingReport(typed.out)).not.toMatch(/typed APPLY to mint/);
+  });
+
   it('fails when the alarm never fires', () => {
     // Defect caught: a drill that passes with the alarm broken.
     const r = drill({ history: [] });

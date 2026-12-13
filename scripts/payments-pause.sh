@@ -7,7 +7,8 @@
 #
 # WHAT IT STOPS, AND WHAT IT DOES NOT.
 #
-# Paused, the platform refuses to start any new membership purchase or donation:
+# Paused, the platform refuses to start any new membership purchase, donation
+# or event-registration payment:
 # the check runs before the eligibility test, before the throttle bucket, and
 # before any call reaches the provider, so a paused platform opens no checkout
 # session at all. It keeps processing webhooks, which is deliberate. Money
@@ -17,7 +18,8 @@
 #
 # It is therefore the right lever for "something is wrong, stop taking money"
 # and the wrong lever for "the provider itself is the problem". The full stop is
-# disarming (scripts/arming.sh --target production --state dark), which swaps the live adapter out
+# disarming (scripts/arming.sh --target production --switch payments
+# --state dark --profile <prod-profile>), which swaps the live adapter out
 # entirely; it takes a few minutes, requires the provider's webhook endpoint be
 # disabled first, and is a deploy. Reach for this one first: it is seconds, and
 # it is reversible with the same command.
@@ -141,12 +143,14 @@ if [[ "$ACTION" != "status" ]]; then
   echo ""
   if [[ "$ACTION" == "pause" ]]; then
     echo "About to PAUSE payments on ${TARGET}."
-    echo "  New purchases and donations will be refused immediately."
+    echo "  New purchases, donations and event-registration payments will be"
+    echo "  refused immediately."
     echo "  Payments already in flight will still settle, and webhooks keep processing."
     echo "  This does NOT disarm the live adapter; use scripts/arming.sh for that."
   else
     echo "About to RESUME payments on ${TARGET}."
-    echo "  New purchases and donations will be accepted again immediately."
+    echo "  New purchases, donations and event-registration payments will be"
+    echo "  accepted again immediately."
   fi
   echo "  Reason recorded: ${REASON}"
   echo ""
@@ -184,7 +188,7 @@ state="$(printf '%s\n' "$result" | sed -n 's/^SWITCH_PAUSED=//p' | tail -1)"
 echo ""
 if [[ "$state" == "1" ]]; then
   echo "payments on ${TARGET}: PAUSED"
-  echo "  New purchases and donations are being refused."
+  echo "  New purchases, donations and event-registration payments are being refused."
   echo "  Webhooks are still processed, so in-flight payments settle normally."
   echo "  Clear it with: scripts/payments-pause.sh --target ${TARGET} --resume --reason '...'"
 else

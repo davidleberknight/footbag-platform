@@ -151,6 +151,18 @@ describe('rehearse-planned-maintenance.sh: invocation contract', () => {
     expect(applies).toEqual(['apply --target staging', 'apply --target staging']);
   });
 
+  it('announces only the prompts the run will actually stop for', () => {
+    // The staging apply wrapper applies without a typed word. Defect caught: a
+    // staging run promising four prompts, two of which never come, so the
+    // operator waits for a plan prompt while the apply is already running.
+    const staging = run(['--target', 'staging', '--tfvars', tfvarsPath, '--yes']);
+    expect(staging.stdout).toContain('stop for a typed APPLY twice');
+    expect(staging.stdout).not.toContain('four times');
+    writeFlag('false');
+    const production = runCycle();
+    expect(production.stdout).toContain('stop for a typed APPLY four times');
+  });
+
   it('names staging, not production, when a staging window is left up', () => {
     // Defect caught: the banner sending the operator to apply production when it
     // was staging that was left serving the page.
@@ -262,12 +274,29 @@ describe('rehearse-planned-maintenance.sh: a run that dies after writing the fla
     expect(res.stderr).toContain('values file restored');
   });
 
-  it('says nothing about a live window when the window never went up', () => {
-    // The banner is for a window that is actually serving. Printing it after a
-    // failed raising apply would send an operator to fix a state that does not
-    // exist, which is its own kind of wrong.
+  it('reports a failed raising apply as a window that may be up, not as one left up', () => {
+    // A raising apply that fails part way may already have switched the
+    // distribution. Defect caught: the run printing only a generic apply
+    // failure, so the operator walks away from a site that may be serving the
+    // maintenance page with nothing alarming on it. The certain "still serving"
+    // banner stays for a window known to be up, so the operator is not sent to
+    // fix a state the run never saw.
     const res = runCycle({ failFrom: 1 });
+    expect(res.status).toBe(1);
     expect(res.stderr).not.toContain('PRODUCTION IS STILL SERVING');
+    expect(res.stderr).toContain('PRODUCTION MAY BE SERVING THE MAINTENANCE PAGE');
+    expect(res.stderr).toContain('bash scripts/terraform-apply.sh --target production');
+    expect(res.stderr).toMatch(/Errors \(\d+\):[\s\S]*production may be serving the maintenance page/);
+  });
+
+  it('reports nothing about the window when the raise was never confirmed', () => {
+    // Defect caught: the "may be serving" banner firing before any apply ran,
+    // sending the operator to repair a site this run never touched. Without a
+    // terminal or --yes the first confirmation refuses, before the flag is written.
+    const res = run(['--target', 'staging', '--tfvars', tfvarsPath]);
+    expect(res.status).toBe(1);
+    expect(res.stderr).not.toContain('MAY BE SERVING');
+    expect(fs.readFileSync(applyLog, 'utf-8')).toBe('');
   });
 });
 

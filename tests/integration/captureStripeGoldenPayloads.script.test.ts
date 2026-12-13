@@ -268,6 +268,16 @@ describe('capture-stripe-golden-payloads.sh --check: the manifest the readiness 
     expect(r.output).toContain('evt_live');
   });
 
+  it('fails a manifest naming an event sent at another API version, naming it and the version', () => {
+    // Defect caught: the sitting passes a manifest whose capture, run after the
+    // test-mode endpoint is disabled, refuses the whole batch on API version.
+    const evs = [...kinds(), event({ id: 'evt_oldver', api_version: '2025-01-27.acacia' })];
+    const r = runScript(CHECK(manifestOf(evs)), { list: { data: evs, has_more: false } });
+    expect(r.exitCode).toBe(1);
+    expect(r.output).toMatch(/evt_oldver[^\n]*2025-01-27\.acacia/);
+    expect(r.output).not.toContain('MANIFEST OK');
+  });
+
   it('refuses --check beside --out or --list', () => {
     const m = manifestOf(kinds());
     expect(runScript([...CHECK(m), '--out', join(dir, 'never.json')]).exitCode).toBe(1);

@@ -238,6 +238,10 @@ if (( CHECK )); then
     elif ! jq -e --arg i "$id" 'any(.[]; .id == $i and .livemode == false)' "$WORK/kept.json" >/dev/null; then
       # The capture refuses a live event; the check says so first.
       printf '  FAIL  %s is a live event\n' "$id"; cr_error "the manifest names $id, a live event, which is real money and never captured"; FAILS=$((FAILS + 1))
+    elif ! jq -e --arg i "$id" --arg v "$API_VERSION" 'any(.[]; .id == $i and .api_version == $v)' "$WORK/kept.json" >/dev/null; then
+      # The capture refuses an event sent at another API version; the check says so first.
+      got_version="$(jq -r --arg i "$id" 'first(.[] | select(.id == $i) | .api_version)' "$WORK/kept.json")"
+      printf '  FAIL  %s was sent at API version %s, not %s\n' "$id" "$got_version" "$API_VERSION"; cr_error "the manifest names $id, sent at API version $got_version while the adapter pins $API_VERSION, which the capture refuses"; FAILS=$((FAILS + 1))
     fi
   done
   K="$WORK/kept.json"

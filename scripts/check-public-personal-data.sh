@@ -18,9 +18,11 @@
 #      domain (example.com, example.org, example.net and their subdomains, or
 #      any name under .example, .test, .invalid or .localhost), or is on the
 #      list below, which is the single home of the accepted exceptions: the
-#      platform's role and queue addresses and fixed test strings, service and
-#      protocol names, synthetic fixtures, and addresses published in public
-#      text, each of the last two kept to the file it is accepted in.
+#      platform's role and queue addresses and fixed test strings, the interim
+#      sender, service and protocol names, and synthetic fixtures on domains
+#      that are not reserved placeholders, accepted in any file; and synthetic
+#      fixtures on real mail providers, public club contacts and addresses
+#      published in public text, each kept to the file it is accepted in.
 #
 # What it cannot see: personal data that carries no email address and no path
 # the list names. The pre-anonymization testimony text named by the gate has no

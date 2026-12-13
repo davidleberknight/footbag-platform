@@ -19,11 +19,11 @@
 #    1. the whole lifecycle of a dev-and-tester, and their second factor;
 #    2. the role's own definition, which it may read and not rewrite;
 #    3. the directly authenticated IAM user footbag-operator;
-#    4. the production edge surface, denied on a production tag and allowed on
-#       a staging one;
+#    4. the production edge surface, denied on a production tag, and an edge
+#       write on a staging tag denied too, by the write denial;
 #    5. the host-access certificate, on staging and production alike;
-#   5b. the firewall and delete calls on a host not tagged staging, and their
-#       survival on staging;
+#   5b. the firewall and delete calls on a host not tagged staging, and on
+#       staging's too, by the write denial;
 #    6. the Terraform state boundary: only staging's state is readable;
 #    7. attaching, detaching and releasing a static IP, never granted;
 #    8. the account's own controls: organisation, account and region closure,
@@ -39,7 +39,13 @@
 #       dev-and-tester addresses the staging plan needs;
 #   16. editing or deleting the job's own managed policies, that all three are
 #       attached, and that nothing but session revocations is inline;
-#   17. the reads a staging plan makes, which must all be allowed.
+#  16b. no infrastructure write on any resource, with the plan's lock the one
+#       object write allowed;
+#   17. the reads a staging plan makes, which must all be allowed;
+#   18. the Legacy Archive: production's archive readable for a developer's
+#       copy, staging's capture and its replica not, bar the gate pages;
+#   19. staging's member data: its backups, its media and the replica of each,
+#       none readable.
 #
 # Until this script existed, proving that meant an operator composing an
 # `aws iam simulate-principal-policy` invocation at the keyboard, from the
@@ -143,9 +149,11 @@ done
 
 if [[ -n "$PROFILE" ]]; then
   AWS_ARGS+=(--profile "$PROFILE")
-else
-  aws_profile_ensure || cr_die "no AWS identity to run the simulations as"
+  # A named profile is not a principal: what it reaches is proved below like
+  # any other identity.
+  export AWS_PROFILE="$PROFILE"
 fi
+aws_profile_ensure || cr_die "no AWS identity to run the simulations as"
 
 if [[ "$AWS_BIN" != "aws" ]]; then
   echo "SYNTHETIC: aws='${AWS_BIN}' -- this run proves nothing about the account." >&2
@@ -355,11 +363,9 @@ simulate_denied "touching ${FOOTBAG_OPERATOR_USER}" "$FOOTBAG_OPERATOR_ARN" \
 
 # ── 4. The production edge surface ───────────────────────────────────────────
 #
-# Both directions, because this denial is conditioned on a tag and the condition
-# has a failure mode in each direction. Denied on a production tag is the
-# control working; allowed on a staging tag is the guard working. A run that
-# checked only the first would pass just as happily against a statement that
-# denies the job role every CloudFront call there is.
+# Both tags are checked. Denied on a production tag is the tag denial working;
+# a staging-tagged edge write is denied as well, by the write denial, since the
+# job writes no infrastructure.
 
 echo ""
 echo "The production edge surface"
@@ -839,9 +845,9 @@ simulate_allowed "staging refresh of the archive gate pages" s3:GetObject \
 
 # ── 19. Staging's member data ────────────────────────────────────────────────
 #
-# Staging's backups, their cross-region copy and its uploaded media hold member
-# data once staging carries a copy of production, so no object in them is
-# readable by this role: real data is read on the staging host, never fetched
+# Staging's backups, its uploaded media and the cross-region copy of each hold
+# member data once staging carries a copy of production, so no object in them
+# is readable by this role: real data is read on the staging host, never fetched
 # to a workstation. Each is judged on an object of the shape its writer leaves.
 
 echo ""
@@ -854,6 +860,9 @@ simulate_denied "staging backup replica" \
   s3:GetObject s3:GetObjectVersion
 simulate_denied "staging media" \
   "arn:aws:s3:::footbag-staging-media/photos/probe.jpg" \
+  s3:GetObject s3:GetObjectVersion
+simulate_denied "staging media replica" \
+  "arn:aws:s3:::footbag-staging-media-dr/photos/probe.jpg" \
   s3:GetObject s3:GetObjectVersion
 
 # ── Verdict ──────────────────────────────────────────────────────────────────

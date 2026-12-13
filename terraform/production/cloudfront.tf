@@ -1,7 +1,9 @@
 # =============================================================================
 # Cache & origin-request policies
-# Managed policies (data sources) for HTML and static assets; one custom cache
-# policy for /media-store/* (query string in cache key, URL-versioned cache-bust).
+# Managed policies (data sources) for HTML; two custom cache policies, both
+# with the query string in the cache key for a URL-versioned cache-bust:
+# media_assets for /media-store/* and static_assets for /css/*, /js/*, /img/*
+# and /fonts/*.
 # =============================================================================
 
 data "aws_cloudfront_cache_policy" "caching_disabled" {

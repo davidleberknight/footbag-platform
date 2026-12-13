@@ -15,9 +15,11 @@
 #   - a name that is not an alarm, or a prefix that matches none, before anything
 #     changes.
 #   - to proceed without the typed confirmation, or without a terminal to type it
-#     on, unless --yes is given.
-# A state change that is refused stops the run there, so no alarm is left raised
-# and the ones after it are not touched.
+#     on, unless --yes is given on staging. On production --yes is refused: a
+#     production change asks at the terminal every time.
+# A state change that is refused stops the run there, and the ones after it are
+# not touched. If it is the change back to OK that is refused, that alarm stays
+# raised until its next evaluation restores the true state.
 #
 # Usage:
 #   bash scripts/send-test-alarm.sh --target <staging|production> --alarm <name> [--yes]
@@ -32,7 +34,7 @@
 #                   identity's own region. The backup region holds the alarms on
 #                   metrics AWS publishes only there (S3 replication backlog and
 #                   latency), which notify the backup region's alarm topic.
-#   --yes           proceed without the typed prompt.
+#   --yes           staging only: proceed without the typed prompt.
 #   --status        read the named alarms' states and change nothing: no prompt,
 #                   no state set. Proves an alarm watching its metric reads OK, or
 #                   that a real breach (not a test raise) reached ALARM.

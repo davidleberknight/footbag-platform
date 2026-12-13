@@ -308,6 +308,9 @@ describe('apply-account-baseline.sh — the proof', () => {
       `report --compare ${join(stubDir, 'baseline-stub.txt')}`,
     ]);
     expect(r.stdout).toMatch(/^Done\./m);
+    // Defect caught: a run with GuardDuty's gate off closes claiming the
+    // detector is in place, so the operator believes findings are being raised.
+    expect(r.stdout).not.toMatch(/GuardDuty detectors? (is|are) in place/);
   });
 
   // Defect caught: run under a script that collects its children's problems,
@@ -419,6 +422,8 @@ describe('apply-account-baseline.sh — turning on GuardDuty', () => {
     expect(tfvars).toMatch(/^enable_guardduty = true$/m);
     // The rest of the operator's file is kept, not replaced.
     expect(tfvars).toMatch(/^enable_account_alternate_contacts = false$/m);
+    // The closing claims the detectors only on a run that turned them on.
+    expect(r.stdout).toMatch(/GuardDuty detectors are in place/);
   });
 
   it('replaces an existing false line rather than adding a second one', () => {

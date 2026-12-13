@@ -2040,6 +2040,19 @@ describe('terraform-apply.sh: the web instance is replaced by one route and dest
     return { TERRAFORM_APPLY_AWS_BIN: path };
   }
 
+  it('previews the typed APPLY a staging replacement asks for, where a plain staging preview names none', () => {
+    // Defect caught: the preview of an instance replacement says staging asks
+    // nothing, so the operator plans for an unattended run that then stops at
+    // a prompt the preview never mentioned.
+    const replace = run(['--target', 'staging', '--replace', INSTANCE, '--instance-snapshot', SNAP, '--dry-run']);
+    expect(replace.exitCode, replace.stderr).toBe(0);
+    expect(replace.stdout).toMatch(/take a typed APPLY/);
+    expect(replace.stdout).not.toMatch(/No typed\s+confirmation/);
+    const plain = run(['--target', 'staging', '--dry-run']);
+    expect(plain.stdout).not.toMatch(/take a typed APPLY/);
+    expect(calls()).toBe('');
+  });
+
   it('refuses a plain apply whose plan replaces the instance, before the apply', () => {
     // Defect caught: a renamed instance or a changed key pair replaces the host
     // on an ordinary apply, and the database since the last backup goes with it.

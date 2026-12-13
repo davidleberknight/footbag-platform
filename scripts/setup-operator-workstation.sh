@@ -6,7 +6,7 @@
 #
 # WHY THIS EXISTS.
 #
-# Everything below is a set of steps an operator would otherwise hand-type: seven
+# Everything below is a set of steps an operator would otherwise hand-type: eight
 # tools checked one at a time, gitignored secrets files created with the right
 # umask, an SSH stanza with five fields, a credential file whose mode matters,
 # and a verification block of three commands whose output needs interpreting.
@@ -21,7 +21,8 @@
 # WHAT IT REFUSES TO DO.
 #
 #   - Take a secret from anywhere but the keyboard. The sudo password is typed,
-#     never passed as a flag, never read from a file this script names.
+#     never passed as a flag; the one file it is read back from is the operator
+#     credential file it was typed into, to prove the host's sudo accepts it.
 #   - Install system packages. It reports what is missing and how to get it,
 #     because `sudo apt install` on somebody's machine is not this script's to
 #     decide, and the instructions differ per platform.
@@ -35,10 +36,14 @@
 # Usage:
 #   bash scripts/setup-operator-workstation.sh --target staging
 #   bash scripts/setup-operator-workstation.sh --target staging --check
+#   bash scripts/setup-operator-workstation.sh --target staging \
+#     --private-repo <path>
 #
 # Flags:
 #   --target <staging|production>  which environment to set this machine up for.
 #                                  No default: never inherited from ambient state.
+#   --private-repo <path>          the private operations checkout. Needed only
+#                                  before the wiring into it exists.
 #   --check                        report what is missing, change nothing, and
 #                                  exit non-zero if anything is.
 #
@@ -166,10 +171,9 @@ note() { printf '  [note]  %s\n' "$1"; }
 
 # ── 1. Tools ─────────────────────────────────────────────────────────────────
 #
-# Reported rather than installed, and reported ALL AT ONCE. The card had the
-# operator run one `command -v` over seven names and count the lines of output,
-# which answers "how many" rather than "which", so a missing tool was found by
-# subtraction.
+# Reported rather than installed, and reported ALL AT ONCE. One `command -v`
+# over the eight names, counting the lines of output, answers "how many" rather
+# than "which", so a missing tool would be found by subtraction.
 step "Tools the deploy needs"
 declare -A TOOL_HINT=(
   [ssh]="openssh-client"
@@ -773,9 +777,11 @@ if (( TODO == 0 )); then
   echo "This workstation is ready to deploy to ${TARGET}."
   echo ""
   echo "Next, in order:"
-  echo "  bash deploy_to_aws.sh -n     # changes nothing; it does connect, to read the"
-  echo "                               # deployed schema, so this also proves your login"
-  echo "  bash deploy_to_aws.sh        # code-only by default; leaves the DB and media alone"
+  echo "  bash deploy_to_aws.sh --target ${TARGET} -n"
+  echo "      # changes nothing; it does connect, to read the deployed schema,"
+  echo "      # so this also proves your login"
+  echo "  bash deploy_to_aws.sh --target ${TARGET}"
+  echo "      # code-only by default; leaves the DB and media alone"
   exit 0
 fi
 

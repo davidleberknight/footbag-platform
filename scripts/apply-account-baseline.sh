@@ -20,9 +20,9 @@
 #      pending in it is not this change and is refused before the confirmation,
 #      rather than left for an operator to spot in a long plan. The operations
 #      and security alternate contacts stay behind
-#      enable_account_alternate_contacts and are created only on a run given
-#      --enable-alternate-contacts; otherwise a plan touching them is refused
-#      like anything else.
+#      enable_account_alternate_contacts, which a run given
+#      --enable-alternate-contacts turns on; once the values file sets it, a
+#      run without the flag creates them too, without the secrets-file check.
 #
 #   2. Success is the account reporting the controls in place, not the apply
 #      exiting zero. scripts/verify-account-baseline.sh reads every control
@@ -55,7 +55,8 @@
 #               regions, as every run with the gate on is; shows the
 #               values-file change, plans with the gate on, and writes
 #               enable_guardduty = true to the shared values file only after
-#               the typed APPLY.
+#               the typed APPLY, or with no APPLY asked when the plan has
+#               nothing to apply.
 #   --enable-alternate-contacts
 #               Turn on the operations and security alternate contacts, both
 #               naming the ops-alert group. Refused unless the shared tree's
@@ -182,7 +183,8 @@ Dry run. A real run would, in this order:
           the apply. Whenever the detectors are on, first refuse unless both
           environments' finding rules are ENABLED in both regions. With
           --enable-guardduty, also write enable_guardduty = true to the
-          shared values file after the typed APPLY. With
+          shared values file after the typed APPLY, or with no APPLY
+          asked when the plan has nothing to apply. With
           --enable-alternate-contacts, first refuse unless the shared secrets
           file assigns both contacts, and write
           enable_account_alternate_contacts = true the same way.
@@ -220,7 +222,8 @@ aws_identity_require_direct_user "$FOOTBAG_OPERATOR_USER" \
 # it proves each environment routes findings to its alarm topic, shows the
 # values-file change, plans with the gate on, and writes the line only after the
 # typed APPLY, so an aborted run leaves the file as it was and a failed apply is
-# finished by running again. Without the flag a line already set to true is
+# finished by running again. A plan with nothing to apply asks no APPLY and
+# writes the shown line directly, since it only records what state holds. Without the flag a line already set to true is
 # honoured, which is how such a re-run completes.
 #
 # The alternate contacts follow the same shape with --enable-alternate-contacts:
@@ -299,7 +302,8 @@ fi
 
 # Writes the gate lines shown above, through the symlink, and reads each back.
 # Run after the typed APPLY and before the apply itself, so a failed apply leaves
-# a file that a plain re-run plans the same way.
+# a file that a plain re-run plans the same way; with nothing to apply, run with
+# no APPLY asked.
 write_gate_lines() {
   [[ -n "$TFVARS_NEW" ]] || return 0
   printf '%s\n' "$TFVARS_NEW" | tfvars_replace "$TFVARS"
@@ -445,8 +449,14 @@ if ! bash "$VERIFIER" --compare "$BASELINE_FILE"; then
   cr_die "footbag-operator or a runtime trust differs from the baseline saved before the apply. This apply should touch neither; read the differences above before doing anything else. Baseline: ${BASELINE_FILE}"
 fi
 echo ""
-echo "Done. The public-access block, the password policy, the Access Analyzer and"
-echo "the GuardDuty detector are in place, and footbag-operator and both runtime"
-echo "trusts are unchanged."
+if (( GUARDDUTY_ON )); then
+  echo "Done. The public-access block, the password policy, both Access Analyzers"
+  echo "and the GuardDuty detectors are in place, and footbag-operator and both"
+  echo "runtime trusts are unchanged."
+else
+  echo "Done. The public-access block, the password policy and both Access"
+  echo "Analyzers are in place (GuardDuty stays off behind enable_guardduty), and"
+  echo "footbag-operator and both runtime trusts are unchanged."
+fi
 cr_proved "the account baseline is in place (the verifier reports no findings), and footbag-operator and both runtime trusts match the baseline saved before the apply"
 cr_finish

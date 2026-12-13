@@ -31,6 +31,7 @@ import { join } from 'node:path';
 import BetterSqlite3 from 'better-sqlite3';
 
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
+import { insertMember } from '../fixtures/factories';
 
 const REMOTE_HALF = join(process.cwd(), 'scripts/internal/runtime-pause-remote.sh');
 const PAYMENTS_KEY = 'payments_paused';
@@ -187,7 +188,9 @@ describe('pausing and resuming', () => {
     // Without this the platform's own configuration history cannot answer who
     // paused payments, and the question falls back to host access logs outside
     // the application entirely.
-    run({ DB_FILE: dbFile, ACTION: 'pause', REASON: 'stop', ACTOR: 'mem-operator-7' });
+    withDb((db) => insertMember(db, { id: 'mem-operator-7', is_admin: 1 }));
+    const res = run({ DB_FILE: dbFile, ACTION: 'pause', REASON: 'stop', ACTOR: 'mem-operator-7' });
+    expect(res.exitCode, res.stderr).toBe(0);
     // ordering-is-the-contract: system_config is unique on (config_key,
     // effective_start_at), so for one key the ordering column cannot tie and the
     // latest row is exactly defined. A second write in the same instant fails
@@ -197,6 +200,29 @@ describe('pausing and resuming', () => {
         WHERE config_key = 'payments_paused' ORDER BY effective_start_at DESC LIMIT 1`,
     ).get() as { actor: string | null }).actor);
     expect(changedBy).toBe('mem-operator-7');
+  });
+
+  it('refuses an actor that is not an admin member, and writes nothing', () => {
+    // Defect caught: the insert runs with foreign keys off, so a mistyped
+    // member id lands as a dangling author on the append-only table, which can
+    // never shed it, and every later migrating deploy then fails its
+    // foreign-key check. A member who is not an admin may not author
+    // configuration either. The quoted id proves the actor is quoted rather
+    // than spliced into the check, which would otherwise match every member.
+    withDb((db) => {
+      insertMember(db, { id: 'mem-admin-1', is_admin: 1 });
+      insertMember(db, { id: 'mem-ordinary-2', is_admin: 0 });
+    });
+    for (const actor of ['mem-typo-does-not-exist', 'mem-ordinary-2', "x' OR '1'='1"]) {
+      const res = run({ DB_FILE: dbFile, ACTION: 'pause', REASON: 'stop', ACTOR: actor });
+      expect(res.exitCode, actor).not.toBe(0);
+      expect(res.stdout, actor).not.toMatch(/SWITCH_PAUSED=/);
+      expect(writtenRows(), actor).toHaveLength(0);
+    }
+    // The same guard lets the admin through, so it is not refusing everything.
+    const ok = run({ DB_FILE: dbFile, ACTION: 'pause', REASON: 'stop', ACTOR: 'mem-admin-1' });
+    expect(ok.exitCode, ok.stderr).toBe(0);
+    expect(writtenRows()).toHaveLength(1);
   });
 
   it('leaves the operator unnamed rather than inventing one', () => {

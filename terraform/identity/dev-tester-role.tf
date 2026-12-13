@@ -147,13 +147,15 @@ locals {
       "arn:aws:s3:::footbag-staging-archive-dr/*",
     ]
 
-    # Staging's backups, their cross-region copy, and its uploaded media. Once
-    # staging carries a copy of production these hold member data, which stays
-    # inside AWS: a developer reads it on the staging host, never on a laptop.
+    # Staging's backups and its uploaded media, and the cross-region copy of
+    # each. Once staging carries a copy of production these hold member data,
+    # which stays inside AWS wherever a copy sits: a developer reads it on the
+    # staging host, never on a laptop.
     staging_data_objects = [
       "arn:aws:s3:::footbag-staging-snapshots/*",
       "arn:aws:s3:::footbag-staging-snapshots-routine-dr/*",
       "arn:aws:s3:::footbag-staging-media/*",
+      "arn:aws:s3:::footbag-staging-media-dr/*",
     ]
 
     # The staging tree's one dashboard, named for the environment prefix alone.

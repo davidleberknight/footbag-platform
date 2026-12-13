@@ -949,7 +949,12 @@ describe('bootstrap-host.sh --status: a finished host, then each step taken away
     writeHost({ ...finishedHost('staging'), DB_SCHEMA_BASELINE: 'unread' });
     const r = run(['--target', 'staging', '--status']);
     expect(r.status).toBe(1);
-    expect(rowFor(r.stdout, 'Deployed runtime').line).toMatch(/\sUNKNOWN\s/);
+    const row = rowFor(r.stdout, 'Deployed runtime');
+    expect(row.line).toMatch(/\sUNKNOWN\s/);
+    // Defect caught: the re-read command names the credential redirect twice,
+    // so the operator pastes a command the shell cannot run as written.
+    expect(row.next).toMatch(/bootstrap-host\.sh --target staging --status/);
+    expect(row.next.match(/</g) ?? [], row.next).toHaveLength(1);
   });
 
   it('keeps compressed swap on production without asking for a reboot', () => {

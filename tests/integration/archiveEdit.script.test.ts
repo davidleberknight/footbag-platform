@@ -298,6 +298,36 @@ describe('archive-edit.sh: arguments', () => {
       expect(res.out, seam).toContain(`NOTE: using a stand-in for ${seam}`);
     }
   });
+
+  it('proves the identity a named --profile reaches before touching the bucket', () => {
+    // Defect caught: a run naming a profile pulls, pushes or rolls back as
+    // whatever that profile happens to reach, and the operator is never told
+    // which principal changed the archive.
+    const res = pull('--profile', 'footbag-operator');
+    expect(res.status, res.out).toBe(0);
+    expect(res.out).toContain('== AWS identity:');
+    expect(res.out).toContain('user/footbag-operator');
+  });
+
+  it('refuses, reading nothing from the bucket, when the named --profile does not authenticate', () => {
+    // Defect caught: a profile whose key was rotated away goes on to call S3,
+    // and its failure surfaces as a bucket error rather than as the credential
+    // that needs replacing.
+    const failing = path.join(work, 'aws-identity-fails.sh');
+    writeExec(failing, [
+      '#!/usr/bin/env bash',
+      'if [[ "$1" == "configure" && "$2" == "list-profiles" ]]; then echo footbag-operator; exit 0; fi',
+      'echo "An error occurred (InvalidClientTokenId) when calling the GetCallerIdentity operation" >&2',
+      'exit 254',
+    ].join('\n') + '\n');
+    const res = run(
+      ['pull', '--target', 'staging', '--prefix', '', '--dest', dest(), '--profile', 'footbag-operator'],
+      { AWS_PROFILE_BIN: failing, AWS_IDENTITY_BIN: failing },
+    );
+    expect(res.status).not.toBe(0);
+    expect(res.out).toContain('does not authenticate');
+    expect(calls().filter((c) => c[0] === 's3api' || c[0] === 's3')).toEqual([]);
+  });
 });
 
 describe('archive-edit.sh pull', () => {

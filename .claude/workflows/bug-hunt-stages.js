@@ -73,10 +73,17 @@ if (args.stage === 'hunt') {
     ? 'not allowed this run: record each probe as not-run'
     : `allowed: write them in ${args.scratchDir}; run them as a test run, or a script run with every external binary stubbed through its test seam` +
       (args.devUrl ? `, or a request to the local dev stack at ${args.devUrl}` : '') + ', never against a real environment'
-  const tracked = args.tracked && args.tracked.length ? `\nTracked already, skip: ${args.tracked.join('; ')}` : ''
-  const ruled = args.priorRulings && args.priorRulings.length
-    ? `\nAlready ruled by the maintainer, do not report again:\n${JSON.stringify(args.priorRulings)}`
+  // One line per item; an object is serialised, never joined as [object Object].
+  const tracked = args.tracked && args.tracked.length
+    ? `\nTracked already, skip: ${args.tracked.map((t) => (typeof t === 'string' ? t : JSON.stringify(t))).join('; ')}`
     : ''
+  // The rulings stay in the inventory file the hunter reads, so a long list is neither passed
+  // through args nor repeated in every hunter's prompt.
+  const ruled = args.priorRulingsPath
+    ? `\nAlready ruled by the maintainer, do not report again: the "priorRulings" array in ${args.priorRulingsPath}`
+    : args.priorRulings && args.priorRulings.length
+      ? `\nAlready ruled by the maintainer, do not report again:\n${JSON.stringify(args.priorRulings)}`
+      : ''
   const found = await parallel(args.packs.map((p) => () => agent(
     `Read ${BRIEFS}HUNT_BRIEF.md and follow it.\nPack: ${p.file}\nOracle rows: ${args.oracleDir}\nProbes: ${probes}${tracked}${ruled}`,
     { label: `hunt:${p.file.split('/').pop()}`, phase: 'Hunt', model: p.model, effort: p.model === 'opus' ? 'high' : 'medium', schema: CANDIDATES },

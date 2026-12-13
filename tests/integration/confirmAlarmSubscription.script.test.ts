@@ -397,6 +397,17 @@ describe('confirm-alarm-subscription: the walk at a terminal', () => {
     expect(fs.readFileSync(awsLog, 'utf8')).not.toContain('reconfirm');
   });
 
+  // Defect caught: the shared group's subscription, confirmed by a click so that
+  // any one member's unsubscribe click stops alarm mail for everyone, reported
+  // as confirmed.
+  it('refuses a click-confirmed subscription on the group address, naming how to recreate it', () => {
+    const r = walk([], [], { FAKE_CLICKED: 'footbag-staging-alarms-critical' });
+    expect(r.status, r.out).toBe(1);
+    expect(r.out).toContain('footbag-staging-alarms-critical');
+    expect(r.out).toContain('reconfirm-alarm-subscriptions.sh --target staging');
+    expect(r.out).not.toContain('Nothing to confirm');
+  });
+
   it('says there is nothing to confirm and asks nothing when nothing is pending', () => {
     const r = walk([], []);
     expect(r.status, r.out).toBe(0);

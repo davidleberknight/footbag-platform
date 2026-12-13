@@ -50,8 +50,9 @@
 #     deliberately does not require it, because a queue is created and subscribed
 #     independently of a deploy. The cost is quieter and still serious: mail goes
 #     out with nothing recording which addresses died. Step 1 reads that line
-#     too, and reports it rather than refusing, because blocking an arm for a
-#     degraded bounce record would be the wrong trade.
+#     too and only reports it when it is missing; what refuses the arming is
+#     the queue not being a confirmed subscriber of the feedback topic, read
+#     from AWS below, because then no bounce would be recorded at all.
 #
 #     Whether the account is out of the SES sandbox is read from AWS when a
 #     profile is given, and a sandboxed account is refused rather than reported:
@@ -610,8 +611,8 @@ fi
 # view.
 #
 # Every failure here leaves the state "unchecked" and says why, so a run that
-# cannot reach the host falls back to asking rather than reporting a value absent
-# that it never looked for.
+# cannot reach the host refuses email arming rather than reporting a value
+# absent that it never looked for.
 HOST_SES_IDENTITY_STATE="unchecked"
 HOST_SES_QUEUE_STATE="unchecked"
 SES_PRODUCTION_ACCESS_STATE="unchecked"
@@ -623,9 +624,9 @@ SES_PRODUCTION_ACCESS_STATE="unchecked"
 # operator's work under the shared account's password is the failure this
 # prevents, and it would leave nothing behind saying which identity was meant.
 #
-# Unlike the scripts that refuse outright, this one degrades: the host reads are
-# an improvement on asking the operator, not a precondition, so a credential this
-# run cannot use leaves ARMING_CRED_WHY holding the reason and the caller says it.
+# Selecting the file does not itself refuse: a credential this run cannot use
+# leaves ARMING_CRED_WHY holding the reason, and the caller says it and refuses
+# the step that needed the host read.
 ARMING_CRED_FILE=""
 ARMING_CRED_WHY=""
 arming_select_credential() {
@@ -812,7 +813,9 @@ if (( DRY_RUN )); then
       echo "     sender identity is missing (the live adapter requires it at boot, so"
       echo "     arming without it takes the host down), and confirm the rest. Without"
       echo "     the bounce and complaint queue, arming turns mail on with nothing"
-      echo "     recording which addresses died; that one is reported, not refused."
+      echo "     recording which addresses died, so a queue that is not a confirmed"
+      echo "     subscriber of the feedback topic is refused; a subscribed queue"
+      echo "     missing only from the host env file is reported, not refused."
       ;;
     outbox-drained)
       echo "  1. Confirm what happens to mail already queued. Disarming is not a"
@@ -1091,14 +1094,15 @@ if [[ "$PRECONDITION" == "ses-readiness" ]]; then
       echo "  a. SES_FEEDBACK_QUEUE_URL in /srv/footbag/env . CHECKED, present (host)"
       ;;
     absent)
-      # Reported rather than refused: boot deliberately does not require the
-      # queue, because a queue is created and subscribed independently of a
-      # deploy. The cost is quieter and still serious, so it stays an item the
-      # operator has to accept deliberately.
+      # Reported here rather than refused: boot deliberately does not require
+      # the queue, because a queue is created and subscribed independently of
+      # a deploy. The arming is still refused below unless the queue is a
+      # confirmed subscriber of the feedback topic.
       echo "  a. SES_FEEDBACK_QUEUE_URL in /srv/footbag/env . CHECKED, ABSENT (host)"
       echo "     Nothing will record a bounce: sending carries on while the"
       echo "     platform's view of which mailboxes are dead stops being updated."
-      echo "     This does not stop the host, so it is yours to accept or fix:"
+      echo "     This does not stop the host; arming is refused below unless the"
+      echo "     queue is a confirmed subscriber of the feedback topic. Fix it with:"
       echo "     scripts/activate-notification-feeds.sh --target $TARGET --state on"
       echo "     (the flag, the apply that publishes the queue, and the deploy that syncs it)"
       ;;
@@ -1121,8 +1125,8 @@ if [[ "$PRECONDITION" == "ses-readiness" ]]; then
     *)
       echo "  d. The account is OUT of the SES sandbox. Inside it, mail is accepted and"
       echo "     delivered only to individually verified addresses, so 'live' silently"
-      echo "     reaches nobody. Not read: re-run with --profile and this one is"
-      echo "     settled here rather than asked."
+      echo "     reaches nobody. Not read on this run, so arming is refused below;"
+      echo "     re-run with --profile to read it."
       ;;
   esac
   if [[ -z "$SES_FACTS_UNREAD" ]]; then
@@ -1683,12 +1687,11 @@ if (( FROM_STEP <= 4 )); then
   echo "  Running a CODE-ONLY deploy. Expect 15-25 seconds of degraded service."
   echo ""
   # The -k in DEPLOY_ARGS is load-bearing, not decoration. A bare wrapper
-  # invocation is the one form that treats schema drift as an invitation to
-  # rebuild: it offers to replace the deployed database and that prompt defaults
-  # to yes, so an operator pressing enter to get past it re-runs the whole deploy
-  # as a data-replacing one. With -k the same drift routes to a prompt that
-  # defaults to no and aborts. Arming must never be able to become a database
-  # replace, whatever is answered here.
+  # invocation states no intent for the database, so on schema drift the
+  # deploy refuses and offers a rebuild that replaces the deployed database as
+  # one of the choices. With -k the same drift asks for a typed APPLY to ship
+  # code only, and anything else aborts with nothing deployed. Arming must
+  # never be able to become a database replace, whatever is answered here.
   if ! "$DEPLOY_CMD" --target "$TARGET" "${DEPLOY_ARGS[@]}"; then
     # Read it rather than assert it. The message reports what SSM reads now,
     # never that it already declares the new value: on a --from-step 4 resume

@@ -70,14 +70,15 @@ resource "aws_ssm_parameter" "app_ses_configuration_set_bulk" {
   value = aws_ses_configuration_set.bulk.name
 }
 
-# Two more identifiers the host needs and Terraform creates, published for the
-# same reason as the configuration-set names above: read from the resource, so a
-# rename travels with it and a host cannot end up naming something that no
+# More identifiers the host needs and Terraform creates (the media bucket, the
+# instance name, the distribution id and the JWT key alias below), published for
+# the same reason as the configuration-set names above: read from the resource,
+# so a rename travels with it and a host cannot end up naming something that no
 # longer exists. The JWT alias matters beyond tidiness. The signing adapter
 # stamps this exact string into every session token's key-id header and refuses
 # a token whose header does not match it, so the host must hold the alias; the
-# key ARN names the same key while publishing the AWS account id to every client
-# holding a session.
+# key ARN is not published, because it names the same key while exposing the AWS
+# account id to every client holding a session.
 resource "aws_ssm_parameter" "app_media_bucket" {
   name  = "${local.ssm_prefix}/app/media_bucket"
   type  = "String"
@@ -271,7 +272,7 @@ data "aws_ssm_parameter" "origin_verify_secret" {
 # placeholder; the real value is operator-supplied, under operator credentials —
 # the app runtime role is read-only on SSM apart from deleting the first-admin
 # bootstrap token, and cannot PutParameter:
-#   scripts/provision-url-screening-key.sh --env both store
+#   scripts/provision-url-screening-key.sh --target both store
 # That script owns every write of this value. It is not a convenience wrapper
 # around put-parameter: one key serves both environments, so a write that
 # reaches only one leaves the other screening with a key it no longer shares,
@@ -307,7 +308,8 @@ resource "aws_ssm_parameter" "safe_browsing_api_key" {
 # guidance and the pattern this file already uses for every operator-supplied
 # secret.
 #
-#   scripts/provision-ssm-secret.sh --env <env> --secret session_secret store
+#   scripts/provision-ssm-secret.sh --target <env> --secret session_secret \
+#     store
 #
 # That script owns every write. It generates 32 bytes of hex, checks the
 # destination before writing, keeps the value off the command line and out of
@@ -329,9 +331,10 @@ resource "aws_ssm_parameter" "app_session_secret" {
 # ── Stripe secret API key (operator-supplied) ─────────────────────────────────
 # Same shell-with-placeholder pattern as safe_browsing_api_key above: Terraform
 # owns the resource existence + KMS reference, the operator supplies the real
-# live-mode key via put-parameter, and the live payment adapter rejects the
-# TODO placeholder so a deploy without the put-parameter step fails the first
-# checkout loudly, not silently. Path is under /secrets/ because the runtime
+# key through scripts/activate-payments.sh --target <env> --profile <p> (its
+# usage header gives the full invocation), and the live payment adapter rejects
+# the TODO placeholder so a deploy without that step fails the first checkout
+# loudly, not silently. Path is under /secrets/ because the runtime
 # SecretsAdapter resolves "${local.ssm_prefix}/secrets/<key>".
 resource "aws_ssm_parameter" "stripe_secret_key" {
   name   = "${local.ssm_prefix}/secrets/stripe_secret_key"
@@ -370,7 +373,8 @@ resource "aws_ssm_parameter" "stripe_webhook_secret_previous" {
 # ── Cloudflare Turnstile secret key (operator-supplied) ──────────────────────
 # Same shell-with-placeholder pattern. The production boot mandates the live
 # CAPTCHA adapter, whose server-side verification needs this secret; the
-# operator supplies the value from the Cloudflare dashboard via put-parameter.
+# operator supplies the value from the Cloudflare dashboard through
+#   scripts/provision-turnstile-key.sh --target production store
 resource "aws_ssm_parameter" "turnstile_secret_key" {
   name   = "${local.ssm_prefix}/secrets/turnstile_secret_key"
   type   = "SecureString"

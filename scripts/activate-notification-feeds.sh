@@ -88,9 +88,9 @@ source "${REPO_ROOT}/scripts/lib/closing-report.sh"
 # shellcheck source=lib/host-env-remote.sh
 source "${REPO_ROOT}/scripts/lib/host-env-remote.sh"
 # The shared firewall check step 4 runs before it hands off to the deploy. It
-# reads live port state and sets a verdict; the question that follows stays here,
-# because this script reads its answers from the terminal device and its sibling
-# reads them from stdin.
+# reads live port state and sets a verdict, and step 4 refuses any verdict but
+# covered, asking nothing: no answer an operator gives can stand in for the
+# firewall's.
 # shellcheck source=lib/egress-allowlist.sh
 source "${REPO_ROOT}/scripts/lib/egress-allowlist.sh"
 # Step 5's read of each live subscription, and the seam that stubs its aws.

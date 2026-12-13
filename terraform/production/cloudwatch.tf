@@ -805,10 +805,12 @@ resource "aws_cloudwatch_metric_alarm" "jobs_missed_run" {
 }
 
 # ── Payment webhook delivery ──────────────────────────────────────────────────
-# Both webhook rejection paths answer 400 and log webhook.delivery_failed at
-# warn: a rejected signature (reason=signature) and a recoverable processing
-# failure the provider should retry (reason=recoverable). Neither reaches
-# logger.error, so the blanket AppErrorCount alarm does not cover either one.
+# Three webhook failure paths log webhook.delivery_failed at warn: a rejected
+# signature (reason=signature) and a recoverable processing failure the
+# provider should retry (reason=recoverable), both answering 400 and neither
+# reaching logger.error, so the blanket AppErrorCount alarm does not cover
+# them; and an unexpected failure (reason=error), answering 500, which also
+# logs at error.
 # The failure this exists for is a signing secret rotated on one side only,
 # which makes every delivery fail while staying invisible until the provider
 # disables the endpoint days later. An occasional single failure is normal; a
@@ -849,7 +851,7 @@ resource "aws_cloudwatch_metric_alarm" "webhook_delivery_failures" {
   statistic          = "Sum"
   threshold          = 5
   treat_missing_data = "notBreaching"
-  alarm_description  = "More than 5 payment webhook deliveries rejected in 5 minutes; check the reason field (signature = secret mismatch, recoverable = processing)"
+  alarm_description  = "More than 5 payment webhook deliveries failed in 5 minutes; check the reason field (signature = secret mismatch, recoverable = processing, error = unexpected failure)"
   alarm_actions      = [aws_sns_topic.alarms.arn]
   ok_actions         = [aws_sns_topic.alarms.arn]
 }

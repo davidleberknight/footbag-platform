@@ -37,7 +37,7 @@ set -euo pipefail
 : "${ACTOR:=}"
 
 command -v sqlite3 >/dev/null 2>&1 || {
-  echo "ERROR: sqlite3 CLI is not installed on this host (apt-get install -y sqlite3)." >&2
+  echo "ERROR: sqlite3 CLI is not installed on this host; scripts/bootstrap-host.sh installs it at its pin." >&2
   exit 1
 }
 
@@ -80,6 +80,23 @@ else
   actor_sql="NULL"
 fi
 
+# Only an admin member may author a configuration row, and the table is
+# append-only: a row naming no member can never be removed, and the foreign-key
+# check every migrating deploy runs would then fail on it. So a named actor is
+# checked before the first key is looked at, and a typo is refused with nothing
+# written for any key.
+if [[ "$ACTION" == "apply" && -n "$ACTOR" ]]; then
+  if ! actor_out="$(sqlite3 "$DB_FILE" \
+      "SELECT 1 FROM members WHERE id = ${actor_sql} AND is_admin = 1;" 2>&1)"; then
+    echo "ERROR: could not check actor ${ACTOR} in ${DB_FILE}: $(tail -n 1 <<<"$actor_out")" >&2
+    exit 1
+  fi
+  if [[ "$actor_out" != "1" ]]; then
+    echo "ERROR: actor '${ACTOR}' is not an admin member in this database; no row written." >&2
+    exit 1
+  fi
+fi
+
 drift_found=0
 written=0
 
@@ -108,6 +125,7 @@ for key in $KEYS; do
 
   sqlite3 "$DB_FILE" <<SQL
 PRAGMA busy_timeout=15000;
+PRAGMA foreign_keys=ON;
 INSERT INTO system_config
   (id, created_at, config_key, value_json, effective_start_at, reason_text, changed_by_member_id)
 VALUES

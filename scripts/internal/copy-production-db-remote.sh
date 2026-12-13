@@ -33,7 +33,8 @@
 # Refuses, before building:
 #   - a host with no live database;
 #   - less free space than three times the live database's size, which a
-#     snapshot, a build and the previous copy can take at once;
+#     snapshot, a build and the previous copy can take at once, plus a 512 MB
+#     reserve the site keeps for itself;
 #   - an upload from any host but production, or to any bucket but
 #     production's snapshot bucket.
 #

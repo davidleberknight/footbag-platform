@@ -70,6 +70,8 @@ interface Estate {
   detectorIdWest?: string;
   /** The trail's IsLogging and LatestDeliveryError, tab-separated; null is no trail. */
   trailStatus?: string | null;
+  /** Whether GuardDuty's usage read answers with no rows, as a fresh account's does. */
+  guardDutyUsageEmpty?: boolean;
   /**
    * Subcommands whose read does not answer at all (an access denial), as
    * distinct from AWS answering that the thing is absent.
@@ -154,6 +156,7 @@ const HEALTHY: Required<Estate> = {
   detectorStatus: 'ENABLED',
   detectorIdWest: 'f6e5d4c3b2a1f6e5d4c3b2a1f6e5d4c3',
   trailStatus: 'True\tNone',
+  guardDutyUsageEmpty: false,
   readFails: [],
 };
 
@@ -277,7 +280,9 @@ function awsStub(estate: Estate): string {
         e.detectorIdWest,
       )}; else printf '%s\\n' ${JSON.stringify(e.detectorId)}; fi ;;`,
       `  get-detector) printf '%s\\n' ${JSON.stringify(e.detectorStatus)} ;;`,
-      "  get-usage-statistics) printf 'S3_DATA_EVENTS\\t0.42\\tUSD\\nCLOUD_TRAIL\\t0.03\\tUSD\\n' ;;",
+      `  get-usage-statistics) ${
+        e.guardDutyUsageEmpty ? "printf ''" : "printf 'S3_DATA_EVENTS\\t0.42\\tUSD\\nCLOUD_TRAIL\\t0.03\\tUSD\\n'"
+      } ;;`,
       // A real `--output text` pair is tab-separated, and the tab must be a real
       // one, for the reason the Identity Center arm below gives.
       `  get-trail-status) ${
@@ -300,13 +305,19 @@ function awsStub(estate: Estate): string {
 /** Both detectors, as the shared tree's state lists them once applied. */
 const DETECTOR_ADDRESSES = ['aws_guardduty_detector.account[0]', 'aws_guardduty_detector.account_us_west_2[0]'];
 
+/** Both alternate contacts, as the shared tree's state lists them once applied. */
+const CONTACT_ADDRESSES = ['aws_account_alternate_contact.operations[0]', 'aws_account_alternate_contact.security[0]'];
+
 /**
- * The shared tree as the run reads it to explain an absent detector: the
- * enable_guardduty switch in its values file, and the addresses its state
- * lists. Defaults to the switch on and both detectors applied.
+ * The shared tree as the run reads it to explain an absent detector or an
+ * unset contact: the enable_guardduty switch and the
+ * enable_account_alternate_contacts switch in its values file, and the
+ * addresses its state lists. Defaults to the GuardDuty switch on, the contacts
+ * switch absent, and both detectors applied.
  */
 interface SharedTree {
   switchOn?: boolean;
+  contactsOn?: boolean;
   inState?: string[];
   stateReadFails?: boolean;
 }
@@ -315,7 +326,11 @@ function sharedTreeEnv(tree: SharedTree = {}): NodeJS.ProcessEnv {
   // Files of its own per call, so the run's default never overwrites a case's.
   const n = ++sharedTreeCount;
   const tfvars = join(workDir, `shared-${n}.tfvars`);
-  writeFileSync(tfvars, `enable_guardduty = ${tree.switchOn === false ? 'false' : 'true'}\n`);
+  writeFileSync(
+    tfvars,
+    `enable_guardduty = ${tree.switchOn === false ? 'false' : 'true'}\n` +
+      (tree.contactsOn === undefined ? '' : `enable_account_alternate_contacts = ${tree.contactsOn}\n`),
+  );
   const listing = join(workDir, `shared-state-${n}.txt`);
   writeFileSync(listing, (tree.inState ?? DETECTOR_ADDRESSES).map((a) => `${a}\n`).join(''));
   const tf = join(workDir, `terraform-shared-${n}`);
@@ -492,6 +507,17 @@ describe('verify-account-baseline.sh — each control is genuinely checked', () 
     expect(r.stdout).toMatch(/S3_DATA_EVENTS 0\.42 USD/);
   });
 
+  // Defect caught: a usage read with no rows yet, as a fresh account's is,
+  // ends the run part way, so every check after GuardDuty goes unread and the
+  // baseline gate can never pass.
+  it('reads on past a GuardDuty usage answer with no rows, through to the closing report', () => {
+    const r = run({ guardDutyUsageEmpty: true });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toMatch(/PASS {2}root has MFA enabled/);
+    expect(r.stdout).toContain('No findings.');
+    expect(r.stderr).toMatch(/0 error\(s\), 0 warning\(s\)/);
+  });
+
   it('fails a detector that exists but is suspended', () => {
     // A suspended detector reads as present and watches nothing.
     const r = run({ detectorStatus: 'DISABLED' });
@@ -532,6 +558,45 @@ describe('verify-account-baseline.sh — each control is genuinely checked', () 
     expect(r.stderr).toMatch(/GATED.*alternate contact OPERATIONS is unset/);
     expect(r.stderr).toMatch(/GATED.*alternate contact SECURITY is unset/);
     expect(r.stderr).not.toMatch(/GATED.*BILLING/);
+  });
+
+  // Defect caught: a contact the shared tree switched on and applied, then
+  // removed by hand or lost to a failed apply, reads as gated, so the account's
+  // operations and security notices reach only the root mailbox while the
+  // baseline still passes.
+  it('fails an unset contact whose switch is on and whose state holds it', () => {
+    const tree = sharedTreeEnv({ contactsOn: true, inState: [...DETECTOR_ADDRESSES, ...CONTACT_ADDRESSES] });
+    const r = run({ alternateContact: 'None' }, [], tree);
+    expect(r.status, r.stderr).toBe(1);
+    const errors = listed(r.stderr, 'Errors');
+    for (const kind of ['OPERATIONS', 'SECURITY']) {
+      expect(errors, kind).toMatch(new RegExp(`alternate contact ${kind} is unset, though the shared tree's state holds it`));
+    }
+    expect(r.stderr).not.toMatch(/GATED/);
+    // The same switch and state with both contacts set is a clean pass, so a
+    // check that fails whenever the switch is on cannot pass this case.
+    const ok = run({}, [], tree);
+    expect(ok.status, ok.stderr).toBe(0);
+    expect(ok.stdout).toMatch(/PASS {2}alternate contact SECURITY is set/);
+  });
+
+  // Defect caught: contacts switched on but not applied yet read as a failed
+  // account, or as gated, rather than as the pending apply they are.
+  it('reads an unset contact whose switch is on but which the shared tree has not applied as pending', () => {
+    const r = run({ alternateContact: 'None' }, [], sharedTreeEnv({ contactsOn: true }));
+    expect(r.status, r.stderr).toBe(3);
+    expect(listed(r.stderr, 'Errors')).toBe('');
+    const unproved = listed(r.stderr, 'Not proven');
+    for (const kind of ['OPERATIONS', 'SECURITY']) {
+      expect(unproved, kind).toMatch(new RegExp(`NOT APPLIED alternate contact ${kind}: declared in the shared tree and switched on`));
+    }
+    expect(r.stderr).not.toMatch(/GATED/);
+  });
+
+  it('still reads an unset contact as gated while its switch is explicitly off', () => {
+    const r = run({ alternateContact: 'None' }, [], sharedTreeEnv({ contactsOn: false }));
+    expect(r.status, r.stderr).toBe(0);
+    expect(listed(r.stderr, 'Not proven')).toMatch(/GATED alternate contact OPERATIONS is unset/);
   });
 
   it('passes an unset billing contact, because billing notices stay with the root mailbox', () => {

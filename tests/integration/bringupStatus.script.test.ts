@@ -131,6 +131,9 @@ describe('bringup-status.sh — fully provisioned production', () => {
     const result = runScript(['--target', 'production', '--probe-file', writeProbeFile(unread)]);
     expect(result.stdout).toMatch(/8\. Deployed runtime\s+UNKNOWN\s+containers healthy, but container_monitor_heartbeat was not read/);
     expect(result.stdout).not.toMatch(/8\. Deployed runtime\s+DONE/);
+    // The re-run it names carries the credential redirect: without it the
+    // remote probe is skipped and the row reads unknown again.
+    expect(result.stdout).toMatch(/next: < [^\n]+ bash scripts\/bringup-status\.sh --target production --profile <profile> +\(reads the heartbeat\)/);
   });
 
   it('an absent token with the administrators uncounted reads unknown, never DONE, and names no raw parameter write', () => {
@@ -376,6 +379,15 @@ describe('bringup-status.sh — alarm gates, alarm subscriptions and GuardDuty',
     expect(liveAwsProbe('production', 'ENABLED', noProof)).toMatch(/12\. Alarm subscriptions\s+UNKNOWN/);
   });
 
+  it('reads a run holding both a clicked and a pending subscription as pending', () => {
+    // Defect caught: one address still pending, so it receives no alarm mail,
+    // while the row reads done because another address was confirmed by a click.
+    const pendingLine = SUBS_CAPTURED_PENDING.split('\n').find((l) => l.startsWith('WARNING'))!;
+    const mixed = SUBS_CAPTURED_STAGING.split('\n').flatMap((l) => (l === '' ? [pendingLine, l] : [l])).join('\n');
+    const out = liveAwsProbe('production', 'ENABLED', mixed, 3);
+    expect(out).toMatch(/12\. Alarm subscriptions\s+PENDING\s+awaiting confirmation/);
+  });
+
   it('reports a failed subscription read with the script\'s own error, never as a missing profile', () => {
     // Defect caught: a read run with a profile that failed (a topic the
     // pending apply creates does not exist yet) reported as "pass --profile".
@@ -603,6 +615,8 @@ describe('bringup-status.sh — a deactivation that did not finish', () => {
     const result = runScript(['--target', 'production', '--probe-file', probe]);
     expect(result.stdout).not.toMatch(/deactivation that did not finish/);
     expect(result.stdout).toMatch(/arm payments when ready/);
+    // Without --profile, arming cannot read the parameters the run needs.
+    expect(result.stdout).toMatch(/scripts\/arming\.sh --target production --switch payments --state armed --profile <profile> /);
   });
 });
 
@@ -642,7 +656,19 @@ describe('bringup-status.sh — pending steps name their next command', () => {
     expect(result.stdout).not.toMatch(/tfvars and apply/);
     expect(result.stdout).toMatch(/verify-prod-email\.sh/);
     expect(result.stdout).toMatch(/8\. Deployed runtime\s+PENDING/);
-    expect(result.stdout).toMatch(/\.\/deploy_to_aws\.sh/);
+    // The runtime row's deploy names the environment reported on: a bare
+    // deploy defaults to staging, so a production report would ship there.
+    expect(result.stdout).toMatch(/\.\/deploy_to_aws\.sh --target staging +\(ships the local working tree\)/);
+  });
+
+  it('an unprobed runtime row on production names a production deploy, never a bare one', () => {
+    // Defect caught: the operator runs the printed deploy and ships to staging
+    // while the report they are reading is production's.
+    const probe = writeProbeFile(['ENV_FETCHED=yes', 'CONTAINERS=unknown']);
+    const result = runScript(['--target', 'production', '--probe-file', probe]);
+    expect(result.stdout).toMatch(/8\. Deployed runtime\s+UNKNOWN\s+container state not probed/);
+    expect(result.stdout).toMatch(/next: \.\/deploy_to_aws\.sh --target production +\(ships/);
+    expect(result.stdout).not.toMatch(/next: \.\/deploy_to_aws\.sh +\(ships/);
   });
 
   it('staging on the stub adapter reads as N-A for payments, not pending', () => {

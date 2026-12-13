@@ -43,8 +43,9 @@
 #   - A run where the flag does not already read false. The script restores what
 #     it changed and nothing else; a flag someone else set true may be true on
 #     purpose.
-#   - A run with no terminal. Each apply stops for a typed confirmation, and a
-#     run that cannot be confirmed must refuse rather than proceed.
+#   - A run with no terminal, unless --yes is given on staging or in synthetic
+#     mode. Raising and lowering the window each stop for a typed confirmation,
+#     and a run that cannot be confirmed must refuse rather than proceed.
 #
 # WHAT IT NEVER DOES.
 #
@@ -64,8 +65,9 @@
 #   --target <env>   Required, no default: staging or production.
 #   --tfvars <path>  Synthetic mode: rewrite a local file, run the injected apply
 #                    command, and never touch a real environment. The test path.
-#   --yes            Accept the confirmations without a terminal. Refused in a
-#                    real production run; synthetic mode only.
+#   --yes            Accept this script's two confirmations without a terminal.
+#                    Refused in a real production run; accepted on staging and
+#                    in synthetic mode.
 #
 # Exits 0 when the whole cycle passed and the flag is back to false, 1 when any
 # step failed, 2 on invalid invocation.
@@ -199,6 +201,8 @@ fi
 # step installing its own would silently stop restoring the values file.
 
 ORIGINAL_TFVARS=""
+# 0: nothing applied; 1: the raising apply started and did not finish; 2: the
+# window is up.
 WINDOW_APPLIED=0
 CYCLE_COMPLETE=0
 TMPS=()
@@ -220,7 +224,28 @@ cleanup() {
   # closing apply did not run, the environment is still serving the maintenance
   # page and only an apply brings it back. This run will not apply unattended, so
   # it says so instead, as loudly as it can.
-  if (( WINDOW_APPLIED == 1 && CYCLE_COMPLETE == 0 )); then
+  #
+  # A raising apply that failed or was interrupted part way may already have
+  # switched the distribution, so its state is unknown rather than normal. The
+  # fix is the same apply, which is harmless if nothing switched.
+  if (( WINDOW_APPLIED == 1 )); then
+    cr_error "${TARGET} may be serving the maintenance page: the apply that raises the window did not finish"
+    echo "" >&2
+    echo "########################################################################" >&2
+    echo "## ${TARGET^^} MAY BE SERVING THE MAINTENANCE PAGE." >&2
+    echo "##" >&2
+    echo "## The apply that raises the window failed or was interrupted part way," >&2
+    echo "## so the live distribution may already have switched. The values file" >&2
+    echo "## has been restored to $TFVAR_NAME = false, so the fix is one apply" >&2
+    echo "## with no further edit, harmless if nothing switched:" >&2
+    echo "##" >&2
+    echo "##     bash scripts/terraform-apply.sh --target ${TARGET}" >&2
+    echo "##" >&2
+    echo "## Nothing will alarm on this state. The CloudFront 5xx alarm counts" >&2
+    echo "## the window's own 503s and cannot tell them from an outage." >&2
+    echo "########################################################################" >&2
+  fi
+  if (( WINDOW_APPLIED == 2 && CYCLE_COMPLETE == 0 )); then
     cr_error "${TARGET} is still serving the maintenance page: this run put the window up and did not take it down"
     echo "" >&2
     echo "########################################################################" >&2
@@ -307,23 +332,38 @@ write_flag() {
 echo "== planned-maintenance rehearsal: $TARGET =="
 echo "   verifying against: $DOMAIN"
 echo ""
-# Said up front because four identical prompts in one run is how an operator
-# learns to type through them without reading, which is the opposite of what they
-# are for. Two are this script's, two belong to the apply wrapper it calls, and
-# the two that matter are the ones carrying a plan.
-echo "This run will stop for a typed APPLY four times, in this order:"
-echo ""
-echo "  1. here, to raise the window. Everything after it is public downtime."
-echo "  2. the apply wrapper, AFTER showing you a plan. Read that one: the"
-echo "     default cache behaviour's origin should move to the maintenance"
-echo "     bucket and 403/404 error mappings should appear. Anything touching"
-echo "     the database, the host or DNS means the tree carries other pending"
-echo "     work, and you should answer no."
-echo "  3. here, to take the window down."
-echo "  4. the apply wrapper again, AFTER showing you the reverse plan."
-echo ""
-echo "Between 1 and 4 the site is down to the public. There is no timer: the"
-echo "window stays up for as long as you take over the plans."
+# Said up front because identical prompts in one run are how an operator learns
+# to type through them without reading, which is the opposite of what they are
+# for. Two are this script's. On production the apply wrapper it calls adds one
+# after each plan, and those two are the ones that matter. On staging the
+# wrapper shows each plan and applies it without a typed word, by design, so
+# the run stops only twice.
+if [[ "$TARGET" == "production" ]]; then
+  echo "This run will stop for a typed APPLY four times, in this order:"
+  echo ""
+  echo "  1. here, to raise the window. Everything after it is public downtime."
+  echo "  2. the apply wrapper, AFTER showing you a plan. Read that one: the"
+  echo "     default cache behaviour's origin should move to the maintenance"
+  echo "     bucket and 403/404 error mappings should appear. Anything touching"
+  echo "     the database, the host or DNS means the tree carries other pending"
+  echo "     work, and you should answer no."
+  echo "  3. here, to take the window down."
+  echo "  4. the apply wrapper again, AFTER showing you the reverse plan."
+  echo ""
+  echo "Between 1 and 4 the site is down to the public. There is no timer: the"
+  echo "window stays up for as long as you take over the plans."
+else
+  echo "This run will stop for a typed APPLY twice, in this order:"
+  echo ""
+  echo "  1. here, to raise the window. Everything after it is downtime on ${TARGET}."
+  echo "  2. here, to take the window down."
+  echo ""
+  echo "After each, the apply wrapper shows its plan and applies it without"
+  echo "stopping, which is deliberate for ${TARGET}. Anything else pending in the"
+  echo "tree is applied with it, so settle other pending work before typing"
+  echo "the first APPLY. Between 1 and the second apply ${TARGET} serves the"
+  echo "maintenance page. There is no timer."
+fi
 echo ""
 echo "-- precondition: the page object is in place --"
 PAGE_STATUS="$(mpc_status "$CURL_CMD" "$DOMAIN" "$MPC_PAGE_PATH")"
@@ -352,8 +392,12 @@ if ! confirm_from_tty "Type APPLY to raise the maintenance window on ${TARGET}: 
 fi
 
 write_flag true
-run_apply || exit 1
+# Set before the apply: from its first change the live state is no longer known
+# to be normal, so a failure or an interrupt during it is reported, not assumed
+# harmless.
 WINDOW_APPLIED=1
+run_apply || exit 1
+WINDOW_APPLIED=2
 
 # ── Verify the window ────────────────────────────────────────────────────────
 
@@ -368,7 +412,7 @@ mpc_verify "$CURL_CMD" "$DOMAIN" up || [[ $? == 1 ]]
 echo ""
 echo "-- taking the window down --"
 if ! confirm_from_tty "Type APPLY to return ${TARGET} to normal service: " "APPLY"; then
-  cr_die "Refused to take the window down. Production is still serving the page."
+  cr_die "Refused to take the window down. ${TARGET} is still serving the page."
 fi
 
 write_flag false

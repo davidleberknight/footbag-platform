@@ -364,7 +364,8 @@ for marker_bucket in "${MARKER_BUCKETS[@]}"; do
 done
 
 # The alarm that fires when hourly snapshot replication goes silent exists on
-# production only, the one environment whose snapshots replicate. A copy check
+# production only, the one environment with an hourly snapshot generation to
+# replicate. A copy check
 # can pass on an object replicated before the rule stopped, so the alarm's own
 # state is read as well: it must exist and must not be firing. It lives in the
 # backup region, because S3 publishes the latency metric it watches there.

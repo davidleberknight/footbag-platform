@@ -128,14 +128,15 @@
 # every dev-and-tester in this account may do. Staging applies without it:
 # its data is meant to be thrown away, and a word typed on every iteration is one
 # that stops being read. --break-stale-lock asks on every tree, staging included,
-# because what it removes is not staging's disposable data.
+# because what it removes is not staging's disposable data, and so does
+# --replace of the web instance, because it takes a host away.
 #
 #   ... --yes   answers the typed confirmation where one is asked and the flag is
-#               accepted: the shared tree's apply, and a staging lock break. A
-#               production or identity apply refuses it outright, because a
-#               confirmation a flag can supply in advance is not one, and so does
-#               breaking the lock on
-#               production, the shared tree or the roster, because removing a live
+#               accepted: a staging lock break. A production, shared or identity
+#               apply refuses it outright, because a confirmation a flag can
+#               supply in advance is not one, as does replacing the web instance,
+#               and so does breaking the lock on
+#               production, the shared tree or identity, because removing a live
 #               lock lets two runs write state at once. Kept rather than rejected so
 #               that reaching for it in a place it does not carry fails loudly
 #               instead of looking like an option nobody happened to implement.
@@ -665,6 +666,10 @@ if (( DRY_RUN )); then
     if (( SKIP_EMPTY )); then
       echo "     An empty plan stops there with nothing applied and no prompt."
     fi
+  elif [[ "$REPLACE_ADDR" == "$INSTANCE_ADDRESS" ]]; then
+    echo "  2. terraform -chdir=terraform/$TARGET plan into a mode-600 file shredded on"
+    echo "     every exit path, show it, take a typed APPLY, then apply that exact plan:"
+    echo "     replacing the web instance takes a host away, so staging asks too."
   else
     echo "  2. terraform -chdir=terraform/$TARGET plan into a mode-600 file shredded on"
     echo "     every exit path, show it, then apply that exact plan. No typed"
@@ -1547,7 +1552,8 @@ if [[ -n "$DNS_CHANGES" ]]; then
   echo ""
 fi
 
-# Staging is the only tree that applies without the typed word. The confirmation
+# Staging is the only tree that applies without the typed word, but for the web
+# instance's replacement below. The confirmation
 # is not a receipt that a plan was read; it is the thing that stands between a
 # decision and replacing what the public is served, and staging serves nobody and
 # holds data that is meant to be thrown away. Making the operator type it on

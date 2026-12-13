@@ -895,9 +895,9 @@ cr_cleanup onboard_cleanup
 
 # ── The host account ─────────────────────────────────────────────────────────
 #
-# The host step inherits this run's stdin, which carries the sudo password, and
-# hands the one-time password back through a file this run created and will
-# shred.
+# The host step is fed the sudo password, read once above, as the first line
+# of its own pipe, and hands the one-time password back through a file this
+# run created and will shred.
 PASS_FILE="$(umask 077 && mktemp)"
 secret_file_register "$PASS_FILE"
 printf '%s\n' "$SUDO_PASS" | DTACC_SEALED_OUT="$PASS_FILE" bash "$PROVISION_CMD" --target "$TARGET" \

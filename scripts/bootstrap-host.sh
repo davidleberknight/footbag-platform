@@ -128,8 +128,8 @@
 #   - On production, a deploy step while the go-live marker cannot be read.
 #
 # --status reads every step's outcome and prints each as DONE, PENDING (with the
-# command that finishes it), UNKNOWN, N-A or INFO. It changes nothing and exits
-# non-zero while any step is pending or unread, the automatic snapshot among
+# command that finishes it), FAILED, UNKNOWN, N-A or INFO. It changes nothing and
+# exits non-zero while any step is pending, failed or unread, the automatic snapshot among
 # them once it is due; a new instance's first snapshot, which appears on its own
 # a day after the instance is created, reads INFO until then and is not counted.
 # A reboot the host reports needed is listed in its closing report.

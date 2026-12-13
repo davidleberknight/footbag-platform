@@ -55,8 +55,8 @@
 #     it would keep the private key in a database on disk. Checked before any
 #     AWS call.
 #   - Run in use mode without a terminal, or accept --yes outside a drill.
-#   - Mint without a typed APPLY, or, when the routine route connects, without
-#     the second one.
+#   - Mint without a typed APPLY (in a drill, --yes answers it), or, when the
+#     routine route connects, without the second one.
 #   - Use a response that carries no host keys, or whose address differs from
 #     Terraform's lightsail_static_ip.
 #   - Print the private key or the certificate, anywhere.
@@ -73,9 +73,9 @@
 #   --drill            Prove the path and its alarm without an interactive
 #                      session.
 #   --dry-run          State what a real run would do; call nothing.
-#   --yes              Drill only: accept the confirmation where no terminal is
-#                      attached; the yes-or-no questions are then recorded as
-#                      unproved.
+#   --yes              Drill only: answer the mint's APPLY without asking,
+#                      whether or not a terminal is attached; the closing
+#                      report then lists the typed APPLY as not proven.
 #
 # Test seams (CI only; operators never set these), announced on stderr as
 # SYNTHETIC when set: HOST_BREAK_GLASS_AWS_BIN replaces the aws CLI,
@@ -230,6 +230,9 @@ echo "(${HOST_IP}). ${HOST_USER} has passwordless sudo. The mint fires the ${ALA
 echo "alarm, which emails every subscriber."
 if ! confirm_from_tty "Type 'APPLY' to mint the certificate for ${HOST_USER} on ${INSTANCE}: " "APPLY"; then
   cr_die "not confirmed. Nothing was minted."
+fi
+if [[ "$ASSUME_YES" == "yes" ]]; then
+  cr_unproved "an operator's typed APPLY to mint: the drill's --yes answered it"
 fi
 
 ROUTINE_ROUTE="not tried (drill)"

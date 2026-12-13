@@ -310,7 +310,7 @@ if (( fail != 0 )); then
   exit 1
 fi
 if [[ "$STAGE" == "mail-day" ]]; then
-  echo "GATE: MAIL-RECORDS PASS (mail-day) at ${OBSERVED_AT}. Outside mail tests run no sooner than 3600 seconds after the apply."
+  echo "GATE: MAIL-RECORDS PASS (mail-day) at ${OBSERVED_AT}. Outside mail tests run no sooner than 60 seconds after the apply."
 elif [[ "$STAGE" == "rollback" ]]; then
   echo "GATE: MAIL-RECORDS PASS (rollback) at ${OBSERVED_AT}. The legacy mail routing and sender policy are served again."
 else

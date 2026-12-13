@@ -557,7 +557,7 @@ if (( PRODUCTION_COPY )); then
 elif [[ "$PRE_FLIP" -eq 1 ]]; then
   SEARCH_PREFIX="pre-flip/"
 else
-  # All three retention generations, newest wins. The producer keeps the six-minute
+  # All three retention generations, newest wins. The producer keeps the five-minute
   # stream under routine/ for two days only, promoting the first run of each
   # hour and each day into hourly/ and daily/, so searching routine/ alone would
   # find nothing older than two days and nothing at all in the disaster-recovery
@@ -602,7 +602,7 @@ if [[ "$TARGET" == "production" && "$PRE_FLIP" -eq 1 && "$DRILL" -eq 0 ]]; then
       --region us-east-1 --query 'Parameter.Value' --output text </dev/null 2>&1)" \
     || die "could not read ${email_param}, so whether the restored service could resend mail is unknown: ${email_value##*$'\n'}"
   [[ "$email_value" == "dark" ]] \
-    || die "the production email switch reads '${email_value}', not dark: the restored service would send from the pre-flip snapshot's outbox. Disarm it first with scripts/arming.sh --target production --switch email --state dark, then run again."
+    || die "the production email switch reads '${email_value}', not dark: the restored service would send from the pre-flip snapshot's outbox. Disarm it first with scripts/arming.sh --target production --switch email --state dark --profile ${AWS_PROFILE_ARG:-footbag-operator}, then run again."
   echo "    production email switch reads dark"
 fi
 

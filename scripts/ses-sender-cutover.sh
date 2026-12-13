@@ -112,9 +112,10 @@ AWS_BIN="${SENDER_CUTOVER_AWS_BIN:-aws}"
 TF_BIN="${SENDER_CUTOVER_TF_BIN:-terraform}"
 TF_OUTPUT_BIN="$TF_BIN"
 PAUSE_CMD="${SENDER_CUTOVER_PAUSE_CMD:-$REPO_ROOT/scripts/outbound-mail-pause.sh}"
-# -k is load-bearing: a bare wrapper invocation treats schema drift as an
-# invitation to rebuild and offers to replace the deployed database. Moving the
-# sender must never be able to become a database replace.
+# -k states that this deploy ships code only and leaves the database alone: a
+# bare invocation on schema drift refuses for want of a stated intent, and with
+# -k it asks for a typed APPLY to ship the code alone. Moving the sender must
+# never be able to become a database replace.
 DEPLOY_CMD="${SENDER_CUTOVER_DEPLOY_CMD:-$REPO_ROOT/deploy_to_aws.sh}"
 DEPLOY_ARGS=(-k)
 VERIFY_HOST_ENV_CMD="${SENDER_CUTOVER_VERIFY_HOST_ENV_CMD:-$REPO_ROOT/scripts/verify-host-env.sh}"

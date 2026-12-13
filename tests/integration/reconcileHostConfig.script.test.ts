@@ -33,7 +33,7 @@ import { createScratchDir } from '../fixtures/scratchDir';
 import { requireToolInCI } from '../fixtures/toolAvailability';
 
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
-import { insertSystemConfig } from '../fixtures/factories';
+import { insertMember, insertSystemConfig } from '../fixtures/factories';
 
 const REMOTE_HALF = join(process.cwd(), 'scripts/internal/reconcile-host-config-remote.sh');
 const SCHEMA = join(process.cwd(), 'database/schema.sql');
@@ -162,6 +162,46 @@ describe('restoring the host configuration', () => {
     // An apostrophe must survive rather than breaking the insert: this is
     // written in prose, in a hurry, after something went wrong.
     expect(reason).toBe("operator's correction after a rebuild deploy");
+  });
+
+  it('refuses an actor that is not an admin member, and writes nothing for any key', () => {
+    // Defect caught: the insert runs with foreign keys off, so a mistyped
+    // member id lands as a dangling author on the append-only table, which can
+    // never shed it, and every later migrating deploy then fails its
+    // foreign-key check. A member who is not an admin may not author
+    // configuration either. The quoted id proves the actor is quoted rather
+    // than spliced into the check, which would otherwise match every member.
+    // Two drifted keys prove the refusal comes before the first write, not
+    // part way through.
+    const second = 'outbox_batch_limit';
+    withDb((db) => {
+      insertMember(db, { id: 'mem-admin-1', is_admin: 1 });
+      insertMember(db, { id: 'mem-ordinary-2', is_admin: 0 });
+      insertSystemConfig(db, {
+        id: 'cfg_test_second',
+        created_at: new Date().toISOString(),
+        config_key: second,
+        value_json: '99',
+        reason_text: 'a developer-only override',
+      });
+    });
+    overrideTo('2');
+    const total = () => withDb((db) => (db.prepare(
+      'SELECT COUNT(*) AS n FROM system_config',
+    ).get() as { n: number }).n);
+    const before = total();
+    for (const actor of ['mem-typo-does-not-exist', 'mem-ordinary-2', "x' OR '1'='1"]) {
+      const res = run({ ACTION: 'apply', KEYS: `${KEY} ${second}`, REASON: 'r', ACTOR: actor });
+      expect(res.exitCode, actor).not.toBe(0);
+      expect(res.stdout, actor).not.toMatch(/CONFIG_RESTORED=/);
+      expect(total(), actor).toBe(before);
+    }
+    expect(effectiveValue()).toBe('2');
+    // The same guard lets the admin through, so it is not refusing everything.
+    const ok = run({ ACTION: 'apply', KEYS: `${KEY} ${second}`, REASON: 'r', ACTOR: 'mem-admin-1' });
+    expect(ok.exitCode, ok.stderr).toBe(0);
+    expect(ok.stdout).toMatch(/CONFIG_ROWS_WRITTEN=2/);
+    expect(effectiveValue()).toBe('30');
   });
 
   it('writes nothing when every value already matches', () => {

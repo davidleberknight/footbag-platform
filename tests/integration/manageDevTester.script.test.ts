@@ -202,6 +202,10 @@ function awsStub(): string {
       `      echo $(( $(cat "$S/revoke-lag") - 1 )) > "$S/revoke-lag"`,
       `      printf '%s\\n' "arn:aws:sts::${ACCOUNT}:assumed-role/FootbagDevTester/${DEV_TESTER}"; exit 0`,
       '    fi',
+      // "assume-unreachable" fails the attempt the way the CLI does when it
+      // never reaches STS (no network, a DNS failure), with no answer from AWS
+      // about the key at all.
+      `    [ -f "$S/assume-unreachable" ] && { echo 'Could not connect to the endpoint URL: "https://sts.us-east-1.amazonaws.com/"' >&2; exit 255; }`,
       `    [ -f "$S/assumed" ] || { echo "An error occurred (InvalidClientTokenId) when calling the AssumeRole operation: The security token included in the request is invalid." >&2; exit 254; }`,
       `    cat "$S/assumed" ;;`,
       `  get-role) [ -f "$S/role" ] || { echo NoSuchEntity >&2; exit 254; }`,
@@ -1000,6 +1004,20 @@ describe('manage-dev-tester.sh — the proofs the run makes for itself', () => {
     // The verbatim failure is the evidence the go-live gate asks for, so it is
     // reproduced rather than summarised.
     expect(r.stdout).toMatch(/InvalidClientTokenId/);
+  });
+
+  it('fails rather than calling the retired key refused when the attempt never reached AWS', () => {
+    // Defect caught: a network or DNS failure on the real attempt read as AWS
+    // refusing the retired key, so the offboard reports DONE with the one
+    // check meant to catch a surviving credential never having been answered.
+    seedWorkstation(DEV_TESTER, FAKE_KEY_ID);
+    writeFileSync(join(stateDir, 'assume-unreachable'), '', 'utf-8');
+    const r = run(['--offboard', DEV_TESTER, '--yes'], { ...RETIRING, assumed: null }, withChain());
+    expect(r.status).not.toBe(0);
+    expect(r.stdout).not.toContain('a real role session: refused');
+    expect(r.stderr).not.toMatch(/## VERDICT: DONE/);
+    // The tool's own message reaches the operator, so they can see why.
+    expect(r.stderr).toContain('Could not connect to the endpoint URL');
   });
 
   it('asks with the retired key itself, never a cached role session', () => {

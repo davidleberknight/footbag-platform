@@ -141,8 +141,9 @@
 #               row recorded ok reads LAPSED, and pending, when it names no
 #               commit or the code it ran has changed since. The staging pass
 #               is not run again, so on staging a row whose code has changed
-#               since still stands, saying so; one naming no commit, or
-#               uncommitted code since gone, still reads LAPSED. A heavy
+#               since, or that ran beside uncommitted changes since gone,
+#               still stands, saying so; one naming no commit, or a commit
+#               this checkout lacks, still reads LAPSED. A heavy
 #               step refused for the host's health does not hide an earlier
 #               ok row for it.
 #
@@ -439,7 +440,7 @@ PRODUCTION_STEPS=(
   # proved on a disposable member the proof creates and deletes.
   'p08h|once|tty|log|scripts/rehearse-bulk-send.sh --target production --scenario success --count 50 --raw-probe'
   'p08i|once|cred|log|scripts/verify-prod-email.sh --profile footbag-production-runtime --read-profile footbag-operator --suppression-proof'
-  'p10a|read+act|tty|-|scripts/host-diagnostics.sh --target production onboarding --since {SINCE<p04a}||First admin. In a browser on preview.footbag.org, register the person who will be the first admin at /register as an ordinary member, verify their email, and finish the sign-up wizard: the claim page sends anyone mid-wizard back to it. This step then reads that a member registered since the rebuild at p04a is verified and through the wizard. Next, p10b mints a one-time admin claim token and prints it here; paste it at /admin/bootstrap-claim rather than typing it, since five wrong tries lock the claim for an hour.'
+  'p10a|read+act|tty|-|scripts/host-diagnostics.sh --target production onboarding --since {SINCE<p04a}||First admin. In a browser on the CloudFront distribution address, register the person who will be the first admin at /register as an ordinary member, verify their email, and finish the sign-up wizard: the claim page sends anyone mid-wizard back to it. This step then reads that a member registered since the rebuild at p04a is verified and through the wizard. Next, p10b mints a one-time admin claim token and prints it here; paste it at /admin/bootstrap-claim rather than typing it, since five wrong tries lock the claim for an hour.'
   'p10b|once|tty|log|scripts/admin-bootstrap-token.sh --target production --profile footbag-operator provision'
   'p10c|read|tty|stdout=^ABSENT:|scripts/admin-bootstrap-token.sh --target production --profile footbag-operator status --wait-minutes 30'
   'p10d|read|cred|stdout=6\. First admin +DONE|scripts/bringup-status.sh --target production --profile footbag-operator'
@@ -507,7 +508,7 @@ PRODUCTION_STEPS=(
   # Each Stripe test-mode act is read from the platform's own rows and from
   # Stripe with the key Parameter Store holds, over everything since payments
   # were armed at p21e, so a re-run reads the act already made.
-  'p21f|read+act|tty|-|scripts/verify-payment-flows.sh --target production --profile footbag-operator --flow one-time --since {SINCE<p21e}||Stripe test mode, one-time payments. Signed in as a member on preview.footbag.org, pay with the test cards: 4242 4242 4242 4242 for a success, a declined card, the authentication-required card, and a decline then a second card inside one checkout. Buy a membership; start another, leave it at the cancel page and choose another tier; make a donation with a note, and one with a note of the maximum length. This step then reads the payments, the tier grants and the transition ledger, and from Stripe that checkout offered cards only and the donation line item reads exactly Donation.'
+  'p21f|read+act|tty|-|scripts/verify-payment-flows.sh --target production --profile footbag-operator --flow one-time --since {SINCE<p21e}||Stripe test mode, one-time payments. Signed in as a member on the CloudFront distribution address, pay with the test cards: 4242 4242 4242 4242 for a success, a declined card, the authentication-required card, and a decline then a second card inside one checkout. Buy a membership; start another, leave it at the cancel page and choose another tier; make a donation with a note, and one with a note of the maximum length. This step then reads the payments, the tier grants and the transition ledger, and from Stripe that checkout offered cards only and the donation line item reads exactly Donation.'
   'p21g|read+act|tty|-|scripts/verify-payment-flows.sh --target production --profile footbag-operator --flow recurring-signup --since {SINCE<p21e}||Stripe test mode, recurring signup. As a member, start a recurring donation with a note. That member now holds a Stripe customer, so the renewal steps next use a different member. This step then reads that the subscription row is active with the Stripe subscription id and the member'"'"'s customer id, and from Stripe that the note is the comment on the subscription.'
   # One run, not a dry run first: --apply makes every check the dry run makes
   # before it asks for the typed APPLY, so the operator gives the member and

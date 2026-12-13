@@ -9,11 +9,12 @@
 # The account lockdown checklist began as four console steps, and nothing
 # re-asserted them. A console-set control has no Terraform behind it, so nothing
 # detects it being turned off, nothing notices it was never turned on, and the
-# checklist is the only record that it was ever meant to exist. All four are
-# declared in terraform/shared/account-baseline.tf now, so this script reads
-# what that tree asserts rather than what somebody remembered to click; the
-# alternate contacts sit behind a gate there because they are the only ones
-# carrying values. Key usage has the same
+# checklist is the only record that it was ever meant to exist. All four, and
+# the GuardDuty detectors beside them, are declared in
+# terraform/shared/account-baseline.tf, so this script reads what that tree
+# asserts rather than what somebody remembered to click; the alternate contacts
+# sit behind a gate there because they are the only ones carrying values, and
+# GuardDuty behind a gate of its own. Key usage has the same
 # problem from the other direction: reading each key's last-used date meant a
 # console trip, so it happened only if somebody remembered where to look. And
 # nothing schedules that read, deliberately: rotation here is for cause and
@@ -31,10 +32,10 @@
 #
 # WHAT IT DELIBERATELY DOES NOT DO.
 #
-#   - Change anything. Every call here is a read. There is no --fix, because
-#     three of these controls belong in Terraform rather than in a script that
-#     sets them once, and the fourth is a governance decision about who the
-#     association wants notified.
+#   - Change anything. Every call here is a read. There is no fixing mode,
+#     because these controls belong in Terraform rather than in a script that
+#     sets them once, and the alternate contacts are a governance decision
+#     about who the association wants notified.
 #   - Judge whether a key SHOULD be rotated. It reports age and last use; the
 #     rotation rule is evidence-driven and the trigger is a human's call.
 #   - Check anything environment-specific. This is the account, so there is no
@@ -51,8 +52,10 @@
 #   --quiet         only print failures.
 #   --save          instead of the report, record the facts that must not change
 #                   under anybody else's work: footbag-operator's unique id, every
-#                   key and its status, its attached and inline policies, its MFA
-#                   device, whether it has a console sign-in, and its tags; every
+#                   key and its status, its permissions boundary, its attached
+#                   and inline policies, its groups, its MFA device, whether it
+#                   has a console sign-in, its tags, and its SSH keys, signing
+#                   certificates and service-specific credentials; every
 #                   user's keys and their status; and both runtime trust
 #                   documents, canonical JSON. Written to
 #                   ${TMPDIR:-/tmp}/footbag-baseline-<uid>/baseline-<date>.txt,
@@ -588,8 +591,13 @@ elif [[ "$DETECTOR_STATUS" == "ENABLED" ]]; then
     --usage-criteria 'Features=S3_DATA_EVENTS,CLOUD_TRAIL,DNS_LOGS,FLOW_LOGS' \
     --query 'UsageStatistics.SumByFeature[].[Feature,Total.Amount,Total.Unit]' --output text; then
     note "GuardDuty cost, last 30 days, by feature (${where}):"
+    # An if, not a bare && list: a fresh account's usage answer has no rows,
+    # and a false test as the loop's last statement would end the function,
+    # and so this run under errexit, before any later check is read.
     while IFS=$'\t' read -r gd_feature gd_amount gd_unit; do
-      [[ -n "${gd_feature:-}" ]] && note "  ${gd_feature} ${gd_amount} ${gd_unit}"
+      if [[ -n "${gd_feature:-}" ]]; then
+        note "  ${gd_feature} ${gd_amount} ${gd_unit}"
+      fi
     done <<<"$GD_USAGE"
   fi
 else
@@ -627,6 +635,34 @@ fi
 #
 # Unset means every notice of that kind reaches only the root mailbox, and
 # nobody is told if it goes unread.
+#
+# An unset contact is one of the same three things an absent detector is, read
+# the same way: the switch is off in the shared values file, which is the gate
+# and no fault; the switch is on and the shared tree has not been applied since;
+# or it was applied and then removed outside Terraform, which is a finding.
+contact_unset() {
+local kind="$1" address
+address="aws_account_alternate_contact.$(tr '[:upper:]' '[:lower:]' <<<"$kind")[0]"
+if [[ ! -r "$SHARED_TFVARS" ]]; then
+  fail "alternate contact ${kind} is unset, and the shared values file ${SHARED_TFVARS} could not be read to say why"
+  return
+fi
+if ! grep -qE '^[[:space:]]*enable_account_alternate_contacts[[:space:]]*=[[:space:]]*true[[:space:]]*$' "$SHARED_TFVARS"; then
+  gated "alternate contact ${kind} is unset until enable_account_alternate_contacts is on"
+  return
+fi
+local listed rc=0
+listed="$("$TF_BIN" -chdir="$SHARED_TF_DIR" state list 2>&1)" || rc=$?
+if (( rc != 0 )); then
+  fail "alternate contact ${kind} is unset, and the shared tree's state could not be read to say why: $(tail -n 1 <<<"$listed")"
+elif grep -qxF "$address" <<<"$listed"; then
+  fail "alternate contact ${kind} is unset, though the shared tree's state holds it: it was removed outside Terraform"
+  note "bash scripts/terraform-apply-all.sh --target production recreates it"
+else
+  unapplied "alternate contact ${kind}: declared in the shared tree and switched on, not applied yet; bash scripts/terraform-apply-all.sh --target production creates it"
+fi
+}
+
 echo ""
 echo "Notification reachability"
 for kind in OPERATIONS SECURITY; do
@@ -637,7 +673,7 @@ for kind in OPERATIONS SECURITY; do
   elif [[ -n "$CONTACT" && "$CONTACT" != "None" ]]; then
     pass "alternate contact ${kind} is set"
   else
-    gated "alternate contact ${kind} is unset until enable_account_alternate_contacts is on"
+    contact_unset "$kind"
   fi
 done
 # Billing notices stay with the root mailbox by design, so a billing contact is
@@ -939,7 +975,7 @@ if (( FINDINGS == 0 )); then
 fi
 echo "${FINDINGS} finding(s)." >&2
 echo "" >&2
-echo "All four account controls are declared in terraform/shared/account-baseline.tf." >&2
+echo "All five account controls are declared in terraform/shared/account-baseline.tf." >&2
 echo "The public-access block, the password policy and Access Analyzer carry no" >&2
 echo "values and apply as they stand. Apply the shared tree as the" >&2
 echo "directly authenticated identity; the job role cannot read its state," >&2

@@ -129,6 +129,8 @@ interface RunOpts {
   cpFails?: string;
   /** `cloudfront wait invalidation-completed` exits with this status. */
   invalidationWaitStatus?: number;
+  /** Run the publisher from this scratch copy of the repository rather than the real one. */
+  repo?: string;
 }
 
 /** How the aws CLI reports a failed call on stderr. */
@@ -220,7 +222,8 @@ function runPublish(args: string[], opts: RunOpts = {}) {
     ...opts.env,
   };
   if (opts.pathFront) env.PATH = `${opts.pathFront}:${env.PATH}`;
-  const argv = [SCRIPT, '--signing-key', stubKey, '--mirror-root', mirror, ...args];
+  const script = opts.repo ? path.join(opts.repo, SCRIPT) : SCRIPT;
+  const argv = [script, '--signing-key', stubKey, '--mirror-root', mirror, ...args];
   const [command, full] = opts.noTerminal ? ['setsid', ['--wait', 'bash', ...argv]] : ['bash', argv];
   const res = spawnSync(command, full, { cwd: REPO_ROOT, env, encoding: 'utf-8', ...SPAWN_GUARD });
   const read = (f: string) => (fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split('\n').filter(Boolean) : []);
@@ -774,6 +777,71 @@ describe('publish-archive.sh: every problem the run met is in its closing report
     const res = runPublish(['--target', 'staging'], { listing: HEALTHY, pathFront: bin });
     expect(res.status).toBe(1);
     expect(listed(res.stderr, 'Errors')).toMatch(/could not read the tree.*Permission denied/);
+    expect(res.awsCalls.filter((c) => c.startsWith('s3 sync'))).toEqual([]);
+  });
+});
+
+describe('publish-archive.sh: a media file the exclusion list keeps out of the bucket refuses nothing', () => {
+  /**
+   * A scratch copy of the repository whose exclusion list is `patterns`: the
+   * publisher reads its list from beside itself, and the committed list names
+   * no media file.
+   */
+  function repoWithExclusions(patterns: string[]): string {
+    const repo = path.join(root, `repo-${++caseCount}`);
+    fs.mkdirSync(path.join(repo, 'scripts'), { recursive: true });
+    fs.cpSync(path.join(REPO_ROOT, SCRIPT), path.join(repo, SCRIPT));
+    fs.cpSync(path.join(REPO_ROOT, 'scripts', 'lib'), path.join(repo, 'scripts', 'lib'), { recursive: true });
+    fs.writeFileSync(path.join(repo, 'scripts', 'archive-publish-exclusions.txt'), patterns.map((p) => `${p}\n`).join(''));
+    return repo;
+  }
+
+  /** The fixture mirror plus a jpg with no sidecar and an unconverted png. */
+  function mirrorWithUnscannedMedia(): string {
+    const copy = mirrorWithTransient(transientList([]));
+    const www = path.join(copy, 'www.footbag.org');
+    fs.mkdirSync(path.join(www, 'withheld'), { recursive: true });
+    fs.writeFileSync(path.join(www, 'withheld', 'bare.jpg'), 'never re-encoded');
+    fs.writeFileSync(path.join(www, 'withheld', 'leftover.png'), 'never converted');
+    return copy;
+  }
+
+  // Defect caught: an operator who follows the refusal's own advice and lists
+  // the files is refused again, identically, for files the sync would never
+  // upload, so the only way left to publish is to delete capture files by hand.
+  it('publishes when the unscanned jpg and the unconverted png are both on the list, and keeps them out of the sync', () => {
+    const res = runPublish(['--target', 'staging', '--mirror-root', mirrorWithUnscannedMedia()], {
+      listing: HEALTHY,
+      repo: repoWithExclusions(['withheld/bare.jpg', '*.png']),
+    });
+    expect(res.status, res.stderr).toBe(0);
+    const sync = res.awsCalls.filter((c) => c.startsWith('s3 sync'));
+    expect(sync).toHaveLength(1);
+    expect(sync[0]).toContain('--exclude withheld/bare.jpg');
+    expect(sync[0]).toContain('--exclude *.png');
+  });
+
+  // Defect caught: a jpg the list does not name is published as unscanned bytes.
+  it('still refuses a jpg with no sidecar that the list does not name', () => {
+    const res = runPublish(['--target', 'staging', '--mirror-root', mirrorWithUnscannedMedia()], {
+      listing: HEALTHY,
+      repo: repoWithExclusions(['*.png']),
+    });
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain('withheld/bare.jpg');
+    expect(listed(res.stderr, 'Errors')).toContain('1 media files lack their .sanitized sidecar');
+    expect(res.awsCalls.filter((c) => c.startsWith('s3 sync'))).toEqual([]);
+  });
+
+  // Defect caught: an unconverted crawler leftover the list does not name is published.
+  it('still refuses an unconverted png that the list does not name', () => {
+    const res = runPublish(['--target', 'staging', '--mirror-root', mirrorWithUnscannedMedia()], {
+      listing: HEALTHY,
+      repo: repoWithExclusions(['withheld/bare.jpg']),
+    });
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain('withheld/leftover.png');
+    expect(listed(res.stderr, 'Errors')).toContain('unconverted media extensions on disk (crawler leftovers): 1 file(s)');
     expect(res.awsCalls.filter((c) => c.startsWith('s3 sync'))).toEqual([]);
   });
 });

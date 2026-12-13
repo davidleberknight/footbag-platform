@@ -36,6 +36,10 @@
 #   - to proceed without the typed confirmation, or without a terminal to type
 #     it on, unless --yes is given on staging.
 #   - --yes on production, which asks at the terminal every time.
+#   - to count the group's subscription as confirmed when it was confirmed by a
+#     click: that is an error naming it, and the run exits 1. It has to be
+#     recreated by scripts/reconfirm-alarm-subscriptions.sh and its fresh link
+#     pasted here.
 #
 # Usage:
 #   bash scripts/confirm-alarm-subscription.sh --target <staging|production> [--yes]
@@ -57,7 +61,7 @@
 # required on unsubscribe for a pasted or piped link, or, at a terminal, by a
 # click on the operations mailbox's link (including when it already was, and, at
 # a terminal, when nothing was pending), 1 when one could not be confirmed or the read-back
-# disagrees, 2 on a usage error or a refused piped link, and 3 at a terminal
+# disagrees or the group's subscription was confirmed by a click, 2 on a usage error or a refused piped link, and 3 at a terminal
 # when a subscription is still pending at the end because its link was skipped
 # or the fresh emails were declined at the resend's APPLY.
 #
@@ -244,8 +248,9 @@ RECONFIRM_BIN="${CONFIRM_RECONFIRM_BIN:-${REPO_ROOT}/scripts/reconfirm-alarm-sub
 # "<region> <topic> <topic arn> <address>".
 read_pending() {
   local spec t_region t_name topic_arns t_arn subs sub_arn endpoint authenticated
-  local errors_before=${#CR_ERRORS[@]}
-  PENDING=(); CLICKED=()
+  local errors_before=${#CR_ERRORS[@]} c c_addr g
+  local -a clicked_at=() group_addrs=()
+  PENDING=(); CLICKED=(); GROUP_CLICKED=()
   for spec in "${TOPIC_SPECS[@]}"; do
     read -r t_region t_name <<<"$spec"
     if ! topic_arns="$("$AWS_BIN" sns list-topics --region "$t_region" --query 'Topics[].TopicArn' --output text 2>&1)"; then
@@ -261,6 +266,9 @@ read_pending() {
     fi
     while read -r sub_arn endpoint; do
       [[ -n "$sub_arn" ]] || continue
+      # The group is the address on the critical topic, which only the group
+      # subscribes to.
+      [[ "$t_name" == "footbag-${TARGET}-alarms-critical" ]] && group_addrs+=("$endpoint")
       if [[ "$sub_arn" == "PendingConfirmation" ]]; then
         PENDING+=("${t_region} ${t_name} ${t_arn} ${endpoint}")
         continue
@@ -270,18 +278,43 @@ read_pending() {
         cr_error "could not read ${t_name}'s subscription for ${endpoint}: ${authenticated##*$'\n'}"
         continue
       fi
-      [[ "$authenticated" == "true" ]] || CLICKED+=("${t_name} (${t_region}) for ${endpoint}")
+      if [[ "$authenticated" != "true" ]]; then
+        CLICKED+=("${t_name} (${t_region}) for ${endpoint}")
+        clicked_at+=("${endpoint} ${t_name} (${t_region})")
+      fi
     done <<<"$subs"
+  done
+  for c in "${clicked_at[@]}"; do
+    c_addr="${c%% *}"
+    for g in "${group_addrs[@]}"; do
+      [[ "$c_addr" == "$g" ]] && { GROUP_CLICKED+=("${c#* } for ${c_addr}"); break; }
+    done
   done
   (( ${#CR_ERRORS[@]} > errors_before )) && cr_die "the pending subscriptions could not be read; nothing was changed"
   return 0
 }
 read_pending
 
-# A subscription confirmed by clicking its email link receives alarm mail, so it
-# is confirmed; an unsubscribe click would remove it, and the status read then
-# shows it missing.
+# report_group_clicked: a group subscription confirmed by a click can be removed
+# for every member by any one member's unsubscribe click, so it is an error,
+# never a confirmation. It cannot be converted, only recreated and confirmed by
+# a pasted link.
+report_group_clicked() {
+  local g
+  for g in "${GROUP_CLICKED[@]}"; do
+    cr_error "the group's subscription to ${g} was confirmed by clicking its email link, so any one member's unsubscribe click stops alarm mail for everyone; recreate it with bash scripts/reconfirm-alarm-subscriptions.sh --target ${TARGET}, then run this script again and paste that link rather than clicking it"
+  done
+}
+
+# A subscription confirmed by clicking its email link receives alarm mail, so
+# the operations mailbox's is confirmed; an unsubscribe click would remove it,
+# and the status read then shows it missing. The group's is refused above.
 if (( ${#PENDING[@]} == 0 )); then
+  if (( ${#GROUP_CLICKED[@]} )); then
+    report_group_clicked
+    cr_unproved "the group's alarm subscriptions on ${TARGET} are protected from an unsubscribe click"
+    cr_finish
+  fi
   echo "Nothing to confirm: every alarm email subscription on ${TARGET} is confirmed."
   (( ${#CLICKED[@]} )) && printf '  confirmed by clicking the email link: %s\n' "${CLICKED[@]}"
   cr_proved "no alarm email subscription on ${TARGET} is waiting for confirmation"
@@ -423,6 +456,8 @@ while (( ${#WAITING[@]} )); do
     WAITING=("${WAITING[@]}")
   fi
 done
+
+report_group_clicked
 
 STILL_PENDING=()
 for w in "${WAITING[@]}"; do STILL_PENDING+=("$(cut -d' ' -f2 <<<"$w")"); done

@@ -37,6 +37,7 @@ let credFile: string;
 let probeCounter: string;
 let actionLog: string;
 let argvLog: string;
+let guardRefusal: string;
 
 /**
  * One stub for every role the script needs from ssh.
@@ -72,6 +73,9 @@ function writeSshStub(probes: string[]): void {
       '[[ "$stream" == *"REHEARSAL_ACTION=marker-set"* ]] && action=marker-set',
       '[[ "$stream" == *"REHEARSAL_ACTION=marker-reverse"* ]] && action=marker-reverse',
       `echo "$action" >> "${actionLog}"`,
+      // A session that drops after the host already wrote the marker: the
+      // action is recorded as carried, then ssh reports the lost connection.
+      'if [[ "$action" == "marker-set" && -n "${MARKER_SET_EXIT:-}" ]]; then exit "$MARKER_SET_EXIT"; fi',
       'if [[ "$action" != "probe" ]]; then exit 0; fi',
       `n=$(cat "${probeCounter}" 2>/dev/null || echo 0)`,
       `echo $(( n + 1 )) > "${probeCounter}"`,
@@ -89,24 +93,30 @@ function writeSshStub(probes: string[]): void {
 /**
  * A deploy that records what it was invoked with. The destructive attempt's
  * exit status and output are what the cases vary, because the run is judged on
- * the refusal rather than on the invocation.
+ * the refusal rather than on the invocation. Unless a case says otherwise, the
+ * attempt prints what the real cutover guard printed when it refused a marked
+ * host, captured from a run of the guard itself.
  */
+function deployStubSource(): string {
+  return [
+    '#!/usr/bin/env bash',
+    `echo "$*" >> "${argvLog}"`,
+    'for a in "$@"; do',
+    '  if [[ "$a" == "-r" ]]; then',
+    '    if [[ -n "${REBUILD_OUTPUT:-}" ]]; then',
+    '      printf "%s\\n" "$REBUILD_OUTPUT"',
+    '    else',
+    `      cat "${guardRefusal}"`,
+    '    fi',
+    '    exit "${REBUILD_EXIT:-1}"',
+    '  fi',
+    'done',
+    'exit 0',
+  ].join('\n');
+}
+
 function writeDeployStub(): void {
-  fs.writeFileSync(
-    deployStub,
-    [
-      '#!/usr/bin/env bash',
-      `echo "$*" >> "${argvLog}"`,
-      'for a in "$@"; do',
-      '  if [[ "$a" == "-r" ]]; then',
-      '    printf "%s\\n" "${REBUILD_OUTPUT:-ERROR: refusing: the cutover marker is set}"',
-      '    exit "${REBUILD_EXIT:-1}"',
-      '  fi',
-      'done',
-      'exit 0',
-    ].join('\n'),
-    { mode: 0o755 },
-  );
+  fs.writeFileSync(deployStub, deployStubSource(), { mode: 0o755 });
   fs.rmSync(argvLog, { force: true });
 }
 
@@ -193,6 +203,30 @@ beforeAll(() => {
   fs.mkdirSync(path.dirname(credFile), { recursive: true });
   fs.writeFileSync(pinFile, '[203.0.113.10]:22 ssh-ed25519 AAAA\n', { mode: 0o644 });
   fs.writeFileSync(credFile, 'hunter2\n', { mode: 0o600 });
+
+  // The refusal the rehearsal looks for is whatever the real guard prints on a
+  // marked host, so it is taken from a run of the guard rather than written
+  // here: a rewording of the guard then fails this suite instead of leaving
+  // the rehearsal matching a line nothing prints. Sent the way the deploy's
+  // stream sends it, the report library first.
+  const markedEnv = path.join(tmp, 'guard-env');
+  fs.writeFileSync(markedEnv, 'FOOTBAG_ENV=staging\nFOOTBAG_CUTOVER_COMPLETE=1\n');
+  const guard = spawnSync(
+    'bash',
+    ['-c', 'source "$1"; source "$2"', '_', 'scripts/lib/closing-report-remote.sh', 'scripts/internal/deploy-rebuild-cutover-guard.sh'],
+    {
+      cwd: REPO_ROOT,
+      encoding: 'utf-8',
+      env: { ...process.env, ENV_PATH: markedEnv, DB_PATH: path.join(tmp, 'no-such.db') },
+      ...SPAWN_GUARD,
+    },
+  );
+  if (guard.status !== 1) {
+    throw new Error(`the cutover guard did not refuse a marked host: ${guard.status} ${guard.stderr}`);
+  }
+  guardRefusal = path.join(tmp, 'guard-refusal.txt');
+  fs.writeFileSync(guardRefusal, `${guard.stdout}${guard.stderr}`);
+
   writeSshStub([healthyProbe()]);
   writeDeployStub();
 });
@@ -462,6 +496,76 @@ describe('rehearse-curation-cutover.sh leg two: the refused deploy', () => {
     expect(res.stderr).toContain('did not land in both halves');
     expect(readLines(argvLog)).toEqual(['--target staging -k --no-refresh-personas']);
   });
+
+  it('does not take a failed deploy whose file listing names the marker writer for the refusal', () => {
+    // The deploy's rsync lists every script it ships, and two of them carry
+    // "cutover" in their names. A deploy that failed after the sync, with the
+    // guard never run, must not certify the guard.
+    const res = runFull([healthyProbe(), healthyProbe(), MARKED, healthyProbe()], {
+      REBUILD_OUTPUT: [
+        'sending incremental file list',
+        'scripts/cutover-marker.sh',
+        'scripts/take-pre-cutover-snapshot.sh',
+        'ERROR: the remote install exited 1',
+      ].join('\n'),
+    });
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain('does not name the cutover');
+    expect(res.stdout).not.toContain('rehearsal complete');
+  });
+
+  it('reverses the marker when the session that set it drops after the host wrote it', () => {
+    const res = runFull([healthyProbe(), healthyProbe(), MARKED, healthyProbe()], {
+      MARKER_SET_EXIT: '255',
+    });
+    expect(res.status).not.toBe(0);
+    expect(readLines(actionLog)).toEqual(['probe', 'probe', 'marker-set', 'marker-reverse']);
+  });
+});
+
+describe('rehearse-curation-cutover.sh deploys the tree it ships in', () => {
+  it("runs its own tree's deploy, never the one in the directory it was started from", () => {
+    // A copy of the rehearsal in a scratch tree whose root holds a stub deploy,
+    // started from a directory holding a decoy one, with no deploy seam set.
+    const tree = path.join(tmp, 'tree');
+    fs.mkdirSync(path.join(tree, 'scripts'), { recursive: true });
+    fs.copyFileSync(path.join(REPO_ROOT, SCRIPT), path.join(tree, SCRIPT));
+    for (const dir of ['lib', 'internal']) {
+      fs.cpSync(path.join(REPO_ROOT, 'scripts', dir), path.join(tree, 'scripts', dir), { recursive: true });
+    }
+    fs.writeFileSync(path.join(tree, 'deploy_to_aws.sh'), deployStubSource(), { mode: 0o755 });
+    fs.rmSync(argvLog, { force: true });
+
+    const elsewhere = path.join(tmp, 'elsewhere');
+    const decoyLog = path.join(tmp, 'decoy.log');
+    fs.mkdirSync(elsewhere, { recursive: true });
+    fs.writeFileSync(
+      path.join(elsewhere, 'deploy_to_aws.sh'),
+      `#!/usr/bin/env bash\necho "$*" >> "${decoyLog}"\nexit 0\n`,
+      { mode: 0o755 },
+    );
+    fs.rmSync(decoyLog, { force: true });
+
+    writeSshStub([healthyProbe(), healthyProbe(), MARKED, healthyProbe()]);
+    const env: Record<string, string | undefined> = {
+      ...process.env,
+      PATH: `${tmp}:${process.env.PATH ?? ''}`,
+      FOOTBAG_REHEARSAL_SSH: sshStub,
+      FOOTBAG_KNOWN_HOSTS: pinFile,
+      HOME: credHome,
+    };
+    delete env.FOOTBAG_REHEARSAL_DEPLOY_CMD;
+    const res = spawnSync('bash', [path.join(tree, SCRIPT), '--target', 'staging', '--trick', 'clipper'], {
+      cwd: elsewhere,
+      encoding: 'utf-8',
+      env,
+      ...SPAWN_GUARD,
+    });
+
+    expect(readLines(decoyLog), res.stderr).toEqual([]);
+    expect(readLines(argvLog), res.stderr).toEqual(['--target staging -k --no-refresh-personas', '--target staging -r']);
+    expect(res.status).toBe(0);
+  });
 });
 
 describe('the root-side probe body', () => {
@@ -548,5 +652,117 @@ describe('the root-side probe body', () => {
     const res = runRemote({ REHEARSAL_ACTION: 'probe', REHEARSAL_TRICK_SLUG: 'nosuchtrick' });
     expect(res.status).toBe(0);
     expect(res.stdout).toContain('REHEARSAL_TRICK_FOUND=0');
+  });
+
+  /**
+   * A host whose database answers the marker query with `dbValue`, and whose
+   * env file carries the cutover line or not. Returns the env file's path.
+   * A null `dbValue` leaves the config table out, so the marker query fails.
+   */
+  function markerHost(name: string, dbValue: string | null, envMarker: boolean): string {
+    const hostDb = path.join(tmp, `${name}.db`);
+    const db = new BetterSqlite3(hostDb);
+    db.exec(`
+      CREATE TABLE freestyle_tricks (
+        slug TEXT PRIMARY KEY, description TEXT, short_description TEXT,
+        execution_summary TEXT, learning_notes TEXT, prerequisite_notes TEXT,
+        pronunciation TEXT, operational_notation_source TEXT
+      );
+      CREATE TABLE audit_entries (
+        id TEXT PRIMARY KEY, entity_type TEXT NOT NULL, entity_id TEXT NOT NULL
+      );
+      INSERT INTO freestyle_tricks (slug, description) VALUES ('clipper', 'a kick');
+      INSERT INTO audit_entries VALUES ('a1', 'freestyle_trick', 'clipper');
+    `);
+    if (dbValue !== null) {
+      db.exec('CREATE TABLE system_config_current (config_key TEXT NOT NULL, value_json TEXT NOT NULL);');
+      db.prepare("INSERT INTO system_config_current (config_key, value_json) VALUES ('post_cutover', ?)").run(dbValue);
+    }
+    db.close();
+    const hostEnv = path.join(tmp, `${name}.env`);
+    fs.writeFileSync(
+      hostEnv,
+      `FOOTBAG_DB_PATH=${hostDb}\n${envMarker ? 'FOOTBAG_CUTOVER_COMPLETE=1\n' : ''}`,
+    );
+    return hostEnv;
+  }
+
+  function probeMarkers(hostEnv: string): { env: string | undefined; db: string | undefined; stderr: string } {
+    const res = runRemote({ ENV_PATH: hostEnv, REHEARSAL_ACTION: 'probe', REHEARSAL_TRICK_SLUG: 'clipper' });
+    expect(res.status, res.stderr).toBe(0);
+    return {
+      env: /^REHEARSAL_ENV_MARKER=(.*)$/m.exec(res.stdout)?.[1],
+      db: /^REHEARSAL_DB_MARKER=(.*)$/m.exec(res.stdout)?.[1],
+      stderr: res.stderr,
+    };
+  }
+
+  it('reads a database marker it could not query as unknown, never as absent', () => {
+    const failed = probeMarkers(markerHost('db-no-config-table', null, false));
+    expect(failed.db).toBe('unknown');
+    expect(failed.stderr).toContain('no such table');
+    // The same host with the table present answers, so the unknown above is
+    // the failed read and not the fixture.
+    expect(probeMarkers(markerHost('db-with-config-table', '0', false)).db).toBe('absent');
+  });
+
+  it('reads an env file it could not read as unknown, and a missing one as absent', () => {
+    // A directory where the file should be: grep fails on it whoever runs it,
+    // root included, which a permission bit would not guarantee.
+    const unreadable = path.join(tmp, 'env-is-a-directory');
+    fs.mkdirSync(unreadable, { recursive: true });
+    const failed = probeMarkers(unreadable);
+    expect(failed.env).toBe('unknown');
+    expect(failed.stderr).toContain('could not be read');
+    expect(probeMarkers(path.join(tmp, 'env-never-written')).env).toBe('absent');
+  });
+
+  it('refuses before marking a host whose marker could not be read', () => {
+    const before = probeMarkers(markerHost('rerun-unknown', null, false));
+    const res = runFull([
+      healthyProbe({ REHEARSAL_ENV_MARKER: before.env ?? '', REHEARSAL_DB_MARKER: before.db ?? '' }),
+      healthyProbe(),
+      MARKED,
+      healthyProbe(),
+    ]);
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain('marker could not be read');
+    expect(readLines(actionLog)).toEqual(['probe']);
+    expect(readLines(argvLog)).toEqual([]);
+  });
+
+  it('reads the database marker the way the deploy guard does: only 1 is set, quoted or padded', () => {
+    // The reversal appends a superseding '0' row to an append-only table, so a
+    // reversed host reads '0' for ever after and must read as unmarked.
+    expect(probeMarkers(markerHost('db-reversed', '0', false)).db).toBe('absent');
+    expect(probeMarkers(markerHost('db-quoted-reversed', '"0"', false)).db).toBe('absent');
+    expect(probeMarkers(markerHost('db-set', '1', false)).db).toBe('1');
+    expect(probeMarkers(markerHost('db-quoted-set', '"1"', false)).db).toBe('1');
+    expect(probeMarkers(markerHost('db-padded-set', ' 1 ', false)).db).toBe('1');
+  });
+
+  it('lets a rehearsal run again on a host whose marker an earlier run reversed', () => {
+    const before = probeMarkers(markerHost('rerun', '0', false));
+    const res = runFull([
+      healthyProbe({ REHEARSAL_ENV_MARKER: before.env ?? '', REHEARSAL_DB_MARKER: before.db ?? '' }),
+      healthyProbe(),
+      MARKED,
+      healthyProbe(),
+    ]);
+    expect(res.status).toBe(0);
+    expect(readLines(actionLog)).toContain('marker-set');
+  });
+
+  it('still refuses a host whose env line is set over a reversed database marker', () => {
+    const before = probeMarkers(markerHost('env-over-reversed', '0', true));
+    const res = runFull([
+      healthyProbe({ REHEARSAL_ENV_MARKER: before.env ?? '', REHEARSAL_DB_MARKER: before.db ?? '' }),
+      healthyProbe(),
+      MARKED,
+      healthyProbe(),
+    ]);
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain('already carries a cutover marker');
+    expect(readLines(actionLog)).not.toContain('marker-set');
   });
 });

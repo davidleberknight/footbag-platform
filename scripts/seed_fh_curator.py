@@ -9,13 +9,17 @@ script, one place to look. It does, in order:
   2. Links FH to its historical_persons row (FK-based redirect). Tolerant
      of cold-start: emits a notice when
      the matching historical row is not yet loaded.
-  3. Inserts each entry from CURATOR_ITEMS (FH-owned media): demo loops,
-     the FH avatar, event-pinned curator photos. Re-encodes video through
-     ffmpeg + PIL with metadata stripping (DD §6.8). INSERT OR REPLACE on
-     media_items so re-runs rebuild the same DB state.
-  4. Seeds the /curated/freestyle_tricks/ corpus of URL-reference video
-     sidecars into media_items + media_tags + media_sources.
-  5. Loads each gallery JSON sidecar from /curated/galleries/ and
+  3. Inserts each entry from CURATOR_ITEMS, an extension hook that is
+     empty today. Re-encodes video through ffmpeg + PIL with metadata
+     stripping (DD §6.8). INSERT OR REPLACE on media_items so re-runs
+     rebuild the same DB state.
+  4. Seeds the file-paired curated media: the FH avatar from
+     /curated/avatars/, and each binary with its .meta.json sidecar in every
+     other curated subdirectory (demo loops, curator photos), the same way.
+  5. Seeds the URL-reference video sidecars in /curated/freestyle_tricks/,
+     freestyle_tutorials/, individual_shred/ and site_videos/ into
+     media_items + media_tags + media_sources.
+  6. Loads each gallery JSON sidecar from /curated/galleries/ and
      ensures FH-owned named gallery rows (member_galleries +
      member_gallery_tags + member_gallery_exclude_tags) match.
      Galleries on disk are the source of truth: FH-owned rows whose
@@ -1256,16 +1260,18 @@ def seed_freestyle_tricks_sidecars(
     URL_REF_SIDECAR_SUBDIRS into media_items + media_tags + media_sources.
     Returns count of sidecars seeded.
 
-    Two subdirs share this URL-only loader path:
-      - freestyle_tricks/  — trick reference videos (the original home;
-                             tagged with trick slugs).
+    Four subdirs share this URL-only loader path:
+      - freestyle_tricks/  — trick reference videos (tagged with trick
+                             slugs).
       - freestyle_tutorials/ — tutorial videos (methodology, set anatomy,
                                etc.; tagged with source slugs like
                                #passback_tutorials). Same schema; the
                                directory split is a semantic distinction
                                between trick-reference and tutorial media.
+      - individual_shred/  — individual shred videos.
+      - site_videos/       — videos a page features in a fixed spot.
 
-    Both subdirs are added to FILE_PAIRED_SUBDIR_BLOCKLIST so the generic
+    Every one of them is added to FILE_PAIRED_SUBDIR_BLOCKLIST so the generic
     file-paired walker does not silently skip these URL-only sidecars
     (which carry no companion binary).
     """

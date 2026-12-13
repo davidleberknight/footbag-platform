@@ -190,7 +190,7 @@ describe('verify-mail-records: the mail-day stage', () => {
     expect(res.status).toBe(0);
     expect(res.stdout).toContain('GATE: MAIL-RECORDS PASS (mail-day)');
     expect(res.stdout).toContain(`observed: footbag.org MX from ${NS}: 1 smtp.google.com.`);
-    expect(res.stdout).toContain('no sooner than 3600 seconds after the apply');
+    expect(res.stdout).toContain('no sooner than 60 seconds after the apply');
   });
 
   it('fails while the apex still routes mail to the legacy host', () => {

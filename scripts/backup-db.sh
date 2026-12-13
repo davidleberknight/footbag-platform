@@ -87,6 +87,9 @@
 #   AWS_PROFILE       assumed-role source profile   (required by the aws CLI)
 #   AWS_REGION        bucket + metric region
 #   FOOTBAG_ENV       CloudWatch namespace suffix (Footbag/${FOOTBAG_ENV})
+#   FOOTBAG_CUTOVER_COMPLETE  1 once the cutover is complete: a newest stored
+#                     snapshot with no lineage record is then refused, not
+#                     warned about and uploaded over
 
 # No `-e`: operational failures are handled explicitly so a failed run can bump
 # the consecutive-failure counter and raise its metric before exiting non-zero.

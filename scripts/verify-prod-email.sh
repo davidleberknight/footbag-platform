@@ -40,7 +40,8 @@
 # A run started without the redirect names the one it needs.
 #
 #   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/verify-prod-email.sh \
-#       --profile <p> --outbox --inbox <addr>
+#       --profile <p> --read-profile <operator-profile> \
+#       --outbox --inbox <addr>
 #
 # Two principals, each doing one job. --profile is the principal production
 # sends as, the runtime role, and every send goes through it, because a send

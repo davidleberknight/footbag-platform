@@ -35,8 +35,9 @@
 #            exactly the changed paths and run the edge proof. The versions
 #            replaced are written to DIR/state/push-<time>.tsv as each key lands.
 #   rollback --report FILE
-#            For every key in a push report whose current version is still the
-#            one that push wrote: copy the replaced version back, or for a key
+#            Only when every key in a push report still reads as that push
+#            left it (any key changed since refuses the whole rollback, with
+#            nothing restored): copy the replaced version back, or for a key
 #            the push created, delete it (a delete marker, so the pushed version
 #            stays recoverable), or for a key the push deleted, restore the
 #            deleted version. Then invalidate and run the edge proof.
@@ -215,9 +216,11 @@ AWS_ARGS=()
 settle_identity() {
   if [[ -n "$AWS_PROFILE_ARG" ]]; then
     AWS_ARGS+=(--profile "$AWS_PROFILE_ARG")
-  else
-    aws_profile_ensure || cr_die "could not settle the AWS identity this run uses"
+    # A named profile is not a principal: what it reaches is proved below like
+    # any other identity.
+    export AWS_PROFILE="$AWS_PROFILE_ARG"
   fi
+  aws_profile_ensure || cr_die "could not settle the AWS identity this run uses"
 }
 
 TF_DIR="${REPO_ROOT}/terraform/${TARGET_ENV:-none}"

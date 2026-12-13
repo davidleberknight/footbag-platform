@@ -47,7 +47,9 @@
 #      zero-byte .sanitized sidecar, the crawler's marker that the bytes were
 #      re-encoded. Bare media files are unscanned bytes and the publish
 #      refuses, naming them. Any other media extension on disk is an
-#      unconverted crawler leftover and always fatal.
+#      unconverted crawler leftover and fatal. A file
+#      archive-publish-exclusions.txt names is not uploaded, so neither
+#      check counts it.
 #      The sidecars themselves are crawl bookkeeping and are never uploaded.
 #      The capture holds exactly what the archive serves: the crawler's strip
 #      (every crawl, settle and video backfill ends with it) deletes every file
@@ -366,10 +368,21 @@ require_crawl_source
 echo "Archive source: crawl (${SOURCE_PARAM}), so a publish is still the way the archive changes."
 
 # ---- 3. Sanitization gate ----------------------------------------------------
+#
+# Both media checks judge only what the sync would upload, as the
+# unscanned-types and sanitation gates below do: a file the exclusion list
+# keeps out of the bucket is not published, so its missing sidecar or
+# unconverted extension refuses nothing, and listing it is what the refusal
+# tells the operator to do.
 
+excluded_media=0
 UNSANITIZED_LIST="${WORK_DIR}/unsanitized.txt"
 : > "$UNSANITIZED_LIST"
 while IFS= read -r -d '' media; do
+  if path_is_excluded "${media#"${WWW_ROOT}/"}"; then
+    excluded_media=$((excluded_media + 1))
+    continue
+  fi
   [[ -f "${media}.sanitized" ]] || printf '%s\n' "$media" >> "$UNSANITIZED_LIST"
 done < <(find "$WWW_ROOT" -type f \( -iname '*.mp4' -o -iname '*.jpg' -o -iname '*.gif' \) -print0)
 UNSANITIZED_COUNT="$(wc -l < "$UNSANITIZED_LIST")"
@@ -379,8 +392,19 @@ find "$WWW_ROOT" -type f \( -iname '*.jpeg' -o -iname '*.png' -o -iname '*.bmp' 
   -o -iname '*.tiff' -o -iname '*.tif' -o -iname '*.webp' -o -iname '*.mov' \
   -o -iname '*.avi' -o -iname '*.mkv' -o -iname '*.webm' -o -iname '*.wmv' \
   -o -iname '*.divx' -o -iname '*.mpg' -o -iname '*.mpeg' -o -iname '*.flv' \
-  -o -iname '*.m4v' -o -iname '*.ogv' \) > "$LEFTOVER_LIST" 2> "${WORK_DIR}/find.err" \
+  -o -iname '*.m4v' -o -iname '*.ogv' \) > "${LEFTOVER_LIST}.all" 2> "${WORK_DIR}/find.err" \
   || cr_die "could not read the whole mirror tree, so its media cannot be vouched for: $(tail -n 1 "${WORK_DIR}/find.err")"
+: > "$LEFTOVER_LIST"
+while IFS= read -r leftover; do
+  if path_is_excluded "${leftover#"${WWW_ROOT}/"}"; then
+    excluded_media=$((excluded_media + 1))
+  else
+    printf '%s\n' "$leftover" >> "$LEFTOVER_LIST"
+  fi
+done < "${LEFTOVER_LIST}.all"
+if [[ "$excluded_media" -gt 0 ]]; then
+  echo "Exclusion list: ${excluded_media} media file(s) are not published (${EXCLUSION_LIST##*/})."
+fi
 if [[ -s "$LEFTOVER_LIST" ]]; then
   echo "REFUSING: unconverted media extensions on disk (crawler leftovers);" >&2
   echo "a completed crawl holds only .mp4/.jpg/.gif. Re-run the crawler for:" >&2

@@ -109,7 +109,7 @@ output "archive_domain" {
 }
 
 output "platform_url" {
-  description = "Canonical origin the site is served at, which the host holds as PUBLIC_BASE_URL: the www host once the custom-domain flag is on (www, never the bare apex — the apex only 301s to www, so browsers send the www Origin on every mutation and the CSRF origin pin compares against this value; the apex form also fails the www-prefix indexability rule, deindexing the site, and mis-pins nginx's upstream Host), otherwise the distribution's own cloudfront.net name. Declared here rather than derived by an operator because the value changes at the DNS cutover, and the flag that moves it lives beside this output; a host left on the old value builds every absolute link, redirect and mail link against a hostname the site no longer answers on. During the notice window the host holds preview_url instead; verify-host-env.sh knows the exception."
+  description = "Canonical origin the site is served at, which the host holds as PUBLIC_BASE_URL: the www host once the custom-domain flag is on (www, never the bare apex — the apex only 301s to www, so browsers send the www Origin on every mutation and the CSRF origin pin compares against this value; the apex form also fails the www-prefix indexability rule, deindexing the site, and mis-pins nginx's upstream Host), otherwise the distribution's own cloudfront.net name. Declared here rather than derived by an operator because the value changes at the DNS cutover, and the flag that moves it lives beside this output; a host left on the old value builds every absolute link, redirect and mail link against a hostname the site no longer answers on. During the notice window the host holds preview_url instead; public_base_url, which verify-host-env.sh reads, names the value the host must hold."
   value       = local.platform_url
 }
 
@@ -124,7 +124,7 @@ output "public_base_url" {
 }
 
 output "cutover_notice_enabled" {
-  description = "Whether the migration notice is compiled into the edge function right now. Read by verify-host-env.sh to decide which base address is correct: platform_url in steady state, preview_url while the notice is up."
+  description = "Whether the migration notice is compiled into the edge function right now. While it is up, www does not serve the platform, so public_base_url is not www; verify-host-env.sh checks public_base_url, not this output."
   value       = var.enable_cutover_notice
 }
 
@@ -149,7 +149,7 @@ output "jwt_signing_key_arn" {
 }
 
 output "ses_sender_identity" {
-  description = "SES verified sender identity used as the From: header for outbound mail. Read by scripts/test-smoke.sh."
+  description = "SES verified sender identity used as the From: header for outbound mail. Read by scripts/verify-host-env.sh and the other operator scripts that send or check mail."
   value       = var.ses_sender_identity
 }
 
@@ -171,7 +171,7 @@ output "ses_domain_dkim_records" {
 }
 
 output "ses_configuration_set_bulk" {
-  description = "SES configuration set carrying the bulk sending reputation. Read by scripts/test-smoke.sh so the raw-MIME probe names a set that exists in the environment under test."
+  description = "SES configuration set carrying the bulk sending reputation. Read by scripts/rehearse-bulk-send.sh so the rehearsal names a set that exists in the environment under test."
   value       = aws_ses_configuration_set.bulk.name
 }
 
@@ -191,16 +191,16 @@ output "alarms_keyless_topic_arn" {
 }
 
 output "ses_feedback_topic_arn" {
-  description = "ARN of the SNS topic carrying SES bounce and complaint notifications. The app checks an inbound notification's publishing topic against this value, so it is set on the host by scripts/set-host-env.sh."
+  description = "ARN of the SNS topic carrying SES bounce and complaint notifications. The app checks an inbound notification's publishing topic against this value, so every deploy copies it onto the host from app/ses_feedback_topic_arn."
   value       = aws_sns_topic.ses_feedback.arn
 }
 
 output "ses_feedback_queue_url" {
-  description = "URL of the SQS queue carrying SES bounce and complaint notifications. The worker polls it; it is set on the host by scripts/set-host-env.sh, and is empty until the feed queues are enabled."
+  description = "URL of the SQS queue carrying SES bounce and complaint notifications. The worker polls it; every deploy copies it onto the host from app/ses_feedback_queue_url, and it is empty until the feed queues are enabled."
   value       = var.enable_feed_queues ? aws_sqs_queue.ses_feedback_feed[0].url : ""
 }
 
 output "alarm_queue_url" {
-  description = "URL of the SQS queue carrying platform alarm notifications. The worker polls it; it is set on the host by scripts/set-host-env.sh, and is empty until the feed queues are enabled."
+  description = "URL of the SQS queue carrying platform alarm notifications. The worker polls it; every deploy copies it onto the host from app/alarm_queue_url, and it is empty until the feed queues are enabled."
   value       = var.enable_feed_queues ? aws_sqs_queue.alarm_feed[0].url : ""
 }

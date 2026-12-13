@@ -30,7 +30,8 @@
 # `printf '%s' "$val" | compose exec -T web sh -c 'v=$(cat); cmd "$v"'`); into
 # a node script, pass it with node_with or node_masked. Never inline it into the
 # `sh -c` string, and never pass it as `compose exec -e NAME=value`. This
-# matches the SUDO_PASS cat-pipe pattern in scripts/internal/deploy-*-remote.sh.
+# matches the SUDO_PASS cat-pipe pattern of the deploy's remote halves,
+# scripts/internal/deploy-code-remote.sh and deploy-rebuild-remote.sh.
 #
 # Closing report: every problem a subcommand meets (a tool that failed, a check
 # that found something an operator must act on) is printed as one marked line
@@ -991,11 +992,21 @@ JS
 
 cmd_unverified_members() {
   local days="${1:-1}"
+  # A mistyped age would otherwise reach SQLite as no cutoff at all and print
+  # an empty listing that reads as "nobody is stuck".
+  if ! [[ "$days" =~ ^[0-9]{1,5}$ ]] || (( 10#$days < 1 )); then
+    crr_error "unverified-members: the age must be a whole number of days from 1 to 99999 (got '${days}')"
+    return 2
+  fi
+  days="$((10#$days))"
   banner "Members unverified older than ${days} day(s)"
+  # The cutoff is written in the stored ISO form, with its T: the space
+  # datetime() writes sorts before the T, so a member created on the cutoff's
+  # calendar day would read as newer than it.
   node_masked DAYS="$days" <<'JS'
 const db = require('better-sqlite3')('/app/db/footbag.db', { readonly: true });
 const days = parseInt(process.env.DAYS || '1', 10);
-const rows = db.prepare(`SELECT id, slug, login_email, created_at FROM members WHERE email_verified_at IS NULL AND created_at < datetime('now', ?) ORDER BY created_at DESC LIMIT 50`).all('-' + days + ' days');
+const rows = db.prepare(`SELECT id, slug, login_email, created_at FROM members WHERE email_verified_at IS NULL AND created_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ?) ORDER BY created_at DESC LIMIT 50`).all('-' + days + ' days');
 console.log(maskRows(rows));
 JS
 }
@@ -1390,8 +1401,11 @@ Rate-limit state lives in process memory (rateLimitService.ts: const buckets
 no per-key persistence to inspect.
 
 Common keys:
-  legclaim-init:<member_id>           5/hr per member (legacy claim init)
-  legclaim-target:<legacy_member_id>  3/hr per target (per-mailbox cap)
+  hpclaim:<member_id>                 per member (historical-person claim;
+                                      hp_claim_rate_limit_max_per_member, 5)
+  hpclaim-ip:<ip>                     per IP (hp_claim_rate_limit_max_per_ip, 10)
+  hpclaim-target:<person_id>          per claimed record (the per-member max)
+                                      window: hp_claim_rate_limit_window_minutes, 60
   verify-resend:<email_normalized>    3/hr per email (verify resend)
   login:<...>                         login attempt limit (see env-config tests)
 
@@ -2269,7 +2283,7 @@ cmd_force_tick() {
   if [[ "${1:-}" != "-y" ]]; then
     echo "force-tick will trigger an immediate outbox drain inside the web container."
     echo "This performs real SES send attempts on pending rows and flips their status."
-    echo "Re-run with -y to confirm:   $0 force-tick -y"
+    echo "Re-run with -y to confirm:   bash scripts/host-diagnostics.sh --target staging force-tick -y"
     exit 1
   fi
   banner "force-tick: operationsPlatformService.runEmailWorker()"
@@ -2299,7 +2313,7 @@ host diagnostics: subcommands (bash scripts/host-diagnostics.sh --target <env> <
                              footbag-backup.service, footbag-backup.timer,
                              footbag-restore-test.service,
                              footbag-burst-monitor.service or certbot-renew.service
-    git-sha                  release dir git SHA
+    git-sha                  the deploy record: commit and uncommitted paths
 
   DB inspection
     db-counts                counts by key table
@@ -2434,7 +2448,7 @@ host diagnostics: subcommands (bash scripts/host-diagnostics.sh --target <env> <
 
   Rollback visibility
     deploy-history [n]       last n service restarts
-    previous-release         release + live dirs, sibling backups
+    previous-release         live install, deploy record, upload dirs
 
   State-change (confirm-required)
     force-tick -y            force immediate outbox drain (staging only)

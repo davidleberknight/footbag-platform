@@ -27,6 +27,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
+import { spawnAtTerminal } from '../fixtures/ptySession';
 import { awsIdentityStubEnv } from '../fixtures/awsIdentityStub';
 import { requireToolInCI } from '../fixtures/toolAvailability';
 
@@ -200,6 +201,8 @@ interface RunOptions {
   withKey?: boolean;
   /** Detach from the controlling terminal, so the run genuinely has none. */
   noTerminal?: boolean;
+  /** Run at a pseudo-terminal and type this at the confirmation, as an operator would on production. */
+  typed?: string;
   env?: Record<string, string>;
 }
 
@@ -235,12 +238,21 @@ function runScript(args: string[], opts: RunOptions = {}): RunResult {
     ? ['setsid', ['--wait', 'bash', SCRIPT, ...args]]
     : ['bash', [SCRIPT, ...args]];
 
-  const result = spawnSync(command as string, argv as string[], {
-    cwd: process.cwd(),
-    env,
-    encoding: 'utf-8',
-    ...SPAWN_GUARD,
-  });
+  // At a terminal the script's two streams arrive as one, so both fields carry it.
+  const result = opts.typed !== undefined
+    ? (() => {
+      const r = spawnAtTerminal(['bash', SCRIPT, ...args].map((a) => JSON.stringify(a)).join(' '),
+        { typed: `${opts.typed}\n`, env, cwd: process.cwd() });
+      // A terminal ends each line with a carriage return as well.
+      const shown = r.stdout.replace(/\r\n/g, '\n');
+      return { status: r.status, stdout: shown, stderr: `${shown}${r.stderr}` };
+    })()
+    : spawnSync(command as string, argv as string[], {
+      cwd: process.cwd(),
+      env,
+      encoding: 'utf-8',
+      ...SPAWN_GUARD,
+    });
 
   const log = existsSync(logPath) ? readFileSync(logPath, 'utf-8') : '';
   return {
@@ -456,7 +468,7 @@ describe('create-stripe-endpoint.sh --verify --expect-disabled --disable', () =>
   // Defect caught: the operator still sent to the Dashboard to switch the test
   // endpoint off, or a write trusted without reading the account again.
   it('disables the one enabled test endpoint here, then proves it from a fresh listing', () => {
-    const result = runScript([...ARGS, '--yes'], {
+    const result = runScript(ARGS, { typed: 'APPLY',
       withKey: false, env: TEST_KEY,
       list: [endpoint({ id: 'we_here', status: 'enabled' })],
       listAfterDisable: [endpoint({ id: 'we_here', status: 'disabled' })],
@@ -472,7 +484,7 @@ describe('create-stripe-endpoint.sh --verify --expect-disabled --disable', () =>
   // Defect caught: a re-run of a finished close writing again, or failing on
   // the state it was asked to reach.
   it('changes nothing and passes when the endpoint is already disabled', () => {
-    const result = runScript([...ARGS, '--yes'], {
+    const result = runScript(ARGS, { typed: 'APPLY',
       withKey: false, env: TEST_KEY, list: [endpoint({ id: 'we_here', status: 'disabled' })],
     });
     expect(result.exitCode, result.stderr).toBe(0);
@@ -482,7 +494,7 @@ describe('create-stripe-endpoint.sh --verify --expect-disabled --disable', () =>
 
   // Defect caught: a disable that Stripe did not hold reported as done.
   it('fails when the account still lists the endpoint enabled after the write', () => {
-    const result = runScript([...ARGS, '--yes'], {
+    const result = runScript(ARGS, { typed: 'APPLY',
       withKey: false, env: TEST_KEY,
       list: [endpoint({ id: 'we_here', status: 'enabled' })],
       listAfterDisable: [endpoint({ id: 'we_here', status: 'enabled' })],
@@ -493,7 +505,7 @@ describe('create-stripe-endpoint.sh --verify --expect-disabled --disable', () =>
 
   // Defect caught: one of two endpoints at the address picked by guess.
   it('writes nothing when more than one endpoint is at this address', () => {
-    const result = runScript([...ARGS, '--yes'], {
+    const result = runScript(ARGS, { typed: 'APPLY',
       withKey: false, env: TEST_KEY,
       list: [endpoint({ id: 'we_a', status: 'enabled' }), endpoint({ id: 'we_b', status: 'disabled' })],
     });
@@ -513,8 +525,8 @@ describe('create-stripe-endpoint.sh --verify --expect-disabled --disable', () =>
   // Defect caught: the live endpoint, which carries real money, switched off
   // from here, or a disable with no proof behind it.
   it('refuses --disable in live mode, or without --verify --expect-disabled', () => {
-    expect(runScript(['--target', 'production', '--mode', 'live', '--verify', '--expect-disabled', '--disable', '--yes']).exitCode).toBe(2);
-    expect(runScript(['--target', 'production', '--mode', 'test', '--verify', '--disable', '--yes'], { withKey: false, env: TEST_KEY }).exitCode).toBe(2);
+    expect(runScript(['--target', 'production', '--mode', 'live', '--verify', '--expect-disabled', '--disable'], { typed: 'APPLY' }).exitCode).toBe(2);
+    expect(runScript(['--target', 'production', '--mode', 'test', '--verify', '--disable'], { typed: 'APPLY', withKey: false, env: TEST_KEY }).exitCode).toBe(2);
   });
 });
 
@@ -534,8 +546,8 @@ describe('create-stripe-endpoint.sh --repair', () => {
 
   it('corrects the event list and proves it by re-reading the endpoint', () => {
     const result = runScript(
-      ['--target', 'production', '--mode', 'live', '--verify', '--repair', '--yes'],
-      { list: drifted(), single: endpoint() },
+      ['--target', 'production', '--mode', 'live', '--verify', '--repair'],
+      { typed: 'APPLY', list: drifted(), single: endpoint() },
     );
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toMatch(/Repaired/);
@@ -548,8 +560,8 @@ describe('create-stripe-endpoint.sh --repair', () => {
 
   it('fails when the endpoint still disagrees after the write', () => {
     const result = runScript(
-      ['--target', 'production', '--mode', 'live', '--verify', '--repair', '--yes'],
-      { list: drifted(), single: endpoint({ events: ['payment_intent.succeeded'] }) },
+      ['--target', 'production', '--mode', 'live', '--verify', '--repair'],
+      { typed: 'APPLY', list: drifted(), single: endpoint({ events: ['payment_intent.succeeded'] }) },
     );
     expect(result.exitCode).toBe(1);
     expect(result.stderr).toMatch(/still disagrees/);
@@ -557,8 +569,8 @@ describe('create-stripe-endpoint.sh --repair', () => {
 
   it('refuses to repair around an API version it does not change', () => {
     const result = runScript(
-      ['--target', 'production', '--mode', 'live', '--verify', '--repair', '--yes'],
-      { list: [endpoint({ apiVersion: '2025-01-01.basil', events: [] })] },
+      ['--target', 'production', '--mode', 'live', '--verify', '--repair'],
+      { typed: 'APPLY', list: [endpoint({ apiVersion: '2025-01-01.basil', events: [] })] },
     );
     expect(result.exitCode).toBe(1);
     expect(result.stderr).toMatch(/REFUSING to repair/);
@@ -589,8 +601,8 @@ describe('create-stripe-endpoint.sh --repair', () => {
   // re-enables it without the events the dispatcher needs.
   it('re-enables a disabled endpoint and sets its events in one write, then proves both by re-reading', () => {
     const result = runScript(
-      ['--target', 'production', '--mode', 'live', '--verify', '--repair', '--yes'],
-      { list: disabledLive(), single: endpoint() },
+      ['--target', 'production', '--mode', 'live', '--verify', '--repair'],
+      { typed: 'APPLY', list: disabledLive(), single: endpoint() },
     );
     expect(result.exitCode, result.stderr).toBe(0);
     expect(result.stdout).toMatch(/Repaired/);
@@ -604,8 +616,8 @@ describe('create-stripe-endpoint.sh --repair', () => {
   // repair while the endpoint still receives nothing.
   it('fails when the endpoint still reads as disabled after the write', () => {
     const result = runScript(
-      ['--target', 'production', '--mode', 'live', '--verify', '--repair', '--yes'],
-      { list: disabledLive(), single: endpoint({ status: 'disabled' }) },
+      ['--target', 'production', '--mode', 'live', '--verify', '--repair'],
+      { typed: 'APPLY', list: disabledLive(), single: endpoint({ status: 'disabled' }) },
     );
     expect(result.exitCode).toBe(1);
     expect(result.stderr).toMatch(/not enabled/);
@@ -615,8 +627,8 @@ describe('create-stripe-endpoint.sh --repair', () => {
   // here, switched on by guesswork.
   it('re-enables nothing that is not exactly one disabled endpoint at this environment\'s URL', () => {
     const elsewhere = runScript(
-      ['--target', 'production', '--mode', 'live', '--verify', '--repair', '--yes'],
-      { list: [endpoint({ status: 'disabled', url: 'https://stale.example.net/payments/webhook' })] },
+      ['--target', 'production', '--mode', 'live', '--verify', '--repair'],
+      { typed: 'APPLY', list: [endpoint({ status: 'disabled', url: 'https://stale.example.net/payments/webhook' })] },
     );
     expect(elsewhere.exitCode).toBe(1);
     expect(elsewhere.stderr).toMatch(/no enabled webhook endpoint/);
@@ -624,8 +636,8 @@ describe('create-stripe-endpoint.sh --repair', () => {
     expect(elsewhere.curlCalls.filter((c) => c.includes('-d '))).toHaveLength(0);
 
     const two = runScript(
-      ['--target', 'production', '--mode', 'live', '--verify', '--repair', '--yes'],
-      { list: [endpoint({ id: 'we_a', status: 'disabled' }), endpoint({ id: 'we_b', status: 'disabled' })] },
+      ['--target', 'production', '--mode', 'live', '--verify', '--repair'],
+      { typed: 'APPLY', list: [endpoint({ id: 'we_a', status: 'disabled' }), endpoint({ id: 'we_b', status: 'disabled' })] },
     );
     expect(two.exitCode).toBe(1);
     expect(two.curlCalls.filter((c) => c.includes('-d '))).toHaveLength(0);
@@ -635,8 +647,8 @@ describe('create-stripe-endpoint.sh --repair', () => {
   // reason to touch.
   it('sends no disabled field when repairing an endpoint that is already enabled', () => {
     const result = runScript(
-      ['--target', 'production', '--mode', 'live', '--verify', '--repair', '--yes'],
-      { list: drifted(), single: endpoint() },
+      ['--target', 'production', '--mode', 'live', '--verify', '--repair'],
+      { typed: 'APPLY', list: drifted(), single: endpoint() },
     );
     expect(result.exitCode).toBe(0);
     expect(result.curlCalls[1]).not.toContain('disabled=');
@@ -644,8 +656,8 @@ describe('create-stripe-endpoint.sh --repair', () => {
 
   it('refuses to repair around a URL it does not change', () => {
     const result = runScript(
-      ['--target', 'production', '--mode', 'live', '--verify', '--repair', '--yes'],
-      { list: [endpoint({ url: 'https://stale.example.net/payments/webhook', events: [] })] },
+      ['--target', 'production', '--mode', 'live', '--verify', '--repair'],
+      { typed: 'APPLY', list: [endpoint({ url: 'https://stale.example.net/payments/webhook', events: [] })] },
     );
     expect(result.exitCode).toBe(1);
     expect(result.stderr).toMatch(/REFUSING to repair/);
@@ -675,7 +687,7 @@ describe('create-stripe-endpoint.sh — the closing report', () => {
   // Defect caught: the disagreements a confirmed repair fixed are still listed
   // as errors, so a successful repair exits 1 and the sitting reads it as failed.
   it('ends a proved --repair with DONE and no error', () => {
-    const result = runScript([...verify, '--repair', '--yes'], {
+    const result = runScript([...verify, '--repair'], { typed: 'APPLY',
       list: [endpoint({ events: REQUIRED_EVENTS.filter((e) => !ADDED_AFTER_LIVE_ENDPOINT.includes(e)) })],
       single: endpoint(),
     });

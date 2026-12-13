@@ -10,7 +10,7 @@
 # is served. In run order: archive-base (pass 1), custom-domain, ses-domain,
 # window and rehearsal (pass 2, after the zone move), with nip-io-removal once
 # the origin hop is encrypted, and retained-names, which applies nothing, any
-# time before record-switch (the freeze), launch, notice-raise
+# time before launch, then record-switch (the freeze), launch, notice-raise
 # (the rollback), my-removal (after launch, once the Workspace's primary
 # domain has moved), and retained-removal (after launch, by the end date IFPA
 # agreed for the legacy webmaster's kept names).
@@ -60,7 +60,9 @@
 # zone-move section and is delegated now, and that the plan creates exactly the
 # certificates, their validation, the preview and archive names and the two
 # certificate-expiry alarms, destroys nothing, and moves the distribution and
-# the host's base address. After the apply it asks CloudFront whether another
+# the host's base address. Any other in-place update the new names bring (the
+# archive's distribution, parameters and gate pages among them) is listed
+# before the APPLY, not refused. After the apply it asks CloudFront whether another
 # distribution claims or overlaps any of the platform's names. --undo takes it
 # all down again, the archive address back to the distribution's own.
 #
@@ -258,7 +260,8 @@
 #     converged 90000 seconds, with no convergence time in the cutover log,
 #     or with footbag.org not delegated to the Route 53 zone now.
 #   - Every stage but the launch while the launch's first run has published
-#     www, and every stage but the window's return during the rehearsal.
+#     www, and every stage but the window's return during the rehearsal;
+#     archive-base, ses-domain and nip-io-removal check neither.
 #   - A launch whose values file names no mirrored legacy name, since it would
 #     have nothing to check the plan's removals against.
 #   - A values file that is missing, or a symlink pointing at nothing: the
@@ -284,6 +287,9 @@
 #     anything but legacy mirror records.
 #   - A write without a terminal to confirm on, unless --yes is given; the
 #     production apply then still asks for its own typed APPLY.
+#   - --yes on my-removal, nip-io-removal, retained-names and
+#     retained-removal, which ask at the terminal every time (a dry run
+#     excepted).
 #
 # Usage:
 #   scripts/production-cutover.sh --target staging --stage archive-base --dry-run
@@ -318,6 +324,8 @@
 #   --dry-run                     Show what the stage would change, and stop.
 #   --yes                         Take the values-file confirmation as given.
 #                                 The production apply still asks its own.
+#                                 Refused on my-removal, nip-io-removal,
+#                                 retained-names and retained-removal.
 #
 # Test seams, each announced on stderr, because a stubbed run proves nothing:
 #   PRODUCTION_CUTOVER_TERRAFORM_BIN   terraform
@@ -454,7 +462,9 @@ TFVARS_PATH="$(resolve_tfvars_target "$TFVARS_LINK" "$REPO_ROOT")" \
 # carries vault-governed values. Neither is printed or diffed in full: the only
 # lines of it shown are this stage's own three settings, and the rewritten file
 # is held in this shell's memory and written back with the printf builtin, so
-# its content never sits in another process's argv or in a temp file.
+# its content never sits in another process's argv; the only temp file it
+# passes through is the atomic rewrite's copy beside the real file, which
+# takes the file's mode and is removed by a trap.
 
 # Every terraform call below reaches the state backend, so the identity is
 # settled and proved once, here. A run with terraform stubbed reaches nothing.

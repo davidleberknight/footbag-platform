@@ -370,9 +370,9 @@ check_unset() {
 #
 # Probes compose files in the LOCAL working tree (docker/docker-compose.yml +
 # docker/docker-compose.prod.yml) because those are what ./deploy_to_aws.sh
-# will package and ship. If either compose file is missing, that source is
-# skipped silently; operators running this script outside the project root
-# would still get the env-file-side checks.
+# will package and ship. The paths are anchored to this script's own checkout,
+# so the working directory does not matter; a compose file missing from the
+# checkout is skipped silently.
 get_effective_source() {
   local key="$1"
   if [[ -n "${HOST_ENV[$key]:-}" ]]; then
@@ -838,7 +838,8 @@ for KEY in "${STAGING_ALLOWED_VARS[@]}"; do
 done
 
 # -----------------------------------------------------------------------------
-# Advisory checks (informational; do not fail the run).
+# Advisory checks (informational; a mismatch here does not fail the run, but a
+# missing committed sizing file below does, since nothing can then be compared).
 # -----------------------------------------------------------------------------
 echo ""
 echo "Advisory:"
@@ -923,7 +924,8 @@ if (( FAILS > 0 )); then
   # was recorded.
   cr_error "$FAILS critical invariant(s) failed on $SSH_ALIAS. Fix each at its owner before deploying:"
   echo "  an arming switch (payments, email, URL screening, reachability)" >&2
-  echo "      -> scripts/arming.sh --target <environment> --switch <name> --state armed|dark" >&2
+  echo "      -> scripts/arming.sh --target <environment> --switch <name> \\" >&2
+  echo "           --state armed|dark --profile <profile>" >&2
   echo "         That script owns the values file, the apply and the deploy, in order." >&2
   echo "         Doing them by hand is how a switch and its selector end up disagreeing." >&2
   echo "  a derived selector (safe-browsing, reachability, SES, payment)" >&2
@@ -935,7 +937,8 @@ if (( FAILS > 0 )); then
   echo "  and backup buckets, topics, queues, sender, public base URL)" >&2
   echo "      -> owned by Terraform and written by the deploy: apply if it changed, then redeploy" >&2
   echo "  the environment record (FOOTBAG_ENV)" >&2
-  echo "      -> scripts/set-host-env.sh --target <env>, once, at bring-up" >&2
+  echo "      -> < <operator credential file> \\" >&2
+  echo "           bash scripts/set-host-env.sh --target <env>, once, at bring-up" >&2
   echo "  Every value's owner is declared in scripts/lib/host-values.sh." >&2
   cr_finish
 fi

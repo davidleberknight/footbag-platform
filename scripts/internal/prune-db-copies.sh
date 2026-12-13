@@ -31,7 +31,8 @@
 #
 # Every copy it looks at is printed as deleted or kept. It returns non-zero when
 # it could not do its job (no such directory, a copy it could not delete); the
-# caller decides what that costs, and both callers treat it as a warning,
+# caller decides what that costs, and every caller (the deploy, the restore and
+# the host-disk reclaim, which sets no copy aside itself) treats it as a warning,
 # because a copy left in place is disk, not data loss.
 #
 # Each copy kept for a reason, and each failure, is a warning the operator's

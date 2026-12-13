@@ -6,7 +6,7 @@
 #
 # Why this exists as a script rather than a documented set of commands: the
 # picker is the one un-scripted step in an otherwise scripted activation, and it
-# is the step most able to fail silently. It asks a human to select eighteen
+# is the step most able to fail silently. It asks a human to select nineteen
 # events from a list whose near-misses sit directly beside the ones wanted (a
 # dispute *updated* event, an invoice *paid* event, a payment-intent *canceled*
 # event). A subscription narrower than the dispatcher expects means money moves
@@ -50,6 +50,11 @@
 #   scripts/create-stripe-endpoint.sh --target production --mode test --verify \
 #     --expect-disabled --disable
 #
+# --expect-disabled, alongside --verify and never with --repair, turns the
+# verify into the read a disarm waits on: it passes only where Stripe lists
+# exactly one endpoint at this environment's address, disabled, and none there
+# enabled.
+#
 # --disable, alongside --verify --expect-disabled and only in test mode, is the
 # step that closes the test-mode stage: where exactly one endpoint at this
 # environment's address is enabled and none there is disabled, it disables that
@@ -61,7 +66,8 @@
 # --verify changes nothing and exits non-zero on any disagreement, so it can be
 # used as a gate. --repair is only meaningful alongside it.
 #
-# --yes accepts the confirmation without being asked. The refusal a run with no
+# --yes accepts the confirmation without being asked, on staging only: production
+# refuses it and asks at the terminal every time. The refusal a run with no
 # terminal prints does not name it, because most scripts sharing the
 # confirmation helper take no such flag and naming one there sends a reader to a
 # parser that rejects it; a caller that does take one says so in its own usage,
@@ -121,6 +127,10 @@ done
 
 [[ "$TARGET" == "production" || "$TARGET" == "staging" ]] || {
   cr_error "--target must be production or staging."; exit 2; }
+if [[ "$ASSUME_YES" == "yes" && "$TARGET" == "production" ]]; then
+  cr_error "--yes does not carry a production change; it asks at the terminal every time."
+  exit 2
+fi
 [[ "$MODE" == "live" || "$MODE" == "test" ]] || {
   cr_error "--mode must be live or test."; exit 2; }
 # Staging never holds a live key, so nothing here reads or registers one for it.

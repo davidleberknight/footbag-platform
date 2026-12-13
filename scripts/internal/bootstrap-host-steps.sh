@@ -299,7 +299,9 @@ bh_probe_terraform() {
 # The identities a rebuilt host takes over, which keys each holds, whether the
 # agent's metrics arrive where the alarms read them, the automatic snapshot,
 # the feeds flag the values file declares, and on production the go-live
-# marker. Each reads unknown rather than failing when it cannot be read.
+# marker. Each reads unknown rather than failing when it cannot be read, except
+# the snapshot and the agent metrics, which read fail when their verifier cannot
+# run or read.
 bh_probe_aws() {
   local target="$1" ids rc
   ids="$("$BH_AWS_BIN" iam list-access-keys --user-name "footbag-${target}-source-profile" \
@@ -547,7 +549,7 @@ bh_schema_differs_only_in_comments() {
 }
 
 # bh_verdict <step>
-# Sets BH_TITLE, BH_STATE (DONE, PENDING, UNKNOWN, N-A or INFO), BH_DETAIL and
+# Sets BH_TITLE, BH_STATE (DONE, PENDING, FAILED, UNKNOWN, N-A or INFO), BH_DETAIL and
 # BH_NEXT, the command that finishes the step, from P alone.
 bh_verdict() {
   local step="$1" t="$BH_TARGET" cred="${BH_CRED:-<operator credential file>}"
@@ -852,7 +854,7 @@ bh_verdict() {
         if [[ -z "$want_schema" || "$have_schema" == "unread" ]]; then
           BH_STATE=UNKNOWN
           BH_DETAIL="containers healthy, but which database/schema.sql the deployed database was built from could not be compared"
-          BH_NEXT="< ${cred} $self --status   (re-read; the closing report names the read that failed)"
+          BH_NEXT="$self --status   (re-read; the closing report names the read that failed)"
         elif [[ "$have_schema" != "$want_schema" ]] && ! bh_schema_differs_only_in_comments "$have_schema"; then
           BH_STATE=PENDING
           BH_DETAIL="containers healthy, but the deployed database was built from a different database/schema.sql; the rebuild replaces every account on it, a first administrator included"

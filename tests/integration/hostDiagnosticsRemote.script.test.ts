@@ -871,6 +871,15 @@ describe('force-tick drains the outbox on staging only', () => {
     expect(r.dockerArgs).toBe('');
   });
 
+  it('without -y names a re-run command the operator can paste, and drains nothing', () => {
+    // Defect caught: the half runs as `bash -s` on the stream, so a re-run line
+    // built from $0 reads "bash force-tick -y", which the operator cannot run.
+    const r = runSubcommand('force-tick', 'staging', []);
+    expect(r.status).toBe(1);
+    expect(r.stdout).toContain('bash scripts/host-diagnostics.sh --target staging force-tick -y');
+    expect(r.dockerArgs).toBe('');
+  });
+
   it('runs the drain on a host recording staging once confirmed', () => {
     const r = runSubcommand('force-tick', 'staging', ['-y']);
     expect(r.status, r.stderr).toBe(0);
@@ -1962,6 +1971,36 @@ describe('the diagnostics never print a member\'s whole email address', () => {
     const dupes = diag('email-dupes');
     expect(dupes).not.toContain(DUPE_ADDR);
     expect(dupes).toContain('d***@example.com');
+  });
+
+  it('unverified-members lists every member older than the cutoff, including one created on the cutoff date', () => {
+    // Defect caught: a cutoff written with a space against creation times
+    // written with a T, so a member registered on the cutoff's calendar day
+    // reads as newer than it and drops out of the listing. Ages of 25, 36 and
+    // 47 hours put at least one member on the cutoff's day at any time of day.
+    const db = new BetterSqlite3(dbPath);
+    for (const hours of [25, 36, 47]) {
+      insertMember(db, { slug: `old-${hours}h`, email_verified_at: null, created_at: isoHoursAgo(hours) });
+    }
+    insertMember(db, { slug: 'new-23h', email_verified_at: null, created_at: isoHoursAgo(23) });
+    db.close();
+    const out = diag('unverified-members', ['1']);
+    for (const hours of [25, 36, 47]) {
+      expect(out, `the member unverified for ${hours}h was not listed`).toContain(`old-${hours}h`);
+    }
+    expect(out, 'a member younger than the cutoff was listed').not.toContain('new-23h');
+  });
+
+  it('unverified-members refuses an age that is not a whole number of days from 1, before reaching the container', () => {
+    // Defect caught: a mistyped age turned into no cutoff at all, so the
+    // operator reads an empty listing as "nobody is stuck unverified", or an
+    // age of 0 listing every unverified member as overdue.
+    for (const bad of ['abc', '0']) {
+      const r = diagRun('unverified-members', [bad]);
+      expect(r.status, `age ${bad} was not refused: ${r.stdout}`).toBe(2);
+      expect(r.stderr).toContain('unverified-members: the age must be a whole number of days');
+      expect(r.dockerArgs, `age ${bad} reached the container`).toBe('');
+    }
   });
 });
 

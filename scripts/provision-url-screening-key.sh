@@ -13,9 +13,14 @@
 #   store      Write a key into one or both environments' parameters. The value
 #              travels as a file:// reference, never as an argument, so it
 #              reaches neither shell history nor the process list. Every
-#              destination is checked before any is written, so a partial write
-#              is not possible; the key file is shredded once all of them have
-#              taken it, unless --keep-key-file. A failure leaves the file,
+#              destination is checked before any is written, so a bad
+#              destination stops the run before any write; a write or read-back
+#              that fails on the second names the one already keyed and keeps
+#              the key file, so a re-run finishes. The key file is shredded
+#              once all of them have
+#              taken it, unless --keep-key-file with --key-file (a file the
+#              script wrote from the prompt is always shredded). A failure
+#              leaves the file,
 #              because the vault is the only other copy. Fills only Terraform's
 #              placeholder, and refuses a key that is set.
 #   rotate     Replace a key that is set, in every environment named, once the
@@ -35,8 +40,9 @@
 # plaintext is the same.
 #
 # Storing a key does NOT turn screening on. That is the arming switch
-# url_screening_armed, owned by Terraform: set it in the environment's private
-# variables file, apply, and deploy. The order matters and this script enforces
+# url_screening_armed, owned by Terraform and armed with scripts/arming.sh
+# --switch url_screening, which owns the values file, the apply and the deploy
+# in order. The order matters and this script enforces
 # nothing about it, because it cannot: an environment armed with no key fails
 # every URL-bearing form, so store first, then arm. `status` shows you both
 # halves.
@@ -59,7 +65,9 @@
 #                                   Optional; prompts when omitted.
 #   --profile <p>                   AWS profile; else the identity this run
 #                                   settles and proves.
-#   --keep-key-file                 Do not shred the key file after storing.
+#   --keep-key-file                 Do not shred the --key-file file after
+#                                   storing; a prompted key's file is always
+#                                   shredded.
 set -euo pipefail
 
 TARGET_ENV="both"
@@ -434,8 +442,8 @@ do_store() {
   echo ""
   echo "The application resolves this lazily on the first lookup of the process,"
   echo "so a running host needs a deploy before it uses the new value."
-  echo "Storing a key does not turn screening on: arm url_screening_armed in the"
-  echo "environment's private variables file, terraform apply, then deploy."
+  echo "Storing a key does not turn screening on: arm it with scripts/arming.sh"
+  echo "--switch url_screening, which owns the values file, the apply and the deploy."
   echo "Re-run this script's status action to see both halves."
 }
 

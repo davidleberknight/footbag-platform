@@ -5,8 +5,14 @@
 #
 # Invoked via:
 #   { printf '%s\n' "$SUDO_PASS";
+#     printf 'EXPECTED_ENV=%q\n' "$target";
 #     printf 'SNAPSHOT_KEY=%q\n' "$key";
-#     cat scripts/lib/closing-report-remote.sh scripts/internal/prune-db-copies.sh \
+#     printf 'RELEASE_MIGRATIONS=%q\n' "$migrations";
+#     cat scripts/lib/closing-report-remote.sh \
+#         scripts/lib/host-db-lock-remote.sh \
+#         scripts/internal/prune-db-copies.sh \
+#         scripts/lib/release-ledger-remote.sh \
+#         scripts/lib/stack-readiness-remote.sh \
 #         scripts/internal/restore-db-remote.sh;
 #   } | ssh REMOTE 'sudo -k -S -p "" bash'
 #
@@ -16,9 +22,13 @@
 # only to send it in again doubles the transfer and puts a copy of production's
 # data on the operator's disk for no gain.
 #
-# Order matters and is the whole design. Everything that can refuse does so
-# BEFORE the service is stopped: a restore that fails after the stop is an
-# outage, while one that fails before it is a no-op. The snapshot is downloaded,
+# Order matters and is the whole design. Everything that can be checked while
+# the site serves refuses BEFORE the service is stopped: a restore that fails
+# after the stop is an outage, while one that fails before it is a no-op. What
+# can only be checked once writes have stopped (the checkpoint, the content
+# check against the database in place, free space, the copy-aside and the final
+# backup) refuses after the stop by restarting the service with nothing
+# replaced. The snapshot is downloaded,
 # decompressed and integrity-checked while the site is still serving, and only a
 # snapshot that passed is allowed to reach the point where anything is replaced.
 # On production that includes refusing a snapshot that is a copy of production.
@@ -30,9 +40,20 @@
 # the wrong one.
 #
 # Required shell variables (provided by the caller's prepended assignments):
+#   EXPECTED_ENV   the environment the operator named; refused unless it equals
+#                  the host's own recorded FOOTBAG_ENV
 #   SNAPSHOT_KEY   the S3 key of the snapshot to restore
 #
 # Optional:
+#   RELEASE_MIGRATIONS
+#                  the committed migrations of the release the wrapper's
+#                  checkout carries, so the run can say when the snapshot it
+#                  puts back is behind them.
+#   ONTO_EMPTY     1 for a host with no database yet (--onto-empty); refused
+#                  when a database exists.
+#   PRODUCTION_COPY
+#                  1 to install a copy of production (--production-copy): only
+#                  a database the copy builder marked is accepted.
 #   BUCKET         the bucket holding that key. Defaults to the host's own
 #                  BACKUP_S3_BUCKET. The caller passes it for a cutover
 #                  rollback, whose artifact is in the DR bucket rather than
@@ -407,9 +428,9 @@ echo "== Fetching s3://${BUCKET}/${SNAPSHOT_KEY}"
 aws s3 cp "${S3_REGION_ARGS[@]+"${S3_REGION_ARGS[@]}"}" "s3://${BUCKET}/${SNAPSHOT_KEY}" "${work}/snapshot.fetched" >/dev/null \
   || { crr_error "could not download the snapshot; nothing was changed."; exit 1; }
 
-# Detect compression rather than assume it, matching the local half. This is the
-# in-place restore, so an assumption that fails here fails after the member
-# database has already been replaced.
+# Detect compression rather than assume it, matching the local half. This runs
+# before the service is stopped and before anything is replaced, so an
+# assumption that fails here fails with nothing changed.
 if [[ "$(head -c2 "${work}/snapshot.fetched" | od -An -tx1 | tr -d ' \n')" == "1f8b" ]]; then
   gunzip -c "${work}/snapshot.fetched" > "${work}/snapshot.db" \
     || { crr_error "the snapshot did not decompress; nothing was changed."; exit 1; }

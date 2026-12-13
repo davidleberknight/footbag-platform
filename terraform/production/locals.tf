@@ -16,17 +16,19 @@ locals {
   monthly_cost_ceiling_usd = 60
 
   # The metric namespace this host's CloudWatch agent publishes to, read by the
-  # three host alarms in cloudwatch.tf and by the publisher user's PutMetricData
-  # condition in iam.tf. The agent emits no instance dimension, so the namespace
-  # is the only thing separating this host's numbers from staging's, and a grant
-  # that disagreed with the alarms would leave the alarms watching nothing while
-  # the agent published somewhere no alarm reads. The install and deploy scripts
+  # host alarms in cloudwatch.tf, the container, heartbeat, origin-certificate
+  # and host-warning alarms in monitoring.tf, and the publisher user's
+  # PutMetricData condition in iam.tf. The agent emits no instance dimension,
+  # so the namespace is the only thing separating this host's numbers from
+  # staging's, and a grant that disagreed with the alarms would leave the
+  # alarms watching nothing while the agent published somewhere no alarm reads. The install and deploy scripts
   # pass the same CWAgent/<environment> string to the host and are the one copy
   # Terraform cannot reach.
   cwagent_namespace = "CWAgent/${var.environment}"
 
   # The From addresses the runtime role may send as. Empty list means the sender
-  # identity alone, which is every send the platform makes today; see the
+  # identity alone, which misses the announce list's announce@footbag.org sends,
+  # so the plan-time precondition in ses.tf refuses it in production; see the
   # ses_permitted_from_addresses variable for why the grant needs this rather
   # than relying on the identity it names as its resource.
   ses_from_addresses = length(var.ses_permitted_from_addresses) > 0 ? var.ses_permitted_from_addresses : [var.ses_sender_identity]

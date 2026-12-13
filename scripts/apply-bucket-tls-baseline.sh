@@ -134,7 +134,12 @@ if [[ ! "$FROM_STEP" =~ ^[1-4]$ ]]; then
 fi
 
 AWS_ARGS=()
-[[ -n "$AWS_PROFILE_ARG" ]] && AWS_ARGS+=(--profile "$AWS_PROFILE_ARG")
+if [[ -n "$AWS_PROFILE_ARG" ]]; then
+  AWS_ARGS+=(--profile "$AWS_PROFILE_ARG")
+  # A named profile is not a principal. Exported so terraform and every
+  # unflagged call act as it too, and proved below like any other identity.
+  export AWS_PROFILE="$AWS_PROFILE_ARG"
+fi
 
 STATE_BUCKET="footbag-terraform-state-a1b2c3d4e5"
 

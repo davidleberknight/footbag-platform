@@ -43,8 +43,8 @@
 #   --flow <flow>         one-time, recurring-signup, renewal, dunning,
 #                         cancellation, refunds, dispute, registration,
 #                         registration-withdrawn, registration-expired,
-#                         checkout-expired, settled, key-reload, kill-switch,
-#                         key-revoked.
+#                         checkout-expired, settled, live-canary, key-reload,
+#                         kill-switch, key-revoked.
 #   --since <UTC time>    The flow's acts happened after this time.
 #   --profile <p>         AWS profile for the key read; else the shared default.
 #

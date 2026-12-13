@@ -41,17 +41,31 @@ an area and the maintainer has ruled its findings.
 
 ## Run
 
-Run directory: `footbag_private_repo/doc-sync-run/<date>/`, gitignored there, written `<run>`.
+When the private checkout holds a handover for this process (a `HANDOVER_*.md` whose title
+names the extended doc sync or the bug hunt), read it whole first: it carries the
+coordination state across sessions and the maintainer's rulings for this stretch of work,
+which win over a step here they contradict.
+
+Run directory: `footbag_private_repo/doc-sync-run/<date>-<n>/` (the next unused n), gitignored there, written `<run>`.
 Ledger: `footbag_private_repo/DOC_SYNC_LEDGER.json`. When the private checkout is absent, say so
 in one line, put `<run>` and the ledger under the session scratchpad, and omit `--private-root`.
 
 1. `npx tsx scripts/extended-doc-sync-inventory.ts --status --ledger <ledger> --private-root footbag_private_repo`
    shows each tier's position, the next slices and the open findings. Open findings are asked
-   before more slices are read.
+   before more slices are read. Under an area scope read only the `approved scope` line and
+   its `next in scope` lines: `<k>/9 slices recorded` counts whole areas, and `(<n> lines,
+   <m> files to read)` is the area's document lines and its files still unread, not the
+   run's size, which the inventory's summary gives. The tier A and B lines and the stale-slice
+   count describe the whole repository; they are neither this scope's progress nor a fault.
+   Tell the maintainer which area or areas the run covers and what is left of each after it;
+   the areas after the current chunk are unread as planned.
 2. `npx tsx scripts/extended-doc-sync-inventory.ts --inventory --out <run>/inventory.json --ledger <ledger> --private-root footbag_private_repo`
    selects the next slice of the approved scope the ledger records, as many as that scope
    allows a run (for areas, the next reads within its line budget); the script refuses
-   anything outside it. Only the maintainer changes the scope; an approved one is written with
+   anything outside it. Without `--slice` a run takes the areas in scope order and may go on
+   into the next area's files. `--slice <area>` reads exactly the named areas and lifts the
+   line budget, reading each area whole, so use it only to stop at an area boundary, and only
+   once the inventory shows the area's due lines fit the budget. Only the maintainer changes the scope; an approved one is written with
    `--set-scope --scope <file> --ledger <ledger> --private-root footbag_private_repo`, which
    refuses a scope that leaves any section of its documents in no area. Read its
    summary line, its failing gates and its mechanical findings; a detector that fires many times
@@ -59,11 +73,12 @@ in one line, put `<run>` and the ledger under the session scratchpad, and omit `
    before launch unless the maintainer asks.
 3. Before step 4, tell the maintainer the reads (each area, its file packs and its
    documents) and their size in lines, and run them only on their go for that run.
-4. `Workflow({ name: 'extended-doc-sync-stages', args: { slices: <inventory's read>, priorRulings: <inventory's priorRulings>, resultsPath: '<run>/results.json' } })`.
+4. `Workflow({ name: 'extended-doc-sync-stages', args: { slices: <inventory's read>, priorRulingsPath: '<run>/inventory.json', runId: '<date>-<n>', resultsPath: '<run>/results.json' } })`.
    Report slices read, candidates, refuted, findings by severity, and the tokens its completion
    notice gives; rerun only a slice it reports failed.
 5. `npx tsx scripts/extended-doc-sync-inventory.ts --record --results <run>/results.json --ledger <ledger> --from <run>/inventory.json`
-   marks the slices read and carries the findings to the ledger. Then stop: the next batch runs
+   marks the slices read and carries the findings to the ledger. Check that the ledger's open
+   findings grew by the results' finding count. Then stop: the next batch runs
    only on the maintainer's go.
 
 ## Ask
@@ -71,7 +86,9 @@ in one line, put `<run>` and the ledger under the session scratchpad, and omit `
 From a fresh session, reading only `--status`, the ledger's open findings, the inventory's
 mechanical findings and the cards, so each question is asked from a small context.
 
-- Before any finding reaches the maintainer, re-derive it with the `design-intent` skill: read
+- A finding a verifier confirmed with a named wrong side is applied as its `why` says, never
+  re-derived, by parallel editing agents over disjoint files. Before any other finding reaches
+  the maintainer, re-derive it with the `design-intent` skill: read
   its governing passage and the code this session, never copying the reader's verdict, and drop,
   saying so, any the intent does not bear out. An `unverified` finding is checked by a
   fresh-context subagent first.

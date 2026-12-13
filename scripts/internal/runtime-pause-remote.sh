@@ -9,7 +9,8 @@
 # quoting and the read-back are the same whether payments or outbound mail is
 # being stopped. The caller names the key and owns the wording around it.
 #
-# Invoked via scripts/payments-pause.sh or scripts/outbound-mail-pause.sh:
+# Invoked via scripts/payments-pause.sh, scripts/outbound-mail-pause.sh or
+# scripts/bulk-send-pause.sh:
 #   { printf '%s\n' "$SUDO_PASS";
 #     printf 'DB_FILE=%q\n' "$path";
 #     printf 'CONFIG_KEY=%q\n' "payments_paused|email_outbox_paused|bulk_send_paused";
@@ -152,8 +153,25 @@ else
   actor_sql="NULL"
 fi
 
+# Only an admin member may author a configuration row, and the table is
+# append-only: a row naming no member can never be removed, and the foreign-key
+# check every migrating deploy runs would then fail on it. So a named actor is
+# checked before anything is written, and a typo is refused rather than recorded.
+if [[ -n "$ACTOR" ]]; then
+  if ! actor_out="$(db_sqlite "$DB_FILE" \
+      "SELECT 1 FROM members WHERE id = ${actor_sql} AND is_admin = 1;" 2>&1)"; then
+    crr_error "could not check actor ${ACTOR} in ${DB_FILE}: $(tail -n 1 <<<"$actor_out")"
+    crr_finish
+  fi
+  if [[ "$actor_out" != "1" ]]; then
+    crr_error "actor '${ACTOR}' is not an admin member in this database; no row written."
+    crr_finish
+  fi
+fi
+
 if ! insert_out="$(db_sqlite "$DB_FILE" 2>&1 <<SQL
 PRAGMA busy_timeout=15000;
+PRAGMA foreign_keys=ON;
 INSERT INTO system_config
   (id, created_at, config_key, value_json, effective_start_at, reason_text, changed_by_member_id)
 VALUES

@@ -63,7 +63,8 @@
 #
 #   This script is for the directly authenticated identity's key alone. A
 #   dev-and-tester's key is not rotated: it is reissued by re-running their
-#   onboarding with --reissue, which seals a fresh one to them, because no
+#   onboarding, scripts/onboard-dev-tester.sh, with that script's --reissue,
+#   which seals a fresh one to them, because no
 #   shared copy of it exists for anything here to replace.
 #
 # Flags:

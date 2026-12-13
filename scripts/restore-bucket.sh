@@ -15,7 +15,8 @@
 # copied into the main bucket where the main bucket lacks it or holds a
 # different size, in the standard storage class (the backup copy sits in the
 # one-zone class, which the served bucket must not inherit). Nothing is ever
-# removed from the main bucket: the copy runs without --delete, so an object
+# removed from the main bucket: the copy is an aws s3 sync run without that
+# command's own --delete option, so an object
 # the backup lacks is left where it is. For the photo bucket the pending/
 # upload-staging prefix is left out: its lifecycle rule expires those files,
 # S3 does not replicate the expiry, so the backup still holds abandoned uploads

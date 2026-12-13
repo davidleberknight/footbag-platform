@@ -32,7 +32,10 @@
 #   aws        with --profile: Stripe key parameter mode (placeholder, test
 #              or live; the value itself is never printed), first-admin
 #              bootstrap-token presence, BackupAgeMinutes datapoint recency,
-#              and the state of the environment's two encryption keys
+#              the state of the environment's two encryption keys, the
+#              production-live marker, the container-monitor heartbeat, the
+#              alarm email subscriptions, the GuardDuty detectors and whether
+#              the origin hop is encrypted
 #
 # Usage (the remote probe reads the sudo password from stdin, line 1).
 #
@@ -473,10 +476,11 @@ else
       # while one was confirmed by a click; both are complete reads. Anything
       # else keeps the script's own first error as the row's reason.
       if [[ "$SUBS_RC" =~ ^(0|3|4)$ ]] && grep -q 'read every email subscription' <<< "$SUBS_OUT"; then
-        if grep -q 'was confirmed by a click' <<< "$SUBS_OUT"; then
-          P[SUBS_STATE]=click
-        elif grep -q 'is pending confirmation' <<< "$SUBS_OUT"; then
+        # Pending outranks clicked: a pending address gets no alarm mail at all.
+        if grep -q 'is pending confirmation' <<< "$SUBS_OUT"; then
           P[SUBS_STATE]=pending
+        elif grep -q 'was confirmed by a click' <<< "$SUBS_OUT"; then
+          P[SUBS_STATE]=click
         else
           P[SUBS_STATE]=confirmed
         fi
@@ -668,7 +672,7 @@ elif [[ "${P[ENV_PAYMENTS_ARMED]}" == "dark" && "${P[ENV_PAYMENT_ADAPTER]}" != "
   if [[ -n "$ABANDONED_DEACTIVATION" ]]; then
     next_cmd "< $(operator_cred_file) bash scripts/activate-payments.sh --target $TARGET --profile <profile> --deactivate   (finish the deactivation the host is stuck part-way through)"
   else
-    next_cmd "scripts/arming.sh --target $TARGET --switch payments --state armed   (arm payments when ready; the script owns the tfvars, apply and deploy in order)"
+    next_cmd "scripts/arming.sh --target $TARGET --switch payments --state armed --profile <profile>   (arm payments when ready; the script owns the tfvars, apply and deploy in order)"
   fi
 elif [[ "${P[SSM_STRIPE_KEY]}" == "live" && "${P[ENV_PAYMENT_ADAPTER]}" == "live" && "${P[ENV_WEBHOOK_SECRET]}" == "set" ]]; then
   row 3 "Payments" DONE "armed: SSM key live, PAYMENT_ADAPTER=live, webhook secret set; production-live marker: ${P[SSM_PRODUCTION_LIVE]}${ROTATION_NOTE}"
@@ -760,7 +764,7 @@ fi
 # container that is up but still starting or unhealthy is not yet serving.
 if [[ "${P[CONTAINERS]}" == "unknown" ]]; then
   row 8 "Deployed runtime" UNKNOWN "container state not probed"
-  next_cmd "./deploy_to_aws.sh   (ships the local working tree)"
+  next_cmd "./deploy_to_aws.sh --target $TARGET   (ships the local working tree)"
 else
   RUNTIME_MISSING=""
   for svc in "${BH_CONTAINERS[@]}"; do
@@ -776,12 +780,12 @@ else
     # Healthy containers whose monitor was never read (no profile, or the read
     # failed): nothing shows the monitor is watching them, so this is not done.
     row 8 "Deployed runtime" UNKNOWN "containers healthy, but container_monitor_heartbeat was not read${HEARTBEAT_WHY:+ (${HEARTBEAT_WHY})}"
-    next_cmd "bash scripts/bringup-status.sh --target $TARGET --profile footbag-operator   (reads the heartbeat)"
+    next_cmd "< $(operator_cred_file) bash scripts/bringup-status.sh --target $TARGET --profile <profile>   (reads the heartbeat)"
   elif [[ -z "$RUNTIME_MISSING" ]]; then
     row 8 "Deployed runtime" DONE "${P[CONTAINERS]}; container monitor heartbeat: flowing"
   else
     row 8 "Deployed runtime" PENDING "not healthy: ${RUNTIME_MISSING%; }"
-    next_cmd "./deploy_to_aws.sh   (ships the local working tree)"
+    next_cmd "./deploy_to_aws.sh --target $TARGET   (ships the local working tree)"
   fi
 fi
 

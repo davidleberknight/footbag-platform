@@ -980,7 +980,7 @@ case "$_rc" in
   0)
     echo "  This machine has no ${ALIAS} stanza. The one added connects as the shared"
     echo "  account by default, which yours cannot log in to; your own account is"
-    echo "  reached through the block added below it, only through the wrapper:"
+    echo "  reached through the block added above it, only through the wrapper:"
     echo ""
     # diff exits 1 for files that differ, which these do; anything else means
     # the change could not be shown, which is said rather than swallowed.

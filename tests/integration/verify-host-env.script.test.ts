@@ -862,6 +862,12 @@ describe('verify-host-env.sh — the link-protection switches and their derived 
     const result = runScript({ envFilePath: writeEnvFile(env) });
     expect(result.stderr).toMatch(/Fix each at its owner before deploying/);
     expect(result.stderr).toMatch(/scripts\/arming\.sh --target <environment> --switch <name>/);
+    // Without --profile, arming cannot read what it needs and refuses on
+    // production, so the pasted remedy would fail.
+    expect(result.stderr).toMatch(/--state armed\|dark --profile <profile>/);
+    // The setter reads the sudo password on stdin, so its remedy carries the
+    // credential redirect or the run is refused before it changes anything.
+    expect(result.stderr).toMatch(/< <operator credential file> \\\n\s+bash scripts\/set-host-env\.sh --target <env>/);
     // A derived selector is not editable at the host or in the committed file,
     // so its remedy is its switch or a redeploy. The old footer sent an operator
     // to a file that cannot change the value.

@@ -36,6 +36,7 @@ const ROWS: Row[] = [
   { script: 'reconcile-host-config.sh', refused: [['--target', 'production', '--yes']], allowed: [['--target', 'staging', '--yes']] },
   { script: 'set-host-env.sh', refused: [['--target', 'production', '--yes']], allowed: [['--target', 'staging', '--yes']] },
   { script: 'send-test-alarm.sh', refused: [['--target', 'production', '--yes']], allowed: [['--target', 'staging', '--yes']] },
+  { script: 'create-stripe-endpoint.sh', refused: [['--target', 'production', '--mode', 'live', '--verify', '--repair', '--yes']], allowed: [['--target', 'staging', '--mode', 'test', '--verify', '--repair', '--yes']] },
   { script: 'confirm-alarm-subscription.sh', refused: [['--target', 'production', '--yes']], allowed: [['--target', 'staging', '--yes']] },
   // The allowed run raises the generation in a values file, so it gets a scratch
   // one ({TFVARS}); without it the script writes the operator's real file.

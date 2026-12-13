@@ -92,9 +92,24 @@ do_probe() {
     && echo "REHEARSAL_MARKER_SCRIPT=present" \
     || echo "REHEARSAL_MARKER_SCRIPT=absent"
 
-  local env_marker
-  env_marker="$(remote_env_value FOOTBAG_CUTOVER_COMPLETE)"
-  echo "REHEARSAL_ENV_MARKER=${env_marker:-absent}"
+  # A failed read is "unknown", never "absent". No env file, or no marker line
+  # in it, is a real answer: a pre-cutover host. Any other grep failure means
+  # the file could not be read, and reading that as absent would let this run
+  # mark a host whose state it never saw.
+  local env_marker env_rc=0
+  if [[ ! -e "$REMOTE_ENV_PATH" ]]; then
+    echo "REHEARSAL_ENV_MARKER=absent"
+  else
+    env_marker="$(grep -E '^FOOTBAG_CUTOVER_COMPLETE=' "$REMOTE_ENV_PATH" 2>&1)" || env_rc=$?
+    case "$env_rc" in
+      0) echo "REHEARSAL_ENV_MARKER=$(printf '%s\n' "$env_marker" | tail -1 | cut -d= -f2-)" ;;
+      1) echo "REHEARSAL_ENV_MARKER=absent" ;;
+      *)
+        echo "REHEARSAL_ENV_MARKER=unknown"
+        echo "ERROR: the cutover marker could not be read from ${REMOTE_ENV_PATH}: ${env_marker}" >&2
+        ;;
+    esac
+  fi
 
   if [[ ! -e "$REMOTE_DB_PATH" ]]; then
     echo "REHEARSAL_DB_STATE=no-database"
@@ -113,10 +128,27 @@ do_probe() {
   fi
   echo "REHEARSAL_DB_STATE=readable"
 
-  local db_marker
-  db_marker="$(sqlite3 "$REMOTE_DB_PATH" \
-    "SELECT value_json FROM system_config_current WHERE config_key='post_cutover';" 2>/dev/null || true)"
-  echo "REHEARSAL_DB_MARKER=${db_marker:-absent}"
+  # A failed query is "unknown", never "absent": an empty result is a real
+  # answer (no marker row, a pre-cutover host), and only the exit status tells
+  # the two apart. The failure path re-runs the query to collect sqlite3's
+  # message, so stderr never reaches the value on the success path.
+  local db_marker marker_sql
+  marker_sql="SELECT value_json FROM system_config_current WHERE config_key='post_cutover';"
+  if db_marker="$(sqlite3 "$REMOTE_DB_PATH" "$marker_sql" 2>/dev/null)"; then
+    # Read the way the deploy's cutover guard reads it: the value is JSON, so
+    # it may arrive quoted or padded, and only "1" is a set marker. The
+    # reversal appends a superseding "0" row to an append-only table, so
+    # anything else is a host this rehearsal may mark and reverse again.
+    db_marker="${db_marker//[[:space:]\"]/}"
+    if [[ "$db_marker" == "1" ]]; then
+      echo "REHEARSAL_DB_MARKER=1"
+    else
+      echo "REHEARSAL_DB_MARKER=absent"
+    fi
+  else
+    echo "REHEARSAL_DB_MARKER=unknown"
+    echo "ERROR: the cutover marker could not be read from ${REMOTE_DB_PATH}: $(sqlite3 "$REMOTE_DB_PATH" "$marker_sql" 2>&1 >/dev/null | tail -n 1)" >&2
+  fi
 
   local found
   found="$(sqlite3 "$REMOTE_DB_PATH" \

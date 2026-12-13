@@ -382,8 +382,9 @@ resource "aws_iam_role_policy" "app_jwt_ses" {
 # /root/.aws/credentials (root-owned, 0640, readable by the credential group
 # the app containers join); the host SDK uses them as the
 # source profile of the AssumeRole chain into app_runtime. Console access
-# disabled. Permission is scoped to sts:AssumeRole on app_runtime and the
-# logs-publisher role via the inline policy below.
+# disabled. Permission is scoped to sts:AssumeRole on app_runtime, the
+# logs-publisher role and, while enable_origin_record is on, the origin-TLS
+# role, via the inline policy below.
 #
 # Do not delete-and-recreate this user as a rotation strategy. AWS resolves
 # the runtime role's trust principal to this user's internal unique ID at
@@ -542,9 +543,10 @@ resource "aws_iam_role_policy" "origin_tls_copy" {
 # awslogs driver, which authenticates with the Docker daemon's own credential
 # chain. The daemon assumes this role through a source-profile -> AssumeRole
 # chain (the footbag-<env>-logs profile in /root/.aws/config), reusing the
-# existing static-key-free pattern. Scoped to writing the three app log groups
-# only; app_runtime is intentionally NOT widened, so the daemon never inherits
-# the application's SSM/S3/KMS/SES permissions.
+# existing static-key-free pattern. Scoped to writing the two container log
+# groups (app, shared by web and worker, and nginx) only; app_runtime is
+# intentionally NOT widened, so the daemon never inherits the application's
+# SSM/S3/KMS/SES permissions.
 # =============================================================================
 
 resource "aws_iam_role" "logs_publisher" {
@@ -598,8 +600,8 @@ resource "aws_iam_user" "cwagent_publisher" {
   force_destroy = false
 }
 
-# The backup script publishes BackupAgeMinutes, BackupConsecutiveFailures and
-# BackupPromotionFailures under the host's runtime role, in the platform's own metric namespace rather
+# The backup script publishes BackupAgeMinutes, BackupConsecutiveFailures,
+# BackupPromotionFailures and RestoreTestAgeHours under the host's runtime role, in the platform's own metric namespace rather
 # than the CWAgent one. Without this grant the put fails with AccessDenied and
 # the script swallows it, so the metric is never emitted, the backup alarm can
 # never satisfy its documented "confirmed to emit" precondition, and a backup

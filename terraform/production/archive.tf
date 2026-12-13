@@ -504,12 +504,11 @@ resource "aws_cloudfront_key_group" "archive" {
 # shell-with-placeholder shape as the other operator-supplied secrets, under
 # operator credentials (the runtime role is read-only on SSM):
 #
-#   aws ssm put-parameter \
-#     --name "/footbag/production/secrets/archive_signing_private_key" \
-#     --value "file://$HOME/AWS/archive-signing-key.pem" --type SecureString \
-#     --key-id alias/footbag-production --overwrite
+#   scripts/provision-archive-signing-key.sh --target production \
+#     --profile <p> store
 #
-# (file:// hygiene keeps the key out of shell history and process listings.)
+# (The script sends the key as a file:// reference, keeping it out of shell
+# history and process listings.)
 #
 # This one key is exportable, where the session-JWT key is a non-exportable KMS
 # key, and that difference is permanent rather than a shortcut: a CloudFront

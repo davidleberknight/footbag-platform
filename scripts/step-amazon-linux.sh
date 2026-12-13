@@ -29,8 +29,11 @@
 #   8. the backup timer and the service started again, and success reported only
 #      once the host's sqlite3, docker, Compose and release match the pins, every
 #      container is healthy and /health/ready answers.
-# Any failure after the stop leaves the service stopped, deliberately: what the
-# step changed is not known from here. The closing report names the snapshot.
+# Any failure after the stop and before step 8 starts the stack leaves the
+# service stopped, deliberately: what the step changed is not known from here,
+# and the closing report names the snapshot. A failure once the stack is
+# started (the version proof) leaves the service running, and only a run that
+# succeeds names the snapshot.
 #
 # What it refuses to do:
 #   - Run without --target; there is no default host.
