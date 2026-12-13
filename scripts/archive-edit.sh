@@ -42,6 +42,18 @@
 #            stays recoverable), or for a key the push deleted, restore the
 #            deleted version. Then invalidate and run the edge proof.
 #
+# A write whose answer is lost is read back, never assumed refused. The CLI
+# retries a call that timed out, so a first try that landed meets its own retry
+# as a refusal; recorded as refused, the edit would be live with no report row,
+# and a rollback would find nothing to undo. So after any failed put, delete or
+# rollback copy, the key is read back. A put landed when the key's ETag is the
+# file's MD5, which it is for a single-part put under the bucket's AES256
+# encryption; a delete landed when the key reads absent; a rollback landed when
+# the key holds the ETag of the version it was rolling back to. Each landed write
+# is recorded as if its answer had arrived, and the run goes on. Any other
+# read-back is a refusal, and a read-back that itself fails is reported as an
+# unknown outcome; both stop the run. A push that recorded no write says so.
+#
 # What it refuses:
 #   - push and rollback unless /footbag/<env>/archive-source reads exactly
 #     "bucket" (before the cutover the crawl is the source and the publisher
@@ -194,6 +206,9 @@ fi
 # ---- Shared helpers ------------------------------------------------------------
 
 sha_of() { sha256sum -- "$1" | cut -d' ' -f1; }
+# The ETag S3 gives a single-part put of this file under AES256 encryption: its
+# MD5, quoted, as S3 writes it.
+etag_of() { printf '"%s"' "$(md5sum -- "$1" | cut -d' ' -f1)"; }
 
 # A key the archive can hold and this script may touch. _gate/ is Terraform's,
 # and _capture/ is the publish's record of what the crawl put in the bucket,
@@ -766,7 +781,7 @@ mode_push() {
 
   PUSH_REPORT="${STATE}/push-$(date -u +%Y%m%dT%H%M%SZ).tsv"
   printf '# target=%s\n# bucket=%s\n' "$TARGET_ENV" "$BUCKET" > "$PUSH_REPORT"
-  local file ctype out etag version stopped=0
+  local file ctype out etag version stopped=0 said now now_v now_e
   while IFS=$'\t' read -r action key; do
     [[ -n "$key" ]] || continue
     file="${TREE}/${key}"
@@ -776,13 +791,22 @@ mode_push() {
     if ! out="$(aws_call s3api put-object --bucket "$BUCKET" --key "$key" --body "$file" \
         --content-type "$ctype" "${cond[@]}" --query '[ETag,VersionId]' --output text \
         "${AWS_ARGS[@]}" 2> "${WORK_DIR}/put.err")"; then
-      if [[ "$action" == "change" ]]; then
-        cr_error "${key}: not written; S3 refused it, which on a 412 means the key changed since the pull: $(aws_said "${WORK_DIR}/put.err")"
-      else
-        cr_error "${key}: not written; S3 refused it, which on a 412 means the key now exists: $(aws_said "${WORK_DIR}/put.err")"
+      said="$(aws_said "${WORK_DIR}/put.err")"
+      if ! now="$(current_of "$key")"; then
+        cr_error "${key}: outcome unknown; S3 refused the write (${said}) and the key could not be read back to tell whether it landed: $(aws_said "${WORK_DIR}/head.err")"
+        stopped=1; break
       fi
-      stopped=1
-      break
+      IFS=$'\t' read -r now_v now_e <<< "$now"
+      if [[ "$now" != "absent" && "$now_e" == "$(etag_of "$file")" ]]; then
+        echo "  ${key}: the answer to the write was lost (${said}); read back, the key holds this file, so the write landed"
+        out="${now_e}"$'\t'"${now_v}"
+      elif [[ "$action" == "change" ]]; then
+        cr_error "${key}: not written; S3 refused it, which on a 412 means the key changed since the pull, and read back it does not hold this file: ${said}"
+        stopped=1; break
+      else
+        cr_error "${key}: not written; S3 refused it, which on a 412 means the key now exists, and read back it does not hold this file: ${said}"
+        stopped=1; break
+      fi
     fi
     IFS=$'\t' read -r etag version <<< "$out"
     if [[ "$action" == "change" ]]; then
@@ -800,9 +824,18 @@ mode_push() {
       if ! out="$(aws_call s3api delete-object --bucket "$BUCKET" --key "$key" \
           --if-match "${LEDGER_ETAG[$key]}" --query 'VersionId' --output text \
           "${AWS_ARGS[@]}" 2> "${WORK_DIR}/del.err")"; then
-        cr_error "${key}: not deleted; S3 refused it, which on a 412 means the key changed since the pull: $(aws_said "${WORK_DIR}/del.err")"
-        stopped=1
-        break
+        said="$(aws_said "${WORK_DIR}/del.err")"
+        if ! now="$(current_of "$key")"; then
+          cr_error "${key}: outcome unknown; S3 refused the delete (${said}) and the key could not be read back to tell whether it landed: $(aws_said "${WORK_DIR}/head.err")"
+          stopped=1; break
+        fi
+        if [[ "$now" == "absent" ]]; then
+          echo "  ${key}: the answer to the delete was lost (${said}); read back, the key is absent, so the delete landed"
+          out="-"
+        else
+          cr_error "${key}: not deleted; S3 refused it, which on a 412 means the key changed since the pull, and read back it is still there: ${said}"
+          stopped=1; break
+        fi
       fi
       record_push delete "$key" "${LEDGER_VERSION[$key]}" "${LEDGER_ETAG[$key]}" "$out" "-"
       drop_ledger_row "$key" "$out"
@@ -814,7 +847,11 @@ mode_push() {
 
   echo ""
   echo "Push report (action, key, version before, ETag before, version after, ETag after):"
-  grep -v '^#' "$PUSH_REPORT" | sed 's/^/  /' || [[ $? == 1 ]]
+  if grep -q -v '^#' "$PUSH_REPORT"; then
+    grep -v '^#' "$PUSH_REPORT" | sed 's/^/  /'
+  else
+    echo "  no writes were recorded"
+  fi
   echo "Written to ${PUSH_REPORT}; roll back with:"
   printf '  scripts/archive-edit.sh rollback --target %s --report %q\n' "$TARGET_ENV" "$PUSH_REPORT"
   invalidate_and_verify push
@@ -883,7 +920,7 @@ mode_rollback() {
         fi ;;
       *) cr_error "the report holds an unknown action '${action}' for ${key}"; continue ;;
     esac
-    printf '%s\t%s\t%s\t%s\n' "$action" "$key" "$old_v" "$new_e" >> "${WORK_DIR}/plan.tsv"
+    printf '%s\t%s\t%s\t%s\t%s\n' "$action" "$key" "$old_v" "$new_e" "$old_e" >> "${WORK_DIR}/plan.tsv"
   done < "$REPORT"
   [[ "${#CR_ERRORS[@]}" -eq 0 ]] || cr_die "REFUSING: some keys changed since the push; nothing was rolled back"
   if [[ ! -s "${WORK_DIR}/plan.tsv" ]]; then
@@ -894,7 +931,7 @@ mode_rollback() {
 
   echo ""
   echo "About to roll back s3://${BUCKET} (${TARGET_ENV}):"
-  while IFS=$'\t' read -r action key old_v new_e; do
+  while IFS=$'\t' read -r action key old_v new_e _; do
     case "$action" in
       change) echo "  restore ${key} to version ${old_v}" ;;
       add) echo "  remove  ${key} (a delete marker; the pushed version stays recoverable)" ;;
@@ -905,8 +942,8 @@ mode_rollback() {
     cr_die "Not confirmed; nothing was rolled back or invalidated."
   fi
 
-  local src out stopped=0
-  while IFS=$'\t' read -r action key old_v new_e; do
+  local src out stopped=0 said now now_v now_e
+  while IFS=$'\t' read -r action key old_v new_e old_e; do
     src="$(url_path "$key")"
     src="${BUCKET}${src}?versionId=${old_v}"
     case "$action" in
@@ -922,8 +959,21 @@ mode_rollback() {
         [[ "$stopped" -eq 1 ]] || out="absent" ;;
     esac
     if [[ "$stopped" -eq 1 ]]; then
-      cr_error "${key}: not rolled back; S3 refused it, which on a 412 means it changed in the moment since it was read: $(aws_said "${WORK_DIR}/rb.err")"
-      break
+      said="$(aws_said "${WORK_DIR}/rb.err")"
+      if ! now="$(current_of "$key")"; then
+        cr_error "${key}: outcome unknown; S3 refused the rollback (${said}) and the key could not be read back to tell whether it landed: $(aws_said "${WORK_DIR}/head.err")"
+        break
+      fi
+      IFS=$'\t' read -r now_v now_e <<< "$now"
+      if [[ "$action" == "add" && "$now" == "absent" ]] \
+         || [[ "$action" != "add" && "$now" != "absent" && -n "$old_e" && "$old_e" != "-" && "$now_e" == "$old_e" ]]; then
+        echo "  ${key}: the answer to the rollback was lost (${said}); read back, the key holds what it is rolled back to, so it landed"
+        stopped=0
+        if [[ "$action" == "add" ]]; then out="absent"; else out="$now_v"; fi
+      else
+        cr_error "${key}: not rolled back; S3 refused it, which on a 412 means it changed in the moment since it was read, and read back it does not hold what it is rolled back to: ${said}"
+        break
+      fi
     fi
     printf '%s\t%s\n' "$key" "$out" >> "$record"
     INVALIDATE+=("$key")

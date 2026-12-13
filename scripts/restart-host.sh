@@ -19,6 +19,8 @@
 #   4. Waits for the service to be active, every container running and none
 #      unhealthy or still starting, and the application's readiness endpoint to
 #      answer from inside the web container. Only then does it report success.
+#      A worker or image processor the crash-loop breaker holds down is left
+#      out, and named in a warning with the command that clears the trip.
 #
 # WHAT IT REFUSES.
 #
@@ -122,5 +124,5 @@ if ! cr_run_marked "restart on ${ALIAS}" -- send_restart || (( ${#CR_ERRORS[@]} 
   die "the restart on ${ALIAS} did not come back healthy; its own output above says which check failed"
 fi
 
-cr_proved "the ${TARGET} stack restarted: footbag active, every container running and healthy, readiness answering"
+cr_proved "the ${TARGET} stack restarted: footbag active, every container the crash-loop breaker does not hold down running and healthy, readiness answering"
 cr_finish

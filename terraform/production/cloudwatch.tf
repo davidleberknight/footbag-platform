@@ -467,15 +467,67 @@ resource "aws_cloudwatch_event_target" "backup_deleted_us_west_2_to_alarms" {
   arn       = aws_sns_topic.alarms_us_west_2.arn
 }
 
+# A bucket holds one notification configuration, so the media bucket's is
+# declared once and carries both what it sends: every event to EventBridge,
+# always, where the mass-delete rule reads it, and failed replications to the
+# queue once the replication alarm is on.
 resource "aws_s3_bucket_notification" "media_replication_failures" {
-  count      = var.enable_replication_alarm ? 1 : 0
-  bucket     = aws_s3_bucket.media.id
-  depends_on = [aws_sqs_queue_policy.replication_failures]
+  bucket      = aws_s3_bucket.media.id
+  eventbridge = true
+  depends_on  = [aws_sqs_queue_policy.replication_failures]
 
-  queue {
-    queue_arn = aws_sqs_queue.replication_failures[0].arn
-    events    = ["s3:Replication:OperationFailedReplication"]
+  dynamic "queue" {
+    for_each = var.enable_replication_alarm ? [1] : []
+    content {
+      queue_arn = aws_sqs_queue.replication_failures[0].arn
+      events    = ["s3:Replication:OperationFailedReplication"]
+    }
   }
+}
+
+moved {
+  from = aws_s3_bucket_notification.media_replication_failures[0]
+  to   = aws_s3_bucket_notification.media_replication_failures
+}
+
+# ── Member media deleted in bulk ─────────────────────────────────────────────
+# A deleted photo stays recoverable as a superseded version for 30 days, and
+# that window is only worth having if someone learns of a mass delete inside
+# it. Members and erasure delete photos every day, so a single delete is not
+# news; the count is. The rule matches each object deleted through the API,
+# leaving out lifecycle expiry and the pending upload area, whose sources the
+# transcode worker deletes as routine, and the alarm counts the matches. A
+# multi-object delete still counts once per object, because S3 sends one event
+# per key.
+resource "aws_cloudwatch_event_rule" "media_deleted" {
+  name        = "${local.prefix}-media-deleted"
+  description = "A member media object deleted through the API, outside the pending upload area; counted by the mass-delete alarm"
+
+  event_pattern = jsonencode({
+    source        = ["aws.s3"]
+    "detail-type" = ["Object Deleted"]
+    detail = {
+      bucket = { name = [aws_s3_bucket.media.bucket] }
+      reason = ["DeleteObject"]
+      object = { key = [{ "anything-but" = { prefix = "pending/" } }] }
+    }
+  })
+}
+
+resource "aws_cloudwatch_metric_alarm" "media_mass_delete" {
+  alarm_name          = "${local.prefix}-media-mass-delete"
+  comparison_operator = "GreaterThanThreshold"
+  evaluation_periods  = 1
+  metric_name         = "MatchedEvents"
+  namespace           = "AWS/Events"
+  dimensions          = { RuleName = aws_cloudwatch_event_rule.media_deleted.name }
+  period              = 300
+  statistic           = "Sum"
+  threshold           = var.media_delete_alarm_threshold
+  treat_missing_data  = "notBreaching"
+  alarm_description   = "More member media objects deleted in five minutes than ordinary use explains; each stays recoverable as a version for 30 days"
+  alarm_actions       = local.critical_alarm_actions
+  ok_actions          = local.critical_alarm_actions
 }
 
 resource "aws_s3_bucket_notification" "archive_replication_failures" {

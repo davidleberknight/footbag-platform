@@ -249,6 +249,12 @@ variable "enable_replication_alarm" {
   default     = false
 }
 
+variable "media_delete_alarm_threshold" {
+  description = "Member media objects deleted through the API in five minutes above which the mass-delete alarm fires. Above one member's account deletion with a large gallery, two objects per photo, and far below a sweep of the bucket."
+  type        = number
+  default     = 250
+}
+
 # ── Production arming switches ────────────────────────────────────────────────
 # Each switch is published as an SSM app/* parameter and synced into the host
 # env by every deploy, which also derives the matching adapter on production

@@ -58,5 +58,5 @@ if ! stack_wait_ready; then
   crr_finish
 fi
 
-echo "    footbag active, every container running and healthy, readiness answering"
+echo "    footbag active, every container the crash-loop breaker does not hold down running and healthy, readiness answering"
 crr_finish

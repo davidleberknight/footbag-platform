@@ -118,8 +118,11 @@
 # for nothing. The pause goes through the same root-side body the pause lever
 # uses, before the deploy, and is read back; a pause that does not read back
 # stops the run before the deploy. A marker this run cannot read refuses the
-# disarm before anything changes. Re-arming never clears the pause: that is the
-# lever's job, done deliberately. Before launch nothing here changes.
+# disarm before anything changes. A disarm that finds payments already dark in
+# all three places still owes the pause: it reads the switch, and when the switch
+# is not set it asks for APPLY, sets it and reads it back, deploying nothing.
+# Re-arming never clears the pause: that is the lever's job, done deliberately.
+# Before launch nothing here changes.
 #
 # Steps (referenced by --from-step, so a failure part-way is resumable):
 #   1  the provider-side precondition for this switch and direction. Its reads
@@ -905,6 +908,185 @@ if [[ -z "$TFVARS_OVERRIDE" ]]; then
   aws_profile_ensure || exit 1
 fi
 
+# ── After launch, a payments disarm also pauses payments ─────────────────────
+#
+# Read on every resume point, because the pause itself happens at step 4. Only
+# the exact value "true" means launched, matching the marker script; any other
+# readable value is before launch. A read that fails refuses the run here,
+# before anything changes: guessing "before launch" would open the stub checkout
+# on a launched site, and guessing "after launch" would pause on a reason nobody
+# can state. Synthetic mode without --profile reaches no AWS and reads nothing.
+POST_LAUNCH_PAUSE=0
+if [[ "$SWITCH" == "payments" && "$STATE" == "dark" && "$TARGET" == "production" ]]; then
+  if [[ -n "$TFVARS_OVERRIDE" && -z "$AWS_PROFILE_ARG" ]]; then
+    echo "SYNTHETIC: the production-live marker is not read without --profile; treated as before launch." >&2
+  else
+    marker_args=()
+    [[ -n "$AWS_PROFILE_ARG" ]] && marker_args=(--profile "$AWS_PROFILE_ARG")
+    if ! MARKER_VALUE="$(aws ssm get-parameter --name /footbag/production/app/production_live \
+        --query 'Parameter.Value' --output text "${marker_args[@]}" 2>/dev/null)"; then
+      echo "REFUSING: could not read /footbag/production/app/production_live." >&2
+      echo "" >&2
+      echo "  After launch, disarming must also pause payments, because a dark host's stub" >&2
+      echo "  checkout would let any member take a tier without paying. Without the marker" >&2
+      echo "  this run cannot tell which side of launch it is on, so it does not guess." >&2
+      echo "  Fix the profile's access to that parameter and re-run." >&2
+      echo "" >&2
+      echo "  Nothing has been changed." >&2
+      exit 1
+    fi
+    if [[ "$MARKER_VALUE" == "true" ]]; then
+      POST_LAUNCH_PAUSE=1
+    else
+      echo "The production-live marker reads '${MARKER_VALUE}': before launch, so payments are not paused."
+      echo ""
+    fi
+    unset marker_args MARKER_VALUE
+  fi
+fi
+
+# Sets the payments pause on the host and reads it back, after launch only. One
+# session on the shared wire: the password read once from the credential file,
+# then the values, then the same root-side body the pause lever sends, so the
+# append-only write and the read-back are the lever's own. Any failure stops the
+# run before the deploy: deploying the stub onto a launched site unpaused is the
+# outcome this exists to prevent.
+# Sends one pause-switch action (pause or status) to the host through the shared
+# remote half, on one stream with one credential read, and sets PAUSE_STATE to
+# the switch value the host reads back. Exits with what failed; `when` says in
+# the message how far the run had got.
+#
+# The remote report helper goes ahead of the half on the same stream, so every
+# problem the half meets is marked and listed in this run's closing report. Run
+# in this shell, never in a command substitution, so those records survive. The
+# session's output is kept in a temp file: its SWITCH_PAUSED line is the
+# read-back judged below, and the rest is shown as before.
+PAUSE_STATE=""
+pause_switch_remote() {
+  local action="$1" when="$2" alias="footbag-$TARGET" pass="" out=""
+  PAUSE_STATE=""
+  if ! arming_select_credential; then
+    cr_error "cannot reach the payments pause: ${ARMING_CRED_WHY}."
+    echo "       $when" >&2
+    exit 1
+  fi
+  IFS= read -r pass < "$ARMING_CRED_FILE" || true
+  if [[ -z "$pass" ]]; then
+    cr_error "cannot reach the payments pause: the credential file's first line is empty."
+    echo "       $when" >&2
+    exit 1
+  fi
+  require_ssh_alias "$alias" || exit 1
+  SUDO_PASS="$pass" require_host_is "$alias" "$TARGET" || exit 1
+  send_pause() {
+    {
+      printf '%s\n' "$pass"
+      printf 'DB_FILE=%q\n' "/srv/footbag/db/footbag.db"
+      printf 'CONFIG_KEY=%q\n' 'payments_paused'
+      printf 'ACTION=%q\n' "$action"
+      printf 'REASON=%q\n' "payments disarmed after launch by scripts/arming.sh; the stub checkout would grant tiers without payment"
+      printf 'ACTOR=%q\n' ''
+      cat "$REPO_ROOT/scripts/lib/closing-report-remote.sh" \
+        "$REPO_ROOT/scripts/internal/runtime-pause-remote.sh"
+    } | "$HOST_SSH_BIN" "${HOST_SSH_OPTS[@]}" "$alias" 'sudo -k -S -p "" bash'
+  }
+  # The session's lines are shown as they arrive; only the SWITCH_PAUSED line
+  # the switch is read from is written to $out, never the rest of the stream.
+  pause_read() {
+    local line
+    send_pause | while IFS= read -r line || [[ -n "$line" ]]; do
+      if [[ "$line" == SWITCH_PAUSED=* ]]; then
+        printf '%s\n' "$line"
+      else
+        printf '%s\n' "$line" >&2
+      fi
+    done
+    return "${PIPESTATUS[0]}"
+  }
+  out="$(mktemp "${TMPDIR:-/tmp}/footbag-arming-pause.XXXXXX")"
+  ARMING_TMPS+=("$out")
+  if ! cr_run_marked "payments pause (${action}) on ${alias}" -- pause_read > "$out"; then
+    cr_error "the payments pause step failed on $alias."
+    echo "       $when" >&2
+    exit 1
+  fi
+  PAUSE_STATE="$(sed -n 's/^SWITCH_PAUSED=//p' "$out" | tail -1)"
+}
+
+post_launch_pause() {
+  (( POST_LAUNCH_PAUSE )) || return 0
+  local state=""
+  echo "  Pausing payments before the deploy (production is live)."
+  pause_switch_remote pause "Nothing has been deployed. Resume with --from-step 4."
+  state="$PAUSE_STATE"
+  if [[ "$state" != "1" ]]; then
+    cr_error "the payments pause did not take: the host reads '${state:-nothing}', not 1."
+    echo "       Nothing has been deployed. Resume with --from-step 4." >&2
+    exit 1
+  fi
+  cr_proved "the payments pause on $TARGET reads 1 on the host before the deploy"
+  echo "  payments on $TARGET: PAUSED (read back from the host). New purchases and"
+  echo "  donations are refused; webhooks keep settling money already in flight."
+  echo ""
+}
+
+# The status view's Payments row says nothing about the pause, so a launched
+# disarm proves it separately, on every run, a resumed one included: a run that
+# crashed after step 4's deploy, or resumed past it, must not report a verified
+# dark production while new purchases are still accepted.
+verify_pause_held() {
+  (( POST_LAUNCH_PAUSE )) || return 0
+  local now=""
+  pause_switch_remote status "The disarm itself is in place; resume with --from-step 4 to set the pause."
+  now="$PAUSE_STATE"
+  if [[ "$now" != "1" ]]; then
+    cr_error "payments are dark but the payments pause reads '${now:-nothing}', not 1."
+    echo "       New purchases are not refused, so the stub checkout could grant tiers" >&2
+    echo "       without payment. Resume with --from-step 4 to set it." >&2
+    exit 1
+  fi
+  echo "  payments pause on $TARGET: PAUSED (read back from the host)."
+  cr_proved "the payments pause on $TARGET still reads 1 on the host after the deploy"
+}
+
+# A launched production already dark everywhere still owes the pause: the dark
+# host runs the stub checkout whichever run took it dark, and a pause resumed
+# since then leaves tiers free for the taking. So the already-dark stop reads the
+# switch first, and asks for nothing when it holds. When it does not, setting it
+# is a production change, so it is stated and confirmed with a typed APPLY, as
+# the pause lever confirms the same write, then set and read back.
+already_dark_pause() {
+  (( POST_LAUNCH_PAUSE )) || return 0
+  pause_switch_remote status "Nothing has been changed. Re-run to set the pause."
+  if [[ "$PAUSE_STATE" == "1" ]]; then
+    echo "  payments pause on $TARGET: PAUSED (read back from the host)."
+    cr_proved "the payments pause on $TARGET reads 1 on the host, as a launched site with payments dark needs"
+    return 0
+  fi
+  echo ""
+  echo "Production is live and payments are dark, but the payments pause reads"
+  echo "'${PAUSE_STATE:-nothing}', not 1. The dark host runs the stub checkout, so until it"
+  echo "is paused any member can take a tier without paying. This sets the pause on"
+  echo "$TARGET and reads it back. Nothing is deployed."
+  echo ""
+  tty_discard_pending
+  printf "Type 'APPLY' to pause payments on %s: " "$TARGET"
+  read -r TYPED
+  if [[ "$TYPED" != "APPLY" ]]; then
+    echo "Aborted: nothing has been changed. New purchases are still not refused." >&2
+    exit 1
+  fi
+  pause_switch_remote pause "Nothing has been changed. Re-run to set the pause."
+  if [[ "$PAUSE_STATE" != "1" ]]; then
+    cr_error "the payments pause did not take: the host reads '${PAUSE_STATE:-nothing}', not 1."
+    echo "       Re-run to set it." >&2
+    exit 1
+  fi
+  echo "  payments on $TARGET: PAUSED (read back from the host). New purchases and"
+  echo "  donations are refused; webhooks keep settling money already in flight."
+  cr_proved "the payments pause on $TARGET reads 1 on the host after this run set it"
+}
+
 # ── Already there? Then say so and stop, before asking for anything ──────────
 #
 # Arming is three places that must agree: the tfvars flag, the SSM parameter the
@@ -941,13 +1123,20 @@ if (( FROM_STEP <= 1 )) && [[ "$MODE" != "status" ]]; then
     echo "  SSM (/footbag/$TARGET/app/$SSM_SUFFIX): $sc_ssm"
     echo "  host footbag-$TARGET (/srv/footbag/env): $HOST_ARMED_VAR=$sc_host"
     echo ""
-    echo "Nothing to do, so nothing was asked and nothing was run. The adapter the"
-    echo "host derives from this switch is reported by:"
+    if (( POST_LAUNCH_PAUSE )); then
+      echo "The switch needs nothing, so nothing is applied or deployed. Production is"
+      echo "live, so the payments pause is read next. The adapter the host derives from"
+      echo "this switch is reported by:"
+    else
+      echo "Nothing to do, so nothing was asked and nothing was run. The adapter the"
+      echo "host derives from this switch is reported by:"
+    fi
     echo "  scripts/bringup-status.sh --target $TARGET"
     echo ""
     echo "To re-publish the parameter and re-derive the adapter anyway, name the step:"
     echo "  scripts/arming.sh --target $TARGET --switch $SWITCH --state $STATE --from-step 3"
     cr_proved "the tfvars, the SSM parameter and the host env file all read $STATE"
+    already_dark_pause
     cr_finish
   fi
   if [[ "$CURRENT_TFVARS" == "$STATE" ]]; then
@@ -966,43 +1155,6 @@ if (( FROM_STEP <= 1 )) && [[ "$MODE" != "status" ]]; then
     fi
   fi
   unset sc_ssm sc_host
-fi
-
-# ── After launch, a payments disarm also pauses payments ─────────────────────
-#
-# Read on every resume point, because the pause itself happens at step 4. Only
-# the exact value "true" means launched, matching the marker script; any other
-# readable value is before launch. A read that fails refuses the run here,
-# before anything changes: guessing "before launch" would open the stub checkout
-# on a launched site, and guessing "after launch" would pause on a reason nobody
-# can state. Synthetic mode without --profile reaches no AWS and reads nothing.
-POST_LAUNCH_PAUSE=0
-if [[ "$SWITCH" == "payments" && "$STATE" == "dark" && "$TARGET" == "production" ]]; then
-  if [[ -n "$TFVARS_OVERRIDE" && -z "$AWS_PROFILE_ARG" ]]; then
-    echo "SYNTHETIC: the production-live marker is not read without --profile; treated as before launch." >&2
-  else
-    marker_args=()
-    [[ -n "$AWS_PROFILE_ARG" ]] && marker_args=(--profile "$AWS_PROFILE_ARG")
-    if ! MARKER_VALUE="$(aws ssm get-parameter --name /footbag/production/app/production_live \
-        --query 'Parameter.Value' --output text "${marker_args[@]}" 2>/dev/null)"; then
-      echo "REFUSING: could not read /footbag/production/app/production_live." >&2
-      echo "" >&2
-      echo "  After launch, disarming must also pause payments, because a dark host's stub" >&2
-      echo "  checkout would let any member take a tier without paying. Without the marker" >&2
-      echo "  this run cannot tell which side of launch it is on, so it does not guess." >&2
-      echo "  Fix the profile's access to that parameter and re-run." >&2
-      echo "" >&2
-      echo "  Nothing has been changed." >&2
-      exit 1
-    fi
-    if [[ "$MARKER_VALUE" == "true" ]]; then
-      POST_LAUNCH_PAUSE=1
-    else
-      echo "The production-live marker reads '${MARKER_VALUE}': before launch, so payments are not paused."
-      echo ""
-    fi
-    unset marker_args MARKER_VALUE
-  fi
 fi
 
 # ── Step 1: the provider side, which this script cannot do for you ───────────
@@ -1391,110 +1543,6 @@ if (( FROM_STEP <= 2 )); then
   fi
   echo ""
 fi
-
-# Sets the payments pause on the host and reads it back, after launch only. One
-# session on the shared wire: the password read once from the credential file,
-# then the values, then the same root-side body the pause lever sends, so the
-# append-only write and the read-back are the lever's own. Any failure stops the
-# run before the deploy: deploying the stub onto a launched site unpaused is the
-# outcome this exists to prevent.
-# Sends one pause-switch action (pause or status) to the host through the shared
-# remote half, on one stream with one credential read, and sets PAUSE_STATE to
-# the switch value the host reads back. Exits with what failed; `when` says in
-# the message how far the run had got.
-#
-# The remote report helper goes ahead of the half on the same stream, so every
-# problem the half meets is marked and listed in this run's closing report. Run
-# in this shell, never in a command substitution, so those records survive. The
-# session's output is kept in a temp file: its SWITCH_PAUSED line is the
-# read-back judged below, and the rest is shown as before.
-PAUSE_STATE=""
-pause_switch_remote() {
-  local action="$1" when="$2" alias="footbag-$TARGET" pass="" out=""
-  PAUSE_STATE=""
-  if ! arming_select_credential; then
-    cr_error "cannot reach the payments pause: ${ARMING_CRED_WHY}."
-    echo "       $when" >&2
-    exit 1
-  fi
-  IFS= read -r pass < "$ARMING_CRED_FILE" || true
-  if [[ -z "$pass" ]]; then
-    cr_error "cannot reach the payments pause: the credential file's first line is empty."
-    echo "       $when" >&2
-    exit 1
-  fi
-  require_ssh_alias "$alias" || exit 1
-  SUDO_PASS="$pass" require_host_is "$alias" "$TARGET" || exit 1
-  send_pause() {
-    {
-      printf '%s\n' "$pass"
-      printf 'DB_FILE=%q\n' "/srv/footbag/db/footbag.db"
-      printf 'CONFIG_KEY=%q\n' 'payments_paused'
-      printf 'ACTION=%q\n' "$action"
-      printf 'REASON=%q\n' "payments disarmed after launch by scripts/arming.sh; the stub checkout would grant tiers without payment"
-      printf 'ACTOR=%q\n' ''
-      cat "$REPO_ROOT/scripts/lib/closing-report-remote.sh" \
-        "$REPO_ROOT/scripts/internal/runtime-pause-remote.sh"
-    } | "$HOST_SSH_BIN" "${HOST_SSH_OPTS[@]}" "$alias" 'sudo -k -S -p "" bash'
-  }
-  # The session's lines are shown as they arrive; only the SWITCH_PAUSED line
-  # the switch is read from is written to $out, never the rest of the stream.
-  pause_read() {
-    local line
-    send_pause | while IFS= read -r line || [[ -n "$line" ]]; do
-      if [[ "$line" == SWITCH_PAUSED=* ]]; then
-        printf '%s\n' "$line"
-      else
-        printf '%s\n' "$line" >&2
-      fi
-    done
-    return "${PIPESTATUS[0]}"
-  }
-  out="$(mktemp "${TMPDIR:-/tmp}/footbag-arming-pause.XXXXXX")"
-  ARMING_TMPS+=("$out")
-  if ! cr_run_marked "payments pause (${action}) on ${alias}" -- pause_read > "$out"; then
-    cr_error "the payments pause step failed on $alias."
-    echo "       $when" >&2
-    exit 1
-  fi
-  PAUSE_STATE="$(sed -n 's/^SWITCH_PAUSED=//p' "$out" | tail -1)"
-}
-
-post_launch_pause() {
-  (( POST_LAUNCH_PAUSE )) || return 0
-  local state=""
-  echo "  Pausing payments before the deploy (production is live)."
-  pause_switch_remote pause "Nothing has been deployed. Resume with --from-step 4."
-  state="$PAUSE_STATE"
-  if [[ "$state" != "1" ]]; then
-    cr_error "the payments pause did not take: the host reads '${state:-nothing}', not 1."
-    echo "       Nothing has been deployed. Resume with --from-step 4." >&2
-    exit 1
-  fi
-  cr_proved "the payments pause on $TARGET reads 1 on the host before the deploy"
-  echo "  payments on $TARGET: PAUSED (read back from the host). New purchases and"
-  echo "  donations are refused; webhooks keep settling money already in flight."
-  echo ""
-}
-
-# The status view's Payments row says nothing about the pause, so a launched
-# disarm proves it separately, on every run, a resumed one included: a run that
-# crashed after step 4's deploy, or resumed past it, must not report a verified
-# dark production while new purchases are still accepted.
-verify_pause_held() {
-  (( POST_LAUNCH_PAUSE )) || return 0
-  local now=""
-  pause_switch_remote status "The disarm itself is in place; resume with --from-step 4 to set the pause."
-  now="$PAUSE_STATE"
-  if [[ "$now" != "1" ]]; then
-    cr_error "payments are dark but the payments pause reads '${now:-nothing}', not 1."
-    echo "       New purchases are not refused, so the stub checkout could grant tiers" >&2
-    echo "       without payment. Resume with --from-step 4 to set it." >&2
-    exit 1
-  fi
-  echo "  payments pause on $TARGET: PAUSED (read back from the host)."
-  cr_proved "the payments pause on $TARGET still reads 1 on the host after the deploy"
-}
 
 # Runs the status view and, for payments on production, judges it. The view
 # always exits 0 and reports, so its verdict is read from the Payments row:

@@ -204,6 +204,27 @@ data "aws_iam_policy_document" "media_dr" {
       values   = ["false"]
     }
   }
+
+  # A superseded photo version is the recovery headroom, and it leaves only by
+  # lifecycle expiry. Erasure still reaches this copy, because a member's delete
+  # replicates here as a delete marker and the version beneath it expires with
+  # the noncurrent window. Only the operator user deletes a version by hand, as
+  # restore-bucket.sh does when it clears its own drill object.
+  statement {
+    sid    = "DenyBackupVersionDeletion"
+    effect = "Deny"
+    principals {
+      type        = "AWS"
+      identifiers = ["*"]
+    }
+    actions   = ["s3:DeleteObjectVersion"]
+    resources = ["${aws_s3_bucket.media_dr.arn}/*"]
+    condition {
+      test     = "ArnNotEquals"
+      variable = "aws:PrincipalArn"
+      values   = ["arn:aws:iam::${var.aws_account_id}:user/footbag-operator"]
+    }
+  }
 }
 
 resource "aws_s3_bucket_policy" "media_dr" {

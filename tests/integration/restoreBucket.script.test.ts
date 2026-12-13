@@ -29,6 +29,9 @@ import * as fs from 'node:fs';
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
 import { createScratchDir, removeScratch } from '../fixtures/scratchDir';
 import { awsIdentityStubEnv } from '../fixtures/awsIdentityStub';
+import { connectingAs, SHARED_ACCOUNT } from '../fixtures/sshConfigStub';
+import { createTestDb } from '../fixtures/testDb';
+import { insertMember, insertMediaItem } from '../fixtures/factories';
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const SCRIPT = path.join(REPO_ROOT, 'scripts', 'restore-bucket.sh');
@@ -58,13 +61,13 @@ let fakeTf: string;
 const FAKE_AWS = String.raw`#!/usr/bin/env bash
 printf '%s\n' "$*" >> "$FAKE_AWS_LOG"
 W="$FAKE_WORLD"
-bucket=""; key=""; region=""; vid=""; srcregion=""; sclass=""; query=""; excl=""; dryrun=0; del=0; prev=""
+bucket=""; key=""; region=""; vid=""; srcregion=""; sclass=""; query=""; excls=(); dryrun=0; del=0; prev=""
 csrc=""; ifmatch=""; ifnone=""; has_ifmatch=0; pfx=""; body=""; last=""
 for a in "$@"; do
   case "$prev" in
     --bucket) bucket="$a" ;; --key) key="$a" ;; --region) region="$a" ;; --version-id) vid="$a" ;;
     --source-region) srcregion="$a" ;; --storage-class) sclass="$a" ;; --query) query="$a" ;;
-    --exclude) excl="$a" ;; --copy-source) csrc="$a" ;; --if-match) ifmatch="$a"; has_ifmatch=1 ;;
+    --exclude) excls+=("$a") ;; --copy-source) csrc="$a" ;; --if-match) ifmatch="$a"; has_ifmatch=1 ;;
     --if-none-match) ifnone="$a" ;; --prefix) pfx="$a" ;; --body) body="$a" ;;
   esac
   last="$a"
@@ -209,7 +212,10 @@ case "$1 $2" in
     while IFS=$'\t' read -r k size _; do
       [[ -z "$k" ]] && continue
       [[ "$k" == "$spfx"* ]] || continue
-      [[ -n "$excl" && "$k" == $excl ]] && continue
+      # Each --exclude is a pattern on the key below the synced path, as the CLI reads it.
+      rel="\${k#"$spfx"}"; skip=0
+      for e in "\${excls[@]}"; do [[ "$rel" == $e ]] && skip=1; done
+      (( skip )) && continue
       have="$(grep -P "^\Q$k\E\t" "$W/$dst/objects.tsv" | cut -f2)"
       [[ "$have" == "$size" ]] && continue
       if (( dryrun )); then echo "(dryrun) copy: s3://$src/$k to s3://$dst/$k"; continue; fi
@@ -224,6 +230,12 @@ case "$1 $2" in
       echo "copy: s3://$src/$k to s3://$dst/$k"; n=$((n + 1))
     done < "$W/$src/objects.tsv"
     [[ -n "$FAKE_DRY_EXTRA" && "$dryrun" == 1 ]] && echo "$FAKE_DRY_EXTRA"
+    # FAKE_DRY_LATE_KEY: from dry run number FAKE_DRY_LATE_FROM on, the plan also
+    # lists this key, as one the served bucket lost while a run was waiting.
+    if [[ -n "$FAKE_DRY_LATE_KEY" && "$dryrun" == 1 ]]; then
+      dn=$(( $(cat "$W/dry_n" 2>/dev/null || echo 0) + 1 )); echo "$dn" > "$W/dry_n"
+      (( dn >= FAKE_DRY_LATE_FROM )) && echo "(dryrun) copy: s3://$src/$FAKE_DRY_LATE_KEY to s3://$dst/$FAKE_DRY_LATE_KEY"
+    fi
     if (( del && ! dryrun )); then
       while IFS=$'\t' read -r k _; do
         grep -qP "^\Q$k\E\t" "$W/$src/objects.tsv" && continue
@@ -301,11 +313,85 @@ const ALL_OUTPUTS = {
   snapshots_bucket_name: SNAPSHOTS,
 };
 
+/**
+ * The photo restore reads, on the target's host, the media the live database
+ * still describes. The stand-in host answers the identity check the way a host
+ * does, then runs whatever the run sent it with real bash, so the real remote
+ * half reads a real scratch database built from the factories.
+ */
+const HOST_SSH = String.raw`#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_SSH_LOG"
+case "$*" in
+  *footbag-host-identity*) cat >/dev/null; printf -- "---FOOTBAG-HOST-ENV---\n%s\n---FOOTBAG-HOST-URL---\n\n---FOOTBAG-END---\n" "$FAKE_HOST_ENV"; exit 0 ;;
+esac
+[[ -n "$FAKE_HOST_DOWN" ]] && { echo "ssh: connect to host footbag port 22: Connection refused" >&2; exit 255; }
+IFS= read -r pass
+# A stream cut short on the way back: everything but the media list's last line.
+[[ -n "$FAKE_HOST_TRUNCATE" ]] && { bash | grep -v '^MEDIA-KEYS-END'; exit 0; }
+# A list whose end line announces one item more than it carried, keys right.
+[[ -n "$FAKE_HOST_MISCOUNT" ]] && { bash | awk -F'\t' -v OFS='\t' '/^MEDIA-KEYS-END/ { $3 = $3 + 1 } { print }'; exit 0; }
+exec bash
+`;
+
+/**
+ * The keys the database describes on the next run: null means every key the
+ * photo buckets of the test world hold, the state of a restore with nothing
+ * erased; a list means exactly those, so a key left out of it is one a member
+ * erased or deleted.
+ */
+let described: string[] | null;
+/** What the operator's credential file sends on stdin: the host sudo password. */
+let operatorStdin: string;
+/** Media items the database also holds, each with its own id and two keys. */
+let describedItems: Array<{ id: string; thumb: string; display: string }>;
+
+function worldMediaKeys(): string[] {
+  const keys = new Set<string>();
+  for (const name of [MEDIA, MEDIA_DR]) {
+    const objs = path.join(world, name, 'objects.tsv');
+    if (fs.existsSync(objs)) for (const [k] of objects(name)) keys.add(k);
+    const vers = path.join(world, name, 'versions.json');
+    if (fs.existsSync(vers)) {
+      const l = listing(name);
+      for (const v of [...l.Versions, ...l.DeleteMarkers]) keys.add(v.Key);
+    }
+  }
+  return [...keys];
+}
+
+/** A scratch host database whose media items name exactly these keys, and its env file. */
+function hostDatabase(target: string, keys: string[]): string {
+  const dbDir = path.join(dir, 'host-db');
+  fs.rmSync(dbDir, { recursive: true, force: true });
+  fs.mkdirSync(dbDir);
+  const db = createTestDb(path.join(dbDir, 'footbag.db'));
+  const owner = insertMember(db, {});
+  for (const k of keys) insertMediaItem(db, { uploader_member_id: owner, s3_key_thumb: k, s3_key_display: k });
+  for (const m of describedItems) insertMediaItem(db, { uploader_member_id: owner, id: m.id, s3_key_thumb: m.thumb, s3_key_display: m.display });
+  db.close();
+  const envFile = path.join(dir, 'host.env');
+  fs.writeFileSync(envFile, `FOOTBAG_ENV=${target}\nFOOTBAG_DB_DIR=${dbDir}\n`);
+  return envFile;
+}
+
 function run(args: string[], env: Record<string, string> = {}, target = 'staging') {
+  const hostSsh = path.join(dir, 'ssh-host');
+  fs.writeFileSync(hostSsh, HOST_SSH, { mode: 0o755 });
+  const knownHosts = path.join(dir, 'known_hosts');
+  fs.writeFileSync(knownHosts, `footbag-${target} ssh-ed25519 AAAAstub\n`, { mode: 0o600 });
+  const envFile = hostDatabase(target, described ?? worldMediaKeys());
   const res = spawnSync('bash', [SCRIPT, ...args], {
     encoding: 'utf8',
+    input: operatorStdin,
     env: {
       ...process.env,
+      ...connectingAs(SHARED_ACCOUNT, dir),
+      FOOTBAG_HOST_SSH_BIN: hostSsh,
+      FOOTBAG_KNOWN_HOSTS: knownHosts,
+      FAKE_SSH_LOG: path.join(dir, 'ssh.log'),
+      FAKE_HOST_ENV: target,
+      FAKE_HOST_DOWN: '', FAKE_HOST_TRUNCATE: '', FAKE_HOST_MISCOUNT: '',
+      ENV_PATH: envFile,
       ...awsIdentityStubEnv(dir),
       RESTORE_BUCKET_AWS_BIN: fakeAws,
       RESTORE_BUCKET_TERRAFORM_BIN: fakeTf,
@@ -315,7 +401,7 @@ function run(args: string[], env: Record<string, string> = {}, target = 'staging
       FAKE_TF_OUTPUTS: tfOutputs,
       FAKE_TF_TREE: path.join(REPO_ROOT, 'terraform', target),
       FAKE_TF_FAIL: '', FAKE_HEAD_ABSENT: '', FAKE_DELETE_FAIL: '', FAKE_SYNC_FAIL_AFTER: '',
-      FAKE_COPY_CLASS: '', FAKE_COPY_SIZE: '', FAKE_DRY_EXTRA: '',
+      FAKE_COPY_CLASS: '', FAKE_COPY_SIZE: '', FAKE_DRY_EXTRA: '', FAKE_DRY_LATE_KEY: '', FAKE_DRY_LATE_FROM: '',
       FAKE_CONCURRENT_WRITE: '', FAKE_RACE_AFTER_HEAD: '', FAKE_DELETE_AFTER_HEAD: '', FAKE_COPY_ID_WRONG: '',
       FAKE_NOW: '2026-11-20T00:00:00+00:00',
       ...env,
@@ -340,6 +426,9 @@ function currentOf(l: VersionListing, key: string): { id: string; marker: boolea
 }
 
 beforeEach(() => {
+  described = null;
+  describedItems = [];
+  operatorStdin = 'stub-sudo-pass\n';
   dir = createScratchDir('restore-bucket');
   world = path.join(dir, 'world');
   fs.mkdirSync(world);
@@ -384,8 +473,9 @@ describe('restore-bucket: from the backup copy', () => {
       // the CLI picks when none is given.
       expect(s).toContain('--storage-class STANDARD');
     }
-    // The plan, the copy, and the second dry run that proves nothing is left.
-    expect(syncs().map((s) => s.includes('--dryrun'))).toEqual([true, false, true]);
+    // The plan, the plan read again after the confirmation, the copy, and the
+    // dry run that proves nothing is left.
+    expect(syncs().map((s) => s.includes('--dryrun'))).toEqual([true, true, false, true]);
     expect(res.stderr).toContain('finds nothing left to copy');
     expect(res.stderr).toContain('2 copied key(s) read back');
   });
@@ -862,6 +952,8 @@ describe('restore-bucket: from earlier versions', () => {
     expect(res.status, res.stderr).toBe(0);
     expect(currentOf(listing(SNAPSHOTS), 'daily/db.sqlite.gz')).toMatchObject({ size: 50 });
     expect(copies()[0]).toContain(`--copy-source ${SNAPSHOTS}/daily/db.sqlite.gz?versionId=`);
+    // A bucket with no media list reports no count of files the database dropped.
+    expect(res.stderr).not.toContain('no longer described');
   });
 
   it('reads the time in its own zone and treats a delete exactly at the time as before it', () => {
@@ -975,6 +1067,207 @@ else
 fi
 cat "$tmp" > "$M/versions.json"; rm -f "$tmp"
 `;
+
+describe('restore-bucket: a photo restore never brings back what a member erased', () => {
+  const asOf = ['--from-versions', '--as-of', '2026-11-01T12:00:00Z'];
+  const sshCalls = () => {
+    const f = path.join(dir, 'ssh.log');
+    return fs.existsSync(f) ? fs.readFileSync(f, 'utf8').split('\n').filter(Boolean) : [];
+  };
+
+  it('leaves out of a backup copy every object the database no longer describes, and lists it', () => {
+    // Defect caught: a photo a member erased, still in the backup because its
+    // delete had not replicated, copied back into the served bucket.
+    described = ['photos/a.jpg', 'photos/b.jpg', 'photos/new.jpg'];
+    const res = run(['--target', 'staging', '--bucket', 'media', '--yes']);
+    expect(res.status, res.stderr).toBe(0);
+    expect(objects(MEDIA).map((o) => o[0]).sort()).toEqual(['photos/a.jpg', 'photos/b.jpg', 'photos/new.jpg']);
+    expect(res.stdout).toMatch(/1 object\(s\) in s3:\/\/\S+ are no longer described[^\n]*\n {6}photos\/c\.jpg\n/);
+    expect(res.stdout).toContain('1 object(s) would be copied');
+    // The copy and the dry run that verifies it leave out the same key, so the
+    // erased photo is not reported as still missing.
+    for (const s of syncs().slice(-2)) expect(s).toContain('--exclude photos/c.jpg');
+    expect(res.stderr).toContain('finds nothing left to copy');
+  });
+
+  it('copies back a drill object on a whole-bucket restore, which no database row describes', () => {
+    // Defect caught: the drill's own throwaway objects judged erased on a
+    // whole-bucket restore, so the drill could never prove a full recovery.
+    bucket(MEDIA_DR, 'us-west-2', [['photos/a.jpg', 10, 'ONEZONE_IA'], ['drill/x/probe.txt', 33, 'ONEZONE_IA']]);
+    described = ['photos/a.jpg', 'photos/new.jpg'];
+    const res = run(['--target', 'staging', '--bucket', 'media', '--yes']);
+    expect(res.status, res.stderr).toBe(0);
+    expect(objects(MEDIA).map((o) => o[0])).toContain('drill/x/probe.txt');
+  });
+
+  it('keeps an erased object out of a copy scoped to one member\'s folder, naming it below that folder', () => {
+    // Defect caught: the exclude written with the folder still on the key, which
+    // the copy reads relative to the folder, so the erased photo is copied back.
+    bucket(MEDIA_DR, 'us-west-2', [['m1/erased.jpg', 10, 'ONEZONE_IA'], ['m1/kept.jpg', 20, 'ONEZONE_IA']]);
+    bucket(MEDIA, 'us-east-1', []);
+    described = ['m1/kept.jpg'];
+    const res = run(['--target', 'staging', '--bucket', 'media', '--prefix', 'm1/', '--yes']);
+    expect(res.status, res.stderr).toBe(0);
+    expect(objects(MEDIA).map((o) => o[0])).toEqual(['m1/kept.jpg']);
+  });
+
+  it.each([
+    ['a pattern character', 'photos/odd[1].jpg'],
+    ['a leading dash the CLI would read as an option', '-dash.jpg'],
+  ])('refuses, changing nothing, when an erased key holding %s cannot be named exactly in the copy\'s exclude', (_what, odd) => {
+    // Defect caught: an erased key excluded loosely or not at all, so it is
+    // copied back, or a kept one is left out.
+    bucket(MEDIA_DR, 'us-west-2', [['photos/a.jpg', 10, 'ONEZONE_IA'], [odd, 20, 'ONEZONE_IA']]);
+    described = ['photos/a.jpg', 'photos/new.jpg'];
+    const res = run(['--target', 'staging', '--bucket', 'media', '--yes']);
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain(`${odd} cannot be named exactly`);
+    expect(writes()).toEqual([]);
+  });
+
+  it('says nothing was left to copy once erased objects are left out, never that the bucket holds the backup', () => {
+    // Defect caught: a restore whose every missing object was skipped ending
+    // with the claim that the served bucket already holds the whole backup.
+    described = ['photos/a.jpg', 'photos/new.jpg'];
+    bucket(MEDIA_DR, 'us-west-2', [['photos/a.jpg', 10, 'ONEZONE_IA'], ['photos/c.jpg', 30, 'ONEZONE_IA']]);
+    const res = run(['--target', 'staging', '--bucket', 'media', '--yes']);
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stderr).toContain('DONE, NOTHING TO COPY');
+    expect(res.stderr).toContain('that the staging database still describes');
+    expect(res.stderr).not.toContain('already holds every object in its backup copy');
+  });
+
+  it('copies nothing when the served bucket loses an undescribed object while the confirmation waits', () => {
+    // Defect caught: the skip list frozen before the prompt, so a photo erased
+    // during it is copied back unfiltered.
+    described = ['photos/a.jpg', 'photos/b.jpg', 'photos/new.jpg'];
+    const res = run(['--target', 'staging', '--bucket', 'media', '--yes'], { FAKE_DRY_LATE_KEY: 'photos/late.jpg', FAKE_DRY_LATE_FROM: '3' });
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain('while the confirmation waited');
+    expect(writes()).toEqual([]);
+  });
+
+  it('refuses a restore when the database describes no media at all', () => {
+    // Defect caught: an unrestored or wrong database judging every photo
+    // erased, so a disaster restore skips everything and reports success.
+    described = [];
+    const res = run(['--target', 'staging', '--bucket', 'media', '--yes']);
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain('describes no media at all');
+    expect(writes()).toEqual([]);
+  });
+
+  it('names upload staging apart from erased files on a restore from versions, and restores neither', () => {
+    // Defect caught: abandoned uploads the lifecycle rule expired reported as
+    // files members erased, or put back.
+    versioned(MEDIA, {
+      'photos/kept.jpg': [['v', '2026-10-01T00:00:00'], ['d', '2026-11-02T00:00:00']],
+      'pending/upload.mp4': [['v', '2026-10-01T00:00:00'], ['d', '2026-11-02T00:00:00']],
+    });
+    described = ['photos/kept.jpg'];
+    const res = run(['--target', 'staging', '--bucket', 'media', ...asOf, '--yes']);
+    expect(res.status, res.stderr).toBe(0);
+    expect(currentOf(listing(MEDIA), 'pending/upload.mp4').marker).toBe(true);
+    expect(res.stdout).toContain('1 key(s) under the upload staging folder pending/');
+    expect(res.stdout).not.toContain('no longer described');
+  });
+
+  it('leaves a key the database no longer describes deleted or overwritten on a restore from versions, and lists it', () => {
+    // Defect caught: a point-in-time restore removing the delete marker an
+    // erasure wrote, or copying back the photo an erasure overwrote.
+    versioned(MEDIA, {
+      'photos/kept.jpg': [['v', '2026-10-01T00:00:00'], ['d', '2026-11-02T00:00:00']],
+      'photos/erased.jpg': [['v', '2026-10-01T00:00:00'], ['d', '2026-11-02T00:00:00']],
+      'photos/erased-overwritten.jpg': [['v', '2026-10-01T00:00:00', 111], ['v', '2026-11-02T00:00:00', 222]],
+    });
+    described = ['photos/kept.jpg'];
+    const res = run(['--target', 'staging', '--bucket', 'media', ...asOf, '--yes']);
+    expect(res.status, res.stderr).toBe(0);
+    const after = listing(MEDIA);
+    expect(currentOf(after, 'photos/kept.jpg').marker).toBe(false);
+    expect(currentOf(after, 'photos/erased.jpg').marker).toBe(true);
+    expect(currentOf(after, 'photos/erased-overwritten.jpg')).toMatchObject({ marker: false, size: 222 });
+    expect(copies()).toEqual([]);
+    // The listed section: the indented key lines under its heading.
+    const after_ = res.stdout.split('no longer described')[1] ?? '';
+    const listed = after_.split('\n').slice(1).filter((l, i, all) => all.slice(0, i + 1).every((x) => /^ {6}\S/.test(x))).map((l) => l.trim());
+    expect(listed.sort()).toEqual(['photos/erased-overwritten.jpg', 'photos/erased.jpg']);
+  });
+
+  it('keeps an item\'s derived files that no column names, by the item id in the key, and nothing else under that id', () => {
+    // Defect caught: a video's small poster, whose key no column holds, left
+    // deleted after a restore; or a file merely resembling an item's key
+    // brought back because its id appears in it.
+    describedItems = [{ id: 'media_aaa', thumb: 'm1/detached/media_aaa-thumb.jpg', display: 'm1/detached/media_aaa-display.jpg' }];
+    described = [];
+    const deleted = (): Entry[] => [['v', '2026-10-01T00:00:00'], ['d', '2026-11-02T00:00:00']];
+    versioned(MEDIA, {
+      'm1/detached/media_aaa-poster-thumb.jpg': deleted(),
+      'm1/detached/media_aaa-video.mp4': deleted(),
+      'm1/detached/media_bbb-poster-thumb.jpg': deleted(),
+      'm1/detached/media_aaa-other.jpg': deleted(),
+      'm1/nested/detached/media_aaa-poster-thumb.jpg': deleted(),
+    });
+    const res = run(['--target', 'staging', '--bucket', 'media', ...asOf, '--yes']);
+    expect(res.status, res.stderr).toBe(0);
+    const after = listing(MEDIA);
+    for (const k of ['m1/detached/media_aaa-poster-thumb.jpg', 'm1/detached/media_aaa-video.mp4']) {
+      expect(currentOf(after, k).marker, k).toBe(false);
+    }
+    for (const k of ['m1/detached/media_bbb-poster-thumb.jpg', 'm1/detached/media_aaa-other.jpg', 'm1/nested/detached/media_aaa-poster-thumb.jpg']) {
+      expect(currentOf(after, k).marker, k).toBe(true);
+    }
+  });
+
+  it.each([
+    ['the host database cannot be read', { ENV_PATH: '' }, 'could not be read, so a restore could bring back files members erased'],
+    ['the media list arrives without its last line', { FAKE_HOST_TRUNCATE: '1' }, 'arrived incomplete'],
+    ['the host cannot be reached', { FAKE_HOST_DOWN: '1' }, 'could not be read, so a restore could bring back files members erased'],
+    ['the media list carries fewer items than it announces', { FAKE_HOST_MISCOUNT: '1' }, 'carried a different number'],
+  ])('changes nothing when %s', (_what, env: Record<string, string>, says: string) => {
+    // Defect caught: a restore that cannot tell which photos were erased
+    // treating every photo as kept, or a partial list as the whole.
+    versioned(MEDIA, { 'photos/x.jpg': [['v', '2026-10-01T00:00:00'], ['d', '2026-11-02T00:00:00']] });
+    const extra: Record<string, string> = { ...env };
+    if ('ENV_PATH' in env) {
+      const broken = path.join(dir, 'broken.env');
+      fs.writeFileSync(broken, `FOOTBAG_ENV=staging\nFOOTBAG_DB_DIR=${path.join(dir, 'no-such-db')}\n`);
+      extra.ENV_PATH = broken;
+    }
+    const res = run(['--target', 'staging', '--bucket', 'media', ...asOf, '--yes'], extra);
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain(says);
+    expect(writes()).toEqual([]);
+    expect(currentOf(listing(MEDIA), 'photos/x.jpg').marker).toBe(true);
+  });
+
+  it('refuses a photo restore with no host password on stdin before reaching AWS, and runs a drill folder without one', () => {
+    // Defect caught: a restore run without the database read it needs; or the
+    // drill, whose throwaway folder no member owns, made to need a host.
+    operatorStdin = '';
+    const res = run(['--target', 'staging', '--bucket', 'media', ...asOf, '--yes']);
+    expect(res.status).not.toBe(0);
+    expect(fs.existsSync(awsLog) ? awsCalls() : []).toEqual([]);
+    bucket(MEDIA_DR, 'us-west-2', [['drill/x/probe.txt', 33, 'ONEZONE_IA']]);
+    bucket(MEDIA, 'us-east-1', []);
+    const drill = run(['--target', 'staging', '--bucket', 'media', '--prefix', 'drill/x/', '--yes']);
+    expect(drill.status, drill.stderr).toBe(0);
+    expect(objects(MEDIA)).toEqual([['drill/x/probe.txt', 33, 'STANDARD']]);
+    expect(sshCalls()).toEqual([]);
+  });
+
+  it('reads the media list read-only on the host the target names, after confirming that host is the target', () => {
+    // Defect caught: the list read from another environment's database, so
+    // production photos are judged by staging's records.
+    versioned(MEDIA, { 'photos/x.jpg': [['v', '2026-10-01T00:00:00'], ['d', '2026-11-02T00:00:00']] });
+    const res = run(['--target', 'staging', '--bucket', 'media', ...asOf, '--yes'], { FAKE_HOST_ENV: 'production' });
+    expect(res.status).not.toBe(0);
+    expect(writes()).toEqual([]);
+    const ok = run(['--target', 'staging', '--bucket', 'media', ...asOf, '--yes']);
+    expect(ok.status, ok.stderr).toBe(0);
+    expect(sshCalls().every((c) => c.includes('footbag-staging'))).toBe(true);
+  });
+});
 
 describe('restore-bucket --drill', () => {
   let child: string;

@@ -48,12 +48,18 @@ interface Host {
   psHangs?: number;
   /** Seconds `compose stop` hangs before answering. */
   stopHangs?: number;
+  /** The crash-loop breaker's trip marker, as the breaker writes it; absent when unset. */
+  marker?: string;
 }
+
+/** The trip marker's path for this case, so no run reads the workstation's own. */
+const markerEnv = () => ({ STACK_BREAKER_MARKER: join(dir, 'crash-loop-tripped') });
 
 function standIn(host: Host): void {
   const ps = host.ps ?? ['web running healthy\nworker running healthy\nnginx running healthy\n'];
   ps.forEach((listing, i) => writeFileSync(join(dir, `ps-${i + 1}`), listing));
   const ready = host.ready ?? [0];
+  if (host.marker !== undefined) writeFileSync(join(dir, 'crash-loop-tripped'), host.marker);
   writeFileSync(join(bin, 'systemctl'), [
     '#!/usr/bin/env bash',
     `echo "systemctl $*" >> ${JSON.stringify(log)}`,
@@ -86,7 +92,7 @@ function wait(host: Host, env: Record<string, string> = {}) {
     'echo "RC=$rc"; echo "REASON=$STACK_READY_REASON"',
   ].join('\n');
   const res = spawnSync('bash', ['-c', script], {
-    env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}`, READINESS_POLL_SECS: '1', READINESS_BOUND_SECS: '60', ...env },
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}`, ...markerEnv(), READINESS_POLL_SECS: '1', READINESS_BOUND_SECS: '60', ...env },
     encoding: 'utf8',
     ...SPAWN_GUARD,
   });
@@ -141,7 +147,7 @@ describe('stack_wait_ready: a start that came close to the bound is a warning', 
       'crr_finish',
     ].join('\n');
     const res = spawnSync('bash', ['-c', script], {
-      env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}`, READINESS_POLL_SECS: '1', ...env },
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}`, ...markerEnv(), READINESS_POLL_SECS: '1', ...env },
       encoding: 'utf8', ...SPAWN_GUARD,
     });
     return { status: res.status, stdout: res.stdout ?? '', stderr: res.stderr ?? '' };
@@ -288,7 +294,7 @@ describe('the all-data rebuild stops a stack that never came up', () => {
       'crr_finish',
     ].join('\n');
     const res = spawnSync('bash', ['-c', script], {
-      env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}`, READINESS_POLL_SECS: '1', READINESS_BOUND_SECS: '60' },
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}`, ...markerEnv(), READINESS_POLL_SECS: '1', READINESS_BOUND_SECS: '60' },
       encoding: 'utf8', ...SPAWN_GUARD,
     });
     return { status: res.status, stdout: res.stdout ?? '', stderr: res.stderr ?? '', calls: existsSync(log) ? readFileSync(log, 'utf8') : '' };
@@ -348,7 +354,7 @@ describe('stack_stop_failed: a stack that did not come up is stopped, not left r
       'crr_finish',
     ].join('\n');
     const res = spawnSync('bash', ['-c', script], {
-      env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}`, ...env }, encoding: 'utf8', ...SPAWN_GUARD,
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}`, ...markerEnv(), ...env }, encoding: 'utf8', ...SPAWN_GUARD,
     });
     return { status: res.status, stderr: res.stderr ?? '', calls: existsSync(log) ? readFileSync(log, 'utf8') : '' };
   }
@@ -374,5 +380,115 @@ describe('stack_stop_failed: a stack that did not come up is stopped, not left r
     expect(r.calls).toMatch(/docker compose --env-file \/srv\/footbag\/env -f a\.yml -f b\.yml ps --all --format/);
     expect(r.calls).toMatch(/docker compose --env-file \/srv\/footbag\/env -f a\.yml -f b\.yml stop --timeout 30/);
     expect(r.calls).not.toMatch(/ down/);
+  });
+});
+
+describe('a container the crash-loop breaker holds down on its own', () => {
+  const HELD_WORKER = 'container=worker\ntripped_at=1700000000\nfailures=5\n';
+  const WORKER_DOWN = 'web running healthy\nworker exited \nnginx running healthy\nimage running healthy\n';
+
+  /** The wait behind the real report library, as a host half runs it, ending with its report. */
+  function heldWait(host: Host) {
+    standIn(host);
+    const script = [
+      `source ${JSON.stringify(REPORT_LIB)}`,
+      `source ${JSON.stringify(LIB)}`,
+      'STACK_COMPOSE=(docker compose --env-file /srv/footbag/env -f a.yml -f b.yml)',
+      'rc=0; stack_wait_ready || rc=$?',
+      'echo "RC=$rc"; echo "REASON=$STACK_READY_REASON"',
+      'crr_finish',
+    ].join('\n');
+    const res = spawnSync('bash', ['-c', script], {
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}`, ...markerEnv(), FOOTBAG_ENV: 'staging',
+        READINESS_POLL_SECS: '1', READINESS_BOUND_SECS: '60' },
+      encoding: 'utf8', ...SPAWN_GUARD,
+    });
+    return {
+      rc: Number(res.stdout.match(/^RC=(\d+)$/m)?.[1] ?? -1),
+      reason: res.stdout.match(/^REASON=(.*)$/m)?.[1] ?? '',
+      stderr: res.stderr ?? '',
+    };
+  }
+  const heldWarnings = (stderr: string) => stderr.split('\n').filter((l) => / WARN .*held down by the crash-loop breaker/.test(l));
+
+  it('counts the stack ready without a held worker, warning once with the command that clears the trip', () => {
+    // Defect caught: a restart, deploy or restore with the worker tripped reads
+    // the worker's deliberate stop as a failed start and stops the whole site,
+    // when the breaker holds only the worker down so the rest keeps serving.
+    const r = heldWait({ ps: [WORKER_DOWN], marker: HELD_WORKER });
+    expect(r.rc, r.stderr).toBe(0);
+    expect(heldWarnings(r.stderr)).toHaveLength(1);
+    expect(heldWarnings(r.stderr)[0]).toMatch(/the worker container is held/);
+    expect(heldWarnings(r.stderr)[0]).toContain('bash scripts/crash-loop-host.sh --target staging --clear');
+  });
+
+  it('counts the stack ready without a held image processor too', () => {
+    // Defect caught: only a held worker recognised, so a tripped image
+    // processor, which the breaker also holds down on its own, takes the whole
+    // site down on the next restart or deploy.
+    const r = heldWait({
+      ps: ['web running healthy\nworker running healthy\nnginx running healthy\nimage exited \n'],
+      marker: 'container=image\ntripped_at=1700000000\nfailures=5\n',
+    });
+    expect(r.rc, r.stderr).toBe(0);
+    expect(heldWarnings(r.stderr)).toHaveLength(1);
+    expect(heldWarnings(r.stderr)[0]).toMatch(/the image container is held/);
+  });
+
+  it('still fails a worker that is down with no trip recorded', () => {
+    // Defect caught: every exited worker waved through, so a deploy that leaves
+    // the worker unable to start reports success.
+    const r = heldWait({ ps: [WORKER_DOWN] });
+    expect(r.rc).toBe(1);
+    expect(r.reason).toBe('container worker is exited');
+    expect(heldWarnings(r.stderr)).toEqual([]);
+  });
+
+  it('still fails a site container the breaker has tripped', () => {
+    // Defect caught: a tripped web container skipped like a worker, so a start
+    // reports the site up while it cannot serve a page.
+    const r = heldWait({ ps: ['web exited \nworker running healthy\nnginx running healthy\n'], marker: 'container=web\n' });
+    expect(r.rc).toBe(1);
+    expect(r.reason).toBe('container web is exited');
+  });
+
+  it('leaves out only the held container, failing another that is down', () => {
+    // Defect caught: a trip of one container hiding the failure of another.
+    const r = heldWait({ ps: ['web running healthy\nworker exited \nimage exited \n'], marker: HELD_WORKER });
+    expect(r.rc).toBe(1);
+    expect(r.reason).toBe('container image is exited');
+  });
+
+  it('does not name the held container as a cause when a failed start stops the stack', () => {
+    // Defect caught: the report after a failed start blaming the worker the
+    // breaker stopped on purpose, sending the operator after the wrong container.
+    standIn({ ps: ['web exited \nworker exited \n'], marker: HELD_WORKER });
+    const script = [
+      `source ${JSON.stringify(REPORT_LIB)}`,
+      `source ${JSON.stringify(LIB)}`,
+      'STACK_COMPOSE=(docker compose --env-file /srv/footbag/env -f a.yml -f b.yml)',
+      'stack_stop_failed',
+      'crr_finish',
+    ].join('\n');
+    const res = spawnSync('bash', ['-c', script], {
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH ?? ''}`, ...markerEnv() }, encoding: 'utf8', ...SPAWN_GUARD,
+    });
+    expect(res.stderr).toContain('container web is exited; its log is in docker logs on the host');
+    expect(res.stderr).not.toContain('container worker is');
+  });
+
+  it('reads the trip marker where the breaker writes it', () => {
+    // Defect caught: the library looking for the marker at a path the breaker
+    // never writes, so every held container takes the site down again.
+    const unit = readFileSync(join(ROOT, 'ops/systemd/footbag-container-monitor.service'), 'utf8')
+      .match(/^StateDirectory=(\S+)$/m)?.[1];
+    const breaker = readFileSync(join(ROOT, 'scripts/crash-loop-breaker.sh'), 'utf8')
+      .match(/^MARKER="\$\{STATE_DIR\}\/([^"]+)"$/m)?.[1];
+    expect(unit).toBeTruthy();
+    expect(breaker).toBeTruthy();
+    const res = spawnSync('bash', ['-c', `source ${JSON.stringify(LIB)}; echo "$STACK_BREAKER_MARKER"`], {
+      env: { PATH: process.env.PATH ?? '' }, encoding: 'utf8', ...SPAWN_GUARD,
+    });
+    expect(res.stdout.trim()).toBe(`/var/lib/${unit}/${breaker}`);
   });
 });

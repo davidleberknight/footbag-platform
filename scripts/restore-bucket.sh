@@ -20,9 +20,21 @@
 # the backup lacks is left where it is. For the photo bucket the pending/
 # upload-staging prefix is left out: its lifecycle rule expires those files,
 # S3 does not replicate the expiry, so the backup still holds abandoned uploads
-# that must not come back. Copying back what the backup holds now
-# cannot revive an item a member erasure removed, because erasure deletes
-# replicate to the backup copy as well.
+# that must not come back.
+#
+# A photo restore never brings back a file a member erased or deleted. Erasure
+# reaches the backups, and a restored backup must re-apply it before the
+# restored data is reachable. The live database is the record of which media
+# exist: every delete removes the item's row, and an account deletion removes
+# every item the member owned. So for the photo bucket, in both modes, the run
+# first reads on the target's host, read-only, the object keys the media items
+# name and the item ids, whose objects under <owner>/detached/<id>-<variant> are
+# all their own. Only those keys are copied back or restored, and every other
+# key is left as it is and listed. That covers the backup copy too, which can
+# still hold a file whose delete had not replicated yet. A list that cannot be
+# read, or that arrives incomplete, refuses the run. After a disaster the
+# database is restored first (restore-db.sh re-applies the erasures it records),
+# then the photos. The drill's own throwaway folder needs no list.
 #
 # From earlier versions (--from-versions --as-of <time>). Puts each key back as
 # it stood at --as-of, inside the main bucket itself, within the window its
@@ -52,9 +64,10 @@
 #     since the listing cannot tell a key first written after --as-of from one
 #     whose earlier version has aged out of the window. One that holds only
 #     delete markers is listed as deleted beyond the window's reach.
-# This CAN revive an item that a member erasure deleted after --as-of; that is
-# accepted as rare, and the dry run lists every key with its action before
-# anything changes. A delete marker placed by a lifecycle expiry is revived too,
+#   - a photo key the database no longer describes: left as it is and listed,
+#     as above.
+# The dry run lists every key with its action before anything changes. A delete
+# marker placed by a lifecycle expiry is revived too,
 # and that rule expires the object again at its next run. A copy is a new
 # version, so it is allowed under Object Lock and the snapshot tiers' rules; the
 # snapshot and log buckets are written once per key, so in practice only
@@ -83,6 +96,11 @@
 #   - a bucket that does not exist, or that AWS would not show; the second is
 #     reported with AWS's own words, never read as absent
 #   - an empty backup copy, since copying nothing back proves nothing
+#   - a photo restore without the host sudo password on stdin, or whose host
+#     does not confirm it is the target, or whose media list cannot be read
+#     or describes no media at all
+#   - a photo copy that, read again after the confirmation, would bring back a
+#     file the database does not describe
 #   - to change anything without the typed APPLY
 #
 # The outcome is proven, not assumed: after a copy a second dry run of the
@@ -96,7 +114,11 @@
 #
 # Usage:
 #   bash scripts/restore-bucket.sh --target <staging|production> \
-#     --bucket <media|archive> [--dry-run] [--yes]
+#     --bucket archive [--dry-run] [--yes]
+#   < <operator credential file> bash scripts/restore-bucket.sh \
+#     --target <staging|production> --bucket media [--dry-run] [--yes]
+#   (a photo restore in either mode takes the host sudo password on stdin; the
+#   run names the credential file its alias selects)
 #   bash scripts/restore-bucket.sh --target <staging|production> \
 #     --bucket <media|archive|snapshots|cloudtrail> --from-versions \
 #     --as-of 2026-11-01T12:00:00Z [--dry-run] [--yes]
@@ -243,6 +265,22 @@ for seam in RESTORE_BUCKET_AWS_BIN RESTORE_BUCKET_TERRAFORM_BIN; do
   [[ -n "${!seam:-}" ]] && echo "restore-bucket: TEST SEAM ${seam} is set; this run proves nothing about the estate." >&2
 done
 
+# A media restore copies back only what the live database still describes, so a
+# file a member erased or deleted stays gone (the header says why). That list is
+# read on the host, which takes the sudo password on stdin, read before anything
+# else so no prompt can consume it. The drill's own folder holds nothing the
+# database describes and needs no list.
+NEED_REFS=0
+# The photo bucket's upload staging folder, which no restore puts back (the copy
+# from the backup says why).
+MEDIA_PENDING_PREFIX="pending/"
+if [[ "$BUCKET" == "media" ]] && (( ! DRILL )) && [[ "$PREFIX" != drill/* ]]; then
+  NEED_REFS=1
+  SSH_ALIAS="footbag-${TARGET}"
+  require_operator_stdin "scripts/restore-bucket.sh --target ${TARGET} --bucket media ..." "$SSH_ALIAS" "$TARGET" \
+    || cr_die "a media restore reads the media the ${TARGET} database describes, on its host, and needs the sudo password on stdin. Nothing was changed."
+fi
+
 aws_profile_ensure || cr_die "the AWS identity for this run could not be settled; nothing was changed"
 
 WORK="$(mktemp -d)"
@@ -326,6 +364,69 @@ bucket_region() {
 bucket_region "$MAIN"
 MAIN_REGION="$REGION"
 echo "== main bucket s3://${MAIN} (${MAIN_REGION})"
+
+# The media the database describes, read once, read-only, on the target's own
+# host: the object keys its media items name, and the item ids, whose objects
+# under <owner>/detached/<id>-<variant> are all their own. An answer without
+# its end line, or with counts that disagree with what arrived, is no answer.
+if (( NEED_REFS )); then
+  REFS_HALF="${REPO_ROOT}/scripts/internal/media-referenced-keys-remote.sh"
+  REFS_REPORT_LIB="${REPO_ROOT}/scripts/lib/closing-report-remote.sh"
+  require_ssh_alias "$SSH_ALIAS" || cr_die "no usable ssh alias ${SSH_ALIAS}. Nothing was changed."
+  require_host_is "$SSH_ALIAS" "$TARGET" || cr_die "the host behind ${SSH_ALIAS} did not confirm it is ${TARGET}. Nothing was changed."
+  echo "== the media the ${TARGET} database describes, read on ${SSH_ALIAS}"
+  read_refs() {
+    {
+      printf '%s\n' "$SUDO_PASS"
+      printf 'EXPECTED_ENV=%q\n' "$TARGET"
+      cat "$REFS_REPORT_LIB" "$REFS_HALF"
+    } | "$HOST_SSH_BIN" "${HOST_SSH_OPTS[@]}" "$SSH_ALIAS" 'sudo -k -S -p "" bash'
+  }
+  cr_run_marked "the media list on ${SSH_ALIAS}" -- read_refs >"${WORK}/refs.out" \
+    || cr_die "the media the ${TARGET} database describes could not be read, so a restore could bring back files members erased. Nothing was changed."
+  sed -n '/^MEDIA-KEYS-BEGIN$/,/^MEDIA-KEYS-END\t/p' "${WORK}/refs.out" >"${WORK}/refs.tsv"
+  refs_end="$(grep $'^MEDIA-KEYS-END\t' "${WORK}/refs.tsv" || [[ $? == 1 ]])"
+  [[ "$(head -n 1 "${WORK}/refs.tsv")" == "MEDIA-KEYS-BEGIN" && -n "$refs_end" ]] \
+    || cr_die "the media list from ${SSH_ALIAS} arrived incomplete, so what the database describes is unknown. Nothing was changed."
+  { grep $'^KEY\t' "${WORK}/refs.tsv" || [[ $? == 1 ]]; } | cut -f2 >"${WORK}/ref_keys.txt"
+  { grep $'^ID\t' "${WORK}/refs.tsv" || [[ $? == 1 ]]; } | cut -f2 >"${WORK}/ref_ids.txt"
+  IFS=$'\t' read -r _ want_keys want_ids <<<"$refs_end"
+  [[ "$(grep -c '' "${WORK}/ref_keys.txt" || [[ $? == 1 ]])" == "$want_keys" \
+     && "$(grep -c '' "${WORK}/ref_ids.txt" || [[ $? == 1 ]])" == "$want_ids" ]] \
+    || cr_die "the media list from ${SSH_ALIAS} announced ${want_keys} key(s) and ${want_ids} item(s) but carried a different number, so what the database describes is unknown. Nothing was changed."
+  # A database that describes no media at all is one not yet restored, or the
+  # wrong file: every photo would be skipped as erased, so it is no answer.
+  [[ "$want_keys" != "0" || "$want_ids" != "0" ]] \
+    || cr_die "the ${TARGET} database describes no media at all, so every photo would be judged erased; restore the database first, then the photos. Nothing was changed."
+  echo "    ${want_keys} object key(s) and ${want_ids} media item(s) described"
+fi
+
+# split_by_refs <field> <in> <kept> <skipped>: each line of <in> goes to <kept>
+# when the key in its tab-separated <field> is media the database still
+# describes, or one of the drill's own throwaway objects, and to <skipped>
+# otherwise. A key outside every layout the application writes is skipped too:
+# nothing describes it, so nothing says it may come back.
+split_by_refs() {
+  local field="$1" in="$2" kept="$3" skipped="$4"
+  : >"$kept"; : >"$skipped"
+  awk -F'\t' -v kf="$field" -v keys="${WORK}/ref_keys.txt" -v ids="${WORK}/ref_ids.txt" \
+      -v kept="$kept" -v skipped="$skipped" '
+    BEGIN {
+      while ((getline l < keys) > 0) K[l] = 1
+      while ((getline l < ids) > 0) I[l] = 1
+    }
+    {
+      k = $kf
+      ok = (k in K) || (k ~ /^drill\//)
+      if (!ok && k ~ /^[^\/]+\/detached\/[^\/]+$/) {
+        b = k; sub(/^[^\/]+\/detached\//, "", b)
+        if (match(b, /-(thumb|display|video|poster-display|poster-thumb)\.[A-Za-z0-9]+$/)) {
+          ok = (substr(b, 1, RSTART - 1) in I)
+        }
+      }
+      print > (ok ? kept : skipped)
+    }' "$in"
+}
 
 confirm_or_stop() {
   local what="$1"
@@ -540,6 +641,35 @@ if (( FROM_VERSIONS )); then
   for kind in REMOVE COPY ABSENT UNKNOWN GONE; do
     grep "^${kind}"$'\t' "${WORK}/plan.tsv" >"${WORK}/${kind}.tsv" || [[ $? == 1 ]]
   done
+  # A media key the database no longer describes was erased or deleted on
+  # purpose after --as-of; putting it back would undo that, so it stays as it is.
+  n_erased=0
+  if (( NEED_REFS )); then
+    cat "${WORK}/REMOVE.tsv" "${WORK}/COPY.tsv" >"${WORK}/restorable.tsv"
+    split_by_refs 2 "${WORK}/restorable.tsv" "${WORK}/kept.tsv" "${WORK}/skipped.tsv"
+    # Upload staging is never put back either; the lifecycle rule that expires it
+    # is not an erasure, so it is left out of that list and named on its own.
+    awk -F'\t' -v p="$MEDIA_PENDING_PREFIX" 'index($2, p) == 1' "${WORK}/skipped.tsv" >"${WORK}/STAGING.tsv"
+    awk -F'\t' -v p="$MEDIA_PENDING_PREFIX" 'index($2, p) != 1' "${WORK}/skipped.tsv" >"${WORK}/ERASED.tsv"
+    n_staging="$(wc -l <"${WORK}/STAGING.tsv")"
+    if (( n_staging > 0 )); then
+      echo "    ${n_staging} key(s) under the upload staging folder ${MEDIA_PENDING_PREFIX} changed after ${AS_OF_UTC}; upload staging is never restored, so they were left as they are."
+      cr_proved "${n_staging} key(s) under upload staging in s3://${MAIN} were left as they are"
+    fi
+    grep $'^REMOVE\t' "${WORK}/kept.tsv" >"${WORK}/REMOVE.tsv" || [[ $? == 1 ]]
+    grep $'^COPY\t' "${WORK}/kept.tsv" >"${WORK}/COPY.tsv" || [[ $? == 1 ]]
+    n_erased="$(wc -l <"${WORK}/ERASED.tsv")"
+    if (( n_erased > 0 )); then
+      echo "    ${n_erased} key(s) changed after ${AS_OF_UTC} are no longer described by the ${TARGET} database, so they were erased or deleted on purpose; left as they are:"
+      cut -f2 "${WORK}/ERASED.tsv" | sed 's/^/      /'
+      cr_proved "${n_erased} key(s) in s3://${MAIN} that the database no longer describes were left deleted, so no erased or deleted file comes back"
+    fi
+  fi
+  ERASED_CLAUSE_DRY="" ERASED_CLAUSE_DONE=""
+  if (( NEED_REFS )); then
+    ERASED_CLAUSE_DRY="; ${n_erased} no longer described by the database would stay deleted"
+    ERASED_CLAUSE_DONE="; ${n_erased} no longer described by the database stayed deleted"
+  fi
   n_remove="$(wc -l <"${WORK}/REMOVE.tsv")"
   n_copy="$(wc -l <"${WORK}/COPY.tsv")"
   n_absent="$(wc -l <"${WORK}/ABSENT.tsv")"
@@ -562,6 +692,11 @@ if (( FROM_VERSIONS )); then
     cut -f2,3 "${WORK}/ABSENT.tsv" | sed 's/^/      /'
     cr_unproved "${n_absent} key(s) in s3://${MAIN} written after ${AS_OF_UTC} where none stood then were left alone"
   fi
+  if (( n_remove + n_copy == 0 && n_erased > 0 )); then
+    echo "    nothing is left to put back in s3://${MAIN} once the ${n_erased} key(s) the database no longer describes are left out."
+    cr_proved "s3://${MAIN} holds no delete or overwrite after ${AS_OF_UTC} of media the ${TARGET} database still describes"
+    cr_finish_with 0 "DONE, NOTHING TO RESTORE"
+  fi
   if (( n_remove + n_copy == 0 )); then
     echo "    nothing in s3://${MAIN} changed after ${AS_OF_UTC} that its versions can put back."
     cr_proved "s3://${MAIN} holds no delete or overwrite after ${AS_OF_UTC} that an earlier version can undo"
@@ -577,7 +712,7 @@ if (( FROM_VERSIONS )); then
   fi
 
   if (( DRY_RUN )); then
-    cr_proved "dry run: in s3://${MAIN}, ${n_remove} key(s) would have delete markers removed and ${n_copy} key(s) a version copied back; ${n_absent} written after ${AS_OF_UTC}, ${n_unknown} with no version then and ${n_gone} beyond the window would be left alone; nothing was changed"
+    cr_proved "dry run: in s3://${MAIN}, ${n_remove} key(s) would have delete markers removed and ${n_copy} key(s) a version copied back; ${n_absent} written after ${AS_OF_UTC}, ${n_unknown} with no version then and ${n_gone} beyond the window would be left alone${ERASED_CLAUSE_DRY}; nothing was changed"
     cr_finish
   fi
   confirm_or_stop "remove the delete markers and copy back the versions listed above, restoring $((n_remove + n_copy)) key(s) in ${TARGET} s3://${MAIN}"
@@ -668,7 +803,7 @@ if (( FROM_VERSIONS )); then
     fi
   done <"${WORK}/copied.tsv"
   (( n_copied > 0 && bad == 0 )) && cr_proved "all ${n_copied} key(s) copied back read back with the copy current, at the size of the version copied"
-  cr_proved "counts in s3://${MAIN}: ${n_remove} key(s) had delete markers removed, ${n_copied} of ${n_copy} had their version at ${AS_OF_UTC} copied back (${n_refused} refused), ${n_absent} written after it, ${n_unknown} with no version then and ${n_gone} beyond the window were left alone"
+  cr_proved "counts in s3://${MAIN}: ${n_remove} key(s) had delete markers removed, ${n_copied} of ${n_copy} had their version at ${AS_OF_UTC} copied back (${n_refused} refused), ${n_absent} written after it, ${n_unknown} with no version then and ${n_gone} beyond the window were left alone${ERASED_CLAUSE_DONE}"
   cr_finish
 fi
 
@@ -701,7 +836,6 @@ SYNC=(s3 sync "$SYNC_FROM" "$SYNC_TO" --source-region "$DR_REGION" --region "$MA
 # no finished upload ever claimed. The same exclude is on the plan, the copy
 # and the verifying dry run, so what is left out is never counted as missing.
 # The archive bucket has no such rule and no such prefix.
-MEDIA_PENDING_PREFIX="pending/"
 [[ "$BUCKET" == "media" ]] && SYNC+=(--exclude "${MEDIA_PENDING_PREFIX}*")
 
 # dry_sync <file>: what the copy would do, one key per line, into <file>.
@@ -724,7 +858,33 @@ dry_sync() {
 }
 
 dry_sync "${WORK}/pending.txt"
+# A media key the database no longer describes is left out of the copy by name,
+# the same exclude on the copy and on its verifying dry run, so it is never
+# counted as missing. The backup can still hold one whose delete had not yet
+# replicated, or whose replication failed. A key the exclude syntax cannot name
+# exactly is refused rather than matched loosely.
+n_erased=0
+if (( NEED_REFS )); then
+  split_by_refs 1 "${WORK}/pending.txt" "${WORK}/kept.txt" "${WORK}/erased.txt"
+  n_erased="$(wc -l <"${WORK}/erased.txt")"
+  if (( n_erased > 0 )); then
+    echo "    ${n_erased} object(s) in s3://${DR} are no longer described by the ${TARGET} database, so they were erased or deleted on purpose; left out of the copy:"
+    sed 's/^/      /' "${WORK}/erased.txt"
+    while IFS= read -r key; do
+      [[ "$key" != *[\*\?\[\]\\]* && "${key#"$PREFIX"}" != -* ]] \
+        || cr_die "${key} cannot be named exactly in the copy's exclude, so it cannot be kept out; nothing was changed."
+      SYNC+=(--exclude "${key#"$PREFIX"}")
+    done <"${WORK}/erased.txt"
+    dry_sync "${WORK}/pending.txt"
+    cr_proved "${n_erased} object(s) the database no longer describes were left out of the copy, so no erased or deleted file comes back"
+  fi
+fi
 n_copy="$(wc -l <"${WORK}/pending.txt")"
+if (( n_copy == 0 && n_erased > 0 )); then
+  echo "    nothing is left to copy from s3://${DR} once the ${n_erased} object(s) the database no longer describes are left out."
+  cr_proved "s3://${MAIN} already holds every object in s3://${DR} that the ${TARGET} database still describes"
+  cr_finish_with 0 "DONE, NOTHING TO COPY"
+fi
 if (( n_copy == 0 )); then
   echo "    s3://${MAIN} already holds every object in s3://${DR}; nothing to copy."
   cr_proved "s3://${MAIN} already holds every object in its backup copy s3://${DR}"
@@ -739,6 +899,16 @@ if (( DRY_RUN )); then
   cr_finish
 fi
 confirm_or_stop "copy ${n_copy} object(s) from s3://${DR} into ${TARGET} s3://${MAIN}"
+
+# The copy leaves out the keys named above; a key that went missing while the
+# prompt waited would not be among them. So the plan is read again, and any key
+# it would now copy that the database does not describe stops the run.
+if (( NEED_REFS )); then
+  dry_sync "${WORK}/recheck.txt"
+  split_by_refs 1 "${WORK}/recheck.txt" "${WORK}/recheck-kept.txt" "${WORK}/recheck-erased.txt"
+  [[ ! -s "${WORK}/recheck-erased.txt" ]] \
+    || cr_die "while the confirmation waited, s3://${MAIN} came to lack $(wc -l <"${WORK}/recheck-erased.txt") object(s) the database does not describe, first $(head -n 1 "${WORK}/recheck-erased.txt"); nothing was copied. Run again to plan afresh."
+fi
 
 # A failed copy is already listed as an error with the tool's last line; the
 # run goes on to measure what did land, so the report says how far it got.

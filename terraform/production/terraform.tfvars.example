@@ -271,6 +271,10 @@ staging_web_static_ip = "TODO-staging-static-ip"
 # set from the staging baseline.
 rate_limit_refusal_alarm_threshold = 50
 
+# Member media objects deleted in five minutes above which the mass-delete alarm
+# fires.
+media_delete_alarm_threshold = 250
+
 # ── Legacy archive (archive.footbag.org) ──────────────────────────────────────
 # Independent of enable_cloudfront and of the apex alias flip: archive.footbag.org
 # is a new name, so the stack can be applied, proved and loaded well ahead of the

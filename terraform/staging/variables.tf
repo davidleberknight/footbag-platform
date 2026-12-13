@@ -247,6 +247,12 @@ variable "enable_replication_alarm" {
   default     = false
 }
 
+variable "media_delete_alarm_threshold" {
+  description = "Member media objects deleted through the API in five minutes above which the mass-delete alarm fires. Above one member's account deletion with a large gallery, two objects per photo, and far below a sweep of the bucket."
+  type        = number
+  default     = 250
+}
+
 variable "enable_backup_alarm" {
   description = <<-EOT
     Set to true only after the SQLite backup job runs on schedule and emits

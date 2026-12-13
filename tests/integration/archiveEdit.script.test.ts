@@ -58,14 +58,25 @@ def fail(code, op, msg, status=254):
 def current(key):
     vs = state['objects'].get(key) or []
     return vs[-1] if vs and vs[-1]['blob'] is not None else None
-def add_version(key, src, ct):
+def add_version(key, src, ct, etag=None):
     state['counter'] += 1
     v = 'v%d' % state['counter']
     blob = os.path.join(here, 'blobs', v)
     shutil.copyfile(src, blob)
-    etag = '"%s"' % hashlib.md5(open(blob, 'rb').read()).hexdigest()
+    etag = etag or '"%s"' % hashlib.md5(open(blob, 'rb').read()).hexdigest()
     state['objects'].setdefault(key, []).append({'v': v, 'etag': etag, 'blob': blob, 'ct': ct})
     return v, etag
+# FAKE_LOSE_ANSWER="<command> <key>": that write lands, then the call fails the
+# way a timed-out call whose retry met its own landed write does.
+# FAKE_REFUSE="<command> <key>": that write is refused as a precondition
+# failure and changes nothing.
+def maybe_refuse(op):
+    if os.environ.get('FAKE_REFUSE') == '%s %s' % (cmd, key):
+        fail('PreconditionFailed', op, 'At least one of the pre-conditions you specified did not hold', 254)
+def maybe_lose_answer():
+    if os.environ.get('FAKE_LOSE_ANSWER') == '%s %s' % (cmd, key):
+        sys.stderr.write('Read timeout on endpoint URL: "https://%s.s3.amazonaws.com/%s"\n' % (opt('--bucket'), key))
+        sys.exit(255)
 def add_marker(key):
     state['counter'] += 1
     v = 'v%d' % state['counter']
@@ -96,6 +107,8 @@ elif cmd == 's3api get-object':
     version = 'None' if state.get('unversioned') else cur['v']
     print('%s\t%s\t%d' % (cur['etag'], version, os.path.getsize(cur['blob'])))
 elif cmd == 's3api head-object':
+    if os.environ.get('FAKE_HEAD_FAIL'):
+        fail('AccessDenied', 'HeadObject', 'Forbidden')
     cur = current(key)
     if cur is None:
         fail('404', 'HeadObject', 'Not Found')
@@ -104,19 +117,24 @@ elif cmd == 's3api put-object':
     conditions(key, 'PutObject')
     v, etag = add_version(key, opt('--body'), opt('--content-type'))
     save()
+    maybe_lose_answer()
     print('%s\t%s' % (etag, v))
 elif cmd == 's3api delete-object':
     conditions(key, 'DeleteObject')
     v = add_marker(key)
     save()
+    maybe_lose_answer()
     print(v)
 elif cmd == 's3api copy-object':
+    # A copy of a single-part object keeps its ETag, which is its content's MD5.
     conditions(key, 'CopyObject')
+    maybe_refuse('CopyObject')
     src_key, version = opt('--copy-source').split('?versionId=')
     src_key = unquote(src_key.split('/', 1)[1])
     src = [x for x in state['objects'][src_key] if x['v'] == version][0]
-    v, etag = add_version(key, src['blob'], src['ct'])
+    v, etag = add_version(key, src['blob'], src['ct'], src['etag'])
     save()
+    maybe_lose_answer()
     print(v)
 elif cmd == 'cloudfront create-invalidation':
     print('I-STUBINVALIDATION')
@@ -261,9 +279,9 @@ function run(args: string[], extra: Record<string, string> = {}) {
 }
 
 /** At a terminal, typing `typed`. */
-function runAtTerminal(args: string[], typed = 'APPLY\n') {
+function runAtTerminal(args: string[], typed = 'APPLY\n', extra: Record<string, string> = {}) {
   const inner = ['bash', JSON.stringify(SCRIPT), ...args.map((a) => JSON.stringify(a)), '</dev/null'].join(' ');
-  const r = spawnAtTerminal(`${inner}; echo "EXIT=$?"`, { cwd: work, env: env(), typed, timeout: SPAWN.timeout });
+  const r = spawnAtTerminal(`${inner}; echo "EXIT=$?"`, { cwd: work, env: env(extra), typed, timeout: SPAWN.timeout });
   const out = r.stdout ?? '';
   const m = out.match(/EXIT=(\d+)/);
   return { status: m ? Number(m[1]) : -1, out };
@@ -631,6 +649,47 @@ describe('archive-edit.sh push', () => {
     expect(inv.map((c) => c.slice(c.indexOf('--paths') + 1, c.indexOf('--query')))).toEqual([['/news/added.html', '/news/index.html']]);
   });
 
+  const reportRows = () => {
+    const name = fs.readdirSync(path.join(dest(), 'state')).find((f) => /^push-.*\.tsv$/.test(f))!;
+    const file = path.join(dest(), 'state', name);
+    return { file, rows: fs.readFileSync(file, 'utf8').split('\n').filter((l) => l && !l.startsWith('#')).map((l) => l.split('\t')) };
+  };
+
+  it.skipIf(!HAS_PTY_DRIVER).each([
+    ['s3api put-object', 'news/item.html', 'change'],
+    ['s3api put-object', 'news/added.html', 'add'],
+    ['s3api delete-object', 'news/old.html', 'delete'],
+  ])('records a %s on %s whose answer was lost but which landed, so a rollback can undo it', (op, key, action) => {
+    // Defect caught: a timed-out write whose retry met its own landed write was
+    // reported as refused and never recorded, so the edit stayed live while a
+    // rollback said there was nothing to roll back.
+    const list = prepared();
+    const res = runAtTerminal(['push', '--target', 'staging', '--dest', dest(), '--delete-list', list], 'APPLY\n', { FAKE_LOSE_ANSWER: `${op} ${key}` });
+    expect(res.status, res.out).toBe(0);
+    const { file, rows } = reportRows();
+    expect(rows.find((r) => r[1] === key)?.[0], res.out).toBe(action);
+    const back = runAtTerminal(['rollback', '--target', 'staging', '--report', file]);
+    expect(back.status, back.out).toBe(0);
+    expect(back.out).not.toContain('Nothing to roll back');
+    expect(bucketBody('news/item.html')).toBe(PAGE('item'));
+    expect(bucketBody('news/old.html')).toBe(PAGE('old'));
+    expect(bucketBody('news/added.html')).toBeNull();
+  });
+
+  it.skipIf(!HAS_PTY_DRIVER)('reports a lost answer it cannot read back as an unknown outcome, records nothing and says so', () => {
+    // Defect caught: a write whose outcome nobody checked reported as refused,
+    // or recorded as landed, when the key could not be read back at all.
+    const list = prepared();
+    const res = runAtTerminal(['push', '--target', 'staging', '--dest', dest(), '--delete-list', list], 'APPLY\n',
+      { FAKE_LOSE_ANSWER: 's3api put-object news/added.html', FAKE_HEAD_FAIL: '1' });
+    expect(res.status).toBe(1);
+    expect(res.out).toContain('news/added.html: outcome unknown');
+    expect(reportRows().rows).toEqual([]);
+    expect(res.out).toContain('no writes were recorded');
+    // The run stops there: nothing after it is written.
+    expect(callsOf('s3api put-object')).toHaveLength(1);
+  });
+
   it.skipIf(!HAS_PTY_DRIVER)('refuses unless the archive-source parameter reads exactly "bucket"', () => {
     const list = prepared();
     for (const param of ['crawl', 'Bucket', null]) {
@@ -725,6 +784,35 @@ describe('archive-edit.sh rollback', () => {
     expect(again.status, again.out).toBe(0);
     expect(again.out).toContain('Nothing to roll back');
     expect(callsOf('s3api copy-object').length).toBe(writes);
+  });
+
+  it.skipIf(!HAS_PTY_DRIVER).each([
+    ['s3api copy-object', 'news/item.html'],
+    ['s3api copy-object', 'news/old.html'],
+    ['s3api delete-object', 'news/added.html'],
+  ])('records a rollback %s on %s whose answer was lost but which landed, and finishes the rest', (op, key) => {
+    // Defect caught: a rollback write that landed but lost its answer stopped the
+    // rollback part way and was never recorded, so the keys after it stayed as
+    // the push left them and a re-run refused the landed key as changed since.
+    const report = pushed();
+    const res = runAtTerminal(['rollback', '--target', 'staging', '--report', report], 'APPLY\n', { FAKE_LOSE_ANSWER: `${op} ${key}` });
+    expect(res.status, res.out).toBe(0);
+    expect(bucketBody('news/item.html')).toBe(PAGE('item'));
+    expect(bucketBody('news/old.html')).toBe(PAGE('old'));
+    expect(bucketBody('news/added.html')).toBeNull();
+    const again = runAtTerminal(['rollback', '--target', 'staging', '--report', report]);
+    expect(again.status, again.out).toBe(0);
+    expect(again.out).toContain('Nothing to roll back');
+  });
+
+  it.skipIf(!HAS_PTY_DRIVER)('stops a rollback at a copy S3 refused that left the key as the push wrote it, and records it as not rolled back', () => {
+    // Defect caught: a refused rollback copy read back as landed because the key
+    // holds what it held before, so the run reports a rollback that never happened.
+    const report = pushed();
+    const res = runAtTerminal(['rollback', '--target', 'staging', '--report', report], 'APPLY\n', { FAKE_REFUSE: 's3api copy-object news/item.html' });
+    expect(res.status).toBe(1);
+    expect(res.out).toContain('news/item.html: not rolled back');
+    expect(bucketBody('news/item.html')).toBe(PAGE('item, corrected'));
   });
 
   it.skipIf(!HAS_PTY_DRIVER)('refuses the whole rollback when a key changed after the push, and changes nothing', () => {

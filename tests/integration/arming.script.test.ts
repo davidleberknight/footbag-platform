@@ -1387,7 +1387,7 @@ describe('typed-ahead input never answers an arming or marker confirmation', () 
   const PROMPT_LINE = /^\s*(printf |echo |if |else$|fi$)/;
 
   it.each([
-    { file: ARMING, expected: 5 },
+    { file: ARMING, expected: 6 },
     { file: MARKER, expected: 1 },
   ])('$file discards pending input before each of its $expected confirmations', ({ file, expected }) => {
     const lines = readFileSync(file, 'utf8').split('\n');
@@ -1548,6 +1548,11 @@ describe.skipIf(!sqliteAvailable)('arming.sh — payments, judged from what the 
     sessionPrints?: boolean;
     /** The pause session reports the switch set, then ends as a dropped connection does. */
     sessionFailsAfter?: boolean;
+    /**
+     * Payments already read dark in the parameter and on the host as well as in
+     * the values file, so the run reaches the already-there stop.
+     */
+    alreadyDark?: boolean;
   }): Stage {
     fileCounter += 1;
     const dir = join(tmpDir, `payments-e2e-${fileCounter}`);
@@ -1576,7 +1581,10 @@ describe.skipIf(!sqliteAvailable)('arming.sh — payments, judged from what the 
       '  if [[ "$a" == "-G" ]]; then echo "hostname 198.51.100.9"; echo "user footbag"; exit 0; fi',
       'done',
       `cat > ${JSON.stringify(stream)}`,
-      `grep -q '^CONFIG_KEY=' ${JSON.stringify(stream)} || exit 1`,
+      // The host env-file read, answered only where the host is meant to read dark.
+      opts.alreadyDark
+        ? `grep -q '^CONFIG_KEY=' ${JSON.stringify(stream)} || { echo "---FOOTBAG-ENV-B64---"; echo ${Buffer.from('PAYMENTS_ARMED=dark\n').toString('base64')}; exit 0; }`
+        : `grep -q '^CONFIG_KEY=' ${JSON.stringify(stream)} || exit 1`,
       opts.sessionPrints ? 'echo "SESSION-ONLY-LINE from the host"' : ':',
       opts.pauseReadsBack === false
         ? 'echo SWITCH_PAUSED=0; exit 0'
@@ -1594,6 +1602,7 @@ describe.skipIf(!sqliteAvailable)('arming.sh — payments, judged from what the 
       opts.marker === null
         ? '  */app/production_live) echo "AccessDenied" >&2; exit 255 ;;'
         : `  */app/production_live) echo ${JSON.stringify(opts.marker)} ;;`,
+      opts.alreadyDark ? '  */app/payments_armed) echo dark ;;' : '',
       '  */secrets/stripe_secret_key) echo "rk_live_standin" ;;',
       '  */secrets/*) echo "a-real-looking-value" ;;',
       '  *) echo "unread" ;;',
@@ -1696,6 +1705,65 @@ describe.skipIf(!sqliteAvailable)('arming.sh — payments, judged from what the 
     expect(res.exitCode, res.stderr).toBe(0);
     expect(res.stdout).not.toMatch(/also be PAUSED/);
     expect(readFileSync(s.deployLog, 'utf-8').trim()).toBe('0');
+    expect(pausedRows(s)).toHaveLength(0);
+  });
+
+  it('after launch, a disarm that finds payments already dark sets the pause on APPLY, deploying nothing', () => {
+    // Defect caught: the already-dark stop ends the run before the go-live
+    // marker is read, so a launched site left dark with the pause resumed keeps
+    // the stub checkout open and any member takes a tier without paying.
+    const s = stage({ marker: 'true', probe: DARK_PROBE, tfvarsState: 'dark', alreadyDark: true });
+    const res = go(s, 'dark', 'APPLY\n');
+    expect(res.exitCode, res.stderr).toBe(0);
+    expect(res.stdout).toMatch(/Already dark, in all three places/);
+    const rows = pausedRows(s);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].reason_text).toMatch(/arming\.sh/);
+    expect(res.stdout).toMatch(/payments on production: PAUSED \(read back from the host\)/);
+    expect(res.stdout).not.toMatch(/RECORDER-DEPLOY-RAN/);
+    expect(existsSync(s.deployLog)).toBe(false);
+  });
+
+  it('after launch, an already-dark disarm with the pause already set asks nothing and writes nothing', () => {
+    // Defect caught: a re-run asking for APPLY, or appending another pause row,
+    // for a pause that already holds, breaking the re-run-does-no-harm rule.
+    const s = stage({ marker: 'true', probe: DARK_PROBE, tfvarsState: 'dark', alreadyDark: true });
+    expect(go(s, 'dark', 'APPLY\n').exitCode).toBe(0);
+    expect(pausedRows(s)).toHaveLength(1);
+    const again = go(s, 'dark', '');
+    expect(again.exitCode, again.stderr).toBe(0);
+    expect(again.stdout).not.toMatch(/Type 'APPLY'/);
+    expect(again.stdout).toMatch(/payments pause on production: PAUSED/);
+    expect(pausedRows(s)).toHaveLength(1);
+  });
+
+  it('after launch, an already-dark disarm not confirmed with APPLY changes nothing and fails', () => {
+    // Defect caught: production's pause written without a person typing APPLY,
+    // or a refusal that reports success while purchases are still accepted.
+    const s = stage({ marker: 'true', probe: DARK_PROBE, tfvarsState: 'dark', alreadyDark: true });
+    const res = go(s, 'dark', 'no\n');
+    expect(res.exitCode).toBe(1);
+    expect(res.stdout).toMatch(/Type 'APPLY' to pause payments on production/);
+    expect(pausedRows(s)).toHaveLength(0);
+  });
+
+  it('before launch, an already-dark disarm stops at once and leaves the pause alone', () => {
+    // The positive control: before launch the already-there stop asks nothing.
+    const s = stage({ marker: 'false', probe: DARK_PROBE, tfvarsState: 'dark', alreadyDark: true });
+    const res = go(s, 'dark', '');
+    expect(res.exitCode, res.stderr).toBe(0);
+    expect(res.stdout).toMatch(/Nothing to do, so nothing was asked and nothing was run/);
+    expect(pausedRows(s)).toHaveLength(0);
+  });
+
+  it('refuses an already-dark disarm when the go-live marker cannot be read, changing nothing', () => {
+    // Defect caught: the already-dark stop reporting success on a site whose
+    // launch state, and so whose need for the pause, nobody could read.
+    const s = stage({ marker: null, probe: DARK_PROBE, tfvarsState: 'dark', alreadyDark: true });
+    const res = go(s, 'dark', 'APPLY\n');
+    expect(res.exitCode).toBe(1);
+    expect(res.stderr).toMatch(/could not read \/footbag\/production\/app\/production_live/);
+    expect(res.stdout).not.toMatch(/Already dark, in all three places/);
     expect(pausedRows(s)).toHaveLength(0);
   });
 
