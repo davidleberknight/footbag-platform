@@ -79,6 +79,16 @@ beforeAll(async () => {
     stripe_subscription_id: 'sub_LIVESUBSCRIP01', lifecycle_event_code: 'activated', new_status: 'active',
   });
   insertReconciliationIssue(src, { payment_id: ids.payment, stripe_payment_intent_id: 'pi_LIVEINTENT0001', details_json: JSON.stringify({ stripePaymentIntentId: 'pi_LIVEINTENT0001', amount_cents: 2500 }) });
+  // Outstanding discrepancies with no local row to key on, told apart only by
+  // the provider identifier, one pair per identifier the dedup index reads.
+  ids.orphanIntentA = insertReconciliationIssue(src, { issue_type: 'provider_payment_missing_locally', stripe_payment_intent_id: 'pi_ORPHANINTENT01' });
+  ids.orphanIntentB = insertReconciliationIssue(src, { issue_type: 'provider_payment_missing_locally', stripe_payment_intent_id: 'pi_ORPHANINTENT02' });
+  ids.orphanSubA = insertReconciliationIssue(src, { issue_type: 'provider_subscription_missing_locally', stripe_subscription_id: 'sub_ORPHANSUBSCR1' });
+  ids.orphanSubB = insertReconciliationIssue(src, { issue_type: 'provider_subscription_missing_locally', stripe_subscription_id: 'sub_ORPHANSUBSCR2' });
+  ids.orphanInvoiceA = insertReconciliationIssue(src, { issue_type: 'invoice_charge_missing_locally', stripe_subscription_id: 'sub_ORPHANSUBSCR3', stripe_invoice_id: 'in_ORPHANINVOICE1' });
+  ids.orphanInvoiceB = insertReconciliationIssue(src, { issue_type: 'invoice_charge_missing_locally', stripe_subscription_id: 'sub_ORPHANSUBSCR3', stripe_invoice_id: 'in_ORPHANINVOICE2' });
+  // A resolved issue still names its provider object.
+  ids.resolvedIntent = insertReconciliationIssue(src, { issue_type: 'provider_payment_missing_locally', stripe_payment_intent_id: 'pi_ORPHANINTENT01', status: 'resolved' });
 
   ids.payoutAudit = insertAuditEntry(src, { action_type: 'payment.payout_paid', entity_type: 'stripe_payout', entity_id: 'po_LIVEPAYOUT0001' });
   ids.memberAudit = insertAuditEntry(src, { action_type: 'member.profile_updated', entity_type: 'member', entity_id: ids.member, metadata: { fields: ['bio'] } });
@@ -88,6 +98,9 @@ beforeAll(async () => {
   ids.openingSubscription = insertRecurringDonationSubscription(src, {
     member_id: ids.member, status: 'incomplete', stripe_subscription_id: null,
   });
+  // An unresolved checkout names no provider object and is keyed on the local
+  // subscription row instead.
+  ids.unresolvedCheckout = insertReconciliationIssue(src, { issue_type: 'subscription_checkout_unresolved', subscription_record_id: ids.openingSubscription });
   src.close();
 
   // A snapshot whose JSON column holds text that is not JSON, so the load
@@ -192,6 +205,62 @@ describe('production copy: the built copy', () => {
     expect(one<{ stripe_customer_id: string | null }>('SELECT stripe_customer_id FROM members WHERE id = ?', ids.member).stripe_customer_id).toBeNull();
     const issue = one<{ details_json: string }>('SELECT details_json FROM reconciliation_issues WHERE payment_id = ?', ids.payment);
     expect(JSON.parse(issue.details_json)).toEqual({ amount_cents: 2500 });
+  });
+
+  // Defect caught: clearing the provider identifiers makes outstanding
+  // discrepancies told apart only by them identical, so the dedup index
+  // refuses the copy outright, or the copy keeps a real identifier to stay
+  // distinct.
+  it('keeps every outstanding discrepancy told apart only by a provider identifier, naming none', () => {
+    const rows = dbModule.db.prepare(
+      `SELECT id, status, stripe_payment_intent_id AS pi, stripe_subscription_id AS sub, stripe_invoice_id AS inv
+         FROM reconciliation_issues WHERE id IN (?, ?, ?, ?, ?, ?) ORDER BY id`,
+    ).all(ids.orphanIntentA, ids.orphanIntentB, ids.orphanSubA, ids.orphanSubB, ids.orphanInvoiceA, ids.orphanInvoiceB) as Array<
+      { id: string; status: string; pi: string | null; sub: string | null; inv: string | null }>;
+    expect(rows).toHaveLength(6);
+    for (const row of rows) expect(row.status).toBe('outstanding');
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    const placeholder = (id: string) => `${PROVIDER_ID_PLACEHOLDER}:${id}`;
+    expect(byId.get(ids.orphanIntentA)).toMatchObject({ pi: placeholder(ids.orphanIntentA), sub: null, inv: null });
+    expect(byId.get(ids.orphanIntentB)).toMatchObject({ pi: placeholder(ids.orphanIntentB), sub: null, inv: null });
+    expect(byId.get(ids.orphanSubA)).toMatchObject({ pi: null, sub: placeholder(ids.orphanSubA), inv: null });
+    expect(byId.get(ids.orphanSubB)).toMatchObject({ pi: null, sub: placeholder(ids.orphanSubB), inv: null });
+    expect(byId.get(ids.orphanInvoiceA)).toMatchObject({ pi: null, sub: placeholder(ids.orphanInvoiceA), inv: placeholder(ids.orphanInvoiceA) });
+    expect(byId.get(ids.orphanInvoiceB)).toMatchObject({ pi: null, sub: placeholder(ids.orphanInvoiceB), inv: placeholder(ids.orphanInvoiceB) });
+    // The issue with a local payment keeps its payment link, and its intent is no longer named.
+    const linked = one<{ id: string; pi: string | null }>('SELECT id, stripe_payment_intent_id AS pi FROM reconciliation_issues WHERE payment_id = ?', ids.payment);
+    expect(linked.pi).toBe(placeholder(linked.id));
+    // A resolved issue loses its provider object too; one that named none still names none.
+    expect(one<{ pi: string | null }>('SELECT stripe_payment_intent_id AS pi FROM reconciliation_issues WHERE id = ?', ids.resolvedIntent).pi)
+      .toBe(placeholder(ids.resolvedIntent));
+    expect(one<{ pi: string | null; sub: string | null; inv: string | null; rec: string | null }>(
+      'SELECT stripe_payment_intent_id AS pi, stripe_subscription_id AS sub, stripe_invoice_id AS inv, subscription_record_id AS rec FROM reconciliation_issues WHERE id = ?',
+      ids.unresolvedCheckout)).toEqual({ pi: null, sub: null, inv: null, rec: ids.openingSubscription });
+  });
+
+  // Defect caught: the residue check misses a provider identifier left in one
+  // of the reconciliation columns, so a later change that leaks one passes
+  // the copy's own proof.
+  it('refuses a reconciliation issue naming a provider object in any of its three columns', () => {
+    const check = dbModule.PRODUCTION_COPY_RESIDUE_CHECKS.find((c) => c.table === 'reconciliation_issues');
+    expect(check, 'no residue check for reconciliation issues').toBeDefined();
+    const offending = (id: string) => one<{ n: number }>(
+      `SELECT COUNT(*) AS n FROM reconciliation_issues WHERE id = ? AND (${check!.offending})`, id).n;
+    dbModule.db.exec('SAVEPOINT residue_probe');
+    try {
+      const leaks = [
+        insertReconciliationIssue(dbModule.db, { issue_type: 'residue_probe_pi', stripe_payment_intent_id: 'pi_LEAKEDINTENT01' }),
+        insertReconciliationIssue(dbModule.db, { issue_type: 'residue_probe_sub', stripe_subscription_id: 'sub_LEAKEDSUBSCR1' }),
+        insertReconciliationIssue(dbModule.db, { issue_type: 'residue_probe_inv', stripe_invoice_id: 'in_LEAKEDINVOICE1' }),
+        insertReconciliationIssue(dbModule.db, { issue_type: 'residue_probe_shared', stripe_invoice_id: PROVIDER_ID_PLACEHOLDER }),
+      ];
+      for (const id of leaks) expect(offending(id), `row ${id} passed the residue check`).toBe(1);
+      for (const id of [ids.orphanIntentA, ids.orphanInvoiceA, ids.unresolvedCheckout]) {
+        expect(offending(id), `clean row ${id} failed the residue check`).toBe(0);
+      }
+    } finally {
+      dbModule.db.exec('ROLLBACK TO residue_probe; RELEASE residue_probe');
+    }
   });
 
   // Defect caught: an active subscription in the copy names no provider

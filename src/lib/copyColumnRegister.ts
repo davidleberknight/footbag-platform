@@ -48,6 +48,8 @@ export function isCopied(entry: TableClassification): entry is CopiedTable {
 // Reasons, each stated once.
 const STRIPE_ID =
   'a payment-provider identifier: in a copy it would link a test environment to real money';
+const STRIPE_ID_IN_DEDUP_KEY =
+  'a payment-provider identifier that the outstanding-issue dedup index reads as a value, so clearing it would make distinct issues identical; the copy writes a placeholder naming the row, not a provider object';
 const STRIPE_EVENT_LINK =
   'references a provider event, and the provider event ledger is not copied';
 const STRIPE_JSON =
@@ -484,12 +486,10 @@ export const COPY_COLUMN_REGISTER: Readonly<Record<string, TableClassification>>
     keep: ['id', 'created_at', 'created_by', 'updated_at', 'updated_by', 'version', 'issue_type',
       'payment_id', 'subscription_record_id', 'status', 'resolved_at', 'resolved_by_member_id',
       'resolution_notes', 'expires_at'],
-    drop: {
-      stripe_payment_intent_id: STRIPE_ID,
-      stripe_subscription_id: STRIPE_ID,
-      stripe_invoice_id: STRIPE_ID,
-    },
     rewrite: {
+      stripe_payment_intent_id: STRIPE_ID_IN_DEDUP_KEY,
+      stripe_subscription_id: STRIPE_ID_IN_DEDUP_KEY,
+      stripe_invoice_id: STRIPE_ID_IN_DEDUP_KEY,
       details_json: STRIPE_JSON,
     },
   },

@@ -30,9 +30,26 @@ interface SchemaColumn {
 let schemaTables: string[] = [];
 let schemaColumns: SchemaColumn[] = [];
 let foreignKeys: Array<{ table: string; column: string; references: string }> = [];
+let uniqueIndexes: Array<{ table: string; name: string; sql: string; columns: Array<string | null> }> = [];
+let rewrites: Readonly<Record<string, Readonly<Record<string, string>>>> = {};
 
-beforeAll(() => {
+beforeAll(async () => {
   const db = createTestDb(dbPath);
+  // Every unique index, declared or inline, with its key columns in order; an
+  // expression key reads as null.
+  uniqueIndexes = (db.prepare(`
+    SELECT m.name AS tbl, l.name AS idx, COALESCE(s.sql, '') AS sql
+      FROM sqlite_master m, pragma_index_list(m.name) l
+      LEFT JOIN sqlite_master s ON s.type = 'index' AND s.name = l.name
+     WHERE m.type = 'table' AND l."unique" = 1
+     ORDER BY tbl, idx
+  `).all() as Array<{ tbl: string; idx: string; sql: string }>).map((r) => ({
+    table: r.tbl,
+    name: r.idx,
+    sql: r.sql,
+    columns: (db.prepare('SELECT name FROM pragma_index_xinfo(?) WHERE key = 1 ORDER BY seqno')
+      .all(r.idx) as Array<{ name: string | null }>).map((c) => c.name),
+  }));
   schemaTables = (db.prepare(`
     SELECT name FROM sqlite_master
      WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
@@ -60,9 +77,15 @@ beforeAll(() => {
     references: r.ref,
   }));
   db.close();
+  // Imported once the schema is built, so the database module opens this
+  // file's database.
+  rewrites = (await import('../../src/db/db')).PRODUCTION_COPY_REWRITES;
 });
 
-afterAll(() => cleanupTestDb(dbPath));
+afterAll(async () => {
+  (await import('../../src/db/db')).checkpointAndCloseDatabase();
+  cleanupTestDb(dbPath);
+});
 
 /** Every column a copied table's entry names, with the action it names it under. */
 function classified(entry: CopiedTable): Array<{ column: string; action: string }> {
@@ -156,6 +179,33 @@ describe('production copy register: consistent with the schema it describes', ()
       .filter((c) => actionOf(c.table, c.column) === 'drop')
       .map((c) => `${c.table}.${c.column}`);
     expect(cleared).toEqual([]);
+  });
+
+  // Defect caught: the copy clears or flattens a column a unique index reads
+  // as a value, so rows production keeps apart become identical and the index,
+  // built after the load, refuses the whole copy. A cleared column is safe only
+  // as the whole key of its index, where SQLite keeps NULLs distinct; a column
+  // an expression, a partial condition or a wider key reads must be rewritten
+  // per row, which the expression shows by appending the row's own id.
+  it('changes no column a unique index reads as a value, unless it rewrites it per row', () => {
+    expect(uniqueIndexes.length, 'the schema yielded no unique index').toBeGreaterThan(20);
+    const collapsing: string[] = [];
+    let checked = 0;
+    for (const index of uniqueIndexes) {
+      for (const schemaColumn of schemaColumns.filter((c) => c.table === index.table)) {
+        const column = schemaColumn.column;
+        const action = actionOf(index.table, column);
+        if (action !== 'drop' && action !== 'rewrite') continue;
+        const readsIt = index.columns.includes(column) || new RegExp(`\\b${column}\\b`).test(index.sql);
+        if (!readsIt) continue;
+        checked += 1;
+        const wholeKey = index.columns.length === 1 && index.columns[0] === column;
+        const perRow = action === 'rewrite' && /\|\|\s*id\b/.test(rewrites[index.table]?.[column] ?? '');
+        if (!(action === 'drop' && wholeKey) && !perRow) collapsing.push(`${index.name}: ${index.table}.${column} (${action})`);
+      }
+    }
+    expect(checked, 'no unique index read a cleared or rewritten column').toBeGreaterThan(3);
+    expect(collapsing).toEqual([]);
   });
 });
 

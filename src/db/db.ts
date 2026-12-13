@@ -14893,6 +14893,14 @@ const COPY_TOKEN_TEMPLATE_SQL = TOKEN_LINK_TEMPLATE_KEYS.map((k) => `'${k}'`).jo
 // dispute, refund or payment intent, recorded under a provider entity type.
 const COPY_PROVIDER_ENTITY_ROW = `entity_type LIKE 'stripe\\_%' ESCAPE '\\'`;
 
+// A provider identifier replaced by a placeholder naming the row it sits on,
+// for a column a unique index reads as a value: one shared placeholder, or a
+// cleared value, would make rows told apart only by it identical. NULL stays
+// NULL, so a row that named nothing still names nothing.
+function copyPerRowPlaceholder(column: string): string {
+  return `CASE WHEN ${copyIdent(column)} IS NULL THEN NULL ELSE '${PROVIDER_ID_PLACEHOLDER}:' || id END`;
+}
+
 /**
  * The value a copy writes for each column the register marks `rewrite`, as an
  * expression over the snapshot row. The register states why for each one; a
@@ -14919,6 +14927,11 @@ export const PRODUCTION_COPY_REWRITES: Readonly<Record<string, Readonly<Record<s
     metadata_json: 'copy_strip_provider_ids(metadata_json)',
   },
   reconciliation_issues: {
+    // Per row, so outstanding issues told apart only by these stay distinct
+    // under the dedup index.
+    stripe_payment_intent_id: copyPerRowPlaceholder('stripe_payment_intent_id'),
+    stripe_subscription_id: copyPerRowPlaceholder('stripe_subscription_id'),
+    stripe_invoice_id: copyPerRowPlaceholder('stripe_invoice_id'),
     details_json: 'copy_strip_provider_ids(details_json)',
   },
   recurring_donation_subscription_transitions: {
@@ -14962,6 +14975,9 @@ export const PRODUCTION_COPY_RESIDUE_CHECKS: ReadonlyArray<{ label: string; tabl
     offending: `${COPY_PROVIDER_ENTITY_ROW} AND entity_id <> '${PROVIDER_ID_PLACEHOLDER}'` },
   { label: 'a provider object named in the work queue', table: 'work_queue_items',
     offending: `${COPY_PROVIDER_ENTITY_ROW} AND (entity_id <> '${PROVIDER_ID_PLACEHOLDER}' OR detail_text IS NOT NULL)` },
+  { label: 'a provider object named on a reconciliation issue', table: 'reconciliation_issues',
+    offending: ['stripe_payment_intent_id', 'stripe_subscription_id', 'stripe_invoice_id']
+      .map((c) => `(${c} IS NOT NULL AND ${c} <> '${PROVIDER_ID_PLACEHOLDER}:' || id)`).join(' OR ') },
   { label: 'a subscription still billing', table: 'recurring_donation_subscriptions',
     offending: `status IN ('active', 'past_due')` },
   { label: 'a subscription ledger row naming a provider subscription',
