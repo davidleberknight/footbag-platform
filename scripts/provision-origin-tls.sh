@@ -41,11 +41,10 @@
 # An issued certificate is never deleted: a later step depends on it, and Let's
 # Encrypt limits how often the same name may be issued.
 #
-# What it does not do: switch CloudFront to https-only, close port 80, or
-# rotate the origin-verify secret. Those follow, in that order, once this has
-# proved the listener: scripts/set-terraform-gate.sh sets enable_origin_https
-# and then close_origin_port_80, and scripts/rotate-origin-verify-secret.sh
-# rotates the secret.
+# What it does not do: switch CloudFront to https-only or close port 80. Those
+# follow, in that order, once this has proved the listener:
+# scripts/set-terraform-gate.sh sets enable_origin_https and then
+# close_origin_port_80.
 #
 # --force-renewal proves the renewal path through CloudFront once the hop is
 # https-only: certbot renews the certificate now, its deploy hook reloads nginx,

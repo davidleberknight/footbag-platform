@@ -1395,26 +1395,6 @@ describe('the restore fallback and the archive edge wait', () => {
     expect(row[6]).toMatch(/finished by --resume-erasure-replay/);
   });
 
-  // Defect caught: a secret rotation stopped before its deploy that no resume
-  // can carry on, so every later step of the pass is held, or that a resume
-  // rotates a second time.
-  it('finishes a secret rotation that stopped before its deploy, without rotating again', () => {
-    sit(['--target', 'production', '--pass', '2', '--from-step', 'p2-1', '--to-step', 'p2-1']);
-    writeFileSync(logReal, `${log().trimEnd()}\n| 2026-11-24T00:00:00Z | 2026-11-24T01:00:00Z | production | p2-5d | - | ok |  |\n`);
-    writeFileSync(stubLog, '');
-    writeRules([
-      { match: 'scripts/rotate-origin-verify-secret.sh --target production', codes: [1] },
-      { match: 'scripts/rotate-origin-verify-secret.sh --target production --finish', codes: [0] },
-    ]);
-    const r = sit(['--target', 'production', '--pass', '2', '--from-step', 'p2-5i', '--to-step', 'p2-5i'], []);
-    expect(r.status, r.out).toBe(0);
-    expect(stepCalls().map((c) => c.call)).toEqual([
-      'scripts/rotate-origin-verify-secret.sh --target production',
-      'scripts/rotate-origin-verify-secret.sh --target production --finish',
-    ]);
-    expect(rows().at(-1)!.slice(3, 6)).toEqual(['p2-5i', expect.any(String), 'ok']);
-  });
-
   it('keeps the step failed when the replay fails too', () => {
     writeRules([
       { match: 'scripts/restore-db.sh --target staging --snapshot *', codes: [1] },
@@ -1851,7 +1831,7 @@ describe('passes 2 and 3', () => {
   it('skips a step while any one of the steps it needs is not done', () => {
     sit(['--target', 'production', '--pass', '2', '--from-step', 'p2-1', '--to-step', 'p2-1']);
     // Origin TLS recorded done to its last step; the cookie read never ran.
-    writeFileSync(logReal, `${log().trimEnd()}\n| 2026-11-24T00:00:00Z | 2026-11-24T01:00:00Z | production | p2-5i | scripts/rotate-origin-verify-secret.sh --target production | ok |  |\n`);
+    writeFileSync(logReal, `${log().trimEnd()}\n| 2026-11-24T00:00:00Z | 2026-11-24T01:00:00Z | production | p2-5k | scripts/production-cutover.sh --target production --stage nip-io-removal | ok |  |\n`);
     const r = sit(['--target', 'production', '--pass', '2', '--from-step', 'p2-8b', '--to-step', 'p2-8b']);
     expect(r.status, r.out).toBe(3);
     expect(rows().find((c) => c[3] === 'p2-8b')?.[5]).toBe('skipped (needs p2-8a)');
@@ -1860,16 +1840,16 @@ describe('passes 2 and 3', () => {
 
   // Defect caught: the window and the rehearsal run before the origin hop is
   // encrypted, because they stand on an earlier origin step than the last, so
-  // every step up to the secret rotation done but that one still opens them.
+  // every step up to the nip.io removal done but that one still opens them.
   it('skips everything that stands on origin TLS until its last step is done, and ends pending', () => {
     sit(['--target', 'production', '--pass', '2', '--from-step', 'p2-1', '--to-step', 'p2-1']);
     const ok = (id: string) => `| 2026-11-24T00:00:00Z | 2026-11-24T01:00:00Z | production | ${id} | x | ok |  |`;
-    writeFileSync(logReal, `${log().trimEnd()}\n${['p2-5a', 'p2-5b', 'p2-5c', 'p2-5d', 'p2-5e', 'p2-5f', 'p2-5g', 'p2-5h'].map(ok).join('\n')}\n`);
+    writeFileSync(logReal, `${log().trimEnd()}\n${['p2-5a', 'p2-5b', 'p2-5c', 'p2-5d', 'p2-5e', 'p2-5f', 'p2-5g', 'p2-5h', 'p2-5j'].map(ok).join('\n')}\n`);
     const r = sit(['--target', 'production', '--pass', '2', '--from-step', 'p2-6a', '--to-step', 'p2-9g']);
     expect(r.status, r.out).toBe(3);
     const passed = rows().filter((c) => /^p2-[6-9]/.test(c[3]));
     expect(passed.length).toBeGreaterThan(12);
-    for (const c of passed) expect(c[5], c[3]).toMatch(/^skipped \(needs .*\bp2-5i\b/);
+    for (const c of passed) expect(c[5], c[3]).toMatch(/^skipped \(needs .*\bp2-5k\b/);
     expect(firstCall(/production-cutover\.sh --target production --stage window/)).toBe(-1);
     expect(firstCall(/^deploy_to_aws\.sh/)).toBe(-1);
   });
@@ -1973,7 +1953,7 @@ describe('passes 2 and 3', () => {
     expect(rows().find((c) => c[3] === 'p2-3e')?.[5]).toBe('skipped (needs p2-5d)');
     expect(firstCall(/arming\.sh .*--switch email --state armed/)).toBe(-1);
     sit(['--target', 'production', '--pass', '2', '--from-step', 'p2-8a', '--to-step', 'p2-8a']);
-    expect(rows().find((c) => c[3] === 'p2-8a')?.[5]).toBe('skipped (needs p2-5i)');
+    expect(rows().find((c) => c[3] === 'p2-8a')?.[5]).toBe('skipped (needs p2-5k)');
   });
 
   // Defect caught: the probe the live screening service alone refuses run with
@@ -2042,12 +2022,13 @@ describe('passes 2 and 3', () => {
   // host answers every visitor with 502.
   it('holds the certificate-dependent origin steps until the fresh-instance proof is answered', () => {
     sit(['--target', 'production', '--pass', '2', '--from-step', 'p2-1', '--to-step', 'p2-1']);
-    const r = sit(['--target', 'production', '--pass', '2', '--from-step', 'p2-5e', '--to-step', 'p2-5i']);
+    const r = sit(['--target', 'production', '--pass', '2', '--from-step', 'p2-5e', '--to-step', 'p2-5h']);
     expect(r.status, r.out).toBe(3);
-    for (const id of ['p2-5e', 'p2-5f', 'p2-5i']) expect(rows().find((c) => c[3] === id)?.[5], id).toBe('skipped (needs p2-5d)');
+    for (const id of ['p2-5e', 'p2-5f']) expect(rows().find((c) => c[3] === id)?.[5], id).toBe('skipped (needs p2-5d)');
     expect(rows().find((c) => c[3] === 'p2-5g')?.[5]).toBe('skipped (needs p2-5f)');
+    expect(rows().find((c) => c[3] === 'p2-5h')?.[5]).toBe('skipped (needs p2-5g)');
     expect(firstCall(/set-terraform-gate\.sh .*--gate (enable_origin_https|close_origin_port_80|enable_origin_cert_alarm)/)).toBe(-1);
-    expect(firstCall(/rotate-origin-verify-secret|--force-renewal/)).toBe(-1);
+    expect(firstCall(/--force-renewal/)).toBe(-1);
   });
 });
 
@@ -3331,27 +3312,30 @@ describe('the origin fence, firewall, replication, bulk-send, suppression, heade
     expect(after(p1, 'p04c', 'p04b')).toBe(true);
     expect(line(p1, 'p04c')).toMatch(/scripts\/verify-origin-fence\.sh --target production$/);
     const p2 = dry('production', '2');
-    expect(after(p2, 'p2-5j', 'p2-5i')).toBe(true);
+    expect(after(p2, 'p2-5j', 'p2-5h')).toBe(true);
     expect(line(p2, 'p2-5j')).toMatch(/scripts\/verify-origin-fence\.sh --target production$/);
+    // The origin-verify secret is rotated only for cause, never as a step of
+    // the pass, where it would refuse every request through CloudFront for a
+    // minute or more.
+    expect(line(p2, 'p2-5h')).toMatch(/provision-origin-tls\.sh --target production --force-renewal$/);
+    expect(p2).not.toMatch(/rotate-origin-verify-secret/);
   });
 
-  // Defect caught: the final fence read run with port 80 still open, or before
-  // the secret rotation, and taken as proof of a perimeter it never saw.
-  it('holds the closing fence read until both the port 80 close and the secret rotation are done', () => {
+  // Defect caught: the final fence read run with port 80 still open, and taken
+  // as proof of a perimeter it never saw.
+  it('holds the closing fence read until the port 80 close is done', () => {
     sit(['--target', 'production', '--pass', '2', '--from-step', 'p2-1', '--to-step', 'p2-1']);
     const head = log().trimEnd();
     const ok = (id: string) => `| 2026-11-24T00:00:00Z | 2026-11-24T01:00:00Z | production | ${id} | x | ok |  |`;
     const before = ['p2-5a', 'p2-5b', 'p2-5c', 'p2-5d', 'p2-5e', 'p2-5f', 'p2-5h'];
     const fenceRead = /verify-origin-fence\.sh --target production/;
-    for (const [done, missing] of [[[...before, 'p2-5i'], 'p2-5g'], [[...before, 'p2-5g'], 'p2-5i']] as const) {
-      writeFileSync(logReal, `${head}\n${done.map(ok).join('\n')}\n`);
-      const r = sit(['--target', 'production', '--pass', '2', '--from-step', 'p2-5j', '--to-step', 'p2-5j']);
-      expect(r.status, `${missing}: ${r.out}`).toBe(3);
-      expect(rows().filter((c) => c[3] === 'p2-5j').at(-1)?.[5], missing).toBe(`skipped (needs ${missing})`);
-      expect(firstCall(fenceRead), missing).toBe(-1);
-    }
-    // Beside the holds: with both done, the read runs.
-    writeFileSync(logReal, `${head}\n${[...before, 'p2-5g', 'p2-5i'].map(ok).join('\n')}\n`);
+    writeFileSync(logReal, `${head}\n${before.map(ok).join('\n')}\n`);
+    const r = sit(['--target', 'production', '--pass', '2', '--from-step', 'p2-5j', '--to-step', 'p2-5j']);
+    expect(r.status, r.out).toBe(3);
+    expect(rows().filter((c) => c[3] === 'p2-5j').at(-1)?.[5]).toBe('skipped (needs p2-5g)');
+    expect(firstCall(fenceRead)).toBe(-1);
+    // Beside the hold: with port 80 closed, the read runs.
+    writeFileSync(logReal, `${head}\n${[...before, 'p2-5g'].map(ok).join('\n')}\n`);
     sit(['--target', 'production', '--pass', '2', '--from-step', 'p2-5j', '--to-step', 'p2-5j']);
     expect(firstCall(fenceRead)).toBeGreaterThanOrEqual(0);
   });
@@ -3367,7 +3351,7 @@ describe('the origin fence, firewall, replication, bulk-send, suppression, heade
     const head = log().trimEnd();
     const ok = (id: string) => `| 2026-11-24T00:00:00Z | 2026-11-24T01:00:00Z | production | ${id} | x | ok |  |`;
     const removal = /production-cutover\.sh --target production --stage nip-io-removal/;
-    writeFileSync(logReal, `${head}\n${['p2-5a', 'p2-5b', 'p2-5c', 'p2-5d', 'p2-5g', 'p2-5i', 'p2-5j'].map(ok).join('\n')}\n`);
+    writeFileSync(logReal, `${head}\n${['p2-5a', 'p2-5b', 'p2-5c', 'p2-5d', 'p2-5g', 'p2-5j'].map(ok).join('\n')}\n`);
     const held = sit(['--target', 'production', '--pass', '2', '--from-step', 'p2-5k', '--to-step', 'p2-5k']);
     expect(held.status, held.out).toBe(3);
     expect(rows().filter((c) => c[3] === 'p2-5k').at(-1)?.[5]).toBe('skipped (needs p2-5j)');

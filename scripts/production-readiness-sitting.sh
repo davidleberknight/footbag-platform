@@ -666,8 +666,8 @@ PRODUCTION_PASS2_STEPS=(
   'p2-4a|read|tty|-|scripts/verify-mail-records.sh --stage signing --nameserver {ROUTE53_NS} --resolver 8.8.8.8 --tfvars terraform/production/terraform.tfvars'
   # Origin TLS, each step its own row. The certificate is issued and read, a
   # fresh instance is proved to restore it, and only then does anything depend
-  # on it: the expiry alarm, the hop switch, the closed plaintext port, the
-  # renewal through CloudFront and the rotated secret.
+  # on it: the expiry alarm, the hop switch, the closed plaintext port and the
+  # renewal through CloudFront.
   'p2-5a|idem|tty|rerun|scripts/set-terraform-gate.sh --target production --gate enable_origin_record --state on'
   'p2-5b|once|cred|log|scripts/provision-origin-tls.sh --target production'
   # The host reports a new certificate's expiry a few minutes after its issue.
@@ -689,12 +689,7 @@ PRODUCTION_PASS2_STEPS=(
   'p2-5f|idem|tty|rerun|scripts/set-terraform-gate.sh --target production --gate enable_origin_https --state on'
   'p2-5g|idem|tty|rerun|scripts/set-terraform-gate.sh --target production --gate close_origin_port_80 --state on'
   'p2-5h|once|cred|log|scripts/provision-origin-tls.sh --target production --force-renewal'
-  # A run stopped after the replacement cannot start again, since the site then
-  # refuses every request; the fallback finishes it without rotating twice, and
-  # refuses where nothing was replaced.
-  'p2-5i|once|tty|log|scripts/rotate-origin-verify-secret.sh --target production|scripts/rotate-origin-verify-secret.sh --target production --finish'
-  # With port 80 closed and the secret rotated, the fence read again, now
-  # including the origin name.
+  # With port 80 closed, the fence read again, now including the origin name.
   'p2-5j|read|tty|-|scripts/verify-origin-fence.sh --target production'
   # With the hop on the origin name and the fence read, the third-party
   # nip.io name leaves the values file.
@@ -987,9 +982,12 @@ PRODUCTION_PASS2_NEEDS="p2-8b:p2-8a"
 PRODUCTION_PASS2_NEEDS+=" p2-3e:p2-5d"
 # Nothing that depends on the certificate runs before a fresh instance is
 # proved to restore it, and port 80 closes only behind the https-only switch.
-PRODUCTION_PASS2_NEEDS+=" p2-5e:p2-5d p2-5f:p2-5d p2-5g:p2-5f p2-5h:p2-5g p2-5i:p2-5d p2-5j:p2-5i p2-5j:p2-5g p2-5k:p2-5j"
+PRODUCTION_PASS2_NEEDS+=" p2-5e:p2-5d p2-5f:p2-5d p2-5g:p2-5f p2-5h:p2-5g p2-5j:p2-5g p2-5k:p2-5j"
+# What follows stands on the last origin step, the nip.io removal, which itself
+# stands on the closing fence read; that step is not a read, so its row carries
+# into a later run.
 for id in p2-6a p2-6d p2-7a p2-7b p2-7b1 p2-7d p2-8a p2-8b p2-9a0 p2-9a p2-9b p2-9c p2-9d p2-9e p2-9f p2-9g; do
-  PRODUCTION_PASS2_NEEDS+=" ${id}:p2-5i"
+  PRODUCTION_PASS2_NEEDS+=" ${id}:p2-5k"
 done
 # Nothing is built from a freeze nobody has said is ready.
 PRODUCTION_PASS3_NEEDS="p3-0a:p3-0 p3-3b:p3-0 p3-3b:p3-1"
