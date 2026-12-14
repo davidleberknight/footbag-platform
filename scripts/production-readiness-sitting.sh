@@ -948,8 +948,12 @@ PRODUCTION_NEEDS+=" p14a1:p14a"
 # without that step's ok row there is no start time to read from.
 PRODUCTION_NEEDS+=" p94b:p94a p94d:p94c p94i:p94g p94i:p94h"
 # Production meets the migration cases only once all of them passed on staging,
-# on the copy of production put there for them.
-PRODUCTION_NEEDS+=" p91b:p91a p91c:p91b p91:p91c p92c:p92 p92c:p91"
+# on the copy of production put there for them. The video read after them needs
+# only the production cases, not the walk's own read: it runs that same read
+# again and fails by itself if the walk was never done, and a need on the walk,
+# a read, would hold only within the run that took it, so a run resumed past
+# the walk could never reach it.
+PRODUCTION_NEEDS+=" p91b:p91a p91c:p91b p91:p91c p92c:p91"
 # The Stripe test-mode stretch acts on a host holding the test key (p21d) with
 # payments armed (p21e); a yes row without them would read as proof of payments
 # that never ran. The renewal and dunning steps act on the member and clock p21i

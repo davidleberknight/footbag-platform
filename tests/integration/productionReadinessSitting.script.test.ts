@@ -886,7 +886,26 @@ describe('stopping', () => {
       expect(ids.at(-1)).toBe('p91d');
       expect(all).toMatch(/^ {2}p91d +once +deploy_to_aws\.sh --target staging --from-csv -m$/m);
       sit(['--target', 'production', '--from-step', 'p92c', '--to-step', 'p92c'], YES(1));
-      expect(rows().at(-1)!.slice(3, 6)).toEqual(['p92c', expect.any(String), 'skipped (needs p92 p91)']);
+      expect(rows().at(-1)!.slice(3, 6)).toEqual(['p92c', expect.any(String), 'skipped (needs p91)']);
+    });
+
+    // Defect caught: the video read after the migrations made to wait on the
+    // walk's own read, which counts only in the run that took it, so a run
+    // resumed after the walk can never reach it.
+    it('reads the video edit in a run resumed after the walk, once the production cases passed', () => {
+      const before = sit(['--target', 'production', '--from-step', 'p92c', '--to-step', 'p92c']);
+      expect(before.status, before.out).toBe(3);
+      expect(rows().at(-1)!.slice(3, 6)).toEqual(['p92c', expect.any(String), 'skipped (needs p91)']);
+      writeFileSync(stubLog, '');
+      writeFileSync(logReal, `${log().trimEnd()}\n`
+        + '| 2026-11-24T00:00:00Z | 2026-11-24T01:00:00Z | production | p90m | scripts/bootstrap-host.sh --target production --replace-instance | ok |  |\n'
+        + '| 2026-11-25T00:00:00Z | 2026-11-25T01:00:00Z | production | p91 | scripts/migration-case-matrix.sh --target production | ok |  |\n');
+      const r = sit(['--target', 'production', '--from-step', 'p92c', '--to-step', 'p92c']);
+      expect(r.status, r.out).toBe(0);
+      expect(stepCalls().map((c) => c.call)).toEqual([
+        'scripts/host-diagnostics.sh --target production curation-walk --since 2026-11-24T00:00:00Z',
+      ]);
+      expect(rows().at(-1)!.slice(3, 6)).toEqual(['p92c', expect.any(String), 'ok']);
     });
 
     // Defect caught: a staging password file others can read used anyway, or a
