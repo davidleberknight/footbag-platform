@@ -658,7 +658,10 @@ PRODUCTION_PASS2_STEPS=(
   'p2-3a1|read|tty|-|scripts/verify-production-release.sh'
   'p2-3b|once|cred|log|scripts/ses-sender-cutover.sh --target production'
   'p2-3g|once|tty|log|scripts/mail-domain-cutover.sh --target production --stage ifpa-move'
-  # With no token on the command line, the stage asks for it at the terminal.
+  # With no token on the command line, the stage asks for it at the terminal:
+  # the Workspace admin running this sitting reads it then from the Verify
+  # domain page, keeps that page open, and clicks Confirm there, as the same
+  # account, once the stage passes. Google issues the token per admin account.
   'p2-3h|once|tty|log|scripts/mail-domain-cutover.sh --target production --stage ifpa-verify --resolver 8.8.8.8'
   'p2-4a|read|tty|-|scripts/verify-mail-records.sh --stage signing --nameserver {ROUTE53_NS} --resolver 8.8.8.8 --tfvars terraform/production/terraform.tfvars'
   # Origin TLS, each step its own row. The certificate is issued and read, a

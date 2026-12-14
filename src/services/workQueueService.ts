@@ -27,12 +27,12 @@
  * administrator-loss recruitment alert is the one shipped Team Alert; a future
  * task type meeting the same-day security, data-integrity, or continuity bar
  * opts in by declaring that kind and naming its own alert in the table. Area
- * routing adds to this and changes none of it: each area (routing topic) whose
- * runtime switch is on also receives, in the digest pass, one digest at its
- * group address listing the area's open routine items under no live claim. With
- * every switch off the pass sends exactly the per-administrator digests. An area
- * address receives only that digest; a type needing same-day action is a Team
- * Alert instead.
+ * routing emails each item once: an area (routing topic) whose runtime switch is
+ * on receives, in the digest pass, one digest at its group address listing the
+ * area's open routine items under no live claim, and its items leave every
+ * per-administrator digest. With every switch off the pass sends exactly the
+ * per-administrator digests of every routine item. An area address receives
+ * only that digest; a type needing same-day action is a Team Alert instead.
  *
  * Transaction discipline: `enqueue` and `claim` perform only synchronous DB
  * writes and never open their own transaction; call them inside the caller's
@@ -241,7 +241,8 @@ export const workQueueService = {
   },
 
   /** Scheduled pass: email each administrator a digest of the open routine
-   *  work-queue items, excluding the items another administrator has claimed.
+   *  work-queue items, excluding the items another administrator has claimed
+   *  and the items of an area switched on, which its group's digest carries.
    *  Best-effort per administrator so one delivery problem never aborts the
    *  batch. Idempotent within a calendar day via a per-administrator key. */
   sendAdminQueueDigests(): AdminQueueDigestResult {
@@ -254,6 +255,16 @@ export const workQueueService = {
     const nowMs = Date.now();
     const dateStamp = new Date(nowMs).toISOString().slice(0, 10);
     const staleCutoffIso = claimStaleCutoffIso(nowMs);
+    // Each item is emailed once: an item whose area is switched on goes to the
+    // area's group address below and never also to the administrators, and
+    // returns to their digests if the area is switched off.
+    const topicsOn = new Set(
+      WORK_QUEUE_TOPIC_KEYS.filter((topic) => readIntConfig(topicRouteConfigKey(topic), 0) === 1),
+    );
+    const routedToArea = (i: DigestRow): boolean => {
+      const topic = workQueueDescriptorFor(i.task_type)?.routeTopic ?? null;
+      return topic !== null && topicsOn.has(topic);
+    };
     let sent = 0;
     for (const admin of admins) {
       // An item under another administrator's live claim drops out of this
@@ -261,8 +272,9 @@ export const workQueueService = {
       // claimed items, and items whose claim has gone stale all stay, so a
       // forgotten claim cannot hide an item from everyone indefinitely.
       const forAdmin = routine.filter(
-        (i) => !claimIsLive(i.claimed_at, staleCutoffIso)
-          || i.claimed_by_member_id === admin.member_id,
+        (i) => !routedToArea(i)
+          && (!claimIsLive(i.claimed_at, staleCutoffIso)
+            || i.claimed_by_member_id === admin.member_id),
       );
       if (forAdmin.length === 0) continue;
       const itemLines = digestLines(forAdmin, nowMs);
@@ -283,15 +295,15 @@ export const workQueueService = {
       }
     }
 
-    // The area pass: additive, and silent unless an area's switch is on, so with
-    // every switch off the outbox holds exactly the per-administrator digests
-    // above. Each area that is on gets one digest at its group address listing
-    // the area's routine items nobody holds a live claim on; parked items never
-    // reached this list. The group decides who reads it, so the send names no
-    // member and the outbox's member suppression does not apply to it.
+    // The area pass, silent unless an area's switch is on, so with every switch
+    // off the outbox holds exactly the per-administrator digests above. Each
+    // area that is on gets one digest at its group address listing the area's
+    // routine items nobody holds a live claim on; parked items never reached
+    // this list. The group decides who reads it, so the send names no member
+    // and the outbox's member suppression does not apply to it.
     const topicDigests: Partial<Record<WorkQueueTopic, number>> = {};
     for (const topic of WORK_QUEUE_TOPIC_KEYS) {
-      if (readIntConfig(topicRouteConfigKey(topic), 0) !== 1) continue;
+      if (!topicsOn.has(topic)) continue;
       const forTopic = routine.filter(
         (i) => workQueueDescriptorFor(i.task_type)?.routeTopic === topic
           && !claimIsLive(i.claimed_at, staleCutoffIso),

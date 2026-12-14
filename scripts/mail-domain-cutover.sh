@@ -25,9 +25,12 @@
 #                 plan must carry those two moves and nothing else, and no record
 #                 changes. Needs no delegation and no token.
 #   ifpa-verify   After the zone move: adds Google's verification token for
-#                 ifpa.footbag.org to that domain's text records, so a Workspace
-#                 admin can verify it as a Workspace secondary domain. Its
-#                 mail still routes to the legacy host.
+#                 ifpa.footbag.org to that domain's text records, so the
+#                 Workspace admin who read it can confirm it as a Workspace
+#                 secondary domain. Google issues the token to the admin
+#                 account that views it, so it is read in the same sitting by
+#                 the admin who then confirms, never taken from an earlier
+#                 record. Its mail still routes to the legacy host.
 #   mail-day      T-0, the apply after the web switch: turns on the apex mail
 #                 records (Google mail routing, the sender policy naming SES and
 #                 Google, the reporting policy, the bounce-domain records), moves
@@ -58,7 +61,8 @@
 #   - ifpa-verify: a malformed token; the rename not yet done; a registry that
 #     does not yet delegate footbag.org to the Route 53 zone; a zone serving the
 #     IFPA list domain's records differently from the values file; a different
-#     verification token already present.
+#     verification token already present, unless --replace-token says the
+#     console now shows the one given.
 #   - mail-day: the web switch not yet on; no verification token on the IFPA
 #     list domain; footbag.org not delegated to the Route 53 zone; an apex text
 #     set the values file cannot carry; no writable cutover directory in the
@@ -80,7 +84,8 @@
 #
 #   bash scripts/mail-domain-cutover.sh --target production --stage ifpa-move
 #   bash scripts/mail-domain-cutover.sh --target production --stage ifpa-verify \
-#        [--token google-site-verification=<token>] --resolver 8.8.8.8
+#        [--token google-site-verification=<token>] [--replace-token] \
+#        --resolver 8.8.8.8
 #   bash scripts/mail-domain-cutover.sh --target production --stage mail-day \
 #        --resolver 8.8.8.8
 #   bash scripts/mail-domain-cutover.sh --target production --stage ops-alert \
@@ -91,6 +96,10 @@
 #
 #   --token     Google's verification token; left out, ifpa-verify asks for it
 #               at the terminal.
+#   --replace-token  ifpa-verify only: the token Google's console shows now
+#               takes the place of a different one already published, which
+#               Google no longer accepts. Without it a different token is
+#               refused.
 #   --resolver  a public resolver to ask as the world does. Required, with no
 #               default, by the stages that check what is served.
 #   --dry-run   says what the stage would do and touches nothing.
@@ -110,6 +119,7 @@ TOKEN=""
 ADDRESS=""
 RESOLVER=""
 DRY_RUN=0
+REPLACE_TOKEN=0
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=lib/host-env-remote.sh
@@ -158,6 +168,7 @@ while [[ $# -gt 0 ]]; do
     --address)  ADDRESS="${2:-}";  shift 2 || { cr_error "--address requires an argument"; exit 2; } ;;
     --resolver) RESOLVER="${2:-}"; shift 2 || { cr_error "--resolver requires an argument"; exit 2; } ;;
     --dry-run)  DRY_RUN=1; shift ;;
+    --replace-token) REPLACE_TOKEN=1; shift ;;
     --help|-h)  usage 0 ;;
     *) cr_error "unknown argument '$1'"; exit 2 ;;
   esac
@@ -191,19 +202,24 @@ flag_matches_stage() {
 }
 if [[ "$STAGE" != ifpa-verify ]]; then
   flag_matches_stage --token "$WANTS_TOKEN" "$TOKEN"
+  if (( REPLACE_TOKEN )); then
+    cr_error "--stage $STAGE takes no --replace-token."
+    exit 2
+  fi
 fi
 flag_matches_stage --address "$WANTS_ADDRESS" "$ADDRESS"
 flag_matches_stage --resolver "$WANTS_RESOLVER" "$RESOLVER"
 
-# The token is Google's, read by a Workspace admin in the console, so a
-# run given none asks for it. It is published in DNS, so it is no secret.
+# The token is Google's, issued to the admin account that views it, so it is
+# read now, by the admin who will click Confirm, and a run given none asks for
+# it. It is published in DNS, so it is no secret.
 if [[ "$STAGE" == ifpa-verify && -z "$TOKEN" ]] && (( ! DRY_RUN )); then
   if ! terminal_present; then
     cr_error "--stage ifpa-verify requires --token, or a terminal to ask for it on."
     exit 2
   fi
   tty_discard_pending
-  printf "Google's verification token for %s, as a Workspace admin reads it in the console (google-site-verification=...): " "$IFPA_NAME" > /dev/tty
+  printf "Google's verification token for %s, as the Verify domain page shows it now to the admin who will click Confirm (google-site-verification=...):" "$IFPA_NAME" > /dev/tty
   read -r TOKEN < /dev/tty || TOKEN=""
   if [[ -z "$TOKEN" ]]; then
     cr_error "--stage ifpa-verify requires the token, and none was given. Nothing was changed."
@@ -731,18 +747,26 @@ stage_ifpa_verify() {
   fi
   echo "  $NAMESERVER serves the ifpa records the values file holds."
 
+  local what="adds Google's verification token to"
   if grep -qxF "$TOKEN" <<< "$txt"; then
     cat "$TFVARS_PATH" > "$VALUES_TMP"
   elif grep -q '^google-site-verification=' <<< "$txt"; then
-    cr_error "REFUSING: the ifpa text records already carry a different verification token. Remove it on Google's word, not here. Nothing was changed."
-    exit 1
+    if (( ! REPLACE_TOKEN )); then
+      cr_error "REFUSING: the ifpa text records already carry a different verification token. If Google's console now shows the token given here and refuses the published one, run again with --replace-token. Nothing was changed."
+      exit 1
+    fi
+    # Exactly one token stays, the one Google's console shows now: the
+    # mail-day stage refuses any other count.
+    map_put workspace_txt_records ifpa "  \"ifpa\" = $( { grep -v '^google-site-verification=' <<< "$txt" || [[ $? == 1 ]]; printf '%s\n' "$TOKEN"; } | render_list)" \
+      < "$TFVARS_PATH" > "$VALUES_TMP"
+    what="replaces the published verification token with the one given in"
   else
     map_put workspace_txt_records ifpa "  \"ifpa\" = $(printf '%s\n%s\n' "$txt" "$TOKEN" | render_list)" \
       < "$TFVARS_PATH" > "$VALUES_TMP"
   fi
-  propose_values "This adds Google's verification token to the ifpa text records. Its mail still routes to the legacy host."
+  propose_values "This ${what} the ifpa text records. Its mail still routes to the legacy host."
   plan_and_apply 'aws_route53_record.workspace_txt["ifpa"] update' "" \
-    "The plan updates the ifpa text records, adding the token. Nothing else."
+    "The plan updates the ifpa text records, carrying the token. Nothing else."
   (( PLAN_EMPTY )) && echo "Already applied; checking what is served."
 
   echo ""
@@ -774,7 +798,7 @@ stage_ifpa_verify() {
   if (( ! failed )); then
     cr_proved "$NAMESERVER and $RESOLVER serve the verification token at $IFPA_NAME, with its mail still routed to the legacy host"
     echo ""
-    echo "Next: a Workspace admin verifies ifpa.footbag.org in the Google Admin console."
+    echo "Next: the Workspace admin who read this token clicks Confirm for ifpa.footbag.org on the Verify domain page, signed in as the same account."
   fi
 }
 

@@ -268,8 +268,8 @@ const SECTIONS: SectionSpec[] = [
   {
     title: 'Work-Queue Area Digests',
     intro: "Whether each work-queue area's group address receives a daily list of that area's unclaimed items. Switch an area on only once its Google Workspace group exists and has received a test post.",
-    // Unseeded on purpose: no row reads as off, so a fresh database sends
-    // nothing extra until an administrator turns an area on here.
+    // Unseeded on purpose: no row reads as off, so a fresh database keeps every
+    // item in the administrators' own digests until an area is turned on here.
     parameters: WORK_QUEUE_TOPIC_KEYS.map((topic) => {
       const area = WORK_QUEUE_TOPICS[topic];
       return {
@@ -279,7 +279,7 @@ const SECTIONS: SectionSpec[] = [
         min: 0,
         max: 1,
         defaultValue: 0,
-        helpText: `1 sends the ${area.label} area's daily digest to ${area.address}; 0 sends nothing extra. A bounce or spam report from that address switches it back to 0.`,
+        helpText: `1 sends the ${area.label} area's items in a daily digest to ${area.address} instead of each administrator's own digest; 0 keeps them in each administrator's digest. A bounce or spam report from that address switches it back to 0.`,
       };
     }),
   },

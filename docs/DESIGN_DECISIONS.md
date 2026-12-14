@@ -3654,7 +3654,7 @@ Requirements:
 
 - Every declaration names its routing topic (finance, membership, platform, sanctioning, freestyle, moderation) or none, and a test holds every entry to it. Each topic has one accountable owner, an administrator recorded in the database and changed by any administrator with an audit row, and a fixed queue address in the canonical address list. Ownership orients an item and never restricts who may act on it.
 
-- A topic's digest to its queue address is additive and off until a configuration switch turns it on: with every switch off, the queue sends exactly what it sends without topics. A bounce or complaint on a queue address switches that topic off and alerts every administrator, because the platform cannot see which recipient inside the address failed.
+- A topic's digest to its queue address is off until a configuration switch turns it on, and then replaces the administrators' own digests for that topic's items, so each item is emailed once: with every switch off, the queue sends exactly what it sends without topics. A bounce or complaint on a queue address switches that topic off and alerts every administrator, because the platform cannot see which recipient inside the address failed.
 
 ## 5.11 Every GET Is Read-only
 

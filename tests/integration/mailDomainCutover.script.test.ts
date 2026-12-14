@@ -335,6 +335,7 @@ describe('mail-domain-cutover.sh: arguments', () => {
     for (const args of [
       ['--stage', 'ifpa-move', '--token', TOKEN],
       ['--stage', 'ifpa-verify', '--token', TOKEN],
+      ['--stage', 'mail-day', '--resolver', RESOLVER, '--replace-token'],
       ['--stage', 'ops-alert'],
       ['--stage', 'revert'],
       ['--stage', 'unknown'],
@@ -346,6 +347,7 @@ describe('mail-domain-cutover.sh: arguments', () => {
     for (const args of [
       ['--stage', 'ifpa-move'],
       ['--stage', 'ifpa-verify', '--token', TOKEN, '--resolver', RESOLVER],
+      ['--stage', 'ifpa-verify', '--token', TOKEN, '--resolver', RESOLVER, '--replace-token'],
       ['--stage', 'mail-day', '--resolver', RESOLVER],
       ['--stage', 'ops-alert', '--address', 'ops-alert@footbag.org'],
       ['--stage', 'revert', '--resolver', RESOLVER],
@@ -550,6 +552,32 @@ describe('mail-domain-cutover.sh: ifpa-verify', () => {
     expect(r.out).toContain('not yet delegated');
     expect(terraformCalls(r.calls)).toEqual([]);
     expect(r.tfvars).toBe(values(moved));
+  });
+
+  // Defect caught: a token already published is silently swapped for another,
+  // or two tokens are left published, which the mail-day stage refuses; or a
+  // token the console no longer accepts can never be replaced, so the domain
+  // stays unverifiable.
+  it('replaces a different published token only when told to, leaving exactly the one given', () => {
+    const OLD_TOKEN = `google-site-verification=${'O'.repeat(43)}`;
+    const published: Values = { ...moved, ifpaTxt: [LEGACY_IFPA_SPF, OLD_TOKEN] };
+    const replaced: Values = { ...moved, ifpaTxt: [LEGACY_IFPA_SPF, TOKEN] };
+    writeFileSync(tfvars, values(published));
+    const refused = run({ plan: VERIFY_CHANGE, dns: servedAsValues(published) }, args, ['APPLY', 'APPLY']);
+    expect(refused.status).toBe(1);
+    expect(refused.out).toContain('--replace-token');
+    expect(terraformCalls(refused.calls)).toEqual([]);
+    expect(refused.tfvars).toBe(values(published));
+
+    const r = run(
+      { plan: VERIFY_CHANGE, dns: servedAsValues(published), dnsAfterApply: servedAsValues(replaced) },
+      [...args, '--replace-token'],
+      ['APPLY', 'APPLY'],
+    );
+    expect(r.status, r.out).toBe(0);
+    expect(r.tfvars).toBe(values(replaced));
+    expect(r.out).toContain('replaces the published verification token');
+    expect(terraformCalls(r.calls)).toEqual(['terraform plan', 'terraform show', 'terraform apply']);
   });
 
   // Defect caught: the apply also changes a record the operator has not seen,

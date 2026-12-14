@@ -411,8 +411,52 @@ describe('area digests in the digest pass', () => {
     for (const absent of ['fin-claimed', 'fin-parked', 'mem-open', 'shared-open']) {
       expect(row.body_text, `${absent} must not be in the finance digest`).not.toContain(itemLink(ids[absent]!));
     }
-    // The per-administrator digests still go out beside it.
-    expect(outboxRows().filter((r) => r.template_key === 'admin_queue_digest')).toHaveLength(2);
+    // The per-administrator digests still go out, carrying only the item no
+    // switched-on area takes.
+    const adminBodies = testDb.prepare(
+      `SELECT body_text FROM outbox_emails WHERE template_key = 'admin_queue_digest'`,
+    ).all() as Array<{ body_text: string }>;
+    expect(adminBodies).toHaveLength(2);
+    for (const { body_text } of adminBodies) {
+      expect(body_text).toContain(itemLink(ids['shared-open']!));
+      for (const routed of ['fin-open', 'fin-lapsed-claim', 'mem-open']) {
+        expect(body_text, `${routed} must reach only its area's group`).not.toContain(itemLink(ids[routed]!));
+      }
+    }
+  });
+
+  // Defect caught: an item in a switched-on area reaches its group and every
+  // administrator's own digest too, so each administrator in the group reads it
+  // twice; or an item whose area is off drops out of every email.
+  it('emails each item once: an area switched on takes its items out of the per-administrator digests, an area off leaves them in', () => {
+    allAreasOff();
+    const ids = seedAreaItems();
+    switchArea('finance', '1');
+
+    svc.sendAdminQueueDigests();
+
+    const bodiesTo = (template: string) => (testDb.prepare(
+      `SELECT body_text FROM outbox_emails WHERE template_key = ?`,
+    ).all(template) as Array<{ body_text: string }>).map((r) => r.body_text);
+    const adminBodies = bodiesTo('admin_queue_digest');
+    const [financeBody] = bodiesTo('admin_queue_topic_digest');
+    expect(adminBodies).toHaveLength(2);
+    expect(financeBody).toContain(itemLink(ids['fin-open']!));
+    for (const body of adminBodies) {
+      expect(body, 'fin-open goes to the finance group only').not.toContain(itemLink(ids['fin-open']!));
+      // Membership is off, so its item stays with the administrators.
+      expect(body, 'mem-open stays in the administrators\' digests').toContain(itemLink(ids['mem-open']!));
+      expect(body).toContain(itemLink(ids['shared-open']!));
+    }
+
+    // Switched off again, the area's items return to the administrators.
+    testDb.prepare(`DELETE FROM outbox_emails`).run();
+    switchArea('finance', '0');
+    svc.sendAdminQueueDigests();
+    for (const body of bodiesTo('admin_queue_digest')) {
+      expect(body, 'fin-open is back with the administrators').toContain(itemLink(ids['fin-open']!));
+    }
+    expect(bodiesTo('admin_queue_topic_digest')).toHaveLength(0);
   });
 
   // Defect caught: a second pass on the same day mails the group again.

@@ -1296,7 +1296,7 @@ To change any value: INSERT a new row into `system_config` with the desired `val
 | `reconciliation_summary_interval_days` | `30` | Cadence (days) for the reconciliation digest, sent to the IFPA treasurer contact address |
 | `admin_queue_digest_interval_days` | `1` | Cadence (days) for the admin work-queue digest of open routine items |
 | `admin_queue_stale_escalation_days` | `3` | Days an unclaimed routine work-queue item may stay open before a one-time all-admins escalation |
-| `work_queue_topic_route_<topic>` | unset | One switch per work-queue topic (`finance`, `membership`, `platform`, `sanctioning`, `freestyle`, `moderation`): `1` sends that topic's daily digest to its queue address; unset or `0` sends nothing extra |
+| `work_queue_topic_route_<topic>` | unset | One switch per work-queue topic (`finance`, `membership`, `platform`, `sanctioning`, `freestyle`, `moderation`): `1` sends that topic's items in a daily digest to its queue address instead of the administrators' own digests; unset or `0` leaves them in the administrators' digests |
 | `work_queue_resolve_rate_limit_per_hour` | `120` | Max work-queue resolutions per admin per hour |
 | `media_flag_rate_limit_per_hour` | `10` | Max media flags per member per hour |
 | `curator_write_rate_limit_per_hour` | `60` | Max curated-media writes per curator per hour |

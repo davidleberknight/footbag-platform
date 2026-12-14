@@ -365,9 +365,9 @@ Story: The system mails each administrator a rollup of the open routine work-que
 
 Success Criteria:
 
-- Each administrator subscribed to the admin-alerts list receives one digest listing the open routine work-queue items, leaving out items under another administrator's live claim; an administrator with nothing left to list gets no digest.
+- Each administrator subscribed to the admin-alerts list receives one digest listing the open routine work-queue items, leaving out items under another administrator's live claim and items of a topic whose routing switch is on; an administrator with nothing left to list gets no digest.
 - The digest is sent on the interval an administrator configures, and never more often.
-- In the same pass, each work-queue topic whose routing switch is on receives one digest at its queue address, listing that topic's open, unparked routine items under no live claim; a topic with nothing to list gets none. With every switch off, the pass sends exactly the per-administrator digests above.
+- In the same pass, each work-queue topic whose routing switch is on receives one digest at its queue address, listing that topic's open, unparked routine items under no live claim; a topic with nothing to list gets none. Each item is emailed once: to its topic's address while that switch is on, otherwise in the per-administrator digests. With every switch off, the pass sends exactly the per-administrator digests above.
 - A bounce or complaint on a topic's queue address switches that topic off and emails every administrator once, naming the topic; the per-administrator digests continue unchanged.
 
 Operation:
