@@ -1256,8 +1256,9 @@ echo "    Promoting release into $LIVE_DIR ..."
 # release is running, rewritten at the end of a successful run. Without the
 # exclusion the delete pass removes it here, and a run that fails anywhere
 # between leaves the host with no record at all, which is precisely when someone
-# needs to know what is on it.
-rsync -a --delete --exclude=/env --exclude=/db --exclude=/media --exclude=/data --exclude=/.curated-build --exclude=/deployed-from --exclude=/.release-stamp "$RELEASE_DIR/" "$LIVE_DIR/"
+# needs to know what is on it. /snapshots holds the pre-cutover rollback
+# snapshot, written there so it outlives the next deploy.
+rsync -a --delete --exclude=/env --exclude=/db --exclude=/media --exclude=/data --exclude=/.curated-build --exclude=/deployed-from --exclude=/.release-stamp --exclude=/snapshots "$RELEASE_DIR/" "$LIVE_DIR/"
 
 echo "    Replacing live DB..."
 mkdir -p "$(dirname "$DB_PATH")"

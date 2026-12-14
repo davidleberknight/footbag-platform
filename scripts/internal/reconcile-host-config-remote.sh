@@ -27,6 +27,9 @@
 #   ACTION   status | apply
 #   REASON   free text recorded on any row written (ignored by status)
 #   ACTOR    member id of the operator, recorded on the row (optional)
+#
+# Sent after scripts/lib/closing-report-remote.sh and
+# scripts/lib/host-db-lock-remote.sh, whose host_db_lock an apply takes.
 
 set -euo pipefail
 
@@ -50,6 +53,13 @@ case "$ACTION" in
   status|apply) ;;
   *) echo "ERROR: unknown ACTION '$ACTION'." >&2; exit 1 ;;
 esac
+
+# A write waits for no restore, deploy or rebuild: one of those may be about to
+# replace the database this row would be written into, or may have just put a
+# different one in place. The lock library arrives ahead of this body.
+if [[ "$ACTION" == "apply" ]]; then
+  host_db_lock "configuration reconcile" || exit 1
+fi
 
 # The value the application is acting on now.
 current_value() {

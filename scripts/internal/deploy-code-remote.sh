@@ -654,11 +654,13 @@ echo "== Promoting release (preserving env, DB, media)..."
 # such file, and this script's own caller promises in its header that the database
 # is always preserved. Without the exclusion that promise is false and the loss is
 # silent, because the stack restarts, answers its readiness check, and reports
-# success against an empty database.
+# success against an empty database. /snapshots holds the pre-cutover rollback
+# snapshot, written there so it outlives the next deploy.
 rsync -a --delete \
   --exclude=/env --exclude=/db --exclude=/media --exclude=/deployed-from \
   --exclude=/footbag.db --exclude=/footbag.db-wal --exclude=/footbag.db-shm \
   --exclude=/data --exclude=/.curated-build --exclude=/.release-stamp \
+  --exclude=/snapshots \
   "$RELEASE_DIR/" "$LIVE_DIR/"
 # The promoted release is root's. The database and media directories are the
 # app account's and are in use while the stack runs (a code-only deploy does not
@@ -1807,15 +1809,23 @@ if [[ -n "${MIGRATION_SQL:-}" ]]; then
     stamp="${newest#footbag-}"; stamp="${stamp%.db.gz}"
     [[ -n "$stamp" && ! "$stamp" < "$from" ]] \
       || { echo "no backup in routine/${day}/ is newer than the service stop at ${from} (newest: ${newest:-none})"; return 1; }
-    local name="${MIGRATION_NAME%.sql}"
+    local name="${MIGRATION_NAME%.sql}" source_size
     dest="pre-migration/${name:-unnamed}/${newest}"
+    # The source's size, read before the copy, is what the copy must match: a
+    # non-empty copy of the wrong length is not the snapshot it claims to be.
+    source_size="$(AWS_PROFILE="$profile" aws s3api head-object --region "$region" --bucket "$bucket" \
+          --key "routine/${day}/${newest}" --query ContentLength --output text 2>&1)" \
+      || { echo "could not read the size of routine/${day}/${newest}: ${source_size##*$'\n'}"; return 1; }
+    [[ "$source_size" =~ ^[1-9][0-9]*$ ]] \
+      || { echo "routine/${day}/${newest} reads as ${source_size} bytes"; return 1; }
     out="$(AWS_PROFILE="$profile" aws s3api copy-object --region "$region" --bucket "$bucket" \
           --copy-source "${bucket}/routine/${day}/${newest}" --key "$dest" 2>&1 >/dev/null)" \
       || { echo "copy to ${dest} refused: ${out##*$'\n'}"; return 1; }
     size="$(AWS_PROFILE="$profile" aws s3api head-object --region "$region" --bucket "$bucket" \
           --key "$dest" --query ContentLength --output text 2>&1)" \
       || { echo "could not read back ${dest}: ${size##*$'\n'}"; return 1; }
-    [[ "$size" =~ ^[1-9][0-9]*$ ]] || { echo "${dest} reads back as ${size} bytes"; return 1; }
+    [[ "$size" == "$source_size" ]] \
+      || { echo "${dest} reads back as ${size} bytes, not the ${source_size} of the snapshot it copies"; return 1; }
     echo "s3://${bucket}/${dest}"
   }
 

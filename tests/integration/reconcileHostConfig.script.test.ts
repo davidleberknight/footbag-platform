@@ -23,8 +23,8 @@
  * real write.
  */
 import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll } from 'vitest';
-import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import BetterSqlite3 from 'better-sqlite3';
@@ -44,9 +44,15 @@ let dbFile: string;
 
 interface RunResult { exitCode: number; stdout: string; stderr: string }
 
+/** The libraries the wrapper sends ahead of the body, in its order. */
+const REMOTE_LIBS = ['scripts/lib/closing-report-remote.sh', 'scripts/lib/host-db-lock-remote.sh']
+  .map((p) => join(process.cwd(), p));
+const lockFile = (): string => join(workDir, 'db-operation.lock');
+
 function run(env: Record<string, string>): RunResult {
-  const res = spawnSync('bash', [REMOTE_HALF], {
-    env: { ...process.env, DB_FILE: dbFile, KEYS: KEY, ...env },
+  // Sourced in one shell, as the host's bash runs the stream the wrapper sends.
+  const res = spawnSync('bash', ['-c', 'source "$1"; source "$2"; source "$3"', 'bash', ...REMOTE_LIBS, REMOTE_HALF], {
+    env: { ...process.env, DB_FILE: dbFile, KEYS: KEY, HOST_DB_LOCK_FILE: lockFile(), ...env },
     encoding: 'utf8',
     ...SPAWN_GUARD,
   });
@@ -204,6 +210,33 @@ describe('restoring the host configuration', () => {
     expect(effectiveValue()).toBe('30');
   });
 
+  // Defect caught: a configuration row written while a restore or deploy holds
+  // the host lands in the database that operation is about to replace, or in
+  // one it has only half put in place.
+  it('writes nothing while another database operation holds the host, and reads freely', async () => {
+    overrideTo('2');
+    writeFileSync(lockFile(), 'database restore, process 4242, started 2026-12-08T10:00:00Z\n');
+    const holder = spawn('flock', ['-n', '--no-fork', lockFile(), '-c', 'echo held; exec sleep 60'], { stdio: ['ignore', 'pipe', 'ignore'] });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        holder.stdout.once('data', () => resolve());
+        holder.once('exit', (code) => reject(new Error(`the holder ended (${code}) before taking the lock`)));
+      });
+      const before = rowCount();
+      const apply = run({ ACTION: 'apply', REASON: 'r' });
+      expect(apply.exitCode).toBe(1);
+      expect(apply.stderr).toContain('another database operation is running on this host (database restore, process 4242');
+      expect(rowCount()).toBe(before);
+      expect(effectiveValue()).toBe('2');
+
+      const status = run({ ACTION: 'status' });
+      expect(status.exitCode, status.stderr).toBe(0);
+      expect(status.stdout).toContain(`CONFIG_DRIFT=${KEY}`);
+    } finally {
+      holder.kill('SIGKILL');
+    }
+  });
+
   it('writes nothing when every value already matches', () => {
     const before = rowCount();
     const res = run({ ACTION: 'apply', REASON: 'routine check' });
@@ -322,6 +355,19 @@ describe.skipIf(!requireToolInCI('sqlite3', '-version'))(
         expect(res.stderr, flag).toContain(`${flag} requires a value`);
         expect(res.stream, flag).toBeNull();
       }
+    });
+
+    it('refuses the go-live latch as a key, beside another key it accepts, and sends nothing', () => {
+      // Defect caught: restoring the go-live latch to its seeded pre-live
+      // value re-arms every destructive rebuild of a live production database.
+      const latch = h.run(['--target', 'staging', '--status', '--key', KEY, '--key', 'post_cutover']);
+      expect(latch.status).toBe(2);
+      expect(latch.stderr).toContain('post_cutover is the go-live latch');
+      expect(latch.stream).toBeNull();
+
+      const other = h.run(['--target', 'staging', '--status', '--key', KEY]);
+      expect(other.status, other.stderr).toBe(0);
+      expect(other.stream).not.toBeNull();
     });
 
     it('takes no flag that points it at another database file', () => {

@@ -142,6 +142,8 @@ function finishedHost(target: 'staging' | 'production'): Record<string, string> 
     CONTAINERS: HEALTHY_CONTAINERS,
     TIMER_ACTIVE: 'active',
     TIMER_ENABLED: 'enabled',
+    RESTORE_TEST_ACTIVE: 'active',
+    RESTORE_TEST_ENABLED: 'enabled',
     ZRAM_ACTIVE: 'no',
     ZRAM_SUPPRESSED: target === 'staging' ? 'yes' : 'no',
     SWAPFILE: 'yes',
@@ -715,6 +717,10 @@ describe('bootstrap-host.sh --status: a finished host, then each step taken away
     { step: 'a database built from the schema file this release carries', title: 'Deployed runtime', next: /deploy_to_aws\.sh --target staging --from-csv/, take: () => writeHost({ ...finishedHost('staging'), DB_SCHEMA_BASELINE: OTHER_SCHEMA_SHA }) },
     { step: 'a database with a recorded schema baseline', title: 'Deployed runtime', next: /deploy_to_aws\.sh --target staging --from-csv/, take: () => writeHost({ ...finishedHost('staging'), DB_SCHEMA_BASELINE: 'none' }) },
     { step: 'the backup timer', title: 'Backup timer', next: /install-backup-timer\.sh --target staging/, take: () => writeHost({ ...finishedHost('staging'), TIMER_ACTIVE: 'inactive' }) },
+    // A host with backups landing and no weekly restore test is one whose
+    // backups are never proved to restore between drills.
+    { step: 'the weekly restore-test timer', title: 'Backup timer', next: /install-backup-timer\.sh --target staging/, take: () => writeHost({ ...finishedHost('staging'), RESTORE_TEST_ACTIVE: 'inactive' }) },
+    { step: 'the weekly restore-test timer at boot', title: 'Backup timer', next: /install-backup-timer\.sh --target staging/, take: () => writeHost({ ...finishedHost('staging'), RESTORE_TEST_ENABLED: 'disabled' }) },
     { step: 'the feeds the values file turns on', title: 'Notification feeds', next: /activate-notification-feeds\.sh --target staging --state on/, take: () => { writeFileSync(join(work, 'tfvars'), 'enable_feed_queues = true\n'); writeFileSync(join(state, 'tfstate'), 'aws_sqs_queue.other\n'); } },
     { step: 'the sshd posture', title: 'sshd posture', next: /harden-sshd\.sh --target staging --apply/, take: () => writeHost({ ...finishedHost('staging'), SSHD_PASSWORD: 'yes' }) },
     { step: 'the sshd confirmation', title: 'sshd posture', next: /harden-sshd\.sh --target staging --confirm/, take: () => writeHost({ ...finishedHost('staging'), SSHD_REVERT_PENDING: 'yes' }) },
@@ -1359,7 +1365,9 @@ describe('bootstrap-host.sh: the bootstrap', () => {
     const deploys = siblingCalls().filter((c) => /^(restore-db|deploy_to_aws|deploy-code)/.test(c));
     expect(deploys).toEqual([
       'deploy-code.sh --first-install --target production | stdin=stub-sudo-pass',
-      'restore-db.sh --target production --onto-empty | stdin=stub-sudo-pass',
+      // Defect caught: without the flag the restore refuses every in-place
+      // restore of a live production, so a lost host never gets its database back.
+      'restore-db.sh --target production --onto-empty --live-recovery | stdin=stub-sudo-pass',
       // A new server starts with almost no CPU allowance, and nothing is
       // serving yet for the deploy's low-allowance refusal to protect.
       'deploy_to_aws.sh --target production --despite-low-cpu | stdin=',
@@ -1372,6 +1380,26 @@ describe('bootstrap-host.sh: the bootstrap', () => {
     const again = runTty(['--target', 'production']);
     expect(again.status, again.out).toBe(0);
     expect(siblingCalls().filter((c) => /^(restore-db|deploy_to_aws|deploy-code)/.test(c))).toEqual([]);
+  });
+
+  it('on a live production fresh host installs the backup timer straight after the restore, before anything else can stop the run', () => {
+    // Defect caught: the restore starts the site, and the backup timer came
+    // only at the backup step, after the code deploy and the origin
+    // certificate; a run that stopped in between left members writing with
+    // no backups.
+    writeHost({
+      ...finishedHost('production'), DB_FILE: 'absent', CONTAINERS: '', SERVICE_ENABLED: 'disabled', TIMER_ACTIVE: 'inactive', TIMER_ENABLED: 'disabled',
+    });
+    writeFileSync(join(state, 'marker'), 'true\n');
+    onEvent('install-backup-timer.sh', { TIMER_ACTIVE: 'active', TIMER_ENABLED: 'enabled' });
+    const r = runTty(['--target', 'production'], 'APPLY\\n');
+    expect(r.status, r.out).toBe(0);
+    expect(siblingCalls().filter((c) => /^(restore-db|deploy_to_aws|deploy-code|install-backup-timer)/.test(c))).toEqual([
+      'deploy-code.sh --first-install --target production | stdin=stub-sudo-pass',
+      'restore-db.sh --target production --onto-empty --live-recovery | stdin=stub-sudo-pass',
+      'install-backup-timer.sh --target production | stdin=stub-sudo-pass',
+      'deploy_to_aws.sh --target production --despite-low-cpu | stdin=',
+    ]);
   });
 
   it.each([

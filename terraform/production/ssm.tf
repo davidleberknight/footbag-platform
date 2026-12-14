@@ -118,12 +118,18 @@ resource "aws_ssm_parameter" "app_jwt_kms_key_id" {
 # read and refuses on anything else (missing, unreadable, any other value),
 # fail closed. ignore_changes because the flip is out-of-band and deliberately
 # one-way: a later apply must never silently revert a live production to
-# pre-live and re-arm the destructive deploy paths.
+# pre-live and re-arm the destructive deploy paths. prevent_destroy for the same
+# reason: ignore_changes holds the value only while the parameter exists, and a
+# destroy and recreate (a rename, a taint, a lost state) writes the seed "false"
+# back.
 resource "aws_ssm_parameter" "app_production_live" {
   name  = "${local.ssm_prefix}/app/production_live"
   type  = "String"
   value = "false"
-  lifecycle { ignore_changes = [value] }
+  lifecycle {
+    ignore_changes  = [value]
+    prevent_destroy = true
+  }
 }
 
 # The rest of the host values Terraform creates or decides, published so every

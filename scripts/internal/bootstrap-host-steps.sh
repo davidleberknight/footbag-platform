@@ -911,6 +911,13 @@ bh_verdict() {
         BH_STATE=PENDING; BH_DETAIL="footbag-backup.timer is ${P[TIMER_ACTIVE]:-unknown} / ${P[TIMER_ENABLED]:-unknown}"
         return 0
       fi
+      # The same install puts the weekly restore test in place, the only
+      # proof between drills that a backup restores; a host with backups and
+      # no restore test is not done.
+      if [[ "${P[RESTORE_TEST_ACTIVE]:-}" != "active" || "${P[RESTORE_TEST_ENABLED]:-}" != "enabled" ]]; then
+        BH_STATE=PENDING; BH_DETAIL="footbag-restore-test.timer is ${P[RESTORE_TEST_ACTIVE]:-unknown} / ${P[RESTORE_TEST_ENABLED]:-unknown}"
+        return 0
+      fi
       # The timer running is not the backups landing: what the step exists to
       # produce is an object in the bucket, recent enough that a host lost now
       # loses at most one interval.

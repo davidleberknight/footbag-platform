@@ -68,6 +68,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/lib/host-env-remote.sh"
 
 REMOTE_HALF="${SCRIPT_DIR}/internal/reconcile-host-config-remote.sh"
+# Sent ahead of the half: the lock reports through the report library.
+REPORT_LIB="${SCRIPT_DIR}/lib/closing-report-remote.sh"
+LOCK_LIB="${SCRIPT_DIR}/lib/host-db-lock-remote.sh"
 DB_FILE_DEFAULT="/srv/footbag/db/footbag.db"
 
 # The keys a host is known to be able to acquire a developer-only value for.
@@ -133,6 +136,14 @@ fi
 
 [[ -n "$KEYS" ]] || KEYS="$DEFAULT_KEYS"
 
+# post_cutover is the go-live latch that refuses every destructive rebuild of
+# the live database. Its seeded value is pre-live, so restoring it to the seed
+# would re-arm those rebuilds; it is moved only by its own cutover scripts.
+for key in $KEYS; do
+  [[ "$key" != "post_cutover" ]] \
+    || usage_die "post_cutover is the go-live latch and is never restored to its seeded value here; nothing was changed"
+done
+
 ALIAS="footbag-${TARGET}"
 require_ssh_alias "$ALIAS" || exit 1
 require_operator_stdin "scripts/reconcile-host-config.sh --target ${TARGET} --${ACTION}" \
@@ -164,7 +175,7 @@ if ! result="$(
     printf 'ACTION=%q\n' "$ACTION"
     printf 'REASON=%q\n' "${REASON:-status read}"
     printf 'ACTOR=%q\n' "${ACTOR:-}"
-    cat "$REMOTE_HALF"
+    cat "$REPORT_LIB" "$LOCK_LIB" "$REMOTE_HALF"
   } | "$HOST_SSH_BIN" "${HOST_SSH_OPTS[@]}" "$ALIAS" 'sudo -k -S -p "" bash'
 )"; then
   die "the remote step failed; nothing is assumed about the host's configuration"

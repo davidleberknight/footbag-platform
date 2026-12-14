@@ -866,7 +866,7 @@ PRODUCTION_PASS5_STEPS=(
   'p6-0|ask|-|log|Launch. Pass 4 is finished and certification reads GO. This puts the migration notice on footbag.org. Launch now?'
   'p4-1|once|tty|log|scripts/production-cutover.sh --target production --stage record-switch'
   'p4-1a|read|tty|-|scripts/verify-cutover-notice.sh --front-door --expect-notice'
-  'p4-2|ask|-|log|Workspace mail on. Has Julie turned Workspace mail on for footbag.org and ifpa.footbag.org, and have the inside tests and the inside certificate test passed and been recorded in the cutover log?'
+  'p4-2|ask|-|log|Workspace mail on. Has a Workspace admin turned Workspace mail on for footbag.org and ifpa.footbag.org, and have the inside tests (the three ifpa.footbag.org aliases included) and the inside certificate test passed and been recorded in the cutover log?'
   'p4-2a|once|tty|log|scripts/mail-domain-cutover.sh --target production --stage mail-day --resolver 8.8.8.8'
   # The reporting policy the mail apply just published.
   'p2-3d1|read|tty|-|scripts/verify-prod-email.sh --profile footbag-production-runtime --read-profile footbag-operator --dmarc-alignment'
@@ -887,7 +887,7 @@ PRODUCTION_PASS5_STEPS=(
   'p6-1a|once|cred|log|scripts/outbound-mail-pause.sh --target production --pause --reason launch-base-address-change'
   'p6-2b|once|tty|log|scripts/production-cutover.sh --target production --stage launch'
   'p6-2c|once|tty|log|deploy_to_aws.sh --target production'
-  'p4-3|ask|-|log|Mail and alarm results. Did Julie'"'"'s outside tests pass, did admin@ pass its receive-and-reply test, did the certificate-address messages bounce, and have all three watchers had the test alarm? Yes records all four as passed.'
+  'p4-3|ask|-|log|Mail and alarm results. Did the outside tests pass, did admin@ pass its receive-and-reply test, did the certificate-address messages bounce, and have all three watchers had the test alarm? Yes records all four as passed.'
 )
 
 # Pass 6, production only: the opening and its 48-hour close. The launch

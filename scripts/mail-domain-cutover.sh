@@ -25,8 +25,8 @@
 #                 plan must carry those two moves and nothing else, and no record
 #                 changes. Needs no delegation and no token.
 #   ifpa-verify   After the zone move: adds Google's verification token for
-#                 ifpa.footbag.org to that domain's text records, so the IFPA
-#                 secretary can verify it as a Workspace secondary domain. Its
+#                 ifpa.footbag.org to that domain's text records, so a Workspace
+#                 admin can verify it as a Workspace secondary domain. Its
 #                 mail still routes to the legacy host.
 #   mail-day      T-0, the apply after the web switch: turns on the apex mail
 #                 records (Google mail routing, the sender policy naming SES and
@@ -195,7 +195,7 @@ fi
 flag_matches_stage --address "$WANTS_ADDRESS" "$ADDRESS"
 flag_matches_stage --resolver "$WANTS_RESOLVER" "$RESOLVER"
 
-# The token is Google's, read by the secretary in the Workspace console, so a
+# The token is Google's, read by a Workspace admin in the console, so a
 # run given none asks for it. It is published in DNS, so it is no secret.
 if [[ "$STAGE" == ifpa-verify && -z "$TOKEN" ]] && (( ! DRY_RUN )); then
   if ! terminal_present; then
@@ -203,7 +203,7 @@ if [[ "$STAGE" == ifpa-verify && -z "$TOKEN" ]] && (( ! DRY_RUN )); then
     exit 2
   fi
   tty_discard_pending
-  printf "Google's verification token for %s, as Julie reads it in the Workspace console (google-site-verification=...): " "$IFPA_NAME" > /dev/tty
+  printf "Google's verification token for %s, as a Workspace admin reads it in the console (google-site-verification=...): " "$IFPA_NAME" > /dev/tty
   read -r TOKEN < /dev/tty || TOKEN=""
   if [[ -z "$TOKEN" ]]; then
     cr_error "--stage ifpa-verify requires the token, and none was given. Nothing was changed."
@@ -774,7 +774,7 @@ stage_ifpa_verify() {
   if (( ! failed )); then
     cr_proved "$NAMESERVER and $RESOLVER serve the verification token at $IFPA_NAME, with its mail still routed to the legacy host"
     echo ""
-    echo "Next: the IFPA secretary verifies ifpa.footbag.org in the Google Admin console."
+    echo "Next: a Workspace admin verifies ifpa.footbag.org in the Google Admin console."
   fi
 }
 
@@ -958,7 +958,7 @@ aws_route53_record.mx[0] update" \
     cr_warn "ops_alert_email is $alert, whose mail now goes to the legacy host, so the alert group receives no alarm mail until the mail records move forward again; the account mailbox still receives every alarm"
   fi
   echo ""
-  echo "The IFPA secretary sets the group reply setting back to Reply to author on"
+  echo "A Workspace admin sets the group reply setting back to Reply to author on"
   echo "the groups the go-live plan names, while mail is on the legacy host."
 }
 

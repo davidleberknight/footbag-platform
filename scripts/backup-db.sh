@@ -319,13 +319,16 @@ LOCAL_JOBS_ID="${local_jobs:-none}"
 # The lineage check proves the newest rows survived; this catches the rows
 # behind them going, a mass delete the newest row outlived. Audit rows are
 # counted by the lineage rule above, since staging's persona rebuild deletes
-# the rows the test kit wrote on every code-only deploy.
+# the rows the test kit wrote on every code-only deploy. Payments are counted
+# twice: all of them, and those of members other than the synthetic personas,
+# whose payments the same rebuild deletes. The second is the one compared,
+# whenever the stored snapshot carries it.
 if ! local_counts="$(sqlite3 "${SNAP}" \
-       "SELECT (SELECT count(*) FROM members) || char(9) || (SELECT count(*) FROM payments) || char(9) || (SELECT count(*) FROM audit_entries WHERE ${LINEAGE_ROWS});" 2>&1)"; then
+       "SELECT (SELECT count(*) FROM members) || char(9) || (SELECT count(*) FROM payments) || char(9) || (SELECT count(*) FROM audit_entries WHERE ${LINEAGE_ROWS}) || char(9) || (SELECT count(*) FROM payments WHERE member_id IS NULL OR member_id NOT LIKE 'member_persona_%');" 2>&1)"; then
   record_failure "could not count the snapshot's members, payments and audit rows: ${local_counts##*$'\n'}"
 fi
-IFS=$'\t' read -r LOCAL_MEMBERS LOCAL_PAYMENTS LOCAL_AUDITS <<<"${local_counts}"
-[[ "${LOCAL_MEMBERS}" =~ ^[0-9]+$ && "${LOCAL_PAYMENTS}" =~ ^[0-9]+$ && "${LOCAL_AUDITS}" =~ ^[0-9]+$ ]] \
+IFS=$'\t' read -r LOCAL_MEMBERS LOCAL_PAYMENTS LOCAL_AUDITS LOCAL_LINEAGE_PAYMENTS <<<"${local_counts}"
+[[ "${LOCAL_MEMBERS}" =~ ^[0-9]+$ && "${LOCAL_PAYMENTS}" =~ ^[0-9]+$ && "${LOCAL_AUDITS}" =~ ^[0-9]+$ && "${LOCAL_LINEAGE_PAYMENTS}" =~ ^[0-9]+$ ]] \
   || record_failure "the snapshot's row counts have an unexpected shape ('${local_counts}')"
 
 LINEAGE_SINCE=none
@@ -378,10 +381,10 @@ if (( declared == 0 )); then
     echo "backup-db: no stored snapshot yet; this upload starts the history"
   else
     meta="$(aws s3api head-object --bucket "${BACKUP_S3_BUCKET}" --key "${newest}" \
-              --query '[Metadata."audit-newest-id", Metadata."audit-newest-at", Metadata."lineage-since", Metadata."jobs-newest-id", Metadata."members-count", Metadata."payments-count", Metadata."audit-count"]' \
+              --query '[Metadata."audit-newest-id", Metadata."audit-newest-at", Metadata."lineage-since", Metadata."jobs-newest-id", Metadata."members-count", Metadata."payments-count", Metadata."audit-count", Metadata."payments-lineage-count"]' \
               --output text 2>"${AWS_ERR}")" \
       || record_failure "could not read the lineage record of s3://${BACKUP_S3_BUCKET}/${newest}; nothing was uploaded: $(last_aws_error)"
-    IFS=$'\t' read -r S_ID S_AT S_SINCE S_JOBS_ID S_MEMBERS S_PAYMENTS S_AUDITS <<<"${meta}"
+    IFS=$'\t' read -r S_ID S_AT S_SINCE S_JOBS_ID S_MEMBERS S_PAYMENTS S_AUDITS S_LINEAGE_PAYMENTS <<<"${meta}"
     if [[ "${S_ID:-None}" == None && "${FOOTBAG_CUTOVER_COMPLETE:-}" == 1 ]]; then
       # Once the cutover is complete every snapshot this script uploaded carries
       # the record, so one without it was written by something else.
@@ -396,7 +399,7 @@ if (( declared == 0 )); then
         held="$(sqlite3 "${SNAP}" "SELECT count(*) FROM audit_entries WHERE id = '${S_ID}';" 2>&1)" \
           || record_failure "could not look up audit row ${S_ID} in the snapshot: ${held##*$'\n'}"
         [[ "${held}" == "1" ]] \
-          || record_failure "this database does not continue the stored history, so it was not uploaded: the newest stored snapshot s3://${BACKUP_S3_BUCKET}/${newest} records audit row ${S_ID} (${S_AT}), which this database does not hold; its own newest audit row is ${LOCAL_ID} (${LOCAL_AT}). A host rebuilt from a disk snapshot holds an old database: put the newest backup back with scripts/restore-db.sh --target ${FOOTBAG_ENV}, which declares the restore and lets backups resume."
+          || record_failure "this database does not continue the stored history, so it was not uploaded: the newest stored snapshot s3://${BACKUP_S3_BUCKET}/${newest} records audit row ${S_ID} (${S_AT}), which this database does not hold; its own newest audit row is ${LOCAL_ID} (${LOCAL_AT}). A host rebuilt from a disk snapshot holds an old database: put the newest backup back with scripts/restore-db.sh --target ${FOOTBAG_ENV} (adding --live-recovery once production is live), which keeps this database under quarantine/, declares the restore and lets backups resume."
       fi
       # A snapshot uploaded before this mark existed carries none, and is
       # checked by its audit row alone.
@@ -407,7 +410,7 @@ if (( declared == 0 )); then
         held_job="$(sqlite3 "${SNAP}" "SELECT count(*) FROM system_job_runs WHERE id = '${S_JOBS_ID}';" 2>&1)" \
           || record_failure "could not look up job run ${S_JOBS_ID} in the snapshot: ${held_job##*$'\n'}"
         [[ "${held_job}" == "1" ]] \
-          || record_failure "this database does not continue the stored history, so it was not uploaded: the newest stored snapshot s3://${BACKUP_S3_BUCKET}/${newest} records job run ${S_JOBS_ID}, which this database does not hold, though it holds that snapshot's audit row: it was rolled back across a stretch in which no member acted. A host rebuilt from a disk snapshot holds an old database: put the newest backup back with scripts/restore-db.sh --target ${FOOTBAG_ENV}, which declares the restore and lets backups resume."
+          || record_failure "this database does not continue the stored history, so it was not uploaded: the newest stored snapshot s3://${BACKUP_S3_BUCKET}/${newest} records job run ${S_JOBS_ID}, which this database does not hold, though it holds that snapshot's audit row: it was rolled back across a stretch in which no member acted. A host rebuilt from a disk snapshot holds an old database: put the newest backup back with scripts/restore-db.sh --target ${FOOTBAG_ENV} (adding --live-recovery once production is live), which keeps this database under quarantine/, declares the restore and lets backups resume."
       fi
       LINEAGE_SINCE="${S_SINCE}"
       # Payments are never deleted, so their count never falls. Members leave
@@ -415,7 +418,20 @@ if (( declared == 0 )); then
       # either falling by more than a tenth between two backups minutes apart
       # is a mass delete, not a member leaving. A snapshot uploaded before the
       # counts were recorded carries none and is not compared.
-      if [[ "${S_PAYMENTS:-None}" =~ ^[0-9]+$ ]] && (( LOCAL_PAYMENTS < S_PAYMENTS )); then
+      # Compared without the personas' payments when the stored snapshot
+      # recorded that count; a snapshot from before it was recorded is
+      # compared on all payments, except on staging, whose persona rebuild
+      # deletes the personas' payments and would otherwise refuse every backup
+      # against that snapshot until a declared restore. There the first upload
+      # carrying the count goes through uncompared on payments, and every one
+      # after it is compared on the count.
+      if [[ "${S_LINEAGE_PAYMENTS:-None}" =~ ^[0-9]+$ ]]; then
+        if (( LOCAL_LINEAGE_PAYMENTS < S_LINEAGE_PAYMENTS )); then
+          record_failure "this database holds ${LOCAL_LINEAGE_PAYMENTS} payments of members other than the test personas, fewer than the ${S_LINEAGE_PAYMENTS} in the newest stored snapshot s3://${BACKUP_S3_BUCKET}/${newest}, and payments are never deleted; nothing was uploaded. Find out what removed them; if a restore put this database here on purpose, it declares itself and backups resume."
+        fi
+      elif [[ "${FOOTBAG_ENV:-}" == "staging" ]]; then
+        echo "backup-db: the newest stored snapshot records no count of payments without the test personas', so payments are not compared on this upload"
+      elif [[ "${S_PAYMENTS:-None}" =~ ^[0-9]+$ ]] && (( LOCAL_PAYMENTS < S_PAYMENTS )); then
         record_failure "this database holds ${LOCAL_PAYMENTS} payments, fewer than the ${S_PAYMENTS} in the newest stored snapshot s3://${BACKUP_S3_BUCKET}/${newest}, and payments are never deleted; nothing was uploaded. Find out what removed them; if a restore put this database here on purpose, it declares itself and backups resume."
       fi
       if [[ "${S_MEMBERS:-None}" =~ ^[0-9]+$ ]] && (( LOCAL_MEMBERS * 10 < S_MEMBERS * 9 )); then
@@ -427,8 +443,8 @@ if (( declared == 0 )); then
     fi
   fi
 fi
-META_JSON="$(printf '{"audit-newest-id":"%s","audit-newest-at":"%s","lineage-since":"%s","jobs-newest-id":"%s","members-count":"%s","payments-count":"%s","audit-count":"%s"}' \
-  "${LOCAL_ID}" "${LOCAL_AT}" "${LINEAGE_SINCE}" "${LOCAL_JOBS_ID}" "${LOCAL_MEMBERS}" "${LOCAL_PAYMENTS}" "${LOCAL_AUDITS}")"
+META_JSON="$(printf '{"audit-newest-id":"%s","audit-newest-at":"%s","lineage-since":"%s","jobs-newest-id":"%s","members-count":"%s","payments-count":"%s","audit-count":"%s","payments-lineage-count":"%s"}' \
+  "${LOCAL_ID}" "${LOCAL_AT}" "${LINEAGE_SINCE}" "${LOCAL_JOBS_ID}" "${LOCAL_MEMBERS}" "${LOCAL_PAYMENTS}" "${LOCAL_AUDITS}" "${LOCAL_LINEAGE_PAYMENTS}")"
 
 gz_err="$(gzip -9 "${SNAP}" 2>&1)" || record_failure "gzip failed: ${gz_err##*$'\n'}"
 gz_err="$(gzip -t "${SNAP}.gz" 2>&1)" \

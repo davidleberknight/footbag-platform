@@ -1328,12 +1328,26 @@ else
       # that confirmation, so the acknowledgement goes to this one call only.
       FOOTBAG_PROD_DEPLOY_ACK=1 with_pass "$BH_DEPLOY_CODE" --first-install --target "$TARGET" \
         || cr_die "the release was not installed on ${ALIAS}."
-      with_pass "${BH_SCRIPTS}/restore-db.sh" --target "$TARGET" --onto-empty \
+      # A live production refuses an in-place restore without the flag that
+      # says it is a real recovery; this is one, behind the APPLY above. Any
+      # marker value but exactly false is live, as the restore reads it.
+      live_args=()
+      [[ "$TARGET" == "production" && "${P[MARKER]:-unknown}" != "false" ]] && live_args=(--live-recovery)
+      with_pass "${BH_SCRIPTS}/restore-db.sh" --target "$TARGET" --onto-empty "${live_args[@]+"${live_args[@]}"}" \
         || cr_die "the database was not restored onto ${ALIAS}."
       refresh_host
       [[ "${P[DB_FILE]:-}" == "present" && "${P[REPLAY_PENDING]:-}" == "no" ]] \
         || cr_die "after the restore ${ALIAS} reports database ${P[DB_FILE]:-unknown}, erasure replay pending ${P[REPLAY_PENDING]:-unknown}."
       proved "the database is restored and its erasures re-applied"
+      # The restore starts the site on the restored database, so its backups
+      # start now, not after the steps between here and the backup step, any
+      # of which can stop the run and leave members writing with no backup.
+      refresh_aws
+      if ! verdict_is_done backup; then
+        say "Backup timer, straight after the restore"
+        with_pass "${BH_SCRIPTS}/install-backup-timer.sh" --target "$TARGET" \
+          || cr_die "the database is restored and serving, but the backup timer was not installed: run scripts/install-backup-timer.sh --target ${TARGET} before anything else."
+      fi
     elif [[ "${P[REPLAY_PENDING]:-}" == "yes" ]]; then
       cr_error "a restore's erasure replay is pending on ${ALIAS}, which holds the site down until it completes."
       echo "       Finish it, then re-run this script:" >&2

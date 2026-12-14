@@ -5,7 +5,8 @@
  * and both primary alarm topics; the static IP is the address the legacy zone
  * and the origin record point at; the source-profile user is the identity both
  * runtime roles trust by its internal id; the trail bucket holds the audit
- * record. Read from the Terraform text, as the alarm-routing checks are.
+ * record; the production-live marker, recreated, would read pre-live again.
+ * Read from the Terraform text, as the alarm-routing checks are.
  */
 import { describe, it, expect } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -22,6 +23,9 @@ const GUARDED = [
   ['aws_lightsail_static_ip', 'web'],
   ['aws_iam_user', 'source_profile'],
   ['aws_s3_bucket', 'cloudtrail'],
+  // Recreated, it reads its seed "false", which re-arms the deploy that
+  // replaces the production database.
+  ['aws_ssm_parameter', 'app_production_live'],
 ] as const;
 
 describe('production durability guards', () => {

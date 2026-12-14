@@ -49,6 +49,25 @@ command -v aws >/dev/null     || cr_die "aws CLI not installed"
 [[ -n "${BACKUP_S3_BUCKET:-}" ]] || cr_die "BACKUP_S3_BUCKET is not set in /srv/footbag/env"
 
 DR_BUCKET="${BACKUP_S3_BUCKET}-routine-dr"
+
+# A run killed outright (a timeout, a reboot) never reaches its cleanup and
+# leaves a full copy of the member database beside the live one. The timer runs
+# one test at a time, so any scratch directory already here is such a leftover.
+for stale in "${DB_DIR}"/.restore-test.*; do
+  [[ -d "$stale" ]] || continue
+  rm -rf -- "$stale" || cr_warn "could not remove a killed run's scratch copy ${stale}"
+done
+
+# The copy lands on the disk the live database writes to, compressed and then
+# whole, so it needs room for about twice the live database. A copy that fills
+# the disk fails the members' writes, not just this test.
+db_kb="$(du -k "$DB_FILE" | cut -f1)" || db_kb=""
+avail_kb="$(df -Pk "$DB_DIR" | tail -1 | tr -s ' ' | cut -d' ' -f4)" || avail_kb=""
+[[ "$db_kb" =~ ^[0-9]+$ && "$avail_kb" =~ ^[0-9]+$ ]] \
+  || cr_die "could not measure the live database or the free space beside it, so the copy could fill the disk the live database writes to"
+(( avail_kb >= db_kb * 2 )) \
+  || cr_die "not enough free space beside the live database for the restored copy: database ${db_kb} KB, free ${avail_kb} KB, need at least $(( db_kb * 2 )) KB"
+
 SCRATCH="$(mktemp -d "${DB_DIR}/.restore-test.XXXXXX")" || cr_die "could not make a scratch directory in ${DB_DIR}"
 cr_cleanup rm -rf -- "$SCRATCH"
 

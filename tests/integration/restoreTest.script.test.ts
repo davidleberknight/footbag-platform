@@ -149,4 +149,37 @@ describe.skipIf(!HAS_SQLITE)('the weekly restore test of the newest DR copy', ()
     expect(r.stderr).toMatch(message);
     expect(existsSync(stateFile())).toBe(false);
   });
+
+  // Defect caught: the copy is decompressed onto the disk the live database
+  // writes to with no room for it, filling the disk and failing members' writes.
+  it('refuses before downloading when the disk beside the live database cannot hold the copy', () => {
+    buildDb(join(dbDir, 'footbag.db'), NOW - 600);
+    const copy = join(dir, 'copy.db');
+    buildDb(copy, NOW - 900);
+    standIn(todayKey(), gzOf(copy));
+    writeFileSync(join(bin, 'df'), [
+      '#!/usr/bin/env bash',
+      'echo "Filesystem 1024-blocks Used Available Capacity Mounted on"',
+      'echo "/dev/stand-in 1000 999 1 100% /srv"',
+    ].join('\n'));
+    chmodSync(join(bin, 'df'), 0o755);
+    const r = run();
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/not enough free space beside the live database for the restored copy: database \d+ KB, free 1 KB/);
+    expect(existsSync(join(dir, 'aws.log')) ? readFileSync(join(dir, 'aws.log'), 'utf8') : '').not.toContain('s3 cp');
+  });
+
+  // Defect caught: a run killed before its cleanup leaves a full copy of the
+  // member database beside the live one, week after week, until the disk fills.
+  it('removes the scratch copy a killed run left before starting its own', () => {
+    buildDb(join(dbDir, 'footbag.db'), NOW - 600);
+    const copy = join(dir, 'copy.db');
+    buildDb(copy, NOW - 900);
+    standIn(todayKey(), gzOf(copy));
+    mkdirSync(join(dbDir, '.restore-test.killed'));
+    writeFileSync(join(dbDir, '.restore-test.killed', 'copy.db'), 'a member database left behind');
+    const r = run();
+    expect(r.status, r.stderr).toBe(0);
+    expect(readdirSync(dbDir).filter((f) => f.startsWith('.restore-test.'))).toEqual([]);
+  });
 });

@@ -11,7 +11,7 @@
  * markers do not both read the requested direction afterwards.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import {
   mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, chmodSync,
 } from 'node:fs';
@@ -50,10 +50,17 @@ afterEach(() => {
   rmSync(workDir, { recursive: true, force: true });
 });
 
+/** The libraries the wrapper sends ahead of the body, in its order. */
+const REMOTE_LIBS = ['scripts/lib/closing-report-remote.sh', 'scripts/lib/host-db-lock-remote.sh']
+  .map((p) => join(process.cwd(), p));
+const lockFile = (): string => join(workDir, 'db-operation.lock');
+
 function runRemote(action: string, dryRun = 'no') {
-  const res = spawnSync('bash', [REMOTE_HALF], {
+  // Sourced in one shell, as the host's bash runs the stream the wrapper sends.
+  const res = spawnSync('bash', ['-c', 'source "$1"; source "$2"; source "$3"', 'bash', ...REMOTE_LIBS, REMOTE_HALF], {
     env: {
       ...process.env,
+      HOST_DB_LOCK_FILE: lockFile(),
       MARKER_ACTION: action,
       MARKER_DRY_RUN: dryRun,
       MARKER_SCRIPT,
@@ -84,6 +91,30 @@ describe('the root-side marker move', () => {
       expect(res.stdout).toContain('MARKER_DB=reversed');
     }
     expect(readFileSync(envPath, 'utf8')).not.toContain('FOOTBAG_CUTOVER_COMPLETE=1');
+  });
+
+  // Defect caught: a marker moved while a restore or deploy holds the host is
+  // written into the database that operation is about to replace, so the
+  // latch the operator just set is gone once it finishes.
+  it('moves nothing while another database operation holds the host, and still reads', async () => {
+    writeFileSync(lockFile(), 'database restore, process 4242, started 2026-12-08T10:00:00Z\n');
+    const holder = spawn('flock', ['-n', '--no-fork', lockFile(), '-c', 'echo held; exec sleep 60'], { stdio: ['ignore', 'pipe', 'ignore'] });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        holder.stdout.once('data', () => resolve());
+        holder.once('exit', (code) => reject(new Error(`the holder ended (${code}) before taking the lock`)));
+      });
+      const move = runRemote('set-complete');
+      expect(move.status).toBe(1);
+      expect(move.stderr).toContain('another database operation is running on this host (database restore, process 4242');
+      expect(readFileSync(envPath, 'utf8')).not.toContain('FOOTBAG_CUTOVER_COMPLETE=1');
+
+      const status = runRemote('status');
+      expect(status.status, status.stderr).toBe(0);
+      expect(status.stdout).toContain('MARKER_DB=reversed');
+    } finally {
+      holder.kill('SIGKILL');
+    }
   });
 
   it('refuses an action it does not know', () => {

@@ -23,7 +23,7 @@
  * the thing under test.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import {
   writeFileSync,
   readFileSync,
@@ -681,34 +681,19 @@ describe('accept-dev-tester-onboarding.sh — failures it must not misreport', (
     expect(r.out).not.toMatch(/Already accepted/);
   });
 
-  it('ends the run on an interrupt, rather than carrying on with its secrets blanked', async () => {
-    // Ctrl-C typed at the first confirmation. It is sent only once the prompt
-    // is on the terminal, so it reaches the script's own handler rather than a
-    // shell that has not installed one yet.
+  it('ends the run on an interrupt, rather than carrying on with its secrets blanked', () => {
+    // Ctrl-C typed at the first confirmation, alone and with no Enter after it.
+    // It is typed only once the script is asleep reading its answer from the
+    // terminal, as a person's Ctrl-C at the prompt is. Typed as soon as the
+    // prompt text shows, it can land while bash is still entering its read:
+    // bash then holds the trap until a read returns, and the run waits for a
+    // keystroke that never comes, so a check keyed on the prompt text decides
+    // by scheduling rather than by the script.
     const inner = ['bash', JSON.stringify(SCRIPT), ...args().map((a) => JSON.stringify(a))].join(' ');
-    const child = spawn('script', ['-qec', inner, '/dev/null'], {
-      env: { ...process.env, ...env() },
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
-    let out = '';
-    let sent = false;
-    child.stdout.on('data', (chunk: Buffer) => {
-      out += chunk.toString('utf-8');
-      if (!sent && /Type 'APPLY'/.test(out)) {
-        sent = true;
-        child.stdin.write('\x03');
-      }
-    });
-    const status = await new Promise<number | null>((resolve) => {
-      const guard = setTimeout(() => child.kill('SIGKILL'), SPAWN_GUARD.timeout);
-      child.on('close', (code) => {
-        clearTimeout(guard);
-        resolve(code);
-      });
-    });
-    expect(sent, out).toBe(true);
-    expect(status, out).toBe(130);
-    expect(out).not.toMatch(/Not confirmed/);
+    const r = spawnAtTerminal(inner, { typed: ['\x03'], env: { ...process.env, ...env() } });
+    expect(r.stdout, r.stderr).toMatch(/Type 'APPLY' to copy the pair/);
+    expect(r.status, `${r.stdout}${r.stderr}`).toBe(130);
+    expect(r.stdout).not.toMatch(/Not confirmed/);
   });
 });
 

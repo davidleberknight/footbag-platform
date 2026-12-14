@@ -672,7 +672,11 @@ describe('the off-host snapshot and the service around a migration', () => {
   it.each([
     ['the copy is refused', '    *" copy-object "*) echo "An error occurred (AccessDenied) when calling the CopyObject operation" >&2; return 254 ;;', /copy to pre-migration\/add_pin2\/footbag-\d{8}T\d{6}Z\.db\.gz refused: An error occurred \(AccessDenied\)/],
     ['no backup newer than the stop is listed', '    *" list-objects-v2 "*) echo "routine/2020/01/01/footbag-20200101T000000Z.db.gz" ;;', /no backup in routine\/\S+ is newer than the service stop/],
-    ['the pinned copy reads back empty', '    *" head-object "*) echo 0 ;;', /pre-migration\/add_pin2\/footbag-\d{8}T\d{6}Z\.db\.gz reads back as 0 bytes/],
+    ['the pinned copy reads back empty', '    *" head-object "*"--key pre-migration/"*) echo 0 ;;', /pre-migration\/add_pin2\/footbag-\d{8}T\d{6}Z\.db\.gz reads back as 0 bytes/],
+    // Defect caught: a pinned copy cut short counted as the way back because
+    // it was not empty, and the rollback restores a truncated database.
+    ['the pinned copy reads back shorter than the snapshot', '    *" head-object "*"--key pre-migration/"*) echo 4000 ;;', /pre-migration\/add_pin2\/footbag-\d{8}T\d{6}Z\.db\.gz reads back as 4000 bytes, not the 4096 of the snapshot it copies/],
+    ['the snapshot\'s own size cannot be read', '    *" head-object "*"--key routine/"*) echo "An error occurred (403) when calling the HeadObject operation: Forbidden" >&2; return 254 ;;', /could not read the size of routine\/\S+: An error occurred \(403\)/],
   ])('refuses to migrate, and restarts the service, when %s', (_label, override, message) => {
     const log = join(workDir, 'systemctl.log');
     rmSync(log, { force: true });

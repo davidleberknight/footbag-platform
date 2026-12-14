@@ -24,7 +24,7 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { gzipSync } from 'node:zlib';
+import { gzipSync, gunzipSync } from 'node:zlib';
 import BetterSqlite3 from 'better-sqlite3';
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
 import { spawnAtTerminal } from '../fixtures/ptySession';
@@ -1002,7 +1002,7 @@ describe('a restore onto live production never silently goes back in time', () =
   it('refuses, restarting the service, when the discarded writes cannot be kept for thirty days', () => {
     const res = runRemote(older(), undefined, { CONTENT_CHECK: '1', ACCEPT_LOSS_SINCE: T2, AWS_COPY_FAILS: '1' });
     expect(res.status).toBe(1);
-    expect(res.stderr).toContain(`${MARKED_ERROR}could not keep the discarded writes for thirty days`);
+    expect(res.stderr).toContain(`${MARKED_ERROR}could not keep the database being replaced for thirty days`);
     expect(res.stderr).toContain('CopyObject operation: Access Denied');
     expect(memberIds(dbPath)).toEqual(['live-1', 'live-2']);
     const log = calls();
@@ -1043,27 +1043,97 @@ describe('a restore onto live production never silently goes back in time', () =
   };
 
   // Defect caught: the database being replaced exists only on the disk the
-  // restore is about to overwrite, and a lost host loses it with the restore.
-  it('replaces the database only once its final backup is proved in the bucket', () => {
+  // restore is about to overwrite, and a lost host loses it with the restore;
+  // or it is kept only in routine/, which expires in two days, because no audit
+  // row was lost.
+  it('replaces the database only once its final backup is proved in the bucket, and keeps that backup thirty days', () => {
     const res = runRemote(newest(), undefined, { CONTENT_CHECK: '1' });
     expect(res.status, res.stdout + res.stderr).toBe(0);
     expect(res.stdout).toMatch(/final backup proved off the host: s3:\/\/footbag-test-snapshots\/routine\/\d{4}\/\d{2}\/\d{2}\/footbag-\d{8}T\d{6}Z\.db\.gz/);
+    const kept = quarantined();
+    expect(kept).toHaveLength(1);
+    expect(readFileSync(kept[0], 'utf8')).toBe('final\n');
   });
 
-  // Defect caught: a failed final backup is only a warning after go-live, so
-  // the newest writes exist nowhere but the host being restored over.
+  /** The members of a database the restore uploaded compressed to quarantine/. */
+  const quarantinedMembers = (path: string): string[] => {
+    const raw = join(workDir, 'quarantined.db');
+    writeFileSync(raw, gunzipSync(readFileSync(path)));
+    return memberIds(raw);
+  };
+
+  // Defect caught: on a host rebuilt from a disk snapshot, the database in
+  // place is one the backup refuses by design (it does not continue the stored
+  // history), so the restore that would put the newest backup back refuses
+  // forever and the site stays down; or it goes ahead with the stale database
+  // kept nowhere off the host.
   it.each([
-    ['reports failure', { SYSTEMCTL_BACKUP_RESULT: 'exit-code' }, /the final backup of the database being replaced ended 'exit-code'.*--live-db-damaged/],
-    ['reports success and leaves nothing in the bucket', { SYSTEMCTL_BACKUP_WRITES_NOTHING: '1' }, /no backup in s3:\/\/footbag-test-snapshots\/routine\/ is newer than the service stop/],
-    ['cannot be looked for in the bucket', { AWS_LIST_FAILS: '1' }, /could not list the final backup in s3:\/\/footbag-test-snapshots\/routine\/: An error occurred \(AccessDenied\)/],
-  ])('refuses, restarting the service, when the final backup %s', (_label, extra, message) => {
+    ['ends refused, as a backup refusing a stale database does', { SYSTEMCTL_BACKUP_RESULT: 'exit-code' }],
+    ['reports success and leaves nothing in the bucket', { SYSTEMCTL_BACKUP_WRITES_NOTHING: '1' }],
+    ['cannot be looked for in the bucket', { AWS_LIST_FAILS: '1' }],
+  ])('uploads the database being replaced as it stands, then restores, when the final backup %s', (_label, extra) => {
     const res = runRemote(newest(), undefined, { CONTENT_CHECK: '1', ...extra });
+    expect(res.status, res.stdout + res.stderr).toBe(0);
+    expect(memberIds(dbPath)).toEqual(['snapshot-1']);
+    const kept = quarantined();
+    expect(kept).toHaveLength(1);
+    expect(kept[0]).toMatch(/quarantine\/(\d{8}T\d{6}Z)\/footbag-\1\.db\.gz$/);
+    expect(quarantinedMembers(kept[0])).toEqual(['live-1', 'live-2']);
+  });
+
+  // Defect caught: an earlier backup from the same day, taken before the
+  // service stopped, is taken for the final one, and the writes made since it
+  // are replaced with no copy off the host.
+  it('uploads the database as it stands when the only backup listed today is older than the service stop', () => {
+    const d = new Date();
+    const p = (n: number): string => String(n).padStart(2, '0');
+    const today = join(s3Dir, 'footbag-test-snapshots', 'routine', String(d.getUTCFullYear()), p(d.getUTCMonth() + 1), p(d.getUTCDate()));
+    mkdirSync(today, { recursive: true });
+    // A stamp sorting before any real time, so it is older than the stop
+    // whatever the clock reads.
+    writeFileSync(join(today, 'footbag-00000000T000000Z.db.gz'), gzipSync(Buffer.from('an older backup')));
+    const res = runRemote(newest(), undefined, { CONTENT_CHECK: '1', SYSTEMCTL_BACKUP_WRITES_NOTHING: '1' });
+    expect(res.status, res.stdout + res.stderr).toBe(0);
+    expect(res.stdout).toContain('no backup in s3://footbag-test-snapshots/routine/ is newer than the service stop');
+    const kept = quarantined();
+    expect(kept).toHaveLength(1);
+    expect(quarantinedMembers(kept[0])).toEqual(['live-1', 'live-2']);
+  });
+
+  // Defect caught: with the final backup failed, a database is replaced
+  // although its upload to quarantine/ never landed.
+  it('refuses, restarting the service, when the final backup fails and the upload as it stands fails too', () => {
+    const res = runRemote(newest(), undefined, { CONTENT_CHECK: '1', SYSTEMCTL_BACKUP_RESULT: 'exit-code', AWS_UPLOAD_FAILS: '1' });
     expect(res.status).toBe(1);
-    expect(res.stderr).toMatch(message);
+    expect(res.stderr).toMatch(/could not upload \S+ to s3:\/\/footbag-test-snapshots\/quarantine\/\d{8}T\d{6}Z\/footbag-\d{8}T\d{6}Z\.db\.gz: upload failed: AccessDenied/);
     expect(res.stderr).toContain('Nothing was replaced; restarting the service.');
     expect(memberIds(dbPath)).toEqual(['live-1', 'live-2']);
     const log = calls();
     expect(log.lastIndexOf('systemctl start footbag\n')).toBeGreaterThan(log.indexOf('systemctl stop footbag'));
+  });
+
+  // Defect caught: restoring over an earlier restore whose erasure replay is
+  // still pending refuses forever on live production, because the backup
+  // refuses while the pending marker exists.
+  it('restores over an earlier restore\'s pending snapshot without a final backup when the file is the one it installed', () => {
+    writeFileSync(join(dbDir, '.erasure-replay-pending'),
+      `snapshot=routine/earlier.db.gz\nbucket=footbag-test-snapshots\nbackup_timer_paused=1\ninstalled_inode=${statSync(dbPath).ino}\ninstalled_audit_id=audit_2\n`);
+    const res = runRemote(newest(), undefined, { CONTENT_CHECK: '1', SYSTEMCTL_TIMER_INACTIVE: '1' });
+    expect(res.status, res.stdout + res.stderr).toBe(0);
+    expect(memberIds(dbPath)).toEqual(['snapshot-1']);
+    expect(res.stdout).toContain('s3://footbag-test-snapshots/routine/earlier.db.gz, put here by the earlier restore');
+    expect(calls()).not.toContain('systemctl start footbag-backup.service');
+  });
+
+  // Defect caught: a file put at the path by hand after an earlier restore is
+  // taken for that restore's snapshot and replaced with no copy off the host.
+  it('proves a database off the host when the pending marker names a different file', () => {
+    writeFileSync(join(dbDir, '.erasure-replay-pending'),
+      `snapshot=routine/earlier.db.gz\nbucket=footbag-test-snapshots\nbackup_timer_paused=1\ninstalled_inode=${statSync(dbPath).ino + 1}\ninstalled_audit_id=audit_2\n`);
+    const res = runRemote(newest(), undefined, { CONTENT_CHECK: '1', SYSTEMCTL_TIMER_INACTIVE: '1' });
+    expect(res.status, res.stdout + res.stderr).toBe(0);
+    expect(calls()).toContain('systemctl start footbag-backup.service');
+    expect(quarantined()).toHaveLength(1);
   });
 
   // Defect caught: a database too damaged to read or back up can never be
@@ -1248,6 +1318,48 @@ describe('restoring onto a host that has no database yet', () => {
     expect(res.stderr).toContain('could not measure the database');
     expect(calls()).not.toMatch(/^systemctl start footbag$/m);
     expect(res.stderr).toMatch(/was not running before this restore, and is left stopped/);
+    // Defect caught: the refused run leaves its empty placeholder behind, so
+    // the next bootstrap reads the host as holding a database and deploys onto it.
+    expect(existsSync(dbPath)).toBe(false);
+  });
+
+  // Defect caught: a fresh instance after go-live can never get its database
+  // back, because the live content check reads the empty placeholder and
+  // refuses, and its final backup of nothing fails.
+  it('restores onto an empty host on live production with nothing to compare and no final backup', () => {
+    rmSync(dbDir, { recursive: true, force: true });
+    const res = runRemote(publishSnapshot(['snapshot-1']), undefined, {
+      ONTO_EMPTY: '1', CONTENT_CHECK: '1', RESTORE_CONTAINER_OWNER: owner, RESTORE_COMPOSE_DIR: release(), SYSTEMCTL_SERVICE_INACTIVE: '1',
+    });
+    expect(res.status, res.stdout + res.stderr).toBe(0);
+    expect(memberIds(dbPath)).toEqual(['snapshot-1']);
+    expect(calls()).not.toContain('systemctl start footbag-backup.service');
+    expect(existsSync(join(dbDir, '.declared-restore'))).toBe(true);
+  });
+
+  // Defect caught: a placeholder a killed run left behind blocks every later
+  // --onto-empty restore, with no scripted way to clear it.
+  it('takes an empty file a killed run left as no database', () => {
+    writeFileSync(dbPath, '');
+    const res = runRemote(publishSnapshot(['snapshot-1']), undefined, {
+      ONTO_EMPTY: '1', RESTORE_CONTAINER_OWNER: owner, RESTORE_COMPOSE_DIR: release(), SYSTEMCTL_SERVICE_INACTIVE: '1',
+    });
+    expect(res.status, res.stdout + res.stderr).toBe(0);
+    expect(memberIds(dbPath)).toEqual(['snapshot-1']);
+  });
+
+  // Defect caught: an empty main file beside a write-ahead log holding writes
+  // is taken for an empty host, and the writes are discarded.
+  it('refuses an empty file with a write-ahead log beside it, changing nothing', () => {
+    writeFileSync(dbPath, '');
+    writeFileSync(`${dbPath}-wal`, 'writes not yet folded in');
+    const res = runRemote(publishSnapshot(['snapshot-1']), undefined, {
+      ONTO_EMPTY: '1', RESTORE_CONTAINER_OWNER: owner, RESTORE_COMPOSE_DIR: release(),
+    });
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain('-wal exists beside an empty');
+    expect(readFileSync(`${dbPath}-wal`, 'utf8')).toBe('writes not yet folded in');
+    expect(calls()).not.toContain('systemctl stop footbag');
   });
 
   // Defect caught: the bare-host flag stands in for the ordinary restore and a
@@ -1433,11 +1545,77 @@ describe('finishing a pending erasure replay on the host', () => {
         db.prepare('INSERT INTO audit_entries (id, occurred_at, action_type) VALUES (?, ?, ?)').run('audit_snap_newest', '2026-08-02T00:00:00.000Z', 'member.update');
       },
     });
+    const originalInode = statSync(dbPath).ino;
     runRemote(key, undefined, { DOCKER_STUB_EXIT: '1' });
 
     const m = readFileSync(marker(), 'utf8');
     expect(m).toContain(`installed_inode=${statSync(dbPath).ino}\n`);
     expect(m).toContain('installed_audit_id=audit_snap_newest\n');
+    // Defect caught: a run stopped between the rename and the line above leaves
+    // a resume unable to tell the snapshot from the database it replaced.
+    expect(m).toContain(`superseded_inode=${originalInode}\n`);
+    expect(m).toContain('snapshot_audit_id=audit_snap_newest\n');
+  });
+
+  // Defect caught: a restore stopped just after the snapshot went in place is
+  // resumed as one that replaced nothing, so the restore is never declared and
+  // every backup then refuses the restored database.
+  it('declares the restore when the run stopped after the rename but before recording the file', () => {
+    const db = new BetterSqlite3(dbPath);
+    db.prepare('INSERT INTO audit_entries (id, occurred_at, action_type) VALUES (?, ?, ?)').run('audit_snap_newest', '2026-08-02T00:00:00.000Z', 'member.update');
+    db.close();
+    writeFileSync(marker(),
+      `snapshot=routine/x.db.gz\nbackup_timer_paused=1\nsuperseded_inode=${statSync(dbPath).ino + 1}\nsnapshot_audit_id=audit_snap_newest\n`);
+    // The stop came before the snapshot was handed to the service's account.
+    chmodSync(dbPath, 0o644);
+    const res = resume();
+
+    expect(res.status, res.stdout + res.stderr).toBe(0);
+    expect(existsSync(join(dbDir, '.declared-restore'))).toBe(true);
+    expect(existsSync(marker())).toBe(false);
+    // Defect caught: the snapshot is left as the stopped run left it, which the
+    // replay's container, running as the service's account, cannot open, so
+    // every resume fails and the site stays down.
+    expect(statSync(dbPath).mode & 0o777).toBe(0o600);
+    expect(statSync(dbPath).uid).toBe(statSync(dbDir).uid);
+  });
+
+  // Defect caught: a file somebody put at the path after a stop before the
+  // record is taken for the snapshot and declared to the backups.
+  it('holds everything when the file after such a stop lacks the snapshot\'s newest audit row', () => {
+    writeFileSync(marker(),
+      `snapshot=routine/x.db.gz\nbackup_timer_paused=1\nsuperseded_inode=${statSync(dbPath).ino + 1}\nsnapshot_audit_id=audit_snap_newest\n`);
+    const res = resume();
+
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain('does not hold audit row audit_snap_newest');
+    expect(existsSync(marker())).toBe(true);
+    expect(existsSync(join(dbDir, '.declared-restore'))).toBe(false);
+  });
+
+  // Defect caught: a marker torn after the inode line, carrying no audit row
+  // to prove the file by, lets whatever sits at the path be declared as the
+  // snapshot unchecked.
+  it('holds everything when such a marker records no audit row to prove the file by', () => {
+    writeFileSync(marker(),
+      `snapshot=routine/x.db.gz\nbackup_timer_paused=1\nsuperseded_inode=${statSync(dbPath).ino + 1}\n`);
+    const res = resume();
+
+    expect(res.status).not.toBe(0);
+    expect(res.stderr).toContain('does not hold audit row unrecorded');
+    expect(existsSync(marker())).toBe(true);
+    expect(existsSync(join(dbDir, '.declared-restore'))).toBe(false);
+  });
+
+  // Defect caught: a stop before the rename, where the original is still in
+  // place, is resumed as a restore and a break in the history is declared.
+  it('declares nothing when the database recorded as being replaced is still in place', () => {
+    writeFileSync(marker(),
+      `snapshot=routine/x.db.gz\nbackup_timer_paused=1\nsuperseded_inode=${statSync(dbPath).ino}\nsnapshot_audit_id=audit_snap_newest\n`);
+    const res = resume();
+
+    expect(res.status, res.stdout + res.stderr).toBe(0);
+    expect(existsSync(join(dbDir, '.declared-restore'))).toBe(false);
   });
 
   // Defect caught: a resume finishes the replay on a database somebody put in
@@ -2850,6 +3028,81 @@ describe('the operator-facing restore script', () => {
     // Defect caught: the replacing session cannot check it reached the host
     // the operator named, because the wrapper never says which that was.
     expect(live.sent).toMatch(/^EXPECTED_ENV=production$/m);
+  });
+
+  /** A confirmed in-place staging restore against stand-ins; returns the stream the host was sent. */
+  function confirmedStaging(extraArgs: string[]): { out: string; sent: string } {
+    const stubDir = join(workDir, 'staging-host-bin');
+    mkdirSync(stubDir, { recursive: true });
+    const session = join(workDir, 'staging-session.txt');
+    rmSync(session, { force: true });
+    writeFileSync(join(stubDir, 'ssh'), [
+      '#!/usr/bin/env bash',
+      hostIdentityAnswer('staging', '', { ses: 'stub', payment: 'stub' }),
+      'for a in "$@"; do',
+      '  if [[ "$a" == "-G" ]]; then printf "hostname 203.0.113.43\\nuser footbag\\n"; exit 0; fi',
+      'done',
+      'stream="$(cat)"',
+      'if grep -q "Root-side body of scripts/restore-db.sh" <<<"$stream"; then',
+      `  printf "%s\\n" "$stream" > "${session}"; echo "DATABASE RESTORED on stand-in"; exit 0`,
+      'fi',
+      'exit 0',
+    ].join('\n'));
+    chmodSync(join(stubDir, 'ssh'), 0o755);
+    writeFileSync(join(stubDir, 'aws'), '#!/usr/bin/env bash\nexit 0\n');
+    chmodSync(join(stubDir, 'aws'), 0o755);
+    const pin = join(workDir, 'staging-pin');
+    writeFileSync(pin, '[203.0.113.43]:22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKE\n', { mode: 0o644 });
+    const credFile = join(workDir, 'staging-cred');
+    writeFileSync(credFile, 'fixture-sudo-password\n', { mode: 0o600 });
+    const inner = ['bash', OPERATOR_SCRIPT, '--target', 'staging',
+      '--snapshot', 'routine/2026/09/01/footbag-20260901T000000Z.db.gz', ...extraArgs,
+    ].map((a) => JSON.stringify(a)).join(' ');
+    const res = spawnAtTerminal(`${inner} < ${JSON.stringify(credFile)}; echo "EXIT=$?"`, {
+      typed: 'APPLY\n',
+      env: { ...process.env, ...awsIdentityStubEnv(workDir), PATH: `${stubDir}:${process.env.PATH ?? ''}`, FOOTBAG_KNOWN_HOSTS: pin },
+    });
+    const out = res.stdout ?? '';
+    expect(out, out).toMatch(/EXIT=0/);
+    return { out, sent: existsSync(session) ? readFileSync(session, 'utf8') : '' };
+  }
+
+  // Defect caught: the live recovery path can be rehearsed nowhere before
+  // go-live, because staging never arms the guards a live production restore
+  // runs under; or an ordinary staging restore arms them and refuses the
+  // rebuilds staging depends on.
+  it('arms the host\'s live guards on staging only when rehearsing, carrying a declared loss', () => {
+    const rehearsed = confirmedStaging(['--rehearse-live', '--accept-loss-since', '2026-08-21T05:07:00.000Z']);
+    expect(rehearsed.sent).toMatch(/^CONTENT_CHECK=1$/m);
+    expect(rehearsed.sent).toMatch(/^ACCEPT_LOSS_SINCE=2026-08-21T05:07:00.000Z$/m);
+    expect(rehearsed.sent).toMatch(/^EXPECTED_ENV=staging$/m);
+    expect(confirmedStaging([]).sent).toMatch(/^CONTENT_CHECK=0$/m);
+  });
+
+  // Defect caught: the rehearsal flag reaching production, where it would arm
+  // or stand in for the guards the production-live marker decides; or joining
+  // a mode that is not the restore being rehearsed.
+  it.each([
+    ['on production', ['--target', 'production', '--rehearse-live']],
+    ['with a drill', ['--target', 'staging', '--rehearse-live', '--drill']],
+    ['with a resume', ['--target', 'staging', '--rehearse-live', '--resume-erasure-replay']],
+    ['with a production copy', ['--target', 'staging', '--rehearse-live', '--production-copy']],
+    ['with no host', ['--to-local', 'LOCAL', '--rehearse-live']],
+  ])('refuses the rehearsal %s before reaching any host', (_label, args) => {
+    const res = runOperator(args.map((a) => (a === 'LOCAL' ? join(workDir, 'unused.db') : a)));
+    expect(res.status).toBe(2);
+    expect(res.stderr).toContain('--rehearse-live rehearses the live production restore on staging');
+  });
+
+  // Defect caught: a staging restore declaring a loss or a damaged database
+  // without rehearsing, where no guard reads either declaration.
+  it.each([
+    ['a declared loss', ['--accept-loss-since', '2026-08-21T05:07:00.000Z'], /--accept-loss-since declares/],
+    ['a declared-damaged database', ['--live-db-damaged'], /--live-db-damaged declares/],
+  ])('refuses %s on staging unless rehearsing', (_label, extra, message) => {
+    const res = runOperator(['--target', 'staging', ...extra]);
+    expect(res.status).toBe(2);
+    expect(res.stderr).toMatch(message);
   });
 
   it('sends the host the rollback flag and the lever body once a production rollback is confirmed', () => {

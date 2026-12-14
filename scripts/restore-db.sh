@@ -46,7 +46,12 @@
 #                       only way the database comes back. The host's database
 #                       directory and an empty placeholder are created owned by
 #                       the container account, then the restore runs exactly as
-#                       above. Refused on a host that already has a database,
+#                       above, except that with nothing in place there is
+#                       nothing to compare or back up first. On a live
+#                       production it takes --live-recovery like any in-place
+#                       restore. An empty file left by a killed run counts as no
+#                       database, and a refused run removes the placeholder it
+#                       made. Refused on a host that already has a database,
 #                       so the flag can never stand in for the ordinary restore,
 #                       and on one that does not yet carry the release, since
 #                       the erasure replay runs in a container of it: the release
@@ -152,13 +157,17 @@
 #                       read changes the time and refuses again.
 #
 #   --live-db-damaged   Declares the database on live production too damaged
-#                       to read or back up. Once production is live the host
-#                       replaces a database only once it is proved off the
-#                       host: its final backup must report success and be in
-#                       the bucket. A damaged one fails that, so under this flag
-#                       it is uploaded as it stands, with its write-ahead log,
-#                       to quarantine/ (kept thirty days), each upload's size is
-#                       read back, and only then is it replaced.
+#                       to read. Once production is live the host replaces a
+#                       database only once it is proved off the host and kept
+#                       under quarantine/ for thirty days: its final backup,
+#                       found in the bucket and copied there, or, when that
+#                       backup does not complete (a host rebuilt from a disk
+#                       snapshot holds a database the backup refuses), the
+#                       database itself, compressed, uploaded and read back. A
+#                       damaged one cannot be compared or checkpointed, so under
+#                       this flag it is uploaded as it stands, with its
+#                       write-ahead log, each upload's size read back, and only
+#                       then is it replaced.
 #
 # What it reports rather than judges: the row counts of the snapshot and of the
 # database it would replace, side by side. A script that decided a count was
@@ -168,6 +177,16 @@
 # Sudo pattern: the shared wire. The sudo password is line one of the ssh stdin
 # stream, the snapshot key follows as an assignment, and the root-side body is
 # cat'd onto the same stream. Nothing secret reaches an argument list.
+#
+#   --rehearse-live     Staging only: an in-place restore that runs under every
+#                       guard a live production restore runs under (the content
+#                       check, the final backup proved off the host or the
+#                       database uploaded as it stands, the copy kept under
+#                       quarantine/), and takes --accept-loss-since and
+#                       --live-db-damaged as production does. Those guards change
+#                       at go-live, so they are rehearsed here first.
+#                       scripts/rehearse-live-recovery.sh drives it. Refused on
+#                       production, where the production-live marker decides.
 #
 # Usage (the sudo password is read from stdin, line 1, for --target with or
 # without --drill; --to-local needs none).
@@ -214,6 +233,7 @@ DRY_RUN=0
 LIVE_RECOVERY=0
 ACCEPT_LOSS_SINCE=""
 LIVE_DB_DAMAGED=0
+REHEARSE_LIVE=0
 PRE_FLIP=0
 DRILL=0
 RESUME=0
@@ -241,6 +261,7 @@ while [[ $# -gt 0 ]]; do
     --live-recovery) LIVE_RECOVERY=1; shift ;;
     --accept-loss-since) ACCEPT_LOSS_SINCE="${2:-}"; shift 2 || { cr_error "--accept-loss-since requires an argument"; exit 2; } ;;
     --live-db-damaged) LIVE_DB_DAMAGED=1; shift ;;
+    --rehearse-live) REHEARSE_LIVE=1; shift ;;
     --help|-h)
       # Bounded by the first `set -eu` rather than a line number, so editing the
       # header cannot silently truncate the help text.
@@ -282,11 +303,25 @@ if [[ -n "$AUDIT_SINCE$AUDIT_ACTION" ]]; then
     || refuse_usage "--audit-action takes an audit action type such as auth.login_rate_limited, not '${AUDIT_ACTION}'"
 fi
 
+# The live recovery path, rehearsed on staging: an in-place restore there runs
+# under the same guards a live production's does. Production takes no such
+# flag, since its own marker decides; a drill, a resume or a production copy is
+# not the restore being rehearsed.
+if (( REHEARSE_LIVE )); then
+  [[ "$TARGET" == staging ]] && (( ! DRILL && ! RESUME && ! PRODUCTION_COPY && ! PRE_FLIP )) \
+    || refuse_usage "--rehearse-live rehearses the live production restore on staging: use it with --target staging alone (with --onto-empty, --snapshot, --accept-loss-since or --live-db-damaged as the rehearsal needs), not on production, where the production-live marker decides, and not with --drill, --resume-erasure-replay, --production-copy or --pre-flip"
+fi
+# The restore the content check guards: an in-place restore onto a live
+# production, or onto staging rehearsing one.
+live_guarded_target() {
+  [[ "$TARGET" == production ]] || { [[ "$TARGET" == staging ]] && (( REHEARSE_LIVE )); }
+}
+
 # Declaring a loss belongs to an in-place restore onto a live production, the
 # one restore the content check guards, and takes the newest audit time exactly
 # as the refusal printed it, since the value reaches a comparison on the host.
 if [[ -n "$ACCEPT_LOSS_SINCE" ]]; then
-  [[ "$TARGET" == production ]] && (( ! DRILL && ! RESUME )) \
+  live_guarded_target && (( ! DRILL && ! RESUME )) \
     || refuse_usage "--accept-loss-since declares the writes an in-place restore onto live production discards: use it with --target production alone, not with --drill, --to-local or --resume-erasure-replay"
   [[ "$ACCEPT_LOSS_SINCE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z$ ]] \
     || refuse_usage "--accept-loss-since takes the newest audit time the refusal printed, such as 2026-08-21T05:59:00.123Z, not '${ACCEPT_LOSS_SINCE}'"
@@ -310,7 +345,7 @@ if (( PRE_FLIP )) && [[ -n "$SNAPSHOT_KEY" && "$SNAPSHOT_KEY" != pre-flip/* ]]; 
 fi
 
 if (( LIVE_DB_DAMAGED )); then
-  [[ "$TARGET" == production ]] && (( ! DRILL && ! RESUME )) && [[ -z "$ACCEPT_LOSS_SINCE" ]] \
+  live_guarded_target && (( ! DRILL && ! RESUME )) && [[ -z "$ACCEPT_LOSS_SINCE" ]] \
     || refuse_usage "--live-db-damaged declares the database on live production too damaged to read or back up: use it with --target production alone, not with --accept-loss-since, --drill, --to-local or --resume-erasure-replay"
 fi
 
@@ -630,6 +665,10 @@ if [[ "$TARGET" == "production" ]] && (( ! DRILL )); then
     # the newest audit row of the database in place, unless the loss is declared.
     CONTENT_CHECK=1
   fi
+fi
+if (( REHEARSE_LIVE )); then
+  echo "Rehearsing the live production restore on staging: every guard a live production restore runs under applies."
+  CONTENT_CHECK=1
 fi
 
 if (( DRY_RUN )); then

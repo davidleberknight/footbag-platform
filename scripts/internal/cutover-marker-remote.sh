@@ -6,7 +6,8 @@
 # Invoked via:
 #   { printf '%s\n' "$SUDO_PASS";
 #     printf 'MARKER_ACTION=%q\n' "$action"; printf 'MARKER_DRY_RUN=%q\n' "$dry";
-#     cat scripts/internal/cutover-marker-remote.sh;
+#     cat scripts/lib/closing-report-remote.sh scripts/lib/host-db-lock-remote.sh \
+#         scripts/internal/cutover-marker-remote.sh;
 #   } | ssh REMOTE 'sudo -k -S -p "" bash'
 #
 # It runs the host's deployed cutover-marker.sh, which owns both markers and how
@@ -35,6 +36,11 @@ MARKER_SCRIPT="${MARKER_SCRIPT:-/srv/footbag/scripts/cutover-marker.sh}"
 case "$MARKER_ACTION" in
   status) ;;
   set-complete|set-reversed)
+    # A move waits for no restore, deploy or rebuild: one of those may be about
+    # to replace the database this marker is written into.
+    if [[ "$MARKER_DRY_RUN" != "yes" ]]; then
+      host_db_lock "cutover marker move" || exit 1
+    fi
     args=(--set "${MARKER_ACTION#set-}" --confirmed-at-workstation)
     [[ "$MARKER_DRY_RUN" == "yes" ]] && args+=(--dry-run)
     bash "$MARKER_SCRIPT" "${args[@]}" </dev/null

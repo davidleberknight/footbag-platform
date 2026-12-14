@@ -145,7 +145,9 @@ db_dir="$(env_value FOOTBAG_DB_DIR)"
 # FOOTBAG_TEST_DB_DIR is a test seam only: the session this body runs in on a
 # host carries no such variable, so the host's own directory always applies.
 db_dir="${db_dir:-${FOOTBAG_TEST_DB_DIR:-/srv/footbag/db}}"
-emit DB_FILE "$([[ -f "${db_dir}/footbag.db" ]] && echo present || echo absent)"
+# An empty file is the placeholder a killed --onto-empty restore left, and holds
+# no database.
+emit DB_FILE "$([[ -f "${db_dir}/footbag.db" && -s "${db_dir}/footbag.db" ]] && echo present || echo absent)"
 emit REPLAY_PENDING "$([[ -e "${db_dir}/.erasure-replay-pending" ]] && echo yes || echo no)"
 
 # Two facts from inside the database, opened read-only. The schema baseline is
@@ -240,6 +242,8 @@ emit SERVICE_ENABLED "$(systemctl is-enabled footbag 2>/dev/null || true)"
 emit CONTAINERS "$(docker ps --format '{{.Names}} {{.Status}}' 2>/dev/null | paste -sd ',' - | sed 's/,/, /g')"
 emit TIMER_ACTIVE "$(systemctl is-active footbag-backup.timer 2>/dev/null || true)"
 emit TIMER_ENABLED "$(systemctl is-enabled footbag-backup.timer 2>/dev/null || true)"
+emit RESTORE_TEST_ACTIVE "$(systemctl is-active footbag-restore-test.timer 2>/dev/null || true)"
+emit RESTORE_TEST_ENABLED "$(systemctl is-enabled footbag-restore-test.timer 2>/dev/null || true)"
 
 # Swap. The deploy suppresses the compressed in-RAM device on staging for the
 # next boot; until the host has rebooted it is still active.

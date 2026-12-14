@@ -57,6 +57,7 @@ REMOTE_HALF="${SCRIPT_DIR}/internal/cutover-marker-remote.sh"
 GUARD="${SCRIPT_DIR}/internal/deploy-rebuild-cutover-guard.sh"
 PROBE_HALF="${SCRIPT_DIR}/internal/cutover-guard-probe-remote.sh"
 REMOTE_REPORT_LIB="${SCRIPT_DIR}/lib/closing-report-remote.sh"
+LOCK_LIB="${SCRIPT_DIR}/lib/host-db-lock-remote.sh"
 
 TARGET=""
 ACTION=""
@@ -102,7 +103,7 @@ fi
 # shellcheck source=lib/closing-report.sh
 source "${SCRIPT_DIR}/lib/closing-report.sh"
 
-for f in "$REMOTE_HALF" "$GUARD" "$PROBE_HALF" "$REMOTE_REPORT_LIB"; do
+for f in "$REMOTE_HALF" "$GUARD" "$PROBE_HALF" "$REMOTE_REPORT_LIB" "$LOCK_LIB"; do
   [[ -r "$f" ]] || cr_die "missing ${f}, which this run sends to the host"
 done
 
@@ -170,7 +171,7 @@ send_marker() {
     printf '%s\n' "$SUDO_PASS"
     printf 'MARKER_ACTION=%q\n' "$ACTION"
     printf 'MARKER_DRY_RUN=%q\n' "$DRY_RUN"
-    cat "$REMOTE_HALF"
+    cat "$REMOTE_REPORT_LIB" "$LOCK_LIB" "$REMOTE_HALF"
   } | ssh "${HOST_SSH_OPTS[@]}" "$ALIAS" 'sudo -k -S -p "" bash'
 }
 if ! cr_run_marked "the marker step on ${ALIAS}" -- send_marker > "$OUT"; then

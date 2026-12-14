@@ -85,9 +85,10 @@ beforeEach(() => {
     details_json TEXT NOT NULL DEFAULT '{}'
   );`);
   // The two tables the row-count record counts beside the ledger; only their
-  // keys, since the count is all the backup reads of them.
+  // keys, and the member a payment belongs to, since the counts are all the
+  // backup reads of them.
   db.exec('CREATE TABLE members (id TEXT PRIMARY KEY);');
-  db.exec('CREATE TABLE payments (id TEXT PRIMARY KEY);');
+  db.exec('CREATE TABLE payments (id TEXT PRIMARY KEY, member_id TEXT);');
   db.close();
 
   // The bucket stands in as a directory tree, so a promotion is observable as a
@@ -216,7 +217,7 @@ beforeEach(() => {
       ' const m = fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, "utf8")) : {};' +
       ' const v = (k) => (k in m ? m[k] : "None");' +
       ' console.log([v("audit-newest-id"), v("audit-newest-at"), v("lineage-since"), v("jobs-newest-id"),' +
-      ' v("members-count"), v("payments-count"), v("audit-count")].join("\\t"));' +
+      ' v("members-count"), v("payments-count"), v("audit-count"), v("payments-lineage-count")].join("\\t"));' +
       `' "$META/$bucket/$key"`,
     '  exit 0',
     'fi',
@@ -545,7 +546,7 @@ function deleteAuditRows(ids: string[]): void {
 
 interface Lineage {
   'audit-newest-id'?: string; 'audit-newest-at'?: string; 'lineage-since'?: string; 'jobs-newest-id'?: string;
-  'members-count'?: string; 'payments-count'?: string; 'audit-count'?: string;
+  'members-count'?: string; 'payments-count'?: string; 'audit-count'?: string; 'payments-lineage-count'?: string;
 }
 
 /** Adds rows to the live database's members or payments table, by id. */
@@ -553,6 +554,22 @@ function addRows(table: 'members' | 'payments', ids: string[]): void {
   const db = new BetterSqlite3(join(dbDir, 'footbag.db'));
   const insert = db.prepare(`INSERT INTO ${table} (id) VALUES (?)`);
   for (const id of ids) insert.run(id);
+  db.close();
+}
+
+/** Adds payments made by one member to the live database, by id. */
+function addPayments(memberId: string, ids: string[]): void {
+  const db = new BetterSqlite3(join(dbDir, 'footbag.db'));
+  const insert = db.prepare('INSERT INTO payments (id, member_id) VALUES (?, ?)');
+  for (const id of ids) insert.run(id, memberId);
+  db.close();
+}
+
+/** Removes payments by id, the way the persona rebuild deletes a persona's. */
+function deletePayments(ids: string[]): void {
+  const db = new BetterSqlite3(join(dbDir, 'footbag.db'));
+  const del = db.prepare('DELETE FROM payments WHERE id = ?');
+  for (const id of ids) del.run(id);
   db.close();
 }
 
@@ -626,6 +643,7 @@ describe('uploading only a continuation of the stored history', () => {
       'members-count': '0',
       'payments-count': '0',
       'audit-count': '2',
+      'payments-lineage-count': '0',
     };
     for (const generation of ['routine/', 'hourly/', 'daily/']) {
       const [key] = keysUnder(generation);
@@ -892,6 +910,51 @@ describe('refusing a database whose rows fell behind the newest snapshot', () =>
     expect(keysUnder('routine/')).toHaveLength(1);
   });
 
+  // Defect caught: on staging every code-only deploy's persona rebuild deletes
+  // the payments a tester made as a persona, and every backup after it refuses
+  // the database as having lost payments, so staging runs with no backups.
+  it('keeps uploading after the persona rebuild deletes a persona\'s payments', () => {
+    const persona = `${SEEDED_PERSONA_MEMBER_ID_PREFIX}payer`;
+    addPayments(persona, ['payment_persona_1', 'payment_persona_2']);
+    const first = runBackup();
+    expect(first.status, first.stderr).toBe(0);
+    const [firstKey] = keysUnder('routine/').filter((k) => k.startsWith(`routine/${utcDayPrefix()}`));
+    expect(lineageOf(firstKey)?.['payments-lineage-count']).toBe('5');
+
+    deletePayments(['payment_persona_1', 'payment_persona_2']);
+    const after = runBackup();
+    expect(after.status, after.stderr).toBe(0);
+  });
+
+  // Defect caught: on staging the newest stored snapshot predates the count
+  // without the personas, so once the persona rebuild deletes their payments
+  // every backup refuses against that snapshot and the new count is never
+  // stored; elsewhere the same old snapshot must still refuse a lost payment.
+  it('lets staging past a snapshot that predates the count without personas, and nowhere else', () => {
+    stored({ members: 9, payments: 6, audits: 1 });
+    const elsewhere = runBackup();
+    expect(elsewhere.status).toBe(1);
+    expect(elsewhere.stderr).toContain('this database holds 5 payments, fewer than the 6');
+
+    const staging = runBackup({ FOOTBAG_ENV: 'staging' });
+    expect(staging.status, staging.stderr).toBe(0);
+    expect(staging.stdout).toContain('payments are not compared on this upload');
+    const uploaded = keysUnder('routine/').find((k) => k.startsWith(`routine/${utcDayPrefix()}`));
+    expect(lineageOf(uploaded as string)?.['payments-lineage-count']).toBe('5');
+  });
+
+  // Defect caught: excluding the personas' payments lets a real member's
+  // deleted payment through.
+  it('still refuses a database that lost a real member\'s payment, on the count without personas', () => {
+    seedSnapshot(yesterdayRoutineKey(), {
+      'audit-newest-id': 'audit_a', 'audit-newest-at': '2026-11-01T00:00:00.000Z', 'lineage-since': 'none', 'jobs-newest-id': 'none',
+      'members-count': '9', 'payments-count': '6', 'audit-count': '1', 'payments-lineage-count': '6',
+    });
+    const res = runBackup();
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain('this database holds 5 payments of members other than the test personas, fewer than the 6');
+  });
+
   it('uploads a database whose members fell by exactly a tenth', () => {
     stored({ members: 10, payments: 5, audits: 1 });
     const res = runBackup();
@@ -1010,6 +1073,7 @@ describe('a lineage record the persona rebuild cannot delete', () => {
       'payments-count': '0',
       // The one real row: rows a persona or the persona seed wrote are not counted.
       'audit-count': '1',
+      'payments-lineage-count': '0',
     });
   });
 
@@ -1028,7 +1092,7 @@ describe('a lineage record the persona rebuild cannot delete', () => {
     const [key] = keysUnder('routine/');
     expect(lineageOf(key)).toEqual({
       'audit-newest-id': 'none', 'audit-newest-at': 'none', 'lineage-since': 'none', 'jobs-newest-id': 'none',
-      'members-count': '0', 'payments-count': '0', 'audit-count': '0',
+      'members-count': '0', 'payments-count': '0', 'audit-count': '0', 'payments-lineage-count': '0',
     });
   });
 });
@@ -1067,6 +1131,7 @@ describe('a database put back on purpose', () => {
       'members-count': '0',
       'payments-count': '0',
       'audit-count': '1',
+      'payments-lineage-count': '0',
     });
 
     // The next run is checked against the upload the marker let through.

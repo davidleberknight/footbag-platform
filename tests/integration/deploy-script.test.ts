@@ -3579,6 +3579,19 @@ describe('the code deploy protects host state at least as well as the rebuild de
     expect(excludes).toContain('/footbag.db-shm');
   });
 
+  // Defect caught: the pre-cutover rollback snapshot, written beside the
+  // release so it outlives the next deploy, is deleted by that deploy's
+  // promote, and a cutover rollback finds no local artifact.
+  it('excludes the directory the pre-cutover snapshot is written to, in both halves', () => {
+    const snapshotScript = fs.readFileSync(path.join(REPO_ROOT, 'scripts/internal/take-pre-cutover-snapshot-remote.sh'), 'utf8');
+    const snapshotDir = /FOOTBAG_SNAPSHOT_DIR="\$\{FOOTBAG_SNAPSHOT_DIR:-(\/srv\/footbag\/[A-Za-z0-9._-]+)\}"/.exec(snapshotScript)?.[1];
+    expect(snapshotDir, 'the snapshot script names its directory under /srv/footbag').toBeDefined();
+    const excluded = `/${path.basename(snapshotDir as string)}`;
+    for (const half of ['scripts/internal/deploy-code-remote.sh', 'scripts/internal/deploy-rebuild-remote.sh']) {
+      expect(excludesOf(half), `${half} must exclude ${excluded}`).toContain(excluded);
+    }
+  });
+
   it('excludes everything the rebuild half excludes, so the two cannot drift apart', () => {
     const codeExcludes = new Set(excludesOf('scripts/internal/deploy-code-remote.sh'));
     const rebuildExcludes = excludesOf('scripts/internal/deploy-rebuild-remote.sh');

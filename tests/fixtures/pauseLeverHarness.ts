@@ -119,6 +119,8 @@ export function pauseLeverHarness(scratch: string, script: string, configKey: st
           FOOTBAG_HOST_SSH_BIN: path.join(bin, 'ssh'),
           FOOTBAG_KNOWN_HOSTS: pin,
           FOOTBAG_HOST_DB_FILE: dbFile,
+          // A body that takes the host's database lock takes it here, not in /run.
+          HOST_DB_LOCK_FILE: path.join(scratch, 'db-operation.lock'),
           HOME: home,
         },
         ...SPAWN_GUARD,

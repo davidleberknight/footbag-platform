@@ -10,6 +10,7 @@ scripts/internal/deploy-rebuild-remote.sh	a production rebuild takes its typed A
 scripts/internal/provision-origin-tls-remote.sh	scripts/provision-origin-tls.sh takes the typed APPLY to issue; the renewal hook it installs only mirrors the certificate the host serves
 scripts/internal/reconcile-host-config-remote.sh	scripts/reconcile-host-config.sh takes the typed APPLY
 scripts/internal/rehearse-curation-cutover-remote.sh	scripts/rehearse-curation-cutover.sh refuses production
+scripts/internal/rehearse-live-recovery-remote.sh	scripts/rehearse-live-recovery.sh refuses production, and the half refuses any host not recording staging
 scripts/internal/restore-db-remote.sh	scripts/restore-db.sh takes the typed APPLY
 scripts/internal/runtime-pause-remote.sh	the pause scripts take the typed APPLY, and scripts/arming.sh takes its own and refuses to run without a terminal
 scripts/lib/vendor-secret.sh	a library: it refuses a value already set unless its caller rotates, and each rotating caller takes the typed APPLY first
