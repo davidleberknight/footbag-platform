@@ -226,9 +226,18 @@ function world(w: World): NodeJS.ProcessEnv {
       'echo "outbound mail on production: $(cat "$f")"',
     ].join('\n'),
   );
+  // The real entry point refuses a production deploy unless stdin, stdout and
+  // stderr are all terminals, and reads its own typed word and host password
+  // there, so it must be handed the terminal and never the credential.
   const deploy = stub(
     'deploy',
-    `${log('deploy')}\n${w.deployWarns ? onLibrary('cr_warn', w.deployWarns) : w.deployFails ? 'exit 1' : 'exit 0'}`,
+    [
+      'if ! { [[ -t 0 ]] && [[ -t 1 ]] && [[ -t 2 ]]; }; then',
+      '  echo "a production deploy requires interactive confirmation, but stdin/stdout/stderr are not all TTYs." >&2; exit 1',
+      'fi',
+      log('deploy'),
+      w.deployWarns ? onLibrary('cr_warn', w.deployWarns) : w.deployFails ? 'exit 1' : 'exit 0',
+    ].join('\n'),
   );
   const verifyHost = stub(
     'verify-host-env',
@@ -269,7 +278,13 @@ function world(w: World): NodeJS.ProcessEnv {
     chmodSync(chmodStub, 0o755);
     pathFront = `${chmodBin}:${pathFront}`;
   }
-  const verifyEmail = stub('verify-email', log('verify-email'));
+  // The real send check confirms through the shared helper, which needs the
+  // terminal as its stdout and stderr; it reads no credential.
+  const verifyEmail = stub('verify-email', [
+    `source ${JSON.stringify(TERMINAL_LIB)}`,
+    'terminal_present || { echo "no terminal to confirm on" >&2; exit 1; }',
+    log('verify-email'),
+  ].join('\n'));
   // A public resolver's answer for footbag.org's nameservers: the Route 53
   // zone's own once the delegation has moved, the legacy pair before.
   const dig = stub(
@@ -319,10 +334,13 @@ function world(w: World): NodeJS.ProcessEnv {
 }
 
 /** Runs the script at a pseudo-terminal, typing `answers` at it, credential on stdin. */
-function run(w: World, args: string[] = [], answers: string[] = ['APPLY', 'APPLY']) {
+function run(w: World, args: string[] = [], answers: string[] = ['APPLY', 'APPLY'], wiring: 'file' | 'pipe' = 'file') {
   const env = world(w);
   const inner = ['bash', SCRIPT, '--target', 'production', ...args].map((a) => JSON.stringify(a)).join(' ');
-  const res = spawnAtTerminal(`${inner} < ${JSON.stringify(cred)}`, { env, typed: answers.map((a) => `${a}\n`).join('') });
+  // 'pipe' is how the readiness sitting launches a credential row: the
+  // password line on a pipe, the terminal on stdout and stderr.
+  const feed = wiring === 'pipe' ? `cat ${JSON.stringify(cred)} | ${inner}` : `${inner} < ${JSON.stringify(cred)}`;
+  const res = spawnAtTerminal(feed, { env, typed: answers.map((a) => `${a}\n`).join('') });
   return {
     status: res.status,
     // The pseudo-terminal ends lines with CR LF.
@@ -395,6 +413,18 @@ describe('ses-sender-cutover.sh: a full move', () => {
     // reads go through the identity this run applies with.
     const applyingAs = process.env.AWS_PROFILE ?? 'footbag-operator';
     expect(r.calls.find((c) => c.startsWith('verify-email'))).toContain(`--read-profile ${applyingAs}`);
+  });
+
+  // Defect caught: launched by the readiness sitting, whose credential arrives
+  // on a pipe, the deploy inherits that pipe as its stdin, refuses because its
+  // stdin is not a terminal, and the move stops after the one-way apply with
+  // mail paused.
+  it('finishes the whole move when the credential arrives on a pipe, as the sitting sends it', () => {
+    const r = run({}, [], ['APPLY', 'APPLY'], 'pipe');
+    expect(r.status, r.out).toBe(0);
+    expect(sequence(r.calls)).toContain('deploy -k');
+    expect(sequence(r.calls)).toContain('verify-email');
+    expect(r.outbox).toBe('DRAINING');
   });
 
   // Defect caught: a list written on one line is rewritten as a pattern match,

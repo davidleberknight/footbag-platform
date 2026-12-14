@@ -706,9 +706,14 @@ if (( FROM_STEP <= 4 )); then
     stop 4
   fi
   # A child call, never exec, and never inside cr_run: the deploy asks for a
-  # typed APPLY at the terminal. It runs on the library, so its errors and
-  # warnings are listed in this run's report.
-  if ! "$DEPLOY_CMD" --target "$TARGET" "${DEPLOY_ARGS[@]}"; then
+  # typed APPLY and the host password at the terminal. It runs on the library,
+  # so its errors and warnings are listed in this run's report. Its stdin is
+  # the terminal device, never this run's credential stream: it refuses unless
+  # stdin, stdout and stderr are all terminals, and it takes no credential
+  # from here. With no terminal it gets /dev/null and refuses in its own words.
+  deploy_in=/dev/tty
+  { true </dev/tty; } 2>/dev/null || deploy_in=/dev/null
+  if ! "$DEPLOY_CMD" --target "$TARGET" "${DEPLOY_ARGS[@]}" <"$deploy_in"; then
     cr_error "the deploy failed."
     stop 4
   fi
