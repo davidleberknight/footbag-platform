@@ -70,7 +70,7 @@
 
 **Cursor-Based Pagination**: Pagination technique using opaque tokens that encode the last item's sort key (e.g., base64 of {lastCreatedAt, lastId}). More consistent than offset-based pagination when underlying data changes between requests.
 
-**Cutover marker**: A setting stored inside a database that holds live data. Every destructive seeder and loader checks it before writing and refuses when it is set, so a rebuild can never wipe live data. Because it lives in the database, it travels with every copy, snapshot and restore.
+**Cutover marker**: A setting stored inside a database that holds live data. Every destructive seeder and loader checks it before writing and refuses when it is set, so a rebuild can never wipe live data. Because it lives in the database, it travels with every snapshot and restore; a copy of production resets it.
 
 **Dead Letter**: Final status for an outbox email entry that has exhausted all retry attempts without successful delivery. Footbag.org moves failed outbox entries to dead-letter status after maximum retries, triggering an alert for admin review so no email is silently lost.
 

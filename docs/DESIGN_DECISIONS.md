@@ -662,7 +662,7 @@ Requirements:
 
 - The seeder is idempotent and runs only against a disposable DB (dev, CI, or a pre-go-live staging rebuild), never against the persistent production DB. Re-running against unchanged inputs produces zero net DB writes; orphan rows (whose sidecar was removed from `/curated/`) are deleted on the next run. Orphan cleanup is scoped to system-member-owned, sidecar-derived rows, so a run can never delete member-owned media.
 
-- A destructive run against a persistent database is refused mechanically, not procedurally: a persistent database carries an operator-written marker inside itself (a `system_config` row, key `post_cutover`), and every destructive seeder and loader checks it through one shared guard at database-open, before any mutation, with no bypass flag. Because the marker lives in the database, it travels with every copy, snapshot, and restore, refusing cases no environment variable, path allowlist, or host-file marker can see (a restored production snapshot on a developer machine); those other guards remain as defense in depth. Every data-replacing production deploy also requires the Terraform-owned production-live marker parameter to read exactly "false", and refuses independently when the target database already holds real member accounts.
+- A destructive run against a persistent database is refused mechanically, not procedurally: a persistent database carries an operator-written marker inside itself (a `system_config` row, key `post_cutover`), and every destructive seeder and loader checks it through one shared guard at database-open, before any mutation, with no bypass flag. Because the marker lives in the database, it travels with every snapshot and restore, refusing cases no environment variable, path allowlist, or host-file marker can see (a restored production snapshot on a developer machine); those other guards remain as defense in depth. A copy of production is the one exception: the copy resets the marker and carries its own copy marker instead. Every data-replacing production deploy also requires the Terraform-owned production-live marker parameter to read exactly "false", and refuses independently when the target database already holds real member accounts.
 
 - Admin edit and delete on a sidecar-backed row resolve the sidecar at runtime; if the sidecar is missing on disk, edit fails (corruption guard) and delete proceeds best-effort with the DB row removal logged in audit.
 
@@ -943,7 +943,7 @@ Requirements:
 
 - The go-live markers carried in the database are reset in the copy, and no scheduled job acts on a copied row as though it were production's.
 
-- Synthetic test personas are added to every copy. While a copy can hold real member accounts, the development test routes (persona switch, test mailbox, claim builder) serve synthetic personas only, and the script refuses to make a copy without that restriction in place.
+- Synthetic test personas are added to every copy. While a copy can hold real member accounts, the development test routes (persona switch, test mailbox, claim builder) serve synthetic personas only: the copy builder writes a copy marker into every copy, and the test routes read it, so the restriction travels with the copy itself.
 
 - Staging receives production's media files and the Legacy Archive by a bucket sync inside AWS. Developer machines hold no media files and, once production is live, no copy of the Legacy Archive, whose pages carry member contact details; the development media mount answers a missing file with a placeholder that says so.
 
