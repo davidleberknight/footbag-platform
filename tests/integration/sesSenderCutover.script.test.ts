@@ -76,6 +76,8 @@ interface World {
   verifyHostError?: string;
   /** Reading the outbox state fails, with this message on stderr. */
   statusFails?: string;
+  /** The operator declines the lever's pause confirmation. */
+  pauseDeclined?: boolean;
   /** grep fails (exit 2) where the plan is compared with the retirement. */
   grepFails?: boolean;
   /** chmod fails on the saved plan file: an unchecked command failing under errexit. */
@@ -105,6 +107,7 @@ const CONVERGED_EPOCH = Date.parse('2026-12-15T10:00:00Z') / 1000;
 const WAIT_OVER = CONVERGED_EPOCH + 90000;
 
 const CLOSING_REPORT_LIB = join(process.cwd(), 'scripts/lib/closing-report.sh');
+const TERMINAL_LIB = join(process.cwd(), 'scripts/lib/terminal.sh');
 
 /** Stand-in lines for a child script on the closing-report library. */
 const onLibrary = (problem: 'cr_warn' | 'cr_error', message: string) =>
@@ -205,6 +208,16 @@ function world(w: World): NodeJS.ProcessEnv {
       `f=${JSON.stringify(join(state, 'outbox'))}`,
       ...(w.statusFails
         ? [`if [[ " $* " == *" --status "* ]]; then echo ${JSON.stringify(w.statusFails)} >&2; exit 1; fi`]
+        : []),
+      // The real lever confirms a pause or resume through the shared helper,
+      // which refuses unless its output and errors are a terminal: a caller
+      // capturing them leaves the operator no prompt to answer.
+      `source ${JSON.stringify(TERMINAL_LIB)}`,
+      'if [[ " $* " != *" --status "* ]] && ! terminal_present; then',
+      '  echo "outbound-mail-pause: not confirmed; nothing was changed" >&2; exit 1',
+      'fi',
+      ...(w.pauseDeclined
+        ? ['if [[ " $* " == *" --pause "* ]]; then echo "outbound-mail-pause: not confirmed; nothing was changed" >&2; exit 1; fi']
         : []),
       'case " $* " in',
       '  *" --pause "*) echo PAUSED > "$f" ;;',
@@ -356,6 +369,7 @@ describe('ses-sender-cutover.sh: a full move', () => {
     expect(sequence(r.calls)).toEqual([
       'pause --status',
       'pause --pause',
+      'pause --status',
       'terraform plan',
       'terraform show',
       'terraform apply',
@@ -364,6 +378,7 @@ describe('ses-sender-cutover.sh: a full move', () => {
       'verify-email',
       'ssh-off-domain-count',
       'pause --resume',
+      'pause --status',
     ]);
     expect(r.outbox).toBe('DRAINING');
     // Defect caught: the run hands the production outbox lever --yes, which it
@@ -520,7 +535,9 @@ describe('ses-sender-cutover.sh: the plan, and where a stop leaves the outbox', 
       const r = run({ plan });
       expect(r.status).not.toBe(0);
       expect(r.out).toMatch(/REFUSING: the plan (carries changes beyond|does not retire)/);
-      expect(sequence(r.calls)).toEqual(['pause --status', 'pause --pause', 'terraform plan', 'terraform show', 'pause --resume']);
+      expect(sequence(r.calls)).toEqual([
+        'pause --status', 'pause --pause', 'pause --status', 'terraform plan', 'terraform show', 'pause --resume', 'pause --status',
+      ]);
       expect(r.outbox).toBe('DRAINING');
       // A values file left holding the cutover would retire the interim
       // identity on the next routine apply while the host still sends as it.
@@ -571,7 +588,9 @@ describe('ses-sender-cutover.sh: the plan, and where a stop leaves the outbox', 
   it('leaves the outbox paused when a step after the apply fails, and names the resume point', () => {
     const r = run({ deployFails: true });
     expect(r.status).not.toBe(0);
-    expect(sequence(r.calls)).toEqual(['pause --status', 'pause --pause', 'terraform plan', 'terraform show', 'terraform apply', 'deploy -k']);
+    expect(sequence(r.calls)).toEqual([
+      'pause --status', 'pause --pause', 'pause --status', 'terraform plan', 'terraform show', 'terraform apply', 'deploy -k',
+    ]);
     expect(r.outbox).toBe('PAUSED');
     expect(r.out).toContain('LEFT PAUSED');
     expect(r.out).toContain('--from-step 4');
@@ -610,13 +629,15 @@ describe('ses-sender-cutover.sh: the plan, and where a stop leaves the outbox', 
       .replace(`  "${INTERIM}",`, `  "${CANONICAL}",`) + 'ses_sender_on_domain_identity = true\n');
     const r = run({ outbox: 'PAUSED', stateSender: CANONICAL }, ['--from-step', '4'], []);
     expect(r.status, r.out).toBe(0);
-    expect(sequence(r.calls)).toEqual(['pause --status', 'deploy -k', 'verify-host-env', 'verify-email', 'ssh-off-domain-count', 'pause --resume']);
+    expect(sequence(r.calls)).toEqual([
+      'pause --status', 'deploy -k', 'verify-host-env', 'verify-email', 'ssh-off-domain-count', 'pause --resume', 'pause --status',
+    ]);
 
     // The same resume finding the outbox draining pauses it before deploying.
     rmSync(calls, { force: true });
     const drained = run({ outbox: 'DRAINING', stateSender: CANONICAL }, ['--from-step', '4'], []);
     expect(drained.status, drained.out).toBe(0);
-    expect(sequence(drained.calls).slice(0, 3)).toEqual(['pause --status', 'pause --pause', 'deploy -k']);
+    expect(sequence(drained.calls).slice(0, 4)).toEqual(['pause --status', 'pause --pause', 'pause --status', 'deploy -k']);
   });
 
   // Defect caught: a run stopped just after its apply landed names step 2 as
@@ -630,7 +651,7 @@ describe('ses-sender-cutover.sh: the plan, and where a stop leaves the outbox', 
     expect(r.status, r.out).toBe(0);
     expect(sequence(r.calls)).toEqual([
       'pause --status', 'terraform plan', 'terraform show', 'deploy -k', 'verify-host-env', 'verify-email',
-      'ssh-off-domain-count', 'pause --resume',
+      'ssh-off-domain-count', 'pause --resume', 'pause --status',
     ]);
     expect(r.out).toContain('the retirement was already applied');
 
@@ -670,7 +691,7 @@ describe('ses-sender-cutover.sh: the plan, and where a stop leaves the outbox', 
     rmSync(calls, { force: true });
     const unapplied = run({ stateSender: INTERIM });
     expect(unapplied.out).not.toContain('Already done');
-    expect(sequence(unapplied.calls).slice(0, 3)).toEqual(['pause --status', 'pause --pause', 'terraform plan']);
+    expect(sequence(unapplied.calls).slice(0, 4)).toEqual(['pause --status', 'pause --pause', 'pause --status', 'terraform plan']);
   });
 });
 
@@ -741,7 +762,9 @@ describe('ses-sender-cutover.sh: every problem the run met is in its closing rep
   it('refuses the apply when the plan could not be compared with the retirement', () => {
     const r = run({ grepFails: true });
     expect(r.status).not.toBe(0);
-    expect(sequence(r.calls)).toEqual(['pause --status', 'pause --pause', 'terraform plan', 'terraform show', 'pause --resume']);
+    expect(sequence(r.calls)).toEqual([
+      'pause --status', 'pause --pause', 'pause --status', 'terraform plan', 'terraform show', 'pause --resume', 'pause --status',
+    ]);
     expect(r.outbox).toBe('DRAINING');
     expect(r.tfvars).toBe(TFVARS_BEFORE);
     expect(listed(r.out, 'Errors')).toMatch(/plan/);
@@ -753,11 +776,24 @@ describe('ses-sender-cutover.sh: every problem the run met is in its closing rep
   it('resumes the outbox and restores the values file when an unchecked command fails before the apply', () => {
     const r = run({ planChmodFails: true });
     expect(r.status).not.toBe(0);
-    expect(sequence(r.calls)).toEqual(['pause --status', 'pause --pause', 'pause --resume']);
+    expect(sequence(r.calls)).toEqual(['pause --status', 'pause --pause', 'pause --status', 'pause --resume', 'pause --status']);
     expect(r.outbox).toBe('DRAINING');
     expect(r.tfvars).toBe(TFVARS_BEFORE);
     expect(listed(r.out, 'Errors')).not.toBe('');
-    expect(listed(r.out, 'Proven')).toMatch(/outbox/);
+    expect(listed(r.out, 'Proven'), r.out).toMatch(/outbox/);
+  });
+
+  // Defect caught: a pause the operator declined, which changed nothing, is
+  // followed by a resume prompt for a pause that never happened, and the run
+  // reports live mail as still paused when it is draining.
+  it('reports a declined pause as nothing changed, without resuming or claiming the outbox paused', () => {
+    const r = run({ pauseDeclined: true });
+    expect(r.status).not.toBe(0);
+    expect(sequence(r.calls)).toEqual(['pause --status', 'pause --pause', 'pause --status']);
+    expect(r.outbox).toBe('DRAINING');
+    expect(r.tfvars).toBe(TFVARS_BEFORE);
+    expect(listed(r.out, 'Errors')).toMatch(/could not be paused/);
+    expect(r.out).not.toMatch(/still paused/);
   });
 });
 

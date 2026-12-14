@@ -259,18 +259,34 @@ TFVARS_BACKUP=""
 OUTBOX_SAID=""
 outbox() {
   # $1 is --pause, --resume or --status. The credential this run read is handed
-  # on, because a single stdin cannot serve two readers. Both of the lever's
-  # streams are kept, so a failure leaves its own last line in OUTBOX_SAID for
-  # the closing report. A pause or resume is confirmed by the lever itself at
-  # the operator's terminal: it prompts on the terminal device, not on the
-  # output captured here, and it takes no --yes on production.
+  # on, because a single stdin cannot serve two readers. A pause or resume is
+  # confirmed by the lever itself, typed at the operator's terminal, and its
+  # confirmation refuses unless its output and errors are that terminal, so
+  # both go to the terminal device itself, its own messages shown as it runs,
+  # wherever this is called from (a stop's cleanup keeps stderr in a file), and
+  # its outcome is then read back with --status. It takes no --yes on
+  # production. A status read is captured, both streams, so a failure leaves
+  # its last line in OUTBOX_SAID for the closing report.
   local action="$1" out rc=0
-  if [[ "$action" == "--status" ]]; then
-    out="$(printf '%s\n' "$SUDO_PASS" | bash "$PAUSE_CMD" --target "$TARGET" --status 2>&1)" || rc=$?
-  else
-    out="$(printf '%s\n' "$SUDO_PASS" | bash "$PAUSE_CMD" --target "$TARGET" "$action" \
-      --reason "SES sender cutover to ${CANONICAL_SENDER}" 2>&1)" || rc=$?
+  if [[ "$action" != "--status" ]]; then
+    if { true >/dev/tty; } 2>/dev/null; then
+      printf '%s\n' "$SUDO_PASS" | bash "$PAUSE_CMD" --target "$TARGET" "$action" \
+        --reason "SES sender cutover to ${CANONICAL_SENDER}" >/dev/tty 2>/dev/tty || rc=$?
+      OUTBOX_SAID="exit ${rc}: the lever's own message is above"
+    else
+      # No terminal: the lever refuses with its own message, kept here.
+      out="$(printf '%s\n' "$SUDO_PASS" | bash "$PAUSE_CMD" --target "$TARGET" "$action" \
+        --reason "SES sender cutover to ${CANONICAL_SENDER}" 2>&1)" || rc=$?
+      printf '%s\n' "$out" | sed 's/^/  /'
+      OUTBOX_SAID="exit ${rc}: $(grep -v -e '^[[:space:]]*$' <<< "$out" | tail -n 1 || [[ $? == 1 ]])"
+    fi
+    (( rc == 0 )) || return 1
+    # An explicit status: a bare return in a stop's cleanup, which runs under
+    # the exit trap, returns the status the run was ending with.
+    outbox --status || return 1
+    return 0
   fi
+  out="$(printf '%s\n' "$SUDO_PASS" | bash "$PAUSE_CMD" --target "$TARGET" --status 2>&1)" || rc=$?
   printf '%s\n' "$out" | sed 's/^/  /'
   if (( rc != 0 )); then
     OUTBOX_SAID="exit ${rc}: $(grep -v -e '^[[:space:]]*$' -e '^====' -e "^${CRR_SENTINEL}" <<< "$out" | tail -n 1 || [[ $? == 1 ]])"
@@ -531,7 +547,15 @@ if (( FROM_STEP <= 1 )); then
     echo "  The outbox was already paused before this run; a stop before the apply leaves it paused."
   else
     PAUSED_BY_RUN=1
-    outbox --pause || cr_die "the outbox could not be paused (${OUTBOX_SAID}); nothing else was changed."
+    if ! outbox --pause; then
+      said="$OUTBOX_SAID"
+      # A pause that did not take leaves nothing of this run's to resume; only
+      # a read-back showing the outbox still draining says so.
+      if outbox --status >/dev/null && [[ "$OUTBOX_STATE" == "DRAINING" ]]; then
+        PAUSED_BY_RUN=0
+      fi
+      cr_die "the outbox could not be paused (${said}); nothing else was changed."
+    fi
     if [[ "$OUTBOX_STATE" != "PAUSED" ]]; then
       cr_error "the outbox did not read back PAUSED; nothing else was changed."
       exit 1
