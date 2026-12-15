@@ -186,6 +186,7 @@ host_ssh_address_said() {
 # Set by require_host_is to the address the confirmed host records; declared
 # here so a script reading it is safe under `set -u` on a path that never asked.
 HOST_PUBLIC_BASE_URL=""
+HOST_SMOKE_BASE_URL=""
 HOST_ADDRESS=""
 
 # Set by require_operator_stdin, read by every function that opens a pipe. One
@@ -302,7 +303,8 @@ host_env_fetch() {
 # require_host_is <alias> <target> [env-path]
 # Refuses unless the host the alias reaches records itself as <target>. On
 # success HOST_PUBLIC_BASE_URL holds the address the host records it serves
-# (its PUBLIC_BASE_URL), and HOST_SES_ADAPTER and HOST_PAYMENT_ADAPTER what its
+# (its PUBLIC_BASE_URL), HOST_SMOKE_BASE_URL the address its smoke checks read
+# (its SMOKE_BASE_URL), and HOST_SES_ADAPTER and HOST_PAYMENT_ADAPTER what its
 # mail and payment adapters are set to; each is empty when the host records
 # none.
 #
@@ -360,6 +362,14 @@ require_host_is() {
     HOST_PUBLIC_BASE_URL="$(grep -A1 '^---FOOTBAG-HOST-URL---$' <<< "$stream" | tail -1)"
     [[ "$HOST_PUBLIC_BASE_URL" == ---FOOTBAG-* ]] && HOST_PUBLIC_BASE_URL=""
   fi
+  # The address a deploy's smoke checks read, which differs from the base
+  # address only while the host is given www before www reaches the platform.
+  # Empty when the host records none.
+  HOST_SMOKE_BASE_URL=""
+  if grep -q '^---FOOTBAG-HOST-SMOKE-URL---$' <<< "$stream"; then
+    HOST_SMOKE_BASE_URL="$(grep -A1 '^---FOOTBAG-HOST-SMOKE-URL---$' <<< "$stream" | tail -1)"
+    [[ "$HOST_SMOKE_BASE_URL" == ---FOOTBAG-* ]] && HOST_SMOKE_BASE_URL=""
+  fi
   # Whether the host's mail and payments are armed, for a run that would bring
   # a database up there. Empty when the host records none.
   HOST_SES_ADAPTER=""
@@ -403,10 +413,11 @@ require_host_is() {
 # for the account the alias connects as, never from stdin, so it works beside a
 # caller that already holds another host's password there. Production's comes
 # from the shared acquisition, which asks at the terminal at most once per run.
-# The caller's SUDO_PASS and HOST_PUBLIC_BASE_URL are left exactly as they were.
+# The caller's SUDO_PASS, HOST_PUBLIC_BASE_URL and HOST_SMOKE_BASE_URL are left
+# exactly as they were.
 host_address_for() {
   local target="$1" alias="footbag-${1:-}" pass="" rc=0
-  local saved_pass="$SUDO_PASS" saved_url="$HOST_PUBLIC_BASE_URL"
+  local saved_pass="$SUDO_PASS" saved_url="$HOST_PUBLIC_BASE_URL" saved_smoke="$HOST_SMOKE_BASE_URL"
   HOST_ADDRESS=""
   if [[ -z "$target" ]]; then
     echo "ERROR: host_address_for needs a target. This is a defect in the calling script." >&2
@@ -432,6 +443,7 @@ host_address_for() {
   (( rc == 0 )) && HOST_ADDRESS="${HOST_PUBLIC_BASE_URL%/}"
   SUDO_PASS="$saved_pass"
   HOST_PUBLIC_BASE_URL="$saved_url"
+  HOST_SMOKE_BASE_URL="$saved_smoke"
   (( rc == 0 )) || return 1
   if [[ -z "$HOST_ADDRESS" ]]; then
     echo "ERROR: ${alias} records no PUBLIC_BASE_URL, so there is no ${target} address to use." >&2

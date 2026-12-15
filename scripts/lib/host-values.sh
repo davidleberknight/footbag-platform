@@ -61,6 +61,7 @@ HOST_VALUES=(
   "SES_FEEDBACK_QUEUE_URL|param|app/ses_feedback_queue_url|optional|^https://sqs\.[a-z0-9-]+\.amazonaws\.com/[0-9]{12}/[A-Za-z0-9_-]+$|the queue the worker polls for bounces and complaints; absent until the feed queues are enabled"
   "SES_FROM_IDENTITY|param|app/ses_sender_identity|required|^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$|the verified identity every message is sent as; a wrong one fails at the drain, not at boot"
   "PUBLIC_BASE_URL|param|app/public_base_url|required|^https://[A-Za-z0-9.-]+$|the origin every absolute link, redirect and mail link is built against; moves with the custom-domain and notice flags"
+  "SMOKE_BASE_URL|param|app/smoke_base_url|optional|^https://[A-Za-z0-9.-]+$|the address every deploy's smoke checks read: the base address, except preview while the host is given www before www reaches the platform; absent until the tree publishes it, and the smoke then reads the base address"
   "ARCHIVE_KEY_PAIR_ID|param|app/archive_key_pair_id|optional|^K[A-Z0-9]{8,20}$|the CloudFront public key every archive cookie names; published only while the archive's edge gate is on, so absent on staging"
   "ARCHIVE_COOKIE_DOMAIN|param|app/archive_cookie_domain|optional|^\.[a-z0-9.-]+$|the parent domain archive cookies are set on; published only once the archive answers on its custom domain, since a browser discards it from any other host"
 

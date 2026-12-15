@@ -1000,6 +1000,10 @@ PRODUCTION_PASS2_NEEDS+=" p2-5e:p2-5d p2-5f:p2-5d p2-5g:p2-5f p2-5h:p2-5g p2-5j:
 for id in p2-6a p2-6d p2-7a p2-7b p2-7b1 p2-7d p2-8a p2-8b p2-9a0 p2-9a p2-9b p2-9c p2-9d p2-9e p2-9f p2-9g; do
   PRODUCTION_PASS2_NEEDS+=" ${id}:p2-5k"
 done
+# The rehearsal's deploy and walk stand on the rehearsal having begun, and the
+# return's deploy and read on the return. The return itself stands on nothing
+# in the rehearsal, so a failed walk never keeps production from coming back.
+PRODUCTION_PASS2_NEEDS+=" p2-9c:p2-9b p2-9d:p2-9c p2-9f:p2-9e p2-9g:p2-9f"
 # Nothing is built from a freeze nobody has said is ready.
 PRODUCTION_PASS3_NEEDS="p3-0a:p3-0 p3-3b:p3-0 p3-3b:p3-1"
 # The live test acts on a host holding the live key (p3-4f) with payments
@@ -2409,11 +2413,18 @@ offer_owed() {
   fi
 }
 
-# offer_owed_steps [<stopped step>|--no-ask]: in pass 4, payments are paused
-# after the final load, which resets the pause while the stub checkout still
-# grants a tier without payment.
+# offer_owed_steps [<stopped step>|--no-ask]: in pass 2, a launch dress
+# rehearsal that began is returned to the window state, its values and then the
+# deploy that puts preview back on the host, because a host left on www builds
+# every link and mail against a name that still reaches the legacy site. In
+# pass 4, payments are paused after the final load, which resets the pause
+# while the stub checkout still grants a tier without payment.
 offer_owed_steps() {
   case "${TARGET}:${PASS}" in
+    production:2)
+      offer_owed p2-9b p2-9e "production is still in the launch dress rehearsal" "$@"
+      offer_owed p2-9e p2-9f "the host is still given the rehearsal's www base address" "$@"
+      ;;
     production:4) offer_owed p4-8a p4-8b "payments are not paused after the final load" "$@" ;;
   esac
 }

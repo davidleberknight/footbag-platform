@@ -18,6 +18,26 @@
 #
 # Needs scripts/lib/closing-report.sh sourced first, and REPO_ROOT set.
 
+# post_deploy_smoke_address <base-url> <smoke-url>
+#
+# Prints the address the smoke checks read: the host's recorded smoke address
+# when it records one, else its base address. They differ only while the host
+# is given www before www reaches the platform (the launch dress rehearsal, and
+# the launch's first step behind the migration notice), when smoking www would
+# read the legacy site or the notice rather than the release just made live;
+# the tree then gives preview, which serves the platform in both. Says on
+# stderr when the two differ, so the operator sees which site was read.
+post_deploy_smoke_address() {
+  local base="$1" smoke="$2"
+  # A host with no base address prints none, so the deploy still refuses it.
+  if [[ -n "$base" && -n "$smoke" && "$smoke" != "$base" ]]; then
+    echo "== The host is given ${base}, which does not reach the platform yet; the smoke reads ${smoke}, which does." >&2
+    printf '%s\n' "$smoke"
+  else
+    printf '%s\n' "$base"
+  fi
+}
+
 # run_post_deploy_smoke <base-url> <environment>
 #
 # Runs the route smoke, then the security probes, against the public address.

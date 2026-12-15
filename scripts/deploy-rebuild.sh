@@ -756,9 +756,10 @@ cr_fact release-live
 
 # Smoke runs against the address the host records it serves (its
 # PUBLIC_BASE_URL), asked of the host again now, after the deploy synced it from
-# Terraform. Mirrors deploy-code.sh.
+# Terraform, or its smoke address while it is given www before www reaches the
+# platform. Mirrors deploy-code.sh.
 require_host_is "$REMOTE" "$FOOTBAG_ENV" || exit 1
-smoke_url="$HOST_PUBLIC_BASE_URL"
+smoke_url="$(post_deploy_smoke_address "$HOST_PUBLIC_BASE_URL" "$HOST_SMOKE_BASE_URL")"
 
 if [[ "${SKIP_SMOKE:-no}" == "yes" ]]; then
   echo "== Skipping post-deploy smoke check (SKIP_SMOKE=yes)"

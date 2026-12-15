@@ -81,7 +81,20 @@ describe('host-identity-remote.sh answers which environment the host records', (
     expect(parsed(res.stdout)).toEqual({ env: 'staging', url: 'https://staging.example.invalid' });
     expect(adapters(res.stdout)).toEqual({ ses: 'live', payment: 'stub' });
     expect(res.stdout).not.toContain(SECRET);
-    expect(res.stdout.trim().split('\n')).toHaveLength(9);
+    expect(res.stdout.trim().split('\n')).toHaveLength(11);
+  });
+
+  it('answers the address the deploy smokes, apart from the base address', () => {
+    // Defect caught: the deploy smoking www while the host is given it early,
+    // reading the legacy site or the notice instead of the release.
+    const res = answer(envFile([
+      'FOOTBAG_ENV=production',
+      'PUBLIC_BASE_URL=https://www.example.invalid',
+      'SMOKE_BASE_URL=https://preview.example.invalid',
+    ]));
+    const lines = res.stdout.split('\n');
+    expect(lines[lines.indexOf('---FOOTBAG-HOST-SMOKE-URL---') + 1]).toBe('https://preview.example.invalid');
+    expect(parsed(res.stdout).url).toBe('https://www.example.invalid');
   });
 
   it('takes the last assignment, as the services reading the file do', () => {
@@ -162,5 +175,37 @@ describe('the shared check, answered by the real body', () => {
     });
     expect(res.status, res.stderr).toBe(0);
     expect(res.stdout).toContain('ses=[live] pay=[]');
+  });
+
+  it('hands the caller the smoke address the host records, empty for one that records none', () => {
+    // Defect caught: the smoke address recorded on the host but never read, so
+    // the deploy smokes www in the rehearsal and fails on the legacy site.
+    const read = (lines: string[]) => spawnSync('bash', ['-c',
+      `source "${LIB}"; HOST_SSH_OPTS=(-o BatchMode=yes); HOST_SSH_BIN="${stub()}"; SUDO_PASS=pw; ` +
+      `require_host_is footbag-production production "${envFile(lines)}" && echo "smoke=[$HOST_SMOKE_BASE_URL] base=[$HOST_PUBLIC_BASE_URL]"`], {
+      encoding: 'utf-8',
+      ...SPAWN_GUARD,
+    });
+    const both = read(['FOOTBAG_ENV=production', 'PUBLIC_BASE_URL=https://www.example.invalid', 'SMOKE_BASE_URL=https://preview.example.invalid']);
+    expect(both.status, both.stderr).toBe(0);
+    expect(both.stdout).toContain('smoke=[https://preview.example.invalid] base=[https://www.example.invalid]');
+    const none = read(['FOOTBAG_ENV=production', 'PUBLIC_BASE_URL=https://www.example.invalid']);
+    expect(none.stdout).toContain('smoke=[] base=[https://www.example.invalid]');
+
+    // Defect caught: an answer whose smoke line is missing read as the next
+    // marker, which the deploy would then try to smoke.
+    const short = path.join(root, 'ssh-short');
+    fs.writeFileSync(short, [
+      '#!/usr/bin/env bash',
+      'cat >/dev/null',
+      'printf "%s\\n" ---FOOTBAG-HOST-ENV--- production ---FOOTBAG-HOST-URL--- https://www.example.invalid ---FOOTBAG-HOST-SMOKE-URL--- ---FOOTBAG-HOST-SES-ADAPTER--- "" ---FOOTBAG-END---',
+    ].join('\n'), { mode: 0o755 });
+    const cut = spawnSync('bash', ['-c',
+      `source "${LIB}"; HOST_SSH_OPTS=(-o BatchMode=yes); HOST_SSH_BIN="${short}"; SUDO_PASS=pw; ` +
+      'require_host_is footbag-production production && echo "smoke=[$HOST_SMOKE_BASE_URL]"'], {
+      encoding: 'utf-8',
+      ...SPAWN_GUARD,
+    });
+    expect(cut.stdout, cut.stderr).toContain('smoke=[]');
   });
 });

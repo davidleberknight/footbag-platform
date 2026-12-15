@@ -220,6 +220,24 @@ locals {
     local.preview_url != null ? local.preview_url :
     local.distribution_url
   )
+  # The address a deploy smoke-checks. It is the base address, except in the
+  # two states where the host is given www before www's public records and
+  # pages reach the platform: the launch dress rehearsal, when www still
+  # resolves to the legacy site, and the launch's first step, when www answers
+  # with the migration notice. Preview serves the platform in both, so the
+  # smoke reads the release the deploy just made live rather than the legacy
+  # site or the notice.
+  www_given_early = var.rehearse_launch_base_address || (var.launch_www_base_address && var.enable_cutover_notice)
+  smoke_base_url  = local.www_given_early && local.preview_url != null ? local.preview_url : local.public_base_url
+}
+
+# The address every deploy's smoke checks read, which the deploy copies onto
+# the host beside the base address.
+resource "aws_ssm_parameter" "app_smoke_base_url" {
+  count = var.enable_cloudfront ? 1 : 0
+  name  = "${local.ssm_prefix}/app/smoke_base_url"
+  type  = "String"
+  value = local.smoke_base_url
 }
 
 resource "aws_ssm_parameter" "app_public_base_url" {

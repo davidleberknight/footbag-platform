@@ -10,11 +10,11 @@
 #     cat scripts/internal/host-identity-remote.sh;
 #   } | ssh REMOTE 'sudo -k -S -p "" bash'
 #
-# The answer is four lines of the host's env file and nothing else: FOOTBAG_ENV,
+# The answer is five lines of the host's env file and nothing else: FOOTBAG_ENV,
 # which environment the host says it is; PUBLIC_BASE_URL, the address it says
-# it serves; and SES_ADAPTER and PAYMENT_ADAPTER, whether its mail and payments
-# are armed, which a run that would bring a database up there must know. The
-# file holds the host's whole secret set, so this body reads the non-secret
+# it serves; SMOKE_BASE_URL, the address a deploy's smoke checks read; and
+# SES_ADAPTER and PAYMENT_ADAPTER, whether its mail and payments are armed,
+# which a run that would bring a database up there must know. The file holds the host's whole secret set, so this body reads the non-secret
 # values a caller needs rather than shipping the file down to be searched on
 # the workstation. A missing line is reported as an
 # empty value, not as an error here: what an absent value means is the
@@ -39,6 +39,8 @@ echo "---FOOTBAG-HOST-ENV---"
 printf '%s\n' "$(read_value FOOTBAG_ENV)"
 echo "---FOOTBAG-HOST-URL---"
 printf '%s\n' "$(read_value PUBLIC_BASE_URL)"
+echo "---FOOTBAG-HOST-SMOKE-URL---"
+printf '%s\n' "$(read_value SMOKE_BASE_URL)"
 echo "---FOOTBAG-HOST-SES-ADAPTER---"
 printf '%s\n' "$(read_value SES_ADAPTER)"
 echo "---FOOTBAG-HOST-PAYMENT-ADAPTER---"

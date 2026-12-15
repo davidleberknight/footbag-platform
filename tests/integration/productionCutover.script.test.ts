@@ -1219,6 +1219,10 @@ describe('production-cutover.sh launch: the cutover log gate', () => {
     for (const [name, opts, env] of [
       ['first run', { values: PRE_LAUNCH_VALUES, plan: PUBLISH_PLAN }, {}],
       ['first run left half done', { values: PUBLISHED_VALUES, plan: PUBLISH_PLAN }, { STUB_CURRENT_PLAN_RC: '2' }],
+      // Defect caught: a launch whose first apply also creates the deploy's
+      // smoke address refused, so www never reaches the host.
+      ['first run creating the smoke address', { values: PRE_LAUNCH_VALUES, plan: { ...PUBLISH_PLAN, creates: ['aws_ssm_parameter.app_smoke_base_url[0]'] } }, {}],
+      ['first run creating it, left half done', { values: PUBLISHED_VALUES, plan: { ...PUBLISH_PLAN, creates: ['aws_ssm_parameter.app_smoke_base_url[0]'] } }, { STUB_CURRENT_PLAN_RC: '2' }],
     ] as Array<[string, { values: string; plan: PlanShape }, Record<string, string>]>) {
       launchSetup({ ...opts, log: cutoverLog({}) });
       writeFileSync(calls, '', 'utf-8');
@@ -2698,6 +2702,50 @@ describe('production-cutover.sh rehearsal', () => {
       expect(r.report, name).toMatch(why);
       expect(values(), name).toBe(WINDOWED_VALUES);
     }
+  });
+
+  // Defect caught: the first rehearsal, or its return, after the tree gained
+  // the deploy's smoke address refused for creating it, so the rehearsal cannot
+  // start, or cannot be returned from; while any other new resource is still
+  // refused.
+  it('lets the rehearsal and its return create the smoke address, and nothing else new', () => {
+    const SMOKE = 'aws_ssm_parameter.app_smoke_base_url[0]';
+    // Each run starts from an empty call log: the stand-in reads a logged
+    // apply as the tree already planning clean.
+    pass2Setup({ values: WINDOWED_VALUES, plan: loweredPlan({ creates: [...ALARMS, SMOKE] }) });
+    writeFileSync(calls, '', 'utf-8');
+    const start = runPass2([...REHEARSAL, '--yes']);
+    expect(start.status, start.stderr).toBe(0);
+    expect(start.report).toMatch(/launch rehearsal in production: applied/);
+
+    pass2Setup({ values: REHEARSING_VALUES, plan: windowPlan({ creates: [SMOKE], updates: [NOTICE_FUNCTION, BASE_PARAM] }) });
+    writeFileSync(calls, '', 'utf-8');
+    const back = runPass2([...WINDOW, '--yes']);
+    expect(back.status, back.stderr).toBe(0);
+    expect(back.report).toMatch(/rehearsal return in production: applied/);
+
+    pass2Setup({ values: CUSTOM_VALUES, plan: windowPlan({ creates: [SMOKE] }) });
+    writeFileSync(calls, '', 'utf-8');
+    const raise = runPass2([...WINDOW, '--yes']);
+    expect(raise.status, raise.stderr).toBe(0);
+
+    // Each again as a resume, whose write landed and whose apply did not.
+    pass2Setup({ values: REHEARSING_VALUES, plan: loweredPlan({ creates: [...ALARMS, SMOKE], updates: [] }) });
+    writeFileSync(calls, '', 'utf-8');
+    const startResumed = runPass2([...REHEARSAL, '--yes'], { STUB_CURRENT_PLAN_RC: '2' });
+    expect(startResumed.status, startResumed.stderr).toBe(0);
+    expect(startResumed.report).toMatch(/launch rehearsal in production: applied/);
+    pass2Setup({ values: WINDOWED_VALUES, plan: windowPlan({ creates: [SMOKE], updates: [] }) });
+    writeFileSync(calls, '', 'utf-8');
+    const raiseResumed = runPass2([...WINDOW, '--yes'], { STUB_CURRENT_PLAN_RC: '2' });
+    expect(raiseResumed.status, raiseResumed.stderr).toBe(0);
+    expect(raiseResumed.report).toMatch(/window state in production: applied/);
+
+    pass2Setup({ values: WINDOWED_VALUES, plan: loweredPlan({ creates: [...ALARMS, SMOKE, 'aws_ssm_parameter.other[0]'] }) });
+    writeFileSync(calls, '', 'utf-8');
+    const extra = runPass2([...REHEARSAL, '--yes']);
+    expect(extra.status).not.toBe(0);
+    expect(extra.report).toMatch(/would create aws_ssm_parameter\.other\[0\]/);
   });
 
   // Defect caught: a rehearsal whose write landed could never be finished.

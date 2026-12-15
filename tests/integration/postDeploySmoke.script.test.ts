@@ -120,3 +120,62 @@ describe('post-deploy-smoke.sh', () => {
     expect(rows).toContain('PROVED\tharness.sh: smoke passed');
   });
 });
+
+describe('the address a deploy smokes', () => {
+  const WWW = 'https://www.example.invalid';
+  const PREVIEW = 'https://preview.example.invalid';
+
+  /** What post_deploy_smoke_address prints, and says on stderr, for a host's base and smoke addresses. */
+  function choose(base: string, smoke: string) {
+    const res = spawnSync('bash', ['-c', `source ${JSON.stringify(LIB)}; post_deploy_smoke_address "$1" "$2"`, 'x', base, smoke], {
+      encoding: 'utf-8',
+      ...SPAWN_GUARD,
+    });
+    expect(res.status, res.stderr).toBe(0);
+    return { url: res.stdout.trim(), said: res.stderr };
+  }
+
+  it('smokes the smoke address while the host is given www early, and says so', () => {
+    // Defect caught: the rehearsal's deploy, or the launch's first one, smoking
+    // www, which then reaches the legacy site or the notice and fails the deploy
+    // of a release that is fine.
+    const r = choose(WWW, PREVIEW);
+    expect(r.url).toBe(PREVIEW);
+    expect(r.said).toContain(WWW);
+    expect(r.said).toContain(PREVIEW);
+  });
+
+  it('smokes the base address when the host records no smoke address, or the same one', () => {
+    // Defect caught: a host deployed before the tree publishes the smoke address
+    // left with nothing to smoke, or a note printed on every ordinary deploy.
+    expect(choose(WWW, '')).toEqual({ url: WWW, said: '' });
+    expect(choose(WWW, WWW)).toEqual({ url: WWW, said: '' });
+  });
+
+  it('gives nothing to smoke for a host with no base address, whatever its smoke address', () => {
+    // Defect caught: a host missing its base address smoked through its smoke
+    // address and reported done, instead of refused.
+    expect(choose('', PREVIEW).url).toBe('');
+  });
+
+  it('is what both deploys smoke, read from the host they just confirmed', () => {
+    // Defect caught: one deploy path still smoking the base address. Each
+    // deploy's own lines, from its host check to its choice, run against a
+    // stand-in host check.
+    for (const rel of ['scripts/deploy-code.sh', 'scripts/deploy-rebuild.sh']) {
+      const lines = readFileSync(path.join(REPO_ROOT, rel), 'utf-8').split('\n');
+      // The host check asked again just before the choice, after the deploy.
+      const choice = lines.findIndex((l) => l.startsWith('smoke_url='));
+      const start = choice - 1;
+      expect(choice, rel).toBeGreaterThan(0);
+      expect(lines[start], rel).toBe('require_host_is "$REMOTE" "$FOOTBAG_ENV" || exit 1');
+      const res = spawnSync('bash', ['-c', [
+        `source ${JSON.stringify(LIB)}`,
+        `require_host_is() { HOST_PUBLIC_BASE_URL=${WWW}; HOST_SMOKE_BASE_URL=${PREVIEW}; }`,
+        ...lines.slice(start, choice + 1),
+        'printf "%s\\n" "$smoke_url"',
+      ].join('\n')], { encoding: 'utf-8', ...SPAWN_GUARD });
+      expect(res.stdout.trim(), `${rel}: ${res.stderr}`).toBe(PREVIEW);
+    }
+  });
+});

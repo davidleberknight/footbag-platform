@@ -303,6 +303,8 @@ describe('require_host_is: the host says which environment it is', () => {
       `printf "%s\\n" ${JSON.stringify(recorded)}`,
       'echo "---FOOTBAG-HOST-URL---"',
       `printf "%s\\n" ${JSON.stringify(url)}`,
+      'echo "---FOOTBAG-HOST-SMOKE-URL---"',
+      'printf "%s\\n" "https://other-host-smoke.example.invalid"',
       'echo "---FOOTBAG-END---"',
     ].join('\n'));
     chmodSync(answer, 0o755);
@@ -313,8 +315,9 @@ describe('require_host_is: the host says which environment it is', () => {
       `operator_password_acquire() { echo "typed $1" >> "${used}"; SUDO_PASS=production-typed-pw; }; ` +
       'require_ssh_alias() { :; }; ' +
       'SUDO_PASS=callers-own-pw; HOST_PUBLIC_BASE_URL=https://callers-own.example.invalid; ' +
+      'HOST_SMOKE_BASE_URL=https://callers-own-smoke.example.invalid; ' +
       `host_address_for ${target}; rc=$?; ` +
-      'printf "rc=%s address=%s pass=%s own=%s\\n" "$rc" "$HOST_ADDRESS" "$SUDO_PASS" "$HOST_PUBLIC_BASE_URL"'], {
+      'printf "rc=%s address=%s pass=%s own=%s ownsmoke=%s\\n" "$rc" "$HOST_ADDRESS" "$SUDO_PASS" "$HOST_PUBLIC_BASE_URL" "$HOST_SMOKE_BASE_URL"'], {
       encoding: 'utf-8',
       ...SPAWN_GUARD,
     });
@@ -326,7 +329,7 @@ describe('require_host_is: the host says which environment it is', () => {
   // lookup overwriting the password or address the caller holds for its own host.
   it('gives the address the confirmed host records, and leaves the caller its own', () => {
     const r = addressOf('staging', 'staging', 'https://staging-site.example.invalid/');
-    expect(r.out, r.stderr).toContain('rc=0 address=https://staging-site.example.invalid pass=callers-own-pw own=https://callers-own.example.invalid');
+    expect(r.out, r.stderr).toContain('rc=0 address=https://staging-site.example.invalid pass=callers-own-pw own=https://callers-own.example.invalid ownsmoke=https://callers-own-smoke.example.invalid');
     // The other host was asked with its own credential, not the caller's.
     expect(readFileSync(sent, 'utf-8').split('\n')[0]).toBe('other-host-pw');
     expect(readFileSync(used, 'utf-8')).toBe('file footbag-staging\n');

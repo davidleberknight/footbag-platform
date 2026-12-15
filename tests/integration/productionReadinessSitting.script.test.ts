@@ -3910,6 +3910,57 @@ describe('the cutover passes', () => {
     expect(pauses()).toEqual([]);
   });
 
+  const RETURN = 'scripts/production-cutover.sh --target production --stage window';
+  const DEPLOY = 'deploy_to_aws.sh --target production';
+  const returns = () => calls().filter((c) => c.call === RETURN).length;
+  const deploys = () => calls().filter((c) => c.call === DEPLOY).length;
+
+  // Defect caught: the rehearsal's deploy or its walk run with no rehearsal
+  // begun, so the deploy reads a window-state host as the rehearsal and the
+  // walk's row reads as proof of one.
+  it('deploys and walks the rehearsal only once it has begun', () => {
+    logged('2', ['p2-5k']);
+    sit(pass('2', '--from-step', 'p2-9c', '--to-step', 'p2-9d'));
+    expect([result('p2-9c'), result('p2-9d')]).toEqual(['skipped (needs p2-9b)', 'skipped (needs p2-9c)']);
+    expect(deploys()).toBe(0);
+  });
+
+  // Defect caught: a failed walk or deploy in the rehearsal blocking the
+  // return, which leaves production building links and mail against www.
+  it('returns from a rehearsal whose own steps did not pass', () => {
+    logged('2', ['p2-5k', 'p2-9b', 'p2-9c']);
+    const r = sit(pass('2', '--from-step', 'p2-9e', '--to-step', 'p2-9e'));
+    expect(r.status, r.out).toBe(0);
+    expect(result('p2-9e')).toBe('ok');
+    expect(returns()).toBe(1);
+  });
+
+  // Defect caught: a stop inside the rehearsal, or a run ended inside it,
+  // leaving production in the rehearsal state with nothing said or done.
+  it.each([
+    ['the rehearsal\'s deploy fails', [{ match: 'deploy_to_aws.sh *', codes: [1, 0] }], ['p2-9c', 'p2-9g'], 1],
+    ['the run ends with the rehearsal begun', [], ['p2-9b', 'p2-9b'], 0],
+  ] as [string, Rule[], [string, string], number][])('returns production to the window state when %s', (_why, rules, [from, to], status) => {
+    logged('2', from === 'p2-9c' ? ['p2-5k', 'p2-9b'] : ['p2-5k']);
+    writeRules(rules);
+    const r = sit(pass('2', '--from-step', from, '--to-step', to));
+    expect(r.status, r.out).toBe(status);
+    expect(returns()).toBe(1);
+    // The return's deploy, which puts preview back on the host, follows it.
+    expect(calls().findIndex((c) => c.call === RETURN)).toBeLessThan(calls().map((c) => c.call).lastIndexOf(DEPLOY));
+    expect([result('p2-9e'), result('p2-9f')]).toEqual(['ok', 'ok']);
+  });
+
+  // Defect caught: a return already made run again at a later stop.
+  it('does not return again once the rehearsal has been returned from', () => {
+    logged('2', ['p2-5k', 'p2-9b', 'p2-9e', 'p2-9f']);
+    writeRules([{ match: 'scripts/verify-host-env.sh *', codes: [1] }]);
+    const r = sit(pass('2', '--from-step', 'p2-9g', '--to-step', 'p2-9g'));
+    expect(r.out).toMatch(/VERDICT: STOPPED AT p2-9g/);
+    expect(returns()).toBe(0);
+    expect(deploys()).toBe(0);
+  });
+
   // Defect caught: an earlier pass's drill, whose backup predates the final
   // load, taken as proof of a backup after it.
   it('drills backups after the marker only as ones holding this pass\'s administrator claim', () => {

@@ -873,9 +873,10 @@ cr_fact release-live
 # new host its address, and a deploy across a notice-flag flip is what moves it.
 # The record is the host's own, needs no Terraform read and so no private
 # checkout, and cannot be pointed at another environment's site by a value
-# typed or exported here.
+# typed or exported here. While the host is given www before www reaches the
+# platform, the host's own smoke address (preview) is read instead.
 require_host_is "$REMOTE" "$FOOTBAG_ENV" || exit 1
-smoke_url="$HOST_PUBLIC_BASE_URL"
+smoke_url="$(post_deploy_smoke_address "$HOST_PUBLIC_BASE_URL" "$HOST_SMOKE_BASE_URL")"
 
 if [[ "$SKIP_SMOKE" == "yes" ]]; then
   echo "== Skipping post-deploy smoke check (SKIP_SMOKE=yes)"

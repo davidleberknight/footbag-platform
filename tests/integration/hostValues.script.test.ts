@@ -61,6 +61,7 @@ const PUBLISHED: Record<string, string> = {
   'app/ses_feedback_queue_url': 'https://sqs.us-east-1.amazonaws.com/000000000000/footbag-staging-ses-feedback-feed',
   'app/ses_sender_identity': 'noreply@example.invalid',
   'app/public_base_url': 'https://d1234abcdef8.cloudfront.net',
+  'app/smoke_base_url': 'https://d1234abcdef8.cloudfront.net',
   'app/archive_key_pair_id': 'KEXAMPLE123',
   'app/archive_cookie_domain': '.example.test',
   // Parameters the by-path read also returns that are not host values of this
@@ -153,6 +154,17 @@ describe('host_values_sync_params writes the Terraform-published values', () => 
     writeListing(PUBLISHED);
     expect(sync().status).toBe(0);
     expect(readFileSync(envFile, 'utf-8')).toContain(`ALARM_QUEUE_URL=${PUBLISHED['app/alarm_queue_url']}`);
+  });
+
+  // Defect caught: every deploy refused on a tree applied before it publishes
+  // the smoke address, when the deploy can smoke the base address instead.
+  it('deploys onto a tree that does not yet publish the smoke address', () => {
+    const { 'app/smoke_base_url': _omit, ...rest } = PUBLISHED;
+    writeListing(rest);
+    const r = sync();
+    expect(r.status, r.stderr).toBe(0);
+    expect(readFileSync(envFile, 'utf-8')).not.toContain('SMOKE_BASE_URL=');
+    expect(readFileSync(envFile, 'utf-8')).toContain(`PUBLIC_BASE_URL=${PUBLISHED['app/public_base_url']}`);
   });
 
   // Defect caught: a placeholder or malformed value reaches a container, where
@@ -342,11 +354,11 @@ describe('the catalogue agrees with every list it must match', () => {
         'variable "distribution_domain" { type = string }',
         `locals {\n${locals!.replaceAll('aws_cloudfront_distribution.main[0].domain_name', 'var.distribution_domain')}}`,
       ].join('\n'));
-      const ask = (set: Record<string, boolean>): string => {
+      const ask = (set: Record<string, boolean>, local = 'public_base_url'): string => {
         const args = ['-chdir=' + mod, 'console',
           ...flags.map((f) => `-var=${f}=${set[f] ?? false}`),
           '-var=domain_name=footbag.org', '-var=distribution_domain=d1234abcdef8.cloudfront.net'];
-        const r = spawnSync('terraform', args, { input: 'local.public_base_url\n', encoding: 'utf-8', ...SPAWN_GUARD });
+        const r = spawnSync('terraform', args, { input: `local.${local}\n`, encoding: 'utf-8', ...SPAWN_GUARD });
         expect(r.status, r.stderr).toBe(0);
         return r.stdout.trim().replace(/^"|"$/g, '');
       };
@@ -364,6 +376,18 @@ describe('the catalogue agrees with every list it must match', () => {
       expect(ask({ ...cf, enable_platform_custom_domain: true, enable_preview_record: true, enable_cutover_notice: true, enable_apex_alias_records: true, launch_www_base_address: true })).toBe('https://www.footbag.org');
       // Launch: the notice lifted with the records on the distribution: www.
       expect(ask({ ...cf, enable_platform_custom_domain: true, enable_apex_alias_records: true })).toBe('https://www.footbag.org');
+
+      // Defect caught: a deploy smoking www while the host is given it before
+      // www reaches the platform, so the smoke reads the legacy site or the
+      // notice and fails a release that is fine; or smoking preview once www
+      // is live, so a broken www goes unseen.
+      const smoke = (set: Record<string, boolean>) => ask(set, 'smoke_base_url');
+      const window = { ...cf, enable_platform_custom_domain: true, enable_preview_record: true, enable_cutover_notice: true };
+      expect(smoke(cf)).toBe('https://d1234abcdef8.cloudfront.net');
+      expect(smoke(window)).toBe('https://preview.footbag.org');
+      expect(smoke({ ...cf, enable_platform_custom_domain: true, enable_preview_record: true, rehearse_launch_base_address: true })).toBe('https://preview.footbag.org');
+      expect(smoke({ ...window, enable_apex_alias_records: true, launch_www_base_address: true })).toBe('https://preview.footbag.org');
+      expect(smoke({ ...cf, enable_platform_custom_domain: true, enable_apex_alias_records: true })).toBe('https://www.footbag.org');
     } finally {
       removeScratch(mod);
     }

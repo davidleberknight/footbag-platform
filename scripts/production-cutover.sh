@@ -1560,6 +1560,10 @@ WINDOW_ALARMS=(
 WINDOW_LOGIN_ALARM="aws_cloudwatch_metric_alarm.cutover_zero_logins[0]"
 EDGE_FUNCTION="aws_cloudfront_function.apex_redirect[0]"
 BASE_URL_PARAM="aws_ssm_parameter.app_public_base_url[0]"
+# The address the deploys' smoke checks read. Its value is preview through the
+# window, the rehearsal and its return, so those stages never change it; the
+# first of their applies after the tree gained it creates it, which they allow.
+SMOKE_URL_PARAM="aws_ssm_parameter.app_smoke_base_url[0]"
 
 # The custom domain and the SES domain both wait on certificate or identity
 # validation, so both wait 25 hours from the recorded convergence and on the
@@ -1610,7 +1614,7 @@ pending_is_base_address() {
     cr_error "terraform show -json of the pending plan failed, so whether it is the launch's first run is unknown"
     return 1
   fi
-  if ! problems="$(set_plan_problems true '[]' '[]' '[]' "$only_param" "$only_param" <<<"$json")"; then
+  if ! problems="$(set_plan_problems true "$(jlist "$SMOKE_URL_PARAM")" '[]' '[]' "$only_param" "$only_param" <<<"$json")"; then
     cr_error "the pending plan could not be read as Terraform's JSON plan"
     return 1
   fi
@@ -1635,8 +1639,8 @@ notice stays up. From the code-only deploy that follows, the host builds every l
 mail against www and preview refuses form posts, so run the deploy and then this command
 again, with nothing between." \
     "the code-only deploy (./deploy_to_aws.sh --target production), then this command again, which proves the host is on www and lifts the notice" \
-    set_plan_problems true '[]' '[]' '[]' "$only_param" "$only_param" -- \
-    set_plan_problems false '[]' '[]' '[]' "$only_param" "$only_param" -- \
+    set_plan_problems true "$(jlist "$SMOKE_URL_PARAM")" '[]' '[]' "$only_param" "$only_param" -- \
+    set_plan_problems false "$(jlist "$SMOKE_URL_PARAM")" '[]' '[]' "$only_param" "$only_param" -- \
     launch_www_base_address=true
 }
 
@@ -2663,8 +2667,8 @@ the edge function loses the notice and the window alarms come back." \
       "This ends the launch rehearsal: the notice goes back up and the host's base address goes
 back to preview at the deploy that follows; the window alarms are removed again." \
       "$NEXT" \
-      set_plan_problems true '[]' '[]' "$ALARMS" "$(jlist "$EDGE_FUNCTION" "$BASE_URL_PARAM")" null -- \
-      set_plan_problems false '[]' '[]' "$ALARMS" '[]' null -- \
+      set_plan_problems true "$(jlist "$SMOKE_URL_PARAM")" '[]' "$ALARMS" "$(jlist "$EDGE_FUNCTION" "$BASE_URL_PARAM")" null -- \
+      set_plan_problems false "$(jlist "$SMOKE_URL_PARAM")" '[]' "$ALARMS" '[]' null -- \
       rehearse_launch_base_address=false enable_cutover_notice=true
   fi
   run_settings_stage "window state" \
@@ -2673,8 +2677,8 @@ the apex show once the record switch points them at the platform; until then the
 the legacy site. Preview serves the platform, and the window alarms are removed until
 launch." \
     "$NEXT" \
-    set_plan_problems true '[]' '[]' "$ALARMS" "$(jlist "$EDGE_FUNCTION")" null -- \
-    set_plan_problems false '[]' '[]' "$ALARMS" '[]' null -- \
+    set_plan_problems true "$(jlist "$SMOKE_URL_PARAM")" '[]' "$ALARMS" "$(jlist "$EDGE_FUNCTION")" null -- \
+    set_plan_problems false "$(jlist "$SMOKE_URL_PARAM")" '[]' "$ALARMS" '[]' null -- \
     enable_cutover_notice=true
 fi
 
@@ -2700,6 +2704,7 @@ if [[ "$STAGE" == rehearsal ]]; then
   [[ "${FLAG[enable_cutover_login_alarm]}" == true ]] && MUST_ALARMS="${MUST_ALARMS} ${WINDOW_LOGIN_ALARM}"
   # shellcheck disable=SC2086 # the addresses hold no space
   MUST_ALARMS="$(jlist $MUST_ALARMS)"
+  MAY_CREATE="$(jlist "${WINDOW_ALARMS[@]}" "$WINDOW_LOGIN_ALARM" "$SMOKE_URL_PARAM")"
   RESUME=0
   if [[ "${FLAG[enable_cutover_notice]}" == true && "${FLAG[rehearse_launch_base_address]}" == false ]]; then
     :
@@ -2727,8 +2732,8 @@ site, so only testers reaching www through an edge address see the platform ther
 sent meanwhile links to www. Run it from the sitting, whose p2-9a0 and p2-9a read the
 Turnstile hostnames and the drained outbox just before it." \
     "the code-only deploy (./deploy_to_aws.sh --target production), the walk on www through curl --resolve, and the return (this script's --stage window) follow as their own steps" \
-    set_plan_problems true "$ALARMS" "$MUST_ALARMS" '[]' "$(jlist "$EDGE_FUNCTION" "$BASE_URL_PARAM")" null -- \
-    set_plan_problems false "$ALARMS" "$MUST_ALARMS" '[]' '[]' null -- \
+    set_plan_problems true "$MAY_CREATE" "$MUST_ALARMS" '[]' "$(jlist "$EDGE_FUNCTION" "$BASE_URL_PARAM")" null -- \
+    set_plan_problems false "$MAY_CREATE" "$MUST_ALARMS" '[]' '[]' null -- \
     enable_cutover_notice=false rehearse_launch_base_address=true
 fi
 
