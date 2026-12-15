@@ -96,8 +96,15 @@ json="$(docker compose --env-file /srv/footbag/env \
   -f /srv/footbag/docker/docker-compose.prod.yml \
   exec -T web node <<'JS'
 const db = require('better-sqlite3')('/app/db/footbag.db', { readonly: true });
+// The catalog personas only. The finance persona also seeds a world of fake
+// paying members under the same id prefix, there so the finance pages show
+// figures: nobody signs in as them, so they hold the placeholder hash, and the
+// persona seed writes no audit row about them. Counting them reports every one
+// as a stale-hash persona and a missing audit row on a correctly seeded host.
+const CATALOG =
+  "id LIKE 'member_persona_%' AND substr(id, 1, 24) <> 'member_persona_fin_demo_'";
 const members = db.prepare(
-  "SELECT id, slug, password_hash, is_system, personal_data_purged_at FROM members WHERE id LIKE 'member_persona_%'"
+  "SELECT id, slug, password_hash, is_system, personal_data_purged_at FROM members WHERE " + CATALOG
 ).all();
 const ae = db.prepare(
   "SELECT COUNT(*) c FROM audit_entries WHERE action_type='testkit.persona_seed'"
@@ -106,7 +113,7 @@ const ae = db.prepare(
 // up (all three signup steps completed): the audit log holds no row about a
 // prospective member.
 const onboarded = db.prepare(
-  "SELECT COUNT(*) c FROM members m WHERE m.id LIKE 'member_persona_%' AND (" +
+  "SELECT COUNT(*) c FROM members m WHERE " + CATALOG + " AND (" +
   "SELECT COUNT(*) FROM member_onboarding_tasks t WHERE t.member_id = m.id AND t.state = 'completed'" +
   " AND t.task_type IN ('personal_details','legacy_claim','club_affiliations')) = 3"
 ).get().c;
