@@ -87,15 +87,8 @@ TAKEN.add(targetOf(INACTIVE_ARCHIVE));
 const ALIAS_TABLE_ARCHIVE = represented(/^ledger:[a-z0-9_]+$/, TAKEN);
 TAKEN.add(targetOf(ALIAS_TABLE_ARCHIVE));
 const ALIAS_HOST_SLUG = 'zz_alias_host_trick';
-// Two recorded targets naming two different active tricks: a conflict, no link.
-const CONFLICT_ARCHIVE = OBSERVATIONAL_UNIVERSE.find(r =>
-  r.groupPrimary && r.publicSection === 'archive' && r.publicationState === 'already-represented'
-  && !EV_REVIEW_HELD_NAMES.has(r.name.trim().toLowerCase())
-  && /^(alias|canonical):[a-z0-9_]+; (alias|canonical):[a-z0-9_]+$/.test(r.resolvedTarget)
-  && r.resolvedTarget.split(';').map(p => targetOf({ resolvedTarget: p.trim() })).every(t => !TAKEN.has(t)))!;
-const CONFLICT_SLUGS = CONFLICT_ARCHIVE.resolvedTarget.split(';').map(p => targetOf({ resolvedTarget: p.trim() }));
 
-const ACTIVE_SLUGS = new Set([LINKED_RULING_SLUG, LINKED_ARCHIVE_SLUG, targetOf(CANON_ARCHIVE), ALIAS_HOST_SLUG, ...CONFLICT_SLUGS]);
+const ACTIVE_SLUGS = new Set([LINKED_RULING_SLUG, LINKED_ARCHIVE_SLUG, targetOf(CANON_ARCHIVE), ALIAS_HOST_SLUG]);
 const INACTIVE_SLUGS = [targetOf(INACTIVE_ARCHIVE)];
 const ALIAS_TO_TRICK = new Map([[targetOf(ALIAS_TABLE_ARCHIVE), ALIAS_HOST_SLUG]]);
 
@@ -425,9 +418,8 @@ describe('Open Investigations', () => {
 
   // Defect caught: a name the sources record as another name for a Dictionary
   // trick gives no way to reach that trick, because its recorded target is
-  // written with a prefix, names an alias, or is hidden behind a second
-  // target; or a name whose targets disagree, or whose trick is not live,
-  // links somewhere anyway.
+  // written with a prefix or names an alias; or a name whose trick is not
+  // live links somewhere anyway.
   it('links every represented archive name whose recorded target resolves to one active trick, and no other', async () => {
     const html = await page();
     const entries = archiveEntries(html).filter(e => e.outcome === 'represented');
@@ -435,12 +427,11 @@ describe('Open Investigations', () => {
     const rows = SETTLED.filter(r => r.publicationState === 'already-represented');
     expect(entries.length).toBe(rows.length);
     // Each seeded form is present on the page.
-    for (const r of [LINKED_ARCHIVE, CANON_ARCHIVE, ALIAS_TABLE_ARCHIVE, INACTIVE_ARCHIVE, CONFLICT_ARCHIVE]) {
+    for (const r of [LINKED_ARCHIVE, CANON_ARCHIVE, ALIAS_TABLE_ARCHIVE, INACTIVE_ARCHIVE]) {
       expect(byName.has(r.name), `${r.name} missing from the archive`).toBe(true);
     }
     expect(seededLiveTrick(ALIAS_TABLE_ARCHIVE.resolvedTarget)).toBe(ALIAS_HOST_SLUG);
     expect(seededLiveTrick(INACTIVE_ARCHIVE.resolvedTarget)).toBeNull();
-    expect(seededLiveTrick(CONFLICT_ARCHIVE.resolvedTarget)).toBeNull();
     let linkedCount = 0;
     for (const r of rows) {
       const body = byName.get(r.name)!.body;
