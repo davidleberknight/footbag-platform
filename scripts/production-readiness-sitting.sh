@@ -10,6 +10,9 @@
 # opening) and pass 6 (the opening and the 48-hour close): three passes, so no
 # one command carries on into the notice or the opening. Pass 5 also fills in
 # the cutover log's mail and alarm results, which the opening refuses without.
+# A pass 5 stop between the mail apply and a yes to the mail results offers the
+# hold: outbound mail paused and the mail apply reverted, the results marked
+# pending again; the next run's mail apply then resumes outbound mail.
 #
 # WHY THIS EXISTS.
 #
@@ -842,10 +845,10 @@ PRODUCTION_PASS4_STEPS=(
   'p5-2a|once|tty|log|scripts/admin-bootstrap-token.sh --target production --profile footbag-operator provision'
   'p5-2b|read|tty|stdout=^ABSENT:|scripts/admin-bootstrap-token.sh --target production --profile footbag-operator status --wait-minutes 30'
   'p5-2c|read+act|cred|-|scripts/host-diagnostics.sh --target production onboarding --admins||First administrator identity match. The first administrator, having claimed at /admin/bootstrap-claim on preview, finishes the onboarding wizard'"'"'s claim task (go-live plan step 13a). This step then reads that every administrator is through the wizard and linked to their historical record.'
-  # A second person who can act if the first administrator's account fails. One
-  # who signs in with a footbag.org address waits until its mail has moved, so
-  # the window asks again (p5-3b), before anything there depends on it.
-  'p5-3a|ask|-|log|A second administrator. Has a co-administrator been granted and signed in once? If every one signs in with a footbag.org address, answer yes: the window asks again once that mail has moved.'
+  # A second person who can act if the first administrator's account fails,
+  # granted right after the first claim and signed in here, before the window,
+  # so the window asks nothing of administrators.
+  'p5-3a|ask|-|log|A second administrator. Has Julie been granted administrator on preview and signed in once?'
   # Each drill's copy must hold the claim, so it is a backup taken after the
   # final load.
   'p5-4a|read|cred|after=p5-2c+10 && stdout=^  Members: +[1-9][0-9]*$ && ^  Newest audit: +[0-9]{4}-|scripts/restore-db.sh --target production --drill --audit-action admin.bootstrap_grant --audit-since {SINCE<p5-2a}'
@@ -858,8 +861,10 @@ PRODUCTION_PASS4_STEPS=(
 # Pass 5, production only: the go, then the notice window, from the record
 # switch, which puts the migration notice on footbag.org, to the last thing the
 # opening waits on. Every minute of it is the notice in front of visitors, so it
-# holds only what needs the moved records or the moved mail, and the host moves
-# onto www while the mail tests run.
+# holds only what needs the moved records or the moved mail. The host moves onto
+# www only once the outside mail results are in, so a failed mail test holds
+# under the notice with mail and preview still working, and the mail revert
+# still restores the legacy host's mail (the hold this pass offers on a stop).
 PRODUCTION_PASS5_STEPS=(
   # What would stop the window part way is read before it opens. Nothing waits
   # in Terraform for the switch's apply to carry along.
@@ -886,17 +891,25 @@ PRODUCTION_PASS5_STEPS=(
   # the keyless one, then one on us-west-2's.
   'p4-6b|once+mail|tty|log|scripts/send-test-alarm.sh --target production --alarm footbag-production-alerting-disabled'
   'p4-6c|once+mail|tty|log|scripts/send-test-alarm.sh --target production --region us-west-2 --alarm footbag-production-snapshots-hourly-replication-stopped'
-  # Asked while preview's sign-in still works and before mail is paused, since
-  # a co-administrator's first sign-in may wait on an email.
-  'p5-3b|ask|-|log|A second administrator. Has at least one co-administrator signed in once on preview?'
-  # The host moves onto www while the outside mail tests run; the notice stays
-  # up. Mail queued under the preview address drains before the pause: a paused
-  # outbox fills rather than empties.
+  'p4-3|ask|-|log|Mail and alarm results. Did the outside tests pass, did admin@ pass its receive-and-reply test, did the certificate-address messages bounce, and have all three watchers had the test alarm? Yes records all four as passed.'
+  # Only now does the host move onto www; the notice stays up. Mail queued under
+  # the preview address drains before the pause: a paused outbox fills rather
+  # than empties.
   'p6-1|read|cred|stdout=^\[\]$|scripts/host-diagnostics.sh --target production outbox-pending'
   'p6-1a|once|cred|log|scripts/outbound-mail-pause.sh --target production --pause --reason launch-base-address-change'
   'p6-2b|once|tty|log|scripts/production-cutover.sh --target production --stage launch'
   'p6-2c|once|tty|log|deploy_to_aws.sh --target production'
-  'p4-3|ask|-|log|Mail and alarm results. Did the outside tests pass, did admin@ pass its receive-and-reply test, did the certificate-address messages bounce, and have all three watchers had the test alarm? Yes records all four as passed.'
+)
+
+# The hold, offered when pass 5 stops between the mail apply and the results:
+# outbound mail paused, so nothing the platform sends to a footbag.org address
+# bounces off the legacy host onto SES's suppression list, then the mail apply
+# reverted, which restores the legacy host's mail while the mirror is still on.
+# The resume, once the mail apply has run again in a later run.
+PRODUCTION_PASS5_HOLD_STEPS=(
+  'p5-h1|once|cred|log|scripts/outbound-mail-pause.sh --target production --pause --reason mail-hold'
+  'p5-h2|once|tty|log|scripts/mail-domain-cutover.sh --target production --stage revert --resolver 8.8.8.8'
+  'p5-h3|once|cred|log|scripts/outbound-mail-pause.sh --target production --resume --reason mail-reapplied'
 )
 
 # Pass 6, production only: the opening and its 48-hour close. The launch
@@ -1021,16 +1034,17 @@ PRODUCTION_PASS4_NEEDS="p4-8a:p4-7z p4-10a:p4-8b p4-10a:p4-8c p4-10a:p4-8d p4-10
 # not among them: a switch that stopped part way leaves its own change waiting,
 # which a rerun must be free to finish.
 PRODUCTION_PASS5_NEEDS="p4-1:p4-0a p4-1:p6-0a p4-1:p6-0c p4-1:p6-0d"
-for id in p4-1 p4-1a p4-2 p4-2a p2-3d1 p4-4 p4-6 p4-6a p4-6b p4-6c p5-3b p6-1 p6-1a p6-2b p6-2c p4-3; do
+for id in p4-1 p4-1a p4-2 p4-2a p2-3d1 p4-4 p4-6 p4-6a p4-6b p4-6c p4-3 p6-1 p6-1a p6-2b p6-2c; do
   PRODUCTION_PASS5_NEEDS+=" ${id}:p6-0"
 done
 # Mail moves only to a Google that takes it. What tests the moved mail stands on
 # the move, and the results are asked for only once the alarms were raised.
-PRODUCTION_PASS5_NEEDS+=" p4-2a:p4-2 p4-4:p4-2a p5-3b:p4-2a p4-3:p4-2a p4-3:p4-6b p4-3:p4-6c"
-# The sender check and a second administrator's sign-in both need mail unpaused
-# and preview still serving its forms, so they come before the www move ends
-# that; the move then runs in order.
-PRODUCTION_PASS5_NEEDS+=" p6-1a:p4-4 p6-1a:p5-3b p6-1a:p6-1 p6-2b:p6-1a p6-2c:p6-2b"
+PRODUCTION_PASS5_NEEDS+=" p4-2a:p4-2 p4-4:p4-2a p4-3:p4-2a p4-3:p4-6b p4-3:p4-6c"
+# The www move starts only on a yes to the results, wherever the run starts,
+# so a failed mail test never meets a host already moved off preview. The
+# sender check needs mail unpaused, so it comes before the pause; the move then
+# runs in order.
+PRODUCTION_PASS5_NEEDS+=" p6-1:p4-3 p6-1a:p4-4 p6-1a:p6-1 p6-2b:p6-1a p6-2c:p6-2b"
 # Everything after the opening stands on it, wherever the run starts; the close
 # stands on its 48-hour read.
 PRODUCTION_PASS6_NEEDS="p6-4a:p4-3a p6-7b:p6-7a p6-7c:p6-7a p6-7d:p6-7c"
@@ -1056,6 +1070,10 @@ case "${TARGET}:${PASS}" in
   production:5) STEPS=("${PRODUCTION_PASS5_STEPS[@]}"); NEEDS_PAIRS="$PRODUCTION_PASS5_NEEDS"; GROUPS_LIST=() ;;
   production:6) STEPS=("${PRODUCTION_PASS6_STEPS[@]}"); NEEDS_PAIRS="$PRODUCTION_PASS6_NEEDS"; GROUPS_LIST=() ;;
 esac
+# Steps run only when a stop or a later run offers them, never in the list's
+# own order: pass 5's hold and its resume.
+OFFER_STEPS=()
+[[ "${TARGET}:${PASS}" == production:5 ]] && OFFER_STEPS=("${PRODUCTION_PASS5_HOLD_STEPS[@]}")
 declare -A NEEDS=()
 # Every pair names two steps of this pass. A pair with a step this pass lacks,
 # or two pairs run together, gates nothing, and the step it was written to hold
@@ -1274,6 +1292,13 @@ if [[ "$MODE" == dry ]]; then
     esac
     (( S_HEAVY )) && printf '  %-5s %-9s %s\n' "" "after" "$(health_after)" "" "unmute" "$(unmute_cmd "$UNMUTE_WAIT_MINUTES")"
   done
+  if (( ${#OFFER_STEPS[@]} )); then
+    echo "Offered only by a stop or a later run, never in order: the mail hold and its resume:"
+    for k in "${OFFER_STEPS[@]}"; do
+      parse_step "$k"
+      printf '  %-5s %-9s %s%s\n' "$S_ID" "$S_KIND" "$([[ "$S_STDIN" == cred ]] && echo '[password on stdin] ')" "$S_CMD"
+    done
+  fi
   cr_unproved "every step (a dry run runs nothing)"
   cr_finish
 fi
@@ -1652,43 +1677,62 @@ LAUNCH_RESULT_ROWS=(
 # and its notes always are. A row the log lacks is an error, not a stop: the
 # launch stage refuses on it.
 record_launch_results() {
-  local entry row value real rc
+  local entry row value
   [[ "$TARGET" == production ]] || return 0
   for entry in "${LAUNCH_RESULT_ROWS[@]}"; do
     [[ "${entry%%|*}" == "${PASS}:$1" ]] || continue
     row="${entry#*|}"; value="${row##*|}"; row="${row%|*}"
-    real="$(readlink -f -- "$LOG")"
-    LOG_TMP="$(mktemp "$(dirname -- "$real")/.$(basename -- "$real").XXXXXX")"
-    rc=0
-    WANT="$row" VALUE="$value" SAID="${value} (sitting step $1)" AT="$(now_utc)" awk '
-      index($0, "### 4b.") == 1 { inside = 1; print; next }
-      inside && /^#/ { inside = 0 }
-      inside && !found && /^[|]/ {
-        n = split($0, cell, "|")
-        r = cell[2]; gsub(/^[ \t]+|[ \t]+$/, "", r)
-        if (index(r, ENVIRON["WANT"]) == 1 && n >= 5) {
-          found = 1
-          v = cell[3]; gsub(/^[ \t]+|[ \t]+$/, "", v)
-          if (index(tolower(v), ENVIRON["VALUE"]) != 1) {
-            line = "|" cell[2] "| " ENVIRON["SAID"] " | " ENVIRON["AT"] " "
-            for (i = 5; i <= n; i++) line = line "|" cell[i]
-            print line; next
-          }
+    write_result_row "$row" "$value" "${value} (sitting step $1)" 0 \
+      && echo "LOG: ${row}: ${value}"
+  done
+}
+# reset_launch_results: after the hold reverts the mail apply, every result
+# this pass proved reads pending again, so the launch stage refuses until the
+# mail apply and the tests that stand on it have passed once more.
+reset_launch_results() {
+  local entry row
+  for entry in "${LAUNCH_RESULT_ROWS[@]}"; do
+    [[ "${entry%%|*}" == "${PASS}:"* ]] || continue
+    row="${entry#*|}"; row="${row%|*}"
+    write_result_row "$row" "" "pending (the mail apply was reverted by the hold)" 1 \
+      && echo "LOG: ${row}: pending"
+  done
+}
+# write_result_row <row> <value> <said> <force>: writes <said> and the time into
+# the cutover-day section's row starting <row>, unless it already reads <value>
+# and <force> is 0. Its notes are always kept. A missing row is an error.
+write_result_row() {
+  local row="$1" value="$2" said="$3" force="$4" real rc=0
+  real="$(readlink -f -- "$LOG")"
+  LOG_TMP="$(mktemp "$(dirname -- "$real")/.$(basename -- "$real").XXXXXX")"
+  WANT="$row" VALUE="$value" SAID="$said" FORCE="$force" AT="$(now_utc)" awk '
+    index($0, "### 4b.") == 1 { inside = 1; print; next }
+    inside && /^#/ { inside = 0 }
+    inside && !found && /^[|]/ {
+      n = split($0, cell, "|")
+      r = cell[2]; gsub(/^[ \t]+|[ \t]+$/, "", r)
+      if (index(r, ENVIRON["WANT"]) == 1 && n >= 5) {
+        found = 1
+        v = cell[3]; gsub(/^[ \t]+|[ \t]+$/, "", v)
+        if (ENVIRON["FORCE"] == "1" || index(tolower(v), ENVIRON["VALUE"]) != 1) {
+          line = "|" cell[2] "| " ENVIRON["SAID"] " | " ENVIRON["AT"] " "
+          for (i = 5; i <= n; i++) line = line "|" cell[i]
+          print line; next
         }
       }
-      { print }
-      END { exit !found }' "$LOG" > "$LOG_TMP" || rc=$?
-    if (( rc == 0 )); then
-      chmod --reference="$real" -- "$LOG_TMP"
-      mv -f -- "$LOG_TMP" "$real"
-      LOG_TMP=""
-      echo "LOG: ${row}: ${value}"
-    else
-      rm -f -- "$LOG_TMP"
-      LOG_TMP=""
-      cr_error "the cutover log's cutover-day table has no row \"${row}\" to fill in, and launch refuses without it"
-    fi
-  done
+    }
+    { print }
+    END { exit !found }' "$LOG" > "$LOG_TMP" || rc=$?
+  if (( rc == 0 )); then
+    chmod --reference="$real" -- "$LOG_TMP"
+    mv -f -- "$LOG_TMP" "$real"
+    LOG_TMP=""
+    return 0
+  fi
+  rm -f -- "$LOG_TMP"
+  LOG_TMP=""
+  cr_error "the cutover log's cutover-day table has no row \"${row}\" to fill in, and launch refuses without it"
+  return 1
 }
 
 # A new log a run was killed before renaming into place, removed on any exit.
@@ -2318,10 +2362,16 @@ stop_at() {
   local stopped="$S_ID"
   offer_gate_off
   offer_owed_steps "$stopped"
+  offer_hold "$stopped"
   parse_step "${STEPS[$i]}"
   echo "" >&2
-  echo "Stopped at ${S_ID}. Resume with:" >&2
-  resume_line "$(resume_from "$S_ID")" >&2
+  if (( HELD )); then
+    echo "Stopped at ${S_ID} and held. Once the fault is fixed, move mail forward again with:" >&2
+    resume_line p4-2 >&2
+  else
+    echo "Stopped at ${S_ID}. Resume with:" >&2
+    resume_line "$(resume_from "$S_ID")" >&2
+  fi
   SITTING_VERDICT="${word} AT ${S_ID}"
   CURRENT=""
   cr_finish_with 1 "${word} AT ${S_ID}"
@@ -2385,8 +2435,8 @@ offer_owed() {
   case "$(cut -f3 <<<"$opened")" in ''|skipped*|'interrupted (not started)') return 0 ;; esac
   closed="$(log_last "$closing")"
   if [[ "$(cut -f3 <<<"$closed")" == ok* && ! "$(cut -f2 <<<"$closed")" < "$(cut -f2 <<<"$opened")" ]]; then return 0; fi
-  for k in "${!STEPS[@]}"; do
-    parse_step "${STEPS[$k]}"
+  for k in "${STEPS[@]}" "${OFFER_STEPS[@]}"; do
+    parse_step "$k"
     [[ "$S_ID" == "$closing" ]] && { found=1; break; }
   done
   (( found )) || return 0
@@ -2427,6 +2477,54 @@ offer_owed_steps() {
       ;;
     production:4) offer_owed p4-8a p4-8b "payments are not paused after the final load" "$@" ;;
   esac
+}
+
+# offer_hold <stopped step>: pass 5 stopped after the mail apply began and
+# before the mail results were a yes, so mail may be broken while the notice is
+# up. The go-live plan's two answers are fixing forward on Google, or the hold:
+# outbound mail paused (p5-h1), then the mail apply reverted (p5-h2), which
+# restores the legacy host's mail while the mirror is still on. The operator
+# chooses; a yes runs both, each asking for its own APPLY, and marks every mail
+# result pending again. Not offered twice for one mail apply.
+HELD=0
+HOLD_STOPS=" p4-2a p2-3d1 p4-4 p4-6 p4-6a p4-6b p4-6c p4-3 "
+offer_hold() {
+  local at="$1" applied held k report started rc
+  [[ "${TARGET}:${PASS}" == production:5 && "$HOLD_STOPS" == *" ${at} "* ]] || return 0
+  applied="$(log_last p4-2a)"
+  case "$(cut -f3 <<<"$applied")" in ''|skipped*|'interrupted (not started)') return 0 ;; esac
+  held="$(log_last p5-h2)"
+  if [[ "$(cut -f3 <<<"$held")" == ok* && ! "$(cut -f2 <<<"$held")" < "$(cut -f2 <<<"$applied")" ]]; then
+    HELD=1
+    return 0
+  fi
+  echo "" >&2
+  echo "The mail apply has run and the mail results are not a yes. Either fix forward on" >&2
+  echo "Google and resume, or hold: pause outbound mail, then revert footbag.org's mail" >&2
+  echo "to the legacy host, with the notice still up." >&2
+  ask_yes "Hold: pause outbound mail and revert footbag.org's mail to the legacy host?" || return 0
+  for k in "${PRODUCTION_PASS5_HOLD_STEPS[@]:0:2}"; do
+    parse_step "$k"
+    if ! resolve_command "$S_CMD"; then
+      cr_error "the hold could not prepare ${S_ID}; run it by hand: bash ${S_CMD}"
+      return 0
+    fi
+    report="$(new_report)"
+    started="$(now_utc)"
+    rc=0
+    run_child "$S_STDIN" "$report" "" "${CMD_WORDS[@]}" || rc=$?
+    hand_on "$report"
+    rm -f -- "$report"
+    if (( rc != 0 )); then
+      log_row "$S_ID" "$started" "$S_CMD" failed "the hold, offered by the stop at ${at}: exit ${rc}"
+      cr_error "the hold stopped at ${S_ID}: ${S_CMD} exited ${rc}"
+      return 0
+    fi
+    log_row "$S_ID" "$started" "$S_CMD" ok "the hold, offered by the stop at ${at}"
+  done
+  reset_launch_results
+  HELD=1
+  cr_proved "held: outbound mail paused and footbag.org's mail reverted to the legacy host, the mail results pending again"
 }
 
 declare -A DIGESTS=()
@@ -2688,6 +2786,11 @@ for (( i = FIRST; i <= LAST; i++ )); do
   record_launch_results "$S_ID"
   cr_proved "${S_ID}: ${CURRENT_CMD}"
   CURRENT=""
+  # Mail is forward again after a hold, so the outbound pause the hold set
+  # comes off before anything later in the window needs mail.
+  if [[ "${TARGET}:${PASS}:${S_ID}" == production:5:p4-2a ]]; then
+    offer_owed p5-h1 p5-h3 "outbound mail is still paused by the mail hold"
+  fi
 
   # The step is done and recorded; a critical alarm still firing after it, once
   # its own expected alarms have had time to clear, stops the run before the

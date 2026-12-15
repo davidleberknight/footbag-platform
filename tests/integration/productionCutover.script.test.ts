@@ -3268,15 +3268,17 @@ describe('production-cutover.sh launch: the legacy webmaster\'s retained names',
   // Defect caught: a list the launch cannot keep faithfully (a misread
   // multi-line list, a name the mirror maps lack, a name riding the
   // apex, one of IFPA's own names, or an end date missing, unreal, beyond
-  // the agreed day or already gone) reaches the go-live apply.
+  // the agreed day or already gone) reaches the go-live apply; or a refusal
+  // whose remedy is a hand edit of the values file rather than the stage that
+  // writes it.
   it('refuses an unsound retained list before planning, with the file unchanged, and passes sound ones', () => {
     const apex = 'legacy_apex_cname_records = {\n  "fi" = "footbag.org"\n}\nlegacy_mirror_cname_records = {\n  "fi" = "footbag.org."\n}\n';
     const cases: Array<[string, string, RegExp]> = [
       ['multi-line list', `${WINDOW_VALUES}legacy_retained_names = [\n  "rimu",\n]\nlegacy_retained_until = "2027-01-31"\n`, /not one line of quoted lowercase names/],
-      ['no end date', `${WINDOW_VALUES}legacy_retained_names = ["rimu"]\n`, /legacy_retained_until is not set/],
+      ['no end date', `${WINDOW_VALUES}legacy_retained_names = ["rimu"]\n`, /legacy_retained_until is not set; run the retained-names stage again/],
       ['unreal date', `${WINDOW_VALUES}legacy_retained_names = ["rimu"]\nlegacy_retained_until = "2027-01-32"\n`, /not a day written YYYY-MM-DD/],
       ['past the agreed day', `${WINDOW_VALUES}legacy_retained_names = ["rimu"]\nlegacy_retained_until = "2027-02-01"\n`, /after 2027-01-31/],
-      ['already gone', `${WINDOW_VALUES}legacy_retained_names = ["rimu"]\nlegacy_retained_until = "2026-12-16"\n`, /already past .*clear the list instead/],
+      ['already gone', `${WINDOW_VALUES}legacy_retained_names = ["rimu"]\nlegacy_retained_until = "2026-12-16"\n`, /already past .*clear the list instead with bash scripts\/production-cutover\.sh --target production --stage retained-names --names ""/],
       ['in no mirror map', `${WINDOW_VALUES}legacy_retained_names = ["list"]\nlegacy_retained_until = "2027-01-31"\n`, /list, which no legacy mirror map carries/],
       ['IFPA\'s own name', `${WINDOW_VALUES}legacy_retained_names = ["g"]\nlegacy_retained_until = "2027-01-31"\n`, /names g, one of IFPA's own names/],
       ['rides the apex', `${WINDOW_VALUES}${apex}legacy_retained_names = ["fi"]\nlegacy_retained_until = "2027-01-31"\n`, /names fi, which rides the apex or www/],

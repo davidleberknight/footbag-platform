@@ -741,7 +741,7 @@ require_retained_sound() {
   local today n
   [[ -n "$RETAINED" ]] || return 0
   [[ -n "$RETAINED_UNTIL" ]] \
-    || cr_die "legacy_retained_names lists names to keep but legacy_retained_until is not set; set the day they leave the zone, no later than ${RETAINED_LAST_DAY}. Nothing was changed."
+    || cr_die "legacy_retained_names lists names to keep but legacy_retained_until is not set; run the retained-names stage again, which sets it to ${RETAINED_LAST_DAY}. Nothing was changed."
   [[ "$RETAINED_UNTIL" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] && date -d "$RETAINED_UNTIL" +%F >/dev/null 2>&1 \
     && [[ "$(date -d "$RETAINED_UNTIL" +%F)" == "$RETAINED_UNTIL" ]] \
     || cr_die "legacy_retained_until reads '${RETAINED_UNTIL}', not a day written YYYY-MM-DD. Nothing was changed."
@@ -749,7 +749,7 @@ require_retained_sound() {
     || cr_die "legacy_retained_until is ${RETAINED_UNTIL}, after ${RETAINED_LAST_DAY}, the end date IFPA agreed for the legacy webmaster's subdomains. Nothing was changed."
   today="${PRODUCTION_CUTOVER_TODAY:-$(date -u +%F)}"
   [[ ! "$RETAINED_UNTIL" < "$today" ]] \
-    || cr_die "legacy_retained_until is ${RETAINED_UNTIL}, already past (today is ${today}): the retention has ended, so nothing is kept. Before launch the retained-removal stage cannot run, since it acts on a launched zone; clear the list instead (legacy_retained_names = [] and legacy_retained_until = \"\" in the values file), then run the launch again, which removes those names with the rest of the mirror. Nothing was changed."
+    || cr_die "legacy_retained_until is ${RETAINED_UNTIL}, already past (today is ${today}): the retention has ended, so nothing is kept. Before launch the retained-removal stage cannot run, since it acts on a launched zone; clear the list instead with bash scripts/production-cutover.sh --target production --stage retained-names --names \"\", then run the launch again, which removes those names with the rest of the mirror. Nothing was changed."
   while IFS= read -r n; do
     case "$n" in
       g|ifpa|my|www|preview|archive|origin)

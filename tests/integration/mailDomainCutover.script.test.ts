@@ -647,6 +647,40 @@ describe('mail-domain-cutover.sh: mail-day', () => {
     ]);
   });
 
+  // Defect caught: after a revert the IFPA list domain is still on Google, so
+  // the re-apply plans no change to its two records; a stage that still expects
+  // them refuses the correct plan, and a failed mail test held under the notice
+  // cannot move mail forward again without a hand edit.
+  it('re-applies after a revert, expecting no change to the IFPA list domain', () => {
+    const reverted: Values = { ...MAILED, mail: false };
+    writeFileSync(tfvars, values(reverted));
+    const apexOnly = MAIL_DAY.filter(([a]) => !a.includes('["ifpa"]'));
+    const r = run({ plan: apexOnly, dns: servedAsValues(MAILED) }, args);
+    expect(r.status, r.out).toBe(0);
+    expect(r.tfvars).toBe(values(MAILED));
+    expect(terraformCalls(r.calls)).toEqual(['terraform plan', 'terraform show', 'terraform apply']);
+    expect(r.stamps).toHaveLength(1);
+  });
+
+  // Defect caught: a values file with the IFPA list domain only half on Google
+  // (its MX moved, its TXT not) read as wholly moved, so the plan that finishes
+  // the move is refused inside the window.
+  it('expects the IFPA list domain update while either of its records is not yet Google\'s', () => {
+    writeFileSync(tfvars, values({ ...MAILED, mail: false, ifpaTxt: [TOKEN, LEGACY_IFPA_SPF] }));
+    const r = run({ plan: MAIL_DAY, dns: servedAsValues(MAILED) }, args);
+    expect(r.status, r.out).toBe(0);
+    expect(terraformCalls(r.calls)).toContain('terraform apply');
+  });
+
+  // Defect caught: the re-apply's narrower expectation lets a plan through that
+  // changes the IFPA list domain's records, which are already Google's.
+  it('refuses a re-apply plan after a revert that still changes the IFPA list domain', () => {
+    writeFileSync(tfvars, values({ ...MAILED, mail: false }));
+    const r = run({ plan: MAIL_DAY, dns: servedAsValues(MAILED) }, args);
+    expect(r.status, r.out).not.toBe(0);
+    expect(terraformCalls(r.calls)).not.toContain('terraform apply');
+  });
+
   // Defect caught: with the legacy zone publishing its own reporting policy, the
   // record already exists, so the mail-day plan updates it in place; a stage
   // still expecting a create refuses the correct plan inside the cutover window,

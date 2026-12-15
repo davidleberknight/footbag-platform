@@ -4003,13 +4003,14 @@ describe('the cutover passes', () => {
   const WINDOW = (from: string, to: string, answers: number) => sit(pass('5', '--from-step', from, '--to-step', to), YES(answers));
 
   // Defect caught: mail moved before Google takes it; mail paused before the
-  // sender check or a second administrator's sign-in, both of which need it;
-  // the www move run before the pause; or the results asked for before the
-  // alarms they judge were raised.
+  // sender check, which needs it; the www move run before the pause, or before
+  // the mail results are a yes; or the results asked for before the alarms
+  // they judge were raised. The three questions answered are the go, Workspace
+  // mail on, and the results: the window asks nothing about administrators.
   it('runs the window in order, and fills in the results the opening waits on', () => {
     writeRules([LIVE, EMPTY_OUTBOX]);
     withResultsTable();
-    const r = sit(pass('5'), YES(4));
+    const r = sit(pass('5'), YES(3));
     expect(r.status, r.out).toBe(0);
     expect(stepCalls().map((c) => c.call.replace(/^scripts\//, '').trimEnd())).toEqual([
       'terraform-apply-all.sh --target production --check',
@@ -4056,6 +4057,124 @@ describe('the cutover passes', () => {
     expect(r.status).not.toBe(0);
     expect(rows().some((c) => c[3] === id && c[5] !== 'ok')).toBe(true);
     expect(results().map((c) => c[1])).toEqual(RESULTS.map(() => ''));
+  });
+
+  /** The results table with every result already passed, and pass 5's rows for `done`. */
+  const heldWindow = (done: string[], later: string[] = []) => {
+    withResultsTable();
+    const at = iso(Date.now() - 60_000);
+    const after = iso(Date.now() - 30_000);
+    const row = (k: string, t: string) => `| ${t} | ${t} | production | ${k} | x | ok |  |`;
+    writeFileSync(logReal, `${log().replaceAll('| | | keep me |', `| pass (earlier) | ${at} | keep me |`)}\n## 13. Production-readiness sitting, pass 5\n\n${HEADER}\n${[...done.map((k) => row(k, at)), ...later.map((k) => row(k, after))].join('\n')}\n`);
+  };
+  const holdCalls = () => stepCalls().map((c) => c.call.trimEnd()).filter((c) => HOLD_CALLS.includes(c));
+  const HOLD_CALLS = [
+    'scripts/outbound-mail-pause.sh --target production --pause --reason mail-hold',
+    'scripts/mail-domain-cutover.sh --target production --stage revert --resolver 8.8.8.8',
+  ];
+
+  // Defect caught: a failed mail test after the mail apply leaves no safe way
+  // back but a hand-run revert; the revert run before outbound mail is paused,
+  // so the platform's mail to footbag.org addresses bounces off the legacy
+  // host onto SES's suppression list; or the results still read passed after
+  // the revert, so the opening would go ahead on mail nobody proved.
+  it('offers the hold when the results are not a yes, and on a yes pauses mail, reverts it and marks every result pending', () => {
+    heldWindow(['p6-0', 'p4-2', 'p4-2a', 'p4-6b', 'p4-6c']);
+    const r = sit(pass('5', '--from-step', 'p4-3'), ['no', 'yes']);
+    expect(r.status).toBe(1);
+    expect(stepCalls().map((c) => c.call.trimEnd())).toEqual(HOLD_CALLS);
+    expect([result('p5-h1'), result('p5-h2')]).toEqual(['ok', 'ok']);
+    expect(results().map((c) => [/^pending/.test(c[1]!), c[3]])).toEqual(RESULTS.map(() => [true, 'keep me']));
+    expect(r.out).toMatch(/--pass 5 --from-step p4-2(\s|$)/);
+    expect(firstCall(/stage launch|deploy_to_aws/)).toBe(-1);
+  });
+
+  // Defect caught: the hold run without the operator's yes, when fixing
+  // forward on Google was the better answer.
+  it('fixes forward on a no to the hold: nothing paused or reverted, and the run resumes at the results', () => {
+    heldWindow(['p6-0', 'p4-2', 'p4-2a', 'p4-6b', 'p4-6c']);
+    const r = sit(pass('5', '--from-step', 'p4-3'), ['no', 'no']);
+    expect(r.status).toBe(1);
+    expect(stepCalls()).toEqual([]);
+    expect(results().map((c) => c[1])).toEqual(RESULTS.map(() => 'pass (earlier)'));
+    expect(r.out).toMatch(/--pass 5 --from-step p4-3(\s|$)/);
+  });
+
+  // Defect caught: a second hold offered for a mail apply already reverted,
+  // pausing and reverting twice.
+  it('does not offer the hold again for a mail apply it already reverted', () => {
+    heldWindow(['p6-0', 'p4-2', 'p4-2a', 'p4-6b', 'p4-6c', 'p5-h1', 'p5-h2']);
+    const r = sit(pass('5', '--from-step', 'p4-3'), ['no', 'yes']);
+    expect(r.status).toBe(1);
+    expect(stepCalls()).toEqual([]);
+    expect(r.out).toMatch(/--pass 5 --from-step p4-2(\s|$)/);
+  });
+
+  // Defect caught: the hold offered only at the results question, so a mail
+  // apply or alarm subscription that fails leaves mail broken under the notice
+  // with no way back but a hand-run revert.
+  it.each([
+    ['p4-2a', 'scripts/mail-domain-cutover.sh *--stage mail-day*', 1, ['p6-0', 'p4-2']],
+    ['p4-6a', 'scripts/confirm-alarm-subscription.sh *', 1, ['p6-0', 'p4-2', 'p4-2a']],
+  ] as [string, string, number, string[]][])('offers the hold when %s stops after the mail apply began', (id, match, code, done) => {
+    writeRules([{ match, codes: [code] }]);
+    heldWindow(done);
+    const r = sit(pass('5', '--from-step', id, '--to-step', id), ['yes']);
+    expect(r.status).not.toBe(0);
+    expect(holdCalls()).toEqual(HOLD_CALLS);
+    expect(result('p5-h2')).toBe('ok');
+  });
+
+  // Defect caught: mail reverted to the legacy host when it never moved, or
+  // after the host has moved onto www, where the revert no longer restores
+  // working mail and preview's forms are gone.
+  it.each([
+    ['before the mail apply', 'p4-6a', [{ match: 'scripts/confirm-alarm-subscription.sh *', codes: [1] }], ['p6-0']],
+    ['after the www move began', 'p6-1', [{ match: 'scripts/host-diagnostics.sh * outbox-pending', stdout: '[ { id: 1 } ]' }], ['p6-0', 'p4-2', 'p4-2a', 'p4-4', 'p4-3']],
+  ] as [string, string, Rule[], string[]][])('offers no hold on a stop %s', (_why, id, rules, done) => {
+    writeRules(rules);
+    heldWindow(done);
+    const r = sit(pass('5', '--from-step', id, '--to-step', id), YES(3));
+    expect(r.status).not.toBe(0);
+    expect(holdCalls()).toEqual([]);
+    expect(results().map((c) => c[1])).toEqual(RESULTS.map(() => 'pass (earlier)'));
+  });
+
+  // Defect caught: a hold from an earlier mail apply taken as covering the
+  // re-apply, so a second failure after the fix leaves mail broken with no
+  // hold offered.
+  it('offers the hold again when the mail apply ran again after an earlier hold', () => {
+    heldWindow(['p6-0', 'p4-2', 'p5-h1', 'p5-h2'], ['p4-2a', 'p5-h3', 'p4-6b', 'p4-6c']);
+    const r = sit(pass('5', '--from-step', 'p4-3'), ['no', 'yes']);
+    expect(r.status).toBe(1);
+    expect(holdCalls()).toEqual(HOLD_CALLS);
+  });
+
+  // Defect caught: a revert that failed reported as a hold, its results marked
+  // pending and the resume sent past a mail apply that may be half undone.
+  it('leaves the results and the resume point as they were when the revert fails', () => {
+    writeRules([{ match: 'scripts/mail-domain-cutover.sh *--stage revert*', codes: [1] }]);
+    heldWindow(['p6-0', 'p4-2', 'p4-2a', 'p4-6b', 'p4-6c']);
+    const r = sit(pass('5', '--from-step', 'p4-3'), ['no', 'yes']);
+    expect(r.status).toBe(1);
+    expect(result('p5-h2')).toBe('failed');
+    expect(results().map((c) => c[1])).toEqual(RESULTS.map(() => 'pass (earlier)'));
+    expect(r.out).toMatch(/--pass 5 --from-step p4-3(\s|$)/);
+  });
+
+  // Defect caught: mail moved forward again after a hold while outbound mail
+  // stays paused, so the drain before the www move waits on an outbox that
+  // never empties and the platform's own mail goes nowhere.
+  it('resumes outbound mail once the mail apply has run again after a hold', () => {
+    writeRules([LIVE]);
+    heldWindow(['p6-0', 'p4-2', 'p5-h1', 'p5-h2']);
+    const r = WINDOW('p4-2a', 'p4-2a', 0);
+    expect(r.status, r.out).toBe(0);
+    expect(stepCalls().map((c) => c.call.trimEnd())).toEqual([
+      'scripts/mail-domain-cutover.sh --target production --stage mail-day --resolver 8.8.8.8',
+      'scripts/outbound-mail-pause.sh --target production --resume --reason mail-reapplied',
+    ]);
+    expect(result('p5-h3')).toBe('ok');
   });
 
   // Defect caught: a run reading as clean though the table lacks a row the
@@ -4105,8 +4224,8 @@ describe('the cutover passes', () => {
   // it is still needed.
   it.each([
     ['p4-2a', ['p6-0'], 'p4-2'],
-    ['p6-1a', ['p6-0', 'p4-2a', 'p5-3b'], 'p4-4 p6-1'],
-    ['p6-1a', ['p6-0', 'p4-2a', 'p4-4'], 'p5-3b p6-1'],
+    ['p6-1', ['p6-0', 'p4-2a', 'p4-4'], 'p4-3'],
+    ['p6-1a', ['p6-0', 'p4-2a', 'p4-3'], 'p4-4 p6-1'],
     ['p6-2b', ['p6-0'], 'p6-1a'],
     ['p6-2c', ['p6-0'], 'p6-2b'],
     ['p4-3', ['p6-0', 'p4-2a'], 'p4-6b p4-6c'],
@@ -4157,7 +4276,7 @@ describe('the cutover passes', () => {
   // the old address.
   it('does not pause mail or launch while the outbox holds anything', () => {
     writeRules([{ match: 'scripts/host-diagnostics.sh * outbox-pending', stdout: '[ { id: 1 } ]' }]);
-    logged('5', ['p6-0', 'p4-2a', 'p4-4', 'p5-3b']);
+    logged('5', ['p6-0', 'p4-2a', 'p4-4', 'p4-3']);
     const r = sit(pass('5', '--from-step', 'p6-1'));
     expect(r.out).toMatch(/VERDICT: STOPPED AT p6-1 /);
     expect(firstCall(/outbound-mail-pause|stage launch$/)).toBe(-1);

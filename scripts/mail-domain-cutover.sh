@@ -803,7 +803,7 @@ stage_ifpa_verify() {
 }
 
 stage_mail_day() {
-  local alias_flag txt tokens token live_other current_other
+  local alias_flag txt tokens token live_other current_other ifpa_updates
   alias_flag="$(read_scalar "$TFVARS_PATH" enable_apex_alias_records)" \
     || cr_die "could not read enable_apex_alias_records from $TFVARS_PATH"
   # The mail apply is the next apply after the web switch, never the same one:
@@ -844,6 +844,16 @@ stage_mail_day() {
     exit 1
   fi
   current_other="$(top_strings apex_txt_records < "$TFVARS_PATH")"
+  # A revert leaves the IFPA list domain on Google, so a mail-day run after one
+  # finds those two records already Google's and plans no change to them; only
+  # a values file whose IFPA records still differ, read before this run writes
+  # it, expects their update.
+  ifpa_updates=""
+  if [[ "$(map_strings workspace_mx_records ifpa < "$TFVARS_PATH")" != "$GOOGLE_MX" \
+     || "$(as_set "$(map_strings workspace_txt_records ifpa < "$TFVARS_PATH")")" \
+        != "$(as_set "$(printf '%s\n%s\n' "$token" "$IFPA_GOOGLE_SPF")")" ]]; then
+    ifpa_updates=$'\naws_route53_record.workspace_mx["ifpa"] update\naws_route53_record.workspace_txt["ifpa"] update'
+  fi
 
   {
     if [[ "$(as_set "$live_other")" == "$(as_set "$current_other")" ]]; then
@@ -872,9 +882,7 @@ aws_route53_record.ses_mail_from_mx[0] create
 aws_route53_record.ses_mail_from_spf[0] create
 aws_route53_record.dmarc[0] $(dmarc_action create)
 aws_route53_record.spf[0] update
-aws_route53_record.mx[0] update
-aws_route53_record.workspace_mx[\"ifpa\"] update
-aws_route53_record.workspace_txt[\"ifpa\"] update" \
+aws_route53_record.mx[0] update${ifpa_updates}" \
     "" \
     "The plan publishes the mail-day records: the apex mail routing to Google, the sender policy naming SES and Google, the reporting policy, the bounce-domain records, and the IFPA list domain's routing and sender policy. Nothing else."
   if (( ! PLAN_EMPTY )); then
