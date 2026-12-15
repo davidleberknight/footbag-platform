@@ -22,22 +22,26 @@
 #
 #   1. Proves the host is in a state to start from: a database in place, no
 #      erasure replay pending, and a backup that takes the database now.
-#   2. Ordinary recovery. Restores the snapshot that backup wrote over the
-#      database in place, then proves: the stack is ready, the database it
-#      replaced is kept under quarantine/, and the next backup takes the
+#   2. Ordinary recovery. Stops the service, so no audit row lands between the
+#      backup and the restore, takes a backup and proves it, and restores it
+#      over the database in place, then proves: the stack is ready, the backup
+#      timer runs, the database it replaced is kept under quarantine/ (read
+#      back and matched by its newest job run), and the next backup takes the
 #      restored database.
 #   3. A host rebuilt from a disk snapshot. Stops the service and the backup
 #      timer, takes a final backup and proves it in the bucket, then puts a
-#      routine snapshot at least an hour older in place, undeclared, and proves
-#      the backup refuses it. Restores the newest snapshot over it, then proves:
-#      the stack is ready, the stale database itself is kept under quarantine/
-#      (read back and matched by its newest job run), and the next backup
-#      takes the restored database.
+#      routine snapshot at least an hour older in place, undeclared, proves
+#      the backup refuses it, and starts the timer again, as a rebuilt host
+#      boots with it. Restores the newest snapshot over it, then proves: the
+#      stack is ready, the backup timer runs, the stale database itself is
+#      kept under quarantine/ (matched by its newest job run), and the next
+#      backup takes the restored database.
 #   4. A freshly built host. Stops the service and the backup timer, takes a
 #      final backup and proves it, and sets the database aside so none is in
-#      place. Restores that backup with --onto-empty, then proves: the stack is
-#      ready, nothing was kept under quarantine/, and the next backup takes the
-#      restored database.
+#      place. Restores that backup with --onto-empty and starts the backup
+#      timer, as bootstrap's install step does, then proves: the stack is
+#      ready, the backup timer runs, nothing was kept under quarantine/, and
+#      the next backup takes the restored database.
 #
 # Every database set aside on the host is named the way a restore names its
 # own copy, so the seven-day pruning every restore runs removes it.
@@ -118,7 +122,7 @@ require_ssh_alias "$ALIAS" || cr_die "no usable ssh alias ${ALIAS}"
 require_host_ssh_opts || cr_die "no ssh options for ${ALIAS}"
 require_host_is "$ALIAS" "$TARGET" || cr_die "the host behind ${ALIAS} did not confirm it is ${TARGET}"
 
-FIX="put the newest backup back with: < <credential> bash scripts/restore-db.sh --target staging (adding --onto-empty when no database is in place)"
+FIX="put the newest backup back with: < <credential> bash scripts/restore-db.sh --target staging --rehearse-live (adding --onto-empty when no database is in place)"
 cr_cleanup say_fix_on_failure
 say_fix_on_failure() {
   (( ${#CR_ERRORS[@]} )) || [[ "$(cr_exit_status)" != 0 ]] || return 0
@@ -192,12 +196,19 @@ failed=0
 
 # ── 2. Ordinary recovery ─────────────────────────────────────────────────────
 echo ""
-echo "== 2. Ordinary recovery: restore ${START_KEY} over the database in place"
-known_kept || cr_die "could not list what ${ALIAS} keeps under quarantine/"
-if restore --snapshot "$START_KEY" && verify "ordinary recovery" some; then
-  cr_proved "ordinary recovery: restored, the replaced database kept under quarantine/ (${KEPT}), backups resumed"
+echo "== 2. Ordinary recovery: restore a backup over the database in place"
+if host stage-quiet; then
+  final_key="$(answer FINAL_KEY)"
+  replaced_run="$(answer REPLACED_JOB_RUN)"
+  known_kept || cr_die "could not list what ${ALIAS} keeps under quarantine/"
+  if restore --snapshot "$final_key" && verify "ordinary recovery" "jobrun:${replaced_run}"; then
+    cr_proved "ordinary recovery: ${final_key} restored, the replaced database kept under quarantine/ (${KEPT}), backups resumed"
+  else
+    cr_error "ordinary recovery was not proved"
+    failed=1
+  fi
 else
-  cr_error "ordinary recovery was not proved"
+  cr_error "the ordinary-recovery state could not be staged"
   failed=1
 fi
 
@@ -229,7 +240,7 @@ if (( ! failed )); then
   if host stage-empty; then
     final_key="$(answer FINAL_KEY)"
     known_kept || cr_die "could not list what ${ALIAS} keeps under quarantine/"
-    if restore --onto-empty --snapshot "$final_key" && verify "fresh-host recovery" none; then
+    if restore --onto-empty --snapshot "$final_key" && host timer-on && verify "fresh-host recovery" none; then
       cr_proved "fresh-host recovery: ${final_key} restored onto a host with no database, nothing to keep, backups resumed"
     else
       cr_error "fresh-host recovery was not proved"

@@ -916,14 +916,22 @@ else
     newest_final=""
     if [[ -z "$final_unproved" ]]; then
       # Keys sort by the time in their name, which the backup takes from its own
-      # start; the listing's own times are rewritten by replication.
+      # start; the listing's own times are rewritten by replication. That start
+      # can fall on the day after the service stop, so both days are listed.
       # The CLI exits 1 with nothing on stderr for a prefix holding no objects,
       # which is an empty listing; anything on stderr is a failed one.
       list_err="${work}/list.err"
-      if ! listing="$(aws s3 ls "s3://${SNAPSHOT_BUCKET}/routine/${final_from:0:4}/${final_from:4:2}/${final_from:6:2}/" 2>"$list_err")"; then
-        [[ -s "$list_err" ]] && final_unproved="the final backup could not be listed in s3://${SNAPSHOT_BUCKET}/routine/: $(tail -n 1 "$list_err")"
-        listing=""
-      fi
+      listing=""
+      for final_day in "${final_from:0:8}" "$(date -u -d "${final_from:0:8} +1 day" +%Y%m%d)"; do
+        if ! day_listing="$(aws s3 ls "s3://${SNAPSHOT_BUCKET}/routine/${final_day:0:4}/${final_day:4:2}/${final_day:6:2}/" 2>"$list_err")"; then
+          if [[ -s "$list_err" ]]; then
+            final_unproved="the final backup could not be listed in s3://${SNAPSHOT_BUCKET}/routine/: $(tail -n 1 "$list_err")"
+            break
+          fi
+          day_listing=""
+        fi
+        listing+="${day_listing}"$'\n'
+      done
       if [[ -z "$final_unproved" ]]; then
         newest_final="$(printf '%s\n' "$listing" | grep -oE 'footbag-[0-9]{8}T[0-9]{6}Z\.db\.gz' | sort | tail -n 1)" || newest_final=""
         newest_stamp="${newest_final#footbag-}"
@@ -933,7 +941,7 @@ else
       fi
     fi
     if [[ -z "$final_unproved" ]]; then
-      final_key="s3://${SNAPSHOT_BUCKET}/routine/${final_from:0:4}/${final_from:4:2}/${final_from:6:2}/${newest_final}"
+      final_key="s3://${SNAPSHOT_BUCKET}/routine/${newest_stamp:0:4}/${newest_stamp:4:2}/${newest_stamp:6:2}/${newest_final}"
       echo "    final backup proved off the host: ${final_key}"
       # routine/ keeps it two days, less than re-applying members' actions can
       # take, so it is copied to quarantine/, kept thirty, and read back before

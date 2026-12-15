@@ -123,9 +123,11 @@ beforeEach(() => {
   publish(olderKey, ['job_0001']);
   writeFileSync(join(workDir, 'lineage'), 'job_0002\n');
   writeFileSync(join(workDir, 'service'), 'active\n');
+  writeFileSync(join(workDir, 'timer'), 'active\n');
 
   const lineage = JSON.stringify(join(workDir, 'lineage'));
   const service = JSON.stringify(join(workDir, 'service'));
+  const timer = JSON.stringify(join(workDir, 'timer'));
   const journal = JSON.stringify(join(workDir, 'journal'));
   const result = JSON.stringify(join(workDir, 'backup-result'));
   const db = JSON.stringify(dbPath);
@@ -165,13 +167,16 @@ beforeEach(() => {
   ].join('\n'));
 
   // systemd, with the backup modelled on the real one's lineage judgement. The
-  // worker records a job run on every backup while the service runs.
+  // worker records a job run on every backup while the service runs. The
+  // backup timer keeps its own state, as is-active reports it: 3 when inactive.
   writeFileSync(join(binDir, 'systemctl'), [
     '#!/usr/bin/env bash',
     `echo "systemctl $*" >> ${JSON.stringify(callLog)}`,
     `if [[ "$1" == "stop" && "$2" == "footbag" ]]; then echo inactive > ${service}; exit 0; fi`,
     `if [[ "$1" == "start" && "$2" == "footbag" ]]; then echo active > ${service}; exit 0; fi`,
-    `if [[ "$1" == "is-active" ]]; then [[ "$*" == *footbag-backup.timer* ]] && { echo active; exit 0; }; cat ${service}; exit 0; fi`,
+    `if [[ "$1" == "stop" && "$2" == "footbag-backup.timer" ]]; then echo inactive > ${timer}; exit 0; fi`,
+    `if [[ "$1" == "start" && "$2" == "footbag-backup.timer" ]]; then echo active > ${timer}; exit 0; fi`,
+    `if [[ "$1" == "is-active" ]]; then f=${service}; [[ "$*" == *footbag-backup.timer* ]] && f=${timer}; cat "$f"; [[ "$(cat "$f")" == active ]] || exit 3; exit 0; fi`,
     `if [[ "$1" == "show" ]]; then cat ${result}; exit 0; fi`,
     'if [[ "$1" == "start" && "$2" == "footbag-backup.service" ]]; then',
     `  [[ -s ${db} ]] || { echo failed > ${result}; exit 1; }`,
@@ -184,8 +189,16 @@ beforeEach(() => {
     `  rm -f ${JSON.stringify(join(dbDir, '.declared-restore'))}`,
     // ordering-is-the-contract: the stored lineage is the newest job run, as the real backup records it.
     `  sqlite3 ${db} "SELECT id FROM system_job_runs ORDER BY started_at DESC, id DESC LIMIT 1;" > ${lineage}`,
-    '  ts="$(date -u +%Y%m%dT%H%M%SZ)"',
+    // BACKUP_NAMED_NEXT_DAY: a backup started before midnight UTC and named after it.
+    // Each backup is named a second after the last at least, as real ones,
+    // which take longer than a second, always are: two backups under one key
+    // would hide which one a restore was handed.
+    `  e="$(date -u +%s)"; last="$(cat ${JSON.stringify(join(workDir, 'last-backup-epoch'))} 2>/dev/null || echo 0)"; (( e > last )) || e=$((last + 1)); echo "$e" > ${JSON.stringify(join(workDir, 'last-backup-epoch'))}`,
+    '  if [[ -n "${BACKUP_NAMED_NEXT_DAY:-}" ]]; then ts="$(date -u -d "+1 day" +%Y%m%dT000001Z)"; else ts="$(date -u -d "@$e" +%Y%m%dT%H%M%SZ)"; fi',
     `  if [[ -z "\${BACKUP_WRITES_NOTHING:-}" ]]; then k=${bucketDir}/routine/\${ts:0:4}/\${ts:4:2}/\${ts:6:2}/footbag-\${ts}.db.gz; mkdir -p "$(dirname "$k")"; gzip -c ${db} > "$k"; fi`,
+    // A serving site goes on writing after the backup, so a backup taken while
+    // it runs never holds the newest row by the time a restore reads it.
+    `  if [[ "$(cat ${service})" == active ]]; then sqlite3 ${db} "INSERT INTO system_job_runs VALUES ('job_$(date +%s%N)', 'SYS_Test', strftime('%Y-%m-%dT%H:%M:%fZ','now'), NULL);"; fi`,
     `  echo success > ${result}; exit 0`,
     'fi',
     'exit 0',
@@ -264,12 +277,59 @@ describe('the host half', () => {
     const aside = asideCopies();
     expect(aside).toHaveLength(1);
     expect(newestJobRun(join(dbDir, aside[0]))).toBe(finalRun);
-    // The backup was shown to refuse it, and the service and timer stay down.
+    // The backup was shown to refuse it. The service stays down until the
+    // restore, and the timer runs again only after the refusal is proved, as
+    // a rebuilt host boots with it: the restore restarts only a timer it found
+    // running, so one left stopped here would leave staging with no backups.
     expect(readFileSync(join(workDir, 'journal'), 'utf8')).toContain('does not continue the stored history');
     const calls = readFileSync(callLog, 'utf8');
     expect(calls).toContain('systemctl stop footbag-backup.timer');
     expect(calls).toContain('systemctl stop footbag');
-    expect(calls).not.toMatch(/systemctl start footbag(-backup\.timer)?$/m);
+    expect(calls).not.toMatch(/systemctl start footbag$/m);
+    expect(readFileSync(join(workDir, 'service'), 'utf8').trim()).toBe('inactive');
+    expect(readFileSync(join(workDir, 'timer'), 'utf8').trim()).toBe('active');
+    // Not before: a timer running while the refusal is still unproved would
+    // keep uploading the older database if the backup turned out to take it.
+    expect(calls.indexOf('systemctl start footbag-backup.timer'))
+      .toBeGreaterThan(calls.lastIndexOf('systemctl start footbag-backup.service'));
+  });
+
+  // Defect caught: the ordinary recovery restored over a database the site
+  // still writes to, so an audit row landing before the restore makes it
+  // refuse and the drill fail at random; or the timer stopped with it, so the
+  // restore, which restarts only a timer it found running, leaves backups off.
+  it('holds the database still for an ordinary recovery: the service stops, the timer runs on', () => {
+    const r = runHalf('stage-quiet');
+    expect(r.status, r.stderr).toBe(0);
+    const calls = readFileSync(callLog, 'utf8');
+    expect(calls).toMatch(/^systemctl stop footbag$/m);
+    expect(calls).not.toContain('systemctl stop footbag-backup.timer');
+    expect(readFileSync(join(workDir, 'timer'), 'utf8').trim()).toBe('active');
+    // The backup taken with the service stopped is the database exactly as
+    // it stays: the worker wrote nothing after it.
+    const finalKey = said(r.stdout, 'FINAL_KEY');
+    expect(newestJobRunIn(finalKey)).toBe('job_0002');
+    expect(newestJobRun(dbPath)).toBe('job_0002');
+    expect(said(r.stdout, 'REPLACED_JOB_RUN')).toBe('job_0002');
+    expect(asideCopies()).toHaveLength(0);
+  });
+
+  // Defect caught: a database with no job run staged, so a later verify by
+  // job run "none" matches any kept copy that has none, the restored one
+  // included, and proves nothing about what was kept.
+  it.each([
+    ['stage-quiet', 'the database in place', () => makeDb(dbPath, [])],
+    ['stage-stale', 'the older snapshot', () => publish(olderKey, [])],
+  ])('%s refuses when %s holds no job run, and names the restore that puts staging right', (mode, _what, arrange) => {
+    arrange();
+    // An empty database continues no stored history, so the backup the stage
+    // takes first needs no lineage to judge it by.
+    rmSync(join(workDir, 'lineage'));
+    const r = runHalf(mode);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/holds no job run/);
+    expect(r.stderr).toMatch(/scripts\/restore-db\.sh --target staging --rehearse-live --snapshot routine\//);
+    expect(asideCopies()).toHaveLength(0);
   });
 
   // Defect caught: a staged database the backup takes reported as the
@@ -282,6 +342,20 @@ describe('the host half', () => {
     const r = runHalf('stage-stale');
     expect(r.status).toBe(1);
     expect(r.stderr).toContain(`${MARKED_ERROR}the backup took the database in place`);
+    // The older database is left in place with the service down, so the run
+    // names the restore that puts the newest one back.
+    expect(r.stderr).toMatch(/is in place, undeclared, .*scripts\/restore-db\.sh --target staging --rehearse-live --snapshot routine\//);
+  });
+
+  // Defect caught: a backup that started before midnight UTC and was named
+  // after it read as missing, failing a stage whose database is safely off
+  // the host.
+  it('finds a backup named on the day after it started', () => {
+    const r = runHalf('backup-now', { EXPECT: 'taken', BACKUP_NAMED_NEXT_DAY: '1' });
+    expect(r.status, r.stderr).toBe(0);
+    const key = said(r.stdout, 'BACKUP_KEY');
+    expect(key).toMatch(/T000001Z\.db\.gz$/);
+    expect(bucketKeys('routine')).toContain(key);
   });
 
   // Defect caught: with no older snapshot to stage, the database in place
@@ -327,20 +401,29 @@ describe('the host half', () => {
     // Defect caught: a copy kept by an earlier recovery counted as this one's,
     // so a recovery that kept nothing passes.
     it('judges only what the recovery kept, not what was there before it', () => {
-      expect(runHalf('verify', { KNOWN: before, EXPECT_KEPT: 'some' }).status).toBe(1);
+      expect(runHalf('verify', { KNOWN: before, EXPECT_KEPT: 'jobrun:job_old' }).status).toBe(1);
       publish(kept, ['job_0002']);
-      const r = runHalf('verify', { KNOWN: before, EXPECT_KEPT: 'some' });
+      const r = runHalf('verify', { KNOWN: before, EXPECT_KEPT: 'jobrun:job_0002' });
       expect(r.status, r.stderr).toBe(0);
       expect(said(r.stdout, 'KEPT')).toBe(kept);
     });
 
-    // Defect caught: a kept copy that is not the stale database (the restored
-    // one, or another) accepted as proof that the stale one was kept.
-    it('accepts a kept copy as the stale database only by its newest job run', () => {
+    // Defect caught: a kept copy that is not the database the recovery
+    // replaced (the restored one, or another) accepted as proof it was kept.
+    it('accepts a kept copy as the replaced database only by its newest job run', () => {
       publish(kept, ['job_0002']);
       expect(runHalf('verify', { KNOWN: before, EXPECT_KEPT: 'jobrun:job_0001' }).status).toBe(1);
       const r = runHalf('verify', { KNOWN: before, EXPECT_KEPT: 'jobrun:job_0002' });
       expect(r.status, r.stderr).toBe(0);
+    });
+
+    // Defect caught: a verify by job run "none" accepting any kept copy with
+    // no job run, the restored database included, as the replaced one.
+    it('refuses to judge a kept copy by a job run of none', () => {
+      publish(kept, []);
+      const r = runHalf('verify', { KNOWN: before, EXPECT_KEPT: 'jobrun:none' });
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain(`${MARKED_ERROR}verify takes EXPECT_KEPT=jobrun:<id> naming a job run`);
     });
 
     // Defect caught: a fresh-host restore that wrote to quarantine/ when it
@@ -351,16 +434,18 @@ describe('the host half', () => {
       expect(runHalf('verify', { KNOWN: before, EXPECT_KEPT: 'none' }).status).toBe(1);
     });
 
-    // Defect caught: a recovery that left the site down, or a replay pending,
-    // reported as proved because the bucket looked right.
+    // Defect caught: a recovery that left the site down, a replay pending, or
+    // backups stopped, reported as proved because the bucket looked right.
     it.each([
       ['the stack is not ready', () => ({ DOCKER_STUB_PS: 'nginx running \\nweb exited \\n' })],
       ['an erasure replay is pending', () => { writeFileSync(join(dbDir, '.erasure-replay-pending'), 'x\n'); return {}; }],
       ['the quarantine listing fails', () => ({ AWS_LIST_FAILS: '1' })],
+      ['the backup timer is stopped', () => { writeFileSync(join(workDir, 'timer'), 'inactive\n'); return {}; }],
     ])('fails when %s', (_label, arrange) => {
       publish(kept, ['job_0002']);
+      expect(runHalf('verify', { KNOWN: before, EXPECT_KEPT: 'jobrun:job_0002' }).status).toBe(0);
       const extra = arrange();
-      expect(runHalf('verify', { KNOWN: before, EXPECT_KEPT: 'some', ...extra }).status).toBe(1);
+      expect(runHalf('verify', { KNOWN: before, EXPECT_KEPT: 'jobrun:job_0002', ...extra }).status).toBe(1);
     });
   });
 
@@ -423,10 +508,21 @@ describe('the workstation half', () => {
       '#!/usr/bin/env bash',
       'IFS= read -r _password',
       `echo "$*" >> ${JSON.stringify(restoreLog)}`,
+      `echo "service=$(cat ${JSON.stringify(join(workDir, 'service'))}) timer=$(cat ${JSON.stringify(join(workDir, 'timer'))})" >> ${JSON.stringify(join(workDir, 'restore-states.log'))}`,
       '[[ -n "${FAKE_RESTORE_FAILS:-}" ]] && exit 1',
       'snap=""; empty=0',
       'while [[ $# -gt 0 ]]; do case "$1" in --snapshot) snap="$2"; shift 2 ;; --onto-empty) empty=1; shift ;; *) shift ;; esac; done',
       `db=${JSON.stringify(dbPath)}; b=${JSON.stringify(join(s3Dir, BUCKET))}`,
+      // The live content check: a snapshot that does not hold the newest row
+      // of the database in place is refused, as restore-db.sh refuses one
+      // missing the newest audit row. Job runs stand in for audit rows here.
+      'if (( ! empty )); then',
+      // ordering-is-the-contract: the restore judges by the newest row of the database in place.
+      '  newest="$(sqlite3 "$db" "SELECT id FROM system_job_runs ORDER BY started_at DESC, id DESC LIMIT 1;")"',
+      '  gunzip -c "$b/$snap" > "$db.check"',
+      '  held="$(sqlite3 "$db.check" "SELECT count(*) FROM system_job_runs WHERE id = \'$newest\';")"; rm -f "$db.check"',
+      '  [[ -z "$newest" || "$held" == 1 ]] || { echo "the snapshot is older than the database in place" >&2; exit 1; }',
+      'fi',
       'if (( ! empty )) && [[ -z "${FAKE_RESTORE_KEEPS_NOTHING:-}" ]]; then',
       '  ts="$(date -u +%Y%m%dT%H%M%SZ)"; d="$b/quarantine/${ts}-$$"; mkdir -p "$d"',
       '  gzip -c "$db" > "$d/footbag-${ts}.db.gz"',
@@ -469,10 +565,21 @@ describe('the workstation half', () => {
     expect(r.restores[0]).not.toContain('--onto-empty');
     expect(r.restores[1]).not.toContain('--onto-empty');
     // Each recovery's own proof line, and backups running on what it left.
-    expect(r.out).toMatch(/ordinary recovery: restored/);
+    expect(r.out).toMatch(/ordinary recovery: routine\/\S+ restored/);
     expect(r.out).toMatch(/rebuilt-host recovery: the backup refused the stale database/);
     expect(r.out).toMatch(/fresh-host recovery: /);
     expect(newestJobRun(dbPath)).toMatch(/^job_\d{10,}$/);
+    // Each restore met the state a live host would hand it: the site stopped
+    // so nothing writes past the backup; the timer running where a live host
+    // runs it, so the restore pauses and restarts it; none on a fresh host.
+    const states = readFileSync(join(workDir, 'restore-states.log'), 'utf8').trim().split('\n');
+    expect(states).toEqual([
+      'service=inactive timer=active',
+      'service=inactive timer=active',
+      'service=inactive timer=inactive',
+    ]);
+    // Staging is left backing itself up.
+    expect(readFileSync(join(workDir, 'timer'), 'utf8').trim()).toBe('active');
   });
 
   // Defect caught: a recovery that kept nothing off the host reported as
@@ -482,6 +589,8 @@ describe('the workstation half', () => {
     const r = rehearse({ FAKE_RESTORE_KEEPS_NOTHING: '1' });
     expect(r.status, r.out).toBe(1);
     expect(r.out).toContain('ordinary recovery was not proved');
+    // The operator is handed the restore that puts staging right.
+    expect(r.out).toContain('scripts/restore-db.sh --target staging --rehearse-live');
     expect(r.restores).toHaveLength(1);
     expect(asideCopies()).toHaveLength(0);
   });

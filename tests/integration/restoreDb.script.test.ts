@@ -221,7 +221,9 @@ beforeEach(() => {
     // started, as the backup does; SYSTEMCTL_BACKUP_WRITES_NOTHING keeps its
     // success report and writes nothing, a backup that did not reach the bucket.
     'if [[ "$1" == "start" && "$2" == "footbag-backup.service" && "${SYSTEMCTL_BACKUP_RESULT:-success}" == success && -z "${SYSTEMCTL_BACKUP_WRITES_NOTHING:-}" ]]; then',
-    '  ts="$(date -u +%Y%m%dT%H%M%SZ)"',
+    // SYSTEMCTL_BACKUP_NAMED_NEXT_DAY: a backup that started just after
+    // midnight UTC, after a service stop just before it.
+    '  if [[ -n "${SYSTEMCTL_BACKUP_NAMED_NEXT_DAY:-}" ]]; then ts="$(date -u -d "+1 day" +%Y%m%dT000000Z)"; else ts="$(date -u +%Y%m%dT%H%M%SZ)"; fi',
     `  d=${JSON.stringify(s3Dir)}/footbag-test-snapshots/routine/\${ts:0:4}/\${ts:4:2}/\${ts:6:2}`,
     '  mkdir -p "$d" && echo final > "$d/footbag-${ts}.db.gz"',
     'fi',
@@ -1051,6 +1053,18 @@ describe('a restore onto live production never silently goes back in time', () =
     const res = runRemote(newest(), undefined, { CONTENT_CHECK: '1' });
     expect(res.status, res.stdout + res.stderr).toBe(0);
     expect(res.stdout).toMatch(/final backup proved off the host: s3:\/\/footbag-test-snapshots\/routine\/\d{4}\/\d{2}\/\d{2}\/footbag-\d{8}T\d{6}Z\.db\.gz/);
+    const kept = quarantined();
+    expect(kept).toHaveLength(1);
+    expect(readFileSync(kept[0], 'utf8')).toBe('final\n');
+  });
+
+  // Defect caught: a final backup that started after midnight UTC, named for
+  // the next day, reads as missing, so a live restore falls back to uploading
+  // the database as it stands although its backup is safely in the bucket.
+  it('proves a final backup named on the day after the service stop', () => {
+    const res = runRemote(newest(), undefined, { CONTENT_CHECK: '1', SYSTEMCTL_BACKUP_NAMED_NEXT_DAY: '1' });
+    expect(res.status, res.stdout + res.stderr).toBe(0);
+    expect(res.stdout).toMatch(/final backup proved off the host: s3:\/\/footbag-test-snapshots\/routine\/\d{4}\/\d{2}\/\d{2}\/footbag-\d{8}T000000Z\.db\.gz/);
     const kept = quarantined();
     expect(kept).toHaveLength(1);
     expect(readFileSync(kept[0], 'utf8')).toBe('final\n');
@@ -3077,6 +3091,7 @@ describe('the operator-facing restore script', () => {
     ['with a drill', ['--target', 'staging', '--rehearse-live', '--drill']],
     ['with a resume', ['--target', 'staging', '--rehearse-live', '--resume-erasure-replay']],
     ['with a production copy', ['--target', 'staging', '--rehearse-live', '--production-copy']],
+    ['with a cutover rollback', ['--target', 'staging', '--rehearse-live', '--pre-flip']],
     ['with no host', ['--to-local', 'LOCAL', '--rehearse-live']],
   ])('refuses the rehearsal %s before reaching any host', (_label, args) => {
     const res = runOperator(args.map((a) => (a === 'LOCAL' ? join(workDir, 'unused.db') : a)));

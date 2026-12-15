@@ -30,23 +30,35 @@
 #                names; "refused" needs it to refuse the database in place for
 #                not continuing the stored history, the refusal a host rebuilt
 #                from a disk snapshot meets.
+#   stage-quiet  The state an ordinary recovery starts from, held still. Stops
+#                the service, so no audit row can land between the backup and
+#                the restore and make the restore refuse it, takes a backup and
+#                proves it in the bucket, and names the newest job run of the
+#                database in place, which the restore must keep. The backup
+#                timer runs on, as on a live host, so the restore pauses and
+#                restarts it as it would there.
 #   stage-stale  The state a host rebuilt from a disk snapshot is in. Stops the
 #                service and the backup timer, takes a final backup and proves
 #                it in the bucket, sets the database in place aside beside it,
 #                and puts an older routine snapshot (at least STALE_MINUTES
-#                older) in its place, without declaring it. Then proves the
-#                backup refuses it. The service and the timer stay stopped, as
-#                a rebuild holds them until its restore.
+#                older, holding at least one job run) in its place, without
+#                declaring it. Then proves the backup refuses it, and starts the
+#                backup timer again: a rebuilt host boots with its timer
+#                running and refusing. The service stays stopped until the
+#                restore starts it.
 #   stage-empty  The state a freshly built host is in. Stops the service and the
 #                backup timer, takes a final backup and proves it in the bucket,
 #                and sets the database aside, so none is in place.
-#   verify       Reads what a recovery left: the stack ready, a non-empty
-#                database in place, no erasure replay pending, and, per
-#                EXPECT_KEPT, what the recovery kept under quarantine/, which is
-#                every key there that KNOWN (the probe's listing before it) does
-#                not name: "none", "some", or "jobrun:<id>", a kept copy whose
-#                newest job run is <id>, which is the stale database staged
-#                above.
+#   timer-on     Starts the backup timer, as bootstrap's install step does on
+#                a fresh host once its database is restored.
+#   verify       Reads what a recovery left: the stack ready, the backup timer
+#                active, a non-empty database in place, no erasure replay
+#                pending, and, per EXPECT_KEPT, what the recovery kept under
+#                quarantine/, which is every key there that KNOWN (the probe's
+#                listing before it) does not name: "none", or "jobrun:<id>", a
+#                kept copy whose newest job run is <id>, which is the database
+#                the recovery replaced. A database with no job run is never
+#                staged, so "jobrun:none" is refused.
 #
 # Lines the wrapper reads are printed as REHEARSE_<KEY>=<value>. Every problem
 # is a marked line (scripts/lib/closing-report-remote.sh), and the half ends
@@ -103,13 +115,16 @@ newest_job_run() {
   printf '%s\n' "${out:-none}"
 }
 
-# routine_keys <stamp>: every routine/ key of that UTC day and the one before,
-# oldest first. An empty day is an empty listing; any other failure is an error.
+# routine_keys <stamp>: every routine/ key of that UTC day, the one before and
+# the one after, oldest first, so a backup that started before midnight and
+# was named after it is found. An empty day is an empty listing; any other
+# failure is an error.
 routine_keys() {
-  local day prev err="${work}/ls.err" out
+  local day prev next err="${work}/ls.err" out
   day="${1:0:8}"
   prev="$(date -u -d "${day} -1 day" +%Y%m%d)"
-  for d in "$prev" "$day"; do
+  next="$(date -u -d "${day} +1 day" +%Y%m%d)"
+  for d in "$prev" "$day" "$next"; do
     if ! out="$(aws s3 ls "s3://${BUCKET}/routine/${d:0:4}/${d:4:2}/${d:6:2}/" 2>"$err")"; then
       [[ -s "$err" ]] && { crr_error "could not list routine/ for ${d}: $(tail -n 1 "$err")"; return 1; }
       out=""
@@ -177,12 +192,30 @@ backup_now() {
 }
 
 # Stops the service and the backup timer, for a staging step that changes the
-# database. Both stay stopped: the restore the wrapper runs next starts them.
+# database. The restore the wrapper runs next starts the service; it restarts
+# only a timer it found running, so the step that stages a state says whether
+# the timer runs again.
 stop_all() {
   local out
   out="$(systemctl stop footbag-backup.timer 2>&1)" || { crr_error "could not stop footbag-backup.timer: ${out##*$'\n'}"; return 1; }
   out="$(systemctl stop footbag 2>&1)" || { crr_error "could not stop footbag.service: ${out##*$'\n'}"; return 1; }
   echo "    footbag.service and footbag-backup.timer stopped"
+}
+
+# Stops the service alone, so the database holds still for an ordinary
+# recovery while the backup timer runs on as it would on a live host.
+stop_service() {
+  local out
+  out="$(systemctl stop footbag 2>&1)" || { crr_error "could not stop footbag.service: ${out##*$'\n'}"; return 1; }
+  echo "    footbag.service stopped; the backup timer runs on"
+}
+
+# Starts the backup timer.
+timer_on() {
+  local out
+  out="$(systemctl start footbag-backup.timer 2>&1)" \
+    || { crr_error "could not start footbag-backup.timer, so backups are STOPPED: ${out##*$'\n'}"; return 1; }
+  echo "    footbag-backup.timer started"
 }
 
 # Sets the database in place aside under the restore's own copy name, its
@@ -223,17 +256,33 @@ case "${MODE:-}" in
     esac
     ;;
 
-  stage-stale|stage-empty)
+  timer-on)
+    timer_on || exit 1
+    ;;
+
+  stage-quiet|stage-stale|stage-empty)
     [[ -n "$BUCKET" ]] || { crr_error "this host's env names no BACKUP_S3_BUCKET."; exit 1; }
     [[ -s "$DB_FILE" ]] || { crr_error "no database in place at ${DB_FILE}; the rehearsal starts from a host that serves one. Nothing was changed."; exit 1; }
     [[ ! -e "$MARKER" ]] || { crr_error "an erasure replay is pending (${MARKER}); finish it with scripts/restore-db.sh --target staging --resume-erasure-replay first. Nothing was changed."; exit 1; }
     host_db_lock "live-recovery rehearsal" || exit 1
-    stop_all || exit 1
-    # The database about to be set aside goes off the host first, as a live
-    # recovery would require.
+    if [[ "$MODE" == "stage-quiet" ]]; then
+      stop_service || exit 1
+    else
+      stop_all || exit 1
+    fi
+    # The database about to be replaced or set aside goes off the host first,
+    # as a live recovery would require.
     backup_now taken || exit 1
     say FINAL_KEY "$BACKUP_KEY"
-    if [[ "$MODE" == "stage-empty" ]]; then
+    if [[ "$MODE" == "stage-quiet" ]]; then
+      replaced_run="$(newest_job_run "$DB_FILE")" || exit 1
+      if [[ "$replaced_run" == "none" ]]; then
+        crr_error "the database in place holds no job run, so nothing could tell the copy a recovery keeps of it from any other. The service is stopped: start it with scripts/restore-db.sh --target staging --rehearse-live --snapshot ${BACKUP_KEY}."
+        exit 1
+      fi
+      say REPLACED_JOB_RUN "$replaced_run"
+      echo "    the database in place (newest job run ${replaced_run}) is held still for the restore"
+    elif [[ "$MODE" == "stage-empty" ]]; then
       set_aside || exit 1
       say ASIDE "$ASIDE"
       echo "    no database is in place: the host is in the state a fresh instance is in"
@@ -254,6 +303,10 @@ case "${MODE:-}" in
       check="$(sqlite3 -readonly "${work}/stale.db" 'PRAGMA integrity_check;' 2>&1)" || check="${check:-unreadable}"
       [[ "$check" == "ok" ]] || { crr_error "${stale_key} fails its integrity check (${check##*$'\n'}). The service stays stopped: put it back with scripts/restore-db.sh --target staging."; exit 1; }
       stale_run="$(newest_job_run "${work}/stale.db")" || exit 1
+      if [[ "$stale_run" == "none" ]]; then
+        crr_error "${stale_key} holds no job run, so nothing could tell the copy a recovery keeps of it from any other. Nothing was set aside, and the service is stopped: start it with scripts/restore-db.sh --target staging --rehearse-live --snapshot ${BACKUP_KEY}."
+        exit 1
+      fi
       set_aside || exit 1
       say ASIDE "$ASIDE"
       owner="$(stat -c '%u:%g' "$DB_DIR")"
@@ -267,7 +320,11 @@ case "${MODE:-}" in
       say STALE_KEY "$stale_key"
       say STALE_JOB_RUN "$stale_run"
       echo "    ${stale_key} is in place, undeclared: the state a host rebuilt from a disk snapshot is in"
-      backup_now refused || exit 1
+      if ! backup_now refused; then
+        crr_error "${stale_key} is in place, undeclared, and the service is stopped: put the newest database back with scripts/restore-db.sh --target staging --rehearse-live --snapshot ${BACKUP_KEY}."
+        exit 1
+      fi
+      timer_on || exit 1
     fi
     ;;
 
@@ -279,6 +336,8 @@ case "${MODE:-}" in
     else
       crr_error "the stack is not ready after the recovery: ${STACK_READY_REASON:-no reason given}"; rc=1
     fi
+    timer="$(systemctl is-active footbag-backup.timer 2>/dev/null)" || [[ -n "$timer" ]] || timer="unreadable"
+    [[ "$timer" == "active" ]] || { crr_error "footbag-backup.timer is ${timer} after the recovery, so backups are STOPPED."; rc=1; }
     [[ -s "$DB_FILE" ]] || { crr_error "no database is in place after the recovery."; rc=1; }
     [[ ! -e "$MARKER" ]] || { crr_error "an erasure replay is still pending (${MARKER})."; rc=1; }
     listing="$(quarantine_keys)" || exit 1
@@ -295,18 +354,11 @@ case "${MODE:-}" in
           echo "    nothing kept under quarantine/: no database was replaced"
         fi
         ;;
-      some)
-        if (( ${#kept[@]} )); then
-          for key in "${kept[@]}"; do
-            size="$(aws s3api head-object --bucket "$BUCKET" --key "$key" --query ContentLength --output text 2>&1)" || size=0
-            if [[ "$size" =~ ^[1-9][0-9]*$ ]]; then echo "    kept for thirty days: s3://${BUCKET}/${key} (${size} bytes)"; say KEPT "$key"
-            else crr_error "s3://${BUCKET}/${key} reads back as '${size##*$'\n'}'."; rc=1; fi
-          done
-        else
-          crr_error "this recovery kept nothing under quarantine/: the database it replaced is not off the host."; rc=1
-        fi
+      jobrun:none)
+        crr_error "verify takes EXPECT_KEPT=jobrun:<id> naming a job run; a database with none is never staged."
+        exit 1
         ;;
-      jobrun:*)
+      jobrun:?*)
         want="${EXPECT_KEPT#jobrun:}"
         found=""
         for key in "${kept[@]+"${kept[@]}"}"; do
@@ -317,13 +369,13 @@ case "${MODE:-}" in
           [[ "$run" == "$want" ]] && { found="$key"; break; }
         done
         if [[ -n "$found" ]]; then
-          echo "    the stale database is kept for thirty days, whole: s3://${BUCKET}/${found} (newest job run ${want})"
+          echo "    the database it replaced is kept for thirty days, whole: s3://${BUCKET}/${found} (newest job run ${want})"
           say KEPT "$found"
         else
-          crr_error "no copy this recovery kept under quarantine/ is the stale database (newest job run ${want}); it kept: ${kept[*]:-nothing}."; rc=1
+          crr_error "no copy this recovery kept under quarantine/ is the database it replaced (newest job run ${want}); it kept: ${kept[*]:-nothing}."; rc=1
         fi
         ;;
-      *) crr_error "verify takes EXPECT_KEPT=none, some or jobrun:<id>, not '${EXPECT_KEPT:-}'."; exit 1 ;;
+      *) crr_error "verify takes EXPECT_KEPT=none or jobrun:<id>, not '${EXPECT_KEPT:-}'."; exit 1 ;;
     esac
     (( rc == 0 )) || exit 1
     ;;
