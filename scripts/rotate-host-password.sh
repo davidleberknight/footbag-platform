@@ -17,11 +17,11 @@
 #      typed at the terminal (or handed on by a calling run).
 #   2. Confirms the host it reached records the environment it was asked for,
 #      which also proves the host accepts the current password.
-#   3. Generates the new password here (openssl, 32 characters of base64) and
-#      shows it on the terminal, never on stdout.
-#   4. Asks the operator to record it in the vault and type it back from there.
-#      A value that does not match stops the run with nothing changed, so the
-#      host never takes a password the vault does not hold.
+#   3. Asks the operator for the new password, typed twice at the terminal and
+#      never shown. Entries that differ, an empty one, or the current password
+#      again stop the run with nothing changed.
+#   4. Asks the operator to record it in the vault, and the old one, dated, in
+#      the entry's notes, before anything changes on the host.
 #   5. After the typed APPLY, changes the password in one ssh session.
 #   6. Proves the change: the host's sudo accepts the new password and refuses
 #      the old one.
@@ -33,11 +33,11 @@
 #   - a target it was not given; there is no default.
 #   - an alias that connects as a named account: a dev-and-tester's own password
 #     is theirs to change, through their onboarding, and never from here.
-#   - to start without a terminal: the new password is shown only there, and
-#     one minted where nobody can read it would be a live credential nobody holds.
+#   - to start without a terminal: the new password is typed only there.
 #   - a host that does not record the environment asked for, or does not accept
 #     the current password, before anything changes.
-#   - to change anything until the new password is typed back from the vault.
+#   - a new password that is empty, differs between its two entries, is the
+#     current one, or contains a colon (chpasswd splits on it).
 #   - to change anything without the typed APPLY. There is no flag to skip it.
 #
 # If the change or its proof fails, nothing is reverted: the run asks the host
@@ -53,8 +53,7 @@
 #   bash scripts/rotate-host-password.sh --target production
 #
 # Test seams (CI only; operators never set these), each announced on stderr:
-# FOOTBAG_HOST_SSH_BIN replaces the ssh client (scripts/lib/host-env-remote.sh),
-# and ROTATE_HOST_PASSWORD_OPENSSL_BIN replaces openssl.
+# FOOTBAG_HOST_SSH_BIN replaces the ssh client (scripts/lib/host-env-remote.sh).
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -94,30 +93,59 @@ REMOTE_REPORT_LIB="${SCRIPT_DIR}/lib/closing-report-remote.sh"
 [[ -r "$REMOTE_HALF" ]] || cr_die "missing remote half: $REMOTE_HALF"
 [[ -r "$REMOTE_REPORT_LIB" ]] || cr_die "missing remote-half report library: $REMOTE_REPORT_LIB"
 
-OPENSSL_BIN="${ROTATE_HOST_PASSWORD_OPENSSL_BIN:-openssl}"
-if [[ -n "${ROTATE_HOST_PASSWORD_OPENSSL_BIN:-}" ]]; then
-  echo "NOTE: using a stand-in for openssl (ROTATE_HOST_PASSWORD_OPENSSL_BIN); this run's password is not a real one." >&2
-fi
-
 require_ssh_alias "$ALIAS" || exit 1
 require_operator_stdin "scripts/rotate-host-password.sh --target ${TARGET}" "$ALIAS" "$TARGET" || exit 1
 if [[ "$OPERATOR_CREDENTIAL_ACCOUNT" != "$OPERATOR_SHARED_ACCOUNT" ]]; then
   cr_die "${ALIAS} connects as '${OPERATOR_CREDENTIAL_ACCOUNT}', a named account; this rotates the shared account ${OPERATOR_SHARED_ACCOUNT}'s password only. Nothing was changed."
 fi
-# Checked before anything is minted: the terminal is the only place the new
-# password is shown.
+# Checked before any session: the new password is typed only at the terminal.
 terminal_present \
-  || cr_die "no terminal: the new password is shown only on the terminal, so this runs from an interactive shell. Nothing was changed."
+  || cr_die "no terminal: the new password is typed at the terminal, so this runs from an interactive shell. Nothing was changed."
 require_host_is "$ALIAS" "$TARGET" \
   || cr_die "${ALIAS} did not confirm it is ${TARGET} with the current password; nothing was changed"
 cr_proved "${ALIAS} records ${TARGET} and accepted the current password"
 OLD_PASS="$SUDO_PASS"
 
-NEW_PASS="$("$OPENSSL_BIN" rand -base64 24 </dev/null | tr -d '\n')" || NEW_PASS=""
-if [[ ${#NEW_PASS} -lt 32 || "$NEW_PASS" == *:* ]]; then
-  NEW_PASS=""
-  cr_die "could not generate a new password; nothing was changed"
+# The operator chooses the new password and types it twice at the terminal,
+# never echoed. Two entries that differ, an empty one, or the current password
+# again stop the run with nothing changed.
+{
+  echo ""
+  echo "Choose the new sudo password for ${OPERATOR_SHARED_ACCOUNT} on the ${TARGET} host."
+  echo "  Rules: any characters except a colon (:); not empty; not the current password."
+  echo "  It is typed twice and never shown."
+  echo ""
+} > /dev/tty
+tty_discard_pending
+printf 'New sudo password for %s on the %s host (not shown): ' "$OPERATOR_SHARED_ACCOUNT" "$TARGET" > /dev/tty
+NEW_PASS=""
+IFS= read -rs NEW_PASS < /dev/tty || NEW_PASS=""
+echo "" > /dev/tty
+printf 'Type it again (not shown): ' > /dev/tty
+TYPED_AGAIN=""
+IFS= read -rs TYPED_AGAIN < /dev/tty || TYPED_AGAIN=""
+echo "" > /dev/tty
+if [[ -z "$NEW_PASS" ]]; then
+  TYPED_AGAIN=""
+  cr_die "the new password was empty; nothing was changed"
 fi
+if [[ "$NEW_PASS" != "$TYPED_AGAIN" ]]; then
+  NEW_PASS=""
+  TYPED_AGAIN=""
+  cr_die "the two entries of the new password differ; nothing was changed"
+fi
+TYPED_AGAIN=""
+if [[ "$NEW_PASS" == "$OLD_PASS" ]]; then
+  NEW_PASS=""
+  cr_die "the new password is the current one; nothing was changed"
+fi
+# chpasswd reads "account:password" and splits at the colon, so the host half
+# refuses one; refused here too, before the vault is edited.
+if [[ "$NEW_PASS" == *:* ]]; then
+  NEW_PASS=""
+  cr_die "the new password contains a colon, which the host's password tool cannot take; choose one without. Nothing was changed"
+fi
+cr_proved "the new password was typed twice and matched"
 
 # Set once the change has been sent, cleared once the host's answer is known:
 # an interrupt in between says which passwords the host may now accept.
@@ -144,38 +172,17 @@ sudo_answers() {
 }
 
 # The vault is written before the host is, so the host never takes a password
-# nobody holds. Typing the value back from the vault entry proves the vault
-# holds it as shown, rather than trusting that the copy went through.
+# nobody holds.
 {
   echo ""
-  echo "New sudo password for ${OPERATOR_SHARED_ACCOUNT} on the ${TARGET} host:"
-  echo ""
-  printf '    %s\n' "$NEW_PASS"
-  echo ""
-  echo "Record it in the vault now, before anything changes on the host:"
-  echo "  - in the ${TARGET} host sudo entry, replace the password with the one above;"
+  echo "Record the new password in the vault now, before anything changes on the host:"
+  echo "  - in the ${TARGET} host sudo entry, replace the password with the new one;"
   echo "  - move the old password into that entry's notes, dated today. Keep it there"
   echo "    for at least 7 days, and for as long as any manual instance snapshot older"
   echo "    than this rotation exists: a host restored from a snapshot taken before"
   echo "    today accepts only the old password."
   echo ""
 } > /dev/tty
-tty_discard_pending
-printf 'Type the new password back from the vault entry (not shown): ' > /dev/tty
-TYPED_BACK=""
-IFS= read -rs TYPED_BACK < /dev/tty || TYPED_BACK=""
-echo "" > /dev/tty
-if [[ "$NEW_PASS" == "$TYPED_BACK" ]]; then
-  TYPED_BACK=""
-  cr_proved "the vault holds the new password: it was typed back from the entry and matched"
-else
-  TYPED_BACK=""
-  NEW_PASS=""
-  echo "What was typed does not match the new password, so nothing was changed on the host." >&2
-  echo "If the vault entry was already edited, put the old password back in it." >&2
-  cr_unproved "the password rotation: the value typed back from the vault did not match, and nothing was changed"
-  cr_finish_with 1 ABORTED
-fi
 
 echo ""
 echo "About to replace the sudo password of ${OPERATOR_SHARED_ACCOUNT} on the ${TARGET} host (${ALIAS})."
