@@ -220,18 +220,32 @@ if (( CHECKS_ONLY )); then
   cr_finish
 fi
 
+# Step 6 reaches the staging host as the account the alias connects as, so the
+# password it needs is that account's, and the shared rule names the file that
+# holds it, as every other host script's refusal does. Selecting reads the
+# alias's configuration only; it opens no connection.
+# shellcheck source=lib/operator-credential.sh
+source "${SCRIPT_DIR}/lib/operator-credential.sh"
+if ! operator_credential_select footbag-staging staging; then
+  cr_error "no staging credential file could be chosen for footbag-staging (the reason is printed above)"
+  exit 1
+fi
+CRED="$OPERATOR_CREDENTIAL_DISPLAY"
 if [[ -t 0 ]]; then
-  cr_error "stdin is a terminal. The last step reads the shared account's sudo"
-  echo "       password from stdin, so redirect its file:" >&2
-  echo "         < ~/AWS/AWS_OPERATOR.txt bash scripts/prove-dev-tester-role.sh --account ${ACCOUNT}" >&2
+  cr_error "stdin is a terminal. The last step reads the staging sudo password of"
+  echo "       the account footbag-staging connects as from stdin, so redirect its file:" >&2
+  echo "         < ${CRED} bash scripts/prove-dev-tester-role.sh --account ${ACCOUNT}" >&2
   exit 1
 fi
 # Read once, here, and given to step 6 alone. The steps before it run with
-# their stdin closed, so none of them can consume it or pass it on.
+# their stdin closed, so none of them can consume it or pass it on. End of
+# input on a last line with no newline still delivers the line, so the value
+# read decides, not read's status.
 SUDO_PASS=""
-IFS= read -r SUDO_PASS || true
+READ_STATUS=0
+IFS= read -r SUDO_PASS || READ_STATUS=$?
 if [[ -z "$SUDO_PASS" ]]; then
-  cr_error "nothing arrived on stdin; redirect the shared account's staging sudo password file."
+  cr_error "nothing arrived on stdin (read exited ${READ_STATUS}); redirect ${CRED}."
   exit 1
 fi
 
@@ -250,7 +264,7 @@ stop() {
   echo "" >&2
   cr_error "FAILED at step ${1}: ${2}"
   echo "       Resume once fixed:" >&2
-  echo "         < ~/AWS/AWS_OPERATOR.txt bash scripts/prove-dev-tester-role.sh --account ${ACCOUNT} --from-step ${1}" >&2
+  echo "         < ${CRED} bash scripts/prove-dev-tester-role.sh --account ${ACCOUNT} --from-step ${1}" >&2
   exit 1
 }
 as_role() { bash "$WRAP_CMD" --account "$ACCOUNT" "$@" </dev/null; }
@@ -314,7 +328,7 @@ case "$VERIFY_RC" in
     echo ""
     echo "Steps 1 to 5 proved. The onboarding is in place, but CloudTrail does not show"
     echo "its acceptance yet; re-run the last step in a few minutes:"
-    echo "  < ~/AWS/AWS_OPERATOR.txt bash scripts/prove-dev-tester-role.sh --account ${ACCOUNT} --from-step 6"
+    echo "  < ${CRED} bash scripts/prove-dev-tester-role.sh --account ${ACCOUNT} --from-step 6"
     cr_warn "PENDING: ${ACCOUNT}'s acceptance is not yet in CloudTrail; re-run with --from-step 6"
     cr_unproved "that ${ACCOUNT} has accepted the onboarding (step 6 is pending)"
     cr_finish_with 3 PENDING

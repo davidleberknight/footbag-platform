@@ -48,6 +48,25 @@ function baselineRequired(): void {
   process.env.CAPTCHA_ADAPTER = 'stub';
 }
 
+/** The error a refused production boot throws, from one fresh import. */
+async function bootError(): Promise<Error> {
+  return import('../../src/config/env').then(
+    () => { throw new Error('expected the production boot to refuse'); },
+    (e: unknown) => e as Error,
+  );
+}
+
+/**
+ * Defect caught: the boot error hands the operator a command the script
+ * refuses (it takes --target, not --env), or one that only stores, which
+ * refuses a parameter that is already set, so an operator facing a refused
+ * boot holds no command that works. The remedy reads the state first.
+ */
+function expectSessionSecretRemedyReadsStatusByTarget(message: string): void {
+  expect(message).toContain('`scripts/provision-ssm-secret.sh --target <env> --secret session_secret status`');
+  expect(message).not.toMatch(/--env\b/);
+}
+
 function clearAwsWiring(): void {
   delete process.env.JWT_SIGNER;
   delete process.env.JWT_KMS_KEY_ID;
@@ -429,9 +448,9 @@ describe('env config: prod-mode fail-fast (staging runtime)', () => {
     process.env.PAYMENT_ADAPTER = 'live';
     process.env.STRIPE_WEBHOOK_SECRET = 'whsec_test_live_value';
     process.env.SESSION_SECRET = 'a'.repeat(31);
-    await expect(import('../../src/config/env')).rejects.toThrow(
-      /SESSION_SECRET must be at least 32 characters in production/,
-    );
+    const err = await bootError();
+    expect(err.message).toMatch(/SESSION_SECRET must be at least 32 characters in production/);
+    expectSessionSecretRemedyReadsStatusByTarget(err.message);
   });
 
   it('throws when SESSION_SECRET contains the "changeme" placeholder', async () => {
@@ -448,9 +467,9 @@ describe('env config: prod-mode fail-fast (staging runtime)', () => {
     process.env.PAYMENT_ADAPTER = 'live';
     process.env.STRIPE_WEBHOOK_SECRET = 'whsec_test_live_value';
     process.env.SESSION_SECRET = 'a'.repeat(20) + 'changeme' + 'b'.repeat(20);
-    await expect(import('../../src/config/env')).rejects.toThrow(
-      /SESSION_SECRET appears to contain the \.env\.example placeholder/,
-    );
+    const err = await bootError();
+    expect(err.message).toMatch(/SESSION_SECRET appears to contain the \.env\.example placeholder/);
+    expectSessionSecretRemedyReadsStatusByTarget(err.message);
   });
 
   function validProdWiring(): void {

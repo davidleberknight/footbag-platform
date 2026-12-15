@@ -111,6 +111,27 @@ describe('the credential gate: what it must refuse', () => {
     expect(res.stderr).toMatch(/interpolated into a remote command string/);
   });
 
+  it.each([
+    ['on a function call', '  SUDO_PASS="$pass" require_host_is "$alias" "$TARGET" || exit 1'],
+    ['after if, with a braced lower-case name', 'if sudo_pass="${p}" host_env_fetch "$alias" out; then :; fi'],
+    ['under a bare pass name', 'pass="$x" helper arg'],
+  ])('refuses a password handed to a command as a prefix assignment: %s', (_label, line) => {
+    // Defect caught: the host sudo password exported into the environment of
+    // ssh, grep and every other process the call starts, readable from
+    // /proc/<pid>/environ for as long as they run.
+    const res = inFixtureRepo(script(line));
+    expect(res.exitCode).toBe(1);
+    expect(res.stderr).toMatch(/prefix assignment/);
+  });
+
+  it.each([
+    ['a plain assignment before the call', 'SUDO_PASS="$pass"; export -n SUDO_PASS\nrequire_host_is "$alias" "$TARGET"'],
+    ['a local holding it', 'local alias="x" pass="" value=""'],
+  ])('accepts %s', (_label, line) => {
+    const res = inFixtureRepo(script(line));
+    expect(res.exitCode, res.stderr).toBe(0);
+  });
+
   it('accepts a key-file path handed to ssh-keygen, which has no remote command string', () => {
     const res = inFixtureRepo(script('ssh-keygen -l -f "$NEW_KEY.pub"'));
     expect(res.exitCode, res.stderr).toBe(0);
@@ -226,6 +247,29 @@ describe('the credential gate: what it must refuse', () => {
     // fired when the first flag cluster contained an r, so it passed.
     const res = inFixtureRepo(script('read -s passphrase'));
     expect(res.exitCode).toBe(1);
+    expect(res.stderr).toMatch(/no terminal guard/);
+  });
+
+  it('accepts the password read of a leaf that refuses a terminal on stdin', () => {
+    // Defect caught: a deploy leaf that insists its caller pipe the host sudo
+    // password in is refused for reading it, so the gate fails a correct tree
+    // and the quick fix under deadline is to weaken the gate.
+    const res = inFixtureRepo(
+      script('if [[ -t 0 ]]; then echo "must receive the password on stdin" >&2; exit 1; fi\nIFS= read -r SUDO_PASS'),
+    );
+    expect(res.exitCode, res.stderr).toBe(0);
+  });
+
+  it.each([
+    ['the password read swallowing its failure', 'if [[ -t 0 ]]; then exit 1; fi\nIFS= read -r SUDO_PASS || true'],
+    ['a confirmation read beside the password read', 'if [[ -t 0 ]]; then exit 1; fi\nIFS= read -r SUDO_PASS\nread -r answer'],
+    ['the password read with no guard refusing the terminal', 'IFS= read -r SUDO_PASS'],
+  ])('still refuses %s', (_label, body) => {
+    // Defect caught: the leaf exemption widening past the one exact credential
+    // read, so a confirmation in the same file consumes the password, or a
+    // password read at a terminal echoes what is typed.
+    const res = inFixtureRepo(script(body));
+    expect(res.exitCode, `expected a refusal for: ${body}`).toBe(1);
     expect(res.stderr).toMatch(/no terminal guard/);
   });
 
@@ -390,6 +434,82 @@ describe('the credential gate: no weaker than the gate it replaced', () => {
     expect(res.exitCode).toBe(1);
   });
 
+  it.each([
+    ['a bare lower-case pass', 'ssh host "printf %s $pass | sudo -k -S true"'],
+    ['a lower-case local ending in _pass', 'ssh host "use ${_deploy_sudo_pass}"'],
+    ['a lower-case secret name', 'ssh host "use $session_secret"'],
+  ])('refuses a lower-case secret name interpolated into a remote command: %s', (_label, line) => {
+    // Defect caught: the host sudo password held in a lower-case shell local,
+    // which is as common as SUDO_PASS, reaching the argv of both hosts while
+    // the gate only recognised upper-case names.
+    const res = inFixtureRepo(script(line));
+    expect(res.exitCode, `expected a refusal for: ${line}`).toBe(1);
+    expect(res.stderr).toMatch(/interpolated into a remote command string/);
+  });
+
+  it('refuses a lower-case secret name inlined into a container environment', () => {
+    // Defect caught: `-e pass=...` putting the password in docker's argv unseen.
+    const res = inFixtureRepo(script('docker compose exec -T -e pass="$p" web node x.js'));
+    expect(res.exitCode).toBe(1);
+    expect(res.stderr).toMatch(/inlined into a container's environment/);
+  });
+
+  it('accepts a lower-case word that merely starts with pass', () => {
+    // The whole-word rule for a bare pass keeps passthrough and bypass out, so
+    // the case-insensitive match does not cry wolf.
+    const res = inFixtureRepo(script('ssh host "echo $passthrough $bypass"'));
+    expect(res.exitCode, res.stderr).toBe(0);
+  });
+
+  it.each([
+    ['a stdin operand beside the body', '{\n  printf \'%s\\n\' "$P"\n  cat - body.sh\n} | ssh host \'sudo -k -S -p "" bash\''],
+    ['/dev/stdin as an operand', '{\n  printf \'%s\\n\' "$P"\n  cat /dev/stdin body.sh\n} | ssh host \'sudo -k -S -p "" bash\''],
+    ['a bare cat inside a one-line group', '{ printf \'%s\\n\' "$P"; cat; } | ssh host \'sudo -k -S -p "" bash\''],
+  ])('refuses a cat that forwards stdin into the remote root shell: %s', (_label, body) => {
+    // Defect caught: every line after the password in a redirected credential
+    // file run as root on the host, because the cat that forwards it carried
+    // an operand or shared its line, and only a cat alone on a line was seen.
+    const res = inFixtureRepo(script(body));
+    expect(res.exitCode, `expected a refusal for: ${body}`).toBe(1);
+    expect(res.stderr).toMatch(/forwards every line of the operator credential file/);
+  });
+
+  it.each([
+    ['a terminal test that refuses nothing', 'if [[ -t 0 ]]; then echo "interactive"; fi\nread -r answer'],
+    ['a terminal test that refuses the terminal', 'if [[ -t 0 ]]; then echo "no" >&2; exit 1; fi\nread -r answer'],
+    // The `!` negates the command beside the test, so the branch exits only
+    // when stdin IS a terminal, and a redirected stdin goes on to the prompt.
+    ['a terminal test beside a negated command', 'if ! command -v jq >/dev/null && [[ -t 0 ]]; then exit 1; fi\nread -r answer'],
+  ])('refuses a prompt whose file has only %s', (_label, body) => {
+    // Defect caught: a `-t 0` test that lets a redirected stdin through
+    // exempting the file's prompts, so a credential redirected in is consumed
+    // as the answer to a confirmation.
+    const res = inFixtureRepo(script(body));
+    expect(res.exitCode, `expected a refusal for: ${body}`).toBe(1);
+    expect(res.stderr).toMatch(/no terminal guard/);
+  });
+
+  it.each([
+    ['a negated test that exits, over several lines', 'if [[ ! -t 0 ]]; then\n  echo "refusing" >&2\n  exit 1\nfi\nread -r answer'],
+    ['a positive test whose || exits', '[[ -t 0 ]] || { echo "refusing" >&2; exit 1; }\nread -r answer'],
+    ['a negated group whose then exits', 'if ! { [[ -t 0 ]] && [[ -t 1 ]]; }; then\n  echo "refusing" >&2\n  exit 1\nfi\nread -r answer'],
+  ])('accepts a terminal test that refuses a redirected stdin: %s', (_label, body) => {
+    const res = inFixtureRepo(script(body));
+    expect(res.exitCode, res.stderr).toBe(0);
+  });
+
+  it.each([
+    ['a read redirected from /dev/stdin', 'read -r answer < /dev/stdin'],
+    ['a read duplicating fd 0', 'read -r answer <&0'],
+    ['a mapfile redirected from /dev/stdin', 'mapfile -t lines < /dev/stdin'],
+    ['a mapfile reading fd 0 by number', 'mapfile -u 0 -t lines'],
+  ])('refuses a read that names stdin as its source: %s', (_label, line) => {
+    // Defect caught: a read naming stdin as its source passing as data
+    // plumbing, so a credential redirected into the script is consumed by it.
+    const res = inFixtureRepo(script(line));
+    expect(res.exitCode, `expected a refusal for: ${line}`).toBe(1);
+    expect(res.stderr).toMatch(/no terminal guard/);
+  });
 });
 
 describe('the credential gate: forms only the current gate catches', () => {

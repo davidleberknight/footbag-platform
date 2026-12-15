@@ -30,6 +30,7 @@ import { join } from 'node:path';
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
 import { awsIdentityStubEnv } from '../fixtures/awsIdentityStub';
 import { hostIdentityAnswer, hostUrlForAlias } from '../fixtures/hostIdentityStub';
+import { handedOnRun } from '../fixtures/productionPasswordHandoff';
 
 const SCRIPT = join(process.cwd(), 'scripts/load-check.sh');
 
@@ -181,13 +182,17 @@ function run(args: string[], options: RunOptions = {}) {
   if (options.curl === true) env.FOOTBAG_LOADCHECK_CURL_BIN = curlStub();
   if (options.driverExit !== undefined) env.FOOTBAG_LOADCHECK_DRIVER = driverStub(options.driverExit);
 
-  const result = spawnSync('bash', [SCRIPT, ...args], {
-    cwd: process.cwd(),
-    encoding: 'utf-8',
-    input: 'fixture-sudo-password\n',
-    env,
-    ...SPAWN_GUARD,
-  });
+  // Staging's password arrives on stdin from its file; production's is never
+  // filed, so a production case hands it on down a pipe as a calling run does.
+  const result = args.includes('production')
+    ? handedOnRun(['bash', SCRIPT, ...args], 'fixture-sudo-password', env, process.cwd())
+    : spawnSync('bash', [SCRIPT, ...args], {
+      cwd: process.cwd(),
+      encoding: 'utf-8',
+      input: 'fixture-sudo-password\n',
+      env,
+      ...SPAWN_GUARD,
+    });
   return {
     status: result.status,
     stdout: result.stdout ?? '',

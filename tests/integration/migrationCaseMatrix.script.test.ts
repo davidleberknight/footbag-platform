@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
 import { createScratchDir, removeScratch } from '../fixtures/scratchDir';
 import { awsIdentityStubEnv } from '../fixtures/awsIdentityStub';
+import { detachedRun, handedOnRun, HANDED_ON_NOTE } from '../fixtures/productionPasswordHandoff';
 
 const REPO_ROOT = process.cwd();
 const SCRIPT = join(REPO_ROOT, 'scripts/migration-case-matrix.sh');
@@ -27,7 +28,8 @@ function script(name: string, body: string[]): void {
   const path = join(scripts, name);
   writeFileSync(path, ['#!/usr/bin/env bash', 'set -euo pipefail',
     'line=""; [[ -t 0 ]] || IFS= read -r line || true',
-    `printf '%s\\t%s\\n' "${name} $*" "$line" >> "$CALLS"`, ...body, ''].join('\n'));
+    // The third column is the handoff marker the call carried, if any.
+    `printf '%s\\t%s\\t%s\\n' "${name} $*" "$line" "\${FOOTBAG_HOST_PASSWORD_HANDOFF:-}" >> "$CALLS"`, ...body, ''].join('\n'));
   chmodSync(path, 0o755);
 }
 
@@ -91,6 +93,11 @@ beforeEach(() => {
 });
 afterEach(() => removeScratch(dir));
 
+/**
+ * Staging takes the password on stdin. Production's is never filed, so a
+ * production run is handed it the way a calling run hands it on (the marker and
+ * a pipe), or, with `input` empty, has nothing and no terminal to type it at.
+ */
 function matrix(target: string, broken = '', input = `${PASSWORD}\n`) {
   const env: NodeJS.ProcessEnv = {
     ...process.env, ...awsIdentityStubEnv(dir),
@@ -100,6 +107,14 @@ function matrix(target: string, broken = '', input = `${PASSWORD}\n`) {
   };
   delete env.FOOTBAG_CR_REPORT_TO;
   delete env.DEPLOY_TARGET;
+  if (target === 'production') {
+    // Taken away explicitly: the fixture lays the case's environment over the inherited one.
+    const prodEnv = { ...env, FOOTBAG_CR_REPORT_TO: undefined, DEPLOY_TARGET: undefined };
+    const r = input === ''
+      ? detachedRun(['bash', SCRIPT, '--target', target], prodEnv)
+      : handedOnRun(['bash', SCRIPT, '--target', target], input.replace(/\n$/, ''), prodEnv);
+    return { status: r.status, out: `${r.stdout}${r.stderr}` };
+  }
   const r = spawnSync('bash', [SCRIPT, '--target', target], { encoding: 'utf8', input, env, ...SPAWN_GUARD });
   return { status: r.status, out: `${r.stdout}${r.stderr}` };
 }
@@ -131,6 +146,9 @@ describe('on staging', () => {
     }
     // A numbered name would publish a rehearsal of a migration that does not exist.
     for (const [call] of deploys()) expect(call).not.toMatch(/\/\d{4}_/);
+    // Defect caught: a staging child told a password is being handed on, which
+    // would make it take staging's password as production's.
+    for (const [call, , marker] of calls()) expect(marker, call).toBe('');
   });
 
   // Defect caught: a deploy that did the wrong thing, read as the case passing
@@ -176,6 +194,17 @@ describe('on production', () => {
     ].map((c) => c));
     expect(changes[2]![0]).toContain('--snapshot pre-migration/matrix_');
     for (const [, line] of changes) expect(line).toBe(PASSWORD);
+    expect(r.out).toContain(HANDED_ON_NOTE);
+    // Defect caught: a production child, or a host read, handed nothing or
+    // handed the password without the marker, so it asks at the terminal again
+    // (or, on the reads, finds no password at all); or the password in argv.
+    const hostReads = calls().filter(([c]) => /^host-diagnostics/.test(c!));
+    expect(hostReads.length).toBeGreaterThan(0);
+    for (const [call, line, marker] of [...changes, ...hostReads]) {
+      expect(line, call).toBe(PASSWORD);
+      expect(marker, call).toBe('1');
+    }
+    for (const [call] of calls()) expect(call).not.toContain(PASSWORD);
     for (const proved of ['a failing migration: the database put back byte for byte', 'an additive migration: one ledger row',
       "an additive migration: the archive's 2 objects are unchanged", 'the pinned snapshot restored: the throwaway migration is gone',
       'the pinned snapshot restored: the preserved rows are unchanged']) expect(r.out, proved).toContain(`  - ${proved}`);
@@ -234,7 +263,12 @@ describe('on production', () => {
 describe('what it refuses', () => {
   // Defect caught: a run aimed at whichever environment a default names, or
   // reaching a host with no password to give it.
-  it.each([['no target', '', `${PASSWORD}\n`], ['an unknown target', 'elsewhere', `${PASSWORD}\n`], ['no password', 'staging', '']])('%s', (_, target, input) => {
+  it.each([
+    ['no target', '', `${PASSWORD}\n`],
+    ['an unknown target', 'elsewhere', `${PASSWORD}\n`],
+    ['no password', 'staging', ''],
+    ['no production password, and no terminal to type it at', 'production', ''],
+  ])('%s', (_, target, input) => {
     const r = matrix(target, '', input);
     expect(r.status).not.toBe(0);
     expect(calls()).toEqual([]);

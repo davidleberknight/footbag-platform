@@ -53,14 +53,11 @@
 #                  database ever reaches this workstation. The gates then attest
 #                  to exactly the object the rollback would restore.
 #
-#                  Needs the credential file on stdin, the same way every other
-#                  script that opens a privileged session does. Which file that
-#                  is follows the account the alias connects as, and production
-#                  is reached only as the shared footbag account, which reads
-#                  the file below. A run started without the redirect names
-#                  the one it needs.
-#                    < ~/AWS/AWS_OPERATOR_PRODUCTION.txt \
-#                        bash scripts/pre-cutover-checklist.sh --target production
+#                  Needs the host sudo password, as every script that opens a
+#                  privileged session does. Production is reached only as the
+#                  shared footbag account, whose password is never filed: the
+#                  run asks for it once at the terminal.
+#                    bash scripts/pre-cutover-checklist.sh --target production
 #   --skip-dns-ttl leave out the DNS TTL gate, for a readiness pass made before
 #                  the zone has moved, when no 60-second TTL can be observed yet.
 #                  The closing report lists the gate as not proved; every other
@@ -233,7 +230,7 @@ else
   # shellcheck source=scripts/lib/host-env-remote.sh
   source scripts/lib/host-env-remote.sh
   require_operator_stdin "scripts/pre-cutover-checklist.sh --target ${TARGET}" \
-    "${SSH_ALIAS}" "${TARGET}" || cr_die "no operator credential on standard input (the reason is printed above)"
+    "${SSH_ALIAS}" "${TARGET}" || cr_die "no host sudo password was given (the reason is printed above)"
   require_ssh_alias "${SSH_ALIAS}" || cr_die "the ssh alias ${SSH_ALIAS} does not resolve (the reason is printed above)"
   require_host_ssh_opts || cr_die "the host ssh options could not be settled (the reason is printed above)"
   require_host_is "${SSH_ALIAS}" "${TARGET}" || cr_die "${SSH_ALIAS} is not recorded as ${TARGET} (the reason is printed above)"
@@ -456,10 +453,10 @@ fi
 #     a privileged remote session: it runs only when the operator supplies the
 #     email profile below; otherwise it reports SKIP so a dry run stays
 #     hermetic. It sends to the SES success simulator. The sudo
-#     password is the production host's, chosen by the account the production
-#     alias connects as through the shared credential rule, never by a variable
-#     naming a file: a path supplied by hand is how one person's run ends up
-#     under another's credential with nothing to say so.
+#     password is the production host's, typed at the terminal by the operator
+#     running this, never read from a file or a variable: a value supplied by
+#     hand is how one person's run ends up under another's credential with
+#     nothing to say so.
 #     Left out on request by a caller that proves the outbox as its own run, and
 #     then recorded as not proved rather than as a warning, as the DNS TTL is.
 if [[ "${SKIP_OUTBOX}" -eq 1 ]]; then
@@ -473,23 +470,28 @@ elif [[ "${MOCK_AWS}" -eq 0 && -n "${FOOTBAG_PRECUTOVER_EMAIL_PROFILE:-}" ]]; th
   # run's terminal, and handed on as --yes only once it has been typed.
   # shellcheck source=scripts/lib/host-env-remote.sh
   source scripts/lib/host-env-remote.sh
-  if require_operator_credential footbag-production production; then
+  # The production host sudo password is asked for once at the terminal (or
+  # reused, when the snapshot step already took it) and handed on to the send
+  # script on its stdin, never in argv.
+  if operator_password_acquire footbag-production; then
     echo "G10-OUTBOX sends REAL email through production SES and the outbox on"
     echo "footbag-production, to the SES success simulator."
     if confirm_from_tty "Type APPLY to send: " "APPLY"; then
       # Sends as the named runtime profile; reads the SES identity as the
       # identity this run settled on, since the runtime role cannot read one.
-      run_step "G10-OUTBOX" bash -c \
-        'bash scripts/verify-prod-email.sh --profile "$1" --read-profile "$3" --outbox --yes < "$2"' _ \
-        "${FOOTBAG_PRECUTOVER_EMAIL_PROFILE}" \
-        "${OPERATOR_CREDENTIAL_FILE}" \
-        "${AWS_PROFILE:-footbag-operator}"
+      g10_send() {
+        FOOTBAG_HOST_PASSWORD_HANDOFF=1 bash scripts/verify-prod-email.sh \
+          --profile "${FOOTBAG_PRECUTOVER_EMAIL_PROFILE}" \
+          --read-profile "${AWS_PROFILE:-footbag-operator}" --outbox --yes \
+          < <(printf '%s\n' "${SUDO_PASS}")
+      }
+      run_step "G10-OUTBOX" g10_send
     else
       results+=("GATE: G10-OUTBOX FAIL: not confirmed, so no mail was sent")
       fail=$((fail + 1))
     fi
   else
-    results+=("GATE: G10-OUTBOX FAIL: no usable production operator credential, so the live outbox smoke did not run (the reason is printed above)")
+    results+=("GATE: G10-OUTBOX FAIL: no production host sudo password was given, so the live outbox smoke did not run (the reason is printed above)")
     fail=$((fail + 1))
   fi
 else

@@ -26,6 +26,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync }
 import { join } from 'node:path';
 import { createScratchDir, removeScratch } from '../fixtures/scratchDir';
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
+import { handedOnRun } from '../fixtures/productionPasswordHandoff';
 import { hostIdentityAnswer } from '../fixtures/hostIdentityStub';
 import { awsIdentityStubEnv } from '../fixtures/awsIdentityStub';
 
@@ -437,6 +438,12 @@ describe('the operator half', () => {
     };
   }
   function runOperator(args: string[], env: NodeJS.ProcessEnv, script = OPERATOR_SCRIPT) {
+    // Production's password is never read from a redirected stdin: a calling
+    // run hands it on a pipe with the marker, so a production case is run that way.
+    if (args[args.indexOf('--target') + 1] === 'production') {
+      const h = handedOnRun(['bash', script, ...args], 'fixture-sudo-password', env);
+      return { status: h.status ?? -1, out: h.stdout + h.stderr, stderr: h.stderr };
+    }
     const r = spawnSync('setsid', ['bash', script, ...args], {
       encoding: 'utf8', input: 'fixture-sudo-password\n', env, ...SPAWN_GUARD,
     });

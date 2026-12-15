@@ -5,9 +5,12 @@
  * The body takes its inputs as shell variables, so it runs here directly. It
  * acts on fixed host paths as root, so the system tools it calls are stand-ins
  * on PATH: `install` records the mode, group and destination it was asked for
- * and copies the content into the case directory instead of /root/.aws;
- * `getent` and `groupadd` model the host's group database; `aws` answers the
- * identity proofs the body makes after writing. Each stand-in records its own
+ * and copies the content; `getent` and `groupadd` model the host's group
+ * database; `aws` answers the identity proofs the body makes after writing;
+ * `sleep` returns at once, so a proof retried for a minute on a host takes no
+ * time here. The body's one assignment of /root/.aws is pointed at the case
+ * directory, which may hold the files a host had before the run, and the
+ * install log names the host path again. Each stand-in records its own
  * argument list, which is how the suite sees that the secret never reached one.
  *
  * `getent group` answers in the group(5) line shape (name:password:gid:members),
@@ -57,6 +60,10 @@ interface CaseOpts {
   groupGid?: string;
   /** A profile whose identity proof fails. */
   failProfile?: string;
+  /** Fail only the first this-many identity proofs of failProfile; absent means every one. */
+  failFirst?: number;
+  /** The files the host held before this run, by name under /root/.aws. */
+  previous?: { credentials?: string; config?: string };
   /** What the go-live marker read answers: its value, or the client's error. */
   marker?: 'false' | 'not-found' | 'denied';
   /** Overrides for the assignments the wrapper emits. */
@@ -74,6 +81,13 @@ function runBody(opts: CaseOpts = {}) {
   fs.mkdirSync(bin, { recursive: true });
   fs.mkdirSync(tmp);
   if (opts.groupGid !== undefined) fs.writeFileSync(gidFile, opts.groupGid);
+  if (opts.previous) {
+    fs.mkdirSync(dest, { recursive: true });
+    for (const [name, body] of Object.entries(opts.previous)) {
+      if (body !== undefined) fs.writeFileSync(path.join(dest, name), body);
+    }
+  }
+  const proofCount = path.join(dir, 'proofs');
 
   const log = `printf '%s %s\\n' "$(basename "$0")" "$*" >> ${JSON.stringify(argvLog)}`;
   writeExec(path.join(bin, 'getent'), [
@@ -102,11 +116,13 @@ function runBody(opts: CaseOpts = {}) {
     '  esac',
     'done',
     `mkdir -p ${JSON.stringify(dest)}`,
+    // Logged under the host's own path, which is what the body was written for.
+    `host() { local p="$1"; printf '%s' "/root/.aws\${p#${dest}}"; }`,
     'if [[ "$dir" == 1 ]]; then',
-    `  printf 'dir %s %s %s\\n' "$mode" "$group" "\${args[0]}" >> ${JSON.stringify(installLog)}`,
+    `  printf 'dir %s %s %s\\n' "$mode" "$group" "$(host "\${args[0]}")" >> ${JSON.stringify(installLog)}`,
     'else',
     `  cp "\${args[0]}" ${JSON.stringify(dest)}/"$(basename "\${args[1]}")"`,
-    `  printf 'file %s %s %s\\n' "$mode" "$group" "\${args[1]}" >> ${JSON.stringify(installLog)}`,
+    `  printf 'file %s %s %s\\n' "$mode" "$group" "$(host "\${args[1]}")" >> ${JSON.stringify(installLog)}`,
     'fi',
   ]);
   writeExec(path.join(bin, 'aws'), [
@@ -115,19 +131,29 @@ function runBody(opts: CaseOpts = {}) {
     'profile=""; prev=""',
     'for a in "$@"; do [[ "$prev" == "--profile" ]] && profile="$a"; prev="$a"; done',
     'profile="${profile:-$AWS_PROFILE}"',
-    `if [[ -n "${opts.failProfile ?? ''}" && "$profile" == "${opts.failProfile ?? ''}" ]]; then`,
-    '  echo "An error occurred (AccessDenied) when calling the AssumeRole operation" >&2; exit 254',
+    'if [[ "$1 $2" == "sts get-caller-identity" ]]; then',
+    `  n=$(( $(cat ${JSON.stringify(proofCount)} 2>/dev/null || echo 0) + 1 )); echo "$n" > ${JSON.stringify(proofCount)}`,
+    `  if [[ -n "${opts.failProfile ?? ''}" && "$profile" == "${opts.failProfile ?? ''}" ]] && (( ${opts.failFirst ?? -1} < 0 || n <= ${opts.failFirst ?? -1} )); then`,
+    '    echo "An error occurred (AccessDenied) when calling the AssumeRole operation" >&2; exit 254',
+    '  fi',
     'fi',
     'case "$1 $2" in',
     `  "sts get-caller-identity") echo "arn:aws:sts::${ACCOUNT}:assumed-role/$profile/x" ;;`,
     `  "ssm get-parameter") ${markerAnswer(opts.marker ?? 'false')} ;;`,
     'esac',
   ]);
+  writeExec(path.join(bin, 'sleep'), ['#!/usr/bin/env bash', log]);
 
   // The caller sends the remote report helper ahead of the body on one stream,
   // so the body runs here the same way: the two files as one script.
   const stream = path.join(dir, 'stream.sh');
-  fs.writeFileSync(stream, `${fs.readFileSync(REMOTE_REPORT_LIB, 'utf8')}\n${fs.readFileSync(REMOTE_HALF, 'utf8')}`);
+  const half = fs.readFileSync(REMOTE_HALF, 'utf8');
+  const hostDir = 'AWS_DIR="/root/.aws"';
+  if (!half.includes(hostDir)) throw new Error(`the body no longer assigns ${hostDir} in one place`);
+  fs.writeFileSync(
+    stream,
+    `${fs.readFileSync(REMOTE_REPORT_LIB, 'utf8')}\n${half.replace(hostDir, `AWS_DIR=${JSON.stringify(dest)}`)}`,
+  );
   const res = spawnSync('bash', [stream], {
     encoding: 'utf-8',
     env: {
@@ -240,6 +266,96 @@ describe('install-host-credentials-remote.sh writes the runtime credential chain
     expect(res.stderr).toContain('group awscreds has gid 1600, expected 1500');
     expect(res.installs).toEqual([]);
     expect(res.credentials).toBe('');
+  });
+
+  const PREVIOUS = {
+    credentials: '[footbag-staging-source-profile]\naws_access_key_id = AKIAEXAMPLEEXAMPLE07\naws_secret_access_key = previous-secret-not-real\n',
+    config: '[profile footbag-staging-source-profile]\nregion = us-east-1\n',
+  };
+
+  it('puts the previous key back when the new one never proves, and names the key in force', () => {
+    // Defect caught: a new key that cannot assume the role left installed over
+    // the one that worked, so the site's next AWS call fails and the report
+    // does not say which key the host is now on.
+    const res = runBody({ groupGid: '1500', failProfile: 'footbag-staging-runtime', previous: PREVIOUS });
+    expect(res.status).toBe(1);
+    expect(res.credentials).toBe(PREVIOUS.credentials);
+    expect(res.config).toBe(PREVIOUS.config);
+    // Restored as the containers read it: root, group awscreds, 0640.
+    expect(res.installs.slice(-2)).toEqual([
+      'file 0640 awscreds /root/.aws/credentials',
+      'file 0640 awscreds /root/.aws/config',
+    ]);
+    expect(res.stderr).toMatch(new RegExp(`^${PROBLEM} ERROR .*AccessDenied.*key in force on the host is AKIAEXAMPLEEXAMPLE07`, 'm'));
+    // The kept copies held the old secret: none is left behind.
+    expect(res.tmpLeft).toEqual([]);
+    expect(res.argv).not.toContain('previous-secret-not-real');
+  });
+
+  it('keeps trying the proof for up to a minute before giving up', () => {
+    // Defect caught: a key IAM issued seconds ago, not yet accepted everywhere,
+    // counted as broken and taken off the host on the first refusal.
+    const late = runBody({ groupGid: '1500', failProfile: 'footbag-staging-source-profile', failFirst: 3, previous: PREVIOUS });
+    expect(late.status, late.stderr).toBe(0);
+    expect(late.credentials).toContain(AKID);
+    expect(late.stderr).not.toContain(PROBLEM);
+    // Bounded: a proof that never passes stops after twelve tries, five seconds apart.
+    const never = runBody({ groupGid: '1500', failProfile: 'footbag-staging-source-profile', previous: PREVIOUS });
+    expect(never.status).toBe(1);
+    expect(never.argv.match(/^aws sts get-caller-identity/gm)?.length).toBe(12);
+    // The pause is a stub that only logs its argument, so the run waits on nothing.
+    expect(never.argv.match(/^sleep[ ]5$/gm)?.length).toBe(11);
+  });
+
+  it('leaves the new files on a host that held none, and says no key there is proved', () => {
+    // Defect caught: a first install whose proof fails reported as "restored",
+    // which tells the operator a working key is in force when none ever was.
+    const res = runBody({ groupGid: '1500', failProfile: 'footbag-staging-runtime' });
+    expect(res.status).toBe(1);
+    expect(res.credentials).toContain(AKID);
+    expect(res.stderr).toMatch(new RegExp(`^${PROBLEM} ERROR .*held no credentials file before this run.*no key on this host is proved`, 'm'));
+  });
+
+  it('names the restored key from the source profile\'s own section, not the first key in the file', () => {
+    // Defect caught: a previous file carrying another profile ahead of the
+    // source profile made the report name that other key as the one in force,
+    // so the operator retires or trusts the wrong key.
+    const previous = {
+      credentials:
+        '[default]\naws_access_key_id = AKIAEXAMPLEEXAMPLE09\naws_secret_access_key = other-secret-not-real\n\n' +
+        '[footbag-staging-source-profile]\naws_access_key_id = AKIAEXAMPLEEXAMPLE07\naws_secret_access_key = previous-secret-not-real\n',
+      config: PREVIOUS.config,
+    };
+    const res = runBody({ groupGid: '1500', failProfile: 'footbag-staging-runtime', previous });
+    expect(res.status).toBe(1);
+    expect(res.stderr).toMatch(new RegExp(`^${PROBLEM} ERROR .*key in force on the host is AKIAEXAMPLEEXAMPLE07`, 'm'));
+    expect(res.stderr).not.toContain('AKIAEXAMPLEEXAMPLE09');
+  });
+
+  describe('its last line says which key the host\'s files hold', () => {
+    // The caller decides from this line whether the key it minted is in
+    // service on the host and so must be kept, whatever else failed.
+    const inForce = (stdout: string) => {
+      const lines = stdout.split('\n').filter(Boolean);
+      const marked = lines.filter((l) => l.startsWith('---FOOTBAG-KEY-IN-FORCE--- '));
+      expect(marked, 'exactly one key-in-force line').toHaveLength(1);
+      expect(lines[lines.length - 1], 'the key-in-force line ends the output').toBe(marked[0]);
+      return marked[0].slice('---FOOTBAG-KEY-IN-FORCE--- '.length);
+    };
+
+    it.each([
+      // Defect caught by each row: the caller told the wrong key is on the
+      // host, so it keeps a key no host uses or withdraws the one it runs on.
+      ['a proved install', 'NEW', { groupGid: '1500' }, 0],
+      ['a proved install whose go-live marker read then fails', 'NEW', { groupGid: '1500', marker: 'denied' }, 1],
+      ['a failed proof over files it put back', 'PREVIOUS', { groupGid: '1500', failProfile: 'footbag-staging-runtime', previous: PREVIOUS }, 1],
+      ['a failed proof on a host that held no files', 'NEW', { groupGid: '1500', failProfile: 'footbag-staging-runtime' }, 1],
+      ['a refusal before anything was written', 'NONE', { groupGid: '1600' }, 1],
+    ] as Array<[string, string, CaseOpts, number]>)('%s reports %s', (_name, expected, opts, status) => {
+      const res = runBody(opts);
+      expect(res.status, res.stderr).toBe(status);
+      expect(inForce(res.stdout)).toBe(expected);
+    });
   });
 
   it('refuses before touching the host when a value it needs is missing', () => {

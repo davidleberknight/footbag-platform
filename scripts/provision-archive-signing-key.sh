@@ -45,9 +45,10 @@
 #   all        generate (if absent), store, then tfvars.
 #
 # A rotation, in order: generate --next; tfvars --rotation into the values
-# file; terraform apply; rotate; deploy; wait one session lifetime (a day: an
-# archive cookie expires with the session it was issued beside); promote;
-# tfvars into the values file, clearing the retiring key; terraform apply.
+# file; terraform apply; rotate; deploy; wait one session lifetime (the
+# jwt_expiry_hours setting, 24 hours unless an admin changed it: an archive
+# cookie expires with the session it was issued beside); promote; tfvars into
+# the values file, clearing the retiring key; terraform apply.
 #
 # The private key never leaves the operator workstation except into SSM, and
 # is never printed. Only the public half is ever displayed.
@@ -471,10 +472,14 @@ do_rotate() {
   fi
   echo "Rotated ${PARAM_NAME} to the next key, read back and confirmed."
   echo ""
+  echo "Do not restart the host before the deploy: a restart in between pairs"
+  echo "the next key with the old key id, and archive cookies fail until it runs."
+  echo ""
   echo "Next:"
   echo "  1. Deploy ${TARGET_ENV}, so the host signs with the next key and names"
   echo "     its id: ./deploy_to_aws.sh --target ${TARGET_ENV}"
-  echo "  2. Wait one session lifetime, a day: cookies the old key signed expire"
+  echo "  2. Wait one session lifetime (the jwt_expiry_hours setting, 24 hours unless"
+  echo "     an admin changed it): cookies the old key signed expire"
   echo "     with their sessions."
   echo "  3. $0 --target ${TARGET_ENV} --profile <p> promote"
   echo "  4. $0 --target ${TARGET_ENV} tfvars into the values file, which"
@@ -509,7 +514,7 @@ do_promote() {
   mv -f "$NEXT_PRIVATE_KEY" "$PRIVATE_KEY"
   mv -f "$NEXT_PUBLIC_KEY" "$PUBLIC_KEY"
   echo "Promoted: ${PRIVATE_KEY} and ${PUBLIC_KEY} are the key Parameter Store holds."
-  echo "Next, once a day has passed since the rotation's deploy:"
+  echo "Next, once one session lifetime has passed since the rotation's deploy:"
   echo "  $0 --target ${TARGET_ENV} tfvars into the values file, which clears the"
   echo "  retiring key, then terraform apply."
 }

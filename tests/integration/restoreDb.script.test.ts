@@ -30,6 +30,7 @@ import { SPAWN_GUARD } from '../fixtures/spawnGuard';
 import { spawnAtTerminal } from '../fixtures/ptySession';
 import { awsIdentityStubEnv } from '../fixtures/awsIdentityStub';
 import { hostIdentityAnswer } from '../fixtures/hostIdentityStub';
+import { HANDED_ON_NOTE, handedOnRun } from '../fixtures/productionPasswordHandoff';
 import { insertSystemConfig } from '../fixtures/factories';
 
 const REMOTE_HALF = join(process.cwd(), 'scripts/internal/restore-db-remote.sh');
@@ -2413,20 +2414,14 @@ describe('the operator-facing restore script', () => {
     const pin = join(workDir, 'drill-pin');
     writeFileSync(pin, '[203.0.113.20]:22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKE\n', { mode: 0o644 });
 
-    const res = spawnSync('setsid', [
+    const res = handedOnRun([
       'bash', OPERATOR_SCRIPT, '--target', 'production', '--drill',
       '--snapshot', 'hourly/2026/10/05/footbag-20261005T120000Z.db.gz',
       '--audit-since', '2026-11-29T10:20:00Z', '--audit-action', 'auth.login_rate_limited',
-    ], {
-      encoding: 'utf8',
-      input: 'fixture-sudo-password\n',
-      env: {
-        ...process.env,
-        ...awsIdentityStubEnv(workDir),
-        PATH: `${stubDir}:${process.env.PATH ?? ''}`,
-        FOOTBAG_KNOWN_HOSTS: pin,
-      },
-      ...SPAWN_GUARD,
+    ], 'fixture-sudo-password', {
+      ...awsIdentityStubEnv(workDir),
+      PATH: `${stubDir}:${process.env.PATH ?? ''}`,
+      FOOTBAG_KNOWN_HOSTS: pin,
     });
 
     expect(res.status, res.stderr).toBe(0);
@@ -2471,19 +2466,13 @@ describe('the operator-facing restore script', () => {
     const pin = join(workDir, 'marked-pin');
     writeFileSync(pin, '[203.0.113.21]:22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKE\n', { mode: 0o644 });
 
-    const res = spawnSync('setsid', [
+    const res = handedOnRun([
       'bash', OPERATOR_SCRIPT, '--target', 'production', '--drill',
       '--snapshot', 'hourly/2026/10/05/footbag-20261005T120000Z.db.gz',
-    ], {
-      encoding: 'utf8',
-      input: 'fixture-sudo-password\n',
-      env: {
-        ...process.env,
-        ...awsIdentityStubEnv(workDir),
-        PATH: `${stubDir}:${process.env.PATH ?? ''}`,
-        FOOTBAG_KNOWN_HOSTS: pin,
-      },
-      ...SPAWN_GUARD,
+    ], 'fixture-sudo-password', {
+      ...awsIdentityStubEnv(workDir),
+      PATH: `${stubDir}:${process.env.PATH ?? ''}`,
+      FOOTBAG_KNOWN_HOSTS: pin,
     });
 
     expect(res.status).toBe(1);
@@ -2654,18 +2643,23 @@ describe('the operator-facing restore script', () => {
     return { stubDir, session, pin };
   }
 
+  /** Staging's password arrives on stdin from its file; production's is never
+   *  filed, so a production case hands it on down a pipe as a calling run does. */
   function runResume(args: string[], host: { stubDir: string; pin: string }) {
-    const res = spawnSync('setsid', ['bash', OPERATOR_SCRIPT, ...args], {
-      encoding: 'utf8',
-      input: 'fixture-sudo-password\n',
-      env: {
-        ...process.env,
-        ...awsIdentityStubEnv(workDir),
-        PATH: `${host.stubDir}:${process.env.PATH ?? ''}`,
-        FOOTBAG_KNOWN_HOSTS: host.pin,
-      },
-      ...SPAWN_GUARD,
-    });
+    const env = {
+      ...process.env,
+      ...awsIdentityStubEnv(workDir),
+      PATH: `${host.stubDir}:${process.env.PATH ?? ''}`,
+      FOOTBAG_KNOWN_HOSTS: host.pin,
+    };
+    const res = args.includes('production')
+      ? handedOnRun(['bash', OPERATOR_SCRIPT, ...args], 'fixture-sudo-password', env)
+      : spawnSync('setsid', ['bash', OPERATOR_SCRIPT, ...args], {
+        encoding: 'utf8',
+        input: 'fixture-sudo-password\n',
+        env,
+        ...SPAWN_GUARD,
+      });
     return { status: res.status ?? -1, stdout: res.stdout ?? '', stderr: res.stderr ?? '' };
   }
 
@@ -2693,7 +2687,9 @@ describe('the operator-facing restore script', () => {
 
     expect(res.status).toBe(1);
     expect(res.stderr).toContain('Backups on footbag-staging are PAUSED');
-    expect(res.stderr).toContain('bash scripts/restore-db.sh --target staging --resume-erasure-replay');
+    // Defect caught: a resume command pasted from this line that leaves out
+    // staging's credential redirect, and so is refused for want of it.
+    expect(res.stderr).toContain('< ~/AWS/AWS_OPERATOR.txt bash scripts/restore-db.sh --target staging --resume-erasure-replay');
   });
 
   // Defect caught: a production resume, which starts the public site, sent to
@@ -2703,6 +2699,8 @@ describe('the operator-facing restore script', () => {
     const res = runResume(['--target', 'production', '--resume-erasure-replay'], host);
 
     expect(res.status).toBe(1);
+    // The refusal is the missing confirmation, not a missing password.
+    expect(res.stderr).toContain(HANDED_ON_NOTE);
     expect(existsSync(host.session) ? readFileSync(host.session, 'utf8') : '')
       .not.toContain('RESUME_ERASURE_REPLAY');
   });
@@ -2818,23 +2816,17 @@ describe('the operator-facing restore script', () => {
     const pin = join(workDir, 'pre-flip-pin');
     writeFileSync(pin, '[203.0.113.40]:22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKE\n', { mode: 0o644 });
 
-    const res = spawnSync('setsid', [
+    const res = handedOnRun([
       'bash', OPERATOR_SCRIPT, '--target', 'production', '--pre-flip',
       '--bucket', 'footbag-production-db-snapshots-dr',
       '--snapshot', 'pre-flip/pre-cutover-20261215T000000Z/pre-cutover-20261215T000000Z.db.gz',
       ...extraArgs,
-    ], {
-      encoding: 'utf8',
-      input: 'fixture-sudo-password\n',
-      env: {
-        ...process.env,
-        ...awsIdentityStubEnv(workDir),
-        PATH: `${stubDir}:${process.env.PATH ?? ''}`,
-        FOOTBAG_KNOWN_HOSTS: pin,
-        RESTORE_DB_AWS_BIN: awsStub,
-        ...emailEnv,
-      },
-      ...SPAWN_GUARD,
+    ], 'fixture-sudo-password', {
+      ...awsIdentityStubEnv(workDir),
+      PATH: `${stubDir}:${process.env.PATH ?? ''}`,
+      FOOTBAG_KNOWN_HOSTS: pin,
+      RESTORE_DB_AWS_BIN: awsStub,
+      ...emailEnv,
     });
     const lines = (p: string) => (existsSync(p) ? readFileSync(p, 'utf8').split('\n').filter(Boolean) : []);
     return {
@@ -2994,16 +2986,14 @@ describe('the operator-facing restore script', () => {
     chmodSync(join(stubDir, 'aws'), 0o755);
     const pin = join(workDir, 'rollback-pin');
     writeFileSync(pin, '[203.0.113.41]:22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKE\n', { mode: 0o644 });
-    const credFile = join(workDir, 'rollback-cred');
-    writeFileSync(credFile, 'fixture-sudo-password\n', { mode: 0o600 });
-
     const inner = ['bash', OPERATOR_SCRIPT, '--target', 'production', '--pre-flip',
       '--bucket', 'footbag-production-db-snapshots-dr',
       '--snapshot', 'pre-flip/pre-cutover-20261215T000000Z/pre-cutover-20261215T000000Z.db.gz',
       ...extraArgs,
     ].map((a) => JSON.stringify(a)).join(' ');
-    const res = spawnAtTerminal(`${inner} < ${JSON.stringify(credFile)}; echo "EXIT=$?"`, {
-      typed: 'APPLY\n',
+    // Production's password is typed at the terminal, then the confirmation.
+    const res = spawnAtTerminal(`${inner}; echo "EXIT=$?"`, {
+      typed: ['fixture-sudo-password\n', 'APPLY\n'],
       env: {
         ...process.env,
         ...awsIdentityStubEnv(workDir),

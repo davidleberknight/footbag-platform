@@ -374,15 +374,14 @@ describe('offboard-dev-tester refuses the wrong caller and the wrong subject', (
 describe('offboard-dev-tester on a maintainer\'s own machine', () => {
   it('removes everything of the named identity and leaves every administrative file byte for byte', () => {
     // The holder offboards themselves on the machine that holds footbag-operator,
-    // both runtime chains sourced from it, the shared account's password files
-    // and the alias stanzas. Each must come out exactly as it went in.
+    // both runtime chains sourced from it, the shared account's staging
+    // password file and the alias stanzas. Each must come out exactly as it went in.
     writeFileSync(awsCred, `${OPERATOR_SECTION}\n${NAMED_CRED}`, 'utf-8');
     const namedProfile = `[profile FootbagDevTester]\nrole_arn = arn:aws:iam::111122223333:role/FootbagDevTester\nsource_profile = ${ACCOUNT}\nrole_session_name = ${ACCOUNT}\n`;
     writeFileSync(awsConfig, OPERATOR_PROFILES + namedProfile, 'utf-8');
     writeFileSync(sshConfig, blockFor(ACCOUNT) + ADMIN_STANZAS, 'utf-8');
     mkdirSync(join(workDir, 'AWS'), { recursive: true });
     writeFileSync(join(workDir, 'AWS', 'AWS_OPERATOR.txt'), ADMIN_FILES['AWS/AWS_OPERATOR.txt']);
-    writeFileSync(join(workDir, 'AWS', 'AWS_OPERATOR_PRODUCTION.txt'), ADMIN_FILES['AWS/AWS_OPERATOR_PRODUCTION.txt']);
     writeFileSync(join(workDir, 'AWS', 'DEV_TESTER_HOST.txt'), 'their-password\n');
     mkdirSync(join(workDir, '.ssh'), { recursive: true });
     writeFileSync(namedKey, 'private');
@@ -399,8 +398,11 @@ describe('offboard-dev-tester on a maintainer\'s own machine', () => {
     expect(readFileSync(awsConfig, 'utf-8')).toBe(OPERATOR_PROFILES);
     expect(readFileSync(sshConfig, 'utf-8')).toBe(ADMIN_STANZAS);
     expect(readFileSync(join(workDir, 'AWS', 'AWS_OPERATOR.txt'), 'utf-8')).toBe(ADMIN_FILES['AWS/AWS_OPERATOR.txt']);
-    expect(readFileSync(join(workDir, 'AWS', 'AWS_OPERATOR_PRODUCTION.txt'), 'utf-8')).toBe(ADMIN_FILES['AWS/AWS_OPERATOR_PRODUCTION.txt']);
+    // Defect caught: an offboarding leaving the named password file behind, or
+    // filing any other credential, such as a production password, which is
+    // typed at the terminal and never filed.
     expect(existsSync(join(workDir, 'AWS', 'DEV_TESTER_HOST.txt'))).toBe(false);
+    expect(readdirSync(join(workDir, 'AWS'))).toEqual(['AWS_OPERATOR.txt']);
     expect(existsSync(`${namedKey}.onboarded`), 'the acceptance marker goes with the pair').toBe(false);
     expect(r.stdout).toMatch(/acceptance marker: removed/);
   });

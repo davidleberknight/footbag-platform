@@ -46,8 +46,9 @@
 #   - A host that records another environment, before anything is read.
 #   - Any AWS identity it cannot settle, for the alarm and log reads.
 #
-# Usage. The host sudo password is read from stdin, line 1:
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/verify-prelive-probes.sh --target production
+# Usage. On staging the host sudo password is read from stdin, line 1.
+# Production's is never filed: the run asks for it once at the terminal.
+#   bash scripts/verify-prelive-probes.sh --target production
 #   < ~/AWS/AWS_OPERATOR.txt bash scripts/verify-prelive-probes.sh --target staging --profile footbag-operator
 #
 # Flags:

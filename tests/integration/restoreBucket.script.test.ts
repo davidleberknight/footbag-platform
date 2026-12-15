@@ -27,6 +27,7 @@ import * as path from 'node:path';
 import * as fs from 'node:fs';
 
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
+import { detachedRun, handedOnRun } from '../fixtures/productionPasswordHandoff';
 import { createScratchDir, removeScratch } from '../fixtures/scratchDir';
 import { awsIdentityStubEnv } from '../fixtures/awsIdentityStub';
 import { connectingAs, SHARED_ACCOUNT } from '../fixtures/sshConfigStub';
@@ -380,10 +381,7 @@ function run(args: string[], env: Record<string, string> = {}, target = 'staging
   const knownHosts = path.join(dir, 'known_hosts');
   fs.writeFileSync(knownHosts, `footbag-${target} ssh-ed25519 AAAAstub\n`, { mode: 0o600 });
   const envFile = hostDatabase(target, described ?? worldMediaKeys());
-  const res = spawnSync('bash', [SCRIPT, ...args], {
-    encoding: 'utf8',
-    input: operatorStdin,
-    env: {
+  const runEnv: NodeJS.ProcessEnv = {
       ...process.env,
       ...connectingAs(SHARED_ACCOUNT, dir),
       FOOTBAG_HOST_SSH_BIN: hostSsh,
@@ -405,7 +403,18 @@ function run(args: string[], env: Record<string, string> = {}, target = 'staging
       FAKE_CONCURRENT_WRITE: '', FAKE_RACE_AFTER_HEAD: '', FAKE_DELETE_AFTER_HEAD: '', FAKE_COPY_ID_WRONG: '',
       FAKE_NOW: '2026-11-20T00:00:00+00:00',
       ...env,
-    },
+  };
+  // Production's password is never read from a redirected stdin: a calling run
+  // hands it on a pipe with the marker, so a production case is run that way.
+  if (target === 'production') {
+    return operatorStdin
+      ? handedOnRun(['bash', SCRIPT, ...args], operatorStdin.replace(/\n$/, ''), runEnv)
+      : detachedRun(['bash', SCRIPT, ...args], runEnv);
+  }
+  const res = spawnSync('bash', [SCRIPT, ...args], {
+    encoding: 'utf8',
+    input: operatorStdin,
+    env: runEnv,
     ...SPAWN_GUARD,
   });
   return { status: res.status, stdout: res.stdout, stderr: res.stderr };

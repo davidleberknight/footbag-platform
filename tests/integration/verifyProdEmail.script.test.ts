@@ -32,6 +32,9 @@ import { SPAWN_GUARD } from '../fixtures/spawnGuard';
 import { createScratchDir, removeScratch } from '../fixtures/scratchDir';
 import { awsIdentityStubEnv } from '../fixtures/awsIdentityStub';
 import { spawnAtTerminal } from '../fixtures/ptySession';
+import {
+  HAS_SETSID, HANDED_ON_NOTE, PRODUCTION_PROMPT, detachedRun, handedOnRun,
+} from '../fixtures/productionPasswordHandoff';
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const SCRIPT = path.join(REPO_ROOT, 'scripts', 'verify-prod-email.sh');
@@ -178,16 +181,15 @@ function withRead(args: string[]): string[] {
 
 /**
  * The run at a terminal, typing APPLY at each confirmation, with --yes dropped:
- * the inbox and suppression legs refuse --yes. Any credential arrives on stdin
- * from a file, as an operator's redirect delivers it; the terminal shows both
- * streams as one.
+ * the inbox and suppression legs refuse --yes. A leg that reaches the host is
+ * first asked for the production host sudo password, which `password` types;
+ * the terminal shows both streams as one.
  */
-function atTerminal(args: string[], env: NodeJS.ProcessEnv, input = '') {
+function atTerminal(args: string[], env: NodeJS.ProcessEnv, password?: string) {
   const word = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
-  const inputFile = path.join(dir, 'terminal-stdin.txt');
-  fs.writeFileSync(inputFile, input, { mode: 0o600 });
-  const command = `${['bash', SCRIPT, ...args.filter((a) => a !== '--yes')].map(word).join(' ')} < ${word(inputFile)}`;
-  const t = spawnAtTerminal(command, { typed: Array(4).fill('APPLY\n'), env });
+  const command = ['bash', SCRIPT, ...args.filter((a) => a !== '--yes')].map(word).join(' ');
+  const typed = [...(password !== undefined ? [`${password}\n`] : []), ...Array(4).fill('APPLY\n')];
+  const t = spawnAtTerminal(command, { typed, env });
   const out = (t.stdout ?? '').replace(/\r\n/g, '\n');
   return { status: t.status, stdout: out, stderr: out };
 }
@@ -360,18 +362,67 @@ describe('verify-prod-email.sh DKIM signing report', () => {
 describe('verify-prod-email.sh bounce probe', () => {
   function diagnostics(lines: string): string {
     const p = path.join(dir, 'host-diagnostics.sh');
+    // Each read records the password it was handed, as the real diagnostics
+    // take it, in a log of its own so the call count stays one line per read.
     fs.writeFileSync(p, [
       '#!/usr/bin/env bash',
       `printf '%s\\n' "$*" >> ${JSON.stringify(path.join(dir, 'diagnostics.log'))}`,
+      'pw="(not handed)"',
+      '[[ "${FOOTBAG_HOST_PASSWORD_HANDOFF:-}" == 1 ]] && { IFS= read -r pw || true; }',
+      `printf '%s\\n' "$pw" >> ${JSON.stringify(path.join(dir, 'diagnostics-handed.log'))}`,
       `n="$(wc -l < ${JSON.stringify(path.join(dir, 'diagnostics.log'))})"`,
       lines,
     ].join('\n'), { mode: 0o755 });
     return p;
   }
-  const probe = (standIn: string, wait = '120') =>
-    run(['--profile', 'footbag-production', '--yes', '--bounce-probe'], {
-      VERIFY_PROD_EMAIL_HOST_DIAGNOSTICS: standIn, VERIFY_PROD_EMAIL_BOUNCE_WAIT_SECS: wait, VERIFY_PROD_EMAIL_POLL_SECS: '0',
-    });
+  /**
+   * The probe reads the production host, so the run is handed the password as
+   * a calling run (the readiness sitting) hands it; `withhold` runs it with no
+   * terminal and nothing handed on.
+   */
+  const probe = (standIn: string, wait = '120', withhold = false) => {
+    fs.writeFileSync(path.join(fakeBin, 'ssh'), [
+      '#!/usr/bin/env bash',
+      'if [[ "$1" == -G ]]; then printf "hostname 203.0.113.10\\nuser footbag\\nport 22\\n"; exit 0; fi',
+      'echo "bare ssh refused in this suite: $*" >&2',
+      'exit 255',
+    ].join('\n'), { mode: 0o755 });
+    const args = ['bash', SCRIPT, ...withRead(['--profile', 'footbag-production', '--yes', '--bounce-probe'])];
+    const env = {
+      ...process.env,
+      ...awsIdentityStubEnv(dir),
+      TF_OUTPUT_BIN: writeFakeTerraform('noreply@footbag.org'),
+      PATH: `${fakeBin}:${process.env.PATH ?? ''}`,
+      VERIFY_PROD_EMAIL_HOST_DIAGNOSTICS: standIn,
+      VERIFY_PROD_EMAIL_BOUNCE_WAIT_SECS: wait,
+      VERIFY_PROD_EMAIL_POLL_SECS: '0',
+    };
+    return withhold ? detachedRun(args, env) : handedOnRun(args, PROBE_PW, env);
+  };
+  const PROBE_PW = 'fixture-production-sudo-password';
+
+  // Defect caught: each feed read asking the operator for the production
+  // password again, refusing because its output is captured, or being handed
+  // nothing and failing at sudo on the host as a wrong password.
+  it.skipIf(!HAS_SETSID)('hands every feed read the password the run was given', () => {
+    const r = probe(diagnostics([
+      'if (( n < 2 )); then echo "NO BOUNCE processed after x"; exit 3; fi',
+      'echo "BOUNCE 2026-12-10T10:00:05Z evt-1 mail=0100019a-msg-bounce"; exit 0',
+    ].join('\n')));
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stderr).toContain(HANDED_ON_NOTE);
+    expect(r.stderr).not.toContain(PRODUCTION_PROMPT);
+    expect(fs.readFileSync(path.join(dir, 'diagnostics-handed.log'), 'utf8')).toBe(`${PROBE_PW}\n${PROBE_PW}\n`);
+  });
+
+  // Defect caught: a probe that sends real mail and only then finds it has no
+  // password to read the feed with, so the send is spent proving nothing.
+  it.skipIf(!HAS_SETSID)('sends nothing when it has no production password to read the feed with', () => {
+    const r = probe(diagnostics('exit 0'), '120', true);
+    expect(r.status).toBe(2);
+    expect(r.stderr).toMatch(/typed at the terminal, and this\s+run has none/);
+    expect(sends()).toHaveLength(0);
+  });
 
   // Defect caught: the probe reported as proved on the send alone, with the
   // feed never read.
@@ -536,8 +587,6 @@ describe('verify-prod-email.sh outbox leg', () => {
     );
     const knownHosts = path.join(dir, 'known_hosts');
     fs.writeFileSync(knownHosts, 'footbag-production ssh-ed25519 AAAAstub\n', { mode: 0o600 });
-    const cred = path.join(dir, 'credential.txt');
-    fs.writeFileSync(cred, 'stub-sudo-pass\nSECOND-LINE-MARKER\n', { mode: 0o600 });
 
     // A named address beside --outbox gets its own direct send; the outbox row
     // still goes to the simulator, which proves the chain with no mailbox.
@@ -546,7 +595,7 @@ describe('verify-prod-email.sh outbox leg', () => {
       PATH: `${fakeBin}:${process.env.PATH ?? ''}`,
       FOOTBAG_HOST_SSH_BIN: standIn,
       FOOTBAG_KNOWN_HOSTS: knownHosts,
-    }, fs.readFileSync(cred, 'utf8'));
+    }, 'stub-sudo-pass');
     expect(r.status, String(r.stderr)).toBe(0);
 
     const streams = fs.readdirSync(sessions).map((f) => fs.readFileSync(path.join(sessions, f), 'utf8'));
@@ -555,8 +604,11 @@ describe('verify-prod-email.sh outbox leg', () => {
     expect(streams.some((s) => s.includes(`SMOKE_TO=success@simulator.amazonses.com`))).toBe(true);
     for (const s of streams) {
       expect(s.split('\n')[0]).toBe('stub-sudo-pass');
-      expect(s).not.toContain('SECOND-LINE-MARKER');
     }
+    // Defect caught: the production password asked for once per session, or
+    // echoed on the terminal as it is typed.
+    expect(r.stdout.split(PRODUCTION_PROMPT)).toHaveLength(2);
+    expect(r.stdout).not.toContain('stub-sudo-pass');
   });
 });
 
@@ -630,7 +682,7 @@ describe('verify-prod-email.sh suppression proof', () => {
       PATH: `${fakeBin}:${process.env.PATH ?? ''}`,
       FOOTBAG_HOST_SSH_BIN: standIn,
       FOOTBAG_KNOWN_HOSTS: knownHosts,
-    }, 'stub-sudo-pass\nSECOND-LINE-MARKER\n');
+    }, 'stub-sudo-pass');
     const log = fs.existsSync(callLog) ? fs.readFileSync(callLog, 'utf8').split('\n').filter(Boolean) : [];
     return { r, log };
   }

@@ -36,8 +36,9 @@
 #   - Report done when the positive read fails, whatever the refusals said.
 #   - Count a firewall whose rules could not be read as admitting no IPv6 range.
 #
-# It changes nothing anywhere. The host read takes the host sudo password from
-# the operator credential file, as every host diagnostic does. The firewall
+# It changes nothing anywhere. The host read takes staging's host sudo password
+# from the operator credential file, as every host diagnostic does; production's
+# is asked for once at the terminal, or handed on by a calling run. The firewall
 # read runs as whichever AWS identity the shell carries, or the operator's
 # profile when it carries none, and says on stderr which.
 #
@@ -90,6 +91,15 @@ HOST_DIAG="${VERIFY_ORIGIN_FENCE_HOST_DIAG:-${SCRIPT_DIR}/host-diagnostics.sh}"
 AWS_BIN="${VERIFY_ORIGIN_FENCE_AWS_BIN:-aws}"
 [[ -n "${VERIFY_ORIGIN_FENCE_AWS_BIN:-}" ]] \
   && echo "== NOTE: VERIFY_ORIGIN_FENCE_AWS_BIN replaces the aws CLI for this run (${AWS_BIN})." >&2
+
+# Production's host password is asked for here, once, before anything is read,
+# so a run that cannot have it costs nothing; the host read below is handed it.
+# A calling run that already holds it hands it on instead. Staging's diagnostics
+# read their own file.
+if [[ "$TARGET" == production ]]; then
+  operator_password_acquire "footbag-production" \
+    || cr_die "the host read needs the production host sudo password; nothing was read"
+fi
 
 TF_DIR="terraform/${TARGET}"
 
@@ -163,7 +173,12 @@ echo "== 3. On the host, past the firewall (nginx must close it)"
 HOST_OUT="$(mktemp "${TMPDIR:-/tmp}/footbag-origin-fence.XXXXXX")"
 cr_cleanup rm -f "$HOST_OUT"
 HOST_RC=0
-bash "$HOST_DIAG" --target "$TARGET" origin-fence >"$HOST_OUT" 2>&1 || HOST_RC=$?
+if [[ "$TARGET" == production ]]; then
+  FOOTBAG_HOST_PASSWORD_HANDOFF=1 bash "$HOST_DIAG" --target "$TARGET" origin-fence \
+    < <(printf '%s\n' "$SUDO_PASS") >"$HOST_OUT" 2>&1 || HOST_RC=$?
+else
+  bash "$HOST_DIAG" --target "$TARGET" origin-fence >"$HOST_OUT" 2>&1 || HOST_RC=$?
+fi
 sed 's/^/  /' "$HOST_OUT"
 # The verdict is the diagnostic's own last word and its exit together: either
 # alone could be a run cut short.

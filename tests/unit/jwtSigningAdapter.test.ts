@@ -193,9 +193,12 @@ describe('jwtSigningAdapter — KMS signer (injected fake client)', () => {
     expect(sent!.input.MessageType).toBe('RAW');
   });
 
-  it('puts the KMS key ARN in the JWT kid header', async () => {
+  it('puts the configured KMS key alias in the JWT kid header', async () => {
+    // Defect caught: the kid header carries something other than the
+    // configured key id (a resolved ARN, say), so every session token names a
+    // key the verifier does not know and publishes the account id.
     const fake = makeFakeKms();
-    const keyId = 'arn:aws:kms:us-east-1:0:key/xyz';
+    const keyId = 'alias/footbag-staging-jwt';
     const signer = createKmsJwtAdapter({ keyId, kmsClient: fake.client });
     const token = await signer.signJwt({ sub: 'm-1', passwordVersion: 0 });
     expect(decodeHeader(token).kid).toBe(keyId);

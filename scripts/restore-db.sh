@@ -188,29 +188,29 @@
 #                       scripts/rehearse-live-recovery.sh drives it. Refused on
 #                       production, where the production-live marker decides.
 #
-# Usage (the sudo password is read from stdin, line 1, for --target with or
-# without --drill; --to-local needs none).
+# Usage (--target, with or without --drill, needs the host sudo password;
+# --to-local needs none).
 #
-# Which file holds that password follows the account the alias connects as, and
-# each account has its own file per environment, because staging and production
-# are separate hosts with separate passwords:
+# On staging it is read from stdin, line 1, from the file that follows the
+# account the alias connects as:
 #
-#   shared footbag account:  ~/AWS/AWS_OPERATOR.txt   ~/AWS/AWS_OPERATOR_PRODUCTION.txt
+#   shared footbag account:  ~/AWS/AWS_OPERATOR.txt
 #   your own named account:  ~/AWS/DEV_TESTER_HOST.txt  (staging only; none on production)
 #
-# A run started without the redirect names the one it needs.
+# A staging run started without the redirect names the one it needs.
+# Production's is never filed: the run asks for it once at the terminal.
 #
 #   # the restore drill, from the primary bucket and then from the DR bucket:
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/restore-db.sh --target production --drill
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/restore-db.sh --target production --drill \
+#   bash scripts/restore-db.sh --target production --drill
+#   bash scripts/restore-db.sh --target production --drill \
 #       --bucket footbag-production-db-snapshots-dr
 #   < ~/AWS/DEV_TESTER_HOST.txt bash scripts/restore-db.sh --target staging
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/restore-db.sh --target production --snapshot routine/2026/08/21/footbag-20260821T055900Z.db.gz
+#   bash scripts/restore-db.sh --target production --snapshot routine/2026/08/21/footbag-20260821T055900Z.db.gz
 #   # finishing a restore whose erasure replay did not complete:
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/restore-db.sh --target production --resume-erasure-replay
+#   bash scripts/restore-db.sh --target production --resume-erasure-replay
 #   bash scripts/restore-db.sh --source staging --to-local /tmp/drill.db --dry-run
 #   # the cutover rollback, both flags, onto the live host:
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/restore-db.sh --target production \
+#   bash scripts/restore-db.sh --target production \
 #       --pre-flip --bucket footbag-production-db-snapshots-dr
 #
 # Test seam (CI only; operators never set it), announced on stderr:
@@ -424,7 +424,7 @@ AWS_BIN="${RESTORE_DB_AWS_BIN:-aws}"
 PENDING_EXIT=3
 report_replay_pending() {
   echo "" >&2
-  cr_error "the erasure replay on ${SSH_ALIAS} has NOT completed. Backups on ${SSH_ALIAS} are PAUSED and the site is STOPPED, and both stay that way, across a reboot or a deploy, until the replay is finished. Finish it with: bash scripts/restore-db.sh --target ${TARGET} --resume-erasure-replay"
+  cr_error "the erasure replay on ${SSH_ALIAS} has NOT completed. Backups on ${SSH_ALIAS} are PAUSED and the site is STOPPED, and both stay that way, across a reboot or a deploy, until the replay is finished. Finish it with: ${OPERATOR_CREDENTIAL_DISPLAY:+< ${OPERATOR_CREDENTIAL_DISPLAY} }bash scripts/restore-db.sh --target ${TARGET} --resume-erasure-replay"
   echo "       The host's own output above names the database in place and the one it replaced." >&2
 }
 
@@ -472,7 +472,7 @@ if (( RESUME )); then
   # shellcheck source=lib/host-env-remote.sh
   source "${SCRIPT_DIR}/lib/host-env-remote.sh"
   require_operator_stdin "scripts/restore-db.sh --target $TARGET --resume-erasure-replay" \
-    "$SSH_ALIAS" "$TARGET" || die "no operator credential on standard input"
+    "$SSH_ALIAS" "$TARGET" || die "no host sudo password for ${SSH_ALIAS} (the reason is printed above)"
   require_ssh_alias "$SSH_ALIAS" || die "no usable ssh alias ${SSH_ALIAS}"
   require_host_is "$SSH_ALIAS" "$TARGET" || die "the host behind ${SSH_ALIAS} did not confirm it is ${TARGET}"
   [[ -r "$REMOTE_HALF" ]] || die "missing remote half: $REMOTE_HALF"
@@ -900,7 +900,7 @@ ASSUME_YES=no
 source "${SCRIPT_DIR}/lib/host-env-remote.sh"
 
 require_operator_stdin "scripts/restore-db.sh --target $TARGET" \
-  "$SSH_ALIAS" "$TARGET" || die "no operator credential on standard input"
+  "$SSH_ALIAS" "$TARGET" || die "no host sudo password for ${SSH_ALIAS} (the reason is printed above)"
 require_ssh_alias "$SSH_ALIAS" || die "no usable ssh alias ${SSH_ALIAS}"
 require_host_is "$SSH_ALIAS" "$TARGET" || die "the host behind ${SSH_ALIAS} did not confirm it is ${TARGET}"
 [[ -r "$REMOTE_HALF" ]] || die "missing remote half: $REMOTE_HALF"

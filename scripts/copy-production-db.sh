@@ -37,15 +37,17 @@
 #   - --to-staging on any target but production, or from a host whose snapshot
 #     bucket is not production's.
 #
-# Usage. The host sudo password is read from stdin, line 1. Which file holds it
-# follows the account the alias connects as:
+# Usage. On staging the host sudo password is read from stdin, line 1, from the
+# file that follows the account the alias connects as:
 #
-#   shared footbag account:  ~/AWS/AWS_OPERATOR.txt   ~/AWS/AWS_OPERATOR_PRODUCTION.txt
+#   shared footbag account:  ~/AWS/AWS_OPERATOR.txt
 #   your own named account:  ~/AWS/DEV_TESTER_HOST.txt  (staging only; none on production)
 #
+# Production's is never filed: the run asks for it once at the terminal.
+#
 #   < ~/AWS/AWS_OPERATOR.txt bash scripts/copy-production-db.sh --target staging
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/copy-production-db.sh --target production
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/copy-production-db.sh --target production --to-staging
+#   bash scripts/copy-production-db.sh --target production
+#   bash scripts/copy-production-db.sh --target production --to-staging
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

@@ -45,6 +45,17 @@ import { HAS_PTY_DRIVER, spawnAtTerminal } from '../fixtures/ptySession';
 
 const SCRIPT = join(process.cwd(), 'scripts/restore-host.sh');
 
+/**
+ * What a sibling's stand-in appends to the password line it records: a
+ * production password the run handed on arrives marked, and only by a pipe, so
+ * a sibling left to ask at the terminal again, or one given the marker over
+ * anything but a pipe, shows in the record.
+ */
+const HANDED = '[[ "${FOOTBAG_HOST_PASSWORD_HANDOFF:-}" == 1 ]] && { [[ -p /dev/stdin ]] && echo " (handed on)" || echo " (marked, not a pipe)"; }';
+/** The production host sudo password, typed once at the terminal. */
+const PROD_PW = 'fixture-prod-password';
+const PROD_PROMPT = 'Host sudo password for footbag-production: ';
+
 /** A fixed clock, so the new instance's name and the elapsed time are known. */
 const NOW = 1793000000;
 const stampAt = (epoch: number) => new Date(epoch * 1000).toISOString().replace(/[-:T]/g, '').slice(0, 12);
@@ -273,7 +284,7 @@ function writeTerraformStub(): void {
     'shift  # -chdir',
     'echo "terraform $*" >> "$S/calls.log"',
     `newname() { local n; n="$(sed -n 's/^lightsail_instance_name = "\\(.*\\)"$/\\1/p' "$VALUES" | tail -1)"; printf '%s' "\${n:-${OLD}}"; }`,
-    'placement() { printf \'"blueprint_id":"ubuntu_24_04","bundle_id":"%s","key_pair_name":"footbag-staging-operator","availability_zone":"us-east-1a"\' "${TREE_BUNDLE:-small_3_0}"; }',
+    'placement() { printf \'"blueprint_id":"ubuntu_24_04","bundle_id":"%s","key_pair_name":"%s","availability_zone":"us-east-1a"\' "${TREE_BUNDLE:-small_3_0}" "${TREE_KEY_PAIR:-footbag-staging-operator}"; }',
     'plan() {',
     '  local inst ports attach param extra="${PLAN_EXTRA:-}" n; n="$(newname)"',
     // The parameter publishing the instance's name, which the rename updates.
@@ -346,7 +357,7 @@ function writeTerraformStub(): void {
     '[[ -n "${FAIL_ON:-}" && "$FAIL_ON" == "pin-installer" ]] && exit 1',
     `name="\${PIN_TF_NAME:-$(${JSON.stringify(join(bin, 'terraform'))} -chdir=terraform/staging output -raw lightsail_instance_name)}"`,
     `: > ${JSON.stringify(pinFile)}`,
-    `while IFS=$'\\t' read -r alg pub; do printf '%s %s %s footbag-staging\\n[%s]:2222 %s %s footbag-staging\\n' ${IP} "$alg" "$pub" ${IP} "$alg" "$pub" >> ${JSON.stringify(pinFile)}; done < "$S/hostkeys-$name"`,
+    `while IFS=$'\\t' read -r alg pub; do printf '%s %s %s footbag-%s\\n[%s]:2222 %s %s footbag-%s\\n' ${IP} "$alg" "$pub" "\${PIN_ENV:-staging}" ${IP} "$alg" "$pub" "\${PIN_ENV:-staging}" >> ${JSON.stringify(pinFile)}; done < "$S/hostkeys-$name"`,
     'exit 0',
   ]);
   // scripts/restore-db.sh's stand-in: records how it was asked, the password
@@ -355,7 +366,7 @@ function writeTerraformStub(): void {
   exe(join(bin, 'restore-db'), [
     `S=${JSON.stringify(st)}`,
     'echo "restore-db $*" >> "$S/calls.log"',
-    'IFS= read -r line; printf "%s" "$line" > "$S/restore-db-stdin"',
+    `IFS= read -r line; printf "%s%s" "$line" "$(${HANDED})" > "$S/restore-db-stdin"`,
     'cat "${FOOTBAG_KNOWN_HOSTS:-/dev/null}" > "$S/restore-db-pin" 2>/dev/null || true',
     `cp "$S/ports-$(cut -f2 "$S/staticip").json" "$S/ports-at-db-restore.json"`,
     '[[ -n "${FAIL_ON:-}" && "$FAIL_ON" == "restore-db" ]] && { echo "restore-db stand-in: refused" >&2; exit 1; }',
@@ -369,7 +380,7 @@ function writeTerraformStub(): void {
   exe(join(bin, 'harden-sshd'), [
     `S=${JSON.stringify(st)}`,
     'echo "harden-sshd $*" >> "$S/calls.log"',
-    'IFS= read -r line; printf "%s\\n" "$line" >> "$S/harden-sshd-stdin"',
+    `IFS= read -r line; printf "%s%s\\n" "$line" "$(${HANDED})" >> "$S/harden-sshd-stdin"`,
     'case "$3" in',
     '  --apply)',
     '    [[ -n "${FAIL_ON:-}" && "$FAIL_ON" == "harden-apply" ]] && { echo "harden-sshd stand-in: refused" >&2; exit 1; }',
@@ -386,7 +397,7 @@ function writeTerraformStub(): void {
   exe(join(bin, 'bootstrap-host'), [
     `S=${JSON.stringify(st)}`,
     'echo "bootstrap-host $*" >> "$S/calls.log"',
-    'IFS= read -r line; printf "%s\\n" "$line" >> "$S/bootstrap-host-stdin"',
+    `IFS= read -r line; printf "%s%s\\n" "$line" "$(${HANDED})" >> "$S/bootstrap-host-stdin"`,
     '[[ -n "${BOOTSTRAP_PENDING:-}" ]] && { echo "PENDING  ${BOOTSTRAP_PENDING}"; echo "1 step(s) pending or unread."; exit 1; }',
     'echo "Every step is done."',
     'exit 0',
@@ -514,10 +525,15 @@ function runDetached(args: string[], extra: NodeJS.ProcessEnv = {}) {
   return { status: res.status ?? -1, out: `${res.stdout ?? ''}${res.stderr ?? ''}` };
 }
 
-/** At a terminal, typing `typed`, with the credential redirected in as the usage line says. */
+/**
+ * At a terminal, typing `typed`, as the usage line says: staging with its
+ * credential file redirected in, production bare, its password the first thing
+ * typed.
+ */
 function runAtTerminal(args: string[], typed = 'APPLY\n', extra: NodeJS.ProcessEnv = {}) {
-  const inner = ['bash', JSON.stringify(SCRIPT), ...args.map((a) => JSON.stringify(a)), '<', JSON.stringify(credFile)].join(' ');
-  const res = spawnAtTerminal(`${inner}; echo "EXIT=$?"`, { typed, env: env(extra) });
+  const prod = args.includes('production');
+  const inner = ['bash', JSON.stringify(SCRIPT), ...args.map((a) => JSON.stringify(a)), ...(prod ? [] : ['<', JSON.stringify(credFile)])].join(' ');
+  const res = spawnAtTerminal(`${inner}; echo "EXIT=$?"`, { typed: prod ? `${PROD_PW}\n${typed}` : typed, env: env(extra) });
   const out = res.stdout ?? '';
   const m = out.match(/EXIT=(\d+)/);
   return { status: m ? Number(m[1]) : -1, out };
@@ -1474,6 +1490,34 @@ describe.skipIf(!HAS_PTY_DRIVER)('restore-host.sh on production, the live marker
     runAtTerminal(['--target', 'production', '--live-recovery'], 'APPLY\n', { LIVE_VALUE: 'true', EMAIL_CHANGED: isoAt(NOW - 20 * 3600) });
     const live = callLines().find((l) => l.startsWith('restore-db'));
     expect(live).toMatch(/^restore-db --target production --snapshot \S+ --live-recovery$/);
+  });
+
+  it('asks for the production password once, for the snapshot\'s, and hands it to every sibling it runs', () => {
+    // Defects caught: a sibling (the database restore, the sshd hardening, the
+    // bootstrap status) given the typed password with no handoff marker, so
+    // the operator is asked for it again part way through a recovery, or with
+    // the marker over something that is not a pipe; the operator not told the
+    // restored host takes the password in force when its snapshot was taken;
+    // a password rotated since the snapshot left undone, with nothing naming
+    // the rotation to run again; or a closing command for production printed
+    // with a credential redirect production no longer has.
+    useProduction();
+    const r = runAtTerminal(['--target', 'production'], 'APPLY\n', {
+      EMAIL_CHANGED: isoAt(NOW - 20 * 3600), TREE_KEY_PAIR: 'footbag-production-operator', PIN_ENV: 'production',
+    });
+    expect(r.status, r.out).toBe(0);
+    expect(r.out.split(PROD_PROMPT).length - 1, r.out).toBe(1);
+    expect(r.out).toContain('credential: typed at the terminal');
+    expect(r.out.replace(/\r?\n/g, ' ')).toMatch(/sudo password in force when the snapshot was +taken/);
+    const handed = `${PROD_PW} (handed on)`;
+    expect(read(p('restore-db-stdin'))).toBe(handed);
+    const harden = read(p('harden-sshd-stdin')).split('\n').filter(Boolean);
+    expect(harden.length).toBeGreaterThan(0);
+    expect(harden.every((l) => l === handed), harden.join('\n')).toBe(true);
+    expect(read(p('bootstrap-host-stdin')).trim()).toBe(handed);
+    expect(calls()).not.toContain(PROD_PW);
+    expect(r.out).toMatch(/^ +bash scripts\/rotate-host-password\.sh --target production\r?$/m);
+    expect(r.out).toMatch(/^ +bash scripts\/restore-host\.sh --target production --delete-old\r?$/m);
   });
 });
 

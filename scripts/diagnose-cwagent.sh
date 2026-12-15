@@ -15,19 +15,17 @@
 # stdin and the root-side body is cat-piped into the same stream, so no secret
 # reaches any process argv and nothing is staged on the host.
 #
-# Usage. Reads the sudo password from stdin, line 1.
+# Usage. On staging it reads the sudo password from stdin, line 1, from the file
+# that follows the account the alias connects as:
 #
-# Which file holds that password follows the account the alias connects as, and
-# each account has its own file per environment, because staging and production
-# are separate hosts with separate passwords:
-#
-#   shared footbag account:  ~/AWS/AWS_OPERATOR.txt   ~/AWS/AWS_OPERATOR_PRODUCTION.txt
+#   shared footbag account:  ~/AWS/AWS_OPERATOR.txt
 #   your own named account:  ~/AWS/DEV_TESTER_HOST.txt  (staging only; none on production)
 #
-# A run started without the redirect names the one it needs.
+# A staging run started without the redirect names the one it needs.
+# Production's is never filed: the run asks for it once at the terminal.
 #
 #   < ~/AWS/DEV_TESTER_HOST.txt bash scripts/diagnose-cwagent.sh --target staging
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/diagnose-cwagent.sh --target production
+#   bash scripts/diagnose-cwagent.sh --target production
 
 set -euo pipefail
 
@@ -36,12 +34,13 @@ TARGET=""
 usage() {
   cat <<'EOF'
 Usage: < ~/AWS/DEV_TESTER_HOST.txt bash scripts/diagnose-cwagent.sh --target staging
-       < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/diagnose-cwagent.sh --target production
+       bash scripts/diagnose-cwagent.sh --target production
 
-Reads the sudo password from stdin (line 1). Read-only.
+On staging, reads the sudo password from stdin (line 1). Read-only.
 
-Which file holds that password follows the account the alias connects as; a run
-started without the redirect names the one it needs.
+Which file holds that password follows the account the alias connects as; a
+staging run started without the redirect names the one it needs. Production's
+password is never filed: the run asks for it once at the terminal.
 EOF
 }
 
@@ -70,8 +69,9 @@ REMOTE="footbag-${TARGET}"
 REMOTE_HALF="${SCRIPT_DIR}/internal/diagnose-cwagent-remote.sh"
 
 # The shared guard rather than a gate of this script's own. It reads the account
-# the alias connects as and names the credential file that account keeps for this
-# environment, which is what this script's header promises and what a
+# the alias connects as and, on staging, names the credential file that account
+# keeps (on production it asks for the typed password instead), which is what
+# this script's header promises and what a
 # placeholder in a refusal cannot do: a dev-and-tester part way onto their own named
 # account is told to redirect a file holding somebody else's password, the
 # connection succeeds on the key, and sudo fails in a way that reads as a broken

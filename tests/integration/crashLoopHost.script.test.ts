@@ -20,6 +20,7 @@ import { SPAWN_GUARD } from '../fixtures/spawnGuard';
 import { createScratchDir, removeScratch } from '../fixtures/scratchDir';
 import { spawnAtTerminal } from '../fixtures/ptySession';
 import { hostIdentityAnswer } from '../fixtures/hostIdentityStub';
+import { handedOnRun } from '../fixtures/productionPasswordHandoff';
 
 const REMOTE_HALF = join(process.cwd(), 'scripts/internal/crash-loop-remote.sh');
 const REPORT_LIB = join(process.cwd(), 'scripts/lib/closing-report-remote.sh');
@@ -236,13 +237,17 @@ describe('the operator-facing crash-loop script', () => {
 
   const sent = (streams: string) => (existsSync(streams) ? readFileSync(streams, 'utf8') : '');
 
+  /** Staging's password arrives on stdin from its file; production's is never
+   *  filed, so a production case hands it on down a pipe as a calling run does. */
   function runOperator(args: string[], env: NodeJS.ProcessEnv) {
-    const res = spawnSync('setsid', ['bash', OPERATOR_SCRIPT, ...args], {
-      encoding: 'utf8',
-      input: 'fixture-sudo-password\n',
-      env,
-      ...SPAWN_GUARD,
-    });
+    const res = args.includes('production')
+      ? handedOnRun(['bash', OPERATOR_SCRIPT, ...args], 'fixture-sudo-password', env)
+      : spawnSync('setsid', ['bash', OPERATOR_SCRIPT, ...args], {
+        encoding: 'utf8',
+        input: 'fixture-sudo-password\n',
+        env,
+        ...SPAWN_GUARD,
+      });
     return { status: res.status ?? -1, stdout: res.stdout ?? '', stderr: res.stderr ?? '' };
   }
 
@@ -279,6 +284,20 @@ describe('the operator-facing crash-loop script', () => {
     expect(res.status, res.stderr).toBe(0);
     expect(sent(streams)).toContain('CRASH_LOOP_ACTION=status');
     expect(res.stderr).toMatch(/image container is tripped for a crash loop on staging/);
+    // Defect caught: a clear command the operator pastes from the warning that
+    // leaves out staging's credential redirect, and so refuses for want of it.
+    expect(res.stderr).toContain('< ~/AWS/AWS_OPERATOR.txt bash scripts/crash-loop-host.sh --target staging --clear');
+  });
+
+  it('names a production clear command with no redirect, since production has no credential file', () => {
+    // Defect caught: a warning that hands the operator `< ` with a blank file
+    // name, which the shell refuses, or a redirect from a file production does
+    // not keep.
+    trip('image');
+    const { env } = runningHost();
+    const res = runOperator(['--target', 'production', '--status'], env);
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stderr).toMatch(/once the cause is fixed: bash scripts\/crash-loop-host\.sh --target production --clear/);
   });
 
   it('refuses a host that records another environment before reading anything', () => {

@@ -45,14 +45,15 @@
 # typed on every iteration of a twenty-minute measurement stops being read.
 #
 # The address loaded is the one the target host records it serves, asked of the
-# host after it confirms which environment it is, so a run takes that host's sudo
-# password on stdin, the file the shared rule names for the account the alias
-# connects as; a run started without the redirect names it. A re-read of an
-# earlier window reaches no host and takes no password.
+# host after it confirms which environment it is, so a run needs that host's sudo
+# password. On staging it arrives on stdin, the file the shared rule names for
+# the account the alias connects as; a run started without the redirect names
+# it. Production's is never filed: the run asks for it once at the terminal. A
+# re-read of an earlier window reaches no host and takes no password.
 #
 # Usage:
 #   < ~/AWS/AWS_OPERATOR.txt bash scripts/load-check.sh --target staging
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/load-check.sh --target production
+#   bash scripts/load-check.sh --target production
 #   < ~/AWS/AWS_OPERATOR.txt bash scripts/load-check.sh --target staging --duration 300 --concurrency 3
 #   < ~/AWS/AWS_OPERATOR.txt bash scripts/load-check.sh --target staging --preflight-only
 #   scripts/load-check.sh --target staging --read-back-only \

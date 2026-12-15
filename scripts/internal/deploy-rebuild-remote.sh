@@ -500,8 +500,8 @@ rm -f /srv/footbag/footbag.db /srv/footbag/footbag.db-wal /srv/footbag/footbag.d
 
 # One-shot migration: INTERNAL_EVENT_SECRET seed. Authenticates the docker-
 # internal channel between web and worker for the async curator video upload
-# (DD §6.8). Generated locally; never traverses the public surface. To rotate,
-# delete the line from /srv/footbag/env and redeploy.
+# (DD §6.8). Generated locally; never traverses the public surface. To rotate
+# it, run scripts/rotate-internal-event-secret.sh --target <env>.
 if ! grep -q '^INTERNAL_EVENT_SECRET=' "$ENV_PATH"; then
   echo "    Seeding INTERNAL_EVENT_SECRET into env file (random hex)..."
   ensure_final_newline "$ENV_PATH"

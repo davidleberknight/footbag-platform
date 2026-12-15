@@ -15,8 +15,9 @@
  *     because resuming then would send as an identity that may already be gone.
  *
  * Confirmations are answered through a pseudo-terminal, the same gate an
- * operator passes, with the credential redirected on stdin as an operator runs
- * it. Nothing real is reached.
+ * operator passes, with the production password typed there first as an
+ * operator runs it, or handed on down a pipe as the readiness sitting sends it.
+ * Nothing real is reached.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { spawnSync } from 'node:child_process';
@@ -39,7 +40,6 @@ const CANONICAL = 'noreply@footbag.org';
 let dir: string;
 let calls: string;
 let tfvars: string;
-let cred: string;
 
 const TFVARS_BEFORE = [
   'environment = "production"',
@@ -130,6 +130,20 @@ function stub(name: string, body: string): string {
 
 const log = (label: string) => `printf '%s\\n' "${label} $*" >> ${JSON.stringify(calls)}`;
 
+/** The production host sudo password, typed once at the terminal or handed on by the sitting. */
+const PROD_PW = 'host-sudo-password-not-real';
+const PROD_PROMPT = 'Host sudo password for footbag-production: ';
+/**
+ * Records the password line a sibling was given and whether it came handed
+ * on: marked, and by a pipe. A sibling given it unmarked would ask at the
+ * terminal again; one given the marker over anything but a pipe would refuse.
+ */
+const handoff = (label: string) => [
+  'how="unmarked"; [[ "${FOOTBAG_HOST_PASSWORD_HANDOFF:-}" == 1 ]] && { [[ -p /dev/stdin ]] && how="handed on" || how="marked, not a pipe"; }',
+  `printf '%s\\n' "${label} [$_password] $how" >> ${JSON.stringify(join(dir, 'handoffs'))}`,
+].join('\n');
+const handoffs = () => (existsSync(join(dir, 'handoffs')) ? readFileSync(join(dir, 'handoffs'), 'utf-8').trim().split('\n') : []);
+
 function world(w: World): NodeJS.ProcessEnv {
   const state = join(dir, 'state');
   mkdirSync(state, { recursive: true });
@@ -205,6 +219,7 @@ function world(w: World): NodeJS.ProcessEnv {
     [
       'IFS= read -r _password || true',
       log('pause'),
+      handoff('pause'),
       `f=${JSON.stringify(join(state, 'outbox'))}`,
       ...(w.statusFails
         ? [`if [[ " $* " == *" --status "* ]]; then echo ${JSON.stringify(w.statusFails)} >&2; exit 1; fi`]
@@ -241,7 +256,7 @@ function world(w: World): NodeJS.ProcessEnv {
   );
   const verifyHost = stub(
     'verify-host-env',
-    `IFS= read -r _password || true\n${log('verify-host-env')}\n${
+    `IFS= read -r _password || true\n${log('verify-host-env')}\n${handoff('verify-host-env')}\n${
       w.verifyHostError ? onLibrary('cr_error', w.verifyHostError) : w.verifyHostFails ? 'exit 1' : 'exit 0'
     }`,
   );
@@ -307,11 +322,10 @@ function world(w: World): NodeJS.ProcessEnv {
     );
   }
 
+  // No production credential file: production's password is typed, never
+  // filed.
   const home = join(dir, 'home');
   mkdirSync(join(home, 'AWS'), { recursive: true });
-  cred = join(home, 'AWS', 'AWS_OPERATOR_PRODUCTION.txt');
-  writeFileSync(cred, 'host-sudo-password-not-real\n');
-  chmodSync(cred, 0o600);
 
   return {
     ...process.env,
@@ -333,14 +347,18 @@ function world(w: World): NodeJS.ProcessEnv {
   };
 }
 
-/** Runs the script at a pseudo-terminal, typing `answers` at it, credential on stdin. */
-function run(w: World, args: string[] = [], answers: string[] = ['APPLY', 'APPLY'], wiring: 'file' | 'pipe' = 'file') {
+/**
+ * Runs the script at a pseudo-terminal, typing `answers` at it. 'typed' is how
+ * an operator runs it: bare, the production password the first thing typed.
+ * 'pipe' is how the readiness sitting launches a credential row: the password
+ * handed on, marked, on a pipe, the terminal on stdout and stderr.
+ */
+function run(w: World, args: string[] = [], answers: string[] = ['APPLY', 'APPLY'], wiring: 'typed' | 'pipe' = 'typed') {
   const env = world(w);
   const inner = ['bash', SCRIPT, '--target', 'production', ...args].map((a) => JSON.stringify(a)).join(' ');
-  // 'pipe' is how the readiness sitting launches a credential row: the
-  // password line on a pipe, the terminal on stdout and stderr.
-  const feed = wiring === 'pipe' ? `cat ${JSON.stringify(cred)} | ${inner}` : `${inner} < ${JSON.stringify(cred)}`;
-  const res = spawnAtTerminal(feed, { env, typed: answers.map((a) => `${a}\n`).join('') });
+  const feed = wiring === 'pipe' ? `printf '%s\\n' ${JSON.stringify(PROD_PW)} | FOOTBAG_HOST_PASSWORD_HANDOFF=1 ${inner}` : inner;
+  const typed = [...(wiring === 'typed' ? [PROD_PW] : []), ...answers].map((a) => `${a}\n`).join('');
+  const res = spawnAtTerminal(feed, { env, typed });
   return {
     status: res.status,
     // The pseudo-terminal ends lines with CR LF.
@@ -413,6 +431,14 @@ describe('ses-sender-cutover.sh: a full move', () => {
     // reads go through the identity this run applies with.
     const applyingAs = process.env.AWS_PROFILE ?? 'footbag-operator';
     expect(r.calls.find((c) => c.startsWith('verify-email'))).toContain(`--read-profile ${applyingAs}`);
+    // Defect caught: the outbox lever or the host check given the typed
+    // password without the handoff marker, so the operator is asked for it
+    // again at every pause, resume and check of one cutover.
+    expect(r.out.split(PROD_PROMPT).length - 1, r.out).toBe(1);
+    expect(r.out).toContain('credential: typed at the terminal');
+    expect(handoffs().length).toBeGreaterThan(0);
+    for (const h of handoffs()) expect(h, handoffs().join('\n')).toMatch(new RegExp(`^\\S+ \\[${PROD_PW}\\] handed on$`));
+    expect(handoffs().some((h) => h.startsWith('verify-host-env '))).toBe(true);
   });
 
   // Defect caught: launched by the readiness sitting, whose credential arrives
@@ -422,6 +448,11 @@ describe('ses-sender-cutover.sh: a full move', () => {
   it('finishes the whole move when the credential arrives on a pipe, as the sitting sends it', () => {
     const r = run({}, [], ['APPLY', 'APPLY'], 'pipe');
     expect(r.status, r.out).toBe(0);
+    // Defect caught: a run handed the password by the sitting asking for it
+    // at the terminal anyway, or not passing it on to its own siblings.
+    expect(r.out).not.toContain(PROD_PROMPT);
+    expect(r.out).toContain('credential: handed on by the calling run');
+    for (const h of handoffs()) expect(h, handoffs().join('\n')).toMatch(new RegExp(`^\\S+ \\[${PROD_PW}\\] handed on$`));
     expect(sequence(r.calls)).toContain('deploy -k');
     expect(sequence(r.calls)).toContain('verify-email');
     expect(r.outbox).toBe('DRAINING');

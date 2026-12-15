@@ -42,12 +42,14 @@
 #
 # Key identifiers and public keys are compared, never printed.
 #
-# Usage. The restart in step 2 reads the host sudo password from stdin, so every
-# run takes the redirect scripts/restart-host.sh documents:
+# Usage. The restart in step 2 needs the host sudo password. On staging it reads
+# it from stdin, so a staging run takes the redirect scripts/restart-host.sh
+# documents. On production it is asked for once at the terminal, before anything
+# is changed, and handed on to the restart:
 #
 #   < ~/AWS/AWS_OPERATOR.txt bash scripts/rotate-jwt-signing-key.sh --target staging
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/rotate-jwt-signing-key.sh --target production
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/rotate-jwt-signing-key.sh --target production --from-step 2
+#   bash scripts/rotate-jwt-signing-key.sh --target production
+#   bash scripts/rotate-jwt-signing-key.sh --target production --from-step 2
 #
 # Test seams (CI only; operators never set these), each announced on stderr when
 # set: ROTATE_JWT_TF_APPLY and ROTATE_JWT_RESTART replace the two scripts it runs;
@@ -109,6 +111,15 @@ fi
 
 ALIAS="alias/footbag-${TARGET}-jwt"
 
+# Production's password is asked for here, before the key is replaced, so a run
+# never stops between the replacement and the restart for want of it. It is
+# handed to the restart in step 2. Staging's arrives on stdin and passes
+# straight through to the restart.
+if [[ "$TARGET" == "production" ]] && (( FROM_STEP <= 2 )); then
+  require_operator_stdin "scripts/rotate-jwt-signing-key.sh --target ${TARGET}" "footbag-${TARGET}" "$TARGET" \
+    || die "no production host sudo password; nothing was changed"
+fi
+
 CF_DOMAIN="$("$TF_BIN" -chdir="terraform/${TARGET}" output -raw cloudfront_domain </dev/null 2>/dev/null)" \
   || die "could not read the cloudfront_domain output of terraform/${TARGET}"
 [[ -n "$CF_DOMAIN" ]] || die "terraform/${TARGET} has no cloudfront_domain output"
@@ -162,8 +173,16 @@ fi
 
 if (( FROM_STEP <= 2 )); then
   echo "== step 2: restart, so the stack loads the new public key"
-  # stdin passes through: it carries the host sudo password restart-host.sh reads.
-  bash "$RESTART" --target "$TARGET" \
+  # Production's password this run holds goes down a pipe, marked as handed on,
+  # so the restart takes it rather than asking again. Staging's stdin passes
+  # through: it carries the host sudo password restart-host.sh reads.
+  restart_rc=0
+  if [[ "$TARGET" == "production" ]]; then
+    printf '%s\n' "$SUDO_PASS" | FOOTBAG_HOST_PASSWORD_HANDOFF=1 bash "$RESTART" --target "$TARGET" || restart_rc=$?
+  else
+    bash "$RESTART" --target "$TARGET" || restart_rc=$?
+  fi
+  (( restart_rc == 0 )) \
     || die "the restart failed. Until it succeeds the running stack still holds the old public key and refuses every new login: resume with --from-step 2."
 fi
 

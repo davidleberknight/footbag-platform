@@ -28,6 +28,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
 import { hostIdentityAnswer } from '../fixtures/hostIdentityStub';
+import { handedOnRun } from '../fixtures/productionPasswordHandoff';
 import { HAS_PTY_DRIVER, spawnAtTerminal } from '../fixtures/ptySession';
 import { REAL_PASSWORD_REFUSAL, refusalOffering } from '../fixtures/sshPasswordRefusal';
 
@@ -699,13 +700,17 @@ describe('the operator-facing run', () => {
     };
   }
 
+  /** Staging's password arrives on stdin from its file; production's is never
+   *  filed, so a production case hands it on down a pipe as a calling run does. */
   function runOperator(args: string[], env: NodeJS.ProcessEnv) {
-    const res = spawnSync('setsid', ['bash', OPERATOR_SCRIPT, ...args], {
-      encoding: 'utf8',
-      input: 'fixture-sudo-password\n',
-      env,
-      ...SPAWN_GUARD,
-    });
+    const res = args.includes('production')
+      ? handedOnRun(['bash', OPERATOR_SCRIPT, ...args], 'fixture-sudo-password', env)
+      : spawnSync('setsid', ['bash', OPERATOR_SCRIPT, ...args], {
+        encoding: 'utf8',
+        input: 'fixture-sudo-password\n',
+        env,
+        ...SPAWN_GUARD,
+      });
     return { status: res.status ?? -1, stdout: res.stdout ?? '', stderr: res.stderr ?? '' };
   }
 

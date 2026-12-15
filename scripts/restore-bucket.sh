@@ -96,7 +96,7 @@
 #   - a bucket that does not exist, or that AWS would not show; the second is
 #     reported with AWS's own words, never read as absent
 #   - an empty backup copy, since copying nothing back proves nothing
-#   - a photo restore without the host sudo password on stdin, or whose host
+#   - a photo restore without the host sudo password, or whose host
 #     does not confirm it is the target, or whose media list cannot be read
 #     or describes no media at all
 #   - a photo copy that, read again after the confirmation, would bring back a
@@ -116,9 +116,11 @@
 #   bash scripts/restore-bucket.sh --target <staging|production> \
 #     --bucket archive [--dry-run] [--yes]
 #   < <operator credential file> bash scripts/restore-bucket.sh \
-#     --target <staging|production> --bucket media [--dry-run] [--yes]
-#   (a photo restore in either mode takes the host sudo password on stdin; the
-#   run names the credential file its alias selects)
+#     --target staging --bucket media [--dry-run] [--yes]
+#   bash scripts/restore-bucket.sh --target production --bucket media [--dry-run]
+#   (a photo restore in either mode takes the host sudo password: on staging
+#   from stdin, naming the credential file its alias selects; on production
+#   typed at the terminal once, or handed on by a calling run)
 #   bash scripts/restore-bucket.sh --target <staging|production> \
 #     --bucket <media|archive|snapshots|cloudtrail> --from-versions \
 #     --as-of 2026-11-01T12:00:00Z [--dry-run] [--yes]
@@ -267,7 +269,7 @@ done
 
 # A media restore copies back only what the live database still describes, so a
 # file a member erased or deleted stays gone (the header says why). That list is
-# read on the host, which takes the sudo password on stdin, read before anything
+# read on the host, which takes the sudo password, taken before anything
 # else so no prompt can consume it. The drill's own folder holds nothing the
 # database describes and needs no list.
 NEED_REFS=0
@@ -278,7 +280,7 @@ if [[ "$BUCKET" == "media" ]] && (( ! DRILL )) && [[ "$PREFIX" != drill/* ]]; th
   NEED_REFS=1
   SSH_ALIAS="footbag-${TARGET}"
   require_operator_stdin "scripts/restore-bucket.sh --target ${TARGET} --bucket media ..." "$SSH_ALIAS" "$TARGET" \
-    || cr_die "a media restore reads the media the ${TARGET} database describes, on its host, and needs the sudo password on stdin. Nothing was changed."
+    || cr_die "a media restore reads the media the ${TARGET} database describes, on its host, and needs the host sudo password. Nothing was changed."
 fi
 
 aws_profile_ensure || cr_die "the AWS identity for this run could not be settled; nothing was changed"

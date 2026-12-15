@@ -53,11 +53,13 @@ afterEach(() => {
  * fixed pair, and records every invocation so a test can assert what was
  * called. The library asks for a count when deciding whether it may mint, and
  * for id/status rows when deciding whether it may retire, so the stub picks its
- * answer off the --query argument exactly as the real CLI would.
+ * answer off the --query argument exactly as the real CLI would. A rotation
+ * refused at the two-key limit also asks for the ids of the inactive keys.
  */
-function awsStub(opts: { existingKeys?: number; keyRows?: string } = {}): string {
+function awsStub(opts: { existingKeys?: number; keyRows?: string; inactiveIds?: string } = {}): string {
   const existingKeys = opts.existingKeys ?? 0;
   const keyRows = opts.keyRows ?? '';
+  const inactiveIds = opts.inactiveIds ?? '';
   const path = join(stubDir, 'aws-stub.sh');
   writeFileSync(
     path,
@@ -68,6 +70,7 @@ function awsStub(opts: { existingKeys?: number; keyRows?: string } = {}): string
       '  list-access-keys)',
       '    case "$*" in',
       `      *length*) echo "${existingKeys}";;`,
+      `      *Inactive*) printf '%b' "${inactiveIds}";;`,
       `      *) printf '%b' "${keyRows}";;`,
       '    esac;;',
       '  create-access-key) printf "AKIAFAKE\\tsecret-value-not-real\\n";;',
@@ -85,7 +88,7 @@ function awsStub(opts: { existingKeys?: number; keyRows?: string } = {}): string
 /** Drive the library directly: source it, then run one snippet against it. */
 function runSnippet(
   snippet: string,
-  opts: { existingKeys?: number; keyRows?: string; extraEnv?: Record<string, string> } = {},
+  opts: { existingKeys?: number; keyRows?: string; inactiveIds?: string; extraEnv?: Record<string, string> } = {},
 ) {
   const script = join(stubDir, 'case.sh');
   writeFileSync(
@@ -152,6 +155,21 @@ describe('access key provisioning refusals', () => {
     );
     expect(r.stdout).toContain('rc=1');
     expect(r.stderr).toContain('already holds two access keys');
+    expect(r.stderr).not.toContain('--delete');
+    expect(calls().some((c) => c.includes('create-access-key'))).toBe(false);
+  });
+
+  it('names --delete and the key when the older of two keys is already inactive', () => {
+    // Defect caught: an operator whose older key is already deactivated is
+    // told to retire it, re-runs the retire step, is told it is already
+    // inactive, and is left with no named step that unblocks the rotation.
+    const r = runSnippet(
+      'iam_key_provision footbag-staging-cwagent-publisher aws-entry 1; echo "rc=$?"',
+      { existingKeys: 2, inactiveIds: 'AKIAOLD\\n' },
+    );
+    expect(r.stdout).toContain('rc=1');
+    expect(r.stderr).toContain('Already inactive: AKIAOLD.');
+    expect(r.stderr).toContain('--delete <key-id>');
     expect(calls().some((c) => c.includes('create-access-key'))).toBe(false);
   });
 
@@ -439,6 +457,30 @@ describe('access key retirement', () => {
     expect(r.stdout).toContain('rc=1');
     expect(r.stderr).toContain('is not a key of some-user');
     expect(calls().some((c) => c.includes('update-access-key'))).toBe(false);
+  });
+
+  it('refuses a fragment of a key id the identity holds, matching the id as a whole', () => {
+    // Defect caught: a truncated paste of a key id matched the held key as a
+    // substring, so the run went on to change a key the operator never named
+    // in full instead of refusing the id.
+    const r = runSnippet('iam_key_retire some-user AKIAOL deactivate; echo "rc=$?"', {
+      keyRows: TWO_KEYS,
+    });
+    expect(r.stdout).toContain('rc=1');
+    expect(r.stderr).toContain('is not a key of some-user');
+    expect(calls().some((c) => c.includes('update-access-key'))).toBe(false);
+  });
+
+  it('counts a remaining key whose id contains the retired one as still active', () => {
+    // Defect caught: excluding the retired key by substring also dropped a
+    // remaining key whose id contains it, so a valid rotation was refused as
+    // leaving the identity with no active key.
+    const r = runSnippet('iam_key_retire some-user AKIAOLD deactivate; echo "rc=$?"', {
+      keyRows: 'AKIAOLD\\tActive\\nAKIAOLDNEW\\tActive\\n',
+    });
+    expect(r.stdout).toContain('rc=0');
+    const update = calls().find((c) => c.includes('update-access-key'));
+    expect(update).toContain('--access-key-id AKIAOLD ');
   });
 
   it('refuses to retire the only key an identity has', () => {

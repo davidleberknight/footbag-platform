@@ -91,8 +91,8 @@ resource "aws_kms_alias" "main" {
 # =============================================================================
 # JWT signing key — RSA-2048 asymmetric, SIGN_VERIFY.
 # Used by KmsJwtAdapter (src/adapters/jwtSigningAdapter.ts) to sign session
-# JWTs. alg=RS256; JWT header.kid must equal this key's ARN or an
-# agreed-upon identifier for key rotation.
+# JWTs. alg=RS256; JWT header.kid is this key's alias, never its ARN, so the
+# account id is not published in every session token.
 # =============================================================================
 
 resource "aws_kms_key" "jwt_signing" {

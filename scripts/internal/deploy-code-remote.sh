@@ -434,9 +434,9 @@ fi
 # Generated on the host since the value never reaches CloudFront or any
 # public surface; centralizing in SSM would add ops overhead with no security
 # gain. docker-compose.prod.yml fails fast if the var is unset, so this seed
-# is load-bearing for stack startup. To rotate, delete the line from
-# /srv/footbag/env and redeploy: this block regenerates and the worker picks
-# up the new value on its next restart.
+# is load-bearing for stack startup. To rotate it, run
+# scripts/rotate-internal-event-secret.sh --target <env>, which replaces the
+# line in place and restarts the stack; this block only seeds a missing line.
 if ! grep -q '^INTERNAL_EVENT_SECRET=' "$ENV_PATH"; then
   echo "== Seeding INTERNAL_EVENT_SECRET into $ENV_PATH (random hex)..."
   generated_secret=$(openssl rand -hex 32)

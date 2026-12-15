@@ -78,11 +78,11 @@ export function pauseLeverHarness(scratch: string, script: string, configKey: st
   fs.mkdirSync(path.join(home, 'AWS'), { recursive: true });
   fs.mkdirSync(bin, { recursive: true });
   fs.writeFileSync(pin, '[203.0.113.10]:22 ssh-ed25519 AAAA\n');
-  // The credential files the shared rule selects for the shared account. The
-  // password itself arrives on stdin; these only have to exist with a safe mode.
-  for (const f of ['AWS_OPERATOR.txt', 'AWS_OPERATOR_PRODUCTION.txt']) {
-    fs.writeFileSync(path.join(home, 'AWS', f), `${STUB_SUDO_PASSWORD}\n`, { mode: 0o600 });
-  }
+  // The staging credential file the shared rule selects for the shared account.
+  // The password itself arrives on stdin; the file only has to exist with a
+  // safe mode. Production's password is typed, never filed, so none is written
+  // for it.
+  fs.writeFileSync(path.join(home, 'AWS', 'AWS_OPERATOR.txt'), `${STUB_SUDO_PASSWORD}\n`, { mode: 0o600 });
 
   function writeClient(recordedEnv?: string) {
     fs.writeFileSync(

@@ -66,6 +66,12 @@ interface Opts {
   statusBefore?: string;
   statusAfter?: string;
   extraEnv?: NodeJS.ProcessEnv;
+  /**
+   * The password handed on by a calling run, marked, down a pipe, the way a
+   * production run receives it with no terminal to type at. Node's own stdin
+   * for a child is a socket, so the pipe is made by bash.
+   */
+  handedOn?: boolean;
 }
 
 function run(args: string[], opts: Opts = {}) {
@@ -93,7 +99,9 @@ function run(args: string[], opts: Opts = {}) {
     ROTATE_JWT_RESTART: stub('restart', [
       `echo "restart $*" >> ${JSON.stringify(callLog)}`,
       'IFS= read -r line || true',
-      `echo "restart-stdin $line" >> ${JSON.stringify(callLog)}`,
+      // A production password handed on arrives marked, and only by a pipe.
+      'how=""; [[ "${FOOTBAG_HOST_PASSWORD_HANDOFF:-}" == 1 ]] && { [[ -p /dev/stdin ]] && how=" (handed on)" || how=" (marked, not a pipe)"; }',
+      `echo "restart-stdin $line$how" >> ${JSON.stringify(callLog)}`,
       ...(restartExit === 0 ? [`: > ${JSON.stringify(restarted)}`] : []),
       `exit ${restartExit}`,
     ]),
@@ -117,9 +125,20 @@ function run(args: string[], opts: Opts = {}) {
     ]),
     ROTATE_JWT_PROBE_TRIES: '1',
   };
-  const res = spawnSync('setsid', ['bash', SCRIPT, ...args], {
-    encoding: 'utf8', input: 'fixture-sudo-password\n', env, ...SPAWN_GUARD,
-  });
+  // The credential rule reads which account the alias connects as; that is all
+  // this stand-in ssh answers.
+  stub('ssh', [
+    'if [[ "${1:-}" == "-G" ]]; then printf "user footbag\\nhostname 203.0.113.10\\n"; exit 0; fi',
+    'echo "stand-in ssh: no connection is expected here" >&2; exit 99',
+  ]);
+  env.PATH = `${workDir}:${process.env.PATH ?? ''}`;
+  const res = opts.handedOn
+    ? spawnSync('setsid', ['bash', '-c', 'printf "%s\\n" fixture-sudo-password | FOOTBAG_HOST_PASSWORD_HANDOFF=1 bash "$@"', '_', SCRIPT, ...args], {
+      encoding: 'utf8', env, ...SPAWN_GUARD,
+    })
+    : spawnSync('setsid', ['bash', SCRIPT, ...args], {
+      encoding: 'utf8', input: 'fixture-sudo-password\n', env, ...SPAWN_GUARD,
+    });
   return { status: res.status ?? -1, stdout: res.stdout ?? '', stderr: res.stderr ?? '' };
 }
 
@@ -146,7 +165,28 @@ describe('rotating the JWT signing key', () => {
     // Defect caught: the apply reading stdin would swallow the password the
     // restart needs, and the restart would then refuse with no credential.
     run(['--target', 'staging']);
-    expect(calls()).toContain('restart-stdin fixture-sudo-password');
+    expect(calls()).toMatch(/^restart-stdin fixture-sudo-password$/m);
+  });
+
+  it('on production takes the password before the key is replaced, and hands it to the restart', () => {
+    // Defects caught: production's restart given the password unmarked, so it
+    // asks at the terminal a second time; or the password settled only at the
+    // restart, after the key was already replaced, so a run without one stops
+    // with every session's key gone and the stack still on the old one.
+    const res = run(['--target', 'production'], { handedOn: true });
+    expect(res.stderr).toContain('credential: handed on by the calling run');
+    expect(calls()).toMatch(/^restart-stdin fixture-sudo-password \(handed on\)$/m);
+    expect(calls().indexOf('tf-apply')).toBeLessThan(calls().indexOf('restart --target production'));
+  });
+
+  it('on production refuses before replacing anything when no password can be had', () => {
+    // The refusing side of the case above: no terminal to type at and nothing
+    // handed on, so nothing is applied.
+    const res = run(['--target', 'production']);
+    expect(res.status).toBe(1);
+    expect(res.stderr).toMatch(/typed at the terminal, and this\s+run has none/);
+    expect(calls()).not.toContain('tf-apply');
+    expect(calls()).not.toContain('restart --target');
   });
 
   it('cannot have its closing confirmation answered by an exported variable', () => {

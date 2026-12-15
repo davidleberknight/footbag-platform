@@ -35,31 +35,41 @@
 #     user, the runtime role, and the logs-publisher role)
 #   - jq available locally
 #
-# Usage. The install reads the sudo password from stdin, line 1, and shows the
-# new key on the terminal, so it needs a real terminal as well as the redirect.
+# Usage. Every install shows the new key on the terminal, so it needs a real
+# terminal. The host sudo password comes the way the environment keeps it.
 #
-# Which file holds that password follows the account the alias connects as, and
-# each account has its own file per environment, because staging and production
-# are separate hosts with separate passwords:
+# Staging reads it from stdin, line 1, out of the file the account the alias
+# connects as keeps, and a run started without the redirect names that file:
 #
-#   shared footbag account:  ~/AWS/AWS_OPERATOR.txt   ~/AWS/AWS_OPERATOR_PRODUCTION.txt
-#   your own named account:  ~/AWS/DEV_TESTER_HOST.txt  (staging only; none on production)
+#   shared footbag account:  ~/AWS/AWS_OPERATOR.txt
+#   your own named account:  ~/AWS/DEV_TESTER_HOST.txt
 #
-# A run started without the redirect names the one it needs.
+#   < ~/AWS/AWS_OPERATOR.txt bash scripts/install-host-credentials.sh --target staging
 #
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt \
-#     bash scripts/install-host-credentials.sh --target production
+# Production's is never filed. The run asks for it at the terminal, once, or
+# takes it from a calling run that hands it on:
+#
+#   bash scripts/install-host-credentials.sh --target production
 #
 # Rotating, as three separate runs with an observation window between them:
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt \
-#     bash scripts/install-host-credentials.sh --target production --rotate
+#   bash scripts/install-host-credentials.sh --target production --rotate
 #   bash scripts/install-host-credentials.sh --target production --retire <id>
 #   bash scripts/install-host-credentials.sh --target production --delete <id>
 #
-# The retirement asks the HOST to resolve its own credential chain before it
-# deactivates anything, so it connects and takes the sudo password on stdin like
-# the install. Only the delete run reaches no host: by then the key is inactive
-# and the host has been observed working without it.
+# --rotate restarts the application stack once the new key is proved, through
+# scripts/restart-host.sh, because the containers' AWS client reads the
+# credentials file once and keeps the key it found. On production that restart
+# asks for its own APPLY, and the site shows the maintenance page for the few
+# seconds it takes.
+#
+# The retirement asks the HOST to resolve its own credential chain, and to show
+# that every container mounting /root/.aws started after the credentials file
+# was last written, before it deactivates anything. So it connects and takes the
+# sudo password like the install. Only the delete run reaches no host: by then
+# the key is inactive and the host has been observed working without it.
+#
+# Test seam (CI only; operators never set it), announced on stderr when set:
+# INSTALL_HOST_CREDENTIALS_RESTART replaces scripts/restart-host.sh.
 #
 # That proof has to come from the host and cannot come from here. Asking this
 # workstation to resolve footbag-<env>-runtime proves the OPERATOR can assume
@@ -96,13 +106,18 @@ AWS_PROFILE_ARG=""
 
 usage() {
   cat <<'EOF'
-Usage: < ~/AWS/DEV_TESTER_HOST.txt bash scripts/install-host-credentials.sh --target staging <keys-file>
-   or: < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/install-host-credentials.sh --target production <keys-file>
+Usage: < ~/AWS/AWS_OPERATOR.txt bash scripts/install-host-credentials.sh --target staging [<keys-file>]
+   or: bash scripts/install-host-credentials.sh --target production [<keys-file>]
 
   --target <staging|production>   deployed environment to install onto.
                                   Required; there is deliberately no default.
   --rotate                        mint a second key alongside the existing one
-                                  and install it; the old one stays active
+                                  and install it; the old one stays active.
+                                  Once the new key is proved, restarts the
+                                  stack (scripts/restart-host.sh) so the
+                                  containers drop the old key; on production
+                                  that asks its own APPLY and the site shows
+                                  the maintenance page for a few seconds
   --retire <key-id>               deactivate the predecessor, but only after
                                   asking THE HOST to resolve its own chain.
                                   Reaches the host; takes the sudo password.
@@ -116,10 +131,11 @@ Usage: < ~/AWS/DEV_TESTER_HOST.txt bash scripts/install-host-credentials.sh --ta
                                   Omit it and this script mints the key itself,
                                   which writes no secret to disk at all.
 
-The install reads the host sudo password from stdin (line 1) and shows the new
-key on the terminal, so it needs both the redirect and an interactive shell.
-The retirement also reaches the host, to make it prove its own chain, so it
-takes the password too. Only the delete run needs neither.
+The install shows the new key on the terminal, so it needs an interactive
+shell. On staging it reads the host sudo password from stdin (line 1); on
+production it asks for it at the terminal, once. The retirement also reaches
+the host, to make it prove its own chain, so it takes the password too. Only
+the delete run needs neither.
 EOF
 }
 
@@ -197,7 +213,11 @@ fi
 # sudo password. Only --delete does not: by then the key is already inactive and
 # the host has been observed working without it, so there is nothing left to
 # prove there.
-if [[ "$ACTION" != "delete" && -t 0 ]]; then
+#
+# Staging only. Production's password is typed at the terminal or handed on by
+# a calling run, through the shared acquisition in confirm_host, so a terminal
+# on stdin is exactly what an operator's production run has.
+if [[ "$ACTION" != "delete" && "$TARGET" == "staging" && -t 0 ]]; then
   echo "ERROR: must receive the host sudo password on stdin." >&2
   # Named by the shared rule rather than guessed, so the line is pasteable by
   # whoever is running it: a dev-and-tester on their named account and a
@@ -224,6 +244,11 @@ REMOTE_REPORT_LIB="${SCRIPT_DIR}/lib/closing-report-remote.sh"
 
 AWS_REGION_VAL="${AWS_REGION:-us-east-1}"
 
+RESTART="${INSTALL_HOST_CREDENTIALS_RESTART:-${SCRIPT_DIR}/restart-host.sh}"
+if [[ -n "${INSTALL_HOST_CREDENTIALS_RESTART:-}" ]]; then
+  echo "NOTE: using a stand-in for scripts/restart-host.sh (INSTALL_HOST_CREDENTIALS_RESTART); this run's restart proves nothing about any host." >&2
+fi
+
 # shellcheck source=lib/ssh-known-hosts.sh
 # (SCRIPT_DIR is already set above, before the target check that needs the
 # shared library.)
@@ -243,10 +268,15 @@ source "${SCRIPT_DIR}/lib/iam-access-key.sh"
 # at every step, and a retirement proven against the wrong host takes the right
 # one off its credential. Called after the checks that need nothing but this
 # workstation, so a bad keys file is still refused without reaching any host.
-# Exactly one line is read from stdin, the sudo password, and it serves every
-# connection below.
+# On staging exactly one line is read from stdin, the sudo password; on
+# production the shared acquisition asks at the terminal or takes a calling
+# run's handoff. Either way the one value serves every connection below.
 confirm_host() {
-  IFS= read -r SUDO_PASS
+  if [[ "$TARGET" == "production" ]]; then
+    operator_password_acquire "$SSH_ALIAS" || exit 1
+  else
+    IFS= read -r SUDO_PASS
+  fi
   require_ssh_alias "$SSH_ALIAS" || exit 1
   require_host_is "$SSH_ALIAS" "$TARGET" || exit 1
 }
@@ -296,15 +326,25 @@ if [[ "$ACTION" != "install" ]]; then
         echo "    retiring ${OLD_KEY} frees the slot a rotation needs. No chain proof is"
         echo "    possible or needed: neither key is in service on this host."
       else
-      echo "== Proving ${TARGET}'s HOST resolves its chain, before retiring ${OLD_KEY}"
+      echo "== Proving ${TARGET}'s HOST resolves its chain, and that no container predates its key, before retiring ${OLD_KEY}"
       # The proof body marks its own failures, with the client's reason, on the
       # stream, so they are listed in this run's closing report. The report
       # helper goes ahead of it on the same stream, since the body cannot source.
+      #
+      # The chain resolving is not enough on its own. The AWS client in a
+      # container reads the credentials file once and keeps the key it found,
+      # so a container started before the new key was written may still be
+      # signing with the one about to be cut, while every fresh process on the
+      # host resolves the new one. So every running container that mounts
+      # /root/.aws must have started after the file was last written. Its
+      # modification time, not its change time: the deploy's chmod moves the
+      # change time without changing the key.
       send_chain_proof() {
         {
           printf '%s\n' "$SUDO_PASS"
           printf 'RUNTIME_PROFILE=%q\n' "footbag-${TARGET}-runtime"
           printf 'SOURCE_PROFILE=%q\n' "footbag-${TARGET}-source-profile"
+          printf 'TARGET_ENV=%q\n' "$TARGET"
           cat "$REMOTE_REPORT_LIB"
           cat <<'PROOF'
 set -euo pipefail
@@ -328,6 +368,40 @@ case "$run" in
     crr_error "the host's runtime profile resolved '${run}', not an assumed role."
     ;;
 esac
+if ! written="$(stat -c %Y /root/.aws/credentials 2>&1)"; then
+  crr_error "when /root/.aws/credentials was last written could not be read: $(tail -n 1 <<<"$written")"
+  crr_finish
+fi
+if ! ids="$(docker ps -q 2>&1)"; then
+  crr_error "the running containers could not be listed: $(tail -n 1 <<<"$ids")"
+  crr_finish
+fi
+mounting=0
+if [[ -n "$ids" ]]; then
+  # shellcheck disable=SC2086 # one container id per word
+  if ! rows="$(docker inspect --format '{{.Name}} {{.State.StartedAt}} {{range .Mounts}}{{if eq .Source "/root/.aws"}}aws-mount{{end}}{{end}}' $ids 2>&1)"; then
+    crr_error "the running containers could not be inspected: $(tail -n 1 <<<"$rows")"
+    crr_finish
+  fi
+  while read -r name started mount; do
+    [[ "$mount" == *aws-mount* ]] || continue
+    mounting=$((mounting + 1))
+    if ! started_at="$(date -d "$started" +%s 2>&1)"; then
+      crr_error "the container ${name#/} reports a start time '${started}' that could not be read, so whether it holds the old key is unknown"
+      continue
+    fi
+    if (( started_at <= written )); then
+      crr_error "the container ${name#/} started at ${started}, before /root/.aws/credentials was last written, so it may still hold the old key. Restart the stack first: bash scripts/restart-host.sh --target ${TARGET_ENV}"
+    fi
+  done <<<"$rows"
+fi
+# No mounting container proves nothing: the stack may be down, or the mount may
+# have moved, and either way no container was shown to hold the new key.
+if (( mounting == 0 )); then
+  crr_error "no running container mounts /root/.aws, so none was shown to hold the replacement key (the stack may be down, or the mount renamed). Start the stack first: bash scripts/restart-host.sh --target ${TARGET_ENV}"
+  crr_finish
+fi
+echo "    containers mounting /root/.aws: ${mounting}, each checked against the credentials file's write time"
 crr_finish
 PROOF
         } | "$HOST_SSH_BIN" "${SSH_OPTS[@]}" "$SSH_ALIAS" 'sudo -k -S -p "" bash'
@@ -335,11 +409,12 @@ PROOF
       if ! cr_run_marked "host chain proof on ${SSH_ALIAS}" -- send_chain_proof \
            || (( ${#CR_ERRORS[@]} )); then
         echo "" >&2
-        cr_error "${TARGET}'s host does not resolve its credential chain, so the replacement has not been shown to be in service there. Nothing has been retired."
-        echo "       Retiring the predecessor now would take that host off SSM," >&2
-        echo "       S3 and SES at its next call." >&2
+        cr_error "${TARGET}'s host did not prove that it and every container on it use the replacement key (the lines above say which check failed), so the replacement has not been shown to be in service there. Nothing has been retired."
+        echo "       Retiring the predecessor now would take that host, or a container" >&2
+        echo "       still holding the old key, off SSM, S3 and SES at its next call." >&2
         echo "" >&2
-        echo "       Install the credential first, or fix the chain, then re-run." >&2
+        echo "       Install the credential first, or fix the chain, or restart the" >&2
+        echo "       stack with scripts/restart-host.sh --target ${TARGET}, then re-run." >&2
         exit 1
       fi
       fi
@@ -351,9 +426,13 @@ PROOF
       iam_key_retire "$SOURCE_PROFILE_USER" "$OLD_KEY" deactivate || exit 1
       cr_proved "IAM accepted the deactivation of ${OLD_KEY} on ${SOURCE_PROFILE_USER}"
       echo ""
-      echo "Observe before deleting: anything still holding the old key now fails"
-      echo "visibly. The host reads its credential at every call, so a container"
-      echo "still holding it surfaces within minutes rather than at the next deploy."
+      if (( skip_proof )); then
+        echo "Neither key was in service on this host, so nothing here depended on ${OLD_KEY}."
+      else
+        echo "Observe before deleting: anything still holding the old key now fails"
+        echo "visibly. Every container on the host was proved to have started after the"
+        echo "new key was installed, so anything that fails holds the old key elsewhere."
+      fi
       cr_finish
       ;;
     delete)
@@ -422,15 +501,19 @@ if [[ -n "$KEYS_FILE" ]]; then
         --query "AccessKeyMetadata[?AccessKeyId=='${HOST_KEY_ID}'].Status" --output text)" \
         || cr_die "cannot read the access keys of ${SOURCE_PROFILE_USER}, so whether the host's key ${HOST_KEY_ID} is still in service is unknown; nothing was installed"
       if [[ "$held_status" == "Active" ]]; then
-        _cred="<operator credential file>"
-        operator_credential_select "$SSH_ALIAS" "$TARGET" 2>/dev/null \
-          && _cred="$OPERATOR_CREDENTIAL_DISPLAY"
+        # Production's password is typed, so its commands take no redirect.
+        _redirect=""
+        if [[ "$TARGET" == "staging" ]]; then
+          _redirect="< <operator credential file> "
+          operator_credential_select "$SSH_ALIAS" "$TARGET" 2>/dev/null \
+            && _redirect="< ${OPERATOR_CREDENTIAL_DISPLAY} "
+        fi
         echo "REFUSING: this host holds the access key ${HOST_KEY_ID}, still active on ${SOURCE_PROFILE_USER}," >&2
         echo "          and ${KEYS_FILE} holds a different key (${AKID}). Installing it would replace a" >&2
         echo "          key in service; replacing one is a rotation:" >&2
-        echo "            < ${_cred} bash scripts/install-host-credentials.sh --target ${TARGET} --rotate" >&2
+        echo "            ${_redirect}bash scripts/install-host-credentials.sh --target ${TARGET} --rotate" >&2
         echo "          then, once the host is seen working on the new key:" >&2
-        echo "            < ${_cred} bash scripts/install-host-credentials.sh --target ${TARGET} --retire ${HOST_KEY_ID}" >&2
+        echo "            ${_redirect}bash scripts/install-host-credentials.sh --target ${TARGET} --retire ${HOST_KEY_ID}" >&2
         echo "          Nothing was installed." >&2
         exit 1
       fi
@@ -513,6 +596,11 @@ echo "== writing credential files via cat-pipe =="
 # assignments so the remote bash binds them before running the body. The remote
 # report helper goes ahead of the body, so the half's problems, the go-live
 # marker read among them, are marked on the stream and listed in this report.
+#
+# The half ends by saying which key the host's files hold (its header lists the
+# answers); only that marked line is kept from the session's stdout.
+INSTALL_MARKS="$(mktemp)"
+cr_cleanup rm -f -- "$INSTALL_MARKS"
 send_install() {
   {
     printf '%s\n' "$SUDO_PASS"
@@ -522,14 +610,33 @@ send_install() {
     printf 'TARGET_ENV=%q\n' "$TARGET"
     printf 'AWS_REGION_VAL=%q\n' "$AWS_REGION_VAL"
     cat "$REMOTE_REPORT_LIB" "$REMOTE_HALF"
-  } | "$HOST_SSH_BIN" "${SSH_OPTS[@]}" "$SSH_ALIAS" 'sudo -k -S -p "" bash'
+  } | "$HOST_SSH_BIN" "${SSH_OPTS[@]}" "$SSH_ALIAS" 'sudo -k -S -p "" bash' \
+    | cr_keep_marked "$INSTALL_MARKS"
 }
+install_ok=1
+cr_run_marked "credential install on ${SSH_ALIAS}" -- send_install || install_ok=0
+(( ${#CR_ERRORS[@]} )) && install_ok=0
+
+# A key the host's files hold is in service there whatever else failed, so it
+# is committed and the cleanup leaves it alone. Only a host that says it is back
+# on its previous files, or that nothing was written, leaves the key to the
+# cleanup's own rule. A host that says nothing may have written the files before
+# the session ended, so its silence keeps the key too.
+key_in_force="$(sed -n 's/^---FOOTBAG-KEY-IN-FORCE--- //p' "$INSTALL_MARKS" | tail -n 1)"
+case "$key_in_force" in
+  PREVIOUS|NONE) ;;
+  NEW)
+    iam_key_commit
+    ;;
+  *)
+    iam_key_commit
+    cr_warn "${TARGET}'s host did not say which key its files hold, so the new key ${AKID} is kept: it may be the one the host is using."
+    ;;
+esac
+
 # Judged by both the half's exit and the errors it marked, so a half that marked
 # an error and then exited zero still fails here, and no success line follows.
-# The credential is not committed on a failed run, so the cleanup reports what
-# became of it.
-if ! cr_run_marked "credential install on ${SSH_ALIAS}" -- send_install \
-     || (( ${#CR_ERRORS[@]} )); then
+if (( ! install_ok )); then
   echo "" >&2
   echo "FAILED: the credential chain on $SSH_ALIAS is not proven; the closing report below names every error." >&2
   cr_unproved "the host's credential chain on ${TARGET} resolving through the new key, with its go-live marker readable"
@@ -560,15 +667,45 @@ else
   echo "Credential chain installed on $TARGET; the local keys file has been destroyed."
 fi
 
+# A rotation restarts the stack, because the containers' AWS client read the
+# credentials file once at start and keeps the key it found: until they start
+# again they sign with the old key, and retiring it would cut them off. The
+# restart is a child run, never wrapped, because on production it asks for its
+# own APPLY at the terminal; its problems reach this run's closing report
+# through FOOTBAG_CR_REPORT_TO. The password goes down a pipe, with the handoff
+# marker on production, where the child would otherwise ask for it again.
+RESTARTED=0
+if (( ROTATE == 1 )); then
+  echo
+  echo "== Restarting the ${TARGET} stack, so its containers load the new key"
+  restart_rc=0
+  if [[ "$TARGET" == "production" ]]; then
+    printf '%s\n' "$SUDO_PASS" \
+      | FOOTBAG_CR_REPORT_TO="$FOOTBAG_CR_REPORT_TO" FOOTBAG_HOST_PASSWORD_HANDOFF=1 bash "$RESTART" --target "$TARGET" \
+      || restart_rc=$?
+  else
+    printf '%s\n' "$SUDO_PASS" \
+      | FOOTBAG_CR_REPORT_TO="$FOOTBAG_CR_REPORT_TO" bash "$RESTART" --target "$TARGET" \
+      || restart_rc=$?
+  fi
+  if (( restart_rc == 0 )); then
+    RESTARTED=1
+    cr_proved "the ${TARGET} stack restarted after the new key was installed, so its containers hold the new key"
+  else
+    cr_error "the restart after the rotation failed (exit ${restart_rc}): the containers may still hold the previous key, which is still active, so nothing has stopped. Restart with: bash scripts/restart-host.sh --target ${TARGET}. Do not retire the previous key until a restart succeeds; the retirement refuses until one has."
+  fi
+fi
+
 echo
 echo "Prove the chain from the host, then retire the predecessor if this was a rotation:"
 echo "  bash scripts/install-host-credentials.sh --target ${TARGET} \\"
 echo "    --retire <old-key-id>"
 echo "  bash scripts/install-host-credentials.sh --target ${TARGET} \\"
 echo "    --delete <old-key-id>"
-if (( ROTATE == 1 )); then
+if (( RESTARTED == 1 )); then
   echo
-  echo "This was a rotation. The previous key is still active, deliberately, so"
-  echo "nothing on the host stopped. Retire it once you have seen the host working."
+  echo "This was a rotation. The previous key is still active, deliberately, and"
+  echo "the stack has restarted onto the new one. Retire the previous key once you"
+  echo "have seen the host working."
 fi
 cr_finish

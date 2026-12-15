@@ -2290,20 +2290,31 @@ describe('production deploys type their host password instead of reading a file'
   // the gate above it is pinned statically. So these assert the shape, and the
   // behavioural proof is the refusal cases and a real production deploy.
   const wrapper = () => fs.readFileSync(path.join(REPO_ROOT, 'deploy_to_aws.sh'), 'utf8');
+  const credentialLib = () =>
+    fs.readFileSync(path.join(REPO_ROOT, 'scripts/lib/operator-credential.sh'), 'utf8');
 
-  it('reads the production password silently, from the terminal, after the confirmation', () => {
+  it('takes the production password from the shared acquisition, after the confirmation', () => {
+    // The silent terminal read, the empty-answer refusal and the retired-file
+    // refusal live in the shared acquisition, which its own suite drives at a
+    // real terminal. What the wrapper must keep is calling it, and calling it
+    // only after the typed APPLY, so a refused confirmation costs no password.
     const lines = wrapper().split('\n');
     const promptAt = lines.findIndex((l) => /Type 'APPLY' to confirm/.test(l));
+    const acquireAt = lines.findIndex((l) => /operator_password_acquire footbag-production/.test(l));
+    expect(promptAt, 'the confirmation prompt is still there').toBeGreaterThan(-1);
+    expect(acquireAt, 'the wrapper takes the password from the shared acquisition').toBeGreaterThan(-1);
+    expect(acquireAt, 'it is asked for after the confirmation, not before').toBeGreaterThan(promptAt);
     // -s matters as much as the device: a visible read puts the host password
     // into the scrollback of whatever terminal the deploy ran in.
-    const readAt = lines.findIndex((l) => /read -rs _PROD_SUDO_PASS <\/dev\/tty/.test(l));
-    expect(promptAt, 'the confirmation prompt is still there').toBeGreaterThan(-1);
-    expect(readAt, 'the production password is read silently from the terminal device').toBeGreaterThan(-1);
-    expect(readAt, 'it is asked for after the confirmation, not before').toBeGreaterThan(promptAt);
+    expect(credentialLib()).toMatch(/read -rs pass <\/dev\/tty/);
   });
 
-  it('refuses an empty production password rather than handing one onward', () => {
-    expect(wrapper()).toMatch(/a production deploy will not proceed on an empty password/);
+  it('refuses to go on when the shared acquisition refuses, rather than handing onward', () => {
+    // An empty answer, no terminal or the retired file still on disk each make
+    // the acquisition fail; the wrapper must stop there, not hand an empty
+    // value to the orchestrator.
+    expect(wrapper()).toMatch(
+      /if ! operator_password_acquire footbag-production; then\n\s*cr_error [^\n]*\n[^\n]*\n\s*exit 1\n\s*fi/);
   });
 
   it('hands the typed password to the orchestrator without an argv or a temp file', () => {
@@ -2525,7 +2536,14 @@ describe('the production gate asks what happens to the media bucket', () => {
   it('adds no second password and no second confirmation phrase', () => {
     // The gate is one stop. Asking one more question must not turn it into two.
     expect(wrapperSrc.match(/Type 'APPLY' to confirm/g) ?? []).toHaveLength(1);
-    expect(wrapperSrc.match(/Host sudo password for/g) ?? []).toHaveLength(1);
+    // The password prompt lives in the shared acquisition, which the wrapper
+    // calls once; the library holds exactly one such prompt and the wrapper none
+    // of its own.
+    expect(wrapperSrc.match(/^[^#\n]*operator_password_acquire /gm) ?? []).toHaveLength(1);
+    expect(wrapperSrc.match(/Host sudo password for/g) ?? []).toHaveLength(0);
+    const credentialSrc = fs.readFileSync(
+      path.join(REPO_ROOT, 'scripts/lib/operator-credential.sh'), 'utf-8');
+    expect(credentialSrc.match(/Host sudo password for/g) ?? []).toHaveLength(1);
     expect(question).not.toMatch(/read -rs|APPLY/);
   });
 

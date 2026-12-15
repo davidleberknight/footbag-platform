@@ -100,9 +100,30 @@ function aws(opts: { chainLandsOn?: string; chainRefused?: boolean } = {}): stri
   return path;
 }
 
+/**
+ * The ssh client, answering only `ssh -G footbag-staging` with the account the
+ * alias connects as, which is what picks the credential file the run names. It
+ * opens nothing, and any other use of it fails.
+ */
+function sshBin(user = 'footbag'): string {
+  const bin = join(dir, `ssh-as-${user}`);
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(
+    join(bin, 'ssh'),
+    [
+      '#!/usr/bin/env bash',
+      `[[ "$1" == -G && "$2" == footbag-staging ]] && { printf 'hostname 203.0.113.50\\nuser %s\\n' ${JSON.stringify(user)}; exit 0; }`,
+      'echo "ssh: this stand-in only answers -G footbag-staging" >&2; exit 255',
+    ].join('\n'),
+    { mode: 0o755 },
+  );
+  return bin;
+}
+
 function env(exits: Partial<Record<string, number>> = {}): Record<string, string> {
   return {
     ...NO_AWS_CREDENTIALS,
+    PATH: `${sshBin()}:${process.env.PATH ?? ''}`,
     HOME: home,
     TMPDIR: dir,
     PROVE_WRAP_CMD: wrap(),
@@ -270,6 +291,39 @@ describe('prove-dev-tester-role.sh — a whole run', () => {
     const r = run(['--account', ACCOUNT], { deploy: 1 });
     expect(r.status).toBe(1);
     expect(closingReport(r.out)).toMatch(/FAILED at step 2/);
+  });
+
+  it('takes a password whose file ends without a newline', () => {
+    // Defect caught: a credential file saved without a trailing newline makes
+    // read report end of input, and a run judging read's status rather than
+    // the value read refuses a password that arrived intact.
+    const r = spawnSync('bash', [SCRIPT, '--account', ACCOUNT, '--from-step', '6'], {
+      encoding: 'utf-8', input: PASSWORD, env: { ...process.env, ...env() }, ...SPAWN_GUARD,
+    });
+    expect(r.status, `${r.stdout}${r.stderr}`).toBe(0);
+    expect(log().split('\n').filter(Boolean)).toEqual([`verify --verify --target staging --account ${ACCOUNT} | stdin=${PASSWORD}`]);
+  });
+
+  it('refuses an empty stdin before any step, naming the file the alias account keeps', () => {
+    // Defect caught: a refusal that names the shared account's file to an
+    // operator whose alias connects as their own named account, so the re-run
+    // pipes one identity's password into another's sudo.
+    for (const [user, file, other] of [
+      ['footbag', '~/AWS/AWS_OPERATOR.txt', 'DEV_TESTER_HOST'],
+      [ACCOUNT, '~/AWS/DEV_TESTER_HOST.txt', 'AWS_OPERATOR'],
+    ]) {
+      const r = spawnSync('bash', [SCRIPT, '--account', ACCOUNT], {
+        encoding: 'utf-8',
+        input: '',
+        env: { ...process.env, ...env(), PATH: `${sshBin(user)}:${process.env.PATH ?? ''}` },
+        ...SPAWN_GUARD,
+      });
+      const out = `${r.stdout}${r.stderr}`;
+      expect(r.status, user).toBe(1);
+      expect(out, user).toContain(`redirect ${file}`);
+      expect(out, user).not.toContain(other);
+    }
+    expect(log()).toBe('');
   });
 
   it('resumes from the step named, running nothing before it', () => {

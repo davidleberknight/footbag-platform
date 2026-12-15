@@ -367,7 +367,7 @@ describe('provision-dev-tester-account.sh — invocation guards', () => {
     const staging = runScript(sealed({ '--target': 'staging' }), { input: '' });
     expect(staging.exitCode).toBe(1);
     expect(staging.stderr).toMatch(/AWS_OPERATOR\.txt/);
-    expect(staging.stderr).not.toMatch(/AWS_OPERATOR_PRODUCTION\.txt/);
+    expect(staging.stderr).not.toMatch(/_PRODUCTION\.txt/);
   });
 
   it('names the file for the account it is connecting as, not the shared one', () => {

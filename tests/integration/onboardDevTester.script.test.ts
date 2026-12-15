@@ -1120,7 +1120,7 @@ describe('onboard-dev-tester.sh on a maintainer\'s own machine', () => {
     expect(snapshotAdminFiles(home)).toEqual(before);
     // Nothing is added there at all: the delivery goes to the host.
     expect(readdirSync(join(home, 'AWS')).sort()).toEqual(
-      ['AWS_OPERATOR.txt', 'AWS_OPERATOR_PRODUCTION.txt', 'footbag_known_hosts', 'footbag_known_hosts.instances'].sort(),
+      ['AWS_OPERATOR.txt', 'footbag_known_hosts', 'footbag_known_hosts.instances'].sort(),
     );
     expect(readFileSync(join(home, 'AWS', 'footbag_known_hosts.instances'), 'utf-8')).toBe(record);
   });

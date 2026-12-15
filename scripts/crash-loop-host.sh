@@ -32,14 +32,16 @@
 #   - A host that records a different environment, before anything is read.
 #   - A clear or a drill nobody confirmed at a terminal.
 #
-# Usage. The host sudo password is read from stdin, line 1. Which file holds it
-# follows the account the alias connects as:
+# Usage. On staging the host sudo password is read from stdin, line 1, from the
+# file that follows the account the alias connects as:
 #
-#   shared footbag account:  ~/AWS/AWS_OPERATOR.txt   ~/AWS/AWS_OPERATOR_PRODUCTION.txt
+#   shared footbag account:  ~/AWS/AWS_OPERATOR.txt
 #   your own named account:  ~/AWS/DEV_TESTER_HOST.txt  (staging only; none on production)
 #
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/crash-loop-host.sh --target production --status
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/crash-loop-host.sh --target production --clear
+# Production's is never filed: the run asks for it once at the terminal.
+#
+#   bash scripts/crash-loop-host.sh --target production --status
+#   bash scripts/crash-loop-host.sh --target production --clear
 #   < ~/AWS/AWS_OPERATOR.txt bash scripts/crash-loop-host.sh --target staging --drill image
 #
 # Exit: 0 done; 1 a failure or a refusal; 2 usage error.
@@ -145,7 +147,7 @@ if [[ "$ACTION" == status ]]; then
   if [[ "$MARKER_STATE" == none ]]; then
     cr_proved "no crash-loop trip is recorded on ${TARGET}"
   else
-    cr_warn "the ${MARKER_STATE} container is tripped for a crash loop on ${TARGET}; once the cause is fixed: bash scripts/crash-loop-host.sh --target ${TARGET} --clear"
+    cr_warn "the ${MARKER_STATE} container is tripped for a crash loop on ${TARGET}; once the cause is fixed: ${OPERATOR_CREDENTIAL_DISPLAY:+< ${OPERATOR_CREDENTIAL_DISPLAY} }bash scripts/crash-loop-host.sh --target ${TARGET} --clear"
   fi
   cr_finish
 fi

@@ -115,10 +115,17 @@ rebuild_key_check() {
     return 0
   fi
 
-  local cred="<operator credential file>"
-  operator_credential_select "footbag-${target}" "$target" 2>/dev/null \
-    && cred="$OPERATOR_CREDENTIAL_DISPLAY"
-  [[ "$retire_stdin" == "yes" ]] && retire_prefix="< ${cred} "
+  # Staging's password is redirected in from its file; production's is asked
+  # for at the terminal by the installer itself, so its commands carry no
+  # redirect at all.
+  local cred="" redir=""
+  if [[ "$target" != "production" ]]; then
+    cred="<operator credential file>"
+    operator_credential_select "footbag-${target}" "$target" 2>/dev/null \
+      && cred="$OPERATOR_CREDENTIAL_DISPLAY"
+    redir="< ${cred} "
+  fi
+  [[ "$retire_stdin" == "yes" ]] && retire_prefix="$redir"
   echo "REFUSING: ${user} already holds an access key, and this host holds none of them." >&2
   if [[ -n "$host_key" ]]; then
     echo "          The host holds ${host_key}, which is not a key of ${user}." >&2
@@ -131,7 +138,7 @@ rebuild_key_check() {
   echo "          instead is the maintainer's call: a rotation, proved, then the old" >&2
   echo "          key retired and deleted:" >&2
   echo "" >&2
-  echo "            < ${cred} bash ${installer} --rotate" >&2
+  echo "            ${redir}bash ${installer} --rotate" >&2
   while IFS= read -r id; do
     [[ -n "$id" ]] || continue
     echo "            ${retire_prefix}bash ${installer} --retire ${id}" >&2

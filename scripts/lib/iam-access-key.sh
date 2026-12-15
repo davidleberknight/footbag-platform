@@ -235,7 +235,19 @@ iam_key_provision() {
 
   if [[ "$rotate" == "1" && "$existing" == "2" ]]; then
     echo "REFUSING: ${user} already holds two access keys, which is the IAM" >&2
-    echo "limit, so a rotation cannot mint a third. Retire the older key first." >&2
+    echo "limit, so a rotation cannot mint a third." >&2
+    # A key already deactivated has been retired and only waits to be deleted,
+    # so the step left is a different one from retiring an active key.
+    local inactive
+    if inactive="$("$IAM_KEY_AWS_BIN" iam list-access-keys --user-name "$user" \
+        ${IAM_KEY_AWS_ARGS[@]+"${IAM_KEY_AWS_ARGS[@]}"} \
+        --query 'AccessKeyMetadata[?Status==`Inactive`].AccessKeyId' --output text)" \
+        && [[ -n "$inactive" && "$inactive" != "None" ]]; then
+      echo "Already inactive: ${inactive//$'\t'/ }. Delete it with this script's" >&2
+      echo "--delete <key-id>, then re-run the rotation." >&2
+    else
+      echo "Retire the older key first." >&2
+    fi
     return 1
   fi
 
@@ -344,7 +356,9 @@ iam_key_retire() {
   }
 
   local status
-  status="$(printf '%s\n' "$listing" | grep -F "$akid" | cut -f2)"
+  # The id is matched as the whole first field, never as a substring, so an id
+  # that is a fragment of another key's id is not taken for that key.
+  status="$(printf '%s\n' "$listing" | awk -F'\t' -v id="$akid" '$1 == id { print $2 }')"
   if [[ -z "$status" ]]; then
     echo "REFUSING: ${akid} is not a key of ${user}." >&2
     echo "       Retiring a key belonging to another identity is how a rotation" >&2
@@ -363,8 +377,7 @@ iam_key_retire() {
   # the key being cut is by definition no longer usable afterwards.
   local remaining_active
   remaining_active="$(printf '%s\n' "$listing" \
-    | grep -v -F "$akid" \
-    | awk -F'\t' '$2 == "Active"' \
+    | awk -F'\t' -v id="$akid" '$1 != id && $2 == "Active"' \
     | grep -c . || true)"
   if [[ "$remaining_active" -lt 1 && "$IAM_KEY_ALLOW_LAST" != "1" ]]; then
     echo "REFUSING: retiring ${akid} would leave ${user} with no active key." >&2

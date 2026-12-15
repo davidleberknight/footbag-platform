@@ -27,6 +27,9 @@ import {
   insertTag,
 } from '../fixtures/factories';
 import { requireToolInCI } from '../fixtures/toolAvailability';
+import { detachedRun, handedOnRun, HANDED_ON_NOTE, PRODUCTION_PROMPT } from '../fixtures/productionPasswordHandoff';
+import { spawnAtTerminal } from '../fixtures/ptySession';
+import { awsIdentityStubEnv } from '../fixtures/awsIdentityStub';
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 
@@ -133,6 +136,8 @@ function runChecklist(
   snapshotDir: string,
   args: string[] = [],
   envOverrides: Record<string, string> = {},
+  /** No terminal at all, or the production password handed on by a calling run. */
+  how?: { detached: true } | { handedOn: string },
 ): { status: number; stdout: string; stderr: string } {
   // The payments-boot gate reads a deploy env file; a live-mode fixture
   // beside the test DB satisfies it.
@@ -174,6 +179,13 @@ function runChecklist(
     FOOTBAG_BOOTSTRAP_LEADER_MIN:     '1',
     ...envOverrides,
   };
+  if (how) {
+    const command = ['bash', 'scripts/pre-cutover-checklist.sh', ...args];
+    const r = 'handedOn' in how
+      ? handedOnRun(command, how.handedOn, env, REPO_ROOT)
+      : detachedRun(command, env, '', REPO_ROOT);
+    return { status: r.status ?? -1, stdout: r.stdout, stderr: r.stderr };
+  }
   const result = spawnSync('bash', ['scripts/pre-cutover-checklist.sh', ...args], {
     cwd: REPO_ROOT,
     env,
@@ -240,16 +252,16 @@ describe.runIf(TOOLS_PRESENT)('pre-cutover checklist orchestrator', () => {
   });
 
   // The live outbox smoke runs only with mock mode off, and pipes the production
-  // host's sudo password into a privileged session. Which file holds that
-  // password is decided by the account the production alias connects as, never
-  // by a path the operator names, so one person's run cannot go out under
-  // another's credential with nothing to say so. Everything else these runs
+  // host's sudo password into a privileged session. That password is typed at
+  // the terminal (or handed on by a calling run), never read from a file or a
+  // path the operator names, so one person's run cannot go out under another's
+  // credential with nothing to say so. Everything else these runs
   // would reach is stood in for: the alias resolves through a stub ssh that
   // only answers the configuration query, and the name-server and image tools
   // refuse, so the gates that need them fail on the spot instead of reaching
   // the network.
   describe('the live outbox smoke\'s credential', () => {
-    function runOutboxGate(extraEnv: Record<string, string>) {
+    function runOutboxGate(extraEnv: Record<string, string>, how: { detached: true } | { handedOn: string } = { detached: true }) {
       buildFixtureDb(dbPath);
       const home = path.join(workDir, 'home');
       const bin = path.join(workDir, 'outbox-bin');
@@ -268,33 +280,35 @@ describe.runIf(TOOLS_PRESENT)('pre-cutover checklist orchestrator', () => {
         HOME: home,
         PATH: `${bin}:${process.env.PATH ?? ''}`,
         ...extraEnv,
-      });
+      }, how);
     }
 
-    it('refuses by name when the production account\'s credential file is missing', () => {
+    it('refuses with no terminal to type the production password at, sending nothing', () => {
+      // Defect caught: the gate reaching for a filed password, or going ahead
+      // on none, when no operator is there to type it.
       const r = runOutboxGate({});
-      expect(r.stdout).toMatch(/GATE: G10-OUTBOX FAIL: no usable production operator credential/);
-      expect(r.stderr).toContain('~/AWS/AWS_OPERATOR_PRODUCTION.txt is missing or unreadable');
+      expect(r.stdout).toMatch(/GATE: G10-OUTBOX FAIL: no production host sudo password was given/);
+      expect(r.stderr).toMatch(/typed at the terminal, and this\s+run has none/);
+      expect(r.stdout).not.toMatch(/--- G10-OUTBOX/);
       expect(r.status).not.toBe(0);
     });
 
     it('ignores a credential file named by a variable', () => {
       // A readable file the operator pointed at by hand is exactly what the
-      // rule must not reach for in place of the account's own.
+      // gate must not reach for in place of the typed password.
       const stray = path.join(workDir, 'someone-elses-credential.txt');
       fs.writeFileSync(stray, 'not-this-password\n', { mode: 0o600 });
       const r = runOutboxGate({ FOOTBAG_PRECUTOVER_EMAIL_CREDFILE: stray });
-      expect(r.stdout).toMatch(/GATE: G10-OUTBOX FAIL: no usable production operator credential/);
-      expect(r.stderr).toContain('~/AWS/AWS_OPERATOR_PRODUCTION.txt is missing or unreadable');
+      expect(r.stdout).toMatch(/GATE: G10-OUTBOX FAIL: no production host sudo password was given/);
+      expect(r.stderr).toMatch(/typed at the terminal, and this\s+run has none/);
     });
 
     it('sends nothing when the send is not confirmed on a terminal', () => {
       // The checklist hands the send script --yes, so its own typed confirmation
       // is the only thing standing between a captured run and real production mail.
-      const home = path.join(workDir, 'home');
-      fs.mkdirSync(path.join(home, 'AWS'), { recursive: true });
-      fs.writeFileSync(path.join(home, 'AWS', 'AWS_OPERATOR_PRODUCTION.txt'), 'stub-sudo-pass\n', { mode: 0o600 });
-      const r = runOutboxGate({});
+      // The password is handed on, so the run gets as far as the confirmation.
+      const r = runOutboxGate({}, { handedOn: 'stub-sudo-pass' });
+      expect(r.stderr).toContain(HANDED_ON_NOTE);
       expect(r.stdout).toMatch(/GATE: G10-OUTBOX FAIL: not confirmed, so no mail was sent/);
       expect(r.stdout).not.toMatch(/--- G10-OUTBOX/);
       expect(r.status).not.toBe(0);
@@ -303,12 +317,59 @@ describe.runIf(TOOLS_PRESENT)('pre-cutover checklist orchestrator', () => {
     // Defect caught: the gate still sending to a mailbox someone must then
     // search, rather than to the simulator, whose send the MessageId proves.
     it('sends to the SES success simulator even when an inbox variable is set', () => {
-      const home = path.join(workDir, 'home');
-      fs.mkdirSync(path.join(home, 'AWS'), { recursive: true });
-      fs.writeFileSync(path.join(home, 'AWS', 'AWS_OPERATOR_PRODUCTION.txt'), 'stub-sudo-pass\n', { mode: 0o600 });
-      const r = runOutboxGate({ FOOTBAG_PRECUTOVER_EMAIL_INBOX: 'ops@example.invalid' });
+      const r = runOutboxGate({ FOOTBAG_PRECUTOVER_EMAIL_INBOX: 'ops@example.invalid' }, { handedOn: 'stub-sudo-pass' });
       expect(r.stdout).toContain('footbag-production, to the SES success simulator.');
       expect(`${r.stdout}${r.stderr}`).not.toContain('ops@example.invalid');
+    });
+
+    it('asks for the production password once and hands it to the send script, which asks nothing', () => {
+      // Defect caught: the send script finding no password on its stdin (or
+      // only a marker-less one) and asking again, or the password reaching it
+      // in argv, where any process listing shows it.
+      buildFixtureDb(dbPath);
+      const home = path.join(workDir, 'home');
+      const bin = path.join(workDir, 'outbox-bin');
+      const psLog = path.join(workDir, 'argv.log');
+      fs.mkdirSync(path.join(home, 'AWS'), { recursive: true });
+      fs.mkdirSync(bin, { recursive: true });
+      const stub = (name: string, body: string) => {
+        fs.writeFileSync(path.join(bin, name), `#!/usr/bin/env bash\n${body}\n`, { mode: 0o755 });
+      };
+      // Every connection records its own argv, so the password's absence from
+      // every command line the send made is checked, not assumed.
+      stub('ssh', `printf '%s\\n' "$*" >> ${JSON.stringify(psLog)}\nfor a in "$@"; do [[ "$a" == "-G" ]] && { printf "user footbag\\nhostname 203.0.113.10\\n"; exit 0; }; done\nexit 255`);
+      stub('dig', 'exit 9');
+      stub('docker', 'exit 1');
+      // The send script settles its sender and identity before it takes the
+      // password, so both are answered, and the run reaches the handoff.
+      stub('fake-terraform', 'echo noreply@example.org');
+      const envFile = path.join(path.dirname(dbPath), 'deploy-env');
+      fs.writeFileSync(envFile, 'PAYMENT_ADAPTER=live\nSTRIPE_WEBHOOK_SECRET=whsec_fixture\n');
+      const pw = 'checklist-typed-production-password';
+      const r = spawnAtTerminal('bash scripts/pre-cutover-checklist.sh', {
+        typed: [`${pw}\n`, 'APPLY\n'],
+        cwd: REPO_ROOT,
+        env: {
+          ...process.env,
+          FOOTBAG_DB_PATH: dbPath,
+          FOOTBAG_SNAPSHOT_DIR: snapshotDir,
+          FOOTBAG_ENV_FILE: envFile,
+          FOOTBAG_SNAPSHOT_LOCAL_ONLY: '1',
+          FOOTBAG_PRECUTOVER_MOCK_AWS: '0',
+          FOOTBAG_PRECUTOVER_SKIP_TESTS: '1',
+          FOOTBAG_PRECUTOVER_EMAIL_PROFILE: 'fixture-profile',
+          HOME: home,
+          PATH: `${bin}:${process.env.PATH ?? ''}`,
+          ...awsIdentityStubEnv(workDir),
+          TF_OUTPUT_BIN: path.join(bin, 'fake-terraform'),
+        } as Record<string, string>,
+      });
+      const shown = r.stdout.replace(/\r\n/g, '\n');
+      expect(shown.split(PRODUCTION_PROMPT).length, shown).toBe(2);
+      expect(shown).toMatch(/--- G10-OUTBOX/);
+      expect(shown).toContain(HANDED_ON_NOTE);
+      expect(shown).not.toContain(pw);
+      if (fs.existsSync(psLog)) expect(fs.readFileSync(psLog, 'utf-8')).not.toContain(pw);
     });
   });
 

@@ -34,16 +34,18 @@
 # come back healthy is reported as a failure with the service status attached,
 # and nothing is rolled back: there is nothing this run changed to roll back to.
 #
-# Usage. The host sudo password is read from stdin, line 1. Which file holds it
-# follows the account the alias connects as:
+# Usage. On staging the host sudo password is read from stdin, line 1, and which
+# file holds it follows the account the alias connects as:
 #
-#   shared footbag account:  ~/AWS/AWS_OPERATOR.txt   ~/AWS/AWS_OPERATOR_PRODUCTION.txt
+#   shared footbag account:  ~/AWS/AWS_OPERATOR.txt
 #   your own named account:  ~/AWS/DEV_TESTER_HOST.txt  (staging only; none on production)
 #
-# A run started without the redirect names the one it needs.
+# A staging run started without the redirect names the one it needs. On
+# production the password is asked for once at the terminal, or handed on by a
+# calling run:
 #
 #   < ~/AWS/AWS_OPERATOR.txt bash scripts/restart-host.sh --target staging
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/restart-host.sh --target production
+#   bash scripts/restart-host.sh --target production
 #
 # Exit: 0 restarted and ready; 1 failed, not confirmed, or refused after
 # looking at the environment; 2 usage error, refused before any work.

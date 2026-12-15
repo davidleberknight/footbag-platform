@@ -30,7 +30,6 @@ let bin: string;
 let calls: string;
 let sessions: string;
 let stopped: string;
-let cred: string;
 
 const read = (f: string) => (existsSync(f) ? readFileSync(f, 'utf8') : '');
 const restarts = () => read(calls).split('\n').filter((l) => l.startsWith('restart-host.sh '));
@@ -50,17 +49,15 @@ beforeEach(() => {
   calls = join(dir, 'calls.log');
   sessions = join(dir, 'sessions.log');
   stopped = join(dir, 'web-stopped');
-  cred = join(dir, 'AWS_OPERATOR_PRODUCTION.txt');
-  writeFileSync(cred, `${PASSWORD}\n`, { mode: 0o600 });
-
-  // The restart logs "<args>\t<stdin is a tty>\t<stdin line 1>", and brings
-  // the web container back unless told to fail; RESTART_RCS gives the exit for
-  // each successive call.
+  // The restart logs "<args>\t<stdin is a tty>\t<stdin line 1>\t<how it came>",
+  // how being "handed on" for a marked pipe, and brings the web container back
+  // unless told to fail; RESTART_RCS gives the exit for each successive call.
   writeFileSync(join(bin, 'restart-host.sh'), [
     '#!/usr/bin/env bash',
     'tty=0; [ -t 0 ] && tty=1',
+    'how="unmarked"; [[ "${FOOTBAG_HOST_PASSWORD_HANDOFF:-}" == 1 ]] && { [[ -p /dev/stdin ]] && how="handed on" || how="marked, not a pipe"; }',
     'line=""; if [ "$tty" = 0 ]; then IFS= read -r line || line=""; fi',
-    `printf '%s\\t%s\\t%s\\n' "restart-host.sh $*" "$tty" "$line" >> ${JSON.stringify(calls)}`,
+    `printf '%s\\t%s\\t%s\\t%s\\n' "restart-host.sh $*" "$tty" "$line" "$how" >> ${JSON.stringify(calls)}`,
     `n=$(grep -c '^restart-host.sh ' ${JSON.stringify(calls)})`,
     'IFS=, read -r -a rcs <<<"${RESTART_RCS:-0}"',
     'rc="${rcs[$((n - 1))]:-${rcs[-1]}}"',
@@ -132,10 +129,10 @@ function env(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   };
 }
 
-/** The script at a terminal, with the password on stdin and `answers` typed. */
+/** The script at a terminal, as an operator runs it: the password typed first, then `answers`. */
 function force(answers: string[], extra: Record<string, string> = {}) {
-  const inner = `bash ${JSON.stringify(SCRIPT)} --target production < ${JSON.stringify(cred)}; echo "EXIT=$?"`;
-  const r = spawnAtTerminal(inner, { typed: answers.map((a) => `${a}\n`), env: env(extra) });
+  const inner = `bash ${JSON.stringify(SCRIPT)} --target production; echo "EXIT=$?"`;
+  const r = spawnAtTerminal(inner, { typed: [PASSWORD, ...answers].map((a) => `${a}\n`), env: env(extra) });
   const out = r.stdout ?? '';
   const m = out.match(/EXIT=(\d+)/);
   return { status: m ? Number(m[1]) : -1, out };
@@ -207,12 +204,14 @@ describe.skipIf(!HAS_PTY_DRIVER)('refusals before the stop', () => {
 describe.skipIf(!HAS_PTY_DRIVER)('the outage and its recovery', () => {
   it('stops web, sees all three alarms fire, restarts, and sees them clear', () => {
     // Defect caught: an outage proof that reports success without each alarm
-    // having changed, or a restart handed the password in a way it cannot read.
+    // having changed, or a restart handed the password in a way it cannot read,
+    // or without the handoff marker, so it asks at the terminal a second time.
     const r = force(['APPLY']);
     expect(r.status, r.out).toBe(0);
+    expect(r.out.split('Host sudo password for footbag-production: ').length - 1, r.out).toBe(1);
     expect(stops().split('\n')[0]).toBe(PASSWORD);
     expect(stops()).toMatch(/docker compose stop web|compose stop web/);
-    expect(restarts()).toEqual([`restart-host.sh --target production\t0\t${PASSWORD}`]);
+    expect(restarts()).toEqual([`restart-host.sh --target production\t0\t${PASSWORD}\thanded on`]);
     expect(r.out).toMatch(/all three outage alarms fired on a real outage \(the edge answered 503\)/);
     expect(r.out).toMatch(/all three outage alarms cleared and the edge answers 200/);
   });

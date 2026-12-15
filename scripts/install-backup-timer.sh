@@ -19,19 +19,19 @@
 # The units travel in the pipe rather than by scp, so the host never holds a
 # staging directory and there is nothing to clean up after a failure.
 #
-# Usage (the sudo password is read from stdin, line 1; --dry-run needs none).
+# Usage. --dry-run needs no password. On staging the sudo password is read from
+# stdin, line 1, and which file holds it follows the account the alias connects
+# as:
 #
-# Which file holds that password follows the account the alias connects as, and
-# each account has its own file per environment, because staging and production
-# are separate hosts with separate passwords:
-#
-#   shared footbag account:  ~/AWS/AWS_OPERATOR.txt   ~/AWS/AWS_OPERATOR_PRODUCTION.txt
+#   shared footbag account:  ~/AWS/AWS_OPERATOR.txt
 #   your own named account:  ~/AWS/DEV_TESTER_HOST.txt  (staging only; none on production)
 #
-# A run started without the redirect names the one it needs.
+# A staging run started without the redirect names the one it needs. On
+# production the password is asked for once at the terminal, or handed on by a
+# calling run such as the bootstrap:
 #
 #   < ~/AWS/DEV_TESTER_HOST.txt bash scripts/install-backup-timer.sh --target staging
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/install-backup-timer.sh --target production
+#   bash scripts/install-backup-timer.sh --target production
 #   scripts/install-backup-timer.sh --target staging --dry-run
 #
 # After the first two scheduled runs emit the BackupAgeMinutes metric, turn the
@@ -102,7 +102,11 @@ if (( DRY_RUN )); then
   echo "== dry run: install footbag-backup units on $TARGET (ssh alias: $SSH_ALIAS) =="
   echo ""
   echo "Would run, in order:"
-  echo "  1. Read the sudo password from stdin, line 1"
+  if [[ "$TARGET" == "production" ]]; then
+    echo "  1. Ask for the sudo password at the terminal, or take it handed on"
+  else
+    echo "  1. Read the sudo password from stdin, line 1"
+  fi
   echo "  2. Pipe it, both unit files as base64 assignments, and the root-side"
   echo "     body (${REMOTE_HALF#"$SCRIPT_DIR"/}) into one ssh session"
   echo "  3. That body installs the backup and restore-test units, reloads systemd,"
@@ -161,7 +165,11 @@ if ! cr_run_marked "unit install on ${SSH_ALIAS}" -- send_install \
   echo "" >&2
   echo "Unit install, first backup run or first restore test failed on $SSH_ALIAS; the closing report below names every error." >&2
   echo "Common causes:" >&2
-  echo "  - the credential file's first line is not the host sudo password" >&2
+  if [[ "$TARGET" == "production" ]]; then
+    echo "  - the password typed or handed on is not the host sudo password" >&2
+  else
+    echo "  - the credential file's first line is not the host sudo password" >&2
+  fi
   echo "  - BACKUP_S3_BUCKET unset in /srv/footbag/env (backup-db.sh refuses to run)" >&2
   echo "  - sqlite3 or aws CLI missing on the host" >&2
   echo "  - /srv/footbag/scripts/backup-db.sh or restore-test.sh absent (no deploy has shipped it yet)" >&2

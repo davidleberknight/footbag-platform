@@ -23,23 +23,31 @@ import { join } from 'node:path';
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
 import { connectingAs, SHARED_ACCOUNT, NAMED_ACCOUNT } from '../fixtures/sshConfigStub';
 import { hostIdentityAnswer } from '../fixtures/hostIdentityStub';
+// skip-fails-in-ci: HAS_SETSID is requireToolInCI('setsid'), which throws on the runner when setsid is missing.
+import {
+  HAS_SETSID, HANDED_ON_NOTE, PRODUCTION_PROMPT, detachedRun, handedOnRun,
+} from '../fixtures/productionPasswordHandoff';
 
 const SCRIPT = join(process.cwd(), 'scripts/host-diagnostics.sh');
 
 let fakeHome: string;
 
+function runEnv(extraEnv: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+  return {
+    ...process.env,
+    HOME: fakeHome,
+    FOOTBAG_KNOWN_HOSTS: join(fakeHome, 'AWS', 'footbag_known_hosts'),
+    // The stand-in ssh answers the one question the credential rule asks: the
+    // developer's own ~/.ssh/config would otherwise decide the verdict here.
+    ...connectingAs(SHARED_ACCOUNT, fakeHome),
+    ...extraEnv,
+  };
+}
+
 function run(args: string[], extraEnv: NodeJS.ProcessEnv = {}) {
   const res = spawnSync('bash', [SCRIPT, ...args], {
     encoding: 'utf-8',
-    env: {
-      ...process.env,
-      HOME: fakeHome,
-      FOOTBAG_KNOWN_HOSTS: join(fakeHome, 'AWS', 'footbag_known_hosts'),
-      // The stand-in ssh answers the one question the credential rule asks: the
-      // developer's own ~/.ssh/config would otherwise decide the verdict here.
-      ...connectingAs(SHARED_ACCOUNT, fakeHome),
-      ...extraEnv,
-    },
+    env: runEnv(extraEnv),
     ...SPAWN_GUARD,
   });
   return { status: res.status, stdout: res.stdout ?? '', stderr: res.stderr ?? '' };
@@ -161,14 +169,16 @@ describe('host-diagnostics.sh — what it refuses before connecting', () => {
     expect(r.stderr).toMatch(/pinned host-key file not found/);
   });
 
-  it('reads the production credential file when the target is production', () => {
-    // Different hosts, different passwords. Writing only staging's and asking
-    // for production must not quietly succeed against the wrong one.
+  it.skipIf(!HAS_SETSID)('refuses production with no terminal and nothing handed on, reading no file', () => {
+    // Defect caught: a production diagnostic run by a scheduled job, or by an
+    // old `< credential-file` invocation, quietly going ahead on staging's file
+    // or on whatever stdin carried, rather than on a password a person typed.
     writePin();
     writeCredential('staging', 'pw\n');
-    const r = run(['--target', 'production']);
+    const r = detachedRun(['bash', SCRIPT, '--target', 'production'], runEnv(), 'pw\n');
     expect(r.status).toBe(1);
-    expect(r.stderr).toMatch(/AWS_OPERATOR_PRODUCTION\.txt is missing or unreadable/);
+    expect(r.stderr).toMatch(/typed at the terminal, and this\s+run has none/);
+    expect(r.stderr).not.toContain(PRODUCTION_PROMPT);
   });
 });
 
@@ -226,6 +236,21 @@ describe('host-diagnostics.sh — the shape of the run', () => {
     expect(argv).toMatch(/sudo -k -S -p '' bash -s\n$/);
     expect(readFileSync(host.stream, 'utf-8')).toBe(`${PASSWORD}\nset --\n${REPORT_LIB}${DIAGNOSTICS}`);
     expect(existsSync(host.scp)).toBe(false);
+  });
+
+  it.skipIf(!HAS_SETSID)('sends production the password a calling run handed on, asking nothing', () => {
+    // Defect caught: a diagnostic run by another production script (the origin
+    // fence, the email bounce read, the readiness sitting) asking the operator
+    // for the password a second time, refusing because its output is captured,
+    // or sending the host something other than the password it was handed.
+    writePin();
+    const host = recordingHost();
+    const r = handedOnRun(['bash', SCRIPT, '--target', 'production'], PASSWORD, runEnv(host.env));
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stderr).toContain(HANDED_ON_NOTE);
+    expect(r.stderr).not.toContain(PRODUCTION_PROMPT);
+    expect(readFileSync(host.argv, 'utf-8')).not.toContain(PASSWORD);
+    expect(readFileSync(host.stream, 'utf-8').split('\n')[0]).toBe(PASSWORD);
   });
 
   it('reports the host session failing as its own failure', () => {

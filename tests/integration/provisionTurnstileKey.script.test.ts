@@ -417,6 +417,10 @@ describe.skipIf(!HAS_PTY_DRIVER)('provision-turnstile-key.sh — rotate', () => 
     // Defect caught: the operator left believing the service already runs on
     // the new key, which it reads once per process.
     expect(r.out).toMatch(/restart-host\.sh --target production/);
+    // Defect caught: a restart command that redirects a production credential
+    // file production does not keep, so the pasted command fails at the shell.
+    expect(r.out).toMatch(/^ {2}bash scripts\/restart-host\.sh --target production$/m);
+    expect(r.out).not.toMatch(/\\\n\s+bash scripts\/restart-host\.sh --target production/);
   });
 
   // Defect caught: a key in service replaced with nobody confirming it.

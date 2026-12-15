@@ -14,18 +14,16 @@
 # committed docker/env/<target>.env carries the host constants; the deploy
 # generates the host-only secrets. None of them is this script's.
 #
-# Usage (the sudo password is read from stdin, line 1).
+# Usage. On staging the sudo password is read from stdin, line 1, from the file
+# that follows the account the alias connects as:
 #
-# Which file holds that password follows the account the alias connects as, and
-# each account has its own file per environment, because staging and production
-# are separate hosts with separate passwords:
-#
-#   shared footbag account:  ~/AWS/AWS_OPERATOR.txt   ~/AWS/AWS_OPERATOR_PRODUCTION.txt
+#   shared footbag account:  ~/AWS/AWS_OPERATOR.txt
 #   your own named account:  ~/AWS/DEV_TESTER_HOST.txt  (staging only; none on production)
 #
-# A run started without the redirect names the one it needs.
+# A staging run started without the redirect names the one it needs.
+# Production's is never filed: the run asks for it once at the terminal.
 #
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/set-host-env.sh --target production
+#   bash scripts/set-host-env.sh --target production
 #   < ~/AWS/DEV_TESTER_HOST.txt bash scripts/set-host-env.sh --target staging --yes
 #   scripts/set-host-env.sh --target staging --dry-run
 #

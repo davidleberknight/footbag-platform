@@ -24,7 +24,7 @@ import { join } from 'node:path';
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
 import { NO_AWS_CREDENTIALS } from '../fixtures/awsIsolation';
 import { connectingAs, SHARED_ACCOUNT } from '../fixtures/sshConfigStub';
-import { spawnAtTerminal } from '../fixtures/ptySession';
+import { HAS_PTY_DRIVER, spawnAtTerminal } from '../fixtures/ptySession';
 
 const SCRIPT = join(process.cwd(), 'scripts/install-host-credentials.sh');
 
@@ -199,9 +199,11 @@ describe('install-host-credentials.sh — whether the material is fit to send', 
     // Asserted on the guard's condition rather than on a run, because the
     // refusal fires only when stdin is a TERMINAL and a spawned test never has
     // one. The condition is the contract: only --delete is exempt.
+    // Staging only: production's password is typed or handed on, never
+    // redirected, so a terminal on stdin is what its run has.
     const script = readFileSync(SCRIPT, 'utf-8');
-    expect(script).toMatch(/if \[\[ "\$ACTION" != "delete" && -t 0 \]\]; then/);
-    expect(script).not.toMatch(/if \[\[ "\$ACTION" == "install" && -t 0 \]\]; then/);
+    expect(script).toMatch(/if \[\[ "\$ACTION" != "delete" && "\$TARGET" == "staging" && -t 0 \]\]; then/);
+    expect(script).not.toMatch(/if \[\[ "\$ACTION" == "install" && [^\]]*-t 0 \]\]; then/);
   });
 
   it('proves the chain from the host, not from this workstation', () => {
@@ -498,10 +500,29 @@ describe('install-host-credentials.sh — the host half\'s problems reach the cl
    * stand-in system tools and a stand-in aws on the host. This workstation's
    * own identity and account reads go to a separate stand-in aws.
    */
-  function runInstall(marker: 'false' | 'denied', target = 'staging', typed?: string) {
+  function runInstall(
+    marker: 'false' | 'denied',
+    target = 'staging',
+    typed?: string[],
+    opts: { rotate?: boolean; restartExit?: number } = {},
+  ) {
     const localBin = join(workDir, 'local-bin');
     const hostBin = join(workDir, 'host-bin');
     const passSeen = join(workDir, 'pass-seen');
+    // A stand-in for scripts/restart-host.sh recording how it was started: its
+    // arguments, the first line of its stdin, the handoff marker and the
+    // report file it was pointed at.
+    const restartSeen = join(workDir, 'restart-seen');
+    const restart = join(workDir, 'restart-host.sh');
+    writeFileSync(restart, [
+      '#!/usr/bin/env bash',
+      'IFS= read -r line || true',
+      `{ echo "ARGS=$*"; echo "STDIN=$line"; echo "MARKER=\${FOOTBAG_HOST_PASSWORD_HANDOFF-unset}"; echo "REPORT=\${FOOTBAG_CR_REPORT_TO:+set}"; } > ${JSON.stringify(restartSeen)}`,
+      `exit ${opts.restartExit ?? 0}`,
+    ].join('\n') + '\n');
+    chmodSync(restart, 0o755);
+    const home = join(workDir, 'home');
+    mkdirSync(join(home, 'AWS'), { recursive: true });
     for (const d of [localBin, hostBin]) mkdirSync(d, { recursive: true });
     const exec = (file: string, lines: string[]) => {
       writeFileSync(file, ['#!/usr/bin/env bash', ...lines].join('\n') + '\n');
@@ -526,7 +547,7 @@ describe('install-host-credentials.sh — the host half\'s problems reach the cl
     const ssh = join(workDir, 'ssh-host.sh');
     exec(ssh, [
       'case "$*" in',
-      '  *footbag-host-identity*) cat >/dev/null; printf -- "---FOOTBAG-HOST-ENV---\\nstaging\\n---FOOTBAG-HOST-URL---\\n\\n---FOOTBAG-END---\\n"; exit 0 ;;',
+      `  *footbag-host-identity*) cat >/dev/null; printf -- "---FOOTBAG-HOST-ENV---\\n${target}\\n---FOOTBAG-HOST-URL---\\n\\n---FOOTBAG-END---\\n"; exit 0 ;;`,
       '  *"SSH OK"*) echo "    SSH OK"; exit 0 ;;',
       'esac',
       'IFS= read -r pass',
@@ -534,25 +555,30 @@ describe('install-host-credentials.sh — the host half\'s problems reach the cl
       `PATH=${JSON.stringify(hostBin)}:$PATH exec bash`,
     ]);
     const pin = join(workDir, 'known_hosts');
-    writeFileSync(pin, 'footbag-staging ssh-ed25519 AAAAstub\n', { mode: 0o600 });
+    writeFileSync(pin, `footbag-${target} ssh-ed25519 AAAAstub\n`, { mode: 0o600 });
     const keys = keysFile(
       0o600,
       JSON.stringify({ AccessKey: { AccessKeyId: 'AKIAEXAMPLEEXAMPLE05', SecretAccessKey: 'secret-value-not-real' } }),
     );
     const sshEnv = connectingAs(SHARED_ACCOUNT, workDir);
-    const env = {
+    const env: NodeJS.ProcessEnv = {
       ...process.env,
       ...NO_AWS_CREDENTIALS,
       ...sshEnv,
+      HOME: home,
       PATH: `${localBin}:${sshEnv.PATH}`,
       AWS_IDENTITY_BIN: join(localBin, 'aws'),
       FOOTBAG_HOST_SSH_BIN: ssh,
       FOOTBAG_KNOWN_HOSTS: pin,
       FOOTBAG_CR_REPORT_TO: '',
+      INSTALL_HOST_CREDENTIALS_RESTART: restart,
     };
+    delete env.FOOTBAG_HOST_PASSWORD_HANDOFF;
+    delete env._FOOTBAG_PROD_PASS;
+    const args = ['--target', target, ...(opts.rotate ? ['--rotate'] : []), keys];
     let r: { status: number | null; stdout?: string; stderr?: string };
     if (typed === undefined) {
-      r = spawnSync('bash', [SCRIPT, '--target', target, keys], {
+      r = spawnSync('bash', [SCRIPT, ...args], {
         cwd: process.cwd(),
         encoding: 'utf-8',
         input: 'fixture-sudo-password\n',
@@ -560,22 +586,20 @@ describe('install-host-credentials.sh — the host half\'s problems reach the cl
         ...SPAWN_GUARD,
       });
     } else {
-      // At a terminal: the password still arrives on stdin from a file, and the
-      // confirmation is typed at the terminal, as an operator's run does.
-      const passFile = join(workDir, 'pass-in');
-      writeFileSync(passFile, 'fixture-sudo-password\n', { mode: 0o600 });
-      const t = spawnAtTerminal(`bash '${SCRIPT}' --target ${target} '${keys}' < '${passFile}'`, { typed: [typed], env, cwd: process.cwd() });
+      // At a terminal, as an operator's production run is: the confirmation
+      // and the production password are both typed there, in that order.
+      const t = spawnAtTerminal(`bash '${SCRIPT}' ${args.map((a) => `'${a}'`).join(' ')}`, { typed, env, cwd: process.cwd() });
       r = { status: t.status, stdout: t.stdout, stderr: t.stdout };
     }
     const stderr = r.stderr ?? '';
-    let seen = '';
-    try { seen = readFileSync(passSeen, 'utf-8'); } catch { seen = ''; }
+    const read = (p: string) => { try { return readFileSync(p, 'utf-8'); } catch { return ''; } };
     return {
       status: r.status,
       stdout: r.stdout ?? '',
       stderr,
       report: stderr.slice(stderr.indexOf('==== Closing report')),
-      passSeen: seen,
+      passSeen: read(passSeen),
+      restartSeen: read(restartSeen),
       keysLeft: (() => { try { readFileSync(keys); return true; } catch { return false; } })(),
     };
   }
@@ -607,7 +631,7 @@ describe('install-host-credentials.sh — the host half\'s problems reach the cl
   it('at a terminal, a declined keys-file install on production reaches no host', () => {
     // Defect caught: a declined confirmation was ignored, so the key in the
     // file went on to production's host although the operator said no.
-    const r = runInstall('false', 'production', 'no\n');
+    const r = runInstall('false', 'production', ['no\n']);
     expect(r.status, r.stdout).not.toBe(0);
     expect(r.stdout).toMatch(/Aborted: nothing was installed\./);
     expect(r.passSeen, 'the host was sent the password').toBe('');
@@ -620,5 +644,263 @@ describe('install-host-credentials.sh — the host half\'s problems reach the cl
     expect(r.report).toMatch(/No errors or warnings/);
     expect(r.stdout).toMatch(/Credential chain installed/);
     expect(r.keysLeft).toBe(false);
+    // A reinstall is not a rotation, so the site is not restarted.
+    expect(r.restartSeen).toBe('');
+  });
+
+describe('--rotate restarts the stack onto the new key', () => {
+  // The containers' AWS client reads the credentials file once and keeps the
+  // key it found, so a rotation that restarts nothing leaves them signing with
+  // the old key, and retiring it then cuts the site off.
+
+  it('restarts staging after a proved rotation, handing the password down a pipe', () => {
+    // Defect caught: a rotation ending with the containers still on the old
+    // key, or a restart that cannot reach the host because it was given no
+    // password, or one whose problems never reach this run's report.
+    const r = runInstall('false', 'staging', undefined, { rotate: true });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.restartSeen).toContain('ARGS=--target staging');
+    expect(r.restartSeen).toContain('STDIN=fixture-sudo-password');
+    // Staging reads its password from stdin as it always has; the marker is
+    // production's alone.
+    expect(r.restartSeen).toContain('MARKER=unset');
+    expect(r.restartSeen).toContain('REPORT=set');
+  });
+
+  it('fails the rotation when the restart fails, naming the restart to run', () => {
+    // Defect caught: a failed restart reported as a finished rotation, so the
+    // operator retires the old key while the containers still use it.
+    const r = runInstall('false', 'staging', undefined, { rotate: true, restartExit: 1 });
+    expect(r.status).toBe(1);
+    expect(r.report).toMatch(/restart after the rotation failed.*bash scripts\/restart-host\.sh --target staging/);
+    expect(r.stdout).not.toMatch(/the stack has restarted onto the new one/);
+  });
+
+  it.skipIf(!HAS_PTY_DRIVER)('on production, asks the password once and hands it to the restart with the marker', () => {
+    // Defect caught: production's restart asking for the password a second
+    // time, or reading it from a redirect, after the operator already typed it.
+    const r = runInstall('false', 'production', ['APPLY\n', 'prod-typed-fixture\n'], { rotate: true });
+    expect(r.status, r.stdout).toBe(0);
+    expect(r.passSeen).toBe('prod-typed-fixture\n');
+    expect(r.restartSeen).toContain('ARGS=--target production');
+    expect(r.restartSeen).toContain('STDIN=prod-typed-fixture');
+    expect(r.restartSeen).toContain('MARKER=1');
+    expect(r.stdout.split('Host sudo password for footbag-production:').length - 1).toBe(1);
+  });
+});
+});
+
+describe('install-host-credentials.sh --retire proves no container predates the key', () => {
+  /**
+   * A retirement whose chain proof runs: the stand-in ssh answers the identity
+   * and key-id questions, and runs the proof session's body with bash against
+   * stand-in host tools. `stat` gives the credentials file's write time as
+   * 2026-12-15T10:00:00Z; `docker` lists the running containers and answers
+   * the inspect template the proof sends with one "name started mounts" row per
+   * container, where mounts reads aws-mount for one mounting /root/.aws.
+   */
+  function runRetireProof(rows: string[]) {
+    const hostBin = join(workDir, 'host-bin');
+    mkdirSync(hostBin, { recursive: true });
+    const exec = (file: string, lines: string[]) => {
+      writeFileSync(file, ['#!/usr/bin/env bash', ...lines].join('\n') + '\n');
+      chmodSync(file, 0o755);
+    };
+    exec(join(hostBin, 'aws'), ['echo "arn:aws:sts::123456789012:assumed-role/footbag-staging-app-runtime/x"']);
+    exec(join(hostBin, 'stat'), ['[[ "$*" == "-c %Y /root/.aws/credentials" ]] || exit 1', 'echo 1797328800']);
+    exec(join(hostBin, 'docker'), [
+      'case "$1" in',
+      `  ps) printf '%s\\n' ${rows.map((_, i) => `c${i}`).join(' ')} ;;`,
+      '  inspect)',
+      // Answers only the template that selects the start time and the mount.
+      '    [[ "$3" == *".State.StartedAt"* && "$3" == *\'eq .Source "/root/.aws"\'* ]] || exit 1',
+      `    printf '%s\\n' ${rows.map((r) => JSON.stringify(r)).join(' ')} ;;`,
+      'esac',
+    ]);
+    const ssh = join(workDir, 'ssh-host.sh');
+    exec(ssh, [
+      'case "$*" in',
+      '  *footbag-host-identity*) cat >/dev/null; printf -- "---FOOTBAG-HOST-ENV---\\nstaging\\n---FOOTBAG-HOST-URL---\\n\\n---FOOTBAG-END---\\n"; exit 0 ;;',
+      '  *footbag-host-key-id*) cat >/dev/null; printf -- "---FOOTBAG-KEY-ID---\\nAKIAEXAMPLEEXAMPLE01\\n---FOOTBAG-END---\\n"; exit 0 ;;',
+      'esac',
+      'IFS= read -r pass',
+      `PATH=${JSON.stringify(hostBin)}:$PATH exec bash`,
+    ]);
+    const aws = join(workDir, 'iam.sh');
+    exec(aws, [
+      `echo "$*" >> ${JSON.stringify(join(workDir, 'iam.log'))}`,
+      'case "$2" in list-access-keys) echo "AKIAEXAMPLEEXAMPLE01 AKIAEXAMPLEEXAMPLE02" ;; esac',
+    ]);
+    const pin = join(workDir, 'known_hosts');
+    writeFileSync(pin, 'footbag-staging ssh-ed25519 AAAAstub\n', { mode: 0o600 });
+    const r = spawnSync('bash', [SCRIPT, '--target', 'staging', '--retire', 'AKIAEXAMPLEEXAMPLE02'], {
+      cwd: process.cwd(),
+      encoding: 'utf-8',
+      input: 'fixture-sudo-password\n',
+      env: {
+        ...process.env,
+        ...NO_AWS_CREDENTIALS,
+        ...connectingAs(SHARED_ACCOUNT, workDir),
+        IAM_KEY_AWS_BIN: aws,
+        FOOTBAG_HOST_SSH_BIN: ssh,
+        FOOTBAG_KNOWN_HOSTS: pin,
+        FOOTBAG_CR_REPORT_TO: '',
+      },
+      ...SPAWN_GUARD,
+    });
+    let iam = '';
+    try { iam = readFileSync(join(workDir, 'iam.log'), 'utf-8'); } catch { iam = ''; }
+    return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '', iam };
+  }
+
+  it('refuses while a container mounting /root/.aws started before the file was written, naming the restart', () => {
+    // Defect caught: the old key retired while a container that read the file
+    // before the rotation still signs with it, so that container is cut off
+    // from SSM, S3 and SES at its next call.
+    const r = runRetireProof([
+      '/footbag-web-1 2026-12-15T10:00:05.000000000Z aws-mount',
+      '/footbag-worker-1 2026-12-15T09:59:59.123456789Z aws-mount',
+    ]);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/footbag-worker-1 started at 2026-12-15T09:59:59\.123456789Z, before \/root\/\.aws\/credentials was last written/);
+    expect(r.stderr).toMatch(/bash scripts\/restart-host\.sh --target staging/);
+    expect(r.stderr).not.toMatch(/footbag-web-1 started at/);
+    // Refused before the confirmation, and nothing deactivated.
+    expect(r.stderr).not.toMatch(/no terminal to confirm on/);
+    expect(r.iam).not.toMatch(/update-access-key/);
+  });
+
+  it('goes on to the confirmation when every mounting container started after the file was written', () => {
+    // The passing side: a container that does not mount /root/.aws holds no key
+    // from the file, so its start time does not count.
+    const r = runRetireProof([
+      '/footbag-web-1 2026-12-15T10:00:05.000000000Z aws-mount',
+      '/footbag-worker-1 2026-12-15T10:00:06.000000000Z aws-mount',
+      '/footbag-nginx-1 2026-12-01T00:00:00.000000000Z ',
+    ]);
+    expect(r.stdout).toMatch(/containers mounting \/root\/\.aws: 2/);
+    expect(r.stderr).toMatch(/no terminal to confirm on/);
+    expect(r.stderr).not.toMatch(/before \/root\/\.aws\/credentials was last written/);
+    expect(r.iam).not.toMatch(/update-access-key/);
+  });
+
+  it.each([
+    ['no container running at all', []],
+    ['running containers, none mounting /root/.aws', ['/footbag-nginx-1 2026-12-15T10:00:06.000000000Z ']],
+  ])('refuses with %s, naming the restart', (_name, rows: string[]) => {
+    // Defect caught: a stack that is down, or whose mount was renamed, passed
+    // the proof with zero containers checked, so the old key was retired with
+    // nothing shown to hold the new one.
+    const r = runRetireProof(rows);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/no running container mounts \/root\/\.aws/);
+    expect(r.stderr).toMatch(/bash scripts\/restart-host\.sh --target staging/);
+    expect(r.stderr).not.toMatch(/no terminal to confirm on/);
+    expect(r.iam).not.toMatch(/update-access-key/);
+  });
+});
+
+describe('install-host-credentials.sh — a minted key the host holds is kept, whatever else failed', () => {
+  /**
+   * The minted install on staging, at a terminal so the key can be shown and
+   * VAULTED typed, with the password piped in as staging's is. A stand-in IAM
+   * mints AKIAEXAMPLEEXAMPLE05 and logs every call; a stand-in host confirms it
+   * is staging, holds no key, and answers the install session with one marked
+   * error and the key-in-force line given (or none).
+   */
+  function runMinted(keyInForce: 'NEW' | 'PREVIOUS' | 'NONE' | null) {
+    const localBin = join(workDir, 'local-bin');
+    mkdirSync(localBin, { recursive: true });
+    const exec = (file: string, lines: string[]) => {
+      writeFileSync(file, ['#!/usr/bin/env bash', ...lines].join('\n') + '\n');
+      chmodSync(file, 0o755);
+    };
+    exec(join(localBin, 'aws'), [
+      'case "$*" in',
+      '  *"--query Account"*) echo 123456789012 ;;',
+      '  *) echo arn:aws:iam::123456789012:user/footbag-operator ;;',
+      'esac',
+    ]);
+    const iamLog = join(workDir, 'iam.log');
+    const iam = join(workDir, 'iam.sh');
+    exec(iam, [
+      `echo "$*" >> ${JSON.stringify(iamLog)}`,
+      'case "$2" in',
+      '  list-access-keys) case "$*" in *length*) echo 0 ;; *) echo "" ;; esac ;;',
+      `  create-access-key) printf 'AKIAEXAMPLEEXAMPLE05\\tsecret-value-not-real\\n' ;;`,
+      'esac',
+    ]);
+    const answer = keyInForce === null ? '' : `printf -- '---FOOTBAG-KEY-IN-FORCE--- ${keyInForce}\\n'; `;
+    const ssh = join(workDir, 'ssh-host.sh');
+    exec(ssh, [
+      'case "$*" in',
+      '  *footbag-host-identity*) cat >/dev/null; printf -- "---FOOTBAG-HOST-ENV---\\nstaging\\n---FOOTBAG-HOST-URL---\\n\\n---FOOTBAG-END---\\n"; exit 0 ;;',
+      '  *footbag-host-key-id*) cat >/dev/null; printf -- "---FOOTBAG-KEY-ID---\\n\\n---FOOTBAG-END---\\n"; exit 0 ;;',
+      '  *"SSH OK"*) echo "    SSH OK"; exit 0 ;;',
+      'esac',
+      'cat >/dev/null',
+      `printf -- '---FOOTBAG-PROBLEM--- ERROR stand-in host failure after the install\\n' >&2; ${answer}exit 1`,
+    ]);
+    const pin = join(workDir, 'known_hosts');
+    writeFileSync(pin, 'footbag-staging ssh-ed25519 AAAAstub\n', { mode: 0o600 });
+    const home = join(workDir, 'home');
+    mkdirSync(join(home, 'AWS'), { recursive: true });
+    const sshEnv = connectingAs(SHARED_ACCOUNT, workDir);
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      ...NO_AWS_CREDENTIALS,
+      ...sshEnv,
+      HOME: home,
+      PATH: `${localBin}:${sshEnv.PATH}`,
+      AWS_IDENTITY_BIN: join(localBin, 'aws'),
+      IAM_KEY_AWS_BIN: iam,
+      FOOTBAG_HOST_SSH_BIN: ssh,
+      FOOTBAG_KNOWN_HOSTS: pin,
+      FOOTBAG_CR_REPORT_TO: '',
+    };
+    const t = spawnAtTerminal(`printf 'fixture-sudo-password\\n' | bash '${SCRIPT}' --target staging`, {
+      typed: ['VAULTED\n'],
+      env,
+      cwd: process.cwd(),
+    });
+    let calls = '';
+    try { calls = readFileSync(iamLog, 'utf-8'); } catch { calls = ''; }
+    const out = t.stdout;
+    return { status: t.status, out, report: out.slice(out.indexOf('==== Closing report')), iam: calls };
+  }
+
+  it.skipIf(!HAS_PTY_DRIVER)('keeps the key, as in service, when the host holds it and a later check failed', () => {
+    // Defect caught: a host left on the new key after its go-live marker read
+    // failed was reported as an unfinished key for the operator to delete by
+    // hand or rotate away, though the host's files hold it and the site uses it.
+    const r = runMinted('NEW');
+    expect(r.status, r.out).toBe(1);
+    expect(r.iam).toMatch(/create-access-key/);
+    expect(r.report).toMatch(/stand-in host failure after the install/);
+    expect(r.out).not.toMatch(/is NOT being deleted|is being deleted/);
+    expect(r.report).not.toMatch(/run stopped with the access key/);
+    expect(r.iam).not.toMatch(/delete-access-key/);
+  });
+
+  it.skipIf(!HAS_PTY_DRIVER)('leaves the key to the cleanup when the host says it is back on its previous files', () => {
+    // Defect caught: a key no host holds reported as in service, so the vault
+    // records a key nothing uses and nobody is told to clear it.
+    const r = runMinted('PREVIOUS');
+    expect(r.status, r.out).toBe(1);
+    expect(r.report).toMatch(/run stopped with the access key AKIAEXAMPLEEXAMPLE05 vaulted/);
+    // Recorded in the vault before it was sent, so it is reported and kept,
+    // never withdrawn behind the vault's back.
+    expect(r.out).toMatch(/is NOT being deleted/);
+    expect(r.iam).not.toMatch(/delete-access-key/);
+  });
+
+  it.skipIf(!HAS_PTY_DRIVER)('keeps the key, and says why, when the host never says which key it holds', () => {
+    // Defect caught: a session that ended after writing the files but before
+    // its last line treated as "nothing installed", so the key the host may be
+    // using is left to the cleanup.
+    const r = runMinted(null);
+    expect(r.status, r.out).toBe(1);
+    expect(r.report).toMatch(/did not say which key its files hold, so the new key AKIAEXAMPLEEXAMPLE05 is kept/);
+    expect(r.report).not.toMatch(/run stopped with the access key/);
   });
 });

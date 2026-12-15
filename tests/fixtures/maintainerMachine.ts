@@ -1,8 +1,9 @@
 /**
  * A maintainer's workstation, as far as the dev-and-tester lifecycle can reach
  * it: the directly authenticated identity's AWS key and profile, both runtime
- * chains sourced from it, the shared account's password files for both
- * environments, the pinned host keys, and the alias stanzas.
+ * chains sourced from it, the shared account's staging password file, the
+ * pinned host keys, and the alias stanzas. Production's password is typed and
+ * never filed, so this fixture writes no file for it.
  *
  * A holder onboards, accepts, offboards and re-onboards themselves on this same
  * machine, so every one of those runs has to leave all of this exactly as it
@@ -52,7 +53,6 @@ export const ADMIN_FILES: Record<string, string> = {
   '.aws/credentials': OPERATOR_SECTION,
   '.aws/config': OPERATOR_PROFILES,
   'AWS/AWS_OPERATOR.txt': 'shared-staging-password\n',
-  'AWS/AWS_OPERATOR_PRODUCTION.txt': 'shared-production-password\n',
   '.ssh/config': ADMIN_STANZAS,
 };
 

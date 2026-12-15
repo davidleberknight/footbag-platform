@@ -179,10 +179,19 @@ describe('the operator-facing restart', () => {
     };
   }
 
+  /**
+   * No terminal. Staging's password is its file's line on stdin; production's
+   * is handed on by a calling run, piped with the marker on the one call, as a
+   * parent such as rotate-jwt-signing-key.sh sends it. Node's own stdin for a
+   * child is a socket, so bash makes the pipe.
+   */
   function runOperator(args: string[], env: NodeJS.ProcessEnv = process.env) {
-    const res = spawnSync('setsid', ['bash', OPERATOR_SCRIPT, ...args], {
+    const handOn = args.includes('production');
+    const res = spawnSync('setsid', handOn
+      ? ['bash', '-c', 'printf "%s\\n" fixture-sudo-password | FOOTBAG_HOST_PASSWORD_HANDOFF=1 bash "$@"', '_', OPERATOR_SCRIPT, ...args]
+      : ['bash', OPERATOR_SCRIPT, ...args], {
       encoding: 'utf8',
-      input: 'fixture-sudo-password\n',
+      ...(handOn ? {} : { input: 'fixture-sudo-password\n' }),
       env,
       ...SPAWN_GUARD,
     });
@@ -232,6 +241,8 @@ describe('the operator-facing restart', () => {
     const { env, sessions } = standInHost();
     const res = runOperator(['--target', 'production'], env);
     expect(res.status).toBe(1);
+    // The password was handed on, so the refusal is the confirmation's own.
+    expect(res.stderr).toContain('credential: handed on by the calling run');
     expect(res.stderr).toContain('not confirmed');
     expect(existsSync(sessions) ? readFileSync(sessions, 'utf8') : '').not.toContain('systemctl restart');
   });

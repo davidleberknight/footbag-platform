@@ -37,19 +37,18 @@
 #              alarm email subscriptions, the GuardDuty detectors and whether
 #              the origin hop is encrypted
 #
-# Usage (the remote probe reads the sudo password from stdin, line 1).
+# Usage. On staging the remote probe reads the sudo password from stdin, line 1,
+# from the file that follows the account the alias connects as:
 #
-# Which file holds that password follows the account the alias connects as, and
-# each account has its own file per environment, because staging and production
-# are separate hosts with separate passwords:
-#
-#   shared footbag account:  ~/AWS/AWS_OPERATOR.txt   ~/AWS/AWS_OPERATOR_PRODUCTION.txt
+#   shared footbag account:  ~/AWS/AWS_OPERATOR.txt
 #   your own named account:  ~/AWS/DEV_TESTER_HOST.txt  (staging only; none on production)
 #
-# A run started without the redirect names the one it needs.
+# A staging run started without the redirect names the one it needs.
+# Production's password is never filed: the probe asks for it once at the
+# terminal.
 #
 #   < ~/AWS/DEV_TESTER_HOST.txt bash scripts/bringup-status.sh --target staging
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/bringup-status.sh --target production --profile <prod-profile>
+#   bash scripts/bringup-status.sh --target production --profile <prod-profile>
 #   scripts/bringup-status.sh --target production --skip-terraform --skip-remote
 #
 # Synthetic mode (CI tests only; operators never use this):
@@ -87,13 +86,20 @@ HOST_ENV_PATH="/srv/footbag/env"
 # than from a second copy of it here: the account the alias connects as picks the
 # pair, the target picks the file within it. Falls back to a placeholder only
 # when the rule itself could not run, which is the one case where naming a file
-# would be a guess.
+# would be a guess. Production names no file: its password is asked for at the
+# terminal, so its commands carry no redirect at all, never a bare `< `.
 operator_cred_file() {
   if operator_credential_select "footbag-${TARGET}" "$TARGET" 2>/dev/null; then
     echo "$OPERATOR_CREDENTIAL_DISPLAY"
   else
     echo "~/AWS/<your credential file>"
   fi
+}
+# The redirect a suggested command starts with, ending in a space, or nothing
+# on production.
+cred_redirect() {
+  [[ "$TARGET" == production ]] && return 0
+  printf '< %s ' "$(operator_cred_file)"
 }
 
 while [[ $# -gt 0 ]]; do
@@ -205,9 +211,11 @@ else
   # view is a dashboard, so a missing password costs the remote probe and
   # nothing else; the terraform and aws probes still report, and the remote
   # rows read UNKNOWN, which is what they already mean for an unreachable host.
-  if (( ! SKIP_REMOTE )) && [[ -t 0 ]]; then
+  # Production's password is never on stdin: the probe asks for it at the
+  # terminal, or takes it from a calling run that hands it on.
+  if (( ! SKIP_REMOTE )) && [[ -t 0 ]] && [[ "$TARGET" != production ]]; then
     echo "Skipping the remote probe: it needs the host sudo password on stdin."
-    echo "  Re-run as: < $(operator_cred_file) bash scripts/bringup-status.sh --target $TARGET"
+    echo "  Re-run as: $(cred_redirect)bash scripts/bringup-status.sh --target $TARGET"
     echo "  Or pass --skip-remote to stop this notice."
     echo ""
     cr_unproved "the host rows: the remote probe was skipped for want of the sudo password on stdin"
@@ -566,7 +574,10 @@ fi
 # judged against. Read after a probe file, which may not override them: the pin
 # is the repository's, not a probe result.
 bh_manifest_pins
-BH_CRED="$(operator_cred_file)"
+# The step rows render production's commands with no redirect, so production
+# names no file here either.
+BH_CRED=""
+[[ "$TARGET" != production ]] && BH_CRED="$(operator_cred_file)"
 
 # -----------------------------------------------------------------------------
 # Render the steps.
@@ -604,7 +615,7 @@ echo ""
 # 1. Host env file
 if [[ "${P[ENV_FETCHED]}" != "yes" ]]; then
   row 1 "Host env file" UNKNOWN "could not read $HOST_ENV_PATH"
-  next_cmd "< $(operator_cred_file) bash scripts/verify-host-env.sh --target $TARGET"
+  next_cmd "$(cred_redirect)bash scripts/verify-host-env.sh --target $TARGET"
 else
   EXPECTED_HOPS="$(expected_trust_proxy_note "$TARGET")"
   MISSING=""
@@ -670,17 +681,17 @@ elif [[ "${P[ENV_PAYMENTS_ARMED]}" == "dark" && "${P[ENV_PAYMENT_ADAPTER]}" != "
   DARK_DETAIL="payments dark (stub adapter; fake checkout, no real money). SSM key: ${P[SSM_STRIPE_KEY]}, production-live marker: ${P[SSM_PRODUCTION_LIVE]}${ABANDONED_DEACTIVATION}"
   row 3 "Payments" N-A "$DARK_DETAIL"
   if [[ -n "$ABANDONED_DEACTIVATION" ]]; then
-    next_cmd "< $(operator_cred_file) bash scripts/activate-payments.sh --target $TARGET --profile <profile> --deactivate   (finish the deactivation the host is stuck part-way through)"
+    next_cmd "$(cred_redirect)bash scripts/activate-payments.sh --target $TARGET --profile <profile> --deactivate   (finish the deactivation the host is stuck part-way through)"
   else
     next_cmd "scripts/arming.sh --target $TARGET --switch payments --state armed --profile <profile>   (arm payments when ready; the script owns the tfvars, apply and deploy in order)"
   fi
 elif [[ "${P[SSM_STRIPE_KEY]}" == "live" && "${P[ENV_PAYMENT_ADAPTER]}" == "live" && "${P[ENV_WEBHOOK_SECRET]}" == "set" ]]; then
   row 3 "Payments" DONE "armed: SSM key live, PAYMENT_ADAPTER=live, webhook secret set; production-live marker: ${P[SSM_PRODUCTION_LIVE]}${ROTATION_NOTE}"
-  [[ -n "$ROTATION_NOTE" ]] && next_cmd "< $(operator_cred_file) bash scripts/activate-payments.sh --target $TARGET --profile <profile> --complete-webhook-rotation   (close the open rotation window)"
+  [[ -n "$ROTATION_NOTE" ]] && next_cmd "$(cred_redirect)bash scripts/activate-payments.sh --target $TARGET --profile <profile> --complete-webhook-rotation   (close the open rotation window)"
 else
   DETAIL="PAYMENTS_ARMED: ${P[ENV_PAYMENTS_ARMED]:-unset}, SSM key: ${P[SSM_STRIPE_KEY]}, PAYMENT_ADAPTER: ${P[ENV_PAYMENT_ADAPTER]:-unset}, webhook secret: ${P[ENV_WEBHOOK_SECRET]}, production-live marker: ${P[SSM_PRODUCTION_LIVE]}${ROTATION_NOTE}${ABANDONED_DEACTIVATION}"
   row 3 "Payments" PENDING "$DETAIL"
-  next_cmd "< $(operator_cred_file) bash scripts/activate-payments.sh --target $TARGET --profile <profile>   (at the payments-activation milestone, not before)"
+  next_cmd "$(cred_redirect)bash scripts/activate-payments.sh --target $TARGET --profile <profile>   (at the payments-activation milestone, not before)"
 fi
 
 # 4. Backup pipeline
@@ -694,7 +705,7 @@ else
     row 4 "Backup pipeline" PENDING "$DETAIL"
   fi
   if [[ "${P[TIMER_ACTIVE]}" != "active" ]]; then
-    next_cmd "< $(operator_cred_file) bash scripts/install-backup-timer.sh --target $TARGET"
+    next_cmd "$(cred_redirect)bash scripts/install-backup-timer.sh --target $TARGET"
   elif [[ "${P[CW_BACKUP_METRIC]}" != "flowing" ]]; then
     next_cmd "wait for two timer runs; inspect: ssh $SSH_ALIAS journalctl -u footbag-backup.service -n 20"
   else
@@ -709,7 +720,7 @@ case "${P[TF_SES_SUBSCRIPTION]}" in
     ;;
   absent)
     row 5 "SES feedback" PENDING "no queue subscribed to the feedback topic in terraform state"
-    next_cmd "< $(operator_cred_file) bash scripts/activate-notification-feeds.sh --target $TARGET --state on   (creates and subscribes the queues and puts their addresses on the host), then prove it with scripts/verify-prod-email.sh --profile <profile> --read-profile footbag-operator --bounce-probe"
+    next_cmd "$(cred_redirect)bash scripts/activate-notification-feeds.sh --target $TARGET --state on   (creates and subscribes the queues and puts their addresses on the host), then prove it with scripts/verify-prod-email.sh --profile <profile> --read-profile footbag-operator --bounce-probe"
     ;;
   *)
     row 5 "SES feedback" UNKNOWN "terraform state unavailable"
@@ -734,7 +745,7 @@ else
     next_cmd "$PROVISION_CMD"
   elif [[ "${P[SSM_BOOTSTRAP_TOKEN]}" == "absent" ]]; then
     row 6 "First admin" UNKNOWN "no bootstrap token waiting, and the host database's administrators were not counted"
-    next_cmd "< $(operator_cred_file) bash scripts/bringup-status.sh --target production --profile <profile>   (the remote probe counts them)"
+    next_cmd "$(cred_redirect)bash scripts/bringup-status.sh --target production --profile <profile>   (the remote probe counts them)"
   else
     row 6 "First admin" UNKNOWN "neither the host database nor the token parameter was read (pass the credential and --profile)"
   fi
@@ -780,7 +791,7 @@ else
     # Healthy containers whose monitor was never read (no profile, or the read
     # failed): nothing shows the monitor is watching them, so this is not done.
     row 8 "Deployed runtime" UNKNOWN "containers healthy, but container_monitor_heartbeat was not read${HEARTBEAT_WHY:+ (${HEARTBEAT_WHY})}"
-    next_cmd "< $(operator_cred_file) bash scripts/bringup-status.sh --target $TARGET --profile <profile>   (reads the heartbeat)"
+    next_cmd "$(cred_redirect)bash scripts/bringup-status.sh --target $TARGET --profile <profile>   (reads the heartbeat)"
   elif [[ -z "$RUNTIME_MISSING" ]]; then
     row 8 "Deployed runtime" DONE "${P[CONTAINERS]}; container monitor heartbeat: flowing"
   else

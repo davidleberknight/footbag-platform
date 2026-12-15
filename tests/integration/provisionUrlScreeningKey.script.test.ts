@@ -447,6 +447,14 @@ describe('provision-url-screening-key.sh — rotate', () => {
     // new key, which the application reads once per process.
     expect(result.stdout).toMatch(/restart-host\.sh --target staging/);
     expect(result.stdout).toMatch(/restart-host\.sh --target production/);
+    // Defect caught: a restart command with the wrong credential handling, so
+    // the pasted command fails: staging's must carry its file's redirect, and
+    // production's must carry none, since production keeps no file.
+    // The terminal ends lines with CR LF.
+    const shown = (result.stdout ?? '').replace(/\r/g, '');
+    expect(shown).toMatch(/< ~\/AWS\/AWS_OPERATOR\.txt \\\n\s+bash scripts\/restart-host\.sh --target staging/);
+    expect(shown).toMatch(/^ {2}bash scripts\/restart-host\.sh --target production$/m);
+    expect(shown).not.toMatch(/\\\n\s+bash scripts\/restart-host\.sh --target production/);
   });
 
   it('writes nothing without the typed APPLY, and keeps the key file', () => {

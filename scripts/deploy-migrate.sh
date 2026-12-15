@@ -53,28 +53,25 @@
 # drill is tracked as its own card and is an operator action; run it before
 # relying on this script for anything you could not afford to lose.
 #
-# Reads the sudo password from stdin (line 1), like every other operator script
-# here, so nothing secret reaches an argument list on either machine.
+# Staging's sudo password is read from stdin (line 1), like every other operator
+# script here, so nothing secret reaches an argument list on either machine.
+# Which file holds it follows the account the alias connects as:
 #
-# Which file holds that password follows the account the alias connects as, and
-# each account has its own file per environment, because staging and production
-# are separate hosts with separate passwords:
+#   shared footbag account:  ~/AWS/AWS_OPERATOR.txt
+#   your own named account:  ~/AWS/DEV_TESTER_HOST.txt
 #
-#   shared footbag account:  ~/AWS/AWS_OPERATOR.txt   ~/AWS/AWS_OPERATOR_PRODUCTION.txt
-#   your own named account:  ~/AWS/DEV_TESTER_HOST.txt  (staging only; none on production)
-#
-# A run started without the redirect names the one it needs.
+# Production's is never filed: the run asks for it once at the terminal, after
+# the typed APPLY, and hands it to the code deploy on its stdin.
 #
 #   < ~/AWS/DEV_TESTER_HOST.txt bash scripts/deploy-migrate.sh \
 #       --target staging --migration change.sql
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/deploy-migrate.sh \
+#   bash scripts/deploy-migrate.sh \
 #       --target production --migration change.sql
 #
 # The production form asks every time and has no unattended form. It requires a
 # terminal, and --yes is refused there rather than honoured: this is the one
 # deploy that can destroy rows no rebuild can recreate, and what the typed
 # confirmation establishes is that a person is present, which no flag can say.
-# The redirect supplies the password; it does not supply the person.
 #
 # --target is required and has no default: see the refusal below for why.
 #
@@ -96,12 +93,13 @@ cr_verdict_with deploy_verdict
 usage() {
   cat <<'USAGE'
 Usage: < ~/AWS/DEV_TESTER_HOST.txt bash scripts/deploy-migrate.sh \
-         --target <staging|production> --migration <file.sql> [options]
-         (production: ~/AWS/AWS_OPERATOR_PRODUCTION.txt)
+         --target staging --migration <file.sql> [options]
+       bash scripts/deploy-migrate.sh \
+         --target production --migration <file.sql> [options]
 
 A production migrate asks every time and has no unattended form. It needs a
-terminal, and --yes is refused rather than honoured there. The redirect supplies
-the password, not the person.
+terminal, and --yes is refused rather than honoured there. It asks for the
+host sudo password once at the terminal, after the typed APPLY.
 
   --target <env>      Required, no default. Which host to migrate. Omitted is
                       refused rather than sent to staging, where a migration is
@@ -373,7 +371,19 @@ if [[ "$DEPLOY_TARGET" == "footbag-production" && "${reply:-}" == "APPLY" ]]; th
   export FOOTBAG_PROD_DEPLOY_ACK=1
 fi
 deploy_rc=0
-bash "${SCRIPT_DIR}/deploy-code.sh" || deploy_rc=$?
+if [[ "$DEPLOY_TARGET" == "footbag-production" ]]; then
+  # Production's password is never filed: it is asked for once at the terminal
+  # (or taken from a calling run that hands it on), after the APPLY, and handed
+  # to the code deploy on its stdin. The code deploy reads that line raw, so the
+  # call carries no handoff marker.
+  # shellcheck source=lib/operator-credential.sh
+  source "${SCRIPT_DIR}/lib/operator-credential.sh"
+  operator_password_acquire footbag-production \
+    || die "no production host sudo password was given; nothing was deployed and nothing was migrated"
+  bash "${SCRIPT_DIR}/deploy-code.sh" < <(printf '%s\n' "$SUDO_PASS") || deploy_rc=$?
+else
+  bash "${SCRIPT_DIR}/deploy-code.sh" || deploy_rc=$?
+fi
 if (( deploy_rc != 0 )); then
   cr_error "the code deploy carrying ${MIGRATION_NAME} exited ${deploy_rc}"
   exit "$deploy_rc"

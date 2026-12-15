@@ -64,19 +64,20 @@
 #     SSH stream, so a first connection to a substituted host would hand over
 #     the credential before anything about that host had been checked.
 #
-# Usage. Reads the sudo password from stdin, line 1.
+# Usage. On staging the sudo password is read from stdin, line 1, from the file
+# that follows the account the alias connects as:
 #
-# Which file holds that password follows the account the alias connects as, and
-# each account has its own file per environment, because staging and production
-# are separate hosts with separate passwords:
-#
-#   shared footbag account:  ~/AWS/AWS_OPERATOR.txt   ~/AWS/AWS_OPERATOR_PRODUCTION.txt
+#   shared footbag account:  ~/AWS/AWS_OPERATOR.txt
 #   your own named account:  ~/AWS/DEV_TESTER_HOST.txt  (staging only; none on production)
 #
-# A run started without the redirect names the one it needs.
+# A staging run started without the redirect names the one it needs.
+# Production's is never filed: the run asks for it once at the terminal.
 #
 #   < ~/AWS/AWS_OPERATOR.txt bash scripts/authorize-operator-key.sh \
 #       --target staging --account footbag --operator "Robin Fielder" \
+#       --key-line "ssh-ed25519 AAAAC3Nza... robin footbag"
+#   bash scripts/authorize-operator-key.sh \
+#       --target production --account footbag --operator "Robin Fielder" \
 #       --key-line "ssh-ed25519 AAAAC3Nza... robin footbag"
 #
 # Flags:
@@ -116,14 +117,15 @@ usage() {
 Usage: < ~/AWS/AWS_OPERATOR.txt bash scripts/authorize-operator-key.sh \
          --target staging --account <name> \
          --operator "<Full Name>" --key-line "<ssh public key>" [--remove]
-   or: < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/authorize-operator-key.sh \
+   or: bash scripts/authorize-operator-key.sh \
          --target production --account <name> \
          --operator "<Full Name>" --key-line "<ssh public key>" [--remove]
 
-The redirected file is the HOST sudo password for the account your SSH alias
-connects as, not an AWS credential. It differs per environment and per account:
-the AWS_OPERATOR pair belongs to the shared account, DEV_TESTER_HOST.txt to your
+The redirected file is the staging HOST sudo password for the account your SSH
+alias connects as, not an AWS credential. It differs per account:
+AWS_OPERATOR.txt belongs to the shared account, DEV_TESTER_HOST.txt to your
 own named account, which exists on staging only. Redirecting the wrong one sends the wrong password to the right host.
+Production's password is never filed: the run asks for it once at the terminal.
 
 Adds one person's public key to an EXISTING account's authorized_keys, so a new
 footbag-operator holder has a shell on the shared account, which is their
@@ -304,7 +306,7 @@ administrative host access: nothing further is needed for it.
 This key stays on ${ACCOUNT} for as long as they hold footbag-operator. When
 they stop, withdraw it:
 
-  < <your credential file> bash scripts/authorize-operator-key.sh \\
+  ${OPERATOR_CREDENTIAL_DISPLAY:+< ${OPERATOR_CREDENTIAL_DISPLAY} }bash scripts/authorize-operator-key.sh \\
     --target ${TARGET} --account ${ACCOUNT} --operator "${OPERATOR}" \\
     --key-line "<the same key>" --remove
 

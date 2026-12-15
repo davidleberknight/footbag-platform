@@ -20,6 +20,12 @@
 
 set -euo pipefail
 
+# A deploy is started by a person, never by another run, so production's host
+# password is typed here and never taken as handed on. Any handoff marker this
+# run was started with is dropped before anything runs, so neither this run's
+# own acquisition nor any script it starts can read it.
+unset FOOTBAG_HOST_PASSWORD_HANDOFF _FOOTBAG_HANDOFF_MARK
+
 # Anchored to this file's own checkout, not to the caller's directory: the
 # orchestrator below is reached by absolute path so a run started from anywhere
 # finds it. A relative `scripts/deploy-to-aws.sh` here meant this entry point only
@@ -444,18 +450,20 @@ if [[ "${DEPLOY_TARGET:-footbag-staging}" == "footbag-production" ]]; then
   echo "  The production host's sudo password (the vault holds it) runs the deploy's" >&2
   echo "  steps on the host as root. It is typed, never read from a file, for" >&2
   echo "  production." >&2
-  printf "  Host sudo password for footbag-production: " >&2
-  if ! read -rs _PROD_SUDO_PASS </dev/tty 2>/dev/null; then
-    echo "" >&2
-    cr_error "could not read the host password from the terminal."
+  # The one shared acquisition every production script uses: a silent read from
+  # the terminal device, and an empty answer refused. No handoff marker reaches
+  # it: the top of this file drops any this run was started with, and the
+  # terminal test above means stdin is the terminal, not a pipe. The value is moved into this wrapper's own variable for the handoff below and
+  # the library's copies are cleared, so it is held in one place.
+  # shellcheck source=scripts/lib/operator-credential.sh
+  source "${SCRIPT_DIR}/scripts/lib/operator-credential.sh"
+  if ! operator_password_acquire footbag-production; then
+    cr_error "a production deploy will not proceed without the host sudo password typed at the terminal."
     echo "Recommendation: run it from a terminal. There is no file fallback for production." >&2
     exit 1
   fi
-  echo "" >&2
-  if [[ -z "$_PROD_SUDO_PASS" ]]; then
-    cr_error "a production deploy will not proceed on an empty password."
-    exit 1
-  fi
+  _PROD_SUDO_PASS="$SUDO_PASS"
+  unset SUDO_PASS _FOOTBAG_PROD_PASS
   PROD_PASSWORD_TYPED=1
   echo "  → Password captured. It is piped to the deploy and never written down." >&2
   echo "" >&2

@@ -144,11 +144,15 @@
 # output, the values-file copy, the pin built from the API) lives in one private
 # directory that is shredded and removed however the run ends.
 #
-# Usage. The host sudo password arrives on stdin, line 1, for the checks and
-# the database restore on the restored host:
+# Usage. The checks and the database restore run on the restored host, which
+# comes back with the sudo password in force when the snapshot was taken, so
+# that is the password to give: staging's on stdin, line 1, from a file holding
+# it; production's asked for once at the terminal and handed on to every
+# sibling script the run starts. If the password was rotated after the
+# snapshot, the restore's closing text names the rotation to run again:
 #
 #   < ~/AWS/AWS_OPERATOR.txt bash scripts/restore-host.sh --target staging
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/restore-host.sh --target production
+#   bash scripts/restore-host.sh --target production
 #   < ~/AWS/AWS_OPERATOR.txt bash scripts/restore-host.sh --target staging \
 #       --instance-snapshot footbag-staging-web-pre-step-20261026T072800Z
 #   < ~/AWS/AWS_OPERATOR.txt bash scripts/restore-host.sh --target staging --delete-old
@@ -717,8 +721,32 @@ fi
 aws_identity_require_direct_user footbag-operator || exit 1
 
 require_ssh_alias "$ALIAS" || exit 1
+# The restored host keeps the snapshot's accounts, so a rotation since the
+# snapshot does not reach it: the password it accepts is the older one.
+if [[ "$MODE" == "restore" ]]; then
+  echo "The restored host accepts the sudo password in force when the snapshot was" >&2
+  echo "taken. If it was rotated since, give the old value kept dated in the vault notes." >&2
+fi
 require_operator_stdin "scripts/restore-host.sh --target ${TARGET}$([[ "$MODE" == "delete-old" ]] && printf ' --delete-old')" \
   "$ALIAS" "$TARGET" || exit 1
+
+# How a command this run names takes the password: staging's credential file
+# redirected in, and nothing on production, whose scripts ask at the terminal.
+RUN_REDIRECT="< <credential file> "
+[[ "$TARGET" == "production" ]] && RUN_REDIRECT=""
+
+# hand_on <script> [args...]
+# Runs a sibling script with this run's host sudo password as line 1 of its
+# stdin, by a pipe and never in argv. On production the password was typed once
+# for the whole run, so the call carries the handoff marker and the sibling
+# takes the line as handed on rather than asking at the terminal again.
+hand_on() {
+  if [[ "$TARGET" == "production" ]]; then
+    printf '%s\n' "$SUDO_PASS" | FOOTBAG_HOST_PASSWORD_HANDOFF=1 bash "$@"
+  else
+    printf '%s\n' "$SUDO_PASS" | bash "$@"
+  fi
+}
 
 # ── Reaching the restored host ───────────────────────────────────────────────
 
@@ -1432,8 +1460,7 @@ else
     # the same refusal to a live production.
     live_flag=()
     (( LIVE_RECOVERY )) && live_flag=(--live-recovery)
-    printf '%s\n' "$SUDO_PASS" \
-      | FOOTBAG_KNOWN_HOSTS="$API_PIN" bash "$RESTORE_DB" --target "$TARGET" --snapshot "$REC_BACKUP" "${live_flag[@]+"${live_flag[@]}"}" \
+    FOOTBAG_KNOWN_HOSTS="$API_PIN" hand_on "$RESTORE_DB" --target "$TARGET" --snapshot "$REC_BACKUP" "${live_flag[@]+"${live_flag[@]}"}" \
       || die "the database restore onto ${NEW} did not complete; its own output above says why. ${NEW} stays off the public path (port ${ORIGIN_PORT} closed) with its backups stopped. Run again to retry"
     aws_ls tag-resource --resource-name "$REC_NAME" --tags "key=${TAG_DB},value=${REC_BACKUP}" >/dev/null \
       || die "the database is restored but ${REC_NAME} could not record it; a re-run restores ${REC_BACKUP} again"
@@ -1559,23 +1586,23 @@ echo "    pinned and proved against ${NEW}'s keys"
 # is listed as an error naming the command that fixes it, and the run goes on
 # to prove what it still can, so the closing report states all of it.
 HOST_STATE_FAILED=0
-FIX_HARDEN="< <credential file> bash scripts/harden-sshd.sh --target ${TARGET} --apply"
+FIX_HARDEN="${RUN_REDIRECT}bash scripts/harden-sshd.sh --target ${TARGET} --apply"
 harden_restored_sshd() {
   echo "== Proving sshd on ${NEW} is hardened"
   # The first read only decides whether the settings need applying, so its
   # output is not shown: a host already hardened needs no APPLY, and one that
   # is not is judged by the read after the apply, whose output is shown.
   local probe_out
-  if probe_out="$(printf '%s\n' "$SUDO_PASS" | bash "$HARDEN_SSHD" --target "$TARGET" --expect-hardened 2>&1)"; then
+  if probe_out="$(hand_on "$HARDEN_SSHD" --target "$TARGET" --expect-hardened 2>&1)"; then
     echo "    already hardened; nothing applied"
   else
     echo "    not proved hardened; applying the hardened settings through scripts/harden-sshd.sh --apply"
-    if ! printf '%s\n' "$SUDO_PASS" | bash "$HARDEN_SSHD" --target "$TARGET" --apply; then
+    if ! hand_on "$HARDEN_SSHD" --target "$TARGET" --apply; then
       cr_error "scripts/harden-sshd.sh --target ${TARGET} --apply did not complete on ${NEW}, so it keeps the sshd settings its snapshot carried; its output above says why. Fix with: ${FIX_HARDEN}"
       HOST_STATE_FAILED=1
       return 0
     fi
-    if ! printf '%s\n' "$SUDO_PASS" | bash "$HARDEN_SSHD" --target "$TARGET" --expect-hardened; then
+    if ! hand_on "$HARDEN_SSHD" --target "$TARGET" --expect-hardened; then
       cr_error "sshd on ${NEW} is not proved hardened after the apply (scripts/harden-sshd.sh --target ${TARGET} --expect-hardened failed; its output above says why). Fix with: ${FIX_HARDEN}"
       HOST_STATE_FAILED=1
       return 0
@@ -1586,10 +1613,10 @@ harden_restored_sshd() {
 
 bootstrap_status_restored() {
   echo "== Reading every bootstrap step on ${NEW} through scripts/bootstrap-host.sh --status"
-  if printf '%s\n' "$SUDO_PASS" | bash "$BOOTSTRAP_HOST" --target "$TARGET" --status; then
+  if hand_on "$BOOTSTRAP_HOST" --target "$TARGET" --status; then
     cr_proved "every bootstrap step reads done on ${NEW}, as scripts/bootstrap-host.sh --status reports"
   else
-    cr_error "scripts/bootstrap-host.sh --target ${TARGET} --status reports a step pending or unread on ${NEW}; each row above names its command. Finish them with: < <credential file> bash scripts/bootstrap-host.sh --target ${TARGET}"
+    cr_error "scripts/bootstrap-host.sh --target ${TARGET} --status reports a step pending or unread on ${NEW}; each row above names its command. Finish them with: ${RUN_REDIRECT}bash scripts/bootstrap-host.sh --target ${TARGET}"
     HOST_STATE_FAILED=1
   fi
 }
@@ -1632,5 +1659,8 @@ echo ""
 echo "Next, in order:"
 echo "  1. Commit the values-file change in the private operations checkout."
 echo "  2. Once the drill has passed, delete the old instance in its own approved step:"
-echo "       < <credential file> bash scripts/restore-host.sh --target ${TARGET} --delete-old"
+echo "       ${RUN_REDIRECT}bash scripts/restore-host.sh --target ${TARGET} --delete-old"
+echo "  3. If the host sudo password was rotated after the snapshot was taken, the"
+echo "     restored host is back on the older one. Run the rotation again:"
+echo "       bash scripts/rotate-host-password.sh --target ${TARGET}"
 cr_finish

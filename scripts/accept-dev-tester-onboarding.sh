@@ -1074,9 +1074,17 @@ else
   fi
   NEW_PASS="$VENDOR_SECRET_VALUE"
   VENDOR_SECRET_VALUE=""
+  # Filed before the host changes, so a password the host accepts is always
+  # held. Written atomically at the path a link resolves to: a restricted temp
+  # copy beside it, renamed onto it, so an interrupted write never leaves the
+  # file half-written and a link into another checkout survives.
   mkdir -p -m 700 -- "$(dirname -- "$OPERATOR_CREDENTIAL_FILE")"
-  ( umask 077 && printf '%s\n' "$NEW_PASS" > "$OPERATOR_CREDENTIAL_FILE" )
-  chmod 600 -- "$OPERATOR_CREDENTIAL_FILE"
+  CRED_DEST="$(readlink -f -- "$OPERATOR_CREDENTIAL_FILE")"
+  CRED_TMP="$(umask 077 && mktemp "$(dirname -- "$CRED_DEST")/.accept-onboarding.XXXXXX")"
+  secret_file_register "$CRED_TMP"
+  printf '%s\n' "$NEW_PASS" > "$CRED_TMP"
+  chmod 600 -- "$CRED_TMP"
+  mv -f -- "$CRED_TMP" "$CRED_DEST"
   {
     printf '%s\n' "$DELIVERY_HOST_PASSWORD"
     printf 'CHPW_NEW=%q\n' "$NEW_PASS"

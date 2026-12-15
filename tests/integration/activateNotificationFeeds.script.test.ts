@@ -507,6 +507,7 @@ function runVerifyStep(
   exitCode: number,
   account: FeedAccount = FEEDS_ON,
   state: 'on' | 'off' = 'on',
+  target: 'staging' | 'production' = 'staging',
 ): RunResult & { stdinSeen: string } {
   const script = readFileSync(SCRIPT, 'utf-8');
   const start = script.indexOf('# ── Step 5: prove it');
@@ -520,7 +521,9 @@ function runVerifyStep(
     join(fakeRoot, 'scripts', 'verify-host-env.sh'),
     [
       'IFS= read -r line',
-      `printf '%s\\n' "$line" > ${JSON.stringify(stdinSeen)}`,
+      // A production password handed on arrives marked, and only by a pipe.
+      'how=""; [[ "${FOOTBAG_HOST_PASSWORD_HANDOFF:-}" == 1 ]] && { [[ -p /dev/stdin ]] && how=" (handed on)" || how=" (marked, not a pipe)"; }',
+      `printf '%s%s\\n' "$line" "$how" > ${JSON.stringify(stdinSeen)}`,
       ...rows.map((r) => `echo ${JSON.stringify(r)}`),
       `exit ${exitCode}`,
     ].join('\n') + '\n',
@@ -533,7 +536,7 @@ function runVerifyStep(
       'set -euo pipefail',
       `source ${JSON.stringify(join(process.cwd(), 'scripts/lib/closing-report.sh'))}`,
       `source ${JSON.stringify(join(process.cwd(), 'scripts/lib/feed-subscriptions.sh'))}`,
-      'TARGET=staging',
+      `TARGET=${target}`,
       `STATE=${state}`,
       'SUDO_PASS=stub-sudo-pass',
       'AWS_PROFILE_ARG=""',
@@ -604,6 +607,14 @@ describe('activate-notification-feeds.sh — the verification decides the run', 
     expect(report).toContain(warnRow.trim());
     expect(report).not.toMatch(/Errors \(/);
     expect(res.stdinSeen).toBe('stub-sudo-pass\n');
+  });
+
+  it('hands the production password on to the host check, marked, so it does not ask again', () => {
+    // Defect caught: on production, where the password is typed once at the
+    // terminal, the check given it unmarked and so asking at the terminal a
+    // second time in the same run. Staging's check above gets it unmarked.
+    const res = runVerifyStep(['  PASS  FEED_SES_QUEUE_URL'], 0, FEEDS_ON, 'on', 'production');
+    expect(res.stdinSeen).toBe('stub-sudo-pass (handed on)\n');
   });
 
   it('fails the run, naming the topic, when the host check passes but a feed queue is not subscribed', () => {

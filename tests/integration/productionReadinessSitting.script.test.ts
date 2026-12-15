@@ -30,6 +30,7 @@ import { spawnAtTerminal } from '../fixtures/ptySession';
 import { createScratchDir, removeScratch } from '../fixtures/scratchDir';
 import { DAY_MS, dateOnly } from '../fixtures/clock';
 import { awsIdentityStubEnv } from '../fixtures/awsIdentityStub';
+import { PRODUCTION_PROMPT } from '../fixtures/productionPasswordHandoff';
 
 const REPO_ROOT = process.cwd();
 const SCRIPT = join(REPO_ROOT, 'scripts/production-readiness-sitting.sh');
@@ -119,7 +120,7 @@ call="$rel $*"
 tty=0; [ -t 0 ] && tty=1
 line=""
 if [ "$tty" = 0 ]; then IFS= read -r line || line=""; fi
-printf '%s\\t%s\\t%s\\n' "$call" "$tty" "$line" >> "$STUB_LOG"
+printf '%s\\t%s\\t%s\\t%s\\n' "$call" "$tty" "$line" "\${FOOTBAG_HOST_PASSWORD_HANDOFF:-}" >> "$STUB_LOG"
 code=0; out=""; warn=""; fact=""; n=0
 while IFS='|' read -r pat codes o w f; do
   n=$((n + 1))
@@ -244,10 +245,10 @@ beforeEach(() => {
   mkdirSync(join(dir, 'bin'));
   writeFileSync(join(dir, 'bin', 'ssh'), '#!/usr/bin/env bash\nprintf "hostname 192.0.2.10\\nuser footbag\\n"\n');
   chmodSync(join(dir, 'bin', 'ssh'), 0o755);
+  // Staging's credential file only: production's password is typed at the
+  // terminal, never filed.
   mkdirSync(join(dir, 'home', 'AWS'), { recursive: true });
-  for (const f of ['AWS_OPERATOR.txt', 'AWS_OPERATOR_PRODUCTION.txt']) {
-    writeFileSync(join(dir, 'home', 'AWS', f), `${PASSWORD}\n`, { mode: 0o600 });
-  }
+  writeFileSync(join(dir, 'home', 'AWS', 'AWS_OPERATOR.txt'), `${PASSWORD}\n`, { mode: 0o600 });
   writeRules([]);
   stageTree();
   // The tree the steps run from is a committed checkout, as the real one is;
@@ -290,14 +291,21 @@ function env(extra: Record<string, string> = {}, arn?: string): NodeJS.ProcessEn
   };
 }
 
-/** At a terminal, the credential on stdin unless `stdin` says otherwise, answering each question in turn. */
+/**
+ * At a terminal, answering each question in turn. Staging takes its credential
+ * file on stdin unless `stdin` says otherwise. Production's password is never
+ * filed: the run asks for it first, at the terminal, and PASSWORD is typed
+ * there before the answers, unless `stdin` says otherwise.
+ */
 function sit(args: string[], answers: string[] = [], o: { stdin?: string; env?: Record<string, string>; arn?: string; wrap?: string; typeAhead?: string; script?: string } = {}) {
   const target = args[args.indexOf('--target') + 1];
-  const cred = join(dir, 'home', 'AWS', target === 'production' ? 'AWS_OPERATOR_PRODUCTION.txt' : 'AWS_OPERATOR.txt');
-  const redirect = o.stdin ?? `< ${JSON.stringify(cred)}`;
+  const production = target === 'production' && !args.includes('--dry-run');
+  const cred = join(dir, 'home', 'AWS', 'AWS_OPERATOR.txt');
+  const redirect = o.stdin ?? (production ? '' : `< ${JSON.stringify(cred)}`);
+  const typed = production && o.stdin === undefined ? [PASSWORD, ...answers] : answers;
   const inner = `${o.wrap ?? ''} bash ${JSON.stringify(o.script ?? SCRIPT)} ${args.join(' ')} ${redirect}; echo "EXIT=$?"`;
   const r = spawnAtTerminal(inner, {
-    typed: answers.map((a) => `${a}\n`).join(''),
+    typed: typed.map((a) => `${a}\n`).join(''),
     typeAhead: o.typeAhead,
     env: { ...process.env, ...env(o.env, o.arn) },
   });
@@ -306,12 +314,13 @@ function sit(args: string[], answers: string[] = [], o: { stdin?: string; env?: 
   return { status: m ? Number(m[1]) : -1, out };
 }
 
-interface Call { call: string; tty: boolean; line: string }
+/** `marker` is the handoff marker the step was run with: '1' for production's own password, '' otherwise. */
+interface Call { call: string; tty: boolean; line: string; marker: string }
 function calls(): Call[] {
   if (!existsSync(stubLog)) return [];
   return readFileSync(stubLog, 'utf-8').split('\n').filter(Boolean).filter((l) => !l.startsWith('aws ')).map((l) => {
-    const [call, tty, line] = l.split('\t');
-    return { call, tty: tty === '1', line: line ?? '' };
+    const [call, tty, line, marker] = l.split('\t');
+    return { call, tty: tty === '1', line: line ?? '', marker: marker ?? '' };
   });
 }
 const firstCall = (re: RegExp) => calls().findIndex((c) => re.test(c.call));
@@ -329,7 +338,7 @@ describe('the dry run', () => {
       encoding: 'utf-8', input: `${PASSWORD}\n`, env: { ...process.env, ...env() }, ...SPAWN_GUARD,
     });
     expect(r.status, r.stderr).toBe(0);
-    expect(r.stdout).toMatch(/p08f +read +scripts\/host-diagnostics\.sh --target production ses-bounces --since \{SINCE<p08e\}/);
+    expect(r.stdout).toMatch(/p08f +read +\[password on stdin\] scripts\/host-diagnostics\.sh --target production ses-bounces --since \{SINCE<p08e\}/);
     expect(r.stdout).toMatch(/p91a +once +\[password on stdin\] scripts\/copy-production-db\.sh --target production --to-staging/);
     expect(r.stdout).not.toContain(PASSWORD);
     expect(calls()).toEqual([]);
@@ -874,6 +883,19 @@ describe('stopping', () => {
         ['scripts/migration-case-matrix.sh --target production', PASSWORD],
       ]);
       expect(r.out).not.toContain('fixture-staging-password');
+      // Defect caught: production's password handed to a production step
+      // without the handoff marker, so the step asks at the terminal again; or
+      // staging's password marked as handed on, so a step would take staging's
+      // password as production's.
+      expect(stepCalls().map((c) => [c.call, c.marker])).toEqual([
+        ['scripts/copy-production-db.sh --target production --to-staging', '1'],
+        ['scripts/restore-db.sh --target staging --production-copy', ''],
+        ['scripts/migration-case-matrix.sh --target staging', ''],
+        ['scripts/migration-case-matrix.sh --target production', '1'],
+      ]);
+      // Asked once, at the start, and never shown.
+      expect(r.out.split(PRODUCTION_PROMPT).length).toBe(2);
+      expect(r.out).not.toContain(PASSWORD);
     });
 
     // Defect caught: the edit read before the deploys that could have undone
@@ -1087,6 +1109,28 @@ describe('--status', () => {
     const r = sit(['--target', 'production', '--from-step', 'p90n', '--to-step', 'p90n', '--status']);
     expect(r.out).toMatch(/p90n +DONE \(proved by scripts\/bootstrap-host\.sh --target production --status\)/);
     expect(r.out).not.toMatch(/p90n +SKIPPED/);
+  });
+
+  // Defect caught: a production status read that cannot be had without the
+  // host password, so an operator who only wants to see where the pass stands
+  // is turned away, or one who gives it is asked a second time.
+  it('on production, asks once and runs the host proofs with the password typed', () => {
+    const r = sit(['--target', 'production', '--from-step', 'p02b', '--to-step', 'p02b', '--status']);
+    expect(r.out.split(PRODUCTION_PROMPT).length, r.out).toBe(2);
+    expect(r.out).toMatch(/p02b +DONE \(proved by scripts\/bootstrap-host\.sh --target production --status\)/);
+    expect(stepCalls().map((c) => [c.call, c.line, c.marker])).toEqual([
+      ['scripts/bootstrap-host.sh --target production --status', PASSWORD, '1'],
+    ]);
+  });
+
+  it('on production, reads on without the host proofs when no password is given, and says so', () => {
+    const r = sit(['--target', 'production', '--from-step', 'p02b', '--to-step', 'p02b', '--status'], [''], { stdin: '' });
+    expect(r.out.split(PRODUCTION_PROMPT).length, r.out).toBe(2);
+    expect(r.status, r.out).toBe(3);
+    expect(r.out).toMatch(/No production host sudo password was given, so the status skips the reads that need the host/);
+    expect(r.out).toMatch(/p02b +UNKNOWN \(its proof needs the credential on stdin\)/);
+    expect(r.out).not.toMatch(/ERROR: the production host sudo password was empty/);
+    expect(stepCalls()).toEqual([]);
   });
 });
 
@@ -1483,6 +1527,16 @@ describe('checks made by a read rather than asked', () => {
 });
 
 describe('waiting, and an interrupted step', () => {
+  /**
+   * An interrupt three seconds in, sent to the terminal's whole foreground
+   * process group as Ctrl-C sends it, the wait's sleep included, so the run
+   * stays in the foreground and production's password is typed as an
+   * operator types it; and a half-minute pause between checks.
+   */
+  const INTERRUPTED = {
+    wrap: '(timeout 3 tail -f /dev/null; kill -INT 0) &',
+    env: { SITTING_POLL_SECS: '30' },
+  };
   // Defect caught: a read run inside the wait it needs, when what it reads
   // cannot have arrived; an interrupt during a step leaving no row,
   // so the log reads as though the step never started; or a stop before the
@@ -1500,7 +1554,7 @@ describe('waiting, and an interrupted step', () => {
       `| ${now} | ${now} | production | p08e | scripts/verify-prod-email.sh --bounce-probe | ok |  |`,
       '',
     ].join('\n'));
-    const r = sit(['--target', 'production', '--from-step', 'p08f', '--to-step', 'p08f'],[], { wrap: 'timeout --preserve-status -s INT 3', env: { SITTING_POLL_SECS: '30' } });
+    const r = sit(['--target', 'production', '--from-step', 'p08f', '--to-step', 'p08f'], [], INTERRUPTED);
     expect(r.status).toBe(130);
     expect(r.out).toMatch(/the zero-logins gate is still on; turn it off with scripts\/set-terraform-gate\.sh --target production --gate enable_cutover_login_alarm --state off/);
     expect(calls().some((c) => /--gate enable_cutover_login_alarm --state off/.test(c.call))).toBe(false);
@@ -1520,7 +1574,7 @@ describe('waiting, and an interrupted step', () => {
     // pause between checks is long too, so it lands in the pause: bash can lose
     // an interrupt that arrives while it is reading the clock, and with no pause
     // the script does little else.
-    const r = sit(['--target', 'production', '--from-step', 'p08f', '--to-step', 'p08f'], [], { wrap: 'timeout --preserve-status -s INT 3', env: { SITTING_POLL_SECS: '30' } });
+    const r = sit(['--target', 'production', '--from-step', 'p08f', '--to-step', 'p08f'], [], INTERRUPTED);
     expect(r.out).toMatch(/p08f runs no sooner than \d{2}:\d{2}:\d{2}Z \(5 minutes after p08e\)/);
     expect(r.status).toBe(130);
     expect(firstCall(/ses-bounces/)).toBe(-1);
@@ -2149,7 +2203,7 @@ describe('the production steps around email, the zero-logins gate and the archiv
     const ids = order(out);
     expect(ids.indexOf('p14a1')).toBe(ids.indexOf('p14a') + 1);
     for (const [read, drill] of [['p14a1', 'p14a']]) {
-      expect(out).toMatch(new RegExp(`^ {2}${read} +read\\+mail +scripts/host-diagnostics\\.sh --target production alarm-events --since \\{SINCE<${drill}\\} --alarm footbag-production-break-glass-host-access$`, 'm'));
+      expect(out).toMatch(new RegExp(`^ {2}${read} +read\\+mail +\\[password on stdin\\] scripts/host-diagnostics\\.sh --target production alarm-events --since \\{SINCE<${drill}\\} --alarm footbag-production-break-glass-host-access$`, 'm'));
     }
     writeFileSync(logReal, LOG_HEAD + [
       '', '## 9. Production-readiness sitting', '', 'One row per step.', '',
@@ -3115,7 +3169,13 @@ describe('the run lock, the mute on any exit, and lapsed rows', () => {
       'cred scripts/verify-host-env.sh --target <t>',
       'tty npm run test:deployed -- --target <t>',
     ]);
-    expect(after('p90q')).toEqual(after('s11n'));
+    // Production's browser check is handed the password, since it asks
+    // production's host for its address; staging's reads its own file.
+    expect(after('p90q')).toEqual([
+      'cred scripts/harden-sshd.sh --target <t> --expect-hardened',
+      'cred scripts/verify-host-env.sh --target <t>',
+      'cred npm run test:deployed -- --target <t>',
+    ]);
   });
 
   it('fails the staging arming reads on the wrong state', () => {
@@ -3243,7 +3303,7 @@ describe('the fresh instance\'s first snapshot, and the alarm subscriptions befo
   // claim's audit row can have replicated, so it reads an older copy.
   it('holds a read that waits and matches output until its wait is over', () => {
     claimedAgo(10);
-    const r = sit(['--target', 'production', '--pass', '4', '--from-step', 'p5-4b', '--to-step', 'p5-4b'], [], { wrap: 'timeout --preserve-status -s INT 3', env: { SITTING_POLL_SECS: '30' } });
+    const r = sit(['--target', 'production', '--pass', '4', '--from-step', 'p5-4b', '--to-step', 'p5-4b'], [], { wrap: 'timeout --foreground --preserve-status -s INT 3', env: { SITTING_POLL_SECS: '30' } });
     expect(r.out).toMatch(/p5-4b runs no sooner than \d{2}:\d{2}:\d{2}Z \(25 minutes after p5-2c\)/);
     expect(firstCall(/restore-db\.sh/)).toBe(-1);
   });
@@ -3363,13 +3423,18 @@ describe('the origin fence, firewall, replication, bulk-send, suppression, heade
     expect(firstCall(removal), ran.out).toBeGreaterThan(fence);
   });
 
-  it('gives the fence and firewall reads no password on stdin, since neither takes one there', () => {
+  it('gives the firewall reads no password on stdin, and hands the fence reads the one they ask for', () => {
     // A password fed to a script that does not read stdin is consumed by the
-    // first prompt that does, and echoed on its failed comparison.
-    for (const [pass, id] of [['1', 'p04c'], ['1', 'p05d1'], ['2', 'p2-5j'], ['3', 'p3-3p1']] as const) {
+    // first prompt that does, and echoed on its failed comparison. The fence
+    // read does take production's password, for its host read; withheld, it
+    // asks again at the terminal mid-sitting.
+    for (const [pass, id] of [['1', 'p05d1'], ['3', 'p3-3p1']] as const) {
       const l = line(dry('production', pass), id);
       expect(l, id).not.toBe('');
       expect(l, id).not.toMatch(/password on stdin/);
+    }
+    for (const [pass, id] of [['1', 'p04c'], ['2', 'p2-5j']] as const) {
+      expect(line(dry('production', pass), id), id).toMatch(/\[password on stdin\] scripts\/verify-origin-fence\.sh/);
     }
   });
 
@@ -3662,11 +3727,11 @@ describe('the cutover passes', () => {
     const r = sit(pass('4', '--from-step', 'p4-7a', '--to-step', 'p4-10c'), YES(1));
     expect(r.status, r.out).toBe(0);
     expect(stepCalls().map((c) => [c.call.replace(/^scripts\//, ''), c.line])).toEqual([
-      ['host-diagnostics.sh --target production login-capable', ''],
+      ['host-diagnostics.sh --target production login-capable', PASSWORD],
       ['verify-production-release.sh --ci-green', ''],
       ['deploy_to_aws.sh --target production --all-data -W --final-member-load', ''],
       [PAUSE.replace('scripts/', ''), PASSWORD],
-      ['host-diagnostics.sh --target production tier-mapping', ''],
+      ['host-diagnostics.sh --target production tier-mapping', PASSWORD],
       ['verify-final-import.sh --target production', ''],
       ['npm run test:smoke -- --target production', ''],
       ['pre-cutover-checklist.sh --target production --skip-tests --skip-outbox --skip-dns-ttl', PASSWORD],
@@ -3835,10 +3900,13 @@ describe('the cutover passes', () => {
     const hold = join(dir, 'hold');
     expect(spawnSync('mkfifo', [hold], SPAWN_GUARD).status).toBe(0);
     writeFileSync(join(root, 'deploy_to_aws.sh'), `#!/usr/bin/env bash\nread -r -t 8 _ <> ${JSON.stringify(hold)}\n`);
-    const r = sit(pass('4', '--from-step', 'p4-7z', '--to-step', 'p4-8b'), [], { wrap: 'timeout --preserve-status -s INT 4' });
+    // In the foreground, so the production password prompt before it can read the terminal.
+    const r = sit(pass('4', '--from-step', 'p4-7z', '--to-step', 'p4-8b'), [], { wrap: 'timeout --foreground --preserve-status -s INT 4' });
     expect(r.status, r.out).toBe(130);
     expect(result('p4-8a')).toBe('interrupted');
-    expect(r.out).toContain(`payments are not paused after the final load; put it right now with < <credential file> bash ${PAUSE}`);
+    // Production's password is typed, so the command names no file to redirect.
+    expect(r.out).toContain(`payments are not paused after the final load; put it right now with bash ${PAUSE}`);
+    expect(r.out).not.toContain('< <credential file>');
     expect(pauses()).toEqual([]);
   });
 
@@ -4073,5 +4141,44 @@ describe('the cutover passes', () => {
     const r = sit(pass('6', '--from-step', 'p6-7a'));
     expect(r.status, r.out).toBe(status);
     expect(result('p6-7c')).toBe('ok');
+  });
+});
+
+describe('production\'s password reaches every step that asks the host', () => {
+  const PRODUCTION_BROWSER_CHECK = 'npm run test:deployed -- --target production';
+  const browserCalls = () => stepCalls().filter((c) => c.call.endsWith('run test:deployed -- --target production'));
+
+  // Defect caught: the browser check, which asks production's host for its
+  // address, run without the password, so it asks at the terminal again in
+  // the middle of the pass, once per row.
+  it('hands the browser check the password typed at the start, with the marker, asking once', () => {
+    const r = sit(['--target', 'production', '--from-step', 'p04b', '--to-step', 'p04b']);
+    expect(r.status, r.out).toBe(0);
+    expect(browserCalls().map((c) => [c.tty, c.line, c.marker])).toEqual([[false, PASSWORD, '1']]);
+    expect(r.out.split(PRODUCTION_PROMPT).length, r.out).toBe(2);
+  });
+
+  // The same, for every production row that runs the browser check, not only
+  // the one driven above.
+  it('runs every production browser check as a row handed the password', () => {
+    const text = readFileSync(SCRIPT, 'utf-8');
+    const found = [...text.matchAll(/^ {2}'(p[^|']*)\|[^|]*\|([^|]*)\|[^|]*\|([^|']*)/gm)]
+      .filter((m) => m[3] === PRODUCTION_BROWSER_CHECK);
+    expect(found.map((m) => m[1])).toEqual(['p04b', 'p21c0', 'p90g1', 'p90q3', 'p3-3b1']);
+    for (const m of found) expect(m[2], m[1]).toBe('cred');
+  });
+
+  // Defect caught: a sitting started with the handoff marker and a pipe taking
+  // whatever the pipe carried as production's password, so the password the
+  // pass hands to every host step was never typed by the person running it.
+  it('asks at the terminal even when started with the handoff marker and a piped password', () => {
+    const r = sit(['--target', 'production', '--from-step', 'p04b', '--to-step', 'p04b'], [PASSWORD], {
+      stdin: `< <(printf '%s\\n' piped-not-typed)`,
+      env: { FOOTBAG_HOST_PASSWORD_HANDOFF: '1' },
+    });
+    expect(r.status, r.out).toBe(0);
+    expect(r.out.split(PRODUCTION_PROMPT).length, r.out).toBe(2);
+    expect(browserCalls().map((c) => c.line)).toEqual([PASSWORD]);
+    expect(r.out).not.toContain('piped-not-typed');
   });
 });

@@ -37,7 +37,7 @@ function sectionOf(leaf: string): { lines: string[]; start: number; end: number 
 }
 
 /** Runs one leaf's verify stretch against a stub verifier exiting with `verdict`. */
-function driveVerify(leaf: string, verdict: number, seam = false) {
+function driveVerify(leaf: string, verdict: number, seam = false, target = 'production') {
   const world = join(scratch, `world-${++seq}`);
   mkdirSync(join(world, 'scripts'), { recursive: true });
   const log = join(world, 'verifier.log');
@@ -48,6 +48,7 @@ function driveVerify(leaf: string, verdict: number, seam = false) {
       '#!/usr/bin/env bash',
       `printf 'args=%s\\n' "$*" >> ${JSON.stringify(log)}`,
       `IFS= read -r line; printf 'stdin=%s\\n' "$line" >> ${JSON.stringify(log)}`,
+      `printf 'marker=%s\\n' "\${FOOTBAG_HOST_PASSWORD_HANDOFF:-}" >> ${JSON.stringify(log)}`,
       `exit ${verdict}`,
     ].join('\n') + '\n',
   );
@@ -60,7 +61,7 @@ function driveVerify(leaf: string, verdict: number, seam = false) {
       // The leaves report through the closing-report library, as they do whole.
       `source ${JSON.stringify(join(REPO_ROOT, 'scripts/lib/closing-report.sh'))}`,
       `REPO_ROOT=${JSON.stringify(world)}`,
-      'REMOTE=footbag-production; FOOTBAG_ENV=production; SUDO_PASS=fixture-password',
+      `REMOTE=footbag-${target}; FOOTBAG_ENV=${target}; SUDO_PASS=fixture-password`,
       ...lines.slice(start, end + 1),
     ].join('\n') + '\n',
   );
@@ -86,6 +87,17 @@ describe.each(LEAVES)('%s verifies the host env file before reporting done', (le
     expect(res.calls).toContain('stdin=fixture-password\n');
     expect(res.stdout).toContain('Deploy complete.');
     expect(res.stderr).not.toContain('SYNTHETIC');
+  });
+
+  // Defect caught: production's verifier handed the password without the
+  // handoff marker, so it asks at the terminal again in the middle of the
+  // deploy; or staging's told a password is being handed on, which it is not.
+  it('marks production\'s password as handed on, and staging\'s not', () => {
+    const prod = driveVerify(leaf, 0);
+    expect(prod.calls).toContain('stdin=fixture-password\nmarker=1\n');
+    const staging = driveVerify(leaf, 0, false, 'staging');
+    expect(staging.status, staging.stderr).toBe(0);
+    expect(staging.calls).toContain('args=--target staging\nstdin=fixture-password\nmarker=\n');
   });
 
   it('fails the deploy, without reporting it complete, when the verifier fails', () => {

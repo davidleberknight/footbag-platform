@@ -36,12 +36,11 @@
 # success refuses, because the member then holds the customer, and changes
 # nothing.
 #
-# Usage. Production is reached only as the shared footbag account, so the sudo
-# password is that account's production file:
+# Usage. The production host sudo password is asked for once at the terminal:
 #
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/link-stripe-test-clock.sh \
+#   bash scripts/link-stripe-test-clock.sh \
 #     --target production --member <slug>
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/link-stripe-test-clock.sh \
+#   bash scripts/link-stripe-test-clock.sh \
 #     --target production --member <slug> --apply --record-dir <dir>
 #
 # --member-from-tty asks for the slug at the terminal instead, for a run whose

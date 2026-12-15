@@ -520,9 +520,8 @@ case "$ACTION" in
     echo ""
     echo "The running service still holds the old key: it reads the key once and"
     echo "keeps it for the life of the process. Restart the host so it reads the"
-    echo "new one:"
-    echo "  < ~/AWS/AWS_OPERATOR_PRODUCTION.txt \\"
-    echo "    bash scripts/restart-host.sh --target ${TARGET_ENV}"
+    echo "new one (it asks for the production sudo password at the terminal):"
+    echo "  bash scripts/restart-host.sh --target ${TARGET_ENV}"
     echo "Then pass a real challenge on a Turnstile-protected form: a stored"
     echo "value is not a working one."
     ;;

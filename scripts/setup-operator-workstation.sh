@@ -21,21 +21,30 @@
 # WHAT IT REFUSES TO DO.
 #
 #   - Take a secret from anywhere but the keyboard. The sudo password is typed,
-#     never passed as a flag; the one file it is read back from is the operator
-#     credential file it was typed into, to prove the host's sudo accepts it.
+#     never passed as a flag. On staging the one file it is read back from is
+#     the operator credential file it was typed into, to prove the host's sudo
+#     accepts it. On production it is typed at the login-and-sudo step and
+#     proved there, and never written anywhere.
 #   - Install system packages. It reports what is missing and how to get it,
 #     because `sudo apt install` on somebody's machine is not this script's to
 #     decide, and the instructions differ per platform.
 #   - Clone anything, or choose where a checkout lives.
-#   - Overwrite an SSH stanza or a credential file that already exists. Both may
-#     hold something deliberate, and replacing either silently is how an
-#     operator loses a working configuration. A missing stanza is written, after
-#     the change is shown and confirmed.
+#   - Overwrite an SSH stanza or a staging credential file that already exists;
+#     production's sudo password is typed, never filed. A stanza or a staging
+#     file may hold something deliberate, and replacing either silently is how
+#     an operator loses a working configuration. A missing stanza is written,
+#     after the change is shown and confirmed.
 #   - Report success on a step it only attempted.
+#
+# Production's sudo password is typed at the terminal by every script that
+# needs it, and the workstation keeps no copy. A production run here proves the
+# typed password on the host. --check asks for the password too, because sudo
+# accepting it is the only proof it works.
 #
 # Usage:
 #   bash scripts/setup-operator-workstation.sh --target staging
 #   bash scripts/setup-operator-workstation.sh --target staging --check
+#   bash scripts/setup-operator-workstation.sh --target production
 #   bash scripts/setup-operator-workstation.sh --target staging \
 #     --private-repo <path>
 #
@@ -105,8 +114,11 @@ Usage: bash scripts/setup-operator-workstation.sh --target <staging|production>
 
 Checks and completes the workstation setup a deploy needs: tools, the private
 checkout wiring, the Terraform variable files, the AWS profiles, the SSH alias,
-the operator credential file and the pinned host-key file. Reports what it
-cannot do itself.
+the staging credential file and the pinned host-key file, then proves the login
+and the sudo password on the host. Reports what it cannot do itself.
+
+Production's sudo password is typed, never filed: a production run asks for it
+once and proves it.
 
   --target <env>          staging or production. Required; never defaulted.
   --private-repo <path>   your private operations checkout. Needed only before the
@@ -114,7 +126,8 @@ cannot do itself.
                           live in it and are reached through a link that is not
                           made yet.
   --check                 report only, change nothing, non-zero if anything is
-                          missing.
+                          missing. On production it still asks for the sudo
+                          password, to prove it.
 EOF
 }
 
@@ -536,7 +549,10 @@ if [[ -d "$CRED_DIR" ]]; then
     ok "~/AWS mode 700"
   fi
 fi
-if [[ -z "$CRED_FILE" ]]; then
+if [[ "$TARGET" == "production" && -n "$CRED_ACCOUNT" ]]; then
+  # Production files nothing; its password is proved at the login-and-sudo step.
+  ok "no production credential file: the production sudo password is typed at the terminal"
+elif [[ -z "$CRED_FILE" ]]; then
   todo "cannot tell which credential file this workstation needs, because the account ${ALIAS} connects as could not be read. Fix the SSH alias first: the account picks the file, and the shared account's file is not a safe default for a named one"
 elif [[ -f "$CRED_FILE" ]]; then
   mode="$(stat -c '%a' "$CRED_FILE" 2>/dev/null || echo "")"
@@ -719,13 +735,38 @@ fi
 # so the very command an operator ran to check their access would be the one
 # connection in the whole path with nothing verifying the host it reached.
 # Here it goes through the same pin the deploy uses.
+#
+# On production the password is typed here, once, and proved like any other.
+# It is read with the same terminal helpers the shared acquisition uses, not
+# through that acquisition: the acquisition would take a value handed on by a
+# calling run, and the point here is that the person at this keyboard holds the
+# password.
 step "Login and sudo on ${ALIAS}"
-if [[ -f "$CRED_FILE" ]] && command -v ssh >/dev/null 2>&1 && require_pinned_known_hosts 2>/dev/null; then
-  _probe_pass=""
-  IFS= read -r _probe_pass < "$CRED_FILE" || _probe_pass=""
-  if [[ -z "$_probe_pass" ]]; then
-    todo "cannot prove sudo: $(basename "$CRED_FILE") is empty"
+_probe_pass=""
+_probe_from=""
+if [[ "$TARGET" == "production" && -n "$CRED_ACCOUNT" ]]; then
+  if command -v ssh >/dev/null 2>&1 && require_pinned_known_hosts 2>/dev/null; then
+    if terminal_present --with-stdin; then
+      tty_discard_pending
+      printf '  Host sudo password for %s (not shown): ' "$ALIAS" > /dev/tty
+      IFS= read -rs _probe_pass < /dev/tty || _probe_pass=""
+      printf '\n' > /dev/tty
+      _probe_from="the password typed"
+      [[ -n "$_probe_pass" ]] || todo "nothing was typed, so sudo on ${ALIAS} was not proved"
+    else
+      todo "cannot prove sudo on ${ALIAS}: its password is typed at the terminal, and this run has none. Re-run from an interactive shell"
+    fi
   else
+    todo "cannot prove login and sudo yet: the pinned host-key file is still missing"
+  fi
+elif [[ -f "$CRED_FILE" ]] && command -v ssh >/dev/null 2>&1 && require_pinned_known_hosts 2>/dev/null; then
+  IFS= read -r _probe_pass < "$CRED_FILE" || _probe_pass=""
+  _probe_from="the password in $(basename "$CRED_FILE")"
+  [[ -n "$_probe_pass" ]] || todo "cannot prove sudo: $(basename "$CRED_FILE") is empty"
+else
+  todo "cannot prove login and sudo yet: the credential file or the pinned host-key file is still missing"
+fi
+if [[ -n "$_probe_pass" ]]; then
     # One session, the password as line one, exactly the wire pattern every
     # privileged step in this tree uses. `sudo -k` ignores any cached timestamp
     # so the host consumes precisely the line supplied.
@@ -757,19 +798,20 @@ if [[ -f "$CRED_FILE" ]] && command -v ssh >/dev/null 2>&1 && require_pinned_kno
       # The alias reaching A host is not the alias reaching THIS environment's
       # host: a stanza pointing at the other one's address passes every check
       # above, and every later run would then act there under this label.
-      if SUDO_PASS="$_probe_pass" require_host_is "$ALIAS" "$TARGET" >/dev/null 2>&1; then
+      # A plain assignment, never a prefix on the call: a prefix assignment on
+      # a function is exported to every process that function starts.
+      SUDO_PASS="$_probe_pass"; export -n SUDO_PASS
+      if require_host_is "$ALIAS" "$TARGET" >/dev/null 2>&1; then
         ok "${ALIAS} reaches the host that records itself as ${TARGET}"
       else
         todo "${ALIAS} reaches a host that does not record itself as ${TARGET}. Check its HostName in ~/.ssh/config against the address Terraform gives for ${TARGET}; if that is right, the host's own record is missing, which bash scripts/set-host-env.sh --target ${TARGET} writes."
       fi
     else
-      todo "could not connect to ${ALIAS} and run sudo. Either your SSH key is passphrase-protected and no agent is holding it, the host is unreachable, the key is not accepted, the pinned host key does not match, or the password in $(basename "$CRED_FILE") is wrong. Check the passphrase case first, because it is the one that looks like a rejected key: run 'ssh-add -l' and, if it says the agent has no identities, run 'ssh-add' and try again. Otherwise run 'bash scripts/install-known-hosts.sh --target ${TARGET} --check'; if the pin is current, the password is the next thing to check."
+      todo "could not connect to ${ALIAS} and run sudo. Either your SSH key is passphrase-protected and no agent is holding it, the host is unreachable, the key is not accepted, the pinned host key does not match, or ${_probe_from} is wrong. Check the passphrase case first, because it is the one that looks like a rejected key: run 'ssh-add -l' and, if it says the agent has no identities, run 'ssh-add' and try again. Otherwise run 'bash scripts/install-known-hosts.sh --target ${TARGET} --check'; if the pin is current, the password is the next thing to check."
     fi
-  fi
-  unset _probe_pass
-else
-  todo "cannot prove login and sudo yet: the credential file or the pinned host-key file is still missing"
 fi
+_probe_pass=""
+unset _probe_pass
 
 # ── The verdict ──────────────────────────────────────────────────────────────
 echo ""

@@ -63,13 +63,15 @@
 #   5  verify the host and a send through SES as the new sender
 #   6  resume the outbox
 #
-# Usage (the production host sudo password is read from stdin, line 1):
+# Usage (the production host sudo password is asked for once at the terminal
+# and handed on to the outbox lever and the host check this run starts; the
+# deploy in step 4 asks for it itself, as every production deploy does):
 #
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/ses-sender-cutover.sh --target production
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/ses-sender-cutover.sh --target production --from-step 3
+#   bash scripts/ses-sender-cutover.sh --target production
+#   bash scripts/ses-sender-cutover.sh --target production --from-step 3
 #   scripts/ses-sender-cutover.sh --target production --dry-run
 #
-# --dry-run opens no ssh session, needs no credential file and changes nothing.
+# --dry-run opens no ssh session, needs no password and changes nothing.
 #
 # Test seams (CI only; operators never set these). Each says so on stderr when set:
 #   SENDER_CUTOVER_AWS_BIN, SENDER_CUTOVER_TF_BIN, SENDER_CUTOVER_PAUSE_CMD,
@@ -242,10 +244,19 @@ if (( DRY_RUN )); then
 fi
 
 # Every confirmation below is read from /dev/tty, never from stdin, which is the
-# credential pipe. There is no --yes: the retirement is one-way.
+# credential pipe when a calling run hands the password on. There is no --yes:
+# the retirement is one-way.
 require_ssh_alias "$SSH_ALIAS" || cr_die "the ssh alias $SSH_ALIAS does not resolve (the reason is printed above)"
 require_operator_stdin "scripts/ses-sender-cutover.sh --target ${TARGET}" "$SSH_ALIAS" "$TARGET" \
-  || cr_die "no operator credential on standard input (the reason is printed above)"
+  || cr_die "no production host sudo password (the reason is printed above)"
+
+# hand_on <script> [args...]
+# Runs a sibling script with the password this run holds as line 1 of its
+# stdin, by a pipe and never in argv, marked as handed on so the sibling takes
+# it rather than asking at the terminal again.
+hand_on() {
+  printf '%s\n' "$SUDO_PASS" | FOOTBAG_HOST_PASSWORD_HANDOFF=1 bash "$@"
+}
 # shellcheck source=lib/aws-profile.sh
 source "${REPO_ROOT}/scripts/lib/aws-profile.sh"
 aws_profile_ensure || cr_die "no AWS identity to plan and apply production with (the reason is printed above)"
@@ -270,12 +281,12 @@ outbox() {
   local action="$1" out rc=0
   if [[ "$action" != "--status" ]]; then
     if { true >/dev/tty; } 2>/dev/null; then
-      printf '%s\n' "$SUDO_PASS" | bash "$PAUSE_CMD" --target "$TARGET" "$action" \
+      hand_on "$PAUSE_CMD" --target "$TARGET" "$action" \
         --reason "SES sender cutover to ${CANONICAL_SENDER}" >/dev/tty 2>/dev/tty || rc=$?
       OUTBOX_SAID="exit ${rc}: the lever's own message is above"
     else
       # No terminal: the lever refuses with its own message, kept here.
-      out="$(printf '%s\n' "$SUDO_PASS" | bash "$PAUSE_CMD" --target "$TARGET" "$action" \
+      out="$(hand_on "$PAUSE_CMD" --target "$TARGET" "$action" \
         --reason "SES sender cutover to ${CANONICAL_SENDER}" 2>&1)" || rc=$?
       printf '%s\n' "$out" | sed 's/^/  /'
       OUTBOX_SAID="exit ${rc}: $(grep -v -e '^[[:space:]]*$' <<< "$out" | tail -n 1 || [[ $? == 1 ]])"
@@ -286,7 +297,7 @@ outbox() {
     outbox --status || return 1
     return 0
   fi
-  out="$(printf '%s\n' "$SUDO_PASS" | bash "$PAUSE_CMD" --target "$TARGET" --status 2>&1)" || rc=$?
+  out="$(hand_on "$PAUSE_CMD" --target "$TARGET" --status 2>&1)" || rc=$?
   printf '%s\n' "$out" | sed 's/^/  /'
   if (( rc != 0 )); then
     OUTBOX_SAID="exit ${rc}: $(grep -v -e '^[[:space:]]*$' -e '^====' -e "^${CRR_SENTINEL}" <<< "$out" | tail -n 1 || [[ $? == 1 ]])"
@@ -333,7 +344,7 @@ settle() {
     echo "an identity that is already destroyed. Finish with:" >&2
     cr_warn "the outbox is LEFT PAUSED on purpose after a stop at step ${resume_step}; finish with --from-step ${resume_step}"
   fi
-  echo "  < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/ses-sender-cutover.sh --target $TARGET --from-step $resume_step" >&2
+  echo "  bash scripts/ses-sender-cutover.sh --target $TARGET --from-step $resume_step" >&2
 }
 
 # stop <resume_step>: the run's error is already recorded; settle and end.
@@ -444,7 +455,7 @@ if (( FROM_STEP == 1 )) && [[ "$RETIRE_FLAG" == "true" && "$CURRENT_SENDER" == "
   # The host check runs as a child on the library, so whatever it finds, and
   # why it fails, is listed in this run's report: a failed check here ends the
   # run as an error anyway.
-  if printf '%s\n' "$SUDO_PASS" | bash "$VERIFY_HOST_ENV_CMD" --target "$TARGET"; then
+  if hand_on "$VERIFY_HOST_ENV_CMD" --target "$TARGET"; then
     OUTBOX_STATE=""
     if ! outbox --status >/dev/null; then
       cr_error "the outbox state could not be read (${OUTBOX_SAID})"
@@ -729,7 +740,7 @@ if (( FROM_STEP <= 5 )); then
     stop 2
   fi
   # On the library, so what the host check finds is listed in this run's report.
-  if ! printf '%s\n' "$SUDO_PASS" | bash "$VERIFY_HOST_ENV_CMD" --target "$TARGET"; then
+  if ! hand_on "$VERIFY_HOST_ENV_CMD" --target "$TARGET"; then
     cr_error "the host env does not match Terraform."
     stop 3
   fi

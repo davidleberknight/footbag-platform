@@ -473,14 +473,15 @@ do_rotate() {
   echo ""
   echo "Each running host keeps the old key until its service restarts: the"
   echo "application reads the key once and keeps it for the life of the process."
-  echo "Restart each environment rotated:"
+  echo "Restart each environment rotated (production asks for its sudo password at"
+  echo "the terminal; staging's is redirected from its file):"
   for env in "${ENVS[@]}"; do
     if [[ "$env" == "production" ]]; then
-      echo "  < ~/AWS/AWS_OPERATOR_PRODUCTION.txt \\"
+      echo "  bash scripts/restart-host.sh --target ${env}"
     else
       echo "  < ~/AWS/AWS_OPERATOR.txt \\"
+      echo "    bash scripts/restart-host.sh --target ${env}"
     fi
-    echo "    bash scripts/restart-host.sh --target ${env}"
   done
 }
 

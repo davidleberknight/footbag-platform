@@ -22,6 +22,8 @@ import { tmpdir } from 'node:os';
 import BetterSqlite3 from 'better-sqlite3';
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
 import { HAS_PTY_DRIVER, spawnAtTerminal } from '../fixtures/ptySession';
+import { connectingAs, SHARED_ACCOUNT } from '../fixtures/sshConfigStub';
+import { HANDED_ON_NOTE, PRODUCTION_PROMPT } from '../fixtures/productionPasswordHandoff';
 import { createTestDb, renderSidecarTemplate } from '../fixtures/testDb';
 import {
   insertEmailTemplate, insertMember, insertMemberTierGrant,
@@ -41,7 +43,9 @@ const READINESS_LIB = join(process.cwd(), 'scripts/lib/stack-readiness-remote.sh
 /** The closing-report library, the deploy verdict and the statement splitter the script uses, copied into a throwaway checkout. */
 function copyReportLibs(root: string): void {
   mkdirSync(join(root, 'scripts', 'lib'), { recursive: true });
-  for (const lib of ['closing-report.sh', 'closing-report-remote.sh', 'verdict-banner.sh', 'deploy-verdict.sh', 'sql_statements.py']) {
+  // The credential library and what it sources, for production's typed password.
+  for (const lib of ['closing-report.sh', 'closing-report-remote.sh', 'verdict-banner.sh', 'deploy-verdict.sh', 'sql_statements.py',
+    'operator-credential.sh', 'dev-tester-identity-agreement.sh', 'terminal.sh']) {
     copyFileSync(join(process.cwd(), 'scripts/lib', lib), join(root, 'scripts/lib', lib));
   }
   // The additive gate the script runs on the file it ships.
@@ -989,7 +993,6 @@ describe('the operator-facing script', () => {
     const script = join(root, 'scripts', 'deploy-migrate.sh');
     copyFileSync(OPERATOR_SCRIPT, script);
     copyReportLibs(root);
-    copyFileSync(join(process.cwd(), 'scripts/lib/terminal.sh'), join(root, 'scripts/lib/terminal.sh'));
     writeFileSync(join(root, 'scripts', 'lib', 'production-release-gate.sh'), [
       'production_release_gate_deploy() { return 0; }',
       'production_staging_first_reminder() { :; }',
@@ -998,6 +1001,9 @@ describe('the operator-facing script', () => {
     writeFileSync(join(root, 'scripts', 'deploy-code.sh'), [
       'source "$(dirname "${BASH_SOURCE[0]}")/lib/closing-report.sh"',
       `printf 'ack=%s\\n' "\${FOOTBAG_PROD_DEPLOY_ACK:-}" > ${JSON.stringify(ackLog)}`,
+      // What reached its stdin, when that is not the terminal, and whether a
+      // handoff marker leaked to it: it reads its line raw, so none should.
+      `line=""; [[ -t 0 ]] || IFS= read -r line || true; printf 'stdin=%s marker=%s\\n' "$line" "\${FOOTBAG_HOST_PASSWORD_HANDOFF:-}" >> ${JSON.stringify(ackLog)}`,
       'cr_finish',
     ].join('\n') + '\n');
     writeFileSync(join(root, 'oneoff.sql'), 'ALTER TABLE payments ADD COLUMN x TEXT;\n');
@@ -1018,25 +1024,62 @@ describe('the operator-facing script', () => {
     const seen = existsSync(ackLog) ? readFileSync(ackLog, 'utf8') : '';
     rmSync(root, { recursive: true, force: true });
     expect(res.status, res.stderr).toBe(0);
-    expect(seen).toBe('ack=\n');
+    expect(seen).toBe('ack=\nstdin=fixture-password marker=\n');
   });
 
   // Defect caught: a production migration deploy, confirmed with the typed APPLY,
   // reaches the code deploy without the acknowledgement, so the code deploy
   // refuses and no production migration can ship.
-  it.skipIf(!HAS_PTY_DRIVER)('hands the code deploy the acknowledgement after a typed APPLY on production', () => {
+  //
+  // Also caught: production's password asked before the APPLY, read from a
+  // file, shown on the terminal, or not reaching the code deploy's stdin.
+  it.skipIf(!HAS_PTY_DRIVER)('hands the code deploy the acknowledgement and the password typed after APPLY on production', () => {
     const { root, script, ackLog } = stagedAckHandoff();
+    const pw = 'migrate-typed-production-password';
     const res = spawnAtTerminal(
-      `printf 'fixture-password\\n' | bash ${JSON.stringify(script)} --target production --migration ${JSON.stringify(join(root, 'oneoff.sql'))}`,
+      `bash ${JSON.stringify(script)} --target production --migration ${JSON.stringify(join(root, 'oneoff.sql'))}`,
       {
-        typed: 'APPLY\n',
-        env: (() => { const e: NodeJS.ProcessEnv = { ...process.env }; delete e.DEPLOY_TARGET; delete e.FOOTBAG_PROD_DEPLOY_ACK; return e; })(),
+        typed: ['APPLY\n', `${pw}\n`],
+        env: (() => {
+          const e: NodeJS.ProcessEnv = { ...process.env, ...connectingAs(SHARED_ACCOUNT, root), HOME: root };
+          delete e.DEPLOY_TARGET; delete e.FOOTBAG_PROD_DEPLOY_ACK;
+          return e;
+        })() as Record<string, string>,
       },
     );
     const seen = existsSync(ackLog) ? readFileSync(ackLog, 'utf8') : '';
     rmSync(root, { recursive: true, force: true });
-    expect(res.status, res.stdout + res.stderr).toBe(0);
-    expect(seen).toBe('ack=1\n');
+    const shown = res.stdout.replace(/\r\n/g, '\n');
+    expect(res.status, shown + res.stderr).toBe(0);
+    expect(seen).toBe(`ack=1\nstdin=${pw} marker=\n`);
+    expect(shown.indexOf('Type APPLY to continue')).toBeLessThan(shown.indexOf(PRODUCTION_PROMPT));
+    expect(shown.split(PRODUCTION_PROMPT).length).toBe(2);
+    expect(shown).not.toContain(pw);
+  });
+
+  // Defect caught: a calling run (the migration case matrix) that already holds
+  // production's password and hands it on, made to type it again here.
+  it.skipIf(!HAS_PTY_DRIVER)('takes production\'s password from a calling run that hands it on, asking only for APPLY', () => {
+    const { root, script, ackLog } = stagedAckHandoff();
+    const pw = 'migrate-handed-production-password';
+    const res = spawnAtTerminal(
+      `printf '%s\\n' "$HANDED" | FOOTBAG_HOST_PASSWORD_HANDOFF=1 bash ${JSON.stringify(script)} --target production --migration ${JSON.stringify(join(root, 'oneoff.sql'))}`,
+      {
+        typed: 'APPLY\n',
+        env: (() => {
+          const e: NodeJS.ProcessEnv = { ...process.env, ...connectingAs(SHARED_ACCOUNT, root), HOME: root, HANDED: pw };
+          delete e.DEPLOY_TARGET; delete e.FOOTBAG_PROD_DEPLOY_ACK;
+          return e;
+        })() as Record<string, string>,
+      },
+    );
+    const seen = existsSync(ackLog) ? readFileSync(ackLog, 'utf8') : '';
+    rmSync(root, { recursive: true, force: true });
+    const shown = res.stdout.replace(/\r\n/g, '\n');
+    expect(res.status, shown + res.stderr).toBe(0);
+    expect(shown).toContain(HANDED_ON_NOTE);
+    expect(shown).not.toContain(PRODUCTION_PROMPT);
+    expect(seen).toBe(`ack=1\nstdin=${pw} marker=\n`);
   });
 
   // Defect caught: a one-off migration outside database/migrations, which

@@ -1,6 +1,7 @@
 /**
  * scripts/rotate-host-password.sh: replaces the shared host account's sudo
- * password over the sudo wire, and proves the host accepts the new one.
+ * password over the sudo wire, once the vault holds the new one, and proves the
+ * host accepts the new one and refuses the old one.
  *
  * Driven end to end against a stand-in host. The stand-in ssh client keeps the
  * host's current password in a file, answers sudo the way sudo does (accepting
@@ -8,12 +9,14 @@
  * for real against stand-in account tools, so chpasswd changing the password is
  * what makes the proof pass. Every argument list any stand-in receives is
  * logged, so the cases can assert neither password ever reached one. The
- * confirmation and the display of the new password need a terminal, so the
- * runs that get that far go through a pseudo-terminal typing the answer.
+ * type-back, the confirmation and the display of the new password need a
+ * terminal, so the runs that get that far go through a pseudo-terminal typing
+ * the answers. Production's current password is typed there too, and no
+ * production file exists in any case's home directory.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { writeFileSync, readFileSync, mkdirSync, existsSync, statSync, rmSync } from 'node:fs';
+import { writeFileSync, readFileSync, mkdirSync, existsSync, statSync, lstatSync, rmSync, readdirSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
@@ -79,9 +82,14 @@ beforeEach(() => {
     '  *footbag-host-identity*)',
     '    cat >/dev/null',
     '    [[ "$pass" == "$cur" ]] || exit 1',
-    '    printf -- "---FOOTBAG-HOST-ENV---\\nstaging\\n---FOOTBAG-HOST-URL---\\n\\n---FOOTBAG-END---\\n"; exit 0 ;;',
+    '    printf -- "---FOOTBAG-HOST-ENV---\\n%s\\n---FOOTBAG-HOST-URL---\\n\\n---FOOTBAG-END---\\n" "$(cat "$W/hostenv" 2>/dev/null || echo staging)"; exit 0 ;;',
     '  *" -v")',
     '    [[ -f "$W/unreachable" ]] && exit 255',
+    // A host whose change half-applied: once chpasswd has run, sudo takes no
+    // password at all.
+    '    [[ -f "$W/refuses-all" && -f "$W/chpasswd-user" ]] && exit 1',
+    // A host that kept accepting another password beside the one it holds.
+    '    [[ -f "$W/also-accepts" && "$pass" == "$(cat "$W/also-accepts")" ]] && exit 0',
     '    [[ "$pass" == "$cur" ]] && exit 0 || exit 1 ;;',
     '  *" bash")',
     '    [[ "$pass" == "$cur" ]] || { cat >/dev/null; exit 1; }',
@@ -114,13 +122,31 @@ function runDetached(args: string[], account = SHARED_ACCOUNT) {
 }
 
 /** At a terminal, with the credential file on stdin, typing `typed`. */
-function runAtTerminal(typed = 'APPLY\n', args = ['--target', 'staging']) {
+function runAtTerminal(typed = `${NEW}\nAPPLY\n`, args = ['--target', 'staging']) {
   const inner = ['bash', JSON.stringify(SCRIPT), ...args.map((a) => JSON.stringify(a)), '<', JSON.stringify(cred)].join(' ');
   const r = spawnAtTerminal(`${inner}; echo "EXIT=$?"`, { typed, env: env() });
   const out = r.stdout ?? '';
   const m = out.match(/EXIT=(\d+)/);
   return { status: m ? Number(m[1]) : -1, out };
 }
+
+const PROD_PROMPT = 'Host sudo password for footbag-production: ';
+
+/**
+ * Production at a terminal: stdin is the terminal, and the current password is
+ * typed there first, then the new one typed back, then the confirmation.
+ */
+function runProduction(typed = `${CURRENT}\n${NEW}\nAPPLY\n`) {
+  writeFileSync(file('hostenv'), 'production\n');
+  const inner = ['bash', JSON.stringify(SCRIPT), '--target', 'production'].join(' ');
+  const r = spawnAtTerminal(`${inner}; echo "EXIT=$?"`, { typed, env: env() });
+  const out = r.stdout ?? '';
+  const m = out.match(/EXIT=(\d+)/);
+  return { status: m ? Number(m[1]) : -1, out };
+}
+
+/** What the operator's credential directory holds, so a case can show production filed nothing. */
+const awsDir = () => readdirSync(join(home, 'AWS')).sort();
 
 function expectNoPasswordInArgv() {
   const log = argvLog();
@@ -158,7 +184,7 @@ describe('rotate-host-password.sh: refusals, each beside a run the guard lets th
 });
 
 describe.skipIf(!HAS_PTY_DRIVER)('rotate-host-password.sh: the rotation', () => {
-  it('changes the password, proves sudo accepts the new one, files it, and shows it on the terminal', () => {
+  it('changes the password, proves sudo accepts the new one and refuses the old, files it, and shows it on the terminal', () => {
     // Defects caught: a run reporting success on a host still taking the old
     // password; a new password the operator never receives; the credential file
     // left holding a password the host now refuses; either password on a
@@ -170,23 +196,67 @@ describe.skipIf(!HAS_PTY_DRIVER)('rotate-host-password.sh: the rotation', () => 
     expect(readFileSync(cred, 'utf-8')).toBe(`${NEW}\n`);
     expect(statSync(cred).mode & 0o777).toBe(0o600);
     expect(r.out).toContain(NEW);
-    // The identity check, the change, and the proof: the proof is a sudo -v
-    // session, and it ran after the change.
+    // The identity check, the change, and the two proofs after it: sudo -v
+    // with the new password, then with the old one.
     const s = sessions();
-    expect(s.length).toBe(3);
+    expect(s.length).toBe(4);
     expect(s[1]).toMatch(/sudo -k -S -p "" bash$/);
     expect(s[2]).toMatch(/sudo -k -S -p "" -v$/);
+    expect(s[3]).toMatch(/sudo -k -S -p "" -v$/);
+    expect(r.out).toMatch(/sudo refuses the old password/);
     expectNoPasswordInArgv();
   });
 
-  it('changes nothing without the typed APPLY', () => {
-    // Defect caught: the host's password replaced with nobody confirming.
-    const r = runAtTerminal('apply\n');
+  it('replaces the staging file by a rename at the path its link resolves to', () => {
+    // Defects caught: the file truncated and rewritten in place, so an
+    // interrupted write leaves a half-written password; the link into the
+    // private checkout replaced by a plain file; a temp copy left beside it.
+    const privateDir = join(work, 'private');
+    mkdirSync(privateDir);
+    const real = join(privateDir, 'AWS_OPERATOR.txt');
+    writeFileSync(real, `${CURRENT}\n`, { mode: 0o600 });
+    rmSync(cred);
+    symlinkSync(real, cred);
+    const inodeBefore = statSync(real).ino;
+    const r = runAtTerminal();
+    expect(r.status, r.out).toBe(0);
+    expect(lstatSync(cred).isSymbolicLink()).toBe(true);
+    expect(readFileSync(real, 'utf-8')).toBe(`${NEW}\n`);
+    expect(statSync(real).mode & 0o777).toBe(0o600);
+    expect(statSync(real).ino).not.toBe(inodeBefore);
+    expect(readdirSync(privateDir)).toEqual(['AWS_OPERATOR.txt']);
+  });
+
+  it('changes nothing when the value typed back from the vault does not match', () => {
+    // Defect caught: the host taking a new password the vault does not hold,
+    // because the operator's copy into the vault went wrong and nothing checked.
+    const r = runAtTerminal('not-what-was-shown\nAPPLY\n');
     expect(r.status).toBe(1);
     expect(hostPassword()).toBe(CURRENT);
     expect(readFileSync(cred, 'utf-8')).toBe(`${CURRENT}\n`);
     expect(sessions().length).toBe(1);
-    expect(r.out).not.toContain(NEW);
+    expect(r.out).toMatch(/does not match the new password, so nothing was changed/);
+  });
+
+  it('changes nothing without the typed APPLY', () => {
+    // Defect caught: the host's password replaced with nobody confirming.
+    const r = runAtTerminal(`${NEW}\napply\n`);
+    expect(r.status).toBe(1);
+    expect(hostPassword()).toBe(CURRENT);
+    expect(readFileSync(cred, 'utf-8')).toBe(`${CURRENT}\n`);
+    expect(sessions().length).toBe(1);
+    expect(r.out).toMatch(/restore the old one, dated in the vault notes/);
+  });
+
+  it('fails when the host still accepts the old password beside the new one', () => {
+    // Defect caught: a rotation reported done while the old password, which
+    // every former holder and old snapshot carries, still opens sudo.
+    writeFileSync(file('also-accepts'), `${CURRENT}\n`);
+    const r = runAtTerminal();
+    expect(r.status).toBe(1);
+    expect(hostPassword()).toBe(NEW);
+    expect(r.out).toMatch(/still accepts the old password as well as the new one/);
+    expect(r.out).not.toMatch(/password is replaced and proved/);
   });
 
   it('refuses a current password the host does not accept, before changing anything', () => {
@@ -207,18 +277,33 @@ describe.skipIf(!HAS_PTY_DRIVER)('rotate-host-password.sh: the rotation', () => 
     expect(r.status).toBe(1);
     expect(hostPassword()).toBe(CURRENT);
     expect(readFileSync(cred, 'utf-8')).toBe(`${CURRENT}\n`);
-    expect(r.out).toMatch(/still accepts the current password and refuses the new one/);
+    expect(r.out).toMatch(/still accepts the old password and refuses the new one/);
+    // The vault was given the new password before the change, so it now holds
+    // one the host refuses, and the run says how to put that right.
+    expect(r.out).toMatch(/The vault now holds a password the host does not accept: restore the old one/);
     expectNoPasswordInArgv();
   });
 
-  it('shows the new password when it cannot prove which one the host takes, and files neither', () => {
-    // Defect caught: a change that may have landed, with its password dropped
-    // because the proof could not reach the host, leaving nobody holding it.
+  it('says neither password is accepted, and names the break-glass recovery, when the host refuses both', () => {
+    // Defect caught: a host that takes neither password after a half-applied
+    // change reported as "could not prove which", so the operator retries the
+    // old password or waits on a network fault instead of starting recovery.
+    writeFileSync(file('refuses-all'), '');
+    const r = runAtTerminal();
+    expect(r.status).toBe(1);
+    expect(r.out).toMatch(/accepts neither the new password nor the old one/);
+    expect(r.out).toMatch(/bash scripts\/host-break-glass\.sh --target staging --reason "<why>"/);
+    expect(r.out).not.toMatch(/could not prove which password/);
+    expect(readFileSync(cred, 'utf-8')).toBe(`${CURRENT}\n`);
+  });
+
+  it('files neither password when it cannot prove which one the host takes', () => {
+    // Defect caught: the credential file overwritten with a password the host
+    // may not accept, because the proof could not reach the host.
     writeFileSync(file('unreachable'), '');
     const r = runAtTerminal();
     expect(r.status).toBe(1);
     expect(hostPassword()).toBe(NEW);
-    expect(r.out).toContain(NEW);
     expect(r.out).toMatch(/could not prove which password footbag-staging accepts now/);
     expect(readFileSync(cred, 'utf-8')).toBe(`${CURRENT}\n`);
   });
@@ -226,17 +311,68 @@ describe.skipIf(!HAS_PTY_DRIVER)('rotate-host-password.sh: the rotation', () => 
   it('writes the new password to the terminal device only', () => {
     // Defect caught: the password printed on stdout, which a wrapper, a CI job
     // or an agent session may be capturing. Every line naming it is a value
-    // assignment, the wire, the file write, the proof, or the terminal display.
+    // assignment, the wire, the file write, the proofs, the type-back
+    // comparison, or the terminal display, and the display sits inside a block
+    // sent to the terminal device.
     const source = readFileSync(SCRIPT, 'utf-8');
-    const body = source.slice(source.indexOf('show_new_password() {'));
-    const fn = body.slice(0, body.indexOf('\n}\n'));
-    expect(fn).toMatch(/printf '    %s\\n' "\$NEW_PASS"/);
-    expect(fn).toMatch(/\n {2}\} > \/dev\/tty$/);
-    const uses = source.split('\n').filter((l) => l.includes('"$NEW_PASS"') && !/^\s*#/.test(l));
+    const lines = source.split('\n');
+    const display = lines.findIndex((l) => /^\s*printf '    %s\\n' "\$NEW_PASS"$/.test(l));
+    expect(display).toBeGreaterThan(0);
+    const close = lines.findIndex((l, i) => i > display && /^\}/.test(l));
+    expect(lines[close]).toBe('} > /dev/tty');
+    const uses = lines.filter((l) => l.includes('"$NEW_PASS"') && !/^\s*#/.test(l));
     expect(uses.length).toBeGreaterThan(0);
     for (const l of uses) {
-      expect(l, l).toMatch(/printf '    %s\\n'|RHP_NEW=%q|> "\$OPERATOR_CREDENTIAL_FILE"|sudo_answers "\$NEW_PASS"|\[\[ .*"\$NEW_PASS" == /);
+      expect(l, l).toMatch(/printf '    %s\\n'|RHP_NEW=%q|printf '%s\\n' "\$NEW_PASS" > "\$tmp"|sudo_answers "\$NEW_PASS"|\[\[ .*"\$NEW_PASS" == /);
     }
+  });
+});
+
+describe.skipIf(!HAS_PTY_DRIVER)('rotate-host-password.sh: production, whose password is typed and never filed', () => {
+  it('asks for the current password once, changes it, proves new accepted and old refused, and files nothing', () => {
+    // Defects caught: production's rotation writing the new password into a
+    // production credential file; asking for the current password
+    // more than once; a host still accepting the old password reported done.
+    const before = awsDir();
+    const r = runProduction();
+    expect(r.status, r.out).toBe(0);
+    expect(hostPassword()).toBe(NEW);
+    expect(r.out.split(PROD_PROMPT).length - 1).toBe(1);
+    expect(sessions().length).toBe(4);
+    expect(r.out).toMatch(/sudo refuses the old password/);
+    expect(awsDir()).toEqual(before);
+    expect(readFileSync(cred, 'utf-8')).toBe(`${CURRENT}\n`);
+    expectNoPasswordInArgv();
+  });
+
+  it('changes nothing when the value typed back does not match', () => {
+    // Defect caught: production's only copy of the new password, the vault,
+    // missing or mistyped while the host already takes it.
+    const r = runProduction(`${CURRENT}\nsomething-else\nAPPLY\n`);
+    expect(r.status).toBe(1);
+    expect(hostPassword()).toBe(CURRENT);
+    expect(sessions().length).toBe(1);
+    expect(r.out).toMatch(/does not match the new password, so nothing was changed/);
+  });
+
+  it('fails when the host still accepts the old password beside the new one', () => {
+    // Defect caught: the old production password, which the staging host
+    // shared, left able to open sudo after a rotation reported done.
+    writeFileSync(file('also-accepts'), `${CURRENT}\n`);
+    const r = runProduction();
+    expect(r.status).toBe(1);
+    expect(r.out).toMatch(/still accepts the old password as well as the new one/);
+  });
+
+  it('refuses with no terminal, before any session or any password is minted', () => {
+    // Defect caught: a production rotation reading its password from a
+    // redirected stdin, the retired file's shape, when nobody is at the keyboard.
+    writeFileSync(file('hostenv'), 'production\n');
+    const r = runDetached(['--target', 'production']);
+    expect(r.status).toBe(1);
+    expect(sessions()).toEqual([]);
+    expect(argvLog()).not.toMatch(/^openssl /m);
+    expect(hostPassword()).toBe(CURRENT);
   });
 });
 

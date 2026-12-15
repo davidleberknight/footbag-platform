@@ -625,16 +625,26 @@ printf '\nSigning secret. It goes straight into the activation prompt; it stays 
 jq -r '"  " + .secret' "$WORK/created.json" > /dev/tty
 printf '\n' > /dev/tty
 
-# The activation script takes the host sudo password on stdin, so the next
-# command carries the credential redirect, naming the file the shared rule picks.
-if operator_credential_select "footbag-${TARGET}" "$TARGET" 2>/dev/null; then
-  NEXT_CRED="$OPERATOR_CREDENTIAL_DISPLAY"
-else
-  NEXT_CRED="~/AWS/<your credential file>"
+# The activation script takes staging's host sudo password on stdin, so a
+# staging next command carries the credential redirect, naming the file the
+# shared rule picks. Production's password is asked for at the terminal, so its
+# command carries no redirect at all.
+NEXT_REDIRECT=""
+if [[ "$TARGET" != production ]]; then
+  if operator_credential_select "footbag-${TARGET}" "$TARGET" 2>/dev/null; then
+    NEXT_REDIRECT="< ${OPERATOR_CREDENTIAL_DISPLAY} "
+  else
+    NEXT_REDIRECT="< ~/AWS/<your credential file> "
+  fi
 fi
 echo ""
-echo "Next: < ${NEXT_CRED} bash scripts/activate-payments.sh --target $TARGET --profile <profile>"
-echo "      It prompts for the key and this signing secret, and installs both together."
+echo "Next: ${NEXT_REDIRECT}bash scripts/activate-payments.sh --target $TARGET --profile <profile>"
+if [[ "$TARGET" == production ]]; then
+  echo "      It asks for the host sudo password once, then prompts for the key and"
+  echo "      this signing secret, and installs both together."
+else
+  echo "      It prompts for the key and this signing secret, and installs both together."
+fi
 cr_proved "endpoint $CREATED_ID created at $URL on api_version $API_VERSION, carrying exactly the dispatcher's $EVENT_COUNT events as Stripe returned them"
 cr_unproved "that the signing secret reached the activation script: it was shown on the terminal only"
 cr_finish

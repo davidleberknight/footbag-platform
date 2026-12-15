@@ -47,8 +47,9 @@ beforeAll(() => {
   dir = createScratchDir('link-stripe-test-clock');
   const bin = join(dir, 'bin');
   mkdirSync(bin);
+  // No production credential file: production's password is typed or handed
+  // on, never filed.
   mkdirSync(join(dir, 'home', 'AWS'), { recursive: true });
-  writeFileSync(join(dir, 'home', 'AWS', 'AWS_OPERATOR_PRODUCTION.txt'), `${PASSWORD}\n`, { mode: 0o600 });
   writeFileSync(join(dir, 'known_hosts'), '[203.0.113.10]:22 ssh-ed25519 AAAA\n', { mode: 0o644 });
   writeFileSync(join(dir, 'host.env'), 'FOOTBAG_ENV=production\n');
 
@@ -146,18 +147,21 @@ function runScript(args: string[], opts: RunOptions = {}): RunResult {
   };
   if (opts.key !== null) env.FOOTBAG_STRIPE_TESTCLOCK_KEY_VALUE = opts.key ?? TEST_KEY;
 
-  const pass = join(dir, 'pass.txt');
-  writeFileSync(pass, `${PASSWORD}\n`, { mode: 0o600 });
   let result;
   if (opts.typed !== undefined) {
-    const inner = `${['bash', SCRIPT, ...args].map((a) => `'${a}'`).join(' ')} < '${pass}'`;
-    result = spawnAtTerminal(inner, { cwd: process.cwd(), env, typed: `${opts.typed}\n` });
+    // At a terminal, as an operator runs it: the production password is typed
+    // when asked, after the member when that is asked for at the terminal too.
+    const inner = ['bash', SCRIPT, ...args].map((a) => `'${a}'`).join(' ');
+    const answers = args.includes('--member-from-tty') ? [opts.typed, PASSWORD] : [PASSWORD, opts.typed];
+    result = spawnAtTerminal(inner, { cwd: process.cwd(), env, typed: answers.map((a) => `${a}\n`).join('') });
   } else {
-    const [command, argv] = opts.noTerminal
-      ? ['setsid', ['--wait', 'bash', SCRIPT, ...args]]
-      : ['bash', [SCRIPT, ...args]];
+    // With no terminal to type at, the password is handed on by a calling run,
+    // piped with the marker on the one call. Node's own stdin for a child is a
+    // socket, so bash makes the pipe.
+    const handOn = ['bash', '-c', 'printf "%s\\n" "$HANDOFF_PW" | FOOTBAG_HOST_PASSWORD_HANDOFF=1 bash "$@"', '_', SCRIPT, ...args];
+    const [command, argv] = opts.noTerminal ? ['setsid', ['--wait', ...handOn]] : [handOn[0], handOn.slice(1)];
     result = spawnSync(command as string, argv as string[], {
-      cwd: process.cwd(), env, input: `${PASSWORD}\n`, encoding: 'utf-8', ...SPAWN_GUARD,
+      cwd: process.cwd(), env: { ...env, HANDOFF_PW: PASSWORD }, encoding: 'utf-8', ...SPAWN_GUARD,
     });
   }
   const lines = (p: string) => readFileSync(p, 'utf-8').split('\n').filter((l) => l.trim() !== '');
@@ -300,6 +304,9 @@ describe('link-stripe-test-clock.sh: --apply', () => {
     const records = recordDir();
     const r = runScript([...DRY, '--apply', '--record-dir', records], { typed: 'APPLY' });
     expect(r.exitCode, r.output).toBe(0);
+    // Defect caught: production's password read off stdin, which no longer
+    // carries it, or asked for more than once in the run.
+    expect(r.output.split('Host sudo password for footbag-production: ').length - 1, r.output).toBe(1);
     expect(r.curl.map((c) => c.match(/https:\/\/api\.stripe\.com\/\S+/)?.[0])).toEqual([
       'https://api.stripe.com/v1/test_helpers/test_clocks',
       'https://api.stripe.com/v1/customers',

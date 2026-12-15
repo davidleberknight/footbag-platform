@@ -265,12 +265,19 @@ fi
 # would have caught, because SUDO_PASS is the variable the secret-transport rule's
 # own required wire pattern uses, so the one name every privileged remote step in
 # this tree carries was the one name these two checks could not see.
-SECRET_NAME_RE='([A-Z_]*(SECRET|TOKEN|PASSWORD|PASSWD|CREDENTIAL)[A-Z_]*|[A-Z]+_PASS[A-Z_]*|[A-Z_]+_KEY[A-Z_]*)'
+#
+# Either case. Shell locals are written in lower case as often as not, so an
+# upper-case-only pattern was blind to `$pass` and `$_deploy_sudo_pass`, which
+# carry the host sudo password exactly as SUDO_PASS does. A bare `pass` is a
+# name of its own, matched only as a whole word where it is used below, so
+# `passthrough` and `bypass` stay out for the reason the underscore rule gives.
+SECRET_NAME_RE='([A-Za-z_]*([Ss][Ee][Cc][Rr][Ee][Tt]|[Tt][Oo][Kk][Ee][Nn]|[Pp][Aa][Ss][Ss][Ww][Oo][Rr][Dd]|[Pp][Aa][Ss][Ss][Ww][Dd]|[Cc][Rr][Ee][Dd][Ee][Nn][Tt][Ii][Aa][Ll])[A-Za-z_]*|[A-Za-z_]+_[Pp][Aa][Ss][Ss][A-Za-z_]*|[A-Za-z_]+_[Kk][Ee][Yy][A-Za-z_]*)'
+BARE_PASS_RE='[Pp][Aa][Ss][Ss]'
 
 # Both spellings of the flag, and an optional opening quote before the name:
 # `-e "SECRET=$s"` and `--env SECRET="$s"` put the value in argv exactly as the
 # bare form does, and quoting it changes nothing about who can read it.
-hits=$(scan "(^|[[:space:]])(-e|--env)[[:space:]]+[\"']?${SECRET_NAME_RE}=." | strip_comments)
+hits=$(scan "(^|[[:space:]])(-e|--env)[[:space:]]+[\"']?(${SECRET_NAME_RE}|${BARE_PASS_RE})=." | strip_comments)
 if [ -n "$hits" ]; then
   report "$hits" \
     "FAIL: a secret must not be inlined into a container's environment; it lands in argv" \
@@ -284,12 +291,26 @@ fi
 # the value is in the remote sshd's argv and in the local process list alike.
 # As in the terminal check below, the ssh word must not run on into a hyphen:
 # ssh-keygen and ssh-add are local tools with no remote command string.
-hits=$(scan "\\bssh([^-[:alnum:]_][^|;&]*)?[\"'][^\"']*\\\$\\{?${SECRET_NAME_RE}" | strip_comments)
+hits=$(scan "\\bssh([^-[:alnum:]_][^|;&]*)?[\"'][^\"']*\\\$\\{?(${SECRET_NAME_RE}|${BARE_PASS_RE}\\b)" | strip_comments)
 if [ -n "$hits" ]; then
   report "$hits" \
     "FAIL: a secret must not be interpolated into a remote command string; it reaches" \
     "      argv on both hosts. Append it to the ssh stdin stream instead, as a" \
     "      printf '%q' assignment ahead of the cat-piped body."
+fi
+
+# ── 1d. A password handed to a command as a prefix assignment ───────────────
+# `SUDO_PASS="$pass" some_function` exports the value into the environment of
+# every process that command or function starts (ssh, grep, base64 included),
+# where /proc/<pid>/environ shows it. Assign it plainly, unexported, before the
+# call. Matched on the password names only (a name ending in _PASS, or a bare
+# pass), carrying a plain variable, followed by a command word.
+hits=$(scan "(^|[;&|({!]|(^|[[:space:]])(then|do|if|while|until))[[:space:]]*([A-Za-z_]*_[Pp][Aa][Ss][Ss]|${BARE_PASS_RE})=\"?\\\$\\{?[A-Za-z_]+\\}?\"?[[:space:]]+[a-z_][A-Za-z0-9_./-]*([[:space:]]|\$)" | strip_comments)
+if [ -n "$hits" ]; then
+  report "$hits" \
+    "FAIL: a password must not be handed to a command as a prefix assignment; that" \
+    "      exports it to every process the command starts. Assign it on its own" \
+    "      line, unexported, before the call."
 fi
 
 # ── 2. Credentials in URLs ───────────────────────────────────────────────────
@@ -378,10 +399,19 @@ fi
 # source, which blanks the inside of quoted strings -- and the sudo invocation
 # in this pattern lives inside the quoted ssh argument, so a fresh search finds
 # nothing in exactly the files that matter.
+#
+# "Bare" means a `cat` that reads this script's stdin, whatever else it is
+# given: no file operand at all, flags only, or a stdin operand (`-`,
+# /dev/stdin, /dev/fd/0) beside the files it sends. A line-anchored match on
+# the word alone let `cat - body.sh`, `cat /dev/stdin` and a one-line
+# `{ printf ...; cat; } | ssh` through. A `cat` after a pipe reads the pipe,
+# and `$(cat)` is the container reassignment above, so neither is matched;
+# `cat body.sh` names its only source and is the wire pattern's own form.
+CAT_STDIN_RE='(^[[:space:]]*|[;&{][[:space:]]*|[^$]\([[:space:]]*)cat(([[:space:]]+-[a-zA-Z]*)*[[:space:]]*($|[;&)}])|[[:space:]]([^;&|)}]*[[:space:]])?(-|/dev/stdin|/dev/fd/0|/proc/self/fd/0)([[:space:]]|$|[;&)}]))'
 cat_forwarders=""
 while IFS= read -r f; do
   [ -n "$f" ] || continue
-  hit=$(grep -nHE '^[[:space:]]*cat[[:space:]]*$' "$f" || true)
+  hit=$(grep -nHE -e "$CAT_STDIN_RE" "$f" | strip_comments || true)
   [ -n "$hit" ] || continue
   cat_forwarders="${cat_forwarders}${hit}
 "
@@ -501,7 +531,90 @@ PROMPT_RE='^[[:space:]]*(IFS=[^[:space:]]*[[:space:]]+)?\\?read([[:space:]]+-[a-
 # because they happened to carry a `-t 0` test or a /dev/tty reference as well,
 # which is a pass for the wrong reason: the next script written this way would
 # trip the gate legitimately, and the quick fix under deadline is to weaken it.
-GUARD_RE='\[\[?[^]]*-t[[:space:]]+0|/dev/tty|(confirm_from_tty|require_operator_stdin|require_operator_credential|operator_credential_select)[^(]'
+#
+# A `-t 0` test is a guard only where it refuses. It used to count wherever it
+# appeared, so `if [[ -t 0 ]]; then echo hint; fi`, which refuses nothing,
+# exempted every prompt in its file, and so did `if [[ -t 0 ]]; then die; fi`,
+# which refuses the terminal and so guarantees stdin is whatever the caller
+# redirected in. It counts when a run without a terminal on stdin is the one
+# that exits: a negated test whose then-branch or `&&` exits, or a positive one
+# whose else-branch or `||` exits. The negation has to be on the test itself;
+# `if ! cmd && [[ -t 0 ]]` negates cmd, not the test. tty_guard_refuses judges that on the code.
+GUARD_RE='/dev/tty|(confirm_from_tty|require_operator_stdin|require_operator_credential|operator_credential_select|operator_password_acquire)[^(]'
+
+# tty_guard_refuses: reads normalized shell code on stdin and succeeds when it
+# holds a `-t 0` test that refuses a run whose stdin is not a terminal. An
+# `if` spread over several lines is judged as one block up to its `fi`. Given
+# the argument `terminal` it judges the opposite sense: a test that refuses a
+# run whose stdin IS a terminal, the guard a leaf uses to insist that its
+# credential arrives on a redirect or a pipe.
+tty_guard_refuses() {
+  local flip=0
+  [[ "${1:-}" == terminal ]] && flip=1
+  awk -v flip="$flip" '
+    function isneg(c) { return flip ? !negated(c) : negated(c) }
+    function refuses(s) { return s ~ /(^|[^[:alnum:]_])(exit|return|[[:alnum:]_]*die|usage)([^[:alnum:]_]|$)/ }
+    # Negated only where the negation applies to the -t 0 test itself: inside
+    # its brackets, on the bracket or test command, or on a group the test
+    # opens. A `!` on another command in the same condition negates that one.
+    function negated(c) {
+      return c ~ /![[:space:]]+-t[[:space:]]+0/ \
+        || c ~ /![[:space:]]+([[][[]?|test)[[:space:]]+-t[[:space:]]+0/ \
+        || c ~ /![[:space:]]+[{][[:space:]]*([[][[]?|test)[[:space:]]+-t[[:space:]]+0/
+    }
+    function judge(s,   cond, rest, thenpart, elsepart, at, tail, op) {
+      if (s ~ /(^|[;&|[:space:]])(if|elif)[[:space:]]/ && match(s, /(^|[;[:space:]])then([;[:space:]]|$)/)) {
+        cond = substr(s, 1, RSTART)
+        rest = substr(s, RSTART + RLENGTH)
+        thenpart = rest; elsepart = ""
+        if (match(rest, /(^|[;[:space:]])(else|elif)([;[:space:]]|$)/)) {
+          thenpart = substr(rest, 1, RSTART)
+          elsepart = substr(rest, RSTART)
+        }
+        return isneg(cond) ? refuses(thenpart) : refuses(elsepart)
+      }
+      # Outside an if: the operator after the bracket that holds the test.
+      if (!match(s, /-t[[:space:]]+0/)) return 0
+      at = RSTART
+      tail = substr(s, at)
+      if (!match(tail, /\]/)) return 0
+      cond = substr(s, 1, at + RSTART)
+      tail = substr(tail, RSTART + 1)
+      sub(/^\]?[[:space:]]*/, "", tail)
+      op = substr(tail, 1, 2)
+      if (op == "&&") return isneg(cond) && refuses(substr(tail, 3))
+      if (op == "||") return !isneg(cond) && refuses(substr(tail, 3))
+      return 0
+    }
+    collecting {
+      block = block " ; " $0
+      if ($0 ~ /(^|[;[:space:]])fi([;[:space:]]|$)/) { collecting = 0; if (judge(block)) found = 1 }
+      next
+    }
+    /\[\[?[^]]*-t[[:space:]]+0/ {
+      if ($0 ~ /(^|[;&|[:space:]])(if|elif)[[:space:]]/ && $0 !~ /(^|[;[:space:]])fi([;[:space:]]|$)/) {
+        collecting = 1; block = $0; next
+      }
+      if (judge($0)) found = 1
+    }
+    END { exit found ? 0 : 1 }
+  '
+}
+
+# mapfile and readarray in command position, the same anchors PROMPT_RE uses.
+MAPFILE_RE='(^[[:space:]]*|[;&|(){}][[:space:]]*|(^|[[:space:]])(if|then|else|elif|do|!|command|builtin)[[:space:]]+)\\?(mapfile|readarray)([[:space:]]|$)'
+# The same word in a `path:lineno:` line of grep output, where the line-start
+# anchor above no longer applies.
+MAPFILE_WORD_RE='(^|[^[:alnum:]_-])\\?(mapfile|readarray)([[:space:]]|$)'
+# A read whose redirect names where it reads from.
+NAMED_SOURCE_RE='(read|mapfile|readarray)[^|;&]*<[[:space:]]'
+# ...where what it names is this script's own stdin.
+STDIN_SOURCE_RE='<[[:space:]]*(&[[:space:]]*0|/dev/stdin|/dev/fd/0|/proc/self/fd/0)([^[:alnum:]_/]|$)|[[:space:]]-u[[:space:]]*0([^[:alnum:]_.]|$)'
+
+# The one credential read a terminal-refusing leaf may make: the whole line,
+# nothing after the variable, so `|| true` or a second variable is not let
+# through.
+CRED_INTAKE_RE='^[^:]*:[0-9]+:[[:space:]]*(IFS=[[:space:]]+)?read[[:space:]]+-r[[:space:]]+SUDO_PASS[[:space:]]*$'
 
 prompt_offenders=""
 while IFS= read -r f; do
@@ -516,12 +629,34 @@ while IFS= read -r f; do
   # `path:lineno:content` string and any occurrence of an exemption word in it.
   # Cutting at the first `#` can shorten a prompt string that contains one, which
   # can only lose an exclusion and never add one, so it errs toward refusing.
-  hits_in_file=$(grep -nHE "$PROMPT_RE" "$f" 2>/dev/null \
+  #
+  # A redirect names the read's source, which makes it plumbing, unless the
+  # source it names is stdin itself: `read -r x < /dev/stdin` consumes whatever
+  # the caller attached exactly as a bare read does. mapfile and readarray
+  # stay plumbing, as the array form of a while-read loop, but were excused by
+  # name whatever they read, so one pointed at stdin explicitly (a redirect
+  # from it, or `-u 0`) passed; that form is now judged like any other read.
+  candidates=$(grep -nHE "$PROMPT_RE|$MAPFILE_RE" "$f" 2>/dev/null \
     | strip_comments \
     | sed -E 's/#.*$//' \
-    | grep -vE '<<<|<<|(^|[;&|(){}[:space:]])(while|until)[[:space:]]|done[[:space:]]*<|<[[:space:]]*/dev/tty|read[^|;&]*<[[:space:]]|(^|[;&|(){}[:space:]])(mapfile|readarray)[[:space:]]' \
+    | grep -vE '<<<|<<|(^|[;&|(){}[:space:]])(while|until)[[:space:]]|done[[:space:]]*<|<[[:space:]]*/dev/tty' \
     || true)
-  [ -n "$hits_in_file" ] || continue
+  hits_in_file=$(
+    {
+      printf '%s\n' "$candidates" | grep -vE "$NAMED_SOURCE_RE" | grep -vE "$MAPFILE_WORD_RE" || true
+      printf '%s\n' "$candidates" | grep -E "$STDIN_SOURCE_RE" || true
+    } | sort -u
+  )
+  code=$(normalize_shell_source "$f")
+  # A leaf that refuses a terminal on stdin, so its caller must pipe or redirect
+  # the host sudo password in, reads that line as the credential it is: no
+  # confirmation can consume it, because the read is the credential intake. Only
+  # that one exact read is let through, and only in a file whose guard refuses
+  # the terminal; every other read in the same file is still judged below.
+  if [ -n "$hits_in_file" ] && tty_guard_refuses terminal <<< "$code"; then
+    hits_in_file=$(printf '%s\n' "$hits_in_file" | grep -vE "$CRED_INTAKE_RE" || true)
+  fi
+  [ -n "$(printf '%s' "$hits_in_file" | tr -d '[:space:]')" ] || continue
   # The guard must be present as code, so the whole of every comment is cut
   # before it is looked for, not just the lines that are comments end to end.
   # Dropping only whole-comment lines left the other half of the same hole: the
@@ -533,7 +668,10 @@ while IFS= read -r f; do
   # no guard at all. A failed substitution yields no guard and therefore a
   # refusal, which is the safe direction.
   # -e, because the pattern begins with a dash and grep would read it as a flag.
-  if grep -qE -e "$GUARD_RE" <<< "$(normalize_shell_source "$f")"; then
+  if grep -qE -e "$GUARD_RE" <<< "$code"; then
+    continue
+  fi
+  if tty_guard_refuses <<< "$code"; then
     continue
   fi
   prompt_offenders="${prompt_offenders}${hits_in_file}

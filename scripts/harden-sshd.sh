@@ -54,17 +54,19 @@
 # hardened drop-in persists, so a reboot inside those five minutes keeps the
 # change with nothing left to undo it.
 #
-# Usage. The host sudo password is read from stdin, line 1. Which file holds it
-# follows the account the alias connects as:
+# Usage. On staging the host sudo password is read from stdin, line 1, from the
+# file that follows the account the alias connects as:
 #
-#   shared footbag account:  ~/AWS/AWS_OPERATOR.txt   ~/AWS/AWS_OPERATOR_PRODUCTION.txt
+#   shared footbag account:  ~/AWS/AWS_OPERATOR.txt
 #   your own named account:  ~/AWS/DEV_TESTER_HOST.txt  (staging only; none on production)
+#
+# Production's is never filed: the run asks for it once at the terminal.
 #
 #   < ~/AWS/AWS_OPERATOR.txt bash scripts/harden-sshd.sh --target staging
 #   < ~/AWS/AWS_OPERATOR.txt bash scripts/harden-sshd.sh --target staging --expect-hardened
 #   < ~/AWS/AWS_OPERATOR.txt bash scripts/harden-sshd.sh --target staging --apply
 #   < ~/AWS/AWS_OPERATOR.txt bash scripts/harden-sshd.sh --target staging --confirm   # finish an unconfirmed change
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/harden-sshd.sh --target production --apply
+#   bash scripts/harden-sshd.sh --target production --apply
 #
 # Exit: 0 done; 1 failed, not confirmed, refused after looking at the
 # environment, or the host not hardened under --expect-hardened; 2 usage

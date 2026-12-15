@@ -33,6 +33,7 @@ import {
   statSync,
   readdirSync,
   symlinkSync,
+  lstatSync,
   rmSync,
 } from 'node:fs';
 import { join } from 'node:path';
@@ -807,6 +808,27 @@ describe('accept-dev-tester-onboarding.sh — a whole acceptance', () => {
     expect(read('AWS', 'DEV_TESTER_HOST.txt')).toBe(`${SHORT}\n`);
   });
 
+  it('replaces a password file kept behind a link by a rename at the path it resolves to', () => {
+    // Defects caught: the file truncated and rewritten in place, so an
+    // interrupted write leaves it half-written; a link into another checkout
+    // replaced by a plain file; a temp copy left beside the real file.
+    devMachine();
+    const elsewhere = join(home, 'kept-elsewhere');
+    mkdirSync(elsewhere, { recursive: true, mode: 0o700 });
+    mkdirSync(join(home, 'AWS'), { recursive: true, mode: 0o700 });
+    const real = join(elsewhere, 'DEV_TESTER_HOST.txt');
+    writeFileSync(real, 'an-older-password\n', { mode: 0o600 });
+    symlinkSync(real, join(home, 'AWS', 'DEV_TESTER_HOST.txt'));
+    const inodeBefore = statSync(real).ino;
+    const r = runInTerminal(FIRST_RUN);
+    expect(r.status, r.out).toBe(0);
+    expect(lstatSync(join(home, 'AWS', 'DEV_TESTER_HOST.txt')).isSymbolicLink()).toBe(true);
+    expect(readFileSync(real, 'utf-8')).toBe(`${NEW_PASSWORD}\n`);
+    expect(statSync(real).mode & 0o777).toBe(0o600);
+    expect(statSync(real).ino).not.toBe(inodeBefore);
+    expect(readdirSync(elsewhere)).toEqual(['DEV_TESTER_HOST.txt']);
+  });
+
   it('shows no secret on the terminal and leaves no cleartext in temp', () => {
     const r = runInTerminal(FIRST_RUN);
     expect(r.status, r.out).toBe(0);
@@ -970,13 +992,17 @@ describe('accept-dev-tester-onboarding.sh on a maintainer\'s own machine', () =>
       `[${ADDRESS}]:2222 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFixtureHost`,
     ]);
     const before = snapshotAdminFiles(home);
+    const namesBefore = readdirSync(join(home, 'AWS'));
     // copy the pair, write the profiles, the match block, choose the password
     // (typed twice), run the setup: no pin, no stanza.
     const r = runInTerminal(['APPLY', 'APPLY', 'APPLY', 'APPLY', NEW_PASSWORD, NEW_PASSWORD, 'APPLY']);
     expect(r.status, r.out).toBe(0);
     const after = snapshotAdminFiles(home);
     expect(after['AWS/AWS_OPERATOR.txt']).toBe(before['AWS/AWS_OPERATOR.txt']);
-    expect(after['AWS/AWS_OPERATOR_PRODUCTION.txt']).toBe(before['AWS/AWS_OPERATOR_PRODUCTION.txt']);
+    // Defect caught: an acceptance filing any credential beside the person's own
+    // staging password, such as a production password, which is typed at the
+    // terminal and never filed.
+    expect(readdirSync(join(home, 'AWS')).filter((n) => !namesBefore.includes(n))).toEqual(['DEV_TESTER_HOST.txt']);
     expect(after['AWS/footbag_known_hosts']).toBe(before['AWS/footbag_known_hosts']);
     // The administrators' instance record is theirs too: left absent, and the
     // run says how they settle it. Defect caught: an acceptance rewriting what

@@ -14,6 +14,8 @@ import { SPAWN_GUARD } from '../fixtures/spawnGuard';
 import { awsIdentityStubEnv } from '../fixtures/awsIdentityStub';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { hostIdentityAnswer } from '../fixtures/hostIdentityStub';
+// skip-fails-in-ci: HAS_SETSID is requireToolInCI('setsid'), which throws on the runner when setsid is missing.
+import { HAS_SETSID, HANDED_ON_NOTE, PRODUCTION_PROMPT, handedOnRun } from '../fixtures/productionPasswordHandoff';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -131,9 +133,11 @@ describe('bringup-status.sh — fully provisioned production', () => {
     const result = runScript(['--target', 'production', '--probe-file', writeProbeFile(unread)]);
     expect(result.stdout).toMatch(/8\. Deployed runtime\s+UNKNOWN\s+containers healthy, but container_monitor_heartbeat was not read/);
     expect(result.stdout).not.toMatch(/8\. Deployed runtime\s+DONE/);
-    // The re-run it names carries the credential redirect: without it the
-    // remote probe is skipped and the row reads unknown again.
-    expect(result.stdout).toMatch(/next: < [^\n]+ bash scripts\/bringup-status\.sh --target production --profile <profile> +\(reads the heartbeat\)/);
+    // The re-run it names is the bare command: production's password is asked
+    // for at the terminal, so a redirect would name a file that must not exist,
+    // and a bare `< ` with no file would not run at all.
+    expect(result.stdout).toMatch(/next: bash scripts\/bringup-status\.sh --target production --profile <profile> +\(reads the heartbeat\)/);
+    expect(result.stdout).not.toMatch(/< *bash /);
   });
 
   it('an absent token with the administrators uncounted reads unknown, never DONE, and names no raw parameter write', () => {
@@ -203,7 +207,7 @@ describe('bringup-status.sh — the origin certificate', () => {
     // a read that cannot change it.
     const out = rowsFor('production', [...holding, 'ORIGIN_COPY=FFFF']);
     expect(out).toMatch(/15\. Origin certificate\s+PENDING\s+the Parameter Store copy differs from the certificate on this host/);
-    expect(out).toMatch(/next: < .* bash scripts\/bootstrap-host\.sh --target production/);
+    expect(out).toMatch(/next: bash scripts\/bootstrap-host\.sh --target production/);
   });
 
   it.each([
@@ -1101,12 +1105,14 @@ describe('bringup-status.sh — a host probe that does not finish', () => {
     // The alias names the account the password is for; nothing connects.
     writeFileSync(join(binDir, 'ssh'), '#!/usr/bin/env bash\nprintf "hostname 192.0.2.10\\nuser footbag\\n"\n');
     chmodSync(join(binDir, 'ssh'), 0o755);
-    const run = (args: string[]) => spawnSync('bash', [SCRIPT, '--target', 'production', '--skip-terraform', '--skip-aws', ...args], {
+    // Detached from any terminal, so production's password can be neither
+    // typed nor handed on.
+    const run = (args: string[]) => spawnSync('setsid', ['--wait', 'bash', SCRIPT, '--target', 'production', '--skip-terraform', '--skip-aws', ...args], {
       env: { ...process.env, ...awsIdentityStubEnv(tmpDir), PATH: `${binDir}:${process.env.PATH ?? ''}`, HOME: tmpDir },
       encoding: 'utf-8', input: '', ...SPAWN_GUARD,
     });
 
-    // An empty first line on stdin: the probe refuses, and the report says so.
+    // No password typed or handed on: the probe refuses, and the report says so.
     const failed = run([]);
     expect(failed.stderr).toMatch(/Warnings \(1\):\n {2}- the remote probe of footbag-production did not finish/);
     expect(failed.stderr).toMatch(/VERDICT: DONE WITH WARNINGS/);
@@ -1114,6 +1120,22 @@ describe('bringup-status.sh — a host probe that does not finish', () => {
     // Beside it, the same run told to skip the probe closes clean.
     const skipped = run(['--skip-remote']);
     expect(skipped.stderr).not.toMatch(/the remote probe of footbag-production did not finish/);
+  });
+
+  // Defect caught: the status view run by another production script (arming,
+  // the readiness sitting) skipping the host rows because its stdin is not the
+  // terminal, or asking the operator again for the password it was handed.
+  it.skipIf(!HAS_SETSID)('takes production\'s password from a calling run that hands it on', () => {
+    const binDir = join(tmpDir, 'probe-handed-bin');
+    mkdirSync(binDir, { recursive: true });
+    writeFileSync(join(binDir, 'ssh'), '#!/usr/bin/env bash\nprintf "hostname 192.0.2.10\\nuser footbag\\n"\n');
+    chmodSync(join(binDir, 'ssh'), 0o755);
+    const r = handedOnRun(['bash', SCRIPT, '--target', 'production', '--skip-terraform', '--skip-aws'], 'handed-pw', {
+      ...process.env, ...awsIdentityStubEnv(tmpDir), PATH: `${binDir}:${process.env.PATH ?? ''}`, HOME: tmpDir,
+    });
+    expect(r.stderr).toContain(HANDED_ON_NOTE);
+    expect(r.stderr).not.toContain(PRODUCTION_PROMPT);
+    expect(r.stdout).not.toMatch(/Skipping the remote probe/);
   });
 });
 
@@ -1130,9 +1152,7 @@ describe('bringup-status.sh: the host bootstrap probe', () => {
     mkdirSync(join(home, 'AWS'), { recursive: true });
     const pin = join(work, 'known_hosts');
     writeFileSync(pin, '[203.0.113.10]:22 ssh-ed25519 AAAA\n', { mode: 0o644 });
-    for (const f of ['AWS_OPERATOR.txt', 'AWS_OPERATOR_PRODUCTION.txt']) {
-      writeFileSync(join(home, 'AWS', f), 'stub-sudo-pass\n', { mode: 0o600 });
-    }
+    writeFileSync(join(home, 'AWS', 'AWS_OPERATOR.txt'), 'stub-sudo-pass\n', { mode: 0o600 });
     const b64 = (s: string) => Buffer.from(s).toString('base64');
     const ssh = join(bin, 'ssh');
     writeFileSync(

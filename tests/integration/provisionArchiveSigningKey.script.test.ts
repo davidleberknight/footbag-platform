@@ -115,3 +115,78 @@ describe('provision-archive-signing-key.sh store', () => {
     expect(calls()).not.toMatch(/put-parameter/);
   });
 });
+
+describe('provision-archive-signing-key.sh rotate and promote: what the operator is told to do next', () => {
+  // Real keypairs, because the rotation compares key fingerprints. The AWS
+  // stand-in holds the signing key in one file, answers that no key-pair id is
+  // published yet (the edge gate is off), and lists one CloudFront key, the
+  // next one, so the rotation's own preconditions pass and it reaches its
+  // closing lines.
+  function genKeypair(stem: string): void {
+    const priv = join(keyDir, `${stem}.pem`);
+    const made = spawnSync('openssl', ['genpkey', '-algorithm', 'RSA', '-pkeyopt', 'rsa_keygen_bits:2048', '-out', priv], { ...SPAWN_GUARD });
+    expect(made.status, String(made.stderr)).toBe(0);
+    const pub = spawnSync('openssl', ['pkey', '-in', priv, '-pubout', '-out', join(keyDir, `${stem}.pub`)], { ...SPAWN_GUARD });
+    expect(pub.status, String(pub.stderr)).toBe(0);
+  }
+
+  beforeEach(() => {
+    genKeypair('archive-signing-key-staging');
+    genKeypair('archive-signing-key-staging-next');
+    writeFileSync(stored, readFileSync(join(keyDir, 'archive-signing-key-staging.pem'), 'utf-8'));
+    const nextPub = join(keyDir, 'archive-signing-key-staging-next.pub');
+    writeFileSync(join(dir, 'bin', 'aws'), [
+      '#!/usr/bin/env bash',
+      `echo "aws $*" >> ${JSON.stringify(callLog)}`,
+      'case "$1 $2" in',
+      '  "ssm get-parameter")',
+      '    if [[ " $* " == *" /footbag/staging/app/archive_key_pair_id "* ]]; then',
+      '      echo "An error occurred (ParameterNotFound) when calling the GetParameter operation" >&2; exit 254',
+      '    fi',
+      `    [[ " $* " == *" --with-decryption "* ]] && cat ${JSON.stringify(stored)}`,
+      '    exit 0 ;;',
+      '  "ssm put-parameter")',
+      '    for a in "$@"; do [[ "$a" == file://* ]] && cp "${a#file://}" ' + JSON.stringify(stored) + '; done',
+      '    exit 0 ;;',
+      '  "cloudfront list-public-keys") echo K1NEXT; exit 0 ;;',
+      `  "cloudfront get-public-key") cat ${JSON.stringify(nextPub)}; exit 0 ;;`,
+      'esac',
+      'exit 64',
+    ].join('\n'));
+  });
+
+  const env = () => ({ ...process.env, PATH: `${join(dir, 'bin')}:${process.env.PATH ?? ''}` });
+  const run = (action: string) => spawnAtTerminal(
+    `bash '${SCRIPT}' --target staging --profile p --key-dir '${keyDir}' ${action}`,
+    { typed: ['APPLY\n'], env: env() },
+  );
+
+  it('rotate warns against a host restart before the deploy, and times the wait by the session lifetime setting', () => {
+    // Defect caught: an operator restarts the host between the rotation and
+    // its deploy, the host then signs with the next key under the old key id,
+    // and every archive cookie it issues is refused at the edge until the
+    // deploy runs; or the operator waits a fixed day where the configured
+    // session lifetime is longer, promotes early, and members holding cookies
+    // the old key signed lose archive access.
+    const r = run('rotate');
+    expect(r.status, r.stdout).toBe(0);
+    expect(readFileSync(stored, 'utf-8').trim()).toBe(readFileSync(join(keyDir, 'archive-signing-key-staging-next.pem'), 'utf-8').trim());
+    const next = r.stdout.indexOf('Next:');
+    expect(next, r.stdout).toBeGreaterThan(-1);
+    expect(r.stdout.slice(0, next)).toMatch(/Do not restart the host before the deploy/);
+    expect(r.stdout.slice(next)).toMatch(/jwt_expiry_hours/);
+    expect(r.stdout).not.toMatch(/a day/);
+  });
+
+  it('promote times the step that clears the retiring key by the session lifetime, not a fixed day', () => {
+    // Defect caught: the operator clears the retiring key a fixed day after
+    // the deploy where the configured session lifetime is longer, and members
+    // still holding cookies the old key signed lose archive access.
+    writeFileSync(stored, readFileSync(join(keyDir, 'archive-signing-key-staging-next.pem'), 'utf-8'));
+    const r = run('promote');
+    expect(r.status, r.stdout).toBe(0);
+    expect(existsSync(join(keyDir, 'archive-signing-key-staging-next.pem'))).toBe(false);
+    expect(r.stdout).toMatch(/once one session lifetime has passed/);
+    expect(r.stdout).not.toMatch(/a day/);
+  });
+});

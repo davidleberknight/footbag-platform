@@ -85,21 +85,17 @@
 # from a live-adapter host would fail signature verification immediately and
 # refuse to boot on the next restart. It reads no secret and prompts for none.
 #
-# Usage (every mode that touches the host reads the sudo password from stdin,
-# line 1; --dry-run opens no connection and needs no credential file).
+# Usage (every mode that touches the host needs its sudo password; --dry-run
+# opens no connection and needs none).
 #
-# Production is reached only as the shared footbag account, so that password is
-# the shared account's production file:
+# Production is reached only as the shared footbag account, whose password is
+# never filed: the run asks for it once at the terminal.
 #
-#   shared footbag account:  ~/AWS/AWS_OPERATOR_PRODUCTION.txt
-#
-# A run started without the redirect names the one it needs.
-#
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/activate-payments.sh --target production --profile <prod-profile>
+#   bash scripts/activate-payments.sh --target production --profile <prod-profile>
 #   scripts/activate-payments.sh --target production --dry-run
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/activate-payments.sh --target production --profile <p> --rotate-webhook-secret
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/activate-payments.sh --target production --profile <p> --complete-webhook-rotation
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/activate-payments.sh --target production --profile <p> --deactivate
+#   bash scripts/activate-payments.sh --target production --profile <p> --rotate-webhook-secret
+#   bash scripts/activate-payments.sh --target production --profile <p> --complete-webhook-rotation
+#   bash scripts/activate-payments.sh --target production --profile <p> --deactivate
 #
 #   --create-endpoint creates the webhook endpoint through the Stripe API rather
 #   than pausing for the Dashboard, deriving the URL from the environment's
@@ -370,7 +366,9 @@ SSH_ALIAS="footbag-$TARGET"
 
 # The credential file a printed next command needs is the one this run's
 # require_operator_stdin already selected by the account rule; a placeholder
-# only where no selection was made.
+# only where no selection was made. Staging only: production names no file,
+# since its password is asked for at the terminal, so its printed commands
+# carry no redirect.
 payments_cred_file() {
   echo "${OPERATOR_CREDENTIAL_DISPLAY:-~/AWS/<your credential file>}"
 }
@@ -509,7 +507,7 @@ if (( DRY_RUN )); then
       echo "== dry run: activate live payments on $TARGET (ssh alias: $SSH_ALIAS) =="
       echo ""
       echo "Would run, in order:"
-      echo "  1. Take the host sudo password from stdin and confirm $SSH_ALIAS is $TARGET, then"
+      echo "  1. Take the host sudo password and confirm $SSH_ALIAS is $TARGET, then"
       echo "     prompt (silent) for the Stripe secret API key and check its shape"
       echo "     (rk_test_ or sk_test_ while the production-live marker reads pre-live; rk_live_ or sk_live_ from the canary on)"
       if [[ "$TARGET" == "production" ]]; then
@@ -549,7 +547,7 @@ if (( DRY_RUN )); then
       echo "== dry run: rotate the webhook signing secret on $TARGET (ssh alias: $SSH_ALIAS) =="
       echo ""
       echo "Would run, in order:"
-      echo "  1. Take the host sudo password from stdin and confirm $SSH_ALIAS is $TARGET"
+      echo "  1. Take the host sudo password and confirm $SSH_ALIAS is $TARGET"
       echo "  2. Stage $HOST_ENV_PATH down from $SSH_ALIAS, and refuse unless"
       echo "     SECRETS_ADAPTER=live is set there"
       echo "  3. Pause to roll the signing secret in the Stripe Dashboard, then prompt"
@@ -714,7 +712,7 @@ else
       echo "ERROR: $SSM_PARAM holds no Stripe API key yet, so there is nothing to rotate." >&2
       echo "       Nothing was read and nothing was written. Store the first key by" >&2
       echo "       activating:" >&2
-      echo "         < $(payments_cred_file) \\" >&2
+      [[ "$TARGET" == production ]] || echo "         < $(payments_cred_file) \\" >&2
       echo "         bash scripts/activate-payments.sh --target $TARGET \\" >&2
       echo "         --profile $AWS_PROFILE_ARG" >&2
       exit 1
@@ -1306,7 +1304,7 @@ case "$MODE" in
     echo "     secret only when it starts: ./deploy_to_aws.sh --target $TARGET"
     echo "  2. Confirm webhook deliveries succeed under the new secret."
     echo "  3. Once every delivery signs with the new secret, close the window:"
-    echo "     < $(payments_cred_file) \\"
+    [[ "$TARGET" == production ]] || echo "     < $(payments_cred_file) \\"
     echo "       bash scripts/activate-payments.sh --target $TARGET \\"
     echo "       --profile ${AWS_PROFILE_ARG:-<profile>} --complete-webhook-rotation"
     ;;

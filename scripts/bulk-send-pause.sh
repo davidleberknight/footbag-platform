@@ -46,16 +46,12 @@
 # from the same view the application reads, so what this prints is what is
 # actually in force.
 #
-# Usage. Production is reached only as the shared footbag account, so the sudo
-# password is that account's production file:
+# Usage. Production is reached only as the shared footbag account, whose sudo
+# password is never filed: the run asks for it once at the terminal.
 #
-#   shared footbag account:  ~/AWS/AWS_OPERATOR_PRODUCTION.txt
-#
-# A run started without the redirect names the one it needs.
-#
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/bulk-send-pause.sh --target production --status
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/bulk-send-pause.sh --target production --pause  --reason "wrong list selected"
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/bulk-send-pause.sh --target production --resume --reason "list corrected"
+#   bash scripts/bulk-send-pause.sh --target production --status
+#   bash scripts/bulk-send-pause.sh --target production --pause  --reason "wrong list selected"
+#   bash scripts/bulk-send-pause.sh --target production --resume --reason "list corrected"
 #   ... --yes                staging only: skip the confirmation prompt, for
 #                            tests and drills; production asks every time
 #   ... --actor <member-id>  record who flipped it, so the platform's own

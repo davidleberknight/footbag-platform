@@ -158,9 +158,9 @@ describe('the operator half', () => {
     streamFile = join(work, 'stream.txt');
     pin = join(work, 'known_hosts');
     mkdirSync(join(home, 'AWS'), { recursive: true });
-    for (const f of ['AWS_OPERATOR.txt', 'AWS_OPERATOR_PRODUCTION.txt']) {
-      writeFileSync(join(home, 'AWS', f), 'stub-sudo-password\n', { mode: 0o600 });
-    }
+    // Staging's file only: production's password is never filed, and a copy
+    // of it on disk is refused outright.
+    writeFileSync(join(home, 'AWS', 'AWS_OPERATOR.txt'), 'stub-sudo-password\n', { mode: 0o600 });
     writeFileSync(pin, '[203.0.113.20]:22 ssh-ed25519 AAAA\n', { mode: 0o644 });
     // The backup read. BACKUP is "<YYYY/MM/DD>|<LastModified>": the day prefix
     // the newest routine backup sits under and its time; LIST_FAIL refuses it.
@@ -185,11 +185,20 @@ describe('the operator half', () => {
     return `${iso.slice(0, 10).replace(/-/g, '/')}|${iso.slice(0, 19)}+00:00`;
   };
 
+  /**
+   * No terminal. Staging's password is its file's line on stdin; production's
+   * is handed on by a calling run, piped with the marker on the one call, the
+   * only way a run with no terminal has it. Node's own stdin for a child is a
+   * socket, so bash makes the pipe.
+   */
   function run(args: string[], recordedEnv?: string, extra: NodeJS.ProcessEnv = {}) {
     client(recordedEnv);
-    const res = spawnSync('setsid', ['bash', SCRIPT, ...args], {
+    const handOn = args.includes('production');
+    const res = spawnSync('setsid', handOn
+      ? ['bash', '-c', 'printf "%s\\n" stub-sudo-password | FOOTBAG_HOST_PASSWORD_HANDOFF=1 bash "$@"', '_', SCRIPT, ...args]
+      : ['bash', SCRIPT, ...args], {
       cwd: REPO,
-      input: 'stub-sudo-password\n',
+      ...(handOn ? {} : { input: 'stub-sudo-password\n' }),
       encoding: 'utf8',
       env: {
         ...process.env,

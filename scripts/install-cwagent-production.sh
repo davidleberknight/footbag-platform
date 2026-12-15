@@ -10,8 +10,8 @@
 # Installs and configures the Amazon CloudWatch Agent on the production
 # Lightsail host. Idempotent: safe to re-run on an already-configured host.
 #
-# Reads sudo password from stdin (line 1) and pipes it through ssh stdin to
-# remote sudo -S. The remote body lives in scripts/internal/install-cwagent-remote.sh
+# Takes the production sudo password typed once at the terminal, or handed on
+# by a calling run, and pipes it through ssh stdin to remote sudo -S. The remote body lives in scripts/internal/install-cwagent-remote.sh
 # and is cat'd into the same pipe (no scp; no host-side temp files; no copy
 # of this script lives on the host). The production instance, profile and
 # metric namespace are emitted into the same pipe so the shared remote-half
@@ -34,23 +34,20 @@
 # done by hand never reaches. Minting has visible progress; cutting the
 # predecessor has none, so a rotation left to memory ends with two live keys.
 #
-# Usage. The install reads the sudo password from stdin, line 1, and shows the
-# new key on the terminal, so it needs a real terminal as well as the redirect.
+# Usage. The install asks for the production host sudo password once at the
+# terminal, or takes it handed on by a calling run such as the bootstrap, and
+# shows the new key on the terminal, so it needs a real terminal.
 #
-# Production is reached only as the shared footbag account, so that password is
-# the shared account's production file, below. A run started without the
-# redirect names the one it needs.
-#
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/install-cwagent-production.sh
+#   bash scripts/install-cwagent-production.sh
 #
 # A version bump keeps the agent's key: --upgrade installs the pinned package
 # and the configuration and restarts the agent with the credentials file the
 # host already holds, and mints nothing:
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/install-cwagent-production.sh --upgrade
+#   bash scripts/install-cwagent-production.sh --upgrade
 #
-# The retirement asks the host which key it holds, so it takes the password too;
-# only the delete touches no host and is run plainly:
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/install-cwagent-production.sh --retire <old-key-id>
+# The retirement asks the host which key it holds, so it asks for the password
+# too; only the delete touches no host and asks for none:
+#   bash scripts/install-cwagent-production.sh --retire <old-key-id>
 #   bash scripts/install-cwagent-production.sh --delete <old-key-id>
 #
 # Flags:
@@ -99,14 +96,14 @@ OLD_KEY=""
 
 usage() {
   cat <<'EOF'
-Usage: < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/install-cwagent-production.sh [--rotate | --upgrade] [--profile <p>]
-   or: < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/install-cwagent-production.sh --retire <old-key-id> [--profile <p>]
+Usage: bash scripts/install-cwagent-production.sh [--rotate | --upgrade] [--profile <p>]
+   or: bash scripts/install-cwagent-production.sh --retire <old-key-id> [--profile <p>]
    or: bash scripts/install-cwagent-production.sh --delete <old-key-id> [--profile <p>]
 
-The install reads the sudo password from stdin (line 1) and shows the new access
-key on the terminal, so it needs both the redirect and an interactive shell. The
-retirement asks the host which key it holds, so it takes the password too; the
-delete reaches no host and takes none.
+The install asks for the production host sudo password once at the terminal and
+shows the new access key there, so it needs an interactive shell. The
+retirement asks the host which key it holds, so it asks for the password too;
+the delete reaches no host and asks for none.
 
   --rotate       mint a second key alongside the existing one and install it
   --upgrade      install the pinned version, keeping the key the host holds
@@ -156,26 +153,9 @@ fi
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REMOTE="footbag-production"
 
-# The install and the retirement reach the host; only the delete does not.
-# Demanding the redirect on the delete would make the operator point a password
-# file at a command that has no use for one, which is how a password ends up
-# answering a prompt.
-#
-# The file it names comes from the shared rule, which picks it from the account
-# the alias connects as, so the line stays right if that ever changes rather
-# than naming a file outright.
-if [[ "$ACTION" != "delete" && -t 0 ]]; then
-  # shellcheck source=lib/operator-credential.sh
-  source "${SCRIPT_DIR}/lib/operator-credential.sh"
-  _cred="~/AWS/<your credential file>"
-  operator_credential_select "$REMOTE" production 2>/dev/null \
-    && _cred="$OPERATOR_CREDENTIAL_DISPLAY"
-  echo "ERROR: must receive sudo password on stdin." >&2
-  echo "       Run via: < ${_cred} bash scripts/install-cwagent-production.sh" >&2
-  echo "" >&2
-  usage >&2
-  exit 1
-fi
+# The install and the retirement reach the host, and ask for its sudo password
+# through the shared acquisition below; only the delete does not, and asks for
+# none.
 REMOTE_HALF="${SCRIPT_DIR}/internal/install-cwagent-remote.sh"
 # Sent ahead of the remote half on the same stream: the half cannot source it.
 REMOTE_REPORT_LIB="${SCRIPT_DIR}/lib/closing-report-remote.sh"
@@ -251,7 +231,7 @@ if [[ "$ACTION" != "install" ]]; then
       # Metrics arriving prove some key publishes; they cannot say which, so the
       # host's own key is refused by id before the proof is consulted.
       require_pinned_known_hosts || exit 1
-      IFS= read -r SUDO_PASS
+      operator_password_acquire "$REMOTE" || exit 1
       require_host_is "$REMOTE" "$ENVIRONMENT" || exit 1
       host_key_id_read "$REMOTE" /etc/amazon-cloudwatch-agent.aws/credentials "$CWAGENT_PROFILE_NAME" || exit 1
       if [[ "$OLD_KEY" == "$HOST_KEY_ID" ]]; then
@@ -320,9 +300,10 @@ SSH_OPTS=("${FOOTBAG_SSH_PIN_OPTS[@]}" -o "ConnectTimeout=10" -o "ServerAliveInt
 
 # Reachability, and that the host is production, are proved before a credential
 # exists, so an unreachable or wrong host costs nothing more than a wasted trip.
-# The sudo password is the one line read from stdin, here, for both connections.
+# The sudo password is acquired once, here, for both connections: typed at the
+# terminal, or handed on by a calling run.
 echo "== Deploy target: $REMOTE"
-IFS= read -r SUDO_PASS
+operator_password_acquire "$REMOTE" || exit 1
 require_host_is "$REMOTE" production || exit 1
 
 # install_on_host <send-function>
@@ -357,12 +338,10 @@ if (( UPGRADE )); then
   # the user, or holds none, would restart onto a credential that cannot
   # publish; that host needs --rotate.
   if [[ -z "$HOST_KEY_ID" ]] || ! rebuild_user_holds "$PUBLISHER_USER" "$HOST_KEY_ID"; then
-    _cred="<operator credential file>"
-    operator_credential_select "$REMOTE" production 2>/dev/null && _cred="$OPERATOR_CREDENTIAL_DISPLAY"
     echo "REFUSING: --upgrade keeps the key the host holds, and ${REMOTE} holds" >&2
     echo "          ${HOST_KEY_ID:-none}, which is not a key of ${PUBLISHER_USER}." >&2
     echo "          Give it a key of its own instead:" >&2
-    echo "            < ${_cred} bash scripts/install-cwagent-production.sh --rotate" >&2
+    echo "            bash scripts/install-cwagent-production.sh --rotate" >&2
     exit 1
   fi
   echo "== Upgrading the agent to ${CWAGENT_VERSION}, keeping ${HOST_KEY_ID}"
@@ -404,11 +383,9 @@ cr_cleanup cwagent_key_cleanup
 iam_key_provision "$PUBLISHER_USER" "$VAULT_ENTRY" "$ROTATE" || exit 1
 
 echo "== Running remote-as-root cwagent install via cat-pipe..."
-# Exactly ONE line was read from stdin, not the whole file. Forwarding all of it
-# put every remaining line of the operator credential file into the stream, and
-# sudo consumes only the first: anything after it was inherited by the remote
-# bash and executed as a root shell command on the host the public is served
-# from. The staging installer is named by the credential rule as the model wire
+# Exactly ONE password line is sent, never a whole input stream. Sudo consumes
+# only the first line, and anything after it is inherited by the remote bash and
+# executed as a root shell command on the host the public is served from. The staging installer is named by the credential rule as the model wire
 # pattern, so this one has to match it rather than merely resemble it.
 #
 # printf lines emit shell-quoted variable assignments so the remote bash binds

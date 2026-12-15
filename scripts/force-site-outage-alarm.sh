@@ -48,11 +48,10 @@
 #     fault hides it.
 #   - A run with no terminal, or any answer but APPLY.
 #
-# Usage. The host sudo password is read from stdin, line 1; the confirmations
-# are typed at the terminal.
+# Usage. The host sudo password is asked for once at the terminal and handed on
+# to the restart; the confirmations are typed at the terminal too.
 #
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt \
-#     bash scripts/force-site-outage-alarm.sh --target production
+#   bash scripts/force-site-outage-alarm.sh --target production
 #
 # Flags:
 #   --target production   required; never defaulted.
@@ -220,14 +219,16 @@ confirm_from_tty "Type 'APPLY' to stop the web container: " "APPLY" || cr_die "n
 # ── 3. The outage, always ended ──────────────────────────────────────────────
 STOPPED=0
 RECOVERED=0
-restart() { printf '%s\n' "$SUDO_PASS" | bash "$RESTART" --target "$TARGET"; }
+# The password this run holds goes to the restart down a pipe, marked as handed
+# on, so the restart takes it rather than asking at the terminal again.
+restart() { printf '%s\n' "$SUDO_PASS" | FOOTBAG_HOST_PASSWORD_HANDOFF=1 bash "$RESTART" --target "$TARGET"; }
 recover_on_exit() {
   (( STOPPED && ! RECOVERED )) || return 0
   echo "== The run ended before the restart was proved; restarting ${TARGET} so it is not left down" >&2
   if restart; then
     RECOVERED=1
   else
-    cr_error "the restart on the way out failed; ${TARGET} may still be down. Run: < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/restart-host.sh --target ${TARGET}"
+    cr_error "the restart on the way out failed; ${TARGET} may still be down. Run: bash scripts/restart-host.sh --target ${TARGET}"
   fi
 }
 cr_cleanup recover_on_exit

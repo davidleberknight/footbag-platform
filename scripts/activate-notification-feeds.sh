@@ -44,20 +44,20 @@
 #   4  deploy (code-only), which syncs the URLs so the containers hold them and poll
 #   5  verify the host and the live subscriptions
 #
-# Usage (the sudo password is read from stdin, line 1).
+# Usage. On staging the sudo password is read from stdin, line 1; on production
+# it is asked for once at the terminal and handed on to the host check.
 #
-# Which file holds that password follows the account the alias connects as, and
-# each account has its own file per environment, because staging and production
-# are separate hosts with separate passwords:
+# On staging, which file holds that password follows the account the alias
+# connects as:
 #
-#   shared footbag account:  ~/AWS/AWS_OPERATOR.txt   ~/AWS/AWS_OPERATOR_PRODUCTION.txt
+#   shared footbag account:  ~/AWS/AWS_OPERATOR.txt
 #   your own named account:  ~/AWS/DEV_TESTER_HOST.txt  (staging only; none on production)
 #
-# A run started without the redirect names the one it needs.
+# A staging run started without the redirect names the one it needs.
 #
 #   < ~/AWS/DEV_TESTER_HOST.txt bash scripts/activate-notification-feeds.sh --target staging --status
 #   < ~/AWS/DEV_TESTER_HOST.txt bash scripts/activate-notification-feeds.sh --target staging --state on
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/activate-notification-feeds.sh --target production --state on
+#   bash scripts/activate-notification-feeds.sh --target production --state on
 #   < ~/AWS/DEV_TESTER_HOST.txt bash scripts/activate-notification-feeds.sh --target staging --state off
 #   scripts/activate-notification-feeds.sh --target production --state on --dry-run
 #   ... --yes   accept every confirmation, where no terminal is attached
@@ -495,8 +495,15 @@ echo ""
 # a critical invariant fails, and a run that printed the feeds live over a
 # failed check would be claiming what nothing showed. Its FAIL and WARN rows are
 # read into the closing report either way.
+# On production the password was typed once for this run, so the check is
+# handed it marked, rather than asking at the terminal again; staging's check
+# reads the line as it always has.
 verify_host_env() {
-  printf '%s\n' "$SUDO_PASS" | bash "$REPO_ROOT/scripts/verify-host-env.sh" --target "$TARGET"
+  if [[ "$TARGET" == "production" ]]; then
+    printf '%s\n' "$SUDO_PASS" | FOOTBAG_HOST_PASSWORD_HANDOFF=1 bash "$REPO_ROOT/scripts/verify-host-env.sh" --target "$TARGET"
+  else
+    printf '%s\n' "$SUDO_PASS" | bash "$REPO_ROOT/scripts/verify-host-env.sh" --target "$TARGET"
+  fi
 }
 VERIFIED=1
 cr_run_marked --errors "$FOOTBAG_FAILURE_GRAMMAR" --warnings "$FOOTBAG_NOTICE_GRAMMAR" \

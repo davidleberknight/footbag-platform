@@ -86,7 +86,10 @@ fi
 # the password to two separate ssh+sudo invocations (image-load and
 # remote-half-execute), which can't share a single stdin pipe. Each ssh gets
 # the password via `printf` (a bash builtin: no fork, no argv leak). The
-# password never appears on any process's argv.
+# password never appears on any process's argv. Tracing is turned off first,
+# whatever the caller asked for: a traced run prints every expansion, the
+# password included.
+set +x
 IFS= read -r SUDO_PASS
 
 REMOTE="${DEPLOY_TARGET:-footbag-staging}"
@@ -888,7 +891,16 @@ if [[ -n "${DEPLOY_VERIFY_HOST_ENV_CMD:-}" ]]; then
   echo "SYNTHETIC: host env verifier replaced by DEPLOY_VERIFY_HOST_ENV_CMD=$DEPLOY_VERIFY_HOST_ENV_CMD" >&2
 fi
 echo "== Verifying $REMOTE's env file ..."
-if ! printf '%s\n' "$SUDO_PASS" | bash "$VERIFY_HOST_ENV_CMD" --target "$FOOTBAG_ENV"; then
+# Production's handoff carries the marker, as in deploy-code.sh, so the
+# verifier does not ask at the terminal again.
+verify_rc=0
+if [[ "$FOOTBAG_ENV" == "production" ]]; then
+  FOOTBAG_HOST_PASSWORD_HANDOFF=1 bash "$VERIFY_HOST_ENV_CMD" --target "$FOOTBAG_ENV" \
+    < <(printf '%s\n' "$SUDO_PASS") || verify_rc=$?
+else
+  printf '%s\n' "$SUDO_PASS" | bash "$VERIFY_HOST_ENV_CMD" --target "$FOOTBAG_ENV" || verify_rc=$?
+fi
+if (( verify_rc != 0 )); then
   cr_error "$REMOTE's env file failed verification after the deploy; each FAIL above names its fix."
   echo "       The release is live, so fix what failed and deploy again." >&2
   exit 1

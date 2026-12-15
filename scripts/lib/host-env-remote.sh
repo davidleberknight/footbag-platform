@@ -39,9 +39,10 @@ HOST_ENV_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${HOST_ENV_LIB_DIR}/ssh-known-hosts.sh"
 # shellcheck source=terminal.sh
 source "${HOST_ENV_LIB_DIR}/terminal.sh"
-# Which of the four credential files a run reads. Its own file, because the same
-# rule is needed by entry points that open no wire and must not inherit this
-# one's connection options or its unconditional flag assignments.
+# Which credential a run uses: a staging file, or the production password typed
+# once per run. Its own file, because the same rule is needed by entry points
+# that open no wire and must not inherit this one's connection options or its
+# unconditional flag assignments.
 # shellcheck source=operator-credential.sh
 source "${HOST_ENV_LIB_DIR}/operator-credential.sh"
 
@@ -118,6 +119,9 @@ host_ssh_failure_causes() {
     echo "       allow-list (add it with" >&2
     echo "       bash scripts/authorize-operator-address.sh --target ${target});" >&2
     echo "       the host is down; the alias names the wrong address." >&2
+  elif [[ "$target" == production ]]; then
+    echo "       Causes: wrong sudo password typed or handed on;" >&2
+    echo "       the operator account lacks sudo on the host; ${env_path} absent." >&2
   else
     echo "       Causes: wrong sudo password on line 1 of the credential file;" >&2
     echo "       the operator account lacks sudo on the host; ${env_path} absent." >&2
@@ -205,6 +209,12 @@ require_operator_stdin() {
     echo "       invocation example; without the alias there is no account to pick a" >&2
     echo "       credential file from. This is a defect in the calling script." >&2
     return 1
+  fi
+  # Production's password is typed at the terminal or handed on by a calling
+  # run, never redirected from a file, so it takes the shared acquisition.
+  if [[ "$target" == "production" ]]; then
+    operator_password_acquire "$alias"
+    return
   fi
   operator_credential_select "$alias" "$target" || return 1
   local cred="$OPERATOR_CREDENTIAL_DISPLAY"
@@ -389,10 +399,11 @@ require_host_is() {
 # from anywhere else (a typed flag, an exported variable, another tree's output)
 # can name a site other than the one the label means.
 #
-# The password is read from the credential file the shared rule selects for the
-# account the alias connects as, never from stdin, so it works beside a caller
-# that already holds another host's password there. The caller's SUDO_PASS and
-# HOST_PUBLIC_BASE_URL are left exactly as they were.
+# Staging's password is read from the credential file the shared rule selects
+# for the account the alias connects as, never from stdin, so it works beside a
+# caller that already holds another host's password there. Production's comes
+# from the shared acquisition, which asks at the terminal at most once per run.
+# The caller's SUDO_PASS and HOST_PUBLIC_BASE_URL are left exactly as they were.
 host_address_for() {
   local target="$1" alias="footbag-${1:-}" pass="" rc=0
   local saved_pass="$SUDO_PASS" saved_url="$HOST_PUBLIC_BASE_URL"
@@ -401,11 +412,17 @@ host_address_for() {
     echo "ERROR: host_address_for needs a target. This is a defect in the calling script." >&2
     return 1
   fi
-  require_operator_credential "$alias" "$target" || return 1
-  IFS= read -r pass < "$OPERATOR_CREDENTIAL_FILE" || true
-  if [[ -z "$pass" ]]; then
-    echo "ERROR: the first line of ${OPERATOR_CREDENTIAL_DISPLAY} is empty; expected the ${target} host sudo password." >&2
-    return 1
+  if [[ "$target" == "production" ]]; then
+    operator_password_acquire "$alias" || { SUDO_PASS="$saved_pass"; return 1; }
+    pass="$SUDO_PASS"
+    SUDO_PASS="$saved_pass"
+  else
+    require_operator_credential "$alias" "$target" || return 1
+    IFS= read -r pass < "$OPERATOR_CREDENTIAL_FILE" || true
+    if [[ -z "$pass" ]]; then
+      echo "ERROR: the first line of ${OPERATOR_CREDENTIAL_DISPLAY} is empty; expected the ${target} host sudo password." >&2
+      return 1
+    fi
   fi
   require_ssh_alias "$alias" || return 1
   SUDO_PASS="$pass"

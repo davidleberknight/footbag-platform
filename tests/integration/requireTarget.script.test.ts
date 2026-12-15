@@ -285,12 +285,16 @@ describe('require_host_is: the host says which environment it is', () => {
     expect(r.stderr).not.toMatch(/could not be reached/);
   });
 
-  // host_address_for reads the other environment's credential file and asks its
-  // host; the file selection and the alias lookup are the shared rule's, tested
-  // with it, so they are stood in for here and this pins what the function adds.
+  // host_address_for reads staging's credential file, or takes production's
+  // password from the shared acquisition, and asks that host; the file
+  // selection, the acquisition and the alias lookup are the shared rule's,
+  // tested with it, so they are stood in for here and this pins what the
+  // function adds. Each stand-in records that it was asked.
+  const used = join(dir, 'used.log');
   const addressOf = (target: string, recorded: string, url: string) => {
     const cred = join(dir, 'cred');
     writeFileSync(cred, 'other-host-pw\n');
+    rmSync(used, { force: true });
     const answer = join(dir, `answer-${recorded}-${url ? 'url' : 'none'}`);
     writeFileSync(answer, [
       '#!/usr/bin/env bash',
@@ -305,7 +309,8 @@ describe('require_host_is: the host says which environment it is', () => {
     rmSync(sent, { force: true });
     const res = spawnSync('bash', ['-c',
       `source "${LIB}"; HOST_SSH_OPTS=(-o BatchMode=yes); HOST_SSH_BIN="${answer}"; ` +
-      `require_operator_credential() { OPERATOR_CREDENTIAL_FILE="${cred}"; OPERATOR_CREDENTIAL_DISPLAY="${cred}"; }; ` +
+      `require_operator_credential() { echo "file $1" >> "${used}"; OPERATOR_CREDENTIAL_FILE="${cred}"; OPERATOR_CREDENTIAL_DISPLAY="${cred}"; }; ` +
+      `operator_password_acquire() { echo "typed $1" >> "${used}"; SUDO_PASS=production-typed-pw; }; ` +
       'require_ssh_alias() { :; }; ' +
       'SUDO_PASS=callers-own-pw; HOST_PUBLIC_BASE_URL=https://callers-own.example.invalid; ' +
       `host_address_for ${target}; rc=$?; ` +
@@ -324,6 +329,17 @@ describe('require_host_is: the host says which environment it is', () => {
     expect(r.out, r.stderr).toContain('rc=0 address=https://staging-site.example.invalid pass=callers-own-pw own=https://callers-own.example.invalid');
     // The other host was asked with its own credential, not the caller's.
     expect(readFileSync(sent, 'utf-8').split('\n')[0]).toBe('other-host-pw');
+    expect(readFileSync(used, 'utf-8')).toBe('file footbag-staging\n');
+  });
+
+  // Defect caught: a production address lookup reading a production credential
+  // file instead of the typed password, or handing the typed password back to a
+  // caller that holds its own host's password in the same variable.
+  it('asks production with the typed password, opens no file, and leaves the caller its own', () => {
+    const r = addressOf('production', 'production', 'https://prod-site.example.invalid/');
+    expect(r.out, r.stderr).toContain('rc=0 address=https://prod-site.example.invalid pass=callers-own-pw own=https://callers-own.example.invalid');
+    expect(readFileSync(sent, 'utf-8').split('\n')[0]).toBe('production-typed-pw');
+    expect(readFileSync(used, 'utf-8')).toBe('typed footbag-production\n');
   });
 
   it('refuses a host that records no address, and one that is not the environment named', () => {

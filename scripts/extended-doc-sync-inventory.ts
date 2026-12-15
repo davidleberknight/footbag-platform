@@ -1204,8 +1204,9 @@ function goLiveChecks(root: string, docs: string[], fileUnits: Unit[], candidate
       while (text.endsWith('\\') && i + 1 < lines.length) text = `${text.slice(0, -1)} ${lines[++i]}`;
       // A redirect is judged against the script it feeds, on the same command.
       if (/<\s*\S*AWS\S*\.txt/.test(text)) {
-        for (const m of text.matchAll(/(?:^|[\s`(])((?:\.\/)?scripts\/[\w./-]+\.sh)\b/g)) {
-          const script = m[1].replace(/^\.\//, '');
+        // Each script once, however often the line names it.
+        const named = new Set([...text.matchAll(/(?:^|[\s`(])((?:\.\/)?scripts\/[\w./-]+\.sh)\b/g)].map((m) => m[1].replace(/^\.\//, '')));
+        for (const script of named) {
           const own = read(root, script);
           if (/^[^#\n]*\brequire_operator_credential\b/m.test(own) && !/-t 0\b|--with-stdin/.test(own)) {
             findings.push({ check: 'credential-redirect', file, line, detail: `${script} opens the credential file itself, so the redirect feeds the password to its first prompt` });

@@ -23,6 +23,7 @@ import { join } from 'node:path';
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
 import { createScratchDir, removeScratch } from '../fixtures/scratchDir';
 import { hostIdentityAnswer } from '../fixtures/hostIdentityStub';
+import { HANDED_ON_NOTE, detachedRun, handedOnRun } from '../fixtures/productionPasswordHandoff';
 
 const REPO_ROOT = process.cwd();
 const SCRIPT = join(REPO_ROOT, 'scripts/verify-prelive-probes.sh');
@@ -117,8 +118,15 @@ function estate(o: { reads?: string; errorLine?: string; alarm?: string[]; logAr
   };
 }
 
+/**
+ * Production's password is never redirected from a file: it is typed, or handed
+ * on down a pipe by a calling run, which is the form a test can drive. Staging's
+ * still arrives on stdin from its file.
+ */
 function probes(env: NodeJS.ProcessEnv, args = ['--target', 'production']) {
-  const r = spawnSync('setsid', ['bash', SCRIPT, ...args], { encoding: 'utf-8', input: `${PASSWORD}\n`, env, ...SPAWN_GUARD });
+  const r = args.includes('production')
+    ? handedOnRun(['bash', SCRIPT, ...args], PASSWORD, env)
+    : spawnSync('setsid', ['bash', SCRIPT, ...args], { encoding: 'utf-8', input: `${PASSWORD}\n`, env, ...SPAWN_GUARD });
   return { status: r.status ?? -1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
 }
 const errors = (stderr: string) => (stderr.match(/Errors \(\d+\):([\s\S]*?)(?:\n\S|$)/)?.[1] ?? '');
@@ -261,6 +269,20 @@ describe('refusals', () => {
       expect(r.status, args.join(' ')).toBe(2);
       expect(e.sessions()).toBe('');
     }
+  });
+
+  it('takes the production password only through the shared acquisition, never from a redirected file', () => {
+    // Defect caught: a production run that reads its sudo password off stdin as
+    // staging does, so the retired `< production-file` invocation would still
+    // work and the operator would keep the password filed on the workstation.
+    const refused = estate();
+    const r = detachedRun(['bash', SCRIPT, '--target', 'production'], refused.env, `${PASSWORD}\n`);
+    expect(r.status, r.stderr).toBe(1);
+    expect(refused.sessions()).toBe('');
+    // Beside it, the same run handed the password by a calling run goes through.
+    const handed = probes(estate().env);
+    expect(handed.status, handed.stderr).toBe(0);
+    expect(handed.stderr).toContain(HANDED_ON_NOTE);
   });
 
   it('refuses a host that records another environment before reading anything', () => {

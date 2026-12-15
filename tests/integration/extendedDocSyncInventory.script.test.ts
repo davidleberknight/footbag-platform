@@ -613,8 +613,8 @@ describe('extended-doc-sync-inventory: areas and file units', () => {
     'The cutover runs from the operator workstation.', '',
     '## Cutover', '',
     'Run `scripts/cut.sh --target production`.',
-    'Feed it: `bash scripts/cut.sh --target production < ~/AWS/AWS_OPERATOR_PRODUCTION.txt`.',
-    'Or `bash scripts/feed.sh < ~/AWS/AWS_OPERATOR_PRODUCTION.txt`.',
+    'Feed it: `bash scripts/cut.sh --target production < ~/AWS/AWS_OPERATOR.txt`.',
+    'Or `bash scripts/feed.sh < ~/AWS/AWS_OPERATOR.txt`.',
     'The `aws_s3_bucket.archive` bucket stays; `aws_s3_bucket.gone` is new.',
     'Keys live at `/footbag/production/secrets/api_key` and `/footbag/production/secrets/vanished_key`.',
     'This follows the "Things Are Rows" decision, not the "No Such Rule" decision.',
@@ -785,7 +785,7 @@ describe('extended-doc-sync-inventory: areas and file units', () => {
     expect(fileText).toContain('=== file:scripts/cut.sh ===');
     expect(fileText).toContain('7: require_operator_credential footbag-production production');
     expect(fileText).toContain('--- header of scripts/lib/creds.sh ---\n1: # Reads the operator credential.');
-    expect(fileText).toContain('8: Feed it: `bash scripts/cut.sh --target production < ~/AWS/AWS_OPERATOR_PRODUCTION.txt`.');
+    expect(fileText).toContain('8: Feed it: `bash scripts/cut.sh --target production < ~/AWS/AWS_OPERATOR.txt`.');
     // The remote half is read with the lines about the script that sends it.
     expect(fileText).toMatch(/=== file:scripts\/internal\/cut-remote\.sh ===\n1: # Runs on the host\.\n2: echo remote\n--- plan\.md: the lines that name this file ---\n[^=]*7: Run `scripts\/cut\.sh/);
     const docText = readFileSync(i.read[1].textPath, 'utf8');

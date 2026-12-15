@@ -649,6 +649,9 @@ describe('verify-host-env.sh — advisory checks', () => {
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toMatch(/WARN +webhook rotation window open/);
     expect(result.stdout).toContain('--complete-webhook-rotation');
+    // Defect caught: a staging remedy without the credential redirect, refused
+    // by the script for want of the password on stdin.
+    expect(result.stdout).toContain('close it with: < <operator credential file> bash scripts/activate-payments.sh --target staging');
     expect(result.stdout + result.stderr).not.toContain(previous);
   });
 
@@ -867,12 +870,26 @@ describe('verify-host-env.sh — the link-protection switches and their derived 
     expect(result.stderr).toMatch(/--state armed\|dark --profile <profile>/);
     // The setter reads the sudo password on stdin, so its remedy carries the
     // credential redirect or the run is refused before it changes anything.
-    expect(result.stderr).toMatch(/< <operator credential file> \\\n\s+bash scripts\/set-host-env\.sh --target <env>/);
+    expect(result.stderr).toMatch(/< <operator credential file> \\\n\s+bash scripts\/set-host-env\.sh --target staging/);
     // A derived selector is not editable at the host or in the committed file,
     // so its remedy is its switch or a redeploy. The old footer sent an operator
     // to a file that cannot change the value.
     expect(result.stderr).toMatch(/not editable here: fix its switch above, or redeploy/);
     expect(result.stderr).not.toMatch(/Fix \/srv\/footbag\/env on/);
+  });
+
+  it('names production remedies with no credential redirect, since production has no credential file', () => {
+    // Defect caught: a production operator handed a command that redirects a
+    // credential file production does not keep, so the pasted remedy fails at
+    // the shell before the script asks for the password at the terminal.
+    const env = mutate(/FOOTBAG_ENV=staging/, 'FOOTBAG_ENV=production')
+      .replace(/URL_SCREENING_ARMED=armed/, 'URL_SCREENING_ARMED=on')
+      .concat('\nSTRIPE_WEBHOOK_SECRET_PREVIOUS=whsec_outgoing_rotation_value\n');
+    const result = runScript({ envFilePath: writeEnvFile(env), target: 'production' });
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toMatch(/-> bash scripts\/set-host-env\.sh --target production, once, at bring-up/);
+    expect(result.stdout).toMatch(/close it with: bash scripts\/activate-payments\.sh --target production/);
+    expect(result.stdout + result.stderr).not.toContain('< <operator credential file>');
   });
 });
 

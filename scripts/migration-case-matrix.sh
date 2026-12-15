@@ -47,10 +47,12 @@
 #   - Production, unless its live marker reads exactly false.
 #   - Production holding an earlier run's throwaway migration.
 #
-# Usage. The host sudo password is read from stdin, line 1:
+# Usage. Staging's host sudo password is read from stdin, line 1; production's
+# is never filed, so the run asks for it once at the terminal and hands it on to
+# each script it runs:
 #
 #   < ~/AWS/AWS_OPERATOR.txt bash scripts/migration-case-matrix.sh --target staging
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/migration-case-matrix.sh --target production
+#   bash scripts/migration-case-matrix.sh --target production
 #
 # Test seams (CI only), each announced on stderr: MIGRATION_MATRIX_SCRIPTS is
 # the directory the scripts it runs are found in, and MIGRATION_MATRIX_AWS_BIN
@@ -89,7 +91,7 @@ done
 
 SUDO_PASS=""
 require_operator_stdin "scripts/migration-case-matrix.sh --target ${TARGET}" "footbag-${TARGET}" "$TARGET" \
-  || cr_die "no operator credential on standard input"
+  || cr_die "no host sudo password was given (the reason is printed above)"
 exec 0</dev/null
 
 if [[ "$TARGET" == production ]]; then
@@ -113,11 +115,18 @@ REPORT="${WORK}/report"
 : > "$REPORT"
 RC=0
 # with_password <script> <args...>: the password on the child's stdin. Never
-# through cr_run, which keeps a command's whole output on disk.
+# through cr_run, which keeps a command's whole output on disk. On production
+# the call carries the handoff marker, so the child takes the password this run
+# was given rather than asking at the terminal again.
 with_password() {
   : > "$REPORT"
   RC=0
-  printf '%s\n' "$SUDO_PASS" | FOOTBAG_CR_REPORT_TO="$REPORT" bash "${SCRIPTS}/$1" "${@:2}" || RC=$?
+  if [[ "$TARGET" == production ]]; then
+    FOOTBAG_CR_REPORT_TO="$REPORT" FOOTBAG_HOST_PASSWORD_HANDOFF=1 bash "${SCRIPTS}/$1" "${@:2}" \
+      < <(printf '%s\n' "$SUDO_PASS") || RC=$?
+  else
+    printf '%s\n' "$SUDO_PASS" | FOOTBAG_CR_REPORT_TO="$REPORT" bash "${SCRIPTS}/$1" "${@:2}" || RC=$?
+  fi
 }
 reported_fact() { grep -qxF -- $'FACT\t'"$1" "$REPORT"; }
 reported_error() { grep -qE -- $'^ERROR\t.*'"$1" "$REPORT"; }
@@ -145,10 +154,19 @@ expect_put_back() {
 
 # read_rows <file>: the preserved rows' digests, and the one-off migrations the
 # ledger names, as the host reads them.
+# Staging's diagnostics read their own credential file; production's are handed
+# the password this run was given.
 read_rows() {
-  FOOTBAG_CR_REPORT_TO="$REPORT" bash "${SCRIPTS}/host-diagnostics.sh" --target "$TARGET" \
-      table-digests --records-before "$RECORDS_BEFORE" </dev/null > "${WORK}/rows.out" \
-    || cr_die "the preserved rows on ${TARGET} could not be read"
+  if [[ "$TARGET" == production ]]; then
+    FOOTBAG_CR_REPORT_TO="$REPORT" FOOTBAG_HOST_PASSWORD_HANDOFF=1 bash "${SCRIPTS}/host-diagnostics.sh" \
+        --target "$TARGET" table-digests --records-before "$RECORDS_BEFORE" \
+        < <(printf '%s\n' "$SUDO_PASS") > "${WORK}/rows.out" \
+      || cr_die "the preserved rows on ${TARGET} could not be read"
+  else
+    FOOTBAG_CR_REPORT_TO="$REPORT" bash "${SCRIPTS}/host-diagnostics.sh" --target "$TARGET" \
+        table-digests --records-before "$RECORDS_BEFORE" </dev/null > "${WORK}/rows.out" \
+      || cr_die "the preserved rows on ${TARGET} could not be read"
+  fi
   grep -E '^DIGEST ' "${WORK}/rows.out" > "$1" || cr_die "${TARGET} reported no digest of the preserved rows"
   grep -E '^LEDGER matrix_' "${WORK}/rows.out" > "${1}.ledger" || [[ $? == 1 ]]
 }
@@ -269,7 +287,7 @@ PINNED_KEY=""
 # snapshot is restored, so a run that ends in between says how to remove it.
 how_to_clear() {
   echo "To remove it, restore the database from just before it, then run this again:" >&2
-  echo "  < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/restore-db.sh \\" >&2
+  echo "  bash scripts/restore-db.sh \\" >&2
   echo "      --target production --snapshot \\" >&2
   echo "      $1" >&2
 }

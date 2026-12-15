@@ -265,9 +265,10 @@ do_rotate() {
   fi
 
   # Overwriting a real value is a rotation. For the session secret it signs no
-  # one out, but it voids in-flight notices and outstanding unsubscribe links
-  # and breaks claim-address matching across the rotation, so it is not a thing
-  # to discover afterwards.
+  # one out, but it voids in-flight notices and outstanding unsubscribe links,
+  # breaks claim-address matching across the rotation, and lets every barred
+  # address register again, because the barred list is keyed by this value and
+  # cannot be re-keyed, so it is not a thing to discover afterwards.
   if ! (exec 3< /dev/tty) 2>/dev/null; then
     cr_die "${PARAM} already holds a real value, and rotating it needs a typed confirmation on a terminal. There is none here."
   fi
@@ -275,8 +276,10 @@ do_rotate() {
   case "$SECRET_NAME" in
     session_secret)
       echo "Rotating it on ${TARGET_ENV} signs no one out, but voids in-flight notices"
-      echo "and outstanding unsubscribe links and breaks claim-address matching across"
-      echo "the rotation, and the host serves the old value until a deploy runs."
+      echo "and outstanding unsubscribe links, breaks claim-address matching across the"
+      echo "rotation, and lets every barred (expelled) address register again, because"
+      echo "the barred list is keyed by this value and cannot be re-keyed. The host"
+      echo "serves the old value until a deploy runs."
       ;;
   esac
   echo "Nothing goes in the vault: the new value is generated here and kept only"

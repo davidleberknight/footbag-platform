@@ -417,7 +417,10 @@ beforeEach(() => {
       `STATE=${JSON.stringify(state)}`,
       ...APPLY_FIX,
       'line=""; [[ -t 0 ]] || IFS= read -r line || true',
-      `printf '%s %s | stdin=%s\\n' ${JSON.stringify(name)} "$*" "$line" >> "$STATE/siblings.log"`,
+      // A production password the run handed on arrives marked, and only by a
+      // pipe; the log says so, so a sibling left to ask again is visible.
+      'handed=""; [[ "${FOOTBAG_HOST_PASSWORD_HANDOFF:-}" == 1 ]] && { if [[ -p /dev/stdin ]]; then handed=" (handed on)"; else handed=" (marked, not a pipe)"; fi; }',
+      `printf '%s %s | stdin=%s%s\\n' ${JSON.stringify(name)} "$*" "$line" "$handed" >> "$STATE/siblings.log"`,
       `ev=${JSON.stringify(name)}; for a in "$@"; do case "$a" in --check|--retire|--delete|--confirm|--apply|--rotate|--upgrade|--onto-empty|--first-install|--resume-erasure-replay) ev="${name}${'$'}{a}" ;; esac; done`,
       // A hook models what the real script does to the host or the account,
       // refusals included, so a run's verdict comes from the outcome it leaves.
@@ -562,23 +565,42 @@ function env(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
   };
 }
 
-/** A run with no terminal, the credential on stdin. */
-function run(args: string[], extra: NodeJS.ProcessEnv = {}, input = 'stub-sudo-pass\n') {
-  const r = spawnSync('bash', [SCRIPT, ...args], {
-    cwd: process.cwd(), encoding: 'utf-8', input, env: { ...process.env, ...env(extra) }, ...SPAWN_GUARD,
-  });
+/** The production host sudo password, typed at the terminal or handed on by a calling run. */
+const PROD_PW = 'stub-sudo-pass';
+const PROD_PROMPT = 'Host sudo password for footbag-production: ';
+const isProduction = (args: string[]) => args.includes('production');
+
+/**
+ * A run with no terminal, the credential on stdin. On staging that is the
+ * redirected file's line; on production it is a calling run's handoff, the
+ * password piped with the marker on the one call, the way a parent such as
+ * restore-host.sh sends it. Node's own stdin for a child is a socket rather
+ * than a pipe, so the pipe is made by bash.
+ */
+function run(args: string[], extra: NodeJS.ProcessEnv = {}, input = `${PROD_PW}\n`) {
+  const r = isProduction(args)
+    ? spawnSync('bash', ['-c', 'printf "%s" "$RUN_INPUT" | FOOTBAG_HOST_PASSWORD_HANDOFF=1 bash "$@"', '_', SCRIPT, ...args], {
+      cwd: process.cwd(), encoding: 'utf-8', env: { ...process.env, ...env(extra), RUN_INPUT: input }, ...SPAWN_GUARD,
+    })
+    : spawnSync('bash', [SCRIPT, ...args], {
+      cwd: process.cwd(), encoding: 'utf-8', input, env: { ...process.env, ...env(extra) }, ...SPAWN_GUARD,
+    });
   return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
 }
 
 /**
  * A run under a pseudo-terminal: standard output and error are the terminal,
- * which types `typed` (spelled with `\n` escaped) when asked, and standard
- * input is the credential file.
+ * which types `typed` (spelled with `\n` escaped) when asked. On staging
+ * standard input is the credential file; production has none, and its
+ * password is the first thing typed, as the operator runs it.
  */
 function runTty(args: string[], typed = '', extra: NodeJS.ProcessEnv = {}) {
-  const command = `${['bash', SCRIPT, ...args].map((a) => JSON.stringify(a)).join(' ')} < ${JSON.stringify(join(work, 'credential.txt'))}`;
+  const prod = isProduction(args);
+  const bare = ['bash', SCRIPT, ...args].map((a) => JSON.stringify(a)).join(' ');
+  const command = prod ? bare : `${bare} < ${JSON.stringify(join(work, 'credential.txt'))}`;
+  const answers = `${prod ? `${PROD_PW}\n` : ''}${typed.replace(/\\n/g, '\n')}`;
   const r = spawnAtTerminal(command, {
-    cwd: process.cwd(), typed: typed.replace(/\\n/g, '\n'), env: { ...process.env, ...env(extra) },
+    cwd: process.cwd(), typed: answers, env: { ...process.env, ...env(extra) },
   });
   return { status: r.status, out: r.stdout + r.stderr };
 }
@@ -969,6 +991,34 @@ describe('bootstrap-host.sh --status: a finished host, then each step taken away
     writeHost({ ...finishedHost('production'), ZRAM_ACTIVE: 'yes' });
     const r = run(['--target', 'production', '--status']);
     expect(rowFor(r.stdout, 'Swap').line).toMatch(/\sDONE\s/);
+  });
+
+  it('asks for the production password once at a terminal, reads the host, and hands it to the host check', () => {
+    // Defects caught: production's --status at a terminal skipping every host
+    // row as though no password were given, when production's password is
+    // asked for at the terminal rather than redirected in; or the host env
+    // check given it without the handoff marker, so it asks a second time.
+    writeHost(finishedHost('production'));
+    const r = runTty(['--target', 'production', '--status']);
+    expect(r.out.split(PROD_PROMPT).length - 1, r.out).toBe(1);
+    expect(r.out).not.toMatch(/Skipping the host probe/);
+    expect(rowFor(r.out.replace(/\r/g, ''), 'Swap').line).toMatch(/\sDONE\s/);
+    expect(siblingCalls().filter((c) => c.startsWith('verify-host-env.sh'))).toEqual([
+      `verify-host-env.sh --target production | stdin=${PROD_PW} (handed on)`,
+    ]);
+  });
+
+  it('still skips the host rows on a staging --status with nothing redirected in', () => {
+    // The passing side of the case above: staging's password comes only from
+    // its file, so a terminal on stdin still means none was given.
+    writeHost(finishedHost('staging'));
+    const r = runTty(['--target', 'staging', '--status']);
+    expect(r.out).not.toMatch(/Skipping the host probe/);
+    const bare = spawnAtTerminal(`bash ${JSON.stringify(SCRIPT)} --target staging --status`, {
+      cwd: process.cwd(), env: { ...process.env, ...env() },
+    });
+    expect(bare.stdout).toMatch(/Skipping the host probe/);
+    expect(bare.stdout).not.toContain(PROD_PROMPT);
   });
 
   it('flags a host that records the other environment, and exits non-zero', () => {
@@ -1364,14 +1414,21 @@ describe('bootstrap-host.sh: the bootstrap', () => {
     expect(r.status, r.out).toBe(0);
     const deploys = siblingCalls().filter((c) => /^(restore-db|deploy_to_aws|deploy-code)/.test(c));
     expect(deploys).toEqual([
+      // deploy-code.sh reads the line straight off stdin, so it gets no marker
+      // that would otherwise reach every script it runs in turn.
       'deploy-code.sh --first-install --target production | stdin=stub-sudo-pass',
       // Defect caught: without the flag the restore refuses every in-place
       // restore of a live production, so a lost host never gets its database back.
-      'restore-db.sh --target production --onto-empty --live-recovery | stdin=stub-sudo-pass',
+      // Defect caught: the restore given the password without the handoff
+      // marker, so it asks at the terminal again in the middle of the run.
+      'restore-db.sh --target production --onto-empty --live-recovery | stdin=stub-sudo-pass (handed on)',
       // A new server starts with almost no CPU allowance, and nothing is
       // serving yet for the deploy's low-allowance refusal to protect.
       'deploy_to_aws.sh --target production --despite-low-cpu | stdin=',
     ]);
+    // Defect caught: the operator asked for the production password more than
+    // once in one run, by the bootstrap or by a sibling it hands it to.
+    expect(r.out.split(PROD_PROMPT).length - 1, r.out).toBe(1);
     // The service is up from the restore, and the code deploy has enabled it.
     expect(hostFacts().DB_FILE).toBe('present');
     expect(hostFacts().SERVICE_ENABLED).toBe('enabled');
@@ -1396,8 +1453,8 @@ describe('bootstrap-host.sh: the bootstrap', () => {
     expect(r.status, r.out).toBe(0);
     expect(siblingCalls().filter((c) => /^(restore-db|deploy_to_aws|deploy-code|install-backup-timer)/.test(c))).toEqual([
       'deploy-code.sh --first-install --target production | stdin=stub-sudo-pass',
-      'restore-db.sh --target production --onto-empty --live-recovery | stdin=stub-sudo-pass',
-      'install-backup-timer.sh --target production | stdin=stub-sudo-pass',
+      'restore-db.sh --target production --onto-empty --live-recovery | stdin=stub-sudo-pass (handed on)',
+      'install-backup-timer.sh --target production | stdin=stub-sudo-pass (handed on)',
       'deploy_to_aws.sh --target production --despite-low-cpu | stdin=',
     ]);
   });
@@ -1417,7 +1474,7 @@ describe('bootstrap-host.sh: the bootstrap', () => {
     expect(r.status, r.out).toBe(0);
     expect(siblingCalls().filter((c) => /^(restore-db|deploy_to_aws|deploy-code)/.test(c))).toEqual([
       `deploy-code.sh --first-install --target ${target} | stdin=stub-sudo-pass`,
-      `restore-db.sh --target ${target} --onto-empty | stdin=stub-sudo-pass`,
+      `restore-db.sh --target ${target} --onto-empty | stdin=stub-sudo-pass${target === 'production' ? ' (handed on)' : ''}`,
       `deploy_to_aws.sh --target ${target} --despite-low-cpu | stdin=`,
     ]);
     expect(hostFacts().DB_FILE).toBe('present');
@@ -1812,7 +1869,9 @@ describe('bootstrap-host.sh --replace-instance', () => {
   it('on a live production whose service cannot be started again names the script that starts it', () => {
     // Defect caught: the site is left down and the operator is pointed at a
     // diagnostics script that has no way to start it, so the outage lasts
-    // until someone works out the real command.
+    // until someone works out the real command; or production's command
+    // printed with a credential redirect production no longer has, or with an
+    // empty one (`< ` and no file).
     writeHost(finishedHost('production'));
     writeFileSync(join(state, 'marker'), 'true\n');
     writeFileSync(join(state, 'backup-age'), '60');
@@ -1820,7 +1879,7 @@ describe('bootstrap-host.sh --replace-instance', () => {
     writeFileSync(join(state, 'resume-fails'), '');
     const r = runTty(['--target', 'production', '--replace-instance'], 'APPLY\\n');
     expect(r.status).toBe(1);
-    expect(r.out).toMatch(/the site is DOWN\. Start it with: < \S+ bash scripts\/restart-host\.sh --target production(\s|$)/);
+    expect(r.out).toMatch(/the site is DOWN\. Start it with: bash scripts\/restart-host\.sh --target production(\s|$)/);
     expect(lightsailCalls().some((c) => c.includes('create-instance-snapshot'))).toBe(false);
   });
 
@@ -3499,8 +3558,8 @@ describe('bootstrap-host.sh: the origin TLS certificate step', () => {
   });
 
   it.each([
-    ['a fresh instance without the certificate', { ...finishedHost('production') }, /\sPENDING\s+the certificate is in Parameter Store but not on this host/, /next: < .* bash scripts\/bootstrap-host\.sh --target production$/],
-    ['a host whose certificate differs from the copy', { ...holding(), ORIGIN_CERT_FP: 'FFFF', ORIGIN_CERT_SERVED: 'FFFF' }, /\sPENDING\s+the Parameter Store copy differs from the certificate on this host; the bootstrap restores the copy over an older certificate for the same name and refuses any other/, /next: < .* bash scripts\/bootstrap-host\.sh --target production$/],
+    ['a fresh instance without the certificate', { ...finishedHost('production') }, /\sPENDING\s+the certificate is in Parameter Store but not on this host/, /next: bash scripts\/bootstrap-host\.sh --target production$/],
+    ['a host whose certificate differs from the copy', { ...holding(), ORIGIN_CERT_FP: 'FFFF', ORIGIN_CERT_SERVED: 'FFFF' }, /\sPENDING\s+the Parameter Store copy differs from the certificate on this host; the bootstrap restores the copy over an older certificate for the same name and refuses any other/, /next: bash scripts\/bootstrap-host\.sh --target production$/],
     ['nginx serving nothing on 443', { ...holding(), ORIGIN_CERT_SERVED: '' }, /\sPENDING\s+.*nginx serves 'nothing' on 443/, /bootstrap-host\.sh --target production$/],
     ['a stopped renewal timer', { ...holding(), ORIGIN_CERT_TIMER: 'enabled inactive' }, /\sPENDING\s+.*certbot-renew\.timer reads 'enabled inactive'/, /bootstrap-host\.sh --target production$/],
     ['no copy hook', { ...holding(), ORIGIN_COPY_HOOK: 'no' }, /\sPENDING\s+.*the copy hook is absent/, /bootstrap-host\.sh --target production$/],
@@ -3509,7 +3568,9 @@ describe('bootstrap-host.sh: the origin TLS certificate step', () => {
   ])('reads %s as pending, naming the command that finishes it', (_label, facts, row, next) => {
     // Defect caught: a host that would answer every visitor with 502 once
     // port 80 closes, or whose certificate nothing renews or copies, read as
-    // ready; or a host holding a newer certificate told to restore over it.
+    // ready; or a host holding a newer certificate told to restore over it; or
+    // production's command printed with a credential redirect, when production
+    // has no credential file and the command asks at the terminal.
     writeHost(facts);
     writeFileSync(join(state, 'origin-copy'), `${FP}\n`);
     const r = run(['--target', 'production', '--status']);

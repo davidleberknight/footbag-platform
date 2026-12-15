@@ -14,15 +14,20 @@
 # the outbox send-path smoke executes inside the web container on the host,
 # enqueueing through the application path and watching the worker drain the
 # row to live SES, which the two direct `aws ses send-email` legs above cannot
-# prove. Needs the credential file on stdin, host sudo-password first line, per
-# the wire pattern in scripts/lib/host-env-remote.sh.
+# prove. Needs the production host sudo password, asked for once at the
+# terminal or handed on by a calling run (scripts/lib/operator-credential.sh),
+# and sent to the host per the wire pattern in scripts/lib/host-env-remote.sh.
 #
 # With --suppression-proof, also proves hard-bounce suppression in the
 # application: a disposable member on a fresh labelled bounce-simulator address
 # is created and onboarded on the host, a bounce is sent to it directly through
 # SES, and the host then reads the member's email status, its subscription rows
 # and the audit entry naming it, proves the next routine send to it is withheld,
-# and deletes the member. Needs the credential file on stdin, as --outbox does.
+# and deletes the member. Needs the host sudo password, as --outbox does.
+#
+# With --bounce-probe, also sends to the bounce simulator and reads the host's
+# bounce feed for the probe's own record. That read takes the host sudo
+# password too, so it is asked for once and handed to each read.
 #
 # With --dmarc-alignment, sends nothing and asks nothing: it reads whether mail
 # from the sender passes DMARC, from SES and the published policy rather than
@@ -33,13 +38,10 @@
 # domain is reported as SPF alignment too. Test seam: FOOTBAG_DIG_BIN replaces
 # dig, announced on stderr.
 #
-# Production is reached only as the shared footbag account, so that file is:
+# Production is reached only as the shared footbag account, whose sudo password
+# is never filed: the run asks for it once at the terminal.
 #
-#   shared footbag account:  ~/AWS/AWS_OPERATOR_PRODUCTION.txt
-#
-# A run started without the redirect names the one it needs.
-#
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/verify-prod-email.sh \
+#   bash scripts/verify-prod-email.sh \
 #       --profile <p> --read-profile <operator-profile> \
 #       --outbox --inbox <addr>
 #
@@ -146,11 +148,14 @@ if [[ -z "$SENDER" ]]; then
 fi
 echo "Sender: $SENDER"
 
-# The outbox leg opens a privileged remote session, so its credential is read
-# from stdin before anything else runs: a failure here should cost nothing.
-if (( OUTBOX || SUPPRESSION_PROOF )); then
+# The outbox leg opens a privileged remote session, and the bounce probe reads
+# the host's feed, so the host password is settled before anything else runs:
+# a failure here should cost nothing.
+if (( OUTBOX || SUPPRESSION_PROOF || BOUNCE_PROBE )); then
   require_operator_stdin "scripts/verify-prod-email.sh --profile <p> --outbox" \
     "$HOST_ALIAS" production || exit 2
+fi
+if (( OUTBOX || SUPPRESSION_PROOF )); then
   require_ssh_alias "$HOST_ALIAS" || exit 2
   require_host_is "$HOST_ALIAS" production || exit 2
 fi
@@ -441,8 +446,8 @@ if [[ "$BOUNCE_PROBE" -eq 1 ]]; then
   cr_proved "a send to the bounce simulator was accepted as MessageId ${probe_id}"
   # The feed's own record of this probe, matched by the MessageId SES returned,
   # read on the host for up to five minutes: the bounce comes back through SES,
-  # the topic and the feedback queue, which takes a minute or two. The
-  # diagnostics read the host credential themselves, so stdin is kept from them.
+  # the topic and the feedback queue, which takes a minute or two. Each read is
+  # handed the password this run already holds, so it asks nothing again.
   DIAGNOSTICS="${VERIFY_PROD_EMAIL_HOST_DIAGNOSTICS:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/host-diagnostics.sh}"
   [[ -n "${VERIFY_PROD_EMAIL_HOST_DIAGNOSTICS:-}" ]] && echo "NOTE: the bounce feed is read through a stand-in (${DIAGNOSTICS}); this run proves nothing about the host." >&2
   BOUNCE_WAIT_SECS="${VERIFY_PROD_EMAIL_BOUNCE_WAIT_SECS:-300}"
@@ -459,7 +464,8 @@ if [[ "$BOUNCE_PROBE" -eq 1 ]]; then
   while :; do
     feed_rc=0
     : > "$feed_report"
-    feed="$(FOOTBAG_CR_REPORT_TO="$feed_report" bash "$DIAGNOSTICS" --target production ses-bounces --since "$probe_sent" < /dev/null 2>&1)" || feed_rc=$?
+    feed="$(FOOTBAG_CR_REPORT_TO="$feed_report" FOOTBAG_HOST_PASSWORD_HANDOFF=1 bash "$DIAGNOSTICS" \
+      --target production ses-bounces --since "$probe_sent" < <(printf '%s\n' "$SUDO_PASS") 2>&1)" || feed_rc=$?
     if (( feed_rc == 0 )) && grep -qE "mail=${probe_id}( |$)" <<< "$feed"; then
       cr_proved "the bounce feed recorded the probe (MessageId ${probe_id})"
       break

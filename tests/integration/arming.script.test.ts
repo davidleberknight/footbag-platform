@@ -35,6 +35,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import BetterSqlite3 from 'better-sqlite3';
 import { requireToolInCI } from '../fixtures/toolAvailability';
+import { spawnAtTerminal } from '../fixtures/ptySession';
+import { PRODUCTION_PROMPT } from '../fixtures/productionPasswordHandoff';
 
 const ARMING = join(process.cwd(), 'scripts/arming.sh');
 const MARKER = join(process.cwd(), 'scripts/production-live-marker.sh');
@@ -58,6 +60,35 @@ function run(script: string, args: string[], input = '', env?: NodeJS.ProcessEnv
     stdout: result.stdout ?? '',
     stderr: result.stderr ?? '',
   };
+}
+
+/** The production host sudo password a case types at the terminal; a stand-in. */
+const PROD_PW = 'arming-test-production-password';
+
+/**
+ * Run arming at a pseudo-terminal, as an operator does on production, where the
+ * host sudo password is typed and never filed. `password` is typed at the
+ * first question (the password prompt, which comes before any APPLY because the
+ * first host read is step 1's already-there check); each line of `input` then
+ * answers one question after it. The terminal shows both streams as one, so
+ * both fields carry everything.
+ */
+function atTerminal(argv: string[], input: string, env: NodeJS.ProcessEnv, password?: string): RunResult {
+  const lines = input.split('\n');
+  if (lines[lines.length - 1] === '') lines.pop();
+  const typed = [...(password === undefined ? [] : [password]), ...lines].map((l) => `${l}\n`);
+  const command = ['bash', ARMING, ...argv].map((a) => JSON.stringify(a)).join(' ');
+  const r = spawnAtTerminal(command, { typed, env: env as Record<string, string>, cwd: process.cwd() });
+  const shown = r.stdout.replace(/\r\n/g, '\n');
+  return { exitCode: r.status ?? 1, stdout: shown, stderr: `${shown}${r.stderr}` };
+}
+
+/** Run arming with no terminal at all, so nothing can prompt on the developer's own. */
+function detached(argv: string[], input: string, env: NodeJS.ProcessEnv): RunResult {
+  const r = spawnSync('setsid', ['--wait', 'bash', ARMING, ...argv], {
+    cwd: process.cwd(), encoding: 'utf-8', input, env, ...SPAWN_GUARD,
+  });
+  return { exitCode: r.status ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
 }
 
 let tmpDir: string;
@@ -768,25 +799,27 @@ describe('arming.sh — the email switch', () => {
   }
 
   /**
-   * A throwaway home holding the shared account's credential files, or holding
-   * none. Both are written, because the rule picks by environment and these
-   * cases run against production; a case that supplied only one would pass for
-   * the wrong reason if the rule ever picked the other.
+   * A throwaway home holding staging's shared-account credential file, or
+   * holding none. Never production's: its password is typed at the terminal,
+   * never filed.
    */
   function fakeHomeWithCredential(present: boolean): string {
     fileCounter += 1;
     const home = join(tmpDir, `home-${fileCounter}`);
     mkdirSync(join(home, 'AWS'), { recursive: true });
     if (present) {
-      for (const name of ['AWS_OPERATOR.txt', 'AWS_OPERATOR_PRODUCTION.txt']) {
-        const path = join(home, 'AWS', name);
-        writeFileSync(path, 'host-sudo-password-not-real\n');
-        chmodSync(path, 0o600);
-      }
+      const path = join(home, 'AWS', 'AWS_OPERATOR.txt');
+      writeFileSync(path, 'host-sudo-password-not-real\n');
+      chmodSync(path, 0o600);
     }
     return home;
   }
 
+  /**
+   * Against production the password is typed at a terminal when `withCredential`
+   * holds, and with it withheld the run has no terminal at all, so nothing can
+   * be typed and the host read goes without.
+   */
   function runWithHost(
     args: string[],
     input: string,
@@ -800,24 +833,14 @@ describe('arming.sh — the email switch', () => {
       ...awsIdentityStubEnv(tmpDir),
       PATH: `${binDir}:${process.env.PATH ?? ''}`,
       FOOTBAG_KNOWN_HOSTS: pinFile,
-      // The credential is a file at a fixed place under the operator's home,
-      // chosen by the account the alias connects as. Nothing selects it by
-      // environment variable any more, so a case that wants one present writes
-      // it, and a case that wants it absent writes nothing.
+      // Staging's credential is a file at a fixed place under the operator's
+      // home, chosen by the account the alias connects as, so a case that
+      // wants one present writes it, and a case that wants it absent writes
+      // nothing.
       HOME: fakeHomeWithCredential(withCredential),
     };
-    const result = spawnSync('bash', [ARMING, ...args], {
-      cwd: process.cwd(),
-      encoding: 'utf-8',
-      input,
-      env,
-      ...SPAWN_GUARD,
-    });
-    return {
-      exitCode: result.status ?? 1,
-      stdout: result.stdout ?? '',
-      stderr: result.stderr ?? '',
-    };
+    if (!args.includes('production')) return run(ARMING, args, input, env);
+    return withCredential ? atTerminal(args, input, env, PROD_PW) : detached(args, input, env);
   }
 
   interface SendFacts {
@@ -889,20 +912,13 @@ describe('arming.sh — the email switch', () => {
       '[[ "$*" == *"TXT _dmarc.example.org @8.8.8.8"* ]] || exit 9',
       f.dmarc ? 'echo \'"v=DMARC1; p=quarantine; rua=mailto:dmarc-reports@example.org"\'' : ':',
     ].join('\n') + '\n', { mode: 0o755 });
-    const result = spawnSync('bash', [ARMING, ...args, '--profile', 'stand-in-profile'], {
-      cwd: process.cwd(),
-      encoding: 'utf-8',
-      input,
-      env: {
-        ...process.env,
-        ...awsIdentityStubEnv(tmpDir),
-        PATH: `${binDir}:${process.env.PATH ?? ''}`,
-        FOOTBAG_KNOWN_HOSTS: pinFile,
-        HOME: fakeHomeWithCredential(true),
-      },
-      ...SPAWN_GUARD,
-    });
-    return { exitCode: result.status ?? 1, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
+    return atTerminal([...args, '--profile', 'stand-in-profile'], input, {
+      ...process.env,
+      ...awsIdentityStubEnv(tmpDir),
+      PATH: `${binDir}:${process.env.PATH ?? ''}`,
+      FOOTBAG_KNOWN_HOSTS: pinFile,
+      HOME: fakeHomeWithCredential(true),
+    }, PROD_PW);
   }
   const EMAIL_ARGS = (tfvars: string) => ['--target', 'production', '--switch', 'email', '--state', 'armed', '--tfvars', tfvars];
   const HOST_ENV = 'SES_FROM_IDENTITY=noreply@example.org\nSES_FEEDBACK_QUEUE_URL=https://sqs.example/queue\n';
@@ -1012,8 +1028,9 @@ describe('arming.sh — the email switch', () => {
   });
 
   it('says the host values were not read, rather than reporting them absent', () => {
-    // Without the credential file the read self-skips. Reporting "absent" for a
-    // value nothing looked at would refuse a correctly configured host.
+    // Without the production password (no terminal to type it at) the read
+    // self-skips. Reporting "absent" for a value nothing looked at would refuse
+    // a correctly configured host.
     const tfvars = writeTfvars(EMAIL_TFVARS);
     const res = runWithHost(
       ['--target', 'production', '--switch', 'email', '--state', 'armed', '--tfvars', tfvars],
@@ -1022,54 +1039,40 @@ describe('arming.sh — the email switch', () => {
       false,
     );
     expect(res.stdout).toMatch(
-      /Host env file NOT read: ~\/AWS\/AWS_OPERATOR_PRODUCTION\.txt is missing or unreadable/,
+      /Host env file NOT read: the production host sudo password was not given at the terminal/,
     );
+    // Asked once, however many reads went without it.
+    expect(res.stderr.split('typed at the terminal, and this').length).toBe(2);
     // Defect caught: email armed on an attestation of what this run did not read.
     expect(res.exitCode).toBe(1);
     expect(res.stderr).toMatch(/REFUSING: 0 a b c d e could not be read on this run \(no --profile\); email is never armed on an attestation/);
     expect(readFileSync(tfvars, 'utf-8')).toMatch(/email_send_armed\s+= "dark"/);
   });
 
-  it('names no file when the production alias connects as a named account, since none exists there', () => {
-    // Same degradation, and no file named. An operator reading this message goes
-    // and looks at the file it names, so naming the shared one while connected
-    // as a person sends them to write their own password into the wrong place,
-    // and naming a personal production file sends them to fill one nothing uses.
+  it('names no file and asks for no password when the production alias connects as a named account', () => {
+    // Same degradation, and no file named and nothing asked. An operator reading
+    // a message naming a file goes and looks at it, so naming one sends them to
+    // write a password where nothing reads it; and a prompt here would take a
+    // person's own password for an account production is never reached as.
     const tfvars = writeTfvars(EMAIL_TFVARS);
     const { binDir, pinFile } = writeHostStandIns('');
-    const result = spawnSync(
-      'bash',
-      [
-        ARMING,
-        '--target',
-        'production',
-        '--switch',
-        'email',
-        '--state',
-        'armed',
-        '--tfvars',
-        tfvars,
-      ],
+    const res = atTerminal(
+      ['--target', 'production', '--switch', 'email', '--state', 'armed', '--tfvars', tfvars],
+      'APPLY\nAPPLY\n',
       {
-        cwd: process.cwd(),
-        encoding: 'utf-8',
-        input: 'APPLY\nAPPLY\n',
-        env: {
-          ...process.env,
-          ...awsIdentityStubEnv(tmpDir),
-          PATH: `${binDir}:${process.env.PATH ?? ''}`,
-          FOOTBAG_KNOWN_HOSTS: pinFile,
-          HOME: fakeHomeWithCredential(true),
-          FAKE_SSH_USER: 'ada_lovelace',
-        },
-        ...SPAWN_GUARD,
+        ...process.env,
+        ...awsIdentityStubEnv(tmpDir),
+        PATH: `${binDir}:${process.env.PATH ?? ''}`,
+        FOOTBAG_KNOWN_HOSTS: pinFile,
+        HOME: fakeHomeWithCredential(true),
+        FAKE_SSH_USER: 'ada_lovelace',
       },
     );
-    const out = result.stdout ?? '';
-    expect(out).toMatch(/Host env file NOT read: no credential file could be chosen/);
-    expect(out).toMatch(/named account on production, where none exists/);
-    expect(out).not.toMatch(/DEV_TESTER_HOST_PRODUCTION\.txt/);
-    expect(out).not.toMatch(/AWS_OPERATOR_PRODUCTION\.txt is missing/);
+    const out = res.stdout;
+    expect(out).toMatch(/Host env file NOT read: no host sudo password can be asked for/);
+    expect(out).toMatch(/named account on production/);
+    expect(out).not.toContain(PRODUCTION_PROMPT);
+    expect(out).not.toMatch(/_PRODUCTION\.txt/);
   });
 
   /**
@@ -1091,25 +1094,16 @@ describe('arming.sh — the email switch', () => {
       'utf-8',
     );
     chmodSync(join(binDir, 'aws'), 0o755);
-    const result = spawnSync('bash', [ARMING, ...args, '--profile', 'stand-in-profile'], {
-      cwd: process.cwd(),
-      encoding: 'utf-8',
-      input,
-      env: {
-        ...process.env,
-        ...awsIdentityStubEnv(tmpDir),
-        PATH: `${binDir}:${process.env.PATH ?? ''}`,
-        FOOTBAG_KNOWN_HOSTS: pinFile,
-        HOME: fakeHomeWithCredential(true),
-        ...extraEnv,
-      },
-      ...SPAWN_GUARD,
-    });
-    return {
-      exitCode: result.status ?? 1,
-      stdout: result.stdout ?? '',
-      stderr: result.stderr ?? '',
+    const argv = [...args, '--profile', 'stand-in-profile'];
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      ...awsIdentityStubEnv(tmpDir),
+      PATH: `${binDir}:${process.env.PATH ?? ''}`,
+      FOOTBAG_KNOWN_HOSTS: pinFile,
+      HOME: fakeHomeWithCredential(true),
+      ...extraEnv,
     };
+    return args.includes('production') ? atTerminal(argv, input, env, PROD_PW) : run(ARMING, argv, input, env);
   }
 
   const ARMED_TFVARS = [
@@ -1524,6 +1518,8 @@ describe.skipIf(!sqliteAvailable)('arming.sh — payments, judged from what the 
     env: NodeJS.ProcessEnv;
     deployLog: string;
     tfvars: string;
+    /** What the status view was handed, one line per run of it. */
+    statusHanded: string;
   }
 
   /**
@@ -1560,9 +1556,8 @@ describe.skipIf(!sqliteAvailable)('arming.sh — payments, judged from what the 
     const home = join(dir, 'home');
     mkdirSync(bin, { recursive: true });
     mkdirSync(join(home, 'AWS'), { recursive: true });
-    for (const name of ['AWS_OPERATOR.txt', 'AWS_OPERATOR_PRODUCTION.txt']) {
-      writeFileSync(join(home, 'AWS', name), 'stand-in-sudo-password\n', { mode: 0o600 });
-    }
+    // Staging's file only; production's password is typed at the terminal.
+    writeFileSync(join(home, 'AWS', 'AWS_OPERATOR.txt'), 'stand-in-sudo-password\n', { mode: 0o600 });
     const db = join(dir, 'footbag.db');
     const handle = new BetterSqlite3(db);
     handle.pragma('synchronous = OFF');
@@ -1622,9 +1617,17 @@ describe.skipIf(!sqliteAvailable)('arming.sh — payments, judged from what the 
     const probe = join(dir, 'probe.txt');
     writeFileSync(probe, opts.probe.join('\n') + '\n');
     const status = join(dir, 'status.sh');
+    const statusHanded = join(dir, 'status-handed.txt');
+    // Records what the status view was handed: the marker, and the first line of
+    // its stdin when that is not the terminal (a read there would itself ask).
     writeFileSync(status, opts.statusFails
       ? '#!/usr/bin/env bash\necho "status view broke" >&2\nexit 3\n'
-      : `#!/usr/bin/env bash\nexec bash ${JSON.stringify(join(process.cwd(), 'scripts/bringup-status.sh'))} --target production --probe-file ${JSON.stringify(probe)}\n`,
+      : [
+        '#!/usr/bin/env bash',
+        'pw="(terminal)"; [[ -t 0 ]] || { IFS= read -r pw || true; }',
+        `printf 'marker=%s pw=%s\\n' "\${FOOTBAG_HOST_PASSWORD_HANDOFF:-}" "$pw" >> ${JSON.stringify(statusHanded)}`,
+        `exec bash ${JSON.stringify(join(process.cwd(), 'scripts/bringup-status.sh'))} --target production --probe-file ${JSON.stringify(probe)}`,
+      ].join('\n') + '\n',
     { mode: 0o755 });
 
     const pin = join(dir, 'pin');
@@ -1642,6 +1645,7 @@ describe.skipIf(!sqliteAvailable)('arming.sh — payments, judged from what the 
       db,
       deployLog,
       tfvars,
+      statusHanded,
       env: {
         ...process.env,
         ...awsIdentityStubEnv(dir),
@@ -1658,11 +1662,8 @@ describe.skipIf(!sqliteAvailable)('arming.sh — payments, judged from what the 
   }
 
   function go(s: Stage, state: 'armed' | 'dark', input: string): RunResult {
-    const r = spawnSync('bash', [ARMING, '--target', 'production', '--state', state,
-      '--tfvars', s.tfvars, '--profile', 'stand-in-profile'], {
-      cwd: process.cwd(), encoding: 'utf-8', input, env: s.env, ...SPAWN_GUARD,
-    });
-    return { exitCode: r.status ?? 1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+    return atTerminal(['--target', 'production', '--state', state,
+      '--tfvars', s.tfvars, '--profile', 'stand-in-profile'], input, s.env, PROD_PW);
   }
 
   function pausedRows(s: Stage): { value_json: string; reason_text: string }[] {
@@ -1695,6 +1696,20 @@ describe.skipIf(!sqliteAvailable)('arming.sh — payments, judged from what the 
     const rows = pausedRows(s);
     expect(rows).toHaveLength(1);
     expect(rows[0].reason_text).toMatch(/arming\.sh/);
+  });
+
+  it('asks for the production password once and hands it to every host read and the status view', () => {
+    // Defect caught: a run that asks again at each host read, or whose status
+    // view prompts a second time (or skips the host because nothing was handed
+    // on), so the operator types the production password over and over or step
+    // 5 verifies nothing.
+    const s = stage({ marker: 'true', probe: DARK_PROBE, tfvarsState: 'armed' });
+    const res = go(s, 'dark', 'APPLY\nAPPLY\n');
+    expect(res.exitCode, res.stderr).toBe(0);
+    expect(res.stdout.split(PRODUCTION_PROMPT).length).toBe(2);
+    expect(res.stdout).not.toContain(PROD_PW);
+    expect(readFileSync(join(s.dir, 'stream.txt'), 'utf-8').split('\n')[0]).toBe(PROD_PW);
+    expect(readFileSync(s.statusHanded, 'utf-8')).toBe(`marker=1 pw=${PROD_PW}\n`);
   });
 
   it('before launch, a disarm leaves the pause alone', () => {

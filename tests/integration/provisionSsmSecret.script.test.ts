@@ -265,6 +265,20 @@ describe('provision-ssm-secret.sh — storing and rotating', () => {
     expect(stored).not.toBe(REAL);
   });
 
+  it('warns before the session-secret prompt that a rotation re-opens registration to barred addresses', () => {
+    // Defect caught: an operator types APPLY without being told that the
+    // barred list is keyed by this value, so every expelled address can
+    // register again after the rotation and nothing can re-key the list.
+    writeFileSync(valueFile, REAL);
+    const r = runAtTerminal('rotate', 'no');
+
+    expect(r.status).toBe(1);
+    const prompt = r.out.indexOf("Type 'APPLY'");
+    expect(prompt, r.out).toBeGreaterThan(-1);
+    expect(r.out.slice(0, prompt)).toMatch(/barred[\s\S]*register again[\s\S]*cannot be re-keyed/);
+    expect(calls()).not.toContain('put-parameter');
+  });
+
   it('aborts a rotation on any other answer, writing nothing', () => {
     // Defect caught: a prompt that accepts a near miss, or treats an empty
     // answer as consent.

@@ -154,7 +154,11 @@ beforeAll(() => {
       '  case "$arg" in https://api.stripe.com/*) URL="$arg" ;; esac',
       '  prev="$arg"',
       'done',
-      'if [[ "$URL" == */webhook_endpoints ]]; then',
+      // A create posts to the collection with -d; Stripe answers the new
+      // endpoint, read from FAKE_SINGLE, where a case asks for it.
+      'if [[ "$URL" == */webhook_endpoints && " $* " == *" -d url="* && -n "${FAKE_CREATE_ANSWERS:-}" ]]; then',
+      '  cat "$FAKE_SINGLE" > "$OUT"',
+      'elif [[ "$URL" == */webhook_endpoints ]]; then',
       '  cat "$FAKE_LIST" > "$OUT"',
       'else',
       '  cat "$FAKE_SINGLE" > "$OUT"',
@@ -424,6 +428,19 @@ describe('create-stripe-endpoint.sh --verify — disagreement', () => {
     });
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toMatch(/exact match/);
+  });
+});
+
+describe('create-stripe-endpoint.sh — the command it hands on', () => {
+  // Defect caught: the next command printed on production carrying a redirect
+  // from a production credential file, or a bare `< ` with no file
+  // named, so the operator pastes a command that cannot run.
+  it('names the activation for production with no credential redirect', () => {
+    const result = runScript(['--target', 'production', '--mode', 'live'], {
+      typed: 'APPLY', list: [], env: { FAKE_CREATE_ANSWERS: '1' },
+    });
+    expect(result.stdout, result.stderr).toMatch(/Next: bash scripts\/activate-payments\.sh --target production --profile <profile>/);
+    expect(result.stdout).not.toMatch(/Next: </);
   });
 });
 

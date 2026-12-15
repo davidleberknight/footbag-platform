@@ -29,8 +29,8 @@
 #
 # REFUSED: returning to pre-live once the cutover is recorded complete on the
 # host, asked of the host's own cutover guard (scripts/cutover-marker-host.sh
-# --check-guard, which reads the host's sudo credential, chosen by the account
-# the alias connects as); a host that cannot answer refuses too.
+# --check-guard, handed the host's sudo password, which this run asks for once
+# at the terminal); a host that cannot answer refuses too.
 #
 # Test seam: PRODUCTION_LIVE_CUTOVER_CHECK_BIN replaces that host check,
 # announced on stderr.
@@ -238,11 +238,14 @@ if [[ "$WANT_VALUE" == "false" ]]; then
   else
     # shellcheck source=lib/operator-credential.sh
     source "$SCRIPT_DIR/lib/operator-credential.sh"
-    require_operator_credential "footbag-${TARGET}" "$TARGET" \
-      || cr_die "refused to return production to pre-live: the host's sudo credential is needed to ask whether the cutover is recorded complete, and it could not be chosen. The marker has not been moved."
-    echo "Asking footbag-${TARGET} whether the cutover is recorded complete (credential: ${OPERATOR_CREDENTIAL_DISPLAY})."
-    FOOTBAG_CR_REPORT_TO="$CUTOVER_CHECK_REPORT" bash "$SCRIPT_DIR/cutover-marker-host.sh" \
-      --target "$TARGET" --check-guard <"$OPERATOR_CREDENTIAL_FILE" >"$CUTOVER_CHECK_OUT" 2>&1 || cutover_status=$?
+    # The host's sudo password is asked for here, at this run's terminal, and
+    # handed on to the guard read, which captures its output and so has no
+    # terminal of its own to ask on.
+    operator_password_acquire "footbag-${TARGET}" \
+      || cr_die "refused to return production to pre-live: the host's sudo password is needed to ask whether the cutover is recorded complete, and it was not given. The marker has not been moved."
+    echo "Asking footbag-${TARGET} whether the cutover is recorded complete."
+    FOOTBAG_CR_REPORT_TO="$CUTOVER_CHECK_REPORT" FOOTBAG_HOST_PASSWORD_HANDOFF=1 bash "$SCRIPT_DIR/cutover-marker-host.sh" \
+      --target "$TARGET" --check-guard < <(printf '%s\n' "$SUDO_PASS") >"$CUTOVER_CHECK_OUT" 2>&1 || cutover_status=$?
   fi
   cutover_answer="$(grep -E '^cutover guard on ' "$CUTOVER_CHECK_OUT" | tail -n 1)" || cutover_answer=""
   case "$cutover_status" in

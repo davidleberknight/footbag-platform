@@ -28,26 +28,24 @@
 # WHAT IT REFUSES TO TOUCH: chronyd's configuration, the time sources, the time
 # zone, and every service but chronyd. Without --apply it changes nothing.
 #
-# Usage (the sudo password is read from stdin, line 1).
+# Usage. On staging the sudo password is read from stdin, line 1, and which file
+# holds it follows the account the alias connects as:
 #
-# Which file holds that password follows the account the alias connects as, and
-# each account has its own file per environment, because staging and production
-# are separate hosts with separate passwords:
-#
-#   shared footbag account:  ~/AWS/AWS_OPERATOR.txt   ~/AWS/AWS_OPERATOR_PRODUCTION.txt
+#   shared footbag account:  ~/AWS/AWS_OPERATOR.txt
 #   your own named account:  ~/AWS/DEV_TESTER_HOST.txt  (staging only; none on production)
 #
-# A run started without the redirect names the one it needs.
+# A staging run started without the redirect names the one it needs. On
+# production the password is asked for once at the terminal:
 #
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/resync-host-clock.sh --target production
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/resync-host-clock.sh --target production --apply
+#   bash scripts/resync-host-clock.sh --target production
+#   bash scripts/resync-host-clock.sh --target production --apply
 #
 # Flags:
 #   --target <staging|production>  required; never defaulted.
 #   --apply                        resynchronize, rather than only report.
 #
-# The confirmation is read from the terminal, never from stdin: stdin carries
-# the credential file, and a prompt reading it would swallow the password.
+# The confirmation is read from the terminal, never from stdin: on staging stdin
+# carries the credential file, and a prompt reading it would swallow the password.
 #
 # Test seam (CI only; operators never set it), announced on stderr:
 # FOOTBAG_HOST_SSH_BIN replaces the ssh client.

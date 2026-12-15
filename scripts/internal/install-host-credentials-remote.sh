@@ -11,6 +11,22 @@
 # The credential files stay root-owned and readable only by a dedicated group
 # the containers join; the containers run unprivileged and do not own them.
 #
+# A new key that does not prove within a minute is taken back off the host: the
+# two files it replaced are put back and the report names the key left in
+# force, so a failed install never leaves the host on a key that does not work
+# where one that did was in place.
+#
+# However the half ends, its last line on stdout says which key the host's
+# files hold, so the caller knows whether the key it sent is in service there:
+#
+#   ---FOOTBAG-KEY-IN-FORCE--- NONE      nothing was installed
+#   ---FOOTBAG-KEY-IN-FORCE--- NEW       the new key is in the host's files
+#   ---FOOTBAG-KEY-IN-FORCE--- PREVIOUS  the files the host held before are back
+#
+# NEW holds from the moment the files are written until they are restored, so
+# a run that stops anywhere in between, or whose restore does not complete,
+# never tells the caller the new key is off the host.
+#
 # The logs-publisher profile is deliberately NOT written here: the deploy owns
 # that stanza and appends it itself, so two writers can never disagree.
 #
@@ -33,6 +49,10 @@ SOURCE_PROFILE="footbag-${TARGET_ENV}-source-profile"
 RUNTIME_PROFILE="footbag-${TARGET_ENV}-runtime"
 RUNTIME_ROLE="arn:aws:iam::${ACCOUNT_ID}:role/footbag-${TARGET_ENV}-app-runtime"
 
+# Which key the host's files hold, for the line every ending prints.
+KEY_IN_FORCE=NONE
+key_in_force_line() { printf '%s %s\n' '---FOOTBAG-KEY-IN-FORCE---' "$KEY_IN_FORCE"; }
+
 AWSCREDS_GROUP=awscreds
 AWSCREDS_GID=1500
 
@@ -46,22 +66,59 @@ fi
 _actual_gid="$(getent group "$AWSCREDS_GROUP" | cut -d: -f3)"
 if [[ "$_actual_gid" != "$AWSCREDS_GID" ]]; then
   crr_error "group $AWSCREDS_GROUP has gid $_actual_gid, expected $AWSCREDS_GID. The compose files add the containers to gid $AWSCREDS_GID; reconcile before continuing."
+  key_in_force_line
   crr_finish
 fi
 
-install -d -m 0750 -o root -g "$AWSCREDS_GROUP" /root/.aws
+# Where the host keeps the chain. One assignment, never read from the stream,
+# so nothing the caller sends can point the write anywhere else.
+AWS_DIR="/root/.aws"
+
+install -d -m 0750 -o root -g "$AWSCREDS_GROUP" "$AWS_DIR"
 umask 077
 
 # Written whole rather than appended: a partially-updated credential file
 # authenticates as nothing and is harder to diagnose than a wrong one.
+#
+# The files this replaces are kept first, in root-only temp files (mode 0600
+# under the umask above), so a new key that never proves can be taken back off
+# the host and the one that worked put back. The trap shreds them with the
+# staged copies, however the run ends.
 _cred_tmp=$(mktemp)
 _conf_tmp=$(mktemp)
-trap 'shred -u "$_cred_tmp" "$_conf_tmp" 2>/dev/null || rm -f "$_cred_tmp" "$_conf_tmp"' EXIT
+_old_cred=$(mktemp)
+_old_conf=$(mktemp)
+trap 'shred -u "$_cred_tmp" "$_conf_tmp" "$_old_cred" "$_old_conf" 2>/dev/null || rm -f "$_cred_tmp" "$_conf_tmp" "$_old_cred" "$_old_conf"; key_in_force_line' EXIT
 # A signal ends the run through the EXIT trap, never through bash's own
 # fatal-signal handling, where a second signal can cut the cleanup short.
 trap "trap '' HUP INT TERM; exit 129" HUP
 trap "trap '' HUP INT TERM; exit 130" INT
 trap "trap '' HUP INT TERM; exit 143" TERM
+
+had_cred=0
+had_conf=0
+if [[ -f "${AWS_DIR}/credentials" ]]; then
+  cat "${AWS_DIR}/credentials" > "$_old_cred"
+  had_cred=1
+fi
+if [[ -f "${AWS_DIR}/config" ]]; then
+  cat "${AWS_DIR}/config" > "$_old_conf"
+  had_conf=1
+fi
+# The key id the host held, for the report if the new key has to be taken back,
+# read from the source profile's own section: a file carrying another profile
+# ahead of it would otherwise name a key that is not the one restored. An id is
+# not a secret; the secret beside it is never printed.
+old_key="$(awk -v want="[${SOURCE_PROFILE}]" '
+  { line = $0; gsub(/^[ \t]+|[ \t\r]+$/, "", line) }
+  line ~ /^\[/ { in_section = (line == want); next }
+  in_section {
+    eq = index(line, "=")
+    if (eq == 0) next
+    k = substr(line, 1, eq - 1); v = substr(line, eq + 1)
+    gsub(/[ \t]+$/, "", k); gsub(/^[ \t]+/, "", v)
+    if (k == "aws_access_key_id") { print v; exit }
+  }' "$_old_cred")"
 
 cat > "$_cred_tmp" <<EOF
 [${SOURCE_PROFILE}]
@@ -79,24 +136,70 @@ source_profile = ${SOURCE_PROFILE}
 region = ${AWS_REGION_VAL}
 EOF
 
-install -m 0640 -o root -g "$AWSCREDS_GROUP" "$_cred_tmp" /root/.aws/credentials
-install -m 0640 -o root -g "$AWSCREDS_GROUP" "$_conf_tmp" /root/.aws/config
+KEY_IN_FORCE=NEW
+install -m 0640 -o root -g "$AWSCREDS_GROUP" "$_cred_tmp" "${AWS_DIR}/credentials"
+install -m 0640 -o root -g "$AWSCREDS_GROUP" "$_conf_tmp" "${AWS_DIR}/config"
 
-echo "    Installed /root/.aws/credentials and /root/.aws/config"
+echo "    Installed ${AWS_DIR}/credentials and ${AWS_DIR}/config"
+
+# Puts back what the host held before this run, and says which key that leaves
+# in force, in RESTORE_SAID. A host that held no credentials file keeps the new
+# files, since removing them would bring back nothing that worked, and the
+# report says no key on it is proved.
+RESTORE_SAID=""
+restore_previous() {
+  if (( ! had_cred )); then
+    RESTORE_SAID="The host held no credentials file before this run, so nothing was restored: it keeps the new key ${AKID}, which is not proved, and no key on this host is proved to work."
+    return 0
+  fi
+  local ok=1
+  install -m 0640 -o root -g "$AWSCREDS_GROUP" "$_old_cred" "${AWS_DIR}/credentials" || ok=0
+  if (( had_conf )); then
+    install -m 0640 -o root -g "$AWSCREDS_GROUP" "$_old_conf" "${AWS_DIR}/config" || ok=0
+  else
+    rm -f -- "${AWS_DIR}/config" || ok=0
+  fi
+  if (( ok )); then
+    KEY_IN_FORCE=PREVIOUS
+    RESTORE_SAID="The files the host held before are restored, so the key in force on the host is ${old_key:-the one its previous file held (its ${SOURCE_PROFILE} section named no key id)}, as before this run."
+  else
+    RESTORE_SAID="The previous files could NOT all be put back, so the host may hold the new key ${AKID}, which is not proved."
+  fi
+}
 
 # Prove the chain rather than assume it. A key that authenticates but cannot
-# assume the role fails later, inside the application, as an opaque denial. A
-# proof that fails ends the run with the client's own reason marked.
-prove_profile() {
-  local label="$1" profile="$2" out
-  if ! out="$(aws sts get-caller-identity --profile "$profile" --query Arn --output text 2>&1)"; then
-    crr_error "the ${label} profile ${profile} does not resolve: $(tail -n 1 <<<"$out")"
+# assume the role fails later, inside the application, as an opaque denial.
+#
+# A key IAM has only just issued can take some seconds to be accepted
+# everywhere, so the proof is tried for up to a minute (12 tries, 5 seconds
+# apart) before it counts as failed. A proof that never passes puts the
+# previous files back and ends the run with the client's own reason marked.
+CHAIN_PROOF_TRIES=12
+CHAIN_PROOF_PAUSE_SECS=5
+PROOF_WHY=""
+prove_chain() {
+  local src run
+  if ! src="$(aws sts get-caller-identity --profile "$SOURCE_PROFILE" --query Arn --output text 2>&1)"; then
+    PROOF_WHY="the source profile ${SOURCE_PROFILE} does not resolve: $(tail -n 1 <<<"$src")"
+    return 1
+  fi
+  if ! run="$(aws sts get-caller-identity --profile "$RUNTIME_PROFILE" --query Arn --output text 2>&1)"; then
+    PROOF_WHY="the runtime profile ${RUNTIME_PROFILE} does not resolve: $(tail -n 1 <<<"$run")"
+    return 1
+  fi
+  echo "    source profile resolves as: ${src}"
+  echo "    runtime profile resolves as: ${run}"
+}
+attempt=1
+until prove_chain; do
+  if (( attempt >= CHAIN_PROOF_TRIES )); then
+    restore_previous
+    crr_error "${PROOF_WHY} (still failing after ${CHAIN_PROOF_TRIES} tries over about a minute). ${RESTORE_SAID}"
     crr_finish
   fi
-  echo "    ${label} profile resolves as: ${out}"
-}
-prove_profile source "$SOURCE_PROFILE"
-prove_profile runtime "$RUNTIME_PROFILE"
+  attempt=$((attempt + 1))
+  sleep "$CHAIN_PROOF_PAUSE_SECS"
+done
 
 # The deploy reads this marker to confirm the environment is pre-live before it
 # will replace a database, and refuses on an unreadable one exactly as on a live

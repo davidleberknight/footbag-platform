@@ -65,9 +65,8 @@
 #     one exception is a missing DMARC record before mail day (SES holds no
 #     bounce domain yet), when its absence is expected and only reported.
 #
-#     Both host reads need the credential file for the account the ssh alias
-#     connects as (see The credential file below). Without a usable one they
-#     self-skip, say so, and the arming is refused.
+#     Both host reads need the host sudo password (see The host sudo password
+#     below). Without it they self-skip, say so, and the arming is refused.
 #
 #   Disarming payments waits on the Stripe endpoint: the operator disables it in
 #     the Dashboard, and the run reads from Stripe that it is disabled (the
@@ -154,15 +153,17 @@
 # and echoes it on the failed comparison. It refuses to run unless stdin, stdout
 # and stderr are all terminals, for that reason.
 #
-# The credential file:
-#   Nothing has to be set, and nothing may be. The two steps that read the host
-#   read the sudo password of whatever account the alias footbag-<target>
-#   connects as, from the one file that permanently holds it, and the alias's
-#   `User` line is the whole of the choice. Without a usable file, step 1 cannot
+# The host sudo password:
+#   Nothing has to be set, and nothing may be. The steps that read the host need
+#   the sudo password of the account the alias footbag-<target> connects as. On
+#   staging it is read from the one file that permanently holds it, and the
+#   alias's `User` line is the whole of the choice. Production's is never filed:
+#   the run asks for it once at the terminal, the first time a host read needs
+#   it, and hands it on to the status view at step 5. Without it, step 1 cannot
 #   check the two SES values that live in the host env file and refuses to arm
-#   email, and step 5's host-side rows come back UNKNOWN, which
-#   reads like a verification that ran and found nothing rather than one that did
-#   not run. Either way the reason is printed, naming the file.
+#   email, and step 5's host-side rows come back UNKNOWN, which reads like a
+#   verification that ran and found nothing rather than one that did not run.
+#   Either way the reason is printed.
 #
 # Synthetic mode (CI tests only; operators never use this):
 #   --tfvars <path> points the rewrite at a local file and stops after step 2,
@@ -608,10 +609,11 @@ fi
 #
 # The sudo password cannot arrive on stdin: this script's confirmations read stdin
 # and it refuses to run unless stdin is a terminal, so a redirected credential file
-# would be consumed as an answer to a prompt. It is taken from the first line of
-# the credential file instead, which is a file read and puts nothing in any
-# process's argument list. That is the same credential step 5 hands to the status
-# view.
+# would be consumed as an answer to a prompt. Staging's is taken from the first
+# line of the credential file instead, which is a file read and puts nothing in
+# any process's argument list. Production's is never filed: it is asked for once
+# at the terminal, the first time a host read needs it, and every later read in
+# the run reuses it. That is the same password step 5 hands to the status view.
 #
 # Every failure here leaves the state "unchecked" and says why, so a run that
 # cannot reach the host refuses email arming rather than reporting a value
@@ -651,6 +653,40 @@ arming_select_credential() {
   return 0
 }
 
+# The host sudo password, into ARMING_PASS, at most once per run. Production's is
+# typed at the terminal (operator_password_acquire, which prints its own prompt
+# and refusals); staging's is the first line of the file the account rule
+# chooses. A failure is remembered, with its reason in ARMING_CRED_WHY, so a run
+# that could not get the password asks once and then says why at each read
+# rather than prompting again. Called directly, never in $( ), so what it sets
+# survives.
+ARMING_PASS=""
+ARMING_PASS_TRIED=0
+arming_host_password() {
+  [[ -n "$ARMING_PASS" ]] && return 0
+  (( ARMING_PASS_TRIED )) && return 1
+  ARMING_PASS_TRIED=1
+  if [[ "$TARGET" == production ]]; then
+    if ! operator_credential_select "footbag-${TARGET}" "$TARGET" 2>/dev/null; then
+      ARMING_CRED_WHY="no host sudo password can be asked for: the account footbag-${TARGET} connects as could not be read, or it is a named account on production, where production is reached only as the shared account"
+      return 1
+    fi
+    if ! operator_password_acquire "footbag-${TARGET}"; then
+      ARMING_CRED_WHY="the production host sudo password was not given at the terminal"
+      return 1
+    fi
+    ARMING_PASS="$SUDO_PASS"
+    return 0
+  fi
+  arming_select_credential || return 1
+  IFS= read -r ARMING_PASS < "$ARMING_CRED_FILE" || true
+  if [[ -z "$ARMING_PASS" ]]; then
+    ARMING_CRED_WHY="the first line of ${OPERATOR_CREDENTIAL_DISPLAY}, where the host sudo password was expected, is empty"
+    return 1
+  fi
+  return 0
+}
+
 # Reads this switch's arming value off the host, for the already-there check
 # above, into HOST_ARMED_VALUE. Every failure to read sets the same sentinel
 # rather than a guess: the caller treats anything but the exact state as "not
@@ -667,17 +703,19 @@ read_host_armed_value() {
   local alias="footbag-$TARGET" env_local="" pass="" value=""
   HOST_ARMED_VALUE=""
 
-  arming_select_credential || { HOST_ARMED_VALUE="(not read: no usable credential file)"; return 0; }
-  IFS= read -r pass < "$ARMING_CRED_FILE" || true
-  [[ -n "$pass" ]] || { HOST_ARMED_VALUE="(not read: credential file has no first line)"; return 0; }
+  arming_host_password || { HOST_ARMED_VALUE="(not read: no host sudo password)"; return 0; }
+  pass="$ARMING_PASS"
   require_ssh_alias "$alias" >/dev/null 2>&1 || { HOST_ARMED_VALUE="(not read: no ssh alias)"; return 0; }
-  SUDO_PASS="$pass" require_host_is "$alias" "$TARGET" >/dev/null 2>&1 \
+  # A plain assignment, never a prefix on the call: a prefix assignment on a
+  # function is exported to every process that function starts.
+  SUDO_PASS="$pass"; export -n SUDO_PASS
+  require_host_is "$alias" "$TARGET" >/dev/null 2>&1 \
     || { HOST_ARMED_VALUE="(not read: the host did not confirm it is $TARGET)"; return 0; }
 
   env_local="$(mktemp "${TMPDIR:-/tmp}/footbag-arming-env.XXXXXX")"
   chmod 600 "$env_local"
   ARMING_TMPS+=("$env_local")
-  SUDO_PASS="$pass" host_env_fetch "$alias" "$env_local" >/dev/null 2>&1 \
+  host_env_fetch "$alias" "$env_local" >/dev/null 2>&1 \
     || { HOST_ARMED_VALUE="(not read: host env fetch failed)"; return 0; }
 
   # `|| [[ $? -eq 1 ]]`, not `|| true`: grep exits 1 when the key is simply absent,
@@ -693,18 +731,12 @@ read_host_armed_value() {
 read_host_ses_values() {
   local alias="footbag-$TARGET" env_local=""
 
-  if ! arming_select_credential; then
+  if ! arming_host_password; then
     echo "  Host env file NOT read: ${ARMING_CRED_WHY}, so the two values below"
     echo "  marked (host) go unread and email arming is refused."
     return 0
   fi
-
-  IFS= read -r SUDO_PASS < "$ARMING_CRED_FILE" || true
-  if [[ -z "${SUDO_PASS:-}" ]]; then
-    echo "  Host env file NOT read: the first line of the operator credential file is"
-    echo "  empty, where the host sudo password was expected."
-    return 0
-  fi
+  SUDO_PASS="$ARMING_PASS"
 
   require_ssh_alias "$alias" || return 0
   if ! require_host_is "$alias" "$TARGET"; then
@@ -946,7 +978,7 @@ if [[ "$SWITCH" == "payments" && "$STATE" == "dark" && "$TARGET" == "production"
 fi
 
 # Sets the payments pause on the host and reads it back, after launch only. One
-# session on the shared wire: the password read once from the credential file,
+# session on the shared wire: the password this run already holds,
 # then the values, then the same root-side body the pause lever sends, so the
 # append-only write and the read-back are the lever's own. Any failure stops the
 # run before the deploy: deploying the stub onto a launched site unpaused is the
@@ -965,19 +997,15 @@ PAUSE_STATE=""
 pause_switch_remote() {
   local action="$1" when="$2" alias="footbag-$TARGET" pass="" out=""
   PAUSE_STATE=""
-  if ! arming_select_credential; then
+  if ! arming_host_password; then
     cr_error "cannot reach the payments pause: ${ARMING_CRED_WHY}."
     echo "       $when" >&2
     exit 1
   fi
-  IFS= read -r pass < "$ARMING_CRED_FILE" || true
-  if [[ -z "$pass" ]]; then
-    cr_error "cannot reach the payments pause: the credential file's first line is empty."
-    echo "       $when" >&2
-    exit 1
-  fi
+  pass="$ARMING_PASS"
   require_ssh_alias "$alias" || exit 1
-  SUDO_PASS="$pass" require_host_is "$alias" "$TARGET" || exit 1
+  SUDO_PASS="$pass"; export -n SUDO_PASS
+  require_host_is "$alias" "$TARGET" || exit 1
   send_pause() {
     {
       printf '%s\n' "$pass"
@@ -1099,7 +1127,7 @@ already_dark_pause() {
 #
 # The short-circuit needs positive evidence from all three, and it is deliberately
 # conservative about what counts. A read it could not take is not agreement: no
-# --profile means no SSM read, no credential file means no host read, and either
+# --profile means no SSM read, no host sudo password means no host read, and either
 # one leaves the possibility this run exists to fix, which is the half-applied
 # state where the tfvars says one thing and the host does another. So a missing
 # read falls through to the full sequence and says why, and a disagreement falls
@@ -1111,7 +1139,7 @@ already_dark_pause() {
 #
 # Synthetic mode is not excluded, deliberately: the check has to be reachable by a
 # test, and there it cannot fire by accident, because a run with no --profile and
-# no credential file takes neither of the two reads it requires.
+# no host sudo password takes neither of the two reads it requires.
 if (( FROM_STEP <= 1 )) && [[ "$MODE" != "status" ]]; then
   read_ssm_armed
   sc_ssm="$SSM_ARMED"
@@ -1149,8 +1177,8 @@ if (( FROM_STEP <= 1 )) && [[ "$MODE" != "status" ]]; then
       echo "        SSM (/footbag/$TARGET/app/$SSM_SUFFIX): $sc_ssm"
       echo "        host footbag-$TARGET: ${sc_host}"
       echo "      A value shown as not-read is a read this run could not take, not a"
-      echo "      value that disagrees; pass --profile, and make this environment's"
-      echo "      credential file readable, to have both checked."
+      echo "      value that disagrees; pass --profile, and give the host sudo"
+      echo "      password, to have both checked."
       echo ""
     fi
   fi
@@ -1555,22 +1583,33 @@ verify_outcome() {
   [[ -n "$AWS_PROFILE_ARG" ]] && args+=(--profile "$AWS_PROFILE_ARG")
   # The status view reads the host env file, which needs the sudo password on
   # its stdin. This script's own stdin is the operator's terminal, so the
-  # credential file is passed through when one is usable; without it the remote
-  # probe self-skips and its rows come back UNKNOWN, which reads as a
-  # verification that ran rather than one that did not.
-  if arming_select_credential; then
-    status_out="$("${STATUS_CMD[@]}" "${args[@]}" < "$ARMING_CRED_FILE" 2>&1)" || status_rc=$?
+  # password this run already holds is handed on, by process substitution and
+  # never in argv; production's carries the handoff marker, so the view takes it
+  # rather than asking again. Without one the remote probe is skipped and its
+  # rows come back UNKNOWN, which reads as a verification that ran rather than
+  # one that did not.
+  local have_pass=0
+  arming_host_password && have_pass=1
+  if (( have_pass )) && [[ "$TARGET" == production ]]; then
+    status_out="$(FOOTBAG_HOST_PASSWORD_HANDOFF=1 "${STATUS_CMD[@]}" "${args[@]}" < <(printf '%s\n' "$ARMING_PASS") 2>&1)" || status_rc=$?
+  elif (( have_pass )); then
+    status_out="$("${STATUS_CMD[@]}" "${args[@]}" < <(printf '%s\n' "$ARMING_PASS") 2>&1)" || status_rc=$?
   else
     status_out="$("${STATUS_CMD[@]}" "${args[@]}" --skip-remote 2>&1)" || status_rc=$?
   fi
   printf '%s\n' "$status_out"
-  if [[ -z "$ARMING_CRED_FILE" ]]; then
+  if (( ! have_pass )); then
     echo ""
     echo "The host-side rows above are UNKNOWN because they were not read, not because"
     echo "the host is in an unknown state: ${ARMING_CRED_WHY}."
     echo "Put that right and step 1 checks its two host values as well."
     echo "For the full picture, re-run:"
-    echo "  < ${OPERATOR_CREDENTIAL_DISPLAY:-~/AWS/<your credential file>} bash scripts/bringup-status.sh --target $TARGET${AWS_PROFILE_ARG:+ --profile $AWS_PROFILE_ARG}"
+    if [[ "$TARGET" == production ]]; then
+      echo "  bash scripts/bringup-status.sh --target $TARGET${AWS_PROFILE_ARG:+ --profile $AWS_PROFILE_ARG}"
+      echo "  (it asks for the host sudo password once at the terminal)"
+    else
+      echo "  < ${OPERATOR_CREDENTIAL_DISPLAY:-~/AWS/<your credential file>} bash scripts/bringup-status.sh --target $TARGET${AWS_PROFILE_ARG:+ --profile $AWS_PROFILE_ARG}"
+    fi
   fi
   echo ""
   if [[ "$SWITCH" != "payments" || "$TARGET" != "production" ]]; then

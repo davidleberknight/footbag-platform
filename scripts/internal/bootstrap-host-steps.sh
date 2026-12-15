@@ -187,7 +187,13 @@ bh_probe_host_env() {
   local rc=0 out
   [[ "${P[HOST_REACHED]:-}" == "yes" ]] || return 0
   bh_probe_report
-  out="$(printf '%s\n' "$SUDO_PASS" | FOOTBAG_CR_REPORT_TO="$BH_PROBE_REPORT" bash "${BH_SCRIPTS}/verify-host-env.sh" --target "$1" 2>&1)" || rc=$?
+  # Production's password was typed once for the whole run, so the verifier is
+  # handed it on, marked, rather than asking at the terminal again.
+  if [[ "$1" == "production" ]]; then
+    out="$(printf '%s\n' "$SUDO_PASS" | FOOTBAG_HOST_PASSWORD_HANDOFF=1 FOOTBAG_CR_REPORT_TO="$BH_PROBE_REPORT" bash "${BH_SCRIPTS}/verify-host-env.sh" --target "$1" 2>&1)" || rc=$?
+  else
+    out="$(printf '%s\n' "$SUDO_PASS" | FOOTBAG_CR_REPORT_TO="$BH_PROBE_REPORT" bash "${BH_SCRIPTS}/verify-host-env.sh" --target "$1" 2>&1)" || rc=$?
+  fi
   P[HOST_ENV_VERIFY_SAID]=""
   if (( rc == 0 )); then
     P[HOST_ENV_VERIFY]=ok
@@ -554,8 +560,12 @@ bh_schema_differs_only_in_comments() {
 bh_verdict() {
   local step="$1" t="$BH_TARGET" cred="${BH_CRED:-<operator credential file>}"
   local reached="${P[HOST_REACHED]:-unknown}" missing="" k
+  # The redirect a named command takes: staging's credential file, and nothing
+  # on production, whose password each command asks for at the terminal.
+  local redir="< ${cred} "
+  [[ "$t" == "production" ]] && redir=""
   BH_STATE=UNKNOWN; BH_DETAIL=""; BH_NEXT=""
-  local self="< ${cred} bash scripts/bootstrap-host.sh --target ${t}"
+  local self="${redir}bash scripts/bootstrap-host.sh --target ${t}"
 
   # Every host-side verdict needs the host to have answered. One that did not is
   # pending on the account step, which is the first thing a fresh instance lacks,
@@ -611,8 +621,13 @@ bh_verdict() {
         local said="${P[HOST_PROBE_SAID]:-}"
         case "${P[HOST_PROBE]:-}" in
           sudo-refused)
-            BH_DETAIL="footbag logs in on the alias, but sudo refuses the password on line 1 of ${cred}. The account exists and is in use, so this is reported and never repaired: the bootstrap does not reset an existing account's password"
-            BH_NEXT="check line 1 of ${cred} against the vault entry for the ${t} host account; once the right one is on line 1, bash scripts/rotate-host-password.sh --target ${t} changes it"
+            if [[ "$t" == "production" ]]; then
+              BH_DETAIL="footbag logs in on the alias, but sudo refuses the password typed for this run. The account exists and is in use, so this is reported and never repaired: the bootstrap does not reset an existing account's password"
+              BH_NEXT="check the typed password against the vault entry for the ${t} host account; once it is accepted, bash scripts/rotate-host-password.sh --target ${t} changes it"
+            else
+              BH_DETAIL="footbag logs in on the alias, but sudo refuses the password on line 1 of ${cred}. The account exists and is in use, so this is reported and never repaired: the bootstrap does not reset an existing account's password"
+              BH_NEXT="check line 1 of ${cred} against the vault entry for the ${t} host account; once the right one is on line 1, bash scripts/rotate-host-password.sh --target ${t} changes it"
+            fi
             ;;
           login-refused)
             BH_DETAIL="the host refuses footbag's key (${said:-no reason given}); a fresh instance has no footbag account yet, and its first login is ec2-user"
@@ -695,7 +710,7 @@ bh_verdict() {
 
     envrecord)
       BH_TITLE="Host environment record"
-      BH_NEXT="< ${cred} bash scripts/set-host-env.sh --target ${t}"
+      BH_NEXT="${redir}bash scripts/set-host-env.sh --target ${t}"
       host_gate || return 0
       # The record naming the environment is what every later step asks the host
       # first, but the file holds every value the runtime reads, so the row reads
@@ -707,10 +722,10 @@ bh_verdict() {
             ok) BH_STATE=DONE; BH_DETAIL="the host records FOOTBAG_ENV=${t}, and scripts/verify-host-env.sh passes" ;;
             fail) BH_STATE=PENDING
                   BH_DETAIL="the host records FOOTBAG_ENV=${t}, but scripts/verify-host-env.sh fails: ${P[HOST_ENV_VERIFY_SAID]:-a value on the host differs from what the estate declares}"
-                  BH_NEXT="< ${cred} bash scripts/verify-host-env.sh --target ${t}   (each FAIL names its fix; most are closed by a deploy)" ;;
+                  BH_NEXT="${redir}bash scripts/verify-host-env.sh --target ${t}   (each FAIL names its fix; most are closed by a deploy)" ;;
             *) BH_STATE=UNKNOWN
                BH_DETAIL="the host records FOOTBAG_ENV=${t}; the host env verifier was not run, so the rest of the file was not checked"
-               BH_NEXT="< ${cred} bash scripts/verify-host-env.sh --target ${t}" ;;
+               BH_NEXT="${redir}bash scripts/verify-host-env.sh --target ${t}" ;;
           esac
           ;;
         "") BH_STATE=PENDING; BH_DETAIL="the host records no FOOTBAG_ENV" ;;
@@ -737,17 +752,17 @@ bh_verdict() {
       local installer="scripts/install-host-credentials.sh --target ${t}"
       if [[ "${P[CRED_CHAIN]:-fail}" != "ok" ]]; then
         BH_STATE=PENDING; BH_DETAIL="the host does not resolve its runtime role"
-        BH_NEXT="< ${cred} bash ${installer} --rotate   (mints a key: the maintainer's call; a replacement carries the old host's)"
+        BH_NEXT="${redir}bash ${installer} --rotate   (mints a key: the maintainer's call; a replacement carries the old host's)"
       elif [[ "${P[IAM_SRC_KEYS]-unknown}" == "unknown" ]]; then
         BH_STATE=UNKNOWN; BH_DETAIL="the host resolves its runtime role; the user's keys were not read"
       elif [[ -z "${P[CRED_KEY_ID]:-}" ]]; then
         BH_STATE=UNKNOWN
         BH_DETAIL="the host resolves its runtime role, but the key id it holds reads empty, so the user's keys cannot be told apart and none is retired"
-        BH_NEXT="< ${cred} bash ${installer} --rotate   (gives the host a key whose id it records)"
+        BH_NEXT="${redir}bash ${installer} --rotate   (gives the host a key whose id it records)"
       else
         bh_extra_keys_verdict "${P[IAM_SRC_KEYS]}" "${P[IAM_SRC_INACTIVE]:-}" "${P[CRED_KEY_ID]}" \
           "the host resolves its runtime role with ${P[CRED_KEY_ID]}, the user's only key" \
-          "the host resolves its chain; the user" "< ${cred} bash ${installer}" "bash ${installer}"
+          "the host resolves its chain; the user" "${redir}bash ${installer}" "bash ${installer}"
       fi
       ;;
 
@@ -766,19 +781,19 @@ bh_verdict() {
             || { [[ "${P[IAM_CW_KEYS]-unknown}" != "unknown" && "${P[IAM_CW_INACTIVE]-unknown}" != "unknown" ]] \
                    && ! bh_cwagent_key_in_service; }; then
           BH_DETAIL="the agent is ${state}: its credentials do not publish${why:+ (${why})}"
-          BH_NEXT="< ${cred} bash ${cw} --rotate"
+          BH_NEXT="${redir}bash ${cw} --rotate"
         else
           BH_DETAIL="the agent is ${state} (${P[CWAGENT_SUBSTATE]:-?}, ${P[CWAGENT_NRESTARTS]:-?} restarts): ${why:-no error in its log}"
-          BH_NEXT="< ${cred} bash scripts/diagnose-cwagent.sh --target ${t}, then < ${cred} bash ${cw} --upgrade"
+          BH_NEXT="${redir}bash scripts/diagnose-cwagent.sh --target ${t}, then ${redir}bash ${cw} --upgrade"
         fi
       elif [[ -z "$want" || "${P[CWAGENT_VERSION]:-}" != "$want" ]]; then
         BH_STATE=PENDING; BH_DETAIL="the agent runs ${P[CWAGENT_VERSION]:-an unknown version}, not the pinned ${want:-<unpinned>}"
         # A version bump is a package change, not a credential change: a host
         # holding one of the publisher's keys keeps it.
         if bh_cwagent_key_in_service; then
-          BH_NEXT="< ${cred} bash ${cw} --upgrade"
+          BH_NEXT="${redir}bash ${cw} --upgrade"
         else
-          BH_NEXT="< ${cred} bash ${cw} --rotate"
+          BH_NEXT="${redir}bash ${cw} --rotate"
         fi
       elif [[ "${P[CW_METRICS]:-}" != "ok" ]]; then
         BH_STATE=PENDING; BH_DETAIL="the agent runs, but its metrics are not arriving where the alarms read them${P[CW_METRICS_SAID]:+: ${P[CW_METRICS_SAID]}}"
@@ -788,7 +803,7 @@ bh_verdict() {
       elif [[ -z "${P[CWAGENT_KEY_ID]:-}" ]]; then
         BH_STATE=UNKNOWN
         BH_DETAIL="the agent publishes, but the key id the host holds reads empty, so the publisher's keys cannot be told apart and none is retired"
-        BH_NEXT="< ${cred} bash ${cw} --rotate"
+        BH_NEXT="${redir}bash ${cw} --rotate"
       elif [[ "${P[IAM_CW_INACTIVE]-unknown}" == "unknown" ]]; then
         BH_STATE=UNKNOWN; BH_DETAIL="the agent publishes; which of the publisher's keys are inactive was not read"
       elif ! bh_cwagent_key_in_service; then
@@ -797,11 +812,11 @@ bh_verdict() {
         # held to the publisher's active keys rather than judged by them.
         BH_STATE=FAILED
         BH_DETAIL="the agent holds ${P[CWAGENT_KEY_ID]}, which is not one of the publisher's active keys, so it cannot go on publishing; a new key is the maintainer's call"
-        BH_NEXT="< ${cred} bash ${cw} --rotate   (mints a key: the maintainer's call)"
+        BH_NEXT="${redir}bash ${cw} --rotate   (mints a key: the maintainer's call)"
       else
         bh_extra_keys_verdict "${P[IAM_CW_KEYS]}" "${P[IAM_CW_INACTIVE]:-}" "${P[CWAGENT_KEY_ID]}" \
           "agent ${want} running, metrics arriving, publishing with the publisher's only key" \
-          "the agent publishes; the publisher" "< ${cred} bash ${cw}" "bash ${cw}"
+          "the agent publishes; the publisher" "${redir}bash ${cw}" "bash ${cw}"
       fi
       ;;
 
@@ -822,7 +837,7 @@ bh_verdict() {
       if [[ "${P[REPLAY_PENDING]:-no}" == "yes" ]]; then
         BH_STATE=PENDING
         BH_DETAIL="a restore's erasure replay is pending on the host, so the site is held down and backups are paused"
-        BH_NEXT="< ${cred} bash scripts/restore-db.sh --target ${t} --resume-erasure-replay"
+        BH_NEXT="${redir}bash scripts/restore-db.sh --target ${t} --resume-erasure-replay"
         return 0
       fi
       local svc health
@@ -897,7 +912,7 @@ bh_verdict() {
         # renewal has been failing, and CloudFront refuses the hop.
         BH_STATE=PENDING
         BH_DETAIL="the certificate on this host has expired or its expiry was not read ('${P[ORIGIN_CERT_DAYS]:-unread}' days left), so its renewal is failing"
-        BH_NEXT="< ${cred} bash scripts/provision-origin-tls.sh --target ${t} --status"
+        BH_NEXT="${redir}bash scripts/provision-origin-tls.sh --target ${t} --status"
       else
         BH_STATE=DONE; BH_DETAIL="served from the Parameter Store copy, renewal timer active"
       fi
@@ -905,7 +920,7 @@ bh_verdict() {
 
     backup)
       BH_TITLE="Backup timer"
-      BH_NEXT="< ${cred} bash scripts/install-backup-timer.sh --target ${t}"
+      BH_NEXT="${redir}bash scripts/install-backup-timer.sh --target ${t}"
       host_gate || return 0
       if [[ "${P[TIMER_ACTIVE]:-}" != "active" || "${P[TIMER_ENABLED]:-}" != "enabled" ]]; then
         BH_STATE=PENDING; BH_DETAIL="footbag-backup.timer is ${P[TIMER_ACTIVE]:-unknown} / ${P[TIMER_ENABLED]:-unknown}"
@@ -940,7 +955,7 @@ bh_verdict() {
 
     feeds)
       BH_TITLE="Notification feeds"
-      BH_NEXT="< ${cred} bash scripts/activate-notification-feeds.sh --target ${t} --state on"
+      BH_NEXT="${redir}bash scripts/activate-notification-feeds.sh --target ${t} --state on"
       case "${P[FEEDS_FLAG]:-unknown}" in
         false) BH_STATE=N-A; BH_DETAIL="enable_feed_queues is off in the values file"; BH_NEXT="" ;;
         true)
@@ -971,20 +986,20 @@ bh_verdict() {
       host_gate || return 0
       if [[ "${P[SSHD_REVERT_PENDING]:-no}" == "yes" ]]; then
         BH_STATE=PENDING; BH_DETAIL="a hardening change is applied but unconfirmed, and its revert timer is running"
-        BH_NEXT="< ${cred} bash scripts/harden-sshd.sh --target ${t} --confirm"
+        BH_NEXT="${redir}bash scripts/harden-sshd.sh --target ${t} --confirm"
       elif [[ "$(bh_sorted_words "${P[SSHD_PORTS]:-}")" != "$(bh_sorted_words "${P[SSHD_LISTEN]:-}")" ]]; then
         # sshd -T reads the configuration a daemon would start with; the sockets
         # are what the running one holds. Apart, the posture read above is the
         # file's, not the daemon's, which has not been reloaded since it changed.
         BH_STATE=PENDING
         BH_DETAIL="sshd's configuration names ports '${P[SSHD_PORTS]:-}', but the running daemon listens on '${P[SSHD_LISTEN]:-nothing}': it has not been reloaded since its configuration changed"
-        BH_NEXT="< ${cred} bash scripts/harden-sshd.sh --target ${t} --apply"
+        BH_NEXT="${redir}bash scripts/harden-sshd.sh --target ${t} --apply"
       elif [[ "${P[SSHD_ROOT]:-}" == "no" && "${P[SSHD_PASSWORD]:-}" == "no" && "${P[SSHD_KBD]:-}" == "no" ]]; then
         BH_STATE=DONE; BH_DETAIL="root, password and keyboard-interactive login all refused; the running daemon listens on ${P[SSHD_LISTEN]}"
       else
         BH_STATE=PENDING
         BH_DETAIL="permitrootlogin ${P[SSHD_ROOT]:-?}, passwordauthentication ${P[SSHD_PASSWORD]:-?}, kbdinteractiveauthentication ${P[SSHD_KBD]:-?}"
-        BH_NEXT="< ${cred} bash scripts/harden-sshd.sh --target ${t} --apply"
+        BH_NEXT="${redir}bash scripts/harden-sshd.sh --target ${t} --apply"
       fi
       ;;
 
@@ -1006,7 +1021,7 @@ bh_verdict() {
 
     operatorkeys)
       BH_TITLE="Administrator keys"
-      BH_NEXT="< ${cred} bash scripts/authorize-operator-key.sh --target ${t} --account footbag --operator '<name>' --key-line '<key>'   (once per administrator)"
+      BH_NEXT="${redir}bash scripts/authorize-operator-key.sh --target ${t} --account footbag --operator '<name>' --key-line '<key>'   (once per administrator)"
       host_gate || return 0
       BH_STATE=INFO
       BH_DETAIL="${P[ACCOUNT_KEYS]:-0} key(s) on footbag. No record lists the administrators' keys, so who else needs one is not checkable here"
@@ -1040,7 +1055,7 @@ bh_milestones() {
   echo "Stopped before the milestone-gated steps, which run when their milestone arrives:"
   if [[ "$t" == "production" ]]; then
     echo "  - payments activation (at the payments-activation milestone):"
-    echo "      < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/activate-payments.sh \\"
+    echo "      bash scripts/activate-payments.sh \\"
     echo "        --target production --profile <prod-profile>"
     echo "  - first admin (once, on a production with no administrator):"
     echo "      bash scripts/admin-bootstrap-token.sh --target production \\"
@@ -1056,5 +1071,7 @@ bh_milestones() {
   echo "  - each alarm gate still off (once the metric it watches is arriving: arming"
   echo "    earlier pages at once), each alarm email subscription not confirmed by"
   echo "    its link, and GuardDuty: their rows, each with its command, are in"
-  echo "      < ${BH_CRED:-<credential file>} bash scripts/bringup-status.sh --target ${t} --profile <profile>"
+  local redir="< ${BH_CRED:-<credential file>} "
+  [[ "$t" == "production" ]] && redir=""
+  echo "      ${redir}bash scripts/bringup-status.sh --target ${t} --profile <profile>"
 }

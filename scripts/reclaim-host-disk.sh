@@ -28,26 +28,24 @@
 # stopped stack; any container; the live database and its sidecars; any file
 # other than the named copies. Without --apply it changes nothing.
 #
-# Usage (the sudo password is read from stdin, line 1).
+# Usage. On staging the sudo password is read from stdin, line 1, and which file
+# holds it follows the account the alias connects as:
 #
-# Which file holds that password follows the account the alias connects as, and
-# each account has its own file per environment, because staging and production
-# are separate hosts with separate passwords:
-#
-#   shared footbag account:  ~/AWS/AWS_OPERATOR.txt   ~/AWS/AWS_OPERATOR_PRODUCTION.txt
+#   shared footbag account:  ~/AWS/AWS_OPERATOR.txt
 #   your own named account:  ~/AWS/DEV_TESTER_HOST.txt  (staging only; none on production)
 #
-# A run started without the redirect names the one it needs.
+# A staging run started without the redirect names the one it needs. On
+# production the password is asked for once at the terminal:
 #
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/reclaim-host-disk.sh --target production
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/reclaim-host-disk.sh --target production --apply
+#   bash scripts/reclaim-host-disk.sh --target production
+#   bash scripts/reclaim-host-disk.sh --target production --apply
 #
 # Flags:
 #   --target <staging|production>  required; never defaulted.
 #   --apply                        reclaim, rather than only report.
 #
-# The confirmation is read from the terminal, never from stdin: stdin carries
-# the credential file, and a prompt reading it would swallow the password.
+# The confirmation is read from the terminal, never from stdin: on staging stdin
+# carries the credential file, and a prompt reading it would swallow the password.
 #
 # Test seams (CI only; operators never set these), each announced on stderr:
 # RECLAIM_HOST_DISK_AWS_BIN and RECLAIM_HOST_DISK_TERRAFORM_BIN replace the

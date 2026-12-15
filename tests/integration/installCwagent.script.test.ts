@@ -29,7 +29,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import {
-  mkdtempSync, rmSync, writeFileSync, chmodSync, readFileSync, existsSync, readdirSync,
+  mkdtempSync, mkdirSync, rmSync, writeFileSync, chmodSync, readFileSync, existsSync, readdirSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -59,6 +59,33 @@ let stubDir: string;
 beforeEach(() => {
   stubDir = mkdtempSync(join(tmpdir(), 'footbag-test-cwagent-install-'));
 });
+
+/**
+ * Runs an installer with its host sudo password the way each environment gives
+ * it. Staging's is the redirected file's line on stdin. Production's is handed
+ * on by a calling run, as the bootstrap hands it: piped, with the marker on the
+ * one call; Node's own stdin for a child is a socket, so bash makes the pipe.
+ * The credential rule reads which account the alias connects as, so a stand-in
+ * `ssh` answers that the production alias connects as the shared account.
+ */
+function spawnWithPassword(script: string, environment: string, args: string[], env: NodeJS.ProcessEnv) {
+  const pathBin = join(stubDir, 'path-bin');
+  mkdirSync(pathBin, { recursive: true });
+  writeFileSync(join(pathBin, 'ssh'), [
+    '#!/usr/bin/env bash',
+    'if [[ "${1:-}" == "-G" ]]; then printf "user footbag\\nhostname 203.0.113.10\\n"; exit 0; fi',
+    'echo "stand-in ssh: connections go through FOOTBAG_HOST_SSH_BIN" >&2; exit 99',
+  ].join('\n'), { mode: 0o755 });
+  const full = { ...env, PATH: `${pathBin}:${env.PATH ?? process.env.PATH ?? ''}` };
+  const path = join(process.cwd(), script);
+  return environment === 'production'
+    ? spawnSync('bash', ['-c', 'printf "%s\\n" stub-sudo-pass | FOOTBAG_HOST_PASSWORD_HANDOFF=1 bash "$@"', '_', path, ...args], {
+      cwd: process.cwd(), encoding: 'utf-8', env: full, ...SPAWN_GUARD,
+    })
+    : spawnSync('bash', [path, ...args], {
+      cwd: process.cwd(), encoding: 'utf-8', input: 'stub-sudo-pass\n', env: full, ...SPAWN_GUARD,
+    });
+}
 
 /** A tool-version list whose agent pin is filled in. */
 function pinnedManifest(sha = 'b'.repeat(64)): string {
@@ -105,20 +132,14 @@ function runInstall(script: string, environment: string, opts: { hostKey?: strin
   chmodSync(aws, 0o755);
   const knownHosts = join(stubDir, 'known_hosts');
   writeFileSync(knownHosts, `footbag-${environment} ssh-ed25519 AAAAstub\n`, { mode: 0o600 });
-  const r = spawnSync('bash', [join(process.cwd(), script), ...(opts.args ?? [])], {
-    cwd: process.cwd(),
-    encoding: 'utf-8',
-    input: 'stub-sudo-pass\n',
-    env: {
-      ...process.env,
-      ...NO_AWS_CREDENTIALS,
-      ...awsIdentityStubEnv(stubDir),
-      IAM_KEY_AWS_BIN: aws,
-      FOOTBAG_HOST_SSH_BIN: ssh,
-      FOOTBAG_KNOWN_HOSTS: knownHosts,
-      FOOTBAG_TOOL_VERSIONS: opts.manifest ?? pinnedManifest(),
-    },
-    ...SPAWN_GUARD,
+  const r = spawnWithPassword(script, environment, opts.args ?? [], {
+    ...process.env,
+    ...NO_AWS_CREDENTIALS,
+    ...awsIdentityStubEnv(stubDir),
+    IAM_KEY_AWS_BIN: aws,
+    FOOTBAG_HOST_SSH_BIN: ssh,
+    FOOTBAG_KNOWN_HOSTS: knownHosts,
+    FOOTBAG_TOOL_VERSIONS: opts.manifest ?? pinnedManifest(),
   });
   return { status: r.status, stderr: r.stderr ?? '', stdout: r.stdout ?? '' };
 }
@@ -143,6 +164,12 @@ describe.each(INSTALLERS)('$script — the pinned agent package and a rebuilt ho
     expect(r.stderr).toMatch(new RegExp(`REFUSING: ${publisher} already holds an access key, and this host holds none of them`));
     expect(r.stderr).toMatch(new RegExp(`bash ${script.replace(/\./g, '\\.')} --rotate`));
     expect(r.stderr).toMatch(/--retire AKIAEXAMPLEEXAMPLE02/);
+    if (environment === 'production') {
+      // Defect caught: production's rotation and retirement named with a
+      // credential redirect, which production's installer no longer reads.
+      expect(r.stderr).toMatch(/^ {12}bash scripts\/install-cwagent-production\.sh --rotate$/m);
+      expect(r.stderr).toMatch(/^ {12}bash scripts\/install-cwagent-production\.sh --retire AKIAEXAMPLEEXAMPLE02$/m);
+    }
     expect(r.stderr).toMatch(/--delete AKIAEXAMPLEEXAMPLE02/);
     expect(readFileSync(join(stubDir, 'calls.log'), 'utf-8')).not.toMatch(/create-access-key/);
     // The bootstrap mints no key, so pointing the operator at it would leave
@@ -164,6 +191,13 @@ describe.each(INSTALLERS)('$script — the pinned agent package and a rebuilt ho
     expect(readFileSync(join(stubDir, 'calls.log'), 'utf-8')).not.toMatch(/create-access-key/);
     expect(r.stdout).toContain('translated its config and is running');
     expect(r.stdout).toContain('Publishing is not yet proven');
+    if (environment === 'production') {
+      // Defect caught: production's upgrade, as the bootstrap runs it with the
+      // password handed on, asking at the terminal again or sending the host
+      // something other than the one handed-on line.
+      expect(r.stderr).toContain('credential: handed on by the calling run');
+      expect(streams.split('\n').filter((l) => l === 'stub-sudo-pass').length).toBeGreaterThan(0);
+    }
   });
 
   // Defect caught: the wrapper's closing line claimed the agent was upgraded
@@ -230,6 +264,11 @@ describe.each(INSTALLERS)('$script — the pinned agent package and a rebuilt ho
     const r = runInstall(script, environment, { hostKey: '', userKeys: '', args: ['--upgrade'] });
     expect(r.status).toBe(1);
     expect(r.stderr).toMatch(/--upgrade keeps the key the host holds/);
+    // Defect caught: production's fix printed with a credential redirect, or
+    // an empty one, when production's installer asks at the terminal.
+    if (environment === 'production') {
+      expect(r.stderr).toMatch(/^ +bash scripts\/install-cwagent-production\.sh --rotate$/m);
+    }
     expect(existsSync(join(stubDir, 'streams.log')) ? readFileSync(join(stubDir, 'streams.log'), 'utf-8') : '').not.toMatch(/CWAGENT_KEEP_CREDENTIALS/);
   });
 
@@ -302,21 +341,15 @@ function run(script: string, args: string[], stubOpts: Parameters<typeof awsStub
   chmodSync(ssh, 0o755);
   const knownHosts = join(stubDir, 'known_hosts');
   writeFileSync(knownHosts, `footbag-${environment} ssh-ed25519 AAAAstub\n`, { mode: 0o600 });
-  const result = spawnSync('bash', [join(process.cwd(), script), ...args], {
-    cwd: process.cwd(),
-    encoding: 'utf-8',
-    input: 'stub-sudo-pass\n',
-    env: {
-      ...process.env,
-      ...NO_AWS_CREDENTIALS,
-      // The run settles and proves its operator identity before it mints a key.
-      ...awsIdentityStubEnv(stubDir),
-      IAM_KEY_AWS_BIN: stub,
-      CWAGENT_VERIFY_AWS_BIN: stub,
-      FOOTBAG_HOST_SSH_BIN: ssh,
-      FOOTBAG_KNOWN_HOSTS: knownHosts,
-    },
-    ...SPAWN_GUARD,
+  const result = spawnWithPassword(script, environment, args, {
+    ...process.env,
+    ...NO_AWS_CREDENTIALS,
+    // The run settles and proves its operator identity before it mints a key.
+    ...awsIdentityStubEnv(stubDir),
+    IAM_KEY_AWS_BIN: stub,
+    CWAGENT_VERIFY_AWS_BIN: stub,
+    FOOTBAG_HOST_SSH_BIN: ssh,
+    FOOTBAG_KNOWN_HOSTS: knownHosts,
   });
   return {
     status: result.status,
@@ -494,18 +527,30 @@ describe.each(INSTALLERS)('$script — the credential file reaches the host one 
     const cred = join(stubDir, 'credential.txt');
     writeFileSync(cred, 'stub-sudo-pass\nSECOND-LINE-MARKER\nTHIRD-LINE-MARKER\n', { mode: 0o600 });
 
-    // Standard input is the credential file; the controlling terminal, standard
-    // output and standard error are a pseudo-terminal that answers the vault
-    // prompt when it is asked.
+    // On staging standard input is the credential file; the controlling
+    // terminal, standard output and standard error are a pseudo-terminal that
+    // answers the vault prompt when it is asked. Production has no file: its
+    // password is typed at that terminal first, as an operator runs it, and
+    // the credential rule's alias lookup is answered by a stand-in `ssh`.
+    const prod = environment === 'production';
+    const pathBin = join(stubDir, 'path-bin');
+    mkdirSync(pathBin, { recursive: true });
+    writeFileSync(join(pathBin, 'ssh'), [
+      '#!/usr/bin/env bash',
+      'if [[ "${1:-}" == "-G" ]]; then printf "user footbag\\nhostname 203.0.113.10\\n"; exit 0; fi',
+      'exit 99',
+    ].join('\n'), { mode: 0o755 });
+    const bare = `bash ${JSON.stringify(join(process.cwd(), script))}`;
     const r = spawnAtTerminal(
-      `bash ${JSON.stringify(join(process.cwd(), script))} < ${JSON.stringify(cred)}`,
+      prod ? bare : `${bare} < ${JSON.stringify(cred)}`,
       {
         cwd: process.cwd(),
-        typed: 'VAULTED\n',
+        typed: prod ? 'stub-sudo-pass\nVAULTED\n' : 'VAULTED\n',
         env: {
           ...process.env,
           ...NO_AWS_CREDENTIALS,
           ...awsIdentityStubEnv(stubDir),
+          PATH: `${pathBin}:${process.env.PATH ?? ''}`,
           IAM_KEY_AWS_BIN: aws,
           FOOTBAG_HOST_SSH_BIN: ssh,
           FOOTBAG_KNOWN_HOSTS: knownHosts,
@@ -514,6 +559,12 @@ describe.each(INSTALLERS)('$script — the credential file reaches the host one 
       },
     );
     expect(r.status, r.stdout).toBe(0);
+    if (prod) {
+      // Defect caught: production's installer reading its password off stdin,
+      // which no longer carries it, or asking for it more than once.
+      expect(r.stdout.split('Host sudo password for footbag-production: ').length - 1, r.stdout).toBe(1);
+      expect(r.stdout).toContain('credential: typed at the terminal');
+    }
 
     const streams = readdirSync(sessions).map((f) => readFileSync(join(sessions, f), 'utf-8'));
     // Three sessions: the host's identity, the key it holds, then the install

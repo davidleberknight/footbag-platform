@@ -21,6 +21,7 @@ import BetterSqlite3 from 'better-sqlite3';
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
 import { spawnAtTerminal } from '../fixtures/ptySession';
 import { hostIdentityAnswer } from '../fixtures/hostIdentityStub';
+import { HANDED_ON_NOTE, PRODUCTION_PROMPT, handedOnRun } from '../fixtures/productionPasswordHandoff';
 
 const REMOTE_HALF = join(process.cwd(), 'scripts/internal/cutover-marker-remote.sh');
 const MARKER_SCRIPT = join(process.cwd(), 'scripts/cutover-marker.sh');
@@ -195,11 +196,35 @@ describe('the operator-facing marker script', () => {
   it('refuses a move nobody confirmed at a terminal, sending no move', () => {
     // Defect caught: the destructive-deploy protection moved by a script or an
     // agent session with no person at a terminal.
+    // Production's password is handed on, as a calling run hands it, so the
+    // refusal met is the confirmation's and not the password's.
     const { env, sessions } = standInHost();
-    const res = runOperator(['--target', 'production', '--set', 'reversed'], env);
+    const res = handedOnRun(['bash', OPERATOR_SCRIPT, '--target', 'production', '--set', 'reversed'], 'fixture-sudo-password', env);
     expect(res.status).toBe(1);
+    expect(res.stderr).toContain(HANDED_ON_NOTE);
     expect(res.stderr).toContain('not confirmed');
     expect(sent(sessions)).not.toContain('MARKER_ACTION=set-');
+  });
+
+  it('refuses production with no terminal and nothing handed on, sending nothing', () => {
+    // Defect caught: an old `< credential-file` invocation, or a scheduled job,
+    // reaching production's cutover markers on a password nobody typed.
+    const { env, sessions } = standInHost();
+    const res = runOperator(['--target', 'production', '--status'], env);
+    expect(res.status).toBe(1);
+    expect(res.stderr).toMatch(/typed at the terminal, and this\s+run has none/);
+    expect(sent(sessions)).toBe('');
+  });
+
+  it('takes production\'s password handed on by a calling run and sends it to the host', () => {
+    // Defect caught: the guard read the live-marker script runs, whose output
+    // is captured, asking again or failing for want of a terminal.
+    const { env, sessions } = standInHost();
+    const res = handedOnRun(['bash', OPERATOR_SCRIPT, '--target', 'production', '--status'], 'fixture-sudo-password', env);
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stderr).not.toContain(PRODUCTION_PROMPT);
+    expect(sent(sessions).split('\n')[0]).toBe('fixture-sudo-password');
+    expect(sent(sessions)).toContain('MARKER_ACTION=status');
   });
 
   it('sends a dry run without asking and moves nothing', () => {

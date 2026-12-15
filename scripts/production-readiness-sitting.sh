@@ -83,17 +83,19 @@
 # with --changed it runs only those not yet recorded ok or whose recorded row
 # has lapsed, which on staging includes a row whose code has changed since.
 #
-# THE CREDENTIAL. The host sudo password arrives once, on stdin, from the file
-# the environment's alias selects. It goes on stdin to exactly the steps that
-# take it, never in argv; every other step reads the terminal on stdin. A
-# production step that acts on staging gets staging's password the same way,
-# read from the file staging's alias selects when that step runs. The
+# THE CREDENTIAL. The host sudo password arrives once. Staging's comes on
+# stdin, from the file the environment's alias selects; production's is never
+# filed, so the run asks for it once at the terminal. It goes on stdin to
+# exactly the steps that take it, never in argv, production's marked as handed
+# on so the step does not ask again; every other step reads the terminal on
+# stdin. A production step that acts on staging gets staging's password the
+# same way, read from the file staging's alias selects when that step runs. The
 # production deploy reads its own password at the terminal, by its own design.
 #
 # WHAT IT REFUSES.
 #   - A run with no --target, or any target but staging or production.
-#   - A real run with a terminal on stdin (the credential file is named), or
-#     with no terminal to ask on.
+#   - A real staging run with a terminal on stdin (the credential file is
+#     named), or any run with no terminal to ask on.
 #   - Any AWS identity but the footbag-operator IAM user.
 #   - A cutover log that is missing. Each row goes at the end of this pass's
 #     own section, so a section added after it is left where it is.
@@ -112,13 +114,15 @@
 #     --target staging [--from-step <id>] [--to-step <id>]
 #   < ~/AWS/AWS_OPERATOR.txt bash scripts/production-readiness-sitting.sh \
 #     --target staging --group <proofs|drills> [--changed]
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt \
-#     bash scripts/production-readiness-sitting.sh --target production
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt \
-#     bash scripts/production-readiness-sitting.sh --target production --pass 2
+#   bash scripts/production-readiness-sitting.sh --target production
+#   bash scripts/production-readiness-sitting.sh --target production --pass 2
 #   bash scripts/production-readiness-sitting.sh --target <env> --dry-run
-#   < <credential file> bash scripts/production-readiness-sitting.sh \
-#     --target <env> --status
+#   < ~/AWS/AWS_OPERATOR.txt bash scripts/production-readiness-sitting.sh \
+#     --target staging --status
+#   bash scripts/production-readiness-sitting.sh --target production --status
+#
+# A production run, and a production --status, asks for the host sudo password
+# once at the terminal.
 #
 # Flags:
 #   --target <staging|production>  Required, no default.
@@ -135,8 +139,9 @@
 #   --dry-run   List the steps and their commands. Reads nothing, runs nothing,
 #               writes nothing, and needs no credential.
 #   --status    Run only the proof commands, read the rest from the log, and
-#               write nothing. Without a credential on stdin the proofs that
-#               need one read UNKNOWN. A read proved by its own output
+#               write nothing. Without a credential (on staging, none on
+#               stdin; on production, an empty answer when it asks once at
+#               the terminal) the proofs that need one read UNKNOWN. A read proved by its own output
 #               (stdout=) is read from the log here, as it is not re-run. A
 #               row recorded ok reads LAPSED, and pending, when it names no
 #               commit or the code it ran has changed since. The staging pass
@@ -184,6 +189,9 @@ done
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=lib/host-env-remote.sh
 source "${REPO_ROOT}/scripts/lib/host-env-remote.sh"
+# A sitting is started by a person, never by another run, so production's
+# password is typed here: a handoff marker it was started with is dropped.
+operator_password_handoff_refuse
 require_target "$TARGET" staging production || exit 2
 case "$PASS" in
   1) ;;
@@ -403,9 +411,12 @@ PRODUCTION_STEPS=(
   'p02c|idem|cred|rerun|scripts/step-amazon-linux.sh --target production'
   'p03|idem|tty|rerun|scripts/terraform-apply-all.sh --target production'
   'p04a|once|tty|log|deploy_to_aws.sh --target production --all-data -W'
-  'p04b|read|tty|-|npm run test:deployed -- --target production'
+  # The browser check asks production's host for its address, which takes the
+  # host password, so each of its rows is cred and is handed the one typed at
+  # the start rather than asking again.
+  'p04b|read|cred|-|npm run test:deployed -- --target production'
   # The origin answers through CloudFront and through nothing else.
-  'p04c|read|tty|-|scripts/verify-origin-fence.sh --target production'
+  'p04c|read|cred|-|scripts/verify-origin-fence.sh --target production'
   'p05a|read|cred|-|scripts/step-amazon-linux.sh --target production --status'
   'p05b|read|cred|-|scripts/check-vulnerabilities.sh --target production'
   'p05c|once|cred|log|scripts/restart-host.sh --target production'
@@ -434,13 +445,13 @@ PRODUCTION_STEPS=(
   'p07n|read|cred|-|scripts/payments-pause.sh --target production --status'
   'p07o|read|tty|stdout=^No findings\.$|scripts/verify-dev-tester-role-denials.sh --profile footbag-operator'
   'p08d|once|cred|log|scripts/verify-prod-email.sh --profile footbag-production-runtime --read-profile footbag-operator --outbox'
-  'p08e|once|tty|log|scripts/verify-prod-email.sh --profile footbag-production-runtime --read-profile footbag-operator --bounce-probe'
-  'p08f|read|tty|after=p08e+5|scripts/host-diagnostics.sh --target production ses-bounces --since {SINCE<p08e}'
+  'p08e|once|cred|log|scripts/verify-prod-email.sh --profile footbag-production-runtime --read-profile footbag-operator --bounce-probe'
+  'p08f|read|cred|after=p08e+5|scripts/host-diagnostics.sh --target production ses-bounces --since {SINCE<p08e}'
   # A staged bulk send at the outbox's cadence, then hard-bounce suppression
   # proved on a disposable member the proof creates and deletes.
   'p08h|once|tty|log|scripts/rehearse-bulk-send.sh --target production --scenario success --count 50 --raw-probe'
   'p08i|once|cred|log|scripts/verify-prod-email.sh --profile footbag-production-runtime --read-profile footbag-operator --suppression-proof'
-  'p10a|read+act|tty|-|scripts/host-diagnostics.sh --target production onboarding --since {SINCE<p04a}||First admin. In a browser on the CloudFront distribution address, register the person who will be the first admin at /register as an ordinary member, verify their email, and finish the sign-up wizard: the claim page sends anyone mid-wizard back to it. This step then reads that a member registered since the rebuild at p04a is verified and through the wizard. Next, p10b mints a one-time admin claim token and prints it here; paste it at /admin/bootstrap-claim rather than typing it, since five wrong tries lock the claim for an hour.'
+  'p10a|read+act|cred|-|scripts/host-diagnostics.sh --target production onboarding --since {SINCE<p04a}||First admin. In a browser on the CloudFront distribution address, register the person who will be the first admin at /register as an ordinary member, verify their email, and finish the sign-up wizard: the claim page sends anyone mid-wizard back to it. This step then reads that a member registered since the rebuild at p04a is verified and through the wizard. Next, p10b mints a one-time admin claim token and prints it here; paste it at /admin/bootstrap-claim rather than typing it, since five wrong tries lock the claim for an hour.'
   'p10b|once|tty|log|scripts/admin-bootstrap-token.sh --target production --profile footbag-operator provision'
   'p10c|read|tty|stdout=^ABSENT:|scripts/admin-bootstrap-token.sh --target production --profile footbag-operator status --wait-minutes 30'
   'p10d|read|cred|stdout=6\. First admin +DONE|scripts/bringup-status.sh --target production --profile footbag-operator'
@@ -463,7 +474,7 @@ PRODUCTION_STEPS=(
   # is deferred for want of the test's age metric, which takes up to a quarter
   # of an hour.
   'p13d2|idem|cred|rerun|scripts/install-backup-timer.sh --target production'
-  'p13f3|read+mail|tty|-|scripts/host-diagnostics.sh --target production active-alarms'
+  'p13f3|read+mail|cred|-|scripts/host-diagnostics.sh --target production active-alarms'
   'p13g|idem|tty|rerun|scripts/set-terraform-gate.sh --target production --gate enable_host_key_alarm --state on'
   'p13h|idem|tty|rerun|scripts/set-terraform-gate.sh --target production --gate enable_jobs_heartbeat_alarm --state on'
   'p13i|read|tty|-|scripts/send-test-alarm.sh --target production --status --expect OK --wait-minutes 30 --alarm footbag-production-jobs-missed-run --alarm footbag-production-captcha-unavailable'
@@ -471,7 +482,7 @@ PRODUCTION_STEPS=(
   'p13k|once+mail|tty|log|scripts/prove-audit-alarms.sh'
   'p13d3|idem|tty|defer=3|scripts/set-terraform-gate.sh --target production --gate enable_restore_test_alarm --state on'
   'p14a|once+mail|tty|log|scripts/host-break-glass.sh --drill --target production'
-  'p14a1|read+mail|tty|-|scripts/host-diagnostics.sh --target production alarm-events --since {SINCE<p14a} --alarm footbag-production-break-glass-host-access'
+  'p14a1|read+mail|cred|-|scripts/host-diagnostics.sh --target production alarm-events --since {SINCE<p14a} --alarm footbag-production-break-glass-host-access'
   'p14b|read+mail|tty|-|scripts/list-host-access-mints.sh --since {SINCE<p14a}'
   # The production archive is final and published, so it is not published or
   # copied again: one pull check and the replication rule are left.
@@ -504,7 +515,7 @@ PRODUCTION_STEPS=(
   'p21d|once|cred|log|scripts/activate-payments.sh --target production --profile footbag-operator'
   # Arming deploys, so the pages are read after it.
   'p21e|once|tty|log|scripts/arming.sh --target production --switch payments --state armed --profile footbag-operator'
-  'p21c0|read|tty|-|npm run test:deployed -- --target production'
+  'p21c0|read|cred|-|npm run test:deployed -- --target production'
   # Each Stripe test-mode act is read from the platform's own rows and from
   # Stripe with the key Parameter Store holds, over everything since payments
   # were armed at p21e, so a re-run reads the act already made.
@@ -578,13 +589,13 @@ PRODUCTION_STEPS=(
   # A restored host starts with almost no CPU allowance and the drill never
   # waits for it, so the deploy's refusal becomes a warning.
   'p90g|once|tty|log|deploy_to_aws.sh --target production --despite-low-cpu'
-  'p90g1|read|tty|-|npm run test:deployed -- --target production'
+  'p90g1|read|cred|-|npm run test:deployed -- --target production'
   'p90h|read|cred|-|scripts/bootstrap-host.sh --target production --status'
   'p90j|read|cred|stdout=^  Members: +[1-9][0-9]*$ && ^  Newest audit: +[0-9]{4}-|scripts/restore-db.sh --target production --drill'
   'p90k|read|tty|-|scripts/verify-alarm-mail.sh --target production --since {SINCE<p90f} --windows-file {RUNS_FILE<p90f} --unexplained footbag-production-iam-write footbag-production-alerting-disabled footbag-production-break-glass-host-access'
   # Memory on the restored host while nothing heavy runs, before the fresh
   # instance's bootstrap leans on it.
-  'p90k1|read|tty|-|scripts/host-diagnostics.sh --target production memory-detail --check'
+  'p90k1|read|cred|-|scripts/host-diagnostics.sh --target production memory-detail --check'
   'p90l|once|cred|log|scripts/restore-host.sh --target production --delete-old'
   # The fresh-instance rebuild stands on its own marker and email reads, taken
   # just before it, so a stop at it resumes here rather than at p90a, which
@@ -602,7 +613,7 @@ PRODUCTION_STEPS=(
   # staging's is at s11o to s11q.
   'p90q1|read|cred|-|scripts/harden-sshd.sh --target production --expect-hardened'
   'p90q2|read|cred|-|scripts/verify-host-env.sh --target production'
-  'p90q3|read|tty|-|npm run test:deployed -- --target production'
+  'p90q3|read|cred|-|npm run test:deployed -- --target production'
   'p90r|once|tty|log|scripts/restore-bucket.sh --target production --bucket media --drill'
   'p90s|once|tty|log|scripts/restore-bucket.sh --target production --bucket archive --drill'
   # As at s13c, the fresh instance's first automatic snapshot.
@@ -610,11 +621,11 @@ PRODUCTION_STEPS=(
   # The daily token cleanup ran on the fresh instance, so it is read once the
   # UTC day has turned. A run the replaced instance made, carried over in the
   # restored database, is older than the replacement and does not count.
-  'p90t1|read|tty|after=p90m@00:00+15|scripts/host-diagnostics.sh --target production job-runs SYS_Cleanup_Expired_Tokens --since {SINCE<p90m}'
+  'p90t1|read|cred|after=p90m@00:00+15|scripts/host-diagnostics.sh --target production job-runs SYS_Cleanup_Expired_Tokens --since {SINCE<p90m}'
   # The video-curation walk, by a person, read back from what it left in the
   # database. It is made on the fresh instance, and the migration cases' deploys
   # and restore must leave it standing, which p92c reads again.
-  'p92|read+act|tty|-|scripts/host-diagnostics.sh --target production curation-walk --since {SINCE<p90m}||Video curation on production. Signed in as an administrator, upload an MP4 on the curator upload page, reach "Transcode succeeded.", then delete that item. Add one YouTube item, edit it, and leave it there. This step then reads that an upload since the fresh instance finished its transcode and was deleted, and that a YouTube item was added, edited and still stands.'
+  'p92|read+act|cred|-|scripts/host-diagnostics.sh --target production curation-walk --since {SINCE<p90m}||Video curation on production. Signed in as an administrator, upload an MP4 on the curator upload page, reach "Transcode succeeded.", then delete that item. Add one YouTube item, edit it, and leave it there. This step then reads that an upload since the fresh instance finished its transcode and was deleted, and that a YouTube item was added, edited and still stands.'
   # The migration cases: all of them on staging, on a copy of production; the
   # short form on production only once those passed. Staging is rebuilt without
   # that copy at the end of the pass (p91d).
@@ -625,7 +636,7 @@ PRODUCTION_STEPS=(
   'p91b|once|scred|log|scripts/restore-db.sh --target staging --production-copy'
   'p91c|once|scred|log|scripts/migration-case-matrix.sh --target staging'
   'p91|once|cred|log|scripts/migration-case-matrix.sh --target production'
-  'p92c|read|tty|-|scripts/host-diagnostics.sh --target production curation-walk --since {SINCE<p90m}'
+  'p92c|read|cred|-|scripts/host-diagnostics.sh --target production curation-walk --since {SINCE<p90m}'
   'p91e|read|cred|-|scripts/load-check.sh --target production'
   # Every production alarm is proved here or by an earlier step, as the proof
   # table in scripts/lib/alarm-proofs.tsv lists: forced for real where the
@@ -690,7 +701,7 @@ PRODUCTION_PASS2_STEPS=(
   'p2-5g|idem|tty|rerun|scripts/set-terraform-gate.sh --target production --gate close_origin_port_80 --state on'
   'p2-5h|once|cred|log|scripts/provision-origin-tls.sh --target production --force-renewal'
   # With port 80 closed, the fence read again, now including the origin name.
-  'p2-5j|read|tty|-|scripts/verify-origin-fence.sh --target production'
+  'p2-5j|read|cred|-|scripts/verify-origin-fence.sh --target production'
   # With the hop on the origin name and the fence read, the third-party
   # nip.io name leaves the values file.
   'p2-5k|idem|tty|rerun|scripts/production-cutover.sh --target production --stage nip-io-removal'
@@ -710,7 +721,7 @@ PRODUCTION_PASS2_STEPS=(
   'p2-8b|ask|-|log|Archive walk. On preview.footbag.org, sign in as a member and open the Legacy Archive link; then sign out and reload the archive page. Did the archive open with no second sign-in, and was it refused after you signed out? Answer yes only if both are true.'
   'p2-9a0|idem|tty|rerun|scripts/provision-turnstile-key.sh --target production hostnames --add footbag.org --add www.footbag.org'
   # Before the dress rehearsal, the outbox holds nothing waiting to be sent.
-  'p2-9a|read|tty|stdout=^\[\]$|scripts/host-diagnostics.sh --target production outbox-pending'
+  'p2-9a|read|cred|stdout=^\[\]$|scripts/host-diagnostics.sh --target production outbox-pending'
   'p2-9b|once|tty|log|scripts/production-cutover.sh --target production --stage rehearsal'
   'p2-9c|once|tty|log|deploy_to_aws.sh --target production'
   'p2-9d|read+act|tty|-|scripts/verify-dress-rehearsal.sh --target production --profile footbag-operator||Dress rehearsal (gate OR15). Have the testers walk www.footbag.org through a CloudFront edge address, as the runbook'"'"'s rehearsal step gives it. This step then reads, through an edge address with curl --resolve, that www serves the platform and the apex answers 301 to www.'
@@ -750,7 +761,7 @@ PRODUCTION_PASS3_STEPS=(
   # refuses a schema that differs from the database's, which would need a full
   # load here first. Then every read of it, and the testers' walk.
   'p3-3b|once|tty|log|deploy_to_aws.sh --target production'
-  'p3-3b1|read|tty|-|npm run test:deployed -- --target production'
+  'p3-3b1|read|cred|-|npm run test:deployed -- --target production'
   "${PASS3_READS_3[@]}"
   'p3-2p|read|tty|-|scripts/verify-archive-edge.sh --target production --profile footbag-operator'
   'p3-2q|read|tty|-|scripts/verify-preview.sh --target production --profile footbag-operator'
@@ -762,7 +773,7 @@ PRODUCTION_PASS3_STEPS=(
   'p3-3p2|read|tty|-|scripts/verify-preflip-write.sh --target production'
   'p3-3q|read|cred|stdout=jwt_expiry_hours current=24([[:space:]].*)?$|scripts/reconcile-host-config.sh --target production --status --key jwt_expiry_hours'
   'p3-3r|read|tty|-|scripts/verify-terraform-parity.sh'
-  'p3-4c|read+act|tty|-|scripts/host-diagnostics.sh --target production onboarding --admins||First administrator identity match. The first administrator, having claimed at /admin/bootstrap-claim on preview, finishes the onboarding wizard'"'"'s claim task (go-live plan step 13a). This step then reads that every administrator is through the wizard and linked to their historical record.'
+  'p3-4c|read+act|cred|-|scripts/host-diagnostics.sh --target production onboarding --admins||First administrator identity match. The first administrator, having claimed at /admin/bootstrap-claim on preview, finishes the onboarding wizard'"'"'s claim task (go-live plan step 13a). This step then reads that every administrator is through the wizard and linked to their historical record.'
   # The one real-money test before launch, on this database, which the final
   # load replaces: a $10 donation through the live key, its webhook resent.
   # Pass 1 left payments dark on placeholders, with the pause off, so payments
@@ -801,7 +812,7 @@ PRODUCTION_PASS3_STEPS=(
 # administrator, the walk on preview, and the go decision.
 PRODUCTION_PASS4_STEPS=(
   'p4-7|read|tty|stdout=^The production archive bucket is already the source of truth|scripts/archive-source-switch.sh --target production --dry-run'
-  'p4-7a|read+act|tty|-|scripts/host-diagnostics.sh --target production login-capable||Remove every test account through the member account-deletion flow. This step then reads that three or fewer sign-in-capable accounts are left on production, the most the load at p4-8a allows.'
+  'p4-7a|read+act|cred|-|scripts/host-diagnostics.sh --target production login-capable||Remove every test account through the member account-deletion flow. This step then reads that three or fewer sign-in-capable accounts are left on production, the most the load at p4-8a allows.'
   # The members' real data goes on only with code CI has finished with, though
   # production is not marked live until after the load.
   'p4-7z|read|tty|-|scripts/verify-production-release.sh --ci-green'
@@ -810,7 +821,7 @@ PRODUCTION_PASS4_STEPS=(
   # the load began runs the pause itself (offer_owed_steps).
   'p4-8a|once|tty|log|deploy_to_aws.sh --target production --all-data -W --final-member-load'
   'p4-8b|once|cred|log|scripts/payments-pause.sh --target production --pause --reason paused-until-launch'
-  'p4-8c|read|tty|-|scripts/host-diagnostics.sh --target production tier-mapping'
+  'p4-8c|read|cred|-|scripts/host-diagnostics.sh --target production tier-mapping'
   'p4-8d|read|tty|-|scripts/verify-final-import.sh --target production'
   # Here, while a reload is still the way out of a failure.
   'p5-6|read|tty|-|npm run test:smoke -- --target production'
@@ -830,7 +841,7 @@ PRODUCTION_PASS4_STEPS=(
   'p5-1a|read|cred|-|scripts/verify-host-env.sh --target production'
   'p5-2a|once|tty|log|scripts/admin-bootstrap-token.sh --target production --profile footbag-operator provision'
   'p5-2b|read|tty|stdout=^ABSENT:|scripts/admin-bootstrap-token.sh --target production --profile footbag-operator status --wait-minutes 30'
-  'p5-2c|read+act|tty|-|scripts/host-diagnostics.sh --target production onboarding --admins||First administrator identity match. The first administrator, having claimed at /admin/bootstrap-claim on preview, finishes the onboarding wizard'"'"'s claim task (go-live plan step 13a). This step then reads that every administrator is through the wizard and linked to their historical record.'
+  'p5-2c|read+act|cred|-|scripts/host-diagnostics.sh --target production onboarding --admins||First administrator identity match. The first administrator, having claimed at /admin/bootstrap-claim on preview, finishes the onboarding wizard'"'"'s claim task (go-live plan step 13a). This step then reads that every administrator is through the wizard and linked to their historical record.'
   # A second person who can act if the first administrator's account fails. One
   # who signs in with a footbag.org address waits until its mail has moved, so
   # the window asks again (p5-3b), before anything there depends on it.
@@ -881,7 +892,7 @@ PRODUCTION_PASS5_STEPS=(
   # The host moves onto www while the outside mail tests run; the notice stays
   # up. Mail queued under the preview address drains before the pause: a paused
   # outbox fills rather than empties.
-  'p6-1|read|tty|stdout=^\[\]$|scripts/host-diagnostics.sh --target production outbox-pending'
+  'p6-1|read|cred|stdout=^\[\]$|scripts/host-diagnostics.sh --target production outbox-pending'
   'p6-1a|once|cred|log|scripts/outbound-mail-pause.sh --target production --pause --reason launch-base-address-change'
   'p6-2b|once|tty|log|scripts/production-cutover.sh --target production --stage launch'
   'p6-2c|once|tty|log|deploy_to_aws.sh --target production'
@@ -901,7 +912,7 @@ PRODUCTION_PASS6_STEPS=(
   # Each work-queue area group takes the platform's mail, before its digests
   # are turned on.
   'p4-3a|once|tty|log|scripts/verify-queue-addresses.sh --target production'
-  'p6-4a|read+act|tty|-|scripts/host-diagnostics.sh --target production topic-routes||Area digests. On the System Parameters page, set all six work_queue_topic_route settings to 1. This step then reads that every one is on.'
+  'p6-4a|read+act|cred|-|scripts/host-diagnostics.sh --target production topic-routes||Area digests. On the System Parameters page, set all six work_queue_topic_route settings to 1. This step then reads that every one is on.'
   # Live payments. The live key has been in place since pass 3's one $10 test,
   # so this replaces no key and takes no donation.
   'p6-5a|once|tty|log|scripts/create-stripe-endpoint.sh --target production --mode live --verify --repair'
@@ -1190,14 +1201,17 @@ unmute_if_muted() {
 # (the stopped one among them) and none it has just done, whether or not the
 # stopped run had --changed itself: without it, the resumed run would repeat
 # the group's one-time acts from its start.
+# Production's password is typed, never redirected, so its line names no file.
 resume_line() {
+  local redirect="< <credential file> "
+  [[ "$TARGET" == production ]] && redirect=""
   if [[ -n "$GROUP" ]]; then
-    echo "  < <credential file> bash scripts/production-readiness-sitting.sh --target ${TARGET} --group ${GROUP} --changed"
+    echo "  ${redirect}bash scripts/production-readiness-sitting.sh --target ${TARGET} --group ${GROUP} --changed"
     return 0
   fi
   local pass_flag=""
   (( PASS == 1 )) || pass_flag=" --pass ${PASS}"
-  echo "  < <credential file> bash scripts/production-readiness-sitting.sh --target ${TARGET}${pass_flag} --from-step $1${TO_STEP:+ --to-step ${TO_STEP}}"
+  echo "  ${redirect}bash scripts/production-readiness-sitting.sh --target ${TARGET}${pass_flag} --from-step $1${TO_STEP:+ --to-step ${TO_STEP}}"
 }
 
 index_of() {
@@ -1292,8 +1306,21 @@ terminal_present || cr_die "no terminal to ask on: run this from an interactive 
 HAVE_CRED=0
 SUDO_PASS=""
 if [[ "$MODE" == run ]]; then
+  # On production this asks once at the terminal; every cred step is then
+  # handed what it was given.
   require_operator_stdin "scripts/production-readiness-sitting.sh --target ${TARGET}" "footbag-${TARGET}" "$TARGET" || exit 1
   HAVE_CRED=1
+elif [[ "$TARGET" == production ]]; then
+  # Production's password is never filed, so a status read asks for it once at
+  # the terminal for the reads that need the host. Giving none is allowed: the
+  # status is then read without those reads, as it is with no password.
+  acquire_rc=0
+  operator_password_acquire "footbag-${TARGET}" optional || acquire_rc=$?
+  case "$acquire_rc" in
+    0) HAVE_CRED=1 ;;
+    3) echo "No production host sudo password was given, so the status skips the reads that need the host." >&2 ;;
+    *) exit 1 ;;
+  esac
 elif [[ ! -t 0 ]]; then
   IFS= read -r SUDO_PASS || SUDO_PASS=""
   [[ -n "$SUDO_PASS" ]] && HAVE_CRED=1
@@ -2031,11 +2058,19 @@ run_child() {
     cred) pass="$SUDO_PASS" ;;
     scred) pass="$(staging_password)" || return 1 ;;
   esac
+  # Production's own password carries the handoff marker, on this one call, so
+  # the child takes it rather than asking at the terminal again. Staging's, in a
+  # staging run or a production run's scred step, is read as a credential line,
+  # as it always has been, and carries none.
+  local -a handoff=()
+  [[ "$stdin" == cred && "$TARGET" == production ]] && handoff=(env FOOTBAG_HOST_PASSWORD_HANDOFF=1)
   if [[ "$stdin" == cred || "$stdin" == scred ]]; then
     if [[ -n "$out" ]]; then
-      printf '%s\n' "$pass" | (cd "$ROOT" && FOOTBAG_CR_REPORT_TO="$report" "${cmd[@]}") >"$out" || rc=$?
+      (cd "$ROOT" && FOOTBAG_CR_REPORT_TO="$report" "${handoff[@]+"${handoff[@]}"}" "${cmd[@]}") \
+        < <(printf '%s\n' "$pass") >"$out" || rc=$?
     else
-      printf '%s\n' "$pass" | (cd "$ROOT" && FOOTBAG_CR_REPORT_TO="$report" "${cmd[@]}") || rc=$?
+      (cd "$ROOT" && FOOTBAG_CR_REPORT_TO="$report" "${handoff[@]+"${handoff[@]}"}" "${cmd[@]}") \
+        < <(printf '%s\n' "$pass") || rc=$?
     fi
   else
     if [[ -n "$out" ]]; then
@@ -2353,7 +2388,10 @@ offer_owed() {
   (( found )) || return 0
   stdin="$S_STDIN"; cmd="$S_CMD"
   if [[ "$at" == --no-ask || "$at" == "$closing" ]]; then
-    cr_error "${owed}; put it right now with < <credential file> bash ${cmd}"
+    # Production's password is typed, never redirected, so its command names no file.
+    local redirect="< <credential file> "
+    [[ "$TARGET" == production ]] && redirect=""
+    cr_error "${owed}; put it right now with ${redirect}bash ${cmd}"
     return 0
   fi
   echo "" >&2

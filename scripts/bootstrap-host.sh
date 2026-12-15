@@ -179,20 +179,23 @@
 # maintainer's call. A key the user holds and the host does not use is reported
 # for information, with the installer's --retire and --delete.
 #
-# Usage (the host sudo password is read from stdin, line 1; which file holds it
-# follows the account the alias connects as):
+# Usage. Staging's host sudo password is read from stdin, line 1; which file
+# holds it follows the account the alias connects as. Production's is asked for
+# once at the terminal and handed on to every sibling script the run starts:
 #
 #   < ~/AWS/AWS_OPERATOR.txt bash scripts/bootstrap-host.sh --target staging
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/bootstrap-host.sh --target production
+#   bash scripts/bootstrap-host.sh --target production
 #   < ~/AWS/AWS_OPERATOR.txt bash scripts/bootstrap-host.sh --target staging --status
 #   < ~/AWS/AWS_OPERATOR.txt bash scripts/bootstrap-host.sh --target staging --restore-database
 #   < ~/AWS/AWS_OPERATOR.txt bash scripts/bootstrap-host.sh --target staging --replace-instance
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/bootstrap-host.sh --target production --replace-instance
+#   bash scripts/bootstrap-host.sh --target production --replace-instance
 #
-# --status without the redirect still reports the Terraform, pin and AWS rows
-# and reads the host rows as UNKNOWN. --replace-instance always reads the
-# password from stdin: it reads the keys off the host, and on a live production
-# also stops it and takes its last backup.
+# Staging's --status without the redirect still reports the Terraform, pin and
+# AWS rows and reads the host rows as UNKNOWN; production's --status asks for
+# the password. --replace-instance always needs the password: it reads the keys
+# off the host, and on a live production also stops it and takes its last
+# backup. The production first deploy runs deploy_to_aws.sh, which asks for the
+# password itself, as every production deploy does.
 #
 # Test seams (CI only; operators never set these), each announced on stderr:
 # FOOTBAG_HOST_SSH_BIN (the ssh client, from the shared wire library),
@@ -289,8 +292,18 @@ BH_WORK="$(mktemp -d)"
 cr_cleanup rm -rf "$BH_WORK"
 
 declare -A P=()
-BH_CRED="<operator credential file>"
-operator_credential_select "$ALIAS" "$TARGET" 2>/dev/null && BH_CRED="$OPERATOR_CREDENTIAL_DISPLAY"
+# How a command this run names is given the password: staging's credential
+# file redirected in, and production's nothing, since it asks at the terminal.
+# BH_CRED is the file alone, which the step rows read; BH_REDIRECT is the
+# redirect to put before `bash`, empty on production so no command reads `< `
+# with no file named.
+BH_CRED=""
+BH_REDIRECT=""
+if [[ "$TARGET" != "production" ]]; then
+  BH_CRED="<operator credential file>"
+  operator_credential_select "$ALIAS" "$TARGET" 2>/dev/null && BH_CRED="$OPERATOR_CREDENTIAL_DISPLAY"
+  BH_REDIRECT="< ${BH_CRED} "
+fi
 
 # Every mode reaches AWS. The identity is settled and proved before anything
 # else, and held to the directly authenticated operator user: this run applies
@@ -326,8 +339,23 @@ proved() {
 
 # One line of the password into a sibling script's stdin, never the operator's
 # whole credential file, and never this run's own stdin, which the sibling would
-# otherwise inherit and read further lines from.
+# otherwise inherit and read further lines from. On production the password was
+# typed once for the whole run, so the call carries the handoff marker and the
+# sibling takes the line as handed on rather than asking at the terminal again.
 with_pass() {
+  if [[ "$TARGET" == "production" ]]; then
+    printf '%s\n' "$SUDO_PASS" | FOOTBAG_HOST_PASSWORD_HANDOFF=1 bash "$@"
+  else
+    printf '%s\n' "$SUDO_PASS" | bash "$@"
+  fi
+}
+
+# pass_through <script> [args...]
+# The same line, with no marker, for a sibling that reads the password straight
+# off stdin rather than through the shared acquisition (deploy-code.sh). The
+# marker would never be consumed there, and would reach every script that
+# sibling runs in turn.
+pass_through() {
   printf '%s\n' "$SUDO_PASS" | bash "$@"
 }
 
@@ -417,9 +445,11 @@ if [[ "$MODE" == "status" ]]; then
   bh_probe_terraform "$TARGET"
   tf_instance_name "$TARGET" 2>/dev/null && P[INSTANCE]="$TF_INSTANCE_NAME"
   bh_probe_pin "$TARGET"
-  if [[ -t 0 ]]; then
+  # Production's password is asked for at the terminal or handed on by a
+  # calling run, so only staging's terminal stdin means none was given.
+  if [[ "$TARGET" != "production" && -t 0 ]]; then
     echo "Skipping the host probe: it needs the host sudo password on stdin."
-    echo "  Re-run as: < ${BH_CRED} bash scripts/bootstrap-host.sh --target ${TARGET} --status"
+    echo "  Re-run as: ${BH_REDIRECT}bash scripts/bootstrap-host.sh --target ${TARGET} --status"
     P[HOST_REACHED]=unknown
     cr_unproved "the host rows: the run had no sudo password to read them with"
   else
@@ -514,9 +544,9 @@ if [[ "$MODE" == "replace" ]]; then
   # old host back from it needs no new key, and is named first.
   carry_rotation_named() {
     if [[ -n "${snap:-}" ]]; then
-      printf '%s' "the snapshot ${snap} still holds them, so to bring the host back with no new key: < ${BH_CRED} bash scripts/restore-host.sh --target ${TARGET} --instance-snapshot ${snap}. Otherwise "
+      printf '%s' "the snapshot ${snap} still holds them, so to bring the host back with no new key: ${BH_REDIRECT}bash scripts/restore-host.sh --target ${TARGET} --instance-snapshot ${snap}. Otherwise "
     fi
-    printf '%s' "the maintainer decides whether to give the new instance new keys: < ${BH_CRED} bash scripts/install-host-credentials.sh --target ${TARGET} --rotate, and < ${BH_CRED} bash scripts/install-cwagent-${TARGET}.sh --rotate"
+    printf '%s' "the maintainer decides whether to give the new instance new keys: ${BH_REDIRECT}bash scripts/install-host-credentials.sh --target ${TARGET} --rotate, and ${BH_REDIRECT}bash scripts/install-cwagent-${TARGET}.sh --rotate"
   }
   # Reported on any end after the destroy and before the install proved,
   # interrupts included. It states the state and withdraws nothing: the keys
@@ -534,7 +564,7 @@ if [[ "$MODE" == "replace" ]]; then
         cr_error "the run stopped while installing the host AWS access keys ${keys} on the new instance, so whether they reached it is not known here. A re-run of this route proves them there if they did, and replaces nothing again. If they did not, they are live in IAM and on no host; $(carry_rotation_named). Nothing was deleted, deactivated or withdrawn."
         ;;
       installed)
-        cr_error "the host AWS access keys ${keys} are installed on the new instance, but its credential chain was not proved there. The bootstrap proves it as its credential step: < ${BH_CRED} bash scripts/bootstrap-host.sh --target ${TARGET}. Nothing was deleted, deactivated or withdrawn."
+        cr_error "the host AWS access keys ${keys} are installed on the new instance, but its credential chain was not proved there. The bootstrap proves it as its credential step: ${BH_REDIRECT}bash scripts/bootstrap-host.sh --target ${TARGET}. Nothing was deleted, deactivated or withdrawn."
         ;;
     esac
     return 0
@@ -662,7 +692,7 @@ if [[ "$MODE" == "replace" ]]; then
         fi
         echo ""
         echo "Already replaced, and the keys are carried. Nothing was replaced again; bootstrap it next:"
-        echo "  < ${BH_CRED} bash scripts/bootstrap-host.sh --target ${TARGET}"
+        echo "  ${BH_REDIRECT}bash scripts/bootstrap-host.sh --target ${TARGET}"
         cr_finish
       fi
       cr_die "${INSTANCE} holds keys that are not live in IAM. Nothing was changed."
@@ -722,7 +752,7 @@ if [[ "$MODE" == "replace" ]]; then
           cr_error "production is live and the newest database backup in ${bucket} is ${newest:-absent}, older than one backup interval (${limit}s)."
           echo "       The database between that backup and now lives only on this host's" >&2
           echo "       disk. Find why the backups stopped before replacing it:" >&2
-          echo "         < ${BH_CRED} bash scripts/bringup-status.sh --target production --profile <prod-profile>" >&2
+          echo "         ${BH_REDIRECT}bash scripts/bringup-status.sh --target production --profile <prod-profile>" >&2
           echo "       Nothing was changed." >&2
           exit 1
         fi
@@ -806,7 +836,7 @@ if [[ "$MODE" == "replace" ]]; then
       if capture_send "start footbag.service again" quiesce_send resume; then
         echo "       footbag.service was started again." >&2
       else
-        cr_error "footbag.service could NOT be started again: the site is DOWN. Start it with: < ${BH_CRED} bash scripts/restart-host.sh --target ${TARGET}"
+        cr_error "footbag.service could NOT be started again: the site is DOWN. Start it with: ${BH_REDIRECT}bash scripts/restart-host.sh --target ${TARGET}"
       fi
     fi
     exit 1
@@ -921,7 +951,7 @@ if [[ "$MODE" == "replace" ]]; then
   fi
   echo ""
   echo "Replaced, with the host's AWS access keys carried over. Bootstrap it next:"
-  echo "  < ${BH_CRED} bash scripts/bootstrap-host.sh --target ${TARGET}"
+  echo "  ${BH_REDIRECT}bash scripts/bootstrap-host.sh --target ${TARGET}"
   cr_unproved "the rest of the new instance: it is bare until this script bootstraps it"
   cr_finish
 fi
@@ -1096,7 +1126,7 @@ if grep -qF -- "$BASE_URL_PARAM" <<< "$missing_param"; then
   echo "         the site is served at. Next:" >&2
   echo "           1. bash scripts/enable-cloudfront.sh --target ${TARGET}" >&2
   echo "              which sets both values-file lines, applies, and proves the address" >&2
-  echo "           2. re-run: < ${BH_CRED} bash scripts/bootstrap-host.sh --target ${TARGET}" >&2
+  echo "           2. re-run: ${BH_REDIRECT}bash scripts/bootstrap-host.sh --target ${TARGET}" >&2
   echo "         Nothing on the host was changed." >&2
   cr_die "stopped: ${TARGET} publishes no ${BASE_URL_PARAM} until CloudFront is enabled; the next steps are above"
 fi
@@ -1158,7 +1188,7 @@ else
       cr_error "the first login as ec2-user did not complete on port 2222 (${said_2222:-no reason given}) or on port 22 (${said_22:-no reason given})."
       echo "       An instance still booting answers within a few minutes: re-run this then." >&2
       echo "       One that never does is brought back from its snapshot:" >&2
-      echo "         < ${BH_CRED} bash scripts/restore-host.sh --target ${TARGET} \\" >&2
+      echo "         ${BH_REDIRECT}bash scripts/restore-host.sh --target ${TARGET} \\" >&2
       echo "           --instance-snapshot <the snapshot the replacement took>" >&2
       exit 1
     fi
@@ -1201,7 +1231,7 @@ if [[ "${P[CRED_CHAIN]:-}" != "ok" ]]; then
   echo "       A host replaced with --replace-instance carries its key over, and a lost" >&2
   echo "       host is reinstalled from the vault. Giving this one a new key is the" >&2
   echo "       maintainer's call:" >&2
-  echo "         < ${BH_CRED} bash scripts/install-host-credentials.sh --target ${TARGET} --rotate" >&2
+  echo "         ${BH_REDIRECT}bash scripts/install-host-credentials.sh --target ${TARGET} --rotate" >&2
   echo "       then re-run this script." >&2
   exit 1
 fi
@@ -1220,7 +1250,7 @@ if [[ "${P[CWAGENT_ACTIVE]:-}" != "active" || "${P[CWAGENT_ENABLED]:-}" != "enab
     cr_error "the CloudWatch agent on ${ALIAS} holds ${P[CWAGENT_KEY_ID]:-no key}, which is not one of the publisher's active keys as IAM was read, and the bootstrap mints no key."
     echo "       A host replaced with --replace-instance carries the agent's key over." >&2
     echo "       Giving this one a new key is the maintainer's call:" >&2
-    echo "         < ${BH_CRED} bash scripts/${CW_INSTALLER} --rotate" >&2
+    echo "         ${BH_REDIRECT}bash scripts/${CW_INSTALLER} --rotate" >&2
     echo "       then re-run this script." >&2
     exit 1
   fi
@@ -1326,7 +1356,7 @@ else
       # deploy-code.sh refuses a production release that carries no
       # acknowledgement of a typed APPLY for this run. The APPLY just above is
       # that confirmation, so the acknowledgement goes to this one call only.
-      FOOTBAG_PROD_DEPLOY_ACK=1 with_pass "$BH_DEPLOY_CODE" --first-install --target "$TARGET" \
+      FOOTBAG_PROD_DEPLOY_ACK=1 pass_through "$BH_DEPLOY_CODE" --first-install --target "$TARGET" \
         || cr_die "the release was not installed on ${ALIAS}."
       # A live production refuses an in-place restore without the flag that
       # says it is a real recovery; this is one, behind the APPLY above. Any
@@ -1351,7 +1381,7 @@ else
     elif [[ "${P[REPLAY_PENDING]:-}" == "yes" ]]; then
       cr_error "a restore's erasure replay is pending on ${ALIAS}, which holds the site down until it completes."
       echo "       Finish it, then re-run this script:" >&2
-      echo "         < ${BH_CRED} bash scripts/restore-db.sh --target ${TARGET} --resume-erasure-replay" >&2
+      echo "         ${BH_REDIRECT}bash scripts/restore-db.sh --target ${TARGET} --resume-erasure-replay" >&2
       exit 1
     fi
     bash "$BH_DEPLOY" --target "$TARGET" "${DEPLOY_CPU[@]+"${DEPLOY_CPU[@]}"}" </dev/tty || cr_die "the ${TARGET} code deploy did not complete."

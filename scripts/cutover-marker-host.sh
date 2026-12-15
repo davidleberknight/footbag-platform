@@ -32,17 +32,20 @@
 #   - A host that records a different environment, before anything is read.
 #   - A move nobody confirmed at a terminal.
 #
-# Usage. The host sudo password is read from stdin, line 1. Which file holds it
-# follows the account the alias connects as:
+# Usage. On staging the host sudo password is read from stdin, line 1, from the
+# file that follows the account the alias connects as:
 #
-#   shared footbag account:  ~/AWS/AWS_OPERATOR.txt   ~/AWS/AWS_OPERATOR_PRODUCTION.txt
+#   shared footbag account:  ~/AWS/AWS_OPERATOR.txt
 #   your own named account:  ~/AWS/DEV_TESTER_HOST.txt  (staging only; none on production)
 #
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/cutover-marker-host.sh --target production --status
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/cutover-marker-host.sh --target production --check-guard
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/cutover-marker-host.sh --target production --set complete
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/cutover-marker-host.sh --target production --set reversed
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/cutover-marker-host.sh --target production --set complete --dry-run
+# Production's is never filed: the run asks for it once at the terminal.
+#
+#   < ~/AWS/AWS_OPERATOR.txt bash scripts/cutover-marker-host.sh --target staging --status
+#   bash scripts/cutover-marker-host.sh --target production --status
+#   bash scripts/cutover-marker-host.sh --target production --check-guard
+#   bash scripts/cutover-marker-host.sh --target production --set complete
+#   bash scripts/cutover-marker-host.sh --target production --set reversed
+#   bash scripts/cutover-marker-host.sh --target production --set complete --dry-run
 #
 # Exit: 0 done (for --check-guard, the guard allows); 1 a failure or a refusal
 # of this script's own; 2 usage error; 3 (--check-guard) the guard refuses the

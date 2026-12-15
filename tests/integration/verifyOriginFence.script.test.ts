@@ -18,6 +18,11 @@ import { join, resolve } from 'node:path';
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
 import { createScratchDir } from '../fixtures/scratchDir';
 import { awsIdentityStubEnv } from '../fixtures/awsIdentityStub';
+import { connectingAs, SHARED_ACCOUNT } from '../fixtures/sshConfigStub';
+// skip-fails-in-ci: HAS_SETSID is requireToolInCI('setsid'), which throws on the runner when setsid is missing.
+import {
+  HAS_SETSID, HANDED_ON_NOTE, PRODUCTION_PROMPT, detachedRun, handedOnRun,
+} from '../fixtures/productionPasswordHandoff';
 
 const REPO_ROOT = resolve(__dirname, '..', '..');
 const SCRIPT = join(REPO_ROOT, 'scripts', 'verify-origin-fence.sh');
@@ -88,9 +93,15 @@ writeFileSync(join(bin, 'terraform'), [
   'esac',
 ].join('\n'), { mode: 0o755 });
 
+// It records the password a calling run handed it, as the real diagnostic
+// would take it, so a case can see what reached the host read and how.
 writeFileSync(join(bin, 'host-diag'), [
   '#!/usr/bin/env bash',
   'printf "%s\\n" "$*" >> "$STUB_CALLS"',
+  'if [[ "${FOOTBAG_HOST_PASSWORD_HANDOFF:-}" == 1 ]]; then',
+  '  IFS= read -r pw || true',
+  '  printf "handed=%s\\n" "$pw" >> "$STUB_CALLS"',
+  'fi',
   'cat "$STUB_HOST_OUT"',
   'exit "${STUB_HOST_RC:-0}"',
 ].join('\n'), { mode: 0o755 });
@@ -123,7 +134,15 @@ const portStates = (ports: Port[]) => JSON.stringify({
   })),
 });
 
-interface Opts { table?: Table; origin?: string; host?: string; hostRc?: number; cf?: string; ports?: Port[]; awsRc?: number }
+interface Opts {
+  table?: Table; origin?: string; host?: string; hostRc?: number; cf?: string; ports?: Port[]; awsRc?: number;
+  /** Production only: hand on no password, as a run from no terminal. */
+  withhold?: boolean;
+}
+
+const PROD_PW = 'fixture-production-sudo-password';
+const home = join(dir, 'home');
+mkdirSync(join(home, 'AWS'), { recursive: true });
 
 function run(args: string[], o: Opts = {}) {
   const table = join(dir, 'table.txt');
@@ -134,6 +153,34 @@ function run(args: string[], o: Opts = {}) {
   writeFileSync(calls, '');
   const ports = join(dir, 'ports.json');
   writeFileSync(ports, portStates(o.ports ?? FIREWALL));
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    // The production alias connects as the shared account, which is what the
+    // credential rule reads before asking for the password.
+    ...connectingAs(SHARED_ACCOUNT, dir),
+    HOME: home,
+    ...awsIdentityStubEnv(dir),
+    VERIFY_ORIGIN_FENCE_CURL_BIN: join(bin, 'curl'),
+    VERIFY_ORIGIN_FENCE_HOST_DIAG: join(bin, 'host-diag'),
+    TF_OUTPUT_BIN: join(bin, 'terraform'),
+    VERIFY_ORIGIN_FENCE_AWS_BIN: join(bin, 'aws'),
+    STUB_PORTS: ports,
+    STUB_AWS_RC: String(o.awsRc ?? 0),
+    STUB_TABLE: table,
+    STUB_HOST_OUT: hostOut,
+    STUB_HOST_RC: String(o.hostRc ?? 0),
+    STUB_CALLS: calls,
+    STUB_ORIGIN: o.origin ?? ORIGIN,
+    ...(o.cf !== undefined ? { STUB_CF: o.cf } : {}),
+  };
+  // Production's password is handed on, as a calling run hands it; a case
+  // that withholds it runs with no terminal and nothing on stdin.
+  if (args.includes('production')) {
+    const r = o.withhold
+      ? detachedRun(['bash', SCRIPT, ...args], env, '', REPO_ROOT)
+      : handedOnRun(['bash', SCRIPT, ...args], PROD_PW, env, REPO_ROOT);
+    return { status: r.status, out: `${r.stdout}${r.stderr}`, calls: readFileSync(calls, 'utf-8') };
+  }
   const res = spawnSync('bash', [SCRIPT, ...args], {
     cwd: REPO_ROOT,
     encoding: 'utf-8',
@@ -285,6 +332,27 @@ describe('the fence read', () => {
     // A host read of the other environment would prove the wrong gate.
     const r = run(prod);
     expect(r.calls).toMatch(/^--target production origin-fence$/m);
+  });
+
+  it.skipIf(!HAS_SETSID)('hands the host read the production password it was given, so nothing asks twice', () => {
+    // Defect caught: the host read on production prompting the operator again
+    // for a password this run already holds, or refusing because its output
+    // is captured, or reading a credential file that no longer exists.
+    const r = run(prod);
+    expect(r.status, r.out).toBe(0);
+    expect(r.calls).toContain(`handed=${PROD_PW}\n`);
+    expect(r.out).toContain(HANDED_ON_NOTE);
+    expect(r.out).not.toContain(PRODUCTION_PROMPT);
+  });
+
+  it.skipIf(!HAS_SETSID)('refuses production with no password to hand on, before any probe', () => {
+    // Defect caught: a scheduled or captured run reading the fence with a host
+    // read that can only fail, so its verdict is decided by a missing password
+    // rather than by the origin.
+    const r = run(prod, { withhold: true });
+    expect(r.status).toBe(1);
+    expect(r.out).toMatch(/typed at the terminal, and this\s+run has none/);
+    expect(r.calls).toBe('');
   });
 
   it('says on stderr when stand-ins replace curl, the host read and terraform', () => {

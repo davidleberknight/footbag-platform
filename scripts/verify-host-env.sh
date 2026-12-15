@@ -16,19 +16,17 @@
 # stream, so nothing secret reaches any argument list and no terminal is
 # involved. The host keeps no staged copy, so there is nothing to clean up.
 #
-# Usage (the sudo password is read from stdin, line 1).
+# Usage. On staging the sudo password is read from stdin, line 1, from the file
+# that follows the account the alias connects as:
 #
-# Which file holds that password follows the account the alias connects as, and
-# each account has its own file per environment, because staging and production
-# are separate hosts with separate passwords:
-#
-#   shared footbag account:  ~/AWS/AWS_OPERATOR.txt   ~/AWS/AWS_OPERATOR_PRODUCTION.txt
+#   shared footbag account:  ~/AWS/AWS_OPERATOR.txt
 #   your own named account:  ~/AWS/DEV_TESTER_HOST.txt  (staging only; none on production)
 #
-# A run started without the redirect names the one it needs. The path is not
-# sensitive, the contents are, so these are pasteable as written:
+# A staging run started without the redirect names the one it needs. The path
+# is not sensitive, the contents are, so these are pasteable as written.
+# Production's is never filed: the run asks for it once at the terminal.
 #   < ~/AWS/DEV_TESTER_HOST.txt bash scripts/verify-host-env.sh --target staging
-#   < ~/AWS/AWS_OPERATOR_PRODUCTION.txt bash scripts/verify-host-env.sh --target production
+#   bash scripts/verify-host-env.sh --target production
 #
 # Why it exists: most deployed-host configuration drift reduces to "what is
 # actually in the host's env file?". The deploy writes that file, and this
@@ -93,6 +91,12 @@ while [[ $# -gt 0 ]]; do
 done
 
 require_target "$TARGET" staging production || exit 2
+
+# A remedy this run names for a host script carries the credential redirect on
+# staging only: staging's sudo password is redirected in from its file, and
+# production's is never filed, so that script asks for it at the terminal.
+CRED_REDIRECT=""
+[[ "$TARGET" == "staging" ]] && CRED_REDIRECT="< <operator credential file> "
 
 # Every failed invariant, every advisory and every unparseable line is listed
 # once in the closing report at the end; the exit status follows from it.
@@ -188,7 +192,7 @@ if [[ -n "$ENV_FILE_OVERRIDE" ]]; then
   HOST_ENV_RAW="$(cat "$ENV_FILE_OVERRIDE")"
 else
   require_operator_stdin "scripts/verify-host-env.sh --target $TARGET" \
-    "$SSH_ALIAS" "$TARGET" || cr_die "no operator credential on standard input (the reason is printed above)"
+    "$SSH_ALIAS" "$TARGET" || cr_die "no host sudo password for $SSH_ALIAS (the reason is printed above)"
   require_ssh_alias "$SSH_ALIAS" || cr_die "the ssh alias $SSH_ALIAS does not resolve (the reason is printed above)"
   require_host_is "$SSH_ALIAS" "$TARGET" "$HOST_ENV_PATH" \
     || cr_die "$SSH_ALIAS is not recorded as $TARGET (the reason is printed above)"
@@ -210,7 +214,7 @@ else
   echo "Reading $HOST_ENV_PATH from $SSH_ALIAS."
   if ! host_env_fetch "$SSH_ALIAS" "$ENV_LOCAL" "" "$HOST_ENV_PATH"; then
     echo "Common causes:" >&2
-    echo "  - the credential file's first line is not the host sudo password" >&2
+    echo "  - the sudo password given is not the one $SSH_ALIAS accepts" >&2
     echo "  - the operator account lacks general sudo access on the host" >&2
     echo "  - $HOST_ENV_PATH does not exist (host bootstrap incomplete)" >&2
     cr_die "could not read $HOST_ENV_PATH from $SSH_ALIAS"
@@ -681,7 +685,7 @@ fi
 # secret. The window is legitimate while a roll is in progress, which is why
 # this warns rather than fails. Only presence is reported; the value is a secret.
 if [[ -n "${HOST_ENV[STRIPE_WEBHOOK_SECRET_PREVIOUS]:-}" ]]; then
-  check_warn "webhook rotation window open: STRIPE_WEBHOOK_SECRET_PREVIOUS is set, so the outgoing signing secret still verifies deliveries. Once every delivery signs with the new secret, close it with: < <operator credential file> bash scripts/activate-payments.sh --target $TARGET --profile <profile> --complete-webhook-rotation"
+  check_warn "webhook rotation window open: STRIPE_WEBHOOK_SECRET_PREVIOUS is set, so the outgoing signing secret still verifies deliveries. Once every delivery signs with the new secret, close it with: ${CRED_REDIRECT}bash scripts/activate-payments.sh --target $TARGET --profile <profile> --complete-webhook-rotation"
 fi
 
 # Internal-event secret. Must not be the development fallback literal. Checked
@@ -937,8 +941,12 @@ if (( FAILS > 0 )); then
   echo "  and backup buckets, topics, queues, sender, public base URL)" >&2
   echo "      -> owned by Terraform and written by the deploy: apply if it changed, then redeploy" >&2
   echo "  the environment record (FOOTBAG_ENV)" >&2
-  echo "      -> < <operator credential file> \\" >&2
-  echo "           bash scripts/set-host-env.sh --target <env>, once, at bring-up" >&2
+  if [[ -n "$CRED_REDIRECT" ]]; then
+    echo "      -> ${CRED_REDIRECT}\\" >&2
+    echo "           bash scripts/set-host-env.sh --target ${TARGET}, once, at bring-up" >&2
+  else
+    echo "      -> bash scripts/set-host-env.sh --target ${TARGET}, once, at bring-up" >&2
+  fi
   echo "  Every value's owner is declared in scripts/lib/host-values.sh." >&2
   cr_finish
 fi

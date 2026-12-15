@@ -37,7 +37,7 @@
 # the host password arrives on stdin either way: through deploy_to_aws.sh, which
 # asks for the typed word and takes the password at the terminal in the same
 # gate, or through scripts/deploy-migrate.sh, which asks for its own typed APPLY
-# and is given the password from ~/AWS/AWS_OPERATOR_PRODUCTION.txt.
+# and then for the password at the terminal.
 #
 # Skip the post-deploy direct-IP smoke check (required when nginx X-Origin-Verify
 # enforcement is active, since direct-to-origin curls return 444):
@@ -167,6 +167,9 @@ fi
 # is emitted to each ssh via `printf` (a bash builtin: no fork, no argv leak).
 # The password is never placed on any process's argv. Same-uid memory access
 # (ptrace, gcore) remains a pre-existing risk independent of this convention.
+# Tracing is turned off first, whatever the caller asked for: a traced run
+# prints every expansion, the password included.
+set +x
 IFS= read -r SUDO_PASS
 
 REMOTE="${DEPLOY_TARGET:-footbag-staging}"
@@ -906,7 +909,17 @@ if [[ -n "${DEPLOY_VERIFY_HOST_ENV_CMD:-}" ]]; then
   echo "SYNTHETIC: host env verifier replaced by DEPLOY_VERIFY_HOST_ENV_CMD=$DEPLOY_VERIFY_HOST_ENV_CMD" >&2
 fi
 echo "== Verifying $REMOTE's env file ..."
-if ! printf '%s\n' "$SUDO_PASS" | bash "$VERIFY_HOST_ENV_CMD" --target "$FOOTBAG_ENV"; then
+# The verifier takes the password on its stdin. Production's carries the handoff
+# marker, so the verifier takes what this run was given instead of asking at
+# the terminal again; staging's verifier reads the line as it always has.
+verify_rc=0
+if [[ "$FOOTBAG_ENV" == "production" ]]; then
+  FOOTBAG_HOST_PASSWORD_HANDOFF=1 bash "$VERIFY_HOST_ENV_CMD" --target "$FOOTBAG_ENV" \
+    < <(printf '%s\n' "$SUDO_PASS") || verify_rc=$?
+else
+  printf '%s\n' "$SUDO_PASS" | bash "$VERIFY_HOST_ENV_CMD" --target "$FOOTBAG_ENV" || verify_rc=$?
+fi
+if (( verify_rc != 0 )); then
   cr_error "$REMOTE's env file failed verification after the deploy; each FAIL above names its fix."
   echo "       The release is live, so fix what failed and deploy again." >&2
   exit 1

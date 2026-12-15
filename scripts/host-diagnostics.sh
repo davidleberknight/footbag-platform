@@ -29,8 +29,10 @@
 #
 #   - Connect without the pinned host-key file. Same refusal as the deploy, for
 #     the same reason: the sudo password goes out as line one of the stream.
-#   - Take the sudo password from anywhere but the operator credential file that
-#     every other script on this path reads.
+#   - Take staging's sudo password from anywhere but the operator credential
+#     file that every other script on this path reads.
+#   - Take production's from a file at all. It is asked for once at the
+#     terminal, or handed on by a calling run that already asked for it.
 #
 # Usage:
 #   bash scripts/host-diagnostics.sh --target staging
@@ -105,19 +107,28 @@ ALIAS="footbag-${TARGET}"
 # The shared rule rather than another copy of it. The diagnostics use sudo on the
 # host, so they need the sudo password of whatever account the alias connects as,
 # and building the path here from the environment alone is how a run reads the
-# shared account's password while connecting as a named person.
-require_operator_credential "$ALIAS" "$TARGET" || exit 1
-CRED_FILE="$OPERATOR_CREDENTIAL_FILE"
+# shared account's password while connecting as a named person. Production's is
+# never filed: the shared acquisition asks for it at the terminal, or takes it
+# from a calling run that hands it on, so a diagnostic nested in another run
+# asks nothing a second time.
+SUDO_PASS=""
+if [[ "$TARGET" == production ]]; then
+  operator_password_acquire "$ALIAS" || exit 1
+else
+  require_operator_credential "$ALIAS" "$TARGET" || exit 1
+  CRED_FILE="$OPERATOR_CREDENTIAL_FILE"
+fi
 
 require_pinned_known_hosts || exit 1
 SSH_OPTS=("${FOOTBAG_SSH_PIN_OPTS[@]}" -o "ConnectTimeout=10")
 
 # Read once, from line one, exactly as every other script on this path does. Never
 # from a flag, never from the environment, and never echoed.
-SUDO_PASS=""
-IFS= read -r SUDO_PASS < "$CRED_FILE" || SUDO_PASS=""
-if [[ -z "$SUDO_PASS" ]]; then
-  cr_die "the first line of ${CRED_FILE} is empty; expected the host sudo password."
+if [[ "$TARGET" != production ]]; then
+  IFS= read -r SUDO_PASS < "$CRED_FILE" || SUDO_PASS=""
+  if [[ -z "$SUDO_PASS" ]]; then
+    cr_die "the first line of ${CRED_FILE} is empty; expected the host sudo password."
+  fi
 fi
 require_host_is "$ALIAS" "$TARGET" || exit 1
 

@@ -19,11 +19,12 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync, chmodSync, existsSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, readdirSync, rmSync, mkdirSync, chmodSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
+import { HAS_PTY_DRIVER, spawnAtTerminal } from '../fixtures/ptySession';
 
 const SCRIPT = join(process.cwd(), 'scripts/setup-operator-workstation.sh');
 
@@ -313,11 +314,15 @@ describe('setup-operator-workstation.sh — it reports rather than aborting', ()
     expect(output(r)).toMatch(/AWS_OPERATOR\.txt present, one line, mode 600/);
   });
 
-  it('names the production credential file when the target is production', () => {
-    // Different hosts, different passwords, so a run for one environment must
-    // not report the other environment's file as though it were this one's.
+  it('asks for no production credential file, and reports none as missing', () => {
+    // Defect caught: a production run sending the operator to file the
+    // production password, which is typed at the terminal and never filed, or
+    // reporting staging's file as though it were production's.
     const r = run(['--target', 'production', '--check'], stubSshOnPath(PINNED_ALIAS_LINES));
-    expect(output(r)).toMatch(/AWS_OPERATOR_PRODUCTION\.txt/);
+    const all = output(r);
+    expect(all).toMatch(/\[ok\][^\n]*no production credential file: the production sudo password is typed/);
+    expect(all).not.toMatch(/\.txt is missing/);
+    expect(all).not.toMatch(/cannot tell which credential file/);
   });
 
   it('names the personal file when the alias connects as a named account', () => {
@@ -556,7 +561,6 @@ describe('a run acting as the shared job role', () => {
       '.aws/config':
         '[profile footbag-operator]\nregion = us-east-1\n[profile footbag-staging-runtime]\nrole_arn = arn:aws:iam::000000000000:role/footbag-staging-app-runtime\nsource_profile = footbag-operator\n[profile footbag-production-runtime]\nrole_arn = arn:aws:iam::000000000000:role/footbag-production-app-runtime\nsource_profile = footbag-operator\n',
       'AWS/AWS_OPERATOR.txt': 'shared-staging-password\n',
-      'AWS/AWS_OPERATOR_PRODUCTION.txt': 'shared-production-password\n',
       '.ssh/config': 'Host footbag-staging\n  HostName 203.0.113.10\n  User footbag\n  Port 2222\n',
     };
     for (const [rel, body] of Object.entries(seeded)) {
@@ -867,5 +871,100 @@ describe('setup-operator-workstation.sh — the credential directory', () => {
     // not a finding about its permissions.
     const all = output(run(['--target', 'staging', '--check']));
     expect(all).not.toMatch(/~\/AWS has mode/);
+  });
+});
+
+/**
+ * Production's sudo password is typed, never filed. A production run asks for
+ * it once at the terminal and proves it on the host, and writes it nowhere.
+ *
+ * The stand-in ssh answers the configuration query, and plays the host for
+ * the sudo proof and the identity question: sudo accepts only the password in
+ * the case's `hostpass` file, and the host records the environment in its
+ * `hostenv` file.
+ */
+describe.skipIf(!HAS_PTY_DRIVER)('setup-operator-workstation.sh: production, typed once and never filed', () => {
+  const PROD_PW = 'prod-host-sudo-typed';
+  const PROMPT = 'Host sudo password for footbag-production (not shown): ';
+
+  function hostEnv(recordedEnv = 'production'): NodeJS.ProcessEnv {
+    const binDir = join(fakeHome, 'hostbin');
+    mkdirSync(binDir, { recursive: true });
+    writeFileSync(join(fakeHome, 'hostpass'), `${PROD_PW}\n`);
+    writeFileSync(join(fakeHome, 'hostenv'), `${recordedEnv}\n`);
+    writeFileSync(join(binDir, 'ssh'), [
+      '#!/usr/bin/env bash',
+      `W=${JSON.stringify(fakeHome)}`,
+      `if [[ "\${1:-}" == "-G" ]]; then printf '%s\\n' ${PINNED_ALIAS_LINES.map((l) => JSON.stringify(l)).join(' ')}; exit 0; fi`,
+      'echo "ssh $*" >> "$W/ssh.log"',
+      'cmd="${!#}"',
+      'IFS= read -r pass',
+      'cat >/dev/null',
+      '[[ "$pass" == "$(cat "$W/hostpass")" ]] || exit 1',
+      'case "$cmd" in',
+      '  *footbag-host-identity*) printf -- "---FOOTBAG-HOST-ENV---\\n%s\\n---FOOTBAG-END---\\n" "$(cat "$W/hostenv")" ;;',
+      'esac',
+      'exit 0',
+    ].join('\n') + '\n', { mode: 0o755 });
+    mkdirSync(join(fakeHome, 'AWS'), { recursive: true, mode: 0o700 });
+    writeFileSync(join(fakeHome, 'AWS', 'footbag_known_hosts'), '[203.0.113.10]:2222 ssh-ed25519 AAAAstub\n', { mode: 0o600 });
+    const inherited: NodeJS.ProcessEnv = { ...process.env };
+    for (const name of ['AWS_PROFILE', 'AWS_DEFAULT_PROFILE', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_SESSION_TOKEN']) {
+      delete inherited[name];
+    }
+    return {
+      ...inherited,
+      HOME: fakeHome,
+      FOOTBAG_KNOWN_HOSTS: join(fakeHome, 'AWS', 'footbag_known_hosts'),
+      PATH: `${binDir}:${process.env.PATH ?? ''}`,
+    };
+  }
+
+  function atTerminal(args: string[], typed: string, e: NodeJS.ProcessEnv) {
+    const inner = ['bash', JSON.stringify(SCRIPT), ...args.map((a) => JSON.stringify(a))].join(' ');
+    const r = spawnAtTerminal(`${inner}; echo "EXIT=$?"`, { typed, env: e });
+    return r.stdout;
+  }
+
+  const count = (haystack: string, needle: string) => haystack.split(needle).length - 1;
+
+  it('proves the typed password once, on a connection of its own, and files it nowhere', () => {
+    // Defects caught: the password asked for twice; the typed password echoed
+    // on the screen; the proof riding a shared connection opened earlier; the
+    // setup run writing a production credential file from the typed password.
+    const e = hostEnv();
+    const before = readdirSync(join(fakeHome, 'AWS')).sort();
+    const out = atTerminal(['--target', 'production'], `${PROD_PW}\n`, e);
+    expect(out).toMatch(/\[ok\][^\n]*sudo accepted the password/);
+    expect(out).toMatch(/\[ok\][^\n]*reaches the host that records itself as production/);
+    expect(count(out, PROMPT)).toBe(1);
+    expect(out).not.toContain(PROD_PW);
+    expect(readFileSync(join(fakeHome, 'ssh.log'), 'utf-8')).toMatch(/ControlPath=none/);
+    expect(readdirSync(join(fakeHome, 'AWS')).sort(), out).toEqual(before);
+  });
+
+  it('reports a typed password the host refuses as work to do', () => {
+    // Defect caught: a production workstation reported ready on a password
+    // sudo never accepted.
+    const out = atTerminal(['--target', 'production'], 'wrong-password\n', hostEnv());
+    expect(out).toMatch(/\[TODO\][^\n]*could not connect to footbag-production and run sudo/);
+    expect(out).not.toMatch(/\[ok\][^\n]*sudo accepted the password/);
+    expect(out).toMatch(/EXIT=1/);
+  });
+
+  it('reports work to do when sudo accepts the password on a host that is not production', () => {
+    // Defect caught: an alias pointing at the staging host proving the
+    // password, so every later production run acts on the wrong host.
+    const out = atTerminal(['--target', 'production'], `${PROD_PW}\n`, hostEnv('staging'));
+    expect(out).toMatch(/\[TODO\][^\n]*does not record itself as production/);
+    expect(out).toMatch(/EXIT=1/);
+  });
+
+  it('under --check still asks once and proves sudo', () => {
+    // Defect caught: --check reporting a production workstation without
+    // proving the password at all.
+    const out = atTerminal(['--target', 'production', '--check'], `${PROD_PW}\n`, hostEnv());
+    expect(count(out, PROMPT)).toBe(1);
+    expect(out).toMatch(/\[ok\][^\n]*sudo accepted the password/);
   });
 });

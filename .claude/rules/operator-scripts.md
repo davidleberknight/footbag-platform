@@ -26,12 +26,15 @@ mutating step in the middle of it. In practice:
   comparison. And never from the environment: the accept-without-asking flag is assigned by the
   shared helper, so an exported value in the operator's shell cannot stand in for the typed answer.
   Use `confirm_from_tty`; do not re-implement the prompt.
-- **The credential file is chosen by the account, not by the operator and not by a variable.**
-  `scripts/lib/operator-credential.sh` picks it from the account the alias connects as (its header
-  explains the rule); no script builds the path itself and nothing selects it by environment
-  variable. Nothing falls back: a selected file that is missing is refused by name, and a mode
-  other than 600 or 400 is refused with a message saying to rotate. Say on stderr which file the
-  rule chose, on every run.
+- **The credential is chosen by the account and the environment, not by the operator and not by
+  a variable.** On staging, `scripts/lib/operator-credential.sh` picks the file from the account
+  the alias connects as (its header explains the rule); no script builds the path itself and
+  nothing selects it by environment variable. Nothing falls back: a selected file that is missing
+  is refused by name, and a mode other than 600 or 400 is refused with a message saying to rotate.
+  Say on stderr which file the rule chose, on every run. Production's host sudo password is never
+  filed: a script asks for it once per run through `operator_password_acquire`, and a script that
+  runs another hands it on a pipe with `FOOTBAG_HOST_PASSWORD_HANDOFF=1` set on that one call,
+  never exported; the child says on stderr whether it was typed or handed on.
 - **The word is always `APPLY`.** One word for every confirmation in the tree, whatever the script
   and whatever the direction; a yes-or-no question is answered yes or no. State what is being
   confirmed in full, immediately before the prompt,

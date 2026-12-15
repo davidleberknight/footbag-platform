@@ -1091,12 +1091,12 @@ function loadConfig(): AppConfig {
   if (isProd) {
     if (sessionSecret.length < 32) {
       throw new Error(
-        'SESSION_SECRET must be at least 32 characters in production. A deployed host takes this value from Parameter Store, where Terraform owns the parameter but never the value: regenerate with `scripts/provision-ssm-secret.sh --env <env> --secret session_secret store`, then redeploy.',
+        'SESSION_SECRET must be at least 32 characters in production. A deployed host takes this value from Parameter Store, where Terraform owns the parameter but never the value: check it with `scripts/provision-ssm-secret.sh --target <env> --secret session_secret status`, then run `store` if it reads placeholder or `rotate` if it reads set, then redeploy.',
       );
     }
     if (sessionSecret.toLowerCase().includes('changeme')) {
       throw new Error(
-        'SESSION_SECRET appears to contain the .env.example placeholder ("changeme"). A deployed host takes this value from Parameter Store, where Terraform owns the parameter but never the value: regenerate with `scripts/provision-ssm-secret.sh --env <env> --secret session_secret store`, then redeploy.',
+        'SESSION_SECRET appears to contain the .env.example placeholder ("changeme"). A deployed host takes this value from Parameter Store, where Terraform owns the parameter but never the value: check it with `scripts/provision-ssm-secret.sh --target <env> --secret session_secret status`, then run `store` if it reads placeholder or `rotate` if it reads set, then redeploy.',
       );
     }
   }

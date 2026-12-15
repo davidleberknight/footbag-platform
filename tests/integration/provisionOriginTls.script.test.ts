@@ -22,6 +22,7 @@ import { createScratchDir, removeScratch } from '../fixtures/scratchDir';
 import { connectingAs, SHARED_ACCOUNT } from '../fixtures/sshConfigStub';
 import { awsIdentityStubEnv } from '../fixtures/awsIdentityStub';
 import { spawnAtTerminal } from '../fixtures/ptySession';
+import { detachedRun, handedOnRun } from '../fixtures/productionPasswordHandoff';
 
 const SCRIPT = join(process.cwd(), 'scripts/provision-origin-tls.sh');
 const HALF = join(process.cwd(), 'scripts/internal/provision-origin-tls-remote.sh');
@@ -179,14 +180,22 @@ describe('provision-origin-tls.sh, the operator half', () => {
     };
   }
 
+  // Production's password is never read from a redirected stdin: a calling run
+  // hands it on a pipe with the marker, so a production case is run that way,
+  // and one given no password runs detached with nothing handed on.
   function run(args: string[], extra: NodeJS.ProcessEnv = {}, input = 'stub-sudo-pass\n') {
-    const r = spawnSync('bash', [SCRIPT, ...args], {
-      cwd: process.cwd(),
-      encoding: 'utf-8',
-      input,
-      env: env(extra),
-      ...SPAWN_GUARD,
-    });
+    const production = args[args.indexOf('--target') + 1] === 'production';
+    const r = !production
+      ? spawnSync('bash', [SCRIPT, ...args], {
+        cwd: process.cwd(),
+        encoding: 'utf-8',
+        input,
+        env: env(extra),
+        ...SPAWN_GUARD,
+      })
+      : input
+        ? handedOnRun(['bash', SCRIPT, ...args], input.replace(/\n$/, ''), env(extra), process.cwd())
+        : detachedRun(['bash', SCRIPT, ...args], env(extra), '', process.cwd());
     const stderr = r.stderr ?? '';
     return {
       status: r.status,
@@ -445,7 +454,7 @@ describe('provision-origin-tls.sh, the operator half', () => {
 
   /** A forced renewal at a terminal, APPLY typed, the credential on stdin. */
   function renewAtTerminal(extra: NodeJS.ProcessEnv) {
-    const inner = `printf 'stub-sudo-pass\\n' | bash ${JSON.stringify(SCRIPT)} --target production --force-renewal; echo "EXIT=$?"`;
+    const inner = `printf 'stub-sudo-pass\\n' | FOOTBAG_HOST_PASSWORD_HANDOFF=1 bash ${JSON.stringify(SCRIPT)} --target production --force-renewal; echo "EXIT=$?"`;
     const r = spawnAtTerminal(inner, { cwd: process.cwd(), typed: 'APPLY\n', env: env(extra) });
     const out = r.stdout ?? '';
     const m = out.match(/EXIT=(\d+)/);
@@ -453,7 +462,7 @@ describe('provision-origin-tls.sh, the operator half', () => {
   }
 
   function issueAtTerminal(extra: NodeJS.ProcessEnv) {
-    const inner = `printf 'stub-sudo-pass\\n' | bash ${JSON.stringify(SCRIPT)} --target production; echo "EXIT=$?"`;
+    const inner = `printf 'stub-sudo-pass\\n' | FOOTBAG_HOST_PASSWORD_HANDOFF=1 bash ${JSON.stringify(SCRIPT)} --target production; echo "EXIT=$?"`;
     const r = spawnAtTerminal(inner, { cwd: process.cwd(), typed: 'APPLY\n', env: env(extra) });
     const out = r.stdout ?? '';
     const m = out.match(/EXIT=(\d+)/);

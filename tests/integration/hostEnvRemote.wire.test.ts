@@ -553,11 +553,20 @@ describe('the credential file follows the account the alias connects as', () => 
     );
   }
 
-  it('reads the shared account pair when the alias connects as the shared account', () => {
+  it('reads the shared account file on staging, and names no file on production', () => {
+    // Production's password is typed at the terminal, never filed. A file named
+    // there is one a caller would open, so a copy of the production password
+    // left on disk would quietly go back into use.
     expect(select('footbag', 'staging').stdout.trim()).toBe('AWS_OPERATOR.txt|footbag');
-    expect(select('footbag', 'production').stdout.trim()).toBe(
-      'AWS_OPERATOR_PRODUCTION.txt|footbag',
+    expect(select('footbag', 'production').stdout.trim()).toBe('|footbag');
+    const shown = runWithLib(
+      `operator_credential_select host production && printf '[%s][%s]\\n' ` +
+        `"$OPERATOR_CREDENTIAL_FILE" "$OPERATOR_CREDENTIAL_DISPLAY"`,
+      '',
+      { FAKE_SSH_USER: 'footbag', HOME: workDir },
     );
+    expect(shown.exitCode, shown.stderr).toBe(0);
+    expect(shown.stdout.trim()).toBe('[][]');
   });
 
   it('reads the personal file when the alias connects as a named account', () => {
@@ -612,11 +621,9 @@ describe('the naming rule also answers about an account the caller already knows
     );
   }
 
-  it('names the shared pair for the shared account', () => {
+  it('names the shared file for the shared account on staging, and no file on production', () => {
     expect(fileFor('footbag', 'staging').stdout.trim()).toBe('AWS_OPERATOR.txt|footbag');
-    expect(fileFor('footbag', 'production').stdout.trim()).toBe(
-      'AWS_OPERATOR_PRODUCTION.txt|footbag',
-    );
+    expect(fileFor('footbag', 'production').stdout.trim()).toBe('|footbag');
   });
 
   it('names the personal file for anybody else, on staging', () => {
@@ -732,6 +739,18 @@ describe('the credential file is refused by name, never swapped for the other pa
     const r = require_('footbag', 'staging');
     expect(r.exitCode).not.toBe(0);
     expect(r.stderr).toContain('~/AWS/AWS_OPERATOR.txt');
+  });
+
+  it('opens no file for production', () => {
+    // Defect caught: a script reading a production credential file, so the
+    // typed password is bypassed. The staging file in place is read, so the
+    // refusal is production's alone.
+    writeCredential('AWS_OPERATOR.txt', 0o600);
+    const r = require_('footbag', 'production');
+    expect(r.exitCode).not.toBe(0);
+    expect(r.stderr).toMatch(/never read\s+from a file/);
+    expect(r.stderr).not.toMatch(/^credential:/m);
+    expect(require_('footbag', 'staging').exitCode).toBe(0);
   });
 });
 

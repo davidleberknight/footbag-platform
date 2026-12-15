@@ -29,6 +29,7 @@ import { hostIdentityAnswer } from '../fixtures/hostIdentityStub';
 import { awsIdentityStubEnv } from '../fixtures/awsIdentityStub';
 import { spawnAtTerminal, HAS_PTY_DRIVER } from '../fixtures/ptySession';
 import { NO_AWS_CREDENTIALS } from '../fixtures/awsIsolation';
+import { detachedRun, handedOnRun } from '../fixtures/productionPasswordHandoff';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -136,7 +137,7 @@ describe('activate-payments.sh — the signing secret is written to Parameter St
     // expected to type the secret before the host was reached, while the real
     // run takes the sudo password, confirms the host and reads its env file first.
     const out = result.stdout;
-    const sudo = out.indexOf('sudo password from stdin');
+    const sudo = out.indexOf('Take the host sudo password');
     const stage = out.indexOf('Stage /srv/footbag/env');
     const prompt = out.indexOf('NEW whsec_');
     expect(sudo, out).toBeGreaterThan(-1);
@@ -995,18 +996,19 @@ describe('activate-payments.sh — write ordering and key-file hygiene', () => {
    * is lifted whole and run with the mode set, since the modes that reach it on
    * a real host need a terminal for the secret prompt.
    */
-  function nextSteps(mode: string): string {
+  function nextSteps(mode: string, target = 'production'): string {
     const blockStart = source.lastIndexOf('case "$MODE" in\n  activate)\n    echo "== payment credentials provisioned');
     const blockEnd = source.lastIndexOf('\ncr_finish');
     expect(blockStart, 'the next-steps block was not found').toBeGreaterThan(-1);
     expect(blockEnd).toBeGreaterThan(blockStart);
-    const harness = join(tmpDir, `next-steps-${mode}.sh`);
+    const harness = join(tmpDir, `next-steps-${mode}-${target}.sh`);
     writeFileSync(harness, [
       'set -euo pipefail',
       `MODE=${mode}`,
-      'TARGET=production',
-      // What require_operator_stdin selected earlier in a real production run.
-      'OPERATOR_CREDENTIAL_DISPLAY="~/AWS/AWS_OPERATOR_PRODUCTION.txt"',
+      `TARGET=${target}`,
+      // What the credential rule selected earlier in a real run: staging's
+      // file, and on production no file at all.
+      `OPERATOR_CREDENTIAL_DISPLAY="${target === 'production' ? '' : '~/AWS/AWS_OPERATOR.txt'}"`,
       'payments_cred_file() { echo "${OPERATOR_CREDENTIAL_DISPLAY:-~/AWS/<your credential file>}"; }',
       source.slice(blockStart, blockEnd),
     ].join('\n') + '\n');
@@ -1027,14 +1029,21 @@ describe('activate-payments.sh — write ordering and key-file hygiene', () => {
   });
 
   it('prints next-step commands that run as pasted: a profile, and the credential file where the host is reached', () => {
-    // Defect caught: the completion command printed without --profile or the
-    // credential redirect, so the operator closing a rotation window pastes it
-    // and the run exits on the missing profile; and the arming command printed
-    // without --profile, so arming falls back to an attestation instead of
-    // reading the key parameters and the Stripe endpoint.
+    // Defect caught: the completion command printed without --profile or, on
+    // staging, without the credential redirect, so the operator closing a
+    // rotation window pastes it and the run exits on the missing profile or
+    // password; on production, a redirect from a production credential file or
+    // a bare `< ` naming no file, which cannot run at all; and the arming
+    // command printed without --profile, so arming falls back to an
+    // attestation instead of reading the key parameters and the Stripe endpoint.
     const completion = nextSteps('rotate').replace(/\\\n\s*/g, '');
     expect(completion).toMatch(
-      /< ~\/AWS\/AWS_OPERATOR_PRODUCTION\.txt bash scripts\/activate-payments\.sh --target production --profile \S+ --complete-webhook-rotation/,
+      /\n\s*bash scripts\/activate-payments\.sh --target production --profile \S+ --complete-webhook-rotation/,
+    );
+    expect(completion).not.toMatch(/(^|\s)<\s/m);
+    const staging = nextSteps('rotate', 'staging').replace(/\\\n\s*/g, '');
+    expect(staging).toMatch(
+      /< ~\/AWS\/AWS_OPERATOR\.txt bash scripts\/activate-payments\.sh --target staging --profile \S+ --complete-webhook-rotation/,
     );
     const arming = nextSteps('activate').replace(/\\\n\s*/g, '');
     expect(arming).toMatch(/scripts\/arming\.sh --target production --switch payments --state armed --profile \S+/);
@@ -1376,22 +1385,41 @@ describe('activate-payments.sh — prompts never read the credential stream', ()
     // group-writable default makes the script refuse the pin before the prompt.
     chmodSync(pin, 0o644);
 
-    const result = spawnSync('setsid', [
+    // Production's password is handed on, as a calling run hands it, so the
+    // run gets past the password and meets the guard under test.
+    const result = handedOnRun([
       'bash', SCRIPT, '--target', 'production', '--profile', 'footbag-operator',
-    ], {
-      cwd: process.cwd(),
-      encoding: 'utf-8',
-      input: 'fixture-sudo-password\n',
-      env: {
-        ...process.env,
-        ...(opts.awsEnv ?? awsIdentityStubEnv(caseDir)),
-        PATH: `${stubDir}:${process.env.PATH ?? ''}`,
-        FOOTBAG_KNOWN_HOSTS: pin,
-      },
-      ...SPAWN_GUARD,
-    });
+    ], 'fixture-sudo-password', {
+      ...process.env,
+      ...(opts.awsEnv ?? awsIdentityStubEnv(caseDir)),
+      PATH: `${stubDir}:${process.env.PATH ?? ''}`,
+      FOOTBAG_KNOWN_HOSTS: pin,
+    }, process.cwd());
     return { result, asked, sessions };
   }
+
+  it('refuses production with nothing handed on and no terminal, before asking the host anything', () => {
+    // Defect caught: an old `< credential-file` invocation, or a scheduled job,
+    // reaching production's host on a password nobody typed.
+    const caseDir = mkdtempSync(join(tmpDir, 'real-host-'));
+    const stubDir = join(caseDir, 'bin');
+    mkdirSync(stubDir, { recursive: true });
+    const asked = join(caseDir, 'host-asked.txt');
+    writeFileSync(join(stubDir, 'ssh'), [
+      '#!/usr/bin/env bash',
+      'for a in "$@"; do',
+      '  if [[ "$a" == "-G" ]]; then printf "hostname 203.0.113.20\\nuser footbag\\n"; exit 0; fi',
+      'done',
+      `echo "$*" >> "${asked}"`,
+      'exit 0',
+    ].join('\n'), { mode: 0o755 });
+    const result = detachedRun(['bash', SCRIPT, '--target', 'production', '--profile', 'footbag-operator'], {
+      ...process.env, ...awsIdentityStubEnv(caseDir), PATH: `${stubDir}:${process.env.PATH ?? ''}`,
+    }, 'fixture-sudo-password\n', process.cwd());
+    expect(result.status, result.stderr).toBe(1);
+    expect(result.stderr).toMatch(/typed at the terminal, and this\s+run has none/);
+    expect(existsSync(asked)).toBe(false);
+  });
 
   it('refuses the real-host modes outright when there is no terminal to prompt on', () => {
     // Defect caught: with no controlling terminal the run falls through to a

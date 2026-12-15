@@ -22,6 +22,8 @@ import { SPAWN_GUARD } from '../fixtures/spawnGuard';
 import { createScratchDir, removeScratch } from '../fixtures/scratchDir';
 import { awsIdentityStubEnv } from '../fixtures/awsIdentityStub';
 import { spawnAtTerminal } from '../fixtures/ptySession';
+import { connectingAs, sshStubDir, SHARED_ACCOUNT } from '../fixtures/sshConfigStub';
+import { PRODUCTION_PROMPT } from '../fixtures/productionPasswordHandoff';
 
 const SCRIPT = path.resolve(__dirname, '..', '..', 'scripts', 'production-live-marker.sh');
 
@@ -201,6 +203,45 @@ describe('production-live-marker.sh returning to pre-live', () => {
     const { res, wrote } = runAtTerminal({ marker: 'false', originPolicy: 'https-only', cutover: 'unreachable' }, ['--set', 'live'], 'APPLY\n');
     expect(res.stdout).not.toContain('cutover is recorded complete');
     expect(wrote).toBe(true);
+  });
+
+  // Defect caught: the return to pre-live reading a production credential
+  // file for the host's guard, where none exists, instead of asking for the
+  // typed password; or the guard read, whose output is captured and so has
+  // no terminal, asking for the password a second time or being handed none.
+  it('asks for the production password once and hands it to the host\'s guard read', () => {
+    const { env, wrote } = world({ marker: 'true', originPolicy: 'https-only' });
+    const tree = path.join(root, `tree-${++n}`);
+    fs.mkdirSync(path.join(tree, 'scripts'), { recursive: true });
+    fs.cpSync(path.join(path.dirname(SCRIPT), 'lib'), path.join(tree, 'scripts', 'lib'), { recursive: true });
+    fs.copyFileSync(SCRIPT, path.join(tree, 'scripts', 'production-live-marker.sh'));
+    const guardLog = path.join(tree, 'guard.log');
+    fs.writeFileSync(path.join(tree, 'scripts', 'cutover-marker-host.sh'), [
+      '#!/usr/bin/env bash',
+      'IFS= read -r pw || true',
+      `printf 'args=%s marker=%s pw=%s\\n' "$*" "\${FOOTBAG_HOST_PASSWORD_HANDOFF-unset}" "$pw" > ${JSON.stringify(guardLog)}`,
+      'echo "cutover guard on production: allow (a database-replacing deploy would be let through)"',
+      'exit 0',
+    ].join('\n') + '\n', { mode: 0o755 });
+    const home = path.join(tree, 'home');
+    fs.mkdirSync(path.join(home, 'AWS'), { recursive: true });
+    // The production alias connects as the shared account, which the
+    // credential rule reads before it asks for the password.
+    const unseamed: NodeJS.ProcessEnv = {
+      ...env, ...connectingAs(SHARED_ACCOUNT, tree), HOME: home, PATH: `${sshStubDir(tree)}:${env.PATH}`,
+    };
+    delete unseamed.PRODUCTION_LIVE_CUTOVER_CHECK_BIN;
+    const quoted = [path.join(tree, 'scripts', 'production-live-marker.sh'), '--set', 'pre-live', '--profile', 'footbag-operator']
+      .map((a) => `'${a}'`).join(' ');
+    const res = spawnAtTerminal(`bash ${quoted}`, { env: unseamed, typed: ['marker-test-prod-pw\n', 'APPLY\n'] });
+    // The stand-in marker reads back unchanged, so the run's own verdict is not
+    // what this case judges; what reached the guard read is.
+    expect(fs.existsSync(guardLog), res.stdout).toBe(true);
+    expect(fs.readFileSync(guardLog, 'utf-8')).toBe('args=--target production --check-guard marker=1 pw=marker-test-prod-pw\n');
+    expect(res.stdout.split(PRODUCTION_PROMPT)).toHaveLength(2);
+    expect(res.stdout).not.toContain('marker-test-prod-pw');
+    expect(res.stdout).toContain('the return to pre-live is still open');
+    expect(wrote()).toBe(true);
   });
 });
 
