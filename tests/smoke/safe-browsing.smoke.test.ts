@@ -26,7 +26,7 @@
  *     exceeded.
  *   - HTTP 429: rate limit exceeded; back off.
  *   - Network error: outbound HTTPS to safebrowsing.googleapis.com is
- *     blocked from the staging host.
+ *     blocked from the target's host.
  *   - Empty matches against the canonical Google malware-test URL:
  *     Google has rotated test-corpus URLs; pin to the current test URL.
  *
@@ -38,6 +38,7 @@ import { createLiveSafeBrowsingAdapter } from '../../src/adapters/safeBrowsingAd
 import { createStubSecretsAdapter } from '../../src/adapters/secretsAdapter';
 
 const RUN = process.env.RUN_STAGING_SMOKE === '1';
+const TARGET = process.env.SMOKE_TARGET_ENV ?? 'staging';
 const apiKey = process.env.SAFE_BROWSING_API_KEY;
 
 // Google publishes a stable test URL that always returns a MALWARE match.
@@ -50,11 +51,10 @@ describe.skipIf(!RUN)('Safe Browsing live API: threatMatches:find', () => {
     const present = !!apiKey && apiKey.length > 0;
     expect(
       present,
-      'SAFE_BROWSING_API_KEY is empty in the test runner. Operator runbook: ' +
-        '(1) terraform -chdir=terraform/staging apply — creates the SSM SecureString shell. ' +
-        '(2) scripts/provision-url-screening-key.sh --target both store — prompts for the key, ' +
-        'writes it to both environments, and shreds its own temporary copy. ' +
-        '(3) re-run npm run test:smoke -- --target staging.',
+      `SAFE_BROWSING_API_KEY is empty in the test runner: ${TARGET} has no key stored. ` +
+        'Operator: bash scripts/provision-url-screening-key.sh --target both store, which ' +
+        'prompts for the key and writes it to both environments; then re-run ' +
+        `npm run test:smoke -- --target ${TARGET} safe-browsing.`,
     ).toBe(true);
     const isPlaceholder = !!apiKey && apiKey.startsWith('TODO-');
     expect(

@@ -167,9 +167,16 @@ for row in "${CHILDREN[@]}"; do
     fi
     echo "   proved"
   else
-    # The last lines, so the reason is on screen beside the verdict; the full
-    # output is not kept once the run ends.
-    tail -n 5 -- "$err" | sed 's/^/   | /' >&2
+    # The reason, on screen beside the verdict, from both streams: a test
+    # runner reports its failures on stdout. The lines naming a failure first,
+    # then the last lines of each stream; the full output is not kept once
+    # the run ends.
+    {
+      grep -hE -e 'FAIL|ERROR|Error:|×|✗|AssertionError' -- "$out" "$err" | head -n 20 \
+        || [[ $? -eq 1 ]]
+      tail -n 15 -- "$out"
+      tail -n 5 -- "$err"
+    } | sed 's/^/   | /' >&2
     cr_error "${label}: $(IFS=';'; echo "${why[*]}" | sed 's/;/; /g')"
   fi
 done

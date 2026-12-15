@@ -382,8 +382,8 @@ if [[ "${SKIP_TESTS}" -eq 0 ]]; then
   run_step "CLAIM-SAFETY" npm run test:integration
   # The smoke suite is told the environment on its command line, so a run against
   # a target certifies that target and never staging under its heading. Its AWS
-  # calls are reads and its only send goes to Amazon's mailbox simulator, so
-  # pointing it at the named environment is safe. A run with no target is the
+  # calls are reads and it sends no email, so pointing it at the named
+  # environment is safe. A run with no target is the
   # local rehearsal, and names staging, the environment it has always smoked.
   if [[ -n "${TARGET}" ]]; then
     run_step "SMOKE" env -u SMOKE_TARGET_ENV npm run test:smoke -- --target "${TARGET}"

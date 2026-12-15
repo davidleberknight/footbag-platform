@@ -24,7 +24,12 @@ import * as crypto from 'node:crypto';
 import { createLiveSecretsAdapter } from '../../src/adapters/secretsAdapter';
 import { createCloudFrontSigningAdapter } from '../../src/adapters/cloudFrontSigningAdapter';
 
-const RUN = process.env.RUN_STAGING_SMOKE === '1';
+// It reads staging's parameter path, so it is meaningful only against
+// staging: a production-targeted smoke run skips it rather than failing on
+// staging's path.
+const RUN =
+  process.env.RUN_STAGING_SMOKE === '1' &&
+  (process.env.SMOKE_TARGET_ENV ?? 'staging') !== 'production';
 const SSM_PREFIX = '/footbag/staging';
 
 describe.skipIf(!RUN)('Archive signing key live SSM round-trip (staging)', () => {

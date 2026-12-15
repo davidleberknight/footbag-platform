@@ -24,7 +24,7 @@
  *
  * Failure modes (each has a distinct cause):
  *   - SMOKE_SITE_URL empty: the host could not be asked, or records no address.
- *     Operator: bash scripts/set-host-env.sh --target staging.
+ *     Operator: bash scripts/set-host-env.sh --target <target>.
  *   - Stylesheet font url() carries no `?v=`: the app shipping the rewritten
  *     stylesheet is not deployed. Operator: ./deploy_to_aws.sh.
  *   - Versioned font/image lacks the immutable Cache-Control: the origin static
@@ -40,6 +40,7 @@ import { describe, it, expect } from 'vitest';
 import { randomBytes } from 'crypto';
 
 const RUN = process.env.RUN_STAGING_SMOKE === '1';
+const TARGET = process.env.SMOKE_TARGET_ENV ?? 'staging';
 const base = (process.env.SMOKE_SITE_URL ?? '').replace(/\/$/, '');
 const domain = base;
 
@@ -49,14 +50,14 @@ const FETCH_TIMEOUT_MS = 15_000;
 const get = (url: string): Promise<Response> =>
   fetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
 
-describe.skipIf(!RUN)('static-asset cache-busting reaches the staging CloudFront edge', () => {
+describe.skipIf(!RUN)('static-asset cache-busting reaches the CloudFront edge', () => {
   it('SMOKE_SITE_URL is configured (non-empty)', () => {
     expect(
       domain.length > 0,
       'SMOKE_SITE_URL is empty in the test runner: the host could not be asked ' +
         'for the address it serves, or records none. Operator: bash ' +
-        'scripts/set-host-env.sh --target staging, then re-run ' +
-        'npm run test:smoke -- --target staging.',
+        `scripts/set-host-env.sh --target ${TARGET}, then re-run ` +
+        `npm run test:smoke -- --target ${TARGET}.`,
     ).toBe(true);
   });
 

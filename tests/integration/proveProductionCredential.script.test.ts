@@ -81,6 +81,8 @@ beforeEach(() => {
       'operator_password_acquire footbag-production',
       'echo "$name ARGS=$* TTY=$tty PASS=$SUDO_PASS" >> "$W/children.log"',
       '[[ "$behave" == fails ]] && { echo "ERROR: stand-in failure" >&2; exit 1; }',
+      // A test runner, which reports its failures on stdout.
+      '[[ "$behave" == fails-on-stdout ]] && { echo " FAIL  tests/smoke/stand-in.test.ts > answers its health path"; echo "AssertionError: expected 502 to be 200"; exit 1; }',
       'exit 0',
     ].join('\n') + '\n');
   }
@@ -182,6 +184,16 @@ describe.skipIf(!HAS_PTY_DRIVER || !HAS_SETSID)('typed once, handed to every chi
     const r = atTerminal();
     expect(r.status).toBe(1);
     expect(r.report).toMatch(/verify-host-env\.sh --target production: exit 1/);
+  });
+
+  it('shows why a child failed when the child reports its failure on stdout', () => {
+    // Defect caught: a test runner's failure, which it prints on stdout,
+    // reported as a bare "exit 1" with nothing saying which check failed.
+    writeFileSync(join(work, 'behave.test-smoke.sh'), 'fails-on-stdout');
+    const r = atTerminal();
+    expect(r.status).toBe(1);
+    expect(r.out).toMatch(/\| .*FAIL {2}tests\/smoke\/stand-in\.test\.ts > answers its health path/);
+    expect(r.out).toMatch(/\| AssertionError: expected 502 to be 200/);
   });
 
 });

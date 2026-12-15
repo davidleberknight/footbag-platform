@@ -80,18 +80,15 @@ describe.skipIf(!RUN)('Cloudflare Turnstile live API: siteverify', () => {
     const present = !!secret && secret.length > 0;
     expect(
       present,
-      'TURNSTILE_SECRET_KEY is empty in the test runner. Operator runbook: ' +
-        '(1) create the Turnstile site in the Cloudflare dashboard and copy its secret key. ' +
-        '(2) cd terraform/staging && terraform apply — creates the SSM SecureString shell. ' +
-        '(3) printf %s "<key>" > /tmp/ts-key && chmod 600 /tmp/ts-key. ' +
-        '(4) AWS_PROFILE=footbag-staging-runtime aws ssm put-parameter --name /footbag/staging/secrets/turnstile_secret_key --value file:///tmp/ts-key --type SecureString --key-id alias/footbag-staging --overwrite. ' +
-        '(5) shred -u /tmp/ts-key. ' +
-        '(6) re-run npm run test:smoke -- --target production.',
+      'TURNSTILE_SECRET_KEY is empty in the test runner: production has no Turnstile ' +
+        'secret key stored. Operator: create the Turnstile site in the Cloudflare dashboard, ' +
+        'then bash scripts/provision-turnstile-key.sh --target production store, which ' +
+        'prompts for the secret key; then re-run npm run test:smoke -- --target production captcha.',
     ).toBe(true);
     const isPlaceholder = !!secret && secret.startsWith('TODO-');
     expect(
       isPlaceholder,
-      'TURNSTILE_SECRET_KEY still has the bootstrap placeholder. Operator: aws ssm put-parameter --value file://path-to-key --overwrite',
+      'TURNSTILE_SECRET_KEY still has the bootstrap placeholder. Operator: bash scripts/provision-turnstile-key.sh --target production store',
     ).toBe(false);
   });
 

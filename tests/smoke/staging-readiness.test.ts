@@ -36,7 +36,12 @@ import { STSClient, GetCallerIdentityCommand } from '@aws-sdk/client-sts';
 import { KMSClient, GetPublicKeyCommand } from '@aws-sdk/client-kms';
 import { createKmsJwtAdapter } from '../../src/adapters/jwtSigningAdapter';
 
-const RUN = process.env.RUN_STAGING_SMOKE === '1';
+// It names staging's runtime role and key alias, so it is meaningful only
+// against staging: a production-targeted smoke run skips it rather than
+// failing on staging names.
+const RUN =
+  process.env.RUN_STAGING_SMOKE === '1' &&
+  (process.env.SMOKE_TARGET_ENV ?? 'staging') !== 'production';
 const region = process.env.AWS_REGION ?? 'us-east-1';
 const keyArn = process.env.JWT_KMS_KEY_ID;
 const keyAlias = 'alias/footbag-staging-jwt';
