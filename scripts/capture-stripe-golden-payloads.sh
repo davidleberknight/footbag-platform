@@ -210,8 +210,10 @@ stripe_get() {
   local url="$1" out="$2"
   shift 2
   # Nothing a run calls may read the terminal, which holds the operator's APPLY.
-  if ! "$CURL_BIN" -s -G --config "$WORK/curlrc" "$url" "$@" -o "$out" </dev/null; then
-    cr_die "the request to $url failed before Stripe answered"
+  # -S keeps curl's own error line (the host and the cause, never the key) for
+  # the closing report; -s keeps the progress meter out.
+  if ! "$CURL_BIN" -sS -G --config "$WORK/curlrc" "$url" "$@" -o "$out" </dev/null 2>"$WORK/curl.err"; then
+    cr_die "the request to $url failed before Stripe answered: $(tail -n 1 "$WORK/curl.err")"
   fi
   local err
   err="$(jq -r '.error.message // empty' "$out" 2>/dev/null)" || cr_die "Stripe's answer from $url is not JSON"

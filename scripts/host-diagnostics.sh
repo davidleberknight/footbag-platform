@@ -123,9 +123,12 @@ require_pinned_known_hosts || exit 1
 SSH_OPTS=("${FOOTBAG_SSH_PIN_OPTS[@]}" -o "ConnectTimeout=10")
 
 # Read once, from line one, exactly as every other script on this path does. Never
-# from a flag, never from the environment, and never echoed.
+# from a flag, never from the environment, and never echoed. A file whose only
+# line has no trailing newline still holds the password: read returns non-zero
+# at the end of the file but keeps what it read, and the empty check below is
+# what catches a file with nothing on its first line.
 if [[ "$TARGET" != production ]]; then
-  IFS= read -r SUDO_PASS < "$CRED_FILE" || SUDO_PASS=""
+  IFS= read -r SUDO_PASS < "$CRED_FILE" || [[ -n "$SUDO_PASS" ]] || SUDO_PASS=""
   if [[ -z "$SUDO_PASS" ]]; then
     cr_die "the first line of ${CRED_FILE} is empty; expected the host sudo password."
   fi

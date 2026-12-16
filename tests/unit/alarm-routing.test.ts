@@ -466,12 +466,16 @@ describe('production-only routing', () => {
       // API name CloudTrail never records (it records PutBucketLifecycleConfiguration
       // as PutBucketLifecycle), so the alarm can never fire on that change.
       // A bucket deleted, opened by an ACL or re-keyed is as much a lost backup
-      // as one whose lifecycle empties it.
+      // as one whose lifecycle empties it. Removing a bucket's default
+      // encryption, which drops it from the backup key to S3-managed keys, is
+      // a re-keying too, so DeleteBucketEncryption is watched beside
+      // PutBucketEncryption; the size check below keeps the longer pattern
+      // under CloudWatch Logs' 1,024-character limit.
       const REQUIRED = [
         'PutBucketPolicy', 'DeleteBucketPolicy', 'PutBucketLifecycle', 'DeleteBucketLifecycle',
         'PutBucketVersioning', 'PutBucketObjectLockConfiguration', 'PutBucketPublicAccessBlock',
         'DeleteBucketPublicAccessBlock', 'PutBucketReplication', 'DeleteBucketReplication',
-        'DeleteBucket', 'PutBucketAcl', 'PutBucketEncryption',
+        'DeleteBucket', 'PutBucketAcl', 'PutBucketEncryption', 'DeleteBucketEncryption',
       ];
       expect([...events].sort()).toEqual([...REQUIRED].sort());
       for (const apiOnly of ['PutBucketLifecycleConfiguration', 'PutObjectLockConfiguration', 'DeletePublicAccessBlock']) {

@@ -696,6 +696,24 @@ describe('restore-bucket: which buckets', () => {
     }
   });
 
+  it('expires upload staging in the photo backup copy too, in both trees', () => {
+    // Defect caught: the served bucket's pending/ expiry writes lifecycle
+    // delete markers, which S3 does not replicate, so with no rule of its own
+    // the backup copy keeps every abandoned, untranscoded upload forever.
+    const script = fs.readFileSync(SCRIPT, 'utf8');
+    const excluded = script.match(/^MEDIA_PENDING_PREFIX="([^"]+)"$/m)?.[1];
+    for (const tree of ['staging', 'production']) {
+      const s3 = fs.readFileSync(path.join(REPO_ROOT, 'terraform', tree, 's3.tf'), 'utf8');
+      const dr = s3.match(/^resource "aws_s3_bucket_lifecycle_configuration" "media_dr" \{\n([\s\S]*?)^\}/m)?.[1] ?? '';
+      const rules = dr.split(/^ {2}rule \{/m).slice(1);
+      const pending = rules.find((r) => r.match(/prefix\s*=\s*"([^"]+)"/)?.[1] === excluded);
+      expect(pending, `${tree}: no media_dr rule on ${excluded}`).toBeDefined();
+      expect(pending, tree).toMatch(/status\s*=\s*"Enabled"/);
+      expect(pending, tree).toMatch(/expiration \{\s*days\s*=\s*1\s*\}/);
+      expect(pending, tree).toMatch(/abort_incomplete_multipart_upload \{\s*days_after_initiation\s*=\s*1\s*\}/);
+    }
+  });
+
   it('reads only bucket outputs the production tree declares', () => {
     // Defect caught: the script reading an output name no tree declares, so
     // every restore of that bucket refuses as "apply that tree first" while
@@ -1048,6 +1066,30 @@ describe('restore-bucket: --prefix scopes a restore to one folder', () => {
       expect(res.status, bad).toBe(2);
       expect(res.stderr, bad).toContain('--prefix must be a folder path ending in /');
     }
+  });
+
+  it('refuses a photo restore scoped to upload staging or a folder under it, and scopes the archive to a folder of that name', () => {
+    // Defect caught: the photo bucket's pending/ exclude is a pattern on the
+    // key below the synced folder, so with the prefix set to pending/ it
+    // matches nothing and the abandoned uploads the backup still holds are
+    // copied back into the served bucket.
+    bucket(MEDIA_DR, 'us-west-2', [['pending/abandoned.mp4', 40, 'ONEZONE_IA'], ['pending/sub/raw.mov', 50, 'ONEZONE_IA']]);
+    bucket(MEDIA, 'us-east-1', []);
+    for (const pfx of ['pending/', 'pending/sub/']) {
+      for (const mode of [['--yes'], ['--from-versions', '--as-of', '2026-11-01T12:00:00Z', '--yes']]) {
+        const res = run(['--target', 'staging', '--bucket', 'media', '--prefix', pfx, ...mode]);
+        expect(res.status, `${pfx} ${mode.join(' ')}\n${res.stderr}`).toBe(2);
+        expect(res.stderr).toContain('pending/');
+      }
+    }
+    expect(objects(MEDIA)).toEqual([]);
+    expect(awsCalls()).toEqual([]);
+    // The archive has no upload staging, so the same folder name scopes it.
+    bucket(ARCHIVE_DR, 'us-west-2', [['pending/page.html', 7, 'ONEZONE_IA']]);
+    bucket(ARCHIVE, 'us-east-1', []);
+    const archive = run(['--target', 'staging', '--bucket', 'archive', '--prefix', 'pending/', '--yes']);
+    expect(archive.status, archive.stderr).toBe(0);
+    expect(objects(ARCHIVE)).toEqual([['pending/page.html', 7, 'STANDARD']]);
   });
 });
 

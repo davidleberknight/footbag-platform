@@ -134,12 +134,17 @@
 #   --as-of          an ISO 8601 time with its zone (Z or +hh:mm); deletes and
 #                    overwrites after it are undone.
 #   --prefix         scope either mode to the keys under this folder (ending in /).
+#                    Refused for the photo bucket at or under pending/, its
+#                    upload staging, which no restore brings back.
 #   --drill          prove both recoveries of a media or archive bucket on one
 #                    throwaway object under drill/: written, removed outright
 #                    and copied back from the backup, deleted and restored from
 #                    its versions, read back each time, then every version of it
 #                    removed from both buckets. It asks APPLY once, and on
-#                    production each of its two restores asks again.
+#                    production each of its two restores asks again. An archive
+#                    drill's object also replicates to the deep-archive cold
+#                    copy, where by design nothing deletes, and stays there at a
+#                    negligible cost.
 #   --dry-run        show what would change and stop.
 #   --yes            proceed without the typed prompt; staging only.
 #
@@ -196,6 +201,13 @@ require_target "$TARGET" staging production || exit 2
 if [[ -n "$PREFIX" ]] && { [[ ! "$PREFIX" =~ ^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*/$ ]] \
      || [[ "/${PREFIX}" == */./* || "/${PREFIX}" == */../* ]]; }; then
   echo "ERROR: --prefix must be a folder path ending in /, such as drill/restore-drill-1/ (got '${PREFIX}')." >&2
+  exit 2
+fi
+# The photo bucket's upload staging folder is never restored (the copy from the
+# backup says why). Its exclude is a pattern on the key below the synced folder,
+# so a prefix at or under pending/ would get past it; such a prefix is refused.
+if [[ "$BUCKET" == "media" && "$PREFIX" == pending/* ]]; then
+  echo "ERROR: the photo bucket's upload staging folder pending/ is never restored: abandoned uploads must not come back (got --prefix '${PREFIX}')." >&2
   exit 2
 fi
 if (( DRILL )); then

@@ -821,6 +821,39 @@ describe('a targeted run\'s data gates run on the host and bring back only verdi
     expect(r.stdout).toMatch(/^FAIL=0$/m);
   });
 
+  it('closes a clean --no-snapshot targeted run with no warning, naming the skipped stages as not proven', () => {
+    // Defect caught: the snapshot the operator asked to leave out, and the
+    // browser suite a targeted run never points at the environment, were listed
+    // as warnings on every clean run, so the go/no-go verdict always read DONE
+    // WITH WARNINGS and operators learned to read past the warnings list.
+    const ROUTING = SOURCE.slice(
+      SOURCE.indexOf('# The closing report lists every failed gate'),
+      SOURCE.indexOf('if [[ "${fail}" -eq 0 && "${skipped}" -eq 0 ]]; then'),
+    );
+    const e2eSkip = /^\s*(results\+=\("GATE: E2E SKIP: the browser suite[^\n]*)$/m.exec(SOURCE);
+    expect(e2eSkip, 'the targeted run\'s browser-suite skip line').not.toBeNull();
+    const harness = [
+      'set -uo pipefail',
+      `source ${JSON.stringify(path.join(REPO_ROOT, 'scripts', 'lib', 'closing-report.sh'))}`,
+      'results=(); fail=0; TARGET=production',
+      'remote_snapshot() { :; }',
+      'NO_SNAPSHOT=1',
+      SNAPSHOT_BLOCK,
+      'results+=("GATE: G1 PASS: 0 collisions")',
+      e2eSkip![1],
+      ROUTING,
+      'cr_finish',
+    ].join('\n');
+    const res = spawnSync('bash', ['-c', harness], { cwd: REPO_ROOT, encoding: 'utf8', ...SPAWN_GUARD });
+    const report = (res.stderr ?? '').slice((res.stderr ?? '').indexOf('==== Closing report'));
+    expect(res.status, report).toBe(0);
+    expect(report).toContain('No errors or warnings.');
+    expect(report).not.toContain('DONE WITH WARNINGS');
+    const notProven = report.slice(report.indexOf('Not proven:'));
+    expect(notProven).toContain('SNAPSHOT SKIP: --no-snapshot passed');
+    expect(notProven).toContain('E2E SKIP: the browser suite');
+  });
+
   it.runIf(TOOLS_PRESENT)('parses the path and checksum out of a real snapshot manifest on the host', () => {
     // Defect caught: the host-side wrapper reading the archive's checksum, or no
     // path at all, so the data checks refuse or check the wrong object.

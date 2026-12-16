@@ -1791,24 +1791,32 @@ if [[ -n "${MIGRATION_SQL:-}" ]]; then
   # (the newest routine/ key named at or after <stamp>) to pre-migration/, under
   # the migration's name, reads the copy back, and prints its s3:// address. On
   # failure prints why and returns 1. Keys sort by the time in their name, which
-  # the backup takes from its own start.
+  # the backup takes from its own start, and it files itself under that start's
+  # day: a stop in the last moments of a UTC day leaves its backup in the next
+  # day's folder, so the stop's day and the next are both listed.
   pin_pre_migration_snapshot() {
-    local from="$1" bucket region profile day listing err newest stamp dest out size
+    local from="$1" bucket region profile day next_day d day_listing listing="" err newest stamp dest out size
     bucket="$(read_env BACKUP_S3_BUCKET)"
     region="$(read_env AWS_REGION)"
     profile="$(read_env AWS_PROFILE)"
     [[ -n "$bucket" ]] || { echo "this host's env names no BACKUP_S3_BUCKET"; return 1; }
-    day="${from:0:4}/${from:4:2}/${from:6:2}"
+    next_day="$(date -u -d "${from:0:8} +1 day" +%Y/%m/%d 2>&1)" \
+      || { echo "could not work out the day after the service stop at ${from}: ${next_day##*$'\n'}"; return 1; }
     err="$(mktemp)"
-    if ! listing="$(AWS_PROFILE="$profile" aws s3api list-objects-v2 --region "$region" --bucket "$bucket" \
-          --prefix "routine/${day}/" --query 'Contents[].Key' --output text 2>"$err")"; then
-      echo "could not list routine/${day}/: $(tail -n 1 "$err")"; rm -f "$err"; return 1
-    fi
+    for d in "${from:0:4}/${from:4:2}/${from:6:2}" "$next_day"; do
+      if ! day_listing="$(AWS_PROFILE="$profile" aws s3api list-objects-v2 --region "$region" --bucket "$bucket" \
+            --prefix "routine/${d}/" --query 'Contents[].Key' --output text 2>"$err")"; then
+        echo "could not list routine/${d}/: $(tail -n 1 "$err")"; rm -f "$err"; return 1
+      fi
+      listing+="${day_listing}"$'\n'
+    done
     rm -f "$err"
     newest="$(tr '\t' '\n' <<<"$listing" | grep -oE 'footbag-[0-9]{8}T[0-9]{6}Z\.db\.gz$' | sort | tail -n 1)" || newest=""
     stamp="${newest#footbag-}"; stamp="${stamp%.db.gz}"
     [[ -n "$stamp" && ! "$stamp" < "$from" ]] \
-      || { echo "no backup in routine/${day}/ is newer than the service stop at ${from} (newest: ${newest:-none})"; return 1; }
+      || { echo "no backup in routine/${from:0:4}/${from:4:2}/${from:6:2}/ or routine/${next_day}/ is newer than the service stop at ${from} (newest: ${newest:-none})"; return 1; }
+    # The folder is the backup's own day, read from its name.
+    day="${stamp:0:4}/${stamp:4:2}/${stamp:6:2}"
     local name="${MIGRATION_NAME%.sql}" source_size
     dest="pre-migration/${name:-unnamed}/${newest}"
     # The source's size, read before the copy, is what the copy must match: a
@@ -1956,6 +1964,12 @@ if [[ -n "${MIGRATION_SQL:-}" ]]; then
   restore_and_fail() {
     echo "ERROR: $1" >&2
     echo "       Restoring the pre-migration database and restarting." >&2
+    # Signals stay held through the restore, which ends the run on every path,
+    # so the run is not cut off between removing the live log and the rename.
+    if [[ -n "${deferred_signal_status:-}" ]]; then
+      echo "       (A hang-up, interrupt or terminate arrived during the migration; it was" >&2
+      echo "       held so this restore could finish.)" >&2
+    fi
     # Copied beside the live file first and renamed over it, so the live file
     # is never removed before its replacement is whole: a copy that fails
     # leaves the database where it was. The sidecars go just before the rename,
@@ -2019,6 +2033,43 @@ if [[ -n "${MIGRATION_SQL:-}" ]]; then
       VALUES ('${MIGRATION_NAME}', '${MIGRATION_CHECKSUM:-}', strftime('%Y-%m-%dT%H:%M:%fZ','now'), $( [[ -n "${DEPLOY_ACTOR:-}" ]] && printf "'%s'" "$DEPLOY_ACTOR" || printf 'NULL' ));"
   fi
 
+  # From the moment the migration can commit until both checks below have
+  # judged it, a hang-up, interrupt or terminate is held rather than acted on.
+  # Acting on it there would end the run with the service stopped, and the exit
+  # trap would start the site on a database no check has passed. Held, the run
+  # finishes the checks: a migration that passes them brings the site back and
+  # then ends with the signal's status, and one that fails takes the restore
+  # below exactly as it would have without the signal. The first signal's status
+  # is the one kept.
+  #
+  # A dropped session with no terminal usually arrives as a broken pipe rather
+  # than a hang-up: the next write fails, and an uncaught broken pipe kills the
+  # shell outright, without the exit trap, leaving the site down. So in the
+  # window a broken pipe is caught and passed over, and errexit is off, because
+  # a failed echo would otherwise end the run part-way through the restore with
+  # the service stopped; every command in the window is checked explicitly, so
+  # errexit decides nothing else there. After the window a broken pipe ends the
+  # run as a hang-up does, through the exit trap, which starts the service on
+  # the database the checks have passed.
+  deferred_signal_status=""
+  hold_signals() {
+    trap '[[ -n "$deferred_signal_status" ]] || deferred_signal_status=129' HUP
+    trap '[[ -n "$deferred_signal_status" ]] || deferred_signal_status=130' INT
+    trap '[[ -n "$deferred_signal_status" ]] || deferred_signal_status=143' TERM
+    trap ':' PIPE
+    set +e
+  }
+  # The handling the run starts with, at the top of this half, and a broken
+  # pipe taken as the hang-up it stands for.
+  release_signals() {
+    set -e
+    trap "trap '' HUP INT TERM PIPE; exit 129" HUP
+    trap "trap '' HUP INT TERM PIPE; exit 130" INT
+    trap "trap '' HUP INT TERM PIPE; exit 143" TERM
+    trap "trap '' HUP INT TERM PIPE; exit 129" PIPE
+  }
+  hold_signals
+
   # `.bail on` makes this an actual transaction. Without it the sqlite3 CLI keeps
   # reading after a failed statement and reaches the COMMIT, so a migration that
   # errors part-way through COMMITS what came before it -- the exact opposite of
@@ -2058,6 +2109,18 @@ if [[ -n "${MIGRATION_SQL:-}" ]]; then
   if [[ -n "$fk_violations" ]]; then
     restore_and_fail "the migration left foreign-key violations: ${fk_violations}"
   fi
+
+  # Both checks passed, so a signal held since the commit is acted on now: the
+  # run ends with its status, and the exit trap starts the service on the
+  # migrated database those checks have just passed. Reported while a broken
+  # pipe is still ignored, so a report nobody can read does not change the exit.
+  if [[ -n "$deferred_signal_status" ]]; then
+    echo "---FOOTBAG-MIGRATION--- APPLIED ${MIGRATION_NAME:-(unnamed)}"
+    crr_error "the run was interrupted while ${MIGRATION_NAME:-the migration} was being applied; the signal was held until the migration passed its integrity and foreign-key checks, and it did, so the service is started on the migrated database. The rest of the deploy (the restart's health checks and what follows) did not run: re-run the deploy to finish it."
+    release_signals
+    exit "$deferred_signal_status"
+  fi
+  release_signals
 
   echo ""
   echo "======================================================================"

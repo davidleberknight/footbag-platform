@@ -85,9 +85,11 @@ beforeEach(() => {
     details_json TEXT NOT NULL DEFAULT '{}'
   );`);
   // The two tables the row-count record counts beside the ledger; only their
-  // keys, and the member a payment belongs to, since the counts are all the
-  // backup reads of them.
-  db.exec('CREATE TABLE members (id TEXT PRIMARY KEY);');
+  // keys, the member a payment belongs to, and whether a member finished
+  // onboarding, since the counts are all the backup reads of them. The view
+  // stands in for the real one: the members who completed onboarding.
+  db.exec('CREATE TABLE members (id TEXT PRIMARY KEY, onboarded INTEGER NOT NULL DEFAULT 1);');
+  db.exec('CREATE VIEW members_onboarded AS SELECT * FROM members WHERE onboarded = 1;');
   db.exec('CREATE TABLE payments (id TEXT PRIMARY KEY, member_id TEXT);');
   db.close();
 
@@ -217,7 +219,7 @@ beforeEach(() => {
       ' const m = fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, "utf8")) : {};' +
       ' const v = (k) => (k in m ? m[k] : "None");' +
       ' console.log([v("audit-newest-id"), v("audit-newest-at"), v("lineage-since"), v("jobs-newest-id"),' +
-      ' v("members-count"), v("payments-count"), v("audit-count"), v("payments-lineage-count")].join("\\t"));' +
+      ' v("members-count"), v("payments-count"), v("audit-count"), v("payments-lineage-count"), v("members-onboarded-count")].join("\\t"));' +
       `' "$META/$bucket/$key"`,
     '  exit 0',
     'fi',
@@ -547,6 +549,7 @@ function deleteAuditRows(ids: string[]): void {
 interface Lineage {
   'audit-newest-id'?: string; 'audit-newest-at'?: string; 'lineage-since'?: string; 'jobs-newest-id'?: string;
   'members-count'?: string; 'payments-count'?: string; 'audit-count'?: string; 'payments-lineage-count'?: string;
+  'members-onboarded-count'?: string;
 }
 
 /** Adds rows to the live database's members or payments table, by id. */
@@ -554,6 +557,22 @@ function addRows(table: 'members' | 'payments', ids: string[]): void {
   const db = new BetterSqlite3(join(dbDir, 'footbag.db'));
   const insert = db.prepare(`INSERT INTO ${table} (id) VALUES (?)`);
   for (const id of ids) insert.run(id);
+  db.close();
+}
+
+/** Adds registrations that never finished onboarding to the live database, by id. */
+function addUnfinishedMembers(ids: string[]): void {
+  const db = new BetterSqlite3(join(dbDir, 'footbag.db'));
+  const insert = db.prepare('INSERT INTO members (id, onboarded) VALUES (?, 0)');
+  for (const id of ids) insert.run(id);
+  db.close();
+}
+
+/** Removes members from the live database by id, as the cleanup of unfinished registrations does. */
+function deleteMembers(ids: string[]): void {
+  const db = new BetterSqlite3(join(dbDir, 'footbag.db'));
+  const del = db.prepare('DELETE FROM members WHERE id = ?');
+  for (const id of ids) del.run(id);
   db.close();
 }
 
@@ -644,6 +663,7 @@ describe('uploading only a continuation of the stored history', () => {
       'payments-count': '0',
       'audit-count': '2',
       'payments-lineage-count': '0',
+      'members-onboarded-count': '0',
     };
     for (const generation of ['routine/', 'hourly/', 'daily/']) {
       const [key] = keysUnder(generation);
@@ -955,6 +975,36 @@ describe('refusing a database whose rows fell behind the newest snapshot', () =>
     expect(res.stderr).toContain('this database holds 5 payments of members other than the test personas, fewer than the 6');
   });
 
+  // Defect caught: the daily cleanup deletes registrations that never finished
+  // onboarding, which are nobody, and every production backup after it refuses
+  // the database as having lost members while the table is still small.
+  it('keeps uploading after the cleanup deletes unfinished registrations', () => {
+    addUnfinishedMembers(ids('unfinished', 11));
+    const first = runBackup();
+    expect(first.status, first.stderr).toBe(0);
+    const [firstKey] = keysUnder('routine/').filter((k) => k.startsWith(`routine/${utcDayPrefix()}`));
+    expect(lineageOf(firstKey)?.['members-count']).toBe('20');
+    expect(lineageOf(firstKey)?.['members-onboarded-count']).toBe('9');
+
+    deleteMembers(ids('unfinished', 11));
+    const after = runBackup();
+    expect(after.status, after.stderr).toBe(0);
+  });
+
+  // Defect caught: counting onboarded members lets a mass delete of real
+  // members through.
+  it('refuses a database whose onboarded members fell by more than a tenth', () => {
+    seedSnapshot(yesterdayRoutineKey(), {
+      'audit-newest-id': 'audit_a', 'audit-newest-at': '2026-11-01T00:00:00.000Z', 'lineage-since': 'none', 'jobs-newest-id': 'none',
+      'members-count': '11', 'payments-count': '5', 'audit-count': '1', 'members-onboarded-count': '11',
+    });
+    addUnfinishedMembers(ids('unfinished', 5));
+    const res = runBackup();
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain('this database holds 9 onboarded members, more than a tenth fewer than the 11');
+    expect(keysUnder('routine/')).toHaveLength(1);
+  });
+
   it('uploads a database whose members fell by exactly a tenth', () => {
     stored({ members: 10, payments: 5, audits: 1 });
     const res = runBackup();
@@ -1074,6 +1124,7 @@ describe('a lineage record the persona rebuild cannot delete', () => {
       // The one real row: rows a persona or the persona seed wrote are not counted.
       'audit-count': '1',
       'payments-lineage-count': '0',
+      'members-onboarded-count': '0',
     });
   });
 
@@ -1093,6 +1144,7 @@ describe('a lineage record the persona rebuild cannot delete', () => {
     expect(lineageOf(key)).toEqual({
       'audit-newest-id': 'none', 'audit-newest-at': 'none', 'lineage-since': 'none', 'jobs-newest-id': 'none',
       'members-count': '0', 'payments-count': '0', 'audit-count': '0', 'payments-lineage-count': '0',
+      'members-onboarded-count': '0',
     });
   });
 });
@@ -1132,6 +1184,7 @@ describe('a database put back on purpose', () => {
       'payments-count': '0',
       'audit-count': '1',
       'payments-lineage-count': '0',
+      'members-onboarded-count': '0',
     });
 
     // The next run is checked against the upload the marker let through.

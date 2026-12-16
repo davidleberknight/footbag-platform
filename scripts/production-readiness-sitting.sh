@@ -1376,7 +1376,9 @@ if [[ "$MODE" != lapsed ]]; then
       *) exit 1 ;;
     esac
   elif [[ ! -t 0 ]]; then
-    IFS= read -r SUDO_PASS || SUDO_PASS=""
+    # A credential file whose only line has no trailing newline still holds the
+    # password: read returns non-zero at the end of input but keeps what it read.
+    IFS= read -r SUDO_PASS || [[ -n "$SUDO_PASS" ]] || SUDO_PASS=""
     [[ -n "$SUDO_PASS" ]] && HAVE_CRED=1
   fi
   exec 0</dev/null

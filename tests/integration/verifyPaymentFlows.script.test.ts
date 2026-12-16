@@ -294,4 +294,37 @@ describe("Stripe's half", () => {
     stripe('v1/charges_limit=1', { data: [] }, 200);
     expect(run('key-revoked').status).toBe(1);
   });
+
+  it.each([
+    ['key-revoked', [], '/v1/charges?limit=1'],
+    ['key-reload', [PASS('a checkout'), 'ID SESSION cs_test_k'], '/v1/checkout/sessions/cs_test_k'],
+  ])('names the request and curl\'s own cause in the closing report when %s cannot reach Stripe', (flow, lines, path) => {
+    // Defect caught: a network failure on the way to Stripe ends FAILED with a
+    // closing report that names no request and no cause (or a blank status),
+    // so the operator chases a Stripe refusal that never happened.
+    host(0, lines as string[]);
+    // Behaves as real curl does: silent mode (-s) also hides the error line
+    // unless --show-error (-S) is given with it, so the cause reaches the
+    // report only when the script asks curl to show its errors.
+    writeFileSync(join(dir, 'curl'), [
+      '#!/usr/bin/env bash',
+      'silent=0; show=0',
+      'for a in "$@"; do',
+      '  case "$a" in',
+      '    --silent) silent=1 ;;',
+      '    --show-error) show=1 ;;',
+      '    --*) ;;',
+      '    -*) [[ "$a" == *s* ]] && silent=1; [[ "$a" == *S* ]] && show=1 ;;',
+      '  esac',
+      'done',
+      '(( silent == 0 || show == 1 )) && echo "curl: (6) Could not resolve host: api.stripe.com" >&2',
+      'exit 6',
+      '',
+    ].join('\n'));
+    const r = run(flow);
+    expect(r.status, r.out).toBe(1);
+    const report = r.out.slice(r.out.indexOf('==== Closing report'));
+    expect(report).toContain(`the request to ${path} failed before Stripe answered`);
+    expect(report).toContain('Could not resolve host');
+  });
 });

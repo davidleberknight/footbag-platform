@@ -182,6 +182,60 @@ describe('memory-detail --check judges a quiet host', () => {
   });
 });
 
+describe('memory-watch reports a minimum only from a reading it took', () => {
+  function watch(args: string[], extraEnv: Record<string, string> = {}) {
+    const { path } = stubTools();
+    const meminfo = join(workDir, 'meminfo');
+    writeFileSync(meminfo, ['MemTotal:       2000000 kB', 'MemAvailable:    900000 kB', 'SwapFree:        512000 kB', ''].join('\n'));
+    const r = spawnSync('bash', [SCRIPT, 'memory-watch', ...args], {
+      encoding: 'utf-8',
+      env: { ...process.env, PATH: path, HOME: workDir, FOOTBAG_DIAG_MEMINFO: meminfo, ...extraEnv },
+      ...SPAWN_GUARD,
+    });
+    return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+  }
+
+  it.each([['a word', 'abc'], ['zero', '0'], ['a negative number', '-5'], ['a fraction', '1.5']])(
+    'refuses %s as the duration, sampling nothing',
+    (_label, seconds) => {
+      // Defect caught: a mistyped duration ending the loop before any sample,
+      // so the report prints 0 MB as the minimum reached, and the admission
+      // floor is chosen from a figure nobody measured.
+      const r = watch([seconds]);
+      expect(r.status).toBe(2);
+      expect(r.stdout).not.toMatch(/MemAvailable: \d+ MB/);
+    },
+  );
+
+  it('reports the minimum it sampled over a valid duration', () => {
+    // Defect caught: the duration guard refusing a valid run, so the one
+    // measurement the admission floor rests on cannot be taken. Three seconds
+    // leaves room for at least one sample however the clock ticks.
+    const r = watch(['3']);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toMatch(/MemAvailable: 878 MB/);
+    expect(r.stdout).toMatch(/SwapFree {4}: 500 MB/);
+  });
+
+  it('fails, reporting no minimum, when the window closes before the first sample', () => {
+    // Defect caught: a host stalled between starting the clock and taking the
+    // first reading, so the window has already closed and the report prints
+    // 0 MB as the minimum reached, a figure nobody measured. The stall is
+    // produced by a shell startup file that, just after the clock starts,
+    // waits for the next whole second to tick before letting the run go on.
+    const stall = join(workDir, 'stall-after-clock-start.sh');
+    writeFileSync(stall, [
+      'set -o functrace',
+      "trap 'if [[ $BASH_COMMAND == \"local elapsed avail_kb swapfree_kb\" ]]; then _t=$SECONDS; while (( SECONDS == _t )); do :; done; fi' DEBUG",
+      '',
+    ].join('\n'));
+    const r = watch(['1'], { BASH_ENV: stall });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/no sample was taken/);
+    expect(r.stdout).not.toMatch(/MemAvailable: \d+ MB/);
+  });
+});
+
 describe('systemd reads the backup service beside the application', () => {
   // Stand-ins that record the arguments they were given, one line per call;
   // the case asserts which units were asked about, not how either tool prints.

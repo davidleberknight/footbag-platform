@@ -105,7 +105,11 @@
 # --delete-old is a separate run with its own APPLY naming the old instance. It
 # deletes it only after the restored host passes the same identity and
 # readiness checks again, and only when the static IP and Terraform both name
-# the new one.
+# the new one. Writes the old host made after the restore snapshot are on the
+# stopped instance alone unless its shutdown backup reached the bucket, so the
+# delete first looks for a backup stamped after the stop was asked for (a tag
+# the restore writes on the old instance); with none, it takes a manual
+# snapshot of the stopped instance and refuses to delete if that fails.
 #
 # WHAT IT REFUSES.
 #
@@ -221,6 +225,10 @@ TAG_STATE="footbag-restore-state"
 TAG_TO="footbag-restore-to"
 TAG_SOURCE="footbag-restore-source"
 TAG_STARTED="footbag-restore-started"
+# On the old instance itself: when its stop was asked for, as a backup key's
+# UTC stamp, so --delete-old can tell whether the backup the host takes as it
+# stops reached the bucket.
+TAG_STOP_REQUESTED="footbag-restore-stop-requested"
 TAG_BACKUP="footbag-restore-last-backup"
 TAG_DB="footbag-restore-db"
 # The Terraform addresses the adoption touches: the instance, what is built on
@@ -571,7 +579,7 @@ backup_alarm_minutes() {
 report_backup_age() {
   local key="$1" stopped="$2" taken age minutes
   if ! taken="$(backup_key_epoch "$key")"; then
-    cr_warn "the age of ${key} cannot be read from its name; anything newer is only in the manual snapshot ${REC_NAME}."
+    cr_warn "the age of ${key} cannot be read from its name; anything ${OLD} wrote after it is only on the stopped ${OLD}, not in the manual snapshot ${REC_NAME}, which was taken before the stop."
     return 0
   fi
   age=$(( stopped - taken ))
@@ -581,9 +589,10 @@ report_backup_age() {
   minutes="${ALARM_MINUTES%%.*}"
   if [[ ! "$minutes" =~ ^[0-9]+$ ]]; then
     echo "    (no backup-staleness alarm is in ${TF_DIR} state to judge that age against;"
-    echo "    anything ${OLD} wrote after it is only in the manual snapshot ${REC_NAME})"
+    echo "    anything ${OLD} wrote after it is only on the stopped ${OLD}, not in the manual"
+    echo "    snapshot ${REC_NAME}, which was taken before the stop)"
   elif (( age > minutes * 60 )); then
-    cr_warn "the last database backup is older than the ${minutes}-minute backup alarm threshold. Anything ${OLD} wrote after it is only in the manual snapshot ${REC_NAME}, not in the restored database."
+    cr_warn "the last database backup is older than the ${minutes}-minute backup alarm threshold. Anything ${OLD} wrote after it is only on the stopped ${OLD}, not in the restored database nor in the manual snapshot ${REC_NAME}, which was taken before the stop."
   fi
   return 0
 }
@@ -1050,6 +1059,79 @@ prove_lineage() {
 
 # ── --delete-old ─────────────────────────────────────────────────────────────
 
+# The host backs its database up as it stops, but that backup's failure does
+# not hold up the stop, so whether it landed is read from the bucket: a routine/
+# key stamped at or after the time the stop was asked for (the tag on the old
+# instance) and before the new instance was created, since every key after that
+# came from the restored host. Sets SHUTDOWN_BACKUP to the first such key, or
+# leaves it empty with SHUTDOWN_WHY saying why none counts. A read that fails is
+# a refusal, never taken for an absent backup.
+SHUTDOWN_BACKUP="" SHUTDOWN_WHY=""
+find_shutdown_backup() {
+  local LC_ALL=C stop created created_epoch before bucket keys k stamp
+  SHUTDOWN_BACKUP="" SHUTDOWN_WHY=""
+  stop="$(aws_ls get-instance --instance-name "$OLD" \
+    --query "instance.tags[?key=='${TAG_STOP_REQUESTED}'].value|[0]" --output text 2>&1)" \
+    || die "could not read when ${OLD}'s stop was asked for, so whether its last writes reached the bucket is unknown; nothing was deleted: ${stop##*$'\n'}"
+  if [[ ! "$stop" =~ ^[0-9]{8}T[0-9]{6}Z$ ]]; then
+    SHUTDOWN_WHY="${OLD} records no time its stop was asked for"
+    return 0
+  fi
+  created="$(aws_ls get-instance --instance-name "$NEW" --query 'instance.createdAt' --output text 2>&1)" \
+    || die "could not read when ${NEW} was created, so its uploads cannot be told from ${OLD}'s; nothing was deleted: ${created##*$'\n'}"
+  if [[ "$created" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then created_epoch="${created%%.*}"
+  elif ! created_epoch="$(date -u -d "$created" +%s 2>/dev/null)"; then
+    die "could not read ${NEW}'s creation time '${created}', so its uploads cannot be told from ${OLD}'s; nothing was deleted"
+  fi
+  before="$(date -u -d "@${created_epoch}" +%Y%m%dT%H%M%SZ)"
+  bucket="$(tf_output snapshots_bucket_name)"
+  # Keys carry their UTC time and sort by it, so the listing starts at the stop.
+  keys="$("$AWS_BIN" s3api list-objects-v2 --bucket "$bucket" --prefix "routine/" \
+    --start-after "routine/${stop:0:4}/${stop:4:2}/${stop:6:2}/footbag-${stop}" --region "$REGION" \
+    --query 'Contents[].Key' --output text </dev/null 2>&1)" \
+    || die "could not list routine/ in ${bucket}, so whether ${OLD}'s last writes reached it is unknown; nothing was deleted: ${keys##*$'\n'}"
+  for k in $(tr '\t' '\n' <<< "$keys"); do
+    [[ "$k" =~ ^routine/[0-9]{4}/[0-9]{2}/[0-9]{2}/footbag-([0-9]{8}T[0-9]{6}Z)\.db\.gz$ ]] || continue
+    stamp="${BASH_REMATCH[1]}"
+    if [[ ! "$stamp" < "$stop" && "$stamp" < "$before" ]]; then
+      SHUTDOWN_BACKUP="$k"
+      return 0
+    fi
+  done
+  SHUTDOWN_WHY="no backup in ${bucket} is stamped between the stop asked for at ${stop} and ${NEW}'s creation at ${before}"
+  return 0
+}
+
+# snapshot_state <name>: the state Lightsail reports for an instance snapshot,
+# None when it holds none of that name.
+snapshot_state() {
+  aws_ls get-instance-snapshots --query "instanceSnapshots[?name=='$1'].state|[0]" --output text
+}
+
+# The stopped old instance kept as an instance snapshot before it is deleted,
+# when the bucket does not prove its last writes. Named for the restore, so a
+# re-run waits on the one already taken rather than taking another.
+keep_old_as_snapshot() {
+  local name="$1" state
+  state="$(snapshot_state "$name")" || die "could not read the snapshot ${name}; ${OLD} was not deleted"
+  if [[ "$state" == "None" || -z "$state" ]]; then
+    echo "== Snapshot ${name} of the stopped ${OLD}, before it is deleted"
+    aws_ls create-instance-snapshot --instance-name "$OLD" --instance-snapshot-name "$name" >/dev/null \
+      || die "the snapshot ${name} of ${OLD} was refused, and it is the only copy of what ${OLD} wrote after its last backup; ${OLD} was not deleted"
+  else
+    echo "    snapshot ${name} of ${OLD} already taken (${state})"
+  fi
+  pre_delete_available() {
+    local s
+    s="$(snapshot_state "$name")" || return 1
+    [[ "$s" == "error" ]] && die "the snapshot ${name} of ${OLD} failed; ${OLD} was not deleted. Delete the failed snapshot in Lightsail and run again"
+    [[ "$s" == "available" ]]
+  }
+  poll_until pre_delete_available || die "gave up waiting for the snapshot ${name} of ${OLD}; ${OLD} was not deleted"
+  echo "    snapshot ${name}: available"
+  cr_proved "what ${OLD} wrote after its last backup is kept in the instance snapshot ${name}, taken of it stopped, before it was deleted"
+}
+
 if [[ "$MODE" == "delete-old" ]]; then
   find_record || die "no restore is open for ${TARGET}, so there is no old instance to delete"
   OLD="$REC_FROM"
@@ -1062,15 +1144,27 @@ if [[ "$MODE" == "delete-old" ]]; then
   if instance_row "$OLD"; then
     [[ "$I_STATE" == "stopped" ]] || die "${OLD} is ${I_STATE}, not stopped; a restore leaves it stopped, so something else started it. Refusing to delete it."
     verify_restored_host
+    find_shutdown_backup
+    PRE_DELETE_SNAP="${REC_NAME/-pre-restore-/-pre-delete-}"
+    if [[ -n "$SHUTDOWN_BACKUP" ]]; then
+      echo "    ${OLD}'s last backup, newer than its stop, is in the bucket: ${SHUTDOWN_BACKUP}"
+    else
+      echo "    ${SHUTDOWN_WHY}, so what ${OLD} wrote after its last backup is only on its disk"
+    fi
     echo ""
     echo "About to DELETE the instance ${OLD} (${TARGET}), which the restore replaced."
     echo "  The restored host ${NEW} holds the static IP and is the one Terraform manages,"
     echo "  and it has just confirmed it is ${TARGET} and reported ready."
+    if [[ -z "$SHUTDOWN_BACKUP" ]]; then
+      echo "  First a snapshot ${PRE_DELETE_SNAP} of the stopped ${OLD} is taken and waited"
+      echo "  on, and nothing is deleted unless it completes."
+    fi
     echo "  Lightsail deletes the old instance's automatic snapshots with it. The manual"
     echo "  snapshot ${REC_NAME} taken before the restore is kept."
     echo "  This cannot be undone."
     echo ""
     confirm_from_tty "Type 'APPLY' to delete ${OLD}: " "APPLY" || die "not confirmed; nothing was deleted"
+    [[ -n "$SHUTDOWN_BACKUP" ]] || keep_old_as_snapshot "$PRE_DELETE_SNAP"
     # Lightsail refuses to delete an instance that still carries an add-on,
     # and every instance here carries the automatic-snapshot add-on, so the
     # delete removes it too; that is the loss of its automatic snapshots the
@@ -1297,6 +1391,9 @@ if [[ "$I_STATE" == "stopped" ]]; then
   echo "    ${OLD} is already stopped"
 else
   if [[ "$I_STATE" != "stopping" ]]; then
+    stop_stamp="$(date -u -d "@$(now_epoch)" +%Y%m%dT%H%M%SZ)"
+    aws_ls tag-resource --resource-name "$OLD" --tags "key=${TAG_STOP_REQUESTED},value=${stop_stamp}" >/dev/null \
+      || die "could not record on ${OLD} when its stop was asked for; it was not stopped"
     aws_ls stop-instance --instance-name "$OLD" >/dev/null || die "the stop of ${OLD} was refused"
   fi
   if ! poll_until instance_is "$OLD" stopped; then

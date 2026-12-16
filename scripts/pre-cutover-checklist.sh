@@ -569,14 +569,18 @@ for line in "${results[@]}"; do
 done
 
 # The closing report lists every failed gate as an error and every gate that
-# did no work as a warning, each by its own line, so none is left to be found
-# in the stream above.
+# did no work as a warning, except a stage left out by design (below), which is
+# listed as not proven; each by its own line, so none is left to be found in the
+# stream above.
 for line in "${results[@]}"; do
   case "${line}" in
     *" FAIL: "*) cr_error "${line#GATE: }" ;;
-    # A suite the operator chose to skip is a stage asked for, not proven,
-    # rather than a warning to act on on every run that passes the flag.
-    *" SKIP: --skip-tests passed"*) cr_unproved "${line#GATE: }" ;;
+    # A stage the operator chose to leave out (the suites, the snapshot), and the
+    # browser suite a targeted run never points at the environment, are stages
+    # not proven by design rather than warnings to act on: each recurs on every
+    # clean run that takes the flag or the target.
+    *" SKIP: --skip-tests passed"*|*" SNAPSHOT SKIP: --no-snapshot passed"*|*" E2E SKIP: the browser suite drives write flows"*)
+      cr_unproved "${line#GATE: }" ;;
     *" SKIPPED:"*|*" SKIP:"*|*" NOTICE:"*) cr_warn "${line#GATE: }" ;;
   esac
 done

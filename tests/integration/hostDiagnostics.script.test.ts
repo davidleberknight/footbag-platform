@@ -238,6 +238,19 @@ describe('host-diagnostics.sh — the shape of the run', () => {
     expect(existsSync(host.scp)).toBe(false);
   });
 
+  it('sends the password from a credential file whose only line has no trailing newline', () => {
+    // Defect caught: a file saved without a final newline (as many editors and
+    // a plain printf leave it) read as empty, so the run refuses a correct
+    // password, telling the operator its first line is blank.
+    writePin();
+    writeCredential('staging', PASSWORD);
+    const host = recordingHost();
+    const r = run(['--target', 'staging'], host.env);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stderr).not.toMatch(/first line of .* is empty/);
+    expect(readFileSync(host.stream, 'utf-8').split('\n')[0]).toBe(PASSWORD);
+  });
+
   it.skipIf(!HAS_SETSID)('sends production the password a calling run handed on, asking nothing', () => {
     // Defect caught: a diagnostic run by another production script (the origin
     // fence, the email bounce read, the readiness sitting) asking the operator

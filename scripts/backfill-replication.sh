@@ -240,8 +240,16 @@ echo "== ${SRC} -> ${DEST} (${TARGET})"
 
 # ── 2. The live rule, and the role it runs under ───────────────────────────
 
-replication="$(aws_call s3api get-bucket-replication --bucket "$SRC" --output json 2>/dev/null)" \
-  || die "${SRC} has no replication configuration; apply the archive replica first. Nothing done."
+# Only the CLI's own not-found is "no configuration"; any other failed read is
+# an error carrying the CLI's reason, never taken for absence.
+READ_ERR="$(mktemp)"
+trap 'rm -f "$READ_ERR"' EXIT
+if ! replication="$(aws_call s3api get-bucket-replication --bucket "$SRC" --output json 2>"$READ_ERR")"; then
+  if grep -q '(ReplicationConfigurationNotFoundError)' "$READ_ERR"; then
+    die "${SRC} has no replication configuration; apply the archive replica first. Nothing done."
+  fi
+  die "could not read the replication configuration of ${SRC}: $(tail -n 1 "$READ_ERR") Nothing done."
+fi
 ROLE_ARN="$(jq -er '.ReplicationConfiguration.Role | strings' <<<"$replication" 2>/dev/null)" \
   || die "${SRC}'s replication configuration names no role. Nothing done."
 # A source may carry one enabled rule per destination; the job copies through
@@ -255,8 +263,16 @@ echo "    rule replicates to ${DEST} as ${ROLE_ARN}"
 # ── 3. The role must trust S3 Batch Operations ─────────────────────────────
 
 role_name="${ROLE_ARN##*/}"
-trust="$(aws_call iam get-role --role-name "$role_name" --query Role.AssumeRolePolicyDocument --output json 2>/dev/null)" \
-  || die "could not read the trust policy of ${role_name}. Nothing done."
+if ! trust="$(aws_call iam get-role --role-name "$role_name" --query Role.AssumeRolePolicyDocument --output json 2>"$READ_ERR")"; then
+  if grep -q '(NoSuchEntity)' "$READ_ERR"; then
+    die "the replication role ${role_name} does not exist; apply terraform/${TARGET} first. Nothing done."
+  fi
+  die "could not read the trust policy of ${role_name}: $(tail -n 1 "$READ_ERR") Nothing done."
+fi
+# The precondition reads are done, so their error file goes now and its trap
+# with it, leaving EXIT free for the traps the later modes set.
+rm -f "$READ_ERR"
+trap - EXIT
 if ! jq -e '[.Statement[] | select(.Effect == "Allow") | .Principal.Service] | flatten | index("batchoperations.s3.amazonaws.com")' <<<"$trust" >/dev/null 2>&1; then
   die "${role_name} does not trust batchoperations.s3.amazonaws.com, so S3 could not run the job as it. Apply terraform/${TARGET} first. Nothing done."
 fi

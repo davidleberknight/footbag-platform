@@ -1126,6 +1126,31 @@ describe('authorize-operator-address --dev-tester: a person\'s own address param
     expect(closingReport(r.stderr)).toMatch(/Warnings \(\d+\):[\s\S]*listing refused/);
   });
 
+  it('keeps a removal deleted when the apply fails after the firewall already dropped the address', () => {
+    // Defect caught: a failed apply that had already taken the address off the
+    // firewall put it back in the parameter, so the next staging apply
+    // re-admitted an offboarded person's address.
+    const r = run({
+      args: removeFor('jane_doe'), params: { jane_doe: NEW_ADDRESS },
+      before: [EXISTING, NEW_ADDRESS], after: [EXISTING], applyExit: 1,
+    });
+    expect(r.status).toBe(1);
+    expect(paramOf('jane_doe')).toBeNull();
+    expect(closingReport(r.stderr)).toMatch(/Errors \(\d+\):[\s\S]*firewall has changed[\s\S]*jane_doe stays deleted/);
+  });
+
+  it('keeps the parameter as written when the firewall cannot be read after a failed apply', () => {
+    // Defect caught: unknown taken for unchanged, so a restore made the
+    // parameter disagree with a firewall that may already carry the change.
+    const r = run({
+      args: removeFor('jane_doe'), params: { jane_doe: NEW_ADDRESS },
+      before: [EXISTING, NEW_ADDRESS], live: 'fails-after-apply', applyExit: 1,
+    });
+    expect(r.status).toBe(1);
+    expect(paramOf('jane_doe')).toBeNull();
+    expect(closingReport(r.stderr)).toMatch(/Errors \(\d+\):[\s\S]*could not be read afterwards[\s\S]*jane_doe stays deleted/);
+  });
+
   it('removes a first-time write again when its apply fails', () => {
     const r = run({ args: addFor('jane_doe', NEW_ADDRESS), applyExit: 1 });
     expect(r.status).toBe(1);

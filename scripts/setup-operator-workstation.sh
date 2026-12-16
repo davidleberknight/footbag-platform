@@ -760,7 +760,9 @@ if [[ "$TARGET" == "production" && -n "$CRED_ACCOUNT" ]]; then
     todo "cannot prove login and sudo yet: the pinned host-key file is still missing"
   fi
 elif [[ -f "$CRED_FILE" ]] && command -v ssh >/dev/null 2>&1 && require_pinned_known_hosts 2>/dev/null; then
-  IFS= read -r _probe_pass < "$CRED_FILE" || _probe_pass=""
+  # A file whose only line has no trailing newline still holds the password:
+  # read returns non-zero at the end of the file but keeps what it read.
+  IFS= read -r _probe_pass < "$CRED_FILE" || [[ -n "$_probe_pass" ]] || _probe_pass=""
   _probe_from="the password in $(basename "$CRED_FILE")"
   [[ -n "$_probe_pass" ]] || todo "cannot prove sudo: $(basename "$CRED_FILE") is empty"
 else

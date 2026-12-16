@@ -34,6 +34,10 @@
 #            --if-match, each Content-Type from a fixed table. Then invalidate
 #            exactly the changed paths and run the edge proof. The versions
 #            replaced are written to DIR/state/push-<time>.tsv as each key lands.
+#            A written key stays listed in DIR/state/invalidation-pending.txt
+#            until its invalidation and the edge proof both pass, so a push
+#            stopped or failed after its writes is finished by pushing again,
+#            even when nothing is left to write.
 #   rollback --report FILE
 #            Only when every key in a push report still reads as that push
 #            left it (any key changed since refuses the whole rollback, with
@@ -62,6 +66,9 @@
 #     wrote, file by file and delete list included;
 #   - any key under _gate/, which holds the Terraform-owned refusal pages;
 #   - any key under _capture/, which holds the publish's capture identity record;
+#   - any key under mirror/, manifests/ or drill/, the cold copy's frozen crawl,
+#     its manifests and the restore drill's folder, which archive keys would
+#     land beside and overwrite there;
 #   - a delete of a key that was not pulled, or that a page in the pulled tree
 #     still links to (pages the pull did not bring down are not scanned);
 #   - a whole-bucket sync of any kind: no --delete, no s3 sync;
@@ -212,7 +219,10 @@ etag_of() { printf '"%s"' "$(md5sum -- "$1" | cut -d' ' -f1)"; }
 
 # A key the archive can hold and this script may touch. _gate/ is Terraform's,
 # and _capture/ is the publish's record of what the crawl put in the bucket,
-# which an edit would falsify.
+# which an edit would falsify. mirror/, manifests/ and drill/ are the cold
+# copy's own folders: archive keys replicate to the cold copy's root beside
+# them, so an edit there would land over the frozen crawl, its manifest or the
+# restore drill's folder.
 key_problem() {
   local key="$1"
   case "$key" in
@@ -221,6 +231,9 @@ key_problem() {
     */) echo "a directory marker" ;;
     _gate/*) echo "a key under the reserved _gate/ prefix" ;;
     _capture/*) echo "a key under the reserved _capture/ prefix" ;;
+    mirror/*) echo "a key under the reserved mirror/ prefix" ;;
+    manifests/*) echo "a key under the reserved manifests/ prefix" ;;
+    drill/*) echo "a key under the reserved drill/ prefix" ;;
     *$'\t'*|*$'\n'*) echo "a key holding a tab or line break" ;;
     ..|../*|*/..|*/../*|*//*|.|./*|*/.|*/./*) echo "a key with an empty, '.' or '..' segment" ;;
     *) return 1 ;;
@@ -469,7 +482,7 @@ sys.stdout.write("".join(k + "\n" for k in keys))
       if key_problem "$key" >/dev/null; then skipped=$((skipped + 1)); continue; fi
       printf '%s\n' "$key" >> "${WORK_DIR}/selected.txt"
     done < "$BUCKET_KEYS"
-    [[ "$skipped" -gt 0 ]] && echo "Skipped ${skipped} key(s) this script never edits (_gate/, _capture/, directory markers)."
+    [[ "$skipped" -gt 0 ]] && echo "Skipped ${skipped} key(s) this script never edits (_gate/, _capture/, mirror/, manifests/, drill/, directory markers)."
   fi
   local total
   total="$(grep -c '' "${WORK_DIR}/selected.txt" || [[ $? == 1 ]])"
@@ -697,21 +710,29 @@ drop_ledger_row() {
 }
 
 INVALIDATE=()
+# Set to 1 only once the invalidation and the edge proof have both passed.
+INVALIDATE_PROVED=0
 invalidate_and_verify() {
-  local what="$1"
+  local what="$1" retry="${2:-retry it}"
+  INVALIDATE_PROVED=0
   if [[ "${#INVALIDATE[@]}" -eq 0 ]]; then
     cr_unproved "the edge proof (nothing was written, so nothing was invalidated)"
     return 0
   fi
   read_distribution
   local paths=() p i id
-  for p in "${INVALIDATE[@]}"; do paths+=("$(url_path "$p")"); done
+  local -A seen=()
+  for p in "${INVALIDATE[@]}"; do
+    [[ -n "${seen[$p]+x}" ]] && continue
+    seen[$p]=1
+    paths+=("$(url_path "$p")")
+  done
   # CloudFront takes at most a thousand paths in one request.
   for ((i = 0; i < ${#paths[@]}; i += 1000)); do
     if ! id="$(aws_call cloudfront create-invalidation --distribution-id "$DIST_ID" \
         --paths "${paths[@]:i:1000}" --query 'Invalidation.Id' --output text \
         "${AWS_ARGS[@]}" 2> "${WORK_DIR}/inv.err")"; then
-      cr_error "the invalidation failed, so the edge may serve the old bytes for up to a year: $(aws_said "${WORK_DIR}/inv.err")"
+      cr_error "the invalidation failed, so the edge may serve the old bytes for up to a year; ${retry}: $(aws_said "${WORK_DIR}/inv.err")"
       return 0
     fi
     echo "Invalidation created: ${id} ($(( ${#paths[@]} - i < 1000 ? ${#paths[@]} - i : 1000 )) path(s))"
@@ -722,8 +743,9 @@ invalidate_and_verify() {
   [[ -n "$SIGNING_KEY" ]] && edge_args+=(--signing-key "$SIGNING_KEY")
   if bash "$EDGE_VERIFIER" "${edge_args[@]}"; then
     cr_proved "a member's signed request reads the archive through the distribution after the ${what}"
+    INVALIDATE_PROVED=1
   else
-    cr_error "the edge proof failed after the ${what}; the invalidation may still be settling, so retry it before investigating"
+    cr_error "the edge proof failed after the ${what}; the invalidation may still be settling, so ${retry} before investigating"
   fi
 }
 
@@ -759,11 +781,35 @@ mode_push() {
       || cr_die "REFUSING: ${key} was deleted by an earlier push from this directory but exists again; pull afresh"
     echo "  ${key}: already deleted by an earlier push (read back: absent)"
   done < "${WORK_DIR}/delete.txt"
+  # Keys an earlier push from this directory wrote whose invalidation and edge
+  # proof have not both passed. Each key is listed as it lands, before the
+  # ledger moves on, so neither a failed invalidation nor an interrupt leaves a
+  # written key that a re-run reads as done and never refreshes at the edge.
+  PENDING_INVALIDATION="${STATE}/invalidation-pending.txt"
+  local earlier=()
+  if [[ -s "$PENDING_INVALIDATION" ]]; then
+    mapfile -t earlier < <(grep -v '^$' "$PENDING_INVALIDATION" | sort -u)
+    INVALIDATE+=("${earlier[@]}")
+  fi
+  local retry="push again from ${DEST} to retry it"
   local n_add n_mod
   n_add="$(grep -c '' "${WORK_DIR}/added.txt" || [[ $? == 1 ]])"
   n_mod="$(grep -c '' "${WORK_DIR}/modified.txt" || [[ $? == 1 ]])"
   if [[ "$n_add" -eq 0 && "$n_mod" -eq 0 && "${#pending_deletes[@]}" -eq 0 ]]; then
-    echo "Nothing to push: the tree matches the bucket as last pulled or pushed."
+    if [[ "${#earlier[@]}" -eq 0 ]]; then
+      echo "Nothing to push: the tree matches the bucket as last pulled or pushed."
+      cr_proved "the tree holds no change the bucket lacks"
+      cr_finish
+    fi
+    echo "Nothing to write: the tree matches the bucket as last pushed. An earlier push"
+    echo "from this directory wrote these keys, but their invalidation and edge proof"
+    echo "did not both pass:"
+    for key in "${earlier[@]}"; do echo "  invalidate  ${key}"; done
+    if ! confirm_from_tty "Type APPLY to invalidate those paths on the ${TARGET_ENV} edge: " "APPLY"; then
+      cr_die "Not confirmed; nothing was invalidated."
+    fi
+    invalidate_and_verify push "$retry"
+    [[ "$INVALIDATE_PROVED" -eq 1 ]] && rm -f -- "$PENDING_INVALIDATION"
     cr_proved "the tree holds no change the bucket lacks"
     cr_finish
   fi
@@ -773,6 +819,7 @@ mode_push() {
   while IFS= read -r key; do [[ -n "$key" ]] && echo "  add     ${key}"; done < "${WORK_DIR}/added.txt"
   while IFS= read -r key; do [[ -n "$key" ]] && echo "  change  ${key}"; done < "${WORK_DIR}/modified.txt"
   for key in ${pending_deletes+"${pending_deletes[@]}"}; do echo "  delete  ${key}"; done
+  for key in ${earlier+"${earlier[@]}"}; do echo "  invalidate  ${key} (written by an earlier push, not yet refreshed at the edge)"; done
   echo "Each write is refused by S3 if the key changed since it was pulled. The"
   echo "changed paths are then invalidated at the edge and the edge proof runs."
   if ! confirm_from_tty "Type APPLY to change the ${TARGET_ENV} archive: " "APPLY"; then
@@ -814,6 +861,7 @@ mode_push() {
     else
       record_push add "$key" "-" "-" "$version" "$etag"
     fi
+    printf '%s\n' "$key" >> "$PENDING_INVALIDATION"
     update_ledger_row "$key" "$etag" "$version" "$file"
     INVALIDATE+=("$key")
     echo "  ${action} ${key}: ${version}"
@@ -838,6 +886,7 @@ mode_push() {
         fi
       fi
       record_push delete "$key" "${LEDGER_VERSION[$key]}" "${LEDGER_ETAG[$key]}" "$out" "-"
+      printf '%s\n' "$key" >> "$PENDING_INVALIDATION"
       drop_ledger_row "$key" "$out"
       INVALIDATE+=("$key")
       echo "  delete ${key}: delete marker ${out}"
@@ -854,7 +903,8 @@ mode_push() {
   fi
   echo "Written to ${PUSH_REPORT}; roll back with:"
   printf '  scripts/archive-edit.sh rollback --target %s --report %q\n' "$TARGET_ENV" "$PUSH_REPORT"
-  invalidate_and_verify push
+  invalidate_and_verify push "$retry"
+  [[ "$INVALIDATE_PROVED" -eq 1 ]] && rm -f -- "$PENDING_INVALIDATION"
   [[ "$stopped" -eq 0 ]] && cr_proved "every change was written conditionally and its new version recorded"
   cr_finish
 }

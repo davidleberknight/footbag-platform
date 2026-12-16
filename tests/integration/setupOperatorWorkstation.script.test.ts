@@ -314,6 +314,36 @@ describe('setup-operator-workstation.sh — it reports rather than aborting', ()
     expect(output(r)).toMatch(/AWS_OPERATOR\.txt present, one line, mode 600/);
   });
 
+  it('proves sudo with a credential file whose only line has no trailing newline', () => {
+    // Defect caught: a file saved without a final newline counted as present
+    // by the file check and then read as empty by the sudo proof, so the
+    // operator is sent to fix a file that is correct and sudo is never proved.
+    const pw = 'a-password';
+    const binDir = join(fakeHome, 'hostbin');
+    mkdirSync(binDir, { recursive: true });
+    writeFileSync(join(binDir, 'ssh'), [
+      '#!/usr/bin/env bash',
+      `if [[ "\${1:-}" == "-G" ]]; then printf '%s\\n' ${PINNED_ALIAS_LINES.map((l) => JSON.stringify(l)).join(' ')}; exit 0; fi`,
+      'cmd="${!#}"',
+      'IFS= read -r pass',
+      'cat >/dev/null',
+      `[[ "$pass" == ${JSON.stringify(pw)} ]] || exit 1`,
+      'case "$cmd" in',
+      '  *footbag-host-identity*) printf -- "---FOOTBAG-HOST-ENV---\\nstaging\\n---FOOTBAG-END---\\n" ;;',
+      'esac',
+      'exit 0',
+    ].join('\n') + '\n', { mode: 0o755 });
+    mkdirSync(join(fakeHome, 'AWS'), { recursive: true, mode: 0o700 });
+    writeFileSync(join(fakeHome, 'AWS', 'footbag_known_hosts'), '[203.0.113.10]:2222 ssh-ed25519 AAAAstub\n', { mode: 0o600 });
+    const cred = join(fakeHome, 'AWS', 'AWS_OPERATOR.txt');
+    writeFileSync(cred, pw, 'utf-8');
+    chmodSync(cred, 0o600);
+
+    const all = output(run(['--target', 'staging', '--check'], { PATH: `${binDir}:${process.env.PATH ?? ''}` }));
+    expect(all).not.toMatch(/cannot prove sudo: AWS_OPERATOR\.txt is empty/);
+    expect(all).toMatch(/\[ok\][^\n]*sudo accepted the password/);
+  });
+
   it('asks for no production credential file, and reports none as missing', () => {
     // Defect caught: a production run sending the operator to file the
     // production password, which is typed at the terminal and never filed, or

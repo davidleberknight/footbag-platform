@@ -267,6 +267,23 @@ resource "aws_s3_bucket_lifecycle_configuration" "media_dr" {
       noncurrent_days = 30
     }
   }
+
+  # The served bucket's expire-pending-uploads rule removes abandoned uploads
+  # with lifecycle delete markers, which S3 does not replicate, so this copy
+  # expires pending/ on the same schedule or it would keep them forever.
+  rule {
+    id     = "expire-pending-uploads-dr"
+    status = "Enabled"
+    filter {
+      prefix = "pending/"
+    }
+    expiration {
+      days = 1
+    }
+    abort_incomplete_multipart_upload {
+      days_after_initiation = 1
+    }
+  }
 }
 
 # Cross-region replication: media → media_dr. Continuous, typically within

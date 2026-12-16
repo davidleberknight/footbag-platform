@@ -16,7 +16,7 @@
  */
 import { describe, it, expect, beforeEach, afterAll } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, copyFileSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, copyFileSync, mkdirSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import BetterSqlite3 from 'better-sqlite3';
@@ -100,7 +100,7 @@ const DEFAULT_AWS = [
 function applyMigration(
   sql: string,
   named?: { name: string; checksum: string },
-  opts: { systemctl?: string; aws?: string; env?: string; extraEnv?: NodeJS.ProcessEnv; withExitTrap?: boolean } = {},
+  opts: { systemctl?: string; aws?: string; env?: string; extraEnv?: NodeJS.ProcessEnv; withExitTrap?: boolean; prelude?: string } = {},
 ): { status: number; stderr: string; stdout: string } {
   const remote = readFileSync(
     join(process.cwd(), 'scripts/internal/deploy-code-remote.sh'), 'utf8',
@@ -151,8 +151,12 @@ function applyMigration(
           'backup_timer_paused=0; service_stopped_for_migration=0',
           remote.match(/^cleanup_env_tempfiles\(\) \{\n[\s\S]*?^\}$/m)![0],
           'trap cleanup_env_tempfiles EXIT',
+          // The half's own signal handling, so a signal ends the run the way it
+          // would on the host.
+          ...(remote.match(/^trap "trap '' HUP INT TERM; exit \d+" (?:HUP|INT|TERM)$/gm) ?? []),
         ]
       : []),
+    opts.prelude ?? '',
     readEnv,
     block,
     'echo MIGRATION_BLOCK_DONE',
@@ -671,11 +675,61 @@ describe('the off-host snapshot and the service around a migration', () => {
     expect(res.stdout).toMatch(/^---FOOTBAG-MIGRATION--- PINNED s3:\/\/footbag-test-snapshots\/pre-migration\/add_pin1\/footbag-\d{8}T\d{6}Z\.db\.gz$/m);
   });
 
+  // Defect caught: the service stops in the last second of a UTC day, the
+  // backup it takes starts just after midnight and files itself under the next
+  // day's folder, and the pin looks only in the stop's day folder, so a backup
+  // that is safely in the bucket reads as missing and the migration is refused.
+  it('pins a backup filed under the day after a service stop at the last second of the day', () => {
+    const awsLog = join(workDir, 'aws-calls.log');
+    rmSync(awsLog, { force: true });
+    const stopAtLastSecond = [
+      'date() {',
+      '  if [[ "$*" == "-u +%Y%m%dT%H%M%SZ" ]]; then echo 20261213T235959Z; else command date "$@"; fi',
+      '}',
+    ].join('\n');
+    const aws = DEFAULT_AWS.replace(
+      '    *" list-objects-v2 "*) printf "routine/%s/footbag-%s.db.gz\\n" "$(date -u +%Y/%m/%d)" "$(date -u +%Y%m%dT%H%M%SZ)" ;;',
+      [
+        '    *" list-objects-v2 "*"--prefix routine/2026/12/13/ "*) echo "routine/2026/12/13/footbag-20261213T235500Z.db.gz" ;;',
+        '    *" list-objects-v2 "*"--prefix routine/2026/12/14/ "*) echo "routine/2026/12/14/footbag-20261214T000000Z.db.gz" ;;',
+        '    *" list-objects-v2 "*) echo None ;;',
+      ].join('\n'),
+    );
+    expect(aws).toContain('routine/2026/12/14/');
+    const res = applyMigration('ALTER TABLE payments ADD COLUMN pin3 TEXT;', { name: 'add_pin3.sql', checksum: '9'.repeat(64) },
+      { systemctl: recordingSystemctl(join(workDir, 'systemctl.log')), aws, prelude: stopAtLastSecond });
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).toMatch(/^---FOOTBAG-MIGRATION--- PINNED s3:\/\/footbag-test-snapshots\/pre-migration\/add_pin3\/footbag-20261214T000000Z\.db\.gz$/m);
+    expect(readFileSync(awsLog, 'utf8')).toContain('--copy-source footbag-test-snapshots/routine/2026/12/14/footbag-20261214T000000Z.db.gz');
+  });
+
+  // The same proof stays closed: with the stop at the last second of the day,
+  // a backup older than the stop in its own day folder and nothing in the next
+  // one is still no way back.
+  it('still refuses when neither the stop\'s day nor the next holds a backup newer than the stop', () => {
+    const stopAtLastSecond = [
+      'date() {',
+      '  if [[ "$*" == "-u +%Y%m%dT%H%M%SZ" ]]; then echo 20261213T235959Z; else command date "$@"; fi',
+      '}',
+    ].join('\n');
+    const aws = DEFAULT_AWS.replace(
+      '    *" list-objects-v2 "*) printf "routine/%s/footbag-%s.db.gz\\n" "$(date -u +%Y/%m/%d)" "$(date -u +%Y%m%dT%H%M%SZ)" ;;',
+      [
+        '    *" list-objects-v2 "*"--prefix routine/2026/12/13/ "*) echo "routine/2026/12/13/footbag-20261213T235500Z.db.gz" ;;',
+        '    *" list-objects-v2 "*) echo None ;;',
+      ].join('\n'),
+    );
+    const res = applyMigration('ALTER TABLE payments ADD COLUMN pin4 TEXT;', { name: 'add_pin4.sql', checksum: '9'.repeat(64) },
+      { systemctl: recordingSystemctl(join(workDir, 'systemctl.log')), aws, prelude: stopAtLastSecond });
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain('is newer than the service stop at 20261213T235959Z (newest: footbag-20261213T235500Z.db.gz)');
+  });
+
   // Defect caught: a migration runs with no pinned way back because the copy
   // was refused, or because the backup it would pin never reached the bucket.
   it.each([
     ['the copy is refused', '    *" copy-object "*) echo "An error occurred (AccessDenied) when calling the CopyObject operation" >&2; return 254 ;;', /copy to pre-migration\/add_pin2\/footbag-\d{8}T\d{6}Z\.db\.gz refused: An error occurred \(AccessDenied\)/],
-    ['no backup newer than the stop is listed', '    *" list-objects-v2 "*) echo "routine/2020/01/01/footbag-20200101T000000Z.db.gz" ;;', /no backup in routine\/\S+ is newer than the service stop/],
+    ['no backup newer than the stop is listed', '    *" list-objects-v2 "*) echo "routine/2020/01/01/footbag-20200101T000000Z.db.gz" ;;', /no backup in routine\/\S+ or routine\/\S+ is newer than the service stop/],
     ['the pinned copy reads back empty', '    *" head-object "*"--key pre-migration/"*) echo 0 ;;', /pre-migration\/add_pin2\/footbag-\d{8}T\d{6}Z\.db\.gz reads back as 0 bytes/],
     // Defect caught: a pinned copy cut short counted as the way back because
     // it was not empty, and the rollback restores a truncated database.
@@ -802,6 +856,102 @@ describe('the off-host snapshot and the service around a migration', () => {
       .not.toContainEqual(expect.objectContaining({ name: 's' }));
   });
 
+  /**
+   * A sqlite3 that hands the run a real hang-up the moment the post-migration
+   * integrity check has run, which is after the migration committed and before
+   * either check has been judged: the window a dropped ssh session can land in.
+   * Logs the two post-migration checks beside the service calls, so the order
+   * of check and restart can be read back. Several signals, space-separated,
+   * are sent one after another, in that order.
+   */
+  const hangUpAfterCommit = (log: string, signal = 'HUP') => [
+    'sqlite3() {',
+    '  if [[ "$1" != -* && "${2:-}" == "PRAGMA integrity_check;" ]]; then',
+    `    echo "sqlite3 post-migration integrity check" >> ${JSON.stringify(log)}`,
+    '    local rc=0',
+    '    command sqlite3 "$@" || rc=$?',
+    ...signal.split(' ').map((s) => `    kill -${s} $$`),
+    '    return $rc',
+    '  fi',
+    `  if [[ "$*" == *foreign_key_check* ]]; then echo "sqlite3 foreign-key check" >> ${JSON.stringify(log)}; fi`,
+    '  command sqlite3 "$@"',
+    '}',
+  ].join('\n');
+
+  it('finds the signal handling the hang-up cases rely on', () => {
+    const remote = readFileSync(join(process.cwd(), 'scripts/internal/deploy-code-remote.sh'), 'utf8');
+    expect(remote.match(/^trap "trap '' HUP INT TERM; exit \d+" (?:HUP|INT|TERM)$/gm)).toHaveLength(3);
+  });
+
+  // Defect caught: a dropped ssh session after the migration commits ends the
+  // run at once, and the exit trap starts the site on a database whose
+  // integrity and foreign-key checks never ran.
+  it('holds a hang-up after the commit until both checks pass, then starts the site and ends with the hang-up status', () => {
+    const log = join(workDir, 'systemctl.log');
+    rmSync(log, { force: true });
+    const res = applyMigration('ALTER TABLE payments ADD COLUMN held TEXT;', undefined, {
+      systemctl: recordingSystemctl(log), withExitTrap: true, prelude: hangUpAfterCommit(log),
+    });
+    expect(res.status, res.stderr).toBe(129);
+    expect(res.stdout).toContain('---FOOTBAG-MIGRATION--- APPLIED');
+    expect(res.stdout).not.toContain('MIGRATION_BLOCK_DONE');
+    const calls = readFileSync(log, 'utf8');
+    const fkCheck = calls.indexOf('sqlite3 foreign-key check');
+    expect(fkCheck, calls).toBeGreaterThan(calls.indexOf('sqlite3 post-migration integrity check'));
+    expect(calls.lastIndexOf('systemctl start footbag\n'), calls).toBeGreaterThan(fkCheck);
+    expect(readDb((db) => db.prepare('PRAGMA table_info(payments)').all()))
+      .toContainEqual(expect.objectContaining({ name: 'held' }));
+  });
+
+  // Defect caught: a terminate that follows a hang-up inside the window
+  // replaces the hang-up's status, so the run reports the later signal rather
+  // than the one that ended the session.
+  it('keeps the status of the first signal held after the commit when another follows it', () => {
+    const log = join(workDir, 'systemctl.log');
+    rmSync(log, { force: true });
+    const res = applyMigration('ALTER TABLE payments ADD COLUMN held TEXT;', undefined, {
+      systemctl: recordingSystemctl(log), withExitTrap: true, prelude: hangUpAfterCommit(log, 'HUP TERM'),
+    });
+    expect(res.status, res.stderr).toBe(129);
+    expect(res.stdout).toContain('---FOOTBAG-MIGRATION--- APPLIED');
+    expect(readDb((db) => db.prepare('PRAGMA table_info(payments)').all()))
+      .toContainEqual(expect.objectContaining({ name: 'held' }));
+  });
+
+  // Defect caught: a dropped ssh session after a migration that breaks a
+  // foreign key starts the site on the broken database, and the restore that
+  // the failed check would have run never happens.
+  it('holds a hang-up after the commit through a failed check, so the pre-migration database is restored before any start', () => {
+    const log = join(workDir, 'systemctl.log');
+    rmSync(log, { force: true });
+    const res = applyMigration("DELETE FROM members WHERE id = 'm1';", undefined, {
+      systemctl: recordingSystemctl(log), withExitTrap: true, prelude: hangUpAfterCommit(log),
+    });
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain('foreign-key violations');
+    expect(res.stdout).toMatch(/^---FOOTBAG-MIGRATION--- RESTORED /m);
+    const calls = readFileSync(log, 'utf8');
+    expect(calls.indexOf('systemctl start footbag\n'), calls).toBeGreaterThan(calls.indexOf('sqlite3 foreign-key check'));
+    expect(calls.indexOf('sqlite3 foreign-key check')).toBeGreaterThan(-1);
+    expect(readDb((db) => (db.prepare('SELECT COUNT(*) AS c FROM members').get() as { c: number }).c)).toBe(2);
+  });
+
+  // Defect caught: a session dropped with no terminal arrives as a broken pipe,
+  // which kills the run outright after the commit, so a migration that broke a
+  // foreign key is neither checked nor restored, and the site is left down.
+  it('passes over a broken pipe after the commit, so a failed check still restores the pre-migration database', () => {
+    const log = join(workDir, 'systemctl.log');
+    rmSync(log, { force: true });
+    const res = applyMigration("DELETE FROM members WHERE id = 'm1';", undefined, {
+      systemctl: recordingSystemctl(log), withExitTrap: true, prelude: hangUpAfterCommit(log, 'PIPE'),
+    });
+    expect(res.status, res.stderr).toBe(1);
+    expect(res.stdout).toMatch(/^---FOOTBAG-MIGRATION--- RESTORED /m);
+    const calls = readFileSync(log, 'utf8');
+    expect(calls.indexOf('systemctl start footbag\n'), calls).toBeGreaterThan(calls.indexOf('sqlite3 foreign-key check'));
+    expect(readDb((db) => (db.prepare('SELECT COUNT(*) AS c FROM members').get() as { c: number }).c)).toBe(2);
+  });
+
   // Defect caught: the trap starts the service on a run that deliberately left
   // it down because the restore itself failed and there is no database.
   it('sets the flag where the service stops and clears it everywhere the run restarts it or leaves it down', () => {
@@ -843,11 +993,13 @@ describe('the operator-facing script', () => {
     args: string[],
     extraEnv: Record<string, string> = {},
     script: string = OPERATOR_SCRIPT,
+    cwd?: string,
   ): { status: number; stderr: string } {
     const inherited = { ...process.env };
     delete inherited.DEPLOY_TARGET;
     const res = spawnSync('setsid', ['bash', script, ...args], {
       env: { ...inherited, FOOTBAG_CPU_CHECK_CMD: 'true', ...extraEnv },
+      cwd,
       encoding: 'utf8',
       input: '',
       ...SPAWN_GUARD,
@@ -1222,6 +1374,66 @@ describe('the operator-facing script', () => {
   it('refuses a production one-off named like a committed migration', () => {
     const { root, script } = stagedGate();
     const res = runOperator(['--target', 'production', '--migration', ordinaryMigration('0001_probe.sql')], {}, script);
+    rmSync(root, { recursive: true, force: true });
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain('must not be named like a committed one');
+    expect(res.stderr).not.toContain('RELEASE GATE REACHED');
+  });
+
+  // Defect caught: a committed migration named by a path relative to the
+  // checkout, rather than by its bare name, is taken for a one-off because the
+  // typed text does not begin with the migrations directory, and production
+  // refuses it with advice to rename the committed file.
+  it('takes a committed migration named by a relative path as committed on production', () => {
+    const { root, script } = stagedGate();
+    writeFileSync(join(root, 'database', 'migrations', '0042_add_x.sql'), 'ALTER TABLE payments ADD COLUMN x TEXT;\n');
+    const res = runOperator(['--target', 'production', '--migration', 'database/migrations/0042_add_x.sql'], {}, script, root);
+    rmSync(root, { recursive: true, force: true });
+    expect(res.stderr).not.toContain('must not be named like a committed one');
+    expect(res.stderr).toContain('RELEASE GATE REACHED');
+    expect(res.status).toBe(1);
+  });
+
+  // Defect caught: a file outside the tree reached through a path that starts
+  // with the migrations directory and climbs out of it is taken for a committed
+  // migration, skipping the one-off rules.
+  it('takes a file reached by climbing out of the migrations directory as a one-off', () => {
+    const { root, script } = stagedGate();
+    mkdirSync(join(root, 'elsewhere'));
+    writeFileSync(join(root, 'elsewhere', '0001_probe.sql'), 'ALTER TABLE payments ADD COLUMN x TEXT;\n');
+    const climbing = join(root, 'database', 'migrations') + '/../../elsewhere/0001_probe.sql';
+    const res = runOperator(['--target', 'production', '--migration', climbing], {}, script);
+    rmSync(root, { recursive: true, force: true });
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain('must not be named like a committed one');
+    expect(res.stderr).not.toContain('RELEASE GATE REACHED');
+  });
+
+  // Defect caught: a committed migration reached through a symbolic link from
+  // outside the tree is judged by the link's own path, taken for a one-off
+  // named like a committed migration, and refused on production.
+  it('takes a committed migration reached through a symbolic link from outside the tree as committed', () => {
+    const { root, script } = stagedGate();
+    writeFileSync(join(root, 'database', 'migrations', '0042_add_x.sql'), 'ALTER TABLE payments ADD COLUMN x TEXT;\n');
+    mkdirSync(join(root, 'elsewhere'));
+    const link = join(root, 'elsewhere', '0042_add_x.sql');
+    symlinkSync(join(root, 'database', 'migrations', '0042_add_x.sql'), link);
+    const res = runOperator(['--target', 'production', '--migration', link], {}, script);
+    rmSync(root, { recursive: true, force: true });
+    expect(res.stderr).not.toContain('must not be named like a committed one');
+    expect(res.stderr).toContain('RELEASE GATE REACHED');
+    expect(res.status).toBe(1);
+  });
+
+  // Defect caught: a symbolic link placed in the migrations directory and
+  // pointing at a file outside it is taken for a committed migration, so a file
+  // no commit vouches for skips the one-off rules on production.
+  it('takes a symbolic link in the migrations directory that points outside it as a one-off', () => {
+    const { root, script } = stagedGate();
+    mkdirSync(join(root, 'elsewhere'));
+    writeFileSync(join(root, 'elsewhere', '0001_probe.sql'), 'ALTER TABLE payments ADD COLUMN x TEXT;\n');
+    symlinkSync(join(root, 'elsewhere', '0001_probe.sql'), join(root, 'database', 'migrations', '0001_probe.sql'));
+    const res = runOperator(['--target', 'production', '--migration', '0001_probe.sql'], {}, script);
     rmSync(root, { recursive: true, force: true });
     expect(res.status).toBe(1);
     expect(res.stderr).toContain('must not be named like a committed one');

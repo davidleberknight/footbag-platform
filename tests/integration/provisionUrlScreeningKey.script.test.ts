@@ -521,19 +521,51 @@ describe('provision-url-screening-key.sh — rotate', () => {
 describe('provision-url-screening-key.sh — an interrupt leaves nothing behind that a clean run would not', () => {
   const KEY = 'AIzaSyExampleKeyValue0123456789';
 
-  function runPrompted(aws: ReturnType<typeof awsStub>, extra: string[] = []) {
+  function runPrompted(aws: ReturnType<typeof awsStub>, extra: string[] = [], typedKey: string = KEY) {
     const inner = ['bash', SCRIPT, '--profile', 'fixture-profile', '--target', 'both', ...extra, 'store'].join(' ');
-    return spawnAtTerminal(inner, { cwd: process.cwd(), env: { ...process.env, ...aws.env }, typed: `${KEY}\n` });
+    return spawnAtTerminal(inner, { cwd: process.cwd(), env: { ...process.env, ...aws.env }, typed: `${typedKey}\n` });
   }
+
+  it.each([
+    ['holds whitespace', `${KEY.slice(0, 10)} ${KEY.slice(10)}`, /contains whitespace/],
+    ['is empty', '', /is empty/],
+  ])('leaves no typed key on disk when the pasted key %s', (_label, typedKey, why) => {
+    // Defect caught: a paste that failed its shape check exited with the typed
+    // vendor key left in /tmp, where nothing collects it.
+    const before = promptedKeyFiles();
+    const aws = awsStub();
+    const result = runPrompted(aws, [], typedKey);
+    expect(result.status).toBe(1);
+    expect(result.stdout).toMatch(why);
+    expect(calls(aws.log).filter((c) => c.startsWith('ssm put-parameter'))).toHaveLength(0);
+    expect(promptedKeyFiles().filter((f) => !before.includes(f))).toEqual([]);
+  });
 
   it('shreds a file it created from the prompt when interrupted before the key reached any environment', () => {
     // Defect caught: an interrupt between the prompt and the first write leaving
     // a live vendor key in a shared temp directory with nothing to collect it.
     const before = promptedKeyFiles();
-    const aws = awsStub({ interruptOn: { call: 'get-parameter', param: 'production' } });
+    // Interrupted at the first write, the first call after the prompt, which
+    // the stand-in refuses: the key has reached no environment.
+    const aws = awsStub({ interruptOn: { call: 'put-parameter', param: 'staging' } });
     const result = runPrompted(aws);
     expect(result.status).toBe(130);
     expect(result.stdout).toMatch(/Interrupted before the key reached any environment/);
+    const puts = calls(aws.log).filter((c) => c.startsWith('ssm put-parameter'));
+    expect(puts).toHaveLength(1);
+    expect(puts[0]).toContain('/footbag/staging/');
+    expect(promptedKeyFiles().filter((f) => !before.includes(f))).toEqual([]);
+  });
+
+  it('leaves no typed key on disk when a destination already holds a real key', () => {
+    // Defect caught: the key was asked for and written to the temp directory
+    // before the destinations were checked, so the "already holds a real key"
+    // refusal exited with the typed vendor key left in /tmp.
+    const before = promptedKeyFiles();
+    const aws = awsStub({ value: 'AIzaSyTheKeyAlreadyInService000000' });
+    const result = runPrompted(aws);
+    expect(result.status).toBe(1);
+    expect(result.stdout).toMatch(/already holds a real key; this run never replaces a key that is set/);
     expect(calls(aws.log).filter((c) => c.startsWith('ssm put-parameter'))).toHaveLength(0);
     expect(promptedKeyFiles().filter((f) => !before.includes(f))).toEqual([]);
   });
@@ -542,7 +574,7 @@ describe('provision-url-screening-key.sh — an interrupt leaves nothing behind 
     // Defect caught: a closed terminal or a `kill` leaving the prompted live key
     // in the shared temp directory, where ctrl-c would have shredded it.
     const before = promptedKeyFiles();
-    const aws = awsStub({ interruptOn: { call: 'get-parameter', param: 'production', signal: 'TERM' } });
+    const aws = awsStub({ interruptOn: { call: 'put-parameter', param: 'staging', signal: 'TERM' } });
     const result = runPrompted(aws);
     expect(result.status).toBe(130);
     expect(result.stdout).toMatch(/Interrupted before the key reached any environment/);

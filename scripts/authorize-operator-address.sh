@@ -42,8 +42,11 @@
 # that one parameter, applies staging's firewall alone (terraform-apply.sh
 # --firewall-only), and proves the result; it never opens the values file, so
 # nothing a dev-and-tester's onboarding or offboarding does can touch an
-# administrator's entry. A failed apply puts the parameter back as it was. A
-# removal whose address is still admitted by another holder says which, and is
+# administrator's entry. A failed apply puts the parameter back as it was
+# while the firewall's SSH ports still admit what they did before; once the
+# firewall has changed or cannot be read, the parameter keeps the change and the
+# closing report says so. A removal whose address is still admitted by another
+# holder says which, and is
 # not a failure: that person's own entry is gone. Onboarding and offboarding are
 # the only callers.
 #
@@ -569,6 +572,15 @@ exact() {
   return 1
 }
 
+# ssh_snapshot: what each SSH port admits, as last read, one sorted line per port.
+ssh_snapshot() {
+  local port var
+  for port in "${SSH_PORTS[@]}"; do
+    var="LIVE_${port}"
+    printf '%s:%s\n' "$port" "$(sed '/^$/d' <<<"${!var}" | sort | paste -sd, -)"
+  done
+}
+
 live_or_die() {
   if ! live_read; then
     cr_error "the live firewall on ${INSTANCE} could not be read: ${LIVE_WHY}."
@@ -879,6 +891,9 @@ if [[ -n "$DEV_TESTER" ]]; then
   echo "    ports:     ${SSH_PORTS[*]}"
 
   live_or_die "Nothing has been changed."
+  # What the SSH ports admit before anything is written, so a failed apply can
+  # tell whether the firewall already carries the change.
+  DT_BEFORE_SSH="$(ssh_snapshot)"
 
   # every_address_admitted -- true when each of this run's addresses is admitted
   # on every SSH port of the live firewall last read.
@@ -920,17 +935,31 @@ if [[ -n "$DEV_TESTER" ]]; then
   fi
 
   # From the write until the apply has succeeded, a failure puts the parameter
-  # back as it was. The parameter is this run's own change and nothing outside
-  # has recorded it yet, so undoing it is safe, and it leaves no half-made change
-  # pending for whoever applies staging next.
+  # back as it was, but only while the live firewall's SSH ports still admit
+  # exactly what they did before the write. Until then the parameter is this
+  # run's own change and nothing outside has recorded it, so undoing it is safe
+  # and leaves no half-made change pending for whoever applies staging next.
+  # Once the firewall has changed, or cannot be read, it may carry the change,
+  # and a restore would make the parameter disagree with it (a removed address
+  # put back, for the next staging apply to re-admit), so the parameter keeps
+  # the change and the closing report says so.
   # A restore that fails is an error in the closing report with the client's own
   # reason, since it leaves a change pending that the next staging apply would
   # carry out.
   RESTORE_PENDING=0
   restore_parameter() {
-    local out
+    local out kept
     (( RESTORE_PENDING )) || return 0
     RESTORE_PENDING=0
+    if (( REMOVE )); then kept="${PARAM} stays deleted"; else kept="${PARAM} keeps ${NEW_VALUE}"; fi
+    if ! live_read; then
+      cr_error "the firewall could not be read afterwards (${LIVE_WHY}), so ${kept}. Re-run this to pick up where it stopped."
+      return 0
+    fi
+    if [[ "$(ssh_snapshot)" != "$DT_BEFORE_SSH" ]]; then
+      cr_error "the firewall has changed since the run began, so ${kept}. Re-run this to pick up where it stopped."
+      return 0
+    fi
     if [[ -n "$CURRENT" ]]; then
       local -a restore_desc=()
       [[ -n "$CURRENT_DESC" ]] && restore_desc=(--description "$CURRENT_DESC")
@@ -986,7 +1015,7 @@ if [[ -n "$DEV_TESTER" ]]; then
   # Run directly, not through cr_run, because the apply may ask on the terminal;
   # its own problems reach this run's report through the library's nested mode.
   if ! bash "$APPLY_CMD" --target "$TARGET" --firewall-only "${FIREWALL_NAMES[@]}"; then
-    cr_die "the firewall apply did not complete; ${PARAM} is being put back."
+    cr_die "the firewall apply did not complete; ${PARAM} is put back only if the firewall still admits what it did before."
   fi
   RESTORE_PENDING=0
 
@@ -1606,14 +1635,6 @@ APPLY_SETTLED=1
 backup_cleanup() { [[ -n "$VALUES_BACKUP" && -e "$VALUES_BACKUP" ]] && rm -f -- "$VALUES_BACKUP"; return 0; }
 cr_cleanup backup_cleanup
 
-# ssh_snapshot: what each SSH port admits, as last read, one sorted line per port.
-ssh_snapshot() {
-  local port var
-  for port in "${SSH_PORTS[@]}"; do
-    var="LIVE_${port}"
-    printf '%s:%s\n' "$port" "$(sed '/^$/d' <<<"${!var}" | sort | paste -sd, -)"
-  done
-}
 BEFORE_SSH="$(ssh_snapshot)"
 
 # undo_if_unapplied <exit>: after a production apply that did not end cleanly.

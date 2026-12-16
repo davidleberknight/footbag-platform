@@ -181,12 +181,20 @@ function writeAwsStub(): void {
     // The creation time, in the form the CLI renders it: the moment the stand-in
     // made the instance, or long before the run for one it found already there.
     '    if [[ "$(arg --query "$@")" == *createdAt* ]]; then cat "$S/created-$n" 2>/dev/null || echo "2026-03-13T00:29:59.387000-07:00"; exit 0; fi',
+    // One tag of the instance, as --query "instance.tags[?key=='<k>'].value|[0]"
+    // --output text renders it: its value, or None when the instance has no such tag.
+    '    q="$(arg --query "$@")"',
+    '    if [[ "$q" == *"tags[?key=="* ]]; then k="${q#*key==\\\'}"; k="${k%%\\\'*}"; v="$(awk -F"\\t" -v k="$k" \'$1==k {print $2}\' "$S/tags-$n" 2>/dev/null)"; printf "%s\\n" "${v:-None}"; exit 0; fi',
     '    printf "%s\\t%s\\t%s\\t%s\\n" "$(cat "$S/blueprint-$n")" "$b" "$k" "$az" ;;',
     '  get-static-ip) cat "$S/staticip"; echo ;;',
     '  get-auto-snapshots) cat "$S/autosnaps"; echo ;;',
     '  get-instance-snapshots)',
     // The record's columns follow the tags the query asks for, as --query would.
-    '    if [[ "$(arg --query "$@")" == *footbag-restore-db* ]]; then cat "$S/snapshots" 2>/dev/null; else cut -f1-8 "$S/snapshots" 2>/dev/null; fi',
+    // One snapshot's state, as --query "instanceSnapshots[?name=='<n>'].state|[0]"
+    // renders it, None for a name Lightsail does not hold.
+    '    q="$(arg --query "$@")"',
+    '    if [[ "$q" == *"?name=="* ]]; then n="${q#*name==\\\'}"; n="${n%%\\\'*}"; r="$(grep "^$n"$\'\\t\' "$S/snapshots" 2>/dev/null)" && cut -f3 <<< "$r" || echo None',
+    '    elif [[ "$q" == *footbag-restore-db* ]]; then cat "$S/snapshots" 2>/dev/null; else cut -f1-8 "$S/snapshots" 2>/dev/null; fi',
     '    [[ -f "$S/snapshots" ]] && sed -i "s/\\tpending\\t/\\tavailable\\t/" "$S/snapshots" ;;',
     '  create-instance-snapshot)',
     '    name="$(arg --instance-snapshot-name "$@")"; from="$(arg --instance-name "$@")"',
@@ -194,6 +202,8 @@ function writeAwsStub(): void {
     '    printf "%s\\t%s\\tpending\\t%s\\t%s\\t%s\\t%s\\tNone\\tNone\\n" "$name" "$from" "$(t footbag-restore-state "$@")" "$(t footbag-restore-to "$@")" "$(t footbag-restore-source "$@")" "$(t footbag-restore-started "$@")" >> "$S/snapshots" ;;',
     '  tag-resource)',
     '    name="$(arg --resource-name "$@")"; kv="$(arg --tags "$@")"; k="${kv#key=}"; k="${k%%,*}"; v="${kv#*,value=}"',
+    // A tag on an instance is kept beside it, one key per line, the last write winning.
+    '    if row "$name" >/dev/null; then { grep -v "^$k"$\'\\t\' "$S/tags-$name" 2>/dev/null || true; printf "%s\\t%s\\n" "$k" "$v"; } > "$S/tags.tmp" && mv "$S/tags.tmp" "$S/tags-$name"; exit 0; fi',
     '    col=0; case "$k" in footbag-restore-state) col=4;; footbag-restore-last-backup) col=8;; footbag-restore-db) col=9;; esac',
     '    awk -F"\\t" -v OFS="\\t" -v n="$name" -v c="$col" -v v="$v" \'$1==n && c>0 {$c=v} {print}\' "$S/snapshots" > "$S/snapshots.tmp" && mv "$S/snapshots.tmp" "$S/snapshots" ;;',
     '  stop-instance)',
@@ -1752,6 +1762,84 @@ describe.skipIf(!HAS_PTY_DRIVER || !HAS_SETSID)('restore-host.sh --delete-old', 
     expect(instanceState(NEW)).toBe('running');
     expect(recordRow()?.[3]).toBe('closed');
     expect(callLines().find((l) => l.includes('delete-instance'))).toContain(`--instance-name ${OLD}`);
+  });
+
+  /** The snapshot --delete-old takes of the stopped old instance, named for the restore. */
+  const PRE_DELETE = `${OLD}-pre-delete-${STAMP}`;
+  const preDeleteSnapshots = () => callLines().filter((l) => l.includes('create-instance-snapshot') && l.includes(`--instance-name ${OLD}`) && l.includes(PRE_DELETE));
+
+  // Defect caught: the time the old instance's stop was asked for is recorded
+  // nowhere, so a later --delete-old cannot tell whether the backup the host
+  // takes as it stops ever reached the bucket.
+  it('records on the old instance when its stop was asked for, before asking', () => {
+    expect(runAtTerminal(['--target', 'staging']).status).toBe(0);
+    const tagged = callLines().findIndex((l) => l.includes('tag-resource') && l.includes(`--resource-name ${OLD} `)
+      && l.includes('key=footbag-restore-stop-requested,value=20261026T073320Z'));
+    expect(tagged, calls()).toBeGreaterThan(-1);
+    expect(tagged).toBeLessThan(callLines().findIndex((l) => l.includes('stop-instance')));
+  });
+
+  // The way through: the backup the old host took as it stopped reached the
+  // bucket, after the stop was asked for and before the restored host existed,
+  // so the stopped instance holds nothing the bucket lacks and is deleted with
+  // no snapshot of its own.
+  it('deletes with no snapshot of the old instance when a backup newer than its stop reached the bucket', () => {
+    expect(runAtTerminal(['--target', 'staging']).status).toBe(0);
+    writeFileSync(p(`created-${NEW}`), '2026-10-26T07:35:20.000000+00:00\n');
+    setBucket([...HEALTHY_BUCKET, bucketRow('routine/2026/10/26/footbag-20261026T073330Z.db.gz', 'audit_shutdown', '2026-10-26T07:33:19.001Z')]);
+    const r = runAtTerminal(['--target', 'staging', '--delete-old']);
+    expect(r.status, r.out).toBe(0);
+    expect(r.out).toContain('routine/2026/10/26/footbag-20261026T073330Z.db.gz');
+    expect(preDeleteSnapshots()).toEqual([]);
+    expect(instanceState(OLD)).toBeUndefined();
+    expect(recordRow()?.[3]).toBe('closed');
+  });
+
+  // Defect caught: the backup the old host takes as it stops never landed, so
+  // the writes since the last timer run exist only on the stopped instance's
+  // disk, and --delete-old deletes it, and its automatic snapshots, without a
+  // word. The restored host's own uploads, after it was created, do not count.
+  it('snapshots the stopped old instance before deleting it when no backup newer than its stop reached the bucket', () => {
+    expect(runAtTerminal(['--target', 'staging']).status).toBe(0);
+    const r = runAtTerminal(['--target', 'staging', '--delete-old']);
+    expect(r.status, r.out).toBe(0);
+    expect(preDeleteSnapshots()).toHaveLength(1);
+    const snap = callLines().findIndex((l) => l.includes(`create-instance-snapshot`) && l.includes(PRE_DELETE));
+    expect(snap).toBeLessThan(callLines().findIndex((l) => l.includes('delete-instance')));
+    expect(r.out).toContain(PRE_DELETE);
+    expect(instanceState(OLD)).toBeUndefined();
+    expect(recordRow()?.[3]).toBe('closed');
+  });
+
+  // Defect caught: a backup stamped before the stop was asked for is taken for
+  // the one the old host made as it stopped, so the old instance is deleted
+  // with no snapshot while its writes after that backup exist only on its disk.
+  // The listing runs by key, and a key filed under a later day's folder is
+  // listed after the stop even though its own stamp is earlier.
+  it('snapshots the stopped old instance when the only backup listed after its stop is stamped before it', () => {
+    expect(runAtTerminal(['--target', 'staging']).status).toBe(0);
+    writeFileSync(p(`created-${NEW}`), '2026-10-26T07:35:20.000000+00:00\n');
+    const earlier = 'routine/2026/10/27/footbag-20261026T073310Z.db.gz';
+    setBucket([...HEALTHY_BUCKET, bucketRow(earlier, 'audit_before_stop', '2026-10-26T07:33:01.004Z')]);
+    const r = runAtTerminal(['--target', 'staging', '--delete-old']);
+    expect(r.status, r.out).toBe(0);
+    expect(r.out).not.toContain(earlier);
+    expect(preDeleteSnapshots()).toHaveLength(1);
+    const snap = callLines().findIndex((l) => l.includes('create-instance-snapshot') && l.includes(PRE_DELETE));
+    expect(snap).toBeLessThan(callLines().findIndex((l) => l.includes('delete-instance')));
+    expect(instanceState(OLD)).toBeUndefined();
+  });
+
+  // Defect caught: the snapshot that is the only copy of the old host's last
+  // writes fails, and the delete goes ahead anyway.
+  it('refuses to delete the old instance when its snapshot is refused', () => {
+    expect(runAtTerminal(['--target', 'staging']).status).toBe(0);
+    const r = runAtTerminal(['--target', 'staging', '--delete-old'], 'APPLY\n', { FAIL_ON: 'create-instance-snapshot' });
+    expect(r.status).toBe(1);
+    expect(r.out).toContain(PRE_DELETE);
+    expect(countCalls('delete-instance')).toBe(0);
+    expect(instanceState(OLD)).toBe('stopped');
+    expect(recordRow()?.[3]).toBe('open');
   });
 });
 

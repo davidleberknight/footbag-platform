@@ -1123,6 +1123,19 @@ describe('--status', () => {
     ]);
   });
 
+  // Defect caught: a staging credential file saved without a final newline read
+  // as no credential, so every proof that needs the host reads UNKNOWN and the
+  // status ends pending although the password was supplied.
+  it('on staging, runs the host proofs with a credential file whose only line has no trailing newline', () => {
+    writeFileSync(join(dir, 'home', 'AWS', 'AWS_OPERATOR.txt'), PASSWORD, { mode: 0o600 });
+    const r = sit(['--target', 'staging', '--from-step', 's02', '--to-step', 's02', '--status']);
+    expect(r.out).toMatch(/s02 +DONE \(proved by scripts\/bootstrap-host\.sh --target staging --status\)/);
+    expect(r.out).not.toMatch(/s02 +UNKNOWN/);
+    expect(stepCalls().map((c) => [c.call, c.line])).toEqual([
+      ['scripts/bootstrap-host.sh --target staging --status', PASSWORD],
+    ]);
+  });
+
   it('on production, reads on without the host proofs when no password is given, and says so', () => {
     const r = sit(['--target', 'production', '--from-step', 'p02b', '--to-step', 'p02b', '--status'], [''], { stdin: '' });
     expect(r.out.split(PRODUCTION_PROMPT).length, r.out).toBe(2);

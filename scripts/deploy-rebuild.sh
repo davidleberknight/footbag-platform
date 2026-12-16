@@ -90,7 +90,18 @@ fi
 # whatever the caller asked for: a traced run prints every expansion, the
 # password included.
 set +x
+# A credential file whose only line has no trailing newline still holds the
+# password: read returns non-zero at the end of input but keeps what it read,
+# and under errexit that status alone would end the deploy with no message.
+# Input with nothing at all on it still ends the run here. Errexit is lifted
+# around the read rather than the line extended, because the credential gate
+# admits the intake only as the bare read line.
+set +e
 IFS= read -r SUDO_PASS
+_intake_rc=$?
+set -e
+(( _intake_rc == 0 )) || [[ -n "$SUDO_PASS" ]]
+unset _intake_rc
 
 REMOTE="${DEPLOY_TARGET:-footbag-staging}"
 SKIP_DB_REBUILD="${SKIP_DB_REBUILD:-no}"

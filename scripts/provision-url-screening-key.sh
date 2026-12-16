@@ -263,6 +263,31 @@ interrupt_key_file() {
 }
 trap interrupt_key_file INT TERM
 
+# Refuses, with exit 2, when there is no terminal to prompt for the key on.
+# The gate is whether the controlling terminal can actually be opened, not
+# whether stdout is one and not whether the device node looks readable.
+# Testing stdout refuses a perfectly interactive run whose output happens to
+# be piped; testing the permission bits passes in a session with no
+# controlling terminal at all, because /dev/tty is a world-readable node
+# whose open fails rather than whose mode denies. Only the open tells the
+# truth, so attempt one in a subshell.
+require_prompt_terminal() {
+  if ! (exec 3< /dev/tty) 2>/dev/null; then
+    echo "ERROR: no terminal to prompt on, and no --key-file given." >&2
+    echo "       Run this interactively, or write the key to a restricted file first:" >&2
+    echo "         (umask 077 && printf %s '<key>' > /tmp/sb-key)   # records the key in shell history" >&2
+    exit 2
+  fi
+}
+
+# A shape refusal. A file this script wrote from the prompt holds a key that has
+# reached no environment, and the vault holds the key, so it is shredded; a file
+# the operator passed is theirs and is left alone.
+refuse_key_shape() {
+  (( PROMPTED_KEY_FILE )) && shred_key_file
+  exit 1
+}
+
 # Leaves a restricted file holding the key in KEY_FILE, checked for shape.
 acquire_key_file() {
   # No --key-file: read the key from the terminal without echoing it, and write
@@ -275,19 +300,7 @@ acquire_key_file() {
   # a caller redirecting a credential file into this script would otherwise have
   # its first line consumed as the key.
   if [[ -z "$KEY_FILE" ]]; then
-    # The gate is whether the controlling terminal can actually be opened, not
-    # whether stdout is one and not whether the device node looks readable.
-    # Testing stdout refuses a perfectly interactive run whose output happens to
-    # be piped; testing the permission bits passes in a session with no
-    # controlling terminal at all, because /dev/tty is a world-readable node
-    # whose open fails rather than whose mode denies. Only the open tells the
-    # truth, so attempt one in a subshell.
-    if ! (exec 3< /dev/tty) 2>/dev/null; then
-      echo "ERROR: no terminal to prompt on, and no --key-file given." >&2
-      echo "       Run this interactively, or write the key to a restricted file first:" >&2
-      echo "         (umask 077 && printf %s '<key>' > /tmp/sb-key)   # records the key in shell history" >&2
-      exit 2
-    fi
+    require_prompt_terminal
     KEY_FILE=$(mktemp /tmp/footbag-sb-key.XXXXXX)
     chmod 600 "$KEY_FILE"
     PROMPTED_KEY_FILE=1
@@ -330,21 +343,21 @@ acquire_key_file() {
   # it reaches Google as part of the key and fails authentication.
   if [[ ! -s "$KEY_FILE" ]]; then
     echo "ERROR: --key-file '$KEY_FILE' is empty." >&2
-    exit 1
+    refuse_key_shape
   fi
   if [[ $(wc -l < "$KEY_FILE") -gt 0 ]]; then
     echo "ERROR: --key-file '$KEY_FILE' contains a newline; the key would be stored with it." >&2
     echo "       Write it restricted and without one, in a shell that is not recording history:" >&2
     echo "         (umask 077 && printf %s '<key>' > '$KEY_FILE')" >&2
-    exit 1
+    refuse_key_shape
   fi
   if grep -q '[[:space:]]' "$KEY_FILE"; then
     echo "ERROR: --key-file '$KEY_FILE' contains whitespace; a Safe Browsing key has none." >&2
-    exit 1
+    refuse_key_shape
   fi
   if grep -q "^${PLACEHOLDER_PREFIX}" "$KEY_FILE"; then
     echo "ERROR: --key-file '$KEY_FILE' holds Terraform's placeholder, not a key." >&2
-    exit 1
+    refuse_key_shape
   fi
 }
 
@@ -435,8 +448,18 @@ write_key_everywhere() {
 }
 
 do_store() {
-  acquire_key_file
-  check_destinations store
+  # A key file the operator supplied is checked first, and the terminal when the
+  # key is to be typed, neither calling AWS; then every destination; and only
+  # then is the key asked for, so a destination refusal never leaves a typed key
+  # in the temp directory.
+  if [[ -n "$KEY_FILE" ]]; then
+    acquire_key_file
+    check_destinations store
+  else
+    require_prompt_terminal
+    check_destinations store
+    acquire_key_file
+  fi
   write_key_everywhere
 
   echo ""

@@ -505,6 +505,7 @@ locals {
     "PutBucketPublicAccessBlock",
     "DeleteBucketPublicAccessBlock",
     "PutBucketEncryption",
+    "DeleteBucketEncryption",
     "DeleteBucket",
   ]
 }

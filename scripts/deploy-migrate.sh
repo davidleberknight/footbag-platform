@@ -166,7 +166,9 @@ die() { cr_die "$*"; }
 refuse_usage() { cr_error "$*"; exit 2; }
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-MIGRATIONS_DIR="$(cd "${SCRIPT_DIR}/../database/migrations" 2>/dev/null && pwd || true)"
+# Physical, so it compares like for like with the migration file's resolved path
+# when the checkout is reached through a symbolic link.
+MIGRATIONS_DIR="$(cd "${SCRIPT_DIR}/../database/migrations" 2>/dev/null && pwd -P || true)"
 
 [[ -n "$MIGRATION_FILE" ]] \
   || refuse_usage "--migration is required; use scripts/deploy-code.sh for a code-only deploy"
@@ -180,6 +182,13 @@ fi
 
 [[ -r "$MIGRATION_FILE" ]] || die "cannot read migration file '${MIGRATION_FILE}'"
 [[ -s "$MIGRATION_FILE" ]] || die "migration file '${MIGRATION_FILE}' is empty"
+
+# Committed versus one-off is decided by where the file is, not how it was
+# typed: a path relative to the checkout, or one that climbs out of the
+# migrations directory with .., is resolved before the comparison below reads it.
+resolved_migration="$(realpath -e -- "$MIGRATION_FILE" 2>&1)" \
+  || die "cannot resolve migration file '${MIGRATION_FILE}': ${resolved_migration}"
+MIGRATION_FILE="$resolved_migration"
 
 MIGRATION_SQL="$(cat "$MIGRATION_FILE")"
 

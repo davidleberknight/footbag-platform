@@ -524,6 +524,12 @@ judge_memory() {
 cmd_memory_watch() {
   local seconds="${1:-300}"
   local interval=2
+  # A duration that is not a whole number of seconds above zero ends the loop
+  # before any sample, and the report would then print empty minimums as 0 MB.
+  if [[ ! "$seconds" =~ ^[1-9][0-9]*$ ]]; then
+    echo "usage: memory-watch [seconds], a whole number of seconds above zero" >&2
+    exit 2
+  fi
   if [[ -z "$(meminfo_kb MemAvailable)" ]]; then
     echo "ERROR: /proc/meminfo has no MemAvailable line; nothing to sample." >&2
     exit 2
@@ -550,6 +556,12 @@ cmd_memory_watch() {
     fi
     sleep "$interval"
   done
+  # A figure it could not read is an error, never a reading: with no sample
+  # taken there is no minimum to report.
+  if [[ -z "$min_avail_kb" ]]; then
+    crr_error "memory-watch: no sample was taken in ${seconds}s, so no minimum was reached"
+    exit 1
+  fi
   banner "Minimum reached over ${seconds}s"
   echo "MemAvailable: $(( min_avail_kb / 1024 )) MB"
   echo "SwapFree    : $(( min_swapfree_kb / 1024 )) MB"

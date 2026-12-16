@@ -148,18 +148,22 @@ if needs_stripe; then
   printf 'user = "%s:"\n' "$key" > "$WORK/curlrc"
   unset key
 
-  # stripe_get <path> <output file>: one GET; prints the HTTP status. A
-  # transport failure stops the run; a refusal is the caller's to judge.
+  # stripe_get <path> <output file>: one GET, setting STATUS to the HTTP
+  # status. A transport failure stops the run with the request and curl's own
+  # error line (which names the host and the cause, never the key). It runs in
+  # this shell, never inside a substitution, where the stop would end only the
+  # subshell and its reason would never reach the closing report. A refusal is
+  # the caller's to judge.
   stripe_get() {
-    local status
-    status="$("$CURL_BIN" -s -G --config "$WORK/curlrc" -o "$2" -w '%{http_code}' "https://api.stripe.com$1" </dev/null)" \
-      || cr_die "the request to $1 failed before Stripe answered"
-    printf '%s' "$status"
+    local rc=0
+    STATUS="$("$CURL_BIN" -sS -G --config "$WORK/curlrc" -o "$2" -w '%{http_code}' "https://api.stripe.com$1" </dev/null 2>"$WORK/curl.err")" || rc=$?
+    (( rc == 0 )) || cr_die "the request to $1 failed before Stripe answered (curl exit ${rc}): $(tail -n 1 "$WORK/curl.err")"
   }
   # read_ok <path> <file> <what>: a GET that must succeed.
   read_ok() {
     local status
-    status="$(stripe_get "$1" "$2")"
+    stripe_get "$1" "$2"
+    status="$STATUS"
     [[ "$status" == 200 ]] || { claim 0 "$3 (Stripe answered ${status}: $(jq -r '.error.message // empty' "$2" 2>/dev/null))"; return 1; }
   }
   # jq_true <file> <filter>: whether the filter reads true on the object.
@@ -222,7 +226,8 @@ if needs_stripe; then
     key-revoked)
       # Stripe answers 401 to a key that was rolled or revoked; any other
       # answer means the key production holds still works.
-      status="$(stripe_get "/v1/charges?limit=1" "$WORK/r.json")"
+      stripe_get "/v1/charges?limit=1" "$WORK/r.json"
+      status="$STATUS"
       [[ "$status" == 401 ]] && claim 1 "Stripe refuses the key Parameter Store holds (401)" \
         || claim 0 "Stripe refuses the key Parameter Store holds (it answered ${status})" ;;
   esac

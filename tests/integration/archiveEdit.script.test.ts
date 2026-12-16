@@ -137,6 +137,9 @@ elif cmd == 's3api copy-object':
     maybe_lose_answer()
     print(v)
 elif cmd == 'cloudfront create-invalidation':
+    # FAKE_INVALIDATION_FAIL: the invalidation is refused and nothing is invalidated.
+    if os.environ.get('FAKE_INVALIDATION_FAIL'):
+        fail('AccessDenied', 'CreateInvalidation', 'User is not authorized to perform cloudfront:CreateInvalidation', 254)
     print('I-STUBINVALIDATION')
 else:
     sys.stderr.write('unexpected aws invocation: %s\n' % ' '.join(args))
@@ -220,7 +223,8 @@ beforeEach(() => {
     '  *) exit 1 ;;',
     'esac',
   ].join('\n') + '\n');
-  writeExec(path.join(bin, 'edge'), `#!/usr/bin/env bash\nprintf '%s\\n' "$*" >> ${JSON.stringify(path.join(work, 'edge-calls.log'))}\n`);
+  // The edge proof stand-in logs each call, and fails when FAKE_EDGE_FAIL is set.
+  writeExec(path.join(bin, 'edge'), `#!/usr/bin/env bash\nprintf '%s\\n' "$*" >> ${JSON.stringify(path.join(work, 'edge-calls.log'))}\n[[ -z "\${FAKE_EDGE_FAIL:-}" ]]\n`);
   // The ffmpeg the platform's own video transcode finds on the PATH. It answers
   // -version the way ffmpeg does ("ffmpeg version <release> Copyright ...") with
   // FAKE_FFMPEG_VERSION, and otherwise logs its arguments and writes its last
@@ -563,6 +567,28 @@ describe('archive-edit.sh check', () => {
     expect(keys.status).toBe(1);
     expect(keys.out).toContain('_capture/ prefix');
   });
+
+  it('refuses a file under the cold copy\'s own crawl, manifest and drill folders, and passes one in a same-named folder deeper down', () => {
+    // Defect caught: archive keys replicate to the cold copy's root beside the
+    // frozen crawl, so an edit under mirror/, manifests/ or drill/ lands over
+    // the crawl's own copy or its manifest there and starts the expiry on the
+    // original it was kept to roll back to.
+    for (const key of ['mirror/index.html', 'manifests/crawl.html', 'drill/probe.html', 'news/mirror/page.html']) {
+      fs.mkdirSync(path.dirname(tree(key)), { recursive: true });
+      fs.writeFileSync(tree(key), PAGE(key));
+    }
+    const res = check();
+    expect(res.status).toBe(1);
+    for (const p of ['mirror', 'manifests', 'drill']) {
+      expect(res.out, p).toMatch(new RegExp(`${p}/[a-z]+\\.html: a key under the reserved ${p}/ prefix`));
+    }
+    expect(res.out).not.toContain('news/mirror/page.html: a key under');
+    fs.rmSync(path.join(dest(), 'tree', 'mirror'), { recursive: true });
+    fs.rmSync(path.join(dest(), 'tree', 'manifests'), { recursive: true });
+    fs.rmSync(path.join(dest(), 'tree', 'drill'), { recursive: true });
+    const ok = check();
+    expect(ok.status, ok.out).toBe(0);
+  });
 });
 
 describe('archive-edit.sh push', () => {
@@ -716,6 +742,60 @@ describe('archive-edit.sh push', () => {
     expect(other.status).toBe(1);
     expect(other.out).toContain('not the one the last check passed');
     expect(callsOf('s3api put-object')).toEqual([]);
+  });
+
+  const invalidatedPaths = () => callsOf('cloudfront create-invalidation')
+    .map((c) => c.slice(c.indexOf('--paths') + 1, c.indexOf('--query')).sort());
+  const ALL_PUSHED = ['/news/added.html', '/news/index.html', '/news/item.html', '/news/old.html'];
+
+  it.skipIf(!HAS_PTY_DRIVER)('finishes a failed invalidation on the next push, though nothing is left to write, and then stops repeating it', () => {
+    // Defect caught: a correction or withdrawal left served from the edge cache
+    // for a year, because every later push reads "nothing to push" and done.
+    const list = prepared();
+    const first = runAtTerminal(['push', '--target', 'staging', '--dest', dest(), '--delete-list', list], 'APPLY\n', { FAKE_INVALIDATION_FAIL: '1' });
+    expect(first.status, first.out).toBe(1);
+    expect(edgeCalls()).toEqual([]);
+
+    const again = push(list);
+    expect(again.status, again.out).toBe(0);
+    expect(callsOf('s3api put-object')).toHaveLength(3);
+    expect(invalidatedPaths()).toEqual([ALL_PUSHED, ALL_PUSHED]);
+    expect(edgeCalls()).toEqual(['--target staging']);
+
+    // Defect caught: a finished invalidation repeated on every later push.
+    const third = push(list);
+    expect(third.status, third.out).toBe(0);
+    expect(third.out).toContain('Nothing to push');
+    expect(invalidatedPaths()).toHaveLength(2);
+    expect(edgeCalls()).toHaveLength(1);
+  });
+
+  it.skipIf(!HAS_PTY_DRIVER)('re-runs the invalidation and the edge proof on the next push when the edge proof failed', () => {
+    // Defect caught: an edge proof that failed after the writes, with no way to
+    // run it again but a fresh edit.
+    const list = prepared();
+    const first = runAtTerminal(['push', '--target', 'staging', '--dest', dest(), '--delete-list', list], 'APPLY\n', { FAKE_EDGE_FAIL: '1' });
+    expect(first.status, first.out).toBe(1);
+    expect(invalidatedPaths()).toEqual([ALL_PUSHED]);
+
+    const again = push(list);
+    expect(again.status, again.out).toBe(0);
+    expect(invalidatedPaths()).toEqual([ALL_PUSHED, ALL_PUSHED]);
+    expect(edgeCalls()).toHaveLength(2);
+  });
+
+  it.skipIf(!HAS_PTY_DRIVER)('invalidates both the earlier push\'s keys and the new writes when a further edit is pushed', () => {
+    // Defect caught: an unfinished invalidation dropped because the next push
+    // had writes of its own, so only those were refreshed.
+    const list = prepared();
+    expect(runAtTerminal(['push', '--target', 'staging', '--dest', dest(), '--delete-list', list], 'APPLY\n', { FAKE_INVALIDATION_FAIL: '1' }).status).toBe(1);
+    fs.writeFileSync(tree('news/photo.jpg'), Buffer.concat([JPEG, Buffer.from(' changed')]));
+    const c = run(['check', '--dest', dest(), '--delete-list', list]);
+    expect(c.status, c.out).toBe(0);
+
+    const again = push(list);
+    expect(again.status, again.out).toBe(0);
+    expect(invalidatedPaths().at(-1)).toEqual([...ALL_PUSHED, '/news/photo.jpg'].sort());
   });
 
   it('refuses with no terminal to confirm on, even with the accept flag exported, and writes nothing', () => {

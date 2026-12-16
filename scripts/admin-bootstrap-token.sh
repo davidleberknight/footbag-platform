@@ -117,9 +117,23 @@ if [[ -n "$WAIT_MINUTES" ]]; then
 fi
 # The token is a live admin credential, so stdout, which a wrapper, a CI log or
 # an agent transcript may be capturing, carries it only for the suite's stand-in.
-if [[ "$PRINT_TO_STDOUT" == "yes" && -z "${ADMIN_BOOTSTRAP_AWS_BIN:-}" ]]; then
-  echo "ERROR: --print-to-stdout is a test seam and needs ADMIN_BOOTSTRAP_AWS_BIN set." >&2
-  exit 2
+# A value of the seam alone is not enough: the stand-in must be named by a path
+# and must not resolve to the AWS CLI on PATH, so the seam pointed at the real
+# CLI (by name, or by a link or another path to it) cannot print a live token.
+if [[ "$PRINT_TO_STDOUT" == "yes" ]]; then
+  if [[ -z "${ADMIN_BOOTSTRAP_AWS_BIN:-}" ]]; then
+    echo "ERROR: --print-to-stdout is a test seam and needs ADMIN_BOOTSTRAP_AWS_BIN set." >&2
+    exit 2
+  fi
+  seam_resolved="$(readlink -f -- "$ADMIN_BOOTSTRAP_AWS_BIN" 2>/dev/null || true)"
+  real_cli="$(command -v aws 2>/dev/null || true)"
+  real_resolved=""
+  [[ -n "$real_cli" ]] && real_resolved="$(readlink -f -- "$real_cli" 2>/dev/null || true)"
+  if [[ "$ADMIN_BOOTSTRAP_AWS_BIN" != */* || -z "$seam_resolved" || "$(basename -- "$seam_resolved")" == aws \
+        || ( -n "$real_resolved" && "$seam_resolved" == "$real_resolved" ) ]]; then
+    echo "ERROR: --print-to-stdout is a test seam: ADMIN_BOOTSTRAP_AWS_BIN must name a stand-in by its path, not the AWS CLI." >&2
+    exit 2
+  fi
 fi
 
 POLL_SECS="${ADMIN_BOOTSTRAP_POLL_SECS:-15}"
@@ -179,8 +193,10 @@ case "$ACTION" in
     trap 'shred -u "$TMP_JSON" 2>/dev/null || true' EXIT
     trap 'exit 130' INT
     trap 'exit 143' TERM
-    printf '{"Name":"%s","Type":"SecureString","Value":"%s"}\n' \
-      "$PARAM_NAME" "$TOKEN" > "$TMP_JSON"
+    # Encrypted under the environment's own key, as every SecureString is, never
+    # the account's default key.
+    printf '{"Name":"%s","Type":"SecureString","KeyId":"alias/footbag-%s","Value":"%s"}\n' \
+      "$PARAM_NAME" "$TARGET" "$TOKEN" > "$TMP_JSON"
     "$AWS_BIN" ssm put-parameter --cli-input-json "file://${TMP_JSON}" "${AWS_ARGS[@]}" >/dev/null
     # Read back before the token is shown: a token shown for a parameter that
     # does not hold it is one nobody can ever redeem.

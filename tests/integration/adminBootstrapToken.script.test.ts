@@ -28,7 +28,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
@@ -278,6 +278,44 @@ describe('admin-bootstrap-token.sh guards the first-admin credential', () => {
     const ok = run(['--target', 'staging', '--print-to-stdout', 'provision']);
     expect(ok.status, ok.stderr).toBe(0);
     expect(ok.stdout).toMatch(/^ {2}[0-9a-f]{64}$/m);
+  });
+
+  it('refuses --print-to-stdout when the seam names the real AWS CLI, by name or by another path to it', () => {
+    // Defect caught: any value of the seam satisfied the guard, so setting it to
+    // the real CLI printed a live admin token to a captured stdout while the run
+    // called itself a stand-in.
+    const pathDir = join(dir, 'path-with-aws');
+    const realCli = join(pathDir, 'aws');
+    if (!existsSync(pathDir)) {
+      mkdirSync(pathDir);
+      writeFileSync(realCli, '#!/usr/bin/env bash\necho "the AWS CLI on PATH was called: $*" >&2\nexit 64\n');
+      chmodSync(realCli, 0o755);
+      symlinkSync(realCli, join(dir, 'cli-under-another-name'));
+    }
+    const PATH = `${pathDir}:${process.env.PATH ?? ''}`;
+    for (const seam of ['aws', join(dir, 'cli-under-another-name')]) {
+      const r = run(['--target', 'staging', '--print-to-stdout', 'provision'], {
+        extraEnv: { ADMIN_BOOTSTRAP_AWS_BIN: seam, PATH },
+      });
+      expect(r.status, `seam ${seam}: ${r.stderr}`).toBe(2);
+      expect(r.stderr, `seam ${seam}`).toContain('--print-to-stdout');
+      expect(r.stderr, `seam ${seam}`).not.toContain('the AWS CLI on PATH was called');
+      expect(r.stdout, `seam ${seam}`).not.toMatch(/[0-9a-f]{64}/);
+    }
+    // The suite's own stand-in, with that same CLI on PATH, still provisions
+    // and prints, so the refusal is keyed on what the seam resolves to.
+    const ok = run(['--target', 'staging', '--print-to-stdout', 'provision'], { extraEnv: { PATH } });
+    expect(ok.status, ok.stderr).toBe(0);
+    expect(ok.stdout).toMatch(/^ {2}[0-9a-f]{64}$/m);
+  });
+
+  it.each(['staging', 'production'])('encrypts the %s token under that environment\'s own key', (target) => {
+    // Defect caught: the request named no key, so the token was encrypted under
+    // the account's default key, outside the environment key's controls.
+    const r = run(['--target', target, '--print-to-stdout', 'provision']);
+    expect(r.status, r.stderr).toBe(0);
+    const request = JSON.parse(r.request as string) as { KeyId?: string };
+    expect(request.KeyId).toBe(`alias/footbag-${target}`);
   });
 
   it('says on stderr that its AWS CLI is a stand-in', () => {

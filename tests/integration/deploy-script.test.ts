@@ -3581,6 +3581,44 @@ describe('a production deploy refuses to run unattended', () => {
     expect(r.stderr).not.toMatch(/Deploy target/);
   });
 
+  it.each(LEAVES)('%s reads a password line that has no trailing newline and goes on', (leaf) => {
+    // Defect caught: a credential file saved without a final newline, which a
+    // staging deploy feeds straight in, ending the leaf at the password read
+    // with no message at all. The production gate is the first thing after the
+    // read that says anything, so reaching it proves the read let the run on.
+    const r = run('bash', [leaf], {
+      env: { DEPLOY_TARGET: 'footbag-production' },
+      input: 'unused-password',
+    });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/production deploy requires a terminal/);
+  });
+
+  it.each(LEAVES)('%s reads a blank but complete password line and goes on', (leaf) => {
+    // Defect caught: the intake judging a line by its content rather than by
+    // whether a whole line arrived, so a credential file whose first line is
+    // blank ends the leaf at the read with no message at all. A complete line
+    // is passed on and the checks after it say what is wrong; the production
+    // gate is the first of them, so reaching it proves the read let the run on.
+    const r = run('bash', [leaf], {
+      env: { DEPLOY_TARGET: 'footbag-production' },
+      input: '\n',
+    });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/production deploy requires a terminal/);
+  });
+
+  it.each(LEAVES)('%s ends at the read when no password arrives at all', (leaf) => {
+    // Defect caught: an intake loosened to accept anything, so a run handed an
+    // empty stream goes on toward the host with no password to give sudo.
+    const r = run('bash', [leaf], {
+      env: { DEPLOY_TARGET: 'footbag-production' },
+      input: '',
+    });
+    expect(r.status).not.toBe(0);
+    expect(r.stderr).not.toMatch(/production deploy requires a terminal/);
+  });
+
   it.each(LEAVES)('%s refuses before it reports any other missing precondition', (leaf) => {
     // Ordering is part of the contract. Behind the host-key pin check, a caller
     // with no business running production would be told its pin file was missing,

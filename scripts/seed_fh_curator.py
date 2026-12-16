@@ -1500,14 +1500,17 @@ def seed_file_paired_sidecars(
 
             # Apply external_url after seed_item's INSERT OR REPLACE.
             # Resolved by source_filename basename (set by seed_video_item /
-            # seed_photo_item). validated_at stamps acceptance time.
+            # seed_photo_item). The validation stamp stays NULL: the public
+            # read trusts it as proof the URL passed the outbound-URL safety
+            # checks, and nothing here runs them or holds a committed verdict
+            # for a sidecar URL (url_verdicts.json covers gallery links only).
             if external_url:
                 con.execute(
                     """UPDATE media_items
-                          SET external_url = ?, external_url_validated_at = ?
+                          SET external_url = ?, external_url_validated_at = NULL
                         WHERE uploader_member_id = ?
                           AND source_filename = ?""",
-                    (external_url, ts, fh_id, binary_path.name),
+                    (external_url, fh_id, binary_path.name),
                 )
 
             count += 1

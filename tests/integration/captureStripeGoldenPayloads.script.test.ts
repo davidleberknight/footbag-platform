@@ -75,7 +75,12 @@ beforeAll(() => {
     '  case "$arg" in https://api.stripe.com/*) URL="$arg" ;; starting_after=*) CURSOR="$arg" ;; esac',
     '  prev="$arg"',
     'done',
-    '[[ -z "${FAKE_FAIL:-}" ]] || exit 7',
+    // As real curl does, -s silences the error line unless -S asks for it back.
+    'SHOW=""; for arg in "$@"; do [[ "$arg" == -*S* && "$arg" != --* ]] && SHOW=1; done',
+    'if [[ -n "${FAKE_FAIL:-}" ]]; then',
+    '  [[ -n "$SHOW" ]] && echo "curl: (7) Failed to connect to api.stripe.com port 443 after 3 ms: Could not connect to server" >&2',
+    '  exit 7',
+    'fi',
     'if [[ "$URL" == */v1/events ]]; then',
     '  if [[ -n "$CURSOR" ]]; then cat "$FAKE_LIST2" > "$OUT"; else cat "$FAKE_LIST" > "$OUT"; fi',
     'else',
@@ -344,6 +349,19 @@ describe('capture-stripe-golden-payloads.sh: the seam, the terminal and the key'
       expect(r.configs.length).toBeGreaterThan(0);
       for (const c of r.configs) expect(existsSync(c), c).toBe(false);
     }
+  });
+});
+
+describe('capture-stripe-golden-payloads.sh: a transport failure', () => {
+  it('names curl\'s own cause in the closing report when Stripe cannot be reached', () => {
+    // Defect caught: curl ran silent, so a network failure ended FAILED with a
+    // report naming no cause, and the operator could not tell a DNS or
+    // connection problem from anything else.
+    const r = runScript(['--target', 'production', '--list', '--since', '2026-11-20'], { fail: true });
+    expect(r.exitCode).toBe(1);
+    const report = r.output.slice(r.output.indexOf('==== Closing report'));
+    expect(report).toContain('the request to https://api.stripe.com/v1/events failed before Stripe answered');
+    expect(report).toContain('Failed to connect to api.stripe.com');
   });
 });
 

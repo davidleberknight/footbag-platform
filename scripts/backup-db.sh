@@ -322,13 +322,17 @@ LOCAL_JOBS_ID="${local_jobs:-none}"
 # the rows the test kit wrote on every code-only deploy. Payments are counted
 # twice: all of them, and those of members other than the synthetic personas,
 # whose payments the same rebuild deletes. The second is the one compared,
-# whenever the stored snapshot carries it.
+# whenever the stored snapshot carries it. Members are counted twice too: every
+# row, and the onboarded members. The second is the one compared, whenever the
+# stored snapshot carries it, because the daily cleanup deletes unfinished
+# registrations by design, and while the table is small one day's cleanup can
+# remove more than a tenth of all rows without any member being lost.
 if ! local_counts="$(sqlite3 "${SNAP}" \
-       "SELECT (SELECT count(*) FROM members) || char(9) || (SELECT count(*) FROM payments) || char(9) || (SELECT count(*) FROM audit_entries WHERE ${LINEAGE_ROWS}) || char(9) || (SELECT count(*) FROM payments WHERE member_id IS NULL OR member_id NOT LIKE 'member_persona_%');" 2>&1)"; then
+       "SELECT (SELECT count(*) FROM members) || char(9) || (SELECT count(*) FROM payments) || char(9) || (SELECT count(*) FROM audit_entries WHERE ${LINEAGE_ROWS}) || char(9) || (SELECT count(*) FROM payments WHERE member_id IS NULL OR member_id NOT LIKE 'member_persona_%') || char(9) || (SELECT count(*) FROM members_onboarded);" 2>&1)"; then
   record_failure "could not count the snapshot's members, payments and audit rows: ${local_counts##*$'\n'}"
 fi
-IFS=$'\t' read -r LOCAL_MEMBERS LOCAL_PAYMENTS LOCAL_AUDITS LOCAL_LINEAGE_PAYMENTS <<<"${local_counts}"
-[[ "${LOCAL_MEMBERS}" =~ ^[0-9]+$ && "${LOCAL_PAYMENTS}" =~ ^[0-9]+$ && "${LOCAL_AUDITS}" =~ ^[0-9]+$ && "${LOCAL_LINEAGE_PAYMENTS}" =~ ^[0-9]+$ ]] \
+IFS=$'\t' read -r LOCAL_MEMBERS LOCAL_PAYMENTS LOCAL_AUDITS LOCAL_LINEAGE_PAYMENTS LOCAL_ONBOARDED <<<"${local_counts}"
+[[ "${LOCAL_MEMBERS}" =~ ^[0-9]+$ && "${LOCAL_PAYMENTS}" =~ ^[0-9]+$ && "${LOCAL_AUDITS}" =~ ^[0-9]+$ && "${LOCAL_LINEAGE_PAYMENTS}" =~ ^[0-9]+$ && "${LOCAL_ONBOARDED}" =~ ^[0-9]+$ ]] \
   || record_failure "the snapshot's row counts have an unexpected shape ('${local_counts}')"
 
 LINEAGE_SINCE=none
@@ -381,10 +385,10 @@ if (( declared == 0 )); then
     echo "backup-db: no stored snapshot yet; this upload starts the history"
   else
     meta="$(aws s3api head-object --bucket "${BACKUP_S3_BUCKET}" --key "${newest}" \
-              --query '[Metadata."audit-newest-id", Metadata."audit-newest-at", Metadata."lineage-since", Metadata."jobs-newest-id", Metadata."members-count", Metadata."payments-count", Metadata."audit-count", Metadata."payments-lineage-count"]' \
+              --query '[Metadata."audit-newest-id", Metadata."audit-newest-at", Metadata."lineage-since", Metadata."jobs-newest-id", Metadata."members-count", Metadata."payments-count", Metadata."audit-count", Metadata."payments-lineage-count", Metadata."members-onboarded-count"]' \
               --output text 2>"${AWS_ERR}")" \
       || record_failure "could not read the lineage record of s3://${BACKUP_S3_BUCKET}/${newest}; nothing was uploaded: $(last_aws_error)"
-    IFS=$'\t' read -r S_ID S_AT S_SINCE S_JOBS_ID S_MEMBERS S_PAYMENTS S_AUDITS S_LINEAGE_PAYMENTS <<<"${meta}"
+    IFS=$'\t' read -r S_ID S_AT S_SINCE S_JOBS_ID S_MEMBERS S_PAYMENTS S_AUDITS S_LINEAGE_PAYMENTS S_ONBOARDED <<<"${meta}"
     if [[ "${S_ID:-None}" == None && "${FOOTBAG_CUTOVER_COMPLETE:-}" == 1 ]]; then
       # Once the cutover is complete every snapshot this script uploaded carries
       # the record, so one without it was written by something else.
@@ -434,7 +438,13 @@ if (( declared == 0 )); then
       elif [[ "${S_PAYMENTS:-None}" =~ ^[0-9]+$ ]] && (( LOCAL_PAYMENTS < S_PAYMENTS )); then
         record_failure "this database holds ${LOCAL_PAYMENTS} payments, fewer than the ${S_PAYMENTS} in the newest stored snapshot s3://${BACKUP_S3_BUCKET}/${newest}, and payments are never deleted; nothing was uploaded. Find out what removed them; if a restore put this database here on purpose, it declares itself and backups resume."
       fi
-      if [[ "${S_MEMBERS:-None}" =~ ^[0-9]+$ ]] && (( LOCAL_MEMBERS * 10 < S_MEMBERS * 9 )); then
+      # Compared on onboarded members when the stored snapshot recorded that
+      # count; a snapshot from before it was recorded is compared on every row.
+      if [[ "${S_ONBOARDED:-None}" =~ ^[0-9]+$ ]]; then
+        if (( LOCAL_ONBOARDED * 10 < S_ONBOARDED * 9 )); then
+          record_failure "this database holds ${LOCAL_ONBOARDED} onboarded members, more than a tenth fewer than the ${S_ONBOARDED} in the newest stored snapshot s3://${BACKUP_S3_BUCKET}/${newest}; nothing was uploaded. Find out what removed them; if a restore put this database here on purpose, it declares itself and backups resume."
+        fi
+      elif [[ "${S_MEMBERS:-None}" =~ ^[0-9]+$ ]] && (( LOCAL_MEMBERS * 10 < S_MEMBERS * 9 )); then
         record_failure "this database holds ${LOCAL_MEMBERS} members, more than a tenth fewer than the ${S_MEMBERS} in the newest stored snapshot s3://${BACKUP_S3_BUCKET}/${newest}; nothing was uploaded. Find out what removed them; if a restore put this database here on purpose, it declares itself and backups resume."
       fi
       if [[ "${S_AUDITS:-None}" =~ ^[0-9]+$ ]] && (( LOCAL_AUDITS * 10 < S_AUDITS * 9 )); then
@@ -443,8 +453,8 @@ if (( declared == 0 )); then
     fi
   fi
 fi
-META_JSON="$(printf '{"audit-newest-id":"%s","audit-newest-at":"%s","lineage-since":"%s","jobs-newest-id":"%s","members-count":"%s","payments-count":"%s","audit-count":"%s","payments-lineage-count":"%s"}' \
-  "${LOCAL_ID}" "${LOCAL_AT}" "${LINEAGE_SINCE}" "${LOCAL_JOBS_ID}" "${LOCAL_MEMBERS}" "${LOCAL_PAYMENTS}" "${LOCAL_AUDITS}" "${LOCAL_LINEAGE_PAYMENTS}")"
+META_JSON="$(printf '{"audit-newest-id":"%s","audit-newest-at":"%s","lineage-since":"%s","jobs-newest-id":"%s","members-count":"%s","payments-count":"%s","audit-count":"%s","payments-lineage-count":"%s","members-onboarded-count":"%s"}' \
+  "${LOCAL_ID}" "${LOCAL_AT}" "${LINEAGE_SINCE}" "${LOCAL_JOBS_ID}" "${LOCAL_MEMBERS}" "${LOCAL_PAYMENTS}" "${LOCAL_AUDITS}" "${LOCAL_LINEAGE_PAYMENTS}" "${LOCAL_ONBOARDED}")"
 
 gz_err="$(gzip -9 "${SNAP}" 2>&1)" || record_failure "gzip failed: ${gz_err##*$'\n'}"
 gz_err="$(gzip -t "${SNAP}.gz" 2>&1)" \

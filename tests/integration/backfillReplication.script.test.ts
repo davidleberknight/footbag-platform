@@ -73,6 +73,10 @@ interface World {
   presentAfterJob?: string[];
   /** The poll interval the run is given; zero unless named. */
   pollSeconds?: string;
+  /** The CLI's error line when the replication read is refused. */
+  replicationErr?: string;
+  /** The CLI's error line when the role's trust read is refused. */
+  trustErr?: string;
 }
 
 function healthy(): World {
@@ -111,6 +115,8 @@ function run(args: string[], w: World, typed?: string) {
   writeFileSync(f('dest'), w.destOutput);
   writeFileSync(f('report'), JSON.stringify({ bucket: LOGS, prefix: 'batch-replication' }));
   if (w.replication) writeFileSync(f('replication.json'), JSON.stringify(w.replication));
+  if (w.replicationErr) writeFileSync(f('replication.err'), `${w.replicationErr}\n`);
+  if (w.trustErr) writeFileSync(f('trust.err'), `${w.trustErr}\n`);
   writeFileSync(f('trust.json'), JSON.stringify({
     Version: '2012-10-17',
     Statement: w.trustServices.map((s) => ({ Effect: 'Allow', Principal: { Service: s }, Action: 'sts:AssumeRole' })),
@@ -134,8 +140,15 @@ function run(args: string[], w: World, typed?: string) {
     'for a in "$@"; do case "$prev" in --bucket) bucket="$a" ;; --key) key="$a" ;; --query) query="$a" ;; --prefix) prefix="$a" ;; esac; prev="$a"; done',
     'case "$1 $2" in',
     '  "sts get-caller-identity") cat "$F/caller" ;;',
-    '  "s3api get-bucket-replication") [[ -f "$F/replication.json" ]] || exit 254; cat "$F/replication.json" ;;',
-    '  "iam get-role") jq . "$F/trust.json" ;;',
+    // A read the CLI refuses prints its error line and exits 254; a bucket with
+    // no configuration answers the CLI's own not-found error code.
+    '  "s3api get-bucket-replication")',
+    '    [[ -f "$F/replication.err" ]] && { cat "$F/replication.err" >&2; exit 254; }',
+    '    [[ -f "$F/replication.json" ]] || { echo "An error occurred (ReplicationConfigurationNotFoundError) when calling the GetBucketReplication operation: The replication configuration was not found" >&2; exit 254; }',
+    '    cat "$F/replication.json" ;;',
+    '  "iam get-role")',
+    '    [[ -f "$F/trust.err" ]] && { cat "$F/trust.err" >&2; exit 254; }',
+    '    jq . "$F/trust.json" ;;',
     '  "s3control list-jobs") cat "$F/jobs.json" ;;',
     '  "s3control create-job")',
     '    printf "%s\\n" "$@" > "$F/create-args"',
@@ -385,6 +398,35 @@ describe('backfilling replication', () => {
     const res = run(STAGING, w);
     expect(res.status).toBe(1);
     expect(res.stderr).toContain('has no replication configuration');
+    expect(calls()).not.toContain('create-job');
+  });
+
+  it('fails with the CLI\'s own reason when the replication read is refused, never calling it missing', () => {
+    // Defect caught: a permissions failure was reported as a source with no
+    // replication configuration, sending the operator to re-apply Terraform.
+    const w = healthy();
+    w.replicationErr = 'An error occurred (AccessDenied) when calling the GetBucketReplication operation: Access Denied';
+    const res = run(STAGING, w);
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain('(AccessDenied) when calling the GetBucketReplication operation');
+    expect(res.stderr).not.toContain('has no replication configuration');
+    expect(calls()).not.toContain('create-job');
+  });
+
+  it('fails with the CLI\'s own reason when the role\'s trust read is refused, and names a missing role as missing', () => {
+    // Defect caught: every failed trust read gave one reason with no cause, so a
+    // permissions failure and a role that does not exist looked the same.
+    const denied = healthy();
+    denied.trustErr = 'An error occurred (AccessDenied) when calling the GetRole operation: User is not authorized to perform: iam:GetRole';
+    const r1 = run(STAGING, denied);
+    expect(r1.status).toBe(1);
+    expect(r1.stderr).toContain('(AccessDenied) when calling the GetRole operation');
+    const missing = healthy();
+    missing.trustErr = 'An error occurred (NoSuchEntity) when calling the GetRole operation: The role with name replication-role cannot be found.';
+    const r2 = run(STAGING, missing);
+    expect(r2.status).toBe(1);
+    expect(r2.stderr).toMatch(/does not exist/);
+    expect(r2.stderr).not.toContain('(NoSuchEntity)');
     expect(calls()).not.toContain('create-job');
   });
 

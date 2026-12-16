@@ -72,11 +72,12 @@
 #     the Dashboard, and the run reads from Stripe that it is disabled (the
 #     endpoint script's --expect-disabled read) before anything local changes.
 #
-#   Arming payments reads the same endpoint the other way: with --profile, the
-#     endpoint script's plain --verify must find exactly one enabled, correct
-#     endpoint, so a host is never armed behind the endpoint a disarm left
-#     disabled. Without --profile the operator attests to it with the
-#     credentials.
+#   Arming payments reads the same endpoint the other way: the endpoint script's
+#     plain --verify must find exactly one enabled, correct endpoint, so a host
+#     is never armed behind the endpoint a disarm left disabled. It and the
+#     Stripe credentials are read with --profile, so arming payments on
+#     production without --profile is refused before anything is read or
+#     changed, on every resume point.
 #
 #   url_screening, going armed: the Safe Browsing key must already be a real
 #     value in this environment's Parameter Store. This is the one precondition
@@ -115,8 +116,9 @@
 # production-live marker (/footbag/production/app/production_live) reads
 # exactly "true" an unpaused disarm would let any member grant themselves a tier
 # for nothing. The pause goes through the same root-side body the pause lever
-# uses, before the deploy, and is read back; a pause that does not read back
-# stops the run before the deploy. A marker this run cannot read refuses the
+# uses, before the dark flag is published, and is read back; a pause that does
+# not read back stops the run before the apply, so the flag never reads dark on
+# a launched site that is not paused. A marker this run cannot read refuses the
 # disarm before anything changes. A disarm that finds payments already dark in
 # all three places still owes the pause: it reads the switch, and when the switch
 # is not set it asks for APPLY, sets it and reads it back, deploying nothing.
@@ -126,13 +128,14 @@
 # Steps (referenced by --from-step, so a failure part-way is resumable):
 #   1  the provider-side precondition for this switch and direction. Its reads
 #      (the Stripe credentials and endpoint, the SES readiness items, the
-#      screening key) run on every resume point; only its attestations and
-#      confirmations are skipped by a resume past it
+#      screening key) run on every resume point; only its confirmations are
+#      skipped by a resume past it
 #   2  rewrite the arming flag in the environment tfvars
-#   3  terraform apply
-#   4  after launch, when disarming payments: set and read back the payments
-#      pause; then re-check this workstation's egress address, and deploy
-#      (code-only)
+#   3  after launch, when disarming payments: set and read back the payments
+#      pause first; then terraform apply
+#   4  re-check this workstation's egress address, and deploy (code-only). A
+#      post-launch payments disarm resumed here sets and reads back the pause
+#      first, as step 3 would have
 #   5  verify the running host and print what to expect afterwards. For
 #      payments on production the status view's verdict decides the run: armed
 #      must read armed with the live adapter, dark must read dark on the stub,
@@ -384,6 +387,20 @@ if [[ ! "$FROM_STEP" =~ ^[1-5]$ ]]; then
   exit 2
 fi
 
+# Arming production payments reads its preconditions, the Stripe credentials in
+# Parameter Store and the webhook endpoint enabled in Stripe, and both reads need
+# --profile. Without one nothing can be read, a typed promise is not a read, and
+# step 5's verdict could never pass either, so the invocation is refused here,
+# before anything is read or changed, whatever step it resumes from. Below
+# production the switch is inert and needs neither.
+if [[ "$MODE" == "set" && "$SWITCH" == "payments" && "$STATE" == "armed" \
+      && "$TARGET" == "production" && -z "$AWS_PROFILE_ARG" ]]; then
+  echo "ERROR: arming payments on production needs --profile. The Stripe credentials" >&2
+  echo "       and the webhook endpoint are read before arming, never attested, and" >&2
+  echo "       neither can be read without it. Nothing has been read or changed." >&2
+  exit 2
+fi
+
 TF_DIR="$REPO_ROOT/terraform/$TARGET"
 SSH_ALIAS="footbag-$TARGET"
 
@@ -432,6 +449,33 @@ read_tfvars_armed() {
     | sed -E 's/.*=[[:space:]]*"?([a-z]+)"?.*/\1/' || [[ $? == 1 ]]
 }
 
+# One AWS read with the tool's own error kept. Sets AWS_OUT to what it printed
+# and AWS_ERR to the last line of its stderr. Returns 0 on success; 3 when the
+# error carries the not-found code named first, the one failure that means the
+# thing is absent (pass "" where absence is no answer); and 1 on any other
+# failure, which is never "absent" and whose message the caller carries into its
+# refusal. Run in this shell, never in a command substitution, so both values
+# reach the caller. The error goes to a temp file rather than being merged with
+# the output, because the output can be a secret.
+AWS_OUT=""
+AWS_ERR=""
+aws_read() {
+  local not_found="$1" errf rc=0
+  shift
+  errf="$(mktemp "${TMPDIR:-/tmp}/footbag-arming-aws.XXXXXX")"
+  ARMING_TMPS+=("$errf")
+  AWS_OUT="$(aws "$@" 2>"$errf")" || rc=$?
+  AWS_ERR="$(tail -n 1 "$errf")"
+  if (( rc == 0 )); then
+    return 0
+  fi
+  [[ -n "$AWS_ERR" ]] || AWS_ERR="aws exited $rc with no message"
+  if [[ -n "$not_found" ]] && grep -qF "($not_found)" "$errf"; then
+    return 3
+  fi
+  return 1
+}
+
 # Sets SSM_ARMED rather than printing, so a failed read is listed in the closing
 # report as a warning with the client's reason; inside a command substitution
 # the record would be lost with the subshell.
@@ -458,17 +502,26 @@ read_ssm_armed() {
 # addresses and every other member is silently unreached. That is a precondition
 # this workstation can settle, so it is read rather than asked. Anything other
 # than a clean true or false leaves it unchecked, and an unchecked item refuses
-# the arming, as an unread host value does.
+# the arming, as an unread host value does. Sets SES_PRODUCTION_ACCESS_STATE,
+# and SES_PRODUCTION_ACCESS_WHY to why it is unchecked, the tool's own error
+# included when the read failed.
+SES_PRODUCTION_ACCESS_WHY=""
 read_ses_production_access() {
-  [[ -z "$AWS_PROFILE_ARG" ]] && { echo "unchecked"; return 0; }
-  local answer
-  answer="$(aws sesv2 get-account \
-    --query 'ProductionAccessEnabled' --output text \
-    --profile "$AWS_PROFILE_ARG" 2>/dev/null || true)"
-  case "${answer,,}" in
-    true) echo "enabled" ;;
-    false) echo "sandbox" ;;
-    *) echo "unchecked" ;;
+  SES_PRODUCTION_ACCESS_STATE="unchecked"
+  SES_PRODUCTION_ACCESS_WHY=""
+  if [[ -z "$AWS_PROFILE_ARG" ]]; then
+    SES_PRODUCTION_ACCESS_WHY="no --profile"
+    return 0
+  fi
+  if ! aws_read "" sesv2 get-account --query 'ProductionAccessEnabled' --output text \
+      --profile "$AWS_PROFILE_ARG"; then
+    SES_PRODUCTION_ACCESS_WHY="the account could not be read from SES: ${AWS_ERR}"
+    return 0
+  fi
+  case "${AWS_OUT,,}" in
+    true) SES_PRODUCTION_ACCESS_STATE="enabled" ;;
+    false) SES_PRODUCTION_ACCESS_STATE="sandbox" ;;
+    *) SES_PRODUCTION_ACCESS_WHY="SES answered '${AWS_OUT}' for production access" ;;
   esac
 }
 
@@ -499,20 +552,37 @@ read_ses_send_facts() {
     SES_FACTS_UNREAD="no --profile"
     return 0
   fi
-  local prefix="/footbag/$TARGET/app" topic queue_url
-  if ! topic="$(aws ssm get-parameter --name "$prefix/ses_feedback_topic_arn" --query 'Parameter.Value' \
-        --output text --profile "$AWS_PROFILE_ARG" 2>/dev/null)" \
-     || ! SES_SENDER="$(aws ssm get-parameter --name "$prefix/ses_sender_identity" --query 'Parameter.Value' \
-        --output text --profile "$AWS_PROFILE_ARG" 2>/dev/null)" \
-     || [[ -z "$topic" || -z "$SES_SENDER" ]]; then
-    SES_FACTS_UNREAD="the feedback topic or the sender identity could not be read from Parameter Store"
+  local prefix="/footbag/$TARGET/app" topic queue_url rc
+  if ! aws_read "" ssm get-parameter --name "$prefix/ses_feedback_topic_arn" --query 'Parameter.Value' \
+      --output text --profile "$AWS_PROFILE_ARG"; then
+    SES_FACTS_UNREAD="the feedback topic could not be read from Parameter Store: ${AWS_ERR}"
+    return 0
+  fi
+  topic="$AWS_OUT"
+  if ! aws_read "" ssm get-parameter --name "$prefix/ses_sender_identity" --query 'Parameter.Value' \
+      --output text --profile "$AWS_PROFILE_ARG"; then
+    SES_FACTS_UNREAD="the sender identity could not be read from Parameter Store: ${AWS_ERR}"
+    return 0
+  fi
+  SES_SENDER="$AWS_OUT"
+  if [[ -z "$topic" || -z "$SES_SENDER" ]]; then
+    SES_FACTS_UNREAD="the feedback topic or the sender identity reads empty in Parameter Store"
     return 0
   fi
   SES_SENDER_DOMAIN="${SES_SENDER##*@}"
-  # The queue parameter exists only while the feeds are on, so its absence is
-  # an answer (no queue to subscribe), not a failed read.
-  queue_url="$(aws ssm get-parameter --name "$prefix/ses_feedback_queue_url" --query 'Parameter.Value' \
-    --output text --profile "$AWS_PROFILE_ARG" 2>/dev/null || true)"
+  # The queue parameter exists only while the feeds are on, so the tool's own
+  # not-found is an answer (no queue to subscribe). Any other failure is not.
+  rc=0
+  aws_read ParameterNotFound ssm get-parameter --name "$prefix/ses_feedback_queue_url" \
+    --query 'Parameter.Value' --output text --profile "$AWS_PROFILE_ARG" || rc=$?
+  case "$rc" in
+    0) queue_url="$AWS_OUT" ;;
+    3) queue_url="" ;;
+    *)
+      SES_FACTS_UNREAD="the feedback queue could not be read from Parameter Store: ${AWS_ERR}"
+      return 0
+      ;;
+  esac
   # shellcheck source=lib/feed-subscriptions.sh
   source "${REPO_ROOT}/scripts/lib/feed-subscriptions.sh"
   feed_queue_subscribed "$topic" "$queue_url" "" --profile "$AWS_PROFILE_ARG"
@@ -521,32 +591,43 @@ read_ses_send_facts() {
     return 0
   fi
   SES_QUEUE_SUBSCRIBED="$FEED_SUB"
-  local said mail_from
-  if ! SES_SENDER_VERIFIED="$(aws sesv2 get-email-identity --email-identity "$SES_SENDER" \
-        --query 'VerifiedForSendingStatus' --output text --profile "$AWS_PROFILE_ARG" 2>/dev/null)"; then
-    SES_SENDER_VERIFIED=""
-    said="$(aws sesv2 get-email-identity --email-identity "$SES_SENDER" \
-        --query 'VerifiedForSendingStatus' --output text --profile "$AWS_PROFILE_ARG" 2>&1 >/dev/null || true)"
-    if ! grep -q 'NotFoundException' <<<"$said" \
-       || ! SES_SENDER_VERIFIED="$(aws sesv2 get-email-identity --email-identity "$SES_SENDER_DOMAIN" \
-          --query 'VerifiedForSendingStatus' --output text --profile "$AWS_PROFILE_ARG" 2>/dev/null)"; then
-      SES_FACTS_UNREAD="the sender identity could not be read from SES"
-      return 0
-    fi
+  local mail_from
+  # SES's own not-found for the address means it has no identity of its own and
+  # sends through its domain's; any other failure is a read that did not happen.
+  rc=0
+  aws_read NotFoundException sesv2 get-email-identity --email-identity "$SES_SENDER" \
+    --query 'VerifiedForSendingStatus' --output text --profile "$AWS_PROFILE_ARG" || rc=$?
+  if (( rc == 3 )); then
+    rc=0
+    aws_read "" sesv2 get-email-identity --email-identity "$SES_SENDER_DOMAIN" \
+      --query 'VerifiedForSendingStatus' --output text --profile "$AWS_PROFILE_ARG" || rc=$?
   fi
-  if ! SES_DKIM_STATUS="$(aws sesv2 get-email-identity --email-identity "$SES_SENDER_DOMAIN" \
-        --query 'DkimAttributes.Status' --output text --profile "$AWS_PROFILE_ARG" 2>/dev/null)" \
-     || ! mail_from="$(aws sesv2 get-email-identity --email-identity "$SES_SENDER_DOMAIN" \
-        --query 'MailFromAttributes.MailFromDomain' --output text --profile "$AWS_PROFILE_ARG" 2>/dev/null)"; then
-    SES_FACTS_UNREAD="the sender's domain could not be read from SES"
+  if (( rc != 0 )); then
+    SES_FACTS_UNREAD="the sender identity could not be read from SES: ${AWS_ERR}"
     return 0
   fi
+  SES_SENDER_VERIFIED="$AWS_OUT"
+  if ! aws_read "" sesv2 get-email-identity --email-identity "$SES_SENDER_DOMAIN" \
+      --query 'DkimAttributes.Status' --output text --profile "$AWS_PROFILE_ARG"; then
+    SES_FACTS_UNREAD="the sender's domain could not be read from SES: ${AWS_ERR}"
+    return 0
+  fi
+  SES_DKIM_STATUS="$AWS_OUT"
+  if ! aws_read "" sesv2 get-email-identity --email-identity "$SES_SENDER_DOMAIN" \
+      --query 'MailFromAttributes.MailFromDomain' --output text --profile "$AWS_PROFILE_ARG"; then
+    SES_FACTS_UNREAD="the sender's domain could not be read from SES: ${AWS_ERR}"
+    return 0
+  fi
+  mail_from="$AWS_OUT"
   # "None" is what the CLI prints for a field SES does not hold.
   SES_MAIL_DAY_DONE="yes"
   [[ -z "$mail_from" || "$mail_from" == None ]] && SES_MAIL_DAY_DONE="no"
   local dmarc
-  if ! dmarc="$(dig +short TXT "_dmarc.${SES_SENDER_DOMAIN}" @8.8.8.8 2>/dev/null)"; then
-    SES_FACTS_UNREAD="_dmarc.${SES_SENDER_DOMAIN} could not be read at 8.8.8.8"
+  # dig reports a failed lookup on stdout as well as stderr, so both are kept
+  # and the last line names the cause; a DMARC record is found by its tag, so
+  # anything else dig prints on a good lookup does not disturb the reading.
+  if ! dmarc="$(dig +short TXT "_dmarc.${SES_SENDER_DOMAIN}" @8.8.8.8 2>&1)"; then
+    SES_FACTS_UNREAD="_dmarc.${SES_SENDER_DOMAIN} could not be read at 8.8.8.8: ${dmarc##*$'\n'}"
     return 0
   fi
   SES_DMARC_PRESENT="no"
@@ -575,7 +656,7 @@ WEBHOOK_PATH="/payments/webhook"
 
 # Which direction of which switch has a provider-side precondition, and what it
 # is. Payments needs one on the way down, email on the way up. What the script
-# can settle from here it settles; the rest is stated and attested to.
+# can settle from here it settles; the rest is stated and confirmed.
 PRECONDITION=""
 if [[ "$SWITCH" == "payments" && "$STATE" == "dark" ]]; then
   PRECONDITION="stripe-endpoint"
@@ -768,45 +849,76 @@ read_host_ses_values() {
   return 0
 }
 
-# Reads a secret parameter's value only to classify it: present and real, still
-# the bootstrap placeholder, or unreadable. The value itself is never printed.
+# Reads a secret parameter's value only to classify it, setting CLASSIFIED to
+# set (present and real), placeholder (still the bootstrap value), absent
+# (Parameter Store's own not-found) or unreadable (any other failure), and
+# CLASSIFY_WHY to the tool's own error for an unreadable one. The value itself
+# is never printed.
+CLASSIFIED=""
+CLASSIFY_WHY=""
 classify_secret_param() {
-  local param="/footbag/$TARGET/secrets/$1" value
+  local param="/footbag/$TARGET/secrets/$1" rc=0
+  CLASSIFIED=""
+  CLASSIFY_WHY=""
   # --profile is omitted rather than passed empty when no profile was given.
   # `--profile ""` is not "use the ambient credentials": it names a profile that
   # does not exist, so the call fails and the parameter reads as unreadable,
   # which sent the operator to fix KMS access for what was a missing flag.
   local -a profile_args=()
   [[ -n "$AWS_PROFILE_ARG" ]] && profile_args=(--profile "$AWS_PROFILE_ARG")
-  if ! value=$(
-    aws ssm get-parameter --name "$param" --with-decryption \
-      --query 'Parameter.Value' --output text \
-      "${profile_args[@]}" 2>/dev/null
-  ); then
-    echo "unreadable"
-    return 0
-  fi
-  case "$value" in
-    ''|TODO-*) echo "placeholder" ;;
-    *)         echo "set" ;;
+  aws_read ParameterNotFound ssm get-parameter --name "$param" --with-decryption \
+    --query 'Parameter.Value' --output text "${profile_args[@]}" || rc=$?
+  case "$rc" in
+    0)
+      case "$AWS_OUT" in
+        ''|TODO-*) CLASSIFIED="placeholder" ;;
+        *)         CLASSIFIED="set" ;;
+      esac
+      ;;
+    3) CLASSIFIED="absent" ;;
+    *)
+      CLASSIFIED="unreadable"
+      CLASSIFY_WHY="$param could not be read: ${AWS_ERR}"
+      ;;
   esac
+  AWS_OUT=""
+}
+
+# Prints each classify_secret_param reason it is given, as part of a refusal.
+print_read_reasons() {
+  local why
+  for why in "$@"; do
+    if [[ -n "$why" ]]; then
+      echo "  $why" >&2
+    fi
+  done
 }
 
 # Which Stripe endpoint this environment uses: the mode of the key it holds,
 # read from the key's prefix, so a test-mode stage is never told to read the
 # live endpoint. Leaves ENDPOINT_MODE empty when it cannot be read, which
-# includes every run without --profile.
+# includes every run without --profile, and ENDPOINT_WHY saying why, with the
+# tool's own error when the read failed.
+ENDPOINT_WHY=""
 read_endpoint_mode() {
   ENDPOINT_MODE=""
-  [[ -n "$AWS_PROFILE_ARG" ]] || return 0
-  local stored_key
-  stored_key="$(aws ssm get-parameter --name "/footbag/$TARGET/secrets/stripe_secret_key" --with-decryption \
-    --query 'Parameter.Value' --output text --profile "$AWS_PROFILE_ARG" 2>/dev/null || true)"
-  case "$stored_key" in
+  ENDPOINT_WHY=""
+  if [[ -z "$AWS_PROFILE_ARG" ]]; then
+    ENDPOINT_WHY="no --profile"
+    return 0
+  fi
+  local param="/footbag/$TARGET/secrets/stripe_secret_key"
+  if ! aws_read "" ssm get-parameter --name "$param" --with-decryption \
+      --query 'Parameter.Value' --output text --profile "$AWS_PROFILE_ARG"; then
+    ENDPOINT_WHY="$param could not be read: ${AWS_ERR}"
+    return 0
+  fi
+  case "$AWS_OUT" in
     rk_live_*|sk_live_*) ENDPOINT_MODE="live" ;;
     rk_test_*|sk_test_*) ENDPOINT_MODE="test" ;;
+    *) ENDPOINT_WHY="the stored key has no live or test prefix" ;;
   esac
-  stored_key=""
+  AWS_OUT=""
 }
 
 # Stripe's view of this environment's endpoint, read by the endpoint script
@@ -840,8 +952,8 @@ if (( DRY_RUN )); then
       echo "     armed production REFUSES TO BOOT unless the payment adapter is live"
       echo "     with a webhook secret present, so arming before activation has"
       echo "     finished takes production down instead of turning payments on."
-      echo "     Then, with --profile, read from Stripe that this environment's webhook"
-      echo "     endpoint is ENABLED; without --profile, both are attested."
+      echo "     Then read from Stripe that this environment's webhook endpoint is"
+      echo "     ENABLED. Both are read with --profile, never attested."
       ;;
     ses-readiness)
       echo "  1. Read the two SES values that live in the host env file, REFUSE if the"
@@ -876,16 +988,17 @@ if (( DRY_RUN )); then
       ;;
   esac
   echo "  2. Rewrite $TFVAR_NAME = \"$STATE\" in $TFVARS_PATH (diff shown, confirmed)"
-  echo "  3. scripts/terraform-apply.sh --target $TARGET (publishes SSM app/$SSM_SUFFIX)"
   if [[ "$SWITCH" == "payments" && "$STATE" == "dark" && "$TARGET" == "production" ]]; then
-    echo "  4. If the production-live marker reads true (after launch), also pause payments"
-    echo "     (payments_paused) on the host and read it back first: a dark host's stub"
-    echo "     checkout would otherwise grant tiers without payment. An unreadable marker"
-    echo "     refuses the run before anything changes."
-    echo "     Then re-check this workstation's egress address, then:"
+    echo "  3. If the production-live marker reads true (after launch), also pause payments"
+    echo "     (payments_paused) on the host and read it back first, before the dark flag"
+    echo "     is published: a dark host's stub checkout would otherwise grant tiers"
+    echo "     without payment. An unreadable marker refuses the run before anything"
+    echo "     changes. Then:"
+    echo "     scripts/terraform-apply.sh --target $TARGET (publishes SSM app/$SSM_SUFFIX)"
   else
-    echo "  4. Re-check this workstation's egress address, then:"
+    echo "  3. scripts/terraform-apply.sh --target $TARGET (publishes SSM app/$SSM_SUFFIX)"
   fi
+  echo "  4. Re-check this workstation's egress address, then:"
   echo "     ./deploy_to_aws.sh --target $TARGET   (code-only; never --all-data)"
   echo "  5. Verify with scripts/bringup-status.sh and report what to expect"
   if [[ "$SWITCH" == "payments" && "$STATE" == "dark" ]]; then
@@ -955,9 +1068,9 @@ if [[ "$SWITCH" == "payments" && "$STATE" == "dark" && "$TARGET" == "production"
   else
     marker_args=()
     [[ -n "$AWS_PROFILE_ARG" ]] && marker_args=(--profile "$AWS_PROFILE_ARG")
-    if ! MARKER_VALUE="$(aws ssm get-parameter --name /footbag/production/app/production_live \
-        --query 'Parameter.Value' --output text "${marker_args[@]}" 2>/dev/null)"; then
-      echo "REFUSING: could not read /footbag/production/app/production_live." >&2
+    if ! aws_read "" ssm get-parameter --name /footbag/production/app/production_live \
+        --query 'Parameter.Value' --output text "${marker_args[@]}"; then
+      echo "REFUSING: could not read /footbag/production/app/production_live: ${AWS_ERR}" >&2
       echo "" >&2
       echo "  After launch, disarming must also pause payments, because a dark host's stub" >&2
       echo "  checkout would let any member take a tier without paying. Without the marker" >&2
@@ -967,6 +1080,7 @@ if [[ "$SWITCH" == "payments" && "$STATE" == "dark" && "$TARGET" == "production"
       echo "  Nothing has been changed." >&2
       exit 1
     fi
+    MARKER_VALUE="$AWS_OUT"
     if [[ "$MARKER_VALUE" == "true" ]]; then
       POST_LAUNCH_PAUSE=1
     else
@@ -981,8 +1095,8 @@ fi
 # session on the shared wire: the password this run already holds,
 # then the values, then the same root-side body the pause lever sends, so the
 # append-only write and the read-back are the lever's own. Any failure stops the
-# run before the deploy: deploying the stub onto a launched site unpaused is the
-# outcome this exists to prevent.
+# run before the dark flag is published and before the deploy: the stub on a
+# launched site unpaused is the outcome this exists to prevent.
 # Sends one pause-switch action (pause or status) to the host through the shared
 # remote half, on one stream with one credential read, and sets PAUSE_STATE to
 # the switch value the host reads back. Exits with what failed; `when` says in
@@ -1041,18 +1155,29 @@ pause_switch_remote() {
   PAUSE_STATE="$(sed -n 's/^SWITCH_PAUSED=//p' "$out" | tail -1)"
 }
 
+# Called at step 3, before the dark flag is published, and again at step 4,
+# where it does nothing if this run already set it, so a resume from step 4
+# still pauses before the deploy. `when` is what a failure says about how far
+# the run had got.
+PAUSE_TAKEN=0
+PAUSE_BEFORE_APPLY="Nothing has been published or deployed: the flag still reads as it did. Resume with --from-step 3."
+PAUSE_BEFORE_DEPLOY="The dark flag is already published, but nothing has been deployed. Resume with --from-step 4 before any other deploy, which would put the stub checkout on a launched site unpaused."
 post_launch_pause() {
   (( POST_LAUNCH_PAUSE )) || return 0
-  local state=""
-  echo "  Pausing payments before the deploy (production is live)."
-  pause_switch_remote pause "Nothing has been deployed. Resume with --from-step 4."
+  if (( PAUSE_TAKEN )); then
+    return 0
+  fi
+  local when="$1" state=""
+  echo "  Pausing payments (production is live)."
+  pause_switch_remote pause "$when"
   state="$PAUSE_STATE"
   if [[ "$state" != "1" ]]; then
     cr_error "the payments pause did not take: the host reads '${state:-nothing}', not 1."
-    echo "       Nothing has been deployed. Resume with --from-step 4." >&2
+    echo "       $when" >&2
     exit 1
   fi
-  cr_proved "the payments pause on $TARGET reads 1 on the host before the deploy"
+  PAUSE_TAKEN=1
+  cr_proved "the payments pause on $TARGET reads 1 on the host before the dark flag is deployed"
   echo "  payments on $TARGET: PAUSED (read back from the host). New purchases and"
   echo "  donations are refused; webhooks keep settling money already in flight."
   echo ""
@@ -1199,7 +1324,7 @@ fi
 # The read-only checks below run on every resume point, not only from step 1:
 # a resume past them is how an operator gets back on track after a failure, and
 # nothing that failed since makes them true. Only the prompts that ask the
-# operator to attest or confirm are step 1's alone.
+# operator to confirm are step 1's alone.
 if [[ "$PRECONDITION" == "ses-readiness" ]]; then
   echo "-- step 1: SES readiness --"
   echo ""
@@ -1233,7 +1358,7 @@ if [[ "$PRECONDITION" == "ses-readiness" ]]; then
     exit 1
   fi
 
-  SES_PRODUCTION_ACCESS_STATE="$(read_ses_production_access)"
+  read_ses_production_access
 
   # Refused rather than asked, for the same reason as the value above: this one
   # is readable from here. In the sending sandbox an armed adapter reaches only
@@ -1294,9 +1419,19 @@ if [[ "$PRECONDITION" == "ses-readiness" ]]; then
       ;;
   esac
   read_ses_send_facts
+  # Each line states what was read, judged by the same test as its refusal
+  # below, so the list cannot read met above a refusal that says unmet.
   if [[ -z "$SES_FACTS_UNREAD" ]]; then
-    echo "  b. Feedback queue subscribed to the topic .. CHECKED, confirmed (aws)"
-    echo "  c. Sender identity ${SES_SENDER} ............. CHECKED, verified (aws)"
+    if [[ "$SES_QUEUE_SUBSCRIBED" == yes ]]; then
+      echo "  b. Feedback queue subscribed to the topic .. CHECKED, confirmed (aws)"
+    else
+      echo "  b. Feedback queue subscribed to the topic .. CHECKED, NOT CONFIRMED (aws)"
+    fi
+    if [[ "${SES_SENDER_VERIFIED,,}" == true ]]; then
+      echo "  c. Sender identity ${SES_SENDER} ............. CHECKED, verified (aws)"
+    else
+      echo "  c. Sender identity ${SES_SENDER} ............. CHECKED, NOT VERIFIED, reads ${SES_SENDER_VERIFIED:-nothing} (aws)"
+    fi
   fi
   case "$SES_PRODUCTION_ACCESS_STATE" in
     enabled)
@@ -1305,8 +1440,8 @@ if [[ "$PRECONDITION" == "ses-readiness" ]]; then
     *)
       echo "  d. The account is OUT of the SES sandbox. Inside it, mail is accepted and"
       echo "     delivered only to individually verified addresses, so 'live' silently"
-      echo "     reaches nobody. Not read on this run, so arming is refused below;"
-      echo "     re-run with --profile to read it."
+      echo "     reaches nobody. Not read on this run (${SES_PRODUCTION_ACCESS_WHY:-not read}),"
+      echo "     so arming is refused below."
       ;;
   esac
   if [[ -z "$SES_FACTS_UNREAD" ]]; then
@@ -1338,7 +1473,12 @@ if [[ "$PRECONDITION" == "ses-readiness" ]]; then
     unread+=("d")
   fi
   if (( ${#unread[@]} )); then
-    why="${SES_FACTS_UNREAD:-the host or the account was not read}"
+    why="$SES_FACTS_UNREAD"
+    if [[ "$SES_PRODUCTION_ACCESS_STATE" == "unchecked" && -n "$SES_PRODUCTION_ACCESS_WHY" \
+          && "$SES_PRODUCTION_ACCESS_WHY" != "$SES_FACTS_UNREAD" ]]; then
+      why="${why:+$why; }${SES_PRODUCTION_ACCESS_WHY}"
+    fi
+    why="${why:-the host was not read}"
     ses_refuse "${unread[*]} could not be read on this run (${why}); email is never armed on an attestation."
   fi
   [[ "$SES_QUEUE_SUBSCRIBED" == yes ]] \
@@ -1388,9 +1528,9 @@ if (( FROM_STEP <= 1 )) && [[ "$PRECONDITION" == "outbox-drained" ]]; then
   echo ""
 fi
 
-# Without --profile nothing here can be read, so the step is an attestation and
-# is step 1's alone; with one, it is a read and runs on every resume point.
-if [[ "$PRECONDITION" == "payments-readiness" ]] && { (( FROM_STEP <= 1 )) || [[ -n "$AWS_PROFILE_ARG" ]]; }; then
+# Every item here is read, never attested, and runs on every resume point. The
+# reads need --profile, and a run without one was refused at its invocation.
+if [[ "$PRECONDITION" == "payments-readiness" ]]; then
   echo "-- step 1: Stripe credentials and webhook endpoint --"
   echo ""
   echo "Arming payments makes the deploy derive PAYMENT_ADAPTER=live. A production"
@@ -1405,43 +1545,32 @@ if [[ "$PRECONDITION" == "payments-readiness" ]] && { (( FROM_STEP <= 1 )) || [[
   echo "Stripe Dashboard, or with scripts/create-stripe-endpoint.sh --target $TARGET"
   echo "--mode <live|test> --verify --repair."
   echo ""
-  if [[ -z "$AWS_PROFILE_ARG" ]]; then
-    echo "No --profile was given, so neither can be checked from here. Re-run with"
-    echo "--profile to have both checked, or attest to them."
-    echo ""
-    tty_discard_pending
-    printf "Type 'APPLY' only if activation has already run and the webhook endpoint is enabled: "
-    read -r TYPED
-    if [[ "$TYPED" != "APPLY" ]]; then
-      echo "Aborted: nothing has been changed. Run scripts/activate-payments.sh first," >&2
-      echo "and enable the webhook endpoint." >&2
-      exit 1
-    fi
-  else
-    KEY_STATE="$(classify_secret_param stripe_secret_key)"
-    WS_STATE="$(classify_secret_param stripe_webhook_secret)"
-    echo "  Stripe API key parameter:      $KEY_STATE"
-    echo "  Stripe webhook secret parameter: $WS_STATE"
-    echo ""
-    if [[ "$KEY_STATE" != "set" || "$WS_STATE" != "set" ]]; then
-      echo "Aborted: nothing has been changed. Arming now would stop the host booting." >&2
-      echo "Run scripts/activate-payments.sh --target $TARGET --profile <profile> first," >&2
-      echo "then re-run this. If a parameter reads unreadable, fix the credentials rather" >&2
-      echo "than arming past it: this check is the only thing standing between a missing" >&2
-      echo "secret and a production outage." >&2
-      exit 1
-    fi
-    echo "  Both parameters hold real values."
-    echo ""
-    read_endpoint_mode
-    if [[ -z "$ENDPOINT_MODE" ]]; then
-      echo "REFUSING: the stored Stripe key has no live or test prefix, so which endpoint to read is not known. Nothing has been changed." >&2
-      exit 1
-    fi
-    if ! run_endpoint_check; then
-      echo "REFUSING: Stripe did not read exactly one enabled, correct ${ENDPOINT_MODE} endpoint for this environment; the read's own report above says why. A disabled endpoint must be re-enabled first, in the Stripe Dashboard or with scripts/create-stripe-endpoint.sh --target $TARGET --mode ${ENDPOINT_MODE} --verify --repair. Nothing has been changed." >&2
-      exit 1
-    fi
+  classify_secret_param stripe_secret_key
+  KEY_STATE="$CLASSIFIED"; KEY_WHY="$CLASSIFY_WHY"
+  classify_secret_param stripe_webhook_secret
+  WS_STATE="$CLASSIFIED"; WS_WHY="$CLASSIFY_WHY"
+  echo "  Stripe API key parameter:      $KEY_STATE"
+  echo "  Stripe webhook secret parameter: $WS_STATE"
+  echo ""
+  if [[ "$KEY_STATE" != "set" || "$WS_STATE" != "set" ]]; then
+    echo "Aborted: nothing has been changed. Arming now would stop the host booting." >&2
+    print_read_reasons "$KEY_WHY" "$WS_WHY"
+    echo "Run scripts/activate-payments.sh --target $TARGET --profile <profile> first," >&2
+    echo "then re-run this. If a parameter reads unreadable, fix what the error above" >&2
+    echo "names rather than arming past it: this check is the only thing standing" >&2
+    echo "between a missing secret and a production outage." >&2
+    exit 1
+  fi
+  echo "  Both parameters hold real values."
+  echo ""
+  read_endpoint_mode
+  if [[ -z "$ENDPOINT_MODE" ]]; then
+    echo "REFUSING: which Stripe endpoint to read is not known (${ENDPOINT_WHY}). Nothing has been changed." >&2
+    exit 1
+  fi
+  if ! run_endpoint_check; then
+    echo "REFUSING: Stripe did not read exactly one enabled, correct ${ENDPOINT_MODE} endpoint for this environment; the read's own report above says why. A disabled endpoint must be re-enabled first, in the Stripe Dashboard or with scripts/create-stripe-endpoint.sh --target $TARGET --mode ${ENDPOINT_MODE} --verify --repair. Nothing has been changed." >&2
+    exit 1
   fi
   echo ""
 fi
@@ -1455,16 +1584,18 @@ if [[ "$PRECONDITION" == "screening-key" ]]; then
   echo "on $TARGET starts rejecting valid input. That is an outage, not a partial"
   echo "arming, so this is checked here rather than attested."
   echo ""
-  KEY_STATE="$(classify_secret_param safe_browsing_api_key)"
+  classify_secret_param safe_browsing_api_key
+  KEY_STATE="$CLASSIFIED"
   echo "  Safe Browsing key parameter: $KEY_STATE"
   echo ""
   if [[ "$KEY_STATE" != "set" ]]; then
     echo "Aborted: nothing has been changed. Arming now would break every URL-bearing" >&2
     echo "form on $TARGET." >&2
+    print_read_reasons "$CLASSIFY_WHY"
     echo "Store the key first:" >&2
     echo "  scripts/provision-url-screening-key.sh --target $TARGET store" >&2
-    echo "then re-run this. If the parameter reads unreadable, fix the profile's KMS" >&2
-    echo "access rather than arming past it: this check is the only thing standing" >&2
+    echo "then re-run this. If the parameter reads unreadable, fix what the error above" >&2
+    echo "names rather than arming past it: this check is the only thing standing" >&2
     echo "between a missing key and a site that refuses every link." >&2
     exit 1
   fi
@@ -1495,9 +1626,7 @@ if [[ "$PRECONDITION" == "stripe-endpoint" ]]; then
   echo ""
   read_endpoint_mode
   if [[ -z "$ENDPOINT_MODE" ]]; then
-    mode_why="no --profile"
-    [[ -n "$AWS_PROFILE_ARG" ]] && mode_why="the stored key could not be read or has no live or test prefix"
-    echo "REFUSING: the mode of this environment's Stripe key could not be read (${mode_why}), so which endpoint to read is not known. Nothing has been changed." >&2
+    echo "REFUSING: the mode of this environment's Stripe key could not be read (${ENDPOINT_WHY}), so which endpoint to read is not known. Nothing has been changed." >&2
     exit 1
   fi
   if (( FROM_STEP <= 1 )); then
@@ -1511,8 +1640,9 @@ if [[ "$PRECONDITION" == "stripe-endpoint" ]]; then
     echo ""
     if (( POST_LAUNCH_PAUSE )); then
       echo "Production is live, so payments will also be PAUSED by this run, before the"
-      echo "deploy: a dark host's stub checkout records a purchase without taking money,"
-      echo "so new purchases and donations are refused instead. Webhooks keep processing."
+      echo "dark flag is published: a dark host's stub checkout records a purchase"
+      echo "without taking money, so new purchases and donations are refused instead."
+      echo "Webhooks keep processing."
       echo "Re-arming does not clear the pause; scripts/payments-pause.sh --resume does."
       echo ""
     fi
@@ -1671,8 +1801,13 @@ if (( SYNTHETIC )); then
   echo "  scripts/terraform-apply.sh --target $TARGET"
   echo "  $DEPLOY_CMD --target $TARGET ${DEPLOY_ARGS[*]}"
   # With an injected apply command, step 3's call runs against it, so its
-  # arguments and a failure's stop before the deploy are observable.
+  # arguments and a failure's stop before the deploy are observable. With an
+  # injected deploy command as well, the post-launch pause runs ahead of it, as
+  # at step 3, so its ordering against the publish is observable too.
   if [[ -n "${ARMING_TERRAFORM_APPLY:-}" ]] && (( FROM_STEP <= 3 )); then
+    if [[ -n "${ARMING_DEPLOY_CMD:-}" ]]; then
+      post_launch_pause "$PAUSE_BEFORE_APPLY"
+    fi
     apply_switch
   fi
   # Test seam. With an injected deploy command, run that one command so its
@@ -1680,11 +1815,12 @@ if (( SYNTHETIC )); then
   # runs: no terraform, no SSH, no host probe, and not the egress lookup either.
   # The flags carried here are a safety property, so a test that cannot execute
   # this line can only ever assert the sentence above it.
-  # The post-launch pause runs ahead of it, as at step 4, so its ordering
-  # against the deploy is observable too; and with an injected status command
-  # step 5 runs as well, so its verdict comes from a real run.
+  # The post-launch pause runs ahead of it, as at step 4 (doing nothing when it
+  # already ran before the apply), so its ordering against the deploy is
+  # observable too; and with an injected status command step 5 runs as well, so
+  # its verdict comes from a real run.
   if [[ -n "${ARMING_DEPLOY_CMD:-}" ]]; then
-    post_launch_pause
+    post_launch_pause "$PAUSE_BEFORE_DEPLOY"
     "$DEPLOY_CMD" --target "$TARGET" "${DEPLOY_ARGS[@]}"
     if [[ -n "${ARMING_STATUS_CMD:-}" ]]; then
       echo "-- step 5: verify --"
@@ -1727,10 +1863,12 @@ if (( FROM_STEP <= 3 )); then
   echo "Blast radius is small: the arming parameter, plus the CloudFront origin CIDR"
   echo "refresh that every apply performs. Nothing recreates the host."
   if (( POST_LAUNCH_PAUSE )); then
-    echo "Production is live, so payments will also be PAUSED before the deploy."
+    echo "Production is live, so payments are PAUSED first, before the dark flag is"
+    echo "published, and read back; a pause that does not take stops the run here."
   fi
   echo "The plan and its confirmation follow, from scripts/terraform-apply.sh."
   echo ""
+  post_launch_pause "$PAUSE_BEFORE_APPLY"
   apply_switch
   echo ""
 fi
@@ -1739,8 +1877,9 @@ fi
 if (( FROM_STEP <= 4 )); then
   echo "-- step 4: deploy --"
   echo ""
-  # First, so a resume from any step up to here still pauses before the deploy.
-  post_launch_pause
+  # First, so a resume from step 4 still pauses before the deploy. A run that
+  # came through step 3 paused there, and this does nothing.
+  post_launch_pause "$PAUSE_BEFORE_DEPLOY"
   # SSH to the host is restricted to the operator source ranges the firewall
   # carries. A travelling workstation's address changes, and a rotation between
   # the apply and the deploy strands the deploy part-way through its remote
