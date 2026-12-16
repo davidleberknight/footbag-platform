@@ -893,7 +893,7 @@ describe('scripts/deploy-local-data.sh member-intake dispatch', () => {
   });
 
   it('deploy-to-aws.sh --final-member-load on production --all-data dispatches the final load', () => {
-    const tree = certifiedTree();
+    const tree = recordedTree();
     try {
       const r = finalLoad(tree.dir);
       expect(r.status, r.stderr).toBe(0);
@@ -903,8 +903,19 @@ describe('scripts/deploy-local-data.sh member-intake dispatch', () => {
     }
   });
 
+  // Pass 3's steps, as the sitting lists them: the record the final load is
+  // judged against holds one row for each.
+  const pass3Steps: Array<[string, string]> = [...run('bash', ['scripts/production-readiness-sitting.sh', '--target', 'production', '--pass', '3', '--dry-run'])
+    .stdout.matchAll(/^ {2}(p3-\S+) +\S+ +(?:\[password on stdin\] )?(.*)$/gm)].map((m) => [m[1], m[2]]);
+  // Pass 3's record: every step ok, each row naming the commit it ran at.
+  function recordPass3(dir: string, sha: string, except: Record<string, string | null> = {}): void {
+    const rows = pass3Steps.filter(([id]) => except[id] !== null).map(([id, cmd]) =>
+      `| 2027-01-03T00:00:00Z | 2027-01-03T00:01:00Z | production | ${id} | ${cmd.replace(/\|/g, '\\|')} | ${except[id] ?? 'ok'} | at ${sha}, 0 uncommitted, tree 000000000000 |`);
+    fs.appendFileSync(path.join(dir, 'footbag_private_repo/cutover/CUTOVER_LOG.md'), `\n## 11. Production-readiness sitting, pass 3\n\n${rows.join('\n')}\n`);
+  }
   // A throwaway repository: one commit, tagged, its tag and SHA in the cutover
-  // log, then one later commit that changes data alone.
+  // log, then one later commit that changes data alone, and pass 3 recorded ok
+  // on that commit.
   function certifiedTree(): { dir: string; git: (...args: string[]) => string; write: (rel: string, body: string) => void } {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'footbag-test-final-load-'));
     const git = (...args: string[]) => {
@@ -917,6 +928,8 @@ describe('scripts/deploy-local-data.sh member-intake dispatch', () => {
       fs.writeFileSync(path.join(dir, rel), body);
     };
     git('init', '-q');
+    // The private checkout is ignored, as it is in the real tree.
+    write('.gitignore', 'footbag_private_repo/\n');
     for (const rel of ['src/app.ts', 'database/schema.sql', 'package.json', 'legacy_data/members.csv']) write(rel, 'v1\n');
     git('add', '-A');
     git('commit', '-qm', 'certified');
@@ -930,33 +943,77 @@ describe('scripts/deploy-local-data.sh member-intake dispatch', () => {
     git('commit', '-qm', 'data');
     return { dir, git, write };
   }
+  /** A certified tree whose pass 3 was recorded ok on its last commit. */
+  function recordedTree(except: Record<string, string | null> = {}): ReturnType<typeof certifiedTree> {
+    const t = certifiedTree();
+    recordPass3(t.dir, t.git('rev-parse', 'HEAD'), except);
+    return t;
+  }
   const finalLoad = (tree: string) => run('bash', ['scripts/deploy-to-aws.sh', '--all-data', '--final-member-load', '-ny'], {
     input: 'fake-pw\n',
     env: { DEPLOY_TARGET: 'footbag-production', DEPLOY_TO_AWS_RC_ROOT: tree },
   });
 
-  // Defect caught: code nobody certified put on production with the one load
-  // that cannot be run again, because it rode along with the last data.
+  // Defect caught: a change nobody re-proved put on production with the one
+  // load that cannot be run again, because it rode along with the last data.
+  // Each change lapses the recorded steps that read it: the staging and
+  // production deploys (p3-0a, p3-3b) for what they ship, and the full test
+  // gate (p3-0b), which reads the whole tree, for every change at all.
   it.each([
-    ['a source file committed since', (t: ReturnType<typeof certifiedTree>) => { t.write('src/app.ts', 'v2\n'); t.git('commit', '-qam', 'code'); }, 'src/app.ts'],
-    ['the schema changed and not committed', (t: ReturnType<typeof certifiedTree>) => t.write('database/schema.sql', 'v2\n'), 'database/schema.sql'],
-    ['a file nothing has committed', (t: ReturnType<typeof certifiedTree>) => t.write('scripts/new.sh', 'v1\n'), 'scripts/new.sh'],
-    ['a loader nothing has committed', (t: ReturnType<typeof certifiedTree>) => t.write('legacy_data/member_data_scripts/new.py', 'v1\n'), 'legacy_data/member_data_scripts/new.py'],
-    ...['terraform/production/main.tf', 'docker/web.Dockerfile', 'ops/tool-versions.env', 'package.json', 'package-lock.json',
-      // The load runs these from the data's own folders.
-      'legacy_data/pipeline/load.py', 'legacy_data/run_pipeline.sh', 'legacy_data/requirements.txt',
-      'freestyle/loaders/load.py', 'freestyle/loaders/seed.ts', 'freestyle/run_freestyle.sh'].map((file) =>
-      [`${file} committed since`, (t: ReturnType<typeof certifiedTree>) => { t.write(file, 'v2\n'); t.git('add', file); t.git('commit', '-qm', 'change'); }, file] as const),
-  ] as ReadonlyArray<readonly [string, (t: ReturnType<typeof certifiedTree>) => void, string]>)('refuses the final load when code changed since the certified release: %s', (_, alter, file) => {
-    const tree = certifiedTree();
+    ['a source file committed since', (t: ReturnType<typeof certifiedTree>) => { t.write('src/app.ts', 'v2\n'); t.git('commit', '-qam', 'code'); }, ['p3-0a', 'p3-3b', 'p3-0b']],
+    ['the schema changed and not committed', (t: ReturnType<typeof certifiedTree>) => t.write('database/schema.sql', 'v2\n'), ['p3-0a', 'p3-3b', 'p3-0b']],
+    ['tsconfig.json, which ships in the image, added since', (t: ReturnType<typeof certifiedTree>) => { t.write('tsconfig.json', '{}\n'); t.git('add', 'tsconfig.json'); t.git('commit', '-qm', 'ts'); }, ['p3-0a', 'p3-3b', 'p3-0b']],
+    ['an IFPA rules file, which ships in the image, nothing has committed', (t: ReturnType<typeof certifiedTree>) => t.write('ifpa/rules/new.md', 'v1\n'), ['p3-0a', 'p3-3b', 'p3-0b']],
+    ['a script nothing has committed', (t: ReturnType<typeof certifiedTree>) => t.write('scripts/new.sh', 'v1\n'), ['p3-0b']],
+    ['a Terraform file committed since', (t: ReturnType<typeof certifiedTree>) => { t.write('terraform/production/main.tf', 'v1\n'); t.git('add', 'terraform'); t.git('commit', '-qm', 'tf'); }, ['p3-0b']],
+    ['a loader nothing has committed', (t: ReturnType<typeof certifiedTree>) => t.write('legacy_data/member_data_scripts/new.py', 'v1\n'), ['p3-0b']],
+    ['data committed since', (t: ReturnType<typeof certifiedTree>) => { t.write('legacy_data/members.csv', 'v3\n'); t.git('commit', '-qam', 'data'); }, ['p3-0b']],
+  ] as ReadonlyArray<readonly [string, (t: ReturnType<typeof certifiedTree>) => void, string[]]>)('refuses the final load when a change since pass 3 was recorded has not been re-proved: %s', (_, alter, lapsed) => {
+    const tree = recordedTree();
     try {
       alter(tree);
       const r = finalLoad(tree.dir);
       const said = (r.stderr ?? '') + (r.stdout ?? '');
       expect(r.status, said).toBe(1);
-      expect(said).toContain(`  ${file}`);
-      expect(said).toMatch(/changed since rc-1/);
+      for (const id of lapsed) expect(said).toMatch(new RegExp(`step ${id}: LAPSED`));
+      // A step that reads none of it still stands.
+      expect(said).not.toMatch(/step p3-2t: /);
+      expect(said).toMatch(/pass 3's record does not prove this tree/);
       expect(said).not.toMatch(/deploy-local-data\.sh --all-data/);
+    } finally {
+      fs.rmSync(tree.dir, { recursive: true, force: true });
+    }
+  });
+
+  // Defect caught: a load refused, and the countdown's fixes blocked, by
+  // documentation no deploy ships and no step reads.
+  it('runs the final load when only documentation changed since pass 3 was recorded', () => {
+    const tree = recordedTree();
+    try {
+      tree.write('docs/GUIDE.md', 'v1\n');
+      tree.write('README.md', 'v1\n');
+      tree.git('add', 'docs', 'README.md');
+      tree.git('commit', '-qm', 'docs');
+      const r = finalLoad(tree.dir);
+      expect(r.status, (r.stderr ?? '') + (r.stdout ?? '')).toBe(0);
+    } finally {
+      fs.rmSync(tree.dir, { recursive: true, force: true });
+    }
+  });
+
+  // Defect caught: the load run on a certification that never finished, or
+  // one whose step failed, read as a record that proves the tree.
+  it.each([
+    ['a step never run', { 'p3-4j': null }, /step p3-4j: NOT RUN/],
+    ['a step whose last row failed', { 'p3-3r': 'failed' }, /step p3-3r: NOT OK \(its last row reads: failed\)/],
+  ] as const)('refuses the final load when pass 3 is not complete: %s', (_, except, said) => {
+    const tree = recordedTree(except);
+    try {
+      const r = finalLoad(tree.dir);
+      const out = (r.stderr ?? '') + (r.stdout ?? '');
+      expect(r.status).toBe(1);
+      expect(out).toMatch(said);
+      expect(out).not.toMatch(/deploy-local-data\.sh --all-data/);
     } finally {
       fs.rmSync(tree.dir, { recursive: true, force: true });
     }
@@ -979,16 +1036,22 @@ describe('scripts/deploy-local-data.sh member-intake dispatch', () => {
     }
   });
 
-  // Defect caught: changes measured from an earlier candidate than the one
-  // last certified, so a correct final load is refused.
-  it('measures from the release the log records last', () => {
-    const tree = certifiedTree();
+  // Defect caught: a fix proved by re-running the steps it made stale still
+  // refused, so the countdown's fixes could never reach the final load.
+  it('runs the final load once the steps a fix made stale are recorded again on it', () => {
+    const tree = recordedTree();
     try {
       tree.write('src/app.ts', 'v2\n');
       tree.git('commit', '-qam', 'fix');
       tree.git('tag', 'rc-2');
-      fs.appendFileSync(path.join(tree.dir, 'footbag_private_repo/cutover/CUTOVER_LOG.md'), `| T-0 | rc-2 at ${tree.git('rev-parse', 'HEAD')} |\n`);
-      expect(finalLoad(tree.dir).status).toBe(0);
+      const sha = tree.git('rev-parse', 'HEAD');
+      fs.appendFileSync(path.join(tree.dir, 'footbag_private_repo/cutover/CUTOVER_LOG.md'), `| T-0 | rc-2 at ${sha} |\n`);
+      // Only the staging and production deploys and the full test gate read
+      // the application code.
+      const stale = new Set(['p3-0a', 'p3-3b', 'p3-0b']);
+      recordPass3(tree.dir, sha, Object.fromEntries(pass3Steps.filter(([id]) => !stale.has(id)).map(([id]) => [id, null])));
+      const r = finalLoad(tree.dir);
+      expect(r.status, (r.stderr ?? '') + (r.stdout ?? '')).toBe(0);
     } finally {
       fs.rmSync(tree.dir, { recursive: true, force: true });
     }

@@ -56,13 +56,16 @@
 #                            tests and drills; production asks every time
 #   ... --actor <member-id>  record who flipped it, so the platform's own
 #                            configuration history answers that question rather
-#                            than it falling back to host access logs
+#                            than it falling back to host access logs; an id
+#                            that is not an admin member is refused and
+#                            nothing is written
 #
 # Test seam: FOOTBAG_HOST_DB_FILE names the database file to read and write in
 # place of the host's own, and the run says so on stderr.
 #
-# The host sudo password arrives on stdin, as with every other operator script
-# here, so nothing secret reaches an argument list on either machine.
+# On staging the host sudo password arrives on stdin; on production it is typed
+# at the terminal, and nothing secret reaches an argument list on either
+# machine.
 #
 # Exit: 0 done; 1 failed, not confirmed, or refused after looking at the
 # environment; 2 usage error, refused before any work.

@@ -333,10 +333,14 @@ if [[ "$FINAL_MEMBER_LOAD" == "yes" ]] && \
   exit 2
 fi
 
-# The final load ships the release the last readiness pass certified, with
-# newer data: what changed since that release's tag may be data and nothing
-# else, uncommitted changes included. A tag or a log that cannot be read proves
-# nothing, so it refuses too.
+# The final load ships what the last readiness pass (pass 3) certified, plus
+# whatever changed since and was proved the way the change needs: every change
+# is proved by re-running exactly the certified steps it made stale. So the load
+# goes ahead only when pass 3's record still proves this tree, as the sitting
+# judges it from the cutover log: every step's last row ok and current for what
+# it runs and reads, and every change since the certified tag read by some step
+# or by this load (whose data-quality checks prove its own inputs). A tag, a log
+# or a tree that cannot be read proves nothing, so it refuses too.
 if [[ "$FINAL_MEMBER_LOAD" == "yes" ]]; then
   # Test seam (CI only): the tree whose tags, log and changes are read.
   rc_root="${DEPLOY_TO_AWS_RC_ROOT:-$REPO_ROOT}"
@@ -346,21 +350,12 @@ if [[ "$FINAL_MEMBER_LOAD" == "yes" ]]; then
   source "${SCRIPT_DIR}/lib/release-candidate.sh"
   rc_tag="$(rc_logged_tag "$rc_root" "${rc_root}/footbag_private_repo/cutover/CUTOVER_LOG.md" --merged)" \
     || cr_die "no certified release could be found: the cutover log must name a tag of this history beside its full SHA. Nothing was built or deployed."
-  # The load also runs the loaders kept among the data, so their code counts
-  # while the data beside them does not. freestyle/inputs holds curated content,
-  # some of it in .ts files, and is data.
-  rc_code=(src scripts database terraform docker ops package.json package-lock.json
-    'legacy_data/*.py' 'legacy_data/*.sh' legacy_data/requirements.txt
-    'freestyle/*.py' 'freestyle/*.sh' 'freestyle/*.ts' ':(exclude)freestyle/inputs')
-  # A new file git does not track yet ships too, and no diff lists it.
-  rc_changed="$(git -C "$rc_root" diff --name-only "refs/tags/${rc_tag}" -- "${rc_code[@]}" \
-      && git -C "$rc_root" ls-files --others --exclude-standard -- "${rc_code[@]}")" \
-    || cr_die "what changed since ${rc_tag} could not be read. Nothing was built or deployed."
-  if [[ -n "$rc_changed" ]]; then
-    sed 's/^/  /' <<< "$rc_changed" >&2
-    cr_die "the final member load ships data only, and the files above changed since ${rc_tag}, the release the last readiness pass certified. Run that pass again on this code. Nothing was built or deployed."
-  fi
-  cr_proved "no code, schema or infrastructure file changed since ${rc_tag}, the certified release"
+  rc_env=()
+  [[ -n "${DEPLOY_TO_AWS_RC_ROOT:-}" ]] && rc_env=("SITTING_ROOT=${rc_root}")
+  cr_run "pass 3 still proves this tree" -- env "${rc_env[@]}" bash "${SCRIPT_DIR}/production-readiness-sitting.sh" \
+      --target production --pass 3 --lapsed-since "refs/tags/${rc_tag}" \
+    || cr_die "pass 3's record does not prove this tree: re-run each step listed above, or the pass, on this code. Nothing was built or deployed."
+  cr_proved "pass 3's record proves this tree: every step current, every change since ${rc_tag} proved"
 fi
 
 # Production has exactly two modes: code-only, and code with a database built in

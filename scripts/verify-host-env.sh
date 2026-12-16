@@ -13,8 +13,9 @@
 # the operator hasn't already authorised). Reads /srv/footbag/env on the host
 # through the shared wire in lib/host-env-remote.sh: the sudo password is line
 # one of the ssh stdin stream and the root-side body is cat'd onto the same
-# stream, so nothing secret reaches any argument list and no terminal is
-# involved. The host keeps no staged copy, so there is nothing to clean up.
+# stream, so nothing secret reaches any argument list and, on staging, no
+# terminal is involved; production asks for the password once at the terminal.
+# The host keeps no staged copy, so there is nothing to clean up.
 #
 # Usage. On staging the sudo password is read from stdin, line 1, from the file
 # that follows the account the alias connects as:

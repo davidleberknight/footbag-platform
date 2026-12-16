@@ -51,7 +51,7 @@
 #   bash scripts/reconcile-host-config.sh --target production --status
 #   bash scripts/reconcile-host-config.sh --target production --apply --reason "<why>"
 #   ... --key <name>   reconcile one named key instead of the default set
-#   ... --actor <id>   record who did it on the row
+#   ... --actor <id>   record who did it on the row (an admin member's id; any other is refused and nothing is written)
 #   ... --yes          accept the confirmation in advance, where no terminal is attached (staging only)
 #
 # Confirmations are read from the terminal, never from stdin: on staging stdin

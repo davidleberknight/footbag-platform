@@ -123,9 +123,11 @@
 #   < ~/AWS/AWS_OPERATOR.txt bash scripts/production-readiness-sitting.sh \
 #     --target staging --status
 #   bash scripts/production-readiness-sitting.sh --target production --status
+#   bash scripts/production-readiness-sitting.sh --target production --pass 3 \
+#     --lapsed-since <tag>
 #
 # A production run, and a production --status, asks for the host sudo password
-# once at the terminal.
+# once at the terminal. --lapsed-since asks nothing and needs no credential.
 #
 # Flags:
 #   --target <staging|production>  Required, no default.
@@ -154,10 +156,23 @@
 #               this checkout lacks, still reads LAPSED. A heavy
 #               step refused for the host's health does not hide an earlier
 #               ok row for it.
+#   --lapsed-since <rev>  (production) Whether the pass's record still proves
+#               the tree, read from the log alone: it runs nothing, writes
+#               nothing and asks nothing. A change made after certification
+#               needs re-running exactly the steps it made stale, so every step
+#               of the pass must have a last row reading ok that has not
+#               lapsed. And every path changed since <rev>, untracked files
+#               included, must be an input some step of the pass traces, an
+#               input of the full-data load (whose own data-quality checks
+#               prove what it reads), or a file nothing deployed reads (docs/,
+#               the top-level *.md files, LICENSE). A path none of these
+#               accounts for, a change no recorded step could have proved, fails
+#               it: the check fails closed.
 #
 # Exit: 0 every step done; 1 a step failed or was declined, any error, or a
-# refusal; 2 usage error; 3 nothing failed but a step was blocked, skipped or
-# deferred, or (--status) anything is pending.
+# refusal, or (--lapsed-since) a step not proved or a path not accounted for;
+# 2 usage error; 3 nothing failed but a step was blocked, skipped or deferred,
+# or (--status) anything is pending.
 #
 # Test seams (CI only), each announced on stderr:
 #   SITTING_ROOT       the tree holding the child scripts and the cutover log
@@ -173,6 +188,7 @@ TO_STEP=""
 MODE=run
 GROUP=""
 CHANGED=0
+SINCE_REV=""
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -184,6 +200,7 @@ while [[ $# -gt 0 ]]; do
     --to-step) TO_STEP="${2:-}"; shift 2 || { echo "ERROR: --to-step requires an argument" >&2; exit 2; } ;;
     --dry-run) MODE=dry; shift ;;
     --status) MODE=status; shift ;;
+    --lapsed-since) MODE=lapsed; SINCE_REV="${2:-}"; shift 2 || { echo "ERROR: --lapsed-since requires a revision" >&2; exit 2; } ;;
     -h|--help) sed -n '2,/^set -eu/{/^set -eu/d;p;}' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "ERROR: unknown argument '$1'" >&2; exit 2 ;;
   esac
@@ -209,6 +226,11 @@ if [[ -n "$GROUP" ]]; then
   fi
 fi
 (( ! CHANGED )) || [[ -n "$GROUP" ]] || { echo "ERROR: --changed narrows a group to the steps not yet done or whose code has changed, so it needs --group." >&2; exit 2; }
+if [[ "$MODE" == lapsed ]]; then
+  [[ "$TARGET" == production ]] || { echo "ERROR: --lapsed-since asks whether a production pass still proves the tree; the staging pass is not run again." >&2; exit 2; }
+  [[ -n "$SINCE_REV" ]] || { echo "ERROR: --lapsed-since requires a revision" >&2; exit 2; }
+  [[ -z "$FROM_STEP$TO_STEP" ]] || { echo "ERROR: --lapsed-since judges the whole pass, so it does not combine with --from-step or --to-step." >&2; exit 2; }
+fi
 if (( CHANGED )) && [[ "$MODE" == dry ]]; then
   echo "ERROR: --changed reads the cutover log to choose its steps, and a dry run reads nothing; --status --group ${GROUP} --changed lists them." >&2
   exit 2
@@ -1330,34 +1352,38 @@ BLOCKED=(); SKIPPED=(); DEFERRED=()
 NOT_YET_RESULT="deferred (its outcome cannot be proved yet)"
 cr_verdict_with sitting_verdict
 
-terminal_present || cr_die "no terminal to ask on: run this from an interactive shell"
-
 HAVE_CRED=0
 SUDO_PASS=""
-if [[ "$MODE" == run ]]; then
-  # On production this asks once at the terminal; every cred step is then
-  # handed what it was given.
-  require_operator_stdin "scripts/production-readiness-sitting.sh --target ${TARGET}" "footbag-${TARGET}" "$TARGET" || exit 1
-  HAVE_CRED=1
-elif [[ "$TARGET" == production ]]; then
-  # Production's password is never filed, so a status read asks for it once at
-  # the terminal for the reads that need the host. Giving none is allowed: the
-  # status is then read without those reads, as it is with no password.
-  acquire_rc=0
-  operator_password_acquire "footbag-${TARGET}" optional || acquire_rc=$?
-  case "$acquire_rc" in
-    0) HAVE_CRED=1 ;;
-    3) echo "No production host sudo password was given, so the status skips the reads that need the host." >&2 ;;
-    *) exit 1 ;;
-  esac
-elif [[ ! -t 0 ]]; then
-  IFS= read -r SUDO_PASS || SUDO_PASS=""
-  [[ -n "$SUDO_PASS" ]] && HAVE_CRED=1
-fi
-exec 0</dev/null
+# --lapsed-since reads the cutover log and the tree alone: it asks nothing,
+# takes no credential and reaches no AWS, so a deploy can ask it unattended.
+if [[ "$MODE" != lapsed ]]; then
+  terminal_present || cr_die "no terminal to ask on: run this from an interactive shell"
 
-aws_profile_ensure || cr_die "no AWS identity could be settled; nothing was run"
-aws_identity_require_direct_user footbag-operator || cr_die "this pass runs only as the footbag-operator IAM user"
+  if [[ "$MODE" == run ]]; then
+    # On production this asks once at the terminal; every cred step is then
+    # handed what it was given.
+    require_operator_stdin "scripts/production-readiness-sitting.sh --target ${TARGET}" "footbag-${TARGET}" "$TARGET" || exit 1
+    HAVE_CRED=1
+  elif [[ "$TARGET" == production ]]; then
+    # Production's password is never filed, so a status read asks for it once at
+    # the terminal for the reads that need the host. Giving none is allowed: the
+    # status is then read without those reads, as it is with no password.
+    acquire_rc=0
+    operator_password_acquire "footbag-${TARGET}" optional || acquire_rc=$?
+    case "$acquire_rc" in
+      0) HAVE_CRED=1 ;;
+      3) echo "No production host sudo password was given, so the status skips the reads that need the host." >&2 ;;
+      *) exit 1 ;;
+    esac
+  elif [[ ! -t 0 ]]; then
+    IFS= read -r SUDO_PASS || SUDO_PASS=""
+    [[ -n "$SUDO_PASS" ]] && HAVE_CRED=1
+  fi
+  exec 0</dev/null
+
+  aws_profile_ensure || cr_die "no AWS identity could be settled; nothing was run"
+  aws_identity_require_direct_user footbag-operator || cr_die "this pass runs only as the footbag-operator IAM user"
+fi
 
 [[ -f "$LOG" ]] || cr_die "no cutover log at ${LOG}: the private operations checkout is missing"
 # Every row names the commit it ran at, so a run needs one to name.
@@ -1447,13 +1473,19 @@ declare -A STARTED=() FINISHED=()
 # a remote half a script sends is traced as surely as a library it sources.
 # Host configuration comes in only when a traced file refers to it:
 # ops/tool-versions.env for "tool-versions", ops/systemd for "ops/systemd",
-# all of ops for a shipped "ops/***". The trace fails closed: a traced file
+# all of ops for a shipped "ops/***". What a traced file reads besides code
+# comes in the same way: all of terraform when it refers to "terraform/" (the
+# values files, the outputs, the configuration it checks), and all of database
+# when it refers to "database/" (the schema and the migrations), since a step
+# reading either proves nothing once it has changed. The trace fails closed: a traced file
 # that sources what no name in it spells (a variable, a glob), or a file that
 # cannot be read, brings in all of scripts/lib and ops. The deploy watches its
 # own scripts, their halves, the container build and the release it ships (the
 # application, its dependencies and its migrations), and traces from each of
-# its scripts. A command naming none of these watches nothing, and WATCHED is
-# empty.
+# its scripts; a deploy that builds its database in the run (--all-data,
+# --from-csv, --public-data) also watches what that load reads: the loaders,
+# the pipeline and the committed data under legacy_data, freestyle and curated.
+# A command naming none of these watches nothing, and WATCHED is empty.
 declare -A TRACE_NAMES=() TRACE_FILE=()
 TRACE_LOADED=0
 trace_load() {
@@ -1468,7 +1500,8 @@ trace_load() {
 # trace_file <path>: sets TRACE_OUT, read once per file and then from memory,
 # to the words of the file that could be names, then a line per flag: F-all
 # for a source line that names no file, F-tool, F-systemd and F-ops for the
-# host configuration it refers to. A comment runs nothing, so a script one only
+# host configuration it refers to, F-terraform and F-database for the
+# infrastructure and schema it reads. A comment runs nothing, so a script one only
 # mentions is not counted; a "# shellcheck source=" line names a file the code
 # sources, so it is.
 TRACE_OUT=""
@@ -1480,6 +1513,8 @@ trace_file() {
         index($0, "tool-versions") { f["F-tool"] = 1 }
         index($0, "ops/systemd") { f["F-systemd"] = 1 }
         index($0, "ops/***") { f["F-ops"] = 1 }
+        index($0, "terraform/") { f["F-terraform"] = 1 }
+        index($0, "database/") { f["F-database"] = 1 }
         $0 !~ /^[[:space:]]*#/ {
           # A source command, where a command starts, names its file when a
           # word ending in .sh or .env follows it on the line and its first
@@ -1503,7 +1538,7 @@ trace_file() {
 }
 WATCHED=()
 watched_paths() {
-  local w stem f tok i=0 all=0 tool=0 systemd=0 ops=0
+  local w stem f tok i=0 all=0 tool=0 systemd=0 ops=0 terraform=0 database=0
   local -a queue=()
   local -A seen=() listed=()
   WATCHED=()
@@ -1515,6 +1550,12 @@ watched_paths() {
         # ships: the application, its dependencies and the migrations it runs.
         WATCHED+=(deploy_to_aws.sh ':(glob)scripts/deploy-*.sh' ':(glob)scripts/internal/deploy-*' docker
           src ifpa package.json package-lock.json tsconfig.json .dockerignore database/migrations database/schema.sql)
+        # A deploy that builds its database in the run also runs the loaders
+        # and the pipeline over the committed data, so all of them are its
+        # inputs.
+        case " $1 " in
+          *" --all-data "*|*" --from-csv "*|*" --public-data "*) WATCHED+=(legacy_data freestyle curated) ;;
+        esac
         queue+=(deploy_to_aws.sh)
         for f in "${ROOT}"/scripts/deploy-*.sh "${ROOT}"/scripts/internal/deploy-*; do
           [[ -f "$f" ]] && queue+=("${f#"${ROOT}"/}")
@@ -1544,6 +1585,8 @@ watched_paths() {
         F-tool) tool=1 ;;
         F-systemd) systemd=1 ;;
         F-ops) ops=1 ;;
+        F-terraform) terraform=1 ;;
+        F-database) database=1 ;;
         '') ;;
         *)
           [[ -n "${TRACE_NAMES[$tok]:-}" ]] || continue
@@ -1560,6 +1603,8 @@ watched_paths() {
     done <<<"$TRACE_OUT"
   done
   (( ${#WATCHED[@]} )) || return 0
+  (( terraform )) && WATCHED+=(terraform)
+  (( database )) && WATCHED+=(database)
   if (( all )); then WATCHED+=(scripts/lib ops); return 0; fi
   if (( ops )); then WATCHED+=(ops)
   else
@@ -1770,8 +1815,22 @@ log_last() {
 # apart from the rest; a question ran no code, so it is not. Those changes are
 # fingerprinted over the scope the row was written with: what it runs for a
 # row marked "(what it runs)", the whole tree for an older row, so an older row
-# is judged as it always was.
+# is judged as it always was. A file added since counts as a change, whether
+# committed or still untracked, since the deploy ships the working tree. Judged
+# on the whole tree, a change only to files nothing deployed reads (NOT_DEPLOYED)
+# lapses nothing.
 LAPSE=""
+# Files no deploy ships and no step reads: the documentation.
+NOT_DEPLOYED=(':(exclude)docs' ':(exclude,glob)*.md' ':(exclude)LICENSE')
+# changed_since <commit> <pathspec>...: whether the tree differs from the commit
+# over those paths, a new or untracked file included. A read that fails counts
+# as a change, since it proves nothing unchanged.
+changed_since() {
+  local base="$1" added; shift
+  git -C "$ROOT" --no-optional-locks diff --quiet "$base" -- "$@" || return 0
+  added="$(new_files "$base" -- "$@" | tr '\0' '\n')" || return 0
+  [[ -n "$added" ]]
+}
 row_lapsed() {
   local notes="$1" cmd="$2" kind="${3:-}" sha count fp scoped now_fp
   LAPSE=""
@@ -1791,12 +1850,12 @@ row_lapsed() {
     [[ "$now_fp" == "$fp" ]] || LAPSE="it ran on ${count} uncommitted change(s) the tree no longer holds"
     return 0
   fi
-  if (( ${#WATCHED[@]} )) && ! git -C "$ROOT" --no-optional-locks diff --quiet "$sha" -- "${WATCHED[@]}"; then
+  if (( ${#WATCHED[@]} )) && changed_since "$sha" "${WATCHED[@]}"; then
     LAPSE="what it runs changed since ${sha:0:8}"
     return 0
   fi
   if (( ! ${#WATCHED[@]} )) && [[ "$kind" != ask* ]] \
-     && ! git -C "$ROOT" --no-optional-locks diff --quiet "$sha"; then
+     && changed_since "$sha" . "${NOT_DEPLOYED[@]}"; then
     LAPSE="the tree changed since ${sha:0:8}, and what the step runs is not traced"
     return 0
   fi
@@ -2210,6 +2269,73 @@ mail_confirmed() {
   fi
   [[ "$MAIL_STATE" == confirmed ]]
 }
+
+# ── --lapsed-since: does the pass's record still prove this tree? ──────────
+# A change made after certification is proved by re-running exactly the steps
+# it made stale, so the record proves the tree when every step's last row reads
+# ok and has not lapsed (row_lapsed). A path changed since <rev> that no step
+# of the pass traces, that the full-data load does not read, and that is not
+# documentation is a change nothing in the record could have proved, so it
+# fails the check too: an untraced input fails closed. A question's answer and
+# a record step's check stand as --status reads them.
+if [[ "$MODE" == lapsed ]]; then
+  git -C "$ROOT" --no-optional-locks rev-parse --verify -q "${SINCE_REV}^{commit}" >/dev/null \
+    || cr_die "'${SINCE_REV}' names no commit of ${ROOT}, so nothing can be measured from it"
+  not_proved=0
+  accounted=()
+  for (( i = FIRST; i <= LAST; i++ )); do
+    in_run "$i" || continue
+    parse_step "${STEPS[$i]}"
+    watched_paths "$S_CMD"
+    accounted+=("${WATCHED[@]}")
+    # A step that runs code the trace names no file for (the full test gate,
+    # an npm suite) is judged on the whole tree, so it reads every path.
+    if (( ! ${#WATCHED[@]} )) && [[ "$S_KIND" != ask* && "$S_KIND" != record && "$S_KIND" != blocked ]]; then
+      accounted+=(.)
+    fi
+    state=""
+    if [[ "$S_KIND" == blocked ]]; then
+      state="BLOCKED: ${S_CMD}"
+    elif [[ "$S_KIND" == record ]]; then
+      record_proves "$S_PROOF" "$S_CMD" || state="NOT DONE (${RECORD_SAID})"
+    else
+      row="$(log_last "$S_ID")"
+      r_result="$(cut -f3 <<<"$row")"
+      if [[ -z "$row" ]]; then
+        state="NOT RUN"
+      elif [[ "$r_result" != ok* ]]; then
+        state="NOT OK (its last row reads: ${r_result})"
+      elif row_lapsed "$(cut -f5 <<<"$row")" "$(cut -f4 <<<"$row")" "$S_KIND" && [[ -n "$LAPSE" ]]; then
+        state="LAPSED (${LAPSE}): run it again"
+      fi
+    fi
+    if [[ -n "$state" ]]; then
+      cr_error "pass ${PASS} step ${S_ID}: ${state}"
+      not_proved=$(( not_proved + 1 ))
+    fi
+  done
+  # The full-data load proves what it reads with its own data-quality checks.
+  watched_paths "deploy_to_aws.sh --target production --all-data"
+  accounted+=("${WATCHED[@]}")
+  changed_paths() {
+    { git -C "$ROOT" --no-optional-locks diff --name-only --no-renames "$SINCE_REV" -- "$@" \
+        && git -C "$ROOT" --no-optional-locks ls-files --others --exclude-standard -- "$@"; } | LC_ALL=C sort -u
+  }
+  all_changed="$(changed_paths . "${NOT_DEPLOYED[@]}")" \
+    || cr_die "what changed since ${SINCE_REV} could not be read"
+  traced="$(changed_paths "${accounted[@]}")" \
+    || cr_die "what changed since ${SINCE_REV} could not be read"
+  unaccounted="$(LC_ALL=C comm -23 <(printf '%s\n' "$all_changed") <(printf '%s\n' "$traced") | sed '/^$/d')"
+  if [[ -n "$unaccounted" ]]; then
+    while IFS= read -r p; do
+      cr_error "${p} changed since ${SINCE_REV}, and no step of pass ${PASS} reads it, so no recorded step proves it; run the pass again on this tree"
+    done <<<"$unaccounted"
+  fi
+  if (( not_proved == 0 )) && [[ -z "$unaccounted" ]]; then
+    cr_proved "pass ${PASS}'s record proves this tree: every step ok and current, and every change since ${SINCE_REV} traced"
+  fi
+  cr_finish
+fi
 
 # ── --changed: the group's steps still to do ────────────────────────────────
 # A step is taken up when it has no ok row in this pass's section, or its ok

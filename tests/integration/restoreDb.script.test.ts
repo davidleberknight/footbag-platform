@@ -2934,8 +2934,8 @@ describe('the operator-facing restore script', () => {
   // restore or a value of the wrong shape, where it either means nothing or
   // reaches the host's comparison unchecked.
   it.each([
-    ['a drill', ['--target', 'production', '--drill', '--accept-loss-since', '2026-08-21T05:07:00.000Z'], /use it with --target production alone/],
-    ['staging', ['--target', 'staging', '--accept-loss-since', '2026-08-21T05:07:00.000Z'], /use it with --target production alone/],
+    ['a drill', ['--target', 'production', '--drill', '--accept-loss-since', '2026-08-21T05:07:00.000Z'], /use it with --target production, or with --target staging --rehearse-live/],
+    ['staging', ['--target', 'staging', '--accept-loss-since', '2026-08-21T05:07:00.000Z'], /use it with --target production, or with --target staging --rehearse-live/],
     ['a value of the wrong shape', ['--target', 'production', '--accept-loss-since', "2026-08-21' OR 1=1"], /takes the newest audit time the refusal printed/],
     ['a damaged database on staging', ['--target', 'staging', '--live-db-damaged'], /--live-db-damaged declares the database on live production too damaged/],
     ['a damaged database with a declared loss', ['--target', 'production', '--live-db-damaged', '--accept-loss-since', '2026-08-21T05:07:00.000Z'], /not with --accept-loss-since/],

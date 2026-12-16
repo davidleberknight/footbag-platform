@@ -1326,9 +1326,9 @@ def seed_freestyle_tricks_sidecars(
 
 # Subdirectories that have their own bespoke seed pipelines and must NOT
 # be walked by the generic file-paired sidecar pass below.
-# freestyle_tricks + freestyle_tutorials carry url-reference sidecars
-# (different schema; handled by seed_freestyle_tricks_sidecars via
-# URL_REF_SIDECAR_SUBDIRS). galleries carries named-gallery sidecars
+# freestyle_tricks, freestyle_tutorials, individual_shred and site_videos
+# carry url-reference sidecars (different schema; handled by
+# seed_freestyle_tricks_sidecars via URL_REF_SIDECAR_SUBDIRS). galleries carries named-gallery sidecars
 # (handled by _load_named_gallery_sidecars). Add new bespoke subdirs here
 # when they appear; everything else is treated as admin-uploaded
 # file-paired content matching the CuratorSidecar shape (caption, tags,

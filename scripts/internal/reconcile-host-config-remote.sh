@@ -26,7 +26,8 @@
 #   KEYS     space-separated configuration keys to reconcile
 #   ACTION   status | apply
 #   REASON   free text recorded on any row written (ignored by status)
-#   ACTOR    member id of the operator, recorded on the row (optional)
+#   ACTOR    member id of an admin member, recorded on the row (optional; a
+#            non-admin or unknown id is refused and nothing is written)
 #
 # Sent after scripts/lib/closing-report-remote.sh and
 # scripts/lib/host-db-lock-remote.sh, whose host_db_lock an apply takes.

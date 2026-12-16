@@ -322,7 +322,7 @@ live_guarded_target() {
 # as the refusal printed it, since the value reaches a comparison on the host.
 if [[ -n "$ACCEPT_LOSS_SINCE" ]]; then
   live_guarded_target && (( ! DRILL && ! RESUME )) \
-    || refuse_usage "--accept-loss-since declares the writes an in-place restore onto live production discards: use it with --target production alone, not with --drill, --to-local or --resume-erasure-replay"
+    || refuse_usage "--accept-loss-since declares the writes an in-place restore onto live production discards: use it with --target production, or with --target staging --rehearse-live, and not with --drill, --to-local or --resume-erasure-replay"
   [[ "$ACCEPT_LOSS_SINCE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z$ ]] \
     || refuse_usage "--accept-loss-since takes the newest audit time the refusal printed, such as 2026-08-21T05:59:00.123Z, not '${ACCEPT_LOSS_SINCE}'"
 fi
@@ -346,7 +346,7 @@ fi
 
 if (( LIVE_DB_DAMAGED )); then
   live_guarded_target && (( ! DRILL && ! RESUME )) && [[ -z "$ACCEPT_LOSS_SINCE" ]] \
-    || refuse_usage "--live-db-damaged declares the database on live production too damaged to read or back up: use it with --target production alone, not with --accept-loss-since, --drill, --to-local or --resume-erasure-replay"
+    || refuse_usage "--live-db-damaged declares the database on live production too damaged to read or back up: use it with --target production, or with --target staging --rehearse-live, and not with --accept-loss-since, --drill, --to-local or --resume-erasure-replay"
 fi
 
 # A copy of production for staging: the one object a staging host may take from

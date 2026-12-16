@@ -28,7 +28,7 @@ locals {
 
   # The From addresses the runtime role may send as. Empty list means the sender
   # identity alone, which misses the announce list's announce@footbag.org sends,
-  # so the plan-time precondition in ses.tf refuses it in production; see the
+  # so the plan-time precondition in iam.tf refuses it in production; see the
   # ses_permitted_from_addresses variable for why the grant needs this rather
   # than relying on the identity it names as its resource.
   ses_from_addresses = length(var.ses_permitted_from_addresses) > 0 ? var.ses_permitted_from_addresses : [var.ses_sender_identity]

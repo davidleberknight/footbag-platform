@@ -2868,6 +2868,107 @@ describe('the run lock, the mute on any exit, and lapsed rows', () => {
     expect(sit([...p90g, '--status']).out).toMatch(/p90g +LAPSED \(what it runs changed since [0-9a-f]{8}\)/);
   });
 
+  // Defect caught: a new file a step's script picks up (a remote half the
+  // trace names by glob) shipped untracked, and the row still read as proof,
+  // because only edits to tracked files were compared.
+  it('lapses a row when a file it runs is added and not yet committed', () => {
+    const p02a = ['--target', 'production', '--from-step', 'p02a', '--to-step', 'p02a'];
+    sit(p02a);
+    expect(sit([...p02a, '--status']).out).toMatch(/p02a +RECORDED ok/);
+    mkdirSync(join(root, 'scripts', 'internal'), { recursive: true });
+    writeFileSync(join(root, 'scripts', 'internal', 'check-versions-remote.sh'), '#!/usr/bin/env bash\n');
+    expect(sit([...p02a, '--status']).out).toMatch(/p02a +LAPSED \(what it runs changed since [0-9a-f]{8}\)/);
+  });
+
+  // Defect caught: a step whose script reads the Terraform configuration or
+  // the schema read as still proved after either changed, because only code
+  // was traced.
+  it.each([
+    ['terraform/production/values.tfvars'],
+    ['database/schema.sql'],
+  ])('lapses a row whose script reads %s when it changes, and not a row whose script does not', (file) => {
+    mkdirSync(dirname(join(root, file)), { recursive: true });
+    writeFileSync(join(root, file), 'v1\n');
+    // check-versions reads the file; the snapshot check reads nothing of it.
+    writeFileSync(join(root, 'scripts', 'check-versions.sh'), `${readFileSync(join(root, 'scripts', 'check-versions.sh'), 'utf-8')}: ${file}\n`);
+    git('add', '-A');
+    git('-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', 'reads the file');
+    const p02a = ['--target', 'production', '--from-step', 'p02a', '--to-step', 'p02a'];
+    const p06d = ['--target', 'production', '--from-step', 'p06d', '--to-step', 'p06d'];
+    sit(p02a);
+    sit(p06d);
+    append(file, 'the file changed');
+    expect(sit([...p02a, '--status']).out).toMatch(/p02a +LAPSED \(what it runs changed since [0-9a-f]{8}\)/);
+    expect(sit([...p06d, '--status']).out).toMatch(/p06d +RECORDED ok/);
+  });
+
+  // Defect caught: a database-building deploy read as proved after the data
+  // or loaders it loaded changed; or a code-only deploy lapsed by data it
+  // never reads.
+  it('lapses a full-data deploy row when the committed data changes, and not a code-only deploy row', () => {
+    mkdirSync(join(root, 'legacy_data'), { recursive: true });
+    writeFileSync(join(root, 'legacy_data', 'members.csv'), 'v1\n');
+    git('add', '-A');
+    git('-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', 'data');
+    const p04a = ['--target', 'production', '--from-step', 'p04a', '--to-step', 'p04a'];
+    const p90g = ['--target', 'production', '--from-step', 'p90g', '--to-step', 'p90g'];
+    sit(p04a);
+    sit(p90g);
+    append('legacy_data/members.csv', 'a data fix');
+    expect(sit([...p04a, '--status']).out).toMatch(/p04a +LAPSED \(what it runs changed since [0-9a-f]{8}\)/);
+    expect(sit([...p90g, '--status']).out).toMatch(/p90g +RECORDED ok/);
+  });
+
+  // Defect caught: every fix in the countdown forced the full test gate to run
+  // again for a documentation edit no deploy ships.
+  it('keeps a whole-tree row standing for a documentation change, and lapses it for any other', () => {
+    const p01b = ['--target', 'production', '--from-step', 'p01b', '--to-step', 'p01b'];
+    sit(p01b);
+    mkdirSync(join(root, 'docs'), { recursive: true });
+    writeFileSync(join(root, 'docs', 'GUIDE.md'), 'v1\n');
+    writeFileSync(join(root, 'NOTES.md'), 'v1\n');
+    expect(sit([...p01b, '--status']).out).toMatch(/p01b +RECORDED ok/);
+    writeFileSync(join(root, 'scripts', 'new-helper.sh'), '#!/usr/bin/env bash\n');
+    expect(sit([...p01b, '--status']).out).toMatch(/p01b +LAPSED \(the tree changed since/);
+  });
+
+  // Defect caught: a mistyped question read as an answer about the wrong pass,
+  // a stretch of it, or a revision that names nothing.
+  it.each([
+    ['staging, whose pass is never run again', ['--target', 'staging', '--lapsed-since', 'HEAD'], 2, /--lapsed-since asks whether a production pass/],
+    ['no revision', ['--target', 'production', '--pass', '3', '--lapsed-since'], 2, /--lapsed-since requires a revision/],
+    ['a stretch of the pass', ['--target', 'production', '--pass', '3', '--from-step', 'p3-1', '--lapsed-since', 'HEAD'], 2, /does not combine with --from-step/],
+    ['a revision naming no commit', ['--target', 'production', '--pass', '3', '--lapsed-since', 'no-such-tag'], 1, /'no-such-tag' names no commit/],
+  ] as const)('refuses --lapsed-since given %s', (_, args, status, said) => {
+    const r = spawnSync('bash', [SCRIPT, ...args], { encoding: 'utf-8', env: { ...process.env, ...env() }, input: '', ...SPAWN_GUARD });
+    expect(r.status, r.stderr).toBe(status);
+    expect(r.stderr + r.stdout).toMatch(said);
+    expect(stepCalls()).toEqual([]);
+  });
+
+  // Defect caught: a change no recorded step reads (a CI workflow) let through
+  // because every step that does read something still stood, so a change
+  // nothing proved reached production; or documentation refused alike.
+  it('fails --lapsed-since, with no terminal and running nothing, on a change no step of the pass reads, and not on documentation', () => {
+    const base = git('rev-parse', 'HEAD');
+    const listed = spawnSync('bash', [SCRIPT, '--target', 'production', '--pass', '2', '--dry-run'], { encoding: 'utf-8', ...SPAWN_GUARD }).stdout;
+    const okRows = [...listed.matchAll(/^ {2}(p2-\S+) +\S+ +(?:\[password on stdin\] )?(.*)$/gm)].map((m) =>
+      `| 2026-12-01T00:00:00Z | 2026-12-01T00:01:00Z | production | ${m[1]} | ${m[2].replace(/\|/g, '\\|')} | ok | at ${base}, 0 uncommitted, tree 000000000000 |`);
+    writeFileSync(logReal, `${LOG_HEAD}\n## 10. Production-readiness sitting, pass 2\n\n${okRows.join('\n')}\n`);
+    mkdirSync(join(root, '.github', 'workflows'), { recursive: true });
+    writeFileSync(join(root, '.github', 'workflows', 'ci.yml'), 'on: push\n');
+    mkdirSync(join(root, 'docs'), { recursive: true });
+    writeFileSync(join(root, 'docs', 'GUIDE.md'), 'v1\n');
+    git('add', '-A');
+    git('-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', 'workflow and docs');
+    const r = spawnSync('bash', [SCRIPT, '--target', 'production', '--pass', '2', '--lapsed-since', base], { encoding: 'utf-8', env: { ...process.env, ...env() }, input: '', ...SPAWN_GUARD });
+    const said = r.stderr + r.stdout;
+    expect(r.status, said).toBe(1);
+    expect(said).toContain(`.github/workflows/ci.yml changed since ${base}, and no step of pass 2 reads it`);
+    expect(said).not.toContain('docs/GUIDE.md changed since');
+    expect(stepCalls()).toEqual([]);
+  });
+
   // Defect caught: the staging pass, which is never run again, read as pending
   // for ever once any code it ran changes; or a staging row that names no
   // known code read as standing.
