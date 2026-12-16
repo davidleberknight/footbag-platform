@@ -15,10 +15,9 @@ cd "$(dirname "$0")/../.."
 HOSTS='footbag\.org|footbaghalloffame\.net|bigaddposse\.com'
 FETCH='urlopen|requests\.(get|post|head|put|delete)'
 # Opt-in honor-roster drift check (never wired into CI), the opt-in Hall of Fame
-# site capture whose committed snapshot is what the merge then reads, the gated
-# pre-cutover move scrape (--live), the one-time demo-media downloader.
+# site capture whose committed snapshot is what the merge then reads.
 # Everything else must read committed inputs.
-ALLOW='diff_live_honor_rosters\.py|capture_hof_site\.py|18_scrape_footbag_org_moves\.py|acquire_footbag_org_demos\.py'
+ALLOW='diff_live_honor_rosters\.py|capture_hof_site\.py'
 
 offenders=""
 while IFS= read -r f; do

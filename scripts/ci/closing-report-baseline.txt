@@ -29,7 +29,6 @@ scripts/cutover-marker.sh
 scripts/dev.sh
 scripts/e2e/reclaim-e2e-ports.sh
 scripts/e2e/start-stack.sh
-scripts/extract_tricks_mosaic.sh
 scripts/ffmpeg-pinned.sh
 scripts/harden-sshd.sh
 scripts/host-shell.sh

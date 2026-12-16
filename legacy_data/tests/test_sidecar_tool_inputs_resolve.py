@@ -2,13 +2,12 @@
 test_sidecar_tool_inputs_resolve.py
 ===================================
 
-The tools that produce curated sidecars can find the files they read.
+The tool that produces curated sidecars can find the files it reads.
 
-Neither tool has a companion suite that runs it, and neither is reached by any
-orchestrator, so a moved input is invisible: the tool keeps importing, keeps
+The promotion script has no companion suite that runs it and no orchestrator
+reaches it, so a moved input is invisible: the script keeps importing, keeps
 type-checking, and fails only when a curator runs it by hand, which happens
-months apart. Both were unrunnable at once for that reason, and the shared slug
-loader took the second one down with the first.
+months apart.
 
 A path these tools read is committed, so its absence is a defect in the path
 rather than a machine that is missing something. Asserting the loader returns a
@@ -66,12 +65,6 @@ def test_the_promotion_script_can_find_its_staging_csv():
         f"{mod.SNIPPETS_CSV} is not committed, so this passes only on the machine "
         f"that happens to hold it"
     )
-
-
-def test_the_demo_acquirer_can_find_its_manifest():
-    mod = _load("acquire_footbag_org_demos")
-    assert mod.MANIFEST.exists(), f"{mod.MANIFEST} does not exist"
-    assert _is_tracked(mod.MANIFEST), f"{mod.MANIFEST} is not committed"
 
 
 def test_no_sidecar_tool_still_reads_from_the_pre_split_location():

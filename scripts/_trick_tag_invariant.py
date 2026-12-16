@@ -18,8 +18,7 @@ answers standard 3 for a tool that needs to know whether a tag names a trick.
 A retired (inactive) trick row is not a trick, so it is not among them.
 
 Used by:
-  - scripts/promote_snippet_candidates.py and scripts/acquire_footbag_org_demos.py
-    (pre-write sidecar validation)
+  - scripts/promote_snippet_candidates.py (pre-write sidecar validation)
   - freestyle/loaders/25_qc_media_tag_invariant.py (post-load QC)
   - freestyle/loaders/24_qc_freestyle_media_coverage.py (which tags name a trick)
 

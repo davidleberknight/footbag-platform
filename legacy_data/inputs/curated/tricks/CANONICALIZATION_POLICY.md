@@ -358,18 +358,6 @@ In the absence of clear community-fixed identity, productive multiplicity rows d
 - **`is_active=0` external residue** — visible in the coverage-diff workbook, NOT in the canonical dictionary.
 - The base trick (where it exists) handles the rendering. E.g. records labeled "Double X" can resolve via alias to canonical `X` if and when the alias is curator-approved (NOT automatic — see the Alias policy section).
 
-### Detection tooling
-
-`legacy_data/scripts/build_freestyle_dict_coverage_diff.py` carries a productive-multiplicity detector that flags `Double / Triple / Quadruple / Quintuple <X>` external rows and emits:
-
-- `is_productive_multiplicity` (yes/no)
-- `multiplicity_prefix`
-- `multiplicity_base_name`
-- `multiplicity_note` (whether base resolves; high-evidence caveat)
-- `review_needed='productive-multiplicity-review'` for unmatched flagged rows
-
-**The detector flags but does NOT adjudicate.** Decisions remain with Red (or, where Red has spoken, with the curator-applied principle above).
-
 ### Cross-references
 
 - §1 Canonical vs alias vs structural-decomposition (canonical-row criteria)
@@ -404,7 +392,7 @@ In the absence of clear community-fixed identity, productive multiplicity rows d
 | 2026-05-07 | RC-2A: normalized 39 `records_master.csv` `trick_name` rows from abbreviations (`pdx-`, `symp-`, `ATW`, `DATW`, `Atomsmasher`, `Janiwalker`, `Alpine X`, `BS X`, etc.) to canonical full forms matching `freestyle_tricks.canonical_name`. Closes the records-table empty-state on 12 affected trick pages. Implements §6 alias-policy rule "alias targets must resolve to canonical." | James Leberknight (explicit instruction) |
 | 2026-05-07 | CD-1: PassBack-source sidecar caption format established as `<canonical_trick_name> — <Creator> (<N> kicks, <YYYY-MM-DD>)`. Disambiguates same-trick same-player record clips in the Passback gallery via player + count + date + (where applicable) `(ss)`/`(op)` qualifier inherited from canonical name. | James Leberknight (explicit instruction) |
 | 2026-05-07 | Adopted display-time year-1970 floor for `achieved_date` rendering: when parsed year < 1970, suppress the date suffix in caption (Excel-epoch placeholder artifacts like `1905-MM-DD` would otherwise render as visually catastrophic dates). Source data is NOT modified — sanitization is presentation-only. Pattern lives in `fmt_date()` of caption-generator scripts. | James Leberknight (explicit instruction) |
-| 2026-05-08 | Added §10 "Productive multiplicity patterns" codifying Red pt3 principle: *"Double / Triple describes repetition unless community usage stabilizes a distinct name."* Captures the named-identity test, stabilized vs. descriptive examples (canonical: `double-leg-over`, `double-around-the-world`, `double-spin`; descriptive: Double Fairy, Double Blender, Double Spinning Osis), adjudication checklist, default disposition (external residue), and reference to the detector in `build_freestyle_dict_coverage_diff.py`. | James Leberknight (explicit instruction) |
+| 2026-05-08 | Added §10 "Productive multiplicity patterns" codifying Red pt3 principle: *"Double / Triple describes repetition unless community usage stabilizes a distinct name."* Captures the named-identity test, stabilized vs. descriptive examples (canonical: `double-leg-over`, `double-around-the-world`, `double-spin`; descriptive: Double Fairy, Double Blender, Double Spinning Osis), adjudication checklist, and default disposition (external residue). | James Leberknight (explicit instruction) |
 | 2026-05-09 | Pt9 incorporation. §5 confirmed table: Shooting rotational caveat resolved (Red pt9 confirms +3 holds on rotational tricks); Backside registered as +1 body modifier (Red pt9 "Symposium ADD"; the "Stepping Paradox Symposium Mirage" expansion treated as explanatory decomposition for the named "Backside Blur" compound, NOT additive replacement of the +1 value); Sailing registered as 2-ADD set primitive (Red pt9 "Pixie Quantum set" equivalence). §5E: Backside and Sailing removed from pending; Blistering remains lone pt9-pending item. Sumo activated in `red_additions_2026_04_20.csv` as 5-ADD compound (Nuclear Mirage via construction-specific X-Dex escalation; flat Nuclear modifier value remains uncertain per James adjudication — not flipped to generic +3). Audit log: `red_corrections_pt9.csv`. | James Leberknight (explicit instruction) |
 
 ---

@@ -266,19 +266,6 @@ def test_reset_local_db_wires_the_guard_before_any_phase():
     )
 
 
-@pytest.mark.parametrize(
-    "rel", ["scale9_load.py", "scale10_load.py", "scale11_load.py", "scale9_cadence_fix.py"]
-)
-def test_freestyle_prose_patch_scripts_guard_before_connecting(rel):
-    # These patch the local database at a fixed path, so only the wiring can be
-    # pinned: the guard runs before the first connection that could write.
-    body = executable_lines(REPO_ROOT / "scripts" / rel)
-    guard_at = body.find(f'assert_db_pre_cutover(str(DB), "{rel}")')
-    connect_at = body.find("sqlite3.connect(DB)")
-    assert guard_at != -1, f"{rel} does not call the shared guard"
-    assert connect_at != -1 and guard_at < connect_at, f"{rel} connects before the guard runs"
-
-
 def test_legacy_member_loader_wires_the_guard():
     body = executable_lines(
         REPO_ROOT / "legacy_data" / "member_data_scripts" / "load_legacy_export.py"

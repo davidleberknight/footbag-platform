@@ -111,16 +111,6 @@ data is wholly derived from a committed file still replace their own rows.
   version 2, with its content moved into the database.
 - **Gitignored build artifacts** (`out/`, `reports/`): QC output, never committed.
 
-## Refreshing the footbag.org snapshot (pre-cutover only)
-
-```
-python3 freestyle/scripts/18_scrape_footbag_org_moves.py --live
-```
-
-Re-scrapes the live site and overwrites `inputs/footbag_org_moves_snapshot.csv` for
-review and commit. Without `--live` the script is a no-op. The rebuild never
-scrapes; it reads the committed snapshot.
-
 ## Regenerating the generated TypeScript content
 
 The observational-universe content module is regenerated from the corpus by
@@ -152,8 +142,7 @@ with the maintainer's decision when made.)
 ## Sealed provenance input
 
 `inputs/footbag_org_moves_metadata.ndjson` is 303 rows of footbag.org move metadata
-(pronunciation, author/holder, and similar), extracted from the legacy dump by
-`legacy_data/scripts/extract_footbag_org_moves_metadata.py`. It is preserved
+(pronunciation, author/holder, and similar), extracted once from the legacy dump. It is preserved
 provenance: a sealed archive artifact (immutable, recorded in the legacy-archive
 seal manifest) and a future source for upgrading trick descriptions. No loader
 consumes it, so the rebuild never reads it.
@@ -171,8 +160,7 @@ always was; on a clone without it, neither path exists and nothing misses them.
 ## Layout
 
 - `loaders/` - the DB loaders (filenames keep their legacy numbers).
-- `scripts/` - the gated footbag.org scrape, the notation parser, and the content
-  generators.
+- `scripts/` - the content generators.
 - `inputs/` - committed pipeline inputs.
 - `symbolic_grammar/` - committed symbolic-layer CSVs.
 - `doctrine/` - the doctrine of record (index: `doctrine/README.md`).

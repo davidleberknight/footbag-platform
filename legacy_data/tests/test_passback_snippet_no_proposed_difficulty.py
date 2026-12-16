@@ -5,9 +5,8 @@ test_passback_snippet_no_proposed_difficulty.py
 PassBack tutorial snippet candidates carry no proposed compound difficulty. The
 `adds_proposed` column in the staging CSV is optional metadata; a computed compound
 sum on an unreviewed decomposition candidate must not ride into promotion or be read
-as a difficulty claim, so the generator (legacy_data/tools/build_passback_intake.py,
-build_snippet_candidates) emits it blank. This guard pins the committed staging
-artifact so a regeneration that restores those values cannot land silently. The
+as a difficulty claim, so the column stays blank. This guard pins the committed
+staging artifact so an edit that fills those values cannot land silently. The
 canonical ADD lives on the matched trick row, never here.
 
 Run from repo root:
@@ -27,6 +26,6 @@ def test_no_snippet_candidate_carries_a_proposed_difficulty():
     offenders = [r["snippet_id"] for r in rows if (r.get("adds_proposed") or "").strip()]
     assert not offenders, (
         "PassBack snippet candidates must carry no proposed compound difficulty, but "
-        f"these rows have a non-blank adds_proposed: {offenders}. The generator emits it "
-        "blank; a regeneration that restored these values was committed."
+        f"these rows have a non-blank adds_proposed: {offenders}. The column stays blank; "
+        "an edit that filled these values was committed."
     )

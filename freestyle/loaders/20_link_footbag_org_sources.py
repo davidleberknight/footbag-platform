@@ -331,8 +331,7 @@ def main() -> None:
     scraped_path = Path(args.scraped_csv)
     if not scraped_path.exists():
         print(
-            f"  (skip: {scraped_path.name} not present; "
-            f"run freestyle/scripts/18_scrape_footbag_org_moves.py --live to populate)"
+            f"  (skip: {scraped_path.name} not present)"
         )
         return
 

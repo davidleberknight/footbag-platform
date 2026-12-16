@@ -13,8 +13,7 @@ dictionary's. And an unowned row is nobody's to delete, so a classification that
 fails leaves rows protected rather than exposed.
 
 These tests run the real loaders against a throwaway database and read what they
-stamped, then run the backfill against the same data with the stamps removed and
-require it to reach the identical answer. Nothing here touches a real database.
+stamped. Nothing here touches a real database.
 
 Run from repo root:
     python -m pytest legacy_data/tests/test_freestyle_trick_origin_producer.py -v
@@ -43,7 +42,6 @@ from _freestyle_ownership import (  # noqa: E402
 
 SCHEMA = REPO_ROOT / "database" / "schema.sql"
 LOADERS = REPO_ROOT / "freestyle" / "loaders"
-BACKFILL = REPO_ROOT / "freestyle" / "scripts" / "backfill_trick_origin_producer.py"
 INPUTS = REPO_ROOT / "freestyle" / "inputs"
 
 # The dictionary sequence, in the order the rebuild runs it. Ownership is a
@@ -143,64 +141,6 @@ def test_the_intake_owns_only_what_it_creates(loaded_db):
         "spyro_whirl",
         "stepping_p_s_whirling_x_body_rake",
     ]
-
-
-def test_backfill_reaches_the_same_answer_as_the_loaders(loaded_db, tmp_path):
-    """An existing database classifies to exactly what a clean load would stamp."""
-    copy = tmp_path / "backfill.db"
-    copy.write_bytes(Path(loaded_db).read_bytes())
-    conn = sqlite3.connect(copy)
-    with conn:
-        conn.execute("UPDATE freestyle_tricks SET trick_origin_producer = NULL")
-    conn.close()
-
-    result = subprocess.run(
-        [sys.executable, str(BACKFILL), "--db", str(copy), "--apply"],
-        cwd=REPO_ROOT, capture_output=True, text=True, timeout=SPAWN_TIMEOUT,
-    )
-    assert result.returncode == 0, result.stderr
-    assert owners(copy) == owners(loaded_db)
-
-
-def test_backfill_is_idempotent(loaded_db, tmp_path):
-    copy = tmp_path / "again.db"
-    copy.write_bytes(Path(loaded_db).read_bytes())
-    result = subprocess.run(
-        [sys.executable, str(BACKFILL), "--db", str(copy), "--apply"],
-        cwd=REPO_ROOT, capture_output=True, text=True, timeout=SPAWN_TIMEOUT,
-    )
-    assert result.returncode == 0, result.stderr
-    assert "Stamped 0 rows" in result.stdout
-    assert owners(copy) == owners(loaded_db)
-
-
-def test_backfill_leaves_an_unaccountable_row_unowned(loaded_db, tmp_path):
-    """A row no committed input accounts for keeps the protected state.
-
-    This is what a curator-created trick looks like to the backfill, and it is
-    why absence from a file is never read as committed origin: the two cannot be
-    told apart from the rows alone, so neither is claimed.
-    """
-    copy = tmp_path / "native.db"
-    copy.write_bytes(Path(loaded_db).read_bytes())
-    conn = sqlite3.connect(copy)
-    with conn:
-        conn.execute("UPDATE freestyle_tricks SET trick_origin_producer = NULL")
-        conn.execute(
-            "INSERT INTO freestyle_tricks (slug, canonical_name, adds, review_status,"
-            " is_active, is_core, sort_order, loaded_at)"
-            " VALUES ('a_trick_no_file_carries', 'a trick no file carries', '4',"
-            " 'curated', 1, 0, 9999, '2026-08-29T00:00:00.000Z')"
-        )
-    conn.close()
-
-    result = subprocess.run(
-        [sys.executable, str(BACKFILL), "--db", str(copy), "--apply"],
-        cwd=REPO_ROOT, capture_output=True, text=True, timeout=SPAWN_TIMEOUT,
-    )
-    assert result.returncode == 0, result.stderr
-    assert owners(copy)["a_trick_no_file_carries"] is None
-    assert "unclassified" in result.stdout
 
 
 class TestWhatAnOwnerMayDo:

@@ -294,8 +294,6 @@ legacy_data/reports/
 
 # Operator-run audit outputs (CSV reports etc., regenerated on demand)
 /out/
-legacy_data/freestyle_reconciliation/import_qc_report.md
-tricks-mosaic-clips/
 
 # Authenticated group and vote scraper output. The group captures carry member
 # personal data (roster names, profile ids, group membership); the vote captures

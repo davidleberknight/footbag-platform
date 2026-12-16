@@ -13,9 +13,8 @@ read only from `freestyle/inputs/` and `freestyle/symbolic_grammar/` (and
 ## Invariants
 
 - **No live fetch, no mirror.** The footbag.org move corpus is the committed
-  `inputs/footbag_org_moves_snapshot.csv`. A refresh is an explicit, reviewed
-  `scripts/18_scrape_footbag_org_moves.py --live` run that overwrites the
-  snapshot; the rebuild never scrapes. The `scripts/ci/check_no_live_pipeline_fetch.sh`
+  `inputs/footbag_org_moves_snapshot.csv`, the final capture; it is never
+  refreshed and the rebuild never scrapes. The `scripts/ci/check_no_live_pipeline_fetch.sh`
   guard enforces no new live fetch.
 - **Two kinds of data live in these tables.** Everything built from `freestyle/inputs/`
   is reproducible: delete it and a refresh puts it back. Curator-authored work (movement

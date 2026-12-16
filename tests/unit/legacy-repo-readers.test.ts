@@ -77,7 +77,6 @@ const ALLOWED: Record<string, string> = {
     'asserts the member load names none of them',
   // Retired: kept as the record of how earlier outputs were made; nothing runs them.
   'legacy_data/scripts/derive_vote_tallies.py': 'retired; publish derives the vote tallies',
-  'legacy_data/scripts/extract_footbag_org_moves_metadata.py': 'retired; its output is frozen',
   'legacy_data/scripts/extract_legacy_estate.py': 'retired; the refresh writes the export',
   'legacy_data/tests/test_extract_legacy_estate.py': 'covers the retired estate extractor',
   'legacy_data/legacy_repo_scripts/config/sources.yaml': 'retired forensic layer, dormant',
