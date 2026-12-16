@@ -28,22 +28,39 @@ const SERVICES = path.join(ROOT, 'src', 'services');
 const CONTROLLERS = path.join(ROOT, 'src', 'controllers');
 
 /**
- * Template surfaces whose headings are article content, not chrome, each with
- * the reason. The page title of such a page is still chrome under the rule, but
- * it comes from the service layer on every one of these, and those services are
- * excepted below too, so those page titles are genuinely unchecked rather than
- * covered elsewhere.
+ * Templates whose headings are article content, not chrome, each named on its
+ * own with the reason, so every other freestyle template, and any new one, is
+ * checked like the rest of the site. The page title of such a page is still
+ * chrome under the rule, but it comes from the service layer on every one of
+ * these, and that service is excepted below too, so those page titles are
+ * genuinely unchecked rather than covered elsewhere.
  */
+const ARTICLE = 'the long-form freestyle reference: article subheads, not interface chrome';
+const PANEL = 'trick-page reference panel: notation prose';
 const EDITORIAL_SURFACES = new Map<string, string>([
-  ['freestyle/', 'the long-form freestyle reference: article subheads, not interface chrome'],
-  ['partials/trick-', 'trick-page reference panels: notation prose'],
+  ['freestyle/add-analysis.hbs', ARTICLE],
+  ['freestyle/combo-analysis.hbs', ARTICLE],
+  ['freestyle/concepts.hbs', ARTICLE],
+  ['freestyle/family-detail.hbs', ARTICLE],
+  ['freestyle/history.hbs', ARTICLE],
+  ['freestyle/modifier-family.hbs', ARTICLE],
+  ['freestyle/modifier-stub.hbs', ARTICLE],
+  ['freestyle/operators.hbs', ARTICLE],
+  ['freestyle/set-detail.hbs', ARTICLE],
+  ['freestyle/start.hbs', ARTICLE],
+  ['partials/trick-modifier-layering.hbs', PANEL],
+  ['partials/trick-notation.hbs', PANEL],
+  ['partials/trick-related.hbs', PANEL],
+  ['partials/trick-relative-side.hbs', PANEL],
+  ['partials/trick-structural.hbs', PANEL],
+  ['partials/trick-terminal-derived.hbs', PANEL],
 ]);
 
 /**
  * Service files excepted from the page-title scan, each with the reason.
  *
- * The freestyle services are excepted for the same reason their templates are:
- * they author the text of the long-form reference. They also hardcode some of
+ * The freestyle service is excepted for the same reason its templates are: it
+ * authors the text of the long-form reference. It also hardcodes some of
  * the same label text in those templates, so casing one side alone would split a
  * single label into two spellings on the rendered page. The surface is out of
  * scope as a whole, both halves of it.
@@ -51,7 +68,6 @@ const EDITORIAL_SURFACES = new Map<string, string>([
 const EXCEPTED_SERVICES = new Map<string, string>([
   ['countryUtils.ts', 'country names: proper nouns the platform does not author'],
   ['freestyleService.ts', 'authors the long-form freestyle reference, template text included'],
-  ['symbolicTrickPanels.ts', 'freestyle reference panels woven into the article pages'],
 ]);
 
 function allFiles(dir: string, ext: string): string[] {
@@ -67,8 +83,7 @@ function viewKey(file: string): string {
 }
 
 function isEditorial(file: string): boolean {
-  const key = viewKey(file);
-  return [...EDITORIAL_SURFACES.keys()].some((prefix) => key.startsWith(prefix));
+  return EDITORIAL_SURFACES.has(viewKey(file));
 }
 
 /**
@@ -168,6 +183,8 @@ const BUTTON = /<(a|button)\b([^>]*\bclass="[^"]*\bbtn\b[^"]*"[^>]*)>([\s\S]*?)<
 const SERVICE_TITLE = /\btitle:\s*(?:(['"])([^'"\\\n]*)\1|`([^`$\\\n]*)`)/g;
 
 const headingOffenders: Offender[] = [];
+// What the rule would flag on each editorial template, were it not excepted.
+const editorialOffenders: Offender[] = [];
 const buttonOffenders: Offender[] = [];
 const titleOffenders: Offender[] = [];
 let headingsScanned = 0;
@@ -180,8 +197,12 @@ for (const file of allFiles(VIEWS, '.hbs')) {
 
   for (const m of source.matchAll(HEADING)) {
     // On an editorial surface only the page title is chrome, and every one of
-    // those is interpolated from the service layer, so nothing is scanned here.
-    if (editorial) continue;
+    // those is interpolated from the service layer, so its headings are only
+    // collected, to show the exception is still needed.
+    if (editorial) {
+      checkLiteral(editorialOffenders, file, source, m.index, directText(m[2]));
+      continue;
+    }
     headingsScanned += checkLiteral(
       headingOffenders,
       file,
@@ -230,12 +251,9 @@ describe('interface chrome casing conformance', () => {
   });
 
   it('every named exception still exists, so the list cannot rot', () => {
-    const viewKeys = allFiles(VIEWS, '.hbs').map(viewKey);
-    for (const [prefix, reason] of EDITORIAL_SURFACES) {
-      expect(
-        viewKeys.some((key) => key.startsWith(prefix)),
-        `editorial exception matches no template: ${prefix} (${reason})`,
-      ).toBe(true);
+    const viewKeys = new Set(allFiles(VIEWS, '.hbs').map(viewKey));
+    for (const [key, reason] of EDITORIAL_SURFACES) {
+      expect(viewKeys.has(key), `editorial exception matches no template: ${key} (${reason})`).toBe(true);
     }
     const serviceFiles = allFiles(SERVICES, '.ts');
     for (const [name, reason] of EXCEPTED_SERVICES) {
@@ -244,5 +262,14 @@ describe('interface chrome casing conformance', () => {
         `service exception matches no file: ${name} (${reason})`,
       ).toBe(true);
     }
+  });
+
+  it('every editorial exception still carries a heading the rule would flag', () => {
+    // An exception a template no longer needs leaves it unchecked for nothing:
+    // a chrome heading added to it later would pass unseen.
+    const flagged = new Set(editorialOffenders.map((o) => path.relative(VIEWS, path.join(ROOT, o.file))
+      .split(path.sep).join('/')));
+    const unneeded = [...EDITORIAL_SURFACES.keys()].filter((key) => !flagged.has(key));
+    expect(unneeded, 'editorial exceptions no heading needs; drop them').toEqual([]);
   });
 });
