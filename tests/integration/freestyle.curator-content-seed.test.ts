@@ -266,10 +266,6 @@ describe('seeding the staged curator content', () => {
     expect(value('SELECT COUNT(*) AS v FROM freestyle_families')).toBe(content.families.length);
   });
 
-  // Defect caught: a set removed from the staged sets living on in the database
-  // after the next refresh, so a dropped set keeps its page.
-  // Defect caught: a glossary entry removed from the staged content living on in
-  // the database after the next refresh, so a dropped term stays on the page.
   // Defect caught: an operator removed from the staged content living on in the
   // database after the next refresh, or a browse placement removed from it
   // keeping its modifier in a group.
@@ -284,6 +280,8 @@ describe('seeding the staged curator content', () => {
       .get(EXTRA_MODIFIER)).toEqual({ g: null, f: 0 });
   });
 
+  // Defect caught: a glossary entry removed from the staged content living on in
+  // the database after the next refresh, so a dropped term stays on the page.
   it('removes a glossary entry no staged entry supplies any more', () => {
     seedCuratorContent(db);
     insertFreestyleGlossaryTerm(db, { slug: 'zz-stale-term' });
@@ -292,6 +290,8 @@ describe('seeding the staged curator content', () => {
     expect(value('SELECT COUNT(*) AS v FROM freestyle_glossary_terms')).toBe(content.glossaryTerms.length);
   });
 
+  // Defect caught: a set removed from the staged sets living on in the database
+  // after the next refresh, so a dropped set keeps its page.
   it('removes a set no staged entry supplies any more', () => {
     seedCuratorContent(db);
     insertFreestyleSet(db, { slug: 'zz_stale_set' });

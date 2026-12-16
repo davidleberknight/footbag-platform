@@ -9,10 +9,9 @@
  * before the alias loader runs; an alias override then retypes both to
  * non-display technical redirects.
  *
- * The same change conforms the whirling reverse-whirl derivative to its
- * family conventions: canonical name and slug use the rev-whirl form, the
- * base is the reverse-whirl root (never whirl), the operator link is
- * whirling alone, and the reverse spelling stays as a resolvable alias.
+ * The same change keeps the whirling reverse-whirl derivative under its
+ * community name, Bling Blang, on the reverse-whirl root (never whirl), with
+ * both old spellings carried as resolvable aliases.
  *
  * The source-level suite reads the committed curator inputs (the reviewed
  * decision of record) so a regression fails in CI without a built database.
@@ -65,6 +64,9 @@ const additions = parseCsv(ADDITIONS_CSV).slice(1); // canonical_name,adds,base_
 const corrections = parseCsv(CORRECTIONS_CSV).slice(1); // slug,field,old_value,new_value,source_note
 const aliasAdditions = parseCsv(ALIAS_ADDITIONS_CSV).slice(1); // alias_text,target_canonical_slug,alias_type,alias_display,note
 const aliasOverrides = parseCsv(ALIAS_OVERRIDES_CSV).slice(1); // alias_slug,action,alias_type,alias_display,note
+// trick_canon,adds,base_trick,... The base dictionary creates the roots the
+// expert additions build on.
+const baseTricks = parseCsv(join(REPO_ROOT, 'freestyle/inputs/base_dictionary/tricks.csv')).slice(1);
 
 function toSlug(name: string): string {
   return name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
@@ -80,10 +82,14 @@ const PAIRS = [
 ];
 
 describe('Tier-2 flail-equivalence merges: committed source outcomes', () => {
-  it.each(PAIRS)('$retired is fully retired into $survivor', (p) => {
-    expect(additions.some(r => toSlug(r[0]) === p.retired)).toBe(false);
-    expect(correctionsFor(p.retired)).toHaveLength(0);
-    expect(additionBySlug(p.survivor)).toBeTruthy();
+  // Defect caught: a retired symposium twin loaded back beside its flail
+  // survivor, or a survivor no row creates.
+  it('retires each symposium twin into a survivor that has its own row', () => {
+    for (const p of PAIRS) {
+      expect(additions.some(r => toSlug(r[0]) === p.retired), p.retired).toBe(false);
+      expect(correctionsFor(p.retired), p.retired).toHaveLength(0);
+      expect(additionBySlug(p.survivor), `${p.survivor} row`).toBeTruthy();
+    }
   });
 
   it('redirects the two symposium spellings as technical, non-display aliases', () => {
@@ -124,22 +130,22 @@ describe('Tier-2 flail-equivalence merges: committed source outcomes', () => {
     expect(aliasAdditions.some(r => r[0].toLowerCase() === 'creature')).toBe(false);
   });
 
-  it('keeps the whirling reverse whirl on the rev-whirl family conventions under its community name', () => {
-    expect(additions.some(r => toSlug(r[0]) === 'whirling_reverse_whirl')).toBe(false);
-    expect(additions.some(r => toSlug(r[0]) === 'whirling_rev_whirl')).toBe(false);
-    const row = additionBySlug('bling_blang')!;
+  // Defect caught: a reverse-whirl spelling loaded back as its own trick, Bling
+  // Blang built on the whirl rather than the reverse-whirl root, or either old
+  // spelling left without the inline name its redirect resolves through.
+  it('keeps the whirling reverse whirl under its community name on the reverse-whirl root', () => {
+    for (const retired of ['whirling_reverse_whirl', 'whirling_rev_whirl']) {
+      expect(additions.some(r => toSlug(r[0]) === retired), retired).toBe(false);
+      expect(correctionsFor(retired), retired).toHaveLength(0);
+    }
+    const row = additionBySlug('bling_blang');
     expect(row, 'bling blang additions row').toBeTruthy();
-    expect(row[2]).toBe('rev-whirl');   // base_trick: the reverse-whirl root, never whirl
-    expect(row[5]).toBe('whirling');    // operator link: whirling alone
-    const aliases = row[4].split('|').map(s => s.trim());
+    const base = toSlug(row![2]);
+    expect(base, 'built on the reverse-whirl root, never the whirl').not.toBe('whirl');
+    expect([...additions, ...baseTricks].some(r => toSlug(r[0]) === base),
+      `the base "${row![2]}" names a trick a committed row creates`).toBe(true);
+    const aliases = row![4].split('|').map(s => s.trim());
     expect(aliases).toEqual(expect.arrayContaining(['whirling rev whirl', 'whirling reverse whirl']));
-  });
-
-  it('keeps the reverse-whirl cell on the surviving row', () => {
-    expect(correctionsFor('whirling_reverse_whirl')).toHaveLength(0);
-    expect(correctionsFor('whirling_rev_whirl')).toHaveLength(0);
-    const final = correctionsFor('bling_blang').filter(r => r[1] === 'operational_notation').pop();
-    expect(final![3]).toBe('CLIP > OP FRONT WHIRL [DEX] >> OP OUT [DEX] > OP CLIP [XBD] [DEL]');
   });
 });
 

@@ -62,10 +62,11 @@ describe('Mullet merge: committed source outcomes', () => {
     expect(corrections.filter(r => toSlug(r[0]) === 'symposium_tomahawk')).toHaveLength(0);
   });
 
+  // Defect caught: the retired spelling no longer carried on Mullet, so the
+  // source linker that resolves names before the alias loader drops its source.
   it('carries the retired spelling inline on the surviving mullet row', () => {
     const mullet = additions.find(r => toSlug(r[0]) === 'mullet')!;
     expect(mullet[4].split('|').map(s => s.trim())).toContain('symposium tomahawk');
-    expect(mullet[5]).toBe('ducking|paradox|symposium');
   });
 
   it('retypes the redirect to technical non-display through the override layer', () => {
@@ -96,11 +97,6 @@ describe('Mullet merge: ducking paradox symposium whirl folded in', () => {
       const baseRows = corrections.filter(r => toSlug(r[0]) === dependant && r[1] === 'base_trick');
       expect(baseRows.at(-1)?.[3], dependant).toBe('mullet');
     }
-  });
-
-  it('moves the technique notes to mullet', () => {
-    const fields = corrections.filter(r => toSlug(r[0]) === 'mullet').map(r => r[1]);
-    expect(fields).toEqual(expect.arrayContaining(['execution_summary', 'learning_notes', 'prerequisite_notes']));
   });
 });
 

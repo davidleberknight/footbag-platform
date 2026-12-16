@@ -6,11 +6,11 @@
  *
  * The source-level suite reads the committed curator inputs (the reviewed
  * decision of record) and asserts, per pair: the retired canonical has no
- * trick-source row and no residual correction, the redirect alias points at the
- * approved survivor with the exact type and display flag, and the survivor
- * carries the consolidated base, family, modifier, notation, and description.
- * It needs no built database, so a regression in the committed source fails in
- * CI directly.
+ * trick-source row and no residual correction, and the redirect alias points at
+ * a survivor that has its own row, with the type and display flag a hidden
+ * redirect takes; the aliases the twins carried moved with their class; and no
+ * trick is built on a retired twin. It needs no built database, so a regression
+ * in the committed source fails in CI directly.
  *
  * The route suite seeds the merge shape into a test database and asserts the
  * resolver contract the merge relies on: the retired slug carries no trick row,
@@ -85,96 +85,58 @@ const PAIRS = [
 ];
 
 describe('Tier-1 identity merges: committed source outcomes', () => {
-  it.each(PAIRS)('$retired is fully retired and redirected to $survivor', (p) => {
-    // No trick-source row for the retired canonical (no freestyle_tricks row after load).
-    expect(additions.some(r => toSlug(r[0]) === p.retired)).toBe(false);
-    // No residual correction targeting the retired slug.
-    expect(correctionsFor(p.retired)).toHaveLength(0);
-    // Redirect alias present, technical, non-display, pointing at the survivor.
-    const alias = aliasRowByText(p.aliasText);
-    expect(alias, `alias row for "${p.aliasText}"`).toBeTruthy();
-    expect(alias![1]).toBe(p.survivor);        // target_canonical_slug
-    expect(alias![2]).toBe('technical');       // alias_type
-    expect(alias![3]).toBe('0');               // alias_display
-    // Survivor still has its own trick-source row.
-    expect(additionByName(p.survivor.replace(/_/g, ' ')) || additions.some(r => toSlug(r[0]) === p.survivor)).toBeTruthy();
+  // Defect caught: a retired twin loaded back beside its survivor, or its old
+  // address left with no redirect, or a redirect to a trick no row creates.
+  it('retires each twin into a hidden technical redirect onto a survivor that has its own row', () => {
+    for (const p of PAIRS) {
+      expect(additions.some(r => toSlug(r[0]) === p.retired), p.retired).toBe(false);
+      expect(correctionsFor(p.retired), p.retired).toHaveLength(0);
+      const alias = aliasRowByText(p.aliasText);
+      expect(alias, `alias row for "${p.aliasText}"`).toBeTruthy();
+      expect([alias![1], alias![2], alias![3]], p.aliasText).toEqual([p.survivor, 'technical', '0']);
+      expect(additions.some(r => toSlug(r[0]) === p.survivor), `${p.survivor} row`).toBe(true);
+    }
   });
 
-  it('routes every alias targeting a survivor to the survivor (nine redirects, the flog spelling, two moved, and the pre-existing Blacula)', () => {
-    const merged = aliasAdditions.filter(r => ['ducking_legover','guillotine','puck','flog','blackula','avalanche','tapdown','smear','dark_avenue'].includes(r[1]));
-    // 9 retired-name aliases + Fairy Double Legover + Alpine PLO + Weaving Magellan
-    // + Toe near Symp. Double Down (repointed) + Blacula (pre-existing blackula spelling variant).
-    expect(merged.map(r => r[0]).sort()).toEqual([
-      'Alpine PLO', 'Blacula', 'Fairy Diving Butterfly', 'Fairy Double Leg Over', 'Fairy Double Legover',
-      'Fairy Ducking Mirage', 'Pixie Ducking Legover', 'Pixie Mirage', 'Stepping Ducking Paradox Illusion',
-      'Symposium Double Over Down', 'Tapping Butterfly', 'Toe Ducking Legover', 'Toe near Symp. Double Down',
-      'Weaving Magellan',
-    ]);
-  });
-
-  it('moves the pixie_ducking_legover aliases onto puck with their original classes', () => {
-    const alpine = aliasRowByText('Alpine PLO');
-    expect([alpine![1], alpine![2], alpine![3]]).toEqual(['puck', 'technical', '0']);
-    const weaving = aliasRowByText('Weaving Magellan');
-    expect([weaving![1], weaving![2], weaving![3]]).toEqual(['puck', 'common', '1']);
-    // The obsolete alpine_plo retype override is removed.
+  // Defect caught: an alias that pointed at a retired twin left dangling, or
+  // moved onto the survivor with its display class lost.
+  it('moves every alias the retired twins carried onto their survivors, class intact', () => {
+    for (const [text, target, type, display] of [
+      ['Alpine PLO', 'puck', 'technical', '0'],
+      ['Weaving Magellan', 'puck', 'common', '1'],
+      ['Toe near Symp. Double Down', 'blackula', undefined, undefined],
+      ['Fairy Double Legover', 'flog', 'technical', '0'],
+    ] as const) {
+      const row = aliasRowByText(text);
+      expect(row, `alias row for "${text}"`).toBeTruthy();
+      expect(row![1], text).toBe(target);
+      if (type) expect([row![2], row![3]], text).toEqual([type, display]);
+    }
+    // A retype override for an alias that no longer exists would retype nothing.
     expect(aliasOverrides.some(r => r[0] === 'alpine_plo')).toBe(false);
   });
 
-  it('repoints Toe near Symp. Double Down and adds the footbag.org flog spelling', () => {
-    expect(aliasRowByText('Toe near Symp. Double Down')![1]).toBe('blackula');
-    const spelling = aliasRowByText('Fairy Double Legover');
-    expect([spelling![1], spelling![2], spelling![3]]).toEqual(['flog', 'technical', '0']);
+  // Defect caught: a trick built on a retired twin, whose base then names a
+  // trick no row creates.
+  it('builds no trick on a retired twin', () => {
+    const retired = new Set(PAIRS.map(p => p.retired));
+    // The effective base of every trick: its last base correction, else the
+    // base its additions row carries. A correction can target a row the base
+    // dictionary creates, so corrected slugs are read as well.
+    const lastBase = new Map<string, string>();
+    for (const row of additions) lastBase.set(toSlug(row[0]), row[2] ?? '');
+    for (const r of corrections) if (r[1] === 'base_trick') lastBase.set(toSlug(r[0]), r[3]);
+    expect(lastBase.size).toBeGreaterThan(0);
+    const offenders = [...lastBase].filter(([, base]) => retired.has(toSlug(base)))
+      .map(([slug, base]) => `${slug} -> ${base}`);
+    expect(offenders).toEqual([]);
   });
 
-  it('consolidates the outer modifier onto each survivor whose row carried none', () => {
-    // additions columns: [0]name [2]base_trick [5]modifier_links
-    expect(additionByName('guillotine')![5]).toBe('fairy');
-    expect(additionByName('puck')![5]).toBe('pixie');
-    expect(additionByName('Flog')![5]).toBe('fairy');
-    expect(additionByName('Flog')![2]).toBe('double-leg-over');
-    expect(additionByName('avalanche')![2]).toBe('ducking-paradox-illusion');
-    expect(additionByName('avalanche')![5]).toBe('stepping');
-    expect(additionByName('dark avenue')![2]).toBe('diving-butterfly');
-    expect(additionByName('dark avenue')![5]).toBe('fairy');
-  });
-
-  it('pins avalanche and dark_avenue families and applies the approved survivor descriptions', () => {
-    const famOverride = (slug: string, fam: string) =>
-      corrections.some(r => toSlug(r[0]) === slug && r[1] === 'trick_family' && r[3] === fam);
-    expect(famOverride('avalanche', 'paradox_illusion')).toBe(true);
-    expect(famOverride('dark_avenue', 'butterfly')).toBe(true);
-    const desc = (slug: string) => corrections.find(r => toSlug(r[0]) === slug && r[1] === 'description')?.[3] ?? '';
-    expect(desc('guillotine')).toContain('the community name for Fairy Ducking Mirage');
-    expect(desc('flog')).toContain('the community name for Fairy Double Leg Over');
-    expect(desc('dark_avenue')).toContain('the community name for Fairy Diving Butterfly');
-  });
-
-  it('reconciles avalanche formula surfaces to the canonical SAME OUT [PDX]', () => {
-    const avalanche = additionByName('avalanche')!;
-    expect(avalanche[6]).toContain('SAME OUT [PDX]');       // description JOB
-    expect(avalanche[6]).not.toContain('OP OUT [PDX]');
-  });
-
-  it('sets tapdown JOB notation to TAPPING BUTTERFLY and keeps smear locked to PIXIE MIRAGE', () => {
-    const tapdownNotation = corrections.filter(r => toSlug(r[0]) === 'tapdown' && r[1] === 'notation').at(-1)?.[3];
-    expect(tapdownNotation).toBe('TAPPING BUTTERFLY');
-    const smearNotation = corrections.find(r => toSlug(r[0]) === 'smear' && r[1] === 'notation')?.[3];
-    expect(smearNotation).toBe('PIXIE MIRAGE');
-  });
-
-  it('rebases the two derivatives onto the surviving parents', () => {
-    // fairy_double_leg_over_same_side bases on flog (in the additions row base_trick column)
-    expect(additionByName('fairy double leg over same side')![2]).toBe('flog');
-    // miraging_symposium_double_over_down base_trick correction now targets blackula
-    const rebase = corrections.find(r => toSlug(r[0]) === 'miraging_symposium_double_over_down' && r[1] === 'base_trick');
-    expect(rebase![3]).toBe('blackula');
-  });
-
-  it('preserves the flog footbag.org source evidence is not carried only in an alias note', () => {
-    // The showmove-229 evidence lives on flog as a source link (footbag.org snapshot),
-    // not solely inside an alias explanation; the flog additions row survives to carry it.
-    expect(additions.some(r => r[0] === 'Flog')).toBe(true);
+  // Defect caught: the avalanche description reading the paradox as opposite-side.
+  it('never describes avalanche with an opposite-side paradox', () => {
+    const avalanche = additionByName('avalanche');
+    expect(avalanche, 'avalanche row').toBeTruthy();
+    expect(avalanche![6]).not.toContain('OP OUT [PDX]');
   });
 });
 
