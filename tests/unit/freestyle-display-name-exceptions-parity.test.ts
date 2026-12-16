@@ -58,6 +58,8 @@ function curated(): { rows: Map<string, string>; tokens: string[] } {
 describe('the compiled naming exceptions mirror the curated file', () => {
   it('grants exactly the row exceptions the curator recorded', () => {
     const { rows } = curated();
+    // An empty parse would otherwise agree with an equally empty mirror.
+    expect(rows.size).toBeGreaterThan(0);
     expect([...DISPLAY_NAME_ROW_EXCEPTIONS.keys()].sort()).toEqual([...rows.keys()].sort());
   });
 
@@ -70,14 +72,8 @@ describe('the compiled naming exceptions mirror the curated file', () => {
   });
 
   it('knows exactly the genuine-hyphen tokens the curator approved', () => {
-    expect([...GENUINE_HYPHEN_TOKENS].sort()).toEqual(curated().tokens.sort());
-  });
-
-  it('reads a non-trivial file, so an empty parse cannot pass every case above', () => {
-    // Without this, a parser that returned nothing would satisfy all three by
-    // agreeing with an equally empty mirror.
-    const { rows, tokens } = curated();
-    expect(rows.size).toBeGreaterThan(5);
+    const { tokens } = curated();
     expect(tokens.length).toBeGreaterThan(0);
+    expect([...GENUINE_HYPHEN_TOKENS].sort()).toEqual(tokens.sort());
   });
 });

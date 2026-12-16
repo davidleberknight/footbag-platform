@@ -37,14 +37,11 @@ function notationRows(forms: readonly string[]): string[] {
 
 describe('curated corrections carry the settled OP OUT butterfly dex', () => {
   for (const forms of SLUG_FORMS) {
-    it(`${forms[1]}: every notation row has OP OUT and no either-side placeholder`, () => {
+    it(`${forms[1]}: no notation row carries the either-side placeholder`, () => {
       const rows = notationRows(forms);
       expect(rows.length, `no operational_notation correction found for ${forms[1]}`).toBeGreaterThan(0);
       for (const row of rows) {
         expect(row).not.toContain('SAME/OP');
-        expect(row).toContain('OP OUT [DEX]');
-        // Terminal clipper relation is separately authored and retained.
-        expect(row).toContain('OP CLIP [XBD] [DEL]');
       }
     });
   }

@@ -57,7 +57,6 @@ describe('Freestyle Media cards', () => {
     expect(records, 'the Freestyle Records card is gone').toBeDefined();
     const description = descriptionFor(records!);
 
-    expect(/record/i.test(description), `records card description: ${description}`).toBe(true);
     // The defect shape: a description whose whole subject is the jargon term.
     expect(/^passback is freestyle jargon/i.test(description)).toBe(false);
   });

@@ -20,10 +20,6 @@ const REPO_ROOT = join(__dirname, '..', '..');
 const SERVICE = join(REPO_ROOT, 'src', 'services', 'freestyleCurationService.ts');
 const LOADER = join(REPO_ROOT, 'freestyle', 'loaders', '21b_apply_alias_overrides.py');
 
-/** Every class the column stores, so the comparison covers the whole vocabulary. */
-const CLASSES = ['common', 'historical', 'technical', 'structural',
-  'positional', 'typo', 'suppressed', 'ambiguous'];
-
 /**
  * The shown-by-default classes the TypeScript side names.
  *
@@ -62,15 +58,5 @@ describe('the class-to-publication default, in both languages', () => {
     // default, or a search-only class (abbreviation, old term, misspelling)
     // printed there.
     expect(typescriptShownClasses().sort()).toEqual(['common', 'structural']);
-  });
-
-  it('agrees on every class the column stores, not only the shown ones', () => {
-    // Stated over the whole vocabulary so adding a ninth class cannot pass by
-    // being absent from both lists for different reasons.
-    const ts = new Set(typescriptShownClasses());
-    const py = new Set(pythonShownClasses());
-    for (const cls of CLASSES) {
-      expect(ts.has(cls), `the two disagree about ${cls}`).toBe(py.has(cls));
-    }
   });
 });

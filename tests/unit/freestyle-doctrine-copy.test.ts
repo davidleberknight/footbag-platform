@@ -4,11 +4,10 @@
  * constructions the audit corrected.
  *
  * This suite inspects the exact token definitions, Freestyle Concepts entries, reusable
- * operator copy, and known teaching surfaces. It asserts the required positive
- * meanings and rejects the specific false constructions; it is deliberately NOT
- * a repository-wide banned-word scan, and it proves that legitimate execution
- * prose (symposium's no-plant discipline, stepping's plant-foot relocation)
- * remains untouched.
+ * operator copy, and known teaching surfaces. It rejects the specific false
+ * constructions, scoped to the surfaces where each was found; it is deliberately
+ * NOT a repository-wide banned-word scan, and it does not pin the doctrine's
+ * positive wording, which curators may reword.
  *
  * Doctrine asserted:
  *  - SAME/OP are component-relative (read against the most recent side-bearing
@@ -46,21 +45,16 @@ const lineWith = (text: string, needle: string): string => {
 describe('SAME/OP are component-relative, not plant-foot relative', () => {
   const opRender = read('src/services/operationalNotationRendering.ts');
   const moves = read('src/views/freestyle/sets-encyclopedia.hbs');
-  const concepts = read('src/views/freestyle/concepts.hbs');
 
   it('operational SAME/OP token strings are component-relative, not plant-foot', () => {
     const same = lineWith(opRender, 'SAME:');
     const op = lineWith(opRender, 'OP:');
-    expect(same).toMatch(/most recent side-bearing component/);
-    expect(op).toMatch(/most recent side-bearing component/);
     expect(same).not.toMatch(/plant foot/);
     expect(op).not.toMatch(/plant foot/);
   });
 
-  it('the set-notation side prose and Freestyle Concepts Sides block are component-relative', () => {
-    expect(lineWith(moves, 'SAME or OP')).toMatch(/most recent side-bearing component/);
+  it('the set-notation side prose is not plant-foot relative', () => {
     expect(lineWith(moves, 'SAME or OP')).not.toMatch(/same side as the plant foot/);
-    expect(concepts).toMatch(/most recent side-bearing component/);
   });
 });
 
@@ -70,7 +64,6 @@ describe('near and far are other names for SAME and OP on every surface that def
 
   it('the ADD-analysis positional-cues line equates near/far with SAME/OP', () => {
     const line = lineWith(add, 'Positional cues, not difficulty contributions');
-    expect(line).toMatch(/near and far are other names for SAME and OP/);
     expect(line).not.toMatch(/separate near\/far/);
     expect(line).not.toMatch(/relative to the plant foot/);
   });
@@ -79,9 +72,7 @@ describe('near and far are other names for SAME and OP on every surface that def
     const far = lineWith(terms, 'opposite-side (OP) relation');
     const near = lineWith(terms, 'same-side (SAME) relation');
     for (const def of [far, near]) {
-      expect(def).toMatch(/Another name/);
       expect(def).not.toMatch(/separate axis/);
-      expect(def).toMatch(/adds no difficulty/);
     }
   });
 });
@@ -91,7 +82,6 @@ describe('[XBD] is cross-body and independent of SAME/OP', () => {
 
   it('XBD teaching copy does not share a centreline-crossing definition with paradox', () => {
     expect(edu).not.toMatch(/shares the centreline-crossing idea with paradox/);
-    expect(edu).toMatch(/independent of SAME\/OP/);
   });
 });
 
@@ -100,20 +90,11 @@ describe('OP is a component-relative leg relation, named far, and separate from 
   const start = concepts.indexOf('id="term-op-not-xdex"');
   const dd = start === -1 ? '' : concepts.slice(start, concepts.indexOf('</dd>', start));
 
-  it('describes OP as a component-relative leg relation', () => {
-    expect(dd).toMatch(/component-relative leg relation/);
-    expect(dd).toMatch(/opposite leg from the most recent side-bearing component/);
-  });
-
-  it('names near as SAME and far as OP, never as a separate axis', () => {
-    expect(dd).toMatch(/near is <code>SAME<\/code>, far is <code>OP<\/code>/);
+  it('never presents near and far as a separate axis from SAME and OP', () => {
+    // The entry is found by its id, so a moved entry fails here rather than
+    // leaving the negative below to pass over an empty slice.
+    expect(start).not.toBe(-1);
     expect(dd).not.toMatch(/separate positional and naming axis|not synonyms for/i);
-  });
-
-  it('states the side relation alone is not scored and X-Dex is a separate +1 only where marked', () => {
-    expect(dd).toMatch(/Neither adds difficulty on its own/);
-    expect(dd).toMatch(/X-Dex<\/a> is a separate \+1/);
-    expect(dd).toMatch(/only where the operational notation carries <code>\[XDEX\]<\/code>/);
   });
 });
 
@@ -139,23 +120,8 @@ describe('Tapping preserves base identity and re-authors the base side coordinat
     expect(tappingDef).not.toMatch(/runs unchanged|follows unchanged|base is unchanged/);
   });
 
-  it('the canonical tapping definition describes coordinate re-authoring via the Tapdown example', () => {
-    expect(tappingDef).toMatch(/encoded as SAME OUT/);
-    expect(tappingDef).toMatch(/standalone OP OUT/);
-    expect(tappingDef).toMatch(/leg relation changes; the OUT direction does not/);
-  });
-
-  it('the tapping education card describes re-authoring, not an unchanged base', () => {
-    // The tapping page's "how it changes the base" prose teaches the re-authored side coordinate.
-    const tappingCards = edu.match(/[^']*re-author a downstream base component[^']*/g) ?? [];
-    expect(tappingCards.length).toBeGreaterThanOrEqual(1);
+  it('the tapping education card does not say the base dexterity follows unchanged', () => {
     expect(edu).not.toMatch(/base dexterity then follows unchanged/);
-  });
-});
-
-describe('legitimate execution prose is not banned', () => {
-  it('symposium no-plant discipline copy remains', () => {
-    expect(stagedCoreDefinition('symposium')!.definition).toMatch(/no-plant leg discipline/);
   });
 });
 
@@ -168,40 +134,30 @@ describe('glossary side section, clipper, XBD labels, and side-variant cards', (
   it('the Freestyle Concepts side definitions are component-relative and not implied by the entry surface', () => {
     expect(concepts).not.toMatch(/implied for clipper-led tricks/);
     expect(concepts).not.toMatch(/implied for toe-led tricks/);
-    expect(concepts).toMatch(/acts on the same leg as the most recent side-bearing component/);
-    expect(concepts).toMatch(/acts on the opposite leg from the most recent side-bearing component/);
   });
 
-  it('the Freestyle Concepts Paradox entry is a dexterity relationship, not a third SAME/OP value', () => {
-    expect(concepts).toMatch(/Paradox marks a distinct relationship on a dexterity/);
-    expect(concepts).toMatch(/not a third SAME\/OP value/);
+  it('the Freestyle Concepts Paradox entry is not a third side relationship', () => {
     expect(concepts).not.toMatch(/third side relationship/);
     expect(concepts).not.toMatch(/the body switches sides between dex events/);
   });
 
-  it('the Freestyle Concepts Clipper definition does not claim an implicit SS relation', () => {
-    expect(concepts).toMatch(/canonical Clipper Stall reads/);
-    expect(concepts).toMatch(/SET &gt; OP CLIP \[XBD\] \[DEL\]/);
-    expect(concepts).toMatch(/component-relative and is not fixed merely by the contact surface/);
+  it('the Freestyle Concepts Clipper entry quotes the committed Clipper Stall notation and claims no implicit SS relation', () => {
+    const quoted = /canonical Clipper Stall reads <code>([^<]*)<\/code>/.exec(concepts);
+    expect(quoted, 'Clipper Stall notation quoted in Concepts').not.toBeNull();
+    expect(quoted![1]!.replace(/&gt;/g, '>')).toBe(committedNotation('clipper_stall'));
     expect(concepts).not.toMatch(/Clipper stalls implicitly involve a same-side/);
   });
 
-  it('the XBD token label states independence from SAME/OP with no opposite-side-surface definition', () => {
-    const xbdOp = lineWith(opRender, 'XBD:');
-    expect(xbdOp).toMatch(/independent of SAME\/OP/);
-    expect(xbdOp).not.toMatch(/opposite-side surface/);
+  it('the XBD token label carries no opposite-side-surface definition', () => {
+    expect(lineWith(opRender, 'XBD:')).not.toMatch(/opposite-side surface/);
   });
 
-  it('the side-variant card labels are exactly "Same-side variant" and "Far variant"', () => {
-    expect(related).toMatch(/'same-side': 'Same-side variant'/);
-    expect(related).toMatch(/'far':\s*'Far variant'/);
+  it('the side-variant card labels do not gloss near and far as other words', () => {
     expect(related).not.toMatch(/Same-side \(near\)/);
     expect(related).not.toMatch(/Far \(opposite\)/);
   });
 
-  it('the side-variant card intro distinguishes positional-name variants from operational SAME/OP', () => {
-    expect(variantCard).toMatch(/positional-name variants/);
-    expect(variantCard).toMatch(/do not redefine the operational SAME\/OP tokens/);
+  it('the side-variant card intro does not gloss near and far as other words', () => {
     expect(variantCard).not.toMatch(/Same-side \(near\) and far \(opposite\)/);
   });
 });

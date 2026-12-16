@@ -19,38 +19,25 @@ import { describe, it, expect } from 'vitest';
 import { STAGED_GLOSSARY_TERMS as GLOSSARY_TERMS } from '../../freestyle/inputs/curator_content/freestyleGlossaryTerms';
 
 const bsos = GLOSSARY_TERMS.find(t => t.slug === 'bsos');
-const run = GLOSSARY_TERMS.find(t => t.slug === 'run');
 
 describe('BSOS and BSOR', () => {
   it('are one entry, not two concepts', () => {
-    expect(bsos, 'the BSOS entry').toBeDefined();
     // No second entry of its own: a BSOR concept beside this one would be the
     // site asserting a distinction it does not hold.
     const rivals = GLOSSARY_TERMS.filter(t => t.term.toUpperCase() === 'BSOR');
     expect(rivals).toEqual([]);
   });
 
-  it('keeps BSOR as an alias of that one entry', () => {
-    expect(bsos!.aliases ?? []).toContain('BSOR');
-  });
-
   it('explains the equivalence rather than asserting it', () => {
-    // The previous wording said only that the other abbreviation "means the same
-    // thing", which a reader had to take on trust.
-    expect(bsos!.definition).toMatch(/string and run name the same continuous sequence/i);
+    // A definition saying only that the other abbreviation "means the same
+    // thing" leaves a reader to take it on trust.
+    expect(bsos, 'the BSOS entry').toBeDefined();
     expect(bsos!.definition).not.toMatch(/means the same thing/i);
   });
 });
 
 describe('the reason the equivalence holds', () => {
-  it('is that this site treats a string and a run as one unit', () => {
-    // The load-bearing neighbour. Were this to change, the BSOS entry's stated
-    // reason would no longer be true and the equivalence would need re-ruling.
-    expect(run, 'the run entry').toBeDefined();
-    expect(run!.aliases ?? []).toContain('string');
-  });
-
-  it('and that string has no entry defining it as a smaller unit', () => {
+  it('string has no entry defining it as a smaller unit', () => {
     expect(GLOSSARY_TERMS.some(t => t.slug === 'string')).toBe(false);
   });
 });

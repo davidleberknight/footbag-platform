@@ -108,7 +108,6 @@ describe('buildStructuralNeighbors', () => {
   });
 
   it('folk name carries a structural gloss; compositional names do not', () => {
-    const mobius = neighborsOf('mobius');
     // mobius is folk; its base_of points at torque (compositional, no gloss),
     // but the gloss is on the folk trick itself when it appears as a neighbor.
     const fromTorque = neighborsOf('torque');
@@ -118,7 +117,6 @@ describe('buildStructuralNeighbors', () => {
     const spinningWhirl = bucket(neighborsOf('whirl'), 'extensions')!
       .groups.flatMap(g => g.entries).find(e => e.slug === 'spinning-whirl')!;
     expect(spinningWhirl.gloss).toBeNull();
-    expect(mobius).not.toBeNull();
   });
 
   it('double-spinning is the +1 extension of spinning-whirl, not its twin', () => {

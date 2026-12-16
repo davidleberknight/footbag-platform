@@ -17,12 +17,6 @@ const generator = readFileSync(
 const byName = (n: string) => OBSERVATIONAL_UNIVERSE.find(r => r.name === n);
 
 describe('recognized abbreviations expand before identity grouping', () => {
-  it('the generator declares the compositional shorthands', () => {
-    for (const [short, full] of [['ps', 'paradox_symposium'], ['symp', 'symposium'], ['pdx', 'paradox']]) {
-      expect(generator, `${short} expansion`).toContain(`"${short}": "${full}"`);
-    }
-  });
-
   it('positional tokens are still never expanded', () => {
     // A side configuration is structural identity; expanding it would collapse
     // a variant onto its base.

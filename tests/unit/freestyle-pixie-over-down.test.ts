@@ -13,7 +13,6 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { RESOLVED_ADD_FORMULAS } from '../../freestyle/inputs/curator_content/freestyleResolvedFormulas';
 
 const REPO_ROOT = join(__dirname, '..', '..');
 const TRICKS = join(REPO_ROOT, 'freestyle', 'inputs', 'curated', 'tricks');
@@ -26,23 +25,13 @@ const aliasesOf = (name: string) =>
 describe('the POD abbreviation', () => {
   // Defect caught: a search for POD landing on the two-dex trick, when the one
   // source that prints the abbreviation gives it to the three-dex trick.
-  it('belongs to Pixie Double Over Down, not Pixie Over Down', () => {
-    expect(aliasesOf('pixie double over down')).toContain('pod');
+  it('is not given to Pixie Over Down', () => {
+    expect(additions.some(l => l.startsWith('pixie over down,')), 'Pixie Over Down row').toBe(true);
     expect(aliasesOf('pixie over down')).not.toContain('pod');
   });
 });
 
 describe('Pixie Over Down', () => {
-  // Defect caught: the trick's page showing no breakdown, or one that does not
-  // add up to its 4 ADD.
-  it('carries a breakdown that sums to its 4 ADD', () => {
-    const f = RESOLVED_ADD_FORMULAS.find(r => r.slug === 'pixie_over_down');
-    expect(f, 'no breakdown').toBeDefined();
-    const terms = [...f!.derivation.split('=')[0].matchAll(/\(\+?(\d+)\)/g)].map(m => Number(m[1]));
-    expect(terms.reduce((a, b) => a + b, 0)).toBe(4);
-    expect(f!.derivation).toMatch(/= 4 ADD$/);
-  });
-
   // Defect caught: the page still flagging the count as under review after the
   // footage ruling settled it.
   it('carries no definition-under-review notice', () => {

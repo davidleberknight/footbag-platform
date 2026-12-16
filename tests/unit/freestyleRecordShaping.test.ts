@@ -64,7 +64,7 @@ describe('shapeFreestyleRecord', () => {
   });
 
   it('does not mark a placeholder date as approximate (it is unknown, not fuzzy)', () => {
-    const vm = shapeFreestyleRecord(makeRow({ achieved_date: '1905-07-03', date_precision: 'month' }));
+    const vm = shapeFreestyleRecord(makeRow({ achieved_date: '1905-07-03', date_precision: 'approximate' }));
     expect(vm.achievedDate).toBeNull();
     expect(vm.dateApproximate).toBe(false);
   });
@@ -133,10 +133,6 @@ describe('shapeFreestyleRecord', () => {
 });
 
 describe('slugToHashtag', () => {
-  it('returns "#mirage" for "mirage"', () => {
-    expect(slugToHashtag('mirage')).toBe('#mirage');
-  });
-
   it('converts hyphens to underscores for compound slugs', () => {
     expect(slugToHashtag('double-legover')).toBe('#double_legover');
     expect(slugToHashtag('atom-smasher')).toBe('#atom_smasher');

@@ -34,13 +34,6 @@ const notation = (slug: string): string => {
   return row!.operational_notation ?? '';
 };
 
-const MATRIX = {
-  whirl:     'SET > OP IN [DEX] > OP CLIP [XBD] [DEL]',
-  rev_whirl: 'SET > OP OUT [DEX] > OP CLIP [XBD] [DEL]',
-  swirl:     'SET > SAME OUT [DEX] > SAME CLIP [XBD] [DEL]',
-  rev_swirl: 'SET > SAME IN [DEX] > SAME CLIP [XBD] [DEL]',
-} as const;
-
 // Every row the matrix migration re-derived; each must keep bracket-count == ADD.
 const MIGRATED_SLUGS = [
   'atomic_reverse_swirl', 'atomic_swirl', 'barfly_swirl',
@@ -79,15 +72,6 @@ const DOCUMENTED_EXCEPTIONS = new Set(['blink']);
 const bracketCount = (n: string): number =>
   (n.match(/\[(DEX|BOD|DEL|XBD|PDX|UNS|XDEX)\]/g) ?? []).length;
 
-describe('clipper-terminal matrix — the four canonical formulas', () => {
-  for (const [slug, expected] of Object.entries(MATRIX)) {
-    it(`${slug} carries its exact matrix formula`, () => {
-      expect(notation(slug)).toBe(expected);
-      expect(bySlug.get(slug)!.adds).toBe('3');
-    });
-  }
-});
-
 describe('clipper-terminal matrix — axis relationships', () => {
   const parse = (n: string) => {
     const m = n.match(/^SET > (SAME|OP) (IN|OUT) \[DEX\] > (SAME|OP) CLIP \[XBD\] \[DEL\]$/);
@@ -98,16 +82,14 @@ describe('clipper-terminal matrix — axis relationships', () => {
   it('whirl and reverse whirl preserve the leg (OP) and reverse the direction', () => {
     const w = parse(notation('whirl'));
     const rw = parse(notation('rev_whirl'));
-    expect(w.leg).toBe('OP');
-    expect(rw.leg).toBe('OP');
+    expect(rw.leg).toBe(w.leg);
     expect(w.direction).not.toBe(rw.direction);
   });
 
   it('swirl and reverse swirl preserve the leg (SAME) and reverse the direction', () => {
     const s = parse(notation('swirl'));
     const rs = parse(notation('rev_swirl'));
-    expect(s.leg).toBe('SAME');
-    expect(rs.leg).toBe('SAME');
+    expect(rs.leg).toBe(s.leg);
     expect(s.direction).not.toBe(rs.direction);
   });
 

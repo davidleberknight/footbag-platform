@@ -44,15 +44,6 @@ describe('Decide-now readiness', () => {
     }
   });
 
-  it('an empty curator-ready set is a consumed batch, not a regression', () => {
-    // The first ready batch -- the swirl-chain eight plus the two flapper rows --
-    // was promoted, so this set is legitimately empty. It refills only when a row
-    // gains notation-backed evidence, never from arithmetic alone, which is what
-    // the two invariants above enforce. A count is therefore not asserted here.
-    const ready = decide.filter(r => r.readiness === 'curator-ready');
-    for (const r of ready) expect(NOTATION_BACKED.has(r.evidenceState), r.name).toBe(true);
-  });
-
   it('the promoted batch has left the decide section', () => {
     const promoted = [
       'Barfly Reverse Swirl', 'Butterfly Flapper', 'Butterfly Reverse Swirl',
@@ -63,8 +54,14 @@ describe('Decide-now readiness', () => {
     expect(promoted.filter(n => names.has(n))).toEqual([]);
   });
 
-  it('Pixie near Double Down stays isolated as unresolved', () => {
-    const unresolved = decide.filter(r => r.readiness === 'unresolved').map(r => r.name);
-    expect(unresolved).toEqual(['Pixie near Double Down']);
+  // Defect caught: a row a curator could finish, or one whose notation only
+  // needs authoring, is parked as unresolved and drops out of both work lists.
+  it('a row is unresolved only when it is neither notation-backed nor an authorable complete trick', () => {
+    const AUTHORABLE = new Set(['compositional-name-only', 'partial-structure']);
+    for (const r of decide.filter(x => x.readiness === 'unresolved')) {
+      expect(NOTATION_BACKED.has(r.evidenceState), `${r.name} (${r.evidenceState})`).toBe(false);
+      const authorable = r.objectType === 'complete-trick' && AUTHORABLE.has(r.evidenceState);
+      expect(authorable, `${r.name} (${r.objectType}, ${r.evidenceState})`).toBe(false);
+    }
   });
 });

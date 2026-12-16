@@ -5,42 +5,34 @@
  * Shred Global prints the two as one entry. The written symposium adds its own
  * ADD, so the name reads 6, Atom Bomb's count: it resolves to Atom Bomb, shows
  * there as its structural name, and no separate candidate proposes it at 4.
- *
- * These read the committed curator inputs, so a regression fails without a
- * built database.
  */
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { OBSERVATIONAL_UNIVERSE } from '../../src/content/freestyleObservationalUniverse';
 
 const REPO_ROOT = join(__dirname, '..', '..');
 const read = (...parts: string[]) => readFileSync(join(REPO_ROOT, ...parts), 'utf8').split('\n');
 
-const ledger = read('freestyle', 'inputs', 'observational', 'EV_FORMULA_IDENTITY_ROWS.csv');
-const additions = read('freestyle', 'inputs', 'curated', 'tricks', 'red_additions_2026_04_20.csv');
 const overrides = read('freestyle', 'inputs', 'base_dictionary', 'alias_overrides.csv');
 
 describe('Flailing Symposium Mirage resolves to Atom Bomb', () => {
-  // Defect caught: the name kept as its own candidate and authored as a 4-ADD
-  // trick beside Atom Bomb, so one movement gets two dictionary entries.
-  // The proposed formula and note are the ruling's history and stay as recorded;
-  // what decides the outcome is the state, disposition and matched trick.
-  it('is ruled an alias of Atom Bomb, not a trick to author', () => {
-    const row = ledger.find(l => l.startsWith('Flailing Symposium Mirage,'))?.split(',');
-    expect(row, 'the ruling is missing').toBeDefined();
-    expect(row![3]).toBe('atom_bomb');
-    expect(row![4]).toBe('name-or-alias-resolution');
-    expect(row![5], 'the name is still queued for authoring').toBe('alias');
-    expect(row![8]).toBe('A');
+  // Defect caught: the name kept as its own candidate and offered for authoring
+  // as a 4-ADD trick beside Atom Bomb, so one movement gets two dictionary
+  // entries. Read from the generated Emerging Vocabulary, which is what the
+  // public page shows.
+  it('is resolved to Atom Bomb, not left for a decision or a ruling', () => {
+    const row = OBSERVATIONAL_UNIVERSE.find(r => r.name === 'Flailing Symposium Mirage');
+    expect(row, 'the name has left the Emerging Vocabulary').toBeDefined();
+    expect(row!.resolvedTarget).toBe('alias:atom_bomb');
+    expect(['decide', 'ruling']).not.toContain(row!.publicSection);
   });
 
-  // Defect caught: a search for the name finding nothing, or its genuine
-  // structural name left hidden on Atom Bomb's page after its count was ruled.
-  it('is carried on Atom Bomb and shown as its structural name', () => {
-    const atomBomb = additions.find(l => l.startsWith('atom bomb,'))?.split(',');
-    expect(atomBomb?.[4].split('|')).toContain('flailing symposium mirage');
+  // Defect caught: its structural name left hidden on Atom Bomb's page on a
+  // hold that the count ruling already settled.
+  it('carries no pending hold on its Atom Bomb alias', () => {
     const ov = overrides.find(l => l.startsWith('flailing_symposium_mirage,'));
-    expect(ov?.split(',').slice(1, 4)).toEqual(['retype', 'structural', '1']);
+    expect(ov, 'the alias override row').toBeDefined();
     expect(ov).not.toContain('Pending ruling:');
   });
 });

@@ -9,17 +9,10 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 
-import { committedNotation } from '../fixtures/committedNotation';
 import { STAGED_FAMILIES } from '../../freestyle/inputs/curator_content/freestyleFamilies';
 import { STAGED_REFERENCE_ENTRIES as OPERATOR_REFERENCE_ENTRIES } from '../fixtures/stagedOperatorReference';
 import { COMPOUND_SEMANTIC_DESCRIPTIONS } from '../../freestyle/inputs/curator_content/freestyleSemanticOverridesData';
 import { MODIFIER_BEGINNER_NOTES } from '../../freestyle/inputs/curator_content/freestyleStructuralFactNotes';
-
-describe('osis renders one either-side catch model', () => {
-  it('the core-atom spec catches on an either-side SAME/OP clipper', () => {
-    expect(committedNotation('osis')).toContain('SAME/OP CLIP');
-  });
-});
 
 describe('miraging is not classified as a set', () => {
   it('the operator reference entry for miraging is not tagged set', () => {

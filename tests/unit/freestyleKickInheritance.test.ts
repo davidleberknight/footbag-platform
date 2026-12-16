@@ -15,6 +15,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { countScoringBrackets } from '../../src/lib/freestyleNotation';
 
 interface SnapshotTrick {
   slug: string;
@@ -45,7 +46,6 @@ const INHERITANCE: Array<[string, string]> = [
   ['miraging_kick', 'mirage'],
 ];
 
-const SCORING = /\[(DEX|BOD|DEL|XBD|PDX|XDEX)\]/g;
 
 describe('named kick variants inherit their base structure and terminal-foot relation', () => {
   for (const [kick, base] of INHERITANCE) {
@@ -65,7 +65,7 @@ describe('named kick variants inherit their base structure and terminal-foot rel
 
     it(`${kick} scores exactly one bracket and 1 ADD; the kick event is non-scoring`, () => {
       const r = row(kick);
-      expect((r.operational_notation!.match(SCORING) || []).length).toBe(1);
+      expect(countScoringBrackets(r.operational_notation ?? '')).toBe(1);
       expect(r.adds).toBe('1');
     });
   }

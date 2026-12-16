@@ -18,6 +18,7 @@ import { readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 import { trickNameToSlug } from '../../src/services/freestyleRecordShaping';
+import { OBSERVATIONAL_UNIVERSE } from '../../src/content/freestyleObservationalUniverse';
 
 const REPO_ROOT = resolve(__dirname, '../..');
 const BASE_CSV = join(REPO_ROOT, 'freestyle/inputs/base_dictionary/tricks.csv');
@@ -114,15 +115,18 @@ describe('freestyle trick naming invariant (committed source)', () => {
     expect(violations.join('\n'), `naming-invariant violations:\n${violations.join('\n')}`).toBe('');
   });
 
-  it('the exception file itself stays consistent: verbatim rows fold to their slugs', () => {
+  // Defect caught: a trick is renamed or retired and its display-name exception
+  // stays behind, granting a verbatim name to a slug that no longer exists.
+  // An exception may also name a not-yet-canonical name from the observational
+  // ledger, so both name sets count.
+  it('grants an exception only to a name the corpus or the observational ledger still carries', () => {
     const { rows } = loadExceptions();
+    const known = new Set([
+      ...loadFinalNames().keys(),
+      ...OBSERVATIONAL_UNIVERSE.map(r => trickNameToSlug(r.name)),
+    ]);
     expect(rows.size).toBeGreaterThan(0);
-    for (const [slug, display] of rows) {
-      // A verbatim exception still names the same trick; only its orthography
-      // (or a curator naming ruling) diverges from the mechanical fold. The
-      // slug must be a real fold of SOME name, so pin it is lowercase-underscore.
-      expect(slug).toMatch(/^[a-z0-9_]+$/);
-      expect(display.trim()).not.toBe('');
-    }
+    const orphans = [...rows.keys()].filter(slug => !known.has(slug));
+    expect(orphans).toEqual([]);
   });
 });

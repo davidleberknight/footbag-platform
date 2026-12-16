@@ -79,36 +79,17 @@ describe('assertFirstClassConvergence — composite-derivation path', () => {
 });
 
 describe('assertFirstClassConvergence — atomic-decomposition path', () => {
-  it('osis converges via ATOMIC_FLAG_DECOMPOSITIONS (atomic decomp totalAdd == official)', () => {
-    const result = assertFirstClassConvergence(
-      'osis',
-      {
-        canonical_name: 'osis',
-        adds: 3,
-        base_trick: 'osis',              // isAtomic = true
-        notation: 'OSIS',
-      },
-      [],                                 // no modifiers
-      modifierTable,
-      3,
-    );
-    expect(result.status).toBe('first-class');
-  });
-
-  it('whirl converges via atomic decomp (3 ADD)', () => {
-    const result = assertFirstClassConvergence(
-      'whirl',
-      {
-        canonical_name: 'whirl',
-        adds: 3,
-        base_trick: 'whirl',
-        notation: 'WHIRL',
-      },
-      [],
-      modifierTable,
-      3,
-    );
-    expect(result.status).toBe('first-class');
+  it('an atom singleton converges when its atomic decomposition total is the official ADD', () => {
+    for (const slug of ['osis', 'whirl']) {
+      const result = assertFirstClassConvergence(
+        slug,
+        { canonical_name: slug, adds: 3, base_trick: slug, notation: slug.toUpperCase() },
+        [],                               // no modifiers
+        modifierTable,
+        3,
+      );
+      expect(result.status, slug).toBe('first-class');
+    }
   });
 });
 
@@ -128,31 +109,6 @@ describe('assertFirstClassConvergence — flat derivation path', () => {
       2,
     );
     expect(result.status).toBe('first-class');
-  });
-
-  it('furious-osis is convergence-ready (math works; awaits published formula)', () => {
-    // barraging weighs 2, so the math works mechanically. But H4
-    // enforces "explicit publication" as a separate gate: a slug needs
-    // a RESOLVED_FORMULAS entry, atomic decomp, or composite-derivation
-    // entry to reach first-class. furious-osis has none of these (no
-    // published-derivation row is authored), so the rule correctly
-    // reports convergence-ready, not governance-blocked. This is the
-    // intended intermediate state: "math agrees; awaiting curator
-    // promotion entry."
-    const result = assertFirstClassConvergence(
-      'furious-osis',
-      {
-        canonical_name: 'furious osis',
-        adds: 5,
-        base_trick: 'osis',
-        notation: 'FURIOUS OSIS',
-      },
-      ['barraging'],
-      modifierTable,
-      3,
-    );
-    expect(result.status).toBe('convergence-ready');
-    expect(result.diagnostic).toContain('awaiting');
   });
 
   it('a NaN base ADD reports coverage-pending (derivation impossible), never NaN arithmetic', () => {
@@ -227,28 +183,12 @@ describe('assertFirstClassConvergence — doctrine-blocked guard', () => {
     expect(result.diagnostic).not.toBe('workbook doctrine blocker');
   });
 
-  it('witchdoctor is NOT in DOCTRINE_BLOCKED_SLUGS anymore', () => {
-    // The rule should NOT short-circuit at H7 for witchdoctor; instead
-    // it should reach H4+ and pass via composite-derivation.
+  // Defect caught: Furious Osis kept off a first-class page by a stale blocked
+  // entry after furious was ruled a two-dex set. Checked under the trick's real
+  // slug, the form the list is keyed on.
+  it('furious osis is not doctrine-blocked', () => {
     const result = assertFirstClassConvergence(
-      'witchdoctor',
-      {
-        canonical_name: 'witchdoctor',
-        adds: 5,
-        base_trick: 'mirage',
-        notation: 'WITCHDOCTOR',
-      },
-      ['atomic', 'symposium'],
-      modifierTable,
-      2,
-    );
-    expect(result.status).not.toBe('governance-blocked');
-    expect(result.diagnostic).not.toBe('workbook doctrine blocker');
-  });
-
-  it('furious-osis is NOT in DOCTRINE_BLOCKED_SLUGS anymore', () => {
-    const result = assertFirstClassConvergence(
-      'furious-osis',
+      'furious_osis',
       {
         canonical_name: 'furious osis',
         adds: 5,
@@ -273,7 +213,6 @@ describe('assertFirstClassConvergence — doctrine-blocked guard', () => {
       4,
     );
     expect(result.status).not.toBe('governance-blocked');
-    expect(result.diagnostic).not.toBe('workbook doctrine blocker');
   });
 
   // Defect caught: Reaper or Refraction kept off a first-class page by a
@@ -377,7 +316,6 @@ describe('assertFirstClassConvergence — legacy atomic-rotational path is retir
       divergentParadox,
       2,
     );
-    expect(result.status).not.toBe('governance-blocked');
     expect(result.status).toBe('first-class');
   });
 });

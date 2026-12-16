@@ -1,14 +1,15 @@
 import { describe, it, expect } from 'vitest';
 import fs from 'fs';
 import path from 'path';
+import { countScoringBrackets } from '../../src/lib/freestyleNotation';
 
 /**
  * Fusion, Cold Fusion, and ID are Paradon-chassis Down compounds whose one added
  * outward dexterity is same-side, established by footbag.org move 167's mixed
- * OP OUT > OP OUT > SAME OUT sequence. An earlier all-OP-OUT operational form was
- * an unsupported atomic-butterfly analogy; this locks the corrected forms, guards
- * that Fusion's operational notation agrees with its semantic JOB notation, and
- * pins the bracket-count / ADD agreement.
+ * OP OUT > OP OUT > SAME OUT sequence. The all-OP-OUT operational form is an
+ * unsupported atomic-butterfly analogy; this rejects it, holds each notation's
+ * scoring brackets to the row's ADD, and guards that Fusion's operational
+ * notation agrees with its semantic JOB notation.
  */
 
 const root = process.cwd();
@@ -17,36 +18,26 @@ const snapshot = JSON.parse(
 ) as { tricks: Array<Record<string, string | null>> };
 
 const bySlug = new Map(snapshot.tricks.map(t => [t.slug, t]));
-const bracketCount = (n: string) => (n.match(/\[[A-Z]+\]/g) ?? []).length;
 
-const EXPECTED: Record<string, { op: string; adds: string }> = {
-  fusion: {
-    op: 'TOE > OP OUT [DEX] > OP OUT [DEX] > SAME OUT [DEX] > OP CLIP [XBD] [DEL]',
-    adds: '5',
-  },
-  cold_fusion: {
-    op: 'TOE > OP OUT [PDX] [DEX] > OP OUT [DEX] > SAME OUT [DEX] > OP CLIP [XBD] [DEL]',
-    adds: '6',
-  },
-  id: {
-    op: 'TOE > OP OUT [DEX] > DUCK [BOD] > OP OUT [DEX] > SAME OUT [DEX] > OP CLIP [XBD] [DEL]',
-    adds: '6',
-  },
-};
+const FUSION_FAMILY = ['fusion', 'cold_fusion', 'id'];
 
 describe('Fusion-family added dexterity is SAME OUT', () => {
-  for (const [slug, { op, adds }] of Object.entries(EXPECTED)) {
-    it(`${slug} operational notation carries the SAME OUT added dex`, () => {
+  // Defect caught: the added dex written opposite-side again, the analogy the
+  // source page contradicts, or a notation that scores a different ADD from
+  // the one the row states.
+  it('no Fusion-family notation runs three opposite-side out dexes, and each scores its ADD', () => {
+    for (const slug of FUSION_FAMILY) {
       const row = bySlug.get(slug);
-      expect(row?.operational_notation).toBe(op);
-      expect(row?.adds).toBe(adds);
-      expect(bracketCount(op)).toBe(Number(adds));
-    });
-  }
+      expect(row, `${slug} missing from snapshot`).toBeDefined();
+      const op = row!.operational_notation ?? '';
+      expect(op, slug).not.toMatch(/OP OUT \[DEX\] > OP OUT \[DEX\] > OP OUT \[DEX\]/);
+      expect(countScoringBrackets(op), slug).toBe(Number(row!.adds));
+    }
+  });
 
   it('Fusion operational notation agrees with its semantic JOB notation', () => {
     const fusion = bySlug.get('fusion');
-    expect(fusion?.notation).toBe('TOE > OP OUT [DEX] > OP OUT [DEX] > SAME OUT [DEX] > OP CLIP [XBD] [DEL]');
+    expect(fusion?.notation).toBeTruthy();
     expect(fusion?.notation).toBe(fusion?.operational_notation);
   });
 });

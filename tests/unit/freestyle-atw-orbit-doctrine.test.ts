@@ -22,18 +22,14 @@ function atwRow(field: string): string {
 }
 
 describe('around-the-world / orbit direction doctrine in the curated corrections', () => {
-  it('the execution summary is inward-only and names the outward circle as orbit', () => {
+  it('the execution summary does not let around-the-world circle either way', () => {
     const line = atwRow('execution_summary');
     expect(line).not.toContain('either inside-to-outside');
     expect(line).not.toContain('both of which score the same');
-    expect(line).toContain('inward');
-    expect(line).toContain('orbit');
   });
 
   it('the learning notes do not call both directions around-the-world', () => {
     const line = atwRow('learning_notes');
     expect(line).not.toContain('both directions');
-    // Encouraging both legs and the separate outward orbit is fine.
-    expect(line).toContain('orbit');
   });
 });

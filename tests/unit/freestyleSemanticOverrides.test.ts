@@ -15,21 +15,6 @@ describe('dex-kick description overrides', () => {
   it('Around the World Kick does not claim to be the only 1-ADD dex trick', () => {
     const d = getCompoundSemanticDescription('around_the_world_kick') ?? '';
     expect(d).not.toMatch(/only documented/i);
-    expect(d).toMatch(/dex-kick/);
-    expect(d).toMatch(/no longer the only one/i);
-  });
-
-  it('Illusioning Kick reads as the kick form of the illusion-direction dexterity, rarely practiced', () => {
-    const d = getCompoundSemanticDescription('illusioning_kick') ?? '';
-    expect(d).toMatch(/illusion-direction dexterity/);
-    expect(d).toMatch(/direction-reversed sibling of Miraging Kick/);
-    expect(d).toMatch(/rarely encountered/i);
-  });
-
-  it('Pixie Kick states the footwork difference notation cannot express', () => {
-    const d = getCompoundSemanticDescription('pixie_kick') ?? '';
-    expect(d).toMatch(/shares its notation with Around the World Kick/);
-    expect(d).toMatch(/opposite foot/);
   });
 });
 

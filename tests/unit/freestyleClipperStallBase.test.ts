@@ -45,33 +45,29 @@ const STALL_TERMINAL_COMPOUNDS: ReadonlyArray<{ slug: string; operatorAdd: numbe
 ];
 
 describe('clipper-stall base decomposition', () => {
-  it('the clipper_stall base row exists and carries 2 ADD', () => {
+  // Defect caught: a delay-terminal compound decomposed on the 1-ADD clipper
+  // kick, or an ADD that does not close as operator weight plus its base's ADD.
+  it('every delay-terminal compound decomposes on clipper_stall and its ADD arithmetic closes', () => {
     const base = bySlug.get('clipper_stall');
-    expect(base).toBeDefined();
-    expect(base!.adds).toBe('2');
-  });
-
-  for (const { slug, operatorAdd } of STALL_TERMINAL_COMPOUNDS) {
-    it(`${slug} decomposes on clipper_stall and its ADD arithmetic closes`, () => {
+    expect(base, 'clipper_stall base row').toBeDefined();
+    for (const { slug, operatorAdd } of STALL_TERMINAL_COMPOUNDS) {
       const row = bySlug.get(slug);
       expect(row, `${slug} missing from snapshot`).toBeDefined();
-      expect(row!.base_trick).toBe('clipper_stall');
-      expect(Number(row!.adds)).toBe(operatorAdd + 2);
-    });
+      expect(row!.base_trick, slug).toBe('clipper_stall');
+      expect(Number(row!.adds), slug).toBe(operatorAdd + Number(base!.adds));
+    }
+  });
 
-    it(`${slug} lands in the cross-body delay ([XBD] [DEL] terminal)`, () => {
-      const row = bySlug.get(slug)!;
-      expect(row.operational_notation).toBeTruthy();
-      expect(row.operational_notation!).toMatch(/CLIP \[XBD\] \[DEL\]$/);
-    });
-  }
+  it('every delay-terminal compound lands in the cross-body delay ([XBD] [DEL] terminal)', () => {
+    for (const { slug } of STALL_TERMINAL_COMPOUNDS) {
+      expect(bySlug.get(slug)!.operational_notation ?? '', slug).toMatch(/CLIP \[XBD\] \[DEL\]$/);
+    }
+  });
 
   it('flying_clipper is a kick, not a stall: base stays clipper and no [DEL]', () => {
     const row = bySlug.get('flying_clipper');
     expect(row).toBeDefined();
     expect(row!.base_trick).toBe('clipper');
-    expect(row!.operational_notation).toBeTruthy();
     expect(row!.operational_notation!).not.toContain('[DEL]');
-    expect(row!.operational_notation!).toContain('[BOD]');
   });
 });

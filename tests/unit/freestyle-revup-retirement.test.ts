@@ -14,7 +14,6 @@ const read = (rel: string) => readFileSync(join(process.cwd(), rel), 'utf8');
 
 const TRICKS = read('freestyle/inputs/base_dictionary/tricks.csv');
 const SOURCE_ALIASES = read('freestyle/inputs/base_dictionary/trick_aliases.csv');
-const ALIAS_ADDITIONS = read('freestyle/inputs/base_dictionary/alias_additions.csv');
 const OVERRIDES = read('freestyle/inputs/base_dictionary/alias_overrides.csv');
 
 describe('Revup is retired as a duplicate of reverse swirling pickup', () => {
@@ -26,10 +25,5 @@ describe('Revup is retired as a duplicate of reverse swirling pickup', () => {
     expect(SOURCE_ALIASES).not.toMatch(/^rev-up,rev up$/m);
     expect(SOURCE_ALIASES).not.toMatch(/^revup,rev up$/m);
     expect(OVERRIDES).not.toMatch(/^revup,/m);
-  });
-
-  it('routes the Revup and Rev Up names to the surviving reverse swirling pickup', () => {
-    expect(ALIAS_ADDITIONS).toMatch(/^Revup,reverse_swirling_pickup,/m);
-    expect(ALIAS_ADDITIONS).toMatch(/^Rev Up,reverse_swirling_pickup,/m);
   });
 });

@@ -18,6 +18,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { countScoringBrackets } from '../../src/lib/freestyleNotation';
 
 interface SnapshotTrick {
   slug: string;
@@ -38,26 +39,25 @@ describe('1 ADD inventory carries an explicit terminal-type marker', () => {
     expect(oneAddRows.length).toBeGreaterThanOrEqual(25);
   });
 
-  for (const row of oneAddRows) {
-    if (TERMINAL_EXEMPT.has(row.slug)) continue;
-    it(`${row.slug} ends in [DEL] or [KICK]`, () => {
-      expect(row.operational_notation, `${row.slug} operational notation`).toBeTruthy();
-      expect(row.operational_notation!).toMatch(/\[(DEL|KICK)\]$/);
-    });
-  }
+  it('every non-exempt 1 ADD row ends in [DEL] or [KICK]', () => {
+    for (const row of oneAddRows) {
+      if (TERMINAL_EXEMPT.has(row.slug)) continue;
+      expect(row.operational_notation ?? '', row.slug).toMatch(/\[(DEL|KICK)\]$/);
+    }
+  });
 
-  it('the kick-only clipper and the airborne flying kicks carry the non-scoring [KICK] terminal', () => {
+  // Defect caught: a kick regressing to a stall ending, which the [DEL]-or-[KICK]
+  // check above would accept.
+  it('the kick-only clipper and the airborne flying kicks end on the [KICK] terminal', () => {
     const bySlug = new Map(snapshot.tricks.map(t => [t.slug, t]));
-    expect(bySlug.get('clipper')?.operational_notation).toBe('CLIP [XBD] [KICK]');
-    expect(bySlug.get('flying_inside')?.operational_notation).toBe('FLYING [BOD] > SAME INSIDE [KICK]');
-    expect(bySlug.get('flying_outside')?.operational_notation).toBe('FLYING [BOD] > SAME OUTSIDE [KICK]');
+    for (const slug of ['clipper', 'flying_inside', 'flying_outside']) {
+      expect(bySlug.get(slug)?.operational_notation ?? '', slug).toMatch(/\[KICK\]$/);
+    }
   });
 
   it('the [KICK] marker never counts toward scoring brackets: every 1 ADD row has exactly one', () => {
-    const SCORING = /\[(DEX|BOD|DEL|XBD|PDX|UNS|XDEX)\]/g;
     for (const row of oneAddRows) {
-      const count = (row.operational_notation ?? '').match(SCORING)?.length ?? 0;
-      expect(count, `${row.slug} scoring brackets`).toBe(1);
+      expect(countScoringBrackets(row.operational_notation ?? ''), `${row.slug} scoring brackets`).toBe(1);
     }
   });
 });

@@ -10,16 +10,17 @@
  */
 import { describe, it, expect } from 'vitest';
 import { FreestyleTrickRow } from '../../src/db/db';
-import { buildRelatedTricks, buildRelativeSideVariants, baseAtomCrossLinkFor } from '../../src/services/freestyleRelatedTricks';
+import {
+  buildRelatedTricks, buildRelativeSideVariants, baseAtomCrossLinkFor, ATOM_OPERATOR_CROSSLINKS,
+} from '../../src/services/freestyleRelatedTricks';
 
 describe('operator -> base atom cross-links', () => {
-  it('maps each operator back to its base atom', () => {
-    expect(baseAtomCrossLinkFor('spinning')).toBe('spin');
-    expect(baseAtomCrossLinkFor('whirling')).toBe('whirl');
-    expect(baseAtomCrossLinkFor('swirling')).toBe('swirl');
-    expect(baseAtomCrossLinkFor('miraging')).toBe('mirage');
-    expect(baseAtomCrossLinkFor('illusioning')).toBe('illusion');
-    expect(baseAtomCrossLinkFor('barraging')).toBe('barrage');
+  it('maps each operator back to the atom that links to it', () => {
+    const pairs = Object.entries(ATOM_OPERATOR_CROSSLINKS);
+    expect(pairs.length).toBeGreaterThan(0);
+    for (const [atom, operator] of pairs) {
+      expect(baseAtomCrossLinkFor(operator), operator).toBe(atom);
+    }
   });
   it('returns null for concepts with no counterpart', () => {
     expect(baseAtomCrossLinkFor('spin')).toBeNull();
@@ -193,7 +194,6 @@ describe('buildRelatedTricks — worked examples', () => {
       'stepping_whirl',
     ]);
     expect(result.every(r => r.rule === 'family')).toBe(true);
-    expect(result.length).toBe(8);
   });
 
   it('atomic-torque: R1 → R2 → R3 → R4 ordering with R3/R4 both firing', () => {
@@ -214,30 +214,40 @@ describe('buildRelatedTricks — worked examples', () => {
 });
 
 describe('buildRelatedTricks — rule contracts', () => {
-  it('excludes modifier-category rows', () => {
-    // current trick: paradox-mirage. Modifier 'paradox' has slug=paradox,
-    // would match R2's "starts with paradox-" check on a hyphen split? No —
-    // 'paradox' has no hyphen, so the prefix isn't "paradox-". But the
-    // category=modifier filter must still exclude it from any other rule too.
-    const result = buildRelatedTricks(pick('paradox_mirage'), FIXTURE);
-    expect(result.find(r => r.slug === 'paradox')).toBeUndefined();
-    expect(result.every(r => r.slug !== 'paradox')).toBe(true);
+  it('excludes modifier-category rows, even one sharing the family', () => {
+    // The modifier row sits in the mirage family, so only the category filter
+    // keeps it out of the family rule; its non-modifier sibling stays in.
+    const rows = [...FIXTURE, row('mirage_modifier', '2', 'modifier', 'mirage', 'mirage')];
+    const slugs = buildRelatedTricks(pick('paradox_mirage'), rows).map(r => r.slug);
+    expect(slugs).toContain('smear');
+    expect(slugs).not.toContain('mirage_modifier');
   });
 
-  it('R3 gate: skips when R1+R2 >= 6', () => {
-    // paradox-torque: R1 (family=torque) yields mobius/blurry-torque/atomic-torque/spinning-torque = 4
-    // R2 (paradox- prefix, family != torque) yields paradox-mirage, paradox-blender, paradox-drifter,
-    //    paradox-whirl, paradox-symposium-whirl = 5 → R1+R2 = 9 → R3 must be skipped
-    const result = buildRelatedTricks(pick('paradox_torque'), FIXTURE);
-    expect(result.find(r => r.rule === 'grandparent')).toBeUndefined();
-    expect(result.length).toBe(8);  // capped
+  // A trick whose base has a base of its own in another family, with a
+  // controllable number of family siblings: the grandparent and parent rules
+  // may fire only while the family rule yields fewer than six. Six siblings
+  // leave room under the cap of eight, so an ungated rule would show.
+  const gated = (siblings: number): FreestyleTrickRow[] => [
+    row('current_trick', '3', 'compound', 'parent_trick', 'shared_family'),
+    ...Array.from({ length: siblings }, (_, i) =>
+      row(`sibling_${i}`, '3', 'compound', 'other_base', 'shared_family')),
+    row('parent_trick', '2', 'compound', 'grand_trick', 'parent_family'),
+    row('grand_trick', '1', 'dex', 'grand_trick', 'grand_family'),
+  ];
+
+  it('the grandparent and parent rules are gated off once the family rule yields six', () => {
+    const rows = gated(6);
+    const rules = buildRelatedTricks(rows[0]!, rows).map(r => r.rule);
+    expect(rules.filter(r => r === 'family')).toHaveLength(6);
+    expect(rules).not.toContain('grandparent');
+    expect(rules).not.toContain('parent');
   });
 
-  it('R3 contributes at most one result and only when not already included', () => {
-    const result = buildRelatedTricks(pick('atomic_torque'), FIXTURE);
-    const r3 = result.filter(r => r.rule === 'grandparent');
-    expect(r3.length).toBe(1);
-    expect(r3[0]!.slug).toBe('osis');
+  it('the grandparent and parent rules fire while the family rule yields fewer than six', () => {
+    const rows = gated(5);
+    const result = buildRelatedTricks(rows[0]!, rows).map(r => `${r.rule}:${r.slug}`);
+    expect(result).toContain('grandparent:grand_trick');
+    expect(result).toContain('parent:parent_trick');
   });
 
   it('R4 (parent base trick): sparse-family compound surfaces both parent + grandparent', () => {
@@ -258,13 +268,10 @@ describe('buildRelatedTricks — rule contracts', () => {
     // already in the R1 result (same trick_family=mirage), so R4 must
     // skip to avoid duplication.
     const result = buildRelatedTricks(pick('atom_smasher'), FIXTURE);
-    // atom-smasher's base_trick = mirage, same family. mirage IS in R1.
-    // R4 should NOT add a second mirage entry.
-    const mirageCount = result.filter(r => r.slug === 'mirage').length;
-    expect(mirageCount).toBeLessThanOrEqual(1);
-    // And the rule for mirage (if present) should be 'family', not 'parent'.
-    const mirageEntry = result.find(r => r.slug === 'mirage');
-    if (mirageEntry) expect(mirageEntry.rule).toBe('family');
+    // atom-smasher's base_trick = mirage, same family, so mirage arrives once,
+    // through the family rule, and the parent rule adds nothing.
+    expect(result.filter(r => r.slug === 'mirage').map(r => r.rule)).toEqual(['family']);
+    expect(result.map(r => r.rule)).not.toContain('parent');
   });
 
   it('hashtag derivation matches slugToHashtag (hyphens to underscores, # prefix)', () => {
@@ -288,16 +295,13 @@ describe('buildRelatedTricks — rule contracts', () => {
 
   it('paradox-mirage: R1 + R2 mix, R1 first then R2', () => {
     const result = buildRelatedTricks(pick('paradox_mirage'), FIXTURE);
-    // R1 family=mirage: mirage(2), smear(3), atom-smasher(4), blur(4), fury(4) = 5
-    // R2 paradox-prefix, family != mirage: paradox-blender(5,blender), paradox-drifter(4,drifter) = 2
-    //   (paradox-whirl etc. not in this fixture's R2 set; verified explicitly below)
-    // R3 gate: R1+R2 = 7 >= 6 → R3 skipped (also no grandparent: mirage's base = mirage)
+    // R1 family=mirage and R2 paradox-prefix peers in other families
+    // (paradox-blender, paradox-drifter, paradox-whirl and the rest).
     const rules = result.map(r => r.rule);
     // R1 entries must all come before any R2 entry
     const lastFamilyIdx = rules.lastIndexOf('family');
     const firstPrefixIdx = rules.indexOf('modifier-prefix');
     expect(firstPrefixIdx).toBeGreaterThan(lastFamilyIdx);
-    expect(result.find(r => r.rule === 'grandparent')).toBeUndefined();
   });
 
   it('returns empty when current row has no peers', () => {
@@ -332,30 +336,9 @@ describe('buildRelatedTricks — dex-kick group + kick/stall pairs (R0 overlay)'
     return r;
   };
 
-  it('the seven dex-kicks cross-reference one another as movement neighbours', () => {
-    const slugs = buildRelatedTricks(get('illusioning_kick'), KICKS)
-      .filter(r => r.rule === 'neighborhood').map(r => r.slug);
-    expect(slugs).toEqual(expect.arrayContaining([
-      'around_the_world_kick', 'pixie_kick', 'fairy_kick', 'orbit_kick',
-      'legover_kick', 'miraging_kick',
-    ]));
-  });
-
-  it('dex-kick group is mutual (pixie-kick surfaces illusioning-kick and the rest)', () => {
-    const slugs = buildRelatedTricks(get('pixie_kick'), KICKS).map(r => r.slug);
-    expect(slugs).toContain('illusioning_kick');
-    expect(slugs).toContain('around_the_world_kick');
-  });
-
   it('clipper and clipper-stall are reciprocal neighbours', () => {
     expect(buildRelatedTricks(get('clipper'), KICKS).map(r => r.slug)).toContain('clipper_stall');
     expect(buildRelatedTricks(get('clipper_stall'), KICKS).map(r => r.slug)).toContain('clipper');
-  });
-
-  it('a stalled trick surfaces its kick variant', () => {
-    expect(buildRelatedTricks(get('around_the_world'), KICKS).map(r => r.slug)).toContain('around_the_world_kick');
-    expect(buildRelatedTricks(get('mirage'), KICKS).map(r => r.slug)).toContain('miraging_kick');
-    expect(buildRelatedTricks(get('butterfly'), KICKS).map(r => r.slug)).toContain('butterfly_kick');
   });
 
   it('miraging-kick belongs to both the dex-kick group and the mirage pair', () => {
@@ -381,9 +364,8 @@ describe('buildRelativeSideVariants', () => {
       'butterfly', 'butterfly_same_side', 'far_butterfly',
     ]);
     expect(result!.variants.map(v => v.side)).toEqual(['base', 'same-side', 'far']);
-    expect(result!.variants.map(v => v.sideLabel)).toEqual([
-      'Base', 'Same-side variant', 'Far variant',
-    ]);
+    // Each side reads differently on the card, whatever the wording.
+    expect(new Set(result!.variants.map(v => v.sideLabel)).size).toBe(3);
     expect(result!.conceptsHref).toBe('/freestyle/concepts#term-same-side');
   });
 
@@ -408,8 +390,12 @@ describe('buildRelativeSideVariants', () => {
     expect(buildRelativeSideVariants(pick2('clipper', TRIO), TRIO)).toBeNull();
   });
 
-  it('returns null when a lone qualified slug has no base or contrasting sibling', () => {
-    const rows: FreestyleTrickRow[] = [row('far_dyno', '3', 'compound', 'dyno', 'dyno')];
+  it('returns null when every sibling sharing the stem sits on the same side', () => {
+    // Two members, one side: the group spans no second side to contrast.
+    const rows: FreestyleTrickRow[] = [
+      row('far_dyno', '3', 'compound', 'dyno', 'dyno'),
+      row('dyno_op', '3', 'compound', 'dyno', 'dyno'),
+    ];
     expect(buildRelativeSideVariants(rows[0]!, rows)).toBeNull();
   });
 

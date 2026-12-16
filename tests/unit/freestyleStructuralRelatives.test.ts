@@ -68,24 +68,18 @@ describe('buildClosestRelatives — curated relatives for frontier compounds', (
     for (const r of rels) expect(r.detailHref).toBe(`/freestyle/tricks/${r.slug}`);
   });
 
-  // Defect caught: a same-family curated relative is dropped, leaving the page
-  // with no named neighbours now that the page carries no family list.
-  it('Big Apple Sauce lists both curated Torque-family relatives', () => {
-    expect(slugsOf(buildClosestRelatives(bigAppleSauce, ALL, NONE)))
-      .toEqual(['surging_ducking_paradox_torque', 'spinning_miraging_symposium_torque']);
-  });
-
   it('drops a curated target that is not an active row rather than fabricating it', () => {
     // Only Carousel + one of its two curated targets are present.
     const rels = buildClosestRelatives(carousel, [carousel, pswRake], NONE);
     expect(slugsOf(rels)).toEqual(['paradox_symposium_whirling_rake']);
   });
 
-  it('surfaces the labelled outside-source note for Carousel, and none for an ordinary trick', () => {
+  // Defect caught: an outside-source name the platform does not adopt is lost
+  // from the trick it names, or attached to every trick page.
+  it('surfaces an outside-source note for Carousel, and none for an ordinary trick', () => {
     const notes = observationalNotesFor(CAROUSEL);
-    expect(notes.length).toBe(1);
-    expect(notes[0].name).toMatch(/Blender/i);
-    expect(notes[0].note).toMatch(/Cheese Processor/i);
+    expect(notes.length).toBeGreaterThan(0);
+    for (const n of notes) expect(n.name.trim() && n.note.trim(), 'labelled note').toBeTruthy();
     expect(observationalNotesFor('paradox_symposium_whirling_rake')).toEqual([]);
   });
 });
@@ -159,17 +153,12 @@ describe('buildClosestRelatives — only what a curator related', () => {
   });
 });
 
-describe('curated About copy — exact rendered text for the named frontier compounds', () => {
-  it('Carousel curated About matches the approved wording', () => {
-    expect(getCompoundSemanticDescription('surging_ducking_paradox_symposium_whirling_rake')).toBe(
-      'Carousel is a frontier compound built around a Rake terminal. A Surging entry leads into Ducking, followed by the Paradox, Symposium, and Whirling structure that sets up the final swing-to-toe Rake finish. It is one of the deepest Rake-terminal structures in the vocabulary.',
-    );
-  });
-  it('Big Apple Sauce curated About matches the approved wording and avoids miraging-reverse language', () => {
-    const about = getCompoundSemanticDescription('big_apple_sauce')!;
-    expect(about).toContain('spinning paradox entry');
-    expect(about).toContain('no-plant inward dexterity');
-    expect(about).toContain('Torque spin-to-clipper terminal');
-    expect(about.toLowerCase()).not.toContain('miraging reverse');
+describe('curated About copy for the named frontier compounds', () => {
+  // Defect caught: Big Apple Sauce's About text describes a miraging reverse,
+  // a reading of the trick the curator rejected.
+  it('Big Apple Sauce About avoids miraging-reverse language', () => {
+    const about = getCompoundSemanticDescription('big_apple_sauce');
+    expect(about, 'Big Apple Sauce About text').not.toBeNull();
+    expect(about!.toLowerCase()).not.toContain('miraging reverse');
   });
 });

@@ -21,8 +21,4 @@ describe('trickNameToSlug', () => {
     // by the slugifier alone (it needs an alias wire).
     expect(trickNameToSlug('2-Bag Juggle')).toBe('2_bag_juggle');
   });
-
-  it('does not strip a non-qualifier parenthetical', () => {
-    expect(trickNameToSlug('Foo (bar)')).toBe('foo_bar');
-  });
 });

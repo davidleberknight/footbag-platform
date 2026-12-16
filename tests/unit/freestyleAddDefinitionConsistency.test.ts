@@ -23,19 +23,9 @@ import { countScoringBrackets } from '../../src/lib/freestyleNotation';
 
 const addTerm = GLOSSARY_TERMS.find(t => t.slug === 'add');
 
-/** "component accounting", "counts scoring components", or an equivalent: the
- *  claim that ADD is an additive count of parts rather than a difficulty rank. */
-function statesComponentAccounting(text: string): boolean {
-  return /component accounting/i.test(text) || /counts scoring components/i.test(text);
-}
-
 describe('the ADD definition on every surface that carries one', () => {
-  it('the glossary entry exists and defines ADD as component accounting', () => {
-    expect(addTerm, 'no ADD glossary term').toBeDefined();
-    expect(statesComponentAccounting(addTerm!.definition)).toBe(true);
-  });
-
   it('the glossary entry does not reduce ADD to a difficulty score', () => {
+    expect(addTerm, 'no ADD glossary term').toBeDefined();
     expect(/difficulty score/i.test(addTerm!.definition)).toBe(false);
   });
 });

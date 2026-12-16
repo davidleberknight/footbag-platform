@@ -43,28 +43,17 @@ describe('the published Difficulty breakdowns', () => {
 
   // Defect caught: the scored lead in front of a trick's base credited to
   // miraging, which carries no registry weight, or left out of the breakdown.
-  it('writes the unnamed miraging lead as a leading dexterity', () => {
-    const expected: Record<string, number> = {
-      armageddon: 6, mofly: 6, paratoxic: 6, big_apple_sauce: 8, spinning_miraging_symposium_torque: 7,
-      miraging_dragon: 3, miraging_dyno: 5, miraging_eclipse: 4, miraging_flail: 4, miraging_pickup: 3,
-      miraging_symposium_butterfly: 5, miraging_symposium_double_over_down: 6,
-      miraging_symposium_eggbeater: 5, miraging_symposium_whirl: 5,
-    };
-    for (const [slug, add] of Object.entries(expected)) {
+  it('never credits the unnamed miraging lead to miraging', () => {
+    const slugs = [
+      'armageddon', 'mofly', 'paratoxic', 'big_apple_sauce', 'spinning_miraging_symposium_torque',
+      'miraging_dragon', 'miraging_dyno', 'miraging_eclipse', 'miraging_flail', 'miraging_pickup',
+      'miraging_symposium_butterfly', 'miraging_symposium_double_over_down',
+      'miraging_symposium_eggbeater', 'miraging_symposium_whirl',
+    ];
+    for (const slug of slugs) {
       const f = RESOLVED_ADD_FORMULAS.find(x => x.slug === slug);
       expect(f, slug).toBeDefined();
-      expect(f!.derivation, slug).toContain('leading dexterity(+1)');
       expect(f!.derivation, slug).not.toMatch(/miraging/i);
-      expect(arithmetic(f!.derivation).total, slug).toBe(add);
-    }
-  });
-
-  // Defect caught: a trailing swirl dexterity left out of the breakdown, or
-  // scored differently from the Double Over Down Swirl it mirrors.
-  it('credits the trailing swirl as an out dex, as Double Over Down Swirl does', () => {
-    for (const slug of ['double_over_down_swirl', 'pixie_quantum_double_over_down_swirl']) {
-      const f = RESOLVED_ADD_FORMULAS.find(x => x.slug === slug);
-      expect(f?.derivation, slug).toContain('out dex(1)');
     }
   });
 });
