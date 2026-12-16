@@ -30,7 +30,6 @@ Modes (exactly one required):
                   scripts/reset-local-db.sh + legacy_data/run_pipeline.sh
                   csv_only.
                   Requires: legacy_data/event_results/canonical_input/*.csv
-                            and legacy_data/event_results/seed/mvfp_full/*.csv
                             present.
 
   --db-only       Fast platform DB rebuild, equivalent to running

@@ -371,9 +371,10 @@ resource "aws_s3_bucket_public_access_block" "media_dr" {
 # ── Media lifecycle ──────────────────────────────────────────────────────────
 # Two rules:
 #   - expire-old-media-versions: noncurrent versions cleaned after 30 days.
-#     Avatar keys are stable per member, so replacement uploads overwrite-in-
-#     place under versioning. Without expiration, every replacement would
-#     accumulate old bytes forever. 30 days gives operator headroom.
+#     Versioning keeps a deleted media object recoverable by an operator;
+#     the 30-day expiry bounds that recovery headroom, so deleted bytes
+#     (a replaced avatar, a removed upload, an erasure) do not accumulate
+#     forever.
 #   - expire-pending-uploads: objects under the configured pending/ prefix are
 #     hard-deleted after 24 hours. Defense in depth for the async curator
 #     video upload flow (DD §6.8): the worker deletes pending sources on

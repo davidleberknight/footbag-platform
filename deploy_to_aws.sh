@@ -1028,6 +1028,21 @@ elif (( MODE_CODE_ONLY == 1 )); then
         echo "  maintainer, or --public-data on staging without the private checkout)." >&2
       fi
       echo "" >&2
+    elif [[ "$DEPLOY_TARGET" == "footbag-production" ]]; then
+      # On production a drift reaching here always lacks a table or column the
+      # release needs (a database that only holds more is let through above),
+      # and the host half refuses every such deploy before promoting. Nothing an
+      # operator types here can change that, so asking would only spend the
+      # build, the image export and the transfer before the same refusal.
+      cr_error "the database on '$DEPLOY_TARGET' lacks tables or columns this release needs, and production never ships code past that. Nothing was deployed."
+      # One table|column per line, no spaces, so each word is one row.
+      # shellcheck disable=SC2086
+      printf '  the release needs, the database lacks: %s\n' \
+        $(comm -23 <(sort -u <<< "$_expected_fp") <(sort -u <<< "$_host_fp")) >&2
+      echo "Apply the schema change as a numbered migration (scripts/deploy-migrate.sh)," >&2
+      echo "  or, before go-live, run a rebuild deploy" >&2
+      echo "  (bash deploy_to_aws.sh --target production --all-data)." >&2
+      exit 1
     elif [[ "${FOOTBAG_KEEP_DB_ACK_SCHEMA_DRIFT:-}" == "1" ]]; then
       echo "  FOOTBAG_KEEP_DB_ACK_SCHEMA_DRIFT=1 → proceeding code-only despite schema drift." >&2
     elif (( HAS_MODE == 0 )); then
@@ -1043,21 +1058,11 @@ elif (( MODE_CODE_ONLY == 1 )); then
       # why that branch is no longer a special case.
       cr_error "schema drift detected and this deploy states no intent for the database."
       echo "Choose one explicitly and re-run:" >&2
-      if [[ "$DEPLOY_TARGET" == "footbag-production" ]]; then
-        # Production has exactly two modes, code-only and --all-data.
-        echo "  bash deploy_to_aws.sh --target production -k" >&2
-        echo "                                   ship code only, leaving the deployed DB alone" >&2
-        echo "  bash deploy_to_aws.sh --target production --all-data" >&2
-        echo "                                   rebuild and REPLACE the deployed DB" >&2
-        echo "Once production is live it is never rebuilt: apply the schema change as a" >&2
-        echo "numbered migration (scripts/deploy-migrate.sh) instead." >&2
-      else
-        echo "  bash deploy_to_aws.sh -k         ship code only, leaving the deployed DB alone" >&2
-        echo "  bash deploy_to_aws.sh --from-csv rebuild and REPLACE the deployed DB" >&2
-        echo "  bash deploy_to_aws.sh --public-data" >&2
-        echo "                                   staging, without the private checkout: rebuild" >&2
-        echo "                                   from public inputs only and REPLACE the DB" >&2
-      fi
+      echo "  bash deploy_to_aws.sh -k         ship code only, leaving the deployed DB alone" >&2
+      echo "  bash deploy_to_aws.sh --from-csv rebuild and REPLACE the deployed DB" >&2
+      echo "  bash deploy_to_aws.sh --public-data" >&2
+      echo "                                   staging, without the private checkout: rebuild" >&2
+      echo "                                   from public inputs only and REPLACE the DB" >&2
       echo "" >&2
       echo "Code-only against a drifted schema is expected to crash at runtime; the rebuild" >&2
       echo "destroys the deployed database. Neither is a safe default, which is why there" >&2
@@ -1071,30 +1076,18 @@ elif (( MODE_CODE_ONLY == 1 )); then
       load_confirm
       if ! confirm_from_tty "  Type APPLY to deploy code only despite the drift: " APPLY; then
         cr_error "a code-only deploy onto a drifted schema was declined; nothing was deployed."
-        if [[ "$DEPLOY_TARGET" == "footbag-production" ]]; then
-          echo "Aborted. Apply the schema change as a numbered migration" >&2
-          echo "  (scripts/deploy-migrate.sh), or, before go-live, run a rebuild deploy" >&2
-          echo "  (bash deploy_to_aws.sh --target production --all-data)." >&2
-        else
-          echo "Aborted. Run a rebuild deploy (bash deploy_to_aws.sh --from-csv, or --public-data" >&2
-          echo "  on staging without the private checkout), or set" >&2
-          echo "  FOOTBAG_KEEP_DB_ACK_SCHEMA_DRIFT=1 to ship code-only despite drift." >&2
-        fi
+        echo "Aborted. Run a rebuild deploy (bash deploy_to_aws.sh --from-csv, or --public-data" >&2
+        echo "  on staging without the private checkout), or set" >&2
+        echo "  FOOTBAG_KEEP_DB_ACK_SCHEMA_DRIFT=1 to ship code-only despite drift." >&2
         exit 1
       fi
     else
       # Non-interactive and not acked: refuse rather than silently ship a crash.
       cr_error "schema drift detected and no TTY to confirm."
-      if [[ "$DEPLOY_TARGET" == "footbag-production" ]]; then
-        echo "Recommendation: apply the schema change as a numbered migration" >&2
-        echo "  (scripts/deploy-migrate.sh), or, before go-live, run a rebuild deploy" >&2
-        echo "  (bash deploy_to_aws.sh --target production --all-data)." >&2
-      else
-        echo "Recommendation: run a rebuild deploy (bash deploy_to_aws.sh --from-csv, or --public-data" >&2
-        echo "  on staging without the private checkout), or set" >&2
-        echo "  FOOTBAG_KEEP_DB_ACK_SCHEMA_DRIFT=1 to ship code-only anyway, or" >&2
-        echo "  FOOTBAG_SKIP_SCHEMA_DRIFT_CHECK=1 to skip this check." >&2
-      fi
+      echo "Recommendation: run a rebuild deploy (bash deploy_to_aws.sh --from-csv, or --public-data" >&2
+      echo "  on staging without the private checkout), or set" >&2
+      echo "  FOOTBAG_KEEP_DB_ACK_SCHEMA_DRIFT=1 to ship code-only anyway, or" >&2
+      echo "  FOOTBAG_SKIP_SCHEMA_DRIFT_CHECK=1 to skip this check." >&2
       exit 1
     fi
   fi

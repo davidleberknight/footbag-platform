@@ -32,24 +32,27 @@
 # Production has no direct form, and redirecting a credential file here does not
 # make one: this script refuses a production target unless a terminal is attached
 # and the typed word was answered for this run, because the confirmation is a
-# person rather than a password. A production run reaches this script one of two
+# person rather than a password. A production run reaches this script one of three
 # ways, each of which sets the acknowledgement only after its typed APPLY, and
-# the host password arrives on stdin either way: through deploy_to_aws.sh, which
+# the host password arrives on stdin each way: through deploy_to_aws.sh, which
 # asks for the typed word and takes the password at the terminal in the same
-# gate, or through scripts/deploy-migrate.sh, which asks for its own typed APPLY
-# and then for the password at the terminal.
+# gate; through scripts/deploy-migrate.sh, which asks for its own typed APPLY
+# and then for the password at the terminal; or through scripts/bootstrap-host.sh,
+# which hands the acknowledgement to its one --first-install call.
 #
-# Skip the post-deploy direct-IP smoke check (required when nginx X-Origin-Verify
-# enforcement is active, since direct-to-origin curls return 444):
+# Skip the post-deploy smoke check (staging only; production refuses it). The
+# smoke checks the host's public address (CloudFront, or preview), never the
+# direct origin IP, so origin enforcement is no reason to skip it:
 #   SKIP_SMOKE=yes ...
 #
-# Always preserves, by excluding each from the promotion's delete pass rather than
-# by naming a path in the host env file:
+# Always preserves, by excluding each from the promotion's delete pass:
 #   /srv/footbag/env
-#   the database directory named by FOOTBAG_DB_DIR in /srv/footbag/env, default
-#     /srv/footbag/db, which is what the containers mount
+#   /srv/footbag/db, the database directory the containers mount (the deploy
+#     refuses any other FOOTBAG_DB_DIR)
 #   /srv/footbag/footbag.db and its -wal and -shm sidecars, the older layout
 #   /srv/footbag/media, /srv/footbag/data and /srv/footbag/.curated-build
+#   /srv/footbag/snapshots, /srv/footbag/deployed-from and
+#     /srv/footbag/.release-stamp
 #
 # Every run ends with one closing report (scripts/lib/closing-report.sh) listing
 # every error and warning it met, the host half's included: the remote half

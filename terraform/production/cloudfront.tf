@@ -108,8 +108,8 @@ resource "aws_cloudfront_origin_access_control" "media" {
 # DD §1.5 says local-fs and S3 layouts mirror exactly, so S3 keys do NOT
 # have a /media-store/ prefix. The prefix is purely a URL convention. When
 # CloudFront forwards to S3, this function rewrites the URI so the origin
-# sees the actual S3 key. Without it, S3 looks up media-store/avatars/...
-# and 404s.
+# sees the actual S3 key. Without it, S3 looks up
+# media-store/{member-id}/detached/... and 404s.
 # =============================================================================
 
 resource "aws_cloudfront_function" "strip_media_store_prefix" {

@@ -1645,10 +1645,12 @@ describe('deploy wrapper has no yes-defaulting prompt (static-text)', () => {
       wrapper.indexOf('differs from the DB schema deployed'),
       wrapper.indexOf('Pre-deploy summary'),
     );
+    // The dry run's production message, and the production refusal that stands
+    // ahead of every staging prompt and refusal.
     const prodBranches = [...drift.matchAll(
-      /if \[\[ "\$DEPLOY_TARGET" == "footbag-production" \]\]; then\n([\s\S]*?)\n\s*else\n/g,
+      /(?:el)?if \[\[ "\$DEPLOY_TARGET" == "footbag-production" \]\]; then\n([\s\S]*?)\n\s*(?:else|elif)\b/g,
     )].map((m) => m[1]);
-    expect(prodBranches.length, 'drift messages with a production branch').toBe(4);
+    expect(prodBranches.length, 'drift messages with a production branch').toBe(2);
     for (const branch of prodBranches) {
       expect(branch).not.toMatch(/--from-csv|--public-data|FOOTBAG_(KEEP_DB_ACK_SCHEMA_DRIFT|SKIP_SCHEMA_DRIFT_CHECK)/);
       expect(branch).toMatch(/--target production/);
@@ -3801,6 +3803,38 @@ describe('the schema-drift check fails closed', () => {
     const dry = wrapperCheck('return 255', true);
     expect(dry.status, dry.stderr).toBe(0);
     expect(dry.stderr).toMatch(/Dry run: reported, not refused/);
+  });
+
+  // Defect caught: on production, a code-only deploy onto a database lacking
+  // tables or columns the release needs asks the operator to type APPLY, then
+  // spends the build, the image export and the transfer before the host half
+  // refuses it anyway (it refuses any missing row on production, which the host
+  // half case below pins). The operator is offered a way past the drift that
+  // does not exist, instead of being sent to the migration path.
+  it('on production, refuses a database lacking what the release needs at the workstation, without a prompt', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'footbag-test-drift-fp-'));
+    try {
+      const { fp } = builtSchema(dir);
+      const lacking = fp.split('\n').filter((row) => row !== 'members|id').join('\n');
+      expect(lacking, 'members|id was in the fingerprint').not.toBe(fp);
+      fs.writeFileSync(path.join(dir, 'fp-less'), `${lacking}\n`);
+      const ssh = `cat ${JSON.stringify(path.join(dir, 'fp-less'))}`;
+
+      const r = wrapperCheck(ssh, false, 'footbag-production');
+      expect(r.status, r.stderr).toBe(1);
+      expect(r.stdout).not.toMatch(/CHECK_PASSED/);
+      expect(r.stderr).not.toMatch(/Type APPLY/);
+      expect(r.stderr).toMatch(/the release needs, the database lacks: members\|id/);
+      expect(r.stderr).toMatch(/scripts\/deploy-migrate\.sh/);
+      expect(r.stderr).toMatch(/Nothing was deployed/);
+
+      // A dry run still shows the drift a real run would meet, without refusing.
+      const dry = wrapperCheck(ssh, true, 'footbag-production');
+      expect(dry.status, dry.stderr).toBe(0);
+      expect(dry.stderr).toMatch(/Dry run: reported, not refused/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   // Defect caught: a stopped or crash-looping site cannot take the fix or

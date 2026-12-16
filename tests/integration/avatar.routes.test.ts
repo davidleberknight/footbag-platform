@@ -35,6 +35,7 @@ import {
   HeadObjectCommand,
   type S3Client,
 } from '@aws-sdk/client-s3';
+import { CreateInvalidationCommand, type CloudFrontClient } from '@aws-sdk/client-cloudfront';
 
 import { insertMember, createTestSessionJwt, completeOnboarding, insertSystemConfig } from '../fixtures/factories';
 
@@ -48,8 +49,33 @@ const OWN_SLUG    = 'avatar_owner';
 const OTHER_ID    = 'avatar-test-other-001';
 const OTHER_SLUG  = 'avatar_other';
 
+// The address a page renders for the owner's avatar: a per-upload storage key
+// under the owner's detached path, then the ?v= version. Group 1 is the media
+// id in the key, group 2 the version. Handlebars escapes `=` to `&#x3D;` inside
+// attribute values and the browser decodes it, so both forms match.
+const OWN_AVATAR_SRC_RE = new RegExp(
+  `/media-store/${OWN_ID}/detached/([^"/]+)-(?:thumb|display)\\.jpg\\?v(?:=|&#x3D;)([^"&]+)`,
+);
+
 function ownCookie(): string {
   return `__Host-footbag_session=${createTestSessionJwt({ memberId: OWN_ID })}`;
+}
+
+interface AvatarRow { id: string; s3_key_thumb: string; s3_key_display: string }
+
+// The owner's one stored avatar row. Read-only, so the app's own connection
+// stays the only writer.
+function currentAvatarRow(): AvatarRow {
+  const conn = new BetterSqlite3(dbPath, { readonly: true });
+  try {
+    const rows = conn.prepare(
+      'SELECT id, s3_key_thumb, s3_key_display FROM media_items WHERE uploader_member_id = ? AND is_avatar = 1',
+    ).all(OWN_ID) as AvatarRow[];
+    expect(rows).toHaveLength(1);
+    return rows[0];
+  } finally {
+    conn.close();
+  }
 }
 
 function otherCookie(): string {
@@ -296,17 +322,17 @@ describe('POST /members/:memberKey/avatar -- file upload', () => {
       .attach('avatar', validJpeg, 'v.jpg');
     expect(uploadRes.status).toBe(303);
 
-    // Profile page — avatar img src must carry a ?v= token so browsers and
-    // CloudFront do not serve a stale copy from the stable storage key.
-    // Handlebars HTML-escapes `=` to `&#x3D;` inside attribute values; the
-    // browser decodes it back on request, so both forms are acceptable here.
-    const cacheBustRe = /\/media-store\/avatars\/[^"]+\?v(?:=|&#x3D;)[^"]+/;
+    // Profile page: the avatar img src carries a ?v= token equal to the
+    // upload's media id, the one cache-bust version every reader agrees on.
+    const cacheBustRe = OWN_AVATAR_SRC_RE;
 
     const profileRes = await request(app)
       .get(`/members/${OWN_SLUG}`)
       .set('Cookie', ownCookie());
     expect(profileRes.status).toBe(200);
-    expect(profileRes.text).toMatch(cacheBustRe);
+    const m = profileRes.text.match(cacheBustRe);
+    expect(m, 'profile renders no per-upload avatar address').not.toBeNull();
+    expect(m![2]).toBe(m![1]);
 
     // Edit page — same expectation on the current-avatar thumbnail.
     const editRes = await request(app)
@@ -327,9 +353,8 @@ describe('POST /members/:memberKey/avatar -- file upload', () => {
     }).jpeg().toBuffer();
 
     const extractVersion = (html: string): string | null => {
-      // `=` is HTML-escaped by Handlebars inside attribute values; match both.
-      const m = html.match(/\/media-store\/avatars\/[^"]+\?v(?:=|&#x3D;)([^"&]+)/);
-      return m ? m[1] : null;
+      const m = html.match(OWN_AVATAR_SRC_RE);
+      return m ? m[2] : null;
     };
 
     await request(app)
@@ -504,11 +529,22 @@ describe('POST /members/:memberKey/avatar -- file upload', () => {
 describe('POST /members/:memberKey/avatar -- s3 adapter parity', () => {
   let s3Puts: PutObjectCommand[];
   let s3Store: Map<string, Buffer>;
+  let invalidatedPaths: string[];
   let resetMediaStorageAdapterForTests: () => void;
 
   beforeAll(async () => {
     s3Puts = [];
     s3Store = new Map<string, Buffer>();
+    invalidatedPaths = [];
+    const fakeCloudFront = {
+      send: async (cmd: unknown): Promise<unknown> => {
+        if (cmd instanceof CreateInvalidationCommand) {
+          invalidatedPaths.push(...(cmd.input.InvalidationBatch?.Paths?.Items ?? []));
+          return {};
+        }
+        throw new Error('unexpected CloudFront command');
+      },
+    } as unknown as CloudFrontClient;
     const fakeS3: S3Client = {
       send: async (cmd: unknown): Promise<unknown> => {
         if (cmd instanceof PutObjectCommand) {
@@ -540,6 +576,7 @@ describe('POST /members/:memberKey/avatar -- s3 adapter parity', () => {
       photoMod.createS3MediaStorageAdapter({
         bucket: 'test-bucket',
         s3Client: fakeS3,
+        cloudFrontClient: fakeCloudFront,
         distributionId: 'E2AVATARTEST01',
       }),
     );
@@ -563,9 +600,13 @@ describe('POST /members/:memberKey/avatar -- s3 adapter parity', () => {
     expect(res.status).toBe(303);
     expect(res.headers.location).toBe(`/members/${OWN_SLUG}/edit`);
 
+    // Both objects sit at the keys the stored row names, and those keys carry
+    // the row's own media id, so the address is unique to this upload.
+    const row = currentAvatarRow();
     const keys = s3Puts.map((p) => p.input.Key);
-    expect(keys).toContain(`avatars/${OWN_ID}/thumb.jpg`);
-    expect(keys).toContain(`avatars/${OWN_ID}/display.jpg`);
+    expect(row.s3_key_thumb).toBe(`${OWN_ID}/detached/${row.id}-thumb.jpg`);
+    expect(row.s3_key_display).toBe(`${OWN_ID}/detached/${row.id}-display.jpg`);
+    expect(keys.sort()).toEqual([row.s3_key_display, row.s3_key_thumb].sort());
     for (const cmd of s3Puts) {
       expect(cmd.input.Bucket).toBe('test-bucket');
       expect(cmd.input.ContentType).toBe('image/jpeg');
@@ -589,9 +630,7 @@ describe('POST /members/:memberKey/avatar -- s3 adapter parity', () => {
       .get(`/members/${OWN_SLUG}`)
       .set('Cookie', ownCookie());
     expect(profileRes.status).toBe(200);
-    expect(profileRes.text).toMatch(
-      /\/media-store\/avatars\/[^"]+\?v(?:=|&#x3D;)[^"]+/,
-    );
+    expect(profileRes.text).toMatch(OWN_AVATAR_SRC_RE);
   });
 
   it('avatar URL version changes when a new avatar is uploaded (s3 path)', async () => {
@@ -604,8 +643,8 @@ describe('POST /members/:memberKey/avatar -- s3 adapter parity', () => {
     }).jpeg().toBuffer();
 
     const extractVersion = (html: string): string | null => {
-      const m = html.match(/\/media-store\/avatars\/[^"]+\?v(?:=|&#x3D;)([^"&]+)/);
-      return m ? m[1] : null;
+      const m = html.match(OWN_AVATAR_SRC_RE);
+      return m ? m[2] : null;
     };
 
     await request(app)
@@ -635,6 +674,41 @@ describe('POST /members/:memberKey/avatar -- s3 adapter parity', () => {
     expect(v1).toBeTruthy();
     expect(v2).toBeTruthy();
     expect(v2).not.toBe(v1);
+  });
+
+  it('replacing an avatar deletes the replaced objects and clears their addresses from the edge cache', async () => {
+    const app = createApp();
+    const jpeg = (r: number) => sharp({
+      create: { width: 256, height: 256, channels: 3, background: { r, g: 10, b: 10 } },
+    }).jpeg().toBuffer();
+
+    const first = await request(app)
+      .post(`/members/${OWN_SLUG}/avatar`)
+      .set('Cookie', ownCookie())
+      .attach('avatar', await jpeg(40), 'first.jpg');
+    expect(first.status).toBe(303);
+    const old = currentAvatarRow();
+    expect(s3Store.has(`test-bucket/${old.s3_key_thumb}`)).toBe(true);
+    invalidatedPaths.length = 0;
+
+    const second = await request(app)
+      .post(`/members/${OWN_SLUG}/avatar`)
+      .set('Cookie', ownCookie())
+      .attach('avatar', await jpeg(90), 'second.jpg');
+    expect(second.status).toBe(303);
+    const now = currentAvatarRow();
+
+    // A fresh key per upload: the new picture never overwrites the old address.
+    expect(now.s3_key_thumb).not.toBe(old.s3_key_thumb);
+    expect(s3Store.has(`test-bucket/${now.s3_key_thumb}`)).toBe(true);
+    expect(s3Store.has(`test-bucket/${now.s3_key_display}`)).toBe(true);
+    // The replaced objects are gone from storage and from the edge cache,
+    // with every ?v= variant, and nothing of the new upload was cleared.
+    expect(s3Store.has(`test-bucket/${old.s3_key_thumb}`)).toBe(false);
+    expect(s3Store.has(`test-bucket/${old.s3_key_display}`)).toBe(false);
+    expect(invalidatedPaths).toContain(`/media-store/${old.s3_key_thumb}*`);
+    expect(invalidatedPaths).toContain(`/media-store/${old.s3_key_display}*`);
+    expect(invalidatedPaths.filter((p) => p.includes(now.id))).toEqual([]);
   });
 });
 

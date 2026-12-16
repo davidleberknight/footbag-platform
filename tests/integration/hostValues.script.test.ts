@@ -407,4 +407,24 @@ describe('the catalogue agrees with every list it must match', () => {
     expect(remote).toContain('host_values_sync_params "$ENV_PATH" "$FOOTBAG_ENV_VAL" "$AWS_PROFILE_VAL" "$AWS_REGION_VAL"');
     expect(remote).not.toMatch(/for host_ident in|for ses_set_stream in/);
   });
+
+  // Defect caught: a library the rebuild deploy streams to the host is missing
+  // locally, so cat fails part way through the stream and the remote half runs
+  // without it, changing the host before it fails on the absent function.
+  it('the rebuild deploy refuses before building anything when any library it streams is unreadable', () => {
+    const sender = readFileSync(join(REPO, 'scripts/deploy-rebuild.sh'), 'utf-8');
+    const streamLine = sender.split('\n').find((l) => /^\s*cat "\$[A-Z_]+"( "\$[A-Z_]+")* "\$REMOTE_HALF"\s*$/.test(l));
+    expect(streamLine, 'the stream to the root half is one cat of named libraries').toBeDefined();
+    const streamed = [...streamLine!.matchAll(/"\$([A-Z_]+)"/g)].map((m) => m[1]);
+    expect(streamed).toContain('HOST_VALUES_LIB');
+    const streamAt = sender.indexOf(streamLine!);
+    const firstBuild = sender.indexOf('command -v docker');
+    expect(firstBuild, 'the docker check marks the start of the build').toBeGreaterThan(0);
+    for (const name of streamed) {
+      const check = `[[ -r "$${name}" ]] || cr_die `;
+      const at = sender.indexOf(check);
+      expect(at, `${name} has a readability check`).toBeGreaterThan(0);
+      expect(at < firstBuild && at < streamAt, `${name} is checked before the build and the stream`).toBe(true);
+    }
+  });
 });

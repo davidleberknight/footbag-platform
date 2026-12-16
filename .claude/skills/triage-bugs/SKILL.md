@@ -1,6 +1,6 @@
 ---
 name: triage-bugs
-description: Maintainer-only. Settles each bug report or idea in the private dev-tester repository on the spot, oldest first, as fixed, carded, not-a-bug, duplicate or needs-info, showing the exact comment before any label, comment or close. Use first, before reading or analysing it, whenever the maintainer brings up such a report ("look at issue 4", "triage the bug reports").
+description: Maintainer-only. Settles each bug report or idea in the private dev-tester repository on the spot, oldest first, as fixed, carded, not-a-bug, duplicate or needs-info, showing the exact comment before any label, comment or close. Use first, before reading or analysing it, whenever the maintainer brings up such a report ("look at issue 4", "triage the bug reports"). Not for "bug triage" or "triage BUGS.md": that is the standing triage in the header of footbag_private_repo/BUGS.md, which this skill does not cover.
 disable-model-invocation: true
 ---
 

@@ -96,7 +96,8 @@
 #                                  the same key, and matches on fingerprint, so
 #                                  a key written with a different comment is
 #                                  still found.
-#   --yes                          accept the typed confirmation in advance
+#   --yes                          accept the typed confirmation in advance;
+#                                  staging only, refused with --target production
 
 set -euo pipefail
 
@@ -137,7 +138,8 @@ administrative host access. Creates no account and sets no password.
   --key-line "<key>"             the key, pasted whole (preferred)
   --key-file <path>              the same key as a .pub file
   --remove                       withdraw the key rather than add it
-  --yes                          accept the typed confirmation in advance
+  --yes                          accept the typed confirmation in advance;
+                                 staging only, refused with --target production
 
 Only a footbag-operator holder's key belongs on the SHARED account. Withdraw it
 with --remove when they stop holding footbag-operator.

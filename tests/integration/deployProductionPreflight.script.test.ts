@@ -185,6 +185,7 @@ function drivePreflight({ leaf, last, remote, host, mainOmits = [], mainExtra = 
     `source ${JSON.stringify(join(REPO_ROOT, 'scripts/lib/closing-report.sh'))}`,
     `REMOTE_REPORT_LIB=${JSON.stringify(join(REPO_ROOT, 'scripts/lib/closing-report-remote.sh'))}`,
     `READINESS_LIB=${JSON.stringify(join(REPO_ROOT, 'scripts/lib/stack-readiness-remote.sh'))}`,
+    `HOST_VALUES_LIB=${JSON.stringify(join(REPO_ROOT, 'scripts/lib/host-values.sh'))}`,
     `REPO_ROOT=${JSON.stringify(world)}; SCRIPT_DIR="$REPO_ROOT/scripts"`,
     `REMOTE=${remote}; SUDO_PASS=fixture-password; SKIP_SMOKE=no`,
     'KEEP_MEDIA=yes; FOOTBAG_PROD_DB_REPLACE_ACK=1',

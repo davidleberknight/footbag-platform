@@ -48,8 +48,8 @@ function seedAvatar(memberId: string, mediaId: string): void {
       id: mediaId,
       uploader_member_id: memberId,
       is_avatar: 1,
-      s3_key_thumb: `avatars/${memberId}/thumb.jpg`,
-      s3_key_display: `avatars/${memberId}/display.jpg`,
+      s3_key_thumb: `${memberId}/detached/${mediaId}-thumb.jpg`,
+      s3_key_display: `${memberId}/detached/${mediaId}-display.jpg`,
       caption: null,
     });
   });

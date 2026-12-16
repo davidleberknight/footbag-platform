@@ -59,10 +59,9 @@ Reads sudo password from stdin (line 1).
 WARNING:
   This script DESTROYS the current host database and replaces it with a
   freshly rebuilt local database/footbag.db.
-  On staging it ALSO wipes the entire S3 media bucket by default (avatar
-  keys are stable per member ID; a fresh DB seed maps those IDs to
-  different people, so leaving old objects would serve the wrong person's
-  photo at the new identity).
+  On staging it ALSO wipes the entire S3 media bucket by default (a fresh
+  DB seed leaves the old database's media objects with nothing referencing
+  them, so the wipe removes them rather than leaving orphans).
   The script refuses to run on non-staging environments unless KEEP_MEDIA=yes.
   Production media wipes are an out-of-band operator procedure.
 
@@ -307,6 +306,7 @@ fi
 [[ -r "$REMOTE_REPORT_LIB" ]] || cr_die "missing remote-half report library: $REMOTE_REPORT_LIB"
 [[ -r "$READINESS_LIB" ]] || cr_die "missing readiness library: $READINESS_LIB"
 [[ -r "$LOCK_LIB" ]] || cr_die "missing host lock library: $LOCK_LIB"
+[[ -r "$HOST_VALUES_LIB" ]] || cr_die "missing host values library: $HOST_VALUES_LIB"
 command -v docker >/dev/null || cr_die "docker required locally for image build"
 
 # No `exit` in the awk body, and the last match rather than the first. `exit`
@@ -426,8 +426,8 @@ unset _dev_only_rows
 # name into .curated-build/. That folder is the ONLY media the deploy ships to
 # S3; the local s3-adapter-local store (dev stand-in for the bucket) is never
 # shipped. Idempotent (DELETE + INSERT OR REPLACE pattern in seed_fh_curator.py).
-# Runs unconditionally so every deploy that ships a DB picks up the latest
-# sidecars.
+# Runs by default so every deploy that ships a DB picks up the latest
+# sidecars; CURATOR_SEED=no skips it and the DB still ships.
 # .curated-build/ is also the local app's curated store, and the local DB is the
 # one the app serves, so the folder is refreshed in place and never removed: the
 # library seeds into scratch and mirrors a finished seed over it. The name is
@@ -491,8 +491,9 @@ ssh "${SSH_OPTS[@]}" "$REMOTE" \
   "rm -rf '$REMOTE_RELEASE_DIR' && mkdir -p '$REMOTE_RELEASE_DIR'" </dev/null
 
 echo "== Rsyncing source to host..."
-# /.curated-build/*** ships only when SYNC_MEDIA=yes, set by the -m/--sync-media
-# opt-in in deploy-to-aws.sh (default off). When off or unset (e.g. this script
+# /.curated-build/*** ships only when SYNC_MEDIA=yes, which deploy-to-aws.sh sets
+# for -m/--sync-media and, unless --no-media, for any rebuild that replaces the
+# database. When off or unset (e.g. this script
 # invoked directly), RELEASE_DIR carries no /.curated-build and the remote-half
 # S3 sync is a no-op, leaving the live bucket untouched. The curator seed step
 # (sidecar -> media_items rows) is governed separately by CURATOR_SEED and ships

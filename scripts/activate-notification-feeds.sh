@@ -103,9 +103,10 @@ TFVAR_NAME="enable_feed_queues"
 # synthetic mode and the command actually run in step 4 cannot drift apart. The
 # -k is load-bearing: it states a code-only deploy, so activating a feed can
 # never become a database replace, whatever is answered. Without it a deploy
-# onto a drifted schema refuses outright. With it, drift still asks for a typed
-# APPLY before shipping code onto the deployed database, so step 4 can stop
-# there after the queues already exist; resume with --from-step 4.
+# onto a drifted schema refuses outright. With it, drift on staging still asks
+# for a typed APPLY before shipping code onto the deployed database, and on
+# production a database lacking what the release needs is refused, so step 4
+# can stop there after the queues already exist; resume with --from-step 4.
 DEPLOY_CMD="${FEEDS_DEPLOY_CMD:-$REPO_ROOT/deploy_to_aws.sh}"
 DEPLOY_ARGS=(-k)
 

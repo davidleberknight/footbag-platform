@@ -122,9 +122,18 @@ fail() { printf '  FAIL  %s\n' "$1"; FAIL=$((FAIL + 1)); }
 # Scratch for the synthetic event objects. Removed on every exit path, including
 # a failed assertion and an interrupt: nothing here is worth leaving behind and
 # an operator should not have to remember a teardown.
+# An interrupt ends the run (130, 143, 129) through the EXIT trap's cleanup;
+# a trap that only cleaned up would let the retry loop carry on to a false FAIL.
 WORK=""
-cleanup() { [[ -n "$WORK" && -d "$WORK" ]] && rm -rf "$WORK"; return 0; }
-trap cleanup EXIT INT TERM
+cleanup() { trap '' INT TERM HUP; [[ -n "$WORK" && -d "$WORK" ]] && rm -rf "$WORK"; return 0; }
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+# The last non-empty line a tool wrote to stderr: the aws CLI opens its error
+# with a blank line, and the message after it is what the operator acts on.
+tool_message() { awk 'NF { last = $0 } END { print last }' "$1"; }
 
 # ── The four-way matrix, one row per line: host, uri, expectation-key ─────────
 # The expectation-key is resolved against the declared state below, so the
@@ -160,9 +169,18 @@ if [[ "$MODE" == "function" ]]; then
 
   WORK="$(mktemp -d)"
 
+  # Only the CLI's own not-found means the function is not published; any other
+  # failure (an expired session, AccessDenied, no network) is reported with the
+  # CLI's message, so the operator renews a credential rather than re-publishing.
+  aws_err="${WORK}/aws.err"
+  aws_rc=0
   ETAG="$(aws "${AWS_ARGS[@]+"${AWS_ARGS[@]}"}" cloudfront describe-function \
-    --name "$FUNCTION_NAME" --stage LIVE --query 'ETag' --output text 2>/dev/null || true)"
-  if [[ -z "$ETAG" || "$ETAG" == "None" ]]; then
+    --name "$FUNCTION_NAME" --stage LIVE --query 'ETag' --output text 2>"$aws_err")" || aws_rc=$?
+  if [[ "$aws_rc" != 0 ]] && ! grep -qF '(NoSuchFunctionExists)' "$aws_err"; then
+    echo "ERROR: could not read function '$FUNCTION_NAME' (aws exit ${aws_rc}): $(tool_message "$aws_err")" >&2
+    exit 1
+  fi
+  if [[ "$aws_rc" != 0 || -z "$ETAG" || "$ETAG" == "None" ]]; then
     echo "ERROR: could not read the ETag for function '$FUNCTION_NAME'." >&2
     echo "       The function must exist and be published before it can be tested." >&2
     exit 1
@@ -189,11 +207,16 @@ if [[ "$MODE" == "function" ]]; then
   }
 }
 EVENT
+    aws_rc=0
     out="$(aws "${AWS_ARGS[@]+"${AWS_ARGS[@]}"}" cloudfront test-function \
       --name "$FUNCTION_NAME" --if-match "$ETAG" \
       --event-object "fileb://${event}" --stage LIVE \
-      --query 'TestResult.FunctionOutput' --output text 2>/dev/null || true)"
+      --query 'TestResult.FunctionOutput' --output text 2>"$aws_err")" || aws_rc=$?
 
+    if [[ "$aws_rc" != 0 ]]; then
+      fail "${host}${uri}: the function test failed (aws exit ${aws_rc}): $(tool_message "$aws_err")"
+      continue
+    fi
     if [[ -z "$out" ]]; then
       fail "${host}${uri}: the function test returned nothing"
       continue

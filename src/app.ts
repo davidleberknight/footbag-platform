@@ -145,7 +145,9 @@ export function createApp(): express.Express {
   // curator gallery tiles for external-platform reference videos),
   // www.youtube-nocookie.com (the privacy-friendly YouTube embed iframe loaded
   // after the user clicks a facade), player.vimeo.com (the Vimeo embed iframe,
-  // same facade pattern), and the configured S3 media bucket origin
+  // same facade pattern), challenges.cloudflare.com (the Turnstile challenge
+  // on the sign-in and account forms: its script, its verification calls and
+  // its iframe), and the configured S3 media bucket origin
   // (admin curator video upload PUTs source bytes directly to S3 via a
   // presigned URL, bypassing nginx and CloudFront). data: is allowed in
   // img-src as a future allowance for small inline SVG icons (no current

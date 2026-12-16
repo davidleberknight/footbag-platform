@@ -14,6 +14,10 @@ private operations checkout). Workflow and tracker practice live in the
   `tracker-ops` skill's card-reading rule.
 - Claude drafts here freely; a human reviews, commits, and pushes. Never run a git
   write in this checkout.
+- Most working files here (`BUGS.md`, `issue_review.md`, handovers) are gitignored in this
+  checkout, and the shell's recursive `grep` skips gitignored files, so a folder search here
+  can come back empty. Search this checkout with `command grep -r`, or read the named file
+  directly.
 - A gitignored file carrying personal data lives here, never in the public checkout. Where code
   reads it at a fixed public path, move it here, leave a symlink at the old path, say in the
   public ignore file where it now lives, and add a row to this checkout's data inventory.

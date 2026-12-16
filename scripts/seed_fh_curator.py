@@ -479,14 +479,11 @@ def seed_photo_item(
 ) -> None:
     is_avatar = bool(item.get("is_avatar"))
 
-    # Path structure (DD §6.8): avatars use {member-id}/avatars/{variant}.jpg;
-    # detached non-avatar photos use {member-id}/detached/{media-id}-{variant}.jpg.
-    if is_avatar:
-        rel_thumb = f"{fh_id}/avatars/thumb.jpg"
-        rel_display = f"{fh_id}/avatars/display.jpg"
-    else:
-        rel_thumb = f"{fh_id}/detached/{media_id}-thumb.jpg"
-        rel_display = f"{fh_id}/detached/{media_id}-display.jpg"
+    # An avatar is a detached photo, so it takes the same per-item key as any
+    # other: {member-id}/detached/{media-id}-{variant}.jpg. Only its thumb
+    # processing differs (square crop, below).
+    rel_thumb = f"{fh_id}/detached/{media_id}-thumb.jpg"
+    rel_display = f"{fh_id}/detached/{media_id}-display.jpg"
 
     abs_thumb = media_dir / rel_thumb
     abs_display = media_dir / rel_display

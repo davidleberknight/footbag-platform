@@ -847,7 +847,8 @@ stage_mail_day() {
   # A revert leaves the IFPA list domain on Google, so a mail-day run after one
   # finds those two records already Google's and plans no change to them; only
   # a values file whose IFPA records still differ, read before this run writes
-  # it, expects their update.
+  # it, expects their update, or a re-run that finds the values file already
+  # holding the change (see below).
   ifpa_updates=""
   if [[ "$(map_strings workspace_mx_records ifpa < "$TFVARS_PATH")" != "$GOOGLE_MX" \
      || "$(as_set "$(map_strings workspace_txt_records ifpa < "$TFVARS_PATH")")" \
@@ -876,6 +877,13 @@ stage_mail_day() {
     fi
   fi
   propose_values "This turns on the apex mail records and routes the IFPA list domain to Google. Inbound mail moves to Google in the apply."
+  # A values file that already held the change was written by an earlier run,
+  # usually one whose apply stopped part way, so its IFPA records read as
+  # Google's whether or not Terraform holds them yet; their update is then
+  # accepted as part of the remainder, which a plan may carry or not.
+  if (( ! VALUES_CHANGED )); then
+    ifpa_updates=$'\naws_route53_record.workspace_mx["ifpa"] update\naws_route53_record.workspace_txt["ifpa"] update'
+  fi
   plan_and_apply \
     "aws_ses_domain_mail_from.main[0] create
 aws_route53_record.ses_mail_from_mx[0] create

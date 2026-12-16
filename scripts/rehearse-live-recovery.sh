@@ -65,7 +65,8 @@
 #   < ~/AWS/AWS_OPERATOR.txt bash scripts/rehearse-live-recovery.sh --target staging
 #
 # Exit status: 0 when every recovery is proved, 1 when one is not or the run
-# was refused after looking at the host, 2 for a refused invocation.
+# was refused after looking at its environment (no terminal, no credential,
+# or the host), 2 for a refused argument (missing, unknown or malformed).
 #
 # Test seam (CI only; operators never set it), announced on stderr:
 # REHEARSE_RESTORE_DB replaces scripts/restore-db.sh. The host is reached

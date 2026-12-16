@@ -771,6 +771,38 @@ describe('mail-domain-cutover.sh: mail-day', () => {
     expect(terraformCalls(r.calls)).toEqual(['terraform plan', 'terraform show', 'terraform apply']);
   });
 
+  // Defect caught: the failed apply has already written the IFPA list domain's
+  // Google records into the values file, so a re-run reads them as done and
+  // refuses the plan that still carries their update; the T-0 mail move cannot
+  // be finished by re-running the stage.
+  it('finishes the mail move on a re-run after a failed apply, IFPA list domain included', () => {
+    writeFileSync(tfvars, values(VERIFIED));
+    let r = run({ plan: MAIL_DAY, dns: servedAsValues(VERIFIED), applyFails: true }, args);
+    expect(r.status).not.toBe(0);
+    expect(r.tfvars).toBe(values(MAILED));
+    expect(r.stamps).toEqual([]);
+
+    rmSync(calls, { force: true });
+    r = run({ plan: MAIL_DAY, dns: servedAsValues(VERIFIED) }, args, ['APPLY']);
+    expect(r.status, r.out).toBe(0);
+    expect(terraformCalls(r.calls)).toEqual(['terraform plan', 'terraform show', 'terraform apply']);
+    expect(r.tfvars).toBe(values(MAILED));
+    expect(r.stamps).toHaveLength(1);
+  });
+
+  // Defect caught: the re-run's widened expectation accepts any change to the
+  // IFPA list domain, so a plan that deletes its mail record is applied while
+  // the operator believes the stage is only finishing its own move.
+  it('refuses, on a re-run, a plan that deletes an IFPA list-domain record', () => {
+    writeFileSync(tfvars, values(MAILED));
+    const deletes = MAIL_DAY.map(([a, act]): [string, string] => (a === 'aws_route53_record.workspace_mx["ifpa"]' ? [a, 'delete'] : [a, act]));
+    const r = run({ plan: deletes, dns: servedAsValues(VERIFIED) }, args, ['APPLY']);
+    expect(r.status).not.toBe(0);
+    expect(terraformCalls(r.calls)).toEqual(['terraform plan', 'terraform show']);
+    expect(r.tfvars).toBe(values(MAILED));
+    expect(r.stamps).toEqual([]);
+  });
+
   // Defect caught: a run whose served records do not pass reports success.
   it('fails when the served records do not pass', () => {
     writeFileSync(tfvars, values(VERIFIED));

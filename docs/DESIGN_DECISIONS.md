@@ -1609,7 +1609,7 @@ Three cookie surfaces:
 
 | Cookie | Issuer (code path) | Integrity | Lifetime | Payload |
 |---|---|---|---|---|
-| `__Host-footbag_session` | `issueSessionCookie` in `src/lib/sessionCookie.ts` | RS256 signature; private key in AWS KMS (production) or a local PEM (dev and test), per JWT Signing with AWS KMS Asymmetric Keys | 24 hours by default, administrator-configurable via `jwt_expiry_hours` | JWT claims: `sub` (member id), `passwordVersion`, `role` hint, standard `iat`/`exp` (JWT Token Lifecycle and Configuration) |
+| `__Host-footbag_session` | `issueSessionCookie` in `src/lib/sessionCookie.ts` | RS256 signature; private key in AWS KMS (production) or a local PEM (dev and test), per JWT Signing with AWS KMS Asymmetric Keys | 24 hours by default, administrator-configurable via `jwt_expiry_hours` | JWT claims: `sub` (member id), `passwordVersion`, `role` hint, `member` (minted for a member; decides only re-issue, never access), standard `iat`/`exp` (JWT Token Lifecycle and Configuration) |
 | `footbag_flash` | `writeFlash` in `src/lib/flashCookie.ts` | HMAC produced by `cookie-parser` using `SESSION_SECRET` as the signing key | 60 seconds | Opaque string in the form `<kind>` or `<kind>:<payload>` (§5.2) |
 | CloudFront signed cookie for `archive.footbag.org` | Main app at session issue and at session re-issue, for a member only (per Legacy Archive (old footbag.org)) | RSA signature verified by CloudFront against a trusted-signer key group | Equal to the session JWT lifetime, so a single re-issue cycle covers both | CloudFront access policy (resource, expiry) |
 

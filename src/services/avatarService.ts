@@ -23,10 +23,18 @@
  * Required patterns:
  *   - One avatar per member (partial UNIQUE index `ux_media_avatar_per_member`);
  *     replacement is delete-then-insert inside the transaction.
+ *   - Storage keys are per upload, `{memberId}/detached/{mediaId}-thumb.jpg`
+ *     and `-display.jpg`, the media id generated before the puts, so every
+ *     served address belongs to one upload and its bytes never change; the
+ *     same media id is the `?v=` cache-bust version.
  *   - Storage puts happen BEFORE the transaction opens; a failed put means
- *     the DB never changes.
- *   - Deterministic storage keys per member so caches replace in place; the
- *     fresh media id is the cache-bust handle.
+ *     the DB never changes. If the transaction fails, the just-stored objects
+ *     are deleted (best effort, a failed delete logged at warn) and the
+ *     transaction's error propagates.
+ *   - Replacement reads the prior avatar's stored keys inside the transaction
+ *     and, once it commits, deletes those objects through the storage adapter,
+ *     which also clears their addresses from the edge cache. Best effort: a
+ *     failed delete is logged at warn and never fails the member's upload.
  *   - Per-member upload throttle (config-tunable, admin-exempt).
  *
  * Persistence:
@@ -35,6 +43,8 @@
  * Side effects:
  *   - audit_entries append (media.member_uploaded, mediaType avatar)
  *   - storage adapter puts (thumb + display)
+ *   - storage adapter deletes with edge-cache clear (the replaced avatar's
+ *     objects; the new objects when the transaction fails)
  *
  * Service shape: factory `createAvatarService({ storage, imageProcessor })`
  * with the `getDefaultAvatarService()` default wiring; tests inject stubs.
@@ -50,6 +60,7 @@ import { hit as rateLimitHit } from './rateLimitService';
 import { readIntConfig } from './configReader';
 import { runSqliteRead } from './sqliteRetry';
 import { appendAuditEntry } from './auditService';
+import { logger } from '../config/logger';
 
 export const AVATAR_MAX_BYTES = 5 * 1024 * 1024;
 // Derived from the limit it enforces, so the two cannot disagree.
@@ -102,7 +113,7 @@ export function createAvatarService(deps: AvatarServiceDeps) {
       fileBuffer: Buffer,
       sourceFilename: string,
       opts: { actorIsAdmin?: boolean } = {},
-    ): Promise<{ thumbUrl: string }> {
+    ): Promise<void> {
       // Per-member upload throttle; admins are exempt. The controller is the
       // source of truth for the role flag, matching the gallery inputs.
       if (!opts.actorIsAdmin) {
@@ -128,67 +139,100 @@ export function createAvatarService(deps: AvatarServiceDeps) {
 
       const processed = await rejectImageAsValidation(imageProcessor.processAvatar(fileBuffer));
 
-      const thumbKey = `avatars/${memberId}/thumb.jpg`;
-      const displayKey = `avatars/${memberId}/display.jpg`;
+      // A fresh key per upload, so the bytes behind any address ever served
+      // never change and the immutable year-long edge cache stays truthful.
+      const mediaId = randomUUID();
+      const thumbKey = `${memberId}/detached/${mediaId}-thumb.jpg`;
+      const displayKey = `${memberId}/detached/${mediaId}-display.jpg`;
 
       await storage.put(thumbKey, processed.thumb);
       await storage.put(displayKey, processed.display);
 
       const now = new Date().toISOString();
-      const mediaId = randomUUID();
 
       // Delete old avatar (if any) and insert new one in a single transaction.
       // ON DELETE SET NULL on members.avatar_media_id handles detaching automatically.
       // ON DELETE CASCADE on media_tags.media_id wipes any prior avatar's
       // tag rows automatically as part of the deleteMediaItem.
       const uploaderTag = `${UPLOADER_TAG_PREFIX}${slug.toLowerCase()}`;
-      transaction(() => {
-        const existing = runSqliteRead('getExistingAvatar', () =>
-          media.getExistingAvatarMediaId.get(memberId),
-        ) as ExistingAvatarRow | undefined;
+      let replacedKeys: string[] = [];
+      try {
+        transaction(() => {
+          const existing = runSqliteRead('getExistingAvatar', () =>
+            media.getExistingAvatarMediaId.get(memberId),
+          ) as ExistingAvatarRow | undefined;
 
-        if (existing) {
-          media.deleteMediaItem.run(existing.id);
-        }
+          if (existing) {
+            media.deleteMediaItem.run(existing.id);
+            replacedKeys = [existing.s3_key_thumb, existing.s3_key_display];
+          }
 
-        media.insertAvatarPhoto.run(
-          mediaId, now, now,
-          memberId, now,
-          thumbKey, displayKey,
-          processed.widthPx, processed.heightPx,
-          sourceFilename, RENDITION_IMAGE_MIME,
-        );
+          media.insertAvatarPhoto.run(
+            mediaId, now, now,
+            memberId, now,
+            thumbKey, displayKey,
+            processed.widthPx, processed.heightPx,
+            sourceFilename, RENDITION_IMAGE_MIME,
+          );
 
-        // Single tag: `#by_<slug>`. Reuse the existing tag row if one is
-        // already in the tags table (every member upload of this member
-        // points at the same tag id), otherwise create it.
-        const tagRow = mediaTagsDb.findTagByNormalized.get(uploaderTag) as { id: string } | undefined;
-        let tagId: string;
-        if (tagRow) {
-          tagId = tagRow.id;
-        } else {
-          tagId = `tag_${randomUUID().replace(/-/g, '').slice(0, 24)}`;
-          mediaTagsDb.insertTag.run(tagId, now, now, uploaderTag, uploaderTag);
-        }
-        const mediaTagId = `mtag_${randomUUID().replace(/-/g, '').slice(0, 24)}`;
-        mediaTagsDb.insertMediaTag.run(mediaTagId, now, now, mediaId, tagId, uploaderTag);
+          // Single tag: `#by_<slug>`. Reuse the existing tag row if one is
+          // already in the tags table (every member upload of this member
+          // points at the same tag id), otherwise create it.
+          const tagRow = mediaTagsDb.findTagByNormalized.get(uploaderTag) as { id: string } | undefined;
+          let tagId: string;
+          if (tagRow) {
+            tagId = tagRow.id;
+          } else {
+            tagId = `tag_${randomUUID().replace(/-/g, '').slice(0, 24)}`;
+            mediaTagsDb.insertTag.run(tagId, now, now, uploaderTag, uploaderTag);
+          }
+          const mediaTagId = `mtag_${randomUUID().replace(/-/g, '').slice(0, 24)}`;
+          mediaTagsDb.insertMediaTag.run(mediaTagId, now, now, mediaId, tagId, uploaderTag);
 
-        media.setMemberAvatar.run(mediaId, now, memberId);
+          media.setMemberAvatar.run(mediaId, now, memberId);
 
-        // Audit the state change inside the same transaction so a failed append
-        // rolls back the whole avatar swap. Matches the member-photo path's
-        // 'media.member_uploaded' taxonomy (mediaType distinguishes avatar/photo).
-        appendAuditEntry({
-          actionType: 'media.member_uploaded',
-          actorType: 'member',
-          actorMemberId: memberId,
-          entityType: 'media_item',
-          entityId: mediaId,
-          metadata: { mediaType: 'avatar', uploaderTag },
+          // Audit the state change inside the same transaction so a failed append
+          // rolls back the whole avatar swap. Matches the member-photo path's
+          // 'media.member_uploaded' taxonomy (mediaType distinguishes avatar/photo).
+          appendAuditEntry({
+            actionType: 'media.member_uploaded',
+            actorType: 'member',
+            actorMemberId: memberId,
+            entityType: 'media_item',
+            entityId: mediaId,
+            metadata: { mediaType: 'avatar', uploaderTag },
+          });
         });
-      });
+      } catch (err) {
+        // The new objects were stored before the transaction opened; nothing
+        // will ever reference them, so remove them rather than leave orphans.
+        // The transaction's own failure is the signal that must propagate.
+        try {
+          await storage.deleteMany([thumbKey, displayKey]);
+        } catch (cleanupErr) {
+          logger.warn('avatarService: compensating storage delete failed; objects orphaned', {
+            keys: [thumbKey, displayKey],
+            error: (cleanupErr as Error).message ?? String(cleanupErr),
+          });
+        }
+        throw err;
+      }
 
-      return { thumbUrl: storage.constructURL(thumbKey) };
+      // The replaced picture is unreachable from the database once the swap
+      // commits. Deleting it through the adapter also clears its addresses
+      // from the edge cache. Best effort: the member's new avatar is already
+      // live, so a failure leaves an orphan for an operator sweep rather than
+      // failing the upload.
+      if (replacedKeys.length > 0) {
+        try {
+          await storage.deleteMany(replacedKeys);
+        } catch (err) {
+          logger.warn('avatarService: storage delete of replaced avatar failed', {
+            keys: replacedKeys,
+            error: (err as Error).message ?? String(err),
+          });
+        }
+      }
     },
   };
 }

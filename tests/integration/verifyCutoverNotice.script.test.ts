@@ -16,7 +16,7 @@
  * AWS account and without a published function.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -429,5 +429,157 @@ describe('verify-cutover-notice.sh: preconditions', () => {
     const res = run(['--function', '--expect-notice']);
     expect(res.status).toBe(1);
     expect(res.stderr).toContain('could not read the ETag');
+  });
+});
+
+/**
+ * Install an `aws` stub whose describe-function and test-function each either
+ * answer (an ETag, a pass-through) or fail the way the CLI does: a blank line
+ * and then the service's error on stderr, exit 254. The error lines follow the
+ * CLI's error shape; the script matches only the documented error code in them.
+ */
+function stubAwsFailing(fail: { describe?: string; test?: string }): void {
+  const say = (msg?: string) =>
+    msg ? `printf '\\n%s\\n' ${JSON.stringify(msg)} >&2; exit 254` : '';
+  const script = `#!/usr/bin/env bash
+printf '%s\\n' "$*" >> ${JSON.stringify(argsLogPath())}
+case "$*" in
+  *describe-function*) ${say(fail.describe) || "printf 'ETAGSTUB123'; exit 0"} ;;
+  *test-function*) ${say(fail.test) || 'printf \'{"request":{"uri":"/"}}\'; exit 0'} ;;
+esac
+exit 0
+`;
+  const p = path.join(binDir, 'aws');
+  fs.writeFileSync(p, script);
+  fs.chmodSync(p, 0o755);
+}
+
+const TOKEN_REFUSED =
+  'An error occurred (InvalidClientTokenId) when calling the DescribeFunction operation: The security token included in the request is invalid.';
+const NOT_PUBLISHED =
+  'An error occurred (NoSuchFunctionExists) when calling the DescribeFunction operation: The specified function does not exist.';
+const TEST_DENIED =
+  'An error occurred (AccessDenied) when calling the TestFunction operation: User is not authorized to perform: cloudfront:TestFunction';
+
+describe('verify-cutover-notice.sh: a refused AWS read is not a missing function', () => {
+  // Defect caught: an expired session or a refused credential read as an
+  // unpublished function, sending the operator to re-publish it instead of
+  // renewing the credential, with the CLI's own message thrown away.
+  it('reports a refused describe-function with the CLI message, and tests nothing', () => {
+    stubAwsFailing({ describe: TOKEN_REFUSED });
+    const res = run(['--function', '--expect-notice']);
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain(TOKEN_REFUSED);
+    expect(res.stderr).not.toContain('must exist and be published');
+    expect(fs.readFileSync(argsLogPath(), 'utf-8')).not.toContain('test-function');
+  });
+
+  it('still reports the function as unpublished when the CLI says it does not exist', () => {
+    stubAwsFailing({ describe: NOT_PUBLISHED });
+    const res = run(['--function', '--expect-notice']);
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain('must exist and be published');
+  });
+
+  // Defect caught: a refused test-function call reported as a function that
+  // returned nothing, with the reason the call failed discarded.
+  it('carries the CLI message into each failed function test', () => {
+    stubAwsFailing({ test: TEST_DENIED });
+    const res = run(['--function', '--expect-live']);
+    expect(res.status).toBe(1);
+    const failed = res.stdout.split('\n').filter((l) => l.includes('FAIL  '));
+    expect(failed).toHaveLength(4);
+    for (const line of failed) expect(line).toContain(TEST_DENIED);
+  });
+});
+
+/**
+ * Starts the script in its own process group and resolves once a stub has
+ * announced on fd 3 that it is in flight, so the signal lands mid-run rather
+ * than before the traps exist or after the verdict. The signal goes to the
+ * whole group, as a terminal's Ctrl-C or a closed session does.
+ */
+async function startRun(args: string[], env: Record<string, string>) {
+  const child = spawn('bash', [SCRIPT, ...args], {
+    cwd: REPO_ROOT,
+    env: { ...process.env, PATH: `${binDir}:${process.env.PATH}`, ...env },
+    stdio: ['ignore', 'pipe', 'pipe', 'pipe'],
+    detached: true,
+  });
+  let out = '';
+  child.stdout!.on('data', (d) => { out += String(d); });
+  child.stderr!.on('data', (d) => { out += String(d); });
+  const closed = new Promise<number | null>((resolve) => child.on('close', (code) => resolve(code)));
+  const started = new Promise<void>((resolve) => child.stdio[3]!.once('data', () => resolve()));
+  const ended = closed.then(() => { throw new Error(`the run ended before a stub was in flight:\n${out}`); });
+  await Promise.race([started, ended]);
+  const signal = (sig: NodeJS.Signals) => process.kill(-child.pid!, sig);
+  return { signal, closed, output: () => out };
+}
+
+/**
+ * The tool's call number `hangOn` announces itself and never returns on its
+ * own; every other call answers at once with `answer`, so a run that ignores
+ * the signal goes on to a verdict instead of hanging.
+ */
+function stubHangingOnce(name: 'curl' | 'aws', log: string, answer: string, hangOn: number, before = ''): void {
+  const p = path.join(binDir, name);
+  fs.writeFileSync(p, `#!/usr/bin/env bash
+${before}
+printf '%s\\n' "$*" >> ${JSON.stringify(log)}
+if (( $(wc -l < ${JSON.stringify(log)}) == ${hangOn} )); then echo started >&3; exec sleep 30; fi
+${answer}
+`);
+  fs.chmodSync(p, 0o755);
+}
+
+const linesIn = (file: string) => fs.readFileSync(file, 'utf-8').trim().split('\n').length;
+
+describe('verify-cutover-notice.sh: an interrupt ends the run', () => {
+  // Defect caught: the operator's Ctrl-C (or a terminate or hang-up) only
+  // cleans up, the wait goes on through every remaining round, and the run
+  // ends on a FAIL verdict nobody asked for instead of the interrupt status.
+  it.each([
+    ['SIGINT', 130],
+    ['SIGTERM', 143],
+    ['SIGHUP', 129],
+  ] as const)('stops the front-door wait on %s with exit %i and no verdict', async (sig, want) => {
+    // The second request after launch is the preview probe, whose own failure
+    // is an answer the verdict reads, so an interrupt there must not be taken
+    // for one.
+    stubHangingOnce('curl', curlLogPath(), "printf '000'; exit 6", 2);
+    const { signal, closed, output } = await startRun(
+      ['--front-door', '--expect-live'],
+      { VERIFY_NOTICE_TRIES: '5', VERIFY_NOTICE_WAIT_SECS: '0' },
+    );
+    signal(sig);
+    const code = await closed;
+    expect(code, output()).toBe(want);
+    expect(output()).not.toContain('GATE: CUTOVER-NOTICE');
+    expect(linesIn(curlLogPath())).toBe(2);
+  });
+
+  // Defect caught: an interrupt in --function mode removing the scratch
+  // directory and then dying on the next write with no verdict and exit 1,
+  // or leaving the scratch directory behind.
+  it('stops the function test on SIGINT with exit 130 and leaves no scratch behind', async () => {
+    const tmp = path.join(workDir, 'tmp');
+    fs.mkdirSync(tmp);
+    const testCalls = path.join(workDir, 'aws-test-calls.log');
+    stubHangingOnce(
+      'aws',
+      testCalls,
+      `printf '{"request":{"uri":"/"}}'`,
+      1,
+      `if [[ "$*" == *describe-function* ]]; then printf 'ETAGSTUB123'; exit 0; fi
+[[ "$*" == *test-function* ]] || exit 0`,
+    );
+    const { signal, closed, output } = await startRun(['--function', '--expect-live'], { TMPDIR: tmp });
+    signal('SIGINT');
+    const code = await closed;
+    expect(code, output()).toBe(130);
+    expect(output()).not.toContain('GATE: CUTOVER-NOTICE');
+    expect(linesIn(testCalls)).toBe(1);
+    expect(fs.readdirSync(tmp)).toEqual([]);
   });
 });

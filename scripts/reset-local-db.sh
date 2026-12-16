@@ -4,8 +4,21 @@
 # Safe to run repeatedly; destroys all local data each time.
 #
 # Usage:
-#   ./scripts/reset-local-db.sh
+#   ./scripts/reset-local-db.sh [--slate|--post-canonical]
 #   FOOTBAG_DB_PATH=./custom.db ./scripts/reset-local-db.sh
+#
+#   (no argument)     the full reset: slate, canonical seed, then the rest.
+#   --slate           drop and recreate the database from the schema, with its
+#                     system rows, stopping before the canonical seed.
+#   --post-canonical  layer freestyle, clubs, curator content and tag stats over
+#                     a database the canonical pipeline has already loaded.
+#   The local data deploy runs --slate, the pipeline, then --post-canonical.
+#
+# Inputs:
+#   FOOTBAG_DB_PATH        database file (default ./database/footbag.db).
+#   CURATOR_SEED=no        skip the curator seed (default yes).
+#   FOOTBAG_DB_FOR_DEPLOY=1  the database is being built to ship to a host, so
+#                          the fast local outbox poll row is not written.
 
 set -euo pipefail
 # shellcheck source=lib/closing-report.sh
@@ -255,8 +268,8 @@ else
 fi
 
 # Club-candidate linking: stamp mapped_club_id for every candidate whose clubs row
-# exists. In dev (load_clubs_seed.py above created all 311 clubs) this links
-# all 311 candidates. In prod the script also creates the 41 pre_populate
+# exists. In dev (load_clubs_seed.py above created every club in the seed) this
+# links every candidate. In prod the script also creates the pre_populate
 # clubs rows on first run; here those rows already exist so it only links.
 if [[ -f legacy_data/seed/clubs.csv ]]; then
   echo "  → Stamping mapped_club_id for matching candidates..."

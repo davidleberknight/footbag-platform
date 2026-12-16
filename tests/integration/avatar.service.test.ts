@@ -1,0 +1,155 @@
+/**
+ * Avatar storage lifecycle at the service seam: what is left in object storage
+ * when the avatar swap's transaction fails, and when deleting a replaced
+ * avatar's objects fails after the swap has committed. Real SQLite, an
+ * in-memory storage stub and a stub image processor.
+ */
+import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
+import BetterSqlite3 from 'better-sqlite3';
+import sharp from 'sharp';
+import { setTestEnv, createTestDb, cleanupTestDb } from '../fixtures/testDb';
+import { insertMember } from '../fixtures/factories';
+import type { MediaStorageAdapter } from '../../src/adapters/mediaStorageAdapter';
+import type { ImageProcessingAdapter } from '../../src/adapters/imageProcessingAdapter';
+
+const { dbPath } = setTestEnv('4199');
+
+// eslint-disable-next-line @typescript-eslint/consistent-type-imports
+let svcModule: typeof import('../../src/services/avatarService');
+// eslint-disable-next-line @typescript-eslint/consistent-type-imports
+let loggerModule: typeof import('../../src/config/logger');
+
+const MEMBER_ID = 'avatar-svc-member-001';
+const MEMBER_SLUG = 'avatar_svc_member';
+// No members row: the swap's insert fails its foreign key, the way it would
+// for an account removed between the request and the write.
+const GONE_MEMBER_ID = 'avatar-svc-gone-001';
+
+beforeAll(async () => {
+  const db = createTestDb(dbPath);
+  insertMember(db, { id: MEMBER_ID, slug: MEMBER_SLUG });
+  db.close();
+  svcModule = await import('../../src/services/avatarService');
+  loggerModule = await import('../../src/config/logger');
+});
+
+afterAll(() => cleanupTestDb(dbPath));
+
+afterEach(() => vi.restoreAllMocks());
+
+interface StubStorage extends MediaStorageAdapter {
+  puts: string[];
+  contents: Map<string, Buffer>;
+  failDeletes: boolean;
+}
+
+function makeStubStorage(): StubStorage {
+  const stub: StubStorage = {
+    puts: [],
+    contents: new Map<string, Buffer>(),
+    failDeletes: false,
+    async put(key, data) {
+      stub.puts.push(key);
+      stub.contents.set(key, Buffer.from(data));
+    },
+    async get(key) {
+      const data = stub.contents.get(key);
+      if (!data) throw new Error(`stub storage: missing key ${key}`);
+      return data;
+    },
+    async delete(key) {
+      await stub.deleteMany([key]);
+    },
+    async deleteMany(keys) {
+      if (stub.failDeletes) throw new Error('stub storage delete failure');
+      for (const key of keys) stub.contents.delete(key);
+    },
+    constructURL(key) { return `/media-store/${key}`; },
+    async exists(key) { return stub.contents.has(key); },
+    async headSize(key) { return stub.contents.get(key)?.length ?? null; },
+    async generatePresignedPutUrl(key) { return `/_stub-presigned-put/${key}`; },
+    async generatePresignedGetUrl(key) { return `/_stub-presigned-get/${key}`; },
+  };
+  return stub;
+}
+
+const stubImageProcessor: ImageProcessingAdapter = {
+  async processAvatar() {
+    return { thumb: Buffer.from('thumb'), display: Buffer.from('display'), widthPx: 300, heightPx: 300 };
+  },
+  async processPhoto() {
+    throw new Error('not used by avatar upload');
+  },
+};
+
+function jpeg(): Promise<Buffer> {
+  return sharp({
+    create: { width: 256, height: 256, channels: 3, background: { r: 10, g: 20, b: 30 } },
+  }).jpeg().toBuffer();
+}
+
+function avatarRows(memberId: string): Array<{ id: string; s3_key_thumb: string; s3_key_display: string }> {
+  const conn = new BetterSqlite3(dbPath, { readonly: true });
+  try {
+    return conn.prepare(
+      'SELECT id, s3_key_thumb, s3_key_display FROM media_items WHERE uploader_member_id = ? AND is_avatar = 1',
+    ).all(memberId) as Array<{ id: string; s3_key_thumb: string; s3_key_display: string }>;
+  } finally {
+    conn.close();
+  }
+}
+
+describe('avatarService.uploadAvatar storage lifecycle', () => {
+  it('a failed swap transaction leaves none of the just-stored objects behind', async () => {
+    const storage = makeStubStorage();
+    const svc = svcModule.createAvatarService({ storage, imageProcessor: stubImageProcessor });
+
+    await expect(
+      svc.uploadAvatar(GONE_MEMBER_ID, 'gone_member', await jpeg(), 'gone.jpg'),
+    ).rejects.toThrow(/FOREIGN KEY/);
+
+    // Both variants were written before the transaction, then removed.
+    expect(storage.puts).toHaveLength(2);
+    expect([...storage.contents.keys()]).toEqual([]);
+    expect(avatarRows(GONE_MEMBER_ID)).toEqual([]);
+  });
+
+  it('a failed clean-up after a failed swap still reports the swap failure, with a warning', async () => {
+    const storage = makeStubStorage();
+    storage.failDeletes = true;
+    const warn = vi.spyOn(loggerModule.logger, 'warn');
+    const svc = svcModule.createAvatarService({ storage, imageProcessor: stubImageProcessor });
+
+    await expect(
+      svc.uploadAvatar(GONE_MEMBER_ID, 'gone_member', await jpeg(), 'gone.jpg'),
+    ).rejects.toThrow(/FOREIGN KEY/);
+    expect(warn.mock.calls.some(([msg]) => /orphaned/.test(String(msg)))).toBe(true);
+  });
+
+  it('a replace deletes the replaced objects; a failed delete leaves the new avatar live, with a warning', async () => {
+    const storage = makeStubStorage();
+    const svc = svcModule.createAvatarService({ storage, imageProcessor: stubImageProcessor });
+
+    await svc.uploadAvatar(MEMBER_ID, MEMBER_SLUG, await jpeg(), 'one.jpg');
+    const [first] = avatarRows(MEMBER_ID);
+    expect(first.s3_key_thumb).toBe(`${MEMBER_ID}/detached/${first.id}-thumb.jpg`);
+
+    await svc.uploadAvatar(MEMBER_ID, MEMBER_SLUG, await jpeg(), 'two.jpg');
+    const [second] = avatarRows(MEMBER_ID);
+    expect(storage.contents.has(first.s3_key_thumb)).toBe(false);
+    expect(storage.contents.has(first.s3_key_display)).toBe(false);
+    expect(storage.contents.has(second.s3_key_thumb)).toBe(true);
+    expect(storage.contents.has(second.s3_key_display)).toBe(true);
+
+    storage.failDeletes = true;
+    const warn = vi.spyOn(loggerModule.logger, 'warn');
+    await expect(
+      svc.uploadAvatar(MEMBER_ID, MEMBER_SLUG, await jpeg(), 'three.jpg'),
+    ).resolves.toBeUndefined();
+    const rows = avatarRows(MEMBER_ID);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].id).not.toBe(second.id);
+    expect(storage.contents.has(rows[0].s3_key_thumb)).toBe(true);
+    expect(warn.mock.calls.some(([msg]) => /replaced avatar/.test(String(msg)))).toBe(true);
+  });
+});
