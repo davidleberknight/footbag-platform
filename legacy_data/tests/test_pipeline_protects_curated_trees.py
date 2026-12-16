@@ -140,7 +140,7 @@ def test_the_guard_survives_a_checkout_with_none_of_the_trees(tmp_path):
     (stub_bin / "python").chmod(0o755)
 
     result = subprocess.run(
-        ["bash", "run_pipeline.sh", "canonical_only"],
+        ["bash", "run_pipeline.sh", "csv_only"],
         cwd=legacy,
         env={"PATH": f"{stub_bin}:/usr/bin:/bin", "HOME": str(tmp_path)},
         capture_output=True,

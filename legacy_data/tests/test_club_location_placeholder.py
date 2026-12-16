@@ -10,8 +10,7 @@ published club location line as "Itabashi-ku, Tokyo, none, Japan".
 What is pinned:
 
   - a field that is exactly the marker, in any case or padding, becomes blank;
-  - a real place keeps its value, including one that merely contains the word;
-  - the club seed producer applies the rule to every extracted club page.
+  - a real place keeps its value, including one that merely contains the word.
 
 Run from repo root:
     python -m pytest legacy_data/tests/test_club_location_placeholder.py -v
@@ -76,19 +75,3 @@ def test_marker_rule_runs_after_the_shared_text_clean():
     # A marker stored as numeric character references is still a marker, because
     # the shared clean decodes before the comparison.
     assert blank_location_placeholder("&#110;&#111;&#110;&#101;") == ""
-
-
-# ─── the producer applies it ─────────────────────────────────────────────────
-
-def test_mirror_extractor_clears_the_marker_from_a_club_page(tmp_path):
-    mod = _load("extract_clubs")
-    page = tmp_path / "club.html"
-    page.write_text(
-        '<h1 class="clubsShowName">tossLife</h1>'
-        '<div class="clubsLocationHeader">Tokyo, none, Japan</div>',
-        encoding="utf-8",
-    )
-    row = mod.extract_club(page, "1021482230")
-    assert row["region"] == ""
-    assert row["city"] == "Tokyo"
-    assert row["country"] == "Japan"

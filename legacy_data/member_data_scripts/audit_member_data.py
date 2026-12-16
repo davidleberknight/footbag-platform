@@ -173,7 +173,7 @@ def check_figures_audited_for_this_export(ctx: dict) -> str:
 
 def check_assertion_population(ctx: dict) -> str:
     """The account-assertion population, which needs only the canonical persons."""
-    require(CANONICAL_PERSONS, "the canonical persons CSV (run_pipeline.sh canonical_only)")
+    require(CANONICAL_PERSONS, "the canonical persons CSV (run_pipeline.sh csv_only)")
     population = len({r["member_id"].strip() for r in _rows(CANONICAL_PERSONS)
                       if r.get("member_id", "").strip()}) + 1
     audited = figure(ctx, "historical_person_assertions")
@@ -359,7 +359,7 @@ def check_historical_person_assertions(ctx: dict) -> str:
     mrd = _load("member_row_disposition")
     plh = _load("person_link_hold")
     require(EXCLUSIONS, "the member load's exclusions record (run_legacy_members.sh --load --apply)")
-    require(CANONICAL_PERSONS, "the canonical persons CSV (run_pipeline.sh canonical_only)")
+    require(CANONICAL_PERSONS, "the canonical persons CSV (run_pipeline.sh csv_only)")
     decided = {d.legacy_member_id for d in mrd.load_dispositions(DISPOSITIONS)} | mrd.SYSTEM_FIXTURE_IDS
 
     con = sqlite3.connect(f"file:{ctx['db']}?mode=ro", uri=True)

@@ -3,7 +3,6 @@ paths:
   - "tests/**"
   - "run_all_tests.sh"
   - "legacy_data/tests/**"
-  - "legacy_data/legacy_mirror/tests/**"
   - "vitest*.config.ts"
   - "src/testkit/**"
   - "scripts/ci/run_clean_room.sh"
@@ -154,7 +153,7 @@ The only script permitted to write a real-data path is the loader tool `scripts/
 
 `./run_all_tests.sh` is safe on a workstation holding real `legacy_data/` by design: it keeps the loader gate inside the clean room's worktree, and it fingerprints `legacy_data/`, `curated/`, `freestyle/inputs/` and both Terraform values files before and after the run, aborting non-zero if any of them changed. A new gate writes only to tmp.
 
-Any pytest gate over the legacy suites (`legacy_data/tests/`, `legacy_data/legacy_mirror/tests/`) runs with `PYTHONPYCACHEPREFIX` pointed at a throwaway temp dir and `-p no:cacheprovider`, because pytest otherwise writes bytecode and a cache next to the source it collects. The fingerprint prunes `__pycache__`, `*.pyc` and `.pytest_cache`, so a stray manual pytest run cannot masquerade as a real-data change.
+Any pytest gate over the legacy suite (`legacy_data/tests/`) runs with `PYTHONPYCACHEPREFIX` pointed at a throwaway temp dir and `-p no:cacheprovider`, because pytest otherwise writes bytecode and a cache next to the source it collects. The fingerprint prunes `__pycache__`, `*.pyc` and `.pytest_cache`, so a stray manual pytest run cannot masquerade as a real-data change.
 
 ## Tests never mutate live infrastructure (hard invariant, by design)
 

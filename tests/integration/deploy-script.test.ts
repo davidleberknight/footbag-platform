@@ -241,8 +241,8 @@ describe('deploy_to_aws.sh wrapper', () => {
     expect(combined).toMatch(/KEEP_MEDIA=yes/);
   });
 
-  it('--soup-to-nuts enables the persona seed', () => {
-    const r = run('bash', ['scripts/deploy-to-aws.sh', '--soup-to-nuts', '-ny'], {
+  it('--from-csv enables the persona seed', () => {
+    const r = run('bash', ['scripts/deploy-to-aws.sh', '--from-csv', '-ny'], {
       input: 'fake-pw\n',
     });
     expect(r.status).toBe(0);
@@ -723,7 +723,6 @@ describe('scripts/deploy-local-data.sh member-intake dispatch', () => {
     const membership = path.join(tmpRoot, 'legacy_data/membership/inputs');
     fs.mkdirSync(membership, { recursive: true });
     fs.writeFileSync(path.join(membership, 'membership_input_normalized.csv'), 'header\n');
-    fs.mkdirSync(path.join(tmpRoot, 'footbag_legacy_mirror'), { recursive: true });
     return tmpRoot;
   }
 
@@ -1128,7 +1127,7 @@ describe('scripts/deploy-local-data.sh member-intake dispatch', () => {
   // A build without the private checkout is wrong in ways nothing afterwards
   // reports, so each mode that reads it refuses before the slate step deletes the
   // database it would have replaced.
-  it.each(['--all-data', '--from-csv', '--soup-to-nuts'])(
+  it.each(['--all-data', '--from-csv'])(
     '%s without the private checkout refuses before the database is touched',
     (mode) => {
       const tmpRoot = scaffoldAllDataRoot({ privateCheckout: false });
@@ -1276,19 +1275,46 @@ describe('scripts/reset-local-db.sh preflight', () => {
       const combined = (r.stderr ?? '') + (r.stdout ?? '');
       expect(combined).toMatch(/MISSING:/);
       expect(combined).toMatch(/Recommendation:/);
-      expect(combined).toMatch(/soup-to-nuts|from-csv/);
+      expect(combined).toMatch(/from-csv/);
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
 });
 
-// ── run_pipeline.sh identity-lock preflight ───────────────────────────────────
+// ── run_pipeline.sh mode guard ────────────────────────────────────────────────
 
-describe('legacy_data/run_pipeline.sh identity-lock preflight', () => {
-  it('canonical_only mode exits 1 with identity-lock guidance when v53 CSV missing', () => {
-    // Run from a tmpdir with a minimal venv stub so the pipeline aborts at the
-    // identity-lock guard rather than at venv setup.
+describe('legacy_data/run_pipeline.sh mode guard', () => {
+  // The committed canonical CSVs are edited by hand and never regenerated, so
+  // the only build mode is csv_only. A run with no mode, or naming any mode
+  // but csv_only and venv, must stop before any work rather than pick a build
+  // on the operator's behalf.
+  it.each([[[]], [['full']], [['canonical_only']], [['enrichment_only']]])(
+    'refuses %j with exit 2 and the usage line, before any stage runs',
+    (args) => {
+      const repoRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'footbag-test-run-pipeline-'));
+      const tmpRoot = path.join(repoRoot, 'legacy_data');
+      try {
+        fs.mkdirSync(tmpRoot, { recursive: true });
+        fs.copyFileSync(
+          path.join(REPO_ROOT, 'legacy_data/run_pipeline.sh'),
+          path.join(tmpRoot, 'run_pipeline.sh'),
+        );
+        const r = run('bash', ['run_pipeline.sh', ...args], { cwd: tmpRoot });
+        expect(r.status).toBe(2);
+        expect(r.stderr).toMatch(/Usage: .*\{csv_only\|venv\}/);
+        // Refused before the venv step: nothing was created beside the script.
+        expect(fs.readdirSync(tmpRoot)).toEqual(['run_pipeline.sh']);
+      } finally {
+        fs.rmSync(repoRoot, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('lets csv_only past the mode guard', () => {
+    // The valid neighbour of the refusals above: csv_only goes on to the venv
+    // step, so the stub venv below is what it meets next, and the run stops on
+    // the missing canonical inputs rather than on the mode.
     const repoRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'footbag-test-run-pipeline-'));
     const tmpRoot = path.join(repoRoot, 'legacy_data');
     try {
@@ -1314,23 +1340,21 @@ describe('legacy_data/run_pipeline.sh identity-lock preflight', () => {
         path.join(REPO_ROOT, 'legacy_data/run_pipeline.sh'),
         path.join(tmpRoot, 'run_pipeline.sh'),
       );
-      // Stub `python` so the alias-registry preflight (early in the script)
-      // doesn't fail before we reach the identity-lock guard. We don't actually
-      // get that far in canonical_only mode either, since canonical_only enters
-      // run_v0_backbone immediately. Place a no-op script earlier in PATH.
+      // Stub `python` so the cutover guard and the alias-registry preflight
+      // (early in the script) pass. Place a no-op script earlier in PATH.
       const stubBin = path.join(tmpRoot, 'stub-bin');
       fs.mkdirSync(stubBin, { recursive: true });
       const stubPy = path.join(stubBin, 'python');
       fs.writeFileSync(stubPy, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
 
-      const r = run('bash', ['run_pipeline.sh', 'canonical_only'], {
+      const r = run('bash', ['run_pipeline.sh', 'csv_only'], {
         cwd: tmpRoot,
         env: { PATH: `${stubBin}:${process.env.PATH ?? ''}` },
       });
       expect(r.status).toBe(1);
       const combined = (r.stderr ?? '') + (r.stdout ?? '');
-      expect(combined).toMatch(/identity-lock|Persons_Truth_Final/i);
-      expect(combined).toMatch(/Recommendation:/);
+      expect(combined).not.toMatch(/Usage: /);
+      expect(combined).toMatch(/MISSING: event_results\/canonical_input\/events\.csv/);
     } finally {
       fs.rmSync(repoRoot, { recursive: true, force: true });
     }
@@ -2576,7 +2600,7 @@ describe('schema-drift guards can actually fire, and gate only what they should'
   const wrapperSrc = fs.readFileSync(path.join(REPO_ROOT, 'deploy_to_aws.sh'), 'utf-8');
 
   it('the local drift check gates only the mode that ships a database it did not build', () => {
-    // --from-csv, --soup-to-nuts, --db-only and --all-data all drop the file and
+    // --from-csv, --db-only and --all-data all drop the file and
     // reapply schema.sql, so drift in the current file is what they are about to
     // fix. Gating them refused a deploy for not having done the thing it was
     // about to do, and sent the operator to run the rebuild by hand first.
@@ -3885,13 +3909,12 @@ describe('the production media question is only asked where the answer can be ca
 
 describe('production has two modes: code-only, and a database built in the run by --all-data', () => {
   const REFUSED: Array<[string[], RegExp]> = [
-    [['--soup-to-nuts'], /--soup-to-nuts is not a production mode/],
     [['--from-csv'], /--from-csv alone is not a production mode/],
     [['-r'], /-r\/--reuse-local-db is not a production mode/],
   ];
 
-  // Defect caught: production is rebuilt from the legacy mirror, without the
-  // member intake, or from an existing local database that may carry test
+  // Defect caught: production is rebuilt without the member intake, or from an
+  // existing local database that may carry test
   // personas or development settings, because the wrapper let the mode through.
   it('refuses every other mode in the wrapper, ahead of the typed gate', () => {
     for (const [args, message] of REFUSED) {

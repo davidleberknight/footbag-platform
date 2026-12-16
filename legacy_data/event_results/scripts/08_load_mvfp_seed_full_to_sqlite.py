@@ -591,9 +591,8 @@ def main() -> None:
         raise SystemExit(
             f"08 aborted: {len(listed_twice)} result(s) link one person twice, so the "
             "site would credit that player twice and may lose a partner. Nothing was "
-            "changed. Correct each at its source (inputs/team_corrections.csv or "
-            "overrides/person_aliases.csv), then rebuild with run_pipeline.sh "
-            "canonical_only:\n" + "\n".join(listed_twice)
+            "changed. Correct each by hand in event_results/canonical_input/, then "
+            "rebuild with run_pipeline.sh csv_only:\n" + "\n".join(listed_twice)
         )
 
     # The persons load is an upsert, so a person_id the seed lists twice would let
@@ -606,9 +605,9 @@ def main() -> None:
         raise SystemExit(
             f"08 aborted: {len(persons_twice)} person_id(s) appear more than once in "
             "seed_persons.csv, so one row would silently replace the other. Nothing was "
-            "changed. Rebuild the seed with run_pipeline.sh canonical_only, and if the "
-            "repeat survives, correct the person at its source "
-            "(overrides/person_aliases.csv):\n" + "\n".join(persons_twice)
+            "changed. Rebuild the seed with run_pipeline.sh csv_only, and if the "
+            "repeat survives, correct the person by hand in "
+            "event_results/canonical_input/persons.csv:\n" + "\n".join(persons_twice)
         )
 
     ts = now_iso()
@@ -1103,9 +1102,9 @@ def main() -> None:
             if discipline_category is None and not is_aggregate:
                 raise SystemExit(
                     f"ERROR: discipline {discipline_id} ({name!r}) is a contested row with no "
-                    "discipline_category. Fix it upstream in the canonical export "
-                    "(legacy_data/pipeline/platform/export_canonical_platform.py) and rebuild with "
-                    "./run_pipeline.sh full."
+                    "discipline_category. Correct it by hand in "
+                    "event_results/canonical_input/event_disciplines.csv and rebuild with "
+                    "./run_pipeline.sh csv_only."
                 )
             team_type = normalize_team_type(row.get("team_type", ""), name)
             # A contested division whose name names a team contest must carry the
@@ -1115,9 +1114,10 @@ def main() -> None:
                     and names_team_contest(name) and team_type != "team"):
                 raise SystemExit(
                     f"ERROR: discipline {discipline_id} ({name!r}) is a team contest tagged "
-                    f"{team_type!r}. Tag it team upstream in the canonical export, or withhold it "
+                    f"{team_type!r}. Tag it team by hand in "
+                    "event_results/canonical_input/event_disciplines.csv, or withhold it "
                     "in legacy_data/inputs/division_structure.csv, and rebuild with "
-                    "./run_pipeline.sh full."
+                    "./run_pipeline.sh csv_only."
                 )
             parts = (structured if structured is not None
                      else dict.fromkeys(("game_id", "custom_game_name",

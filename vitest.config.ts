@@ -118,6 +118,10 @@ export default defineConfig({
       // the tree; running their stale test files (e.g. fixtures that point at
       // since-moved paths) produces spurious failures in the main run.
       '**/.claude/worktrees/**',
+      // The private operations checkout, linked at the repo root, archives
+      // retired test files beside the code they tested; that code is gone from
+      // this tree, so collecting them through the link fails every run.
+      'footbag_private_repo/**',
       'tests/e2e/**',
     ],
     coverage: {

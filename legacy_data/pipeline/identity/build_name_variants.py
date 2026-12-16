@@ -85,7 +85,7 @@ Re-run any time an upstream source changes:
 - `overrides/person_aliases.csv` is edited
 - `inputs/identity_lock/Person_Display_Names_v1.csv` is extended
 - `inputs/bap_data_updated.csv` is refreshed
-- `out/canonical/persons.csv` changes (e.g. after a canonical_only run)
+- `out/canonical/persons.csv` changes (e.g. after a hand edit of canonical_input/persons.csv)
 
 The output is deterministic for a given set of inputs. Treat the CSV
 diff as a review artifact when upstream data changes. The

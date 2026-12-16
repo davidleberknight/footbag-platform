@@ -54,12 +54,11 @@ const SOURCE_ROOTS = [
   ...[
     'clubs', 'event_results', 'inputs', 'legacy_repo_scripts', 'member_data_scripts', 'membership',
     'overrides', 'persons', 'pipeline', 'qc', 'runbooks', 'scripts', 'seed', 'tests', 'tools',
-    'legacy_mirror/scripts', 'legacy_mirror/tests', 'legacy_mirror/mirror_seeds',
   ].map((d) => `legacy_data/${d}`),
 ];
 // Folders whose own files are read without descending: the repository root
-// and the legacy_data roots that hold scripts beside the mirror.
-const SHALLOW_ROOTS = ['.', 'legacy_data', 'legacy_data/legacy_mirror'];
+// and legacy_data, whose root holds scripts beside the mirror.
+const SHALLOW_ROOTS = ['.', 'legacy_data'];
 const CODE_EXTS = ['.ts', '.tsx', '.js', '.sh', '.json', '.hbs', '.yml', '.yaml', '.html'];
 
 function grepRepoForLiteral(needle: string): string[] {

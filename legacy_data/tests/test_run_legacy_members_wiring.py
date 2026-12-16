@@ -309,9 +309,9 @@ def test_the_private_inputs_resolve_themselves_and_no_variable_names_a_path() ->
     # remedy was wrong: every operator command in this tree is a canonical script
     # invocation, and no command carries a path. The three files always sit
     # together in the private checkout, reached through the repo-root symlink that
-    # extract_legacy_estate.py, derive_vote_tallies.py,
-    # build_group_disposition_worksheet.py, fetch_group_files.py and
-    # verify_mirror.sh already use, so the runner resolves them the same way.
+    # extract_legacy_estate.py, derive_vote_tallies.py and
+    # build_group_disposition_worksheet.py already use, so the runner resolves
+    # them the same way.
     assert 'PRIVATE_OVERRIDES="${REPO_ROOT}/footbag_private_repo/private_data/stage_a_overrides"' in TEXT
     # Resolved once, before the readiness checks that read it.
     assert TEXT.index("PRIVATE_OVERRIDES=") < TEXT.index("ADJUDICATIONS_READY=0")

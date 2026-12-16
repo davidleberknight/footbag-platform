@@ -236,7 +236,7 @@ describe('arming.sh — the plan states the safe order', () => {
   it('the printed plan says the deploy is code-only', () => {
     const res = dryRun(['--target', 'production', '--state', 'dark']);
     expect(res.stdout).toMatch(/code-only; never --all-data/);
-    expect(res.stdout).not.toMatch(/--soup-to-nuts|--from-csv/);
+    expect(res.stdout).not.toMatch(/--from-csv/);
   });
 
   it('states what reconciliation does after a disarm, not a false issue on every real payment', () => {
@@ -308,7 +308,6 @@ describe('arming.sh — the deploy it actually runs', () => {
     for (const state of ['dark', 'armed']) {
       const { args } = runDeployStep(state);
       expect(args).not.toContain('--from-csv');
-      expect(args).not.toContain('--soup-to-nuts');
       expect(args).not.toContain('--all-data');
       expect(args).not.toContain('-r');
     }

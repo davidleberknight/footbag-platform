@@ -226,7 +226,7 @@ def main() -> int:
         print(f"persons master: {master}")
         if not master.exists():
             print(f"\nERROR: {master} not found. persons/scripts/05_build_persons_master.py "
-                  "writes it; run ./run_pipeline.sh full.", file=sys.stderr)
+                  "writes it; run ./run_pipeline.sh csv_only.", file=sys.stderr)
             return 2
         try:
             known = {r["effective_person_id"] for r in rows}

@@ -178,7 +178,7 @@ specs_naming() {
   grep -rlwF --include='*.spec.ts' -- "$1" tests/e2e 2>/dev/null || true
 }
 pytests_naming() {
-  grep -rlwF --include='test_*.py' -- "$1" legacy_data/tests legacy_data/legacy_mirror/tests 2>/dev/null || true
+  grep -rlwF --include='test_*.py' -- "$1" legacy_data/tests 2>/dev/null || true
 }
 
 
@@ -951,7 +951,7 @@ map_path() {
       # handling and the legacy test suites for committed skips.
       case "$p" in
         legacy_data/scripts/*.sh|legacy_data/tools/*.sh|\
-        legacy_data/tests/*.py|legacy_data/legacy_mirror/tests/*.py)
+        legacy_data/tests/*.py)
           add_check "bash scripts/ci/assert_conventions.sh" ;;
       esac
       note "$p: the whole Python suites and database guards run only in the full gate"

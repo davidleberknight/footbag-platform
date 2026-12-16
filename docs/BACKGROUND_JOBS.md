@@ -389,7 +389,7 @@ Story: The system escalates a routine work-queue item left unclaimed too long, s
 
 Success Criteria:
 
-- An open routine item older than `admin_queue_stale_escalation_days` that is unclaimed, or whose claim has gone stale, is escalated with one email to all administrators.
+- An open routine item older than `admin_queue_stale_escalation_days` that is unclaimed, or whose claim has gone stale, is escalated to all administrators. A pass sends at most one email, listing every item newly escalated, and no more than one a day; an item that misses the day's email is listed in the next.
 - Each item is escalated exactly once, however many passes find it.
 
 Operation:

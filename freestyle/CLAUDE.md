@@ -64,7 +64,7 @@ idempotent. Every rebuild path runs it as one of its own stages, so a rebuild is
 followed by a separate refresh.
 
 Resetting is a different operation and is not this. The reset paths (`./run_dev.sh --reset`,
-`--from-csv`, `--soup-to-nuts`, `--all-data`, and `scripts/reset-local-db.sh` beneath them)
+`--from-csv`, `--all-data`, and `scripts/reset-local-db.sh` beneath them)
 delete the database file and rebuild from committed inputs, the curator save files included,
 so they reproduce curator work saved through the admin screens; anything held only in the
 database is gone. Use a reset deliberately, never as a way to refresh.

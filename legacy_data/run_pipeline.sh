@@ -1,19 +1,15 @@
 #!/usr/bin/env bash
 # =============================================================================
-# run_pipeline.sh v2
+# run_pipeline.sh
 #
-# The run_v0_backbone() function below is preserved VERBATIM from
-# run_pipeline.sh_V0 `complete` mode. Script paths, arguments, and execution
-# order are identical to V0. Phases C–F are appended after the backbone's
-# canonical QC gate and DB load complete.
+# Builds the platform DB's historical, club and membership tables from the
+# committed CSVs. The canonical CSVs under event_results/canonical_input/ and the
+# club seeds under seed/ are the source of truth and are edited by hand; nothing
+# here regenerates them, and nothing reads the legacy mirror or dump.
 #
-# Modes:
-#   full            : V0 backbone, preflight, phases C-F, G (soup to nuts)
-#   canonical_only  : V0 backbone only (mirror access required)
-#   enrichment_only : preflight, phases C-F, G (requires canonical outputs)
-#   csv_only        : canonical bootstrap + QC gate, DB load from existing
-#                     CSVs, phases C-F, G
-#                     (no mirror access required; seed and canonical_input must exist)
+# Modes (one is required):
+#   csv_only        : canonical bootstrap + QC gate, DB load from the committed
+#                     CSVs, phases C-H and V
 #   venv            : build or refresh the Python venv below, then stop
 #
 # Run from: legacy_data/
@@ -24,6 +20,14 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 cd "$SCRIPT_DIR"
+
+# The mode is required and checked before any work, so a mistyped or missing
+# mode never builds the venv or touches the database.
+MODE="${1:-}"
+if [[ "$MODE" != "csv_only" && "$MODE" != "venv" ]]; then
+    echo "Usage: $0 {csv_only|venv}" >&2
+    exit 2
+fi
 
 # Reuse an existing venv only when it works (VENV_DIR override, or footbag_venv
 # / .venv / venv): its interpreter is exactly the pinned version and pip runs in
@@ -67,7 +71,6 @@ if ! footbag_venv_healthy "$_venv" requirements.txt; then
 fi
 . "${_venv}/bin/activate"
 
-MODE="${1:-full}"
 
 # `venv` builds or refreshes the environment above and stops, before any guard
 # or stage. This script is the only builder of that environment, so the dev
@@ -208,96 +211,13 @@ run_alias_registry_preflight() {
 }
 
 # =============================================================================
-# PREFLIGHT (full mode)
-#
-# Verifies inputs the orchestrator cannot produce on its own. Identity-lock
-# files are intentionally NOT checked here; run_v0_backbone validates them
-# inline, and the pending IP item to drop identity-lock version suffixes
-# will rework that check. Avoid duplication.
-# =============================================================================
-run_full_mode_preflight() {
-    echo ""
-    echo "── full-mode preflight ────────────────────────────────────────────────"
-
-    local missing=()
-
-    # Mirror data is reached through the canonical repo-root symlink
-    # footbag_legacy_mirror (machine-specific target; on the producing machine
-    # it points at legacy_data/legacy_mirror/mirror_footbag_org). We test the
-    # homepage index file: a stable structural marker. [[ -f ]] follows
-    # symlinks; find without -L does not, which is why an HTML-scan check
-    # fails on the symlink layout.
-    local mirror_root="../footbag_legacy_mirror"
-    local mirror_marker="${mirror_root}/www.footbag.org/index.html"
-    if [[ ! -d "$mirror_root" ]] || [[ ! -f "$mirror_marker" ]]; then
-        missing+=("footbag_legacy_mirror (repo-root symlink to the mirror crawl output; expected ${mirror_marker}; wire it with 'ln -s legacy_data/legacy_mirror/mirror_footbag_org footbag_legacy_mirror' from the repo root, or obtain the crawl from operator handoff)")
-    fi
-
-    # Membership roster input: real member data, operator-provided and held
-    # locally only (gitignored, like the mirror). Not present on a fresh clone.
-    [[ -f "membership/inputs/membership_input_normalized.csv" ]] \
-        || missing+=("membership/inputs/membership_input_normalized.csv (operator-provided member roster; gitignored, obtain from operator handoff)")
-
-    if [[ ${#missing[@]} -gt 0 ]]; then
-        echo "  ERROR: full-mode preflight failed; resolve before re-running ./run_pipeline.sh full" >&2
-        for f in "${missing[@]}"; do echo "    MISSING: $f" >&2; done
-        exit 1
-    fi
-
-    echo "  full-mode preflight passed"
-    echo "───────────────────────────────────────────────────────────────────────"
-    echo ""
-}
-
-# =============================================================================
-# PREFLIGHT (enrichment_only mode)
-#
-# Verifies that an earlier canonical_only run plus mirror extraction have
-# produced the seed and canonical_input artifacts the enrichment phases
-# consume. Not used by full mode.
-# =============================================================================
-run_preflight_enrichment_only() {
-    echo ""
-    echo "── Preflight checks ───────────────────────────────────────────────────"
-
-    local missing=()
-
-    [[ -f "event_results/canonical_input/persons.csv"          ]] || missing+=("event_results/canonical_input/persons.csv")
-    [[ -f "membership/inputs/membership_input_normalized.csv"  ]] || missing+=("membership/inputs/membership_input_normalized.csv (operator-provided member roster; gitignored, obtain from operator handoff)")
-    [[ -f "seed/clubs.csv"                                     ]] || missing+=("seed/clubs.csv")
-    [[ -f "seed/club_members.csv"                              ]] || missing+=("seed/club_members.csv")
-
-    if [[ ${#missing[@]} -gt 0 ]]; then
-        echo "  ERROR: preflight failed — missing required files:" >&2
-        for f in "${missing[@]}"; do
-            echo "    MISSING: $f" >&2
-        done
-        echo "" >&2
-        echo "  How to get each missing input:" >&2
-        echo "    - canonical_input/*.csv and seed/*.csv come from a canonical_only run:" >&2
-        echo "      ./run_pipeline.sh canonical_only (needs the legacy mirror)." >&2
-        echo "    - membership/inputs/membership_input_normalized.csv is the curated IFPA" >&2
-        echo "      membership roster (real member data), curated from the IFPA membership" >&2
-        echo "      export. It is gitignored and never committed, and cannot be regenerated" >&2
-        echo "      from the mirror or the dump; obtain it from the operator." >&2
-        echo "  To build without membership/club enrichment, run ./run_dev.sh --reset." >&2
-        exit 1
-    fi
-
-    echo "  Preflight passed"
-    echo "───────────────────────────────────────────────────────────────────────"
-    echo ""
-}
-
-# =============================================================================
 # PREFLIGHT (csv_only)
 #
 # Verifies all CSV artifacts that csv_only mode requires are already present.
-# These are produced by a prior canonical_only run (and mirror extraction for
-# clubs seed).  csv_only validates the committed canonical snapshot through the
-# same QC gate the mirror pipeline runs, then loads existing seed files into
-# the DB and runs enrichment phases C–F and G. The workbook build stays a
-# mirror-pipeline step and does not run here.
+# They are committed and edited by hand; nothing regenerates them. csv_only
+# validates the committed canonical snapshot through the QC gate, then loads
+# the seed files into the DB and runs enrichment phases C–H and V. The workbook
+# build is a standalone step and does not run here.
 #
 # Required files:
 #   event_results/canonical_input/   — 5 platform-export CSVs
@@ -336,8 +256,8 @@ run_preflight_csv_only() {
         done
         echo "" >&2
         echo "  How to get each missing input:" >&2
-        echo "    - event_results/canonical_input/*.csv come from a canonical_only run:" >&2
-        echo "      ./run_pipeline.sh canonical_only (needs the legacy mirror)." >&2
+        echo "    - event_results/canonical_input/*.csv and seed/*.csv are committed" >&2
+        echo "      files; restore them from git (git checkout -- <path>)." >&2
         echo "    - membership/inputs/membership_input_normalized.csv is the curated IFPA" >&2
         echo "      membership roster (real member data), curated from the IFPA membership" >&2
         echo "      export. It is gitignored and never committed, and cannot be regenerated" >&2
@@ -354,15 +274,13 @@ run_preflight_csv_only() {
 # =============================================================================
 # CANONICAL BOOTSTRAP + QC GATE (csv_only)
 #
-# csv_only never runs run_v0_backbone, the only mirror-based producer of
-# out/canonical/, so materialize out/canonical/ from the committed
-# canonical_input snapshot and validate it through the same QC gate the
-# backbone runs. The copy keeps the QC gate, Phase D (which reads
-# out/canonical/events.csv), and the DB load all reading the same bytes even
-# when a stale out/canonical/ from an earlier mirror run is present. A QC
-# failure aborts the pipeline (set -e). The stage2 mirror-support and
-# workbook checks self-skip or warn when their mirror-pipeline inputs are
-# absent, which is the expected state on a csv_only build.
+# Materialize out/canonical/ from the committed canonical_input snapshot and
+# validate it through the QC gate. The copy keeps the QC gate, Phase D (which
+# reads out/canonical/events.csv), and the DB load all reading the same bytes
+# even when a stale out/canonical/ from an earlier run is present. A QC failure
+# aborts the pipeline (set -e). The stage2 mirror-support and workbook checks
+# self-skip or warn when their inputs are absent, which is the expected state
+# on a csv_only build.
 # =============================================================================
 run_csv_only_canonical_bootstrap_and_qc() {
     echo ""
@@ -385,54 +303,6 @@ run_csv_only_canonical_bootstrap_and_qc() {
 }
 
 # =============================================================================
-# PHASE B — Mirror extraction (clubs + club_members seed CSVs)
-#
-# Produces:
-#   seed/clubs.csv         (consumed by load_clubs_seed.py + Phase D)
-#   seed/club_members.csv  (consumed by load_club_members_seed.py + Phase D)
-#
-# The club list is the mirror's club pages with the curated corrections
-# applied; the legacy dump supplies no clubs, because a club the live site no
-# longer served was deleted in effect. Both extract scripts regenerate their
-# output on every run from the mirror and the curated inputs alone, never from
-# the existing seed, so the same inputs always give the same seed.
-# =============================================================================
-run_phase_b_mirror_extract() {
-    echo ""
-    echo "╔══════════════════════════════════════════════════════╗"
-    echo "║  PHASE B: MIRROR EXTRACTION                          ║"
-    echo "╚══════════════════════════════════════════════════════╝"
-    python scripts/extract_clubs.py
-    python scripts/extract_club_members.py
-    python scripts/extract_member_usernames.py
-    # Stamp URL safety verdicts for club URLs at data-prep time, so the deployed
-    # app never makes a URL callout. Idempotent: when the committed seed and
-    # verdict file already agree every row is kept and no network call is made,
-    # so a normal soup-to-nuts run stays callout-free; only genuinely new or
-    # changed URLs are checked here. Real Safe Browsing verdicts require the live
-    # adapter configured in this environment.
-    #
-    # Without that live adapter the verifier refuses to record anything, because
-    # every verdict would be an invented answer that then ships as though a real
-    # check had happened. That refusal is right, and on a production data-prep
-    # run it must stop everything. On a workstation running the stub it would
-    # instead halt every rebuild that touches a club URL, for a step whose whole
-    # output is advisory: an unstamped URL is simply hidden on the public read,
-    # so the cost of skipping is that club links do not render, not that anything
-    # is wrong. So report what a real run would do, say plainly what is deferred,
-    # and continue.
-    if [[ "${SAFE_BROWSING_ADAPTER:-stub}" == "live" ]]; then
-        ( cd "${REPO_ROOT}" && npm run --silent verify:seed-urls -- --clubs-only )
-    else
-        echo "── Club URL verdicts: skipped (Safe Browsing adapter is not live) ────"
-        ( cd "${REPO_ROOT}" && npm run --silent verify:seed-urls -- --clubs-only --dry-run ) || true
-        echo "   Nothing was recorded. Club links without a stored verdict stay hidden"
-        echo "   on the public read until a run with the live adapter stamps them."
-    fi
-    echo ""
-}
-
-# =============================================================================
 # PHASE I — Club-members seed load (initial mirror-derived affiliation snapshot)
 #
 # Loads seed/club_members.csv into the platform DB. Idempotent (INSERT OR
@@ -444,7 +314,7 @@ run_phase_b_mirror_extract() {
 #   legacy_person_club_affiliations  (mirror-derived initial; later refreshed
 #                                     by Phase G's DELETE+INSERT)
 #
-# Must run AFTER the V0 backbone (which loads canonical historical_persons
+# Must run AFTER the canonical DB load (which loads canonical historical_persons
 # that load_club_members_seed needs for name-match attempts) and BEFORE
 # Phase H (which FKs club_bootstrap_leaders → clubs.id).
 #
@@ -484,7 +354,7 @@ run_phase_clubs_seed_load() {
 }
 
 # =============================================================================
-# DB LOAD (canonical seed only — step 7 of V0 backbone, extracted for reuse)
+# DB LOAD (canonical seed)
 # =============================================================================
 run_db_load_canonical() {
     echo ""
@@ -504,118 +374,6 @@ run_db_load_canonical() {
     # (freestyle/run_freestyle.sh), which lives outside legacy_data/ so it
     # stays independent of the legacy_data/ freeze. The legacy pipeline no longer builds them.
     echo "───────────────────────────────────────────────────────────────────────"
-    echo ""
-}
-
-# =============================================================================
-# V0 BACKBONE — verbatim from run_pipeline.sh_V0 `complete` mode
-# Do NOT change script paths, arguments, or order.
-# =============================================================================
-run_v0_backbone() {
-    echo ""
-    echo "╔══════════════════════════════════════════════════════╗"
-    echo "║  FOOTBAG COMPLETE PIPELINE                           ║"
-    echo "╚══════════════════════════════════════════════════════╝"
-    echo ""
-
-    echo "── [1/7] REBUILD ──────────────────────────────────────"
-    local _id_persons="inputs/identity_lock/Persons_Truth_Final.csv"
-    local _id_placements="inputs/identity_lock/Placements_ByPerson.csv"
-    local _id_missing=()
-    [[ -f "${_id_persons}"    ]] || _id_missing+=("${_id_persons}")
-    [[ -f "${_id_placements}" ]] || _id_missing+=("${_id_placements}")
-    if [[ ${#_id_missing[@]} -gt 0 ]]; then
-        echo "ERROR: identity-lock CSV(s) not found:" >&2
-        for _f in "${_id_missing[@]}"; do echo "  MISSING: ${_f}" >&2; done
-        echo "Recommendation: see legacy_data/runbooks/rebuild-identity-pipeline.md." >&2
-        exit 1
-    fi
-    python pipeline/adapters/mirror_results_adapter.py --mirror ../footbag_legacy_mirror
-    python pipeline/adapters/curated_events_adapter.py
-    python pipeline/01c_merge_stage1.py
-    python pipeline/02_canonicalize_results.py
-    python pipeline/02p5_player_token_cleanup.py \
-        --identity_lock_persons_csv "${_id_persons}" \
-        --identity_lock_placements_csv "${_id_placements}"
-    python pipeline/02p6_structural_cleanup.py
-    echo ""
-
-    echo "── [2/7] RELEASE ──────────────────────────────────────"
-    python pipeline/historical/export_historical_csvs.py
-    python pipeline/05p5_remediate_canonical.py
-    python pipeline/platform/export_canonical_platform.py
-    echo ""
-
-    # Regenerate inputs/name_variants.csv from canonical + identity-lock
-    # sources. Deterministic + idempotent. Must run before the QC gate
-    # so pipeline/qc/check_name_variants.py sees the fresh CSV.
-    echo "── [2b] NAME VARIANTS (build) ─────────────────────────"
-    python pipeline/identity/build_name_variants.py
-    echo ""
-
-    echo "── [3/7] SUPPLEMENT CLASS B (Placements_Flat) ─────────"
-    python pipeline/02p5b_supplement_class_b.py
-    echo ""
-
-    echo "── [4/7] QC GATE ──────────────────────────────────────"
-    python pipeline/qc/run_qc.py
-    echo ""
-
-    echo "── [4b] QC VIEWER ─────────────────────────────────────"
-    python pipeline/event_comparison_viewerV13.py
-    echo ""
-
-    echo "── [5/7] WORKBOOK ─────────────────────────────────────"
-    python pipeline/build_workbook_release.py
-    echo ""
-
-    echo "── [6/7] SEED BUILD ───────────────────────────────────"
-    python event_results/scripts/07_build_mvfp_seed_full.py
-    echo ""
-
-    echo "── [7/7] DB LOAD ──────────────────────────────────────"
-    # Seed legacy_members before the canonical load so the FK
-    # historical_persons.legacy_member_id -> legacy_members is satisfied with
-    # foreign-key enforcement on. Idempotent (INSERT OR IGNORE).
-    python scripts/load_legacy_members_seed.py --db "${REPO_ROOT}/database/footbag.db"
-    python event_results/scripts/08_load_mvfp_seed_full_to_sqlite.py \
-        --db "${REPO_ROOT}/database/footbag.db" \
-        --seed-dir "event_results/seed/mvfp_full"
-    # Freestyle records are built by the self-contained freestyle pipeline
-    # (freestyle/run_freestyle.sh), which lives outside legacy_data/ so it
-    # stays independent of the legacy_data/ freeze. The legacy pipeline no longer builds them.
-    echo ""
-
-    echo "╔══════════════════════════════════════════════════════╗"
-    echo "║  V0 BACKBONE DONE                                    ║"
-    echo "╚══════════════════════════════════════════════════════╝"
-}
-
-# =============================================================================
-# CANONICAL PROVENANCE STAMP
-#
-# The backbone has just rewritten event_results/canonical_input/. The ledger
-# beside those artifacts records which generators produced them, and a gate over
-# the test suite compares it against the generators as they stand. That gate is
-# only as good as the stamp: a regeneration that does not stamp leaves the ledger
-# naming code that did not produce the bytes on disk, and the gate then reports a
-# staleness that is not there, which is how a gate stops being read.
-#
-# Outside run_v0_backbone deliberately. That function is preserved verbatim, so
-# the stamp is the caller's step rather than an edit to the backbone. It
-# therefore runs after the backbone's own QC gate, and under set -e a failing
-# stage ends the run before reaching it. That leaves artifacts newer than the
-# ledger, which the gate reports as unacknowledged staleness: loud, and cleared
-# by the next run that completes.
-#
-# Only the modes that actually regenerate call this. csv_only bootstraps from the
-# committed snapshot and produces nothing, so stamping there would record a
-# regeneration that never happened.
-# =============================================================================
-run_stamp_canonical_provenance() {
-    echo ""
-    echo "── CANONICAL PROVENANCE ───────────────────────────────"
-    python pipeline/canonical_provenance.py --stamp
     echo ""
 }
 
@@ -641,8 +399,8 @@ run_phase_c() {
 # Produces: clubs/out/
 # =============================================================================
 # $1  optional: the member CSV the leader signals read their paid-tier context
-#     from. Only the csv_only build passes it, as the published member CSV; the
-#     mirror rebuild reads no member data, so its signals carry no tier context.
+#     from. The csv_only build passes the published member CSV; without one, the
+#     signals carry no tier context.
 run_phase_d() {
     local member_tiers_csv="${1:-}"
     echo ""
@@ -807,49 +565,9 @@ run_phase_v() {
 run_alias_registry_preflight
 
 case "$MODE" in
-    full)
-        run_full_mode_preflight
-        run_phase_b_mirror_extract
-        run_v0_backbone
-        run_stamp_canonical_provenance
-        run_phase_clubs_seed_load
-        run_phase_c
-        run_phase_d
-        run_phase_e
-        run_phase_f
-        run_phase_g
-        run_phase_h
-        run_phase_v
-        echo ""
-        echo "╔══════════════════════════════════════════════════════╗"
-        echo "║  FULL PIPELINE DONE                                  ║"
-        echo "╚══════════════════════════════════════════════════════╝"
-        ;;
-
-    canonical_only)
-        run_v0_backbone
-        run_stamp_canonical_provenance
-        ;;
-
-    enrichment_only)
-        run_preflight_enrichment_only
-        run_phase_clubs_seed_load
-        run_phase_c
-        run_phase_d
-        run_phase_e
-        run_phase_f
-        run_phase_g
-        run_phase_h
-        run_phase_v
-        echo ""
-        echo "╔══════════════════════════════════════════════════════╗"
-        echo "║  ENRICHMENT PIPELINE DONE                            ║"
-        echo "╚══════════════════════════════════════════════════════╝"
-        ;;
-
     csv_only)
-        # No mirror access required.  Bootstraps out/canonical from the
-        # committed snapshot and QC-gates it, loads existing seed → DB, then
+        # Bootstraps out/canonical from the committed snapshot and QC-gates
+        # it, loads the committed seed → DB, then
         # runs all enrichment phases (C–F), enrichment DB load (G), club
         # cutover (H), and name_variants DB load (V).
         run_preflight_csv_only
@@ -869,8 +587,4 @@ case "$MODE" in
         echo "╚══════════════════════════════════════════════════════╝"
         ;;
 
-    *)
-        echo "Usage: $0 {full|canonical_only|enrichment_only|csv_only|venv}" >&2
-        exit 1
-        ;;
 esac

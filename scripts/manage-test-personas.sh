@@ -99,7 +99,7 @@ done
 require_db_file() {
   if [[ ! -f "${DB_FILE}" ]]; then
     echo "DB file not found: ${DB_FILE}" >&2
-    echo "Build the local DB first (e.g., ./run_dev.sh --from-csv or --soup-to-nuts)." >&2
+    echo "Build the local DB first (e.g., ./run_dev.sh --from-csv or --reset)." >&2
     exit 1
   fi
 }

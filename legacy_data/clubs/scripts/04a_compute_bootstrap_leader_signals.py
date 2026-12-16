@@ -400,7 +400,7 @@ def _read_csv(path: Path, label: str, required: set[str]) -> list[dict]:
         raise SystemExit(
             f"ERROR: required input not found: {path}\n"
             f"  ({label} is produced by an earlier Phase D step; "
-            f"run ./run_pipeline.sh full or the producing script directly.)"
+            f"run ./run_pipeline.sh csv_only or the producing script directly.)"
         )
     with path.open(newline="", encoding="utf-8") as f:
         rows = list(csv.DictReader(f))

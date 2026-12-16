@@ -377,29 +377,6 @@ describe('each test runs once in the bare run', () => {
   });
 });
 
-describe('the legacy-mirror gate, run only by name', () => {
-  const gates = () => ['run_legacy_pytest', 'gate_legacy_mirror'].map((name) =>
-    spawnSync('sed', ['-n', `/^${name}() {/,/^}/p`, RUNNER], { encoding: 'utf8', ...SPAWN_GUARD }).stdout,
-  ).join('\n');
-
-  /** A pipeline interpreter standing in for pytest, printing what pytest -rs prints for a skip. */
-  const FAKE_PYTEST = [
-    'LOG_DIR="$(dirname "$GATE_LOG_DIR")/scratch"; mkdir -p "$LOG_DIR"',
-    'fake_py="${LOG_DIR}/python"',
-    `printf '%s\\n' '#!/bin/bash' 'echo "ARGS: $*"' 'echo "PYCACHE: [$PYTHONPYCACHEPREFIX]"' 'echo "SKIPPED [1] legacy_data/tests/x.py:9: the delivered export is absent here"' 'echo "3 passed, 1 skipped"' > "$fake_py"`,
-    'chmod +x "$fake_py"',
-    'pipeline_python() { echo "$fake_py"; }',
-  ].join('\n');
-
-  it('runs the legacy-mirror suite, and only it, without writing bytecode or a pytest cache into the tree', () => {
-    const r = drive(`${FAKE_PYTEST}\n${gates()}\nrun_gate legacy-mirror gate_legacy_mirror`);
-    expect(r.out).toContain('ARGS: -m pytest legacy_data/legacy_mirror/tests/ -q -p no:cacheprovider');
-    const pycache = /PYCACHE: \[([^\]]*)\]/.exec(r.out)?.[1] ?? '';
-    expect(pycache, 'bytecode must be redirected somewhere').not.toBe('');
-    expect(pycache.startsWith(REPO_ROOT), `bytecode redirected into the tree: ${pycache}`).toBe(false);
-  });
-});
-
 /** The block that says what the bare run implies, which the conventions gate also reads. */
 const FULL_BLOCK_AT = RUNNER_TEXT.indexOf('if (( FULL == 1 )); then\n  PENTEST=1');
 
@@ -409,12 +386,12 @@ describe('what the bare run turns on, read from the script', () => {
   const fullImplies = fullBlock.slice(0, fullBlock.indexOf('\nfi\n'));
 
   // Defect caught: the thorough local run leaves out the local real-data checks,
-  // turns on a staging leg, or starts pulling in the retired legacy-mirror suite.
-  it('turns on the local real-data checks, never a staging leg or the retired suite', () => {
+  // or turns on a staging leg.
+  it('turns on the local real-data checks, never a staging leg', () => {
     for (const implied of ['WITH_PERSONA_CRAWL=1', 'WITH_REALDATA_INVARIANTS=1']) {
       expect(fullImplies, implied).toContain(implied);
     }
-    for (const never of ['WITH_LEGACY_MIRROR', 'WITH_SMOKE', 'STAGING']) {
+    for (const never of ['WITH_SMOKE', 'STAGING']) {
       expect(fullImplies, never).not.toContain(never);
     }
     expect(RUNNER_TEXT).not.toContain('gate_member_data_audits');
@@ -732,7 +709,7 @@ describe('every test that did not run is named, on every exit that reports', () 
     const r = drive(`FULL=1\nFAIL_FAST=1\nassert_real_data_untouched() { :; }\n${failing}\nrun_gate audit failing_gate`);
     expect(r.status).toBe(1);
     const notChecked = r.out.slice(r.out.indexOf('WHAT THIS RUN DID NOT CHECK'));
-    expect(notChecked).toContain('legacy-mirror (not run; --with-legacy-mirror runs it)');
+    expect(notChecked).toContain('persona-crawl (not run; --with-persona-crawl runs it)');
     expect(notChecked).toContain('build (not reached: the run stopped before the clean room');
   });
 
@@ -786,7 +763,7 @@ describe('every test that did not run is named, on every exit that reports', () 
 
   it('carries a suite that passed with skipped tests into the notices', () => {
     const skips = 'skips_gate() { echo "SKIPPED [1] legacy_data/tests/x.py:9: export absent"; echo "1520 passed, 9 skipped in 60s"; return 0; }';
-    const r = drive(`${skips}\nrun_gate legacy-mirror skips_gate\nprint_notices`);
+    const r = drive(`${skips}\nrun_gate legacy-data skips_gate\nprint_notices`);
     const notices = r.out.slice(r.out.indexOf(' notices ('));
     expect(notices).toContain('1520 passed, 9 skipped');
     expect(notices).toContain('SKIPPED [1] legacy_data/tests/x.py:9: export absent');
@@ -818,11 +795,8 @@ describe('the switches that decide what runs, read from the script', () => {
   const fullBlock = RUNNER_TEXT.slice(FULL_BLOCK_AT);
   const fullImplies = fullBlock.slice(0, fullBlock.indexOf('\nfi\n'));
 
-  it('never lets the bare run imply the legacy-mirror suite, and lists it with its switch when it did not run', () => {
+  it('lets the bare run imply the penetration probes', () => {
     expect(fullImplies).toContain('PENTEST=1');
-    expect(fullImplies).not.toContain('WITH_LEGACY_MIRROR');
-    expect(RUNNER_TEXT).toContain('"legacy-mirror:--with-legacy-mirror"');
-    expect(RUNNER_TEXT).toMatch(/--with-legacy-mirror\) WITH_LEGACY_MIRROR=1 ;;/);
   });
 
   it('never runs the @a11y specs a second time where the e2e gate already ran them', () => {

@@ -19,8 +19,9 @@
  * is read on the work queue, with a periodic digest per administrator rolling up
  * the open routine items. An administrator who claims an item drops it from
  * every other administrator's digest. An item left open and unclaimed past the
- * stale threshold escalates once with a single email to admin-alerts, which a
- * Team Alert skips because it already broadcast on enqueue. Every notification
+ * stale threshold escalates once, listed in at most one email a day to
+ * admin-alerts that names every newly stale item, never one email per item; a
+ * Team Alert skips it because it already broadcast on enqueue. Every notification
  * names the task type and links to the item, and carries no entity id and no
  * member personal data: the item's page is where the subject is named, behind
  * the admin gate. The
@@ -37,11 +38,13 @@
  * Transaction discipline: `enqueue` and `claim` perform only synchronous DB
  * writes and never open their own transaction; call them inside the caller's
  * `transaction(...)` so the row and the caller's audit rows commit or roll back
- * together. The digest and escalation passes are standalone scheduled reads
- * plus best-effort outbox enqueues, run outside any caller transaction.
+ * together. The digest pass is a standalone scheduled read plus best-effort
+ * outbox enqueues, run outside any caller transaction. The escalation pass opens
+ * its own transaction, so its one email and the marks on the items it lists
+ * commit or roll back together.
  *
- * Persistence: writes `work_queue_items` (insert, claim); reads it for the
- * digest and escalation passes; reads `system_config_current` for each area's
+ * Persistence: writes `work_queue_items` (insert, claim, escalation mark);
+ * reads it for the digest and escalation passes; reads `system_config_current` for each area's
  * switch. Enqueues to `outbox_emails` via emailService.
  *
  * Side effects: work-queue insert; work-queue claim; admin-alerts outbox
@@ -51,12 +54,11 @@
  * Service shape: singleton object.
  */
 import { randomUUID } from 'crypto';
-import { workQueue, mailingListSubscriptions } from '../db/db';
+import { workQueue, mailingListSubscriptions, transaction } from '../db/db';
 import { emailService } from './emailService';
 import {
   requireWorkQueueDescriptor,
   workQueueDescriptorFor,
-  workQueueKindDescriptor,
   kindOf,
   WORK_QUEUE_KINDS,
   WORK_QUEUE_TOPICS,
@@ -97,11 +99,6 @@ function itemUrl(id: string): string {
 /** Whole days an item has waited, counting a day begun as one. */
 function daysWaiting(openedAtIso: string, nowMs: number): number {
   return Math.max(1, Math.floor((nowMs - Date.parse(openedAtIso)) / 86_400_000));
-}
-
-/** A type withdrawn since its item was raised is listed as Housekeeping, as the queue lists it. */
-function kindLabelFor(taskType: string): string {
-  return workQueueKindDescriptor(kindOf(taskType) ?? 'housekeeping').label;
 }
 
 /**
@@ -180,13 +177,6 @@ export interface AdminQueueDigestResult {
 interface AdminSubscriberRow {
   member_id: string;
   login_email: string;
-}
-
-interface StaleRow {
-  id: string;
-  task_type: string;
-  entity_id: string;
-  opened_at: string;
 }
 
 export const workQueueService = {
@@ -334,33 +324,38 @@ export const workQueueService = {
     return { admins: admins.length, sent, openRoutineItems: routine.length, topicDigests };
   },
 
-  /** Scheduled pass: for each open routine item older than the stale threshold
-   *  and not under a live claim, escalate once with a single email to
-   *  admin-alerts. An item whose own claim has gone stale is eligible again, so
-   *  a forgotten claim cannot suppress escalation forever. The per-item outbox
-   *  idempotency key makes each item escalate exactly once. */
+  /** Scheduled pass: list every open routine item that has passed the stale
+   *  threshold, is not under a live claim and was never escalated, in one email
+   *  to admin-alerts. A batch of items going stale together sends one email, not
+   *  one per item, so the alert channel keeps its meaning. The day's outbox key
+   *  caps it at one email a day: an item a second same-day pass finds is left
+   *  unmarked and listed in the next day's email. Each listed item is marked in
+   *  the same transaction as the enqueue, so it is escalated exactly once, even
+   *  after a claim on it goes stale. */
   escalateStaleQueueItems(): { escalated: number } {
-    const cutoffDays = readIntConfig('admin_queue_stale_escalation_days', 3);
-    const cutoffIso = new Date(Date.now() - cutoffDays * 86_400_000).toISOString();
-    const stale = workQueue.listStaleForEscalation.all(cutoffIso, claimStaleCutoffIso()) as StaleRow[];
     const nowMs = Date.now();
-    let escalated = 0;
-    for (const item of stale) {
-      if (isTeamAlertTaskType(item.task_type)) continue;
+    const cutoffDays = readIntConfig('admin_queue_stale_escalation_days', 3);
+    const cutoffIso = new Date(nowMs - cutoffDays * 86_400_000).toISOString();
+    const stale = (workQueue.listStaleForEscalation.all(cutoffIso, claimStaleCutoffIso(nowMs)) as DigestRow[])
+      .filter((item) => !isTeamAlertTaskType(item.task_type));
+    if (stale.length === 0) return { escalated: 0 };
+
+    const nowIso = new Date(nowMs).toISOString();
+    const dateStamp = nowIso.slice(0, 10);
+    return transaction(() => {
       const result = emailService.sendToAdmins({
         template: 'admin_queue_stale_escalation',
         params: {
-          taskLabel: workQueueDescriptorFor(item.task_type)?.label ?? item.task_type,
-          kindLabel: kindLabelFor(item.task_type),
-          ageDays:   daysWaiting(item.opened_at, nowMs),
-          itemUrl:   itemUrl(item.id),
+          staleCount: stale.length,
+          ageDays:    cutoffDays,
+          itemLines:  digestLines(stale, nowMs),
+          queueUrl:   adminQueueUrl(),
         },
-        idempotencyKeyPrefix: `admin-queue-escalation:${item.id}`,
+        idempotencyKeyPrefix: `admin-queue-escalation:${dateStamp}`,
       });
-      // Count only the first-time escalations; a re-run of the pass finds the
-      // same still-open items but the idempotency key suppresses a second send.
-      if (result.enqueued > 0) escalated += 1;
-    }
-    return { escalated };
+      if (result.enqueued === 0) return { escalated: 0 };
+      for (const item of stale) workQueue.markEscalated.run(nowIso, nowIso, 'system', item.id);
+      return { escalated: stale.length };
+    });
   },
 };

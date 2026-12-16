@@ -38,11 +38,9 @@ const ROOTS = [
   'legacy_data/overrides', 'legacy_data/qc', 'legacy_data/legacy_repo_scripts',
   'legacy_data/runbooks', 'legacy_data/inputs', 'legacy_data/clubs/scripts',
   'legacy_data/membership/scripts', 'legacy_data/persons', 'legacy_data/event_results/scripts',
-  'legacy_data/legacy_mirror/scripts', 'legacy_data/legacy_mirror/tests',
-  'legacy_data/legacy_mirror/mirror_seeds',
 ];
 const SHALLOW = [
-  'legacy_data', 'legacy_data/legacy_mirror', 'legacy_data/member_data_scripts',
+  'legacy_data', 'legacy_data/member_data_scripts',
   'legacy_data/event_results', 'freestyle',
 ];
 // Files at the checkout root: the operator entry points and tool configuration
@@ -82,9 +80,6 @@ const ALLOWED: Record<string, string> = {
   'legacy_data/scripts/extract_footbag_org_moves_metadata.py': 'retired; its output is frozen',
   'legacy_data/scripts/extract_legacy_estate.py': 'retired; the refresh writes the export',
   'legacy_data/tests/test_extract_legacy_estate.py': 'covers the retired estate extractor',
-  'legacy_data/legacy_mirror/scripts/build_archive_seed_lists.py': 'retired; publish writes the seed lists',
-  'legacy_data/legacy_mirror/tests/test_build_archive_seed_lists.py': 'covers the retired seed builder',
-  'legacy_data/legacy_mirror/scripts/regenerate_gallery_thumbnails.py': 'retired; no longer part of the mirror',
   'legacy_data/legacy_repo_scripts/config/sources.yaml': 'retired forensic layer, dormant',
   'legacy_data/legacy_repo_scripts/scripts/ingest.py': 'retired forensic layer, dormant',
   'legacy_data/legacy_repo_scripts/scripts/seal.py': 'retired forensic layer, dormant',

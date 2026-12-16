@@ -30,7 +30,7 @@ def _table() -> dict[str, str]:
             f"MISSING: {TABLE_PATH}\n"
             "  The pipeline folds slugs and hashtags with the app's one rule, whose letter table\n"
             "  is that committed file. Restore it from the repository (git checkout) and re-run\n"
-            "  ./run_pipeline.sh full."
+            "  ./run_pipeline.sh csv_only."
         )
     return json.loads(TABLE_PATH.read_text(encoding="utf-8"))["map"]
 

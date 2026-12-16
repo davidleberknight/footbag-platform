@@ -206,11 +206,9 @@ def main() -> int:
     for rel, f in total_findings:
         print(f"  {rel}  {f['key']}  {f['field']}  [{f['kind']}]  {f['value']!r}  {f['detail']}")
     print()
-    print("Fix at the producer, never by hand-editing the seed. For the club seed")
-    print("that is scripts/extract_clubs.py; a row whose damage no general rule can")
-    print("repair gets an entry in overrides/club_text_corrections.csv with its")
-    print("reason, then re-run the producer. For the club-member seed the producer")
-    print("is scripts/extract_club_members.py.")
+    print("The club seed (seed/clubs.csv) and the club-member seed")
+    print("(seed/club_members.csv) are committed and edited by hand: correct the")
+    print("named rows there, then rebuild.")
     return 1
 
 

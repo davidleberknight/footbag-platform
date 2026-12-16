@@ -346,10 +346,9 @@ if ! ( cd "$TREE" && clean_env npm_config_cache="$NPM_CACHE" npm ci --no-audit -
   exit 1
 fi
 
-# The integration suite drives the legacy extractors as real subprocesses and
-# they parse mirror HTML with a third-party library, so the runner installs the
-# pinned Python requirements before running it. Without the same step here the
-# tests fall back to a bare interpreter that has none of them, which is not a
+# The freestyle database guards and the legacy-data pytest suite run under the
+# pinned Python requirements, so the room installs them first. Without that step
+# the gates fall back to a bare interpreter that has none of them, which is not a
 # faithful room: it fails for a reason the runner does not have. The virtual
 # environment goes in the throwaway directory rather than the checkout, so the
 # interpreter answering is the one the requirements file describes and never
@@ -417,36 +416,14 @@ fi
 # gate, since both are the push gate's type-check job.
 gate build       bash -c 'npm run build && npm run typecheck:tests'
 
-# One integration suite drives the legacy club extractors as real subprocesses,
-# and they parse mirror HTML with BeautifulSoup, so it needs the pinned
-# environment the block above builds. Without that environment the suite fails on
-# its own dependency probe, and the room would then report a failed gate for an
-# environment it could not build, which is not a verdict on the tests. Continuous
-# integration excludes the same suite. So the tier runs without that one suite and
-# the suite is named NOT RUN,
-# which is the same treatment the gates below give a missing sqlite3, and the run
-# ends INCOMPLETE rather than green.
-#
 # A full run takes both tiers once, through the coverage gate, which runs exactly
 # the unit and integration files with instrumentation and then holds the
-# thresholds. That suite drives a script whose one src/ import, the external-URL
-# shape check, many other suites exercise, so leaving it out does not move the
-# coverage totals.
-PY_ONLY_SUITE="tests/integration/clubChainRedirected.test.ts"
-PY_EXCLUDE=()
-(( PY_READY )) || PY_EXCLUDE=(-- --exclude "$PY_ONLY_SUITE")
+# thresholds.
 if (( QUICK )); then
   gate unit        npm run test:unit
-  gate integration npm run test:integration ${PY_EXCLUDE[@]+"${PY_EXCLUDE[@]}"}
+  gate integration npm run test:integration
 else
-  gate coverage    npm run test:coverage ${PY_EXCLUDE[@]+"${PY_EXCLUDE[@]}"}
-fi
-if (( ! PY_READY )); then
-  if (( SKIP_PY )); then
-    unrun integration-club-chain "$PY_UNRUN_REASON"
-  else
-    unrun integration-club-chain "the pinned Python environment could not be built"
-  fi
+  gate coverage    npm run test:coverage
 fi
 
 if (( QUICK == 0 )); then

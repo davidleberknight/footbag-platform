@@ -10,7 +10,6 @@
 # status. Those stay here by ruling; a script that can drop a problem moves.
 freestyle/_assert_dev_db.sh
 legacy_data/run_pipeline.sh
-legacy_data/run_pipeline_reference.sh
 scripts/admin-bootstrap-token.sh
 scripts/apply-bucket-tls-baseline.sh
 scripts/apply-snapshot-retention.sh

@@ -1069,7 +1069,12 @@ CREATE TABLE work_queue_items (
   -- for the same matter, and from both close paths.
   parked_at             TEXT,
   parked_by_member_id   TEXT REFERENCES members(id),
-  park_reason           TEXT
+  park_reason           TEXT,
+  -- When the item was listed in the daily stale-escalation email. Set once and
+  -- never cleared, so an item is escalated at most once however long it stays
+  -- open, and the escalation sends one email listing every newly stale item
+  -- rather than one email per item.
+  escalated_at          TEXT
 );
 
 -- The one accountable owner of each work-queue area (routing topic). It drives

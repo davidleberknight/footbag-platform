@@ -68,7 +68,7 @@ def _load_curated_event_ids() -> set[str]:
     if not path.exists():
         raise FileNotFoundError(
             f"{path} not found. It is written by pipeline/01c_merge_stage1.py; run "
-            f"./run_pipeline.sh canonical_only (or full), which runs it first.")
+            f"that first.")
     csv.field_size_limit(2**31 - 1)
     with open(path, newline="", encoding="utf-8") as f:
         return {r["event_id"] for r in csv.DictReader(f)
@@ -1059,7 +1059,7 @@ if not _MIRROR_PROFILES.is_dir():
     raise SystemExit(
         f"Missing the footbag.org mirror's member profiles: {_MIRROR_PROFILES}\n"
         "  A player's account country is read from them. Link the mirror at the repository "
-        "root (footbag_legacy_mirror) and rerun ./run_pipeline.sh full.")
+        "root (footbag_legacy_mirror) and rerun this script.")
 _account_unrecognised: list[str] = []
 
 # The account a person is linked to includes the curated supplement the platform

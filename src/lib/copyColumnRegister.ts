@@ -631,7 +631,8 @@ export const COPY_COLUMN_REGISTER: Readonly<Record<string, TableClassification>>
     keep: ['id', 'created_at', 'created_by', 'updated_at', 'updated_by', 'version',
       'task_type', 'entity_type', 'status', 'opened_at',
       'resolved_at', 'resolved_by_member_id', 'decision_label', 'reason_text',
-      'claimed_by_member_id', 'claimed_at', 'parked_at', 'parked_by_member_id', 'park_reason'],
+      'claimed_by_member_id', 'claimed_at', 'parked_at', 'parked_by_member_id', 'park_reason',
+      'escalated_at'],
     rewrite: {
       entity_id: PAYMENT_TEXT,
       detail_text: PAYMENT_TEXT,

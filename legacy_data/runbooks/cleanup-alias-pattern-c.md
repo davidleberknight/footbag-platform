@@ -66,31 +66,27 @@ partition them into buckets and resolve the mechanical ones first:
 
 1. Confirm doomed + survivor row counts, event overlap, and team-row handling
    BEFORE writing anything.
-2. PT patch (`tools/patch_pt_v{N}_<slug>.py`): delete the doomed row; union
-   `player_ids_seen` / `player_names_seen` / aliases into the survivor; append a
-   merge note; leave `aliases_presentable` as-is.
-3. Placements patch (`tools/patch_placements_v{M}_<slug>.py`): remap `person_id`
-   (solo rows) and split/remap `team_person_key` (team rows); assert zero
-   residual doomed refs.
-4. Check for composite keys containing BOTH the doomed and survivor pids;
-   expected zero — if found, handle the intra-key collapse explicitly.
-5. Alias cleanup: delete doomed-pointing self rows; rebind ALL alias rows that
-   point at the doomed pid (variants, typos, abbreviations) to the survivor.
-6. Mirror the remap in `out/Placements_ByPerson.csv` and remove the doomed row
-   from `out/Persons_Truth.csv`.
-7. Re-export (historical export, then platform export), then rebuild the local DB.
-8. Verify zero residual doomed pid in canonical output and the DB; verify honor
+2. Merge by hand, as in the `complete-pipeline` merge procedure: remove the doomed
+   row from `event_results/canonical_input/persons.csv` and repoint its rows in
+   `event_result_participants.csv` to the survivor pid (`wc -l` before and after).
+3. Alias cleanup in `overrides/person_aliases.csv`: delete doomed-pointing self rows;
+   rebind ALL alias rows that point at the doomed pid (variants, typos,
+   abbreviations) to the survivor, and add an alias row for the doomed spelling if
+   none exists.
+4. `./run_pipeline.sh csv_only`; the git diff shows `events.csv` unchanged and only
+   the intended people changed.
+5. Verify zero residual doomed pid in canonical output and the DB; verify honor
    flags preserved; run QC to PASS.
-9. If an honor flag regressed: add an alias row mapping the source name to the
+6. If an honor flag regressed: add an alias row mapping the source name to the
    survivor pid; never restore a code override.
-10. The human owns commits.
+7. The human owns commits.
 
 ---
 
 ## Merges that need no patch at all
 
-Two duplicate shapes resolve with a single alias row and nothing else. Reach for the
-checklist above only when both sides are canonical rows carried by the identity lock.
+Two duplicate shapes resolve without the checklist above. Reach for it only when both
+sides are canonical rows carried by the identity lock.
 
 - **A provisional stub duplicating a canonical person.** Rows whose person id begins
   `master_person::` are built from the legacy club and membership rosters, not from the
@@ -102,13 +98,9 @@ checklist above only when both sides are canonical rows carried by the identity 
   defence in depth. Re-run the provisional and persons phases plus the enrichment load,
   and the stub is gone at source.
 
-- **A canonical row generated from the result stream.** A person row that exists only
-  because a result spelled the name differently is regenerated from the results on every
-  export, so an alias row is enough: the historical export resolves the spelling to the
-  surviving person, the duplicate stops being generated, and its placements re-attribute
-  in the same pass. Verify by rebuilding and confirming the row is absent from
-  `out/canonical/persons.csv` before running QC, because the alias-duplicate gate fails
-  hard if the row survives alongside the alias.
+- **A canonical row generated from the result stream.** Edit `canonical_input/persons.csv`
+  and `event_result_participants.csv` by hand as in the complete-pipeline merge procedure,
+  add the alias row, and run csv_only.
 
 Both shapes still need the alias to be right. A wrong alias merges two real people, and
 neither leaves the audit trail a patch tool does.

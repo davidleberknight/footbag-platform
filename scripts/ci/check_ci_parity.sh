@@ -337,7 +337,6 @@ declare -A LOCAL_ONLY=(
   [pentest]="the operator-invoked heavyweight pentest harness: by design it runs on a workstation, in the bare run, and never in continuous integration"
   [persona-crawl]="needs the authoritative member load, private data no runner holds"
   [realdata-invariants]="needs the authoritative member load, private data no runner holds"
-  [legacy-mirror]="covers code retired at go-live, and runs only when asked for by name"
   [generated-content]="pre-go-live data-load Python, which developers run locally and which retires at go-live; kept out of continuous integration to keep it fast (./run_all_tests.sh --skip-py leaves it out too)"
   [db-load-smoke]="pre-go-live data-load Python, which developers run locally and which retires at go-live; kept out of continuous integration to keep it fast (./run_all_tests.sh --skip-py leaves it out too)"
   [freestyle-db-integrity]="pre-go-live data-load Python, which developers run locally and which retires at go-live; kept out of continuous integration to keep it fast (./run_all_tests.sh --skip-py leaves it out too)"

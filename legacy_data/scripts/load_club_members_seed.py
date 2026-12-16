@@ -70,7 +70,7 @@ def main() -> None:
 
     if not members_csv.exists():
         print(f"ERROR: club_members CSV not found at {members_csv}", file=sys.stderr)
-        print("Run legacy_data/scripts/extract_club_members.py first.", file=sys.stderr)
+        print("It is a committed file; restore it from git.", file=sys.stderr)
         sys.exit(1)
 
     clubs_rows = load_csv(clubs_csv)

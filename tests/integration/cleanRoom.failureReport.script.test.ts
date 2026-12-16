@@ -170,17 +170,13 @@ describe('run_clean_room.sh: a failed gate says why, at the end of the run', () 
   it('prints no recap section when every gate passes', () => {
     const { status, out } = runCleanRoom(stubBin('passes', NPM_ALL_PASS));
 
-    // Exit 77, not 0. The stubbed python3 refuses to build a virtual
-    // environment, and one integration suite drives the legacy club extractors
-    // through an interpreter that needs the pipeline's dependencies. That suite
-    // is excluded and recorded NOT RUN, which ends the run INCOMPLETE. Nothing
-    // failed: a room that could not build what a suite needs has not tested it,
-    // and saying so is the difference between a short answer and a wrong one.
-    expect(status, out).toBe(77);
-    expect(out).toContain('CLEAN ROOM INCOMPLETE');
-    expect(out).toContain('integration-club-chain');
-    // The recap exists for failed gates. A gate that did not run has nothing to
-    // re-show, so the run still carries no recap section.
+    // The stubbed python3 refuses to build a virtual environment, and a quick
+    // room runs no gate that needs one, so every gate passes and none is left
+    // unrun.
+    expect(status, out).toBe(0);
+    expect(out).toContain('CLEAN ROOM GREEN');
+    // The recap exists for failed gates, so a room where none failed carries no
+    // recap section.
     expect(out).toContain('CLEAN ROOM SUMMARY');
     expect(out).not.toContain('clean-room failure details');
   });
@@ -248,14 +244,6 @@ describe('run_clean_room.sh: each tier runs once', () => {
     expect(ran).not.toContain('run test:coverage');
   });
 
-  it('leaves out the suite needing the pinned Python environment from the coverage run when it cannot be built', () => {
-    const calls = path.join(scratch, 'full-exclude-calls.txt');
-    runCleanRoom(stubBin('full-exclude', npmRecordingTo(calls)), []);
-    expect(readFileSync(calls, 'utf8')).toMatch(
-      /run test:coverage -- --exclude tests\/integration\/clubChainRedirected\.test\.ts/,
-    );
-  });
-
   it('runs the hook fixture suite once, as its own gate, not again inside the harness check', () => {
     const { out } = runCleanRoom(stubBin('harness-once', NPM_ALL_PASS), []);
     expect(out).toContain('[clean-room:harness] bash scripts/ci/assert_claude_harness.sh --skip-hook-fixtures');
@@ -270,7 +258,6 @@ describe('run_clean_room.sh: one result line per gate for the caller', () => {
     const rows = readFileSync(results, 'utf8').trim().split('\n');
     expect(rows, out).toContain('build\tPASS\t');
     expect(rows).toContain('integration\tFAIL\texit 1');
-    expect(rows).toContain('integration-club-chain\tNOTRUN\tthe pinned Python environment could not be built');
   });
 
   it('empties the results file first, so an earlier run cannot speak for this one', () => {
@@ -296,7 +283,7 @@ describe('run_clean_room.sh: one result line per gate for the caller', () => {
     // under test is only what happens to the Python gates.
     const { out } = runCleanRoom(bin, ['--skip-py', '--results', results]);
     const rows = readFileSync(results, 'utf8').trim().split('\n');
-    for (const g of ['integration-club-chain', 'generated-content', 'db-load-smoke', 'freestyle-db-integrity', 'legacy-pytest']) {
+    for (const g of ['generated-content', 'db-load-smoke', 'freestyle-db-integrity', 'legacy-pytest']) {
       expect(rows, out).toContain(`${g}\tNOTRUN\tleft out by --skip-py`);
     }
     expect(rows).toContain('coverage\tPASS\t');
@@ -314,10 +301,10 @@ describe('run_clean_room.sh: every run ends on its verdict', () => {
   // Defect caught: a room that ends, however it ends, leaves no verdict at the
   // end of its output, or one naming a different exit code from the one it
   // returns, which is what the outer runner reads as pass, fail or skip.
-  it('ends a failed, an incomplete and a stopped room with a banner, last, naming the real exit code', () => {
+  it('ends a failed, a green and a stopped room with a banner, last, naming the real exit code', () => {
     const cases: Array<[string, string, string[], string]> = [
       ['verdict-failed', NPM_INTEGRATION_FAILS, ['--quick'], 'CLEAN ROOM FAILED'],
-      ['verdict-incomplete', NPM_ALL_PASS, ['--quick'], 'CLEAN ROOM INCOMPLETE'],
+      ['verdict-green', NPM_ALL_PASS, ['--quick'], 'CLEAN ROOM GREEN'],
       // An install that fails ends the room before its summary.
       ['verdict-stopped', 'if [ "$1" = ci ]; then exit 1; fi\nexit 0', ['--quick'], 'CLEAN ROOM STOPPED'],
     ];

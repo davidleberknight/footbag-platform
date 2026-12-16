@@ -154,10 +154,9 @@ def main() -> int:
             file=sys.stderr,
         )
         print(
-            "       Produced earlier in the pipeline by "
-            "pipeline/platform/export_canonical_platform.py. Re-run "
-            "./run_pipeline.sh full (or the canonical-platform export step) "
-            "before this script.",
+            "       pipeline/platform/export_canonical_platform.py produced the "
+            "committed canonical_input, which ./run_pipeline.sh csv_only "
+            "copies here; run that before this script.",
             file=sys.stderr,
         )
         return 1
@@ -176,7 +175,7 @@ def main() -> int:
         print(
             "       Run Phase H step 06 first: "
             "python clubs/scripts/06_cutover_pre_populated_clubs.py "
-            "(or ./run_pipeline.sh full).",
+            "(or ./run_pipeline.sh csv_only).",
             file=sys.stderr,
         )
         con.close()

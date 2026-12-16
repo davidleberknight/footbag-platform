@@ -234,8 +234,7 @@ class TestTheLauncherSaysWhichCommandsDestroy:
     def help_text() -> str:
         return LAUNCHER.read_text(encoding="utf-8")
 
-    @pytest.mark.parametrize("flag", ["--reset", "--from-csv", "--soup-to-nuts",
-                                      "--all-data"])
+    @pytest.mark.parametrize("flag", ["--reset", "--from-csv", "--all-data"])
     def test_each_rebuild_flag_is_marked_destructive(self, flag):
         text = self.help_text()
         described = [line for line in text.splitlines()
@@ -260,8 +259,7 @@ class TestTheLauncherSaysWhichCommandsDestroy:
         """The word belongs to the command that preserves authority."""
         for line in self.help_text().splitlines():
             stripped = line.strip()
-            if stripped.startswith(("--reset", "--from-csv", "--soup-to-nuts",
-                                    "--all-data")):
+            if stripped.startswith(("--reset", "--from-csv", "--all-data")):
                 assert "refresh" not in stripped.lower(), stripped
 
     def test_reset_is_not_described_as_merely_fast(self):

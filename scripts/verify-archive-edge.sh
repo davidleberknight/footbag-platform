@@ -74,8 +74,8 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 # whichever shell the operator started from.
 # shellcheck source=lib/aws-profile.sh
 source "${SCRIPT_DIR}/lib/aws-profile.sh"
-# The one closing report. Run by publish-archive.sh, this run is nested and its
-# problems land in the publisher's report.
+# The one closing report. Run by another script on the library, this run is
+# nested and its problems land in that script's report.
 # shellcheck source=lib/closing-report.sh
 source "${SCRIPT_DIR}/lib/closing-report.sh"
 

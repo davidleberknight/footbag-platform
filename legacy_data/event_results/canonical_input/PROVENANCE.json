@@ -17,5 +17,11 @@
     },
     "regenerated_at": "2026-12-07",
     "commit": "4f282081"
+  },
+  "known_stale": {
+    "current_fingerprint": "sha256:6e3330d1c9cfc141bd716764cfc2d7cd4ff5fd5ce3470ff1cc3609d109fdc5db",
+    "acknowledged_at": "2026-12-16",
+    "acknowledged_commit": "6cdc113f",
+    "reason": "refusal-message wording only, naming csv_only instead of the removed mirror modes; no output difference"
   }
 }

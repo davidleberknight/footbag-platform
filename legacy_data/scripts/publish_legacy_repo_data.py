@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write what the builds and the crawl read, from the vetted legacy export only.
+"""Write what the builds read, from the vetted legacy export only.
 
 The legacy refresh is the one program that reads the legacy webmaster's
 repository; it writes vetted per-table CSVs into the private checkout's
@@ -7,8 +7,7 @@ legacy-export. This script reads only those CSVs, plus the curated member
 name-encoding record and the IFPA secretary's capture of the live vote results,
 and writes everything downstream needs from them. It never
 opens the legacy repository or a database dump, so a delivery reaches the member
-load and the crawl only after the refresh accepted it and a maintainer reviewed
-its findings.
+load only after the refresh accepted it and a maintainer reviewed its findings.
 
 Written, private (the private checkout, committed there after review):
 
@@ -30,18 +29,6 @@ Written, private (the private checkout, committed there after review):
 - legacy-publish/PUBLISH_STAMP.tsv: the delivery commit, the members dump
   checksum, and the checksums of the export members CSV read and the member CSV
   written, which the data build checks before it touches the database.
-- private-custody/ifpa-group-files/CRAWL_EXCLUSIONS.txt: the crawler's
-  mandatory exclusion list of committee-scoped group content.
-- private-custody/ifpa-group-files/GROUP_FILES_INVENTORY.csv: every legacy group
-  file with its location, scope and committee visibility, which the group-file
-  recovery routes on, so the mirror program never reads the export itself.
-
-Written, public (this checkout):
-
-- legacy_data/legacy_mirror/mirror_seeds/*.txt: the crawl seed lists.
-- legacy_data/legacy_mirror/approved_event_ids.txt: the events the legacy
-  calendar was willing to list, which the crawler's reader-facing event index
-  is limited to.
 
 Refused, with the reason and nothing written: a missing private checkout or
 export table, a cutover date that is absent or not a calendar date, an export
@@ -71,7 +58,6 @@ import unicodedata
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import quote
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -80,38 +66,14 @@ from legacy_html import legacy_html_to_text  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 PRIVATE = REPO_ROOT / 'footbag_private_repo'
-MIRROR = REPO_ROOT / 'legacy_data' / 'legacy_mirror'
 
 EXPORT_DIR = 'legacy-export'
 PUBLISH_DIR = 'legacy-publish'
-EXCLUSIONS_REL = 'private-custody/ifpa-group-files/CRAWL_EXCLUSIONS.txt'
-INVENTORY_REL = 'private-custody/ifpa-group-files/GROUP_FILES_INVENTORY.csv'
-# The custody copy of the legacy site tree: a group file held here was withheld
-# from the member archive and is never seeded for capture.
-CUSTODY_TREE_REL = 'private-custody/ifpa-group-files/www.footbag.org'
-# The maintainer's per-file placement rulings: a file ruled to custody, dropped,
-# or kept only as a conversion is never seeded for capture.
-RULINGS_REL = 'private-custody/ifpa-group-files/PLACEMENT_RULINGS.csv'
-# The crawler's own never-capture list (SKIP_EXTENSIONS in
-# create_mirror_footbag_org.py), held here so publish need not load the crawler.
-# A seed of one of these only earns a refusal warning on every crawl; the group
-# file fetch brings such a file in instead.
-CRAWL_NEVER_CAPTURES = (
-    '.zip', '.tar.gz', '.tar', '.tgz', '.bz2', '.rar', '.7z', '.gz',
-    '.exe', '.dmg', '.msi', '.asx', '.php', '.sh', '.xml',
-    '.mp3', '.ogg', '.wav', '.aac', '.m4a',
-    '.svg',
-    '.js', '.mjs', '.swf', '.htc', '.xltm', '.xlsm', '.xlam', '.docm', '.dotm', '.pptm',
-)
 TALLIES_DIR = 'vote-tallies'
 # The capture's per-option counts, the independent third record of each vote.
 # Not produced by any dump: the IFPA secretary read them off the rendered result
 # pages while the site was up.
 VOTE_CAPTURE_REL = 'private_data/vote_result_options.csv'
-SEEDS_REL = 'mirror_seeds'
-EVENT_IDS_REL = 'approved_event_ids.txt'
-
-BASE_URL = 'http://www.footbag.org'
 
 # The CTO's legacy account. A Board of Directors roster carrying it is the
 # current one; an older delivery's roster predates the CTO seat.
@@ -120,16 +82,6 @@ BOARD_COMMITTEE_ID = '1'
 
 # The dump the member CSV is derived from, as the refresh manifest names it.
 MEMBERS_SOURCE = 'members/backups/latest.sql'
-
-EXCLUSIONS_HEADER = (
-    '# Mirror-crawler content exclusions: committee-scoped and private-group legacy content.\n'
-    '# One site-root-relative URL path per line, percent-decoded; an entry matches itself\n'
-    '# and everything beneath it. Consumed by create_mirror_footbag_org.py --exclusion-list.\n'
-    '# Written by publish_legacy_repo_data.py from the legacy export (ifpa_group_files x ifpa_committees:\n'
-    '# FileScope != 0 in any group, FileVisible = 0 (shown only to its owner), or any file\n'
-    '# of a CommitteePublic = 0 committee, plus their showfile pages and every private\n'
-    "# committee's list/home/listfiles pages).\n"
-)
 
 
 class Refused(Exception):
@@ -689,166 +641,6 @@ def _ids(values, key=int) -> list[str]:
     return sorted({v.strip() for v in values if v and v.strip()}, key=key)
 
 
-def seed_lists(export: Path, members: list[dict]) -> dict[str, list[str]]:
-    """The crawl seed lists: ids the crawl's link-following cannot reach, as
-    page URLs. Every one of these pages serves, so capture does not turn on
-    approval; the reader-facing index is limited separately (see
-    approved_event_ids)."""
-    clubs = read_table(export, 'clubs/clubs.csv')
-    sets = read_table(export, 'gallery/sets.csv')
-    rules = read_table(export, 'rules/rulebook3.csv')
-    moves = read_table(export, 'moves2/moves.csv')
-    faq = read_table(export, 'faq/faq.csv')
-    sections = read_table(export, 'faq/faqsections.csv')
-    calendar = read_table(export, 'events/calendar.csv')
-    return {
-        # Club ids are not all numeric, so the whole URL sorts as text.
-        'clubs.txt': sorted(f'{BASE_URL}/clubs/show/{c}'
-                            for c in _ids((r['ClubID'] for r in clubs), key=str)),
-        # Only index-hidden sets: a visible set is already in the link graph.
-        'gallery.txt': [f'{BASE_URL}/gallery/showset/{s}' for s in _ids(
-            r['RealSetID'].strip().lstrip('-') for r in sets if r['SetVisible'].strip() == '0')],
-        'rules.txt': [f'{BASE_URL}/rules/chapter/{b}'
-                      for b in _ids(r['SectionBase'] for r in rules)],
-        'moves.txt': [f'{BASE_URL}/newmoves/show/{m}' for m in _ids(r['MoveID'] for r in moves)],
-        'faq.txt': ([f'{BASE_URL}/faq/show/{a}' for a in _ids(r['FaqQuestionID'] for r in faq)]
-                    + [f'{BASE_URL}/faq/list?sid={s}'
-                       for s in _ids(r['FaqSectionID'] for r in sections)]),
-        'events.txt': [f'{BASE_URL}/events/show/{e}' for e in _ids(
-            r['EventID'] for r in calendar if r['Deleted'].strip() == '0')],
-        'members.txt': [f'{BASE_URL}/members/profile/{m}' for m in _ids(
-            r['MemberID'] for r in members if r['MemberValid'].strip() == '1')],
-    }
-
-
-def approved_event_ids(export: Path) -> list[str]:
-    """Events the legacy calendar was willing to list: not deleted, and not
-    unapproved. An unapproved event's page still serves, but the calendar
-    withheld it, so the archive's reader-facing index must not name it."""
-    calendar = read_table(export, 'events/calendar.csv')
-    return _ids(r['EventID'] for r in calendar
-                if r['Deleted'].strip() == '0' and r['Approved'].strip() != '0')
-
-
-def crawl_exclusions(export: Path, opened: set[str] = frozenset()) -> str:
-    """The crawler's exclusion list: every group file scoped to its group or held
-    by a non-public committee, with its show page, then each such committee's
-    file listing, and for a non-public committee its list and home pages. A file
-    the maintainer ruled into the archive (opened, by FileID) is left off, since
-    the list would otherwise sweep it back out of the capture; its show page and
-    its committee's pages stay excluded."""
-    files = read_table(export, 'groups/ifpa_group_files.csv')
-    committees = {r['CommitteeID']: r for r in read_table(export, 'groups/ifpa_committees.csv')}
-    private = {cid for cid, r in committees.items() if r['CommitteePublic'] == '0'}
-    # A file its uploader hid (FileVisible 0) was shown only to its owner, the
-    # group's owner and administrators, so it is as private as a scoped one.
-    chosen = [r for r in files if r['FileScope'] != '0' or r['FileGroupID'] in private
-              or r['FileVisible'] == '0']
-    lines = []
-    for r in sorted(chosen, key=lambda r: int(r['FileID'])):
-        if r['FileID'] not in opened:
-            lines.append(r['FileLocation'].lstrip('/'))
-        lines.append(f'groups/showfile/{r["FileID"]}')
-    for cid in sorted({r['FileGroupID'] for r in chosen} | private, key=int):
-        lines.append(f'groups/listfiles/{cid}')
-        keyword = committees.get(cid, {}).get('CommitteeKeyword', '')
-        if cid in private and keyword:
-            lines += [f'groups/list/{keyword}', f'groups/home/{keyword}']
-    return EXCLUSIONS_HEADER + ''.join(f'{line}\n' for line in lines)
-
-
-INVENTORY_FIELDS = ['FileID', 'FileVisible', 'FileGroupID', 'FileLocation', 'FileScope',
-                    'CommitteeName', 'CommitteePublic', 'FileName', 'FileDescription',
-                    'CommitteeKeyword']
-
-
-def group_file_inventory(export: Path) -> str:
-    """Every legacy group file with where it lives, its own scope and its
-    committee's name and public flag, in export order: what the group-file
-    recovery routes on, so the mirror program reads this rather than the export.
-    The committee columns are empty for a file whose committee the export does
-    not hold."""
-    committees = {r['CommitteeID']: r for r in read_table(export, 'groups/ifpa_committees.csv')}
-    rows = []
-    for r in read_table(export, 'groups/ifpa_group_files.csv'):
-        committee = committees.get(r['FileGroupID'], {})
-        rows.append({
-            'FileID': r['FileID'], 'FileVisible': r['FileVisible'],
-            'FileGroupID': r['FileGroupID'], 'FileLocation': r['FileLocation'],
-            'FileScope': r['FileScope'],
-            'CommitteeName': committee.get('CommitteeName', ''),
-            'CommitteePublic': committee.get('CommitteePublic', ''),
-            'FileName': r.get('FileName', ''),
-            'FileDescription': r.get('FileDescription', ''),
-            # The second address the site served the group's page at; the
-            # archive links the group's files from both.
-            'CommitteeKeyword': committee.get('CommitteeKeyword', ''),
-        })
-    return _csv_text(rows, INVENTORY_FIELDS)
-
-
-def not_for_capture(rulings_path: Path) -> set[str]:
-    """FileIDs the maintainer ruled out of the capture: to custody, dropped, or
-    kept only as a conversion. Refuses without the rulings record, since every
-    one of those files would otherwise be seeded back into the member archive."""
-    if not rulings_path.is_file():
-        raise Refused(f'{rulings_path} is missing: it records where each group file '
-                      'was ruled to go. Restore it from the private repository, then '
-                      're-run.')
-    with rulings_path.open(encoding='utf-8', newline='') as fh:
-        return {(row.get('FileID') or '').strip() for row in csv.DictReader(fh)
-                if (row.get('placement') or '').strip() in ('custody', 'drop',
-                                                            'convert-logo')
-                and (row.get('FileID') or '').strip()}
-
-
-def opened_by_ruling(rulings_path: Path) -> set[str]:
-    """FileIDs the maintainer ruled into the archive, which may open a
-    group-scoped or private-group file to members. Refuses without the rulings
-    record, as not_for_capture does."""
-    if not rulings_path.is_file():
-        raise Refused(f'{rulings_path} is missing: it records where each group file '
-                      'was ruled to go. Restore it from the private repository, then '
-                      're-run.')
-    with rulings_path.open(encoding='utf-8', newline='') as fh:
-        return {(row.get('FileID') or '').strip() for row in csv.DictReader(fh)
-                if (row.get('placement') or '').strip() == 'archive'
-                and (row.get('FileID') or '').strip()}
-
-
-def group_file_seeds(export: Path, custody_tree: Path,
-                     ruled_out: set[str] = frozenset()) -> list[str]:
-    """Every group file a member could open, as a crawl seed: unscoped, not
-    hidden by its uploader, in a committee that is not private, and not
-    already in IFPA custody. The crawl
-    reaches none of them by following links, because the only pages that link a
-    group file refused the crawl account, and seeding them is what brings their
-    images and videos through the crawl's own re-encode. A file in custody was
-    withheld by a ruling the metadata does not carry (a roster, governance
-    minutes), so seeding it would put it back in the member archive."""
-    if not custody_tree.is_dir():
-        # Without the custody tree nothing says which member-visible-looking
-        # files were withheld by ruling, and seeding them would publish them.
-        raise Refused(f'{custody_tree} is missing, so the files withheld into IFPA '
-                      'custody cannot be kept out of the group-file seeds. Check out '
-                      'the private operations repository in full, then re-run.')
-    committees = {r['CommitteeID']: r for r in read_table(export, 'groups/ifpa_committees.csv')}
-    private = {cid for cid, r in committees.items() if r['CommitteePublic'] == '0'}
-    urls = []
-    for r in read_table(export, 'groups/ifpa_group_files.csv'):
-        rel = r['FileLocation'].strip().lstrip('/')
-        if not rel or r['FileScope'] != '0' or r['FileGroupID'] in private:
-            continue
-        if r['FileVisible'] == '0' or r['FileID'] in ruled_out:
-            continue
-        if (custody_tree / rel).is_file():
-            continue
-        if any(rel.lower().endswith(ext) for ext in CRAWL_NEVER_CAPTURES):
-            continue
-        urls.append(f'{BASE_URL}/{quote(rel)}')
-    return sorted(urls)
-
-
 NO_ANSWER = '(no numbered answer)'
 
 TALLY_FIELDS = ['issue_id', 'election_id', 'question', 'answer_index',
@@ -1166,7 +958,6 @@ def member_csvs(members: list[dict], epoch: int, admins: set[str] | None,
 
 def report_text(cutover_date: str, stamp: dict[str, str], stats: dict,
                 admins: set[str] | None, board_current: bool, board_ids: list[str],
-                seeds: dict[str, list[str]], events: list[str], exclusions: str,
                 tallies: dict) -> str:
     dumped = stamp['members_dump_completed']
     f = stats['flags']
@@ -1204,12 +995,7 @@ def report_text(cutover_date: str, stamp: dict[str, str], stats: dict,
               f'- Cells where the ballots and the stored tally disagree: '
               f'{tallies["disagree"]}',
               f'- Numbered cells the live-site capture does not cover: '
-              f'{tallies["unmatched"]}']
-    lines += ['', '## Crawl inputs', '', '| File | Entries |', '|---|---:|']
-    lines += [f'| `{SEEDS_REL}/{name}` | {len(urls)} |' for name, urls in seeds.items()]
-    lines += [f'| `{EVENT_IDS_REL}` | {len(events)} |',
-              f'| `CRAWL_EXCLUSIONS.txt` | '
-              f'{sum(1 for x in exclusions.splitlines() if x and not x.startswith("#"))} |', '']
+              f'{tallies["unmatched"]}', '']
     return '\n'.join(lines)
 
 
@@ -1246,10 +1032,10 @@ IFPA voting record that outlives the legacy site.
 """
 
 
-def build(private: Path, mirror: Path, cutover_date: str | None,
-          now: int | None = None) -> tuple[dict, dict]:
-    """Every output as (private files, public files), path -> text. Builds all
-    of it before anything is written, so a refusal leaves no partial publish.
+def build(private: Path, cutover_date: str | None,
+          now: int | None = None) -> dict:
+    """Every output, path -> text, all in the private checkout. Builds all of
+    it before anything is written, so a refusal leaves no partial publish.
     `now` is the moment a vote counts as closed against, the run's own clock
     unless a caller fixes it."""
     if now is None:
@@ -1266,11 +1052,6 @@ def build(private: Path, mirror: Path, cutover_date: str | None,
         raise Refused(str(err)) from None
     members_csv, problems_csv, stats = member_csvs(
         members, epoch, admins, board_ids if board_current else None, name_encodings)
-    seeds = seed_lists(export, members)
-    seeds['groups.txt'] = group_file_seeds(
-        export, private / CUSTODY_TREE_REL, not_for_capture(private / RULINGS_REL))
-    events = approved_event_ids(export)
-    exclusions = crawl_exclusions(export, opened_by_ruling(private / RULINGS_REL))
     tallies_csv, reconciliation_csv, tally_stats = vote_tallies(export, private, now)
     publish = private / PUBLISH_DIR
     stamp = {
@@ -1284,23 +1065,16 @@ def build(private: Path, mirror: Path, cutover_date: str | None,
         'cutover_date': cutover_date,
         'member_rows': str(stats['rows']),
     }
-    private_files = {
+    return {
         publish / 'legacy_members.csv': members_csv,
         publish / 'legacy_members_encoding_problems.csv': problems_csv,
         publish / TALLIES_DIR / 'ifpa_issue_vote_tallies.csv': tallies_csv,
         publish / TALLIES_DIR / 'tally_reconciliation.csv': reconciliation_csv,
         publish / 'PUBLISH_REPORT.md': report_text(
-            cutover_date, stamp, stats, admins, board_current, board_ids, seeds,
-            events, exclusions, tally_stats),
+            cutover_date, stamp, stats, admins, board_current, board_ids, tally_stats),
         publish / STAMP_NAME: stamp_text(stamp),
         publish / 'README.md': README,
-        private / EXCLUSIONS_REL: exclusions,
-        private / INVENTORY_REL: group_file_inventory(export),
     }
-    public_files = {mirror / SEEDS_REL / name: '\n'.join(urls) + '\n'
-                    for name, urls in seeds.items()}
-    public_files[mirror / EVENT_IDS_REL] = ''.join(f'{e}\n' for e in events)
-    return private_files, public_files
 
 
 def write(files: dict[Path, str], owner_only: bool) -> None:
@@ -1322,7 +1096,7 @@ def main(argv: list[str] | None = None) -> int:
             raise Refused(f'footbag_private_repo (the private checkout) is not reachable at '
                           f'{REPO_ROOT}. Wire the symlink (scripts/setup_private_repo.sh) '
                           'and re-run.')
-        private_files, public_files = build(PRIVATE, MIRROR, args.cutover_date)
+        private_files = build(PRIVATE, args.cutover_date)
     except Refused as err:
         print(f'REFUSED: {err}', file=sys.stderr)
         print('Nothing was written.', file=sys.stderr)
@@ -1332,11 +1106,10 @@ def main(argv: list[str] | None = None) -> int:
         write(private_files, owner_only=True)
     finally:
         os.umask(old_umask)
-    write(public_files, owner_only=False)
-    for path in [*private_files, *public_files]:
+    for path in private_files:
         print(f'  wrote {path.relative_to(path.parents[1])}')
     print(f'Published for cutover date {args.cutover_date}. Review PUBLISH_REPORT.md and the '
-          'diffs, then commit in each repository.')
+          'diff, then commit in the private repository.')
     return 0
 
 

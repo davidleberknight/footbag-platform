@@ -9,8 +9,8 @@
 #
 # Default with no flags = code-only: ship code + docker images, then run the
 # post-deploy smoke checks (no test suite runs); the staging DB and S3 media are left untouched. A DB rebuild + staging
-# replace is opt-in via --from-csv (committed CSVs) or --soup-to-nuts
-# (everything on). Media sync to S3 is opt-in via -m / --sync-media (default
+# replace is opt-in via --from-csv (committed CSVs), --all-data or
+# --public-data. Media sync to S3 is opt-in via -m / --sync-media (default
 # off). The media clean-sync step still prompts before acting.
 #
 # Mirror is NEVER required at deploy time. Committed seed CSVs carry all
@@ -47,7 +47,7 @@ a production target when no terminal is attached, so there is no direct form.
 Default (no flags): code-only — ship code + images, run the post-deploy smoke
 check (not `npm test`, which is the local unit and integration run — see ALWAYS-ON); the
 staging DB and S3 media are left untouched. A DB rebuild + staging replace is
-opt-in via --from-csv or --soup-to-nuts, and the media sync rides with it: a
+opt-in via --from-csv, --all-data or --public-data, and the media sync rides with it: a
 rebuild reseeds curated media and mints new storage keys, so the bytes ship too
 or the rows point at objects that are not there. On a code-only deploy the media
 sync stays opt-in via -m / --sync-media. Opt out of the coupled sync with
@@ -56,8 +56,9 @@ sync stays opt-in via -m / --sync-media. Opt out of the coupled sync with
 MODES (mutually exclusive)
 ─────────────────────────────────────────────────────────────────────
   (none)                       Default: code-only. Staging DB + S3 media
-                               untouched (same as -k). Add --from-csv or
-                               --soup-to-nuts to rebuild + replace the DB.
+                               untouched (same as -k). Add --from-csv,
+                               --all-data or --public-data to rebuild +
+                               replace the DB.
   -r, --reuse-local-db         Don't rebuild local DB; ship current
                                ./database/footbag.db to staging as-is.
   -k, --keep-staging-db        Don't touch staging DB at all. Code + media
@@ -102,21 +103,10 @@ DATA SOURCE (opt-in DB rebuild; mutually exclusive)
                                other member row staging held. Those stay gone
                                until a maintainer's next --all-data rebuild.
                                Seeds personas and syncs media like any rebuild.
-  --soup-to-nuts              Full clean rebuild from the legacy mirror
-                               (the footbag_legacy_mirror symlink). Drops
-                               the DB file, regenerates canonical_input
-                               CSVs from the mirror, runs all enrichment
-                               phases. Wipes modern operator tables
-                               (members, votes, ballots, news_items,
-                               audit_entries, ...). Working tree may show
-                               diffs after the run. Conflicts with -r
-                               and -k.
-                               "Everything on" by default: turns ON media
-                               sync (+ S3 clean wipe) and persona seed (on
-                               staging only). Opt out per axis with --no-media
-                               / --no-personas (and -W for additive S3 sync).
-                               --no-personas also applies to --from-csv, which
-                               seeds personas too.
+  --no-media, --no-personas    Opt out of the media sync (+ S3 clean wipe)
+                               or the persona seed (staging only) that a
+                               rebuild turns on; -W keeps the S3 sync
+                               additive.
 
 MODIFIERS
 ─────────────────────────────────────────────────────────────────────
@@ -214,9 +204,6 @@ EXAMPLES
   Push the current local DB to staging without rebuilding:
       bash deploy_to_aws.sh -r
 
-  Soup-to-nuts deploy (everything on: mirror rebuild + media + seeds):
-      bash deploy_to_aws.sh --soup-to-nuts
-
   Dry run:
       bash deploy_to_aws.sh -n
 USAGE
@@ -229,12 +216,11 @@ MODE=""              # "" = default, "reuse" = -r, "keep" = -k
 YES_TO_ALL="no"
 NO_S3_WIPE_FLAG="no"
 SYNC_MEDIA_FLAG="no" # -m / --sync-media: opt in to the S3 media cycle
-NO_MEDIA_FLAG="no"       # --no-media: opt OUT of soup-to-nuts media sync
-NO_PERSONAS_FLAG="no"    # --no-personas: opt OUT of soup-to-nuts persona seed
+NO_MEDIA_FLAG="no"       # --no-media: opt OUT of a rebuild's media sync
+NO_PERSONAS_FLAG="no"    # --no-personas: opt OUT of a rebuild's persona seed
 ACCEPT_OLDER_RELEASE="no" # --accept-older-release: a code deploy older than production's database
 DRY_RUN="no"
 FROM_CSV="no"        # explicit alias for default rebuild source
-SOUP_TO_NUTS="no"    # full clean rebuild from legacy mirror
 ALL_DATA="no"        # --from-csv build + member intake applied and shipped (full migration load)
 PUBLIC_DATA="no"     # --db-only build from committed public inputs; staging only, no private checkout
 FINAL_MEMBER_LOAD="no"  # production --all-data only: the final cutover member load
@@ -288,7 +274,6 @@ for arg in "${EXPANDED_ARGS[@]+"${EXPANDED_ARGS[@]}"}"; do
     -m|--sync-media)       SYNC_MEDIA_FLAG="yes" ;;
     -n|--dry-run)          DRY_RUN="yes" ;;
     --from-csv)            FROM_CSV="yes" ;;
-    --soup-to-nuts)        SOUP_TO_NUTS="yes" ;;
     --all-data)            ALL_DATA="yes" ;;
     --public-data)         PUBLIC_DATA="yes" ;;
     --final-member-load)   FINAL_MEMBER_LOAD="yes" ;;
@@ -307,14 +292,13 @@ for arg in "${EXPANDED_ARGS[@]+"${EXPANDED_ARGS[@]}"}"; do
   esac
 done
 
-# --from-csv / --soup-to-nuts / --all-data / --public-data are valid only with the default rebuild mode.
+# --from-csv / --all-data / --public-data are valid only with the default rebuild mode.
 _rebuild_modes=0
 [[ "$FROM_CSV" == "yes" ]]     && _rebuild_modes=$((_rebuild_modes + 1))
-[[ "$SOUP_TO_NUTS" == "yes" ]] && _rebuild_modes=$((_rebuild_modes + 1))
 [[ "$ALL_DATA" == "yes" ]]     && _rebuild_modes=$((_rebuild_modes + 1))
 [[ "$PUBLIC_DATA" == "yes" ]]  && _rebuild_modes=$((_rebuild_modes + 1))
 if (( _rebuild_modes > 1 )); then
-  cr_error "--from-csv, --soup-to-nuts, --all-data, and --public-data are mutually exclusive."
+  cr_error "--from-csv, --all-data, and --public-data are mutually exclusive."
   exit 2
 fi
 # Any database rebuild, whichever source it builds from.
@@ -322,11 +306,11 @@ ANY_REBUILD="no"
 (( _rebuild_modes == 1 )) && ANY_REBUILD="yes"
 if [[ "$ANY_REBUILD" == "yes" ]]; then
   if [[ "$MODE" == "reuse" ]]; then
-    cr_error "--from-csv / --soup-to-nuts / --all-data / --public-data conflict with -r/--reuse-local-db (cannot rebuild and reuse simultaneously)."
+    cr_error "--from-csv / --all-data / --public-data conflict with -r/--reuse-local-db (cannot rebuild and reuse simultaneously)."
     exit 2
   fi
   if [[ "$MODE" == "keep" ]]; then
-    cr_error "--from-csv / --soup-to-nuts / --all-data / --public-data conflict with -k/--keep-staging-db (rebuild has no effect when staging DB is untouched). Use ./run_dev.sh --all-data to rebuild locally without deploying."
+    cr_error "--from-csv / --all-data / --public-data conflict with -k/--keep-staging-db (rebuild has no effect when staging DB is untouched). Use ./run_dev.sh --all-data to rebuild locally without deploying."
     exit 2
   fi
 fi
@@ -384,11 +368,6 @@ fi
 # committed inputs. Staging may use any mode. Refused here as well as in
 # deploy_to_aws.sh, so a direct invocation of this orchestrator cannot reach one.
 if [[ "${DEPLOY_TARGET:-footbag-staging}" == "footbag-production" ]]; then
-  if [[ "$SOUP_TO_NUTS" == "yes" ]]; then
-    cr_error "--soup-to-nuts is not a production mode: it rebuilds from the legacy mirror, and"
-    echo "       production's database is built from committed inputs only. Use --all-data." >&2
-    exit 2
-  fi
   if [[ "$FROM_CSV" == "yes" ]]; then
     cr_error "--from-csv alone is not a production mode: production's database is all the"
     echo "       data, member intake included. Use --all-data." >&2
@@ -478,21 +457,19 @@ if [[ "${DEPLOY_TARGET:-footbag-staging}" != "footbag-staging" ]]; then
 fi
 # The --no-* opt-outs only make sense in the mode that turns the axis on by
 # default. --no-media rides any database rebuild, since the media sync follows
-# the rebuild that reseeds curated media; --no-personas rides --from-csv and
-# --soup-to-nuts (both seed personas by default on staging). A stray --no-*
+# the rebuild that reseeds curated media; --no-personas rides any database
+# rebuild too (each seeds personas by default on staging). A stray --no-*
 # anywhere else is almost certainly an operator mistake: fail loud.
-if [[ "$SOUP_TO_NUTS" != "yes" ]]; then
-  if [[ "$NO_MEDIA_FLAG" == "yes" && "$ANY_REBUILD" != "yes" ]]; then
-    cr_error "--no-media is only meaningful with --from-csv, --all-data, --public-data, or --soup-to-nuts (the media sync is off by default otherwise)."
-    exit 2
-  fi
-  if [[ "$NO_PERSONAS_FLAG" == "yes" && "$ANY_REBUILD" != "yes" ]]; then
-    cr_error "--no-personas is only meaningful with --from-csv, --all-data, --public-data, or --soup-to-nuts (personas are off by default otherwise)."
-    exit 2
-  fi
+if [[ "$NO_MEDIA_FLAG" == "yes" && "$ANY_REBUILD" != "yes" ]]; then
+  cr_error "--no-media is only meaningful with --from-csv, --all-data, or --public-data (the media sync is off by default otherwise)."
+  exit 2
+fi
+if [[ "$NO_PERSONAS_FLAG" == "yes" && "$ANY_REBUILD" != "yes" ]]; then
+  cr_error "--no-personas is only meaningful with --from-csv, --all-data, or --public-data (personas are off by default otherwise)."
+  exit 2
 fi
 
-# Personas ride along with any staging DB rebuild (--from-csv or --soup-to-nuts)
+# Personas ride along with any staging DB rebuild
 # so a freshly rebuilt staging DB is never left without the test catalog. Opt out
 # with --no-personas. Staging-only: auto-enable ONLY on staging,
 # re-enforcing the wrapper's allowlist (which scans literal --seed-* flags and
@@ -503,12 +480,6 @@ if [[ "$ANY_REBUILD" == "yes" ]]; then
   else
     echo "NOTE: DB rebuild against non-staging target; persona seed skipped (staging-only)." >&2
   fi
-fi
-
-# --soup-to-nuts is "everything on": turn on media sync (+ S3 clean wipe via the
-# existing WIPE_DEFAULT path), opt out via --no-media.
-if [[ "$SOUP_TO_NUTS" == "yes" ]]; then
-  [[ "$NO_MEDIA_FLAG" == "yes" ]] || SYNC_MEDIA_FLAG="yes"
 fi
 
 # Operator credential file must be on stdin (deploy_to_aws.sh wrapper supplies
@@ -534,9 +505,9 @@ fi
 
 # -----------------------------------------------------------------------------
 # Resolve the three destructive choices: REBUILD_LOCAL, REPLACE_STAGING, WIPE.
-# Bare deploy (no mode flag and no --from-csv/--soup-to-nuts) is code-only: the
-# DB is left untouched. A DB rebuild + staging replace is opt-in via --from-csv
-# or --soup-to-nuts. -r/-k pre-answer their own way. None of these prompt; the
+# Bare deploy (no mode flag and no rebuild flag) is code-only: the DB is left
+# untouched. A DB rebuild + staging replace is opt-in via --from-csv,
+# --all-data or --public-data. -r/-k pre-answer their own way. None of these prompt; the
 # WIPE (media) choice below is non-interactive too, using its clean-sync default.
 # -----------------------------------------------------------------------------
 case "$MODE" in
@@ -781,17 +752,12 @@ if [[ "$REBUILD_LOCAL" == "no" ]]; then
   exec_step bash "${SCRIPT_DIR}/deploy-rebuild.sh"
 fi
 
-# REBUILD_LOCAL == yes (opt-in via --from-csv / --soup-to-nuts). Two paths:
-#   --from-csv : no-mirror path. Loads committed
-#       canonical_input/*.csv and runs the enrichment phases.
-#       run_pipeline.sh csv_only bootstraps legacy_data/out/canonical/ from
-#       the canonical_input snapshot and QC-gates it before the DB load, so
-#       phase D (which reads out/canonical/events.csv) has its input without
-#       requiring the mirror.
-#   --soup-to-nuts : runs the full pipeline starting from the legacy
-#       mirror. Regenerates committed canonical_input/*.csv, name
-#       variants, and seed/*.csv as a side effect; working tree will show
-#       diffs after the run.
+# REBUILD_LOCAL == yes (opt-in via --from-csv / --all-data / --public-data).
+#   --from-csv : loads committed canonical_input/*.csv and runs the
+#       enrichment phases. run_pipeline.sh csv_only bootstraps
+#       legacy_data/out/canonical/ from the canonical_input snapshot and
+#       QC-gates it before the DB load, so phase D (which reads
+#       out/canonical/events.csv) has its input.
 # The database Step 1 builds is the one Step 2 ships, so it is built without the
 # affordances that only make sense on a developer's own machine. The flag belongs
 # here rather than in deploy-local-data.sh, which developers also reach through
@@ -802,16 +768,7 @@ export FOOTBAG_DB_FOR_DEPLOY=1
 # deploy-local-data.sh runs only from an entry point, and this deploy is one of them.
 export FOOTBAG_DATA_BUILD_ENTRY=deploy
 
-if [[ "$SOUP_TO_NUTS" == "yes" ]]; then
-  echo "== Step 1 (local DB rebuild): scripts/deploy-local-data.sh --soup-to-nuts"
-  run_step bash "${SCRIPT_DIR}/deploy-local-data.sh" --soup-to-nuts
-  if [[ "$DRY_RUN" != "yes" ]]; then
-    echo ""
-    echo "NOTE: --soup-to-nuts regenerated committed files. Working tree may now show diffs in:"
-    echo "      legacy_data/event_results/canonical_input/, legacy_data/inputs/name_variants.csv,"
-    echo "      legacy_data/seed/. Commit or revert before deploying again."
-  fi
-elif [[ "$ALL_DATA" == "yes" ]]; then
+if [[ "$ALL_DATA" == "yes" ]]; then
   # --all-data is the full migration load: it applies the member intake into the
   # local build and Step 2 ships that database to the target. A destructive
   # production database replace runs only under the wrapper's typed confirmation,

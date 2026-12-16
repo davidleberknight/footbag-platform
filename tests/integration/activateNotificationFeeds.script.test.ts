@@ -161,7 +161,7 @@ describe('activate-notification-feeds.sh — the plan states the safe order', ()
   it('says the deploy is code-only, so activation can never replace a database', () => {
     const res = dryRun(['--target', 'staging', '--state', 'on']);
     expect(res.stdout).toMatch(/code-only; never --all-data/);
-    expect(res.stdout).not.toMatch(/--soup-to-nuts|--from-csv/);
+    expect(res.stdout).not.toMatch(/--from-csv/);
   });
 
   it('warns that the gap between applying and deploying is a gap, and that nothing is lost in it', () => {

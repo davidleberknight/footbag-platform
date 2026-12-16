@@ -300,7 +300,7 @@ def main() -> int:
         return 1
     if not SEED_CSV.exists():
         print(f"ERROR: clubs seed CSV not found at {SEED_CSV}", file=sys.stderr)
-        print("       Run legacy_data/scripts/extract_clubs.py first.", file=sys.stderr)
+        print("       It is a committed file; restore it from git.", file=sys.stderr)
         return 1
 
     # Index seed/clubs.csv by legacy_club_key for on-demand full-row fallback

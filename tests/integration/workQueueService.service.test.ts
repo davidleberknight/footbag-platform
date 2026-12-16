@@ -8,11 +8,12 @@
  * the digest and the stale escalation because it has already broadcast. An
  * administrator claims an item to signal they are handling it, which drops the
  * item from every other administrator's digest. An item left open and
- * unclaimed past the stale threshold escalates once with a single email to all
- * admins. Every notification names the task type and links to the item, and
+ * unclaimed past the stale threshold escalates once, listed in at most one
+ * email a day to all admins with every other item that went stale alongside
+ * it. Every notification names the task type and links to the item, and
  * names no entity and no member.
  */
-import { describe, it, expect, beforeAll, beforeEach, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterAll, afterEach, vi } from 'vitest';
 import BetterSqlite3 from 'better-sqlite3';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
 import {
@@ -22,7 +23,7 @@ import {
   insertSystemConfig,
   insertWorkQueueItem,
 } from '../fixtures/factories';
-import { isoDaysAgo } from '../fixtures/clock';
+import { DAY_MS, isoDaysAgo } from '../fixtures/clock';
 import { WORK_QUEUE_TASK_TYPES, WORK_QUEUE_TOPICS } from '../../src/services/workQueueTaskTypes';
 
 /** The address a notification links an item by. */
@@ -58,6 +59,12 @@ function enqueueRoutine(entityId: string): string {
     actorId: entityId, taskType: 'member_contact_request',
     entityType: 'member', entityId, reasonText: 'Other: ping', detailText: 'ping',
   }).id;
+}
+
+function escalationBodiesFor(memberId: string): string[] {
+  return (testDb.prepare(
+    `SELECT body_text FROM outbox_emails WHERE template_key = 'admin_queue_stale_escalation' AND recipient_member_id = ?`,
+  ).all(memberId) as { body_text: string }[]).map((r) => r.body_text);
 }
 
 function digestBodyFor(memberId: string): string | undefined {
@@ -232,6 +239,10 @@ describe('workQueueService.sendAdminQueueDigests', () => {
 });
 
 describe('workQueueService.escalateStaleQueueItems', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it('escalates an open unclaimed item once past the stale threshold, and never twice', () => {
     const id = enqueueRoutine(ENTITY_MEMBER_ID);
     // Age the item beyond the default three-day threshold.
@@ -239,20 +250,86 @@ describe('workQueueService.escalateStaleQueueItems', () => {
 
     const first = svc.escalateStaleQueueItems();
     expect(first.escalated).toBe(1);
-    const escBody = testDb.prepare(
-      `SELECT body_text FROM outbox_emails WHERE template_key = 'admin_queue_stale_escalation' AND recipient_member_id = ?`,
-    ).get(ADMIN_A) as { body_text: string } | undefined;
+    const escBody = escalationBodiesFor(ADMIN_A)[0];
     // The escalation names the task and its kind and links to the item, never
     // the member it concerns.
-    expect(escBody?.body_text).toContain(`${WORK_QUEUE_TASK_TYPES['member_contact_request']!.label}: `);
-    expect(escBody?.body_text).toContain('Someone Is Waiting');
-    expect(escBody?.body_text).toContain(itemLink(id));
-    expect(escBody?.body_text).not.toContain(ENTITY_MEMBER_ID);
+    expect(escBody).toContain(WORK_QUEUE_TASK_TYPES['member_contact_request']!.label);
+    expect(escBody).toContain('Someone Is Waiting');
+    expect(escBody).toContain(itemLink(id));
+    expect(escBody).not.toContain(ENTITY_MEMBER_ID);
 
-    // A second pass finds the same still-open item but the idempotency key
-    // suppresses a repeat send, so nothing new is escalated.
+    // A second pass finds the same still-open item, but it is marked escalated,
+    // so nothing new is escalated.
     const second = svc.escalateStaleQueueItems();
     expect(second.escalated).toBe(0);
+    expect(escalationBodiesFor(ADMIN_A)).toHaveLength(1);
+  });
+
+  it('lists every item that went stale together in one email per administrator, not one email per item', () => {
+    // A batch of items crossing the threshold on the same day once sent one
+    // email per item, which buried the alert list in identical mail.
+    const ids = [enqueueRoutine(ENTITY_MEMBER_ID), enqueueRoutine(ENTITY_MEMBER_ID), enqueueRoutine(ENTITY_MEMBER_ID)];
+    for (const id of ids) {
+      testDb.prepare(`UPDATE work_queue_items SET opened_at = '2020-01-01T00:00:00.000Z' WHERE id = ?`).run(id);
+    }
+
+    expect(svc.escalateStaleQueueItems().escalated).toBe(3);
+    for (const admin of [ADMIN_A, ADMIN_B]) {
+      const bodies = escalationBodiesFor(admin);
+      expect(bodies, `escalation emails to ${admin}`).toHaveLength(1);
+      for (const id of ids) expect(bodies[0], `item ${id} in ${admin}'s email`).toContain(itemLink(id));
+    }
+    const marked = testDb.prepare(
+      `SELECT COUNT(*) AS n FROM work_queue_items WHERE escalated_at IS NOT NULL`,
+    ).get() as { n: number };
+    expect(marked.n).toBe(3);
+  });
+
+  it('sends at most one escalation email a day, and lists a later same-day item the next day', () => {
+    // A second pass on the same day (a manual run, a restart catch-up) must not
+    // send a second email; the item it finds waits for the next day's email
+    // rather than being marked escalated without anyone being told.
+    const today = Date.now();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(today);
+    const first = enqueueRoutine(ENTITY_MEMBER_ID);
+    testDb.prepare(`UPDATE work_queue_items SET opened_at = '2020-01-01T00:00:00.000Z' WHERE id = ?`).run(first);
+    expect(svc.escalateStaleQueueItems().escalated).toBe(1);
+
+    const late = enqueueRoutine(ENTITY_MEMBER_ID);
+    testDb.prepare(`UPDATE work_queue_items SET opened_at = '2020-01-01T00:00:00.000Z' WHERE id = ?`).run(late);
+    expect(svc.escalateStaleQueueItems().escalated).toBe(0);
+    expect(escalationBodiesFor(ADMIN_A)).toHaveLength(1);
+    const lateRow = testDb.prepare(`SELECT escalated_at FROM work_queue_items WHERE id = ?`).get(late) as { escalated_at: string | null };
+    expect(lateRow.escalated_at).toBeNull();
+
+    vi.setSystemTime(today + DAY_MS);
+    expect(svc.escalateStaleQueueItems().escalated).toBe(1);
+    const bodies = escalationBodiesFor(ADMIN_A);
+    expect(bodies).toHaveLength(2);
+    const nextDay = bodies.find((b) => b.includes(itemLink(late)));
+    expect(nextDay).toBeDefined();
+    // The item already escalated yesterday is not repeated in today's email.
+    expect(nextDay).not.toContain(itemLink(first));
+  });
+
+  it('never escalates an item a second time after a claim on it goes stale', () => {
+    // A forgotten claim lets an item back into the digests, but the one-time
+    // escalation already told every administrator; a repeat is the noise the
+    // single escalation exists to avoid.
+    const today = Date.now();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(today);
+    const id = enqueueRoutine(ENTITY_MEMBER_ID);
+    testDb.prepare(`UPDATE work_queue_items SET opened_at = '2020-01-01T00:00:00.000Z' WHERE id = ?`).run(id);
+    expect(svc.escalateStaleQueueItems().escalated).toBe(1);
+
+    testDb.prepare(
+      `UPDATE work_queue_items SET claimed_by_member_id = ?, claimed_at = '2020-01-02T00:00:00.000Z' WHERE id = ?`,
+    ).run(ADMIN_A, id);
+    vi.setSystemTime(today + DAY_MS);
+    expect(svc.escalateStaleQueueItems().escalated).toBe(0);
+    expect(escalationBodiesFor(ADMIN_A)).toHaveLength(1);
   });
 
   it('does not escalate a claimed item', () => {

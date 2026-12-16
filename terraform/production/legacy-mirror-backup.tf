@@ -94,6 +94,27 @@ data "aws_iam_policy_document" "legacy_mirror_backup" {
       values   = ["false"]
     }
   }
+
+  # The cold copy never deletes: a stored version leaves only by lifecycle
+  # expiry. Nobody deletes one through the data path but the operator user; the
+  # replication role, the backup script's administrator and every other
+  # principal are refused, so no other credential can erase the archive's last
+  # copy.
+  statement {
+    sid    = "DenyColdCopyVersionDeletion"
+    effect = "Deny"
+    principals {
+      type        = "AWS"
+      identifiers = ["*"]
+    }
+    actions   = ["s3:DeleteObjectVersion"]
+    resources = ["${aws_s3_bucket.legacy_mirror_backup[0].arn}/*"]
+    condition {
+      test     = "ArnNotEquals"
+      variable = "aws:PrincipalArn"
+      values   = ["arn:aws:iam::${var.aws_account_id}:user/footbag-operator"]
+    }
+  }
 }
 
 resource "aws_s3_bucket_policy" "legacy_mirror_backup" {

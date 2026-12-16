@@ -183,14 +183,12 @@ describe('--skip-py', () => {
     expect(runner).toMatch(/\(\( SKIP_PY == 1 \)\) && room_args\+=\(--skip-py\)/);
   });
 
-  // Defect caught: the switch is accepted where it means nothing, or alongside
-  // a suite that is nothing but Python, and the run reports on what it skipped.
-  it('refuses --quick and --with-legacy-mirror', () => {
-    for (const other of ['--quick', '--with-legacy-mirror']) {
-      const res = plan(['--skip-py', other]);
-      expect(res.status, res.out).toBe(2);
-      expect(res.out).toContain('--skip-py is a switch of the bare run');
-    }
+  // Defect caught: the switch is accepted where it means nothing, and the run
+  // reports on what it skipped.
+  it('refuses --quick', () => {
+    const res = plan(['--skip-py', '--quick']);
+    expect(res.status, res.out).toBe(2);
+    expect(res.out).toContain('--skip-py is a switch of the bare run');
   });
 });
 

@@ -9,7 +9,7 @@ PIPELINE LANE: POST-1997 PRODUCTION (mirror-only in production)
   not part of the production rebuild.
 
 Deterministic, validated merge of Stage 1 raw events from multiple sources:
-- out/stage1_raw_events_mirror.csv   (from pipeline/adapters/mirror_results_adapter.py) ← production
+- out/stage1_raw_events_mirror.csv   (the mirror results adapter's output) ← production
 - out/stage1_raw_events_fbw.csv      (from 01b2_merge_FBW_Data.py)                      ← pre-1997 only
 - out/stage1_raw_events_magazine.csv (from 01d_ingest_magazine_data.py)                 ← pre-1997 only
 - out/stage1_raw_events_curated.csv  (from pipeline/adapters/curated_events_adapter.py) ← curated 1985-1997

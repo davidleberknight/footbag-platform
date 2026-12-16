@@ -10854,8 +10854,8 @@ export const workQueue = {
   // Open items older than the stale cutoff and not under a live claim, for the
   // one-time escalation email. An item whose claim has itself gone stale is
   // eligible again, so a forgotten claim cannot suppress escalation forever.
-  // The service filters out Team Alert task types and relies on the per-item outbox
-  // idempotency key so each item escalates only once.
+  // The service filters out Team Alert task types; an item already listed in an
+  // escalation email carries `escalated_at` and is never listed again.
   // Params: (openedBeforeIso, claimStaleBeforeIso).
   // An item nobody has picked up and nobody has closed, for the escalation that
   // tells administrators a matter is being neglected.
@@ -10866,15 +10866,24 @@ export const workQueue = {
   // than stored as a status, because a fourth status would hide the item from
   // the de-duplication probe and from both close paths.
   get listStaleForEscalation() { return db.prepare(`
-    SELECT w.id, w.task_type, w.entity_id, w.opened_at
+    SELECT w.id, w.task_type, w.entity_id, w.opened_at, w.claimed_by_member_id, w.claimed_at
     FROM work_queue_items w
-    WHERE w.status = 'open' AND w.parked_at IS NULL AND w.opened_at < ?
+    WHERE w.status = 'open' AND w.parked_at IS NULL AND w.escalated_at IS NULL
+      AND w.opened_at < ?
       AND (w.claimed_by_member_id IS NULL OR w.claimed_at < ?)
       AND NOT EXISTS (
         SELECT 1 FROM member_messages m
         WHERE m.work_queue_item_id = w.id AND m.status = 'sent'
       )
     ORDER BY w.opened_at
+  `); },
+
+  // Record that an item was listed in the stale-escalation email, once.
+  // Params: (escalatedAtIso, updatedAtIso, actorId, id).
+  get markEscalated() { return db.prepare(`
+    UPDATE work_queue_items
+    SET escalated_at = ?, updated_at = ?, updated_by = ?, version = version + 1
+    WHERE id = ? AND escalated_at IS NULL
   `); },
 
   // Resolve an open item: transition to status=resolved with decision and note.

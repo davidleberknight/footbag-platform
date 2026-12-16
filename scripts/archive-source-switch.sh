@@ -4,20 +4,19 @@
 # Moves the Legacy Archive's source of truth from the crawl to the archive
 # bucket, once, days before go-live.
 #
-# Before go-live the workstation crawl is the archive's source and
-# scripts/publish-archive.sh publishes it with a sync that deletes whatever the
-# crawl lacks. From this switch the archive bucket is the source of truth,
-# changed only by scripts/archive-edit.sh, and a publish would overwrite and
-# delete those edits. The SSM parameter /footbag/<env>/archive-source records
+# The final capture of the legacy site is published to the archive bucket, and
+# scripts/publish-archive.sh refuses every run, so nothing publishes over it.
+# From this switch the archive bucket is the source of truth, changed only by
+# scripts/archive-edit.sh. The SSM parameter /footbag/<env>/archive-source records
 # which phase an environment is in: Terraform declares it with the archive
 # stack at "crawl" and never moves it again (its value is ignored after
-# creation), the publish proceeds only while it reads exactly "crawl", and this
-# script writes "bucket". There is no way back in this script: once edits live
-# only in the bucket, a return to the crawl would publish over them.
+# creation), and this script writes "bucket". There is no way back in this
+# script: once edits live only in the bucket, the bucket is the only record
+# of them.
 #
 # Where it sits in the go-live order, on each environment:
 #   1. the final crawl
-#   2. the final scripts/publish-archive.sh run
+#   2. the final publish of that crawl
 #   3. the last scripts/backup-legacy-mirror.sh run (production), which freezes
 #      the whole crawl in the cold copy
 #   4. this switch
@@ -206,7 +205,7 @@ else
   echo "  skipped  the cold-copy backfill: staging has no cold copy"
 fi
 echo "  then     writes 'bucket' to ${PARAM}"
-echo "From then on scripts/publish-archive.sh refuses on ${TARGET} and the archive"
+echo "From then on the ${TARGET} archive"
 echo "changes only through scripts/archive-edit.sh. This script never switches back."
 echo ""
 

@@ -5,11 +5,11 @@ the legacy footbag.org member accounts into `legacy_members`, with the tier flag
 measured at cutover, the admin flag and the board flag. It reads the published
 member CSV in the maintainers' private checkout, never the legacy repository or a
 database dump, and it is kept separate from the two intakes that read committed
-or mirrored inputs:
+inputs:
 
-- the historical mirror pipeline (`legacy_data/pipeline/`,
-  `legacy_data/event_results/`, `legacy_data/clubs/`), which reads the offline
-  footbag.org HTML mirror, and
+- the historical pipeline (`legacy_data/pipeline/`,
+  `legacy_data/event_results/`, `legacy_data/clubs/`), which reads the committed
+  canonical and seed CSVs, and
 - curated media and freestyle content (`curated/`, `freestyle/`).
 
 ## The input is the published member CSV
@@ -44,7 +44,7 @@ CI builds run against the inert default columns and seeded fixtures.
 There is one load path, no modes, entered through `run_legacy_members.sh --load`;
 every run prints what it found. Beside it, `run_legacy_members.sh --check-rulings`
 only checks that the recorded rulings still fit the built database, and the local
-`--from-csv` and `--soup-to-nuts` rebuilds run it, so a source-data fix that
+`--from-csv` rebuild runs it, so a source-data fix that
 removes what a ruling was made about is reported then, not at the next deploy. The recorded account rulings live in the private
 checkout under `private_data/stage_a_overrides/`, which the runner resolves by
 canonical path rather than from any variable. A production build (`deploy_to_aws.sh

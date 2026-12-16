@@ -9,7 +9,6 @@
 #   ./run_dev.sh                  # code only — just run dev (no DB work; bootstraps if DB missing)
 #   ./run_dev.sh --reset          # DESTRUCTIVE: deletes the DB, rebuilds from committed seeds
 #   ./run_dev.sh --from-csv       # DESTRUCTIVE: deletes the DB, full enrichment rebuild (no mirror, but needs the gitignored operator roster — not committed-data-only) + persona seed; --no-personas to opt out
-#   ./run_dev.sh --soup-to-nuts   # DESTRUCTIVE: deletes the DB, everything on: mirror rebuild + media + personas (--no-* to opt out)
 
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -76,10 +75,8 @@ kill_port 3100
 
 RESET=0
 FROM_CSV=0
-SOUP_TO_NUTS=0
 ALL_DATA=0
 SEED_TEST_PERSONAS=0
-NO_MEDIA=0
 NO_PERSONAS=0
 # The persona refresh is on by default so a launch against a database older than
 # the last catalog edit never presents a stale persona as a working one. It
@@ -92,17 +89,15 @@ for arg in "$@"; do
   case "$arg" in
     --reset)               RESET=1 ;;
     --from-csv)            FROM_CSV=1 ;;
-    --soup-to-nuts)        SOUP_TO_NUTS=1 ;;
     --all-data)            ALL_DATA=1 ;;
     --seed-test-personas)  SEED_TEST_PERSONAS=1 ;;
     --refresh-personas)    REFRESH_PERSONAS=1; REFRESH_ASKED_EXPLICITLY=1 ;;
     --no-refresh-personas) NO_REFRESH_PERSONAS=1 ;;
-    --no-media)            NO_MEDIA=1 ;;
     --no-personas)         NO_PERSONAS=1 ;;
     -h|--help)
       cat <<'USAGE'
 Usage: ./run_dev.sh [MODE] [--seed-test-personas] [--refresh-personas]
-                    [--no-media] [--no-personas] [--no-refresh-personas]
+                    [--no-personas] [--no-refresh-personas]
 
 Local dev launcher.
 
@@ -123,14 +118,6 @@ freestyle/inputs/curator_saves/, so a rebuild reproduces it:
                    ships locally. Also seeds the canonical persona catalog by
                    default so a fresh DB is usable; opt out with --no-personas.
                    Calls scripts/deploy-local-data.sh --from-csv.
-  --soup-to-nuts   DESTRUCTIVE. "Everything on": full clean rebuild from the legacy mirror
-                   (drops the DB file, regenerates canonical_input CSVs, runs
-                   all enrichment phases; wipes modern operator tables —
-                   members, votes, ballots, news_items, audit_entries, ...),
-                   plus curated media and the persona-catalog seed. Opt out
-                   per axis with --no-media / --no-personas. Requires
-                   the footbag_legacy_mirror repo-root symlink wired.
-                   Calls scripts/deploy-local-data.sh --soup-to-nuts.
   --all-data       DESTRUCTIVE. The --from-csv build PLUS the legacy member-data intake:
                    read the published member CSV from the maintainers' private
                    checkout, run the identity reconciliation, and APPLY the member
@@ -146,10 +133,8 @@ freestyle/inputs/curator_saves/, so a rebuild reproduces it:
                    Calls scripts/deploy-local-data.sh --all-data --apply-members.
 
 Opt-outs (valid only in the mode that turns the axis on by default):
-  --no-media       Skip the curator media seed (exports CURATOR_SEED=no).
-                   --soup-to-nuts only.
   --no-personas    Skip the canonical persona-catalog seed.
-                   Valid with --from-csv or --soup-to-nuts.
+                   Valid with --from-csv or --all-data.
 
 Test-data personas (combinable with any rebuild mode):
   --seed-test-personas Seeds the canonical persona catalog via
@@ -173,10 +158,6 @@ Test-data personas (combinable with any rebuild mode):
                    state the database already holds.
 
   -h, --help       Show this message.
-
-After --soup-to-nuts, working tree may show diffs in
-legacy_data/event_results/canonical_input/, legacy_data/inputs/name_variants.csv,
-and legacy_data/seed/. Review with 'git status' before pushing.
 USAGE
       exit 0
       ;;
@@ -185,24 +166,15 @@ USAGE
 done
 
 # Mutex: at most one rebuild mode.
-if (( RESET + FROM_CSV + SOUP_TO_NUTS + ALL_DATA > 1 )); then
-  cr_die "--reset, --from-csv, --soup-to-nuts, and --all-data are mutually exclusive."
+if (( RESET + FROM_CSV + ALL_DATA > 1 )); then
+  cr_die "--reset, --from-csv, and --all-data are mutually exclusive."
 fi
 
-# The --no-* opt-outs only make sense in a mode that turns the axis on by
-# default. --no-media rides --soup-to-nuts; --no-personas rides
-# --from-csv and --soup-to-nuts (both seed personas by default). A stray --no-*
-# anywhere else is almost certainly a mistake, so fail loud (mirrors
-# scripts/deploy-to-aws.sh).
-if (( SOUP_TO_NUTS == 0 )); then
-  for _pair in "--no-media:$NO_MEDIA"; do
-    if (( ${_pair#*:} == 1 )); then
-      cr_die "${_pair%%:*} is only meaningful with --soup-to-nuts (these axes are off by default otherwise)."
-    fi
-  done
-  if (( NO_PERSONAS == 1 && FROM_CSV == 0 && ALL_DATA == 0 )); then
-    cr_die "--no-personas is only meaningful with --from-csv, --all-data, or --soup-to-nuts (personas are off by default otherwise)."
-  fi
+# --no-personas only makes sense in a mode that seeds personas by default
+# (--from-csv and --all-data). A stray one anywhere else is almost certainly a
+# mistake, so fail loud (mirrors scripts/deploy-to-aws.sh).
+if (( NO_PERSONAS == 1 && FROM_CSV == 0 && ALL_DATA == 0 )); then
+  cr_die "--no-personas is only meaningful with --from-csv or --all-data (personas are off by default otherwise)."
 fi
 
 # The persona refresh is on by default, so every condition that makes it
@@ -236,7 +208,7 @@ fi
 # Every rebuild mode drops and rebuilds the database, so its personas are seeded
 # fresh from the current catalog and a refresh would tear down what was just
 # built.
-if (( FROM_CSV + SOUP_TO_NUTS + ALL_DATA > 0 )); then
+if (( FROM_CSV + ALL_DATA > 0 )); then
   refresh_off "is for launches that keep the existing database; this rebuild seeds the catalog fresh below, so its personas already match their specs."
 fi
 # --reset is the one rebuild that seeds no personas at all, so a refresh has
@@ -245,21 +217,11 @@ if (( RESET == 1 )); then
   refresh_off "is for launches that keep the existing database; --reset rebuilds it from committed seeds and seeds no personas."
 fi
 
-# Personas ride along with any explicit DB rebuild (--from-csv or --soup-to-nuts)
+# Personas ride along with any explicit DB rebuild (--from-csv or --all-data)
 # so a freshly rebuilt local DB is never left without the test catalog. Opt out
 # with --no-personas. The seed runner is idempotent (it skips existing slugs).
-if (( FROM_CSV == 1 || SOUP_TO_NUTS == 1 || ALL_DATA == 1 )); then
+if (( FROM_CSV == 1 || ALL_DATA == 1 )); then
   (( NO_PERSONAS == 1 )) || SEED_TEST_PERSONAS=1
-fi
-
-# --soup-to-nuts is "everything on": the DB rebuild below plus curated media,
-# opt-out via --no-media. Curated media rides the DB rebuild via
-# the curator seed in scripts/reset-local-db.sh; --no-media skips it by exporting
-# CURATOR_SEED=no (inherited through deploy-local-data.sh).
-if (( SOUP_TO_NUTS == 1 )); then
-  if (( NO_MEDIA == 1 )); then
-    export CURATOR_SEED=no
-  fi
 fi
 
 # 1. npm deps, installed whenever node_modules does not hold exactly what the
@@ -295,27 +257,20 @@ source scripts/lib/seeder-env.sh
 seeder_env_ensure "$PWD" || cr_die "the seeder Python environment could not be built or proved (reason above)."
 
 # The legacy pipeline's own environment, which the test suite runs the legacy
-# extractors under. Only the pipeline builds it, so it is reached through there.
+# Python suites under. Only the pipeline builds it, so it is reached through there.
 # A failure warns rather than stopping the dev server, which does not need it; the
 # warning carries the pipeline's own last line, and anything the pipeline lists
 # as an error is listed here as a warning.
-cr_tolerate "the legacy pipeline's Python environment (npm test fails on the legacy-extractor suites without it; bash scripts/setup-dev-workstation.sh installs the Python it needs)" \
+cr_tolerate "the legacy pipeline's Python environment (npm test fails on the legacy Python suites without it; bash scripts/setup-dev-workstation.sh installs the Python it needs)" \
   -- bash legacy_data/run_pipeline.sh venv
 
 # 3. DB seed.
 # Default (no flag): no DB work. Bootstrap with --reset only if the DB file
-# is missing entirely. Explicit --reset / --from-csv / --soup-to-nuts always
+# is missing entirely. Explicit --reset / --from-csv / --all-data always
 # rebuild.
 # deploy-local-data.sh runs only from an entry point, and this is one of them.
 export FOOTBAG_DATA_BUILD_ENTRY=run_dev
-if (( SOUP_TO_NUTS == 1 )); then
-  echo "→ Soup-to-nuts rebuild from legacy mirror..."
-  bash scripts/deploy-local-data.sh --soup-to-nuts
-  echo ""
-  echo "NOTE: --soup-to-nuts regenerated committed files. Working tree may now show diffs in:"
-  echo "      legacy_data/event_results/canonical_input/, legacy_data/inputs/name_variants.csv,"
-  echo "      legacy_data/seed/. Review with 'git status' before pushing."
-elif (( FROM_CSV == 1 )); then
+if (( FROM_CSV == 1 )); then
   echo "→ Full enrichment rebuild from canonical CSVs (deploy-parity)..."
   bash scripts/deploy-local-data.sh --from-csv
 elif (( ALL_DATA == 1 )); then
@@ -385,7 +340,7 @@ else
     fi
   fi
   if (( _did_reset == 0 )); then
-    echo "→ Skipping DB work (use --reset, --from-csv, or --soup-to-nuts to rebuild)."
+    echo "→ Skipping DB work (use --reset, --from-csv, or --all-data to rebuild)."
   fi
 fi
 

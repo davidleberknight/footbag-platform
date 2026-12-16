@@ -331,7 +331,7 @@ def apply_aggregate_standings(disc_fields: list[str], disciplines: list[dict],
         raise SystemExit(
             f"ERROR: aggregate standings list missing: {path}\n"
             f"  It is curated input, not generated: restore it, then rerun "
-            f"./run_pipeline.sh canonical_only (or full).")
+            f"this script.")
     with open(path, newline="", encoding="utf-8") as f:
         list_rows = list(csv.DictReader(f))
     listed = {(r["event_key"].strip(), r["discipline_key"].strip()): r["scope"].strip()
@@ -368,7 +368,7 @@ def apply_aggregate_standings(disc_fields: list[str], disciplines: list[dict],
             f"ERROR: {path.name} names {len(missing)} division(s) absent from the "
             f"canonical disciplines: {'; '.join(f'{e}/{k}' for e, k in missing)}\n"
             f"  Correct the list (a discipline key may have been renamed), then rerun "
-            f"./run_pipeline.sh canonical_only (or full).")
+            f"this script.")
     return disc_fields + ([] if "is_aggregate_standing" in disc_fields
                           else ["is_aggregate_standing"])
 
@@ -400,11 +400,9 @@ def main() -> None:
         for path in absent:
             print(f"  {path}", file=sys.stderr)
         print(
-            "\nThese are produced by pipeline/02_canonicalize_results.py in the "
-            "mirror backbone.\nFrom legacy_data/, run ./run_pipeline.sh "
-            "canonical_only to rebuild them from the mirror, or\n"
-            "./run_pipeline.sh csv_only to bootstrap them from the committed "
-            "canonical_input snapshot.",
+            "\nThese were produced by pipeline/02_canonicalize_results.py, which "
+            "is no longer run.\nFrom legacy_data/, run ./run_pipeline.sh csv_only "
+            "to bootstrap them from the committed canonical_input snapshot.",
             file=sys.stderr,
         )
         sys.exit(EXIT_MISSING_INTERMEDIATES)

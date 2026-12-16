@@ -60,7 +60,7 @@ never written to, and verifies the rest, refusing rather than repairing when a
 historical fact disagrees.
 
 Resetting the database is a different operation. `./run_dev.sh --reset`,
-`--from-csv`, `--soup-to-nuts` and `--all-data`, and `scripts/reset-local-db.sh`
+`--from-csv` and `--all-data`, and `scripts/reset-local-db.sh`
 beneath them, delete the database file and rebuild it from committed inputs,
 including the curator save files under `freestyle/inputs/curator_saves/`. That
 reproduces curator work saved through the admin screens on this machine: trick

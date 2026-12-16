@@ -22,19 +22,11 @@ usage() {
 Usage: bash scripts/deploy-local-data.sh <mode> [--dry-run] [--apply-members] [--final-load] [--cutover-clubs]
 
 Modes (exactly one required):
-  --soup-to-nuts  Full rebuild from the legacy mirror. Drops the DB file,
-                  reapplies schema, regenerates canonical CSVs from the
-                  mirror, and reloads with all enrichment phases (C, D, E,
-                  F, G) plus phase NET and V. Wipes modern operator tables
-                  (members, votes, ballots, news_items, audit_entries, ...).
-                  Delegates to scripts/reset-local-db.sh + legacy_data/
-                  run_pipeline.sh full.
-                  Requires: the footbag_legacy_mirror repo-root symlink wired.
-
-  --from-csv      Rebuild the local DB from existing canonical CSVs. Drops
-                  the DB file and reapplies schema (same modern-operator-
-                  table wipe as --soup-to-nuts). Does not require mirror
-                  access. Runs all enrichment phases. Delegates to
+  --from-csv      Rebuild the local DB from the committed canonical CSVs.
+                  Drops the DB file and reapplies schema, which wipes the
+                  modern operator tables (members, votes, ballots,
+                  news_items, audit_entries, ...). Runs all enrichment
+                  phases. Delegates to
                   scripts/reset-local-db.sh + legacy_data/run_pipeline.sh
                   csv_only.
                   Requires: legacy_data/event_results/canonical_input/*.csv
@@ -42,14 +34,13 @@ Modes (exactly one required):
                             present.
 
   --db-only       Fast platform DB rebuild, equivalent to running
-                  scripts/reset-local-db.sh directly. Mirror-free: loads the
-                  committed seed CSVs and the staged/committed canonical_input,
-                  then freestyle, net, clubs, curator, and tag_stats. Skips the
-                  run_pipeline.sh mirror regeneration and the phase C/D/E/F/G
-                  enrichment. Delegates to scripts/reset-local-db.sh.
+                  scripts/reset-local-db.sh directly. Loads the committed
+                  seed CSVs and the committed canonical_input, then freestyle,
+                  net, clubs, curator, and tag_stats. Skips the phase
+                  C/D/E/F/G enrichment. Delegates to scripts/reset-local-db.sh.
                   Use --from-csv if you need phase C/D/E/F/G populated.
 
-  --all-data      The --from-csv build (no mirror) PLUS the legacy member-data
+  --all-data      The --from-csv build PLUS the legacy member-data
                   intake from the published member CSV in the private checkout:
                   validate and preview the member load (--load --dry-run). By
                   default no member data is applied; a notice says so and the
@@ -64,13 +55,13 @@ Modes (exactly one required):
                             and the gitignored membership roster
                             (legacy_data/membership/inputs/membership_input_normalized.csv).
 
-  --soup-to-nuts, --from-csv and --all-data each refuse before touching the
+  --from-csv and --all-data each refuse before touching the
   database when the maintainers' private checkout or one of their inputs is
   missing. Without the checkout, ./run_dev.sh --reset builds a development
   database and bash deploy_to_aws.sh --public-data rebuilds staging from the
   committed inputs alone.
 
-  After the build, --soup-to-nuts and --from-csv check read-only that every
+  After the build, --from-csv checks read-only that every
   recorded account ruling in the private checkout still fits the rebuilt data
   (run_legacy_members.sh --check-rulings). A ruling that no longer fits is a
   warning naming it, because the next --all-data deploy refuses on it.
@@ -120,7 +111,7 @@ FINAL_LOAD="no"
 CUTOVER_CLUBS="no"
 for arg in "$@"; do
   case "$arg" in
-    --soup-to-nuts|--from-csv|--db-only|--all-data)
+    --from-csv|--db-only|--all-data)
       if [[ -n "$MODE" ]]; then
         usage_die "only one mode may be specified (got '$MODE' and '$arg')"
       fi
@@ -164,7 +155,7 @@ fi
 # media for a developer, the deploy's own checks for a host).
 if [[ "${FOOTBAG_DATA_BUILD_ENTRY:-}" != "run_dev" && "${FOOTBAG_DATA_BUILD_ENTRY:-}" != "deploy" ]]; then
   cr_error "deploy-local-data.sh is not run directly."
-  echo "       Rebuild a local database with ./run_dev.sh (--reset, --from-csv, --soup-to-nuts" >&2
+  echo "       Rebuild a local database with ./run_dev.sh (--reset, --from-csv" >&2
   echo "       or --all-data), or deploy one with bash deploy_to_aws.sh." >&2
   exit 2
 fi
@@ -235,36 +226,6 @@ require_private_inputs() {
 ROSTER_INPUT="legacy_data/membership/inputs/membership_input_normalized.csv"
 PUBLISHED_MEMBERS_INPUT="footbag_private_repo/legacy-publish/legacy_members.csv"
 
-run_soup_to_nuts() {
-  echo "== deploy-local-data: --soup-to-nuts"
-  require_private_inputs "$ROSTER_INPUT"
-  local mirror_dir="${REPO_ROOT}/footbag_legacy_mirror"
-  if [[ ! -d "$mirror_dir" ]]; then
-    cr_error "mirror not found at ${mirror_dir}"
-    echo "       The legacy mirror must be present for --soup-to-nuts." >&2
-    echo "       Use --from-csv if you do not have the mirror." >&2
-    exit 1
-  fi
-  echo "    Mirror present: $mirror_dir"
-  # Three phases so loader 08's canonical reseed runs on an empty slate: an
-  # in-place reseed over a populated DB aborts on net_* foreign keys (and the
-  # foreign-owned freestyle_records that no pipeline rebuilds).
-  #   1. reset-local-db.sh --slate: drop the DB file, reapply schema, seed
-  #      legacy_members (the one FK prerequisite loader 08 needs).
-  #   2. run_pipeline.sh full: regenerate canonical_input from the mirror and
-  #      load canonical + net + clubs + enrichment (phases C-G/H/V) onto the
-  #      slate; loader 08 deletes nothing because the slate is empty.
-  #   3. reset-local-db.sh --post-canonical: layer the freestyle pipeline, the
-  #      full clubs seed, curator content, and tag_stats, idempotently
-  #      re-running the loaders run_pipeline.sh already did (every post loader
-  #      is DELETE+INSERT or INSERT OR IGNORE). Modern operator tables
-  #      (members, votes, ballots, news_items, audit_entries, ...) wiped by the
-  #      schema reapply stay empty; nothing here repopulates them.
-  run_or_print bash "${SCRIPT_DIR}/reset-local-db.sh" --slate
-  ( cd "${REPO_ROOT}/legacy_data" && run_or_print ./run_pipeline.sh full )
-  run_or_print bash "${SCRIPT_DIR}/reset-local-db.sh" --post-canonical
-}
-
 run_from_csv() {
   echo "== deploy-local-data: --from-csv"
   require_private_inputs "$ROSTER_INPUT"
@@ -282,8 +243,8 @@ run_from_csv() {
     cr_error "csv_only preflight failed. Missing: ${missing[*]}"
     for m in "${missing[@]}"; do echo "  MISSING: $m" >&2; done
     echo "" >&2
-    echo "These CSVs are produced by a prior --soup-to-nuts run or obtained" >&2
-    echo "from a collaborator." >&2
+    echo "These CSVs are committed and edited by hand; restore them from git" >&2
+    echo "(git checkout -- <path>)." >&2
     exit 1
   fi
 
@@ -292,11 +253,18 @@ run_from_csv() {
   # run_pipeline.sh csv_only owns the out/canonical bootstrap from the
   # committed canonical_input snapshot, and QC-gates it before the DB load.
 
-  # Same three-phase order as run_soup_to_nuts so loader 08 reseeds an empty
-  # slate. csv_only does not regenerate canonical_input (both passes load the
-  # committed snapshot), and it does not run phase NET, so the --post-canonical
-  # pass rebuilds the net tables (12/13/14) along with freestyle, the full
-  # clubs seed, curator content, and tag_stats.
+  # Three phases so loader 08's canonical reseed runs on an empty slate: an
+  # in-place reseed over a populated DB aborts on net_* foreign keys (and the
+  # foreign-owned freestyle_records that no pipeline rebuilds).
+  #   1. reset-local-db.sh --slate: drop the DB file, reapply schema, seed
+  #      legacy_members (the one FK prerequisite loader 08 needs).
+  #   2. run_pipeline.sh csv_only: load the committed canonical snapshot and
+  #      the enrichment phases onto the slate. It does not run phase NET.
+  #   3. reset-local-db.sh --post-canonical: rebuild the net tables (12/13/14)
+  #      and layer the freestyle pipeline, the full clubs seed, curator
+  #      content, and tag_stats. Modern operator tables (members, votes,
+  #      ballots, news_items, audit_entries, ...) wiped by the schema reapply
+  #      stay empty; nothing here repopulates them.
   run_or_print bash "${SCRIPT_DIR}/reset-local-db.sh" --slate
   ( cd "${REPO_ROOT}/legacy_data" && run_or_print ./run_pipeline.sh csv_only )
   run_or_print bash "${SCRIPT_DIR}/reset-local-db.sh" --post-canonical
@@ -335,9 +303,8 @@ run_db_only() {
   # not build rather than as a warning, which would make every such build read
   # as having met a problem.
   cr_unproved "the phase C/D/E/F/G enrichment tables: --db-only does not build them; use --from-csv if you need them populated"
-  # reset-local-db.sh is mirror-free as of the deploy-script cleanup; it
-  # reads committed seed CSVs (legacy_data/seed/clubs.csv,
-  # legacy_data/seed/club_members.csv) instead of re-extracting from mirror.
+  # reset-local-db.sh reads the committed seed CSVs
+  # (legacy_data/seed/clubs.csv, legacy_data/seed/club_members.csv).
   # It also runs seed_fh_curator.py internally, so seed_curator() is not
   # re-invoked here.
   run_or_print bash "${SCRIPT_DIR}/reset-local-db.sh"
@@ -368,7 +335,7 @@ run_all_data() {
     exit 1
   fi
 
-  # The enrichment build, identical to --from-csv (no mirror). This builds the
+  # The enrichment build, identical to --from-csv. This builds the
   # database (historical_persons included) that the member intake reads.
   run_from_csv
 
@@ -422,7 +389,6 @@ run_all_data() {
 }
 
 case "$MODE" in
-  --soup-to-nuts) run_soup_to_nuts; check_account_rulings ;;
   --from-csv)     run_from_csv; check_account_rulings ;;
   --db-only)      run_db_only ;;
   --all-data)     run_all_data ;;

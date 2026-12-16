@@ -146,8 +146,8 @@ done
 
 MODE_CODE_ONLY=0   # -k / --keep-staging-db (and the bare default): no DB ops at all.
 MODE_REUSE=0       # -r / --reuse-local-db: ship current ./database/footbag.db; no rebuild.
-DB_REBUILD_INVOLVED=0   # set when --from-csv / --soup-to-nuts / --all-data opt into a DB rebuild.
-DATA_REBUILD=0     # --from-csv / --soup-to-nuts / --all-data: opt-in DB rebuild + replace.
+DB_REBUILD_INVOLVED=0   # set when --from-csv / --all-data opt into a DB rebuild.
+DATA_REBUILD=0     # --from-csv / --all-data: opt-in DB rebuild + replace.
 PUBLIC_REBUILD=0   # --public-data: rebuild from committed public inputs only (staging).
 SEED_TEST_PERSONAS=0   # --seed-test-personas: opt-in persona-catalog seed after deploy.
 # --refresh-test-personas: persona rebuild after deploy. The
@@ -166,7 +166,7 @@ for arg in "${EXPANDED_ARGS[@]+"${EXPANDED_ARGS[@]}"}"; do
     -n|--dry-run)               DRY_RUN_ASKED=1 ;;
     -k|--keep-staging-db)       MODE_CODE_ONLY=1; HAS_MODE=1 ;;
     -r|--reuse-local-db)        MODE_REUSE=1;     HAS_MODE=1 ;;
-    --from-csv|--soup-to-nuts|--all-data)  DATA_REBUILD=1 ;;
+    --from-csv|--all-data)      DATA_REBUILD=1 ;;
     --public-data)              PUBLIC_REBUILD=1 ;;
     --seed-test-personas)      SEED_TEST_PERSONAS=1 ;;
     --refresh-test-personas)    REFRESH_TEST_PERSONAS=1 ;;
@@ -176,8 +176,8 @@ for arg in "${EXPANDED_ARGS[@]+"${EXPANDED_ARGS[@]}"}"; do
     -W|--no-s3-wipe|-m|--sync-media|--no-media) MEDIA_INTENT_NAMED=1 ;;
   esac
 done
-# Bare deploy (no -k/-r and no --from-csv/--soup-to-nuts/--all-data) is code-only:
-# no DB ops at all. --from-csv / --soup-to-nuts / --all-data opt into a DB rebuild
+# Bare deploy (no -k/-r and no --from-csv/--all-data/--public-data) is code-only:
+# no DB ops at all. --from-csv / --all-data / --public-data opt into a DB rebuild
 # + replace; only then does the DB-touching preflight + prod-replace gate apply.
 if (( HAS_MODE == 0 )); then
   if (( DATA_REBUILD == 1 || PUBLIC_REBUILD == 1 )); then
@@ -264,10 +264,6 @@ fi
 if [[ "$DEPLOY_TARGET" == "footbag-production" ]]; then
   for arg in "${EXPANDED_ARGS[@]+"${EXPANDED_ARGS[@]}"}"; do
     case "$arg" in
-      --soup-to-nuts)
-        cr_error "--soup-to-nuts is not a production mode: it rebuilds from the legacy mirror, and"
-        echo "       production's database is built from committed inputs only. Use --all-data." >&2
-        exit 1 ;;
       --from-csv)
         cr_error "--from-csv alone is not a production mode: production's database is all the"
         echo "       data, member intake included. Use --all-data." >&2
@@ -739,8 +735,8 @@ fi
 # shipping a database the deployed code will crash against on the first query
 # touching a new column.
 #
-# It deliberately does NOT gate the rebuild modes. --from-csv, --soup-to-nuts,
-# --db-only and --all-data all drop the database file and reapply schema.sql
+# It deliberately does NOT gate the rebuild modes. --from-csv, --db-only and
+# --all-data all drop the database file and reapply schema.sql
 # (see the mode table in scripts/deploy-local-data.sh), so drift in the current
 # file is exactly what they are about to fix. Gating them refused a deploy on
 # the grounds that it had not yet done the thing it was about to do, and sent

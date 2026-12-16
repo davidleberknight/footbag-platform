@@ -492,7 +492,7 @@ def classify_row(row: pd.Series) -> dict:
       §10.1 R3/R4/R5 ask "did the CLUB CONTACT compete in 2020 or later".
       Two paths:
         - **Real signal** — clubs with a non-empty `contact_member_id`
-          (captured by extract_clubs.py from members/profile/{ID}) use
+          (captured from the legacy members/profile/{ID} pages) use
           `contact_member_last_year` directly. If the contact is
           present in the mirror but NOT matched to a historical person
           with a known last_year, contact_competed_2020_plus is False

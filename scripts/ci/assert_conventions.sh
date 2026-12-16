@@ -1188,8 +1188,8 @@ fi
 # contains no `pytest.fail(`.
 #
 # Reports its scope, for the same reason the insert check above does.
-if check "committed skips in the Python suites" legacy_data/tests legacy_data/legacy_mirror/tests; then
-py_dirs="legacy_data/tests legacy_data/legacy_mirror/tests"
+if check "committed skips in the Python suites" legacy_data/tests; then
+py_dirs="legacy_data/tests"
 py_mark_hits=$(grep -rnE --include='*.py' '@pytest\.mark\.skip\b' $py_dirs 2>/dev/null \
   | grep -v 'skipif' || true)
 py_unguarded=$(PY_DIRS="$py_dirs" python3 - <<'PYEOF'

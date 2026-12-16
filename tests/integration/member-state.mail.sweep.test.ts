@@ -706,7 +706,7 @@ const ROUTE_PROOFS: Record<'member' | 'act' | 'admins' | 'address', SenderRow> =
       const matrix = withDb((db) => seedMemberStateMatrix(db, { prefix, lists: ['admin-alerts'] }));
       emailService.sendToAdmins({
         template: 'admin_queue_stale_escalation',
-        params: { taskLabel: 'Task', kindLabel: 'Housekeeping', ageDays: 3, itemUrl: 'https://x/admin/work-queue/wq_1' },
+        params: { staleCount: 1, ageDays: 3, itemLines: 'Housekeeping:\nTask (Shared), waiting 3 days: https://x/admin/work-queue/wq_1', queueUrl: 'https://x/admin/work-queue' },
         idempotencyKeyPrefix: `${prefix}-alert`,
       });
       return matrix;

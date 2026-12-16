@@ -40,6 +40,6 @@ file, resolves each member against the canonical persons set
 (`legacy_data/event_results/canonical_input/persons.csv`) through the
 `AliasResolver`, and writes the match results to `legacy_data/membership/out/`
 (also gitignored). This runs as part of the full enrichment build invoked by
-`./run_dev.sh --from-csv` (and `--all-data` and `--soup-to-nuts`); the pipeline aborts with a
+`./run_dev.sh --from-csv` (and `--all-data`); the pipeline aborts with a
 preflight error if the file is absent. The committed-data hello-world path
 (`./run_dev.sh` / `--reset`) does not use this file.

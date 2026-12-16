@@ -56,8 +56,8 @@
 #
 # What it refuses:
 #   - push and rollback unless /footbag/<env>/archive-source reads exactly
-#     "bucket" (before the cutover the crawl is the source and the publisher
-#     owns the bucket);
+#     "bucket" (before the switch nothing changes the bucket, and the
+#     publisher refuses every run);
 #   - push unless the current tree matches the stamp the last passing check
 #     wrote, file by file and delete list included;
 #   - any key under _gate/, which holds the Terraform-owned refusal pages;

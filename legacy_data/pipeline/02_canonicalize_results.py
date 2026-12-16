@@ -306,7 +306,7 @@ def apply_results_file_override(event_id, results_raw: str,
             f"  It is named by overrides/results_file_overrides.csv. These files are "
             f"curated input, not generated: restore the file, or remove its row from "
             f"the override list if the correction is ruled obsolete. Then rerun "
-            f"./run_pipeline.sh canonical_only (or full).")
+            f"this script.")
     text = path.read_text(encoding="utf-8")
     clean = "\n".join(l for l in text.splitlines() if not l.startswith("#"))
     return clean if override.get("replace") else clean + "\n" + results_raw

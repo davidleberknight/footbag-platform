@@ -88,7 +88,7 @@ def main() -> None:
     persons_csv = Path(args.persons_csv)
     if not club_members_csv.exists():
         print(f"ERROR: {club_members_csv} not found; "
-              f"run extract_club_members.py first.", file=sys.stderr)
+              f"it is a committed file; restore it from git.", file=sys.stderr)
         sys.exit(1)
 
     if not persons_csv.exists():

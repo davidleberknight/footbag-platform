@@ -34,8 +34,9 @@ upstream only, QC before done) and this file does not restate them.
   regenerated artifact.** No stage of
   any pipeline mode writes into the curated or overrides trees. Those files are
   changed by hand or by the dedicated curation tools, never by a run.
-- Mirror HTML is the highest-priority source for 1997-present results; structured curated CSVs are
-  authoritative for pre-1997 intake. The workbook is derived only.
+- When correcting `canonical_input` by hand, the mirror's result pages are the highest-priority
+  evidence for 1997-present results, and structured curated CSVs for pre-1997. The workbook is
+  derived only.
 - Unknown data stays unknown. Never fabricate results.
 
 `run_pipeline.sh` is authoritative for stage order, script paths and arguments; `README.md`
@@ -52,7 +53,7 @@ the step that needs it, and never block unrelated work.
 - **The footbag.org mirror**, reached through the repo-root `footbag_legacy_mirror` symlink.
   Besides results, it preserves rendered legacy content pages, so a content domain the mirror
   captures is not automatically an uncatalogued loss risk. It is the final capture of the legacy
-  site, taken once and never re-crawled (see the incomplete-mirror trap below).
+  site, taken once and never re-crawled; no pipeline mode reads it.
 - **The legacy footbag.org database dump**, reached read-only through the repo-root
   `footbag_legacy_repo` symlink. The complete per-module export from the live site, spanning far
   more than members and results. The legacy refresh is the one program that reads it, writing
@@ -74,9 +75,7 @@ Use the runbooks instead of improvising:
 
 | Task | Runbook |
 |---|---|
-| Full pipeline run | `runbooks/complete-pipeline.md` |
-| Rebuild / QC / canonical validation | `runbooks/historical-pipeline.md` |
-| Add pre-1997 source | `runbooks/promote-curated-source.md` |
+| Rebuild, QC, or a hand correction to canonical data | `runbooks/complete-pipeline.md` |
 | Workbook work | `runbooks/workbook-v22.md` |
 | Identity rebuild | `runbooks/rebuild-identity-pipeline.md` |
 | Alias cleanup | `runbooks/cleanup-alias-pattern-c.md` |
@@ -87,8 +86,9 @@ records and their loaders belong to the freestyle subtree, not this one: see `fr
 
 ## Local safety rules
 
-- `inputs/name_variants.csv` is generated: hand edits are clobbered on the next run, so add a
-  pair upstream in `overrides/person_aliases.csv` instead.
+- `inputs/name_variants.csv` is generated: hand edits are clobbered the next time
+  `pipeline/identity/build_name_variants.py` runs, so add a pair upstream in
+  `overrides/person_aliases.csv` instead.
 - All exclusions must be traceable in `overrides/`.
 - Verify external URLs before reviewer sign-off; pattern extrapolation is not verification. An
   unverified extrapolated URL may sit in staging with a blank `reviewer`, but promotion needs a
@@ -100,9 +100,9 @@ records and their loaders belong to the freestyle subtree, not this one: see `fr
 
 ## Pipeline traps
 
-- **An incomplete mirror silently deletes events.** Regenerating from any mirror copy other than
-  the final capture drops every event whose result pages that copy lacks, because the parser skips
-  them. Regenerate only against the final capture, or treat the committed CSVs as source of truth.
+- **`event_results/canonical_input/` is the source of truth for results and players.** It is
+  corrected by hand and rebuilt with `./run_pipeline.sh csv_only` (or `./run_dev.sh --from-csv`),
+  never regenerated from the mirror.
 - **A partial dictionary rebuild leaves the curator ledger unapplied.** The corrections in
   `red_corrections_*.csv` are applied late in the freestyle rebuild, so re-running an earlier loader
   on its own puts the columns they own back to the values they were correcting, and the later

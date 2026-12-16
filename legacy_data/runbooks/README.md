@@ -4,7 +4,7 @@ Project-local operational procedures for the historical-pipeline subtree. These 
 
 ## What lives here
 
-- Footbag-pipeline operational procedures (full pipeline run, identity rebuild, workbook build, alias cleanup, etc.)
+- Footbag-pipeline operational procedures (rebuild from the committed CSVs, identity rebuild, workbook build, alias cleanup, etc.)
 - Workflows tied to specific files, scripts, schema, and conventions inside `legacy_data/`
 - Commands, file paths, validation steps, and "do not do" lists scoped to this subtree
 

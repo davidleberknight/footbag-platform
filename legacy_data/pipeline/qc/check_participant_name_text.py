@@ -77,7 +77,8 @@ def main() -> int:
             found = find_problems(path, column)
         except FileNotFoundError:
             print(f"ERROR: {path} not found. pipeline/platform/export_canonical_platform.py "
-                  "writes it; ./run_pipeline.sh full runs the export.")
+                  "produced it and it is now committed and edited by hand; restore it "
+                  "from git (git checkout -- <path>).")
             return 2
         except KeyError:
             print(f"ERROR: {path} has no {column} column.")

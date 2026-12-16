@@ -268,8 +268,7 @@ def main() -> None:
 
         # Refresh PROVISIONAL rows only. CANONICAL rows are owned by script 08
         # (which DELETE+INSERTs them from the MVFP seed); leaving them intact
-        # is required so this step stays safe when run standalone (e.g.
-        # `run_pipeline.sh enrichment_only`). The prior no-DELETE path silently
+        # is required so this step stays safe when run standalone. The prior no-DELETE path silently
         # dropped updates to existing PROVISIONAL rows when the provisional
         # persons master CSV was regenerated. DELETE runs BEFORE the dedup
         # set is built so the set contains only CANONICAL-owned names; otherwise

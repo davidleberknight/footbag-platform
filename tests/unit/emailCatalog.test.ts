@@ -102,7 +102,7 @@ const CATALOG: CatalogEntry[] = [
     { params: { memberName: 'Pat Member' }, variant: 'website_problem_report_received' },
   ] },
   { template: 'admin_queue_stale_escalation', services: ['workQueueService'], samples: [
-    { params: { taskLabel: 'Task', kindLabel: 'Housekeeping', ageDays: 3, itemUrl: 'https://x/admin/work-queue/wq_1' }, variant: 'admin_queue_stale_escalation' },
+    { params: { staleCount: 2, ageDays: 3, itemLines: 'Housekeeping:\nTask (Shared), waiting 3 days: https://x/admin/work-queue/wq_1', queueUrl: 'https://x/admin/work-queue' }, variant: 'admin_queue_stale_escalation' },
   ] },
   // adminWorkQueueService — member-facing resolution reply.
   { template: 'contact_request_resolution', services: ['adminWorkQueueService'], samples: [

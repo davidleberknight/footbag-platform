@@ -538,6 +538,28 @@ data "aws_iam_policy_document" "media_cloudfront_oac" {
       }
     }
   }
+
+  # A stored media version leaves only by lifecycle expiry. The application
+  # deletes objects, never versions, so an erasure leaves a delete marker that
+  # replicates and the old version expires on its own. Nobody deletes a version
+  # through the data path but the operator user; the runtime role, the
+  # replication role and every other principal are refused, so no credential on
+  # the host can erase the media history.
+  statement {
+    sid    = "DenyMediaVersionDeletion"
+    effect = "Deny"
+    principals {
+      type        = "AWS"
+      identifiers = ["*"]
+    }
+    actions   = ["s3:DeleteObjectVersion"]
+    resources = ["${aws_s3_bucket.media.arn}/*"]
+    condition {
+      test     = "ArnNotEquals"
+      variable = "aws:PrincipalArn"
+      values   = ["arn:aws:iam::${var.aws_account_id}:user/footbag-operator"]
+    }
+  }
 }
 
 resource "aws_s3_bucket_policy" "media" {

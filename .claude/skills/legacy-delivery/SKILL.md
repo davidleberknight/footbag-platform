@@ -40,11 +40,10 @@ historical pipeline). They meet only where member accounts link to people.
 - A duplicate-account ruling is written with
   `propose_person_dispositions.py --stage-a-rulings`, never by hand, and
   `reconcile_legacy_members.py --dry-run-merge` must show every row applied.
-- A duplicate competition-record merge is an identity-lock `patch_pt_*` patch,
-  then `--soup-to-nuts` regenerates the committed results; the git diff must show
-  the events file unchanged and only the intended people changed. The identity-lock
-  folder is read-only: lift the protection for that run only, with the
-  maintainer's go, and restore it.
+- A duplicate competition-record merge is a hand edit of
+  `event_results/canonical_input/persons.csv` and `event_result_participants.csv`,
+  then a `./run_dev.sh --from-csv` rebuild; the git diff must show the events file
+  unchanged and only the intended people changed.
 - Stop the dev stack before any rebuild: `./run_dev.sh` seeds test personas at
   every launch, and a launch during a rebuild makes the results load refuse.
 - A figure moved by a ruling made in the same session is re-audited with that

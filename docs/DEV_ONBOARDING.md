@@ -9,7 +9,7 @@ This guide helps contributors understand how the platform is structured and get 
 > - **New developer** — run it locally and learn the architecture. Lanes: Path A, then B.
 > - **New tester** — run it locally; browse and switch between seeded personas at `/dev/personas` and read captured dev mail without a real inbox. Lanes: Path A, then the testing guide, TESTING_GUIDE.md (private dev-tester repository).
 > - **Initial operator / AWS maintainer** — owns AWS, applies Terraform, performs production activation, and claims the first admin. Starts here at Path A and Path B; AWS work is outside this guide (see the AWS deployment and operations section).
-> - **Other actors** — the historical-data and freestyle pipeline maintainer and docs/design contributors work mostly outside this guide; start at Path B for orientation, then their domain: the pipeline maintainer runs `legacy_data/run_pipeline.sh` and `freestyle/run_freestyle.sh` (and loads the full dataset, from the maintainers' private repository and the mirror, per the Optional: load the full operator dataset section), while design and content contributors work in `docs/` and `src/views/`.
+> - **Other actors** — the historical-data and freestyle pipeline maintainer and docs/design contributors work mostly outside this guide; start at Path B for orientation, then their domain: the pipeline maintainer runs `legacy_data/run_pipeline.sh` and `freestyle/run_freestyle.sh` (and loads the full dataset, from the maintainers' private repository, per the Optional: load the full operator dataset section), while design and content contributors work in `docs/` and `src/views/`.
 
 > **Choose your path**
 >
@@ -258,12 +258,11 @@ bash scripts/reset-local-db.sh
 
 It needs the `sqlite3` CLI and the pinned Python (installed by the setup script in §1.5) and uses the seeder Python environment under `scripts/.venv`, building or repairing it when it does not work at the pinned version and proving it satisfies the hash-pinned `scripts/requirements.txt`. It applies the schema, loads the committed seed CSVs, and builds the freestyle tables via `freestyle/run_freestyle.sh`, so no separate freestyle build is needed. `./run_dev.sh` (§1.8) runs this automatically when `database/footbag.db` is missing, so on a fresh clone `./run_dev.sh` alone reaches a seeded, browsable site.
 
-Two real-data inputs power the full dataset, and a hello-world clone needs neither:
+One real-data input powers the full dataset, and a hello-world clone does not need it:
 
-- the footbag.org **mirror**, reached through the gitignored `footbag_legacy_mirror` repo-root symlink (wire it with `ln -s legacy_data/legacy_mirror/mirror_footbag_org footbag_legacy_mirror` from the repo root when the crawl lives in this checkout), used to regenerate canonical event data from source (the `--soup-to-nuts` / `run_pipeline.sh full` path);
 - the **IFPA member roster** (`legacy_data/membership/inputs/membership_input_normalized.csv`), held in the maintainers' private repository (this path is a gitignored link into it) because no committed public source can regenerate it, used for the full member load. It holds member names, membership status, expiration and tier, and no email addresses or other contact data.
 
-The roster comes with access to the maintainers' private repository and the mirror is a separate maintainer handoff; request them only when you need the full data load. The committed real event data and seed CSVs are enough to run and browse the site locally. (The legacy member load is a third, maintainer-only track: it reads the vetted legacy-data CSVs and the recorded human rulings in the maintainers' private repository, never the legacy database dump, and a full build refuses without that repository. `legacy_data/member_data_scripts/README.md` covers it.)
+The roster comes with access to the maintainers' private repository; request it only when you need the full data load. The committed real event data and seed CSVs are enough to run and browse the site locally. (The legacy member load is a separate, maintainer-only track: it reads the vetted legacy-data CSVs and the recorded human rulings in the maintainers' private repository, never the legacy database dump, and a full build refuses without that repository. `legacy_data/member_data_scripts/README.md` covers it.)
 
 Expected result:
 
@@ -474,28 +473,26 @@ Per `docs/TESTING.md` §9.3. Operator-invoked; never runs unattended against pro
 
 ### 1.10A Optional: load the full operator dataset
 
-The hello-world clone runs on the committed real event data (`canonical_input`) plus the committed seed CSVs (public member and club names). The full real dataset needs two inputs that are never committed to this repository:
+The hello-world clone runs on the committed real event data (`canonical_input`) plus the committed seed CSVs (public member and club names). The full real dataset needs one input that is never committed to this repository:
 
-- the footbag.org **mirror** (`legacy_data/legacy_mirror/mirror_footbag_org/`, reached through the `footbag_legacy_mirror` repo-root symlink), an offline archival crawl of the live site that the pipeline parses to regenerate canonical event data. It is large (roughly 77 GB) and is taken only as a maintainer handoff: the legacy site was captured once and is never re-crawled.
 - the **IFPA member roster** (`legacy_data/membership/inputs/membership_input_normalized.csv`), a curated CSV of the IFPA membership (names, status, expiration and tier, no contact data) held in the maintainers' private repository because no committed public source can regenerate it. It drives the full member load and is the input the `--from-csv` enrichment pass reads.
 
-Request whichever you need from the maintainer, then load:
+Request it from the maintainer, then load:
 
 ```bash
-# All three DESTROY the local database and rebuild it from committed files, which
+# Both DESTROY the local database and rebuild it from committed files, which
 # hold curator work saved through the admin screens; anything held only in the
 # database is gone. For an ordinary freestyle refresh, run
 # freestyle/run_freestyle.sh instead. Each of these runs
 # the freestyle build as one of its own stages, so never follow one with a
 # separate refresh.
-./run_dev.sh --from-csv      # full enrichment rebuild + media + personas; no mirror, no dev-admin allowlist; needs the member roster
+./run_dev.sh --from-csv      # full enrichment rebuild + media + personas; no dev-admin allowlist; needs the member roster
 ./run_dev.sh --all-data      # everything --from-csv does, plus the legacy member load; the rebuild path for a database that already carries member data, which --from-csv would leave empty
-./run_dev.sh --soup-to-nuts  # everything --from-csv does, plus mirror rebuild + the dev-admin allowlist
 ```
 
 The **freestyle** tables are not part of this handoff: `freestyle/run_freestyle.sh` builds them from committed inputs (and `reset-local-db.sh` runs it automatically), so freestyle content is already complete on a fresh hello-world clone. On a clone that has been used, that command is also the routine refresh. Everything in these tables is reconciled from `freestyle/inputs/`, including the curator work saved through the admin screens on a developer machine, which is written under `freestyle/inputs/curator_saves/` and applied last.
 
-Beyond these local inputs, the full migration also draws on the **legacy footbag.org database export**, a raw MariaDB `mysqldump` of the live site supplied by the legacy-site webmaster. It is the source of the legacy member-account import that runs at migration cutover (the historical accounts members later reconnect to through the claim flow): one refresh script reads it and writes vetted per-table CSVs, with every stored credential withheld, plus a findings report into the maintainers' private repository, and refuses only a delivery it cannot read or write safely, reporting every other change for review; every build reads those CSVs, never the dump. Because the dump carries clear-text passwords and member PII, it stays in the legacy dump repository and on maintainer machines and never enters this repository (see `docs/DATA_GOVERNANCE.md`).
+Beyond this local input, the full migration also draws on the **legacy footbag.org database export**, a raw MariaDB `mysqldump` of the live site supplied by the legacy-site webmaster. It is the source of the legacy member-account import that runs at migration cutover (the historical accounts members later reconnect to through the claim flow): one refresh script reads it and writes vetted per-table CSVs, with every stored credential withheld, plus a findings report into the maintainers' private repository, and refuses only a delivery it cannot read or write safely, reporting every other change for review; every build reads those CSVs, never the dump. Because the dump carries clear-text passwords and member PII, it stays in the legacy dump repository and on maintainer machines and never enters this repository (see `docs/DATA_GOVERNANCE.md`).
 
 ### 1.10B Set up your developer tooling (after your first green run)
 
@@ -660,7 +657,7 @@ Several conveniences exist to reduce friction during local manual testing. They 
 | Tool | Type | Allowed envs | What it does |
 |---|---|---|---|
 | `FOOTBAG_DEV_INITIAL_ADMIN_EMAILS` | env var | development AND staging | Email allowlist matched at registration; matching registrants get `is_admin=1` plus a Tier 2 grant plus audit rows in one transaction. The deploy pipeline parses the operator-local allowlist in the private operations checkout into this env var; that same file is the dev source. Production refused at boot and at deploy time. |
-| `./scripts/manage-test-personas.sh --seed-test-personas` (or `./run_dev.sh --seed-test-personas`) | operator script | development AND staging | Seeds the canonical persona catalog. The rebuild modes that seed personas (`--from-csv`, `--all-data`, `--soup-to-nuts`) run this too, so a rebuilt database carries the catalog, including its two admin personas, without the dev-admin allowlist being involved. Tier grants marked `dev_persona_seed.tier_grant`. Production blocked by the testkit import guard and the production image strip. |
+| `./scripts/manage-test-personas.sh --seed-test-personas` (or `./run_dev.sh --seed-test-personas`) | operator script | development AND staging | Seeds the canonical persona catalog. The rebuild modes that seed personas (`--from-csv`, `--all-data`) run this too, so a rebuilt database carries the catalog, including its two admin personas, without the dev-admin allowlist being involved. Tier grants marked `dev_persona_seed.tier_grant`. Production blocked by the testkit import guard and the production image strip. |
 | `./scripts/manage-test-personas.sh --refresh-test-personas --apply` (or the default refresh on `./run_dev.sh` and a code-only staging deploy) | operator script | development AND staging | Rebuilds every persona from its current spec, deleting persona-owned rows first, then empties the stand-in Stripe ledger beside the database (a seed that creates personas empties it too). The only path that makes an existing database match a changed catalog; reports and writes nothing without `--apply`, and leaves a database with no personas untouched. Production blocked by the same import guard and image strip, and refused for any deploy target but staging. |
 
 Production carries none of these tools. A member who needs a legacy identity linked after onboarding files the identity-link request from their profile, and an administrator applies the link (the `A_Review_Member_Link_Help_Requests` user story).

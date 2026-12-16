@@ -102,7 +102,7 @@ if [[ ${#_missing[@]} -gt 0 ]]; then
   echo "" >&2
   echo "Recommendation:" >&2
   echo "  - The canonical inputs under legacy_data/event_results/canonical_input/ are committed real data; a missing file means an incomplete checkout. Restore them with 'git checkout -- legacy_data/event_results/canonical_input legacy_data/seed'." >&2
-  echo "  - Maintainers rebuilding from real data: 'bash scripts/deploy-local-data.sh --from-csv' (or --soup-to-nuts to refresh CSVs from the mirror)." >&2
+  echo "  - Maintainers rebuilding from real data: './run_dev.sh --from-csv'." >&2
   exit 1
 fi
 
@@ -226,15 +226,13 @@ echo "  → Loading given_name_variants..."
 load legacy_data/scripts/load_given_name_variants_to_sqlite.py \
   --db "${DB_FILE}"
 
-# Load club seed data into database (CSV is preflight-required; produced
-# upstream by legacy_data/scripts/extract_clubs.py and committed under
-# legacy_data/seed/clubs.csv).
+# Load club seed data into database (CSV is preflight-required; committed
+# and edited by hand under legacy_data/seed/clubs.csv).
 echo "  → Loading club seed data into database..."
 load legacy_data/scripts/load_clubs_seed.py --db "${DB_FILE}"
 
-# Load club member data into database (CSV is preflight-required; produced
-# upstream by legacy_data/scripts/extract_club_members.py and committed under
-# legacy_data/seed/club_members.csv).
+# Load club member data into database (CSV is preflight-required; committed
+# and edited by hand under legacy_data/seed/club_members.csv).
 echo "  → Loading club member data into database..."
 load legacy_data/scripts/load_club_members_seed.py --db "${DB_FILE}"
 
@@ -410,7 +408,7 @@ echo "Reset complete: ${DB_FILE}"
 # Phase dispatch. No argument runs the full standalone reset (slate + canonical
 # seed + post), preserving prior behavior for `run_dev --reset`, `--db-only`,
 # deploy-rebuild.sh, and direct invocation. The deploy two-pass
-# (deploy-local-data.sh soup-to-nuts / from-csv) calls --slate, then
+# (deploy-local-data.sh --from-csv) calls --slate, then
 # run_pipeline.sh (which reseeds canonical loader 08 on the empty slate and
 # rebuilds net/clubs/enrichment), then --post-canonical to layer freestyle,
 # the full clubs seed, curator content, and tag_stats while idempotently

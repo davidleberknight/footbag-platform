@@ -107,9 +107,6 @@ ZAP=0
 AUDIT=0
 WITH_PERSONA_CRAWL=0
 WITH_REALDATA_INVARIANTS=0
-# The legacy-mirror suite covers code that is retired at go-live and takes long
-# enough to matter, and the push gate never runs it, so no other flag implies it.
-WITH_LEGACY_MIRROR=0
 # Leaves the secret scan out of a --quick run. The push gate still runs it, so a
 # run that used this ends INCOMPLETE rather than passing and says why.
 SKIP_SECRET_SCAN=0
@@ -129,7 +126,6 @@ for arg in "$@"; do
     --plan)               PLAN=1 ;;
     --with-persona-crawl) WITH_PERSONA_CRAWL=1 ;;
     --with-realdata-invariants) WITH_REALDATA_INVARIANTS=1 ;;
-    --with-legacy-mirror) WITH_LEGACY_MIRROR=1 ;;
     --skip-secret-scan)   SKIP_SECRET_SCAN=1 ;;
     --skip-py)            SKIP_PY=1 ;;
     --a11y)              A11Y=1 ;;
@@ -141,7 +137,7 @@ for arg in "$@"; do
       cat <<'USAGE'
 Usage: ./run_all_tests.sh [--quick] [--staging] [--plan] [--fail-fast]
                           [--with-persona-crawl] [--with-realdata-invariants]
-                          [--with-legacy-mirror] [--a11y] [--pentest] [--zap] [--audit]
+                          [--a11y] [--pentest] [--zap] [--audit]
                           [--skip-secret-scan] [--skip-py]
 
 Canonical local test runner. Runs the CI gates that are safe on a workstation
@@ -233,13 +229,7 @@ Subtractions from the bare run:
                 freestyle database guards and the legacy-data pytest suite. No
                 Python environment is built. The push gate does not run them
                 either, so nothing else checks them: the run ends INCOMPLETE and
-                names them NOT RUN. Cannot be combined with --quick or
-                --with-legacy-mirror.
-
-Run only by name, in any mode:
-  --with-legacy-mirror
-                The legacy-mirror Python suite (legacy_data/legacy_mirror/tests/).
-                Its code is retired at go-live and the push gate never runs it.
+                names them NOT RUN. Cannot be combined with --quick.
 
 SAFE BY DESIGN: this runner never writes to legacy_data/ or curated/. The loader
 gate runs only inside the clean room's throwaway worktree, which holds what the
@@ -264,8 +254,8 @@ if (( QUICK == 0 && SKIP_SECRET_SCAN == 1 )); then
   echo "ERROR: --skip-secret-scan is a --quick switch: the bare run is the whole gate." >&2
   exit 2
 fi
-if (( SKIP_PY == 1 && (QUICK == 1 || WITH_LEGACY_MIRROR == 1) )); then
-  echo "ERROR: --skip-py is a switch of the bare run, and cannot be combined with --quick or --with-legacy-mirror." >&2
+if (( SKIP_PY == 1 && QUICK == 1 )); then
+  echo "ERROR: --skip-py is a switch of the bare run, and cannot be combined with --quick." >&2
   exit 2
 fi
 FULL=$(( QUICK == 0 ? 1 : 0 ))
@@ -417,7 +407,7 @@ REALDATA_ROWS="persona-crawl realdata-invariants"
 # The clean room's pre-go-live data-load Python gates, which --skip-py leaves out.
 # Continuous integration does not run them, so when the room could not run them
 # they ran nowhere, and the verdict says so.
-ROOM_PYTHON_ROWS="integration-club-chain generated-content db-load-smoke freestyle-db-integrity legacy-pytest"
+ROOM_PYTHON_ROWS="generated-content db-load-smoke freestyle-db-integrity legacy-pytest"
 
 # Each test runs once. In the bare run the clean room runs these against exactly what
 # the next push would carry, in the runner's own conditions, so the checkout does
@@ -543,10 +533,6 @@ local_sequence() {
   # The security probes mirror their CI job and boot a second throwaway stack.
   if in_mode security-probes; then
     run_gate security-probes gate_security_probes
-  fi
-
-  if (( WITH_LEGACY_MIRROR == 1 )); then
-    run_gate legacy-mirror gate_legacy_mirror
   fi
 
   # The loader pipeline is absent from THIS runner for the reason it always was:
@@ -973,9 +959,8 @@ assert_real_data_untouched() {
   done
   if (( changed == 1 )); then
     # Deliberately does not claim a gate did it. The fingerprint sees any writer,
-    # and the tree has other legitimate ones: a legacy mirror crawl rewrites
-    # mirror files for hours at a time, and a run overlapping one will trip this
-    # every time while every gate behaved. Naming a cause the check cannot
+    # and the tree has other legitimate ones: a pipeline run or a hand edit
+    # beside the test run trips this while every gate behaved. Naming a cause the check cannot
     # actually observe sends the reader hunting a test bug that may not exist,
     # and a guard that cries wolf is a guard people learn to skip.
     echo "FATAL: run_all_tests.sh detected a write into a real-data tree. Investigate before trusting this run." >&2
@@ -1305,8 +1290,7 @@ print_not_checked() {
     "persona-crawl:--with-persona-crawl" \
     "realdata-invariants:--with-realdata-invariants" \
     "a11y:--a11y" \
-    "pentest:--pentest" \
-    "legacy-mirror:--with-legacy-mirror"; do
+    "pentest:--pentest"; do
     grep -qx "${_opt_in%%:*}" <<< "$names" && continue
     if [[ "${_opt_in%%:*}" == a11y ]] && grep -qx e2e <<< "$names"; then continue; fi
     NOT_SCHEDULED_OPT_IN+=("${_opt_in%%:*} (not run; ${_opt_in#*:} runs it)")
@@ -1441,8 +1425,8 @@ uncovered_skips() {
 # The verdict, after the whole report, and in this order: a real-data alarm, then
 # a tree that changed mid-run, then the local rows, then the staging rows. Both
 # guards return rather than exit, so the banner still carries the gate counts;
-# what trips the real-data guard is usually a legacy mirror crawl writing beside
-# the run rather than a gate misbehaving. The local rows are judged on their own,
+# what trips the real-data guard is usually another writer beside the run
+# rather than a gate misbehaving. The local rows are judged on their own,
 # so a staging failure fails the run without taking back what they proved.
 final_verdict() {
   local uncovered local_why=""
@@ -1925,39 +1909,14 @@ gate_audit() {
   return 0
 }
 
-# The legacy-mirror suite runs here under pytest, which would otherwise write into
-# legacy_data/ (a .pytest_cache directory there, since its rootdir resolves to
-# legacy_data, plus __pycache__ bytecode), landing build artifacts in the
-# real-data tree. PYTHONPYCACHEPREFIX redirects every bytecode write to a
-# throwaway temp dir outside the tree, and -p no:cacheprovider disables the pytest
-# cache, so the gate leaves legacy_data/ byte-for-byte untouched. Any change to
-# this invocation must preserve that (verify with the fingerprint guard). The
-# legacy-data pipeline suite itself runs in the clean room, as the push gate runs
-# it.
-#
-# It runs under the legacy pipeline's own environment, which carries the same
-# requirements file CI's pytest job installs. This runner never builds it: the
-# environment lives inside legacy_data/, which no test-runner entry point writes.
-# The seeder's environment is never borrowed either: the two are kept apart by
-# the interpreter contract in scripts/lib/python-env.sh.
+# The legacy pipeline's own environment, which carries the same requirements
+# file CI's pytest job installs. This runner never builds it: the environment
+# lives inside legacy_data/, which no test-runner entry point writes. The
+# seeder's environment is never borrowed either: the two are kept apart by the
+# interpreter contract in scripts/lib/python-env.sh.
 pipeline_python() {
   # shellcheck source=scripts/lib/python-env.sh
   (source scripts/lib/python-env.sh && footbag_python pipeline fail 2>/dev/null)
-}
-
-run_legacy_pytest() {
-  local py="$1"; shift
-  PYTHONPYCACHEPREFIX="${LOG_DIR}/pytest-pycache" "$py" -m pytest "$@" -q -p no:cacheprovider
-}
-
-# Opt-in only: the push gate never runs this suite and its code is retired at go-live.
-gate_legacy_mirror() {
-  local py
-  if ! py="$(pipeline_python)"; then
-    echo "  the legacy pipeline environment is missing — skipping. Build it with: bash legacy_data/run_pipeline.sh venv"
-    return 77
-  fi
-  run_legacy_pytest "$py" legacy_data/legacy_mirror/tests/
 }
 
 # =============================================================================

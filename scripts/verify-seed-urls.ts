@@ -7,7 +7,7 @@
 //   - clubs     -> legacy_data/seed/clubs_url_verdicts.csv
 //   - galleries -> curated/galleries/url_verdicts.json
 // Loaders read those companions and stamp validated_at / quarantine_reason, so
-// deploy / soup-to-nuts / boot make zero third-party callouts.
+// deploy / rebuild / boot make zero third-party callouts.
 //
 // Idempotent: a row that already carries a verdict for its current URL is kept
 // untouched (no callout); a row whose URL changed, or a new row, is re-verified.
@@ -681,7 +681,7 @@ export async function run(
     logError(`verify-seed-urls: ${missing.length} required input(s) unusable:`);
     for (const p of missing) logError(`  ${p}`);
     logError(
-      'The club seed comes from legacy_data/scripts/extract_clubs.py; the gallery ' +
+      'The club seed is a committed file edited by hand; restore it from git. The gallery ' +
       'sidecars are curator-authored under curated/galleries/.',
     );
     return EXIT_MISSING_PREREQUISITE;

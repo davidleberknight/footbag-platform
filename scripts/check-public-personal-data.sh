@@ -101,10 +101,6 @@ ALLOWED_ANYWHERE=(
 # this list never spells a mailbox address itself and the scan of this file
 # finds none of them.
 ALLOWED_IN_FILE=(
-  'someone@gmail.[c]om|legacy_data/tests/test_extract_clubs.py'
-  'first.last98@hotmail.[c]om|legacy_data/tests/test_extract_clubs.py'
-  'a@hotmail.[c]om|legacy_data/tests/test_extract_clubs.py'
-  'info@[f]rankfurtfootbag.de|legacy_data/tests/test_extract_clubs.py'
   'info@[m]ilehigh.org|tests/integration/clubs-create.routes.test.ts'
   'x@[n]otfootbag.org|tests/integration/sesSenderCutover.script.test.ts'
   'job@[n]ag.cs.colorado.edu|src/content/jobsNotationArticle.ts'

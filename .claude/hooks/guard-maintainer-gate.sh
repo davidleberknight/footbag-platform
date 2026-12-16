@@ -50,7 +50,6 @@ GATED=(
   'Bash(*run_dev.sh *--reset*)'
   'Bash(*run_dev.sh *--from-csv*)'
   'Bash(*run_dev.sh *--all-data*)'
-  'Bash(*run_dev.sh *--soup-to-nuts*)'
   'Bash(bash deploy_to_aws.sh:*)'
   'Bash(./deploy_to_aws.sh:*)'
   'Bash(chmod -R:*)'

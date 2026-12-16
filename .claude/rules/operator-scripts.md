@@ -138,9 +138,8 @@ where the same guard lets a valid run through, so a script that refuses everythi
 The mutating path is the operator's and is not exercised there, except wherever the script's own
 reading of its outcome decides what it does next or what it reports: there the suite drives the
 mutating path end to end against stand-ins (a stub binary, a scratch database), so the verdict
-comes from a real run. The archive publisher, whose post-publish checks gate the CDN
-invalidation, and the pause levers, which report the switch they read back, are the worked
-examples. Nothing real is reached or mutated.
+comes from a real run. The pause levers, which report the switch they read back, are the
+worked example. Nothing real is reached or mutated.
 Synchronous spawns use the shared bound from `tests/fixtures/spawnGuard.ts`. A script that parses
 output a tool never promised to keep stable (a package manager's listing, an error message) is
 tested against a sample captured from a real run, with its capture date, under the testing rule.

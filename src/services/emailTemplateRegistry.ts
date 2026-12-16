@@ -217,7 +217,7 @@ export const TEMPLATE_VARIANTS = {
   media_report_outcome_reporter:   v('confidential', ['decisionSentence']),
   media_report_received_reporter:  v('confidential', []),
   website_problem_report_received: v('confidential', ['memberName']),
-  admin_queue_stale_escalation:    v('internal',     ['taskLabel', 'kindLabel', 'agePhrase', 'itemUrl']),
+  admin_queue_stale_escalation:    v('internal',     ['countPhrase', 'agePhrase', 'itemLines', 'queueUrl']),
 } satisfies Record<string, VariantDef>;
 
 export type EmailTemplateVariantKey = keyof typeof TEMPLATE_VARIANTS;
@@ -798,14 +798,16 @@ const SHAPERS = {
     variant: 'website_problem_report_received',
     merge: { memberName: p.memberName },
   }),
+  // One email lists every item that went stale since the last, so a batch of
+  // items going stale together never becomes a batch of emails.
   admin_queue_stale_escalation: (p: {
-    taskLabel: string;
-    kindLabel: string;
+    staleCount: number;
     ageDays: number;
-    itemUrl: string;
+    itemLines: string;
+    queueUrl: string;
   }): ShapedEmail => ({
     variant: 'admin_queue_stale_escalation',
-    merge: { taskLabel: p.taskLabel, kindLabel: p.kindLabel, agePhrase: dayPhrase(p.ageDays), itemUrl: p.itemUrl },
+    merge: { countPhrase: itemPhrase(p.staleCount), agePhrase: dayPhrase(p.ageDays), itemLines: p.itemLines, queueUrl: p.queueUrl },
   }),
 };
 

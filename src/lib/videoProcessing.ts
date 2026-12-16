@@ -199,9 +199,8 @@ export function detectVideoFormat(data: Buffer): CuratorVideoFormat | null {
  * Web-safe pixel format (`-pix_fmt yuv420p`).
  * Streaming-friendly output (`-movflags +faststart`).
  *
- * Encoder-quality knobs (CRF, preset, audio bitrate) match the existing
- * mirror program's first-attempt settings
- * (`legacy_data/legacy_mirror/create_mirror_footbag_org.py`).
+ * Encoder-quality knobs (CRF, preset, audio bitrate) match the settings the
+ * legacy site capture transcoded its videos with.
  */
 export function buildFfmpegArgs(
   inputPath: string,

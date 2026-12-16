@@ -55,7 +55,7 @@ def test_stale_workbook_skips_instead_of_failing(tmp_path, monkeypatch, capsys):
     # make them comparable, or the skip is just silence.
     assert str(workbook) in out
     assert str(canonical) in out
-    assert "run_pipeline.sh full" in out
+    assert "canonical_input" in out.split(str(canonical))[-1]
 
 
 def test_absent_workbook_still_skips(tmp_path, monkeypatch, capsys):

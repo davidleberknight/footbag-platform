@@ -636,10 +636,10 @@ export class OperationsPlatformService {
   }
 
   /**
-   * SYS_Admin_Queue_Escalation daily entry point. Escalates each open,
-   * unclaimed routine work-queue item older than the stale threshold with a
-   * single one-time email to all administrators; the per-item outbox
-   * idempotency key makes the escalation fire exactly once per item.
+   * SYS_Admin_Queue_Escalation daily entry point. Lists every open, unclaimed
+   * routine work-queue item that newly passed the stale threshold in one email
+   * to all administrators, at most one a day; each item's escalation mark
+   * makes it fire exactly once per item.
    */
   async runStaleQueueEscalation(startTime?: Date): Promise<{ escalated: number }> {
     return this.recordJobRun(

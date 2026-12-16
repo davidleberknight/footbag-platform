@@ -164,7 +164,7 @@ describe('the database built for a host carries no local-only affordances', () =
     // shipping the developer-only row, with the assertion above reporting the
     // guard as wired.
     const flagAt = ORCHESTRATOR.indexOf('export FOOTBAG_DB_FOR_DEPLOY=1');
-    const buildAt = ORCHESTRATOR.indexOf('deploy-local-data.sh" --soup-to-nuts');
+    const buildAt = ORCHESTRATOR.indexOf('deploy-local-data.sh" --all-data');
     expect(flagAt).toBeGreaterThan(-1);
     expect(buildAt).toBeGreaterThan(flagAt);
   });

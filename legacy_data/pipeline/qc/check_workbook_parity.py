@@ -134,8 +134,8 @@ def main() -> int:
         print(f"  workbook:        {workbook} ({iso_mtime(workbook)})")
         print(f"  canonical_input: {canonical_input} ({iso_mtime(canonical_input)})")
         print("The two were built from different canonical sets, so their counts")
-        print("are not comparable. Rebuild the workbook through the mirror")
-        print("pipeline (./run_pipeline.sh full) to compare them.")
+        print("are not comparable. Rebuild the workbook from the committed")
+        print("canonical_input to compare them.")
         print(f"canonical_input/events.csv rows: {canonical_count}")
         return 0
 

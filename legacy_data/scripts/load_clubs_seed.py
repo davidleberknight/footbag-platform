@@ -252,7 +252,7 @@ def main() -> None:
     verdicts_csv = Path(args.verdicts_csv)
     if not clubs_csv.exists():
         print(f"ERROR: clubs CSV not found at {clubs_csv}", file=sys.stderr)
-        print("Run legacy_data/scripts/extract_clubs.py first.", file=sys.stderr)
+        print("It is a committed file; restore it from git.", file=sys.stderr)
         sys.exit(1)
 
     rows = load_csv(clubs_csv)

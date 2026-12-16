@@ -36,11 +36,11 @@ Every script that reads `out/*` must have its producer run earlier in the same o
 
 Sweep: list every `out/*` path the touched code reads; locate the producing script; confirm the orchestrator runs the producer first.
 
-Reference failure: `run_pipeline.sh csv_only` aborts in its preflight with `MISSING: event_results/canonical_input/events.csv` when the canonical export (`export_canonical_platform.py`, run in the backbone) has not populated `canonical_input/` first.
+Reference failure: `run_pipeline.sh csv_only` aborts in its preflight with `MISSING: event_results/canonical_input/events.csv` when a committed `canonical_input/` file is missing; it is restored from git, never regenerated.
 
 ### 2. No hidden dependency on prior local state
 
-The pipeline must run end-to-end on a fresh clone with no pre-existing artifacts beyond what is committed and the documented local-only inputs (the footbag.org mirror and the operator-provided membership roster; see `legacy_data/CLAUDE.md`). Forbidden:
+The pipeline must run end-to-end on a fresh clone with no pre-existing artifacts beyond what is committed and the documented local-only input (the operator-provided membership roster; see `legacy_data/CLAUDE.md`). Forbidden:
 
 - Reading `seed/*.csv`, `out/*.csv`, or `legacy_data/out/*` without an explicit producer step in the same orchestrator
 - Assuming `database/footbag.db` already exists
@@ -77,18 +77,18 @@ If remediation is needed, it goes through the existing channels (`overrides/`, `
 No change is "done" until:
 
 ```
-legacy_data/.venv/bin/python legacy_data/pipeline/qc/run_qc.py --root legacy_data
+"$(scripts/lib/python-env.sh --print pipeline fail)" legacy_data/pipeline/qc/run_qc.py --canonical-dir legacy_data/out/canonical
 ```
 
-returns `QC STATUS: PASS` with zero hard failures. `run_pipeline.sh full` enforces this between stage 4 and stage 5. If you bypassed `full`, run QC manually and report the result. Never commit the canonical snapshot (`event_results/canonical_input/`) while QC is failing. Never load the DB after a QC failure.
+returns `QC STATUS: PASS` with zero hard failures. `run_pipeline.sh csv_only` enforces this before the database load. Outside it, run QC manually and report the result. Never commit the canonical snapshot (`event_results/canonical_input/`) while QC is failing. Never load the DB after a QC failure.
 
 ### 6. Fresh-clone / clean-`out/` behavior is considered
 
-Before claiming a change is correct, simulate or actually run the pipeline from a clean state (it needs the final mirror capture, or the run silently drops events; see the incomplete-mirror trap in `legacy_data/CLAUDE.md`). The operator runs these; Claude proposes them:
+Before claiming a change is correct, simulate or actually run the pipeline from a clean state. The operator runs these; Claude proposes them:
 
 ```
 rm -rf legacy_data/out
-bash legacy_data/run_pipeline.sh full
+bash legacy_data/run_pipeline.sh csv_only
 ```
 
 If the change introduces a consumer that reads a path no prior step writes, the clean-`out/` run fails. Either add the missing producer to the orchestrator, or make the consumer graceful with an actionable preflight error (see check 7).
@@ -99,7 +99,7 @@ When a step fails preflight (missing input, missing dependency, missing env), th
 
 - The missing path or condition
 - The producer script that should run first, when known
-- The orchestrator entry point that wires them together (e.g. `./run_pipeline.sh full`)
+- The orchestrator entry point that wires them together (e.g. `./run_pipeline.sh csv_only`)
 
 Forbidden: bare `FileNotFoundError`, `KeyError`, or a stack trace with no operator hint.
 

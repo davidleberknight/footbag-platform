@@ -7,7 +7,7 @@ Use this runbook when:
 - Deciding what events, persons, or sheets belong in the primary workbook deliverable
 
 Do NOT use this runbook for:
-- Canonical pipeline changes (use `historical-pipeline` instead)
+- Canonical data changes (use `complete-pipeline` instead)
 - Community format workbook (`build_workbook_community.py` — v13 lineage; separate builder)
 - Platform/DB export (see CLAUDE.md "Platform / DB Export" section)
 
@@ -17,14 +17,8 @@ Do NOT use this runbook for:
 
 **Primary script:** `pipeline/build_workbook_release.py`
 **Output:** `out/Footbag_Results_Release.xlsx`
-**Run after:** rebuild + release + QC pass
+**Run after:** a `./run_pipeline.sh csv_only` run that passed QC (no pipeline mode builds the workbook)
 
-Preferred invocation — part of the full pipeline:
-```bash
-./run_pipeline.sh full   # workbook is stage 5 of 7; QC must pass first
-```
-
-Standalone invocation (only after a completed rebuild + release + QC pass):
 ```bash
 .venv/bin/python pipeline/build_workbook_release.py
 ```
@@ -116,7 +110,7 @@ These may exist in legacy builders (v17, v13) but should not be ported.
 
 ## What Not To Do
 
-- Do not run `build_workbook_release.py` before `./run_pipeline.sh canonical_only` completes —
+- Do not run `build_workbook_release.py` before `./run_pipeline.sh csv_only` completes —
   the canonical inputs will be stale
 - Do not use `03_build_excel.py` output as a reference for correctness
 - Do not add Consecutive Records or Freestyle Insights sheets

@@ -23,8 +23,8 @@ given set of inputs. Regenerate any time an upstream source changes:
 - `inputs/identity_lock/Person_Display_Names_v1.csv` extended with new curated
   display-name mappings
 - `inputs/bap_data_updated.csv` refreshed after a BAP honor list update
-- `out/canonical/persons.csv` changes (e.g. after a `canonical_only` run that
-  adds new persons or updates canonical spellings)
+- `out/canonical/persons.csv` changes (e.g. after a hand correction to
+  `event_results/canonical_input/persons.csv`, which `csv_only` copies there)
 
 Run from `legacy_data/` with the venv active:
 

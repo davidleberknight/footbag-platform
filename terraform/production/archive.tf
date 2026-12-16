@@ -253,6 +253,26 @@ data "aws_iam_policy_document" "archive_dr" {
       values   = ["false"]
     }
   }
+
+  # A stored replica version leaves only by lifecycle expiry. Nobody deletes one
+  # through the data path but the operator user, whose own use is
+  # restore-bucket.sh; the replication role and every other principal are
+  # refused, so no other credential can erase the archive's history here.
+  statement {
+    sid    = "DenyArchiveReplicaVersionDeletion"
+    effect = "Deny"
+    principals {
+      type        = "AWS"
+      identifiers = ["*"]
+    }
+    actions   = ["s3:DeleteObjectVersion"]
+    resources = ["${aws_s3_bucket.archive_dr[0].arn}/*"]
+    condition {
+      test     = "ArnNotEquals"
+      variable = "aws:PrincipalArn"
+      values   = ["arn:aws:iam::${var.aws_account_id}:user/footbag-operator"]
+    }
+  }
 }
 
 resource "aws_s3_bucket_policy" "archive_dr" {
@@ -350,15 +370,15 @@ resource "aws_s3_bucket_replication_configuration" "archive" {
   }
 }
 
-# Which source the archive bucket is published from. "crawl" until the cutover:
-# the bucket is a copy of the crawl, and scripts/publish-archive.sh refuses
-# unless it reads exactly "crawl". "bucket" from the cutover on: the bucket is
-# the source of truth, changed only by scripts/archive-edit.sh, which refuses
-# unless it reads exactly "bucket", so a publish can never overwrite an edit.
-# Each script refuses on any other value, a missing parameter or a failed read.
-# The switch script writes "bucket" once, out of band; ignore_changes keeps a
-# later apply from reverting it to "crawl" and re-arming the publish over an
-# edited archive.
+# Which source the archive bucket holds. "crawl" until the cutover: the bucket
+# is the final crawl as published, and nothing changes it, because
+# scripts/publish-archive.sh refuses every run. "bucket" from the cutover on:
+# the bucket is the source of truth, changed only by scripts/archive-edit.sh,
+# which refuses unless it reads exactly "bucket". The editor refuses on any
+# other value, a missing parameter or a failed read. The switch script writes
+# "bucket" once, out of band; ignore_changes keeps a later apply from reverting
+# it to "crawl". The description below is left as it was applied: changing it
+# makes the next apply write the parameter again.
 resource "aws_ssm_parameter" "archive_source" {
   count       = var.enable_archive ? 1 : 0
   name        = "${local.ssm_prefix}/archive-source"
@@ -448,6 +468,28 @@ data "aws_iam_policy_document" "archive_cloudfront_oac" {
       test     = "StringEquals"
       variable = "AWS:SourceArn"
       values   = [aws_cloudfront_distribution.archive[0].arn]
+    }
+  }
+
+  # The archive is the source of truth and cannot be regenerated, so a stored
+  # version leaves only by lifecycle expiry. Nobody deletes one through the data
+  # path but the operator user, whose own use is restore-bucket.sh removing a
+  # mistaken delete marker or its drill object, which S3 counts as a version
+  # delete; every other principal is refused, so no other credential can erase
+  # the archive's history.
+  statement {
+    sid    = "DenyArchiveVersionDeletion"
+    effect = "Deny"
+    principals {
+      type        = "AWS"
+      identifiers = ["*"]
+    }
+    actions   = ["s3:DeleteObjectVersion"]
+    resources = ["${aws_s3_bucket.archive[0].arn}/*"]
+    condition {
+      test     = "ArnNotEquals"
+      variable = "aws:PrincipalArn"
+      values   = ["arn:aws:iam::${var.aws_account_id}:user/footbag-operator"]
     }
   }
 }

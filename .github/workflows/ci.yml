@@ -257,7 +257,7 @@ jobs:
         # Without the one suite that drives the legacy club extractors through the
         # pipeline's Python environment, which the local bare run carries; the
         # clean room leaves it out the same way when that environment is absent.
-        run: npm run test:coverage -- --exclude tests/integration/clubChainRedirected.test.ts --coverage.reporter=text --coverage.reporter=json-summary
+        run: npm run test:coverage -- --coverage.reporter=text --coverage.reporter=json-summary
 
       - name: Coverage summary
         if: ${{ !cancelled() }}

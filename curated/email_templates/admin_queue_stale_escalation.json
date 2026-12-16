@@ -1,7 +1,7 @@
 {
   "templateKey": "admin_queue_stale_escalation",
-  "subjectTemplate": "IFPA admin work queue: an item has been waiting {agePhrase}",
-  "bodyTemplate": "This {kindLabel} item has been open and unclaimed for {agePhrase}:\n\n{taskLabel}: {itemUrl}\n\nPlease claim or resolve it.",
+  "subjectTemplate": "IFPA admin work queue: {countPhrase} unclaimed for {agePhrase} or more",
+  "bodyTemplate": "These items have been open and unclaimed for {agePhrase} or more:\n\n{itemLines}\n\nPlease claim or resolve them at {queueUrl}.",
   "piiClassification": "internal",
   "isEnabled": true
 }
