@@ -27,6 +27,6 @@ variable "aws_account_id" {
 
 # Who the dev-and-testers are is deliberately not declared here, and not in
 # Terraform at all. Onboarding mints an access key, and a secret Terraform creates
-# is a secret held in its state, so the named users are created and retired by
-# scripts/manage-dev-tester.sh instead. This tree declares only what the job
+# is a secret held in its state, so the named users are created by
+# scripts/onboard-dev-tester.sh and retired by scripts/offboard-dev-tester.sh instead. This tree declares only what the job
 # role may do.

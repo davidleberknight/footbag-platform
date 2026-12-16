@@ -1638,6 +1638,23 @@ describe('deploy wrapper has no yes-defaulting prompt (static-text)', () => {
     expect(wrapper).toMatch(/deploy_to_aws\.sh --from-csv rebuild and REPLACE/);
   });
 
+  it('on production, the drift refusals offer only remedies production accepts', () => {
+    // An operator sent to --from-csv, --public-data or a drift-skipping variable on
+    // production is sent to a command that production refuses outright.
+    const drift = wrapper.slice(
+      wrapper.indexOf('differs from the DB schema deployed'),
+      wrapper.indexOf('Pre-deploy summary'),
+    );
+    const prodBranches = [...drift.matchAll(
+      /if \[\[ "\$DEPLOY_TARGET" == "footbag-production" \]\]; then\n([\s\S]*?)\n\s*else\n/g,
+    )].map((m) => m[1]);
+    expect(prodBranches.length, 'drift messages with a production branch').toBe(4);
+    for (const branch of prodBranches) {
+      expect(branch).not.toMatch(/--from-csv|--public-data|FOOTBAG_(KEEP_DB_ACK_SCHEMA_DRIFT|SKIP_SCHEMA_DRIFT_CHECK)/);
+      expect(branch).toMatch(/--target production/);
+    }
+  });
+
   it('a dry run reports schema drift ahead of every refusal, so it can show what a real run would meet', () => {
     expect(wrapper).toMatch(/-n\|--dry-run\)\s+DRY_RUN_ASKED=1/);
     const drift = wrapper.slice(wrapper.indexOf('differs from the DB schema deployed'));

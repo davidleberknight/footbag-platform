@@ -7,7 +7,9 @@
 # Probes (each a sub-second HTTP check):
 #   auth-gate      unauthenticated requests to a member-only and an admin-only
 #                  route must redirect to the login page, never serve content.
-#   anti-enum      POST /password/forgot must return an identical response for
+#   internal       /internal/ must answer 404 in every environment: it has no
+#                  router anywhere.
+#   anti-enum     POST /password/forgot must return an identical response for
 #                  a registered and an unregistered address, so the endpoint
 #                  leaks nothing about account existence. One exception by
 #                  design: hosts running the stub email adapter (development

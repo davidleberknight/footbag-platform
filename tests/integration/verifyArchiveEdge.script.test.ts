@@ -46,7 +46,7 @@ const CORRECT_TABLE = [
   ['none', `https://${DOMAIN}/_gate/denied.html`, '200', 'the archive is for members'],
   ['none', '*', '403', 'Sign in to read the archive'],
   ['invalid', '*', '403', 'Sign in to read the archive'],
-  ['valid', `https://${DOMAIN}/no-such-key-*`, '404', 'not found'],
+  ['valid', `https://${DOMAIN}/no-such-key-*`, '404', '<title>Not in the archive</title>'],
   ['valid', '*', '200', '<h1>archive</h1>'],
 ];
 const CORRECT_HEADERS =
@@ -281,6 +281,19 @@ describe('verify-archive-edge.sh proves the archive edge or fails', () => {
     // The operator reads the end of the run, so the failure is in its closing
     // report, not only in a row that scrolled past.
     expect(listed(r.stderr, 'Errors')).toContain('EDGE PROOF FAILED: 1 check(s).');
+  });
+
+  it('fails the missing-key row when the 404 is not the archive\'s not-found page', () => {
+    // A member following a broken archive link would get a bare error, not the
+    // page that explains the link and leads back to the site; the status alone
+    // cannot catch that, so the row also reads the body.
+    const table = [
+      ['valid', `https://${DOMAIN}/no-such-key-*`, '404', '<Error><Code>NoSuchKey</Code></Error>'],
+      ...CORRECT_TABLE,
+    ];
+    const r = run({ table });
+    expect(r.status).toBe(1);
+    expect(r.stdout).toMatch(/FAIL {2}valid cookies, missing key\s+got 404, want 404 \(body did not contain 'Not in the archive'\)/);
   });
 
   it('stops on a Terraform output it cannot read, listing Terraform\'s own message, and requests nothing', () => {

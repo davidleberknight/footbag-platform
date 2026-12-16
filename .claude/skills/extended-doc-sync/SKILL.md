@@ -1,7 +1,6 @@
 ---
 name: extended-doc-sync
-description: Drift audit of the documents and the application's service headers and comments, read go-live first. Finds where documents, design intent, comments and code disagree, verifies each in a fresh context, and brings every one to the maintainer with a recommended answer derived from the design intent. Run only when the maintainer asks for an "extended doc sync" by name; never inferred, and not the per-change doc-sync.
-disable-model-invocation: true
+description: Drift audit of the documents and the application's service headers and comments, read go-live first. Finds where documents, design intent, comments and code disagree, verifies each in a fresh context, and brings every one to the maintainer with a recommended answer derived from the design intent. Run only when the maintainer asks for an "extended doc sync" by name or picks its step from the issue review menu; never inferred, and not the per-change doc-sync.
 ---
 
 # Extended doc sync
@@ -37,7 +36,12 @@ when its code, or a line about it, changes other than by an approved edit. A run
 most the scope's `runLines` (20,000 by default, about eight readers, a small remainder taken
 with it) and the next run resumes where it stopped.
 The bug hunt takes the same areas and units (`--purpose hunt`) once this audit has recorded
-an area and the maintainer has ruled its findings.
+an area and the maintainer has ruled its findings. The two run as a pipeline one area apart:
+a read run or asking session for the next area may run in its own session beside a hunt
+batch, since the hunt writes its own ledger and `BUGS.md`, never this one. Only one session
+of this audit runs at a time, and a read run never starts while findings are open. A session
+rewrites only this audit's line of the handover's status, re-reading the file just before
+the edit.
 
 ## Run
 
@@ -120,16 +124,11 @@ mechanical findings and the cards, so each question is asked from a small contex
 - Record the rulings: write `{ "findings": [], "rulings": [{ "id", "title", "ruling" }] }`,
   each id the finding's, and run step 5's `--record` with it and the run's inventory. A ruled
   finding leaves the open list, and the next run is told never to raise it again.
-- As soon as a file's fixes are in and tested (its code, its header or a document line about
-  it), mark that file checked so the fix costs no reread, even with other findings open:
-  build a fresh inventory and run `--accept-edits --ledger <ledger> --from <fresh inventory>
-  --units <file unit ids>`, naming only the files this session changed. It refuses a file an
-  open finding still names. Any session that fixes a bug in a read file does the same. A file
-  someone else changed is cleared the same way once its changed lines, diffed against the text
-  last read with line numbers ignored, have been checked beside the file; it is read whole
-  again only when an open finding still names it or the change is too large to check that way.
-  Once no finding is open, run it without
-  `--units` to mark the edited area documents checked.
+- Each file is read once. A file once recorded stays recorded whatever later changes it (its
+  code, its header or a document line about it), whoever makes the change: that session checks
+  it with the per-change doc sync and its tests. No fix costs a reread, and no session clears
+  or accepts a changed file to keep an area recorded; the inventory makes only a file never
+  read due.
 
 ## Sensitive data
 

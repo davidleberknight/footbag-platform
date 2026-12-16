@@ -63,6 +63,8 @@
 # Test seams (CI only; operators never set these):
 #   INSTALL_OPERATOR_KEY_AWS_BIN          replaces the aws CLI
 #   INSTALL_OPERATOR_KEY_RUNTIME_PROFILES space-separated chained profiles
+#   INSTALL_OPERATOR_KEY_STAGING_ROLE_ARN     replaces the staging runtime role ARN
+#   INSTALL_OPERATOR_KEY_PRODUCTION_ROLE_ARN  replaces the production runtime role ARN
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -101,10 +103,10 @@ REGION="us-east-1"
 # detail a hand-copied stanza gets wrong.
 CONFIG_FILE="${AWS_CONFIG_FILE:-$HOME/.aws/config}"
 
-# The two roles the runtime profiles chain into. Literals for the same reason
-# the profile names above are: there is exactly one of each, naming them here is
-# what makes a typo impossible, and reading them from Terraform is circular,
-# since initialising that tree needs the profiles these lines create.
+# The two roles the runtime profiles chain into. Each is built here from the
+# account id, because there is exactly one of each and naming them here is what
+# makes a typo impossible; reading them from Terraform is circular, since
+# initialising that tree needs the profiles these lines create.
 STAGING_ROLE_ARN="${INSTALL_OPERATOR_KEY_STAGING_ROLE_ARN:-arn:aws:iam::${FOOTBAG_AWS_ACCOUNT_ID}:role/footbag-staging-app-runtime}"
 PRODUCTION_ROLE_ARN="${INSTALL_OPERATOR_KEY_PRODUCTION_ROLE_ARN:-arn:aws:iam::${FOOTBAG_AWS_ACCOUNT_ID}:role/footbag-production-app-runtime}"
 
@@ -337,19 +339,11 @@ fi
 SAK=""
 echo "    written, mode 0600"
 
-# ── Prove the installed file, and the whole chain ────────────────────────────
-#
-# Re-read through the real file under the real profile name. The probe above
-# proved the credential; this proves it is what that profile now resolves to,
-# which is a different claim and the one the operator actually depends on.
 # ── The chained runtime profiles, written rather than left to the operator ───
 #
-# This script already knew both profile names and already proved them; what it
-# did not do was write them, so the operator hand-edited a second file and the
-# run then exited 1 if they had not done it yet, or had done it after. That is
-# the same defect this script's own header describes one file over: a runbook
-# ending "put it in the config yourself", and a failure that surfaces as a
-# credential error rather than as a missing stanza.
+# The script writes both chained profile stanzas itself, so no hand edit of the
+# config file is a runbook step and a missing stanza cannot surface as a
+# credential error.
 #
 # Additive and idempotent. An existing section of the same name is left exactly
 # as it is and reported, never rewritten, because it may carry an mfa_serial or
@@ -382,6 +376,11 @@ for _rt in $RUNTIME_PROFILES; do
 done
 unset _rt _role _rc
 
+# ── Prove the installed file, and the whole chain ────────────────────────────
+#
+# Re-read through the real file under the real profile name. The probe above
+# proved the credential; this proves it is what that profile now resolves to,
+# which is a different claim and the one the operator actually depends on.
 echo ""
 echo "== Proving the installed profile and both chained runtime profiles"
 FAILED=0

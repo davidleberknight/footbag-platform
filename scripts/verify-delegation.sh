@@ -32,7 +32,9 @@
 # from before any stage that validates against the zone. It writes only when
 # every registry server and RDAP name the Route 53 set and the run met no
 # error, shows the change, and asks for APPLY. A row already holding a time is
-# left alone, so a re-run after a stop does no harm.
+# replaced with this run's time only when the operator types APPLY, for a
+# second move after a rollback; declining leaves it as it is, so a re-run after
+# a stop does no harm.
 #
 # What it refuses to do:
 #   - Change the delegation, the zone or anything in AWS. It reads, apart from

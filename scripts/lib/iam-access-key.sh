@@ -33,7 +33,9 @@
 #     anywhere, which is the vault's own rule, enforced here by a typed
 #     confirmation rather than remembered.
 #   - Delete the key it just minted if anything after that fails or the operator
-#     declines. Nothing this file creates outlives a run that did not finish.
+#     declines, until the operator has recorded it in the vault. A recorded key
+#     is no longer withdrawn: the vault describes it, so the run names it for
+#     the operator and leaves it alone.
 #   - Retire a predecessor only in the documented order, and only when what
 #     remains can still authenticate.
 #

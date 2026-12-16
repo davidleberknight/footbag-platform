@@ -290,7 +290,7 @@ fi
 check "gate page, no cookies"        200 "https://${DOMAIN}/_gate/denied.html" "" "archive"
 check "root, no cookies"             "$GATED_CODE" "https://${DOMAIN}/"               "" "$GATED_BODY"
 check "corrupted signature"          "$GATED_CODE" "https://${DOMAIN}/${CONTENT_KEY}" "$BAD_COOKIE_FILE" "$GATED_BODY"
-check "valid cookies, missing key"   404 "https://${DOMAIN}/no-such-key-$$"    "$COOKIE_FILE"
+check "valid cookies, missing key"   404 "https://${DOMAIN}/no-such-key-$$"    "$COOKIE_FILE" "Not in the archive"
 check "valid cookies, existing key"  200 "https://${DOMAIN}/${CONTENT_KEY}"    "$COOKIE_FILE"
 check "valid cookies, directory URL" 200 "$DIR_URL"                            "$COOKIE_FILE"
 

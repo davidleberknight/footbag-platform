@@ -2,9 +2,9 @@
 # install-cwagent-staging.sh
 #
 # MODEL PATTERN: DO NOT FOLD INTO deploy_to_aws.sh.
-# This script is the canonical reference for any future production-environment
-# CloudWatch Agent installer (e.g. install-cwagent-production.sh). Future
-# operators should copy this layout and substitute production-specific values:
+# This script is the canonical reference for the production-environment
+# CloudWatch Agent installer (install-cwagent-production.sh). Operators
+# changing either should keep this layout and substitute production-specific values:
 # the IAM publisher username, the SSH alias, the SSM parameter scope, and the
 # remote-half body. The wire-level pattern (stdin-piped sudo password +
 # cat-piped remote-half + variable assignments emitted via printf) is
@@ -20,7 +20,9 @@
 # name; -k closes it rather than depending on the timestamp having expired.
 #
 # Installs and configures the Amazon CloudWatch Agent on the staging
-# Lightsail host. Idempotent: safe to re-run on an already-configured host.
+# Lightsail host. A bare re-run on a host whose publisher already holds a key
+# is refused and changes nothing; --upgrade re-applies the pinned package and
+# the configuration with the key the host holds, and --rotate mints a new key.
 #
 # Reads sudo password from stdin (line 1) and pipes it through ssh stdin to
 # remote sudo -S. The remote body lives in scripts/internal/install-cwagent-remote.sh
@@ -50,7 +52,8 @@
 # Which file holds that password follows the account the alias connects as: the
 # shared footbag account reads ~/AWS/AWS_OPERATOR.txt and your own named account
 # reads the file below. A run started without the redirect names the one it
-# needs. Production is its own script, with its own pair of files.
+# needs. Production is its own script, and its host password is typed at the
+# terminal, never filed.
 #
 #   < ~/AWS/DEV_TESTER_HOST.txt bash scripts/install-cwagent-staging.sh
 #

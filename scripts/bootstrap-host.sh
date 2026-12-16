@@ -75,7 +75,9 @@
 #       the erasures and starts the service; then the code deploy runs its
 #       ordinary path, which verifies. --restore-database takes that same path
 #       on staging or a production not yet live, so the host-rebuild drill
-#       proves before go-live the only recovery go-live leaves.
+#       proves before go-live the only recovery go-live leaves. The run stops
+#       before this step, exit 1, naming the store command, when the session
+#       secret (on production also the Turnstile secret) is not stored.
 #   11  the origin certificate, on production once one has been issued: the
 #       origin TLS half of scripts/provision-origin-tls.sh in its restore mode
 #       reinstalls certbot, the challenge role's profile, the renewal timer's
@@ -98,7 +100,10 @@
 #       that swap, so it needs none for it). Done once the host is back with a
 #       new boot id, every container healthy, and no reboot still reported.
 #   Then it names the milestone-gated steps (payments activation, first admin,
-#   the cutover login alarm) and stops before them.
+#   the cutover login alarm) and stops before them, after one interactive walk
+#   of the alarm email subscriptions (confirm-alarm-subscription.sh) on the
+#   terminal. A subscription left pending is reported as unproved, not failed;
+#   any other walk failure is reported as an error.
 #
 # The administrators' keys are not added here because nothing records them: the
 # private operations checkout holds the one key Terraform injects, and who else
@@ -145,7 +150,8 @@
 # only then runs terraform-apply.sh --replace with that snapshot, which proves
 # the snapshot again before it plans and accepts none older than two hours. A
 # snapshot of this instance from the last hour, complete or still being taken,
-# is reused rather than duplicated, and a run that cannot hand the apply a
+# is reused rather than duplicated, except on a live production, which always
+# takes a fresh one after the final backup, and a run that cannot hand the apply a
 # complete snapshot inside those two hours stops. Terraform replaces the static
 # address's attachment and the firewall with the instance, so the new instance
 # answers on the same address behind the same rules. The snapshot is never

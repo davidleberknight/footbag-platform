@@ -277,8 +277,7 @@ if [[ -z "$SRV_AVAIL_KB" ]]; then
 fi
 if [[ -n "$SRV_AVAIL_KB" ]] && (( SRV_AVAIL_KB < 512000 )); then
   echo "ERROR: /srv/footbag has only ${SRV_AVAIL_KB}K free; need >=500 MB." >&2
-  # Scoped the same way the automatic reclaim above is scoped, and for the same
-  # reason. An age filter does not make `system prune -a` safe: with `-a` it still
+  # An age filter does not make `system prune -a` safe: with `-a` it still
   # removes every image no container references, whatever its tag, and this hint
   # fires at the moment before the new images are referenced by anything running.
   # On a host whose stack is down that is the current release. Dangling images and
@@ -1000,8 +999,8 @@ SESSION_SECRET_VAL=$(
 if [[ "$SESSION_SECRET_VAL" == TODO-* ]]; then
   echo "ERROR: SSM $ssm_session_param still has the bootstrap placeholder." >&2
   echo "       From the workstation run:" >&2
-  echo "         cd terraform/${FOOTBAG_ENV_VAL} && terraform init -upgrade && terraform apply" >&2
-  echo "       This swaps the placeholder for a random_id-generated 64-hex value, then re-run this deploy." >&2
+  echo "         scripts/provision-ssm-secret.sh --target ${FOOTBAG_ENV_VAL} --secret session_secret store" >&2
+  echo "       This writes a fresh value over the placeholder, then re-run this deploy." >&2
   exit 1
 fi
 if [[ "$SESSION_SECRET_VAL" == *'#'* ]]; then
@@ -1009,7 +1008,7 @@ if [[ "$SESSION_SECRET_VAL" == *'#'* ]]; then
   exit 1
 fi
 if [[ "${SESSION_SECRET_VAL,,}" == *changeme* ]]; then
-  echo "ERROR: SSM $ssm_session_param contains 'changeme'; write a fresh value via scripts/provision-ssm-secret.sh --secret session_secret store." >&2
+  echo "ERROR: SSM $ssm_session_param contains 'changeme'; write a fresh value via scripts/provision-ssm-secret.sh --target ${FOOTBAG_ENV_VAL} --secret session_secret store." >&2
   exit 1
 fi
 if (( ${#SESSION_SECRET_VAL} < 32 )); then
@@ -1520,10 +1519,9 @@ cp "$LIVE_DIR/ops/systemd/footbag-burst-monitor.timer" /etc/systemd/system/
 systemctl daemon-reload
 # The deploy restarts this unit below, thereby asserting it must be running;
 # leaving it disabled would assert the incoherent "run now, but not after a
-# reboot", which is exactly how a host reboot once left the stack down until
-# an operator noticed. Enabling is idempotent. The backup timer below stays
-# operator-enabled: its first install is a deliberate procedure with its own
-# prerequisites, which this main unit does not have.
+# reboot". Enabling is idempotent. The backup timer below is enabled only once
+# the snapshots bucket is set in the host env file, a prerequisite this main
+# unit does not have.
 #
 # A first install is the exception, and leaves the unit disabled: a reboot before
 # the restore would otherwise start the site on a host with no database, which

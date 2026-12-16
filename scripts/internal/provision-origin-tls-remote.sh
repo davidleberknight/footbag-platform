@@ -27,6 +27,9 @@
 #   ---FOOTBAG-FINGERPRINT-COPY--- <sha256>     the copy's fingerprint (issue,
 #                                               renew, restore)
 #   ---FOOTBAG-NOT-AFTER--- <ISO 8601 time>     the certificate's expiry
+#   ---FOOTBAG-CERTBOT-OFFERED--- <version>     the certbot the host's
+#                                               repositories offer, when it
+#                                               is not installed (status)
 #
 # The issue mode owns the host side in one elevated shell, because the parts
 # are one operation: a certificate with no renewal expires in silence, and a
@@ -648,7 +651,10 @@ if [[ "$MODE" == restore ]]; then
         done
         echo "    this host held an older certificate for ${ORIGIN_HOST} (${disk}, expiring $(date -u -d "@${disk_end}" +%Y-%m-%dT%H:%M:%SZ)) than the copy (${copied}, expiring $(date -u -d "@${copy_end}" +%Y-%m-%dT%H:%M:%SZ)); it is kept in ${aside} and the copy restored"
       else
-        crr_error "this host holds an origin certificate lineage ('${disk:-unreadable}') that is not the copy's (${copied}) and not an older certificate for ${ORIGIN_HOST}; restoring would replace it, so nothing was restored. Read it with: < <credential file> bash scripts/provision-origin-tls.sh --target ${FOOTBAG_ENV_VAL} --status"
+        # Production's host password is typed, never redirected from a file.
+        redir="< <credential file> "
+        [[ "$FOOTBAG_ENV_VAL" == "production" ]] && redir=""
+        crr_error "this host holds an origin certificate lineage ('${disk:-unreadable}') that is not the copy's (${copied}) and not an older certificate for ${ORIGIN_HOST}; restoring would replace it, so nothing was restored. Read it with: ${redir}bash scripts/provision-origin-tls.sh --target ${FOOTBAG_ENV_VAL} --status"
         crr_finish
       fi
     fi
@@ -717,7 +723,7 @@ else
   crr_run --errors "$CERTBOT_ERRORS" --warnings "$CERTBOT_WARNINGS" "issue" -- \
     certbot certonly --cert-name origin "${replace[@]}" "${issue_flags[@]}" || crr_finish
   if ! certificate_holds; then
-    crr_error "certbot reported success, but the certificate in ${LIVE} does not name ${ORIGIN_HOST} with 30 days left from the production authority"
+    crr_error "certbot reported success, but the certificate in ${LIVE} does not name ${ORIGIN_HOST} with a third of its lifetime left from the production authority"
     crr_finish
   fi
   echo "---FOOTBAG-ISSUED--- new"

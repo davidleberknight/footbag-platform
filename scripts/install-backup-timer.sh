@@ -4,11 +4,14 @@
 # Install and start the footbag-backup systemd pair on a deployed Lightsail
 # host: the 5-minute SQLite snapshot producer (footbag-backup.service, which
 # runs /srv/footbag/scripts/backup-db.sh; the deploy rsync puts that script
-# on the host) and the timer that drives it. Runs from the operator
+# on the host) and the timer that drives it. The weekly restore-test pair
+# (footbag-restore-test.service and its timer) is installed and enabled with
+# them. Runs from the operator
 # workstation over ssh; the one-time unit install is the only host-side step
 # the deploy pipeline does not already cover.
 #
-# After installation the service is started once immediately, so a missing
+# After installation the backup service and the restore test are each started
+# once immediately, so a missing
 # prerequisite (BACKUP_S3_BUCKET unset in /srv/footbag/env, sqlite3 or aws
 # CLI absent) fails loudly here instead of silently on the first timer tick.
 #

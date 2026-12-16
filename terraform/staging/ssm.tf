@@ -238,12 +238,13 @@ data "aws_ssm_parameter" "origin_verify_secret" {
 # unmatched ignore rule published this environment's value for seven weeks.
 # Keeping the value out of state is the fix; encrypting the state harder is not.
 #
-#   scripts/provision-ssm-secret.sh --env staging --secret session_secret store
+#   scripts/provision-ssm-secret.sh --target staging --secret session_secret store
 #
 # `lifecycle { ignore_changes = [value] }` because Terraform owns the resource
 # existence and the KMS reference, never the value. Rotation is a fresh `store`
-# followed by any deploy, and it invalidates every active session, because
-# cookie signatures fail verification under the new secret.
+# followed by any deploy. A rotation signs no one out: it voids in-flight
+# notices and outstanding unsubscribe links and breaks claim-address matching
+# across the rotation.
 resource "aws_ssm_parameter" "app_session_secret" {
   name   = "${local.ssm_prefix}/secrets/session_secret"
   type   = "SecureString"

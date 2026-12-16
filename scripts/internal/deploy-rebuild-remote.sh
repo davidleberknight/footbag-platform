@@ -336,9 +336,9 @@ if [[ ! "$SRV_AVAIL_KB" =~ ^[0-9]+$ ]]; then
 fi
 if (( SRV_AVAIL_KB < 512000 )); then
   echo "ERROR: /srv/footbag has only ${SRV_AVAIL_KB}K free; need >=500 MB." >&2
-  # Scoped the same way the automatic reclaim above is scoped, and for the same
-  # reason. An age filter does not make `system prune -a` safe: with `-a` it still
-  # removes every image no container references, whatever its tag, and this hint
+  # The hint avoids `system prune -a`, and an age filter would not make it
+  # safe: with `-a` it still removes every image no container references,
+  # whatever its tag, and this hint
   # fires at the moment before the new images are referenced by anything running.
   # On a host whose stack is down that is the current release. Dangling images and
   # the build cache are what an operator short of disk actually wants back, and
@@ -620,10 +620,12 @@ DB_PATH=$(require_env FOOTBAG_DB_PATH)
 AWS_REGION_VAL=$(require_env AWS_REGION)
 AWS_PROFILE_VAL=$(require_env AWS_PROFILE)
 
-# Defense-in-depth refuse-check (workstation half also gates this). The
-# script auto-wipes the S3 media bucket on staging by default; on non-
-# staging environments the operator must pass --keep-media to opt out of
-# the wipe. Production media wipes are an out-of-band operator procedure.
+# Defense-in-depth refuse-check (workstation half also gates this). S3 media
+# is touched only when SYNC_MEDIA=yes. Without --keep-media that sync deletes
+# S3 objects with no local counterpart, so on a non-staging environment the
+# script refuses unless --keep-media is passed (additive sync only), whether
+# or not a sync is requested. Production media wipes are an out-of-band
+# operator procedure.
 : "${KEEP_MEDIA:?must be set by deploy-rebuild.sh via cat-pipe}"
 if [[ "$FOOTBAG_ENV_VAL" != "staging" && "$KEEP_MEDIA" != "yes" ]]; then
   echo "ERROR: refusing to auto-wipe S3 media on FOOTBAG_ENV=$FOOTBAG_ENV_VAL." >&2

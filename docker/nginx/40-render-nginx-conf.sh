@@ -21,10 +21,10 @@ tls_dir="${ORIGIN_TLS_CERT_DIR:-/etc/letsencrypt/live/origin}"
 #   2. Operator typo / truncation. A 32-char paste (half the secret) would
 #      otherwise render a working-but-mismatched gate that 444s every request,
 #      including legitimate CloudFront traffic.
-# When empty (dev compose default), the rendered check is
-#   if ($http_x_origin_verify != "") { return 444; }
-# which is a no-op for unauthenticated requests. Correct for dev where
-# CloudFront is not in the path. Prod is protected at the outer compose layer:
+# When empty (dev compose default), the rendered gate blocks by default and
+# lifts the block when the header equals the empty string, which a request
+# carrying no header does, so it is a no-op for unauthenticated requests.
+# Correct for dev where CloudFront is not in the path. Prod is protected at the outer compose layer:
 # docker-compose.prod.yml sets X_ORIGIN_VERIFY_SECRET with :?must be set in
 # /srv/footbag/env, so prod compose fails fast before this script runs.
 if [ -n "$X_ORIGIN_VERIFY_SECRET" ]; then

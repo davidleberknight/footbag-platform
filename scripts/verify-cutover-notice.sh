@@ -33,15 +33,24 @@
 #                and query it was asked for to the same address on www. The
 #                apex is held to that Location in both states.
 #
-# Both modes assert the same four-way contract, which is the whole design:
+# --function asserts the four-way contract, which is the whole design:
 #
 #   www + a page path        -> 503 carrying the notice
 #   www + the webhook path   -> passes through (Stripe deliveries are exempt)
 #   preview + a page path    -> passes through (preview is the real site)
 #   apex + any path          -> 301 to www (the redirect is unaffected)
 #
-# With the notice flag off the expectations invert for the first case only: www
-# passes through like the rest. Pass --expect-notice or --expect-live to say
+# With --expect-live the expectations invert for the first case only: www
+# passes through like the rest.
+#
+# --front-door asserts three probes and never the webhook path:
+#
+#   www + a page path        -> 503 with --expect-notice, 200 with --expect-live
+#   preview + a page path    -> 200 with --expect-notice; with --expect-live the
+#                               name does not resolve (no DNS record)
+#   apex + a path and query  -> 301 to the same path and query on www, in both
+#
+# Pass --expect-notice or --expect-live to say
 # which state the tree is in; the script refuses to guess, because a run that
 # picks its own expectations proves nothing.
 #

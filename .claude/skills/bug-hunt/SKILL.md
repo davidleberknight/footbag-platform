@@ -1,7 +1,6 @@
 ---
 name: bug-hunt
-disable-model-invocation: true
-description: Runs an adversarial bug hunt, one approved run at a time over the extended doc sync's area scope, for defects against the design intent - implementation (security and correctness, checked against expected outcomes written from the stories before the code is read), unsafe design on the highest-risk surfaces, and code that breaks clear intent, including harness guards that do not guard. Follows the extended doc sync area by area, which owns document drift. Orchestrates in plan mode in the MAIN session through a saved workflow whose hunters probe their own candidates, has every candidate refuted in fresh context, and writes findings to BUGS.md only after plan approval; remediation happens in later sessions. Invoke ONLY when the user explicitly asks for a "bug hunt", "bug sweep" or "design bug hunt" by name. Do NOT infer it from "adversarial review", "security pass", "review the code", or "doc sync". Not a testing strategy, not a documentation audit and not browser QA.
+description: Runs an adversarial bug hunt, one approved run at a time over the extended doc sync's area scope, for defects against the design intent - implementation (security and correctness, checked against expected outcomes written from the stories before the code is read), unsafe design on the highest-risk surfaces, and code that breaks clear intent, including harness guards that do not guard. Follows the extended doc sync area by area, which owns document drift. Orchestrates in plan mode in the MAIN session through a saved workflow whose hunters probe their own candidates, has every candidate refuted in fresh context, and writes findings to BUGS.md only after plan approval; remediation happens in later sessions. Use only when the maintainer asks for a "bug hunt", "bug sweep" or "design bug hunt" by name, or picks the bug hunt step from the issue review menu. Do NOT infer it from "adversarial review", "security pass", "review the code", or "doc sync". Not a testing strategy, not a documentation audit and not browser QA.
 ---
 
 # Bug Hunt: adversarial defect hunt across design, code and the discrepancies between them
@@ -101,9 +100,12 @@ finding-count target: a short findings list is a valid result.
 
 - **The doc sync's scope, one run at a time.** A run hunts what the extended doc sync's
   approved area scope and line budget hand it (its inventory with `--purpose hunt`): area by
-  area, only as far as the doc sync has recorded and the maintainer has ruled, each unit once
-  until its code changes. The hunt ledger (`footbag_private_repo/BUG_HUNT_LEDGER.json`) holds
-  the run position and the rulings. A run starts only on the maintainer's go for that run,
+  area, only as far as the doc sync has recorded and the maintainer has ruled, each unit once,
+  never again: a later change or fix to it is checked by the session that makes it, with the
+  per-change doc sync and its tests. The hunt ledger (`footbag_private_repo/BUG_HUNT_LEDGER.json`) holds
+  the run position and the rulings. A run may go on beside the next area's doc sync in another
+  session (they write different ledgers), but never beside another hunt run or a `BUGS.md`
+  triage session, which writes the same file and takes finding IDs. A run starts only on the maintainer's go for that run,
   after its size is reported. A unit the inventory marks for the freestyle hunt goes to
   `freestyle-bug-hunt`, and a pipeline unit is hunted under the pipeline invariant gate. When
   the private checkout is absent, say so in one line, keep the run directory and hunt ledger
@@ -362,7 +364,8 @@ live in `BUGS.md`) and run
 `npx tsx scripts/extended-doc-sync-inventory.ts --record --purpose hunt --results <run>/rulings.json --ledger footbag_private_repo/BUG_HUNT_LEDGER.json --from <run>/hunt.json`.
 The record prints the units it marked hunted; check that it equals the batch's unit count.
 The next run's hunters are told never to raise a ruled finding again. When a handover
-coordinates the process, rewrite its position: the area, batches recorded, units hunted and
+coordinates the process, rewrite only the hunt's line of its status, re-reading the file
+just before the edit, since a doc sync session may be running beside this one: the area, batches recorded, units hunted and
 left, and what the next session does. Then stop: the next run starts only on the maintainer's go.
 
 ## 12. After the write

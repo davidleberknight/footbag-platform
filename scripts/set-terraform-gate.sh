@@ -138,8 +138,10 @@
 #
 # Every refusal by name exits 2 before any AWS or Terraform call, with the
 # values file untouched. Arming over a metric or heartbeat that is not arriving
-# yet exits 3, also untouched. The other refusals, the login alarm's included,
-# exit 1, also with the values file untouched.
+# yet exits 3, also untouched, except a missing origin_cert_days_to_expiry
+# reading, which means the certificate was never issued and exits 1. The other
+# refusals, the login alarm's included, exit 1, also with the values file
+# untouched.
 #
 # WHAT A FAILED APPLY LEAVES.
 #
@@ -209,7 +211,9 @@
 # is refused only because what it reads is not arriving yet (the metric or
 # heartbeat looked for before arming is absent), which is not an error: nothing
 # was written, and the same command succeeds once it arrives; 1 refused for any
-# other reason or failed, a failed read of that metric included; 2 usage error.
+# other reason or failed, a failed read of that metric included, and a missing
+# origin certificate reading (enable_origin_cert_alarm, enable_origin_https),
+# which means the certificate was never issued; 2 usage error.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

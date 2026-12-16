@@ -490,6 +490,34 @@ describe('install-host-credentials.sh --retire, against a stand-in host and IAM'
     const r = runRetire('', 'AKIAEXAMPLEEXAMPLE02', 'AKIAEXAMPLEEXAMPLE02');
     expect(r.proofRan).toBe(true);
   });
+
+  it('deletes without the pinned host-key file, since a delete reaches no host', () => {
+    // Defect caught: an operator deleting an inactive predecessor on a workstation
+    // with no pinned host-key file was refused for a key the delete never uses,
+    // although the usage says the delete reaches no host.
+    const aws = join(workDir, 'iam.sh');
+    writeFileSync(aws, [
+      '#!/usr/bin/env bash',
+      `echo "$*" >> ${JSON.stringify(join(workDir, 'iam.log'))}`,
+      'exit 0',
+    ].join('\n'));
+    chmodSync(aws, 0o755);
+    const r = spawnSync('bash', [SCRIPT, '--target', 'staging', '--delete', 'AKIAEXAMPLEEXAMPLE02'], {
+      cwd: process.cwd(),
+      encoding: 'utf-8',
+      input: '',
+      env: {
+        ...process.env,
+        ...NO_AWS_CREDENTIALS,
+        ...connectingAs(SHARED_ACCOUNT, workDir),
+        IAM_KEY_AWS_BIN: aws,
+        FOOTBAG_KNOWN_HOSTS: join(workDir, 'no-such-known-hosts'),
+      },
+      ...SPAWN_GUARD,
+    });
+    expect(r.stderr ?? '').not.toMatch(/pinned host-key file not found/);
+    expect(r.stderr ?? '').toMatch(/no terminal to confirm on/);
+  });
 });
 
 describe('install-host-credentials.sh — the host half\'s problems reach the closing report', () => {

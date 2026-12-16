@@ -122,7 +122,10 @@ else
   # superseded. Here that is the unsafe direction: a host whose operator has just
   # recorded the cutover would look pre-cutover and this guard would let the
   # database-replacing deploy through. The marker is a latch with no future-dated
-  # state, so the last row appended is the answer and no clock is consulted.
+  # state, so the newest row by its own write time is the answer, insertion order
+  # breaking a tie, and the reading clock is never consulted. Every marker row is
+  # appended by the cutover-marker script, one operator run at a time, so write
+  # time follows append order.
   if ! CUTOVER_GUARD_DB_VALUE=$(
     sqlite3 "file:${CUTOVER_GUARD_DB_PATH}?mode=ro" \
       "SELECT value_json FROM system_config

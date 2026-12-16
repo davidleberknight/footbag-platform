@@ -46,11 +46,19 @@ const VERDICTS = {
   }, required: ['id', 'verdict', 'quote'] } } },
   required: ['verdicts'],
 }
+// `file` is the path only once the agent has read the written file back; empty, with `error`, when not.
 const CLUSTERED = {
   type: 'object',
-  properties: { findings: { type: 'integer' }, leads: { type: 'integer' }, questions: { type: 'integer' }, file: { type: 'string' } },
+  properties: {
+    findings: { type: 'integer' }, leads: { type: 'integer' }, questions: { type: 'integer' },
+    file: { type: 'string' }, error: { type: 'string' },
+  },
   required: ['findings', 'leads', 'questions', 'file'],
 }
+// A guard hook refuses a shell redirect to a variable path, and an agent may then report the
+// write as done; the Write tool and a read-back make a claimed file a real one.
+const WRITE_CHECKED = 'Write it with the Write tool, never a shell redirect, then Read it back. ' +
+  'Return the path in `file` only if the read-back shows what you wrote; otherwise return `file` as "" and say why in `error`.'
 
 if (args.stage === 'oracle') {
   phase('Oracle')
@@ -59,7 +67,8 @@ if (args.stage === 'oracle') {
   const done = await parallel(slices.map((s, i) => () => agent(
     `Read the "Oracle: the expectation table" section of ${BRIEFS}DESIGN.md and follow it. Read no code.\n` +
     `Stories, by id, file, line and hash:\n${JSON.stringify(s)}\nWrite one file per story, named <id>.json, to: ${args.oracleDir}, ` +
-    'as { "hash": <the story\'s hash exactly as given>, "rows": [...] }, so a later run rewrites it only when the story changes.',
+    'as { "hash": <the story\'s hash exactly as given>, "rows": [...] }, so a later run rewrites it only when the story changes. ' +
+    'Write each with the Write tool, never a shell redirect, and Read each back; count in `written` only the files the read-back confirms.',
     { label: `oracle:${i + 1}`, phase: 'Oracle', model: 'opus', effort: 'medium', schema: WRITTEN },
   )))
   const failed = slices.filter((_, i) => !done[i]).map((s) => s.map((x) => x.id).join(','))
@@ -122,13 +131,15 @@ if (args.stage === 'hunt') {
     'severity from its probe output, and write each finding as an entry in that section\'s format, ' +
     'with no ID yet; write each Lead with the step that would settle it, and list each question ' +
     'with its owner. Keep every finding and Lead. Write one JSON object ' +
-    `{ "findings": [...], "leads": [...], "questions": [...] } to ${args.resultsPath}, then return the counts and the path.\n` +
+    `{ "findings": [...], "leads": [...], "questions": [...] } to ${args.resultsPath}. ${WRITE_CHECKED} Return the counts.\n` +
     `Findings:\n${JSON.stringify(real, null, 1)}\nLeads:\n${JSON.stringify(leads, null, 1)}\nQuestions:\n${JSON.stringify(questions, null, 1)}`,
     { label: 'cluster', phase: 'Cluster', model: 'sonnet', effort: 'low', schema: CLUSTERED },
   )
+  const written = clustered && clustered.file ? clustered.file : null
+  if (!written) log(`results file not written: ${clustered ? clustered.error || 'no reason given' : 'the cluster agent returned nothing'}`)
   return {
     packs: args.packs.length, missing, candidates: all.length, refuted, real: real.length, leads: leads.length,
-    notReached, rows, resultsPath: clustered ? clustered.file : null,
+    notReached, rows, resultsPath: written, resultsError: written ? null : (clustered && clustered.error) || 'not written',
   }
 }
 

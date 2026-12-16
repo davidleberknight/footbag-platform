@@ -30,8 +30,9 @@
  * document, about one critical subject, so one reader sees every account of it, and
  * every operational file those sections name (a script, its remote half, Terraform,
  * Docker, the go-live code), read whole against every line that names it. A file is one
- * unit however many areas name it, read once and again only when it or a line about it
- * changes. A run over areas reads, within its line budget (`runLines`), each area's
+ * unit however many areas name it, and is read once: a later change to it, or to a line
+ * about it, is checked by the session that makes it (the per-change doc sync and its
+ * tests), never by sending the file back here. A run over areas reads, within its line budget (`runLines`), each area's
  * unread files and then its documents, in the scope's order, and the next run resumes
  * where it stopped. Every section of an area's documents must land in one area or the
  * scope's exclusion. The same areas and file units serve the bug hunt (`--purpose hunt`),
@@ -46,7 +47,7 @@
  *       select the slices to read: the named ones, or else the stale slices of the tier
  *       (by default tier A while any of it is stale, then tier B), in reading order, at
  *       most `--limit` (for areas, `--limit` file packs' worth of lines). A slice is stale
- *       when the ledger holds no record of its current content, or of a file read with it.
+ *       when the ledger has never recorded it, or a file read with it.
  *       Each read's numbered text, a pack of file units (`kind: file`) or a slice's
  *       documents (`kind: doc`), is written to `<out>.slices/<name>.txt` for the agents. `--private-root` names the
  *       private operations checkout's link inside this repository; its go-live
@@ -66,11 +67,11 @@
  *   --accept-edits --ledger <file> --from <fresh inventory file> [--units <id>[,<id>...]]
  *       After the asking session applies the approved edits, with no finding left open:
  *       record the edited area documents and every file unit whose code is unchanged at
- *       their new fingerprints, so the approved edits cost no reread. A unit whose code
- *       changed stays due. With `--units`, record at once exactly the named file units the
- *       session itself fixed, code or document lines, at their current fingerprints, with
- *       other findings still open; each must have been read and be named by no open
- *       finding. A change anyone else makes still makes a file due.
+ *       their new fingerprints. With `--units`, record at once exactly the named file units
+ *       the session itself fixed, code or document lines, at their current fingerprints,
+ *       with other findings still open; each must have been read and be named by no open
+ *       finding. Neither decides what is due, since a unit once read stays read; they keep
+ *       the recorded fingerprint at the text as checked.
  *   --rebase-fingerprints --ledger <file> --from <fresh inventory file> --texts <run dir>[,<run dir>...]
  *       Carry every recorded file unit to the current fingerprint where the only difference
  *       is how the fingerprint is taken: the unit's text as it was read, found in the named
@@ -1328,9 +1329,17 @@ function enumerateSlices(root: string, tracked: string[], privateRoot?: string) 
 }
 
 const loadLedger = (p?: string): Ledger | null => (p && existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) : null);
-/** A slice is stale while its own text or any file unit read with it is unrecorded at its current fingerprint. */
-const isStale = (ledger: Ledger | null, s: Slice, fileHash: Map<string, string> = new Map()): boolean =>
-  (s.units.length > 0 && ledger?.slices?.[s.id] !== s.hash) || (s.files ?? []).some((id) => ledger?.units?.[id] !== fileHash.get(id));
+/**
+ * Each slice and each file unit is read once. A later change to one already read does not
+ * make it due again: the session that makes the change checks it with the per-change doc
+ * sync and its tests, so a bug fix never sends whole files back to this audit or the hunt.
+ * The fingerprint is still recorded, as what was read.
+ */
+const unitRead = (ledger: Ledger | null | undefined, id: string): boolean => ledger?.units?.[id] !== undefined;
+const sliceRead = (ledger: Ledger | null | undefined, id: string): boolean => ledger?.slices?.[id] !== undefined;
+/** A slice is stale while its own text or any file unit read with it has never been recorded. */
+const isStale = (ledger: Ledger | null, s: Slice): boolean =>
+  (s.units.length > 0 && !sliceRead(ledger, s.id)) || (s.files ?? []).some((id) => !unitRead(ledger, id));
 const fileName = (id: string): string => `${id.replace(/[^\w.-]+/g, '_')}.txt`;
 
 /** A slice's place in the approved scope, or -1 when the scope does not cover it. */
@@ -1448,9 +1457,8 @@ function inventory(root: string, flags: Record<string, string>): void {
   const scope = approvedScope(ledger);
   const { privateFiles, docs, allCode, vocab, slices, dUnits, fileUnits, unresolved } =
     enumerate(root, flags['private-root'], scope);
-  const fileHash = new Map(fileUnits.map((u) => [u.id, u.hash]));
   const unitById = new Map(fileUnits.map((u) => [u.id, u]));
-  const stale = (s: Slice): boolean => isStale(ledger, s, fileHash);
+  const stale = (s: Slice): boolean => isStale(ledger, s);
   const inScope = (s: Slice): boolean => scopeIndex(scope, s) >= 0;
   const { selected, tier } = select(slices, scope, flags, stale);
   // Mechanical findings are reported for the files the scope covers, so a run asks only
@@ -1469,15 +1477,15 @@ function inventory(root: string, flags: Record<string, string>): void {
   const textDir = `${flags.out.replace(/\.json$/, '')}.slices`;
   mkdirSync(textDir, { recursive: true });
   const reads: Array<{ id: string; kind: string; tier: Tier; textPath: string; lines: number; units: string[] }> = [];
-  const fileDue = (id: string): boolean => ledger?.units?.[id] !== fileHash.get(id);
-  const docDue = (s: Slice): boolean => s.units.length > 0 && ledger?.slices?.[s.id] !== s.hash;
+  const fileDue = (id: string): boolean => !unitRead(ledger, id);
+  const docDue = (s: Slice): boolean => s.units.length > 0 && !sliceRead(ledger, s.id);
   const plan = scope?.areas?.length && !flags.slice
     ? budgetPlan(slices.filter((s) => s.files && inScope(s)).sort((a, b) => scopeIndex(scope, a) - scopeIndex(scope, b)),
       fileDue, docDue, unitById, runLines(scope, flags))
     : selected.map((s) => ({ slice: s, files: (s.files ?? []).filter(fileDue).map((id) => unitById.get(id)!), doc: docDue(s) }));
   for (const { slice: s, files, doc } of plan) {
     // Each file the area names, read whole against every line about it, before the
-    // area's documents; a file already read at its current fingerprint is not read again.
+    // area's documents; a file already read is not read again.
     pack(files).forEach((group, k) => {
       const id = `${s.id}/files#${k + 1}`;
       const textPath = path.join(textDir, fileName(id));
@@ -1499,7 +1507,7 @@ function inventory(root: string, flags: Record<string, string>): void {
       const units = (s.files ?? []).map((id) => unitById.get(id)!);
       return {
         id: a.id, title: a.title, sections: s.units.length, docLines: s.lines, fileUnits: units.length,
-        fileLines: units.reduce((n, u) => n + u.lines, 0), staleFileUnits: units.filter((u) => ledger?.units?.[u.id] !== u.hash).length,
+        fileLines: units.reduce((n, u) => n + u.lines, 0), staleFileUnits: units.filter((u) => !unitRead(ledger, u.id)).length,
       };
     }),
     excludedLines: slices.filter((s) => s.id.startsWith('deferred:')).reduce((n, s) => n + s.lines, 0),
@@ -1514,7 +1522,7 @@ function inventory(root: string, flags: Record<string, string>): void {
       id: s.id, tier: s.tier, writePath: s.writePath, hash: s.hash, lines: s.lines, stale: stale(s),
       units: s.units.map((u) => u.id), ...(s.files ? { files: s.files } : {}),
     })),
-    fileUnits: fileUnits.map((u) => ({ id: u.id, hash: u.hash, codeHash: u.codeHash, lines: u.lines, stale: ledger?.units?.[u.id] !== u.hash })),
+    fileUnits: fileUnits.map((u) => ({ id: u.id, hash: u.hash, codeHash: u.codeHash, lines: u.lines, stale: !unitRead(ledger, u.id) })),
     coverage,
     read: reads,
     priorRulings: ledger?.rulings ?? [],
@@ -1535,9 +1543,9 @@ function inventory(root: string, flags: Record<string, string>): void {
 /**
  * The bug hunt's inventory over the same approved scope, read from the doc sync's
  * ledger, which is the one home for it. An area is hunted only once the doc sync has
- * recorded it at its current content, so the hunt reads documents already in sync with
- * the code as the code's expected behaviour. Its units are the area's file units, each
- * hunted once and again only when the file or a line about it changes; the hunt's own
+ * recorded it, so the hunt reads documents already in sync with the code as the code's
+ * expected behaviour. Its units are the area's file units, each hunted once; a later fix
+ * to one is checked by the session that makes it, not hunted again. The hunt's own
  * ledger records them and the maintainer's rulings, and never a scope.
  */
 function huntInventory(root: string, flags: Record<string, string>): void {
@@ -1548,21 +1556,20 @@ function huntInventory(root: string, flags: Record<string, string>): void {
   const hunt: Ledger = loadLedger(flags.ledger) ?? {};
   if (hunt.scope) refuse('the hunt ledger holds no scope; the doc sync ledger is its one home');
   const { slices, fileUnits } = enumerate(root, flags['private-root'], scope);
-  const fileHash = new Map(fileUnits.map((u) => [u.id, u.hash]));
   const unitById = new Map(fileUnits.map((u) => [u.id, u]));
   const areas = slices.filter((s) => s.files);
   // An area is ready once the doc sync has read it and the maintainer has ruled its
   // findings, so the hunt judges code against documents already brought into line.
   const unruled = (s: Slice): boolean =>
     (docLedger!.findings ?? []).some((f) => f.slice === s.id || (f.slice ?? '').startsWith(`${s.id}/`));
-  const ready = (s: Slice): boolean => !isStale(docLedger, s, fileHash) && !unruled(s);
-  const huntStale = (s: Slice): boolean => s.files!.some((id) => hunt.units?.[id] !== fileHash.get(id));
+  const ready = (s: Slice): boolean => !isStale(docLedger, s) && !unruled(s);
+  const huntStale = (s: Slice): boolean => s.files!.some((id) => !unitRead(hunt, id));
   const waiting = areas.filter((s) => huntStale(s) && !ready(s)).map((s) => s.id);
   if (flags.slice) {
     const early = flags.slice.split(',').filter((id) => waiting.includes(id));
     if (early.length) refuse(`not yet recorded, or with findings unruled, by the doc sync: ${early.join(', ')}`);
   }
-  const unitDue = (id: string): boolean => hunt.units?.[id] !== fileHash.get(id);
+  const unitDue = (id: string): boolean => !unitRead(hunt, id);
   let plan: Array<{ slice: Slice; files: Unit[]; doc: boolean }>;
   let tier = 'A';
   if (flags.slice) {
@@ -1817,8 +1824,7 @@ function status(root: string, flags: Record<string, string>): void {
   const ledger = loadLedger(flags.ledger);
   if (!ledger) refuse(`no ledger at ${flags.ledger}`);
   const { slices, fileUnits } = enumerate(root, flags['private-root'], ledger.scope);
-  const fileHash = new Map(fileUnits.map((u) => [u.id, u.hash]));
-  const isOpen = (s: Slice): boolean => isStale(ledger, s, fileHash);
+  const isOpen = (s: Slice): boolean => isStale(ledger, s);
   if (ledger.scope?.slices?.length) {
     const scope = ledger.scope;
     const covered = slices.filter((s) => scopeIndex(scope, s) >= 0);
@@ -1826,11 +1832,11 @@ function status(root: string, flags: Record<string, string>): void {
     process.stdout.write(`approved scope: ${covered.length - stale.length}/${covered.length} slices recorded, ` +
       `${runSize(scope)}${scope.ruling ? `; ${scope.ruling}` : ''}\n`);
     for (const s of stale.slice(0, 5)) {
-      const due = (s.files ?? []).filter((id) => ledger.units?.[id] !== fileHash.get(id)).length;
+      const due = (s.files ?? []).filter((id) => !unitRead(ledger, id)).length;
       process.stdout.write(`  next in scope: ${s.id} (${s.lines} lines${s.files ? `, ${due} files to read` : ''})\n`);
     }
     if (fileUnits.length) {
-      process.stdout.write(`file units: ${fileUnits.filter((u) => ledger.units?.[u.id] === u.hash).length}/${fileUnits.length} recorded\n`);
+      process.stdout.write(`file units: ${fileUnits.filter((u) => unitRead(ledger, u.id)).length}/${fileUnits.length} recorded\n`);
     }
   } else {
     process.stdout.write('approved scope: none recorded; no run may read until the maintainer sets one\n');
@@ -1859,14 +1865,13 @@ function huntStatus(root: string, flags: Record<string, string>): void {
   const scope = approvedScope(docLedger)!;
   const hunt: Ledger = loadLedger(flags.ledger) ?? {};
   const { slices, fileUnits } = enumerate(root, flags['private-root'], scope);
-  const fileHash = new Map(fileUnits.map((u) => [u.id, u.hash]));
   const areas = slices.filter((s) => s.files).sort((a, b) => scopeIndex(scope, a) - scopeIndex(scope, b));
-  const huntStale = (s: Slice): boolean => s.files!.some((id) => hunt.units?.[id] !== fileHash.get(id));
+  const huntStale = (s: Slice): boolean => s.files!.some((id) => !unitRead(hunt, id));
   const open = areas.filter(huntStale);
-  const waiting = new Set(open.filter((s) => isStale(docLedger, s, fileHash)).map((s) => s.id));
+  const waiting = new Set(open.filter((s) => isStale(docLedger, s)).map((s) => s.id));
   process.stdout.write(`hunt: ${areas.length - open.length}/${areas.length} scope slices hunted, ${waiting.size} waiting on doc sync\n`);
   for (const s of open.slice(0, 5)) {
-    const due = s.files!.filter((id) => hunt.units?.[id] !== fileHash.get(id)).length;
+    const due = s.files!.filter((id) => !unitRead(hunt, id)).length;
     process.stdout.write(`  next: ${s.id} (${due} units${waiting.has(s.id) ? ', waiting on doc sync' : ''})\n`);
   }
   process.stdout.write(`rulings recorded: ${hunt.rulings?.length ?? 0}\n`);

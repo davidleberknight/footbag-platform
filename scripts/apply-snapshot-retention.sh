@@ -9,7 +9,7 @@
 # The backup producer writes a snapshot every five minutes under routine/, and
 # promotes the first run of each hour to hourly/ and the first of each day to
 # daily/. The generations exist so the history thins with age instead of keeping every
-# six-minute point for a month: fine grain for two days, hourly for weeks, daily
+# five-minute point for a month: fine grain for two days, hourly for weeks, daily
 # for far longer. On production the promoted generations are also what crosses the
 # wire to the disaster-recovery bucket, so the same change narrows replication
 # from every object to the two promoted generations.
@@ -72,14 +72,17 @@
 #   scripts/apply-snapshot-retention.sh --target production
 #   scripts/apply-snapshot-retention.sh --target production --verify
 #   scripts/apply-snapshot-retention.sh --target production --from-step 3
-#   ... --yes   accept every confirmation, where no terminal is attached
+#   ... --yes   accepted but has no effect here: this script asks no confirmation
+#               itself and does not pass --yes to terraform-apply.sh, which owns
+#               the typed APPLY in step 2 and needs a terminal
 #   ... --profile <name>   AWS profile for the read-only checks
 #
 # --dry-run and --verify apply nothing. --dry-run reads no AWS at all.
 #
 # Test seams (CI only; operators never set these): RETENTION_AWS_BIN and
-# RETENTION_TERRAFORM_BIN point the two external commands at stubs, so the gate
-# and the step sequencing can be exercised without an account. Both are
+# RETENTION_TERRAFORM_BIN point the two external commands at stubs, and
+# RETENTION_TERRAFORM_APPLY replaces scripts/terraform-apply.sh, so the gate
+# and the step sequencing can be exercised without an account. Each is
 # announced loudly when set, because a run that silently used a stub would prove
 # nothing about the estate.
 set -euo pipefail
@@ -91,10 +94,8 @@ FROM_STEP=1
 AWS_REGION_ARG="${AWS_REGION:-us-east-1}"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-# confirm_from_tty is the shared confirmation helper: it reads the answer from
-# /dev/tty rather than stdin, refuses when no terminal exists and --yes was not
-# given, and honours --yes. Reused rather than re-implemented so every operator
-# script prompts the same way.
+# host-env-remote.sh is the shared helper library. This script asks no
+# confirmation itself: the typed APPLY in step 2 belongs to terraform-apply.sh.
 # shellcheck source=lib/host-env-remote.sh
 source "${REPO_ROOT}/scripts/lib/host-env-remote.sh"
 # Sourced here for the profile name, which the default below needs. The identity
@@ -129,8 +130,9 @@ TIER_RULE_IDS=("expire-routine-stream" "expire-hourly-tier" "expire-daily-tier")
 # stalled rather than merely late. backup-db.sh promotes the first run of each
 # hour into hourly/ and the first of each day into daily/, so on a healthy host
 # the newest hourly/ object is under an hour old and the newest daily/ object
-# under a day. Each threshold below allows exactly one missed promotion; two in a
-# row is a stall. These are the gate's own tolerances and are not read from the
+# under a day. Ages are whole hours, rounded down, and a generation counts as
+# stalled only when its age is strictly greater than the threshold, so the hourly
+# check passes ages up to 3 whole hours and the daily check up to 48. These are the gate's own tolerances and are not read from the
 # tree, because the cadence they encode is the producer's, not Terraform's.
 HOURLY_MAX_AGE_HOURS=3
 DAILY_MAX_AGE_HOURS=48

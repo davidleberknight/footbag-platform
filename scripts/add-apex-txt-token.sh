@@ -23,10 +23,11 @@
 #      is written: the baseline the run's own change is judged against.
 #   4. Shows the values-file change and writes it through the symlink, keeping
 #      a copy of what it replaced. Every token given goes in this one write. It
-#      asks nothing here: the run's one typed APPLY is the apply's, below.
+#      asks nothing here: the run's typed APPLYs are the apply's, below.
 #   5. Applies through scripts/terraform-apply.sh --dns-records-only, which
 #      refuses any change that is not a Route 53 record created or updated in
-#      place, shows Terraform's plan, and asks for the typed APPLY. One apply
+#      place, shows Terraform's plan, and asks for the typed APPLY twice: once
+#      to change DNS, then once to apply the plan shown. One apply
 #      publishes every token. When the apply is declined, refused or fails and
 #      Route 53 still serves exactly what it did before, the values file is put
 #      back as it was; when Route 53 has changed, or cannot be read, the file
@@ -498,7 +499,7 @@ cleanup_files() {
 cr_cleanup cleanup_files
 cr_cleanup on_unfinished_exit
 
-# The apply asks for the one APPLY at the terminal, so a run with none is
+# The apply asks for its typed APPLYs at the terminal, so a run with none is
 # refused here, before the values file is written, not by the apply after it.
 if ! { true >/dev/tty; } 2>/dev/null; then
   cr_die "no terminal, and the apply asks for its APPLY at one. Nothing has changed."
@@ -517,7 +518,7 @@ if (( WRITE_FILE )); then
     || cr_die "the values-file change could not be shown, so it is not confirmed. Nothing has changed."
   echo ""
   echo "This adds the ${PROVIDERS[*]} token(s) to $LIST_NAME, keeping every string"
-  echo "Route 53 already serves. The one APPLY comes after Terraform's plan, below;"
+  echo "Route 53 already serves. The apply's typed APPLYs come after Terraform's plan, below;"
   echo "if the apply does not go ahead, the values file is put back as it was."
   echo ""
   # Mode 600, like the file it copies: the values file carries operator CIDRs.

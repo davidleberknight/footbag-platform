@@ -7,6 +7,8 @@
 #   { printf '%s\n' "$SUDO_PASS";
 #     printf 'UNIT_SERVICE_B64=%q\n' "$svc";
 #     printf 'UNIT_TIMER_B64=%q\n'   "$tmr";
+#     printf 'RESTORE_TEST_SERVICE_B64=%q\n' "$rsvc";
+#     printf 'RESTORE_TEST_TIMER_B64=%q\n'   "$rtmr";
 #     cat scripts/internal/install-backup-timer-remote.sh;
 #   } | ssh REMOTE 'sudo -k -S -p "" bash'
 #
@@ -28,6 +30,8 @@
 # Required shell variables (provided by the caller's prepended assignments):
 #   UNIT_SERVICE_B64  base64 of ops/systemd/footbag-backup.service
 #   UNIT_TIMER_B64    base64 of ops/systemd/footbag-backup.timer
+#   RESTORE_TEST_SERVICE_B64  base64 of the footbag-restore-test.service unit
+#   RESTORE_TEST_TIMER_B64    base64 of the footbag-restore-test.timer unit
 #
 # The caller sends scripts/lib/closing-report-remote.sh on the same stream just
 # ahead of this body. Every problem met here is marked with crr_error or

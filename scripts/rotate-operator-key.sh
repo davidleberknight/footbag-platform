@@ -77,8 +77,8 @@
 #   --issue            Mint the replacement.
 #   --retire <key-id>  Verify, then deactivate the named predecessor.
 #   --delete <key-id>  Delete a predecessor that is already inactive.
-#   --yes              Accept the typed confirmation in advance, for a run with
-#                      no terminal attached.
+#   --yes              Refused: these keys reach production's account, so the
+#                      typed confirmation is asked at the terminal every time.
 #
 # Test seams (CI only; operators never set these):
 #   ROTATE_KEY_AWS_BIN          replaces the aws CLI

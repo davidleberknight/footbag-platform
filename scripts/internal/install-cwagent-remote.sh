@@ -2,16 +2,21 @@
 # Root-side body of scripts/install-cwagent-staging.sh.
 #
 # Invoked via:
-#   { cat;
+#   { printf '%s\n' "$SUDO_PASS";
 #     printf 'CWAGENT_AKID=%q\n' "$AKID";
 #     printf 'CWAGENT_SAK=%q\n' "$SAK";
-#     cat scripts/internal/install-cwagent-remote.sh;
+#     printf 'CWAGENT_VERSION=%q\n' "$VERSION";
+#     printf 'CWAGENT_URL=%q\n' "$URL";
+#     printf 'CWAGENT_SHA256=%q\n' "$SHA256";
+#     cat scripts/lib/closing-report-remote.sh scripts/internal/install-cwagent-remote.sh;
 #   } | ssh REMOTE 'sudo -k -S -p "" bash'
 #
-# (cat consumes operator stdin = password line; the printf lines emit shell
-# variable assignments; the final cat appends this body. ssh stdin = password
-# + assignments + body. sudo -S consumes the password; bash inherits the rest
-# and runs the assignments and this body as root.)
+# (The first printf sends exactly one password line, which sudo -S consumes; a
+# bare cat of the operator's credential file would forward every line of it and
+# bash would run any second line as root. The other printf lines emit shell
+# variable assignments; the final cat appends the report library and this body.
+# bash inherits everything after the password line and runs the assignments and
+# this body as root.)
 #
 # The caller sends scripts/lib/closing-report-remote.sh on the same stream just
 # ahead of this body, because a body arriving on stdin cannot source anything.

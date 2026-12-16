@@ -38,6 +38,8 @@
 #      installer is checksum-verified.
 #   4. gitleaks at the push gate's version, unless docker can supply it.
 #   5. Terraform at the push gate's version.
+#   5a. jq, age, sqlite3 and ffmpeg, each at its pin: jq and age downloaded and
+#      checksum-verified, sqlite3 and ffmpeg built through docker.
 #   6. npm dependencies from the lockfile, unless node_modules already holds
 #      every package the lockfile pins at its pinned version.
 #   7. Playwright's Chromium with its system libraries.

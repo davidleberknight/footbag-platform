@@ -57,7 +57,8 @@
 # Required shell variables:
 #   MODE                        preview | packages | layout | dbdir
 #   for preview:  AMAZON_LINUX_RELEASE
-#   for packages: DOCKER_PACKAGE DOCKER_ENGINE_HOST AMAZON_LINUX_RELEASE
+#   for packages: FOOTBAG_ENV (production | staging; sizes the swap file)
+#                 DOCKER_PACKAGE DOCKER_ENGINE_HOST AMAZON_LINUX_RELEASE
 #                 SQLITE_VERSION SQLITE3_B64 RSYNC_PACKAGE AWSCLI_PACKAGE
 #                 COMPOSE_VERSION COMPOSE_URL COMPOSE_SHA256
 #                 SQLITE3_B64 is the pinned sqlite3 binary the workstation built,

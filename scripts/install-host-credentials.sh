@@ -206,9 +206,6 @@ if [[ "$ACTION" != "install" && ( "$ROTATE" == "1" || -n "$KEYS_FILE" ) ]]; then
   exit 2
 fi
 
-# Only an install carries a credential to a host. Demanding the redirect on a
-# retirement would point a password file at a command with no use for one, which
-# is how a password ends up answering a confirmation prompt.
 # The install and the retirement both reach the host and both therefore need the
 # sudo password. Only --delete does not: by then the key is already inactive and
 # the host has been observed working without it, so there is nothing left to
@@ -224,9 +221,11 @@ if [[ "$ACTION" != "delete" && "$TARGET" == "staging" && -t 0 ]]; then
   # footbag-operator holder on the shared account need different files, and
   # naming either outright is wrong for the other.
   _cred="~/AWS/<your credential file>"
+  _what="<keys-file>"
+  [[ "$ACTION" == "retire" ]] && _what="--retire ${OLD_KEY}"
   operator_credential_select "$SSH_ALIAS" "$TARGET" 2>/dev/null \
     && _cred="$OPERATOR_CREDENTIAL_DISPLAY"
-  echo "       Run via: < ${_cred} bash scripts/install-host-credentials.sh --target $TARGET <keys-file>" >&2
+  echo "       Run via: < ${_cred} bash scripts/install-host-credentials.sh --target $TARGET ${_what}" >&2
   echo "" >&2
   usage >&2
   exit 1
@@ -281,7 +280,7 @@ confirm_host() {
   require_host_is "$SSH_ALIAS" "$TARGET" || exit 1
 }
 
-# ── Retirement, which reaches no host ────────────────────────────────────────
+# ── Retirement, which reaches the host ───────────────────────────────────────
 #
 # Before this existed, the runbook ended with three hand-typed steps and a
 # rotation therefore finished with two live keys: minting the replacement is the
@@ -300,8 +299,11 @@ confirm_host() {
 if [[ "$ACTION" != "install" ]]; then
   # The retirement connects, so it needs the pinned host key exactly as the
   # install does: a first connection to a substituted host would be handed the
-  # sudo password as line one of the stream.
-  require_pinned_known_hosts || exit 1
+  # sudo password as line one of the stream. The delete reaches no host and
+  # needs no pinned key.
+  if [[ "$ACTION" == "retire" ]]; then
+    require_pinned_known_hosts || exit 1
+  fi
   SSH_OPTS=("${FOOTBAG_SSH_PIN_OPTS[@]}" -o "ConnectTimeout=10" -o "ServerAliveInterval=15" -o "ServerAliveCountMax=4")
 
   case "$ACTION" in
@@ -540,8 +542,8 @@ Sensitivity: environment-wide, ${TARGET}.
 NEVER delete and recreate this user to rotate it: the runtime role's
 trust policy resolves to its internal unique id, so a recreated user of
 the same name refuses every AssumeRole with no terraform diff.
-Rotation: scripts/install-host-credentials.sh --target ${TARGET}, then
---retire <old-id>, then --delete <old-id>."
+Rotation: scripts/install-host-credentials.sh --target ${TARGET} --rotate,
+then --retire <old-id>, then --delete <old-id>."
 
   # The key library's cleanup decides from how far the key travelled whether an
   # unfinished run may withdraw it, and what it prints is an instruction the
@@ -697,8 +699,14 @@ if (( ROTATE == 1 )); then
 fi
 
 echo
+_hint_redirect=""
+if [[ "$TARGET" == "staging" ]]; then
+  _hint_redirect="< <operator credential file> "
+  operator_credential_select "$SSH_ALIAS" "$TARGET" 2>/dev/null \
+    && _hint_redirect="< ${OPERATOR_CREDENTIAL_DISPLAY} "
+fi
 echo "Prove the chain from the host, then retire the predecessor if this was a rotation:"
-echo "  bash scripts/install-host-credentials.sh --target ${TARGET} \\"
+echo "  ${_hint_redirect}bash scripts/install-host-credentials.sh --target ${TARGET} \\"
 echo "    --retire <old-key-id>"
 echo "  bash scripts/install-host-credentials.sh --target ${TARGET} \\"
 echo "    --delete <old-key-id>"

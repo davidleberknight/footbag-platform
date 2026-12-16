@@ -58,7 +58,7 @@ usage() {
 Usage: scripts/arm-cwagent-alarms.sh --target staging|production [--profile <p>] [--yes]
 
 Runs the metric proof, flips enable_cwagent_alarms in that environment's values
-file, applies, and confirms the three alarms exist. Refuses if the proof fails.
+file, applies, and lists the host alarms back. Refuses if the proof fails.
 
   --yes   Accept the confirmation without being asked. The refusal a run with no
           terminal prints does not name this flag, because most scripts that
@@ -171,7 +171,7 @@ fi
 
 TFVARS_TMP="$(mktemp "${TMPDIR:-/tmp}/footbag-tfvars.XXXXXX")"
 TFVARS_BACKUP="$(mktemp "${TMPDIR:-/tmp}/footbag-tfvars-orig.XXXXXX")"
-# Three states, not two, because "the apply did not succeed" is not one outcome.
+# Four states, not two, because "the apply did not succeed" is not one outcome.
 #
 #   clean    nothing has been written; there is nothing to undo.
 #   written  the flag is true in the file and terraform has NOT been invoked.

@@ -163,10 +163,6 @@ services:
       # scripts/compose-dev.sh generates a
       # per-run value when neither the shell nor .env supplies one.
       INTERNAL_EVENT_SECRET: ${INTERNAL_EVENT_SECRET:?this stack runs NODE_ENV=production, so it needs a real value; launch via npm run compose:dev, which generates one}
-      # Dedicated SNS feedback-webhook key: separate from INTERNAL_EVENT_SECRET
-      # because the subscription URL carries it in the query string, where
-      # access logs capture it.
-      # Dedicated platform-alarm webhook key, separate for the same reason.
       # Expected publishing topic per SNS feed; both feeds refuse every delivery
       # when unset. There is no SNS in development, so they stay empty here and
       # the endpoints are inert, which is the honest local state.
@@ -307,7 +303,6 @@ services:
       CAPTCHA_ADAPTER: ${CAPTCHA_ADAPTER:-stub}
       TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:-}
       INTERNAL_EVENT_SECRET: ${INTERNAL_EVENT_SECRET:?this stack runs NODE_ENV=production, so it needs a real value; launch via npm run compose:dev, which generates one}
-      # Dedicated platform-alarm webhook key, separate for the same reason.
       # Expected publishing topic per SNS feed; both feeds refuse every delivery
       # when unset. There is no SNS in development, so they stay empty here and
       # the endpoints are inert, which is the honest local state.

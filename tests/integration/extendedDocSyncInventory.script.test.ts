@@ -319,9 +319,9 @@ describe('extended-doc-sync-inventory: slices', () => {
 });
 
 describe('extended-doc-sync-inventory: reading only what changed', () => {
-  it('reads tier A until it is recorded, then tier B, and reopens only the slice whose source changed', () => {
-    // Without this a rerun pays for the whole repository again; a change that did not
-    // reopen its slice would leave the drift it caused unread.
+  it('reads tier A until it is recorded, then tier B, and never reopens a slice already read when its source changes', () => {
+    // Without this a rerun pays for the whole repository again, and every bug fix sends
+    // its slice back to be read; the session making a change checks it itself.
     const first = inventory('first');
     expect(first.tier).toBe('A');
     expect(first.read.every((r: { tier: string }) => r.tier === 'A')).toBe(true);
@@ -336,8 +336,9 @@ describe('extended-doc-sync-inventory: reading only what changed', () => {
     try {
       write('src/services/thingService.ts', before.replace('creates and lists', 'creates, lists and retires'));
       const changed = inventory('changed', ['--ledger', ledger]);
-      expect(changed.tier).toBe('A');
-      expect(changed.read.map((r: { id: string }) => r.id)).toEqual(['service:thingService']);
+      expect(changed.tier).toBe('B');
+      expect(changed.read.map((r: { id: string }) => r.id)).toContain('service:ghostService');
+      expect(changed.read.map((r: { id: string }) => r.id)).not.toContain('service:thingService');
     } finally {
       write('src/services/thingService.ts', before);
     }
@@ -793,9 +794,9 @@ describe('extended-doc-sync-inventory: areas and file units', () => {
     expect(docText).not.toContain('Pages work without scripts.');
   });
 
-  it('reads each file once, a file-only area by its files, and again only the file that changed', () => {
-    // Rereading unchanged code spends the budget on nothing; a changed script never
-    // reread leaves its new behaviour unchecked against the documents.
+  it('reads each file once, a file-only area by its files, and after a change only a file never read', () => {
+    // Rereading a file a session already checked when it changed it sends whole scripts back
+    // for every bug fix; a file the documents newly name, never read, must still be read.
     const ledger = setScope('reuse', SCOPE);
     inv('reuse-1', ['--ledger', ledger, '--slice', 'area:1-cutover']);
     rec(ledger, 'reuse-1', { findings: [], rulings: [] });
@@ -808,12 +809,18 @@ describe('extended-doc-sync-inventory: areas and file units', () => {
     expect(st.stdout).toContain('file units: 8/8 recorded');
     put('scripts/rollback.sh', '# Restores the last release.\necho back again\n');
     try {
-      const after = inv('reuse-4', ['--ledger', ledger]);
-      expect(after.read.map((r: { id: string; units: string[] }) => [r.id, r.units])).toEqual([
-        ['area:2-rollback/files#1', ['file:scripts/rollback.sh']],
+      expect(inv('reuse-4', ['--ledger', ledger]).read).toEqual([]);
+      expect(ok(['--status', '--ledger', ledger]).stdout).toContain('approved scope: 3/3 slices recorded');
+      put('scripts/verify-back.sh', '# Proves the restore.\necho ok\n');
+      put('plan.md', PLAN.replace('Use rollback.sh to restore.', 'Use rollback.sh to restore, then `scripts/verify-back.sh`.'));
+      const named = inv('reuse-5', ['--ledger', ledger]);
+      expect(named.read.map((r: { id: string; units: string[] }) => [r.id, r.units])).toEqual([
+        ['area:2-rollback/files#1', ['file:scripts/verify-back.sh']],
       ]);
     } finally {
       put('scripts/rollback.sh', '# Restores the last release.\necho back\n');
+      put('plan.md', PLAN);
+      rmSync(join(ops, 'scripts/verify-back.sh'), { force: true });
     }
   });
 
@@ -910,10 +917,9 @@ describe('extended-doc-sync-inventory: areas and file units', () => {
     expect(freed.read.map((r: { id: string }) => r.id)).toEqual(['area:1-cutover']);
   });
 
-  it('accepts the approved doc edits without rereading unchanged code, and still rereads code that changed', () => {
-    // Without this every approved edit makes each file it cites stale, so the run after
-    // each asking session rereads whole scripts to recheck what was just ruled; with it
-    // applied blindly, a script changed meanwhile would be recorded unread.
+  it('accepts the approved doc edits only once every finding is ruled, and rereads nothing already read', () => {
+    // Accepting while a finding is open records text not yet ruled as checked; rereading a
+    // script a session changed sends it back for a check that session already made.
     const ledger = setScope('accept', SCOPE);
     inv('accept-1', ['--ledger', ledger]);
     rec(ledger, 'accept-1', { findings: [{ id: 'f1', slice: 'area:2-rollback' }], rulings: [] });
@@ -928,20 +934,16 @@ describe('extended-doc-sync-inventory: areas and file units', () => {
       const r = ok(['--accept-edits', '--ledger', ledger, '--from', join(scratch, 'accept-2.json')]);
       expect(r.stdout).toContain('area:2-rollback');
       expect(r.stdout).toContain('file:scripts/rollback.sh');
-      const after = inv('accept-3', ['--ledger', ledger]);
-      expect(after.read.map((x: { id: string; units: string[] }) => [x.id, x.units])).toEqual([
-        ['area:1-cutover/files#1', ['file:scripts/cut.sh']],
-      ]);
+      expect(inv('accept-3', ['--ledger', ledger]).read).toEqual([]);
     } finally {
       put('plan.md', PLAN);
       put('scripts/cut.sh', readFileSync(join(ops, 'scripts/cut.sh'), 'utf8').replace('echo changed\n', ''));
     }
   });
 
-  it('accepts the files the asking session fixed at once, and still rereads one anyone else changed', () => {
-    // Without this a fix made while other findings stay open makes its file due, and the
-    // next run rereads whole scripts to recheck what was just fixed; accepting a file not
-    // named, never read, or still under an open finding would record unchecked text read.
+  it('accepts the files the asking session fixed at once, refusing one unread or still under an open finding', () => {
+    // Accepting a file never read, or still under an open finding, would record unchecked
+    // text as read; a file anyone changed after its read is not sent back.
     const ledger = setScope('own', SCOPE);
     inv('own-1', ['--ledger', ledger, '--slice', 'area:1-cutover']);
     rec(ledger, 'own-1', {
@@ -971,19 +973,19 @@ describe('extended-doc-sync-inventory: areas and file units', () => {
       expect(JSON.parse(readFileSync(ledger, 'utf8')).findings.map((f: { id: string }) => f.id)).toEqual(['f2']);
       const next = inv('own-3', ['--ledger', ledger]);
       const files = next.read.filter((x: { kind: string }) => x.kind === 'file').flatMap((x: { units: string[] }) => x.units);
-      expect(files).toContain('file:scripts/internal/cut-remote.sh');
+      expect(files).not.toContain('file:scripts/internal/cut-remote.sh');
       expect(files).not.toContain('file:scripts/cut.sh');
+      expect(files).toContain('file:scripts/rollback.sh');
     } finally {
       put('scripts/cut.sh', cut);
       put('scripts/internal/cut-remote.sh', remote);
     }
   });
 
-  it('leaves a file recorded when a document edit only moves the lines about it, and rereads it when one of them changes', () => {
-    // A line added near the top of a runbook moves the number of every line below it; if
-    // that made each script cited further down due, every parallel fix to a document would
-    // send whole scripts back to be read with nothing about them changed. A line about the
-    // script that really changed must still bring it back.
+  it('leaves a file recorded when a document edit moves or rewords the lines about it', () => {
+    // A line added near the top of a runbook moves the number of every line below it, and a
+    // fix rewords the line about the script it fixed; if either made the script due, every
+    // parallel fix to a document would send whole scripts back to be read.
     const ledger = setScope('moved', SCOPE);
     inv('moved-1', ['--ledger', ledger, '--slice', 'area:1-cutover']);
     rec(ledger, 'moved-1', { findings: [], rulings: [] });
@@ -995,7 +997,8 @@ describe('extended-doc-sync-inventory: areas and file units', () => {
       expect(files(moved).filter((u) => AREA1_FILES.includes(u))).toEqual([]);
       put('plan.md', PLAN.replace('Run `scripts/cut.sh --target production`.', 'Run `scripts/cut.sh --target production --dry-run` first.'));
       const edited = inv('moved-3', ['--ledger', ledger]);
-      expect(files(edited)).toContain('file:scripts/cut.sh');
+      expect(files(edited).filter((u) => AREA1_FILES.includes(u))).toEqual([]);
+      expect(files(edited)).toContain('file:scripts/rollback.sh');
     } finally {
       put('plan.md', PLAN);
     }
@@ -1030,7 +1033,7 @@ describe('extended-doc-sync-inventory: areas and file units', () => {
       const fresh = join(scratch, 'rebase-fresh.json');
       const r = ok(['--rebase-fingerprints', '--ledger', ledger, '--from', fresh, '--texts', runDir]);
       expect(r.stdout).toContain('rebased 3 file units; 1 changed and stay due: file:scripts/feed.sh');
-      expect(files(inv('rebase-after', ['--ledger', ledger])).filter((u) => AREA1_FILES.includes(u))).toEqual(['file:scripts/feed.sh']);
+      expect(files(inv('rebase-after', ['--ledger', ledger])).filter((u) => AREA1_FILES.includes(u))).toEqual([]);
       const hunt = runOps(['--rebase-fingerprints', '--ledger', ledger, '--from', fresh, '--texts', runDir, '--purpose', 'hunt']);
       expect(hunt.status).toBe(2);
       expect(hunt.stderr).toContain('the hunt rebases nothing');

@@ -16,7 +16,9 @@
 #               screening adapter's answer for three addresses. Nothing is
 #               written: the containers are only read and asked.
 #   error-line  one deliberate error line, written to the web container's own
-#               standard output as root, so it travels the path every app line
+#               standard output as the node user (the container drops every
+#               capability, so root cannot open that user's descriptor), so it
+#               travels the path every app line
 #               does: the logging driver, the app log group, its metric filter.
 #
 # Receives on the stream, after scripts/lib/closing-report-remote.sh:
