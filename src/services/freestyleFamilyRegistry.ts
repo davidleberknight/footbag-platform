@@ -222,11 +222,6 @@ export function familyPageHref(slug: string): string | null {
   return isOfficialFamilyParent(slug) ? `/freestyle/families/${slug}` : null;
 }
 
-/** The structure every member of a family keeps, or null. */
-export function getFamilyInvariant(familySlug: string): string | null {
-  return snapshot().bySlug.get(familySlug)?.sharedStructure ?? null;
-}
-
 /** The family note shown on the family's anchor trick's page, or null. */
 export function familyTrickPageNote(familySlug: string): string | null {
   return snapshot().bySlug.get(familySlug)?.trickPageNote ?? null;

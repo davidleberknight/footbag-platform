@@ -5649,7 +5649,7 @@ CREATE TABLE freestyle_families (
   importance              TEXT,                           -- why the family matters; NULL = no section
   how_to_recognize_json   TEXT NOT NULL DEFAULT '[]',     -- JSON array of recognition cues, in order; [] = no section
   related_family_slugs_json TEXT NOT NULL DEFAULT '[]',   -- JSON array of other family slugs, in order; [] = no section
-  shared_structure        TEXT,                           -- the structure every member keeps, shown on the By-family browse and the anchor trick's page; NULL = none
+  shared_structure        TEXT,                           -- the structure every member keeps, curator reference only and not shown on public pages; NULL = none
   trick_page_note         TEXT,                           -- the family note on its anchor trick's page; NULL = none
   created_at              TEXT NOT NULL,
   created_by              TEXT NOT NULL,
