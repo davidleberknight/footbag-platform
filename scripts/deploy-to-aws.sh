@@ -67,6 +67,11 @@ MODES (mutually exclusive)
                                older than the database, lacking a
                                contraction migration it has had, as an
                                emergency rollback does.
+  --launch-release             Production code-only only: the launch deploy.
+                               Refuses unless HEAD is the commit of the last
+                               tag the cutover log certifies, and pass 3's
+                               record still proves it. Other code deploys,
+                               fixes after go-live included, omit it.
 
 DATA SOURCE (opt-in DB rebuild; mutually exclusive)
 ─────────────────────────────────────────────────────────────────────
@@ -224,6 +229,7 @@ FROM_CSV="no"        # explicit alias for default rebuild source
 ALL_DATA="no"        # --from-csv build + member intake applied and shipped (full migration load)
 PUBLIC_DATA="no"     # --db-only build from committed public inputs; staging only, no private checkout
 FINAL_MEMBER_LOAD="no"  # production --all-data only: the final cutover member load
+LAUNCH_RELEASE="no"     # production code-only only: the launch deploy, which ships the last certified tag
 # --seed-test-personas: after the deploy completes, seed the canonical persona
 #   catalog inside the staging web container. Staging only: production never
 #   carries test personas, so the flag is refused for a production target.
@@ -277,6 +283,7 @@ for arg in "${EXPANDED_ARGS[@]+"${EXPANDED_ARGS[@]}"}"; do
     --all-data)            ALL_DATA="yes" ;;
     --public-data)         PUBLIC_DATA="yes" ;;
     --final-member-load)   FINAL_MEMBER_LOAD="yes" ;;
+    --launch-release)      LAUNCH_RELEASE="yes" ;;
     --seed-test-personas) SEED_TEST_PERSONAS="yes" ;;
     --refresh-test-personas) REFRESH_TEST_PERSONAS="yes"; REFRESH_ASKED_EXPLICITLY="yes" ;;
     --no-refresh-personas) NO_REFRESH_FLAG="yes" ;;
@@ -333,14 +340,25 @@ if [[ "$FINAL_MEMBER_LOAD" == "yes" ]] && \
   exit 2
 fi
 
+# The launch deploy is the code-only deploy that opens the site, so the flag
+# that marks it means nothing on staging, on a rebuild or on a reused database.
+if [[ "$LAUNCH_RELEASE" == "yes" ]] && \
+   [[ "${DEPLOY_TARGET:-footbag-staging}" != "footbag-production" || "$ANY_REBUILD" == "yes" || "$MODE" == "reuse" ]]; then
+  cr_error "--launch-release is only meaningful on a production code-only deploy."
+  exit 2
+fi
+
 # The final load ships what the last readiness pass (pass 3) certified, plus
 # whatever changed since and was proved the way the change needs: every change
 # is proved by re-running exactly the certified steps it made stale. So the load
 # goes ahead only when pass 3's record still proves this tree, as the sitting
 # judges it from the cutover log: every step's last row ok and current for what
 # it runs and reads, and every change since the certified tag read by some step
-# or by this load (whose data-quality checks prove its own inputs). A tag, a log
-# or a tree that cannot be read proves nothing, so it refuses too.
+# or by this load (whose data-quality checks prove its own inputs). A tag counts
+# as certified only once the release-candidate check passed on its commit and
+# the log records it, so a tag named by hand with no check behind it moves
+# nothing. A tag, a log or a tree that cannot be read proves nothing, so it
+# refuses too.
 if [[ "$FINAL_MEMBER_LOAD" == "yes" ]]; then
   # Test seam (CI only): the tree whose tags, log and changes are read.
   rc_root="${DEPLOY_TO_AWS_RC_ROOT:-$REPO_ROOT}"
@@ -348,14 +366,38 @@ if [[ "$FINAL_MEMBER_LOAD" == "yes" ]]; then
     && echo "SYNTHETIC: DEPLOY_TO_AWS_RC_ROOT='${rc_root}' -- this run proves nothing about the release." >&2
   # shellcheck source=lib/release-candidate.sh
   source "${SCRIPT_DIR}/lib/release-candidate.sh"
-  rc_tag="$(rc_logged_tag "$rc_root" "${rc_root}/footbag_private_repo/cutover/CUTOVER_LOG.md" --merged)" \
-    || cr_die "no certified release could be found: the cutover log must name a tag of this history beside its full SHA. Nothing was built or deployed."
+  rc_tag="$(rc_certified_tag "$rc_root" "${rc_root}/footbag_private_repo/cutover/CUTOVER_LOG.md" --merged)" \
+    || cr_die "no certified release could be found: the cutover log must name a tag of this history beside its full SHA, and record the release-candidate check (p3-1) ok at that SHA. Nothing was built or deployed."
   rc_env=()
   [[ -n "${DEPLOY_TO_AWS_RC_ROOT:-}" ]] && rc_env=("SITTING_ROOT=${rc_root}")
   cr_run "pass 3 still proves this tree" -- env "${rc_env[@]}" bash "${SCRIPT_DIR}/production-readiness-sitting.sh" \
       --target production --pass 3 --lapsed-since "refs/tags/${rc_tag}" \
     || cr_die "pass 3's record does not prove this tree: re-run each step listed above, or the pass, on this code. Nothing was built or deployed."
   cr_proved "pass 3's record proves this tree: every step current, every change since ${rc_tag} proved"
+fi
+
+# The launch ships the last certified release and nothing else: HEAD must be the
+# commit of the last tag the cutover log certifies, wherever HEAD sits against
+# it, so an older tag left checked out after a newer fix was certified is
+# refused. Pass 3's record must still prove it, as for the final load, so a fix
+# landed between the final load and the launch has re-run its stale steps.
+# Every other production code deploy, a fix after go-live included, takes no
+# flag and needs no tag.
+if [[ "$LAUNCH_RELEASE" == "yes" ]]; then
+  # Test seam (CI only): the tree whose tags, log and changes are read.
+  rc_root="${DEPLOY_TO_AWS_RC_ROOT:-$REPO_ROOT}"
+  [[ -n "${DEPLOY_TO_AWS_RC_ROOT:-}" ]] \
+    && echo "SYNTHETIC: DEPLOY_TO_AWS_RC_ROOT='${rc_root}' -- this run proves nothing about the release." >&2
+  # shellcheck source=lib/release-candidate.sh
+  source "${SCRIPT_DIR}/lib/release-candidate.sh"
+  rc_launch_release "$rc_root" "${rc_root}/footbag_private_repo/cutover/CUTOVER_LOG.md" \
+    || cr_die "this is not the release the launch ships: ${RC_LAUNCH_REFUSAL}. Nothing was built or deployed."
+  rc_env=()
+  [[ -n "${DEPLOY_TO_AWS_RC_ROOT:-}" ]] && rc_env=("SITTING_ROOT=${rc_root}")
+  cr_run "pass 3 still proves the launch release" -- env "${rc_env[@]}" bash "${SCRIPT_DIR}/production-readiness-sitting.sh" \
+      --target production --pass 3 --lapsed-since "refs/tags/${RC_LAUNCH_TAG}" \
+    || cr_die "pass 3's record does not prove the launch release: re-run each step listed above on this code. Nothing was built or deployed."
+  cr_proved "this is the launch release: HEAD is ${RC_LAUNCH_TAG}, the last certified tag, and pass 3's record proves it"
 fi
 
 # Production has exactly two modes: code-only, and code with a database built in

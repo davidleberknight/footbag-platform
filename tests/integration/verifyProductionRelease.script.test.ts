@@ -20,7 +20,7 @@
  */
 import { describe, it, expect, afterAll } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, writeFileSync, copyFileSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync, copyFileSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { createScratchDir, removeScratch } from '../fixtures/scratchDir';
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
@@ -31,12 +31,14 @@ const CHECK = 'Type-check and test';
 const SHIPPED = [
   'scripts/verify-production-release.sh',
   'scripts/lib/production-release-gate.sh',
+  'scripts/lib/release-candidate.sh',
   'scripts/lib/closing-report.sh',
   'scripts/lib/closing-report-remote.sh',
   'scripts/lib/verdict-banner.sh',
 ];
 const ESCAPE_HATCHES = ['FOOTBAG_SKIP_SCHEMA_DRIFT_CHECK', 'FOOTBAG_KEEP_DB_ACK_SCHEMA_DRIFT', 'FOOTBAG_AUTO_KILL_DB_LOCK_HOLDERS'];
 const SEAM = 'FOOTBAG_GH_BIN';
+const CUTOVER_LOG = 'footbag_private_repo/cutover/CUTOVER_LOG.md';
 
 const scratch: string[] = [];
 afterAll(() => scratch.forEach((s) => removeScratch(s)));
@@ -70,6 +72,14 @@ function fixture(): Fixture {
     mkdirSync(join(work, rel, '..'), { recursive: true });
     copyFileSync(join(REPO_ROOT, rel), join(work, rel));
   }
+  // The private checkout is ignored, as in the real tree, and its cutover log
+  // names no release-candidate tag yet: the freeze has not begun.
+  writeFileSync(join(work, '.gitignore'), '/footbag_private_repo\n');
+  mkdirSync(join(work, 'footbag_private_repo/cutover'), { recursive: true });
+  writeFileSync(join(work, CUTOVER_LOG), '# Cutover log\n');
+  // A release from the freeze on carries the frozen schema baseline.
+  mkdirSync(join(work, 'database'), { recursive: true });
+  writeFileSync(join(work, 'database/baseline-schema.sql'), 'CREATE TABLE t (id TEXT);\n');
   sh(work, 'git', ['add', '-A']);
   sh(work, 'git', ['commit', '-q', '-m', 'release candidate']);
   const url = `git@github.com:${CANONICAL}.git`;
@@ -574,6 +584,92 @@ describe('unfinished CI before go-live', () => {
     expect(existsSync(join(f.bin, 'aws-calls'))).toBe(false);
   });
 
+  // Defect caught: once production is live a release with no frozen schema
+  // baseline ships, so nothing proved its schema changes came as migrations;
+  // or the rule refuses every deploy before the freeze, when no baseline exists.
+  it('refuses a release with no schema baseline unless the marker reads exactly false', () => {
+    const f = fixture();
+    sh(f.work, 'git', ['rm', '-q', 'database/baseline-schema.sql']);
+    sh(f.work, 'git', ['commit', '-q', '-m', 'before the freeze']);
+    sh(f.work, 'git', ['push', '-q', 'origin', 'main']);
+    marker(f, 'false');
+    const pre = runDeploy(f);
+    expect(pre.rc, pre.stderr).toBe('rc=0');
+    for (const answer of ['true', null]) {
+      marker(f, answer);
+      const res = runDeploy(f);
+      expect(res.rc, String(answer)).toBe('rc=1');
+      expect(res.stderr, String(answer)).toContain('no database/baseline-schema.sql');
+    }
+  });
+
+  /** Tags HEAD and names the tag beside its full SHA in the cutover log, as the operator does at the freeze. */
+  function logTag(f: Fixture, tag: string): void {
+    sh(f.work, 'git', ['tag', tag]);
+    writeFileSync(join(f.work, CUTOVER_LOG), `${readFileSync(join(f.work, CUTOVER_LOG), 'utf8')}| T-0 | ${tag} at ${f.head()} |\n`);
+  }
+
+  // Defect caught: once the release candidate is frozen, a fix deployed to
+  // production by hand ships before CI has finished with it, because the
+  // relaxation meant for testing before the freeze still applies.
+  it('refuses unfinished CI once the cutover log names a release-candidate tag, naming the tag', () => {
+    for (const answer of [['in_progress'], []]) {
+      const f = fixture();
+      logTag(f, 'rc-1');
+      f.answerCi(answer);
+      marker(f, 'false');
+      const res = runDeploy(f);
+      expect(res.rc, `${answer}: ${res.stderr}`).toBe('rc=1');
+      expect(res.stderr, `${answer}`).toContain('names the release-candidate tag rc-1');
+      expect(res.stderr, `${answer}`).not.toContain(WARNED);
+    }
+  });
+
+  // Defect caught: a fix made after the freeze tag, on a later commit, escapes
+  // the freeze because only a tag on HEAD itself is looked for.
+  it('holds a later commit to finished CI when an earlier commit carries the logged tag', () => {
+    const f = fixture();
+    logTag(f, 'rc-1');
+    advanceMain(f);
+    f.answerCi(['in_progress']);
+    marker(f, 'false');
+    const res = runDeploy(f);
+    expect(res.rc, res.stderr).toBe('rc=1');
+    expect(res.stderr).toContain('names the release-candidate tag rc-1');
+  });
+
+  // Defect caught: a tag that is not in the cutover log, or a log naming a tag
+  // this history does not hold, starts the freeze, so testing on production
+  // waits on CI before anyone froze anything.
+  it('keeps the relaxation while no logged tag is in HEAD\'s history', () => {
+    const unlogged = fixture();
+    sh(unlogged.work, 'git', ['tag', 'rc-1']);
+    const elsewhere = fixture();
+    const before = elsewhere.head();
+    advanceMain(elsewhere);
+    logTag(elsewhere, 'rc-1');
+    sh(elsewhere.work, 'git', ['checkout', '-q', before]);
+    for (const [name, f] of [['tag not logged', unlogged], ['logged tag after HEAD', elsewhere]] as const) {
+      f.answerCi(['in_progress']);
+      marker(f, 'false');
+      const res = runDeploy(f);
+      expect(res.rc, `${name}: ${res.stderr}`).toBe('rc=0');
+      expect(res.stderr, name).toContain(WARNED);
+    }
+  });
+
+  // Defect caught: a cutover log that cannot be read is taken to mean no
+  // freeze, so a frozen release ships before CI has finished.
+  it('refuses unfinished CI when the cutover log cannot be read', () => {
+    const f = fixture();
+    rmSync(join(f.work, CUTOVER_LOG));
+    f.answerCi(['in_progress']);
+    marker(f, 'false');
+    const res = runDeploy(f);
+    expect(res.rc, res.stderr).toBe('rc=1');
+    expect(res.stderr).toContain('the cutover log or the tags could not be read');
+  });
+
   // Defect caught: stepping the host's operating system reports its commit as
   // proven by CI when CI had not finished.
   it('holds the Amazon Linux step to green CI', () => {
@@ -615,6 +711,64 @@ describe('unfinished CI before go-live', () => {
     expect(closingReport(strict.stderr)).toContain('is not green on every run yet');
     f.answerCi(['success']);
     expect(check('--ci-green').status, 'green CI passes it').toBe(0);
+  });
+});
+
+/**
+ * The launch question asked ahead of the notice window: the standalone check
+ * with --launch refuses whatever the launch deploy would refuse. The sitting it
+ * asks is a stand-in committed into the fixture, which records how it was asked
+ * and answers as the case says, since its own suite drives the real one.
+ */
+describe('the launch question before the window opens', () => {
+  function withSitting(f: Fixture, exit: number): string {
+    const calls = join(f.bin, 'sitting-calls');
+    mkdirSync(join(f.work, 'scripts'), { recursive: true });
+    writeFileSync(join(f.work, 'scripts/production-readiness-sitting.sh'),
+      `#!/usr/bin/env bash\nprintf '%s\\n' "$*" >> ${JSON.stringify(calls)}\nexit ${exit}\n`);
+    sh(f.work, 'git', ['add', '-A']);
+    sh(f.work, 'git', ['commit', '-q', '-m', 'the sitting']);
+    sh(f.work, 'git', ['push', '-q', 'origin', 'main']);
+    return calls;
+  }
+  /** Tags HEAD, names it in the log, and records the release-candidate check ok at its commit. */
+  function certify(f: Fixture, tag: string): void {
+    sh(f.work, 'git', ['tag', tag]);
+    const log = join(f.work, CUTOVER_LOG);
+    writeFileSync(log, `${readFileSync(log, 'utf8')}| T-0 | ${tag} at ${f.head()} |\n`
+      + `| 2027-01-03T00:00:00Z | 2027-01-03T00:01:00Z | production | p3-1 | scripts/verify-release-candidate.sh | ok | at ${f.head()}, 0 uncommitted, tree 000000000000 |\n`);
+  }
+  const check = (f: Fixture) => spawnSync('bash', [join(f.work, 'scripts/verify-production-release.sh'), '--launch'], {
+    cwd: f.work, encoding: 'utf8', env: { ...process.env, ...f.env }, ...SPAWN_GUARD,
+  });
+
+  // Defect caught: the preview passes a release the launch deploy then refuses,
+  // after the outbox is paused and the www address published.
+  it('refuses an older certified tag, naming the last one, and never asks the sitting', () => {
+    const f = fixture();
+    const calls = withSitting(f, 0);
+    certify(f, 'rc-1');
+    const older = f.head();
+    advanceMain(f);
+    certify(f, 'rc-2');
+    sh(f.work, 'git', ['checkout', '-q', older]);
+    const res = check(f);
+    expect(res.status, res.stderr).toBe(1);
+    expect(closingReport(res.stderr)).toContain('is not the last certified release-candidate tag rc-2');
+    expect(existsSync(calls)).toBe(false);
+  });
+
+  // Defect caught: the preview passes the last tag without asking whether pass
+  // 3 still proves it, or refuses it when pass 3 does.
+  it('asks the sitting about the last certified tag, and follows its answer', () => {
+    for (const [exit, status] of [[0, SEAM_PASS], [1, 1]] as const) {
+      const f = fixture();
+      const calls = withSitting(f, exit);
+      certify(f, 'rc-1');
+      const res = check(f);
+      expect(res.status, `${exit}: ${res.stderr}`).toBe(status);
+      expect(readFileSync(calls, 'utf8').trim()).toBe('--target production --pass 3 --lapsed-since refs/tags/rc-1');
+    }
   });
 });
 

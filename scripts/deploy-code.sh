@@ -218,6 +218,25 @@ RELEASE_LEDGER_LIB="${SCRIPT_DIR}/lib/release-ledger-remote.sh"
 # shellcheck source=lib/release-migrations.sh
 source "${SCRIPT_DIR}/lib/release-migrations.sh"
 RELEASE_MIGRATIONS="$(release_migrations_list "$REPO_ROOT")"
+# What the release says about the database's schema, compared by the host half
+# with the database it holds, before anything is promoted. On production the
+# comparison is always taken there, as root, whatever the entry point managed to
+# read, so a deploy started from any script, onto a stopped or a running stack,
+# meets it; elsewhere only when the entry point handed it on. A migrating deploy
+# expects the difference and a first install has no database, so neither takes
+# it. A fingerprint that cannot be built is refused, never sent as empty.
+# shellcheck source=lib/release-schema.sh
+source "${SCRIPT_DIR}/lib/release-schema.sh"
+RELEASE_BASELINE_SUM="$(release_baseline_sum "$REPO_ROOT")"
+EXPECTED_SCHEMA_FP=""
+if [[ -z "${MIGRATION_SQL:-}" && "$FIRST_INSTALL" != 1 ]]; then
+  if [[ "$REMOTE" == "footbag-production" ]]; then
+    EXPECTED_SCHEMA_FP="$(release_schema_fp "$REPO_ROOT" 2>&1)" \
+      || cr_die "the release's schema could not be read for the host's schema check (${EXPECTED_SCHEMA_FP}). Nothing was deployed."
+  else
+    EXPECTED_SCHEMA_FP="${FOOTBAG_SCHEMA_FP_ON_HOST:-}"
+  fi
+fi
 # Travels only with a pre-live one-off migration (scripts/deploy-migrate.sh sets
 # MIGRATION_ONE_OFF): the database-replacing deploy's own cutover guard, which
 # reads both cutover markers on the host, so the remote half can refuse a
@@ -795,6 +814,12 @@ send_remote_half() {
   printf 'RELEASE_MIGRATIONS=%q\n'          "$RELEASE_MIGRATIONS"
   printf 'MIGRATION_HISTORY=%q\n'           "$MIGRATION_HISTORY"
   printf 'ACCEPT_OLDER_RELEASE=%q\n'        "$ACCEPT_OLDER_RELEASE"
+  # The schema the host half holds the database to (empty: no check), and the
+  # checksum of the frozen schema baseline this release carries (empty: none),
+  # which once production is live it holds to the ledger's baseline row, so the
+  # baseline CI replays migrations from is the schema production was built from.
+  printf 'EXPECTED_SCHEMA_FP=%q\n'          "$EXPECTED_SCHEMA_FP"
+  printf 'RELEASE_BASELINE_SUM=%q\n'        "$RELEASE_BASELINE_SUM"
   printf 'FIRST_INSTALL=%q\n'               "$FIRST_INSTALL"
   printf 'REBOOT_FOLLOWS=%q\n'              "${FOOTBAG_BOOTSTRAP_REBOOT_FOLLOWS:-0}"
   printf 'EXPECTED_SQLITE_VERSION=%q\n'     "$PIN_SQLITE_VERSION"

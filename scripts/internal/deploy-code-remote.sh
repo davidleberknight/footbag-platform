@@ -576,7 +576,97 @@ if [[ -n "${MIGRATION_SQL:-}" && "$_pf_env" == "production" ]]; then
   migration_preflight "${_mp_dir}/footbag.db" "$_pf_profile" "$_pf_region" || exit 1
   unset _mp_dir
 fi
+
 unset _pf_env _pf_profile _pf_region
+
+# The schema-drift check, taken here as root before anything is promoted: on
+# production every code-only deploy sends it, whatever its entry point read; on
+# staging only when the entry point could not take it for want of a running web
+# container (a stopped stack, or one crash-looping), which is exactly the host a
+# fix or rollback deploy is for. The database is read directly, the same
+# table-and-column fingerprint taken with the host's sqlite3, and compared with
+# the one the workstation built from schema.sql. A database that cannot be read
+# is refused, never taken to match.
+#
+# On production only what the release needs and the database lacks is refused:
+# a database carrying more tables or columns than the release knows is one a
+# release older than an additive migration runs on, a rollback that is safe and
+# must not wait (the ledger checks below hold contractions to their own rule).
+# Elsewhere any difference is refused, since there the remedy is a rebuild.
+if [[ -n "${EXPECTED_SCHEMA_FP:-}" ]]; then
+  echo "== Checking the database's schema matches this release..."
+  _sf_dir="$(read_env FOOTBAG_DB_DIR)"
+  [[ -n "$_sf_dir" ]] || _sf_dir="/srv/footbag/db"
+  if [[ ! -r "${_sf_dir}/footbag.db" ]] \
+     || ! _sf_fp="$(sqlite3 -readonly "${_sf_dir}/footbag.db" "SELECT m.name || '|' || p.name FROM sqlite_schema m JOIN pragma_table_info(m.name) p WHERE m.type='table' AND m.name NOT LIKE 'sqlite_%' ORDER BY 1;" 2>&1)" \
+     || [[ -z "$_sf_fp" ]]; then
+    echo "ERROR: could not read the schema of ${_sf_dir}/footbag.db${_sf_fp:+ (${_sf_fp##*$'\n'})}, so it cannot be" >&2
+    echo "       shown to match this release. Nothing was promoted." >&2
+    exit 1
+  fi
+  # Rows the release needs that the database lacks, and rows only the database has.
+  _sf_missing="$(comm -23 <(sort -u <<< "$EXPECTED_SCHEMA_FP") <(sort -u <<< "$_sf_fp"))"
+  _sf_extra="$(comm -13 <(sort -u <<< "$EXPECTED_SCHEMA_FP") <(sort -u <<< "$_sf_fp"))"
+  if [[ -n "$_sf_missing" || ( -n "$_sf_extra" && "$(read_env FOOTBAG_ENV)" != "production" ) ]]; then
+    echo "ERROR: database/schema.sql differs from the schema of ${_sf_dir}/footbag.db. A code-only" >&2
+    echo "       deploy does not reapply the schema, so this code would crash on it. Once production" >&2
+    echo "       is live the fix is a numbered migration (scripts/deploy-migrate.sh); before go-live," >&2
+    echo "       a rebuild. Nothing was promoted." >&2
+    # One table|column per line, no spaces, so each word is one row.
+    # shellcheck disable=SC2086
+    [[ -z "$_sf_missing" ]] || printf '         the release needs, the database lacks: %s\n' $_sf_missing >&2
+    # shellcheck disable=SC2086
+    [[ -z "$_sf_extra" ]] || printf '         only the database has: %s\n' $_sf_extra >&2
+    exit 1
+  fi
+  if [[ -n "$_sf_extra" ]]; then
+    echo "    the database holds every table and column this release needs, and $(wc -l <<< "$_sf_extra") this release does not know (an earlier release than its migrations)"
+  else
+    echo "    the database's tables and columns match schema.sql"
+  fi
+  unset _sf_dir _sf_fp _sf_missing _sf_extra
+fi
+
+# Once production is live, the release's frozen schema baseline against the
+# baseline row of the database's ledger: CI proves each release's migrations
+# from that baseline, which is sound only if it is the schema production was
+# built from. A baseline edited, or one missing, would let a schema change past
+# CI with no migration behind it. Before launch every database is rebuilt, so
+# the check waits for the marker to read anything but exactly "false"; a marker
+# or a ledger that cannot be read is refused, never taken to match.
+if [[ "$(read_env FOOTBAG_ENV)" == "production" && "${FIRST_INSTALL:-0}" != "1" ]]; then
+  if ! _bl_live="$(AWS_PROFILE="$(read_env AWS_PROFILE)" aws ssm get-parameter --region "$(read_env AWS_REGION)" \
+      --name /footbag/production/app/production_live --query 'Parameter.Value' --output text 2>&1)"; then
+    echo "ERROR: could not read the production-live marker (${_bl_live##*$'\n'}), so this release's schema" >&2
+    echo "       baseline cannot be shown to need no check. Nothing was promoted." >&2
+    exit 1
+  fi
+  if [[ "$_bl_live" != "false" ]]; then
+    echo "== Checking this release's schema baseline is the one production was built from..."
+    _bl_dir="$(read_env FOOTBAG_DB_DIR)"
+    [[ -n "$_bl_dir" ]] || _bl_dir="/srv/footbag/db"
+    if ! _bl_row="$(sqlite3 -readonly "${_bl_dir}/footbag.db" \
+        "SELECT checksum FROM schema_migrations WHERE filename = 'baseline:schema.sql';" 2>&1)"; then
+      echo "ERROR: could not read the baseline row of the ledger in ${_bl_dir}/footbag.db (${_bl_row##*$'\n'})." >&2
+      echo "       Nothing was promoted." >&2
+      exit 1
+    fi
+    if [[ -z "${RELEASE_BASELINE_SUM:-}" ]]; then
+      echo "ERROR: production is live and this release carries no database/baseline-schema.sql, so" >&2
+      echo "       no check proved its schema changes came as migrations. Nothing was promoted." >&2
+      exit 1
+    fi
+    if [[ "$_bl_row" != "$RELEASE_BASELINE_SUM" ]]; then
+      echo "ERROR: this release's database/baseline-schema.sql (${RELEASE_BASELINE_SUM}) is not the schema" >&2
+      echo "       ${_bl_dir}/footbag.db was built from (${_bl_row:-no baseline row}). The baseline is never" >&2
+      echo "       edited once production is live. Nothing was promoted." >&2
+      exit 1
+    fi
+    echo "    the release's schema baseline is the one the database was built from"
+    unset _bl_dir _bl_row
+  fi
+  unset _bl_live
+fi
 
 # On production, the release's committed migrations against the host's ledger,
 # before anything is promoted: new code must not run on a database missing a

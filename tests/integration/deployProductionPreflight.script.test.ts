@@ -166,6 +166,7 @@ function drivePreflight({ leaf, last, remote, host, mainOmits = [], mainExtra = 
   // The shipped library, with the clean-tree, main and CI rules answered "pass":
   // their own suite drives them. Its reminder and its read of main's pins run as
   // shipped.
+  writeFileSync(join(lib, 'release-candidate.sh'), readFileSync(join(REPO_ROOT, 'scripts/lib/release-candidate.sh'), 'utf8'));
   writeFileSync(join(lib, 'production-release-gate.sh'),
     `${readFileSync(GATE_LIB, 'utf8')}\nproduction_release_gate_deploy() { echo "gate $1" >> ${JSON.stringify(log)}; return 0; }\n`);
   for (const smoke of ['smoke-local.sh', 'smoke-security.sh']) {

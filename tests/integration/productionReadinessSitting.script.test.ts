@@ -2945,6 +2945,41 @@ describe('the run lock, the mute on any exit, and lapsed rows', () => {
     expect(sit([...p01b, '--status']).out).toMatch(/p01b +LAPSED \(the tree changed since/);
   });
 
+  // Defect caught: a last-minute fix certified by the release-candidate check
+  // that ran on the freeze tag, never on the fix's own commit, because the
+  // check's row lapsed only when its own scripts changed.
+  it('lapses the release-candidate check for any change a deploy could ship, and not for documentation', () => {
+    const p31 = ['--target', 'production', '--pass', '3', '--from-step', 'p3-1', '--to-step', 'p3-1'];
+    sit(p31);
+    expect(sit([...p31, '--status']).out).toMatch(/p3-1 +RECORDED ok/);
+    mkdirSync(join(root, 'docs'), { recursive: true });
+    writeFileSync(join(root, 'docs', 'GUIDE.md'), 'v1\n');
+    expect(sit([...p31, '--status']).out).toMatch(/p3-1 +RECORDED ok/);
+    mkdirSync(join(root, 'src'), { recursive: true });
+    writeFileSync(join(root, 'src', 'fix.ts'), 'v1\n');
+    expect(sit([...p31, '--status']).out).toMatch(/p3-1 +LAPSED \(what it runs changed since [0-9a-f]{8}\)/);
+  });
+
+  // Defect caught: an application fix in the countdown sends the operator back
+  // to a schema baseline read the fix could not change; or a schema change
+  // leaves standing the baseline read made before it.
+  it('lapses the schema baseline read for a schema change, and not for an application change', () => {
+    mkdirSync(join(root, 'database'), { recursive: true });
+    writeFileSync(join(root, 'database', 'schema.sql'), 'v1\n');
+    git('add', '-A');
+    git('-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', 'schema');
+    // The stand-in names the schema files as the real script does.
+    writeFileSync(join(root, 'scripts', 'verify-release-candidate.sh'), `${readFileSync(join(root, 'scripts', 'verify-release-candidate.sh'), 'utf-8')}: HEAD:database/baseline-schema.sql\n`);
+    git('-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '-qam', 'reads the schema');
+    const p30z = ['--target', 'production', '--pass', '3', '--from-step', 'p3-0z', '--to-step', 'p3-0z'];
+    sit(p30z);
+    mkdirSync(join(root, 'src'), { recursive: true });
+    writeFileSync(join(root, 'src', 'fix.ts'), 'v1\n');
+    expect(sit([...p30z, '--status']).out).toMatch(/p3-0z +RECORDED ok/);
+    append('database/schema.sql', 'a schema fix');
+    expect(sit([...p30z, '--status']).out).toMatch(/p3-0z +LAPSED \(what it runs changed since [0-9a-f]{8}\)/);
+  });
+
   // Defect caught: a mistyped question read as an answer about the wrong pass,
   // a stretch of it, or a revision that names nothing.
   it.each([
@@ -3902,17 +3937,40 @@ describe('the cutover passes', () => {
     expect(ids).not.toMatch(/--all-data|--final-member-load|--from-csv/);
     const rebuild = at(/deploy_to_aws\.sh --target production$/m);
     expect(at(/ {2}p3-0 +ask /)).toBeLessThan(at(/deploy_to_aws\.sh --target staging$/m));
-    expect(at(/deploy_to_aws\.sh --target staging$/m)).toBeLessThan(at(/verify-release-candidate\.sh/));
-    expect(at(/run_all_tests\.sh --zap --audit/)).toBeLessThan(at(/verify-release-candidate\.sh/));
-    expect(at(/verify-release-candidate\.sh/)).toBeLessThan(rebuild);
+    expect(at(/deploy_to_aws\.sh --target staging$/m)).toBeLessThan(at(/verify-release-candidate\.sh$/m));
+    expect(at(/run_all_tests\.sh --zap --audit/)).toBeLessThan(at(/verify-release-candidate\.sh$/m));
+    expect(at(/verify-release-candidate\.sh$/m)).toBeLessThan(rebuild);
     for (const read of [/ {2}p3-3-b /, /verify-archive-edge\.sh/, /verify-preview\.sh/, /verify-prelive-probes\.sh/, /The prompted checklist on preview/]) {
       expect(at(read), String(read)).toBeGreaterThan(rebuild);
     }
 
     sit(pass('3', '--from-step', 'p3-0a', '--to-step', 'p3-0a'));
     sit(pass('3', '--from-step', 'p3-3b', '--to-step', 'p3-3b'));
-    expect([result('p3-0a'), result('p3-3b')]).toEqual(['skipped (needs p3-0)', 'skipped (needs p3-0 p3-1)']);
+    expect([result('p3-0a'), result('p3-3b')]).toEqual(['skipped (needs p3-0 p3-0z)', 'skipped (needs p3-0 p3-1)']);
     expect(firstCall(/deploy_to_aws/)).toBe(-1);
+  });
+
+  // Defect caught: a commit without its frozen schema baseline deployed to
+  // staging and put through the full test gate, the longest steps of the
+  // pass, before the release-candidate check refuses it and both run again.
+  it('reads the frozen schema baseline before the staging deploy, and deploys only once it passes', () => {
+    const stretch = pass('3', '--from-step', 'p3-0', '--to-step', 'p3-0a');
+    const baseline = 'scripts/verify-release-candidate.sh --baseline-only';
+    const ids = spawnSync('bash', [SCRIPT, ...pass('3'), '--dry-run'], { encoding: 'utf-8', ...SPAWN_GUARD }).stdout;
+    expect(ids.indexOf(baseline)).toBeGreaterThan(0);
+    expect(ids.indexOf(baseline)).toBeLessThan(ids.indexOf('deploy_to_aws.sh --target staging'));
+
+    writeRules([{ match: baseline, codes: [1] }]);
+    const refused = sit(stretch, YES(1));
+    expect(refused.status, refused.out).toBe(1);
+    expect(result('p3-0z')).toMatch(/^failed/);
+    expect(firstCall(/deploy_to_aws/)).toBe(-1);
+
+    writeRules([]);
+    const passed = sit(stretch, YES(1));
+    expect(passed.status, passed.out).toBe(0);
+    expect(result('p3-0z')).toBe('ok');
+    expect(stepCalls().map((c) => c.call).slice(-2)).toEqual([baseline, 'deploy_to_aws.sh --target staging']);
   });
 
   // Defect caught: footbag.org moved to the notice before the load is live, by
@@ -3957,6 +4015,56 @@ describe('the cutover passes', () => {
     sit(pass('4', '--from-step', 'p4-10a', '--to-step', 'p4-10a'));
     expect(result('p4-10a')).toMatch(why);
     expect(firstCall(/--set live/)).toBe(-1);
+  });
+
+  /** A pass 4 log holding exactly these rows: [step, finished at, result]. */
+  function loggedRows(entries: Array<[string, string, string?]>): void {
+    writeFileSync(logReal, `${LOG_HEAD}\n## 12. Production-readiness sitting, pass 4\n\n${HEADER}\n${entries.map(([id, at, res]) => `| ${at} | ${at} | production | ${id} | x | ${res ?? 'ok'} |  |`).join('\n')}\n`);
+  }
+  const AFTER = '2026-11-24T11:00:00Z';
+  const LATER = '2026-11-24T12:00:00Z';
+  const AFTER_LOAD = ['p4-8b', 'p4-9', 'p4-9a', 'p4-9b'];
+
+  // Defect caught: production made live after the final load was run a second
+  // time, on the payments pause and the rollback snapshot taken against the
+  // database that load replaced, because an ok row counts whenever it was made.
+  // A load that failed once its command started may already have replaced the
+  // database, so it renews them too; one skipped before it started does not.
+  it.each([
+    ['ok', true],
+    ['failed (exit 1)', true],
+    ['interrupted', true],
+    ['skipped (needs p4-7z)', false],
+    ['interrupted (not started)', false],
+    ['failed (health)', false],
+  ] as [string, boolean][])('owes the steps after the load again once the load runs again (its row: %s)', (loadResult, owed) => {
+    loggedRows([['p4-8a', AT], ...AFTER_LOAD.map((id): [string, string] => [id, AT]), ['p4-8a', AFTER, loadResult]]);
+    sit(pass('4', '--from-step', 'p4-10a', '--to-step', 'p4-10a'));
+    const goLive = result('p4-10a') ?? '';
+    // The snapshot's drill (p4-9a) is a read, which going live needs taken in
+    // its own run whatever the log holds, so only the two acts are judged here.
+    for (const id of ['p4-8b', 'p4-9']) {
+      expect(goLive, `${loadResult}: ${id}`).toMatch(owed ? new RegExp(`^skipped \\(needs .*\\b${id}\\b`) : new RegExp(`^(?!.*\\b${id}\\b)`));
+    }
+    expect(firstCall(/--set live/)).toBe(-1);
+  });
+
+  // Defect caught: a pause or snapshot taken again after the second load still
+  // read as owed, so the site can never go live after a reload.
+  it('counts the steps after the load once they have run again after it', () => {
+    loggedRows([['p4-8a', AT], ['p4-8a', AFTER], ...AFTER_LOAD.map((id): [string, string] => [id, LATER])]);
+    sit(pass('4', '--from-step', 'p4-10a', '--to-step', 'p4-10a'));
+    expect(result('p4-10a') ?? '').toMatch(/^skipped \(needs /);
+    expect(result('p4-10a') ?? '').not.toMatch(/\bp4-8b\b|\bp4-9\b(?!a)/);
+  });
+
+  // Defect caught: the status read shows the pre-cutover checklist and the
+  // payments pause as done after a newer load, so the operator stops short.
+  it('shows each step a newer load made owed again in --status', () => {
+    loggedRows([...AFTER_LOAD.map((id): [string, string] => [id, AT]), ['p4-8a', AFTER]]);
+    const r = sit(pass('4', '--status'));
+    for (const id of AFTER_LOAD) expect(r.out).toMatch(new RegExp(`\\b${id} +OWED AGAIN \\(p4-8a ran again after it\\)`));
+    expect(r.out).not.toMatch(/\bp4-8c +OWED AGAIN/);
   });
 
   // Defect caught: a marker read that passes on a production still reading
@@ -4132,7 +4240,7 @@ describe('the cutover passes', () => {
       'check-certificate-transparency.sh --domain footbag.org',
       // The launch deploy refuses on these rules, which would leave mail
       // paused half way through the window.
-      'verify-production-release.sh',
+      'verify-production-release.sh --launch',
       'check-env-health.sh --target production --burst-only --min-burst 30',
       'production-cutover.sh --target production --stage record-switch',
       'verify-cutover-notice.sh --front-door --expect-notice',
@@ -4146,7 +4254,7 @@ describe('the cutover passes', () => {
       'host-diagnostics.sh --target production outbox-pending',
       'outbound-mail-pause.sh --target production --pause --reason launch-base-address-change',
       'production-cutover.sh --target production --stage launch',
-      'deploy_to_aws.sh --target production',
+      'deploy_to_aws.sh --target production --launch-release',
     ]);
     expect(results().map((c) => [c[0], /^(applied|pass)\b/.test(c[1]!), /^\d{4}-\d{2}-\d{2}T/.test(c[2]!), c[3]]))
       .toEqual(RESULTS.map((label) => [label, true, true, 'keep me']));

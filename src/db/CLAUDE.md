@@ -32,8 +32,10 @@ fails on a table or column the register omits or names that the schema lacks.
 
 ### Where a schema change lands
 
-Before go-live: `database/schema.sql` alone. The whole database is replaced on every deploy, so the
-schema is whatever that file says, and `database/migrations/` stays empty.
+Before go-live: `database/schema.sql` alone, and from the release-candidate freeze also
+`database/baseline-schema.sql`, edited to match in the same commit. The whole database is replaced
+on every deploy, so the schema is whatever that file says, and `database/migrations/` stays empty.
+After go-live the baseline is never edited.
 
 After go-live: both. `schema.sql` stays the cumulative truth every fresh build is made from, and a
 migration file is the only way the change reaches the one database that is never rebuilt. Write one

@@ -913,9 +913,9 @@ describe('scripts/deploy-local-data.sh member-intake dispatch', () => {
       `| 2027-01-03T00:00:00Z | 2027-01-03T00:01:00Z | production | ${id} | ${cmd.replace(/\|/g, '\\|')} | ${except[id] ?? 'ok'} | at ${sha}, 0 uncommitted, tree 000000000000 |`);
     fs.appendFileSync(path.join(dir, 'footbag_private_repo/cutover/CUTOVER_LOG.md'), `\n## 11. Production-readiness sitting, pass 3\n\n${rows.join('\n')}\n`);
   }
-  // A throwaway repository: one commit, tagged, its tag and SHA in the cutover
-  // log, then one later commit that changes data alone, and pass 3 recorded ok
-  // on that commit.
+  // A throwaway repository: one commit, then one that changes data alone,
+  // tagged, with its tag and SHA named in the cutover log. Pass 3 is not yet
+  // recorded, so the tag is named but not certified.
   function certifiedTree(): { dir: string; git: (...args: string[]) => string; write: (rel: string, body: string) => void } {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'footbag-test-final-load-'));
     const git = (...args: string[]) => {
@@ -932,18 +932,18 @@ describe('scripts/deploy-local-data.sh member-intake dispatch', () => {
     write('.gitignore', 'footbag_private_repo/\n');
     for (const rel of ['src/app.ts', 'database/schema.sql', 'package.json', 'legacy_data/members.csv']) write(rel, 'v1\n');
     git('add', '-A');
-    git('commit', '-qm', 'certified');
-    git('tag', '-a', 'rc-1', '-m', 'candidate');
-    write('footbag_private_repo/cutover/CUTOVER_LOG.md', `| T-0 | rc-1 at ${git('rev-parse', 'HEAD')} |\n`);
+    git('commit', '-qm', 'code');
     write('legacy_data/members.csv', 'v2\n');
     write('legacy_data/inputs/worlds.txt', 'v1\n');
     write('freestyle/inputs/tricks.csv', 'v1\n');
     write('freestyle/inputs/curator_content/terms.ts', 'v1\n');
     git('add', 'legacy_data', 'freestyle');
     git('commit', '-qm', 'data');
+    git('tag', '-a', 'rc-1', '-m', 'candidate');
+    write('footbag_private_repo/cutover/CUTOVER_LOG.md', `| T-0 | rc-1 at ${git('rev-parse', 'HEAD')} |\n`);
     return { dir, git, write };
   }
-  /** A certified tree whose pass 3 was recorded ok on its last commit. */
+  /** A certified tree: pass 3, the release-candidate check included, recorded ok on its tagged commit. */
   function recordedTree(except: Record<string, string | null> = {}): ReturnType<typeof certifiedTree> {
     const t = certifiedTree();
     recordPass3(t.dir, t.git('rev-parse', 'HEAD'), except);
@@ -958,16 +958,17 @@ describe('scripts/deploy-local-data.sh member-intake dispatch', () => {
   // load that cannot be run again, because it rode along with the last data.
   // Each change lapses the recorded steps that read it: the staging and
   // production deploys (p3-0a, p3-3b) for what they ship, and the full test
-  // gate (p3-0b), which reads the whole tree, for every change at all.
+  // gate (p3-0b) and the release-candidate check (p3-1), which read the whole
+  // tree, for every change at all.
   it.each([
-    ['a source file committed since', (t: ReturnType<typeof certifiedTree>) => { t.write('src/app.ts', 'v2\n'); t.git('commit', '-qam', 'code'); }, ['p3-0a', 'p3-3b', 'p3-0b']],
-    ['the schema changed and not committed', (t: ReturnType<typeof certifiedTree>) => t.write('database/schema.sql', 'v2\n'), ['p3-0a', 'p3-3b', 'p3-0b']],
-    ['tsconfig.json, which ships in the image, added since', (t: ReturnType<typeof certifiedTree>) => { t.write('tsconfig.json', '{}\n'); t.git('add', 'tsconfig.json'); t.git('commit', '-qm', 'ts'); }, ['p3-0a', 'p3-3b', 'p3-0b']],
-    ['an IFPA rules file, which ships in the image, nothing has committed', (t: ReturnType<typeof certifiedTree>) => t.write('ifpa/rules/new.md', 'v1\n'), ['p3-0a', 'p3-3b', 'p3-0b']],
-    ['a script nothing has committed', (t: ReturnType<typeof certifiedTree>) => t.write('scripts/new.sh', 'v1\n'), ['p3-0b']],
-    ['a Terraform file committed since', (t: ReturnType<typeof certifiedTree>) => { t.write('terraform/production/main.tf', 'v1\n'); t.git('add', 'terraform'); t.git('commit', '-qm', 'tf'); }, ['p3-0b']],
-    ['a loader nothing has committed', (t: ReturnType<typeof certifiedTree>) => t.write('legacy_data/member_data_scripts/new.py', 'v1\n'), ['p3-0b']],
-    ['data committed since', (t: ReturnType<typeof certifiedTree>) => { t.write('legacy_data/members.csv', 'v3\n'); t.git('commit', '-qam', 'data'); }, ['p3-0b']],
+    ['a source file committed since', (t: ReturnType<typeof certifiedTree>) => { t.write('src/app.ts', 'v2\n'); t.git('commit', '-qam', 'code'); }, ['p3-0a', 'p3-3b', 'p3-0b', 'p3-1']],
+    ['the schema changed and not committed', (t: ReturnType<typeof certifiedTree>) => t.write('database/schema.sql', 'v2\n'), ['p3-0a', 'p3-3b', 'p3-0b', 'p3-1']],
+    ['tsconfig.json, which ships in the image, added since', (t: ReturnType<typeof certifiedTree>) => { t.write('tsconfig.json', '{}\n'); t.git('add', 'tsconfig.json'); t.git('commit', '-qm', 'ts'); }, ['p3-0a', 'p3-3b', 'p3-0b', 'p3-1']],
+    ['an IFPA rules file, which ships in the image, nothing has committed', (t: ReturnType<typeof certifiedTree>) => t.write('ifpa/rules/new.md', 'v1\n'), ['p3-0a', 'p3-3b', 'p3-0b', 'p3-1']],
+    ['a script nothing has committed', (t: ReturnType<typeof certifiedTree>) => t.write('scripts/new.sh', 'v1\n'), ['p3-0b', 'p3-1']],
+    ['a Terraform file committed since', (t: ReturnType<typeof certifiedTree>) => { t.write('terraform/production/main.tf', 'v1\n'); t.git('add', 'terraform'); t.git('commit', '-qm', 'tf'); }, ['p3-0b', 'p3-1']],
+    ['a loader nothing has committed', (t: ReturnType<typeof certifiedTree>) => t.write('legacy_data/member_data_scripts/new.py', 'v1\n'), ['p3-0b', 'p3-1']],
+    ['data committed since', (t: ReturnType<typeof certifiedTree>) => { t.write('legacy_data/members.csv', 'v3\n'); t.git('commit', '-qam', 'data'); }, ['p3-0b', 'p3-1']],
   ] as ReadonlyArray<readonly [string, (t: ReturnType<typeof certifiedTree>) => void, string[]]>)('refuses the final load when a change since pass 3 was recorded has not been re-proved: %s', (_, alter, lapsed) => {
     const tree = recordedTree();
     try {
@@ -1019,13 +1020,19 @@ describe('scripts/deploy-local-data.sh member-intake dispatch', () => {
     }
   });
 
-  // Defect caught: a release nothing certified read as one nothing changed.
+  // Defect caught: a release nothing certified read as one nothing changed,
+  // or a tag named by hand, with no release-candidate check passed on its
+  // commit, read as certified. Each case alters an otherwise certified tree.
+  const logPath = (t: ReturnType<typeof certifiedTree>) => path.join(t.dir, 'footbag_private_repo/cutover/CUTOVER_LOG.md');
+  const editLog = (t: ReturnType<typeof certifiedTree>, edit: (log: string) => string) => fs.writeFileSync(logPath(t), edit(fs.readFileSync(logPath(t), 'utf8')));
   it.each([
     ['no tag', (t: ReturnType<typeof certifiedTree>) => { t.git('tag', '-d', 'rc-1'); }],
     ['no log', (t: ReturnType<typeof certifiedTree>) => fs.rmSync(path.join(t.dir, 'footbag_private_repo'), { recursive: true })],
-    ['a log naming the tag with another SHA', (t: ReturnType<typeof certifiedTree>) => t.write('footbag_private_repo/cutover/CUTOVER_LOG.md', `| rc-1 at ${'0'.repeat(40)} |\n`)],
+    ['a log naming the tag with another SHA', (t: ReturnType<typeof certifiedTree>) => editLog(t, (log) => log.replace(/rc-1 at [0-9a-f]{40}/, `rc-1 at ${'0'.repeat(40)}`))],
+    ['the tag named, with no release-candidate check recorded on its commit', (t: ReturnType<typeof certifiedTree>) => editLog(t, (log) => log.split('\n').filter((l) => !l.includes(' | p3-1 | ')).join('\n'))],
+    ['the release-candidate check recorded failed on its commit', (t: ReturnType<typeof certifiedTree>) => editLog(t, (log) => log.replace(/( \| p3-1 \| [^|]+ \| )ok( \| )/, '$1failed (exit 1)$2'))],
   ])('refuses the final load when the certified release cannot be found: %s', (_, alter) => {
-    const tree = certifiedTree();
+    const tree = recordedTree();
     try {
       alter(tree);
       const r = finalLoad(tree.dir);
@@ -1046,12 +1053,35 @@ describe('scripts/deploy-local-data.sh member-intake dispatch', () => {
       tree.git('tag', 'rc-2');
       const sha = tree.git('rev-parse', 'HEAD');
       fs.appendFileSync(path.join(tree.dir, 'footbag_private_repo/cutover/CUTOVER_LOG.md'), `| T-0 | rc-2 at ${sha} |\n`);
-      // Only the staging and production deploys and the full test gate read
-      // the application code.
-      const stale = new Set(['p3-0a', 'p3-3b', 'p3-0b']);
+      // Only the staging and production deploys, the full test gate and the
+      // release-candidate check on the fix's own tag read the application code.
+      const stale = new Set(['p3-0a', 'p3-3b', 'p3-0b', 'p3-1']);
       recordPass3(tree.dir, sha, Object.fromEntries(pass3Steps.filter(([id]) => !stale.has(id)).map(([id]) => [id, null])));
       const r = finalLoad(tree.dir);
       expect(r.status, (r.stderr ?? '') + (r.stdout ?? '')).toBe(0);
+    } finally {
+      fs.rmSync(tree.dir, { recursive: true, force: true });
+    }
+  });
+
+  // Defect caught: a last-minute fix reaching the final load under a tag named
+  // by hand, its deploys and test gate re-run but the release-candidate check
+  // (tagged, CI finished green, staging running it) never run on it.
+  it('refuses the final load when a fix re-proved its deploys and test gate but not the release-candidate check on its tag', () => {
+    const tree = recordedTree();
+    try {
+      tree.write('src/app.ts', 'v2\n');
+      tree.git('commit', '-qam', 'fix');
+      tree.git('tag', 'rc-2');
+      const sha = tree.git('rev-parse', 'HEAD');
+      fs.appendFileSync(logPath(tree), `| T-0 | rc-2 at ${sha} |\n`);
+      const rerun = new Set(['p3-0a', 'p3-3b', 'p3-0b']);
+      recordPass3(tree.dir, sha, Object.fromEntries(pass3Steps.filter(([id]) => !rerun.has(id)).map(([id]) => [id, null])));
+      const r = finalLoad(tree.dir);
+      const said = (r.stderr ?? '') + (r.stdout ?? '');
+      expect(r.status, said).toBe(1);
+      expect(said).toMatch(/step p3-1: LAPSED/);
+      expect(said).not.toMatch(/deploy-local-data\.sh --all-data/);
     } finally {
       fs.rmSync(tree.dir, { recursive: true, force: true });
     }
@@ -1086,6 +1116,116 @@ describe('scripts/deploy-local-data.sh member-intake dispatch', () => {
         const combined = (r.stderr ?? '') + (r.stdout ?? '');
         expect(r.status, args.join(' ')).toBe(1);
         expect(combined, args.join(' ')).toMatch(/--final-member-load is only meaningful/);
+        expect(combined, args.join(' ')).not.toMatch(/PRODUCTION/);
+      }
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  const launch = (tree: string) => run('bash', ['scripts/deploy-to-aws.sh', '--launch-release', '-ny'], {
+    input: 'fake-pw\n',
+    env: { DEPLOY_TARGET: 'footbag-production', DEPLOY_TO_AWS_RC_ROOT: tree },
+  });
+  /** A fix after rc-1, tagged rc-2 and named in the log; certified (pass 3 recorded on it) unless told not to be. */
+  function fixTagged(tree: ReturnType<typeof certifiedTree>, certify = true): string {
+    tree.write('src/app.ts', 'v2\n');
+    tree.git('commit', '-qam', 'fix');
+    tree.git('tag', 'rc-2');
+    const sha = tree.git('rev-parse', 'HEAD');
+    fs.appendFileSync(logPath(tree), `| T-0 | rc-2 at ${sha} |\n`);
+    if (certify) recordPass3(tree.dir, sha);
+    return sha;
+  }
+
+  // Defect caught: the launch opens the site on an older release left checked
+  // out after a later fix was certified, because the check looked only at tags
+  // on HEAD's own history.
+  it('refuses the launch deploy on an older tag once a later fix is certified', () => {
+    const tree = recordedTree();
+    try {
+      fixTagged(tree);
+      tree.git('checkout', '-q', 'rc-1');
+      const r = launch(tree.dir);
+      const said = (r.stderr ?? '') + (r.stdout ?? '');
+      expect(r.status, said).toBe(1);
+      expect(said).toMatch(/is not the last certified release-candidate tag rc-2/);
+    } finally {
+      fs.rmSync(tree.dir, { recursive: true, force: true });
+    }
+  });
+
+  // Defect caught: the launch refused on the very release it must ship, so
+  // the site cannot open; or a tag named but never certified taken as the
+  // release, in either direction.
+  it('runs the launch deploy on the last certified tag, and a tag named but not certified does not count', () => {
+    const certified = recordedTree();
+    const named = recordedTree();
+    try {
+      fixTagged(certified);
+      const atLast = launch(certified.dir);
+      const saidLast = (atLast.stderr ?? '') + (atLast.stdout ?? '');
+      expect(atLast.status, saidLast).toBe(0);
+      expect(saidLast).toMatch(/HEAD is rc-2, the last certified tag/);
+
+      fixTagged(named, false);
+      const onUncertified = launch(named.dir);
+      expect(onUncertified.status).toBe(1);
+      expect((onUncertified.stderr ?? '') + (onUncertified.stdout ?? '')).toMatch(/is not the last certified release-candidate tag rc-1/);
+      named.git('checkout', '-q', 'rc-1');
+      const onCertified = launch(named.dir);
+      expect(onCertified.status, (onCertified.stderr ?? '') + (onCertified.stdout ?? '')).toBe(0);
+    } finally {
+      fs.rmSync(certified.dir, { recursive: true, force: true });
+      fs.rmSync(named.dir, { recursive: true, force: true });
+    }
+  });
+
+  // Defect caught: the launch ships a release whose pass 3 record no longer
+  // proves it, or with no certified release at all, because only the tag was
+  // checked.
+  it.each([
+    ['a step whose last row failed', (t: ReturnType<typeof certifiedTree>) => editLog(t, (log) => log.replace(/( \| p3-3r \| [^|]+ \| )ok( \| )/, '$1failed$2')), /pass 3's record does not prove the launch release/],
+    ['a change on top of the tag nothing re-proved', (t: ReturnType<typeof certifiedTree>) => t.write('src/app.ts', 'v9\n'), /pass 3's record does not prove the launch release/],
+    ['no certified tag', (t: ReturnType<typeof certifiedTree>) => editLog(t, (log) => log.split('\n').filter((l) => !l.includes(' | p3-1 | ')).join('\n')), /certifies no release-candidate tag/],
+    ['no log', (t: ReturnType<typeof certifiedTree>) => fs.rmSync(path.join(t.dir, 'footbag_private_repo'), { recursive: true }), /could not be read/],
+  ] as const)('refuses the launch deploy: %s', (_, alter, said) => {
+    const tree = recordedTree();
+    try {
+      alter(tree);
+      const r = launch(tree.dir);
+      expect(r.status).toBe(1);
+      expect((r.stderr ?? '') + (r.stdout ?? '')).toMatch(said);
+    } finally {
+      fs.rmSync(tree.dir, { recursive: true, force: true });
+    }
+  });
+
+  it('deploy-to-aws.sh refuses --launch-release anywhere but a production code-only deploy', () => {
+    const cases: Array<{ args: string[]; target: string }> = [
+      { args: ['--launch-release', '-ny'], target: 'footbag-staging' },
+      { args: ['--all-data', '--launch-release', '-ny'], target: 'footbag-production' },
+      { args: ['-r', '--launch-release', '-ny'], target: 'footbag-production' },
+    ];
+    for (const { args, target } of cases) {
+      const r = run('bash', ['scripts/deploy-to-aws.sh', ...args], { input: 'fake-pw\n', env: { DEPLOY_TARGET: target } });
+      const label = `${target} ${args.join(' ')}`;
+      expect(r.status, label).toBe(2);
+      expect((r.stderr ?? '') + (r.stdout ?? ''), label).toMatch(/--launch-release is only meaningful on a production code-only deploy/);
+    }
+  });
+
+  it('deploy_to_aws.sh refuses --launch-release off a production code-only deploy ahead of the typed gate', () => {
+    const tmpRoot = scaffoldWrapperRoot();
+    try {
+      for (const args of [
+        ['--launch-release', '--target', 'staging'],
+        ['--all-data', '--launch-release', '--target', 'production'],
+      ]) {
+        const r = run('bash', ['deploy_to_aws.sh', ...args], { cwd: tmpRoot });
+        const combined = (r.stderr ?? '') + (r.stdout ?? '');
+        expect(r.status, args.join(' ')).toBe(1);
+        expect(combined, args.join(' ')).toMatch(/--launch-release is only meaningful/);
         expect(combined, args.join(' ')).not.toMatch(/PRODUCTION/);
       }
     } finally {
@@ -3543,6 +3683,290 @@ describe('deploy_to_aws.sh schema probe pins the host key', () => {
     expect(r.argv).toBe('');
     expect(r.stderr).toMatch(/pinned host-key file not found/);
     expect(r.stdout).not.toMatch(/PROBE_RAN/);
+  });
+});
+
+// ── the schema-drift check fails closed ──────────────────────────────────────
+//
+// Permanent contract: a code-only deploy goes ahead only when the schema it was
+// built for is shown to match the database it lands on. A read that fails is
+// refused, never taken to match; a dry run reports it instead. With no running
+// web container, which a fix or rollback deploy may be the cure for, the
+// comparison is handed to the host half, which reads the database as root.
+//
+// Driven by lifting the check out of the wrapper and the host half and running
+// each, with ssh and the host stubbed, against the real schema.sql.
+
+describe('the schema-drift check fails closed', () => {
+  const WRAPPER = fs.readFileSync(path.join(REPO_ROOT, 'deploy_to_aws.sh'), 'utf-8');
+  const HALF = fs.readFileSync(path.join(REPO_ROOT, 'scripts/internal/deploy-code-remote.sh'), 'utf-8');
+  const QUERY = "SELECT m.name || '|' || p.name FROM sqlite_schema m JOIN pragma_table_info(m.name) p WHERE m.type='table' AND m.name NOT LIKE 'sqlite_%' ORDER BY 1;";
+
+  /** A database built from the real schema.sql, and its table-and-column fingerprint, as a matching host holds them. */
+  function builtSchema(dir: string): { db: string; fp: string } {
+    const db = path.join(dir, 'footbag.db');
+    expect(spawnSync('sqlite3', [db], { input: fs.readFileSync(path.join(REPO_ROOT, 'database/schema.sql')), ...SPAWN_GUARD }).status).toBe(0);
+    const fp = spawnSync('sqlite3', [db, QUERY], { encoding: 'utf-8', ...SPAWN_GUARD }).stdout.trim();
+    expect(fp.split('\n').length, 'the schema holds tables').toBeGreaterThan(10);
+    return { db, fp };
+  }
+
+  function slice(src: string, from: string, to: string): string {
+    const start = src.indexOf(from);
+    const end = src.indexOf(to, start);
+    expect(start, `${from} not found`).toBeGreaterThan(-1);
+    expect(end).toBeGreaterThan(start);
+    return src.slice(start, end);
+  }
+
+  /** Runs the wrapper's check with ssh answering as the case says: what it prints and how it exits. */
+  function wrapperCheck(sshBody: string, dryRun = false, target = 'footbag-staging') {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'footbag-test-drift-'));
+    try {
+      const pin = path.join(dir, 'known_hosts');
+      fs.writeFileSync(pin, '[203.0.113.7]:22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA\n');
+      fs.chmodSync(pin, 0o600);
+      const harness = path.join(dir, 'check.sh');
+      fs.writeFileSync(harness, [
+        'set -euo pipefail',
+        `source ${JSON.stringify(path.join(REPO_ROOT, 'scripts/lib/closing-report.sh'))}`,
+        `SCRIPT_DIR=${JSON.stringify(REPO_ROOT)}`,
+        `DEPLOY_TARGET="${target}"; MODE_CODE_ONLY=1; HAS_MODE=1`,
+        `DRY_RUN_ASKED=${dryRun ? 1 : 0}`,
+        `ssh() { cat > /dev/null; ${sshBody}; }`,
+        slice(WRAPPER, '# schema_unread <why>', '# Pre-deploy summary'),
+        'echo "CHECK_PASSED handed=${FOOTBAG_SCHEMA_FP_ON_HOST:-none}"',
+      ].join('\n') + '\n');
+      const r = spawnSync('bash', [harness], {
+        cwd: REPO_ROOT, env: { ...process.env, FOOTBAG_KNOWN_HOSTS: pin }, encoding: 'utf-8', ...SPAWN_GUARD,
+      });
+      return { status: r.status ?? -1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // Defect caught: a code-only deploy ships onto a database whose schema
+  // nobody read, because a failed read was taken as no news.
+  it.each([
+    ['ssh cannot connect', 'echo "ssh: connect to host port 22: Connection refused" >&2; return 255', /could not be read \(exit 255: ssh: connect to host port 22: Connection refused\)/],
+    ['the database cannot be opened in the container', 'echo "cannot open /srv/footbag/db/footbag.db: unable to open database file" >&2; return 9', /could not be read \(exit 9: cannot open/],
+    ['the host returns nothing', 'return 0', /the host returned an empty schema/],
+  ])('refuses when the deployed schema cannot be read: %s', (_, body, said) => {
+    const r = wrapperCheck(body);
+    expect(r.status, r.stderr).toBe(1);
+    expect(r.stderr).toMatch(said);
+    expect(r.stdout).not.toMatch(/CHECK_PASSED/);
+  });
+
+  // Defect caught: the check refuses a host whose schema matches, so no
+  // code-only fix can ever ship; or a dry run refuses what it should only show.
+  it('goes ahead on a matching schema, and a dry run reports an unread one without refusing', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'footbag-test-drift-fp-'));
+    try {
+      const { fp } = builtSchema(dir);
+      fs.writeFileSync(path.join(dir, 'fp'), `${fp}\n`);
+      const match = wrapperCheck(`cat ${JSON.stringify(path.join(dir, 'fp'))}`);
+      expect(match.status, match.stderr).toBe(0);
+      expect(match.stdout).toMatch(/CHECK_PASSED handed=none/);
+
+      // Defect caught: a rollback across an additive migration, onto a
+      // database with a column the older release does not know, is held up
+      // as drift on production, where that is exactly what a rollback meets.
+      fs.writeFileSync(path.join(dir, 'fp-more'), `${fp}\nmembers|added_later\n`);
+      const rollback = wrapperCheck(`cat ${JSON.stringify(path.join(dir, 'fp-more'))}`, false, 'footbag-production');
+      expect(rollback.status, rollback.stderr).toBe(0);
+      expect(rollback.stdout).toMatch(/CHECK_PASSED/);
+      expect(rollback.stderr).toMatch(/holds every table and column this release needs/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+    const dry = wrapperCheck('return 255', true);
+    expect(dry.status, dry.stderr).toBe(0);
+    expect(dry.stderr).toMatch(/Dry run: reported, not refused/);
+  });
+
+  // Defect caught: a stopped or crash-looping site cannot take the fix or
+  // rollback that would cure it, because the check needs the container the
+  // outage took down; or the hand-off carries a comparison nobody made.
+  it('hands the comparison to the host half when no web container is running', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'footbag-test-drift-fp-'));
+    try {
+      const { fp } = builtSchema(dir);
+      const r = wrapperCheck('return 20');
+      expect(r.status, r.stderr).toBe(0);
+      expect(r.stdout.trim()).toBe(`CHECK_PASSED handed=${fp}`);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+    // A restarting container is not a running one, so it is handed off too.
+    expect(WRAPPER).toMatch(/docker ps --filter "name=web" --filter "status=running"/);
+  });
+
+  /** Runs the host half's check as root would, against a database the case supplies, on staging or production. */
+  function hostCheck(dbDir: string, expected: string, env_ = 'staging') {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'footbag-test-drift-half-'));
+    try {
+      const env = path.join(dir, 'env');
+      fs.writeFileSync(env, `FOOTBAG_ENV=${env_}\nFOOTBAG_DB_DIR=${dbDir}\n`);
+      // Carried in a file, as the deploy carries it %q-quoted, so its newlines arrive intact.
+      fs.writeFileSync(path.join(dir, 'expected'), expected);
+      const harness = path.join(dir, 'half.sh');
+      fs.writeFileSync(harness, [
+        'set -euo pipefail',
+        `ENV_PATH=${JSON.stringify(env)}`,
+        `EXPECTED_SCHEMA_FP="$(cat ${JSON.stringify(path.join(dir, 'expected'))})"`,
+        slice(HALF, 'read_env() {', '# Matches the rebuild half'),
+        slice(HALF, '# The schema-drift check, taken here', '# Once production is live, the release\'s frozen schema baseline'),
+        'echo PROMOTE',
+      ].join('\n') + '\n');
+      const r = spawnSync('bash', [harness], { encoding: 'utf-8', ...SPAWN_GUARD });
+      return { status: r.status ?? -1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // Defect caught: the host half promotes code onto a database it could not
+  // read, or onto one whose schema the code does not match; or refuses the
+  // matching one a recovery deploy needs.
+  it('the host half promotes only onto a database it read and found matching', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'footbag-test-drift-db-'));
+    try {
+      const { db, fp } = builtSchema(dir);
+      const match = hostCheck(dir, fp);
+      expect(match.status, match.stderr).toBe(0);
+      expect(match.stdout).toMatch(/PROMOTE/);
+
+      const drift = hostCheck(dir, `${fp}\nnew_table|id`);
+      expect(drift.status).toBe(1);
+      expect(drift.stderr).toMatch(/differs from the schema of .*Nothing was promoted|Nothing was promoted/s);
+      expect(drift.stdout).not.toMatch(/PROMOTE/);
+
+      // Production runs a release older than an additive migration, as a
+      // rollback does: the database has more than the release knows, and lacks
+      // nothing it needs. Staging, where the remedy is a rebuild, refuses it.
+      const older = fp.split('\n').filter((row) => !row.startsWith('members|')).join('\n');
+      expect(older, 'the members table was in the fingerprint').not.toBe(fp);
+      const rollback = hostCheck(dir, older, 'production');
+      expect(rollback.status, rollback.stderr).toBe(0);
+      expect(rollback.stdout).toMatch(/PROMOTE/);
+      expect(hostCheck(dir, older, 'staging').status).toBe(1);
+      const prodDrift = hostCheck(dir, `${fp}\nnew_table|id`, 'production');
+      expect(prodDrift.status).toBe(1);
+      expect(prodDrift.stderr).toMatch(/the release needs, the database lacks: new_table\|id/);
+
+      fs.rmSync(db);
+      const unread = hostCheck(dir, fp);
+      expect(unread.status).toBe(1);
+      expect(unread.stderr).toMatch(/could not read the schema of/);
+      expect(unread.stdout).not.toMatch(/PROMOTE/);
+
+      // A database that opens but holds no table reads as no schema at all,
+      // never as one with nothing missing.
+      expect(spawnSync('sqlite3', [db, 'CREATE TABLE gone (a); DROP TABLE gone;'], SPAWN_GUARD).status).toBe(0);
+      const empty = hostCheck(dir, fp, 'production');
+      expect(empty.status).toBe(1);
+      expect(empty.stderr).toMatch(/could not read the schema of/);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  /** Runs the host half's baseline check on production, with the marker and the ledger the case supplies. */
+  function baselineCheck(c: { live: string | null; row: string | null; sum: string }) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'footbag-test-baseline-half-'));
+    try {
+      const db = path.join(dir, 'footbag.db');
+      // null: no ledger table; '': a ledger with no baseline row; else the row's checksum.
+      const ledger = c.row === null
+        ? 'CREATE TABLE other (id TEXT);'
+        : 'CREATE TABLE schema_migrations (filename TEXT PRIMARY KEY, checksum TEXT);'
+          + (c.row === '' ? '' : ` INSERT INTO schema_migrations VALUES ('baseline:schema.sql', '${c.row}');`);
+      expect(spawnSync('sqlite3', [db, ledger], SPAWN_GUARD).status).toBe(0);
+      const env = path.join(dir, 'env');
+      fs.writeFileSync(env, `FOOTBAG_ENV=production\nAWS_PROFILE=p\nAWS_REGION=r\nFOOTBAG_DB_DIR=${dir}\n`);
+      const marker = c.live === null
+        ? 'echo "An error occurred (AccessDeniedException) when calling the GetParameter operation" >&2; return 254'
+        : `echo ${c.live}`;
+      const harness = path.join(dir, 'half.sh');
+      fs.writeFileSync(harness, [
+        'set -euo pipefail',
+        `ENV_PATH=${JSON.stringify(env)}`,
+        `RELEASE_BASELINE_SUM=${JSON.stringify(c.sum)}`,
+        `aws() { ${marker}; }`,
+        slice(HALF, 'read_env() {', '# Matches the rebuild half'),
+        slice(HALF, '# Once production is live, the release\'s frozen schema baseline', '# On production, the release\'s committed migrations'),
+        'echo PROMOTE',
+      ].join('\n') + '\n');
+      const r = spawnSync('bash', [harness], { encoding: 'utf-8', ...SPAWN_GUARD });
+      return { status: r.status ?? -1, stdout: r.stdout ?? '', stderr: r.stderr ?? '' };
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // Defect caught: a baseline edited after go-live lets a schema change past
+  // CI with no migration, and the host promotes code built for it; or the
+  // check blocks every deploy before launch, or the release production runs.
+  it('once production is live, promotes only a release whose baseline is the one the database was built from', () => {
+    const SUM = 'a'.repeat(64);
+    const ok = baselineCheck({ live: 'true', row: SUM, sum: SUM });
+    expect(ok.status, ok.stderr).toBe(0);
+    expect(ok.stdout).toMatch(/PROMOTE/);
+
+    const preLive = baselineCheck({ live: 'false', row: SUM, sum: 'b'.repeat(64) });
+    expect(preLive.status, preLive.stderr).toBe(0);
+
+    for (const [label, c, said] of [
+      ['an edited baseline', { live: 'true', row: SUM, sum: 'b'.repeat(64) }, /is not the schema/],
+      ['no baseline in the release', { live: 'true', row: SUM, sum: '' }, /carries no database\/baseline-schema\.sql/],
+      ['a ledger with no table', { live: 'true', row: null, sum: SUM }, /could not read the baseline row/],
+      ['a ledger with no baseline row', { live: 'true', row: '', sum: SUM }, /\(no baseline row\)/],
+      ['an unreadable marker', { live: null, row: SUM, sum: SUM }, /could not read the production-live marker \(An error occurred \(AccessDeniedException\)/],
+    ] as const) {
+      const r = baselineCheck(c);
+      expect(r.status, label).toBe(1);
+      expect(r.stderr, label).toMatch(said);
+      expect(r.stdout, label).not.toMatch(/PROMOTE/);
+    }
+  });
+
+  // Defect caught: the hand-off never reaches the host, so a stopped site's
+  // deploy ships with no check at all; or a migrating deploy, which expects
+  // drift, is refused by it.
+  it('the code deploy sends the host half the comparison: always on production, on staging only when handed', () => {
+    const leaf = fs.readFileSync(path.join(REPO_ROOT, 'scripts/deploy-code.sh'), 'utf-8');
+    const block = slice(leaf, "# What the release says about the database's schema", '# Travels only with a pre-live one-off');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'footbag-test-drift-leaf-'));
+    try {
+      const { fp } = builtSchema(dir);
+      const sent = (remote: string, first: number, migration: string, handed: string) => {
+        const r = spawnSync('bash', ['-c', [
+          'set -euo pipefail',
+          `SCRIPT_DIR=${JSON.stringify(path.join(REPO_ROOT, 'scripts'))}; REPO_ROOT=${JSON.stringify(REPO_ROOT)}`,
+          `REMOTE=${remote}; FIRST_INSTALL=${first}; MIGRATION_SQL=${JSON.stringify(migration)}`,
+          `FOOTBAG_SCHEMA_FP_ON_HOST=${JSON.stringify(handed)}`,
+          'cr_die() { echo "DIED $*" >&2; exit 1; }',
+          block,
+          'printf "%s" "$EXPECTED_SCHEMA_FP"',
+        ].join('\n')], { encoding: 'utf-8', ...SPAWN_GUARD });
+        expect(r.status, r.stderr).toBe(0);
+        return r.stdout;
+      };
+      // A deploy started from any script, onto a running or a stopped stack, is checked on the host.
+      expect(sent('footbag-production', 0, '', '')).toBe(fp);
+      expect(sent('footbag-production', 0, '', 'not-this')).toBe(fp);
+      expect(sent('footbag-staging', 0, '', 'handed|fp')).toBe('handed|fp');
+      expect(sent('footbag-staging', 0, '', '')).toBe('');
+      // A migrating deploy expects the difference; a first install has no database.
+      expect(sent('footbag-production', 0, 'ALTER TABLE t ADD COLUMN c TEXT;', '')).toBe('');
+      expect(sent('footbag-production', 1, '', '')).toBe('');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+    // A value carried in from the operator's shell never stands for the check.
+    expect(WRAPPER).toMatch(/^unset FOOTBAG_SCHEMA_FP_ON_HOST$/m);
   });
 });
 

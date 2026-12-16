@@ -26,6 +26,14 @@ later release. A statement that means one of those says so on its own line or ju
 `-- CONTRACTION:` for a schema removal and `-- DATA CHANGE:` for one that touches rows; the marker
 is read per statement, so it never covers the next one.
 
+The chain starts from a frozen copy of the schema, `../baseline-schema.sql`, committed with the
+release-candidate freeze by `scripts/freeze-schema-baseline.sh` and never edited once production
+is live. `scripts/ci/check_schema_baseline.sh` builds that baseline, applies every file here in
+order, and refuses unless the result has the tables, columns, keys and indexes of a fresh build of
+`../schema.sql`, so a schema change reaches production only with its migration. The production
+deploy also refuses a release whose baseline is not the one recorded in the database's
+`baseline:schema.sql` ledger row.
+
 The ledger is described in DATA_MODEL's `schema_migrations` entry; the before-and-after-go-live
 rule and its reasoning live in `../../src/db/CLAUDE.md`. A test that needs to exercise the migrating deploy before go-live
 authors a throwaway migration outside this directory and hands it to the deploy by path.

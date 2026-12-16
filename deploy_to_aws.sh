@@ -25,6 +25,9 @@ set -euo pipefail
 # run was started with is dropped before anything runs, so neither this run's
 # own acquisition nor any script it starts can read it.
 unset FOOTBAG_HOST_PASSWORD_HANDOFF _FOOTBAG_HANDOFF_MARK
+# Set by the schema-drift check below and by nothing else: a value carried in
+# from the caller's shell would hand the host a comparison nobody made here.
+unset FOOTBAG_SCHEMA_FP_ON_HOST
 
 # Anchored to this file's own checkout, not to the caller's directory: the
 # orchestrator below is reached by absolute path so a run started from anywhere
@@ -242,6 +245,20 @@ if (( FINAL_MEMBER_LOAD_ASKED == 1 )) && \
   exit 1
 fi
 
+# --launch-release marks the launch deploy, which is a production code-only
+# deploy. Refused anywhere else here, ahead of the production gate, so a mistyped
+# command costs no typed confirmation; the orchestrator refuses it again for a
+# direct invocation.
+LAUNCH_RELEASE_ASKED=0
+for arg in "${EXPANDED_ARGS[@]+"${EXPANDED_ARGS[@]}"}"; do
+  [[ "$arg" == --launch-release ]] && LAUNCH_RELEASE_ASKED=1
+done
+if (( LAUNCH_RELEASE_ASKED == 1 )) && \
+   [[ "$DEPLOY_TARGET" != "footbag-production" || "$MODE_CODE_ONLY" -ne 1 ]]; then
+  cr_error "--launch-release is only meaningful on a production code-only deploy."
+  exit 1
+fi
+
 # The legacy chain check, read-only: the export, the published member CSV, the
 # audited figures and the account rulings must come from one delivery. The data
 # build runs it again before it resets the database; running it here as well means
@@ -357,6 +374,13 @@ if [[ "${DEPLOY_TARGET:-footbag-staging}" == "footbag-production" ]]; then
   # shellcheck source=scripts/lib/production-release-gate.sh
   source "${SCRIPT_DIR}/scripts/lib/production-release-gate.sh"
   production_release_gate_deploy "$SCRIPT_DIR" || exit 1
+  # The launch deploy ships only the last certified tag. Asked here as well as in
+  # the orchestrator, so an older release refuses before anything is typed.
+  if (( LAUNCH_RELEASE_ASKED == 1 )) \
+     && ! rc_launch_release "$SCRIPT_DIR" "${SCRIPT_DIR}/footbag_private_repo/cutover/CUTOVER_LOG.md"; then
+    cr_error "this is not the release the launch ships: ${RC_LAUNCH_REFUSAL}."
+    exit 1
+  fi
   # tty_discard_pending, called before each question below so that a line typed
   # while the run was busy, or pasted with the command, never answers it.
   # shellcheck source=scripts/lib/terminal.sh
@@ -867,13 +891,30 @@ fi
 # against the schema of the DB the host actually runs on (read-only over SSH;
 # key auth, no operator password, no sudo, </dev/null so the credential pipe is
 # untouched). Git state is irrelevant — we compare against what is DEPLOYED, not
-# what is committed. Best-effort: any failure to read the host schema warns and
-# proceeds. Runs after the credential check so the more fundamental credential
+# what is committed. Fail closed: a schema that cannot be read on either side is
+# refused, never taken to match, and a dry run reports it instead. With no running
+# web container (a stopped or crash-looping stack, which a fix or rollback deploy
+# may be the cure for) the workstation has no route to the database, so the
+# comparison is handed to the host half, which reads it as root before anything
+# is promoted. On production the code deploy has the host half take it on every
+# deploy regardless. Runs after the credential check so the more fundamental credential
 # error fires first.
-if (( MODE_CODE_ONLY == 1 )) \
-    && [[ "${FOOTBAG_SKIP_SCHEMA_DRIFT_CHECK:-}" != "1" ]] \
-    && command -v sqlite3 >/dev/null 2>&1 \
-    && [[ -f database/schema.sql ]]; then
+# schema_unread <why>: the check could not be taken; refused, or reported on a dry run.
+schema_unread() {
+  if (( DRY_RUN_ASKED )); then
+    cr_warn "schema-sync check: $1. Dry run: reported, not refused; a real code-only deploy stops here."
+  else
+    cr_error "schema-sync check: $1, so this code-only deploy cannot be shown to match the deployed schema. Nothing was deployed."
+    exit 1
+  fi
+}
+if (( MODE_CODE_ONLY == 1 )) && [[ "${FOOTBAG_SKIP_SCHEMA_DRIFT_CHECK:-}" == "1" ]]; then
+  :
+elif (( MODE_CODE_ONLY == 1 )) && ! command -v sqlite3 >/dev/null 2>&1; then
+  schema_unread "this workstation has no sqlite3 to read database/schema.sql with (bash scripts/setup-dev-workstation.sh installs it)"
+elif (( MODE_CODE_ONLY == 1 )) && [[ ! -f database/schema.sql ]]; then
+  schema_unread "database/schema.sql is missing"
+elif (( MODE_CODE_ONLY == 1 )); then
   # Structural fingerprint: sorted "table|column" rows. Tables only — indexes
   # and triggers don't cause the missing-column crash we guard against.
   _schema_fp_query="SELECT m.name || '|' || p.name
@@ -884,8 +925,9 @@ if (( MODE_CODE_ONLY == 1 )) \
   # Expected: build a throwaway DB from schema.sql and fingerprint it.
   _exp_db=$(mktemp -t schema_expect.XXXXXX.db)
   _expected_fp=""
-  if sqlite3 "${_exp_db}" < database/schema.sql >/dev/null 2>&1; then
-    _expected_fp=$(sqlite3 "${_exp_db}" "${_schema_fp_query}" 2>/dev/null || true)
+  _exp_err=""
+  if _exp_err="$(sqlite3 "${_exp_db}" < database/schema.sql 2>&1 >/dev/null)"; then
+    _expected_fp=$(sqlite3 "${_exp_db}" "${_schema_fp_query}" 2>&1) || { _exp_err="$_expected_fp"; _expected_fp=""; }
   fi
   rm -f "${_exp_db}" "${_exp_db}-wal" "${_exp_db}-shm"
 
@@ -927,16 +969,21 @@ if (( MODE_CODE_ONLY == 1 )) \
   _fp_msg=""
   if [[ -r "$_fp_js" ]]; then
     _fp_err="$(mktemp)"
+    # Exit 20 means only that no web container is running (a restarting one is
+    # not), so the database was never asked; every other failure was a read that
+    # failed, the fingerprint script's own exits included.
+    _fp_rc=0
     _host_fp=$(ssh "${FOOTBAG_SSH_PIN_OPTS[@]}" "$DEPLOY_TARGET" '
-      c=$(docker ps --filter "name=web" --format "{{.Names}}" 2>/dev/null | head -1)
-      [ -n "$c" ] || exit 9
+      c=$(docker ps --filter "name=web" --filter "status=running" --format "{{.Names}}" 2>/dev/null | head -1)
+      [ -n "$c" ] || exit 20
       docker exec -i "$c" node
     ' < "$_fp_js" 2>"$_fp_err") || {
       _fp_rc=$?
       _host_fp="__UNREACHABLE__"
       _fp_msg="exit ${_fp_rc}: $(tail -n 1 "$_fp_err")"
-      (( _fp_rc == 9 )) && _fp_msg="no running web container on the host"
+      (( _fp_rc == 20 )) && _fp_msg="no running web container on the host"
     }
+    [[ "$_host_fp" != "__UNREACHABLE__" && -z "$_host_fp" ]] && { _host_fp="__UNREACHABLE__"; _fp_msg="the host returned an empty schema"; }
     rm -f "$_fp_err"
   else
     _host_fp="__UNREACHABLE__"
@@ -944,9 +991,19 @@ if (( MODE_CODE_ONLY == 1 )) \
   fi
 
   if [[ -z "$_expected_fp" ]]; then
-    cr_warn "schema-sync check could not read database/schema.sql, so the deployed schema was not compared."
+    schema_unread "database/schema.sql did not build into a schema (${_exp_err##*$'\n'})"
+  elif [[ "$_host_fp" == "__UNREACHABLE__" && "${_fp_rc:-0}" == 20 ]]; then
+    # The host half takes the comparison as root before it promotes anything.
+    export FOOTBAG_SCHEMA_FP_ON_HOST="$_expected_fp"
+    echo "== schema-sync: no running web container on '$DEPLOY_TARGET'; the host half compares the schema as root before promoting." >&2
   elif [[ "$_host_fp" == "__UNREACHABLE__" ]]; then
-    cr_warn "schema-sync check could not read the deployed DB schema on '$DEPLOY_TARGET' (${_fp_msg}); the code-only deploy went ahead without a schema-drift check."
+    schema_unread "the deployed DB schema on '$DEPLOY_TARGET' could not be read (${_fp_msg})"
+  elif [[ "$_host_fp" != "$_expected_fp" && "$DEPLOY_TARGET" == "footbag-production" ]] \
+      && [[ -z "$(comm -23 <(sort -u <<< "$_expected_fp") <(sort -u <<< "$_host_fp"))" ]]; then
+    # Production's database holds every table and column this release needs and
+    # more: a release older than an additive migration, as a rollback is. Safe to
+    # run, and the host half takes the same comparison again before promoting.
+    echo "== schema-sync: the database on '$DEPLOY_TARGET' holds every table and column this release needs, and some it does not know (an earlier release than its migrations)." >&2
   elif [[ "$_host_fp" != "$_expected_fp" ]]; then
     echo "" >&2
     cr_warn "database/schema.sql differs from the DB schema deployed on '$DEPLOY_TARGET'."

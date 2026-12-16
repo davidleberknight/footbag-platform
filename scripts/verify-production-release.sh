@@ -22,10 +22,17 @@
 # attached; it reads CI through a signed-in gh, and a question it cannot answer
 # is a refusal.
 #
-# Before go-live, CI that has not finished warns rather than refuses.
+# Before go-live, CI that has not finished warns rather than refuses, until the
+# cutover log names the first release-candidate tag: from that freeze on, every
+# production deploy waits for CI to finish green.
 #
-# Usage: bash scripts/verify-production-release.sh [--ci-green]
+# Usage: bash scripts/verify-production-release.sh [--ci-green] [--launch]
 #   --ci-green  Refuse unfinished CI before go-live too.
+#   --launch    Also ask what the launch deploy (deploy_to_aws.sh --target
+#               production --launch-release) asks: that HEAD is the commit of
+#               the last tag the cutover log certifies, and that pass 3's record
+#               still proves it. Asked before the notice window opens, so a
+#               refusal shows before anything is paused or published.
 #
 # Exit: 0 the tree may ship; 1 refused; 2 a bad argument; 3 not proved, because
 # a test seam stood in for gh, so every rule may have passed but CI was not asked.
@@ -33,7 +40,7 @@
 set -euo pipefail
 
 case "${1:-}" in
-  -h|--help) sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  -h|--help) sed -n '2,38p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
 esac
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -48,8 +55,15 @@ source "${REPO_ROOT}/scripts/lib/closing-report.sh"
 source "${REPO_ROOT}/scripts/lib/production-release-gate.sh"
 
 CI_GREEN=()
-if [[ "${1:-}" == "--ci-green" ]]; then CI_GREEN=(--ci-green); shift; fi
-[[ -z "${1:-}" ]] || { cr_error "unknown argument '$1'. This script takes only --ci-green."; exit 2; }
+LAUNCH=0
+while (( $# )); do
+  case "$1" in
+    --ci-green) CI_GREEN=(--ci-green) ;;
+    --launch)   LAUNCH=1 ;;
+    *) cr_error "unknown argument '$1'. This script takes only --ci-green and --launch."; exit 2 ;;
+  esac
+  shift
+done
 
 # The standalone check honours the test seams, announced, so its suite can drive
 # it; the deploys never do.
@@ -66,7 +80,24 @@ fi
 for blocker in "${PRG_BLOCKERS[@]+"${PRG_BLOCKERS[@]}"}"; do cr_error "$blocker"; done
 for warning in "${PRG_WARNINGS[@]+"${PRG_WARNINGS[@]}"}"; do cr_warn "$warning"; done
 
-if (( GATE_OK )) && [[ -n "${FOOTBAG_GH_BIN:-}" ]]; then
+# The launch deploy's own question, asked the way it asks it, so a release it
+# would refuse is found before the notice window opens.
+LAUNCH_OK=1
+if (( LAUNCH )); then
+  if ! rc_launch_release "$REPO_ROOT" "${REPO_ROOT}/footbag_private_repo/cutover/CUTOVER_LOG.md"; then
+    cr_error "this is not the release the launch ships: ${RC_LAUNCH_REFUSAL}"
+    LAUNCH_OK=0
+  elif cr_run "pass 3 still proves the launch release" -- bash "${REPO_ROOT}/scripts/production-readiness-sitting.sh" \
+         --target production --pass 3 --lapsed-since "refs/tags/${RC_LAUNCH_TAG}"; then
+    cr_proved "the launch release: HEAD is ${RC_LAUNCH_TAG}, the last certified tag, and pass 3's record proves it"
+  else
+    LAUNCH_OK=0
+  fi
+fi
+
+if (( ! LAUNCH_OK )); then
+  :
+elif (( GATE_OK )) && [[ -n "${FOOTBAG_GH_BIN:-}" ]]; then
   # Every rule passed, but CI's answer came from the stand-in, so nothing here
   # says this tree may ship: the run ends not proved, never as a pass a caller
   # could take for the real one.

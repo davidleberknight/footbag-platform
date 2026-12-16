@@ -39,13 +39,17 @@
 # to a bad release. The warning carries the staging-first reminder below, for
 # that earlier commit.
 #
-# WARNED, and allowed, only before go-live: CI still running, or not started,
-# on a pushed commit, while the production-live marker reads exactly "false".
-# Testing on production then does not wait for CI. Setting the marker live ends
-# it, with nothing to switch back, and a marker that cannot be read counts as
-# live. Red CI, or a CI result that cannot be read, is refused all the same.
-# The Amazon Linux step, and a check asked with --ci-green (the launch sequence
-# asks before the final member load), are held to finished CI throughout.
+# WARNED, and allowed, only before the release-candidate freeze: CI still
+# running, or not started, on a pushed commit, while the production-live marker
+# reads exactly "false" and the cutover log names no release-candidate tag in
+# HEAD's history. Testing on production then does not wait for CI. Naming the
+# first tag in the log ends it, because from the freeze every change takes CI
+# finished green before it reaches production; setting the marker live ends it
+# too. Neither has anything to switch back. A marker, a cutover log or tags that
+# cannot be read count as live and as frozen. Red CI, or a CI result that cannot
+# be read, is refused all the same. The Amazon Linux step, and a check asked
+# with --ci-green (the launch sequence asks before the final member load), are
+# held to finished CI throughout.
 #
 # Staging first, as a reminder and never as a check. No production script reads
 # staging, because what staging runs is no evidence about the tree being
@@ -72,6 +76,11 @@
 # passes --allow-seams (the standalone check, which its suite drives) and is
 # never honoured on a deploy, so an exported variable can never make a deploy
 # report a CI result it does not have.
+
+# Which tag the cutover log records as the release candidate: the freeze begins
+# when the first one is named.
+# shellcheck source=scripts/lib/release-candidate.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/release-candidate.sh"
 
 PRODUCTION_RELEASE_CI_CHECK="Type-check and test"
 PRODUCTION_RELEASE_CANONICAL_SLUG="davidleberknight/footbag-platform"
@@ -172,6 +181,21 @@ _prg_not_live() {
   [[ "$value" == "false" ]]
 }
 
+# _prg_freeze <repo-root>
+# Prints why the release-candidate freeze holds this tree to finished CI, or
+# nothing when it does not: the freeze holds once the cutover log names a tag
+# that HEAD or a commit before it carries. A log or tags that cannot be read
+# prove no freeze is absent, so they hold it too.
+_prg_freeze() {
+  local tag rc=0
+  tag="$(rc_logged_tag "$1" "$1/footbag_private_repo/cutover/CUTOVER_LOG.md" --merged 2>/dev/null)" || rc=$?
+  case "$rc" in
+    0) printf 'the cutover log names the release-candidate tag %s, so from the freeze every production deploy waits for CI to finish green' "$tag" ;;
+    1) ;;
+    *) printf 'the cutover log or the tags could not be read, so the release-candidate freeze cannot be ruled out and this deploy waits for CI to finish green' ;;
+  esac
+}
+
 # _prg_collect <repo-root> [--allow-seams] [--ci-green]
 # Fills PRG_BLOCKERS with every rule that refuses, PRG_WARNINGS with the
 # warnings, each with what to do about it, and PRG_CI_GREEN with 1 only when
@@ -270,10 +294,23 @@ _prg_collect() {
     PRG_CI_GREEN=1
   fi
   if [[ -n "$unfinished" ]]; then
-    if (( ci_read && ! ci_green_only )) && _prg_not_live; then
-      warnings+=("the CI check \"${PRODUCTION_RELEASE_CI_CHECK}\" has not finished for ${head:0:12}; production is not live yet, so this deploy may go on without it")
+    local freeze=""
+    (( ci_read && ! ci_green_only )) && freeze="$(_prg_freeze "$root")"
+    if (( ci_read && ! ci_green_only )) && [[ -z "$freeze" ]] && _prg_not_live; then
+      warnings+=("the CI check \"${PRODUCTION_RELEASE_CI_CHECK}\" has not finished for ${head:0:12}; production is not live yet and no release-candidate tag is logged, so this deploy may go on without it")
     else
-      blockers+=("$unfinished")
+      blockers+=("${unfinished}${freeze:+; ${freeze}}")
+    fi
+  fi
+
+  # Once production is live, every release carries the frozen schema baseline
+  # CI replays migrations from, so a schema change without a migration cannot
+  # pass CI. The tree is clean by now, so the file read is HEAD's. Before the
+  # freeze there is none and the marker reads "false"; the marker is read only
+  # when the file is missing, and anything but exactly "false" refuses.
+  if [[ ! -f "${root}/database/baseline-schema.sql" ]]; then
+    if ! _prg_not_live; then
+      blockers+=("this tree has no database/baseline-schema.sql and the production-live marker does not read exactly \"false\"; once production is live every release carries the frozen schema baseline, so deploy a commit that has it")
     fi
   fi
 

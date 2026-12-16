@@ -775,16 +775,23 @@ PRODUCTION_PASS3_STEPS=(
   # The freeze, asked before anything is built from it, then the frozen commit
   # on staging and through the full local gate with its security scan.
   'p3-0|ask|-|log|Freeze, ready? The legacy-delivery run has finished, James has signed off its output, and both repositories are committed. Answer yes only if all three are true.'
+  # The frozen schema baseline, read before the long steps: the release-candidate
+  # check refuses a commit without it, and finding that only there would mean
+  # deploying and testing the next commit all over again.
+  'p3-0z|read|tty|-|scripts/verify-release-candidate.sh --baseline-only'
   'p3-0a|once|tty|log|deploy_to_aws.sh --target staging'
   'p3-0b|read|tty|-|run_all_tests.sh --zap --audit'
   # Release candidate frozen (gate OR26): one tagged commit through the release
   # gate, named with its tag in the cutover log, and staging deployed from it.
+  # Its ok row, naming that commit, is what makes the tag count as certified,
+  # and any change a deploy could ship lapses it, so each fix's own tag is
+  # checked here again.
   'p3-1|read|tty|-|scripts/verify-release-candidate.sh'
   'p3-1a|read|tty|-|scripts/check-public-personal-data.sh'
   # The frozen commit's code on production, its database left alone: pass 1
   # proved a full load, and the final load makes its own checks. The deploy
-  # refuses a schema that differs from the database's, which would need a full
-  # load here first. Then every read of it, and the testers' walk.
+  # refuses a schema with a table or column the database lacks, which would
+  # need a full load here first. Then every read of it, and the testers' walk.
   'p3-3b|once|tty|log|deploy_to_aws.sh --target production'
   'p3-3b1|read|cred|-|npm run test:deployed -- --target production'
   "${PASS3_READS_3[@]}"
@@ -894,8 +901,9 @@ PRODUCTION_PASS5_STEPS=(
   # The final load is done and live, so the notice never waits on it.
   'p4-0a|read|tty|stdout=currently reads: true$|scripts/production-live-marker.sh --status --profile footbag-operator'
   'p6-0a|read|tty|-|scripts/check-certificate-transparency.sh --domain footbag.org'
-  # The release rules the deploy at p6-2c refuses on.
-  'p6-0c|read|tty|-|scripts/verify-production-release.sh'
+  # The release rules the deploy at p6-2c refuses on, and that it ships the last
+  # certified tag with pass 3 still proving it.
+  'p6-0c|read|tty|-|scripts/verify-production-release.sh --launch'
   # That deploy also refuses a host with under 20% of its CPU allowance left,
   # so a margin above that is read here, where waiting costs visitors nothing.
   'p6-0d|read|tty|-|scripts/check-env-health.sh --target production --burst-only --min-burst 30'
@@ -920,7 +928,7 @@ PRODUCTION_PASS5_STEPS=(
   'p6-1|read|cred|stdout=^\[\]$|scripts/host-diagnostics.sh --target production outbox-pending'
   'p6-1a|once|cred|log|scripts/outbound-mail-pause.sh --target production --pause --reason launch-base-address-change'
   'p6-2b|once|tty|log|scripts/production-cutover.sh --target production --stage launch'
-  'p6-2c|once|tty|log|deploy_to_aws.sh --target production'
+  'p6-2c|once|tty|log|deploy_to_aws.sh --target production --launch-release'
 )
 
 # The hold, offered when pass 5 stops between the mail apply and the results:
@@ -1039,8 +1047,9 @@ done
 # return's deploy and read on the return. The return itself stands on nothing
 # in the rehearsal, so a failed walk never keeps production from coming back.
 PRODUCTION_PASS2_NEEDS+=" p2-9c:p2-9b p2-9d:p2-9c p2-9f:p2-9e p2-9g:p2-9f"
-# Nothing is built from a freeze nobody has said is ready.
-PRODUCTION_PASS3_NEEDS="p3-0a:p3-0 p3-3b:p3-0 p3-3b:p3-1"
+# Nothing is built from a freeze nobody has said is ready, nor deployed to
+# staging from a commit without its frozen schema baseline.
+PRODUCTION_PASS3_NEEDS="p3-0a:p3-0 p3-0a:p3-0z p3-3b:p3-0 p3-3b:p3-1"
 # The live test acts on a host holding the live key (p3-4f) with payments
 # paused (p3-4g1) and then armed (p3-4h); a pass row without them would read
 # as proof of a charge the stub took. Going dark again stands on the endpoint
@@ -1050,6 +1059,13 @@ PRODUCTION_PASS3_NEEDS+=" p3-4g:p3-4f p3-4h:p3-4f p3-4h:p3-4g1 p3-4i:p3-4h p3-4j
 # loaded data's own checks and the smoke test, on the rollback snapshot and that
 # snapshot's own drill, taken in this run, with payments paused over the stub.
 PRODUCTION_PASS4_NEEDS="p4-8a:p4-7z p4-10a:p4-8b p4-10a:p4-8c p4-10a:p4-8d p4-10a:p5-6 p4-10a:p4-9 p4-10a:p4-9a p5-2b:p5-2a"
+# A load run again replaces the database the steps after it acted on: the
+# pause it resets, the pre-cutover snapshot and its data gates, that snapshot's
+# drill, and the outbox read. So each of them, as "<step>:<the step that renews
+# it>", counts only once it has run again after the load's newest row. A load
+# that failed or was interrupted once its command started may already have
+# replaced the database, so it renews them too.
+PRODUCTION_PASS4_RENEWS="p4-8b:p4-8a p4-9:p4-8a p4-9a:p4-8a p4-9b:p4-8a"
 # The records move only once production reads live and what would stop the
 # window part way has been read, and nothing in the window runs without the go,
 # wherever the run starts. The read that nothing waits in Terraform (p4-0) is
@@ -1119,6 +1135,17 @@ if ! bad="$(bad_need_pair "$NEEDS_PAIRS")"; then
 fi
 for pair in $NEEDS_PAIRS; do
   NEEDS["${pair%%:*}"]="${NEEDS[${pair%%:*}]:+${NEEDS[${pair%%:*}]} }${pair#*:}"
+done
+# The steps a newer run of another makes owed again, held to the same check.
+RENEWS_PAIRS=""
+[[ "${TARGET}:${PASS}" == production:4 ]] && RENEWS_PAIRS="$PRODUCTION_PASS4_RENEWS"
+if ! bad="$(bad_need_pair "$RENEWS_PAIRS")"; then
+  echo "ERROR: the ${TARGET} pass ${PASS} renews list holds '${bad}', which does not name two of its steps." >&2
+  exit 2
+fi
+declare -A RENEWED_BY=()
+for pair in $RENEWS_PAIRS; do
+  RENEWED_BY["${pair%%:*}"]="${RENEWED_BY[${pair%%:*}]:+${RENEWED_BY[${pair%%:*}]} }${pair#*:}"
 done
 
 # A list with groups puts every one of its steps in exactly one group: a step
@@ -1538,6 +1565,8 @@ trace_file() {
   fi
   TRACE_OUT="${TRACE_FILE[$1]}"
 }
+# Files no deploy ships and no step reads: the documentation.
+NOT_DEPLOYED=(':(exclude)docs' ':(exclude,glob)*.md' ':(exclude)LICENSE')
 WATCHED=()
 watched_paths() {
   local w stem f tok i=0 all=0 tool=0 systemd=0 ops=0 terraform=0 database=0
@@ -1566,6 +1595,17 @@ watched_paths() {
         stem="${w##*/}"; stem="${stem%.sh}"
         WATCHED+=("$w" ":(glob)scripts/internal/${stem}*")
         if [[ "$stem" == verify-production-release ]]; then WATCHED+=(scripts/lib/production-release-gate.sh); fi
+        # The release-candidate check certifies the commit itself, so any
+        # change a deploy could ship, documentation aside, is a new commit for
+        # it to certify, under a tag of its own. Its --baseline-only read
+        # certifies nothing and reads only the schema files and the replay
+        # check, so it lapses only when they, or its own scripts, change.
+        if [[ "$stem" == verify-release-candidate ]]; then
+          case " $1 " in
+            *" --baseline-only "*) WATCHED+=(scripts/ci/check_schema_baseline.sh) ;;
+            *) WATCHED+=(. "${NOT_DEPLOYED[@]}") ;;
+          esac
+        fi
         queue+=("$w")
         for f in "${ROOT}/scripts/internal/${stem}"*; do
           [[ -f "$f" ]] && queue+=("${f#"${ROOT}"/}")
@@ -1822,8 +1862,6 @@ log_last() {
 # on the whole tree, a change only to files nothing deployed reads (NOT_DEPLOYED)
 # lapses nothing.
 LAPSE=""
-# Files no deploy ships and no step reads: the documentation.
-NOT_DEPLOYED=(':(exclude)docs' ':(exclude,glob)*.md' ':(exclude)LICENSE')
 # changed_since <commit> <pathspec>...: whether the tree differs from the commit
 # over those paths, a new or untracked file included. A read that fails counts
 # as a change, since it proves nothing unchanged.
@@ -1880,11 +1918,29 @@ is_read_step() {
 # A read it needs counts only when this run took it: a marker or switch read by
 # an earlier run says nothing about a production that may have gone live since.
 # --status takes no reads, so it judges needs by the log alone.
+# renewed_by <id>: prints the step whose newest row finished after <id>'s ok
+# row started, making that row out of date (RENEWED_BY), or nothing. A renewing
+# step that was skipped, refused for the host's health, or stopped before its
+# command started changed nothing, so it renews nothing.
+renewed_by() {
+  local trigger theirs mine
+  for trigger in ${RENEWED_BY[$1]:-}; do
+    theirs="$(log_last "$trigger")"
+    case "$(cut -f3 <<<"$theirs")" in ''|skipped*|'failed (health)'|'interrupted (not started)') continue ;; esac
+    mine="$(log_last "$1")"
+    if [[ "$(cut -f1 <<<"$mine")" < "$(cut -f2 <<<"$theirs")" ]]; then
+      printf '%s' "$trigger"
+      return 0
+    fi
+  done
+}
+
 unmet_needs() {
   local need row unmet=""
   for need in ${NEEDS[$1]:-}; do
     row="$(log_last "$need")"
     if [[ "$(cut -f3 <<<"$row")" != ok* ]] \
+       || [[ -n "$(renewed_by "$need")" ]] \
        || { [[ "$MODE" != status ]] && is_read_step "$need" && [[ -z "${FINISHED[$need]:-}" ]]; }; then
       unmet+="${unmet:+ }${need}"
     fi
@@ -2307,6 +2363,8 @@ if [[ "$MODE" == lapsed ]]; then
         state="NOT RUN"
       elif [[ "$r_result" != ok* ]]; then
         state="NOT OK (its last row reads: ${r_result})"
+      elif renewer="$(renewed_by "$S_ID")" && [[ -n "$renewer" ]]; then
+        state="OWED AGAIN (${renewer} ran again after it): run it again"
       elif row_lapsed "$(cut -f5 <<<"$row")" "$(cut -f4 <<<"$row")" "$S_KIND" && [[ -n "$LAPSE" ]]; then
         state="LAPSED (${LAPSE}): run it again"
       fi
@@ -2402,6 +2460,8 @@ if [[ "$MODE" == status ]]; then
       pending=1
     elif [[ -z "$row" ]]; then
       state="NOT RUN"; pending=1
+    elif [[ "$r_result" == ok* ]] && renewer="$(renewed_by "$S_ID")" && [[ -n "$renewer" ]]; then
+      state="OWED AGAIN (${renewer} ran again after it): recorded ok at ${r_start}, run it again"; pending=1
     elif [[ "$r_result" == ok* ]] && row_lapsed "$(cut -f5 <<<"$row")" "$(cut -f4 <<<"$row")" "$S_KIND" && [[ -n "$LAPSE" ]]; then
       # The staging pass is not run again: a staging row whose code has
       # changed since, or that ran beside uncommitted changes since gone,
