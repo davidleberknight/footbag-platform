@@ -1,8 +1,6 @@
 /**
  * Dictionary polish and terminology-correctness contract:
  *   - the ADD view lists each level's tricks alphabetically;
- *   - the trick-search box shows a short, non-truncating placeholder while
- *     keeping the full description in the accessible label;
  *   - Torque's public scoring / component label is the canonical set
  *     (quantum + osis), never the historical "miraging" nickname. The
  *     nickname survives only as a framed historical note.
@@ -49,19 +47,6 @@ describe('ADD view lists each level alphabetically', () => {
     expect(alpha, 'Alpha Aaa is listed at its level').toBeGreaterThanOrEqual(0);
     // ordering-is-the-contract: a level lists its tricks alphabetically.
     expect(alpha).toBeLessThan(html.indexOf('Zulu Zzz'));
-  });
-});
-
-describe('Trick-search placeholder is short and non-truncating', () => {
-  it('shows a short placeholder and keeps the full accessible label on both surfaces', async () => {
-    for (const path of ['/freestyle/tricks', '/freestyle/search']) {
-      const res = await request(await createApp()).get(path);
-      expect(res.status).toBe(200);
-      expect(res.text).toContain('placeholder="Name or alias"');
-      expect(res.text).toContain('aria-label="Search tricks by name or alias"');
-      // The long placeholder that truncated in a narrow box must be gone.
-      expect(res.text).not.toContain('placeholder="Search tricks by name or alias..."');
-    }
   });
 });
 

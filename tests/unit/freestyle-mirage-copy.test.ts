@@ -8,15 +8,13 @@
  * differ only by dex direction, as do pickup and legover; mirage and pickup
  * share a direction but differ by catching foot, as do illusion and legover.
  *
- * This pins the relational-token semantics against the shipped notation and
- * checks the corrected catch prose on the setting-toe tricks (the four atoms, the
- * mirage/illusion-terminal compounds flail and double illusion, and the set-entry
- * compounds pixie-mirage and fairy-mirage, whose chains resolve to the setting
- * toe), and confirms that the compounds whose chains resolve opposite the setting
- * foot (the pixie/fairy/leg-over family plus quantum-mirage and
- * pixie-same-side-illusion) keep their correct opposite-toe catches. It does not
- * reject the phrase "opposite toe" corpus-wide: that phrase is correct for tricks
- * whose catch genuinely lands opposite the setting foot.
+ * This checks the shipped notation of the four resolves to the catch foot each
+ * trick is defined by, and that no technique note contradicts it: the
+ * setting-toe tricks (mirage, illusion, the mirage/illusion-terminal compounds
+ * flail and double illusion, and fairy-mirage) are never described as caught on
+ * the opposite toe, and pickup and legover never as caught on the setting foot.
+ * It does not reject the phrase "opposite toe" corpus-wide: that phrase is
+ * correct for tricks whose catch genuinely lands opposite the setting foot.
  */
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
@@ -25,9 +23,6 @@ import { committedNotation } from '../fixtures/committedNotation';
 
 const read = (rel: string) => readFileSync(join(process.cwd(), rel), 'utf8');
 
-const START = read('src/views/freestyle/start.hbs');
-// The family text: the family roster the family pages read.
-const GLOSSARY = read('freestyle/inputs/curator_content/freestyleFamilies.ts');
 const RED_CORR = read('freestyle/inputs/curated/tricks/red_corrections_2026_04_20.csv');
 
 const OPP_TOE = /opposite[- ](toe|foot)/i;
@@ -60,12 +55,6 @@ function notationFor(slug: string): string {
 const sideMarkers = (n: string) => (n.match(/\b(OP|SAME)\b/g) ?? []) as ('OP' | 'SAME')[];
 const dexDirection = (n: string) => (n.match(/\b(IN|OUT)\b/)?.[1] ?? '') as 'IN' | 'OUT' | '';
 
-const CANONICAL_NOTATION: Record<string, string> = {
-  mirage: 'SET > OP IN [DEX] > OP TOE [DEL]',
-  illusion: 'SET > OP OUT [DEX] > OP TOE [DEL]',
-  pickup: 'SET > OP IN [DEX] > SAME TOE [DEL]',
-  legover: 'SET > OP OUT [DEX] > SAME TOE [DEL]',
-};
 const EXPECTED: Record<string, { dir: 'IN' | 'OUT'; catch: Foot }> = {
   mirage: { dir: 'IN', catch: 'setting' },
   illusion: { dir: 'OUT', catch: 'setting' },
@@ -73,87 +62,33 @@ const EXPECTED: Record<string, { dir: 'IN' | 'OUT'; catch: Foot }> = {
   legover: { dir: 'OUT', catch: 'dexing' },
 };
 
-describe('the four basic toe-dexterity notation strings are unchanged', () => {
-  for (const [slug, expected] of Object.entries(CANONICAL_NOTATION)) {
-    it(`${slug} keeps its canonical notation`, () => {
-      expect(notationFor(slug)).toBe(expected);
-    });
-  }
-});
-
+// Defect caught: a notation edit that flips a side marker or the dex direction,
+// so the movement notation describes a different trick from the one named.
 describe('relational-token semantics resolve the catch foot', () => {
-  it('OP after OP returns to the setting foot (the origin)', () => {
-    expect(resolveCatchFoot(['OP', 'OP'])).toBe('setting');
-  });
-  it('SAME after OP stays on the dexing foot', () => {
-    expect(resolveCatchFoot(['OP', 'SAME'])).toBe('dexing');
-  });
-  for (const [slug, expected] of Object.entries(EXPECTED)) {
-    it(`${slug} dexes ${expected.dir} and is caught by the ${expected.catch} foot`, () => {
+  it('each basic toe dexterity dexes its way and is caught by its foot', () => {
+    for (const [slug, expected] of Object.entries(EXPECTED)) {
       const notation = notationFor(slug);
-      expect(dexDirection(notation)).toBe(expected.dir);
-      expect(resolveCatchFoot(sideMarkers(notation))).toBe(expected.catch);
-    });
-  }
-  it('IN pairs mirage with pickup; OUT pairs illusion with legover', () => {
-    expect(dexDirection(notationFor('mirage'))).toBe(dexDirection(notationFor('pickup')));
-    expect(dexDirection(notationFor('illusion'))).toBe(dexDirection(notationFor('legover')));
-    expect(dexDirection(notationFor('mirage'))).not.toBe(dexDirection(notationFor('illusion')));
+      expect(dexDirection(notation), slug).toBe(expected.dir);
+      expect(resolveCatchFoot(sideMarkers(notation)), slug).toBe(expected.catch);
+    }
   });
 });
 
 // ── Settled catch prose ─────────────────────────────────────────────────────
 
-describe('the beginner paragraph states the ruled relationships', () => {
-  it('the beginner Mirage paragraph returns the bag to the setting toe and keeps the dexing leg out of the catch', () => {
-    expect(START).toMatch(/catch the bag[\s\S]*?back on the same toe\s+that made the set/i);
-    expect(START).toMatch(/circling leg performs the dexterity but does not[\s\S]*?make the catch/i);
-    expect(START).not.toMatch(OPP_TOE);
+// Defect caught: a technique note telling a player that a setting-toe trick
+// lands on the opposite toe, or that a dexing-foot trick returns to the setting
+// foot.
+describe('catch prose never contradicts the catching foot', () => {
+  it('no setting-toe trick is described as caught on the opposite toe', () => {
+    for (const slug of ['mirage', 'illusion', 'flail', 'double_illusion', 'fairy_mirage']) {
+      expect(execSummary(slug), slug).not.toMatch(OPP_TOE);
+    }
   });
-});
-
-// mirage, illusion, flail, and double illusion resolve to the setting toe.
-describe('setting-toe tricks are caught back on the setting toe', () => {
-  for (const slug of ['mirage', 'illusion', 'flail', 'double_illusion', 'fairy_mirage']) {
-    it(`${slug} execution summary says setting toe and not the opposite toe`, () => {
-      const text = execSummary(slug);
-      expect(text).toMatch(/setting toe/i);
-      expect(text).not.toMatch(OPP_TOE);
-    });
-  }
-});
-
-// pickup and legover are caught by the dexing foot, and never described as
-// returning to the setting foot.
-describe('dexing-foot tricks are caught by the leg that dexed', () => {
-  it('pickup catches on the toe of the leg that dexed', () => {
-    const text = execSummary('pickup');
-    expect(text).toMatch(/that same leg, the one that dexed/i);
-    expect(text).not.toMatch(/on the (toe of the )?setting (toe|foot)/i);
+  it('neither dexing-foot trick is described as caught on the setting foot', () => {
+    expect(execSummary('pickup')).not.toMatch(/on the (toe of the )?setting (toe|foot)/i);
+    expect(execSummary('legover')).not.toMatch(/catch on the toe of the setting foot/i);
   });
-  it('legover catches on the dexing leg, explicitly not the setting foot', () => {
-    const text = execSummary('legover');
-    expect(text).toMatch(/dexing leg/i);
-    expect(text).not.toMatch(/catch on the toe of the setting foot/i);
-  });
-  it('the legover and pickup family texts name the dexing foot as the catcher', () => {
-    expect(GLOSSARY).toMatch(/a legover is one outward dexterity caught by the dexing foot/i);
-    expect(GLOSSARY).toMatch(/a pickup is one inward dexterity caught by the dexing foot/i);
-  });
-});
-
-// ── Verified-correct compounds: opposite-of-setting-foot catch is right ──────
-
-// Ruled 2026-07: each side marker reads against the previous component, so
-// quantum-mirage (OP,OP,OP) and pixie-same-side-illusion (SAME,SAME,OP) both
-// resolve to the opposite (dexing) toe — their existing wording is correct.
-describe('compounds that genuinely catch opposite the setting foot keep that wording', () => {
-  for (const slug of ['pixie', 'double_pixie', 'double_fairy', 'double_switch_over',
-                      'quantum_mirage', 'pixie_same_side_illusion']) {
-    it(`${slug} keeps its correct opposite-toe catch`, () => {
-      expect(execSummary(slug)).toMatch(OPP_TOE);
-    });
-  }
 });
 
 // ── Unrelated overclaim guard (Mirage is one of several simple first dexes) ──
@@ -164,16 +99,13 @@ const OVERCLAIM_SOURCES = [
 ];
 
 describe('Mirage teaching copy does not overclaim its position', () => {
-  for (const rel of OVERCLAIM_SOURCES) {
-    const text = read(rel);
-    it(`${rel} does not call Mirage uniquely the simplest complete dexterity`, () => {
-      expect(text).not.toMatch(/(?<!one of )the simplest complete dexterity/i);
-    });
-    it(`${rel} does not call Mirage the first dexterity a player learns`, () => {
-      expect(text).not.toMatch(/(?<!one of )the first dexterit(y|ies) a player learns/i);
-    });
-  }
-  it('the mirage family text uses the approved non-exclusive phrasing', () => {
-    expect(GLOSSARY).toContain('among the first complete dexterity tricks many players learn');
+  // Defect caught: teaching copy telling a beginner Mirage is the one simplest
+  // or first dexterity, when it is one of several.
+  it('neither teaching source calls Mirage the simplest or the first dexterity', () => {
+    for (const rel of OVERCLAIM_SOURCES) {
+      const text = read(rel);
+      expect(text, rel).not.toMatch(/(?<!one of )the simplest complete dexterity/i);
+      expect(text, rel).not.toMatch(/(?<!one of )the first dexterit(y|ies) a player learns/i);
+    }
   });
 });

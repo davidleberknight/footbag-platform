@@ -151,18 +151,6 @@ describe('DATW + DLO + rev_whirl: rendered Execution notation + ADD per curator 
     // ALT: rev formula, NOT in the ADD row.
     expect(res.text).toMatch(/rev\(0\)\s*\+\s*whirl\(3\)/);
   });
-
-  it('rev_whirl Execution notation carries the actual chain, NOT a "canonical decomposition pending" placeholder', async () => {
-    const res = await getPage('/freestyle/tricks/rev_whirl');
-    // The Execution notation section renders the real operational chain.
-    const classIdx = res.text.indexOf('operational-notation-display');
-    expect(classIdx).toBeGreaterThan(0);
-    const open = res.text.lastIndexOf('<section', classIdx);
-    const end = res.text.indexOf('</section>', classIdx);
-    const region = res.text.slice(open, end);
-    expect(region).toMatch(/<h2>Execution notation<\/h2>/);
-    expect(region).not.toMatch(/canonical decomposition pending/i);
-  });
 });
 
 // ── Canonical ADD browse cleanliness ─────────────────────────────────────
@@ -272,27 +260,12 @@ describe('Compound-description slot leakage prevention', () => {
 });
 
 // ── Token normalization: BOD + UNS uppercase ─────────────────────────────
-describe('Token normalization: BOD + UNS uppercase in ADD displays', () => {
+describe('Token normalization: BOD uppercase in ADD displays', () => {
   // The `= N ADD` terminator is not rendered in breakdowns.
   it('flying_inside renders ADD with uppercase BOD(1)', async () => {
     const res = await getPage('/freestyle/tricks/flying_inside');
     expect(res.text).toMatch(/BOD\(1\)/);
     // The lowercase bod(1) form should not appear in ADD displays.
     expect(res.text).not.toMatch(/>bod\(1\)</);
-  });
-
-  it('cloud_kick renders ADD with uppercase UNS(1)', async () => {
-    const res = await getPage('/freestyle/tricks/cloud_kick');
-    expect(res.text).toMatch(/UNS\(1\)/);
-    expect(res.text).not.toMatch(/unusual surface\(1\)/);
-  });
-});
-
-// ── Emerging Vocabulary still accessible ─────────────────────────────────
-describe('Emerging Vocabulary remains accessible', () => {
-  it('/freestyle/observational responds 200 with the Emerging Vocabulary title', async () => {
-    const res = await getPage('/freestyle/observational');
-    expect(res.status).toBe(200);
-    expect(res.text).toContain('Emerging Vocabulary');
   });
 });

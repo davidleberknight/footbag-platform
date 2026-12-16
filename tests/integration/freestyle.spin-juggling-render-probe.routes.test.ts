@@ -32,13 +32,9 @@ beforeAll(async () => {
 afterAll(() => cleanupTestDb(dbPath));
 
 describe('spin/juggling rendering probe', () => {
-  it.each([['spin'], ['double-spin'], ['2-bag-juggling'], ['3-bag-juggling']])('GET /freestyle/tricks/%s returns 200', async (slug) => {
-    const res = await page(`/freestyle/tricks/${slug}`);
-    expect(res.status).toBe(200);
-  });
-
   it('spin renders its notation tokenized, in the Execution block', async () => {
     const res = await page('/freestyle/tricks/spin');
+    expect(res.status).toBe(200);
     // "SPIN" is the trick's own name, so the Movement block would only repeat
     // the h1 and is suppressed; the Execution chain carries the tokens.
     expect(res.text).toContain('operational-notation-display');
@@ -47,6 +43,7 @@ describe('spin/juggling rendering probe', () => {
 
   it('double-spin renders both SPIN tokens in JOB block', async () => {
     const res = await page('/freestyle/tricks/double-spin');
+    expect(res.status).toBe(200);
     expect(res.text).toContain('notation-display');
     const spinMatches = res.text.match(/notation-token[^>]*>SPIN</g) ?? [];
     expect(spinMatches.length).toBeGreaterThanOrEqual(2);
@@ -54,6 +51,7 @@ describe('spin/juggling rendering probe', () => {
 
   it('2-bag-juggling renders TOE > TOE tokens', async () => {
     const res = await page('/freestyle/tricks/2-bag-juggling');
+    expect(res.status).toBe(200);
     expect(res.text).toContain('notation-display');
     const toeMatches = res.text.match(/notation-token[^>]*>TOE</g) ?? [];
     expect(toeMatches.length).toBeGreaterThanOrEqual(2);
@@ -61,15 +59,18 @@ describe('spin/juggling rendering probe', () => {
 
   it('3-bag-juggling renders three TOE tokens', async () => {
     const res = await page('/freestyle/tricks/3-bag-juggling');
+    expect(res.status).toBe(200);
     const toeMatches = res.text.match(/notation-token[^>]*>TOE</g) ?? [];
     expect(toeMatches.length).toBeGreaterThanOrEqual(3);
   });
 
   // Kick-doctrine reclassification: spin + double-spin are first-class tricks
   // (not modifiers), so they must be findable in the trick-browse views.
-  it.each([['spin', 1], ['double-spin', 2]])('%s is findable in the ADD browse view (kick-doctrine trick)', async (slug, add) => {
-    const res = await page(`/freestyle/tricks/${add}`);
-    expect(res.status).toBe(200);
-    expect(res.text).toContain(`data-trick-slug="${slug}"`);
+  it('lists spin and double spin at their ADD levels', async () => {
+    for (const [slug, add] of [['spin', 1], ['double-spin', 2]] as const) {
+      const res = await page(`/freestyle/tricks/${add}`);
+      expect(res.status, slug).toBe(200);
+      expect(res.text, slug).toContain(`data-trick-slug="${slug}"`);
+    }
   });
 });

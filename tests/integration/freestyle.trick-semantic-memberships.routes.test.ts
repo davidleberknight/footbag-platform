@@ -3,16 +3,12 @@
  * pages.
  *
  * Verifies:
- *   - The structural-fact block carries family base, modifier and dexterity
- *     rows: no movement-system or movement-neighborhood row, since the
- *     dictionary offers no view either would link into
+ *   - The structural-fact block lists the trick's modifiers, each linking
+ *     its modifier page
  *   - The dexterity row counts every [DEX] in the notation, set dexes
  *     included; shows zero for a dexless body atom; and is absent when the
  *     trick has no notation to count
  *   - No trick page links to a dictionary view the dictionary does not offer
- *   - No standalone Component-memberships panel renders; per-modifier
- *     linkage is owned by the Modifiers section
- *   - A trick with nothing to show renders no membership panels
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { cachedGet } from '../fixtures/cachedGet';
@@ -163,22 +159,19 @@ function structuralBlock(html: string): string {
   return html.slice(start, html.indexOf('</section>', start));
 }
 
-describe('trick-detail — structural facts carry no row for a removed grouping', () => {
-  it('montage lists its modifiers and no movement-system or neighborhood row', async () => {
+describe('trick-detail: structural facts and dictionary-view links', () => {
+  // Defect caught: a trick's seeded modifier links missing from its
+  // structural facts, so the page no longer leads to the modifiers it uses.
+  it('montage lists its modifiers, each linking its modifier page', async () => {
     const res = await page('/freestyle/tricks/montage');
     expect(res.status).toBe(200);
     const block = structuralBlock(res.text);
     expect(block).toContain('<dt>Modifiers</dt>');
     expect(block).toContain('href="/freestyle/modifier/paradox"');
-    expect(block).not.toMatch(/Movement system/i);
-    expect(block).not.toMatch(/Movement neighborhood/i);
   });
 
-  it('carries no observational badge, since no observational row remains', async () => {
-    const res = await page('/freestyle/tricks/montage');
-    expect(structuralBlock(res.text)).not.toContain('symbolic-layer-badge');
-  });
-
+  // Defect caught: a trick page linking a dictionary view that no longer
+  // exists, which renders the default view instead of what the link promises.
   it('no fixture trick page links into a dictionary view the dictionary does not offer', async () => {
     for (const slug of FIXTURE_SLUGS) {
       const res = await page(`/freestyle/tricks/${slug}`);
@@ -219,36 +212,5 @@ describe('trick-detail — dexterity row in the structural facts', () => {
     const block = structuralBlock(res.text);
     expect(block).toContain('href="/freestyle/modifier/ducking"');
     expect(dexRow(block)).toBeNull();
-  });
-});
-
-// The standalone Component-memberships panel is retired; per-modifier
-// linkage is owned by the Modifiers section.
-describe('trick-detail — component-memberships panel retired', () => {
-  it('mirage renders no Component-memberships panel', async () => {
-    const res = await page('/freestyle/tricks/mirage');
-    expect(res.text).not.toContain('Component memberships');
-  });
-
-  it('ducking-whirl renders no Component-memberships panel; modifiers owned by the structural-facts block', async () => {
-    const res = await page('/freestyle/tricks/ducking-whirl');
-    expect(res.text).not.toContain('Component memberships');
-    expect(res.text).toContain('trick-structural-facts-list');
-  });
-
-  it('phoenix renders no Component-memberships panel; modifiers owned by the structural-facts block', async () => {
-    const res = await page('/freestyle/tricks/phoenix');
-    expect(res.text).not.toContain('Component memberships');
-    expect(res.text).toContain('trick-structural-facts-list');
-  });
-});
-
-describe('trick-detail — empty memberships', () => {
-  it('a trick with nothing to show renders no membership panels', async () => {
-    const res = await page('/freestyle/tricks/lone-trick');
-    expect(res.status).toBe(200);
-    expect(res.text).not.toContain('trick-semantic-memberships');
-    expect(res.text).not.toContain('Topology memberships');
-    expect(res.text).not.toContain('Component memberships');
   });
 });

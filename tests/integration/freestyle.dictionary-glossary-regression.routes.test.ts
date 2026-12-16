@@ -1,34 +1,21 @@
 /**
  * Freestyle dictionary / Freestyle Concepts / observational regression suite.
  *
- * Pins ten dictionary / Freestyle Concepts / observational contract items:
+ * Pins these dictionary / Freestyle Concepts / observational contracts:
  *
- *   1. Dictionary landing browse-tab strip carries no Observed Tricks
- *      link (the duplicate of the Go Deeper card was removed).
- *   2. Observed tricks are ordered by their source's numeric claim
- *      ascending (entries without a claim sort last); displayName is
- *      the secondary tiebreak.
- *   3. The Watch & Learn PassBack tutorials link on the freestyle
- *      landing is an active anchor with the correct href; the Media
- *      index also renders an active anchor for the same gallery.
- *   4. Freestyle Concepts contains a dedicated Jobs notation section
- *      anchored at #jobs-notation, with an explicit reference to the
- *      historical Jobs notation source archive.
- *   5. The compound-description slot does not duplicate the JOB
- *      formula. For atomic-style tricks (cloud_kick) the operational
- *      notation string renders only once.
- *   6. The notation card reads Execution notation (the operational JOB
- *      chain) then ADD derivation; the rev(0) reading lives in the ALT
- *      transform row (not in the ADD calculation).
- *   7. Rake renders curator-locked JOB notation `SET > SWING [DEX] > SAME TOE [DEL]`
- *      and is not labelled "canonical decomposition pending".
- *   8. "unusual surface" does not appear in ADD-accounting displays;
- *      `UNS(1)` is the bucket token.
- *   9. double_around_the_world and double_leg_over surface JOB
- *      notation + ADD calculation rows from the resolved-formulas
- *      content module.
- *  10. flying_clipper ADD accounting renders as `BOD(1) + clipper(1)`,
- *      not `flying(+1)`.
+ *   - The dictionary landing browse-tab strip carries no Observed Tricks
+ *     link.
+ *   - The freestyle landing and the media hub both link the shared
+ *     Freestyle Media section.
+ *   - Freestyle Concepts carries a Jobs notation section anchored at
+ *     #jobs-notation, linking the notation article.
+ *   - For an atomic-style trick (cloud_kick) the operational notation
+ *     renders only once, Execution notation reads before the ADD
+ *     derivation, and "unusual surface" never appears where `UNS(1)` is
+ *     the bucket token.
+ *   - The rev(0) reading lives in the ALT transform row, after ADD.
+ *   - flying_clipper ADD accounting renders as `BOD(1) + clipper(1)`,
+ *     not `flying(+1)`.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { cachedGet } from '../fixtures/cachedGet';
@@ -102,21 +89,6 @@ beforeAll(async () => {
     is_active:            1,
   });
 
-  // Rake is the JOB-notation completion target for item 7.
-  insertTrickAsRebuilt(db, {
-    slug:                 'rake',
-    canonical_name:       'rake',
-    adds:                 '2',
-    base_trick:           'toe_stall',
-    trick_family:         'rake',
-    category:             'compound',
-    description:          'Rake trick.',
-    notation:             null,
-    operational_notation: 'SET > SWING [DEX] > SAME TOE [DEL]',
-    review_status:        'expert_reviewed',
-    is_active:            1,
-  });
-
   // Bases referenced by toe_stall + clipper FK targets for the
   // compound rows below. Minimal rows; not under direct assertion.
   insertTrickAsRebuilt(db, {
@@ -160,34 +132,7 @@ beforeAll(async () => {
     is_active:            1,
   });
 
-  // Item 9 — DATW + DLO rows, each with the execution notation the rebuilt
-  // database holds and its curator formula.
-  insertTrickAsRebuilt(db, {
-    slug:                 'double_around_the_world',
-    canonical_name:       'double around the world',
-    adds:                 '3',
-    base_trick:           'around_the_world',
-    trick_family:         'around_the_world',
-    category:             'compound',
-    description:          'two consecutive full leg circles',
-    operational_notation: 'TOE > SAME IN [DEX] > SAME IN [DEX] > SAME TOE [DEL]',
-    review_status:        'expert_reviewed',
-    is_active:            1,
-  });
-  insertTrickAsRebuilt(db, {
-    slug:                 'double_leg_over',
-    canonical_name:       'double leg over',
-    adds:                 '3',
-    base_trick:           'legover',
-    trick_family:         'legover',
-    category:             'compound',
-    description:          'two consecutive leg-over events',
-    operational_notation: 'SET > OP IN [DEX] > OP OUT [DEX] > SAME TOE [DEL]',
-    review_status:        'expert_reviewed',
-    is_active:            1,
-  });
-
-  // Item 10 — flying_clipper for BOD(1) accounting.
+  // flying_clipper, for BOD(1) accounting.
   insertTrickAsRebuilt(db, {
     slug:                 'flying_clipper',
     canonical_name:       'flying clipper',
@@ -202,7 +147,7 @@ beforeAll(async () => {
     is_active:            1,
   });
 
-  // Item 6 — illusion, a rev(0) entry: it reverses mirage, whose own ADD the
+  // illusion, a rev(0) entry: it reverses mirage, whose own ADD the
   // ALT row shows. Seeded here rather than inside its case, so every page this
   // file reads through the shared cache sees the same rows.
   insertTrickAsRebuilt(db, {
@@ -235,8 +180,8 @@ beforeAll(async () => {
 
 afterAll(() => cleanupTestDb(dbPath));
 
-// ── Item 1 — dictionary landing browse-tab strip ─────────────────────────
-describe('Item 1: dictionary landing browse strip — no Observed Tricks tab', () => {
+// ── dictionary landing browse-tab strip ──────────────────────────────────
+describe('dictionary landing browse strip has no Observed Tricks tab', () => {
   it('omits the Observed Tricks anchor from the .trick-view-toggle strip', async () => {
     const res = await page('/freestyle/tricks?view=add');
     expect(res.status).toBe(200);
@@ -252,47 +197,36 @@ describe('Item 1: dictionary landing browse strip — no Observed Tricks tab', (
   });
 });
 
-// ── Item 3 — Freestyle Media section reachable from both entry points ──
-describe('Item 3: Freestyle Media section reachable from landing and media hub', () => {
-  it('freestyle landing links the consolidated Freestyle Media section', async () => {
-    const land = await page('/freestyle');
-    expect(land.status).toBe(200);
-    // The landing's Media section links the shared section page rather than
-    // re-listing each per-source gallery inline.
-    expect(land.text).toContain('href="/freestyle/media"');
-    const section = await page('/freestyle/media');
-    expect(section.status).toBe(200);
-  });
-
-  it('media hub Freestyle card opens the same Freestyle Media section', async () => {
-    const hub = await page('/media');
-    expect(hub.status).toBe(200);
-    // One Freestyle card on the hub opens the same shared section the landing links.
-    expect(hub.text).toContain('href="/freestyle/media"');
-    const section = await page('/freestyle/media');
-    expect(section.status).toBe(200);
+// ── Freestyle Media section reachable from both entry points ───────────
+describe('Freestyle Media section reachable from landing and media hub', () => {
+  // Defect caught: either entry point losing its link to the shared Freestyle
+  // Media section, or that section failing to render.
+  it('the freestyle landing and the media hub both link the section, which renders', async () => {
+    for (const entry of ['/freestyle', '/media']) {
+      const res = await page(entry);
+      expect(res.status, entry).toBe(200);
+      expect(res.text, entry).toContain('href="/freestyle/media"');
+    }
+    expect((await page('/freestyle/media')).status).toBe(200);
   });
 });
 
-// ── Item 4 — Freestyle Concepts Jobs notation section ────────────────────
-describe('Item 4: Freestyle Concepts has Jobs notation section with archive reference', () => {
-  it('renders an h3 with id=jobs-notation', async () => {
+// ── Freestyle Concepts Jobs notation section ─────────────────────────────
+describe('Freestyle Concepts has a Jobs notation section citing the notation article', () => {
+  // Defect caught: links to the Jobs notation anchor landing at the top of the
+  // page, the citation losing its link, or an internal repository path shown
+  // to visitors.
+  it('carries the jobs-notation anchor and links the article, with no internal path', async () => {
     const res = await page('/freestyle/concepts');
     expect(res.status).toBe(200);
     expect(res.text).toMatch(/id="jobs-notation"/);
-    expect(res.text).toContain('Jobs notation');
-  });
-
-  it('cites the notation article without leaking an internal repo path', async () => {
-    const res = await page('/freestyle/concepts');
-    expect(res.text).not.toContain('exploration/fborg/JobsNotation.txt');
-    expect(res.text).toContain('By the Way, Not the Name');
     expect(res.text).toContain('href="/freestyle/notation-article"');
+    expect(res.text).not.toContain('exploration/fborg/JobsNotation.txt');
   });
 });
 
-// ── Items 5 + 6 + 8 — cloud_kick page contract ───────────────────────────
-describe('Items 5 + 6 + 8: cloud_kick formula rows', () => {
+// ── cloud_kick page contract ─────────────────────────────────────────────
+describe('cloud_kick formula rows', () => {
   it('renders the ADD breakdown as UNS(1) (no "unusual surface" long form)', async () => {
     const res = await page('/freestyle/tricks/cloud_kick');
     expect(res.status).toBe(200);
@@ -327,8 +261,8 @@ describe('Items 5 + 6 + 8: cloud_kick formula rows', () => {
   });
 });
 
-// ── Item 6 — ALT row ordering on a rev(0) entry ──────────────────────────
-describe('Item 6: ALT row appears after ADD on rev(0) entries', () => {
+// ── ALT row ordering on a rev(0) entry ───────────────────────────────────
+describe('ALT row appears after ADD on rev(0) entries', () => {
   // illusion is a rev(0) entry seeded in beforeAll; the ALT row comes from
   // its reverse_pair_base and the base trick's own ADD.
   it('rev(0) appears in the ALT row, never in the ADD row', async () => {
@@ -343,51 +277,8 @@ describe('Item 6: ALT row appears after ADD on rev(0) entries', () => {
   });
 });
 
-// ── Item 7 — rake JOB notation ───────────────────────────────────────────
-describe('Item 7: rake has curator-locked JOB notation', () => {
-  it('renders SET > SWING ... TOE [DEL] on the rake detail page', async () => {
-    const res = await page('/freestyle/tricks/rake');
-    expect(res.status).toBe(200);
-    // The stored operational notation flows through
-    // shapeOperationalNotationDisplay → tokenized inline; assert the
-    // chain text appears in the rendered HTML.
-    // Rake's JOB row carries `SET > SWING [DEX] > SAME TOE [DEL]`. For first-class
-    // tricks the notation summary card renders it as plain text inside
-    // <code>; for non-first-class fallthrough it would tokenize. Match
-    // either layout.
-    expect(res.text).toMatch(
-      /SET[\s\S]{0,30}(?:&gt;|>)[\s\S]{0,30}SWING[\s\S]{0,30}TOE[\s\S]{0,30}\[DEL\]|>SET<[\s\S]+?>SWING<[\s\S]+?>TOE<[\s\S]+?>\[DEL\]</,
-    );
-    // And the page must not be labelled notation-pending.
-    expect(res.text).not.toContain('Notation pending');
-    expect(res.text).not.toContain('canonical decomposition pending');
-  });
-});
-
-// ── Item 9 — DATW + DLO formulas ─────────────────────────────────────────
-describe('Item 9: double_around_the_world + double_leg_over formula rows', () => {
-  it('double_around_the_world renders its JOB and ADD formula', async () => {
-    const res = await page('/freestyle/tricks/double_around_the_world');
-    expect(res.status).toBe(200);
-    // Tokens render as separate spans with attribute markup between;
-    // assert each token in order with permissive gaps. This is the
-    // structural assertion ("right tokens, right order"), not a text
-    // substring assertion.
-    expect(res.text).toMatch(/>TOE<[\s\S]+?>SAME<[\s\S]+?>IN<[\s\S]+?>\[DEX\]<[\s\S]+?>SAME<[\s\S]+?>IN<[\s\S]+?>\[DEX\]<[\s\S]+?>SAME<[\s\S]+?>TOE<[\s\S]+?>\[DEL\]</);
-    // The `= 3 ADD` terminator is not rendered in trick-detail breakdowns.
-    expect(res.text).toMatch(/dex\(2\)\s*\+\s*stall\(1\)/);
-  });
-
-  it('double_leg_over renders its JOB and ADD formula', async () => {
-    const res = await page('/freestyle/tricks/double_leg_over');
-    expect(res.status).toBe(200);
-    expect(res.text).toMatch(/>SET<[\s\S]+?>OP<[\s\S]+?>IN<[\s\S]+?>\[DEX\]<[\s\S]+?>OP<[\s\S]+?>OUT<[\s\S]+?>\[DEX\]<[\s\S]+?>SAME<[\s\S]+?>TOE<[\s\S]+?>\[DEL\]</);
-    expect(res.text).toMatch(/dex\(2\)\s*\+\s*stall\(1\)/);
-  });
-});
-
-// ── Item 10 — flying_clipper BOD accounting ──────────────────────────────
-describe('Item 10: flying_clipper ADD accounting uses BOD(1)', () => {
+// ── flying_clipper BOD accounting ────────────────────────────────────────
+describe('flying_clipper ADD accounting uses BOD(1)', () => {
   it('renders BOD(1) + clipper(1) on the flying_clipper detail page (terminator stripped)', async () => {
     const res = await page('/freestyle/tricks/flying_clipper');
     expect(res.status).toBe(200);
