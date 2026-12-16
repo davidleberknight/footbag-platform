@@ -481,7 +481,7 @@ resource "aws_sqs_queue_policy" "alarm_feed" {
 }
 
 # The feed reads every topic an alarm or a Health notice can arrive on, so
-# nothing that reaches a mailbox is missing from the admin console: the main
+# nothing an alarm topic mails is missing from the admin console: the main
 # topic, and the us-west-2 topic AWS Health's backup copy publishes to. The
 # critical topic carries nothing the main topic does not, so it is not read.
 locals {

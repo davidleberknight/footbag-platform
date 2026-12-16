@@ -301,6 +301,31 @@ describe.each(TREES)('%s alarms', (tree) => {
       expect(grant, topic).toMatch(new RegExp(`Resource\\s*=\\s*aws_sns_topic\\.${topic}\\.arn`));
     }
   });
+
+  it('sends every event rule and every alarm to a topic the admin console reads', () => {
+    // Defect caught: a notice that reaches the alarm mailbox and never the
+    // admin dashboard, because its rule or alarm publishes only to a topic the
+    // feed queue is not subscribed to (the critical or the keyless topic alone).
+    const feedTopic = /aws_sns_topic\.(alarms|alarms_us_west_2)\.arn/;
+    const sns = readFileSync(resolve(__dirname, `../../terraform/${tree}/sns.tf`), 'utf8');
+    for (const local of ['warning_alarm_actions', 'critical_alarm_actions']) {
+      const declared = sns.match(new RegExp(`^\\s*${local}\\s*=\\s*(.+)$`, 'm'))?.[1];
+      expect(declared, local).toMatch(feedTopic);
+    }
+    const reachesFeed = /local\.(warning|critical)_alarm_actions|aws_sns_topic\.(alarms|alarms_us_west_2)\.arn/;
+
+    const targets = blocks[tree].filter((b) => b.type === 'aws_cloudwatch_event_target');
+    expect(targets.length, 'the sweep found no event rule targets').toBeGreaterThan(0);
+    for (const t of targets) {
+      expect(attr(t, 'arn'), `event target ${t.name}`).toMatch(feedTopic);
+    }
+
+    const alarms = blocks[tree].filter((b) => b.type === 'aws_cloudwatch_metric_alarm');
+    expect(alarms.length, 'the sweep found no alarms').toBeGreaterThan(0);
+    for (const a of alarms) {
+      expect(attr(a, 'alarm_actions'), `alarm ${a.name}`).toMatch(reachesFeed);
+    }
+  });
 });
 
 describe('account controls in both regions', () => {

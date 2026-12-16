@@ -11885,6 +11885,18 @@ export const systemAlarms = {
     WHERE id = ?
   `); },
 
+  // The open record of a one-off notice, found by the key of the event or
+  // finding it reports. Only an active row matches: a notice has no return to
+  // normal, so acknowledging is what ends it, and a later notice about the same
+  // event after that is raised as a new row rather than refreshing a settled one.
+  get findActiveNoticeByKey() { return db.prepare(`
+    SELECT id
+    FROM system_alarm_events
+    WHERE status = 'active' AND json_extract(details_json, '$.noticeKey') = ?
+    ORDER BY created_at DESC, id DESC
+    LIMIT 1
+  `); },
+
   get markCleared() { return db.prepare(`
     UPDATE system_alarm_events
     SET status     = 'cleared',

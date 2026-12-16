@@ -133,6 +133,35 @@ describe('GET /admin/alarms', () => {
     expect(res.text).toContain('Acknowledged by Alarm Admin');
     expect(res.text).toContain('Raised with the mail provider.');
   });
+
+  it('shows a one-off notice by its source, type, summary and region, and acknowledging it ends it without a clear', async () => {
+    // An admin must be able to tell a security finding from a monitored alarm,
+    // and acknowledge it, since nothing else will ever end it.
+    const id = withDb((db) => insertSystemAlarmEvent(db, {
+      alarm_type: 'notice: GuardDuty finding: Recon:EC2/PortProbeUnprotectedPort',
+      details_json: JSON.stringify({
+        kind: 'notice', noticeKey: 'guardduty:f-1', source: 'GuardDuty finding',
+        type: 'Recon:EC2/PortProbeUnprotectedPort', reason: 'Unprotected port probed',
+        region: 'us-west-2',
+      }),
+    }));
+    const page = await request(createApp()).get('/admin/alarms').set('Cookie', cookieFor(ADMIN_ID));
+    expect(page.status).toBe(200);
+    expect(page.text).toContain('GuardDuty finding: Recon:EC2/PortProbeUnprotectedPort');
+    expect(page.text).toContain('Unprotected port probed');
+    expect(page.text).toContain('us-west-2');
+    expect(page.text).toContain(`action="/admin/alarms/${id}/acknowledge"`);
+
+    const res = await request(createApp())
+      .post(`/admin/alarms/${id}/acknowledge`)
+      .set('Cookie', cookieFor(ADMIN_ID))
+      .type('form').send({ note: 'Port closed' });
+    expect(res.status).toBe(303);
+    const row = withDb((db) => db.prepare(
+      'SELECT status, cleared_at FROM system_alarm_events WHERE id = ?',
+    ).get(id) as { status: string; cleared_at: string | null });
+    expect(row).toEqual({ status: 'acknowledged', cleared_at: null });
+  });
 });
 
 // Acknowledging is reachable only from a rendered row, so an active alarm that

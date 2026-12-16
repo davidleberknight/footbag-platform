@@ -6,7 +6,10 @@
  * notification is processed exactly once, keyed on its message identifier,
  * because the queue it arrives on promises at-least-once delivery. A
  * subscription confirmation is recorded for out-of-band action and its one-time
- * URL is never stored.
+ * URL is never stored. Every other notification on a feed topic (an AWS event
+ * a rule routes there, or a message that cannot be read) is recorded as a
+ * one-off notice that acknowledging ends, one record per event or finding
+ * while it is unacknowledged.
  *
  * These drive the service with the envelope a notification carries. The
  * transport is a queue the worker polls: the read is authorized by the runtime
@@ -315,19 +318,6 @@ describe('payloads the service declines to act on', () => {
     expect(alarms()).toHaveLength(0);
   });
 
-  it('accepts and ignores a notification whose inner payload is not valid data', () => {
-    deliver(JSON.stringify({
-      Type: 'Notification', MessageId: 'bad-inner', Message: 'not json either',
-      TopicArn: 'arn:aws:sns:us-east-1:000:alarms',
-    }));
-    expect(alarms()).toHaveLength(0);
-  });
-
-  it('accepts and ignores a notification naming no alarm', () => {
-    deliver(envelope({ NewStateValue: 'ALARM' }, 'no-name'));
-    expect(alarms()).toHaveLength(0);
-  });
-
   it('accepts and ignores a state value it does not recognise', () => {
     deliver(stateChange('footbag-prod-weird', 'SOMETHING_ELSE', { messageId: 'weird-1' }));
     expect(alarms()).toHaveLength(0);
@@ -358,5 +348,186 @@ describe('payloads the service declines to act on', () => {
       deliver(confirmation);
     }
     expect(claimedMessageIds()).toEqual(['confirm-repeat-1']);
+  });
+});
+
+// EventBridge events as a rule delivers them to the alarm topic: the event is the
+// notification's message, unchanged. Each keeps the fields AWS documents for its
+// source (the EventBridge event structure and each service's event reference);
+// the values are invented.
+function eventEnvelope(
+  event: Record<string, unknown>,
+  messageId: string,
+  topicArn = 'arn:aws:sns:us-east-1:000:alarms',
+): string {
+  return JSON.stringify({
+    Type: 'Notification', MessageId: messageId, TopicArn: topicArn,
+    Message: JSON.stringify(event),
+  });
+}
+
+function healthEvent(region: string, id: string) {
+  return {
+    version: '0', id, 'detail-type': 'AWS Health Event', source: 'aws.health',
+    account: '000', time: '2026-08-19T03:22:45Z', region, resources: [],
+    detail: {
+      eventArn: 'arn:aws:health:us-east-1::event/EC2/AWS_EC2_OPERATIONAL_ISSUE/abc',
+      service: 'EC2', eventTypeCode: 'AWS_EC2_OPERATIONAL_ISSUE',
+      eventTypeCategory: 'issue', statusCode: 'open',
+      eventDescription: [{ language: 'en_US', latestDescription: 'Increased launch error rates' }],
+    },
+  };
+}
+
+function guardDutyFinding(findingId: string, eventId: string) {
+  return {
+    version: '0', id: eventId, 'detail-type': 'GuardDuty Finding', source: 'aws.guardduty',
+    account: '000', time: '2026-08-19T04:00:00Z', region: 'us-east-1', resources: [],
+    detail: {
+      schemaVersion: '2.0', id: findingId, type: 'UnauthorizedAccess:EC2/SSHBruteForce',
+      severity: 8, title: 'SSH brute force attacks against an instance',
+    },
+  };
+}
+
+const accessAnalyzerFinding = {
+  version: '0', id: 'aa-event-1', 'detail-type': 'Access Analyzer Finding',
+  source: 'aws.access-analyzer', account: '000', time: '2026-08-19T05:00:00Z',
+  region: 'us-west-2', resources: [],
+  detail: {
+    version: '1.0', id: 'aa-finding-1', status: 'ACTIVE', resourceType: 'AWS::SQS::Queue',
+    resource: 'arn:aws:sqs:us-west-2:000:footbag-staging-probe',
+  },
+};
+
+const backupDeleted = {
+  version: '0', id: 's3-event-1', 'detail-type': 'Object Deleted', source: 'aws.s3',
+  account: '000', time: '2026-08-19T06:00:00Z', region: 'us-east-1', resources: [],
+  detail: {
+    bucket: { name: 'footbag-production-snapshots' },
+    object: { key: 'db/2026-08-19.sqlite.gz' },
+    reason: 'DeleteObject',
+  },
+};
+
+describe('one-off notices with no return to normal', () => {
+  it('records each routed AWS event as an active critical alarm naming what it reports', () => {
+    // Without this an admin who reads only the dashboard never learns of a
+    // Health event, a security finding or a backup deleted by hand.
+    const cases: Array<[string, string, string]> = [
+      [eventEnvelope(healthEvent('us-east-1', 'h-1'), 'n-health'), 'AWS_EC2_OPERATIONAL_ISSUE', 'Increased launch error rates'],
+      [eventEnvelope(guardDutyFinding('gd-1', 'gd-event-1'), 'n-gd'), 'UnauthorizedAccess:EC2/SSHBruteForce', 'SSH brute force attacks against an instance'],
+      [eventEnvelope(accessAnalyzerFinding, 'n-aa'), 'AWS::SQS::Queue', 'arn:aws:sqs:us-west-2:000:footbag-staging-probe'],
+      [eventEnvelope(backupDeleted, 'n-s3'), 'Object Deleted', 'footbag-production-snapshots/db/2026-08-19.sqlite.gz'],
+    ];
+    for (const [body, type] of cases) {
+      expect(deliver(body), type).toMatchObject({ status: 'processed', kind: 'noticed' });
+    }
+    const rows = alarms();
+    expect(rows).toHaveLength(4);
+    for (const [, type, summaryPart] of cases) {
+      const row = rows.find((r) => JSON.parse(r.details_json).type === type);
+      expect(row, type).toBeDefined();
+      expect(row!.status, type).toBe('active');
+      expect(row!.severity, type).toBe('critical');
+      expect(String(JSON.parse(row!.details_json).reason), type).toContain(summaryPart);
+    }
+    expect(alarmService.countActiveUnacknowledged()).toBe(4);
+  });
+
+  it('records an event from a source it has no reader for, rather than dropping it', () => {
+    deliver(eventEnvelope({
+      version: '0', id: 'other-1', 'detail-type': 'Something New', source: 'aws.newservice',
+      time: '2026-08-19T07:00:00Z', region: 'us-east-1', detail: {},
+    }, 'n-other'));
+    const rows = alarms();
+    expect(rows).toHaveLength(1);
+    expect(rows[0].status).toBe('active');
+    expect(JSON.parse(rows[0].details_json).type).toBe('Something New');
+  });
+
+  it('records a plain-text notification from its subject line at warning severity', () => {
+    // A human-readable notice on a feed topic must reach the dashboard rather
+    // than be dropped as malformed.
+    const result = deliver(JSON.stringify({
+      Type: 'Notification', MessageId: 'plain-1', TopicArn: 'arn:aws:sns:us-east-1:000:alarms',
+      Subject: 'Something needs a look', Message: 'Plain words, not data.',
+    }));
+    expect(result).toMatchObject({ status: 'processed', kind: 'noticed' });
+    const rows = alarms();
+    expect(rows).toHaveLength(1);
+    expect(rows[0].severity).toBe('warning');
+    expect(rows[0].status).toBe('active');
+    const details = JSON.parse(rows[0].details_json);
+    expect(details.type).toBe('Something needs a look');
+    expect(details.reason).toBe('Plain words, not data.');
+  });
+
+  it('records a data message that is neither an alarm nor an event', () => {
+    deliver(envelope({ NewStateValue: 'ALARM' }, 'no-name'));
+    expect(alarms()).toHaveLength(1);
+    expect(alarmService.countActiveUnacknowledged()).toBe(1);
+  });
+
+  it('cuts an oversized message to its stored limit rather than refusing it', () => {
+    // A notice that refused to record would be redelivered until it dead-lettered.
+    deliver(JSON.stringify({
+      Type: 'Notification', MessageId: 'big-1', TopicArn: 'arn:aws:sns:us-east-1:000:alarms',
+      Subject: 'S'.repeat(1000), Message: 'x'.repeat(100_000),
+    }));
+    const rows = alarms();
+    expect(rows).toHaveLength(1);
+    const details = JSON.parse(rows[0].details_json);
+    expect(details.reason).toHaveLength(500);
+    expect(details.type).toHaveLength(500);
+  });
+
+  it('keeps one record per finding while it is unacknowledged, however often AWS repeats it', () => {
+    deliver(eventEnvelope(guardDutyFinding('gd-repeat', 'gd-e1'), 'rep-1'));
+    deliver(eventEnvelope(guardDutyFinding('gd-repeat', 'gd-e2'), 'rep-2'));
+    deliver(eventEnvelope(guardDutyFinding('gd-other', 'gd-e3'), 'rep-3'));
+    expect(alarms()).toHaveLength(2);
+  });
+
+  it("records a regional Health event once though it arrives on both regions' topics", () => {
+    deliver(eventEnvelope(healthEvent('us-east-1', 'h-east'), 'both-1'));
+    deliver(eventEnvelope(healthEvent('us-east-1', 'h-west'), 'both-2',
+      'arn:aws:sns:us-west-2:000:alarms-usw2'));
+    expect(alarms()).toHaveLength(1);
+  });
+
+  it('a redelivered notice records nothing more', () => {
+    const body = eventEnvelope(backupDeleted, 'redeliver-1');
+    deliver(body);
+    expect(deliver(body)).toEqual({ status: 'duplicate' });
+    expect(alarms()).toHaveLength(1);
+  });
+
+  it('acknowledging a notice ends it, and a later notice about it is raised afresh', () => {
+    deliver(eventEnvelope(guardDutyFinding('gd-ack', 'gd-a1'), 'ack-1'));
+    const before = alarms();
+    expect(before).toHaveLength(1);
+    const firstId = before[0].id;
+    alarmService.acknowledge({ alarmId: firstId, adminMemberId: 'aw_admin', note: 'Looked at it' });
+    expect(alarmService.countActiveUnacknowledged()).toBe(0);
+
+    deliver(eventEnvelope(guardDutyFinding('gd-ack', 'gd-a2'), 'ack-2'));
+    const rows = alarms();
+    expect(rows).toHaveLength(2);
+    const settled = rows.find((r) => r.id === firstId)!;
+    expect(settled.status).toBe('acknowledged');
+    expect(settled.cleared_at).toBeNull();
+    expect(rows.find((r) => r.id !== firstId)!.status).toBe('active');
+    expect(alarmService.countActiveUnacknowledged()).toBe(1);
+  });
+
+  it("a monitored alarm's return to normal never clears a notice", () => {
+    deliver(eventEnvelope(guardDutyFinding('gd-iso', 'gd-i1'), 'iso-1'));
+    deliver(stateChange('footbag-prod-high-cpu', 'ALARM', { messageId: 'iso-2', at: at(1) }));
+    deliver(stateChange('footbag-prod-high-cpu', 'OK', { messageId: 'iso-3', at: at(2) }));
+    const rows = alarms();
+    const notice = rows.find((r) => JSON.parse(r.details_json).kind === 'notice')!;
+    expect(notice.status).toBe('active');
+    expect(rows.find((r) => r.alarm_type === 'footbag-prod-high-cpu')!.status).toBe('cleared');
   });
 });

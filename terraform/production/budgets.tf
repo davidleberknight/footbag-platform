@@ -60,10 +60,11 @@ resource "aws_budgets_budget" "monthly_cost" {
   }
 }
 
-# The application's alarm intake parses the monitoring service's payload shape:
-# an alarm name and a state. A budget notification is human-readable text and is
-# discarded as malformed, which is the concrete reason this alarm exists rather
-# than the budget simply being pointed at the topic.
+# The application's alarm intake reads the monitoring service's payload shape:
+# an alarm name and a state. A budget notification is human-readable text, which
+# the intake could record only as a one-off notice with no state, so this alarm,
+# which raises past the ceiling and clears when charges reset, is the cost alarm
+# an administrator sees; the budget stays a mail-only warning.
 #
 # Estimated charges are month-to-date and reset at each month boundary, so the
 # alarm returns to OK on its own and the recorded alarm clears without anyone

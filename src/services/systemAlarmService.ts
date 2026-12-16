@@ -4,7 +4,8 @@
  * Owns: the whole lifecycle of a platform alarm inside the application. It
  * records each alarm state change delivered by the monitoring service's
  * notification topic, clears an alarm when the monitored condition returns to
- * normal, lets an administrator acknowledge one with a note, and shapes the
+ * normal, records every other notification on a feed topic as a one-off
+ * notice, lets an administrator acknowledge either with a note, and shapes the
  * admin alarm page. Does not own: raising alarms (the monitoring service
  * decides what an alarm is and when it fires), nor the transport
  * authentication on the webhook, which is the controller's concern.
@@ -26,13 +27,23 @@
  *   - A clear applies to the newest uncleared alarm of that name, whether it
  *     was acknowledged or not: acknowledging records that an administrator is
  *     handling the incident, and the monitored condition is what ends it.
+ *   - Nothing that arrives from a feed topic is dropped. A message that is not
+ *     an alarm state change (an AWS Health event, a GuardDuty or Access
+ *     Analyzer finding, a backup deleted by hand, or a message the platform
+ *     cannot read at all) is recorded as a notice. A notice has no return to
+ *     normal: acknowledging is what ends it. It is keyed on the event or finding
+ *     it reports, so a repeat of the same one refreshes the open record while it
+ *     is unacknowledged and raises a new record after. A notice's record name
+ *     is prefixed so it can never be matched by a monitoring alarm's clear.
  *   - Acknowledgment is one-shot, enforced in the UPDATE's WHERE clause, so a
  *     resubmitted form cannot overwrite the first administrator's name or note.
  *   - The acknowledgment note is cleaned with the shared write-time sanitizer
  *     before it is cut to length and stored.
  *   - Severity is derived from the notification state, because the monitoring
  *     service's payload carries no severity of its own: a firing alarm is
- *     critical and a monitor that has lost its data is a warning.
+ *     critical and a monitor that has lost its data is a warning. An event a
+ *     rule routes to the alarm topic is critical; an unreadable message is a
+ *     warning.
  *
  * Persistence: system_alarm_events (insert and update), sns_alarm_events
  * (idempotency claim, and the per-alarm order read), members (read, to name the
@@ -56,7 +67,7 @@ import { systemAlarms, transaction } from '../db/db';
 import { runSqliteRead } from './sqliteRetry';
 import { appendAuditEntry } from './auditService';
 import { NotFoundError } from './serviceErrors';
-import { cleanUserText } from '../lib/textSanitizer';
+import { cleanUserText, sanitizeUserText } from '../lib/textSanitizer';
 import { logger } from '../config/logger';
 import { safeSubscribeUrlForLog } from '../lib/snsSignature';
 import type { PageViewModel } from '../types/page';
@@ -66,7 +77,7 @@ const RECENT_ALARM_LIMIT = 100;
 const ALARM_WINDOW_DAYS = 30;
 
 export type AlarmIngestResult =
-  | { status: 'processed'; kind: 'raised' | 'cleared'; alarmType: string }
+  | { status: 'processed'; kind: 'raised' | 'cleared' | 'noticed'; alarmType: string }
   | { status: 'duplicate' }
   | { status: 'subscription_pending' }
   | {
@@ -81,6 +92,7 @@ export type AlarmAcknowledgeResult =
 interface AlarmRowViewModel {
   id: string;
   alarmLabel: string;
+  regionText: string | null;
   severityLabel: string;
   isCritical: boolean;
   statusLabel: string;
@@ -171,30 +183,40 @@ function alarmLabel(alarmType: string): string {
   return label.charAt(0).toUpperCase() + label.slice(1);
 }
 
-function detailReason(detailsJson: string): string | null {
+function parseDetails(detailsJson: string): Record<string, unknown> {
   try {
-    const parsed = JSON.parse(detailsJson) as Record<string, unknown>;
-    const reason = parsed.reason;
-    return typeof reason === 'string' && reason.trim() ? reason : null;
+    return asRecord(JSON.parse(detailsJson));
   } catch {
-    return null;
+    return {};
   }
+}
+
+function detailString(details: Record<string, unknown>, key: string): string | null {
+  const value = details[key];
+  return typeof value === 'string' && value.trim() ? value : null;
 }
 
 function shapeAlarmRow(row: AlarmListRow, rejected?: RejectedAcknowledgement): AlarmRowViewModel {
   const isRejected = rejected !== undefined && rejected.alarmId === row.id;
   const acknowledgedAt = tsDisplay(row.acknowledged_at);
   const who = row.acknowledged_by_name ?? row.acknowledged_by_slug;
+  const details = parseDetails(row.details_json);
+  const isNotice = details.kind === 'notice';
+  const noticeSource = detailString(details, 'source');
+  const noticeType = detailString(details, 'type');
   return {
     id: row.id,
-    alarmLabel: alarmLabel(row.alarm_type),
+    alarmLabel: isNotice && noticeSource
+      ? `${noticeSource}${noticeType ? `: ${noticeType}` : ''}`
+      : alarmLabel(row.alarm_type),
+    regionText: detailString(details, 'region'),
     severityLabel: row.severity.charAt(0).toUpperCase() + row.severity.slice(1),
     isCritical: row.severity === 'critical',
     statusLabel: row.status.charAt(0).toUpperCase() + row.status.slice(1),
     isActive: row.status === 'active',
     raisedAtDisplay: tsDisplay(row.raised_at) ?? row.raised_at,
     clearedAtDisplay: tsDisplay(row.cleared_at),
-    reasonText: detailReason(row.details_json),
+    reasonText: detailString(details, 'reason'),
     acknowledgedSummary: acknowledgedAt
       ? `Acknowledged by ${who ?? 'an administrator'} on ${acknowledgedAt}`
       : null,
@@ -331,6 +353,182 @@ function applyClear(
   return outcome;
 }
 
+/** A one-off notice: something reported once, with no return to normal. */
+interface Notice {
+  /** Names the event or finding, so later notices about it update one record. */
+  noticeKey: string;
+  /** Who reported it, as an admin reads it. */
+  source: string;
+  /** What kind of event or finding it is. */
+  type: string;
+  summary: string | null;
+  region: string | null;
+  severity: 'critical' | 'warning';
+  raisedAt: string;
+}
+
+const NOTICE_TEXT_LIMIT = 500;
+
+/** A string from a payload, trimmed and bounded, or null. The text is AWS's own,
+ *  but it reaches an admin page, so control characters are cleaned the same way
+ *  as anything a person typed. */
+function noticeText(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = sanitizeUserText(raw, 'multi_line');
+  if (cleaned.status !== 'ok') return null;
+  const text = cleaned.text.trim();
+  return text ? text.slice(0, NOTICE_TEXT_LIMIT) : null;
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {};
+}
+
+/**
+ * Reads an EventBridge event delivered through an alarm topic: AWS Health
+ * events, GuardDuty findings, Access Analyzer findings and backup objects
+ * deleted by hand each have a rule publishing them there. Each is keyed on the
+ * identity of the event or finding it reports, because AWS reports some of them
+ * more than once: GuardDuty sends a finding again as it recurs, and a regional
+ * Health event reaches both the primary and the backup region's topic. An
+ * event from any other source is still recorded, keyed on the event itself.
+ * Returns null for a payload that is not an EventBridge event.
+ */
+function parseEventBridgeNotice(
+  message: Record<string, unknown>,
+  messageKey: string,
+  now: string,
+): Notice | null {
+  const source = typeof message.source === 'string' ? message.source : '';
+  const detailType = typeof message['detail-type'] === 'string' ? message['detail-type'] : '';
+  if (!source || !detailType || message.detail === undefined) return null;
+
+  const detail = asRecord(message.detail);
+  const eventId = typeof message.id === 'string' && message.id ? message.id : messageKey;
+  const region = noticeText(message.region);
+  const raisedAt = normalizeTimestamp(message.time, now);
+  const base = { region, raisedAt, severity: 'critical' as const };
+
+  if (source === 'aws.health') {
+    const descriptions = Array.isArray(detail.eventDescription) ? detail.eventDescription : [];
+    const arn = typeof detail.eventArn === 'string' && detail.eventArn ? detail.eventArn : eventId;
+    return {
+      ...base,
+      noticeKey: `health:${arn}`,
+      source: 'AWS Health',
+      type: noticeText(detail.eventTypeCode) ?? detailType,
+      summary: noticeText(asRecord(descriptions[0]).latestDescription),
+    };
+  }
+  if (source === 'aws.guardduty') {
+    const id = typeof detail.id === 'string' && detail.id ? detail.id : eventId;
+    return {
+      ...base,
+      noticeKey: `guardduty:${id}`,
+      source: 'GuardDuty finding',
+      type: noticeText(detail.type) ?? detailType,
+      summary: noticeText(detail.title),
+    };
+  }
+  if (source === 'aws.access-analyzer') {
+    const id = typeof detail.id === 'string' && detail.id ? detail.id : eventId;
+    const resource = noticeText(detail.resource);
+    return {
+      ...base,
+      noticeKey: `access-analyzer:${id}`,
+      source: 'Access Analyzer finding',
+      type: noticeText(detail.resourceType) ?? detailType,
+      summary: resource ? `Access from outside the account to ${resource}` : null,
+    };
+  }
+  if (source === 'aws.s3' && detailType === 'Object Deleted') {
+    const bucket = noticeText(asRecord(detail.bucket).name);
+    const key = noticeText(asRecord(detail.object).key);
+    return {
+      ...base,
+      noticeKey: `s3-delete:${eventId}`,
+      source: 'Backup deleted',
+      type: detailType,
+      summary: bucket ? `${bucket}${key ? `/${key}` : ''} was deleted` : null,
+    };
+  }
+  return {
+    ...base,
+    noticeKey: `event:${eventId}`,
+    source: noticeText(source) ?? 'AWS event',
+    type: noticeText(detailType) ?? 'Event',
+    summary: null,
+  };
+}
+
+/** A notification on a feed topic that is neither an alarm state change nor an
+ *  event the platform reads: recorded from its subject line, so a new kind of
+ *  message shows up for an admin before anyone teaches the platform to read it. */
+function unreadableNotice(
+  envelope: Record<string, unknown>,
+  messageKey: string,
+  now: string,
+): Notice {
+  return {
+    noticeKey: `unread:${messageKey}`,
+    source: 'Notification',
+    type: noticeText(envelope.Subject) ?? 'Unreadable notification',
+    summary: noticeText(envelope.Message),
+    region: null,
+    severity: 'warning',
+    raisedAt: normalizeTimestamp(envelope.Timestamp, now),
+  };
+}
+
+/** The record name a notice is stored under. Prefixed so it can never be taken
+ *  for a monitoring alarm's name, which a clear is matched on. */
+function noticeAlarmType(notice: Notice): string {
+  return `notice: ${notice.source}: ${notice.type}`.slice(0, 200);
+}
+
+/** Record a one-off notice, refreshing the open record of the same event or
+ *  finding while no admin has acknowledged it. */
+function recordNotice(messageId: string | null, notice: Notice): AlarmIngestResult {
+  const now = new Date().toISOString();
+  const alarmType = noticeAlarmType(notice);
+  const details = {
+    kind:      'notice',
+    noticeKey: notice.noticeKey,
+    source:    notice.source,
+    type:      notice.type,
+    reason:    notice.summary,
+    region:    notice.region,
+  };
+  let outcome: AlarmIngestResult = { status: 'processed', kind: 'noticed', alarmType };
+  transaction(() => {
+    if (messageId) {
+      const claim = systemAlarms.claimMessageOrIgnore.run(
+        messageId, now, notice.noticeKey, now, null, null,
+      );
+      if (claim.changes === 0) {
+        outcome = { status: 'duplicate' };
+        return;
+      }
+    }
+    const open = systemAlarms.findActiveNoticeByKey.get(notice.noticeKey) as
+      | { id: string }
+      | undefined;
+    if (open) {
+      systemAlarms.refreshUncleared.run(
+        notice.severity, notice.raisedAt, JSON.stringify(details), now, open.id,
+      );
+      return;
+    }
+    systemAlarms.insertAlarm.run(
+      `alarm_${randomUUID().replace(/-/g, '').slice(0, 24)}`,
+      now, now, alarmType, notice.severity, notice.raisedAt, JSON.stringify(details),
+    );
+  });
+  return outcome;
+}
+
 function processSnsMessage(rawBody: string): AlarmIngestResult {
   let envelope: Record<string, unknown>;
   try {
@@ -372,20 +570,33 @@ function processSnsMessage(rawBody: string): AlarmIngestResult {
     return { status: 'ignored', reason: 'unknown_type' };
   }
 
-  const messageId = typeof envelope.MessageId === 'string' ? envelope.MessageId : null;
+  const messageId = typeof envelope.MessageId === 'string' && envelope.MessageId
+    ? envelope.MessageId
+    : null;
+  const now = new Date().toISOString();
+  // A notice without a message identifier cannot be deduplicated; it is still
+  // recorded, under a key of its own, because losing one is worse than a repeat.
+  const messageKey = messageId ?? randomUUID();
 
+  // Everything on a feed topic is recorded: the publishing topic was checked
+  // before this was called, so a message that is not an alarm state change is
+  // still something AWS sent to the people watching, and dropping it would hide
+  // it from an admin who reads only this page.
   let message: Record<string, unknown>;
   try {
-    message = JSON.parse(envelope.Message) as Record<string, unknown>;
+    message = asRecord(JSON.parse(envelope.Message));
   } catch {
-    return { status: 'ignored', reason: 'malformed' };
+    return recordNotice(messageId, unreadableNotice(envelope, messageKey, now));
   }
 
   const alarmName = typeof message.AlarmName === 'string' ? message.AlarmName.trim() : '';
   const state = typeof message.NewStateValue === 'string' ? message.NewStateValue : '';
-  if (!alarmName) return { status: 'ignored', reason: 'unknown_type' };
+  if (!alarmName) {
+    const notice = parseEventBridgeNotice(message, messageKey, now)
+      ?? unreadableNotice(envelope, messageKey, now);
+    return recordNotice(messageId, notice);
+  }
 
-  const now = new Date().toISOString();
   const stateChangedAt = normalizeTimestamp(message.StateChangeTime, now);
   const details = {
     reason:      typeof message.NewStateReason === 'string' ? message.NewStateReason : null,
@@ -478,11 +689,12 @@ export const systemAlarmService = {
       page: {
         sectionKey: 'admin', pageKey: 'admin_alarms', title: 'Platform Alarms',
         instructions: {
-          what: 'Lists the alarms the monitoring service has reported.',
+          what: 'Lists the alarms and one-off notices the monitoring service has reported.',
           why: 'So the team knows each alarm has someone handling it.',
           how: 'Acknowledge an alarm to record that you are handling it, with an optional note on what you did.',
           headsUp: [
-            'Acknowledging does not clear an alarm. It clears by itself when the monitored condition returns to normal.',
+            'Acknowledging does not clear a monitored alarm. It clears by itself when the monitored condition returns to normal.',
+            'A one-off notice, such as an AWS Health event or a security finding, never clears by itself. Acknowledging it is what ends it.',
             'Each acknowledgment is recorded in the audit log.',
           ],
         },
