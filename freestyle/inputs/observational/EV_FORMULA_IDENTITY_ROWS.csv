@@ -173,15 +173,15 @@ Pixie Butterfly Reverse Swirl (Dimwalk Reverse Swirl),pixiebutterflyreverseswirl
 Pixie Butterfly Swivel (Dimwalk Swivel),pixiebutterflyswiveldimwalkswivel,,same-formula-row,formula-identity,alias,alias,unknown-modifier-token,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Pixie Butterfly XBD Rake (Dimwalk Rake),pixiebutterflyxbdrakedimwalkrake,,same-formula-row,formula-identity,alias,alias,ambiguous-terminal-mechanic,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Pixie Ducking Butterfly XBD Rake (Phoenix Rake),pixieduckingbutterflyxbdrakephoenixrake,,same-formula-row,formula-identity,alias,alias,ambiguous-terminal-mechanic,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
-Pixie Ducking far DLO,pixieduckingfardlo,,same-formula-row,formula-identity,alias,alias,,A,,,high,PB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
+Pixie Ducking far DLO,pixieduckingfardlo,,goliath,formula-identity,alias,alias,,A,,,high,PB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Pixie Ducking Spinning Toe (Wahnsinn),pixieduckingspinningtoewahnsinn,,same-formula-row,formula-identity,alias,alias,ambiguous-terminal-mechanic,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
-Pixie far DLO,pixiefardlo,,same-formula-row,formula-identity,alias,alias,,A,,,high,PB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
-Pixie far Eggbeater,pixiefareggbeater,,same-formula-row,formula-identity,alias,alias,,A,,,high,PB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
-Pixie far Legover,pixiefarlegover,,same-formula-row,formula-identity,alias,alias,,A,,,high,PB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
-Pixie far Pickup,pixiefarpickup,,same-formula-row,formula-identity,alias,alias,,A,,,high,PB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
+Pixie far DLO,pixiefardlo,,smog,formula-identity,alias,alias,,A,,,high,PB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
+Pixie far Eggbeater,pixiefareggbeater,,pixie_eggbeater,formula-identity,alias,alias,,A,,,high,PB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
+Pixie far Legover,pixiefarlegover,,pixie_legover,formula-identity,alias,alias,,A,,,high,PB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
+Pixie far Pickup,pixiefarpickup,,pixie_pickup,formula-identity,alias,alias,,A,,,high,PB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Pixie Gyro Torque (Pixie Mobius),pixiegyrotorquepixiemobius,,same-formula-row,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Pixie Miraging Butterfly (Yoda),pixiemiragingbutterflyyoda,,same-formula-row,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
-Pixie near Legover,pixienearlegover,,same-formula-row,formula-identity,alias,alias,,A,,,high,PB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
+Pixie near Legover,pixienearlegover,,magellan,formula-identity,alias,alias,,A,,,high,PB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Pixie op Toe / Toe ss Mirage,pixieoptoetoessmirage,,same-formula-row,formula-identity,alias,alias,,A,,,high,PB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Pixie Spinning Blender (Overlord),pixiespinningblenderoverlord,,same-formula-row,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Pixie Spinning PS Whirl (Blue Widow),pixiespinningpswhirlbluewidow,,same-formula-row,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
@@ -189,17 +189,17 @@ Pixie Spinning Whirl (Slapstick),pixiespinningwhirlslapstick,,same-formula-row,f
 Pixie ss Barrage,pixiessbarrage,,same-formula-row,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Pixie ss Blender,pixiessblender,,same-formula-row,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Pixie ss Butterfly Swirl (Park Walk Swirl),pixiessbutterflyswirlparkwalkswirl,,same-formula-row,formula-identity,alias,alias,ambiguous-terminal-mechanic,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
-Pixie ss DLO,pixiessdlo,,same-formula-row,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
-Pixie ss Double Over Down,pixiessdoubleoverdown,,same-formula-row,formula-identity,alias,alias,,A,,,high,FM,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
+Pixie ss DLO,pixiessdlo,,smog_same_side,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
+Pixie ss Double Over Down,pixiessdoubleoverdown,,pixie_double_over_down,formula-identity,alias,alias,,A,,,high,FM,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Pixie ss Drifter (Catacomb),pixiessdriftercatacomb,,pixie_reverse_swirl,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Pixie ss Dyno,pixiessdyno,,same-formula-row,formula-identity,alias,alias,,A,,,high,FM,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Pixie ss Dyno (Majello),pixiessdynomajello,,same-formula-row,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
-Pixie ss Eggbeater,pixiesseggbeater,,same-formula-row,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
+Pixie ss Eggbeater,pixiesseggbeater,,pigbeater_same_side,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Pixie ss Flail,pixiessflail,,same-formula-row,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Pixie ss Legover (Magellan),pixiesslegovermagellan,,magellan,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Pixie ss Osis,pixiessosis,,same-formula-row,formula-identity,alias,alias,,A,,,high,FM,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Pixie ss Osis (Maverick),pixiessosismaverick,,same-formula-row,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
-Pixie ss Pickup,pixiesspickup,,same-formula-row,formula-identity,alias,alias,,A,,,high,PB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
+Pixie ss Pickup,pixiesspickup,,paste_same_side,formula-identity,alias,alias,,A,,,high,PB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Pixie ss Swirl,pixiessswirl,,same-formula-row,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Pixie ss Symposium Eggbeater,pixiesssymposiumeggbeater,,same-formula-row,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Pixie ss Symposium Mirage,pixiesssymposiummirage,,same-formula-row,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
