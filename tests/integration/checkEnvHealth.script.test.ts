@@ -393,6 +393,49 @@ describe('the incident reads', () => {
     expect(silent.out).not.toMatch(/running with both status checks ok/);
   });
 
+  it('still makes every incident read when a stopped host publishes no burst reading, and fails the run', () => {
+    // Defect caught: a down host, which publishes no burst capacity, ending the
+    // run at the burst read, so the incident reads that exist for a down host
+    // never run.
+    const down = incident('production', { BURST: '', INSTANCE_STATE: 'stopped' });
+    expect(down.status, down.out).toBe(1);
+    expect(down.out).toMatch(/reported no burst capacity in the last 30 minutes/);
+    expect(down.out).toMatch(new RegExp(`${INSTANCE} is stopped, not running`));
+    for (const proved of [
+      /SES may send for the account, enforcement HEALTHY/,
+      /KMS key jwt_signing_key_arn is Enabled/,
+      /site certificate is ISSUED/,
+      /recovery copy holds a snapshot/,
+      /CloudFront 5xx rate 0\.2%/,
+    ]) expect(down.out).toMatch(proved);
+
+    // Outside an incident the same unread burst still refuses before the alarms.
+    rmSync(join(st, 'calls.log'));
+    const plain = run(['--target', 'production'], { ...healthy, BURST: '' });
+    expect(plain.status).toBe(1);
+    expect(plain.out).toMatch(/reported no burst capacity in the last 30 minutes/);
+    expect(calls().some((c) => c.includes('describe-alarms'))).toBe(false);
+  });
+
+  it('still makes every incident read when the alarm listing is refused, and fails the run', () => {
+    // Defect caught: a refused alarm listing ending the run before the incident
+    // reads, so one refused read hides all the others.
+    const refused = incident('production', { ALARMS_FAIL: '1' });
+    expect(refused.status, refused.out).toBe(1);
+    expect(refused.out).toMatch(/could not list the production alarms in ALARM: An error occurred \(Throttling\)/);
+    expect(refused.out).not.toMatch(/no critical production alarm is in ALARM/);
+    for (const proved of [
+      /SES may send for the account, enforcement HEALTHY/,
+      /KMS key jwt_signing_key_arn is Enabled/,
+      /CloudFront 5xx rate 0\.2%/,
+    ]) expect(refused.out).toMatch(proved);
+
+    // Outside an incident the same refused listing still ends the run there.
+    const plain = run(['--target', 'production'], { ...healthy, ALARMS_FAIL: '1' });
+    expect(plain.status).toBe(1);
+    expect(plain.out).not.toMatch(/SES may send/);
+  });
+
   it('fails a paused sender, warns on probation, and carries a refused read\'s reason', () => {
     // Defect caught: mail stopped for the whole account, read as a fault in
     // the application's outbox.

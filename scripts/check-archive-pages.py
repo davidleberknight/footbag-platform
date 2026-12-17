@@ -20,7 +20,9 @@ What it refuses, one finding per offending file and rule:
   - image or binary bytes under a page name, and a page under a media name;
   - an absolute address on the retired legacy hosts, which goes dark at
     shutdown, and any resource loaded from another website, which runs code
-    or reports the reader to a third party;
+    or reports the reader to a third party: an element's source, a <link>
+    that loads (a stylesheet, an icon, a preload), and a url() or @import in
+    a <style> block, a style attribute or a stylesheet file;
   - a page that renders nothing (a husk);
   - an in-archive link that resolves to no key, judged against the bucket's
     own key listing plus the files being written, minus the keys being
@@ -97,6 +99,23 @@ OFFSITE_RESOURCE_ATTRS = {
     'video': ('src', 'poster'), 'audio': ('src',), 'input': ('src',),
 }
 
+# The <link> relations under which a browser fetches or connects to the href.
+# A navigation relation (canonical, alternate, next) names a page and loads
+# nothing, the same as an <a> link.
+LOADED_LINK_RELS = frozenset({
+    'stylesheet', 'icon', 'apple-touch-icon', 'apple-touch-icon-precomposed',
+    'mask-icon', 'manifest', 'preload', 'prefetch', 'modulepreload',
+    'prerender', 'preconnect', 'dns-prefetch',
+})
+
+# What a style rule loads: every url(...) and every @import, whether its
+# address is quoted bare or wrapped in url(). CSS comments load nothing and are
+# removed first.
+CSS_COMMENT_RE = re.compile(r'/\*.*?\*/', re.DOTALL)
+CSS_LOAD_RE = re.compile(
+    r'url\(\s*(?:"([^"]*)"|\'([^\']*)\'|([^)\s]*))\s*\)'
+    r'|@import\s+(?:"([^"]*)"|\'([^\']*)\')', re.IGNORECASE)
+
 META_REFRESH_RE = re.compile(
     r'^\s*([^;,]*)[;,]\s*url\s*=\s*([\'"]?)(.*?)\2\s*$', re.IGNORECASE)
 
@@ -143,22 +162,34 @@ class Elements(HTMLParser):
     def __init__(self):
         super().__init__(convert_charrefs=True)
         self.found = []
+        self.styles = []
+        self._in_style = False
 
     def handle_starttag(self, tag, attrs):
         self.found.append((tag, {k: (v or '') for k, v in attrs}))
+        if tag == 'style':
+            self._in_style = True
+
+    def handle_endtag(self, tag):
+        if tag == 'style':
+            self._in_style = False
+
+    def handle_data(self, data):
+        if self._in_style:
+            self.styles.append(data)
 
     def handle_startendtag(self, tag, attrs):
         self.handle_starttag(tag, attrs)
 
 
-def elements(blob):
+def parse_page(blob):
     parser = Elements()
     try:
         parser.feed(blob.decode('utf-8', errors='replace'))
         parser.close()
     except Exception:  # noqa: BLE001 -- a page the parser cannot finish is still judged on what it read
         pass
-    return parser.found
+    return parser
 
 
 def is_xml(blob):
@@ -211,6 +242,18 @@ def offsite_url(value):
     return url
 
 
+def css_loads(text):
+    for m in CSS_LOAD_RE.finditer(CSS_COMMENT_RE.sub('', text or '')):
+        yield next(g for g in m.groups() if g is not None)
+
+
+def offsite_css(where, text, key, out):
+    for value in css_loads(text):
+        url = offsite_url(value)
+        if url:
+            out.append((key, 'off-site resource', f'{where} {url}'))
+
+
 def srcset_urls(value):
     return [item.strip().split()[0] for item in (value or '').split(',') if item.strip()]
 
@@ -255,7 +298,8 @@ def lands_on(resolved, keys):
 
 
 def check_page(key, blob, keys, out):
-    found = elements(blob)
+    parsed = parse_page(blob)
+    found = parsed.found
     tags = {tag for tag, _ in found}
     if 'form' in tags:
         out.append((key, 'form control', 'a <form> whose backend no longer exists'))
@@ -288,6 +332,8 @@ def check_page(key, blob, keys, out):
             if names_retired_host(attrs.get(attr)):
                 out.append((key, 'live-host reference', attrs[attr]))
         resource_attrs = list(OFFSITE_RESOURCE_ATTRS.get(tag, ()))
+        if tag == 'link' and LOADED_LINK_RELS & set(attrs.get('rel', '').lower().split()):
+            resource_attrs.append('href')
         if 'background' in attrs:
             resource_attrs.append('background')
         for attr in resource_attrs:
@@ -296,6 +342,10 @@ def check_page(key, blob, keys, out):
                 url = offsite_url(value)
                 if url:
                     out.append((key, 'off-site resource', f'<{tag} {attr}> {url}'))
+        if 'style' in attrs:
+            offsite_css(f'<{tag} style>', attrs['style'], key, out)
+    for text in parsed.styles:
+        offsite_css('<style>', text, key, out)
 
     body = HEADER_BAND_RE.sub(b'', FOOTER_BAND_RE.sub(b'', blob)).decode('utf-8', errors='replace')
     if not re.sub(r'<[^>]*>', '', body).strip() and not re.search(
@@ -328,6 +378,8 @@ def check_file(key, path, keys, exclusions, out):
             return
         if not is_xml(blob):
             check_page(key, blob, keys, out)
+    elif suffix == '.css':
+        offsite_css('stylesheet', blob.decode('utf-8', errors='replace'), key, out)
     elif suffix in MEDIA_SUFFIXES:
         if blob[:512].lstrip().lower().startswith((b'<!doctype', b'<html', b'<meta')):
             out.append((key, 'page under a media name', 'an HTML document'))

@@ -2,8 +2,7 @@
 # scripts/lib/delegation-converged.sh
 #
 # The wait every step that validates against the footbag.org zone takes after
-# the nameservers move: the custom-domain and ses-domain stages of
-# production-cutover.sh, and the sender move in ses-sender-cutover.sh.
+# the nameservers move, and the resolver those steps read the delegation from.
 #
 # Certificate and SES validation read the nameserver set resolvers cache: the
 # registry's delegation lifetime (3600 seconds) plus the legacy zone's own NS

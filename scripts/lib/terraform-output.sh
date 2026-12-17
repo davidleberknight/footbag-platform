@@ -26,10 +26,11 @@
 # address a smoke check needs. What is not the caller's business any more is
 # inventing an explanation.
 
-# Every terraform read in this tree comes through here, which makes it the one
-# place that can guarantee the run has an AWS identity before it asks for one.
-# The alternative is a line in each caller, which is the convention-each-script-
-# repeats shape that the operator never sees and the next script forgets.
+# A terraform read that comes through here is guaranteed an AWS identity before
+# it asks for one. Not every script's reads do; a script that reads output
+# directly has to settle the identity and keep terraform's message itself,
+# which is the convention-each-script-repeats shape that the operator never
+# sees and the next script forgets.
 # shellcheck source=lib/aws-profile.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/aws-profile.sh"
 

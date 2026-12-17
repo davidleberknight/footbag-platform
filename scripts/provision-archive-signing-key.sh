@@ -33,10 +33,13 @@
 #              the current one is retiring, so both stay trusted.
 #   rotate     Replace the stored private key with the next one, once the
 #              typed APPLY is given on a terminal. Refuses unless a real key is
-#              stored, and unless the key-pair id the platform is published is
-#              the next key's own, read back from CloudFront: a cookie names
-#              the key that signed it, so signing with the next key under any
-#              other id is refused at the edge.
+#              stored, and then by whether the platform has published a
+#              key-pair id. Where it has, refuses unless that id is the next
+#              key's own, read back from CloudFront: a cookie names the key
+#              that signed it, so signing with the next key under any other id
+#              is refused at the edge. Where it has not, the edge gate is off
+#              and the platform signs no archive cookies, so it refuses only
+#              unless the next key is registered with CloudFront.
 #   promote    After the rotation, make the next keypair the current one,
 #              destroying the old private key, which signs nothing any more.
 #              Refuses unless Parameter Store holds the next key.
@@ -264,7 +267,8 @@ do_store() {
     set)
       if ssm_secret_reads_back "$PARAM_NAME" "$(< "$PRIVATE_KEY")" "${AWS_ARGS[@]}"; then
         echo "${PARAM_NAME} already holds this key; nothing to store."
-        exit 0
+        # Returned, not exited, so the all action goes on to tfvars.
+        return 0
       fi
       echo "ERROR: ${PARAM_NAME} already holds a signing key; this run never replaces a key that is set." >&2
       echo "       Nothing was changed. To replace it, rotate it, starting with:" >&2

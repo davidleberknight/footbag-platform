@@ -154,6 +154,25 @@ describe('enable-cloudfront.sh', () => {
     expect(r.stderr).toMatch(/publishes \/footbag\/staging\/app\/public_base_url = https:\/\/placeholder\.cloudfront\.net/);
   });
 
+  it('names the bootstrap re-run each environment takes: staging redirects its credential file, production redirects nothing', () => {
+    // Defect caught: one next step printed for both environments, telling a
+    // production operator to redirect a file holding the host sudo password,
+    // which production never files and asks for at the terminal instead.
+    const tf = stub('terraform-apply.sh', 'exit 0');
+    const aws = stub('aws', 'echo "https://placeholder.cloudfront.net"');
+    const nextStep = (stdout: string) => stdout.split('\n').find((l) => l.includes('bootstrap-host.sh')) ?? '';
+
+    writeFileSync(tfvars, STAGING_VALUES);
+    const staging = run('staging', { ENABLE_CLOUDFRONT_TERRAFORM: tf, ENABLE_CLOUDFRONT_AWS_BIN: aws });
+    expect(staging.status, staging.stderr).toBe(0);
+    expect(nextStep(staging.stdout)).toBe('  < ~/AWS/AWS_OPERATOR.txt bash scripts/bootstrap-host.sh --target staging');
+
+    writeFileSync(tfvars, PRODUCTION_VALUES);
+    const production = run('production', { ENABLE_CLOUDFRONT_TERRAFORM: tf, ENABLE_CLOUDFRONT_AWS_BIN: aws });
+    expect(production.status, production.stderr).toBe(0);
+    expect(nextStep(production.stdout)).toBe('  bash scripts/bootstrap-host.sh --target production');
+  });
+
   it('runs the apply as a direct child, so the plan it prints is never kept in a log on disk', () => {
     // Defect caught: the apply wrapped in cr_run, which keeps a command's whole
     // output in a log for the rest of the run; a Terraform plan can print

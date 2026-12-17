@@ -15,6 +15,7 @@
  */
 import { describe, it, expect, afterAll } from 'vitest';
 import { spawnSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type BetterSqlite3 from 'better-sqlite3';
 
@@ -110,6 +111,28 @@ describe('the development-residue audit', () => {
     expect(r.status, r.err).toBe(1);
     expect(countFor(r.err, label), r.err).toBe('1');
     expect(r.err).toContain('FAIL: 1 dev-shortcut row(s) detected');
+  });
+
+  // Defect caught: a count query that cannot run (a table missing from the
+  // file, or a file that is not a database at all) reads as a zero count, so
+  // the audit prints OK and a production deploy ships a database nothing was
+  // checked on.
+  it('refuses, with sqlite3\'s own message, when a count query cannot run', () => {
+    const missingTable = auditOf((db) => { db.exec('DROP TABLE clubs'); });
+    expect(missingTable.status, missingTable.err).toBe(1);
+    expect(missingTable.err).toContain('no such table: clubs');
+    expect(missingTable.out).not.toContain('OK:');
+
+    const notADatabase = join(scratch, `audit-${++seq}.db`);
+    writeFileSync(notADatabase, 'this file is not a database\n'.repeat(200));
+    const r = spawnSync('bash', [SCRIPT], {
+      encoding: 'utf8',
+      env: { ...process.env, FOOTBAG_DB_PATH: notADatabase },
+      ...SPAWN_GUARD,
+    });
+    expect(r.status, r.stderr).toBe(1);
+    expect(r.stderr).toContain('file is not a database');
+    expect(r.stdout).not.toContain('OK:');
   });
 
   // Defect caught: a persona address on a legacy account's second or third

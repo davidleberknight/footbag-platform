@@ -124,12 +124,13 @@ TOPIC_SPECS=("us-east-1 ${MAIN_TOPIC}" "us-east-1 ${CRITICAL_TOPIC}")
 TOPIC_SPECS+=("us-west-2 ${WEST_TOPIC}")
 
 # read_subscriptions: fills SUB_ROWS with one "<topic> <region> <state>
-# <address>" per email subscription on the three alarm topics, where state is
-# pending, authenticated or clicked; prints a line for a topic that is missing
-# or has none; and counts the topics found in TOPICS_READ. A failed read is an
-# error, never an empty topic. The topics are read main, critical, then
-# us-west-2, so the main and critical addresses are known by the time a
-# us-west-2 subscription is judged.
+# <address>" per email subscription on the alarm topics (three, and on
+# production a fourth, keyless one), where state is pending, authenticated or
+# clicked; prints a line for a topic that is missing or has none; and counts
+# the topics found in TOPICS_READ. A failed read is an error, never an empty
+# topic. The topics are read main, critical, keyless on production, then
+# us-west-2, so the us-east-1 addresses are known by the time a us-west-2
+# subscription is judged.
 SUB_ROWS=()
 TOPICS_READ=0
 read_subscriptions() {

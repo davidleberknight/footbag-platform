@@ -464,10 +464,12 @@ else
   else
     fail "password policy minimum length is ${MINLEN}; 14 or more is the baseline"
   fi
-  if (( REUSE >= 1 )); then
+  if (( REUSE >= 24 )); then
     pass "password policy: reuse prevention ${REUSE}"
+  elif (( REUSE < 1 )); then
+    fail "password policy does not prevent password reuse; 24 or more is the baseline the shared tree sets"
   else
-    fail "password policy does not prevent password reuse"
+    fail "password policy reuse prevention is ${REUSE}; 24 or more is the baseline the shared tree sets"
   fi
 fi
 

@@ -81,6 +81,8 @@ interface Account {
   kmsAliasFails?: boolean;
   /** Cleanup's disable and schedule-deletion calls fail. */
   kmsCleanupFails?: boolean;
+  /** Cleanup's delete of the probe key's alias fails. */
+  kmsDeleteAliasFails?: boolean;
   /** The probe key's state as describe-key reads it. */
   keyState?: string;
   /** What the backup-protection pattern answers for an object-lock change. */
@@ -155,6 +157,9 @@ function awsStub(a: Account): string {
         : []),
       ...(a.kmsCleanupFails
         ? ['  "kms disable-key"|"kms schedule-key-deletion") echo "An error occurred (AccessDeniedException) when calling the $2 operation" >&2; exit 254 ;;']
+        : []),
+      ...(a.kmsDeleteAliasFails
+        ? ['  "kms delete-alias") echo "An error occurred (AccessDeniedException) when calling the DeleteAlias operation" >&2; exit 254 ;;']
         : []),
       `  "kms describe-key") echo ${JSON.stringify(a.keyState ?? 'PendingDeletion')} ;;`,
       `  "sqs create-queue") (( west )) && echo ${WEST_QUEUE_URL} || echo https://sqs.us-east-1.amazonaws.com/111122223333/probe ;;`,
@@ -502,6 +507,28 @@ describe('prove-audit-alarms.sh: judging the outcome', () => {
     const r = run(['--yes']);
     expect(r.status, r.stderr).toBe(0);
     expect(r.stdout + r.stderr).toMatch(/1234abcd-key is disabled and pending deletion/);
+  });
+
+  it('deletes the probe key alias it created, and names one it could not delete with the tool\'s message', () => {
+    // Defect caught: the probe key's alias staying in the account after every
+    // run, pointing at a key pending deletion, though the run claims to leave
+    // no probe behind; or a failed delete of it passing unreported.
+    const ok = run(['--yes']);
+    expect(ok.status, ok.stderr).toBe(0);
+    expect(calls()).toMatch(/^kms delete-alias --alias-name alias\/footbag-staging-probe-\d+$/m);
+    const failed = run(['--yes'], { kmsDeleteAliasFails: true });
+    expect(failed.status).not.toBe(0);
+    const out = failed.stdout + failed.stderr;
+    expect(out).toMatch(/alias\/footbag-staging-probe-\d+[^\n]*AccessDeniedException[^\n]*by hand/);
+  });
+
+  it('deletes no alias when the run never created one', () => {
+    // Defect caught: cleanup deleting an alias of the same name this run did
+    // not make, so a failed alias step removes something it does not own.
+    const r = run(['--yes'], { kmsAliasFails: true });
+    expect(r.status).not.toBe(0);
+    expect(calls()).toMatch(/^kms create-alias /m);
+    expect(calls()).not.toMatch(/^kms delete-alias /m);
   });
 
   it('tests the backup-protection pattern against an object-lock change, read-only, and fails a miss', () => {

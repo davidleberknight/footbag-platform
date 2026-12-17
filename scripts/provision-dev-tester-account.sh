@@ -128,6 +128,10 @@
 #                                  name and no terminal. It exists so a finished
 #                                  onboarding's host account can be proved live
 #                                  before the onboarding is called done.
+#   --place-delivery <file>        put the sealed onboarding in the account's
+#                                  own home, owned by it at mode 600, proved by
+#                                  reading it back, for its owner's acceptance
+#                                  to fetch. Takes no key and no terminal.
 #
 # The private half of that keypair never leaves its owner's machine and never
 # enters the vault: it identifies them, so sharing it destroys the attribution
@@ -165,10 +169,10 @@ Usage: < <the credential file your alias selects> bash scripts/provision-dev-tes
          --target staging --account <name> --place-delivery <sealed file>
 
 Reads the sudo password from stdin (line 1), so the redirect is not optional, and
-refuses an empty first line rather than sending an empty password to the host. It
-needs a terminal as well: --offboard stops for a typed APPLY before withdrawing
-access, and --sealed asks APPLY before reopening or re-issuing an existing
-account. scripts/onboard-dev-tester.sh and scripts/offboard-dev-tester.sh run it.
+refuses an empty first line rather than sending an empty password to the host.
+--offboard and --sealed need a terminal as well: --offboard stops for a typed APPLY
+before withdrawing access, and --sealed asks APPLY before reopening or re-issuing
+an existing account. scripts/onboard-dev-tester.sh and scripts/offboard-dev-tester.sh run it.
 
   --target staging               the only environment a named account exists on
   --account <name>               Linux account name to create

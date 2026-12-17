@@ -78,6 +78,27 @@ describe('check-archive-pages.py: a sound edit passes', () => {
     expect(res.findings).toEqual([]);
     expect(res.status, res.stderr).toBe(0);
   });
+
+  it('accepts a page whose stylesheets and style rules load only from the archive or a footbag host', () => {
+    // Defect caught: a checker that refuses every <link> or every url() in a
+    // style rule refuses the archive's own stylesheets, and a navigation link
+    // to another site (canonical, alternate) loads nothing from it.
+    const res = check({
+      'news/item.html': page([
+        '<link rel="stylesheet" href="site.css">',
+        '<link rel="icon" href="https://media.footbag.org/favicon.ico">',
+        '<link rel="canonical" href="https://other.example/news/item">',
+        '<link rel="alternate" type="application/rss+xml" href="https://feeds.example/rss">',
+        '<style>@import "site.css"; body { background: url(bg.jpg) } /* url(https://other.example/x.png) */</style>',
+        '<div style="background-image: url(\'https://media.footbag.org/bg.jpg\')">text</div>',
+      ].join('')),
+      'news/site.css': '@import url("base.css"); h1 { background: url(//media.footbag.org/h.gif) }',
+      'news/base.css': 'p { color: black }',
+      'news/bg.jpg': Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0x10]),
+    });
+    expect(res.findings).toEqual([]);
+    expect(res.status, res.stderr).toBe(0);
+  });
 });
 
 describe('check-archive-pages.py: each archive promise is refused when broken', () => {
@@ -107,6 +128,15 @@ describe('check-archive-pages.py: each archive promise is refused when broken', 
     ['a live-host link', { 'a.html': page('<a href="http://footbag.org/news/1">n</a>') }, 'a.html: live-host reference: http://footbag.org/news/1'],
     // Another site's resource runs code or reports the reader to a third party.
     ['an off-site resource', { 'a.html': page('<iframe src="https://evilfootbag.org/p"></iframe>x') }, 'a.html: off-site resource: <iframe src> https://evilfootbag.org/p'],
+    // A stylesheet, icon or preload from another site is a request to it on every view.
+    ['an off-site stylesheet', { 'a.html': page('<link rel="stylesheet" href="https://other.example/x.css">x') }, 'a.html: off-site resource: <link href> https://other.example/x.css'],
+    ['an off-site icon', { 'a.html': page('<link rel="Shortcut Icon" href="//other.example/f.ico">x') }, 'a.html: off-site resource: <link href> http://other.example/f.ico'],
+    ['an off-site preload', { 'a.html': page('<link rel="preload" as="font" href="https://fonts.example/f.woff2">x') }, 'a.html: off-site resource: <link href> https://fonts.example/f.woff2'],
+    // A style rule loads what its url() and @import name, as an element does.
+    ['an off-site url() in a style block', { 'a.html': page('<style>body { background: url("https://other.example/bg.png") }</style>x') }, 'a.html: off-site resource: <style> https://other.example/bg.png'],
+    ['an off-site @import in a style block', { 'a.html': page('<style>@import \'https://fonts.example/css\';</style>x') }, 'a.html: off-site resource: <style> https://fonts.example/css'],
+    ['an off-site url() in a style attribute', { 'a.html': page('<div style="background:url(//other.example/t.gif)">x</div>') }, 'a.html: off-site resource: <div style> http://other.example/t.gif'],
+    ['an off-site url() in a stylesheet file', { 'a.css': 'h1 { background: url(https://other.example/h.png) }' }, 'a.css: off-site resource: stylesheet https://other.example/h.png'],
     // A husk renders nothing for a member who follows a link to it.
     ['an empty page', { 'a.html': page('<div id="mirror-archive-banner">Archive</div>  ') }, 'a.html: empty page:'],
     // A link to a key neither the bucket nor the edit holds is a broken page.

@@ -51,7 +51,8 @@
 # not importing the resources one by one. --restore-state lists the versions,
 # takes the newest one that is not a deletion (or the one --version-id names,
 # for state that is present but wrong), downloads it to a private temporary file
-# shredded on exit, checks it is Terraform state for this tree, shows its serial
+# shredded on exit, checks it is readable Terraform state (it is this tree's
+# because it comes from this tree's own key's history), shows its serial
 # and date, takes a typed APPLY, and copies it back as the current version, which
 # keeps every other version as history. It then proves the bucket's current
 # object is the one verified and that a plan of the shared tree shows no changes.

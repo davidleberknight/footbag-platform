@@ -7,9 +7,12 @@
  * first request. Expects dotenv to have been loaded before this module
  * is imported (i.e. `import 'dotenv/config'` must appear first in server.ts).
  *
- * Every module in src/ reads configuration through the exported `config`
- * singleton; no other module reads `process.env` directly. The singleton
- * is frozen after construction to prevent mutation.
+ * Every module of the running application reads configuration through the
+ * exported `config` singleton rather than `process.env`. Three kinds of
+ * module stand outside it and read `process.env` themselves: the image
+ * worker, which runs in the media container and cannot import this file; the
+ * development bootstrap, which runs only on a developer's stack; and the
+ * test kit. The singleton is frozen after construction to prevent mutation.
  */
 // The encoder bounds are defined by the transcode library and imported here
 // rather than restated. The media container that runs that library is given

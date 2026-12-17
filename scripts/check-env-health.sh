@@ -18,7 +18,8 @@
 #   1. Reads the instance Terraform names for the target, and its latest
 #      BurstCapacityPercentage from Lightsail. Below the minimum (50 unless
 #      --min-burst says otherwise) is an error naming the reading. --alarms-only
-#      skips this read.
+#      skips this read. With --incident a burst it cannot read is an error and
+#      the other reads still run, since a stopped host publishes none.
 #   2. Lists the target's CloudWatch alarms in ALARM (names starting
 #      footbag-<target>-, in us-east-1). One whose actions include the critical
 #      topic is an error; any other is a warning. --wait-minutes waits up to that
@@ -44,7 +45,8 @@
 #
 #   - A target it was not given. There is no default.
 #   - A burst reading or an alarm listing it cannot get: an unread health is
-#     not a healthy one.
+#     not a healthy one. With --incident an unread burst or alarm listing fails
+#     the run at the end rather than stopping it.
 #
 # Usage:
 #
@@ -196,9 +198,13 @@ if (( REPORT_BURST )); then
   fi
 fi
 if (( ! ALARMS_ONLY )); then
-  read_burst || cr_die "$BURST_WHY"
-  latest="$BURST_READ"
-  if awk -v v="$latest" -v m="$MIN_BURST" 'BEGIN { exit !(v + 0 < m + 0) }'; then
+  # A down or stopped host publishes no burst reading, and the incident reads
+  # exist for a down host, so in an incident an unread burst is an error and
+  # the reads go on; before a heavy step it refuses.
+  if ! read_burst; then
+    (( INCIDENT )) || cr_die "$BURST_WHY"
+    cr_error "$BURST_WHY"
+  elif latest="$BURST_READ"; awk -v v="$latest" -v m="$MIN_BURST" 'BEGIN { exit !(v + 0 < m + 0) }'; then
     cr_error "${INSTANCE} has ${latest}% of its CPU burst capacity, below the ${MIN_BURST}% a heavy step needs: it would run at baseline CPU. Let the host idle (take the stack down or cold-restart it if it is busy) and read again."
     (( BURST_ONLY )) && exit 4
   else
@@ -247,12 +253,23 @@ read_alarms() {
   done <<<"$listing"
 }
 
-read_alarms || cr_die "could not list the ${TARGET} alarms in ALARM: $(aws_said)"
+# In an incident an alarm listing it cannot get is an error and the incident
+# reads still run, so one refused read never hides the others.
+ALARMS_READ=1
+if ! read_alarms; then
+  (( INCIDENT )) || cr_die "could not list the ${TARGET} alarms in ALARM: $(aws_said)"
+  cr_error "could not list the ${TARGET} alarms in ALARM: $(aws_said)"
+  ALARMS_READ=0
+fi
 deadline=$(( $(date -u +%s) + WAIT_MINUTES * 60 ))
-while (( ${#CRITICAL[@]} > 0 )) && (( $(date -u +%s) < deadline )); do
+while (( ALARMS_READ && ${#CRITICAL[@]} > 0 )) && (( $(date -u +%s) < deadline )); do
   echo "  waiting for ${CRITICAL[*]} to return to OK (until $(date -u -d "@${deadline}" +%H:%M:%SZ))"
   sleep "$POLL_SECS"
-  read_alarms || cr_die "could not list the ${TARGET} alarms in ALARM: $(aws_said)"
+  if ! read_alarms; then
+    (( INCIDENT )) || cr_die "could not list the ${TARGET} alarms in ALARM: $(aws_said)"
+    cr_error "could not list the ${TARGET} alarms in ALARM: $(aws_said)"
+    ALARMS_READ=0
+  fi
 done
 for name in "${OTHERS[@]+"${OTHERS[@]}"}"; do
   cr_warn "warning alarm ${name} is in ALARM"
@@ -260,7 +277,7 @@ done
 for name in "${CRITICAL[@]+"${CRITICAL[@]}"}"; do
   cr_error "critical alarm ${name} is in ALARM: find what it watches before going on"
 done
-(( ${#CRITICAL[@]} == 0 )) && cr_proved "no critical ${TARGET} alarm is in ALARM"
+(( ALARMS_READ && ${#CRITICAL[@]} == 0 )) && cr_proved "no critical ${TARGET} alarm is in ALARM"
 
 # ── 3. Incident reads ────────────────────────────────────────────────────────
 # Every read here is a fact AWS holds, so it answers while the host is down or

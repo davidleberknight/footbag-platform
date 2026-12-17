@@ -63,7 +63,9 @@
 #     unless all four read on.
 #   - Leave a probe behind. Every probe it created is removed on every exit
 #     path, including an interrupt: the policy and alarm deleted, the queues
-#     deleted, the key disabled and scheduled for deletion. A KMS key cannot be
+#     deleted, the key's alias deleted, the key disabled and scheduled for
+#     deletion; an alias it could not delete is an error naming it, with the
+#     tool's message. A KMS key cannot be
 #     deleted sooner than seven days, so it is left pending deletion, disabled,
 #     and the closing report names it; that is read from the key's own state,
 #     and a key that does not read pending deletion is an error naming it for
@@ -83,8 +85,9 @@
 #
 # Flags:
 #   --dry-run   State what a real run would do; read and change nothing.
-#   --yes       Accept the confirmation where no terminal is attached. Delivery
-#               is still proved from AWS's own records, as on a typed run.
+#   --yes       Accepted only with --dry-run, which asks nothing. A real run
+#               changes production's account, so it refuses --yes and asks
+#               for the typed APPLY at the terminal every time.
 #
 # Test seams (CI only; operators never set these), announced on stderr when
 # set: PROVE_AUDIT_ALARMS_AWS_BIN replaces the aws CLI;
@@ -291,6 +294,9 @@ fi
 # ── Cleanup of every probe, registered before each is created ────────────────
 POLICY_ARN=""
 KEY_ID=""
+# Set only once create-alias has succeeded, so cleanup never deletes an alias
+# this run did not make.
+KEY_ALIAS=""
 QUEUE_URL=""
 WEST_QUEUE_URL=""
 cleanup_probes() {
@@ -306,6 +312,12 @@ cleanup_probes() {
   if [[ -n "$WEST_QUEUE_URL" ]]; then
     "$AWS_BIN" sqs delete-queue --queue-url "$WEST_QUEUE_URL" --region "$BACKUP_REGION" >/dev/null 2>&1 \
       || cr_warn "could not delete the probe queue ${WEST_QUEUE_URL}; delete it by hand"
+  fi
+  # An alias can be deleted whatever state its key is in, and outlives a key
+  # pending deletion for the whole seven days unless it is deleted here.
+  if [[ -n "$KEY_ALIAS" ]]; then
+    aws_q kms delete-alias --alias-name "$KEY_ALIAS" >/dev/null \
+      || cr_error "could not delete the probe key alias ${KEY_ALIAS}: $(aws_err); delete it by hand"
   fi
   if [[ -n "$KEY_ID" ]]; then
     # Judged by the key's own state, never by these calls' exits: on a run
@@ -359,6 +371,7 @@ KEY_ID="$(aws_q kms create-key --description "$PROBE" --tags "TagKey=Name,TagVal
   --query KeyMetadata.KeyId --output text)" || cr_die "could not create the probe KMS key: $(aws_err)"
 aws_q kms create-alias --alias-name "alias/${PROBE}" --target-key-id "$KEY_ID" \
   || cr_die "could not alias the probe KMS key: $(aws_err)"
+KEY_ALIAS="alias/${PROBE}"
 aws_q kms disable-key --key-id "$KEY_ID" || cr_die "could not disable the probe KMS key: $(aws_err)"
 aws_q kms schedule-key-deletion --key-id "$KEY_ID" --pending-window-in-days 7 >/dev/null \
   || cr_die "could not schedule the probe KMS key's deletion: $(aws_err)"

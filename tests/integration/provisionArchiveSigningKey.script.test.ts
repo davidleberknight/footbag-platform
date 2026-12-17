@@ -116,6 +116,35 @@ describe('provision-archive-signing-key.sh store', () => {
   });
 });
 
+describe('provision-archive-signing-key.sh all', () => {
+  function all() {
+    writeFileSync(join(keyDir, 'archive-signing-key-staging.pem'), 'signing-key-for-staging');
+    writeFileSync(join(keyDir, 'archive-signing-key-staging.pub'), 'public-key-for-staging');
+    const res = spawnSync('bash', [SCRIPT, '--target', 'staging', '--profile', 'p', '--key-dir', keyDir, 'all'], {
+      encoding: 'utf-8',
+      input: '',
+      env: { ...process.env, PATH: `${join(dir, 'bin')}:${process.env.PATH ?? ''}` },
+      ...SPAWN_GUARD,
+    });
+    return { status: res.status, out: `${res.stdout ?? ''}${res.stderr ?? ''}` };
+  }
+
+  it('prints the values-file assignments after storing the key, and again on a re-run that finds it stored', () => {
+    // Defect caught: a re-run of all stopping once the key is found already
+    // stored, so the operator gets no values-file assignments and the
+    // CloudFront key group is never given the public half.
+    const first = all();
+    expect(first.status, first.out).toBe(0);
+    expect(readFileSync(stored, 'utf-8')).toBe('signing-key-for-staging');
+    expect(first.out).toMatch(/archive_signing_public_key = <<-EOT\n {2}public-key-for-staging/);
+
+    const again = all();
+    expect(again.status, again.out).toBe(0);
+    expect(again.out).toMatch(/already holds this key/);
+    expect(again.out).toMatch(/archive_signing_public_key = <<-EOT\n {2}public-key-for-staging/);
+  });
+});
+
 describe('provision-archive-signing-key.sh rotate and promote: what the operator is told to do next', () => {
   // Real keypairs, because the rotation compares key fingerprints. The AWS
   // stand-in holds the signing key in one file, answers that no key-pair id is

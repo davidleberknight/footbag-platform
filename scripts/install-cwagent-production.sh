@@ -8,7 +8,8 @@
 # in process argv where `ps -ef` readers could capture them.
 #
 # Installs and configures the Amazon CloudWatch Agent on the production
-# Lightsail host. Idempotent: safe to re-run on an already-configured host.
+# Lightsail host. A bare re-run on a host whose publisher already holds a key
+# is refused and changes nothing; --upgrade is the re-run that keeps the key.
 #
 # Takes the production sudo password typed once at the terminal, or handed on
 # by a calling run, and pipes it through ssh stdin to remote sudo -S. The remote body lives in scripts/internal/install-cwagent-remote.sh

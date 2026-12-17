@@ -394,5 +394,12 @@ else
 fi
 echo ""
 echo "Next: re-run the host bootstrap, which now finds the address:"
-echo "  < <credential file> bash scripts/bootstrap-host.sh --target ${TARGET}"
+# Each environment's command as the bootstrap's own usage gives it: staging's
+# sudo password redirected from the shared account's file, production's typed
+# at the terminal and never filed, so its command redirects nothing.
+if [[ "$TARGET" == production ]]; then
+  echo "  bash scripts/bootstrap-host.sh --target production"
+else
+  echo "  < ~/AWS/AWS_OPERATOR.txt bash scripts/bootstrap-host.sh --target ${TARGET}"
+fi
 cr_finish

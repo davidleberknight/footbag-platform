@@ -127,7 +127,7 @@ afterEach(() => {
 /** A healthy account, which each case then spoils in exactly one way. */
 const HEALTHY: Required<Estate> = {
   publicAccessBlock: 'True\tTrue\tTrue\tTrue',
-  passwordPolicy: { min: 14, reuse: 5 },
+  passwordPolicy: { min: 14, reuse: 24 },
   analyzers: 'footbag-account-analyzer',
   analyzersWest: 'footbag-account-analyzer',
   alternateContact: 'ops@example.invalid',
@@ -413,6 +413,17 @@ describe('verify-account-baseline.sh — each control is genuinely checked', () 
     expect(r.status).toBe(1);
     expect(r.stderr).toMatch(/minimum length is 8/);
     expect(r.stderr).toMatch(/does not prevent password reuse/);
+  });
+
+  // Defect caught: a policy remembering fewer previous passwords than the
+  // shared tree sets passes the verifier, so a console change that weakens it
+  // goes unnoticed. The healthy account remembers exactly 24 and passes.
+  it('fails reuse prevention one short of the shared tree\'s 24', () => {
+    const r = run({ passwordPolicy: { min: 14, reuse: 23 } });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/reuse prevention is 23; 24 or more/);
+    const healthy = run({});
+    expect(healthy.status, healthy.stderr).toBe(0);
   });
 
   it('fails when no Access Analyzer is active', () => {

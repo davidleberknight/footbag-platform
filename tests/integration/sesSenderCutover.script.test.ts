@@ -117,6 +117,7 @@ const RETIREMENT: [string, string][] = [
   ['aws_ses_email_identity.sender[0]', 'delete'],
   ['aws_ses_identity_notification_topic.sender_bounce[0]', 'delete'],
   ['aws_ses_identity_notification_topic.sender_complaint[0]', 'delete'],
+  ['aws_sesv2_email_identity_feedback_attributes.sender[0]', 'delete'],
   ['aws_iam_role_policy.app_jwt_ses', 'update'],
   ['aws_ssm_parameter.app_ses_sender_identity', 'update'],
 ];
