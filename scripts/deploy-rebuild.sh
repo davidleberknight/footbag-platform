@@ -620,9 +620,9 @@ if [[ -n "$WEB_IMAGE_LAYERS" && -n "$WORKER_IMAGE_LAYERS" && -n "$IMAGE_IMAGE_LA
    && "$IMAGE_IMAGE_LAYERS"  == "$REMOTE_IMAGE_LAYERS" ]]; then
   echo "== Image RootFS DiffIDs match host; skipping the Docker image transfer."
 else
-  # The host's tools are compared with the pins before anything is sent: images
-  # loaded onto a host the host half then refuses stay there, and the next
-  # restart runs them on the old settings.
+  # The host's tools are compared with the pins before anything is sent, so a
+  # host the host half would refuse for them costs no transfer and no load. A
+  # refusal after the load puts the previous images back (see the host half below).
   if ! check_host_pins_before_images; then
     echo "       Nothing was deployed. Re-run scripts/bootstrap-host.sh for this host, or" >&2
     echo "       step its release with scripts/step-amazon-linux.sh, then deploy again." >&2
@@ -728,6 +728,10 @@ echo "== Running remote-as-root rebuild deploy via cat-pipe..."
 # still stops this run.
 REMOTE_HALF_ERRORS='^[[:space:]]*ERROR:'
 REMOTE_HALF_WARNINGS='^[[:space:]]*WARN(ING)?:'
+# The half's marked lines, kept so whether it reached the promotion is read from
+# what the host said.
+HALF_MARKS="$(mktemp)"
+cr_cleanup rm -f -- "$HALF_MARKS"
 send_remote_half() {
 {
   printf '%s\n' "$SUDO_PASS"
@@ -757,13 +761,22 @@ send_remote_half() {
   # tool-version helper defines one function and runs nothing. The report
   # library goes ahead of them all, because the guards report through it.
   cat "$REMOTE_REPORT_LIB" "$LOCK_LIB" "$CUTOVER_GUARD" "$PROD_LIVE_GUARD" "$DNF_PARSER_LIB" "$HOST_TOOL_VERSIONS_LIB" "$HOST_VALUES_LIB" "$READINESS_LIB" "$REMOTE_HALF"
-} | ssh "${SSH_OPTS[@]}" "$REMOTE" 'sudo -k -S -p "" bash'
+} | ssh "${SSH_OPTS[@]}" "$REMOTE" 'sudo -k -S -p "" bash' | cr_keep_marked "$HALF_MARKS"
 }
 # From here the host can be changed, so the verdict can no longer say that
 # nothing was deployed if the run stops.
 cr_fact host-half-started
+host_half_rc=0
 cr_run_marked --errors "$REMOTE_HALF_ERRORS" --warnings "$REMOTE_HALF_WARNINGS" \
-  "host half on $REMOTE" -- send_remote_half || exit 1
+  "host half on $REMOTE" -- send_remote_half || host_half_rc=$?
+if (( host_half_rc != 0 )); then
+  # A half or guard that stopped before promoting leaves the release it refused
+  # tagged :latest, which the service starts from on its next restart.
+  if [[ "${IMAGES_LOADED_THIS_RUN:-0}" == 1 ]]; then
+    restore_images_after_refusal "$host_half_rc" "$HALF_MARKS"
+  fi
+  exit 1
+fi
 cr_fact release-live
 
 # Smoke runs against the address the host records it serves (its

@@ -133,6 +133,11 @@ home="$(getent passwd "$ACCOUNT" | cut -d: -f6)"
 install -d -o "$ACCOUNT" -g "$ACCOUNT" -m 700 "${home}/.ssh"
 dest="${home}/.ssh/authorized_keys"
 [[ -e "$dest" ]] || install -o "$ACCOUNT" -g "$ACCOUNT" -m 600 /dev/null "$dest"
+# A file whose last line lacks a newline would otherwise have the first copied
+# key joined onto it, leaving one corrupt line in place of two keys.
+if [[ -s "$dest" ]] && [[ -n "$(tail -c 1 "$dest")" ]]; then
+  printf '\n' >> "$dest"
+fi
 added=0
 while IFS= read -r line; do
   [[ "$line" =~ ^(ssh-|ecdsa-) ]] || continue

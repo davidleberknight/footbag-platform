@@ -674,9 +674,9 @@ if [[ -n "$WEB_IMAGE_LAYERS" && -n "$WORKER_IMAGE_LAYERS" && -n "$IMAGE_IMAGE_LA
    && "$IMAGE_IMAGE_LAYERS"  == "$REMOTE_IMAGE_LAYERS" ]]; then
   echo "== Image RootFS DiffIDs match host; skipping the Docker image transfer."
 else
-  # The host's tools are compared with the pins before anything is sent: images
-  # loaded onto a host the host half then refuses stay there, and the next
-  # restart runs them on the old settings.
+  # The host's tools are compared with the pins before anything is sent, so a
+  # host the host half would refuse for them costs no transfer and no load. A
+  # refusal after the load puts the previous images back (see below).
   if ! check_host_pins_before_images; then
     echo "       Nothing was deployed. Re-run scripts/bootstrap-host.sh for this host, or" >&2
     echo "       step its release with scripts/step-amazon-linux.sh, then deploy again." >&2
@@ -856,6 +856,11 @@ if (( host_half_rc != 0 )); then
     fi
   elif [[ -n "$restored_line" ]]; then
     cr_unproved "that the restored database matches the copy taken before the migration: a checksum could not be read"
+  fi
+  # A half that stopped before promoting leaves the release it refused tagged
+  # :latest, which the service starts from on its next restart.
+  if [[ "${IMAGES_LOADED_THIS_RUN:-0}" == 1 ]]; then
+    restore_images_after_refusal "$host_half_rc" "$HALF_MARKS"
   fi
   exit 1
 fi

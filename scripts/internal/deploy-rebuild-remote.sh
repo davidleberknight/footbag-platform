@@ -1252,6 +1252,9 @@ else
   fi
 fi
 
+# Marked before the live install changes: the sender puts the host's previous
+# images back after a refusal above this line, and never after it.
+echo "---FOOTBAG-RELEASE--- PROMOTING"
 echo "    Promoting release into $LIVE_DIR ..."
 # deployed-from is excluded for a different reason than the others. Those are
 # host state the release must not overwrite; this one is the record of which

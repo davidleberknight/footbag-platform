@@ -332,6 +332,63 @@ describe('install-host-credentials-remote.sh writes the runtime credential chain
     expect(res.stderr).not.toContain('AKIAEXAMPLEEXAMPLE09');
   });
 
+  describe('the config other writers share', () => {
+    // The deploy appends the logs profile the containers' log driver needs,
+    // and the origin certificate setup appends its challenge profile. These
+    // stanzas are byte-for-byte what those writers append.
+    const LOGS =
+      '[profile footbag-staging-logs]\n' +
+      `role_arn = arn:aws:iam::${ACCOUNT}:role/footbag-staging-logs-publisher\n` +
+      'source_profile = footbag-staging-source-profile\n' +
+      'region = us-east-1\n';
+    const ORIGIN_TLS =
+      '[profile footbag-staging-origin-tls]\n' +
+      `role_arn = arn:aws:iam::${ACCOUNT}:role/footbag-staging-origin-tls-challenge\n` +
+      'source_profile = footbag-staging-source-profile\n' +
+      'region = us-east-1\n';
+    // The owned stanzas as an earlier install left them, with values this run
+    // replaces, and a foreign stanza between them.
+    const SHARED =
+      '[profile footbag-staging-source-profile]\nregion = us-west-2\n\n' +
+      LOGS +
+      '\n[profile footbag-staging-runtime]\n' +
+      `role_arn = arn:aws:iam::${ACCOUNT}:role/footbag-staging-old-runtime\n` +
+      'source_profile = footbag-staging-source-profile\nregion = us-west-2\n\n' +
+      ORIGIN_TLS;
+    const headers = (config: string) => config.split('\n').filter((l) => l.startsWith('['));
+
+    it('keeps every profile it does not own and rewrites the two it does', () => {
+      // Defect caught: an install rewrote the whole file with only its own two
+      // profiles, so the next restart could not create the containers for want
+      // of the logs profile, and certificate renewal lost its profile for good.
+      const res = runBody({ groupGid: '1500', previous: { config: SHARED } });
+      expect(res.status, res.stderr).toBe(0);
+      expect(res.config).toContain(LOGS);
+      expect(res.config).toContain(ORIGIN_TLS);
+      expect(headers(res.config).sort()).toEqual([
+        '[profile footbag-staging-logs]',
+        '[profile footbag-staging-origin-tls]',
+        '[profile footbag-staging-runtime]',
+        '[profile footbag-staging-source-profile]',
+      ]);
+      // The owned profiles carry this run's values, none of the earlier ones.
+      expect(res.config).toContain(`role_arn = arn:aws:iam::${ACCOUNT}:role/footbag-staging-app-runtime`);
+      expect(res.config).not.toContain('us-west-2');
+      expect(res.config).not.toContain('old-runtime');
+    });
+
+    it('leaves the file unchanged when run again over its own result', () => {
+      // Defect caught: a re-run, which the install promises is safe, doubling a
+      // profile or growing the file, so the AWS tools read a stale duplicate.
+      const first = runBody({ groupGid: '1500', previous: { config: SHARED } });
+      expect(first.status, first.stderr).toBe(0);
+      const second = runBody({ groupGid: '1500', previous: { config: first.config } });
+      expect(second.status, second.stderr).toBe(0);
+      expect(second.config).toBe(first.config);
+      expect(headers(second.config)).toHaveLength(4);
+    });
+  });
+
   describe('its last line says which key the host\'s files hold', () => {
     // The caller decides from this line whether the key it minted is in
     // service on the host and so must be kept, whatever else failed.

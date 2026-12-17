@@ -17,10 +17,17 @@
 # RootFS layer DiffIDs against the local ones and refuse to continue on a
 # mismatch.
 #
+# The load retags :latest, and the host's service starts the stack from :latest,
+# so a release the host half then refuses would be what the next restart runs.
+# So the image ids :latest named before the load are read first, and a load that
+# fails, or a host half that refuses before it promotes the release, puts them
+# back (restore_images_after_refusal). Once the release is promoted its images
+# are the ones the promoted tree needs, and nothing is put back.
+#
 # Reads SUDO_PASS, REMOTE, REMOTE_HOME and SSH_OPTS from the calling script
 # rather than taking them as arguments, so the sudo password never enters an
-# argument list. The password travels only on the stdin of the one privileged
-# session, `docker load`; rsync and the free-space read carry no secret.
+# argument list. The password travels only on the stdin of the privileged
+# sessions, `docker load` and a restore; rsync and the reads carry no secret.
 
 # shellcheck shell=bash
 
@@ -139,11 +146,108 @@ send_images_to_host() {
   fi
   rm -rf -- "$local_dir"
 
+  # Read after the disk reclaim, which takes only untagged images, so every id
+  # read here still exists when a restore needs it.
+  record_previous_images
+  IMAGES_LOADED_THIS_RUN=1
   printf '%s\n' "$SUDO_PASS" \
     | ssh "${SSH_OPTS[@]}" "$REMOTE" 'sudo -k -S -p "" docker load -i '"${remote_tar@Q}" \
     || status=$?
   if (( status != 0 )); then
     echo "ERROR: docker load on $REMOTE failed (exit $status)." >&2
+    # A load that stops part-way can already have retagged some of the images.
+    restore_previous_images
     return "$status"
   fi
+}
+
+# Reported through the closing report when the caller is on it, and on stderr
+# otherwise.
+_images_error() {
+  if declare -F cr_error >/dev/null; then cr_error "$*"; else echo "ERROR: $*" >&2; fi
+}
+_images_warn() {
+  if declare -F cr_warn >/dev/null; then cr_warn "$*"; else echo "WARNING: $*" >&2; fi
+}
+
+# The previous release's image for each name, as name=id; a name the host has
+# no :latest for (its first deploy) has no entry, and nothing to put back.
+PREVIOUS_IMAGE_IDS=()
+# 1 once every name was read, so an empty list means none existed rather than
+# none could be read.
+PREVIOUS_IMAGES_READ=0
+IMAGES_LOADED_THIS_RUN=0
+
+# record_previous_images
+# Reads which image each :latest tag on the host names. `image ls -q` lists
+# nothing, and succeeds, for a tag the host does not have, so an empty answer is
+# docker's own not-found and any failure is a read that failed. The deploy
+# account is in the host's docker group, as for the layer comparison, so the
+# read needs no password.
+record_previous_images() {
+  local image out
+  PREVIOUS_IMAGE_IDS=()
+  PREVIOUS_IMAGES_READ=0
+  for image in docker-web docker-worker docker-image; do
+    if ! out="$(ssh "${SSH_OPTS[@]}" "$REMOTE" "docker image ls -q --no-trunc ${image}:latest" </dev/null)"; then
+      _images_warn "could not read which ${image} image $REMOTE runs before loading this release's, so a refusal of this deploy cannot put it back"
+      return 0
+    fi
+    [[ -z "$out" ]] && continue
+    if [[ ! "$out" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+      _images_warn "the ${image} image $REMOTE runs read back as '${out}', not an image id, so a refusal of this deploy cannot put it back"
+      return 0
+    fi
+    PREVIOUS_IMAGE_IDS+=("${image}=${out}")
+  done
+  PREVIOUS_IMAGES_READ=1
+}
+
+# restore_previous_images
+# Points each :latest tag back at the image it named before this run's load, and
+# reads each back. Its failure is an error naming the way back, never silent.
+restore_previous_images() {
+  local entry body="" said="" rc=0
+  if [[ "$PREVIOUS_IMAGES_READ" != 1 ]]; then
+    _images_error "the images of the release this run did not deploy stay tagged :latest on $REMOTE, because which images it ran before could not be read; deploy the release that was live again before anything restarts footbag.service"
+    return 0
+  fi
+  (( ${#PREVIOUS_IMAGE_IDS[@]} )) || return 0
+  for entry in "${PREVIOUS_IMAGE_IDS[@]}"; do
+    body+="docker tag ${entry#*=} ${entry%%=*}:latest || exit 1"$'\n'
+    body+="[ \"\$(docker image ls -q --no-trunc ${entry%%=*}:latest)\" = ${entry#*=} ] || exit 1"$'\n'
+    said+=" ${entry%%=*}:latest=${entry#*=}"
+  done
+  { printf '%s\n' "$SUDO_PASS"; printf '%s' "$body"; } \
+    | ssh "${SSH_OPTS[@]}" "$REMOTE" 'sudo -k -S -p "" bash' || rc=$?
+  if (( rc != 0 )); then
+    _images_error "could not put back the images $REMOTE ran before this deploy (exit ${rc}), so its :latest tags may still name the release this run did not deploy; deploy the release that was live again before anything restarts footbag.service. The previous images were:${said}"
+    return 0
+  fi
+  if declare -F cr_proved >/dev/null; then
+    cr_proved "$REMOTE's :latest images point again at the ones it ran before this deploy, read back after tagging:${said}"
+  fi
+  echo "    put back the images $REMOTE ran before this deploy:${said}"
+}
+
+# restore_images_after_refusal <host half exit status> <file of its marked lines>
+# After a host half that failed: puts the previous images back unless the half
+# marked that it was promoting the release. A connection that failed (ssh's own
+# 255) leaves unknown whether it got that far, so that is an error instead.
+restore_images_after_refusal() {
+  local rc="$1" marks="$2" found=0
+  [[ "$IMAGES_LOADED_THIS_RUN" == 1 ]] || return 0
+  grep -q -e '^---FOOTBAG-RELEASE--- PROMOTING$' -- "$marks" || found=$?
+  if (( found == 0 )); then
+    return 0
+  fi
+  if (( found != 1 )); then
+    _images_error "could not read whether the host half on $REMOTE promoted the release, so its :latest images were not put back; if nothing was promoted, deploy the release that was live again before anything restarts footbag.service"
+    return 0
+  fi
+  if (( rc == 255 )); then
+    _images_error "the connection to $REMOTE failed during the host half, so whether it promoted the release is unknown and its :latest images were not put back; if nothing was promoted, deploy the release that was live again before anything restarts footbag.service"
+    return 0
+  fi
+  restore_previous_images
 }

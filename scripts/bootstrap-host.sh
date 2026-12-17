@@ -833,24 +833,34 @@ if [[ "$MODE" == "replace" ]]; then
       cat "$QUIESCE_HALF"
     } | "$HOST_SSH_BIN" "${HOST_SSH_OPTS[@]}" "$ALIAS" 'sudo -k -S -p "" bash -s footbag-bootstrap-quiesce'
   }
-  # Every refusal from here until the apply starts leaves the instance in place,
-  # so a host this run stopped is started again on the way out.
+  # Every end from here until the apply starts, a refusal, an interrupt or an
+  # unexpected failure alike, leaves the instance in place, so a host this run
+  # stopped is started again on the way out. Once the apply starts, what it
+  # changed is not known from here, so the service is left as it is.
   stopped=0
+  apply_started=0
+  resume_if_stopped() {
+    (( stopped && ! apply_started )) || return 0
+    if capture_send "start footbag.service again" quiesce_send resume; then
+      echo "       footbag.service was started again." >&2
+    else
+      cr_error "footbag.service could NOT be started again: the site is DOWN. Start it with: ${BH_REDIRECT}bash scripts/restart-host.sh --target ${TARGET}"
+    fi
+    # Cleared after the attempt either way, so the exit cleanup neither starts
+    # it a second time nor reports the same outage twice.
+    stopped=0
+    return 0
+  }
   refuse_before_replace() {
     cr_error "$1 Nothing was replaced."
-    if (( stopped )); then
-      if capture_send "start footbag.service again" quiesce_send resume; then
-        echo "       footbag.service was started again." >&2
-      else
-        cr_error "footbag.service could NOT be started again: the site is DOWN. Start it with: ${BH_REDIRECT}bash scripts/restart-host.sh --target ${TARGET}"
-      fi
-    fi
+    resume_if_stopped
     exit 1
   }
 
   if (( LIVE )); then
     say "Stopping ${ALIAS}'s writes and taking its last backup"
     quiesce_from="$(date -u +%s)"
+    cr_cleanup resume_if_stopped
     stopped=1
     capture_send "stop ${ALIAS} and take its last backup" quiesce_send stop \
       || refuse_before_replace "stopping the service or its last backup failed on ${ALIAS}."
@@ -879,6 +889,7 @@ if [[ "$MODE" == "replace" ]]; then
   # From here the old instance may be gone, and with it the only host holding
   # the keys, so every end from here until the install proves is reported.
   CARRY_STAGE=applying
+  apply_started=1
   bash "${BH_SCRIPTS}/terraform-apply.sh" --target "$TARGET" \
     --replace aws_lightsail_instance.web --instance-snapshot "$snap" </dev/null || {
     cr_error "the replacement apply did not complete. The snapshot ${snap} is kept."

@@ -160,14 +160,12 @@ if [[ -z "$CURRENT" ]]; then
   cr_die "no $TFVAR_NAME assignment found in $TFVARS_PATH."
 fi
 
-if [[ "$CURRENT" == "true" ]]; then
-  echo "$TFVAR_NAME is already true in $TFVARS_PATH; leaving the file alone."
-  if (( ! SYNTHETIC )); then
-    echo "Re-applying anyway would be a no-op for this flag. Nothing to do."
-  fi
-  cr_proved "$TFVAR_NAME already reads true in $TFVARS_PATH; nothing to do"
-  cr_finish
-fi
+# A flag already reading true is not proof the alarms exist: a failed, declined
+# or interrupted apply leaves it true on purpose, and the re-run it asks for
+# lands here. So the file is left alone but the apply and the read-back still
+# run, and they decide whether the environment is armed.
+ALREADY_TRUE=0
+[[ "$CURRENT" == "true" ]] && ALREADY_TRUE=1
 
 TFVARS_TMP="$(mktemp "${TMPDIR:-/tmp}/footbag-tfvars.XXXXXX")"
 TFVARS_BACKUP="$(mktemp "${TMPDIR:-/tmp}/footbag-tfvars-orig.XXXXXX")"
@@ -216,32 +214,45 @@ restore_on_failure() {
 }
 cr_cleanup restore_on_failure
 
-cp "$TFVARS_PATH" "$TFVARS_BACKUP"
+if (( ALREADY_TRUE )); then
+  # Nothing is written, so the state stays clean and the cleanup has no file
+  # to put back.
+  echo "$TFVAR_NAME is already true in $TFVARS_PATH; leaving the file alone."
+  echo ""
+  echo "The flag alone does not prove the alarms exist, so this applies the"
+  echo "$TARGET tree anyway, which creates any of the three host alarms the"
+  echo "account lacks, and then reads them back."
+  if ! confirm_from_tty "Type 'APPLY' to arm the $TARGET alarms: " "APPLY"; then
+    cr_die "Aborted: tfvars not changed."
+  fi
+else
+  cp "$TFVARS_PATH" "$TFVARS_BACKUP"
 
-VAR_NAME="$TFVAR_NAME" awk '
-  BEGIN { pattern = "^[ \t]*" ENVIRON["VAR_NAME"] "[ \t]*=" }
-  $0 ~ pattern && !done {
-    match($0, pattern "[ \t]*")
-    printf "%strue\n", substr($0, 1, RLENGTH)
-    done = 1
-    next
-  }
-  { print }
-' "$TFVARS_PATH" > "$TFVARS_TMP"
+  VAR_NAME="$TFVAR_NAME" awk '
+    BEGIN { pattern = "^[ \t]*" ENVIRON["VAR_NAME"] "[ \t]*=" }
+    $0 ~ pattern && !done {
+      match($0, pattern "[ \t]*")
+      printf "%strue\n", substr($0, 1, RLENGTH)
+      done = 1
+      next
+    }
+    { print }
+  ' "$TFVARS_PATH" > "$TFVARS_TMP"
 
-echo ""
-diff -u "$TFVARS_PATH" "$TFVARS_TMP" || [[ $? == 1 ]]
-echo ""
-echo "This sets $TFVAR_NAME = true in $TFVARS_PATH and applies the $TARGET tree,"
-echo "which creates the three host alarms in the account."
-if ! confirm_from_tty "Type 'APPLY' to arm the $TARGET alarms: " "APPLY"; then
-  cr_die "Aborted: tfvars not changed."
+  echo ""
+  diff -u "$TFVARS_PATH" "$TFVARS_TMP" || [[ $? == 1 ]]
+  echo ""
+  echo "This sets $TFVAR_NAME = true in $TFVARS_PATH and applies the $TARGET tree,"
+  echo "which creates the three host alarms in the account."
+  if ! confirm_from_tty "Type 'APPLY' to arm the $TARGET alarms: " "APPLY"; then
+    cr_die "Aborted: tfvars not changed."
+  fi
+
+  # Replaced atomically: the new file lands whole or not at all, and the link into the private checkout is kept.
+  tfvars_replace "$TFVARS_PATH" < "$TFVARS_TMP"
+  ARM_STATE="written"
+  echo "  $TFVAR_NAME = true written."
 fi
-
-# Replaced atomically: the new file lands whole or not at all, and the link into the private checkout is kept.
-tfvars_replace "$TFVARS_PATH" < "$TFVARS_TMP"
-ARM_STATE="written"
-echo "  $TFVAR_NAME = true written."
 
 if (( SYNTHETIC )) && [[ -z "${ARM_CWAGENT_TERRAFORM:-}" ]]; then
   ARM_STATE="armed"

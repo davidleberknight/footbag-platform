@@ -57,6 +57,13 @@ backup_timer_paused=0
 # the run deliberately leaves the service down or has already restarted it.
 service_stopped_for_migration=0
 cleanup_env_tempfiles() {
+  # On a dropped session the channel is gone, so any write below can fail with a
+  # broken pipe, and under errexit that would end this trap before the service
+  # starts. A broken pipe is ignored and errexit is off for the rest of the run's
+  # exit: only a write to the dead channel is passed over, and every step still
+  # checks and reports its own result.
+  trap '' PIPE
+  set +e
   # Overwritten rather than unlinked: what a stranded temp file holds is the
   # host's entire secret set, and an unlink leaves the blocks readable to anyone
   # who later reaches the disk or an image of it. shred is best-effort on a
@@ -65,6 +72,12 @@ cleanup_env_tempfiles() {
   # leave the file behind on a host without the tool.
   shred -u /srv/footbag/.env.tmp.* /srv/footbag/.deployed-from.tmp.* 2>/dev/null || \
     rm -f /srv/footbag/.env.tmp.* /srv/footbag/.deployed-from.tmp.* 2>/dev/null || true
+  # The service is started before anything is written, so the site comes back
+  # however the writes that follow fare.
+  local service_start_rc=0
+  if [[ "$service_stopped_for_migration" == "1" ]]; then
+    systemctl start footbag || service_start_rc=$?
+  fi
   # Restart the backup timer on EVERY exit path, success or failure, including an
   # interrupt part-way through a migration. A timer left stopped silently loses
   # the five-minute recovery point and nothing surfaces it until the stale-backup
@@ -78,7 +91,7 @@ cleanup_env_tempfiles() {
     echo "         The database is as SQLite left it: a transaction that never committed rolled" >&2
     echo "         back, so it holds either the pre-migration state or the migrated one, and its" >&2
     echo "         schema_migrations ledger says which." >&2
-    systemctl start footbag || \
+    (( service_start_rc == 0 )) || \
       crr_error "could not start the footbag service. The site is DOWN; start it by hand."
   fi
 }
@@ -727,6 +740,9 @@ if [[ "$(read_env FOOTBAG_ENV)" == "production" && "${FIRST_INSTALL:-0}" != "1" 
   unset _ra_dir _ra_rc _ra_ahead
 fi
 
+# Marked before the first change to the live install: the sender puts the host's
+# previous images back after a refusal above this line, and never after it.
+echo "---FOOTBAG-RELEASE--- PROMOTING"
 echo "== Promoting release (preserving env, DB, media)..."
 # deployed-from is excluded for a different reason than the three beside it.
 # Those are host state the release must not overwrite; this one is the record of
@@ -2131,8 +2147,9 @@ if [[ -n "${MIGRATION_SQL:-}" ]]; then
   # is the one kept.
   #
   # A dropped session with no terminal usually arrives as a broken pipe rather
-  # than a hang-up: the next write fails, and an uncaught broken pipe kills the
-  # shell outright, without the exit trap, leaving the site down. So in the
+  # than a hang-up: the next write fails, and an uncaught broken pipe ends the
+  # shell at that write, wherever the run was; the exit trap still runs, but the
+  # checks and the restore do not. So in the
   # window a broken pipe is caught and passed over, and errexit is off, because
   # a failed echo would otherwise end the run part-way through the restore with
   # the service stopped; every command in the window is checked explicitly, so

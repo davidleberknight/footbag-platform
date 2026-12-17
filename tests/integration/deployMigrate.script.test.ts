@@ -952,6 +952,42 @@ describe('the off-host snapshot and the service around a migration', () => {
     expect(readDb((db) => (db.prepare('SELECT COUNT(*) AS c FROM members').get() as { c: number }).c)).toBe(2);
   });
 
+  // Defect caught: a session that drops while the service is stopped for the
+  // migration leaves the site down, because the exit trap's own write to the
+  // dead channel ends the trap before it starts the service.
+  it.each([
+    ['before the signals are held', false],
+    ['after the signals are released', true],
+  ])('starts the service when the run ends with stderr on a closed pipe, %s', (_when, released) => {
+    const remote = readFileSync(join(process.cwd(), 'scripts/internal/deploy-code-remote.sh'), 'utf8');
+    const cleanup = remote.match(/^cleanup_env_tempfiles\(\) \{\n[\s\S]*?^\}$/m)![0];
+    const releaseSignals = remote.match(/^ {2}release_signals\(\) \{\n[\s\S]*?^ {2}\}$/m);
+    expect(releaseSignals, 'release_signals not found in the remote half').not.toBeNull();
+    const log = join(workDir, 'systemctl.log');
+    rmSync(log, { force: true });
+    const harness = join(workDir, 'dropped.sh');
+    writeFileSync(harness, [
+      'set -euo pipefail',
+      `source ${JSON.stringify(REMOTE_REPORT_LIB)}`,
+      recordingSystemctl(log),
+      'backup_timer_paused=1; service_stopped_for_migration=0',
+      cleanup,
+      'trap cleanup_env_tempfiles EXIT',
+      ...(remote.match(/^trap "trap '' HUP INT TERM; exit \d+" (?:HUP|INT|TERM)$/gm) ?? []),
+      ...(released ? [releaseSignals![0], 'release_signals'] : []),
+      'systemctl stop footbag',
+      'service_stopped_for_migration=1',
+      // The session drops: stderr now leads to a pipe whose reader has gone.
+      'exec 2> >(:)',
+      'wait $!',
+      'false',
+    ].join('\n'));
+    spawnSync('bash', [harness], { encoding: 'utf8', ...SPAWN_GUARD });
+    const calls = readFileSync(log, 'utf8');
+    expect(calls.lastIndexOf('systemctl start footbag\n'), calls).toBeGreaterThan(calls.indexOf('systemctl stop footbag\n'));
+    expect(calls, 'the paused backup timer is started too').toContain('systemctl start footbag-backup.timer\n');
+  });
+
   // Defect caught: the trap starts the service on a run that deliberately left
   // it down because the restore itself failed and there is no database.
   it('sets the flag where the service stops and clears it everywhere the run restarts it or leaves it down', () => {

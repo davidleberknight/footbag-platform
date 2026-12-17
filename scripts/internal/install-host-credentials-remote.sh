@@ -77,8 +77,9 @@ AWS_DIR="/root/.aws"
 install -d -m 0750 -o root -g "$AWSCREDS_GROUP" "$AWS_DIR"
 umask 077
 
-# Written whole rather than appended: a partially-updated credential file
-# authenticates as nothing and is harder to diagnose than a wrong one.
+# Each file is staged whole and installed in one step rather than edited in
+# place: a partially-updated credential file authenticates as nothing and is
+# harder to diagnose than a wrong one.
 #
 # The files this replaces are kept first, in root-only temp files (mode 0600
 # under the umask above), so a new key that never proves can be taken back off
@@ -126,7 +127,23 @@ aws_access_key_id = ${AKID}
 aws_secret_access_key = ${SAK}
 EOF
 
-cat > "$_conf_tmp" <<EOF
+# The config is shared: the deploy keeps the logs profile in it and the origin
+# certificate setup its challenge profile, and the containers cannot start
+# without the first. So every section this script does not own is carried
+# through line for line, and only the two written below are dropped, matched
+# the way the AWS tools read a header (spaces and a trailing comment ignored).
+: > "$_conf_tmp"
+if (( had_conf )); then
+  awk -v src="[profile${SOURCE_PROFILE}]" -v run="[profile${RUNTIME_PROFILE}]" '
+    { h = $0; sub(/\][ \t]*[#;].*$/, "]", h); gsub(/[ \t\r]/, "", h) }
+    h ~ /^\[.*\]$/ { skip = (h == src || h == run) }
+    !skip' "$_old_conf" > "$_conf_tmp"
+  # One blank line before the fresh sections, so a re-run does not grow the file.
+  if [[ -s "$_conf_tmp" && -n "$(tail -n 1 "$_conf_tmp")" ]]; then
+    echo >> "$_conf_tmp"
+  fi
+fi
+cat >> "$_conf_tmp" <<EOF
 [profile ${SOURCE_PROFILE}]
 region = ${AWS_REGION_VAL}
 

@@ -4789,3 +4789,120 @@ describe('a prompt that confirms a change takes the typed word, a question takes
     expect(yn[0]).toMatch(/Skip the media upload/);
   });
 });
+
+describe.each(['scripts/deploy-code.sh', 'scripts/deploy-rebuild.sh'])('%s leaves the previous images in place when the host half refuses', (leaf) => {
+  const IMAGES = ['docker-web', 'docker-worker', 'docker-image'];
+  // Image ids are sha256 digests; the previous release's and this run's differ.
+  const PREVIOUS: Record<string, string> = {
+    'docker-web': `sha256:${'a'.repeat(64)}`,
+    'docker-worker': `sha256:${'b'.repeat(64)}`,
+    'docker-image': `sha256:${'c'.repeat(64)}`,
+  };
+  const LOADED: Record<string, string> = {
+    'docker-web': `sha256:${'d'.repeat(64)}`,
+    'docker-worker': `sha256:${'e'.repeat(64)}`,
+    'docker-image': `sha256:${'f'.repeat(64)}`,
+  };
+
+  /** The lines of the shipped file from the one starting `first` to the one starting `last`, inclusive. */
+  function lift(rel: string, first: string, last: string): string {
+    const lines = fs.readFileSync(path.join(REPO_ROOT, rel), 'utf8').split('\n');
+    const start = lines.findIndex((l) => l.startsWith(first));
+    expect(start, `${rel}: no line starts with ${first}`).toBeGreaterThan(-1);
+    const end = lines.findIndex((l, i) => i > start && l.startsWith(last));
+    expect(end, `${rel}: no line after ${first} starts with ${last}`).toBeGreaterThan(start);
+    return lines.slice(start, end + 1).join('\n');
+  }
+
+  /**
+   * The shipped image send, then the shipped host-half stretch, against a host
+   * stood in for by an ssh function: a session behind sudo has its password
+   * line taken, and every command runs with a stand-in docker that keeps each
+   * :latest tag in a file. The host half prints the promotion mark when
+   * `promoted`, and exits `halfExit`.
+   */
+  function deploy(opts: { promoted: boolean; halfExit: number; tagFails?: boolean }) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'footbag-test-image-restore-'));
+    try {
+      const bin = path.join(dir, 'bin');
+      const tags = path.join(dir, 'tags');
+      fs.mkdirSync(bin);
+      fs.mkdirSync(tags);
+      for (const image of IMAGES) fs.writeFileSync(path.join(tags, image), `${PREVIOUS[image]}\n`);
+      const calls = path.join(dir, 'docker-calls');
+      fs.writeFileSync(path.join(bin, 'docker'), [
+        '#!/usr/bin/env bash',
+        `echo "docker $*" >> ${JSON.stringify(calls)}`,
+        'case "$1 $2" in',
+        '  "save -o") head -c 4096 /dev/zero > "$3" ;;',
+        `  "image ls") n="\${@: -1}"; n="\${n%:latest}"; [[ -f ${JSON.stringify(tags)}/"$n" ]] && cat ${JSON.stringify(tags)}/"$n"; exit 0 ;;`,
+        `  "load -i") ${IMAGES.map((i) => `echo ${LOADED[i]} > ${JSON.stringify(path.join(tags, i))}`).join('; ')} ;;`,
+        `  "tag "*) ${opts.tagFails ? 'echo "Error response from daemon: fixture refuses" >&2; exit 1' : `n="\${3%:latest}"; echo "$2" > ${JSON.stringify(tags)}/"$n"`} ;;`,
+        'esac',
+        '',
+      ].join('\n'));
+      fs.writeFileSync(path.join(bin, 'rsync'), '#!/usr/bin/env bash\nexit 0\n');
+      for (const tool of ['docker', 'rsync']) fs.chmodSync(path.join(bin, tool), 0o755);
+      const half = path.join(dir, 'half.sh');
+      fs.writeFileSync(half, [opts.promoted ? 'echo "---FOOTBAG-RELEASE--- PROMOTING"' : '', `exit ${opts.halfExit}`, ''].join('\n'));
+      const harness = path.join(dir, 'harness.sh');
+      fs.writeFileSync(harness, [
+        'set -eo pipefail',
+        `export PATH=${JSON.stringify(bin)}:"$PATH"`,
+        `export TMPDIR=${JSON.stringify(dir)}`,
+        `source ${JSON.stringify(path.join(REPO_ROOT, 'scripts/lib/closing-report.sh'))}`,
+        `source ${JSON.stringify(path.join(REPO_ROOT, 'scripts/lib/image-transfer.sh'))}`,
+        'REMOTE=footbag-staging; REMOTE_HOME=/home/footbag; SSH_OPTS=(); SUDO_PASS=fixture-password',
+        'ssh() {',
+        '  local cmd="${@: -1}" pass',
+        `  [[ "$cmd" == "df -Pk "* ]] && { printf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\n/dev/root 20000000 100 9999999 1%% /\\n'; return 0; }`,
+        `  if [[ "$cmd" == 'sudo -k -S -p "" '* ]]; then IFS= read -r pass; cmd="\${cmd#sudo -k -S -p \\"\\" }"; fi`,
+        '  bash -c "$cmd"',
+        '}',
+        'for lib in REMOTE_REPORT_LIB ONE_OFF_GUARD LOCK_LIB PRUNE_LIB DNF_PARSER_LIB HOST_TOOL_VERSIONS_LIB HOST_VALUES_LIB RELEASE_LEDGER_LIB MIGRATION_PREFLIGHT_LIB READINESS_LIB CUTOVER_GUARD PROD_LIVE_GUARD; do printf -v "$lib" %s /dev/null; done',
+        `REMOTE_HALF=${JSON.stringify(half)}`,
+        'MIGRATION_ONE_OFF=0; FIRST_INSTALL=0',
+        'send_images_to_host',
+        lift(leaf, "REMOTE_HALF_ERRORS='", 'cr_fact release-live'),
+        'cr_finish',
+      ].join('\n') + '\n');
+      const res = spawnSync('bash', [harness], { encoding: 'utf8', ...SPAWN_GUARD });
+      const latest = Object.fromEntries(IMAGES.map((i) => [i, fs.readFileSync(path.join(tags, i), 'utf8').trim()]));
+      const dockerCalls = fs.existsSync(calls) ? fs.readFileSync(calls, 'utf8') : '';
+      return { status: res.status, stderr: res.stderr ?? '', latest, dockerCalls };
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  // Defect caught: a deploy the host half refuses before promoting leaves the
+  // refused release's images tagged :latest, so the next restart of the service
+  // brings up code the deploy said it did not ship.
+  it('points :latest back at the previous images after a refusal before promotion', () => {
+    const r = deploy({ promoted: false, halfExit: 1 });
+    expect(r.status).toBe(1);
+    expect(r.dockerCalls).toMatch(/^docker load -i /m);
+    expect(r.latest, r.stderr).toEqual(PREVIOUS);
+  });
+
+  // Defect caught: the previous images put back under a release the host half
+  // already promoted, whether that run then succeeded or failed later, so the
+  // promoted tree runs on the images it replaced.
+  it('leaves this release\'s images in place once the host half has promoted it', () => {
+    for (const halfExit of [0, 1]) {
+      const r = deploy({ promoted: true, halfExit });
+      expect(r.status, r.stderr).toBe(halfExit);
+      expect(r.latest, `host half exit ${halfExit}`).toEqual(LOADED);
+      expect(r.dockerCalls, `host half exit ${halfExit}`).not.toMatch(/^docker tag /m);
+    }
+  });
+
+  // Defect caught: a put-back that fails reported as nothing, so the operator
+  // reads a refused deploy that changed nothing while the next restart runs the
+  // refused release.
+  it('reports a put-back that fails as an error naming the way back', () => {
+    const r = deploy({ promoted: false, halfExit: 1, tagFails: true });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/Errors \(\d+\):[\s\S]*could not put back the images footbag-staging ran before this deploy[\s\S]*deploy the release that was live again/);
+  });
+});

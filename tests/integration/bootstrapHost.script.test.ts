@@ -363,6 +363,9 @@ beforeEach(() => {
   sh(join(work, 'bin', 'aws'), [
     `STATE=${JSON.stringify(state)}`,
     'echo "aws $*" >> "$STATE/calls.log"',
+    // A case can have the operator press Ctrl-C on the first snapshot poll: the
+    // interrupt goes to the whole foreground group, as a terminal sends it.
+    'if [[ "$1 $2" == "lightsail get-instance-snapshot" && -e "$STATE/interrupt-at-snapshot-poll" ]]; then rm -f "$STATE/interrupt-at-snapshot-poll"; kill -INT 0; fi',
     'user=""; prev=""; for a in "$@"; do [[ "$prev" == "--user-name" ]] && user="$a"; prev="$a"; done',
     'case "$1 $2" in',
     // Each Status filter answers its own keys, the active ones being the
@@ -1883,6 +1886,54 @@ describe('bootstrap-host.sh --replace-instance', () => {
     expect(lightsailCalls().some((c) => c.includes('create-instance-snapshot'))).toBe(false);
   });
 
+  it('on a live production interrupted while the snapshot is awaited starts the service again and replaces nothing', () => {
+    // Defect caught: a Ctrl-C during the snapshot wait, which can last close to
+    // two hours, ends the run with the old instance standing and its service
+    // stopped, so the site stays down with no command named to bring it back.
+    writeHost(finishedHost('production'));
+    writeFileSync(join(state, 'marker'), 'true\n');
+    writeFileSync(join(state, 'backup-age'), '60');
+    writeFileSync(join(state, 'interrupt-at-snapshot-poll'), '');
+    const r = runTty(['--target', 'production', '--replace-instance'], 'APPLY\\n');
+    expect(r.status, r.out).toBe(130);
+    const quiesceModes = sessions().filter((s) => s.args.includes('footbag-bootstrap-quiesce')).map((s) => /^MODE=(\w+)$/m.exec(s.stream)![1]);
+    expect(quiesceModes.sort()).toEqual(['resume', 'stop']);
+    // The resume comes after the interrupted poll, so it is the way out, not a
+    // refusal before the wait.
+    const log = readFileSync(join(state, 'calls.log'), 'utf-8');
+    expect(log.lastIndexOf('footbag-bootstrap-quiesce')).toBeGreaterThan(log.indexOf('lightsail get-instance-snapshot '));
+    expect(siblingCalls().some((c) => c.startsWith('terraform-apply.sh'))).toBe(false);
+  });
+
+  it('on a live production interrupted while the snapshot is awaited, whose service cannot be started again, names the script that starts it', () => {
+    // Defect caught: the interrupted run cannot start the service and says
+    // nothing, so the report reads as if the stop were the only outcome and the
+    // site stays down until someone works out the command.
+    writeHost(finishedHost('production'));
+    writeFileSync(join(state, 'marker'), 'true\n');
+    writeFileSync(join(state, 'backup-age'), '60');
+    writeFileSync(join(state, 'interrupt-at-snapshot-poll'), '');
+    writeFileSync(join(state, 'resume-fails'), '');
+    const r = runTty(['--target', 'production', '--replace-instance'], 'APPLY\\n');
+    expect(r.status, r.out).toBe(130);
+    expect(closingReport(r.out)).toMatch(/the site is DOWN\. Start it with: bash scripts\/restart-host\.sh --target production(\s|$)/);
+    expect(siblingCalls().some((c) => c.startsWith('terraform-apply.sh'))).toBe(false);
+  });
+
+  it('on a live production whose replacement apply fails leaves the service stopped rather than starting it', () => {
+    // Defect caught: the way-out restart fires after the apply has begun, so a
+    // service is started on a host the apply may be part way through replacing.
+    writeHost(finishedHost('production'));
+    writeFileSync(join(state, 'marker'), 'true\n');
+    writeFileSync(join(state, 'backup-age'), '60');
+    setExit('terraform-apply.sh', 1);
+    const r = runTty(['--target', 'production', '--replace-instance'], 'APPLY\\n');
+    expect(r.status, r.out).toBe(1);
+    expect(siblingCalls().some((c) => c.startsWith('terraform-apply.sh'))).toBe(true);
+    const quiesceModes = sessions().filter((s) => s.args.includes('footbag-bootstrap-quiesce')).map((s) => /^MODE=(\w+)$/m.exec(s.stream)![1]);
+    expect(quiesceModes).toEqual(['stop']);
+  });
+
   it('on production refuses while the go-live marker cannot be read', () => {
     writeHost(finishedHost('production'));
     rmSync(join(state, 'marker'));
@@ -2837,6 +2888,19 @@ describe('bootstrap-host remote halves, against stand-in host tools', () => {
       const r = runHalf(ACCOUNT_HALF, PASSWORD);
       expect(r.status).toBe(1);
       expect(existsSync(`${log}.chpasswd`)).toBe(false);
+    });
+
+    it('copies a key onto its own line when the account\'s key file ends without a newline', () => {
+      // Defect caught: the copied key is joined onto the last line already
+      // there, so an administrator already admitted is locked out and the
+      // operator's own key reads as corrupt, while the run reports success.
+      accountTools(true, 'footbag P 01/01/2026 0 99999 7 -1');
+      mkdirSync(join(work, 'footbag-home/.ssh'), { recursive: true });
+      const dest = join(work, 'footbag-home/.ssh/authorized_keys');
+      writeFileSync(dest, 'ssh-ed25519 AAAAadmin admin');
+      const r = runHalf(ACCOUNT_HALF, PASSWORD);
+      expect(r.status, r.out).toBe(0);
+      expect(readFileSync(dest, 'utf-8')).toBe('ssh-ed25519 AAAAadmin admin\nssh-ed25519 AAAAstub operator\n');
     });
   });
 

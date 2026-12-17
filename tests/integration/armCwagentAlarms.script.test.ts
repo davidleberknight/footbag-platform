@@ -11,8 +11,9 @@
  * What is pinned here is everything that happens before terraform: the argument
  * guards, the rewrite of the flag, the refusal to invent a line that is not
  * there, the confirmation that must be typed, and the property that a declined
- * confirmation leaves the file exactly as it was found. The apply itself is the
- * operator's and is not exercised.
+ * confirmation leaves the file exactly as it was found. The apply is reached only
+ * through the stand-in terraform seam, which proves whether the run goes on to
+ * it and how its failure is reported, never what it creates.
  *
  * The script's own --tfvars seam points it at a scratch values file and stops it
  * before terraform, so nothing here reaches an estate.
@@ -134,8 +135,11 @@ describe('arm-cwagent-alarms.sh values-file rewrite', () => {
     const path = tfvars('true');
     const before = readFileSync(path, 'utf-8');
     const r = run(['--target', 'production', '--tfvars', path]);
-    expect(r.status).toBe(0);
+    // The flag is not proof the alarms exist, so the run still goes on to the
+    // apply, and with no terminal and no --yes it is refused at the confirmation.
+    expect(r.status).toBe(1);
     expect(r.stdout).toContain('already true');
+    expect(r.stderr).toContain('tfvars not changed');
     expect(readFileSync(path, 'utf-8')).toBe(before);
   });
 
@@ -217,6 +221,35 @@ describe('arm-cwagent-alarms.sh when the apply does not succeed', () => {
     expect(r.status).toBe(0);
     expect(readFileSync(path, 'utf-8')).toContain('enable_cwagent_alarms      = true');
     expect(r.stderr).not.toContain('may hold some of the alarms already');
+  });
+
+  it('still applies when the flag already reads true, because a re-run after a failed apply lands there', () => {
+    // Defect caught: an operator re-running after a failed or declined apply
+    // is told the work is done while the alarms were never created.
+    const path = tfvars('true');
+    const before = readFileSync(path, 'utf-8');
+    const r = run(['--target', 'production', '--tfvars', path, '--yes'], {
+      ARM_CWAGENT_TERRAFORM: terraformStub(0),
+    });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('stub apply: --target production');
+    expect(r.stdout).toContain('stopping before the alarm read');
+    expect(r.stderr).not.toContain('nothing to do');
+    expect(readFileSync(path, 'utf-8')).toBe(before);
+  });
+
+  it('reports a failed apply on an already-armed file as a failure and leaves the file as found', () => {
+    // Defect caught: a re-run whose apply fails reads as done, or the cleanup
+    // rewrites a values file this run never changed.
+    const path = tfvars('true');
+    const before = readFileSync(path, 'utf-8');
+    const r = run(['--target', 'production', '--tfvars', path, '--yes'], {
+      ARM_CWAGENT_TERRAFORM: terraformStub(1),
+    });
+    expect(r.status).not.toBe(0);
+    expect(r.stdout).toContain('stub apply: --target production');
+    expect(r.stderr).toMatch(/VERDICT: FAILED/);
+    expect(readFileSync(path, 'utf-8')).toBe(before);
   });
 
   it('says on stderr that the terraform seam is in use, so a stubbed run is never read as a real one', () => {
