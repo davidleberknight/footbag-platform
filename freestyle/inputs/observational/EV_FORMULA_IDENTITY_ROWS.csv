@@ -68,7 +68,7 @@ Fairy ss Butterfly (Park Avenue),fairyssbutterflyparkavenue,,same-formula-row,fo
 Fairy ss Clipper,fairyssclipper,,same-formula-row,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Fairy ss DLO (Glaucoma),fairyssdloglaucoma,,same-formula-row,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Fairy ss Double Pickup,fairyssdoublepickup,,same-formula-row,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
-Fairy ss Drifter (Casket),fairyssdriftercasket,,same-formula-row,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
+Fairy ss Drifter (Casket),fairyssdriftercasket,,fairy_reverse_swirl,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Fairy ss Dyno,fairyssdyno,,same-formula-row,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Fairy ss Eggbeater,fairysseggbeater,,same-formula-row,formula-identity,alias,alias,,A,,,high,FM,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Fairy ss Eggbeater (Flaming Homer),fairysseggbeaterflaminghomer,,same-formula-row,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
@@ -191,7 +191,7 @@ Pixie ss Blender,pixiessblender,,same-formula-row,formula-identity,alias,alias,,
 Pixie ss Butterfly Swirl (Park Walk Swirl),pixiessbutterflyswirlparkwalkswirl,,same-formula-row,formula-identity,alias,alias,ambiguous-terminal-mechanic,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Pixie ss DLO,pixiessdlo,,same-formula-row,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Pixie ss Double Over Down,pixiessdoubleoverdown,,same-formula-row,formula-identity,alias,alias,,A,,,high,FM,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
-Pixie ss Drifter (Catacomb),pixiessdriftercatacomb,,same-formula-row,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
+Pixie ss Drifter (Catacomb),pixiessdriftercatacomb,,pixie_reverse_swirl,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Pixie ss Dyno,pixiessdyno,,same-formula-row,formula-identity,alias,alias,,A,,,high,FM,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Pixie ss Dyno (Majello),pixiessdynomajello,,same-formula-row,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Pixie ss Eggbeater,pixiesseggbeater,,same-formula-row,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
@@ -282,7 +282,7 @@ Symp DOD,sympdod,,same-formula-row,formula-identity,alias,alias,,A,,,high,PB,sec
 Symp Eggbeater,sympeggbeater,,same-formula-row,formula-identity,alias,alias,,A,,,high,PB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Symp Illusion (same side),sympillusionsameside,,same-formula-row,formula-identity,alias,alias,,A,,,high,FM,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Symp Mirage,sympmirage,,same-formula-row,formula-identity,alias,alias,,A,,,high,FM,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
-Symp Mirage (same side),sympmiragesameside,,same-formula-row,formula-identity,alias,alias,,A,,,high,FM,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
+Symp Mirage (same side),sympmiragesameside,,symposium_mirage,formula-identity,alias,alias,,A,,,high,FM,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Symp Whirl,sympwhirl,,same-formula-row,formula-identity,alias,alias,,A,,,high,FM,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Symp Whirl (same side),sympwhirlsameside,,same-formula-row,formula-identity,alias,alias,,A,,,high,FM,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Symposium Bubba Butterfly (Gaywalk),symposiumbubbabutterflygaywalk,,same-formula-row,formula-identity,alias,alias,ambiguous-terminal-mechanic,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
