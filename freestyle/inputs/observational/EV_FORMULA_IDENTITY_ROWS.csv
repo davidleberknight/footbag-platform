@@ -56,27 +56,27 @@ Ducking PS Whirl (Mullet),duckingpswhirlmullet,,same-formula-row,formula-identit
 Dwirl,dwirl,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,FM,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Ego / Tamboura,egotamboura,,ego,formula-identity,alias,alias,unknown-modifier-token,A,,,high,FM,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Fairy DLO (ss),fairydlo,,same-formula-row,formula-identity,alias,alias,,A,,,high,PB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
-Fairy far Mirage,fairyfarmirage,,same-formula-row,formula-identity,alias,alias,,A,,,high,PB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
+Fairy far Mirage,fairyfarmirage,,fairy_mirage,formula-identity,alias,alias,,A,,,high,PB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Fairy Gyro Symposium Torque (Genuphobia),fairygyrosymposiumtorquegenuphobia,,same-formula-row,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Fairy Legover / Toe ss Eggbeater,fairylegovertoesseggbeater,,fairy_legover,formula-identity,alias,alias,ambiguous-terminal-mechanic,A,,,high,PB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
-Fairy near Pickup,fairynearpickup,,same-formula-row,formula-identity,alias,alias,,A,,,high,PB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
+Fairy near Pickup,fairynearpickup,,fairy_pickup_same_side,formula-identity,alias,alias,,A,,,high,PB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Fairy Spinning Double Down (Fairy Tail),fairyspinningdoubledownfairytail,,same-formula-row,formula-identity,alias,alias,ambiguous-terminal-mechanic,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Fairy Spinning Legover (Fairy Merkon),fairyspinninglegoverfairymerkon,,same-formula-row,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
-Fairy ss Barrage,fairyssbarrage,,same-formula-row,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
+Fairy ss Barrage,fairyssbarrage,,fairy_barrage,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Fairy ss Blender,fairyssblender,,same-formula-row,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Fairy ss Butterfly (Park Avenue),fairyssbutterflyparkavenue,,same-formula-row,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
-Fairy ss Clipper,fairyssclipper,,same-formula-row,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
+Fairy ss Clipper,fairyssclipper,,fairy_clipper,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Fairy ss DLO (Glaucoma),fairyssdloglaucoma,,same-formula-row,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Fairy ss Double Pickup,fairyssdoublepickup,,same-formula-row,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Fairy ss Drifter (Casket),fairyssdriftercasket,,fairy_reverse_swirl,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Fairy ss Dyno,fairyssdyno,,same-formula-row,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Fairy ss Eggbeater,fairysseggbeater,,same-formula-row,formula-identity,alias,alias,,A,,,high,FM,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Fairy ss Eggbeater (Flaming Homer),fairysseggbeaterflaminghomer,,same-formula-row,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
-Fairy ss Legover,fairysslegover,,same-formula-row,formula-identity,alias,alias,,A,,,high,PB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
-Fairy ss Mirage,fairyssmirage,,same-formula-row,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
+Fairy ss Legover,fairysslegover,,double_orbit,formula-identity,alias,alias,,A,,,high,PB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
+Fairy ss Mirage,fairyssmirage,,fairy_same_side_mirage,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Fairy ss Osis,fairyssosis,,same-formula-row,formula-identity,alias,alias,,A,,,high,FM,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
-Fairy ss Pickup (Nallegam),fairysspickupnallegam,,fairy_pickup,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
-Fairy ss Swirl,fairyssswirl,,same-formula-row,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
+Fairy ss Pickup (Nallegam),fairysspickupnallegam,,fairy_pickup_same_side,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
+Fairy ss Swirl,fairyssswirl,,fairy_swirl,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Fairy ss Symposium Mirage,fairysssymposiummirage,,same-formula-row,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Fairy ss Symposium Whirl,fairysssymposiumwhirl,,same-formula-row,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Fairy ss Torque (Muerto),fairysstorquemuerto,,same-formula-row,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
