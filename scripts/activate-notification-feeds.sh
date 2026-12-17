@@ -38,11 +38,13 @@
 # Steps (referenced by --from-step, so a failure part-way is resumable):
 #   1  rewrite the flag in the environment tfvars
 #   2  terraform apply (creates or removes the queues, their subscriptions and the
-#      parameters that publish their URLs)
+#      parameters that publish their URLs; on production it also sets the
+#      interim sender's feedback forwarding off with the feeds and on without)
 #   3  nothing of its own: the deploy in step 4 syncs the URLs. Kept as a number
 #      so resuming with --from-step means what the runbooks say it means.
 #   4  deploy (code-only), which syncs the URLs so the containers hold them and poll
-#   5  verify the host and the live subscriptions
+#   5  verify the host and the live subscriptions, and on production the
+#      interim sender's feedback forwarding
 #
 # Usage. On staging the sudo password is read from stdin, line 1; on production
 # it is asked for once at the terminal and handed on to the host check.
@@ -312,14 +314,18 @@ if (( DRY_RUN )); then
   if [[ "$STATE" == "on" ]]; then
     echo "     creates each feed's queue, its dead-letter queue, the queue policy"
     echo "     admitting only its own topic, the subscription, the runtime role's"
-    echo "     poll grant, and the alarms on dead-letter depth and unread age"
+    echo "     poll grant, and the alarms on dead-letter depth and unread age;"
+    echo "     on production it also turns the interim sender's feedback"
+    echo "     forwarding off, since the feed now carries bounces"
   else
     echo "     REMOVES those queues and their subscriptions. Anything still"
-    echo "     waiting on a queue goes with it."
+    echo "     waiting on a queue goes with it. On production it turns the"
+    echo "     interim sender's feedback forwarding back on."
   fi
   echo "  3. (nothing: the deploy in step 4 syncs the queue URLs Terraform publishes)"
   echo "  4. ./deploy_to_aws.sh --target $TARGET   (code-only; never --all-data; syncs the URLs)"
   echo "  5. scripts/verify-host-env.sh --target $TARGET, and read back the live subscriptions"
+  echo "     (and, on production, the interim sender's feedback forwarding)"
   echo ""
   if [[ "$STATE" == "on" ]]; then
     echo "Between step 2 and step 4 the queues collect notifications nothing is"
@@ -424,14 +430,17 @@ if (( FROM_STEP <= 2 )); then
   if [[ "$STATE" == "on" ]]; then
     echo "This creates each feed's queue and dead-letter queue, the policy that"
     echo "admits only its own topic, the subscription, the runtime role's poll"
-    echo "grant, and the alarms on dead-letter depth and unread age."
+    echo "grant, and the alarms on dead-letter depth and unread age. On"
+    echo "production it also turns the interim sender's feedback forwarding off."
     echo ""
     echo "From this point the queues collect. Nothing reads them until step 4,"
     echo "and nothing is lost in between."
   else
     echo "This REMOVES the feed queues and their subscriptions. Anything still"
     echo "waiting on one is destroyed with it, so run --status first if you have"
-    echo "any reason to think the worker has not kept up."
+    echo "any reason to think the worker has not kept up. On production it"
+    echo "turns the interim sender's feedback forwarding back on, so bounces"
+    echo "are mailed to the sender address again rather than lost."
   fi
   echo ""
   # scripts/terraform-apply.sh plans to a shredded file, shows the plan, takes
@@ -605,6 +614,62 @@ else
     "alarm_queue_url" "$FEED_ALARM_BACKUP_REGION"
 fi
 
+# Production's interim sender mails every bounce and complaint to its own
+# address unless feedback forwarding is off, and that address is read by
+# nobody once the feed carries them. The apply sets forwarding from the feed
+# flag, off while the feed is on and on while it is off, so the forwarded mail
+# stays the only record of a bounce until the queue exists. Read back here, so
+# an apply that left it wrong is this run's error rather than bounce mail
+# arriving twice or nowhere. The address is the one the apply published. Once
+# the sender has moved onto the domain identity that address has no identity
+# of its own, and the domain's forwarding is held by Terraform and checked by
+# the sender cutover, so there is nothing here to read. Staging declares no
+# sender identity.
+verify_sender_forwarding() {
+  local want="true" out forwarding
+  [[ "$STATE" == "on" ]] && want="false"
+  read_feed_param "ses_sender_identity"
+  if [[ "$FEED_PARAM_STATE" != "found" || "$FEED_PARAM" != *@* ]]; then
+    cr_error "the sender's feedback forwarding could not be checked: /footbag/${TARGET}/app/ses_sender_identity did not read as an address${FEED_PARAM_WHY:+: ${FEED_PARAM_WHY}}"
+    VERIFIED=0
+    return 0
+  fi
+  if ! out="$("$FEED_SUBS_AWS_BIN" sesv2 get-email-identity --email-identity "$FEED_PARAM" \
+        --region "$FEED_HOME_REGION" --output json 2>&1)"; then
+    if grep -q 'NotFoundException' <<<"$out"; then
+      cr_proved "${FEED_PARAM} has no identity of its own: the sender is on the domain identity, whose forwarding Terraform holds off"
+      return 0
+    fi
+    cr_error "the feedback forwarding of ${FEED_PARAM} could not be read: $(tail -n 1 <<<"$out")"
+    VERIFIED=0
+    return 0
+  fi
+  # Not `// true`: jq's alternative operator also replaces false, which would
+  # read forwarding switched off as switched on.
+  if ! forwarding="$(jq -r 'if has("FeedbackForwardingStatus") then .FeedbackForwardingStatus else true end' <<<"$out" 2>&1)"; then
+    cr_error "the feedback forwarding of ${FEED_PARAM} could not be read: SES answered with something that is not an identity: $(tail -n 1 <<<"$forwarding")"
+    VERIFIED=0
+    return 0
+  fi
+  if [[ "$forwarding" != "$want" ]]; then
+    if [[ "$want" == "false" ]]; then
+      cr_error "${FEED_PARAM} still forwards bounces and complaints by mail with the feed on: apply again with bash scripts/terraform-apply.sh --target ${TARGET}"
+    else
+      cr_error "${FEED_PARAM} does not forward bounces and complaints by mail with the feed off, so nothing records them: apply again with bash scripts/terraform-apply.sh --target ${TARGET}"
+    fi
+    VERIFIED=0
+    return 0
+  fi
+  if [[ "$want" == "false" ]]; then
+    cr_proved "${FEED_PARAM} no longer forwards bounces and complaints by mail; the feed carries them"
+  else
+    cr_proved "${FEED_PARAM} forwards bounces and complaints by mail, the only record of them while the feed is off"
+  fi
+}
+if [[ "$TARGET" == "production" ]]; then
+  verify_sender_forwarding
+fi
+
 if (( ! VERIFIED )); then
   cr_unproved "the feeds ${STATE} on ${TARGET}: the host env verification or a live subscription failed; resume with --from-step 5 once fixed"
   cr_finish
@@ -618,6 +683,7 @@ if [[ "$STATE" == "on" ]]; then
 else
   echo "The feed queues are gone. Alarms still reach the operator mailbox, which"
   echo "is a separate subscription and was not touched. Bounces and complaints"
-  echo "are no longer recorded anywhere until a feed is brought back up."
+  echo "are no longer recorded by the application until a feed is brought back"
+  echo "up; on production the interim sender mails them to its own address."
 fi
 cr_finish

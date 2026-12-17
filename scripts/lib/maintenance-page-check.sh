@@ -6,7 +6,9 @@
 # two scripts that turn the window on and off: the rehearsal, which raises and
 # lowers it in one run, and the gate setter, which raises it for an incident and
 # lowers it afterwards. One check for both, so the two cannot disagree on what a
-# raised window looks like.
+# raised window looks like. The origin-failure rehearsal sources it too: it
+# reads the same page through an origin that is down rather than a raised
+# window, which the distribution answers the same way.
 #
 # Status and body are read together. Status alone is not the outcome: an empty
 # bucket answers 403 and CloudFront hands that status straight to the viewer,

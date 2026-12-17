@@ -135,7 +135,12 @@ Run an approved plan to completion, through its deferred and follow-on tasks; do
 continuation or trivial review. Agreed in-scope work is done in the session, never put off to a
 later one unless it is blocked on another person, on access or on a date. An error Claude made (a
 doc edit, code, a claim) is corrected in the same pass and shown, never put to the human as a
-question. Re-gate only for a real reason:
+question. Scope is fixed when the plan is approved, and work outside it is never offered,
+recommended or asked about. When the approved work is done and nothing in scope waits on the
+human, the final message reports it and its last line is `Session done`. When an in-scope
+question remains, the session is not done: the message ends with that question, as asked
+under "Form the question well".
+Re-gate only for a real reason:
 
 - A new material decision the plan did not anticipate, or a finding that contradicts the plan's premise or makes the work materially larger or different than approved.
 - Finished UI work: have the human review the new or changed UI visually, giving them `./run_dev.sh` to start it (or starting it if they ask); discuss significant visual changes before building them.

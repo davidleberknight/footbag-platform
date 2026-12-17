@@ -38,15 +38,30 @@
 # which answers every visitor with 502 while every host-side check passes. A
 # mismatch fails the run and names what corrects it.
 #
+# --disable is staging's rollback: it turns CloudFront off again, the values-file
+# line and the apply together, so the operator never hand-edits the file. Only
+# the enable_cloudfront value changes; the origin line stays, so turning it back
+# on reaches the same origin. Done is proved by the published address being gone
+# (the apply deletes /footbag/staging/app/public_base_url with the distribution),
+# and a run that finds the file already off with the address still published
+# finishes the earlier disable rather than refusing. Once the apply has started
+# the file is left saying false, whatever the outcome, because the apply may
+# already have destroyed part of the distribution. It refuses production:
+# production's distribution carries the live DNS and the site's address, so there
+# is no scripted rollback there. It refuses --check beside it.
+#
 # Usage:
 #   bash scripts/enable-cloudfront.sh --target staging
 #   bash scripts/enable-cloudfront.sh --target production
 #   bash scripts/enable-cloudfront.sh --target production --check
+#   bash scripts/enable-cloudfront.sh --target staging --disable
 #
 # Flags:
 #   --target staging|production  Environment to change (required, no default).
 #   --yes                        Accept the typed confirmation without asking.
 #   --check                      Read the live origin and compare; change nothing.
+#   --disable                    Staging only: turn CloudFront off and prove the
+#                                published address is gone.
 #   --tfvars <path>              CI only; operators never set this. Runs against
 #                                a scratch values file and stops before the
 #                                apply.
@@ -54,19 +69,21 @@
 # Test seams (each announced on stderr):
 #   ENABLE_CLOUDFRONT_TERRAFORM  replaces scripts/terraform-apply.sh
 #   ENABLE_CLOUDFRONT_STATIC_IP  replaces the Terraform read of the static address
-#   ENABLE_CLOUDFRONT_AWS_BIN    replaces the aws CLI for the read-back and for
+#   ENABLE_CLOUDFRONT_AWS_BIN    replaces the aws CLI for the read-backs and for
 #                                --check's distribution read
 #   TF_OUTPUT_BIN                replaces terraform for --check's read of the
 #                                distribution id
 #
-# Exit: 0 enabled (or already on), or for --check the live origin is the right
-# one; 1 refused, failed or a mismatch; 2 usage error.
+# Exit: 0 enabled (or already on), disabled (or already off), or for --check the
+# live origin is the right one; 1 refused, failed or a mismatch; 2 usage error,
+# including --disable on production or beside --check.
 set -euo pipefail
 
 TARGET=""
 TFVARS_OVERRIDE=""
 WANT_ASSUME_YES=0
 CHECK=0
+DISABLE=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -74,6 +91,7 @@ while [[ $# -gt 0 ]]; do
     --tfvars) TFVARS_OVERRIDE="${2:-}"; shift 2 || { echo "ERROR: --tfvars requires an argument" >&2; exit 2; } ;;
     --yes) WANT_ASSUME_YES=1; shift ;;
     --check) CHECK=1; shift ;;
+    --disable) DISABLE=1; shift ;;
     --help|-h) sed -n '2,/^set -eu/{/^set -eu/d;p;}' "$0"; exit 0 ;;
     *) echo "ERROR: unknown argument '$1'" >&2; exit 2 ;;
   esac
@@ -89,6 +107,14 @@ source "${SCRIPT_DIR}/lib/host-env-remote.sh"
 (( WANT_ASSUME_YES )) && ASSUME_YES="yes"
 
 require_target "$TARGET" staging production || exit 2
+if (( DISABLE && CHECK )); then
+  echo "ERROR: --disable and --check conflict: one turns CloudFront off, the other changes nothing." >&2
+  exit 2
+fi
+if (( DISABLE )) && [[ "$TARGET" != staging ]]; then
+  echo "ERROR: --disable is staging only. Production's distribution carries the live DNS and the site's address, so there is no scripted rollback there." >&2
+  exit 2
+fi
 
 TFVARS_PATH="${TFVARS_OVERRIDE:-${REPO_ROOT}/terraform/${TARGET}/terraform.tfvars}"
 SYNTHETIC=0
@@ -175,6 +201,113 @@ if (( CHECK )); then
   cr_finish
 fi
 
+# written: the lines are in the file and Terraform has not been invoked, so a
+# revert restores the world exactly. Once the apply starts, AWS is the outside
+# record and the file is left alone, whatever the apply's outcome.
+STATE="clean"
+restore_unapplied() {
+  if [[ "$STATE" == "written" ]]; then
+    tfvars_replace "$TFVARS_PATH" < "$TFVARS_BACKUP"
+    echo "Put ${TFVARS_PATH} back the way it was found: the apply never started." >&2
+  fi
+  rm -f "$TFVARS_TMP" "$TFVARS_BACKUP"
+}
+# The scratch copy the new content is built in, and the backup a revert reads.
+begin_values_edit() {
+  TFVARS_TMP="$(mktemp "${TMPDIR:-/tmp}/footbag-tfvars.XXXXXX")"
+  TFVARS_BACKUP="$(mktemp "${TMPDIR:-/tmp}/footbag-tfvars-orig.XXXXXX")"
+  cp "$TFVARS_PATH" "$TFVARS_BACKUP"
+  cr_cleanup restore_unapplied
+}
+
+# ── --disable: staging's rollback ───────────────────────────────────────────
+if (( DISABLE )); then
+  # shellcheck source=lib/aws-profile.sh
+  source "${SCRIPT_DIR}/lib/aws-profile.sh"
+  PARAM="/footbag/${TARGET}/app/public_base_url"
+  REENABLE="bash scripts/enable-cloudfront.sh --target ${TARGET}"
+  # Sets PARAM_STATE to absent, present or unreadable, and PARAM_SAID to the
+  # tool's answer. Only the tool's own not-found is absent: a denied or
+  # unreachable read says nothing about whether the address is still published.
+  read_base_url() {
+    if PARAM_SAID="$("$AWS_BIN" ssm get-parameter --name "$PARAM" --region us-east-1 \
+          --query 'Parameter.Value' --output text 2>&1)"; then
+      PARAM_STATE="present"
+    elif [[ "$PARAM_SAID" == *"(ParameterNotFound)"* ]]; then
+      PARAM_STATE="absent"
+    else
+      PARAM_STATE="unreadable"
+    fi
+  }
+
+  if [[ "$(tfvar enable_cloudfront)" == "false" ]]; then
+    read_base_url
+    case "$PARAM_STATE" in
+      absent)
+        echo "CloudFront is already off for ${TARGET}: the values file says enable_cloudfront = false and ${PARAM} does not exist. Nothing was changed."
+        echo "To turn it back on: ${REENABLE}"
+        cr_proved "CloudFront is off for ${TARGET}: the values file says false and ${PARAM} does not exist"
+        cr_finish
+        ;;
+      unreadable)
+        cr_die "could not read ${PARAM}, so whether an earlier disable finished is unknown; nothing was changed: $(tail -n 1 <<<"$PARAM_SAID")"
+        ;;
+    esac
+    echo "The ${TARGET} values file already says enable_cloudfront = false, but ${PARAM} still exists:"
+    echo "an earlier disable stopped before its apply finished. This applies the ${TARGET} tree to"
+    echo "finish it, which destroys ${TARGET}'s distribution. ${TARGET} then stops serving on its"
+    echo "CloudFront address, and cannot be deployed until CloudFront is back on (the deploy refuses"
+    echo "while ${PARAM} is missing). The values file is not changed."
+    if ! confirm_from_tty "Type 'APPLY' to finish disabling CloudFront on ${TARGET}: " "APPLY"; then
+      cr_unproved "CloudFront off on ${TARGET}: not confirmed, and nothing was applied"
+      cr_finish_with 1 ABORTED
+    fi
+  else
+    begin_values_edit
+    # Only the value is replaced; the alignment and any trailing comment stay,
+    # and the origin line is left as it is.
+    sed -E \
+      -e "0,/^[[:space:]]*enable_cloudfront[[:space:]]*=/s/^([[:space:]]*enable_cloudfront[[:space:]]*=[[:space:]]*)[^#[:space:]]*/\\1false/" \
+      "$TFVARS_PATH" > "$TFVARS_TMP"
+    echo ""
+    diff -u "$TFVARS_PATH" "$TFVARS_TMP" || [[ $? == 1 ]]
+    echo ""
+    echo "This turns CloudFront off for ${TARGET}, then applies the ${TARGET} tree, which destroys"
+    echo "${TARGET}'s distribution. ${TARGET} then stops serving on its CloudFront address, and"
+    echo "cannot be deployed until CloudFront is back on (the deploy refuses while ${PARAM} is missing)."
+    if ! confirm_from_tty "Type 'APPLY' to disable CloudFront on ${TARGET}: " "APPLY"; then
+      cr_unproved "CloudFront off on ${TARGET}: not confirmed, and the values file was not changed"
+      cr_finish_with 1 ABORTED
+    fi
+    tfvars_replace "$TFVARS_PATH" < "$TFVARS_TMP"
+    STATE="written"
+  fi
+
+  if (( SYNTHETIC )) && [[ -z "${ENABLE_CLOUDFRONT_TERRAFORM:-}" ]]; then
+    STATE="applied"
+    cr_unproved "the apply: synthetic mode stops before it"
+    cr_finish
+  fi
+
+  STATE="applying"
+  # A direct child, never inside cr_run: the apply asks for its typed APPLY at
+  # the terminal, and its plan can print values from state that cr_run would
+  # keep on disk.
+  bash "$TERRAFORM_CMD" --target "$TARGET" \
+    || cr_die "the ${TARGET} apply did not succeed; the values file is left saying enable_cloudfront = false, because the apply may have destroyed part of the distribution. Re-run to finish it: bash scripts/enable-cloudfront.sh --target ${TARGET} --disable"
+  STATE="applied"
+
+  read_base_url
+  case "$PARAM_STATE" in
+    absent) cr_proved "CloudFront is off for ${TARGET}: ${PARAM} no longer exists" ;;
+    present) cr_error "the apply finished but ${PARAM} still reads '${PARAM_SAID}', so CloudFront is not proved off" ;;
+    *) cr_error "the apply finished but ${PARAM} could not be read, so CloudFront is not proved off: $(tail -n 1 <<<"$PARAM_SAID")" ;;
+  esac
+  echo ""
+  echo "To turn it back on: ${REENABLE}"
+  cr_finish
+fi
+
 if [[ "$TARGET" == "staging" ]]; then
   if [[ -n "${ENABLE_CLOUDFRONT_STATIC_IP:-}" ]]; then
     echo "SYNTHETIC: static address '${ENABLE_CLOUDFRONT_STATIC_IP}' -- not read from Terraform." >&2
@@ -216,21 +349,7 @@ if [[ "$(tfvar enable_cloudfront)" == "true" && "$(tfvar lightsail_origin_dns)" 
   cr_finish
 fi
 
-TFVARS_TMP="$(mktemp "${TMPDIR:-/tmp}/footbag-tfvars.XXXXXX")"
-TFVARS_BACKUP="$(mktemp "${TMPDIR:-/tmp}/footbag-tfvars-orig.XXXXXX")"
-cp "$TFVARS_PATH" "$TFVARS_BACKUP"
-# written: the lines are in the file and Terraform has not been invoked, so a
-# revert restores the world exactly. Once the apply starts, AWS is the outside
-# record and the file is left alone, whatever the apply's outcome.
-STATE="clean"
-restore_unapplied() {
-  if [[ "$STATE" == "written" ]]; then
-    tfvars_replace "$TFVARS_PATH" < "$TFVARS_BACKUP"
-    echo "Put ${TFVARS_PATH} back the way it was found: the apply never started." >&2
-  fi
-  rm -f "$TFVARS_TMP" "$TFVARS_BACKUP"
-}
-cr_cleanup restore_unapplied
+begin_values_edit
 
 # Only the value is replaced; the alignment and any trailing comment stay.
 sed -E \

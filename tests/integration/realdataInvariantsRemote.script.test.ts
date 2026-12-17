@@ -22,7 +22,7 @@ import BetterSqlite3 from 'better-sqlite3';
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
 import { createScratchDir, removeScratch } from '../fixtures/scratchDir';
 import { createTestDb } from '../fixtures/testDb';
-import { insertHistoricalPerson, insertLegacyMember } from '../fixtures/factories';
+import { insertHistoricalPerson, insertLegacyMember, insertMember } from '../fixtures/factories';
 import { gateIds, requiredRealdataGates } from '../fixtures/realdataGates';
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
@@ -213,5 +213,133 @@ describe('realdata-invariants-remote.sh refusals', () => {
     const res = run(mirrorOnly, 'dump');
     expect(res.status).toBe(2);
     expect(res.stdout).toBe('');
+  });
+});
+
+const CENSUS_B64 = fs.readFileSync(path.join(REPO_ROOT, 'scripts/internal/realdata-census.sql')).toString('base64');
+
+function runCensus(host: Host, census: string = CENSUS_B64) {
+  return spawnSync('bash', [REMOTE_HALF], {
+    encoding: 'utf-8',
+    env: { ...process.env, RDI_MODE: 'census', CENSUS_B64: census, REMOTE_ENV_PATH: host.envFile },
+    ...SPAWN_GUARD,
+  });
+}
+
+describe('realdata-invariants-remote.sh census', () => {
+  // Every field the census keys on is set explicitly, so each expected line
+  // below is written from these rows and not from a factory default.
+  let census: Host;
+  beforeAll(() => {
+    census = buildHost('census', (db) => {
+      const verified = '2026-01-01T00:00:00.000Z';
+      insertMember(db, { email_verified_at: verified });
+      insertMember(db, { email_verified_at: verified });
+      insertMember(db, { email_verified_at: verified, is_deceased: 1, deceased_at: verified, is_hof: 1 });
+      insertMember(db, { email_verified_at: null, onboarding: 'none' });
+      insertMember(db, { email_verified_at: verified, email_status: 'bounced' });
+
+      const bare = {
+        legacy_email: null, legacy_email2: null, legacy_email3: null, birth_date: null,
+        real_name: null, country: null, is_hof: 0 as const, is_bap: 0 as const,
+      };
+      insertLegacyMember(db, {
+        ...bare, legacy_member_id: '961001', display_name: 'Exported Person', real_name: 'Exported Person',
+        legacy_email: 'exported.person@example.com', legacy_email2: 'second.address@example.com',
+        birth_date: '1970-01-01', country: 'US', is_hof: 1, legacy_ever_paid_tier2: 1,
+        import_source: 'legacy_site_data',
+      });
+      insertLegacyMember(db, { ...bare, legacy_member_id: '961002', display_name: 'Same Name', import_source: 'mirror' });
+      insertLegacyMember(db, { ...bare, legacy_member_id: '961003', display_name: 'Same Name', import_source: 'test' });
+
+      insertHistoricalPerson(db, {
+        person_name: 'Exported Person', legacy_member_id: '961001', hof_member: 1, bap_member: 0,
+        is_deceased: 1, placement_count: 3,
+      });
+      insertHistoricalPerson(db, {
+        person_name: 'Twin Name', legacy_member_id: null, hof_member: 0, bap_member: 1,
+        is_deceased: 0, placement_count: 0,
+      });
+      insertHistoricalPerson(db, {
+        person_name: 'twin name', legacy_member_id: null, hof_member: 0, bap_member: 0,
+        is_deceased: 0, placement_count: 2,
+      });
+    });
+  });
+
+  // Defect caught: a member state is counted under the wrong combination (a
+  // deceased, unverified or bounced member read as live), so a tester is told
+  // a real combination is covered when it is not, or the reverse.
+  it('counts each combination of member state, legacy shape and historical shape', () => {
+    const res = runCensus(census);
+    expect(res.status, res.stderr).toBe(0);
+    // The platform's own system account is seeded with the schema and is not
+    // a state under test here.
+    const lines = stdoutLines(res.stdout).filter((l) => !l.startsWith('RDI_CENSUS member:s1.'));
+    expect(lines).toEqual([
+      'RDI_CENSUS member:s0.d0.p0.x0.r0.v0.eo.t0.h0.l0.k0=1',
+      'RDI_CENSUS member:s0.d0.p0.x0.r0.v1.eb.t3.h0.l0.k0=1',
+      'RDI_CENSUS member:s0.d0.p0.x0.r0.v1.eo.t3.h0.l0.k0=2',
+      'RDI_CENSUS member:s0.d1.p0.x0.r0.v1.eo.t3.h1.l0.k0=1',
+      'RDI_CENSUS legacy:e0.d0.n0.c0.h0.b0.k0.q0.m0.t0000.u1.io=1',
+      'RDI_CENSUS legacy:e0.d0.n0.c0.h0.b0.k0.q0.m0.t0000.u1.it=1',
+      'RDI_CENSUS legacy:e2.d1.n1.c1.h1.b0.k1.q1.m0.t1000.u0.il=1',
+      'RDI_CENSUS history:k0.h0.b0.q0.r1.u1.m0=1',
+      'RDI_CENSUS history:k0.h0.b1.q0.r0.u1.m0=1',
+      'RDI_CENSUS history:k1.h1.b0.q1.r1.u0.m0=1',
+    ]);
+  });
+
+  // Defect caught: a name, an address or any other value read from a row
+  // leaves the host inside a census key, or the census writes to the live
+  // database.
+  it('prints only census lines, carries no row text, and leaves the database unchanged', () => {
+    const dir = path.dirname(census.dbFile);
+    const before = sha256(census.dbFile);
+    const namesBefore = listing(dir);
+    const res = runCensus(census);
+    expect(res.status, res.stderr).toBe(0);
+    const lines = stdoutLines(res.stdout);
+    expect(lines.length).toBeGreaterThan(0);
+    expect(lines.filter((l) => !/^RDI_CENSUS (member|legacy|history):[a-z0-9.]+=[0-9]+$/.test(l))).toEqual([]);
+    expect(res.stdout).not.toMatch(/@|Exported|Same|Twin/i);
+    expect(listing(dir)).toEqual(namesBefore);
+    expect(sha256(census.dbFile)).toBe(before);
+  });
+
+  // Defect caught: a census query that someday selects a row's own text, or
+  // prints a diagnostic, sends it off the host because the body relays its
+  // query output unfiltered.
+  it('relays only lines of the census shape whatever the queries print', () => {
+    const queries = [
+      "SELECT 'RDI_CENSUS member:Jane Realname=1';",
+      "SELECT 'RDI_CENSUS member:jane@example.com=1';",
+      "SELECT 'a diagnostic line';",
+      "SELECT 'RDI_CENSUS member:s0.d0=3';",
+    ].join('\n');
+    const res = runCensus(census, Buffer.from(queries).toString('base64'));
+    expect(res.status, res.stderr).toBe(0);
+    expect(stdoutLines(res.stdout)).toEqual(['RDI_CENSUS member:s0.d0=3']);
+  });
+
+  // Defect caught: the census opens the live database writable, so a statement
+  // on the stream that writes changes the staging database.
+  it('opens the database read-only, so a writing statement fails and changes nothing', () => {
+    const before = sha256(census.dbFile);
+    const queries = "CREATE TABLE census_write_probe (a);\nSELECT 'RDI_CENSUS member:s0=1';\n";
+    const res = runCensus(census, Buffer.from(queries).toString('base64'));
+    expect(res.status).toBe(1);
+    expect(res.stdout).toBe('');
+    expect(sha256(census.dbFile)).toBe(before);
+  });
+
+  // Defect caught: a census that ran no queries reports an empty, clean result.
+  it('refuses a run with no census queries on the stream, and one whose queries print nothing', () => {
+    const missing = runCensus(census, '');
+    expect(missing.status).toBe(1);
+    expect(missing.stdout).toBe('');
+    const silent = runCensus(census, Buffer.from('SELECT 1 WHERE 0;\n').toString('base64'));
+    expect(silent.status).toBe(1);
+    expect(silent.stderr).toContain('no counts');
   });
 });

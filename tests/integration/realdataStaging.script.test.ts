@@ -313,3 +313,51 @@ describe('realdata-staging.sh output filter', () => {
     expect(res.stdout).toBe('');
   });
 });
+
+describe('realdata-staging.sh census', () => {
+  const CENSUS_REPLY = [
+    'RDI_CENSUS member:s0.d1.p0.x0.r0.v1.eo.t3.h1.l0.k0=4',
+    'RDI_CENSUS legacy:e2.d1.n1.c1.h1.b0.k1.q1.m0.t1000.u0.il=17',
+    'RDI_CENSUS history:k0.h0.b1.q0.r0.u1.m0=2',
+  ];
+
+  // Defect caught: the census queries the host runs are not the ones this
+  // checkout carries.
+  it('streams the census queries with the census mode', () => {
+    const res = run(['census'], `${CENSUS_REPLY.join('\n')}\n`);
+    expect(res.status, res.stderr).toBe(0);
+    const stream = fs.readFileSync(stdinLog, 'utf-8');
+    const sql = fs.readFileSync(path.join(REPO_ROOT, 'scripts/internal/realdata-census.sql')).toString('base64');
+    expect(stream.split('\n')[1]).toBe('RDI_MODE=census');
+    expect(stream).toContain(`CENSUS_B64=${sql}`);
+  });
+
+  // Defect caught: a census line carrying a name or an address in its key, or
+  // a line of another kind, leaves the host and reaches the tester's log.
+  it('keeps only census lines of the fixed key alphabet, and drops everything else', () => {
+    const reply = [
+      ...CENSUS_REPLY,
+      'RDI_CENSUS member:jane.realname@example.com=1',
+      'RDI_CENSUS member:Jane=1',
+      'RDI_CENSUS member:s0 d1=1',
+      'RDI_CENSUS persona:s0=1',
+      'RDI_CENSUS legacy:e1=many',
+      'GATE: G1 PASS: a gate line is not a census line',
+      'RDI_MEMBERS=25000',
+      'Jane Realname was here',
+    ].join('\n') + '\n';
+    const res = run(['census'], reply);
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout.split('\n').filter(Boolean)).toEqual(CENSUS_REPLY);
+    expect(res.stdout + res.stderr).not.toMatch(/Realname|Jane|@/);
+  });
+
+  // Defect caught: a host that ran no census, or whose every line was
+  // dropped, reads as a clean census of nothing.
+  it('fails when no census line comes back', () => {
+    const res = run(['census'], 'RDI_CENSUS member:Jane=1\nRDI_MEMBERS=1\n');
+    expect(res.status).toBe(1);
+    expect(res.stdout).toBe('');
+    expect(res.stderr).toContain('no census counts');
+  });
+});

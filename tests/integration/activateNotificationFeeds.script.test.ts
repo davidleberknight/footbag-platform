@@ -436,11 +436,23 @@ interface FeedAccount {
   subscribed: string[];
   /** Topics whose subscription listing is refused. */
   denied?: string[];
+  /**
+   * Production's interim sender as SES reports it: forwarding on or off, no
+   * identity of its own (the sender has moved onto the domain identity), or a
+   * refused read. Absent, the account holds no sender parameter at all.
+   */
+  sender?: 'forwarding-off' | 'forwarding-on' | 'no-identity' | 'denied';
 }
+
+const SENDER = 'noreply@interim.example';
 
 const FEEDS_ON: FeedAccount = { queueParams: true, subscribed: ALL_TOPICS };
 
-function writeFeedAws(dir: string, account: FeedAccount): string {
+function writeFeedAws(dir: string, account: FeedAccount, target = 'staging'): string {
+  // The names are written for staging and moved onto the target the run names,
+  // so a production run reads production's own topics and parameters.
+  const t = (s: string) =>
+    s.replaceAll('footbag-staging', `footbag-${target}`).replaceAll('/footbag/staging/', `/footbag/${target}/`);
   const queueFor: Record<string, string> = {
     [SES_TOPIC]: SES_QUEUE_ARN,
     [ALARM_TOPIC]: ALARM_QUEUE_ARN,
@@ -459,6 +471,7 @@ function writeFeedAws(dir: string, account: FeedAccount): string {
     `      *" --name /footbag/staging/app/ses_feedback_topic_arn "*) echo ${SES_TOPIC} ;;`,
     `      *" --name /footbag/staging/app/ses_feedback_queue_url "*) ${queueParam('ses_feedback_queue_url', SES_QUEUE_URL)} ;;`,
     `      *" --name /footbag/staging/app/alarm_queue_url "*) ${queueParam('alarm_queue_url', ALARM_QUEUE_URL)} ;;`,
+    ...(account.sender ? [`      *" --name /footbag/staging/app/ses_sender_identity "*) echo ${SENDER} ;;`] : []),
     '      *) echo "unexpected parameter: $args" >&2; exit 2 ;;',
     '    esac',
     '    exit 0 ;;',
@@ -482,9 +495,28 @@ function writeFeedAws(dir: string, account: FeedAccount): string {
       '    fi',
     );
   }
-  lines.push('    exit 0 ;;', 'esac', 'echo "unexpected aws call: $args" >&2', 'exit 2');
+  lines.push('    exit 0 ;;');
+  // The identity read answers only for the sender address, in the region the
+  // sender sends from; any other identity or region is an unexpected call.
+  const senderAnswer: Record<NonNullable<FeedAccount['sender']>, string> = {
+    'forwarding-off': `echo '{"IdentityType":"EMAIL_ADDRESS","FeedbackForwardingStatus":false,"VerifiedForSendingStatus":true}'`,
+    'forwarding-on': `echo '{"IdentityType":"EMAIL_ADDRESS","FeedbackForwardingStatus":true,"VerifiedForSendingStatus":true}'`,
+    'no-identity': `echo "An error occurred (NotFoundException) when calling the GetEmailIdentity operation: Email identity ${SENDER} does not exist." >&2; exit 254`,
+    denied: 'echo "An error occurred (AccessDeniedException) when calling the GetEmailIdentity operation: stub denial" >&2; exit 254',
+  };
+  if (account.sender) {
+    lines.push(
+      '  "sesv2 get-email-identity")',
+      `    if [[ "$args" == *" --email-identity ${SENDER} "* && "$args" == *" --region us-east-1 "* ]]; then`,
+      `      ${senderAnswer[account.sender]}`,
+      '      exit 0',
+      '    fi',
+      '    echo "unexpected identity read: $args" >&2; exit 2 ;;',
+    );
+  }
+  lines.push('esac', 'echo "unexpected aws call: $args" >&2', 'exit 2');
   const bin = join(dir, 'aws');
-  writeFileSync(bin, lines.join('\n') + '\n', { mode: 0o755 });
+  writeFileSync(bin, lines.map(t).join('\n') + '\n', { mode: 0o755 });
   return bin;
 }
 
@@ -528,7 +560,7 @@ function runVerifyStep(
       `exit ${exitCode}`,
     ].join('\n') + '\n',
   );
-  const awsBin = writeFeedAws(fakeRoot, account);
+  const awsBin = writeFeedAws(fakeRoot, account, target);
   const harness = join(tmpDir, `verify-${fileCounter}.sh`);
   writeFileSync(
     harness,
@@ -681,5 +713,69 @@ describe('activate-notification-feeds.sh — the verification decides the run', 
     const errors = reportSection(res.stderr, 'Errors (');
     expect(errors).toContain(SES_TOPIC);
     expect(errors).toContain('AuthorizationError');
+  });
+});
+
+describe('activate-notification-feeds.sh — production reads back the interim sender\'s feedback forwarding', () => {
+  const prodTopic = (topic: string) => topic.replace('footbag-staging', 'footbag-production');
+
+  it('passes a turned-on run whose sender no longer forwards bounces by mail', () => {
+    // Defect caught: a check that refused every answer would fail each correct
+    // activation, teaching the operator to ignore the verification.
+    const res = runVerifyStep(['  PASS  host env'], 0, { ...FEEDS_ON, sender: 'forwarding-off' }, 'on', 'production');
+    expect(res.exitCode, res.stderr).toBe(0);
+    expect(reportSection(res.stderr, 'Proven:')).toContain(`${SENDER} no longer forwards`);
+    // The production run read production's own subscriptions, not staging's.
+    expect(reportSection(res.stderr, 'Proven:')).toContain(`${prodTopic(ALARM_TOPIC)} delivers to the queue`);
+  });
+
+  it('fails a turned-on run whose sender still forwards bounces by mail, naming the apply that corrects it', () => {
+    // Defect caught: an apply that left forwarding on was reported as a
+    // finished activation, so every bounce arrived twice, once as mail to an
+    // address nobody reads.
+    const res = runVerifyStep(['  PASS  host env'], 0, { ...FEEDS_ON, sender: 'forwarding-on' }, 'on', 'production');
+    expect(res.exitCode, res.stderr).toBe(1);
+    const errors = reportSection(res.stderr, 'Errors (');
+    expect(errors).toMatch(/Errors \(1\):/);
+    expect(errors).toContain(SENDER);
+    expect(errors).toContain('scripts/terraform-apply.sh --target production');
+  });
+
+  it('passes a turned-off run only when the sender forwards bounces by mail again', () => {
+    // Defect caught: turning the feeds off left forwarding off, so with no
+    // queue subscribed a bounce was recorded nowhere, and the run said so
+    // only when the expectation is held the right way round.
+    const off = { queueParams: false, subscribed: [] };
+    const good = runVerifyStep(['  PASS  host env'], 0, { ...off, sender: 'forwarding-on' }, 'off', 'production');
+    expect(good.exitCode, good.stderr).toBe(0);
+    expect(reportSection(good.stderr, 'Proven:')).toContain(`${SENDER} forwards bounces and complaints by mail`);
+    const bad = runVerifyStep(['  PASS  host env'], 0, { ...off, sender: 'forwarding-off' }, 'off', 'production');
+    expect(bad.exitCode, bad.stderr).toBe(1);
+    expect(reportSection(bad.stderr, 'Errors (')).toContain(SENDER);
+  });
+
+  it('fails the run, carrying the account\'s reason, when the identity cannot be read', () => {
+    // Defect caught: a refused read taken as "forwarding off", so an
+    // activation nothing had checked was reported as proved.
+    const res = runVerifyStep(['  PASS  host env'], 0, { ...FEEDS_ON, sender: 'denied' }, 'on', 'production');
+    expect(res.exitCode, res.stderr).toBe(1);
+    expect(reportSection(res.stderr, 'Errors (')).toContain('AccessDeniedException');
+  });
+
+  it('treats a sender with no identity of its own as moved onto the domain identity, not as a failure', () => {
+    // Defect caught: after the sender cutover every activation failed on an
+    // identity that no longer exists, though the domain identity's forwarding
+    // is held off by Terraform and checked by the cutover.
+    const res = runVerifyStep(['  PASS  host env'], 0, { ...FEEDS_ON, sender: 'no-identity' }, 'on', 'production');
+    expect(res.exitCode, res.stderr).toBe(0);
+    expect(reportSection(res.stderr, 'Proven:')).toContain(`${SENDER} has no identity of its own`);
+  });
+
+  it('fails the run when the published sender address cannot be read', () => {
+    // Defect caught: a missing sender parameter skipped the check silently,
+    // so a run that read nothing about forwarding still passed.
+    const res = runVerifyStep(['  PASS  host env'], 0, FEEDS_ON, 'on', 'production');
+    expect(res.exitCode, res.stderr).toBe(1);
+    expect(reportSection(res.stderr, 'Errors (')).toContain('ses_sender_identity');
   });
 });

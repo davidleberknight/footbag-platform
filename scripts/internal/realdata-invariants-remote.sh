@@ -11,7 +11,7 @@
 #     cat scripts/internal/realdata-invariants-remote.sh
 #   } | ssh "${HOST_SSH_OPTS[@]}" footbag-staging 'sudo -k -S -p "" bash'
 #
-# Two modes, one file, because both need the same database resolution:
+# Three modes, one file, because all need the same database resolution:
 #
 #   probe       four lines: RDI_MEMBERS, RDI_AUTHORITATIVE, RDI_CLAIMABLE (counts)
 #               and RDI_TARGET_ID, one opaque legacy id: the lowest legacy id
@@ -21,6 +21,10 @@
 #   invariants  runs the two check scripts the workstation streamed in, each as
 #               its own process against the live database, and prints their
 #               GATE: lines followed by RDI_GATES_RC and RDI_RI_RC.
+#   census      runs the census queries the workstation streamed in
+#               (CENSUS_B64) and prints their RDI_CENSUS lines: a count per
+#               combination of member state and per shape of legacy account and
+#               historical record, keyed only by fixed letters and digits.
 #
 # What may leave this host is the whole governance point of the file: counts,
 # PASS/FAIL gate lines, and that one opaque id. Nothing else is printed to
@@ -129,11 +133,34 @@ do_invariants() {
   echo "RDI_RI_RC=${ri_rc}"
 }
 
+# The census queries arrive as base64 and are fed to one read-only sqlite3 on
+# its stdin. Only lines of the census shape are printed, and a census that
+# answers with none is a failure rather than an empty result, because an empty
+# members, legacy or history table on staging is itself a broken load.
+do_census() {
+  if [[ -z "${CENSUS_B64:-}" ]]; then
+    echo "ERROR: census mode needs the census queries on the stream (CENSUS_B64)." >&2
+    exit 1
+  fi
+  local out
+  if ! out="$(base64 -d <<<"$CENSUS_B64" | sqlite3 "file:${DB_PATH}?mode=ro" 2>/dev/null)"; then
+    echo "ERROR: the census queries did not complete against the host database." >&2
+    exit 1
+  fi
+  out="$(printf '%s\n' "$out" | { grep -E '^RDI_CENSUS (member|legacy|history):[a-z0-9.]{1,96}=[0-9]+$' || true; })"
+  if [[ -z "$out" ]]; then
+    echo "ERROR: the census returned no counts." >&2
+    exit 1
+  fi
+  printf '%s\n' "$out"
+}
+
 case "${RDI_MODE:-}" in
   probe)      do_probe ;;
   invariants) do_invariants ;;
+  census)     do_census ;;
   *)
-    echo "ERROR: RDI_MODE must be probe or invariants" >&2
+    echo "ERROR: RDI_MODE must be probe, invariants or census" >&2
     exit 2
     ;;
 esac

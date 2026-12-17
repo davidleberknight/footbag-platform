@@ -264,6 +264,150 @@ describe('enable-cloudfront.sh', () => {
     });
   });
 
+  describe('--disable, staging\'s rollback', () => {
+    const ON_STAGING = STAGING_VALUES
+      .replace('enable_cloudfront    = false', 'enable_cloudfront    = true')
+      .replace('lightsail_origin_dns = ""', 'lightsail_origin_dns = "203.0.113.20.nip.io"');
+    const OFF_STAGING = ON_STAGING.replace('enable_cloudfront    = true', 'enable_cloudfront    = false');
+    // Acknowledged stand-ins: the script reads only the error code the CLI
+    // prints in parentheses, never the message after it.
+    const NOT_FOUND = 'An error occurred (ParameterNotFound) when calling the GetParameter operation: stand-in';
+    const DENIED = 'An error occurred (AccessDeniedException) when calling the GetParameter operation: stand-in';
+    // terraform-apply stand-in recording each call; aws stand-in answering the
+    // parameter read before the apply with BEFORE and after it with AFTER
+    // ("absent", "denied" or a value), recording each call.
+    const disable = (
+      target: string,
+      values: string,
+      opts: { before?: string; after?: string; applyFails?: boolean; args?: string[]; withApply?: boolean } = {},
+    ) => {
+      writeFileSync(tfvars, values);
+      const applied = join(dir, 'applied');
+      const answer = (what: string) => what === 'absent'
+        ? `echo ${JSON.stringify(NOT_FOUND)} >&2; exit 254`
+        : what === 'denied'
+          ? `echo ${JSON.stringify(DENIED)} >&2; exit 254`
+          : `echo ${JSON.stringify(what)}; exit 0`;
+      const tf = stub('terraform-apply.sh', `echo "apply $*" >> ${JSON.stringify(applied)}; ${opts.applyFails ? 'exit 1' : 'exit 0'}`);
+      const aws = stub('aws', [
+        `echo "aws $*" >> ${JSON.stringify(join(dir, 'aws.log'))}`,
+        `if [[ -e ${JSON.stringify(applied)} ]]; then ${answer(opts.after ?? 'absent')}; fi`,
+        answer(opts.before ?? 'https://placeholder.cloudfront.net'),
+      ].join('\n'));
+      const env: NodeJS.ProcessEnv = { ...awsIdentityStubEnv(dir), ENABLE_CLOUDFRONT_AWS_BIN: aws };
+      if (opts.withApply !== false) env.ENABLE_CLOUDFRONT_TERRAFORM = tf;
+      const r = run(target, env, opts.args ?? ['--disable', '--yes']);
+      const applyCalls = (() => { try { return readFileSync(applied, 'utf8'); } catch { return ''; } })();
+      return { ...r, applyCalls };
+    };
+
+    it('refuses production, and lets staging through', () => {
+      // Defect caught: a scripted rollback destroying production's
+      // distribution, which carries the live DNS and the site's address.
+      const PROD_ON = PRODUCTION_VALUES.replace('enable_cloudfront             = false', 'enable_cloudfront             = true');
+      const refused = disable('production', PROD_ON);
+      expect(refused.status).toBe(2);
+      expect(refused.stderr).toMatch(/--disable is staging only/);
+      expect(refused.file).toBe(PROD_ON);
+      expect(refused.applyCalls).toBe('');
+      const allowed = disable('staging', ON_STAGING);
+      expect(allowed.status, allowed.stderr).toBe(0);
+      expect(allowed.applyCalls).toBe('apply --target staging\n');
+    });
+
+    it('refuses --disable beside --check, and lets --disable alone through', () => {
+      // Defect caught: a run asked both to change nothing and to destroy the
+      // distribution doing one of them silently.
+      const refused = disable('staging', ON_STAGING, { args: ['--disable', '--check', '--yes'] });
+      expect(refused.status).toBe(2);
+      expect(refused.stderr).toMatch(/--disable and --check conflict/);
+      expect(refused.file).toBe(ON_STAGING);
+      expect(refused.applyCalls).toBe('');
+      const allowed = disable('staging', ON_STAGING);
+      expect(allowed.status, allowed.stderr).toBe(0);
+      expect(allowed.applyCalls).toBe('apply --target staging\n');
+    });
+
+    it('rewrites only the enable_cloudfront value, showing the diff first, and keeps the origin line for a re-enable', () => {
+      // Defect caught: the rollback clearing the origin line or another line,
+      // so turning CloudFront back on reaches a different origin, or changing
+      // the operator's file without showing what changes.
+      const r = disable('staging', ON_STAGING, { withApply: false });
+      expect(r.status, r.stderr).toBe(0);
+      expect(r.file).toBe([
+        'domain_name     = ""',
+        'enable_cloudfront    = false',
+        'lightsail_origin_dns = "203.0.113.20.nip.io"        # set on the second pass',
+        'enable_backup_alarm  = false',
+        '',
+      ].join('\n'));
+      expect(r.stdout).toMatch(/^-enable_cloudfront    = true$/m);
+      expect(r.stdout).toMatch(/^\+enable_cloudfront    = false$/m);
+      expect(r.applyCalls).toBe('');
+    });
+
+    it('changes nothing without the typed confirmation', () => {
+      // Defect caught: the file left saying false with no apply behind it
+      // after the operator declined, or no terminal standing in for a yes.
+      const r = disable('staging', ON_STAGING, { args: ['--disable'] });
+      expect(r.status).toBe(1);
+      expect(r.file).toBe(ON_STAGING);
+      expect(r.applyCalls).toBe('');
+    });
+
+    it('does nothing when the file is off and the address is gone', () => {
+      // Defect caught: a re-run on a finished rollback applying again, or
+      // reporting a state it did not prove.
+      const r = disable('staging', OFF_STAGING, { before: 'absent' });
+      expect(r.status, r.stderr).toBe(0);
+      expect(r.stdout).toMatch(/already off for staging/);
+      expect(r.file).toBe(OFF_STAGING);
+      expect(r.applyCalls).toBe('');
+      expect(readFileSync(join(dir, 'aws.log'), 'utf8')).toMatch(/ssm get-parameter --name \/footbag\/staging\/app\/public_base_url --region us-east-1/);
+    });
+
+    it('refuses to decide the earlier disable finished when the address cannot be read', () => {
+      // Defect caught: a denied read taken for "the address is gone", so a
+      // half-finished rollback is reported done.
+      const r = disable('staging', OFF_STAGING, { before: 'denied' });
+      expect(r.status).toBe(1);
+      expect(r.stderr).toMatch(/could not read \/footbag\/staging\/app\/public_base_url.*AccessDeniedException/);
+      expect(r.applyCalls).toBe('');
+    });
+
+    it('finishes an earlier disable that stopped before its apply, leaving the file as it is', () => {
+      // Defect caught: a run stopped part way that a re-run refuses or
+      // reports done while the distribution still exists.
+      const r = disable('staging', OFF_STAGING);
+      expect(r.status, r.stderr).toBe(0);
+      expect(r.stdout).toMatch(/an earlier disable stopped before its apply finished/);
+      expect(r.applyCalls).toBe('apply --target staging\n');
+      expect(r.file).toBe(OFF_STAGING);
+    });
+
+    it('leaves the file saying false after a failed apply and names the re-run', () => {
+      // Defect caught: a revert writing "on" over a distribution the apply
+      // half-destroyed, or a failed apply reported as done.
+      const r = disable('staging', ON_STAGING, { applyFails: true });
+      expect(r.status).toBe(1);
+      expect(r.file).toContain('enable_cloudfront    = false');
+      expect(r.stderr).toMatch(/left saying enable_cloudfront = false.*--target staging --disable/);
+    });
+
+    it.each([
+      ['the address gone', 'absent', 0, /CloudFront is off for staging: \/footbag\/staging\/app\/public_base_url no longer exists/],
+      ['a denied read', 'denied', 1, /could not be read, so CloudFront is not proved off: An error occurred \(AccessDeniedException\)/],
+      ['the address still published', 'https://placeholder.cloudfront.net', 1, /still reads 'https:\/\/placeholder\.cloudfront\.net'/],
+    ])('judges the apply by the read-back: %s', (_label, after, status, message) => {
+      // Defect caught: a disable proved by the apply's exit alone, or a
+      // failed read taken for the address being gone.
+      const r = disable('staging', ON_STAGING, { after });
+      expect(r.status, r.stderr).toBe(status);
+      expect(r.stderr).toMatch(message);
+      expect(r.stdout).toMatch(/To turn it back on: bash scripts\/enable-cloudfront\.sh --target staging$/m);
+    });
+  });
+
   it('fails when the address does not read back after a successful apply', () => {
     writeFileSync(tfvars, STAGING_VALUES);
     const tf = stub('terraform-apply.sh', 'exit 0');

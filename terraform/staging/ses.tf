@@ -50,7 +50,7 @@ variable "ses_sender_identity" {
 # Parity: production only: aws_ses_email_identity.sender, aws_ses_domain_identity.main
 # Parity: production only: aws_ses_domain_identity_verification.main, aws_ses_domain_dkim.main
 # Parity: production only: aws_ses_domain_mail_from.main, aws_ses_identity_notification_topic.*
-# Parity: production only: aws_sesv2_email_identity_feedback_attributes.domain
+# Parity: production only: aws_sesv2_email_identity_feedback_attributes.domain, aws_sesv2_email_identity_feedback_attributes.sender
 #
 # Detaching them is what the blocks below do, and it is deliberately not the same
 # as declaring them and switching them off: a declared-but-off resource plans a

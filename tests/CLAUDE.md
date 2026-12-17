@@ -23,7 +23,9 @@ the layout: layers, fixtures, isolation, naming.
   staging or production (`npm run test:deployed -- --target <staging|production>`).
 - **Real-data leg** (`tests/dev/`): claims one real migrated record per claim shape and walks the surfaces that
   render it, against a temporary copy of the local database before cutover and on staging after it. It
-  needs the authoritative member load.
+  needs the authoritative member load: before running it, rebuild the dev database with
+  `./run_dev.sh --all-data`, which applies the member load and seeds the personas; without the
+  load the runner skips it as not required.
 - **Destructive staging tier**: the `gate_staging_*` rows (`.claude/rules/testing.md`).
 
 `npm test` is unit plus integration. Smoke and dev gate on their own environment variable

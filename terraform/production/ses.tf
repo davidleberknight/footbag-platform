@@ -710,6 +710,27 @@ resource "aws_sesv2_email_identity_feedback_attributes" "domain" {
   ]
 }
 
+# The interim sender takes the same setting, with one difference: its topics
+# exist before anything reads them. Until the feed queue is subscribed, a bounce
+# published to the topic reaches nobody, and the forwarded mail is the only place
+# it is visible at all. So forwarding follows the feed flag: on while the feeds
+# are off, off in the same apply that subscribes the queue, and on again when
+# the feeds are turned off. Declared as a value rather than counted on the feed
+# flag, because destroying this resource turns forwarding off rather than back
+# on, which would leave the feeds-off state with no feedback path. It goes with
+# the interim identity when the sender moves onto the domain.
+resource "aws_sesv2_email_identity_feedback_attributes" "sender" {
+  count                    = var.ses_sender_on_domain_identity ? 0 : 1
+  email_identity           = aws_ses_email_identity.sender[0].email
+  email_forwarding_enabled = !var.enable_feed_queues
+
+  depends_on = [
+    aws_ses_identity_notification_topic.sender_bounce,
+    aws_ses_identity_notification_topic.sender_complaint,
+    aws_sns_topic_subscription.ses_feedback_feed,
+  ]
+}
+
 # SES feedback loop -- bounce/complaint notifications to the worker's queue
 # =============================================================================
 # The queue transport is how the application is meant to read this feed. SNS

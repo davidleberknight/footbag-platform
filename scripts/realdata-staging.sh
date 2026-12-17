@@ -13,7 +13,7 @@
 # there read-only, and brings back only what the governance of that data allows
 # off the host: counts, PASS/FAIL gate lines, and one opaque legacy member id.
 #
-# Two subcommands:
+# Three subcommands:
 #
 #   probe       prints RDI_MEMBERS, RDI_AUTHORITATIVE and RDI_CLAIMABLE (counts)
 #               and RDI_TARGET_ID (the lowest claimable record), for the
@@ -22,6 +22,12 @@
 #               on the host, against the live database, and prints their GATE:
 #               lines. The check scripts travel on the stream from this checkout,
 #               so the host runs exactly the checks this tree carries.
+#   census      prints RDI_CENSUS lines: how many rows fall into each
+#               combination of member state, and each shape of legacy account
+#               and historical record, so a tester can see which real
+#               combinations no seeded persona covers. Keys are fixed letters
+#               and digits (scripts/internal/realdata-census.sql names them);
+#               the queries travel on the stream like the check scripts.
 #
 # WHAT IT REFUSES.
 #
@@ -36,6 +42,8 @@
 #     printed.
 #   - An invariants run in which any of the gates reported no line, however
 #     clean the exit codes look.
+#   - A census run that brought back no census line, and any census line whose
+#     key holds anything but lowercase letters, digits and dots.
 #   - A target id that is not a short run of letters, digits, underscores and
 #     hyphens. The id is the one value that is not a count, so its shape is held
 #     to what a legacy member id looks like and nothing that could carry more.
@@ -51,6 +59,7 @@
 # selects for the account the alias connects as; nothing is redirected in):
 #   bash scripts/realdata-staging.sh probe
 #   bash scripts/realdata-staging.sh invariants
+#   bash scripts/realdata-staging.sh census
 #
 # A dev-tester runs it through the named-account switch, which selects their own
 # credential file:
@@ -59,15 +68,15 @@ set -euo pipefail
 
 MODE="${1:-}"
 case "$MODE" in
-  probe|invariants) ;;
+  probe|invariants|census) ;;
   -h|--help)
     # Bounded by the first `set -eu` rather than a line number, so editing the
     # header cannot silently truncate the help text.
     sed -n '2,/^set -eu/{/^set -eu/d;p;}' "$0"
     exit 0
     ;;
-  "") echo "ERROR: a subcommand is required: probe or invariants" >&2; exit 2 ;;
-  *)  echo "ERROR: unknown subcommand '$MODE' (expected probe or invariants)" >&2; exit 2 ;;
+  "") echo "ERROR: a subcommand is required: probe, invariants or census" >&2; exit 2 ;;
+  *)  echo "ERROR: unknown subcommand '$MODE' (expected probe, invariants or census)" >&2; exit 2 ;;
 esac
 if [[ $# -gt 1 ]]; then
   echo "ERROR: unexpected argument '$2'" >&2
@@ -86,6 +95,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REMOTE_HALF="${SCRIPT_DIR}/internal/realdata-invariants-remote.sh"
 GATES_SCRIPT="${SCRIPT_DIR}/validate-legacy-import-gates.sh"
 RI_SCRIPT="${SCRIPT_DIR}/validate-realdata-ri.sh"
+CENSUS_SQL="${SCRIPT_DIR}/internal/realdata-census.sql"
 
 # shellcheck source=lib/host-env-remote.sh
 source "${SCRIPT_DIR}/lib/host-env-remote.sh"
@@ -104,7 +114,7 @@ require_ssh_alias "$SSH_ALIAS" || exit 1
 require_host_ssh_opts || exit 1
 HOST_SSH_BIN="$SSH_BIN"
 require_host_is "$SSH_ALIAS" "$TARGET" || exit 1
-for f in "$REMOTE_HALF" "$GATES_SCRIPT" "$RI_SCRIPT"; do
+for f in "$REMOTE_HALF" "$GATES_SCRIPT" "$RI_SCRIPT" "$CENSUS_SQL"; do
   [[ -r "$f" ]] || { echo "ERROR: missing script: $f" >&2; exit 1; }
 done
 
@@ -120,6 +130,10 @@ if [[ "$MODE" == "invariants" ]]; then
   GATES_B64="$(base64 -w0 "$GATES_SCRIPT")"
   RI_B64="$(base64 -w0 "$RI_SCRIPT")"
 fi
+CENSUS_B64=""
+if [[ "$MODE" == "census" ]]; then
+  CENSUS_B64="$(base64 -w0 "$CENSUS_SQL")"
+fi
 
 # One session, one stream: the password on line one for sudo, the values the
 # root-side body needs, then the body itself.
@@ -130,6 +144,7 @@ reply="$(
     printf 'RDI_MODE=%q\n'  "$MODE"
     printf 'GATES_B64=%q\n' "$GATES_B64"
     printf 'RI_B64=%q\n'    "$RI_B64"
+    printf 'CENSUS_B64=%q\n' "$CENSUS_B64"
     cat "$REMOTE_HALF"
   } | "$SSH_BIN" "${HOST_SSH_OPTS[@]}" "$SSH_ALIAS" 'sudo -k -S -p "" bash'
 )" || reply_rc=$?
@@ -148,13 +163,22 @@ fi
 # judges was never loaded.
 GATE_LINE_RE='^GATE: (G[1-6]|RI[1-5]) (PASS|FAIL|SKIP): .+$'
 REQUIRED_GATES=(G1 G2 G3 G4 G5 G6 RI1 RI2 RI3 RI4 RI5)
+# A census line is held to the key alphabet the census queries build from fixed
+# letters and digits, so a key can carry no text read from a row.
+CENSUS_LINE_RE='^RDI_CENSUS (member|legacy|history):[a-z0-9.]{1,96}=[0-9]+$'
 kept=()
 seen_gates=" "
 target_id=""
 gates_rc=""
 ri_rc=""
+census_lines=0
 while IFS= read -r line; do
-  if [[ "$line" =~ $GATE_LINE_RE ]]; then
+  if [[ "$MODE" == "census" ]]; then
+    if [[ "$line" =~ $CENSUS_LINE_RE ]]; then
+      kept+=("$line")
+      census_lines=$((census_lines + 1))
+    fi
+  elif [[ "$line" =~ $GATE_LINE_RE ]]; then
     kept+=("$line")
     seen_gates+="${BASH_REMATCH[1]} "
   elif [[ "$line" =~ ^RDI_(MEMBERS|AUTHORITATIVE|CLAIMABLE|GATES_RC|RI_RC)=([0-9]+)$ ]]; then
@@ -178,6 +202,14 @@ if (( ${#kept[@]} > 0 )); then
 fi
 
 if [[ "$MODE" == "probe" ]]; then
+  exit 0
+fi
+
+if [[ "$MODE" == "census" ]]; then
+  if (( census_lines == 0 )); then
+    echo "ERROR: the host returned no census counts; treating the run as failed." >&2
+    exit 1
+  fi
   exit 0
 fi
 
