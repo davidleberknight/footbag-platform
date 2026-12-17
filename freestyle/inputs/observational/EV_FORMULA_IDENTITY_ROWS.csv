@@ -125,7 +125,7 @@ High Plains Drifter / Barrifter,highplainsdrifterbarrifter,,high_plains_drifter,
 High Stepping Butterfly (Sunil Walk),highsteppingbutterflysunilwalk,,same-formula-row,formula-identity,alias,alias,unknown-modifier-token,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Hopover Spitfire (Furnace),hopoverspitfirefurnace,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Illusioning far Osis,illusioningfarosis,,same-formula-row,formula-identity,alias,alias,unknown-modifier-token,A,,,high,PB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
-Illusioning far Symp. Butterfly,illusioningfarsympbutterfly,,same-formula-row,formula-identity,alias,alias,unknown-modifier-token,A,,,high,PB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
+Illusioning far Symp. Butterfly,illusioningfarsympbutterfly,,atomic_symposium_butterfly,formula-identity,alias,alias,unknown-modifier-token,A,,,high,PB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Illusioning Legover,illusioninglegover,,same-formula-row,formula-identity,alias,alias,unknown-modifier-token,A,,,high,MULTI,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Illusioning Legover (Eggbeater),illusioninglegovereggbeater,,same-formula-row,formula-identity,alias,alias,unknown-modifier-token,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Illusioning Symp. Eggbeater,illusioningsympeggbeater,,same-formula-row,formula-identity,alias,alias,unknown-modifier-token,A,,,high,PB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
@@ -260,9 +260,9 @@ Spinning Pdx Whirl,spinningpdxwhirl,,same-formula-row,formula-identity,alias,ali
 Spinning PS Whirling Swirl (Swirlwind),spinningpswhirlingswirlswirlwind,,same-formula-row,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Spinning Symp Swirl,spinningsympswirl,,same-formula-row,formula-identity,alias,alias,,A,,,high,PB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Spyro Gyro (Gyro Butterfly Swirl),spyrogyrogyrobutterflyswirl,,same-formula-row,formula-identity,alias,alias,,A,,,high,FB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
-Stepping Ducking Far Butterfly,steppingduckingfarbutterfly,,same-formula-row,formula-identity,alias,alias,,A,,,high,FM,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
-Stepping Far Butterfly Swirl,steppingfarbutterflyswirl,,same-formula-row,formula-identity,alias,alias,,A,,,high,MULTI,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
-Stepping Far Dyno,steppingfardyno,,same-formula-row,formula-identity,alias,alias,,A,,,high,MULTI,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
+Stepping Ducking Far Butterfly,steppingduckingfarbutterfly,,ripped_warrior,formula-identity,alias,alias,,A,,,high,FM,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
+Stepping Far Butterfly Swirl,steppingfarbutterflyswirl,,stepping_butterfly_swirl,formula-identity,alias,alias,,A,,,high,MULTI,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
+Stepping Far Dyno,steppingfardyno,,stepping_dyno,formula-identity,alias,alias,,A,,,high,MULTI,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Stepping far Eggbeater,steppingfareggbeater,,same-formula-row,formula-identity,alias,alias,,A,,,high,PB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Stepping far Swirl,steppingfarswirl,,same-formula-row,formula-identity,alias,alias,,A,,,high,PB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Stepping near Butterfly Swirl,steppingnearbutterflyswirl,,same-formula-row,formula-identity,alias,alias,,A,,,high,PB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
