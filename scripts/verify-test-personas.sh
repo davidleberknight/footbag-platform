@@ -66,10 +66,7 @@ SSH_ALIAS="footbag-$TARGET"
 # Building the path here from $HOME would be a second copy of the rule, and a
 # second copy is what lets a dev-and-tester's run read the shared account's
 # password and fail at sudo on the host.
-if ! require_operator_credential "$SSH_ALIAS" "$TARGET"; then
-  echo "This check runs on the operator workstation only; testers cannot (and need not) run it." >&2
-  exit 1
-fi
+require_operator_credential "$SSH_ALIAS" "$TARGET" || exit 1
 IFS= read -r SUDO_PASS < "$OPERATOR_CREDENTIAL_FILE"
 require_host_ssh_opts || exit 1
 require_host_is "$SSH_ALIAS" "$TARGET" || exit 1

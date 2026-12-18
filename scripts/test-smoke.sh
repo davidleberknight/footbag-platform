@@ -122,10 +122,27 @@ if host_address_for "$SMOKE_TARGET_ENV"; then
   SMOKE_SITE_URL="$HOST_ADDRESS"
 fi
 
+# smoke_export_profiles
+# The suites call AWS through the runtime profile, but the suite that reaches
+# the host over ssh must connect as the account the caller's own profile
+# selects. A dev-and-tester's ssh alias reaches their named account only while
+# AWS_PROFILE names the job role's profile, so the runtime profile would put
+# their host check on the shared account, whose sudo password they do not hold,
+# and one run would act on the host as somebody other than the person it acts
+# as on AWS. The caller's profile, settled and proved above, is handed on under
+# its own name, assigned from that settled value and never from one already
+# exported in the shell. Empty when the caller's identity came from keys rather
+# than a profile.
+smoke_export_profiles() {
+  SMOKE_HOST_AWS_PROFILE="${AWS_PROFILE:-}"
+  export SMOKE_HOST_AWS_PROFILE
+  export AWS_PROFILE="footbag-${SMOKE_TARGET_ENV}-runtime"
+}
+
 # Exported so target-aware tests can gate themselves (the persona-catalog
 # smoke is staging-only and skips under a production target).
 export SMOKE_TARGET_ENV
-export AWS_PROFILE="footbag-${SMOKE_TARGET_ENV}-runtime"
+smoke_export_profiles
 export AWS_REGION=us-east-1
 export JWT_KMS_KEY_ID
 export MEDIA_STORAGE_S3_BUCKET

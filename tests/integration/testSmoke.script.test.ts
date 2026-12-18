@@ -52,6 +52,52 @@ describe('test-smoke.sh refuses a command line it cannot act on', () => {
     expect(r.stderr).not.toMatch(/AWS profile is not configured/);
   });
 
+  // The profile switch is driven on its own, extracted from the script, because
+  // the rest of the run reads Terraform outputs and the live host.
+  describe('the profile hand-off to the suites', () => {
+    const fn = spawnSync('sed', ['-n', '/^smoke_export_profiles() {/,/^}/p', SCRIPT], {
+      encoding: 'utf-8',
+      ...SPAWN_GUARD,
+    }).stdout;
+    const drive = (env: Record<string, string>) => {
+      const body = [
+        'set -euo pipefail',
+        fn,
+        'SMOKE_TARGET_ENV=staging',
+        'smoke_export_profiles',
+        'bash -c \'echo "AWS=${AWS_PROFILE-unset} HOST=${SMOKE_HOST_AWS_PROFILE-unset}"\'',
+      ].join('\n');
+      const r = spawnSync('bash', ['-c', body], { encoding: 'utf-8', env: { PATH: process.env.PATH ?? '', ...env }, ...SPAWN_GUARD });
+      return { status: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}` };
+    };
+
+    // Defect caught: the suites share the runtime profile, and the host check
+    // inherits it too, so a dev-tester's ssh alias resolves to the shared
+    // account and the persona check asks for a sudo password they do not hold.
+    it('puts the suites on the runtime profile and hands the caller\'s profile on for the host check', () => {
+      expect(fn, 'smoke_export_profiles is missing from the script').toMatch(/smoke_export_profiles\(\) \{/);
+      const r = drive({ AWS_PROFILE: 'FootbagDevTester' });
+      expect(r.status, r.out).toBe(0);
+      expect(r.out).toContain('AWS=footbag-staging-runtime HOST=FootbagDevTester');
+    });
+
+    // Defect caught: a value already exported in the shell decides which host
+    // account the persona check connects as, instead of the identity the run
+    // settled and proved.
+    it('takes the caller\'s profile from the settled identity, never from an exported hand-off value', () => {
+      const r = drive({ AWS_PROFILE: 'footbag-operator', SMOKE_HOST_AWS_PROFILE: 'FootbagDevTester' });
+      expect(r.out, r.out).toContain('AWS=footbag-staging-runtime HOST=footbag-operator');
+    });
+
+    // Defect caught: a caller whose identity came from keys rather than a profile
+    // has the runner fail under set -u, or hands on a profile name nobody chose.
+    it('hands on an empty profile when the caller has none', () => {
+      const r = drive({});
+      expect(r.status, r.out).toBe(0);
+      expect(r.out).toContain('AWS=footbag-staging-runtime HOST=\n');
+    });
+  });
+
   it('lets a well-formed command line through to its first real precondition', () => {
     // Defect caught: a guard that refuses every command line, which the cases
     // above alone would read as working.

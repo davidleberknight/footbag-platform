@@ -789,14 +789,23 @@ staging_preflight() {
 
   # Staging's address is the one the staging host records it serves, asked of
   # the host once it confirms it is staging. In a subshell so the shared
-  # library's assignments stay out of the runner's own shell.
-  site="$( (
+  # library's assignments stay out of the runner's own shell. The lookup's
+  # stderr is kept and its address marked, so a failed lookup is reported with
+  # its own error rather than only the list of everything that could cause it.
+  local lookup lookup_error
+  lookup="$( (
     # shellcheck source=scripts/lib/host-env-remote.sh
     source scripts/lib/host-env-remote.sh
-    host_address_for staging >/dev/null 2>&1 && printf '%s' "$HOST_ADDRESS"
+    if host_address_for staging 2>&1 >/dev/null; then
+      printf 'FOOTBAG-STAGING-SITE=%s\n' "$HOST_ADDRESS"
+    fi
   ) || true)"
+  site="$(awk '/^FOOTBAG-STAGING-SITE=/ { sub(/^[^=]*=/, ""); print }' <<< "$lookup")"
+  # The error and its indented continuation lines, joined into one, from the
+  # first ERROR line on; progress lines before it are not part of the cause.
+  lookup_error="$(awk '/^ERROR:/ { on = 1 } on && NF { sub(/^ +/, ""); printf "%s%s", sep, $0; sep = " " }' <<< "$lookup")"
   if [[ -z "$site" ]]; then
-    staging_block "the staging site address could not be read from the staging host; ${fix_wire}" \
+    staging_block "the staging site address could not be read from the staging host${lookup_error:+ (${lookup_error})}; ${fix_wire}" \
       staging-route-smoke staging-browser
   elif ! curl -fsS -o /dev/null --max-time 15 "${site}/health/ready" 2>/dev/null; then
     staging_block "the staging site at ${site} does not answer its readiness check; deploy staging or wait for it to come up" \

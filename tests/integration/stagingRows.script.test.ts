@@ -55,6 +55,8 @@ interface World {
   terraformInitialised?: boolean;
   /** The address the staging host records it serves; empty means it answers none. */
   siteUrl?: string;
+  /** What the address lookup prints on stderr when it fails, one line per entry. */
+  siteError?: string[];
   siteAnswers?: boolean;
   probe?: string | null;
 }
@@ -68,6 +70,7 @@ const GOOD: Required<World> = {
   runtimeProfileAnswers: true,
   terraformInitialised: true,
   siteUrl: 'https://staging-site.example.invalid',
+  siteError: [],
   siteAnswers: true,
   probe: 'RDI_MEMBERS=25000\nRDI_AUTHORITATIVE=24000\nRDI_CLAIMABLE=140',
 };
@@ -111,7 +114,7 @@ function drive(body: string, w: World = {}, env: Record<string, string> = {}) {
   exe(join(work, 'scripts', 'lib', 'host-env-remote.sh'), [
     world.siteUrl
       ? `host_address_for() { HOST_ADDRESS=${JSON.stringify(world.siteUrl)}; return 0; }`
-      : 'host_address_for() { HOST_ADDRESS=""; return 1; }',
+      : `host_address_for() { HOST_ADDRESS=""; printf '%s\\n' ${world.siteError.map((l) => JSON.stringify(l)).join(' ')} >&2; return 1; }`,
   ]);
   exe(join(work, 'scripts', 'realdata-staging.sh'), world.probe === null
     ? ['#!/usr/bin/env bash', 'exit 1']
@@ -229,6 +232,25 @@ describe('the --staging preflight', () => {
     expect(blockedRows(r.out), r.out).toEqual([...ROWS].sort());
     expect(r.out).toContain('no AWS identity in this shell authenticates');
     expect(r.out).not.toContain('--staging runs as the IAM user footbag-operator');
+  });
+
+  // Defect caught: the address lookup's own error is discarded, so a reader is
+  // told only that the address could not be read and every possible cause is
+  // listed, while the one line naming the actual cause is thrown away.
+  it('carries the address lookup\'s own error into the reason it blocks the site rows', () => {
+    const r = drive('staging_preflight 2>/dev/null', {
+      siteUrl: '',
+      siteError: [
+        'credential: ~/AWS/DEV_TESTER_HOST.txt (\'footbag-staging\' connects as \'tester\')',
+        'ERROR: footbag-staging records no PUBLIC_BASE_URL, so there is no staging address to use.',
+        '       The deploy syncs it from Terraform: deploy staging, then re-run.',
+      ],
+    });
+    const reason = r.out.split('\n').find((l) => l.includes('blocks: staging-route-smoke staging-browser')) ?? '';
+    expect(reason, r.out).toContain('records no PUBLIC_BASE_URL');
+    expect(reason, r.out).toContain('deploy staging, then re-run');
+    // Progress lines are not errors, and do not belong in the reason.
+    expect(reason, r.out).not.toContain('credential:');
   });
 
   // Each case: a missing need blocks exactly the rows that depend on it.

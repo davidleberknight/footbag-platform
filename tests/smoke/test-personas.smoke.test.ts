@@ -48,6 +48,7 @@ import { describe, it, expect, beforeAll } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { CANONICAL_PERSONAS } from '../../src/testkit/canonicalPersonas';
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
+import { hostAccountEnv } from '../fixtures/hostAccountEnv';
 
 // Personas are seeded on staging only (the seeder is allowlisted to the
 // staging target), so this suite is meaningful only against staging: a
@@ -82,6 +83,9 @@ describe.skipIf(!RUN)(
       const stdout = execFileSync('scripts/verify-test-personas.sh', ['--target', 'staging'], {
         stdio: ['ignore', 'pipe', 'inherit'],
         encoding: 'utf8',
+        // On the caller's own profile, not the runtime one the suites share, so
+        // the host alias connects as the same person the run acts as on AWS.
+        env: hostAccountEnv(process.env),
         ...SPAWN_GUARD,
         // The verifier talks to staging AWS, so its round trip outlasts the
         // shared bound; the hook declares the matching timeout. The kill signal
