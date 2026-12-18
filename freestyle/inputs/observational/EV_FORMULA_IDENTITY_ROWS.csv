@@ -139,8 +139,8 @@ Leaning (stepping inspinning),leaningsteppinginspinning,,same-formula-row,formul
 Leaning Mirage (Leaning Jowler),leaningmirageleaningjowler,,same-formula-row,formula-identity,alias,alias,unknown-modifier-token,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Leaning Osis (Macon Bacon),leaningosismaconbacon,,same-formula-row,formula-identity,alias,alias,unknown-modifier-token,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Leaning Torque (Timberwulff),leaningtorquetimberwulff,,same-formula-row,formula-identity,alias,alias,unknown-modifier-token,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
-Leviathan,leviathan,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,FM,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
-Leviathan / Christina Aguilera,leviathanchristinaaguilera,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,FM,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
+Leviathan,leviathan,,leviathon,formula-identity,alias,alias,folk-name-opacity,A,,,high,FM,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
+Leviathan / Christina Aguilera,leviathanchristinaaguilera,,leviathon,formula-identity,alias,alias,folk-name-opacity,A,,,high,FM,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Lotus / Void,lotusvoid,,same-formula-row,formula-identity,alias,alias,unknown-modifier-token,A,,,high,FM,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Miraging Double Switchover (Kilo),miragingdoubleswitchoverkilo,,same-formula-row,formula-identity,alias,alias,ambiguous-terminal-mechanic,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Miraging Dragon (Dragster),miragingdragondragster,,same-formula-row,formula-identity,alias,alias,ambiguous-terminal-mechanic,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
@@ -226,7 +226,7 @@ Sailing ss DLO (Fracture),sailingssdlofracture,,same-formula-row,formula-identit
 Sasquatch / Warlock,sasquatchwarlock,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,FM,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Scattered (Reverse Whirling),scatteredreversewhirling,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,FB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Shattered (Reverse Whirling),shatteredreversewhirling,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,FB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
-Shmoe,shmoe,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,FM,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
+Shmoe,shmoe,,schmoe,formula-identity,alias,alias,folk-name-opacity,A,,,high,FM,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Slapping Butterfly (Slap Down),slappingbutterflyslapdown,,same-formula-row,formula-identity,alias,alias,unknown-modifier-token,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Slapping Diving Butterfly (Alpine Slap Down),slappingdivingbutterflyalpineslapdown,,same-formula-row,formula-identity,alias,alias,unknown-modifier-token,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Slapping Illusion (Slap),slappingillusionslap,,same-formula-row,formula-identity,alias,alias,unknown-modifier-token,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
