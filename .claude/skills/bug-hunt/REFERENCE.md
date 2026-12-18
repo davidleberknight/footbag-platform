@@ -141,7 +141,7 @@ Service-JSDoc, data-governance and user-story non-negotiables. A violation is a 
 
 #### 4.4.21 User-story success-criteria mismatch
 
-A deployed story that fails its own success criteria is a bug even when the code works mechanically. Build the traceability matrix from the inventory's stories and the routes each serves; for each Complete deployed story verify every criterion against routes, services, templates, writes, audit rows and gates; for each Partial story verify the missing criteria are documented as accepted deviations. Write the expected outcome from the story text before reading the code. If the discrepancy may be a bad story rather than bad code, it is a discrepancy-lane finding naming which side looks wrong, or one maintainer question.
+A deployed story that fails its own success criteria is a bug even when the code works mechanically. Build the traceability matrix from the inventory's stories and the routes each serves; for each Complete deployed story verify every criterion against routes, services, templates, writes, audit rows and gates; for each Partial story verify the missing criteria are documented as accepted deviations. Write the expected outcome from the story text, checked with `user-intent`, before reading the code. If the discrepancy may be a bad story rather than bad code, it is a discrepancy-lane finding naming which side looks wrong, or one maintainer question.
 
 #### 4.4.22 Design-level threat-model gaps
 

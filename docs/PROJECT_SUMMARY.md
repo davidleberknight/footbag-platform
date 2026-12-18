@@ -129,6 +129,10 @@ All system state lives in a SQLite database file with human-readable schema. Any
 
 The platform deliberately avoids complexity. Minimal database configuration. No message queues requiring monitoring (except for email outbox). No complex frameworks. No sophisticated design patterns. Minimal derived data structures requiring synchronization. Instead: the system stores code and operational artifacts as simple files in folders, while application data lives in a single SQLite database file (except photo data which lives in an AWS S3 bucket), runs on standard Docker containers in a straightforward AWS environment, coded using popular languages and frameworks, all with clear documentation.
 
+**Established Practice Over Invention:**
+
+Each technology is used the way its own current guidance says: the AWS Well-Architected Framework for AWS, OWASP for web security, and the vendor's or project's published guidance for each language, framework, library and service. A design departs from that practice only by saying so, with its reason and its remaining risk.
+
 **Community Trust Over Control:**
 
 Members can upload media content (photos and links to videos), lead clubs, and launch events, with administrator approval required only to set up sanctioned, paid event pages. Rather than creating moderator hierarchies, the system trusts members to flag problematic content. Admins provide oversight, not gatekeeping (by reviewing member-flagged content for possible deletion). All administrative actions are logged, with reason provided, in a way that is tamper proof.

@@ -25,7 +25,7 @@
  * than at the template, so no caller can obtain a private one.
  *
  * The roster view already excludes deceased and soft-deleted members
- * (members_active + is_deceased = 0), and Tier 0 members without current
+ * (members_onboarded + is_deceased = 0), and Tier 0 members without current
  * Active Player. This service does not re-filter those.
  */
 import {

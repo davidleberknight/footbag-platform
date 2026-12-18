@@ -10,7 +10,7 @@ Public pages in this project are IFPA-facing visitor pages. Every page must conf
 ## Step 1: Load authoritative docs before touching code
 
 1. **The maintainers' private tracker** (`gh issue list -R "$FOOTBAG_PRIVATE_REPO" --state open`; if unwired, note it in one line and proceed with the human's instruction as given): confirm an open issue covers the page, and note any tracked deviations.
-2. **`docs/USER_STORIES.md`**: only the governing story's success criteria; derive behavior from them, never infer it.
+2. **`docs/USER_STORIES.md`**: only the governing story's success criteria; derive behavior from them, never infer it. Where the story's goal is unclear or its criteria look stale, load `user-intent`.
 3. **`docs/DATA_GOVERNANCE.md`**: the relevant section, when the page touches members, historical persons, search, contact fields, exports, stats, auth, or privacy boundaries.
 4. **`docs/DESIGN_DECISIONS.md`** (targeted): when entering a new code area, unwinding a temporary simplification, or when a pattern's rationale is unclear.
 5. **The owning service's file-header JSDoc** (`src/services/<name>.ts`), in full for the route: ownership boundary, required patterns, audience, authorization, rendering pattern and sensitive-page invariants. If the required service method does not yet exist, **invoke `extend-service-contract` first and complete it before continuing here**.

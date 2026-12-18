@@ -22,8 +22,9 @@
  *
  * Deliverability: a best-effort send whose target mailbox has a non-ok
  * email_status is suppressed at the outbox enqueue (the transport owns that
- * gate); `strict` sends bypass it, because they are member-initiated
- * security signals where non-delivery is its own risk.
+ * gate); `strict` sends bypass it, because they are security signals
+ * answering an act on the account's own address, where non-delivery is its
+ * own risk.
  */
 import {
   getCommunicationService,

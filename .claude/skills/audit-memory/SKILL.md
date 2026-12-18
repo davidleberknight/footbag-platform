@@ -58,7 +58,7 @@ approval.
 **Phase 5 — Execute in review batches.** On approval, execute in this order, pausing for the
 human between batches: (1) DELETEs; (2)
 REWRITEs; (3) PROMOTEs — each promotion is a committed-file edit, approved under the
-documentation-edit rule in `.claude/rules/asking.md`, since it touches a rule/doc/CLAUDE.md. After each batch, rewrite the
+documentation-edit rule, `.claude/rules/doc-edits.md`, since it touches a rule/doc/CLAUDE.md. After each batch, rewrite the
 `MEMORY.md` index to match the surviving files. Every Write/Edit to the memory directory still
 carries the audit line the write hook requires, and the user-scope ask rule still prompts.
 

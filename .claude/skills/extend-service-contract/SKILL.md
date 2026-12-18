@@ -20,7 +20,7 @@ Use this skill (not general editing) when a task does any of the following:
 
 ## Step 1: Load authoritative docs before touching code
 
-0. Invoke the `design-intent` skill, then name the passage that governs each service method, field, statement, error code or invariant the change adds or alters. If no user story or design decision grounds it and the human has not directed it, stop and ask under `.claude/rules/asking.md`; do not add it.
+0. Invoke the `design-intent` skill, then name the passage that governs each service method, field, statement, error code or invariant the change adds or alters. If no user story or design decision grounds it and the human has not directed it, stop and ask under `.claude/rules/asking.md`; do not add it. Where the story's goal is unclear or its criteria look stale, load `user-intent`.
 1. The reading list in the `add-public-page` skill's Step 1 (tracker, story success criteria, data governance, owning service JSDoc, code, types, tests and schema, data model), read for the service rather than the page, with these additions:
 2. **`docs/DESIGN_DECISIONS.md`** (targeted): the controller-to-service pattern, data-access pattern, soft-deletes and immutable-audit-logs decisions, the safe-to-submit-twice decision when a method changes state on a covered path, and any auth or security decisions the service touches.
 3. **The affected service's file-header JSDoc**: its ownership boundary (Owns / Does not own), required patterns, invariants and transaction discipline, and persistence and side-effect categories. Current shapes include return types and error class shape.

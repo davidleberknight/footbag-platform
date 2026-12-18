@@ -62,7 +62,7 @@ the human's instruction as given.
   supersedes, rewrites, corrects or rules on something overrides what it names, and a later "body
   corrected" or "rewritten" comment puts the body back on top. Report the merged current state and
   name any conflict the card leaves unresolved rather than picking a side; a card rewrite folds the
-  live comment content into the body. A card is never design intent: before planning, asking, or
+  live comment content into the body. A card is never design intent, nor user intent: before planning, asking, or
   repeating its claims (its `Settled from the sources` lines, its descriptions of code and
   mechanisms, the consequences it draws from a ruling), list the load-bearing ones, your own
   included, and check each in the same turn: a design claim against its governing passage (the

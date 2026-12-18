@@ -1,6 +1,7 @@
 ---
 name: extended-doc-sync
-description: Drift audit of the documents and the application's service headers and comments, read go-live first. Finds where documents, design intent, comments and code disagree, verifies each in a fresh context, and brings every one to the maintainer with a recommended answer derived from the design intent. Run only when the maintainer asks for an "extended doc sync" by name or picks its step from the issue review menu; never inferred, and not the per-change doc-sync.
+description: Drift audit of the documents and the application's service headers and comments, read go-live first. Finds where documents, design intent, comments and code disagree, verifies each in a fresh context, and brings every one to the maintainer with a recommended answer derived from the design intent. Started only by the maintainer typing `/extended-doc-sync`, usually with the words the issue review menu gives; not the per-change doc-sync.
+disable-model-invocation: true
 ---
 
 # Extended doc sync

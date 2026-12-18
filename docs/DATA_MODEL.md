@@ -388,7 +388,7 @@ At least one of `recipient_email`, `recipient_member_id`, or `mailing_list_id` m
 
 `outbox_emails.stream` records which sending reputation the message is charged against, `transactional` or `bulk`. It is written when the row is enqueued, decided by the audience the caller named, rather than inferred later from which foreign key is set: an event-participant send carries an event and no list, and reading it off the list column would misfile it. The drain names the SES configuration set matching the stream.
 
-`outbox_emails.bypasses_suppression` records whether the message goes out even to a mailbox that has since bounced or complained. It is set for the strict security sends a member asks for themselves (password reset, email verification, account-change confirmation), where refusing would either strand the member or let an anti-enumeration surface answer differently for a bounced address. The suppression gate runs twice, once when the row is written and again when it is sent, because a mailbox can fail in between and a queue held through a pause keeps rows for as long as the hold lasts; by then nothing else on the row distinguishes a reset from a routine notification. A message withheld at send becomes a dead letter carrying the reason, and its body is cleared.
+`outbox_emails.bypasses_suppression` records whether the message goes out even to a mailbox that has since bounced or complained. It is set for the strict security sends that answer an act on the account's own address (password reset, email verification, account-change confirmation, and the account-exists and barred-registration notices), where refusing would either strand the member or let an anti-enumeration surface answer differently for a bounced address. The suppression gate runs twice, once when the row is written and again when it is sent, because a mailbox can fail in between and a queue held through a pause keeps rows for as long as the hold lasts; by then nothing else on the row distinguishes a reset from a routine notification. A message withheld at send becomes a dead letter carrying the reason, and its body is cleared.
 
 `outbox_emails.provider_message_id` records the identifier the mail provider returned for the send. It is written on the successful-send path only, in the same statement that stamps the row sent, so a row that never sent and a row parked for manual review both carry none. It is what joins a later bounce or complaint to the message that caused it, and it makes no claim about retry safety: the provider send carries no idempotency token, which is why an unknowable outcome parks for an administrator rather than retrying.
 
@@ -750,13 +750,13 @@ Combined authorization and read model. Single source of truth for the two applic
 
 Other output columns: `member_id`, `tier_status`, `underlying_tier_status`, `is_active_player`, `active_player_expires_at`.
 
-This view is the canonical join target for any feature gate or roster check. Do not reimplement the predicate inline at the call site. It is an attribute projection: it carries one row for every row in `members`, soft-deleted and erased accounts included. The caller picks the row set by joining from the members surface its own purpose names, `members_active` for an operational list, `members_of_record` for a published identity, `members_searchable` for search. Each consumer means a different one of those, so the row set is the caller's to choose.
+This view is the canonical join target for any feature gate or roster check. Do not reimplement the predicate inline at the call site. It is an attribute projection: it carries one row for every row in `members`, soft-deleted and erased accounts included. The caller picks the row set by joining from the members surface its own purpose names, `members_onboarded` for an operational list, `members_of_record` for a published identity, `members_searchable` for search. Each consumer means a different one of those, so the row set is the caller's to choose.
 
 ### 4.13d Official IFPA Roster Current View
 
 **View:** `official_ifpa_roster_current`
 
-Operational roster surface for `A_View_Official_Roster_Reports`. Joins `members_active` with `member_membership_status_current` and applies two filters:
+Operational roster surface for `A_View_Official_Roster_Reports`. Joins `members_onboarded` with `member_membership_status_current` and applies two filters:
 
 - `is_official_roster_member = 1`
 - `is_deceased = 0`

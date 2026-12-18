@@ -64,8 +64,8 @@
  *     that currently has one subscriber cannot collide with an unrelated
  *     single send that chose the same key.
  *   - A strict send is valid only on a single-recipient audience: it bypasses
- *     the suppression gate, which is defensible for one member-initiated
- *     security signal and never for a broadcast.
+ *     the suppression gate, which is defensible for one security signal
+ *     answering an act on its own address and never for a broadcast.
  *   - The member-state gate runs at enqueue only: no outbox row is written for
  *     a recipient member who is deceased, soft-deleted or purged, whatever the
  *     audience, unless the send is strict. Mail already queued when a member
@@ -234,8 +234,9 @@ interface EnqueueEmailInput {
   /**
    * Skips both enqueue gates: the mailbox suppression gate, and the
    * member-state gate that refuses a deceased, soft-deleted or purged
-   * recipient. Reserved for strict security sends: those flows are
-   * member-initiated, rare, and refusing them would either strand the member,
+   * recipient. Reserved for strict security sends: those flows answer an act
+   * on the account's own address, are rare, and refusing them would either
+   * strand the member,
    * let an anti-enumeration surface answer differently for a bounced address,
    * or withhold the one notice confirming an account deletion.
    */

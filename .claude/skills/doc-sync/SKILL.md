@@ -40,7 +40,7 @@ So when current code or infra disagrees with a canonical doc, **the default is N
 
 A recommended case is always derived from the intent down, never defaulted to the code, even for a renamed identifier, a changed method signature or a schema column.
 
-Never silently pick, and never silently edit. Which gaps are applied and shown and which go to the human, with the passages and the case you recommend, is "Documentation edits" in `.claude/rules/asking.md`. Name-only gaps from one run go in one table. Editing a final-design doc to match a current shortcut destroys the design of record.
+Never silently pick, and never silently edit. Which gaps are applied and shown and which go to the human, with the passages and the case you recommend, is `.claude/rules/doc-edits.md`. Name-only gaps from one run go in one table. Editing a final-design doc to match a current shortcut destroys the design of record.
 
 ## Read first
 
@@ -48,7 +48,7 @@ Before making any recommendation, read selectively:
 
 - `PROJECT_SUMMARY_CONCISE.md` if present
 - the maintainers' private tracker, only when deciding whether a gap is already a tracked deviation, searched by keyword (`gh issue list -R "$FOOTBAG_PRIVATE_REPO" --state open --search <term>`; if unwired, note it in one line and continue)
-- the user story or background job governing the change, found through the design-intent skill's "where intent lives" map, not the whole stories file
+- the user story or background job governing the change, found through the design-intent skill's router, not the whole stories file
 - the most relevant derived documentation for the affected area
 - the touched code files
 - the file-header JSDoc of any touched service (the authoritative service contract; JSDoc that no longer matches the service is drift to fix in the same pass)
@@ -121,7 +121,7 @@ Requirements:
 - the edit meets `.claude/rules/doc-governance.md` (no stale-language token, no broken reference)
 
 ### 6) Approval
-Edit documentation only under "Documentation edits" in `.claude/rules/asking.md`. If the human declines an edit, ask why and adjust. If approval is missing or ambiguous for an edit that needs one, stop after presenting the findings.
+Edit documentation only under `.claude/rules/doc-edits.md`. If the human declines an edit, ask why and adjust. If approval is missing or ambiguous for an edit that needs one, stop after presenting the findings.
 
 ### 7) Apply only what was approved
 Change only the approved edits, or under a pre-approval only the edits this pass found: no opportunistic cleanup, no adjacent rewriting, no unrelated docs in the same pass. When a file is done, re-read the modified text for layout, formatting, and numbered-heading damage, then show every applied edit as the documentation-edit rule requires.

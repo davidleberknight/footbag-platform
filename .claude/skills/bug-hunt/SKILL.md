@@ -1,6 +1,7 @@
 ---
 name: bug-hunt
-description: Runs an adversarial bug hunt, one approved run at a time over the extended doc sync's area scope, for defects against the design intent - implementation (security and correctness, checked against expected outcomes written from the stories before the code is read), unsafe design on the highest-risk surfaces, and code that breaks clear intent, including harness guards that do not guard. Follows the extended doc sync area by area, which owns document drift. Orchestrates in plan mode in the MAIN session through a saved workflow whose hunters probe their own candidates, has every candidate refuted in fresh context, and writes findings to BUGS.md only after plan approval; remediation happens in later sessions. Use only when the maintainer asks for a "bug hunt", "bug sweep" or "design bug hunt" by name, or picks the bug hunt step from the issue review menu. Do NOT infer it from "adversarial review", "security pass", "review the code", or "doc sync". Not a testing strategy, not a documentation audit and not browser QA.
+description: Runs an adversarial bug hunt, one approved run at a time over the extended doc sync's area scope, for defects against the design intent - implementation (security and correctness, checked against expected outcomes written from the stories before the code is read), unsafe design on the highest-risk surfaces, and code that breaks clear intent, including harness guards that do not guard. Follows the extended doc sync area by area, which owns document drift. Orchestrates in plan mode in the MAIN session through a saved workflow whose hunters probe their own candidates, has every candidate refuted in fresh context, and writes findings to BUGS.md only after plan approval; remediation happens in later sessions. Started only by the maintainer typing `/bug-hunt`, usually with the words the issue review menu gives. Not a testing strategy, not a documentation audit and not browser QA.
+disable-model-invocation: true
 ---
 
 # Bug Hunt: adversarial defect hunt across design, code and the discrepancies between them
@@ -216,13 +217,16 @@ mode; on approval, write `BUGS.md` exactly as approved and deliver the closing s
 The lane reads what the code does beside what the design clearly intends, worked out from
 the authority order in root `CLAUDE.md` with the `design-intent` skill's standard for
 "clear". It looks for behavior, not wording (wording drift is the extended doc sync's).
-Two outcomes:
+Three outcomes:
 
 - **Code bug.** The intent is clear; the code does not carry it. Routed to the
   implementation group with its trace and reproduction.
 - **Unclear intent.** The sources leave two readings standing. This is never recorded as a
   finding: it is a question to the maintainer, asked one at a time under
   `.claude/rules/asking.md`, with the reading the intent best supports recommended.
+- **Stale story.** The code carries the story, but the story misses or contradicts what its
+  actor is trying to do (`user-intent`). Never recorded as a finding: a question to the
+  maintainer, naming the actor and goal, each side and the recommendation.
 
 Two shapes the lane always covers: harness guards that do not guard (a guard hook
 bypassable by substitution or reordering, a permission only a hook carries, an agent chain
@@ -290,6 +294,7 @@ would settle it, no ID. One running B-ID sequence across all groups, continued f
 - **Verification:** <path traced and refutation attempted; fresh-context refutation
   (required above Low); rendered against the running app (visitor-facing)>
 - **Design intent:** <what the design intends, naming the sources (section 8)>
+- **User intent:** <functional findings only: the actor and goal, from `user-intent`>
 - **Description:** <1 to 3 sentences>
 - **Confidence:** reproduced | traced end to end, not reproduced
 - **Evidence / reproduction:** <the command or request run and what it returned; a code

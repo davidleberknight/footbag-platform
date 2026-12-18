@@ -2403,7 +2403,7 @@ LEFT JOIN latest_ap l        ON l.member_id  = m.id;
 --
 -- Row set: an attribute projection over every row in members, soft-deleted and
 -- erased accounts included. Each consumer means a different member set: an
--- operational list reads members_active, a published identity reads
+-- operational list reads members_onboarded, a published identity reads
 -- members_of_record, search reads members_searchable. The caller joins from the
 -- surface its own purpose names, which is where the row set is chosen.
 
