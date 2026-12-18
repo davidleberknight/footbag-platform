@@ -1,7 +1,7 @@
 submitted_name,normalized_name,proposed_formula,matched_existing_object,match_type,ev_state,hold_kind,failure_class,final_disposition,blocker_subtype,residual_home,confidence,source,note,object_type,evidence_state,blocker_id,owner
 84 / Wiggle Walk,84wigglewalk,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,FM,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Aeon Flux / Nucleosis,aeonfluxnucleosis,,aeon_flux,formula-identity,alias,alias,unknown-modifier-token,A,,,high,FM,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
-Arctic (frigidosis Pixie),arcticfrigidosispixie,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,FB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
+Arctic (frigidosis Pixie),arcticfrigidosispixie,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,FB,section=folk intake=alias,set-operator,compositional-name-only,,mechanical
 Arctic Butterfly (Arc Walk),arcticbutterflyarcwalk,,same-formula-row,formula-identity,alias,alias,unknown-modifier-token,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Atomic Blacula (Your Mom),atomicblaculayourmom,,same-formula-row,formula-identity,alias,alias,ambiguous-terminal-mechanic,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Atomic Butterfly Swirl (Leg Beater Swirl),atomicbutterflyswirllegbeaterswirl,,same-formula-row,formula-identity,alias,alias,ambiguous-terminal-mechanic,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
@@ -17,8 +17,8 @@ Barraging far Osis,barragingfarosis,,same-formula-row,formula-identity,alias,ali
 Big Apple Sauce / Chilly Pilly Sauce,bigapplesaucechillypillysauce,,spinning_miraging_symposium_torque,formula-identity,alias,alias,folk-name-opacity,A,,,high,FM,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Blacula,blacula,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,FM,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Blazing Whirl (Whirl Walk),blazingwhirlwhirlwalk,,same-formula-row,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
-Blistering (Whirling Gyro),blisteringwhirlinggyro,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,FB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
-Broken (clipper reverse whirl),brokenclipperreversewhirl,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,FB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
+Blistering (Whirling Gyro),blisteringwhirlinggyro,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,FB,section=folk intake=alias,set-operator,compositional-name-only,,mechanical
+Broken (clipper reverse whirl),brokenclipperreversewhirl,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,FB,section=folk intake=alias,set-operator,compositional-name-only,,mechanical
 Bubba Butterfly (Mxyzptlk),bubbabutterflymxyzptlk,,same-formula-row,formula-identity,alias,alias,ambiguous-terminal-mechanic,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Bubba Flail (Massacre),bubbaflailmassacre,,same-formula-row,formula-identity,alias,alias,ambiguous-terminal-mechanic,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Bubba Legover (Bubba Beater),bubbalegoverbubbabeater,,same-formula-row,formula-identity,alias,alias,ambiguous-terminal-mechanic,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
@@ -94,8 +94,8 @@ Far Pickup,farpickup,,pickup,formula-identity,alias,alias,,A,,,high,SG,section=f
 Far Swirl,farswirl,,same-formula-row,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Far Symposium Reverse Whirl,farsymposiumreversewhirl,,symposium_reverse_whirl,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Ferocious / Flow,ferociousflow,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,FM,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
-Finchy (Pinching Fairy set),finchypinchingfairyset,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,FB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
-Flailing (Symposium Reverse Miraging),flailingsymposiumreversemiraging,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,FB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
+Finchy (Pinching Fairy set),finchypinchingfairyset,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,FB,section=folk intake=alias,set-operator,compositional-name-only,,mechanical
+Flailing (Symposium Reverse Miraging),flailingsymposiumreversemiraging,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,FB,section=folk intake=alias,set-operator,compositional-name-only,,mechanical
 Flailing Butterfly (Leg Breaker),flailingbutterflylegbreaker,,same-formula-row,formula-identity,alias,alias,unknown-modifier-token,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Flailing DOD (Frontside Fusion),flailingdodfrontsidefusion,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Flailing Dolomite (Your Sister),flailingdolomiteyoursister,,same-formula-row,formula-identity,alias,alias,unknown-modifier-token,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
@@ -108,12 +108,12 @@ Flaming Tard / Wet Dream,flamingtardwetdream,,stepping_eggbeater,formula-identit
 Flapper Reverse Swirling Flapper (Capuchin),flapperreverseswirlingflappercapuchin,,same-formula-row,formula-identity,alias,alias,ambiguous-terminal-mechanic,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Flaring Butterfly (Fire Walk),flaringbutterflyfirewalk,,same-formula-row,formula-identity,alias,alias,unknown-modifier-token,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Flip side (flip),flipsideflip,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,PB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
-Frantic (pixie-quantum),franticpixiequantum,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,FB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
+Frantic (pixie-quantum),franticpixiequantum,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,FB,section=folk intake=alias,set-operator,compositional-name-only,,mechanical
 Frantic Mirage (Frenzy),franticmiragefrenzy,,same-formula-row,formula-identity,alias,alias,unknown-modifier-token,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Frozen Butterfly (Leg Freezer),frozenbutterflylegfreezer,,same-formula-row,formula-identity,alias,alias,unknown-modifier-token,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Furious Butterfly (Jani Walker),furiousbutterflyjaniwalker,,same-formula-row,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Fusing Mirage (Philibuster),fusingmiragephilibuster,,same-formula-row,formula-identity,alias,alias,unknown-modifier-token,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
-Go-Go (stepping backspinning),gogosteppingbackspinning,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,FB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
+Go-Go (stepping backspinning),gogosteppingbackspinning,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,FB,section=folk intake=alias,set-operator,compositional-name-only,,mechanical
 Guillotine / Cower,guillotinecower,,guillotine,formula-identity,alias,alias,unknown-modifier-token,A,,,high,FM,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 GYBAS/Grab Your Balls and Squeeze,gybasgrabyourballsandsqueeze,,stepping_dyno,formula-identity,alias,alias,unknown-modifier-token,A,,,high,PB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Gyro Diving Symposium Whirl (Colossus),gyrodivingsymposiumwhirlcolossus,,same-formula-row,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
@@ -135,7 +135,7 @@ Johny Quest / Neutron Smasher,johnyquestneutronsmasher,,same-formula-row,formula
 Kilo,kilo,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,PB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 L(wrap),lwrap,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 L_(walk),lwalk,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
-Leaning (stepping inspinning),leaningsteppinginspinning,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,FB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
+Leaning (stepping inspinning),leaningsteppinginspinning,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,FB,section=folk intake=alias,set-operator,compositional-name-only,,mechanical
 Leaning Mirage (Leaning Jowler),leaningmirageleaningjowler,,same-formula-row,formula-identity,alias,alias,unknown-modifier-token,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Leaning Osis (Macon Bacon),leaningosismaconbacon,,same-formula-row,formula-identity,alias,alias,unknown-modifier-token,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Leaning Torque (Timberwulff),leaningtorquetimberwulff,,same-formula-row,formula-identity,alias,alias,unknown-modifier-token,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
@@ -150,7 +150,7 @@ Miraging Gyro Toe (Jughandle),miraginggyrotoejughandle,,same-formula-row,formula
 Miraging Swirl (Swifter),miragingswirlswifter,,same-formula-row,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Moshing Butterfly (Cripwalk),moshingbutterflycripwalk,,same-formula-row,formula-identity,alias,alias,unknown-modifier-token,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Nemosis,nemosis,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,PB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
-Neutron (Atomic spin),neutronatomicspin,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,FB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
+Neutron (Atomic spin),neutronatomicspin,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,FB,section=folk intake=alias,set-operator,compositional-name-only,,mechanical
 Neutron DLO (Cataclysm),neutrondlocataclysm,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Neutron Smasher / Johny Quest,neutronsmasherjohnyquest,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,FM,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Nobius,nobius,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,FM,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
@@ -164,7 +164,7 @@ Pdx DLO,pdxdlo,,same-formula-row,formula-identity,alias,alias,,A,,,high,FM,secti
 Pdx Illusion,pdxillusion,,same-formula-row,formula-identity,alias,alias,,A,,,high,FM,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Pdx Symp Whirl,pdxsympwhirl,,same-formula-row,formula-identity,alias,alias,,A,,,high,PB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Pdx Whirling Swirl,pdxwhirlingswirl,,same-formula-row,formula-identity,alias,alias,,A,,,high,FM,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
-Peeking (double spinning),peekingdoublespinning,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,FB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
+Peeking (double spinning),peekingdoublespinning,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,FB,section=folk intake=alias,set-operator,compositional-name-only,,mechanical
 Phasing Dyno (Downward Spiral),phasingdynodownwardspiral,,same-formula-row,formula-identity,alias,alias,unknown-modifier-token,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Phasing Mirage (Phase),phasingmiragephase,,same-formula-row,formula-identity,alias,alias,unknown-modifier-token,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Phasing Osis (Spiral),phasingosisspiral,,same-formula-row,formula-identity,alias,alias,unknown-modifier-token,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
@@ -224,8 +224,8 @@ S&M Smasher (Atomic Barrage),smsmasheratomicbarrage,,same-formula-row,formula-id
 Sailing ss Butterfly (Sail Down),sailingssbutterflysaildown,,same-formula-row,formula-identity,alias,alias,ambiguous-terminal-mechanic,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Sailing ss DLO (Fracture),sailingssdlofracture,,same-formula-row,formula-identity,alias,alias,unknown-modifier-token,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Sasquatch / Warlock,sasquatchwarlock,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,FM,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
-Scattered (Reverse Whirling),scatteredreversewhirling,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,FB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
-Shattered (Reverse Whirling),shatteredreversewhirling,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,FB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
+Scattered (Reverse Whirling),scatteredreversewhirling,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,FB,section=folk intake=alias,set-operator,compositional-name-only,,mechanical
+Shattered (Reverse Whirling),shatteredreversewhirling,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,FB,section=folk intake=alias,set-operator,compositional-name-only,,mechanical
 Shmoe,shmoe,,schmoe,formula-identity,alias,alias,folk-name-opacity,A,,,high,FM,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Slapping Butterfly (Slap Down),slappingbutterflyslapdown,,same-formula-row,formula-identity,alias,alias,unknown-modifier-token,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Slapping Diving Butterfly (Alpine Slap Down),slappingdivingbutterflyalpineslapdown,,same-formula-row,formula-identity,alias,alias,unknown-modifier-token,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
@@ -235,9 +235,9 @@ Slapping Osis (Osmosis),slappingosisosmosis,,same-formula-row,formula-identity,a
 Slicing Infinity (Lawn Moir),slicinginfinitylawnmoir,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Smear>Fairy ss [Legover/Pickup],smearfairysslegoverpickup,,same-formula-row,formula-identity,alias,alias,ambiguous-terminal-mechanic,A,,,high,PB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Smiling Butterfly (Smiley),smilingbutterflysmiley,,same-formula-row,formula-identity,alias,alias,unknown-modifier-token,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
-Snapping (Dragon set Swirling),snappingdragonsetswirling,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,FB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
-Sonic (double spinning),sonicdoublespinning,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,FB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
-Spinning Double Down (Scorpion\u2019s Tail),spinningdoubledownscorpionu2019stail,,same-formula-row,formula-identity,alias,alias,ambiguous-terminal-mechanic,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
+Snapping (Dragon set Swirling),snappingdragonsetswirling,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,FB,section=folk intake=alias,set-operator,compositional-name-only,,mechanical
+Sonic (double spinning),sonicdoublespinning,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,FB,section=folk intake=alias,set-operator,compositional-name-only,,mechanical
+Spinning Double Down (Scorpion\u2019s Tail),spinningdoubledownscorpionu2019stail,,scorpions_tail,formula-identity,alias,alias,ambiguous-terminal-mechanic,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Spinning Double Down Swirl (Scorpion\u2019s Tail Swirl),spinningdoubledownswirlscorpionu2019stailswirl,,same-formula-row,formula-identity,alias,alias,unknown-modifier-token,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Spinning Ducking far Blender,spinningduckingfarblender,,spinning_ducking_blender,formula-identity,alias,alias,,A,,,high,PB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Spinning Ducking far Whirl,spinningduckingfarwhirl,,spinning_ducking_whirl,formula-identity,alias,alias,,A,,,high,PB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
@@ -300,7 +300,7 @@ Torch-r Rack torture rack (Stepping Superfly),torchrracktortureracksteppingsuper
 Triple Over Down (Orpheus),tripleoverdownorpheus,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Triple Pixie (Trixie),triplepixietrixie,,same-formula-row,formula-identity,alias,alias,ambiguous-terminal-mechanic,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Twinspinning Mirage (Tornado),twinspinningmiragetornado,,same-formula-row,formula-identity,alias,alias,unknown-modifier-token,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
-Twisted (Dragon set Swirling Paradox),twisteddragonsetswirlingparadox,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,FB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
+Twisted (Dragon set Swirling Paradox),twisteddragonsetswirlingparadox,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,FB,section=folk intake=alias,set-operator,compositional-name-only,,mechanical
 Twisted Mirage (Twist),twistedmiragetwist,,same-formula-row,formula-identity,alias,alias,unknown-modifier-token,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Warped Butterfly (Peg Leg Beater),warpedbutterflypeglegbeater,,same-formula-row,formula-identity,alias,alias,unknown-modifier-token,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Warped Mirage (Warp),warpedmiragewarp,,same-formula-row,formula-identity,alias,alias,unknown-modifier-token,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
