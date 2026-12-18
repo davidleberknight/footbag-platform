@@ -107,7 +107,7 @@ Flailing Symposium Mirage (Atom Bomb),flailingsymposiummirageatombomb,,same-form
 Flaming Tard / Wet Dream,flamingtardwetdream,,stepping_eggbeater,formula-identity,alias,alias,folk-name-opacity,A,,,high,FM,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Flapper Reverse Swirling Flapper (Capuchin),flapperreverseswirlingflappercapuchin,,same-formula-row,formula-identity,alias,alias,ambiguous-terminal-mechanic,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Flaring Butterfly (Fire Walk),flaringbutterflyfirewalk,,same-formula-row,formula-identity,alias,alias,unknown-modifier-token,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
-Flip side (flip),flipsideflip,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,PB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
+Flip side (flip),flipsideflip,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,PB,section=folk intake=alias,generic-term,compositional-name-only,,mechanical
 Frantic (pixie-quantum),franticpixiequantum,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,FB,section=folk intake=alias,set-operator,compositional-name-only,,mechanical
 Frantic Mirage (Frenzy),franticmiragefrenzy,,same-formula-row,formula-identity,alias,alias,unknown-modifier-token,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Frozen Butterfly (Leg Freezer),frozenbutterflylegfreezer,,same-formula-row,formula-identity,alias,alias,unknown-modifier-token,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
@@ -182,7 +182,7 @@ Pixie far Pickup,pixiefarpickup,,pixie_pickup,formula-identity,alias,alias,,A,,,
 Pixie Gyro Torque (Pixie Mobius),pixiegyrotorquepixiemobius,,same-formula-row,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Pixie Miraging Butterfly (Yoda),pixiemiragingbutterflyyoda,,same-formula-row,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Pixie near Legover,pixienearlegover,,magellan,formula-identity,alias,alias,,A,,,high,PB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
-Pixie op Toe / Toe ss Mirage,pixieoptoetoessmirage,,same-formula-row,formula-identity,alias,alias,,A,,,high,PB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
+Pixie op Toe / Toe ss Mirage,pixieoptoetoessmirage,,pixie,formula-identity,alias,alias,,A,,,high,PB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Pixie Spinning Blender (Overlord),pixiespinningblenderoverlord,,same-formula-row,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Pixie Spinning PS Whirl (Blue Widow),pixiespinningpswhirlbluewidow,,same-formula-row,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Pixie Spinning Whirl (Slapstick),pixiespinningwhirlslapstick,,same-formula-row,formula-identity,alias,alias,,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
@@ -266,7 +266,7 @@ Stepping Far Dyno,steppingfardyno,,stepping_dyno,formula-identity,alias,alias,,A
 Stepping far Eggbeater,steppingfareggbeater,,same-formula-row,formula-identity,alias,alias,,A,,,high,PB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Stepping far Swirl,steppingfarswirl,,same-formula-row,formula-identity,alias,alias,,A,,,high,PB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Stepping near Butterfly Swirl,steppingnearbutterflyswirl,,same-formula-row,formula-identity,alias,alias,,A,,,high,PB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
-Strong side (strong),strongsidestrong,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,PB,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
+Strong side (strong),strongsidestrong,,same-formula-row,formula-identity,alias,alias,folk-name-opacity,A,,,high,PB,section=folk intake=alias,generic-term,compositional-name-only,,mechanical
 Super Fly XBD Rake (Super Fly Swatter),superflyxbdrakesuperflyswatter,,same-formula-row,formula-identity,alias,alias,unknown-modifier-token,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Superduperfly / Poisonous Toe,superduperflypoisonoustoe,,spinning_superfly,formula-identity,alias,alias,folk-name-opacity,A,,,high,FM,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
 Surfing Blender (Big Papa Smurf),surfingblenderbigpapasmurf,,same-formula-row,formula-identity,alias,alias,unknown-modifier-token,A,,,high,SG,section=folk intake=alias,complete-trick,compositional-name-only,,mechanical
