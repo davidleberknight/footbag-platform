@@ -141,17 +141,6 @@ beforeAll(async () => {
 
 afterAll(() => cleanupTestDb(dbPath));
 
-describe('GET /freestyle/modifier/paradox — happy path', () => {
-  it('carries the prominent working-model caveat: our consistent reading, not universal community consensus', async () => {
-    const res = await page('/freestyle/modifier/paradox');
-    expect(res.status).toBe(200);
-    expect(res.text).toMatch(/working model this encyclopedia uses for consistent notation and indexing/);
-    // The caveat is paradox-specific; pages whose doctrine is settled carry none.
-    const spinning = await page('/freestyle/modifier/spinning');
-    expect(spinning.text).not.toContain('working model this encyclopedia uses');
-  });
-});
-
 describe('GET /freestyle/modifier/:slug — every teaching page shows its own content', () => {
   // Each case names every miss, so one broken field does not hide the others.
 

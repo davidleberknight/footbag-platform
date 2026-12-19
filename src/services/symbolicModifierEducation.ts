@@ -56,10 +56,6 @@ export interface ModifierEducationInput {
   displayName:          string;     // e.g., "Spinning"
   pageTitle:            string;
   pageSubtitle:         string;     // the page's search description; not rendered on the page
-  // Prominent working-model framing rendered under the subtitle. Set where the
-  // operational reading is the encyclopedia's consistent model rather than
-  // settled community consensus (paradox / cross-body).
-  workingModelNote?:    string;
   // ── Concept-first frozen template (the standard for operator pages) ──
   // What it is. Core operators leave this unset: their definition comes from
   // the operators table when the page is built. A local value is only for
@@ -102,7 +98,6 @@ export interface ModifierFamilyPageContent {
   displayName:          string;
   pageTitle:            string;
   pageSubtitle:         string;
-  workingModelNote?:    string;
   // Concept-first frozen template (present when the page is on the standard).
   definition?:          string;
   howItChangesBase?:    string;
@@ -229,10 +224,8 @@ const PARADOX_CONTENT: ModifierEducationInput = {
   displayName: 'Paradox',
   pageTitle:   'Paradox',
   pageSubtitle: 'An operator that changes the relationship between the body, the support leg, and the dexterity.',
-  workingModelNote:
-    'The relationships described here are the working model this encyclopedia uses for consistent notation and indexing. Experienced players do not agree on every Paradox and cross-body case, and exceptions or alternate readings exist.',
   howItChangesBase:
-    'Paradox transforms an existing base trick rather than introducing a new dexterity: a Mirage becomes a Paradox Mirage, a Whirl becomes a Paradox Whirl, and the same holds on Torque, Blender, and other bases. The dex still happens once; what changes is the side relationship the body holds around it. Paradox is applied to an existing trick: the base trick remains recognizable, and Paradox changes the relationship in which that trick is executed. Because it transforms a base rather than adding a contact, it does not change the dex count, and it composes onto many different bases.',
+    'A Mirage becomes a Paradox Mirage and a Whirl a Paradox Whirl; the same works on Torque, Blender and other tricks. The dex still happens once, so the dex count stays the same.',
   progression: {
     anchorBaseLabel: 'on Mirage',
     steps: [
@@ -707,9 +700,9 @@ const DIVING_CONTENT: ModifierEducationInput = {
 // Tapping is canonically a +1 modifier on the midtime-body axis: the operator
 // index classifies it that way intentionally, and the ADD-math derives it as a
 // modifier bonus (tapping(+1) + base), the same pattern as the other body-axis
-// modifiers. Its mechanic is a quick tap, which the notation writes as a leading
-// toe-set dex (TOE > OP OUT [DEX]); the page reconciles the two senses (mechanic
-// written as a dex, role scored as a +1 modifier) rather than choosing one. Its
+// modifiers. Its mechanic is an outward circle with the opposite foot off a toe
+// set, which the notation writes as a leading dex (TOE > OP OUT [DEX]), scored
+// as a +1 modifier rather than as a dex of the base trick. Its
 // set entry is Holden-only ("Atomic same-side"), kept as a historical
 // cross-reference, not its identity.
 const TAPPING_CONTENT: ModifierEducationInput = {
@@ -718,7 +711,7 @@ const TAPPING_CONTENT: ModifierEducationInput = {
   pageTitle:   'Tapping',
   pageSubtitle: 'A +1 modifier that adds a quick tap ahead of the base trick, leaving the underlying trick recognizable.',
   howItChangesBase:
-    'Tapping transforms an existing base trick by prepending a quick tap: a Mirage becomes a Tapping Mirage, a Whirl becomes a Tapping Whirl, and the same holds on Butterfly, clipper, Drifter, and other bases. The underlying trick remains recognizable; Tapping adds a short toe-set tap ahead of it rather than replacing it, preserving the recognizable base identity. Because SAME/OP is component-relative, the inserted Tapping dex can re-author a downstream base component\'s side coordinate: in Tapdown, the Butterfly dex is encoded as SAME OUT rather than its standalone OP OUT coordinate because the inserted Tapping dex becomes the most recent side-bearing reference. The leg relation changes; the OUT direction does not. The platform scores the tap as a +1 modifier on the base, the same modifier-bonus pattern the other midtime-body modifiers follow.',
+    'A Whirl becomes a Tapping Whirl and a Butterfly a Tapping Butterfly, the trick known as Tapdown; the same works on clipper, Drifter and other tricks.',
   progression: {
     anchorBaseLabel: 'on Butterfly',
     steps: [
@@ -966,7 +959,6 @@ export function buildModifierFamilyPage(
     displayName:        input.displayName,
     pageTitle:          input.pageTitle,
     pageSubtitle:       input.pageSubtitle,
-    workingModelNote:   input.workingModelNote,
     // A core operator's definition wins; a local value only covers modifiers
     // that are not core operators.
     definition:         coreOperatorDefinition(input.slug) ?? input.definition,
