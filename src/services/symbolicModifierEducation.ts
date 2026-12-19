@@ -55,7 +55,7 @@ export interface ModifierEducationInput {
   slug:                 string;     // modifier slug; matches route param
   displayName:          string;     // e.g., "Spinning"
   pageTitle:            string;
-  pageSubtitle:         string;     // sits below the H1; one-line frame
+  pageSubtitle:         string;     // the page's search description; not rendered on the page
   // Prominent working-model framing rendered under the subtitle. Set where the
   // operational reading is the encyclopedia's consistent model rather than
   // settled community consensus (paradox / cross-body).
@@ -132,7 +132,7 @@ const SPINNING_CONTENT: ModifierEducationInput = {
   pageTitle:   'Spinning',
   pageSubtitle: 'A body-rotation operator: a full-body rotation carried through the middle of the trick, with the underlying trick unchanged.',
   howItChangesBase:
-    'Spinning transforms an existing base trick rather than introducing a new dexterity: a Whirl becomes a Spinning Whirl, a Mirage becomes a Spinning Mirage, and the same holds on Osis, Torque, and other bases. Spinning is applied to an existing trick: the base trick remains recognizable, while the added body rotation changes how that trick is executed. The rotation and the dexterity are independent structural events, so Spinning does not change the dex count, and it composes onto many different bases.',
+    'A Whirl becomes a Spinning Whirl and a Mirage a Spinning Mirage; the same works on Osis, Torque and many other tricks. The spin adds no dexterity, so the trick\'s dex count stays the same.',
   progression: {
     anchorBaseLabel: 'on Whirl',
     steps: [
@@ -334,7 +334,7 @@ const DUCKING_CONTENT: ModifierEducationInput = {
   pageTitle:   'Ducking',
   pageSubtitle: 'A body operator: the player passes beneath the bag, changing the bag\'s path relative to the body, while the underlying trick is unchanged.',
   howItChangesBase:
-    'Ducking transforms an existing base trick rather than introducing a new dexterity: a Whirl becomes a Ducking Whirl, a Mirage becomes a Ducking Mirage, and the same holds on Butterfly, Osis, and other bases. Ducking is applied to an existing trick: the underlying trick remains recognizable, while Ducking modifies how that trick is executed by inserting the ducking body movement into it. The duck and the dexterity are independent structural events, so Ducking does not change the dex count, and it composes onto many different bases.',
+    'A Whirl becomes a Ducking Whirl and a Mirage a Ducking Mirage; the same works on Butterfly, Osis and many other tricks. The duck adds no dexterity, so the dex count stays the same.',
   progression: {
     anchorBaseLabel: 'on Butterfly',
     steps: [
@@ -433,7 +433,7 @@ const SYMPOSIUM_CONTENT: ModifierEducationInput = {
   pageTitle:   'Symposium',
   pageSubtitle: 'A no-plant discipline: the support leg stays off the ground through the dexterity.',
   howItChangesBase:
-    'Symposium changes how a dex is supported, not what the dex is: the same kick or stall is performed, but with no plant underneath it, and that constraint is worth +1. The underlying trick remains recognizable; Symposium modifies how that trick is executed rather than replacing it. Because it constrains an existing dex rather than adding one, it does not change the dex count and is not itself a dexterity, which is why it composes onto almost any base rather than belonging to a single family. Its defining feature is that the support leg never replants during the dex; replanting converts the move back to its ordinary planted form.',
+    'A Mirage becomes a Symposium Mirage and a Whirl a Symposium Whirl; it works on almost any trick. It adds no dexterity, so the dex count stays the same. If the support foot plants during the dex, that dex is no longer symposium.',
   progression: {
     anchorBaseLabel: 'on Mirage',
     steps: [
@@ -507,7 +507,7 @@ const SYMPOSIUM_CONTENT: ModifierEducationInput = {
 
 // ─────────────────────────────────────────────────────────────────────────
 // Authored content — GYRO (a closely related rotational operator alongside
-// spinning and inspinning; distinguished by orientation, not amount; folk-aliased as mobius
+// spinning and inspinning; a half turn where spinning is a full one; folk-aliased as mobius
 // on torque; example slugs are active canonical rows)
 // ─────────────────────────────────────────────────────────────────────────
 const GYRO_CONTENT: ModifierEducationInput = {
@@ -516,7 +516,7 @@ const GYRO_CONTENT: ModifierEducationInput = {
   pageTitle:   'Gyro',
   pageSubtitle: 'A rotational operator that changes the body\'s orientation during a trick, while the underlying dexterity stays the same.',
   howItChangesBase:
-    'Gyro transforms an existing base trick rather than introducing a new dexterity: a Torque becomes a Gyro Torque (the recognizable named trick Mobius), a Mirage becomes a Gyro Mirage, and the same holds on Whirl, Osis, and other dex-bearing bases. The underlying trick remains recognizable; Gyro modifies how that trick is executed rather than replacing it, by turning the body during the dexterity. The rotation and the dexterity are independent structural events, so Gyro does not change the dex count; what it changes is the orientation of the body at the moment the dexterity is performed.',
+    'A Torque becomes a Gyro Torque, the trick known as Mobius, and a Mirage a Gyro Mirage; the same works on Whirl, Osis and other tricks. The turn adds no dexterity, so the dex count stays the same.',
   progression: {
     anchorBaseLabel: 'on Whirl',
     steps: [
@@ -616,7 +616,7 @@ const DIVING_CONTENT: ModifierEducationInput = {
   pageTitle:   'Diving',
   pageSubtitle: 'A body operator: the bag passes over the opposite side of the neck and comes back down on the side it started from, while the underlying trick is unchanged.',
   howItChangesBase:
-    'Diving transforms an existing base trick rather than introducing a new dexterity: a Whirl becomes a Diving Whirl, a Mirage becomes a Diving Mirage, and the same holds on Butterfly, Osis, and other bases. Diving is applied to an existing trick: the underlying trick remains recognizable, while Diving modifies how that trick is executed by inserting the diving body movement into it. The dive and the dexterity are independent structural events, so Diving does not change the dex count, and it composes onto many different bases.',
+    'A Whirl becomes a Diving Whirl and a Mirage a Diving Mirage; the same works on Butterfly, Osis and many other tricks. The dive adds no dexterity, so the dex count stays the same.',
   progression: {
     anchorBaseLabel: 'on Butterfly',
     steps: [
@@ -810,7 +810,7 @@ const INSPINNING_CONTENT: ModifierEducationInput = {
   definition:
     'Inspinning is a body-rotation operator: a full-body rotation in the forward direction, where the chest passes the bag first, carried through the dexterity while the dexterity itself is unchanged. It is the opposite direction from spinning, whose default rotation passes the back first. Inspinning, spinning, and gyro are closely related rotational operators that all contribute the same rotational body event, SPIN [BOD], and differ in direction and orientation. It is a +1 body modifier.',
   howItChangesBase:
-    'Inspinning transforms an existing base trick rather than introducing a new dexterity: a Mirage becomes an Inspinning Mirage, a Butterfly becomes an Inspinning Butterfly, and the same holds on Osis, Legover, and other bases. The underlying trick remains recognizable; Inspinning modifies how that trick is executed by carrying the body through a forward rotation rather than replacing the dexterity. The rotation and the dexterity are independent structural events, so Inspinning does not change the dex count; what it changes is the direction the body turns.',
+    'A Mirage becomes an Inspinning Mirage and a Butterfly an Inspinning Butterfly; the same works on Osis, Legover and other tricks. The turn adds no dexterity, so the dex count stays the same.',
   progression: {
     anchorBaseLabel: 'on Mirage',
     steps: [

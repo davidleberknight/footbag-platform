@@ -382,7 +382,6 @@ modifier-stub-related
 modifier-stub-trick-add
 modifier-stub-trick-list
 modifier-stub-what
-modifier-subtitle
 moves-table
 moves-table-wrap
 moves-tag

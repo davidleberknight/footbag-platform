@@ -5696,12 +5696,6 @@ a.hashtag--media:hover {
 .symbolic-modifier-family {
   max-width: 920px;
 }
-.modifier-subtitle {
-  font-size: 1rem;
-  color: var(--text);
-  margin: var(--space-xs) 0 var(--space-xl) 0;
-  line-height: 1.5;
-}
 .symbolic-modifier-family .cross-base-list {
   list-style: none;
   padding: 0;
