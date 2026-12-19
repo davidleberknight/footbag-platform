@@ -53,9 +53,12 @@ CMD_START='(^|[;&|`({]|&&|\|\|)[[:space:]]*([A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*
 # these the guard read it as an argument and stayed silent.
 WRAPPERS='((env([[:space:]]+(-[A-Za-z-]*([[:space:]]+[A-Za-z_][A-Za-z0-9_]*)?|[A-Za-z_][A-Za-z0-9_]*=[^[:space:]]*))*|sudo([[:space:]]+-[A-Za-z]+)*|command|exec([[:space:]]+-[A-Za-z]+)*|nohup|time|xargs([[:space:]]+-[A-Za-z0-9]+)*)[[:space:]]+)*'
 
+# A search over a body or command reads a here-string, never a pipe: `grep -q`
+# exits at its first match, the writer then dies of SIGPIPE, and pipefail turns
+# the match into a miss.
 aws_reaching_text() {
-  printf '%s' "$1" | grep -Eq "${CMD_START}${WRAPPERS}aws([[:space:]]|$)" && return 0
-  printf '%s' "$1" | grep -Eq "${CMD_START}${WRAPPERS}terraform([[:space:]]+-[^[:space:]]+)*[[:space:]]+($TF_AWS_SUBCOMMANDS)([[:space:]]|$)" && return 0
+  grep -Eq "${CMD_START}${WRAPPERS}aws([[:space:]]|$)" <<<"$1" && return 0
+  grep -Eq "${CMD_START}${WRAPPERS}terraform([[:space:]]+-[^[:space:]]+)*[[:space:]]+($TF_AWS_SUBCOMMANDS)([[:space:]]|$)" <<<"$1" && return 0
   return 1
 }
 
@@ -243,7 +246,7 @@ body_reaches_aws() {
   # A reading that failed proves nothing, so it counts as a reach.
   view="$(code_view code "$1")" || return 0
   if [ "${view%%$'\n'*}" = $'\001W' ]; then
-    printf '%s' "$view" | grep -Eq '([A-Za-z_][A-Za-z0-9_]*=|:-|:=|[A-Za-z_][A-Za-z0-9_]*=\()["'"'"']?(aws|terraform)(["'"'"'}) \t]|$)' && return 0
+    grep -Eq '([A-Za-z_][A-Za-z0-9_]*=|:-|:=|[A-Za-z_][A-Za-z0-9_]*=\()["'"'"']?(aws|terraform)(["'"'"'}) \t]|$)' <<<"$view" && return 0
   fi
   aws_reaching_text "$view"
 }
@@ -271,13 +274,14 @@ script_is_aws_isolated() {
   # `sudo`, whose environment reset hands back the target user's credentials,
   # and `eval` or an interpreter's `-c`, which run a string this check cannot see.
   local sep='(^|[;&|(`{][[:space:]]*)'
-  if printf '%s\n' "$iso" | sed -e 's/^[[:space:]]*//' | grep -Eq \
+  iso="$(sed -e 's/^[[:space:]]*//' <<<"$iso")" || return 1
+  if grep -Eq \
       -e "${sep}((export|unset|declare|typeset|local|readonly)([[:space:]]+-[A-Za-z-]*)*[[:space:]]+)?AWS_[A-Z_]*(=|[[:space:]]|\$)" \
       -e "${sep}env([[:space:]]+[^[:space:]]+)*[[:space:]]+(-|-[A-Za-z]*[iu][A-Za-z]*|--unset(=[^[:space:]]*)?|--ignore-environment)([[:space:]]|\$)" \
       -e "${sep}exec[[:space:]]+-[A-Za-z]*c" \
       -e "${sep}sudo([[:space:]]|\$)" \
       -e "${sep}eval([[:space:]]|\$)" \
-      -e "${sep}(bash|sh|zsh|dash|ksh)([[:space:]]+-[-A-Za-z]+)*[[:space:]]+-[A-Za-z]*c([[:space:]]|\$)"; then
+      -e "${sep}(bash|sh|zsh|dash|ksh)([[:space:]]+-[-A-Za-z]+)*[[:space:]]+-[A-Za-z]*c([[:space:]]|\$)" <<<"$iso"; then
     return 1
   fi
   # Only plain setup may precede the call, each in one exact form: a `set` line
@@ -406,7 +410,7 @@ AWK
 command_candidates() {
   local toks t state="head" skipnext=0
   toks="$(printf '%s' "$COMMAND" | awk "$TOKEN_AWK")" || return 2
-  if printf '%s\n' "$toks" | grep -q $'^\001C$'; then return 2; fi
+  if grep -q $'^\001C$' <<<"$toks"; then return 2; fi
   while IFS= read -r t; do
     if [ "$t" = $'\001S' ]; then
       case "$state" in interp|operand) return 2 ;; esac
@@ -470,7 +474,7 @@ EOF
 # Without one, a command substitution or heredoc in, say, a commit message
 # runs nothing, and only a path in command position counts.
 if ! SH_CANDIDATES="$(command_candidates)"; then
-  if printf '%s' "$COMMAND" | grep -Eq '(^|[^A-Za-z0-9_./-])(bash|sh|zsh|dash|ksh|source|eval|xargs|sudo|su|doas|exec|ssh|env)([^A-Za-z0-9_-]|$)'; then
+  if grep -Eq '(^|[^A-Za-z0-9_./-])(bash|sh|zsh|dash|ksh|source|eval|xargs|sudo|su|doas|exec|ssh|env)([^A-Za-z0-9_-]|$)' <<<"$COMMAND"; then
     SH_CANDIDATES="$(printf '%s' "$COMMAND" | grep -oE "$SH_PATH" || true)"
   else
     SH_CANDIDATES="$(printf '%s' "$COMMAND" | grep -oE "${CMD_START}${SH_PATH}" | grep -oE "$SH_PATH" || true)"

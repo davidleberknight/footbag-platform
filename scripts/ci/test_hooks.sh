@@ -919,6 +919,14 @@ fi
 # including a quoted command substitution inside a quoted assignment.
 expect_script $'#!/usr/bin/env bash\nAWS_BIN="${X_AWS_BIN:-aws}"\nout="$("$AWS_BIN" sts get-caller-identity)"' ask
 
+# A match near the top of a long script is still a match. The tail is longer than
+# a pipe holds, so a search that stops at its first match while something is still
+# writing to it loses the match every time here, not once in a while.
+LONG_TAIL="$(yes 'true' | head -n 40000 || true)"
+expect_script $'#!/usr/bin/env bash\naws s3 ls\n'"$LONG_TAIL" ask
+expect_script $'#!/usr/bin/env bash\nAWS_BIN="${X_AWS_BIN:-aws}"\n"$AWS_BIN" s3 ls\n'"$LONG_TAIL" ask
+expect_script "${ISOLATED_HEAD}"$'\nunset AWS_CONFIG_FILE\naws s3 ls\n'"$LONG_TAIL" ask
+
 # The real tree: scripts that only print, test or pattern-match the CLI do not
 # prompt; the deploy still does, and so does a script whose AWS calls live in a
 # library it sources through a directory variable.

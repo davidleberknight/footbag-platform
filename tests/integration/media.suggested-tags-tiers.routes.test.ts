@@ -59,8 +59,12 @@ describe('GET /media/browse — suggested-tag tiers', () => {
 
   it('offers no tag the platform holds no media for', async () => {
     const res = await request(createApp()).get('/media/browse');
-    expect(res.text).not.toContain('#club_wellington');
-    expect(res.text).not.toContain('#event_2026_worlds_japan');
-    expect(res.text).not.toContain('#chinlone');
+    // The chips offered, not every mention on the page: the hashtag guide names
+    // example tags that need no media behind them.
+    const chips = [...res.text.matchAll(/class="tag-chip">([^<]+)</g)].map((m) => m[1].trim());
+    expect(chips).toContain('#community_fav');
+    expect(chips).not.toContain('#club_wellington');
+    expect(chips).not.toContain('#event_2026_worlds_japan');
+    expect(chips).not.toContain('#chinlone');
   });
 });
