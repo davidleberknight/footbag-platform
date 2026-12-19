@@ -1,14 +1,10 @@
 // Hashtag derivation for clubs promoted from legacy candidates.
 //
-// A promoted club must receive the same hashtag form it would have received
-// had the data pipeline pre-populated it, so promoted and pre-populated
-// sibling clubs stay consistent: a city-first cascade with country and
-// club-name fallbacks, then a numeric suffix. The pipeline de-collides
-// against a batch-level set; here the caller supplies a live taken-check
-// against the tags table instead. Text folds by the platform's one rule
-// (`slugifyForTag`), which the pipeline shares; the redundant-suffix stripping
-// and primary-city extraction must stay byte-compatible with the pipeline
-// implementation; parity unit tests pin them against pipeline-derived fixtures.
+// A club's hashtag is its permanent public address, so it names the country and
+// the place, and a club sharing its place is told apart by its own name, never by
+// a number. The club data pipeline derives launch clubs by the same rule, so a
+// promoted club and its pre-populated neighbour read alike; one table of cases
+// runs against both. Text folds by the platform's one rule (`slugifyForTag`).
 
 import { createHash } from 'crypto';
 import { countrySlug } from './countryUtils';
@@ -25,33 +21,11 @@ export function stableClubId(legacyClubKey: string): string {
   return 'club_' + createHash('sha1').update(legacyClubKey, 'utf8').digest('hex').slice(0, 24);
 }
 
-export function slugifyClubText(text: string): string {
-  return slugifyForTag(text ?? '');
-}
-
-// Suffixes that restate "footbag club" add no identity to a club hashtag;
-// longest patterns first so compound forms strip whole.
-const REDUNDANT_SUFFIXES = [
-  '_de_footbag_net_club', '_de_footbag_club', '_de_footbag',
-  '_footbag_net_club', '_hacky_sack_club', '_footbag_club', '_footbag',
-  '_club', '_fc',
-];
-
-export function stripRedundantSuffix(slug: string): string {
-  for (const suffix of REDUNDANT_SUFFIXES) {
-    if (slug.endsWith(suffix)) {
-      const trimmed = slug.slice(0, -suffix.length).replace(/^_+|_+$/g, '');
-      if (trimmed) return trimmed;
-    }
-  }
-  return slug;
-}
-
-function cleanClubName(name: string): string {
-  let n = name.replace(/\s*\([^)]*\)\s*/g, ' ');
-  n = n.replace(/^the\s+/i, '');
-  return n.trim();
-}
+// Words that say "footbag club" in a club's name and so tell no two clubs apart.
+const GENERIC_CLUB_WORDS = new Set([
+  'footbag', 'club', 'hacky', 'sack', 'hackysack', 'fc',
+  'the', 'a', 'of', 'de', 'du', 'la', 'le',
+]);
 
 // Multi-city values ("Calgary / Edmonton", "X and Y") keep only the first
 // city; parentheticals are dropped. Empty input yields ''.
@@ -63,41 +37,53 @@ export function extractPrimaryCity(city: string): string {
 }
 
 /**
- * Derive a unique `#club_{slug}` hashtag for a candidate being promoted.
- * City-first cascade: `#club_{city}`, `#club_{country}_{city}`,
- * `#club_{country}_{city}_{name}`; when the city is absent or equals the
- * country, the name leads: `#club_{name}`, `#club_{country}_{name}`. The
- * country slot holds the country's short token ("usa", "czech"), the same
- * token its clubs page address uses.
- * The first candidate not taken wins; cascade exhaustion appends a
- * numeric suffix to the most specific form.
+ * What a club's name says beyond its place and the words every club shares;
+ * empty when the club is named only for its city or country.
+ */
+function distinctiveClubName(name: string, country: string, city: string): string {
+  const place = new Set([
+    ...slugifyForTag(extractPrimaryCity(city)).split('_'),
+    ...slugifyForTag(country).split('_'),
+    ...countrySlug(country).split('_'),
+  ]);
+  return slugifyForTag(name.replace(/\s*\([^)]*\)\s*/g, ' '))
+    .split('_')
+    .filter((word) => !GENERIC_CLUB_WORDS.has(word) && !place.has(word))
+    .join('_');
+}
+
+/**
+ * A club's `#club_{country}_{city}` hashtag, or null when no honest one is free.
+ * The country slot holds the country's short token ("usa", "czech"), the same
+ * token its clubs page address uses. A club whose city's plain hashtag is taken
+ * adds what is distinctive in its name, then its state or province; with no
+ * city, its name follows the country.
  */
 export function deriveClubTag(
   name: string,
   country: string,
   city: string,
+  region: string,
   isTaken: (tagNormalized: string) => boolean,
-): string {
-  const nameSlug = stripRedundantSuffix(slugifyClubText(cleanClubName(name)));
-  const countryToken = countrySlug(country);
-  const citySlug = slugifyClubText(extractPrimaryCity(city));
+): string | null {
+  const citySlug = slugifyForTag(extractPrimaryCity(city));
+  const regionSlug = slugifyForTag(region);
+  const own = distinctiveClubName(name, country, city);
 
-  const candidates = (!citySlug || citySlug === countryToken)
-    ? [
-        `#club_${nameSlug}`,
-        `#club_${countryToken}_${nameSlug}`,
-      ]
-    : [
-        `#club_${citySlug}`,
-        `#club_${countryToken}_${citySlug}`,
-        `#club_${countryToken}_${citySlug}_${nameSlug}`,
-      ];
-
-  for (const candidate of candidates) {
-    if (!isTaken(candidate)) return candidate;
+  const bodies: string[] = [];
+  if (citySlug) {
+    bodies.push(citySlug);
+    if (own) bodies.push(`${citySlug}_${own}`);
+    if (regionSlug && regionSlug !== citySlug) {
+      bodies.push(`${regionSlug}_${citySlug}`);
+      if (own) bodies.push(`${regionSlug}_${citySlug}_${own}`);
+    }
+  } else {
+    bodies.push(own || slugifyForTag(name));
   }
-  const base = candidates[candidates.length - 1];
-  let suffix = 2;
-  while (isTaken(`${base}_${suffix}`)) suffix += 1;
-  return `${base}_${suffix}`;
+  for (const body of bodies) {
+    const candidate = `#club_${countrySlug(country)}_${body}`;
+    if (body && !isTaken(candidate)) return candidate;
+  }
+  return null;
 }

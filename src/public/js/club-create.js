@@ -4,7 +4,17 @@
   var cityInput = document.getElementById('city');
   var countryInput = document.getElementById('country');
   var slugInput = document.getElementById('slug');
+  var prefix = document.querySelector('[data-club-slug-prefix]');
   if (!cityInput || !slugInput) return;
+
+  // The country opens every club hashtag and is not the creator's to edit, so the
+  // fixed part in front of the field follows the country chosen above it.
+  function showCountry() {
+    if (!prefix || !window.footbagHashtagField) return;
+    prefix.textContent = '#club_' + (window.footbagHashtagField.countryFor(slugInput) || 'COUNTRY') + '_';
+  }
+  showCountry();
+  if (countryInput) countryInput.addEventListener('change', showCountry);
 
   var lastAutoSlug = '';
   // Whether a value the server showed back has been checked against the
@@ -18,7 +28,7 @@
   function slugPreview(text) {
     return fold && fold.isLoaded() ? fold.slugify(text) : '';
   }
-  // The line sits directly under the hashtag field, after its "#club_" group.
+  // The line sits directly under the hashtag field, after its fixed-prefix group.
   var note = fold ? fold.attachNote(slugInput, slugInput.parentNode) : null;
 
   function suggestFromCity() {

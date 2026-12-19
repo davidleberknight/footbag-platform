@@ -12,14 +12,14 @@
     <section class="content-section">
       <div class="section-heading"><h2>{{this.heading}}</h2></div>
       {{#each this.paragraphs}}
-        <p>{{#each this}}{{#if href}}{{{externalLink href label=text noIcon=true}}}{{else}}{{text}}{{/if}}{{/each}}</p>
+        <p>{{#each this}}{{#if href}}{{{externalLink href label=text}}}{{else}}{{text}}{{/if}}{{/each}}</p>
       {{/each}}
     </section>
   {{/each}}
 
   {{#if content.externalLink}}
     <p class="mt-4 mb-8">
-      <a href="{{content.externalLink.href}}" class="btn btn-outline" target="_blank" rel="noopener noreferrer">{{content.externalLink.label}}</a>
+      {{{externalLink content.externalLink.href label=content.externalLink.label class="btn btn-outline"}}}
     </p>
   {{/if}}
 

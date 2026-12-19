@@ -19,6 +19,7 @@
  *   - a member who lost their tier still reads their list but cannot edit
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import { newsItemPath } from '../fixtures/newsItemPath';
 import request from '../fixtures/supertestWithOrigin';
 import { flashCookieOf, flashValueOf } from '../fixtures/flashCookie';
 import BetterSqlite3 from 'better-sqlite3';
@@ -196,9 +197,9 @@ describe('the posts list', () => {
     expect(res.text).toContain(`href="/members/${AUTHOR_SLUG}/posts/${community}/edit"`);
     expect(res.text).not.toContain(`/posts/${hidden}/edit`);
     // Each shown post links to its own public page: the blog or the news feed.
-    expect(res.text).toContain(`href="/blog/${shown}"`);
-    expect(res.text).toContain(`href="/news/${community}"`);
-    expect(res.text).not.toContain(`href="/blog/${hidden}"`);
+    expect(res.text).toContain(`href="${withDb((db) => newsItemPath(db, shown))}"`);
+    expect(res.text).toContain(`href="${withDb((db) => newsItemPath(db, community))}"`);
+    expect(res.text).not.toContain(`href="${withDb((db) => newsItemPath(db, hidden))}"`);
     // The waiting announcement is changed on its own form, and can be withdrawn.
     expect(res.text).toContain(`href="/members/${AUTHOR_SLUG}/announce"`);
     expect(res.text).toContain(`action="/members/${AUTHOR_SLUG}/announce/withdraw"`);
@@ -254,7 +255,8 @@ describe('editing a published post', () => {
       title: 'My first jam, fixed', body: 'We kicked all evening.',
       published_at: PUBLISHED_AT, is_public: 1, news_type: 'blog_post', entity_type: null, entity_id: null,
     });
-    const page = await request(createApp()).get(`/blog/${postId}`);
+    // The address stays the one the post was published at, under its old title.
+    const page = await request(createApp()).get(`/blog/${AUTHOR_SLUG}/${PUBLISHED_AT.slice(0, 10).replace(/-/g, '_')}_my_first_jam`);
     expect(page.text).toContain('We kicked all evening.');
 
     const reviews = openReviews(postId);

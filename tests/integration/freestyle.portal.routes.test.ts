@@ -315,7 +315,7 @@ describe('GET /freestyle/history', () => {
   // typo or a dropped field in the service).
   it('renders the thesis, the intro, and every section heading and paragraph', async () => {
     const res = await page('/freestyle/history');
-    expect(res.text).toContain(`<p class="history-thesis">${escapeHbs(HISTORY_NARRATIVE.thesis)}</p>`);
+    expect(res.text).toContain(`<p>${escapeHbs(HISTORY_NARRATIVE.thesis)}</p>`);
     for (const p of HISTORY_NARRATIVE.intro) {
       expect(res.text, `Missing intro paragraph: ${p.slice(0, 40)}`).toContain(`<p>${escapeHbs(p)}</p>`);
     }

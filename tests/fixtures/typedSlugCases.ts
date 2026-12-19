@@ -15,6 +15,8 @@ export interface TypedSlugCase {
   typed: string;
   slug?: string;
   message?: string;
+  /** The club's country as its hashtag spells it, counted toward the length. */
+  country?: string;
 }
 
 const UNCONVERTIBLE_HASHTAG = 'The hashtag needs letters a to z or digits, and these letters have no a to z form.';
@@ -34,6 +36,8 @@ export const TYPED_SLUG_CASES: readonly TypedSlugCase[] = [
   { kind: 'club', typed: 'a', message: 'The hashtag needs at least 2 characters after #club_.' },
   { kind: 'club', typed: 'a'.repeat(94), slug: 'a'.repeat(94) },
   { kind: 'club', typed: 'a'.repeat(95), message: 'The hashtag is too long. Including #club_, it must be 100 characters or fewer.' },
+  { kind: 'club', typed: 'a'.repeat(90), country: 'usa', slug: 'a'.repeat(90) },
+  { kind: 'club', typed: 'a'.repeat(91), country: 'usa', message: 'The hashtag is too long. Including #club_, it must be 100 characters or fewer.' },
   { kind: 'club', typed: 'Москва', message: UNCONVERTIBLE_HASHTAG },
 
   { kind: 'event', typed: 'Doo Jam!', slug: 'doo_jam' },

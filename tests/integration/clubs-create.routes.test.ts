@@ -167,7 +167,7 @@ beforeAll(async () => {
 
   // Reserved tag for tag-collision check
   insertTag(db, {
-    tag_normalized: '#club_taken_slug',
+    tag_normalized: '#club_iceland_taken_slug',
     standard_type: 'club',
   });
 
@@ -218,14 +218,14 @@ describe('GET /clubs/create', () => {
     expect(res.text).toContain('href="/clubs"');
   });
 
-  it('tells the member the hashtag is the club address and cannot be changed later', async () => {
+  it('tells the member the hashtag is the club address and only an administrator changes it later', async () => {
     const res = await request(createApp())
       .get('/clubs/create')
       .set('Cookie', authCookie(HAPPY_ID));
     expect(res.status).toBe(200);
     // No member path moves a hashtag after creation, so a creator who is not
-    // told so learns it only when a typo is already permanent.
-    expect(res.text).toContain('cannot be changed after the club is created');
+    // told so learns it only once a typo needs an administrator to correct it.
+    expect(res.text).toContain('only an administrator can change it');
     expect(res.text).toContain('the address of its page');
   });
 });
@@ -278,10 +278,10 @@ describe('POST /clubs/create', () => {
       .set('Content-Type', 'application/x-www-form-urlencoded')
       .send(formData());
     expect(res.status).toBe(303);
-    expect(res.headers.location).toBe('/clubs/club_denver');
+    expect(res.headers.location).toBe('/clubs/club_usa_denver');
 
     const detail = await request(app)
-      .get('/clubs/club_denver')
+      .get('/clubs/club_usa_denver')
       .set('Cookie', authCookie(HAPPY_ID));
     expect(detail.status).toBe(200);
     expect(detail.text).toContain('Mile High Footbag');
@@ -290,7 +290,7 @@ describe('POST /clubs/create', () => {
   it('inserts tag, club, leader, and affiliation rows', async () => {
     const db = new BetterSqlite3(dbPath, { readonly: true });
 
-    const tag = db.prepare(`SELECT * FROM tags WHERE tag_normalized = '#club_denver'`).get() as Record<string, unknown>;
+    const tag = db.prepare(`SELECT * FROM tags WHERE tag_normalized = '#club_usa_denver'`).get() as Record<string, unknown>;
     expect(tag).toBeDefined();
     expect(tag.is_standard).toBe(1);
     expect(tag.standard_type).toBe('club');
@@ -355,7 +355,7 @@ describe('POST /clubs/create', () => {
   // refuse: a fold onto a hashtag already taken is refused at once.
   it('refuses a typed hashtag whose folded form is taken, without the fold notice', async () => {
     const db = new BetterSqlite3(dbPath);
-    insertTag(db, { tag_normalized: '#club_zurich_foldtaken', tag_display: '#club_zurich_foldtaken' });
+    insertTag(db, { tag_normalized: '#club_usa_zurich_foldtaken', tag_display: '#club_usa_zurich_foldtaken' });
     db.close();
     const res = await request(createApp())
       .post('/clubs/create')
@@ -364,7 +364,7 @@ describe('POST /clubs/create', () => {
       .send(formData({ slug: 'Zürich-Foldtaken', name: 'Foldtaken Hashtag Kickers' }));
     expect(res.status).toBe(422);
     expect(res.text).toContain('form-error-banner');
-    expect(res.text).toContain('#club_zurich_foldtaken');
+    expect(res.text).toContain('#club_usa_zurich_foldtaken');
     expect(res.text).not.toContain('class="form-notice"');
   });
 
@@ -394,7 +394,7 @@ describe('POST /clubs/create', () => {
     const db = new BetterSqlite3(dbPath, { readonly: true });
     // A created club reserves its hashtag, so no tag row means no club.
     const made = db.prepare(`SELECT count(*) AS n FROM tags WHERE tag_normalized IN (${cases.map(() => '?').join(',')})`)
-      .get(...cases.map(([, f]) => `#club_${f}`)) as { n: number };
+      .get(...cases.map(([, f]) => `#club_usa_${f}`)) as { n: number };
     db.close();
     expect(made.n).toBe(0);
   });
@@ -428,7 +428,7 @@ describe('POST /clubs/create', () => {
     expect(second.status).toBe(303);
     const db = new BetterSqlite3(dbPath, { readonly: true });
     const made = db.prepare('SELECT count(*) AS n FROM tags WHERE tag_normalized = ?')
-      .get('#club_zurich_resubmit') as { n: number };
+      .get('#club_usa_zurich_resubmit') as { n: number };
     db.close();
     expect(made.n).toBe(1);
   });
@@ -463,7 +463,7 @@ describe('POST /clubs/create', () => {
     const tags = db.prepare("SELECT tag_normalized FROM tags WHERE tag_normalized LIKE '#club_%pasted_kick'")
       .all() as { tag_normalized: string }[];
     db.close();
-    expect(tags.map((t) => t.tag_normalized)).toEqual(['#club_pasted_kick']);
+    expect(tags.map((t) => t.tag_normalized)).toEqual(['#club_usa_pasted_kick']);
   });
 
   // A letter with no a to z form is refused, never dropped.
@@ -477,7 +477,7 @@ describe('POST /clubs/create', () => {
     expect(res.text).toContain('form-error-banner');
     expect(res.text).not.toContain('class="form-notice"');
     const db = new BetterSqlite3(dbPath, { readonly: true });
-    const made = db.prepare("SELECT count(*) AS n FROM tags WHERE tag_normalized LIKE '#club_tokyo%'")
+    const made = db.prepare("SELECT count(*) AS n FROM tags WHERE tag_normalized LIKE '#club_usa_tokyo%'")
       .get() as { n: number };
     db.close();
     expect(made.n).toBe(0);
@@ -492,8 +492,8 @@ describe('POST /clubs/create', () => {
       .set('Content-Type', 'application/x-www-form-urlencoded')
       .send(formData({ name: 'Two Led Third Club', city: 'Tacoma', slug: 'two_led_third' }));
     expect(third.status).toBe(303);
-    expect(third.headers.location).toBe('/clubs/club_two_led_third');
-    expect(rowCounts(COLEAD_TWO_ID, '#club_two_led_third')).toEqual({ tags: 1, leaders: 3, current: 3 });
+    expect(third.headers.location).toBe('/clubs/club_usa_two_led_third');
+    expect(rowCounts(COLEAD_TWO_ID, '#club_usa_two_led_third')).toEqual({ tags: 1, leaders: 3, current: 3 });
 
     const fourth = await request(createApp())
       .post('/clubs/create')
@@ -501,7 +501,7 @@ describe('POST /clubs/create', () => {
       .set('Content-Type', 'application/x-www-form-urlencoded')
       .send(formData({ name: 'Two Led Fourth Club', city: 'Tacoma', slug: 'two_led_fourth' }));
     expect(fourth.status).toBe(422);
-    expect(rowCounts(COLEAD_TWO_ID, '#club_two_led_fourth')).toEqual({ tags: 0, leaders: 3, current: 3 });
+    expect(rowCounts(COLEAD_TWO_ID, '#club_usa_two_led_fourth')).toEqual({ tags: 0, leaders: 3, current: 3 });
   });
 
   // Defect caught: a member already co-leading three clubs creates a fourth.
@@ -512,7 +512,7 @@ describe('POST /clubs/create', () => {
       .set('Content-Type', 'application/x-www-form-urlencoded')
       .send(formData({ name: 'New Club', slug: 'leader_new' }));
     expect(res.status).toBe(422);
-    expect(rowCounts(LEADER_ID, '#club_leader_new')).toEqual({ tags: 0, leaders: 3, current: 3 });
+    expect(rowCounts(LEADER_ID, '#club_usa_leader_new')).toEqual({ tags: 0, leaders: 3, current: 3 });
     // The refused form is drawn again, filled in, to post to the same handler.
     expect(res.text).toContain('action="/clubs/create"');
     expect(res.text).toContain('value="New Club"');
@@ -527,7 +527,7 @@ describe('POST /clubs/create', () => {
       .set('Content-Type', 'application/x-www-form-urlencoded')
       .send(formData({ name: 'Cap Club New', slug: 'cap_new' }));
     expect(res.status).toBe(422);
-    expect(rowCounts(CAPPED_ID, '#club_cap_new')).toEqual({ tags: 0, leaders: 0, current: 3 });
+    expect(rowCounts(CAPPED_ID, '#club_usa_cap_new')).toEqual({ tags: 0, leaders: 0, current: 3 });
   });
 
   it('returns 422 for exact name+country duplicate', async () => {
@@ -550,7 +550,7 @@ describe('POST /clubs/create', () => {
       .set('Content-Type', 'application/x-www-form-urlencoded')
       .send(formData({ name: 'Tag Collision Club', country: 'Iceland', slug: 'taken_slug' }));
     expect(res.status).toBe(422);
-    expect(res.text).toContain('#club_taken_slug is already taken');
+    expect(res.text).toContain('#club_iceland_taken_slug is already taken');
     // A bare refusal leaves the member guessing; the story asks for a
     // suggestion to add something that tells the clubs apart.
     expect(res.text).toContain('sets your club apart');
@@ -564,7 +564,7 @@ describe('POST /clubs/create', () => {
       .set('Content-Type', 'application/x-www-form-urlencoded')
       .send(formData({ name: 'Portland FC', city: 'portland', slug: '', country: 'US' }));
     expect(res.status).toBe(303);
-    expect(res.headers.location).toBe('/clubs/club_portland');
+    expect(res.headers.location).toBe('/clubs/club_usa_portland');
 
     const db = new BetterSqlite3(dbPath, { readonly: true });
     const club = db.prepare(`SELECT city FROM clubs WHERE name = 'Portland FC'`).get() as { city: string };
@@ -622,14 +622,14 @@ describe('POST /clubs/create submitted twice', () => {
 
     const first = await post();
     expect(first.status).toBe(303);
-    expect(first.headers.location).toBe('/clubs/club_repeat_boulder');
-    const afterFirst = createState(REPEAT_ID, '#club_repeat_boulder');
+    expect(first.headers.location).toBe('/clubs/club_usa_repeat_boulder');
+    const afterFirst = createState(REPEAT_ID, '#club_usa_repeat_boulder');
     expect(afterFirst.createdAudits).toBe(1);
 
     const second = await post();
     expect(second.status).toBe(303);
     expect(second.headers.location).toBe(first.headers.location);
-    expect(createState(REPEAT_ID, '#club_repeat_boulder')).toEqual(afterFirst);
+    expect(createState(REPEAT_ID, '#club_usa_repeat_boulder')).toEqual(afterFirst);
 
     const flash = ((second.headers['set-cookie'] as unknown as string[] | undefined) ?? [])
       .find((c) => c.startsWith('footbag_flash='))?.split(';')[0];
@@ -641,14 +641,14 @@ describe('POST /clubs/create submitted twice', () => {
     expect(landed.text).toContain('Repeat Footbag');
     // The success message names the club's hashtag, so a new leader learns the tag
     // their members' photos fill the gallery under.
-    expect(landed.text).toMatch(/<div class="form-success-banner" role="status">[^<]*#club_repeat_boulder[^<]*<\/div>/);
+    expect(landed.text).toMatch(/<div class="form-success-banner" role="status">[^<]*#club_usa_repeat_boulder[^<]*<\/div>/);
   });
 
   // Defect caught: a creator who goes back, edits a field and submits again is
   // told the club was created and sent to it, while the edit is silently
   // dropped.
   it('the creator\'s resubmission with a changed field is not a repeat, and writes nothing', async () => {
-    const before = createState(REPEAT_ID, '#club_repeat_boulder');
+    const before = createState(REPEAT_ID, '#club_usa_repeat_boulder');
     expect(before.createdAudits).toBe(1);
     const res = await request(createApp())
       .post('/clubs/create')
@@ -661,14 +661,14 @@ describe('POST /clubs/create submitted twice', () => {
     expect(res.status).toBe(422);
     expect(res.headers.location).toBeUndefined();
     expect(res.text).not.toContain('form-success-banner');
-    expect(createState(REPEAT_ID, '#club_repeat_boulder')).toEqual(before);
+    expect(createState(REPEAT_ID, '#club_usa_repeat_boulder')).toEqual(before);
   });
 
   // Defect caught: a member who co-leads a club somebody else created can
   // "create" it again by typing its name and country, and is sent to it as if
   // they had founded it instead of being refused.
   it('a co-leader of a same-named club they did not create is refused, not taken for a repeat', async () => {
-    const before = createState(LEADER_ID, '#club_leader_same_name');
+    const before = createState(LEADER_ID, '#club_usa_leader_same_name');
     const res = await request(createApp())
       .post('/clubs/create')
       .set('Cookie', authCookie(LEADER_ID))
@@ -677,7 +677,7 @@ describe('POST /clubs/create submitted twice', () => {
     expect(res.status).toBe(422);
     expect(res.headers.location).toBeUndefined();
     expect(res.text).not.toContain('form-success-banner');
-    expect(createState(LEADER_ID, '#club_leader_same_name')).toEqual(before);
+    expect(createState(LEADER_ID, '#club_usa_leader_same_name')).toEqual(before);
   });
 });
 
@@ -964,7 +964,7 @@ describe('POST /clubs/create — typed text is cleaned before it is checked', ()
       return db.prepare(
         `SELECT c.name, c.description, c.city, c.region FROM clubs c
          JOIN tags t ON t.id = c.hashtag_tag_id WHERE t.tag_normalized = ?`,
-      ).get(`#club_${slug}`) as Record<string, unknown> | undefined;
+      ).get(`#club_usa_${slug}`) as Record<string, unknown> | undefined;
     } finally { db.close(); }
   }
 

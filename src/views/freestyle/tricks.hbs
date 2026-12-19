@@ -43,9 +43,8 @@
 
   {{! ── Orientation tiles: one wrapping row of two closed disclosures holding
       the beginner links and the how-tricks-are-built primer, ordered beginner
-      to expert. Every tile in the row
-      behaves the same way (opens in place, independently, nothing persists),
-      so the row carries no control that navigates away. An open tile stretches
+      to expert, then a card leading to the names still being confirmed. The two
+      disclosures open in place, independently, and nothing persists. An open tile stretches
       to the full row and the rest reflow. Every view and every selected
       group carries them, so beginner help is one click away wherever a
       reader lands. ── }}
@@ -85,8 +84,14 @@
         </ul>
       </div>
     </details>
+    <div class="dict-tile">
+      <div class="dict-tile-body">
+        <span class="dict-tile-title">Emerging Vocabulary</span>
+        <span class="dict-tile-hint mb-4">Names still being discussed by experts</span>
+        <a class="btn btn-outline btn-sm" href="/freestyle/emerging-vocabulary">Emerging Vocabulary</a>
+      </div>
+    </div>
   </div>
-  <p>Names still being confirmed are listed under <a href="/freestyle/observational">Emerging Vocabulary</a>.</p>
 
   {{#if content.activeFamily}}
   <p class="browse-view-intro">{{content.familyFilterIntro}}

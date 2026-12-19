@@ -10,8 +10,8 @@
 # Default with no flags = code-only: ship code + docker images, then run the
 # post-deploy smoke checks (no test suite runs); the staging DB and S3 media are left untouched. A DB rebuild + staging
 # replace is opt-in via --from-csv (committed CSVs), --all-data or
-# --public-data. Media sync to S3 is opt-in via -m / --sync-media (default
-# off). The media clean-sync step still prompts before acting.
+# --public-data, and the media sync to S3 rides with it unless --no-media is
+# given (staging only); with -r it is opt-in via -m / --sync-media.
 #
 # Mirror is NEVER required at deploy time. Committed seed CSVs carry all
 # mirror-extracted data forward. Mirror extraction is an upstream
@@ -49,9 +49,11 @@ check (not `npm test`, which is the local unit and integration run — see ALWAY
 staging DB and S3 media are left untouched. A DB rebuild + staging replace is
 opt-in via --from-csv, --all-data or --public-data, and the media sync rides with it: a
 rebuild reseeds curated media and mints new storage keys, so the bytes ship too
-or the rows point at objects that are not there. On a code-only deploy the media
-sync stays opt-in via -m / --sync-media. Opt out of the coupled sync with
---no-media. Prompts before the media clean-sync step.
+or the rows point at objects that are not there. Opt out of the coupled sync with
+--no-media (staging only); with -r it is opt-in via -m / --sync-media. A deploy that
+ships a database is refused, before the host changes, when that database names
+media neither in the bucket nor in the upload. A code-only deploy uploads no
+media; scripts/upload-curated-media.sh uploads it alone.
 
 MODES (mutually exclusive)
 ─────────────────────────────────────────────────────────────────────
@@ -61,8 +63,8 @@ MODES (mutually exclusive)
                                replace the DB.
   -r, --reuse-local-db         Don't rebuild local DB; ship current
                                ./database/footbag.db to staging as-is.
-  -k, --keep-staging-db        Don't touch staging DB at all. Code + media
-                               still ship. (Now equivalent to no flags.)
+  -k, --keep-staging-db        Don't touch staging DB or media at all. Code
+                               still ships. (Now equivalent to no flags.)
   --accept-older-release       With -k on production only: ship a release
                                older than the database, lacking a
                                contraction migration it has had, as an
@@ -108,8 +110,8 @@ DATA SOURCE (opt-in DB rebuild; mutually exclusive)
                                other member row staging held. Those stay gone
                                until a maintainer's next --all-data rebuild.
                                Seeds personas and syncs media like any rebuild.
-  --no-media, --no-personas    Opt out of the media sync (+ S3 clean wipe)
-                               or the persona seed (staging only) that a
+  --no-media, --no-personas    Staging only. Opt out of the media sync (+ S3
+                               clean wipe) or the persona seed that a
                                rebuild turns on; -W keeps the S3 sync
                                additive.
 
@@ -122,9 +124,9 @@ MODIFIERS
                                is deliberately NOT covered by it.
   -m, --sync-media             Opt in to the S3 media cycle: rebuild curated
                                media from /curated/ and sync it to the bucket.
-                               Default OFF (curated DB rows still ship every
-                               deploy; S3 bytes persist across deploys). Pass
-                               this only when curated binaries changed.
+                               A rebuild does this already; pass it with -r
+                               when curated binaries changed. Refused on a
+                               code-only deploy, which uploads no media.
   -W, --no-s3-wipe             When media sync runs (-m), skip --delete flag;
                                still sync new bytes additively.
   --seed-test-personas         After the deploy completes, run the persona
@@ -421,6 +423,11 @@ if [[ "${DEPLOY_TARGET:-footbag-staging}" == "footbag-production" ]]; then
     echo "       --refresh-test-personas." >&2
     exit 2
   fi
+  if [[ "$NO_MEDIA_FLAG" == "yes" ]]; then
+    cr_error "--no-media is not available on production: a database ships with the media it"
+    echo "       names. The upload only adds files and deletes nothing." >&2
+    exit 2
+  fi
   # The typed confirmation lives in the wrapper alone, so a real production run
   # of this file is refused unless the wrapper started it. The parent is read
   # from the process table, which no exported variable can stand in for. A dry
@@ -571,11 +578,19 @@ fi
 # storage keys from the source bytes and writes rows referencing them; shipping
 # that database without shipping the bytes installs rows pointing at objects that
 # were never uploaded, and every affected image, poster and video 404s from the
-# moment the deploy finishes. Nothing downstream notices, which is why this is
-# coupled here rather than left to the operator to remember. --no-media still
-# opts out, for the case where the bytes are known to be already in place.
+# moment the deploy finishes. The rebuild leaf refuses that before it changes the
+# host, and the coupling here keeps an ordinary rebuild from meeting the refusal.
+# --no-media still opts out on staging, where the bytes are already in place.
 if [[ "$REBUILD_LOCAL" == "yes" && "$REPLACE_STAGING" == "yes" && "$NO_MEDIA_FLAG" != "yes" ]]; then
   SYNC_MEDIA_FLAG="yes"
+fi
+
+# A code-only deploy uploads nothing, so a media request on one is refused rather
+# than dropped: its success would read as the media having arrived.
+if [[ "$SYNC_MEDIA_FLAG" == "yes" && "$REPLACE_STAGING" != "yes" ]]; then
+  cr_error "-m/--sync-media uploads nothing on a code-only deploy; it needs a mode that ships a database."
+  echo "       To upload media alone: bash scripts/upload-curated-media.sh --target <environment>" >&2
+  exit 2
 fi
 
 # Clean-sync defaults: Y if a DB rebuild is happening (removes S3 objects that

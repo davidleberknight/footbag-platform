@@ -10,8 +10,11 @@ import {
   authenticatedNoindexFinding,
   canariesShown,
   duplicateTitleFindings,
+  heroFindings,
+  internalIdFindings,
   ledgerFindings,
   markupFindings,
+  outsideLinkFindings,
   storyIdsFrom,
   openRedirectFinding,
   privacyLeakFindings,
@@ -91,6 +94,72 @@ describe('title and h1', () => {
     expect(titleAndH1Findings(page('', '<title>  </title>'))).toEqual(['empty <title>']);
     expect(titleAndH1Findings(page('', '<title>A</title><title>B</title>'))).toEqual(['expected one <title>, found 2']);
     expect(titleAndH1Findings(CLEAN)).toEqual([]);
+  });
+});
+
+describe('page hero', () => {
+  const hero = (inner: string) => page(`<div class="hero hero-sm"><div>${inner}</div></div><p>Body text of any length.</p>`);
+  const crumbs = '<nav class="breadcrumb" aria-label="Breadcrumb"><a href="/freestyle">Freestyle</a></nav>';
+
+  it('passes breadcrumbs, a title, one sentence and a notice', () => {
+    expect(heroFindings(hero(
+      `${crumbs}<h1>Sets</h1><p class="hero-subtitle">How tricks begin.</p>`
+      + '<div class="form-success-banner" role="status"><p>Saved. All of it was kept for you.</p></div>',
+    ))).toEqual([]);
+  });
+
+  it('flags each thing a hero may not hold', () => {
+    const planted: Array<[string, RegExp]> = [
+      ['<p class="hero-eyebrow">Modifier</p><h1>Sets</h1>', /something besides/],
+      ['<h1>Sets</h1><p class="hero-subtitle">Two short. Sentences here.</p>', /more than one sentence/],
+      ['<h1>Sets</h1><p class="hero-subtitle">One line</p><p class="hero-subtitle">Another</p>', /2 lines/],
+    ];
+    for (const [inner, expected] of planted) {
+      const found = heroFindings(hero(inner));
+      expect(found, inner).toHaveLength(1);
+      expect(found[0]).toMatch(expected);
+    }
+  });
+});
+
+describe('links that leave the site', () => {
+  const self = ['footbag.org'];
+  const icon = '<svg class="external-link-icon"></svg>';
+  const attrs = 'target="_blank" rel="nofollow noopener noreferrer"';
+
+  it('passes a marked link, one whose text is the address, a picture link and an internal link', () => {
+    for (const ok of [
+      `<a href="https://example.org/a" ${attrs}>Moves${icon}</a>`,
+      `<a href="https://www.example.org/" ${attrs}>example.org</a>`,
+      `<a href="https://example.org/" ${attrs}><img src="/x.png" alt="Poster"></a>`,
+      '<a href="https://footbag.org/clubs">Clubs</a>',
+      '<a href="/clubs">Clubs</a>',
+    ]) expect(outsideLinkFindings(page(ok), self), ok).toEqual([]);
+  });
+
+  it('flags a link with no new tab, no protection, or no mark', () => {
+    expect(outsideLinkFindings(page('<a href="https://example.org/a">Moves</a>'), self)).toHaveLength(3);
+    const unmarked = outsideLinkFindings(page(`<a href="https://example.org/a" ${attrs}>Moves</a>`), self);
+    expect(unmarked).toHaveLength(1);
+    expect(unmarked[0]).toMatch(/does not show/);
+    // An address with no scheme still leaves the site, however it is quoted.
+    expect(outsideLinkFindings(page('<a href="//example.org/a">Moves</a>'), self)).toHaveLength(3);
+    expect(outsideLinkFindings(page("<a href='https://example.org/a'>Moves</a>"), self)).toHaveLength(3);
+    // A host that only begins with this site's name is another site.
+    expect(outsideLinkFindings(page('<a href="https://footbag.org.example.com/">Moves</a>'), self)).toHaveLength(3);
+  });
+});
+
+describe('internal names in public addresses', () => {
+  it('passes dated addresses and ordinary events, and flags record numbers and test names', () => {
+    expect(internalIdFindings(page(
+      '<a href="/news/2026_12_19_spring_jam">a</a><a href="/news/year/2026">b</a>'
+      + '<a href="/blog/jane_doe/2026_12_19_why_we_play">c</a><a href="/blog/year/2026">d</a>'
+      + '<a href="/events/event_2026_spring_jam">e</a><a href="/admin/news/news_abc">f</a>',
+    ))).toEqual([]);
+    expect(internalIdFindings(page('<a href="/news/news_0a1b2c">a</a>'))).toHaveLength(1);
+    expect(internalIdFindings(page('<a href="/blog/news_0a1b2c">a</a>'))).toHaveLength(1);
+    expect(internalIdFindings(page('<a href="/events/event_2026_persona_tester">x</a>'))).toHaveLength(1);
   });
 });
 

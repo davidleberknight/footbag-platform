@@ -50,6 +50,8 @@ export interface ValidateExternalUrlOptions {
   lookup?: DnsLookupFn;
   safeBrowsing?: SafeBrowsingAdapter;
   reachability?: HttpReachabilityAdapter;
+  /** A member's own profile links may lead to Facebook; every other field refuses it. */
+  allowFacebook?: boolean;
 }
 
 export async function validateExternalUrl(
@@ -63,7 +65,7 @@ export async function validateExternalUrl(
   if (trimmed.length === 0) {
     return { valid: true, normalizedUrl: null };
   }
-  const structural = rejectByShape(trimmed);
+  const structural = rejectByShape(trimmed, { allowFacebook: options.allowFacebook });
   if (structural) {
     return { valid: false, normalizedUrl: null, error: structural };
   }

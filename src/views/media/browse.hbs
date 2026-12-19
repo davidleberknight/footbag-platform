@@ -13,6 +13,12 @@
 
   {{#if content.isResultsMode}}
   <p class="mt-4 mb-4"><a href="/media/browse" class="btn btn-outline">Browse All Media</a></p>
+  {{> _set-count header=content.setHeader}}
+  {{else}}
+  <div class="form-actions mt-4">
+    <a href="/freestyle/media" class="btn btn-outline">Freestyle Trick Tutorials</a>
+    <a href="#browse-tags-help-heading" class="btn btn-outline">How Hashtags Work</a>
+  </div>
   {{/if}}
 
   {{#if content.unresolvedTokens.length}}
@@ -48,11 +54,11 @@
         {{/if}}
       </div>
 
-      {{#if content.hashtagIndex.hasHighlights}}
-      <div role="region" aria-labelledby="browse-highlight-heading">
-        <h2 id="browse-highlight-heading" class="browse-section-heading">Recent Events and Tutorials</h2>
+      {{#if content.hashtagIndex.hasRecentEvents}}
+      <div role="region" aria-labelledby="browse-events-heading">
+        <h2 id="browse-events-heading" class="browse-section-heading">Recent Events</h2>
         <ul class="tag-chip-row">
-          {{#each content.hashtagIndex.highlightTags}}
+          {{#each content.hashtagIndex.recentEventTags}}
           <li><a href="{{href}}" class="tag-chip">{{display}}</a></li>
           {{/each}}
         </ul>
@@ -73,9 +79,15 @@
       </div>
 
       <div class="browse-tags-help" role="region" aria-labelledby="browse-tags-help-heading">
-        <h2 id="browse-tags-help-heading">About Hashtags</h2>
-        <p>Popular hashtags are the most-used hashtags across the whole site. All hashtags lists the ones the community shares, in alphabetical order. Event and club hashtags follow fixed patterns (<code>#event_&lt;year&gt;_&lt;event_name&gt;</code>, <code>#club_&lt;location_or_name&gt;</code>). A hashtag only one member uses stays private to that member's gallery.</p>
-        {{> hashtag-slug-help noLink=true}}
+        <h2 id="browse-tags-help-heading">How Hashtags Work</h2>
+        <p>A hashtag groups photos and videos. Click one to see everything that carries it, or add it to your own uploads so they appear there too.</p>
+        <ul>
+          <li><strong>Event:</strong> its year and name, such as <code>#event_2025_beaver_open</code>. A World Footbag Championships uses "worlds" and the host country, such as <code>#event_2026_worlds_japan</code>.</li>
+          <li><strong>Club:</strong> its country, then its city or name, such as <code>#club_usa_portland</code>.</li>
+          <li><strong>Player:</strong> who appears in it, such as <code>#player_footbag_hacky</code>.</li>
+          <li><strong>Uploader:</strong> who shared it, such as <code>#by_jane_doe</code>. The site adds this for you.</li>
+        </ul>
+        <p>Hashtags and profile addresses use the letters a to z, digits and underscores. Accents are simplified and spaces become underscores, so "Swiss Jam" becomes <code>swiss_jam</code>. A hashtag only one member uses stays in that member's own gallery.</p>
       </div>
     </section>
   {{/unless}}

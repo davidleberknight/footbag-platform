@@ -2,6 +2,7 @@
 
 <div class="wrapper">
   {{> share-notices notices=content.notices}}
+  {{> _set-count header=content.setHeader}}
 
   {{#if content.gallery.description}}
     <p class="gallery-description">{{content.gallery.description}}</p>
@@ -10,7 +11,7 @@
   {{#if content.gallery.externalLinks.length}}
     <ul class="gallery-references">
       {{#each content.gallery.externalLinks}}
-        <li>External URL: {{{externalLink url noIcon=true}}}</li>
+        <li>External URL: {{{externalLink url}}}</li>
       {{/each}}
     </ul>
   {{/if}}

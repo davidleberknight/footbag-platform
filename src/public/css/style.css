@@ -304,8 +304,6 @@
      an inline color literal. */
   --glossary-inline-notation-bg:    rgba(0, 0, 0, 0.02);   /* faint inline-notation wash */
   --operational-glossary-target-bg: rgba(180, 83, 9, 0.06); /* warm amber deep-link highlight */
-  --notation-panel-bg:              rgba(0, 0, 0, 0.03);    /* fixed-width notation article panel */
-  --notation-panel-border:          rgba(0, 0, 0, 0.1);     /* its edge */
   /* Modifier-layering legend: one wash per notation layer, keyed to the same
      layer colours as the notation tokens (set, rotation, modifier, core family). */
   --modifier-layer-set-bg:          rgba(219, 234, 254, 0.42);
@@ -1968,6 +1966,15 @@ p.badge { display: block; width: fit-content; }
    rather than pushing the page past a phone's width. */
 .event-meta-row > * { overflow-wrap: anywhere; }
 
+.external-link-icon {
+  display: inline-block;
+  flex-shrink: 0;
+  width: 0.7em;
+  height: 0.7em;
+  margin-left: var(--space-xs);
+  vertical-align: baseline;
+}
+
 .event-external-link {
   display: inline-flex;
   align-items: center;
@@ -3528,22 +3535,6 @@ main fieldset > :not(:has(~ :not([type="hidden"]))) { margin-bottom: 0; }
    on a phone. */
 main pre[role="region"] { overflow-x: auto; }
 
-/* Verbatim historical-article reproduction (Jobs notation): monospace,
-   preserves the original ASCII layout, scrolls horizontally on narrow screens. */
-.notation-article-text {
-  font-family: var(--font-mono);
-  font-size: 0.9rem;
-  line-height: 1.5;
-  white-space: pre;
-  overflow-x: auto;
-  -webkit-overflow-scrolling: touch;
-  padding: var(--space-lg);
-  background: var(--notation-panel-bg);
-  border: 1px solid var(--notation-panel-border);
-  border-radius: var(--radius-sm);
-  margin: var(--space-lg) 0;
-}
-
 /* ── Bar-width buckets (By the Numbers charts) ──────────────────────────── */
 .gloss-bar-fill--w5 { width: 5%; } .gloss-bar-fill--w10 { width: 10%; } .gloss-bar-fill--w15 { width: 15%; }
 .gloss-bar-fill--w20 { width: 20%; } .gloss-bar-fill--w25 { width: 25%; } .gloss-bar-fill--w30 { width: 30%; }
@@ -3765,18 +3756,6 @@ a.hashtag--media:hover {
    vertical margin so adjacent cards never butt together. */
 .longform-article .dict-tile {
   margin: var(--space-md) 0;
-}
-
-/* ── Freestyle history: narrative thesis ──────────────────────────────── */
-.history-thesis {
-  font-family: var(--font-body);
-  font-size: 1.25rem;
-  line-height: 1.55;
-  font-style: italic;
-  color: var(--secondary);
-  border-left: 3px solid var(--secondary);
-  padding: var(--space-sm) 0 var(--space-sm) var(--space-lg);
-  margin: 0 0 var(--space-xl) 0;
 }
 
 /* ── Trick detail: role-aware notation display ──────────────────
@@ -4323,31 +4302,13 @@ a.hashtag--media:hover {
 }
 .sport-section .sport-section-more-info li { margin: var(--space-xs) 0; }
 
-/* Rules pages: index list + detail layout */
-.rules-index .rules-link-list {
-  list-style: none;
-  padding: 0;
-  margin: 0;
-}
-.rules-index .rules-link-list li {
-  padding: var(--space-sm) 0;
-  border-bottom: 1px solid var(--border);
-}
-.rules-index .rules-link-list li:last-child { border-bottom: none; }
+/* Rules pages: detail layout */
 /* Row padding spaces a row from the divider beside it; at the list's own top
    and bottom there is no divider, so the list's neighbours own that gap. */
-.rules-index .rules-link-list li:first-child,
 .symbolic-modifier-family .related-modifiers-list li:first-child,
 .set-detail-link-list li:first-child { padding-top: 0; }
-.rules-index .rules-link-list li:last-child,
 .symbolic-modifier-family .related-modifiers-list li:last-child,
 .set-detail-link-list li:last-child { padding-bottom: 0; }
-.rules-index .rules-authority {
-  display: block;
-  font-size: 0.9rem;
-  color: var(--text-muted);
-  margin-top: var(--space-xs);
-}
 .rules-detail .rules-meta {
   margin: 0 0 var(--space-md);
   font-size: 0.9rem;
@@ -5829,7 +5790,7 @@ a.hashtag--media:hover {
   font-weight: 500;
   vertical-align: 0.1em;
 }
-/* /freestyle/observational: observational-layer cards.
+/* /freestyle/emerging-vocabulary: observational-layer cards.
  * Visually distinct from a canonical dictionary row to make the layer
  * separation immediately legible. To keep observational entries from
  * reading as official: NO hashtag chip, NO ADD chip
@@ -5949,7 +5910,7 @@ a.hashtag--media:hover {
 }
 
 /* Tracked-vocabulary section: the broader documented-but-unpublished
-   name list, grouped by source, on /freestyle/observational. */
+   name list, grouped by source, on /freestyle/emerging-vocabulary. */
 .observational-tracked-list {
   margin: var(--space-sm) 0 var(--space-xl) 0;
   padding-left: 0;
@@ -6955,15 +6916,6 @@ a.dict-trick-row-title:hover { text-decoration: underline; }
   padding-left: var(--space-md);
   border-left: 3px solid var(--border);
 }
-.add-analysis-callout {
-  margin: var(--space-md) 0;
-  padding: var(--space-md) var(--space-lg);
-  background: var(--bg-light);
-  border-left: 3px solid var(--warn-strong);
-  border-radius: 0 var(--radius-xs) var(--radius-xs) 0;
-  line-height: 1.55;
-}
-
 .add-analysis-worked-examples {
   list-style: none;
   padding: 0;
@@ -7167,7 +7119,6 @@ a.dict-trick-row-title:hover { text-decoration: underline; }
   border-radius: var(--radius-2xs);
   white-space: nowrap;
 }
-.operator-status-pill--teaching         { background: var(--fern-100);  color: var(--fern-600); }
 .operator-status-pill--platform-tracked { background: var(--parch-250); color: var(--steel-600); }
 .operator-status-pill--doctrine-pending { background: var(--parch-250); color: var(--pending-umber); }
 .operator-row-descriptor {
@@ -7359,24 +7310,9 @@ a.dict-trick-row-title:hover { text-decoration: underline; }
 .glossary-operational-details > *:last-child { padding-bottom: var(--space-lg); }
 
 /* ─────────────────────────────────────────────────────────────────────────
-   Glossary pathway scaffolding. Two small components:
-   "Read next" section-footer line (compact, right-aligned, italic) and a
-   ★ flagship-example marker (tiny inline chip). Both deliberately small
-   to add navigation without visual clutter.
+   Glossary pathway scaffolding: a ★ flagship-example marker (tiny inline
+   chip), deliberately small to add navigation without visual clutter.
    ───────────────────────────────────────────────────────────────────────── */
-
-/* Read-next footer: one-line forward-pointing link at end of a section
-   or subsection. Right-aligned, italic, muted. The link text itself
-   stays upright for legibility. */
-.glossary-section-next {
-  margin: var(--space-lg) 0 0 auto;
-  font-size: 0.9rem;
-  color: var(--text);
-  text-align: right;
-  font-style: italic;
-  line-height: 1.45;
-}
-.glossary-section-next a { font-style: normal; }
 
 /* ★ flagship-example marker: tiny inline chip placed next to a trick
    name (e.g. ripwalk, mobius, flurry) on its first canonical pedagogical

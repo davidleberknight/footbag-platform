@@ -114,10 +114,10 @@ export const HISTORY_NARRATIVE: HistoryNarrativeSource = {
       heading: 'Naming, then notation, became necessary',
       paragraphs: [
         'A vocabulary can be carried in different ways, and freestyle outgrew each one in turn. While the moves were few, a trick could be passed from one player to the next by demonstration: watch it, copy it, learn its name. As the vocabulary grew, demonstration was not enough on its own, and consistent names became the way players shared tricks they might never see performed. But as the named tricks exploded, names alone began to fail. Two players could use the same word for different moves, or different words for the same one, and a name told you nothing about how a trick was actually built.',
-        'In 1995 a paper shared with the footbag community, titled "By the Way, Not the Name," proposed a way past this. Instead of identifying a trick by its name, it described the trick by its structure: a set, a series of movements, and a catch, written as a formula. Mirage stopped being only a name and became a form you could read on the page.',
+        'In 1995 Ben Job\'s message to the footbag.org mailing list, titled "By the Way, Not the Name," proposed a way past this. Instead of identifying a trick by its name, it described the trick by its structure: a set, a series of movements, and a catch, written as a formula. Mirage stopped being only a name and became a form you could read on the page.',
       ],
       links: [
-        { label: 'Ben Job\'s 1995 Notation Paper', href: '/freestyle/notation-article' },
+        { label: 'Ben Job\'s 1995 Notation Message', href: '/freestyle/notation-article' },
         { label: 'How Trick Names Work', href: '/freestyle/concepts#section-notation' },
       ],
     },

@@ -25,7 +25,7 @@ import { redactTokenPaths } from './lib/redactTokenPaths';
 import { renderForbidden, renderNotFound, renderServiceUnavailable } from './lib/controllerErrors';
 import { assetUrl, renderStylesheet } from './lib/assetVersion';
 import { countryFlag } from './services/countryUtils';
-import { externalLinkHelper } from './web/helpers/externalLink';
+import { externalLinkHelper, externalLinkIconHelper } from './web/helpers/externalLink';
 import { siteHrefHelper } from './web/helpers/siteHref';
 import { formatDate, formatDateRange } from './lib/handlebarsHelpers';
 import { ForbiddenError, RateLimitedError, ServiceUnavailableError } from './services/serviceErrors';
@@ -371,6 +371,7 @@ export function createApp(): express.Express {
         // `/css/style.css?v=<content-hash>`, so a deploy self-cache-busts.
         asset: (relPath: unknown) => assetUrl(typeof relPath === 'string' ? relPath : ''),
         externalLink: externalLinkHelper,
+        externalLinkIcon: externalLinkIconHelper,
         siteHref: siteHrefHelper,
         // Splits curator-authored prose on blank lines into paragraph
         // strings. Used by the trick detail page's ontology partials so

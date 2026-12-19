@@ -1,5 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
-import { handleControllerError, renderNotFound } from '../lib/controllerErrors';
+import { handleControllerError } from '../lib/controllerErrors';
 import { blogService } from '../services/blogService';
 
 const YEAR_PARAM = /^\d{4}$/;
@@ -23,8 +23,9 @@ export const blogController = {
   year(req: Request, res: Response, next: NextFunction): void {
     try {
       const rawYear = req.params.year;
+      // Not a year: an author whose profile name is "year" keeps their posts.
       if (typeof rawYear !== 'string' || !YEAR_PARAM.test(rawYear)) {
-        renderNotFound(res);
+        next('route');
         return;
       }
       const nowIso = new Date().toISOString();
@@ -39,14 +40,16 @@ export const blogController = {
     }
   },
 
-  /** GET /blog/:postId: one post's own page. */
+  /** GET /blog/:author/:address: one post's own page. */
   post(req: Request, res: Response, next: NextFunction): void {
     try {
       // Known by id and slug so the post's own author is offered its edit link.
       const viewer = req.isMember === true
         ? { isMember: true, memberId: req.user?.userId, slug: req.user?.slug }
         : { isMember: false };
-      const vm = blogService.getBlogPostPage(req.params.postId, new Date().toISOString(), viewer);
+      const vm = blogService.getBlogPostPage(
+        req.params.author, req.params.address, new Date().toISOString(), viewer,
+      );
       res.render('blog/post', vm);
     } catch (err) {
       handleControllerError(err, res, next, 'blog controller');

@@ -115,6 +115,11 @@ describe('seedPersona — composition by dimension', () => {
       club: { clubName: 'Fac Club', leader: true }, testingUsage: 'Factory composition check.', coverageNotes: ['club-leader'],
     });
     expect(p.clubId).toBeDefined();
+    // Defect caught: a seeded club's public address is a random code, where a
+    // real club's says its country and name.
+    const clubTag = db.prepare(`SELECT t.tag_normalized FROM clubs c JOIN tags t ON t.id = c.hashtag_tag_id WHERE c.id = ?`)
+      .get(p.clubId!) as { tag_normalized: string };
+    expect(clubTag.tag_normalized).toBe('#club_usa_fac_club');
     const aff = db.prepare(`SELECT COUNT(*) c FROM member_club_affiliations WHERE member_id = ? AND club_id = ?`).get(p.memberId, p.clubId!) as { c: number };
     expect(aff.c).toBe(1);
     const leader = db.prepare(`SELECT id FROM club_bootstrap_leaders WHERE claimed_member_id = ?`).get(p.memberId) as { id: string } | undefined;

@@ -46,7 +46,7 @@ const CONTENT_DRIVEN_PAGES = [
   '/freestyle/glossary',
   '/freestyle/sets',
   '/freestyle/operators',
-  '/freestyle/observational',
+  '/freestyle/emerging-vocabulary',
   '/freestyle/notation-article',
 ];
 

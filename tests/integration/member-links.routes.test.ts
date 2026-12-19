@@ -101,6 +101,16 @@ describe('POST /members/:slug/edit — external links validation', () => {
     expect(links[0].sort_order).toBe(0);
   });
 
+  // Defect caught: a member is refused their own Facebook page, which only the
+  // club, event, gallery and media link fields turn away.
+  it('saves a member\'s own Facebook link', async () => {
+    const { id, slug } = seedWriter();
+    const url = 'https://www.facebook.com/someone';
+    const res = await postEdit(slug, id, { link_label: 'Facebook', link_url: url });
+    expect(res.status).toBe(303);
+    expect(readLinks(id).map((l) => l.url)).toEqual([url]);
+  });
+
   it('rejects a disallowed scheme and writes no link', async () => {
     const { id, slug } = seedWriter();
     const res = await postEdit(slug, id, { link_label: 'Bad', link_url: 'javascript:alert(1)' });

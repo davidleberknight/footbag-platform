@@ -58,6 +58,8 @@ export interface LegalSection {
 
 export interface LegalContent {
   lastUpdated: string;
+  /** Opening prose the body carries ahead of the document, where a page has some. */
+  lead?: string;
   /** Accessible name of the page's table of contents. */
   tocLabel: string;
   sections: LegalSection[];
@@ -268,8 +270,9 @@ const COPYRIGHT_SECTION: LegalSection = {
 };
 
 // The Community Standards, in the wording the IFPA CTO adopted. Edit only on a new adoption.
-const COMMUNITY_STANDARDS_INTRO =
-  'These standards apply to everything members publish on footbag.org. They are short on purpose: if something is not covered here, ask whether it is respectful, honest, safe and about footbag.';
+const COMMUNITY_STANDARDS_INTRO = 'These standards apply to everything members publish on footbag.org.';
+const COMMUNITY_STANDARDS_LEAD =
+  'They are short on purpose: if something is not covered here, ask whether it is respectful, honest, safe and about footbag.';
 
 const COMMUNITY_STANDARDS_SECTIONS: LegalSection[] = [
   {
@@ -443,6 +446,7 @@ export const legalService = {
       },
       content: {
         lastUpdated: COMMUNITY_STANDARDS_LAST_UPDATED,
+        lead: COMMUNITY_STANDARDS_LEAD,
         tocLabel: 'Community Standards contents',
         sections: COMMUNITY_STANDARDS_SECTIONS,
       },

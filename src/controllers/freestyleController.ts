@@ -135,7 +135,7 @@ export const freestyleController = {
    * parameter is supplied. Otherwise renders the browse-view chain
    * (?view=add, ?view=family, ?view=set, ?view=modifier), where ?family=,
    * ?set= and ?modifier= name the one group a view shows. ?view=emerging
-   * redirects permanently to /freestyle/observational, and any other value
+   * redirects permanently to /freestyle/emerging-vocabulary, and any other value
    * renders the default ADD view.
    */
   tricksIndex(req: Request, res: Response, next: NextFunction): void {
@@ -295,7 +295,7 @@ export const freestyleController = {
     }
   },
 
-  /** GET /freestyle/observational — open investigations and the Name Archive;
+  /** GET /freestyle/emerging-vocabulary — open investigations and the Name Archive;
    *  ?q= searches the archive by name or source, ?outcome= narrows it. */
   observational(req: Request, res: Response, next: NextFunction): void {
     try {
@@ -306,6 +306,13 @@ export const freestyleController = {
     } catch (err) {
       handleControllerError(err, res, next, 'freestyle controller');
     }
+  },
+
+  /** GET /freestyle/observational — the page's old address; a search of its
+   *  archive keeps its query. */
+  observationalMoved(req: Request, res: Response): void {
+    const query = req.originalUrl.split('?')[1];
+    res.redirect(301, `/freestyle/emerging-vocabulary${query ? `?${query}` : ''}`);
   },
 
   /** GET /freestyle/modifier/:slug — teaching page when authored, else a

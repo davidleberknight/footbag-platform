@@ -3,7 +3,7 @@
 // Names in this set are under active synonym / historical-vocabulary reconciliation
 // and are NOT yet defensibly "genuinely unresolved". Until the reconciliation is
 // ratified, they must not appear on the PUBLIC Emerging Vocabulary surface
-// (/freestyle/observational): an obvious alias, abbreviation, retired name, or
+// (/freestyle/emerging-vocabulary): an obvious alias, abbreviation, retired name, or
 // spelling variant must never be shown to visitors as if it were novel vocabulary.
 // They remain fully visible with provenance on the admin curator workbench
 // (/admin/freestyle/emerging-vocabulary), which is where the reconciliation runs.

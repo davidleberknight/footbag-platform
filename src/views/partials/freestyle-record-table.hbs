@@ -36,7 +36,7 @@
         <td class="col-num">{{valueNumeric}}</td>
         {{#if ../showAdds}}<td class="col-adds">{{#if addsCount}}{{addsCount}}{{else}}&mdash;{{/if}}</td>{{/if}}
         <td class="col-date">{{#if achievedDate}}{{formatDate achievedDate}}{{else}}&mdash;{{/if}}</td>
-        <td>{{#if videoUrl}}<a href="{{videoUrl}}" class="video-link" target="_blank" rel="noopener noreferrer"><span aria-hidden="true">▶</span><span class="visually-hidden">Watch {{holderName}} {{trickName}} record video</span></a>{{else}}&mdash;{{/if}}</td>
+        <td>{{#if videoUrl}}<a href="{{videoUrl}}" class="video-link" target="_blank" rel="noopener noreferrer"><span aria-hidden="true">▶</span><span class="visually-hidden">Watch {{holderName}} {{trickName}} record video</span>{{externalLinkIcon}}</a>{{else}}&mdash;{{/if}}</td>
         {{#if ../showStatus}}<td>{{statusLabel}}</td>{{/if}}
       </tr>
       {{/each}}

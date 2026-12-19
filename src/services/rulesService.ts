@@ -35,7 +35,6 @@ import {
 interface RulesIndexLink {
   href: string;
   label: string;
-  shortTitle: string;
   authority: string;
   effective: string | null;
 }
@@ -67,7 +66,7 @@ const GROUP_INTROS: Record<string, string> = {
 // Keyed by `category/slug`, the same key as the rule page URL.
 const PAGE_INTROS: Record<string, string> = {
   'net/footbag-net':
-    'Footbag net is a court game played either one-on-one or two-on-two (singles or doubles) over a 5 ft. net.',
+    'Fast-paced foot volleyball over a 5-foot net.',
   'freestyle/footbag-freestyle':
     'Footbag Freestyle is a highly specialized version of footbag that focuses on technical skill, in terms of both depth and breadth.',
   'golf/footbag-golf':
@@ -90,7 +89,6 @@ function shapeIndexGroup(group: RuleCategoryGroup): RulesIndexGroup {
     links: group.pages.map((p) => ({
       href: `/rules/${p.category}/${p.slug}`,
       label: ruleDisplayTitle(p),
-      shortTitle: ruleDisplayTitle(p),
       authority: p.authority,
       effective: p.effective,
     })),

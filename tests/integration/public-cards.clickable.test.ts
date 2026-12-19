@@ -118,31 +118,25 @@ describe('club cards on a clubs country page', () => {
 });
 
 describe('IFPA hub cards on /ifpa', () => {
-  it('give each governance document one stretched link and keep the Read button out of the tab order', async () => {
+  it('give each governance document one button named for the document it opens', async () => {
     const res = await page('/ifpa');
     expect(res.status).toBe(200);
-    const window = new Window();
-    window.document.write(res.text);
-    const docCards = Array.from(window.document.querySelectorAll('.card'))
-      .filter((c) => c.querySelector('.card-title a.card-link'));
-    expect(docCards.length, 'governance document cards are shown').toBeGreaterThan(0);
-    for (const card of docCards) {
-      const titleHref = card.querySelector('.card-title a.card-link')!.getAttribute('href');
-      const repeats = Array.from(card.querySelectorAll('a.btn'));
-      expect(repeats).toHaveLength(1);
-      // Catches: the Read button still a tab stop, so a keyboard user meets
-      // every document twice.
-      expect(repeats[0].getAttribute('href')).toBe(titleHref);
-      expect(repeats[0].getAttribute('tabindex')).toBe('-1');
-      expect(repeats[0].getAttribute('aria-hidden')).toBe('true');
-    }
-    // Catches: a single-button card on the hub (join, Worlds bid, rules) left
-    // with a dead body.
     const linkedCards = cards(res.text).filter((v) => v.stretched.length + v.otherHrefs.length > 0);
+    // Catches: a card on the hub left with a dead body.
     expectOneStretchedLinkEach(linkedCards, '/ifpa');
-    // Join, governance documents, Worlds bid and rules: every card on the hub
-    // that leads anywhere is clickable.
-    expect(linkedCards.length).toBe(docCards.length + 3);
+    const docs = linkedCards.filter((v) => /^\/ifpa\/[^/]+$/.test(v.stretched[0].href));
+    expect(docs.length, 'governance document cards are shown').toBeGreaterThan(0);
+    for (const { stretched: [button], otherHrefs } of docs) {
+      // Catches: a button naming one document and opening another, or a second
+      // link so a keyboard user meets every document twice.
+      expect(otherHrefs, button.href).toEqual([]);
+      const doc = await page(button.href);
+      expect(doc.status, button.href).toBe(200);
+      expect(doc.text.match(/<h1>([^<]+)<\/h1>/)?.[1], button.href).toBe(button.text);
+    }
+    // Join, log in, governance documents, Worlds bid and rules: every card on
+    // the hub that leads anywhere is clickable.
+    expect(linkedCards.length).toBe(docs.length + 4);
   });
 });
 

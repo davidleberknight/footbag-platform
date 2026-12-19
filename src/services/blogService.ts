@@ -10,7 +10,8 @@
  *         dated item card (date, headline, the author on the meta line,
  *         excerpt). The year navigation links only to years holding posts, the
  *         current year by its landing address.
- *       - `/blog/:postId`, one post's page: its author and date, the body, and
+ *       - `/blog/{author}/{date}_{title}`, one post's page under its author's
+ *         current profile name: its author and date, the body, and
  *         the back link to the post's year.
  *   - The author's attribution: the display name for every viewer, linked to
  *     the author's profile only for a member viewer, because profiles are
@@ -41,7 +42,7 @@ import { newsExcerpt, renderNewsMarkdown } from '../lib/newsMarkdown';
 import type { DatedItemView } from '../types/datedItem';
 import type { PageViewModel } from '../types/page';
 import { getAdjacentArchiveYears } from './eventListing';
-import { newsDateText, newsYearOf } from './newsService';
+import { blogPostHref, newsDateText, newsYearOf } from './newsService';
 import { NotFoundError } from './serviceErrors';
 import { runSqliteRead } from './sqliteRetry';
 import { isTier2Plus } from './tierPredicates';
@@ -69,6 +70,7 @@ interface PublicBlogPostRow {
   title: string;
   body: string;
   published_at: string;
+  address_slug: string;
   author_display_name: string;
   author_slug: string;
 }
@@ -118,7 +120,7 @@ function toBlogDatedItem(row: PublicBlogPostRow, viewer: BlogViewer): DatedItemV
   return {
     date: newsDateText(row.published_at),
     title: row.title,
-    href: `/blog/${row.id}`,
+    href: blogPostHref(row.author_slug, row.address_slug),
     label: null,
     meta: [author.profileHref ? { text: author.name, href: author.profileHref } : { text: author.name }],
     excerpt: excerpt === '' ? null : excerpt,
@@ -188,9 +190,11 @@ export const blogService = {
   },
 
   /** One post's own page: its author and date, the body, and the link back to its year. */
-  getBlogPostPage(postId: string, nowIso: string, viewer: BlogViewer): PageViewModel<BlogPostContent> {
+  getBlogPostPage(
+    authorSlug: string, addressSlug: string, nowIso: string, viewer: BlogViewer,
+  ): PageViewModel<BlogPostContent> {
     return runSqliteRead('getBlogPostPage', () => {
-      const row = newsItems.getPublicBlogById.get(postId, nowIso) as PublicBlogPostRow | undefined;
+      const row = newsItems.getPublicBlogByAddress.get(authorSlug, addressSlug, nowIso) as PublicBlogPostRow | undefined;
       if (!row) throw new NotFoundError('Blog post not found.');
       const currentYear = newsYearOf(nowIso);
       const postYear = newsYearOf(row.published_at);

@@ -1,7 +1,7 @@
 /**
  * Emerging-view redirect: routes.
  *
- * ?view=emerging redirects permanently to /freestyle/observational (the
+ * ?view=emerging redirects permanently to /freestyle/emerging-vocabulary (the
  * dedicated Emerging Vocabulary page); any other unknown view renders the
  * default ADD view.
  */
@@ -31,10 +31,22 @@ afterAll(() => cleanupTestDb(dbPath));
 describe('/freestyle/tricks?view=emerging redirect', () => {
   // Defect caught: an old Emerging Vocabulary link landing on the ADD view
   // instead of the page that replaced it.
-  it('redirects to /freestyle/observational with status 301', async () => {
+  it('redirects to /freestyle/emerging-vocabulary with status 301', async () => {
     const res = await page('/freestyle/tricks?view=emerging');
     expect(res.status).toBe(301);
-    expect(res.headers['location']).toBe('/freestyle/observational');
+    expect(res.headers['location']).toBe('/freestyle/emerging-vocabulary');
+  });
+
+  // Defect caught: a shared link to the page's former address breaking, or
+  // losing the filter it carried.
+  it('moves the former address permanently, keeping the query', async () => {
+    const plain = await page('/freestyle/observational');
+    expect(plain.status).toBe(301);
+    expect(plain.headers['location']).toBe('/freestyle/emerging-vocabulary');
+    const filtered = await page('/freestyle/observational?status=open&q=a%20b');
+    expect(filtered.status).toBe(301);
+    expect(filtered.headers['location']).toBe('/freestyle/emerging-vocabulary?status=open&q=a%20b');
+    expect((await page('/freestyle/emerging-vocabulary')).status).toBe(200);
   });
 
   // Defect caught: the redirect widened to every unknown view, so a mistyped

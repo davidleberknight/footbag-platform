@@ -12,10 +12,5 @@
     {{#if header.identityLine}}
       <p class="hero-subtitle">{{header.identityLine}}</p>
     {{/if}}
-    {{#if header.query}}
-      <p class="hero-subtitle">
-        Showing {{header.query.totalItems}} {{header.query.totalItemsNoun}}{{#if header.query.byMember}} by {{#if header.query.byMember.href}}<a href="{{header.query.byMember.href}}" class="tag-chip-link">{{header.query.byMember.display}}</a>{{else}}{{header.query.byMember.display}}{{/if}}{{#if header.query.criteriaTags.length}},{{/if}}{{/if}}{{#if header.query.criteriaTags.length}} tagged: {{#each header.query.criteriaTags}}{{display}}{{#unless @last}} {{/unless}}{{/each}}{{/if}}{{#if header.query.excludeTags.length}} - Excluding {{header.query.excludeTagsNoun}}: {{#each header.query.excludeTags}}{{display}}{{#unless @last}} {{/unless}}{{/each}}{{/if}}
-      </p>
-    {{/if}}
   </div>
 </div>

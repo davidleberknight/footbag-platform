@@ -11,7 +11,11 @@
   grammar-aware visitors expand on demand.
 --}}
 
+{{#if content.ux2Pilot.summaryFitsHero}}
 {{> trick-hero summary=content.ux2Pilot.shortDescription}}
+{{else}}
+{{> trick-hero}}
+{{/if}}
 
 <div class="wrapper trick-shell">
 

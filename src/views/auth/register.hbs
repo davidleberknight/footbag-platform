@@ -164,6 +164,7 @@
         </div>
       </div>
 
+      {{> captcha-field content}}
       <div class="form-field">
         <input type="hidden" name="bylaws_agreed" value="0" />
         <label>
@@ -173,7 +174,6 @@
         {{#if content.fieldErrors.bylaws_agreed}}<p class="form-field-error" role="alert">{{content.fieldErrors.bylaws_agreed}}</p>{{/if}}
       </div>
 
-      {{> captcha-field content}}
       <button type="submit" class="btn btn-primary">Create Account</button>
     </form>
 

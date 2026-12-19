@@ -1,5 +1,5 @@
 {{!--
-  /freestyle/observational — Emerging Vocabulary: names from outside sources,
+  /freestyle/emerging-vocabulary — Emerging Vocabulary: names from outside sources,
   the open questions they wait on, and the record of every name.
 
   Observational layer ONLY: entries name their source in words, carry no
@@ -40,6 +40,7 @@
     </p>
     {{else}}
 
+    <p>{{content.lead}}</p>
     <p class="observational-layer-note">{{content.layerNote}}</p>
 
     {{! ── For a newcomer: what it takes to join the dictionary, and how to help.
@@ -104,7 +105,7 @@
         Every name the sources record, including those already settled. Search by name or
         source, or narrow by outcome.
       </p>
-      <form method="GET" action="/freestyle/observational#name-archive" class="filter-bar" role="search">
+      <form method="GET" action="/freestyle/emerging-vocabulary#name-archive" class="filter-bar" role="search">
         <label>
           Name or source
           <input type="text" name="q" value="{{content.archive.query}}" />

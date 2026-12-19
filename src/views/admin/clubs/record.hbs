@@ -85,10 +85,10 @@
       <p class="fs-sm">The hashtag is the club's address as well as its hashtag, so the club's page moves with it and every photo already carrying the hashtag follows. The old address stops working and nothing redirects from it, so any link already shared will lead nowhere.</p>
       <form method="POST" action="{{content.hashtagAction}}" class="form-block">
         <div class="form-field">
-          <label for="hashtag_slug">Hashtag, without the #club_ in front of it</label>
+          <label for="hashtag_slug">Hashtag, without the {{content.hashtagPrefix}} in front of it</label>
           <div class="hashtag-prefix-group">
-            <span class="hashtag-prefix">#club_</span>
-            <input type="text" id="hashtag_slug" name="hashtag_slug" value="{{content.form.hashtagSlug}}" maxlength="94" required data-hashtag-kind="club" data-hashtag-result-lead="The club's hashtag will be" />
+            <span class="hashtag-prefix">{{content.hashtagPrefix}}</span>
+            <input type="text" id="hashtag_slug" name="hashtag_slug" value="{{content.form.hashtagSlug}}" maxlength="94" required data-hashtag-kind="club" data-hashtag-country-token="{{content.hashtagCountryToken}}" data-hashtag-result-lead="The club's hashtag will be" />
           </div>
           {{> hashtag-slug-help}}
         </div>

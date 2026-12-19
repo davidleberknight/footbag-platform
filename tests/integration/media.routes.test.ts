@@ -524,6 +524,11 @@ describe('GET /media/freestyle-tutorials (legacy path)', () => {
   });
 });
 
+/** The line that opens a set page's body: how many items, and what chose them. */
+function setSummary(html: string): string {
+  return /<p>\s*Showing \d+ items?[\s\S]*?<\/p>/.exec(html)?.[0] ?? '';
+}
+
 describe('GET /media/:galleryId (named gallery)', () => {
   it('renders the gallery hero with the "Named Gallery: <name>" prefix and the description as a caption below', async () => {
     const app = createApp();
@@ -657,25 +662,24 @@ describe('GET /media/:galleryId (named gallery)', () => {
     expect(res.text).not.toContain('Related links');
   });
 
-  it('renders the criteria summary as a hero-subtitle line inside the hero block', async () => {
+  it('opens the body, not the hero, with how many items there are and which hashtags chose them', async () => {
     const app = createApp();
     const res = await request(app).get(`/media/${FH_GALLERY_ID}`);
     expect(res.status).toBe(200);
-    expect(res.text).toContain('class="hero-subtitle"');
     const heroOpen = res.text.search(/class="hero hero-sm[^"]*"/);
     const heroClose = res.text.indexOf('</div>\n</div>', heroOpen);
     expect(heroOpen).toBeGreaterThan(-1);
-    const heroBlock = res.text.slice(heroOpen, heroClose);
-    expect(heroBlock).toContain('items tagged');
-    expect(heroBlock).toContain('#curated');
+    expect(res.text.slice(heroOpen, heroClose)).not.toContain('items tagged');
+    const opening = setSummary(res.text);
+    expect(opening).toContain('items tagged');
+    expect(opening).toContain('#curated');
   });
 
   it('renders #by_<slug> as "items by <Name>" prose, not as a hashtag chip in the "tagged:" list', async () => {
     // Set up a gallery whose criteria includes both #by_<slug> and a
-    // regular hashtag (#footbags). Bug being regressed: the hero read
-    // "Showing 3 items tagged: David Mockingbird #footbags", which
-    // (a) treated the member name as a hashtag and (b) rendered
-    // green-on-green via the global `a { color: var(--primary) }` rule.
+    // regular hashtag (#footbags). Defect caught: the summary reading
+    // "Showing 3 items tagged: David Mockingbird #footbags", which treats
+    // the member name as a hashtag.
     const db = openDb();
     const byMemberTagId = insertFreeformTag(db, {
       tag_normalized: '#by_media_regular', tag_display: '#by_media_regular',
@@ -692,20 +696,18 @@ describe('GET /media/:galleryId (named gallery)', () => {
     const res = await request(app).get(`/media/${galleryId}`);
     expect(res.status).toBe(200);
 
-    const heroOpen = res.text.search(/class="hero hero-sm[^"]*"/);
-    const heroClose = res.text.indexOf('</div>\n</div>', heroOpen);
-    const heroBlock = res.text.slice(heroOpen, heroClose);
+    const summary = setSummary(res.text);
 
     // Prose form: "Showing N items by <Name>, tagged: #hashtag" — the
     // member name comes BEFORE "tagged:" with a comma separator, and the
     // hashtag list does NOT contain the name.
-    expect(heroBlock).toMatch(/items by <a [^>]*>Regular Member<\/a>, tagged:\s*#footbags/);
-    expect(heroBlock).not.toMatch(/tagged:[^<]*Regular Member/);
-    expect(heroBlock).not.toContain('#by_media_regular');
+    expect(summary).toMatch(/items by <a [^>]*>Regular Member<\/a>, tagged:\s*#footbags/);
+    expect(summary).not.toMatch(/tagged:[^<]*Regular Member/);
+    expect(summary).not.toContain('#by_media_regular');
     // The member name links to that member's public gallery (the same for every
     // viewer), never to the member-only profile.
-    expect(heroBlock).toContain('href="/media/browse?tag&#x3D;by_media_regular"');
-    expect(heroBlock).not.toMatch(/<a[^>]*href="\/members\/media_regular"/);
+    expect(summary).toContain('href="/media/browse?tag&#x3D;by_media_regular"');
+    expect(summary).not.toMatch(/<a[^>]*href="\/members\/media_regular"/);
   });
 
   it('falls back to the raw #by_<slug> tag when the slug does not resolve to an active member', async () => {
@@ -722,12 +724,9 @@ describe('GET /media/:galleryId (named gallery)', () => {
     const res = await request(app).get(`/media/${galleryId}`);
     expect(res.status).toBe(200);
 
-    const heroOpen = res.text.search(/class="hero hero-sm[^"]*"/);
-    const heroClose = res.text.indexOf('</div>\n</div>', heroOpen);
-    const heroBlock = res.text.slice(heroOpen, heroClose);
-
-    expect(heroBlock).toContain('#by_ghost_account');
-    expect(heroBlock).not.toMatch(/<a[^>]*href="\/members\/ghost_account"/);
+    const summary = setSummary(res.text);
+    expect(summary).toContain('#by_ghost_account');
+    expect(summary).not.toMatch(/<a[^>]*href="\/members\/ghost_account"/);
   });
 });
 

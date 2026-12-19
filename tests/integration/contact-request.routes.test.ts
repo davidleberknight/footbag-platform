@@ -3,7 +3,9 @@ import request from '../fixtures/supertestWithOrigin';
 import BetterSqlite3 from 'better-sqlite3';
 
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
-import { insertMember, createTestSessionJwt, insertMailingListSubscription } from '../fixtures/factories';
+import {
+  insertMember, createTestSessionJwt, insertMailingListSubscription, insertClub, insertClubLeader, insertTag,
+} from '../fixtures/factories';
 import { rowPin, snapshotIds } from '../fixtures/rowPinning';
 
 const { dbPath } = setTestEnv('3128');
@@ -52,6 +54,11 @@ beforeAll(async () => {
     login_email:  'admin-alerts-sub@example.com',
     is_admin:     1,
   });
+  insertClub(db, {
+    id: 'contact-club', name: 'Contact <Form> Club', country: 'USA', status: 'active', publiclyVisible: true,
+    hashtag_tag_id: insertTag(db, { standard_type: 'club', tag_normalized: '#club_usa_contact_form', tag_display: '#club_usa_contact_form' }),
+  });
+  insertClubLeader(db, { id: 'contact-club-leader', club_id: 'contact-club', member_id: OWNER_ID });
   // Subscribe the admin to admin-alerts so the M2 fan-out has a target.
   insertMailingListSubscription(db, {
     id: `mls-${ADMIN_SUBSCRIBER_ID}`,
@@ -110,6 +117,51 @@ describe('GET /members/:slug/contact-admin', () => {
       .set('Cookie', ownerCookie());
     expect(res.status).toBe(200);
     expect(res.text).toMatch(/value="identity_link_issue"\s+selected/);
+  });
+
+  // Defect caught: a co-leader with no way to ask for a hashtag change, a link
+  // opening an empty form so the administrator cannot tell which club is
+  // meant, or a request that never reaches the queue.
+  it('takes a co-leader from the club page to a form naming the club, and files the request', async () => {
+    const app = createApp();
+    const club = await request(app).get('/clubs/club_usa_contact_form').set('Cookie', ownerCookie());
+    const href = /href="(\/members\/[^"]*contact-admin[^"]*club_hashtag_correction[^"]*)"/.exec(club.text)?.[1]
+      ?.replace(/&amp;/g, '&').replace(/&#x3D;/g, '=');
+    expect(href).toBeTruthy();
+
+    const form = await request(app).get(href!).set('Cookie', ownerCookie());
+    expect(form.status).toBe(200);
+    expect(form.text).toMatch(/<option value="club_hashtag_correction"[^>]*\bselected/);
+    const message = /<textarea[^>]*name="message"[^>]*>([\s\S]*?)<\/textarea>/.exec(form.text)?.[1] ?? '';
+    expect(message).toContain('Contact &lt;Form&gt; Club (#club_usa_contact_form)');
+
+    const sent = await request(app)
+      .post(`/members/${OWNER_SLUG}/contact-admin`)
+      .set('Cookie', ownerCookie())
+      .type('form')
+      .send({ category: 'club_hashtag_correction', message: 'Club: #club_usa_contact_form. New hashtag: contact_crew' });
+    expect(sent.status).toBe(303);
+    const db = new BetterSqlite3(dbPath, { readonly: true });
+    const rows = db.prepare(
+      `SELECT detail_text FROM work_queue_items WHERE task_type = 'member_contact_request' AND entity_id = ?`,
+    ).all(OWNER_ID) as Array<{ detail_text: string }>;
+    db.close();
+    expect(rows.map((r) => r.detail_text)).toEqual(['Club: #club_usa_contact_form. New hashtag: contact_crew']);
+  });
+
+  // Defect caught: the request offered to someone who does not lead the club.
+  it('offers the hashtag request to no member who does not lead the club', async () => {
+    const res = await request(createApp()).get('/clubs/club_usa_contact_form').set('Cookie', strangerCookie());
+    expect(res.status).toBe(200);
+    expect(res.text).not.toContain('club_hashtag_correction');
+  });
+
+  it.each(['club_usa_nowhere', 'nowhere', 'Club_USA', ''])('opens an empty form for "%s", which names no club', async (club) => {
+    const res = await request(createApp())
+      .get(`/members/${OWNER_SLUG}/contact-admin?category=club_hashtag_correction&club=${club}`)
+      .set('Cookie', ownerCookie());
+    expect(res.status).toBe(200);
+    expect(/<textarea[^>]*name="message"[^>]*>([\s\S]*?)<\/textarea>/.exec(res.text)?.[1]).toBe('');
   });
 
   it('ignores a topic that is not one of its own, rather than refusing the form', async () => {

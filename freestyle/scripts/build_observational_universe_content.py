@@ -17,7 +17,7 @@ change only through a developer regenerating and deploying, which writes no audi
 
 Read-only over the committed observational-inputs CSVs. Emits a deterministic,
 typed TS content module that the freestyle service reads to render the
-/freestyle/observational governance surface (generated TS content,
+/freestyle/emerging-vocabulary governance surface (generated TS content,
 schema-free, reversible — no DB).
 
 The module is the DATA spine (one row per documented observational name +
@@ -235,7 +235,7 @@ INTAKE_BUCKETS = [
     "promotion_ready", "doctrine_pending", "unresolved_candidate",
     "alias", "equivalence", "duplicate_variant", "low_confidence", "doctrine_unresolved",
 ]
-# Public-facing (renders on /freestyle/observational): no individual names, no
+# Public-facing (renders on /freestyle/emerging-vocabulary): no individual names, no
 # internal ruling identifiers (per the no-individual-names-on-freestyle-views rule).
 BLOCKING_QUESTION = {
     "dod-ddd":  "Down-family compounds: which frame names the embedded base? (labeling only; the downs are ruled one family, a single structural decomposition with set/foot variants, and scoring is unaffected)",

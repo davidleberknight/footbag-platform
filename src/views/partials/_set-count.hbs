@@ -1,0 +1,12 @@
+{{!-- How much a media set holds and which hashtags chose it, the first line of
+      the body on every set surface. A count is supporting detail, so it sits
+      with the items it counts, not in the hero. Shaped by mediaService
+      SetHeaderView. --}}
+{{#if header.countLine}}
+<p>{{header.countLine}}</p>
+{{/if}}
+{{#if header.query}}
+<p>
+  Showing {{header.query.totalItems}} {{header.query.totalItemsNoun}}{{#if header.query.byMember}} by {{#if header.query.byMember.href}}<a href="{{header.query.byMember.href}}">{{header.query.byMember.display}}</a>{{else}}{{header.query.byMember.display}}{{/if}}{{#if header.query.criteriaTags.length}},{{/if}}{{/if}}{{#if header.query.criteriaTags.length}} tagged: {{#each header.query.criteriaTags}}{{display}}{{#unless @last}} {{/unless}}{{/each}}{{/if}}{{#if header.query.excludeTags.length}} - Excluding {{header.query.excludeTagsNoun}}: {{#each header.query.excludeTags}}{{display}}{{#unless @last}} {{/unless}}{{/each}}{{/if}}
+</p>
+{{/if}}

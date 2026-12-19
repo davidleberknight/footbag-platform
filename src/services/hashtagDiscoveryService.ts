@@ -62,7 +62,7 @@ import { playerTagForMemberSlug, slugifyForTag } from './slugify';
  * alone: real community tags lead and curator-published tags fill the remaining
  * slots. Nothing pads it, so the block is as short as recorded usage makes it.
  */
-const BROWSE_POPULAR_LIMIT = 30;
+const BROWSE_POPULAR_LIMIT = 10;
 /** The longest prefix the tag-suggest lookup will search on. */
 const SUGGEST_PREFIX_MAX_LENGTH = 100;
 // The shortest typed term the event-and-club word search runs for.
@@ -194,9 +194,9 @@ export interface HashtagIndexContent {
   hasCommunityTags: boolean;
   /** Shown in place of the list while no tag has been shared by two members. */
   communityEmptyNote: string;
-  /** Recent event hashtags, newest first, plus the tutorial tag when it has media. */
-  highlightTags: TagChipShape[];
-  hasHighlights: boolean;
+  /** Recent event hashtags that have media, newest first. */
+  recentEventTags: TagChipShape[];
+  hasRecentEvents: boolean;
 }
 
 /**
@@ -338,13 +338,9 @@ export const hashtagDiscoveryService = {
       const communityTags = (tagStats.listCommunityTagsAlphabetical.all() as PopularTagRow[])
         .map(rowToChip);
 
-      // Recent events lead the highlight; the tutorial tag rides beside them so
-      // the two halves of the criterion sit in one place.
       const eventRows = tagStats.listRecentEventTagsWithMedia
         .all(BROWSE_HIGHLIGHT_EVENT_LIMIT) as TagWithUsageRow[];
-      const tutorialRow = tagStats.findTutorialTagWithMedia.get() as TagWithUsageRow | undefined;
-      const highlightTags = eventRows.map(rowToChip);
-      if (tutorialRow) highlightTags.push(rowToChip(tutorialRow));
+      const recentEventTags = eventRows.map(rowToChip);
 
       return {
         popularTags,
@@ -353,8 +349,8 @@ export const hashtagDiscoveryService = {
         hasCommunityTags: communityTags.length > 0,
         communityEmptyNote:
           'A tag joins this list once two different members have used it. Until then, tags stay on the galleries of the members who wrote them.',
-        highlightTags,
-        hasHighlights: highlightTags.length > 0,
+        recentEventTags,
+        hasRecentEvents: recentEventTags.length > 0,
       };
     });
   },

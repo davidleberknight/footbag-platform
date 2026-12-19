@@ -99,6 +99,9 @@
         {{/if}}
         <button type="submit" class="btn btn-primary btn-sm">Save Changes</button>
       </form>
+      {{#if content.club.hashtagChangeHref}}
+      <p class="mt-4">Need a different club hashtag? <a href="{{siteHref content.club.hashtagChangeHref}}">Ask an administrator</a>.</p>
+      {{/if}}
     </section>
     {{/if}}
 
@@ -130,7 +133,7 @@
             <a class="club-leader-email" href="mailto:{{contactEmail}}">{{contactEmail}}</a>
           {{/if}}
           {{#if showWhatsapp}}
-            <a class="club-leader-whatsapp" href="{{whatsappHref}}" rel="noopener noreferrer">WhatsApp {{whatsappLabel}}</a>
+            <a class="club-leader-whatsapp" href="{{whatsappHref}}" target="_blank" rel="noopener noreferrer">WhatsApp {{whatsappLabel}}{{externalLinkIcon}}</a>
           {{/if}}
         </li>
         {{/each}}

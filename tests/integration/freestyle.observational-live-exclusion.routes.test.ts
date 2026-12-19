@@ -56,20 +56,20 @@ beforeAll(async () => {
 
 afterAll(() => cleanupTestDb(dbPath));
 
-describe('GET /freestyle/observational — live publication exclusion', () => {
+describe('GET /freestyle/emerging-vocabulary — live publication exclusion', () => {
   it('excludes a candidate now published as an active canonical trick (slug normalized)', async () => {
-    const res = await page('/freestyle/observational');
+    const res = await page('/freestyle/emerging-vocabulary');
     expect(res.status).toBe(200);
     expect(res.text).not.toContain(EXCLUDED_ACTIVE!.name);
   });
 
   it('excludes a candidate now registered as an alias', async () => {
-    const res = await page('/freestyle/observational');
+    const res = await page('/freestyle/emerging-vocabulary');
     expect(res.text).not.toContain(EXCLUDED_ALIAS!.name);
   });
 
   it('still renders an unaffected control candidate', async () => {
-    const res = await page('/freestyle/observational');
+    const res = await page('/freestyle/emerging-vocabulary');
     expect(res.text).toContain(CONTROL!.name);
   });
 });
@@ -78,7 +78,7 @@ describe('held-out investigation with no held-out rows', () => {
   // Defect caught: with no trick held out of the dictionary, the page still
   // shows an empty held-out investigation or counts one that is not there.
   it('renders no held-out investigation and does not count one', async () => {
-    const res = await page('/freestyle/observational');
+    const res = await page('/freestyle/emerging-vocabulary');
     // This file seeds no pending database rows.
     expect(res.text).not.toContain('id="held-out"');
     const rendered = res.text.match(/data-investigation>/g)?.length ?? 0;
@@ -91,7 +91,7 @@ describe('observational counts recomputed from the runtime-filtered universe', (
   // Defect caught: a rules question keeps counting a name the dictionary has
   // since published, so its count overstates what is still open.
   it('the rules questions\' name counts sum to the filtered ruling count, not the baked census', async () => {
-    const res = await page('/freestyle/observational');
+    const res = await page('/freestyle/emerging-vocabulary');
     const publishedKeys = new Set([
       key(EXCLUDED_ACTIVE!.slug), key('zzz_alias_target'), key(EXCLUDED_ALIAS!.slug),
     ]);

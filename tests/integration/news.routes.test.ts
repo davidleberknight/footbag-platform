@@ -77,7 +77,8 @@ beforeAll(async () => {
     title: 'Held Open', hashtag_tag_id: heldTag, start_date: '2026-05-03', end_date: '2026-05-03', status: 'completed',
   });
   const canceledEventId = insertEvent(db, {
-    title: 'Called Off', start_date: '2026-10-01', end_date: '2026-10-01', status: 'canceled',
+    title: 'Called Off', hashtag_tag_id: insertTag(db, { tag_normalized: '#event_2026_news_called_off', standard_type: 'event' }),
+    start_date: '2026-10-01', end_date: '2026-10-01', status: 'canceled',
   });
 
   insertNewsItem(db, { id: 'news_a', published_at: '2026-06-20T09:00:00.000Z', news_type: 'announcement', title: 'Announcement A', body: LONG_BODY });
@@ -126,20 +127,20 @@ describe('the news landing page', () => {
     expect(res.status).toBe(200);
     const order = cards(res.text).map((c) => c.match(/class="card-link" href="\/news\/([^"]+)"/)?.[1]);
     // ordering-is-the-contract: the story lists a year's items newest first.
-    expect(order).toEqual(['news_b', 'news_a', 'news_d', 'news_c', 'news_h', 'news_r']);
+    expect(order).toEqual(['2026_06_25_community_b', '2026_06_20_announcement_a', '2026_06_15_news_open', '2026_06_10_community_c', '2026_06_05_news_bare', '2026_06_01_news_held']);
   });
 
   it('shows no hidden, future-dated or cancelled-event item', async () => {
     const res = await page('/news');
-    for (const id of ['news_hidden', 'news_future', 'news_canceled']) {
+    for (const id of ['2026_06_19_hidden_f', '2026_08_01_future_g', '2026_06_18_news_called_off']) {
       expect(res.text, id).not.toContain(`/news/${id}"`);
     }
-    expect(res.text).toContain('/news/news_b"');
+    expect(res.text).toContain('/news/2026_06_25_community_b"');
   });
 
   it('gives each entry its date, label and a plain-text excerpt cut at a word', async () => {
     const res = await page('/news');
-    const a = cardFor(res.text, 'news_a');
+    const a = cardFor(res.text, '2026_06_20_announcement_a');
     expect(a).toContain('<span>20 June 2026</span>');
     expect(a).toContain('<span class="badge badge-muted">News</span>');
     const excerpt = a.match(/<p class="card-description">([^<]*)<\/p>/)?.[1] ?? '';
@@ -147,19 +148,19 @@ describe('the news landing page', () => {
     expect(excerpt).not.toContain('**');
     expect([...excerpt].length).toBeLessThanOrEqual(201);
     expect(excerpt.endsWith('…')).toBe(true);
-    expect(cardFor(res.text, 'news_b')).toContain('<span class="badge badge-muted">Community</span>');
+    expect(cardFor(res.text, '2026_06_25_community_b')).toContain('<span class="badge badge-muted">Community</span>');
   });
 
   // Defect caught: a member's post names its author or links a member-only
   // profile, a dead end for every viewer who is not a member.
   it('names no author and links no member on any card, a Community post included', async () => {
     const res = await page('/news');
-    const b = cardFor(res.text, 'news_b');
-    expect(b).toContain('href="/news/news_b"');
+    const b = cardFor(res.text, '2026_06_25_community_b');
+    expect(b).toContain('href="/news/2026_06_25_community_b"');
     expect(b).not.toContain('/members/');
     expect(b).not.toContain('Pat Kicker');
-    expect(cardFor(res.text, 'news_c')).not.toContain('/members/');
-    expect(cardFor(res.text, 'news_a')).not.toContain('/members/');
+    expect(cardFor(res.text, '2026_06_10_community_c')).not.toContain('/members/');
+    expect(cardFor(res.text, '2026_06_20_announcement_a')).not.toContain('/members/');
   });
 
   // Defect caught: a reader of an event item sees when it was posted and a
@@ -167,7 +168,7 @@ describe('the news landing page', () => {
   // can still register.
   it('describes an event item\'s event: its dates, registration status, place and description, with no hashtag', async () => {
     const res = await page('/news');
-    const d = cardFor(res.text, 'news_d');
+    const d = cardFor(res.text, '2026_06_15_news_open');
     expect(d).toContain('<span>10–12 September 2026</span>');
     expect(d).not.toContain('15 June 2026');
     expect(d).toContain('<span class="badge badge-muted">News</span>');
@@ -176,27 +177,27 @@ describe('the news landing page', () => {
     expect(d).toContain('<span>Austin Kickers</span>');
     expect(d).toContain('<p class="card-description">Three days of freestyle by the river.</p>');
     expect(d).not.toContain('hashtag');
-    expect(d).toMatch(/<a class="card-thumb" href="\/news\/news_d" tabindex="-1" aria-hidden="true">/);
+    expect(d).toMatch(/<a class="card-thumb" href="\/news\/2026_06_15_news_open" tabindex="-1" aria-hidden="true">/);
   });
 
   // Defect caught: an event with no description leaves its card blank, or a
   // results item shows a registration badge for an event already held.
   it('falls back to the item\'s own excerpt, and shows no registration status for a completed event', async () => {
     const res = await page('/news');
-    const h = cardFor(res.text, 'news_h');
+    const h = cardFor(res.text, '2026_06_05_news_bare');
     expect(h).toContain('<p class="card-description">A short Markdown body.</p>');
     expect(h).not.toContain('hashtag');
     expect(h).not.toContain('card-thumb');
-    const r = cardFor(res.text, 'news_r');
+    const r = cardFor(res.text, '2026_06_01_news_held');
     expect(r).toContain('<span>3 May 2026</span>');
     expect(r).not.toMatch(/badge-(reg_open|closed|completed)/);
-    expect(cardFor(res.text, 'news_a')).not.toContain('hashtag');
+    expect(cardFor(res.text, '2026_06_20_announcement_a')).not.toContain('hashtag');
   });
 
   it('draws the entries as clickable cards in a card grid', async () => {
     const res = await page('/news');
     expect(res.text).toContain('<div class="card-grid" id="news-items">');
-    expect(cardFor(res.text, 'news_b')).toContain('<a class="card-link" href="/news/news_b">');
+    expect(cardFor(res.text, '2026_06_25_community_b')).toContain('<a class="card-link" href="/news/2026_06_25_community_b">');
   });
 
   it('links back to the nearest earlier year holding items, and forward to none', async () => {
@@ -225,7 +226,7 @@ describe('an earlier year\'s news page', () => {
     const res = await page('/news/year/2024');
     expect(res.status).toBe(200);
     expect(cards(res.text)).toHaveLength(1);
-    expect(res.text).toContain('href="/news/news_2024"');
+    expect(res.text).toContain('href="/news/2024_03_01_older_i"');
     const nav = res.text.slice(res.text.indexOf('year-page-nav'), res.text.indexOf('news-items'));
     expect(nav).toContain('href="/news/year/2022"');
     // The current year is reached at its landing address, never its year address.
@@ -262,7 +263,7 @@ describe('an earlier year\'s news page', () => {
 
 describe('a news item\'s own page', () => {
   it('shows an event item in the detail-page order, with its cover as the share image', async () => {
-    const res = await page('/news/news_d');
+    const res = await page('/news/2026_06_15_news_open');
     expect(res.status).toBe(200);
     const html = res.text;
     const positions = ['id="news-cover-photo"', 'id="news-facts"', 'id="news-media"', '<p>Registration is open.</p>', 'id="news-event-link"', 'class="page-back-link"']
@@ -283,7 +284,7 @@ describe('a news item\'s own page', () => {
   // Defect caught: a member's post page names its author or links a
   // member-only profile.
   it('shows a Community post with no author or member link, and links back to its own year', async () => {
-    const b = await page('/news/news_b');
+    const b = await page('/news/2026_06_25_community_b');
     expect(b.status).toBe(200);
     expect(b.text).toContain('<span class="badge badge-muted">Community</span>');
     expect(b.text).not.toContain('/members/');
@@ -291,13 +292,13 @@ describe('a news item\'s own page', () => {
     expect(b.text).not.toContain('id="news-media"');
     expect(b.text).not.toContain('id="news-cover-photo"');
 
-    const older = await page('/news/news_2024');
+    const older = await page('/news/2024_03_01_older_i');
     expect(older.status).toBe(200);
     expect(older.text).toContain('<p class="page-back-link"><a href="/news/year/2024" class="action-link">');
     expect(older.text).not.toContain('/members/');
   });
 
-  it.each(['news_hidden', 'news_future', 'news_canceled', 'news_missing'])('answers not-found for %s', async (id) => {
+  it.each(['2026_06_19_hidden_f', '2026_08_01_future_g', '2026_06_18_news_called_off', '2026_06_25_no_such_item'])('answers not-found for %s', async (id) => {
     const res = await page(`/news/${id}`);
     expect(res.status).toBe(404);
   });
@@ -316,10 +317,10 @@ describe('every viewer and every listing', () => {
   it('lists the public news pages in the sitemap, and none of the withheld items', async () => {
     const res = await page('/sitemap.xml');
     expect(res.status).toBe(200);
-    for (const path of ['/news', '/news/year/2024', '/news/year/2022', '/news/news_d', '/news/news_2024']) {
+    for (const path of ['/news', '/news/year/2024', '/news/year/2022', '/news/2026_06_15_news_open', '/news/2024_03_01_older_i']) {
       expect(res.text, path).toContain(`${path}</loc>`);
     }
-    for (const path of ['/news/year/2026', '/news/year/2023', '/news/news_hidden', '/news/news_future', '/news/news_canceled']) {
+    for (const path of ['/news/year/2026', '/news/year/2023', '/news/2026_06_19_hidden_f', '/news/2026_08_01_future_g', '/news/2026_06_18_news_called_off']) {
       expect(res.text, path).not.toContain(`${path}</loc>`);
     }
   });

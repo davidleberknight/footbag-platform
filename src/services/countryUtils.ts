@@ -416,6 +416,18 @@ export function countrySlug(country: string): string {
   return COUNTRY_TOKEN_BY_CODE[code] ?? slugifyCountryText(COUNTRY_NAME_BY_CODE[code]);
 }
 
+/**
+ * The country token a slug opens with, or an empty string when it opens with
+ * none. The longest match wins, so a token that begins another is never taken
+ * for it.
+ */
+export function openingCountrySlug(slug: string): string {
+  return countryNames()
+    .map(countrySlug)
+    .filter((token) => slug.startsWith(`${token}_`))
+    .reduce((longest, token) => (token.length > longest.length ? token : longest), '');
+}
+
 /** Fold a spelling for matching: case, surrounding space, full stops and accents are ignored. */
 function foldCountrySpelling(country: string): string {
   return country

@@ -749,12 +749,12 @@ describe('GET /clubs', () => {
     expect(res.text).toContain('Finland');
   });
 
-  it('shows the country count in the hero, and no club total', async () => {
+  it('claims no total of countries or clubs', async () => {
     // A club total counts every recorded row whether or not anyone has confirmed
-    // the club still exists, so as a headline it claimed the size of the active
-    // club network. The country count is a claim about coverage, which holds.
+    // the club still exists, so as a headline it claims the size of the active
+    // club network.
     const res = await page('/clubs');
-    expect(res.text).toContain('2 countries');
+    expect(res.text).not.toMatch(/\d+ countries/);
     expect(res.text).not.toMatch(/\d+ clubs/);
   });
 

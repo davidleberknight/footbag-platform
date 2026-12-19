@@ -18,7 +18,7 @@
  *   - Observational entries NEVER get a /freestyle/tricks/{slug} route
  *     (no trick-detail page).
  *   - Observational entries surface ONLY on the
- *     /freestyle/observational route.
+ *     /freestyle/emerging-vocabulary route.
  *
  * Reversibility: TypeScript content module. No DB schema, no
  * migrations. Promotion to canonical (per V1+V2 publication contract

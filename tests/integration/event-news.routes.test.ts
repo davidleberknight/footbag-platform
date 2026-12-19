@@ -9,6 +9,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import BetterSqlite3 from 'better-sqlite3';
+import { newsItemPath } from '../fixtures/newsItemPath';
 import request from '../fixtures/supertestWithOrigin';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
 import { isoDaysFromNow } from '../fixtures/clock';
@@ -171,8 +172,8 @@ describe('creating an event', () => {
     // Defect caught: the item exists but no visitor can read it.
     const feed = await get('/news');
     expect(feed.status).toBe(200);
-    expect(feed.text).toContain(`href="/news/${items[0].id}"`);
-    expect((await get(`/news/${items[0].id}`)).status).toBe(200);
+    expect(feed.text).toContain(`href="${withDb((db) => newsItemPath(db, items[0].id))}"`);
+    expect((await get(withDb((db) => newsItemPath(db, items[0].id)))).status).toBe(200);
   });
 
   // Defect caught: a sanctioned draft, which nobody can register for yet, is
@@ -192,7 +193,7 @@ describe('creating an event', () => {
       'SELECT e.id FROM events e JOIN tags t ON t.id = e.hashtag_tag_id WHERE t.tag_normalized = ?',
     ).get(`#event_${YEAR}_markup_jam`) as { id: string }).id);
     const [item] = itemsFor(eventId);
-    const page = await get(`/news/${item.id}`);
+    const page = await get(withDb((db) => newsItemPath(db, item.id)));
     expect(page.status).toBe(200);
     expect(page.text).not.toContain('href="https://evil.example"');
     expect(page.text).not.toContain('<strong>Jam</strong>');
@@ -271,13 +272,15 @@ describe('removing an event', () => {
     expect((await post(organizer, '/events/create/free', createForm(title,'Eugene'))).status).toBe(303);
     const eventId = eventIdByTitle(title);
     const [item] = itemsFor(eventId);
+    const itemPath = withDb((db) => newsItemPath(db, item.id));
+    expect((await get(itemPath)).status).toBe(200);
     const base = withDb((db) => (db.prepare(
       'SELECT t.tag_normalized FROM events e JOIN tags t ON t.id = e.hashtag_tag_id WHERE e.id = ?',
     ).get(eventId) as { tag_normalized: string }).tag_normalized.slice(1));
 
     expect((await post(organizer, `/events/${base}/delete`, { confirmed: '1', reason: 'Duplicate' })).status).toBe(303);
     expect(itemsFor(eventId)).toHaveLength(0);
-    expect((await get(`/news/${item.id}`)).status).toBe(404);
+    expect((await get(itemPath)).status).toBe(404);
   });
 
   // Defect caught: a cancelled event's announcement still reads as open in
@@ -290,11 +293,11 @@ describe('removing an event', () => {
     const base = withDb((db) => (db.prepare(
       'SELECT t.tag_normalized FROM events e JOIN tags t ON t.id = e.hashtag_tag_id WHERE e.id = ?',
     ).get(eventId) as { tag_normalized: string }).tag_normalized.slice(1));
-    expect((await get(`/news/${item.id}`)).status).toBe(200);
+    expect((await get(withDb((db) => newsItemPath(db, item.id)))).status).toBe(200);
 
     expect((await post(organizer, `/events/${base}/cancel`, { confirmed: '1', reason: 'Venue flooded' })).status).toBe(303);
     expect(itemsFor(eventId)).toHaveLength(1);
-    expect((await get(`/news/${item.id}`)).status).toBe(404);
-    expect((await get('/news')).text).not.toContain(`href="/news/${item.id}"`);
+    expect((await get(withDb((db) => newsItemPath(db, item.id)))).status).toBe(404);
+    expect((await get('/news')).text).not.toContain(`href="${withDb((db) => newsItemPath(db, item.id))}"`);
   });
 });

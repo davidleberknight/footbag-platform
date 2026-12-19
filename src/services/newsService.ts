@@ -16,9 +16,14 @@
  *     escaped so the body renders them exactly as typed.
  *   - Removal of an entity's items with it: deleting an event deletes every
  *     item about it.
- *   - The authored-item rules: a title of at most 200 characters and a
- *     Markdown body, both required, and a publication date that defaults to
+ *   - The authored-item rules: a title of at most 200 characters, in letters
+ *     an address can be made from, and a Markdown body, both required, and a publication date that defaults to
  *     the moment of writing.
+ *   - The public address of every item, the blog's included: its publication
+ *     date and its title, folded by the one slug rule (`newItemAddress`), an
+ *     automatic event item taking the event's name from its hashtag. It is
+ *     unique among news items, and for blog posts among one author's, and stays
+ *     as it is once the item is public, so a shared link outlives an edit.
  *   - Display shaping: the label (News for an item in IFPA's voice, written by
  *     an administrator or created automatically; Community for a member's
  *     approved post in the feed; Blog, on the administrators' pages only, for
@@ -38,7 +43,7 @@
  *         on the meta line, and its description as the excerpt when it has
  *         one; the card carries no hashtag. The year navigation links only to
  *         years holding items, the current year by its landing address.
- *       - `/news/:newsId`, one item's page in the detail-page order: an event
+ *       - `/news/{date}_{title}`, one item's page in the detail-page order: an event
  *         item's cover, the label and date, an event item's
  *         media line, the body, the link to the event or the club, and the
  *         back link to the item's year.
@@ -78,6 +83,9 @@
  *     keeps its indentation. The body is stored as written and rendered only
  *     for display, by the news Markdown renderer, which shows raw HTML as text
  *     and renders only web and site links.
+ *   - An authored title holds only letters with an a to z form, and a refusal
+ *     quotes the words that do not. An automatic item is exempt: it carries its
+ *     event's own name.
  *
  * Persistence: `news_items` (insert and delete; the public reads), reading the
  *   item's event through `events` and `tags`, and its club through
@@ -87,6 +95,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { newsItems } from '../db/db';
+import { mustBeEnglishMessage, nonEnglishInTitle } from '../lib/englishText';
 import { newsExcerpt, renderNewsMarkdown } from '../lib/newsMarkdown';
 import { INVALID_TEXT_ENCODING_MESSAGE, sanitizeUserText } from '../lib/textSanitizer';
 import type { DatedItemMeta, DatedItemView } from '../types/datedItem';
@@ -95,6 +104,7 @@ import { coverPhotoImage, eventCoverPhotos, type CoverPhotoImage, type CoverPhot
 import { personLocation } from './countryUtils';
 import { eventDateRange, eventStatusBadge, getAdjacentArchiveYears } from './eventListing';
 import { mediaService } from './mediaService';
+import { eventNameOfTag, newsAddress } from './newsAddress';
 import { NotFoundError, ValidationError } from './serviceErrors';
 import { runSqliteRead } from './sqliteRetry';
 
@@ -140,6 +150,9 @@ export interface AuthoredNewsInput {
   /** An ISO-8601 instant, a date or date and time with no zone (read as
    *  UTC), or empty for the moment of writing. */
   publishedAt?: unknown;
+  /** An item the platform wrote from an event: it carries the event's own name
+   *  and details, which may be in any language. */
+  automatic?: boolean;
 }
 
 export interface ValidAuthoredNews {
@@ -155,6 +168,7 @@ export interface NewsItemRow {
   title: string;
   body: string;
   published_at: string;
+  address_slug: string;
 }
 
 /** A public read's row: the item, plus the event it is about when it has one. */
@@ -217,6 +231,30 @@ export interface NewsItemView {
 }
 
 export { eventItemText, type EventNewsFacts, type EventNewsKind } from './eventNewsText';
+
+/** An item's own page. A blog post's is the blog service's. */
+export function newsItemHref(addressSlug: string): string {
+  return `/news/${addressSlug}`;
+}
+
+/** A blog post's own page, under its author's name. */
+export function blogPostHref(authorSlug: string, addressSlug: string): string {
+  return `/blog/${authorSlug}/${addressSlug}`;
+}
+
+/**
+ * The address a new item takes, or one whose date or title changed before it was
+ * public: the first free one for its date and name. Runs inside the transaction
+ * that writes it, so no other item can take it between.
+ */
+export function newItemAddress(item: {
+  newsType: NewsType; publishedAt: string; name: string; authorMemberId: string | null; exceptId?: string;
+}): string {
+  const except = item.exceptId ?? '';
+  return newsAddress(item.publishedAt, item.name, (address) => (item.newsType === 'blog_post'
+    ? newsItems.blogAddressTaken.get(address, item.authorMemberId, except)
+    : newsItems.addressTaken.get(address, except)) !== undefined);
+}
 
 function newNewsItemId(): string {
   return `news_${randomUUID().replace(/-/g, '').slice(0, 24)}`;
@@ -299,7 +337,7 @@ export function toNewsDatedItem(
   return {
     date,
     title: row.title,
-    href: `/news/${row.id}`,
+    href: newsItemHref(row.address_slug),
     label: { text: view.label, cssClass: NEWS_LABEL_CSS_CLASS },
     status,
     meta,
@@ -325,10 +363,19 @@ export const newsService = {
    */
   emitAutomaticItem(input: EmitAutomaticItemInput): EmitAutomaticItemResult {
     const id = newNewsItemId();
+    // An event may be titled in any script, so its address takes the name in its
+    // hashtag, which is always plain letters.
+    const eventTag = input.entityType === 'event'
+      ? newsItems.eventHashtag.get(input.entityId) as { tag_normalized: string } | undefined
+      : undefined;
+    const addressName = eventTag ? eventNameOfTag(eventTag.tag_normalized) : input.title;
     const result = newsItems.insertAutomatic.run(
       id, input.nowIso, input.actorId, input.nowIso, input.actorId,
       input.publishedAt, input.newsType, input.title, input.body,
       input.entityType, input.entityId,
+      newItemAddress({
+        newsType: input.newsType, publishedAt: input.publishedAt, name: addressName, authorMemberId: null,
+      }),
     );
     if (result.changes === 1) return { status: 'created', newsItemId: id };
     const existing = newsItems.findAutomatic.get(
@@ -355,6 +402,7 @@ export const newsService = {
     const title = sanitizeUserText(typeof input.title === 'string' ? input.title : '', 'single_line');
     const body = sanitizeUserText(typeof input.body === 'string' ? input.body : '', 'markdown');
 
+    const foreignTitle = input.automatic || title.status === 'invalid_encoding' ? null : nonEnglishInTitle(title.text);
     let cleanTitle = '';
     if (title.status === 'invalid_encoding') {
       fieldErrors.title = INVALID_TEXT_ENCODING_MESSAGE;
@@ -362,6 +410,8 @@ export const newsService = {
       fieldErrors.title = 'Title is required.';
     } else if ([...title.text].length > NEWS_TITLE_MAX_LENGTH) {
       fieldErrors.title = `Title must be ${NEWS_TITLE_MAX_LENGTH} characters or fewer.`;
+    } else if (foreignTitle !== null) {
+      fieldErrors.title = mustBeEnglishMessage(foreignTitle);
     } else {
       cleanTitle = title.text;
     }
@@ -398,7 +448,7 @@ export const newsService = {
   },
 
   /** Shapes one item for display: its label and its rendered body. */
-  shapeNewsItem(row: NewsItemRow): NewsItemView {
+  shapeNewsItem(row: Omit<NewsItemRow, 'address_slug'>): NewsItemView {
     const label = newsLabelFor(row.news_type);
     return {
       id: row.id,
@@ -484,9 +534,9 @@ export const newsService = {
    * item's facts, an event item's media line, the body, the link to the event,
    * and the link back to the item's year.
    */
-  getNewsItemPage(newsId: string, nowIso: string): PageViewModel<NewsItemContent> {
+  getNewsItemPage(addressSlug: string, nowIso: string): PageViewModel<NewsItemContent> {
     return runSqliteRead('getNewsItemPage', () => {
-      const row = newsItems.getPublicById.get(newsId, nowIso) as PublicNewsItemRow | undefined;
+      const row = newsItems.getPublicByAddress.get(addressSlug, nowIso) as PublicNewsItemRow | undefined;
       if (!row) throw new NotFoundError('News item not found.');
       const view = newsService.shapeNewsItem(row);
       const currentYear = newsYearOf(nowIso);

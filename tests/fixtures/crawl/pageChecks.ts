@@ -13,7 +13,10 @@ import {
   type Finding,
   type OracleName,
   authenticatedNoindexFinding,
+  heroFindings,
+  internalIdFindings,
   markupFindings,
+  outsideLinkFindings,
   privacyLeakFindings,
   seoFindings,
   templateArtifactFindings,
@@ -25,6 +28,12 @@ export interface PageCheckOptions {
   /** Skip markup validation; for sweeps that only need the cheap oracles. */
   skipMarkup?: boolean;
 }
+
+/** The hosts this site answers on: a crawl's own origin, and the one its canonical links name. */
+const SELF_HOSTS = ['localhost', '127.0.0.1', 'footbag.org', 'www.footbag.org'];
+
+/** Tester tooling, which no visitor meets and no page standard covers. */
+const TESTER_TOOLING = /^\/dev(?:[/?]|$)/;
 
 const markupCache = new Map<string, string[]>();
 
@@ -53,6 +62,12 @@ export function pageChecks(opts: PageCheckOptions = {}): (visit: PageVisit) => F
     };
     add('template-artifact', templateArtifactFindings(res.body));
     add('title-h1', titleAndH1Findings(res.body));
+    if (!TESTER_TOOLING.test(url)) {
+      // The hero rule binds public pages; a signed-in tool page may explain itself.
+      if (!persona.authenticated) add('hero', heroFindings(res.body));
+      add('outside-link', outsideLinkFindings(res.body, SELF_HOSTS));
+      add('internal-id', internalIdFindings(res.body));
+    }
     add('seo', seoFindings({ status: res.status, html: res.body, publicPage: !persona.authenticated }));
     if (persona.authenticated) {
       const noindex = authenticatedNoindexFinding(res.headers, res.body);

@@ -1191,6 +1191,34 @@ fi
 echo "    Runtime DB path from env: $DB_PATH"
 echo "    Replacing host DB at $DB_PATH"
 
+# Media upload, ahead of the stop. It only adds objects, so the site still
+# serving is unaffected, and an upload that fails ends the deploy with that site
+# and its database untouched. SYNC_MEDIA=no leaves the bucket exactly as it is.
+# --size-only skips files already there at the same size.
+: "${SYNC_MEDIA:?must be set by deploy-rebuild.sh via cat-pipe}"
+sync_curated_media() {
+  AWS_PROFILE="$AWS_PROFILE_VAL" aws s3 sync \
+    --region "$AWS_REGION_VAL" \
+    --size-only "$@" \
+    "${RELEASE_DIR}/.curated-build/" \
+    "s3://${MEDIA_STORAGE_S3_BUCKET_VAL}/" </dev/null
+}
+if [[ "$SYNC_MEDIA" != "yes" ]]; then
+  echo "    Media upload not requested; the bucket is untouched."
+else
+  if [[ ! -d "${RELEASE_DIR}/.curated-build" ]]; then
+    crr_error "the media this deploy was to upload did not arrive with the release, so nothing was replaced."
+    exit 1
+  fi
+  MEDIA_STORAGE_S3_BUCKET_VAL=$(require_env MEDIA_STORAGE_S3_BUCKET)
+  echo "    Uploading media to s3://${MEDIA_STORAGE_S3_BUCKET_VAL}/ ..."
+  if ! sync_curated_media; then
+    crr_error "the media upload to s3://${MEDIA_STORAGE_S3_BUCKET_VAL} failed, so nothing was replaced; its message is above."
+    exit 1
+  fi
+  echo "    Media upload complete."
+fi
+
 # The database is replaced only under a stopped service: a running application
 # writing to the file while it is swapped is how the replace becomes a corrupt
 # database. A stop that fails is therefore decided by what it left behind. A
@@ -1218,38 +1246,13 @@ if ! down_out="$(compose_cmd down --remove-orphans 2>&1)"; then
 fi
 printf '%s\n' "${down_out:-}"
 
-# S3 media sync is gated on the SYNC_MEDIA env, threaded from the workstation's
-# orchestrator (deploy-to-aws.sh sets it yes only with the -m/--sync-media
-# opt-in; default off). When off, S3 is fully preserved across this deploy
-# (no wipe, no sync, no aws-s3 calls).
-#
-# --keep-media skips deletion of S3-only objects (additive sync).
-# Without --keep-media, sync --delete removes S3 objects that have no local
-# counterpart. --size-only skips uploads for files whose size already
-# matches, avoiding redundant transfers for unchanged media.
-# DR bucket auto-receives delete markers via replication.
-: "${SYNC_MEDIA:?must be set by deploy-rebuild.sh via cat-pipe}"
-if [[ "$SYNC_MEDIA" != "yes" ]]; then
-  echo "    SYNC_MEDIA not set: skipping S3 sync; live media untouched."
-else
-  if [[ -d "${RELEASE_DIR}/.curated-build" ]]; then
-    MEDIA_STORAGE_S3_BUCKET_VAL=$(require_env MEDIA_STORAGE_S3_BUCKET)
-    SYNC_FLAGS="--size-only"
-    if [[ "$KEEP_MEDIA" != "yes" ]]; then
-      SYNC_FLAGS="--delete --size-only"
-      echo "    Syncing media to s3://${MEDIA_STORAGE_S3_BUCKET_VAL}/ (--delete: removing stale objects)..."
-    else
-      echo "    Syncing media to s3://${MEDIA_STORAGE_S3_BUCKET_VAL}/ (--keep-media: additive only)..."
-    fi
-    AWS_PROFILE="$AWS_PROFILE_VAL" aws s3 sync \
-      --region "$AWS_REGION_VAL" \
-      $SYNC_FLAGS \
-      "${RELEASE_DIR}/.curated-build/" \
-      "s3://${MEDIA_STORAGE_S3_BUCKET_VAL}/"
-    echo "    Media sync complete."
-  else
-    echo "    WARNING: SYNC_MEDIA=yes but RELEASE_DIR/.curated-build does not exist; skipping S3 sync."
-  fi
+# Objects the new release no longer names are removed only now: the site that was
+# still serving during the upload may have been showing them. KEEP_MEDIA=yes
+# deletes nothing, and the check above refuses anything else outside staging. The
+# DR bucket receives the delete markers by replication.
+if [[ "$SYNC_MEDIA" == "yes" && "$KEEP_MEDIA" != "yes" ]]; then
+  echo "    Removing stale media from s3://${MEDIA_STORAGE_S3_BUCKET_VAL}/ ..."
+  sync_curated_media --delete
 fi
 
 # Marked before the live install changes: the sender puts the host's previous

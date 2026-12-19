@@ -291,10 +291,11 @@ describe('GET /media/browse — results mode', () => {
     const app = createApp();
     const res = await request(app).get('/media/browse?tag=by_browse_regular');
     expect(res.status).toBe(200);
-    // The member is the heading; the line beneath says what the set is and how
-    // much is in it, in plain words.
+    // The member is the heading, the line beneath names whose uploads these
+    // are, and the body opens with how many there are.
     expect(res.text).toContain('<h1>Browse Regular</h1>');
-    expect(res.text).toContain('Photos and videos uploaded by Browse Regular. Showing 1 item.');
+    expect(res.text).toContain('Photos and videos uploaded by Browse Regular.</p>');
+    expect(res.text).toContain('<p>Showing 1 item.</p>');
     // The raw #by_<slug> token is never echoed as a tag.
     const heroOpen = res.text.search(/class="hero hero-sm[^"]*"/);
     expect(heroOpen).toBeGreaterThan(-1);

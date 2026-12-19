@@ -283,14 +283,13 @@ describe('the staging-first reminder', () => {
   });
 
   // Defect caught: a line typed while the deploy was still busy, or pasted with
-  // the command, answering the production confirmation or the media question
-  // before the operator has read it. These prompts are asked only on a
+  // the command, answering the production confirmation before the operator has
+  // read it. These prompts are asked only on a
   // production run at a terminal, which a test cannot attach, so the discard is
   // read from the shipped file: the shared helper loaded, then called just above
   // the prompt with no read between them.
   it.each([
     { file: 'deploy_to_aws.sh', prompt: `printf "  Type 'APPLY' to confirm: " >&2` },
-    { file: 'deploy_to_aws.sh', prompt: `printf "  Skip the media upload, leaving the bucket exactly as it is? [y/N] " >&2` },
     { file: 'scripts/deploy-migrate.sh', prompt: "printf 'Type APPLY to continue: ' > /dev/tty" },
   ])('$file discards pending terminal input just before: $prompt', ({ file, prompt }) => {
     const lines = readFileSync(join(REPO_ROOT, file), 'utf8').split('\n');

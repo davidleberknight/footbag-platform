@@ -2,7 +2,7 @@
  * Emerging Vocabulary publication gate.
  *
  * Names still under synonym / historical-vocabulary reconciliation must never
- * appear on the PUBLIC observational surface (/freestyle/observational): an
+ * appear on the PUBLIC observational surface (/freestyle/emerging-vocabulary): an
  * unrecognized alias, abbreviation, retired name, or spelling variant must not be
  * shown to visitors as if it were novel vocabulary. They remain on the internal
  * workbench with provenance. This guard renders the public page against a clean DB
@@ -26,9 +26,9 @@ beforeAll(async () => {
 
 afterAll(() => cleanupTestDb(dbPath));
 
-describe('GET /freestyle/observational — publication gate', () => {
+describe('GET /freestyle/emerging-vocabulary — publication gate', () => {
   it('renders the Emerging Vocabulary page', async () => {
-    const res = await page('/freestyle/observational');
+    const res = await page('/freestyle/emerging-vocabulary');
     expect(res.status).toBe(200);
     expect(res.text).toContain('Emerging Vocabulary');
   });
@@ -45,7 +45,7 @@ describe('GET /freestyle/observational — publication gate', () => {
   };
 
   it('shows no review-held name on the public observational surface', async () => {
-    const res = await page('/freestyle/observational');
+    const res = await page('/freestyle/emerging-vocabulary');
     expect(leakedIn(res.text)).toEqual([]);
   });
 

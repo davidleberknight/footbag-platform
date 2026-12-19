@@ -469,6 +469,8 @@ export interface SetHeaderView {
   titleHref: string | null;
   // One plain line when the set is exactly one member's uploads.
   identityLine: string | null;
+  // How many items that member's set holds; null when `query` carries the count.
+  countLine: string | null;
   // Count-and-criteria prose otherwise; null when there is nothing to say.
   query: SetQueryLine | null;
 }
@@ -510,7 +512,8 @@ function shapeSetHeader(args: {
     return {
       title: memberName,
       titleHref: viewer.authenticated ? `/members/${slug}` : null,
-      identityLine: `Photos and videos uploaded by ${memberName}. Showing ${totalItems} ${totalItemsNoun}.`,
+      identityLine: `Photos and videos uploaded by ${memberName}.`,
+      countLine: `Showing ${totalItems} ${totalItemsNoun}.`,
       query: null,
     };
   }
@@ -519,6 +522,7 @@ function shapeSetHeader(args: {
     title: fallbackTitle,
     titleHref: null,
     identityLine: null,
+    countLine: null,
     query: {
       totalItems,
       totalItemsNoun,

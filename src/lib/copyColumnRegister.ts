@@ -438,7 +438,8 @@ export const COPY_COLUMN_REGISTER: Readonly<Record<string, TableClassification>>
   },
   news_items: {
     keep: ['id', 'created_at', 'created_by', 'updated_at', 'updated_by', 'version', 'published_at',
-      'news_type', 'title', 'body', 'entity_type', 'entity_id', 'is_public', 'author_member_id'],
+      'news_type', 'title', 'body', 'entity_type', 'entity_id', 'is_public', 'author_member_id',
+      'address_slug'],
   },
   outbox_emails: {
     keep: ['id', 'created_at', 'created_by', 'updated_at', 'updated_by', 'version',

@@ -67,24 +67,33 @@ export function assertTypedTags(
 
 /**
  * What a person typed into a club or event hashtag field, without the fixed
- * prefix the field already shows: `#club_` (or `club_`) for a club, `#event_`
+ * prefix the field already shows: `#club_` (or `club_`) and, right after it, the
+ * club's country (`countryToken`) for a club, `#event_`
  * and any four-digit year for an event. The year always comes from the event's
  * first day, so a different pasted year is dropped with the rest of the prefix.
  * Callers compare the result with the raw typed value, so a removed prefix is
  * shown back to the person before anything is saved.
  */
-export function stripStandardPrefix(typed: string, kind: 'club' | 'event'): string {
-  const prefix = kind === 'event' ? /^#?event_\d{4}_/i : /^#?club_/i;
-  return typed.trim().replace(prefix, '');
+export function stripStandardPrefix(typed: string, kind: 'club' | 'event', countryToken = ''): string {
+  const text = typed.trim();
+  if (kind === 'event') return text.replace(/^#?event_\d{4}_/i, '');
+  const rest = text.replace(/^#?club_/i, '');
+  // The country goes only with a pasted prefix: typed alone it may open the
+  // city's own name, as in Mexico City.
+  const pastedCountry = rest !== text && countryToken !== ''
+    && rest.toLowerCase().startsWith(`${countryToken}_`);
+  return pastedCountry ? rest.slice(countryToken.length + 1) : rest;
 }
 
 /**
  * A typed slug folded by the one rule, or the reason it is refused: letters with
- * no a to z form, or a length outside the kind's bounds after folding.
+ * no a to z form, or a length outside the kind's bounds after folding. A club's
+ * `countryToken` sits in front of the slug and counts toward its length.
  */
 export function checkTypedSlug(
   typed: string,
   kind: 'profile' | 'club' | 'event',
+  countryToken = '',
 ): { ok: true; slug: string } | { ok: false; message: string } {
   const what = kind === 'profile' ? 'Your profile URL' : 'The hashtag';
   if (hasUnconvertibleLetters(typed)) {
@@ -110,7 +119,8 @@ export function checkTypedSlug(
     if (slug.length < TOKEN_RULES.clubHashtagMinLength) {
       return { ok: false, message: 'The hashtag needs at least 2 characters after #club_.' };
     }
-    if (`#club_${slug}`.length > TOKEN_RULES.clubHashtagMaxLength) {
+    const country = countryToken === '' ? '' : `${countryToken}_`;
+    if (`#club_${country}${slug}`.length > TOKEN_RULES.clubHashtagMaxLength) {
       return { ok: false, message: 'The hashtag is too long. Including #club_, it must be 100 characters or fewer.' };
     }
   }

@@ -23,8 +23,8 @@ const CLUB_SRC = js('club-create.js');
 const TABLE: { map: Record<string, string> } = JSON.parse(js('latin-ascii.json'));
 
 interface HashtagField {
-  stripPrefix(kind: string, typed: string): { rest: string; stripped: boolean; pastedYear: string };
-  check(kind: string, typed: string): { ok: true; slug: string } | { ok: false; message: string };
+  stripPrefix(kind: string, typed: string, country?: string): { rest: string; stripped: boolean; pastedYear: string };
+  check(kind: string, typed: string, country?: string): { ok: true; slug: string } | { ok: false; message: string };
   watchAll(): void;
 }
 
@@ -52,7 +52,7 @@ describe('hashtag-field.js prefix rule', () => {
     run(FIELD_SRC);
     const field = (window as unknown as { footbagHashtagField: HashtagField }).footbagHashtagField;
     for (const c of PREFIX_CASES) {
-      expect(field.stripPrefix(c.kind, c.typed).rest, `${c.kind}: ${c.typed}`).toBe(c.rest);
+      expect(field.stripPrefix(c.kind, c.typed, c.country ?? '').rest, `${c.kind}: ${c.typed}`).toBe(c.rest);
     }
   });
 });
@@ -146,6 +146,39 @@ describe('the club creation form', () => {
   });
 });
 
+describe('the club creation form and its country', () => {
+  // Defect caught: the fixed part in front of the field, or the finished hashtag
+  // under it, keeps the country first chosen, so the creator approves a
+  // permanent hashtag the server does not store.
+  it('shows the chosen country in front of the field and in the finished hashtag, and follows a change', () => {
+    document.body.innerHTML = `
+      <form>
+        <input id="city" type="text" value="Portland">
+        <select id="country">
+          <option value="" data-hashtag-token="">-</option>
+          <option value="United States" data-hashtag-token="usa">United States</option>
+          <option value="Jamaica" data-hashtag-token="jamaica">Jamaica</option>
+        </select>
+        <div class="hashtag-prefix-group"><span data-club-slug-prefix>#club_</span><input id="slug" type="text" value=""
+          data-hashtag-kind="club" data-hashtag-country-from="country" data-hashtag-result-lead="Lead:"></div>
+      </form>`;
+    loadShared();
+    run(CLUB_SRC);
+    hashtagField().watchAll();
+    const country = document.getElementById('country') as HTMLSelectElement;
+    const shown = () => (document.querySelector('[data-club-slug-prefix]') as HTMLElement).textContent;
+    const finished = () => (document.querySelector('[data-hashtag-result]') as HTMLElement).textContent;
+    const choose = (value: string) => { country.value = value; country.dispatchEvent(new Event('change')); };
+
+    choose('United States');
+    expect(shown()).toBe('#club_usa_');
+    expect(finished()).toContain('#club_usa_portland');
+    choose('Jamaica');
+    expect(shown()).toBe('#club_jamaica_');
+    expect(finished()).toContain('#club_jamaica_portland');
+  });
+});
+
 describe('hashtag-field.js pattern check', () => {
   // Defect caught: the line under a field passes a value the server refuses, or
   // shows a folded value the server would store differently.
@@ -153,7 +186,7 @@ describe('hashtag-field.js pattern check', () => {
     loadShared();
     for (const c of TYPED_SLUG_CASES) {
       const expected = c.message !== undefined ? { ok: false, message: c.message } : { ok: true, slug: c.slug };
-      expect(hashtagField().check(c.kind, c.typed), `${c.kind}: ${c.typed}`).toEqual(expected);
+      expect(hashtagField().check(c.kind, c.typed, c.country ?? ''), `${c.kind}: ${c.typed}`).toEqual(expected);
     }
   });
 });

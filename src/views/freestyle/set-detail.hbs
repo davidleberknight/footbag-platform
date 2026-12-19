@@ -17,7 +17,6 @@
       {{/each}}
     </nav>
     {{/if}}
-    <p class="hero-eyebrow">{{content.subtypeLabel}}</p>
     <h1>{{content.displayName}}</h1>
   </div>
 </div>
@@ -31,6 +30,7 @@
   <section class="content-section" aria-label="What it is">
     <div class="section-heading"><h2>What it is</h2></div>
     <p>{{content.whatItIs}}</p>
+    <p class="detail-muted">Set type: {{content.subtypeLabel}}</p>
   </section>
 
   {{> _set-formula}}

@@ -26,6 +26,11 @@
  * Seeded rows reach the database without passing a form, so this is where an
  * off-platform link in a sidecar or the records file is refused.
  *
+ * A deploy asks the same question before it ships: MEDIA_CHECK_UPLOAD_DIR names
+ * the folder it is about to upload, and a file waiting there counts as present.
+ * With MEDIA_CHECK_UPLOAD_REPLACES=yes the upload also deletes every object the
+ * folder lacks, so only the folder counts.
+ *
  * Read-only. Exits 0 when every referenced object resolves and every video
  * link is on an allowed platform, 1 when any object is missing or any link is
  * off-platform, 2 on a setup error.
@@ -34,11 +39,15 @@
 // (the storage adapter resolves its config — local store dir or S3 bucket — at
 // import time, so this must come first).
 import 'dotenv/config';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
 import BetterSqlite3 from 'better-sqlite3';
 import { allSiteMediaSlots, siteMediaSlotIdentity } from '../src/content/siteMedia';
 import { parseVideoLink } from '../src/lib/videoPlatforms';
 
 const DB = process.env.FOOTBAG_DB_PATH ?? './database/footbag.db';
+const UPLOAD_DIR = process.env.MEDIA_CHECK_UPLOAD_DIR ?? '';
+const UPLOAD_REPLACES = process.env.MEDIA_CHECK_UPLOAD_REPLACES === 'yes';
 
 interface KeyRow { kind: string; id: string; key: string; }
 interface SlotRow {
@@ -128,11 +137,18 @@ async function main(): Promise<void> {
   // database referenced absent objects when the check had not run at all.
   const { getMediaStorageAdapter } = await import('../src/adapters/mediaStorageAdapter');
   const adapter = getMediaStorageAdapter();
+  const present = async (key: string): Promise<boolean> => {
+    if (UPLOAD_DIR !== '') {
+      if (existsSync(path.join(UPLOAD_DIR, key))) return true;
+      if (UPLOAD_REPLACES) return false;
+    }
+    return adapter.exists(key);
+  };
   let missing = 0;
   const samples: string[] = [];
   for (const r of rows) {
     if (!r.key) continue;
-    const ok = await adapter.exists(r.key);
+    const ok = await present(r.key);
     if (!ok) {
       missing += 1;
       if (samples.length < 10) samples.push(`  MISSING ${r.kind}  ${r.id}  ->  ${r.key}`);
@@ -158,7 +174,7 @@ async function main(): Promise<void> {
       slotFailures.push(`  SLOT ${label}: row has no stored-bytes key`);
       continue;
     }
-    if (!(await adapter.exists(key))) {
+    if (!(await present(key))) {
       slotFailures.push(`  SLOT ${label}: bytes absent (${key})`);
     }
   }

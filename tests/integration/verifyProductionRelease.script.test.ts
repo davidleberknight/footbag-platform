@@ -785,7 +785,6 @@ describe('where the gate is called', () => {
     // no typed word and no password.
     expect(call).toBeGreaterThan(entry.indexOf('stdin/stdout/stderr are not all TTYs'));
     expect(call).toBeLessThan(entry.indexOf("Type 'APPLY' to confirm"));
-    expect(call).toBeLessThan(entry.indexOf('Skip the media upload'));
 
     for (const leaf of ['scripts/deploy-code.sh', 'scripts/deploy-rebuild.sh']) {
       const text = readFileSync(join(REPO_ROOT, leaf), 'utf8');

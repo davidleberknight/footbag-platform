@@ -122,13 +122,17 @@ describe('GET /freestyle/sets — the set list', () => {
 });
 
 describe('GET /freestyle/sets — page order and contents', () => {
-  it('points each subtype forward to the next, and the last subtype to nothing', async () => {
+  // Defect caught: a subtype dropped from the page or drawn out of its order,
+  // or a section ending in a link that only repeats the section below it.
+  it('draws the subtypes in order, none pointing at the next', async () => {
     const res = await page('/freestyle/sets');
-    const footers = res.text.match(/class="glossary-section-next"/g) ?? [];
-    expect(footers.length).toBe(SUBTYPE_KEYS.length - 1);
-    const lastStart = res.text.indexOf('id="set-subtype-rooted-antisymposium"');
-    const last = res.text.slice(lastStart, res.text.indexOf('</section>', lastStart));
-    expect(last).not.toContain('glossary-section-next');
+    const starts = SUBTYPE_KEYS.map((key) => res.text.indexOf(`id="set-subtype-${key}"`));
+    expect(Math.min(...starts)).toBeGreaterThan(-1);
+    expect([...starts].sort((a, b) => a - b)).toEqual(starts);
+    SUBTYPE_KEYS.slice(0, -1).forEach((key, i) => {
+      const section = res.text.slice(starts[i], starts[i + 1]);
+      expect(section, key).not.toContain(`href="#set-subtype-${SUBTYPE_KEYS[i + 1]}"`);
+    });
   });
 });
 

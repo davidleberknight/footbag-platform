@@ -35,7 +35,6 @@ import argparse
 import csv
 import hashlib
 import os
-import re
 import sys
 try:
     import pysqlite3 as sqlite3
@@ -48,7 +47,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "scripts" / "lib"))
 from db_cutover_guard import assert_maintainer_db_target  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-from club_curation import COUNTRY_TOKENS, load_club_duplicate_pairs  # noqa: E402
+from club_curation import (  # noqa: E402
+    CLUB_HASHTAGS_CSV, assign_club_tags, load_club_duplicate_pairs, load_club_hashtags,
+)
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _cutover_write_contract import (  # noqa: E402
@@ -202,84 +203,6 @@ def stable_id(prefix: str, *parts: str) -> str:
     raw = "||".join(str(p) for p in parts)
     digest = hashlib.sha1(raw.encode("utf-8")).hexdigest()[:24]
     return f"{prefix}_{digest}"
-
-
-# Tag-generation helpers duplicated from load_clubs_seed.py so the cutover
-# script can INSERT a club + tag from scratch on a DB where load_clubs_seed
-# has not yet run. On the normal path (reset-local-db.sh runs load_clubs_seed
-# first), INSERT OR IGNORE no-ops and this logic is unused.
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-from pipeline.fold_token import fold_token  # noqa: E402
-
-
-def slugify(text: str) -> str:
-    """Slugify for hashtag use, by the platform's one folding rule."""
-    return fold_token(text)
-
-
-_REDUNDANT_SUFFIXES = [
-    "_de_footbag_net_club", "_de_footbag_club", "_de_footbag",
-    "_footbag_net_club", "_hacky_sack_club", "_footbag_club", "_footbag",
-    "_club", "_fc",
-]
-
-
-def strip_redundant_suffix(slug: str) -> str:
-    for suffix in _REDUNDANT_SUFFIXES:
-        if slug.endswith(suffix):
-            trimmed = slug[: -len(suffix)].strip("_")
-            if trimmed:
-                return trimmed
-    return slug
-
-
-def _clean_club_name(name: str) -> str:
-    name = re.sub(r"\s*\([^)]*\)\s*", " ", name)
-    name = re.sub(r"^the\s+", "", name, flags=re.IGNORECASE)
-    return name.strip()
-
-
-def extract_primary_city(city: str) -> str:
-    """Take the first city from multi-city values. Returns '' if empty."""
-    if not city or not city.strip():
-        return ''
-    city = re.sub(r'\s*\([^)]*\)\s*', ' ', city)
-    parts = re.split(r'\s*/\s*|\s+-\s+|\s+&\s+|\s+and\s+', city.strip(), flags=re.IGNORECASE)
-    return parts[0].strip() if parts else ''
-
-
-def country_token(country: str) -> str:
-    """The country's short token for a club hashtag and its clubs page address."""
-    return COUNTRY_TOKENS.get(country) or slugify(country)
-
-
-def make_tag_normalized(name: str, country: str, city: str, seen: set[str]) -> str:
-    """Generate unique #club_{slug} using city-first cascade."""
-    name_slug = strip_redundant_suffix(slugify(_clean_club_name(name)))
-    country_slug = country_token(country)
-    primary_city = extract_primary_city(city)
-    city_slug = slugify(primary_city)
-
-    if not city_slug or city_slug == country_slug:
-        candidates = [
-            f"#club_{name_slug}",
-            f"#club_{country_slug}_{name_slug}",
-        ]
-    else:
-        candidates = [
-            f"#club_{city_slug}",
-            f"#club_{country_slug}_{city_slug}",
-            f"#club_{country_slug}_{city_slug}_{name_slug}",
-        ]
-
-    for c in candidates:
-        if c not in seen:
-            return c
-    base = candidates[-1]
-    suffix = 2
-    while f"{base}_{suffix}" in seen:
-        suffix += 1
-    return f"{base}_{suffix}"
 
 
 def main() -> int:
@@ -462,9 +385,6 @@ def main() -> int:
                 "SELECT tag_normalized FROM tags WHERE standard_type = 'club'"
             )
         }
-        for _candidate in all_candidates:
-            existing_tags.add(f"#club_{country_token(_candidate[3] or '')}")
-
         # Simulated as the loop goes, because an earlier iteration's planned club
         # is what a later duplicate's canonical-exists check has to see. Reading
         # the database each time would answer for the state before this run.
@@ -482,6 +402,32 @@ def main() -> int:
         missing_seed: list[str] = []
 
         dup_map = load_duplicate_canonical_map()
+
+        # Every club this run will create gets its hashtag here, as one batch, so
+        # a club no hashtag can name stops the run before anything is planned.
+        tags_by_key, unnamed = assign_club_tags(
+            [
+                {**seed_by_key[key], "launch": True}
+                for key, eligible in ((row[0], row[4]) for row in all_candidates)
+                if eligible and key in seed_by_key and key not in dup_map
+                and stable_id("club", key) not in clubs_present
+            ],
+            existing_tags,
+            load_club_hashtags(),
+        )
+        if unnamed:
+            print(
+                "ERROR: no hashtag tells these launch clubs apart from another in the same place:",
+                file=sys.stderr,
+            )
+            for line in unnamed:
+                print(f"    {line}", file=sys.stderr)
+            print(
+                f"       Record a hashtag for each in {CLUB_HASHTAGS_CSV}, or the duplicate "
+                "in overrides/club_duplicates.csv, and re-run. No partial writes performed.",
+                file=sys.stderr,
+            )
+            return 1
 
         def stamp(legacy_key: str, club_id: str) -> bool:
             """Plan the mapped_club_id stamp, answering whether it changes anything.
@@ -555,13 +501,7 @@ def main() -> int:
                     missing_seed.append(legacy_key)
                     continue
 
-                tag_normalized = make_tag_normalized(
-                    seed_row["name"],
-                    seed_row["country"],
-                    seed_row["city"],
-                    existing_tags,
-                )
-                existing_tags.add(tag_normalized)
+                tag_normalized = tags_by_key[legacy_key]
 
                 if tag_id not in tags_present:
                     plan.tag_inserts.append(

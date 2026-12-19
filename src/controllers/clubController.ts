@@ -1,6 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
 import { clubService, COLEAD_CAP_VOLUNTEER_REFUSAL, NO_LEADER_JOIN_REFUSAL } from '../services/clubService';
-import { locationPickers } from '../services/memberService';
 import { ForbiddenError, RateLimitedError, ValidationError } from '../services/serviceErrors';
 import { handleControllerError, renderForbidden, renderImageWorkerUnavailable, renderInvalidRequest, renderNotFound, renderRateLimited } from '../lib/controllerErrors';
 import { COVER_PHOTO_MISSING_MESSAGE, coverNoteAfterCreate, readCoverForm, type CoverForm } from '../lib/coverPhotoForm';
@@ -101,7 +100,7 @@ async function createClubFrom(req: Request, res: Response, form: CoverForm): Pro
       errorTone,
       fieldErrors,
       club,
-      countryOptions: locationPickers(country, '').countryOptions,
+      countryOptions: clubService.countryOptions(country),
       ...extra,
     });
   };
@@ -159,7 +158,7 @@ async function createClubFrom(req: Request, res: Response, form: CoverForm): Pro
       renderForm(422, `The hashtag ${result.tagNormalized} is already taken. Try adding something that sets your club apart, such as a neighbourhood or part of the club name.`);
       return;
     case 'slug_folded':
-      renderForm(422, `Your club hashtag will be #club_${result.slug}. A club hashtag uses only the letters a to z, digits and underscores, so accented letters became plain ones and other characters became underscores. It is permanent, so check it, then press Create Club again.`, undefined, {
+      renderForm(422, `Your club hashtag will be ${result.tagNormalized}. A club hashtag uses only the letters a to z, digits and underscores, so accented letters became plain ones and other characters became underscores. It is permanent, so check it, then press Create Club again.`, undefined, {
         club: { ...club, slug: result.slug },
       }, 'info');
       return;
@@ -277,7 +276,7 @@ export const clubController = {
       formAction: '/clubs/create',
       cancelHref: '/clubs',
       club: { name: '', description: '', city: '', region: '', country: '', slug: '' },
-      countryOptions: locationPickers('', '').countryOptions,
+      countryOptions: clubService.countryOptions(''),
     });
   },
 

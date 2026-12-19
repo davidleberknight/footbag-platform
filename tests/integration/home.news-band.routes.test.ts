@@ -95,16 +95,16 @@ describe('the home page news list', () => {
     expect(res.status).toBe(200);
     const hrefs = cards(res.text, 'home-news').map((c) => c.match(/class="card-link" href="([^"]+)"/)?.[1]);
     // ordering-is-the-contract: the band shows the newest items first.
-    expect(hrefs).toEqual(['/news/band_n1', '/news/band_n2', '/news/band_n3']);
+    expect(hrefs).toEqual(['/news/2026_06_30_band_news_one', '/news/2026_06_28_band_news_two', '/news/2026_06_25_band_newsy']);
   });
 
   it('never shows a hidden, future-dated or cancelled-event item', async () => {
     const res = await page('/');
     const news = region(res.text, 'home-news');
-    for (const id of ['band_hidden', 'band_future', 'band_canceled']) {
+    for (const id of ['2026_07_01_band_hidden', '2026_07_02_band_future', '2026_07_01_band_called_off']) {
       expect(news, id).not.toContain(`/news/${id}"`);
     }
-    expect(news).toContain('/news/band_n1"');
+    expect(news).toContain('/news/2026_06_30_band_news_one"');
   });
 
   // Defect caught: the band shows only headlines, so a visitor cannot tell

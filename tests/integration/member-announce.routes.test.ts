@@ -23,6 +23,7 @@
  *   - the shortcut appears on an organizer's profile and not on a Tier 1 one
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import { newsItemPath } from '../fixtures/newsItemPath';
 import request from '../fixtures/supertestWithOrigin';
 import { flashCookieOf, flashValueOf } from '../fixtures/flashCookie';
 import BetterSqlite3 from 'better-sqlite3';
@@ -405,6 +406,22 @@ describe('where an announcement is published', () => {
 });
 
 describe('submitting an announcement', () => {
+  // Defect caught: a post whose title makes no address goes up, the member is not
+  // shown which words to change, or an email only for the announce list is held
+  // to the rule for published posts.
+  it('refuses a blog or news title no address can hold, quoting it, but not a list-only subject', async () => {
+    const foreign = { subject: 'Jam in 東京', bodyText: 'See you there.' };
+    const before = postCount();
+    for (const places of [{ blog: true }, { feed: true }]) {
+      const res = await submit(formBody({ ...foreign, sendToken: await formToken() }, true, places));
+      expect(res.status, JSON.stringify(places)).toBe(422);
+      expect(res.text).toMatch(/(&quot;|")東京(&quot;|")/);
+    }
+    expect(postCount()).toBe(before);
+    expect(heldRows()).toHaveLength(0);
+    expect((await submit(formBody({ ...foreign, sendToken: await formToken() }, true))).status).toBe(303);
+  });
+
   // Defect caught: the announcement still goes straight to the list, or is
   // held with no review item, so nobody ever sees it.
   it('holds it for review with one review item and sends nothing', async () => {
@@ -588,7 +605,7 @@ describe('a post only on the blog', () => {
     expect(listMailCount()).toBe(0);
     expect(archiveCount()).toBe(0);
     // It is live on the blog.
-    const page = await request(createApp()).get(`/blog/${post[0]!.id}`);
+    const page = await request(createApp()).get(withDb((db) => newsItemPath(db, post[0]!.id)));
     expect(page.status).toBe(200);
   });
 

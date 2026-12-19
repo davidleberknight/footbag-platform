@@ -36,7 +36,7 @@ describe('externalLinkHelper', () => {
   });
 
   it('includes an inline SVG icon with aria-hidden', () => {
-    const html = render('https://example.com/');
+    const html = render('https://example.com/', { label: 'Example' });
     expect(html).toContain('<svg');
     expect(html).toContain('aria-hidden="true"');
     expect(html).toContain('class="external-link-icon"');
@@ -83,19 +83,18 @@ describe('externalLinkHelper', () => {
     expect(html).toContain('>https://example.com/<');
   });
 
-  it('suppresses the trailing icon when noIcon=true', () => {
-    const html = render('https://example.com/', { noIcon: true });
-    expect(html).not.toContain('<svg');
-    expect(html).not.toContain('external-link-icon');
-    // Anchor and safe attrs still present.
-    expect(html).toContain('href="https://example.com/"');
-    expect(html).toContain('rel="nofollow noopener noreferrer"');
-  });
-
-  it('keeps the icon when noIcon is omitted, false, or not a boolean true', () => {
-    expect(render('https://example.com/')).toContain('<svg');
-    expect(render('https://example.com/', { noIcon: false })).toContain('<svg');
-    expect(render('https://example.com/', { noIcon: 'true' as unknown as boolean })).toContain('<svg');
+  // Defect caught: a named link leaves the site without saying so, or an
+  // address shown as itself carries a mark that tells the reader nothing new.
+  it('draws the icon on every named link, and none where the text is the address', () => {
+    for (const label of [undefined, 'https://example.com/', 'example.com', 'WWW.Example.com']) {
+      const html = render('https://www.example.com/', { label });
+      expect(html, label).not.toContain('external-link-icon');
+      expect(html).toContain('href="https://www.example.com/"');
+      expect(html).toContain('rel="nofollow noopener noreferrer"');
+    }
+    for (const label of ['Example', 'example.com/rules', 'notexample.com']) {
+      expect(render('https://www.example.com/', { label }), label).toContain('external-link-icon');
+    }
   });
 
   it('returns a Handlebars SafeString so the template does not double-escape', () => {

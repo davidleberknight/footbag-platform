@@ -258,7 +258,7 @@ describe('POST /admin/club-cleanup/candidates/:candidateId/promote', () => {
       expect(club.external_url).toBeNull();
 
       const tag = db.prepare('SELECT tag_normalized FROM tags WHERE id = ?').get(club.hashtag_tag_id as string) as Record<string, unknown>;
-      expect(tag.tag_normalized).toBe('#club_austin');
+      expect(tag.tag_normalized).toBe('#club_usa_austin');
 
       const cand = db.prepare('SELECT mapped_club_id FROM legacy_club_candidates WHERE id = ?').get(OV_CAND) as Record<string, unknown>;
       expect(cand.mapped_club_id).toBe(expectedClubId);
@@ -280,7 +280,7 @@ describe('POST /admin/club-cleanup/candidates/:candidateId/promote', () => {
       const metadata = JSON.parse(String(audit.metadata_json));
       expect(metadata.candidate_id).toBe(OV_CAND);
       expect(metadata.legacy_club_key).toBe(OV_KEY);
-      expect(metadata.tag_normalized).toBe('#club_austin');
+      expect(metadata.tag_normalized).toBe('#club_usa_austin');
     } finally {
       db.close();
     }
@@ -299,7 +299,7 @@ describe('POST /admin/club-cleanup/candidates/:candidateId/promote', () => {
     try {
       const clubCount = db.prepare('SELECT COUNT(*) AS c FROM clubs WHERE id = ?').get(expectedClubId) as { c: number };
       expect(clubCount.c).toBe(1);
-      const tagCount = db.prepare("SELECT COUNT(*) AS c FROM tags WHERE tag_normalized = '#club_austin'").get() as { c: number };
+      const tagCount = db.prepare("SELECT COUNT(*) AS c FROM tags WHERE tag_normalized = '#club_usa_austin'").get() as { c: number };
       expect(tagCount.c).toBe(1);
     } finally {
       db.close();

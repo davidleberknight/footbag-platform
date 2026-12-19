@@ -83,7 +83,7 @@ describe('Generated census reconciles', () => {
 describe('Emerging Vocabulary section totals reconcile to the generated surface', () => {
   // Defect caught: the Name Archive's count disagrees with the names it lists.
   it('renders the Name Archive total as the number of names it lists', async () => {
-    const res = await page('/freestyle/observational');
+    const res = await page('/freestyle/emerging-vocabulary');
     expect(res.status).toBe(200);
     const archive = res.text.split('id="name-archive"')[1]!.split('</section>')[0]!;
     const total = Number(archive.match(/data-archive-total>(\d+)</)?.[1]);
@@ -94,7 +94,7 @@ describe('Emerging Vocabulary section totals reconcile to the generated surface'
   // Defect caught: an open question, or a held-out trick, is filed in the Name
   // Archive instead of Open Investigations, so a visitor reads it as settled.
   it('keeps the open investigations out of the Name Archive', async () => {
-    const res = await page('/freestyle/observational');
+    const res = await page('/freestyle/emerging-vocabulary');
     const open = res.text.split('id="open-investigations"')[1]!.split('id="name-archive"')[0]!;
     expect(open).toContain('id="question-');
     const archive = res.text.split('id="name-archive"')[1] ?? '';

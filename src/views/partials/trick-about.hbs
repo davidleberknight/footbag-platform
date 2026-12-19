@@ -6,6 +6,11 @@
 {{#if content.aboutHasContent}}
 <section class="content-section" aria-label="About this trick">
 
+  {{!-- The curated summary, when it runs past the hero's one sentence. --}}
+  {{#if content.ux2Pilot.shortDescription}}{{#unless content.ux2Pilot.summaryFitsHero}}
+  <p class="trick-description">{{content.ux2Pilot.shortDescription}}</p>
+  {{/unless}}{{/if}}
+
   {{!--
     The description arrives already cleared when it is a structural placeholder
     (a formula backfill or a restatement of the name), so the build path under

@@ -225,9 +225,9 @@ describe('/freestyle/tricks?view=modifier — shared rows (not bare hashtags)', 
   });
 });
 
-describe('/freestyle/observational — Emerging Vocabulary copy + source chips', () => {
+describe('/freestyle/emerging-vocabulary — Emerging Vocabulary copy + source chips', () => {
   it('source chip strip includes Stanford shorthand (TRACKED_NAMES has stanford-source-labeled groups)', async () => {
-    const res = await getPage('/freestyle/observational');
+    const res = await getPage('/freestyle/emerging-vocabulary');
     // Stanford shorthand label should appear in the chip strip (or below in tracked-names).
     expect(res.text).toMatch(/Stanford shorthand/);
   });

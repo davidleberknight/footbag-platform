@@ -19,7 +19,11 @@ from __future__ import annotations
 import csv
 import html
 import re
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from pipeline.fold_token import fold_token  # noqa: E402
 
 # A numeric character reference, decimal or hexadecimal.
 _NUMERIC_ENTITY_RE = re.compile(r"&#(?:[0-9]{1,7}|[xX][0-9a-fA-F]{1,6});")
@@ -65,6 +69,7 @@ SEED_FIELDNAMES = [
 
 CLUB_DUPLICATES_CSV = LEGACY_DATA_ROOT / "overrides" / "club_duplicates.csv"
 CLUB_TEXT_CORRECTIONS_CSV = LEGACY_DATA_ROOT / "overrides" / "club_text_corrections.csv"
+CLUB_HASHTAGS_CSV = LEGACY_DATA_ROOT / "overrides" / "club_hashtags.csv"
 
 # The short token people type for a country, keyed by the canonical name the
 # club seed carries, where it differs from the slug of that name. It fills the
@@ -103,6 +108,125 @@ COUNTRY_TOKENS = {
     "French Southern Territories": "french_southern",
     "Cocos (Keeling) Islands": "cocos_islands",
 }
+
+
+# Words that say "footbag club" in a club's name and so tell no two clubs apart.
+# Must equal the app's list: a club seeded here and one promoted in the app
+# derive one hashtag.
+GENERIC_CLUB_WORDS = {
+    "footbag", "club", "hacky", "sack", "hackysack", "fc",
+    "the", "a", "of", "de", "du", "la", "le",
+}
+
+
+def country_token(country: str) -> str:
+    """The country's short token for a club hashtag and its clubs page address."""
+    return COUNTRY_TOKENS.get(country) or fold_token(country)
+
+
+def extract_primary_city(city: str) -> str:
+    """The first city of a multi-city value, parentheticals dropped; '' if empty."""
+    without_notes = re.sub(r"\s*\([^)]*\)\s*", " ", city or "").strip()
+    if not without_notes:
+        return ""
+    return re.split(r"\s*/\s*|\s+-\s+|\s+&\s+|\s+and\s+", without_notes, flags=re.IGNORECASE)[0].strip()
+
+
+def distinctive_club_name(name: str, country: str, city: str) -> str:
+    """What a club's name says beyond its place and the words every club shares.
+
+    Empty when the club is named only for its city or country, which is the club
+    that takes its city's plain hashtag.
+    """
+    folded = fold_token(re.sub(r"\s*\([^)]*\)\s*", " ", name or ""))
+    place = set(fold_token(extract_primary_city(city)).split("_"))
+    place |= set(fold_token(country).split("_")) | set(country_token(country).split("_"))
+    return "_".join(w for w in folded.split("_") if w not in GENERIC_CLUB_WORDS and w not in place)
+
+
+def derive_club_tag(name: str, country: str, city: str, region: str, taken: set[str]) -> str | None:
+    """A club's `#club_{country}_{city}` hashtag, or None when no honest one is free.
+
+    A club whose city's plain hashtag is taken adds what is distinctive in its
+    name, then its state or province where the same city name recurs in another.
+    With no city, its name follows the country. A number is never added: it would
+    say nothing about the club and be its permanent address, so a club this
+    cannot name needs a person to pick its hashtag.
+    """
+    country_slug = country_token(country)
+    city_slug = fold_token(extract_primary_city(city))
+    region_slug = fold_token(region)
+    own = distinctive_club_name(name, country, city)
+    if city_slug:
+        bodies = [city_slug]
+        if own:
+            bodies.append(f"{city_slug}_{own}")
+        if region_slug and region_slug != city_slug:
+            bodies.append(f"{region_slug}_{city_slug}")
+            if own:
+                bodies.append(f"{region_slug}_{city_slug}_{own}")
+    else:
+        bodies = [own or fold_token(name)]
+    for body in bodies:
+        candidate = f"#club_{country_slug}_{body}"
+        if body and candidate not in taken:
+            return candidate
+    return None
+
+
+def load_club_hashtags(path: Path = CLUB_HASHTAGS_CSV) -> dict[str, str]:
+    """Hand-picked club hashtags as legacy key -> `#club_...`.
+
+    Schema: ``legacy_club_key,hashtag_slug,reason``, the slug being what follows
+    ``#club_``. Two clubs given one hashtag, or a slug that is not its own folded
+    form, is a mistake in the curated file and aborts.
+    """
+    if not path.exists():
+        return {}
+    out: dict[str, str] = {}
+    with path.open(newline="", encoding="utf-8") as fh:
+        for row in csv.DictReader(fh):
+            key = (row.get("legacy_club_key") or "").strip()
+            slug = (row.get("hashtag_slug") or "").strip()
+            if not key or not slug or fold_token(slug) != slug:
+                raise SystemExit(f"ERROR: {path} holds an unusable row: key {key!r}, hashtag {slug!r}.")
+            tag = f"#club_{slug}"
+            if key in out or tag in out.values():
+                raise SystemExit(f"ERROR: {path} names {key!r} or {tag} twice.")
+            out[key] = tag
+    return out
+
+
+def assign_club_tags(
+    rows: list[dict], taken: set[str], overrides: dict[str, str],
+) -> tuple[dict[str, str], list[str]]:
+    """One hashtag per club for a batch, as legacy key -> `#club_...`, and a line
+    naming each club no hashtag can tell apart from another in the same place.
+
+    `rows` carry legacy_club_key, name, country, city, region and, where known,
+    `launch`: the clubs that are live at launch choose first, so a build that also
+    loads the rest gives them the hashtags production gives them. Within each
+    group a club named only for its city chooses before one with a name of its own,
+    which can tell itself apart. The caller decides what an unnamed club means: a
+    person records its hashtag in the hand-picked file, or rules it a duplicate.
+    """
+    used = set(taken) | set(overrides.values())
+    out: dict[str, str] = {}
+    unnamed: list[str] = []
+    order = sorted(rows, key=lambda r: (
+        not r.get("launch"),
+        distinctive_club_name(r["name"], r["country"], r["city"]) != "",
+    ))
+    for row in order:
+        key = row["legacy_club_key"]
+        tag = overrides.get(key) or derive_club_tag(
+            row["name"], row["country"], row["city"], row.get("region") or "", used)
+        if tag is None:
+            unnamed.append(f"{key} ({row['name']}, {row['city']}, {row['country']})")
+            continue
+        used.add(tag)
+        out[key] = tag
+    return out, unnamed
 
 
 def has_c1_controls(text: str | None) -> bool:

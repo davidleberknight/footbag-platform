@@ -28,6 +28,7 @@
  *     limit answers 429 with Retry-After
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import { newsItemPath } from '../fixtures/newsItemPath';
 import request from '../fixtures/supertestWithOrigin';
 import { flashValueOf } from '../fixtures/flashCookie';
 import BetterSqlite3 from 'better-sqlite3';
@@ -328,16 +329,16 @@ describe('approving', () => {
       .toMatchObject({ publishTo: 'feed', archiveId: null, newsItemId: ann.news_item_id });
 
     // Public at once, labelled Community, with its Markdown rendered.
-    const page = await request(createApp()).get(`/news/${ann.news_item_id}`);
+    const page = await request(createApp()).get(newsItemPath(db, ann.news_item_id!));
     expect(page.status).toBe(200);
     expect(page.text).toContain('<strong>new</strong>');
     expect(page.text).toContain('Community');
     const feed = await request(createApp()).get('/news');
-    expect(feed.text).toContain(`/news/${ann.news_item_id}`);
+    expect(feed.text).toContain(newsItemPath(db, ann.news_item_id!));
 
     const notice = memberMail('announce_approved');
     expect(notice).toHaveLength(1);
-    expect(notice[0]!.body_text).toContain(`/news/${ann.news_item_id}`);
+    expect(notice[0]!.body_text).toContain(newsItemPath(db, ann.news_item_id!));
   });
 
   // Defect caught: a blog approval mails the list, publishes into the news
@@ -359,14 +360,14 @@ describe('approving', () => {
     });
     expect(postsBy(AUTHOR)).toBe(0);
 
-    const post = await request(createApp()).get(`/blog/${ann.news_item_id}`);
+    const post = await request(createApp()).get(newsItemPath(db, ann.news_item_id!));
     expect(post.status).toBe(200);
     expect(post.text).toContain(AUTHOR_NAME);
-    expect((await request(createApp()).get(`/news/${ann.news_item_id}`)).status).toBe(404);
+    expect((await request(createApp()).get(newsItemPath(db, ann.news_item_id!).replace(`/blog/${AUTHOR_SLUG}/`, '/news/'))).status).toBe(404);
 
     const notice = memberMail('announce_approved');
     expect(notice).toHaveLength(1);
-    expect(notice[0]!.body_text).toContain(`/blog/${ann.news_item_id}`);
+    expect(notice[0]!.body_text).toContain(newsItemPath(db, ann.news_item_id!));
     expect(notice[0]!.body_text).not.toContain('/news/');
   });
 
@@ -389,7 +390,7 @@ describe('approving', () => {
     expect(newsRow(ann.news_item_id)?.news_type).toBe('community_post');
     const notice = memberMail('announce_approved');
     expect(notice).toHaveLength(1);
-    expect(notice[0]!.body_text).toContain(`/news/${ann.news_item_id}`);
+    expect(notice[0]!.body_text).toContain(newsItemPath(db, ann.news_item_id!));
   });
 
   // Defect caught: a feed-only announcement is refused because nobody is on

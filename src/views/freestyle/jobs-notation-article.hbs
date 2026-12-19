@@ -1,4 +1,4 @@
-{{! /freestyle/notation-article — verbatim reproduction of Ben Job's 1995 notation proposal }}
+{{! /freestyle/notation-article: Ben Job's 1995 notation proposal, in his words, laid out as a site page }}
 
 <div class="hero hero-sm">
   <div>
@@ -9,7 +9,6 @@
       {{/each}}
     </nav>
     {{/if}}
-    {{#if page.eyebrow}}<p class="hero-eyebrow">{{page.eyebrow}}</p>{{/if}}
     <h1>{{page.title}}</h1>
     {{#if page.intro}}<p class="hero-subtitle">{{page.intro}}</p>{{/if}}
   </div>
@@ -18,13 +17,45 @@
 <div class="wrapper longform-article">
 
   <section class="content-section">
-    <p class="text-muted">
-      The original message in full, reproduced verbatim including its period spelling.
-    </p>
-    <pre class="notation-article-text" tabindex="0" role="region" aria-label="{{page.title}}">{{content.articleText}}</pre>
+    <div class="section-heading"><h2>The Formula</h2></div>
+    {{#each content.article.opening}}
+    <p>{{this}}</p>
+    {{/each}}
+    <pre tabindex="0" role="region" aria-label="The base formula"><code>{{content.article.baseFormula}}</code></pre>
+  </section>
+
+  <section class="content-section">
+    <div class="section-heading"><h2>The Notation</h2></div>
+    <div class="records-table-wrap" tabindex="0" role="region" aria-label="What each symbol means">
+      <table class="data-table">
+        <thead><tr><th>Symbol</th><th>Meaning</th></tr></thead>
+        <tbody>
+          {{#each content.article.symbols}}
+          <tr><td><code>{{symbol}}</code></td><td>{{meaning}}</td></tr>
+          {{/each}}
+        </tbody>
+      </table>
+    </div>
+    <p>{{content.article.afterSymbols}}</p>
+    {{> notation-example-table label="Some examples" rows=content.firstExamples}}
+  </section>
+
+  <section class="content-section">
+    <div class="section-heading"><h2>How Far Can We Go?</h2></div>
+    <p>{{content.article.modifiersIntro}}</p>
+    <pre tabindex="0" role="region" aria-label="The formula with modifiers"><code>{{content.article.modifierFormula}}</code></pre>
+    <p>{{content.article.modifierExampleIntro}}</p>
+    {{> notation-example-table label="An example with modifiers" rows=content.modifierExamples}}
+    <p>{{content.article.closing}}</p>
+  </section>
+
+  <section class="content-section">
+    <div class="section-heading"><h2>Examples</h2></div>
+    <p>{{content.article.legNote}}</p>
+    {{> notation-example-table label="More examples" rows=content.moreExamples}}
     <p class="source-note">
-      Source: Ben Job, <em>{{content.articleTitle}}</em>, message to the
-      footbag.org mailing list, October 31, 1995.
+      This was Ben Job's 1995 message to the footbag.org mailing list, titled
+      "{{content.articleTitle}}," which proposed this new notation.
     </p>
   </section>
 

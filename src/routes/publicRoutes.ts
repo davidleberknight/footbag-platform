@@ -136,7 +136,8 @@ publicRouter.get('/freestyle/glossary',    freestyleController.glossary);
 publicRouter.get('/freestyle/concepts',    freestyleController.concepts);
 publicRouter.get('/freestyle/notation-article', freestyleController.notationArticle);
 publicRouter.get('/freestyle/operators',   freestyleController.operators);
-publicRouter.get('/freestyle/observational', freestyleController.observational);
+publicRouter.get('/freestyle/emerging-vocabulary', freestyleController.observational);
+publicRouter.get('/freestyle/observational', freestyleController.observationalMoved);
 publicRouter.get('/freestyle/tricks',      freestyleController.tricksIndex);
 publicRouter.get('/freestyle/by-the-numbers', freestyleController.byTheNumbers);
 // Novice entry page: the landing "Start here" CTA destination, ending with the
@@ -241,17 +242,17 @@ publicRouter.post('/events/:eventKey/withdraw',                      requireMemb
 publicRouter.get('/events/:eventKey/registration/partner',           requireMember, eventController.getPartner);
 publicRouter.post('/events/:eventKey/registration/partner',          requireMember, eventController.postPartner);
 
-// The news feed. /news/year/:year precedes /news/:newsId, so the literal
-// segment "year" is never taken for an item id.
+// The news feed. /news/year/:year precedes /news/:address, so the literal
+// segment "year" is never taken for an item's address.
 publicRouter.get('/news',             newsController.index);
 publicRouter.get('/news/year/:year',  newsController.year);
-publicRouter.get('/news/:newsId',     newsController.item);
+publicRouter.get('/news/:address',    newsController.item);
 
-// The blog. /blog/year/:year precedes /blog/:postId, so the literal segment
-// "year" is never taken for a post id.
+// The blog. /blog/year/:year precedes /blog/:author/:address, so a year
+// page is never taken for an author's post.
 publicRouter.get('/blog',             blogController.index);
 publicRouter.get('/blog/year/:year',  blogController.year);
-publicRouter.get('/blog/:postId',     blogController.post);
+publicRouter.get('/blog/:author/:address', blogController.post);
 
 // HP-only self-serve claim (scenarios D and E). Every claim flow, this one
 // included, belongs to the onboarding wizard at /register/wizard/legacy_claim:

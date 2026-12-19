@@ -295,7 +295,7 @@
           every item page reads and behaves the same way. }}
       {{#each actions}}
         {{#if this.isLink}}
-          <p><a href="{{this.href}}" class="{{this.buttonClass}}"{{#if this.opensNewTab}} target="_blank" rel="noopener noreferrer"{{/if}}>{{this.label}}</a></p>
+          <p><a href="{{this.href}}" class="{{this.buttonClass}}"{{#if this.opensNewTab}} target="_blank" rel="noopener noreferrer"{{/if}}>{{this.label}}{{#if this.opensNewTab}}{{externalLinkIcon}}{{/if}}</a></p>
         {{else}}
           <form method="POST" action="{{this.actionPath}}" id="{{this.formId}}" class="form-block">
             <input type="hidden" name="kind" value="{{@root.content.state.kind}}" /><input type="hidden" name="topic" value="{{@root.content.state.topic}}" /><input type="hidden" name="unclaimed" value="{{@root.content.state.unclaimed}}" /><input type="hidden" name="page" value="{{@root.content.state.page}}" /><input type="hidden" name="from" value="item" />

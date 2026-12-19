@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# scripts/validate-realdata-ri.sh -- real-data invariants RI1-RI5.
+# scripts/validate-realdata-ri.sh -- real-data invariants RI1-RI7.
 #
 # Read-only whole-population checks over a loaded real dataset. Emits one
 # GATE: RI<N> PASS|FAIL: <reason> line per invariant to stdout, each carrying a
@@ -11,6 +11,10 @@
 #   RI3: every stored login email is lowercased
 #   RI4: every US and Canadian club and club candidate carries a state
 #   RI5: every active freestyle trick's ADD matches its scoring brackets
+#   RI6: every club from the old site has a hashtag opening with its country, and
+#        none is another club's hashtag with a number on the end
+#   RI7: no club, event, gallery or media link holds a Facebook address, and no
+#        link that failed its check is still marked as passed
 #
 # One copy of these queries serves both places they run: the test runner calls
 # this file against the local database, and the staging real-data leg streams
@@ -89,4 +93,30 @@ else
   echo "GATE: RI5 FAIL: ${bad_notations} active trick(s) have an ADD that differs from their scoring brackets, or an unknown bracket"
 fi
 
-[[ "${orphan_links}" == "0" && "${orphan_claims}" == "0" && "${bad_emails}" == "0" && "${stateless_clubs}" == "0" && "${active_tricks}" != "-1" && "${bad_notations}" == "0" ]]
+# A club's hashtag is its address, so it says where the club is, and two clubs in
+# one city are told apart by name: a bare number tells a visitor nothing. Judged
+# on the clubs carried over, whose hashtags the loaders compose; three of their
+# countries have a short name, and the rest use the country's own.
+legacy_clubs="clubs c JOIN tags t ON t.id = c.hashtag_tag_id WHERE EXISTS (SELECT 1 FROM legacy_club_candidates l WHERE l.mapped_club_id = c.id)"
+country_word="CASE c.country WHEN 'United States' THEN 'usa' WHEN 'United Kingdom' THEN 'uk' WHEN 'Czech Republic' THEN 'czech' ELSE replace(lower(c.country),' ','_') END"
+carried_clubs=$(sqlite3 -readonly "${db}" "SELECT COUNT(*) FROM ${legacy_clubs};" 2>/dev/null || echo -1)
+bad_club_tags=$(sqlite3 -readonly "${db}" "SELECT COUNT(*) FROM ${legacy_clubs} AND (substr(t.tag_normalized, 1, length(${country_word}) + 7) <> '#club_' || ${country_word} || '_' OR EXISTS (SELECT 1 FROM clubs c2 JOIN tags t2 ON t2.id = c2.hashtag_tag_id WHERE c2.id <> c.id AND substr(t.tag_normalized, 1, length(t2.tag_normalized) + 1) = t2.tag_normalized || '_' AND substr(t.tag_normalized, length(t2.tag_normalized) + 2) NOT GLOB '*[^0-9]*'));" 2>/dev/null || echo -1)
+if [[ "${carried_clubs}" == "0" ]]; then
+  echo "GATE: RI6 SKIP: no clubs from the old site are loaded"
+elif [[ "${bad_club_tags}" == "0" ]]; then
+  echo "GATE: RI6 PASS: every carried-over club's hashtag opens with its country and stands apart by name"
+else
+  echo "GATE: RI6 FAIL: ${bad_club_tags} carried-over club hashtag(s) lack the country or differ from another only by a number"
+fi
+
+# The address fields refuse Facebook by whole host or subdomain, and so does
+# this, so a site whose name only holds the word is not counted. A member's own
+# profile links may hold a Facebook address, so they are not read here.
+bad_links=$(sqlite3 -readonly "${db}" "WITH links(url) AS (SELECT external_url FROM clubs UNION ALL SELECT external_url FROM events UNION ALL SELECT external_url FROM media_items UNION ALL SELECT url FROM gallery_external_links), rests AS (SELECT replace(replace(replace(lower(substr(url, instr(url,'://') + 3)), '?', '/'), '#', '/'), ':', '/') || '/' AS r FROM links WHERE url IS NOT NULL), hosts AS (SELECT '.' || substr(r, 1, instr(r,'/') - 1) AS h FROM rests) SELECT (SELECT COUNT(*) FROM hosts WHERE h LIKE '%.facebook.com' OR h LIKE '%.fb.com' OR h LIKE '%.fb.me' OR h LIKE '%.fb.watch') + (SELECT COUNT(*) FROM clubs WHERE external_url_validated_at IS NOT NULL AND external_url_quarantine_reason IS NOT NULL);" 2>/dev/null || echo -1)
+if [[ "${bad_links}" == "0" ]]; then
+  echo "GATE: RI7 PASS: no club, event, gallery or media link holds a Facebook address or a failed link still marked as passed"
+else
+  echo "GATE: RI7 FAIL: ${bad_links} link(s) hold a Facebook address or failed their check and are still marked as passed"
+fi
+
+[[ "${orphan_links}" == "0" && "${orphan_claims}" == "0" && "${bad_emails}" == "0" && "${stateless_clubs}" == "0" && "${active_tricks}" != "-1" && "${bad_notations}" == "0" && "${carried_clubs}" != "-1" && "${bad_club_tags}" == "0" && "${bad_links}" == "0" ]]

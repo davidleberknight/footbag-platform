@@ -84,6 +84,6 @@ describe('freestyle landing destinations', () => {
 
   it('links Emerging Vocabulary from the landing', async () => {
     const landing = await page('/freestyle');
-    expect(landing.text).toContain('href="/freestyle/observational"');
+    expect(landing.text).toContain('href="/freestyle/emerging-vocabulary"');
   });
 });

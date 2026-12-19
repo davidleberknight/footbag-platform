@@ -11,6 +11,8 @@
 //
 // Idempotent: a row that already carries a verdict for its current URL is kept
 // untouched (no callout); a row whose URL changed, or a new row, is re-verified.
+// A site that was up when it was verified can go away later, so --recheck asks
+// every passed link again whether it still answers, and quarantines a dead one.
 // Real verdicts require the live Safe Browsing adapter + key in the environment
 // running this; with the dev stub everything is "safe" except the canonical
 // malware test URL. On a workstation, --safe-browsing-key-from reads a deployed
@@ -22,6 +24,7 @@
 import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
+import { setDefaultAutoSelectFamilyAttemptTimeout } from 'node:net';
 import {
   readFileSync,
   writeFileSync,
@@ -78,6 +81,12 @@ Options:
                             production), read with the caller's AWS
                             credentials. The key is checked once before any
                             URL is judged.
+  --recheck                 Ask every link that already passed whether it still
+                            answers, twice, and quarantine one that does not: no
+                            such host, no reply, or a page that is gone (404 or
+                            410). A refusal or a server error proves the site is
+                            there, so the pass stands. No safety lookup is made
+                            and no quarantine is lifted.
   --check-verdicts          With --galleries-only: read only, no lookup. Exit 0
                             when every gallery link carries a verdict
                             (validated or quarantined) and the verdict file
@@ -101,6 +110,13 @@ export type ValidateFn = (
   url: string,
 ) => Promise<{ valid: boolean; error?: string }>;
 
+// Whether a link that passed before still answers. Only a recheck asks it.
+export type StillAnswersFn = (url: string) => Promise<boolean>;
+
+// The wording the validator gives a link it could not reach, so a link found
+// dead at a recheck reads the same as one found dead at first verification.
+export const DEAD_LINK_REASON = 'URL could not be reached. Please verify the link.';
+
 function hasVerdict(v: UrlVerdict | undefined): v is UrlVerdict {
   return !!v && (v.validated_at !== null || v.quarantine_reason !== null);
 }
@@ -118,10 +134,18 @@ async function decide(
   prev: UrlVerdict | undefined,
   validate: ValidateFn,
   now: () => string,
+  stillAnswers?: StillAnswersFn,
 ): Promise<{ verdict: UrlVerdict; kept: boolean }> {
   const refusedByShape = structuralUrlRejection(url);
   if (refusedByShape) {
     return { verdict: { validated_at: null, quarantine_reason: refusedByShape }, kept: false };
+  }
+  if (stillAnswers) {
+    if (!hasVerdict(prev)) {
+      throw new Error(`${url} has no verdict to recheck; verify it first, without --recheck`);
+    }
+    if (prev.validated_at === null || await stillAnswers(url)) return { verdict: prev, kept: true };
+    return { verdict: { validated_at: null, quarantine_reason: DEAD_LINK_REASON }, kept: false };
   }
   if (hasVerdict(prev)) return { verdict: prev, kept: true };
   let res: { valid: boolean; error?: string };
@@ -153,6 +177,7 @@ export async function computeClubVerdicts(
   prior: Map<string, { url: string; verdict: UrlVerdict }>,
   validate: ValidateFn,
   now: () => string,
+  stillAnswers?: StillAnswersFn,
 ): Promise<{ out: ClubVerdictRow[]; stats: VerdictRunStats }> {
   const out: ClubVerdictRow[] = [];
   const stats: VerdictRunStats = { verified: 0, quarantined: 0, kept: 0 };
@@ -161,7 +186,7 @@ export async function computeClubVerdicts(
     if (!url) continue;
     const priorEntry = prior.get(row.key);
     const prev = priorEntry && priorEntry.url === url ? priorEntry.verdict : undefined;
-    const { verdict, kept } = await decide(url, prev, validate, now);
+    const { verdict, kept } = await decide(url, prev, validate, now, stillAnswers);
     if (kept) stats.kept += 1;
     else if (verdict.validated_at) stats.verified += 1;
     else stats.quarantined += 1;
@@ -179,6 +204,7 @@ export async function computeGalleryVerdicts(
   prior: GalleryVerdicts,
   validate: ValidateFn,
   now: () => string,
+  stillAnswers?: StillAnswersFn,
 ): Promise<{ out: GalleryVerdicts; stats: VerdictRunStats }> {
   const out: GalleryVerdicts = {};
   const stats: VerdictRunStats = { verified: 0, quarantined: 0, kept: 0 };
@@ -187,7 +213,7 @@ export async function computeGalleryVerdicts(
       const url = raw.trim();
       if (!url) continue;
       const prev = prior[gallery.id]?.[url];
-      const { verdict, kept } = await decide(url, prev, validate, now);
+      const { verdict, kept } = await decide(url, prev, validate, now, stillAnswers);
       if (kept) stats.kept += 1;
       else if (verdict.validated_at) stats.verified += 1;
       else stats.quarantined += 1;
@@ -336,6 +362,7 @@ export interface RunPlan {
   clubsSeedSelected: boolean;
   safeBrowsingKeyFrom: KeyEnvironment | null;
   checkVerdicts: boolean;
+  recheck: boolean;
 }
 
 export type KeyEnvironment = 'staging' | 'production';
@@ -356,12 +383,14 @@ export function parseArgs(argv: string[], repoRoot: string): ParseResult {
   let clubsSeedFlag: string | null = null;
   let keyFrom: KeyEnvironment | null = null;
   let checkVerdicts = false;
+  let recheck = false;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]!;
     if (arg === '--help' || arg === '-h') return { ok: false, message: USAGE, help: true };
     else if (arg === '--dry-run') dryRun = true;
     else if (arg === '--check-verdicts') checkVerdicts = true;
+    else if (arg === '--recheck') recheck = true;
     else if (arg === '--clubs-only') clubsOnly = true;
     else if (arg === '--galleries-only') galleriesOnly = true;
     else if (arg === '--clubs-verdicts' || arg === '--gallery-verdicts' || arg === '--clubs-seed') {
@@ -394,6 +423,15 @@ export function parseArgs(argv: string[], repoRoot: string): ParseResult {
 
   const doClubs = !galleriesOnly;
   const doGalleries = !clubsOnly;
+
+  if (recheck && (checkVerdicts || keyFrom !== null)) {
+    return {
+      ok: false,
+      message:
+        '--recheck only asks whether a link still answers, so it takes no ' +
+        '--safe-browsing-key-from, and --check-verdicts makes no request at all.',
+    };
+  }
 
   // The check reads the committed gallery file and judges it; a lookup, a
   // redirect or the club half would make it something other than that read.
@@ -461,6 +499,7 @@ export function parseArgs(argv: string[], repoRoot: string): ParseResult {
       clubsSeedSelected: clubsSeedFlag !== null,
       safeBrowsingKeyFrom: keyFrom,
       checkVerdicts,
+      recheck,
     },
   };
 }
@@ -545,6 +584,8 @@ export interface ValidatorBundle {
 export interface RunDeps {
   /** Injected transport. When present no config, .env or credential is loaded. */
   validate?: ValidateFn;
+  /** Injected answer to whether a link still answers, for a recheck. */
+  stillAnswers?: StillAnswersFn;
   /** Injected clock for validated_at, so a test never depends on wall time. */
   now?: () => string;
   createValidator?: () => Promise<ValidatorBundle>;
@@ -647,6 +688,26 @@ async function defaultValidator(
   };
 }
 
+// A link is dead only when two tries in a row say so, because one lost request
+// would otherwise take a working link off a club's page. Each try gets its own
+// adapter: the adapter caches a result for a day, so one asked twice would
+// answer the second try from the first.
+//
+// Node gives each address of a host a quarter of a second to connect, less than
+// a server on another continent can need, and would report a working site dead.
+async function defaultStillAnswers(): Promise<StillAnswersFn> {
+  setDefaultAutoSelectFamilyAttemptTimeout(5_000);
+  await import('dotenv/config');
+  const { createLiveHttpReachabilityAdapter } = await import('../src/adapters/httpReachabilityAdapter');
+  return async (url) => {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const { reachable, status } = await createLiveHttpReachabilityAdapter().check(url);
+      if (reachable && status !== 404 && status !== 410) return true;
+    }
+    return false;
+  };
+}
+
 export async function run(
   argv: string[],
   repoRoot: string,
@@ -707,7 +768,19 @@ export async function run(
   }
 
   let validate: ValidateFn;
-  if (deps.validate) {
+  let stillAnswers: StillAnswersFn | undefined;
+  if (plan.recheck) {
+    try {
+      stillAnswers = deps.stillAnswers ?? await defaultStillAnswers();
+    } catch (err) {
+      logError(
+        'verify-seed-urls: could not initialise the link check: ' +
+        (err instanceof Error ? err.message : String(err)),
+      );
+      return EXIT_VALIDATOR_FAILURE;
+    }
+    validate = () => Promise.reject(new Error('a recheck verifies no new link'));
+  } else if (deps.validate) {
     validate = deps.validate;
   } else {
     let bundle: ValidatorBundle;
@@ -738,6 +811,7 @@ export async function run(
     if (plan.doClubs) {
       const { out, stats } = await computeClubVerdicts(
         readClubRows(plan.clubsCsv), readPriorClubVerdicts(plan.clubsVerdicts), validate, now,
+        stillAnswers,
       );
       clubsBody = serialiseClubVerdicts(out);
       summaries.push(
@@ -748,6 +822,7 @@ export async function run(
     if (plan.doGalleries) {
       const { out, stats } = await computeGalleryVerdicts(
         readGalleries(plan.galleriesDir), readPriorGalleryVerdicts(plan.galleryVerdicts), validate, now,
+        stillAnswers,
       );
       galleryBody = serialiseGalleryVerdicts(out);
       const count = Object.values(out).reduce((n, m) => n + Object.keys(m).length, 0);

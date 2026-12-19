@@ -1,0 +1,11 @@
+[
+  { "why": "country, then city", "name": "Austin Footbag Club", "country": "United States", "city": "Austin", "region": "Texas", "taken": [], "tag": "#club_usa_austin" },
+  { "why": "accents fold to plain letters", "name": "Łódź Footbag", "country": "Poland", "city": "Łódź", "region": "", "taken": [], "tag": "#club_poland_lodz" },
+  { "why": "only the first of several cities counts", "name": "Prairie Footbag (est. 1999)", "country": "Canada", "city": "Calgary / Edmonton", "region": "Alberta", "taken": [], "tag": "#club_canada_calgary" },
+  { "why": "a city state names its country and its city", "name": "Singapore Footbag", "country": "Singapore", "city": "Singapore", "region": "", "taken": [], "tag": "#club_singapore_singapore" },
+  { "why": "a shared city adds the club's own name, without footbag or club", "name": "The Vizcaya Footbag Club", "country": "Venezuela", "city": "Caracas", "region": "Miranda", "taken": ["#club_venezuela_caracas"], "tag": "#club_venezuela_caracas_vizcaya" },
+  { "why": "the same city name in another state adds the state", "name": "Kingsland Footbag Club", "country": "United States", "city": "Kingsland", "region": "Georgia", "taken": ["#club_usa_kingsland"], "tag": "#club_usa_georgia_kingsland" },
+  { "why": "with no city, the name follows the country", "name": "Wanderers FC", "country": "United Kingdom", "city": "", "region": "", "taken": [], "tag": "#club_uk_wanderers" },
+  { "why": "a club named only for its country keeps its whole name", "name": "Footbag Denmark", "country": "Denmark", "city": "", "region": "", "taken": [], "tag": "#club_denmark_footbag_denmark" },
+  { "why": "nothing tells it apart, so no number is invented", "name": "Medellin Footbag Club", "country": "Colombia", "city": "Medellin", "region": "", "taken": ["#club_colombia_medellin"], "tag": null }
+]

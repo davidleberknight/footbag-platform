@@ -167,7 +167,7 @@ describe('GET /freestyle/operators — compact modifier index', () => {
     // Defect caught: the ADD chip losing its value. The definition text beside it
     // also says "+1", so the check reads the chip itself.
     const res = await page('/freestyle/operators');
-    expect(rowSlice(res.text, 'paradox')).toMatch(/operator-meta-chip--add">\+1</);
+    expect(rowSlice(res.text, 'paradox')).toMatch(/operator-meta-chip--add">\+1 ADD</);
   });
 
   it('does not render a set notation line on a relationship modifier', async () => {
@@ -179,11 +179,15 @@ describe('GET /freestyle/operators — compact modifier index', () => {
     expect(res.text).not.toContain('SAME IN [DEX]');
   });
 
-  it('uses honest status pills from the data', async () => {
+  // Defect caught: an internal label on a modifier whose guide is written, where
+  // the row's own link already says the guide is there.
+  it('labels no modifier that has a guide with its authoring status', async () => {
     const res = await page('/freestyle/operators');
-    // paradox + spinning have authored teaching pages.
-    expect(rowSlice(res.text, 'paradox')).toContain('operator-status-pill--teaching');
-    expect(rowSlice(res.text, 'spinning')).toContain('operator-status-pill--teaching');
+    for (const slug of ['paradox', 'spinning']) {
+      const row = rowSlice(res.text, slug);
+      expect(row, slug).toContain(`href="/freestyle/modifier/${slug}"`);
+      expect(row, slug).not.toContain('operator-status-pill');
+    }
   });
 
   it('does not present barraging as a two-dex set', async () => {

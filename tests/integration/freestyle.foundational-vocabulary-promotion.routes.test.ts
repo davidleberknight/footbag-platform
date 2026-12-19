@@ -242,8 +242,8 @@ describe('Foundational-vocabulary promotion — canonical ADD browse view render
 });
 
 describe('Foundational-vocabulary promotion — Emerging Vocabulary does not count the promoted slugs', () => {
-  it('/freestyle/observational page renders a reduced count, not 558', async () => {
-    const res = await page('/freestyle/observational');
+  it('/freestyle/emerging-vocabulary page renders a reduced count, not 558', async () => {
+    const res = await page('/freestyle/emerging-vocabulary');
     expect(res.status).toBe(200);
     // Without any promotions the tracked count renders as 558;
     // promotions reduce it as slugs promote out of observational.
@@ -251,8 +251,8 @@ describe('Foundational-vocabulary promotion — Emerging Vocabulary does not cou
     expect(res.text).not.toContain('558 more documented names');
   });
 
-  it('/freestyle/observational does NOT list any of the 4 promoted slugs as tracked names', async () => {
-    const res = await page('/freestyle/observational');
+  it('/freestyle/emerging-vocabulary does NOT list any of the 4 promoted slugs as tracked names', async () => {
+    const res = await page('/freestyle/emerging-vocabulary');
     // The tracked-names section renders #slug tags. After promotion, these
     // slugs must not appear as observational entries.
     expect(res.text).not.toMatch(/#around_the_world_kick/);

@@ -91,21 +91,21 @@ describe('the blog landing page', () => {
     const res = await page('/blog');
     expect(res.status).toBe(200);
     // ordering-is-the-contract: the story lists a year's posts newest first.
-    expect(postIds(res.text)).toEqual(['blog_b', 'blog_a']);
-    for (const id of ['blog_hidden', 'blog_future', 'news_n', 'news_c']) {
+    expect(postIds(res.text)).toEqual(['blog_author/2026_06_25_blog_b', 'blog_author/2026_06_20_blog_a']);
+    for (const id of ['blog_author/2026_06_22_blog_hidden', 'blog_author/2026_08_01_blog_future', '2026_06_21_news_n', '2026_06_23_community_c']) {
       expect(res.text, id).not.toContain(`/${id}"`);
     }
   });
 
   it('names each post\'s author, linked to the profile only for a signed-in member', async () => {
     const anonymous = await page('/blog');
-    const card = cards(anonymous.text).find((c) => c.includes('href="/blog/blog_a"'))!;
+    const card = cards(anonymous.text).find((c) => c.includes('href="/blog/blog_author/2026_06_20_blog_a"'))!;
     expect(card).toContain('Robin Writer');
     expect(card).not.toContain('/members/blog_author');
 
     const signedIn = await request(createApp()).get('/blog').set('Cookie', memberCookie());
     expect(signedIn.status).toBe(200);
-    const memberCard = cards(signedIn.text).find((c) => c.includes('href="/blog/blog_a"'))!;
+    const memberCard = cards(signedIn.text).find((c) => c.includes('href="/blog/blog_author/2026_06_20_blog_a"'))!;
     expect(memberCard).toContain('href="/members/blog_author">Robin Writer</a>');
   });
 
@@ -164,7 +164,7 @@ describe('an earlier year\'s blog page', () => {
   it('lists that year\'s posts and links back to the blog', async () => {
     const res = await page('/blog/year/2024');
     expect(res.status).toBe(200);
-    expect(postIds(res.text)).toEqual(['blog_2024']);
+    expect(postIds(res.text)).toEqual(['blog_author/2024_03_01_blog_older']);
     expect(res.text).toContain('href="/blog"');
   });
 
@@ -184,7 +184,7 @@ describe('an earlier year\'s blog page', () => {
 
 describe('a blog post\'s own page', () => {
   it('shows the post with its author and body, and links back to its year', async () => {
-    const res = await page('/blog/blog_a');
+    const res = await page('/blog/blog_author/2026_06_20_blog_a');
     expect(res.status).toBe(200);
     const facts = res.text.slice(res.text.indexOf('id="blog-facts"'));
     expect(facts).toContain('Robin Writer');
@@ -195,19 +195,20 @@ describe('a blog post\'s own page', () => {
   });
 
   it('links the author to their profile for a signed-in member', async () => {
-    const res = await request(createApp()).get('/blog/blog_a').set('Cookie', memberCookie());
+    const res = await request(createApp()).get('/blog/blog_author/2026_06_20_blog_a').set('Cookie', memberCookie());
     expect(res.status).toBe(200);
     expect(res.text).toContain('href="/members/blog_author">Robin Writer</a>');
   });
 
   it('links an earlier year\'s post back to that year', async () => {
-    const res = await page('/blog/blog_2024');
+    const res = await page('/blog/blog_author/2024_03_01_blog_older');
     expect(res.status).toBe(200);
     expect(res.text).toContain('href="/blog/year/2024"');
   });
 
   it('answers not found for a hidden post, a future post, an unknown id and a news item', async () => {
-    for (const id of ['blog_hidden', 'blog_future', 'blog_no_such_post', 'news_n', 'news_c']) {
+    for (const id of ['blog_author/2026_06_22_blog_hidden', 'blog_author/2026_08_01_blog_future', 'blog_author/2026_06_20_no_such_post', 'blog_author/2026_06_21_news_n',
+      'blog_author/2026_06_23_community_c', 'blog_reader/2026_06_20_blog_a']) {
       const res = await page(`/blog/${id}`);
       expect(res.status, id).toBe(404);
     }
@@ -218,10 +219,10 @@ describe('the blog and the news feed never share an item', () => {
   it('keeps every blog post off the news pages, the news item pages and the home page band', async () => {
     const news = await page('/news');
     expect(news.status).toBe(200);
-    expect(news.text).toContain('/news/news_c"');
+    expect(news.text).toContain('/news/2026_06_23_community_c"');
     const home = await page('/');
-    expect(home.text).toContain('/news/news_c"');
-    for (const id of ['blog_a', 'blog_b']) {
+    expect(home.text).toContain('/news/2026_06_23_community_c"');
+    for (const id of ['2026_06_20_blog_a', '2026_06_25_blog_b']) {
       expect(news.text, id).not.toContain(id);
       expect(home.text, id).not.toContain(id);
       expect((await page(`/news/${id}`)).status, id).toBe(404);
@@ -232,10 +233,10 @@ describe('the blog and the news feed never share an item', () => {
   it('lists the public blog pages in the sitemap under the blog, never under the news', async () => {
     const res = await page('/sitemap.xml');
     expect(res.status).toBe(200);
-    for (const path of ['/blog', '/blog/year/2024', '/blog/blog_a', '/blog/blog_2024']) {
+    for (const path of ['/blog', '/blog/year/2024', '/blog/blog_author/2026_06_20_blog_a', '/blog/blog_author/2024_03_01_blog_older']) {
       expect(res.text, path).toContain(`${path}</loc>`);
     }
-    for (const path of ['/blog/year/2026', '/blog/year/2023', '/blog/blog_hidden', '/blog/blog_future', '/news/blog_a', '/blog/news_n']) {
+    for (const path of ['/blog/year/2026', '/blog/year/2023', '/blog/blog_author/2026_06_22_blog_hidden', '/blog/blog_author/2026_08_01_blog_future', '/news/2026_06_20_blog_a', '/blog/blog_author/2026_06_21_news_n']) {
       expect(res.text, path).not.toContain(`${path}</loc>`);
     }
   });
@@ -249,7 +250,7 @@ describe('the author\'s way to edit their post', () => {
   // control onto someone else's post.
   it('offers Edit This Post to the post\'s author alone', async () => {
     const authorCookie = `__Host-footbag_session=${createTestSessionJwt({ memberId: AUTHOR })}`;
-    const asAuthor = await request(createApp()).get('/blog/blog_a').set('Cookie', authorCookie);
+    const asAuthor = await request(createApp()).get('/blog/blog_author/2026_06_20_blog_a').set('Cookie', authorCookie);
     expect(asAuthor.status).toBe(200);
     expect(asAuthor.text).toContain(`href="${EDIT_HREF}"`);
 
@@ -257,7 +258,7 @@ describe('the author\'s way to edit their post', () => {
       ['visitor', null], ['member', memberCookie()], ['other organizer', organizerCookie()],
     ];
     for (const [who, cookie] of readers) {
-      const req = request(createApp()).get('/blog/blog_a');
+      const req = request(createApp()).get('/blog/blog_author/2026_06_20_blog_a');
       const res = cookie ? await req.set('Cookie', cookie) : await req;
       expect(res.status, who).toBe(200);
       expect(res.text, who).not.toContain('id="blog-post-edit"');

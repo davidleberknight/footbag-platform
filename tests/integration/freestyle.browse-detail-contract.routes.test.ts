@@ -5,7 +5,7 @@
  * rendering. The contract:
  *
  *   - Browse cards (any ?view=… on /freestyle/tricks and observational
- *     /freestyle/observational) must NEVER render an ALT row, the
+ *     /freestyle/emerging-vocabulary) must NEVER render an ALT row, the
  *     "Scoring notes" heading, or source-claim divergence prose.
  *     These belong only on /freestyle/tricks/:slug detail pages.
  *
@@ -85,7 +85,7 @@ describe('Browse contract: ALT row never appears on browse surfaces', () => {
     '/freestyle/tricks?view=family',
     '/freestyle/tricks?view=set',
     '/freestyle/tricks?view=modifier',
-    '/freestyle/observational',
+    '/freestyle/emerging-vocabulary',
   ];
 
   for (const route of BROWSE_ROUTES) {
@@ -109,7 +109,7 @@ describe('Browse contract: scoring notes never appear on browse surfaces', () =>
     '/freestyle/tricks?view=family',
     '/freestyle/tricks?view=set',
     '/freestyle/tricks?view=modifier',
-    '/freestyle/observational',
+    '/freestyle/emerging-vocabulary',
   ];
 
   for (const route of BROWSE_ROUTES) {

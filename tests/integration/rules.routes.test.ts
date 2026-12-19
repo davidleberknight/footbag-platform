@@ -180,7 +180,7 @@ describe('GET /rules/net/jeu-au-filet', () => {
 // added to the IFPA rules files is covered without editing this list.
 async function indexedRuleLinks(): Promise<Array<{ href: string; text: string }>> {
   const res = await page('/rules');
-  return [...res.text.matchAll(/<a href="(\/rules\/[^"]+)"><strong>([^<]+)<\/strong><\/a>/g)]
+  return [...res.text.matchAll(/<a href="(\/rules\/[^"]+)" class="btn btn-outline card-link">([^<]+)<\/a>/g)]
     .map((m) => ({ href: m[1]!, text: m[2]! }));
 }
 
@@ -226,7 +226,7 @@ describe('rule page titles and orientation', () => {
     for (const [, id, body] of groups) {
       // A group anchor that drifts from the URL segment breaks a bookmarked
       // "/rules#net" style link even though every rule page still opens.
-      const hrefs = [...body.matchAll(/<a href="(\/rules\/[^"]+)">/g)].map((m) => m[1]!);
+      const hrefs = [...body.matchAll(/<a href="(\/rules\/[^"]+)"/g)].map((m) => m[1]!);
       expect(hrefs.length, `group "${id}"`).toBeGreaterThan(0);
       for (const href of hrefs) expect(href, `group "${id}"`).toMatch(new RegExp(`^/rules/${id}/[^/]+$`));
     }
@@ -236,7 +236,7 @@ describe('rule page titles and orientation', () => {
     const res = await page('/rules');
     // Equipment is the rules' sibling; without this link a visitor reading the
     // rules has no path from them to what they need to play.
-    expect(res.text).toMatch(/<a href="\/equipment" class="action-link">[^<]+<\/a>/);
+    expect(res.text).toMatch(/<a href="\/equipment" class="btn btn-outline card-link">[^<]+<\/a>/);
   });
 });
 

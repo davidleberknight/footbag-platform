@@ -1,0 +1,14 @@
+{{! Worked notation examples: each trick by name, linked when the dictionary holds it, beside its formula }}
+<div class="records-table-wrap" tabindex="0" role="region" aria-label="{{label}}">
+  <table class="data-table">
+    <thead><tr><th>Trick</th><th>Notation</th></tr></thead>
+    <tbody>
+      {{#each rows}}
+      <tr>
+        <td>{{#if href}}<a href="{{href}}">{{name}}</a>{{else}}{{name}}{{/if}}</td>
+        <td><code>{{notation}}</code></td>
+      </tr>
+      {{/each}}
+    </tbody>
+  </table>
+</div>

@@ -192,7 +192,7 @@ describe('dictionary landing browse strip has no Observed Tricks tab', () => {
     );
     expect(navMatch, 'browse-tab nav missing from /freestyle/tricks').toBeTruthy();
     const navHtml = navMatch![0];
-    expect(navHtml).not.toContain('/freestyle/observational');
+    expect(navHtml).not.toContain('/freestyle/emerging-vocabulary');
     expect(navHtml).not.toContain('Observed Tricks');
   });
 });

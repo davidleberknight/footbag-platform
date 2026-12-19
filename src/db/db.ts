@@ -105,7 +105,7 @@ const PUBLIC_BLOG_VISIBLE = `n.news_type = 'blog_post' AND n.is_public = 1 AND n
 
 // A blog post with its author, read through the onboarded-member surface.
 const PUBLIC_BLOG_SELECT = `
-    SELECT n.id, n.title, n.body, n.published_at,
+    SELECT n.id, n.title, n.body, n.published_at, n.address_slug,
            m.display_name AS author_display_name, m.slug AS author_slug
     FROM news_items AS n
     JOIN members_onboarded AS m ON m.id = n.author_member_id`;
@@ -157,7 +157,7 @@ const REGISTRATION_OFFER_COLUMNS_SQL = `
 // and description), so the event's own columns and the registration-offer
 // columns its status badge needs come with it.
 const PUBLIC_NEWS_SELECT = `
-    SELECT n.id, n.news_type, n.title, n.body, n.published_at,
+    SELECT n.id, n.news_type, n.title, n.body, n.published_at, n.address_slug,
            n.entity_type, n.entity_id,
            e.id AS event_id, e.title AS event_title,
            e.description AS event_description,
@@ -714,7 +714,7 @@ export const clubs = {
   `); },
 
   get findByIdWithHashtag() { return db.prepare(`
-    SELECT c.id AS club_id, c.name, c.status, c.hashtag_tag_id,
+    SELECT c.id AS club_id, c.name, c.country, c.status, c.hashtag_tag_id,
            t.tag_normalized, t.tag_display
       FROM clubs c
       JOIN tags t ON t.id = c.hashtag_tag_id
@@ -8139,16 +8139,6 @@ export const tagStats = {
     LIMIT ?
   `); },
 
-  // The tutorial hashtag, returned only when it carries media, so the page
-  // links it as a gallery rather than showing a dead token.
-  get findTutorialTagWithMedia() { return db.prepare(`
-    SELECT ts.tag_id, t.tag_normalized, t.tag_display, ts.usage_count
-    FROM tag_stats ts
-    JOIN tags t ON t.id = ts.tag_id
-    WHERE t.tag_normalized = '#tutorial'
-      AND ts.usage_count > 0
-  `); },
-
   get listStandardTagsWithMedia() { return db.prepare(`
     SELECT t.id AS tag_id, t.tag_normalized, t.tag_display, t.standard_type,
            ts.usage_count
@@ -11002,12 +10992,12 @@ export const workQueue = {
 export const newsItems = {
   // Writes no author: an automatic item is the platform's voice.
   // Params: (id, nowIso, actorId, nowIso, actorId, publishedAt, newsType,
-  //          title, body, entityType, entityId).
+  //          title, body, entityType, entityId, addressSlug).
   get insertAutomatic() { return db.prepare(`
     INSERT INTO news_items (
       id, created_at, created_by, updated_at, updated_by, version,
-      published_at, news_type, title, body, entity_type, entity_id, is_public
-    ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, 1)
+      published_at, news_type, title, body, entity_type, entity_id, address_slug, is_public
+    ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, 1)
     ON CONFLICT(news_type, entity_type, entity_id)
       WHERE news_type NOT IN ('announcement','community_post','blog_post')
     DO NOTHING
@@ -11039,10 +11029,28 @@ export const newsItems = {
     ORDER BY n.published_at DESC, n.id DESC
   `); },
 
-  // Params: (id, nowIso).
-  get getPublicById() { return db.prepare(`
+  // Params: (addressSlug, nowIso).
+  get getPublicByAddress() { return db.prepare(`
     ${PUBLIC_NEWS_SELECT}
-    WHERE n.id = ? AND ${PUBLIC_NEWS_VISIBLE}
+    WHERE n.address_slug = ? AND ${PUBLIC_NEWS_VISIBLE}
+  `); },
+
+  // Whether another news item holds an address. Params: (addressSlug, exceptId).
+  get addressTaken() { return db.prepare(`
+    SELECT 1 FROM news_items WHERE address_slug = ? AND news_type <> 'blog_post' AND id <> ?
+  `); },
+
+  // Whether another of one author's blog posts holds an address.
+  // Params: (addressSlug, authorMemberId, exceptId).
+  get blogAddressTaken() { return db.prepare(`
+    SELECT 1 FROM news_items
+    WHERE address_slug = ? AND author_member_id = ? AND news_type = 'blog_post' AND id <> ?
+  `); },
+
+  // The hashtag of the event an automatic item is about. Params: (eventId).
+  get eventHashtag() { return db.prepare(`
+    SELECT t.tag_normalized FROM events AS e JOIN tags AS t ON t.id = e.hashtag_tag_id
+    WHERE e.id = ?
   `); },
 
   // The newest public items, for the home page band. Params: (nowIso, limit).
@@ -11066,19 +11074,20 @@ export const newsItems = {
   // who wrote it; unlike an automatic item it may share its source entity with
   // other items, so it takes no conflict target.
   // Params: (id, nowIso, actorId, nowIso, actorId, publishedAt, newsType,
-  //          title, body, entityType, entityId, authorMemberId).
+  //          title, body, entityType, entityId, authorMemberId, addressSlug).
   get insertAuthored() { return db.prepare(`
     INSERT INTO news_items (
       id, created_at, created_by, updated_at, updated_by, version,
       published_at, news_type, title, body, entity_type, entity_id, is_public,
-      author_member_id
-    ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, 1, ?)
+      author_member_id, address_slug
+    ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, 1, ?, ?)
   `); },
 
-  // Params: (title, body, publishedAt, entityType, entityId, nowIso, actorId, id).
+  // Params: (title, body, publishedAt, entityType, entityId, addressSlug,
+  //          nowIso, actorId, id).
   get updateContent() { return db.prepare(`
     UPDATE news_items
-    SET title = ?, body = ?, published_at = ?, entity_type = ?, entity_id = ?,
+    SET title = ?, body = ?, published_at = ?, entity_type = ?, entity_id = ?, address_slug = ?,
         updated_at = ?, updated_by = ?, version = version + 1
     WHERE id = ?
   `); },
@@ -11099,7 +11108,7 @@ export const newsItems = {
   // A member's own Community posts and blog posts, hidden ones included, for
   // the list they edit them from. Newest first. Params: (memberId).
   get listMemberPostsForAuthor() { return db.prepare(`
-    SELECT id, news_type, title, published_at, is_public
+    SELECT id, news_type, title, published_at, is_public, address_slug
     FROM news_items
     WHERE author_member_id = ? AND news_type IN ('community_post','blog_post')
     ORDER BY published_at DESC, id DESC
@@ -11135,7 +11144,7 @@ export const newsItems = {
   // clubs included. Params: (id).
   get getForAdmin() { return db.prepare(`
     SELECT n.id, n.news_type, n.title, n.body, n.published_at, n.is_public,
-           n.entity_type, n.entity_id, n.author_member_id,
+           n.entity_type, n.entity_id, n.author_member_id, n.address_slug,
            e.title AS event_title, et.tag_display AS event_tag_display,
            c.name AS club_name, ct.tag_display AS club_tag_display
     FROM news_items AS n
@@ -11168,10 +11177,10 @@ export const newsItems = {
     ORDER BY n.published_at DESC, n.id DESC
   `); },
 
-  // Params: (id, nowIso).
-  get getPublicBlogById() { return db.prepare(`
+  // Params: (authorSlug, addressSlug, nowIso).
+  get getPublicBlogByAddress() { return db.prepare(`
     ${PUBLIC_BLOG_SELECT}
-    WHERE n.id = ? AND ${PUBLIC_BLOG_VISIBLE}
+    WHERE m.slug = ? AND n.address_slug = ? AND ${PUBLIC_BLOG_VISIBLE}
   `); },
 
   // Every year holding a public blog post, newest first. Params: (nowIso).
@@ -12212,6 +12221,7 @@ export const clubEvidence = {
       c.description IS NOT NULL AND length(trim(c.description)) > 0 AS has_description,
       c.external_url IS NOT NULL                                   AS has_external_url,
       c.external_url_validated_at IS NOT NULL                      AS url_verified,
+      c.external_url_quarantine_reason IS NOT NULL                 AS url_quarantined,
 
       -- Leadership that can still act. A leader who has died or deleted their
       -- account is not evidence the club is alive, which is what this count
@@ -13572,7 +13582,7 @@ export const memberExport = {
   // wrote also records its author, but as an act performed as administrator it
   // is not among what the download holds about the member.
   get communityPosts() { return db.prepare(`
-    SELECT title, body, published_at, is_public
+    SELECT title, address_slug, body, published_at, is_public
     FROM news_items
     WHERE author_member_id = ? AND news_type = 'community_post'
     ORDER BY published_at, id
@@ -13580,7 +13590,7 @@ export const memberExport = {
 
   // The member's blog posts, shown or hidden.
   get blogPosts() { return db.prepare(`
-    SELECT title, body, published_at, is_public
+    SELECT title, address_slug, body, published_at, is_public
     FROM news_items
     WHERE author_member_id = ? AND news_type = 'blog_post'
     ORDER BY published_at, id

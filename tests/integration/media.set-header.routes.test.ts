@@ -84,7 +84,10 @@ beforeAll(async () => {
 
 afterAll(() => cleanupTestDb(dbPath));
 
-const IDENTITY_LINE = `Photos and videos uploaded by ${UPLOADER_NAME}. Showing 1 item.`;
+/** The line under the name, and the count that opens the body. */
+const IDENTITY_LINE = new RegExp(
+  `<p class="hero-subtitle">Photos and videos uploaded by ${UPLOADER_NAME}\\.</p>[\\s\\S]*<div class="wrapper">[\\s\\S]*<p>Showing 1 item\\.</p>`,
+);
 const HEADING_IS_UPLOADER = `<h1>${UPLOADER_NAME}</h1>`;
 
 describe('a set of one member\'s uploads reads as that person', () => {
@@ -92,21 +95,21 @@ describe('a set of one member\'s uploads reads as that person', () => {
     const res = await request(createApp()).get(`/media/browse?tag=by_${UPLOADER_SLUG}`);
     expect(res.status).toBe(200);
     expect(res.text).toContain(HEADING_IS_UPLOADER);
-    expect(res.text).toContain(IDENTITY_LINE);
+    expect(res.text).toMatch(IDENTITY_LINE);
   });
 
   it('heads the browse context route the same way', async () => {
     const res = await request(createApp()).get(`/media/browse?context=by_${UPLOADER_SLUG}`);
     expect(res.status).toBe(200);
     expect(res.text).toContain(HEADING_IS_UPLOADER);
-    expect(res.text).toContain(IDENTITY_LINE);
+    expect(res.text).toMatch(IDENTITY_LINE);
   });
 
   it('heads the personal gallery with the member rather than the gallery name', async () => {
     const res = await request(createApp()).get(`/media/${PERSONAL_GALLERY_ID}`);
     expect(res.status).toBe(200);
     expect(res.text).toContain(HEADING_IS_UPLOADER);
-    expect(res.text).toContain(IDENTITY_LINE);
+    expect(res.text).toMatch(IDENTITY_LINE);
   });
 });
 

@@ -24,12 +24,12 @@ const DEPLOY = join(process.cwd(), 'scripts/deploy-rebuild.sh');
 
 let scratch: string;
 
-/** From the checker seam to the host env verification that follows the gate. */
+/** From the gate that follows the release to the host env verification after it. */
 function gate(): string {
   const lines = readFileSync(DEPLOY, 'utf8').split('\n');
-  const start = lines.findIndex((l) => l.startsWith('MEDIA_CHECK_CMD='));
+  const start = lines.findIndex((l) => l.startsWith('# Media integrity gate, after the release.'));
   const end = lines.findIndex((l) => l.startsWith("# The host's whole env file"));
-  expect(start, 'the checker seam anchors the start of the slice').toBeGreaterThan(0);
+  expect(start, 'the gate comment anchors the start of the slice').toBeGreaterThan(0);
   expect(end, 'the host env verification anchors the end of the slice').toBeGreaterThan(start);
   return lines.slice(start, end).join('\n');
 }
@@ -38,7 +38,7 @@ function checker(code: number): string {
   const path = join(scratch, `check-${code}.sh`);
   writeFileSync(
     path,
-    `#!/usr/bin/env bash\necho "checked $MEDIA_STORAGE_S3_BUCKET via $CLOUDFRONT_DISTRIBUTION_ID"\nexit ${code}\n`,
+    `#!/usr/bin/env bash\necho "checked $MEDIA_STORAGE_S3_BUCKET via $CLOUDFRONT_DISTRIBUTION_ID waiting=[$MEDIA_CHECK_UPLOAD_DIR]"\nexit ${code}\n`,
   );
   chmodSync(path, 0o755);
   return path;
@@ -58,6 +58,7 @@ function runGate(checkCode: number, syncMedia: 'yes' | 'no', distributionId = 'E
     '}',
     'tf_output_explain() { :; }',
     'aws_profile_ensure() { :; }',
+    `source ${JSON.stringify(join(process.cwd(), 'scripts/lib/media-integrity-gate.sh'))}`,
     gate(),
     'echo "GATE PASSED"',
   ].join('\n');
@@ -105,6 +106,14 @@ describe('the rebuild media gate', () => {
     expect(r.status, r.stderr).toBe(0);
     expect(r.stdout).toContain('GATE PASSED');
     expect(r.stderr).toMatch(/SYNTHETIC: media integrity check replaced by DEPLOY_MEDIA_CHECK_CMD=/);
+  });
+
+  it('counts only the bucket once the release is live, even when the deploy synced media', () => {
+    // Defect: a file still waiting on the workstation counts as delivered, so an
+    // upload that never arrived passes and the live site shows a broken picture.
+    const r = runGate(0, 'yes');
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('waiting=[]');
   });
 
   it('points at the sync itself when a syncing deploy still has missing files', () => {

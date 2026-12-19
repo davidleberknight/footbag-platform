@@ -16,7 +16,7 @@
  *   - Reference: GET /freestyle/glossary (getGlossaryPage; the A–Z term list),
  *     /freestyle/concepts (getConceptsPage; the short conceptual reference), /freestyle/operators
  *     (getOperatorsPage), /freestyle/modifier/:slug (getModifierDetail -> teaching | stub),
- *     /freestyle/notation-article (getJobsNotationArticlePage), /freestyle/observational
+ *     /freestyle/notation-article (getJobsNotationArticlePage), /freestyle/emerging-vocabulary
  *     (getObservationalLayerPage; Open Investigations counted by investigation, then the
  *     Name Archive, searched by ?q= over name or source and narrowed by ?outcome=).
  *   - Sets: /freestyle/sets (getSetsEncyclopediaPage, with Holden's compilation from
@@ -90,6 +90,7 @@ import {
 } from './freestyleRecordShaping';
 import { GENUINE_HYPHEN_TOKENS } from '../content/freestyleDisplayNameExceptions';
 import { toTitleCase } from '../lib/titleCase';
+import { fitsHeroLine } from '../lib/heroLine';
 import { buildActiveTrickAddsLookup, buildActiveTrickSlugResolver } from './freestyleResolvableSlugs';
 import {
   NotationDisplay,
@@ -164,8 +165,9 @@ import {
   resolveDisplayFamily,
   type PublicDisplayFamily,
 } from './freestyleFamilyRegistry';
-import { FAMILY_TIER_LABEL } from '../content/freestyleFamilyTiers';
-import { JOBS_NOTATION_ARTICLE, JOBS_NOTATION_ARTICLE_TITLE } from '../content/jobsNotationArticle';
+import {
+  JOBS_NOTATION_ARTICLE, JOBS_NOTATION_ARTICLE_TITLE, type JobsNotationExample,
+} from '../content/jobsNotationArticle';
 // One bar of the family-endings chart on By the Numbers: a catch surface
 // (tricks finishing on it) or a family (its membership).
 interface TopologyHistogramRow {
@@ -968,7 +970,7 @@ function operatorNotation(slug: string, modifierType: string | null | undefined)
 
 function operatorAddLabel(row: FreestyleTrickModifierRow | undefined): string | null {
   if (!row) return null;
-  return `+${row.add_bonus}`;
+  return `+${row.add_bonus} ADD`;
 }
 
 // The definition line for an operator row or stub. A core operator's definition is
@@ -981,11 +983,12 @@ function operatorDescriptor(slug: string): string | null {
     ?? null;
 }
 
-// Honest status pill: a hand-authored teaching page wins; otherwise a
-// curator-pending decomposition reads as doctrine-pending; everything tracked in
-// the modifier vocabulary reads as platform-tracked.
-function operatorStatus(slug: string): { key: string; label: string } {
-  if (hasModifierFamilyPage(slug)) return { key: 'teaching', label: 'Teaching page' };
+// What is still missing for an operator with no guide of its own: a
+// curator-pending decomposition reads as doctrine-pending; everything else
+// tracked in the modifier vocabulary as having no guide yet. An operator with a
+// guide needs no pill, since its links already lead there.
+function operatorStatus(slug: string): { key: string; label: string } | null {
+  if (hasModifierFamilyPage(slug)) return null;
   if (findOperator(slug)?.confirmationPending) {
     return { key: 'doctrine-pending', label: 'Doctrine-pending' };
   }
@@ -1385,7 +1388,8 @@ export interface TrickAddAnalysisDisclosure {
 }
 
 export interface Ux2PilotData {
-  shortDescription: string | null;                  // one-sentence elevator pitch for the hero
+  shortDescription: string | null;                  // elevator pitch: the hero's line, or the body's first when it runs past one sentence
+  summaryFitsHero: boolean;
   executionParagraphs: string[];                    // pre-split paragraphs; empty array hides the section
   learningParagraphs: string[];                     // pre-split paragraphs; empty array hides the section
   prerequisiteParagraphs: string[];                 // pre-split paragraphs; empty array hides the section
@@ -1868,13 +1872,6 @@ export interface EncyclopediaSubtypeSection {
   intro: string;
   count: number;
   cards: readonly EncyclopediaSetCard[];
-  /** S4 Read-next footer: forward pointer to the next rendered subtype
-   *  section. Null on the last rendered section (no next; footer
-   *  suppresses). The tagline is the first sentence of the next
-   *  section's intro, lowercased — short enough for a 1-line footer. */
-  nextSubtypeAnchor:  string | null;
-  nextSubtypeLabel:   string | null;
-  nextSubtypeTagline: string | null;
 }
 
 export interface EncyclopediaSetCard {
@@ -2150,7 +2147,8 @@ export interface FreestyleFamilyDetailContent {
   branchParent: { name: string; href: string } | null;
   // The family's curator-authored teaching text, each part edited on its own in
   // the family editor; a part left empty drops its line or section.
-  hook: string | null;             // the line under the page title
+  hook: string | null;             // the line under the page title, or the body's first when it runs past one sentence
+  hookFitsHero: boolean;
   plainLanguageReading: string | null; // a one-line plain reading above the description
   // What the family is: the authored description, or a one-sentence generated
   // lead when none is authored.
@@ -2607,6 +2605,7 @@ export interface ObservedArchiveNameViewModel {
 // (recommendations, owner codes, confidence, the working question text) show on
 // the admin workbench only.
 export interface FreestyleObservationalContent {
+  lead:                string;
   layerNote:           string;
   /** Open Investigations, in page order: curator decision groups, rules
    *  questions, the dictionary's own held-out tricks (one investigation, only
@@ -2767,10 +2766,10 @@ export interface OperatorIndexRow {
   slug:        string;
   name:        string;
   typeLabel:   string;                        // 'Set' | 'Entry' | 'Body' | 'No-plant'
-  addLabel:    string | null;                // '+1' | '+1 / +2 rot' | null when untracked
+  addLabel:    string | null;                // '+1 ADD' | null when untracked
   notation:    string | null;                // canonical-set formula; set modifiers only
   descriptor:  string | null;                // one short movement line
-  status:      { key: string; label: string };
+  status:      { key: string; label: string } | null;  // null when the operator has a guide
   // Where "Browse tricks" goes: the operator's section in the set or modifier
   // view when it has one, else the dictionary search, so the action is never a
   // dead anchor. Rendered with a trusted triple-stache so the query string's
@@ -2811,9 +2810,8 @@ export interface ModifierStubContent {
   // now the canonical home for this content).
   decomposition:    string | null;
   workedExamples:   readonly string[];
-  statusKey:   string;
-  statusLabel: string;
-  commonTricks:     { slug: string; name: string; adds: string }[];
+  status:      { key: string; label: string } | null;
+  commonTricks:    { slug: string; name: string; adds: string }[];
   relatedModifiers: { slug: string; name: string; href: string }[];
   // Where this modifier's tricks are listed: its dictionary section when it has
   // one, else the dictionary search.
@@ -4637,6 +4635,7 @@ function shapeUx2PilotFromRow(
   const prerequisiteParagraphs = splitProseParagraphs(row.prerequisite_notes);
   return {
     shortDescription:        row.short_description ?? null,
+    summaryFitsHero:         fitsHeroLine(row.short_description),
     executionParagraphs,
     learningParagraphs,
     prerequisiteParagraphs,
@@ -5193,6 +5192,20 @@ function modifierPageHref(slug: string): string {
 // Service
 // ---------------------------------------------------------------------------
 
+interface NotationExampleRow {
+  name: string;
+  notation: string;
+  href: string | null;  // null when the dictionary shows no such trick
+}
+
+interface JobsNotationArticleContent {
+  articleTitle: string;
+  article: typeof JOBS_NOTATION_ARTICLE;
+  firstExamples: NotationExampleRow[];
+  modifierExamples: NotationExampleRow[];
+  moreExamples: NotationExampleRow[];
+}
+
 export const freestyleService = {
   getRecordsPage(): PageViewModel<FreestyleRecordsContent> {
     const rows = runSqliteRead('freestyleRecords.listPublic', () =>
@@ -5463,7 +5476,6 @@ export const freestyleService = {
     // takes precedence over trick_family, which is never overwritten.
     const effectiveFamilySlug = dictRow ? effectiveFamilyOf(dictRow) : null;
 
-    const hasDictEntry     = dictEntry !== null;
     const hasRecords       = currentRows.length > 0;
     const trickTag         = slugToHashtag(slug);
     const seoTitle         = `Trick ${trickTag}`;
@@ -5489,7 +5501,6 @@ export const freestyleService = {
         sectionKey: 'freestyle',
         pageKey:    'freestyle_trick_detail',
         title:      displayTrickName,
-        eyebrow:    hasDictEntry ? (dictEntry!.isModifier ? 'Modifier' : `${dictEntry!.adds ?? '?'} ADD`) : 'Trick Record',
       },
       navigation: {
         breadcrumbs: [
@@ -6021,6 +6032,7 @@ export const freestyleService = {
         const d = shaped.dictEntry;
         const aboutHasContent = !!d && (
           !!d.description
+          || (!!shaped.ux2Pilot?.shortDescription && !shaped.ux2Pilot.summaryFitsHero)
           || d.isModifier
           || !!shaped.buildPath
           || (!!d.baseTrick && !shaped.modifierLayering)
@@ -6147,8 +6159,8 @@ export const freestyleService = {
       page: {
         sectionKey: 'freestyle',
         pageKey:    'freestyle_history',
-        title:      'How Freestyle Became a Language',
-        intro:      'The story of how four decades of players turned a handful of tricks into the movement language this encyclopedia documents.',
+        title:      'Freestyle History',
+        intro:      'How freestyle became a language.',
       },
       navigation: {
         contextLinks: [{ label: 'Back to Freestyle Footbag', href: '/freestyle' }],
@@ -6780,18 +6792,24 @@ export const freestyleService = {
     };
   },
 
-  getJobsNotationArticlePage(): PageViewModel<{ articleTitle: string; articleText: string }> {
+  getJobsNotationArticlePage(): PageViewModel<JobsNotationArticleContent> {
+    // A name links only to a trick the dictionary shows, never to a missing page.
+    const shapeExamples = (rows: JobsNotationExample[]) => rows.map(({ name, notation, slug }) => ({
+      name,
+      notation,
+      href: slug && runSqliteRead('freestyleTricks.getBySlug', () => freestyleTricks.getBySlug.get(slug))
+        ? `/freestyle/tricks/${slug}`
+        : null,
+    }));
     return {
       seo: {
-        title:       'By the Way, Not the Name: Ben Job (1995)',
+        title:       'The Origin of JOB Notation',
         description: 'Ben Job\'s 1995 proposal of a compositional grammar for footbag freestyle tricks, the historical source for the dictionary notation.',
       },
       page: {
         sectionKey: 'freestyle',
         pageKey:    'freestyle_notation_article',
-        title:      'By the Way, Not the Name',
-        eyebrow:    'Ben Job, 1995',
-        intro:      'This is the 1995 message that gave the dictionary its notation: a way to describe a freestyle trick by the movement it is, rather than by the name it happens to carry. It is why every trick on this site can be read as a formula of surfaces, dexterities, and body positions.',
+        title:      'The Origin of JOB Notation',
       },
       navigation: {
         breadcrumbs: [
@@ -6802,7 +6820,10 @@ export const freestyleService = {
       },
       content: {
         articleTitle: JOBS_NOTATION_ARTICLE_TITLE,
-        articleText:  JOBS_NOTATION_ARTICLE,
+        article:      JOBS_NOTATION_ARTICLE,
+        firstExamples:    shapeExamples(JOBS_NOTATION_ARTICLE.firstExamples),
+        modifierExamples: shapeExamples(JOBS_NOTATION_ARTICLE.modifierExamples),
+        moreExamples:     shapeExamples(JOBS_NOTATION_ARTICLE.moreExamples),
       },
     };
   },
@@ -6874,7 +6895,7 @@ export const freestyleService = {
         sectionKey: 'freestyle',
         pageKey:    'freestyle_concepts',
         title:      'Freestyle Concepts',
-        intro:      'How freestyle tricks are built, named, and scored. For a quick definition, use the Glossary.',
+        intro:      'How freestyle tricks are built, named, and scored.',
       },
       navigation: {
         contextLinks: [{ label: 'Back to Freestyle Footbag', href: '/freestyle' }],
@@ -7179,14 +7200,14 @@ export const freestyleService = {
         sectionKey: 'freestyle',
         pageKey:    'freestyle_observational',
         title:      'Emerging Vocabulary',
-        // Orientation first: what the page holds, that the active entries say
-        // what remains, and where the established tricks are.
-        intro:      'Explore freestyle trick names and movement ideas still being worked out, plus resolved names kept for reference. Active entries show what remains to be settled. Established tricks are in the Trick Dictionary.',
+        intro:      'Freestyle trick names that are still being discussed by experts.',
       },
       navigation: {
         contextLinks: [{ label: 'Back to Freestyle Footbag', href: '/freestyle' }],
       },
       content: {
+        // A visitor looking for an established trick is sent on first.
+        lead: 'Established tricks are in the Trick Dictionary.',
         layerNote:
           'Every name on this page comes from an outside source. Being listed does not ' +
           'make a name a trick, and it does not mean the name is waiting to join the Dictionary.',
@@ -7208,7 +7229,7 @@ export const freestyleService = {
             { value: 'all', label: 'All Outcomes', selected: chosenOutcome === null },
             ...ARCHIVE_OUTCOME_LABELS.map(([value, label]) => ({ value, label, selected: value === chosenOutcome })),
           ],
-          showAllHref: '/freestyle/observational?outcome=all#name-archive',
+          showAllHref: '/freestyle/emerging-vocabulary?outcome=all#name-archive',
         },
         dictionaryLink:  { label: 'Trick Dictionary',      href: '/freestyle/tricks' },
         operatorsLink:   { label: 'Operators & Modifiers', href: '/freestyle/operators' },
@@ -7363,7 +7384,7 @@ export const freestyleService = {
    * content" result. Returns the redirect target, or null to render the index.
    */
   tricksIndexRedirectTarget(view: string | undefined): string | null {
-    return view === 'emerging' ? '/freestyle/observational' : null;
+    return view === 'emerging' ? '/freestyle/emerging-vocabulary' : null;
   },
 
   trickRouteRedirectTarget(slug: string): string | null {
@@ -7526,8 +7547,7 @@ export const freestyleService = {
         whatItIs:    operatorDescriptor(slug),
         decomposition:  operator?.decomposition ?? null,
         workedExamples: operator?.workedExamples ?? [],
-        statusKey:   status.key,
-        statusLabel: status.label,
+        status,
         commonTricks,
         relatedModifiers,
         browseHref:  modifierBrowseHref(slug, modifierBrowse(), modifiersCarriedByActiveTricks()) ?? `/freestyle/search?q=${encodeURIComponent(slug)}`,
@@ -7665,7 +7685,6 @@ export const freestyleService = {
         sectionKey: 'freestyle',
         pageKey:    `freestyle_family_${slug}`,
         title:      `${displayName} Family`,
-        eyebrow:    FAMILY_TIER_LABEL['family-parent'],
       },
       navigation: {
         breadcrumbs: [
@@ -7681,6 +7700,7 @@ export const freestyleService = {
         displayArticle,
         branchParent,
         hook:                 record?.hook ?? null,
+        hookFitsHero:         fitsHeroLine(record?.hook),
         plainLanguageReading: record?.plainLanguageReading ?? null,
         description:          record?.description ?? orientation,
         importance:           record?.importance ?? null,
@@ -7793,7 +7813,6 @@ export const freestyleService = {
         sectionKey: 'freestyle',
         pageKey:    'freestyle_set_detail',
         title:      set.displayName,
-        eyebrow:    subtypeLabel,
       },
       navigation: {
         breadcrumbs: [
@@ -7852,12 +7871,7 @@ export const freestyleService = {
       detailHref:      `/freestyle/sets/${s.slug}`,
     });
 
-    // First pass: build sections without forward-pointers, drop empties.
-    type RawSection = Omit<
-      EncyclopediaSubtypeSection,
-      'nextSubtypeAnchor' | 'nextSubtypeLabel' | 'nextSubtypeTagline'
-    >;
-    const rawSections: RawSection[] = SET_SUBTYPE_SPECS.map(spec => {
+    const subtypeSections: EncyclopediaSubtypeSection[] = SET_SUBTYPE_SPECS.map(spec => {
       // A set held off the list while its status is undecided keeps its page.
       const cards = canonicalSets()
         .filter(s => s.subtype === spec.key && !s.heldFromEncyclopediaList)
@@ -7870,34 +7884,6 @@ export const freestyleService = {
         cards,
       };
     }).filter(section => section.count > 0);
-
-    // S4 tagline: first sentence of the intro, lowercased, no trailing
-    // period — short enough to land in a 1-line "Next — X: <tagline>"
-    // footer. Truncates at the first period or em-dash, whichever comes
-    // first. Lowercases the first letter so the clause reads naturally
-    // after the colon.
-    const deriveTagline = (intro: string): string => {
-      const periodIdx  = intro.indexOf('.');
-      const emDashIdx  = intro.indexOf('—'); // em dash
-      const candidates = [periodIdx, emDashIdx].filter(i => i > 0);
-      const cutIdx = candidates.length > 0 ? Math.min(...candidates) : intro.length;
-      const head = intro.slice(0, cutIdx).trim();
-      return head.length > 0
-        ? head.charAt(0).toLowerCase() + head.slice(1)
-        : intro;
-    };
-
-    // Second pass: inject forward-pointers based on rendered order.
-    // Last section gets nulls (footer suppresses cleanly).
-    const subtypeSections: EncyclopediaSubtypeSection[] = rawSections.map((section, i) => {
-      const next = rawSections[i + 1];
-      return {
-        ...section,
-        nextSubtypeAnchor:  next ? `set-subtype-${next.key}` : null,
-        nextSubtypeLabel:   next?.label  ?? null,
-        nextSubtypeTagline: next ? deriveTagline(next.intro) : null,
-      };
-    });
 
     // The section ids are the targets of the permanent redirects from the two
     // retired set addresses, so they stay stable.
@@ -7939,20 +7925,15 @@ export const freestyleService = {
         sectionKey: 'freestyle',
         pageKey:    'freestyle_sets_encyclopedia',
         title:      'Set Encyclopedia',
-        eyebrow:    'Compositional vocabulary',
-        intro:
-          'Set systems as first-class ontology objects. Select a set\'s name for the deep reading; ' +
-          'this index keeps it compact and browsable.',
+        intro:      'A set is how a freestyle trick begins; this encyclopedia treats each named set as its own subject.',
       },
       navigation: {
         contextLinks: [{ label: 'Back to Freestyle Footbag', href: '/freestyle' }],
       },
       content: {
         intro:
-          'A set is how a freestyle trick begins: the launch or entry that sets up the rest ' +
-          'of the movement. This encyclopedia treats each named set as its own subject; select ' +
-          'a set\'s name for the deep reading. For which tricks use a given set, see the Trick ' +
-          'Dictionary\'s By Set view.',
+          'A set is the launch that sets up the rest of the movement. The Trick Dictionary also ' +
+          'organizes tricks by set.',
         subtypeSections,
         contents,
         crossLinks,

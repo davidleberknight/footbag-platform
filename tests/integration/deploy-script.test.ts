@@ -199,6 +199,17 @@ describe('deploy_to_aws.sh wrapper', () => {
     expect(combined).toMatch(/sync media:\s+no/);
   });
 
+  // Defect caught: an operator asks for missing media to be uploaded, the
+  // code-only deploy uploads nothing, and its success reads as the repair done.
+  it('refuses a media upload on a code-only deploy, and carries it with a reused database', () => {
+    const codeOnly = run('bash', ['scripts/deploy-to-aws.sh', '-mny'], { input: 'fake-pw\n' });
+    expect(codeOnly.status).toBe(2);
+    expect((codeOnly.stderr ?? '') + (codeOnly.stdout ?? '')).toContain('scripts/upload-curated-media.sh');
+    const reused = run('bash', ['scripts/deploy-to-aws.sh', '-rmny'], { input: 'fake-pw\n' });
+    expect(reused.status).toBe(0);
+    expect((reused.stderr ?? '') + (reused.stdout ?? '')).toMatch(/SYNC_MEDIA=yes/);
+  });
+
   it('--no-media opts out of the sync a rebuild would otherwise carry', () => {
     const r = run('bash', ['scripts/deploy-to-aws.sh', '--from-csv', '--no-media', '-ny'], {
       input: 'fake-pw\n',
@@ -2059,8 +2070,8 @@ describe('the deploy leaves resolve everything against their own checkout', () =
     // mode also requires a region. The values file the check loads is a workstation
     // dev file with no reason to carry one, so without this the check could not boot
     // on a normal workstation, and the deploy reported the crash as absent media.
-    const block = source('scripts/deploy-rebuild.sh');
-    const invocation = block.slice(block.indexOf('MEDIA_CHECK_STATUS=0'));
+    const block = source('scripts/lib/media-integrity-gate.sh');
+    const invocation = block.slice(block.indexOf('media_gate_run() {'));
     expect(invocation).toMatch(/MEDIA_STORAGE_ADAPTER="s3"/);
     expect(invocation).toMatch(/MEDIA_STORAGE_S3_BUCKET="\$MEDIA_BUCKET"/);
     // The s3 backend also refuses to boot without the distribution it clears
@@ -2740,45 +2751,24 @@ describe('legacy_data script 20 graceful skip', () => {
   });
 });
 
-describe('the production gate asks what happens to the media bucket', () => {
-  // A rebuild couples the media sync on, and that sync defaults to removing bucket
-  // objects with no local counterpart, which the leaf refuses anywhere but staging.
-  // A refusal arriving after the whole local database has been rebuilt and after
-  // this gate has taken a typed word and a password tells the operator to start
-  // over with a flag. An intent nobody stated is a question, and it belongs where
-  // the answer is still free.
+describe('a production rebuild always carries its media, and only ever adds to the bucket', () => {
+  // The rebuilt database names media by storage key, so the two are one artifact.
+  // A choice to ship one without the other is a choice to break pictures.
   const wrapperSrc = fs.readFileSync(path.join(REPO_ROOT, 'deploy_to_aws.sh'), 'utf-8');
-  const gate = wrapperSrc.slice(wrapperSrc.indexOf('# What happens to the media bucket'));
-  const question = gate.slice(0, gate.indexOf("Type 'APPLY'"));
+  const gate = wrapperSrc.slice(wrapperSrc.indexOf('# Media travels with the database'));
+  const block = gate.slice(0, gate.indexOf("Type 'APPLY'"));
 
-  it('asks only for a rebuild, and only when no media flag was given', () => {
-    // Pinned as the whole condition through to its `then`, not as a substring:
-    // a substring match is satisfied by a branch that has been disabled with a
-    // trailing conjunction, which is how a question that no longer gets asked
-    // keeps a passing test.
-    //
-    // Asked only for a rebuild, the one database-touching production mode: a
-    // reused local database is refused for production before this gate, so the
-    // question can never meet a mode that rebuilds nothing and cannot carry the
-    // answer.
-    expect(question).toMatch(
-      /if \(\( PROD_DB_TOUCHING == 1 && MEDIA_INTENT_NAMED == 0 \)\); then\n/);
+  it('selects the additive upload for a rebuild without asking, before the typed word', () => {
+    // Defect caught: the operator is offered a way to ship the database without
+    // its media, or the upload falls back to the deleting sync. Pinned as the
+    // whole condition through to the assignment, so a disabled branch fails.
+    expect(block).toMatch(/\n  if \(\( PROD_DB_TOUCHING == 1 \)\); then\n    PROD_MEDIA_ARGS=\(-W\)\n/);
     expect(wrapperSrc).toMatch(/if \(\( DB_REBUILD_INVOLVED == 1 \)\); then\n\s*PROD_DB_TOUCHING=1/);
-    // Every media flag counts as the operator having said so, in either direction,
-    // and combined short flags are expanded before this scan reads them.
-    expect(wrapperSrc).toMatch(
-      /-W\|--no-s3-wipe\|-m\|--sync-media\|--no-media\) MEDIA_INTENT_NAMED=1/);
-  });
-
-  it('asks before the typed word, so one APPLY covers the whole plan', () => {
-    // Order is the substance here: asked afterwards, the operator would have
-    // confirmed a plan that did not yet include this answer.
-    expect(wrapperSrc.indexOf('Upload the rebuilt media additively?'))
-      .toBeLessThan(wrapperSrc.indexOf("Type 'APPLY' to confirm"));
+    expect(wrapperSrc.match(/PROD_MEDIA_ARGS=\([^)]+\)/g)).toEqual(['PROD_MEDIA_ARGS=(-W)']);
+    expect(block).not.toMatch(/\bread\b/);
   });
 
   it('adds no second password and no second confirmation phrase', () => {
-    // The gate is one stop. Asking one more question must not turn it into two.
     expect(wrapperSrc.match(/Type 'APPLY' to confirm/g) ?? []).toHaveLength(1);
     // The password prompt lives in the shared acquisition, which the wrapper
     // calls once; the library holds exactly one such prompt and the wrapper none
@@ -2788,24 +2778,38 @@ describe('the production gate asks what happens to the media bucket', () => {
     const credentialSrc = fs.readFileSync(
       path.join(REPO_ROOT, 'scripts/lib/operator-credential.sh'), 'utf-8');
     expect(credentialSrc.match(/Host sudo password for/g) ?? []).toHaveLength(1);
-    expect(question).not.toMatch(/read -rs|APPLY/);
   });
 
-  it('offers upload or nothing, never a delete', () => {
-    // Deleting bucket objects on production stays a command-line decision. No
-    // prompt default should be able to select it, which is why neither branch can.
-    expect(question).toMatch(/PROD_MEDIA_ARGS=\(-W\)/);
-    expect(question).toMatch(/PROD_MEDIA_ARGS=\(--no-media\)/);
-    expect(question).toMatch(/Nothing in the bucket is deleted either way/);
-    // Asked in the negative, so a bare Enter selects the upload, which is the
-    // answer that leaves the shipped rows resolvable, while the prompt still
-    // defaults to no like every other prompt in this file. Skipping is typed.
-    expect(question).toMatch(/\[y\/N\]/);
-    expect(question).not.toMatch(/\[Y\/n\]/);
-    expect(question).toMatch(/\$\{_media:-\}" =~ \^\[Yy\]\$/);
+  it('refuses --no-media on production, at the entry point and for a direct call', () => {
+    // Defect caught: a flag still ships a production database without its media.
+    const tmpRoot = scaffoldWrapperRoot();
+    try {
+      const r = run('bash', ['deploy_to_aws.sh', '--all-data', '--no-media', '--target', 'production'], { cwd: tmpRoot });
+      const said = (r.stderr ?? '') + (r.stdout ?? '');
+      expect(r.status, said).toBe(2);
+      expect(said).toMatch(/--no-media is not available on production/);
+      expect(said).not.toMatch(/Type 'APPLY'/);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+    const direct = (flag: string, target: string) => {
+      const r = run('bash', ['scripts/deploy-to-aws.sh', '--all-data', flag, '-ny'], {
+        input: 'fake-pw\n', env: { DEPLOY_TARGET: target },
+      });
+      return { status: r.status, said: (r.stderr ?? '') + (r.stdout ?? '') };
+    };
+    const refused = direct('--no-media', 'footbag-production');
+    expect(refused.status, refused.said).toBe(2);
+    expect(refused.said).toMatch(/--no-media is not available on production/);
+    // Staging keeps the opt-out, and production's own rebuild still runs.
+    const staging = direct('--no-media', 'footbag-staging');
+    expect(staging.status, staging.said).toBe(0);
+    const production = direct('-W', 'footbag-production');
+    expect(production.status, production.said).toBe(0);
+    expect(production.said).toMatch(/sync media:\s+yes/);
   });
 
-  it('appends the answer to the handoff rather than replacing what was typed', () => {
+  it('appends the flag to the handoff rather than replacing what was typed', () => {
     const handoff = wrapperSrc.slice(wrapperSrc.indexOf('if (( PROD_PASSWORD_TYPED == 1 )); then'));
     expect(handoff).toMatch(
       /^\s*bash "\$ORCHESTRATOR" "\$@" "\$\{PROD_MEDIA_ARGS\[@\]\+"\$\{PROD_MEDIA_ARGS\[@\]\}"\}"/m);
@@ -4460,27 +4464,6 @@ describe('the destructive remote half requires every guard that ran ahead of it'
   });
 });
 
-// The question exists to spare the operator a start-over-with-a-flag ending. In
-// reuse mode it produced one: that mode ships the local database as it stands and
-// rebuilds nothing, so it reseeds no media, and the "yes" answer emitted a flag
-// the orchestrator refuses, killing the run after the typed word and the password.
-describe('the production media question is only asked where the answer can be carried', () => {
-  it('is never reached in reuse mode, which production refuses before the question', () => {
-    // Defect caught: the question asked in a mode that reseeds no media, whose
-    // "yes" answer emits a flag the orchestrator refuses after the typed word.
-    const tmpRoot = scaffoldWrapperRoot();
-    try {
-      const r = run('bash', ['deploy_to_aws.sh', '-r', '--target', 'production'], { cwd: tmpRoot });
-      const combined = (r.stderr ?? '') + (r.stdout ?? '');
-      expect(r.status, combined).toBe(1);
-      expect(combined).toMatch(/-r\/--reuse-local-db is not a production mode/);
-      expect(combined).not.toMatch(/Skip the media upload/);
-    } finally {
-      fs.rmSync(tmpRoot, { recursive: true, force: true });
-    }
-  });
-});
-
 describe('production has two modes: code-only, and a database built in the run by --all-data', () => {
   const REFUSED: Array<[string[], RegExp]> = [
     [['--from-csv'], /--from-csv alone is not a production mode/],
@@ -4499,7 +4482,6 @@ describe('production has two modes: code-only, and a database built in the run b
         expect(r.status, `${args.join(' ')}: ${combined}`).toBe(1);
         expect(combined, args.join(' ')).toMatch(message);
         expect(combined, args.join(' ')).not.toMatch(/Type 'APPLY'/);
-        expect(combined, args.join(' ')).not.toMatch(/Skip the media upload/);
       } finally {
         fs.rmSync(tmpRoot, { recursive: true, force: true });
       }
@@ -4781,12 +4763,9 @@ describe('a prompt that confirms a change takes the typed word, a question takes
     expect(driftGate.slice(0, driftGate.indexOf('exit 1'))).toMatch(/load_confirm\s+if ! confirm_from_tty "[^"]*" APPLY; then/);
   });
 
-  // Defect caught: the media question, a genuine choice between two safe
-  // outcomes, turned into a confirmation, or a new y/N confirmation added.
-  it('keeps exactly one y/N prompt, the media question', () => {
-    const yn = wrapperSrc.match(/printf "[^"]*\[y\/N\] "/g) ?? [];
-    expect(yn).toHaveLength(1);
-    expect(yn[0]).toMatch(/Skip the media upload/);
+  // Defect caught: a y/N confirmation added where a typed word belongs.
+  it('asks no y/N question', () => {
+    expect(wrapperSrc.match(/printf "[^"]*\[y\/N\] "/gi) ?? []).toEqual([]);
   });
 });
 

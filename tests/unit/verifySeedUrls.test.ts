@@ -97,6 +97,33 @@ describe('verify-seed-urls: club verdict core', () => {
     expect(stats).toEqual({ verified: 0, quarantined: 0, kept: 1 });
   });
 
+  // Defect caught: a site that closed after it was verified keeps its link on
+  // the club's page, or a recheck throws out links that still work, lifts a
+  // safety quarantine, or passes a link nobody ever verified.
+  it('on a recheck quarantines only a passed link that no longer answers', async () => {
+    const pass = (at: string): UrlVerdict => ({ validated_at: at, quarantine_reason: null });
+    const unsafe: UrlVerdict = { validated_at: null, quarantine_reason: 'This URL is not allowed.' };
+    const rows = [
+      { key: 'a', url: 'https://alive.example/' },
+      { key: 'b', url: 'https://gone.example/' },
+      { key: 'c', url: 'https://unsafe.example/' },
+    ];
+    const prior = new Map([
+      ['a', { url: rows[0]!.url, verdict: pass('2020-01-01T00:00:00.000Z') }],
+      ['b', { url: rows[1]!.url, verdict: pass('2020-01-01T00:00:00.000Z') }],
+      ['c', { url: rows[2]!.url, verdict: unsafe }],
+    ]);
+    const stillAnswers = async (url: string): Promise<boolean> => !url.includes('gone');
+    const { out, stats } = await computeClubVerdicts(rows, prior, failIfCalled, now, stillAnswers);
+    expect(stats).toEqual({ verified: 0, quarantined: 1, kept: 2 });
+    expect(out.map((r) => r.verdict)).toEqual([
+      pass('2020-01-01T00:00:00.000Z'),
+      { validated_at: null, quarantine_reason: 'URL could not be reached. Please verify the link.' },
+      unsafe,
+    ]);
+    await expect(computeClubVerdicts(rows, new Map(), failIfCalled, now, stillAnswers)).rejects.toThrow('has no verdict');
+  });
+
   it('re-verifies when the URL changed', async () => {
     const prior = new Map([
       ['a', { url: 'https://old.example/', verdict: { validated_at: '2020-01-01T00:00:00.000Z', quarantine_reason: null } as UrlVerdict }],

@@ -7,25 +7,30 @@
   </div>
 </div>
 
-<div class="wrapper rules-index">
+<div class="wrapper">
 
   {{#each content.groups}}
   <section class="content-section" id="{{category}}">
     <div class="section-heading"><h2>{{label}}</h2></div>
     {{#if intro}}<p>{{intro}}</p>{{/if}}
-    <ul class="rules-link-list">
+    <div class="card-grid card-grid-2col">
       {{#each links}}
-      <li>
-        <a href="{{href}}"><strong>{{shortTitle}}</strong></a>
-        <span class="rules-authority">{{authority}}{{#if effective}}, {{effective}}{{/if}}</span>
-      </li>
+      <div class="card">
+        <p class="card-description">{{authority}}{{#if effective}}, {{effective}}{{/if}}</p>
+        <a href="{{href}}" class="btn btn-outline card-link">{{label}}</a>
+      </div>
       {{/each}}
-    </ul>
+    </div>
   </section>
   {{/each}}
 
   <section class="content-section">
-    <p>{{content.equipmentLink.lead}} <a href="{{content.equipmentLink.href}}" class="action-link">{{content.equipmentLink.label}}</a></p>
+    <div class="card-grid card-grid-2col">
+      <div class="card">
+        <p class="card-description">{{content.equipmentLink.lead}}</p>
+        <a href="{{content.equipmentLink.href}}" class="btn btn-outline card-link">{{content.equipmentLink.label}}</a>
+      </div>
+    </div>
   </section>
 
 </div>

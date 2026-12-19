@@ -46,7 +46,7 @@
       <ul>
         {{#each moreInfo}}
         <li>
-          <a href="{{href}}"{{#if external}} target="_blank" rel="noopener noreferrer"{{/if}}>{{label}}</a>
+          {{#if external}}{{{externalLink href label=label}}}{{else}}<a href="{{href}}">{{label}}</a>{{/if}}
         </li>
         {{/each}}
       </ul>

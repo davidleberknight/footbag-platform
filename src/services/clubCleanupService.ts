@@ -165,6 +165,7 @@ export interface ClubEvidenceRow {
   has_description: number;
   has_external_url: number;
   url_verified: number;
+  url_quarantined: number;
   leader_count: number;
   current_member_count: number;
   hosted_event_count: number;
@@ -203,9 +204,10 @@ export interface ClubEvidenceRow {
 // anyone lead it, does anyone belong to it, did a member vouch for it or write
 // it off, did it ever host an event. Applied in order, the first match wins.
 //
-// A club is never required to have a website, so whether it has one, and
-// whether that address once passed its safety and reachability check, says
-// nothing about whether the club exists. It is not part of any rule here.
+// A club is never required to have a website, so no rule here reads whether it
+// has one or whether that address works. An address that failed its check is
+// shown beside a club already in the queue, as a point against it for the admin
+// to weigh; it never puts a club in the queue and never decides one.
 //
 // Most clubs carry no member signal at all and many never will, so the rules must
 // reach a verdict without one. That is what the hosting fact does: a club that
@@ -602,6 +604,8 @@ export interface CleanupQueueItem {
   // one-click Dismiss, since a report an admin judges false is closed at once.
   memberReports?: MemberReportView[];
   showDismissButton?: boolean;
+  // The club's recorded website failed its check, so no page shows it.
+  websiteNotWorking?: boolean;
 }
 
 export interface InsightNoteView {
@@ -1201,6 +1205,10 @@ function assembleQueue(prefetched?: {
       claimLabel: claimLabelFrom(claims, 'club', row.club_id),
       insightNotes: insightNotesFor(clubInsightNotes.listByClub.all(row.club_id)),
     });
+  }
+
+  for (const item of items) {
+    item.websiteNotWorking = evidenceByClub.get(item.clubId)?.url_quarantined === 1;
   }
 
   // Residue for a club the rules are about to demote is retired by that

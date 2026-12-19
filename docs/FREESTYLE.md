@@ -241,7 +241,7 @@ Page prose kept in code:
   page.
 - `freestyleModifierClusters.ts` and `freestyleOperatorIndex.ts`: the group
   headings of the browse-by-modifier view and of the operators page.
-- `jobsNotationArticle.ts`: the reproduced 1995 notation article.
+- `jobsNotationArticle.ts`: the text of the Jobs notation page.
 
 **Doctrine**
 

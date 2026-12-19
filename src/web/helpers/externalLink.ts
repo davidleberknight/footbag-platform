@@ -7,12 +7,13 @@
 // Usage: {{externalLink url}}
 //        {{externalLink url label="Event Website"}}
 //        {{externalLink url label="website" class="club-external-link"}}
-//        {{externalLink url noIcon=true}}
 //
-// `label`, `class`, and `noIcon` are optional kwargs. `noIcon=true`
-// suppresses the trailing ↗ external-link icon — useful in surfaces
-// where the URL itself is the anchor text and an extra glyph reads
-// as visual clutter.
+// `label` and `class` are optional kwargs. The trailing ↗ icon tells a visitor
+// the link leaves the site, so every labelled link carries it; a link whose own
+// text is the address already says so and carries none.
+//
+// {{externalLinkIcon}} draws the icon alone, for the few links whose content is
+// more than one plain label and so cannot go through the helper.
 //
 // Null/empty `url` returns the empty string so calling sites do not
 // need to wrap with {{#if url}}.
@@ -27,7 +28,17 @@ const ICON_SVG =
   '</svg>';
 
 interface ExternalLinkOptions {
-  hash?: { label?: string; class?: string; noIcon?: boolean };
+  hash?: { label?: string; class?: string };
+}
+
+export function externalLinkIconHelper(): Handlebars.SafeString {
+  return new Handlebars.SafeString(ICON_SVG);
+}
+
+// An address as a reader writes it, so "example.com" is the text of
+// https://www.example.com/.
+function bareAddress(text: string): string {
+  return text.trim().replace(/^https?:\/\//i, '').replace(/^www\./i, '').replace(/\/$/, '').toLowerCase();
 }
 
 export function externalLinkHelper(
@@ -56,14 +67,14 @@ export function externalLinkHelper(
     typeof hash.class === 'string' && hash.class.trim().length > 0
       ? hash.class.trim()
       : '';
-  const noIcon = hash.noIcon === true;
+  const labelIsAddress = bareAddress(labelInput) === bareAddress(trimmed);
 
   const escape = Handlebars.Utils.escapeExpression;
   const href = escape(trimmed);
   const title = escape(trimmed);
   const label = escape(labelInput);
   const className = extraClass ? `external-link ${escape(extraClass)}` : 'external-link';
-  const iconHtml = noIcon ? '' : ICON_SVG;
+  const iconHtml = labelIsAddress ? '' : ICON_SVG;
 
   const html =
     `<a href="${href}" target="_blank" rel="nofollow noopener noreferrer" ` +

@@ -636,26 +636,26 @@ describe('GET /freestyle/operators — compact modifier index + advanced referen
   });
 });
 
-describe('GET /freestyle/observational — observational-layer trick entries', () => {
+describe('GET /freestyle/emerging-vocabulary — observational-layer trick entries', () => {
   // Layer separation contract: observational entries never cross into
   // canonical surfaces; they surface only on this route. Cards are
   // visually distinct (no hashtag, no trick-detail link, observational
   // badge).
 
   it('returns 200 with page title', async () => {
-    const res = await page('/freestyle/observational');
+    const res = await page('/freestyle/emerging-vocabulary');
     expect(res.status).toBe(200);
     // The public label for the observational layer is "Emerging Vocabulary".
     expect(res.text).toContain('Emerging Vocabulary');
   });
 
   it('offers a back link to /freestyle', async () => {
-    const res = await page('/freestyle/observational');
+    const res = await page('/freestyle/emerging-vocabulary');
     expect(res.text).toContain('<a href="/freestyle" class="action-link">');
   });
 
   it('renders the observational layer note + canonical references', async () => {
-    const res = await page('/freestyle/observational');
+    const res = await page('/freestyle/emerging-vocabulary');
     expect(res.text).toContain('class="observational-layer-note"');
     expect(res.text).toContain('href="/freestyle/tricks"');
     expect(res.text).toContain('href="/freestyle/operators"');
@@ -675,7 +675,7 @@ describe('GET /freestyle/observational — observational-layer trick entries', (
     //
     // This test fails if any future PR re-adds these entries to the
     // observational module.
-    const res = await page('/freestyle/observational');
+    const res = await page('/freestyle/emerging-vocabulary');
     // Check the entry names specifically, not the whole page: an entry may
     // legitimately link to a canonical trick by name. The forever-invariant
     // is that no entry's own name is a canonicalized name.
@@ -693,7 +693,7 @@ describe('GET /freestyle/observational — observational-layer trick entries', (
   // Defect caught: a card names its source by an internal code a visitor
   // cannot decode, or loses the per-source colour that tells sources apart.
   it('every card names its source in words and keeps its per-source badge class', async () => {
-    const res = await page('/freestyle/observational');
+    const res = await page('/freestyle/emerging-vocabulary');
     const badges = [...res.text.matchAll(
       /class="observed-card-source-badge observed-card-source-badge--(PB|FM|SG|FF|FB|MULTI|IFPA)"[^>]*>([^<]*)</g,
     )];
@@ -708,7 +708,7 @@ describe('GET /freestyle/observational — observational-layer trick entries', (
   it('observational cards have NO hashtag chip (canonical-only convention)', async () => {
     // Identity-layer forever-invariant: observational entries never get
     // #-tag chips.
-    const res = await page('/freestyle/observational');
+    const res = await page('/freestyle/emerging-vocabulary');
     expect(res.text).not.toMatch(/<span[^>]*class="[^"]*hashtag[^"]*"[^>]*>#/);
   });
 
@@ -718,7 +718,7 @@ describe('GET /freestyle/observational — observational-layer trick entries', (
     // Forever-invariant: an observational entry never gets a
     // /freestyle/tricks/{folkSlug} route of its own; a link exists only where
     // the name already maps to a live Dictionary trick.
-    const res = await page('/freestyle/observational');
+    const res = await page('/freestyle/emerging-vocabulary');
     const entriesStart = res.text.indexOf('id="open-investigations"');
     const footerStart = res.text.indexOf('class="observational-footer"');
     expect(entriesStart).toBeGreaterThan(0);
@@ -797,7 +797,7 @@ describe('GET /freestyle/observational — observational-layer trick entries', (
     // proposedAddFormula=null. The template's {{#if proposedAddFormula}}
     // guard means the formula <code> block does not render for these
     // entries. Cards still render the proposedAddTotal where present.
-    const res = await page('/freestyle/observational');
+    const res = await page('/freestyle/emerging-vocabulary');
     // The expansion cohort still renders cards (count assertion in
     // earlier test). For null-formula entries, the formula <code>
     // block must NOT carry a placeholder marker like "null" or "TBD".
@@ -811,7 +811,7 @@ describe('GET /freestyle/observational — observational-layer trick entries', (
     // numeric claim from PassBack. After the ADD-bucket refactor the
     // external-claim label is null and the span simply does not render
     // (the template's {{#if externalClaimLabel}} guard suppresses it).
-    const res = await page('/freestyle/observational');
+    const res = await page('/freestyle/emerging-vocabulary');
     // No literal null leaks through
     expect(res.text).not.toMatch(/class="observed-card-external-claim"[^>]*>\s*null/);
     // No em-dash framing
@@ -824,7 +824,7 @@ describe('GET /freestyle/observational — observational-layer trick entries', (
     // by name in the Folk / Unresolved full list. Proposed readings are
     // not rendered on this surface; they stay curator-internal until a
     // structural reading is adjudicated.
-    const res = await page('/freestyle/observational');
+    const res = await page('/freestyle/emerging-vocabulary');
     expect(res.text).toContain('Leaning Jowler');
   });
 });
@@ -1151,7 +1151,7 @@ describe('Freestyle Concepts and history — anchor preservation + cross-link co
       // Read 200 chars around the anchor opening; both attributes must be present.
       const slice = res.text.slice(Math.max(0, idx - 100), idx + 200);
       expect(slice).toMatch(/target="_blank"/);
-      expect(slice).toMatch(/rel="noopener noreferrer"/);
+      expect(slice).toMatch(/rel="[^"]*noopener noreferrer"/);
     }
   });
 

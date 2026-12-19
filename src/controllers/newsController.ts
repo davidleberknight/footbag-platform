@@ -36,10 +36,10 @@ export const newsController = {
     }
   },
 
-  /** GET /news/:newsId: one item's own page. */
+  /** GET /news/:address: one item's own page. */
   item(req: Request, res: Response, next: NextFunction): void {
     try {
-      const vm = newsService.getNewsItemPage(req.params.newsId, new Date().toISOString());
+      const vm = newsService.getNewsItemPage(req.params.address, new Date().toISOString());
       res.render('news/item', vm);
     } catch (err) {
       handleControllerError(err, res, next, 'news controller');

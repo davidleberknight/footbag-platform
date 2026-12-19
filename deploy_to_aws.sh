@@ -158,8 +158,6 @@ SEED_TEST_PERSONAS=0   # --seed-test-personas: opt-in persona-catalog seed after
 # only whether the operator NAMED it, because the target allowlist below refuses
 # an explicit request and the inner script re-checks the target for the default.
 REFRESH_TEST_PERSONAS=0
-MEDIA_INTENT_NAMED=0   # -W / -m / --no-media / --sync-media / --no-s3-wipe: the
-                       # operator has stated what happens to the media bucket.
 
 DRY_RUN_ASKED=0   # -n / --dry-run: the orchestrator runs nothing; checks report, not refuse.
 
@@ -173,10 +171,6 @@ for arg in "${EXPANDED_ARGS[@]+"${EXPANDED_ARGS[@]}"}"; do
     --public-data)              PUBLIC_REBUILD=1 ;;
     --seed-test-personas)      SEED_TEST_PERSONAS=1 ;;
     --refresh-test-personas)    REFRESH_TEST_PERSONAS=1 ;;
-    # Whether the operator has said what happens to the media bucket. Any of
-    # these answers it, in either direction; the production gate asks only when
-    # none of them is present.
-    -W|--no-s3-wipe|-m|--sync-media|--no-media) MEDIA_INTENT_NAMED=1 ;;
   esac
 done
 # Bare deploy (no -k/-r and no --from-csv/--all-data/--public-data) is code-only:
@@ -290,6 +284,10 @@ if [[ "$DEPLOY_TARGET" == "footbag-production" ]]; then
         echo "       local database, which may carry test personas or development settings. Its" >&2
         echo "       database is built in the run, by --all-data." >&2
         exit 1 ;;
+      --no-media)
+        cr_error "--no-media is not available on production: a database ships with the media it"
+        echo "       names. The upload only adds files and deletes nothing." >&2
+        exit 2 ;;
     esac
   done
 fi
@@ -300,7 +298,7 @@ fi
 # readers are safe under `set -u` on a staging run, where the gate never fires.
 PROD_PASSWORD_TYPED=0
 
-# Set by the production gate when it asks what happens to the media bucket, and
+# Set by the production gate on a rebuild, to keep its media upload additive, and
 # appended to the orchestrator's arguments at the handoff. Declared here so the
 # handoff is safe under `set -u` on a staging run, where the gate never fires.
 PROD_MEDIA_ARGS=()
@@ -381,53 +379,18 @@ if [[ "${DEPLOY_TARGET:-footbag-staging}" == "footbag-production" ]]; then
     cr_error "this is not the release the launch ships: ${RC_LAUNCH_REFUSAL}."
     exit 1
   fi
-  # tty_discard_pending, called before each question below so that a line typed
+  # tty_discard_pending, called before the question below so that a line typed
   # while the run was busy, or pasted with the command, never answers it.
   # shellcheck source=scripts/lib/terminal.sh
   source "${SCRIPT_DIR}/scripts/lib/terminal.sh"
-  # What happens to the media bucket, asked here or not at all.
-  #
-  # A rebuild couples the media sync on, because it reseeds curated media and
-  # mints new storage keys, so the bytes have to reach the bucket or the rows it
-  # just shipped point at objects that are not there. That sync defaults to
-  # removing bucket objects with no local counterpart, and the leaf refuses to do
-  # that on anything but staging. The refusal is right and it arrived in the wrong
-  # place: at the end of step one, after the whole local database had been
-  # rebuilt, and after this gate had already taken a typed word and a password,
-  # telling the operator to start over with a flag. An intent nobody stated is a
-  # question, so it is asked here, where the answer still costs nothing, and it
-  # rides inside the one stop this gate already is. It adds no second password and
-  # no second confirmation phrase: the typed word below now covers this answer
-  # too, which is why the question comes first.
-  #
-  # Deleting is deliberately not on the menu. The operator who wants it can say
-  # so on the command line, and no prompt default should be able to select it.
-  if (( PROD_DB_TOUCHING == 1 && MEDIA_INTENT_NAMED == 0 )); then
-    echo "  This rebuild reseeds curated media under new storage keys, so the bytes" >&2
-    echo "  need to reach the bucket or the rows it ships point at objects that are" >&2
-    echo "  not there. Nothing in the bucket is deleted either way." >&2
-    echo "  y skips the upload and leaves the bucket as it is; anything else uploads" >&2
-    echo "  the media, adding objects and removing none." >&2
-    echo "" >&2
-    tty_discard_pending
-    printf "  Skip the media upload, leaving the bucket exactly as it is? [y/N] " >&2
-    if ! read -r _media </dev/tty 2>/dev/null; then
-      echo "" >&2
-      cr_error "a production deploy requires interactive confirmation, but no TTY is available."
-      exit 1
-    fi
-    # Asked in the negative so the empty answer is the one that leaves the shipped
-    # rows resolvable, and so this prompt defaults to no like every other prompt in
-    # this file. Skipping has to be typed.
-    if [[ "${_media:-}" =~ ^[Yy]$ ]]; then
-      PROD_MEDIA_ARGS=(--no-media)
-      echo "  → Media upload skipped. The bucket is left exactly as it is, and any" >&2
-      echo "    row shipped under a new storage key will not resolve until those" >&2
-      echo "    bytes are uploaded separately." >&2
-    else
-      PROD_MEDIA_ARGS=(-W)
-      echo "  → Media uploaded additively, nothing deleted." >&2
-    fi
+  # Media travels with the database. A rebuild reseeds curated media under storage
+  # keys its rows name, so the two are one artifact and shipping one alone breaks
+  # pictures. Nothing asks: the upload adds only what the bucket lacks, so there is
+  # no case for skipping it. It is additive because the bucket also holds what
+  # members and administrators uploaded, which no local build can restore.
+  if (( PROD_DB_TOUCHING == 1 )); then
+    PROD_MEDIA_ARGS=(-W)
+    echo "  → Media uploaded additively, nothing deleted." >&2
     echo "" >&2
   fi
   tty_discard_pending
@@ -1133,10 +1096,8 @@ echo "────────────────────────�
 # problem the orchestrator and the leaves met, would never print. The child keeps
 # the terminal, so the leaves' production gates still see one.
 #
-# PROD_MEDIA_ARGS carries the media intent the production gate asked for, appended
-# rather than substituted: an operator who named one of the media flags themselves
-# never reached that question, so the array is empty and the arguments are exactly
-# what they typed.
+# PROD_MEDIA_ARGS keeps a production rebuild's media upload additive, appended
+# rather than substituted so everything the operator typed still arrives.
 _orchestrator_rc=0
 if (( PROD_PASSWORD_TYPED == 1 )); then
   bash "$ORCHESTRATOR" "$@" "${PROD_MEDIA_ARGS[@]+"${PROD_MEDIA_ARGS[@]}"}" \

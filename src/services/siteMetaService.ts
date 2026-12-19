@@ -30,6 +30,7 @@
  *     line is publicly readable and would advertise the very paths it hides.
  */
 import { config } from '../config/env';
+import { blogPostHref, newsItemHref } from './newsService';
 import { publicEvents, clubs, freestyleTricks, media, newsItems, publicPlayers } from '../db/db';
 import { freestyleService } from './freestyleService';
 import { listGroupedByCategory } from '../lib/rulesLoader';
@@ -55,7 +56,7 @@ const STATIC_PUBLIC_PATHS = [
   '/freestyle/concepts',
   '/freestyle/operators',
   '/freestyle/notation-article',
-  '/freestyle/observational',
+  '/freestyle/emerging-vocabulary',
   '/freestyle/by-the-numbers',
   '/freestyle/start',
   '/freestyle/add-analysis',
@@ -125,8 +126,8 @@ function collectPublicPaths(): string[] {
   const currentNewsYear = Number(nowIso.slice(0, 4));
   for (const yr of newsItems.listPublicYears.all(nowIso) as Array<{ year: number }>) {
     if (yr.year !== currentNewsYear) paths.add(`/news/year/${yr.year}`);
-    for (const row of newsItems.listPublicByYear.all(nowIso, String(yr.year)) as Array<{ id: string }>) {
-      paths.add(`/news/${row.id}`);
+    for (const row of newsItems.listPublicByYear.all(nowIso, String(yr.year)) as Array<{ address_slug: string }>) {
+      paths.add(newsItemHref(row.address_slug));
     }
   }
 
@@ -134,8 +135,8 @@ function collectPublicPaths(): string[] {
   // public post's own page.
   for (const yr of newsItems.listPublicBlogYears.all(nowIso) as Array<{ year: number }>) {
     if (yr.year !== currentNewsYear) paths.add(`/blog/year/${yr.year}`);
-    for (const row of newsItems.listPublicBlogByYear.all(nowIso, String(yr.year)) as Array<{ id: string }>) {
-      paths.add(`/blog/${row.id}`);
+    for (const row of newsItems.listPublicBlogByYear.all(nowIso, String(yr.year)) as Array<{ address_slug: string; author_slug: string }>) {
+      paths.add(blogPostHref(row.author_slug, row.address_slug));
     }
   }
 

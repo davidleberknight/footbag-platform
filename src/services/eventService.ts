@@ -3303,7 +3303,7 @@ export class EventService {
         sectionKey: 'events',
         pageKey: 'events_year_archive',
         title: `Completed Events From ${year}`,
-        intro: `Public events from ${year} that have already taken place. For events still to come, see upcoming events.`,
+        intro: 'Footbag events that have already taken place.',
       },
       navigation: {
         siblings: {

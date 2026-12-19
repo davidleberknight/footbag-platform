@@ -142,7 +142,7 @@ beforeAll(async () => {
   insertClub(conn, {
     id: CLUB_ID,
     hashtag_tag_id: insertTag(conn, {
-      tag_normalized: '#club_ac_main', tag_display: '#club_ac_main', standard_type: 'club',
+      tag_normalized: '#club_new_zealand_ac_main', tag_display: '#club_new_zealand_ac_main', standard_type: 'club',
     }),
     name: 'Aukland Footbag',
     description: 'The original description.',
@@ -155,7 +155,7 @@ beforeAll(async () => {
   insertClub(conn, {
     id: RIVAL_ID,
     hashtag_tag_id: insertTag(conn, {
-      tag_normalized: '#club_ac_rival', tag_display: '#club_ac_rival', standard_type: 'club',
+      tag_normalized: '#club_new_zealand_ac_rival', tag_display: '#club_new_zealand_ac_rival', standard_type: 'club',
     }),
     name: 'Wellington Footbag',
     city: 'Wellington',
@@ -166,7 +166,7 @@ beforeAll(async () => {
   insertClub(conn, {
     id: GONE_ID,
     hashtag_tag_id: insertTag(conn, {
-      tag_normalized: '#club_ac_archived', tag_display: '#club_ac_archived', standard_type: 'club',
+      tag_normalized: '#club_new_zealand_ac_archived', tag_display: '#club_new_zealand_ac_archived', standard_type: 'club',
     }),
     name: 'Dunedin Footbag',
     city: 'Dunedin',
@@ -198,11 +198,11 @@ describe('the club lookup reaches every club, not only the listed ones', () => {
 
   it('finds a club by its hashtag written any of the three ways it appears', async () => {
     const withHash = await request(createApp())
-      .get('/admin/clubs?q=%23club_ac_main').set('Cookie', adminCookie());
+      .get('/admin/clubs?q=%23club_new_zealand_ac_main').set('Cookie', adminCookie());
     const withPrefix = await request(createApp())
-      .get('/admin/clubs?q=club_ac_main').set('Cookie', adminCookie());
+      .get('/admin/clubs?q=club_new_zealand_ac_main').set('Cookie', adminCookie());
     const bare = await request(createApp())
-      .get('/admin/clubs?q=ac_main').set('Cookie', adminCookie());
+      .get('/admin/clubs?q=new_zealand_ac_main').set('Cookie', adminCookie());
 
     expect(withHash.text).toContain(`/admin/clubs/${CLUB_ID}`);
     expect(withPrefix.text).toContain(`/admin/clubs/${CLUB_ID}`);
@@ -232,11 +232,30 @@ describe('the club record opens on what the club holds', () => {
     expect(res.text).toContain('value="Aukland Footbag"');
     expect(res.text).toContain('value="Aukland"');
     expect(res.text).toContain('value="New Zealand"');
-    // The platform owns the '#club_' in front, so only the part that moves is
+    // The platform owns the '#club_' and country in front, so only the part that moves is
     // offered for editing.
     expect(res.text).toContain('value="ac_main"');
     expect(res.text).toContain('Lea Leader');
     expect(res.text).toContain('Cal Colead');
+  });
+
+  // Defect caught: a club whose country was corrected keeps its old country in
+  // the editable part, so saving it untouched names two countries.
+  it('offers the part after the country, even when the hashtag opens with a former country', async () => {
+    const id = insertClub(conn, {
+      id: 'club-test-ac-moved-country',
+      hashtag_tag_id: insertTag(conn, {
+        tag_normalized: '#club_usa_ac_paris', tag_display: '#club_usa_ac_paris', standard_type: 'club',
+      }),
+      name: 'Ac Paris Footbag',
+      city: 'Paris',
+      country: 'France',
+    });
+    const res = await request(createApp()).get(`/admin/clubs/${id}`).set('Cookie', adminCookie());
+    expect(res.status).toBe(200);
+    const field = /<input[^>]*name="hashtag_slug"[^>]*>/.exec(res.text)?.[0];
+    expect(field).toContain('value="ac_paris"');
+    expect(res.text).toContain('<span class="hashtag-prefix">#club_france_</span>');
   });
 
   it('is a 404 for a club id that resolves to nothing', async () => {
@@ -341,7 +360,7 @@ describe('the correction reason is cleaned before it is checked', () => {
     insertClub(conn, {
       id: CLEAN_ID,
       hashtag_tag_id: insertTag(conn, {
-        tag_normalized: '#club_ac_clean', tag_display: '#club_ac_clean', standard_type: 'club',
+        tag_normalized: '#club_new_zealand_ac_clean', tag_display: '#club_new_zealand_ac_clean', standard_type: 'club',
       }),
       name: 'Napier Footbag',
       description: 'The original description.',
@@ -465,7 +484,7 @@ describe("a co-leader's own edit is still their own act", () => {
   it('records the member action type with no reason, not the administrator one', async () => {
     const before = auditRows('club.content_corrected').length;
     const res = await request(createApp())
-      .post('/clubs/club_ac_main/content/edit')
+      .post('/clubs/club_new_zealand_ac_main/content/edit')
       .set('Cookie', leaderCookie())
       .type('form')
       .send({
@@ -484,6 +503,12 @@ describe("a co-leader's own edit is still their own act", () => {
 });
 
 describe('the hashtag is the club address, so moving it is its own act', () => {
+  // A correction above moved the club to another country. A hashtag always opens
+  // with the club's own country, so the club goes home before its address moves.
+  beforeAll(() => {
+    conn.prepare("UPDATE clubs SET country = 'New Zealand' WHERE id = ?").run(CLUB_ID);
+  });
+
   it('warns before it moves, and writes nothing at the preview', async () => {
     const res = await request(createApp())
       .post(`/admin/clubs/${CLUB_ID}/hashtag`)
@@ -492,10 +517,10 @@ describe('the hashtag is the club address, so moving it is its own act', () => {
       .send({ hashtag_slug: 'auckland_footbag', reason: 'The city was misspelled in the address too.' });
 
     expect(res.status).toBe(200);
-    expect(res.text).toContain('#club_ac_main');
-    expect(res.text).toContain('#club_auckland_footbag');
+    expect(res.text).toContain('#club_new_zealand_ac_main');
+    expect(res.text).toContain('#club_new_zealand_auckland_footbag');
     expect(res.text).toContain('cannot be undone');
-    expect(clubTag()).toBe('#club_ac_main');
+    expect(clubTag()).toBe('#club_new_zealand_ac_main');
   });
 
   it('refuses a hashtag that is not one, and one another tag already holds', async () => {
@@ -514,7 +539,7 @@ describe('the hashtag is the club address, so moving it is its own act', () => {
       .send({ hashtag_slug: 'ac_rival', reason: "Trying another club's address." });
     expect(taken.status).toBe(422);
     expect(taken.text).toContain('already holds that hashtag');
-    expect(clubTag()).toBe('#club_ac_main');
+    expect(clubTag()).toBe('#club_new_zealand_ac_main');
   });
 
   // Defect caught: the administrator's door judged a typed hashtag by a looser
@@ -533,11 +558,11 @@ describe('the hashtag is the club address, so moving it is its own act', () => {
       .post(`/admin/clubs/${CLUB_ID}/hashtag`)
       .set('Cookie', adminCookie())
       .type('form')
-      .send({ hashtag_slug: '#club_auckland_kick', reason: 'Pasting the whole hashtag.' });
+      .send({ hashtag_slug: '#club_new_zealand_auckland_kick', reason: 'Pasting the whole hashtag.' });
     expect(pasted.status).toBe(200);
-    expect(pasted.text).toContain('#club_auckland_kick');
+    expect(pasted.text).toContain('#club_new_zealand_auckland_kick');
     expect(pasted.text).not.toContain('#club_club_');
-    expect(clubTag()).toBe('#club_ac_main');
+    expect(clubTag()).toBe('#club_new_zealand_ac_main');
   });
 
   it('writes nothing when the submitted hashtag is the one already held', async () => {
@@ -569,7 +594,7 @@ describe('the hashtag is the club address, so moving it is its own act', () => {
       .send({ hashtag_slug: 'auckland_footbag', reason });
 
     expect(res.status).toBe(303);
-    expect(clubTag()).toBe('#club_auckland_footbag');
+    expect(clubTag()).toBe('#club_new_zealand_auckland_footbag');
     // The club's new tag row names the administrator who moved it.
     const stampAfter = tagStamp();
     expect(stampAfter.updated_by).toBe(ADMIN_ID);
@@ -579,13 +604,13 @@ describe('the hashtag is the club address, so moving it is its own act', () => {
     expect(audit[0]!.actor_type).toBe('admin');
     expect(audit[0]!.reason_text).toBe(reason);
     expect(JSON.parse(audit[0]!.metadata_json)).toMatchObject({
-      old_tag: '#club_ac_main', new_tag: '#club_auckland_footbag',
+      old_tag: '#club_new_zealand_ac_main', new_tag: '#club_new_zealand_auckland_footbag',
     });
 
     // The old address is dead and nothing redirects from it; the new one serves.
-    const dead = await request(createApp()).get('/clubs/club_ac_main');
+    const dead = await request(createApp()).get('/clubs/club_new_zealand_ac_main');
     expect(dead.status).toBe(404);
-    const live = await request(createApp()).get('/clubs/club_auckland_footbag');
+    const live = await request(createApp()).get('/clubs/club_new_zealand_auckland_footbag');
     expect(live.status).toBe(200);
 
     // Picked out by what it says rather than by position: outbox ids are random,
@@ -600,9 +625,9 @@ describe('a moved hashtag stays reserved, and what carried it follows the club',
   const MOVER_ID = 'club-test-ac-mover';
   const LONG_ID = 'club-test-ac-long';
   const STATS_ID = 'club-test-ac-stats';
-  const STATS_OLD_TAG_ID = 'tag-_club_ac_stats';
+  const STATS_OLD_TAG_ID = 'tag-_club_new_zealand_ac_stats';
   // The media factory attaches a tag by this id, so the club's own tag uses it.
-  const OLD_TAG_ID = 'tag-_club_ac_mover';
+  const OLD_TAG_ID = 'tag-_club_new_zealand_ac_mover';
 
   function moveTo(clubId: string, slug: string) {
     return request(createApp())
@@ -624,7 +649,7 @@ describe('a moved hashtag stays reserved, and what carried it follows the club',
     insertClub(conn, {
       id: MOVER_ID,
       hashtag_tag_id: insertTag(conn, {
-        id: OLD_TAG_ID, tag_normalized: '#club_ac_mover', tag_display: '#club_ac_mover', standard_type: 'club',
+        id: OLD_TAG_ID, tag_normalized: '#club_new_zealand_ac_mover', tag_display: '#club_new_zealand_ac_mover', standard_type: 'club',
       }),
       name: 'Mover Footbag',
       city: 'Hamilton',
@@ -633,7 +658,7 @@ describe('a moved hashtag stays reserved, and what carried it follows the club',
     insertClub(conn, {
       id: LONG_ID,
       hashtag_tag_id: insertTag(conn, {
-        tag_normalized: '#club_ac_long', tag_display: '#club_ac_long', standard_type: 'club',
+        tag_normalized: '#club_new_zealand_ac_long', tag_display: '#club_new_zealand_ac_long', standard_type: 'club',
       }),
       name: 'Long Address Footbag',
       city: 'Napier',
@@ -645,28 +670,28 @@ describe('a moved hashtag stays reserved, and what carried it follows the club',
   // the old address and inherits whatever still points at it; or the media and
   // galleries that carried it are stranded on a tag no club holds.
   it('carries media and gallery criteria to the new hashtag and keeps the old one from any other club', async () => {
-    const mediaId = insertMediaItem(conn, { uploader_member_id: ADMIN_ID, tags: ['#club_ac_mover'] });
+    const mediaId = insertMediaItem(conn, { uploader_member_id: ADMIN_ID, tags: ['#club_new_zealand_ac_mover'] });
     const galleryId = insertMemberGallery(conn, { owner_member_id: ADMIN_ID, created_by: ADMIN_ID });
     insertGalleryCriterionTag(conn, galleryId, OLD_TAG_ID);
 
     const res = await moveTo(MOVER_ID, 'ac_mover_hamilton');
     expect(res.status).toBe(303);
-    expect(clubTag(MOVER_ID)).toBe('#club_ac_mover_hamilton');
+    expect(clubTag(MOVER_ID)).toBe('#club_new_zealand_ac_mover_hamilton');
 
     const newTagId = (conn.prepare('SELECT hashtag_tag_id AS id FROM clubs WHERE id = ?').get(MOVER_ID) as { id: string }).id;
     expect(newTagId).not.toBe(OLD_TAG_ID);
     expect(conn.prepare('SELECT tag_id, tag_display FROM media_tags WHERE media_id = ?').all(mediaId))
-      .toEqual([{ tag_id: newTagId, tag_display: '#club_ac_mover_hamilton' }]);
+      .toEqual([{ tag_id: newTagId, tag_display: '#club_new_zealand_ac_mover_hamilton' }]);
     expect(conn.prepare('SELECT tag_id FROM member_gallery_tags WHERE gallery_id = ?').all(galleryId))
       .toEqual([{ tag_id: newTagId }]);
     // The old row survives with its old value, which is what reserves it.
     expect(conn.prepare('SELECT tag_normalized FROM tags WHERE id = ?').get(OLD_TAG_ID))
-      .toEqual({ tag_normalized: '#club_ac_mover' });
+      .toEqual({ tag_normalized: '#club_new_zealand_ac_mover' });
 
     const taken = await moveTo(RIVAL_ID, 'ac_mover');
     expect(taken.status).toBe(422);
     expect(taken.text).toContain('already holds that hashtag');
-    expect(clubTag(RIVAL_ID)).toBe('#club_ac_rival');
+    expect(clubTag(RIVAL_ID)).toBe('#club_new_zealand_ac_rival');
   });
 
   // Defect caught: the usage counts stay on the old tag after a move, so until
@@ -677,7 +702,7 @@ describe('a moved hashtag stays reserved, and what carried it follows the club',
     insertClub(conn, {
       id: STATS_ID,
       hashtag_tag_id: insertTag(conn, {
-        id: STATS_OLD_TAG_ID, tag_normalized: '#club_ac_stats', tag_display: '#club_ac_stats', standard_type: 'club',
+        id: STATS_OLD_TAG_ID, tag_normalized: '#club_new_zealand_ac_stats', tag_display: '#club_new_zealand_ac_stats', standard_type: 'club',
       }),
       name: 'Stats Footbag',
       city: 'Nelson',
@@ -692,13 +717,13 @@ describe('a moved hashtag stays reserved, and what carried it follows the club',
       .all(STATS_OLD_TAG_ID, newTagId))
       .toEqual([{ tag_id: newTagId, usage_count: 7, distinct_member_count: 3 }]);
 
-    const suggested = await request(createApp()).get('/tags/suggest?q=club_ac_').set('Cookie', adminCookie());
+    const suggested = await request(createApp()).get('/tags/suggest?q=club_new_zealand_ac_').set('Cookie', adminCookie());
     expect(suggested.status).toBe(200);
-    expect(suggested.text).toContain('#club_ac_counted');
-    expect(suggested.text).not.toContain('#club_ac_stats');
+    expect(suggested.text).toContain('#club_new_zealand_ac_counted');
+    expect(suggested.text).not.toContain('#club_new_zealand_ac_stats');
 
     const galleryId = insertMemberGallery(conn, { owner_member_id: ADMIN_ID, created_by: ADMIN_ID });
-    const refused = await editGalleryCriteria(galleryId, '#club_ac_stats');
+    const refused = await editGalleryCriteria(galleryId, '#club_new_zealand_ac_stats');
     expect(refused.status).toBe(422);
     expect(refused.text).toContain('no longer available');
     expect(conn.prepare('SELECT COUNT(*) AS n FROM member_gallery_tags WHERE gallery_id = ?').get(galleryId))
@@ -706,27 +731,28 @@ describe('a moved hashtag stays reserved, and what carried it follows the club',
 
     // An archived club still holds its own hashtag, so it stays usable, and so
     // does the club's new one.
-    const kept = await editGalleryCriteria(galleryId, '#club_ac_archived #club_ac_counted');
+    const kept = await editGalleryCriteria(galleryId, '#club_new_zealand_ac_archived #club_new_zealand_ac_counted');
     expect(kept.status).toBe(303);
     const criteria = (conn.prepare(
       'SELECT t.tag_normalized FROM member_gallery_tags g JOIN tags t ON t.id = g.tag_id WHERE g.gallery_id = ?',
     ).all(galleryId) as Array<{ tag_normalized: string }>).map((r) => r.tag_normalized);
-    expect(criteria).toEqual(expect.arrayContaining(['#club_ac_archived', '#club_ac_counted']));
-    expect(criteria).not.toContain('#club_ac_stats');
+    expect(criteria).toEqual(expect.arrayContaining(['#club_new_zealand_ac_archived', '#club_new_zealand_ac_counted']));
+    expect(criteria).not.toContain('#club_new_zealand_ac_stats');
   });
 
   // Defect caught: an admin moves a club to a hashtag longer than club
-  // creation allows. The limit is 100 characters including the prefix, so a
-  // 94-character slug is the longest that lands and 95 is refused.
+  // creation allows. The limit is 100 characters including the prefix and
+  // the country, so for New Zealand an 82-character slug is the longest that
+  // lands and 83 is refused.
   it('holds the new hashtag to the 100-character limit creation holds it to', async () => {
-    const tooLong = await moveTo(LONG_ID, 'a'.repeat(95));
+    const tooLong = await moveTo(LONG_ID, 'a'.repeat(83));
     expect(tooLong.status).toBe(422);
     expect(tooLong.text).toContain('it must be 100 characters or fewer');
-    expect(clubTag(LONG_ID)).toBe('#club_ac_long');
+    expect(clubTag(LONG_ID)).toBe('#club_new_zealand_ac_long');
 
-    const longest = await moveTo(LONG_ID, 'b'.repeat(94));
+    const longest = await moveTo(LONG_ID, 'b'.repeat(82));
     expect(longest.status).toBe(303);
-    expect(clubTag(LONG_ID)).toBe(`#club_${'b'.repeat(94)}`);
+    expect(clubTag(LONG_ID)).toBe(`#club_new_zealand_${'b'.repeat(82)}`);
   });
 });
 

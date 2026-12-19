@@ -1,75 +1,14 @@
 import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
-import { slugifyForTag } from '../../src/services/slugify';
+import { deriveClubTag } from '../../src/services/clubTag';
 
-/**
- * Replicate the Python pipeline's city-first cascade logic in TypeScript.
- * Must produce identical slugs for any given (name, country, city) triple.
- */
-
-const REDUNDANT_SUFFIXES = [
-  '_de_footbag_net_club', '_de_footbag_club', '_de_footbag',
-  '_footbag_net_club', '_hacky_sack_club', '_footbag_club', '_footbag',
-  '_club', '_fc',
-];
-
-function stripRedundantSuffix(slug: string): string {
-  for (const suffix of REDUNDANT_SUFFIXES) {
-    if (slug.endsWith(suffix)) {
-      const trimmed = slug.slice(0, -suffix.length).replace(/^_|_$/g, '');
-      if (trimmed) return trimmed;
-    }
-  }
-  return slug;
-}
-
-function cleanClubName(name: string): string {
-  let cleaned = name.replace(/\s*\([^)]*\)\s*/g, ' ');
-  cleaned = cleaned.replace(/^the\s+/i, '');
-  return cleaned.trim();
-}
-
-function extractPrimaryCity(city: string): string {
-  if (!city || !city.trim()) return '';
-  let c = city.replace(/\s*\([^)]*\)\s*/g, ' ');
-  const parts = c.split(/\s*[/\-&]\s*|\s+and\s+/i);
-  return (parts[0] || '').trim();
-}
-
-function makeTagNormalized(
-  name: string,
-  country: string,
-  city: string,
-  seen: Set<string>,
-): string {
-  const nameSlug = stripRedundantSuffix(slugifyForTag(cleanClubName(name)));
-  const countrySlug = slugifyForTag(country);
-  const primaryCity = extractPrimaryCity(city);
-  const citySlug = slugifyForTag(primaryCity);
-
-  let candidates: string[];
-  if (!citySlug || citySlug === countrySlug) {
-    candidates = [
-      `#club_${nameSlug}`,
-      `#club_${countrySlug}_${nameSlug}`,
-    ];
-  } else {
-    candidates = [
-      `#club_${citySlug}`,
-      `#club_${countrySlug}_${citySlug}`,
-      `#club_${countrySlug}_${citySlug}_${nameSlug}`,
-    ];
-  }
-
-  for (const c of candidates) {
-    if (!seen.has(c)) return c;
-  }
-
-  const base = candidates[candidates.length - 1];
-  let suffix = 2;
-  while (seen.has(`${base}_${suffix}`)) suffix++;
-  return `${base}_${suffix}`;
+// The derivation's own cases live in tests/fixtures/clubHashtagCases.json; here it
+// runs over a batch, as a load does, and every result is held to the format.
+function derive(name: string, country: string, city: string, seen: Set<string>): string {
+  const tag = deriveClubTag(name, country, city, '', (t) => seen.has(t));
+  if (tag === null) throw new Error(`no hashtag for ${name}`);
+  return tag;
 }
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
@@ -99,80 +38,6 @@ const DROPPED_KEYS = new Set(DUPLICATE_PAIRS.map((p) => p.drop));
 
 const SLUG_PATTERN = /^[a-z0-9][a-z0-9_]*[a-z0-9]$/;
 
-describe('legacy club slug generation (city-first cascade)', () => {
-  it('city-first: single club in a city gets #club_{city}', () => {
-    const seen = new Set<string>();
-    const tag = makeTagNormalized('Denver Footbag Club', 'USA', 'Denver', seen);
-    expect(tag).toBe('#club_denver');
-  });
-
-  it('city-first: collision cascades to #club_{country}_{city}', () => {
-    const seen = new Set(['#club_portland']);
-    const tag = makeTagNormalized('Rose City Footbag', 'USA', 'Portland', seen);
-    expect(tag).toBe('#club_usa_portland');
-  });
-
-  it('city-first: second collision cascades to #club_{country}_{city}_{name}', () => {
-    const seen = new Set(['#club_portland', '#club_usa_portland']);
-    const tag = makeTagNormalized('Rose City Footbag', 'USA', 'Portland', seen);
-    expect(tag).toBe('#club_usa_portland_rose_city');
-  });
-
-  it('fallback: empty city uses name-based slug', () => {
-    const seen = new Set<string>();
-    const tag = makeTagNormalized('Bow No Bones', 'UK', '', seen);
-    expect(tag).toBe('#club_bow_no_bones');
-  });
-
-  it('fallback: city equals country uses name-based slug', () => {
-    const seen = new Set<string>();
-    const tag = makeTagNormalized('Footbag Empire', 'Russia', 'Russia', seen);
-    expect(tag).toBe('#club_footbag_empire');
-  });
-
-  it('multi-city: extracts first token', () => {
-    expect(extractPrimaryCity('Seattle/Olympia')).toBe('Seattle');
-    expect(extractPrimaryCity('Medellin - Bogota')).toBe('Medellin');
-    expect(extractPrimaryCity('Hollola & Lahti')).toBe('Hollola');
-    expect(extractPrimaryCity('Austin and Statewide')).toBe('Austin');
-    expect(extractPrimaryCity('St. Louis - (Kirkwood Area)')).toBe('St. Louis');
-  });
-
-  it('L-stroke cities produce correct slugs', () => {
-    const seen = new Set<string>();
-    const tag = makeTagNormalized('Łódź Footbag Club', 'Poland', 'Łódź', seen);
-    expect(tag).toBe('#club_lodz');
-  });
-
-  it('O-stroke cities produce correct slugs', () => {
-    const seen = new Set<string>();
-    const tag = makeTagNormalized('Ørsted Footbag', 'Denmark', 'Ørsted', seen);
-    expect(tag).toBe('#club_orsted');
-  });
-
-  it('D-stroke cities produce correct slugs', () => {
-    const seen = new Set<string>();
-    const tag = makeTagNormalized('Đakovo Footbag', 'Croatia', 'Đakovo', seen);
-    expect(tag).toBe('#club_dakovo');
-  });
-
-  it('redundant suffixes are stripped from name slugs', () => {
-    const seen = new Set<string>();
-    const tag = makeTagNormalized('Austin Footbag Club', 'USA', '', seen);
-    expect(tag).toBe('#club_austin');
-  });
-
-  it('numeric suffix as last resort', () => {
-    const seen = new Set([
-      '#club_caracas',
-      '#club_venezuela_caracas',
-      '#club_venezuela_caracas_test',
-    ]);
-    const tag = makeTagNormalized('Test', 'Venezuela', 'Caracas', seen);
-    expect(tag).toBe('#club_venezuela_caracas_test_2');
-  });
-});
-
 describe('slug format validation', () => {
   it('all generated slugs satisfy the format contract', () => {
     const testCases: Array<{ name: string; country: string; city: string }> = [
@@ -191,7 +56,7 @@ describe('slug format validation', () => {
     const violations: string[] = [];
 
     for (const tc of testCases) {
-      const tag = makeTagNormalized(tc.name, tc.country, tc.city, seen);
+      const tag = derive(tc.name, tc.country, tc.city, seen);
       seen.add(tag);
       const slug = tag.slice('#club_'.length);
 
@@ -214,7 +79,7 @@ describe('slug format validation', () => {
 
   it('slugs are unique across the batch', () => {
     const testCases = [
-      { name: 'Club A', country: 'USA', city: 'Portland' },
+      { name: 'Rose City Club', country: 'USA', city: 'Portland' },
       { name: 'Club B', country: 'USA', city: 'Portland' },
       { name: 'Club C', country: 'USA', city: 'Portland' },
       { name: 'Club D', country: 'USA', city: 'Denver' },
@@ -224,7 +89,7 @@ describe('slug format validation', () => {
     const seen = new Set<string>();
     const tags: string[] = [];
     for (const tc of testCases) {
-      const tag = makeTagNormalized(tc.name, tc.country, tc.city, seen);
+      const tag = derive(tc.name, tc.country, tc.city, seen);
       seen.add(tag);
       tags.push(tag);
     }
@@ -262,11 +127,11 @@ describe('curator duplicate adjudication', () => {
     const generatedTags: string[] = [];
     for (const club of clubs) {
       if (DROPPED_KEYS.has(club.key)) continue;
-      const tag = makeTagNormalized(club.name, club.country, club.city, seen);
+      const tag = derive(club.name, club.country, club.city, seen);
       seen.add(tag);
       generatedTags.push(tag);
     }
 
-    expect(generatedTags).toEqual(['#club_lausanne', '#club_paris']);
+    expect(generatedTags).toEqual(['#club_switzerland_lausanne', '#club_france_paris']);
   });
 });

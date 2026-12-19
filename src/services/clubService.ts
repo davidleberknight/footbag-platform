@@ -51,9 +51,13 @@
  *     creation; permanent (not HD). A standardized hashtag is reserved for
  *     good: an administrator's move gives the club a new tag row and leaves the
  *     old one in place, so no later club can take the old hashtag.
+ *   - Every club hashtag opens with the club's country token, on every path that
+ *     makes one: `#club_{country}_{city}` by default, and a creator or an
+ *     administrator varies only the part after the country. No path adds a number
+ *     to tell two clubs apart; promotion refuses a candidate nothing distinguishes.
  *   - The slug, typed or made from the city, folds by the one rule (`slugifyForTag`).
- *     A typed slug first loses a pasted `#club_` (`stripStandardPrefix`), so the
- *     prefix is never stored twice. A typed slug that the strip or the fold
+ *     A typed slug first loses a pasted `#club_` and country
+ *     (`stripStandardPrefix`), so the prefix is never stored twice. A typed slug that the strip or the fold
  *     changes creates nothing: `createClub` answers `slug_folded` so the creator
  *     sees the permanent hashtag before it is fixed. An administrator's hashtag
  *     move judges its typed slug by the same strip and `checkTypedSlug` rules.
@@ -103,7 +107,7 @@
  *   - A club has no club-level contact field; it is reachable through its
  *     co-leaders' own contact. The creator's own contact serves the new club,
  *     so creation requires no contact field. Promoted candidates derive their
- *     hashtag from the pipeline-parity city-first cascade, with the club id
+ *     hashtag by the rule the data pipeline shares (`deriveClubTag`), with the club id
  *     derived deterministically from the legacy key so promotion is idempotent
  *     and concurrency-safe (PK collision resolves as already-promoted).
  *   - A successful leadership claim, like a new current affiliation, revives an
@@ -219,7 +223,7 @@ import {
 } from '../db/db';
 import { emailService } from './emailService';
 import { MAX_COLEADERS_PER_CLUB, MAX_CURRENT_CLUBS_PER_MEMBER, memberAtColeadCap } from './clubCaps';
-import { whatsappDigits } from './memberService';
+import { locationPickers, whatsappDigits } from './memberService';
 import { mediaService, type EntityHashtag, type EntityMediaBlock } from './mediaService';
 import { personHref } from './personLink';
 import { logger } from '../config/logger';
@@ -370,6 +374,9 @@ export function resolveClubRegion(country: string, region: string | null): ClubR
   return match ? { status: 'ok', region: match.label } : { status: 'unrecognized' };
 }
 
+export const CLUB_HASHTAG_INDISTINCT_MESSAGE =
+  'Another club already has the hashtag for this place, and nothing in this club\'s name tells the two apart. They may be the same club.';
+
 // Every refusal a promotion makes, and what it would create, read from the
 // candidate as it stands now. Shared by the check made where the member is asked
 // and the re-check made inside the transaction that writes the club.
@@ -383,6 +390,7 @@ function planPromotion(
       candidate: LegacyClubCandidateRow;
       promotedCountry: string;
       promotedRegion: string | null;
+      tagNormalized: string;
       clubId: string;
     } {
   const candidate = legacyClubCandidates.findById.get(candidateId) as
@@ -429,11 +437,25 @@ function planPromotion(
   if (regionResolution.status === 'unrecognized') {
     throw new ValidationError(CLUB_REGION_NAME_MESSAGE);
   }
+  // A club the hashtag rule cannot tell from its neighbour is most likely that
+  // neighbour recorded twice, and its hashtag would be its permanent address, so
+  // it is refused here rather than given a number.
+  const tagNormalized = deriveClubTag(
+    candidate.display_name,
+    promotedCountry,
+    candidate.city ?? '',
+    regionResolution.region ?? '',
+    (tag) => mediaTags.findTagByNormalized.get(tag) !== undefined,
+  );
+  if (tagNormalized === null) {
+    throw new ValidationError(CLUB_HASHTAG_INDISTINCT_MESSAGE);
+  }
   return {
     branch: 'promotable',
     candidate,
     promotedCountry,
     promotedRegion: regionResolution.region,
+    tagNormalized,
     clubId: stableClubId(candidate.legacy_club_key),
   };
 }
@@ -500,7 +522,7 @@ type CreateClubResult =
    * The typed hashtag folds to a different token. Nothing is created: the
    * hashtag is permanent, so the creator sees the folded form before it is fixed.
    */
-  | { branch: 'slug_folded'; slug: string };
+  | { branch: 'slug_folded'; slug: string; tagNormalized: string };
 
 // A join's writes: the affiliation, or the refusal that left nothing written.
 type JoinWriteResult = {
@@ -913,6 +935,9 @@ export interface PublicClubDetail extends PublicClubSummary {
   // the note explaining why it is not offered.
   showLeadershipBlock: boolean;
   contentEditHref: string | null;
+  // Where a co-leader asks for a different club hashtag, which only an
+  // administrator changes; null for everyone else.
+  hashtagChangeHref: string | null;
   // The co-leader edit form's field values and per-field errors. Shaped only
   // for a co-leader of this club, and read unmasked: the public read hides an
   // unverified or quarantined URL, so prefilling the editor from it would make
@@ -1195,6 +1220,7 @@ function toPublicClubDetail(
     volunteerBlockedNote: null,
     showLeadershipBlock: false,
     contentEditHref: null,
+    hashtagChangeHref: null,
     editForm: null,
     joinHref: null,
     hashtag: { display: row.tag_display, galleryHref: null },
@@ -1362,12 +1388,9 @@ export function memberCountBin(n: number): 0 | 1 | 2 | 3 | 4 | 5 | 6 {
 
 export interface ClubsIndexContent {
   countries: CountrySummary[];
-  // Countries whose clubs the directory lists, and no club total. A club total
-  // counts every recorded row whether or not anyone has confirmed the club still
-  // exists, so as a headline it claims the size of the active club network,
-  // which this platform cannot know. It is absent rather than merely unrendered,
-  // so putting it back on a page is a deliberate act.
-  totalCountries: number;
+  // No total, of clubs or of countries. The directory lists every recorded club
+  // whether or not anyone has confirmed it still exists, so a total would claim
+  // a size for the active club network that this platform cannot know.
   mapDataJson: string;
 }
 
@@ -1599,7 +1622,6 @@ export class ClubService {
         },
         content: {
           countries,
-          totalCountries: countries.length,
           mapDataJson: toJsonIsland(
             countries.map(({ countryCode: code, countrySlug: slug, country: name, total, memberCount, memberBin }) =>
               ({ code, slug, name, total, memberCount, memberBin }),
@@ -1940,6 +1962,11 @@ export class ClubService {
         if (club.viewerIsLeader) {
           club.contentEditHref = `/clubs/${encodeURIComponent(clubKey)}/content/edit`;
           club.editForm = buildClubEditForm(row.club_id, opts);
+          const leader = account.findOwnSlugById.get(viewerMemberId) as { slug: string | null } | undefined;
+          if (leader?.slug) {
+            club.hashtagChangeHref = `/members/${leader.slug}/contact-admin`
+              + `?category=club_hashtag_correction&club=${encodeURIComponent(clubKey)}`;
+          }
           // The controls follow the Share Media gate, Tier 1 benefits.
           const mayChange = actorHasTier1Benefits(viewerMemberId);
           const base = `/clubs/${encodeURIComponent(clubKey)}`;
@@ -2463,6 +2490,18 @@ export class ClubService {
     };
   }
 
+  /**
+   * The opening line of a co-leader's request to change a club's hashtag, so
+   * the administrator reads which club is meant. Null for a key naming no
+   * club: a stale or hand-edited link still opens the empty form.
+   */
+  hashtagChangeRequestOpening(clubKey: string): string | null {
+    if (!PUBLIC_CLUB_KEY_PATTERN.test(clubKey)) return null;
+    const row = runSqliteRead('clubs.getByTagNormalized', () =>
+      clubs.getByTagNormalized.get(normalizePublicClubKeyToStoredTag(clubKey)) as PublicClubRow | undefined);
+    return row ? `Club: ${row.name} (${row.tag_normalized})\nNew hashtag: ` : null;
+  }
+
   resolveClubIdByKey(clubKey: string): string {
     const tagNormalized = normalizePublicClubKeyToStoredTag(clubKey);
     const row = clubs.getByTagNormalized.get(tagNormalized) as PublicClubRow | undefined;
@@ -2575,15 +2614,8 @@ export class ClubService {
   ): { branch: 'promoted' | 'already_promoted'; clubId: string } {
     const plan = planPromotion(candidateId, opts.region ?? null);
     if (plan.branch === 'already_promoted') return plan;
-    const { candidate, promotedCountry, promotedRegion, clubId } = plan;
+    const { candidate, promotedCountry, promotedRegion, tagNormalized, clubId } = plan;
     const externalUrl = opts.externalUrl;
-
-    const tagNormalized = deriveClubTag(
-      candidate.display_name,
-      promotedCountry,
-      candidate.city ?? '',
-      (tag) => mediaTags.findTagByNormalized.get(tag) !== undefined,
-    );
 
     const now = new Date().toISOString();
     const tagId = `tag_${randomUUID().replace(/-/g, '').slice(0, 24)}`;
@@ -2681,6 +2713,15 @@ export class ClubService {
 
   // ── Club creation ───────────────────────────────────────────────────────────
 
+  /**
+   * The creation form's countries, each with the short name that opens its
+   * clubs' hashtags, so the form can show the fixed part before anything is sent.
+   */
+  countryOptions(selected: string): Array<{ value: string; label: string; selected: boolean; hashtagToken: string }> {
+    return locationPickers(selected, '').countryOptions
+      .map((option) => ({ ...option, hashtagToken: slugifyCountry(option.value) }));
+  }
+
   createClub(
     actorMemberId: string,
     input: {
@@ -2735,15 +2776,17 @@ export class ClubService {
 
     // A typed hashtag folds by the one rule, like the default made from the city,
     // and every check below judges the folded form. The field already shows
-    // `#club_`, so a whole hashtag pasted into it loses that prefix rather than
-    // storing it twice; the fold notice below compares against the raw value,
-    // so the creator sees the removal before anything is saved.
+    // `#club_` and the country, which the creator cannot vary, so a whole hashtag
+    // pasted into it loses that prefix rather than storing it twice; the fold
+    // notice below compares against the raw value, so the creator sees the
+    // removal before anything is saved.
+    const countryToken = slugifyCountry(country);
     const rawSlug = input.slug.trim();
-    const typedSlug = stripStandardPrefix(rawSlug, 'club');
+    const typedSlug = stripStandardPrefix(rawSlug, 'club', countryToken);
     // A typed hashtag is judged by the shared slug rules (letters with no a to z
     // form are refused, then the length bounds); one made from the city by the
     // checks below.
-    const typedCheck = typedSlug ? checkTypedSlug(typedSlug, 'club') : null;
+    const typedCheck = typedSlug ? checkTypedSlug(typedSlug, 'club', countryToken) : null;
     const slug = typedCheck ? (typedCheck.ok ? typedCheck.slug : '') : slugifyForTag(city);
     if (typedCheck && !typedCheck.ok) {
       fieldErrors.slug = typedCheck.message;
@@ -2767,7 +2810,8 @@ export class ClubService {
       throw new ValidationError('Please fix the errors below.', { fieldErrors });
     }
 
-    const tagNormalized = `#club_${slug}`;
+    const clubKey = `club_${countryToken}_${slug}`;
+    const tagNormalized = `#${clubKey}`;
     if (tagNormalized.length > 100) {
       throw new ValidationError('Please fix the errors below.', {
         fieldErrors: { slug: 'The hashtag is too long. Including #club_, it must be 100 characters or fewer.' },
@@ -2792,7 +2836,7 @@ export class ClubService {
       && comparableClubText(sameClub.description, 'multi_line') === description
       && comparableClubText(sameClub.city, 'single_line') === city
       && sameClub.region === storedRegion
-      && sameClub.club_key === `club_${slug}`
+      && sameClub.club_key === clubKey
       && clubLeaders.memberInClubLeadership.get(sameClub.club_id, actorMemberId)
       && findOwnLatestAudit(actorMemberId, 'club.created', 'club', sameClub.club_id)
     ) {
@@ -2841,7 +2885,7 @@ export class ClubService {
     // their say, so the creator is never asked to confirm a hashtag the next
     // submit would refuse. Capitals alone are lowered silently, as they always were.
     if (typedSlug && slug !== rawSlug.toLowerCase()) {
-      return { branch: 'slug_folded', slug };
+      return { branch: 'slug_folded', slug, tagNormalized };
     }
 
     const now = new Date().toISOString();
@@ -2899,7 +2943,6 @@ export class ClubService {
       throw err;
     }
 
-    const clubKey = `club_${slug}`;
     return { branch: 'created', clubId, clubKey };
   }
 
@@ -3996,20 +4039,23 @@ export class ClubService {
     | { branch: 'not_found' }
     | { branch: 'tag_conflict' }
     | { branch: 'invalid_slug'; message: string } {
-    // The same rules creation holds a typed hashtag to: the shown `#club_` is
-    // not stored twice, then the shared fold, script and length checks.
-    const check = checkTypedSlug(stripStandardPrefix(newSlug, 'club'), 'club');
-    if (!check.ok) return { branch: 'invalid_slug', message: check.message };
-    const normalized = check.slug;
-
-    const tagNormalized = `#club_${normalized}`;
-    const tagDisplay = `#club_${normalized}`;
-
-    const existing = mediaTags.findTagByNormalized.get(tagNormalized) as { id: string } | undefined;
     const club = clubs.findByIdWithHashtag.get(clubId) as
-      | { club_id: string; name: string; hashtag_tag_id: string; tag_normalized: string }
+      | { club_id: string; name: string; country: string; hashtag_tag_id: string; tag_normalized: string }
       | undefined;
     if (!club) return { branch: 'not_found' };
+
+    // The same rules creation holds a typed hashtag to: it always opens with the
+    // club's own country, the shown prefix is not stored twice, then the shared
+    // fold, script and length checks.
+    const countryToken = slugifyCountry(club.country);
+    const check = checkTypedSlug(stripStandardPrefix(newSlug, 'club', countryToken), 'club', countryToken);
+    if (!check.ok) return { branch: 'invalid_slug', message: check.message };
+
+    const newClubKey = `club_${countryToken}_${check.slug}`;
+    const tagNormalized = `#${newClubKey}`;
+    const tagDisplay = tagNormalized;
+
+    const existing = mediaTags.findTagByNormalized.get(tagNormalized) as { id: string } | undefined;
 
     if (existing && existing.id !== club.hashtag_tag_id) {
       return { branch: 'tag_conflict' };
@@ -4019,7 +4065,7 @@ export class ClubService {
       branch: 'updated' as const,
       // The hashtag IS the public URL key, so the old /clubs/:key slug is dead
       // after this write; callers must redirect to the new key.
-      newClubKey: `club_${normalized}`,
+      newClubKey,
       oldTag: club.tag_normalized,
       newTag: tagNormalized,
     };

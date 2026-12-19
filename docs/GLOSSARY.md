@@ -104,7 +104,7 @@
 
 **Eligibility Snapshot**: Frozen list of voter member IDs captured when election opens, preventing manipulation by retroactively adjusting membership dates or tiers. Only members eligible at snapshot time can vote, even if their status changes during voting period.
 
-**Emerging Vocabulary**: The freestyle curation staging ground for new or unsettled trick names, movements, aliases and terminology that are not yet ready for the canonical Trick Dictionary. Entries stay separate from canonical dictionary browse and search while evidence, structure, identity and doctrine are worked out, and become canonical only through the publication workflow. Public page: `/freestyle/observational`.
+**Emerging Vocabulary**: The freestyle curation staging ground for new or unsettled trick names, movements, aliases and terminology that are not yet ready for the canonical Trick Dictionary. Entries stay separate from canonical dictionary browse and search while evidence, structure, identity and doctrine are worked out, and become canonical only through the publication workflow. Public page: `/freestyle/emerging-vocabulary`.
 
 **Encryption**: Converting data into secret code that only authorized parties can read. Footbag.org uses encryption for HTTPS connections (TLS), ballot storage (AES-256-GCM), and sensitive configuration values (AWS Parameter Store SecureString).
 
@@ -288,7 +288,7 @@
 
 **Stall (freestyle)**: Holding the bag still on a contact surface, such as a toe stall or a clipper stall. Older sources, and the `[DEL]` scoring bracket, call it a delay. Public definition: `/freestyle/glossary#term-stall`.
 
-**Standardized Hashtag**: Enforced-format hashtag with uniqueness validation for events (for example `#event_2025_beaver_open`) and clubs (for example `#club_wellington_hack_crew`). Members uploading media can tag with these hashtags for automatic gallery linking; the system validates uniqueness at event or club creation.
+**Standardized Hashtag**: Enforced-format hashtag with uniqueness validation for events (for example `#event_2025_beaver_open`) and clubs (for example `#club_new_zealand_wellington`). Members uploading media can tag with these hashtags for automatic gallery linking; the system validates uniqueness at event or club creation.
 
 **Stateless JWT**: Authentication approach using self-contained tokens that carry claims (member ID, roles, passwordVersion) without requiring server-side session storage. Note that Footbag.org's implementation is not purely stateless: every authenticated request verifies the JWT signature cryptographically and then reads the member record from the database to confirm passwordVersion matches, enabling immediate cross-device invalidation on password change. JWT claims serve as routing hints; the database read is authoritative for access control.
 

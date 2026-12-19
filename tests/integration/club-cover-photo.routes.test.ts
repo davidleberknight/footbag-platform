@@ -161,14 +161,14 @@ describe('creating a club with a cover photo', () => {
     // the club's gallery, or never shown on the club page or as its share image.
     const res = await postCreate(CREATOR_A, createFields('Ashland Kickers', 'Ashland', 'ashland_kickers'), { buffer: await jpeg(200), filename: 'ashland.jpg' });
     expect(res.status).toBe(303);
-    expect(res.headers.location).toBe('/clubs/club_ashland_kickers');
-    const club = clubByKey('club_ashland_kickers')!;
+    expect(res.headers.location).toBe('/clubs/club_usa_ashland_kickers');
+    const club = clubByKey('club_usa_ashland_kickers')!;
     expect(club.cover_media_id).toBeTruthy();
     const photo = media(club.cover_media_id!)!;
     expect(photo.uploader_member_id).toBe(CREATOR_A);
-    expect(tagsOf(club.cover_media_id!)).toEqual([`#by_${CREATOR_A.replace(/-/g, '_')}`, '#club_ashland_kickers'].sort());
+    expect(tagsOf(club.cover_media_id!)).toEqual([`#by_${CREATOR_A.replace(/-/g, '_')}`, '#club_usa_ashland_kickers'].sort());
 
-    const page = await request(createApp()).get('/clubs/club_ashland_kickers');
+    const page = await request(createApp()).get('/clubs/club_usa_ashland_kickers');
     expect(page.status).toBe(200);
     const cover = coverImgs(page.text);
     expect(cover.map((c) => [c.id, c.src])).toEqual([['club-cover-photo', `/media-store/${photo.s3_key_display}`]]);
@@ -185,15 +185,15 @@ describe('creating a club with a cover photo', () => {
     const res = await postCreate(CREATOR_B, createFields('Bend Bags', 'Bend', 'bend_bags'),
       { buffer: Buffer.from('not an image at all'), filename: 'bend.jpg' });
     expect(res.status).toBe(303);
-    expect(res.headers.location).toBe('/clubs/club_bend_bags');
-    expect(clubByKey('club_bend_bags')!.cover_media_id).toBeNull();
+    expect(res.headers.location).toBe('/clubs/club_usa_bend_bags');
+    expect(clubByKey('club_usa_bend_bags')!.cover_media_id).toBeNull();
     expect(photoCountFor(CREATOR_B)).toBe(before);
-    expect(coverImgs((await request(createApp()).get('/clubs/club_bend_bags')).text)).toEqual([]);
+    expect(coverImgs((await request(createApp()).get('/clubs/club_usa_bend_bags')).text)).toEqual([]);
     // The success message carries more than a clean create's: the refusal.
     const clean = await postCreate(CREATOR_B, createFields('Burns Bags', 'Burns', 'burns_bags'));
     expect(clean.status).toBe(303);
     const refusedFlash = flashValueOf(res) ?? '';
-    const cleanFlash = (flashValueOf(clean) ?? '').replace('club_burns_bags', 'club_bend_bags');
+    const cleanFlash = (flashValueOf(clean) ?? '').replace('club_usa_burns_bags', 'club_usa_bend_bags');
     expect(refusedFlash.startsWith(cleanFlash)).toBe(true);
     expect(refusedFlash.length).toBeGreaterThan(cleanFlash.length);
   });
@@ -204,31 +204,31 @@ describe('a co-leader changing the cover', () => {
     // Defect caught: a replace or remove deletes or untags a photo, a double
     // click writes twice, or a repeat answers with an error.
     await postCreate(CREATOR_C, createFields('Corvallis Circle', 'Corvallis', 'corvallis_circle'));
-    const club = clubByKey('club_corvallis_circle')!;
+    const club = clubByKey('club_usa_corvallis_circle')!;
     expect(club.cover_media_id).toBeNull();
 
     const photo = { buffer: await jpeg(20), filename: 'corvallis-one.jpg' };
-    const a = await postCover(CREATOR_C, 'club_corvallis_circle', photo);
+    const a = await postCover(CREATOR_C, 'club_usa_corvallis_circle', photo);
     const photos = photoCountFor(CREATOR_C);
-    const b = await postCover(CREATOR_C, 'club_corvallis_circle', photo);
+    const b = await postCover(CREATOR_C, 'club_usa_corvallis_circle', photo);
     expect([a.status, b.status]).toEqual([303, 303]);
     expect(flashValueOf(b)).toBe(flashValueOf(a));
     expect(photoCountFor(CREATOR_C)).toBe(photos);
-    const firstId = clubByKey('club_corvallis_circle')!.cover_media_id!;
+    const firstId = clubByKey('club_usa_corvallis_circle')!.cover_media_id!;
     expect(auditCount('club.cover_photo_set', club.id)).toBe(1);
 
-    await postCover(CREATOR_C, 'club_corvallis_circle', { buffer: await jpeg(60), filename: 'corvallis-two.jpg' });
-    const secondId = clubByKey('club_corvallis_circle')!.cover_media_id!;
+    await postCover(CREATOR_C, 'club_usa_corvallis_circle', { buffer: await jpeg(60), filename: 'corvallis-two.jpg' });
+    const secondId = clubByKey('club_usa_corvallis_circle')!.cover_media_id!;
     expect(secondId).not.toBe(firstId);
     expect(media(firstId)?.moderation_status).toBe('active');
-    expect(tagsOf(firstId)).toContain('#club_corvallis_circle');
+    expect(tagsOf(firstId)).toContain('#club_usa_corvallis_circle');
 
-    const r1 = await postRemove(CREATOR_C, 'club_corvallis_circle');
-    const r2 = await postRemove(CREATOR_C, 'club_corvallis_circle');
+    const r1 = await postRemove(CREATOR_C, 'club_usa_corvallis_circle');
+    const r2 = await postRemove(CREATOR_C, 'club_usa_corvallis_circle');
     expect([r1.status, r2.status]).toEqual([303, 303]);
-    expect(r1.headers.location).toBe('/clubs/club_corvallis_circle');
+    expect(r1.headers.location).toBe('/clubs/club_usa_corvallis_circle');
     expect(flashValueOf(r2)).toBe(flashValueOf(r1));
-    expect(clubByKey('club_corvallis_circle')!.cover_media_id).toBeNull();
+    expect(clubByKey('club_usa_corvallis_circle')!.cover_media_id).toBeNull();
     expect(media(secondId)?.moderation_status).toBe('active');
     expect(flashValueOf(r1)).toMatch(/:o:/);
     expect(auditCount('club.cover_photo_removed', club.id)).toBe(1);
@@ -236,7 +236,7 @@ describe('a co-leader changing the cover', () => {
     // Another co-leader finding the cover already gone is told so in the
     // informational tone: they changed nothing, and it is not their repeat.
     withDb((db) => insertClubLeader(db, { club_id: club.id, member_id: CREATOR_B }));
-    const r3 = await postRemove(CREATOR_B, 'club_corvallis_circle');
+    const r3 = await postRemove(CREATOR_B, 'club_usa_corvallis_circle');
     expect(r3.status).toBe(303);
     expect(flashValueOf(r3)).toMatch(/:i:/);
     expect(auditCount('club.cover_photo_removed', club.id)).toBe(1);
@@ -245,42 +245,42 @@ describe('a co-leader changing the cover', () => {
   it('deleting the photo through its owner\'s delete clears the cover', async () => {
     // Defect caught: deleting a photo is blocked by the club pointing at it,
     // or leaves the club pointing at a photo that no longer exists.
-    await postCover(CREATOR_C, 'club_corvallis_circle', { buffer: await jpeg(80), filename: 'corvallis-three.jpg' });
-    const mediaId = clubByKey('club_corvallis_circle')!.cover_media_id!;
+    await postCover(CREATOR_C, 'club_usa_corvallis_circle', { buffer: await jpeg(80), filename: 'corvallis-three.jpg' });
+    const mediaId = clubByKey('club_usa_corvallis_circle')!.cover_media_id!;
     expect(mediaId).toBeTruthy();
     const del = await request(createApp())
       .post(`/members/${CREATOR_C.replace(/-/g, '_')}/media/${mediaId}/delete`)
       .set('Cookie', cookieFor(CREATOR_C)).type('form').send({});
     expect(del.status).toBe(303);
     expect(media(mediaId)).toBeUndefined();
-    expect(clubByKey('club_corvallis_circle')!.cover_media_id).toBeNull();
+    expect(clubByKey('club_usa_corvallis_circle')!.cover_media_id).toBeNull();
   });
 
   it('refuses a member who does not co-lead the club as not-found, and changes nothing', async () => {
     // Defect caught: any member can put a photo on, or take one off, a club
     // they do not lead.
-    const coverId = clubByKey('club_ashland_kickers')!.cover_media_id;
+    const coverId = clubByKey('club_usa_ashland_kickers')!.cover_media_id;
     expect(coverId).toBeTruthy();
-    expect((await postCover(OUTSIDER, 'club_ashland_kickers', { buffer: await jpeg(90), filename: 'outsider.jpg' })).status).toBe(404);
-    expect((await postRemove(OUTSIDER, 'club_ashland_kickers')).status).toBe(404);
-    expect(clubByKey('club_ashland_kickers')!.cover_media_id).toBe(coverId);
+    expect((await postCover(OUTSIDER, 'club_usa_ashland_kickers', { buffer: await jpeg(90), filename: 'outsider.jpg' })).status).toBe(404);
+    expect((await postRemove(OUTSIDER, 'club_usa_ashland_kickers')).status).toBe(404);
+    expect(clubByKey('club_usa_ashland_kickers')!.cover_media_id).toBe(coverId);
     expect(photoCountFor(OUTSIDER)).toBe(0);
   });
 
   it('offers the cover controls only to a co-leader holding Tier 1 benefits', async () => {
     // Defect caught: a Tier 0 co-leader is shown a form the upload would
     // refuse, or a Tier 1 co-leader is not offered it.
-    withDb((db) => insertClubLeader(db, { club_id: clubByKey('club_ashland_kickers')!.id, member_id: TIER0_LEADER }));
-    const tier1 = await request(createApp()).get('/clubs/club_ashland_kickers').set('Cookie', cookieFor(CREATOR_A));
-    expect(tier1.text).toContain('action="/clubs/club_ashland_kickers/cover-photo"');
-    expect(tier1.text).toContain('action="/clubs/club_ashland_kickers/cover-photo/remove"');
-    const tier0 = await request(createApp()).get('/clubs/club_ashland_kickers').set('Cookie', cookieFor(TIER0_LEADER));
+    withDb((db) => insertClubLeader(db, { club_id: clubByKey('club_usa_ashland_kickers')!.id, member_id: TIER0_LEADER }));
+    const tier1 = await request(createApp()).get('/clubs/club_usa_ashland_kickers').set('Cookie', cookieFor(CREATOR_A));
+    expect(tier1.text).toContain('action="/clubs/club_usa_ashland_kickers/cover-photo"');
+    expect(tier1.text).toContain('action="/clubs/club_usa_ashland_kickers/cover-photo/remove"');
+    const tier0 = await request(createApp()).get('/clubs/club_usa_ashland_kickers').set('Cookie', cookieFor(TIER0_LEADER));
     expect(tier0.status).toBe(200);
     expect(tier0.text).toContain('id="cover-photo"');
     expect(tier0.text).not.toContain('/cover-photo"');
     expect(tier0.text).not.toContain('/cover-photo/remove"');
-    expect((await postRemove(TIER0_LEADER, 'club_ashland_kickers')).status).toBe(403);
-    expect(clubByKey('club_ashland_kickers')!.cover_media_id).toBeTruthy();
+    expect((await postRemove(TIER0_LEADER, 'club_usa_ashland_kickers')).status).toBe(403);
+    expect(clubByKey('club_usa_ashland_kickers')!.cover_media_id).toBeTruthy();
   });
 });
 

@@ -45,7 +45,7 @@ beforeAll(async () => {
   completeOnboarding(db, VIEWER_ID);
   insertMember(db, {
     id: HOF_ID, slug: HOF_SLUG, display_name: 'Location Hof', login_email: 'lochof@example.com',
-    is_hof: 1, city: 'Boulder', region: 'CO', country: 'USA',
+    is_hof: 1, is_board: 1, city: 'Boulder', region: 'CO', country: 'USA',
   });
   completeOnboarding(db, HOF_ID);
   db.close();
@@ -54,6 +54,20 @@ beforeAll(async () => {
 
 afterAll(() => {
   cleanupTestDb(dbPath);
+});
+
+describe('the standing under a person\'s name', () => {
+  // Defect caught: a person holding two standings losing the second, or both
+  // stacked under the title.
+  it('gives the title one line and says the second standing once in the body', async () => {
+    const res = await request(createApp()).get(`/members/${HOF_SLUG}`);
+    expect(res.status).toBe(200);
+    const [hero, body] = res.text.split(/<\/h1>/)[1].split('<div class="wrapper">');
+    expect(hero.match(/class="hero-subtitle"/g)).toHaveLength(1);
+    expect(hero).toContain('Hall of Fame');
+    expect(hero).not.toContain('Board of Directors');
+    expect(body.match(/Board of Directors/g)).toHaveLength(1);
+  });
 });
 
 describe('the facts strip under a person\'s name', () => {

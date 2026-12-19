@@ -91,9 +91,9 @@ describe('public club directory excludes test fixtures', () => {
     expect(res.text).not.toContain('#club_test_');
     expect(res.text).not.toContain('Default Fixture Club');
     expect(res.text).not.toContain('Testville');
-    // One country carries them, so the country count is one and no club tally
-    // appears beside it.
-    expect(res.text).toMatch(/1 countries|1 country/);
+    // One country carries them, so one country is listed, with no club tally.
+    const countryLinks = [...res.text.matchAll(/href="(\/clubs\/[a-z_]+)"/g)].map((m) => m[1]);
+    expect(new Set(countryLinks)).toEqual(new Set(['/clubs/usa']));
     expect(res.text).not.toMatch(/\d+ clubs/);
   });
 });

@@ -15,12 +15,6 @@
   <div id="clubs-map"></div>
 
   {{#if content.countries}}
-  {{! Countries only. A club total counts every recorded row, including legacy
-      entries nobody has confirmed still exist, so it would read as the size of
-      the active club network and the platform cannot know that. The country
-      count is a claim about its own coverage, which it can. A count is
-      supporting metadata, so it sits with the list it counts, not in the hero. }}
-  {{#if content.totalCountries}}<p class="text-muted fs-sm">{{content.totalCountries}} countries</p>{{/if}}
   <ul class="club-country-index">
     {{#each content.countries}}
     <li class="club-country-index-entry">

@@ -2,8 +2,8 @@
  * The hashtag index on the /media/browse landing.
  *
  * There is one place on the site to find media by hashtag. The landing carries
- * the search form, then the hashtag index: Popular tags, a recent-events and
- * tutorials highlight, and an alphabetical All tags list.
+ * the search form, then the hashtag index: Popular tags, a recent-events
+ * section, and an alphabetical All tags list.
  *
  * Two tag populations sit on one page and must not be confused. Popular tags is
  * the public set: a tag shared by two or more distinct members, OR a tag riding
@@ -36,7 +36,7 @@ const page = cachedGet(() => createApp());
 
 /** The index blocks, in render order, so a test can slice one block out. */
 const POPULAR_HEADING = 'id="browse-popular-heading"';
-const HIGHLIGHT_HEADING = 'id="browse-highlight-heading"';
+const EVENTS_HEADING = 'id="browse-events-heading"';
 const ALL_HEADING = 'id="browse-all-heading"';
 const HELP_HEADING = 'id="browse-tags-help-heading"';
 
@@ -68,7 +68,7 @@ beforeAll(async () => {
   // An event tag nobody has tagged media with: no gallery behind it, so it is
   // not offered as a destination.
   insertTag(db, { tag_normalized: '#event_2022_unused_open', tag_display: '#event_2022_unused_open', standard_type: 'event' });
-  // A club tag with media: the highlight names events and tutorials, not clubs.
+  // A club tag with media: the recent-events section names events, not clubs.
   const tagClub = insertTag(db, { tag_normalized: '#club_dunedin', tag_display: '#club_dunedin', standard_type: 'club' });
 
   const curatedItem = insertMediaItem(db, { uploader_member_id: curator, caption: 'curated-item' });
@@ -153,21 +153,34 @@ describe('GET /media/browse — All tags', () => {
   });
 });
 
-describe('GET /media/browse — recent events and tutorials highlight', () => {
-  it('orders event hashtags newest first and carries the tutorial tag beside them', async () => {
+describe('GET /media/browse — recent events', () => {
+  // Defect caught: an old event leading the list, or a tutorial hashtag offered
+  // as if it were an event.
+  it('orders event hashtags newest first, with no tutorial hashtag among them', async () => {
     const res = await page('/media/browse');
-    const start = res.text.indexOf(HIGHLIGHT_HEADING);
+    const start = res.text.indexOf(EVENTS_HEADING);
     const end = res.text.indexOf(ALL_HEADING);
     expect(start).toBeGreaterThan(-1);
     const section = res.text.slice(start, end);
 
     expect(section.indexOf('#event_2026_late_open')).toBeLessThan(section.indexOf('#event_2019_early_open'));
-    expect(section).toContain('#tutorial');
+    expect(section).not.toContain('#tutorial');
+  });
+
+  // Defect caught: a button at the top leading to an address that does not
+  // serve, or to a guide the page does not carry.
+  it('opens with working buttons to the trick tutorials and to its own hashtag guide', async () => {
+    const res = await page('/media/browse');
+    const top = res.text.slice(0, res.text.indexOf(POPULAR_HEADING));
+    const buttons = [...top.matchAll(/<a href="([^"]+)" class="btn btn-outline">/g)].map((m) => m[1]);
+    expect(buttons).toEqual(['/freestyle/media', '#browse-tags-help-heading']);
+    expect(res.text).toContain(HELP_HEADING);
+    expect((await page('/freestyle/media')).status).toBe(200);
   });
 
   it('omits an event hashtag with no media, and every club hashtag', async () => {
     const res = await page('/media/browse');
-    const start = res.text.indexOf(HIGHLIGHT_HEADING);
+    const start = res.text.indexOf(EVENTS_HEADING);
     const end = res.text.indexOf(ALL_HEADING);
     const section = res.text.slice(start, end);
 

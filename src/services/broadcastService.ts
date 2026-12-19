@@ -32,7 +32,7 @@
  *   - The member's own posts: the My Posts list of their blog posts and
  *     Community posts with any announcement waiting, and the author's edit of
  *     a published post's title and body. An edit is live at once, keeps the
- *     post's date, places and visibility, and opens (or updates) the post's
+ *     post's address, date, places and visibility, and opens (or updates) the post's
  *     one `member_post_review` item. A hidden post is not editable.
  *   - The broadcast archive: one row per send, written when the send lands, and
  *     the admin surfaces that read it back.
@@ -128,10 +128,13 @@ import { getCommunicationService } from './communicationService';
 import { readIntConfig } from './configReader';
 import { emailService } from './emailService';
 import { enforceWorkQueueResolveLimit } from './identityAccessService';
-import { NEWS_TITLE_MAX_LENGTH, newsDateText, newsService } from './newsService';
+import {
+  blogPostHref, NEWS_TITLE_MAX_LENGTH, newItemAddress, newsDateText, newsItemHref, newsService,
+} from './newsService';
 import { isTier2Plus } from './tierPredicates';
 import { workQueueService } from './workQueueService';
 import { ConflictError, NotFoundError, ValidationError } from './serviceErrors';
+import { mustBeEnglishMessage, nonEnglishInTitle } from '../lib/englishText';
 import { INVALID_TEXT_ENCODING_MESSAGE, sanitizeUserText } from '../lib/textSanitizer';
 import type { PageViewModel } from '../types/page';
 import type { OutcomeTone } from '../lib/outcomeNotice';
@@ -920,10 +923,13 @@ export const broadcastService = {
       : publishToOf(input.publishList === '1', wantsFeed, wantsBlog);
     if (wantsFeed && wantsBlog) fieldErrors.publishTo = FEED_AND_BLOG;
     else if (!publishTo) fieldErrors.publishTo = PLACES_REQUIRED;
-    // The post takes the subject as its title, so it must fit one.
-    if (compose && publishTo && (includesFeed(publishTo) || includesBlog(publishTo))
-      && [...compose.subject].length > NEWS_TITLE_MAX_LENGTH && !fieldErrors.subject) {
-      fieldErrors.subject = FEED_SUBJECT_TOO_LONG;
+    // The post takes the subject as its title, so it must fit one, and its
+    // address is made from it. Refused here, while the member can change it,
+    // rather than at an administrator's approval.
+    if (compose && publishTo && (includesFeed(publishTo) || includesBlog(publishTo)) && !fieldErrors.subject) {
+      const foreign = nonEnglishInTitle(compose.subject);
+      if ([...compose.subject].length > NEWS_TITLE_MAX_LENGTH) fieldErrors.subject = FEED_SUBJECT_TOO_LONG;
+      else if (foreign !== null) fieldErrors.subject = mustBeEnglishMessage(foreign);
     }
     // Marked as an event's after-event summary only for an event this member
     // organizes that still owes one, and only when it goes to the list, since
@@ -995,6 +1001,9 @@ export const broadcastService = {
             newsItems.insertAuthored.run(
               newsItemId, now, memberId, now, memberId,
               post.publishedAt, 'blog_post', post.title, post.body, null, null, memberId,
+              newItemAddress({
+                newsType: 'blog_post', publishedAt: post.publishedAt, name: post.title, authorMemberId: memberId,
+              }),
             );
             const annId = `mann_${randomUUID().replace(/-/g, '').slice(0, 24)}`;
             memberAnnouncements.insertPublished.run(
@@ -1078,6 +1087,7 @@ export const broadcastService = {
       | undefined;
     const posts = newsItems.listMemberPostsForAuthor.all(memberId) as Array<{
       id: string; news_type: 'community_post' | 'blog_post'; title: string; published_at: string; is_public: 0 | 1;
+      address_slug: string;
     }>;
     const rows: MemberPostRowViewModel[] = [];
     if (pending) {
@@ -1099,7 +1109,7 @@ export const broadcastService = {
         whereLabel: isBlog ? 'Blog' : 'News feed (Community post)',
         publishedText: newsDateText(p.published_at),
         statusLabel: isPublic ? 'Published' : 'Hidden by an administrator',
-        viewHref: isPublic ? `/${isBlog ? 'blog' : 'news'}/${p.id}` : null,
+        viewHref: !isPublic ? null : isBlog ? blogPostHref(memberKey, p.address_slug) : newsItemHref(p.address_slug),
         editHref: isPublic && canEdit ? `/members/${memberKey}/posts/${p.id}/edit` : null,
         withdrawAction: null,
       });
@@ -1232,7 +1242,7 @@ export const broadcastService = {
     // The access the story grants is Tier 2 or Tier 3; an author who has lost
     // it, or whose account is no longer a full member's, cannot be sent for.
     const author = account.findNotificationContactById.get(announcement.member_id) as
-      | { display_name: string }
+      | { display_name: string; slug: string }
       | undefined;
     if (!author || !account.findOwnSlugById.get(announcement.member_id)
       || !isTier2Plus(announcement.member_id)) {
@@ -1290,16 +1300,21 @@ export const broadcastService = {
       // published now with the member as its author. A Community post shows
       // no byline; a blog post shows its author on the blog.
       let newsItemId: string | null = null;
+      let postHref: string | null = null;
       const postType = includesFeed(places) ? 'community_post' : includesBlog(places) ? 'blog_post' : null;
       if (postType) {
         const post = newsService.validateAuthoredInput(
           { title: compose.subject, body: compose.bodyText }, nowIso,
         );
         newsItemId = `news_${randomUUID().replace(/-/g, '').slice(0, 24)}`;
+        const address = newItemAddress({
+          newsType: postType, publishedAt: post.publishedAt, name: post.title, authorMemberId: announcement.member_id,
+        });
+        postHref = postType === 'blog_post' ? blogPostHref(author.slug, address) : newsItemHref(address);
         newsItems.insertAuthored.run(
           newsItemId, nowIso, input.adminMemberId, nowIso, input.adminMemberId,
           post.publishedAt, postType, post.title, post.body, null, null,
-          announcement.member_id,
+          announcement.member_id, address,
         );
       }
 
@@ -1334,8 +1349,8 @@ export const broadcastService = {
           memberName: author.display_name,
           subject: announcement.subject,
           placesPhrase: APPROVED_PLACES_PHRASE[places],
-          postUrl: newsItemId
-            ? `${config.publicBaseUrl.replace(/\/+$/, '')}/${postType === 'blog_post' ? 'blog' : 'news'}/${newsItemId}`
+          postUrl: postHref
+            ? `${config.publicBaseUrl.replace(/\/+$/, '')}${postHref}`
             : null,
         },
         memberId: announcement.member_id,

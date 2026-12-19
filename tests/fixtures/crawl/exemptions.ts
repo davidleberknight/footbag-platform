@@ -219,6 +219,10 @@ export const ROUTE_EXEMPTIONS: readonly RouteExemption[] = [
     'Old footbag.org addresses that outside pages cite; no page of this site links to them.', [
       `GET ${LEGACY_REDIRECT_PATHS.join('|')}`,
     ]),
+  ...group('compatibility-redirect',
+    'The page\'s former address, kept for links already shared; no page of this site links to it.', [
+      'GET /freestyle/observational',
+    ]),
   ...group('unlinked-page',
     'A served page that no rendered page links to, reachable only by typing its address.', [
       'GET /freestyle/tricks/:add(\\d+)',

@@ -7,7 +7,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import BetterSqlite3 from 'better-sqlite3';
 import { setTestEnv, createTestDb, cleanupTestDb } from '../fixtures/testDb';
-import { insertMember, insertEvent, insertNewsItem, insertMemberAnnouncement } from '../fixtures/factories';
+import { insertMember, insertEvent, insertNewsItem, insertMemberAnnouncement, insertTag } from '../fixtures/factories';
 import { ValidationError } from '../../src/services/serviceErrors';
 
 const { dbPath } = setTestEnv('4748');
@@ -76,6 +76,39 @@ describe('emitAutomaticItem', () => {
     insertNewsItem(db, { news_type: 'announcement', entity_type: 'event', entity_id: eventId });
     insertNewsItem(db, { news_type: 'announcement', entity_type: 'event', entity_id: eventId });
     expect(countFor(eventId)).toBe(3);
+  });
+});
+
+describe('the public address of an item', () => {
+  const addressOf = (id: string): string => (db.prepare('SELECT address_slug FROM news_items WHERE id = ?')
+    .get(id) as { address_slug: string }).address_slug;
+
+  // Defect: an event titled in another script gets an empty or broken address,
+  // or its second item of the day cannot be stored.
+  it('names an automatic event item from the event\'s hashtag, and numbers the second one that day', () => {
+    const tagId = insertTag(db, { tag_normalized: '#event_2027_tokyo_jam', standard_type: 'event' });
+    const eventId = insertEvent(db, { title: '東京ジャム', hashtag_tag_id: tagId });
+    const day = NOW.slice(0, 10).replace(/-/g, '_');
+    const opened = emit(eventId, 'event_published', '東京ジャム');
+    const results = emit(eventId, 'event_results', '東京ジャム');
+    expect(addressOf(opened.newsItemId)).toBe(`${day}_tokyo_jam`);
+    expect(addressOf(results.newsItemId)).toBe(`${day}_tokyo_jam_2`);
+  });
+
+  // Defect: two members' posts of one title and day collide, or one member's
+  // second such post takes the first one's address.
+  it('keeps blog addresses apart per author, and apart from the news', () => {
+    const other = insertMember(db, { slug: 'address_other' });
+    const item = (newsType: 'blog_post' | 'announcement', author: string | null) => newsMod.newItemAddress({
+      newsType, publishedAt: '2026-03-04T09:00:00.000Z', name: 'Été à Paris!', authorMemberId: author,
+    });
+    expect(item('blog_post', MEMBER_ID)).toBe('2026_03_04_ete_a_paris');
+    insertNewsItem(db, {
+      news_type: 'blog_post', author_member_id: MEMBER_ID, title: 'Été à Paris!', published_at: '2026-03-04T09:00:00.000Z',
+    });
+    expect(item('blog_post', MEMBER_ID)).toBe('2026_03_04_ete_a_paris_2');
+    expect(item('blog_post', other)).toBe('2026_03_04_ete_a_paris');
+    expect(item('announcement', MEMBER_ID)).toBe('2026_03_04_ete_a_paris');
   });
 });
 
@@ -159,7 +192,22 @@ describe('validateAuthoredInput', () => {
 
   // Defect: a title of emoji counts its UTF-16 halves, refusing a title the writer sees as short enough.
   it('counts characters, not code units', () => {
-    expect(v({ title: '⚽'.repeat(200), body: 'b' }).title).toBe('⚽'.repeat(200));
+    const title = `${'⚽'.repeat(199)}a`;
+    expect(v({ title, body: 'b' }).title).toBe(title);
+  });
+
+  // Defect: a title no address can be made from is stored, so its page has none.
+  it('refuses a title with letters that have no a to z form, or none at all, and takes accents', () => {
+    for (const title of ['東京ジャム', 'Jam in 東京', '⚽⚽']) {
+      expect(Object.keys(fieldErrorsOf({ title, body: 'b' })), title).toEqual(['title']);
+    }
+    expect(v({ title: 'Été à Montréal', body: 'b' }).title).toBe('Été à Montréal');
+  });
+
+  // Defect: the writer is refused without being shown which words to change, or
+  // a foreign name in the body is refused.
+  it('quotes the refused words of a title, and takes a foreign name in the body', () => {
+    expect(fieldErrorsOf({ title: '東京 Jam', body: 'We met 石田太一.' })).toEqual({ title: expect.stringContaining('"東京"') });
   });
 
   // Defect: an empty or markup-only title, or a whitespace-only body, is stored.

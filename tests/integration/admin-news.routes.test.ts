@@ -12,6 +12,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import BetterSqlite3 from 'better-sqlite3';
+import { newsItemPath } from '../fixtures/newsItemPath';
 import request from '../fixtures/supertestWithOrigin';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
 import {
@@ -171,7 +172,7 @@ describe('writing a News item', () => {
     expect(created[0].actor_member_id).toBe(ADMIN_ID);
 
     // The public page links to the club it is about.
-    const page = await get(`/news/${id}`);
+    const page = await get(newsItemPath(db, id));
     expect(page.status).toBe(200);
     expect(page.text).toMatch(/id="news-club-link" href="\/clubs\/club_news_desk_portland"/);
   });
@@ -194,7 +195,7 @@ describe('writing a News item', () => {
     const id = newsIdFrom(res.headers.location);
     // A zone shift here would publish the item hours early or late.
     expect(newsRow(id)!.published_at).toBe('2099-01-02T03:04:00.000Z');
-    expect((await get(`/news/${id}`)).status).toBe(404);
+    expect((await get(newsItemPath(db, id))).status).toBe(404);
   });
 });
 
@@ -215,6 +216,29 @@ describe('editing an item', () => {
     expect(newsRow(id)!.version).toBe(2);
   });
 
+  // Defect caught: correcting a headline breaks every link already shared.
+  it('keeps the address of an item that has been public when its title changes', async () => {
+    const id = insertNewsItem(db, { title: 'Shared headline', body: 'Body.', author_member_id: ADMIN_ID, published_at: '2026-05-02T10:00:00.000Z' });
+    const before = newsItemPath(db, id);
+    await post(`/admin/news/${id}`, admin(), validBody({ title: 'Corrected headline', body: 'Body.', publishedAt: '2026-05-02 10:00' }));
+    expect(newsRow(id)!.title).toBe('Corrected headline');
+    expect(newsItemPath(db, id)).toBe(before);
+    expect((await get(before)).status).toBe(200);
+  });
+
+  // Defect caught: a scheduled item collides with itself and gains a number, or
+  // goes public under a title it no longer has.
+  it('lets a scheduled item follow its title, and keeps its address when only the body changes', async () => {
+    const created = await post('/admin/news', admin(), validBody({ title: 'Address to come', publishedAt: '2099-02-03 04:05' }));
+    const id = newsIdFrom(created.headers.location);
+    expect(newsItemPath(db, id)).toBe('/news/2099_02_03_address_to_come');
+    await post(`/admin/news/${id}`, admin(), validBody({ title: 'Address to come', body: 'A new body.', publishedAt: '2099-02-03 04:05' }));
+    expect(newsRow(id)!.body).toBe('A new body.');
+    expect(newsItemPath(db, id)).toBe('/news/2099_02_03_address_to_come');
+    await post(`/admin/news/${id}`, admin(), validBody({ title: 'A later title', body: 'A new body.', publishedAt: '2099-02-03 04:05' }));
+    expect(newsItemPath(db, id)).toBe('/news/2099_02_03_a_later_title');
+  });
+
   it('keeps an automatic item linked to its event whatever the form posts', async () => {
     const tagId = insertTag(db, { tag_normalized: '#event_2027_news_desk_open', tag_display: '#event_2027_news_desk_open' });
     const ownEvent = insertEvent(db, { hashtag_tag_id: tagId, title: 'News Desk Open', start_date: '2027-03-05', end_date: '2027-03-06' });
@@ -225,6 +249,27 @@ describe('editing an item', () => {
     const res = await post(`/admin/news/${id}`, admin(), validBody({ title: 'Corrected wording', hashtag: CLUB_TAG }));
     expect(res.status).toBe(303);
     expect(newsRow(id)).toMatchObject({ title: 'Corrected wording', entity_type: 'event', entity_id: ownEvent });
+  });
+
+  // Defect caught: an administrator cannot correct an automatic item because its
+  // event's own name is not English, or moving its date loses its event address.
+  it('lets an automatic item keep its event\'s foreign name, and refuses the same in a written one', async () => {
+    const fields = { title: 'New event: 東京ジャム', body: '東京で大会が開催されます。', publishedAt: '2099-02-03 04:05' };
+    const tagId = insertTag(db, { tag_normalized: '#event_2099_tokyo_jam', tag_display: '#event_2099_tokyo_jam' });
+    const foreignEvent = insertEvent(db, { hashtag_tag_id: tagId, title: '東京ジャム', start_date: '2099-03-05', end_date: '2099-03-06' });
+    const automatic = insertNewsItem(db, {
+      news_type: 'event_published', title: 'New event: 東京ジャム', entity_type: 'event', entity_id: foreignEvent,
+      published_at: '2099-01-01T00:00:00.000Z',
+    });
+    const before = newsItemPath(db, automatic);
+    expect((await post(`/admin/news/${automatic}`, admin(), validBody(fields))).status).toBe(303);
+    expect(newsRow(automatic)).toMatchObject({ title: fields.title, body: fields.body });
+    expect(newsItemPath(db, automatic)).toBe(before);
+
+    const written = insertNewsItem(db, { news_type: 'announcement', title: 'Written by hand' });
+    const refused = await post(`/admin/news/${written}`, admin(), validBody(fields));
+    expect(refused.status).toBe(422);
+    expect(newsRow(written)!.title).toBe('Written by hand');
   });
 
   it('never edits a Community post', async () => {
@@ -274,7 +319,7 @@ describe('hiding and restoring', () => {
     expect(newsRow(id)!.is_public).toBe(0);
     expect(audits(id, 'news.item.rejected')).toEqual([expect.objectContaining({ reason_text: 'Opinion, not news.' })]);
     expect(noticesTo(AUTHOR_ID, 'news_post_hidden')).toBe(1);
-    expect((await get(`/news/${id}`)).status).toBe(404);
+    expect((await get(newsItemPath(db, id))).status).toBe(404);
 
     // A second hide changes nothing: no second audit row, no second email.
     await post(`/admin/news/${id}/reject`, admin(), { reason: 'Opinion, not news.' });
@@ -285,20 +330,20 @@ describe('hiding and restoring', () => {
     expect(restored.status).toBe(303);
     expect(newsRow(id)!.is_public).toBe(1);
     expect(audits(id, 'news.item.restored')).toHaveLength(1);
-    expect((await get(`/news/${id}`)).status).toBe(200);
+    expect((await get(newsItemPath(db, id))).status).toBe(200);
   });
 
   // Defect caught: hiding a blog post leaves it on the blog, never tells its
   // author, or tells them it was taken off the news feed it was never in.
   it('hides a blog post off the blog and emails its member naming the blog', async () => {
     const id = insertNewsItem(db, { news_type: 'blog_post', title: 'Blog to hide', author_member_id: AUTHOR_ID, published_at: '2026-04-02T00:00:00.000Z' });
-    expect((await get(`/blog/${id}`)).status).toBe(200);
+    expect((await get(newsItemPath(db, id))).status).toBe(200);
     const before = noticesTo(AUTHOR_ID, 'news_post_hidden');
 
     const res = await post(`/admin/news/${id}/reject`, admin(), { reason: 'Off topic.' });
     expect(res.status).toBe(303);
     expect(newsRow(id)!.is_public).toBe(0);
-    expect((await get(`/blog/${id}`)).status).toBe(404);
+    expect((await get(newsItemPath(db, id))).status).toBe(404);
     expect(noticesTo(AUTHOR_ID, 'news_post_hidden')).toBe(before + 1);
     const mail = db.prepare(
       "SELECT subject, body_text FROM outbox_emails WHERE recipient_member_id = ? AND template_key = 'news_post_hidden' AND body_text LIKE ?",
@@ -388,7 +433,7 @@ describe('a club item on the public page', () => {
     const tagId = insertTag(db, { standard_type: 'club', tag_normalized: '#club_news_desk_gone', tag_display: '#club_news_desk_gone' });
     const goneClub = insertClub(db, { hashtag_tag_id: tagId, status: 'archived' });
     const id = insertNewsItem(db, { title: 'About a closed club', entity_type: 'club', entity_id: goneClub });
-    const page = await get(`/news/${id}`);
+    const page = await get(newsItemPath(db, id));
     expect(page.status).toBe(200);
     expect(page.text).not.toContain('id="news-club-link"');
   });

@@ -22,7 +22,7 @@
     <p class="modifier-stub-meta">
       <span class="operator-meta-chip">{{content.typeLabel}}</span>
       {{#if content.addLabel}}<span class="operator-meta-chip operator-meta-chip--add">{{content.addLabel}}</span>{{/if}}
-      <span class="operator-status-pill operator-status-pill--{{content.statusKey}}">{{content.statusLabel}}</span>
+      {{#if content.status}}<span class="operator-status-pill operator-status-pill--{{content.status.key}}">{{content.status.label}}</span>{{/if}}
     </p>
     {{#if content.whatItIs}}<p class="modifier-stub-what">{{content.whatItIs}}</p>{{/if}}
     {{#if content.notation}}

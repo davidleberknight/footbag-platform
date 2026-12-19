@@ -33,7 +33,7 @@ tooling is exempt.
 ## Reusable primitives
 
 Compose every public page from one small set: site frame (header / main / footer), page hero
-(eyebrow / title / subtitle / notice), content section, compact disclosure card grid,
+(breadcrumbs / title / subtitle / notice), content section, compact disclosure card grid,
 discipline tag, result section, year navigation, pager, metadata / summary rows, data table (`.data-table`,
 the one table treatment), queue row, grouped link
 index, dated item, archive row, member picker, membership prompt (the `membership-prompt` partial: what a
@@ -70,9 +70,10 @@ derives its status.
 A **clickable card** is a card that leads to one place. Its one link (the title link, else the
 card's one button) carries `.card-link`, stretched over the card by `::after`; any other link in the
 card sits above it and keeps its target. Only a clickable card lifts on hover, and keyboard focus on
-its link draws one ring around the card. A second control repeating the card's link (cover photo,
-thumbnail, Read button) is out of the tab order and hidden from assistive technology. A card with
-several actions, or none, carries no `.card-link`.
+its link draws one ring around the card. A button names its destination, never a bare "Read", "More"
+or "Click here". A second control repeating the card's link (cover photo, thumbnail) is out of the
+tab order and hidden from assistive technology. A card with several actions, or none, carries no
+`.card-link`.
 
 A **member picker** (the `member-picker` partial) is the one way a form lets a person choose another
 member, by name. The field shows who is chosen; Choose or Change opens a search directly under it
@@ -92,9 +93,12 @@ opens every administrator page directly below the hero: what the screen does, wh
 and a heads-up list of consequences a reader would not guess (omitted when none). On a confirm page
 its heads-up is the page's existing caution, never a second copy.
 
-The page hero carries only eyebrow, title, subtitle and notice. A page's own media hashtag sits in
+A public page's hero carries only breadcrumbs, the title, at most one plain sentence saying what the
+page is about, and a notice. Classifications, parents, dates, attribution,
+sources, statistics and explanations belong in the body. Only event-management and admin pages may
+carry an eyebrow (a small line above the title). A page's own media hashtag sits in
 the media line (the `media-line` partial) beside its gallery link. Primary navigation, back links
-and item pagers belong in the body, never the hero. Breadcrumbs sit in the hero above the eyebrow,
+and item pagers belong in the body, never the hero. Breadcrumbs sit in the hero above the title,
 only on a page two or more levels below its section's landing page. A back link exists only on a
 page nested under another and without breadcrumbs, leads one level up, reads "Back to <that page's
 title>", and is drawn once at the end of the body by the `back-link` partial from

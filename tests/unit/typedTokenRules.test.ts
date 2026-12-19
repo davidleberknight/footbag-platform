@@ -19,7 +19,7 @@ import { TYPED_SLUG_CASES } from '../fixtures/typedSlugCases';
 describe('a pasted standard prefix', () => {
   it('is removed from what was typed, and nothing else is', () => {
     for (const c of PREFIX_CASES) {
-      expect(stripStandardPrefix(c.typed, c.kind), `${c.kind}: ${c.typed}`).toBe(c.rest);
+      expect(stripStandardPrefix(c.typed, c.kind, c.country), `${c.kind}: ${c.typed}`).toBe(c.rest);
     }
   });
 });
@@ -113,7 +113,7 @@ describe('a typed slug', () => {
   it('gives each value or refusal the shared table names', () => {
     for (const c of TYPED_SLUG_CASES) {
       const expected = c.message !== undefined ? { ok: false, message: c.message } : { ok: true, slug: c.slug };
-      expect(checkTypedSlug(c.typed, c.kind), `${c.kind}: ${c.typed}`).toEqual(expected);
+      expect(checkTypedSlug(c.typed, c.kind, c.country), `${c.kind}: ${c.typed}`).toEqual(expected);
     }
   });
 });

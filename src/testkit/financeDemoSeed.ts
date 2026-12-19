@@ -247,7 +247,7 @@ export function seedFinanceDemo(
   const startDate = new Date(startMs).toISOString().slice(0, 10);
   insertTag(db, {
     id: FINANCE_DEMO_EVENT_TAG_ID,
-    tag_normalized: `#event_${startDate.slice(0, 4)}_demo_worlds`,
+    tag_normalized: `#event_${startDate.slice(0, 4)}_world_footbag_championships`,
   });
   insertEvent(db, {
     id: FINANCE_DEMO_EVENT_ID,

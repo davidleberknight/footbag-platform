@@ -426,6 +426,11 @@ function extractControls(html: string): LabelledControl[] {
 // single-destination promise; every other label still promises one destination.
 const LABELS_ALLOWED_MULTIPLE_DESTINATIONS = new Set(['Switch']);
 
+// Labels that say nothing about where the click leads. A visitor scanning
+// buttons, or hearing them listed by a screen reader, meets them with no
+// surrounding text to explain them.
+const LABELS_NAMING_NOTHING = /^(?:read|read more|more|click here|here|go|details)$/i;
+
 describe('button-destination integrity (every rendered template)', () => {
   // One code path over every template, so one case that names each offending
   // file rather than one case per template.
@@ -449,5 +454,20 @@ describe('button-destination integrity (every rendered template)', () => {
       offenders,
       `a button label must promise one destination; these lead to several:\n  ${offenders.join('\n  ')}`,
     ).toEqual([]);
+  });
+
+  it('no button link carries a label that names nothing', () => {
+    const offenders: string[] = [];
+    let judged = 0;
+    for (const file of ALL_TEMPLATES) {
+      const html = fs.readFileSync(path.join(VIEWS_DIR, file), 'utf8');
+      for (const m of html.matchAll(/<a\b[^>]*\bclass="[^"]*\bbtn\b[^"]*"[^>]*>([\s\S]*?)<\/a>/gi)) {
+        judged += 1;
+        const label = normalizeLabel(m[1]);
+        if (LABELS_NAMING_NOTHING.test(label)) offenders.push(`${file}: "${label}"`);
+      }
+    }
+    expect(judged, 'no button links found to check').toBeGreaterThan(50);
+    expect(offenders, 'a button names its destination').toEqual([]);
   });
 });

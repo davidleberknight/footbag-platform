@@ -171,12 +171,12 @@ describe('GET /freestyle/sets/:slug — set detail page', () => {
     expect(res.text).not.toContain('href="/freestyle/sets/reference');
   });
 
-  it('uses each set\'s own subtype label as eyebrow text', async () => {
-    // Defect caught: the eyebrow showing a raw subtype key, or one subtype's label on every set.
+  it('names each set\'s own type in the body, under what the set is', async () => {
+    // Defect caught: a set page showing a raw subtype key, or one subtype's label on every set.
     for (const slug of ['pixie', 'blurry']) {
       const res = await page(`/freestyle/sets/${slug}`);
       const label = SET_SUBTYPE_SPECS.find(s => s.key === setNamed(slug).setGroup)!.label;
-      expect(res.text, slug).toContain(`<p class="hero-eyebrow">${Handlebars.escapeExpression(label)}</p>`);
+      expect(res.text, slug).toContain(`Set type: ${Handlebars.escapeExpression(label)}</p>`);
     }
   });
 });

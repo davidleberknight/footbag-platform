@@ -13,7 +13,7 @@
     <h2 class="section-heading">{{heading}}</h2>
     {{#each paragraphs}}
       {{#if subheading}}<h3 class="content-subheading"{{#if id}} id="{{id}}"{{/if}}>{{subheading}}</h3>{{/if}}
-      <p>{{#each body}}{{#if href}}{{{externalLink href label=text noIcon=true}}}{{else if path}}<a href="{{siteHref path}}">{{text}}</a>{{else if email}}<a href="mailto:{{email}}">{{text}}</a>{{else}}{{text}}{{/if}}{{/each}}</p>
+      <p>{{#each body}}{{#if href}}{{{externalLink href label=text}}}{{else if path}}<a href="{{siteHref path}}">{{text}}</a>{{else if email}}<a href="mailto:{{email}}">{{text}}</a>{{else}}{{text}}{{/if}}{{/each}}</p>
       {{#if steps}}
         <ol>
           {{#each steps}}<li>{{this}}</li>{{/each}}

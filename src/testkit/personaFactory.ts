@@ -38,6 +38,8 @@ import BetterSqlite3 from 'better-sqlite3';
 import { SEEDED_PERSONA_MEMBER_ID_PREFIX } from '../lib/personaGuards';
 import type { ExpectedAnswerKind } from '../services/memberMessageService';
 import { eventItemText } from '../services/eventNewsText';
+import { countrySlug } from '../services/countryUtils';
+import { slugifyForTag } from '../services/slugify';
 import { seedFinanceDemo } from './financeDemoSeed';
 import {
   insertMember,
@@ -70,6 +72,7 @@ import {
   insertEventOrganizer,
   insertDiscipline,
   insertNewsItem,
+  type ClubOverrides,
 } from './personaRowBuilders';
 import type {
   OnboardingTaskType,
@@ -644,6 +647,31 @@ export interface SeedPersonaOpts {
 // the curated club seed does not actually have.
 const PERSONA_CLUB_LOCATION = { region: 'CO', country: 'United States' } as const;
 
+/** `base`, or the first numbered form of it no tag holds: no person is there to choose a name. */
+function freeTag(db: BetterSqlite3.Database, base: string): string {
+  const taken = db.prepare('SELECT 1 FROM tags WHERE tag_normalized = ?');
+  let tag = base;
+  for (let n = 2; taken.get(tag); n += 1) tag = `${base}_${n}`;
+  return tag;
+}
+
+/**
+ * A persona's club: a public page like any other, so its hashtag says its
+ * country and name. It keeps the 'club-test-' id, which teardown keys on.
+ */
+function insertPersonaClub(
+  db: BetterSqlite3.Database, o: { id?: string; name: string; city?: string; status?: ClubOverrides['status'] },
+): string {
+  return insertClub(db, {
+    ...PERSONA_CLUB_LOCATION,
+    ...o,
+    hashtag_tag_id: insertTag(db, {
+      standard_type: 'club',
+      tag_normalized: freeTag(db, `#club_${countrySlug(PERSONA_CLUB_LOCATION.country)}_${slugifyForTag(o.name)}`),
+    }),
+  });
+}
+
 /** The id of the club a persona's `club` spec seeds. */
 export function personaClubId(slug: string): string {
   return `club-test-persona-${slug}`;
@@ -1082,16 +1110,12 @@ export function seedPersona(
 
   let clubId: string | undefined;
   if (spec.club) {
-    // Persona clubs are reachable public pages the route-wiring crawl exercises,
-    // so they use ordinary public tags; they keep the 'club-test-' id for teardown.
     // A deterministic id, so another persona can join this club by slug.
     clubId = spec.club.ofPersona
       ? existingPersonaClub(db, spec.slug, spec.club.ofPersona)
-      : insertClub(db, {
+      : insertPersonaClub(db, {
         id: personaClubId(spec.slug),
         name: spec.club.clubName ?? 'Persona Club',
-        publiclyVisible: true,
-        ...PERSONA_CLUB_LOCATION,
         ...(spec.club.status ? { status: spec.club.status } : {}),
       });
     insertMemberClubAffiliation(db, memberId, clubId, {
@@ -1145,11 +1169,7 @@ export function seedPersona(
     if (c.ofPersona) {
       cid = existingPersonaClub(db, spec.slug, c.ofPersona);
     } else {
-      cid = insertClub(db, {
-        name: c.clubName ?? 'Persona Club',
-        publiclyVisible: true,
-        ...PERSONA_CLUB_LOCATION,
-      });
+      cid = insertPersonaClub(db, { name: c.clubName ?? 'Persona Club' });
     }
     insertMemberClubAffiliation(db, memberId, cid, {
       is_current: c.current === false ? 0 : 1,
@@ -1183,9 +1203,12 @@ export function seedPersona(
     const suffix = position === 0 ? '' : `-${position + 1}`;
     const eventId = `${personaEventId(spec.slug)}${suffix}`;
     const startDate = isoDateDaysFromNow(ev.startInDays);
+    // Named from its title, as the create form does. Seeds sharing a title are
+    // told apart by a number, since no organizer is there to choose a name.
+    const eventTag = `#event_${startDate.slice(0, 4)}_${slugifyForTag(ev.title)}`;
     const tagId = insertTag(db, {
       id: `${personaEventTagId(spec.slug)}${suffix}`,
-      tag_normalized: `#event_${startDate.slice(0, 4)}_persona_${spec.slug}${suffix.replace('-', '_')}`,
+      tag_normalized: freeTag(db, eventTag),
       standard_type: 'event',
     });
     insertEvent(db, {
@@ -1263,10 +1286,8 @@ export function seedPersona(
     // resolved card implies a mapped club regardless of the `mapped` flag.
     const needsClub = cand.mapped === true || answered === 'confirmed_current';
     const mappedClubId = needsClub
-      ? insertClub(db, {
+      ? insertPersonaClub(db, {
           name: cand.clubName ?? 'Legacy Club Candidate',
-          publiclyVisible: true,
-          ...PERSONA_CLUB_LOCATION,
           ...(cand.city ? { city: cand.city } : {}),
         })
       : undefined;
@@ -1332,11 +1353,7 @@ export function seedPersona(
         `persona '${spec.slug}': legacyLeadershipCandidates need a prospective, legacy-linked persona`,
       );
     }
-    const leadClubId = insertClub(db, {
-      name: lead.clubName,
-      publiclyVisible: true,
-      ...PERSONA_CLUB_LOCATION,
-    });
+    const leadClubId = insertPersonaClub(db, { name: lead.clubName });
     const bootstrapLeaderId = insertClubBootstrapLeader(db, {
       club_id: leadClubId,
       legacy_member_id: legacyMemberId,

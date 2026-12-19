@@ -11,7 +11,8 @@
  *   - Writing a News item (`/admin/news/new`): a title, a Markdown body, an
  *     optional event or club named by its hashtag, and a publication time
  *     that defaults to now. A preview shows the item as it will appear before
- *     anything is saved.
+ *     anything is saved. The item's public address is made from its date and
+ *     title when it is written, and an edit of a public item leaves it alone.
  *   - One item's admin page (`/admin/news/:newsId`): a News item's edit form,
  *     with the same preview, or a member's Community post or blog post shown
  *     as written, since its words are the member's and are never edited; and the hide, restore and
@@ -57,7 +58,7 @@ const MEMBER_POST_REVIEW_TASK_TYPE = 'member_post_review';
 import { appendAuditEntry } from './auditService';
 import { emailService } from './emailService';
 import { normalizeTagToken } from './mediaService';
-import { isMemberPost, newsLabelFor, newsService, type NewsType, type ValidAuthoredNews } from './newsService';
+import { isMemberPost, newItemAddress, newsLabelFor, newsService, type NewsType, type ValidAuthoredNews } from './newsService';
 import { NotFoundError, ValidationError } from './serviceErrors';
 import { INVALID_TEXT_ENCODING_MESSAGE, sanitizeUserText } from '../lib/textSanitizer';
 import { resolvePage, shapePagination, type Pagination } from '../lib/pagination';
@@ -85,6 +86,7 @@ interface AdminNewsRow {
   entity_type: string | null;
   entity_id: string | null;
   author_member_id: string | null;
+  address_slug: string;
   event_title: string | null;
   event_tag_display: string | null;
   club_name: string | null;
@@ -270,7 +272,7 @@ function validateForm(
   let authored: ValidAuthoredNews | null = null;
   try {
     authored = newsService.validateAuthoredInput(
-      { title: input.title, body: input.body, publishedAt: input.publishedAt }, nowIso,
+      { title: input.title, body: input.body, publishedAt: input.publishedAt, automatic: locked !== null }, nowIso,
     );
   } catch (err) {
     if (!(err instanceof ValidationError)) throw err;
@@ -496,9 +498,12 @@ export const adminNewsService = {
     const v = validateForm(input, nowIso, null);
     const id = `news_${randomUUID().replace(/-/g, '').slice(0, 24)}`;
     transaction(() => {
+      const address = newItemAddress({
+        newsType: 'announcement', publishedAt: v.publishedAt, name: v.title, authorMemberId: actorMemberId,
+      });
       newsItems.insertAuthored.run(
         id, nowIso, actorMemberId, nowIso, actorMemberId,
-        v.publishedAt, 'announcement', v.title, v.body, v.entityType, v.entityId, actorMemberId,
+        v.publishedAt, 'announcement', v.title, v.body, v.entityType, v.entityId, actorMemberId, address,
       );
       appendAuditEntry({
         actionType: 'news.item.created',
@@ -534,8 +539,17 @@ export const adminNewsService = {
     if (Object.keys(changes).length === 0) return { status: 'unchanged' };
 
     transaction(() => {
+      // An item still to be published follows its new date and title; one that has
+      // been public keeps its address, so links already shared go on working. So
+      // does an automatic item, whose address is its event's and not its title's.
+      const address = row.published_at > nowIso && locked === null
+        ? newItemAddress({
+          newsType: row.news_type, publishedAt: v.publishedAt, name: v.title,
+          authorMemberId: row.author_member_id, exceptId: id,
+        })
+        : row.address_slug;
       newsItems.updateContent.run(
-        v.title, v.body, v.publishedAt, v.entityType, v.entityId, nowIso, actorMemberId, id,
+        v.title, v.body, v.publishedAt, v.entityType, v.entityId, address, nowIso, actorMemberId, id,
       );
       appendAuditEntry({
         actionType: 'news.item.updated',

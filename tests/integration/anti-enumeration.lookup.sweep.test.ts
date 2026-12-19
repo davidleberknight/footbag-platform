@@ -257,9 +257,9 @@ const CLASSIFIED: Record<string, Classification> = {
   'GET /ifpa/:docSlug': { exempt: PUBLIC_RECORD },
   'GET /events/year/:year': { exempt: PUBLIC_RECORD },
   'GET /news/year/:year': { exempt: PUBLIC_RECORD },
-  'GET /news/:newsId': {
+  'GET /news/:address': {
     // A hidden item, one not yet due, and one about a cancelled event answer
-    // exactly as an id that matches nothing, for a visitor and a member alike.
+    // exactly as an address that matches nothing, for a visitor and a member alike.
     // A public blog post, which belongs to the blog alone, answers the same.
     probes: () => (['anonymous', 'member'] as Viewer[]).flatMap((viewer) =>
       [hidden.hiddenNews, hidden.futureNews, hidden.canceledEventNews, hidden.publicBlog].map((key) => ({
@@ -269,14 +269,14 @@ const CLASSIFIED: Record<string, Classification> = {
       }))),
   },
   'GET /blog/year/:year': { exempt: PUBLIC_RECORD },
-  'GET /blog/:postId': {
-    // A hidden post, one not yet due, and a news item answer exactly as an id
-    // that matches nothing, for a visitor and a member alike.
+  'GET /blog/:author/:address': {
+    // A hidden post, one not yet due, and a news item answer exactly as an
+    // address that matches nothing, for a visitor and a member alike.
     probes: () => (['anonymous', 'member'] as Viewer[]).flatMap((viewer) =>
       [hidden.hiddenBlog, hidden.futureBlog, hidden.hiddenNews].map((key) => ({
         viewer,
-        existing: () => ({ url: `/blog/${key}`, key }),
-        unknown: { url: '/blog/news_no_such_item', key: 'news_no_such_item' },
+        existing: () => ({ url: `/blog/${hidden.liveMember}/${key}`, key }),
+        unknown: { url: `/blog/${hidden.liveMember}/news_no_such_item`, key: 'news_no_such_item' },
       }))),
   },
   'GET /history/:personId': { exempt: PUBLIC_RECORD },
@@ -326,15 +326,15 @@ beforeAll(async () => {
   insertEvent(db, { status: 'draft', hashtag_tag_id: insertTag(db, { tag_normalized: `#${hidden.draftEvent}` }) });
   const canceledEventId = insertEvent(db, { status: 'canceled', hashtag_tag_id: insertTag(db, { tag_normalized: `#${hidden.canceledEvent}` }) });
   // News items no visitor may see: hidden, not yet due, and about a cancelled event.
-  insertNewsItem(db, { id: hidden.hiddenNews, is_public: 0 });
-  insertNewsItem(db, { id: hidden.futureNews, published_at: '2999-01-01T00:00:00.000Z' });
+  insertNewsItem(db, { id: hidden.hiddenNews, address_slug: hidden.hiddenNews, is_public: 0 });
+  insertNewsItem(db, { id: hidden.futureNews, address_slug: hidden.futureNews, published_at: '2999-01-01T00:00:00.000Z' });
   insertNewsItem(db, {
-    id: hidden.canceledEventNews, news_type: 'event_published', entity_type: 'event', entity_id: canceledEventId,
+    id: hidden.canceledEventNews, address_slug: hidden.canceledEventNews, news_type: 'event_published', entity_type: 'event', entity_id: canceledEventId,
   });
   // Blog posts: hidden, not yet due, and a public one no news page may show.
-  insertNewsItem(db, { id: hidden.hiddenBlog, news_type: 'blog_post', author_member_id: OTHER, is_public: 0 });
-  insertNewsItem(db, { id: hidden.futureBlog, news_type: 'blog_post', author_member_id: OTHER, published_at: '2999-01-01T00:00:00.000Z' });
-  insertNewsItem(db, { id: hidden.publicBlog, news_type: 'blog_post', author_member_id: OTHER });
+  insertNewsItem(db, { id: hidden.hiddenBlog, address_slug: hidden.hiddenBlog, news_type: 'blog_post', author_member_id: OTHER, is_public: 0 });
+  insertNewsItem(db, { id: hidden.futureBlog, address_slug: hidden.futureBlog, news_type: 'blog_post', author_member_id: OTHER, published_at: '2999-01-01T00:00:00.000Z' });
+  insertNewsItem(db, { id: hidden.publicBlog, address_slug: hidden.publicBlog, news_type: 'blog_post', author_member_id: OTHER });
   hidden.removedMedia = insertMediaItem(db, { uploader_member_id: OTHER, moderation_status: 'removed_by_admin' });
   db.close();
 

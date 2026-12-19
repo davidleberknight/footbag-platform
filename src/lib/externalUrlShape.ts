@@ -15,12 +15,30 @@ import { isLiteralIp, stripIpv6Brackets } from './ipBlocklist';
 export const MAX_URL_LENGTH = 2048;
 const ALLOWED_SCHEMES: ReadonlySet<string> = new Set(['http:', 'https:']);
 
+// Facebook's own addresses. Its pages ask a visitor to sign in, so as the website
+// of a club, event, gallery or media item it leads most people nowhere and is
+// refused. A member's own profile links are the member's choice and may hold one.
+const FACEBOOK_DOMAINS = ['facebook.com', 'fb.com', 'fb.me', 'fb.watch'] as const;
+
+export const FACEBOOK_LINK_MESSAGE =
+  'Facebook links are not accepted here. Use another website or leave this blank.';
+
+// Whole host or a subdomain of one, so a site whose own name merely holds the
+// word is not refused. A trailing dot names the same host.
+function isFacebookHost(hostname: string): boolean {
+  const host = hostname.replace(/\.$/, '');
+  return FACEBOOK_DOMAINS.some((d) => host === d || host.endsWith(`.${d}`));
+}
+
 /**
  * Returns the caller-facing rejection message, or null when the URL survives to
  * the network checks. Expects an already-trimmed, non-empty string; an absent or
  * blank URL is an accepted optional field and never reaches here.
  */
-export function structuralUrlRejection(trimmed: string): string | null {
+export function structuralUrlRejection(
+  trimmed: string,
+  options: { allowFacebook?: boolean } = {},
+): string | null {
   if (trimmed.length > MAX_URL_LENGTH) {
     return `URL exceeds the maximum length of ${MAX_URL_LENGTH} characters.`;
   }
@@ -45,6 +63,8 @@ export function structuralUrlRejection(trimmed: string): string | null {
       || /^https?:\/\/https?:\/\//i.test(trimmed)) {
     return 'URL has a malformed or repeated scheme.';
   }
+
+  if (!options.allowFacebook && isFacebookHost(parsed.hostname)) return FACEBOOK_LINK_MESSAGE;
 
   // A public website's host always carries a dot: a registrable domain needs at
   // least one label plus a suffix. A single label is therefore either an intranet

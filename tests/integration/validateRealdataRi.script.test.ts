@@ -1,5 +1,5 @@
 /**
- * scripts/validate-realdata-ri.sh: the club-state invariant.
+ * scripts/validate-realdata-ri.sh: the club, dictionary and link invariants.
  *
  * A US or Canadian club, or a club candidate, with no state is data the
  * pipeline dropped: the old site recorded one for every such club. Left blank,
@@ -14,7 +14,9 @@ import * as path from 'node:path';
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
 import { createScratchDir, removeScratch } from '../fixtures/scratchDir';
 import { createTestDb } from '../fixtures/testDb';
-import { insertClub, insertFreestyleTrick, insertLegacyClubCandidate } from '../fixtures/factories';
+import {
+  insertClub, insertFreestyleTrick, insertLegacyClubCandidate, insertMember, insertMemberLink, insertTag,
+} from '../fixtures/factories';
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 let tmp: string;
@@ -64,6 +66,78 @@ describe('RI4: every US and Canadian club and club candidate carries a state', (
       });
     });
     expect(res.stdout).toMatch(/^GATE: RI4 FAIL: 2 US or Canadian/m);
+    expect(res.status).toBe(1);
+  });
+});
+
+describe('RI6: a carried-over club\'s hashtag names its country and stands apart by name', () => {
+  function carried(db: ReturnType<typeof createTestDb>, country: string, tag: string): void {
+    const id = insertClub(db, {
+      name: 'Carried Club', city: 'Somewhere', region: 'Somewhere', country,
+      hashtag_tag_id: insertTag(db, { tag_normalized: tag, standard_type: 'club' }),
+    });
+    insertLegacyClubCandidate(db, {
+      display_name: 'Carried Club', city: 'Somewhere', region: 'Somewhere', country, mapped_club_id: id,
+      classification: 'pre_populate',
+    });
+  }
+
+  it('passes short and full country names, and a number that is part of a place', () => {
+    const res = runOn('club_tags_ok', (db) => {
+      carried(db, 'United States', '#club_usa_austin');
+      carried(db, 'United Kingdom', '#club_uk_oxford');
+      carried(db, 'Czech Republic', '#club_czech_praha');
+      carried(db, 'New Zealand', '#club_new_zealand_auckland');
+      carried(db, 'France', '#club_france_paris_13');
+      // A club founded here is the app's to name, not the loaders'.
+      insertClub(db, { name: 'Founded Club', city: 'Lyon', country: 'France' });
+    });
+    expect(res.stdout).toMatch(/^GATE: RI6 PASS/m);
+    expect(res.status, res.stdout + res.stderr).toBe(0);
+  });
+
+  // Defect caught: a loader composes a club address that leaves out the country,
+  // or tells two clubs of one city apart by a number no visitor can read.
+  it('fails, with the count, on a missing country and on a bare number', () => {
+    const res = runOn('club_tags_bad', (db) => {
+      carried(db, 'United States', '#club_austin');
+      carried(db, 'Venezuela', '#club_venezuela_caracas');
+      carried(db, 'Venezuela', '#club_venezuela_caracas_2');
+    });
+    expect(res.stdout).toMatch(/^GATE: RI6 FAIL: 2 carried-over/m);
+    expect(res.status).toBe(1);
+  });
+
+  it('says it skipped when no club was carried over', () => {
+    expect(runOn('club_tags_none', () => undefined).stdout).toMatch(/^GATE: RI6 SKIP/m);
+  });
+});
+
+describe('RI7: no Facebook link and no failed link is published', () => {
+  it('passes a site whose name or path only holds the word, a withheld link, and a member\'s own Facebook link', () => {
+    const res = runOn('links_ok', (db) => {
+      insertMemberLink(db, insertMember(db), { url: 'https://www.facebook.com/someone' });
+      insertClub(db, { country: 'France', external_url: 'https://notfacebook.com/facebook.com' });
+      insertClub(db, {
+        country: 'France', external_url: 'https://gone.example/', external_url_validated_at: null,
+        external_url_quarantine_reason: 'URL could not be reached. Please verify the link.',
+      });
+    });
+    expect(res.stdout).toMatch(/^GATE: RI7 PASS/m);
+    expect(res.status, res.stdout + res.stderr).toBe(0);
+  });
+
+  // Defect caught: a Facebook link reaches a club page from data
+  // loaded around the form that refuses it, or a dead link keeps its pass.
+  it('fails, with the count, on each kind', () => {
+    const res = runOn('links_bad', (db) => {
+      insertClub(db, { country: 'France', external_url: 'http://M.Facebook.com/club' });
+      insertClub(db, { country: 'France', external_url: 'https://gone.example/', external_url_quarantine_reason: 'dead' });
+      insertClub(db, { country: 'France', external_url: 'https://fb.me' });
+      insertClub(db, { country: 'France', external_url: 'https://facebook.com?id=1' });
+      insertClub(db, { country: 'France', external_url: 'https://facebook.com:443/club' });
+    });
+    expect(res.stdout).toMatch(/^GATE: RI7 FAIL: 5 link/m);
     expect(res.status).toBe(1);
   });
 });

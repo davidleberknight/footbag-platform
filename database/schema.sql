@@ -97,9 +97,9 @@ CREATE TABLE clubs (
 
   external_url              TEXT,
   external_url_validated_at TEXT,
-  -- Non-NULL when the boot scan rejected the seeded URL (a Safe Browsing match
-  -- or a post-write threat-list change). Public render hides the URL; the
-  -- club-edit read still returns it so an operator can replace or remove it.
+  -- Non-NULL when the address failed its check at data-preparation time (unsafe,
+  -- or no longer answering). Public render hides the URL; the club-edit read
+  -- still returns it so it can be replaced or removed.
   external_url_quarantine_reason TEXT,
 
   status         TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','inactive','archived')),
@@ -725,10 +725,20 @@ CREATE TABLE news_items (
   is_public   INTEGER NOT NULL DEFAULT 1 CHECK (is_public IN (0,1)),
   -- The person who wrote the item: the administrator of an announcement, the
   -- member of a Community post or blog post. Null on an automatic item.
-  author_member_id TEXT REFERENCES members(id)
+  author_member_id TEXT REFERENCES members(id),
+  -- The item's public address: its date and title ('2026_12_19_swiss_jam'). Made
+  -- when the item is written and kept once it is public, so a shared link lasts.
+  address_slug TEXT NOT NULL
 );
 
 CREATE INDEX idx_news_published_at ON news_items(published_at);
+
+-- A blog post's address also carries its author, so two members may each hold
+-- one date and title; every other item shares the one news address space.
+CREATE UNIQUE INDEX idx_news_address ON news_items(address_slug)
+  WHERE news_type <> 'blog_post';
+CREATE UNIQUE INDEX idx_news_blog_address ON news_items(author_member_id, address_slug)
+  WHERE news_type = 'blog_post';
 
 -- One source entity yields at most one automatic item of each type, however
 -- often its flow runs. Authored items are exempt: an administrator may write
@@ -3082,7 +3092,7 @@ CREATE TABLE media_items (
   -- Optional per-item external URL (e.g. link to original creator page,
   -- source article, related event). User-supplied; validated at the service
   -- boundary (scheme allowlist, length cap, SSRF and SafeBrowsing checks).
-  -- validated_at stamps acceptance time so re-validation can be scheduled.
+  -- validated_at records when the address was accepted; nothing rechecks it.
   external_url              TEXT,
   external_url_validated_at TEXT,
 

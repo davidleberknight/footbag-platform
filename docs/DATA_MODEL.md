@@ -218,7 +218,7 @@ Tags are globally unique normalized strings prefixed with `#`. The `UNIQUE INDEX
 
 Standard tags (`is_standard = 1`) follow platform patterns:
 - Events: `#event_{year}_{event_slug}`; a World Footbag Championships takes the short form `#event_{year}_worlds_{host_country}`, set out in the user stories' "Hashtags and Slugs" section
-- Clubs: `#club_{club_slug}`, the slug suggested from the club's location for clarity, or the club's own name as players use it
+- Clubs: `#club_{country}_{city}`, or the club's own name after the country, set out in the user stories' "Hashtags and Slugs" section
 
 Freeform tags follow the same slug rule as every hashtag, set out in the user stories' "Hashtags and Slugs" section: folded to the letters a to z, digits and underscores, at most 100 characters, with text that has no a to z form refused. An administrator can retire an abusive one: `retired_at` and `retired_by_member_id` record the act, the tag is detached from every media item and gallery criterion that named it, and it can never be applied again.
 
@@ -358,6 +358,8 @@ News items are hard-deleted immediately on admin action (US `A_Moderate_News_Ite
 News items are auto-generated as side effects of primary entity flows (event published, results posted, club created, HoF/BAP status granted, vote results published). Admins can also create manual announcements. An approved member announcement whose author chose the news feed becomes a Community post, and one whose author chose the blog becomes a blog post; a post only on the blog is published on submit. The author of a Community post or blog post may change its title and body while it is shown; the date, type, linked entity and visibility stay as they were.
 
 An item written by a person records its author, and a Community post records the member announcement it came from. An automatic item is unique per type and source entity, so one event yields at most one item of each type. Deleting an event deletes its items, and deleting a member's account deletes their Community posts and blog posts.
+
+`address_slug` is the date-and-title part of the item's public address, fixed once the item is public. It is unique across the news feed, and per author for blog posts.
 
 `news_type` values map to triggering events:
 

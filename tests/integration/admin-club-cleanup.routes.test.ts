@@ -111,6 +111,38 @@ describe('GET /admin/club-cleanup', () => {
   });
 });
 
+// A website that no longer works is a point against a club already in the queue,
+// never what puts it there.
+describe('a club whose website failed its check', () => {
+  // Defect caught: the admin judging a club is not told its website is gone, is
+  // told so of a working one, or a dead website alone asks for a decision.
+  it('says so on the club\'s row, and not on a club whose website works', async () => {
+    const db = new BetterSqlite3(dbPath);
+    for (const [id, name, reason] of [
+      ['cleanup-site-dead', 'Dead Site Club', 'URL could not be reached. Please verify the link.'],
+      ['cleanup-site-live', 'Live Site Club', null],
+    ] as const) {
+      insertClub(db, {
+        id, name, external_url: 'https://example.com/',
+        external_url_validated_at: reason ? null : '2026-01-01T00:00:00.000Z', external_url_quarantine_reason: reason,
+      });
+    }
+    db.close();
+
+    const res = await request(createApp()).get('/admin/club-cleanup').set('Cookie', adminCookie());
+    expect(res.status).toBe(200);
+    const rows = res.text.split('<tr>').filter((r) => r.includes(' Site Club'));
+    const dead = rows.filter((r) => r.includes('Dead Site Club'));
+    const live = rows.filter((r) => r.includes('Live Site Club'));
+    expect(dead).toHaveLength(1);
+    expect(live).toHaveLength(1);
+    expect(dead[0]).toContain('Website not working');
+    expect(live[0]).not.toContain('Website not working');
+    // Both are there only for having no co-leader.
+    for (const row of [dead[0], live[0]]) expect(row).toContain('value="leaderless_active"');
+  });
+});
+
 // Archive is offered on a leaderless row, so the endpoint's own refusal is what
 // stops a club being retired merely for lacking a co-leader: no admin can end
 // another member's affiliation, and an archived club can be neither reached nor

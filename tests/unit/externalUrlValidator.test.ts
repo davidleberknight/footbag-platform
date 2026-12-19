@@ -10,6 +10,7 @@ import {
   validateExternalUrl,
   type DnsLookupFn,
 } from '../../src/lib/externalUrlValidator';
+import { FACEBOOK_LINK_MESSAGE } from '../../src/lib/externalUrlShape';
 import {
   createStubSafeBrowsingAdapter,
   type SafeBrowsingAdapter,
@@ -167,6 +168,37 @@ describe('validateExternalUrl', () => {
       const result = await validateExternalUrl('https:', makeStubs());
       expect(result.valid).toBe(false);
       expect(result.normalizedUrl).toBeNull();
+    });
+  });
+
+  describe('Facebook links', () => {
+    // Defect caught: a Facebook link gets onto a page through one of its short
+    // or mobile addresses, or a site whose own name holds the word is refused.
+    it('refuses every Facebook address, by whole host or subdomain', async () => {
+      for (const url of [
+        'https://facebook.com/groups/1', 'http://www.facebook.com/#!/groups/x/', 'https://m.facebook.com/club',
+        'https://FB.com/club', 'https://fb.me/abc', 'https://fb.watch/abc/', 'https://www.facebook.com./club',
+      ]) {
+        const result = await validateExternalUrl(url, makeStubs());
+        expect(result, url).toEqual({ valid: false, normalizedUrl: null, error: FACEBOOK_LINK_MESSAGE });
+      }
+    });
+    // Defect caught: allowing a member's own Facebook link also switches off a
+    // safety check for it.
+    it('still runs the safety checks on a field that allows Facebook', async () => {
+      const url = 'https://www.facebook.com/someone';
+      const stubs = makeStubs();
+      expect((await validateExternalUrl(url, { ...stubs, allowFacebook: true })).valid).toBe(true);
+      stubs.safeBrowsing.addThreat(url, 'SOCIAL_ENGINEERING');
+      expect((await validateExternalUrl(url, { ...stubs, allowFacebook: true })).valid).toBe(false);
+    });
+    it('accepts a site whose name or path only holds the word', async () => {
+      for (const url of [
+        'https://notfacebook.com/', 'https://facebook.com.example.org/', 'https://myfb.com/',
+        'https://example.com/facebook.com', 'https://example.com/?next=https://facebook.com/x',
+      ]) {
+        expect((await validateExternalUrl(url, makeStubs())).valid, url).toBe(true);
+      }
     });
   });
 

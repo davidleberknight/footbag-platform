@@ -163,6 +163,10 @@ source "${REPO_ROOT}/scripts/lib/terraform-output.sh"
 # shellcheck source=lib/aws-profile.sh
 source "${REPO_ROOT}/scripts/lib/aws-profile.sh"
 
+# media_gate_resolve, media_gate_run, media_gate_before_ship.
+# shellcheck source=lib/media-integrity-gate.sh
+source "${REPO_ROOT}/scripts/lib/media-integrity-gate.sh"
+
 # shellcheck source=lib/terminal.sh
 source "${REPO_ROOT}/scripts/lib/terminal.sh"
 
@@ -456,6 +460,13 @@ _venv="${REPO_ROOT}/scripts/.venv"
 source "${REPO_ROOT}/scripts/lib/seeder-env.sh"
 seeder_env_ensure "$REPO_ROOT" || exit 1
 "${_venv}/bin/python3" "${REPO_ROOT}/scripts/seed_email_templates.py" --db "${LOCAL_DB}"
+
+# Every stored file the database names is in the bucket already or is in this
+# run's upload, proved before anything on the host changes. Found afterwards, a
+# missing file is a broken image on a site whose previous database is gone.
+echo "== Verifying the media this database names, before anything is shipped..."
+media_gate_resolve "$REPO_ROOT" "$FOOTBAG_ENV" || exit 1
+media_gate_before_ship "$REPO_ROOT" "$LOCAL_DB" "${SYNC_MEDIA:-no}" "$KEEP_MEDIA" || exit 1
 
 # Production ships only a database that passes every data-quality check and
 # carries no development residue, judged here because nothing after this point
@@ -806,88 +817,25 @@ else
   cr_proved "the route smoke and the security smoke probes passed against $smoke_url"
 fi
 
-# Media integrity gate. The rebuild reseeded curated media and minted
-# content-addressed storage keys, and the bytes reach the bucket only through
-# the media sync. Those are two operations against two systems, and nothing else
-# compares them: a row whose object never arrived renders as a 404 on the live
-# site with no error anywhere in this deploy. It runs whether or not this deploy
-# synced media, because the rows ship with the database either way: a deploy
-# without the sync is exactly the one that can ship a new clip whose bytes are
-# not in the bucket. The checker resolves every stored-bytes reference through the same
-# storage adapter the app uses, so it answers the only question that matters here,
-# which is whether the site can actually serve what the database now claims.
+# Media integrity gate, after the release. The same comparison ran before
+# anything was shipped, counting the files waiting to be uploaded; this one
+# counts only what the bucket holds now, so an upload that did not deliver is
+# caught. It runs whether or not this deploy synced media, because the rows ship
+# with the database either way. The checker resolves every stored-bytes
+# reference through the storage adapter the app uses.
 #
 # The database it reads is the local one this deploy just built and shipped, which
 # is byte-identical to the one now installed on the host, so this is a true check
 # of the deployed state without needing tooling on the host.
-#
-# Test seam: DEPLOY_MEDIA_CHECK_CMD replaces the checker, announced on stderr.
-MEDIA_CHECK_CMD="${DEPLOY_MEDIA_CHECK_CMD:-$REPO_ROOT/scripts/check-media-integrity.sh}"
-if [[ -n "${DEPLOY_MEDIA_CHECK_CMD:-}" ]]; then
-  echo "SYNTHETIC: media integrity check replaced by DEPLOY_MEDIA_CHECK_CMD=$DEPLOY_MEDIA_CHECK_CMD" >&2
-fi
 echo "== Verifying media integrity against the $FOOTBAG_ENV bucket ..."
-tf_output_read "$REPO_ROOT/terraform/$FOOTBAG_ENV" media_bucket_name || true
-MEDIA_BUCKET="$TF_OUTPUT_VALUE"
-if [[ -z "$MEDIA_BUCKET" ]]; then
-  cr_error "could not read media_bucket_name from terraform/$FOOTBAG_ENV."
-  echo "       The rows this deploy shipped reference objects it cannot verify." >&2
-  tf_output_explain "terraform/$FOOTBAG_ENV" media_bucket_name
-  echo "" >&2
-  echo "       Then re-run the check:" >&2
-  echo "         MEDIA_STORAGE_ADAPTER=s3 MEDIA_STORAGE_S3_BUCKET=<bucket> \\" >&2
-  echo "           CLOUDFRONT_DISTRIBUTION_ID=<id> AWS_REGION=<region> \\" >&2
-  echo "           bash $REPO_ROOT/scripts/check-media-integrity.sh" >&2
-  exit 1
-fi
-
-# The S3 backend refuses to boot without the distribution it clears deleted
-# files from. The check only reads, so it never clears anything, but it boots
-# the same backend the site runs.
-tf_output_read "$REPO_ROOT/terraform/$FOOTBAG_ENV" cloudfront_distribution_id || true
-MEDIA_DISTRIBUTION_ID="$TF_OUTPUT_VALUE"
-if [[ -z "$MEDIA_DISTRIBUTION_ID" ]]; then
-  cr_error "could not read cloudfront_distribution_id from terraform/$FOOTBAG_ENV."
-  echo "       The rows this deploy shipped reference objects it cannot verify." >&2
-  tf_output_explain "terraform/$FOOTBAG_ENV" cloudfront_distribution_id
-  exit 1
-fi
-
-# Forcing the check into S3 mode below makes a region mandatory, and the values
-# file it loads is a workstation dev file with no reason to carry one. So resolve
-# it from the workstation's AWS configuration, the one the media sync uses, and
-# refuse here rather than let the check fail to boot: the boot failure exits 1,
-# which is the check's code for objects being absent, so the operator was told
-# the rows this deploy shipped were broken when nothing had been compared at all.
-# The fallback reads the workstation's own AWS configuration, so the identity
-# has to be settled for it to read anything. Cheap to ask again: the library
-# answers once per run and every terraform read above has already been through
-# it.
-aws_profile_ensure || exit 1
-MEDIA_CHECK_REGION="${AWS_REGION:-${AWS_DEFAULT_REGION:-$(aws configure get region 2>/dev/null || true)}}"
-if [[ -z "$MEDIA_CHECK_REGION" ]]; then
-  cr_error "no AWS region is configured, so the media integrity check cannot run."
-  echo "       The rows this deploy shipped reference objects it cannot verify." >&2
-  echo "       Give the workstation's AWS profile a region (or export AWS_REGION)," >&2
-  echo "       then re-run the check against the bucket:" >&2
-  echo "         FOOTBAG_DB_PATH=$LOCAL_DB MEDIA_STORAGE_ADAPTER=s3 \\" >&2
-  echo "           MEDIA_STORAGE_S3_BUCKET=$MEDIA_BUCKET AWS_REGION=<region> \\" >&2
-  echo "           CLOUDFRONT_DISTRIBUTION_ID=$MEDIA_DISTRIBUTION_ID \\" >&2
-  echo "           bash $REPO_ROOT/scripts/check-media-integrity.sh" >&2
-  exit 1
-fi
+media_gate_resolve "$REPO_ROOT" "$FOOTBAG_ENV" || exit 1
 
 # The verdict is the exit code, and the two failures are different news: 1 is a
 # real comparison that found objects absent, anything else is a check that never
 # reached one. Treating both as the first is what made a crash read as missing
 # media, with a remedy that would not have fixed it.
 MEDIA_CHECK_STATUS=0
-FOOTBAG_DB_PATH="$LOCAL_DB" \
-  MEDIA_STORAGE_ADAPTER="s3" \
-  MEDIA_STORAGE_S3_BUCKET="$MEDIA_BUCKET" \
-  CLOUDFRONT_DISTRIBUTION_ID="$MEDIA_DISTRIBUTION_ID" \
-  AWS_REGION="$MEDIA_CHECK_REGION" \
-  bash "$MEDIA_CHECK_CMD" || MEDIA_CHECK_STATUS=$?
+media_gate_run "$REPO_ROOT" "$LOCAL_DB" || MEDIA_CHECK_STATUS=$?
 if (( MEDIA_CHECK_STATUS == 1 )); then
   cr_error "media integrity check failed against s3://$MEDIA_BUCKET."
   echo "       The live database references objects that are not in the bucket, so" >&2
@@ -895,11 +843,12 @@ if (( MEDIA_CHECK_STATUS == 1 )); then
   echo "       YouTube, Vimeo, TikTok and Instagram; the check's output above says which." >&2
   if [[ "${SYNC_MEDIA:-no}" == "yes" ]]; then
     echo "       This deploy synced media, so the sync itself did not deliver them;" >&2
-    echo "       the sync output above says why. Re-run the deploy with the sync." >&2
+    echo "       the sync output above says why." >&2
   else
-    echo "       This deploy did not sync media. Re-run it with -m / --sync-media" >&2
-    echo "       (it rides a rebuild by default; --no-media turns it off)." >&2
+    echo "       This deploy did not sync media." >&2
   fi
+  echo "       Missing files are uploaded without another deploy by:" >&2
+  echo "         bash scripts/upload-curated-media.sh --target $FOOTBAG_ENV" >&2
   exit 1
 elif (( MEDIA_CHECK_STATUS != 0 )); then
   cr_error "the media integrity check could not run (exit $MEDIA_CHECK_STATUS)."

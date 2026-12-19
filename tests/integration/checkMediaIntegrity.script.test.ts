@@ -23,7 +23,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
 import { SITE_MEDIA_SLOTS } from '../../src/content/siteMedia';
-import { insertMember, insertVideoMediaItem, insertFreestyleRecord } from '../fixtures/factories';
+import { insertMember, insertMediaItem, insertVideoMediaItem, insertFreestyleRecord } from '../fixtures/factories';
 
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const SCHEMA_SQL = fs.readFileSync(path.join(REPO_ROOT, 'database', 'schema.sql'), 'utf8');
@@ -103,6 +103,48 @@ describe('check-media-integrity.sh exit contract', () => {
     expect(res.stderr).not.toContain('rec-short');
     expect(res.stderr).not.toContain('media-ok-instagram');
     expect(res.stderr).toContain('2 video links outside YouTube, Vimeo, TikTok and Instagram');
+  });
+
+  // Defect caught: a deploy is told a file is present when nothing will deliver
+  // it, or that a file is missing when its own upload carries it. The bucket
+  // stand-in is the local store.
+  it.each([
+    { name: 'no upload named', upload: false, replaces: '', missing: ['upload-only'] },
+    { name: 'an upload that adds', upload: true, replaces: 'no', missing: [] },
+    { name: 'an upload that replaces the bucket', upload: true, replaces: 'yes', missing: ['bucket-only'] },
+  ])('counts waiting files correctly with $name', ({ upload, replaces, missing }) => {
+    const dbPath = path.join(workDir, 'fixture.db');
+    buildSchemaDb(dbPath);
+    const db = new BetterSqlite3(dbPath);
+    insertMember(db, { id: 'member-upload-fh', slug: 'upload_fh', is_system: 1 });
+    const dirs = { 'bucket-only': path.join(workDir, 'bucket'), 'upload-only': path.join(workDir, 'upload') };
+    for (const [name, dir] of Object.entries(dirs)) {
+      fs.mkdirSync(dir);
+      fs.writeFileSync(path.join(dir, `${name}.jpg`), 'x');
+      insertMediaItem(db, {
+        id: `media-${name}`, uploader_member_id: 'member-upload-fh',
+        s3_key_thumb: `${name}.jpg`, s3_key_display: `${name}.jpg`,
+      });
+    }
+    db.close();
+
+    const res = spawnSync('bash', ['scripts/check-media-integrity.sh'], {
+      cwd: REPO_ROOT,
+      encoding: 'utf-8',
+      env: {
+        ...process.env,
+        FOOTBAG_DB_PATH: dbPath,
+        MEDIA_STORAGE_ADAPTER: 'local',
+        FOOTBAG_MEDIA_DIR: dirs['bucket-only'],
+        FOOTBAG_CURATED_MEDIA_DIR: path.join(workDir, 'no-such-lane'),
+        MEDIA_CHECK_UPLOAD_DIR: upload ? dirs['upload-only'] : '',
+        MEDIA_CHECK_UPLOAD_REPLACES: replaces,
+      },
+      ...SPAWN_GUARD,
+    });
+    const named = [...res.stderr.matchAll(/MISSING photo-thumb\s+media-(\S+)/g)].map((m) => m[1]);
+    expect(res.stdout, res.stderr).toContain('checked=4');
+    expect(named).toEqual(missing);
   });
 
   it('exits 2 when it cannot open the database at all', () => {

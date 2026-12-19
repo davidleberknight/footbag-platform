@@ -190,6 +190,7 @@ import type { OutcomeNoticeView } from '../lib/outcomeNotice';
 export const CONTACT_CATEGORIES = [
   'display_name_correction',
   'profile_url_correction',
+  'club_hashtag_correction',
   'tier_status_question',
   'identity_link_issue',
   'community_standards',
@@ -200,6 +201,7 @@ export type ContactCategory = (typeof CONTACT_CATEGORIES)[number];
 export const CONTACT_CATEGORY_LABELS: Record<ContactCategory, string> = {
   display_name_correction: 'Display name correction',
   profile_url_correction:  'Profile URL correction',
+  club_hashtag_correction: 'Club hashtag correction',
   tier_status_question:    'Question about my membership',
   identity_link_issue:     'Linking my old footbag.org account or past results',
   community_standards:     'Content that breaks the community standards',
@@ -1150,7 +1152,7 @@ function shapeActions(
       if (href === null) continue;
       out.push({
         key: 'elsewhere', label: action.label, buttonClass: 'btn btn-outline',
-        isLink: true, href, opensNewTab: prefilled, actionPath: null,
+        isLink: true, href, opensNewTab: /^https?:\/\//.test(href), actionPath: null,
         decisions: [], hasDecisions: false, fixedDecision: null, decisionInputId: '',
         fields: [], hasFields: false, note: null, hint: null,
         formId: '', targetPickers: null, disputeChoices: null, hiddenFields: [],

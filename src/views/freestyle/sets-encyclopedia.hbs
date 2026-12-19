@@ -8,18 +8,16 @@
   sources. The section ids come from the service and stay stable, because
   other freestyle pages deep-link to them.
 --}}
-{{! The shared page hero, the same one the family detail page and the net
-    landing use. The eyebrow's colour is written for this panel's dark
-    background; on the page background it renders white on white. }}
 <div class="hero hero-sm">
   <div>
-    <p class="hero-eyebrow">{{page.eyebrow}}</p>
     <h1>{{page.title}}</h1>
-    <p class="hero-subtitle">{{content.intro}}</p>
+    <p class="hero-subtitle">{{page.intro}}</p>
   </div>
 </div>
 
 <div class="wrapper">
+
+  <p>{{content.intro}}</p>
 
   {{#if content.contents.length}}
   {{! One anchor per section, in render order. }}
@@ -52,12 +50,6 @@
       </article></li>
       {{/each}}
     </ul>
-    {{#if nextSubtypeAnchor}}
-    {{! Read-next footer — forward pointer to the next rendered
-        subtype. Suppresses on the last section. Reuses the shared
-        .glossary-section-next styling. }}
-    <p class="glossary-section-next">Next: <a href="#{{nextSubtypeAnchor}}">{{nextSubtypeLabel}}</a>, {{nextSubtypeTagline}}.</p>
-    {{/if}}
   </section>
   {{/each}}
 
@@ -67,8 +59,8 @@
   <section class="content-section" id="{{content.sectionIds.howSetsAreBuilt}}" aria-label="How Sets Are Built">
     <div class="section-heading"><h2>How Sets Are Built</h2></div>
     <p>
-      Named freestyle sets compose from a small grammar. Notation work
-      originating in 1995 proposes that every set can be
+      Named freestyle sets compose from a small grammar. In
+      <a href="/freestyle/notation-article">Jobs notation</a>, every set can be
       expressed as a sequence of set-type, side, direction, and dexterity
       tokens. The dictionary's operational notation system descends from
       that grammar.
@@ -207,8 +199,7 @@
   <section class="content-section" id="{{content.sectionIds.sources}}" aria-label="Sources and attribution">
     <div class="section-heading"><h2>Sources &amp; Attribution</h2></div>
     <p>
-      Notation grammar originates with Ben Job's 1995 proposal to the
-      footbag discussion list. The compilation above is Chris Holden's
+      The compilation above is Chris Holden's
       community-curated list (circa 2003), preserved verbatim in the
       <a href="#{{content.sectionIds.holden}}">Historical Move-Set Reference</a>.
       That compilation is a community archive, not this site's official

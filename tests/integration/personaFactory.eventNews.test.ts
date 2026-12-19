@@ -8,6 +8,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
 import type BetterSqlite3 from 'better-sqlite3';
+import { newsItemPath } from '../fixtures/newsItemPath';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
 import { insertMember } from '../fixtures/factories';
 import { seedPersona, personaEventNewsId, type PersonaSpec, type PersonaEventSpec } from '../../src/testkit/personaFactory';
@@ -82,8 +83,12 @@ describe('a seeded persona event in the news feed', () => {
     const home = await request(app).get('/');
     expect(news.status).toBe(200);
     expect(home.status).toBe(200);
+    // Each event's hashtag names the event, never the persona that organizes it.
+    const EVENT_NAME: Record<string, string> = {
+      evnews_free: 'free_kick_open', evnews_sanc: 'sanctioned_net_classic',
+    };
     for (const slug of ['evnews_free', 'evnews_sanc']) {
-      const itemHref = `/news/${personaEventNewsId(slug)}`;
+      const itemHref = newsItemPath(db, personaEventNewsId(slug));
       // Absent here, a visitor to a seeded stack reads that there is no news.
       expect(news.text, `news page lists ${slug}`).toContain(`href="${itemHref}"`);
       expect(home.text, `home band lists ${slug}`).toContain(`href="${itemHref}"`);
@@ -93,7 +98,7 @@ describe('a seeded persona event in the news feed', () => {
       // the year it starts, which can be next year.
       const { start_date } = db.prepare(`SELECT start_date FROM events WHERE id = ?`)
         .get(`event-test-persona-${slug}`) as { start_date: string };
-      expect(item.text).toContain(`href="/events/event_${start_date.slice(0, 4)}_persona_${slug}"`);
+      expect(item.text).toContain(`href="/events/event_${start_date.slice(0, 4)}_${EVENT_NAME[slug]}"`);
     }
   });
 });

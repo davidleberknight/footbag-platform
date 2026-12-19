@@ -2329,6 +2329,7 @@ Scheme allowlist:
 
 Domain validation:
 
+- Reject Facebook addresses in every external URL field except a member's own profile links: `facebook.com`, `fb.com`, `fb.me` and `fb.watch`, matched as the whole host or a subdomain of it, never as text inside another address.
 - Reject private IP ranges: 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16.
 - Reject loopback addresses: 127.0.0.0/8.
 - Reject the unspecified address range: 0.0.0.0/8 (a literal 0.0.0.0 connects to the local host, reaching loopback services).

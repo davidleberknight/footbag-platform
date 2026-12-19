@@ -42,7 +42,7 @@
             <a class="dict-trick-row-title" href="/freestyle/modifier/{{slug}}">{{name}}</a>
             <span class="operator-meta-chip">{{typeLabel}}</span>
             {{#if addLabel}}<span class="operator-meta-chip operator-meta-chip--add">{{addLabel}}</span>{{/if}}
-            <span class="operator-status-pill operator-status-pill--{{status.key}}">{{status.label}}</span>
+            {{#if status}}<span class="operator-status-pill operator-status-pill--{{status.key}}">{{status.label}}</span>{{/if}}
           </div>
           {{#if notation}}
           <div class="dict-trick-row-notation">

@@ -52,10 +52,9 @@ describe('GET /media/browse landing — search leads, popular tags follow', () =
     const res = await page('/media/browse');
     // The one real public tag is the whole block. Nothing else is offered,
     // because nothing else in this database has media behind it.
-    expect(res.text).toContain('#passback_records');
-    expect(res.text).not.toContain('#club_wellington');
-    expect(res.text).not.toContain('#event_2026_worlds_japan');
-    expect(res.text).not.toContain('#chinlone');
+    const list = /id="browse-popular-heading"[\s\S]*?<ul class="tag-chip-row">([\s\S]*?)<\/ul>/.exec(res.text)?.[1] ?? '';
+    const offered = [...list.matchAll(/class="tag-chip">([^<]*)</g)].map((m) => m[1]);
+    expect(offered).toEqual(['#passback_records']);
   });
 
   it('drops the hardcoded fallback chips and the separate club/event sections', async () => {

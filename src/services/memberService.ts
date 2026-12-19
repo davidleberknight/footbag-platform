@@ -2979,7 +2979,7 @@ async function validateMemberLinks(
     if (p.url === '') {
       throw new ValidationError('Add a URL for each link, or clear its label.');
     }
-    const result = await validateExternalUrl(p.url);
+    const result = await validateExternalUrl(p.url, { allowFacebook: true });
     if (!result.valid || !result.normalizedUrl) {
       throw new ValidationError(result.error ?? 'That link could not be verified.');
     }

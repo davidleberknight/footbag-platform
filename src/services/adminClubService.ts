@@ -31,6 +31,8 @@ import { NotFoundError, ValidationError } from './serviceErrors';
 import { auditHistoryHref } from './auditLogService';
 import { cleanUserText } from '../lib/textSanitizer';
 import { formatDateDisplay } from './dateFormat';
+import { countrySlug, openingCountrySlug } from './countryUtils';
+import { stripStandardPrefix } from './typedTokenRules';
 import type { PageViewModel } from '../types/page';
 import type { OutcomeTone } from '../lib/outcomeNotice';
 
@@ -142,9 +144,12 @@ export interface AdminClubRecordContent {
     region: string;
     country: string;
     externalUrl: string;
-    /** Without the '#club_' the platform owns, which is not the part that moves. */
+    /** Without the '#club_' and country the platform owns, which do not move. */
     hashtagSlug: string;
   };
+  /** The fixed part in front of the hashtag field: '#club_' and the club's country. */
+  hashtagPrefix: string;
+  hashtagCountryToken: string;
   contentAction: string;
   hashtagAction: string;
   /** Named for where each one goes, since all of them leave this record. */
@@ -197,6 +202,19 @@ function recordHref(clubId: string): string {
 
 function clubKeyOf(row: AdminClubRow): string {
   return row.tag_normalized.replace('#', '');
+}
+
+/**
+ * The part of a club's hashtag an administrator edits: what follows its
+ * country. A club whose country was corrected may still open with the former
+ * one, which goes too, or saving the form untouched would name two countries.
+ */
+function hashtagPartAfterCountry(tagNormalized: string, country: string): string {
+  const own = countrySlug(country);
+  const afterPrefix = stripStandardPrefix(tagNormalized, 'club');
+  return stripStandardPrefix(
+    tagNormalized, 'club', afterPrefix.startsWith(`${own}_`) ? own : openingCountrySlug(afterPrefix),
+  );
 }
 
 function readClub(clubId: string): AdminClubRow {
@@ -461,8 +479,10 @@ export const adminClubService = {
           region:      row.region ?? '',
           country:     row.country,
           externalUrl: row.external_url ?? '',
-          hashtagSlug: row.tag_normalized.replace('#club_', ''),
+          hashtagSlug: hashtagPartAfterCountry(row.tag_normalized, row.country),
         },
+        hashtagPrefix: `#club_${countrySlug(row.country)}_`,
+        hashtagCountryToken: countrySlug(row.country),
         contentAction: `${recordHref(row.id)}/content`,
         hashtagAction: `${recordHref(row.id)}/hashtag`,
         elsewhereLinks: [

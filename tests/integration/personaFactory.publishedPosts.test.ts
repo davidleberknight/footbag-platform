@@ -9,6 +9,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from 'supertest';
 import type BetterSqlite3 from 'better-sqlite3';
+import { newsItemPath } from '../fixtures/newsItemPath';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
 import {
   seedPersona,
@@ -82,15 +83,15 @@ describe('a seeded persona\'s published posts', () => {
     const app = createApp();
     const home = await request(app).get('/');
     expect(home.status).toBe(200);
-    expect(home.text).toContain(`href="/news/${personaAuthoredNewsId('pp_admin')}"`);
+    expect(home.text).toContain(`href="${newsItemPath(db, personaAuthoredNewsId('pp_admin'))}"`);
     expect(home.text).toContain('<p class="card-description">Members can now edit their own page.</p>');
-    expect(home.text).toContain(`href="/news/${personaPostNewsId('pp_feed')}"`);
+    expect(home.text).toContain(`href="${newsItemPath(db, personaPostNewsId('pp_feed'))}"`);
     expect(home.text).toContain('<p class="card-description">The weekly kick now meets by the lake. All welcome.</p>');
-    expect(home.text).not.toContain(personaPostNewsId('pp_blog'));
+    expect(home.text).not.toContain(newsItemPath(db, personaPostNewsId('pp_blog')));
 
     const blog = await request(app).get('/blog');
     expect(blog.status).toBe(200);
-    expect(blog.text).toContain(`/blog/${personaPostNewsId('pp_blog')}"`);
+    expect(blog.text).toContain(`${newsItemPath(db, personaPostNewsId('pp_blog'))}"`);
     expect(blog.text).toContain('Ten minutes a day keeps my touch sharp.');
   });
 });

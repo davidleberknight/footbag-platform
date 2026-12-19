@@ -99,6 +99,9 @@
                   <td class="text-muted">{{this.clubCity}}{{#if this.clubCountry}}, {{this.clubCountry}}{{/if}}</td>
                   <td><span class="badge">{{this.clubStatus}}</span></td>
                   <td class="text-muted fs-sm">{{this.detail}}
+                    {{#if this.websiteNotWorking}}
+                      <p class="mt-1 mb-0">Website not working</p>
+                    {{/if}}
                     {{#each this.memberReports}}
                       <p class="mt-1 mb-0">{{this.displayName}} <span class="text-muted">({{this.sourceLabel}}{{#if this.linkLabel}}, {{this.linkLabel}}{{/if}}{{#if this.at}}, {{this.at}}{{/if}})</span>{{#if this.note}}: &ldquo;{{this.note}}&rdquo;{{/if}}</p>
                     {{/each}}

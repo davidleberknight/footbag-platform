@@ -1,7 +1,7 @@
 /**
  * Every field where a person types a hashtag or a profile URL declares what kind
  * of hashtag it takes, and the template holding it carries the one explanation
- * of how hashtags are made, with its link to the About Hashtags section.
+ * of how hashtags are made, with its link to the guide on the browse page.
  *
  * The kind is what the shared scripts read to apply the right rule at the point
  * of entry (the fixed prefix of a club or event field, the hashtags only the
@@ -76,14 +76,16 @@ describe('hashtag entry fields', () => {
   });
 
   // Defect caught: a newcomer typing a hashtag finds no explanation of the rule
-  // and no link to learn more.
-  it('carries the shared explanation in every template holding such a field', () => {
-    const without = scanned.filter(({ src }) => !src.includes('{{> hashtag-slug-help')).map(({ t }) => t);
+  // and no link to learn more. The browse page carries the full guide itself.
+  it('carries the shared explanation, or the guide it links to, in every template holding such a field', () => {
+    const without = scanned
+      .filter(({ src }) => !src.includes('{{> hashtag-slug-help') && !src.includes('id="browse-tags-help-heading"'))
+      .map(({ t }) => t);
     expect(without).toEqual([]);
   });
 
   // Defect caught: the newcomer's link leads to a heading that is not there.
-  it('links the explanation to the About Hashtags heading the browse page carries', () => {
+  it('links the explanation to the hashtag guide the browse page carries', () => {
     const help = readFileSync(path.join(VIEWS_DIR, 'partials/hashtag-slug-help.hbs'), 'utf8');
     const target = /href="\/media\/browse#([^"]+)"/.exec(help)?.[1];
     expect(target).toBeTruthy();

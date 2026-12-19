@@ -20,6 +20,9 @@ export type OracleName =
   | 'template-artifact'
   | 'markup'
   | 'title-h1'
+  | 'hero'
+  | 'outside-link'
+  | 'internal-id'
   | 'seo'
   | 'privacy'
   | 'unreached-route'
@@ -186,6 +189,126 @@ export function titleAndH1Findings(html: string): string[] {
   const h1s = (html.match(/<h1\b/gi) ?? []).length;
   if (h1s !== 1) out.push(`expected one <h1>, found ${h1s}`);
   return out;
+}
+
+// ── Page hero ────────────────────────────────────────────────────────────────
+
+/** The text a reader sees in a piece of markup, common entities resolved. */
+function textOf(html: string): string {
+  return html
+    .replace(/<svg\b[\s\S]*?<\/svg>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&quot;/g, '"')
+    .replace(/&#x27;|&#39;/g, "'")
+    .replace(/&amp;/g, '&')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** The inside of each element opened by `open`, found by balancing its own tag. */
+function elementBodies(html: string, open: RegExp, tag: string): string[] {
+  const out: string[] = [];
+  for (const m of html.matchAll(open)) {
+    const start = (m.index ?? 0) + m[0].length;
+    const tags = new RegExp(`<(/?)${tag}\\b[^>]*>`, 'gi');
+    tags.lastIndex = start;
+    let depth = 1;
+    for (let t = tags.exec(html); t; t = tags.exec(html)) {
+      depth += t[1] ? -1 : 1;
+      if (depth === 0) {
+        out.push(html.slice(start, t.index));
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+const HERO_OPEN = /<div\b[^>]*\bclass="(?:[^"]*\s)?hero(?:\s[^"]*)?"[^>]*>/gi;
+const HERO_LINE = /<p\b[^>]*\bclass="(?:[^"]*\s)?hero-subtitle(?:\s[^"]*)?"[^>]*>([\s\S]*?)<\/p>/gi;
+
+/**
+ * A public page's hero holds breadcrumbs, the title, at most one plain
+ * sentence, and a notice. Anything more (a small line above
+ * the title, a second line, an attribution, a count) pushes what the visitor
+ * came for down the page and meets a newcomer with terms before meaning.
+ */
+export function heroFindings(html: string): string[] {
+  const out: string[] = [];
+  for (const hero of elementBodies(stripScriptsAndStyles(html), HERO_OPEN, 'div')) {
+    const rest = hero
+      .replace(/<nav\b[^>]*\bclass="[^"]*\bbreadcrumb\b[^"]*"[^>]*>[\s\S]*?<\/nav>/gi, ' ')
+      .replace(/<h1\b[^>]*>[\s\S]*?<\/h1>/gi, ' ')
+      .replace(/<(p|div)\b[^>]*\brole="(?:status|alert)"[^>]*>[\s\S]*?<\/\1>/gi, ' ');
+    const lines = [...rest.matchAll(HERO_LINE)].map((m) => textOf(m[1]));
+    const other = textOf(rest.replace(HERO_LINE, ' '));
+    if (other) out.push(`hero carries something besides breadcrumbs, title, one sentence and a notice: "${other.slice(0, 80)}"`);
+    if (lines.length > 1) out.push(`hero carries ${lines.length} lines under the title: ${lines.map((l) => `"${l}"`).join(', ')}`);
+    for (const line of lines) {
+      if (/[.!?]["”’')]*\s+\S/.test(line)) out.push(`hero carries more than one sentence: "${line}"`);
+    }
+  }
+  return out;
+}
+
+// ── Links that leave the site ────────────────────────────────────────────────
+
+/**
+ * Every link to another site opens in a new tab, cannot reach back into this
+ * one, and shows the outside-link mark, so a visitor knows before clicking that
+ * they are leaving. Two links need no mark: one whose own text is the address,
+ * and one holding only a picture, which has no text for the mark to follow.
+ * `selfHosts` are the hosts this site answers on.
+ */
+export function outsideLinkFindings(html: string, selfHosts: readonly string[]): string[] {
+  const out: string[] = [];
+  const bare = (u: string): string => u.replace(/&amp;/g, '&').replace(/^https?:\/\//i, '')
+    .replace(/^www\./i, '').replace(/\/$/, '').toLowerCase();
+  for (const m of stripScriptsAndStyles(html).matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi)) {
+    const href = /\bhref=["']((?:https?:)?\/\/[^"']+)["']/i.exec(m[1])?.[1];
+    if (!href) continue;
+    let host: string;
+    try {
+      host = new URL(href.replace(/&amp;/g, '&'), 'https://here.invalid').hostname;
+    } catch {
+      out.push(`outside link with an unreadable address: ${href}`);
+      continue;
+    }
+    if (selfHosts.includes(host)) continue;
+    const text = textOf(m[2]);
+    if (!/\btarget="_blank"/i.test(m[1])) out.push(`outside link does not open a new tab: ${href}`);
+    if (!/\brel="[^"]*\bnoopener\b[^"]*"/i.test(m[1])) out.push(`outside link gives the other site a handle on this one: ${href}`);
+    if (text && bare(text) !== bare(href) && !/\bexternal-link-icon\b/.test(m[2])) {
+      out.push(`outside link "${text.slice(0, 60)}" does not show that it leaves the site: ${href}`);
+    }
+  }
+  return out;
+}
+
+// ── Internal names in public addresses ───────────────────────────────────────
+
+const DATED_SLUG = /^\d{4}_\d{2}_\d{2}_[a-z0-9_]+$/;
+
+/**
+ * An address or hashtag a visitor reads and shares says what it leads to: a
+ * news item or blog post carries its date and title, never a record number, and
+ * no event carries a word that names the test data behind it.
+ */
+export function internalIdFindings(html: string): string[] {
+  const out = new Set<string>();
+  for (const m of html.matchAll(/\bhref="(\/(?:news|blog)\/[^"?#]+)/g)) {
+    const [section, first, second, ...more] = m[1].split('/').filter(Boolean);
+    if (first === 'year') continue;
+    const ok = section === 'news'
+      ? DATED_SLUG.test(first) && second === undefined
+      : /^[a-z0-9_]+$/.test(first) && second !== undefined && DATED_SLUG.test(second) && more.length === 0;
+    if (!ok) out.add(`${section} address is not a date and title: ${m[1]}`);
+  }
+  for (const m of html.matchAll(/\bevent_\d{4}_(?:[a-z0-9]+_)*(?:persona|fixture|testkit)(?:_[a-z0-9]+)*/g)) {
+    out.add(`event hashtag names the test data behind it: ${m[0]}`);
+  }
+  return [...out];
 }
 
 export function pageTitle(html: string): string | null {

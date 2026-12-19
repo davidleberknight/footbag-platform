@@ -5,11 +5,9 @@
       <p class="hero-subtitle">Member of the Footbag Hall of Fame{{#if heroData.hofInductionYear}} ({{heroData.hofInductionYear}}){{/if}}{{#if heroData.isBap}} and the Big Add Posse{{#if heroData.bapInductionYear}} ({{heroData.bapInductionYear}}){{/if}}{{/if}}</p>
     {{else if heroData.isBap}}
       <p class="hero-subtitle">Member of the Footbag Big Add Posse{{#if heroData.bapInductionYear}} ({{heroData.bapInductionYear}}){{/if}}</p>
-    {{/if}}
-    {{#if heroData.isBoard}}
+    {{else if heroData.isBoard}}
       <p class="hero-subtitle">Member of the IFPA Board of Directors</p>
-    {{/if}}
-    {{#if heroData.isHistoricalOnly}}
+    {{else if heroData.isHistoricalOnly}}
       <p class="hero-subtitle">Past player, not a current member</p>
     {{/if}}
   </div>

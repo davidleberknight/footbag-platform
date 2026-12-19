@@ -24,6 +24,7 @@
 import BetterSqlite3 from 'better-sqlite3';
 import { randomUUID } from 'node:crypto';
 import { auditTopicFor } from '../services/auditTopics';
+import { eventNameOfTag, newsAddress } from '../services/newsAddress';
 
 // Every default timestamp is one second before the insert, read per call
 // rather than once at load. Readers compare stored times with the clock (admin
@@ -1491,27 +1492,45 @@ export interface NewsItemOverrides {
   is_public?: 0 | 1;
   author_member_id?: string | null;
   created_by?: string;
+  address_slug?: string;
 }
 
 export function insertNewsItem(db: BetterSqlite3.Database, o: NewsItemOverrides = {}): string {
   const id = o.id ?? `news-test-${uid()}`;
   const createdBy = o.created_by ?? 'test';
+  const publishedAt = o.published_at ?? nowIso();
+  const newsType = o.news_type ?? 'announcement';
+  const title = o.title ?? 'Footbag news worth sharing';
+  // The address the real flow gives the item.
+  const eventTag = o.entity_type === 'event'
+    ? db.prepare('SELECT t.tag_normalized AS tag FROM events e JOIN tags t ON t.id = e.hashtag_tag_id WHERE e.id = ?')
+      .get(o.entity_id) as { tag: string } | undefined
+    : undefined;
+  const taken = newsType === 'blog_post'
+    ? db.prepare("SELECT 1 FROM news_items WHERE address_slug = ? AND news_type = 'blog_post' AND author_member_id IS ?")
+    : db.prepare("SELECT 1 FROM news_items WHERE address_slug = ? AND news_type <> 'blog_post'");
+  const authorArg = newsType === 'blog_post' ? [o.author_member_id ?? null] : [];
+  const address = o.address_slug ?? newsAddress(
+    publishedAt, eventTag ? eventNameOfTag(eventTag.tag) : title,
+    (candidate) => taken.get(candidate, ...authorArg) !== undefined,
+  );
   db.prepare(`
     INSERT INTO news_items (
       id, created_at, created_by, updated_at, updated_by, version,
       published_at, news_type, title, body, entity_type, entity_id, is_public,
-      author_member_id
-    ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?)
+      author_member_id, address_slug
+    ) VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     id, nowIso(), createdBy, nowIso(), createdBy,
-    o.published_at ?? nowIso(),
-    o.news_type ?? 'announcement',
-    o.title ?? 'Footbag news worth sharing',
+    publishedAt,
+    newsType,
+    title,
     o.body ?? 'A short **Markdown** body.',
     o.entity_type ?? null,
     o.entity_id ?? null,
     o.is_public ?? 1,
     o.author_member_id ?? null,
+    address,
   );
   return id;
 }

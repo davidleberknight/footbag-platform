@@ -1,5 +1,5 @@
 /**
- * Emerging Vocabulary (/freestyle/observational): names from outside sources,
+ * Emerging Vocabulary (/freestyle/emerging-vocabulary): names from outside sources,
  * the open investigations they wait on, and the Name Archive.
  *
  * Open Investigations holds one collapsed entry per open question or decision:
@@ -199,7 +199,7 @@ afterAll(() => cleanupTestDb(dbPath));
 
 // ── Page reading helpers ─────────────────────────────────────────────────────
 
-async function page(path = '/freestyle/observational'): Promise<string> {
+async function page(path = '/freestyle/emerging-vocabulary'): Promise<string> {
   const res = await getPage(path);
   expect(res.status).toBe(200);
   return res.text;
@@ -244,7 +244,7 @@ const OUTCOMES = ['represented', 'not-a-trick', 'observational', 'investigating'
 
 // ── Page structure ───────────────────────────────────────────────────────────
 
-describe('GET /freestyle/observational: orientation and newcomer help', () => {
+describe('GET /freestyle/emerging-vocabulary: orientation and newcomer help', () => {
   // Defect caught: a visitor lands on a list of names with no orientation
   // saying what the page is, or that the names come from outside sources.
   it('opens with an orientation line and the outside-source note above the sections', async () => {
@@ -461,7 +461,7 @@ describe('Open Investigations', () => {
     expect(html).toMatch(new RegExp(`data-archive-summary>Show all ${EXPECTED_ARCHIVE_TOTAL} names<`));
     const unique = ARCHIVE_ORACLE.find(e => e.name.length > 12
       && ARCHIVE_ORACLE.filter(o => o.name.toLowerCase().includes(e.name.toLowerCase())).length === 1)!;
-    const searched = await page(`/freestyle/observational?q=${encodeURIComponent(unique.name)}`);
+    const searched = await page(`/freestyle/emerging-vocabulary?q=${encodeURIComponent(unique.name)}`);
     expect(archiveEntries(searched).map(e => e.name)).toEqual([unique.name]);
     expect(searched).toMatch(new RegExp(`data-archive-summary>1 of ${EXPECTED_ARCHIVE_TOTAL} names matches\\.<`));
   });
@@ -562,7 +562,7 @@ describe('Name Archive', () => {
   // does not match, or leaves the archive closed so the visitor sees nothing.
   it('a search by name opens the archive on the names that match', async () => {
     const term = 'blurry';
-    const html = await page(`/freestyle/observational?q=${term.toUpperCase()}`);
+    const html = await page(`/freestyle/emerging-vocabulary?q=${term.toUpperCase()}`);
     expect(archiveIsOpen(html)).toBe(true);
     const shown = archiveEntries(html).map(e => e.name);
     // No source label contains the term, so only names can match it.
@@ -578,7 +578,7 @@ describe('Name Archive', () => {
   // name is searched.
   it('a search by source finds the names that source records', async () => {
     // The Stanford shorthand source (code SG) is named in words on the page.
-    const html = await page('/freestyle/observational?q=stanford');
+    const html = await page('/freestyle/emerging-vocabulary?q=stanford');
     const expected = ARCHIVE_ORACLE
       .filter(e => e.src === 'SG' || e.name.toLowerCase().includes('stanford')).map(e => e.name);
     const shown = archiveEntries(html).map(e => e.name);
@@ -589,7 +589,7 @@ describe('Name Archive', () => {
   // Defect caught: the outcome filter shows other outcomes, or Show All does
   // not bring back the whole archive.
   it('the outcome filter narrows to one outcome and Show All restores the full archive', async () => {
-    const html = await page('/freestyle/observational?outcome=set-aside');
+    const html = await page('/freestyle/emerging-vocabulary?outcome=set-aside');
     expect(archiveIsOpen(html)).toBe(true);
     const shown = archiveEntries(html);
     expect(shown.map(e => e.outcome).every(o => o === 'set-aside')).toBe(true);
@@ -612,7 +612,7 @@ describe('Name Archive', () => {
   it('searches with a plain GET form on this page', async () => {
     const html = await page();
     const form = html.match(/<form method="GET" action="([^"]+)"[^>]*>([\s\S]*?)<\/form>/)!;
-    expect(form[1]!.split('#')[0]).toBe('/freestyle/observational');
+    expect(form[1]!.split('#')[0]).toBe('/freestyle/emerging-vocabulary');
     expect(form[2]).toMatch(/<input type="text" name="q"/);
     expect(form[2]).toMatch(/<select name="outcome">/);
     expect(form[2]).toMatch(/<button type="submit"/);

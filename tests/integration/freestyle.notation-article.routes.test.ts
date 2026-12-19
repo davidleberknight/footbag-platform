@@ -1,12 +1,12 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { cachedGet } from '../fixtures/cachedGet';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
-import { JOBS_NOTATION_ARTICLE, JOBS_NOTATION_ARTICLE_TITLE } from '../../src/content/jobsNotationArticle';
+import { insertFreestyleTrick } from '../fixtures/factories';
+import { JOBS_NOTATION_ARTICLE_TITLE } from '../../src/content/jobsNotationArticle';
 
 const { dbPath } = setTestEnv('3419');
 
-// Handlebars escapes these characters in {{ }} output; the article is compared
-// against the page in its rendered form.
+// Handlebars escapes these characters in {{ }} output.
 function escapeHbs(s: string): string {
   return s
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
@@ -18,6 +18,8 @@ const page = cachedGet(() => createApp());
 
 beforeAll(async () => {
   const db = createTestDb(dbPath);
+  insertFreestyleTrick(db, { slug: 'mirage', canonical_name: 'mirage' });
+  insertFreestyleTrick(db, { slug: 'flurry', canonical_name: 'flurry', is_active: 0 });
   db.close();
   createApp = await importApp();
 });
@@ -25,33 +27,59 @@ beforeAll(async () => {
 afterAll(() => cleanupTestDb(dbPath));
 
 describe('Jobs notation article page', () => {
-  // Story criterion: the page reproduces Ben Job's notation article verbatim
-  // with its source attribution. Defect caught: the article text truncated,
-  // re-wrapped or swapped, or the attribution losing the article's title.
-  it('serves Ben Job\'s article verbatim with the historical attribution', async () => {
+  // Defect caught: a formula or worked example lost from the paper, or the
+  // source it came from no longer named at the end.
+  it('carries both formulas and every worked example, and names its source last', async () => {
     const res = await page('/freestyle/notation-article');
     expect(res.status).toBe(200);
-    const body = /<pre class="notation-article-text"[^>]*>([\s\S]*?)<\/pre>/.exec(res.text)?.[1];
-    expect(body).toBe(escapeHbs(JOBS_NOTATION_ARTICLE));
-    const source = /<p class="source-note">([\s\S]*?)<\/p>/.exec(res.text)?.[1] ?? '';
-    expect(source).toContain(escapeHbs(JOBS_NOTATION_ARTICLE_TITLE));
+    const formulas = [...res.text.matchAll(/<pre[^>]*><code>([\s\S]*?)<\/code><\/pre>/g)].map((m) => m[1]);
+    expect(formulas).toHaveLength(2);
+    expect(formulas[0]).toBe(escapeHbs('(toe | clip) >\n[(same | op)(in | out) dexterity]* >\n(same | op)(toe | clip)'));
+    expect(formulas[1]).toContain('[(no plant while)]');
+    const rows = [...res.text.matchAll(/<tr>\s*<td>([\s\S]*?)<\/td>\s*<td><code>([\s\S]*?)<\/code><\/td>/g)];
+    expect(rows).toHaveLength(15);
+    const source = /<p class="source-note">([\s\S]*?)<\/p>/.exec(res.text);
+    expect(source?.[1]).toContain(escapeHbs(JOBS_NOTATION_ARTICLE_TITLE));
+    expect(res.text.indexOf('<code>', source!.index)).toBe(-1);
   });
 
-  it('prints the mailing-list address only inside the reproduced message', async () => {
+  // Defect caught: an example sends the visitor to a page that does not exist.
+  it('links an example only when the dictionary shows that trick', async () => {
+    const { text } = await page('/freestyle/notation-article');
+    expect(text).toContain('<td><a href="/freestyle/tricks/mirage">Mirage</a></td>');
+    expect(text).toContain('<td>Flurry</td>');
+    expect(text).toContain('<td>Gyro Ripwalk</td>');
+  });
+
+  it('prints no mail header or address from the original message', async () => {
     const article = await page('/freestyle/notation-article');
-    // The verbatim header is the one place the address appears.
-    expect(article.text.split('footbag@footbag.org').length - 1).toBe(1);
-    expect(article.text).toMatch(/<pre class="notation-article-text"[^>]*>[\s\S]*To: footbag@footbag\.org[\s\S]*<\/pre>/);
+    expect(article.text).not.toContain('footbag@footbag.org');
+    expect(article.text).not.toMatch(/Subject:|colorado\.edu/);
     const concepts = await page('/freestyle/concepts');
     expect(concepts.text).not.toContain('footbag@footbag.org');
-    expect(concepts.text).toMatch(/message to the\s+footbag\.org mailing list, October 31, 1995\./);
+  });
+
+  // Defect caught: the notation's author dropped from the pages that tell its
+  // origin, or the origin repeated on pages that only need to link to it.
+  it('credits Ben Job here and on the history page, and other pages only link', async () => {
+    const title = escapeHbs(JOBS_NOTATION_ARTICLE_TITLE);
+    for (const path of ['/freestyle/notation-article', '/freestyle/history']) {
+      const { text } = await page(path);
+      const paragraph = [...text.matchAll(/<p[^>]*>([\s\S]*?)<\/p>/g)].find((m) => m[1].includes(title));
+      expect(paragraph?.[1], path).toContain('Ben Job');
+    }
+    expect((await page('/freestyle/history')).text).toContain('href="/freestyle/notation-article"');
+    for (const path of ['/freestyle/concepts', '/freestyle/sets']) {
+      const { text } = await page(path);
+      expect(text, path).toContain('href="/freestyle/notation-article"');
+      expect(text, path).not.toContain(title);
+    }
   });
 
   it('reproduces the article without the footbag.org page chrome', async () => {
     const res = await page('/freestyle/notation-article');
     // Site navigation, copyright, and implementation credits surrounding the
     // archived copy are page chrome, not the article, and must not appear.
-    expect(res.text).toContain('class="notation-article-text"');
     expect(res.text).not.toContain('Website implementation by');
   });
 });
@@ -59,15 +87,13 @@ describe('Jobs notation article page', () => {
 describe('Freestyle Concepts Jobs-notation section — source-location prose removed', () => {
   const concepts = async () => (await page('/freestyle/concepts')).text;
 
-  it('links to the article page and keeps only the historical citation', async () => {
+  it('links to the article page with the standard button', async () => {
     const html = await concepts();
     expect(html).toContain('href="/freestyle/notation-article"');
     // Defect caught: the pointer from the excerpt to the whole article falls
     // back to a text link instead of the standard button that closes an excerpt.
     expect(html).toContain('<a class="btn btn-outline" href="/freestyle/notation-article">');
-    expect(html).toContain('To See the Entire Article, Press Here.');
-    expect(html).toContain('Source: <em>By the Way, Not the Name</em>');
-  });
+    expect(html).toContain('To See the Entire Article, Press Here.');  });
 
   it('no longer prints the source-link or reproduction-location prose', async () => {
     const html = await concepts();

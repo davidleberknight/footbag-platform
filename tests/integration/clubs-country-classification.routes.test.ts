@@ -120,10 +120,11 @@ describe('club country classification', () => {
     expect(sum).toBe(7);
   });
 
-  it('states its country coverage and claims no club total', async () => {
+  it('links every country page and claims no total', async () => {
     const index = await request(createApp()).get('/clubs');
     expect(index.status).toBe(200);
-    expect(index.text).toMatch(/\d+ countries/);
+    for (const slug of Object.keys(COUNTRY_SLUGS)) expect(index.text).toContain(`href="/clubs/${slug}"`);
+    expect(index.text).not.toMatch(/\d+ countries/);
     expect(index.text).not.toMatch(/\d+ clubs/);
   });
 });

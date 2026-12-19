@@ -2,6 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import {
   adminWorkQueueService, CONTACT_CATEGORIES, CONTACT_CATEGORY_LABELS, CONTACT_REQUEST_CONFIRMATION,
 } from '../services/adminWorkQueueService';
+import { clubService } from '../services/clubService';
 import { RateLimitedError, ValidationError } from '../services/serviceErrors';
 import { handleControllerError, renderNotFound } from '../lib/controllerErrors';
 import { PageViewModel } from '../types/page';
@@ -77,7 +78,11 @@ export const contactRequestController = {
       const prefilledCategory = (CONTACT_CATEGORIES as readonly string[]).includes(requested)
         ? requested
         : undefined;
-      const vm = buildViewModel(req, { successFlag, prefilledCategory });
+      const club = req.query.club;
+      const prefilledMessage = prefilledCategory === 'club_hashtag_correction' && typeof club === 'string'
+        ? clubService.hashtagChangeRequestOpening(club) ?? undefined
+        : undefined;
+      const vm = buildViewModel(req, { successFlag, prefilledCategory, prefilledMessage });
       res.render('members/contact-admin', vm);
     } catch (err) {
       handleControllerError(err, res, next, 'contact request controller');

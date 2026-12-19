@@ -57,7 +57,7 @@ describe('GET /hof — editorial landing page', () => {
       ['ken-shults', 'Kenny Shults'],
     ]) {
       const anchor = res.text.match(
-        new RegExp(`<a href="https://www\\.footbaghalloffame\\.net/our-members/${slug}"[^>]*>${name}</a>`),
+        new RegExp(`<a href="https://www\\.footbaghalloffame\\.net/our-members/${slug}"[^>]*>${name}<svg[\\s\\S]*?</svg></a>`),
       );
       expect(anchor, name).not.toBeNull();
       expect(anchor![0], name).toContain('target="_blank"');

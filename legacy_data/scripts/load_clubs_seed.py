@@ -41,7 +41,7 @@ from pathlib import Path
 # subprocess, or spec-loaded by a test (importlib does not add the script's dir).
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _seed_env_guard import refuse_if_deployed_target
-from club_curation import COUNTRY_TOKENS, load_club_duplicate_pairs
+from club_curation import assign_club_tags, load_club_duplicate_pairs, load_club_hashtags
 
 CSV_PATH = Path(__file__).parent.parent / "seed" / "clubs.csv"
 # URL safety verdicts produced at data-prep time by `npm run verify:seed-urls`.
@@ -82,6 +82,18 @@ def load_junk_keys(path: Path = CANDIDATES_PATH) -> tuple[set[str], bool]:
                  if (row.get("classification") or "").strip() == "junk"}, True)
 
 
+def load_launch_keys(path: Path = CANDIDATES_PATH) -> set[str]:
+    """The clubs that are live at launch, from the classifier output; empty where
+    it has not run. They choose their hashtags first, so a development database
+    shows the hashtags production will."""
+    if not path.is_file():
+        return set()
+    with path.open(newline="", encoding="utf-8") as handle:
+        return {(row.get("club_key") or "").strip()
+                for row in csv.DictReader(handle)
+                if (row.get("bootstrap_eligible") or "").strip() == "1"}
+
+
 def now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
@@ -92,98 +104,12 @@ def stable_id(prefix: str, *parts: str) -> str:
     return f"{prefix}_{digest}"
 
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from pipeline.fold_token import fold_token  # noqa: E402
-
-
-def slugify(text: str) -> str:
-    """Slugify for hashtag use, by the platform's one folding rule."""
-    return fold_token(text)
-
-
-# Redundant trailing words stripped from name slugs.
-# Since tags begin with #club_, appending "_footbag_club" etc. is noise.
-# Order matters: strip longer patterns first to avoid partial matches.
-_REDUNDANT_SUFFIXES = [
-    "_de_footbag_net_club",
-    "_de_footbag_club",
-    "_de_footbag",
-    "_footbag_net_club",
-    "_hacky_sack_club",
-    "_footbag_club",
-    "_footbag",
-    "_club",
-    "_fc",
-]
-
-
-def strip_redundant_suffix(slug: str) -> str:
-    """Remove trailing redundant words from a name slug."""
-    for suffix in _REDUNDANT_SUFFIXES:
-        if slug.endswith(suffix):
-            trimmed = slug[: -len(suffix)].strip("_")
-            if trimmed:  # never strip to empty
-                return trimmed
-    return slug
-
-
-def _clean_club_name(name: str) -> str:
-    """Strip parenthetical abbreviations and leading articles before slugifying."""
-    name = re.sub(r"\s*\([^)]*\)\s*", " ", name)  # strip (AFFC), (e.V.), etc.
-    name = re.sub(r"^the\s+", "", name, flags=re.IGNORECASE)  # strip leading "The"
-    return name.strip()
-
-
-def extract_primary_city(city: str) -> str:
-    """Take the first city from multi-city values. Returns '' if empty."""
-    if not city or not city.strip():
-        return ''
-    city = re.sub(r'\s*\([^)]*\)\s*', ' ', city)
-    parts = re.split(r'\s*/\s*|\s+-\s+|\s+&\s+|\s+and\s+', city.strip(), flags=re.IGNORECASE)
-    return parts[0].strip() if parts else ''
-
-
 def load_duplicate_drop_keys(path: Path = DUPLICATE_OVERRIDES_PATH) -> set[str]:
     """Legacy club keys the curator retired as duplicates, so this loader creates
     no club for them. Only the retired side matters here, because the kept club
     loads from its own seed row. Parsing lives in the shared club-curation module.
     """
     return set(load_club_duplicate_pairs(path))
-
-
-def country_token(country: str) -> str:
-    """The country's short token for a club hashtag and its clubs page address."""
-    return COUNTRY_TOKENS.get(country) or slugify(country)
-
-
-def make_tag_normalized(name: str, country: str, city: str, seen: set[str]) -> str:
-    """Generate unique #club_{slug} using city-first cascade."""
-    name_slug = strip_redundant_suffix(slugify(_clean_club_name(name)))
-    country_slug = country_token(country)
-    primary_city = extract_primary_city(city)
-    city_slug = slugify(primary_city)
-
-    if not city_slug or city_slug == country_slug:
-        candidates = [
-            f"#club_{name_slug}",
-            f"#club_{country_slug}_{name_slug}",
-        ]
-    else:
-        candidates = [
-            f"#club_{city_slug}",
-            f"#club_{country_slug}_{city_slug}",
-            f"#club_{country_slug}_{city_slug}_{name_slug}",
-        ]
-
-    for candidate in candidates:
-        if candidate not in seen:
-            return candidate
-
-    base = candidates[-1]
-    suffix = 2
-    while f"{base}_{suffix}" in seen:
-        suffix += 1
-    return f"{base}_{suffix}"
 
 
 def load_csv(path: Path) -> list[dict[str, str]]:
@@ -276,14 +202,23 @@ def main() -> None:
         "SELECT tag_normalized FROM tags WHERE standard_type = 'club'"
     )}
 
-    # Reserve country slugs so no club tag produces a clubSlug (tag_normalized
-    # minus the leading '#') that matches a country slug. At runtime,
-    # /clubs/:slug dispatches on country-slug first, so a colliding club would
-    # be unreachable. e.g. "#club_sweden" is reserved → "Sweden Footbag" →
-    # escalates to "#club_sweden_sweden_footbag" or similar.
-    # NOTE: country_token() here must match slugifyCountry() in clubService.ts.
-    for row in rows:
-        existing.add(f"#club_{country_token(row['country'])}")
+    # Every club still to be created gets its hashtag here, as one batch. A club
+    # no hashtag can tell apart from a neighbour is not created, and is named
+    # below: it is most likely that neighbour recorded twice, and its hashtag
+    # would be its permanent address.
+    launch_keys = load_launch_keys(Path(args.candidates_csv))
+    present = {r[0] for r in con.execute("SELECT id FROM clubs")}
+    tags_by_key, unnamed = assign_club_tags(
+        [
+            {**row, "launch": row["legacy_club_key"] in launch_keys}
+            for row in rows
+            if row["legacy_club_key"] not in duplicate_drop_keys
+            and row["legacy_club_key"] not in junk_keys
+            and stable_id("club", row["legacy_club_key"]) not in present
+        ],
+        existing,
+        load_club_hashtags(),
+    )
 
     inserted_tags = 0
     inserted_clubs = 0
@@ -293,6 +228,7 @@ def main() -> None:
     skipped_duplicates = 0
     skipped_present = 0
     skipped_junk = 0
+    skipped_unnamed = 0
     stamped_verdicts = 0
 
     with con:
@@ -308,17 +244,19 @@ def main() -> None:
                 continue
             name = row["name"]
 
-            tag_normalized = make_tag_normalized(
-                name, row["country"], row["city"], existing
-            )
+            if key not in tags_by_key:
+                if stable_id("club", key) in present:
+                    skipped_present += 1
+                else:
+                    skipped_unnamed += 1
+                continue
+            tag_normalized = tags_by_key[key]
             # tag_display preserves the computed normalized form (already lowercase)
             tag_display = tag_normalized
 
             # club_id and tag_id are stable across re-runs — keyed on legacy_club_key
             club_id = stable_id("club", key)
             tag_id = stable_id("tag", "club", key)
-
-            existing.add(tag_normalized)
 
             # Insert tag (skip on conflict — tag_normalized is unique)
             cur = con.execute(
@@ -375,6 +313,9 @@ def main() -> None:
             else:
                 skipped_present += 1
 
+    for line in unnamed:
+        print(f"  no hashtag tells this club apart from another in the same place: {line}")
+
     # Resolve events.host_club_id from canonical events.csv host_club text.
     # Step 08 inserts events with host_club_id=NULL; clubs are in the DB now,
     # so the FK can be set. Match on normalized club name; unmatched values
@@ -428,6 +369,7 @@ def main() -> None:
         f"clubs skipped (retired as duplicate): {skipped_duplicates}, "
         f"clubs skipped (classified junk): {skipped_junk}, "
         f"clubs skipped (already present): {skipped_present}, "
+        f"clubs skipped (no hashtag tells them apart): {skipped_unnamed}, "
         f"url verdicts stamped: {stamped_verdicts}."
     )
 
