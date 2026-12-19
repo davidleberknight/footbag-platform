@@ -164,8 +164,7 @@ const EDITORIAL_TRUTH_RULE =
 
 const INCOMPLETENESS_NOTE =
   "Some compound tricks are folk-named: they exist in the community but their " +
-  "structural breakdown isn't settled yet. Those rows carry a " +
-  '"pending breakdown refinement" indicator on their dictionary card. ' +
+  "structural breakdown isn't settled yet. " +
   'They count as full tricks; their structural reading is what’s pending.';
 
 // Disambiguates the three things the word "spin" means on this page, so the

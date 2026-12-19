@@ -2761,7 +2761,7 @@ function shapeObservationalCard(
 export interface OperatorIndexRow {
   slug:        string;
   name:        string;
-  typeLabel:   string;                        // 'Set' | 'Entry' | 'Body' | 'No-plant'
+  typeLabel:   string;                        // 'Set' | 'Body' | 'No-plant'
   addLabel:    string | null;                // '+1 ADD' | null when untracked
   notation:    string | null;                // canonical-set formula; set modifiers only
   descriptor:  string | null;                // one short movement line

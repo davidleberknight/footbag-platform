@@ -15,7 +15,7 @@
 export interface OperatorIndexAxis {
   axisKey:   string;
   axisName:  string;
-  /** Short chip shown on each row as the "type": Set / Entry / Body / No-plant. */
+  /** Short chip shown on each row as the "type": Set / Body / No-plant. */
   typeLabel: string;
   /**
    * True for the provisional / historical group: rows whose definition is
@@ -26,11 +26,11 @@ export interface OperatorIndexAxis {
   provisional?: boolean;
 }
 
-// Groups by structural role: how the operator relates to the entry and side,
-// whether it rotates the body, passes the head or body through, prepares the base
+// Groups by structural role: whether the operator pivots the hips to switch
+// side around a dex, whether it rotates the body, passes the head or body through, prepares the base
 // with a set, or suspends the plant.
 export const OPERATOR_INDEX_AXES: readonly OperatorIndexAxis[] = [
-  { axisKey: 'entry-side-relationship', axisName: 'Entry and side relationship', typeLabel: 'Entry' },
+  { axisKey: 'entry-side-relationship', axisName: 'Hip and side relationship',   typeLabel: 'Body' },
   { axisKey: 'body-rotation',           axisName: 'Body rotation',               typeLabel: 'Body' },
   { axisKey: 'head-body-passage',       axisName: 'Head and body passage',       typeLabel: 'Body' },
   { axisKey: 'set-preparatory',         axisName: 'Set and preparatory operators', typeLabel: 'Set' },

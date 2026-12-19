@@ -393,7 +393,7 @@ const DUCKING_CONTENT: ModifierEducationInput = {
   relatedModifiers: [
     {
       name:  'diving',
-      prose: 'The sister body operator, distinguished by the bag passing over the player rather than the player passing beneath the bag.',
+      prose: 'The sister body operator: the bag crosses over the opposite side of the neck and comes back down on the side it started from.',
     },
     {
       name:  'zulu',
@@ -605,15 +605,16 @@ const GYRO_CONTENT: ModifierEducationInput = {
 };
 
 // Diving is Ducking's sister operator: same body-operator structure, same
-// DIVE [BOD] notation, same composition with the dex families. The pages are
-// authored as complements, parallel everywhere except the single defining
-// distinction (ducking passes the player beneath the bag; diving sends the
-// upper body over the bag and back).
+// composition with the dex families, written DIVE [BOD] where a duck is
+// DUCK [BOD]. The pages are authored as complements, parallel everywhere
+// except the single defining distinction (in a duck the bag passes around the
+// neck; in a dive it crosses over the opposite side of the neck and comes back
+// down on the side it started from).
 const DIVING_CONTENT: ModifierEducationInput = {
   slug:        'diving',
   displayName: 'Diving',
   pageTitle:   'Diving',
-  pageSubtitle: 'A body operator: the bag passes over the player, changing the bag\'s path relative to the body, while the underlying trick is unchanged.',
+  pageSubtitle: 'A body operator: the bag passes over the opposite side of the neck and comes back down on the side it started from, while the underlying trick is unchanged.',
   howItChangesBase:
     'Diving transforms an existing base trick rather than introducing a new dexterity: a Whirl becomes a Diving Whirl, a Mirage becomes a Diving Mirage, and the same holds on Butterfly, Osis, and other bases. Diving is applied to an existing trick: the underlying trick remains recognizable, while Diving modifies how that trick is executed by inserting the diving body movement into it. The dive and the dexterity are independent structural events, so Diving does not change the dex count, and it composes onto many different bases.',
   progression: {
@@ -623,13 +624,13 @@ const DIVING_CONTENT: ModifierEducationInput = {
         slug:          'butterfly',
         modifierAdded: 'anchor (no Diving yet)',
         rationale:
-          'The Butterfly dex on its own, with the upper body not yet diving. Diving will add the body movement around this same dex.',
+          'The Butterfly dex on its own, with no dive yet. Diving will add the body movement around this same dex.',
       },
       {
         slug:          'diving_butterfly',
         modifierAdded: '+ Diving',
         rationale:
-          'The dive added to the Butterfly. The wing motion is unchanged; the upper body now goes over the bag during it. The clearest single case for the operator.',
+          'The dive added to the Butterfly. The wing motion is unchanged; the bag now passes over the opposite side of the neck and back during it. The clearest single case for the operator.',
       },
       {
         slug:          'diving_whirl',
@@ -674,7 +675,7 @@ const DIVING_CONTENT: ModifierEducationInput = {
   relatedModifiers: [
     {
       name:  'ducking',
-      prose: 'The sister body operator, distinguished by the player passing beneath the bag rather than the bag passing over the player. The two are written the same way and differ only in the path.',
+      prose: 'The sister body operator: in a duck the bag passes around the neck, while in a dive it crosses over the opposite side of the neck and comes back down on the side it started from. The notation writes one DUCK and the other DIVE.',
     },
     {
       name:  'zulu',
