@@ -327,6 +327,18 @@ describe('GET /freestyle/history', () => {
     }
   });
 
+  // Defect caught: a link under the opening (the Big Add Posse credit) is
+  // dropped, or renders after the narrative instead of with the opening.
+  it('renders every opening link before the first section', async () => {
+    const res = await page('/freestyle/history');
+    const firstSection = res.text.indexOf(`<section id="${HISTORY_NARRATIVE.sections[0]!.id}"`);
+    const opening = res.text.slice(res.text.indexOf('class="wrapper longform-article"'), firstSection);
+    expect(HISTORY_NARRATIVE.introLinks.length).toBeGreaterThan(0);
+    for (const l of HISTORY_NARRATIVE.introLinks) {
+      expect(opening, `Missing opening link: ${l.label}`).toContain(`href="${l.href}">${escapeHbs(l.label)}</a>`);
+    }
+  });
+
   // Defect caught: a section link or onward link the content module defines is
   // dropped, or lands in the wrong section. Each section's links are checked
   // inside that section, since the same href recurs across sections. Family

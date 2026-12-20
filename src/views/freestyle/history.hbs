@@ -20,6 +20,11 @@
   <section class="content-section">
     <p>{{content.thesis}}</p>
     {{#each content.intro}}<p>{{this}}</p>{{/each}}
+    {{#if content.introLinks.length}}
+    <div class="card-actions">
+      {{#each content.introLinks}}<a class="btn btn-outline" href="{{href}}">{{label}}</a>{{/each}}
+    </div>
+    {{/if}}
   </section>
 
   {{! ── The narrative, one open section per idea, each evidence for the

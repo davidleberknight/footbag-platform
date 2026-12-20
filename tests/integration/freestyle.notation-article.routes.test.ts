@@ -27,6 +27,25 @@ beforeAll(async () => {
 afterAll(() => cleanupTestDb(dbPath));
 
 describe('Jobs notation article page', () => {
+  // Defect caught: a 1995 example "corrected" to today's dictionary notation,
+  // or the note that the examples are reproduced unchanged dropped or moved
+  // away from them. The expected rows are copied by hand from the archived
+  // original message, notation inconsistencies included.
+  it('keeps the 1995 notation examples as written, with the reproduction note after them', async () => {
+    const { text } = await page('/freestyle/notation-article');
+    for (const notation of [
+      'clip &gt; same in dex &gt; op in dex &gt; op toe',
+      'toe &gt; (no plant while) &gt; op in dex &gt; op toe',
+      'toe &gt; (no plant while) &gt; op in dex &gt; op clip',
+    ]) {
+      expect(text, notation).toContain(`<code>${notation}</code>`);
+    }
+    const note = text.indexOf('data-reproduction-note');
+    // Gyro Ripwalk is the last row of the More examples table.
+    expect(note).toBeGreaterThan(text.indexOf('Gyro Ripwalk'));
+    expect(note).toBeLessThan(text.indexOf('class="source-note"'));
+  });
+
   // Defect caught: a formula or worked example lost from the paper, or the
   // source it came from no longer named at the end.
   it('carries both formulas and every worked example, and names its source last', async () => {
@@ -61,14 +80,16 @@ describe('Jobs notation article page', () => {
 
   // Defect caught: the notation's author dropped from the pages that tell its
   // origin, or the origin repeated on pages that only need to link to it.
-  it('credits Ben Job here and on the history page, and other pages only link', async () => {
+  it('credits Ben Job here and in the history page\'s link, and other pages only link', async () => {
     const title = escapeHbs(JOBS_NOTATION_ARTICLE_TITLE);
-    for (const path of ['/freestyle/notation-article', '/freestyle/history']) {
-      const { text } = await page(path);
-      const paragraph = [...text.matchAll(/<p[^>]*>([\s\S]*?)<\/p>/g)].find((m) => m[1].includes(title));
-      expect(paragraph?.[1], path).toContain('Ben Job');
-    }
-    expect((await page('/freestyle/history')).text).toContain('href="/freestyle/notation-article"');
+    const { text: article } = await page('/freestyle/notation-article');
+    const paragraph = [...article.matchAll(/<p[^>]*>([\s\S]*?)<\/p>/g)].find((m) => m[1].includes(title));
+    expect(paragraph?.[1]).toContain('Ben Job');
+    // The history page tells the origin without naming anyone; its link to
+    // the article carries the credit.
+    const history = (await page('/freestyle/history')).text;
+    const link = history.match(/<a [^>]*href="\/freestyle\/notation-article"[^>]*>([^<]*)<\/a>/);
+    expect(link?.[1]).toContain('Ben Job');
     for (const path of ['/freestyle/concepts', '/freestyle/sets']) {
       const { text } = await page(path);
       expect(text, path).toContain('href="/freestyle/notation-article"');

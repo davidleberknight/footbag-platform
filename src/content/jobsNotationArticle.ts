@@ -38,6 +38,8 @@ export const JOBS_NOTATION_ARTICLE = {
   ],
   afterSymbols:
     'From this simple formula, most non-modified leg dexterities can be derived. Because of the structure of the formula, a "truth table" of moves can be generated, leaving no move undiscovered.',
+  // Every example below is the 1995 notation as written, inconsistencies
+  // included; none is changed to match today's dictionary notation.
   firstExamples: [
     { name: 'Clipper to Clipper', notation: 'clip > op clip' },
     { name: 'Mirage', notation: 'toe > op in dex > op toe', slug: 'mirage' },

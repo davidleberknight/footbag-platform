@@ -5,8 +5,8 @@
  * vocabulary), with the encyclopedia's own pages as the factual foundation: Competition
  * numbers are woven in as evidence, the Hall of Fame and BAP are integrated as the
  * recognition institutions, and the dictionary and glossary are where the language is
- * organized. The credits for the sport's people live here, in the prose, rather than on page
- * after page. Rendered on a public surface, so the prose carries no em dashes and states only
+ * organized. Individual people are not named in the prose, under the freestyle attribution
+ * rule; the opening credits the Big Add Posse instead. Rendered on a public surface, so the prose carries no em dashes and states only
  * what our own pages and settled record support; uncertain dates and inventors are omitted or
  * stated at a higher level.
  */
@@ -35,6 +35,8 @@ export interface HistorySection<L = HistoryLink | HistoryFamilyLink> {
 export interface HistoryNarrativeSource {
   thesis:     string;
   intro:      readonly string[];
+  /** Links shown under the opening, in the same style as a section's links. */
+  introLinks: readonly HistoryLink[];
   sections:   readonly HistorySection[];
   whereNext:  readonly HistoryLink[];
 }
@@ -46,16 +48,19 @@ export interface HistoryNarrative extends Omit<HistoryNarrativeSource, 'sections
 
 export const HISTORY_NARRATIVE: HistoryNarrativeSource = {
   thesis:
-    'Freestyle did not become more difficult simply because players got better. It evolved because each generation introduced new ideas that expanded the shared vocabulary available to everyone who followed.',
+    'Freestyle grew because each generation of players added new ideas to a vocabulary everyone could share.',
   intro: [
-    'Freestyle footbag is a language. What began as a handful of ways to keep a small bag in the air grew, over four decades, into a vocabulary of hundreds of named tricks, a notation for writing them down, and a system for organizing them into families.',
+    'Freestyle footbag is a language of tricks. Over decades, players developed hundreds of named tricks, a notation for writing them down, and families that organize them. The Big Add Posse recognizes skilled players who have helped move freestyle forward.',
+  ],
+  introLinks: [
+    { label: 'Big Add Posse', href: '/bap' },
   ],
   sections: [
     {
       id: 'origins',
       heading: 'A handful of tricks',
       paragraphs: [
-        'Footbag began in Oregon in the early 1970s, when Mike Marshall and John Stalberger started kicking a small bag to keep it in the air using only the feet and legs. Out of that simple game grew several disciplines, and one of them, freestyle, was about tricks: stalls, dexterities, and the ways to link them.',
+        'Footbag began in Oregon in the early 1970s. Freestyle grew out of that game as players developed stalls, dexterities and ways to link them.',
         'In the early years the vocabulary was small enough that a dedicated player could learn most of what was known, then set about adding to it. Almost everything that came later grew out of that first small set of moves.',
       ],
       links: [
@@ -114,7 +119,7 @@ export const HISTORY_NARRATIVE: HistoryNarrativeSource = {
       heading: 'Naming, then notation, became necessary',
       paragraphs: [
         'A vocabulary can be carried in different ways, and freestyle outgrew each one in turn. While the moves were few, a trick could be passed from one player to the next by demonstration: watch it, copy it, learn its name. As the vocabulary grew, demonstration was not enough on its own, and consistent names became the way players shared tricks they might never see performed. But as the named tricks exploded, names alone began to fail. Two players could use the same word for different moves, or different words for the same one, and a name told you nothing about how a trick was actually built.',
-        'In 1995 Ben Job\'s message to the footbag.org mailing list, titled "By the Way, Not the Name," proposed a way past this. Instead of identifying a trick by its name, it described the trick by its structure: a set, a series of movements, and a catch, written as a formula. Mirage stopped being only a name and became a form you could read on the page.',
+        'In 1995 a message to the footbag.org mailing list, titled "By the Way, Not the Name," proposed a way past this. Instead of identifying a trick by its name, it described the trick by its structure: a set, a series of movements, and a catch, written as a formula. Mirage stopped being only a name and became a form you could read on the page.',
       ],
       links: [
         { label: 'Ben Job\'s 1995 Notation Message', href: '/freestyle/notation-article' },
@@ -130,7 +135,6 @@ export const HISTORY_NARRATIVE: HistoryNarrativeSource = {
       ],
       links: [
         { label: 'Hall of Fame', href: '/hof' },
-        { label: 'Big Add Posse', href: '/bap' },
       ],
     },
     {
