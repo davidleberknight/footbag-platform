@@ -95,7 +95,6 @@
  */
 import { randomUUID } from 'node:crypto';
 import { newsItems } from '../db/db';
-import { mustBeEnglishMessage, nonEnglishInTitle } from '../lib/englishText';
 import { newsExcerpt, renderNewsMarkdown } from '../lib/newsMarkdown';
 import { INVALID_TEXT_ENCODING_MESSAGE, sanitizeUserText } from '../lib/textSanitizer';
 import type { DatedItemMeta, DatedItemView } from '../types/datedItem';
@@ -107,6 +106,7 @@ import { mediaService } from './mediaService';
 import { eventNameOfTag, newsAddress } from './newsAddress';
 import { NotFoundError, ValidationError } from './serviceErrors';
 import { runSqliteRead } from './sqliteRetry';
+import { titleAddressRefusal } from './typedTokenRules';
 
 export type NewsType =
   | 'event_published'
@@ -151,7 +151,7 @@ export interface AuthoredNewsInput {
    *  UTC), or empty for the moment of writing. */
   publishedAt?: unknown;
   /** An item the platform wrote from an event: it carries the event's own name
-   *  and details, which may be in any language. */
+   *  and details, which may hold letters an address cannot. */
   automatic?: boolean;
 }
 
@@ -402,7 +402,7 @@ export const newsService = {
     const title = sanitizeUserText(typeof input.title === 'string' ? input.title : '', 'single_line');
     const body = sanitizeUserText(typeof input.body === 'string' ? input.body : '', 'markdown');
 
-    const foreignTitle = input.automatic || title.status === 'invalid_encoding' ? null : nonEnglishInTitle(title.text);
+    const addressRefusal = input.automatic || title.status === 'invalid_encoding' ? null : titleAddressRefusal(title.text);
     let cleanTitle = '';
     if (title.status === 'invalid_encoding') {
       fieldErrors.title = INVALID_TEXT_ENCODING_MESSAGE;
@@ -410,8 +410,8 @@ export const newsService = {
       fieldErrors.title = 'Title is required.';
     } else if ([...title.text].length > NEWS_TITLE_MAX_LENGTH) {
       fieldErrors.title = `Title must be ${NEWS_TITLE_MAX_LENGTH} characters or fewer.`;
-    } else if (foreignTitle !== null) {
-      fieldErrors.title = mustBeEnglishMessage(foreignTitle);
+    } else if (addressRefusal !== null) {
+      fieldErrors.title = addressRefusal;
     } else {
       cleanTitle = title.text;
     }

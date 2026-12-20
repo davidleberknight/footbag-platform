@@ -7,7 +7,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
 import path from 'path';
 import {
-  TOKEN_RULES, tagRuleRefusal, assertTypedTags, checkTypedSlug, stripStandardPrefix,
+  TOKEN_RULES, tagRuleRefusal, assertTypedTags, checkTypedSlug, stripStandardPrefix, titleAddressRefusal,
 } from '../../src/services/typedTokenRules';
 import { ValidationError } from '../../src/services/serviceErrors';
 import { PREFIX_CASES } from '../fixtures/hashtagPrefixCases';
@@ -115,6 +115,16 @@ describe('a typed slug', () => {
       const expected = c.message !== undefined ? { ok: false, message: c.message } : { ok: true, slug: c.slug };
       expect(checkTypedSlug(c.typed, c.kind, c.country), `${c.kind}: ${c.typed}`).toEqual(expected);
     }
+  });
+});
+
+describe('a title that makes a web address', () => {
+  // Defect caught: the writer is refused without seeing which words to change,
+  // or a title an address can hold is refused.
+  it('is refused quoting only the words that cannot go in an address', () => {
+    expect(titleAddressRefusal('Worlds in 東京 and Москва')).toContain('"東京 Москва"');
+    expect(titleAddressRefusal('⚽⚽')).toContain('"⚽⚽"');
+    expect(titleAddressRefusal('Été à Montréal')).toBeNull();
   });
 });
 

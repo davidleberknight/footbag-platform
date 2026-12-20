@@ -11,6 +11,9 @@
  *     at most 100.
  *   - A club or event field already shows its fixed prefix, so a whole hashtag
  *     pasted into it loses that prefix rather than storing it twice.
+ *   - A news item's or blog post's title makes its web address, so a title with
+ *     letters that have no a to z form, or with no letter or digit, is refused.
+ *     Only the characters are judged, never the language.
  * Domain rules stay with the services that own them: reserved tags (passed in as
  * `refuse`), role words and the family name on a profile URL, uniqueness.
  */
@@ -83,6 +86,17 @@ export function stripStandardPrefix(typed: string, kind: 'club' | 'event', count
   const pastedCountry = rest !== text && countryToken !== ''
     && rest.toLowerCase().startsWith(`${countryToken}_`);
   return pastedCountry ? rest.slice(countryToken.length + 1) : rest;
+}
+
+/**
+ * Why a title cannot make a web address, quoting the words that cannot go in one
+ * so the writer sees what to change, or null when it can.
+ */
+export function titleAddressRefusal(title: string): string | null {
+  const words = title.split(/\s+/).filter((w) => hasUnconvertibleLetters(w));
+  if (words.length === 0 && slugifyForTag(title) !== '') return null;
+  const unusable = words.length > 0 ? words.join(' ') : title;
+  return `The web address is made from this text, so it needs letters a to z or digits. This part cannot be used: "${unusable}"`;
 }
 
 /**

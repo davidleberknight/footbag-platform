@@ -210,6 +210,12 @@ describe('validateAuthoredInput', () => {
     expect(fieldErrorsOf({ title: '東京 Jam', body: 'We met 石田太一.' })).toEqual({ title: expect.stringContaining('"東京"') });
   });
 
+  // Defect: a writer is refused for the language of a post, not for letters an address cannot hold.
+  it('takes a title and body in any language when the title makes an address', () => {
+    const post = { title: 'Campeonato de España en Málaga', body: '東京で大会が開催されます。' };
+    expect(v(post)).toMatchObject(post);
+  });
+
   // Defect: an empty or markup-only title, or a whitespace-only body, is stored.
   it('requires a title and a body, naming each field', () => {
     expect(Object.keys(fieldErrorsOf({ title: '<b></b>', body: ' \n ' })).sort()).toEqual(['body', 'title']);

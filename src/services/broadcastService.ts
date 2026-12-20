@@ -132,9 +132,9 @@ import {
   blogPostHref, NEWS_TITLE_MAX_LENGTH, newItemAddress, newsDateText, newsItemHref, newsService,
 } from './newsService';
 import { isTier2Plus } from './tierPredicates';
+import { titleAddressRefusal } from './typedTokenRules';
 import { workQueueService } from './workQueueService';
 import { ConflictError, NotFoundError, ValidationError } from './serviceErrors';
-import { mustBeEnglishMessage, nonEnglishInTitle } from '../lib/englishText';
 import { INVALID_TEXT_ENCODING_MESSAGE, sanitizeUserText } from '../lib/textSanitizer';
 import type { PageViewModel } from '../types/page';
 import type { OutcomeTone } from '../lib/outcomeNotice';
@@ -927,9 +927,9 @@ export const broadcastService = {
     // address is made from it. Refused here, while the member can change it,
     // rather than at an administrator's approval.
     if (compose && publishTo && (includesFeed(publishTo) || includesBlog(publishTo)) && !fieldErrors.subject) {
-      const foreign = nonEnglishInTitle(compose.subject);
+      const addressRefusal = titleAddressRefusal(compose.subject);
       if ([...compose.subject].length > NEWS_TITLE_MAX_LENGTH) fieldErrors.subject = FEED_SUBJECT_TOO_LONG;
-      else if (foreign !== null) fieldErrors.subject = mustBeEnglishMessage(foreign);
+      else if (addressRefusal !== null) fieldErrors.subject = addressRefusal;
     }
     // Marked as an event's after-event summary only for an event this member
     // organizes that still owes one, and only when it goes to the list, since
