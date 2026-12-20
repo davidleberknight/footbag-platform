@@ -36,48 +36,42 @@ export interface SubtypeSpec {
 export const SET_SUBTYPE_SPECS: readonly SubtypeSpec[] = [
   {
     key:   'true-core',
-    label: 'True core sets',
+    label: 'Core Sets',
     intro:
-      'Foundational entry primitives: the basic toe and clipper entry surfaces plus the ' +
-      'principal single-dex launch structures built from them. Reusable structures the ' +
-      'rest of the language composes from.',
+      'The basic sets: a toe or clipper set, and the simplest moves that start a trick ' +
+      'from it. Most other sets build on these.',
   },
   {
     key:   'composite-derived',
-    label: 'Composite / derived sets',
+    label: 'Combined Sets',
     intro:
-      'Multi-dex chains and derived entry topologies. Two or more dexes over the same set ' +
-      'surface, or a structurally derived reading of a base shape. Named compositional ' +
-      'systems built from the core grammar.',
+      'Sets that put two or more moves together, such as two dexterities in a row, or ' +
+      'that build on a core set.',
   },
   {
     key:   'rotational',
-    label: 'Rotational set systems',
+    label: 'Spinning Sets',
     intro:
-      'Named compositional systems carrying a SPIN body token inside the set chain. Not ' +
-      'merely "spin + set": these are recognizable systems with their own movement ' +
-      'identity.',
+      'Sets that include a spin of the body. Each is a named set in its own right, not ' +
+      'just a spin added to a set.',
   },
   {
     key:   'whirl-swirl',
-    label: 'Whirl / Swirl-derived systems',
+    label: 'Whirl and Swirl Sets',
     intro:
-      'CLIP-anchored cross-body rotational sets: explicit SWIRL tokens or the Whirl ' +
-      'family terminal pattern. Several family members are documented Symposium / Gyro ' +
-      'variants of the base Whirl shape.',
+      'Sets from a clipper in which a leg circles across the body, as in a Whirl or ' +
+      'Swirl. Several are Symposium or Gyro forms of the Whirl.',
   },
   {
     key:   'uns',
-    label: 'UNS sets (unusual non-standard entry)',
+    label: 'Unusual-surface Sets',
     intro:
-      'Sets whose initial contact is something other than TOE or CLIP: pinch, dragon, ' +
-      'frigidosis. The dex grammar applies as elsewhere; the entry surface shifts.',
+      'Sets that start from a surface other than the toe or clipper, such as a pinch. ' +
+      'The moves that follow work as in any other set.',
   },
   {
     key:   'rooted-antisymposium',
-    label: 'Rooted / antisymposium systems',
-    intro:
-      'The setting foot stays on the ground (antisymposium discipline). Discipline-level ' +
-      'movement constraint applied to a set rather than a literal grammar string.',
+    label: 'Rooted Sets',
+    intro: 'Sets in which the setting foot stays on the ground.',
   },
 ] as const;

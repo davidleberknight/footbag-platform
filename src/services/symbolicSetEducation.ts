@@ -100,7 +100,7 @@ const STEPPING_SET_CONTENT: SetEducationInput = {
   slug:         'stepping',
   displayName:  'Stepping',
   definition:
-    'Stepping is a launch set: it determines how a trick is opened, rather than adding a movement to the trick itself. The support foot relocates as it opens a clipper-anchored set, delivering the bag into the dexterity from an opposite-side inward set rather than from a stationary toe or clipper set.',
+    'Stepping changes how a trick opens, not the trick itself: from a clipper set, the other foot circles the bag once, from inside to outside, then plants and becomes the support foot. The trick starts from there rather than from a still toe or clipper set.',
   jobNotation:
     'Stepping lives in the set portion of the notation, at the front of the chain. So stepping mirage reads CLIP > OP IN [DEX] >> OP IN [DEX] > OP TOE [DEL] and decomposes as stepping(+1) + mirage(2) = 3, where the leading set carries the +1 and the trailing dex and terminal carry the base.',
   progression: {
@@ -152,7 +152,7 @@ const PIXIE_SET_CONTENT: SetEducationInput = {
   slug:         'pixie',
   displayName:  'Pixie',
   definition:
-    'Pixie is a launch set: essentially an uptime Around the World. From a toe set, the bag makes a same-side inward dex before the next part of the trick begins. Because that dex happens during the set, Pixie changes how the bag is delivered into the following movement rather than replacing that movement.',
+    'Pixie is an Around the World done as the set rises: from a toe set, the same foot circles the bag once, from inside to outside, before the trick begins. It changes how the bag reaches the trick, not the trick itself.',
   jobNotation:
     'Pixie lives in the set portion of the notation, at the front of the chain. So pixie mirage (the named trick smear) decomposes as pixie(+1) + mirage(2) = 3, the leading set carrying the +1 and the trailing dex and terminal carrying the base.',
   progression: {
@@ -212,7 +212,7 @@ const FAIRY_SET_CONTENT: SetEducationInput = {
   slug:         'fairy',
   displayName:  'Fairy',
   definition:
-    'Fairy is a launch set: essentially an uptime Orbit. From a toe set, the bag makes a same-side outward dex before the next part of the trick begins. Because that dex happens during the set, Fairy changes how the bag is delivered into the following movement rather than replacing that movement.',
+    'Fairy is an Orbit done as the set rises: from a toe set, the same foot circles the bag once, from outside to inside, before the trick begins. It changes how the bag reaches the trick, not the trick itself.',
   jobNotation:
     'Fairy lives in the set portion of the notation, at the front of the chain. So fairy mirage decomposes as fairy(+1) + mirage(2) = 3, the leading set carrying the +1 and the trailing dex and terminal carrying the base.',
   progression: {
@@ -442,7 +442,7 @@ const ATOMIC_SET_CONTENT: SetEducationInput = {
   slug:         'atomic',
   displayName:  'Atomic',
   definition:
-    'Atomic is a launch set: essentially an uptime Illusion. From a toe set, the bag makes a single opposite-side outward dex before the next part of the trick begins. Because that dex happens during the set, Atomic changes how the bag is delivered into the following movement rather than replacing that movement.',
+    'Atomic is an Illusion done as the set rises: from a toe set, the other foot circles the bag once, from outside to inside, before the trick begins. It changes how the bag reaches the trick, not the trick itself.',
   jobNotation:
     'Atomic lives in the set portion of the notation, at the front of the chain. So atomic butterfly decomposes as atomic(+1) + butterfly(3) = 4, the leading set carrying the +1 and the trailing base carrying the rest.',
   progression: {
@@ -502,7 +502,7 @@ const QUANTUM_SET_CONTENT: SetEducationInput = {
   slug:         'quantum',
   displayName:  'Quantum',
   definition:
-    'Quantum is a launch set: essentially an uptime Mirage. From a toe set, the bag makes a single opposite-side inward dex before the next part of the trick begins. Because that dex happens during the set, Quantum changes how the bag is delivered into the following movement rather than replacing that movement.',
+    'Quantum is a Mirage done as the set rises: from a toe set, the other foot circles the bag once, from inside to outside, before the trick begins. It changes how the bag reaches the trick, not the trick itself.',
   jobNotation:
     'Quantum lives in the set portion of the notation, at the front of the chain. So quantum mirage decomposes as quantum(+1) + mirage(2) = 3.',
   progression: {

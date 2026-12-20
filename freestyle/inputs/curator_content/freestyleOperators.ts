@@ -261,7 +261,7 @@ export const STAGED_OPERATORS: readonly StagedOperator[] = [
     slug: "tapping",
     name: "Tapping",
     kind: "core",
-    definition: "From a toe set, circle the bag outward with the opposite foot, plant that foot, then continue into the base trick. Tapping adds 1 ADD.",
+    definition: "From a toe set, the opposite foot circles the bag once, from outside to inside, then plants, and the trick continues. Tapping adds 1 ADD.",
     decomposition: null,
     decompositionNote: null,
     workedExamples: [],
