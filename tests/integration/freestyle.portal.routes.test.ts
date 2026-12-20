@@ -370,6 +370,16 @@ describe('GET /freestyle/history', () => {
     }
   });
 
+  // Defect caught: a reader meets the same button twice on the page, because a
+  // section's links and the onward block both carry the same destination.
+  it('draws no button label more than once', async () => {
+    const res = await page('/freestyle/history');
+    const labels = [...res.text.matchAll(/<a class="btn btn-outline" href="[^"]*">([^<]*)<\/a>/g)].map((m) => m[1]!);
+    expect(labels.length).toBeGreaterThan(1);
+    const repeated = labels.filter((label, i) => labels.indexOf(label) !== i);
+    expect(repeated).toEqual([]);
+  });
+
   // Defect caught: the retired learning index linked again in place of the lessons.
   it('does not link the retired learning index', async () => {
     const res = await page('/freestyle/history');

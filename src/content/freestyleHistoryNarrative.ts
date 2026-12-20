@@ -89,7 +89,6 @@ export const HISTORY_NARRATIVE: HistoryNarrativeSource = {
       ],
       links: [
         { label: 'Operators', href: '/freestyle/operators' },
-        { label: 'Freestyle Concepts', href: '/freestyle/concepts' },
       ],
     },
     {
@@ -145,7 +144,6 @@ export const HISTORY_NARRATIVE: HistoryNarrativeSource = {
       ],
       links: [
         { label: 'Trick Dictionary', href: '/freestyle/tricks' },
-        { label: 'Freestyle Concepts', href: '/freestyle/concepts' },
       ],
     },
     {
