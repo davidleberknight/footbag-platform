@@ -46,7 +46,7 @@ const FORWARD: Record<Task, RegExp[]> = {
   ],
   legacy_claim: [
     /<form method="POST" action="\/register\/wizard\/legacy_claim\/continue-without-linking"[^>]*>(?:(?!<\/form>)[\s\S])*value="never_had_one"[^>]*>I Never Had an Old Account<\/button>(?:(?!<\/form>)[\s\S])*value="cannot_find_it"[^>]*>I Had One but Cannot Find It<\/button>/,
-    /<a href="\/register\/wizard\/[a-z_]+">Carry on with signing up<\/a>/,
+    /<a href="\/register\/wizard\/[a-z_]+">Carry on with signing up<\/a>/i,
   ],
   club_affiliations: [
     /<button type="submit"[^>]*>(Save Answers|Confirm Selection|Finish Without a Club)<\/button>/,
