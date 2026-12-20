@@ -89,7 +89,7 @@ describe('GET /freestyle/add-analysis — page structure', () => {
   });
 
   // Defect caught: the bracket-count rule the template reads goes missing.
-  it('states the bracket-count rule that ties notation to the published ADD', async () => {
+  it('states the bracket-count rule', async () => {
     const res = await page('/freestyle/add-analysis');
     expect(res.text).toContain(escapeHbs(c.bracketRuleNote));
   });

@@ -188,7 +188,7 @@
       <dd>Paradox marks a distinct relationship on a dexterity. It is not a third SAME/OP value; <code>[PDX]</code> can coexist with <code>SAME</code> or <code>OP</code>, and independently with <code>[XDEX]</code>.</dd>
 
       <dt id="term-op-not-xdex"><code>OP</code> is not X-Dex</dt>
-      <dd><code>OP</code> is a component-relative leg relation: the dex acts on the opposite leg from the most recent side-bearing component. Near and far are other names for these relations: near is <code>SAME</code>, far is <code>OP</code>. Neither adds difficulty on its own. <a href="#term-x-dex">X-Dex</a> is a separate +1, scored only where the operational notation carries <code>[XDEX]</code>.</dd>
+      <dd><code>OP</code> is a component-relative leg relation: the dex acts on the opposite leg from the most recent side-bearing component. Near and far can correspond to <code>SAME</code> and <code>OP</code>, respectively. Their reference point depends on the trick. Neither adds difficulty on its own. <a href="#term-x-dex">X-Dex</a> is a separate +1, scored only where the operational notation carries <code>[XDEX]</code>.</dd>
 
       <dt id="term-x-dex">X-Dex</dt>
       <dd>An extra dexterity worth +1. It is scored wherever the operational notation carries the <code>[XDEX]</code> marker on a dex; the notation is the source of truth. For example, the <a href="/freestyle/tricks/atom_smasher">Atom Smasher</a> carries <code>[XDEX]</code> and scores the extra +1, while <a href="/freestyle/tricks/atomic_butterfly">Atomic Butterfly</a> does not. X-Dex is its own component: never part of a modifier's own weight, and never assumed from an operator name.</dd>
@@ -301,33 +301,33 @@
     <div id="section-add-accounting">
     <h3 id="add-philosophy">ADD Philosophy</h3>
     <p>
-      ADD is <strong>additive structural accounting</strong>: a trick's total is the
-      sum of its base weight and each modifier's weight. The scored
-      bracket-flags in operational notation are
-      <code>[DEX]</code> / <code>[BOD]</code> / <code>[XBD]</code> /
-      <code>[PDX]</code> / <code>[DEL]</code> / <code>[UNS]</code> /
-      <code>[XDEX]</code> (the last scored only where the notation carries it);
-      <code>[KICK]</code> marks a non-scoring kick. The same additive logic lets
-      the dictionary read <a href="/freestyle/tricks/mobius">Mobius</a>
-      as &ldquo;Gyro Torque&rdquo; and arrive at the same total either way.
+      A structural breakdown adds the base trick&rsquo;s ADD, its modifiers&rsquo;
+      contributions, and any separately scored bonuses such as X-Dex. When a
+      trick&rsquo;s published ADD differs from what adding up its parts gives,
+      the published ADD is the official one. In a trick&rsquo;s notation the
+      scoring brackets are
+      <code>[DEX]</code>, <code>[BOD]</code>, <code>[XBD]</code>,
+      <code>[PDX]</code>, <code>[DEL]</code>, <code>[UNS]</code> and
+      <code>[XDEX]</code>, the last scored only where the notation carries it;
+      <code>[KICK]</code> marks a kick that scores nothing. The same adding up
+      lets the dictionary read <a href="/freestyle/tricks/mobius">Mobius</a>
+      as &ldquo;Gyro Torque&rdquo; and reach the same total either way.
     </p>
 
     <h3>Additive Formulas</h3>
     <p>
-      ADD = base + modifier stack: <code>paradox(+1) + mirage(2) = 3 ADD</code>,
-      and the operational notation chain mirrors the formula's term order.
-      Multi-modifier compounds walk the chain outward from the base:
+      A breakdown adds the base and its modifiers:
+      <code>paradox(+1) + mirage(2) = 3 ADD</code>. A trick with several
+      modifiers adds them one at a time, outward from the base:
       Stepping Paradox Whirl =
-      <code>stepping(+1) + paradox(+1) + whirl(3) = 5 ADD</code>, the same chain
-      that reads as the trick's composition on its detail page. Folk labels for
-      two-operator stacks are decomposed into their operators so the arithmetic
-      surfaces: <code>blurry = stepping + paradox</code> (see
+      <code>stepping(+1) + paradox(+1) + whirl(3) = 5 ADD</code>. A folk name
+      that stands for two operators is split into them so the sum shows:
+      <code>blurry = stepping + paradox</code> (see
       <a href="/freestyle/tricks/blur">Blur</a>).
     </p>
 
     <p>
-      For the full mechanical walkthrough with all resolved formulas,
-      see <a href="/freestyle/add-analysis">ADD Accounting &amp; Analysis</a>.
+      For a full walkthrough with worked examples, see <a href="/freestyle/add-analysis">ADD Accounting &amp; Analysis</a>.
     </p>
     </div>
   </section>

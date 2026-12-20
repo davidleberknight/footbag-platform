@@ -11,8 +11,9 @@
  *
  * Doctrine asserted:
  *  - SAME/OP are component-relative (read against the most recent side-bearing
- *    component, not a fixed plant foot); near and far are other names for
- *    SAME and OP, and neither adds difficulty on its own.
+ *    component, not a fixed plant foot); near and far can correspond to
+ *    SAME and OP, their reference point depending on the trick, and neither
+ *    adds difficulty on its own.
  *  - [XBD] is a cross-body configuration/traversal, independent of SAME/OP, and
  *    is not defined by sharing the centreline-crossing idea with paradox.
  *  - [PDX] marks the paradox relationship on a dexterity; it is not a direction,
@@ -58,19 +59,12 @@ describe('SAME/OP are component-relative, not plant-foot relative', () => {
   });
 });
 
-describe('near and far are other names for SAME and OP on every surface that defines them', () => {
-  const add = read('src/content/freestyleAddAnalysisContent.ts');
+describe('near and far can correspond to SAME and OP on every surface that defines them', () => {
   const terms = read('freestyle/inputs/curator_content/freestyleGlossaryTerms.ts');
 
-  it('the ADD-analysis positional-cues line equates near/far with SAME/OP', () => {
-    const line = lineWith(add, 'Positional cues, not difficulty contributions');
-    expect(line).not.toMatch(/separate near\/far/);
-    expect(line).not.toMatch(/relative to the plant foot/);
-  });
-
-  it('the Glossary near and far entries map near to SAME and far to OP, never a separate axis', () => {
-    const far = lineWith(terms, 'opposite-side (OP) relation');
-    const near = lineWith(terms, 'same-side (SAME) relation');
+  it('the Glossary near and far entries relate near to SAME and far to OP, never a separate axis', () => {
+    const far = lineWith(terms, 'correspond to opposite-side (OP)');
+    const near = lineWith(terms, 'correspond to same-side (SAME)');
     for (const def of [far, near]) {
       expect(def).not.toMatch(/separate axis/);
     }

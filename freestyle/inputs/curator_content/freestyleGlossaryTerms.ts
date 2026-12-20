@@ -292,13 +292,13 @@ export const STAGED_GLOSSARY_TERMS: readonly StagedGlossaryTerm[] = [
   {
     term: 'Far',
     slug: 'far',
-    definition: 'Another name in trick names for the opposite-side (OP) relation; it adds no difficulty on its own.',
+    definition: 'A positional cue in trick names. It can correspond to opposite-side (OP), depending on the reference point. It adds no difficulty on its own.',
     moreHref: `${CONCEPTS}#term-op-not-xdex`, moreLabel: 'Relative-side relationships',
   },
   {
     term: 'Near',
     slug: 'near',
-    definition: 'Another name in trick names for the same-side (SAME) relation; it adds no difficulty on its own.',
+    definition: 'A positional cue in trick names. It can correspond to same-side (SAME), depending on the reference point. It adds no difficulty on its own.',
     moreHref: `${CONCEPTS}#term-op-not-xdex`, moreLabel: 'Relative-side relationships',
   },
   {

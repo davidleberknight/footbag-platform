@@ -86,15 +86,11 @@ export interface AddAnalysisContent {
 // ─────────────────────────────────────────────────────────────────────────
 
 const PHILOSOPHY_PARAGRAPH =
-  'The IFPA (International Footbag Players Association) attempts to provide a structural reading for every accepted trick. ' +
-  'Some readings are exact. ' +
-  'Some are approximate: readable through known operator vocabulary but ' +
-  'not yet settled. Many ' +
-  'tricks admit multiple valid structural readings: ' +
-  'the compressed folk name and one or more deeper expansions ' +
-  'all describing the same trick. ' +
-  "When a trick is here, we say what we think it's " +
-  "made of, and when we're unsure, we say that too.";
+  "This page shows how a trick's ADD score is built from its parts. " +
+  'For most tricks the parts are settled; where a breakdown is still ' +
+  'approximate, the page says so. Many tricks can be broken down more than ' +
+  'one way, from the short name players use to a longer one naming every ' +
+  'part, and each way reaches the same score.';
 
 // ─────────────────────────────────────────────────────────────────────────
 // How ADD is built: component contribution table
@@ -118,14 +114,14 @@ const COMPONENT_CLASSES: readonly AddAnalysisComponent[] = [
     example:        'inside dex, outside dex, hippy, leggy',
   },
   {
-    componentClass: 'Cross-body traversal (xbody): the bag crosses one plane around the body',
+    componentClass: 'Cross-body (xbody): a cross-body position',
     contribution:   '1 ADD',
     example:        'the kick portion of a clipper; the body-cross in Whirl',
   },
   {
-    componentClass: 'Spin flag: a rotational component in a base trick’s flag breakdown',
+    componentClass: 'Spin: a turn built into a base trick',
     contribution:   '1 ADD',
-    example:        'osis carries a spin flag: spin(1) + xbod(1) + stall(1) = 3 ADD',
+    example:        'osis: spin(1) + xbody(1) + stall(1) = 3 ADD',
   },
   {
     componentClass: 'Unusual surface: a catch on a body surface other than the standard toe / instep / outstep / knee',
@@ -142,25 +138,25 @@ const COMPONENT_CLASSES: readonly AddAnalysisComponent[] = [
     example:        'quantum + osis = torque = 4 ADD',
   },
   {
-    componentClass: 'Paradox and symposium: paradox is the side switch between the support leg and the dexterity ([PDX]); symposium is the no-plant dex',
+    componentClass: 'Paradox and symposium: paradox pivots the hips during one dexterity, so the body switches sides around it ([PDX]); in symposium the support foot stays off the ground during the dex',
     contribution:   '+1 each',
     example:        'paradox + mirage (2) = 3 ADD',
   },
   {
     componentClass: 'Midtime body modifiers: Spinning, Ducking, Diving, Swirling, Stepping, Tapping, Gyro, Whirling, flying',
-    contribution:   'mostly +1 on most bases',
+    contribution:   '+1 on most tricks',
     example:        'spinning + osis = spinning osis = 4 ADD',
   },
   {
     componentClass: 'Positional / directional cues: same-side (ss) / far / near / reverse / op',
-    contribution:   '+0 ADD. Positional cues, not difficulty contributions (near and far are other names for SAME and OP).',
+    contribution:   '+0. These cues describe position or direction and add no ADD on their own.',
     example:        'same-side, far, near, and reverse all count as +0',
   },
 ];
 
 const EDITORIAL_TRUTH_RULE =
-  "When a trick's stated ADD differs from what straight addition produces, " +
-  'the stated value is the official one and the additive calculation is diagnostic.';
+  "When a trick's published ADD differs from what adding up its parts gives, " +
+  'the published ADD is the official one; the sum only helps find where they differ.';
 
 const INCOMPLETENESS_NOTE =
   "Some compound tricks are folk-named: they exist in the community but their " +
@@ -172,30 +168,26 @@ const INCOMPLETENESS_NOTE =
 // are not read as one concept. The template follows it with a link to the
 // spinning modifier page.
 const SPIN_NOTE =
-  '"Spin" means three different things: a spin flag is part of a base trick ' +
-  '(osis), the spinning operator adds +1 on top of a base (spinning osis = 4), ' +
-  'and rotational character just describes the movement, not a separate ' +
-  'scoring rule.';
+  '"Spin" is used three ways. A spin can be built into a base trick, as in ' +
+  'osis. The spinning operator adds 1 on top of a trick, so spinning osis is 4. ' +
+  'And calling a move rotational only describes it; it adds nothing.';
 
-// The single load-bearing rule of the whole page: the bracketed notation IS the
-// ADD, itemized. Stated up front so every worked example below reads as a
-// verification of it rather than a separate fact.
+// How the bracketed notation relates to the score: each scoring bracket counts
+// one toward the expected ADD. Not every trick has complete notation, and the
+// published ADD stays the official value, so the rule promises no agreement.
 const BRACKET_RULE_NOTE =
-  "A trick's operational notation is written as a sequence of bracketed " +
-  'components, and the number of scoring brackets equals its published ADD. ' +
-  'Reading left to right, each one counts one: [DEX] a dexterity, [BOD] a body ' +
-  'movement such as a spin or a duck, [XBD] a cross-body traversal, [PDX] a ' +
-  'paradox, [DEL] a stall (the catch), [UNS] an unusual-surface catch, and ' +
-  '[XDEX] a cross-dex bonus. The notation is not just a description of the ' +
-  'movement; it is the score, spelled out. Wherever a page shows the notation ' +
-  'and the number together, the brackets and the number agree.';
+  "A trick's notation describes its movements. When execution notation " +
+  'includes scoring brackets, each counts one ADD toward the expected score: ' +
+  '[DEX] a dexterity, [BOD] a body move such as a spin or a duck, [XBD] a ' +
+  'cross-body position, [PDX] a paradox, [DEL] a stall (the catch), [UNS] a ' +
+  'catch on an unusual surface, and [XDEX] the X-Dex extra point.';
 
 // The X-Dex is the most misread contributor. The notation decides it, so the
 // page states only that rule; the template links to the X-Dex entry in
 // Freestyle Concepts, which owns the detail.
 const XDEX_NOTE =
-  'The X-Dex is a single extra point, scored only where the notation carries ' +
-  "an [XDEX] bracket on a dex. It is its own component, never part of a modifier's own weight.";
+  "The X-Dex is one extra point, scored only where a trick's notation carries " +
+  "an [XDEX] bracket on a dexterity. It counts on its own, never as part of a modifier's score.";
 
 // The stall is the one bracket a reader tends to assume rather than count, so
 // the multiple-stall case (jump-class tricks) is named explicitly. This passage
@@ -231,31 +223,31 @@ const WORKED_EXAMPLES: readonly AddAnalysisWorkedExample[] = [
     addLabel:   '1 ADD',
     components: 'One stall on the top of the toe.',
     derivation: 'stall(1) = 1 ADD',
-    whyNote:    'The simplest accepted catch: a single recognized stall surface. Foundational primitive for the entire stall-based naming system.',
+    whyNote:    'The simplest catch, on a standard surface. The bag comes to rest on the toe.',
   },
   {
     trickName:  'Mirage',
     trickSlug:  'mirage',
     addLabel:   '2 ADD',
-    components: 'One dex + one stall. Operational chain: [set] > hippy in dex > op toe.',
+    components: 'One dex and one stall: from a toe set, a foot circles the bag once, then the bag is caught on a toe.',
     derivation: 'dex(1) + stall(1) = 2 ADD',
-    whyNote:    'A dexterity event finishing in a stall: an inward-hippy dex landing on the opposite-side toe. Foundational dexterity primitive (not rotational) that anchors a deep cohort (paradox-mirage, atom-smasher, Blur, Witchdoctor) via modifier stacks and composite-base readings.',
+    whyNote:    'The basic dexterity trick. Many tricks build on it, including Paradox Mirage, Atom Smasher, Blur and Witchdoctor.',
   },
   {
     trickName:  'Whirl',
     trickSlug:  'whirl',
     addLabel:   '3 ADD',
-    components: 'Operational chain: [set] > leggy in dex > op clipper. Cross-body + dex + stall walked flag-by-flag.',
+    components: 'One cross-body, one dex and one stall: the support leg circles the bag, then the bag is caught on a clipper.',
     derivation: 'xbody(1) + dex(1) + stall(1) = 3 ADD',
-    whyNote:    'A rotational dex with an opposite-side clipper terminal: three scoring components combine into this foundational move. Anchors a deep family (paradox-whirl, spinning-whirl, ducking-whirl, blurry-whirl, symposium-whirl, Mobius via Torque branch).',
+    whyNote:    'A rotational dex ending in an opposite clipper. Many tricks build on it, including Paradox Whirl, Spinning Whirl, Ducking Whirl, Blurry Whirl and Symposium Whirl.',
   },
   {
     trickName:  'Paradox Mirage',
     trickSlug:  'paradox_mirage',
     addLabel:   '3 ADD',
-    components: 'Paradox operator (+1) on mirage (2).',
+    components: 'Paradox (+1) on mirage (2).',
     derivation: 'paradox(+1) + mirage(2) = 3 ADD',
-    whyNote:    'Demonstrates how an operator stacks onto a base. Paradox is the side-switch relationship between the support leg and the dexterity; as an entry it reads CLIP > OP IN [DEX], but it can also be a later mid-trick [PDX] dex. On top of mirage it adds +1.',
+    whyNote:    'Shows how an operator stacks onto a trick. Paradox pivots the hips during the mirage\'s dex, so the body switches sides around it, and adds 1.',
   },
   {
     trickName:  'Atom Smasher',
@@ -263,15 +255,15 @@ const WORKED_EXAMPLES: readonly AddAnalysisWorkedExample[] = [
     addLabel:   '4 ADD',
     components: 'Atomic operator (+1) + mirage (2) + a separate [XDEX] component (+1).',
     derivation: 'atomic(+1) + mirage(2) + xdex(+1) = 4 ADD',
-    whyNote:    "Atom Smasher's operational notation carries [XDEX] on the far Mirage dex, contributing +1. The Atomic operator alone adds +1; the X-dex carry adds another +1 above the bare atomic+mirage arithmetic.",
+    whyNote:    "Atom Smasher's notation carries an [XDEX] bracket on the far Mirage dex, which adds 1 more, so it scores one above Atomic plus Mirage.",
   },
   {
     trickName:  'Mobius',
     trickSlug:  'mobius',
     addLabel:   '5 ADD',
-    components: 'Gyro operator (+1) on torque (4), or deep-form unfolding.',
+    components: 'Gyro (+1) on torque (4), or the longer breakdown below.',
     derivation: 'gyro(+1) + torque(4) = 5 ADD   (deep form: spinning(+1) + ss(+0) + quantum(+1) + osis(3) = 5 ADD)',
-    whyNote:    'The flagship multi-depth example. Two valid stopping depths reach the same total. Players say Mobius; analysts can unfold to either depth.',
+    whyNote:    'Two ways of breaking down the same trick reach the same total. Players say Mobius; the longer forms name its parts.',
   },
 ];
 
@@ -281,9 +273,9 @@ const WORKED_EXAMPLES: readonly AddAnalysisWorkedExample[] = [
 
 const CLOSING_PARAGRAPHS: readonly string[] = [
   'Three recurring reasons disagreements exist:',
-  'Positional vs additive: same-side, far, near, and reverse are positional cues in IFPA’s framing. Some external sources count them as ADD-additive.',
-  'Compression vs expansion: many tricks have multiple legitimate stopping depths. Players use the shortest folk name; analysts may unfold to deeper structural readings. Both arrive at the same ADD.',
-  'Historical evolution: the operator vocabulary has refined over time. Earlier conventions (rotational escalation, recursive Atomic application) produce different totals than the modern conventions.',
+  'Position or score: IFPA treats same-side, far, near and reverse as cues of position or direction, adding no ADD on their own. Some other sources add points for them.',
+  'Short or long names: many tricks can be broken down to more than one depth. Players use the short name; a longer breakdown names more parts. Both reach the same ADD.',
+  'Changing conventions: the way operators are counted has changed over time, and some older conventions, such as rotational escalation and recursive Atomic, give different totals from today\'s.',
 ];
 
 // ─────────────────────────────────────────────────────────────────────────

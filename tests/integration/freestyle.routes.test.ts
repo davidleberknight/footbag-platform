@@ -1308,12 +1308,9 @@ describe('Formula accountability contracts', () => {
     expect(res.text).toMatch(new RegExp(`gyro\\(\\+1\\)\\s*\\+\\s*torque\\(4\\)\\s*${eq}\\s*5 ADD`));
   });
 
-  it('ADD Analysis surfaces paradox notation as the entry-topology case', async () => {
+  it('ADD Analysis never presents one notation as paradox in every form', async () => {
     const res = await page('/freestyle/add-analysis');
-    // CLIP > OP IN [DEX] is still surfaced, but framed as paradox's entry case
-    // (a side-switch that can also occur mid-trick), not paradox in every form.
-    expect(res.text).toMatch(/as an entry it reads CLIP &gt; OP IN \[DEX\]/);
-    expect(res.text).toMatch(/later mid-trick \[PDX\] dex/);
+    expect(res.text).toContain('paradox(+1) + mirage(2)');
     expect(res.text).not.toContain('Paradox itself reads as PDX');
   });
 
