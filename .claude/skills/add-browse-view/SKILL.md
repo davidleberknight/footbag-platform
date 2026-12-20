@@ -146,6 +146,8 @@ The branch owns grouping, headings and prose; the row owns everything inside a r
 
 ## Step 4: CSS at the group-wrapper level only
 
+Before writing the template or CSS, read `.claude/rules/view-layer.md` ("Text and link standard") and follow `add-public-page`.
+
 The row has stable CSS (`.dict-trick-row`, `.dict-trick-row-identity`, `.dict-trick-row-notation`).
 A view adds CSS only for:
 

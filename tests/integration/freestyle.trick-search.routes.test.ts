@@ -93,7 +93,7 @@ describe('GET /freestyle/search (server-rendered)', () => {
     const { status, text } = await searchPage('tomahawk');
     expect(status).toBe(200);
     expect(text).toContain('href="/freestyle/tricks/paradox_whirl"');
-    expect(text).toContain('also: tomahawk');
+    expect(text).toContain('also: Tomahawk');
   });
 
   // Story criterion: a query shorter than 2 characters yields a min-length
@@ -184,7 +184,7 @@ describe('GET /freestyle/search/suggest (JSON typeahead)', () => {
     const res = await request(await createApp()).get('/freestyle/search/suggest').query({ q: 'tomahawk' });
     expect(res.body).toHaveLength(1);
     expect(res.body[0].slug).toBe('paradox_whirl');
-    expect(res.body[0].matchedAlias).toBe('tomahawk');
+    expect(res.body[0].matchedAlias).toBe('Tomahawk');
   });
 
   it('returns an empty array for an empty query', async () => {

@@ -15,6 +15,7 @@
  *   - Multi-family memberships (out of scope here; covered separately).
  *   - Category-view changes (out of scope here; covered separately).
  */
+import { toTitleCase } from '../../src/lib/titleCase';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { cachedGet } from '../fixtures/cachedGet';
 
@@ -239,7 +240,7 @@ describe('ADD View and Family View — shared two-line row contract', () => {
       expect(familyRegion, `dict-trick-row not found in Family view for ${slug}`).not.toBeNull();
 
       // Same name link + Detail control in BOTH views, both opening the page.
-      const namePat   = new RegExp(`<a[^>]*href="/freestyle/tricks/${slug}"[^>]*>${pilot.name}</a>`);
+      const namePat   = new RegExp(`<a[^>]*href="/freestyle/tricks/${slug}"[^>]*>${toTitleCase(pilot.name)}</a>`);
       const detailPat = new RegExp(`<a[^>]*href="/freestyle/tricks/${slug}"[^>]*>\\s*Detail\\s*</a>`);
       expect(addRegion![0]).toMatch(namePat);
       expect(familyRegion![0]).toMatch(namePat);

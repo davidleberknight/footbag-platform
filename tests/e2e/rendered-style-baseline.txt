@@ -1,3 +1,1 @@
 # Known rendered-style findings: rule, view, viewport, count, elements. The check lowers these itself as findings are fixed.
-colour-off-palette	freestyle/by-the-numbers	1280	7	dd8d58a1
-colour-off-palette	freestyle/by-the-numbers	390	7	dd8d58a1

@@ -12,6 +12,7 @@
  * browse. The expected text is read from the staged modules, so the check
  * follows the content, not a copy of it.
  */
+import { toTitleCase } from '../../src/lib/titleCase';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { cachedGet } from '../fixtures/cachedGet';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
@@ -208,7 +209,7 @@ describe('a reversed trick states what it reverses', () => {
         `<code class="trick-transform-expression">rev(0) + ${token}(${adds}) = ${adds} ADD</code>`,
       );
       expect(res.text, slug).toContain('class="trick-transform-explainer"');
-      expect(res.text, slug).toContain(`<a href="/freestyle/tricks/${base}">${escapeHbs(base.replace(/_/g, ' '))}</a>`);
+      expect(res.text, slug).toContain(`<a href="/freestyle/tricks/${base}">${escapeHbs(toTitleCase(base.replace(/_/g, ' ')))}</a>`);
       // The base trick's own page carries no formula: the relationship has a
       // direction.
       const baseRes = await page(`/freestyle/tricks/${base}`);
@@ -219,7 +220,7 @@ describe('a reversed trick states what it reverses', () => {
   it('never makes the reversed trick a name of its base', async () => {
     const res = await page('/freestyle/tricks/around_the_world');
     // Positive control: the base's own displayed alias is on its page.
-    expect(res.text).toContain('zz base nickname');
+    expect(res.text).toContain('Zz Base Nickname');
     expect(res.text).not.toMatch(/Also called[^<]*orbit/i);
   });
 });
@@ -314,8 +315,8 @@ describe('the notation headings carry their curator subtitle', () => {
   // heading, once it is read from the trick's own row.
   it('shows each staged subtitle under its own heading only', async () => {
     const headings: Array<[heading: string, map: ReadonlyMap<string, string>]> = [
-      ['Movement notation', content.movementNotationSubtitles],
-      ['Execution notation', content.executionNotationSubtitles],
+      ['Movement Notation', content.movementNotationSubtitles],
+      ['Execution Notation', content.executionNotationSubtitles],
     ];
     for (const [heading, map] of headings) {
       expect(map.size).toBeGreaterThan(0);

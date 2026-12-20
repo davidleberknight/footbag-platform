@@ -37,6 +37,21 @@ describe('GET /ifpa — IFPA governance hub', () => {
     expect(res.text).toMatch(/<a href="https:\/\/docs\.google\.com\/document\/d\/[^"]+"[^>]*class="external-link btn btn-outline card-link">Worlds Host-bid Template(?:\s*<svg[\s\S]*?<\/svg>)?\s*<\/a>/);
   });
 
+  // Defect: a link in a governing document opens in place of the page, has
+  // no mark that it leaves the site, or is marked nofollow as if IFPA's own
+  // words were a stranger's.
+  it('renders a governing document\'s link to another site as an external link', async () => {
+    const res = await page('/ifpa/bylaws');
+    expect(res.status).toBe(200);
+    const link = res.text.match(/<a href="http:\/\/footbag\.org"[^>]*>[\s\S]*?<\/a>/)?.[0] ?? '';
+    expect(link).toContain('target="_blank"');
+    expect(link).toContain('rel="noopener noreferrer"');
+    expect(link).toContain('class="external-link"');
+    // Its text is the address itself, which already says it leaves the site.
+    expect(link).not.toContain('external-link-icon');
+    expect(link).not.toContain('nofollow');
+  });
+
   it('highlights the IFPA nav entry as active', async () => {
     const res = await page('/ifpa');
     expect(res.text).toMatch(/<a href="\/ifpa" class="active">IFPA<\/a>/);

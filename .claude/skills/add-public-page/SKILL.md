@@ -57,7 +57,7 @@ Before touching any file, state:
 
 ## Step 6: Layout review
 
-Before finishing, review all new or changed templates and CSS against `.claude/rules/view-layer.md` and the design decisions on type and stylesheet gates ("One Type System with Body-font Notation", "Stylesheet Convention Gates", "Static-Asset Fingerprinting"), then for responsive correctness:
+Before finishing, review all new or changed templates and CSS against `.claude/rules/view-layer.md` (its "Text and link standard" above all) and the design decisions on type and stylesheet gates ("One Type System with Body-font Notation", "Stylesheet Convention Gates", "Static-Asset Fingerprinting"), then for responsive correctness:
 
 - **Laptop (768px+; page-check measures at 1280px):** grids, flex rows, and max-width constraints produce a balanced page.
 - **Phone (the 480px breakpoint and below; page-check measures at 390px):** every flex row, grid, multi-column layout, and inline element stacks or wraps gracefully; add rules to the 480px media query block in `style.css` where the new layout would break. Watch for horizontal overflow from fixed-width elements, text truncation, small touch targets, and identity or detail rows that need vertical stacking.

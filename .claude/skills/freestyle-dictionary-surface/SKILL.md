@@ -6,6 +6,7 @@ paths:
   - "src/views/admin/freestyle-*"
   - "src/views/partials/{dictionary,trick,freestyle,observed}-*"
   - "src/views/partials/_set-*"
+  - "src/services/freestyle*.ts"
 ---
 
 # Skill: freestyle-dictionary-surface

@@ -189,7 +189,7 @@ describe('/freestyle/tricks?view=modifier — modifier-grouped trick lists (not 
   it('200s and renders the By modifier view shell', async () => {
     const res = await page('/freestyle/tricks?view=modifier');
     expect(res.status).toBe(200);
-    expect(res.text).toContain('class="trick-view-toggle-active">By modifier<');
+    expect(res.text).toContain('class="trick-view-toggle-active">By Modifier<');
   });
 
   // Defect caught: a first-class modifier loses its page, or its heading
@@ -307,7 +307,7 @@ describe('/freestyle/sets — Set Encyclopedia remains separate', () => {
 
   it('/freestyle/sets does NOT include the By modifier browse-view markup', async () => {
     const res = await page('/freestyle/sets');
-    expect(res.text).not.toContain('class="trick-view-toggle-active">By modifier<');
+    expect(res.text).not.toContain('class="trick-view-toggle-active">By Modifier<');
     expect(res.text).not.toContain('aria-label="Browse by modifier"');
   });
 });
@@ -351,7 +351,7 @@ describe('?view=sets is not a supported browse value', () => {
     const res = await page('/freestyle/tricks?view=sets');
     expect(res.status).toBe(200);
     expect(res.text).toContain('class="trick-view-toggle-active">By ADD<');
-    expect(res.text).not.toContain('class="trick-view-toggle-active">By modifier<');
+    expect(res.text).not.toContain('class="trick-view-toggle-active">By Modifier<');
     expect(res.text).not.toContain('aria-label="Browse by modifier"');
   });
 

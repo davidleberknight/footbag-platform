@@ -411,6 +411,7 @@ import {
 import {
   getPaymentAdapter,
   type PaymentAdapter,
+  PaymentProviderUnreachableError,
   SubscriptionAlreadyEndedError,
   type StripeWebhookEvent,
   type StubPaymentAdapter,
@@ -1043,8 +1044,13 @@ function recordSubscriptionTransition(args: {
  * provider holds it paid or closed. A provider error is treated as null and
  * logged, so a repeat whose checkout cannot be reached falls through to the
  * ordinary path rather than failing the request.
+ *
+ * The exception is a provider that did not answer at all, where the caller
+ * passes the refusal to give. The ordinary path would ask it to close the same
+ * checkout and wait out a second time limit, by when the proxy in front of the
+ * app has given up and the buyer sees its error page instead of the refusal.
  */
-async function reopenCheckout(sessionId: string): Promise<string | null> {
+async function reopenCheckout(sessionId: string, refusalWhenSilent?: string): Promise<string | null> {
   try {
     return await getPaymentAdapter().openCheckoutUrl(sessionId);
   } catch (err) {
@@ -1052,6 +1058,9 @@ async function reopenCheckout(sessionId: string): Promise<string | null> {
       sessionId,
       error: err instanceof Error ? err.message : String(err),
     });
+    if (refusalWhenSilent && err instanceof PaymentProviderUnreachableError) {
+      throw new ConflictError(refusalWhenSilent);
+    }
     return null;
   }
 }
@@ -1110,7 +1119,7 @@ async function startMembershipPurchase(
   // throttle, because a repeat spends nothing; writes nothing.
   const open = paymentsDb.findPendingMembershipByMember.get(memberId) as PaymentRow | undefined;
   if (open && open.purchased_tier_status === tier && open.stripe_checkout_session_id) {
-    const redirectUrl = await reopenCheckout(open.stripe_checkout_session_id);
+    const redirectUrl = await reopenCheckout(open.stripe_checkout_session_id, MEMBERSHIP_CHECKOUT_UNSETTLED);
     if (redirectUrl) {
       return { redirectUrl, paymentId: open.id, sessionId: open.stripe_checkout_session_id };
     }
@@ -4185,7 +4194,7 @@ async function startDonation(
     .get(memberId, amount, note) as { id: string; session_id: string | null } | undefined;
   const open = findOpen();
   if (open?.session_id) {
-    const redirectUrl = await reopenCheckout(open.session_id);
+    const redirectUrl = await reopenCheckout(open.session_id, DONATION_CHECKOUT_UNSETTLED);
     if (redirectUrl) {
       return { redirectUrl, sessionId: open.session_id, reference: open.id };
     }
@@ -4544,7 +4553,7 @@ async function startEventRegistrationPayment(
   // The same registration submitted again goes back to the checkout the first
   // submit opened, while the buyer can still complete it. Spends nothing.
   if (openCheckout && args.samePurchase) {
-    const redirectUrl = await reopenCheckout(openCheckout.stripe_checkout_session_id!);
+    const redirectUrl = await reopenCheckout(openCheckout.stripe_checkout_session_id!, EVENT_CHECKOUT_UNSETTLED);
     if (redirectUrl) {
       return { redirectUrl, paymentId: openCheckout.id, sessionId: openCheckout.stripe_checkout_session_id! };
     }

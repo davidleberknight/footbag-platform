@@ -15,15 +15,15 @@
       {{> outcome-notice text=content.error tone='no'}}
     {{else}}
       <div class="card mb-6">
-        <p class="m-0 fw-500">Results under the name: {{content.personName}}</p>
+        <p class="m-0 fw-600">Results under the name: {{content.personName}}</p>
         {{#if content.country}}
           <p class="m-0 mt-1 text-muted">Country: {{content.country}}</p>
         {{/if}}
         {{#if content.isHof}}
-          <p class="m-0 mt-1 fw-500 text-secondary">Hall of Fame member</p>
+          <p class="m-0 mt-1 fw-600 text-secondary">Hall of Fame member</p>
         {{/if}}
         {{#if content.isBap}}
-          <p class="m-0 mt-1 fw-500 text-secondary">Big Add Posse member</p>
+          <p class="m-0 mt-1 fw-600 text-secondary">Big Add Posse member</p>
         {{/if}}
         {{#if content.bioExcerpt}}
           <p class="m-0 mt-2 text-muted fs-sm">{{content.bioExcerpt}}</p>
@@ -50,9 +50,9 @@
       <form method="POST" action="/history/{{content.personId}}/claim/confirm">
         <button type="submit" class="btn btn-primary">Yes, This Is Me: Link These Results</button>
       </form>
-
-      <p class="mt-4"><a href="{{content.cancelHref}}">Cancel</a></p>
     {{/if}}
+
+    <p class="mt-4"><a href="{{content.cancelHref}}">Cancel</a></p>
   </section>
 
 </div>

@@ -433,6 +433,41 @@ describe('a donation submitted twice', () => {
   });
 });
 
+describe('a declined recurring checkout on the simulated provider', () => {
+  // Defect caught: a tester declining a yearly gift gets a server error instead
+  // of the cancel page, the gift stays unresolved, and the simulated provider
+  // holds a live subscription nobody has, which reconciliation then reports.
+  it('lands on the cancel page, settles the gift as canceled, and leaves no subscription behind', async () => {
+    const mod = await import('../../src/adapters/paymentAdapter');
+    mod.getPaymentAdapter();
+    const stub = mod.getStubPaymentAdapterForTests()!;
+    const note = 'declined yearly gift';
+    const started = await request(createApp())
+      .post('/donate')
+      .set('Cookie', cookie(NOTE_DONOR))
+      .type('form')
+      .send({ amountChoice: '2500', recurring: 'yes', note });
+    const sessionId = String(started.headers.location).split('/').pop()!;
+    const session = stub.sessions.get(sessionId)!;
+
+    const res = await request(createApp())
+      .post(`/payments/checkout/${sessionId}/decline`)
+      .set('Cookie', cookie(NOTE_DONOR));
+    expect(res.status).toBe(303);
+    expect(res.headers.location).toBe(session.cancelUrl.replace('{CHECKOUT_SESSION_ID}', sessionId));
+
+    const db = new BetterSqlite3(dbPath, { readonly: true });
+    const row = db.prepare(
+      'SELECT status FROM recurring_donation_subscriptions WHERE member_id = ? AND donation_note = ?',
+    ).get(NOTE_DONOR, note) as { status: string };
+    db.close();
+    expect(row.status).toBe('canceled');
+    expect(await stub.retrieveSubscription(session.stripeSubscriptionId!)).toBeNull();
+    // The settled gift's checkout cannot be paid afterwards.
+    expect(await stub.openCheckoutUrl(sessionId)).toBeNull();
+  });
+});
+
 describe('POST /members/:memberKey/recurring-donations/:stripeSubscriptionId/cancel', () => {
   it('cancels the owner own donation and returns to the history page with a confirmation', async () => {
     const stripeSubscriptionId = await liveSubscriptionFor(OWNER);

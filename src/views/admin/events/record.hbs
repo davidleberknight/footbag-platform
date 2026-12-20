@@ -16,8 +16,8 @@
     <span class="badge">{{content.statusLabel}}</span>
   </div>
 
-  {{#if content.publicHref}}<p><a href="{{siteHref content.publicHref}}">View the public event page</a></p>{{/if}}
-  <p><a href="{{siteHref content.auditHistoryHref}}">This event's history in the audit log</a></p>
+  {{#if content.publicHref}}<p><a href="{{siteHref content.publicHref}}">View the Public Event Page</a></p>{{/if}}
+  <p><a href="{{siteHref content.auditHistoryHref}}">This Event's History in the Audit Log</a></p>
 
   <section>
     <div class="section-heading"><h2>Organizers</h2></div>
@@ -29,7 +29,7 @@
     {{else}}
       <p>This event has no organizer, so a correction made here reaches nobody by email.</p>
     {{/if}}
-    <p><a href="{{siteHref content.organizersHref}}">Assign or remove organizers</a></p>
+    <p><a href="{{siteHref content.organizersHref}}">Assign or Remove Organizers</a></p>
   </section>
 
   <section>

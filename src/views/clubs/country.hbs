@@ -54,8 +54,8 @@
     <div class="card-grid">
       {{#each clubs}}
       <article class="card" data-club-id="{{clubId}}">
-        <h3 class="card-title"><a href="{{clubHref}}" class="card-link">{{name}}</a></h3>
-        <p class="card-meta"><span>{{city}}</span><span class="hashtag">{{standardTagDisplay}}</span>{{#if externalUrl}}<span>{{{externalLink externalUrl label="website"}}}</span>{{/if}}</p>
+        <h3 class="card-title"><a href="{{clubHref}}" class="card-link" translate="no">{{name}}</a></h3>
+        <p class="card-meta"><span>{{city}}</span><span class="hashtag">{{standardTagDisplay}}</span>{{#if externalUrl}}<span>{{{externalLink externalUrl label="Website"}}}</span>{{/if}}</p>
         {{#if leaders.length}}
         <div class="club-leaders-summary">
           <span class="club-leaders-label">Leaders:</span>

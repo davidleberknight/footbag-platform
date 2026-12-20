@@ -1877,7 +1877,7 @@ gate_staging_route_smoke() {
 }
 
 # The anonymous browser check against staging: page loads only, no sign-in, and
-# the browser's policy-violation report POST aborted before it is sent.
+# nothing submitted.
 gate_staging_browser() {
   staging_blocked staging-browser && return 1
   env -u DEPLOYED_BASE_URL bash scripts/test-deployed.sh --target "$STAGING_BROWSER_TARGET"

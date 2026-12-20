@@ -54,7 +54,7 @@ while [[ $# -gt 0 ]]; do
     --record)
       [[ "${2:-}" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || { echo "ERROR: --record takes an old account's id" >&2; exit 2; }
       RECORD="$2"; shift 2 ;;
-    -h|--help) sed -n '2,/^set -eu/{/^set -eu/d;p;}' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,/^set -eu/{/^set -eu/d;p;}' "${REPO_ROOT}/scripts/${BASH_SOURCE[0]##*/}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "ERROR: unknown argument '$1' (try --help)" >&2; exit 2 ;;
   esac
 done

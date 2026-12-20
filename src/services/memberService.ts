@@ -47,10 +47,12 @@
  *     refusing quota's wait, which the page carries on its metadata so its
  *     controller answers 429 with Retry-After while the form shows the notice.
  *   - PII purge runs in one transaction; callable only by OperationsPlatformService.
- *     Its two provider calls (deleting the payment provider's customer record,
- *     lifting the mail provider's suppression of the address), made by both the
- *     purge and the deceased scrub, run before their transaction opens; a failure of either writes nothing, so the row stays
- *     eligible and the next run retries. Both are idempotent, which is what lets
+ *     Its provider calls (deleting every customer record the payment provider
+ *     holds for the member, their recurring gifts' included, and lifting the
+ *     mail provider's suppression of the address), made by both the purge and
+ *     the deceased scrub, run before their transaction opens; a failure of any
+ *     writes nothing, so the row stays eligible and the next run retries. All
+ *     are idempotent, which is what lets
  *     an erasure replay after a restore repeat them.
  *   - Every erasure writes an erasure_log row in the same transaction. The
  *     ledger, not personal_data_purged_at, decides which erasure shapes a row
@@ -150,10 +152,10 @@
  *   - outbox_emails enqueue: the notice telling a member an administrator
  *     corrected their profile, queued best-effort inside the correction's
  *     transaction and carrying what changed and why but never the values
- *   - on PII purge, the member's customer record deleted at the payment
- *     provider (PaymentAdapter) and their address lifted off the mail
+ *   - on PII purge, every customer record of the member's deleted at the
+ *     payment provider (PaymentAdapter) and their address lifted off the mail
  *     provider's suppression list (through the communication service); the
- *     deceased scrub makes the same two calls
+ *     deceased scrub makes the same calls
  *
  * Service shape: singleton object. Avatar upload is delegated to the factory
  * `createAvatarService(deps)` in `avatarService.ts` (uses MediaStorageAdapter).
@@ -1172,8 +1174,8 @@ const ANNOUNCEMENT_ERASED_NOTE = 'Closed on account erasure; the announcement wa
  *   - one erasure_log row (account_pii_purge) so backup restores re-apply
  *     the erasure
  *
- * Before that transaction, two copies held by outside providers go: the
- * member's customer record at the payment provider (the provider keeps the
+ * Before that transaction, the copies held by outside providers go: every
+ * customer record the payment provider holds for the member (it keeps the
  * transaction records the law requires), and their address on the mail
  * provider's suppression list. A failure of either throws with nothing written,
  * so the row stays eligible and the next run retries it.
@@ -1187,10 +1189,7 @@ async function purgeAccountPII(memberId: string): Promise<PurgeAccountPIIResult>
   if (!row) return { status: 'not_found' };
   if (row.fully_purged) return { status: 'already_purged' };
 
-  const stripeCustomerDeleted = row.stripe_customer_id !== null;
-  if (row.stripe_customer_id) {
-    await getPaymentAdapter().deleteCustomer(row.stripe_customer_id);
-  }
+  const stripeCustomerDeleted = await deletePaymentCustomers(memberId, row.stripe_customer_id);
   const sesSuppressionLifted = row.login_email !== null;
   if (row.login_email) {
     await getCommunicationService().liftAddressSuppression(row.login_email);
@@ -1300,6 +1299,23 @@ async function purgeAccountPII(memberId: string): Promise<PurgeAccountPIIResult>
 }
 
 /**
+ * Deletes every customer record the payment provider holds for a member: the
+ * one on their member row, and any other a recurring gift opened (two overlapping
+ * checkouts can each open one). Returns whether there was any. One the provider
+ * no longer holds counts as deleted, so a run that failed part way can be
+ * repeated from the start.
+ */
+async function deletePaymentCustomers(memberId: string, memberCustomerId: string | null): Promise<boolean> {
+  const giftRows = memberPurge.listGiftCustomerIds.all(memberId) as { stripe_customer_id: string }[];
+  const customerIds = new Set(giftRows.map((gift) => gift.stripe_customer_id));
+  if (memberCustomerId) customerIds.add(memberCustomerId);
+  for (const customerId of customerIds) {
+    await getPaymentAdapter().deleteCustomer(customerId);
+  }
+  return customerIds.size > 0;
+}
+
+/**
  * Row-level contact erasure for a deceased member whose grace period elapsed.
  * Narrower than the full purge: a deceased member's record keeps honoring
  * their contributions, so identity (real name, display name, bio, slug),
@@ -1319,7 +1335,7 @@ async function purgeAccountPII(memberId: string): Promise<PurgeAccountPIIResult>
  *     re-apply the erasure
  *
  * Before that transaction, the copies of their contact data held by outside
- * providers go: their customer record at the payment provider (the provider
+ * providers go: every customer record the payment provider holds for them (it
  * keeps the transaction records the law requires, and the deceased marking has
  * already ended any recurring gift), and their address on the mail provider's
  * suppression list. A failure of either throws with nothing written, so the
@@ -1336,10 +1352,7 @@ async function scrubDeceasedMemberPII(memberId: string): Promise<ScrubDeceasedMe
   if (row.contact_scrubbed) return { status: 'already_scrubbed' };
   if (!row.is_deceased) return { status: 'not_deceased' };
 
-  const stripeCustomerDeleted = row.stripe_customer_id !== null;
-  if (row.stripe_customer_id) {
-    await getPaymentAdapter().deleteCustomer(row.stripe_customer_id);
-  }
+  const stripeCustomerDeleted = await deletePaymentCustomers(memberId, row.stripe_customer_id);
   const sesSuppressionLifted = row.login_email !== null;
   if (row.login_email) {
     await getCommunicationService().liftAddressSuppression(row.login_email);

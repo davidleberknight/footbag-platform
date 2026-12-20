@@ -29,7 +29,9 @@
  * A scope may instead be cut into areas: each gathers every document section, in any
  * document, about one critical subject, so one reader sees every account of it, and
  * every operational file those sections name (a script, its remote half, Terraform,
- * Docker, the go-live code), read whole against every line that names it. A file is one
+ * Docker, the go-live code), read whole against every line that names it. A user story
+ * names no code file, so an area may also list single files, each read beside every line
+ * of the sections that govern it. A file is one
  * unit however many areas name it, and is read once: a later change to it, or to a line
  * about it, is checked by the session that makes it (the per-change doc sync and its
  * tests), never by sending the file back here. A run over areas reads, within its line budget (`runLines`), each area's
@@ -271,10 +273,12 @@ interface Slice { id: string; tier: Tier; writePath: boolean; units: Unit[]; has
 // An area gathers every section, in any document, about one critical subject, so one
 // reader sees every account of it together, and every file those sections name. A
 // section is `<file>#<heading>` and carries its subtree; where two references nest, the
-// deeper one decides. `files` adds the code under a directory whole. `exclude` names
+// deeper one decides. `files` adds the code under a directory whole, or one file read
+// beside the sections that govern it. `exclude` names
 // sections that wait outside the scope. Every section of a document an area or an
 // exclusion names must land in exactly one of them.
-interface Area { id: string; title: string; sections: string[]; files?: string[] }
+interface AreaFile { path: string; sections: string[] }
+interface Area { id: string; title: string; sections: string[]; files?: Array<string | AreaFile> }
 // `runLines` bounds what one run over an area scope reads, in place of a slice count.
 interface Scope { slices: string[]; perRun?: number; runLines?: number; areas?: Area[]; exclude?: string[]; ruling?: string }
 interface Ledger {
@@ -1135,7 +1139,8 @@ function unitFingerprint(text: string): string {
 
 /**
  * The file units of every area: each file its sections name, each remote half such a
- * script names, and the code under the area's own directories. A file is one unit
+ * script names, the code under the area's own directories, and the single files it lists
+ * beside the sections that govern them. A file is one unit
  * however many areas name it, carrying every area's lines about it, so it is read once
  * and reread only when the file or a line about it changes.
  */
@@ -1143,6 +1148,7 @@ function buildFileUnits(root: string, scope: Scope, assigned: Map<string, string
   const cites = new Map<string, Cite[]>();
   const areasOf = new Map<string, Set<string>>();
   const unresolved = new Set<string>();
+  const cache = new Map<string, Section[]>();
   const add = (f: string, area: string, cs: Cite[]): void => {
     const list = cites.get(f) ?? [];
     for (const c of cs) if (!list.some((x) => x.file === c.file && x.line === c.line)) list.push(c);
@@ -1153,8 +1159,17 @@ function buildFileUnits(root: string, scope: Scope, assigned: Map<string, string
     const named = namedFiles(root, dUnits.filter((u) => assigned.get(u.id) === a.id), candidates);
     named.unresolved.forEach((n) => unresolved.add(n));
     for (const [f, cs] of named.cites) add(f, a.id, cs);
-    for (const dir of a.files ?? []) {
-      for (const f of candidates.filter((x) => x.startsWith(`${dir.replace(/\/$/, '')}/`) && CODE_EXT.test(x))) add(f, a.id, []);
+    for (const entry of a.files ?? []) {
+      if (typeof entry === 'string') {
+        for (const f of candidates.filter((x) => x.startsWith(`${entry.replace(/\/$/, '')}/`) && CODE_EXT.test(x))) add(f, a.id, []);
+        continue;
+      }
+      if (!candidates.includes(entry.path)) refuse(`${a.id} names a file the audit cannot read: ${entry.path}`);
+      if (!entry.sections?.length) refuse(`${a.id} names no section that governs ${entry.path}`);
+      add(entry.path, a.id, entry.sections.flatMap((ref) => {
+        const { file, start, end } = resolveSection(root, ref, cache);
+        return Array.from({ length: end - start + 1 }, (_, k) => ({ file, line: start + k }));
+      }));
     }
     // A script's remote half does the work the script describes, so it is read with it.
     for (const f of [...cites.keys()].filter((x) => areasOf.get(x)!.has(a.id) && x.startsWith('scripts/'))) {

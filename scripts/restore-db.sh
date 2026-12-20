@@ -832,11 +832,12 @@ elif [[ -z "$SNAPSHOT_KEY" ]]; then
     fi
     die "no snapshots under routine/, hourly/ or daily/ in s3://${BUCKET} (has the backup timer ever run?). For the cutover rollback artifact, pass --pre-flip."
   fi
-  # The chosen point is read from the bucket it was found in, from here on by
-  # both halves: a routine copy found in the routine DR bucket is fetched from
-  # there. Both DR buckets are in the recovery region, so the region stands.
-  BUCKET="$(bucket_of "$SNAPSHOT_KEY")"
 fi
+# The snapshot is read from the bucket that carries it, from here on by both
+# halves, whether the search found it or the operator named it: a routine copy
+# is fetched from the routine DR bucket. Both DR buckets are in the recovery
+# region, so the region stands.
+BUCKET="$(bucket_of "$SNAPSHOT_KEY")"
 echo "    snapshot: s3://${BUCKET}/${SNAPSHOT_KEY}"
 
 # ── Local destination: a staging snapshot only ───────────────────────────────

@@ -109,7 +109,7 @@ describe('GET /freestyle/tricks/:slug — alias canonicalization', () => {
   it('renders the canonical slug at 200 (no redirect)', async () => {
     const res = await request(await createApp()).get('/freestyle/tricks/around_the_world');
     expect(res.status).toBe(200);
-    expect(res.text).toContain('around the world');
+    expect(res.text).toContain('Around the World');
   });
 
   it('renders the active canonical trick, not the alias target, when an alias row shares its slug', async () => {

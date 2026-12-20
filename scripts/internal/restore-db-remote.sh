@@ -1005,6 +1005,16 @@ swap_in() {
   fi
 }
 
+# Puts the database this run set aside back in place. A declared-damaged one was
+# never checkpointed, so its write-ahead log may hold committed rows its main
+# file lacks: the log goes back with it.
+swap_previous_in() {
+  swap_in "$superseded" || return 1
+  if [[ -f "$superseded_wal" ]]; then
+    cp -a "$superseded_wal" "${DB_FILE}-wal" || return 1
+  fi
+}
+
 # Recorded before the rename, so a run stopped between the rename and the line
 # after it still leaves a resume able to tell the database that was here (its
 # inode) from the snapshot (a different inode holding the snapshot's newest
@@ -1033,7 +1043,7 @@ installed_audit_id="$(sqlite3 -readonly "$DB_FILE" \
   || installed_audit_id="unreadable"
 if ! printf 'installed_inode=%s\ninstalled_audit_id=%s\n' "$(stat -c '%i' "$DB_FILE")" "$installed_audit_id" >> "$MARKER"; then
   crr_error "could not record the restored database in ${MARKER}; putting the previous database back and restarting."
-  swap_in "$superseded" || { crr_error "putting the previous database back ALSO failed. It is intact at ${superseded} and must be restored by hand before the service is used."; exit 1; }
+  swap_previous_in || { crr_error "putting the previous database back ALSO failed. It is intact at ${superseded} and must be restored by hand before the service is used."; exit 1; }
   previous_database_back
   exit 1
 fi
@@ -1047,7 +1057,7 @@ chmod 600 "$DB_FILE"
 # The snapshot is in place but cannot be served: the previous database goes back
 # and the run ends. The caller has already marked why.
 put_previous_back_and_exit() {
-  if ! swap_in "$superseded"; then
+  if ! swap_previous_in; then
     crr_error "putting the previous database back ALSO failed. It is intact at ${superseded} and must be restored by hand before the service is used."
     exit 1
   fi

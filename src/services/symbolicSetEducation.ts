@@ -28,6 +28,7 @@
  *
  * Adding a set: register an object in SET_PAGE_CONTENT.
  */
+import { trickDisplayName } from '../lib/trickDisplayName';
 import type { FreestyleTrickRow } from '../db/db';
 
 // ─────────────────────────────────────────────────────────────────────────
@@ -748,7 +749,7 @@ export function buildSetEducationContent(
     const row = dictBySlug.get(step.slug);
     return {
       ...step,
-      canonicalName: row?.canonical_name ?? step.slug,
+      canonicalName: trickDisplayName(row?.canonical_name ?? step.slug),
       adds:          row?.adds ?? null,
       detailHref:    `/freestyle/tricks/${step.slug}`,
       stepNumber:    idx + 1,
@@ -760,7 +761,7 @@ export function buildSetEducationContent(
     const row = dictBySlug.get(ex.slug);
     return {
       ...ex,
-      canonicalName: row?.canonical_name ?? ex.slug,
+      canonicalName: trickDisplayName(row?.canonical_name ?? ex.slug),
       adds:          row?.adds ?? null,
       detailHref:    `/freestyle/tricks/${ex.slug}`,
       isPilot:       !!row,

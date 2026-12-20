@@ -12,6 +12,8 @@ import { VIEW_HEADER } from './renderedStyleCapture';
 export interface WalkResult {
   /** View name to the first URL that rendered it. */
   views: Map<string, string>;
+  /** Every URL that answered with a page, in the order the walk met it. */
+  pages: string[];
   fetched: number;
   /** True when the walk stopped at its page budget with URLs still queued. */
   capped: boolean;
@@ -22,8 +24,9 @@ export interface WalkResult {
  * `__Host-` cookie and so always Secure, which the request API will not send
  * over the local stack's plain http although the browser will.
  */
-export async function walkViews(request: APIRequestContext, seeds: readonly string[], cookie: string | null, maxPages = 1500): Promise<WalkResult> {
+export async function walkViews(request: APIRequestContext, seeds: readonly string[], cookie: string | null, maxPages = 1500, urlsPerShape = URLS_PER_SHAPE): Promise<WalkResult> {
   const views = new Map<string, string>();
+  const pages: string[] = [];
   const seen = new Set<string>();
   const perShape = new Map<string, number>();
   const queue = [...seeds];
@@ -32,7 +35,7 @@ export async function walkViews(request: APIRequestContext, seeds: readonly stri
     if (seen.has(url) || walkSkips(url)) return;
     const shape = urlShape(url);
     const n = perShape.get(shape) ?? 0;
-    if (n >= URLS_PER_SHAPE) return;
+    if (n >= urlsPerShape) return;
     perShape.set(shape, n + 1);
     seen.add(url);
     queue.push(url);
@@ -53,7 +56,8 @@ export async function walkViews(request: APIRequestContext, seeds: readonly stri
     const view = headers[VIEW_HEADER];
     if (view && !views.has(view)) views.set(view, url);
     if (!(headers['content-type'] ?? '').includes('text/html')) continue;
+    if (res.status() === 200) pages.push(url);
     for (const target of extractTargets(await res.text(), url).gets) enqueue(target);
   }
-  return { views, fetched, capped: queue.length > 0 };
+  return { views, pages, fetched, capped: queue.length > 0 };
 }

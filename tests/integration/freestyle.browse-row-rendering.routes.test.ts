@@ -200,7 +200,7 @@ describe('dictionary trick row — required slots', () => {
     // own level page: ripwalk 4, mobius 5, montage 7.
     for (const [slug, level] of [['ripwalk', 4], ['mobius', 5], ['montage', 7]] as const) {
       const res = await page(`/freestyle/tricks/${level}`);
-      expect(res.text).toMatch(new RegExp(`<a[^>]*href="/freestyle/tricks/${slug}"[^>]*>${slug}</a>`));
+      expect(res.text).toMatch(new RegExp(`<a[^>]*href="/freestyle/tricks/${slug}"[^>]*>${slug.charAt(0).toUpperCase()}${slug.slice(1)}</a>`));
       // A distinct Detail control resolves to the same page, so the two agree.
       expect(res.text).toMatch(new RegExp(`<a[^>]*href="/freestyle/tricks/${slug}"[^>]*>Detail</a>`));
     }
@@ -390,7 +390,7 @@ describe('dictionary trick row — required slots', () => {
 describe('dictionary trick row — sparse and deep render through the same template', () => {
   it('Toe Stall (sparse) renders cleanly: linked name, Detail control, chain', async () => {
     const res = await page('/freestyle/tricks?view=add');
-    expect(res.text).toMatch(/<a[^>]*href="\/freestyle\/tricks\/toe_stall"[^>]*>toe stall<\/a>/);
+    expect(res.text).toMatch(/<a[^>]*href="\/freestyle\/tricks\/toe_stall"[^>]*>Toe Stall<\/a>/);
     expect(res.text).toMatch(/<a[^>]*href="\/freestyle\/tricks\/toe_stall"[^>]*>Detail<\/a>/);
     const toeStallRow = res.text.match(/data-trick-slug="toe_stall"[\s\S]*?<\/article>/);
     expect(toeStallRow).not.toBeNull();
@@ -512,7 +512,7 @@ describe('other dictionary views — per-view rendering contract', () => {
     expect(res.status).toBe(200);
     // ?view=modifier renders the modifier-grouped browse, not a component
     // alias. Active-toggle marker confirms the routing.
-    expect(res.text).toMatch(/class="trick-view-toggle-active">By modifier</);
+    expect(res.text).toMatch(/class="trick-view-toggle-active">By Modifier</);
   });
 
   it('every populated browse view renders the shared row stack', async () => {

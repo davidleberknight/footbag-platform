@@ -7,7 +7,7 @@
 {{#if content.notationDisplay}}
 <section class="content-section notation-display" aria-label="Movement notation">
   <div class="section-heading">
-    <h2>Movement notation</h2>
+    <h2>Movement Notation</h2>
     {{#if content.sectionSubtitles.movementNotation}}<p class="section-intro">{{content.sectionSubtitles.movementNotation}}</p>{{/if}}
   </div>
   <code class="notation-display-tokens">{{#each content.notationDisplay.tokens}}<span class="notation-token notation-{{cssRole}}" data-role="{{role}}" title="{{label}}">{{text}}</span>{{#unless @last}} {{/unless}}{{/each}}</code>
@@ -44,6 +44,6 @@
      when either notation section rendered. --}}
 {{#if (or content.notationDisplay content.operationalNotation)}}
 <p class="notation-glossary-link">
-  <a class="action-link" href="/freestyle/concepts#section-notation">How to read this notation</a>
+  <a class="action-link" href="/freestyle/concepts#section-notation">How to Read This Notation</a>
 </p>
 {{/if}}

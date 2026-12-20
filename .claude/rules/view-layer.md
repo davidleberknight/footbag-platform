@@ -7,6 +7,14 @@ paths:
   - "src/lib/outcomeNotice.ts"
   - "src/lib/titleCase.ts"
   - "src/content/**"
+  - "src/controllers/**"
+  - "src/web/helpers/**"
+  - "src/lib/handlebarsHelpers.ts"
+  - "src/lib/externalLinkMarkup.ts"
+  - "src/lib/newsMarkdown.ts"
+  - "src/lib/freestyleNotation.ts"
+  - "src/lib/heroLine.ts"
+  - "src/lib/multilineText.ts"
 ---
 
 # View-layer standard
@@ -170,20 +178,17 @@ confirm page that shows it. A standing caveat elsewhere is a callout.
   with `.form-fieldset`, never a bare `<fieldset>` (there is no base rule).
 - A new class enters only through a reviewed change adding it to
   `tests/unit/template-class-baseline.txt`; the default answer is an existing primitive.
-- Interface chrome (button and call-to-action labels, page titles, hero titles, section headings)
-  is Title Case. `toTitleCase()` in `src/lib/titleCase.ts` is the executable definition;
+- Interface chrome (button and call-to-action labels, page titles, hero titles, section headings,
+  and links standing alone in lists, cards and navigation, freestyle included) is Title Case. `toTitleCase()` in `src/lib/titleCase.ts` is the executable definition;
   `tests/unit/heading-case-conformance.test.ts` enforces it.
 - Text the platform did not write (an interpolated value, curator- or member-authored content) is
   never re-cased; casing is applied where the literal is authored, never at render time. Body copy,
-  help text, descriptions, empty states, error messages and the article subheads of the long-form
-  freestyle reference stay as written; a page title is chrome even there.
-- The gate covers heading tags and `.btn` labels in templates and `title:` literals in services, and
-  three things it does not cover follow the rule without being machine-checked. Service `label:`
-  keys: that one key carries both dropdown options, which are chrome, and tooltip prose, which is
-  not, so gating it would either misfire or need an exception list longer than the rule. The
-  freestyle and symbolic reference services, whose `title:` keys carry article section titles the
-  scan cannot tell apart from page titles. And any heading that interpolates a value, which is
-  skipped whole because the gate cannot separate the authored half from the borrowed one.
+  help text, descriptions, empty states and error messages stay as written.
+- The gate covers heading tags, `.btn` labels and standalone links in templates, and `title:` and
+  `label:` literals in services. Two things it does not cover follow the rule without being
+  machine-checked: a label with no link or heading around it, and a heading that interpolates a
+  value, which is skipped whole because the gate cannot separate the authored half from the
+  borrowed one.
 
 ## Visual standard
 
@@ -207,6 +212,36 @@ is the reference (`profile-section-conformance.test.ts`).
 What the browser draws is checked by `npm run test:rendered-style` (every page view at 390px and
 1280px, shrink-only baseline); `npm run style -- url <path>` runs the same rules on one dev-stack
 page.
+
+## Text and link standard
+
+One standard for every page, freestyle included; the trick dictionary and its notation are the only
+area with rules of their own, listed last.
+
+- Typeface: Inter for all text. JetBrains Mono (`.font-mono`, `--font-mono`) only where fixed-width
+  alignment is the meaning: tabular value columns, verbatim plain-text email, administrators' codes.
+- Size: the rem scale `style.css` already uses; a section `h2` is 20px at phone width.
+- Weight: 400 for reading; 600 for headings, labels, buttons, table headers, notation and `strong`;
+  700 for the page title and display figures only. No 500, 800, 900 or `bold`. The site logo is a
+  wordmark and keeps its own weight.
+- No italics in text the site writes: emphasis is `<strong>`, lesser text takes the muted colour. A
+  member's post and an official document keep their own emphasis inside `.markdown-body`.
+- Links are green. A link in running text is underlined at rest, classed or not; a link in a list,
+  card or navigation is plain at rest and underlined on hover and focus. `.action-link`, chips,
+  hashtags and buttons keep their own tier.
+- A link that leaves the site goes through `{{externalLink}}` (or `externalAnchor()` for stored
+  Markdown): new tab, the external-link icon, safe `rel`. A member's link adds `ugc nofollow`; an
+  administrator's or IFPA's does not.
+- Capitals: anything standing alone (heading, button, link in a list or card, label, tab) is Title
+  Case through `toTitleCase()`; a link inside a sentence follows the sentence. A name someone else
+  chose (a club, a member, a post) is never re-cased: mark a link that shows one `translate="no"`.
+  A slug shown as literal text in `<code>` stays as stored.
+- Freestyle: notation and formulas stay lowercase, semibold and colour-coded; a trick name is
+  capitalised everywhere it is shown as a name, through `trickDisplayName()`.
+- Checks: the convention gate refuses off-standard weights, slants and pixel sizes in `style.css`,
+  `<em>`/`<i>` in templates, and a new-tab link not drawn as an external link; `tests/unit/heading-case-conformance.test.ts` checks capitals in
+  templates and service labels; `npm run style -- site` audits every page a visitor reaches against
+  all of it.
 
 ## Detail-page order
 

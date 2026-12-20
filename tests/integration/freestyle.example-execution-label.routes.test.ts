@@ -51,21 +51,21 @@ describe('Execution notation heading label', () => {
   it('barrage (cohort) renders "Example execution" with the entry-surface caption', async () => {
     const res = await request(createApp()).get('/freestyle/tricks/barrage');
     expect(res.status).toBe(200);
-    expect(res.text).toContain('Example execution');
+    expect(res.text).toContain('Example Execution');
     expect(res.text).toContain('One common execution; the entry surface can vary.');
   });
 
   it('an ordinary compound keeps "Execution notation"', async () => {
     const res = await request(createApp()).get('/freestyle/tricks/spinning-whirl');
     expect(res.status).toBe(200);
-    expect(res.text).toContain('Execution notation');
-    expect(res.text).not.toContain('Example execution');
+    expect(res.text).toContain('Execution Notation');
+    expect(res.text).not.toContain('Example Execution');
   });
 
   it('a concrete base is not relabeled', async () => {
     const res = await request(createApp()).get('/freestyle/tricks/pendulum');
     expect(res.status).toBe(200);
-    expect(res.text).toContain('Execution notation');
-    expect(res.text).not.toContain('Example execution');
+    expect(res.text).toContain('Execution Notation');
+    expect(res.text).not.toContain('Example Execution');
   });
 });

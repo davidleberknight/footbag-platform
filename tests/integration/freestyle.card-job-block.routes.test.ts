@@ -244,7 +244,7 @@ describe('/freestyle/tricks — nicknames beside the name', () => {
     const res = await getPage('/freestyle/tricks/5');
     const row = mobiusRow(res.text);
     expect(row).toContain('class="dict-trick-row-nicknames"');
-    expect(row).toContain('möbius');
-    expect(row).toContain('toe mobius');
+    expect(row).toContain('Möbius');
+    expect(row).toContain('Toe Mobius');
   });
 });

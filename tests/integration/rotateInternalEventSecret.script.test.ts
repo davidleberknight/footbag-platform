@@ -116,6 +116,7 @@ function env(): NodeJS.ProcessEnv {
     FOOTBAG_HOST_SSH_BIN: join(work, 'bin', 'ssh-host'),
     ROTATE_INTERNAL_EVENT_SECRET_RESTART: join(work, 'bin', 'restart-host'),
     FOOTBAG_KNOWN_HOSTS: file('known_hosts'),
+    HOST_DB_LOCK_FILE: file('db.lock'),
     FOOTBAG_CR_REPORT_TO: '',
   };
   delete e.FOOTBAG_HOST_PASSWORD_HANDOFF;
@@ -198,6 +199,21 @@ describe('rotate-internal-event-secret.sh on staging', () => {
     expect((statSync(envFile).mode & 0o777).toString(8)).toBe('600');
     expect(r.stderr).toMatch(/---FOOTBAG-PROBLEM--- WARN .*was '640 root:root' before this run and is now 600 root:root/);
     expect(r.stderr).toMatch(/DONE WITH WARNINGS/);
+  });
+
+  it('refuses while a deploy is running on the host, changing nothing and restarting nothing', () => {
+    // Defect caught: a rotation beside a deploy, which rewrites the same file
+    // and on its way out shreds every copy staged beside it: the new value is
+    // lost, or the file the host boots from is the one shredded.
+    const holder = spawnSync('bash', ['-c', [
+      `echo "code deploy, process 1, started now" > ${JSON.stringify(file('db.lock'))}`,
+      `exec {fd}>>${JSON.stringify(file('db.lock'))}; flock -n "$fd"`,
+      `bash ${JSON.stringify(SCRIPT)} --target staging`,
+    ].join('\n')], { encoding: 'utf-8', input: `${PASSWORD}\n`, env: { ...process.env, ...env() }, ...SPAWN_GUARD });
+    expect(holder.status).toBe(1);
+    expect(holder.stderr).toMatch(/another database operation is running on this host \(code deploy/);
+    expect(envLines()).toEqual(BEFORE);
+    expect(existsSync(file('restart.seen'))).toBe(false);
   });
 
   it('refuses a value that is not 64 hex characters, changing nothing', () => {

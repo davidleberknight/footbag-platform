@@ -124,21 +124,21 @@
     {{/if}}
     <span class="trick-view-toggle-sep" aria-hidden="true">·</span>
     {{#if (eq content.activeView "family")}}
-      <span title="{{content.navSection.viewTitles.family}}" aria-current="page" class="trick-view-toggle-active">By family</span>
+      <span title="{{content.navSection.viewTitles.family}}" aria-current="page" class="trick-view-toggle-active">By Family</span>
     {{else}}
-      <a title="{{content.navSection.viewTitles.family}}" href="/freestyle/tricks?view=family">By family</a>
+      <a title="{{content.navSection.viewTitles.family}}" href="/freestyle/tricks?view=family">By Family</a>
     {{/if}}
     <span class="trick-view-toggle-sep" aria-hidden="true">·</span>
     {{#if (eq content.activeView "set")}}
-      <span title="{{content.navSection.viewTitles.set}}" aria-current="page" class="trick-view-toggle-active">By set</span>
+      <span title="{{content.navSection.viewTitles.set}}" aria-current="page" class="trick-view-toggle-active">By Set</span>
     {{else}}
-      <a title="{{content.navSection.viewTitles.set}}" href="/freestyle/tricks?view=set">By set</a>
+      <a title="{{content.navSection.viewTitles.set}}" href="/freestyle/tricks?view=set">By Set</a>
     {{/if}}
     <span class="trick-view-toggle-sep" aria-hidden="true">·</span>
     {{#if (eq content.activeView "modifier")}}
-      <span title="{{content.navSection.viewTitles.modifier}}" aria-current="page" class="trick-view-toggle-active">By modifier</span>
+      <span title="{{content.navSection.viewTitles.modifier}}" aria-current="page" class="trick-view-toggle-active">By Modifier</span>
     {{else}}
-      <a title="{{content.navSection.viewTitles.modifier}}" href="/freestyle/tricks?view=modifier">By modifier</a>
+      <a title="{{content.navSection.viewTitles.modifier}}" href="/freestyle/tricks?view=modifier">By Modifier</a>
     {{/if}}
   </nav>
 
@@ -259,7 +259,7 @@
   {{#each content.familyGroups}}
   <section class="content-section trick-family-group" id="family-{{familySlug}}">
     <div class="section-heading">
-      <h2><a href="{{siteHref familyHref}}">{{familyName}} family</a></h2>
+      <h2><a href="{{siteHref familyHref}}">{{familyName}} Family</a></h2>
       <span class="section-count">{{cards.length}}</span>
     </div>
     {{#if branchParentName}}

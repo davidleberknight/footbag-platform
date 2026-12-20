@@ -55,7 +55,7 @@ source "${SCRIPT_DIR}/lib/tool-versions.sh"
 # shellcheck source=lib/compose-build.sh
 source "${SCRIPT_DIR}/lib/compose-build.sh"
 
-usage() { sed -n '/^# Usage:/,/^# Test seams/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; }
+usage() { sed -n '/^# Usage:/,/^# Test seams/p' "${REPO_ROOT}/scripts/${BASH_SOURCE[0]##*/}" | sed 's/^# \{0,1\}//' >&2; }
 
 QUICK=0
 while (( $# )); do

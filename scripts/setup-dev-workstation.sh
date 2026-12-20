@@ -130,7 +130,7 @@ cd "$REPO_ROOT"
 source "${REPO_ROOT}/scripts/lib/closing-report.sh"
 
 usage() {
-  sed -n '2,/^set -eu/{/^set -eu/d;p;}' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,/^set -eu/{/^set -eu/d;p;}' "${REPO_ROOT}/scripts/${BASH_SOURCE[0]##*/}" | sed 's/^# \{0,1\}//'
   exit "${1:-0}"
 }
 

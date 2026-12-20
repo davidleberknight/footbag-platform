@@ -37,9 +37,9 @@ afterAll(() => cleanupTestDb(dbPath));
 // view param → expected active label.
 const VIEWS: Array<[string, string]> = [
   ['add', 'By ADD'],
-  ['family', 'By family'],
-  ['set', 'By set'],
-  ['modifier', 'By modifier'],
+  ['family', 'By Family'],
+  ['set', 'By Set'],
+  ['modifier', 'By Modifier'],
 ];
 
 // View values the dictionary does not offer; each renders the default view.

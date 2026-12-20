@@ -19,13 +19,7 @@
 // need to wrap with {{#if url}}.
 
 import Handlebars from 'handlebars';
-
-const ICON_SVG =
-  '<svg class="external-link-icon" viewBox="0 0 12 12" width="10" height="10" aria-hidden="true" focusable="false">' +
-  '<path d="M3 1h7a1 1 0 0 1 1 1v7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>' +
-  '<path d="M11 1L5 7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>' +
-  '<path d="M9 6v4a1 1 0 0 1-1 1H2a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>' +
-  '</svg>';
+import { EXTERNAL_LINK_ICON_SVG as ICON_SVG, bareAddress } from '../../lib/externalLinkMarkup';
 
 interface ExternalLinkOptions {
   hash?: { label?: string; class?: string };
@@ -33,12 +27,6 @@ interface ExternalLinkOptions {
 
 export function externalLinkIconHelper(): Handlebars.SafeString {
   return new Handlebars.SafeString(ICON_SVG);
-}
-
-// An address as a reader writes it, so "example.com" is the text of
-// https://www.example.com/.
-function bareAddress(text: string): string {
-  return text.trim().replace(/^https?:\/\//i, '').replace(/^www\./i, '').replace(/\/$/, '').toLowerCase();
 }
 
 export function externalLinkHelper(

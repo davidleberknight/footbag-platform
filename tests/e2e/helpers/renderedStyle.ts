@@ -17,7 +17,7 @@
  * 16, 24 and 32px (24px at most on a phone).
  */
 
-export const CAPTURE_SCHEMA = 3 as const;
+export const CAPTURE_SCHEMA = 4 as const;
 
 /**
  * The computed properties every element records, in a fixed order. The
@@ -36,6 +36,7 @@ export const STYLE_PROPS = [
   'font-size',
   'font-weight',
   'font-family',
+  'font-style',
   'line-height',
   'text-decoration-line',
   'text-transform',
@@ -112,6 +113,8 @@ export interface ElementRecord {
     ariaHidden?: true;
     disabled?: true;
     href?: true;
+    /** A link to one trick's own page. */
+    trick?: true;
     /** An image carrying both width and height attributes, which fix its shape before it loads. */
     sized?: true;
     role?: string;
@@ -121,6 +124,8 @@ export interface ElementRecord {
     type?: string;
     /** True when aria-label or an aria-labelledby target supplies a non-empty name. */
     named?: true;
+    /** Marked translate="no": a proper name, such as a club's, shown exactly as its owner wrote it. */
+    asWritten?: true;
   };
   rect: Rect;
   /** Present only on an element whose content overflows it, across or down: scroll and client sizes. */
@@ -190,6 +195,9 @@ export type RuleId =
   | 'text-subtle-used'
   | 'contrast-low'
   | 'link-no-cue-in-prose'
+  | 'type-off-standard'
+  | 'trick-name-case'
+  | 'link-label-case'
   | 'fieldset-bordered'
   | 'hidden-but-displayed'
   | 'field-without-visible-label'
@@ -468,6 +476,17 @@ const FIELD_TAGS = new Set(['input', 'select', 'textarea']);
 const UNLABELLED_INPUT_TYPES = new Set(['hidden', 'submit', 'button', 'reset', 'image']);
 // Input types that draw no text of their own, so their font size shows nothing.
 const TEXTLESS_INPUT_TYPES = new Set(['hidden', 'checkbox', 'radio', 'range', 'color', 'image']);
+// Blocks besides the paragraph that set links among words.
+const RUNNING_TEXT_TAGS = new Set(['li', 'dd', 'td', 'figcaption', 'label']);
+// Link tiers marked by weight or by a drawn box rather than by an underline.
+const NON_PROSE_LINK_CLASSES = ['action-link', 'tag-chip', 'hashtag'];
+// Text a member, an administrator or an official document wrote keeps its own emphasis.
+const AUTHORED_CLASSES = ['markdown-body'];
+// The families the site serves; every other name is a fallback or a stray typeface.
+const SITE_FAMILIES = new Set(['inter', 'jetbrains mono']);
+const SITE_WEIGHTS = new Set([400, 600, 700]);
+// From this size up, text is a page title or a display figure, the two roles that may take the heaviest weight.
+const DISPLAY_MIN_PX = 24;
 const MESSAGE_CLASSES = ['empty-state', 'form-notice', 'form-error-banner', 'form-success-banner', 'notice'];
 // The standard's metadata treatments, which may stay grey at any length:
 // source and provenance notes, citations, form hints and card bylines.
@@ -571,6 +590,37 @@ function inSentence(v: CaptureView, el: ElementRecord): boolean {
 
 // Notation and literal text, read symbol by symbol rather than as sentences.
 const LITERAL_TAGS = new Set(['code', 'kbd', 'samp']);
+
+/** Inside text the site did not write. */
+function authored(v: CaptureView, el: ElementRecord): boolean {
+  return [el, ...v.ancestors(el)].some((n) => AUTHORED_CLASSES.some((c) => v.hasClass(n, c)));
+}
+
+/** The words a link shows, its own and those of the elements inside it. */
+function labelOf(v: CaptureView, el: ElementRecord): string {
+  return [el, ...v.descendants(el)].map((n) => n.ownText).filter(Boolean).join(' ').trim();
+}
+
+/** True when every word a link shows sits in literal text, such as a slug set in `code`. */
+function literalLabel(v: CaptureView, el: ElementRecord): boolean {
+  const words = [el, ...v.descendants(el)].filter((n) => n.ownText);
+  return words.length > 0 && words.every((n) => LITERAL_TAGS.has(n.tag) || [...v.ancestors(n)].some((a) => LITERAL_TAGS.has(a.tag)));
+}
+
+/** How the drawn type of one element departs from the standard, or null. */
+function typeFault(v: CaptureView, el: ElementRecord): string | null {
+  const family = v.style(el, 'font-family').split(',')[0].replace(/["']/g, '').trim();
+  if (!SITE_FAMILIES.has(family.toLowerCase())) return `typeface ${family || 'unset'}`;
+  const weight = parseInt(v.style(el, 'font-weight'), 10);
+  if (!SITE_WEIGHTS.has(weight)) return `weight ${weight}`;
+  if (authored(v, el)) return null;
+  if (v.style(el, 'font-style') !== 'normal') return v.style(el, 'font-style');
+  if (/^h[2-6]$/.test(el.tag) && weight !== 600) return `${el.tag} at weight ${weight}`;
+  // The site logo is a wordmark, drawn at its own weight like an image.
+  const wordmark = [el, ...v.ancestors(el)].some((n) => v.hasClass(n, 'site-logo'));
+  if (weight === 700 && el.tag !== 'h1' && !v.within(el, 'h1') && !wordmark && v.px(el, 'font-size') < DISPLAY_MIN_PX) return 'weight 700 below display size';
+  return null;
+}
 
 /** The text of an element and of the inline words set in its lines, such as links and emphasis; literal text does not count. */
 function flowTextLen(v: CaptureView, el: ElementRecord): number {
@@ -962,7 +1012,7 @@ export const RULES: readonly Rule[] = [
   {
     id: 'link-no-cue-in-prose',
     applies: 'any',
-    requirement: 'A link inside a paragraph carries a cue besides colour: an underline, a border, or 3:1 contrast with the text around it.',
+    requirement: 'A link inside running text carries a cue besides colour: an underline, a border, or 3:1 contrast with the text around it.',
     check(v) {
       const out: Array<{ el: ElementRecord; measured: string }> = [];
       for (const el of v.elements) {
@@ -970,7 +1020,11 @@ export const RULES: readonly Rule[] = [
         // An image-only link has no text for an underline to mark.
         if (el.textLen === 0 && ![...v.descendants(el)].some((d) => d.textLen > 0)) continue;
         const block = [...v.ancestors(el)].find((a) => v.style(a, 'display') !== 'inline');
-        if (!block || (block.tag !== 'p' && block.tag !== 'blockquote')) continue;
+        if (!block) continue;
+        const paragraph = block.tag === 'p' || block.tag === 'blockquote';
+        // Elsewhere a link alone in its box is signalled by its place; one with words around it is not.
+        if (!paragraph && !(RUNNING_TEXT_TAGS.has(block.tag) && block.textLen > 0)) continue;
+        if (NON_PROSE_LINK_CLASSES.some((c) => v.hasClass(el, c))) continue;
         if (v.style(el, 'text-decoration-line').includes('underline')) continue;
         if (v.px(el, 'border-bottom-width') > 0 && v.style(el, 'border-bottom-style') !== 'none') continue;
         const bg = v.backgroundBehind(block) ?? WHITE;
@@ -981,6 +1035,47 @@ export const RULES: readonly Rule[] = [
         out.push({ el, measured: `no underline; ${fmt(ratio)}:1 against surrounding text` });
       }
       return out;
+    },
+  },
+  {
+    id: 'type-off-standard',
+    applies: 'any',
+    requirement: 'Text takes one of the two served typefaces, one of three weights by its role, and no slant outside text the site did not write.',
+    check(v) {
+      const out: Array<{ el: ElementRecord; measured: string }> = [];
+      for (const el of v.elements) {
+        if ((el.textLen === 0 && !showsControlText(el)) || !v.isPainted(el)) continue;
+        const fault = typeFault(v, el);
+        if (fault) out.push({ el, measured: fault });
+      }
+      return out;
+    },
+  },
+  {
+    id: 'trick-name-case',
+    applies: 'desktop',
+    requirement: 'The name of a trick is capitalised wherever it is shown as a name; lowercase is left to notation.',
+    check(v) {
+      return v.elements
+        .filter((el) => el.attrs.trick && v.isPainted(el) && !authored(v, el) && !v.within(el, 'code'))
+        .map((el) => ({ el, label: labelOf(v, el) }))
+        .filter(({ label }) => /^\p{Ll}/u.test(label))
+        .map(({ el, label }) => ({ el, measured: `"${label}"` }));
+    },
+  },
+  {
+    id: 'link-label-case',
+    applies: 'desktop',
+    requirement: 'A link standing alone starts with a capital, like a button; one inside a sentence follows the sentence.',
+    check(v) {
+      return v.elements
+        // A trick link has its own rule, an address or an identifier set as
+        // literal text is written as it is typed, and a name someone else
+        // chose is never re-cased.
+        .filter((el) => el.tag === 'a' && el.attrs.href && !el.attrs.trick && !el.attrs.asWritten && v.isPainted(el) && !authored(v, el) && !inSentence(v, el) && !literalLabel(v, el))
+        .map((el) => ({ el, label: labelOf(v, el) }))
+        .filter(({ label }) => /^\p{Ll}/u.test(label) && !/^\S*[.@/_]\S*$/.test(label))
+        .map(({ el, label }) => ({ el, measured: `"${label}"` }));
     },
   },
   {
@@ -1333,6 +1428,20 @@ export function evaluate(capture: Capture, ctx: RuleContext, only?: ReadonlySet<
     }
   }
   return findings;
+}
+
+/** How many pieces of text a page draws in each combination of typeface, size, weight and slant. */
+export function typeInventory(capture: Capture): Map<string, number> {
+  const v = new CaptureView(capture);
+  const out = new Map<string, number>();
+  for (const el of v.elements) {
+    if ((el.textLen === 0 && !showsControlText(el)) || !v.isPainted(el)) continue;
+    const family = v.style(el, 'font-family').split(',')[0].replace(/["']/g, '').trim();
+    const slant = v.style(el, 'font-style') === 'normal' ? '' : ` ${v.style(el, 'font-style')}`;
+    const key = `${family} ${fmt(v.px(el, 'font-size'))}px ${v.style(el, 'font-weight')}${slant}`;
+    out.set(key, (out.get(key) ?? 0) + 1);
+  }
+  return out;
 }
 
 /** Reads the table names a member-facing message must never show, from the schema text. */

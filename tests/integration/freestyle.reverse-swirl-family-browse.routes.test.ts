@@ -14,6 +14,7 @@
  * The fixture carries the six real members plus enough of the swirl family to
  * prove the two do not bleed into each other.
  */
+import { toTitleCase } from '../../src/lib/titleCase';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { cachedGet } from '../fixtures/cachedGet';
 
@@ -83,10 +84,11 @@ describe('the By Family browse', () => {
 
   it('names it as a family rather than as the slug it is keyed by', async () => {
     for (const html of [await familyView(), await familyView('rev_swirl')]) {
-      expect(html).not.toContain('Rev swirl');
-      expect(html).not.toContain('Rev Swirl');
+      // The family heading takes the family's own name; the trick stored as "rev swirl"
+      // still lists under it by its own name.
+      expect(html).not.toMatch(/Rev swirl family/i);
     }
-    expect(await familyView('rev_swirl')).toContain('Reverse Swirl family</a>');
+    expect(await familyView('rev_swirl')).toContain('Reverse Swirl Family</a>');
   });
 
   // Defect caught: the lineage's page counts other than its live membership.
@@ -124,7 +126,7 @@ describe('the raw family filter', () => {
   it('lists exactly the six members', async () => {
     const res = await page('/freestyle/tricks?family=rev_swirl');
     for (const t of REV_SWIRL_FAMILY) {
-      expect(res.text).toContain(t.name);
+      expect(res.text).toContain(toTitleCase(t.name));
     }
     for (const t of SWIRL_FAMILY.filter(s => s.slug !== 'swirl')) {
       expect(res.text).not.toContain(t.name);
@@ -137,7 +139,7 @@ describe('what the browse entry does not change', () => {
     const res = await page('/freestyle/tricks?family=swirl');
     expect(res.status).toBe(200);
     for (const t of SWIRL_FAMILY) {
-      expect(res.text).toContain(t.name);
+      expect(res.text).toContain(toTitleCase(t.name));
     }
     // The reverse-swirl six were never in this family; the registry entry does
     // not move a single row either way.

@@ -126,10 +126,10 @@ function setSection(html: string, slug: string): string {
 }
 
 describe('GET /freestyle/tricks?view=set', () => {
-  it('marks "By set" active in the view toggle, distinct from "By modifier"', async () => {
+  it('marks "By Set" active in the view toggle, distinct from "By Modifier"', async () => {
     const html = await page();
-    expect(html).toMatch(/class="trick-view-toggle-active">By set</);
-    expect(html).not.toMatch(/class="trick-view-toggle-active">By modifier</);
+    expect(html).toMatch(/class="trick-view-toggle-active">By Set</);
+    expect(html).not.toMatch(/class="trick-view-toggle-active">By Modifier</);
   });
 
   // Defect caught: a linked set loses its page, its heading stops linking to

@@ -115,7 +115,7 @@ FROM_STEP_GIVEN=0
 CHECKS_ONLY=0
 
 usage() {
-  sed -n '2,/^set -eu/{/^set -eu/d;p;}' "$0"
+  sed -n '2,/^set -eu/{/^set -eu/d;p;}' "${REPO_ROOT}/scripts/${BASH_SOURCE[0]##*/}"
   exit "${1:-0}"
 }
 

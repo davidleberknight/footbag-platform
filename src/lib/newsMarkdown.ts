@@ -13,7 +13,8 @@
  *   renders as its text alone. A link's Markdown title is not rendered.
  *   Every link carries `noopener noreferrer`; a
  *   member's post adds `ugc nofollow`, Google's marking for user-generated
- *   links.
+ *   links. A link to another site opens in a new tab with the external-link
+ *   class and icon, as every link that leaves the site does.
  * - Images render as their alt text and tables as their source text: posts
  *   carry text only.
  * - A level-1 heading renders as level 2, because the page's title is its one
@@ -27,6 +28,7 @@
  * page's meta description: the words the rendered body shows, without markup.
  */
 import { Marked, type Token, type Tokens } from 'marked';
+import { externalAnchor, isExternalHref } from './externalLinkMarkup';
 
 export interface NewsMarkdownOptions {
   /** True for a Community post: a member's words, whose links are marked as user content. */
@@ -71,6 +73,9 @@ function buildRenderer(memberAuthored: boolean): Marked {
         const inner = this.parser.parseInline(tokens);
         const target = safeHref(href);
         if (target === null) return inner;
+        if (isExternalHref(target)) {
+          return externalAnchor(escapeHtml(target), rel, inner, tokens.map(tokenText).join(''), target);
+        }
         return `<a href="${escapeHtml(target)}" rel="${rel}">${inner}</a>`;
       },
       image({ text }: Tokens.Image): string {

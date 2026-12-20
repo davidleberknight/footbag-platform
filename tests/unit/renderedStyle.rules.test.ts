@@ -16,6 +16,7 @@ import {
   parseColor,
   RULES,
   tableNamesFromSchema,
+  typeInventory,
   type Capture,
   type FocusRecord,
   type ElementRecord,
@@ -399,9 +400,11 @@ describe('link-no-cue-in-prose', () => {
     expect(hits(linkIn('p', { 'text-decoration-line': 'underline' }), 'link-no-cue-in-prose')).toEqual([]);
   });
 
-  it('leaves a link whose context signals it, such as a list item', () => {
-    // Navigation and link lists drop the resting underline by design.
-    expect(hits(linkIn('li', {}), 'link-no-cue-in-prose')).toEqual([]);
+  it('reports an unmarked link among the words of a list item, and leaves one that is the whole item', () => {
+    // A link list is signalled by its place; a link inside a sentence is lost in it without an underline.
+    expect(hits(linkIn('li', {}), 'link-no-cue-in-prose')).toHaveLength(1);
+    const alone = buildCapture(el('li', {}, el('a', { attrs: { href: true }, text: 'Rules', style: { color: 'rgb(14, 128, 80)' } })));
+    expect(hits(alone, 'link-no-cue-in-prose')).toEqual([]);
   });
 
   it('leaves a link that is only an image, which has no text for an underline to mark', () => {
@@ -409,6 +412,95 @@ describe('link-no-cue-in-prose', () => {
     const imageLink = buildCapture(el('p', { text: LONG },
       el('a', { attrs: { href: true }, style: { color: 'rgb(14, 128, 80)' } }, el('img', { rect: { w: 40, h: 40 } }))));
     expect(hits(imageLink, 'link-no-cue-in-prose')).toEqual([]);
+  });
+});
+
+describe('type-off-standard', () => {
+  const one = (style: Partial<Record<StyleProp, string>>, tag = 'p') => buildCapture(el(tag, { text: 'Words', style }));
+
+  it('reports a third typeface, a weight outside the three, a slant, and a role at the wrong weight', () => {
+    // Each of these is how one section comes to look as if it were set in a different font.
+    const faults = [
+      one({ 'font-family': 'Georgia, serif' }),
+      one({ 'font-weight': '500' }),
+      one({ 'font-weight': '800' }),
+      one({ 'font-style': 'italic' }),
+      one({ 'font-weight': '700' }, 'h2'),
+      one({ 'font-weight': '700' }, 'strong'),
+    ];
+    expect(faults.map((c) => hits(c, 'type-off-standard').length)).toEqual(faults.map(() => 1));
+  });
+
+  it('accepts the standard roles, and the emphasis of text the site did not write', () => {
+    // Flattening a member's own emphasis would change what they wrote.
+    const standard = [
+      one({}),
+      one({ 'font-family': '"JetBrains Mono", monospace' }, 'pre'),
+      one({ 'font-weight': '600' }, 'h2'),
+      one({ 'font-weight': '700', 'font-size': '36px' }, 'h1'),
+      one({ 'font-weight': '700', 'font-size': '32px' }, 'span'),
+      buildCapture(el('div', { cls: 'markdown-body' }, el('em', { text: 'really', style: { 'font-style': 'italic' } }))),
+    ];
+    expect(standard.flatMap((c) => hits(c, 'type-off-standard'))).toEqual([]);
+  });
+
+  it('lets the site logo keep its wordmark weight, and no other small bold text', () => {
+    // The logo is drawn like an image; a link beside it at the same weight is not.
+    const logo = buildCapture(el('a', { cls: 'site-logo', style: { 'font-weight': '700', 'font-size': '20px' } },
+      el('span', { text: 'Footbag', style: { 'font-weight': '700', 'font-size': '20px' } })));
+    const link = buildCapture(el('a', { cls: 'nav-link', text: 'Events', style: { 'font-weight': '700', 'font-size': '20px' } }));
+    expect(hits(logo, 'type-off-standard')).toEqual([]);
+    expect(hits(link, 'type-off-standard')).toHaveLength(1);
+  });
+});
+
+describe('typeInventory', () => {
+  it('counts drawn text by typeface, size, weight and slant, and leaves out what no reader sees', () => {
+    // The audit's count of looks is what shows the site converging; hidden or empty boxes would inflate it.
+    const page = buildCapture([
+      el('p', { text: 'One' }),
+      el('p', { text: 'Two' }),
+      el('p', { text: 'Note', style: { 'font-style': 'italic', 'font-size': '14.4px' } }),
+      el('p', { text: 'Hidden', style: { display: 'none' }, rect: { w: 0, h: 0 } }),
+      el('div'),
+    ]);
+    expect([...typeInventory(page)]).toEqual([['Inter 16px 400', 2], ['Inter 14.4px 400 italic', 1]]);
+  });
+});
+
+describe('label capitals', () => {
+  const link = (text: string, attrs: ElementRecord['attrs'] = {}, around = '') =>
+    buildCapture(el('li', { text: around }, el('a', { text, attrs: { href: true, ...attrs } })));
+
+  it('reports a lowercase trick name on its link, alone or in a sentence, and leaves notation', () => {
+    // One trick written two ways reads as two tricks to a newcomer.
+    expect(hits(link('spinning whirl', { trick: true }), 'trick-name-case')).toHaveLength(1);
+    expect(hits(link('mobius', { trick: true }, 'Compare it with'), 'trick-name-case')).toHaveLength(1);
+    expect(hits(link('Spinning Whirl', { trick: true }), 'trick-name-case')).toEqual([]);
+    const notation = buildCapture(el('code', {}, el('a', { text: 'whirl', attrs: { href: true, trick: true } })));
+    expect(hits(notation, 'trick-name-case')).toEqual([]);
+  });
+
+  it('reports a lowercase link standing alone, and leaves one in a sentence, an address and a hashtag', () => {
+    // A lowercase control beside capitalised ones reads as unfinished; the same words inside a sentence are right.
+    expect(hits(link('media'), 'link-label-case')).toHaveLength(1);
+    expect(hits(link('trick dictionary', {}, 'Browse the'), 'link-label-case')).toEqual([]);
+    expect(hits(link('example.com/club'), 'link-label-case')).toEqual([]);
+    expect(hits(link('#whirl'), 'link-label-case')).toEqual([]);
+  });
+
+  it('leaves a name marked as written exactly as its owner chose it', () => {
+    // Re-casing "team Twist" would rename a club its members named.
+    expect(hits(link('team Twist', { asWritten: true }), 'link-label-case')).toEqual([]);
+    expect(hits(link('team Twist'), 'link-label-case')).toHaveLength(1);
+  });
+
+  it('leaves an identifier set as literal text, such as a slug in code', () => {
+    // A slug is the stored key; capitalising it would show a key that does not exist.
+    const slug = buildCapture(el('a', { attrs: { href: true } }, el('code', { text: 'whirl' })));
+    const words = buildCapture(el('a', { attrs: { href: true } }, el('span', { text: 'whirl' })));
+    expect(hits(slug, 'link-label-case')).toEqual([]);
+    expect(hits(words, 'link-label-case')).toHaveLength(1);
   });
 });
 
@@ -900,6 +992,9 @@ const PLANTED: Record<string, () => { capture: Capture; selectors: string[]; ctx
   'text-subtle-used': () => ({ capture: buildCapture(el('span', { text: 'x', style: { color: 'rgb(138, 138, 138)' } })), selectors: ['body>span'] }),
   'contrast-low': () => ({ capture: buildCapture(el('p', { text: 'pale', style: { color: 'rgb(200, 200, 200)' } })), selectors: ['body>p'] }),
   'link-no-cue-in-prose': () => ({ capture: buildCapture(el('p', { text: 'See' }, el('a', { attrs: { href: true }, text: 'here', style: { color: 'rgb(14, 128, 80)' } }))), selectors: ['body>p>a'] }),
+  'type-off-standard': () => ({ capture: buildCapture(el('p', { text: 'x', style: { 'font-style': 'italic' } })), selectors: ['body>p'] }),
+  'trick-name-case': () => ({ capture: buildCapture(el('a', { text: 'whirl', attrs: { href: true, trick: true } })), selectors: ['body>a'] }),
+  'link-label-case': () => ({ capture: buildCapture(el('a', { text: 'media', attrs: { href: true } })), selectors: ['body>a'] }),
   'fieldset-bordered': () => ({ capture: buildCapture(el('fieldset', { style: { 'border-top-width': '2px', 'border-top-style': 'groove' } })), selectors: ['body>fieldset'] }),
   'hidden-but-displayed': () => ({ capture: buildCapture(el('div', { attrs: { hidden: true } })), selectors: ['body>div'] }),
   'field-without-visible-label': () => ({ capture: buildCapture(el('input', { visibleLabel: false })), selectors: ['body>input'] }),

@@ -45,8 +45,9 @@
 #     --target staging --address <address> --yes
 #
 # --admin-login reads the target's database through scripts/host-diagnostics.sh,
-# so it needs what that script needs: the operator credential file for the host
-# and the pinned host keys. Only a digest of the address crosses to the host.
+# so it needs what that script needs: the pinned host keys, and the host's sudo
+# password, read from the operator credential file on staging and typed at the
+# terminal on production. Only a digest of the address crosses to the host.
 #
 # Exits 0 when the address is not on the list (removed by this run, or never
 # there), 1 when it is still on it or could not be read or removed, and 2 on a
@@ -139,6 +140,12 @@ LIST="${TARGET} SES suppression list"
 # normalised sign-in address. MATCH (exit 0) and NO MATCH (exit 3) are answers;
 # anything else is a read that failed, and a failed read is never a match.
 if (( NEEDS_ADMIN_READ )); then
+  # Production's host password is never filed, so it is asked for here and
+  # handed to the read down a pipe; staging's read opens its own file.
+  if [[ "$TARGET" == production ]]; then
+    operator_password_acquire "footbag-production" \
+      || cr_die "the administrator read needs the production host sudo password; nothing was changed"
+  fi
   digest="$(printf '%s' "$ADDRESS" | sha256sum | cut -d' ' -f1)"
   diag_out="$(mktemp "$(_cr_tmp)/ses-admin-read.XXXXXX")"
   diag_rc=0
@@ -147,8 +154,14 @@ if (( NEEDS_ADMIN_READ )); then
   # read is refused below with its reason. Its one-line summary of that report
   # is not the reason, so it is passed over when quoting one.
   diag_report="$(mktemp "$(_cr_tmp)/ses-admin-read-report.XXXXXX")"
-  FOOTBAG_CR_REPORT_TO="$diag_report" bash "$DIAG_BIN" --target "$TARGET" admin-login-hash "$digest" \
-    </dev/null >"$diag_out" 2>&1 || diag_rc=$?
+  if [[ "$TARGET" == production ]]; then
+    FOOTBAG_CR_REPORT_TO="$diag_report" FOOTBAG_HOST_PASSWORD_HANDOFF=1 \
+      bash "$DIAG_BIN" --target "$TARGET" admin-login-hash "$digest" \
+      < <(printf '%s\n' "$SUDO_PASS") >"$diag_out" 2>&1 || diag_rc=$?
+  else
+    FOOTBAG_CR_REPORT_TO="$diag_report" bash "$DIAG_BIN" --target "$TARGET" admin-login-hash "$digest" \
+      </dev/null >"$diag_out" 2>&1 || diag_rc=$?
+  fi
   if (( diag_rc == 3 )) && grep -qx 'ADMIN-LOGIN NO MATCH' "$diag_out"; then
     echo "ERROR: ${TARGET}'s database does not read ${ADDRESS} as the sign-in address of a living administrator; nothing was changed." >&2
     cr_unproved "the removal of ${ADDRESS}: not a living administrator's sign-in address on ${TARGET}, and nothing was changed"

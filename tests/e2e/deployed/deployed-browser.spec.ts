@@ -10,11 +10,8 @@
  * It also follows each cited old footbag.org address through its redirect.
  *
  * On staging and on production alike it loads anonymous pages only, signs in as
- * nobody and submits nothing, so it writes nothing on the deployed host. The one
- * request a browser would otherwise send on its own, the policy-violation report
- * POST, is aborted before it leaves: a violation is still caught, through the
- * page's own listener, and the host's log is left alone. Every other request
- * that is not a GET or HEAD, from the browser or from the API client, is
+ * nobody and submits nothing, so it writes nothing on the deployed host. Any
+ * request that is not a GET or HEAD, from the browser or from the API client, is
  * blocked before it is sent and fails the test that made it, so a later change
  * to this spec cannot make a production run write.
  *

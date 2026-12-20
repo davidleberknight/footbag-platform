@@ -12,7 +12,8 @@
 # The halves that only start or stop the app take it too: the restart, held until
 # the stack answers ready, and the origin-failure rehearsal's stop. An app
 # started while one of the operations above has it stopped takes writes into a
-# database about to be replaced.
+# database about to be replaced. So does the rotation of the web-to-worker
+# secret, which rewrites the host env file a deploy also rewrites.
 #
 # The lock is the kernel's (flock) on a file under /run: it is released when the
 # process holding it ends, however it ends, and /run is emptied at boot, so no

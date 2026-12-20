@@ -52,8 +52,8 @@ const { dbPath } = setTestEnv('4192');
 // Dynamic import after env is set so db.ts picks up the test database path.
 // eslint-disable-next-line @typescript-eslint/consistent-type-imports
 let createApp: typeof import('../../src/app').createApp;
-// cachedGet-writes: the login, logout and CSP-report cases post inside a case
-// with fresh requests; none of them changes a page this file reads through the
+// cachedGet-writes: the login and logout cases post inside a case with fresh
+// requests; none of them changes a page this file reads through the
 // shared cache.
 const page = cachedGet(() => createApp());
 import { createTestSessionJwt } from '../fixtures/factories';
@@ -1256,90 +1256,6 @@ describe('GET /nonexistent-route', () => {
     const app = createApp();
     const res = await request(app).get('/this-route-does-not-exist');
     expect(res.text).toContain('Page Not Found');
-  });
-});
-
-// /csp-report logs only the standard `csp-report` key. Logging the whole
-// request body would let an attacker inflate CloudWatch log volume by
-// POSTing arbitrarily-structured JSON up to the body-parser cap.
-describe('POST /csp-report', () => {
-  // eslint-disable-next-line @typescript-eslint/consistent-type-imports
-  let loggerMod: typeof import('../../src/config/logger');
-  let warnSpy: ReturnType<typeof vi.spyOn> | undefined;
-
-  beforeAll(async () => {
-    loggerMod = await import('../../src/config/logger');
-  });
-
-  afterEach(() => {
-    warnSpy?.mockRestore();
-    warnSpy = undefined;
-  });
-
-  it('logs only the standard csp-report key, not the full body', async () => {
-    warnSpy = vi.spyOn(loggerMod.logger, 'warn').mockImplementation(() => undefined);
-    const app = createApp();
-    const realViolation = {
-      'csp-report': {
-        'document-uri': 'https://example.com/page',
-        'violated-directive': 'script-src',
-        'blocked-uri': 'inline',
-      },
-    };
-    // Attacker-controlled extra keys at the top level must not reach the log.
-    const inflatedBody = {
-      ...realViolation,
-      'attacker-padding': 'x'.repeat(50000),
-      'another-key': { nested: 'y'.repeat(20000) },
-    };
-    const res = await request(app)
-      .post('/csp-report')
-      .set('Content-Type', 'application/csp-report')
-      .send(JSON.stringify(inflatedBody));
-    expect(res.status).toBe(204);
-    expect(warnSpy).toHaveBeenCalledOnce();
-    const logged = warnSpy.mock.calls[0]![1] as Record<string, unknown>;
-    expect(logged.cspReport).toEqual(realViolation['csp-report']);
-    // No top-level field carries the inflated keys.
-    expect(JSON.stringify(logged)).not.toContain('attacker-padding');
-    expect(JSON.stringify(logged)).not.toContain('another-key');
-  });
-
-  // Opening an image or stylesheet directly shows it in the browser's own viewer,
-  // which the policy refuses; a log line there is noise nobody can act on, while
-  // the same violation on a rendered page is still reported.
-  it('drops a report from a static file opened directly, and keeps one from a page', async () => {
-    warnSpy = vi.spyOn(loggerMod.logger, 'warn').mockImplementation(() => undefined);
-    const infoSpy = vi.spyOn(loggerMod.logger, 'info').mockImplementation(() => undefined);
-    try {
-      const app = createApp();
-      const report = (documentUri: string) => JSON.stringify({
-        'csp-report': { 'document-uri': documentUri, 'violated-directive': 'style-src-attr', 'blocked-uri': 'inline' },
-      });
-      const asset = await request(app).post('/csp-report')
-        .set('Content-Type', 'application/csp-report').send(report('http://localhost:3000/img/ifpa-logo-large.png'));
-      expect(asset.status).toBe(204);
-      expect(warnSpy).not.toHaveBeenCalled();
-      expect(infoSpy).not.toHaveBeenCalled();
-
-      const pageReport = await request(app).post('/csp-report')
-        .set('Content-Type', 'application/csp-report').send(report('http://localhost:3000/ifpa/sanctioning-guidelines'));
-      expect(pageReport.status).toBe(204);
-      expect(warnSpy).toHaveBeenCalledOnce();
-    } finally {
-      infoSpy.mockRestore();
-    }
-  });
-
-  it('accepts application/reports+json (modern Reporting API)', async () => {
-    warnSpy = vi.spyOn(loggerMod.logger, 'warn').mockImplementation(() => undefined);
-    const app = createApp();
-    const res = await request(app)
-      .post('/csp-report')
-      .set('Content-Type', 'application/reports+json')
-      .send(JSON.stringify({ 'csp-report': { 'violated-directive': 'frame-src' } }));
-    expect(res.status).toBe(204);
-    expect(warnSpy).toHaveBeenCalledOnce();
   });
 });
 

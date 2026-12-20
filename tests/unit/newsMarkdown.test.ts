@@ -88,7 +88,7 @@ describe('renderNewsMarkdown: nothing executable comes out', () => {
   // Defect: a link title closes its quote and injects an event-handler attribute.
   it('renders a titled link with only its address and rel', () => {
     const html = news('[x](https://example.com "a\\" onmouseover=\\"alert(1)")');
-    expect(html).toContain('<a href="https://example.com" rel="noopener noreferrer">x</a>');
+    expect(html).toMatch(/<a href="https:\/\/example\.com" target="_blank" rel="noopener noreferrer" class="external-link">x<svg /);
     expect(html).not.toContain('onmouseover');
   });
 
@@ -121,8 +121,23 @@ describe('renderNewsMarkdown: link marking', () => {
   // or a member's link is passed search credit as if IFPA endorsed it.
   it('marks a member\'s links as user content and an administrator\'s not', () => {
     const md = '[shop](https://example.com/shop)';
-    expect(news(md)).toContain('<a href="https://example.com/shop" rel="noopener noreferrer">shop</a>');
-    expect(community(md)).toContain('<a href="https://example.com/shop" rel="ugc nofollow noopener noreferrer">shop</a>');
+    expect(news(md)).toContain('<a href="https://example.com/shop" target="_blank" rel="noopener noreferrer" class="external-link">shop');
+    expect(community(md)).toContain('<a href="https://example.com/shop" target="_blank" rel="ugc nofollow noopener noreferrer" class="external-link">shop');
+  });
+
+  // Defect: a link that leaves the site opens in place of the post, or
+  // carries no mark telling the reader it leaves; a link to a page of this
+  // site is marked as leaving it.
+  it('marks a link to another site as external and a site link as not', () => {
+    const html = news('[shop](https://example.com/shop) and [events](/events)');
+    expect(html).toMatch(/class="external-link">shop<svg class="external-link-icon"/);
+    expect(html).toContain('<a href="/events" rel="noopener noreferrer">events</a>');
+  });
+
+  // Defect: a link whose text is its own address carries a redundant icon.
+  it('draws no icon on a link whose text is its address', () => {
+    const html = news('See https://example.com today');
+    expect(html).toContain('class="external-link">https://example.com</a>');
   });
 
   // Defect: a bare web address is left unlinked, or a bare email address becomes a mail link.

@@ -407,12 +407,15 @@ AVAIL="$(df -B1 --output=avail "$DEST_ABS" | tail -n 1 | tr -d ' ')"
 
 # Objects not on the list are left out by name: they were never requested, so
 # they are not readable, and they are not part of the crawl the list vouches
-# for. A name holding a pattern character could leave out a listed file too;
-# the check below would then name it as missing.
+# for. The copy reads each name as a pattern, so its pattern characters are
+# bracketed: each name then matches itself and nothing else.
 COPY=(s3 cp "s3://${BUCKET}/mirror/" "$DEST_ABS/" --recursive --force-glacier-transfer
   --region "$BUCKET_REGION" --only-show-errors)
 N_EXTRAS=0
 while IFS= read -r extra; do
+  extra="${extra//\[/[[]}"
+  extra="${extra//\*/[*]}"
+  extra="${extra//\?/[?]}"
   COPY+=(--exclude "$extra")
   N_EXTRAS=$((N_EXTRAS + 1))
 done < "${WORK}/extras.txt"

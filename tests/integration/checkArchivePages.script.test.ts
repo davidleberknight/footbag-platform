@@ -101,6 +101,20 @@ describe('check-archive-pages.py: a sound edit passes', () => {
   });
 });
 
+describe('check-archive-pages.py: a page without words can still show something', () => {
+  it('accepts a titled page holding only a picture, and one whose words sit in a <header>', () => {
+    // Defect caught: a photo page refused as blank, or a page's own heading
+    // band taken for its <head> and thrown away.
+    const res = check({
+      'a/photo.html': '<html><head><meta charset="utf-8"><title>Photo</title></head><body><img src="p.jpg"></body></html>',
+      'a/p.jpg': Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0x10]),
+      'a/heading.html': '<html><head><meta charset="utf-8"><title>T</title></head><body><header>Results</header></body></html>',
+    });
+    expect(res.findings).toEqual([]);
+    expect(res.status, res.stderr).toBe(0);
+  });
+});
+
 describe('check-archive-pages.py: each archive promise is refused when broken', () => {
   // Each row: the files, the finding a broken edit must draw, and why it matters.
   const cases: Array<[string, Record<string, string | Buffer>, string]> = [
@@ -137,8 +151,14 @@ describe('check-archive-pages.py: each archive promise is refused when broken', 
     ['an off-site @import in a style block', { 'a.html': page('<style>@import \'https://fonts.example/css\';</style>x') }, 'a.html: off-site resource: <style> https://fonts.example/css'],
     ['an off-site url() in a style attribute', { 'a.html': page('<div style="background:url(//other.example/t.gif)">x</div>') }, 'a.html: off-site resource: <div style> http://other.example/t.gif'],
     ['an off-site url() in a stylesheet file', { 'a.css': 'h1 { background: url(https://other.example/h.png) }' }, 'a.css: off-site resource: stylesheet https://other.example/h.png'],
+    // A style rule naming the retired host goes dark at shutdown as a link does.
+    ['a live-host url() in a stylesheet file', { 'a.css': 'h1 { background: url(http://www.footbag.org/h.gif) }' }, 'a.css: live-host reference: stylesheet http://www.footbag.org/h.gif'],
+    ['a live-host @import in a style block', { 'a.html': page('<style>@import "http://footbag.org/site.css";</style>x') }, 'a.html: live-host reference: <style> http://footbag.org/site.css'],
+    ['a live-host url() in a style attribute', { 'a.html': page('<div style="background:url(http://sites.footbag.org/t.gif)">x</div>') }, 'a.html: live-host reference: <div style> http://sites.footbag.org/t.gif'],
     // A husk renders nothing for a member who follows a link to it.
     ['an empty page', { 'a.html': page('<div id="mirror-archive-banner">Archive</div>  ') }, 'a.html: empty page:'],
+    // A title, a style rule and a comment are not content: the page is still blank.
+    ['a titled page with nothing in it', { 'a.html': '<html><head><meta charset="utf-8"><title>Event results</title><style>td { color: red }</style></head><body><!-- <img src="x.jpg"> --><STYLE>p { margin: 0 }</STYLE> </body></html>' }, 'a.html: empty page:'],
     // A link to a key neither the bucket nor the edit holds is a broken page.
     ['a dead link', { 'a.html': page('<a href="missing.html">m</a>') }, 'a.html: dead link: missing.html'],
     // Code by file type: a static archive cannot hold anything that runs.

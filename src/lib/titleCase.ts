@@ -22,7 +22,8 @@
  */
 
 /**
- * The words that stay lowercase inside a title, unless they land first or last.
+ * The words that stay lowercase inside a title, unless they land first or last,
+ * or open a new part of it after a colon, a question mark or the like.
  * Kept as an ordered array as well as a set so the view-layer rule and any
  * message can render the list in a stable order rather than a hash order.
  */
@@ -80,7 +81,8 @@ function capitaliseFirstLetter(segment: string): string {
 
 /**
  * Apply the rule to one whitespace-delimited word. `isEdge` marks the first and
- * last words of the title, where a minor word is capitalised like any other.
+ * last words of the title, and the first after a colon or a sentence end, where
+ * a minor word is capitalised like any other.
  *
  * A hyphen is not a word boundary, so "consecutive-kicks" becomes
  * "Consecutive-kicks" and only the leading segment is touched. Treating each
@@ -131,7 +133,8 @@ export function toTitleCase(text: string): string {
   return parts
     .map((part, i) => {
       if (part.trim().length === 0) return part;
-      return caseWord(part, i === first || i === last);
+      const opensPart = i > first && /[:?!.]$/.test(parts[i - 2]);
+      return caseWord(part, i === first || i === last || opensPart);
     })
     .join('');
 }

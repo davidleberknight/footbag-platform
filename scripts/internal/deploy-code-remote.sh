@@ -891,8 +891,21 @@ ensure_swapfile() {
   if grep -qx /swapfile <<< "$(swapon --show=NAME --noheadings)"; then
     echo "== Swapfile already active"
   else
+    # Made only where 500 MB stays free beside it, the room this deploy itself
+    # asks for: a host without swap runs, one with a full disk does not.
+    local free_mb
+    rm -f /swapfile   # an inactive leftover is remade below
+    free_mb="$(df -Pm / | awk 'NR == 2 { print $4 }')" || free_mb=""
+    if [[ ! "$free_mb" =~ ^[0-9]+$ ]] || (( free_mb < size_mb + 500 )); then
+      crr_warn "no ${size} disk swapfile was made: the disk has ${free_mb:-an unreadable number of} MB free and needs $((size_mb + 500)). Free space with scripts/reclaim-host-disk.sh, then deploy again."
+      return 0
+    fi
     echo "== Provisioning ${size} disk swapfile..."
-    fallocate -l "$size" /swapfile || dd if=/dev/zero of=/swapfile bs=1M count="$size_mb"
+    if ! { fallocate -l "$size" /swapfile || dd if=/dev/zero of=/swapfile bs=1M count="$size_mb"; }; then
+      rm -f /swapfile
+      crr_warn "the ${size} disk swapfile could not be written, so this host has no disk swap. Check its disk, then deploy again."
+      return 0
+    fi
     chmod 600 /swapfile
     mkswap /swapfile
     swapon /swapfile

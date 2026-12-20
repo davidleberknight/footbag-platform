@@ -52,9 +52,12 @@
 # takes the newest one that is not a deletion (or the one --version-id names,
 # for state that is present but wrong), downloads it to a private temporary file
 # shredded on exit, checks it is readable Terraform state (it is this tree's
-# because it comes from this tree's own key's history), shows its serial
-# and date, takes a typed APPLY, and copies it back as the current version, which
-# keeps every other version as history. It then proves the bucket's current
+# because it comes from this tree's own key's history), takes Terraform's own
+# lock on the state, refuses if the state changed since the run first read it,
+# shows the version's serial and date, takes a typed APPLY, and copies it back as
+# the current version, which keeps every other version as history. The lock is
+# held until the copy is proven, so no plan or apply runs over the restore; a
+# lock someone else holds is refused and left alone. It then proves the bucket's current
 # object is the one verified and that a plan of the shared tree shows no changes.
 # With no earlier version to restore from it refuses: that is a rebuild for a
 # person to decide, not something to attempt by default.
@@ -104,7 +107,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO_ROOT"
 
 usage() {
-  sed -n '2,/^set -eu/{/^set -eu/d;p;}' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,/^set -eu/{/^set -eu/d;p;}' "${REPO_ROOT}/scripts/${BASH_SOURCE[0]##*/}" | sed 's/^# \{0,1\}//'
   exit "${1:-0}"
 }
 
@@ -233,21 +236,68 @@ if (( RESTORE )); then
     "$TF_BIN" -chdir="$TREE" plan -input=false -detailed-exitcode "${var_args[@]}"
   }
 
-  # Every exit shreds the copies of state, and undoes what an unfinished drill
-  # still holds: its marker, by its own version id, and its lock. Neither undo
-  # touches anything this run did not create.
+  # Every exit shreds the copies of state, and undoes what an unfinished run
+  # still holds: its lock, only while the lock there carries this run's own ID,
+  # and a drill's marker, by its own version id. Neither undo touches anything
+  # this run did not create.
   STATE_COPY=""
   CURRENT_COPY=""
-  LOCK_BODY=""
+  LOCK_FILE=""
+  LOCK_ID=""
   LOCK_HELD=0
   DELETING=0
   MARKER_ID=""
+  AWS_ERR=""
+
+  current_version() {
+    "$AWS_BIN" s3api head-object --bucket "$BUCKET" --key "$KEY" --region "$REGION" --query VersionId --output text
+  }
+  # state_now: "absent", or "version <id>" of the current state object. Only
+  # AWS's own not-found is absent; any other failure is returned with its words.
+  state_now() {
+    local id
+    if id="$(current_version 2>"$AWS_ERR")"; then printf 'version %s' "$id"; return 0; fi
+    if grep -qE '\((404|NoSuchKey|NotFound)\)' "$AWS_ERR"; then printf 'absent'; return 0; fi
+    echo "ERROR: could not read the current ${TREE_NAME} state's version; AWS answered: $(tail -n 1 "$AWS_ERR")" >&2
+    return 1
+  }
+
+  # take_lock <operation>: Terraform's own lock, a conditional create refused
+  # when anyone holds it. Without it a plan or apply could start while the state
+  # is being replaced. It counts as held from before the write, because a stop
+  # or an error part way through it may still have created the lock.
+  take_lock() {
+    LOCK_FILE="$(mktemp)"
+    LOCK_ID="$(cat /proc/sys/kernel/random/uuid)"
+    printf '{"ID":"%s","Operation":"%s","Info":"","Who":"bootstrap-shared-state.sh","Version":"","Created":"%s","Path":"%s/%s"}\n' \
+      "$LOCK_ID" "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$BUCKET" "$KEY" > "$LOCK_FILE"
+    LOCK_HELD=1
+    if ! "$AWS_BIN" s3api put-object --bucket "$BUCKET" --key "${KEY}.tflock" --region "$REGION" \
+         --if-none-match '*' --body "$LOCK_FILE" >/dev/null; then
+      echo "REFUSING: the lock on the ${TREE_NAME} state could not be taken, so somebody may be planning or applying it. Nothing changed." >&2
+      exit 1
+    fi
+  }
+  # release_lock: removes the lock only when the one in the bucket is this run's.
   release_lock() {
+    local found
     (( LOCK_HELD )) || return 0
+    if ! "$AWS_BIN" s3api get-object --bucket "$BUCKET" --key "${KEY}.tflock" --region "$REGION" \
+         "$LOCK_FILE" >/dev/null 2>"$AWS_ERR"; then
+      if grep -qE '\((404|NoSuchKey|NotFound)\)' "$AWS_ERR"; then LOCK_HELD=0; return 0; fi
+      echo "ERROR: this run's lock at s3://${BUCKET}/${KEY}.tflock could not be read back, so it was not removed and every ${TREE_NAME} plan may be refused; AWS answered: $(tail -n 1 "$AWS_ERR")" >&2
+      return 1
+    fi
+    found="$(jq -r '.ID // empty' "$LOCK_FILE" 2>/dev/null)" || found=""
+    if [[ "$found" != "$LOCK_ID" ]]; then
+      echo "The lock at s3://${BUCKET}/${KEY}.tflock is somebody else's, so it is left in place." >&2
+      LOCK_HELD=0
+      return 0
+    fi
     if "$AWS_BIN" s3api delete-object --bucket "$BUCKET" --key "${KEY}.tflock" --region "$REGION" >/dev/null; then
       LOCK_HELD=0
     else
-      echo "ERROR: the drill's lock at s3://${BUCKET}/${KEY}.tflock could not be removed, so every ${TREE_NAME} plan is refused until it is." >&2
+      echo "ERROR: this run's lock at s3://${BUCKET}/${KEY}.tflock could not be removed, so every ${TREE_NAME} plan is refused until it is." >&2
       return 1
     fi
   }
@@ -256,7 +306,6 @@ if (( RESTORE )); then
     for copy in "$STATE_COPY" "$CURRENT_COPY"; do
       [[ -z "$copy" ]] || shred -u "$copy" 2>/dev/null || rm -f "$copy"
     done
-    [[ -z "$LOCK_BODY" ]] || rm -f "$LOCK_BODY"
     if (( DELETING )); then
       if [[ -n "$MARKER_ID" ]] && "$AWS_BIN" s3api delete-object --bucket "$BUCKET" --key "$KEY" \
            --version-id "$MARKER_ID" --region "$REGION" >/dev/null; then
@@ -266,21 +315,21 @@ if (( RESTORE )); then
         echo "       Recover it with: bash scripts/bootstrap-shared-state.sh --restore-state --tree ${TREE_NAME}" >&2
       fi
     fi
+    # A lock it could not give back is already reported by name.
     release_lock || true
+    rm -f -- ${LOCK_FILE:+"$LOCK_FILE"} ${AWS_ERR:+"$AWS_ERR"}
   }
   trap restore_cleanup EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
   trap 'exit 129' HUP
+  AWS_ERR="$(mktemp)"
 
   if (( DRILL )); then
     state_in_bucket || {
       echo "REFUSING: s3://${BUCKET}/${KEY} is already missing, which is the real thing and not a drill." >&2
       echo "         Recover it with --restore-state --tree ${TREE_NAME}. Nothing changed." >&2
       exit 1
-    }
-    current_version() {
-      "$AWS_BIN" s3api head-object --bucket "$BUCKET" --key "$KEY" --region "$REGION" --query VersionId --output text
     }
     DRILLED_VERSION="$(current_version)" && [[ "$DRILLED_VERSION" =~ ^[A-Za-z0-9._-]+$ && "$DRILLED_VERSION" != "null" && "$DRILLED_VERSION" != "None" ]] || {
       echo "REFUSING: the current state has no version id, so a deletion of it could not be recovered. Nothing changed." >&2
@@ -295,18 +344,9 @@ if (( RESTORE )); then
       exit 1
     fi
 
-    # Terraform's own lock: a conditional create, refused when anyone holds it,
-    # and held until the state is back. Without it a plan or apply started while
-    # the state is missing would set about creating every resource again.
-    LOCK_BODY="$(mktemp)"
-    printf '{"ID":"%s","Operation":"state recovery drill","Info":"","Who":"bootstrap-shared-state.sh --drill","Version":"","Created":"%s","Path":"%s/%s"}\n' \
-      "$(cat /proc/sys/kernel/random/uuid)" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$BUCKET" "$KEY" > "$LOCK_BODY"
-    if ! "$AWS_BIN" s3api put-object --bucket "$BUCKET" --key "${KEY}.tflock" --region "$REGION" \
-         --if-none-match '*' --body "$LOCK_BODY" >/dev/null; then
-      echo "REFUSING: the lock on the ${TREE_NAME} state could not be taken, so somebody may be planning or applying it. Nothing changed." >&2
-      exit 1
-    fi
-    LOCK_HELD=1
+    # Held until the state is back: a plan or apply started while the state is
+    # missing would set about creating every resource again.
+    take_lock "state recovery drill"
     if [[ "$(current_version)" != "$DRILLED_VERSION" ]]; then
       echo "REFUSING: the ${TREE_NAME} state changed while this run was checking it. Run the drill again. Nothing changed." >&2
       exit 1
@@ -331,6 +371,13 @@ if (( RESTORE )); then
       exit 1
     fi
     echo "== The state object now reads as missing; recovering it"
+  fi
+
+  # What the state is now, so a change while this run checks is caught under the
+  # lock. The drill took its own reading and its own lock above.
+  STATE_BEFORE=""
+  if (( ! DRILL )); then
+    STATE_BEFORE="$(state_now)" || { echo "       Nothing changed." >&2; exit 1; }
   fi
 
   if state_in_bucket && [[ -z "$VERSION_ID" ]]; then
@@ -378,6 +425,17 @@ if (( RESTORE )); then
   fi
   serial="$(jq -r '.serial' "$STATE_COPY")"
   resources="$(jq -r '.resources | length' "$STATE_COPY")"
+
+  # Taken before the question, so what the operator approves is what is there
+  # when the copy is made.
+  if (( ! DRILL )); then
+    take_lock "state restore"
+    STATE_LOCKED="$(state_now)" || { echo "       Nothing changed." >&2; exit 1; }
+    if [[ "$STATE_LOCKED" != "$STATE_BEFORE" ]]; then
+      echo "REFUSING: the ${TREE_NAME} state changed while this run was checking it. Run it again. Nothing changed." >&2
+      exit 1
+    fi
+  fi
 
   echo ""
   echo "About to make version ${VERSION_ID} the current state of the ${TREE_NAME} tree."

@@ -329,7 +329,9 @@ const DRIVERS: Driver[] = [
     },
   },
   {
-    operation: 'purgeAccountPII',
+    // The erasure and the deceased scrub share this one provider call, and each
+    // writes its own transaction after it, so each has its own fault here.
+    operation: 'deletePaymentCustomers',
     name: 'account erasure after the payment customer is deleted',
     run: async () => {
       // The customer is deleted at the provider, then the erasure's own
@@ -377,7 +379,7 @@ const DRIVERS: Driver[] = [
     },
   },
   {
-    operation: 'scrubDeceasedMemberPII',
+    operation: 'deletePaymentCustomers',
     name: 'deceased contact scrub after the payment customer is deleted',
     run: async () => {
       // The same shape as the full purge: the provider calls succeed, then the

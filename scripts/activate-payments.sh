@@ -81,9 +81,11 @@
 # the live payment adapter that disarming has just removed. Deactivation returns
 # both Stripe parameters and the rotation twin to the placeholder and removes the
 # signing-secret lines from the host env file, so the next activation is a first
-# activation again. It requires the host to be dark already: removing the secret
-# from a live-adapter host would fail signature verification immediately and
-# refuse to boot on the next restart. It reads no secret and prompts for none.
+# activation again. It requires the host to be dark already, and the payments
+# arming switch in Parameter Store to read dark: removing the secret from a
+# live-adapter host would fail signature verification immediately and refuse to
+# boot on the next restart, and an armed switch makes the host live on the next
+# deploy. It reads no secret and prompts for none.
 #
 # Usage (every mode that touches the host needs its sudo password; --dry-run
 # opens no connection and needs none).
@@ -238,7 +240,10 @@ create_endpoint_via_api() {
 
   # Stripe delivers every event to every enabled destination, so a second one
   # silently takes a copy of all live traffic. Listing first costs one call.
-  curl -s --config "$work/curlrc" https://api.stripe.com/v1/webhook_endpoints -o "$work/existing.json"
+  if ! curl -sS --max-time 60 --config "$work/curlrc" https://api.stripe.com/v1/webhook_endpoints -o "$work/existing.json"; then
+    echo "ERROR: could not reach Stripe to list the endpoints (curl's reason is above). Nothing was created; run it again." >&2
+    eval "$cleanup_work"; return 1
+  fi
   if [[ -n "$(jq -r '.error.message // empty' "$work/existing.json")" ]]; then
     echo "ERROR from Stripe listing endpoints: $(jq -r '.error.message' "$work/existing.json")" >&2
     eval "$cleanup_work"; return 1
@@ -254,9 +259,14 @@ create_endpoint_via_api() {
   local curl_args=() evt
   for evt in $REQUIRED_WEBHOOK_EVENTS; do curl_args+=(-d "enabled_events[]=$evt"); done
 
-  curl -s --config "$work/curlrc" https://api.stripe.com/v1/webhook_endpoints \
-    -d url="$url" -d api_version="$STRIPE_API_VERSION" "${curl_args[@]}" \
-    -o "$work/created.json"
+  if ! curl -sS --max-time 60 --config "$work/curlrc" https://api.stripe.com/v1/webhook_endpoints \
+      -d url="$url" -d api_version="$STRIPE_API_VERSION" "${curl_args[@]}" \
+      -o "$work/created.json"; then
+    echo "ERROR: no answer from Stripe to the request to create the endpoint (curl's reason is above)," >&2
+    echo "       so it may or may not exist. Look for $url in the Dashboard," >&2
+    echo "       delete it if it is there, then run this again." >&2
+    eval "$cleanup_work"; return 1
+  fi
 
   if [[ -n "$(jq -r '.error.message // empty' "$work/created.json")" ]]; then
     echo "ERROR from Stripe creating the endpoint: $(jq -r '.error.message' "$work/created.json")" >&2
@@ -596,7 +606,8 @@ if (( DRY_RUN )); then
       echo "  2. Stage $HOST_ENV_PATH down from $SSH_ALIAS; refuse unless"
       echo "     SECRETS_ADAPTER=live is set there, and REFUSE if"
       echo "     PAYMENT_ADAPTER=live: disarm payments first, or the host fails every"
-      echo "     delivery at once and refuses to boot on its next restart"
+      echo "     delivery at once and refuses to boot on its next restart. REFUSE too"
+      echo "     if /footbag/$TARGET/app/payments_armed reads anything but dark"
       echo "  3. Return all three parameters to the placeholder:"
       echo "       $SSM_PARAM"
       echo "       $SSM_WEBHOOK_PARAM"
@@ -1060,6 +1071,25 @@ case "$MODE" in
       echo "       then: scripts/arming.sh --target $TARGET --switch payments --state dark \\" >&2
       echo "         --profile ${AWS_PROFILE_ARG:-<profile>}" >&2
       exit 1
+    fi
+    # The host shows only what the last deploy set. Payments armed since then go
+    # live on the next one, which would find the credentials gone. A switch that
+    # does not exist arms nothing; any other failed read refuses.
+    if [[ -z "$ENV_FILE_OVERRIDE" ]]; then
+      armed_param="/footbag/${TARGET}/app/payments_armed"
+      if ! armed_now="$(read_ssm_secret "$armed_param")"; then
+        armed_err="$(ssm_read_error "$armed_param")"
+        [[ "$armed_err" == *"(ParameterNotFound)"* ]] \
+          || cr_die "could not read $armed_param, so whether payments are armed is unknown. Nothing has been changed: $(tail -n 1 <<<"$armed_err")"
+        armed_now="dark"
+      fi
+      if [[ "$armed_now" != "dark" ]]; then
+        echo "ERROR: payments are armed ($armed_param reads '$armed_now'), so the next deploy" >&2
+        echo "       would take this host live with no credentials. Disarm first:" >&2
+        echo "       scripts/arming.sh --target $TARGET --switch payments --state dark \\" >&2
+        echo "         --profile ${AWS_PROFILE_ARG:-<profile>}" >&2
+        exit 1
+      fi
     fi
     if [[ -z "$CURRENT_WS" && -z "$PREVIOUS_WS" ]]; then
       echo "No STRIPE_WEBHOOK_SECRET on the host; resetting the parameters only."

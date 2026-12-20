@@ -17,8 +17,8 @@
     {{#each content.stateLabels}}<span class="badge badge-tier">{{this}}</span>{{/each}}
   </div>
 
-  <p><a href="{{content.publicHref}}">View the public club page</a></p>
-  <p><a href="{{content.auditHistoryHref}}">This club's history in the audit log</a></p>
+  <p><a href="{{content.publicHref}}">View the Public Club Page</a></p>
+  <p><a href="{{content.auditHistoryHref}}">This Club's History in the Audit Log</a></p>
 
   <section>
     <div class="section-heading"><h2>Club Details</h2></div>
@@ -36,7 +36,7 @@
       {{#each content.leaders}}
         <div class="card">
           <div class="card-title">{{displayName}} <span class="badge">{{roleLabel}}</span></div>
-          <p class="m-0 mt-1"><a href="{{recordHref}}">Open their member record</a></p>
+          <p class="m-0 mt-1"><a href="{{recordHref}}">Open Their Member Record</a></p>
         </div>
       {{/each}}
     {{else}}

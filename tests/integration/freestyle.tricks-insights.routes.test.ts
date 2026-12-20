@@ -475,7 +475,7 @@ describe('GET /freestyle/tricks?family=… — hashtag filter', () => {
     // Links to the modifier's own page in the modifier view (a launch set
     // would link to its own page in the set view instead). The link carries
     // the modifier name alone: a control never carries a count.
-    expect(res.text).toContain('<a href="/freestyle/tricks?view=modifier&amp;modifier=spinning">spinning</a>');
+    expect(res.text).toContain('<a href="/freestyle/tricks?view=modifier&amp;modifier=spinning">Spinning</a>');
     // The link lands on a page that renders the Spinning group with the
     // family's linked trick in it.
     const target = await page('/freestyle/tricks?view=modifier&modifier=spinning');
@@ -530,8 +530,8 @@ describe('GET /freestyle/tricks/:slug — family badge in hero', () => {
     // The family badge is unified into the hero metadata ribbon as
     // .trick-hero-meta-chip-family; the chip carries the resolved family
     // display name and links to the family filter. Whirl is its own root
-    // family (distinct from swirl), so the chip reads "Whirl family".
-    expect(res.text).toMatch(/class="trick-hero-meta-chip trick-hero-meta-chip-family"[^>]*href="\/freestyle\/tricks\?family=whirl"[^>]*>Whirl family</);
+    // family (distinct from swirl), so the chip reads "Whirl Family".
+    expect(res.text).toMatch(/class="trick-hero-meta-chip trick-hero-meta-chip-family"[^>]*href="\/freestyle\/tricks\?family=whirl"[^>]*>Whirl Family</);
   });
 
 });
@@ -604,7 +604,7 @@ describe('pending row visibility', () => {
     const res = await page('/freestyle/tricks/whirl');
     expect(res.status).toBe(200);
     // Active family member appears.
-    expect(res.text).toContain('spinning whirl');
+    expect(res.text).toContain('Spinning Whirl');
     // Pending family member must NOT appear.
     expect(res.text).not.toContain('pending paradox whirl');
     expect(res.text).not.toContain('pending-paradox-whirl');
@@ -744,7 +744,7 @@ describe('GET /freestyle/tricks?view=modifier — the modifier-grouped browse', 
     const res = await page('/freestyle/tricks?view=modifier');
     expect(res.status).toBe(200);
     // Active-state toggle entry confirms the view took effect.
-    expect(res.text).toMatch(/class="trick-view-toggle-active">By modifier</);
+    expect(res.text).toMatch(/class="trick-view-toggle-active">By Modifier</);
   });
 });
 

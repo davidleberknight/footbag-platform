@@ -20,8 +20,9 @@
 #   - the journal, down to its last seven days;
 #   - dangling images, which is what each release's previous image becomes;
 #   - the build cache;
-#   - footbag.db.pre-migration.* and footbag.db.pre-restore.* older than seven
-#     days, by the timestamp in their names (prune-db-copies.sh).
+#   - footbag.db.pre-migration.*, footbag.db.pre-restore.* and
+#     footbag.db.pre-restore-wal.* older than seven days, by the timestamp in
+#     their names, except the newest of each kind (prune-db-copies.sh).
 #
 # What it never touches: a tagged image, whatever the container state, so the
 # current release survives a stack that is down; any container; the live
@@ -62,7 +63,7 @@ echo "== journal"
 step "journal size" -- journalctl --disk-usage
 echo "== database copies set aside by a deploy or a restore (kept seven days)"
 shopt -s nullglob
-copies=("${DB_DIR}"/footbag.db.pre-migration.* "${DB_DIR}"/footbag.db.pre-restore.*)
+copies=("${DB_DIR}"/footbag.db.pre-migration.* "${DB_DIR}"/footbag.db.pre-restore.* "${DB_DIR}"/footbag.db.pre-restore-wal.*)
 shopt -u nullglob
 if (( ${#copies[@]} )); then
   step "database copies" -- du -h -- "${copies[@]}"

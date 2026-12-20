@@ -305,11 +305,11 @@ describe('GET /freestyle/sets/:slug — one standard set page', () => {
       expect(res.status, set.slug).toBe(200);
       const guided = TEACHING_SLUGS.includes(set.slug);
       const expected = [
-        'What it is',
+        'What It Is',
         'Formula',
         ...(guided ? ['Progression'] : []),
-        'Example tricks',
-        ...(set.relatedSets.length > 0 ? ['Related sets'] : []),
+        'Example Tricks',
+        ...(set.relatedSets.length > 0 ? ['Related Sets'] : []),
       ];
       const actual = sectionHeadings(res.text).map(h => (h.startsWith('Progression') ? 'Progression' : h));
       if (actual.join(' | ') !== expected.join(' | ')) {

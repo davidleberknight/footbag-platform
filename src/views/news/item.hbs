@@ -22,7 +22,9 @@
       {{> media-line id="news-media" display=content.event.hashtag.display galleryHref=content.event.hashtag.galleryHref galleryLabel=content.event.galleryLabel}}
     {{/if}}
 
+    <div class="markdown-body">
     {{{content.bodyHtml}}}
+    </div>
 
     {{#if content.event}}
       <p><a class="action-link" id="news-event-link" href="{{content.event.href}}">{{content.event.linkLabel}}</a></p>

@@ -35,9 +35,21 @@ function normalizeLevel(level: string): LogLevel {
 // bytes in base64url: 43 characters standing alone, mixing upper and lower
 // case. Record ids (a prefix plus a UUID), slugs and hex hashes are all one
 // case or another length, so they are left intact.
-const REDACTIONS: Array<[RegExp, string]> = [
-  [/[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g, '[redacted-email]'],
-  [/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*/g, '[redacted]'],
+//
+// The address and signed-token searches match a whole run of characters and make
+// the part that identifies it optional, so a run that is neither is passed over
+// once. Required instead, the search would retry from every character of the
+// run, and one long unbroken value would hold the process for seconds.
+type Replacement = string | ((match: string, identifyingTail?: string) => string);
+const REDACTIONS: Array<[RegExp, Replacement]> = [
+  [
+    /[A-Za-z0-9._%+-]+(@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})?/g,
+    (match, tail) => (tail ? '[redacted-email]' : match),
+  ],
+  [
+    /eyJ[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*)?/g,
+    (match, tail) => (tail ? '[redacted]' : match),
+  ],
   [/\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]+|\bwhsec_[A-Za-z0-9]+/g, '[redacted]'],
   [/\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/g, '[redacted]'],
   [
@@ -52,7 +64,9 @@ const SECRET_KEY = /pass(?:word|wd)|secret|cookie|authorization|signature/i;
 
 function redactString(text: string): string {
   let out = text;
-  for (const [pattern, replacement] of REDACTIONS) out = out.replace(pattern, replacement);
+  for (const [pattern, replacement] of REDACTIONS) {
+    out = typeof replacement === 'string' ? out.replace(pattern, replacement) : out.replace(pattern, replacement);
+  }
   return out;
 }
 

@@ -98,4 +98,49 @@ describe.each([
     expect(output).toContain('first_name');
     expect(output).toContain(HEX_HASH);
   });
+
+  it('redacts an over-long address whole, and each of two addresses run together', () => {
+    // Defect caught: a search that stops at a length limit, or that only starts
+    // at the beginning of a run of characters, leaves part of a long address or
+    // the whole of a second address readable in the retained log.
+    const longLocal = 'q'.repeat(200);
+    const output = capture(pretty, (log) => {
+      log.warn('addresses', { long: `${longLocal}@example.com`, joined: `${EMAIL}+${OTHER_EMAIL}` });
+    });
+    expect(output).not.toContain('qq');
+    expect(output).not.toContain('second.player');
+    expect(output).not.toContain('example.org');
+  });
+});
+
+describe('logger redaction cost', () => {
+  it('takes no longer on one unbroken run of characters than its length warrants', () => {
+    // Defect caught: redaction time grows with the square of an unbroken run's
+    // length, so logging one long value holds the only web process for seconds.
+    // The reference is text of the same length broken by spaces, timed in the
+    // same window; a quadratic search takes hundreds of times the reference.
+    const size = 40_000;
+    const spaced = 'abcdefg '.repeat(size / 8);
+    const runs = {
+      letters: 'a'.repeat(size),
+      'domain letters': `a@${'b'.repeat(size)}`,
+      'token openings': 'eyJ'.repeat(Math.floor(size / 3)),
+    };
+    const median = (values: number[]): number => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)]!;
+    for (const [name, text] of Object.entries(runs)) {
+      const subject: number[] = [];
+      const reference: number[] = [];
+      capture(false, (log) => {
+        for (let i = 0; i < 5; i += 1) {
+          const start = performance.now();
+          log.warn(spaced);
+          const middle = performance.now();
+          log.warn(text);
+          reference.push(middle - start);
+          subject.push(performance.now() - middle);
+        }
+      });
+      expect(median(subject) / median(reference), name).toBeLessThan(50);
+    }
+  });
 });

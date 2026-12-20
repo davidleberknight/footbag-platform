@@ -729,7 +729,7 @@ export const WORK_QUEUE_TASK_TYPES: Readonly<Record<string, WorkQueueTaskTypeDes
   },
 
   media_flag_review: {
-    label:            'Flagged media',
+    label:            'Flagged Media',
     kind:             'housekeeping',
     alertTemplate:    null,
     brief: {
@@ -752,7 +752,7 @@ export const WORK_QUEUE_TASK_TYPES: Readonly<Record<string, WorkQueueTaskTypeDes
   },
 
   media_takedown_storage_removal: {
-    label:            'Removed media with files still stored',
+    label:            'Removed Media With Files Still Stored',
     kind:             'housekeeping',
     alertTemplate:    null,
     brief: {
@@ -776,7 +776,7 @@ export const WORK_QUEUE_TASK_TYPES: Readonly<Record<string, WorkQueueTaskTypeDes
   },
 
   needs_organizer: {
-    label:            'Event without an organizer',
+    label:            'Event Without an Organizer',
     kind:             'housekeeping',
     alertTemplate:    null,
     brief: {
@@ -802,7 +802,7 @@ export const WORK_QUEUE_TASK_TYPES: Readonly<Record<string, WorkQueueTaskTypeDes
   },
 
   reconciliation_discrepancy: {
-    label:            'Payment reconciliation discrepancy',
+    label:            'Payment Reconciliation Discrepancy',
     kind:             'housekeeping',
     alertTemplate:    null,
     brief: {

@@ -28,8 +28,9 @@ const captchaField = { 'cf-turnstile-response': formText('The verification chall
 // Shown when the Turnstile challenge fails. Kept generic and identical across
 // every gated surface so a failed challenge reveals nothing about whether an
 // account exists (anti-enumeration). The stub adapter on dev and staging passes
-// every token, including the empty one its placeholder card submits, except the
-// sentinel test token, so there this appears only when that token is sent.
+// the fixed token its placeholder card submits and, as the live one does,
+// refuses an empty token, so there this appears only for an empty token or the
+// sentinel the stub always rejects.
 const CAPTCHA_FAILED_MESSAGE = 'Please complete the verification challenge and try again.';
 
 // The login page is the single visitor entry: legacy-claim card, sign-in form,

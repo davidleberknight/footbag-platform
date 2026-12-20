@@ -72,7 +72,7 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --target)  TARGET="${2:-}"; shift 2 || { echo "verify-host-snapshots: --target requires an argument" >&2; exit 2; } ;;
     --require-taken) REQUIRE_TAKEN=1; shift ;;
-    -h|--help) sed -n '2,/^set -eu/{/^set -eu/d;p;}' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,/^set -eu/{/^set -eu/d;p;}' "${REPO_ROOT}/scripts/${BASH_SOURCE[0]##*/}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "verify-host-snapshots: unknown argument '$1' (try --help)" >&2; exit 2 ;;
   esac
 done

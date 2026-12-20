@@ -70,7 +70,7 @@ REGIONS=(us-east-1 us-west-2)
 TABLE="${VERIFY_ALARM_INVENTORY_TABLE:-${SCRIPT_DIR}/lib/alarm-proofs.tsv}"
 
 usage() {
-  sed -n '2,/^set -eu/{/^set -eu/d;p;}' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,/^set -eu/{/^set -eu/d;p;}' "${REPO_ROOT}/scripts/${BASH_SOURCE[0]##*/}" | sed 's/^# \{0,1\}//'
   exit "${1:-0}"
 }
 

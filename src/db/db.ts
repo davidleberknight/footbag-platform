@@ -9402,6 +9402,14 @@ export const memberPurge = {
     WHERE id = ?
   `); },
 
+  // A recurring gift whose checkout opened its own customer record names it
+  // here, and it can differ from the one on the member row.
+  get listGiftCustomerIds() { return db.prepare(`
+    SELECT DISTINCT stripe_customer_id
+    FROM recurring_donation_subscriptions
+    WHERE member_id = ? AND stripe_customer_id IS NOT NULL
+  `); },
+
   // Params, in order: keepHonoree for country, legacy_member_id,
   // historical_person_id and bio; placeholderName; keepHonoree and
   // placeholderName for display_name; keepHonoree and the normalized placeholder

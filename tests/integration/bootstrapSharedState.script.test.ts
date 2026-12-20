@@ -251,13 +251,17 @@ describe('bootstrap-shared-state.sh — restoring lost state from a bucket versi
         `echo "aws $*" >> ${callLog}`,
         'if [[ "$1" == "configure" && "$2" == "list-profiles" ]]; then echo footbag-operator; exit 0; fi',
         `if [[ "$1" == "sts" ]]; then echo ${OPERATOR_ARN}; exit 0; fi`,
-        'vid=""; src=""; prev=""; last=""',
-        'for a in "$@"; do case "$prev" in --version-id) vid="$a" ;; --copy-source) src="$a" ;; esac; prev="$a"; last="$a"; done',
+        'vid=""; src=""; body=""; prev=""; last=""',
+        'for a in "$@"; do case "$prev" in --version-id) vid="$a" ;; --copy-source) src="$a" ;; --body) body="$a" ;; esac; prev="$a"; last="$a"; done',
         'case "$1 $2" in',
         '  "s3api head-bucket") exit 0 ;;',
-        // The drill's own calls: the current version's id, the lock Terraform
-        // creates only when nobody holds it, and the delete marker.
-        `  "s3api put-object") [[ -e ${world}/lock ]] && { echo "An error occurred (PreconditionFailed) when calling the PutObject operation" >&2; exit 254; }; touch ${world}/lock; exit 0 ;;`,
+        // The current version's id, the lock Terraform creates only when nobody
+        // holds it (kept with the body it was written with), and the delete
+        // marker. lockterm stops the run while its lock write is in flight;
+        // race moves the state on while an earlier version is downloaded;
+        // lockswap replaces the lock with somebody else's during the copy.
+        `  "s3api put-object") [[ -e ${world}/lock ]] && { echo "An error occurred (PreconditionFailed) when calling the PutObject operation" >&2; exit 254; }`,
+        `    cp "$body" ${world}/lock; [[ -e ${world}/lockterm ]] && kill -TERM "$PPID"; exit 0 ;;`,
         '  "s3api delete-object")',
         `    if [[ "$*" == *.tflock* ]]; then [[ -e ${world}/lockstuck ]] && exit 1; rm -f ${world}/lock; exit 0; fi`,
         `    if [[ -n "$vid" ]]; then [[ "$vid" == marker-1 ]] && touch ${world}/object; exit 0; fi`,
@@ -266,8 +270,15 @@ describe('bootstrap-shared-state.sh — restoring lost state from a bucket versi
         `  "s3api head-object") [[ -e ${world}/object ]] && { head -1 ${world}/current_id 2>/dev/null; exit 0; }; echo "An error occurred (404) when calling the HeadObject operation: Not Found" >&2; exit 254 ;;`,
         `  "s3api list-object-versions") cat ${world}/versions; exit 0 ;;`,
         '  "s3api get-object")',
+        '    if [[ "$*" == *.tflock* ]]; then',
+        `      [[ -e ${world}/lockunread ]] && { echo "An error occurred (AccessDenied) when calling the GetObject operation: Access Denied" >&2; exit 254; }`,
+        `      [[ -e ${world}/lock ]] || { echo "An error occurred (NoSuchKey) when calling the GetObject operation: The specified key does not exist." >&2; exit 254; }`,
+        `      cp ${world}/lock "$last"; exit 0`,
+        '    fi',
+        `    [[ -n "$vid" && -e ${world}/race ]] && { echo v-newer > ${world}/current_id; touch ${world}/object; }`,
         `    if [[ -n "$vid" ]]; then cp ${world}/v_"$vid" "$last"; else ${opts.badReadBack ? 'echo tampered > "$last"' : `cp ${world}/current "$last"`}; fi; exit 0 ;;`,
         `  "s3api copy-object") [[ -e ${world}/copyfail ]] && exit 254; [[ -e ${world}/copyterm ]] && { kill -TERM "$PPID"; exit 254; }`,
+        `    [[ -e ${world}/lockswap ]] && cp ${world}/lockswap ${world}/lock`,
         `    cp ${world}/v_"\${src##*versionId=}" ${world}/current; touch ${world}/object; exit 0 ;;`,
         'esac',
         'exit 0',
@@ -432,6 +443,70 @@ describe('bootstrap-shared-state.sh — restoring lost state from a bucket versi
     expect(r.stderr).toContain('plans changes against it');
   });
 
+  describe('under Terraform\'s lock', () => {
+    const LOCK = 'shared/terraform.tfstate.tflock';
+    const FOREIGN = '{"ID":"somebody-elses-lock","Operation":"OperationTypeApply"}';
+    const at = (re: RegExp) => calls().split('\n').findIndex((l) => re.test(l));
+
+    it('holds the lock over the copy, and gives it back before the plan that proves it', () => {
+      // Defect caught: an apply started during the restore writes its state
+      // over the restored one; or the restore's own lock refuses its own plan.
+      versioned([['v-1', '2026-10-01T00:00:00+00:00', STATE(4)]]);
+      const r = run(['--restore-state', '--yes']);
+      expect(r.status, r.stderr).toBe(0);
+      const order = [
+        at(new RegExp(`s3api put-object .*--key ${LOCK} .*--if-none-match \\*`)),
+        at(/s3api copy-object /),
+        at(new RegExp(`s3api delete-object .*--key ${LOCK}`)),
+        at(/ plan -input=false -detailed-exitcode/),
+      ];
+      expect(order).not.toContain(-1);
+      expect(order).toEqual([...order].sort((a, b) => a - b));
+      expect(existsSync(join(world, 'lock'))).toBe(false);
+    });
+
+    it('refuses while somebody else holds the lock, and leaves their lock alone', () => {
+      // Defect caught: the state replaced under a running apply, or that
+      // apply's lock removed by the refused restore.
+      versioned([['v-1', '2026-10-01T00:00:00+00:00', STATE(4)]]);
+      writeFileSync(join(world, 'lock'), FOREIGN);
+      const r = run(['--restore-state', '--yes']);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain('the lock on the shared state could not be taken');
+      expect(calls()).not.toContain('copy-object');
+      expect(readFileSync(join(world, 'lock'), 'utf-8')).toBe(FOREIGN);
+    });
+
+    it('refuses when the state changed between reading it and taking the lock', () => {
+      // Defect caught: an apply that finished while the version was being
+      // checked has its new state rolled back by a restore nobody re-decided.
+      versioned([
+        ['v-good', '2026-09-01T00:00:00+00:00', STATE(4)],
+        ['v-wrong', '2026-10-01T00:00:00+00:00', STATE(5)],
+      ]);
+      stateInBucket();
+      writeFileSync(join(world, 'current_id'), 'v-wrong\n');
+      writeFileSync(join(world, 'race'), '');
+      const r = run(['--restore-state', '--version-id', 'v-good', '--yes']);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain('state changed while this run was checking it');
+      expect(calls()).not.toContain('copy-object');
+      expect(existsSync(join(world, 'lock')), 'its own lock was left behind').toBe(false);
+    });
+
+    it('fails, naming the lock, when its own lock cannot be read back to remove it', () => {
+      // Defect caught: a lock left on the state, refusing every later plan,
+      // with nothing saying so; or a lock deleted without knowing whose it is.
+      versioned([['v-1', '2026-10-01T00:00:00+00:00', STATE(4)]]);
+      writeFileSync(join(world, 'lockunread'), '');
+      const r = run(['--restore-state', '--yes']);
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain(LOCK);
+      expect(r.stderr).toContain('AccessDenied');
+      expect(existsSync(join(world, 'lock'))).toBe(true);
+    });
+  });
+
   describe('the drill', () => {
     const DRILL = ['--restore-state', '--tree', 'staging', '--drill'];
     const LOCK = 'staging/terraform.tfstate.tflock';
@@ -564,6 +639,29 @@ describe('bootstrap-shared-state.sh — restoring lost state from a bucket versi
       expect(r.status).toBe(1);
       expect(r.stdout).toContain(`${LOCK} could not be removed`);
       expect(existsSync(join(world, 'object'))).toBe(true);
+    });
+
+    it('leaves no lock when it is stopped while taking it', () => {
+      // Defect caught: an interrupt landing as the lock is written leaves it
+      // on staging's state, refusing every plan and apply from then on.
+      healthy();
+      writeFileSync(join(world, 'lockterm'), '');
+      const r = run(DRILL);
+      expect(r.status).toBe(143);
+      expect(at(new RegExp(`s3api put-object .*--key ${LOCK}`))).toBeGreaterThan(-1);
+      expect(existsSync(join(world, 'lock'))).toBe(false);
+      expect(at(DELETED)).toBe(-1);
+    });
+
+    it.skipIf(!HAS_PTY_DRIVER)('never removes a lock that is no longer its own', () => {
+      // Defect caught: a lock somebody broke and retook during the run deleted
+      // by it, letting a second apply start beside theirs.
+      healthy();
+      const foreign = '{"ID":"somebody-elses-lock"}';
+      writeFileSync(join(world, 'lockswap'), foreign);
+      atTerminal(DRILL, 'APPLY');
+      expect(at(/s3api copy-object /)).toBeGreaterThan(-1);
+      expect(existsSync(join(world, 'lock')) && readFileSync(join(world, 'lock'), 'utf-8')).toBe(foreign);
     });
 
     it.skipIf(!HAS_PTY_DRIVER)('names the recovery when its deletion cannot be undone', () => {

@@ -156,6 +156,7 @@
  * Service shape: singleton object (storage adapter used only to construct
  * read URLs).
  */
+import { trickDisplayName } from '../lib/trickDisplayName';
 import {
   CuratorGalleryRow,
   CuratorSlotMediaRow,
@@ -1047,12 +1048,6 @@ function tagBody(display: string): string {
   return display.replace(/^#/, '').toLowerCase().replace(/-/g, '_');
 }
 
-// A media tag name made readable for a cross-link label: underscores/hyphens to
-// spaces, title-cased ("pixie-barrage" -> "Pixie Barrage").
-function titleizeTrickName(name: string): string {
-  return name.replace(/[_-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase()).trim();
-}
-
 // Resolve every item's tags to their trick pages, deduped per item by href, in
 // one batched DB query across all items on the page. A tag that names no trick
 // resolves to nothing and stays a plain tag.
@@ -1072,7 +1067,7 @@ function attachDestinations(items: GalleryItem[]): void {
       const trick = trickByBody.get(body);
       if (trick) {
         const href = `/freestyle/tricks/${trick.canonicalSlug}`;
-        if (!seen.has(href)) { dests.push({ kind: 'trick', kindLabel: 'Trick', label: titleizeTrickName(trick.canonicalName), href }); seen.add(href); }
+        if (!seen.has(href)) { dests.push({ kind: 'trick', kindLabel: 'Trick', label: trickDisplayName(trick.canonicalName), href }); seen.add(href); }
       }
     }
     it.destinations = dests;

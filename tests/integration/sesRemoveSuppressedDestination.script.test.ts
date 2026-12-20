@@ -19,6 +19,7 @@ import { join } from 'node:path';
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
 import { createScratchDir, removeScratch } from '../fixtures/scratchDir';
 import { HAS_PTY_DRIVER, spawnAtTerminal } from '../fixtures/ptySession';
+import { connectingAs, SHARED_ACCOUNT } from '../fixtures/sshConfigStub';
 
 const SCRIPT = join(process.cwd(), 'scripts/ses-remove-suppressed-destination.sh');
 
@@ -98,7 +99,9 @@ afterEach(() => removeScratch(work));
  * A stand-in for scripts/host-diagnostics.sh answering admin-login-hash the way
  * the host does: MATCH (exit 0) when the digest it is given equals the one in
  * state/admin-digest, NO MATCH (exit 3) otherwise, and a failed read (exit 1)
- * while state/diag-fail exists. Every call's arguments are logged.
+ * while state/diag-fail exists. Like the real script, production answers only a
+ * call handed the host password: the handoff marker in its environment and a
+ * non-empty first line on a piped stdin. Every call's arguments are logged.
  */
 function writeDiag(): string {
   const bin = join(work, 'bin');
@@ -110,6 +113,10 @@ function writeDiag(): string {
     `echo "$*" >> ${JSON.stringify(join(work, 'diag.log'))}`,
     '[[ -f "$S/diag-fail" ]] && { echo "ERROR: ssh: connect to host footbag-staging: Connection timed out" >&2; exit 1; }',
     '[[ "$1 $2 $3" == "--target staging admin-login-hash" || "$1 $2 $3" == "--target production admin-login-hash" ]] || { echo "unexpected call: $*" >&2; exit 2; }',
+    'if [[ "$2" == production ]]; then',
+    '  [[ "${FOOTBAG_HOST_PASSWORD_HANDOFF:-}" == 1 && -p /dev/stdin ]] && IFS= read -r pass && [[ -n "$pass" ]] \\',
+    '    || { echo "ERROR: the production host sudo password is typed at the terminal, and this run has none." >&2; exit 1; }',
+    'fi',
     'if [[ -f "$S/admin-digest" && "$4" == "$(cat "$S/admin-digest")" ]]; then echo "ADMIN-LOGIN MATCH"; exit 0; fi',
     'echo "ADMIN-LOGIN NO MATCH"; exit 3',
   ].join('\n') + '\n', { mode: 0o755 });
@@ -121,7 +128,7 @@ const diagCalls = () => (existsSync(join(work, 'diag.log')) ? readFileSync(join(
 const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
 
 function env(aws: string): NodeJS.ProcessEnv {
-  return { ...process.env, SES_SUPPRESSION_AWS_BIN: aws, SES_SUPPRESSION_DIAG_BIN: diag, FOOTBAG_CR_REPORT_TO: '' };
+  return { ...process.env, ...connectingAs(SHARED_ACCOUNT, work), SES_SUPPRESSION_AWS_BIN: aws, SES_SUPPRESSION_DIAG_BIN: diag, FOOTBAG_CR_REPORT_TO: '' };
 }
 
 /** No terminal: the condition of a scheduled job or an agent session. */
@@ -260,6 +267,7 @@ describe('ses-remove-suppressed-destination.sh: the read before any change', () 
 
 describe("ses-remove-suppressed-destination.sh: an administrator's sign-in address", () => {
   const ADMIN = 'someone@footbag.org';
+  const HOST_PASSWORD = 'stub-sudo-password';
 
   it('removes it once the target database reads it as a living administrator, sending only its digest', () => {
     // Defect caught: an administrator whose own address SES suppressed is
@@ -274,7 +282,30 @@ describe("ses-remove-suppressed-destination.sh: an administrator's sign-in addre
     expect(diagCalls()).toEqual([`--target staging admin-login-hash ${sha256(ADMIN)}`]);
   });
 
-  it.each([
+  it.skipIf(!HAS_PTY_DRIVER)('hands the typed host password to the production database read, and removes the address', () => {
+    // Defect caught: production's read started with no password and no terminal
+    // to ask on, so an administrator SES suppressed stays locked out there.
+    writeFileSync(join(state, 'admin-digest'), sha256(ADMIN));
+    suppress(ADMIN);
+    const r = runAtTerminal(['--target', 'production', '--address', ADMIN, '--admin-login'], `${HOST_PASSWORD}\nAPPLY\n`);
+    expect(r.status, r.out).toBe(0);
+    expect(isSuppressed(ADMIN)).toBe(false);
+    expect(diagCalls()).toEqual([`--target production admin-login-hash ${sha256(ADMIN)}`]);
+    expect(r.out, 'the host password was printed').not.toContain(HOST_PASSWORD);
+  });
+
+  it('refuses a production read with no terminal to type the host password at, asking the host nothing', () => {
+    // Defect caught: a production run going on to the host read without the
+    // password, and reporting that as a database nobody could read.
+    suppress(ADMIN);
+    const r = run(['--target', 'production', '--address', ADMIN, '--admin-login']);
+    expect(r.status).toBe(1);
+    expect(r.out).toMatch(/needs the production host sudo password; nothing was changed/);
+    expect(diagCalls()).toEqual([]);
+    expect(isSuppressed(ADMIN)).toBe(true);
+  });
+
+  it.skipIf(!HAS_PTY_DRIVER).each([
     ['a footbag.org address no living administrator signs in with', 'nobody@footbag.org'],
     ['admin@, a receive-only role address', 'admin@footbag.org'],
   ])('refuses %s, before reaching AWS', (_label, addr) => {
@@ -282,7 +313,7 @@ describe("ses-remove-suppressed-destination.sh: an administrator's sign-in addre
     // from any footbag.org address SES stopped for cause.
     writeFileSync(join(state, 'admin-digest'), sha256(ADMIN));
     suppress(addr);
-    const r = run(['--target', 'production', '--address', addr, '--admin-login']);
+    const r = runAtTerminal(['--target', 'production', '--address', addr, '--admin-login'], `${HOST_PASSWORD}\n`);
     // Refused after reading the database, so a failure (exit 1), not a usage
     // error: the operator's command was well formed and the address stays on.
     expect(r.status, r.out).toBe(1);

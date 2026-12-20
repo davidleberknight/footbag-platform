@@ -441,6 +441,23 @@ describe('memberService.scrubDeceasedMemberPII: copies held by outside providers
     expect(meta.stripe_customer_deleted).toBe(true);
   });
 
+  // Defect caught: a deceased donor whose recurring gifts opened a second
+  // customer record keeps that record, name and card included, at the payment
+  // provider after the scrub reports their contact data cleared.
+  it('deletes every customer record their recurring gifts opened', async () => {
+    seedDeceasedClaimedMember('scrub-two-cus');
+    const d = db();
+    insertRecurringDonationSubscription(d, {
+      id: 'rds-scrub-two', member_id: 'scrub-two-cus', stripe_customer_id: 'cus_scrub_second',
+    });
+    d.close();
+
+    expect((await memberService.scrubDeceasedMemberPII('scrub-two-cus')).status).toBe('scrubbed');
+
+    expect(payments.isCustomerDeleted('cus_scrub-two-cus')).toBe(true);
+    expect(payments.isCustomerDeleted('cus_scrub_second')).toBe(true);
+  });
+
   // Defect caught: the payment provider is unreachable, the scrub clears the
   // row anyway, and the customer record at the provider is never deleted.
   it('scrubs nothing when the payment provider fails, so the next run retries', async () => {

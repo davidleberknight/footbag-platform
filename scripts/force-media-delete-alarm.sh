@@ -29,7 +29,7 @@
 #      bucket, and, once replication has carried them there, from the backup
 #      copy footbag-<target>-media-dr (the operator is the one principal the
 #      backup lets remove a version).
-#   6. Waits for the alarm to read OK.
+#   6. Waits for the alarm to read OK, if it fired.
 #
 # WHAT IT REFUSES.
 #
@@ -72,7 +72,7 @@ DR_REGION="us-west-2"
 TARGET=""
 
 usage() {
-  sed -n '2,/^set -eu/{/^set -eu/d;p;}' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,/^set -eu/{/^set -eu/d;p;}' "${REPO_ROOT}/scripts/${BASH_SOURCE[0]##*/}" | sed 's/^# \{0,1\}//'
   exit "${1:-0}"
 }
 
@@ -238,7 +238,9 @@ wait_for() {
 LAST_STATE=""
 
 echo "== Waiting up to ${WAIT_MINUTES} minutes for ${ALARM} to read ALARM"
+FIRED=0
 if wait_for ALARM; then
+  FIRED=1
   cr_proved "the ${TARGET} media mass-delete alarm fired on a real multi-object delete of ${COUNT} objects"
 else
   cr_error "the alarm ${ALARM} did not reach ALARM within ${WAIT_MINUTES} minutes; it reads ${LAST_STATE}"
@@ -248,6 +250,12 @@ clean_up_drill
 (( MAIN_LEFT == 0 && DR_LEFT == 0 )) || cr_die "the drill folder could not be removed from both buckets"
 cr_proved "nothing of the drill folder ${PREFIX} is left in s3://${MAIN} or its backup copy s3://${DR}"
 
+# An alarm this run never saw fire has nothing to clear from, and reading OK
+# would prove nothing.
+if (( ! FIRED )); then
+  cr_unproved "the ${TARGET} media mass-delete alarm's return to OK: not checked, because it never fired"
+  cr_finish
+fi
 echo "== Waiting up to ${WAIT_MINUTES} minutes for ${ALARM} to read OK"
 if wait_for OK; then
   cr_proved "the ${TARGET} media mass-delete alarm cleared once the deletes stopped"

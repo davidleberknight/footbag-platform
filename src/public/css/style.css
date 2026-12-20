@@ -15,13 +15,6 @@
 @font-face {
   font-family: "Inter";
   font-style: normal;
-  font-weight: 500;
-  font-display: swap;
-  src: url("/fonts/Inter-Medium.woff2") format("woff2");
-}
-@font-face {
-  font-family: "Inter";
-  font-style: normal;
   font-weight: 600;
   font-display: swap;
   src: url("/fonts/Inter-SemiBold.woff2") format("woff2");
@@ -357,7 +350,7 @@ html { scroll-behavior: smooth; }
 
 body {
   font-family: var(--font-body);
-  font-size: 16px;
+  font-size: 1rem;
   line-height: 1.6;
   color: var(--text);
   background: var(--bg);
@@ -374,12 +367,12 @@ a:focus-visible { outline: 2px solid var(--secondary); outline-offset: 2px; }
    readers regardless of the surrounding text's color. Buttons rendered as
    anchors inside a paragraph keep their button styling; hover behavior is
    unchanged. */
-p a:not(.btn) { text-decoration: underline; }
+p a:not(.btn, .action-link) { text-decoration: underline; }
 /* The same cue for a bare prose link inside the other running-text blocks of
    the page body, a form label among them (an agreement box names what it
    links to). A link carrying a class is a control of its own tier (chip,
    action link, button) and keeps that tier's treatment. */
-main :is(li, dd, td, figcaption, blockquote, label) a:not([class]) { text-decoration: underline; }
+main :is(li, dd, td, figcaption, blockquote, label) a:is(:not([class]), .external-link) { text-decoration: underline; }
 
 img { max-width: 100%; height: auto; border-radius: var(--radius-sm); }
 
@@ -405,6 +398,9 @@ h1 { font-size: 2.25rem; font-weight: 700; letter-spacing: -0.02em; line-height:
 h2 { font-size: 1.5rem; font-weight: 600; letter-spacing: -0.01em; line-height: 1.3; margin-bottom: var(--space-md); }
 h3 { font-size: 1.25rem; font-weight: 600; line-height: 1.4; margin-bottom: var(--space-md); }
 h4 { font-size: 1rem;    font-weight: 600; margin-bottom: var(--space-md); }
+/* Emphasis and table headers take the site's one emphasis weight; a browser
+   would draw them bold, a fourth weight, and bolder still inside a heading. */
+strong, b, th { font-weight: 600; }
 
 p { margin-bottom: var(--space-md); }
 p:last-child { margin-bottom: 0; }
@@ -598,7 +594,7 @@ section { margin-top: var(--space-2xl); }
 .nav-auth .nav-logout-btn {
   padding: var(--space-xs) var(--space-sm);
   border-radius: var(--radius-sm);
-  font-weight: 500;
+  font-weight: 400;
   font-size: 0.9rem;
   color: var(--text);
   white-space: nowrap;
@@ -657,16 +653,13 @@ section { margin-top: var(--space-2xl); }
   gap: var(--space-md);
   margin-bottom: var(--space-xl);
 }
+/* A year link is navigation: link colour, plain at rest, underlined on hover
+   and focus by the base link rule. */
 .hero-year-arrow {
   display: inline-block;
-  color: var(--text-muted);
   font-size: 0.9rem;
-  font-weight: 500;
-  text-decoration: none;
-  transition: color 0.15s;
+  font-weight: 600;
 }
-.hero-year-arrow:hover { color: var(--primary-ink); text-decoration: none; }
-.hero-year-arrow--disabled { opacity: 0.3; cursor: default; }
 
 /* ── Hero stats strip ───────────────────────────────────────── */
 .hero-stats {
@@ -682,7 +675,7 @@ section { margin-top: var(--space-2xl); }
   border-radius: var(--radius-pill);
   padding: var(--space-xs) var(--space-lg);
   font-size: 0.9rem;
-  font-weight: 500;
+  font-weight: 600;
 }
 
 /* ── Player nickname ────────────────────────────────────────── */
@@ -744,7 +737,7 @@ section { margin-top: var(--space-2xl); }
   border-bottom: 1px solid var(--border);
 }
 .search-box-result a {
-  font-weight: 500;
+  font-weight: 400;
 }
 .badge-honor {
   background: var(--secondary);
@@ -800,12 +793,15 @@ section { margin-top: var(--space-2xl); }
 .search-box-section .card-title { margin-bottom: 0; }
 #find-members { scroll-margin-top: var(--anchor-offset); }
 .search-box-section { margin-bottom: var(--space-sm); }
+/* The search row's own bottom margin spaces the first heading; only a heading
+   after an earlier list of results adds space above itself. */
 .search-box-card-results-head {
   display: flex;
   align-items: baseline;
   gap: var(--space-md);
-  margin: var(--space-md) 0 var(--space-sm);
+  margin: 0 0 var(--space-sm);
 }
+.search-box-results + .search-box-card-results-head { margin-top: var(--space-md); }
 /* The profile's Find Members list scrolls in its own box; a form's member
    picker shows its few rows in full, never in a scroll box. */
 .profile-section .search-box-results {
@@ -834,7 +830,7 @@ section { margin-top: var(--space-2xl); }
 .tier-explainer-head strong { font-size: 1rem; }
 .tier-explainer-price {
   font-size: 1rem;
-  font-weight: 500;
+  font-weight: 600;
   color: var(--text-muted);
   white-space: nowrap;
 }
@@ -855,7 +851,7 @@ section { margin-top: var(--space-2xl); }
 .section-heading h2 { margin-bottom: 0; }
 .section-count {
   font-size: 0.9rem;
-  font-weight: 500;
+  font-weight: 600;
   color: var(--text-muted);
   background: var(--bg-light);
   border: 1px solid var(--border);
@@ -1068,6 +1064,7 @@ section { margin-top: var(--space-2xl); }
   border-radius: var(--radius);
   box-shadow: var(--shadow-sm);
   overflow: hidden;
+  padding-bottom: var(--space-md);
   transition: transform 0.2s ease, box-shadow 0.2s ease;
   display: flex;
   flex-direction: column;
@@ -1361,7 +1358,7 @@ section { margin-top: var(--space-2xl); }
   border-radius: var(--radius-sm);
   padding: var(--space-sm) var(--space-md);
   font-size: 0.9rem;
-  font-weight: 500;
+  font-weight: 400;
   text-decoration: none;
   transition: border-color 0.15s, background 0.15s;
 }
@@ -1691,7 +1688,7 @@ p.badge { display: block; width: fit-content; }
 .badge-muted          { background: var(--gray-150); color: var(--gray-700); }
 
 /* ── Severity indicators (internal QC pages) ───────────────── */
-.severity-high   { color: var(--severity-high); font-weight: 700; }
+.severity-high   { color: var(--severity-high); font-weight: 600; }
 
 /* ── Featured event hero ────────────────────────────────────── */
 .event-hero {
@@ -1724,7 +1721,7 @@ p.badge { display: block; width: fit-content; }
 }
 .event-hero-eyebrow {
   font-size: 0.9rem;
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: 0.12em;
   text-transform: uppercase;
   color: var(--on-dark-soft);
@@ -2011,7 +2008,7 @@ p.badge { display: block; width: fit-content; }
   border-radius: var(--radius-pill);
   padding: var(--space-xs) var(--space-lg);
   font-size: 0.9rem;
-  font-weight: 500;
+  font-weight: 600;
   color: var(--text-muted);
 }
 
@@ -2030,7 +2027,7 @@ p.badge { display: block; width: fit-content; }
 .discipline-meta { font-size: 0.9rem; color: var(--text-muted); font-weight: 400; }
 
 .placement-num {
-  font-weight: 700;
+  font-weight: 600;
   font-size: 1rem;
   color: var(--text);
   width: 40px;
@@ -2085,7 +2082,7 @@ p.badge { display: block; width: fit-content; }
    single-column width and pairs its fields two across, keeping the whole form
    in view instead of running off the bottom of the page. */
 .register-form { max-width: 720px; }
-.login-form label { display: block; font-weight: 500; }
+.login-form label { display: block; font-weight: 600; }
 .login-form input[type="text"],
 .login-form input[type="password"] {
   width: 100%;
@@ -2337,7 +2334,7 @@ p.badge { display: block; width: fit-content; }
   line-height: 1.4;
 }
 .club-leaders-label {
-  font-weight: 500;
+  font-weight: 600;
   margin-right: var(--space-xs);
 }
 .club-leader-name {
@@ -2346,7 +2343,6 @@ p.badge { display: block; width: fit-content; }
 .club-leaders-overflow {
   margin-left: var(--space-xs);
   font-size: 0.9rem;
-  font-style: italic;
 }
 .club-meta-row {
   font-size: 0.9rem;
@@ -2365,7 +2361,6 @@ p.badge { display: block; width: fit-content; }
   color: var(--warn-muted);
 }
 .club-meta-row--historical-club {
-  font-style: italic;
 }
 
 /* ── Member profile ────────────────────────────────────────── */
@@ -2507,7 +2502,7 @@ main fieldset > :not(:has(~ :not([type="hidden"]))) { margin-bottom: 0; }
 }
 .form-field label {
   display: block;
-  font-weight: 500;
+  font-weight: 600;
   font-size: 0.9rem;
   margin-bottom: var(--space-xs);
   color: var(--text);
@@ -2550,7 +2545,7 @@ main fieldset > :not(:has(~ :not([type="hidden"]))) { margin-bottom: 0; }
 }
 .form-sublabel {
   display: block;
-  font-weight: 500;
+  font-weight: 600;
   font-size: 0.9rem;
   margin-bottom: var(--space-xs);
   color: var(--text-muted);
@@ -2630,7 +2625,6 @@ main fieldset > :not(:has(~ :not([type="hidden"]))) { margin-bottom: 0; }
   color: var(--text);
 }
 .audit-notice {
-  font-style: italic;
 }
 
 /* A short either/or choice a form must put in front of the member rather than
@@ -3104,8 +3098,6 @@ main fieldset > :not(:has(~ :not([type="hidden"]))) { margin-bottom: 0; }
 .text-secondary { color: var(--secondary); }
 .text-center { text-align: center; }
 .fs-sm   { font-size: 0.9rem; }
-.fs-xs   { font-size: 0.9rem; }
-.fw-500  { font-weight: 500; }
 .fw-600  { font-weight: 600; }
 
 /* ── Admin instructions block: opens every administrator page ─── */
@@ -3439,7 +3431,7 @@ main fieldset > :not(:has(~ :not([type="hidden"]))) { margin-bottom: 0; }
 /* ── Responsive ─────────────────────────────────────────────── */
 @media (max-width: 768px) {
   h1 { font-size: 1.5rem; }
-  h2 { font-size: 1.5rem; }
+  h2 { font-size: 1.25rem; }
   .card-grid { grid-template-columns: 1fr; }
   .card-grid-2col { grid-template-columns: 1fr; }
   .site-footer .wrapper { flex-direction: column; }
@@ -3513,7 +3505,7 @@ main fieldset > :not(:has(~ :not([type="hidden"]))) { margin-bottom: 0; }
 .content-section {
   margin: var(--space-2xl) 0 0;
 }
-.content-section p {
+:where(.content-section) p {
   line-height: 1.6;
   color: var(--text);
 }
@@ -3583,7 +3575,7 @@ main pre[role="region"] { overflow-x: auto; }
 /* Trick name: two-line display (common name bold, sort name muted below) */
 .trick-name {
   display: block;
-  font-weight: 500;
+  font-weight: 400;
 }
 /* Record under curator review: a small status pill plus the open question,
    shown in place of a canonical-trick link. */
@@ -3603,7 +3595,6 @@ main pre[role="region"] { overflow-x: auto; }
   display: block;
   margin-top: var(--space-xs);
   font-size: 0.9rem;
-  font-style: italic;
   color: var(--text-muted);
 }
 
@@ -3624,7 +3615,7 @@ main pre[role="region"] { overflow-x: auto; }
   background: var(--bg-light);
   border-radius: var(--radius-sm);
   padding: var(--hashtag-pad-y) var(--hashtag-pad-x);
-  font-weight: 500;
+  font-weight: 400;
   font-size: var(--hashtag-size);
   line-height: var(--hashtag-line);
   color: var(--text-muted);
@@ -3894,7 +3885,6 @@ a.hashtag--media:hover {
 /* Pre-state flags render italic: they're annotation language, not structural tokens. */
 .op-token--pre-state {
   color: var(--medal-silver);                                                    /* neutral-500 */
-  font-style: italic;
   font-weight: 400;
   text-transform: lowercase;
 }
@@ -3920,16 +3910,16 @@ a.hashtag--media:hover {
   border-radius: var(--radius-2xs);
 }
 /* Primary four: color-saturated, load-bearing semantic distinctions. */
-.notation-core-family       { color: var(--primary-ink); font-weight: bold; }
+.notation-core-family       { color: var(--primary-ink); font-weight: 600; }
 .notation-set               { color: var(--sky-800); }
 .notation-rotation          { color: var(--warn-deep); }
 .notation-modifier          { color: var(--notation-gold); }
 /* Secondary: muted, low-saturation; visible but recede. */
 .notation-delay-surface     { color: var(--gray-700); }
 .notation-unusual-surface   { color: var(--gray-700); }
-.notation-directionality    { color: var(--text-muted); font-style: italic; }
+.notation-directionality    { color: var(--text-muted); }
 .notation-body-component    { color: var(--text-muted); }
-.notation-footedness        { color: var(--text-muted); font-style: italic; }
+.notation-footedness        { color: var(--text-muted); }
 .notation-multiplicity      { color: var(--gray-700); font-weight: 600; }
 .notation-suffix            { color: var(--text-muted); }
 /* Unresolved: soft amber dashed; "evolving" not "error". */
@@ -3950,9 +3940,10 @@ a.hashtag--media:hover {
 .related-tricks-list li {
   display: flex;
   flex-direction: column;
+  gap: var(--space-xs);
 }
 .related-tricks-list li > a,
-.related-tricks-list li > span > a { font-weight: 500; }
+.related-tricks-list li > span > a { font-weight: 400; }
 
 /* Labeled relationship groups on a trick page (Closest Relatives, Built on
    This Trick, outside-source names). */
@@ -3965,8 +3956,7 @@ a.hashtag--media:hover {
 .relationship-why {
   margin: 0 0 var(--space-sm);
   font-size: 0.9rem;
-  font-style: italic;
-  color: var(--text-muted);
+  color: var(--text);
 }
 
 /* Quantity ladder: same base at increasing repetition count. */
@@ -3986,11 +3976,11 @@ a.hashtag--media:hover {
   margin-left: var(--space-sm);
   color: var(--text-muted);
 }
-.ladder-step-current { font-weight: 700; }
+.ladder-step-current { font-weight: 600; }
 .ladder-step-here { font-size: 0.9rem; color: var(--text-muted); }
 .ladder-step-add { font-size: 0.9rem; color: var(--text-muted); }
 .ladder-step-missing { color: var(--text-muted); }
-.ladder-step-missing-label { font-style: italic; }
+.ladder-step-missing-label { color: var(--text-muted); }
 
 /* Additional-family chips: branch->root containment + curator dual-memberships. */
 .trick-also-family {
@@ -4019,7 +4009,11 @@ a.hashtag--media:hover {
   color: var(--text-muted);
 }
 .related-modifier-groups-label { margin-right: var(--space-sm); }
-.related-modifier-group-sep { opacity: 0.5; }
+/* A finger needs 24px to hit a link in a run of short words. */
+.related-modifier-groups a,
+.gallery-tile-set-link a,
+.trick-view-toggle a { display: inline-block; min-height: 24px; padding-block: var(--space-xs); }
+.related-modifier-group-sep { color: var(--text-muted); }
 
 .family-badge {
   display: inline-block;
@@ -4188,7 +4182,7 @@ a.hashtag--media:hover {
 /* Form controls do not inherit the page font; left alone they render at the
    browser's own 13.33px, below the type ramp's floor. */
 .filter-bar input,
-.filter-bar button { font: inherit; }
+.filter-bar button:not(.btn) { font: inherit; }
 /* A select sizes itself to its longest option; let it shrink to the bar rather than
    push a phone page sideways. */
 .filter-bar select {
@@ -4312,7 +4306,6 @@ a.hashtag--media:hover {
 .rules-detail .rules-meta {
   margin: 0 0 var(--space-md);
   font-size: 0.9rem;
-  font-style: italic;
   color: var(--text-muted);
 }
 .rules-toc { margin: 0 0 var(--space-xl); }
@@ -4739,7 +4732,10 @@ a.hashtag--media:hover {
    pure dead space: it would leave a section that carries an intro sitting 8px
    lower than one that does not, on the same page. The heading block owns that
    gap for both. */
-.section-heading .section-intro { margin-bottom: 0; }
+/* An intro set beside a heading sits on the heading's row: a bottom margin
+   would hang below the row and add to the gap under it. */
+.section-heading > .section-intro { margin-bottom: 0; }
+.trick-shell .section-heading > .section-intro { margin-bottom: 0; }
 
 /* ─────────────────────────────────────────────────────────────────────────
    Nested modifier-layering panel. Activates only when
@@ -4772,18 +4768,16 @@ a.hashtag--media:hover {
   text-transform: uppercase;
   letter-spacing: 0.08em;
   font-weight: 600;
-  opacity: 0.82;
 }
 .modifier-layer-name {
   font-size: 1rem;
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: 0.01em;
 }
 .modifier-layer-weight {
   font-family: var(--font-body);
   color: var(--secondary);
   font-size: 0.9rem;
-  opacity: 0.78;
   font-weight: 600;
 }
 
@@ -4809,7 +4803,6 @@ a.hashtag--media:hover {
   background: var(--modifier-layer-core-family-bg);
   color: var(--map-tier-6);
 }
-.modifier-layer-core-family .modifier-layer-name { font-weight: 800; }
 
 .modifier-layer-total {
   margin: var(--space-md) 0 0;
@@ -4933,7 +4926,7 @@ a.hashtag--media:hover {
   background: var(--bg-light);
   border: 1px solid var(--border);
   color: var(--text-muted);
-  font-weight: 500;
+  font-weight: 400;
   letter-spacing: 0.01em;
   text-decoration: none;
   white-space: nowrap;
@@ -4976,13 +4969,11 @@ a.hashtag--media:hover {
 /* Pronunciation fact chip: phonetic respelling (e.g. guay = "gwhy"). The "say"
    prefix labels it without consuming ribbon space; the value renders italic. */
 .trick-hero-meta-chip-pronunciation {
-  font-style: italic;
   color: var(--text-muted);
 }
 .trick-hero-meta-chip-pronunciation::before {
   content: "say ";
-  font-style: normal;
-  opacity: 0.7;
+  color: var(--text-muted);
 }
 
 /* ─────────────────────────────────────────────────────────────────────────
@@ -5007,7 +4998,7 @@ a.hashtag--media:hover {
 .symbolic-walking-progression .step-adds,
 .symbolic-modifier-family .cross-base-adds {
   font-size: 0.9rem;
-  color: var(--earth-400);
+  color: var(--text-muted);
   background: var(--parch-200);
   padding: 0 var(--space-xs);
   border-radius: var(--radius-2xs);
@@ -5179,7 +5170,6 @@ a.hashtag--media:hover {
 .glossary-note {
   font-size: 0.9rem;
   color: var(--text-muted);
-  font-style: italic;
   margin-top: var(--space-sm);
 }
 
@@ -5249,8 +5239,8 @@ a.hashtag--media:hover {
 .glossary-family-card-title {
   margin: 0;
   font-size: 1.25rem;
-  font-weight: 700;
-  color: var(--earth-750);
+  font-weight: 600;
+  color: var(--text);
 }
 .glossary-family-card-lineage-chip,
 .glossary-family-card-tier-chip {
@@ -5264,7 +5254,7 @@ a.hashtag--media:hover {
 }
 .glossary-family-card-lineage-chip {
   background: var(--parch-300);
-  color: var(--earth-500);
+  color: var(--text-muted);
 }
 .glossary-family-card-tier-chip--family-parent {
   background: var(--sec-border);
@@ -5276,7 +5266,7 @@ a.hashtag--media:hover {
 }
 .glossary-family-card-tier-chip--foundational-terminal-surface {
   background: var(--danger-border);
-  color: var(--earth-bronze);
+  color: var(--text);
 }
 .glossary-family-card-teaching {
   margin: var(--space-xs) 0 var(--space-md) 0;
@@ -5297,13 +5287,13 @@ a.hashtag--media:hover {
   font-weight: 600;
   font-size: 0.9rem;
   letter-spacing: 0.04em;
-  color: var(--earth-gold);
+  color: var(--text-muted);
   text-transform: uppercase;
   margin: 0;
 }
 .glossary-family-card-fields dd {
   margin: 0;
-  color: var(--earth-750);
+  color: var(--text);
   word-break: break-word;
 }
 .glossary-family-card-fields dd code {
@@ -5319,13 +5309,13 @@ a.hashtag--media:hover {
   font-size: 0.9rem;
   font-variant-numeric: tabular-nums;
   background: var(--parch-300);
-  color: var(--earth-bronze);
+  color: var(--text);
   border-radius: var(--radius-2xs);
 }
 .glossary-family-card-descendant,
 .glossary-family-card-sibling,
 .glossary-family-card-compound {
-  color: var(--earth-650);
+  color: var(--text);
 }
 .glossary-family-card-observational {
   margin-top: var(--space-md);
@@ -5338,13 +5328,12 @@ a.hashtag--media:hover {
 }
 .glossary-family-card-observational-title {
   font-weight: 600;
-  color: var(--earth-750);
+  color: var(--text);
 }
 .glossary-family-card-observational-body {
   margin: var(--space-sm) 0 0 var(--space-xl);
   font-size: 0.9rem;
   color: var(--text-muted);
-  font-style: italic;
 }
 
 /* Inline layer-badge component (P2 IA refactor). Used in observational
@@ -5366,7 +5355,7 @@ a.hashtag--media:hover {
 }
 .glossary-layer-badge--advanced {
   background: var(--parch-100);
-  color: var(--earth-gold);
+  color: var(--text-muted);
 }
 
 /* §8 ADD worked-example cards. Compact bordered cards with status chip,
@@ -5394,8 +5383,8 @@ a.hashtag--media:hover {
 .glossary-add-example-title {
   margin: 0;
   font-size: 1rem;
-  font-weight: 700;
-  color: var(--earth-750);
+  font-weight: 600;
+  color: var(--text);
 }
 .glossary-add-example-status {
   display: inline-block;
@@ -5429,13 +5418,13 @@ a.hashtag--media:hover {
   font-weight: 600;
   font-size: 0.9rem;
   letter-spacing: 0.04em;
-  color: var(--earth-gold);
+  color: var(--text-muted);
   text-transform: uppercase;
   margin: 0;
 }
 .glossary-add-example-fields dd {
   margin: 0;
-  color: var(--earth-750);
+  color: var(--text);
   word-break: break-word;
 }
 .glossary-add-example-fields dd code {
@@ -5446,8 +5435,8 @@ a.hashtag--media:hover {
 }
 .glossary-add-example-add {
   font-variant-numeric: tabular-nums;
-  font-weight: 700;
-  color: var(--earth-bronze);
+  font-weight: 600;
+  color: var(--text);
 }
 
 /* §10 Run Architecture topic list. Compact bullets matching the
@@ -5483,8 +5472,8 @@ a.hashtag--media:hover {
   display: inline-block;
   margin-left: var(--space-sm);
   font-size: 0.9rem;
-  font-weight: 500;
-  color: var(--earth-450);
+  font-weight: 600;
+  color: var(--text-muted);
   background: var(--parch-150);
   padding: 0 var(--space-xs);
   border-radius: var(--radius-2xs);
@@ -5555,9 +5544,9 @@ a.hashtag--media:hover {
 .glossary-modifier-card-tag {
   display: inline-block;
   font-size: 0.9rem;
-  font-weight: 500;
+  font-weight: 600;
   letter-spacing: 0.05em;
-  color: var(--earth-450);
+  color: var(--text-muted);
   background: var(--parch-150);
   padding: 1px var(--space-sm);
   border-radius: var(--radius-2xs);
@@ -5580,8 +5569,7 @@ a.hashtag--media:hover {
 }
 .glossary-modifier-card-family-hint {
   font-size: 0.9rem;
-  color: var(--earth-450);
-  font-style: italic;
+  color: var(--text-muted);
   line-height: 1.45;
   margin: var(--space-sm) 0 0 0;
 }
@@ -5613,7 +5601,6 @@ a.hashtag--media:hover {
 .symbolic-layer-footer {
   font-size: 0.9rem;
   color: var(--text-muted);
-  font-style: italic;
   margin-top: var(--space-md);
   margin-bottom: 0;
   line-height: 1.4;
@@ -5648,7 +5635,7 @@ a.hashtag--media:hover {
   width: 24px;
   height: 24px;
   background: var(--parch-400);
-  color: var(--earth-600);
+  color: var(--text);
   border-radius: 50%;
   font-size: 0.9rem;
   font-weight: 600;
@@ -5661,7 +5648,7 @@ a.hashtag--media:hover {
 }
 .symbolic-walking-progression .step-adds {
   background: var(--parch-200);
-  color: var(--earth-400);
+  color: var(--text-muted);
   font-size: 0.9rem;
   padding: var(--space-xs) var(--space-sm);
   border-radius: var(--radius-2xs);
@@ -5669,7 +5656,6 @@ a.hashtag--media:hover {
 .symbolic-walking-progression .step-modifier {
   font-size: 0.9rem;
   color: var(--text-muted);
-  font-style: italic;
 }
 .symbolic-walking-progression .step-rationale {
   font-size: 0.9rem;
@@ -5710,7 +5696,6 @@ a.hashtag--media:hover {
 .modifier-subtitle {
   font-size: 1rem;
   color: var(--text);
-  font-style: italic;
   margin: var(--space-xs) 0 var(--space-xl) 0;
   line-height: 1.5;
 }
@@ -5733,12 +5718,11 @@ a.hashtag--media:hover {
 .symbolic-modifier-family .cross-base-base {
   color: var(--text-muted);
   font-size: 0.9rem;
-  font-style: italic;
   margin-left: var(--space-sm);
 }
 .symbolic-modifier-family .cross-base-adds {
   background: var(--parch-200);
-  color: var(--earth-400);
+  color: var(--text-muted);
   font-size: 0.9rem;
   padding: 1px var(--space-sm);
   border-radius: var(--radius-2xs);
@@ -5771,7 +5755,6 @@ a.hashtag--media:hover {
 .glossary-connective-section .section-intro {
   font-size: 0.9rem;
   color: var(--text);
-  font-style: italic;
   margin-bottom: var(--space-lg);
 }
 
@@ -5781,13 +5764,12 @@ a.hashtag--media:hover {
   margin-left: var(--space-sm);
   padding: 1px var(--space-sm);
   font-size: 0.9rem;
-  font-style: italic;
-  color: var(--earth-gold);
+  color: var(--text-muted);
   background: var(--amber-pale);
   border: 1px solid var(--parch-350);
   border-radius: var(--radius-2xs);
   letter-spacing: 0.04em;
-  font-weight: 500;
+  font-weight: 600;
   vertical-align: 0.1em;
 }
 /* /freestyle/emerging-vocabulary: observational-layer cards.
@@ -5803,7 +5785,7 @@ a.hashtag--media:hover {
   border-radius: 0 var(--radius-xs) var(--radius-xs) 0;
   font-size: 0.9rem;
   line-height: 1.5;
-  color: var(--earth-650);
+  color: var(--text);
 }
 /* Observed-tricks compact-card pattern (A2/A3/A4 redesign).
  * 2-line default visible per card; <details> expansion for additional
@@ -5831,7 +5813,7 @@ a.hashtag--media:hover {
   margin: 0;
   font-size: 1rem;
   font-weight: 600;
-  color: var(--earth-750);
+  color: var(--text);
   flex: 1 1 auto;
   min-width: 0;
 }
@@ -5839,17 +5821,17 @@ a.hashtag--media:hover {
   display: inline-block;
   padding: 1px var(--space-sm);
   border-radius: var(--radius-2xs);
-  font-weight: 700;
+  font-weight: 600;
   font-size: 0.9rem;
   letter-spacing: 0.05em;
   background: var(--parch-300);
-  color: var(--earth-650);
+  color: var(--text);
   flex: 0 0 auto;
 }
 .observed-card-source-badge--PB { background: var(--sec-border); color: var(--steel-600); }
-.observed-card-source-badge--FM { background: var(--danger-border); color: var(--earth-bronze); }
+.observed-card-source-badge--FM { background: var(--danger-border); color: var(--text); }
 .observed-card-source-badge--SG { background: var(--fern-150); color: var(--fern-700); }
-.observed-card-source-badge--FB { background: var(--parch-350); color: var(--earth-bronze); }   /* footbag.org */
+.observed-card-source-badge--FB { background: var(--parch-350); color: var(--text); }   /* footbag.org */
 
 .observed-card-meta {
   margin: var(--space-xs) 0 0 0;
@@ -5858,7 +5840,7 @@ a.hashtag--media:hover {
   align-items: baseline;
   gap: var(--space-sm);
   font-size: 0.9rem;
-  color: var(--earth-650);
+  color: var(--text);
 }
 .observed-card-equiv-sigil {
   color: var(--text-muted);
@@ -5879,7 +5861,7 @@ a.hashtag--media:hover {
 .observed-card-details-summary {
   cursor: pointer;
   font-size: 0.9rem;
-  color: var(--earth-gold);
+  color: var(--text-muted);
 }
 .observed-card-detail-formula {
   margin: var(--space-sm) 0;
@@ -5892,14 +5874,12 @@ a.hashtag--media:hover {
 }
 .observed-card-detail-note {
   margin: var(--space-xs) 0;
-  font-style: italic;
 }
 
 .observational-empty-state {
   padding: var(--space-xl);
   text-align: center;
   color: var(--text-muted);
-  font-style: italic;
 }
 .observational-footer {
   margin-top: var(--space-2xl);
@@ -5930,7 +5910,6 @@ a.hashtag--media:hover {
   border: 1px dashed var(--border);
   border-radius: var(--radius-2xs);
   padding: 0 var(--space-xs);
-  font-style: italic;
   white-space: nowrap;
 }
 .observational-tracked-list li {
@@ -5977,7 +5956,7 @@ a.hashtag--media:hover {
   cursor: pointer;
   font-weight: 600;
   font-size: 1rem;
-  color: var(--earth-550);
+  color: var(--text-muted);
 }
 .observed-disclosure[open] > .observed-disclosure-summary {
   margin-bottom: var(--space-md);
@@ -5998,7 +5977,7 @@ a.hashtag--media:hover {
   flex: 0 0 auto;
   font-size: 0.9rem;
   font-weight: 600;
-  color: var(--earth-bronze);
+  color: var(--text);
   background: var(--parch-300);
   border-radius: var(--radius-2xs);
   padding: 1px var(--space-sm);
@@ -6017,7 +5996,7 @@ a.hashtag--media:hover {
   cursor: pointer;
   font-size: 0.9rem;
   font-weight: 600;
-  color: var(--earth-550);
+  color: var(--text-muted);
 }
 .observed-fulllist-grid {
   margin-top: var(--space-sm);
@@ -6056,13 +6035,12 @@ a.hashtag--media:hover {
   margin-left: var(--space-sm);
   padding: 1px var(--space-sm);
   font-size: 0.9rem;
-  font-style: italic;
   color: var(--slate-600);
   background: var(--slate-100);
   border: 1px solid var(--slate-300);
   border-radius: var(--radius-2xs);
   letter-spacing: 0.04em;
-  font-weight: 500;
+  font-weight: 600;
   vertical-align: 0.1em;
 }
 .glossary-operator-meaning {
@@ -6077,7 +6055,6 @@ a.hashtag--media:hover {
 }
 .glossary-operator-pending-note {
   color: var(--text-muted);
-  font-style: italic;
   font-size: 0.9rem;
 }
 .glossary-operator-examples {
@@ -6087,7 +6064,6 @@ a.hashtag--media:hover {
 .glossary-operator-lineage {
   color: var(--text-muted);
   font-size: 0.9rem;
-  font-style: italic;
 }
 
 /* Migrated from inline style on glossary §13 connective panels footer (CSP). */
@@ -6225,7 +6201,7 @@ a.dict-trick-row-title:hover { text-decoration: underline; }
 .dict-trick-row-label {
   flex: 0 0 auto;
   font-size: 0.9rem;
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--text-muted);
@@ -6297,7 +6273,7 @@ a.dict-trick-row-title:hover { text-decoration: underline; }
 .family-rung-header {
   margin: var(--space-lg) 0 var(--space-sm) 0;
   font-size: 1.25rem;
-  font-weight: 700;
+  font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--text);
@@ -6366,14 +6342,13 @@ a.dict-trick-row-title:hover { text-decoration: underline; }
 .core-trick-slug {
   font-family: var(--font-body);
   font-size: 1.25rem;
-  font-weight: 700;
+  font-weight: 600;
   color: var(--secondary);
   margin: 0;
   letter-spacing: 0.01em;
 }
 .core-trick-equivalence {
   font-family: var(--font-body);
-  font-style: italic;
   font-size: 1rem;
   color: var(--text);
   margin: 0;
@@ -6388,7 +6363,6 @@ a.dict-trick-row-title:hover { text-decoration: underline; }
 .core-trick-equiv-sigil {
   font-family: var(--font-body);
   font-weight: 600;
-  font-style: normal;
   color: var(--secondary);
   margin-right: var(--space-xs);
 }
@@ -6422,7 +6396,6 @@ a.dict-trick-row-title:hover { text-decoration: underline; }
   display: inline-block;
   font-size: 0.9rem;
   color: var(--text-muted);
-  font-style: italic;
   padding: 1px var(--space-sm);
   /* No outline on pending: the visual absence signals "pending" honestly. */
 }
@@ -6593,7 +6566,6 @@ a.dict-trick-row-title:hover { text-decoration: underline; }
 .glossary-thesis {
   font-family: var(--font-body);
   font-size: 1.25rem;
-  font-style: italic;
   color: var(--secondary);
   border-left: 2px solid var(--primary);
   padding: var(--space-xs) 0 var(--space-xs) var(--space-lg);
@@ -6606,7 +6578,7 @@ a.dict-trick-row-title:hover { text-decoration: underline; }
   max-width: 880px;
 }
 .glossary-execution-mechanics dt {
-  font-weight: 700;
+  font-weight: 600;
   margin-top: var(--space-lg);
   color: var(--text);
 }
@@ -6659,7 +6631,7 @@ a.dict-trick-row-title:hover { text-decoration: underline; }
 .glossary-glyph-quickref-tier-label {
   display: inline-block;
   font-size: 0.9rem;
-  font-weight: 700;
+  font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.08em;
   color: var(--secondary);
@@ -6686,7 +6658,7 @@ a.dict-trick-row-title:hover { text-decoration: underline; }
   font-size: 0.9rem;
 }
 .glossary-glyph-quickref-glyph {
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: 0.02em;
   color: var(--gray-800);
 }
@@ -7047,7 +7019,6 @@ a.dict-trick-row-title:hover { text-decoration: underline; }
 }
 .glossary-derivation-atlas-intro {
   color: var(--gray-700);
-  font-style: italic;
   margin-bottom: var(--space-lg);
 }
 
@@ -7202,7 +7173,7 @@ a.dict-trick-row-title:hover { text-decoration: underline; }
   line-height: 1.5;
 }
 .set-detail-trick a {
-  font-weight: 500;
+  font-weight: 400;
 }
 .set-detail-trick-add {
   color: var(--text-muted);
@@ -7257,7 +7228,6 @@ a.dict-trick-row-title:hover { text-decoration: underline; }
 .set-detail-sibling-nav-label {
   font-size: 0.9rem;
   color: var(--text-muted);
-  font-style: italic;
 }
 .set-detail-sibling-nav-name {
   font-weight: 600;
@@ -7294,12 +7264,11 @@ a.dict-trick-row-title:hover { text-decoration: underline; }
 .glossary-operational-details-title {
   font-size: 1rem;
   font-weight: 600;
-  color: var(--earth-750);
+  color: var(--text);
 }
 .glossary-operational-details-hint {
   font-size: 0.9rem;
   color: var(--text-muted);
-  font-style: italic;
   margin-left: auto;
 }
 .glossary-operational-details > *:not(summary) {
@@ -7389,7 +7358,7 @@ a.dict-trick-row-title:hover { text-decoration: underline; }
    display and margin resets are what let a real heading element carry the
    title, which is how the glossary chapters avoid repeating the chapter name
    as the first line inside the card. */
-.dict-tile-title { display: inline; margin: 0; font-weight: 700; font-size: 1.25rem; }
+.dict-tile-title { display: inline; margin: 0; font-weight: 600; font-size: 1.25rem; }
 .dict-tile-hint  { display: block; font-size: 0.9rem; color: var(--text-muted); }
 .dict-tile-body  { padding: var(--space-md) var(--space-lg); }
 /* Inside a tile the blocks stack tight: the tile's own padding carries the
@@ -7599,7 +7568,7 @@ a.dict-trick-row-title:hover { text-decoration: underline; }
 .glossary-section-canonical-link {
   display: inline-block;
   font-size: 0.9rem;
-  font-weight: 500;
+  font-weight: 400;
   color: var(--secondary);
   text-decoration: none;
 }
@@ -7658,7 +7627,7 @@ a.by-numbers-card:hover {
   transform: translateY(-1px);
 }
 .by-numbers-eyebrow { font-size: 0.9rem; color: var(--text-muted); }
-.by-numbers-title { font-weight: 700; font-size: 1rem; color: var(--text-muted); }
+.by-numbers-title { font-weight: 600; font-size: 1rem; color: var(--text-muted); }
 .by-numbers-bars { display: flex; flex-direction: column; gap: var(--space-xs); }
 .by-numbers-bar {
   display: grid;
@@ -7674,12 +7643,12 @@ a.by-numbers-card:hover {
   width: 100%;
   height: 8px;
   border-radius: var(--radius-2xs);
-  background: rgba(0, 0, 0, 0.08);
+  background: var(--border);
   overflow: hidden;
 }
 .by-numbers-bar-fill { display: block; height: 100%; background: var(--secondary); border-radius: var(--radius-2xs); }
 .by-numbers-bar-count { font-variant-numeric: tabular-nums; color: var(--text-muted); }
-.by-numbers-footnote { font-size: 0.9rem; font-style: italic; color: var(--text-muted); }
+.by-numbers-footnote { font-size: 0.9rem; color: var(--text-muted); }
 .by-numbers-cta { margin-top: auto; font-size: 0.9rem; font-weight: 600; color: var(--secondary); }
 @media (max-width: 1024px) {
   .by-numbers-grid { columns: 2; }
@@ -7744,7 +7713,7 @@ a.banner-tile:hover { box-shadow: 0 2px 10px rgba(0, 0, 0, 0.12); transform: tra
    content: it takes no section padding of its own, so it sits closer to the
    intro it follows than a full section would. */
 .freestyle-start-cta { padding-top: 0; padding-bottom: 0; }
-.banner-tile-title { font-weight: 700; font-size: 1rem; }
+.banner-tile-title { font-weight: 600; font-size: 1rem; }
 .banner-tile-blurb { font-size: 0.9rem; color: var(--text-muted); }
 /* The basis sets how many tiles fit a row before they wrap and share out the
    remaining width: four at desktop, then three, then two, then one. */

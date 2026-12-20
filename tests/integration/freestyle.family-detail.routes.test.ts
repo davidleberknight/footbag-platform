@@ -293,19 +293,19 @@ describe('GET /freestyle/families/:slug — newly authored teaching pages render
 describe('GET /freestyle/families/:slug — the "What is a/an <Name>" heading uses the correct article', () => {
   it('uses "an" for a vowel-initial family name (Illusion)', async () => {
     const res = await page('/freestyle/families/illusion');
-    expect(res.text).toContain('What is an Illusion?');
-    expect(res.text).not.toContain('What is a Illusion?');
+    expect(res.text).toContain('What Is an Illusion?');
+    expect(res.text).not.toContain('What Is a Illusion?');
   });
 
   it('uses "an" for a vowel-initial family name (Osis)', async () => {
     const res = await page('/freestyle/families/osis');
-    expect(res.text).toContain('What is an Osis?');
-    expect(res.text).not.toContain('What is a Osis?');
+    expect(res.text).toContain('What Is an Osis?');
+    expect(res.text).not.toContain('What Is a Osis?');
   });
 
   it('uses "a" for a consonant-initial family name (Whirl)', async () => {
     const res = await page('/freestyle/families/whirl');
-    expect(res.text).toContain('What is a Whirl?');
+    expect(res.text).toContain('What Is a Whirl?');
   });
 });
 

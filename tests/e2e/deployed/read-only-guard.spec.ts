@@ -2,8 +2,7 @@
  * Self-check of the read-only guard the deployed browser check runs under.
  *
  * Contract: a request that is not a GET or HEAD, from a page or from the API
- * client, never reaches the server and turns the test that made it red; the
- * browser's policy-violation report is stopped without failing anything; reads
+ * client, never reaches the server and turns the test that made it red; reads
  * still get through. It runs in every deployed check, against a server of its
  * own on the loopback address, so the guard is proven in the same run as the
  * walk it protects and no deployed host is touched.
@@ -12,7 +11,6 @@ import { test as base, expect } from '@playwright/test';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { test as guarded, guardContextReads, guardRequestReads, type WriteGuard } from '../helpers/readOnlyGuard';
-import { watchPageProblems } from '../helpers/pageProblems';
 
 /** What the local server received, by method and path. */
 interface Received { lines: string[] }
@@ -67,22 +65,6 @@ base('a POST from the page is blocked before it leaves, and recorded', async ({ 
   // Chromium suffixes the code with the blocker's name, so the prefix is the contract.
   expect(failures).toHaveLength(1);
   expect(failures[0]).toMatch(/^POST net::ERR_BLOCKED_BY_CLIENT\b/);
-});
-
-base('the policy-violation report is stopped without counting as a write, with or without the watcher', async ({ context, page }) => {
-  // Defect caught: the guard and the page-problems watcher's own abort of the
-  // report fight over it, so either the report reaches the host or every
-  // policy violation also fails the run as an attempted write.
-  const guard: WriteGuard = { blocked: [] };
-  await guardContextReads(context, guard);
-  await page.goto(`${origin}/`);
-  expect(await postFromPage(page, '/csp-report')).not.toBe('sent');
-
-  await watchPageProblems(page, origin);
-  expect(await postFromPage(page, '/csp-report')).not.toBe('sent');
-
-  expect(received.lines).toEqual(['GET /']);
-  expect(guard.blocked).toEqual([]);
 });
 
 base('the API client refuses every verb but GET and HEAD before sending', async ({ request }) => {

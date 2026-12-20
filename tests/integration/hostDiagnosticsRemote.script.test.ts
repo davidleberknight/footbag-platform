@@ -2237,7 +2237,7 @@ describe('the incident reads: logs, journal, clock and disk', () => {
    * files go to a directory of the case's own, so whether the run left any
    * behind can be read afterwards.
    */
-  function runWith(sub: string, args: string[], tools: Record<string, string>) {
+  function runWith(sub: string, args: string[], tools: Record<string, string>, script = SCRIPT) {
     const { path } = stubTools();
     const callsFile = join(workDir, 'tool-calls.txt');
     rmSync(callsFile, { force: true });
@@ -2253,7 +2253,7 @@ describe('the incident reads: logs, journal, clock and disk', () => {
     }
     const tmp = join(workDir, 'scratch');
     mkdirSync(tmp, { recursive: true });
-    const res = spawnSync('bash', [SCRIPT, sub, ...args], {
+    const res = spawnSync('bash', [script, sub, ...args], {
       encoding: 'utf-8', env: { ...process.env, PATH: path, HOME: workDir, TMPDIR: tmp }, ...SPAWN_GUARD,
     });
     const calls = existsSync(callsFile) ? readFileSync(callsFile, 'utf-8') : '';
@@ -2376,5 +2376,26 @@ describe('the incident reads: logs, journal, clock and disk', () => {
     expect(r.stdout).toContain('Build Cache 12 0 342MB 342MB');
     expect(r.stdout).toContain('journals take up 365.0M');
     expect(r.leftBehind, 'scratch files were left behind').toEqual([]);
+  });
+
+  it('lists every kind of database copy set aside on the host', () => {
+    // Defect caught: a kind of copy missing from the disk read, so the disk it
+    // holds is never explained. The live install is a fixed path on the host,
+    // so this runs a copy of the script whose live install is a scratch folder.
+    const live = join(workDir, 'live');
+    const checkout = join(workDir, 'checkout');
+    for (const d of [join(live, 'db'), join(checkout, 'scripts/internal'), join(checkout, 'scripts/lib')]) mkdirSync(d, { recursive: true });
+    const text = readFileSync(SCRIPT, 'utf-8');
+    const fixed = "LIVE_DIR='/srv/footbag'";
+    expect(text).toContain(fixed);
+    const copy = join(checkout, 'scripts/internal/host-diagnostics-remote.sh');
+    writeFileSync(copy, text.replace(fixed, `LIVE_DIR='${live}'`));
+    copyFileSync(join(process.cwd(), 'scripts/lib/closing-report-remote.sh'), join(checkout, 'scripts/lib/closing-report-remote.sh'));
+    const copies = ['pre-migration', 'pre-restore', 'pre-restore-wal'].map((k) => `footbag.db.${k}.20261205T120000Z`);
+    for (const f of ['footbag.db', ...copies]) writeFileSync(join(live, 'db', f), 'x');
+    const r = runWith('disk', [], { docker: 'echo ok', journalctl: 'echo ok' }, copy);
+    expect(r.status, r.stderr).toBe(0);
+    const listed = r.stdout.slice(r.stdout.indexOf('Set-aside database copies'));
+    for (const f of copies) expect(listed).toContain(f);
   });
 });

@@ -69,7 +69,7 @@ describe('GET /freestyle/tricks/:slug — relative-side variants', () => {
     // Freestyle Concepts deep-link to the relative-side explainer.
     expect(section).toContain('href="/freestyle/concepts#term-same-side"');
     // The current trick is listed, not linked to itself.
-    expect(section).toContain('>butterfly<');
+    expect(section).toContain('>Butterfly<');
     expect(section).not.toContain('href="/freestyle/tricks/butterfly"');
   });
 
@@ -79,7 +79,7 @@ describe('GET /freestyle/tricks/:slug — relative-side variants', () => {
     const section = sectionOf(res.text);
     expect(section).toContain('href="/freestyle/tricks/butterfly_same_side"');
     // far_butterfly is the current page, so it is listed without a self-link.
-    expect(section).toContain('>far butterfly<');
+    expect(section).toContain('>Far Butterfly<');
     expect(section).not.toContain('href="/freestyle/tricks/far_butterfly"');
   });
 

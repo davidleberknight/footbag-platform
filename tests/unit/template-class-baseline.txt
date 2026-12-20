@@ -219,6 +219,7 @@ event-list-meta
 event-list-row
 event-list-title
 event-meta-row
+external-link
 family-rung-header
 family-teaching-list
 featured-caption
@@ -261,8 +262,6 @@ freestyle-portal-lede
 freestyle-portal-lede-paragraph
 freestyle-start-cta
 fs-sm
-fs-xs
-fw-500
 fw-600
 gallery-advanced
 gallery-description
@@ -321,7 +320,6 @@ hero-text
 hero-title-link
 hero-with-mascot
 hero-year-arrow
-hero-year-arrow--disabled
 identity-claim-link
 identity-fields
 identity-note

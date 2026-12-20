@@ -52,6 +52,8 @@ describe('rendered-style page list', () => {
     expect(urlShape('/freestyle/tricks')).not.toBe(urlShape('/freestyle/glossary'));
     expect(urlShape('/admin/email-templates')).not.toBe(urlShape('/admin/honor-grants'));
     expect(urlShape('/clubs?country=US')).toBe('/clubs?country');
+    // Two browse views are two pages to a reader, though one template draws both.
+    expect(urlShape('/freestyle/tricks?view=set')).not.toBe(urlShape('/freestyle/tricks?view=family'));
   });
 
   it('never walks a link that changes who the walk is, or a file that is not a page', () => {

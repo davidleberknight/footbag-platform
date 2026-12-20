@@ -40,8 +40,6 @@ function open(reason: string, ...keys: string[]): void {
 
 open('the site stylesheet, which every page loads before anyone signs in',
   'GET /css/style.css');
-open('a browser posts its content-security-policy violations with no session; only the report key is logged',
-  'POST /csp-report');
 open('the load balancer and monitoring probe health with no session',
   'GET /health/live', 'GET /health/ready');
 open('crawlers read these with no session',

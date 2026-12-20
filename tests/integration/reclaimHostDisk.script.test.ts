@@ -101,6 +101,16 @@ describe('the root-side body', () => {
     expect(res.out).toMatch(/report only: nothing was removed/);
   });
 
+  it('lists a damaged database\'s log set aside by a restore beside the other copies', () => {
+    // Defect caught: a copy the prune keeps or deletes that the report never
+    // shows, so the operator cannot see the disk it holds.
+    const wal = 'footbag.db.pre-restore-wal.20261205T120000Z';
+    writeFileSync(join(dbDir, wal), 'x');
+    const res = runRemote({ APPLY: '0' });
+    expect(res.status, res.out).toBe(0);
+    expect(res.out).toContain(wal);
+  });
+
   it('with APPLY reclaims the safe set, deletes only the copies past seven days, and never a tagged image', () => {
     // Defect caught: a reclaim that takes the current release's images while
     // the stack is down, deletes the live database, or keeps copies forever.
@@ -149,6 +159,8 @@ describe('the operator half', () => {
       '  if [[ "$a" == "-G" ]]; then echo "hostname 203.0.113.20"; echo "user footbag"; exit 0; fi',
       'done',
       `cat > ${JSON.stringify(streamFile)}`,
+      // HOST_SAYS is a problem the root-side body marked, on stderr as it does.
+      '[[ -n "${HOST_SAYS:-}" ]] && printf "%s\\n" "$HOST_SAYS" >&2',
       'exit 0',
     ]);
   }
@@ -235,6 +247,23 @@ describe('the operator half', () => {
     const apply = run(['--target', 'staging', '--apply']);
     expect(apply.status, apply.out).toBe(0);
     expect(apply.stream![1]).toBe('APPLY=1');
+  });
+
+  it('claims the expired database copies were reclaimed only when the host pruned them all', () => {
+    // Defect caught: a closing report that proves the old database copies gone
+    // while the warning above it says one could not be deleted.
+    const proven = (out: string) => out.slice(out.indexOf('Proven:'), out.includes('Not proven:') ? out.indexOf('Not proven:') : undefined);
+    const clean = run(['--target', 'staging', '--apply']);
+    expect(clean.status, clean.out).toBe(0);
+    expect(proven(clean.out)).toContain('database copies');
+
+    const partial = run(['--target', 'staging', '--apply'], undefined, {
+      HOST_SAYS: '---FOOTBAG-PROBLEM--- WARN the database copies in /srv/footbag/db were not all pruned (the reason is above)',
+    });
+    expect(partial.status, partial.out).toBe(0);
+    expect(proven(partial.out)).toContain('disk reclaimed on staging');
+    expect(proven(partial.out)).not.toContain('database copies');
+    expect(partial.out.slice(partial.out.indexOf('Not proven:'))).toContain('database copies');
   });
 
   it('removes nothing while the newest backup is older than fifteen minutes, from both sides', () => {

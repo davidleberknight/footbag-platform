@@ -461,6 +461,23 @@ describe.skipIf(!HAS_PTY_DRIVER)('restore-legacy-mirror.sh: the download', () =>
     expect(existsSync(join(dest, 'www.footbag.org', 'removed.html'))).toBe(false);
   });
 
+  it('leaves out an unlisted object whose name holds pattern characters, and no listed file with it', () => {
+    // Defect caught: a bracketed name read as a pattern never matches itself,
+    // so its unrestored object is asked for and the run ends failed; a starred
+    // one also leaves out listed files, so the download can never be proven.
+    restoreAll();
+    for (const name of ['calendar[2004].html', 'www*']) {
+      writeFileSync(join(bucketDir, 'mirror', name), 'old\n');
+      writeFileSync(join(bucketDir, '.class', 'mirror', name), 'DEEP_ARCHIVE');
+    }
+    const dest = join(dir, 'out');
+    const r = run(['--download', '--dest', dest]);
+    expect(r.status, r.stderr).toBe(0);
+    expect(existsSync(join(dest, 'calendar[2004].html'))).toBe(false);
+    expect(existsSync(join(dest, 'www*'))).toBe(false);
+    for (const rel of PATHS) expect(existsSync(join(dest, rel)), rel).toBe(true);
+  });
+
   it('fails on a file whose bytes differ from the list, naming it, and removes the download', () => {
     // Defect caught: a corrupted or substituted file accepted because its
     // name and size look right, and left behind as if it were the crawl.

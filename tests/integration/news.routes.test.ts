@@ -204,7 +204,8 @@ describe('the news landing page', () => {
     const res = await page('/news');
     const nav = res.text.slice(res.text.indexOf('year-page-nav'), res.text.indexOf('news-items'));
     expect(nav).toContain('href="/news/year/2024"');
-    expect(nav).toContain('hero-year-arrow--disabled');
+    expect(nav).toContain('Previous: 2024');
+    expect(nav).not.toContain('rel="next"');
   });
 
   it('shows the empty state when the current year has no items yet', async () => {

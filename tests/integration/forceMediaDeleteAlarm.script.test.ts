@@ -241,6 +241,15 @@ describe.skipIf(!HAS_PTY_DRIVER)('the drill, at a terminal', () => {
     expect(drillEntries(DR)).toEqual([]);
   });
 
+  it('claims no clearing for an alarm that never fired', () => {
+    // Defect caught: an alarm that stayed OK throughout reported as one that
+    // cleared, which reads as half the proof standing.
+    const res = runAtTerminal('APPLY', { ALARMS: 'OK\\t3.0', FORCE_MEDIA_DELETE_ALARM_WAIT_MINUTES: '0' });
+    expect(res.status).toBe(1);
+    expect(res.out).not.toContain('alarm cleared');
+    expect(res.out.slice(res.out.indexOf('Not proven:'))).toContain('never fired');
+  });
+
   it('removes what it wrote when the delete itself is refused', () => {
     // Defect caught: a run stopped part way leaving its throwaway objects
     // served from the media bucket and copied to the backup.

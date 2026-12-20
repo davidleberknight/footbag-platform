@@ -61,5 +61,7 @@ describe('npm run style', () => {
     // A typo that silently measured nothing would read as a clean result.
     expect(run('jduge', file('clean.json')).status).toBe(2);
     expect(run('url', '/', '--width', 'wide').status).toBe(2);
+    // A path given to the whole-site audit would look as if only that page had been audited.
+    expect(run('site', '/clubs').status).toBe(2);
   });
 });

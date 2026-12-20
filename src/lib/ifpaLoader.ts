@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
-import { marked } from 'marked';
+import { Marked, type Tokens } from 'marked';
+import { externalAnchor, isExternalHref } from './externalLinkMarkup';
 
 export interface ParsedIfpaDoc {
   slug: string;
@@ -55,6 +56,25 @@ function demoteBodyH1(html: string): string {
     .replace(/<\/h1>/g, '</h2>');
 }
 
+function escapeAttr(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+// The documents are IFPA's own committed text, so their raw HTML renders as
+// written. A link to another site carries the site's external-link markup;
+// the documents are the association's own words, so their links are not
+// marked nofollow.
+const ifpaMarked = new Marked({
+  renderer: {
+    link({ href, tokens }: Tokens.Link): string | false {
+      if (!isExternalHref(href)) return false;
+      const inner = this.parser.parseInline(tokens);
+      const text = inner.replace(/<[^>]+>/g, '');
+      return externalAnchor(escapeAttr(href), 'noopener noreferrer', inner, text, href);
+    },
+  },
+});
+
 let cache: Map<string, ParsedIfpaDoc> | null = null;
 
 function buildCache(): Map<string, ParsedIfpaDoc> {
@@ -63,7 +83,7 @@ function buildCache(): Map<string, ParsedIfpaDoc> {
     const filePath = path.join(IFPA_DIR, entry.file);
     if (!fs.existsSync(filePath)) continue;
     const raw = fs.readFileSync(filePath, 'utf8');
-    const rawHtml = marked.parse(raw, { async: false }) as string;
+    const rawHtml = ifpaMarked.parse(raw, { async: false }) as string;
     const html = addAnchorIds(rawHtml);
     map.set(entry.slug, {
       slug: entry.slug,

@@ -22,6 +22,10 @@ import { awsRequestHandler } from './awsHttpTimeouts';
  * part, matching the plain-text-only rule the rest of the send path follows:
  * an interpolated member-supplied value cannot inject a header when the body is
  * one text part and every header here is built from values the platform owns.
+ *
+ * The body goes out as base64 in short lines. SES takes no raw message with a
+ * line over 1,000 characters, and a newsletter paragraph with no line break in
+ * it is one line however long it is.
  */
 function buildRawMessage(msg: SesMessage, from: string): string {
   const headerLines = [
@@ -33,20 +37,36 @@ function buildRawMessage(msg: SesMessage, from: string): string {
     `Subject: ${encodeHeaderValue(msg.subject)}`,
     'MIME-Version: 1.0',
     'Content-Type: text/plain; charset=UTF-8',
-    'Content-Transfer-Encoding: 8bit',
+    'Content-Transfer-Encoding: base64',
     ...Object.entries(msg.headers ?? {}).map(([name, value]) => `${name}: ${value}`),
   ];
-  return `${headerLines.join('\r\n')}\r\n\r\n${msg.bodyText}`;
+  const bodyLines = Buffer.from(msg.bodyText, 'utf8').toString('base64').match(/.{1,76}/g) ?? [];
+  return `${headerLines.join('\r\n')}\r\n\r\n${bodyLines.join('\r\n')}`;
 }
+
+/** The most text one encoded word can carry: the mail standard caps a word at
+ *  75 characters, its 12 characters of framing included. */
+const ENCODED_WORD_MAX_BYTES = 45;
 
 /**
  * A subject is member-visible text and may hold non-ASCII or a newline. Encoded
- * words keep it inside one header line and make a newline in the value
- * impossible to read as the start of another header.
+ * words make a newline in the value impossible to read as the start of another
+ * header. A long value becomes several words on folded lines, split only
+ * between characters, because a mail reader decodes each word on its own.
  */
 function encodeHeaderValue(value: string): string {
   if (/^[\x20-\x7E]*$/.test(value)) return value;
-  return `=?UTF-8?B?${Buffer.from(value, 'utf8').toString('base64')}?=`;
+  const chunks: string[] = [];
+  let chunk = '';
+  for (const char of value) {
+    if (Buffer.byteLength(chunk + char, 'utf8') > ENCODED_WORD_MAX_BYTES) {
+      chunks.push(chunk);
+      chunk = '';
+    }
+    chunk += char;
+  }
+  chunks.push(chunk);
+  return chunks.map((text) => `=?UTF-8?B?${Buffer.from(text, 'utf8').toString('base64')}?=`).join('\r\n ');
 }
 
 export interface SesMessage {

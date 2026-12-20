@@ -19,7 +19,7 @@
             {{#if canKeep}}
               <label class="radio-label"><input type="radio" name="keep" value="{{token}}" required{{#if checked}} checked{{/if}} /> {{name}}</label>
             {{else}}
-              <p class="m-0 fw-500">{{name}}</p>
+              <p class="m-0 fw-600">{{name}}</p>
             {{/if}}
             {{> club-duplicate-side}}
           </div>
@@ -34,7 +34,7 @@
   {{else}}
     {{#each content.sides}}
       <div class="card mb-6">
-        <p class="m-0 fw-500">{{name}}</p>
+        <p class="m-0 fw-600">{{name}}</p>
         {{> club-duplicate-side}}
       </div>
     {{/each}}

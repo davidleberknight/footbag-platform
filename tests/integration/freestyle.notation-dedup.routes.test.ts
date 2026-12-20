@@ -53,14 +53,14 @@ describe('trick-detail notation block dedup', () => {
   it('suppresses the Movement block when it is byte-identical to Execution', async () => {
     const res = await request(createApp()).get('/freestyle/tricks/dedup-identical');
     expect(res.status).toBe(200);
-    expect(res.text).toContain('Execution notation');
-    expect(res.text).not.toContain('Movement notation');
+    expect(res.text).toContain('Execution Notation');
+    expect(res.text).not.toContain('Movement Notation');
   });
 
   it('renders both blocks when Movement and Execution differ', async () => {
     const res = await request(createApp()).get('/freestyle/tricks/dedup-distinct');
     expect(res.status).toBe(200);
-    expect(res.text).toContain('Movement notation');
-    expect(res.text).toContain('Execution notation');
+    expect(res.text).toContain('Movement Notation');
+    expect(res.text).toContain('Execution Notation');
   });
 });

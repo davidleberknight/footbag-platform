@@ -83,10 +83,10 @@
  *     to the step's own GET, which is the single place deciding where a completed task
  *     sends the member. This holds against a stale tab, a back-button re-post and a crafted
  *     request alike, so a member cannot rewrite the personal details the claim task has
- *     already matched on. It is not a blanket freeze: the claim and club tasks still render
- *     and still take card-level actions in their completed state, for the reasons their
- *     render exceptions record (an open candidate card, a linkage still missing, a
- *     cap-hit answer that must be read beside the step that produced it).
+ *     already matched on. A completed step renders again in two cases only: the
+ *     claim step during the one last attempt that answering "I had one but cannot find it"
+ *     opens, which still takes a claim, and the club step once, to show a club-limit or
+ *     needs-review notice beside the answer that caused it.
  *   - A membership card whose club has no live clubs row yet promotes its candidate when
  *     onboarding completes, which creates the club; every refusal is checked and the
  *     candidate's web address validated when the member answers. Where that club's country writes its
@@ -108,10 +108,9 @@
  *     step produces (an anchor added, a refused claim, the no-link answer) is held on
  *     the claim step's task row and written to the audit log by the transaction that
  *     completes onboarding; step transitions write no audit row.
- *   - The claim step is answered only when its task is completed and no answerable card in
- *     it is still open. This governs sequencing only: isOnboardingComplete reads the task
- *     rows alone, so an open row never takes membership away from a member who has already
- *     finished.
+ *   - A step is answered exactly when its task is completed. The claim step is answered
+ *     once, by a claim or a non-claiming answer, so a suggestion card the person passed
+ *     over never holds the wizard back.
  *   - A claim confirmation records the evidence strength the member's anchor proves at that
  *     moment, re-derived from the live match when it still names the same person; the
  *     confidence band never sets it. An old email address is a matching key only: a match
@@ -807,11 +806,11 @@ const CLAIM_NOT_APPLIED_NOTICE =
 
 
 /**
- * Cross-service hook: called when a member completes the underlying state of
- * a task outside the wizard surface (profile-edit saving first_competition_year,
- * direct HP claim succeeding, etc.). Idempotent: a no-op for tasks that are
- * already completed. When called for an
- * unmaterialized task, the task row is created in the target state directly.
+ * Complete a task the prospective member has just answered, or do nothing when
+ * it is already completed. Only an answer the person gives in the wizard, or on
+ * the record confirmation page its claim step opens, completes a task: no
+ * profile edit, import or administrator action does. A task with no row yet
+ * gets one, created completed.
  */
 function completeTaskIfOutstanding(memberId: string, taskType: OnboardingTaskType): void {
   const existing = memberOnboarding.findByMemberAndType.get(memberId, taskType) as
@@ -1747,7 +1746,7 @@ function lastAttemptOpen(memberId: string): boolean {
 
 /**
  * A claim from a card ("This Is Me, Link My History"), or with the surname the
- * card's candidate carries ("This is me, I used the surname X"). One
+ * card's candidate carries ("This Is Me, I Used the Surname X"). One
  * transaction holds the re-check, the claim and the task completion, so nothing
  * lands without the others; a refusal is recorded after its rollback.
  */
@@ -2322,8 +2321,8 @@ async function processClubAffiliationsSubmit(
   body: Record<string, unknown>,
 ): Promise<WizardActionResult<ClubAffiliationsFormState>> {
   // The step order holds on every request: a club answer posted directly while
-  // an earlier step is still owed (personal details, or a card still open in
-  // the claim step) would otherwise finish signing up past it.
+  // an earlier step is still owed (personal details or the claim step) would
+  // otherwise finish signing up past it.
   if (prerequisiteTaskFor(memberId, 'club_affiliations')) {
     return { kind: 'retry_same', flash: null };
   }

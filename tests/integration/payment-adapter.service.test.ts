@@ -19,6 +19,7 @@ const MEMBER_NO_CUS    = 'pay-svc-no-cus';
 const MEMBER_RELEASED_PAID = 'pay-svc-released-paid';
 const MEMBER_UNSETTLED = 'pay-svc-unsettled';
 const MEMBER_OPEN_FAILS = 'pay-svc-open-fails';
+const MEMBER_SILENT    = 'pay-svc-silent';
 const MEMBER_RACE      = 'pay-svc-race';
 const MEMBER_GIFT_RACE = 'pay-svc-gift-race';
 const MEMBER_GIFT_UNSETTLED = 'pay-svc-gift-unsettled';
@@ -42,6 +43,7 @@ beforeAll(async () => {
   insertMember(db, { id: MEMBER_RELEASED_PAID, slug: 't0_released_paid', display_name: 'Late Payer', login_email: 'latepay@example.com' });
   insertMember(db, { id: MEMBER_UNSETTLED, slug: 't0_unsettled', display_name: 'Unsettled', login_email: 'unsettled@example.com' });
   insertMember(db, { id: MEMBER_OPEN_FAILS, slug: 't0_open_fails', display_name: 'Open Fails', login_email: 'openfails@example.com' });
+  insertMember(db, { id: MEMBER_SILENT, slug: 't0_silent', display_name: 'Silent Provider', login_email: 'silent@example.com' });
   insertMember(db, { id: MEMBER_RACE, slug: 't0_race', display_name: 'Racer', login_email: 'racer@example.com' });
   insertMember(db, { id: MEMBER_GIFT_RACE, slug: 't0_gift_race', display_name: 'Gift Racer', login_email: 'giftrace@example.com' });
   insertMember(db, { id: MEMBER_GIFT_UNSETTLED, slug: 't0_gift_unsettled', display_name: 'Gift Unsettled', login_email: 'giftunsettled@example.com' });
@@ -391,6 +393,35 @@ describe('a checkout submitted twice, overlapping, or after it was paid', () => 
     expect(membership.redirectUrl).toMatch(/^\/payments\/checkout\//);
     const gift = await paymentService.startDonation(MEMBER_OPEN_FAILS, 2500, null, false, '/members/t0_open_fails');
     expect(gift.redirectUrl).toMatch(/^\/payments\/checkout\//);
+  });
+
+  // Defect caught: the provider stops answering, and a repeated submit waits
+  // out one full time limit asking for the open checkout and then another
+  // asking to close it, so the reverse proxy gives up first and the member sees
+  // a gateway error instead of being told to try again.
+  it('a provider that does not answer is asked once, and the repeat is told to try again', async () => {
+    const { paymentService, ConflictError, adapterMod, stub } = await load();
+    const attempts = {
+      membership: () => paymentService.startMembershipPurchase(MEMBER_SILENT, 'tier1', '/members/t0_silent'),
+      gift: () => paymentService.startDonation(MEMBER_SILENT, 2500, null, false, '/members/t0_silent'),
+      'yearly gift': () => paymentService.startDonation(MEMBER_SILENT, 2500, null, true, '/members/t0_silent'),
+    };
+    for (const attempt of Object.values(attempts)) await attempt();
+    const sessionsBefore = stub.sessions.size;
+    const asked: string[] = [];
+    adapterMod.setPaymentAdapterForTests({
+      ...stub,
+      openCheckoutUrl: async () => { asked.push('open'); throw new adapterMod.PaymentProviderUnreachableError(); },
+      closeCheckoutSession: async () => { asked.push('close'); throw new adapterMod.PaymentProviderUnreachableError(); },
+    });
+
+    for (const [name, attempt] of Object.entries(attempts)) {
+      asked.length = 0;
+      const err = await attempt().catch((e: unknown) => e);
+      expect(err, name).toBeInstanceOf(ConflictError);
+      expect(asked, name).toEqual(['open']);
+    }
+    expect(stub.sessions.size).toBe(sessionsBefore);
   });
 
   // Defect caught: two overlapping first purchases both open a provider

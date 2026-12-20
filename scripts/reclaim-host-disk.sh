@@ -146,7 +146,18 @@ send_reclaim() {
 # step the host marked, so nothing is claimed for it here.
 if cr_run_marked "disk on ${ALIAS}" -- send_reclaim; then
   if (( APPLY )); then
-    cr_proved "disk reclaimed on ${TARGET}: journal, dangling images, build cache and expired database copies; free space shown before and after"
+    # The host marks copies it could not delete as a warning, not a failure, so
+    # the session still ends clean; they are claimed only without that warning.
+    copies_left=0
+    for warned in "${CR_WARNINGS[@]+"${CR_WARNINGS[@]}"}"; do
+      [[ "$warned" == *"were not all pruned"* ]] && copies_left=1
+    done
+    if (( copies_left )); then
+      cr_proved "disk reclaimed on ${TARGET}: journal, dangling images and build cache; free space shown before and after"
+      cr_unproved "the expired database copies on ${TARGET}: not all could be deleted (the warnings above say which)"
+    else
+      cr_proved "disk reclaimed on ${TARGET}: journal, dangling images, build cache and expired database copies; free space shown before and after"
+    fi
   else
     cr_unproved "nothing removed on ${TARGET} (report only; --apply reclaims)"
   fi

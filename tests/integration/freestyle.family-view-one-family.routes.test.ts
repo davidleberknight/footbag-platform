@@ -109,7 +109,7 @@ describe('the family view shows one family at a time', () => {
   // instead of the page the reader is on, so copying it gives the wrong page.
   it('links the family heading to the family\'s own address', async () => {
     const res = await getPage(MIRAGE_PAGE);
-    expect(res.text).toMatch(/<h2><a href="\/freestyle\/tricks\?view=family&amp;family=mirage">Mirage family<\/a><\/h2>/);
+    expect(res.text).toMatch(/<h2><a href="\/freestyle\/tricks\?view=family&amp;family=mirage">Mirage Family<\/a><\/h2>/);
   });
 
   // Defect caught: the cut scaffolding comes back (the in-page jump index, the

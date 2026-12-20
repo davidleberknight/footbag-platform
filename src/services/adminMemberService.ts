@@ -1302,8 +1302,8 @@ export const adminMemberService = {
         hasDecisions: decisionRows.length > 0,
         elsewhereLinks: [
           { label: "This member's history in the audit log", href: `/admin/audit-log?member=${row.id}` },
-          { label: 'The honour tier grant page, where a grant names its own member', href: '/admin/honor-grants' },
-          { label: 'The admin roles page, where a grant names its own member', href: '/admin/admin-roles' },
+          { label: 'The Honour Tier Grant Page, Where a Grant Names Its Own Member', href: '/admin/honor-grants' },
+          { label: 'The Admin Roles Page, Where a Grant Names Its Own Member', href: '/admin/admin-roles' },
         ],
         errorMessage:       opts.errorMessage,
         fieldErrors: refusal ? { [refusal.form]: refusal.fieldErrors ?? {} } : {},

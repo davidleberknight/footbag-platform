@@ -585,7 +585,7 @@ cmd_disk() {
   banner "Set-aside database copies (name carries when each was taken)"
   local copies=()
   shopt -s nullglob
-  copies=("${DB_HOST_PATH}".pre-restore.* "${DB_HOST_PATH}".pre-migration.*)
+  copies=("${DB_HOST_PATH}".pre-restore.* "${DB_HOST_PATH}".pre-restore-wal.* "${DB_HOST_PATH}".pre-migration.*)
   shopt -u nullglob
   if (( ${#copies[@]} == 0 )); then
     echo "(none)"

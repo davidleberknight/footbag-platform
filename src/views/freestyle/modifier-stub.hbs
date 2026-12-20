@@ -37,13 +37,13 @@
   <section class="content-section">
     <h2 class="section-heading">Decomposition</h2>
     {{#if content.decomposition}}<p class="modifier-stub-decomposition"><span class="modifier-stub-decomp-label">Decomposes as:</span> {{content.decomposition}}</p>{{/if}}
-    {{#if content.workedExamples.length}}<p class="modifier-stub-examples">{{#each content.workedExamples}}{{#unless @first}} &middot; {{/unless}}<em>{{this}}</em>{{/each}}</p>{{/if}}
+    {{#if content.workedExamples.length}}<p class="modifier-stub-examples">{{#each content.workedExamples}}{{#unless @first}} &middot; {{/unless}}{{this}}{{/each}}</p>{{/if}}
   </section>
   {{/if}}
 
   {{#if content.commonTricks.length}}
   <section class="content-section">
-    <h2 class="section-heading">Common tricks</h2>
+    <h2 class="section-heading">Common Tricks</h2>
     <ul class="modifier-stub-trick-list">
       {{#each content.commonTricks}}
       <li><a href="/freestyle/tricks/{{slug}}">{{name}}</a> <span class="modifier-stub-trick-add">{{adds}}</span></li>
@@ -54,7 +54,7 @@
 
   {{#if content.relatedModifiers.length}}
   <section class="content-section">
-    <h2 class="section-heading">Related modifiers</h2>
+    <h2 class="section-heading">Related Modifiers</h2>
     <p class="modifier-stub-related">
       {{#each content.relatedModifiers}}{{#unless @first}} &middot; {{/unless}}<a href="{{href}}">{{name}}</a>{{/each}}
     </p>

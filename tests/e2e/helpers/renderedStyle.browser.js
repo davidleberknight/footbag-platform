@@ -17,13 +17,13 @@
 (function () {
   'use strict';
 
-  var CAPTURE_SCHEMA = 3;
+  var CAPTURE_SCHEMA = 4;
 
   // Must match STYLE_PROPS in renderedStyle.ts, entry for entry; a unit test compares them.
   var STYLE_PROPS = [
     'display', 'visibility', 'opacity', 'position', 'overflow-x',
     'color', 'background-color', 'background-image',
-    'font-size', 'font-weight', 'font-family', 'line-height',
+    'font-size', 'font-weight', 'font-family', 'font-style', 'line-height',
     'text-decoration-line', 'text-transform', 'white-space', 'overflow-wrap', 'max-width',
     'padding-top', 'padding-right', 'padding-bottom', 'padding-left',
     'margin-top', 'margin-right', 'margin-bottom', 'margin-left',
@@ -56,6 +56,7 @@
   var CH_MIN_TEXT = 40;
   // State classes a script toggles; a key carrying one would differ between two captures of one page.
   var VOLATILE_CLASS = /^(is|has)-/;
+  var TRICK_PAGE = /^\/freestyle\/tricks\/[^\/?#]+$/;
 
   function round(n) { return Math.round(n * 100) / 100; }
 
@@ -315,7 +316,11 @@
       if (tag === 'details' && el.open) attrs.open = true;
       if (el.getAttribute('aria-hidden') === 'true') attrs.ariaHidden = true;
       if (el.disabled === true || el.hasAttribute('disabled')) attrs.disabled = true;
-      if (tag === 'a' && el.hasAttribute('href')) attrs.href = true;
+      if (tag === 'a' && el.hasAttribute('href')) {
+        attrs.href = true;
+        // A link to one trick's page is labelled with that trick's name.
+        if (TRICK_PAGE.test(el.getAttribute('href') || '')) attrs.trick = true;
+      }
       // The browser reports an image's attribute ratio as aspect-ratio "auto", so the attributes are read directly.
       if (tag === 'img' && el.hasAttribute('width') && el.hasAttribute('height')) attrs.sized = true;
       if (el.hasAttribute('role')) attrs.role = el.getAttribute('role');
@@ -323,6 +328,8 @@
       if (el.hasAttribute('tabindex')) attrs.tabindex = el.getAttribute('tabindex');
       if (el.hasAttribute('type')) attrs.type = (el.getAttribute('type') || '').toLowerCase();
       if (isNamed(el)) attrs.named = true;
+      // HTML's mark for a proper name: shown exactly as its owner wrote it.
+      if (el.getAttribute('translate') === 'no') attrs.asWritten = true;
 
       var rec = {
         i: elements.length,

@@ -2592,6 +2592,8 @@ Requirements:
 
 - No section introduces its own typeface, serif accent, or alternative sans stack.
 
+- Text uses three weights: 400 for reading, 600 for emphasis and labels, 700 for the page title and display figures. Text the site writes carries no italics.
+
 Trade-offs:
 
 - Notation cannot adopt a distinct monospace look where a designer might expect one; the semibold-plus-accent treatment is the deliberate substitute.
@@ -2845,6 +2847,8 @@ Requirements:
 - Pagination and back links carry words ("Previous", "Next", "Back to ..."), not glyphs.
 
 - A paged list shows numbered page links that always include the first and last page, an ellipsis marking skipped pages, no "Previous" on the first page or "Next" on the last, and no page links at all for a single page.
+
+- A link standing alone is in Title Case; a link inside a sentence follows the sentence.
 
 Trade-offs:
 
@@ -5194,7 +5198,7 @@ Impact:
 
 - In-process counters of operations per member are memory-only.
 
-- Turnstile site key rendered server-side into the protected forms; secret key held in Parameter Store (read at boot, never logged); siteverify called server-side from the route handler before any DB read.
+- Turnstile site key rendered server-side into the protected forms; secret key held in Parameter Store (read at boot, never logged); siteverify called server-side from the route handler before any DB read, except the password-reset repeat check (Every State-changing Action Is Safe to Submit Twice).
 
 - CloudWatch origin-spike alarm fires to the existing operator SNS topic, the one every other platform alarm uses.
 

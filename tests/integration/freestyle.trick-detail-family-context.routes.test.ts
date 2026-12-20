@@ -96,12 +96,12 @@ describe('Trick-detail family context — families resolve to themselves', () =>
     const m = html.match(familyChip);
     expect(m, 'family chip present').not.toBeNull();
     expect(m![1]).toBe('/freestyle/tricks?family=torque');
-    expect(m![2]).toBe('Torque family');
+    expect(m![2]).toBe('Torque Family');
     // The hero family chip resolves to the branch (Torque), never its Osis
     // parent. Osis surfaces only through the separate branch-to-root
     // "also a member of" note, as an additional-family chip — not a second
     // hero family chip.
-    expect(html).toContain('class="trick-also-family-chip" href="/freestyle/tricks?family=osis">Osis family</a>');
+    expect(html).toContain('class="trick-also-family-chip" href="/freestyle/tricks?family=osis">Osis Family</a>');
   });
 
   // Defect caught: a branch family's anchor, stored under its parent's label,
@@ -133,11 +133,11 @@ describe('Trick-detail family context — families resolve to themselves', () =>
     const whirl = await page('whirl');
     const wm = whirl.match(familyChip)!;
     expect(wm[1]).toBe('/freestyle/tricks?family=whirl');
-    expect(wm[2]).toBe('Whirl family');
+    expect(wm[2]).toBe('Whirl Family');
     const swirl = await page('swirl');
     const sm = swirl.match(familyChip)!;
     expect(sm[1]).toBe('/freestyle/tricks?family=swirl');
-    expect(sm[2]).toBe('Swirl family');
+    expect(sm[2]).toBe('Swirl Family');
   });
 });
 

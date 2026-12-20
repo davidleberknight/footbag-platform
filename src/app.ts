@@ -82,24 +82,6 @@ function clientErrorStatus(err: unknown): number | null {
 }
 
 /**
- * True when a CSP report's document is a static file opened on its own rather
- * than a page this app rendered: the browser's built-in viewer for that file
- * draws with inline styles the policy refuses, which says nothing about the site.
- */
-function isStaticAssetReport(report: unknown): boolean {
-  if (typeof report !== 'object' || report === null) return false;
-  const uri = (report as Record<string, unknown>)['document-uri'];
-  if (typeof uri !== 'string') return false;
-  let path: string;
-  try {
-    path = new URL(uri).pathname;
-  } catch {
-    return false;
-  }
-  return /\.(png|jpe?g|gif|webp|avif|svg|ico|css|js|mjs|map|woff2?|ttf|otf|mp4|webm|mp3|pdf|txt|json|xml)$/i.test(path);
-}
-
-/**
  * Factory that returns a configured Express application without
  * binding to a port. Keeping this as a factory (not a module singleton)
  * lets integration tests call createApp() directly without an HTTP server.
@@ -195,12 +177,6 @@ export function createApp(): express.Express {
         formAction:     ["'self'", 'https://checkout.stripe.com', ...(archiveOrigin ? [archiveOrigin] : [])],
         frameAncestors: ["'none'"],
         upgradeInsecureRequests: [],
-        // Browser POSTs CSP violation reports to this path so the
-        // /csp-report handler (below, before route mounting) can log them.
-        // Catches regressions of the inline-attr ban (DD §3.3) and
-        // missing-origin gaps at runtime without any operator
-        // visibility loss.
-        reportUri: ['/csp-report'],
       },
     },
     hsts: { maxAge: 15552000, includeSubDomains: true, preload: false },
@@ -390,10 +366,9 @@ export function createApp(): express.Express {
   // Every form posts urlencoded text. JSON is parsed only on the routes code
   // calls with a JSON body, so no form field can arrive as a number or an
   // object. The Stripe webhook receiver reads the raw body (express.raw() at
-  // its own route) to verify the Stripe-Signature HMAC, and the CSP report
-  // endpoint below has its own parser. The parser is plain middleware, not a
-  // route, so the app serves no route of its own at these paths: each request
-  // still reaches its real route and that route's guard.
+  // its own route) to verify the Stripe-Signature HMAC. The parser is plain
+  // middleware, not a route, so the app serves no route of its own at these
+  // paths: each request still reaches its real route and that route's guard.
   const jsonParser = express.json();
   app.use((req, res, next) => {
     if (req.method === 'POST' && JSON_BODY_PATHS.includes(req.path)) {
@@ -405,44 +380,9 @@ export function createApp(): express.Express {
   app.use(express.urlencoded({ extended: false }));
   app.use(cookieParser(config.sessionSecret));
 
-  // ── CSP violation reports ────────────────────────────────────────────────
-  // Browser POSTs here with `Content-Type: application/csp-report` (legacy)
-  // or `application/reports+json` (modern Reporting API) when an inline
-  // event handler, an inline style, an unauthorized frame origin, or any
-  // other CSP directive is violated. Logged at warn level so operators
-  // can spot regressions of the frame-src and inline-attribute CSP rules
-  // without manual template scanning. Mounted before auth so unauthenticated
-  // page renders that violate CSP still get reported.
-  //
-  // Body is unauthenticated input bounded by the body-parser cap; only the
-  // standard `csp-report` key is forwarded to the logger so an attacker
-  // cannot inflate log volume by POSTing arbitrarily-structured JSON. The
-  // accepted content types are restricted to the two browser CSP-report
-  // shapes; `application/json` would otherwise admit any JSON payload.
-  app.post(
-    '/csp-report',
-    express.json({ type: ['application/csp-report', 'application/reports+json'] }),
-    (req, res) => {
-      const body = (req.body ?? {}) as Record<string, unknown>;
-      // A static file opened directly (an image, a stylesheet) is shown inside
-      // the browser's own viewer, whose inline styling the policy blocks. No page
-      // of ours caused it and nobody can act on it, so it is not logged at all.
-      if (isStaticAssetReport(body['csp-report'])) {
-        res.status(204).end();
-        return;
-      }
-      logger.warn('csp violation reported', {
-        cspReport: body['csp-report'],
-        userAgent: req.get('User-Agent'),
-      });
-      res.status(204).end();
-    },
-  );
-
   // ── CSRF: Origin-header pinning on state-changing requests (DD §3.3) ─────
-  // Mounted after /csp-report (so violation beacons reach their handler) and
-  // before authMiddleware (so a cross-site POST is rejected at the perimeter
-  // before any session work).
+  // Mounted before authMiddleware, so a cross-site POST is rejected at the
+  // perimeter before any session work.
   app.use(requireOriginPin);
 
   // ── Auth (JWT session + per-request passwordVersion check) ──────────────

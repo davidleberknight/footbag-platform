@@ -52,17 +52,17 @@ const CTA_DEFINITIONS: readonly {
   applies: (trick: SymbolicEducationInput) => boolean;
 }[] = [
   {
-    label:   'Butterfly family: how the walking tricks branch',
+    label:   'Butterfly Family: How the Walking Tricks Branch',
     href:    (t) => t.familyPageHrefOf('butterfly'),
     applies: (t) => effectiveBase(t) === 'butterfly',
   },
   {
-    label:   'Spinning modifier educational page',
+    label:   'Spinning Modifier Educational Page',
     href:    () => '/freestyle/modifier/spinning',
     applies: (t) => t.modifierSlugs.includes('spinning'),
   },
   {
-    label:   'Spinning modifier educational page',
+    label:   'Spinning Modifier Educational Page',
     href:    () => '/freestyle/modifier/spinning',
     applies: (t) => effectiveBase(t) === 'whirl',
   },

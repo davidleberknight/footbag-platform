@@ -135,7 +135,7 @@ describe('Part 2 — reverse-pair transform overlay', () => {
 
   it('cross-links the base trick on illusion (mirage)', async () => {
     const res = await page('/freestyle/tricks/illusion');
-    expect(res.text).toMatch(/<a href="\/freestyle\/tricks\/mirage">mirage<\/a>/);
+    expect(res.text).toMatch(/<a href="\/freestyle\/tricks\/mirage">Mirage<\/a>/);
   });
 
   it('renders the transform section on orbit (rev(0) + around-the-world)', async () => {
@@ -144,8 +144,8 @@ describe('Part 2 — reverse-pair transform overlay', () => {
     expect(res.text).toContain('class="content-section trick-transform"');
     expect(res.text).toMatch(/rev\(0\) \+ around-the-world/);
     // The formula writes the base in notation form; the link names it by its
-    // stored name.
-    expect(res.text).toMatch(/<a href="\/freestyle\/tricks\/around_the_world">around the world<\/a>/);
+    // display name.
+    expect(res.text).toMatch(/<a href="\/freestyle\/tricks\/around_the_world">Around the World<\/a>/);
   });
 
   it('does NOT render the transform section on a non-reverse-pair trick (whirl)', async () => {

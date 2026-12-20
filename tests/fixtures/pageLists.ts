@@ -269,12 +269,14 @@ export function walkSkips(p: string): boolean {
  * fetch every member profile to find the one view they share. A segment that
  * looks like an identifier (it carries an underscore or a digit, as slugs, ids
  * and years do) becomes `*`; route words are kept, hyphenated ones included
- * (`email-templates`), and so are the query parameter names.
+ * (`email-templates`), and so are the query parameter names. The dictionary's
+ * `view` keeps its value, because each one draws a different page.
  */
 export function urlShape(url: string): string {
   const [pathname, query = ''] = url.split('?');
   const segs = pathname.split('/').filter(Boolean).map((s) => (/[_\d]/.test(s) ? '*' : s));
-  const keys = [...new URLSearchParams(query).keys()].sort().join('&');
+  const params = new URLSearchParams(query);
+  const keys = [...params.keys()].sort().map((k) => (k === 'view' ? `view=${params.get(k)}` : k)).join('&');
   return `/${segs.join('/')}${keys ? `?${keys}` : ''}`;
 }
 

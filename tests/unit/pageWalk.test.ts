@@ -75,6 +75,20 @@ describe('walkViews', () => {
     expect(asked.filter((a) => a.url.startsWith('/members/'))).toHaveLength(URLS_PER_SHAPE);
   });
 
+  it('lists every page it met, and no error page or file, and takes a wider limit when asked for the whole site', async () => {
+    // A whole-site audit that left pages out, or counted a missing page as one, would report a site nobody has.
+    const profiles = Array.from({ length: URLS_PER_SHAPE + 2 }, (_, k) => `/members/m_${k}`);
+    const site = {
+      '/': { view: 'home/index', html: links(...profiles, '/gone', '/data') },
+      '/data': { type: 'application/json' },
+      ...Object.fromEntries(profiles.map((p) => [p, { view: 'members/profile' }])),
+    };
+    const narrow = await walkViews(fakeSite(site).request, ['/'], null);
+    expect(narrow.pages).toEqual(['/', ...profiles.slice(0, URLS_PER_SHAPE)]);
+    const whole = await walkViews(fakeSite(site).request, ['/'], null, 1500, Infinity);
+    expect(whole.pages).toEqual(['/', ...profiles]);
+  });
+
   it('stops at its page budget and says it stopped with pages still queued', async () => {
     // A walk cut short silently would report the views it never reached as missing for no stated reason.
     const { request, asked } = fakeSite({

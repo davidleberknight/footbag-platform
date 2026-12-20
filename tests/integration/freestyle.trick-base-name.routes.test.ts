@@ -128,7 +128,7 @@ describe('trick-page surfaces render the base display name, never the raw slug',
     const res = await request(createApp()).get('/freestyle/tricks/self_based_stall');
     expect(res.status).toBe(200);
     // The About section still renders (its alias row), so the absence is real.
-    expect(res.text).toContain('own stall');
+    expect(res.text).toContain('Own Stall');
     expect(res.text).not.toContain('<dt>Base trick</dt>');
   });
 

@@ -42,6 +42,8 @@ function defaults(tag: string): Record<StyleProp, string> {
     'background-image': 'none',
     'font-size': '16px',
     'font-weight': '400',
+    'font-family': 'Inter, sans-serif',
+    'font-style': 'normal',
     'text-decoration-line': 'none',
     'border-top-width': '0px',
     'border-right-width': '0px',

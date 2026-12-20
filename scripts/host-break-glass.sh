@@ -101,7 +101,7 @@ ALARM_NAME="footbag-production-break-glass-host-access"
 HOST_USER="ec2-user"
 
 usage() {
-  sed -n '2,/^set -eu/{/^set -eu/d;p;}' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,/^set -eu/{/^set -eu/d;p;}' "${REPO_ROOT}/scripts/${BASH_SOURCE[0]##*/}" | sed 's/^# \{0,1\}//'
   exit "${1:-0}"
 }
 

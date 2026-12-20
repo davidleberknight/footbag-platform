@@ -28,7 +28,7 @@
         one), example tricks, and related sets. How sets are built in general
         lives on the Set Encyclopedia, so a set page explains only its own set. --}}
   <section class="content-section" aria-label="What it is">
-    <div class="section-heading"><h2>What it is</h2></div>
+    <div class="section-heading"><h2>What It Is</h2></div>
     <p>{{content.whatItIs}}</p>
     <p class="detail-muted">Set type: {{content.subtypeLabel}}</p>
   </section>
@@ -55,7 +55,7 @@
   {{/if}}
 
   <section class="content-section" aria-label="Example tricks">
-    <div class="section-heading"><h2>Example tricks</h2></div>
+    <div class="section-heading"><h2>Example Tricks</h2></div>
     {{#if content.education}}
     <ul class="cross-base-list">
       {{#each content.education.representativeTricks.examples}}
@@ -73,7 +73,7 @@
       <li class="set-detail-trick">
         <a href="{{href}}">{{displayName}}</a>
         <span class="set-detail-trick-add">({{addsLabel}})</span>
-        {{#if mediaHref}}<a class="tag-chip tag-chip--sm" href="{{mediaHref}}" aria-label="Media for {{displayName}}">media</a>{{/if}}
+        {{#if mediaHref}}<a class="tag-chip tag-chip--sm" href="{{mediaHref}}" aria-label="Media for {{displayName}}">Media</a>{{/if}}
       </li>
       {{/each}}
     </ul>
@@ -87,7 +87,7 @@
 
   {{#if content.relatedSystems.length}}
   <section class="content-section" aria-label="Related sets">
-    <div class="section-heading"><h2>Related sets</h2></div>
+    <div class="section-heading"><h2>Related Sets</h2></div>
     <ul class="set-detail-link-list">
       {{#each content.relatedSystems}}<li><a href="{{href}}">{{label}}</a></li>{{/each}}
     </ul>

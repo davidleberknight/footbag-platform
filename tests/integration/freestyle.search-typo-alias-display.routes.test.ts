@@ -58,6 +58,6 @@ describe('GET /freestyle/search — non-display aliases resolve but are not show
     const { status, text } = await searchPage('moby');
     expect(status).toBe(200);
     expect(text).toContain('href="/freestyle/tricks/mobius"');
-    expect(text).toContain('also: moby');
+    expect(text).toContain('also: Moby');
   });
 });

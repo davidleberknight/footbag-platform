@@ -114,7 +114,7 @@ describe('GET /freestyle/tricks — which alias classes reach a browse row', () 
   // list, where a reader takes it for a community nickname.
   it('keeps a shown structural name off the browse row', async () => {
     const res = await page('/freestyle/tricks');
-    expect(res.text).toContain('exception host');
+    expect(res.text).toContain('Exception Host');
     expect(res.text).not.toContain('Reverse Exception Host');
   });
 

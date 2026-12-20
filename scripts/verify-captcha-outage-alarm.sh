@@ -28,6 +28,8 @@
 #     the maintenance page, which the front door puts in place of any 503
 #   - no captcha.unavailable line in the app log group after the post
 #   - the alarm not reaching ALARM before the deadline
+#   - any AWS read that fails, reported with AWS's own words and never as a
+#     missing log line or a silent alarm
 #
 # Usage:
 #   bash scripts/verify-captcha-outage-alarm.sh --target staging
@@ -59,7 +61,7 @@ die() { echo "verify-captcha-outage-alarm: $*" >&2; exit 1; }
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --target)  TARGET="${2:-}"; shift 2 || { echo "verify-captcha-outage-alarm: --target requires an argument" >&2; exit 2; } ;;
-    -h|--help) sed -n '2,/^set -eu/{/^set -eu/d;p;}' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,/^set -eu/{/^set -eu/d;p;}' "${REPO_ROOT}/scripts/${BASH_SOURCE[0]##*/}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "verify-captcha-outage-alarm: unknown argument '$1' (try --help)" >&2; exit 2 ;;
   esac
 done
@@ -116,12 +118,16 @@ LOG_GROUP="/footbag/${TARGET}/app"
 
 echo "== captcha outage alarm: ${TARGET} (${BASE_URL}) =="
 
+REGION="us-east-1"
+AWS_ERR="${WORK}/aws.err"
+aws_said() { grep -v '^[[:space:]]*$' "$AWS_ERR" | tail -n 1 || [[ $? == 1 ]]; }
+
 alarm_state() {
-  "$AWS_BIN" cloudwatch describe-alarms --alarm-names "$ALARM_NAME" \
-    --query 'MetricAlarms[0].StateValue' --output text </dev/null 2>/dev/null
+  "$AWS_BIN" cloudwatch describe-alarms --region "$REGION" --alarm-names "$ALARM_NAME" \
+    --query 'MetricAlarms[0].StateValue' --output text </dev/null 2>"$AWS_ERR"
 }
 
-before="$(alarm_state)" || die "could not read alarm ${ALARM_NAME}"
+before="$(alarm_state)" || die "could not read alarm ${ALARM_NAME}: $(aws_said)"
 case "$before" in
   OK|INSUFFICIENT_DATA) pass "alarm ${ALARM_NAME} exists and is not firing (${before})" ;;
   ALARM) fail "alarm ${ALARM_NAME} is already in ALARM; wait for it to return to OK and run again"; finish ;;
@@ -162,9 +168,13 @@ for ((i = 1; i <= LOG_POLLS; i++)); do
   # The CLI pages this search and applies the query to each page, so a count per
   # page would print one number per page; counting the event ids across every
   # page gives one answer however the results are split.
-  count="$({ "$AWS_BIN" logs filter-log-events --log-group-name "$LOG_GROUP" \
+  if ! events="$("$AWS_BIN" logs filter-log-events --region "$REGION" --log-group-name "$LOG_GROUP" \
     --start-time "$start_ms" --filter-pattern '{ $.msg = "captcha.unavailable" }' \
-    --query 'events[].eventId' --output text </dev/null 2>/dev/null || true; } | wc -w)"
+    --query 'events[].eventId' --output text </dev/null 2>"$AWS_ERR")"; then
+    fail "could not search ${LOG_GROUP} for the outage line: $(aws_said)"
+    finish
+  fi
+  count="$(wc -w <<<"$events")"
   if [[ "$count" -gt 0 ]]; then logged=1; break; fi
   [[ "$i" -lt "$LOG_POLLS" ]] && sleep "$POLL_SECONDS"
 done
@@ -176,7 +186,10 @@ fi
 
 fired=""
 for ((i = 1; i <= ALARM_POLLS; i++)); do
-  state="$(alarm_state || true)"
+  if ! state="$(alarm_state)"; then
+    fail "could not read alarm ${ALARM_NAME} after the post: $(aws_said)"
+    finish
+  fi
   if [[ "$state" == "ALARM" ]]; then fired=1; break; fi
   [[ "$i" -lt "$ALARM_POLLS" ]] && sleep "$POLL_SECONDS"
 done

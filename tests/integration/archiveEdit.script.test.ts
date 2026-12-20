@@ -394,6 +394,31 @@ describe('archive-edit.sh pull', () => {
     expect(fs.existsSync(path.join(REPO_ROOT, 'tmp', 'archive-edit-test'))).toBe(false);
   });
 
+  it('refuses a destination inside the repository when the repository is reached through a link', () => {
+    // Defect caught: a checkout opened through a symbolic link compares two
+    // spellings of one folder, so contact details land inside it after all.
+    // The checkout is a scratch one, so a run the guard let through writes nothing here.
+    const checkout = path.join(work, 'checkout');
+    for (const part of ['archive-edit.sh', 'lib']) {
+      fs.cpSync(path.join(REPO_ROOT, 'scripts', part), path.join(checkout, 'scripts', part), { recursive: true });
+    }
+    for (const dir of ['ops', 'terraform']) fs.symlinkSync(path.join(REPO_ROOT, dir), path.join(checkout, dir));
+    const link = path.join(work, 'linked-checkout');
+    fs.symlinkSync(checkout, link);
+    const pullInto = (to: string) => {
+      const r = spawnSync('bash', [path.join(link, 'scripts', 'archive-edit.sh'),
+        'pull', '--target', 'staging', '--prefix', '', '--dest', to],
+      { cwd: work, env: { ...process.env, ...env() }, encoding: 'utf-8', input: '', ...SPAWN });
+      return { status: r.status, out: `${r.stdout ?? ''}${r.stderr ?? ''}` };
+    };
+    const refused = pullInto(path.join(link, 'pulled'));
+    expect(refused.status).toBe(1);
+    expect(refused.out).toContain('inside the repository');
+    expect(fs.existsSync(path.join(checkout, 'pulled'))).toBe(false);
+    const outside = pullInto(dest());
+    expect(outside.status, outside.out).toBe(0);
+  });
+
   it('refuses a keys file naming a key the bucket lacks or a _gate/ key, and downloads nothing', () => {
     const res = run(['pull', '--target', 'staging', '--keys', writeList('keys.txt', ['news/item.html', 'news/nope.html', '_gate/denied.html']), '--dest', dest()]);
     expect(res.status).toBe(1);

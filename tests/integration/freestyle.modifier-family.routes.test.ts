@@ -163,7 +163,7 @@ describe('GET /freestyle/modifier/:slug — every teaching page shows its own co
       const res = await page(`/freestyle/modifier/${slug}`);
       expect(res.status, slug).toBe(200);
       expect(res.text, slug).not.toContain('The body and the motion');
-      const definition = /aria-label="What it is">\s*<div class="section-heading"><h2>What it is<\/h2><\/div>\s*<p>([^<]*)<\/p>/.exec(res.text)?.[1]?.trim() ?? '';
+      const definition = /aria-label="What it is">\s*<div class="section-heading"><h2>What It Is<\/h2><\/div>\s*<p>([^<]*)<\/p>/.exec(res.text)?.[1]?.trim() ?? '';
       if (!definition) problems.push(`${slug}: empty definition`);
       const tier1 = getTier1OperatorDefinition(slug);
       if (tier1 && definition !== Handlebars.escapeExpression(tier1.definition)) {

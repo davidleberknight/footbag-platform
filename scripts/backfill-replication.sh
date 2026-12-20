@@ -135,7 +135,7 @@ while [[ $# -gt 0 ]]; do
     --source)  SOURCE="${2:-}"; shift 2 || { echo "backfill-replication: --source requires an argument" >&2; exit 2; } ;;
     --status)  STATUS_JOB="${2:-}"; shift 2 || { echo "backfill-replication: --status requires a job id" >&2; exit 2; } ;;
     --dry-run) DRY_RUN=1; shift ;;
-    -h|--help) sed -n '2,/^set -eu/{/^set -eu/d;p;}' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,/^set -eu/{/^set -eu/d;p;}' "${REPO_ROOT}/scripts/${BASH_SOURCE[0]##*/}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "backfill-replication: unknown argument '$1' (try --help)" >&2; exit 2 ;;
   esac
 done

@@ -188,7 +188,7 @@ describe('flagship anchors — universal notation card renders', () => {
       const res = await page(`/freestyle/tricks/${slug}`);
       // Execution notation section: the operational chain renders as op-tokens.
       expect(res.text).toMatch(/operational-notation-display"[^>]*aria-label="Execution notation"/);
-      expect(res.text).toMatch(/<h2>Execution notation<\/h2>/);
+      expect(res.text).toMatch(/<h2>Execution Notation<\/h2>/);
       // Difficulty section: the value, then the derivation behind it.
       expect(res.text).toMatch(/trick-add-analysis"[^>]*aria-label="Difficulty"/);
       expect(res.text).toMatch(/<dt>Difficulty<\/dt>/);

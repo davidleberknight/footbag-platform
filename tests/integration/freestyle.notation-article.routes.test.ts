@@ -93,7 +93,7 @@ describe('Freestyle Concepts Jobs-notation section — source-location prose rem
     // Defect caught: the pointer from the excerpt to the whole article falls
     // back to a text link instead of the standard button that closes an excerpt.
     expect(html).toContain('<a class="btn btn-outline" href="/freestyle/notation-article">');
-    expect(html).toContain('To See the Entire Article, Press Here.');  });
+    expect(html).toContain('Read the Original Article');  });
 
   it('no longer prints the source-link or reproduction-location prose', async () => {
     const html = await concepts();

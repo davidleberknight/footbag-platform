@@ -779,8 +779,8 @@ export const adminClubService = {
           ? null
           : combinePageHref({ first: clubRecordToken({ kind: 'club', id: row.id }) }),
         elsewhereLinks: [
-          { label: "Leadership for this club", href: `/admin/clubs/${row.id}/leadership` },
-          { label: 'Club cleanup queue',       href: '/admin/club-cleanup' },
+          { label: "Leadership for This Club", href: `/admin/clubs/${row.id}/leadership` },
+          { label: 'Club Cleanup Queue',       href: '/admin/club-cleanup' },
         ],
         ...(opts.errorMessage ? { errorMessage: opts.errorMessage } : {}),
         ...(opts.errorMatches?.length

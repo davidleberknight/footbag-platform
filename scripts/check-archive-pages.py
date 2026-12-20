@@ -154,6 +154,11 @@ MARKUP_COMMENT_RE = re.compile(rb'<!--.*?-->', re.DOTALL)
 ESCAPED_MARKUP_RE = re.compile(rb'&lt;[A-Za-z/!][^&]{0,400}?&gt;', re.IGNORECASE)
 OFFSITE_REF_PREFIXES = ('#', 'http:', 'https:', 'mailto:', 'javascript:', 'data:', '//')
 
+# Comments, and elements whose text a browser never draws on the page: a page
+# holding only these is blank.
+UNDRAWN_MARKUP_RE = re.compile(
+    r'<!--.*?-->|<(head|title|style|script)\b[^>]*>.*?</\1\s*>', re.S | re.I)
+
 
 class Elements(HTMLParser):
     """Every real element on a page with its attributes. Comments are skipped,
@@ -249,6 +254,8 @@ def css_loads(text):
 
 def offsite_css(where, text, key, out):
     for value in css_loads(text):
+        if names_retired_host(value):
+            out.append((key, 'live-host reference', f'{where} {value}'))
         url = offsite_url(value)
         if url:
             out.append((key, 'off-site resource', f'{where} {url}'))
@@ -348,6 +355,7 @@ def check_page(key, blob, keys, out):
         offsite_css('<style>', text, key, out)
 
     body = HEADER_BAND_RE.sub(b'', FOOTER_BAND_RE.sub(b'', blob)).decode('utf-8', errors='replace')
+    body = UNDRAWN_MARKUP_RE.sub('', body)
     if not re.sub(r'<[^>]*>', '', body).strip() and not re.search(
             r'<(?:img|a|video|embed|object|iframe|frame)\b', body, re.I):
         out.append((key, 'empty page', 'renders nothing'))

@@ -4,10 +4,6 @@
  * failed or 4xx/5xx request for the site's own assets. These are the defects a
  * status-code check cannot see: every URL still answers 200 while a blocked
  * script leaves a map, a video or the captcha dead.
- *
- * The policy-violation report POST is aborted before it leaves, so a deployed
- * host's log is left alone; the violation is still caught through the page's own
- * listener.
  */
 import type { Page } from '@playwright/test';
 
@@ -33,7 +29,6 @@ export interface WatchOptions {
 export async function watchPageProblems(page: Page, origin: string, opts: WatchOptions = {}): Promise<PageProblems> {
   const ignored = (url: string) => !!url && !!opts.ignoreUrl?.(url);
   const problems: PageProblems = { list: [] };
-  await page.route('**/csp-report', (route) => route.abort());
   await page.addInitScript(() => {
     // Init scripts run in every frame, cross-origin ones included. A violation
     // inside a vendor's frame (the captcha widget fetching a data: URL under
@@ -60,8 +55,6 @@ export async function watchPageProblems(page: Page, origin: string, opts: WatchO
   page.on('pageerror', (err) => problems.list.push(`script error: ${err.message}`));
   page.on('requestfailed', (req) => {
     const url = new URL(req.url());
-    // The report POST aborted above; the violation it reports is already counted.
-    if (url.pathname === '/csp-report') return;
     if (ignored(req.url())) return;
     if (opts.ignoreAborted && req.failure()?.errorText === 'net::ERR_ABORTED') return;
     if (url.origin === origin) problems.list.push(`request failed: ${req.url()} (${req.failure()?.errorText ?? 'unknown'})`);

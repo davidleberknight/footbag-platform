@@ -104,7 +104,14 @@ describe('renderedStyle.browser.js', () => {
     expect(input.attrs).toMatchObject({ type: 'checkbox', disabled: true, hidden: true });
     expect('visibleLabel' in input).toBe(true);
     expect(link.attrs.href).toBe(true);
+    expect(link.attrs.trick).toBeUndefined();
     expect(bare.attrs.href).toBeUndefined();
+  });
+
+  it('marks a link to one trick, and not a link to the dictionary or its views', async () => {
+    // Unmarked, a lowercase trick name is never judged; marking every dictionary link would judge ordinary labels as names.
+    document.body.innerHTML = '<a href="/freestyle/tricks/whirl">a</a><a href="/freestyle/tricks">b</a><a href="/freestyle/tricks?view=family">c</a>';
+    expect((await measure()).elements.map((e) => e.attrs.trick ?? false)).toEqual([true, false, false]);
   });
 
   it('stops at the cap and says so, rather than returning a partial page as if it were whole', async () => {

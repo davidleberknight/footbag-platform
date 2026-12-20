@@ -8,15 +8,9 @@
  * Blocking, not observing, is the point: a check that only noticed a write
  * would notice it after the host had already acted on it.
  *
- * The browser side is guarded on the context, not the page, for two reasons
- * Playwright documents. A page route never sees the first request of a popup,
- * and a context route covers every page the context opens. And page routes take
- * precedence over context routes, so the page-level abort of the
- * policy-violation report in the page-problems watcher always runs before this
- * guard, whichever was registered first. That report is the one exempt write:
- * this guard aborts it too but does not count it, because a violation is
- * already caught through the page's own listener and its report reaching the
- * host would only write a log line there.
+ * The browser side is guarded on the context, not the page, because a page route
+ * never sees the first request of a popup, while a context route covers every
+ * page the context opens.
  *
  * Service workers are blocked in the deployed config, because a request a
  * service worker makes is invisible to routing.
@@ -33,14 +27,6 @@ const READ_METHODS = new Set(['GET', 'HEAD']);
 export interface WriteGuard {
   /** One line per write the run attempted, each blocked before it was sent. */
   blocked: string[];
-}
-
-function isPolicyReport(url: string): boolean {
-  try {
-    return new URL(url).pathname === '/csp-report';
-  } catch {
-    return false;
-  }
 }
 
 /**
@@ -69,7 +55,7 @@ function isTurnstileChallenge(url: string): boolean {
 export async function guardContextReads(context: BrowserContext, guard: WriteGuard): Promise<void> {
   const counted = new Set<Request>();
   const record = (req: Request) => {
-    if (counted.has(req) || READ_METHODS.has(req.method()) || isPolicyReport(req.url()) || isTurnstileChallenge(req.url())) return;
+    if (counted.has(req) || READ_METHODS.has(req.method()) || isTurnstileChallenge(req.url())) return;
     counted.add(req);
     guard.blocked.push(`browser ${req.method()} ${req.url()}`);
   };

@@ -902,6 +902,67 @@ describe('extended-doc-sync-inventory: areas and file units', () => {
     expect(scoped.stderr).toContain('the hunt ledger holds no scope');
   });
 
+  it('adds an area of single files, each read beside the sections that govern it, keeps what was recorded, and hunts it only once recorded', () => {
+    // A story names no code file, so without the pairing its code is read with nothing to
+    // check it against; a scope that grew by an area and lost its records would reread
+    // every file; the new area hunted early would take unchecked documents as the truth.
+    const ledger = setScope('single', SCOPE);
+    inv('single-1', ['--ledger', ledger]);
+    rec(ledger, 'single-1', { findings: [], rulings: [] });
+    const recorded = JSON.parse(readFileSync(ledger, 'utf8')).units;
+    const grown = {
+      ...SCOPE,
+      areas: [...SCOPE.areas, {
+        id: 'area:4-story', title: 'Story', sections: ['decisions.md#1.2 Plain Pages'],
+        files: [{ path: 'src/big/a.ts', sections: ['decisions.md#1.2 Plain Pages'] }],
+      }],
+      exclude: [...SCOPE.exclude, 'decisions.md#Decisions'],
+    };
+    expect(setScope('single', grown)).toBe(ledger);
+    expect(JSON.parse(readFileSync(ledger, 'utf8')).units).toEqual(recorded);
+
+    const huntLedger = join(scratch, 'single-hunt-ledger.json');
+    const hunt = (name: string) => inv(name, ['--purpose', 'hunt', '--scope-from', ledger, '--ledger', huntLedger]);
+    const before = hunt('single-hunt-1');
+    expect(before.waitingOnDocSync).toEqual(['area:4-story']);
+    expect(before.read.map((r: { id: string }) => r.id)).toEqual(['area:1-cutover', 'area:2-rollback', 'area:3-code']);
+
+    const i = inv('single-2', ['--ledger', ledger]);
+    expect(readIds(i)).toEqual(['file area:4-story/files#1', 'doc area:4-story']);
+    // Only the named file, not its neighbours in the directory.
+    expect(i.read[0].units).toEqual(['file:src/big/a.ts']);
+    const text = readFileSync(i.read[0].textPath, 'utf8');
+    expect(text).toContain('1: export const v0 = 0;');
+    expect(text).toContain('--- decisions.md: the lines that name this file ---');
+    expect(text).toContain('9: Pages work without scripts.');
+    expect(text).not.toContain('Every thing is a row.');
+
+    rec(ledger, 'single-2', { findings: [], rulings: [] });
+    const after = hunt('single-hunt-2');
+    expect(after.waitingOnDocSync).toEqual([]);
+    expect(after.read.map((r: { id: string }) => r.id)).toContain('area:4-story');
+  });
+
+  it('refuses an area file that is not there and a governing section that is not there', () => {
+    // Either would drop code or its requirements from the audit while the area still
+    // reads as recorded.
+    const file = join(scratch, 'bad-file-scope.json');
+    const ledger = join(scratch, 'bad-file-ledger.json');
+    const withFile = (entry: object): object => ({ ...SCOPE, areas: [...SCOPE.areas, { id: 'area:4-x', title: 'X', sections: [], files: [entry] }] });
+    const cases: Array<[object, string]> = [
+      [withFile({ path: 'src/big/gone.ts', sections: ['plan.md#Rollback'] }), 'area:4-x names a file the audit cannot read: src/big/gone.ts'],
+      [withFile({ path: 'src/big', sections: ['plan.md#Rollback'] }), 'area:4-x names a file the audit cannot read: src/big'],
+      [withFile({ path: 'src/big/a.ts', sections: ['plan.md#Nope'] }), "no heading 'Nope' in plan.md"],
+      [withFile({ path: 'src/big/a.ts', sections: [] }), 'area:4-x names no section that governs src/big/a.ts'],
+    ];
+    for (const [scope, message] of cases) {
+      writeFileSync(file, JSON.stringify(scope));
+      const r = runOps(['--set-scope', '--scope', file, '--ledger', ledger]);
+      expect(r.status, message).toBe(2);
+      expect(r.stderr, message).toContain(message);
+    }
+  });
+
   it('holds an area\'s hunt while a doc sync finding on it is unruled, and frees it once ruled', () => {
     // A hunter given a document line already found wrong, but not yet ruled on, would take
     // the wrong line as what the code must do.

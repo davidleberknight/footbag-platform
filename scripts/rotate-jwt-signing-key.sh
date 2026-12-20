@@ -86,7 +86,7 @@ FROM_STEP=1
 die() { echo "rotate-jwt-signing-key: $*" >&2; exit 1; }
 
 usage() {
-  sed -n '2,/^set -eu/{/^set -eu/d;p;}' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,/^set -eu/{/^set -eu/d;p;}' "${REPO_ROOT}/scripts/${BASH_SOURCE[0]##*/}" | sed 's/^# \{0,1\}//'
   exit "${1:-0}"
 }
 

@@ -127,14 +127,14 @@ describe('Control-separation rule — name opens the page, Detail agrees with it
       // Anchored on the destination a visitor lands on, not on how the control
       // is marked up: the name of a listed trick resolves to that trick's page.
       expect(res.text, `${label} must link the name to the trick's detail page`)
-        .toMatch(/<a[^>]*href="\/freestyle\/tricks\/ducking-whirl"[^>]*>ducking whirl<\/a>/);
+        .toMatch(/<a[^>]*href="\/freestyle\/tricks\/ducking-whirl"[^>]*>Ducking Whirl<\/a>/);
     });
 
     it(`${label} (${url}) sends the name and the Detail control to the same page`, async () => {
       const res = await page(url);
       // Two controls on one row that both open the trick must not disagree about
       // where they go; a row where they diverge is lying about one of them.
-      const nameHrefs = [...res.text.matchAll(/<a[^>]*href="(\/freestyle\/tricks\/[^"]+)"[^>]*>ducking whirl<\/a>/g)]
+      const nameHrefs = [...res.text.matchAll(/<a[^>]*href="(\/freestyle\/tricks\/[^"]+)"[^>]*>Ducking Whirl<\/a>/g)]
         .map(m => m[1]);
       const detailHrefs = [...res.text.matchAll(/<a[^>]*href="(\/freestyle\/tricks\/[^"]+)"[^>]*>\s*Detail\s*<\/a>/g)]
         .map(m => m[1]);
@@ -171,7 +171,7 @@ describe('Alias slot uniformity — every browse view surfaces a trick\'s folk n
       const res = await page(url);
       expect(res.status).toBe(200);
       expect(res.text, `${label} must list the aliased trick`).toContain('data-trick-slug="ducking-whirl"');
-      expect(res.text, `${label} must render the alias text`).toContain('duck whirl');
+      expect(res.text, `${label} must render the alias text`).toContain('Duck Whirl');
     });
   }
 });

@@ -2605,6 +2605,56 @@ if [ -n "$size_bad$token_bad" ]; then
 fi
 fi
 
+# Rule: the stylesheet takes its weights, slant and sizes from the type standard.
+# Reason: the site draws one typeface, and it read as several because weights,
+# slants and sizes were chosen rule by rule. Three weights cover every role, and
+# no italic face is served, so a browser asked for one fakes it. A size is a rem
+# step of the browser's root size; only a token in :root may name pixels.
+if check "font weights, slant and size units in style.css" src/public/css/style.css; then
+type_hits=$(awk '
+  /^:root/ { root = 1 }
+  /font-weight:/ && !/font-weight: *(400|600|700|inherit) *;/ { print FILENAME ":" FNR ": " $0 }
+  /font-style:/ && !/font-style: *(normal|inherit) *;/ { print FILENAME ":" FNR ": " $0 }
+  /font-size:/ && /font-size: *[0-9.]+(px|pt|%)/ && !root { print FILENAME ":" FNR ": " $0 }
+  /[^-a-z]font:/ && !/[^-a-z]font: *inherit *;/ { print FILENAME ":" FNR ": " $0 }
+  root && /^}/ { root = 0 }
+' src/public/css/style.css)
+if [ -n "$type_hits" ]; then
+  echo "$type_hits" >&2
+  echo "  FAIL: use weight 400, 600 or 700, no italics, and a size from the type scale" >&2
+  violations=$((violations + 1))
+fi
+fi
+
+# Rule: a template marks emphasis with <strong>, never <em> or <i>.
+# Reason: both draw a faked slant, and the standard keeps italics out of text the
+# site writes. A post or an official document renders from Markdown, not from here.
+if check "no italic markup in templates" src/views; then
+em_hits=$(grep -rnE --include='*.hbs' '<(em|i)[ >]' src/views || true)
+if [ -n "$em_hits" ]; then
+  echo "$em_hits" >&2
+  echo "  FAIL: emphasis is <strong>; text that recedes takes the muted colour" >&2
+  violations=$((violations + 1))
+fi
+fi
+
+# Rule: a link a template opens in a new tab is drawn as a link that leaves the
+# site, through {{externalLink}}, or carries the external-link class or icon.
+# Reason: a reader is told before a click takes them away, by one icon and one
+# set of attributes, so a hand-written new-tab link cannot skip them. A button
+# keeps its own tier, a picture link shows no words to mark, and the video
+# player opens its video in place.
+if check "new-tab links drawn as external links" src/views; then
+newtab_hits=$(grep -rnE --include='*.hbs' 'target="_blank"' src/views \
+  | grep -vE 'external-link|externalLinkIcon|class="btn |buttonClass|event-hero-art-link' \
+  | grep -v '^src/views/partials/video-facade.hbs:' || true)
+if [ -n "$newtab_hits" ]; then
+  echo "$newtab_hits" >&2
+  echo "  FAIL: draw a link that leaves the site through {{externalLink}}, or give it the external-link class and {{externalLinkIcon}}" >&2
+  violations=$((violations + 1))
+fi
+fi
+
 # Rule: a public control never carries a decorative arrow in its label.
 # Reason: colour, resting underline, and wording carry the link affordance; an
 # appended arrow is decoration every author must remember to type and every

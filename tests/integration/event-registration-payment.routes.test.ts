@@ -225,6 +225,33 @@ describe('starting the checkout', () => {
     expect(auditCount('payment.checkout_started', m)).toBe(1);
   });
 
+  // Defect caught: the provider stops answering, and a repeated registration
+  // waits out two full time limits, so the reverse proxy gives up before the
+  // app can say to try again.
+  it('asks a provider that does not answer once when the same registration is submitted again', async () => {
+    const m = makeMember();
+    const ev = seedEvent();
+    const form = body({ divisions: [ev.singles] });
+    sessionOf(await post(m, `/events/${ev.key}/register`, form));
+    const mod = await import('../../src/adapters/paymentAdapter');
+    const real = await stub();
+    const asked: string[] = [];
+    mod.setPaymentAdapterForTests({
+      ...real,
+      openCheckoutUrl: async () => { asked.push('open'); throw new mod.PaymentProviderUnreachableError(); },
+      closeCheckoutSession: async () => { asked.push('close'); throw new mod.PaymentProviderUnreachableError(); },
+    });
+    try {
+      const again = await post(m, `/events/${ev.key}/register`, form);
+      expect(again.headers.location ?? '').not.toMatch(/^\/payments\/checkout\//);
+      expect(again.status).toBeLessThan(500);
+    } finally {
+      mod.setPaymentAdapterForTests(real);
+    }
+    expect(asked).toEqual(['open']);
+    expect(paymentsOf(m).map((p) => p.status)).toEqual(['pending']);
+  });
+
   // Defect caught: a changed registration is charged against the old checkout,
   // or leaves the old checkout open beside the new one.
   it('releases the open checkout when the registration changes, and opens a new one', async () => {

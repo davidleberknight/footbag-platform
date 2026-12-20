@@ -49,6 +49,10 @@ interface Estate {
   postBody?: string;
   /** Outage lines the log group reports. */
   loggedLines?: number;
+  /** Refuse the log search, as AWS does to an identity that may not read it. */
+  logDenied?: boolean;
+  /** Refuse the alarm read from this call on (1 is the read before the post). */
+  alarmDeniedFrom?: number;
 }
 
 function stub(name: string, body: string[]): string {
@@ -73,10 +77,14 @@ function run(target: string | null, estate: Estate = {}) {
     'case "$1 $2" in',
     '  "cloudwatch describe-alarms")',
     `    n=$(( $(cat ${JSON.stringify(counter)} 2>/dev/null || echo 0) + 1 )); echo "$n" > ${JSON.stringify(counter)}`,
+    `    [[ "$n" -ge ${estate.alarmDeniedFrom ?? 999} ]] && { echo "An error occurred (AccessDenied) when calling the DescribeAlarms operation: not authorized" >&2; exit 254; }`,
     `    total=$(wc -l < ${JSON.stringify(statesFile)}); [[ "$n" -gt "$total" ]] && n="$total"`,
     `    sed -n "\${n}p" ${JSON.stringify(statesFile)}; exit 0 ;;`,
     // The CLI pages this search and prints one line per page, an empty page
     // included, so the stand-in splits its answer the same way.
+    ...(estate.logDenied
+      ? ['  "logs filter-log-events") echo "An error occurred (AccessDeniedException) when calling the FilterLogEvents operation: not authorized" >&2; exit 254 ;;']
+      : []),
     `  "logs filter-log-events") for ((i = 1; i <= ${estate.loggedLines ?? 1}; i++)); do echo "event-$i"; done; echo ""; exit 0 ;;`,
     'esac',
     'exit 64',
@@ -179,5 +187,30 @@ describe('verify-captcha-outage-alarm.sh', () => {
       expect(r.stdout, label).toContain(label);
       expect(r.stdout, label).toContain('GATE: CAPTCHA-OUTAGE-ALARM FAIL');
     }
+  });
+
+  it('reports a read AWS refused with AWS\'s own words, never as an outage that did not arrive', () => {
+    // Defect caught: an identity that may not read the log group or the alarm
+    // is told the log line or the alarm is broken, and repairs the wrong thing.
+    const log = run('staging', { logDenied: true });
+    expect(log.status).toBe(1);
+    expect(log.stdout + log.stderr).toContain('(AccessDeniedException) when calling the FilterLogEvents operation');
+    expect(log.stdout).not.toContain('no captcha.unavailable line');
+    const before = run('staging', { alarmDeniedFrom: 1 });
+    expect(before.status).toBe(1);
+    expect(before.stdout + before.stderr).toContain('(AccessDenied) when calling the DescribeAlarms operation');
+    expect(postCalls(before.calls)).toHaveLength(0);
+    const polling = run('staging', { alarmDeniedFrom: 2 });
+    expect(polling.status).toBe(1);
+    expect(polling.stdout + polling.stderr).toContain('(AccessDenied) when calling the DescribeAlarms operation');
+    expect(polling.stdout).not.toContain('did not reach ALARM');
+  });
+
+  it('names the region on every AWS read', () => {
+    // Defect caught: the reads going to whatever region the operator's profile
+    // defaults to, where neither the alarm nor the log group exists.
+    const aws = run('staging').calls.split('\n').filter((l) => l.startsWith('aws '));
+    expect(aws.length).toBeGreaterThan(2);
+    for (const call of aws) expect(call).toContain('--region us-east-1');
   });
 });

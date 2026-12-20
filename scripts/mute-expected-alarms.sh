@@ -81,7 +81,7 @@ CLEAR=0
 WAIT_MINUTES=""
 
 usage() {
-  sed -n '2,/^set -eu/{/^set -eu/d;p;}' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,/^set -eu/{/^set -eu/d;p;}' "${REPO_ROOT}/scripts/${BASH_SOURCE[0]##*/}" | sed 's/^# \{0,1\}//'
   exit "${1:-0}"
 }
 
@@ -164,7 +164,16 @@ wait_for_muted_ok() {
   cr_warn "the mute ${RULE} is lifted after ${WAIT_MINUTES} minute(s) with muted alarms still not OK, so each now mails as a real alarm left behind by the step: ${pending[*]}"
 }
 
-aws_profile_ensure || { cr_warn "no AWS identity is available, so nothing was muted or lifted"; cr_finish; }
+# A mute that could not be made leaves the alarms live, so it only warns; a lift
+# that could not be made leaves them silent, so it fails.
+if ! aws_profile_ensure; then
+  if (( CLEAR )); then
+    cr_error "no AWS identity is available, so the mute ${RULE} was not lifted; if it is in place, its alarms stay muted until it expires"
+  else
+    cr_warn "no AWS identity is available, so nothing was muted"
+  fi
+  cr_finish
+fi
 
 # ── Clear ────────────────────────────────────────────────────────────────────
 # The rule is read first, because deleting a rule that does not exist succeeds

@@ -214,8 +214,9 @@
  *     one. The replacement session JWT is signed first, so a signing outage ends
  *     the request with nothing changed; then the version bump, its audit row, and
  *     the confirmation-email outbox row commit as a single transaction, so a
- *     refused enqueue can never leave the password changed. A send the template
- *     registry suppresses, or an account with no deliverable address, commits
+ *     refused enqueue can never leave the password changed. An account with no
+ *     address on file breaks a schema invariant, so it throws and the change
+ *     rolls back. A send the template registry suppresses commits
  *     without mail but never silently: it records the notification failure in
  *     the same transaction, so a password that changed with nobody told is
  *     always visible. The bump is
@@ -611,12 +612,6 @@ export type RegisterResult =
   | { status: 'registered' }
   | { status: 'slug_folded'; slug: string; notice: string };
 
-/**
- * Verify member credentials against the database.
- *
- * Returns the member row on success, null on any failure (wrong password,
- * not found, unverified, deceased).
- */
 // Lazy-initialised dummy argon2id hash used to equalise wall-clock between
 // the present-user verify path and the absent-user no-row path. argon2.verify
 // always returns false against this hash for any input the caller supplies,
@@ -647,6 +642,13 @@ function burnTokenIssuanceTiming(): void {
 export const RESTRICTED_SIGN_IN_MESSAGE =
   'This account is restricted. The email IFPA sent you explains why and how to respond.';
 
+/**
+ * Verify member credentials against the database.
+ *
+ * Returns the member row on success and null when sign-in fails (wrong
+ * password, not found, unverified, deceased). A restricted account throws
+ * ForbiddenError naming the restriction, and only once the password verifies.
+ */
 async function verifyMemberCredentials(
   email: string,
   password: string,
@@ -2406,7 +2408,7 @@ function claimCandidateInTx(memberId: string, target: ClaimTarget): ClaimCandida
 }
 
 /**
- * "This is me, I used the surname X": record the surname the candidate carries
+ * "This Is Me, I Used the Surname X": record the surname the candidate carries
  * as a declared former surname and claim, inside the caller's transaction. The
  * candidate must be one the step showed with that offer, which a declared old
  * address alone never earns (the re-match hides such a candidate, so a crafted
@@ -3628,17 +3630,6 @@ export type DisputeRevertResult =
   | { status: 'not_found' };
 
 /**
- * Admin dispute resolution: reverts a previously-confirmed claim (wizard
- * candidate confirm, token round-trip, or direct historical-record claim).
- * Opens the dispute and applies the revert in one transaction so the
- * forensic pair (claim.dispute_opened + claim.revert_applied) always lands
- * together with the state change.
- *
- * The caller names the DISPUTED RECORD, not the member to strip: the holder is
- * derived from whoever currently claims that record. Two administrators' worth
- * of separation is enforced as well, since the requester cannot be the resolver.
- */
-/**
  * Shared per-admin throttle for work-queue resolution actions, including those
  * AdminWorkQueueService resolves (same bucket key). The admin role never
  * bypasses this throttle.
@@ -3654,6 +3645,17 @@ export function enforceWorkQueueResolveLimit(adminMemberId: string): void {
   }
 }
 
+/**
+ * Admin dispute resolution: reverts a previously-confirmed claim (wizard
+ * candidate confirm, token round-trip, or direct historical-record claim).
+ * Opens the dispute and applies the revert in one transaction so the
+ * forensic pair (claim.dispute_opened + claim.revert_applied) always lands
+ * together with the state change.
+ *
+ * The caller names the DISPUTED RECORD, not the member to strip: the holder is
+ * derived from whoever currently claims that record. Two administrators' worth
+ * of separation is enforced as well, since the requester cannot be the resolver.
+ */
 function revertClaimForDispute(
   adminMemberId: string,
   workQueueItemId: string,

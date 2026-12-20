@@ -145,4 +145,11 @@ describe('toTitleCase', () => {
     expect(toTitleCase('account')).toBe('Account');
     expect(toTitleCase('the')).toBe('The');
   });
+
+  it('capitalises a minor word that opens a new part of the title', () => {
+    // "Ecosystem? a Test" reads as a typo, because the words after the mark begin again.
+    expect(toTitleCase('lineage or ecosystem? a test you can apply')).toBe('Lineage or Ecosystem? A Test You Can Apply');
+    expect(toTitleCase('your first trick: the mirage')).toBe('Your First Trick: The Mirage');
+    expect(toTitleCase('tricks, the sets')).toBe('Tricks, the Sets');
+  });
 });

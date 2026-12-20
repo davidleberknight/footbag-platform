@@ -15,7 +15,7 @@
       No curator upload job with id <code>{{content.jobId}}</code> exists, or it
       belongs to a different admin.
     {{/outcome-notice}}
-    <p><a href="{{content.uploadHref}}">Back to upload</a></p>
+    <p><a href="{{content.uploadHref}}">Back to Upload</a></p>
   {{else}}
     <section>
       <div class="section-heading"><h2>Upload Details</h2></div>
@@ -50,11 +50,11 @@
           Transcode failed{{#if content.job.errorMessage}}: {{content.job.errorMessage}}{{/if}}.
           Re-upload the file to try again.
         {{/outcome-notice}}
-        <p><a href="{{content.uploadHref}}">Back to upload</a></p>
+        <p><a href="{{content.uploadHref}}">Back to Upload</a></p>
       {{/if}}
       {{#if content.job.isAbandoned}}
         {{> outcome-notice text="The upload session expired before finalizing. Re-upload to try again." tone='no'}}
-        <p><a href="{{content.uploadHref}}">Back to upload</a></p>
+        <p><a href="{{content.uploadHref}}">Back to Upload</a></p>
       {{/if}}
     </section>
 

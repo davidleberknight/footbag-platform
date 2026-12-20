@@ -126,7 +126,7 @@ describe('Family view — two-line row contract', () => {
       expect(p.text, `${p.family} section missing`).toContain(`id="family-${p.family}"`);
     }
     const mirage = await getPage(familyPath('mirage'));
-    expect(mirage.text).toMatch(/<h2><a href="\/freestyle\/tricks\?view=family&amp;family=mirage">Mirage family<\/a><\/h2>/);
+    expect(mirage.text).toMatch(/<h2><a href="\/freestyle\/tricks\?view=family&amp;family=mirage">Mirage Family<\/a><\/h2>/);
   });
 
   it('every family member renders both columns of the shared dict-trick-row', async () => {

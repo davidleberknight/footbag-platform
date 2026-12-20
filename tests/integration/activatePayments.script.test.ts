@@ -365,6 +365,45 @@ describe('activate-payments.sh — restricted keys, run through the shipped code
     expect(users).not.toContain('rk_test_server123');
   });
 
+  // Defect caught: a call to Stripe that never got through is reported as an
+  // endpoint already existing, or as one created with the wrong events, so the
+  // operator goes looking in the Dashboard for something that is not there.
+  it.each([
+    ['listing', '(( ! post ))', /could not reach Stripe to list/, 1],
+    ['creating', '(( post ))', /no answer from Stripe .* may or may not exist/s, 2],
+  ])('says the call did not get through when %s fails, and reports no endpoint state', (_label, fails, says, callsMade) => {
+    const dir = mkdtempSync(join(tmpDir, 'endpoint-unreachable-'));
+    const bin = join(dir, 'bin');
+    mkdirSync(bin, { recursive: true });
+    const seen = join(dir, 'curl-calls');
+    writeFileSync(join(bin, 'terraform'), '#!/usr/bin/env bash\necho distribution.example.test\n');
+    writeFileSync(join(bin, 'curl'), [
+      '#!/usr/bin/env bash',
+      'out=""; post=0',
+      `echo "$*" >> ${JSON.stringify(seen)}`,
+      'while [[ $# -gt 0 ]]; do case "$1" in -o) out="$2"; shift 2;; -d) post=1; shift 2;; *) shift;; esac; done',
+      `if ${fails}; then echo "curl: (28) Operation timed out" >&2; exit 28; fi`,
+      `printf '{"data":[]}' > "$out"`,
+    ].join('\n') + '\n');
+    chmodSync(join(bin, 'terraform'), 0o755);
+    chmodSync(join(bin, 'curl'), 0o755);
+    const r = runBash(dir, [
+      'set -euo pipefail',
+      'TARGET=production; STRIPE_API_VERSION=v; ENDPOINT_WORK=""; WEBHOOK_SECRET=""',
+      'REQUIRED_WEBHOOK_EVENTS=payment_intent.succeeded; ENDPOINT_KEY=sk_test_setup123',
+      ...lift('create_endpoint_via_api() {', '}'),
+      'create_endpoint_via_api || exit 1',
+    ], { PATH: `${bin}:${process.env.PATH ?? ''}` });
+    expect(r.exitCode).toBe(1);
+    expect(r.stderr).toMatch(says);
+    expect(r.stderr).toContain('curl: (28) Operation timed out');
+    expect(r.stderr).not.toMatch(/already exist|does not subscribe/);
+    const calls = readFileSync(seen, 'utf-8').split('\n').filter(Boolean);
+    expect(calls).toHaveLength(callsMade);
+    // Defect caught: a hung connection holding the run open with no limit.
+    for (const call of calls) expect(call).toMatch(/--max-time \d+/);
+  });
+
   /**
    * The --create-endpoint call site, lifted whole, at a pseudo-terminal where
    * the setup key is typed as an operator would; the endpoint calls are a
@@ -1238,6 +1277,46 @@ describe('activate-payments.sh — deactivation leaves nothing behind', () => {
     // operator following it reaches arming's attestation path, not the read.
     expect(result.stderr.replace(/\\\n\s*/g, '')).toMatch(/--switch payments --state dark --profile \S+/);
     expect(readFileSync(envFile, 'utf-8')).toEqual(before);
+  });
+
+  // Defect caught: payments armed but not yet deployed leave the host reading
+  // dark, so the credentials are cleared and the next deploy starts production
+  // on the live payment adapter with no signing secret, which refuses to boot.
+  it.each([
+    ['armed', 'echo armed', 1, /payments are armed/],
+    ['unreadable', 'echo "An error occurred (AccessDeniedException) when calling the GetParameter operation: denied" >&2; exit 254', 1, /AccessDeniedException/],
+    ['dark', 'echo dark', 0, null],
+    ['never set', 'echo "An error occurred (ParameterNotFound) when calling the GetParameter operation: " >&2; exit 254', 0, null],
+  ])('judges darkness from the arming switch too: %s', (_label, answer, status, says) => {
+    const source = readFileSync(SCRIPT, 'utf-8');
+    const defs = source.slice(source.indexOf('# Reads a Parameter Store value without decrypting'), source.indexOf('if (( DRY_RUN )); then'));
+    const start = source.indexOf('case "$MODE" in\n  activate)\n    # First-time activation must not silently');
+    expect(start, 'the mode checks were not found').toBeGreaterThan(-1);
+    const checks = source.slice(start, source.indexOf('\nesac\n', start) + 6);
+    const caseDir = mkdtempSync(join(tmpDir, 'armed-switch-'));
+    // Answers for the payments switch alone, so reading any other one fails.
+    writeFileSync(join(caseDir, 'aws'), `#!/usr/bin/env bash\n[[ " $* " == *" --name /footbag/production/app/payments_armed "* ]] || exit 97\n${answer}\n`);
+    chmodSync(join(caseDir, 'aws'), 0o755);
+    const harness = join(caseDir, 'harness.sh');
+    writeFileSync(harness, [
+      'set -euo pipefail',
+      `source ${JSON.stringify(join(process.cwd(), 'scripts/lib/closing-report.sh'))}`,
+      'MODE=deactivate; TARGET=production; AWS_PROFILE_ARG=stub; ENV_FILE_OVERRIDE=""',
+      'SSM_PARAM=/x; CURRENT_WS=whsec_held; PREVIOUS_WS=""',
+      defs,
+      `OLD_LOCAL=${JSON.stringify(writeEnvFile(DARK_HOST))}`,
+      checks,
+      'echo REACHED-THE-WRITES',
+      'cr_finish',
+    ].join('\n') + '\n');
+    const r = spawnSync('bash', [harness], {
+      encoding: 'utf-8',
+      env: { ...process.env, PATH: `${caseDir}:${process.env.PATH ?? ''}`, FOOTBAG_CR_REPORT_TO: '' },
+      ...SPAWN_GUARD,
+    });
+    expect(r.status, r.stderr).toBe(status);
+    expect((r.stdout ?? '').includes('REACHED-THE-WRITES')).toBe(status === 0);
+    if (says) expect(r.stderr).toMatch(says);
   });
 
   it('is a no-op on a host that never held a secret', () => {

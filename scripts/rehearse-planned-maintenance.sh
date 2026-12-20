@@ -121,7 +121,7 @@ while [[ $# -gt 0 ]]; do
       ;;
     --yes) ASSUME_YES=yes; shift ;;
     -h|--help)
-      sed -n '2,/^set -euo pipefail/{/^set -euo pipefail/d;p;}' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+      sed -n '2,/^set -euo pipefail/{/^set -euo pipefail/d;p;}' "${REPO_ROOT}/scripts/${BASH_SOURCE[0]##*/}" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *) echo "ERROR: unknown argument '$1'" >&2; exit 2 ;;

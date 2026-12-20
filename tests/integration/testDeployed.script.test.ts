@@ -5,8 +5,8 @@
  * Contract: it refuses any target but staging or production, hands the browser
  * run the environment's address and the target name, runs the deployed config and
  * never the local suite's, and announces a test seam when one is in use. On both
- * targets the spec registers the anonymous page walk only, and the browser's
- * policy-violation report never reaches the deployed host.
+ * targets the spec registers the anonymous page walk only, and the walk
+ * listens for policy violations.
  */
 import { describe, it, expect, afterAll } from 'vitest';
 import { spawnSync } from 'node:child_process';
@@ -142,14 +142,12 @@ describe('test-deployed.sh', () => {
     expect(readFileSync(path.join(process.cwd(), 'tests/playwright.config.ts'), 'utf8')).toMatch(/testIgnore: \['deployed\/\*\*'[,\]]/);
   });
 
-  // Defect caught: a policy violation during the walk makes the browser POST a
-  // report to the deployed host, which writes a log line there; the walk still
-  // sees the violation through the page's own listener.
-  it('blocks the browser’s report POST while still listening for policy violations', () => {
+  // Defect caught: the walk stops listening for policy violations, so a script
+  // the deployed policy blocks leaves a dead map or captcha and a green check.
+  it('listens for policy violations on every page it loads', () => {
     const spec = readFileSync(path.join(process.cwd(), 'tests/e2e/deployed/deployed-browser.spec.ts'), 'utf8');
     expect(spec).toContain('watchPageProblems(page,');
     const watcher = readFileSync(path.join(process.cwd(), 'tests/e2e/helpers/pageProblems.ts'), 'utf8');
-    expect(watcher).toMatch(/page\.route\('\*\*\/csp-report', \(route\) => route\.abort\(\)\)/);
     expect(watcher).toContain("addEventListener('securitypolicyviolation'");
   });
 });

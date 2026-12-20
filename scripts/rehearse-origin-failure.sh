@@ -121,7 +121,7 @@ while [[ $# -gt 0 ]]; do
     --target)  TARGET="${2:-}"; shift 2 || { echo "rehearse-origin-failure: --target requires an argument" >&2; exit 2; } ;;
     --yes)     ASSUME_YES=yes; shift ;;
     -h|--help)
-      sed -n '2,/^set -euo pipefail/{/^set -euo pipefail/d;p;}' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+      sed -n '2,/^set -euo pipefail/{/^set -euo pipefail/d;p;}' "${REPO_ROOT}/scripts/${BASH_SOURCE[0]##*/}" | sed 's/^# \{0,1\}//'
       exit 0
       ;;
     *) echo "rehearse-origin-failure: unknown argument '$1' (try --help)" >&2; exit 2 ;;

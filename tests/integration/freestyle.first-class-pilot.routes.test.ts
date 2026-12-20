@@ -193,7 +193,7 @@ describe('First-class trick pilot — universal notation card', () => {
     const res = await page('/freestyle/tricks/osis');
     const region = sectionByClass(res.text, 'operational-notation-display');
     expect(region).not.toBeNull();
-    expect(region!).toMatch(/<h2>Execution notation<\/h2>/);
+    expect(region!).toMatch(/<h2>Execution Notation<\/h2>/);
     // Operational chain tokens render in order inside the section.
     expect(region!).toMatch(
       />SET<[\s\S]+?>SPIN<[\s\S]+?>\[BOD\]<[\s\S]+?>OP<[\s\S]+?>CLIP<[\s\S]+?>\[XBD\]<[\s\S]+?>\[DEL\]</,

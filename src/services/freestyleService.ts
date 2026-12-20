@@ -88,7 +88,7 @@ import {
   recordTrickNameToSlug,
   slugToHashtag,
 } from './freestyleRecordShaping';
-import { GENUINE_HYPHEN_TOKENS } from '../content/freestyleDisplayNameExceptions';
+import { trickDisplayName } from '../lib/trickDisplayName';
 import { toTitleCase } from '../lib/titleCase';
 import { fitsHeroLine } from '../lib/heroLine';
 import { buildActiveTrickAddsLookup, buildActiveTrickSlugResolver } from './freestyleResolvableSlugs';
@@ -481,12 +481,12 @@ function runTrickSearch(query: string, limit: number): FreestyleTrickSearchResul
       seen.add(r.slug);
       const matchedAlias =
         r.matched_alias && r.matched_alias.toLowerCase() !== r.canonical_name.toLowerCase()
-          ? r.matched_alias
+          ? toTitleCase(r.matched_alias)
           : null;
       out.push({
         type: 'trick',
         slug: r.slug,
-        name: r.canonical_name,
+        name: trickDisplayName(r.canonical_name),
         href: `/freestyle/tricks/${r.slug}`,
         adds: r.adds ?? null,
         category: r.category ?? null,
@@ -698,13 +698,13 @@ function buildFreestyleByNumbers(
     // as a functional category (catch surfaces, launch sets, and the entry
     // operators paradox and symposium together), deliberately not the
     // set/modifier taxonomy, whose authority stays in operatorReference.
-    { key: 'entry', eyebrow: 'How do tricks begin?', title: 'Entry elements',
+    { key: 'entry', eyebrow: 'How do tricks begin?', title: 'Entry Elements',
       href: '/freestyle/tricks?view=modifier', footnote: null, bars: top(entry, 20) },
-    { key: 'terminal', eyebrow: 'How do tricks finish?', title: 'Family endings',
+    { key: 'terminal', eyebrow: 'How do tricks finish?', title: 'Family Endings',
       href: '/freestyle/tricks?view=family', footnote: null, bars: histTop(familyHistogram, 20) },
     // The body-movement bars are modifiers, so the modifier view is where
     // each one's tricks are listed.
-    { key: 'body', eyebrow: 'What body movements shape tricks?', title: 'Body movements',
+    { key: 'body', eyebrow: 'What body movements shape tricks?', title: 'Body Movements',
       href: '/freestyle/tricks?view=modifier', footnote: null, bars: top(bodyMods, 10) },
   ];
 
@@ -942,17 +942,6 @@ function operatorDisplayName(slug: string, terms: readonly GlossaryTermRecord[])
   return operatorFeelCard(slug)?.name ?? entry?.term ?? operatorTitleCase(slug);
 }
 
-// Heading form of a canonical trick name: slug separators read as spaces and the
-// words take Title Case, except a compound adjective on the display-name
-// exception list, which keeps its genuine hyphen ("Cross-body Sole Stall").
-function trickDisplayName(canonicalName: string): string {
-  const words = canonicalName
-    .split(/[\s_]+/)
-    .filter(Boolean)
-    .flatMap(w => (GENUINE_HYPHEN_TOKENS.includes(w.toLowerCase()) ? [w] : w.split(/-+/).filter(Boolean)));
-  return toTitleCase(words.join(' '));
-}
-
 function operatorFeelCard(slug: string): ModifierFeelCard | undefined {
   return SET_MODIFIER_FEEL_CARDS.find(c => c.slug === slug)
     ?? BODY_MODIFIER_FEEL_CARDS.find(c => c.slug === slug)
@@ -1116,7 +1105,7 @@ function buildOperatorIndexAxes(
       const row = rowBySlug.get(slug);
       return {
         slug,
-        name:       row?.modifier_name ?? operatorFeelCard(slug)?.name ?? operatorTitleCase(slug),
+        name:       toTitleCase(row?.modifier_name ?? operatorFeelCard(slug)?.name ?? operatorTitleCase(slug)),
         typeLabel:  axis.typeLabel,
         addLabel:   operatorAddLabel(row),
         notation:   operatorNotation(slug, row?.modifier_type),
@@ -1793,7 +1782,7 @@ export interface DictionaryTrickCard {
   // set only when the trick has reference media. Null renders the hashtag as a
   // plain identity token, so a clickable hashtag is the sole signal media exists.
   hashtagHref:                string | null;
-  displayName:                string;                        // canonical_name; plain-English words, rendered as display text (never a link)
+  displayName:                string;                        // the trick's name in its display form
   href:                       string;                        // /freestyle/tricks/:slug ; the separate "Trick Detail" link target; suppressed when external-only placeholder
   adds:                       string | null;                 // numeric string for display; null when unrated
   addsLabel:                  string;                        // pre-shaped: '4 ADD' / '? ADD' (never empty); consumed by the family- and set-detail member lists
@@ -4044,7 +4033,7 @@ function shapeDictionaryTrickCard(
     const stripped = stripOrthographic(alias);
     if (stripped === canonicalStripped || stripped === slugStripped) continue;
     alsoCalledSeen.add(norm);
-    alsoCalled.push(alias);
+    alsoCalled.push(toTitleCase(alias));
   }
 
   // A first-class trick's chain, as a plain curator string. These rows carry no
@@ -4081,7 +4070,7 @@ function shapeDictionaryTrickCard(
     slug:                       indexRow.slug,
     hashtag:                    indexRow.hashtag,
     hashtagHref:                hasLinkableMediaCoverage(indexRow.mediaCoverage) ? galleryHrefForTrick(indexRow.slug) : null,
-    displayName:                indexRow.canonicalName,
+    displayName:                trickDisplayName(indexRow.canonicalName),
     href:                       indexRow.detailHref,
     adds:                       indexRow.adds,
     addsLabel:                  indexRow.adds ? `${indexRow.adds} ADD` : '? ADD',
@@ -4550,7 +4539,7 @@ function shapeDictEntry(
     addsNumeric:      isNaN(addsNumeric ?? NaN) ? null : addsNumeric,
     category:         row.category,
     description:      refinedDescription,
-    aliases,
+    aliases:          aliases.map(a => toTitleCase(a)),
     baseTrick,
     baseTrickName,
     baseTrickHref,
@@ -5630,7 +5619,7 @@ export const freestyleService = {
           return [...extras].map(fam => {
             const label = familyLabels().get(fam)
               ?? (fam.charAt(0).toUpperCase() + fam.slice(1).replace(/[-_]/g, ' '));
-            return { label: `${label} family`, slug: fam, isMinorLineage: familyIsMinorLineage(fam), href: `/freestyle/tricks?family=${encodeURIComponent(fam)}` };
+            return { label: `${label} Family`, slug: fam, isMinorLineage: familyIsMinorLineage(fam), href: `/freestyle/tricks?family=${encodeURIComponent(fam)}` };
           });
         })();
 
@@ -5664,7 +5653,7 @@ export const freestyleService = {
             steps: lad.members.map(m => {
               const row = allDictRows.find(r => r.slug === m);
               return {
-                label:      row ? row.canonical_name : m.replace(/[-_]/g, ' '),
+                label:      trickDisplayName(row ? row.canonical_name : m),
                 slug:       row ? m : null,
                 detailHref: row ? `/freestyle/tricks/${m}` : null,
                 adds:       row ? (row.adds ?? '') : '',
@@ -5694,8 +5683,7 @@ export const freestyleService = {
             arr.push(l.modifier_slug);
             modsBySlug.set(l.trick_slug, arr);
           }
-          const nameOf = (s: string): string => rowBySlug.get(s)?.canonical_name ?? s.replace(/[-_]/g, ' ');
-          const cap = (n: string): string => (n ? n.replace(/\b\w/g, c => c.toUpperCase()) : n);
+          const nameOf = (s: string): string => trickDisplayName(rowBySlug.get(s)?.canonical_name ?? s);
           const thisMods = modsBySlug.get(dictRow.slug) ?? [];
           const parentMods = [...(modsBySlug.get(dictRow.base_trick) ?? [])];
           // Modifiers this trick adds over its immediate parent (multiset diff).
@@ -5714,7 +5702,7 @@ export const freestyleService = {
             const next: string | null = rowBySlug.get(cur)!.base_trick;
             cur = next && next !== cur ? next : null;
           }
-          const thisName = dictRow.canonical_name;
+          const thisName = trickDisplayName(dictRow.canonical_name);
           const hasBuildPath = !!(thisMods.length && ancestors.length);
           return {
             // Suppress the parent-delta line when a build path is shown: the
@@ -5726,7 +5714,7 @@ export const freestyleService = {
               ? `Compared with ${nameOf(dictRow.base_trick)}, ${thisName} adds ${addedMods.join(' and ')}.`
               : null,
             derivedBuildPath: hasBuildPath
-              ? `${ancestors.map(cap).join(' → ')} → + ${thisMods.join(' + ')} = ${cap(thisName)}`
+              ? `${ancestors.join(' → ')} → + ${thisMods.join(' + ')} = ${thisName}`
               : null,
           };
         })();
@@ -5756,7 +5744,7 @@ export const freestyleService = {
           topValue,
           dictEntry,
           familyChip:       familySlug
-            ? { label: `${familyName} family`, slug: familySlug, isMinorLineage: familyIsMinorLineage(familySlug), href: `/freestyle/tricks?family=${encodeURIComponent(familySlug)}` }
+            ? { label: `${familyName} Family`, slug: familySlug, isMinorLineage: familyIsMinorLineage(familySlug), href: `/freestyle/tricks?family=${encodeURIComponent(familySlug)}` }
             : null,
           additionalFamilies,
           closestRelatives,
@@ -5768,7 +5756,10 @@ export const freestyleService = {
             const href = familySlug ? familyPageHref(familySlug) : null;
             return href ? { label: `About the ${familyName} Family`, href } : null;
           })(),
-          relativeSideVariants,
+          relativeSideVariants: relativeSideVariants && {
+            ...relativeSideVariants,
+            variants: relativeSideVariants.variants.map(v => ({ ...v, canonicalName: trickDisplayName(v.canonicalName) })),
+          },
           observationalNotes: [...observationalNotesFor(slug)],
           // Terminal-derived cohort (curated): on a terminal atom that is not a
           // public family, the cross-family "what lands here" list. A terminal
@@ -5779,7 +5770,7 @@ export const freestyleService = {
             const tricks = allDictRows
               .filter(r => r.terminal_cohort === slug)
               .sort((a, b) => (a.terminal_cohort_position ?? 0) - (b.terminal_cohort_position ?? 0))
-              .map(r => ({ canonicalName: r.canonical_name, detailHref: `/freestyle/tricks/${r.slug}`, addLabel: `${r.adds} ADD` }));
+              .map(r => ({ canonicalName: trickDisplayName(r.canonical_name), detailHref: `/freestyle/tricks/${r.slug}`, addLabel: `${r.adds} ADD` }));
             return tricks.length ? { tricks } : null;
           })(),
           intuitionDelta: derivedDelta,
@@ -5876,8 +5867,8 @@ export const freestyleService = {
             return { raw: display.raw, tokens: display.tokens, sourceNote };
           })(),
           executionNotationLabel: EXAMPLE_EXECUTION_SLUGS.has(slug)
-            ? 'Example execution'
-            : 'Execution notation',
+            ? 'Example Execution'
+            : 'Execution Notation',
           executionNotationCaption: EXAMPLE_EXECUTION_SLUGS.has(slug)
             ? 'One common execution; the entry surface can vary.'
             : null,
@@ -6008,7 +5999,7 @@ export const freestyleService = {
             // Reverse-pair formula: populated only for a trick whose curator
             // has named the trick it reverses (reverse_pair_base). The formula
             // writes the base in notation form, its slug with hyphens; the link
-            // carries the base's stored name, and the ADD is the base's own.
+            // carries the base's display name, and the ADD is the base's own.
             const baseSlug = dictRow?.reverse_pair_base ?? null;
             if (!baseSlug) return null;
             const base = allDictRows.find(r => r.slug === baseSlug);
@@ -6017,7 +6008,7 @@ export const freestyleService = {
             return {
               expression:    `rev(0) + ${base.slug.replace(/_/g, '-')}`,
               baseSlug:      base.slug,
-              baseName:      base.canonical_name,
+              baseName:      trickDisplayName(base.canonical_name),
               baseHref:      `/freestyle/tricks/${base.slug}`,
               baseAdd,
               totalAdd:      baseAdd,  // rev(0) is +0 ADD
@@ -6465,7 +6456,7 @@ export const freestyleService = {
           const href = modifierBrowseHref(b.modifierSlug, browse, new Set([b.modifierSlug]));
           return href ? [{
             modifierSlug: b.modifierSlug,
-            modifierName: b.modifierName,
+            modifierName: toTitleCase(b.modifierName),
             modifierType: b.modifierType,
             href,
           }] : [];
@@ -6634,9 +6625,9 @@ export const freestyleService = {
           },
           lenses: [
             { label: 'By ADD', note: 'lowest to highest component count' },
-            { label: 'By family', note: 'grouped by the base move' },
-            { label: 'By set', note: 'grouped by useful launch-set groupings' },
-            { label: 'By modifier', note: 'grouped by useful body and timing modifiers' },
+            { label: 'By Family', note: 'grouped by the base move' },
+            { label: 'By Set', note: 'grouped by useful launch-set groupings' },
+            { label: 'By Modifier', note: 'grouped by useful body and timing modifiers' },
           ],
           // Title Case, and each ends in a full stop except the one that asks
           // a question and keeps its question mark.
@@ -6661,8 +6652,8 @@ export const freestyleService = {
         },
         backToTopLabel: 'Back to Top',
         landingTiles: {
-          start:    { title: 'Where to start',           hint: 'Lessons, notation, and the first things to read.' },
-          built:    { title: 'How tricks are built',     hint: 'ADD, dex, families, and modifiers, with a worked example.' },
+          start:    { title: 'Where to Start',           hint: 'Lessons, notation, and the first things to read.' },
+          built:    { title: 'How Tricks Are Built',     hint: 'ADD, dex, families, and modifiers, with a worked example.' },
         },
         watchVideosButton: { label: 'Watch Videos', href: '/freestyle/media' },
         // Per-view context note for the family browse view.
@@ -6759,7 +6750,7 @@ export const freestyleService = {
       page: {
         sectionKey: 'freestyle',
         pageKey:    'freestyle_start',
-        title:      'Getting Started with Freestyle',
+        title:      'Getting Started With Freestyle',
         intro:      'Everything you need for a first session: no experience assumed.',
       },
       navigation: {
@@ -7284,11 +7275,11 @@ export const freestyleService = {
     }));
 
     return {
-      seo: { title: 'Emerging Vocabulary workbench', description: 'Internal Emerging Vocabulary adjudication workbench.' },
+      seo: { title: 'Emerging Vocabulary Workbench', description: 'Internal Emerging Vocabulary adjudication workbench.' },
       page: {
         sectionKey: 'freestyle',
         pageKey:    'internal_emerging_vocabulary',
-        title:      'Emerging Vocabulary workbench',
+        title:      'Emerging Vocabulary Workbench',
         instructions: {
           what: 'The curator\'s working list of observed names awaiting a ruling, and the table behind the public Emerging Vocabulary page.',
           why: 'To see which observed names still need a ruling, and the evidence for each.',
@@ -7518,7 +7509,7 @@ export const freestyleService = {
       .filter((m): m is { slug: string; name: string; href: string } => m.href !== null);
     const commonTricks = trickRows.slice(0, 12).map(t => ({
       slug: t.slug,
-      name: t.canonical_name,
+      name: trickDisplayName(t.canonical_name),
       adds: t.adds != null ? String(t.adds) : '?',
     }));
     return {
@@ -7772,7 +7763,7 @@ export const freestyleService = {
       .sort((a, b) => a.canonical_name.localeCompare(b.canonical_name))
       .map(row => ({
         slug:                row.slug,
-        displayName:         row.canonical_name,
+        displayName:         trickDisplayName(row.canonical_name),
         href:                `/freestyle/tricks/${row.slug}`,
         adds:                row.adds ?? null,
         addsLabel:           row.adds ? `${row.adds} ADD` : '? ADD',

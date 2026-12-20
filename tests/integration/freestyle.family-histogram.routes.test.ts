@@ -47,7 +47,7 @@ afterAll(() => cleanupTestDb(dbPath));
 async function byNumbersFamilyBars(): Promise<Map<string, number>> {
   const res = await request(await createApp()).get('/freestyle/by-the-numbers');
   expect(res.status).toBe(200);
-  const start = res.text.indexOf('>Family endings<');
+  const start = res.text.indexOf('>Family Endings<');
   expect(start, 'the family-endings card renders').toBeGreaterThan(-1);
   const card = res.text.slice(start, res.text.indexOf('by-numbers-cta', start));
   return new Map([...card.matchAll(

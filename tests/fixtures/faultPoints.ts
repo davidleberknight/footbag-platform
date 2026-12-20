@@ -57,11 +57,7 @@ export const ADAPTER_SITES: AdapterSite[] = [
     status: { swept: SWEEP },
   },
   {
-    file: 'src/services/memberService.ts', getter: 'getPaymentAdapter', operation: 'purgeAccountPII',
-    status: { swept: SWEEP },
-  },
-  {
-    file: 'src/services/memberService.ts', getter: 'getPaymentAdapter', operation: 'scrubDeceasedMemberPII',
+    file: 'src/services/memberService.ts', getter: 'getPaymentAdapter', operation: 'deletePaymentCustomers',
     status: { swept: SWEEP },
   },
   {

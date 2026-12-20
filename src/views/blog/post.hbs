@@ -15,7 +15,9 @@
       <span>{{content.dateText}}</span>
     </div>
 
+    <div class="markdown-body">
     {{{content.bodyHtml}}}
+    </div>
 
     {{#if content.ownerEditHref}}
     <p><a href="{{siteHref content.ownerEditHref}}" class="btn btn-outline" id="blog-post-edit">Edit This Post</a></p>

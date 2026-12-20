@@ -204,6 +204,18 @@ export class SubscriptionAlreadyEndedError extends Error {
   }
 }
 
+/**
+ * Raised when the provider never answered a read within its time limit, as
+ * against answering with a refusal. A caller holding a web request open has
+ * already spent that limit once, so it should not ask the provider again.
+ */
+export class PaymentProviderUnreachableError extends Error {
+  constructor(options?: ErrorOptions) {
+    super('the payment provider did not answer', options);
+    this.name = 'PaymentProviderUnreachableError';
+  }
+}
+
 /** Provider subscription statuses from which nothing can be canceled. */
 const ENDED_SUBSCRIPTION_STATUSES = new Set(['canceled', 'incomplete_expired']);
 
@@ -223,7 +235,8 @@ export interface PaymentAdapter {
    * The address of a checkout session the buyer can still complete, or null
    * once it has expired or been completed. A repeated purchase submit sends the
    * buyer back to the checkout their first submit opened, rather than opening a
-   * second one at the provider. Reads only.
+   * second one at the provider. Reads only. Throws
+   * PaymentProviderUnreachableError when the provider did not answer.
    */
   openCheckoutUrl(sessionId: string): Promise<string | null>;
   /**
@@ -630,24 +643,16 @@ function buildStubEventObject(
         },
       };
     }
-    // A recurring checkout the member walked away from expires; it does not
-    // delete a subscription, because the provider never created one. The two
-    // are different events against different identifiers, and only the expiry
-    // carries the checkout session, which is what the handler matches an
-    // unresolved local row on.
-    if (session.outcome === 'cancel') {
-      return {
-        id: eventId,
-        type: 'checkout.session.expired',
-        created,
-        data: { object: { id: session.sessionId, metadata: meta } },
-      };
-    }
+    // A recurring checkout that was never paid, whether the member walked away
+    // or their card was declined, ends by expiring; no subscription is deleted,
+    // because the provider never created one. Only the expiry carries the
+    // checkout session, which is what the handler matches an unresolved local
+    // row on.
     return {
       id: eventId,
-      type: 'customer.subscription.deleted',
+      type: 'checkout.session.expired',
       created,
-      data: { object: { id: session.stripeSubscriptionId, metadata: meta } },
+      data: { object: { id: session.sessionId, metadata: meta } },
     };
   }
 
@@ -1101,7 +1106,9 @@ export function createStubPaymentAdapter(
       }),
       outcome: nextOutcome,
       stripeSubscriptionId: newStubId('sub_stub'),
-      stripeCustomerId: newStubId('cus_stub'),
+      // As at the provider, a given customer is reused and one is created only
+      // when the checkout names none.
+      stripeCustomerId: opts.stripeCustomerId ?? newStubId('cus_stub'),
     });
     nextOutcome = 'success';
     return {
@@ -1225,10 +1232,13 @@ export function createStubPaymentAdapter(
       // The event is what the provider sends once the session has ended, so
       // building it ends the session at the simulated provider, before (and
       // whether or not) the webhook is delivered: paid on success, expired on
-      // a walk-away. A declined payment leaves the session open, as it does at
-      // the provider, so the buyer can try another card.
+      // a walk-away. A declined one-time payment leaves the session open, as it
+      // does at the provider, so the buyer can try another card. A declined
+      // recurring checkout is reported by its expiry, so it is expired here too.
+      const expired = session.outcome === 'cancel'
+        || (session.outcome === 'failure' && session.paymentType === 'subscription');
       if (session.outcome === 'success') completedSessions.set(sessionId, true);
-      if (session.outcome === 'cancel') closedSessions.set(sessionId, true);
+      if (expired) closedSessions.set(sessionId, true);
       const rawBody = JSON.stringify(event);
       const signature = signStripeWebhook(rawBody, stubSecret);
       return { rawBody, signature };
@@ -1895,8 +1905,16 @@ export function createLivePaymentAdapter(deps: LivePaymentAdapterDeps = {}): Pay
 
     async openCheckoutUrl(sessionId) {
       return withClient(async (stripe) => {
-        const session = await stripe.checkout.sessions.retrieve(sessionId);
-        return session.status === 'open' && session.url ? session.url : null;
+        try {
+          const session = await stripe.checkout.sessions.retrieve(sessionId);
+          return session.status === 'open' && session.url ? session.url : null;
+        } catch (err) {
+          // Stripe's client raises this for a timeout and a lost connection alike.
+          if (err instanceof Stripe.errors.StripeConnectionError) {
+            throw new PaymentProviderUnreachableError({ cause: err });
+          }
+          throw err;
+        }
       });
     },
 

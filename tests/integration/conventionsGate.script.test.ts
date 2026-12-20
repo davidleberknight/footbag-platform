@@ -928,6 +928,42 @@ describe('the convention gate: rules about templates and the stylesheet', () => 
   });
 });
 
+describe('the convention gate: one type standard', () => {
+  const TYPE = 'font weights, slant and size units in style.css';
+  const TYPE_FAIL = 'use weight 400, 600 or 700';
+  const MARKUP = 'no italic markup in templates';
+  const MARKUP_FAIL = 'emphasis is <strong>';
+  const css = (decl: string) => ({ 'src/public/css/style.css': `${PLAIN_CSS}\n.form-known b { ${decl} }\n` });
+
+  it('refuses a weight, a slant, a pixel size and a font shorthand outside the standard', () => {
+    // Each would make one section look set in another font, and the browser check sees only the pages it visits.
+    for (const decl of ['font-weight: 500;', 'font-weight: bold;', 'font-style: italic;', 'font-size: 15px;', 'font: 600 1rem Georgia;']) {
+      const res = inFixtureRepo(css(decl));
+      expect(res.exitCode, decl).toBe(1);
+      expect(res.stderr, decl).toContain(TYPE_FAIL);
+    }
+  });
+
+  it('accepts the three weights, an inherited font and the root size in pixels', () => {
+    // A gate that refused the standard itself would be switched off.
+    const res = inFixtureRepo({
+      'src/public/css/style.css': `${PLAIN_CSS.replace('--brand', 'font-size: 16px;\n  --brand')}\n.form-known b { font-weight: 600; font: inherit; }\n`,
+    });
+    expectCheckRan(res, TYPE);
+    expect(res.stderr).not.toContain(TYPE_FAIL);
+  });
+
+  it('refuses italic markup in a template, and accepts strong and an image', () => {
+    // The stylesheet cannot show a slant that the markup itself asks the browser for.
+    const red = inFixtureRepo({ ...css('color: inherit;'), 'src/views/page.hbs': '<p>A <em>term</em></p>\n' });
+    expect(red.exitCode).toBe(1);
+    expect(red.stderr).toContain(MARKUP_FAIL);
+    const green = inFixtureRepo({ ...css('color: inherit;'), 'src/views/page.hbs': '<p>A <strong>term</strong> <img alt="x"></p>\n' });
+    expectCheckRan(green, MARKUP);
+    expect(green.stderr).not.toContain(MARKUP_FAIL);
+  });
+});
+
 describe('the convention gate: rules about tests/', () => {
   // Written in pieces: spelled out, these would be the violations themselves, and
   // the gate scans this directory.

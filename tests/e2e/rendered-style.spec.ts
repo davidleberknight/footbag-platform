@@ -205,9 +205,8 @@ test('every page view meets the layout standard at phone and desktop width', asy
     // letters must come from the same face, not a system fallback.
     const bodyProbes = {
       body: '<p data-font-probe="body">Footbag 0123</p>',
-      medium: '<p class="fw-500" data-font-probe="medium">Footbag 0123</p>',
-      semibold: '<p class="fw-600" data-font-probe="semibold">Footbag 0123</p>',
-      bold: '<p><strong data-font-probe="bold">Footbag 0123</strong></p>',
+      semibold: '<p><strong data-font-probe="semibold">Footbag 0123</strong></p>',
+      bold: '<h1 data-font-probe="bold">Footbag 0123</h1>',
       accented: '<p data-font-probe="accented">Café Ñandú Øresund Łódź</p>',
     };
     await probe.evaluate(async (html) => {
@@ -223,7 +222,8 @@ test('every page view meets the layout standard at phone and desktop width', asy
     }
     const loadedWeights = await probe.evaluate(() => [...document.fonts]
       .filter((f) => f.family.replace(/"/g, '') === 'Inter' && f.status === 'loaded').map((f) => f.weight));
-    expect(loadedWeights, 'every Inter weight the stylesheet uses must load its own file').toEqual(expect.arrayContaining(['400', '500', '600', '700']));
+    expect(loadedWeights, 'every Inter weight the stylesheet uses must load its own file').toEqual(expect.arrayContaining(['400', '600', '700']));
+    expect(loadedWeights, 'a retired weight must not load a file of its own').not.toContain('500');
     expect(await platformFonts(probe, '[data-font-probe="mono"]'), 'monospace must render in the JetBrains Mono the site serves').toEqual(['JetBrains Mono']);
 
     // A root token comes back as authored, so one written as a named colour

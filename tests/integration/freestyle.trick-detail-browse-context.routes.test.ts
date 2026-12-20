@@ -79,7 +79,7 @@ describe('W4 — branch-family tricks echo their parent root', () => {
     const html = await page('paradox-torque');
     expect(html).toContain('trick-also-family');
     expect(html).toContain('href="/freestyle/tricks?family=osis"');
-    expect(html).toContain('Osis family');
+    expect(html).toContain('Osis Family');
   });
 
   it('a root-family trick shows no additional-family note', async () => {

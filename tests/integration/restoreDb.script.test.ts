@@ -1175,6 +1175,21 @@ describe('a restore onto live production never silently goes back in time', () =
     expect(memberIds(dbPath)).toEqual(['live-1', 'live-2']);
   });
 
+  // Defect caught: a restore that fails after the swap puts a damaged database
+  // back without its write-ahead log, dropping the committed rows only the log
+  // held while saying the previous database is back.
+  it('puts a damaged database back with its write-ahead log when the restored copy cannot be served', () => {
+    rmSync(dbPath, { force: true });
+    seedDb(dbPath, ['live-1']);
+    writeFileSync(`${dbPath}-wal`, 'write-ahead log the damage left behind');
+    const res = runRemote(older(), undefined, { LIVE_DB_DAMAGED: '1', PRE_FLIP: '1', PAUSE_BODY_B64: '' });
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain('Putting the previous database back');
+    expect(readFileSync(`${dbPath}-wal`, 'utf8')).toBe('write-ahead log the damage left behind');
+    rmSync(`${dbPath}-wal`);
+    expect(memberIds(dbPath)).toEqual(['live-1']);
+  });
+
   // Defect caught: the guard arms before go-live, blocking the rebuilds and
   // wipes the pre-live phase is designed around.
   it('lets an older snapshot through while the check is not armed', () => {
@@ -2127,6 +2142,23 @@ describe('the operator-facing restore script', () => {
     // routine/ is searched in the routine bucket, never in the locked one,
     // whose routine/ holds only copies replicated before the stream had its own.
     expect(calls.some((l) => l.includes('s3://footbag-staging-snapshots-dr/routine/'))).toBe(false);
+  });
+
+  // Defect caught: an operator who names a five-minute copy and the locked DR
+  // bucket is sent to the locked bucket, which does not carry it, and the
+  // restore fails in the middle of a region loss.
+  it('fetches a routine copy the operator names from the routine DR bucket too', () => {
+    const named = 'routine/2026/09/04/footbag-20260904T225500Z.db.gz';
+    const { stubDir, log } = recoveryRegionStub(named, 'hourly/2026/09/04/footbag-20260904T220000Z.db.gz');
+
+    runOperator(
+      ['--to-local', join(workDir, 'named.db'), '--source', 'staging', '--bucket', 'footbag-staging-snapshots-dr', '--snapshot', named],
+      { ...process.env, PATH: `${stubDir}:${process.env.PATH ?? ''}` },
+    );
+
+    const fetch = readFileSync(log, 'utf8').split('\n').find((l) => l.includes(' cp '));
+    expect(fetch, 'the named snapshot was never fetched').toBeDefined();
+    expect(fetch).toContain(`s3://footbag-staging-snapshots-routine-dr/${named}`);
   });
 
   // Defect caught: a routine copy chosen merely for living in the routine

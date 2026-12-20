@@ -111,7 +111,7 @@ async function page(url: string): Promise<string> {
 describe('Folk canonical keeps the structural reading as a displayed alias', () => {
   it('orbit presents "reverse around-the-world" to the reader', async () => {
     const html = await page('/freestyle/tricks/orbit');
-    expect(html).toContain('reverse around-the-world');
+    expect(html).toContain('Reverse Around-the-world');
   });
 
   it('orbit stays the canonical name of its own page', async () => {
@@ -121,7 +121,7 @@ describe('Folk canonical keeps the structural reading as a displayed alias', () 
 
   it('illusion presents "reverse mirage" to the reader', async () => {
     const html = await page('/freestyle/tricks/illusion');
-    expect(html).toContain('reverse mirage');
+    expect(html).toContain('Reverse Mirage');
   });
 
   it('illusion stays the canonical name of its own page', async () => {
@@ -143,7 +143,7 @@ describe('Structural canonical is spelled in full and keeps the folk alias', () 
 
   it('exposes "whip" as a displayed alias', async () => {
     const html = await page('/freestyle/tricks/rev_whirl');
-    expect(html).toMatch(/<dd>[^<]*whip[^<]*<\/dd>/);
+    expect(html).toMatch(/<dd>[^<]*Whip[^<]*<\/dd>/);
   });
 
   it('does not present the canonical name back as an alias of itself', async () => {
@@ -176,9 +176,9 @@ describe('Compounds spell the mirror out while keeping their abbreviated slugs',
 
   it('lists the family in one spelling, root and members alike', async () => {
     const html = await page('/freestyle/tricks?family=rev_whirl');
-    expect(html).toContain('reverse whirl');
-    expect(html).toContain('stepping reverse whirl');
-    expect(html).toContain('pixie reverse whirl');
+    expect(html).toContain('Reverse Whirl');
+    expect(html).toContain('Stepping Reverse Whirl');
+    expect(html).toContain('Pixie Reverse Whirl');
     // No member still carries the abbreviated display form.
     expect(html).not.toMatch(/>[^<]*\brev whirl\b/i);
   });

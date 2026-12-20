@@ -113,8 +113,33 @@ const CASES: Case[] = [
   {
     rule: 'link-no-cue-in-prose',
     viewport: DESKTOP,
-    red: ['<main><p>Read the <a href="/rules" style="text-decoration:none">rules</a> first.</p></main>'],
-    green: '<main><p>Read the <a href="/rules">rules</a> first.</p></main>',
+    red: [
+      '<main><p>Read the <a href="/rules" style="text-decoration:none">rules</a> first.</p></main>',
+      '<main><ul><li>Read the <a href="/rules" style="text-decoration:none">rules</a> first.</li></ul></main>',
+    ],
+    green: '<main><p>Read the <a href="/rules">rules</a> first.</p><ul><li>See <a class="external-link" href="https://example.com/">Example</a> too.</li></ul></main>',
+  },
+  {
+    rule: 'type-off-standard',
+    viewport: DESKTOP,
+    red: [
+      '<main><p style="font-family:Georgia,serif">Another typeface.</p></main>',
+      '<main><p style="font-style:italic">A slanted note.</p></main>',
+      '<main><p style="font-weight:500">A weight between two steps.</p></main>',
+    ],
+    green: '<main><h1>Title</h1><h2>Section</h2><p>Body with <strong>a term</strong>.</p><table class="data-table"><thead><tr><th>Rank</th></tr></thead></table><button class="btn btn-primary">Save</button></main>',
+  },
+  {
+    rule: 'trick-name-case',
+    viewport: DESKTOP,
+    red: ['<main><ul><li><a href="/freestyle/tricks/whirl">whirl</a></li></ul></main>'],
+    green: '<main><ul><li><a href="/freestyle/tricks/whirl">Whirl</a></li></ul></main>',
+  },
+  {
+    rule: 'link-label-case',
+    viewport: DESKTOP,
+    red: ['<main><ul><li><a href="/media">media</a></li></ul></main>'],
+    green: '<main><ul><li><a href="/media">Media</a></li></ul><p>Browse the <a href="/media">media pages</a>.</p></main>',
   },
   {
     rule: 'fieldset-bordered',

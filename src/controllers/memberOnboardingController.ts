@@ -622,7 +622,7 @@ export const memberOnboardingController = {
     await claimFromCard(req, res, next, false);
   },
 
-  // "This is me, I used the surname X" on a card whose surname differs.
+  // "This Is Me, I Used the Surname X" on a card whose surname differs.
   async postClaimWithSurname(req: Request, res: Response, next: NextFunction): Promise<void> {
     await claimFromCard(req, res, next, true);
   },

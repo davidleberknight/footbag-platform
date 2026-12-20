@@ -32,6 +32,7 @@
 #     changes.
 #   - an env file without exactly one INTERNAL_EVENT_SECRET line, changing
 #     nothing: the deploy seeds it, so deploy first.
+#   - a host where a deploy, restore or rebuild is running, changing nothing.
 #   - to change production without the typed APPLY. There is no flag to skip it.
 #
 # A run whose restart fails leaves the new value in the env file and says so;
@@ -86,6 +87,10 @@ source "${SCRIPT_DIR}/lib/closing-report.sh"
 ALIAS="footbag-${TARGET}"
 REMOTE_HALF="${SCRIPT_DIR}/internal/rotate-internal-event-secret-remote.sh"
 REMOTE_REPORT_LIB="${SCRIPT_DIR}/lib/closing-report-remote.sh"
+# Travels after the report library and defines the host-wide lock the half takes
+# first, so it never rewrites the env file beside a deploy that is doing so too.
+LOCK_LIB="${SCRIPT_DIR}/lib/host-db-lock-remote.sh"
+[[ -r "$LOCK_LIB" ]] || cr_die "missing host lock library: $LOCK_LIB"
 [[ -r "$REMOTE_HALF" ]] || cr_die "missing remote half: $REMOTE_HALF"
 [[ -r "$REMOTE_REPORT_LIB" ]] || cr_die "missing remote-half report library: $REMOTE_REPORT_LIB"
 
@@ -115,7 +120,7 @@ send_rotate() {
   {
     printf '%s\n' "$SUDO_PASS"
     printf 'HOST_ENV_PATH=%q\n' "$HOST_ENV_PATH_DEFAULT"
-    cat "$REMOTE_REPORT_LIB" "$REMOTE_HALF"
+    cat "$REMOTE_REPORT_LIB" "$LOCK_LIB" "$REMOTE_HALF"
   } | "$HOST_SSH_BIN" "${HOST_SSH_OPTS[@]}" "$ALIAS" 'sudo -k -S -p "" bash'
 }
 # The session carries the sudo password, so only the lines the half marked are

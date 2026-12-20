@@ -52,6 +52,7 @@ import { logger } from '../../src/config/logger';
 import {
   createStubPaymentAdapter,
   createLivePaymentAdapter,
+  PaymentProviderUnreachableError,
   SubscriptionAlreadyEndedError,
 } from '../../src/adapters/paymentAdapter';
 // Imported to construct the real Stripe error classes the adapter branches on;
@@ -368,7 +369,7 @@ describe('adapter-parity: SesAdapter (Stub vs. Live interface)', () => {
     // Header lines are CRLF-separated, and exactly one blank line divides the
     // headers from the body. Both are what make it a message rather than text.
     const [headerBlock, ...bodyParts] = raw.split('\r\n\r\n');
-    expect(bodyParts.join('\r\n\r\n')).toBe('Body line one.\nBody line two.');
+    expect(Buffer.from(bodyParts.join('\r\n\r\n'), 'base64').toString('utf8')).toBe('Body line one.\nBody line two.');
     expect(headerBlock).not.toMatch(/[^\r]\n/);
 
     const headers = headerBlock!.split('\r\n');
@@ -419,6 +420,46 @@ describe('adapter-parity: SesAdapter (Stub vs. Live interface)', () => {
     const raw = rawMessageOf(fakeSes.capturedRaw[0]!);
     const headerBlock = raw.split('\r\n\r\n')[0]!;
     expect(headerBlock.split('\r\n').some((line) => line.startsWith('Bcc:'))).toBe(false);
+  });
+
+  // Defect caught: a newsletter holding one long paragraph, or a long subject
+  // in a non-Latin script, goes out with a line over the 1,000 characters the
+  // mail provider accepts, so it may be refused or altered after the sender was
+  // told it was sent; or a character is cut in half where a long subject folds.
+  it('keeps every line of a raw message short, and the text whole', async () => {
+    const fakeSes = makeFakeSesClient();
+    const live = createLiveSesAdapter({
+      fromIdentity: 'noreply@footbag.org',
+      sesClient: fakeSes.client,
+    });
+    // One paragraph with no line break, and a subject at the 300 characters a
+    // broadcast allows, mixing three-byte and four-byte characters.
+    const bodyText = `${'Footbag à Genève. '.repeat(90)}\n\nEnd.`;
+    const subject = '足球🏆'.repeat(75);
+
+    await live.sendEmail({
+      to: 'user@example.com',
+      subject,
+      bodyText,
+      headers: { 'List-Unsubscribe': '<https://example.test/u>' },
+    });
+
+    const raw = rawMessageOf(fakeSes.capturedRaw[0]!);
+    const longest = Math.max(...raw.split('\r\n').map((line) => Buffer.byteLength(line)));
+    expect(longest).toBeLessThanOrEqual(998);
+
+    const [headerBlock, body] = raw.split('\r\n\r\n');
+    expect(headerBlock).toContain('Content-Transfer-Encoding: base64');
+    expect(Buffer.from(body!, 'base64').toString('utf8')).toBe(bodyText);
+
+    // A folded header continues on lines that open with a space. Each encoded
+    // word must decode on its own, because a mail reader decodes them one by one.
+    const unfolded = headerBlock!.replace(/\r\n /g, ' ').split('\r\n').find((line) => line.startsWith('Subject: '))!;
+    const words = unfolded.slice('Subject: '.length).split(' ');
+    for (const word of words) expect(word.length, word).toBeLessThanOrEqual(75);
+    const decoded = words.map((word) => Buffer.from(/^=\?UTF-8\?B\?(.+)\?=$/.exec(word)![1]!, 'base64').toString('utf8'));
+    expect(decoded.join('')).toBe(subject);
+    expect(decoded.join('')).not.toContain('\uFFFD');
   });
 
   it('a message with no headers still uses the simple send call', async () => {
@@ -2889,6 +2930,38 @@ describe('adapter-parity: PaymentAdapter (Stub vs. Live interface)', () => {
     expect(stub.sessions.get(without.sessionId)?.stripeCustomerId).toBeNull();
   });
 
+  // Defect caught: a buyer whose card is declined finds the simulated checkout
+  // closed, where the provider keeps it open to try another card.
+  it('stub keeps a one-time checkout open after a decline, and closes a declined recurring one', async () => {
+    const stub = createStubPaymentAdapter();
+    const oneTime = await stub.createCheckoutSession(ONE_TIME_OPTS);
+    const recurring = await stub.createSubscriptionCheckoutSession({
+      memberId: 'm-parity-1', paymentId: 'rds-parity-6', amountCents: 2500, currency: 'USD', comment: null,
+      successUrl: 'https://footbag.org/payments/success', cancelUrl: 'https://footbag.org/payments/cancel',
+    });
+    for (const { sessionId } of [oneTime, recurring]) {
+      stub.overrideSessionOutcome(sessionId, 'failure');
+      stub.buildSignedStubWebhookEvent(sessionId);
+    }
+    expect(await stub.openCheckoutUrl(oneTime.sessionId)).toBe(oneTime.redirectUrl);
+    expect(await stub.openCheckoutUrl(recurring.sessionId)).toBeNull();
+  });
+
+  // Defect caught: below production a repeat donor gets a second customer
+  // record on every yearly gift, so customer reuse is never exercised there.
+  it('stub reuses the customer a recurring checkout was given, and makes one when there is none', async () => {
+    const stub = createStubPaymentAdapter();
+    const opts = {
+      memberId: 'm-parity-1', paymentId: 'rds-parity-4', amountCents: 2500, currency: 'USD', comment: null,
+      successUrl: 'https://footbag.org/payments/success', cancelUrl: 'https://footbag.org/payments/cancel',
+    };
+    const given = await stub.createSubscriptionCheckoutSession({ ...opts, stripeCustomerId: 'cus_existing_donor' });
+    expect(stub.sessions.get(given.sessionId)?.stripeCustomerId).toBe('cus_existing_donor');
+
+    const fresh = await stub.createSubscriptionCheckoutSession({ ...opts, paymentId: 'rds-parity-5', stripeCustomerId: null });
+    expect(stub.sessions.get(fresh.sessionId)?.stripeCustomerId).toMatch(/^cus_stub_/);
+  });
+
   it('live createCheckoutSession stamps paymentId/memberId into session AND payment_intent metadata', async () => {
     const { adapter, captured } = makeLive();
     await adapter.createCheckoutSession(ONE_TIME_OPTS);
@@ -3031,6 +3104,29 @@ describe('adapter-parity: PaymentAdapter (Stub vs. Live interface)', () => {
     expect(typeof stubUrl).toBe('string');
     expect(stubUrl).toBe(opened.redirectUrl);
     expect(await stub.openCheckoutUrl('cs_never_opened')).toBeNull();
+  });
+
+  // Defect caught: a provider that never answered is indistinguishable from one
+  // that refused, so a repeated submit spends a second full time limit asking
+  // it to close the same checkout.
+  it('live openCheckoutUrl names a provider that did not answer, and passes a refusal through unchanged', async () => {
+    const { client } = makeFakeStripe();
+    const secrets = createStubSecretsAdapter();
+    secrets.setSecret('stripe_secret_key', 'sk_test_parity_fake');
+    const liveThrowing = (err: Error) => createLivePaymentAdapter({
+      secrets,
+      stripeFactory: () => ({
+        ...client,
+        checkout: { ...client.checkout, sessions: { ...client.checkout.sessions, async retrieve() { throw err; } } },
+      }),
+    });
+    const timeout = new Stripe.errors.StripeConnectionError({
+      message: 'Request aborted due to timeout being reached (10000ms)', type: 'api_error',
+    });
+    await expect(liveThrowing(timeout).openCheckoutUrl('cs_open_1'))
+      .rejects.toBeInstanceOf(PaymentProviderUnreachableError);
+    const refusal = new Stripe.errors.StripeAPIError({ message: 'An unknown error occurred', type: 'api_error' });
+    await expect(liveThrowing(refusal).openCheckoutUrl('cs_open_1')).rejects.toBe(refusal);
   });
 
   // Defect caught: an abandoned checkout is reported closed while the provider

@@ -15,8 +15,8 @@
 # anonymous pages only, signs in as nobody and submits nothing (the spec
 # registers nothing else), because a check must not change a deployed host.
 #
-# It writes nothing on the deployed host: no form, no sign-in, and the browser's
-# own policy-violation report POST is aborted before it is sent. Locally,
+# It writes nothing on the deployed host: no form, no sign-in, and any write a
+# page attempts is stopped before it is sent and fails the check. Locally,
 # Playwright keeps its traces under tests/test-results/deployed. The address it
 # loads is the one the environment's host records it serves, asked of the host
 # with the credential file the shared rule selects, after the host confirms it

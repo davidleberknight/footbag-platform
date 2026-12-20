@@ -7,6 +7,7 @@
 #   { printf '%s\n' "$SUDO_PASS";
 #     printf 'HOST_ENV_PATH=%q\n' /srv/footbag/env;
 #     cat scripts/lib/closing-report-remote.sh \
+#         scripts/lib/host-db-lock-remote.sh \
 #         scripts/internal/rotate-internal-event-secret-remote.sh;
 #   } | ssh <alias> 'sudo -k -S -p "" bash'
 #
@@ -29,6 +30,10 @@
 #   HOST_ENV_PATH   the host env file
 
 set -euo pipefail
+
+# A deploy rewrites the same file and, as it ends, shreds every copy staged
+# beside it, this run's included, so the two never run together.
+host_db_lock "secret rotation" || crr_finish
 
 HOST_ENV_PATH="${HOST_ENV_PATH:-}"
 if [[ -z "$HOST_ENV_PATH" || ! -f "$HOST_ENV_PATH" ]]; then

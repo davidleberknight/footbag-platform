@@ -27,7 +27,7 @@
 
   <section class="content-section" aria-label="What is {{content.displayArticle}} {{content.displayName}}">
     <div class="section-heading">
-      <h2>What is {{content.displayArticle}} {{content.displayName}}?</h2>
+      <h2>What Is {{content.displayArticle}} {{content.displayName}}?</h2>
     </div>
     {{#if content.hook}}{{#unless content.hookFitsHero}}<p>{{content.hook}}</p>{{/unless}}{{/if}}
     {{#if content.plainLanguageReading}}
@@ -39,7 +39,7 @@
   {{#if content.importance}}
   <section class="content-section" aria-label="Why it matters">
     <div class="section-heading">
-      <h2>Why the {{content.displayName}} family matters</h2>
+      <h2>Why the {{content.displayName}} Family Matters</h2>
     </div>
     <p>{{content.importance}}</p>
   </section>
@@ -48,7 +48,7 @@
   {{#if content.exampleTricks.length}}
   <section class="content-section" aria-label="Example tricks">
     <div class="section-heading">
-      <h2>Example tricks</h2>
+      <h2>Example Tricks</h2>
       <span class="section-count">{{content.memberCount}}</span>
     </div>
     <ul class="set-detail-trick-list">
@@ -56,7 +56,7 @@
       <li class="set-detail-trick">
         <a href="{{href}}">{{displayName}}</a>
         <span class="set-detail-trick-add">({{addsLabel}})</span>
-        {{#if mediaHref}}<a class="tag-chip tag-chip--sm" href="{{mediaHref}}" aria-label="Media for {{displayName}}">media</a>{{/if}}
+        {{#if mediaHref}}<a class="tag-chip tag-chip--sm" href="{{mediaHref}}" aria-label="Media for {{displayName}}">Media</a>{{/if}}
       </li>
       {{/each}}
     </ul>
@@ -67,7 +67,7 @@
   {{#if content.howToRecognize.length}}
   <section class="content-section" aria-label="How to recognize one">
     <div class="section-heading">
-      <h2>How to recognize one</h2>
+      <h2>How to Recognize One</h2>
     </div>
     <ul class="family-teaching-list">
       {{#each content.howToRecognize}}
@@ -80,7 +80,7 @@
   {{#if content.siblingFamilies.length}}
   <section class="content-section" aria-label="Related families">
     <div class="section-heading">
-      <h2>Related families</h2>
+      <h2>Related Families</h2>
     </div>
     <ul class="set-detail-link-list">
       {{#each content.siblingFamilies}}

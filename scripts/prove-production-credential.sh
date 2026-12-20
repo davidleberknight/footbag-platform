@@ -74,7 +74,7 @@ cd "$REPO_ROOT"
 usage() {
   # Bounded by the first `set -eu` rather than a line number, so editing the
   # header cannot silently truncate the help text.
-  sed -n '2,/^set -eu/{/^set -eu/d;p;}' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,/^set -eu/{/^set -eu/d;p;}' "${REPO_ROOT}/scripts/${BASH_SOURCE[0]##*/}" | sed 's/^# \{0,1\}//'
   exit "${1:-0}"
 }
 

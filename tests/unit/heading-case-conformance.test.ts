@@ -1,6 +1,7 @@
 /**
- * Casing conformance for platform-authored interface chrome: heading tags and
- * button labels in templates, and the page titles services author.
+ * Casing conformance for platform-authored interface chrome: heading tags,
+ * button labels and links standing alone in templates, and the page titles and
+ * link labels services author.
  *
  * The rule itself is `toTitleCase`, which this imports rather than restating, so
  * the rule and the gate that enforces it cannot drift apart. Prose alone is what
@@ -13,9 +14,9 @@
  * - Anything carrying an interpolation is skipped, because the platform never
  *   re-cases a value it did not write: a member, club, event or trick name is
  *   shown exactly as its owner entered it.
- * - The long-form freestyle reference is excepted below. Its subheads are the
- *   prose of an article rather than the chrome of an interface, and a sentence
- *   is not a label.
+ * - The notation panels of a trick page are excepted below: what they head is
+ *   notation, which has its own case. A link inside a sentence follows the
+ *   sentence, and a sentence is not a label.
  */
 import { describe, it, expect } from 'vitest';
 import fs from 'fs';
@@ -28,46 +29,19 @@ const SERVICES = path.join(ROOT, 'src', 'services');
 const CONTROLLERS = path.join(ROOT, 'src', 'controllers');
 
 /**
- * Templates whose headings are article content, not chrome, each named on its
- * own with the reason, so every other freestyle template, and any new one, is
- * checked like the rest of the site. The page title of such a page is still
- * chrome under the rule, but it comes from the service layer on every one of
- * these, and that service is excepted below too, so those page titles are
- * genuinely unchecked rather than covered elsewhere.
+ * Templates whose headings name technical notation, each on its own with the
+ * reason, so every other freestyle template, and any new one, is checked like
+ * the rest of the site.
  */
-const ARTICLE = 'the long-form freestyle reference: article subheads, not interface chrome';
 const PANEL = 'trick-page reference panel: notation prose';
 const EDITORIAL_SURFACES = new Map<string, string>([
-  ['freestyle/add-analysis.hbs', ARTICLE],
-  ['freestyle/combo-analysis.hbs', ARTICLE],
-  ['freestyle/concepts.hbs', ARTICLE],
-  ['freestyle/family-detail.hbs', ARTICLE],
-  ['freestyle/history.hbs', ARTICLE],
-  ['freestyle/modifier-family.hbs', ARTICLE],
-  ['freestyle/modifier-stub.hbs', ARTICLE],
-  ['freestyle/operators.hbs', ARTICLE],
-  ['freestyle/set-detail.hbs', ARTICLE],
-  ['freestyle/start.hbs', ARTICLE],
   ['partials/trick-modifier-layering.hbs', PANEL],
-  ['partials/trick-notation.hbs', PANEL],
-  ['partials/trick-related.hbs', PANEL],
-  ['partials/trick-relative-side.hbs', PANEL],
   ['partials/trick-structural.hbs', PANEL],
-  ['partials/trick-terminal-derived.hbs', PANEL],
 ]);
 
-/**
- * Service files excepted from the page-title scan, each with the reason.
- *
- * The freestyle service is excepted for the same reason its templates are: it
- * authors the text of the long-form reference. It also hardcodes some of
- * the same label text in those templates, so casing one side alone would split a
- * single label into two spellings on the rendered page. The surface is out of
- * scope as a whole, both halves of it.
- */
+/** Service files excepted from the page-title and label scans, each with the reason. */
 const EXCEPTED_SERVICES = new Map<string, string>([
   ['countryUtils.ts', 'country names: proper nouns the platform does not author'],
-  ['freestyleService.ts', 'authors the long-form freestyle reference, template text included'],
 ]);
 
 function allFiles(dir: string, ext: string): string[] {
@@ -182,7 +156,45 @@ const BUTTON = /<(a|button)\b([^>]*\bclass="[^"]*\bbtn\b[^"]*"[^>]*)>([\s\S]*?)<
 // it unscanned is a hole an author cannot be expected to know about.
 const SERVICE_TITLE = /\btitle:\s*(?:(['"])([^'"\\\n]*)\1|`([^`$\\\n]*)`)/g;
 
+const LINK = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
+// What ends a line of running text: a block's tag, or a template branch, whose
+// two sides are different pages.
+const BOUNDARY = /<\/?(?:p|li|ul|ol|div|td|th|tr|dd|dt|dl|h[1-6]|nav|section|article|main|header|footer|label|figcaption|blockquote|summary|details|form|button|br)\b[^>]*>|\{\{[#/](?:if|unless|each|with)\b[^}]*\}\}|\{\{else[^}]*\}\}/gi;
+
+/** The words around a link in its own line of text, other links left out. */
+function wordsBeside(source: string, start: number, end: number): string {
+  const before = source.slice(Math.max(0, start - 2000), start).split(BOUNDARY).pop() ?? '';
+  const after = source.slice(end, end + 2000).split(BOUNDARY)[0] ?? '';
+  return `${before} ${after}`
+    .replace(/<a\b[\s\S]*?<\/a>/gi, ' ')
+    .replace(/\{\{!--[\s\S]*?--\}\}/g, ' ')
+    .replace(/<[^>]*>|&[a-z#0-9]+;/gi, ' ');
+}
+
+/** The object literal a position sits in, from its brace to the matching one. */
+function enclosingObject(source: string, index: number): string {
+  let open = index;
+  for (let depth = 0; open > 0; open--) {
+    if (source[open] === '}') depth++;
+    else if (source[open] === '{' && depth-- === 0) break;
+  }
+  let close = open + 1;
+  for (let depth = 1; close < source.length && depth > 0; close++) {
+    if (source[close] === '{') depth++;
+    else if (source[close] === '}') depth--;
+  }
+  return source.slice(open, close);
+}
+
+// A label with a destination beside it is a link; one without is a dropdown
+// option or tooltip prose, which this scan cannot tell apart.
+const SERVICE_LABEL = /\blabel:\s*(['"])([^'"\\\n]*)\1/g;
+
 const headingOffenders: Offender[] = [];
+const linkOffenders: Offender[] = [];
+const labelOffenders: Offender[] = [];
+let linksScanned = 0;
+let labelsScanned = 0;
 // What the rule would flag on each editorial template, were it not excepted.
 const editorialOffenders: Offender[] = [];
 const buttonOffenders: Offender[] = [];
@@ -212,6 +224,19 @@ for (const file of allFiles(VIEWS, '.hbs')) {
     );
   }
 
+  for (const m of source.matchAll(LINK)) {
+    if (/\bbtn\b/.test(m[1]) || /[a-z]/i.test(wordsBeside(source, m.index, m.index + m[0].length))) continue;
+    const text = directText(m[2]);
+    // An address is written as it is typed.
+    if (/^\S*[.@/]\S*$/.test(text)) continue;
+    linksScanned += checkLiteral(linkOffenders, file, source, m.index, text);
+  }
+  // The external-link helper writes its own anchor, so its label is read where it is written.
+  for (const m of source.matchAll(/\{\{\{externalLink\b[^}]*\blabel="([^"]+)"/g)) {
+    if (/[a-z]/i.test(wordsBeside(source, m.index, m.index + m[0].length))) continue;
+    linksScanned += checkLiteral(linkOffenders, file, source, m.index, m[1]);
+  }
+
   // A button is chrome wherever it sits, including on an editorial page.
   for (const m of source.matchAll(BUTTON)) {
     buttonsScanned += checkLiteral(buttonOffenders, file, source, m.index, directText(m[3]));
@@ -226,6 +251,10 @@ for (const file of [...allFiles(SERVICES, '.ts'), ...allFiles(CONTROLLERS, '.ts'
   for (const m of source.matchAll(SERVICE_TITLE)) {
     titlesScanned += checkLiteral(titleOffenders, file, source, m.index, (m[2] ?? m[3]).trim());
   }
+  for (const m of source.matchAll(SERVICE_LABEL)) {
+    if (!/\bhref\s*[:,}]/.test(enclosingObject(source, m.index))) continue;
+    labelsScanned += checkLiteral(labelOffenders, file, source, m.index, m[2].trim());
+  }
 }
 
 describe('interface chrome casing conformance', () => {
@@ -235,6 +264,15 @@ describe('interface chrome casing conformance', () => {
 
   it('every button and call-to-action label is Title Case', () => {
     expect(buttonOffenders, report(buttonOffenders)).toEqual([]);
+  });
+
+  it('every template link standing alone is Title Case', () => {
+    // A link in a list or on a card reads as a control, and looks unfinished beside a capitalised button.
+    expect(linkOffenders, report(linkOffenders)).toEqual([]);
+  });
+
+  it('every service-authored link label is Title Case', () => {
+    expect(labelOffenders, report(labelOffenders)).toEqual([]);
   });
 
   it('every service-authored page title is Title Case', () => {
@@ -248,6 +286,8 @@ describe('interface chrome casing conformance', () => {
     expect(headingsScanned, 'heading scanner found almost nothing').toBeGreaterThan(100);
     expect(buttonsScanned, 'button scanner found almost nothing').toBeGreaterThan(100);
     expect(titlesScanned, 'service page-title scanner found almost nothing').toBeGreaterThan(50);
+    expect(linksScanned, 'template link scanner found almost nothing').toBeGreaterThan(80);
+    expect(labelsScanned, 'service label scanner found almost nothing').toBeGreaterThan(80);
   });
 
   it('every named exception still exists, so the list cannot rot', () => {

@@ -925,3 +925,32 @@ describe('POST /history/:personId/claim/confirm — rate limiting', () => {
     expect(res.headers['retry-after']).toBeDefined();
   });
 });
+
+describe('POST /history/:personId/claim/confirm — way back from an error', () => {
+  // Defect caught: a registrant whose claim is refused, or who tries too often,
+  // is left on a page with no link back to the claim step, where the two things
+  // they can still do (add a former surname or an old email address) are.
+  it('a refused claim and a throttled one both link back to the claim step', async () => {
+    const registrantId = insertMember(testDb, {
+      slug: 'hpc_way_back', real_name: 'Wren Otherwise', display_name: 'Wren Otherwise',
+      login_email: 'hpc-way-back@example.com',
+      birth_date: '1980-01-01', onboarding: 'none',
+    });
+    insertOnboardingTask(testDb, registrantId, 'personal_details', 'completed');
+    const cookie = `__Host-footbag_session=${createTestSessionJwt({ memberId: registrantId })}`;
+    const app = createApp();
+    const post = () => request(app)
+      .post(`/history/${HP_NO_LEGACY}/claim/confirm`)
+      .set('Cookie', cookie).type('form').send({});
+
+    const refused = await post();
+    expect(refused.status).toBe(422);
+    expect(refused.text).toContain('href="/register/wizard/legacy_claim"');
+
+    // The per-member limit is five claims in the window, so the sixth is throttled.
+    let throttled = refused;
+    for (let i = 0; i < 5; i++) throttled = await post();
+    expect(throttled.status).toBe(429);
+    expect(throttled.text).toContain('href="/register/wizard/legacy_claim"');
+  });
+});

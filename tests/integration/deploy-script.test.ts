@@ -3467,6 +3467,55 @@ describe('both deploy halves leave a host able to survive on its own', () => {
     expect(source).toContain('vm.swappiness=10');
   });
 
+  // Defect caught: a host short of disk has the swapfile written over its last
+  // free space after the release is already in place, so the deploy dies there
+  // and leaves the running site on a full disk.
+  it.each(HALVES)('%s makes the swapfile only where the disk keeps room for the site', (file) => {
+    const source = read(file);
+    const start = source.indexOf('ensure_swapfile() {');
+    const fn = source.slice(start, source.indexOf('\n}\n', start) + 3);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'footbag-test-swap-'));
+    try {
+      fs.mkdirSync(path.join(dir, 'etc', 'sysctl.d'), { recursive: true });
+      const swapfile = path.join(dir, 'swapfile');
+      const body = fn.replaceAll('/etc/', `${dir}/etc/`).replaceAll('/swapfile', swapfile);
+      const run = (freeMb: number, allocates = true) => {
+        fs.rmSync(swapfile, { force: true });
+        fs.writeFileSync(path.join(dir, 'etc', 'fstab'), '');
+        const r = spawnSync('bash', ['-c', [
+          'set -euo pipefail',
+          `source ${JSON.stringify(path.join(REPO_ROOT, 'scripts/lib/closing-report-remote.sh'))}`,
+          'FOOTBAG_ENV=production',
+          'swapon() { [[ "$1" == --show* ]] || echo SWAP-ON; }; mkswap() { :; }; sysctl() { :; }',
+          `df() { printf 'Filesystem 1048576-blocks Used Available Capacity Mounted\\n/dev/root 20000 1 ${freeMb} 1%% /\\n'; }`,
+          `fallocate() { echo partial > ${JSON.stringify(swapfile)}; return ${allocates ? 0 : 1}; }`,
+          'dd() { return 1; }',
+          body,
+          'ensure_swapfile',
+          'echo DEPLOY-GOES-ON',
+        ].join('\n')], { encoding: 'utf8', ...SPAWN_GUARD });
+        return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '', made: fs.existsSync(swapfile), fstab: fs.readFileSync(path.join(dir, 'etc', 'fstab'), 'utf8') };
+      };
+
+      // Two gigabytes for the file and five hundred megabytes for the site.
+      const roomy = run(2548);
+      expect(roomy.status, roomy.stderr).toBe(0);
+      expect(roomy.stdout).toContain('SWAP-ON');
+      expect(roomy.fstab).toContain('none swap sw 0 0');
+
+      for (const short of [run(2547), run(9000, false)]) {
+        expect(short.status, short.stderr).toBe(0);
+        expect(short.stdout).toContain('DEPLOY-GOES-ON');
+        expect(short.stdout).not.toContain('SWAP-ON');
+        expect(short.stderr).toMatch(/ WARN .*swap/);
+        expect(short.made, 'a partial swapfile was left on the disk').toBe(false);
+        expect(short.fstab).toBe('');
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it.each(HALVES)('%s suppresses the compressed in-RAM swap below production', (file) => {
     const source = read(file);
     expect(source).toContain('/etc/systemd/zram-generator.conf');

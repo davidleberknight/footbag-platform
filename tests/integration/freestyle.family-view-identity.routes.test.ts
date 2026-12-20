@@ -33,6 +33,7 @@
  *   4. Per-trick identity: paradox-whirl renders the same first-reading
  *      tokens in ADD View as in Family View.
  */
+import { toTitleCase } from '../../src/lib/titleCase';
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { cachedGet } from '../fixtures/cachedGet';
 
@@ -211,7 +212,7 @@ describe('ADD view and Family view — shared two-line row contract', () => {
       expect(familyRegion, `dict-trick-row not found in family view for ${slug}`).not.toBeNull();
 
       // Same name link + Detail control in BOTH views, both opening the page.
-      const namePat   = new RegExp(`<a[^>]*href="${escapedHref}"[^>]*>${pilot.name}<\\/a>`);
+      const namePat   = new RegExp(`<a[^>]*href="${escapedHref}"[^>]*>${toTitleCase(pilot.name)}<\\/a>`);
       const detailPat = new RegExp(`<a[^>]*href="${escapedHref}"[^>]*>\\s*Detail\\s*<\\/a>`);
       expect(addRegion![0], `ADD view missing name for ${slug}`).toMatch(namePat);
       expect(familyRegion![0], `Family view missing name for ${slug}`).toMatch(namePat);

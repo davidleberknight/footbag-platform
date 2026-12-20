@@ -733,6 +733,50 @@ describe('memberService.purgeAccountPII: copies held by outside providers', () =
     expect(payments.isCustomerDeleted('cus_purge_pay_down')).toBe(true);
   });
 
+  // Defect caught: a member who completed two overlapping recurring checkouts
+  // holds two customer records at the payment provider, and the purge deletes
+  // one and records the erasure as complete; or a failure on the second record
+  // is recorded as done and never retried; or another donor's record goes too.
+  it('deletes every customer record their recurring gifts opened, and retries after a partial failure', async () => {
+    // The customer on the member row is one no gift names.
+    withCustomer('purge-two-cus', 'cus_purge_two_row');
+    seedClaimedMember('purge-two-bystander');
+    const d = db();
+    for (const [id, member, customer] of [
+      ['rds-two-a', 'purge-two-cus', 'cus_purge_two_a'],
+      ['rds-two-b', 'purge-two-cus', 'cus_purge_two_b'],
+      ['rds-two-other', 'purge-two-bystander', 'cus_purge_two_other'],
+    ] as const) {
+      insertRecurringDonationSubscription(d, { id, member_id: member, stripe_customer_id: customer });
+    }
+    // A checkout that never completed holds no customer.
+    insertRecurringDonationSubscription(d, { id: 'rds-two-open', member_id: 'purge-two-cus', status: 'incomplete' });
+    d.close();
+
+    const asked: string[] = [];
+    const realDelete = payments.deleteCustomer.bind(payments);
+    const deleteCustomer = vi.spyOn(payments, 'deleteCustomer').mockImplementation(async (customerId) => {
+      asked.push(customerId);
+      if (asked.length === 2) throw new Error('payment provider unreachable');
+      return realDelete(customerId);
+    });
+    try {
+      await expect(memberService.purgeAccountPII('purge-two-cus')).rejects.toThrow('payment provider unreachable');
+      expect(erasureRows('purge-two-cus')).toBe(0);
+      expect((await memberService.purgeAccountPII('purge-two-cus')).status).toBe('purged');
+    } finally {
+      deleteCustomer.mockRestore();
+    }
+
+    expect(payments.isCustomerDeleted('cus_purge_two_row')).toBe(true);
+    expect(payments.isCustomerDeleted('cus_purge_two_a')).toBe(true);
+    expect(payments.isCustomerDeleted('cus_purge_two_b')).toBe(true);
+    expect(payments.isCustomerDeleted('cus_purge_two_other')).toBe(false);
+    // The first run stops at its second record; the second asks for all three.
+    expect(asked).toHaveLength(5);
+    expect(purgeAudit('purge-two-cus')!.stripe_customer_deleted).toBe(true);
+  });
+
   // Defect caught: the mail provider refuses the suppression lift, the purge
   // erases the row anyway, and the address it needed to lift is gone from the
   // platform, so the suppression entry can never be removed.

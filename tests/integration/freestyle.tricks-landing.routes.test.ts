@@ -218,7 +218,7 @@ describe('GET /freestyle/tricks — browse views', () => {
   it('?view=family renders the family browse view', async () => {
     const res = await page('/freestyle/tricks?view=family');
     expect(res.status).toBe(200);
-    expect(res.text).toMatch(/class="trick-view-toggle-active">By family</);
+    expect(res.text).toMatch(/class="trick-view-toggle-active">By Family</);
   });
 
   it('?family= renders the family-filtered view', async () => {

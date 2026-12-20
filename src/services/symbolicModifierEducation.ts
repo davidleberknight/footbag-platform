@@ -19,6 +19,7 @@
  * how it changes the base trick, progression, examples, related concepts)
  * stays authored locally.
  */
+import { trickDisplayName } from '../lib/trickDisplayName';
 import type { FreestyleTrickRow } from '../db/db';
 import { conceptsHrefForTerm } from './conceptsAnchors';
 import { coreOperatorDefinition } from './freestyleOperatorRegistry';
@@ -939,7 +940,7 @@ export function buildModifierFamilyPage(
     const row = dictBySlug.get(step.slug);
     return {
       ...step,
-      canonicalName: row?.canonical_name ?? step.slug,
+      canonicalName: trickDisplayName(row?.canonical_name ?? step.slug),
       adds:          row?.adds ?? null,
       detailHref:    `/freestyle/tricks/${step.slug}`,
       stepNumber:    idx + 1,
@@ -952,7 +953,7 @@ export function buildModifierFamilyPage(
     const row = dictBySlug.get(ex.slug);
     return {
       ...ex,
-      canonicalName: row?.canonical_name ?? ex.slug,
+      canonicalName: trickDisplayName(row?.canonical_name ?? ex.slug),
       adds:          row?.adds ?? null,
       detailHref:    `/freestyle/tricks/${ex.slug}`,
       isPilot:       !!row,

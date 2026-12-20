@@ -74,7 +74,7 @@ source "${SCRIPT_DIR}/lib/host-env-remote.sh"
 REMOTE_HALF="${SCRIPT_DIR}/internal/check-vulnerabilities-remote.sh"
 REPORT_LIB="${SCRIPT_DIR}/lib/closing-report-remote.sh"
 
-usage() { sed -n '/^# Usage:/,/^# The table/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2; }
+usage() { sed -n '/^# Usage:/,/^# The table/p' "${REPO_ROOT}/scripts/${BASH_SOURCE[0]##*/}" | sed 's/^# \{0,1\}//' >&2; }
 
 TARGET=""
 while (( $# )); do

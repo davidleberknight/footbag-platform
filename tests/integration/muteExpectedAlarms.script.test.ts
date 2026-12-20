@@ -150,6 +150,21 @@ describe('muting', () => {
   });
 });
 
+describe('with no AWS identity', () => {
+  it('fails a lift, which leaves the alarms muted, and only warns on a mute, which leaves them live', () => {
+    // Defect caught: a mute that was never lifted reported as a clean run, so
+    // the alarms stay silent past the step with nobody told.
+    exe(join(bin, 'identity'), ['echo "Unable to locate credentials" >&2', 'exit 255']);
+    const lift = run(['--target', 'staging', '--clear']);
+    expect(lift.status, lift.out).toBe(1);
+    expect(lift.out).toMatch(/the mute footbag-staging-heavy-step was not lifted/);
+    const mute = run(['--target', 'staging', '--minutes', '120']);
+    expect(mute.status, mute.out).toBe(0);
+    expect(mute.out).toMatch(/no AWS identity is available, so nothing was muted/);
+    expect(calls()).toEqual([]);
+  });
+});
+
 describe('lifting the mute', () => {
   // Defect caught: the operator told a mute was lifted when none was in place,
   // because the delete succeeds either way; or a mute in place left standing.
