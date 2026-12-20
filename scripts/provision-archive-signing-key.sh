@@ -44,7 +44,9 @@
 #              destroying the old private key, which signs nothing any more.
 #              Refuses unless Parameter Store holds the next key.
 #   status     Report what exists: local keypairs, SSM parameter, and whether
-#              the stored key matches the local one.
+#              the stored key matches the local one. A parameter that does not
+#              exist yet is part of the report; one that cannot be read exits 1
+#              with AWS's message, since nothing can be said about it.
 #   all        generate (if absent), store, then tfvars.
 #
 # A rotation, in order: generate --next; tfvars --rotation into the values
@@ -96,8 +98,11 @@ ACTION=""
 
 # The rotation writes the private key through the shared vendor-secret writer,
 # which destroys its temp file when it returns; an interrupt does not return,
-# so the sweep covers it.
-trap secret_file_sweep EXIT INT TERM HUP
+# so the sweep covers it. An interrupt exits, and the exit sweeps.
+trap secret_file_sweep EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 
 usage() {
   # Bounded by the first `set -eu` rather than a line number, so editing the
@@ -250,14 +255,6 @@ do_store() {
     echo "ERROR: ${PRIVATE_KEY} not readable; run the generate action first." >&2
     exit 1
   fi
-  # The parameter shell is Terraform-owned with ignore_changes on value, so it
-  # exists (holding a placeholder) before this runs.
-  if ! aws ssm get-parameter --name "$PARAM_NAME" "${AWS_ARGS[@]}" >/dev/null 2>&1; then
-    echo "ERROR: ${PARAM_NAME} does not exist." >&2
-    echo "       Terraform owns the parameter shell; apply the archive stack" >&2
-    echo "       (enable_archive = true) before storing the key." >&2
-    exit 1
-  fi
   # The archive trusts cookies signed by whatever key this parameter holds, so
   # store fills only the placeholder Terraform seeded and never replaces a key
   # that is set; the same key already stored is left as it is.
@@ -273,6 +270,14 @@ do_store() {
       echo "ERROR: ${PARAM_NAME} already holds a signing key; this run never replaces a key that is set." >&2
       echo "       Nothing was changed. To replace it, rotate it, starting with:" >&2
       echo "         $0 --target ${TARGET_ENV} generate --next" >&2
+      exit 1
+      ;;
+    absent)
+      # The parameter shell is Terraform-owned with ignore_changes on value, so
+      # it exists, holding a placeholder, once the archive stack is applied.
+      echo "ERROR: ${PARAM_NAME} does not exist." >&2
+      echo "       Terraform owns the parameter shell; apply the archive stack" >&2
+      echo "       (enable_archive = true) before storing the key." >&2
       exit 1
       ;;
     *)
@@ -348,9 +353,10 @@ pem_fingerprint() {
 }
 
 # registered_with_cloudfront <fingerprint>: true when some public key
-# registered with CloudFront in this account is that key.
+# registered with CloudFront in this account is that key. A key that cannot be
+# read ends the run, since it may be the one asked about.
 registered_with_cloudfront() {
-  local want="$1" ids id
+  local want="$1" ids id encoded
   if ! ids="$(aws cloudfront list-public-keys --query 'PublicKeyList.Items[].Id' \
       --output text "${AWS_ARGS[@]}")"; then
     echo "ERROR: could not list the CloudFront public keys. Nothing was changed." >&2
@@ -358,9 +364,13 @@ registered_with_cloudfront() {
   fi
   for id in $ids; do
     [[ "$id" == "None" ]] && continue
-    if [[ "$(aws cloudfront get-public-key --id "$id" \
-        --query 'PublicKey.PublicKeyConfig.EncodedKey' --output text "${AWS_ARGS[@]}" \
-        | pem_fingerprint public)" == "$want" ]]; then
+    if ! encoded="$(aws cloudfront get-public-key --id "$id" \
+        --query 'PublicKey.PublicKeyConfig.EncodedKey' --output text "${AWS_ARGS[@]}")"; then
+      echo "ERROR: CloudFront public key ${id} could not be read; AWS's message is above." >&2
+      echo "       Nothing was changed." >&2
+      exit 1
+    fi
+    if [[ "$(printf '%s\n' "$encoded" | pem_fingerprint public)" == "$want" ]]; then
       return 0
     fi
   done
@@ -500,6 +510,12 @@ do_promote() {
   # The local current key must stay the one Parameter Store holds until the
   # rotation's write has landed; promoting earlier would leave no local copy
   # of the key the platform still signs with.
+  vendor_secret_status "$PARAM_NAME" "${AWS_ARGS[@]}"
+  if [[ "$VENDOR_SECRET_STATE" == "unreadable" ]]; then
+    echo "ERROR: ${PARAM_NAME} could not be read: ${VENDOR_SECRET_STATUS_DETAIL##*$'\n'}" >&2
+    echo "       Nothing was changed." >&2
+    exit 1
+  fi
   if ! ssm_secret_reads_back "$PARAM_NAME" "$(< "$NEXT_PRIVATE_KEY")" "${AWS_ARGS[@]}"; then
     echo "ERROR: ${PARAM_NAME} does not hold the next key, so the rotation has not" >&2
     echo "       been written. Run it first: $0 --target ${TARGET_ENV} --profile <p> rotate" >&2
@@ -541,27 +557,40 @@ do_status() {
     || echo "  local public key:  ABSENT (${PUBLIC_KEY})"
 
   needs_aws
-  if aws ssm get-parameter --name "$PARAM_NAME" "${AWS_ARGS[@]}" >/dev/null 2>&1; then
-    stored_fp=$(
-      aws ssm get-parameter --name "$PARAM_NAME" --with-decryption \
-        --query 'Parameter.Value' --output text "${AWS_ARGS[@]}" 2>/dev/null \
-        | openssl rsa -pubout 2>/dev/null | openssl dgst -sha256 | cut -d' ' -f2
-    ) || stored_fp=""
-    if [[ -z "$stored_fp" ]]; then
-      echo "  SSM parameter:     present, but holds no usable key (placeholder?)"
-    else
+  local stored_fp local_fp
+  vendor_secret_status "$PARAM_NAME" "${AWS_ARGS[@]}"
+  case "$VENDOR_SECRET_STATE" in
+    absent)
+      echo "  SSM parameter:     ABSENT (${PARAM_NAME}); apply the archive stack first"
+      ;;
+    placeholder)
+      echo "  SSM parameter:     present, but still holds the Terraform placeholder; run the store action"
+      ;;
+    set)
+      if ! stored_fp="$(aws ssm get-parameter --name "$PARAM_NAME" --with-decryption \
+          --query 'Parameter.Value' --output text "${AWS_ARGS[@]}" | pem_fingerprint private)"; then
+        echo "  SSM parameter:     UNREADABLE (${PARAM_NAME})"
+        echo "ERROR: ${PARAM_NAME} could not be read; AWS's message is above." >&2
+        exit 1
+      fi
+      if [[ -z "$stored_fp" ]]; then
+        echo "  SSM parameter:     present, but holds no usable key"
+        return 0
+      fi
       echo "  SSM parameter:     present (${PARAM_NAME})"
       if [[ -r "$PRIVATE_KEY" ]]; then
-        local_fp=$(openssl rsa -pubout -in "$PRIVATE_KEY" 2>/dev/null \
-          | openssl dgst -sha256 | cut -d' ' -f2)
+        local_fp="$(pem_fingerprint private < "$PRIVATE_KEY")"
         [[ "$local_fp" == "$stored_fp" ]] \
           && echo "  match:             yes (stored key is the local key)" \
           || echo "  match:             NO - the stored key differs from the local one"
       fi
-    fi
-  else
-    echo "  SSM parameter:     ABSENT (${PARAM_NAME}); apply the archive stack first"
-  fi
+      ;;
+    *)
+      echo "  SSM parameter:     UNREADABLE (${PARAM_NAME})"
+      echo "ERROR: ${PARAM_NAME} could not be read: ${VENDOR_SECRET_STATUS_DETAIL##*$'\n'}" >&2
+      exit 1
+      ;;
+  esac
 }
 
 case "$ACTION" in

@@ -13,9 +13,9 @@
  * allows; the operator half runs against a stand-in ssh.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import {
-  mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, chmodSync,
+  cpSync, mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync, chmodSync,
 } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -26,6 +26,7 @@ const REMOTE_HALF = join(process.cwd(), 'scripts/internal/restart-host-remote.sh
 const OPERATOR_SCRIPT = join(process.cwd(), 'scripts/restart-host.sh');
 const READINESS_LIB = join(process.cwd(), 'scripts/lib/stack-readiness-remote.sh');
 const REPORT_LIB = join(process.cwd(), 'scripts/lib/closing-report-remote.sh');
+const LOCK_LIB = join(process.cwd(), 'scripts/lib/host-db-lock-remote.sh');
 
 let workDir: string;
 let binDir: string;
@@ -74,10 +75,12 @@ afterEach(() => {
  */
 function runRemote(extraEnv: NodeJS.ProcessEnv = {}): { status: number; stdout: string; stderr: string } {
   const res = spawnSync('bash', [], {
-    input: readFileSync(REPORT_LIB, 'utf8') + readFileSync(READINESS_LIB, 'utf8') + readFileSync(REMOTE_HALF, 'utf8'),
+    input: readFileSync(REPORT_LIB, 'utf8') + readFileSync(LOCK_LIB, 'utf8')
+      + readFileSync(READINESS_LIB, 'utf8') + readFileSync(REMOTE_HALF, 'utf8'),
     env: {
       ...process.env,
       PATH: `${binDir}:${process.env.PATH ?? ''}`,
+      HOST_DB_LOCK_FILE: lockFile(),
       ENV_PATH: envPath,
       READINESS_BOUND_SECS: '0',
       ...extraEnv,
@@ -90,6 +93,11 @@ function runRemote(extraEnv: NodeJS.ProcessEnv = {}): { status: number; stdout: 
 
 function calls(): string {
   return existsSync(callLog) ? readFileSync(callLog, 'utf8') : '';
+}
+
+/** The stand-in host's database operation lock, inside the case's own directory. */
+function lockFile(): string {
+  return join(workDir, 'db-operation.lock');
 }
 
 describe('the root-side restart', () => {
@@ -150,6 +158,66 @@ describe('the root-side restart', () => {
     expect(res.stderr).toContain('not readable');
     expect(calls()).not.toContain('systemctl restart');
   });
+
+  // A sender whose earlier session was cut off has the half wait for the lock.
+  it.each([
+    ['refuses, restarting nothing, while another database operation holds the host', {}],
+    ['refuses the same way, saying it waited, when the wait it was given runs out', { LOCK_WAIT_SECS: '1' }],
+  ])('%s', async (_label, wait) => {
+    // Defect caught: the app brought up under a restore or a rebuild that has
+    // it stopped, so members write to a database about to be replaced and lose
+    // what they wrote.
+    writeFileSync(lockFile(), 'database restore, process 4242, started 2026-12-08T10:00:00Z\n');
+    const holder = spawn('flock', ['-n', '--no-fork', lockFile(), '-c', 'echo held; exec sleep 60'], { stdio: ['ignore', 'pipe', 'ignore'] });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        holder.stdout.once('data', () => resolve());
+        holder.once('exit', (code) => reject(new Error(`the holder ended (${code}) before taking the lock`)));
+      });
+      const res = runRemote(wait);
+      expect(res.status).toBe(1);
+      expect(res.stderr).toContain('---FOOTBAG-PROBLEM--- ERROR another database operation is running on this host (database restore, process 4242');
+      expect(res.stdout.includes('still held after waiting 1s')).toBe('LOCK_WAIT_SECS' in wait);
+      expect(calls()).toBe('');
+    } finally {
+      holder.kill('SIGKILL');
+    }
+  });
+
+  it('restarts without a word about waiting when the host it was told to wait for is free', () => {
+    // Defect caught: every start after an interrupted one telling the operator
+    // the host is held when nothing holds it.
+    const res = runRemote({ LOCK_WAIT_SECS: '15' });
+    expect(res.status, res.stderr).toBe(0);
+    expect(res.stdout).not.toContain('still held');
+    expect(calls()).toContain('systemctl restart footbag');
+  });
+
+  it('blames the lock file, not another operation, when the lock cannot be opened', () => {
+    // Defect caught: a lock file that cannot be made reported as a wait that
+    // ran out, sending the operator after an operation that does not exist.
+    const res = runRemote({ LOCK_WAIT_SECS: '15', HOST_DB_LOCK_FILE: join(workDir, 'absent', 'lock') });
+    expect(res.status).toBe(1);
+    expect(res.stdout).not.toContain('still held');
+    expect(res.stderr).toContain('---FOOTBAG-PROBLEM--- ERROR could not open the database operation lock');
+    expect(calls()).toBe('');
+  });
+
+  it('holds the host from before the restart until the stack has answered ready', () => {
+    // Defect caught: the lock let go once systemctl returned, so a restore
+    // sent during the wait stops the app under it and interleaves with it.
+    const tryLock = (what: string) => `flock -n ${JSON.stringify(lockFile())} true && echo "${what}: not held" >> ${JSON.stringify(callLog)}`;
+    writeFileSync(join(binDir, 'systemctl'), ['#!/usr/bin/env bash', `[[ "$1" == restart ]] && ${tryLock('restart')}`, 'exit 0'].join('\n'));
+    writeFileSync(join(binDir, 'docker'), [
+      '#!/usr/bin/env bash',
+      `case "$*" in *" ps "*) echo "web running healthy" ;; *health/ready*) ${tryLock('readiness')}; echo asked >> ${JSON.stringify(callLog)} ;; esac`,
+      'exit 0',
+    ].join('\n'));
+    const res = runRemote();
+    expect(res.status, res.stderr).toBe(0);
+    expect(calls()).toBe('asked\n');
+    expect(readFileSync(lockFile(), 'utf8')).toMatch(/^app restart, process \d+, started /);
+  });
 });
 
 describe('the operator-facing restart', () => {
@@ -185,11 +253,11 @@ describe('the operator-facing restart', () => {
    * parent such as rotate-jwt-signing-key.sh sends it. Node's own stdin for a
    * child is a socket, so bash makes the pipe.
    */
-  function runOperator(args: string[], env: NodeJS.ProcessEnv = process.env) {
+  function runOperator(args: string[], env: NodeJS.ProcessEnv = process.env, script = OPERATOR_SCRIPT) {
     const handOn = args.includes('production');
     const res = spawnSync('setsid', handOn
-      ? ['bash', '-c', 'printf "%s\\n" fixture-sudo-password | FOOTBAG_HOST_PASSWORD_HANDOFF=1 bash "$@"', '_', OPERATOR_SCRIPT, ...args]
-      : ['bash', OPERATOR_SCRIPT, ...args], {
+      ? ['bash', '-c', 'printf "%s\\n" fixture-sudo-password | FOOTBAG_HOST_PASSWORD_HANDOFF=1 bash "$@"', '_', script, ...args]
+      : ['bash', script, ...args], {
       encoding: 'utf8',
       ...(handOn ? {} : { input: 'fixture-sudo-password\n' }),
       env,
@@ -227,11 +295,30 @@ describe('the operator-facing restart', () => {
     const body = readFileSync(sessions, 'utf8');
     expect(body.indexOf('stack_wait_ready() {')).toBeGreaterThan(-1);
     expect(body.indexOf('stack_wait_ready() {')).toBeLessThan(body.indexOf('systemctl restart footbag'));
+    // Defect caught: the body sent without the library that defines its lock,
+    // so on the host every restart stops on a missing command.
+    expect(body.indexOf('host_db_lock() {')).toBeGreaterThan(body.indexOf('crr_error() {'));
+    expect(body.indexOf('host_db_lock() {')).toBeLessThan(body.indexOf('host_db_lock "app restart"'));
     const bound = spawnSync('bash', ['-c', `source ${JSON.stringify(READINESS_LIB)}; echo "$READINESS_BOUND_SECS"`], {
       encoding: 'utf8', env: { PATH: process.env.PATH ?? '' }, ...SPAWN_GUARD,
     }).stdout.trim();
     const restartCommand = readFileSync(`${sessions}.commands`, 'utf8').split('\n').find((c) => c.includes('sudo')) ?? '';
     expect(restartCommand).toBe(`sudo -k -S -p "" timeout ${2 * Number(bound)} bash`);
+  });
+
+  it('sends nothing from a checkout missing the lock library', () => {
+    // Defect caught: the restart body sent without the library that defines
+    // its lock, found missing only on the host.
+    const tree = join(workDir, 'tree');
+    for (const part of ['scripts/lib', 'scripts/internal', 'scripts/restart-host.sh']) {
+      cpSync(join(process.cwd(), part), join(tree, part), { recursive: true });
+    }
+    rmSync(join(tree, 'scripts/lib/host-db-lock-remote.sh'));
+    const { env, sessions } = standInHost();
+    const res = runOperator(['--target', 'staging'], env, join(tree, 'scripts/restart-host.sh'));
+    expect(res.status).toBe(1);
+    expect(res.stderr).toContain('missing host lock library');
+    expect(existsSync(sessions)).toBe(false);
   });
 
   it('refuses a production restart nobody confirmed at a terminal, sending nothing', () => {

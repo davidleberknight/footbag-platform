@@ -11,7 +11,7 @@
  */
 import { describe, it, expect, beforeEach, afterAll } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { writeFileSync, readFileSync, existsSync, rmSync, chmodSync, mkdirSync } from 'node:fs';
+import { appendFileSync, writeFileSync, readFileSync, readdirSync, existsSync, rmSync, chmodSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
@@ -190,6 +190,21 @@ describe('check_codeql_alerts.sh', () => {
     expect(r.stderr).toContain('[codeql-alerts] WARNING: could not read');
     expect(r.stderr).toContain('nothing was checked');
     expect(r.stdout).not.toContain('pass');
+  });
+
+  // Defect caught: every run leaving its copy of the alert list in the temp
+  // directory. The stand-in lists that directory, so the copy is known to have
+  // existed.
+  it('leaves no temp files behind', () => {
+    const tmp = join(dir, 'tmp');
+    const held = join(dir, 'held');
+    mkdirSync(tmp);
+    const gh = ghStub(['[]']);
+    appendFileSync(gh, `\nls "$TMPDIR"/* > ${JSON.stringify(held)}\n`);
+    const r = run(ARGS, gh, { TMPDIR: tmp });
+    expect(r.status, r.stderr).toBe(0);
+    expect(readFileSync(held, 'utf-8')).toContain('alerts.json');
+    expect(readdirSync(tmp)).toEqual([]);
   });
 
   // Defect caught: a stubbed run mistaken for a real one.

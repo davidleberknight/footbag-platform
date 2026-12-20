@@ -257,7 +257,8 @@ if [[ "$ACTION" != "install" ]]; then
       # Metrics arriving prove some key publishes; they cannot say which, so the
       # host's own key is refused by id before the proof is consulted.
       require_pinned_known_hosts || exit 1
-      IFS= read -r SUDO_PASS
+      require_operator_stdin "scripts/install-cwagent-staging.sh --retire ${OLD_KEY}" \
+        "$REMOTE" "$ENVIRONMENT" || exit 1
       require_host_is "$REMOTE" "$ENVIRONMENT" || exit 1
       host_key_id_read "$REMOTE" /etc/amazon-cloudwatch-agent.aws/credentials "footbag-${ENVIRONMENT}-cwagent" || exit 1
       if [[ "$OLD_KEY" == "$HOST_KEY_ID" ]]; then
@@ -328,7 +329,10 @@ SSH_OPTS=("${FOOTBAG_SSH_PIN_OPTS[@]}" -o "ConnectTimeout=10" -o "ServerAliveInt
 # exists, so an unreachable or wrong host costs nothing more than a wasted trip.
 # The sudo password is the one line read from stdin, here, for both connections.
 echo "== Deploy target: $REMOTE"
-IFS= read -r SUDO_PASS
+INVOCATION="scripts/install-cwagent-staging.sh"
+[[ "$ROTATE" != "1" ]] || INVOCATION+=" --rotate"
+[[ "$UPGRADE" != "1" ]] || INVOCATION+=" --upgrade"
+require_operator_stdin "$INVOCATION" "$REMOTE" staging || exit 1
 require_host_is "$REMOTE" staging || exit 1
 
 # install_on_host <send-function>

@@ -150,7 +150,11 @@ cleanup() {
   shred -u "${OLD_LOCAL:-}" "${NEW_LOCAL:-}" 2>/dev/null \
     || rm -f "${OLD_LOCAL:-}" "${NEW_LOCAL:-}" 2>/dev/null || true
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+# A signal ends the run; a handler that only cleaned up would return to it.
+trap "trap '' HUP INT TERM; exit 130" INT
+trap "trap '' HUP INT TERM; exit 143" TERM
+trap "trap '' HUP INT TERM; exit 129" HUP
 
 OLD_LOCAL="$(mktemp /tmp/footbag-hostenv-old.XXXXXX)"
 NEW_LOCAL="$(mktemp /tmp/footbag-hostenv-new.XXXXXX)"

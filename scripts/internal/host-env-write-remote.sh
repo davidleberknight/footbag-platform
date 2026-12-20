@@ -89,7 +89,11 @@ umask 077
 # the partial-write window this exists to avoid.
 tmp="$(mktemp "$(dirname "$HOST_ENV_PATH")/.env.write.XXXXXX")"
 cleanup() { rm -f "$tmp"; }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+# A signal ends the run; a handler that only cleaned up would return to it.
+trap "trap '' HUP INT TERM; exit 130" INT
+trap "trap '' HUP INT TERM; exit 143" TERM
+trap "trap '' HUP INT TERM; exit 129" HUP
 
 if ! printf '%s' "$NEW_ENV_B64" | base64 -d > "$tmp"; then
   echo "ERROR: the supplied env content did not decode; $HOST_ENV_PATH is unchanged." >&2
@@ -107,5 +111,5 @@ fi
 chown root:root "$tmp"
 chmod 0600 "$tmp"
 mv -f "$tmp" "$HOST_ENV_PATH"
-trap - EXIT INT TERM
+trap - EXIT INT TERM HUP
 echo "    installed $HOST_ENV_PATH (root:root 0600)" >&2

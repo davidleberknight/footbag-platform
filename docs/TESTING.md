@@ -1232,7 +1232,7 @@ A per-story charter names only the cases specific to that story; the cross-cutti
 
 **M_Join_Club** and **M_Leave_Club** (dims 1, 5, 7, 9, 11, 13, 15). Authenticated members join and leave; the onboarding gate redirects a not-yet-onboarded member off club paths. Business rules: the two-club affiliation cap, primary versus secondary, idempotent re-join. Concurrency: a double-submit join does not create duplicate affiliations. Audit on each transition.
 
-**M_Create_Club** (dims 1, 3, 5, 8, 13, 15). Authenticated Tier-1-benefits members only; a Tier-0 member without Active Player is denied at the gate. Validation: name, country, and near-match confirmation, with the duplicate-name, co-lead-cap, and affiliation-cap branches. Audit on creation.
+**M_Create_Club** (dims 1, 3, 5, 8, 13, 15). Authenticated Tier-1-benefits members only; a Tier-0 member without Active Player is denied at the gate. Validation: name, country, and same-city confirmation, with the duplicate-name, co-lead-cap, and affiliation-cap branches. Audit on creation.
 
 **CL_Edit_Club** (dims 1, 5, 7, 13, 15). Only a club's co-leader edits its content; a co-leader of a different club is denied (adjacent-owner). External-URL changes are validated before persistence. Audit on the content edit.
 
@@ -1280,7 +1280,7 @@ A per-story charter names only the cases specific to that story; the cross-cutti
 
 **A_Override_Member_Data**, **A_Mark_Member_Deceased**, and **A_Manage_Admin_Role** (dims 1, 3, 5, 13, 15). Admin-only; validation; every override writes an audit row; an admin-role change never derives from a legacy flag.
 
-**A_Periodic_Club_Cleanup** and **A_Reassign_Club_Leader** (dims 1, 5, 9, 13, 15). Admin-only; the club-cleanup state machine (claim, resolve, promote, delist) with idempotent re-resolution, and an "Apply the rules" button as the only path to rule demotions; audit on each action.
+**A_Periodic_Club_Cleanup** and **A_Reassign_Club_Leader** (dims 1, 5, 9, 13, 15). Admin-only; the club-cleanup state machine (claim, resolve, promote, combine, delist) with idempotent re-resolution, and an "Apply the rules" button as the only path to rule demotions; audit on each action.
 
 **A_Upload_Curated_Media** and **A_Moderate_Media** (dims 1, 3, 5, 16). The admin-operated curator surface; upload validation and async video processing; audit.
 

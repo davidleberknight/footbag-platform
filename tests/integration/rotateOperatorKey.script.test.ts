@@ -95,6 +95,7 @@ function awsStub(opts: {
       inUse === null
         ? '  export-credentials) echo "Unable to locate credentials" >&2; exit 255;;'
         : `  export-credentials) echo '{"Version": 1, "AccessKeyId": "${inUse}", "SecretAccessKey": "stub"}';;`,
+      "  create-access-key) printf 'AKIAFIXTUREMINTED001\\tstub-secret-not-real\\n';;",
       '  update-access-key) exit 0;;',
       '  delete-access-key) exit 0;;',
       'esac',
@@ -274,6 +275,35 @@ describe('rotate-operator-key.sh — deletion', () => {
       keyRows: 'AKIAOLD\\tInactive\\nAKIANEW\\tActive\\n',
     });
     expect(calls().some((c) => c.includes('get-caller-identity'))).toBe(false);
+  });
+});
+
+describe('rotate-operator-key.sh — an interrupt at the vault prompt', () => {
+  /** An issue at a terminal, with each item typed at one question. */
+  function issue(typed: string[]) {
+    const r = spawnAtTerminal(`bash ${JSON.stringify(SCRIPT)} --profile p --issue`, {
+      typed,
+      env: { ...process.env, ...NO_AWS_CREDENTIALS, ROTATE_KEY_AWS_BIN: awsStub() },
+      cwd: process.cwd(),
+    });
+    return { status: r.status, out: r.stdout.replace(/\r\n/g, '\n') };
+  }
+
+  it('stops with exit 130, withdrawing the new key once and naming no next step', () => {
+    // Defect caught: Ctrl-C deleting the key just minted while the prompt goes
+    // on waiting, so a VAULTED typed next sends the operator off to install a
+    // key that no longer exists.
+    const r = issue(['\x03', 'VAULTED\n']);
+    expect(r.status, r.out).toBe(130);
+    expect(calls().filter((c) => c.includes('delete-access-key'))).toHaveLength(1);
+    expect(r.out).not.toMatch(/Next, on this workstation/);
+  });
+
+  it('keeps the key and names the next step once it is recorded', () => {
+    const r = issue(['VAULTED\n']);
+    expect(r.status, r.out).toBe(0);
+    expect(calls().some((c) => c.includes('delete-access-key'))).toBe(false);
+    expect(r.out).toMatch(/Next, on this workstation/);
   });
 });
 

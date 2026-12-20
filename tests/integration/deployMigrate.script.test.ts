@@ -100,13 +100,17 @@ const DEFAULT_AWS = [
 function applyMigration(
   sql: string,
   named?: { name: string; checksum: string },
-  opts: { systemctl?: string; aws?: string; env?: string; extraEnv?: NodeJS.ProcessEnv; withExitTrap?: boolean; prelude?: string } = {},
+  opts: { systemctl?: string; aws?: string; env?: string; extraEnv?: NodeJS.ProcessEnv; withExitTrap?: boolean; prelude?: string; through?: 'ready' | 'never ready' | 'restart fails' } = {},
 ): { status: number; stderr: string; stdout: string } {
   const remote = readFileSync(
     join(process.cwd(), 'scripts/internal/deploy-code-remote.sh'), 'utf8',
   );
   const start = remote.indexOf('if [[ -n "${MIGRATION_SQL:-}" ]]; then');
-  const end = remote.indexOf('echo "== Restarting service');
+  // A case about what the run does once the site is back, or fails to come
+  // back, goes on through the restart and the readiness wait.
+  const end = remote.indexOf(opts.through
+    ? '# The CloudWatch agent is re-applied from this release'
+    : 'echo "== Restarting service');
   expect(start, 'migration block not found in the remote half').toBeGreaterThan(-1);
   expect(end).toBeGreaterThan(start);
   const block = remote.slice(start, end);
@@ -157,6 +161,20 @@ function applyMigration(
         ]
       : []),
     opts.prelude ?? '',
+    ...(opts.through
+      ? [
+          'backup_timer_paused=0; service_stopped_for_migration=0',
+          `LIVE_DIR=${JSON.stringify(workDir)}`,
+          'docker() { :; }',
+          'stack_stop_failed() { echo "stack stopped" >&2; }',
+          'STACK_READY_REASON="web is unhealthy"',
+          // Logged beside the aws calls, so a case can read which came first.
+          `stack_wait_ready() { echo "readiness wait" >> "$AWS_LOG"; ${opts.through === 'ready' ? 'return 0' : 'return 1'}; }`,
+          ...(opts.through === 'restart fails'
+            ? ['systemctl() { [[ "$*" != "restart footbag" ]] || return 1; }']
+            : []),
+        ]
+      : []),
     readEnv,
     block,
     'echo MIGRATION_BLOCK_DONE',
@@ -377,6 +395,23 @@ describe('applying a schema migration to a live database', () => {
     expect(existsSync(elsewhere)).toBe(false);
   });
 
+  it('applies a migration with foreign keys off, whatever the sqlite3 build defaults to, and checks them afterwards', () => {
+    // Defect caught: on a build that enforces foreign keys by default, a
+    // migration that rebuilds a referenced table fails part-way or cascades
+    // its delete into the tables that point at it.
+    const real = spawnSync('bash', ['-c', 'command -v sqlite3'], { encoding: 'utf8', ...SPAWN_GUARD }).stdout.trim();
+    const env = pathWith({ sqlite3: `exec ${JSON.stringify(real)} -cmd 'PRAGMA foreign_keys=ON;' "$@"` });
+    const res = applyMigration([
+      'CREATE TABLE members_new (id TEXT PRIMARY KEY, slug TEXT NOT NULL, note TEXT);',
+      'INSERT INTO members_new (id, slug) SELECT id, slug FROM members;',
+      'DROP TABLE members;',
+      'ALTER TABLE members_new RENAME TO members;',
+    ].join('\n'), undefined, { extraEnv: env });
+    expect(res.status, res.stderr).toBe(0);
+    expect(readDb((db) => db.prepare('SELECT m.slug FROM payments p JOIN members m ON m.id = p.member_id').all()))
+      .toEqual([{ slug: 'one' }]);
+  });
+
   it('refuses a database that fails its integrity check before the migration, copying and changing nothing', () => {
     // Defect caught: a migration applied on top of a database already damaged,
     // whose pre-migration copy is then the damaged file, so the restore it
@@ -567,18 +602,43 @@ describe('staging records a migration it rehearsed on a copy of production', () 
   it('publishes the checksum and the copy\'s date for production to read', () => {
     markCopy();
     rmSync(awsLog(), { force: true });
-    const res = applyMigration('ALTER TABLE payments ADD COLUMN r1 TEXT;', { name: '0001_add_r1.sql', checksum: '9'.repeat(64) });
+    const res = applyMigration('ALTER TABLE payments ADD COLUMN r1 TEXT;', { name: '0001_add_r1.sql', checksum: '9'.repeat(64) }, { through: 'ready' });
     expect(res.status, res.stderr).toBe(0);
     const put = readFileSync(awsLog(), 'utf8').split('\n').find((l) => l.includes('put-parameter')) ?? '';
     expect(put).toMatch(new RegExp(`--name /footbag/staging/app/rehearsals/0001_add_r1 --type String --overwrite --value ${'9'.repeat(64)} 2026-12-01T09:00:00\\.000Z \\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z`));
     expect(res.stderr).not.toMatch(/WARN/);
   });
 
+  // Defect caught: a migration that leaves staging unable to start, or the
+  // code paired with it, is recorded as rehearsed, so production accepts the
+  // change that has just taken staging down.
+  it('records the rehearsal only after staging is back up and answering', () => {
+    markCopy();
+    rmSync(awsLog(), { force: true });
+    const up = applyMigration('ALTER TABLE payments ADD COLUMN r6 TEXT;', { name: '0001_add_r6.sql', checksum: '4'.repeat(64) }, { through: 'ready' });
+    expect(up.status, up.stderr).toBe(0);
+    const calls = readFileSync(awsLog(), 'utf8');
+    expect(calls).toContain('readiness wait');
+    expect(calls).toContain('put-parameter');
+    expect(calls.indexOf('readiness wait')).toBeLessThan(calls.indexOf('put-parameter'));
+  });
+
+  it.each(['never ready', 'restart fails'] as const)('records nothing when staging does not come back (%s), and says to rehearse again', (through) => {
+    markCopy();
+    rmSync(awsLog(), { force: true });
+    const res = applyMigration('ALTER TABLE payments ADD COLUMN r7 TEXT;', { name: '0001_add_r7.sql', checksum: '3'.repeat(64) }, { through });
+    expect(res.status).toBe(1);
+    expect(res.stdout).toContain('MIGRATION APPLIED: 0001_add_r7.sql');
+    expect(readFileSync(awsLog(), 'utf8')).not.toContain('put-parameter');
+    expect(res.stderr).toMatch(/ERROR the rehearsal of 0001_add_r7\.sql is not recorded.*earlier rehearsal of the same file still stands.*fresh production copy/);
+    expect(res.stderr).toContain('stack stopped');
+  });
+
   // Defect caught: a migration applied to staging's own built data counted as
   // a rehearsal on production's, or a lost record passed over in silence.
   it('records nothing for a database that is not a copy of production, and says so', () => {
     rmSync(awsLog(), { force: true });
-    const res = applyMigration('ALTER TABLE payments ADD COLUMN r2 TEXT;', { name: '0001_add_r2.sql', checksum: '8'.repeat(64) });
+    const res = applyMigration('ALTER TABLE payments ADD COLUMN r2 TEXT;', { name: '0001_add_r2.sql', checksum: '8'.repeat(64) }, { through: 'ready' });
     expect(res.status, res.stderr).toBe(0);
     expect(existsSync(awsLog()) ? readFileSync(awsLog(), 'utf8') : '').not.toContain('put-parameter');
     expect(res.stderr).toMatch(/WARN 0001_add_r2\.sql was applied to a staging database that is not a copy of production/);
@@ -590,7 +650,7 @@ describe('staging records a migration it rehearsed on a copy of production', () 
   it('records nothing for a one-off migration, even on a copy of production', () => {
     markCopy();
     rmSync(awsLog(), { force: true });
-    const res = applyMigration('ALTER TABLE payments ADD COLUMN r5 TEXT;', { name: 'probe_r5.sql', checksum: '5'.repeat(64) });
+    const res = applyMigration('ALTER TABLE payments ADD COLUMN r5 TEXT;', { name: 'probe_r5.sql', checksum: '5'.repeat(64) }, { through: 'ready' });
     expect(res.status, res.stderr).toBe(0);
     expect(readFileSync(awsLog(), 'utf8')).toContain('copy-object');
     expect(readFileSync(awsLog(), 'utf8')).not.toContain('put-parameter');
@@ -599,7 +659,7 @@ describe('staging records a migration it rehearsed on a copy of production', () 
   it('warns, naming the tool\'s words, when the record cannot be written', () => {
     markCopy();
     const aws = DEFAULT_AWS.replace('  case " $* " in', '  case " $* " in\n    *" put-parameter "*) echo "An error occurred (AccessDeniedException) when calling the PutParameter operation" >&2; return 254 ;;');
-    const res = applyMigration('ALTER TABLE payments ADD COLUMN r3 TEXT;', { name: '0001_add_r3.sql', checksum: '7'.repeat(64) }, { aws });
+    const res = applyMigration('ALTER TABLE payments ADD COLUMN r3 TEXT;', { name: '0001_add_r3.sql', checksum: '7'.repeat(64) }, { aws, through: 'ready' });
     expect(res.status, res.stderr).toBe(0);
     expect(res.stderr).toMatch(/WARN could not record the rehearsal of 0001_add_r3\.sql \(An error occurred \(AccessDeniedException\)/);
   });
@@ -610,7 +670,7 @@ describe('staging records a migration it rehearsed on a copy of production', () 
     markCopy();
     rmSync(awsLog(), { force: true });
     const res = applyMigration('ALTER TABLE payments ADD COLUMN r4 TEXT;', { name: '0001_add_r4.sql', checksum: '6'.repeat(64) },
-      { env: 'production', extraEnv: { SKIP_REHEARSAL_REASON: 'unused here' } });
+      { env: 'production', extraEnv: { SKIP_REHEARSAL_REASON: 'unused here' }, through: 'ready' });
     expect(readFileSync(awsLog(), 'utf8')).not.toContain('put-parameter');
     expect(res.stdout + res.stderr).not.toMatch(/rehearsal recorded/);
   });

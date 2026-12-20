@@ -159,11 +159,15 @@ CREATE TABLE events (
   region      TEXT,
   country     TEXT NOT NULL,
   host_club_id TEXT REFERENCES clubs(id),
+  -- The old club record that hosted an imported event, while that record is not
+  -- a listed club. It is never shown. Joining the record to a club moves the
+  -- event onto host_club_id and clears this, so an event never carries both.
+  host_legacy_club_candidate_id TEXT REFERENCES legacy_club_candidates(id) ON DELETE SET NULL,
 
   external_url              TEXT,
   external_url_validated_at TEXT,
 
-  registration_deadline             TEXT,
+  registration_deadline            TEXT,
   is_attendee_registration_open     INTEGER NOT NULL DEFAULT 0 CHECK (is_attendee_registration_open IN (0,1)),
   is_tshirt_size_collected          INTEGER NOT NULL DEFAULT 0 CHECK (is_tshirt_size_collected IN (0,1)),
 
@@ -228,15 +232,17 @@ CREATE TABLE events (
   -- on, or deletes, the event that pointed at it.
   cover_media_id TEXT REFERENCES media_items(id) ON DELETE SET NULL,
 
+  CHECK (host_club_id IS NULL OR host_legacy_club_candidate_id IS NULL),
   CHECK ((prize_money_total_cents IS NULL) = (prize_money_currency IS NULL))
 );
 
-CREATE INDEX        idx_events_start_date      ON events(start_date);
+CREATE INDEX        idx_events_start_date     ON events(start_date);
 CREATE INDEX        idx_events_geo             ON events(country, region, city);
 CREATE INDEX        idx_events_status          ON events(status);
 CREATE UNIQUE INDEX ux_events_hashtag          ON events(hashtag_tag_id);
 CREATE INDEX        idx_events_sanction_status ON events(sanction_status);
 CREATE INDEX        idx_events_host_club       ON events(host_club_id);
+CREATE INDEX        idx_events_host_old_record ON events(host_legacy_club_candidate_id);
 
 -- The contested games an organizer picks from when adding a division, one row
 -- per game within its discipline. Reference data seeded below and maintained as

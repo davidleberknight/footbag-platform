@@ -457,7 +457,11 @@ VAR_ARGS=(-var-file="${REPO_ROOT}/${TREE}/terraform.tfvars")
 mkdir -p -m 700 "$WORK"
 chmod 700 "$WORK"
 PLAN_FILE="${WORK}/bootstrap.plan"
-trap 'shred -u "$PLAN_FILE" 2>/dev/null || rm -f "$PLAN_FILE"' EXIT INT TERM
+trap 'shred -u "$PLAN_FILE" 2>/dev/null || rm -f "$PLAN_FILE"' EXIT
+# A signal ends the run; a handler that only cleaned up would return to it.
+trap "trap '' HUP INT TERM; exit 130" INT
+trap "trap '' HUP INT TERM; exit 143" TERM
+trap "trap '' HUP INT TERM; exit 129" HUP
 
 # The tree without its backend, plus the provider lock so the providers are the
 # ones every other run uses. Copied fresh each run so a resume uses current code.

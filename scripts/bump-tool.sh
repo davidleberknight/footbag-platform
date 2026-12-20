@@ -15,7 +15,7 @@
 # downloads to agree, and shows the change as a diff. With --apply, and only
 # once the scan has found no other copy, it writes the list.
 #
-# Two keys carry more than a version:
+# Three keys carry more than a version:
 #   - PYTHON_VERSION: its address also names the python-build-standalone release
 #     date that carries the build. Pass it with --python-build <YYYYMMDD>; it is
 #     never guessed, because the same version is published under several dates.
@@ -28,12 +28,17 @@
 #     the hosts take it. --allow-fresh takes a younger one: a fix to a flaw
 #     known to be exploited on a publicly exposed system, or whenever the
 #     maintainer chooses to take a release early.
+#   - TRIVY_VERSION: TRIVY_IMAGE moves with it, to the tag
+#     aquasec/trivy:<version> and the index digest the registry lists for that
+#     tag, read now.
 #
 # What it refuses to do:
 #   - Write without --apply. A run without it shows the scan, the diff, and
 #     changes nothing.
 #   - Write while another copy of the old version remains outside tests/; move
-#     each one first, then re-run.
+#     each one first, then re-run. That includes another line of the list that
+#     belongs to the same tool; a line of some other tool that holds the same
+#     number is a warning, since two tools can share one.
 #   - Move SQLITE_VERSION. That pin follows the engine better-sqlite3 bundles and
 #     carries two source digests; it moves with the npm bump, by hand.
 #   - Accept a download it could not fetch, two downloads that differ, an image
@@ -145,24 +150,67 @@ cr_cleanup rm -rf "$WORK"
 # tests/ are reported as warnings, not errors: a test's fixture usually holds its
 # own stand-in values and keeps passing after a bump, so the list is shown for
 # the maintainer to judge rather than blocking the write. The list itself is
-# never a copy.
+# left to scan_list, which reads it as the bump would leave it.
 # Sets STALE (errors) and STALE_TESTS (warnings). Returns 1 when the scan could
 # not read its tree.
 STALE="" STALE_TESTS=""
-scan_for() {
-  local old="$1" forms=("$1") paths=() p re hits rc=0 list_real
+
+# old_value_re <old>: sets OLD_RE to the pattern matching every form of a value.
+OLD_RE=""
+old_value_re() {
+  local old="$1" forms=("$1") p re=""
   [[ "$old" =~ ^v[0-9] ]] && forms+=("${old#v}")
   [[ "$old" =~ ^[0-9]+:([0-9][0-9.]*)-[^[:space:]]+$ ]] && forms+=("${BASH_REMATCH[1]}")
+  for p in "${forms[@]}"; do
+    re+="${re:+|}$(printf '%s' "$p" | sed 's/[][\.*^$+?(){}|/]/\\&/g')"
+  done
+  OLD_RE="(^|[^0-9.])(${re})(\$|[^0-9A-Za-z.]|\\.([^0-9]|\$))"
+}
+
+# scan_list <file> <old>: the lines of a list that hold the old value. Sets
+# LIST_STALE to those belonging to the tool being moved, its version line aside,
+# and LIST_OTHER to the rest, which can be another tool at the same number.
+LIST_STALE="" LIST_OTHER=""
+scan_list() {
+  local file="$1" old="$2" own="${KEY%_VERSION}_" line hits
+  LIST_STALE="" LIST_OTHER=""
+  [[ "$KEY" == AMAZON_LINUX_RELEASE ]] && own="AMAZONLINUX_"
+  old_value_re "$old"
+  hits="$(grep -E -e "$OLD_RE" -- "$file")" || [[ $? == 1 ]] || cr_die "could not read ${file}. Nothing written."
+  while IFS= read -r line; do
+    [[ -n "$line" && "$line" != "${KEY}="* ]] || continue
+    if [[ "$line" == "$own"* ]]; then LIST_STALE+="${line}"$'\n'; else LIST_OTHER+="${line}"$'\n'; fi
+  done <<< "$hits"
+}
+
+# show_list_scan <old> <kind>: lists what scan_list found; <kind> is error or
+# warn for the tool's own lines.
+show_list_scan() {
+  local old="$1" kind="$2" line
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    if [[ "$kind" == error ]]; then cr_error "the list still holds ${old}: ${line}"; else cr_warn "the list would still hold ${old}: ${line}"; fi
+  done <<< "$LIST_STALE"
+  while IFS= read -r line; do
+    [[ -n "$line" ]] && cr_warn "another line of the list holds ${old}; move it if it stands for ${KEY}: ${line}"
+  done <<< "$LIST_OTHER"
+  return 0
+}
+
+# prove_no_copy <old>: the closing claim, naming the list lines it does not cover.
+prove_no_copy() {
+  cr_proved "no copy of $1 remains outside tests/${LIST_OTHER:+, apart from the list lines warned of}"
+}
+
+scan_for() {
+  local old="$1" paths=() p re hits rc=0 list_real
   for p in scripts .github docker terraform package.json ops src tests docs .nvmrc .python-version; do
     [[ -e "${SCAN_ROOT}/${p}" ]] && paths+=("${SCAN_ROOT}/${p}")
   done
   STALE="" STALE_TESTS=""
   (( ${#paths[@]} )) || { cr_error "the scan found none of its paths under ${SCAN_ROOT}"; return 1; }
-  re=""
-  for p in "${forms[@]}"; do
-    re+="${re:+|}$(printf '%s' "$p" | sed 's/[][\.*^$+?(){}|/]/\\&/g')"
-  done
-  re="(^|[^0-9.])(${re})(\$|[^0-9A-Za-z.]|\\.([^0-9]|\$))"
+  old_value_re "$old"
+  re="$OLD_RE"
   hits="$(grep -rnIE --exclude-dir=.venv --exclude-dir=node_modules --exclude-dir=.terraform \
             -e "$re" -- "${paths[@]}" 2>"${WORK}/scan.err")" || rc=$?
   if (( rc > 1 )); then
@@ -220,8 +268,12 @@ if [[ "$OLD" == "$NEW" ]]; then
     echo "== ${KEY} is ${NEW} in the list but ${committed} in the committed list; scanning for ${committed}"
     if scan_for "$committed"; then
       show_scan "$committed" error
-      if [[ -z "$STALE" ]]; then
-        cr_proved "no copy of ${committed} remains outside tests/"
+      scan_list "$TOOL_VERSIONS" "$committed"
+      show_list_scan "$committed" error
+      if [[ -n "$LIST_STALE" ]]; then
+        echo "Set ${KEY} back to ${committed} in the list, then re-run to move its lines together." >&2
+      elif [[ -z "$STALE" ]]; then
+        prove_no_copy "$committed"
       fi
     fi
   fi
@@ -294,26 +346,35 @@ if [[ -n "$URL_KEY" ]]; then
   fi
 fi
 
-if [[ "$KEY" == AMAZON_LINUX_RELEASE ]]; then
-  # The image the advisory scan and the release query read moves with the
-  # release, pinned by the index digest the registry lists for its tag now. A
-  # digest that cannot be read is refused rather than the old one carried.
-  tag="amazonlinux:${NEW}.0"
+# move_image <image-key> <tag>: an image that carries the version moves with it,
+# pinned by the index digest the registry lists for its tag now. A digest that
+# cannot be read is refused rather than the old one carried.
+move_image() {
+  local image_key="$1" tag="$2" manifest digest
   manifest="$("$DOCKER" buildx imagetools inspect "$tag" --format '{{json .Manifest}}' 2>"${WORK}/docker.err")" \
     || cr_die "could not resolve ${tag}: $(tail -n 1 "${WORK}/docker.err"). Nothing written."
   digest="$(printf '%s' "$manifest" | jq -r '.digest // empty' 2>"${WORK}/jq.err")" \
     || cr_die "could not read the digest of ${tag}: $(tail -n 1 "${WORK}/jq.err"). Nothing written."
   [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] \
-    || cr_die "the registry gave no index digest for ${tag}, so AMAZONLINUX_IMAGE cannot move with the release. Nothing written."
-  set_key AMAZONLINUX_IMAGE "${tag}@${digest}"
-  cr_proved "AMAZONLINUX_IMAGE moves to ${tag}, at the digest the registry lists for it"
+    || cr_die "the registry gave no index digest for ${tag}, so ${image_key} cannot move with ${KEY}. Nothing written."
+  set_key "$image_key" "${tag}@${digest}"
+  cr_proved "${image_key} moves to ${tag}, at the digest the registry lists for it"
+}
+
+if [[ "$KEY" == AMAZON_LINUX_RELEASE ]]; then
+  move_image AMAZONLINUX_IMAGE "amazonlinux:${NEW}.0"
   cr_unproved "that DOCKER_ENGINE_HOST is what ${NEW} serves: scripts/check-versions.sh asks the release"
+elif [[ "$KEY" == TRIVY_VERSION ]]; then
+  move_image TRIVY_IMAGE "aquasec/trivy:${NEW}"
 fi
+
+scan_list "$NEXT" "$OLD"
+if (( APPLY )); then show_list_scan "$OLD" error; else show_list_scan "$OLD" warn; fi
 
 echo "--- change to ${TOOL_VERSIONS}"
 diff -u "$TOOL_VERSIONS" "$NEXT" || [[ $? == 1 ]]
 
-if [[ -n "$STALE" ]]; then
+if [[ -n "$STALE" || -n "$LIST_STALE" ]]; then
   if (( APPLY )); then
     echo "Nothing written: move each copy listed above to ${NEW}, then re-run." >&2
     cr_unproved "the bump: other copies of ${OLD} remain"
@@ -322,7 +383,7 @@ if [[ -n "$STALE" ]]; then
   fi
   cr_finish
 fi
-cr_proved "no copy of ${OLD} remains outside tests/"
+prove_no_copy "$OLD"
 
 if (( ! APPLY )); then
   echo "Dry run: nothing written. Re-run with --apply to write it."

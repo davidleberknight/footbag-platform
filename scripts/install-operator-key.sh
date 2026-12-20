@@ -243,7 +243,13 @@ probe_cleanup() {
   # the write and the rename gets that file destroyed.
   secret_file_sweep
 }
-trap probe_cleanup EXIT INT TERM
+trap probe_cleanup EXIT
+# A signal ends the run. A handler that only cleaned up would return to it, and
+# part way through the rewrite the temp file just destroyed would be started
+# again with only the lines still to copy, then renamed over the real file.
+trap "trap '' HUP INT TERM; exit 130" INT
+trap "trap '' HUP INT TERM; exit 143" TERM
+trap "trap '' HUP INT TERM; exit 129" HUP
 
 PROBE="$(umask 077 && mktemp)"
 {

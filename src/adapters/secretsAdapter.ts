@@ -66,8 +66,8 @@ export class SecretNotConfiguredError extends Error {
   constructor(key: string) {
     super(
       `Secret '${key}' is not configured. ` +
-        `Operator: terraform apply (creates the SSM SecureString shell), then ` +
-        `aws ssm put-parameter --value file:///path/to/key-tempfile --type SecureString --overwrite`,
+        `Operator: scripts/terraform-apply.sh --target <staging|production>, which creates the parameter; ` +
+        `then the provisioning script in scripts/ that stores this secret`,
     );
     this.name = 'SecretNotConfiguredError';
   }

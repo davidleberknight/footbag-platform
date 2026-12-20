@@ -5,8 +5,13 @@
 #
 # Invoked via:
 #   { printf '%s\n' "$SUDO_PASS"; cat scripts/lib/closing-report-remote.sh \
+#       scripts/lib/host-db-lock-remote.sh \
 #       scripts/internal/origin-failure-stop-remote.sh; } \
 #     | ssh REMOTE 'sudo -k -S -p "" timeout 360 bash'
+#
+# It takes the host's database operation lock first, so it never stops the app
+# under a restore, a deploy or a rebuild. The lock ends with this session; the
+# start takes it again for its own.
 #
 # It stops the footbag service, which takes every container down, so the
 # distribution meets an origin that does not answer. The stop is judged on the
@@ -20,7 +25,12 @@
 # scripts/restart-host.sh sends.
 #
 # systemctl is reached through PATH, so its tests can stand one in.
+#
+# Exit: 0 stopped; 1 the stop failed; 4 refused because another operation holds
+# the host, with nothing stopped, so the wrapper has nothing to start again.
 set -euo pipefail
+
+host_db_lock "origin-failure stop" || exit 4
 
 echo "== systemctl stop footbag"
 if ! systemctl stop footbag; then

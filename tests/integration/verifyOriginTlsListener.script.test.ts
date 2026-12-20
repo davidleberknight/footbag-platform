@@ -20,6 +20,23 @@ import { createScratchDir, removeScratch } from '../fixtures/scratchDir';
 
 const SCRIPT = join(process.cwd(), 'scripts/verify-origin-tls-listener.sh');
 
+/**
+ * What curl prints for a TLS 1.1 request, each line captured 2026-12-20 from
+ * curl 7.81.0 with OpenSSL 3.0.2 against `openssl s_server` on 127.0.0.1:
+ * `refused` from a server whose minimum is TLS 1.2; `local` with no lowered
+ * security level, so nothing was sent; `noSharedCipher` from a server that does
+ * accept TLS 1.1 but shares no cipher with the offer; `closed` from a port
+ * nothing listens on; `badCipher` with a cipher name OpenSSL does not know. A
+ * server that accepts printed nothing and curl exited 0.
+ */
+const CURL_SAYS = {
+  refused: 'curl: (35) error:0A00042E:SSL routines::tlsv1 alert protocol version',
+  local: 'curl: (35) error:0A0000BF:SSL routines::no protocols available',
+  noSharedCipher: 'curl: (35) error:0A000410:SSL routines::sslv3 alert handshake failure',
+  closed: 'curl: (7) Failed to connect to 127.0.0.1 port 19445 after 0 ms: Connection refused',
+  badCipher: 'curl: (59) failed setting cipher list: NOPE',
+};
+
 let work: string;
 let calls: string;
 let state: string;
@@ -47,15 +64,25 @@ beforeEach(() => {
     'esac',
   ]);
   // curl: answers as nginx does for the mounted directory; BROKEN_GATE makes
-  // 443 proxy a request without the secret.
+  // 443 proxy a request without the secret. A TLS 1.1 request answers with
+  // OLD_TLS_SAYS on stderr and OLD_TLS_EXIT, the server's refusal by default,
+  // but only when the offer is one this OpenSSL can make; without the lowered
+  // security level or the lowered minimum it stops before sending anything, as
+  // the real client does.
   exec('curl', [
     `m="$(cat ${JSON.stringify(state)} 2>/dev/null)"`,
     '[[ -n "${PORT_BUSY:-}" ]] && exit 0',
     'url="${!#}"; secret=0; old=0',
     'for a in "$@"; do [[ "$a" == X-Origin-Verify:* ]] && secret=1; [[ "$a" == 1.1 ]] && old=1; done',
+    'if (( old )) && [[ "$m" == pair ]]; then',
+    `  [[ " $* " == *" --tlsv1.1 "* && " $* " == *" --ciphers DEFAULT@SECLEVEL=0 "* ]] || { echo ${JSON.stringify(CURL_SAYS.local)} >&2; exit 35; }`,
+    `  said="\${OLD_TLS_SAYS-${CURL_SAYS.refused}}"`,
+    '  [[ -n "$said" ]] && echo "$said" >&2',
+    '  exit "${OLD_TLS_EXIT:-35}"',
+    'fi',
     'case "$m:$url" in',
     '  none:http://127.0.0.1:18080/*|pair:http://127.0.0.1:18080/*) (( secret )) && echo "upstream saw host=www.example.org"; exit 0 ;;',
-    '  pair:https://127.0.0.1:18443/nginx-healthz) (( old )) && exit 35; echo ok; exit 0 ;;',
+    '  pair:https://127.0.0.1:18443/nginx-healthz) echo ok; exit 0 ;;',
     '  pair:https://127.0.0.1:18443/*) (( secret || ${BROKEN_GATE:-0} )) && { echo "upstream saw host=www.example.org"; exit 0; }; exit 52 ;;',
     '  *) exit 7 ;;',
     'esac',
@@ -123,6 +150,28 @@ describe('verify-origin-tls-listener.sh', () => {
     expect(r.status).toBe(1);
     expect(r.report).toMatch(/not so: with a pair, 443 closes a request without the secret/);
     expect(r.calls).toMatch(/^docker network rm footbag-tls-proof$/m);
+  });
+
+  it('fails when the listener accepts TLS 1.1', () => {
+    // Defect caught: a listener loosened to take the old protocol passing the
+    // proof that it refuses it.
+    const r = run({ OLD_TLS_SAYS: '', OLD_TLS_EXIT: '0' });
+    expect(r.status).toBe(1);
+    expect(r.report).toMatch(/not so: with a pair, 443 refuses TLS 1\.1/);
+  });
+
+  it.each([
+    ['the client never sent the offer', CURL_SAYS.local, '35'],
+    ['the server takes TLS 1.1 but shares no cipher', CURL_SAYS.noSharedCipher, '35'],
+    ['nothing is listening', CURL_SAYS.closed, '7'],
+    ['the cipher setting is not understood', CURL_SAYS.badCipher, '59'],
+  ])('calls the TLS 1.1 refusal unproved, with curl\'s own words, when %s', (_label, said, exit) => {
+    // Defect caught: any failed request counted as the server refusing the old
+    // protocol, so the proof passes whatever the server is set to.
+    const r = run({ OLD_TLS_SAYS: said, OLD_TLS_EXIT: exit });
+    expect(r.status).toBe(1);
+    expect(r.report).toContain(`nothing was proved about TLS 1.1 on 443: the server did not refuse it, and the request failed another way: ${said}`);
+    expect(r.report).not.toMatch(/Proven:[\s\S]*443 refuses TLS 1\.1/);
   });
 
   it('refuses to start while a port it uses already answers', () => {

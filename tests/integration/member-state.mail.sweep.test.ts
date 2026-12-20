@@ -374,6 +374,7 @@ const POLICY: Record<EmailTemplateKey, Route> = {
   admin_role_change:                      { via: 'act' },
   member_record_corrected:                { via: 'act' },
   club_record_corrected:                  { via: 'act' },
+  club_combined_member:                   { via: 'act' },
   gallery_moderated_member:               { via: 'act' },
   club_membership_member:                 { via: 'address' },
   club_membership_leader:                 { via: 'address' },

@@ -81,13 +81,27 @@ interface Estate {
   applyAddsTrust?: boolean;
   /** What the caller resolves to. */
   callerArn?: string;
+  /** What AWS answers instead of the job role; the read fails with it. */
+  jobRoleError?: string;
+  /** What AWS answers instead of the runtime role, before the apply and after it. */
+  runtimeRoleError?: string;
+  runtimeRoleErrorAfter?: string;
 }
+
+/** The AWS CLI's own error line for a failed role read. */
+const awsError = (code: string, text: string) => `An error occurred (${code}) when calling the GetRole operation: ${text}`;
+const noSuchRole = (role: string) => awsError('NoSuchEntity', `The role with name ${role} cannot be found.`);
+const EXPIRED = awsError('ExpiredToken', 'The security token included in the request is expired');
+const THROTTLED = awsError('Throttling', 'Rate exceeded');
 
 const HEALTHY: Required<Estate> = {
   jobRoleExists: true,
   trustedBefore: false,
   applyAddsTrust: true,
   callerArn: SUPER_ADMIN_ARN,
+  jobRoleError: '',
+  runtimeRoleError: '',
+  runtimeRoleErrorAfter: '',
 };
 
 /**
@@ -120,6 +134,9 @@ function awsStub(estate: Estate): string {
     ? [SOURCE_PROFILE_ARN, SUPER_ADMIN_ARN, JOB_ROLE_ARN]
     : [SOURCE_PROFILE_ARN, SUPER_ADMIN_ARN];
   const after = e.applyAddsTrust ? [SOURCE_PROFILE_ARN, SUPER_ADMIN_ARN, JOB_ROLE_ARN] : before;
+  // Like the CLI, a failed call prints a blank line and its error on stderr.
+  const fail = (message: string) => `printf '\\n%s\\n' ${JSON.stringify(message)} >&2; exit 254`;
+  const jobRoleError = e.jobRoleError || (e.jobRoleExists ? '' : noSuchRole('FootbagDevTester'));
   writeFileSync(
     path,
     [
@@ -140,12 +157,12 @@ function awsStub(estate: Estate): string {
       'done',
       'if [[ "$1" == "iam" && "$2" == "get-role" ]]; then',
       '  case "$role" in',
-      `    FootbagDevTester) ${e.jobRoleExists ? "printf '{}\\n'; exit 0" : 'exit 254'} ;;`,
+      `    FootbagDevTester) ${jobRoleError ? fail(jobRoleError) : "printf '{}\\n'; exit 0"} ;;`,
       '    footbag-staging-app-runtime)',
       `      if [[ -e ${JSON.stringify(appliedMarker)} ]]; then`,
-      `        ${textList(after)}`,
+      `        ${e.runtimeRoleErrorAfter ? fail(e.runtimeRoleErrorAfter) : textList(after)}`,
       '      else',
-      `        ${textList(before)}`,
+      `        ${e.runtimeRoleError ? fail(e.runtimeRoleError) : textList(before)}`,
       '      fi',
       '      exit 0 ;;',
       '  esac',
@@ -286,6 +303,45 @@ describe('wire-staging-runtime-trust refuses to name a principal that does not e
     expect(r.stderr).toMatch(/git does not ignore it/);
     expect(readFileSync(tracked, 'utf-8')).toBe(before);
     expect(applyRan()).toBe(false);
+  });
+});
+
+describe('wire-staging-runtime-trust reads only "no such role" as absent', () => {
+  it.each([
+    ['the job role', 'an expired credential', { jobRoleError: EXPIRED }, EXPIRED],
+    ['the job role', 'a throttled call', { jobRoleError: THROTTLED }, THROTTLED],
+    ['the runtime role', 'an expired credential', { runtimeRoleError: EXPIRED }, EXPIRED],
+  ])('stops with AWS\'s own message when the read of %s fails on %s', (_role, _why, estate, message) => {
+    // Defect caught: a credential or network fault is reported as a missing
+    // role and sends the operator to an identity apply nobody needs, or is read
+    // as "not wired yet" and the run goes on to change staging.
+    const r = run(estate);
+    expect(r.status, r.stderr).toBe(1);
+    expect(r.stderr).toMatch(/Errors \(\d+\):/);
+    expect(r.stderr.slice(r.stderr.search(/Errors \(\d+\):/))).toContain(message);
+    expect(r.stderr).not.toContain('--target identity');
+    expect(r.stderr).not.toMatch(/there is no IAM role/);
+    expect(applyRan()).toBe(false);
+    expect(tfvarsNow()).toBe(TFVARS_BEFORE);
+  });
+
+  it('goes on to the apply when AWS says the runtime role does not exist yet', () => {
+    // Defect caught: an absent runtime role is refused like a failed read, so
+    // the apply that creates it can never be run from here.
+    const r = run({ runtimeRoleError: noSuchRole('footbag-staging-app-runtime') });
+    expect(r.status, r.stderr).toBe(0);
+    expect(applyRan()).toBe(true);
+  });
+
+  it('calls the outcome unread, not untrusted, when the read after the apply fails', () => {
+    // Defect caught: a throttled read-back is reported as the apply having left
+    // the principal out, and the operator goes looking for a wrong values file.
+    const r = run({ runtimeRoleErrorAfter: THROTTLED });
+    expect(r.status).toBe(1);
+    expect(applyRan()).toBe(true);
+    expect(r.stderr).toContain(THROTTLED);
+    expect(r.stderr).not.toMatch(/still does not trust/);
+    expect(r.stderr).not.toMatch(/[Nn]othing done/);
   });
 });
 

@@ -2164,6 +2164,8 @@ export interface EventOverrides {
   is_tshirt_size_collected?: 0 | 1;
   /** The club that hosted it, which is what gives a club its event history. */
   host_club_id?: string | null;
+  /** The old club record that hosted it, while that record is not a listed club. */
+  host_legacy_club_candidate_id?: string | null;
   /** The event's cover photo pointer; NULL (no cover) by default. */
   cover_media_id?: string | null;
 }
@@ -2183,12 +2185,12 @@ export function insertEvent(db: BetterSqlite3.Database, o: EventOverrides = {}):
       sanction_decided_at, sanction_decided_by_member_id, sanction_decision_reason,
       sanction_requested_by_member_id, canceled_by_member_id,
       not_held_at, not_held_by_member_id,
-      host_club_id,
+      host_club_id, host_legacy_club_candidate_id,
       payment_enabled, currency, competitor_fee_cents, attendee_fee_cents,
       prize_money_total_cents, prize_money_currency,
       is_attendee_registration_open, is_tshirt_size_collected, cover_media_id,
       created_at, created_by, updated_at, updated_by, version
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
   `).run(
     id, tagId,
     o.title              ?? 'Test Event',
@@ -2211,6 +2213,7 @@ export function insertEvent(db: BetterSqlite3.Database, o: EventOverrides = {}):
     o.not_held_at ?? null,
     o.not_held_by_member_id ?? null,
     o.host_club_id       !== undefined ? o.host_club_id : null,
+    o.host_legacy_club_candidate_id ?? null,
     o.payment_enabled    ?? 0,
     o.currency           ?? 'USD',
     o.competitor_fee_cents ?? null,

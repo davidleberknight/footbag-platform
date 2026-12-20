@@ -3,8 +3,8 @@
 # immutability trigger that DATA_MODEL §7 documents as intentionally retained
 # must exist in database/schema.sql. A schema refactor or table rebuild that
 # silently drops one removes a permanent immutability guard on an audit, ballot,
-# tier-grant, payment, vouch, or config ledger, corrupting a record that must
-# never change. The canonical list below mirrors the 28 triggers in DATA_MODEL
+# tier-grant, payment, vouch, discipline, or config ledger, corrupting a record that must
+# never change. The canonical list below mirrors the triggers in DATA_MODEL
 # §7; when a new immutable ledger is introduced, add its trigger to both places.
 set -euo pipefail
 ROOT="$(git rev-parse --show-toplevel)"
@@ -25,6 +25,8 @@ triggers=(
   trg_active_player_reminder_sent_no_update trg_active_player_reminder_sent_no_delete
   trg_event_registration_reminder_sent_no_update trg_event_registration_reminder_sent_no_delete
   trg_event_results_reminder_sent_no_update trg_event_results_reminder_sent_no_delete
+  trg_membership_discipline_decisions_no_update
+  trg_barred_email_hashes_no_update
   trg_vote_options_lock_insert trg_vote_options_lock_update trg_vote_options_lock_delete
   trg_payments_status_monotonicity
 )

@@ -95,7 +95,11 @@ fi
 # Each tool call's stderr lands here, so a read that fails is reported with the
 # tool's own last line: an AccessDenied is not the add-on being off.
 inst_err="$(mktemp)"
-trap 'rm -f "$inst_err"' EXIT INT TERM HUP
+trap 'rm -f "$inst_err"' EXIT
+# A signal ends the run; a handler that only cleaned up would return to it.
+trap "trap '' HUP INT TERM; exit 130" INT
+trap "trap '' HUP INT TERM; exit 143" TERM
+trap "trap '' HUP INT TERM; exit 129" HUP
 tool_reason() { grep -v '^[[:space:]]*$' "$inst_err" | tail -n 1 || [[ $? == 1 ]]; }
 
 INSTANCE="$("$TF_BIN" -chdir="terraform/${TARGET}" output -raw lightsail_instance_name </dev/null 2>"$inst_err")" \

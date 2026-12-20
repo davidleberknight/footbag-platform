@@ -93,7 +93,11 @@ source "${SCRIPT_DIR}/lib/host-env-remote.sh"
 # rather than through argv, where `ps` could read it. That file is destroyed as
 # soon as the call returns, but an interrupt does not return: without this trap a
 # Ctrl-C while the put is in flight leaves the vendor's secret on disk.
-trap secret_file_sweep EXIT INT TERM HUP
+trap secret_file_sweep EXIT
+# A signal ends the run; a handler that only cleaned up would return to it.
+trap "trap '' HUP INT TERM; exit 130" INT
+trap "trap '' HUP INT TERM; exit 143" TERM
+trap "trap '' HUP INT TERM; exit 129" HUP
 
 TARGET_ENV=""
 ACTION=""

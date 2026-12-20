@@ -271,11 +271,14 @@ source "${SCRIPT_DIR}/lib/iam-access-key.sh"
 # production the shared acquisition asks at the terminal or takes a calling
 # run's handoff. Either way the one value serves every connection below.
 confirm_host() {
-  if [[ "$TARGET" == "production" ]]; then
-    operator_password_acquire "$SSH_ALIAS" || exit 1
-  else
-    IFS= read -r SUDO_PASS
+  local invocation="scripts/install-host-credentials.sh --target ${TARGET}"
+  if [[ "$ACTION" == "retire" ]]; then
+    invocation+=" --retire ${OLD_KEY}"
+  elif [[ "$ROTATE" == "1" ]]; then
+    invocation+=" --rotate"
   fi
+  [[ -z "$KEYS_FILE" ]] || invocation+=" ${KEYS_FILE}"
+  require_operator_stdin "$invocation" "$SSH_ALIAS" "$TARGET" || exit 1
   require_ssh_alias "$SSH_ALIAS" || exit 1
   require_host_is "$SSH_ALIAS" "$TARGET" || exit 1
 }

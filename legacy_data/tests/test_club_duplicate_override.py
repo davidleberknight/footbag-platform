@@ -241,6 +241,66 @@ def test_phase_h_06_creates_only_one_club_when_override_suppresses_duplicate(
     )
 
 
+def test_a_ruled_duplicate_is_closed_when_its_kept_record_is_not_listed(
+    fresh_db: Path,
+) -> None:
+    """Both records of a ruled pair can sit below the launch bar. Left open, the
+    retired one comes back to an administrator as a fresh possible duplicate
+    although the ruling is already made. The kept one stays open for members to
+    confirm, a re-run changes nothing, and the rollback reopens what was closed.
+    """
+    _seed_les_pieds_candidates(fresh_db)
+    conn = sqlite3.connect(fresh_db)
+    ts = "2026-01-01T00:00:00Z"
+    conn.executemany(
+        """
+        INSERT INTO legacy_club_candidates (
+          id, created_at, created_by, updated_at, updated_by, version,
+          legacy_club_key, display_name, city, country,
+          classification, bootstrap_eligible
+        ) VALUES (?, ?, 'test', ?, 'test', 1, ?, 'Memphis Footworks', 'Memphis',
+                  'United States', 'onboarding_visible', 0)
+        """,
+        [("lcc-hidden-keep", ts, ts, "memphis"),
+         ("lcc-hidden-drop", ts, ts, "1422386831")],
+    )
+    conn.commit()
+    conn.close()
+    rollback = fresh_db.parent / "cutover_rollback.sql"
+
+    def cutover(rollback_out: Path) -> None:
+        result = subprocess.run(
+            [sys.executable, str(CUTOVER_SCRIPT), "--db", str(fresh_db), "--apply",
+             "--audit-out", str(fresh_db.parent / "cutover_audit.csv"),
+             "--rollback-out", str(rollback_out)],
+            cwd=str(REPO_ROOT), capture_output=True, text=True, check=False,
+        )
+        assert result.returncode == 0, result.stderr
+
+    def hidden_pair() -> list[tuple]:
+        conn = sqlite3.connect(fresh_db)
+        try:
+            return conn.execute(
+                "SELECT id, lifecycle_state, mapped_club_id, version "
+                "FROM legacy_club_candidates WHERE id LIKE 'lcc-hidden-%' ORDER BY id"
+            ).fetchall()
+        finally:
+            conn.close()
+
+    cutover(rollback)
+    closed = [("lcc-hidden-drop", "archived", None, 2), ("lcc-hidden-keep", None, None, 1)]
+    assert hidden_pair() == closed
+
+    cutover(fresh_db.parent / "second_rollback.sql")
+    assert hidden_pair() == closed
+
+    conn = sqlite3.connect(fresh_db)
+    conn.executescript(rollback.read_text(encoding="utf-8"))
+    conn.close()
+    assert hidden_pair() == [
+        ("lcc-hidden-drop", None, None, 1), ("lcc-hidden-keep", None, None, 1)]
+
+
 def test_real_override_file_includes_les_pieds_drop_key() -> None:
     """Smoke: the real overrides/club_duplicates.csv file ships with
     the Les Pieds drop key. Guards against an accidental

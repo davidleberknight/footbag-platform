@@ -55,7 +55,11 @@ DB_FILE="${FOOTBAG_DB_DIR:-/srv/footbag/db}/footbag.db"
 command -v sqlite3 >/dev/null || { crr_error "sqlite3 is not installed on this host, so the media the database describes cannot be listed."; exit 1; }
 
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT INT TERM HUP
+trap 'rm -rf "$work"' EXIT
+# A signal ends the run; a handler that only cleaned up would return to it.
+trap "trap '' HUP INT TERM; exit 130" INT
+trap "trap '' HUP INT TERM; exit 143" TERM
+trap "trap '' HUP INT TERM; exit 129" HUP
 
 # The body arrives as root, but the database belongs to the account the
 # containers run as. In WAL mode an open can create the -wal and -shm files

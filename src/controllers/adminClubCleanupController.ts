@@ -1,9 +1,12 @@
 import { Request, Response, NextFunction } from 'express';
 import { clubCleanupService } from '../services/clubCleanupService';
-import { NotFoundError, ValidationError } from '../services/serviceErrors';
+import { adminClubService, SETTLED_FIRST_MESSAGE, type CombineForm } from '../services/adminClubService';
+import { IndistinctClubError } from '../services/clubDuplicates';
+import { ConflictError, NotFoundError, ValidationError } from '../services/serviceErrors';
+import { redirectWithOutcome } from '../lib/actionOutcome';
 import { FLASH_KIND, writeFlash, readFlash, clearFlash } from '../lib/flashCookie';
 import { outcomeNotice, outcomePayload, type OutcomeNoticeView } from '../lib/outcomeNotice';
-import { renderInvalidRequest, renderNotFound } from '../lib/controllerErrors';
+import { handleControllerError, renderInvalidRequest, renderNotFound } from '../lib/controllerErrors';
 import { z } from 'zod';
 import { parseFormBody, formText, formOptionalText } from '../lib/parseFormBody';
 
@@ -16,7 +19,32 @@ const resolveForm = z.object({
 const promoteForm = z.object({
   reasonText: formText('Reason'),
   region: formText('Region'),
+  distinctiveName: formOptionalText('Club name'),
 });
+
+const combineForm = z.object({
+  // The page always sends both, in hidden fields.
+  first: formText('First club').refine((v) => v !== '', 'Choose two different clubs.'),
+  second: formText('Second club').refine((v) => v !== '', 'Choose two different clubs.'),
+  keep: formText('Club to keep'),
+  reason: formText('Reason'),
+});
+
+const duplicateForm = z.object({
+  pair: formText('Pair'),
+  action: formText('Action'),
+  reasonText: formText('Reason'),
+});
+
+const queryText = (value: unknown): string => (typeof value === 'string' ? value : '');
+
+/** A refused combine comes back on its own page, holding what was chosen. */
+function renderCombineRefusal(res: Response, form: CombineForm, err: ValidationError | ConflictError): void {
+  res.status(422).render('admin/clubs/combine', adminClubService.getCombinePage(
+    { first: form.first, second: form.second, query: '' },
+    { keep: form.keep, reason: form.reason, errorMessage: err.message },
+  ));
+}
 
 const claimForm = z.object({
   itemType: formText('Item type'),
@@ -145,15 +173,86 @@ export const adminClubCleanupController = {
     const region = form.region.trim() || null;
 
     try {
-      await clubCleanupService.promoteCandidate(req.user!.userId, candidateId, reasonText, region);
+      await clubCleanupService.promoteCandidate(
+        req.user!.userId, candidateId, reasonText, region, form.distinctiveName ?? null,
+      );
       res.redirect(303, '/admin/club-cleanup');
     } catch (err) {
+      if (err instanceof IndistinctClubError) {
+        res.status(422).render('admin/clubs/promotion-name', adminClubService.getPromotionNamePage(
+          candidateId, err,
+          { name: form.distinctiveName ?? '', region: form.region, reason: form.reasonText },
+        ));
+        return;
+      }
       if (err instanceof ValidationError) {
         renderInvalidRequest(res, { title: 'Invalid Request' });
         return;
       }
       if (err instanceof NotFoundError) {
         renderNotFound(res);
+        return;
+      }
+      next(err);
+    }
+  },
+
+  combinePage(req: Request, res: Response, next: NextFunction): void {
+    // A reload after a refused form asks for the bare address, which names no club.
+    if (!queryText(req.query.first)) { res.redirect(303, '/admin/club-cleanup'); return; }
+    try {
+      res.render('admin/clubs/combine', adminClubService.getCombinePage({
+        first: queryText(req.query.first), second: queryText(req.query.second), query: queryText(req.query.q),
+      }));
+    } catch (err) {
+      handleControllerError(err, res, next, 'admin club combine');
+    }
+  },
+
+  previewCombine(req: Request, res: Response, next: NextFunction): void {
+    const form = readOrRefuse(combineForm, req, res);
+    if (!form) return;
+    try {
+      const page = adminClubService.previewCombine(req.user!.userId, form);
+      if (!page) {
+        redirectWithOutcome(req, res, {
+          flash: FLASH_KIND.CLUB_ACTION, to: '/admin/club-cleanup', ending: 'already_held', text: SETTLED_FIRST_MESSAGE,
+        });
+        return;
+      }
+      res.render('admin/clubs/confirm', page);
+    } catch (err) {
+      if (err instanceof ValidationError || err instanceof ConflictError) { renderCombineRefusal(res, form, err); return; }
+      handleControllerError(err, res, next, 'admin club combine');
+    }
+  },
+
+  confirmCombine(req: Request, res: Response, next: NextFunction): void {
+    const form = readOrRefuse(combineForm, req, res);
+    if (!form) return;
+    try {
+      const outcome = adminClubService.applyCombine(req.user!.userId, form);
+      redirectWithOutcome(req, res, { flash: FLASH_KIND.CLUB_ACTION, to: '/admin/club-cleanup', ...outcome });
+    } catch (err) {
+      if (err instanceof ValidationError || err instanceof ConflictError) { renderCombineRefusal(res, form, err); return; }
+      handleControllerError(err, res, next, 'admin club combine');
+    }
+  },
+
+  resolveDuplicate(req: Request, res: Response, next: NextFunction): void {
+    const form = readOrRefuse(duplicateForm, req, res);
+    if (!form) return;
+    try {
+      const { status } = clubCleanupService.resolveDuplicatePair(
+        req.user!.userId, form.pair, form.action, reasonOrNull(form.reasonText),
+      );
+      if (status === 'noop') {
+        writeFlash(res, req, FLASH_KIND.CLUB_ACTION, outcomePayload('info', SETTLED_FIRST_MESSAGE));
+      }
+      res.redirect(303, '/admin/club-cleanup');
+    } catch (err) {
+      if (err instanceof ValidationError) {
+        renderInvalidRequest(res, { title: 'Invalid Request' });
         return;
       }
       next(err);
@@ -206,7 +305,7 @@ export const adminClubCleanupController = {
       if (result.status === 'noop') {
         writeFlash(
           res, req, FLASH_KIND.CLUB_ACTION,
-          outcomePayload('info', 'Nothing changed: another administrator resolved this item first.'),
+          outcomePayload('info', SETTLED_FIRST_MESSAGE),
         );
       }
       res.redirect(303, '/admin/club-cleanup');

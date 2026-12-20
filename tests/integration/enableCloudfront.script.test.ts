@@ -5,7 +5,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
@@ -34,7 +34,7 @@ const PRODUCTION_VALUES = [
 function run(target: string, env: NodeJS.ProcessEnv = {}, args: string[] = ['--yes']) {
   const res = spawnSync('bash', [SCRIPT, '--target', target, '--tfvars', tfvars, ...args], {
     encoding: 'utf8',
-    env: { ...process.env, ENABLE_CLOUDFRONT_STATIC_IP: '203.0.113.20', ...env },
+    env: { ...process.env, ...awsIdentityStubEnv(dir), ENABLE_CLOUDFRONT_STATIC_IP: '203.0.113.20', ...env },
     ...SPAWN_GUARD,
   });
   return { status: res.status, stdout: res.stdout ?? '', stderr: res.stderr ?? '', file: readFileSync(tfvars, 'utf8') };
@@ -83,10 +83,129 @@ describe('enable-cloudfront.sh', () => {
       .replace('enable_cloudfront    = false', 'enable_cloudfront    = true')
       .replace('lightsail_origin_dns = ""', 'lightsail_origin_dns = "203.0.113.20.nip.io"'));
     const before = readFileSync(tfvars, 'utf8');
-    const r = run('staging');
+    const apply = stub('apply.sh', 'echo applied');
+    const aws = stub('aws', 'echo "https://placeholder.cloudfront.net"');
+    const r = run('staging', { ENABLE_CLOUDFRONT_TERRAFORM: apply, ENABLE_CLOUDFRONT_AWS_BIN: aws });
     expect(r.status, r.stderr).toBe(0);
     expect(r.stdout).toMatch(/already on for staging with origin 203\.0\.113\.20\.nip\.io/);
+    expect(r.stdout).not.toMatch(/applied/);
     expect(r.file).toBe(before);
+  });
+
+  describe('a staging values file already on, whose apply may never have finished', () => {
+    const ON = STAGING_VALUES
+      .replace('enable_cloudfront    = false', 'enable_cloudfront    = true')
+      .replace('lightsail_origin_dns = ""', 'lightsail_origin_dns = "203.0.113.20.nip.io"');
+    // Acknowledged stand-ins: the script reads only the error code the CLI
+    // prints in parentheses. The address is published once the apply has run.
+    const rerun = (beforeApply: string, args?: string[]) => {
+      writeFileSync(tfvars, ON);
+      const applied = join(dir, 'applied');
+      const tf = stub('terraform-apply.sh', `echo "apply $*" >> ${JSON.stringify(applied)}`);
+      const aws = stub('aws', [
+        `[[ -e ${JSON.stringify(applied)} ]] && { echo "https://placeholder.cloudfront.net"; exit 0; }`,
+        beforeApply.startsWith('http')
+          ? `echo ${JSON.stringify(beforeApply)}`
+          : `echo "An error occurred (${beforeApply}) when calling the GetParameter operation: stand-in" >&2; exit 254`,
+      ].join('\n'));
+      const r = run('staging', { ENABLE_CLOUDFRONT_TERRAFORM: tf, ENABLE_CLOUDFRONT_AWS_BIN: aws }, args);
+      return { ...r, applyCalls: existsSync(applied) ? readFileSync(applied, 'utf8') : '' };
+    };
+
+    it('finishes the apply when the address is not published, leaving the file as it is', () => {
+      // Defect caught: a re-run after a failed apply reporting CloudFront on
+      // from the values file alone, so the host bootstrap goes on stopping on
+      // the missing address and naming a script that says it is done.
+      const r = rerun('ParameterNotFound');
+      expect(r.status, r.stderr).toBe(0);
+      expect(r.applyCalls).toBe('apply --target staging\n');
+      expect(r.stderr).toMatch(/publishes \/footbag\/staging\/app\/public_base_url = https:\/\/placeholder\.cloudfront\.net/);
+      expect(r.file).toBe(ON);
+    });
+
+    it('finishes the apply when what is published is not an https address', () => {
+      // Defect caught: any value at all taken for the address CloudFront
+      // publishes, so the site's base address stays a plain one and the run
+      // says CloudFront is on.
+      const r = rerun('http://203.0.113.20');
+      expect(r.status, r.stderr).toBe(0);
+      expect(r.applyCalls).toBe('apply --target staging\n');
+      expect(r.file).toBe(ON);
+    });
+
+    it('asks AWS nothing on a synthetic run with no stand-in for it, and calls the address unproved', () => {
+      // Defect caught: a run against a scratch values file reaching the real
+      // AWS, or reporting the real environment's address as its own proof.
+      writeFileSync(tfvars, ON);
+      const asked = join(dir, 'aws-asked');
+      stub('aws', [
+        `echo "$*" >> ${JSON.stringify(asked)}`,
+        'case "$*" in',
+        '  "configure list-profiles"*) echo footbag-operator ;;',
+        '  "sts get-caller-identity"*) echo arn:aws:iam::000000000000:user/footbag-operator ;;',
+        '  *) echo "https://placeholder.cloudfront.net" ;;',
+        'esac',
+      ].join('\n'));
+      const onPath = { PATH: `${dir}:${process.env.PATH ?? ''}`, AWS_PROFILE_BIN: 'aws', AWS_IDENTITY_BIN: 'aws' };
+      const r = run('staging', onPath);
+      expect(r.status, r.stderr).toBe(0);
+      expect(existsSync(asked), 'aws was asked').toBe(false);
+      expect(r.stderr).toMatch(/Not proven:[\s\S]*\/footbag\/staging\/app\/public_base_url/);
+      expect(r.file).toBe(ON);
+      // The same binary named as the stand-in is asked, so the recorder works.
+      const named = run('staging', { ...onPath, ENABLE_CLOUDFRONT_AWS_BIN: 'aws' });
+      expect(named.status, named.stderr).toBe(0);
+      expect(readFileSync(asked, 'utf8')).toMatch(/ssm get-parameter/);
+    });
+
+    it('applies nothing without the typed confirmation', () => {
+      // Defect caught: the unfinished apply run because the file already says
+      // on, with nobody asked.
+      const r = rerun('ParameterNotFound', []);
+      expect(r.status).toBe(1);
+      expect(r.applyCalls).toBe('');
+      expect(r.file).toBe(ON);
+    });
+
+    it('stops with the reason AWS gave when the address cannot be read', () => {
+      // Defect caught: a denied read taken for "not published", so the tree is
+      // applied over an environment nobody could see, or for "published".
+      const r = rerun('AccessDeniedException');
+      expect(r.status).toBe(1);
+      expect(r.stderr).toMatch(/could not read \/footbag\/staging\/app\/public_base_url.*AccessDeniedException/);
+      expect(r.applyCalls).toBe('');
+      expect(r.file).toBe(ON);
+    });
+  });
+
+  it.each([
+    ['turning it on', STAGING_VALUES, ['--yes'], 'https://placeholder.cloudfront.net'],
+    ['turning it off', STAGING_VALUES.replace('= false', '= true'), ['--disable', '--yes'], 'absent'],
+  ])('reads the address back with an AWS identity on a shell that carries none, after %s', (_label, values, args, after) => {
+    // Defect caught: the read-back made with no identity on a workstation with
+    // no default profile, so a change that worked is reported as failed.
+    writeFileSync(tfvars, values);
+    const tf = stub('terraform-apply.sh', 'exit 0');
+    const aws = stub('aws', [
+      '[[ -n "${AWS_PROFILE:-}" ]] || { echo "Unable to locate credentials" >&2; exit 253; }',
+      after === 'absent'
+        ? 'echo "An error occurred (ParameterNotFound) when calling the GetParameter operation: stand-in" >&2; exit 254'
+        : `echo ${JSON.stringify(after)}`,
+    ].join('\n'));
+    const r = run('staging', { ENABLE_CLOUDFRONT_TERRAFORM: tf, ENABLE_CLOUDFRONT_AWS_BIN: aws, AWS_PROFILE: '' }, args);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stderr).not.toMatch(/Unable to locate credentials/);
+  });
+
+  it('calls the address unread, never gone, when no AWS identity is available', () => {
+    // Defect caught: a run with no identity reporting CloudFront off, or
+    // stopping with nothing said about the apply that did finish.
+    writeFileSync(tfvars, STAGING_VALUES.replace('= false', '= true'));
+    const tf = stub('terraform-apply.sh', 'exit 0');
+    const none = stub('no-identity', 'exit 255');
+    const r = run('staging', { ENABLE_CLOUDFRONT_TERRAFORM: tf, AWS_PROFILE: '', AWS_PROFILE_BIN: none, AWS_IDENTITY_BIN: none }, ['--disable', '--yes']);
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/the apply finished but \/footbag\/staging\/app\/public_base_url could not be read, so CloudFront is not proved off: no AWS identity is available/);
   });
 
   it('leaves production alone once CloudFront is on, whatever its origin line names', () => {
@@ -100,10 +219,14 @@ describe('enable-cloudfront.sh', () => {
       .replace('"TODO-origin.footbag.org"', '"203.0.113.20.nip.io"'));
     const before = readFileSync(tfvars, 'utf8');
     const apply = stub('apply.sh', 'echo applied >&2');
-    const r = run('production', { ENABLE_CLOUDFRONT_TERRAFORM: apply });
+    const noIdentity = stub('no-identity', 'echo asked-for-an-identity >&2; exit 255');
+    const r = run('production', { ENABLE_CLOUDFRONT_TERRAFORM: apply, AWS_PROFILE_BIN: noIdentity, AWS_IDENTITY_BIN: noIdentity });
     expect(r.status, r.stderr).toBe(0);
     expect(r.file).toBe(before);
     expect(r.stderr).not.toMatch(/applied/);
+    // Defect caught: a run that changes nothing stopped for want of an AWS
+    // identity it never uses.
+    expect(r.stderr).not.toMatch(/asked-for-an-identity/);
   });
 
   it('corrects the origin of an environment already on whose host was rebuilt onto a new address', () => {

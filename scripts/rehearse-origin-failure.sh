@@ -28,6 +28,8 @@
 #   - --yes on production. Production asks at the terminal every time, and a
 #     run with no terminal is refused before anything is stopped.
 #   - A host that records a different environment, before anything is stopped.
+#   - A host where a restore, a deploy or a rebuild is running, naming it.
+#     Nothing is stopped and nothing is started.
 #   - A run where the page object does not answer 200. The outage would then
 #     serve the storage service's error on every path, and the page would be
 #     put in place first by an apply.
@@ -38,10 +40,11 @@
 #
 # Leave the service stopped without saying so. The start is registered before
 # the stop is sent, so a stop that half ran, a failed check, an interrupt or a
-# hang-up all still start the service. A start that does not come back is an
-# error with a banner naming the command that brings the stack back; this run
-# never reports a pass over it. It changes nothing else: no apply, no flag, no
-# file on the host.
+# hang-up all still start the service, and a start that was itself interrupted is
+# sent again, once the host has finished with the first. A start that does not
+# come back is an error with a banner naming the command that brings the stack
+# back; this run never reports a pass over it. It changes nothing else: no apply,
+# no flag, no file on the host.
 #
 # Usage. On staging the host sudo password is read from stdin, line 1, and which
 # file holds it follows the account the alias connects as:
@@ -75,6 +78,8 @@
 #   ORIGIN_FAILURE_POLL_BOUND_SECS  how long to wait for the site root to
 #                                   change state (default 60; 0 polls once).
 #   ORIGIN_FAILURE_POLL_SECS        the pause between polls (default 5).
+#   ORIGIN_FAILURE_LOCK_WAIT_SECS   how long the start waits for the host to be
+#                                   let go (default 360).
 #
 # Exit: 0 the whole cycle passed and the service is running; 1 a check failed,
 # a step failed, the run was not confirmed, or it refused after looking at the
@@ -98,12 +103,16 @@ START_HALF="${SCRIPT_DIR}/internal/restart-host-remote.sh"
 # Travels first on each stream and defines how a remote half marks the problems
 # it meets, which this run lists in its own closing report.
 REPORT_LIB="${SCRIPT_DIR}/lib/closing-report-remote.sh"
+# Travels after the report library on both streams and defines the host-wide lock
+# each half takes first, so neither runs under a restore, deploy or rebuild.
+LOCK_LIB="${SCRIPT_DIR}/lib/host-db-lock-remote.sh"
 # Travels just ahead of the start half and defines the readiness wait it runs.
 READINESS_LIB="${SCRIPT_DIR}/lib/stack-readiness-remote.sh"
 # The stop session runs under `timeout 360`: the unit's own stop limit is 300 s,
 # covering the take-down and the final backup, so the unit's kill lands before
-# the session's. The start session runs under `timeout 540`, twice the readiness
-# wait's bound, as scripts/restart-host.sh sends it.
+# the session's. The start session runs under 540 s, twice the readiness wait's
+# bound, as scripts/restart-host.sh sends it, and beside that the time it may
+# wait for the lock: by default 360 s, the longest a cut-off stop can hold it.
 
 TARGET=""
 
@@ -137,6 +146,15 @@ POLL_SECS="${ORIGIN_FAILURE_POLL_SECS:-5}"
 if [[ -n "${ORIGIN_FAILURE_POLL_BOUND_SECS:-}" || -n "${ORIGIN_FAILURE_POLL_SECS:-}" ]]; then
   echo "SYNTHETIC: poll bound ${POLL_BOUND_SECS} s, interval ${POLL_SECS} s -- not the operator's defaults." >&2
 fi
+LOCK_WAIT_SECS="${ORIGIN_FAILURE_LOCK_WAIT_SECS:-360}"
+# No leading zero: the shell's arithmetic, here and on the host, reads one as octal.
+[[ "$LOCK_WAIT_SECS" =~ ^(0|[1-9][0-9]*)$ ]] || {
+  echo "ERROR: ORIGIN_FAILURE_LOCK_WAIT_SECS must be whole seconds, with no leading zero." >&2
+  exit 2
+}
+if [[ -n "${ORIGIN_FAILURE_LOCK_WAIT_SECS:-}" ]]; then
+  echo "SYNTHETIC: lock wait ${LOCK_WAIT_SECS} s -- not the operator's default." >&2
+fi
 CURL_CMD="${FOOTBAG_MAINT_CURL_CMD:-curl}"
 if [[ -n "${FOOTBAG_MAINT_CURL_CMD:-}" ]]; then
   echo "SYNTHETIC: fetch command='${CURL_CMD}' -- not reaching the real edge." >&2
@@ -154,6 +172,7 @@ source "${SCRIPT_DIR}/lib/closing-report.sh"
 
 [[ -r "$STOP_HALF" ]] || cr_die "missing remote half: $STOP_HALF"
 [[ -r "$START_HALF" ]] || cr_die "missing remote half: $START_HALF"
+[[ -r "$LOCK_LIB" ]] || cr_die "missing host lock library: $LOCK_LIB"
 [[ -r "$READINESS_LIB" ]] || cr_die "missing readiness library: $READINESS_LIB"
 [[ -r "$REPORT_LIB" ]] || cr_die "missing remote-half report library: $REPORT_LIB"
 
@@ -237,28 +256,35 @@ confirm_from_tty "Type APPLY to stop the application on ${TARGET}: " "APPLY" \
 send_stop() {
   {
     printf '%s\n' "$SUDO_PASS"
-    cat "$REPORT_LIB" "$STOP_HALF"
+    cat "$REPORT_LIB" "$LOCK_LIB" "$STOP_HALF"
   } | "$HOST_SSH_BIN" "${HOST_SSH_OPTS[@]}" "$ALIAS" 'sudo -k -S -p "" timeout 360 bash'
 }
 send_start() {
   {
     printf '%s\n' "$SUDO_PASS"
-    cat "$REPORT_LIB" "$READINESS_LIB" "$START_HALF"
-  } | "$HOST_SSH_BIN" "${HOST_SSH_OPTS[@]}" "$ALIAS" 'sudo -k -S -p "" timeout 540 bash'
+    # A stop or a start this run was interrupted in, or lost its connection to,
+    # can still be running on the host and holding the lock.
+    printf 'LOCK_WAIT_SECS=%q\n' "$LOCK_WAIT_SECS"
+    cat "$REPORT_LIB" "$LOCK_LIB" "$READINESS_LIB" "$START_HALF"
+  } | "$HOST_SSH_BIN" "${HOST_SSH_OPTS[@]}" "$ALIAS" "sudo -k -S -p \"\" timeout $((540 + LOCK_WAIT_SECS)) bash"
 }
 
-# Sent once, whether by the normal path or on the way out. Never exits, so it
-# can run as a cleanup and still record what it found.
+# Sent once, whether by the normal path or on the way out, and counted as sent
+# only once it has returned, well or badly: one an interrupt cut off says nothing
+# about the site, so the cleanup sends it again. Never exits, so it can run as a
+# cleanup and still record what it found.
 START_SENT=0
 START_OK=0
 start_app() {
   (( START_SENT )) && return 0
-  START_SENT=1
+  local rc=0
   echo ""
   echo "== Starting footbag on ${ALIAS}"
   # The session carries the sudo password, so only the lines the half marked
   # are kept, never its whole output.
-  if cr_run_marked "start on ${ALIAS}" -- send_start; then
+  cr_run_marked "start on ${ALIAS}" -- send_start || rc=$?
+  START_SENT=1
+  if (( rc == 0 )); then
     START_OK=1
     return 0
   fi
@@ -295,7 +321,14 @@ wait_for_root() {
 
 echo ""
 echo "== Stopping footbag on ${ALIAS}"
-if ! cr_run_marked "stop on ${ALIAS}" -- send_stop; then
+STOP_RC=0
+cr_run_marked "stop on ${ALIAS}" -- send_stop || STOP_RC=$?
+if (( STOP_RC == 4 )); then
+  # The half's refusal: another operation holds the host and may have the app
+  # down on purpose, so the start this run registered is not its to send.
+  START_SENT=1
+  cr_die "another operation holds ${ALIAS}, so the rehearsal did not run: nothing was stopped and nothing was started"
+elif (( STOP_RC != 0 )); then
   cr_error "the stop on ${ALIAS} did not leave the service stopped; the outage was not checked"
 else
   echo ""

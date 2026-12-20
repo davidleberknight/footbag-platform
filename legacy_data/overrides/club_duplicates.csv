@@ -4,3 +4,8 @@ keep_legacy_key,drop_legacy_key,reason
 memphis,1422386831,"Memphis Footworks: confirmed duplicate; Phase H merges 1422386831 into the canonical 'memphis' row."
 1379698765,1320083231,"Penn State Footbag Club: confirmed duplicate; Phase H merges 1320083231 into the canonical 1379698765 row."
 1751979051,1333657060,"Caracas Footbag Club: confirmed duplicate; two source keys for the same Caracas, Venezuela club; Phase H merges the junk-classified 1333657060 into the canonical 1751979051 row so its member affiliation surfaces in onboarding."
+1751979051,1785551662,"Caracas Footbag Club: confirmed duplicate; a third source key with the same name and city as the canonical 1751979051 row, with no events and one member."
+1235601924,1545320064,"Warszawa Footbag Club: confirmed duplicate of WSF Warsaw Footbag Association; same city and same legacy contact person, no events, and a name that says only the city."
+1049582357,1501311951,"Erie Footbag Club: confirmed duplicate of FOOTBAG ERIE; same city, no events or description, one member, and a name that says only the city."
+1711660466,1698980450,"sole push: confirmed duplicate of San Antonio Footbag Club; same town, a description naming the San Antonio de los Altos net club, and its one member is on the kept club's roster. Its 2023 event follows it to the kept club."
+1171927920,1591383834,"Medellin Footbag Club: confirmed duplicate of Footbag Medellin; same city, no events or description, one member, and a name that says only the city."

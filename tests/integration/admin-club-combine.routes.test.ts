@@ -1,0 +1,566 @@
+/**
+ * Combining two records of one club. It cannot be undone, so what must hold is
+ * that nothing belonging to the extra club is left behind, nobody loses a place
+ * or gains one they did not have, the preview writes nothing, a failure part way
+ * leaves both clubs as they were, and a second press does nothing more.
+ */
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import BetterSqlite3 from 'better-sqlite3';
+import request from '../fixtures/supertestWithOrigin';
+import { expectLoggedError } from '../setup-env';
+import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
+import {
+  createTestSessionJwt, insertClub, insertClubBootstrapLeader, insertClubInsightNote, insertClubLeader,
+  insertClubMemberReport, insertClubViabilitySignal, insertEvent, insertGalleryCriterionTag,
+  insertGalleryExcludeTag, insertLegacyClubCandidate, insertLegacyPersonClubAffiliation, insertMediaItem,
+  insertMember, insertMemberClubAffiliation, insertMemberGallery, insertTag, insertTagStat,
+} from '../fixtures/factories';
+
+const { dbPath } = setTestEnv('4002');
+
+const ADMIN = 'combine-admin';
+const OTHER_ADMIN = 'combine-other-admin';
+const REASON = 'One club under two names.';
+
+let createApp: Awaited<ReturnType<typeof importApp>>;
+let db: BetterSqlite3.Database;
+
+const cookie = (id: string, role: 'admin' | 'member' = 'admin'): string =>
+  `__Host-footbag_session=${createTestSessionJwt({ memberId: id, role })}`;
+
+beforeAll(async () => {
+  createTestDb(dbPath).close();
+  createApp = await importApp();
+  db = new BetterSqlite3(dbPath);
+  db.pragma('foreign_keys = ON');
+  insertMember(db, { id: ADMIN, slug: 'combine_admin', login_email: 'combine-admin@example.com', is_admin: 1 });
+  insertMember(db, { id: OTHER_ADMIN, slug: 'combine_other', login_email: 'combine-other@example.com', is_admin: 1 });
+});
+
+afterAll(() => {
+  db.close();
+  cleanupTestDb(dbPath);
+});
+
+/** A member whose id, slug and address all derive from one word. */
+function member(word: string): string {
+  return insertMember(db, {
+    id: `combine-${word}`, slug: `combine_${word.replace(/-/g, '_')}`, login_email: `combine-${word}@example.com`,
+  });
+}
+
+/** A listed club in a town of its own, so no scenario pairs with another's. */
+function club(word: string, o: Parameters<typeof insertClub>[1] = {}): { id: string; tagId: string; tag: string } {
+  const tag = `#club_${word.replace(/-/g, '_')}`;
+  // The id the photo factory gives a tag it names, so both mean the one row.
+  const tagId = insertTag(db, { id: `tag-_${tag.slice(1)}`, standard_type: 'club', tag_normalized: tag });
+  const id = insertClub(db, {
+    id: `club-${word}`, name: `Club ${word}`, city: `Town ${word}`, country: 'Finland', hashtag_tag_id: tagId, ...o,
+  });
+  return { id, tagId, tag };
+}
+
+type Kind = 'club' | 'old_record';
+const ref = (id: string, kind: Kind = 'club'): string => `${kind}:${id}`;
+
+function form(kept: string, extra: string, reason = REASON): Record<string, string> {
+  return { first: kept, second: extra, keep: kept, reason };
+}
+
+function post(path: string, body: Record<string, string>, as = ADMIN) {
+  return request(createApp()).post(`/admin/club-cleanup/${path}`).set('Cookie', cookie(as)).type('form').send(body);
+}
+
+const confirm = (kept: string, extra: string, as = ADMIN) => post('combine/confirm', form(kept, extra), as);
+
+const count = (sql: string, ...args: unknown[]): number => (db.prepare(sql).get(...args) as { n: number }).n;
+const statusOf = (id: string): string =>
+  (db.prepare('SELECT status FROM clubs WHERE id = ?').get(id) as { status: string }).status;
+const place = (memberId: string, clubId: string) => db.prepare(
+  'SELECT is_current, is_primary FROM member_club_affiliations WHERE member_id = ? AND club_id = ?',
+).get(memberId, clubId) as { is_current: number; is_primary: number } | undefined;
+const combineRows = (extraId: string) => db.prepare(
+  "SELECT actor_member_id, reason_text, metadata_json FROM audit_entries WHERE action_type = 'admin.club_cleanup.combine' AND entity_id = ?",
+).all(extraId) as Array<{ actor_member_id: string; reason_text: string; metadata_json: string }>;
+const mailTo = (memberId: string): string[] => (db.prepare(
+  "SELECT subject FROM outbox_emails WHERE recipient_member_id = ? AND template_key = 'club_combined_member'",
+).all(memberId) as Array<{ subject: string }>).map((r) => r.subject);
+
+/** Every column in the database that names a club. */
+function clubColumns(): Array<{ table: string; column: string }> {
+  const tables = db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as Array<{ name: string }>;
+  return tables.flatMap(({ name }) =>
+    (db.prepare('SELECT "table" AS target, "from" AS source FROM pragma_foreign_key_list(?)').all(name) as
+      Array<{ target: string; source: string }>)
+      .filter((fk) => fk.target === 'clubs')
+      .map((fk) => ({ table: name, column: fk.source })));
+}
+
+describe('everything that names the extra club', () => {
+  // Columns whose rows rightly keep naming the archived club: a ledger that is
+  // never rewritten, reports closed where they were filed, and rulings about it.
+  const STAYS = [
+    'active_player_grants.related_club_id', 'club_member_reports.club_id', 'club_cleanup_resolutions.club_id',
+  ];
+
+  it('is moved to the kept club, in every table that can name one', async () => {
+    const kept = club('every-kept');
+    const extra = club('every-extra');
+    const person = member('every-person');
+    insertMemberClubAffiliation(db, person, extra.id);
+    insertClubLeader(db, { club_id: extra.id, member_id: person });
+    insertEvent(db, { host_club_id: extra.id });
+    insertClubViabilitySignal(db, { club_id: extra.id, member_id: person });
+    insertClubInsightNote(db, { club_id: extra.id, member_id: person });
+    const reportId = insertClubMemberReport(db, { club_id: extra.id, member_id: person });
+    const record = insertLegacyClubCandidate(db, { mapped_club_id: extra.id, classification: 'pre_populate' });
+    insertLegacyPersonClubAffiliation(db, {
+      legacy_member_id: 'every-legacy', legacy_club_candidate_id: record,
+      resolution_status: 'confirmed_current', resolved_club_id: extra.id,
+    });
+    insertClubBootstrapLeader(db, { club_id: extra.id, legacy_member_id: 'every-legacy' });
+
+    const moving = clubColumns().filter((c) => !STAYS.includes(`${c.table}.${c.column}`));
+    const naming = (id: string) => moving.map(({ table, column }) =>
+      [`${table}.${column}`, count(`SELECT COUNT(*) AS n FROM ${table} WHERE ${column} = ?`, id)] as const);
+    expect(naming(extra.id).filter(([, n]) => n === 0), 'a table this test seeds no row in').toEqual([]);
+
+    expect((await confirm(ref(kept.id), ref(extra.id))).status).toBe(303);
+
+    expect(naming(extra.id).filter(([, n]) => n !== 0)).toEqual([]);
+    expect(naming(kept.id).filter(([, n]) => n === 0)).toEqual([]);
+    expect(statusOf(extra.id)).toBe('archived');
+    expect(statusOf(kept.id)).toBe('active');
+    expect(db.prepare('SELECT status FROM club_member_reports WHERE id = ?').get(reportId)).toEqual({ status: 'dismissed' });
+    expect(mailTo(person)).toHaveLength(1);
+
+    const rows = combineRows(extra.id);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ actor_member_id: ADMIN, reason_text: REASON });
+    expect(JSON.parse(rows[0].metadata_json)).toMatchObject({
+      kept_id: kept.id,
+      counts: { members: 1, coLeaders: 1, coLeadersSteppedDown: 0, events: 1, photos: 0, oldRecords: 1 },
+    });
+  });
+});
+
+describe('the people', () => {
+  it('who are in both clubs keep one place, primary if either was', async () => {
+    const kept = club('both-kept');
+    const extra = club('both-extra');
+    const primaryInExtra = member('both-a');
+    const primaryInKept = member('both-b');
+    const formerInKept = member('both-c');
+    insertMemberClubAffiliation(db, primaryInExtra, kept.id);
+    insertMemberClubAffiliation(db, primaryInExtra, extra.id, { is_primary: 1 });
+    insertMemberClubAffiliation(db, primaryInKept, kept.id, { is_primary: 1 });
+    insertMemberClubAffiliation(db, primaryInKept, extra.id);
+    insertMemberClubAffiliation(db, formerInKept, kept.id, { is_current: 0 });
+    insertMemberClubAffiliation(db, formerInKept, extra.id);
+
+    await confirm(ref(kept.id), ref(extra.id));
+
+    expect(place(primaryInExtra, kept.id)).toEqual({ is_current: 1, is_primary: 1 });
+    expect(place(primaryInKept, kept.id)).toEqual({ is_current: 1, is_primary: 1 });
+    expect(place(formerInKept, kept.id)).toEqual({ is_current: 1, is_primary: 0 });
+    expect(count('SELECT COUNT(*) AS n FROM member_club_affiliations WHERE club_id = ? AND is_current = 1', extra.id)).toBe(0);
+  });
+
+  it('who co-lead keep their role longest-serving first, up to five, and the rest stay as members', async () => {
+    const kept = club('lead-kept');
+    const extra = club('lead-extra');
+    for (const n of ['1', '2', '3', '4']) {
+      const id = member(`lead-kept-${n}`);
+      insertMemberClubAffiliation(db, id, kept.id);
+      insertClubLeader(db, { club_id: kept.id, member_id: id });
+    }
+    const newer = member('lead-newer');
+    const older = member('lead-older');
+    insertMemberClubAffiliation(db, newer, extra.id);
+    insertMemberClubAffiliation(db, older, extra.id);
+    insertClubLeader(db, { club_id: extra.id, member_id: newer, created_at: '2025-05-01T00:00:00.000Z' });
+    insertClubLeader(db, { club_id: extra.id, member_id: older, created_at: '2020-05-01T00:00:00.000Z' });
+
+    await confirm(ref(kept.id), ref(extra.id));
+
+    const leads = (id: string) => count('SELECT COUNT(*) AS n FROM club_leaders WHERE club_id = ? AND member_id = ?', kept.id, id);
+    expect(count('SELECT COUNT(*) AS n FROM club_leaders WHERE club_id = ?', kept.id)).toBe(5);
+    expect([leads(older), leads(newer)]).toEqual([1, 0]);
+    expect(place(newer, kept.id)?.is_current).toBe(1);
+    expect(count('SELECT COUNT(*) AS n FROM club_leaders WHERE club_id = ?', extra.id)).toBe(0);
+    expect(JSON.parse(combineRows(extra.id)[0].metadata_json).counts).toMatchObject({ coLeaders: 1, coLeadersSteppedDown: 1 });
+  });
+});
+
+describe('photos and galleries', () => {
+  it('take the kept hashtag once each, and the old hashtag stays reserved', async () => {
+    const kept = club('photo-kept');
+    const uploader = member('photo-uploader');
+    const extra = club('photo-extra');
+    const both = insertMediaItem(db, { uploader_member_id: uploader, tags: [kept.tag, extra.tag] });
+    const one = insertMediaItem(db, { uploader_member_id: uploader, tags: [extra.tag] });
+    db.prepare('UPDATE clubs SET cover_media_id = ? WHERE id = ?').run(one, extra.id);
+    insertTagStat(db, { tag_id: extra.tagId, usage_count: 2 });
+    const contrast = insertMemberGallery(db, { owner_member_id: uploader });
+    insertGalleryCriterionTag(db, contrast, kept.tagId);
+    insertGalleryExcludeTag(db, contrast, extra.tagId);
+
+    await confirm(ref(kept.id), ref(extra.id));
+
+    const tagsOf = (id: string) => (db.prepare('SELECT tag_id FROM media_tags WHERE media_id = ?').all(id) as
+      Array<{ tag_id: string }>).map((r) => r.tag_id);
+    expect(tagsOf(both)).toEqual([kept.tagId]);
+    expect(tagsOf(one)).toEqual([kept.tagId]);
+    expect(db.prepare('SELECT usage_count FROM tag_stats WHERE tag_id = ?').get(kept.tagId)).toEqual({ usage_count: 2 });
+    expect(db.prepare('SELECT 1 FROM tag_stats WHERE tag_id = ?').get(extra.tagId)).toBeUndefined();
+    // Left in place, the exclusion would empty a gallery that had pictures in it.
+    expect(count('SELECT COUNT(*) AS n FROM member_gallery_exclude_tags WHERE gallery_id = ?', contrast)).toBe(0);
+    expect(count('SELECT COUNT(*) AS n FROM tags WHERE tag_normalized = ?', extra.tag)).toBe(1);
+    expect(db.prepare('SELECT cover_media_id FROM clubs WHERE id = ?').get(kept.id)).toEqual({ cover_media_id: one });
+  });
+
+  it('never replace a cover photo the kept club already has', async () => {
+    const uploader = member('cover-uploader');
+    const own = insertMediaItem(db, { uploader_member_id: uploader });
+    const kept = club('cover-kept', { cover_media_id: own });
+    const extra = club('cover-extra', { cover_media_id: insertMediaItem(db, { uploader_member_id: uploader }) });
+    await confirm(ref(kept.id), ref(extra.id));
+    expect(db.prepare('SELECT cover_media_id FROM clubs WHERE id = ?').get(kept.id)).toEqual({ cover_media_id: own });
+  });
+});
+
+describe('the two steps', () => {
+  it('shows what will move and writes none of it', async () => {
+    const kept = club('preview-kept');
+    const extra = club('preview-extra');
+    const person = member('preview-person');
+    insertMemberClubAffiliation(db, person, extra.id);
+
+    const res = await post('combine', form(ref(kept.id), ref(extra.id)));
+
+    expect(res.status).toBe(200);
+    expect(res.text).toContain('action="/admin/club-cleanup/combine/confirm"');
+    expect(res.text).toContain(`name="keep" value="${ref(kept.id)}"`);
+    expect(res.text).toMatch(/<dt>Members<\/dt><dd>1<\/dd>/);
+    expect(statusOf(extra.id)).toBe('active');
+    expect(place(person, extra.id)?.is_current).toBe(1);
+    expect(combineRows(extra.id)).toEqual([]);
+    expect(mailTo(person)).toEqual([]);
+  });
+
+  it('does nothing more on a second press, and tells another administrator it was already settled', async () => {
+    const kept = club('twice-kept');
+    const extra = club('twice-extra');
+    const person = member('twice-person');
+    insertMemberClubAffiliation(db, person, extra.id);
+
+    const landing = async (as: string): Promise<string> => {
+      const posted = await confirm(ref(kept.id), ref(extra.id), as);
+      const flash = (posted.headers['set-cookie'] as unknown as string[]).map((c) => c.split(';')[0]).join('; ');
+      const page = await request(createApp()).get(posted.headers.location).set('Cookie', `${cookie(as)}; ${flash}`);
+      return page.text;
+    };
+    const first = await landing(ADMIN);
+    const again = await landing(ADMIN);
+    const other = await landing(OTHER_ADMIN);
+
+    const success = 'Club twice-extra was combined into Club twice-kept. 1 member moved.';
+    expect(first).toContain(success);
+    expect(again).toContain(success);
+    expect(other).not.toContain(success);
+    expect(other).toContain('form-notice');
+    expect(combineRows(extra.id)).toHaveLength(1);
+    expect(mailTo(person)).toHaveLength(1);
+  });
+
+  it('never claims a club went to a second one when it already went to the first', async () => {
+    const kept = club('moved-kept');
+    const later = club('moved-later');
+    const extra = club('moved-extra');
+    const person = member('moved-person');
+    insertMemberClubAffiliation(db, person, extra.id);
+    await confirm(ref(kept.id), ref(extra.id));
+
+    const posted = await confirm(ref(later.id), ref(extra.id));
+    const flash = (posted.headers['set-cookie'] as unknown as string[]).map((c) => c.split(';')[0]).join('; ');
+    const page = await request(createApp()).get(posted.headers.location).set('Cookie', `${cookie(ADMIN)}; ${flash}`);
+
+    expect(page.text).not.toContain('was combined into');
+    expect(page.text).toContain('form-notice');
+    expect(place(person, later.id)).toBeUndefined();
+  });
+
+  it('moves nobody into an archived club, and reopens no record somebody already settled', async () => {
+    const dead = club('dead-kept', { status: 'archived' });
+    const live = club('dead-extra');
+    const elsewhere = club('dead-elsewhere');
+    const person = member('dead-person');
+    insertMemberClubAffiliation(db, person, live.id);
+    const settled = insertLegacyClubCandidate(db, {
+      display_name: 'Settled Record', country: 'Finland', classification: 'dormant', mapped_club_id: elsewhere.id,
+    });
+
+    await confirm(ref(dead.id), ref(live.id));
+    await confirm(ref(live.id), ref(settled, 'old_record'));
+
+    expect(statusOf(live.id)).toBe('active');
+    expect(place(person, live.id)?.is_current).toBe(1);
+    expect(db.prepare('SELECT mapped_club_id FROM legacy_club_candidates WHERE id = ?').get(settled))
+      .toEqual({ mapped_club_id: elsewhere.id });
+  });
+
+  it('leaves both clubs as they were when it fails part way', async () => {
+    const kept = club('fail-kept');
+    const extra = club('fail-extra');
+    const person = member('fail-person');
+    insertMemberClubAffiliation(db, person, extra.id);
+    insertClubLeader(db, { club_id: extra.id, member_id: person });
+    expectLoggedError(/unexpected error in admin club combine|unhandled error/);
+    // Archiving is the last write to the two clubs, so everything before it has run.
+    db.exec(`CREATE TRIGGER combine_fails BEFORE UPDATE OF status ON clubs WHEN NEW.id = '${extra.id}'
+             BEGIN SELECT RAISE(ABORT, 'stopped part way'); END`);
+    try {
+      expect((await confirm(ref(kept.id), ref(extra.id))).status).toBeGreaterThanOrEqual(500);
+    } finally {
+      db.exec('DROP TRIGGER combine_fails');
+    }
+    expect(place(person, extra.id)?.is_current).toBe(1);
+    expect(place(person, kept.id)).toBeUndefined();
+    expect(count('SELECT COUNT(*) AS n FROM club_leaders WHERE club_id = ?', extra.id)).toBe(1);
+    expect(mailTo(person)).toEqual([]);
+  });
+
+  it.each([
+    ['no reason', { reason: ' ' }],
+    ['no club chosen to keep', { keep: '' }],
+    ['a kept club that is neither of the two', { keep: 'club:club-somewhere-else' }],
+  ])('is refused with %s, on a page that still holds both clubs', async (why, change) => {
+    const word = why.replace(/ /g, '-');
+    const kept = club(`${word}-kept`);
+    const extra = club(`${word}-extra`);
+    const res = await post('combine/confirm', { ...form(ref(kept.id), ref(extra.id)), ...change });
+    expect(res.status).toBe(422);
+    expect(res.text).toContain(`value="${ref(kept.id)}"`);
+    expect(res.text).toContain(`value="${ref(extra.id)}"`);
+    expect(statusOf(extra.id)).toBe('active');
+  });
+
+  it('is refused for one club given twice, and for a listed club folded into an old record', async () => {
+    const listed = club('refuse-listed');
+    const record = insertLegacyClubCandidate(db, {
+      display_name: 'Refuse Record', country: 'Finland', classification: 'dormant',
+    });
+    expect((await confirm(ref(listed.id), ref(listed.id))).status).toBe(422);
+    expect((await confirm(ref(record, 'old_record'), ref(listed.id))).status).toBe(422);
+    expect(statusOf(listed.id)).toBe('active');
+  });
+
+  it('is an administrator page, and an unknown club is not found', async () => {
+    const person = member('outsider');
+    const kept = club('gate-kept');
+    const extra = club('gate-extra');
+    const res = await request(createApp()).post('/admin/club-cleanup/combine/confirm')
+      .set('Cookie', cookie(person, 'member')).type('form').send(form(ref(kept.id), ref(extra.id)));
+    expect(res.status).toBeGreaterThanOrEqual(400);
+    expect(statusOf(extra.id)).toBe('active');
+    const unknown = await request(createApp()).get('/admin/club-cleanup/combine')
+      .query({ first: 'club:no-such-club' }).set('Cookie', cookie(ADMIN));
+    expect(unknown.status).toBe(404);
+  });
+});
+
+describe('a kept club that had gone inactive', () => {
+  it('is listed again when the club folded into it was listed', async () => {
+    const kept = club('asleep-kept', { status: 'inactive' });
+    const extra = club('asleep-extra');
+    await confirm(ref(kept.id), ref(extra.id));
+    expect(statusOf(kept.id)).toBe('active');
+  });
+
+  it('is listed again when anybody joins it this way, and not when nobody does', async () => {
+    const joined = club('joined-kept', { status: 'inactive' });
+    const joining = club('joined-extra', { status: 'inactive' });
+    insertMemberClubAffiliation(db, member('joined-person'), joining.id);
+    await confirm(ref(joined.id), ref(joining.id));
+    expect(statusOf(joined.id)).toBe('active');
+
+    const empty = club('empty-kept', { status: 'inactive' });
+    await confirm(ref(empty.id), ref(club('empty-extra', { status: 'inactive' }).id));
+    expect(statusOf(empty.id)).toBe('inactive');
+  });
+});
+
+describe('old records', () => {
+  it('joined to a listed club become its record, and a waiting Yes takes effect', async () => {
+    const kept = club('old-kept');
+    const person = insertMember(db, {
+      id: 'combine-waiting', slug: 'combine_waiting', login_email: 'combine-waiting@example.com',
+      legacy_member_id: 'old-waiting',
+    });
+    const record = insertLegacyClubCandidate(db, {
+      display_name: 'Old Kept Club', country: 'Finland', classification: 'onboarding_visible',
+    });
+    insertLegacyPersonClubAffiliation(db, {
+      legacy_member_id: 'old-waiting', legacy_club_candidate_id: record, resolution_status: 'needs_review',
+    });
+
+    await confirm(ref(kept.id), ref(record, 'old_record'));
+
+    expect(db.prepare('SELECT mapped_club_id FROM legacy_club_candidates WHERE id = ?').get(record))
+      .toEqual({ mapped_club_id: kept.id });
+    expect(place(person, kept.id)?.is_current).toBe(1);
+  });
+
+  // Without this the club's page shows no history and the event names no host,
+  // and nobody can put either right afterwards.
+  it('bring the events they hosted, through one record and then to the club', async () => {
+    const [first, second, other] = ['one', 'two', 'other'].map((word) => insertLegacyClubCandidate(db, {
+      id: `lcc-hosted-${word}`, display_name: `Hosted Old ${word}`, country: 'Finland', classification: 'dormant',
+    }));
+    const key = 'event_2011_hosted_open';
+    const event = insertEvent(db, {
+      title: 'Hosted Open', start_date: '2011-06-01', end_date: '2011-06-02', status: 'completed',
+      hashtag_tag_id: insertTag(db, { tag_normalized: `#${key}`, standard_type: 'event' }),
+      host_legacy_club_candidate_id: second,
+    });
+    const elsewhere = insertEvent(db, { host_legacy_club_candidate_id: other });
+    const host = (id: string) => db.prepare(
+      'SELECT host_club_id AS club, host_legacy_club_candidate_id AS record FROM events WHERE id = ?',
+    ).get(id);
+    const countsOf = (id: string) => JSON.parse(combineRows(id)[0].metadata_json).counts;
+
+    await confirm(ref(first, 'old_record'), ref(second, 'old_record'));
+    expect(host(event)).toEqual({ club: null, record: first });
+    expect(countsOf(second)).toMatchObject({ events: 1 });
+
+    const kept = club('hosted-kept', { name: 'Hosted Kept Club' });
+    const page = () => request(createApp()).get(`/events/${key}`);
+    expect((await page()).text).not.toContain('Hosted Kept Club');
+    await confirm(ref(kept.id), ref(first, 'old_record'));
+    expect(host(event)).toEqual({ club: kept.id, record: null });
+    expect(countsOf(first)).toMatchObject({ events: 1 });
+    expect((await page()).text).toContain('Hosted Kept Club');
+    expect(host(elsewhere)).toEqual({ club: null, record: other });
+  });
+
+  it('folded into another keep everybody once, and keep a Yes that is waiting', async () => {
+    const [kept, extra] = ['one', 'two'].map((word) => insertLegacyClubCandidate(db, {
+      id: `lcc-fold-${word}`, display_name: 'Folded Old Club', country: 'Finland', classification: 'dormant',
+    }));
+    const seat = (record: string, legacyId: string, status = 'pending') => insertLegacyPersonClubAffiliation(db, {
+      legacy_member_id: legacyId, legacy_club_candidate_id: record, resolution_status: status,
+    });
+    seat(kept, 'fold-both');
+    seat(extra, 'fold-both');
+    seat(kept, 'fold-waiting');
+    seat(extra, 'fold-waiting', 'needs_review');
+    seat(kept, 'fold-answered');
+    seat(extra, 'fold-answered', 'rejected');
+    seat(extra, 'fold-extra-only');
+
+    expect((await confirm(ref(kept, 'old_record'), ref(extra, 'old_record'))).status).toBe(303);
+
+    const open = (record: string) => db.prepare(`
+      SELECT legacy_member_id AS who, resolution_status AS status FROM legacy_person_club_affiliations
+       WHERE legacy_club_candidate_id = ? AND resolution_status IN ('pending', 'needs_review') ORDER BY 1`).all(record);
+    expect(open(kept)).toEqual([
+      { who: 'fold-answered', status: 'pending' },
+      { who: 'fold-both', status: 'pending' },
+      { who: 'fold-extra-only', status: 'pending' },
+      { who: 'fold-waiting', status: 'needs_review' },
+    ]);
+    expect(open(extra)).toEqual([]);
+    expect(db.prepare('SELECT lifecycle_state FROM legacy_club_candidates WHERE id = ?').get(extra))
+      .toEqual({ lifecycle_state: 'archived' });
+  });
+});
+
+describe('the possible duplicates an administrator is shown', () => {
+  const pairOf = (a: string, b: string): string => `${ref(a)}|${ref(b)}`;
+  const queue = async (): Promise<string> =>
+    (await request(createApp()).get('/admin/club-cleanup').set('Cookie', cookie(ADMIN))).text;
+
+  it('can be ruled different, and come back once one of them is renamed', async () => {
+    const a = club('ruled-a', { city: 'Ruled Town' });
+    const b = club('ruled-b', { city: 'Ruled Town' });
+    const pair = pairOf(a.id, b.id);
+    expect(await queue()).toContain(pair);
+
+    expect((await post('duplicates/resolve', { pair, action: 'different', reasonText: 'Two clubs.' })).status).toBe(303);
+    expect(await queue()).not.toContain(pair);
+
+    db.prepare("UPDATE clubs SET name = 'Renamed Crew' WHERE id = ?").run(b.id);
+    expect(await queue()).toContain(pair);
+  });
+
+  it('can be parked, which keeps the pair listed under who parked it', async () => {
+    const a = club('parked-a', { city: 'Parked Town' });
+    const b = club('parked-b', { city: 'Parked Town' });
+    const pair = pairOf(a.id, b.id);
+    await post('duplicates/resolve', { pair, action: 'park', reasonText: 'Asking the club.' });
+    const page = await queue();
+    expect(page).not.toContain(pair);
+    expect(page).toContain('Club parked-a and Club parked-b');
+  });
+
+  it('leave the queue when combined, and a ruling on a settled pair writes nothing', async () => {
+    const a = club('settled-a', { city: 'Settled Town' });
+    const b = club('settled-b', { city: 'Settled Town' });
+    const pair = pairOf(a.id, b.id);
+    await confirm(ref(a.id), ref(b.id));
+    expect(await queue()).not.toContain(pair);
+    const before = count('SELECT COUNT(*) AS n FROM audit_entries');
+    expect((await post('duplicates/resolve', { pair, action: 'different', reasonText: '' })).status).toBe(303);
+    expect(count('SELECT COUNT(*) AS n FROM audit_entries')).toBe(before);
+  });
+
+  it('pair two old records only when they share a name', async () => {
+    const record = (id: string, name: string) => insertLegacyClubCandidate(db, {
+      id, display_name: name, city: 'Record Town', country: 'Finland', classification: 'dormant',
+    });
+    record('lcc-pair-a', 'Réunion Kickers');
+    record('lcc-pair-b', 'reunion kickers');
+    record('lcc-pair-c', 'Somebody Else');
+    const page = await queue();
+    expect(page).toContain('old_record:lcc-pair-a|old_record:lcc-pair-b');
+    expect(page).not.toMatch(/old_record:lcc-pair-[ab]\|old_record:lcc-pair-c/);
+  });
+});
+
+describe('finding the other club', () => {
+  it('searches listed clubs and old records, and never offers the club itself', async () => {
+    const first = club('search-first', { name: 'Searchable First' });
+    const other = club('search-other', { name: 'Searchable Other' });
+    const record = insertLegacyClubCandidate(db, {
+      display_name: 'Searchable Record', country: 'Finland', classification: 'dormant',
+    });
+    const res = await request(createApp()).get('/admin/club-cleanup/combine')
+      .query({ first: ref(first.id), q: 'searchable' }).set('Cookie', cookie(ADMIN));
+    const second = (token: string): string => `second&#x3D;${encodeURIComponent(token)}`;
+    expect(res.text).toContain(second(ref(other.id)));
+    expect(res.text).toContain(second(ref(record, 'old_record')));
+    expect(res.text).not.toContain(second(ref(first.id)));
+  });
+});
+
+describe('promoting an old record a listed club already matches', () => {
+  it('offers to combine them, and accepts a name that sets it apart', async () => {
+    const listed = club('promo-listed', { name: 'Promo Crew', city: 'Promo Town' });
+    const record = insertLegacyClubCandidate(db, {
+      display_name: 'Promo Crew', city: 'Promo Town', country: 'Finland', classification: 'dormant',
+    });
+    const promote = (body: Record<string, string>) =>
+      post(`candidates/${record}/promote`, { region: '', reasonText: '', ...body });
+    const mapped = () => (db.prepare('SELECT mapped_club_id AS id FROM legacy_club_candidates WHERE id = ?').get(record) as
+      { id: string | null }).id;
+
+    const refused = await promote({});
+    expect(refused.status).toBe(422);
+    expect(refused.text).toContain(`first&#x3D;${encodeURIComponent(ref(listed.id))}`);
+    expect(refused.text).toContain('name="distinctiveName"');
+    expect(mapped()).toBeNull();
+
+    expect((await promote({ distinctiveName: 'Harbour Kickers' })).status).toBe(303);
+    expect(db.prepare('SELECT name FROM clubs WHERE id = ?').get(mapped())).toEqual({ name: 'Harbour Kickers' });
+  });
+});

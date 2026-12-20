@@ -91,7 +91,7 @@ export function createLiveSafeBrowsingAdapter(opts: {
         throw new Error(
           `Safe Browsing API key not configured. ` +
             `SSM parameter ".../secrets/${secretKey}" is missing. ` +
-            `Operator: scripts/provision-url-screening-key.sh --env <staging|production|both> store`,
+            `Operator: scripts/provision-url-screening-key.sh --target <staging|production|both> store`,
         );
       }
       throw err;
@@ -99,7 +99,7 @@ export function createLiveSafeBrowsingAdapter(opts: {
     if (value.startsWith(TODO_PLACEHOLDER_PREFIX)) {
       throw new Error(
         `Safe Browsing API key SSM parameter still has the bootstrap placeholder ('${value}'). ` +
-          `Operator: scripts/provision-url-screening-key.sh --env <staging|production|both> store`,
+          `Operator: scripts/provision-url-screening-key.sh --target <staging|production|both> store`,
       );
     }
     resolvedKey = value;

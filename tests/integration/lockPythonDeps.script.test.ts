@@ -8,11 +8,12 @@
  * only when named. The committed compiled files are checked below, and the
  * version-pin gate refuses any pip install that does not read one with hashes.
  */
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { createScratchDir, removeScratch } from '../fixtures/scratchDir';
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
 
 const SCRIPT = join(process.cwd(), 'scripts/lock-python-deps.sh');
@@ -40,6 +41,36 @@ describe('lock-python-deps.sh — argument guards', () => {
     expect(r.status).toBe(0);
     expect(r.stdout).toContain('Keeps every version already in a lock');
     expect(r.stdout).toContain('--upgrade-package');
+  });
+});
+
+describe('lock-python-deps.sh — the throwaway environment', () => {
+  let dir: string;
+  beforeEach(() => { dir = createScratchDir('lock-python-deps'); });
+  afterEach(() => removeScratch(dir));
+
+  it('is removed when the run stops part way', () => {
+    // Defect caught: a half-built Python environment left in the temp directory
+    // by every failed run. The stand-in Python builds the environment, records
+    // where, and then fails, so the run ends before it installs or compiles.
+    const pin = readFileSync(join(process.cwd(), '.python-version'), 'utf8').trim();
+    const tmp = join(dir, 'tmp');
+    const built = join(dir, 'built');
+    mkdirSync(tmp);
+    writeFileSync(join(dir, `python${pin.split('.').slice(0, 2).join('.')}`), [
+      '#!/usr/bin/env bash',
+      `if [[ "$1" == "-c" ]]; then echo ${pin}; exit 0; fi`,
+      `mkdir -p "$3/bin" && echo "$3" > ${JSON.stringify(built)}`,
+      'exit 1',
+    ].join('\n'), { mode: 0o755 });
+    const r = spawnSync('bash', [SCRIPT], {
+      encoding: 'utf8',
+      env: { ...process.env, PATH: `${dir}:${process.env.PATH ?? ''}`, TMPDIR: tmp },
+      ...SPAWN_GUARD,
+    });
+    expect(r.status, r.stderr).toBe(1);
+    expect(readFileSync(built, 'utf8')).toContain(`${tmp}/footbag-lock.`);
+    expect(readdirSync(tmp)).toEqual([]);
   });
 });
 

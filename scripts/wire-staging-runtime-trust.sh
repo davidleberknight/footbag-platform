@@ -135,23 +135,44 @@ DEV_TESTER_ROLE_ARN="arn:aws:iam::${ACCOUNT_ID}:role/${FOOTBAG_DEV_TESTER_ROLE}"
 # what was last written into it, which is not the same fact: an edit that was
 # never applied leaves the file saying yes and the estate saying no, and that is
 # precisely the state this script exists to end.
-trusted_principals() {
-  "$AWS_BIN" iam get-role --role-name "$RUNTIME_ROLE" \
-    --query 'Role.AssumeRolePolicyDocument.Statement[].Principal.AWS' \
-    --output text 2>/dev/null || true
+ROLE_READ_ERR="$(mktemp "${TMPDIR:-/tmp}/footbag-wire-trust-err.XXXXXX")"
+cr_cleanup rm -f -- "$ROLE_READ_ERR"
+
+# role_read <role> <query> <what a failed read means for this run>
+#
+# Leaves the answer in ROLE_READ. Returns 1 only when AWS itself says the role
+# does not exist; any other failure (an expired credential, a throttled call)
+# says nothing about the role, so it ends the run with AWS's message.
+ROLE_READ=""
+role_read() {
+  local role="$1" query="$2" consequence="$3"
+  ROLE_READ=""
+  if ROLE_READ="$("$AWS_BIN" iam get-role --role-name "$role" \
+      --query "$query" --output text 2>"$ROLE_READ_ERR")"; then
+    return 0
+  fi
+  if grep -qF '(NoSuchEntity)' "$ROLE_READ_ERR"; then
+    return 1
+  fi
+  cr_die "could not read the IAM role ${role}: $(tail -n 1 "$ROLE_READ_ERR"). ${consequence}"
 }
 
+# trust_names_the_role <what a failed read means for this run>
+# Leaves the principals the role trusts in PRINCIPALS, one per line; a role that
+# does not exist yet trusts nobody.
+PRINCIPALS=""
 trust_names_the_role() {
-  local principals
-  principals="$(trusted_principals | tr '\t' '\n')"
-  grep -Fxq -- "$DEV_TESTER_ROLE_ARN" <<< "$principals"
+  PRINCIPALS=""
+  role_read "$RUNTIME_ROLE" 'Role.AssumeRolePolicyDocument.Statement[].Principal.AWS' "$1" || return 1
+  PRINCIPALS="$(tr '\t' '\n' <<< "$ROLE_READ")"
+  grep -Fxq -- "$DEV_TESTER_ROLE_ARN" <<< "$PRINCIPALS"
 }
 
 echo "-- staging runtime trust --"
 echo "    runtime role:  ${RUNTIME_ROLE}"
 echo "    job role:      ${DEV_TESTER_ROLE_ARN}"
 
-if trust_names_the_role; then
+if trust_names_the_role "Nothing done."; then
   echo ""
   echo "Already wired: ${RUNTIME_ROLE} trusts ${FOOTBAG_DEV_TESTER_ROLE}."
   echo "Nothing to do."
@@ -161,7 +182,7 @@ fi
 
 # ── The principal has to exist before anything names it ──────────────────────
 
-if ! "$AWS_BIN" iam get-role --role-name "$FOOTBAG_DEV_TESTER_ROLE" >/dev/null 2>&1; then
+if ! role_read "$FOOTBAG_DEV_TESTER_ROLE" 'Role.Arn' "Nothing done."; then
   cr_error "there is no IAM role named ${FOOTBAG_DEV_TESTER_ROLE} in account ${ACCOUNT_ID}."
   echo "" >&2
   echo "       AWS rejects a trust policy naming a principal that does not" >&2
@@ -281,7 +302,7 @@ fi
 # satisfied with its own plan, which is a different claim from this role now
 # trusting that one.
 echo "== Reading the trust policy back"
-if ! trust_names_the_role; then
+if ! trust_names_the_role "The staging apply succeeded, but the trust is not proven: re-run this to read it back."; then
   cr_error "${RUNTIME_ROLE} still does not trust ${DEV_TESTER_ROLE_ARN}."
   echo "" >&2
   echo "       The apply reported success, so what it applied did not carry" >&2
@@ -289,7 +310,7 @@ if ! trust_names_the_role; then
   echo "       different values file from the one written above." >&2
   echo "" >&2
   echo "       Principals it does trust:" >&2
-  printf '%s\n' "$(trusted_principals)" | tr '\t' '\n' | sed 's/^/         /' >&2
+  printf '%s\n' "${PRINCIPALS:-(none)}" | sed 's/^/         /' >&2
   exit 1
 fi
 

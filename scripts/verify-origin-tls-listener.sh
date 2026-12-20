@@ -148,7 +148,23 @@ answer_with_secret() {
 }
 closed() { ! "$CURL" -sk --max-time 5 -o /dev/null "$1" 2>/dev/null; }
 healthz() { [[ -n "$("$CURL" -sk --max-time 5 "$1/nginx-healthz" 2>/dev/null)" ]]; }
-old_tls_refused() { ! "$CURL" -sk --tls-max 1.1 --max-time 5 -o /dev/null "$1/nginx-healthz" 2>/dev/null; }
+# check_old_tls_refused <what> <url>: proved only by the server's own "protocol
+# version" alert. OpenSSL 3 sends no TLS 1.1 offer at its default security level,
+# and a request that was never sent, timed out or met no listener fails exactly
+# as a refused one does, so any other failure proves nothing. Nor does another
+# alert: a server that takes TLS 1.1 but shares no cipher answers "handshake
+# failure".
+check_old_tls_refused() {
+  local what="$1" said
+  if said="$("$CURL" -sSk --tlsv1.1 --tls-max 1.1 --ciphers DEFAULT@SECLEVEL=0 \
+       --max-time 5 -o /dev/null "$2/nginx-healthz" 2>&1)"; then
+    cr_error "not so: ${what}: it completed a TLS 1.1 handshake"
+  elif [[ "$said" == *"alert protocol version"* ]]; then
+    cr_proved "$what"
+  else
+    cr_error "nothing was proved about TLS 1.1 on 443: the server did not refuse it, and the request failed another way: ${said:-curl said nothing}"
+  fi
+}
 not_running() {
   local state
   state="$("$DOCKER" inspect -f '{{.State.Running}}' "$NGINX" 2>&1)" || return 0
@@ -168,7 +184,7 @@ start_nginx "$WORK/pair"
 expect "with a pair, 443 closes a request without the secret" closed "$HTTPS/"
 expect "with a pair, 443 proxies a request carrying the secret, under the pinned Host" answer_with_secret "$HTTPS/"
 expect "with a pair, 443 answers the liveness probe" healthz "$HTTPS"
-expect "with a pair, 443 refuses TLS 1.1" old_tls_refused "$HTTPS"
+check_old_tls_refused "with a pair, 443 refuses TLS 1.1" "$HTTPS"
 expect "with a pair, port 80 still proxies a request carrying the secret" answer_with_secret "$HTTP/"
 
 echo "== half a pair"

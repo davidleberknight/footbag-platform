@@ -32,6 +32,7 @@ const CLUB_HOSTED      = 'rule-club-hosted';
 const CLUB_HOSTED_HERE = 'rule-club-hosted-here';
 const CLUB_WAITING     = 'rule-club-waiting';
 const CLUB_PEOPLE      = 'rule-club-people';
+const CLUB_GONE_PEOPLE = 'rule-club-gone-people';
 const CLUB_TWO_RECORDS = 'rule-club-two-records'
 const CLUB_TWO_WEAK    = 'rule-club-two-weak'
 const CLUB_PARKED      = 'rule-club-parked';
@@ -122,6 +123,17 @@ beforeAll(async () => {
   insertLegacyClubCandidate(db, { mapped_club_id: CLUB_PEOPLE, classification: 'dormant' });
   insertMemberClubAffiliation(db, MEMBER, CLUB_PEOPLE);
   insertClubLeader(db, { club_id: CLUB_PEOPLE, member_id: LEADER });
+
+  // The same club once everybody in it has died or deleted their account.
+  insertClub(db, { id: CLUB_GONE_PEOPLE, name: 'Gone People Club' });
+  insertLegacyClubCandidate(db, { mapped_club_id: CLUB_GONE_PEOPLE, classification: 'dormant' });
+  insertMemberClubAffiliation(db, insertMember(db, {
+    id: 'rule-mem-dead', slug: 'rule_mem_dead', login_email: 'rule-dead@example.com', is_deceased: 1,
+  }), CLUB_GONE_PEOPLE);
+  insertMemberClubAffiliation(db, insertMember(db, {
+    id: 'rule-mem-left', slug: 'rule_mem_left', login_email: 'rule-left@example.com',
+    deleted_at: '2026-01-01T00:00:00.000Z',
+  }), CLUB_GONE_PEOPLE);
 
   // A junk record from the legacy dump landed on this real club alongside its
   // good one. Junk says nothing about the club it landed on, so the established
@@ -353,6 +365,10 @@ describe('the cleanup rules demote the clubs they settle', () => {
 
   it('never demotes a club someone leads or belongs to', () => {
     expect(statusOf(CLUB_PEOPLE)).toBe('active');
+  });
+
+  it('does not count members who have died or deleted their account as belonging', () => {
+    expect(statusOf(CLUB_GONE_PEOPLE)).toBe('inactive');
   });
 
   it('judges a club by its strongest legacy record, not by a junk one', () => {

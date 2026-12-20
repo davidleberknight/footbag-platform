@@ -21,7 +21,7 @@
  * the host would, so the real remote halves run end to end.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createScratchDir, removeScratch } from '../fixtures/scratchDir';
@@ -163,6 +163,7 @@ function hostEnv(): NodeJS.ProcessEnv {
     REBOOT_HINT_MARKER: join(state, 'reboot-hint-marker'),
     MIN_FREE_MB: '1024',
     ENV_PATH: envFile,
+    HOST_DB_LOCK_FILE: join(dir, 'db-operation.lock'),
     READINESS_BOUND_SECS: '0',
     HOST_SQLITE3_BIN: join(hostBin, 'sqlite3'),
     HOST_RPM_BIN: join(hostBin, 'rpm'),
@@ -641,6 +642,44 @@ describe('the operator half', () => {
     expect(r.status).toBe(1);
     expect(report(r.out)).toMatch(/release gate refuses/);
     expect(sent(sessions)).not.toMatch(/MODE=(preview|step)/);
+  });
+
+  it('reaches no host from a checkout missing the lock library the restart needs', () => {
+    // Defect caught: the missing file met only at the restart, after the
+    // service was stopped and the host stepped, so the site stays down.
+    const tree = join(dir, 'tree');
+    for (const part of ['scripts/lib', 'scripts/internal', 'scripts/step-amazon-linux.sh', 'ops/tool-versions.env']) {
+      cpSync(join(process.cwd(), part), join(tree, part), { recursive: true });
+    }
+    spawnSync('rm', [join(tree, 'scripts/lib/host-db-lock-remote.sh')], SPAWN_GUARD);
+    const { env, sessions } = standInHost();
+    const r = runOperator(['--target', 'staging'], env, join(tree, 'scripts/step-amazon-linux.sh'));
+    expect(r.status).toBe(1);
+    expect(report(r.out)).toMatch(/missing scripts\/lib\/host-db-lock-remote\.sh/);
+    expect(sent(sessions)).toBe('');
+    expect(calls()).toBe('');
+  });
+
+  it('says the restart may have been refused, naming what holds the host, when another operation does', async () => {
+    // Defect caught: a restart the host refused reported as a stack that came
+    // back unhealthy, sending the operator to debug containers never started.
+    const { env } = standInHost();
+    const lock = join(dir, 'db-operation.lock');
+    writeFileSync(lock, 'database restore, process 4242, started 2026-12-08T10:00:00Z\n');
+    const holder = spawn('flock', ['-n', '--no-fork', lock, '-c', 'echo held; exec sleep 60'], { stdio: ['ignore', 'pipe', 'ignore'] });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        holder.stdout.once('data', () => resolve());
+        holder.once('exit', (code) => reject(new Error(`the holder ended (${code}) before taking the lock`)));
+      });
+      const r = runOperator(['--target', 'staging'], env);
+      expect(r.status).toBe(1);
+      expect(report(r.out)).toMatch(/another database operation is running on this host \(database restore, process 4242/);
+      expect(report(r.out)).toMatch(/the restart was refused or the stack did not come back healthy/);
+      expect(calls()).not.toMatch(/systemctl restart footbag/);
+    } finally {
+      holder.kill('SIGKILL');
+    }
   });
 });
 

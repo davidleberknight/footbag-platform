@@ -774,11 +774,15 @@ export const clubs = {
      LIMIT 1
   `); },
 
-  // Same-country club names for the create-club near-match warning. The
-  // service compares normalized names in memory (the per-country set is
-  // small), so this stays a flat read.
-  get listNamesByCountryForDuplicateCheck() { return db.prepare(`
-    SELECT c.name, c.city,
+  // Every listed club, for pairing the ones that may be one club.
+  get listOpenForDuplicateCheck() { return db.prepare(`
+    SELECT id AS club_id, name, city, region, country FROM clubs_open ORDER BY id
+  `); },
+
+  // One country's clubs for the duplicate check, which compares folded names and
+  // cities in memory (the per-country set is small), so this stays a flat read.
+  get listByCountryForDuplicateCheck() { return db.prepare(`
+    SELECT c.id AS club_id, c.name, c.city, c.region, c.country,
            REPLACE(t.tag_normalized, '#', '') AS club_key
       FROM clubs AS c
       INNER JOIN tags AS t ON t.id = c.hashtag_tag_id
@@ -1190,6 +1194,14 @@ export const legacyClubCandidates = {
      WHERE id = ? AND mapped_club_id IS NULL
   `); },
 
+  // The events an old record hosted become the events of the club it joined.
+  get linkHostedEvents() { return db.prepare(`
+    UPDATE events
+       SET host_club_id = ?, host_legacy_club_candidate_id = NULL,
+           updated_at = ?, updated_by = ?, version = version + 1
+     WHERE host_legacy_club_candidate_id = ?
+  `); },
+
   // Stamps the admin's own decision that this club is real, run in the same
   // transaction as the promotion it records. The IS NULL guard keeps the first
   // admin's moment rather than the latest writer's.
@@ -1240,12 +1252,12 @@ export const legacyClubCandidates = {
      WHERE id = ? AND classification = 'junk' AND lifecycle_state IS NULL
   `); },
 
-  // Create-club duplicate check: same-country candidates the member could
-  // be duplicating. Junk-classified rows never surface, nor do archived or
+  // Duplicate check: same-country candidates a club could be duplicating.
+  // Junk-classified rows never surface, nor do archived or
   // junk-confirmed ones, because retiring a candidate frees its name; mapped
   // candidates are already live clubs, which the clubs-table check covers.
   get listDuplicateCheckCandidatesByCountry() { return db.prepare(`
-    SELECT display_name, city, region, country, classification
+    SELECT id, display_name, city, region, country
       FROM legacy_club_candidates
      WHERE country = ? COLLATE NOCASE
        AND classification IN ('onboarding_visible', 'dormant')
@@ -1253,18 +1265,29 @@ export const legacyClubCandidates = {
        AND lifecycle_state IS NULL
   `); },
 
-  // Create-club exact-name block: a same-country candidate a member could still
-  // confirm holds the name. Junk-classified and archived or junk-confirmed
-  // candidates free it; mapped candidates are live clubs, checked separately.
-  get findExactByNameAndCountry() { return db.prepare(`
-    SELECT display_name
+  // Every old record a member could still confirm, for pairing the ones that
+  // share a name.
+  get listOpenForDuplicateCheck() { return db.prepare(`
+    SELECT id, display_name, city, region, country
       FROM legacy_club_candidates
-     WHERE display_name = ? COLLATE NOCASE
-       AND country = ? COLLATE NOCASE
+     WHERE country IS NOT NULL
        AND classification IN ('onboarding_visible', 'dormant')
        AND mapped_club_id IS NULL
        AND lifecycle_state IS NULL
-     LIMIT 1
+  `); },
+
+  // The administrator's search for a record to combine, by name or city.
+  // Params: escaped lowered query, twice; limit.
+  get searchOpenRecords() { return db.prepare(`
+    SELECT id, display_name, city, region, country
+      FROM legacy_club_candidates
+     WHERE classification IN ('onboarding_visible', 'dormant')
+       AND mapped_club_id IS NULL
+       AND lifecycle_state IS NULL
+       AND (LOWER(display_name) LIKE '%' || ? || '%' ESCAPE '\\'
+         OR LOWER(city) LIKE '%' || ? || '%' ESCAPE '\\')
+     ORDER BY display_name COLLATE NOCASE, id
+     LIMIT ?
   `); },
 
   get findByMappedClubId() { return db.prepare(`
@@ -1454,6 +1477,54 @@ export const legacyPersonClubAffiliations = {
            version           = version + 1
      WHERE id                = ?
        AND resolution_status = 'pending'
+  `); },
+
+  // Pending -> needs_review for a Yes about a record no club can be made from
+  // until an administrator says which club it is.
+  get setResolutionStatusNeedsReview() { return db.prepare(`
+    UPDATE legacy_person_club_affiliations
+       SET resolution_status = 'needs_review',
+           updated_at        = strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+           updated_by        = ?,
+           version           = version + 1
+     WHERE id                = ?
+       AND resolution_status = 'pending'
+  `); },
+
+  // The Yes answers waiting on one record, each with the live member who holds
+  // the identity the row is anchored on; null when nobody holds it any more.
+  get listAwaitingReviewByCandidate() { return db.prepare(`
+    SELECT lpca.id AS affiliation_id,
+           (SELECT m.id
+              FROM members_onboarded AS m
+             WHERE (lpca.legacy_member_id IS NOT NULL AND m.legacy_member_id = lpca.legacy_member_id)
+                OR (lpca.historical_person_id IS NOT NULL AND m.historical_person_id = lpca.historical_person_id)
+             ORDER BY m.id
+             LIMIT 1) AS member_id
+      FROM legacy_person_club_affiliations AS lpca
+     WHERE lpca.legacy_club_candidate_id = ?
+       AND lpca.resolution_status = 'needs_review'
+     ORDER BY lpca.id
+  `); },
+
+  get reopenAfterReview() { return db.prepare(`
+    UPDATE legacy_person_club_affiliations
+       SET resolution_status = 'pending',
+           updated_at        = strftime('%Y-%m-%dT%H:%M:%fZ','now'),
+           updated_by        = ?,
+           version           = version + 1
+     WHERE id                = ?
+       AND resolution_status = 'needs_review'
+  `); },
+
+  // Whether a Yes of this person's is waiting on an administrator.
+  // Params: legacyMemberId, legacyMemberId, historicalPersonId, historicalPersonId.
+  get countAwaitingReviewForAnchors() { return db.prepare(`
+    SELECT COUNT(*) AS c
+      FROM legacy_person_club_affiliations
+     WHERE resolution_status = 'needs_review'
+       AND ((? IS NOT NULL AND legacy_member_id = ?)
+         OR (? IS NOT NULL AND historical_person_id = ?))
   `); },
 
   // Per-club summary of unconfirmed legacy residue: live clubs that still have
@@ -2292,6 +2363,14 @@ export const clubInsightNotes = {
   `); },
 };
 
+// How many members a club has now. Somebody who has died, deleted their account
+// or not finished signing up is nobody who could say the club still meets.
+function currentMemberCountSql(clubCol: string): string {
+  return `(SELECT COUNT(*) FROM member_club_affiliations AS mca
+             INNER JOIN members_onboarded AS om ON om.id = mca.member_id AND om.is_deceased = 0
+            WHERE mca.club_id = ${clubCol} AND mca.is_current = 1)`;
+}
+
 // The latest sign of life a club has shown from anyone other than one member,
 // or '' when there is none: an event it hosts (posted, or begun), a member
 // joining, a co-leader added, a member's own act on the club record (leaving
@@ -2398,8 +2477,7 @@ export const clubMemberReports = {
                         OR (m.historical_person_id IS NOT NULL
                             AND lpca.historical_person_id = m.historical_person_id))
                   )                                                 AS in_legacy_records,
-           (SELECT COUNT(*) FROM member_club_affiliations AS mca
-             WHERE mca.club_id = c.id AND mca.is_current = 1)       AS club_current_member_count,
+           ${currentMemberCountSql('c.id')}                         AS club_current_member_count,
            ${latestOtherSignOfLifeSql('c.id', 'm.id')}              AS latest_other_sign_at
     FROM club_member_reports AS r
     INNER JOIN clubs AS c ON c.id = r.club_id
@@ -12031,11 +12109,15 @@ export const officialRoster = {
   // "Total Registered Accounts" comparison count for the dashboard. Includes
   // Tier 0 members without current Active Player status, which are excluded
   // from the roster view itself. Excludes purged accounts and registrants still
-  // onboarding, because a count shown to anyone counts members only.
+  // onboarding, because a count shown to anyone counts members only, and
+  // deceased members and the system account, because neither can be on the
+  // roster this figure is compared with.
   get totalRegisteredAccounts() { return db.prepare(`
     SELECT COUNT(*) AS n
     FROM members_onboarded
     WHERE personal_data_purged_at IS NULL
+      AND is_deceased = 0
+      AND is_system = 0
   `); },
 };
 
@@ -12097,6 +12179,217 @@ export const candidateCleanupResolutions = {
            m.display_name AS parked_by_name
     FROM candidate_cleanup_resolutions AS ccr
     LEFT JOIN members AS m ON m.id = ccr.parked_by_member_id
+  `); },
+};
+
+// Combining two records of one club: everything that points at the extra record
+// is repointed at the kept one, in one transaction the service owns. A row the
+// kept club already has an equal of stays behind on the extra club, because one
+// person holds one place in a club. The Active Player ledger is append-only, so
+// it goes on naming the club that earned each entry.
+export const clubCombine = {
+  // The people currently in the extra club, with whether they are already in
+  // the kept one. Params: keptClubId, extraClubId.
+  get listCurrentMembers() { return db.prepare(`
+    SELECT mca.member_id, mca.is_primary, m.display_name,
+           kept.id         AS kept_affiliation_id,
+           kept.is_current AS kept_is_current
+      FROM member_club_affiliations AS mca
+      INNER JOIN members AS m ON m.id = mca.member_id
+      LEFT JOIN member_club_affiliations AS kept
+        ON kept.member_id = mca.member_id AND kept.club_id = ?
+     WHERE mca.club_id = ? AND mca.is_current = 1
+     ORDER BY mca.id
+  `); },
+
+  // Params: keptClubId, now, actor, extraClubId, keptClubId.
+  get moveAffiliations() { return db.prepare(`
+    UPDATE member_club_affiliations
+       SET club_id = ?, updated_at = ?, updated_by = ?, version = version + 1
+     WHERE club_id = ?
+       AND member_id NOT IN (SELECT member_id FROM member_club_affiliations WHERE club_id = ?)
+  `); },
+
+  // Longest-serving first, which decides who keeps a place under the limit.
+  get listLeaders() { return db.prepare(`
+    SELECT id, member_id FROM club_leaders WHERE club_id = ? ORDER BY added_at, id
+  `); },
+
+  get moveLeader() { return db.prepare(`
+    UPDATE club_leaders
+       SET club_id = ?, updated_at = ?, updated_by = ?, version = version + 1
+     WHERE id = ?
+  `); },
+
+  get moveHostedEvents() { return db.prepare(`
+    UPDATE events
+       SET host_club_id = ?, updated_at = ?, updated_by = ?, version = version + 1
+     WHERE host_club_id = ?
+  `); },
+
+  get moveActivityAnswers() { return db.prepare(`
+    UPDATE club_viability_signals SET club_id = ? WHERE club_id = ?
+  `); },
+
+  get moveNotes() { return db.prepare(`
+    UPDATE club_insight_notes SET club_id = ? WHERE club_id = ?
+  `); },
+
+  get moveOldRecords() { return db.prepare(`
+    UPDATE legacy_club_candidates
+       SET mapped_club_id = ?, updated_at = ?, updated_by = ?, version = version + 1
+     WHERE mapped_club_id = ?
+  `); },
+
+  get moveRosterRows() { return db.prepare(`
+    UPDATE legacy_person_club_affiliations
+       SET resolved_club_id = ?, updated_at = ?, updated_by = ?, version = version + 1
+     WHERE resolved_club_id = ?
+  `); },
+
+  // Params: keptClubId, now, actor, extraClubId, keptClubId.
+  get moveOldLeaders() { return db.prepare(`
+    UPDATE club_bootstrap_leaders
+       SET club_id = ?, updated_at = ?, updated_by = ?, version = version + 1
+     WHERE club_id = ?
+       AND NOT EXISTS (
+         SELECT 1 FROM club_bootstrap_leaders AS kept
+          WHERE kept.club_id = ?
+            AND kept.legacy_member_id = club_bootstrap_leaders.legacy_member_id
+            AND kept.role = club_bootstrap_leaders.role
+       )
+  `); },
+
+  // An item or gallery carrying both hashtags keeps the one it already has, so
+  // the rest can move without colliding. Params: extraTagId, keptTagId.
+  get dropMediaTagsAlreadyHeld() { return db.prepare(`
+    DELETE FROM media_tags
+     WHERE tag_id = ? AND media_id IN (SELECT media_id FROM media_tags WHERE tag_id = ?)
+  `); },
+
+  get dropGalleryCriteriaAlreadyHeld() { return db.prepare(`
+    DELETE FROM member_gallery_tags
+     WHERE tag_id = ? AND gallery_id IN (SELECT gallery_id FROM member_gallery_tags WHERE tag_id = ?)
+  `); },
+
+  get dropGalleryExcludesAlreadyHeld() { return db.prepare(`
+    DELETE FROM member_gallery_exclude_tags
+     WHERE tag_id = ? AND gallery_id IN (SELECT gallery_id FROM member_gallery_exclude_tags WHERE tag_id = ?)
+  `); },
+
+  // A gallery showing one club without the other would now both include and
+  // exclude the one hashtag, and show nothing. Params: keptTagId, keptTagId.
+  get dropContradictingExcludes() { return db.prepare(`
+    DELETE FROM member_gallery_exclude_tags
+     WHERE tag_id = ? AND gallery_id IN (SELECT gallery_id FROM member_gallery_tags WHERE tag_id = ?)
+  `); },
+
+  // One tag's counts, read the way the daily rebuild reads every tag's.
+  get readTagUse() { return db.prepare(`
+    SELECT COUNT(*) AS usage_count,
+           COUNT(DISTINCT mi.uploader_member_id) AS distinct_member_count,
+           MAX(mi.uploaded_at) AS last_used_at
+      FROM media_tags AS mt
+      INNER JOIN media_items AS mi ON mi.id = mt.media_id
+     WHERE mt.tag_id = ? AND mi.moderation_status = 'active' AND mi.is_avatar = 0
+  `); },
+
+  // Two old records, neither listed yet. A person on both who already said yes
+  // on the extra one keeps that answer on the kept one.
+  // Params: now, actor, keptRecordId, extraRecordId.
+  get carryAwaitingAnswers() { return db.prepare(`
+    UPDATE legacy_person_club_affiliations
+       SET resolution_status = 'needs_review',
+           updated_at = ?, updated_by = ?, version = version + 1
+     WHERE legacy_club_candidate_id = ?
+       AND resolution_status = 'pending'
+       AND EXISTS (
+         SELECT 1 FROM legacy_person_club_affiliations AS extra
+          WHERE extra.legacy_club_candidate_id = ?
+            AND extra.resolution_status = 'needs_review'
+            AND (extra.legacy_member_id = legacy_person_club_affiliations.legacy_member_id
+              OR extra.historical_person_id = legacy_person_club_affiliations.historical_person_id)
+       )
+  `); },
+
+  // A person on both is asked about the club once, so their second open row is
+  // closed. Params: now, actor, extraRecordId, keptRecordId.
+  get closeRepeatedRosterRows() { return db.prepare(`
+    UPDATE legacy_person_club_affiliations
+       SET resolution_status = 'superseded',
+           updated_at = ?, updated_by = ?, version = version + 1
+     WHERE legacy_club_candidate_id = ?
+       AND resolution_status IN ('pending', 'needs_review')
+       AND EXISTS (
+         SELECT 1 FROM legacy_person_club_affiliations AS kept
+          WHERE kept.legacy_club_candidate_id = ?
+            AND (kept.legacy_member_id = legacy_person_club_affiliations.legacy_member_id
+              OR kept.historical_person_id = legacy_person_club_affiliations.historical_person_id)
+       )
+  `); },
+
+  // Somebody the kept record already names stays behind on the extra one, where
+  // an answer they gave remains as history.
+  // Params: keptRecordId, now, actor, extraRecordId, keptRecordId.
+  get moveRecordRoster() { return db.prepare(`
+    UPDATE legacy_person_club_affiliations
+       SET legacy_club_candidate_id = ?, updated_at = ?, updated_by = ?, version = version + 1
+     WHERE legacy_club_candidate_id = ?
+       AND resolution_status != 'superseded'
+       AND NOT EXISTS (
+         SELECT 1 FROM legacy_person_club_affiliations AS kept
+          WHERE kept.legacy_club_candidate_id = ?
+            AND (kept.legacy_member_id = legacy_person_club_affiliations.legacy_member_id
+              OR kept.historical_person_id = legacy_person_club_affiliations.historical_person_id)
+       )
+  `); },
+
+  get moveRecordAnswers() { return db.prepare(`
+    UPDATE club_viability_signals SET source_entity_id = ?
+     WHERE club_id IS NULL AND source_entity_type = 'legacy_club_candidate' AND source_entity_id = ?
+  `); },
+
+  get moveRecordNotes() { return db.prepare(`
+    UPDATE club_insight_notes SET source_entity_id = ?
+     WHERE club_id IS NULL AND source_entity_type = 'legacy_club_candidate' AND source_entity_id = ?
+  `); },
+
+  get moveRecordEvents() { return db.prepare(`
+    UPDATE events
+       SET host_legacy_club_candidate_id = ?, updated_at = ?, updated_by = ?, version = version + 1
+     WHERE host_legacy_club_candidate_id = ?
+  `); },
+
+  // When a record, listed or old, arrived here. Params: id, id.
+  get readArrival() { return db.prepare(`
+    SELECT created_at FROM clubs WHERE id = ?
+    UNION ALL
+    SELECT created_at FROM legacy_club_candidates WHERE id = ?
+  `); },
+
+  // Members who said at sign-up that an old record is this listed club. The old
+  // record keeps their answer until an administrator settles the pair.
+  get countSameClubAnswers() { return db.prepare(`
+    SELECT COUNT(*) AS n
+      FROM legacy_person_club_affiliations
+     WHERE legacy_club_candidate_id = ? AND resolved_club_id = ?
+  `); },
+
+  // What an administrator compares an old record by: how many people it lists,
+  // how many events it hosted, and the newest year anything in it is dated.
+  get readOldRecordFacts() { return db.prepare(`
+    SELECT (SELECT COUNT(*) FROM legacy_person_club_affiliations AS lpca
+             WHERE lpca.legacy_club_candidate_id = lcc.id
+               AND lpca.resolution_status IN ('pending', 'needs_review')) AS people,
+           (SELECT COUNT(*) FROM events AS e
+             WHERE e.host_legacy_club_candidate_id = lcc.id) AS events,
+           MAX(COALESCE(lcc.last_hosted_year, 0),
+               COALESCE(lcc.max_affiliated_member_last_year, 0),
+               COALESCE(lcc.contact_member_last_year, 0),
+               COALESCE(lcc.last_updated_year, 0),
+               COALESCE(lcc.created_year, 0)) AS last_year
+      FROM legacy_club_candidates AS lcc
+     WHERE lcc.id = ?
   `); },
 };
 
@@ -12228,8 +12521,7 @@ export const clubEvidence = {
       -- feeds; the raw table would keep such a club out of every demotion
       -- verdict indefinitely.
       (SELECT COUNT(*) FROM club_leaders_current AS cl WHERE cl.club_id = c.id) AS leader_count,
-      (SELECT COUNT(*) FROM member_club_affiliations AS mca
-         WHERE mca.club_id = c.id AND mca.is_current = 1)               AS current_member_count,
+      ${currentMemberCountSql('c.id')}                                  AS current_member_count,
       (SELECT COUNT(*) FROM events AS e WHERE e.host_club_id = c.id)    AS hosted_event_count,
       (SELECT COUNT(*) FROM event_result_entries AS ere
          INNER JOIN events AS e2 ON e2.id = ere.event_id

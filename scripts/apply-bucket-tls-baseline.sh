@@ -185,8 +185,8 @@ aws_profile_ensure || exit 1
 # ── Shared helpers ───────────────────────────────────────────────────────────
 
 # The plan is written to a mode-600 file under a literal /tmp path and shredded
-# by a trap on EXIT, INT and TERM, so the shred runs on a failed plan, a failed
-# apply and an interrupt alike. A saved plan is a zip carrying a full copy of
+# by an EXIT trap that a signal also reaches, so the shred runs on a failed plan,
+# a failed apply and an interrupt alike. A saved plan is a zip carrying a full copy of
 # state, so it holds every resolved value in the clear; left behind by a failure
 # it is a durable copy of them that no credential scan can see into. The
 # directory is literal rather than TMPDIR-relative so the caller's environment
@@ -197,7 +197,11 @@ cleanup_plan() {
   [ -e "${TF_PLAN}" ] || return 0
   shred -u "${TF_PLAN}" 2>/dev/null || rm -f "${TF_PLAN}" 2>/dev/null || true
 }
-trap cleanup_plan EXIT INT TERM
+trap cleanup_plan EXIT
+# A signal ends the run; a handler that only cleaned up would return to it.
+trap "trap '' HUP INT TERM; exit 130" INT
+trap "trap '' HUP INT TERM; exit 143" TERM
+trap "trap '' HUP INT TERM; exit 129" HUP
 
 # Refuse a plan that would rewrite the session secret. Terraform holds the
 # parameter and not its value, so the only correct diff on that resource is no

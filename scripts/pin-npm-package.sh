@@ -177,22 +177,37 @@ for s in "${SECTIONS[@]}"; do
   [[ -n "$current" ]] && break
 done
 if (( REMOVE_OVERRIDE == 0 )) && [[ -n "$current" && "$current" != "$VERSION" && ALLOW_DOWNGRADE -eq 0 ]]; then
-  lower="$(printf '%s\n%s\n' "$current" "$VERSION" | sort -V | head -n 1)"
-  [[ "$lower" == "$VERSION" ]] && die "${VERSION} is lower than the pinned ${current}; pass --allow-downgrade if that is meant."
+  # sort -V ranks 1.0.0-rc.1 above 1.0.0, so what is compared is a copy with the
+  # pre-release hyphen as a tilde, which it ranks below the end of the string.
+  # Build metadata carries no rank, so it is dropped.
+  current_rank="${current%%+*}"; current_rank="${current_rank/-/\~}"
+  version_rank="${VERSION%%+*}"; version_rank="${version_rank/-/\~}"
+  lower="$(printf '%s\n%s\n' "$current_rank" "$version_rank" | sort -V | head -n 1)"
+  [[ "$current_rank" != "$version_rank" && "$lower" == "$version_rank" ]] && die "${VERSION} is lower than the pinned ${current}; pass --allow-downgrade if that is meant."
 fi
 
 # ── Throwaway copy ───────────────────────────────────────────────────────────
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/footbag-pin-npm.XXXXXX")"
 RESTORE=0
+# A second interrupt is ignored here, so it cannot cut the restore short, and a
+# failed restore keeps the only copy of the originals. Returning zero leaves the
+# run's own exit status standing.
 cleanup() {
+  trap '' INT TERM HUP
   if (( RESTORE == 1 )); then
-    cp "$WORK/orig/package.json" package.json
-    cp "$WORK/orig/package-lock.json" package-lock.json
-    echo "Restored package.json and package-lock.json to what they were before this run." >&2
+    if cp "$WORK/orig/package.json" package.json && cp "$WORK/orig/package-lock.json" package-lock.json; then
+      echo "Restored package.json and package-lock.json to what they were before this run." >&2
+    else
+      echo "ERROR: could not restore package.json and package-lock.json; the originals are in ${WORK}/orig." >&2
+      return 0
+    fi
   fi
-  rm -rf "$WORK"
+  rm -rf "$WORK" || true
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 mkdir -p "$WORK/orig" "$WORK/new"
 cp package.json package-lock.json "$WORK/orig/"
 cp package.json package-lock.json "$WORK/new/"

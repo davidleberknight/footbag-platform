@@ -238,7 +238,7 @@ describe('install-host-credentials.sh — a bare install onto a rebuilt host', (
    * reporting which source-profile key it holds, a stand-in IAM listing the
    * user's keys, and `ssh -G` resolving the alias.
    */
-  function runBare(hostKey: string, userKeys: string) {
+  function runBare(hostKey: string, userKeys: string, stdin = 'fixture-sudo-password\n') {
     const ssh = join(workDir, 'ssh-host.sh');
     writeFileSync(ssh, [
       '#!/usr/bin/env bash',
@@ -264,7 +264,7 @@ describe('install-host-credentials.sh — a bare install onto a rebuilt host', (
     const r = spawnSync('bash', [SCRIPT, '--target', 'staging'], {
       cwd: process.cwd(),
       encoding: 'utf-8',
-      input: 'fixture-sudo-password\n',
+      input: stdin,
       env: {
         ...process.env,
         ...NO_AWS_CREDENTIALS,
@@ -303,6 +303,22 @@ describe('install-host-credentials.sh — a bare install onto a rebuilt host', (
     expect(r.status).toBe(1);
     expect(r.stderr).not.toMatch(/this host holds none of them/);
     expect(r.stderr).toMatch(/already holds 1 access key\(s\)/);
+  });
+
+  it('accepts a password line with no line break after it', () => {
+    // Defect caught: a correct credential file an editor saved without its
+    // final line break ending the run before any check, with no word about why.
+    const r = runBare('AKIAEXAMPLEEXAMPLE01', 'AKIAEXAMPLEEXAMPLE01', 'fixture-sudo-password');
+    expect(r.stderr).toMatch(/host confirmed: footbag-staging/);
+    expect(r.stderr).toMatch(/already holds 1 access key\(s\)/);
+  });
+
+  it('refuses an empty password line, naming the command to run again', () => {
+    const r = runBare('AKIAEXAMPLEEXAMPLE01', 'AKIAEXAMPLEEXAMPLE01', '');
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/the first line of stdin was empty/);
+    expect(r.stderr).toContain('Run via: < ~/AWS/AWS_OPERATOR.txt bash scripts/install-host-credentials.sh --target staging\n');
+    expect(r.stderr).not.toMatch(/host confirmed/);
   });
 });
 

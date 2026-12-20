@@ -18,9 +18,11 @@
 # static address on nip.io; production uses the origin record the production
 # tree declares, origin.<domain_name>.
 #
-# An environment already on is left alone when its origin line already names
-# the derived origin, and has that line corrected when it does not: a staging
-# host rebuilt onto a new static address leaves the old address there.
+# Staging already on is left alone when its origin line names the derived origin
+# and its address is published. With the address missing, an earlier apply never
+# finished, so the run applies again without touching the file; with the address
+# unreadable it stops. An origin line naming another origin is corrected: a
+# staging host rebuilt onto a new static address leaves the old address there.
 # Production already on is always left alone: its origin moves only with the
 # https-only switch.
 #
@@ -220,25 +222,31 @@ begin_values_edit() {
   cr_cleanup restore_unapplied
 }
 
+# ── The published address, which every path but --check proves itself by ─────
+# shellcheck source=lib/aws-profile.sh
+source "${SCRIPT_DIR}/lib/aws-profile.sh"
+PARAM="/footbag/${TARGET}/app/public_base_url"
+# Sets PARAM_STATE to absent, present or unreadable, and PARAM_SAID to the
+# tool's answer. Only the tool's own not-found is absent: a denied or
+# unreachable read says nothing about whether the address is still published.
+# Settles the AWS identity itself, so no read runs on a shell that carries none.
+read_base_url() {
+  if ! aws_profile_ensure; then
+    PARAM_STATE="unreadable"
+    PARAM_SAID="no AWS identity is available for this read; the reason is above"
+  elif PARAM_SAID="$("$AWS_BIN" ssm get-parameter --name "$PARAM" --region us-east-1 \
+        --query 'Parameter.Value' --output text 2>&1)"; then
+    PARAM_STATE="present"
+  elif [[ "$PARAM_SAID" == *"(ParameterNotFound)"* ]]; then
+    PARAM_STATE="absent"
+  else
+    PARAM_STATE="unreadable"
+  fi
+}
+
 # ── --disable: staging's rollback ───────────────────────────────────────────
 if (( DISABLE )); then
-  # shellcheck source=lib/aws-profile.sh
-  source "${SCRIPT_DIR}/lib/aws-profile.sh"
-  PARAM="/footbag/${TARGET}/app/public_base_url"
   REENABLE="bash scripts/enable-cloudfront.sh --target ${TARGET}"
-  # Sets PARAM_STATE to absent, present or unreadable, and PARAM_SAID to the
-  # tool's answer. Only the tool's own not-found is absent: a denied or
-  # unreachable read says nothing about whether the address is still published.
-  read_base_url() {
-    if PARAM_SAID="$("$AWS_BIN" ssm get-parameter --name "$PARAM" --region us-east-1 \
-          --query 'Parameter.Value' --output text 2>&1)"; then
-      PARAM_STATE="present"
-    elif [[ "$PARAM_SAID" == *"(ParameterNotFound)"* ]]; then
-      PARAM_STATE="absent"
-    else
-      PARAM_STATE="unreadable"
-    fi
-  }
 
   if [[ "$(tfvar enable_cloudfront)" == "false" ]]; then
     read_base_url
@@ -313,8 +321,6 @@ if [[ "$TARGET" == "staging" ]]; then
     echo "SYNTHETIC: static address '${ENABLE_CLOUDFRONT_STATIC_IP}' -- not read from Terraform." >&2
     STATIC_IP="$ENABLE_CLOUDFRONT_STATIC_IP"
   else
-    # shellcheck source=lib/aws-profile.sh
-    source "${SCRIPT_DIR}/lib/aws-profile.sh"
     # shellcheck source=lib/terraform-output.sh
     source "${SCRIPT_DIR}/lib/terraform-output.sh"
     tf_output_read "${REPO_ROOT}/terraform/${TARGET}" lightsail_static_ip \
@@ -343,33 +349,60 @@ if [[ "$TARGET" == "production" && "$(tfvar enable_cloudfront)" == "true" ]]; th
   cr_proved "CloudFront is already enabled in the production values file; the origin line was not changed"
   cr_finish
 fi
+# The file alone proves nothing: it is written before the apply and keeps saying
+# on when the apply fails, so the published address decides.
 if [[ "$(tfvar enable_cloudfront)" == "true" && "$(tfvar lightsail_origin_dns)" == "$ORIGIN" ]]; then
-  echo "CloudFront is already on for ${TARGET} with origin ${ORIGIN}; leaving the values file alone."
-  cr_proved "CloudFront is already enabled in the ${TARGET} values file with origin ${ORIGIN}"
-  cr_finish
+  # A scratch values file says nothing about the real environment, so its
+  # address is neither asked for nor taken as this run's proof.
+  if (( SYNTHETIC )) && [[ -z "${ENABLE_CLOUDFRONT_AWS_BIN:-}" ]]; then
+    cr_unproved "CloudFront on for ${TARGET}: synthetic mode does not read ${PARAM}; nothing was changed"
+    cr_finish
+  fi
+  read_base_url
+  if [[ "$PARAM_STATE" == unreadable ]]; then
+    cr_die "could not read ${PARAM}, so whether an earlier enable finished is unknown; nothing was changed: $(tail -n 1 <<<"$PARAM_SAID")"
+  fi
+  if [[ "$PARAM_STATE" == present && "$PARAM_SAID" == https://* ]]; then
+    echo "CloudFront is already on for ${TARGET} with origin ${ORIGIN}; leaving the values file alone."
+    cr_proved "CloudFront is on for ${TARGET}: ${PARAM} = ${PARAM_SAID}, and the values file names origin ${ORIGIN}"
+    cr_unproved "that the live distribution reaches that origin; check it with: bash scripts/enable-cloudfront.sh --target ${TARGET} --check"
+    cr_finish
+  fi
+  echo "The ${TARGET} values file already says enable_cloudfront = true with origin ${ORIGIN}, but"
+  if [[ "$PARAM_STATE" == absent ]]; then
+    echo "${PARAM} does not exist: an earlier enable stopped before its apply finished."
+  else
+    echo "${PARAM} reads '${PARAM_SAID}', which is not an https address."
+  fi
+  echo "This applies the ${TARGET} tree to finish it, which creates the distribution and"
+  echo "publishes the site's address. The values file is not changed."
+  if ! confirm_from_tty "Type 'APPLY' to finish enabling CloudFront on ${TARGET}: " "APPLY"; then
+    cr_unproved "CloudFront on ${TARGET}: not confirmed, and nothing was applied"
+    cr_finish_with 1 ABORTED
+  fi
+else
+  begin_values_edit
+
+  # Only the value is replaced; the alignment and any trailing comment stay.
+  sed -E \
+    -e "0,/^[[:space:]]*enable_cloudfront[[:space:]]*=/s/^([[:space:]]*enable_cloudfront[[:space:]]*=[[:space:]]*)[^#[:space:]]*/\\1true/" \
+    -e "0,/^[[:space:]]*lightsail_origin_dns[[:space:]]*=/s|^([[:space:]]*lightsail_origin_dns[[:space:]]*=[[:space:]]*)[^#[:space:]]*|\\1\"${ORIGIN}\"|" \
+    "$TFVARS_PATH" > "$TFVARS_TMP"
+
+  echo ""
+  diff -u "$TFVARS_PATH" "$TFVARS_TMP" || [[ $? == 1 ]]
+  echo ""
+  echo "This turns CloudFront on for ${TARGET} with origin ${ORIGIN}, then applies the"
+  echo "${TARGET} tree, which creates the distribution and publishes the site's address."
+  if ! confirm_from_tty "Type 'APPLY' to enable CloudFront on ${TARGET}: " "APPLY"; then
+    cr_unproved "CloudFront on ${TARGET}: not confirmed, and the values file was not changed"
+    cr_finish_with 1 ABORTED
+  fi
+
+  # Replaced atomically: the new file lands whole or not at all, and the link into the private checkout is kept.
+  tfvars_replace "$TFVARS_PATH" < "$TFVARS_TMP"
+  STATE="written"
 fi
-
-begin_values_edit
-
-# Only the value is replaced; the alignment and any trailing comment stay.
-sed -E \
-  -e "0,/^[[:space:]]*enable_cloudfront[[:space:]]*=/s/^([[:space:]]*enable_cloudfront[[:space:]]*=[[:space:]]*)[^#[:space:]]*/\\1true/" \
-  -e "0,/^[[:space:]]*lightsail_origin_dns[[:space:]]*=/s|^([[:space:]]*lightsail_origin_dns[[:space:]]*=[[:space:]]*)[^#[:space:]]*|\\1\"${ORIGIN}\"|" \
-  "$TFVARS_PATH" > "$TFVARS_TMP"
-
-echo ""
-diff -u "$TFVARS_PATH" "$TFVARS_TMP" || [[ $? == 1 ]]
-echo ""
-echo "This turns CloudFront on for ${TARGET} with origin ${ORIGIN}, then applies the"
-echo "${TARGET} tree, which creates the distribution and publishes the site's address."
-if ! confirm_from_tty "Type 'APPLY' to enable CloudFront on ${TARGET}: " "APPLY"; then
-  cr_unproved "CloudFront on ${TARGET}: not confirmed, and the values file was not changed"
-  cr_finish_with 1 ABORTED
-fi
-
-# Replaced atomically: the new file lands whole or not at all, and the link into the private checkout is kept.
-tfvars_replace "$TFVARS_PATH" < "$TFVARS_TMP"
-STATE="written"
 
 if (( SYNTHETIC )) && [[ -z "${ENABLE_CLOUDFRONT_TERRAFORM:-}" ]]; then
   STATE="applied"
@@ -385,12 +418,11 @@ bash "$TERRAFORM_CMD" --target "$TARGET" \
   || cr_die "the ${TARGET} apply did not succeed; the values file is left saying enable_cloudfront = true, because the apply may have created part of the distribution"
 STATE="applied"
 
-PARAM="/footbag/${TARGET}/app/public_base_url"
-if base_url="$("$AWS_BIN" ssm get-parameter --name "$PARAM" --region us-east-1 \
-      --query 'Parameter.Value' --output text 2>&1)" && [[ "$base_url" == https://* ]]; then
-  cr_proved "${TARGET} publishes ${PARAM} = ${base_url}"
+read_base_url
+if [[ "$PARAM_STATE" == present && "$PARAM_SAID" == https://* ]]; then
+  cr_proved "${TARGET} publishes ${PARAM} = ${PARAM_SAID}"
 else
-  cr_error "the apply finished but ${PARAM} does not read back as an https address: ${base_url##*$'\n'}"
+  cr_error "the apply finished but ${PARAM} does not read back as an https address: ${PARAM_SAID##*$'\n'}"
 fi
 echo ""
 echo "Next: re-run the host bootstrap, which now finds the address:"

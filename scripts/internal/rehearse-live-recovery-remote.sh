@@ -103,7 +103,11 @@ cleanup() {
   find "$work" -type f -exec shred -u {} + 2>/dev/null || crr_warn "the scratch copies in ${work} were not shredded before removal"
   rm -rf "$work"
 }
-trap cleanup EXIT INT TERM HUP
+trap cleanup EXIT
+# A signal ends the run; a handler that only cleaned up would return to it.
+trap "trap '' HUP INT TERM; exit 130" INT
+trap "trap '' HUP INT TERM; exit 143" TERM
+trap "trap '' HUP INT TERM; exit 129" HUP
 
 say() { printf 'REHEARSE_%s=%s\n' "$1" "$2"; }
 

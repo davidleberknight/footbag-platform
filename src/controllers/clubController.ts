@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { clubService, COLEAD_CAP_VOLUNTEER_REFUSAL, NO_LEADER_JOIN_REFUSAL } from '../services/clubService';
+import { PossibleDuplicateError } from '../services/clubDuplicates';
 import { ForbiddenError, RateLimitedError, ValidationError } from '../services/serviceErrors';
 import { handleControllerError, renderForbidden, renderImageWorkerUnavailable, renderInvalidRequest, renderNotFound, renderRateLimited } from '../lib/controllerErrors';
 import { COVER_PHOTO_MISSING_MESSAGE, coverNoteAfterCreate, readCoverForm, type CoverForm } from '../lib/coverPhotoForm';
@@ -16,6 +17,7 @@ const contentEditForm = z.object({
   city: formOptionalText('City'),
   region: formOptionalText('Region / State'),
   external_url: formOptionalText('External URL'),
+  confirm_different: formOptionalText('The confirmation that your club is different'),
 });
 
 const createForm = z.object({
@@ -25,7 +27,7 @@ const createForm = z.object({
   region: formText('Region / State'),
   country: formText('Country'),
   slug: formText('Club hashtag'),
-  confirm_near_matches: formOptionalText('The confirmation that your club is distinct'),
+  confirm_near_matches: formOptionalText('Whether one of the listed clubs is yours'),
 });
 
 // What the edit form sent, for the re-render: only the fields that arrived.
@@ -83,11 +85,17 @@ async function createClubFrom(req: Request, res: Response, form: CoverForm): Pro
   const region = typed.region ?? '';
   const country = typed.country ?? '';
   const slug = typed.slug ?? '';
-  const confirmNearMatches = typed.confirm_near_matches === '1';
+  // One answer about the listed clubs: "1" says this club is different from all of
+  // them, and anything else names the old record that is this club.
+  const answer = typed.confirm_near_matches ?? '';
+  const confirmNearMatches = answer === '1';
 
-  const club = { name, description, city, region, country, slug, confirmNearMatches };
+  const club = {
+    name, description, city, region, country, slug, confirmNearMatches,
+    adoptRecordId: confirmNearMatches || answer === '' ? undefined : answer,
+  };
 
-  // A near match holds the club back for a second look rather than
+  // A possible duplicate holds the club back for a second look rather than
   // refusing it, so that one prompt reads neutral; every other branch
   // refuses the create.
   const renderForm = (status: number, errorMessage: string, fieldErrors?: Record<string, string>, extra?: Record<string, unknown>, errorTone: OutcomeTone = 'no') => {
@@ -140,26 +148,27 @@ async function createClubFrom(req: Request, res: Response, form: CoverForm): Pro
     case 'affiliation_cap':
       renderForm(422, 'You are already in 3 clubs. Leave one before creating a new club.');
       return;
-    case 'exact_name_exists':
-      renderForm(422, `A club named "${result.existingClubName}" already exists in that country.`, undefined, {
-        existingClubHref: `/clubs/${encodeURIComponent(result.existingClubKey)}`,
+    case 'name_taken':
+      renderForm(422, result.message, undefined, {
+        existingClubHref: result.existingClubHref,
         existingClubName: result.existingClubName,
       });
       return;
-    case 'exact_candidate_exists':
-      renderForm(422, `A club named "${result.existingClubName}" already exists in that country.`);
+    case 'record_name_taken':
+      renderForm(422, result.message, undefined, { matches: result.matches });
       return;
-    case 'near_matches_found':
-      renderForm(422, 'A similarly named club may already exist in that country. Review the matches below; if your club is distinct, confirm and submit again.', undefined, {
-        nearMatches: result.nearMatches,
-      }, 'info');
+    case 'matches_found':
+      renderForm(422, result.message, undefined, { matches: result.matches }, 'info');
       return;
     case 'tag_conflict':
-      renderForm(422, `The hashtag ${result.tagNormalized} is already taken. Try adding something that sets your club apart, such as a neighbourhood or part of the club name.`);
+      renderForm(422, `The hashtag ${result.tagNormalized} is already taken. Try adding something that sets your club apart, such as a neighbourhood or part of the club name.`, undefined, {
+        matches: result.matches,
+      });
       return;
     case 'slug_folded':
       renderForm(422, `Your club hashtag will be ${result.tagNormalized}. A club hashtag uses only the letters a to z, digits and underscores, so accented letters became plain ones and other characters became underscores. It is permanent, so check it, then press Create Club again.`, undefined, {
         club: { ...club, slug: result.slug },
+        matches: result.matches,
       }, 'info');
       return;
   }
@@ -245,6 +254,7 @@ export const clubController = {
           externalUrl: fields.external_url,
         },
         req.user!.userId,
+        { confirmDifferent: fields.confirm_different === '1' },
       );
       redirectWithOutcome(req, res, {
         flash: FLASH_KIND.CLUB_ACTION,
@@ -260,7 +270,11 @@ export const clubController = {
           req.params.key,
           req.isMember,
           req.user?.userId,
-          { editErrors: err.fieldErrors ?? { form: err.message }, editValues: parsed.ok ? keptEditValues(parsed.data) : null },
+          {
+            editErrors: err.fieldErrors ?? { form: err.message },
+            editValues: parsed.ok ? keptEditValues(parsed.data) : null,
+            editDuplicates: err instanceof PossibleDuplicateError ? err : null,
+          },
         );
         res.status(422).render('clubs/detail', vm);
         return;

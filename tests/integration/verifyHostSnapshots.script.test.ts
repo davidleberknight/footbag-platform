@@ -14,7 +14,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, chmodSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync, readdirSync, existsSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
@@ -72,6 +72,7 @@ function run(
   writeFileSync(aws, [
     '#!/usr/bin/env bash',
     `echo "aws $*" >> ${JSON.stringify(callLog)}`,
+    `ls "$TMPDIR" > ${JSON.stringify(join(workDir, 'held'))}`,
     'case "$1 $2" in',
     snapshots === false
       ? '  "lightsail get-auto-snapshots") echo "NotFoundException" >&2; exit 254 ;;'
@@ -94,12 +95,15 @@ function run(
   ].join('\n'));
   chmodSync(tf, 0o755);
 
+  const tmp = join(workDir, 'tmp');
+  mkdirSync(tmp, { recursive: true });
   const args = target === null ? [SCRIPT, ...extraArgs] : [SCRIPT, '--target', target, ...extraArgs];
   const res = spawnSync('bash', args, {
     ...SPAWN_GUARD,
     encoding: 'utf8',
     env: {
       ...process.env,
+      TMPDIR: tmp,
       VERIFY_HOST_SNAPSHOTS_AWS_BIN: aws,
       VERIFY_HOST_SNAPSHOTS_TERRAFORM_BIN: tf,
       VERIFY_HOST_SNAPSHOTS_NOW: NOW,
@@ -119,6 +123,15 @@ describe('a current snapshot', () => {
     expect(r.status, r.out).toBe(0);
     expect(r.out).toContain('host snapshots current on production');
     expect(r.out).toContain('23 hours old');
+  });
+
+  it('leaves no temp file behind', () => {
+    // Defect caught: every run leaving its error file in the temp directory.
+    // The aws stand-in lists that directory, so the file is known to have existed.
+    const r = run('production', [['2026-10-06T15:00:00+00:00', 'Success']]);
+    expect(r.status, r.out).toBe(0);
+    expect(readFileSync(join(workDir, 'held'), 'utf8')).not.toBe('');
+    expect(readdirSync(join(workDir, 'tmp'))).toEqual([]);
   });
 
   it('reads the instance name from the target environment and only reads from AWS', () => {

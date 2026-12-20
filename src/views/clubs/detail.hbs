@@ -97,6 +97,17 @@
         {{#if content.club.editForm.errors.form}}
         <p class="form-field-error" role="alert">{{content.club.editForm.errors.form}}</p>
         {{/if}}
+        {{#if content.club.editForm.duplicates.hasItems}}
+        {{> club-match-list matches=content.club.editForm.duplicates}}
+        {{#if content.club.editForm.duplicates.offersDifferent}}
+        <div class="form-field">
+          <label>
+            <input type="checkbox" name="confirm_different" value="1" />
+            My club is different from the ones listed above.
+          </label>
+        </div>
+        {{/if}}
+        {{/if}}
         <button type="submit" class="btn btn-primary btn-sm">Save Changes</button>
       </form>
       {{#if content.club.hashtagChangeHref}}

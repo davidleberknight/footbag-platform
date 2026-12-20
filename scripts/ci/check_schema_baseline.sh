@@ -48,7 +48,11 @@ fi
 [[ -f "$SCHEMA" ]] || { echo "  FAIL: database/schema.sql is missing." >&2; exit 1; }
 
 WORK="$(mktemp -d)"
-trap 'rm -rf -- "$WORK"' EXIT INT TERM HUP
+trap 'rm -rf -- "$WORK"' EXIT
+# A signal ends the run; a handler that only cleaned up would return to it.
+trap "trap '' HUP INT TERM; exit 130" INT
+trap "trap '' HUP INT TERM; exit 143" TERM
+trap "trap '' HUP INT TERM; exit 129" HUP
 
 FINGERPRINT="
 SELECT 'table|' || m.name || '|' || p.name || '|' || p.type || '|' || p.\"notnull\" || '|' || ifnull(p.dflt_value, '') || '|' || p.pk
@@ -68,11 +72,13 @@ SELECT m.type || '|' || m.name FROM sqlite_schema m WHERE m.type IN ('view', 'tr
 ORDER BY 1;"
 
 # build <db> <sql file>...: applies each file in order, stopping at the first error.
+# Safe mode, as the deploy applies a migration: a file may change only this
+# database, never run a program or reach another file.
 build() {
   local db="$1" file
   shift
   for file in "$@"; do
-    if ! sqlite3 -bail "$db" < "$file" > "${WORK}/build.out" 2>&1; then
+    if ! sqlite3 -safe -bail "$db" < "$file" > "${WORK}/build.out" 2>&1; then
       echo "  FAIL: ${file#"${ROOT}/"} did not apply: $(tail -n 1 "${WORK}/build.out")" >&2
       exit 1
     fi

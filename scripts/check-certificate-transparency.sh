@@ -152,7 +152,11 @@ add_line ""
 # error goes to a file rather than the terminal, so its last line can be carried
 # into the message that says the read failed.
 CURL_ERR="$(mktemp)"
-trap 'rm -f "$CURL_ERR"' EXIT INT TERM HUP
+trap 'rm -f "$CURL_ERR"' EXIT
+# A signal ends the run; a handler that only cleaned up would return to it.
+trap "trap '' HUP INT TERM; exit 130" INT
+trap "trap '' HUP INT TERM; exit 143" TERM
+trap "trap '' HUP INT TERM; exit 129" HUP
 RAW=""
 attempts=$(( ${#RETRY_WAITS[@]} + 1 ))
 read_ok=0

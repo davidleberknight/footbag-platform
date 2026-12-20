@@ -67,7 +67,7 @@ export function getWritesByDesign(url: string): boolean {
 // The public pages that render no meta description today, each an exact path
 // (with any query), so a new page without one is still caught.
 const NO_DESCRIPTION_PAGES = [
-  '', 'bap', 'clubs', 'clubs/usa', 'clubs/club_crawlville', 'events', 'freestyle/media', 'hof',
+  '', 'bap', 'clubs', 'clubs/usa', 'clubs/club_crawlville(?:_net)?', 'events', 'freestyle/media', 'hof',
   'ifpa', 'login', 'media',
   'media/browse', 'media/member-galleries', 'media/curated-galleries','media/gallery_[a-z0-9_]+', 'members/canary_shown',
   'net', 'password/forgot', 'consecutives', 'register', 'rules', 'rules/[a-z-]+/[a-z0-9-]+', 'sideline',
@@ -202,6 +202,7 @@ export const ROUTE_EXEMPTIONS: readonly RouteExemption[] = [
       'POST /admin/events/:eventId/results/disciplines/:disciplineId/confirm',
       'POST /admin/work-queue/:id/link-help/approve/confirm',
       'POST /admin/clubs/:clubId/content/confirm', 'POST /admin/clubs/:clubId/hashtag/confirm',
+      'POST /admin/club-cleanup/combine/confirm',
       'POST /admin/events/:eventId/details/confirm', 'POST /admin/events/:eventId/description/clear/confirm',
       'POST /admin/events/:eventId/divisions/:divisionId/confirm',
       'POST /admin/events/:eventId/divisions/:divisionId/remove/confirm',
@@ -239,7 +240,6 @@ export const ROUTE_EXEMPTIONS: readonly RouteExemption[] = [
       'POST /clubs/:key/report/withdraw',
       'GET /events/:eventKey/results/exception', 'POST /events/:eventKey/results/exception',
       'POST /admin/work-queue/:id/results-exception/grant', 'POST /admin/work-queue/:id/results-exception/decline',
-      'GET /admin/clubs/:clubId',
       'POST /members/:memberKey/email-preferences/recover',
       'POST /admin/club-cleanup/apply-rules',
       'POST /admin/club-cleanup/:clubId/contact-coleaders',
@@ -262,8 +262,7 @@ export const ROUTE_EXEMPTIONS: readonly RouteExemption[] = [
       'GET /admin/events/:eventId/registrations/add', 'POST /admin/events/:eventId/registrations/add',
       'GET /admin/events/:eventId/registrations/:registrationId/edit',
       'POST /admin/events/:eventId/registrations/:registrationId/edit',
-      'POST /admin/clubs/:clubId/content', 'POST /admin/clubs/:clubId/hashtag',
-      'POST /admin/clubs/:clubId/leadership/demote', 'POST /admin/tags/retire',
+      'POST /admin/tags/retire',
       'GET /admin/freestyle/notation-backlog/:candidateId/author',
       'POST /admin/freestyle/notation-backlog/:candidateId/author',
       'GET /admin/freestyle/notation-backlog/:candidateId/publish',

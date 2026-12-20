@@ -1,9 +1,10 @@
 /**
  * AdminClubService -- the administrator's club-management surface.
  *
- * Owns the club lookup, the per-club record, and the confirmation view-models
- * for every correction reached from that record. Writes nothing itself: each
- * correction is resolved and validated here, previewed with nothing written,
+ * Owns the club lookup, the per-club record, the confirmation view-models for
+ * every correction reached from that record, the pages that combine two records
+ * of one club, and the one that names an old record whose promotion was
+ * refused. Writes nothing itself: each change is resolved and validated here, previewed with nothing written,
  * and committed by ClubService, which owns the club row and the hashtag that is
  * its address. Keeping the writes there is what stops this surface becoming a
  * second home for club rules, and it is why a correction made here obeys the
@@ -19,14 +20,26 @@
  * still read from the history it left behind.
  *
  * Reading a record writes nothing. Each correction writes one audit row and
- * one notice to the club's current co-leaders through ClubService.
+ * one notice to the club's current co-leaders through ClubService; combining
+ * writes one audit row and one notice to each member moved.
  */
-import { clubs, clubLeaders } from '../db/db';
+import { clubs, clubLeaders, legacyClubCandidates, type LegacyClubCandidateRow } from '../db/db';
+import {
+  clubRecordToken, duplicateSideView, promotionRegionPrompt, readClubRecordToken, type DuplicateSideView,
+} from './clubCleanupService';
+import type { ActionEnding } from '../lib/actionOutcome';
 import {
   clubService,
+  shapeClubMatches,
+  type CombineCounts,
+  type ClubMatchList,
   type ClubFieldChange,
   type ClubWriteActor,
 } from './clubService';
+import {
+  PossibleDuplicateError, findPossibleDuplicates,
+  type DuplicateSide, type IndistinctClubError, type PossibleDuplicate,
+} from './clubDuplicates';
 import { NotFoundError, ValidationError } from './serviceErrors';
 import { auditHistoryHref } from './auditLogService';
 import { cleanUserText } from '../lib/textSanitizer';
@@ -39,6 +52,10 @@ import type { OutcomeTone } from '../lib/outcomeNotice';
 const LOOKUP_LIMIT = 25;
 const MIN_LOOKUP_QUERY = 2;
 const MAX_REASON = 500;
+const COMBINE_REASON_MISSING = 'Enter the reason for combining them.';
+const OLD_RECORD_LABEL = 'Old record, not listed yet';
+/** Told when an item was settled between the page being drawn and the button being pressed. */
+export const SETTLED_FIRST_MESSAGE = 'Nothing changed: another administrator resolved this item first.';
 
 /**
  * What a committed correction did, carried across the redirect as a short code
@@ -152,9 +169,13 @@ export interface AdminClubRecordContent {
   hashtagCountryToken: string;
   contentAction: string;
   hashtagAction: string;
+  /** Null once the club is archived, when nothing more can be done with it. */
+  combineHref: string | null;
   /** Named for where each one goes, since all of them leave this record. */
   elsewhereLinks: Array<{ label: string; href: string }>;
   errorMessage?: string;
+  /** The club already holding a refused name, linked so it can be opened. */
+  errorMatches?: ClubMatchList;
 }
 
 export interface AdminClubConfirmContent {
@@ -172,10 +193,58 @@ export interface AdminClubConfirmContent {
    * needs it.
    */
   caution?: string;
+  /** Records the corrected name or place may duplicate, read before saving. */
+  duplicates?: ClubMatchList;
+  /** What combining moves, counted by a rehearsal of the same writes. */
+  moves?: FactRow[];
   reason: string;
   hiddenFields: HiddenField[];
   confirmAction: string;
   confirmLabel: string;
+  cancelHref: string;
+}
+
+/** A record offered on the combine page, with the form value that keeps it. */
+interface CombineSideChoice extends DuplicateSideView {
+  token: string;
+  canKeep: boolean;
+  checked: boolean;
+}
+
+export interface AdminClubCombineContent {
+  /** Both records once the second is chosen; just the first while searching. */
+  sides: CombineSideChoice[];
+  hasBoth: boolean;
+  firstToken: string;
+  secondToken: string;
+  query: string;
+  hasQuery: boolean;
+  results: Array<{ name: string; location: string; isOldRecord: boolean; href: string }>;
+  hasResults: boolean;
+  action: string;
+  reasonValue: string;
+  errorMessage?: string;
+  cancelHref: string;
+}
+
+export interface CombineForm {
+  first: string;
+  second: string;
+  keep: string;
+  reason: string;
+}
+
+export interface AdminClubPromotionNameContent {
+  errorMessage: string;
+  name: string;
+  location: string;
+  /** To combine the record with the club it collides with, when one was found. */
+  combineHref: string | null;
+  action: string;
+  nameValue: string;
+  needsRegion: boolean;
+  regionOptions: Array<{ value: string; label: string; selected: boolean }>;
+  reasonValue: string;
   cancelHref: string;
 }
 
@@ -247,10 +316,10 @@ function stateLabelsFor(row: AdminClubRow): string[] {
   return labels;
 }
 
-function requireReason(raw: string): string {
+function requireReason(raw: string, missing = 'Enter the reason for this correction.'): string {
   // Cleaned first, so markup alone is no reason and the cap counts what is stored.
   const reason = cleanUserText(raw, 'single_line', 'reason');
-  if (!reason) throw new ValidationError('Enter the reason for this correction.');
+  if (!reason) throw new ValidationError(missing);
   // Capped here as well as at the write, so an over-long reason is refused
   // before an administrator is asked to confirm rather than after.
   if (reason.length > MAX_REASON) {
@@ -288,14 +357,32 @@ export interface ClubContentCorrectionInput {
  * co-leader's own form renders each message beside the field it belongs to.
  * This record carries one error band instead, so the messages are joined into
  * it: a band saying only that something is wrong leaves the administrator to
- * guess which of six fields it meant.
+ * guess which of six fields it meant. A taken name is passed on whole, because
+ * it carries the club that holds it and already says so in one sentence.
  */
 function flattenFieldErrors(err: unknown): never {
+  if (err instanceof PossibleDuplicateError) throw err;
   if (err instanceof ValidationError && err.fieldErrors) {
     const joined = Object.values(err.fieldErrors).join(' ').trim();
     if (joined !== '') throw new ValidationError(joined);
   }
   throw err;
+}
+
+/** What the club may duplicate once a correction lands; empty when neither name nor place moves. */
+function duplicatesAfter(row: AdminClubRow, moved: ClubFieldChange[]): PossibleDuplicate[] {
+  const after = (field: 'name' | 'city' | 'region' | 'country'): string | null => {
+    const change = moved.find((c) => c.field === field);
+    return change ? (change.after as string | null) : row[field];
+  };
+  if (!moved.some((c) => ['name', 'city', 'region', 'country'].includes(c.field))) return [];
+  return findPossibleDuplicates({
+    name: after('name') ?? '',
+    city: after('city'),
+    region: after('region'),
+    country: after('country') ?? '',
+    excludeClubId: row.id,
+  });
 }
 
 function changeRows(changed: ClubFieldChange[]): ChangeRow[] {
@@ -334,7 +421,210 @@ function administrator(
   return { kind: 'administrator', memberId, reason };
 }
 
+const COMBINE_PATH = '/admin/club-cleanup/combine';
+
+function combinePageHref(params: Record<string, string>): string {
+  return `${COMBINE_PATH}?${new URLSearchParams(params).toString()}`;
+}
+
+/** A record named by a link or a form, or a refusal when nothing open holds that name. */
+function readSide(token: string): DuplicateSide {
+  const ref = readClubRecordToken(token);
+  if (!ref) throw new NotFoundError('No club with that id.');
+  if (ref.kind === 'club') {
+    const row = readClub(ref.id);
+    return { ...ref, name: row.name, city: row.city, region: row.region, country: row.country };
+  }
+  const row = legacyClubCandidates.findById.get(ref.id) as LegacyClubCandidateRow | undefined;
+  if (!row) throw new NotFoundError('Candidate not found.');
+  return { ...ref, name: row.display_name, city: row.city, region: row.region, country: row.country };
+}
+
+/** Which of the two submitted records is kept and which is folded into it. */
+function keptAndExtra(form: CombineForm): { kept: DuplicateSide; extra: DuplicateSide } {
+  const first = readSide(form.first);
+  const second = readSide(form.second);
+  if (form.keep !== form.first && form.keep !== form.second) {
+    throw new ValidationError('Choose which club to keep.');
+  }
+  return form.keep === form.first ? { kept: first, extra: second } : { kept: second, extra: first };
+}
+
+function combineRows(counts: CombineCounts): FactRow[] {
+  const rows: Array<[string, number]> = [
+    ['Members', counts.members],
+    ['Co-leaders', counts.coLeaders],
+    ['Co-leaders who become members', counts.coLeadersSteppedDown],
+    ['Events', counts.events],
+    ['Photos', counts.photos],
+    ['Old records', counts.oldRecords],
+  ];
+  return rows.map(([label, value]) => ({ label, value: String(value) }));
+}
+
 export const adminClubService = {
+  /**
+   * The page that brings two records together: search for the second, then
+   * compare the two and choose the one to keep. Nothing is written.
+   */
+  getCombinePage(
+    input: { first: string; second: string; query: string },
+    opts: { keep?: string; reason?: string; errorMessage?: string } = {},
+  ): PageViewModel<AdminClubCombineContent> {
+    const first = readSide(input.first);
+    const second = input.second ? readSide(input.second) : null;
+    const sides = second ? [first, second] : [first];
+    const anyListed = sides.some((s) => s.kind === 'club');
+    const query = input.query.trim();
+
+    let results: AdminClubCombineContent['results'] = [];
+    if (!second && query.length >= MIN_LOOKUP_QUERY) {
+      const lowered = query.toLowerCase();
+      const escaped = lowered.replace(/[\\%_]/g, (ch) => `\\${ch}`);
+      const bare = lowered.replace(/^#/, '').replace(/^club_/, '');
+      const listed = (clubs.findClubIdsForAdminSearch.all(
+        query, `#club_${bare}`, escaped, escaped, LOOKUP_LIMIT,
+      ) as Array<{ id: string }>)
+        .map(({ id }) => readClub(id))
+        .filter((c) => c.id !== first.id && c.status !== 'archived')
+        .map((c) => ({ ...c, kind: 'club' as const }));
+      const old = (legacyClubCandidates.searchOpenRecords.all(escaped, escaped, LOOKUP_LIMIT) as Array<{
+        id: string; display_name: string; city: string | null; region: string | null; country: string | null;
+      }>)
+        .filter((r) => r.id !== first.id)
+        .map((r) => ({ ...r, name: r.display_name, kind: 'old_record' as const }));
+      results = [...listed, ...old].map((r) => ({
+        name: r.name,
+        location: [r.city, r.region, r.country].filter(Boolean).join(', '),
+        isOldRecord: r.kind === 'old_record',
+        href: combinePageHref({ first: input.first, second: clubRecordToken(r) }),
+      }));
+    }
+
+    const title = 'Combine Clubs';
+    return {
+      seo:  { title, noindex: true },
+      page: {
+        sectionKey: '', pageKey: 'admin_club_combine', title,
+        instructions: {
+          what: 'Joins two records of the same club into one.',
+          how: second
+            ? 'Choose the club to keep, give a reason, and review what will move before anything changes.'
+            : 'Search for the other club, then choose which one to keep.',
+        },
+      },
+      content: {
+        sides: sides.map((s) => {
+          const token = clubRecordToken(s);
+          const canKeep = s.kind === 'club' || !anyListed;
+          return {
+            ...duplicateSideView(s, sides.find((o) => o !== s)), token, canKeep,
+            checked: opts.keep ? opts.keep === token : canKeep && sides.filter((o) => o.kind === 'club').length === 1,
+          };
+        }),
+        hasBoth:     second !== null,
+        firstToken:  input.first,
+        secondToken: input.second,
+        query,
+        hasQuery:    query !== '',
+        results,
+        hasResults:  results.length > 0,
+        action:      COMBINE_PATH,
+        reasonValue: opts.reason ?? '',
+        ...(opts.errorMessage ? { errorMessage: opts.errorMessage } : {}),
+        cancelHref:  '/admin/club-cleanup',
+      },
+    };
+  },
+
+  /** What combining would move, counted without keeping any of it; null when the pair is already settled. */
+  previewCombine(actorId: string, form: CombineForm): PageViewModel<AdminClubConfirmContent> | null {
+    const { kept, extra } = keptAndExtra(form);
+    const reason = requireReason(form.reason, COMBINE_REASON_MISSING);
+    const result = clubService.combineClubs(kept, extra, administrator(actorId, reason), { preview: true });
+    if (result.status !== 'combined') return null;
+
+    const title = 'Confirm: Combine Clubs';
+    return {
+      seo:  { title, noindex: true },
+      page: {
+        sectionKey: '', pageKey: 'admin_club_combine_confirm', title,
+        instructions: { what: 'Review what will move before anything changes.' },
+      },
+      content: {
+        clubId:       extra.id,
+        name:         extra.name,
+        hashtagLabel: extra.kind === 'club' ? readClub(extra.id).tag_normalized : OLD_RECORD_LABEL,
+        summary:      `Everything below moves to ${kept.name}.`,
+        changes:      [],
+        hasChanges:   false,
+        noChangeMessage: null,
+        moves:        combineRows(result.counts),
+        caution: `This cannot be undone. Everyone in ${extra.name} moves to ${kept.name}, and ${extra.name} is archived.`
+          + (extra.kind === 'club' ? ' Its old address stops working.' : ''),
+        reason,
+        hiddenFields: [
+          { name: 'first',  value: form.first },
+          { name: 'second', value: form.second },
+          { name: 'keep',   value: form.keep },
+          { name: 'reason', value: reason },
+        ],
+        confirmAction: `${COMBINE_PATH}/confirm`,
+        confirmLabel:  'Combine',
+        cancelHref:    combinePageHref({ first: form.first, second: form.second }),
+      },
+    };
+  },
+
+  /** Combine the two records through the club's owner, and say how it ended. */
+  applyCombine(actorId: string, form: CombineForm): { ending: Exclude<ActionEnding, 'refused'>; text: string } {
+    const { kept, extra } = keptAndExtra(form);
+    const reason = requireReason(form.reason, COMBINE_REASON_MISSING);
+    const result = clubService.combineClubs(kept, extra, administrator(actorId, reason));
+    if (result.status === 'already_held') return { ending: 'already_held', text: SETTLED_FIRST_MESSAGE };
+    const { members } = result.counts;
+    return {
+      ending: result.status === 'own_repeat' ? 'own_repeat' : 'advance',
+      text: `${result.extraName} was combined into ${result.keptName}. ${members} ${members === 1 ? 'member' : 'members'} moved.`,
+    };
+  },
+
+  /**
+   * An old record that could not become its own club, with both ways on: combine
+   * it with the club it collides with, or give it a name that sets it apart.
+   */
+  getPromotionNamePage(
+    candidateId: string,
+    err: IndistinctClubError,
+    typed: { name: string; region: string; reason: string },
+  ): PageViewModel<AdminClubPromotionNameContent> {
+    const token = clubRecordToken({ kind: 'old_record', id: candidateId });
+    const side = readSide(token);
+    const prompt = promotionRegionPrompt(side.country, side.region);
+    const title = 'Promote to Live Club';
+    return {
+      seo:  { title, noindex: true },
+      page: {
+        sectionKey: '', pageKey: 'admin_club_promotion_name', title,
+        instructions: { what: 'This old record needs a decision before it can become a club of its own.' },
+      },
+      content: {
+        errorMessage: err.message,
+        name:         side.name,
+        location:     [side.city, side.region, side.country].filter(Boolean).join(', '),
+        combineHref:  err.listed
+          ? combinePageHref({ first: clubRecordToken({ kind: 'club', id: err.listed.id }), second: token })
+          : null,
+        action:       `/admin/club-cleanup/candidates/${candidateId}/promote`,
+        nameValue:    typed.name || side.name,
+        needsRegion:  prompt.needsRegion,
+        regionOptions: prompt.regionOptions.map((o) => ({ ...o, selected: o.value === typed.region })),
+        reasonValue:  typed.reason,
+        cancelHref:   '/admin/club-cleanup',
+      },
+    };
+  },
+
   /** The club lookup. Searching writes nothing. */
   getClubLookupPage(rawQuery: string): PageViewModel<AdminClubLookupContent> {
     const query = rawQuery.trim();
@@ -406,7 +696,7 @@ export const adminClubService = {
   /** The club record: everything an administrator acts on, in one place. */
   getClubRecordPage(
     clubId: string,
-    opts: { outcome?: string | null; errorMessage?: string } = {},
+    opts: { outcome?: string | null; errorMessage?: string; errorMatches?: PossibleDuplicate[] } = {},
   ): PageViewModel<AdminClubRecordContent> {
     const row = readClub(clubId);
     const clubKey = clubKeyOf(row);
@@ -485,11 +775,17 @@ export const adminClubService = {
         hashtagCountryToken: countrySlug(row.country),
         contentAction: `${recordHref(row.id)}/content`,
         hashtagAction: `${recordHref(row.id)}/hashtag`,
+        combineHref: row.status === 'archived'
+          ? null
+          : combinePageHref({ first: clubRecordToken({ kind: 'club', id: row.id }) }),
         elsewhereLinks: [
           { label: "Leadership for this club", href: `/admin/clubs/${row.id}/leadership` },
           { label: 'Club cleanup queue',       href: '/admin/club-cleanup' },
         ],
         ...(opts.errorMessage ? { errorMessage: opts.errorMessage } : {}),
+        ...(opts.errorMatches?.length
+          ? { errorMatches: shapeClubMatches(opts.errorMatches, { offersDifferent: false }) }
+          : {}),
       },
     };
   },
@@ -529,6 +825,7 @@ export const adminClubService = {
       changes,
       hasChanges:      changes.length > 0,
       noChangeMessage: changes.length > 0 ? null : 'Those are the details the club already holds. Nothing would change.',
+      duplicates: shapeClubMatches(duplicatesAfter(row, moved), { offersDifferent: false }),
       reason,
       hiddenFields:  contentHiddenFields(input, reason),
       confirmAction: `${recordHref(row.id)}/content/confirm`,

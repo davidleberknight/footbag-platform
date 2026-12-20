@@ -35,7 +35,7 @@ import {
   insertAuditEntry, insertClub, insertClubLeader, insertCuratorVideo, insertDiscipline, insertEmailArchive, insertEvent, insertEventOrganizer, insertFreeformTag,
   insertResultEntry, insertResultParticipant, insertResultsUpload,
   insertFreestyleEvAdjudication, insertFreestyleTrick, insertFreestyleTrickAlias, insertFreestyleTrickModifier,
-  insertHistoricalPerson, insertLegacyMember, insertMediaItem, insertMediaJob, insertMember,
+  insertHistoricalPerson, insertLegacyClubCandidate, insertLegacyMember, insertMediaItem, insertMediaJob, insertMember,
   insertMemberClubAffiliation, insertMemberGallery, insertNewsItem, insertPayment,
   insertRecurringDonationSubscription, insertRegistration, insertRegistrationDisciplineSelection,
   insertSystemJobRun, insertTag, insertWorkQueueItem,
@@ -144,6 +144,15 @@ test.beforeAll(() => {
   insertMember(db, { id: REACH_ROWS.leaderMemberId, slug: REACH_ROWS.leaderSlug, real_name: 'Rendered Style Leader' });
   insertMemberClubAffiliation(db, REACH_ROWS.leaderMemberId, REACH_ROWS.leaderClubId, { is_current: 1, is_primary: 1 });
   insertClubLeader(db, { club_id: REACH_ROWS.leaderClubId, member_id: REACH_ROWS.leaderMemberId });
+
+  // A listed club and an old record of the same name, which cannot be promoted
+  // without a name of its own. Finland groups no clubs by state, so nothing else
+  // stands in the way.
+  insertClub(db, { id: 'club-rs-twin', name: 'Rendered Style Twin', city: 'Twin Town', country: 'Finland' });
+  insertLegacyClubCandidate(db, {
+    id: REACH_ROWS.twinRecordId, display_name: 'Rendered Style Twin', city: 'Twin Town', country: 'Finland',
+    classification: 'dormant',
+  });
 
   // A record another member already holds, for the claim conflict page. It
   // carries the conflict viewer's own name, because a held record answers as

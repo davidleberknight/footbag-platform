@@ -22,6 +22,12 @@
 #   AUTHKEY_KEY_LINE     the public key line (add only)
 #   AUTHKEY_FINGERPRINT  the key's SHA256 fingerprint, computed by the caller
 #
+# Exit status:
+#   0              done, and verified
+#   1              refused or failed, including the only key on the account
+#   4              remove mode, and the key is not on the account; nothing changed
+#   129, 130, 143  interrupted
+#
 # WHY THE FINGERPRINT IS PASSED IN RATHER THAN DERIVED HERE.
 #
 # It is what makes both idempotence and verification possible without comparing
@@ -58,7 +64,11 @@ authkey_cleanup() {
   # prints what the operator does next.
   return 0
 }
-trap authkey_cleanup EXIT INT TERM
+trap authkey_cleanup EXIT
+# A signal ends the run; a handler that only cleaned up would return to it.
+trap "trap '' HUP INT TERM; exit 130" INT
+trap "trap '' HUP INT TERM; exit 143" TERM
+trap "trap '' HUP INT TERM; exit 129" HUP
 
 install_via_tmp() {
   local dest="$1" mode="$2" owner="$3" group="$4" tmp
@@ -100,6 +110,34 @@ PRIMARY_GROUP="$(id -gn -- "$AUTHKEY_ACCOUNT")"
 SSH_DIR="${HOME_DIR}/.ssh"
 AUTH_FILE="${SSH_DIR}/authorized_keys"
 
+# Read before anything is written, so a removal refused below leaves the account
+# exactly as it was. One key can be listed on more than one line, so the lines
+# that hold it are counted rather than assumed to be one.
+BEFORE_LIST="$(fingerprints_of "$AUTH_FILE")"
+BEFORE_COUNT="$(printf '%s\n' "$BEFORE_LIST" | grep -c . || true)"
+SUBJECT_COUNT="$(grep -cxF -- "$AUTHKEY_FINGERPRINT" <<< "$BEFORE_LIST" || [[ $? == 1 ]])"
+REMAINING=$(( BEFORE_COUNT - SUBJECT_COUNT ))
+PRESENT="no"
+[[ "$SUBJECT_COUNT" -eq 0 ]] || PRESENT="yes"
+
+echo "  ${AUTHKEY_ACCOUNT} on this host currently authorizes ${BEFORE_COUNT} key(s)."
+
+if [[ "$AUTHKEY_MODE" == "remove" ]]; then
+  if [[ "$PRESENT" == "no" ]]; then
+    echo "  Not authorized here (${AUTHKEY_FINGERPRINT}); nothing to remove."
+    exit 4
+  fi
+  # These hosts accept public keys only, so an account with no key is one nobody
+  # can log in to, and on the shared account that is everyone's way in.
+  if [[ "$REMAINING" -eq 0 ]]; then
+    echo "ERROR: ${AUTHKEY_FINGERPRINT} is the only key ${AUTHKEY_ACCOUNT} authorizes on this host." >&2
+    echo "       Removing it would leave nobody able to log in as ${AUTHKEY_ACCOUNT}." >&2
+    echo "       Nothing has been changed. Authorize the replacement key first, with" >&2
+    echo "       the same command without --remove, then remove this one." >&2
+    exit 1
+  fi
+fi
+
 # sshd silently refuses a key whose file or directory is group- or
 # world-writable, with nothing in the operator's client output to say so. Assert
 # the modes rather than assuming them: this file belongs to an account other
@@ -108,13 +146,6 @@ install -d -m 700 -o "$AUTHKEY_ACCOUNT" -g "$PRIMARY_GROUP" "$SSH_DIR"
 if [[ ! -e "$AUTH_FILE" ]]; then
   : | install_via_tmp "$AUTH_FILE" 600 "$AUTHKEY_ACCOUNT" "$PRIMARY_GROUP"
 fi
-
-BEFORE_LIST="$(fingerprints_of "$AUTH_FILE")"
-BEFORE_COUNT="$(printf '%s\n' "$BEFORE_LIST" | grep -c . || true)"
-PRESENT="no"
-grep -qx -- "$AUTHKEY_FINGERPRINT" <<< "$BEFORE_LIST" && PRESENT="yes"
-
-echo "  ${AUTHKEY_ACCOUNT} on this host currently authorizes ${BEFORE_COUNT} key(s)."
 
 WORK=$(umask 077 && mktemp)
 AUTHKEY_TMPS+=("$WORK")
@@ -140,10 +171,6 @@ if [[ "$AUTHKEY_MODE" == "add" ]]; then
   fi
   printf '%s\n' "$AUTHKEY_KEY_LINE" >> "$WORK"
 else
-  if [[ "$PRESENT" == "no" ]]; then
-    echo "  Not authorized here (${AUTHKEY_FINGERPRINT}); nothing to remove."
-    exit 0
-  fi
   # Filter by fingerprint, one line at a time, so a key written with a different
   # comment or an options prefix is still found. Comments and blank lines are
   # preserved: they may be somebody's note about whose key follows.
@@ -188,14 +215,18 @@ else
     echo "  FAIL key is still in ${AUTH_FILE} after the write" >&2
     FAILED=1
   fi
-  WANT=$(( BEFORE_COUNT - 1 ))
+  WANT="$REMAINING"
 fi
 
-# The check that matters most, and the one an eyeball never makes: exactly one
-# key moved. A rewrite that dropped somebody else's access would satisfy every
+# The check that matters most, and the one an eyeball never makes: only the key
+# named moved. A rewrite that dropped somebody else's access would satisfy every
 # assertion above and this is what catches it.
 if [[ "$AFTER_COUNT" -eq "$WANT" ]]; then
-  echo "  OK   ${AFTER_COUNT} key(s) authorized; exactly one changed"
+  if [[ "$AUTHKEY_MODE" == "remove" && "$SUBJECT_COUNT" -gt 1 ]]; then
+    echo "  OK   ${AFTER_COUNT} key(s) authorized; exactly ${SUBJECT_COUNT} lines removed, each holding this key"
+  else
+    echo "  OK   ${AFTER_COUNT} key(s) authorized; exactly one changed"
+  fi
 else
   echo "  FAIL expected ${WANT} key(s) after this change, found ${AFTER_COUNT}" >&2
   echo "       Another key was added or lost. Inspect ${AUTH_FILE}." >&2

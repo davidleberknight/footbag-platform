@@ -36,7 +36,11 @@
  *     task delegates to it).
  *   - Member profile field writes, which MemberService owns; the wizard's
  *     personal_details task submits through it rather than writing columns.
- *   - Club promotion and leadership confirmation (ClubService).
+ *   - Club promotion, leadership confirmation and which listed clubs an old one may duplicate
+ *     (ClubService). The club card asks whether they are the same club and holds the answer. A
+ *     Yes about an old club that cannot become its own club still completes the task: the
+ *     answer waits on its affiliation row as 'needs_review' until an administrator settles the
+ *     two records, and ClubService applies it then.
  *
  * Serves (all auth-required; an unauthenticated request redirects to /login?returnTo=...):
  *   - GET /register/wizard/:taskType and the per-action sub-paths (the /submit POSTs, the
@@ -160,6 +164,7 @@ import { BirthDateParts } from '../lib/birthDate';
 import { INVALID_TEXT_ENCODING_MESSAGE, sanitizeUserText } from '../lib/textSanitizer';
 import { memberService } from './memberService';
 import { clubService } from './clubService';
+import { IndistinctClubError, type PossibleDuplicate } from './clubDuplicates';
 import { subdivisionsForCountry } from './countryUtils';
 import {
   classifyBootstrapLeader,
@@ -330,6 +335,15 @@ export type OnboardingTaskState = typeof TASK_STATES[number];
 // a former membership, because a co-leader is always a current member.
 function buildClubCapHitNoticeMessage(clubName: string): string {
   return `You are at the three current-club limit, so ${clubName} was recorded as a former membership. To make it current, leave one of your current clubs from your profile after onboarding.`;
+}
+
+function buildClubNeedsReviewNoticeMessage(clubName: string, listedClubName: string | null): string {
+  // Two records of one name cannot be told apart by naming both.
+  const named = listedClubName !== null && listedClubName.toLowerCase() !== clubName.toLowerCase();
+  const check = named
+    ? `whether ${clubName} and ${listedClubName} are the same club, and will add you to the right one`
+    : `${clubName}, and will add you to the right club`;
+  return `Thanks. An administrator will check ${check}. You can carry on.`;
 }
 
 function buildClubResolvedNoticeMessage(
@@ -541,6 +555,8 @@ type HeldClubAnswer =
       activitySignal: ActivitySignal;
       insightNote: string | null;
       promotion: HeldPromotion | null;
+      /** The listed club the member says the card's old record is. */
+      sameClubId?: string | null;
       heldAt: string;
     }
   | { kind: 'disambiguation'; selectedId: string | null; allIds: string[]; heldAt: string }
@@ -899,6 +915,11 @@ export interface WizardMembershipCard {
   needsRegion: boolean;
   regionQuestionLabel: string;
   regionOptions: Array<{ value: string; label: string }>;
+  /**
+   * The clubs already listed that this old record may be, as answers to one more
+   * question; empty when the record has a club or nothing listed matches.
+   */
+  sameClubOptions: Array<{ value: string; label: string }>;
 }
 
 export interface WizardLeadershipCard {
@@ -1071,6 +1092,8 @@ function listWizardCardsForMember(memberId: string): WizardCard[] {
       regionOptions:       needsRegion
         ? subdivisions.map((s) => ({ value: s.label, label: s.label }))
         : [],
+      sameClubOptions: clubService.listedClubsMatchingRecord(r.candidate_id)
+        .map((c) => ({ value: c.id, label: `Yes, it is ${c.name}` })),
     };
   };
 
@@ -1158,7 +1181,8 @@ type ClubAffiliationsBranch =
   | 'idempotent'
   | 'declined'
   | 'confirmed'
-  | 'cap_hit';
+  | 'cap_hit'
+  | 'needs_review';
 
 interface ClubAffiliationsResult {
   branch: ClubAffiliationsBranch;
@@ -1205,10 +1229,18 @@ function readSignalsForCandidate(candidateId: string): {
   return { structural, modifiers, rows };
 }
 
+function hasAnswerAwaitingReview(memberId: string): boolean {
+  const { legacy_member_id: legacyId, historical_person_id: personId } = findIdentityAnchors(memberId);
+  return (legacyPersonClubAffiliations.countAwaitingReviewForAnchors.get(
+    legacyId, legacyId, personId, personId,
+  ) as { c: number }).c > 0;
+}
+
 function maybeCompleteClubAffiliationsTask(memberId: string): 'in_progress' | 'completed' {
   // The task is multi-card: completion fires only when the member has no
-  // remaining unresolved cards AND holds a current club affiliation, which is
-  // the recorded answer that finishes the step. A member whose cards all
+  // remaining unresolved cards AND holds a current club affiliation, or a Yes
+  // waiting on an administrator, either of which is the recorded answer that
+  // finishes the step. A member whose cards all
   // resolved without a confirmed club stays 'in_progress' so the wrap-up
   // landing renders and waits for the explicit no-club answer, the only other
   // way the task completes.
@@ -1217,7 +1249,7 @@ function maybeCompleteClubAffiliationsTask(memberId: string): 'in_progress' | 'c
   const remaining = listWizardCardsForMember(memberId);
   if (remaining.length > 0) return 'in_progress';
   const current = (memberClubAffiliations.countCurrentByMemberId.get(memberId) as { c: number }).c;
-  if (current === 0) return 'in_progress';
+  if (current === 0 && !hasAnswerAwaitingReview(memberId)) return 'in_progress';
   if (replayMode === 'off') completeTask(memberId, 'club_affiliations');
   return 'completed';
 }
@@ -1227,6 +1259,7 @@ function submitMembershipResponse(
   candidateId: string,
   userDecision: 'confirm' | 'correct' | 'decline',
   activitySignal: ActivitySignal | null,
+  placement: { listedClubId?: string; holdForReview?: boolean } = {},
 ): ClubAffiliationsResult {
   const affiliation = legacyPersonClubAffiliations.findById.get(candidateId) as
     | LegacyPersonClubAffiliationRow
@@ -1242,6 +1275,7 @@ function submitMembershipResponse(
     candidateId,
     memberId,
     treatAsDecline ? 'decline' : 'confirm',
+    placement,
   );
 
   // The activity signal feeds the viability predicate independently of the
@@ -1293,7 +1327,9 @@ function submitMembershipResponse(
           ? 'wizard.club_affiliations.confirmed'
           : result.branch === 'declined'
             ? 'wizard.club_affiliations.declined'
-            : 'wizard.club_affiliations.cap_hit',
+            : result.branch === 'needs_review'
+              ? 'wizard.club_affiliations.needs_review'
+              : 'wizard.club_affiliations.cap_hit',
       actorType:     'member',
       actorMemberId: memberId,
       entityType:    'legacy_person_club_affiliation',
@@ -1310,14 +1346,9 @@ function submitMembershipResponse(
     });
   }
 
-  const branch: ClubAffiliationsBranch =
-    result.branch === 'confirmed'  ? 'confirmed'
-    : result.branch === 'declined' ? 'declined'
-    : result.branch === 'cap_hit'  ? 'cap_hit'
-    : 'idempotent';
   const taskState = maybeCompleteClubAffiliationsTask(memberId);
   return {
-    branch,
+    branch:         result.branch,
     classification: 'none',
     actualRole:     null,
     resolvedClubId: result.resolvedClubId,
@@ -1488,16 +1519,32 @@ function submitClubAffiliationsResponse(
  * Apply one club card answer: create the club first when the confirmed card's
  * candidate has none, then record the answer, then the optional note. Runs
  * inside a transaction, both when the wizard rehearses an answer and when
- * completion applies it. Returns the outcome and the club name the card showed.
+ * completion applies it. Returns the outcome, the club name the card showed, and
+ * the listed club a Yes is waiting to be told apart from.
  */
 function applyClubCard(
   memberId: string,
   answer: Extract<HeldClubAnswer, { kind: 'card' }>,
-): { result: ClubAffiliationsResult; clubName: string } {
+): { result: ClubAffiliationsResult; clubName: string; reviewWith: string | null } {
   const { candidateId, card, userDecision, activitySignal, insightNote } = answer;
   assertCandidateOwnership(memberId, candidateId, card);
+  let placement: { listedClubId?: string; holdForReview?: boolean } = {};
+  let reviewWith: string | null = null;
   if (card === 'membership' && userDecision === 'confirm' && answer.promotion) {
-    promoteIfUnmappedInTx(memberId, candidateId, answer.promotion);
+    // Read again here rather than trusted from when the member answered: the
+    // listed club may have been archived, or the record settled, in between.
+    const same = answer.sameClubId ? listedClubFor(candidateId, answer.sameClubId) : undefined;
+    if (same) {
+      placement = { listedClubId: same.id };
+    } else {
+      try {
+        promoteIfUnmappedInTx(memberId, candidateId, answer.promotion);
+      } catch (err) {
+        if (!(err instanceof IndistinctClubError)) throw err;
+        placement = { holdForReview: true };
+        reviewWith = err.listed?.name ?? null;
+      }
+    }
   }
   const resolvedCard = listWizardCardsForMember(memberId).find(
     (c): c is WizardMembershipCard | WizardLeadershipCard =>
@@ -1505,7 +1552,7 @@ function applyClubCard(
   );
   const clubName = resolvedCard?.clubName ?? 'that club';
   const result = card === 'membership'
-    ? submitMembershipResponse(memberId, candidateId, userDecision, activitySignal)
+    ? submitMembershipResponse(memberId, candidateId, userDecision, activitySignal, placement)
     : submitLeadershipResponse(memberId, candidateId, userDecision, activitySignal);
   // The note is invited once per member and stored with the answer, keyed to
   // the club the answer resolved to; a membership answer on a candidate with no
@@ -1529,7 +1576,7 @@ function applyClubCard(
       );
     }
   }
-  return { result, clubName };
+  return { result, clubName, reviewWith };
 }
 
 /**
@@ -1542,7 +1589,7 @@ function applyClubCard(
 function holdClubCardAnswer(
   memberId: string,
   answer: Extract<HeldClubAnswer, { kind: 'card' }>,
-): { result: ClubAffiliationsResult; clubName: string } {
+): ReturnType<typeof applyClubCard> {
   if (isOnboardingComplete(memberId)) {
     return transaction(() => applyClubCard(memberId, answer));
   }
@@ -1585,6 +1632,10 @@ export type WizardFlash =
   | {
       kind: 'WIZARD_CLUB_CAP_HIT';
       payload: { clubName: string };
+    }
+  | {
+      kind: 'WIZARD_CLUB_NEEDS_REVIEW';
+      payload: { clubName: string; listedClubName: string | null };
     };
 
 // Per-method `formState` shapes carried in the `validation_error` arm
@@ -2222,16 +2273,32 @@ function unmappedCandidateFor(
   return candidate;
 }
 
+// The listed club a member named as the card's old record, if the duplicate rule
+// still matches the two; a club id the card never offered finds nothing.
+function listedClubFor(affiliationId: string, clubId: string): PossibleDuplicate | undefined {
+  const candidate = unmappedCandidateFor(affiliationId);
+  return candidate
+    ? clubService.listedClubsMatchingRecord(candidate.id).find((c) => c.id === clubId)
+    : undefined;
+}
+
 // When the member answers: what creating the club will need, with every
-// refusal checked now. Null when the card's candidate needs no club created.
+// refusal checked now. Null when the card's candidate needs no club created. A
+// record nothing tells apart from a listed club is not refused: signing up goes
+// on, and the answer waits for an administrator unless that changes first.
 async function prepareCardPromotion(
   affiliationId: string,
   region: string | null,
 ): Promise<HeldPromotion | null> {
   const candidate = unmappedCandidateFor(affiliationId);
   if (!candidate) return null;
-  const prepared = await clubService.preparePromotion(candidate.id, region);
-  return prepared.branch === 'promotable' ? { region, externalUrl: prepared.externalUrl } : null;
+  try {
+    const prepared = await clubService.preparePromotion(candidate.id, region);
+    return prepared.branch === 'promotable' ? { region, externalUrl: prepared.externalUrl } : null;
+  } catch (err) {
+    if (err instanceof IndistinctClubError) return { region, externalUrl: null };
+    throw err;
+  }
 }
 
 // Inside a transaction: create the club the confirmed card's candidate lacks.
@@ -2347,10 +2414,16 @@ async function processClubAffiliationsSubmit(
   const alreadyHeld = readHeldClubAnswers(memberId).some((held) =>
     held.kind === 'card' && held.candidateId === candidateId);
   let promotion: HeldPromotion | null = null;
+  let sameClubId: string | null = null;
   if (kindRaw === 'membership' && userDecision === 'confirm' && !alreadyHeld) {
     const clubRegion = typeof body.clubRegion === 'string' ? body.clubRegion.trim() : '';
+    const named = typeof body.sameClub === 'string' ? listedClubFor(candidateId, body.sameClub) : undefined;
+    sameClubId = named?.id ?? null;
     try {
-      promotion = await prepareCardPromotion(candidateId, clubRegion || null);
+      // Joining a listed club creates nothing, so it needs no region or address.
+      promotion = named
+        ? { region: clubRegion || null, externalUrl: null }
+        : await prepareCardPromotion(candidateId, clubRegion || null);
     } catch (err) {
       if (err instanceof ValidationError) {
         return { kind: 'validation_error', formState: null, message: err.message };
@@ -2362,7 +2435,7 @@ async function processClubAffiliationsSubmit(
   // The answer is rehearsed on top of what the member already holds and then
   // held; a repeat of an answer already given (an idempotent outcome) holds
   // nothing new and carries no note.
-  let held: { result: ClubAffiliationsResult; clubName: string };
+  let held: ReturnType<typeof applyClubCard>;
   try {
     held = holdClubCardAnswer(memberId, {
       kind: 'card',
@@ -2372,6 +2445,7 @@ async function processClubAffiliationsSubmit(
       activitySignal: rawSignal as ActivitySignal,
       insightNote,
       promotion,
+      sameClubId,
       heldAt: new Date().toISOString(),
     });
   } catch (err) {
@@ -2399,6 +2473,17 @@ async function processClubAffiliationsSubmit(
       flash: {
         kind: 'WIZARD_CLUB_CAP_HIT',
         payload: { clubName },
+      },
+    };
+  }
+  if (result.branch === 'needs_review') {
+    // Like the cap, this ending is not the one the member expects, so they read
+    // it beside the step before moving on.
+    return {
+      kind: 'retry_same',
+      flash: {
+        kind: 'WIZARD_CLUB_NEEDS_REVIEW',
+        payload: { clubName, listedClubName: held.reviewWith },
       },
     };
   }
@@ -2437,6 +2522,7 @@ export const memberOnboardingService = {
   completeTaskIfOutstanding,
   buildClubCapHitNoticeMessage,
   buildClubInsightPrompt,
+  buildClubNeedsReviewNoticeMessage,
   buildClubResolvedNoticeMessage,
   submitTaskResponse,
   submitClubAffiliationsResponse,

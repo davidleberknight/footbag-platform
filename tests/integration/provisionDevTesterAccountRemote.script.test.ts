@@ -663,6 +663,29 @@ describe('placing the sealed onboarding in the person\'s home', () => {
     expect(mode.stdout.trim()).toBe('600');
   });
 
+  it('stops with exit 130 when interrupted mid-write, leaving no copy of the sealed file behind', () => {
+    // Defect caught: the handler cleaning up and returning, so the half goes on
+    // to its next command after being told to stop. The stand-in installs the
+    // file and reports success, so only the handler can end the run.
+    const home = addAccount(LEAVER, ['leaver']);
+    const tmp = join(host, 'tmp');
+    mkdirSync(tmp);
+    writeFileSync(join(host, 'bin', 'install'), [
+      '#!/usr/bin/env bash',
+      STUBS.install,
+      `ls ${JSON.stringify(tmp)} > "$FAKE/copies-at-write"`,
+      'kill -INT "$SCRIPT_PID"',
+      'exit 0',
+    ].join('\n'));
+    const body = readFileSync(script, 'utf-8');
+    writeFileSync(script, `export SCRIPT_PID=$$ TMPDIR=${JSON.stringify(tmp)}\n${body}`);
+    const r = runPlace('sealed body\n');
+    expect(r.status, r.stderr).toBe(130);
+    expect(r.stdout).not.toContain(`Placed ${join(home, DELIVERY)}`);
+    expect(readFileSync(join(host, 'copies-at-write'), 'utf-8')).not.toBe('');
+    expect(readdirSync(tmp)).toEqual([]);
+  });
+
   it('replaces one placed earlier, as a reissue does', () => {
     const home = addAccount(LEAVER, ['leaver']);
     writeFileSync(join(home, DELIVERY), 'the earlier delivery\n');

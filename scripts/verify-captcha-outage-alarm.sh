@@ -86,7 +86,11 @@ fi
 
 WORK="$(mktemp -d)"
 cleanup() { rm -rf -- "$WORK"; }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+# A signal ends the run; a handler that only cleaned up would return to it.
+trap "trap '' HUP INT TERM; exit 130" INT
+trap "trap '' HUP INT TERM; exit 143" TERM
+trap "trap '' HUP INT TERM; exit 129" HUP
 
 PASS=0
 FAIL=0

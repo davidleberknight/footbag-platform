@@ -253,6 +253,13 @@ adminRouter.get('/club-cleanup',              adminClubCleanupController.index);
 adminRouter.post('/club-cleanup/claim',       adminClubCleanupController.claim);
 adminRouter.post('/club-cleanup/bulk-resolve', adminClubCleanupController.bulkResolve);
 adminRouter.post('/club-cleanup/apply-rules', adminClubCleanupController.applyRules);
+// The longer confirm path first, as elsewhere: combining previews and writes
+// only on confirm, because nothing on the site can undo it.
+adminRouter.get('/club-cleanup/combine',          adminClubCleanupController.combinePage);
+adminRouter.post('/club-cleanup/combine/confirm', adminClubCleanupController.confirmCombine);
+adminRouter.post('/club-cleanup/combine',         adminClubCleanupController.previewCombine);
+// Before the club route below, which would read "duplicates" as a club id.
+adminRouter.post('/club-cleanup/duplicates/resolve', adminClubCleanupController.resolveDuplicate);
 adminRouter.post('/club-cleanup/:clubId/resolve', adminClubCleanupController.resolve);
 adminRouter.post('/club-cleanup/:clubId/contact-members', adminClubCleanupController.contactMembers);
 adminRouter.post('/club-cleanup/:clubId/contact-coleaders', adminClubCleanupController.contactCoLeaders);

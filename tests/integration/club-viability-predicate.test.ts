@@ -338,6 +338,7 @@ describe('candidate-flag group', () => {
     const badge = clubCleanupService.getBacklogBadge();
     const vm = clubCleanupService.getCleanupQueuePage();
     const visibleCount = vm.content.itemGroups.flatMap(g => g.items).length
+      + vm.content.duplicates.length
       + vm.content.ruleDemotions.length
       + vm.content.residue.length
       + vm.content.candidates.length

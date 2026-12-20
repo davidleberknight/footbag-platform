@@ -23,6 +23,21 @@ let keyDir: string;
 let callLog: string;
 let stored: string;
 
+/**
+ * Lines for an AWS stand-in. AWS_FAIL names the call that fails ("ssm
+ * get-parameter") and AWS_FAIL_WITH what it prints, after a blank line as the
+ * CLI does; AWS_SIGNAL names a signal the script receives while its write is in
+ * flight.
+ */
+const FAIL_AS_TOLD = [
+  'if [[ "$1 $2" == "${AWS_FAIL:-}" ]]; then printf \'\\n%s\\n\' "$AWS_FAIL_WITH" >&2; exit 254; fi',
+  'if [[ "$1 $2" == "ssm put-parameter" && -n "${AWS_SIGNAL:-}" ]]; then kill "-$AWS_SIGNAL" "$PPID"; fi',
+];
+const awsError = (code: string, operation: string, text: string) => `An error occurred (${code}) when calling the ${operation} operation: ${text}`;
+const EXPIRED = awsError('ExpiredTokenException', 'GetParameter', 'The security token included in the request is expired');
+const THROTTLED = awsError('ThrottlingException', 'GetParameter', 'Rate exceeded');
+const NOT_FOUND = `${awsError('ParameterNotFound', 'GetParameter', '')}`;
+
 beforeEach(() => {
   dir = createScratchDir('archive-signing-key');
   keyDir = join(dir, 'keys');
@@ -35,6 +50,7 @@ beforeEach(() => {
   writeFileSync(join(bin, 'aws'), [
     '#!/usr/bin/env bash',
     `echo "aws $*" >> ${JSON.stringify(callLog)}`,
+    ...FAIL_AS_TOLD,
     'case "$1 $2" in',
     '  "ssm get-parameter")',
     `    [[ " $* " == *" --with-decryption "* ]] && cat ${JSON.stringify(stored)}`,
@@ -50,15 +66,19 @@ beforeEach(() => {
 
 afterEach(() => removeScratch(dir));
 
-function store(target: string) {
-  writeFileSync(join(keyDir, `archive-signing-key-${target}.pem`), `signing-key-for-${target}`);
-  const res = spawnSync('bash', [SCRIPT, '--target', target, '--profile', 'p', '--key-dir', keyDir, 'store'], {
+function act(action: string, target: string, extra: NodeJS.ProcessEnv = {}) {
+  const res = spawnSync('bash', [SCRIPT, '--target', target, '--profile', 'p', '--key-dir', keyDir, action], {
     encoding: 'utf-8',
     input: '',
-    env: { ...process.env, PATH: `${join(dir, 'bin')}:${process.env.PATH ?? ''}` },
+    env: { ...process.env, PATH: `${join(dir, 'bin')}:${process.env.PATH ?? ''}`, ...extra },
     ...SPAWN_GUARD,
   });
   return { status: res.status, out: `${res.stdout ?? ''}${res.stderr ?? ''}` };
+}
+
+function store(target: string, extra: NodeJS.ProcessEnv = {}) {
+  writeFileSync(join(keyDir, `archive-signing-key-${target}.pem`), `signing-key-for-${target}`);
+  return act('store', target, extra);
 }
 
 const calls = () => (existsSync(callLog) ? readFileSync(callLog, 'utf-8') : '');
@@ -114,6 +134,32 @@ describe('provision-archive-signing-key.sh store', () => {
     expect(same.out).toMatch(/already holds this key/);
     expect(calls()).not.toMatch(/put-parameter/);
   });
+
+  it('tells the operator to apply the archive stack only when AWS says the parameter does not exist', () => {
+    // Defect caught: an expired credential or a throttled call is reported as a
+    // missing parameter, and the operator is sent to a Terraform apply nobody needs.
+    for (const message of [EXPIRED, THROTTLED]) {
+      const r = store('staging', { AWS_FAIL: 'ssm get-parameter', AWS_FAIL_WITH: message });
+      expect(r.status, r.out).toBe(1);
+      expect(r.out).toContain(message);
+      expect(r.out).not.toMatch(/does not exist|apply the archive stack/);
+    }
+    const absent = store('staging', { AWS_FAIL: 'ssm get-parameter', AWS_FAIL_WITH: NOT_FOUND });
+    expect(absent.status, absent.out).toBe(1);
+    expect(absent.out).toMatch(/does not exist[\s\S]*apply the archive stack/);
+    expect(calls()).not.toMatch(/put-parameter/);
+  });
+
+  it.each([
+    ['TERM', 143],
+    ['HUP', 129],
+  ])('ends on a %s instead of carrying on to report the key stored', (signal, status) => {
+    // Defect caught: a terminated run cleans up and goes on with its next
+    // command, reporting a success after it was told to stop.
+    const r = store('staging', { AWS_SIGNAL: signal });
+    expect(r.status, r.out).toBe(status);
+    expect(r.out).not.toMatch(/Stored the private key/);
+  });
 });
 
 describe('provision-archive-signing-key.sh all', () => {
@@ -167,6 +213,7 @@ describe('provision-archive-signing-key.sh rotate and promote: what the operator
     writeFileSync(join(dir, 'bin', 'aws'), [
       '#!/usr/bin/env bash',
       `echo "aws $*" >> ${JSON.stringify(callLog)}`,
+      ...FAIL_AS_TOLD,
       'case "$1 $2" in',
       '  "ssm get-parameter")',
       '    if [[ " $* " == *" /footbag/staging/app/archive_key_pair_id "* ]]; then',
@@ -217,5 +264,110 @@ describe('provision-archive-signing-key.sh rotate and promote: what the operator
     expect(existsSync(join(keyDir, 'archive-signing-key-staging-next.pem'))).toBe(false);
     expect(r.stdout).toMatch(/once one session lifetime has passed/);
     expect(r.stdout).not.toMatch(/a day/);
+  });
+
+  it('Ctrl-C at the rotation\'s prompt ends the run at once, leaving the stored key as it was', () => {
+    // Defect caught: the interrupt is swallowed and the run goes on waiting at
+    // the prompt, so the operator who stopped it has not stopped it.
+    const before = readFileSync(stored, 'utf-8');
+    const r = spawnAtTerminal(
+      `bash '${SCRIPT}' --target staging --profile p --key-dir '${keyDir}' rotate`,
+      { typed: ['\x03', 'APPLY\n'], env: env() },
+    );
+    expect(r.stdout).toContain('Type APPLY to rotate it');
+    expect(r.status, `${r.stdout}${r.stderr}`).toBe(130);
+    expect(readFileSync(stored, 'utf-8')).toBe(before);
+    expect(calls()).not.toMatch(/put-parameter/);
+  });
+
+  it('rotate stops with AWS\'s message when CloudFront cannot be read, and says unregistered only of a key it read', () => {
+    // Defect caught: a throttled read of a registered key is reported as the key
+    // not being registered, and the operator is sent to a Terraform apply.
+    const message = awsError('Throttling', 'GetPublicKey', 'Rate exceeded');
+    const throttled = act('rotate', 'staging', { AWS_FAIL: 'cloudfront get-public-key', AWS_FAIL_WITH: message });
+    expect(throttled.status, throttled.out).toBe(1);
+    expect(throttled.out).toContain(message);
+    expect(throttled.out).toMatch(/K1NEXT could not be read/);
+    expect(throttled.out).not.toMatch(/not registered|terraform/i);
+
+    // The one key CloudFront lists is now some other key: that is unregistered.
+    const listed = readFileSync(join(keyDir, 'archive-signing-key-staging.pub'), 'utf-8');
+    const aws = join(dir, 'bin', 'aws');
+    writeFileSync(join(dir, 'other.pub'), listed);
+    writeFileSync(aws, readFileSync(aws, 'utf-8').replace(join(keyDir, 'archive-signing-key-staging-next.pub'), join(dir, 'other.pub')));
+    const unregistered = act('rotate', 'staging');
+    expect(unregistered.status, unregistered.out).toBe(1);
+    expect(unregistered.out).toMatch(/not registered with CloudFront/);
+    expect(calls()).not.toMatch(/put-parameter/);
+  });
+
+  it('rotate says the next key is unregistered when CloudFront holds no public key at all', () => {
+    // Defect caught: the CLI prints None for an empty list, and asking CloudFront
+    // for a key of that name turns "nothing registered yet" into a read failure,
+    // so the operator is never told to apply the values.
+    const aws = join(dir, 'bin', 'aws');
+    const stub = readFileSync(aws, 'utf-8');
+    expect(stub).toContain('echo K1NEXT');
+    writeFileSync(aws, stub.replace('echo K1NEXT', 'echo None'));
+    const r = act('rotate', 'staging', {
+      AWS_FAIL: 'cloudfront get-public-key',
+      AWS_FAIL_WITH: awsError('NoSuchPublicKey', 'GetPublicKey', 'The specified public key does not exist.'),
+    });
+    expect(r.status, r.out).toBe(1);
+    expect(r.out).toMatch(/the next key is not registered with CloudFront/);
+    expect(r.out).not.toMatch(/could not be read/);
+    expect(calls()).not.toMatch(/put-parameter/);
+  });
+
+  it('status says a stored value that is no key is unusable, not a key that differs', () => {
+    // Defect caught: a damaged or mistyped value is reported as another signing
+    // key, so the operator looks for a keypair that does not exist.
+    writeFileSync(stored, 'neither a placeholder nor a key');
+    const r = act('status', 'staging');
+    expect(r.status, r.out).toBe(0);
+    expect(r.out).toMatch(/SSM parameter: +present[^\n]*no usable key/);
+    expect(r.out).not.toMatch(/match:/);
+  });
+
+  it('promote reads a failed read of the stored key as unread, not as a rotation that never happened', () => {
+    // Defect caught: an expired credential sends the operator to run a rotation
+    // that has already been done.
+    const failed = act('promote', 'staging', { AWS_FAIL: 'ssm get-parameter', AWS_FAIL_WITH: EXPIRED });
+    expect(failed.status, failed.out).toBe(1);
+    expect(failed.out).toContain(EXPIRED);
+    expect(failed.out).not.toMatch(/Run it first/);
+
+    // The old key is still stored, so here the rotation really is missing.
+    const unrotated = act('promote', 'staging');
+    expect(unrotated.status, unrotated.out).toBe(1);
+    expect(unrotated.out).toMatch(/Run it first/);
+    expect(existsSync(join(keyDir, 'archive-signing-key-staging-next.pem'))).toBe(true);
+  });
+
+  it('status tells a stored key, a placeholder, a missing parameter and a failed read apart', () => {
+    // Defect caught: a failed read is reported as a missing parameter with exit
+    // zero, so the operator applies Terraform for what is a credential fault.
+    const matching = act('status', 'staging');
+    expect(matching.status, matching.out).toBe(0);
+    expect(matching.out).toMatch(/match: +yes/);
+
+    writeFileSync(stored, readFileSync(join(keyDir, 'archive-signing-key-staging-next.pem'), 'utf-8'));
+    expect(act('status', 'staging').out).toMatch(/match: +NO/);
+
+    writeFileSync(stored, 'TODO-placeholder');
+    const placeholder = act('status', 'staging');
+    expect(placeholder.status, placeholder.out).toBe(0);
+    expect(placeholder.out).toMatch(/SSM parameter: +present[^\n]*placeholder/);
+
+    const absent = act('status', 'staging', { AWS_FAIL: 'ssm get-parameter', AWS_FAIL_WITH: NOT_FOUND });
+    expect(absent.status, absent.out).toBe(0);
+    expect(absent.out).toMatch(/SSM parameter: +ABSENT[^\n]*apply the archive stack first/);
+
+    for (const message of [EXPIRED, THROTTLED]) {
+      const unreadable = act('status', 'staging', { AWS_FAIL: 'ssm get-parameter', AWS_FAIL_WITH: message });
+      expect(unreadable.status, unreadable.out).toBe(1);
+      expect(unreadable.out).toContain(message);
+      expect(unreadable.out).not.toMatch(/SSM parameter: +ABSENT|apply the archive stack/);
+    }
   });
 });

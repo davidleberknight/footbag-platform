@@ -123,7 +123,8 @@ describe('a club whose website failed its check', () => {
       ['cleanup-site-live', 'Live Site Club', null],
     ] as const) {
       insertClub(db, {
-        id, name, external_url: 'https://example.com/',
+        // A town of its own, so neither is also listed as a possible duplicate.
+        id, name, city: `${name} Town`, external_url: 'https://example.com/',
         external_url_validated_at: reason ? null : '2026-01-01T00:00:00.000Z', external_url_quarantine_reason: reason,
       });
     }

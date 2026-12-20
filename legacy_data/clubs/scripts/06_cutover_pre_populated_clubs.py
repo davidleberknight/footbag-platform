@@ -11,8 +11,9 @@ to that `clubs.id`. The mapping is the audit link that lets bootstrap
 leaders (item 3b) attach by FK to `clubs.id`.
 
 Scope (per IP constraints):
-  - Eligible rows only (`bootstrap_eligible=1`). onboarding_visible,
-    dormant, and junk candidates are not touched.
+  - A club is created for eligible rows only (`bootstrap_eligible=1`). The one
+    other row written is the retired half of a ruled duplicate pair: it maps to
+    the kept record's club, or is closed when the kept record has none.
   - No leaders loaded here (item 3b deferred).
   - No schema changes.
   - No classifier rule changes.
@@ -88,6 +89,17 @@ STAMP_SQL = """
     WHERE legacy_club_key = ?
 """
 
+# A ruled duplicate with no live club to point at is closed the way an
+# administrator closes an old record, so nobody is asked to rule on it again.
+RETIRE_SQL = """
+    UPDATE legacy_club_candidates
+    SET lifecycle_state = 'archived',
+        updated_at = ?,
+        updated_by = 'cutover_06',
+        version = version + 1
+    WHERE legacy_club_key = ?
+"""
+
 
 class CutoverPlan:
     """What this run would write, decided before anything is written.
@@ -102,6 +114,7 @@ class CutoverPlan:
         self.tag_inserts: list[tuple] = []
         self.club_inserts: list[tuple] = []
         self.stamps: list[tuple] = []
+        self.retirements: list[tuple] = []
         self.audit: list[dict] = []
         self.before_candidates: list[tuple] = []
         self.counters: dict[str, int] = {}
@@ -110,11 +123,12 @@ class CutoverPlan:
 
 
 def make_snapshot(candidate_keys: set[str], club_ids: set[str], tag_ids: set[str]):
-    """The rows this run would disturb: the candidates it would stamp, and the
-    presence of the club and tag ids it would insert."""
+    """The rows this run would disturb: the candidates it would stamp or retire,
+    and the presence of the club and tag ids it would insert."""
     def snapshot(conn):
         rows = [("candidate",) + tuple(row) for row in conn.execute(
-            "SELECT legacy_club_key, mapped_club_id, updated_at, updated_by, version "
+            "SELECT legacy_club_key, mapped_club_id, updated_at, updated_by, version, "
+            "lifecycle_state "
             "FROM legacy_club_candidates ORDER BY legacy_club_key"
         ) if row[0] in candidate_keys]
         rows += [("club", row[0]) for row in conn.execute(
@@ -129,9 +143,10 @@ def rollback_statements(plan: CutoverPlan) -> list[str]:
     """Undo in the order the foreign keys allow: unstamp the candidates that
     point at the new clubs, then drop those clubs, then the tags they carried."""
     lines = []
-    for key, mapped, updated_at, updated_by, version in plan.before_candidates:
+    for key, mapped, updated_at, updated_by, version, lifecycle in plan.before_candidates:
         lines.append(
             f"UPDATE legacy_club_candidates SET mapped_club_id = {sql_literal(mapped)}, "
+            f"lifecycle_state = {sql_literal(lifecycle)}, "
             f"updated_at = {sql_literal(updated_at)}, "
             f"updated_by = {sql_literal(updated_by)}, "
             f"version = {sql_literal(version)} "
@@ -257,7 +272,8 @@ def main() -> int:
         all_candidates = con.execute(
             """
             SELECT legacy_club_key, display_name, city, country, bootstrap_eligible,
-                   classification, mapped_club_id, updated_at, updated_by, version
+                   classification, mapped_club_id, updated_at, updated_by, version,
+                   lifecycle_state
             FROM legacy_club_candidates
             ORDER BY legacy_club_key
             """
@@ -266,7 +282,7 @@ def main() -> int:
         # already pointing at the right club changes nothing, and that has to be
         # known here for the audit to say so before the write.
         current_mapping = {row[0]: row[6] for row in all_candidates}
-        candidate_before = {row[0]: (row[0], row[6], row[7], row[8], row[9])
+        candidate_before = {row[0]: (row[0], row[6], row[7], row[8], row[9], row[10])
                             for row in all_candidates}
 
         if not all_candidates:
@@ -398,7 +414,7 @@ def main() -> int:
         mappings_unchanged = 0
         candidates_skipped_no_club = 0
         duplicates_merged = 0
-        duplicates_unmapped = 0
+        duplicates_retired = 0
         missing_seed: list[str] = []
 
         dup_map = load_duplicate_canonical_map()
@@ -455,12 +471,18 @@ def main() -> int:
                 # was promoted to a clubs row. When both rows in a duplicate pair
                 # classify below pre_populate, neither is promoted, so there is no
                 # clubs row to point at; stamping mapped_club_id here would
-                # FK-fail. Leave the duplicate unmapped, exactly like any other
-                # non-promoted candidate: it still surfaces through onboarding.
+                # FK-fail. Its people already sit on the canonical record, which
+                # is the one onboarding asks about, so the duplicate is retired
+                # rather than left for an administrator to rule on a second time.
                 if canonical_club_id not in clubs_present:
-                    duplicates_unmapped += 1
+                    already_closed = candidate_before[legacy_key][5] is not None
+                    if not already_closed:
+                        plan.retirements.append((ts, legacy_key))
+                        plan.before_candidates.append(candidate_before[legacy_key])
+                        duplicates_retired += 1
                     plan.audit.append({
-                        "action": "skip", "legacy_club_key": legacy_key,
+                        "action": "skip" if already_closed else "retire",
+                        "legacy_club_key": legacy_key,
                         "club_id": canonical_club_id, "tag_id": "",
                         "club_name": display_name or "",
                         "old_mapped_club_id": current_mapping.get(legacy_key) or "",
@@ -571,7 +593,7 @@ def main() -> int:
             "mappings_written": mappings_written,
             "mappings_unchanged": mappings_unchanged,
             "duplicates_merged": duplicates_merged,
-            "duplicates_unmapped": duplicates_unmapped,
+            "duplicates_retired": duplicates_retired,
             "candidates_skipped_no_club": candidates_skipped_no_club,
         }
         return plan
@@ -587,26 +609,28 @@ def main() -> int:
     contract.plan(
         con,
         snapshot=make_snapshot(
-            {key for _club, _ts, key in plan.stamps},
+            {key for _club, _ts, key in plan.stamps} | {key for _ts, key in plan.retirements},
             {row[0] for row in plan.club_inserts},
             {row[0] for row in plan.tag_inserts},
         ),
         audit_rows=plan.audit,
         rollback_sql=rollback_statements(plan),
-        rollback_note=("Unstamps the candidates this run would map, then removes the "
+        rollback_note=("Restores the candidates this run would map or retire, then removes the "
                        "club rows it would create and the tags they carry, in that "
                        "order because the foreign keys point that way. Clubs and tags "
                        "that were already there are not touched."),
     )
     report_artifacts(
         contract,
-        len(plan.club_inserts) + len(plan.tag_inserts) + len(plan.stamps),
+        len(plan.club_inserts) + len(plan.tag_inserts) + len(plan.stamps)
+        + len(plan.retirements),
     )
 
     def write(cur) -> None:
         cur.executemany(TAG_INSERT_SQL, plan.tag_inserts)
         cur.executemany(CLUB_INSERT_SQL, plan.club_inserts)
         cur.executemany(STAMP_SQL, plan.stamps)
+        cur.executemany(RETIRE_SQL, plan.retirements)
 
     written = contract.apply(con, write)
 
@@ -619,7 +643,7 @@ def main() -> int:
     mappings_written = counters["mappings_written"] if written else 0
     mappings_unchanged = counters["mappings_unchanged"]
     duplicates_merged = counters["duplicates_merged"] if written else 0
-    duplicates_unmapped = counters["duplicates_unmapped"]
+    duplicates_retired = counters["duplicates_retired"] if written else 0
     candidates_skipped_no_club = counters["candidates_skipped_no_club"]
     missing_seed = plan.missing_seed
 
@@ -633,7 +657,7 @@ def main() -> int:
     print(f"  candidate mappings written: {mappings_written}")
     print(f"  candidate mappings unchanged (already set): {mappings_unchanged}")
     print(f"  duplicates merged (entry B → entry A): {duplicates_merged}")
-    print(f"  duplicates left unmapped (canonical not promoted): {duplicates_unmapped}")
+    print(f"  duplicates retired (canonical not promoted): {duplicates_retired}")
     print(f"  non-eligible candidates skipped (no matching clubs row): {candidates_skipped_no_club}")
     if missing_seed:
         print(

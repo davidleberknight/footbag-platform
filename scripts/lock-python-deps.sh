@@ -67,7 +67,11 @@ if [[ -z "$PIN" ]] || ! command -v "$PY" >/dev/null 2>&1 \
 fi
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/footbag-lock.XXXXXX")"
-trap 'rm -rf "$WORK"' EXIT INT TERM
+trap 'rm -rf "$WORK"' EXIT
+# A signal ends the run; a handler that only cleaned up would return to it.
+trap "trap '' HUP INT TERM; exit 130" INT
+trap "trap '' HUP INT TERM; exit 143" TERM
+trap "trap '' HUP INT TERM; exit 129" HUP
 
 echo "→ Installing the pinned pip-tools into a throwaway environment"
 "$PY" -m venv "$WORK/venv"

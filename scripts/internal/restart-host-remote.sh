@@ -5,8 +5,14 @@
 #
 # Invoked via:
 #   { printf '%s\n' "$SUDO_PASS"; cat scripts/lib/closing-report-remote.sh \
-#       scripts/lib/stack-readiness-remote.sh scripts/internal/restart-host-remote.sh; } \
+#       scripts/lib/host-db-lock-remote.sh scripts/lib/stack-readiness-remote.sh \
+#       scripts/internal/restart-host-remote.sh; } \
 #     | ssh REMOTE 'sudo -k -S -p "" timeout 540 bash'
+#
+# It takes the host's database operation lock before anything else and holds it
+# until the stack has answered ready. A restore, a deploy or a rebuild keeps the
+# app stopped while it replaces the database, and an app started under it would
+# take writes into the copy about to be replaced, so a restart is refused then.
 #
 # It reports its problems with crr_error and ends with crr_finish, so the
 # wrapper lists them in its own closing report. A restart that does not come
@@ -26,7 +32,22 @@
 # Optional shell variables, overridable so this body also runs standalone for
 # its tests:
 #   ENV_PATH     the host env file compose reads (default /srv/footbag/env)
+# and one a sender may set on the stream:
+#   LOCK_WAIT_SECS  how long to wait for the lock before refusing (default 0).
+#                A sender whose own earlier session was cut off sets it, because
+#                that session can go on running here and hold the lock until it
+#                ends. Its session bound then has to cover the wait too.
 set -euo pipefail
+
+LOCK_WAIT_SECS="${LOCK_WAIT_SECS:-0}"
+if (( LOCK_WAIT_SECS > 0 )); then
+  # Only waits: the lock is let go again here, and host_db_lock below takes it
+  # or reports who holds it. flock exits 1 only when the wait ran out; any other
+  # failure prints its own reason and is host_db_lock's to report.
+  flock -w "$LOCK_WAIT_SECS" "$HOST_DB_LOCK_FILE" true \
+    || [[ $? != 1 ]] || echo "    the host is still held after waiting ${LOCK_WAIT_SECS}s"
+fi
+host_db_lock "app restart" || exit 1
 
 ENV_PATH="${ENV_PATH:-/srv/footbag/env}"
 [[ -r "$ENV_PATH" ]] || { echo "ERROR: $ENV_PATH not readable." >&2; exit 1; }

@@ -1,0 +1,7 @@
+{
+  "templateKey": "club_combined_member",
+  "subjectTemplate": "{extraClubName} is now part of {keptClubName}",
+  "bodyTemplate": "Hello {memberName},\n\nAn administrator found that {extraClubName} and {keptClubName} were two records of the same club, so they have been combined. You are now a member of {keptClubName}.{leadershipLine}\n\nPhotos tagged for {extraClubName} now appear with {keptClubName}. If this is a mistake, please reply through the Contact IFPA page on footbag.org.",
+  "piiClassification": "confidential",
+  "isEnabled": true
+}

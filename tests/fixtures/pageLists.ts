@@ -73,6 +73,7 @@ export const REACH_ROWS = {
   leaderClubKey: 'club_rs_leaders',
   leaderMemberId: 'member-rs-club-leader',
   leaderSlug: 'rs_club_leader',
+  twinRecordId: 'lcc-rs-twin',
   retirableTag: 'rs_retirable',
   // Deleting an account ends its session, so each width deletes its own.
   deletePhoneSlug: 'rs_delete_phone',
@@ -183,6 +184,7 @@ export const REACH: readonly Reach[] = [
   { template: 'admin/honor-grants/action-confirm', viewer: 'admin', url: '/admin/honor-grants', why: 'answers the board seat form', submit: { action: '/admin/honor-grants/board/set', choose: { key: 'board', query: 'Won Paid', memberId: 'member_persona_t1_paid' }, fields: { reason: 'Rendered style check board preview.' } } },
   { template: 'admin/members/confirm', viewer: 'admin', url: '/admin/members/member_persona_t1_paid', why: 'answers the tier correction form', submit: { action: '/admin/members/member_persona_t1_paid/tier', fields: { tier: 'tier2', reason: 'Rendered style check tier preview.' } } },
   { template: 'admin/clubs/confirm', viewer: 'admin', url: '/admin/clubs/club-crawlville-real', why: 'answers the hashtag correction form', submit: { action: '/admin/clubs/club-crawlville-real/hashtag', fields: { hashtag_slug: 'club_crawlville_renamed', reason: 'Rendered style check hashtag preview.' } } },
+  { template: 'admin/clubs/promotion-name', viewer: 'admin', url: '/admin/club-cleanup', why: 'answers the promote form of an old record a listed club already matches', submit: { action: `/admin/club-cleanup/candidates/${R.twinRecordId}/promote` } },
   { template: 'admin/club-leadership/demote-confirm', viewer: 'admin', url: `/admin/clubs/${R.leaderClubId}/leadership`, why: 'answers the demote form', submit: { action: `/admin/clubs/${R.leaderClubId}/leadership/demote`, fields: { reason: 'Rendered style check demote preview.' } } },
   { template: 'admin/historical-records/confirm', viewer: 'admin', url: '/admin/historical-records?q=Rendered%20Style%20Player%20A', why: 'answers the mark-deceased form', submit: { action: `/admin/historical-records/${R.playerAId}/deceased` } },
   { template: 'admin/events/confirm', viewer: 'admin', url: `/admin/events/${R.eventId}`, why: 'answers the description-clear form', submit: { action: `/admin/events/${R.eventId}/description/clear`, fields: { reason: 'Rendered style check clear preview.' } } },

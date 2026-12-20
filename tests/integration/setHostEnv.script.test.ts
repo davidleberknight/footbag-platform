@@ -15,7 +15,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -176,6 +176,58 @@ describe('set-host-env.sh writes the environment record and nothing else', () =>
       expect(r.exitCode).toBe(0);
       const lines = readFileSync(path, 'utf-8').trim().split('\n');
       expect(lines).toEqual([...others, 'FOOTBAG_ENV=staging']);
+    });
+  });
+});
+
+describe('set-host-env.sh interrupted part way', () => {
+  // The script holds the host's whole secret set in two temp copies. A stand-in
+  // for `cp` records the copy it was asked to make and, when told to, signals
+  // the run as it returns, so the interrupt lands while that copy is on disk.
+  function runWithCp(path: string, signal: string) {
+    const dir = mkdtempSync(join(tmpdir(), 'footbag-test-sethostenv-cp-'));
+    try {
+      const seen = join(dir, 'copies');
+      writeFileSync(join(dir, 'cp'), [
+        '#!/usr/bin/env bash',
+        `printf '%s\\n' "$2" >> ${JSON.stringify(seen)}`,
+        '/bin/cp "$@" || exit 1',
+        signal ? `kill -${signal} "$PPID"` : ':',
+      ].join('\n'), { mode: 0o755 });
+      const r = spawnSync('bash', [SCRIPT, '--target', 'staging', '--env-file', path], {
+        cwd: process.cwd(),
+        env: { ...process.env, PATH: `${dir}:${process.env.PATH ?? ''}` },
+        encoding: 'utf-8',
+        ...SPAWN_GUARD,
+      });
+      const copies = readFileSync(seen, 'utf-8').trim().split('\n').filter((p) => p !== path);
+      return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '', copies };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it.each([['INT', 130], ['TERM', 143], ['HUP', 129]])(
+    'stops on %s with exit %i, its copy of the secrets destroyed and the env file unchanged',
+    (signal, status) => {
+      // Defect caught: the handler destroying the copies and returning, so the
+      // run carries on reading files that are no longer there.
+      withEnvFile('SESSION_SECRET=keep\n', (path) => {
+        const r = runWithCp(path, signal);
+        expect(r.status, r.stderr).toBe(status);
+        expect(r.copies).toHaveLength(1);
+        expect(existsSync(r.copies[0])).toBe(false);
+        expect(readFileSync(path, 'utf-8')).toBe('SESSION_SECRET=keep\n');
+      });
+    },
+  );
+
+  it('finishes the same run when nothing interrupts it', () => {
+    withEnvFile('SESSION_SECRET=keep\n', (path) => {
+      const r = runWithCp(path, '');
+      expect(r.status, r.stderr).toBe(0);
+      expect(existsSync(r.copies[0])).toBe(false);
+      expect(readFileSync(path, 'utf-8')).toBe('SESSION_SECRET=keep\nFOOTBAG_ENV=staging\n');
     });
   });
 });

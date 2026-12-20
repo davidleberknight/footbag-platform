@@ -47,7 +47,11 @@ GH_BIN="${CODEQL_ALERTS_GH_BIN:-gh}"
 command -v jq >/dev/null 2>&1 || { echo "[codeql-alerts] ${VERDICT}: jq is not installed, and the alert list is read with it; nothing was checked." >&2; exit "$FAIL_EXIT"; }
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/footbag-codeql-alerts.XXXXXX")"
-trap 'rm -rf "$WORK"' EXIT INT TERM HUP
+trap 'rm -rf "$WORK"' EXIT
+# A signal ends the run; a handler that only cleaned up would return to it.
+trap "trap '' HUP INT TERM; exit 130" INT
+trap "trap '' HUP INT TERM; exit 143" TERM
+trap "trap '' HUP INT TERM; exit 129" HUP
 
 # --paginate prints one JSON array per page; jq reads them one after another.
 if ! "$GH_BIN" api --paginate \

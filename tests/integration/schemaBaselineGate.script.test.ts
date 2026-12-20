@@ -14,7 +14,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
@@ -112,6 +112,21 @@ describe('the schema baseline gate', () => {
     const res = inFixtureRepo({ baseline: SCHEMA, migrations: { '0001_broken.sql': 'ALTER TABLE no_such_table ADD COLUMN x TEXT;\n' } });
     expect(res.exitCode).toBe(1);
     expect(res.stderr).toContain('database/migrations/0001_broken.sql did not apply');
+  });
+
+  // Defect caught: a migration file carrying a sqlite3 shell command runs that
+  // command on the machine of whoever checks it.
+  it.skipIf(!HAS_SQLITE)('refuses a migration that asks the sqlite3 shell to run a program, running nothing', () => {
+    const dir = createScratchDir('schema-baseline-shell');
+    try {
+      const ran = join(dir, 'ran');
+      const res = inFixtureRepo({ baseline: SCHEMA, migrations: { '0001_shell.sql': `.shell touch '${ran}'\n` } });
+      expect(existsSync(ran)).toBe(false);
+      expect(res.exitCode).toBe(1);
+      expect(res.stderr).toContain('database/migrations/0001_shell.sql did not apply');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it('passes against this repository', () => {

@@ -15,7 +15,7 @@
  */
 import { describe, it, expect, afterAll } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, writeFileSync, readFileSync, copyFileSync, existsSync } from 'node:fs';
+import { mkdirSync, writeFileSync, readFileSync, copyFileSync, existsSync, readdirSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -112,6 +112,8 @@ interface Opts {
   collateral?: string;
   ciExit?: number;
   gateExit?: number;
+  /** A signal the script receives while the stub version-pin gate runs, with both files already written. */
+  gateSignal?: 'INT' | 'TERM' | 'HUP';
   nvmrc?: string;
   lock?: object;
   pkg?: object;
@@ -122,7 +124,15 @@ function run(args: string[], o: Opts = {}) {
   mkdirSync(join(tree, 'scripts', 'ci'), { recursive: true });
   mkdirSync(join(tree, 'bin'), { recursive: true });
   copyFileSync(SCRIPT, join(tree, 'scripts', 'pin-npm-package.sh'));
-  writeFileSync(join(tree, 'scripts', 'ci', 'check_version_pins.sh'), `#!/usr/bin/env bash\nexit ${o.gateExit ?? 0}\n`);
+  writeFileSync(join(tree, 'scripts', 'ci', 'check_version_pins.sh'), [
+    '#!/usr/bin/env bash',
+    ...(o.gateSignal ? [`grep -q '"5.0.12"' package.json && echo "both files were written" >&2`, `kill -${o.gateSignal} "$PPID"`] : []),
+    `exit ${o.gateExit ?? 0}`,
+    '',
+  ].join('\n'));
+  // The script's throwaway copy goes here, so a case can see whether it was removed.
+  const tmp = join(tree, 'tmp');
+  mkdirSync(tmp);
   writeFileSync(join(tree, 'bin', 'npm'), STUB_NPM, { mode: 0o755 });
   const node = spawnSync('node', ['-v'], { encoding: 'utf8', ...SPAWN_GUARD }).stdout.trim().replace(/^v/, '');
   writeFileSync(join(tree, '.nvmrc'), `${o.nvmrc ?? node}\n`);
@@ -135,6 +145,7 @@ function run(args: string[], o: Opts = {}) {
     encoding: 'utf8',
     env: {
       ...process.env,
+      TMPDIR: tmp,
       FOOTBAG_NPM_BIN: join(tree, 'bin', 'npm'),
       STUB_LOG: log,
       STUB_PUBLISHED: o.published ?? '5.0.12 6.16.0 10.4.1 10.5.0 5.1.0 5.2.0 4.4.0 4.3.0',
@@ -153,6 +164,7 @@ function run(args: string[], o: Opts = {}) {
     pkg: JSON.parse(pkgAfter),
     lock: JSON.parse(lockAfter),
     calls: existsSync(log) ? readFileSync(log, 'utf8') : '',
+    leftovers: readdirSync(tmp),
   };
 }
 
@@ -199,6 +211,55 @@ describe('pin-npm-package.sh: what it refuses, leaving both files untouched', ()
     expect(r.status).toBe(1);
     expect(r.out).toContain('Restored package.json and package-lock.json');
     expect(r.unchanged).toBe(true);
+  });
+
+  // Defect caught: a run stopped between writing the files and proving them puts
+  // the old files back, then carries on and reports the pin it has just undone.
+  it.each([
+    ['INT', 130],
+    ['TERM', 143],
+    ['HUP', 129],
+  ] as const)('a %s while the written files are being checked restores both and ends the run', (gateSignal, status) => {
+    const r = run(['brace-expansion', '5.0.12'], { gateSignal });
+    expect(r.out).toContain('both files were written');
+    expect(r.status, r.out).toBe(status);
+    expect(r.unchanged, 'the interrupted run left its change behind').toBe(true);
+    expect(r.out).not.toContain('Pinned');
+    expect(r.calls).not.toMatch(/^npm ci --no-audit --no-fund$/m);
+    expect(r.leftovers).toEqual([]);
+  });
+});
+
+describe('pin-npm-package.sh: which of two versions is the lower', () => {
+  const pinnedAt = (version: string) => ({
+    pkg: { ...PACKAGE, devDependencies: { eslint: version } },
+    lock: { ...LOCK, packages: { ...LOCK.packages, 'node_modules/eslint': entry(version) } },
+  });
+
+  // Defect caught: a release is taken as lower than its own pre-release, so
+  // going back to the pre-release passes unasked; or rc.2 is taken as higher
+  // than rc.10.
+  it.each([
+    ['1.0.0', '1.0.0-rc.1'],
+    ['1.0.0-rc.10', '1.0.0-rc.2'],
+  ])('refuses going from %s down to %s, naming both as given', (from, to) => {
+    const r = run(['eslint', to], { published: to, ...pinnedAt(from) });
+    expect(r.status, r.out).toBe(1);
+    expect(r.out).toContain(`${to} is lower than the pinned ${from};`);
+    expect(r.unchanged).toBe(true);
+  });
+
+  // Defect caught: the move from a pre-release to its release is refused as a
+  // downgrade, or a rebuild of the same version, which ranks neither way, is.
+  it.each([
+    ['1.0.0-rc.1', '1.0.0'],
+    ['1.0.0-rc.2', '1.0.0-rc.10'],
+    ['1.0.0', '1.0.1-rc.1'],
+    ['1.0.0+build.2', '1.0.0+build.1'],
+  ])('takes %s to %s', (from, to) => {
+    const r = run(['eslint', to], { published: to, ...pinnedAt(from) });
+    expect(r.status, r.out).toBe(0);
+    expect(r.pkg.devDependencies.eslint).toBe(to);
   });
 });
 

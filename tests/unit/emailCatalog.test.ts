@@ -127,6 +127,14 @@ const CATALOG: CatalogEntry[] = [
     { params: { leaderName: 'L', clubName: 'C', whatChanged: "the club's city", note: 'n' },
       variant: 'club_record_corrected' },
   ] },
+  // clubService — what each member of a club is told when an administrator
+  // combines it into another record of the same club.
+  { template: 'club_combined_member', services: ['clubService'], samples: [
+    { params: { memberName: 'M', extraClubName: 'E', keptClubName: 'K', leadership: 'co_leader' },
+      variant: 'club_combined_member' },
+    { params: { memberName: 'M', extraClubName: 'E', keptClubName: 'K', leadership: 'stepped_down' },
+      variant: 'club_combined_member' },
+  ] },
   // curatorMediaService — what a member is told when an administrator moderates
   // a gallery they made. It names the gallery by the name it carried when they
   // wrote it, because a cleared name would leave them unable to tell which one

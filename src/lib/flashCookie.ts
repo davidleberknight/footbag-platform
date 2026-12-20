@@ -19,6 +19,9 @@ export const FLASH_KIND = {
   AVATAR_UPLOADED: 'avatar_uploaded',
   WIZARD_CLUB_CARD_RESOLVED: 'wizard_club_card_resolved',
   WIZARD_CLUB_CAP_HIT: 'wizard_club_cap_hit',
+  // A Yes about an old club that cannot be told apart from a listed one, so it
+  // waits for an administrator.
+  WIZARD_CLUB_NEEDS_REVIEW: 'wizard_club_needs_review',
   MEDIA_SAVED: 'media_saved',
   // An administrator's disposition of a message the sender gave up on. The
   // payload carries the outcome, since a second administrator reviewing the same

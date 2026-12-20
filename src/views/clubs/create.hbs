@@ -18,23 +18,39 @@
         {{#if existingClubHref}}
           <p><a href="{{existingClubHref}}">View {{existingClubName}}</a></p>
         {{/if}}
-        {{#if nearMatches.length}}
-          <ul>
-            {{#each nearMatches}}
-              <li>{{#if clubHref}}<a href="{{clubHref}}">{{name}}</a>{{else}}{{name}}{{/if}}{{#if location}} ({{location}}){{/if}}</li>
-            {{/each}}
-          </ul>
+        {{#if matches.hasItems}}
+          {{> club-match-list matches=matches}}
         {{/if}}
       {{/outcome-notice}}
     {{/if}}
 
     <form method="POST" action="{{formAction}}" enctype="multipart/form-data" class="login-form">
 
-      {{#if nearMatches.length}}
+      {{! One answer about the matches. An old record can be taken over, so each is a
+          choice beside "different"; with listed clubs alone a tick is enough. }}
+      {{#if matches.hasOldRecords}}
+        <fieldset class="choice-fieldset form-field">
+          <legend class="visually-hidden">Check whether one of these is yours.</legend>
+          {{#each matches.items}}
+            {{#if recordId}}
+              <label class="radio-label">
+                <input type="radio" name="confirm_near_matches" value="{{recordId}}" {{#if isPicked}}checked{{/if}} {{#if @root.matches.offersDifferent}}required{{/if}} />
+                This is my club: {{name}}
+              </label>
+            {{/if}}
+          {{/each}}
+          {{#if matches.offersDifferent}}
+            <label class="radio-label">
+              <input type="radio" name="confirm_near_matches" value="1" {{#if club.confirmNearMatches}}checked{{/if}} required />
+              My club is different from the ones listed above.
+            </label>
+          {{/if}}
+        </fieldset>
+      {{else if matches.hasItems}}
         <div class="form-field">
           <label>
-            <input type="checkbox" name="confirm_near_matches" value="1" required />
-            My club is distinct from the matches listed above.
+            <input type="checkbox" name="confirm_near_matches" value="1" {{#if club.confirmNearMatches}}checked{{/if}} required />
+            My club is different from the ones listed above.
           </label>
         </div>
       {{/if}}

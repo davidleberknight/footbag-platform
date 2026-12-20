@@ -12,7 +12,7 @@
  * applied terraform/{env}/, and has a deterministic shape (64 lowercase hex
  * chars). It is the only secret-class param guaranteed to exist regardless of
  * which operator-supplied secrets have been provisioned, so this test has no
- * operator-side put-parameter dependency.
+ * dependency on an operator having stored one.
  *
  * Failure modes:
  *   - AccessDenied: workstation profile is not assuming `*-runtime` correctly,
@@ -81,8 +81,8 @@ describe.skipIf(!RUN)('SecretsAdapter live SSM round-trip', () => {
   });
 
   it('reads safe_browsing_api_key (operator-supplied SSM param, used by SafeBrowsingAdapter live mode)', async () => {
-    // This param is operator-put-once via `aws ssm put-parameter`; not
-    // Terraform-generated. After the operator runs the put, the live
+    // The operator stores this param with scripts/provision-url-screening-key.sh;
+    // Terraform does not generate it. Once it is stored, the live
     // SafeBrowsingAdapter reads this on every URL validation. Failures here
     // are typically: param name typo at put time, runtime role missing
     // ssm:GetParameter on the target environment's
@@ -96,7 +96,7 @@ describe.skipIf(!RUN)('SecretsAdapter live SSM round-trip', () => {
     const exists = typeof value === 'string' && value.length > 0;
     expect(
       exists,
-      `safe_browsing_api_key missing — has the operator run aws ssm put-parameter for ${SSM_PREFIX}/secrets/safe_browsing_api_key?`,
+      `safe_browsing_api_key missing at ${SSM_PREFIX}/secrets/safe_browsing_api_key. Operator: scripts/provision-url-screening-key.sh --target <staging|production|both> store`,
     ).toBe(true);
   });
 });

@@ -379,7 +379,7 @@ describe('the secret does not escape', () => {
     // same as one that works.
     const script = readFileSync(SCRIPT, 'utf-8');
     const start = script.indexOf('probe_cleanup() {');
-    const end = script.indexOf('trap probe_cleanup EXIT INT TERM');
+    const end = script.indexOf('trap probe_cleanup EXIT');
     expect(start, 'the probe cleanup was not found in the script').toBeGreaterThan(-1);
     expect(end).toBeGreaterThan(start);
 
@@ -405,8 +405,6 @@ describe('the secret does not escape', () => {
     });
     expect(res.status).toBe(0);
     expect(readdirSync(workDir)).not.toContain('registered-secret');
-    // And the signals it is installed against include the interrupt.
-    expect(script).toMatch(/trap probe_cleanup EXIT INT TERM/);
   });
 
   it('reads the typed secret silently, from the terminal, not from stdin', () => {
@@ -577,6 +575,72 @@ describe('install-operator-key.sh — the probe of the pasted key', () => {
     expect(out).toMatch(/authenticates as arn:aws:iam::000000000000:user\/footbag-operator\r?\n/);
     expect(out).not.toMatch(/which is not user\/footbag-operator/);
     expect(out).toMatch(/Not confirmed; nothing has been changed/);
+  });
+});
+
+describe('install-operator-key.sh — an interrupt while the credentials file is being rewritten', () => {
+  const BEFORE = [
+    '# notes on this machine', '[personal]', 'region = us-west-2', '',
+    '[footbag-operator]', 'aws_access_key_id = AKIAOLD', 'aws_secret_access_key = oldsecret', '',
+    '[zzz-last]', 'region = eu-west-1', '',
+  ].join('\n');
+  const SECRET = 'fixtureSecretAccessKeyValue0000000000000';
+
+  /** The whole script at a terminal, accepted with APPLY, writing a fixture credentials file. */
+  function install(interrupt: boolean) {
+    const aws = join(workDir, 'aws');
+    writeFileSync(
+      aws,
+      [
+        '#!/usr/bin/env bash',
+        'case "$*" in',
+        '  *footbag-*-runtime*) echo "arn:aws:sts::000000000000:assumed-role/fixture-runtime/s" ;;',
+        '  *) echo "arn:aws:iam::000000000000:user/footbag-operator" ;;',
+        'esac',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+    const file = credFile(BEFORE);
+    const res = spawnAtTerminal(`bash ${JSON.stringify(SCRIPT)}`, {
+      typed: `AKIAEXAMPLEEXAMPLE01\n${SECRET}\nAPPLY\n`,
+      env: {
+        ...process.env,
+        ...NO_AWS_CREDENTIALS,
+        HOME: workDir,
+        TMPDIR: workDir,
+        AWS_SHARED_CREDENTIALS_FILE: file,
+        AWS_CONFIG_FILE: join(workDir, 'config'),
+        INSTALL_OPERATOR_KEY_AWS_BIN: aws,
+        // The rewrite is a loop of shell builtins, so an exported function
+        // standing in for printf is what lands the signal inside it: once the
+        // new secret is written and the rest of the file is still to copy.
+        ...(interrupt
+          ? {
+            'BASH_FUNC_printf%%':
+              '() { builtin printf "$@"; [[ "${FUNCNAME[1]:-}" == aws_cred_put && "$1" == aws_secret* ]] && kill -INT $$; return 0; }',
+          }
+          : {}),
+      },
+    });
+    return { status: res.status, out: res.stdout, after: readFileSync(file, 'utf-8') };
+  }
+
+  it('stops with exit 130, leaving the credentials file as it was and no copy of the secret', () => {
+    // Defect caught: Ctrl-C part way through the rewrite promoting only the
+    // lines still to come, so every profile above that point is gone from the
+    // operator's own credentials file.
+    const r = install(true);
+    expect(r.after).toBe(BEFORE);
+    expect(r.status, r.out).toBe(130);
+    expect(r.out).not.toMatch(/written, mode 0600/);
+    const holders = readdirSync(workDir).filter((name) => readFileSync(join(workDir, name), 'utf-8').includes(SECRET));
+    expect(holders).toEqual([]);
+  });
+
+  it('writes the key and keeps the rest of the file when nothing interrupts it', () => {
+    const r = install(false);
+    expect(r.status, r.out).toBe(0);
+    expect(r.after).toBe(BEFORE.replace('AKIAOLD', 'AKIAEXAMPLEEXAMPLE01').replace('oldsecret', SECRET));
   });
 });
 

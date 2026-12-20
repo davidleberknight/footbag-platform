@@ -3103,7 +3103,7 @@ describe('adapter-parity: PaymentAdapter (Stub vs. Live interface)', () => {
     expect(live.factoryCalls()).toBe(1);
   });
 
-  it('live adapter refuses a missing API key with the operator put-parameter hint', async () => {
+  it('live adapter refuses a missing API key and names the script that stores it', async () => {
     const secrets = createStubSecretsAdapter();
     const adapter = createLivePaymentAdapter({
       secrets,
@@ -3112,7 +3112,7 @@ describe('adapter-parity: PaymentAdapter (Stub vs. Live interface)', () => {
       },
     });
     await expect(adapter.createCheckoutSession(ONE_TIME_OPTS)).rejects.toThrow(
-      /Stripe API key not configured.*put-parameter/s,
+      /Stripe API key not configured.*activate-payments\.sh/s,
     );
   });
 
@@ -3437,6 +3437,72 @@ describe('adapter-parity: the stub payment provider is one ledger every process 
     } finally {
       frozen.mockRestore();
     }
+  });
+});
+
+describe('adapter-parity: operator remedies in missing-secret errors', () => {
+  type Secrets = ReturnType<typeof createStubSecretsAdapter>;
+  const callers: Array<[string, string, (secrets: Secrets) => Promise<unknown>]> = [
+    ['payments', 'stripe_secret_key', (secrets) =>
+      createLivePaymentAdapter({
+        secrets,
+        stripeFactory: () => {
+          throw new Error('factory must not be reached without a key');
+        },
+      }).createCheckoutSession({
+        memberId: 'm-remedy-1',
+        paymentId: 'pay-remedy-1',
+        amountCents: 2500,
+        currency: 'USD',
+        descriptor: 'IFPA Membership (Tier 1)',
+        paymentType: 'membership',
+        purchasedTierStatus: 'tier1',
+        successUrl: 'https://footbag.org/payments/success',
+        cancelUrl: 'https://footbag.org/payments/cancel',
+        metadata: { tier: 'tier1' },
+      })],
+    ['captcha', 'turnstile_secret_key', (secrets) =>
+      createLiveCaptchaAdapter({ secrets }).preloadSecret!()],
+    ['URL screening', 'safe_browsing_api_key', (secrets) =>
+      createLiveSafeBrowsingAdapter({ secrets }).lookup('https://example.com/')],
+  ];
+
+  // An operator follows these messages while a feature is down, so each names
+  // a script that exists and parses the flags shown, never a raw AWS write.
+  function expectRunnableRemedy(message: string): void {
+    expect(message).not.toMatch(/aws ssm|put-parameter/);
+    const commands = message.match(/scripts\/[\w-]+\.sh[^,;.]*/g) ?? [];
+    expect(commands, message).not.toHaveLength(0);
+    for (const command of commands) {
+      const [script] = command.split(' ');
+      const source = fs.readFileSync(path.resolve(__dirname, '../..', script), 'utf-8');
+      const unparsed = (command.match(/--[a-z][a-z-]*/g) ?? []).filter(
+        (flag) => !source.split('\n').some((line) => line.trim().startsWith(`${flag})`)),
+      );
+      expect(unparsed, `flags ${script} does not parse`).toEqual([]);
+    }
+  }
+
+  async function refusalMessage(run: Promise<unknown>): Promise<string> {
+    const outcome = await run.then(() => null, (err: unknown) => err);
+    expect(outcome).toBeInstanceOf(Error);
+    return (outcome as Error).message;
+  }
+
+  it.each(callers)('%s names a runnable script for a missing and for a placeholder secret', async (_name, key, call) => {
+    const missing = await refusalMessage(call(createStubSecretsAdapter()));
+    expect(missing).toContain(key);
+    expectRunnableRemedy(missing);
+
+    const secrets = createStubSecretsAdapter();
+    secrets.setSecret(key, 'TODO-set-via-cli-after-apply');
+    const placeholder = await refusalMessage(call(secrets));
+    expect(placeholder).toMatch(/placeholder/);
+    expectRunnableRemedy(placeholder);
+  });
+
+  it('the shared missing-secret error names a runnable script', () => {
+    expectRunnableRemedy(new SecretNotConfiguredError('some_secret').message);
   });
 });
 

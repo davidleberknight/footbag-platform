@@ -1620,7 +1620,8 @@ export function createLivePaymentAdapter(deps: LivePaymentAdapterDeps = {}): Pay
       if (err instanceof SecretNotConfiguredError) {
         throw new Error(
           `Stripe API key not configured. SSM parameter ".../secrets/${secretKey}" is missing. ` +
-            `Operator: aws ssm put-parameter --name <full-name> --value file://path-to-key --type SecureString --overwrite`,
+            `Operator: scripts/terraform-apply.sh --target production, which creates it; ` +
+            `then scripts/activate-payments.sh --target production, which stores the key`,
         );
       }
       throw err;
@@ -1635,7 +1636,7 @@ export function createLivePaymentAdapter(deps: LivePaymentAdapterDeps = {}): Pay
       secrets.invalidate(secretKey);
       throw new Error(
         `Stripe API key SSM parameter still has the bootstrap placeholder ('${apiKey}'). ` +
-          `Operator: aws ssm put-parameter --name <full-name> --value file://path-to-key --type SecureString --overwrite`,
+          `Operator: scripts/activate-payments.sh --target production`,
       );
     }
     // A test-mode key is tolerated in production only while the platform is

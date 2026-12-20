@@ -334,7 +334,11 @@ else
     # other failure is a read error and stops the run.
     MARKER_REAL="$(readlink -f "$MARKER_ENV_PATH")"
     MARKER_TMP="$(mktemp "$(dirname "$MARKER_REAL")/.env.cutover.XXXXXX")"
-    trap 'rm -f "$MARKER_TMP"' EXIT INT TERM HUP
+    trap 'rm -f "$MARKER_TMP"' EXIT
+    # A signal ends the run; a handler that only cleaned up would return to it.
+    trap "trap '' HUP INT TERM; exit 130" INT
+    trap "trap '' HUP INT TERM; exit 143" TERM
+    trap "trap '' HUP INT TERM; exit 129" HUP
     grep_status=0
     grep -vxF 'FOOTBAG_CUTOVER_COMPLETE=1' "$MARKER_REAL" > "$MARKER_TMP" || grep_status=$?
     if (( grep_status > 1 )); then

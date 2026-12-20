@@ -13,6 +13,8 @@ Contract pinned here:
     `host_club` text stay NULL. Events whose `host_club` text doesn't
     match any club (federation hosts NHSA/WFA, or clubs absent from
     `clubs`) also stay NULL.
+  • A host that is an old record no club was made from is kept on
+    `host_legacy_club_candidate_id`, never guessed between two records.
   • Idempotency: re-running produces the same DB state.
   • Preflight: missing events.csv → ERROR + non-zero exit.
   • Preflight: empty clubs table → ERROR + non-zero exit.
@@ -182,6 +184,126 @@ def test_happy_path_matches_only_real_clubs(fresh_db: Path, tmp_path: Path) -> N
     # Reporting line on stdout names the matched count and unmatched-distinct count.
     assert "Resolved host_club_id on 1 events" in result.stdout
     assert "1 distinct host_club value(s) unmatched" in result.stdout
+
+
+def test_a_host_merged_into_another_club_links_to_that_club(
+    fresh_db: Path, tmp_path: Path,
+) -> None:
+    """An event can name a record that was merged into a club of another name.
+    Without following the merge the event loses its host and the club loses part
+    of its history. A live club's own name still wins over a merged record's, and
+    a record no club was made from links no club."""
+    _seed_clubs(fresh_db)
+    _seed_events(fresh_db)
+    conn = sqlite3.connect(fresh_db)
+    ts = "2026-01-01T00:00:00Z"
+    conn.executemany(
+        """
+        INSERT INTO legacy_club_candidates (
+          id, created_at, created_by, updated_at, updated_by, version,
+          legacy_club_key, display_name, classification, mapped_club_id
+        ) VALUES (?, ?, 'test', ?, 'test', 1, ?, ?, 'onboarding_visible', ?)
+        """,
+        [
+            ("lcc-merged", ts, ts, "k-merged", "Old Beta Society", "club-beta"),
+            ("lcc-clash", ts, ts, "k-clash", "Alpha Footbag Club", "club-beta"),
+            ("lcc-hidden", ts, ts, "k-hidden", "Hidden Crew", None),
+        ],
+    )
+    conn.commit()
+    conn.close()
+    events_csv = tmp_path / "events.csv"
+    events_csv.write_text(
+        "event_key,host_club\n"
+        "2020_alpha_open,Alpha Footbag Club\n"
+        "1985_federation,Old Beta Society\n"
+        "2020_no_host,Hidden Crew\n",
+        encoding="utf-8",
+    )
+
+    result = _run(fresh_db, events_csv)
+    assert result.returncode == 0, result.stderr
+
+    conn = sqlite3.connect(fresh_db)
+    rows = dict(conn.execute("SELECT id, host_club_id FROM events").fetchall())
+    conn.close()
+    assert rows == {
+        "2020_alpha_open": "club-alpha",
+        "1985_federation": "club-beta",
+        "2020_no_host": None,
+    }
+
+
+def test_a_host_that_is_not_listed_is_kept_as_its_old_record(
+    fresh_db: Path, tmp_path: Path,
+) -> None:
+    """Nothing can link these events after launch, so a hidden club's history is
+    lost unless the load keeps which record hosted them. A name two open records
+    share is left alone rather than guessed, a closed or junk record is never
+    used, and a later run with the club listed moves the event onto it."""
+    _seed_clubs(fresh_db)
+    _seed_events(fresh_db)
+    conn = sqlite3.connect(fresh_db)
+    ts = "2026-01-01T00:00:00Z"
+    conn.executemany(
+        """
+        INSERT INTO legacy_club_candidates (
+          id, created_at, created_by, updated_at, updated_by, version,
+          legacy_club_key, display_name, classification, lifecycle_state
+        ) VALUES (?, ?, 'test', ?, 'test', 1, ?, ?, ?, ?)
+        """,
+        [
+            ("lcc-hidden", ts, ts, "k1", "Hidden Crew", "onboarding_visible", None),
+            ("lcc-closed", ts, ts, "k2", "Hidden Crew", "onboarding_visible", "archived"),
+            ("lcc-junk", ts, ts, "k3", "Hidden Crew", "junk", None),
+            ("lcc-twin-a", ts, ts, "k4", "Twin Club", "dormant", None),
+            ("lcc-twin-b", ts, ts, "k5", "Twin Club", "dormant", None),
+        ],
+    )
+    conn.commit()
+    conn.close()
+    events_csv = tmp_path / "events.csv"
+    events_csv.write_text(
+        "event_key,host_club\n"
+        "2020_alpha_open,Alpha Footbag Club\n"
+        "1985_federation,Hidden Crew\n"
+        "2020_no_host,Twin Club\n",
+        encoding="utf-8",
+    )
+
+    def hosts() -> dict:
+        conn = sqlite3.connect(fresh_db)
+        try:
+            return {row[0]: row[1:] for row in conn.execute(
+                "SELECT id, host_club_id, host_legacy_club_candidate_id FROM events")}
+        finally:
+            conn.close()
+
+    unlinked = {key: (None, None) for key in hosts()}
+    first = _run(fresh_db, events_csv)
+    assert first.returncode == 0, first.stderr
+    kept = {
+        "2020_alpha_open": ("club-alpha", None),
+        "1985_federation": (None, "lcc-hidden"),
+        "2020_no_host": (None, None),
+    }
+    assert hosts() == kept
+    assert "Twin Club" in first.stderr
+
+    undo = (fresh_db.parent / "host_clubs_rollback.sql").read_text(encoding="utf-8")
+    conn = sqlite3.connect(fresh_db)
+    conn.executescript(undo)
+    conn.close()
+    assert hosts() == unlinked
+
+    assert _run(fresh_db, events_csv).returncode == 0
+    conn = sqlite3.connect(fresh_db)
+    conn.execute(
+        "UPDATE legacy_club_candidates SET mapped_club_id = 'club-beta' WHERE id = 'lcc-hidden'")
+    conn.commit()
+    conn.close()
+    assert _run(fresh_db, events_csv).returncode == 0
+    assert hosts()["1985_federation"] == ("club-beta", None)
 
 
 def test_idempotent_on_rerun(fresh_db: Path, tmp_path: Path) -> None:

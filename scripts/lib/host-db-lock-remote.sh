@@ -9,6 +9,11 @@
 # remote half takes this lock before it touches anything and refuses when it is
 # held, naming the run that holds it.
 #
+# The halves that only start or stop the app take it too: the restart, held until
+# the stack answers ready, and the origin-failure rehearsal's stop. An app
+# started while one of the operations above has it stopped takes writes into a
+# database about to be replaced.
+#
 # The lock is the kernel's (flock) on a file under /run: it is released when the
 # process holding it ends, however it ends, and /run is emptied at boot, so no
 # lock outlives its run and none ever has to be broken by hand. The file also

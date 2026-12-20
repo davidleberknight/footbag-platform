@@ -63,6 +63,16 @@
 #   - Run without the pinned host-key file. The sudo password is line one of the
 #     SSH stream, so a first connection to a substituted host would hand over
 #     the credential before anything about that host had been checked.
+#   - Remove the only key an account has. Nobody could log in to it afterwards,
+#     so the replacement key is authorized first. No flag overrides this.
+#
+# Exit status:
+#   0              done, including a key to add that was already authorized
+#   1              refused or failed, including the only key on the account
+#   2              bad invocation, or a key that cannot be used
+#   3              --remove found the key was not on the account. Nothing was
+#                  removed, and the person may still log in with another key.
+#   129, 130, 143  interrupted
 #
 # Usage. On staging the sudo password is read from stdin, line 1, from the file
 # that follows the account the alias connects as:
@@ -148,11 +158,26 @@ EOF
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --target) TARGET="${2:-}"; shift 2 ;;
-    --account) ACCOUNT="${2:-}"; shift 2 ;;
-    --operator) OPERATOR="${2:-}"; shift 2 ;;
-    --key-file) KEY_FILE="${2:-}"; shift 2 ;;
-    --key-line) KEY_LINE_ARG="${2:-}"; shift 2 ;;
+    --target)
+      TARGET="${2:-}"
+      shift 2 || { echo "ERROR: --target requires an argument" >&2; exit 2; }
+      ;;
+    --account)
+      ACCOUNT="${2:-}"
+      shift 2 || { echo "ERROR: --account requires an argument" >&2; exit 2; }
+      ;;
+    --operator)
+      OPERATOR="${2:-}"
+      shift 2 || { echo "ERROR: --operator requires an argument" >&2; exit 2; }
+      ;;
+    --key-file)
+      KEY_FILE="${2:-}"
+      shift 2 || { echo "ERROR: --key-file requires an argument" >&2; exit 2; }
+      ;;
+    --key-line)
+      KEY_LINE_ARG="${2:-}"
+      shift 2 || { echo "ERROR: --key-line requires an argument" >&2; exit 2; }
+      ;;
     --remove) REMOVE=1; shift ;;
     --yes) ASSUME_YES="yes"; shift ;;
     -h|--help) usage; exit 0 ;;
@@ -203,7 +228,11 @@ cleanup_local() {
   # invocation" from "it failed" depends on that.
   return 0
 }
-trap cleanup_local EXIT INT TERM
+trap cleanup_local EXIT
+# A signal ends the run; a handler that only cleaned up would return to it.
+trap "trap '' HUP INT TERM; exit 130" INT
+trap "trap '' HUP INT TERM; exit 143" TERM
+trap "trap '' HUP INT TERM; exit 129" HUP
 
 if [[ -n "$KEY_LINE_ARG" ]]; then
   KEY_TMP="$(mktemp)"
@@ -289,6 +318,7 @@ if ! confirm_from_tty "Type 'APPLY' to continue: " "APPLY"; then
 fi
 
 echo "== Applying via cat-pipe (mode: ${MODE})..."
+REMOTE_RC=0
 {
   printf '%s\n' "$SUDO_PASS"
   printf 'AUTHKEY_MODE=%q\n' "$MODE"
@@ -297,7 +327,21 @@ echo "== Applying via cat-pipe (mode: ${MODE})..."
   printf 'AUTHKEY_KEY_LINE=%q\n' "$KEY_LINE"
   printf 'AUTHKEY_FINGERPRINT=%q\n' "$KEY_FINGERPRINT"
   cat "$REMOTE_HALF"
-} | "$SSH_BIN" "${HOST_SSH_OPTS[@]}" "$REMOTE" 'sudo -k -S -p "" bash'
+} | "$SSH_BIN" "${HOST_SSH_OPTS[@]}" "$REMOTE" 'sudo -k -S -p "" bash' || REMOTE_RC=$?
+
+# The host half's own status for a key it does not hold. Reported apart from a
+# withdrawal: a wrong or superseded key pasted here leaves the person's access
+# exactly as it was.
+if [[ "$MODE" == "remove" && "$REMOTE_RC" -eq 4 ]]; then
+  {
+    echo
+    echo "Nothing was removed: the key you gave is not authorized on ${ACCOUNT} at ${REMOTE}."
+    echo "${OPERATOR} may hold another key there, and could still log in with it."
+    echo "Ask which key they use, then run this again with that one."
+  } >&2
+  exit 3
+fi
+[[ "$REMOTE_RC" -eq 0 ]] || exit "$REMOTE_RC"
 
 echo
 if [[ "$MODE" == "add" ]]; then

@@ -67,7 +67,13 @@ SSH_ALIAS="footbag-$TARGET"
 # second copy is what lets a dev-and-tester's run read the shared account's
 # password and fail at sudo on the host.
 require_operator_credential "$SSH_ALIAS" "$TARGET" || exit 1
-IFS= read -r SUDO_PASS < "$OPERATOR_CREDENTIAL_FILE"
+# `read` reports failure on a last line with no line break after it, though it
+# has read the line, so what it read decides rather than its status.
+IFS= read -r SUDO_PASS < "$OPERATOR_CREDENTIAL_FILE" || true
+if [[ -z "$SUDO_PASS" ]]; then
+  echo "ERROR: the first line of ${OPERATOR_CREDENTIAL_DISPLAY} is empty; expected the host sudo password." >&2
+  exit 1
+fi
 require_host_ssh_opts || exit 1
 require_host_is "$SSH_ALIAS" "$TARGET" || exit 1
 

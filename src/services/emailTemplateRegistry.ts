@@ -197,6 +197,7 @@ export const TEMPLATE_VARIANTS = {
   media_removed_member:            v('confidential', ['memberName', 'itemDescription', 'note']),
   member_record_corrected:         v('confidential', ['memberName', 'whatChanged', 'note']),
   club_record_corrected:           v('confidential', ['leaderName', 'clubName', 'whatChanged', 'note']),
+  club_combined_member:            v('confidential', ['memberName', 'extraClubName', 'keptClubName', 'leadershipLine']),
   gallery_moderated_member:        v('confidential', ['memberName', 'galleryName', 'whatChanged', 'note']),
   link_help_request_resolution:    v('confidential', ['memberName', 'displayDecision', 'note']),
   // Names where it was published, and links the Community post when the feed
@@ -678,6 +679,23 @@ const SHAPERS = {
     variant: 'club_record_corrected',
     merge: {
       leaderName: p.leaderName, clubName: p.clubName, whatChanged: p.whatChanged, note: p.note,
+    },
+  }),
+  // An administrator combined two records of one club, to each member of the one
+  // that was archived: their membership moved without their asking. A co-leader
+  // is also told whether they still co-lead.
+  club_combined_member: (p: {
+    memberName: string; extraClubName: string; keptClubName: string;
+    leadership: 'co_leader' | 'stepped_down' | 'none';
+  }): ShapedEmail => ({
+    variant: 'club_combined_member',
+    merge: {
+      memberName: p.memberName, extraClubName: p.extraClubName, keptClubName: p.keptClubName,
+      leadershipLine: p.leadership === 'co_leader'
+        ? ' You are still a co-leader.'
+        : p.leadership === 'stepped_down'
+          ? ` ${p.keptClubName} already has five co-leaders, so you are now a member rather than a co-leader.`
+          : '',
     },
   }),
   // An administrator moderated a gallery the member made. The gallery is named

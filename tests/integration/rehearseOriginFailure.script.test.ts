@@ -13,7 +13,7 @@
  * valid run through. The stop body also runs alone, with systemctl stubbed.
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { mkdirSync, writeFileSync, readFileSync, existsSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
@@ -23,6 +23,7 @@ import { createScratchDir, removeScratch } from '../fixtures/scratchDir';
 const OPERATOR_SCRIPT = join(process.cwd(), 'scripts/rehearse-origin-failure.sh');
 const STOP_HALF = join(process.cwd(), 'scripts/internal/origin-failure-stop-remote.sh');
 const REPORT_LIB = join(process.cwd(), 'scripts/lib/closing-report-remote.sh');
+const LOCK_LIB = join(process.cwd(), 'scripts/lib/host-db-lock-remote.sh');
 const PAGE = join(process.cwd(), 'terraform/production/maintenance-page/maintenance.html');
 const PASSWORD = 'fixture-sudo-password';
 
@@ -77,6 +78,28 @@ beforeEach(() => {
   // for any other session records the command and the password line, then runs
   // the rest of the stream as the host would, against the host's stubs.
   // KILL_ON_STOP sends a terminate to the whole run once the stop has landed.
+  // KILL_ON_START names a signal sent to the whole run in the first start
+  // session, before the restart lands; a marker lets the next start through.
+  // ORPHAN_HOLDS_LOCK models the interrupted session still at work on the
+  // host: it keeps the operation lock until a later session waits for it, or
+  // until the case ends. Two pipes carry the hand-over, so no case depends on
+  // how fast anything ran.
+  const startSent = JSON.stringify(join(workDir, 'start-interrupted'));
+  const held = JSON.stringify(join(workDir, 'orphan-holds'));
+  const letGo = JSON.stringify(letGoPipe());
+  spawnSync('mkfifo', [join(workDir, 'orphan-holds'), letGoPipe()], SPAWN_GUARD);
+  writeFileSync(join(workDir, 'orphan.sh'), [
+    `echo 'app restart, process 4242, started 2026-12-08T10:00:00Z' > ${JSON.stringify(lockFile())}`,
+    `exec 3<>${letGo}`,
+    `echo held > ${held}`,
+    'read -r _ <&3',
+  ].join('\n'));
+  // The host's flock: one asked to wait is what the orphan lets go for.
+  writeFileSync(join(hostBin, 'flock'), [
+    '#!/usr/bin/env bash',
+    `[[ "$1" == -w ]] && echo go 1<>${letGo}`,
+    'PATH="${PATH#*:}" exec flock "$@"',
+  ].join('\n'));
   writeFileSync(join(clientBin, 'ssh'), [
     '#!/usr/bin/env bash',
     `echo "ssh $*" >> ${JSON.stringify(invocations)}`,
@@ -86,7 +109,15 @@ beforeEach(() => {
     'done',
     `printf '%s\\n' "\${@: -1}" >> ${JSON.stringify(commands)}`,
     `IFS= read -r pass; printf '%s\\n' "$pass" >> ${JSON.stringify(passwords)}`,
-    `PATH=${JSON.stringify(hostBin)}:"$PATH" ENV_PATH=${JSON.stringify(join(workDir, 'env'))} READINESS_BOUND_SECS=0 bash`,
+    `if [[ -n "\${KILL_ON_START:-}" && ! -e ${startSent} ]] && grep -q '^stopped' ${JSON.stringify(stateFile)}; then`,
+    `  touch ${startSent}`,
+    '  if [[ -n "${ORPHAN_HOLDS_LOCK:-}" ]]; then',
+    `    setsid flock ${JSON.stringify(lockFile())} bash ${JSON.stringify(join(workDir, 'orphan.sh'))} </dev/null >/dev/null 2>&1 &`,
+    `    read -r _ < ${held}`,
+    '  fi',
+    '  kill -s "$KILL_ON_START" 0; exit 255',
+    'fi',
+    `PATH=${JSON.stringify(hostBin)}:"$PATH" ENV_PATH=${JSON.stringify(join(workDir, 'env'))} HOST_DB_LOCK_FILE=${JSON.stringify(lockFile())} READINESS_BOUND_SECS=0 bash`,
     'rc=$?',
     `if [[ -n "\${KILL_ON_STOP:-}" ]] && grep -q '^stopped' ${JSON.stringify(stateFile)}; then kill -TERM 0; fi`,
     'exit "$rc"',
@@ -128,17 +159,44 @@ beforeEach(() => {
     "  *) printf '<html>the platform</html>' ;;",
     'esac',
   ].join('\n'));
-  for (const f of [join(hostBin, 'systemctl'), join(hostBin, 'docker'), join(clientBin, 'ssh'), join(clientBin, 'curl')]) {
+  for (const f of [join(hostBin, 'systemctl'), join(hostBin, 'docker'), join(hostBin, 'flock'),join(clientBin, 'ssh'), join(clientBin, 'curl')]) {
     chmodSync(f, 0o755);
   }
 });
 
 afterEach(() => {
+  // Ends an orphan a case left holding the lock; harmless when there is none.
+  spawnSync('bash', ['-c', 'echo go 1<>"$1"', '_', letGoPipe()], SPAWN_GUARD);
   removeScratch(workDir);
 });
 
+/** What the stand-in orphan session reads before it lets the host go. */
+function letGoPipe(): string {
+  return join(workDir, 'orphan-let-go');
+}
+
 function read(p: string): string {
   return existsSync(p) ? readFileSync(p, 'utf8') : '';
+}
+
+/** The stand-in host's database operation lock, inside the case's own directory. */
+function lockFile(): string {
+  return join(workDir, 'db-operation.lock');
+}
+
+/** Runs `work` while another operation holds the stand-in host's lock. */
+async function whileRestoreHoldsHost(work: () => void): Promise<void> {
+  writeFileSync(lockFile(), 'database restore, process 4242, started 2026-12-08T10:00:00Z\n');
+  const holder = spawn('flock', ['-n', '--no-fork', lockFile(), '-c', 'echo held; exec sleep 60'], { stdio: ['ignore', 'pipe', 'ignore'] });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      holder.stdout.once('data', () => resolve());
+      holder.once('exit', (code) => reject(new Error(`the holder ended (${code}) before taking the lock`)));
+    });
+    work();
+  } finally {
+    holder.kill('SIGKILL');
+  }
 }
 
 /**
@@ -191,6 +249,16 @@ describe('the operator-facing rehearsal: refusals', () => {
     const res = runOperator(['--target', 'staging', '--yes'], { ORIGIN_FAILURE_POLL_BOUND_SECS: '1m' });
     expect(res.status).toBe(2);
     expect(read(invocations)).toBe('');
+  });
+
+  it('refuses a lock wait the shell cannot count with before reaching any host', () => {
+    // Defect caught: a wait that is text, or whose leading zero the shell reads
+    // as octal, ending the run in its arithmetic after the app was stopped.
+    for (const wait of ['1m', '08']) {
+      const res = runOperator(['--target', 'staging', '--yes'], { ORIGIN_FAILURE_LOCK_WAIT_SECS: wait });
+      expect(res.status, wait).toBe(2);
+      expect(read(invocations), wait).toBe('');
+    }
   });
 
   it('refuses when the page object does not answer 200, stopping nothing', () => {
@@ -246,7 +314,9 @@ describe('the operator-facing rehearsal: the cycle', () => {
     const sent = read(commands).trim().split('\n');
     expect(sent).toEqual([
       'sudo -k -S -p "" timeout 360 bash',
-      'sudo -k -S -p "" timeout 540 bash',
+      // 540 s for the restart and its readiness wait, and 360 s for a lock a
+      // cut-off stop can still hold.
+      'sudo -k -S -p "" timeout 900 bash',
     ]);
   });
 
@@ -345,13 +415,72 @@ describe('the operator-facing rehearsal: the cycle', () => {
     expect(systemctlCalls('restart')).toBe(1);
     expect(read(stateFile).trim()).toBe('restarted');
   });
+
+  it.each([['INT', 130], ['TERM', 143], ['HUP', 129]])(
+    'sends the start again when a %s lands while the start is being sent', (signal, status) => {
+      // Defect caught: the start counted as sent before it had returned, so an
+      // interrupt during it ends the run with the site down, nothing sent to
+      // bring it back and nobody told.
+      const res = runOperator(['--target', 'staging', '--yes'], { KILL_ON_START: signal });
+      expect(res.status, res.stderr).toBe(status);
+      expect(systemctlCalls('restart')).toBe(1);
+      expect(read(stateFile).trim()).toBe('restarted');
+      expect(res.stderr).not.toContain('IS DOWN');
+    });
+
+  it('says the site is down when the start sent again fails too', () => {
+    // Defect caught: an interrupted run whose second start also fails ending
+    // on "interrupted" alone, with the site left down unannounced.
+    const res = runOperator(['--target', 'staging', '--yes'], { KILL_ON_START: 'TERM', RESTART_EXIT: '1' });
+    expect(res.status).toBe(143);
+    expect(systemctlCalls('restart')).toBe(1);
+    expect(res.stderr).toContain('STAGING IS DOWN');
+    expect(res.stderr).toContain('bash scripts/restart-host.sh --target staging');
+  });
+
+  it('waits for the interrupted session to let go of the host before starting the app again', () => {
+    // Defect caught: the interrupted session goes on running on the host and
+    // holds the operation lock, so the start sent after it is refused at once
+    // and the site stays down after an interrupt.
+    const res = runOperator(['--target', 'staging', '--yes'], { KILL_ON_START: 'TERM', ORPHAN_HOLDS_LOCK: '1' });
+    expect(res.status, res.stderr).toBe(143);
+    expect(systemctlCalls('restart')).toBe(1);
+    expect(read(stateFile).trim()).toBe('restarted');
+  });
+
+  it('says the site is down, naming what holds the host, when the start sent again is refused', () => {
+    // Defect caught: a start the lock refused reported as sent, or the site
+    // reported down with no word of what stopped it coming back.
+    const res = runOperator(['--target', 'staging', '--yes'], {
+      KILL_ON_START: 'TERM', ORPHAN_HOLDS_LOCK: '1', ORIGIN_FAILURE_LOCK_WAIT_SECS: '0',
+    });
+    expect(res.status).toBe(143);
+    expect(systemctlCalls('restart')).toBe(0);
+    expect(res.stderr).toContain('STAGING IS DOWN');
+    expect(res.stderr).toMatch(/Errors \(\d+\):[\s\S]*another database operation is running on this host \(app restart, process 4242/);
+  });
+
+  it('stops nothing and starts nothing while another operation holds the host, and does not call the site down', async () => {
+    // Defect caught: the app stopped, or started, under a restore or a deploy
+    // that has it stopped on purpose, so members write to a database about to
+    // be replaced; or a refused stop reported as an outage this run caused.
+    await whileRestoreHoldsHost(() => {
+      const res = runOperator(['--target', 'staging', '--yes'], { ORIGIN_FAILURE_LOCK_WAIT_SECS: '0' });
+      expect(res.status).toBe(1);
+      expect(systemctlCalls('stop')).toBe(0);
+      expect(systemctlCalls('restart')).toBe(0);
+      expect(res.stderr).toMatch(/Errors \(\d+\):[\s\S]*another database operation is running on this host \(database restore, process 4242/);
+      expect(res.stderr).not.toContain('IS DOWN');
+      expect(res.stdout).not.toContain('GATE: ORIGIN-FAILURE PASS');
+    });
+  });
 });
 
 describe('the root-side stop', () => {
   function runStop(extraEnv: NodeJS.ProcessEnv = {}) {
     const res = spawnSync('bash', [], {
-      input: readFileSync(REPORT_LIB, 'utf8') + readFileSync(STOP_HALF, 'utf8'),
-      env: { ...process.env, PATH: `${hostBin}:${process.env.PATH ?? ''}`, ...extraEnv },
+      input: readFileSync(REPORT_LIB, 'utf8') + readFileSync(LOCK_LIB, 'utf8') + readFileSync(STOP_HALF, 'utf8'),
+      env: { ...process.env, PATH: `${hostBin}:${process.env.PATH ?? ''}`, HOST_DB_LOCK_FILE: lockFile(), ...extraEnv },
       encoding: 'utf8',
       ...SPAWN_GUARD,
     });

@@ -319,8 +319,30 @@ describe('the details preview writes nothing and reports what would move', () =>
       .type('form')
       .send(submission({ name: 'Wellington Footbag' }));
     expect(collision.status).toBe(422);
-    expect(collision.text).toContain('already exists in that country');
+    expect(collision.text).toContain('already exists in New Zealand');
+    expect(collision.text).toContain('View Wellington Footbag');
     expect(clubRow().name).toBe('Aukland Footbag');
+  });
+
+  // Defect caught: an administrator moves a club into a city that already has one
+  // and is never told, so the correction itself creates the duplicate.
+  it('names the club already in the corrected city before anything is saved', async () => {
+    const tagId = insertTag(conn, {
+      tag_normalized: '#club_new_zealand_nelson', tag_display: '#club_new_zealand_nelson', standard_type: 'club',
+    });
+    insertClub(conn, { hashtag_tag_id: tagId, name: 'Nelson Regulars', city: 'Nelson', country: 'New Zealand' });
+
+    const moved = await request(createApp())
+      .post(`/admin/clubs/${CLUB_ID}/content`).set('Cookie', adminCookie()).type('form')
+      .send(submission({ city: 'Nelson' }));
+    expect(moved.status).toBe(200);
+    expect(moved.text).toContain('href="/clubs/club_new_zealand_nelson"');
+
+    const elsewhere = await request(createApp())
+      .post(`/admin/clubs/${CLUB_ID}/content`).set('Cookie', adminCookie()).type('form')
+      .send(submission({ city: 'Auckland' }));
+    expect(elsewhere.status).toBe(200);
+    expect(elsewhere.text).not.toContain('Nelson Regulars');
   });
 
   it('holds a corrected country to the country rule: an alias folds, a non-country is refused', async () => {

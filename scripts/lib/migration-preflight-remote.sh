@@ -14,7 +14,8 @@
 #     stands in for production. A marker that cannot be read is refused too.
 #   - For a committed migration, was it rehearsed: applied on staging, with the
 #     same bytes, to a copy of production? Staging's code deploy publishes each
-#     such application to /footbag/staging/app/rehearsals/<migration>. A
+#     such application, once staging is back up and answering, to
+#     /footbag/staging/app/rehearsals/<migration>. A
 #     declared skip (SKIP_REHEARSAL_REASON, from deploy-migrate.sh
 #     --skip-rehearsal) lets one through, named in the run's report.
 #   - For a pre-live one-off migration (MIGRATION_ONE_OFF=1, a file written

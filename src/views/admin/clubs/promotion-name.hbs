@@ -1,0 +1,44 @@
+<div class="hero hero-sm">
+  <div>
+    <h1>{{page.title}}</h1>
+  </div>
+</div>
+
+<div class="wrapper">
+  {{> admin-instructions}}
+  {{> outcome-notice text=content.errorMessage tone='no'}}
+
+  <div class="card mb-6">
+    <p class="m-0 fw-500">{{content.name}}</p>
+    <p class="m-0 mt-1 text-muted fs-sm">{{content.location}}</p>
+  </div>
+
+  {{#if content.combineHref}}
+    <p><a href="{{content.combineHref}}" class="btn btn-outline">Combine</a></p>
+  {{/if}}
+
+  <form method="POST" action="{{content.action}}" class="form-block">
+    <div class="form-field">
+      <label for="distinctive_name">Club name</label>
+      <input type="text" id="distinctive_name" name="distinctiveName" value="{{content.nameValue}}" maxlength="150" required />
+    </div>
+    {{#if content.needsRegion}}
+      <div class="form-field">
+        <label for="promotion_region">Region</label>
+        <select id="promotion_region" name="region" required>
+          <option value="">State or province</option>
+          {{#each content.regionOptions}}
+            <option value="{{value}}"{{#if selected}} selected{{/if}}>{{label}}</option>
+          {{/each}}
+        </select>
+      </div>
+    {{/if}}
+    <div class="form-field">
+      <label for="promotion_reason">Reason</label>
+      <input type="text" id="promotion_reason" name="reasonText" value="{{content.reasonValue}}" maxlength="500" />
+    </div>
+    <button type="submit" class="btn btn-primary">Promote to Live Club</button>
+  </form>
+
+  <p class="mt-4"><a href="{{content.cancelHref}}">Cancel</a></p>
+</div>

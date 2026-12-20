@@ -25,6 +25,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { spawnSync } from 'node:child_process';
 import {
+  mkdirSync,
   mkdtempSync,
   rmSync,
   writeFileSync,
@@ -316,7 +317,8 @@ describe('provision-turnstile-key.sh — the run sweeps what the library registe
     // Run rather than read: a trap line naming the helper proves nothing about
     // whether the helper reaches the file.
     const script = readFileSync(SCRIPT, 'utf-8');
-    expect(script).toMatch(/trap secret_file_sweep EXIT INT TERM/);
+    const traps = script.split('\n').filter((line) => line.startsWith('trap '));
+    expect(traps).toContain('trap secret_file_sweep EXIT');
 
     const registered = join(workDir, 'registered-secret');
     const harness = join(workDir, 'sweep.sh');
@@ -325,7 +327,7 @@ describe('provision-turnstile-key.sh — the run sweeps what the library registe
       [
         'set -euo pipefail',
         `source ${JSON.stringify(LIB)}`,
-        'trap secret_file_sweep EXIT INT TERM',
+        ...traps,
         `printf 'a-vendor-secret' > ${JSON.stringify(registered)}`,
         `secret_file_register ${JSON.stringify(registered)}`,
       ].join('\n') + '\n',
@@ -352,7 +354,7 @@ describe('provision-turnstile-key.sh — the run sweeps what the library registe
  * answers from it and put-parameter replaces it with the file the run passes,
  * so the run's read-back sees what the write left, as Parameter Store would.
  */
-function statefulAwsStub(initial: string): { bin: string; stored: () => string } {
+function statefulAwsStub(initial: string, afterPut: string[] = []): { bin: string; stored: () => string } {
   const state = join(workDir, 'param-value');
   writeFileSync(state, initial);
   const bin = join(workDir, 'aws-stateful.sh');
@@ -369,6 +371,7 @@ function statefulAwsStub(initial: string): { bin: string; stored: () => string }
       '      if [[ "$1" == "--value" ]]; then cp "${2#file://}" "$state"; fi',
       '      shift',
       '    done',
+      ...afterPut,
       '    ;;',
       'esac',
       'exit 0',
@@ -388,10 +391,13 @@ describe.skipIf(!HAS_PTY_DRIVER)('provision-turnstile-key.sh — rotate', () => 
   const OLD_KEY = 'old-turnstile-secret-in-service';
   const NEW_KEY = 'new-turnstile-secret-from-dashboard';
 
-  function rotateAtTerminal(typed: string[]) {
-    const aws = statefulAwsStub(OLD_KEY);
+  function rotateAtTerminal(typed: string[], afterPut: string[] = []) {
+    const aws = statefulAwsStub(OLD_KEY, afterPut);
+    const tmp = join(workDir, 'tmp');
+    mkdirSync(tmp);
     const env = {
       ...process.env,
+      TMPDIR: tmp,
       ...NO_AWS_CREDENTIALS,
       ...awsIdentityStubEnv(workDir),
       VENDOR_SECRET_AWS_BIN: aws.bin,
@@ -402,8 +408,28 @@ describe.skipIf(!HAS_PTY_DRIVER)('provision-turnstile-key.sh — rotate', () => 
         .join(' '),
       { env, typed: typed.map((a) => `${a}\n`).join('') },
     );
-    return { status: res.status, out: `${res.stdout}${res.stderr}`.replace(/\r/g, ''), stored: aws.stored() };
+    return {
+      status: res.status,
+      out: `${res.stdout}${res.stderr}`.replace(/\r/g, ''),
+      stored: aws.stored(),
+      leftovers: readdirSync(tmp),
+    };
   }
+
+  it('leaves no copy of the key on disk when interrupted while the write is in flight', () => {
+    // Defect caught: Ctrl-C during the write leaving the vendor's live key in
+    // a temp file. The stand-in lists the files holding the key while the call
+    // is open, so an empty directory afterwards means the file was destroyed.
+    const held = join(workDir, 'held-during-write');
+    const r = rotateAtTerminal(['APPLY', NEW_KEY, NEW_KEY], [
+      `    grep -rl ${NEW_KEY} "$TMPDIR" > ${JSON.stringify(held)}`,
+      '    kill -INT "$PPID"',
+    ]);
+    expect(r.status, r.out).toBe(130);
+    expect(readFileSync(held, 'utf-8').trim().split('\n')).toHaveLength(1);
+    expect(readFileSync(held, 'utf-8')).toContain(join(workDir, 'tmp'));
+    expect(r.leftovers).toEqual([]);
+  });
 
   // Defect caught: no route at all to replace a compromised key, or one that
   // writes without proving the write landed.

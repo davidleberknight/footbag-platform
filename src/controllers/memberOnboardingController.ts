@@ -44,6 +44,7 @@ const clubAffiliationsForm = z.object({
   userDecision: formOptionalText('Your answer about the club'),
   activitySignal: formOptionalText('Whether the club is still active'),
   clubRegion: formOptionalText("The club's state or province"),
+  sameClub: formOptionalText('Whether the club is already listed'),
   insightNote: formOptionalText('Your note about clubs'),
   allCandidateIds: formList('The clubs offered'),
   selectedCandidateIds: formList('The club you picked'),
@@ -184,7 +185,9 @@ function writeWizardFlash(req: Request, res: Response, flash: WizardFlash): void
   }
   if (flash.kind === 'WIZARD_CLUB_CAP_HIT') {
     writeFlash(res, req, FLASH_KIND.WIZARD_CLUB_CAP_HIT, JSON.stringify(flash.payload));
+    return;
   }
+  writeFlash(res, req, FLASH_KIND.WIZARD_CLUB_NEEDS_REVIEW, JSON.stringify(flash.payload));
 }
 
 async function renderLegacyClaim(
@@ -260,42 +263,42 @@ function readClubResolvedFlash(
 // Peek, never consume: the render that follows is the one entitled to clear the
 // flash and show the notice.
 function clubCapHitFlashPending(req: Request): boolean {
-  return readFlash(req)?.kind === FLASH_KIND.WIZARD_CLUB_CAP_HIT;
+  const kind = readFlash(req)?.kind;
+  return kind === FLASH_KIND.WIZARD_CLUB_CAP_HIT || kind === FLASH_KIND.WIZARD_CLUB_NEEDS_REVIEW;
 }
 
-function readClubCapHitFlash(
-  req: Request,
-  res: Response,
-): { clubName: string } | null {
+// The sentence for a Yes that did not simply add the club: the member is at the
+// club limit, or an administrator has to say which club it is.
+function readClubCapHitFlash(req: Request, res: Response): string | null {
   const flash = readFlash(req);
   if (!flash) return null;
-  if (flash.kind !== FLASH_KIND.WIZARD_CLUB_CAP_HIT) return null;
+  const needsReview = flash.kind === FLASH_KIND.WIZARD_CLUB_NEEDS_REVIEW;
+  if (!needsReview && flash.kind !== FLASH_KIND.WIZARD_CLUB_CAP_HIT) return null;
   clearFlash(res, req);
   try {
     const payload = JSON.parse(flash.payload ?? '{}');
     if (typeof payload.clubName === 'string') {
-      return { clubName: payload.clubName };
+      return needsReview
+        ? memberOnboardingService.buildClubNeedsReviewNoticeMessage(
+          payload.clubName, typeof payload.listedClubName === 'string' ? payload.listedClubName : null,
+        )
+        : memberOnboardingService.buildClubCapHitNoticeMessage(payload.clubName);
     }
   } catch { /* garbage payload: drop the notice */ }
   return null;
 }
 
-// The cap notice has to reach the member wherever the answer leaves them. When
-// the capped club was the last card, that answer completed the task and the
-// club page may never render again, so the completion page shows the
-// notice instead; without that, the member is never told their Yes was recorded
-// as a former membership. Wording is service-shaped; this only reads the flash
-// cookie and supplies the request-derived href.
+// The notice has to reach the member wherever the answer leaves them. When it
+// was the last card, that answer completed the task and the club page may never
+// render again, so the completion page shows the notice instead; without that,
+// the member is never told what became of their Yes. Wording is service-shaped;
+// this only reads the flash cookie and supplies the request-derived href.
 function capHitNoticeFrom(
   req: Request,
   res: Response,
 ): { message: string; manageClubsHref: string } | null {
-  const flash = readClubCapHitFlash(req, res);
-  if (!flash) return null;
-  return {
-    message: memberOnboardingService.buildClubCapHitNoticeMessage(flash.clubName),
-    manageClubsHref: dashboardHrefFor(req),
-  };
+  const message = readClubCapHitFlash(req, res);
+  return message ? { message, manageClubsHref: dashboardHrefFor(req) } : null;
 }
 
 function renderClubAffiliationsCard(

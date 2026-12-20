@@ -30,6 +30,52 @@
     </form>
   </section>
 
+  {{#if content.duplicates.length}}
+  <section class="mt-4">
+    <details class="cleanup-group">
+    <summary>Possible Duplicates ({{content.duplicates.length}})</summary>
+    <div class="records-table-wrap mt-2" tabindex="0" role="region" aria-label="Possible duplicates">
+    <table class="cleanup-queue-table">
+      <thead>
+        <tr>
+          <th>Club</th>
+          <th>Club</th>
+          <th>Action</th>
+        </tr>
+      </thead>
+      <tbody>
+        {{#each content.duplicates}}
+          <tr>
+            {{#each this.sides}}
+              <td>
+                <span class="fw-600">{{#if recordHref}}<a href="{{recordHref}}">{{name}}</a>{{else}}{{name}}{{/if}}</span>
+                {{> club-duplicate-side}}
+              </td>
+            {{/each}}
+            <td>
+              <a href="{{this.combineHref}}" class="btn btn-primary btn-sm">Combine</a>
+              <form method="POST" action="/admin/club-cleanup/duplicates/resolve" class="cleanup-action-form mt-1">
+                <input type="hidden" name="pair" value="{{this.pairKey}}" />
+                <label>Reason <input type="text" name="reasonText" class="cleanup-reason-input" /></label>
+                <button type="submit" name="action" value="different" class="btn btn-outline btn-sm">Different Clubs</button>
+                <button type="submit" name="action" value="park" class="btn btn-outline btn-sm">Park</button>
+              </form>
+              {{#if this.claimLabel}}<span class="text-muted fs-sm">{{this.claimLabel}}</span>{{else}}
+              <form method="POST" action="/admin/club-cleanup/claim" class="cleanup-action-form mt-1">
+                <input type="hidden" name="itemType" value="{{this.claimItemType}}" />
+                <input type="hidden" name="itemId" value="{{this.claimItemId}}" />
+                <button type="submit" class="btn btn-outline btn-sm">Claim</button>
+              </form>
+              {{/if}}
+            </td>
+          </tr>
+        {{/each}}
+      </tbody>
+    </table></div>
+    </details>
+  </section>
+  {{/if}}
+
   <section class="mt-4">
     {{#if content.ruleDemotionCount}}
       <details class="cleanup-group">
@@ -151,7 +197,7 @@
         </details>
       {{/each}}
     {{else}}
-      <p>No clubs require attention. Signals are collected during member onboarding.</p>
+      {{#unless content.duplicates.length}}<p>No clubs require attention. Signals are collected during member onboarding.</p>{{/unless}}
     {{/if}}
   </section>
 

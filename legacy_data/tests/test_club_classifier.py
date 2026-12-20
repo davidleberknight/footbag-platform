@@ -130,11 +130,14 @@ def test_apply_classification_overrides_fails_fast_on_stale_key():
         mod02.apply_classification_overrides(df, {"ghost": "pre_populate"})
 
 
-def test_real_classification_overrides_seed_is_force_keep():
+def test_real_classification_overrides_keep_or_hold_the_ruled_clubs():
     real = REPO_ROOT / "legacy_data" / "overrides" / "club_classification_overrides.csv"
     m = mod02.load_classification_overrides(real)
-    # Every seeded review entry forces pre_populate (force-keep).
-    assert m and all(v == "pre_populate" for v in m.values())
+    # Two clubs with too little evidence to list wait for their past members to
+    # confirm them, which a dormant or junk record never gets.
+    held = {k for k, v in m.items() if v != "pre_populate"}
+    assert held == {"1270756352", "1588977636"}
+    assert {m[k] for k in held} == {"onboarding_visible"}
     # The four new-club rescues are present by key.
     for key in ("1721169686", "1728989660", "1751979051", "1768623634"):
         assert m.get(key) == "pre_populate"
@@ -158,6 +161,34 @@ def test_real_club_duplicates_holds_the_unified_pairs():
     assert m["1320083231"] == "1379698765"
     # The pre-existing Les Pieds pair is preserved.
     assert m["1488489195"] == "1042652245"
+
+
+def test_every_shipped_duplicate_pair_names_two_real_clubs_and_one_winner():
+    # A mistyped key retires nothing (the duplicate ships) or strands a roster on
+    # a club that does not exist; a kept club that is itself retired chains a
+    # merge the cutover does not follow.
+    real = REPO_ROOT / "legacy_data" / "overrides" / "club_duplicates.csv"
+    seed = pd.read_csv(REPO_ROOT / "legacy_data" / "seed" / "clubs.csv", dtype=str).fillna("")
+    country = dict(zip(seed["legacy_club_key"], seed["country"]))
+    pairs = mod06.load_duplicate_canonical_map(real)
+    unknown = [k for pair in pairs.items() for k in pair if k not in country]
+    assert unknown == []
+    assert [d for d, k in pairs.items() if country[d] != country[k]] == []
+    assert set(pairs) & set(pairs.values()) == set()
+
+
+def test_old_records_ruled_the_same_club_are_retired_and_the_others_are_not():
+    real = REPO_ROOT / "legacy_data" / "overrides" / "club_duplicates.csv"
+    m = mod06.load_duplicate_canonical_map(real)
+    assert m["1785551662"] == "1751979051"  # Caracas
+    assert m["1545320064"] == "1235601924"  # Warsaw
+    assert m["1501311951"] == "1049582357"  # Erie
+    assert m["1591383834"] == "1171927920"  # Medellin
+    assert m["1698980450"] == "1711660466"  # San Antonio de los Altos
+    # A separate freestyle club in Turku, and a Medellin record with its own
+    # members and events that an administrator decides after launch.
+    assert "1379706860" not in m
+    assert "1296237919" not in m
 
 
 def test_known_duplicates_dict_deleted_from_cutover():

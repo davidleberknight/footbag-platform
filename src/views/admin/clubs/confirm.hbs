@@ -18,13 +18,26 @@
             <dt>{{label}}</dt><dd>{{before}} &rarr; {{after}}</dd>
           {{/each}}
         </dl>
-      {{else}}
+      {{else if content.noChangeMessage}}
         <p class="m-0 mt-1">{{content.noChangeMessage}}</p>
       {{/if}}
       <p class="m-0 mt-1 text-muted">Reason: {{content.reason}}</p>
     </div>
 
+    {{#if content.duplicates.hasItems}}
+      <h3>Possible Duplicates</h3>
+      {{> club-match-list matches=content.duplicates}}
+    {{/if}}
+
     <p>{{content.summary}}</p>
+
+    {{#if content.moves}}
+      <dl class="trick-structural-facts-list">
+        {{#each content.moves}}
+          <dt>{{label}}</dt><dd>{{value}}</dd>
+        {{/each}}
+      </dl>
+    {{/if}}
 
     <form method="POST" action="{{content.confirmAction}}">
       {{#each content.hiddenFields}}

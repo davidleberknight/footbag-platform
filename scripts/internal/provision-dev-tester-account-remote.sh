@@ -67,7 +67,11 @@ dtacc_cleanup() {
   done
   return 0
 }
-trap dtacc_cleanup EXIT INT TERM
+trap dtacc_cleanup EXIT
+# A signal ends the run; a handler that only cleaned up would return to it.
+trap "trap '' HUP INT TERM; exit 130" INT
+trap "trap '' HUP INT TERM; exit 143" TERM
+trap "trap '' HUP INT TERM; exit 129" HUP
 
 # Write stdin to a destination through a restricted temp file, then promote it
 # with `install`. The temp file is created restricted rather than fixed up

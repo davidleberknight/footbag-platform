@@ -179,6 +179,18 @@ describe('authorize-operator-key.sh — invocation guards', () => {
     const r = runScript([...args(), '--force']);
     expect(r.exitCode).toBe(2);
   });
+
+  it('names the flag that was given no value, rather than stopping in silence', () => {
+    // Defect caught: a command cut short at its last flag ending with no
+    // message at all, and with the status of a failed run.
+    for (const flag of ['--target', '--account', '--operator', '--key-file', '--key-line']) {
+      const r = runScript([flag]);
+      expect(r.exitCode, flag).toBe(2);
+      expect(r.stderr, flag).toContain(`ERROR: ${flag} requires an argument`);
+    }
+    // The same flags with their values reach the confirmation.
+    expect(runScript(args()).stderr).toMatch(/no terminal to confirm on/);
+  });
 });
 
 describe('authorize-operator-key.sh — what it accepts as a public key', () => {
@@ -270,7 +282,7 @@ describe('authorize-operator-key.sh — what it never does', () => {
  * reads from a terminal there is none of here.
  */
 describe('authorize-operator-key.sh — what reaches the host', () => {
-  function recordingHost(): { argv: string; stream: string; ssh: string } {
+  function recordingHost(ending: string[]): { argv: string; stream: string; ssh: string } {
     const dir = mkdtempSync(join(WORK_DIR, 'wire-'));
     const argv = join(dir, 'argv.txt');
     const stream = join(dir, 'stream.txt');
@@ -280,15 +292,17 @@ describe('authorize-operator-key.sh — what reaches the host', () => {
       hostIdentityAnswer(),
       `printf '%s\\n' "$@" > ${JSON.stringify(argv)}`,
       `cat > ${JSON.stringify(stream)}`,
-      'exit 0',
+      ...ending,
     ].join('\n'));
     chmodSync(ssh, 0o755);
     return { argv, stream, ssh };
   }
 
-  function runWire(extra: string[]) {
-    const host = recordingHost();
-    const result = spawnSync('bash', [SCRIPT, ...args(), '--yes', ...extra], {
+  /** `ending` is how the stand-in host finishes the session that carries the change. */
+  function runWire(extra: string[], ending: string[] = ['exit 0'], base: string[] = args()) {
+    const host = recordingHost(ending);
+    const tmp = mkdtempSync(join(WORK_DIR, 'wire-tmp-'));
+    const result = spawnSync('bash', [SCRIPT, ...base, '--yes', ...extra], {
       cwd: process.cwd(),
       encoding: 'utf-8',
       input: 'fixture-sudo-password\n',
@@ -298,10 +312,12 @@ describe('authorize-operator-key.sh — what reaches the host', () => {
         FOOTBAG_AUTHKEY_SSH: host.ssh,
         FOOTBAG_KNOWN_HOSTS: PIN,
         PATH: `${SSH_BIN_DIR}:${process.env.PATH ?? ''}`,
+        TMPDIR: tmp,
       },
       ...SPAWN_GUARD,
     });
     return {
+      leftovers: readdirSync(tmp),
       status: result.status,
       stdout: result.stdout ?? '',
       stderr: result.stderr ?? '',
@@ -335,6 +351,44 @@ describe('authorize-operator-key.sh — what reaches the host', () => {
     expect(r.stream.split('\n')[1]).toBe('AUTHKEY_MODE=remove');
     expect(r.stdout).toMatch(/no longer authorized/);
   });
+
+  it('says nothing was removed when the host did not hold the key, and never that access ended', () => {
+    // Defect caught: an old key pasted for a departing holder reported as that
+    // person's withdrawal, while the key they still use goes on working.
+    const r = runWire(['--remove'], ['exit 4']);
+    expect(r.status).toBe(3);
+    expect(r.stderr).toMatch(/Nothing was removed/);
+    expect(r.stderr).toMatch(/Robin Fielder may hold another key/);
+    expect(r.stdout + r.stderr).not.toMatch(/no longer authorized/);
+  });
+
+  it('passes on any other failure of the host half as a failure, with no closing claim', () => {
+    const r = runWire(['--remove'], ['exit 1']);
+    expect(r.status).toBe(1);
+    expect(r.stdout + r.stderr).not.toMatch(/no longer authorized|Nothing was removed/);
+  });
+
+  it('never answers a failed addition with the report of a withdrawal', () => {
+    // Defect caught: an operator adding a key told that nothing was removed,
+    // and sent to ask for a different key, when the addition is what failed.
+    const r = runWire([], ['exit 4']);
+    expect(r.status).toBe(4);
+    expect(r.stdout + r.stderr).not.toMatch(/Nothing was removed|can now reach/);
+  });
+
+  it.each([['INT', 130], ['TERM', 143], ['HUP', 129]])(
+    'stops on %s with exit %i, claiming nothing and leaving no copy of the key',
+    (signal, status) => {
+      // Defect caught: the handler cleaning up and returning, so the run goes
+      // on to print the outcome of a change it was told to abandon. The session
+      // itself succeeds here, so only the handler can end the run.
+      const pasted = args({ '--key-file': '', '--key-line': readFileSync(VALID_KEY, 'utf-8').trim() });
+      const r = runWire(['--remove'], [`kill -${signal} "$PPID"`, 'exit 0'], pasted);
+      expect(r.status, r.stderr).toBe(status);
+      expect(r.stdout).not.toMatch(/Done\./);
+      expect(r.leftovers).toEqual([]);
+    },
+  );
 
   /** What bash's `printf %q` makes of a public-key line: spaces escaped, nothing else changed. */
   function shellQuoted(value: string): string {
@@ -429,10 +483,10 @@ describe('authorize-operator-key-remote.sh — what it does to a real file', () 
       // The directory form, as GNU install behaves: created if absent, and set
       // to the mode either way.
       '  if (( dir )); then mkdir -p -- "${positional[0]}"; [ -n "$mode" ] && chmod "$mode" -- "${positional[0]}"; return 0; fi',
-      // ctrl-c lands while the privileged write is in flight: the shell takes
-      // the signal, the write never completes, and the run must leave the file
-      // as it was and its temp copies gone.
-      ...(behaviour === 'interrupted' ? ['  kill -INT $$', '  return 130'] : []),
+      // ctrl-c lands while the privileged write is in flight and the write never
+      // completes. The stand-in itself reports success, so the run stopping, and
+      // the status it stops with, can only be the signal handler's doing.
+      ...(behaviour === 'interrupted' ? ['  kill -INT $$', '  return 0'] : []),
       '  cp -- "${positional[0]}" "${positional[1]}"',
       '  local dest="${positional[1]}"',
       ...tamper,
@@ -467,14 +521,9 @@ describe('authorize-operator-key-remote.sh — what it does to a real file', () 
     const remoteSource = readFileSync(REMOTE_HALF, 'utf-8');
     const helpersStart = remoteSource.indexOf('AUTHKEY_TMPS=()');
     const helpersEnd = remoteSource.indexOf('if ! id -u -- "$AUTHKEY_ACCOUNT"');
-    // The core starts where the body first touches the account's files: the
-    // directory step, whose mode sshd also insists on. Found without naming the
-    // mode, so a wrong mode is a failing case rather than a lost anchor.
-    const dirStep = remoteSource
-      .split('\n')
-      .find((line) => line.startsWith('install -d ') && line.includes('"$SSH_DIR"'));
-    expect(dirStep, 'the .ssh directory step was not found').toBeDefined();
-    const coreStart = remoteSource.indexOf(dirStep!);
+    // The core starts where the body first touches the account's files: reading
+    // which keys it holds, ahead of every step that writes.
+    const coreStart = remoteSource.indexOf('BEFORE_LIST="$(fingerprints_of "$AUTH_FILE")"');
     expect(helpersStart, 'the helper block was not found').toBeGreaterThan(-1);
     expect(helpersEnd).toBeGreaterThan(helpersStart);
     expect(coreStart).toBeGreaterThan(helpersEnd);
@@ -709,9 +758,52 @@ describe('authorize-operator-key-remote.sh — what it does to a real file', () 
   it('changes nothing when asked to withdraw a key that is not there', () => {
     const original = `${keyLine(THIRD_KEY)}\n`;
     const r = runCore({ mode: 'remove', authorizedKeys: original, subject: VALID_KEY });
-    expect(r.status).toBe(0);
+    // A status of its own, so the caller cannot take it for a withdrawal.
+    expect(r.status).toBe(4);
     expect(r.stdout).toMatch(/nothing to remove/);
     expect(r.after).toBe(original);
+  });
+
+  it.each([
+    ['listed once', () => `# the only way in\n${keyLine(VALID_KEY)}\n`],
+    ['listed twice', () => `${keyLine(VALID_KEY)}\n${withComment(keyLine(VALID_KEY), 'old-laptop')}\n`],
+  ])('refuses to remove the only key the account has, %s, and writes nothing', (_label, stored) => {
+    // Defect caught: the last administrator withdrawn from the shared account,
+    // so nobody can log in to it and the run reports success. Two lines holding
+    // one key are still one way in.
+    const original = stored();
+    const r = runCore({ mode: 'remove', authorizedKeys: original, subject: VALID_KEY });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/is the only key .* authorizes/);
+    expect(r.stderr).toMatch(/Authorize the replacement key first/);
+    expect(r.after).toBe(original);
+    expect(r.sshDirMode.toString(8), 'the directory was touched').toBe('755');
+  });
+
+  it('withdraws every line holding the key when it is listed twice, and says so truthfully', () => {
+    // Defect caught: a complete withdrawal reported as a failure that lost
+    // somebody else's key, because the count was expected to fall by one.
+    const r = runCore({
+      mode: 'remove',
+      authorizedKeys: `${keyLine(VALID_KEY)}\n${keyLine(THIRD_KEY)}\n${withComment(keyLine(VALID_KEY), 'old-laptop')}\n`,
+      subject: VALID_KEY,
+    });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.afterFingerprints).toEqual([fingerprintOf(THIRD_KEY)]);
+    expect(r.stdout).toMatch(/1 key\(s\) authorized; exactly 2 lines removed/);
+    expect(r.stdout).not.toMatch(/exactly one changed/);
+  });
+
+  it('still refuses a withdrawal that took somebody else\'s key along with a twice-listed one', () => {
+    const r = runCore({
+      mode: 'remove',
+      authorizedKeys: `${keyLine(THIRD_KEY)}\n${keyLine(VALID_KEY)}\n${keyLine(SECOND_KEY)}\n${keyLine(VALID_KEY)}\n`,
+      subject: VALID_KEY,
+      write: 'drops-a-survivor',
+    });
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/FAIL expected 2 key\(s\) after this change, found 1/);
+    expect(r.stderr).toContain(`FAIL a pre-existing key is gone: ${fingerprintOf(THIRD_KEY)}`);
   });
 
   it('leaves the file and its directory at the modes sshd requires', () => {

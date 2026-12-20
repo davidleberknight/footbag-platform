@@ -657,7 +657,9 @@ function freeTag(db: BetterSqlite3.Database, base: string): string {
 
 /**
  * A persona's club: a public page like any other, so its hashtag says its
- * country and name. It keeps the 'club-test-' id, which teardown keys on.
+ * country and name. It keeps the 'club-test-' id, which teardown keys on. Each
+ * club is in a town of its own, because clubs sharing one are shown to an
+ * administrator as possible duplicates.
  */
 function insertPersonaClub(
   db: BetterSqlite3.Database, o: { id?: string; name: string; city?: string; status?: ClubOverrides['status'] },
@@ -665,6 +667,7 @@ function insertPersonaClub(
   return insertClub(db, {
     ...PERSONA_CLUB_LOCATION,
     ...o,
+    city: o.city ?? `${o.name} Town`,
     hashtag_tag_id: insertTag(db, {
       standard_type: 'club',
       tag_normalized: freeTag(db, `#club_${countrySlug(PERSONA_CLUB_LOCATION.country)}_${slugifyForTag(o.name)}`),

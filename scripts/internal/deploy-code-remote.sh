@@ -2186,7 +2186,12 @@ if [[ -n "${MIGRATION_SQL:-}" ]]; then
   # another file, loading an extension, and the shell commands that run
   # programs or write files. It needs SQLite 3.37 or later, which the host's
   # pinned build is.
-  if ! printf '.bail on\nBEGIN;\n%s\n%s\nCOMMIT;\n' "$MIGRATION_SQL" "$migration_ledger_sql" | sqlite3 -safe "$DB_PATH"; then
+  #
+  # Foreign keys are off while it runs, said outright rather than left to the
+  # build's default, and before BEGIN because the setting does nothing inside a
+  # transaction: enforced, a migration that rebuilds a referenced table would
+  # fail or cascade its delete. The whole database is checked below instead.
+  if ! printf '.bail on\nPRAGMA foreign_keys=OFF;\nBEGIN;\n%s\n%s\nCOMMIT;\n' "$MIGRATION_SQL" "$migration_ledger_sql" | sqlite3 -safe "$DB_PATH"; then
     restore_and_fail "the migration SQL failed"
   fi
 
@@ -2236,10 +2241,9 @@ if [[ -n "${MIGRATION_SQL:-}" ]]; then
   echo ""
   echo "---FOOTBAG-MIGRATION--- APPLIED ${MIGRATION_NAME:-(unnamed)}"
 
-  # The rehearsal record. A numbered migration applied on staging to a copy of
-  # production is published, with its checksum and the copy's date, where the
-  # production host's migration preflight reads it: production refuses a
-  # migration with no rehearsal of the same bytes on its own data.
+  # Whether this counts as a rehearsal: a numbered migration applied on staging
+  # to a copy of production. The copy's date is read here; the record itself
+  # waits until the site is back up and answering, below.
   if [[ "$(read_env FOOTBAG_ENV)" == "staging" && "${MIGRATION_NAME:-}" =~ ^[0-9]{4}_ ]]; then
     copied_at="$(sqlite3 -readonly "$DB_PATH" \
       "SELECT MAX(json_extract(value_json, '\$.copied_at')) FROM system_config WHERE config_key = 'production_copy';" 2>&1)" \
@@ -2247,11 +2251,7 @@ if [[ -n "${MIGRATION_SQL:-}" ]]; then
     if [[ ! "$copied_at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T ]]; then
       crr_warn "${MIGRATION_NAME} was applied to a staging database that is not a copy of production (${copied_at:-no copy marker}), so it counts as no rehearsal: production will refuse it until it is applied to a fresh copy (scripts/copy-production-db.sh --to-staging, then restore-db.sh --target staging --production-copy)."
     else
-      rehearsal_out="$(AWS_PROFILE="$(read_env AWS_PROFILE)" aws ssm put-parameter --region "$(read_env AWS_REGION)" \
-          --name "/footbag/staging/app/rehearsals/${MIGRATION_NAME%.sql}" --type String --overwrite \
-          --value "${MIGRATION_CHECKSUM:-} ${copied_at} $(date -u +%Y-%m-%dT%H:%M:%SZ)" 2>&1 >/dev/null)" \
-        && echo "    rehearsal recorded for production: ${MIGRATION_NAME} on the production copy of ${copied_at}" \
-        || crr_warn "could not record the rehearsal of ${MIGRATION_NAME} (${rehearsal_out##*$'\n'}); production will refuse it until this staging migration is recorded. Re-apply it to a fresh production copy."
+      rehearsal_copied_at="$copied_at"
     fi
   fi
 fi
@@ -2262,6 +2262,12 @@ cd "$LIVE_DIR"
 # readiness wait after it.
 STACK_COMPOSE=(docker compose --env-file /srv/footbag/env
   -f docker/docker-compose.yml -f docker/docker-compose.prod.yml)
+# A migration staging could not come back from is no rehearsal. Running it again
+# on this database applies nothing, so the way on is a fresh copy.
+report_rehearsal_unrecorded() {
+  [[ -n "${rehearsal_copied_at:-}" ]] || return 0
+  crr_error "the rehearsal of ${MIGRATION_NAME} is not recorded, because staging did not come back up after it. A record from an earlier rehearsal of the same file still stands, so do not take production accepting it as proof. Fix the cause, then rehearse it again on a fresh production copy (scripts/copy-production-db.sh --to-staging, then restore-db.sh --target staging --production-copy)."
+}
 # A restart systemd reports failed can still leave the containers compose had
 # already started, each restarting without limit, so it ends the deploy through
 # the same stop a failed readiness wait takes, never through errexit. The stop
@@ -2272,6 +2278,7 @@ if ! systemctl restart footbag; then
   systemctl status footbag --no-pager -l >&2 || true
   stack_stop_failed
   crr_error "the service restart failed; the stack is stopped, and the service's status above says why"
+  report_rehearsal_unrecorded
   exit 1
 fi
 service_stopped_for_migration=0
@@ -2316,7 +2323,21 @@ if ! stack_wait_ready; then
   # monitor keeps reporting the stack unhealthy until it is fixed. The shared
   # readiness library's stop, the one every half that starts the stack uses.
   stack_stop_failed
+  report_rehearsal_unrecorded
   exit 1
+fi
+
+# The rehearsal record, published with the migration's checksum and the copy's
+# date where the production host's migration preflight reads it: production
+# refuses a migration with no rehearsal of the same bytes on its own data.
+# Written only now, so a migration that leaves staging unable to serve never
+# counts as rehearsed.
+if [[ -n "${rehearsal_copied_at:-}" ]]; then
+  rehearsal_out="$(AWS_PROFILE="$(read_env AWS_PROFILE)" aws ssm put-parameter --region "$(read_env AWS_REGION)" \
+      --name "/footbag/staging/app/rehearsals/${MIGRATION_NAME%.sql}" --type String --overwrite \
+      --value "${MIGRATION_CHECKSUM:-} ${rehearsal_copied_at} $(date -u +%Y-%m-%dT%H:%M:%SZ)" 2>&1 >/dev/null)" \
+    && echo "    rehearsal recorded for production: ${MIGRATION_NAME} on the production copy of ${rehearsal_copied_at}" \
+    || crr_warn "could not record the rehearsal of ${MIGRATION_NAME} (${rehearsal_out##*$'\n'}); production will refuse it until this staging migration is recorded. Re-apply it to a fresh production copy."
 fi
 
 # The CloudWatch agent is re-applied from this release whenever its pinned

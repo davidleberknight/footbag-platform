@@ -135,6 +135,13 @@ beforeAll(async () => {
     member_id: 'm-t1-deceased', new_tier_status: 'tier1', reason_code: 'purchase.tier1',
   });
 
+  // The system account owns the curated content; nobody registered it and
+  // nobody can sign in to it.
+  insertMember(db, {
+    id: 'm-system', slug: 'roster_system', display_name: 'Curator System',
+    is_system: 1,
+  });
+
   db.close();
   ors = await import('../../src/services/officialRosterService');
 });
@@ -211,11 +218,12 @@ describe('summary', () => {
     });
   });
 
-  it('totalRegistered includes Tier 0 members without Active Player', () => {
+  it('totalRegistered includes Tier 0 members without Active Player, and neither deceased members nor the system account', () => {
     const s = ors.summary();
-    // Seed: ADMIN + 5 roster + 3 excluded (t0_only, t0_expired, t1_deceased)
-    // = 9 total active members.
-    expect(s.totalRegistered).toBe(9);
+    // Seed: ADMIN + 5 roster + 2 Tier 0 off the roster (t0_only, t0_expired)
+    // = 8. The deceased member and the system account could never join the
+    // roster this figure is compared with.
+    expect(s.totalRegistered).toBe(8);
     expect(s.totalRegistered).toBeGreaterThan(s.total);
   });
 
@@ -257,7 +265,7 @@ describe('getOfficialRosterPage', () => {
     const vm = ors.getOfficialRosterPage();
     const total = vm.content.summaryRows.find((r) => r.label === 'Total on Roster');
     expect(total?.value).toBe('5');
-    expect(vm.content.totalRegistered).toBe(9);
+    expect(vm.content.totalRegistered).toBe(8);
   });
 
   it('leaves the summary figures whole-roster while a filter narrows only the list', () => {

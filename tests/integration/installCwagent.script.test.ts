@@ -68,7 +68,7 @@ beforeEach(() => {
  * The credential rule reads which account the alias connects as, so a stand-in
  * `ssh` answers that the production alias connects as the shared account.
  */
-function spawnWithPassword(script: string, environment: string, args: string[], env: NodeJS.ProcessEnv) {
+function spawnWithPassword(script: string, environment: string, args: string[], env: NodeJS.ProcessEnv, stagingStdin = 'stub-sudo-pass\n') {
   const pathBin = join(stubDir, 'path-bin');
   mkdirSync(pathBin, { recursive: true });
   writeFileSync(join(pathBin, 'ssh'), [
@@ -83,7 +83,7 @@ function spawnWithPassword(script: string, environment: string, args: string[], 
       cwd: process.cwd(), encoding: 'utf-8', env: full, ...SPAWN_GUARD,
     })
     : spawnSync('bash', [path, ...args], {
-      cwd: process.cwd(), encoding: 'utf-8', input: 'stub-sudo-pass\n', env: full, ...SPAWN_GUARD,
+      cwd: process.cwd(), encoding: 'utf-8', input: stagingStdin, env: full, ...SPAWN_GUARD,
     });
 }
 
@@ -104,7 +104,7 @@ function pinnedManifest(sha = 'b'.repeat(64)): string {
  * stand-in IAM listing the publisher's keys. Nothing reaches a terminal, so a
  * run that got past every check would stop at the vault prompt instead.
  */
-function runInstall(script: string, environment: string, opts: { hostKey?: string; userKeys?: string; manifest?: string; args?: string[]; remoteExit?: number; remoteStderr?: string[] }) {
+function runInstall(script: string, environment: string, opts: { hostKey?: string; userKeys?: string; manifest?: string; args?: string[]; remoteExit?: number; remoteStderr?: string[]; stagingStdin?: string }) {
   const ssh = join(stubDir, 'ssh-host.sh');
   writeFileSync(ssh, [
     '#!/usr/bin/env bash',
@@ -140,7 +140,7 @@ function runInstall(script: string, environment: string, opts: { hostKey?: strin
     FOOTBAG_HOST_SSH_BIN: ssh,
     FOOTBAG_KNOWN_HOSTS: knownHosts,
     FOOTBAG_TOOL_VERSIONS: opts.manifest ?? pinnedManifest(),
-  });
+  }, opts.stagingStdin);
   return { status: r.status, stderr: r.stderr ?? '', stdout: r.stdout ?? '' };
 }
 
@@ -324,7 +324,7 @@ function awsStub(opts: { datapoints?: string; keyRows?: string } = {}): string {
  * password and reaches a stand-in host that confirms the environment and
  * answers with `hostKey`; every session it is sent is recorded.
  */
-function run(script: string, args: string[], stubOpts: Parameters<typeof awsStub>[0] & { hostKey?: string } = {}) {
+function run(script: string, args: string[], stubOpts: Parameters<typeof awsStub>[0] & { hostKey?: string; stagingStdin?: string } = {}) {
   const stub = awsStub(stubOpts);
   const environment = script.includes('production') ? 'production' : 'staging';
   const ssh = join(stubDir, 'ssh-host.sh');
@@ -350,7 +350,7 @@ function run(script: string, args: string[], stubOpts: Parameters<typeof awsStub
     CWAGENT_VERIFY_AWS_BIN: stub,
     FOOTBAG_HOST_SSH_BIN: ssh,
     FOOTBAG_KNOWN_HOSTS: knownHosts,
-  });
+  }, stubOpts.stagingStdin);
   return {
     status: result.status,
     stdout: result.stdout ?? '',
@@ -470,6 +470,31 @@ describe.each(INSTALLERS)(
     });
   },
 );
+
+describe('scripts/install-cwagent-staging.sh — the redirected password line', () => {
+  const STAGING = 'scripts/install-cwagent-staging.sh';
+  const HELD = { hostKey: 'AKIAEXAMPLEEXAMPLE01', userKeys: 'AKIAEXAMPLEEXAMPLE01', args: ['--upgrade'] };
+
+  it('accepts one with no line break after it, on an install and on a retirement', () => {
+    // Defect caught: a correct credential file an editor saved without its
+    // final line break ending the run before any check, with no word about why.
+    const install = runInstall(STAGING, 'staging', { ...HELD, stagingStdin: 'stub-sudo-pass' });
+    expect(install.status, install.stderr).toBe(0);
+    expect(readFileSync(join(stubDir, 'streams.log'), 'utf-8')).toMatch(/^stub-sudo-pass$/m);
+    const retire = run(STAGING, ['--retire', 'AKIANEW'], { hostKey: 'AKIANEW', stagingStdin: 'stub-sudo-pass' });
+    expect(retire.stderr).toMatch(/AKIANEW is the key the agent on footbag-staging publishes with/);
+  });
+
+  it('refuses an empty one before reaching the host, naming the command to run again', () => {
+    const install = runInstall(STAGING, 'staging', { ...HELD, stagingStdin: '' });
+    expect(install.status).toBe(1);
+    expect(install.stderr).toContain(`Run via: < ~/AWS/AWS_OPERATOR.txt bash ${STAGING} --upgrade\n`);
+    const retire = run(STAGING, ['--retire', 'AKIAOLD'], { stagingStdin: '' });
+    expect(retire.status).toBe(1);
+    expect(retire.stderr).toContain(`Run via: < ~/AWS/AWS_OPERATOR.txt bash ${STAGING} --retire AKIAOLD\n`);
+    expect(existsSync(join(stubDir, 'ssh.log'))).toBe(false);
+  });
+});
 
 /**
  * The install itself, end to end against stand-ins, for one property: of the

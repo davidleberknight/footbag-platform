@@ -154,7 +154,11 @@ if [ "$staged" -eq 0 ]; then
     echo "  working tree: no uncommitted changes to scan" >&2
   else
     SCAN_DIR="$(mktemp -d -t footbag-secret-scan-XXXXXX)"
-    trap 'rm -rf "$SCAN_DIR"' EXIT INT TERM
+    trap 'rm -rf "$SCAN_DIR"' EXIT
+    # A signal ends the run; a handler that only cleaned up would return to it.
+    trap "trap '' HUP INT TERM; exit 130" INT
+    trap "trap '' HUP INT TERM; exit 143" TERM
+    trap "trap '' HUP INT TERM; exit 129" HUP
     copied=0
     for f in "${uncommitted[@]}"; do
       if [ -f "$f" ] && [ ! -L "$f" ]; then

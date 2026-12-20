@@ -66,7 +66,7 @@ interface StoredRecord<T> {
   value: T;
 }
 
-// A provider id is a short token of letters, digits and underscores; anything
+// A provider id is letters, digits, underscores and hyphens; anything
 // else would let a crafted id name a file outside the store.
 const SAFE_ID = /^[A-Za-z0-9_-]{1,200}$/;
 const SAFE_KIND = /^[a-z_]{1,40}$/;

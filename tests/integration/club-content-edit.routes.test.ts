@@ -236,9 +236,31 @@ describe('renaming a club', () => {
       .type('form')
       .send(fullForm(name, { name: 'Shared Name' }));
     expect(res.status).toBe(422);
-    expect(res.text).toContain('already exists in that country');
+    expect(res.text).toContain('already exists in USA');
+    expect(res.text).toContain(`href="/clubs/${existing.clubKey}"`);
+    expect(res.text).not.toContain('name="confirm_different"');
     expect(clubRow(clubId).name).not.toBe('Shared Name');
     expect(clubRow(existing.clubId).name).toBe('Shared Name');
+  });
+
+  // Defect caught: a club moved into a city that already has one becomes a silent
+  // duplicate; or the co-leader is stopped with no way to say theirs is different.
+  it('a move into another club\'s city asks once, and ticking that it is different saves it', async () => {
+    const neighbour = seedClubWithLeader({ name: 'Fresno Regulars', city: 'Fresno' });
+    const { clubId, clubKey, leaderId, name } = seedClubWithLeader();
+    const asked = await request(createApp())
+      .post(`/clubs/${clubKey}/content/edit`).set('Cookie', cookieFor(leaderId)).type('form')
+      .send(fullForm(name, { city: 'Fresno' }));
+    expect(asked.status).toBe(422);
+    expect(asked.text).toContain(`href="/clubs/${neighbour.clubKey}"`);
+    expect(asked.text).toContain('name="confirm_different" value="1"');
+    expect(clubRow(clubId).city).toBe('Testville');
+
+    const saved = await request(createApp())
+      .post(`/clubs/${clubKey}/content/edit`).set('Cookie', cookieFor(leaderId)).type('form')
+      .send(fullForm(name, { city: 'Fresno', confirm_different: '1' }));
+    expect(saved.status).toBe(303);
+    expect(clubRow(clubId).city).toBe('Fresno');
   });
 
   it('the same name in a different country is allowed, because the block is per country', async () => {
@@ -479,7 +501,7 @@ describe('club content edit cleans the typed text', () => {
     const { clubId, clubKey, leaderId, name } = seedClubWithLeader();
     const res = await edit(clubKey, leaderId, fullForm(name, { name: '<b>Taken</b> Clean Name' }));
     expect(res.status).toBe(422);
-    expect(res.text).toContain('already exists in that country');
+    expect(res.text).toContain('already exists in USA');
     expect(clubRow(clubId).name).toBe(name);
   });
 

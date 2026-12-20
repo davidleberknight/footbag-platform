@@ -87,6 +87,9 @@ DNF_PARSER="${SCRIPT_DIR}/internal/dnf-check-update-remote.sh"
 QUIESCE_HALF="${SCRIPT_DIR}/internal/bootstrap-host-quiesce-remote.sh"
 REBOOT_HALF="${SCRIPT_DIR}/internal/bootstrap-host-reboot-remote.sh"
 RESTART_HALF="${SCRIPT_DIR}/internal/restart-host-remote.sh"
+# Travels after the report library to the restart half, which takes the host-wide
+# database operation lock first.
+LOCK_LIB="${SCRIPT_DIR}/lib/host-db-lock-remote.sh"
 # Travels just ahead of the restart half: the readiness wait every half that
 # starts the stack shares.
 READINESS_LIB="${SCRIPT_DIR}/lib/stack-readiness-remote.sh"
@@ -115,7 +118,7 @@ done
   || { cr_error "--target must be production or staging (got '${TARGET}')"; exit 2; }
 local_file() { [[ -r "$1" ]] || cr_die "missing ${1#"${REPO_ROOT}/"}"; }
 local_file "$REMOTE_HALF"; local_file "$REPORT_LIB"; local_file "$VERSIONS_HALF"; local_file "$DNF_PARSER"
-local_file "$QUIESCE_HALF"; local_file "$REBOOT_HALF"; local_file "$RESTART_HALF"; local_file "$READINESS_LIB"
+local_file "$QUIESCE_HALF"; local_file "$REBOOT_HALF"; local_file "$RESTART_HALF"; local_file "$LOCK_LIB"; local_file "$READINESS_LIB"
 
 tool_pins_ok AMAZON_LINUX_RELEASE SQLITE_VERSION DOCKER_ENGINE_HOST COMPOSE_VERSION \
   || cr_die "the version list is missing a pin this step proves against"
@@ -307,11 +310,12 @@ send_reported "resume" resume || cr_die "could not start the backup timer"
 _restart() {
   {
     printf '%s\n' "$SUDO_PASS"
-    cat "$REPORT_LIB" "$READINESS_LIB" "$RESTART_HALF"
+    cat "$REPORT_LIB" "$LOCK_LIB" "$READINESS_LIB" "$RESTART_HALF"
   } | "$HOST_SSH_BIN" "${HOST_SSH_OPTS[@]}" "$ALIAS" 'sudo -k -S -p "" timeout 540 bash'
 }
 cr_run_marked --errors "$FOOTBAG_FAILURE_GRAMMAR" --warnings "$FOOTBAG_NOTICE_GRAMMAR" \
-  "start and prove the stack" -- _restart || cr_die "the stack did not come back healthy"
+  "start and prove the stack" -- _restart \
+  || cr_die "the restart was refused or the stack did not come back healthy; its own output above says which"
 STARTED=1
 cr_proved "footbag.service active, every container healthy, /health/ready answering"
 send_reported "versions" prove \

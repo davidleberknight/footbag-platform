@@ -47,6 +47,13 @@
  *     members the volunteer-to-co-lead invitation (audit-logged, no link).
  *     This sends only; it does not resolve the item, so the leaderless
  *     opportunity resurfaces until a member volunteers
+ *   - Possible-duplicate queue group: each pair clubDuplicates matches, side by
+ *     side, with at least one listed club unless two old records share a name.
+ *     "Different clubs" and a park are stored as resolutions under the pair's
+ *     own key, which holds both names and cities, so either ruling lapses when
+ *     one of them changes. Combining the pair is ClubService's write, previewed
+ *     and confirmed by AdminClubService. A pair holding a club the rules would
+ *     demote waits until that is settled
  *   - Candidate-flag queue group: wizard activity signals about unpromoted
  *     candidates (candidate-keyed signal rows, club_id NULL), grouped per
  *     candidate with one signal per member and admin-only negative-reporter
@@ -127,6 +134,7 @@ import {
   clubCleanupResolutions,
   candidateCleanupResolutions,
   clubCleanupClaims,
+  clubCombine,
   clubCleanupPredicates,
   clubLeaders,
   clubMemberReports,
@@ -141,7 +149,8 @@ import { appendAuditEntry, findOwnLatestAudit } from './auditService';
 import { NotFoundError, ValidationError } from './serviceErrors';
 import { cleanUserText } from '../lib/textSanitizer';
 import { REPEAT_REQUEST_SECONDS } from '../lib/repeatRequest';
-import { clubService, clubReportRecentCutoff } from './clubService';
+import { clubService, clubReportRecentCutoff, type ClubRecordRef } from './clubService';
+import { listPossibleDuplicatePairs, type DuplicatePair, type DuplicateSide } from './clubDuplicates';
 import { emailService } from './emailService';
 import { PageViewModel } from '../types/page';
 import type { OutcomeNoticeView } from '../lib/outcomeNotice';
@@ -466,6 +475,9 @@ function getActiveResolutions(): Map<string, ResolutionRow> {
 // wizard-flag group resolve independently for the same candidate.
 const PROMOTABLE_PREDICATE = 'promotable_candidate';
 const CANDIDATE_FLAG_PREDICATE = 'candidate_flags';
+// A ruling on a possible duplicate is stored under the pair's own key, which
+// carries the other record and what both were called.
+const DUPLICATE_PREDICATE_PREFIX = 'duplicate:';
 
 // The club-side predicates the working queue assembles. A resolution is keyed
 // on club and predicate, and the queue only ever looks up these four names, so
@@ -647,7 +659,7 @@ interface ResidueRow {
 // offers and submits. A candidate that already carries one needs no prompt:
 // its value descends from the curated club seed and outranks anything an
 // admin would supply now.
-function promotionRegionPrompt(
+export function promotionRegionPrompt(
   country: string | null,
   region: string | null,
 ): { needsRegion: boolean; regionOptions: Array<{ value: string; label: string }> } {
@@ -769,6 +781,7 @@ export interface RuleDemotionItem {
 
 interface CleanupQueueContent {
   itemGroups: CleanupQueueItemGroup[];
+  duplicates: DuplicateQueueItem[];
   totalItems: number;
   // Listed in full and never filtered, because the button demotes every one of
   // them: a filtered list would hide clubs the admin is about to demote.
@@ -823,8 +836,85 @@ function monthsAgeLabel(since: string): string {
   return `${months} month${months === 1 ? '' : 's'}`;
 }
 
+/** One record of a possible duplicate, with what an administrator compares it by. */
+export interface DuplicateSideView {
+  name: string;
+  /** The club's admin record; null for an old record, which has none. */
+  recordHref: string | null;
+  isOldRecord: boolean;
+  location: string;
+  facts: string;
+}
+
+export interface DuplicateQueueItem {
+  /** Names the pair as it reads now; a ruling is stored under it. */
+  pairKey: string;
+  sides: DuplicateSideView[];
+  sameName: boolean;
+  combineHref: string;
+  claimLabel: string | null;
+  claimItemType: 'club' | 'candidate';
+  claimItemId: string;
+  // Filter and sort inputs, not rendered.
+  region: string | null;
+  country: string | null;
+  openSince: string;
+}
+
+/** A record as the cleanup queue's links and forms name it. */
+export function clubRecordToken(ref: ClubRecordRef): string {
+  return `${ref.kind}:${ref.id}`;
+}
+
+export function readClubRecordToken(raw: string): ClubRecordRef | null {
+  const [kind, ...id] = raw.split(':');
+  return (kind === 'club' || kind === 'old_record') && id.length > 0 && id.join(':') !== ''
+    ? { kind, id: id.join(':') }
+    : null;
+}
+
+/**
+ * What each record holds, so two can be told apart or recognised side by side.
+ * Beside a listed club, an old record also says how many members called it that
+ * club at sign-up.
+ */
+export function duplicateSideView(side: DuplicateSide, other?: DuplicateSide): DuplicateSideView {
+  const location = [side.city, side.region, side.country].filter(Boolean).join(', ');
+  const count = (n: number, word: string): string => `${n} ${word}${n === 1 ? '' : 's'}`;
+  if (side.kind === 'old_record') {
+    const row = clubCombine.readOldRecordFacts.get(side.id) as {
+      people: number; events: number; last_year: number | null;
+    };
+    const same = other?.kind === 'club'
+      ? (clubCombine.countSameClubAnswers.get(side.id, other.id) as { n: number }).n
+      : 0;
+    return {
+      name: side.name, recordHref: null, isOldRecord: true, location,
+      facts: [
+        count(row.people, 'past member'),
+        count(row.events, 'event'),
+        row.last_year ? `last dated ${row.last_year}` : 'no dates',
+        ...(same > 0 ? [`${count(same, 'member')} said at sign-up that this is the listed club`] : []),
+      ].join('; '),
+    };
+  }
+  const row = (clubEvidence.listByClub.all(side.id, side.id) as ClubEvidenceRow[])[0];
+  // No member is left out, so this is the newest sign from anyone.
+  const sign = (clubMemberReports.latestOtherSignForClub.get(side.id, '') as { latest_sign_at: string }).latest_sign_at;
+  return {
+    name: side.name, recordHref: `/admin/clubs/${side.id}`, isOldRecord: false, location,
+    facts: [
+      count(row?.current_member_count ?? 0, 'member'),
+      count(row?.leader_count ?? 0, 'co-leader'),
+      count(row?.hosted_event_count ?? 0, 'event'),
+      sign ? `last sign of life ${sign.slice(0, 10)}` : 'no sign of life',
+    ].join('; '),
+  };
+}
+
 interface AssembledQueue {
   items: CleanupQueueItem[];
+  duplicates: DuplicateQueueItem[];
   ruleDemotions: RuleDemotionItem[];
   residue: ResidueItem[];
   candidates: PromotableCandidateItem[];
@@ -1334,8 +1424,50 @@ function assembleQueue(prefetched?: {
   // had is what left such a club showing nowhere at all.
   const workingQueueKeys = new Set(items.map((i) => `${i.clubId}:${i.predicate}`));
   const parked: ParkedItem[] = [];
+
+  // Pairs that may be one club. A ruling is stored against the pair as it read
+  // when it was made, so "different clubs" and a park both lapse by themselves
+  // once either record's name or city changes; a ruling on a pair that no longer
+  // matches has nothing left to say and shows nowhere.
+  const duplicates: DuplicateQueueItem[] = [];
+  for (const pair of listPossibleDuplicatePairs()) {
+    const [first, second] = pair.sides;
+    if (pair.sides.some((s) => s.kind === 'club' && pendingRuleDemotion.has(s.id))) continue;
+    const ruling = (first.kind === 'club' ? resolutions : candidateResolutions).get(`${first.id}:${pair.key}`);
+    if (ruling?.resolution === 'parked') {
+      parked.push({
+        clubId: null,
+        candidateId: null,
+        clubName: `${first.name} and ${second.name}`,
+        clubCity: first.city,
+        clubCountry: first.country,
+        predicateLabel: 'Possible Duplicates',
+        parkedByLabel: ruling.parked_by_name ?? 'an admin',
+        parkedAt: ruling.created_at.slice(0, 10),
+        reasonText: ruling.reason_text,
+      });
+    }
+    if (ruling) continue;
+    const claimItemType = first.kind === 'club' ? 'club' : 'candidate';
+    duplicates.push({
+      pairKey: `${clubRecordToken(first)}|${clubRecordToken(second)}`,
+      sides: [duplicateSideView(first, second), duplicateSideView(second, first)],
+      sameName: pair.strength === 'certain',
+      combineHref: combineHref(first, second),
+      claimLabel: claimLabelFrom(claims, claimItemType, first.id),
+      claimItemType,
+      claimItemId: first.id,
+      region: first.region,
+      country: first.country,
+      openSince: pairOpenSince(pair),
+    });
+  }
+  // Two records with one name are nearly always one club, so they come first.
+  duplicates.sort((a, b) => Number(b.sameName) - Number(a.sameName)
+    || a.sides[0].name.localeCompare(b.sides[0].name));
+
   for (const r of resolutions.values()) {
-    if (r.resolution !== 'parked') continue;
+    if (r.resolution !== 'parked' || r.predicate_name.startsWith(DUPLICATE_PREDICATE_PREFIX)) continue;
     if (workingQueueKeys.has(`${r.club_id}:${r.predicate_name}`)) continue;
     const evidence = evidenceByClub.get(r.club_id);
     // The evidence read covers live clubs only, so a club archived since the
@@ -1383,7 +1515,7 @@ function assembleQueue(prefetched?: {
     ...candidateFlags.map((c) => `${c.candidateId}:${CANDIDATE_FLAG_PREDICATE}`),
   ]);
   for (const r of candidateResolutions.values()) {
-    if (r.resolution !== 'parked') continue;
+    if (r.resolution !== 'parked' || r.predicate_name.startsWith(DUPLICATE_PREDICATE_PREFIX)) continue;
     if (workingCandidateKeys.has(`${r.candidate_id}:${r.predicate_name}`)) continue;
     // A candidate retired since the park is in none of the row sets read above,
     // so its name has to be fetched directly. Without this the row renders its
@@ -1414,7 +1546,20 @@ function assembleQueue(prefetched?: {
 
   parked.sort((a, b) => a.clubName.localeCompare(b.clubName));
 
-  return { items, ruleDemotions, residue, candidates, junkCandidates, candidateFlags, parked };
+  return { items, duplicates, ruleDemotions, residue, candidates, junkCandidates, candidateFlags, parked };
+}
+
+function combineHref(a: ClubRecordRef, b: ClubRecordRef): string {
+  const p = new URLSearchParams({ first: clubRecordToken(a), second: clubRecordToken(b) });
+  return `/admin/club-cleanup/combine?${p.toString()}`;
+}
+
+// When the pair came to be: the later of the two records' arrival, since until
+// then there was nothing to duplicate.
+function pairOpenSince(pair: DuplicatePair): string {
+  return pair.sides
+    .map((s) => (clubCombine.readArrival.get(s.id, s.id) as { created_at: string }).created_at)
+    .reduce((a, b) => (a > b ? a : b));
 }
 
 const PARKED_PREDICATE_LABELS: Record<string, string> = {
@@ -1432,6 +1577,7 @@ const PARKED_PREDICATE_LABELS: Record<string, string> = {
 // ---------------------------------------------------------------------------
 
 const CATEGORY_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
+  { value: 'possible_duplicate', label: 'Possible Duplicates' },
   { value: 'crowdsource_viability', label: 'Crowdsource Viability' },
   { value: 'leaderless_active', label: 'Needs Leader' },
   { value: 'stale_provisional', label: 'Stale Provisional Leader' },
@@ -1499,6 +1645,9 @@ function applyFilterAndSort(
   let items = queue.items.filter(
     (i) => showPredicate(i.predicate) && matchesRegion(region, i.clubRegion, i.clubCountry),
   );
+  let duplicates = (category === null || category === 'possible_duplicate')
+    ? queue.duplicates.filter((d) => matchesRegion(region, d.region, d.country))
+    : [];
   let residue = (category === null || category === 'residue')
     ? queue.residue.filter((r) => matchesRegion(region, r.clubRegion, r.clubCountry))
     : [];
@@ -1514,6 +1663,7 @@ function applyFilterAndSort(
 
   if (sort === 'age') {
     items = [...items].sort((a, b) => a.openSince.localeCompare(b.openSince));
+    duplicates = [...duplicates].sort((a, b) => a.openSince.localeCompare(b.openSince));
     residue = [...residue].sort((a, b) => a.oldestPendingAt.localeCompare(b.oldestPendingAt));
     candidates = [...candidates].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
     junkCandidates = [...junkCandidates].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
@@ -1525,6 +1675,8 @@ function applyFilterAndSort(
   } else if (sort === 'region') {
     items = [...items].sort((a, b) =>
       compareNullableStrings(a.clubRegion ?? a.clubCountry, b.clubRegion ?? b.clubCountry));
+    duplicates = [...duplicates].sort((a, b) =>
+      compareNullableStrings(a.region ?? a.country, b.region ?? b.country));
     residue = [...residue].sort((a, b) =>
       compareNullableStrings(a.clubRegion ?? a.clubCountry, b.clubRegion ?? b.clubCountry));
     candidates = [...candidates].sort((a, b) =>
@@ -1547,7 +1699,7 @@ function applyFilterAndSort(
   // defeat its only job. The pending demotions are unfiltered for the same
   // reason: the button demotes all of them.
   return {
-    items, ruleDemotions: queue.ruleDemotions, residue, candidates, junkCandidates, candidateFlags,
+    items, duplicates, ruleDemotions: queue.ruleDemotions, residue, candidates, junkCandidates, candidateFlags,
     parked: queue.parked,
   };
 }
@@ -1560,7 +1712,7 @@ function getCleanupQueuePage(filter?: CleanupQueueFilter): PageViewModel<Cleanup
   // Opening the queue only reads. The clubs the rules would demote are listed
   // for the Apply the Rules button, which is the only place they are demoted.
   const normalized = normalizeFilter(filter);
-  const { items, ruleDemotions, residue, candidates, junkCandidates, candidateFlags, parked } =
+  const { items, duplicates, ruleDemotions, residue, candidates, junkCandidates, candidateFlags, parked } =
     applyFilterAndSort(assembleQueue(), normalized);
 
   // Group predicate items by category for the collapsed-by-default
@@ -1615,7 +1767,8 @@ function getCleanupQueuePage(filter?: CleanupQueueFilter): PageViewModel<Cleanup
     },
     content: {
       itemGroups,
-      totalItems: items.length,
+      duplicates,
+      totalItems: items.length + duplicates.length,
       ruleDemotions,
       ruleDemotionCount: ruleDemotions.length,
       residue,
@@ -1647,12 +1800,13 @@ function getCleanupQueuePage(filter?: CleanupQueueFilter): PageViewModel<Cleanup
 // admin presses the button, so a badge that left them out would read "nothing
 // waiting" while defunct clubs stayed active.
 function getBacklogBadge(): BacklogBadge {
-  const { items, ruleDemotions, residue, candidates, junkCandidates, candidateFlags } = assembleQueue();
-  const openCount = items.length + ruleDemotions.length + residue.length + candidates.length
+  const { items, duplicates, ruleDemotions, residue, candidates, junkCandidates, candidateFlags } = assembleQueue();
+  const openCount = items.length + duplicates.length + ruleDemotions.length + residue.length + candidates.length
     + junkCandidates.length + candidateFlags.length;
 
   const timestamps = [
     ...items.map((i) => i.openSince),
+    ...duplicates.map((d) => d.openSince),
     ...ruleDemotions.map((d) => d.openSince),
     ...residue.map((r) => r.oldestPendingAt),
     ...candidates.map((c) => c.createdAt),
@@ -1665,6 +1819,7 @@ function getBacklogBadge(): BacklogBadge {
   const opportunityCount = opportunities.length;
   const reviewTimestamps = [
     ...items.filter((i) => i.isOpportunity !== true).map((i) => i.openSince),
+    ...duplicates.map((d) => d.openSince),
     ...ruleDemotions.map((d) => d.openSince),
     ...residue.map((r) => r.oldestPendingAt),
     ...candidates.map((c) => c.createdAt),
@@ -2070,6 +2225,53 @@ function resolveCandidate(
   return result;
 }
 
+/**
+ * Rule on a possible duplicate without combining it: two different clubs, or
+ * set aside for now. The ruling is kept against the pair as it reads today. A
+ * pair the queue no longer holds was settled by somebody else first.
+ */
+function resolveDuplicatePair(
+  adminMemberId: string,
+  pairKey: string,
+  action: string,
+  reasonText: string | null,
+): { status: 'applied' | 'noop' } {
+  const reason = cleanReason(reasonText);
+  if (action !== 'different' && action !== 'park') {
+    throw new ValidationError(`Invalid action: ${action}`);
+  }
+  if (!assembleQueue().duplicates.some((d) => d.pairKey === pairKey)) return { status: 'noop' };
+  const pair = listPossibleDuplicatePairs().find(
+    (p) => `${clubRecordToken(p.sides[0])}|${clubRecordToken(p.sides[1])}` === pairKey,
+  )!;
+  const [first, second] = pair.sides;
+  const isClub = first.kind === 'club';
+
+  transaction(() => {
+    const now = new Date().toISOString();
+    (isClub ? clubCleanupResolutions : candidateCleanupResolutions).upsert.run(
+      `ccr_${randomUUID().replace(/-/g, '').slice(0, 24)}`, now, adminMemberId,
+      first.id, pair.key,
+      action === 'park' ? 'parked' : 'dismissed',
+      action === 'park' ? adminMemberId : null,
+      reason,
+    );
+    clubCleanupClaims.releaseClaim.run(isClub ? 'club' : 'candidate', first.id);
+    appendAuditEntry({
+      actionType: action === 'park'
+        ? 'admin.club_cleanup.duplicate_park'
+        : 'admin.club_cleanup.duplicate_different',
+      actorType: 'admin',
+      actorMemberId: adminMemberId,
+      entityType: isClub ? 'club' : 'legacy_club_candidate',
+      entityId: first.id,
+      reasonText: reason,
+      metadata: { [second.kind === 'club' ? 'club_id' : 'legacy_club_candidate_id']: second.id },
+    });
+  });
+  return { status: 'applied' };
+}
+
 // ---------------------------------------------------------------------------
 // De-list unconfirmed legacy residue (per-club, admin one-click)
 // ---------------------------------------------------------------------------
@@ -2224,6 +2426,7 @@ async function promoteCandidate(
   candidateId: string,
   reasonText: string | null,
   region: string | null = null,
+  distinctiveName: string | null = null,
 ): Promise<{ branch: 'promoted' | 'already_promoted'; clubId: string }> {
   const result = await clubService.promoteCandidate(candidateId, adminMemberId, {
     actorType: 'admin',
@@ -2233,6 +2436,9 @@ async function promoteCandidate(
     // club created without one flattens its country page's grouping, so the
     // queue offers the admin a state for a candidate that lacks one.
     region,
+    distinctiveName: distinctiveName === null
+      ? null
+      : cleanUserText(distinctiveName, 'single_line', 'distinctiveName') || null,
   });
   // The promotion transaction lives in ClubService; releasing the claim
   // afterwards is fine because a leftover marker is only a hint and would
@@ -2259,6 +2465,7 @@ export const clubCleanupService = {
   contactMembersToVolunteer,
   contactCoLeadersToConfirm,
   resolveCandidate,
+  resolveDuplicatePair,
   delistUnconfirmedResidue,
   bulkParkGroup,
   promoteCandidate,

@@ -9,8 +9,10 @@ Background: step 08 in `event_results/scripts/` inserts events with
 the pipeline). The cross-track linkage is established later, once both
 events and clubs are in the DB: scan `event_results/canonical_input/events.csv`
 for the `host_club` text, normalize-match against `clubs.name`, and
-UPDATE `events.host_club_id` accordingly. Federation hosts (NHSA, WFA)
-and any host whose name has no matching live `clubs` row remain NULL.
+UPDATE `events.host_club_id` accordingly. A host that is an old record no
+club was made from goes on `events.host_legacy_club_candidate_id` instead, so
+the event reaches the club if that record ever becomes one. Federation hosts
+(NHSA, WFA) and any other host remain NULL in both.
 
 Until 2026-05-18 this resolution lived in the dev-convenience
 `legacy_data/scripts/load_clubs_seed.py:221-265`, which was removed
@@ -22,9 +24,11 @@ Reads:
   - `event_results/canonical_input/events.csv` (produced earlier in
     the pipeline by `pipeline/platform/export_canonical_platform.py`)
   - `clubs` table (created by Phase H step 06)
+  - `legacy_club_candidates` (merged and still unlisted records)
 
 Writes:
-  - `events.host_club_id` (UPDATE only; never INSERTs / DELETEs)
+  - `events.host_club_id` and `events.host_legacy_club_candidate_id`, one or
+    the other (UPDATE only; never INSERTs / DELETEs)
 
 Idempotent: re-running produces no further changes after the first
 successful application. All writes land in a single transaction.
@@ -68,7 +72,7 @@ DEFAULT_EVENTS_CSV = LEGACY_DATA_ROOT / "event_results" / "canonical_input" / "e
 
 AUDIT_FIELDS = [
     "action", "event_id", "host_club_text", "old_host_club_id",
-    "new_host_club_id", "reason",
+    "new_host_club_id", "old_host_record_id", "new_host_record_id", "reason",
 ]
 
 
@@ -82,17 +86,19 @@ def make_snapshot(event_ids: set[str]):
     """
     def snapshot(conn):
         return [row for row in conn.execute(
-            "SELECT id, host_club_id, updated_at, updated_by FROM events ORDER BY id"
+            "SELECT id, host_club_id, host_legacy_club_candidate_id, updated_at, updated_by "
+            "FROM events ORDER BY id"
         ) if row[0] in event_ids]
     return snapshot
 
 
 def rollback_statements(before: list[tuple]) -> list[str]:
-    """Put each touched event's host club and stamp back as they were."""
+    """Put each touched event's host and stamp back as they were."""
     lines = []
-    for event_id, host_club_id, updated_at, updated_by in before:
+    for event_id, host_club_id, host_record_id, updated_at, updated_by in before:
         lines.append(
             f"UPDATE events SET host_club_id = {sql_literal(host_club_id)}, "
+            f"host_legacy_club_candidate_id = {sql_literal(host_record_id)}, "
             f"updated_at = {sql_literal(updated_at)}, "
             f"updated_by = {sql_literal(updated_by)} "
             f"WHERE id = {sql_literal(event_id)};")
@@ -192,6 +198,17 @@ def main() -> int:
         if not norm:
             continue
         name_to_club_ids.setdefault(norm, []).append(club_id)
+    # An event can name a record that was merged into a live club under another
+    # name. A live club's own name always wins over a merged record's.
+    merged_names: dict[str, list[str]] = {}
+    for club_id, name in con.execute(
+        "SELECT DISTINCT mapped_club_id, display_name FROM legacy_club_candidates "
+        "WHERE mapped_club_id IS NOT NULL"
+    ):
+        norm = normalize_name(name)
+        if norm and norm not in name_to_club_ids:
+            merged_names.setdefault(norm, []).append(club_id)
+    name_to_club_ids.update(merged_names)
     name_to_club_id: dict[str, str] = {}
     duplicate_groups: list[tuple[str, list[str]]] = []
     for norm, ids in name_to_club_ids.items():
@@ -212,6 +229,18 @@ def main() -> int:
         if len(duplicate_groups) > 5:
             print(f"      ... and {len(duplicate_groups) - 5} more", file=sys.stderr)
 
+    # Old records still waiting to be confirmed or settled. Two under one name
+    # cannot be told apart by the host text, so neither is guessed at.
+    waiting_records: dict[str, list[str]] = {}
+    for record_id, name in con.execute(
+        "SELECT id, display_name FROM legacy_club_candidates "
+        "WHERE mapped_club_id IS NULL AND lifecycle_state IS NULL "
+        "AND classification != 'junk' ORDER BY id"
+    ):
+        norm = normalize_name(name)
+        if norm:
+            waiting_records.setdefault(norm, []).append(record_id)
+
     # Read canonical events.csv for host_club text.
     with events_csv.open("r", encoding="utf-8", newline="") as f:
         events_rows = list(csv.DictReader(f))
@@ -220,14 +249,16 @@ def main() -> int:
     host_unmatched: set[str] = set()
     no_host_text = 0
     not_in_events_table: set[str] = set()
-    planned: list[tuple[str, str]] = []
+    host_ambiguous: set[str] = set()
+    planned: list[tuple[str, str | None, str | None]] = []
     audit: list[dict] = []
 
     # The events table decides which rows exist; reading that here rather than
     # inferring it from an UPDATE's rowcount is what lets the plan be written
     # down before the transaction opens.
-    current_hosts: dict[str, str | None] = {
-        row[0]: row[1] for row in con.execute("SELECT id, host_club_id FROM events")
+    current_hosts: dict[str, tuple[str | None, str | None]] = {
+        row[0]: (row[1], row[2]) for row in con.execute(
+            "SELECT id, host_club_id, host_legacy_club_candidate_id FROM events")
     }
 
     for row in events_rows:
@@ -235,13 +266,19 @@ def main() -> int:
         if not host:
             no_host_text += 1
             continue
-        club_id = name_to_club_id.get(normalize_name(host))
-        if not club_id:
-            host_unmatched.add(host)
+        norm_host = normalize_name(host)
+        club_id = name_to_club_id.get(norm_host)
+        records = [] if club_id else waiting_records.get(norm_host, [])
+        record_id = records[0] if len(records) == 1 else None
+        if not club_id and not record_id:
+            (host_ambiguous if records else host_unmatched).add(host)
             audit.append({
                 "action": "skip", "event_id": row.get("event_key", ""),
                 "host_club_text": host, "old_host_club_id": "",
-                "new_host_club_id": "", "reason": "host name matches no live club",
+                "new_host_club_id": "", "old_host_record_id": "",
+                "new_host_record_id": "",
+                "reason": ("host name matches more than one old record" if records
+                           else "host name matches no live club or old record"),
             })
             continue
         event_key = row["event_key"]
@@ -251,20 +288,25 @@ def main() -> int:
             not_in_events_table.add(event_key)
             audit.append({
                 "action": "skip", "event_id": event_key, "host_club_text": host,
-                "old_host_club_id": "", "new_host_club_id": club_id,
+                "old_host_club_id": "", "new_host_club_id": club_id or "",
+                "old_host_record_id": "", "new_host_record_id": record_id or "",
                 "reason": "event_key absent from the events table",
             })
             continue
         old = current_hosts[event_key]
-        planned.append((event_key, club_id))
+        changed = old != (club_id, record_id)
+        planned.append((event_key, club_id, record_id))
         audit.append({
-            "action": "update" if old != club_id else "restamp",
+            "action": "update" if changed else "restamp",
             "event_id": event_key, "host_club_text": host,
-            "old_host_club_id": old or "", "new_host_club_id": club_id,
-            "reason": "" if old != club_id else "already resolved to this club",
+            "old_host_club_id": old[0] or "", "new_host_club_id": club_id or "",
+            "old_host_record_id": old[1] or "", "new_host_record_id": record_id or "",
+            "reason": "" if changed else "already resolved to this host",
         })
 
-    planned_ids = {event_key for event_key, _ in planned}
+    planned_ids = {event_key for event_key, _, _ in planned}
+    clubs_planned = sum(1 for _, club_id, _ in planned if club_id)
+    records_planned = len(planned) - clubs_planned
     snapshot = make_snapshot(planned_ids)
     before = snapshot(con)
 
@@ -275,7 +317,7 @@ def main() -> int:
         snapshot=snapshot,
         audit_rows=audit,
         rollback_sql=rollback_statements(before),
-        rollback_note=("Restores host_club_id and the update stamp on exactly the "
+        rollback_note=("Restores the host and the update stamp on exactly the "
                        "events this run would touch. Events it does not touch are "
                        "absent from this file rather than reset."),
     )
@@ -283,23 +325,32 @@ def main() -> int:
 
     def write(cur) -> None:
         cur.executemany(
-            "UPDATE events SET host_club_id = ?, updated_at = ?, "
-            "updated_by = 'phase_h_resolve' WHERE id = ?",
-            [(club_id, ts, event_key) for event_key, club_id in planned],
+            "UPDATE events SET host_club_id = ?, host_legacy_club_candidate_id = ?, "
+            "updated_at = ?, updated_by = 'phase_h_resolve' WHERE id = ?",
+            [(club_id, record_id, ts, event_key) for event_key, club_id, record_id in planned],
         )
 
     written = contract.apply(con, write)
-    host_matched = len(planned) if written else 0
+    host_matched = clubs_planned if written else 0
+    record_matched = records_planned if written else 0
 
     con.close()
 
     print(
         f"Resolved host_club_id on {host_matched} events "
-        f"({len(planned)} planned); "
+        f"({clubs_planned} planned); "
+        f"kept the old record on {record_matched} events ({records_planned} planned); "
         f"{len(host_unmatched)} distinct host_club value(s) unmatched "
-        f"(federation hosts + clubs absent from clubs table are expected to be NULL); "
+        f"(federation hosts and other hosts with no record are expected to be NULL); "
         f"{no_host_text} event rows had no host_club text."
     )
+    if host_ambiguous:
+        print(
+            f"WARN: {len(host_ambiguous)} host_club value(s) match more than one old "
+            f"record and were left unlinked: {sorted(host_ambiguous)[:5]}. Rule the pair "
+            f"in overrides/club_duplicates.csv.",
+            file=sys.stderr,
+        )
     if not_in_events_table:
         print(
             f"WARN: {len(not_in_events_table)} canonical event_key(s) absent from "

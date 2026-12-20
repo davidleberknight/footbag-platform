@@ -22,11 +22,11 @@
  * skips this suite: the captcha runs live in production only.
  *
  * Failure modes:
- *   - secret empty: SSM parameter does not exist. Operator: terraform apply
- *     (creates the SecureString shell), then aws ssm put-parameter.
+ *   - secret empty: SSM parameter does not exist. Operator:
+ *     scripts/terraform-apply.sh --target production (creates it), then
+ *     scripts/provision-turnstile-key.sh --target production store.
  *   - secret starts with "TODO-": SSM parameter still has the bootstrap
- *     placeholder. Operator: aws ssm put-parameter --value file://path-to-key
- *     --overwrite.
+ *     placeholder. Operator: the same store command.
  *   - error-codes contains "invalid-input-secret": the stored secret is not a
  *     key Cloudflare recognizes. Operator: re-copy the secret key from the
  *     Turnstile dashboard for the site this environment serves; a secret from

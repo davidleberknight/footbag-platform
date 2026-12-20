@@ -1,0 +1,6 @@
+{{! Records that may be the same club. A listed club links to its page; an old record has none. }}
+<ul>
+  {{#each matches.items}}
+    <li>{{#if clubHref}}<a href="{{clubHref}}">View {{name}}</a>{{else}}{{name}}{{/if}}{{#if location}} ({{location}}){{/if}}{{#if recordId}}: Old record, not listed yet{{/if}}</li>
+  {{/each}}
+</ul>

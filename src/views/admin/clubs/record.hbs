@@ -8,6 +8,9 @@
   {{> admin-instructions}}
   {{> outcome-notice text=page.notice tone=page.noticeTone}}
   {{> outcome-notice text=content.errorMessage tone='no'}}
+  {{#if content.errorMatches.hasItems}}
+    {{> club-match-list matches=content.errorMatches}}
+  {{/if}}
 
   <div class="event-meta-row">
     {{#each content.identifyingFacts}}<span>{{this}}</span>{{/each}}
@@ -100,6 +103,10 @@
       </form>
     </details>
   </section>
+
+  {{#if content.combineHref}}
+    <p><a href="{{content.combineHref}}" class="btn btn-outline">Combine With Another Club</a></p>
+  {{/if}}
 
   <section>
     <div class="section-heading"><h2>Related Administrator Pages</h2></div>

@@ -1,5 +1,6 @@
 import type { Request, Response, NextFunction } from 'express';
 import { adminClubService, type ClubContentCorrectionInput } from '../services/adminClubService';
+import { PossibleDuplicateError } from '../services/clubDuplicates';
 import { NotFoundError, ValidationError, ConflictError } from '../services/serviceErrors';
 import { FLASH_KIND, writeFlash, readFlash, clearFlash } from '../lib/flashCookie';
 import { handleControllerError } from '../lib/controllerErrors';
@@ -62,7 +63,10 @@ function renderRecordError(
   }
   res.status(422).render(
     'admin/clubs/record',
-    adminClubService.getClubRecordPage(clubId, { errorMessage: err.message }),
+    adminClubService.getClubRecordPage(clubId, {
+      errorMessage: err.message,
+      errorMatches: err instanceof PossibleDuplicateError ? err.matches : [],
+    }),
   );
 }
 

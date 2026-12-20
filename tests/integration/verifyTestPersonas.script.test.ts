@@ -14,13 +14,15 @@
  * under node against a database built here, which is the shape the other host
  * script suites use.
  */
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest';
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type BetterSqlite3 from 'better-sqlite3';
 
 import { SPAWN_GUARD } from '../fixtures/spawnGuard';
+import { hostIdentityAnswer } from '../fixtures/hostIdentityStub';
+import { createScratchDir, removeScratch } from '../fixtures/scratchDir';
 import { setTestEnv, createTestDb, cleanupTestDb } from '../fixtures/testDb';
 import { insertMember, insertAuditEntry, insertOnboardingTask } from '../fixtures/factories';
 
@@ -93,5 +95,58 @@ describe('staging persona verifier: counts the catalog personas, not the finance
     expect(result.onboardedPersonasSeeded).toBe(1);
     expect(result.auditRowsSeeded).toBe(1);
     expect(result.personasSeeded).toBe(1);
+  });
+});
+
+describe('staging persona verifier: the credential file it opens', () => {
+  let dir: string;
+  beforeEach(() => { dir = createScratchDir('verify-personas'); });
+  afterEach(() => removeScratch(dir));
+
+  /** The whole script against a stand-in host that confirms staging and records each session's stream. */
+  function verify(credential: string) {
+    mkdirSync(join(dir, 'AWS'), { recursive: true });
+    mkdirSync(join(dir, 'bin'), { recursive: true });
+    writeFileSync(join(dir, 'AWS', 'AWS_OPERATOR.txt'), credential, { mode: 0o600 });
+    writeFileSync(join(dir, 'known_hosts'), 'footbag-staging ssh-ed25519 AAAAstub\n', { mode: 0o600 });
+    const stream = join(dir, 'stream');
+    writeFileSync(join(dir, 'bin', 'ssh'), [
+      '#!/usr/bin/env bash',
+      'if [[ "${1:-}" == "-G" ]]; then printf "user footbag\\nhostname 203.0.113.10\\n"; exit 0; fi',
+      hostIdentityAnswer(),
+      `cat > ${JSON.stringify(stream)}`,
+      `echo 'PERSONA_JSON:{"personasSeeded":1}'`,
+    ].join('\n'), { mode: 0o755 });
+    const r = spawnSync('bash', [SCRIPT, '--target', 'staging'], {
+      cwd: process.cwd(),
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        HOME: dir,
+        PATH: `${join(dir, 'bin')}:${process.env.PATH ?? ''}`,
+        FOOTBAG_KNOWN_HOSTS: join(dir, 'known_hosts'),
+      },
+      ...SPAWN_GUARD,
+    });
+    const sent = existsSync(stream) ? readFileSync(stream, 'utf8').split('\n')[0] : null;
+    return { status: r.status, stdout: r.stdout ?? '', stderr: r.stderr ?? '', sent };
+  }
+
+  it('sends the password whether or not a line break follows it', () => {
+    // Defect caught: a correct credential file an editor saved without its
+    // final line break ending the check with no word about why.
+    for (const credential of ['stub-sudo-pass\n', 'stub-sudo-pass']) {
+      const r = verify(credential);
+      expect(r.status, r.stderr).toBe(0);
+      expect(r.sent).toBe('stub-sudo-pass');
+      expect(r.stdout).toBe('{"personasSeeded":1}\n');
+    }
+  });
+
+  it('refuses an empty credential file by name, before reaching the host', () => {
+    const r = verify('');
+    expect(r.status).toBe(1);
+    expect(r.stderr).toMatch(/the first line of ~\/AWS\/AWS_OPERATOR\.txt is empty/);
+    expect(r.stderr).not.toMatch(/host confirmed/);
   });
 });

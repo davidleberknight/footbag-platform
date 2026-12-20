@@ -26,6 +26,9 @@
 #
 #   - A target it was not given. There is no default host.
 #   - A host that records a different environment, before anything is changed.
+#   - A host where a restore, a deploy or a rebuild is running, naming it. The
+#     app is stopped then on purpose, and one started under it would take writes
+#     into a database about to be replaced.
 #   - A production restart nobody confirmed at a terminal. Production is what the
 #     public is served, so it asks every time; staging does not, as with a
 #     staging deploy.
@@ -59,6 +62,9 @@ REMOTE_HALF="${SCRIPT_DIR}/internal/restart-host-remote.sh"
 # Travels first on the stream and defines how the remote half marks the
 # problems it meets, which this run lists in its own closing report.
 REPORT_LIB="${SCRIPT_DIR}/lib/closing-report-remote.sh"
+# Travels after the report library and defines the host-wide lock the remote half
+# takes first, so the app is never started under a restore, deploy or rebuild.
+LOCK_LIB="${SCRIPT_DIR}/lib/host-db-lock-remote.sh"
 # Travels just ahead of the remote half and defines the readiness wait it runs,
 # the one every half that starts the stack shares.
 READINESS_LIB="${SCRIPT_DIR}/lib/stack-readiness-remote.sh"
@@ -94,6 +100,7 @@ source "${SCRIPT_DIR}/lib/closing-report.sh"
 die() { cr_die "$*"; }
 
 [[ -r "$REMOTE_HALF" ]] || die "missing remote half: $REMOTE_HALF"
+[[ -r "$LOCK_LIB" ]] || die "missing host lock library: $LOCK_LIB"
 [[ -r "$READINESS_LIB" ]] || die "missing readiness library: $READINESS_LIB"
 [[ -r "$REPORT_LIB" ]] || die "missing remote-half report library: $REPORT_LIB"
 
@@ -118,13 +125,13 @@ echo "== Restarting footbag on ${ALIAS}"
 send_restart() {
   {
     printf '%s\n' "$SUDO_PASS"
-    cat "$REPORT_LIB" "$READINESS_LIB" "$REMOTE_HALF"
+    cat "$REPORT_LIB" "$LOCK_LIB" "$READINESS_LIB" "$REMOTE_HALF"
   } | ssh "${HOST_SSH_OPTS[@]}" "$ALIAS" 'sudo -k -S -p "" timeout 540 bash'
 }
 # The session carries the sudo password, so only the lines the half marked are
 # kept, never its whole output.
 if ! cr_run_marked "restart on ${ALIAS}" -- send_restart || (( ${#CR_ERRORS[@]} )); then
-  die "the restart on ${ALIAS} did not come back healthy; its own output above says which check failed"
+  die "the restart on ${ALIAS} was refused or did not come back healthy; its own output above says which"
 fi
 
 cr_proved "the ${TARGET} stack restarted: footbag active, every container the crash-loop breaker does not hold down running and healthy, readiness answering"

@@ -192,7 +192,12 @@ same name refuses every AssumeRole with no terraform diff to show it.
 Rotation: scripts/rotate-operator-key.sh, --issue then --retire then
 --delete, which is the order that keeps a working credential at all
 times."
-    trap iam_key_cleanup EXIT INT TERM
+    trap iam_key_cleanup EXIT
+    # A signal ends the run; a handler that only withdrew the key would return
+    # to a prompt still offering to vault it.
+    trap "trap '' HUP INT TERM; exit 130" INT
+    trap "trap '' HUP INT TERM; exit 143" TERM
+    trap "trap '' HUP INT TERM; exit 129" HUP
     iam_key_provision "$USER_NAME" "aws-footbag-operator-keys" 1 || exit 1
     iam_key_commit
     echo ""

@@ -54,14 +54,14 @@ const waits = (): string[] => {
  * Every run waits through a stand-in that logs the seconds asked for and returns
  * at once, so a case about a failing log never sleeps the real 40 seconds.
  */
-function run(args: string[], reader?: string): ReturnType<typeof spawnSync> {
+function run(args: string[], reader?: string, tmp?: string): ReturnType<typeof spawnSync> {
   const sleeper = path.join(dir, 'sleeper');
   fs.writeFileSync(sleeper, `#!/usr/bin/env bash\nprintf '%s\\n' "$1" >> ${JSON.stringify(path.join(dir, 'waits'))}\n`, {
     mode: 0o755,
   });
   return spawnSync('bash', [SCRIPT, ...args], {
     encoding: 'utf8',
-    env: { ...process.env, FOOTBAG_CT_SLEEP_BIN: sleeper, ...(reader ? { FOOTBAG_CURL_BIN: reader } : {}) },
+    env: { ...process.env, FOOTBAG_CT_SLEEP_BIN: sleeper, ...(reader ? { FOOTBAG_CURL_BIN: reader } : {}), ...(tmp ? { TMPDIR: tmp } : {}) },
     ...SPAWN_GUARD,
   });
 }
@@ -142,6 +142,20 @@ describe('judging a logged certificate by its validity window', () => {
     const r = run(['--domain', 'footbag.org'], writeReader(JSON.stringify(rows, null, 1)));
     expect(r.status, String(r.stderr)).toBe(0);
     expect(r.stdout).toMatch(/HISTORICAL\s+rimu2\.footbag\.org/);
+  });
+
+  it('leaves no temp file behind', () => {
+    // Defect caught: every run leaving its error file in the temp directory.
+    // The reader lists that directory, so the file is known to have existed.
+    const tmp = path.join(dir, 'tmp');
+    const held = path.join(dir, 'held');
+    fs.mkdirSync(tmp);
+    const reader = path.join(dir, 'listing-reader');
+    fs.writeFileSync(reader, `#!/usr/bin/env bash\nls "$TMPDIR" > ${JSON.stringify(held)}\necho '[]'\n`, { mode: 0o755 });
+    const r = run(['--domain', 'footbag.org'], reader, tmp);
+    expect(r.status, String(r.stderr)).toBe(0);
+    expect(fs.readFileSync(held, 'utf8')).not.toBe('');
+    expect(fs.readdirSync(tmp)).toEqual([]);
   });
 
   it('reads an empty log as nothing logged, however it is spaced', () => {

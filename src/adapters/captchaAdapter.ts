@@ -102,7 +102,8 @@ export function createLiveCaptchaAdapter(opts: {
       if (err instanceof SecretNotConfiguredError) {
         throw new Error(
           `Turnstile secret not configured. SSM parameter ".../secrets/${secretKey}" is missing. ` +
-            `Operator: aws ssm put-parameter --name <full-name> --value file://path-to-secret --type SecureString --overwrite`,
+            `Operator: scripts/terraform-apply.sh --target production, which creates it; ` +
+            `then scripts/provision-turnstile-key.sh --target production store`,
         );
       }
       throw err;
@@ -110,7 +111,7 @@ export function createLiveCaptchaAdapter(opts: {
     if (value.startsWith(TODO_PLACEHOLDER_PREFIX)) {
       throw new Error(
         `Turnstile secret SSM parameter still has the bootstrap placeholder. ` +
-          `Operator: aws ssm put-parameter --name <full-name> --value file://path-to-secret --type SecureString --overwrite`,
+          `Operator: scripts/provision-turnstile-key.sh --target production store`,
       );
     }
     resolvedSecret = value;

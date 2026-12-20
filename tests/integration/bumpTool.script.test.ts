@@ -242,6 +242,17 @@ describe('a re-run at the version already in the list', () => {
     expect(report(r.out)).toContain('scripts/install.sh:1:');
   });
 
+  it('fails when the version was moved in the list and the tool\'s image line was not', () => {
+    // Defect caught: the version line alone is moved, the re-run reads "already
+    // 0.77.0", and the old scanner image stays in use.
+    const trivy = (version: string) => `TRIVY_VERSION=${version}\nTRIVY_IMAGE=aquasec/trivy:0.76.1@sha256:${'7'.repeat(64)}\n`;
+    committedList(trivy('0.76.1'), trivy('0.77.0'));
+    const r = bump(['TRIVY_VERSION', '0.77.0']);
+    expect(r.status, r.out).toBe(1);
+    expect(report(r.out)).toContain('TRIVY_IMAGE=aquasec/trivy:0.76.1');
+    expect(report(r.out)).not.toContain('no copy of 0.76.1 remains');
+  });
+
   it('passes, writing nothing, when no copy of the committed value remains', () => {
     // Defect caught: a finished bump re-run is refused, so the re-run that
     // proves a bump complete can never pass.
@@ -253,38 +264,107 @@ describe('a re-run at the version already in the list', () => {
   });
 });
 
+const NEW_DIGEST = 'd'.repeat(64);
+
+/**
+ * A docker stand-in answering `buildx imagetools inspect <tag> --format
+ * '{{json .Manifest}}'`. The shape is the real answer for
+ * amazonlinux:2023.12.20261021.0, captured 2026-11-02, cut to its first
+ * platform entry; the top-level digest is the index digest that is pinned.
+ */
+function registry(tags: Record<string, string | null>): NodeJS.ProcessEnv {
+  const lines = ['#!/usr/bin/env bash', `echo "$*" >> ${JSON.stringify(join(dir, 'docker.log'))}`, 'case "$4" in'];
+  for (const [tag, digest] of Object.entries(tags)) {
+    const manifest = {
+      schemaVersion: 2,
+      mediaType: 'application/vnd.oci.image.index.v1+json',
+      ...(digest ? { digest: `sha256:${digest}` } : {}),
+      size: 2377,
+      manifests: [{ mediaType: 'application/vnd.oci.image.manifest.v1+json', digest: 'sha256:b156298161e9ab6392cda59081d016866601f7213a28ec21270d3a75c72f2170', size: 1024 }],
+    };
+    lines.push(`  ${JSON.stringify(tag)}) printf '%s\\n' '${JSON.stringify(manifest)}' ;;`);
+  }
+  lines.push('  *) echo "ERROR: $4: not found" >&2; exit 1 ;;', 'esac');
+  writeFileSync(join(dir, 'docker'), lines.join('\n'));
+  chmodSync(join(dir, 'docker'), 0o755);
+  return { FOOTBAG_BUMP_DOCKER: join(dir, 'docker') };
+}
+
+describe('the Trivy version and its image', () => {
+  const TRIVY_LIST = ['TRIVY_VERSION=0.76.1', `TRIVY_IMAGE=aquasec/trivy:0.76.1@sha256:${'7'.repeat(64)}`, 'JQ_VERSION=1.7.1'].join('\n') + '\n';
+
+  beforeEach(() => writeFileSync(list, TRIVY_LIST));
+
+  it('moves the image with the version, to the digest the registry lists for its tag', () => {
+    // Defect caught: the version moves and the image stays, so the scanner that
+    // runs is the old one while the run reports no copy of it left.
+    const r = bump(['TRIVY_VERSION', '0.77.0', '--apply'], registry({ 'aquasec/trivy:0.77.0': NEW_DIGEST }));
+    expect(r.status, r.out).toBe(0);
+    expect(readFileSync(list, 'utf-8')).toBe(`TRIVY_VERSION=0.77.0\nTRIVY_IMAGE=aquasec/trivy:0.77.0@sha256:${NEW_DIGEST}\nJQ_VERSION=1.7.1\n`);
+    expect(report(r.out)).toContain('no copy of 0.76.1 remains');
+    expect(report(r.out)).not.toContain('apart from');
+  });
+
+  it.each<[string, Record<string, string | null>]>([
+    ['the registry does not hold the tag', {}],
+    ['the registry gives no digest', { 'aquasec/trivy:0.77.0': null }],
+    ['the digest is not a whole one', { 'aquasec/trivy:0.77.0': 'd'.repeat(63) }],
+  ])('refuses, changing nothing, when %s', (_why, tags) => {
+    // Defect caught: the list is written with no digest, a broken one or the old
+    // one beside the new tag, and every scan after it fails to start.
+    const r = bump(['TRIVY_VERSION', '0.77.0', '--apply'], registry(tags));
+    expect(r.status, r.out).toBe(1);
+    expect(report(r.out)).toMatch(/Errors \(\d+\):\n[^\n]*aquasec\/trivy:0\.77\.0/);
+    expect(readFileSync(list, 'utf-8')).toBe(TRIVY_LIST);
+  });
+});
+
+describe('a copy of the old version inside the list itself', () => {
+  it('refuses to write while another of the tool\'s own lines would keep the old version', () => {
+    // Defect caught: a pin that belongs to the tool but that the bump does not
+    // know how to move stays behind, with the run reporting no old copy left.
+    const before = `${LIST}JQ_IMAGE=example/jq:1.7.1\n`;
+    writeFileSync(list, before);
+    const r = bump(['JQ_VERSION', '1.8.2', '--apply']);
+    expect(r.status, r.out).toBe(1);
+    expect(report(r.out)).toContain('JQ_IMAGE=example/jq:1.7.1');
+    expect(report(r.out)).not.toContain('no copy of 1.7.1 remains');
+    expect(readFileSync(list, 'utf-8')).toBe(before);
+  });
+
+  it('shows the tool\'s own leftover line as a warning on a run without --apply, which does not fail', () => {
+    // Defect caught: a preview that only shows what still has to move is
+    // reported as a failed run, though nothing was asked to be written.
+    const before = `${LIST}JQ_IMAGE=example/jq:1.7.1\n`;
+    writeFileSync(list, before);
+    const r = bump(['JQ_VERSION', '1.8.2']);
+    expect(r.status, r.out).toBe(0);
+    expect(report(r.out)).toMatch(/Warnings[\s\S]*JQ_IMAGE=example\/jq:1\.7\.1/);
+    expect(report(r.out)).not.toContain('no copy of 1.7.1 remains');
+    expect(readFileSync(list, 'utf-8')).toBe(before);
+  });
+
+  it('warns of another tool\'s line at the same number without blocking the bump', () => {
+    // Defect caught: two tools that happen to share a version number can never
+    // be bumped, or the report claims the list holds no such line.
+    writeFileSync(list, `${LIST}OTHER_VERSION=1.7.1\n`);
+    const r = bump(['JQ_VERSION', '1.8.2', '--apply']);
+    expect(r.status, r.out).toBe(0);
+    expect(report(r.out)).toMatch(/Warnings[\s\S]*OTHER_VERSION=1\.7\.1/);
+    // The closing claim must leave out the line it has just warned of.
+    expect(report(r.out)).toMatch(/no copy of 1\.7\.1 remains outside tests\/, apart from the list lines/);
+    expect(readFileSync(list, 'utf-8')).toMatch(/^JQ_VERSION=1\.8\.2$/m);
+    expect(readFileSync(list, 'utf-8')).toMatch(/^OTHER_VERSION=1\.7\.1$/m);
+  });
+});
+
 describe('the Amazon Linux release and its image', () => {
   const OLD_DIGEST = 'c04a1012acc483977f61f7f91c28624a39a621e56a59781319a75dec528be9b6';
-  const NEW_DIGEST = 'd'.repeat(64);
   const AL_LIST = [
     'AMAZON_LINUX_RELEASE=2023.12.20261021',
     'DOCKER_ENGINE_HOST=25.0.16-1.amzn2023.0.5',
     `AMAZONLINUX_IMAGE=amazonlinux:2023.12.20261021.0@sha256:${OLD_DIGEST}`,
   ].join('\n') + '\n';
-
-  /**
-   * A docker stand-in answering `buildx imagetools inspect <tag> --format
-   * '{{json .Manifest}}'`. The shape is the real answer for
-   * amazonlinux:2023.12.20261021.0, captured 2026-11-02, cut to its first
-   * platform entry; the top-level digest is the index digest that is pinned.
-   */
-  function registry(tags: Record<string, string | null>): NodeJS.ProcessEnv {
-    const lines = ['#!/usr/bin/env bash', `echo "$*" >> ${JSON.stringify(join(dir, 'docker.log'))}`, 'case "$4" in'];
-    for (const [tag, digest] of Object.entries(tags)) {
-      const manifest = {
-        schemaVersion: 2,
-        mediaType: 'application/vnd.oci.image.index.v1+json',
-        ...(digest ? { digest: `sha256:${digest}` } : {}),
-        size: 2377,
-        manifests: [{ mediaType: 'application/vnd.oci.image.manifest.v1+json', digest: 'sha256:b156298161e9ab6392cda59081d016866601f7213a28ec21270d3a75c72f2170', size: 1024 }],
-      };
-      lines.push(`  ${JSON.stringify(tag)}) printf '%s\\n' '${JSON.stringify(manifest)}' ;;`);
-    }
-    lines.push('  *) echo "ERROR: $4: not found" >&2; exit 1 ;;', 'esac');
-    writeFileSync(join(dir, 'docker'), lines.join('\n'));
-    chmodSync(join(dir, 'docker'), 0o755);
-    return { FOOTBAG_BUMP_DOCKER: join(dir, 'docker') };
-  }
 
   beforeEach(() => writeFileSync(list, AL_LIST));
 

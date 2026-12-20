@@ -127,6 +127,15 @@ export function seedCrawlWorld(db: BetterSqlite3.Database): PrivateFieldCanaries
   // country directory has a visible club and the persona clubs' country links
   // resolve even though the persona fixtures are excluded from it.
   insertClub(db, { id: 'club-crawlville-real', name: 'Crawlville Footbag', city: 'Crawlville', country: 'United States', hashtag_tag_id: clubTag });
+  // A second club in the same town, so the administrators' queue holds a possible
+  // duplicate and the crawl reaches the pages that combine two clubs.
+  insertClub(db, {
+    id: 'club-crawlville-net', name: 'Crawlville Net Crew', city: 'Crawlville', country: 'United States',
+    description: 'A net crew that meets in the same town.',
+    hashtag_tag_id: insertTag(db, {
+      tag_normalized: '#club_crawlville_net', tag_display: '#club_crawlville_net', standard_type: 'club',
+    }),
+  });
 
   const crawlEventId = insertEvent(db, { title: 'Crawl Open', status: 'reg_open' });
   // The crawl member and the crawl administrator organize it together, so the
