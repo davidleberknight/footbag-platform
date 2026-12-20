@@ -2,8 +2,8 @@
   One open investigation on /freestyle/emerging-vocabulary, collapsed by default:
   a rules question's plain sentence, then what is open (a rules question's
   open line, or a decision group's or the evidence investigation's own
-  description), who decides as a role, the one next step, then every name
-  waiting on it. Count labels arrive shaped, singular for one name. A curator
+  description), a next step only where the investigation has one the page's
+  shared account of who decides does not cover, then every name waiting on it. Count labels arrive shaped, singular for one name. A curator
   decision group shows each name as its observational card (provisional ADD
   and breakdown where recorded). A listed name that already maps to a live
   Dictionary trick links to that trick; a rules-question name recorded against
@@ -15,8 +15,7 @@
   <summary class="observed-disclosure-summary">{{title}} <span class="text-muted" data-name-count-label>{{nameCountLabel}}</span></summary>
   {{#if question}}<p class="observed-question-text">{{question}}</p>{{/if}}
   {{#if open}}<p class="observed-question-text" data-open><strong>What is open:</strong> {{open}}</p>{{/if}}
-  <p class="observed-question-text" data-who-decides><strong>Who decides:</strong> {{whoDecides}}</p>
-  <p class="observed-question-text" data-next-step><strong>Next step:</strong> {{#each nextStep}}{{#if href}}<a href="{{siteHref href}}">{{text}}</a>{{else}}{{text}}{{/if}}{{/each}}</p>
+  {{#if nextStep}}<p class="observed-question-text" data-next-step><strong>Next step:</strong> {{#each nextStep}}{{#if href}}<a href="{{siteHref href}}">{{text}}</a>{{else}}{{text}}{{/if}}{{/each}}</p>{{/if}}
   <p class="observed-question-text"><strong data-waiting-label>{{waitingLabel}}</strong> <span class="text-muted" data-name-count>({{nameCount}})</span></p>
   {{#if cards.length}}
   <div class="observed-card-grid">

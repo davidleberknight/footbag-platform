@@ -254,6 +254,15 @@ describe('GET /freestyle/emerging-vocabulary: orientation and newcomer help', ()
     expect(html.indexOf('class="observational-layer-note"')).toBeLessThan(html.indexOf('id="how-a-trick-joins"'));
   });
 
+  // Defect caught: a visitor who came for an established trick finds no link
+  // to the Dictionary until the end of a long page.
+  it('links the Trick Dictionary before the first section', async () => {
+    const html = await page();
+    const firstLink = html.indexOf('href="/freestyle/tricks"', html.indexOf('class="wrapper freestyle-observational"'));
+    expect(firstLink).toBeGreaterThan(-1);
+    expect(firstLink).toBeLessThan(html.indexOf('id="how-a-trick-joins"'));
+  });
+
   // Defect caught: a newcomer cannot find how a trick qualifies, where to
   // suggest one, or what a source label stands for.
   it('carries the joining, help and source sections, with the forum and source links', async () => {
@@ -309,17 +318,14 @@ describe('Open Investigations', () => {
     }
   });
 
-  // Defect caught: an investigation renders without the question it settles,
-  // who decides it, or the next step, so a visitor sees a bare list of names.
-  it('gives every investigation its question, who decides and the next step', async () => {
+  // Defect caught: an investigation renders without the question it settles
+  // or what is open, so a visitor sees a bare list of names.
+  it('gives every investigation the question it settles and what is open', async () => {
     const html = await page();
     const anchors = [...html.matchAll(/id="([^"]+)" data-investigation>/g)].map(m => m[1]!);
     expect(anchors.length).toBe(EXPECTED_INVESTIGATIONS);
     for (const anchor of anchors) {
       const e = investigation(html, anchor);
-      // Who decides and the next step, each with its value after the label.
-      expect(e, `${anchor} who decides`).toMatch(/data-who-decides><strong>[^<]+<\/strong>\s*[^<\s]/);
-      expect(e, `${anchor} next step`).toMatch(/data-next-step><strong>[^<]+<\/strong>\s*(<a [^>]*>)?[^<\s]/);
       // Only a rules question carries a plain sentence; every investigation but
       // the held-out tricks, which record no description, says what is open.
       const lines = e.match(/<p class="observed-question-text"[^>]*>[\s\S]*?<\/p>/g) ?? [];
@@ -492,8 +498,8 @@ describe('Open Investigations', () => {
   });
 
   // Defect caught: the tricks the dictionary holds out with no recorded
-  // question disappear, lose who decides or the next step, or show a name
-  // count that disagrees with the names listed.
+  // question disappear, lose the step that returns them to the Dictionary,
+  // or show a name count that disagrees with the names listed.
   it('lists the held-out database rows as one investigation, after the rules questions', async () => {
     const html = await page();
     const region = html.split('id="open-investigations"')[1]!.split('id="name-archive"')[0]!;
@@ -502,7 +508,6 @@ describe('Open Investigations', () => {
     const names = [...heldOut.matchAll(/<li data-investigation-name>([\s\S]*?)<\/li>/g)].map(m => entryName(m[1]!));
     expect(sorted(names)).toEqual(sorted(HELD_OUT));
     expect(heldOut.match(/data-name-count>\((\d+)\)/)?.[1]).toBe(String(HELD_OUT.length));
-    expect(heldOut).toMatch(/data-who-decides><strong>[^<]+<\/strong>\s*[^<\s]/);
     expect(heldOut).toMatch(/data-next-step><strong>[^<]+<\/strong>\s*[^<\s]/);
     const lastQuestion = OPEN_QUESTIONS[OPEN_QUESTIONS.length - 1]!;
     expect(region.indexOf('id="held-out"')).toBeGreaterThan(region.indexOf(`id="question-${lastQuestion.id}"`));

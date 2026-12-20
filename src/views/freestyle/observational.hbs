@@ -40,7 +40,7 @@
     </p>
     {{else}}
 
-    <p>{{content.lead}}</p>
+    <p>Established tricks are in the <a href="{{content.dictionaryLink.href}}">{{content.dictionaryLink.label}}</a>.</p>
     <p class="observational-layer-note">{{content.layerNote}}</p>
 
     {{! ── For a newcomer: what it takes to join the dictionary, and how to help.
@@ -59,6 +59,11 @@
         If the movement and identity are clear, a narrow question may remain under review
         on the Dictionary page. If the movement or identity itself is unsettled, the
         candidate stays here.
+      </p>
+      <p class="observed-section-intro">
+        A curator records the outcome for each name here. When a name depends on an open
+        rules question, the rules expert answers that question first. Where a name lacks
+        evidence, anyone with a source can help. The next section explains how.
       </p>
     </section>
 
@@ -160,7 +165,6 @@
     {{/if}}
 
     <p class="observational-footer">
-      Established tricks are in the <a href="{{content.dictionaryLink.href}}">{{content.dictionaryLink.label}}</a>.
       See also <a href="{{content.operatorsLink.href}}">{{content.operatorsLink.label}}</a>
       and <a href="{{content.addAnalysisLink.href}}">{{content.addAnalysisLink.label}}</a>.
     </p>

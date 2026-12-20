@@ -2561,10 +2561,9 @@ export interface ObservedInvestigationViewModel {
   /** What remains open: a rules question's open line, or a decision group's or
    *  the evidence investigation's own description; null where none is recorded. */
   open:        string | null;
-  /** Who decides, as a role (never a person). */
-  whoDecides:  string;
-  /** The one next step, as text and link segments. */
-  nextStep:    readonly SportSectionProseSegment[];
+  /** A step only this investigation takes, beyond the page's shared account of
+   *  who decides and how, as text and link segments; null where it has none. */
+  nextStep:    readonly SportSectionProseSegment[] | null;
   /** Every name waiting on this, cards and list together. */
   nameCount:   number;
   /** "(N names)", singular for one name. */
@@ -2601,7 +2600,6 @@ export interface ObservedArchiveNameViewModel {
 // (recommendations, owner codes, confidence, the working question text) show on
 // the admin workbench only.
 export interface FreestyleObservationalContent {
-  lead:                string;
   layerNote:           string;
   /** Open Investigations, in page order: curator decision groups, rules
    *  questions, the dictionary's own held-out tricks (one investigation, only
@@ -2708,21 +2706,6 @@ function archiveOutcomeFor(publicationState: string, inInvestigation: boolean): 
   }
 }
 
-// The single site mapping a decision owner code to the role the public page
-// names. The page names a role, never a person and never the code.
-function whoDecidesLabel(ownerCode: string): string {
-  switch (ownerCode) {
-    case 'james+red': return 'the rules expert, then the curator';
-    case 'evidence':  return 'anyone with a source';
-    default:          return 'the curator';
-  }
-}
-
-// A decision group is the curator's call by construction: its names' own owner
-// codes record who held them before, not who decides the group. A trick the
-// dictionary holds out with no recorded question is likewise the curator's.
-const DECISION_GROUP_OWNER = 'james';
-const HELD_OUT_OWNER = 'james';
 
 function shapeObservationalCard(
   row: ObservationalUniverseRow,
@@ -7068,8 +7051,7 @@ export const freestyleService = {
         // The group's description is what remains open, so it reads under the
         // same label as a rules question's open line.
         anchor, title: g.title, question: null, open: g.publicQuestion,
-        whoDecides: whoDecidesLabel(DECISION_GROUP_OWNER),
-        nextStep: [{ text: 'A curator confirms each name or sets it aside.' }],
+        nextStep: null,
         ...investigationCountLabels(cards.length + names.length), cards, names,
       });
     }
@@ -7086,8 +7068,7 @@ export const freestyleService = {
       const names = [...gated.map(r => rulingName(r, anchor)), ...externals.map(x => externalName(x.name, anchor))];
       questionInvestigations.push({
         anchor, title: q.publicTitle, question: q.publicSummary, open: q.publicOpen,
-        whoDecides: whoDecidesLabel(q.owner),
-        nextStep: [{ text: 'The rules expert answers the question; a curator then updates each name.' }],
+        nextStep: null,
         ...investigationCountLabels(names.length), cards: [], names,
       });
     }
@@ -7105,7 +7086,8 @@ export const freestyleService = {
       title: 'Tricks Held Out of the Dictionary',
       question: null,
       open: null,
-      whoDecides: whoDecidesLabel(HELD_OUT_OWNER),
+      // The one step the page's shared account does not cover: a held-out
+      // trick goes back to the Dictionary.
       nextStep: [{ text: 'A curator settles each trick\'s open question and returns it to the Dictionary or sets it aside.' }],
       ...investigationCountLabels(heldOutNames.length),
       cards: [],
@@ -7145,7 +7127,7 @@ export const freestyleService = {
       question: null,
       open: 'These names are on record, but not enough of each movement is written down to ' +
         'describe it. Each one says what is missing and what would help.',
-      whoDecides: whoDecidesLabel('evidence'),
+      // Kept beside the names: where to send a source, at the point of need.
       nextStep: [
         { text: 'Someone finds a source that describes the movement. Share it on the ' },
         { text: 'community forum', href: '/forum' },
@@ -7205,8 +7187,6 @@ export const freestyleService = {
         contextLinks: [{ label: 'Back to Freestyle Footbag', href: '/freestyle' }],
       },
       content: {
-        // A visitor looking for an established trick is sent on first.
-        lead: 'Established tricks are in the Trick Dictionary.',
         layerNote:
           'Every name on this page comes from an outside source. Being listed does not ' +
           'make a name a trick, and it does not mean the name is waiting to join the Dictionary.',
