@@ -276,7 +276,7 @@ const SWIRLING_SET_CONTENT: SetEducationInput = {
   slug:         'swirling',
   displayName:  'Swirling',
   definition:
-    'Swirling is a launch set: it determines how a trick is opened, rather than adding a movement to the trick itself. It opens from a clipper-anchored cross-body rotational set carried by an explicit SWIRL dex token, the opening of the Whirl and Swirl family.',
+    'Swirling changes how a trick opens, not the trick itself: from a clipper set, the same foot swirls the bag, circling it across the body, either way, before the trick begins. It opens the Whirl and Swirl group.',
   jobNotation:
     'Swirling lives in the set portion of the notation, at the front of the chain, reading CLIP > SAME BACK/FRONT SWIRL [DEX] >, the cross-body rotational opening with an explicit SWIRL token; the rest of the chain is the unchanged base. So swirling mirage decomposes as swirling(+1) + mirage(2) = 3, the leading SWIRL set carrying the +1 and the trailing dex and terminal carrying the base.',
   progression: {
@@ -334,7 +334,7 @@ const FLOATING_SET_CONTENT: SetEducationInput = {
   slug:         'floating',
   displayName:  'Floating',
   definition:
-    'Floating is a composite launch set: it determines how a trick is opened by stacking three set events, rather than adding a movement to the trick itself. It reads Quantum Symposium Quantum, a Quantum entry, a no-plant Symposium event, and a second Quantum.',
+    'Two Quantum circles, the second done without planting: from a toe set, the other foot circles the bag from inside to outside, then the setting foot circles it from inside to outside while the support foot stays off the ground. Players read it as Quantum Symposium Quantum. It adds 3 ADD.',
   jobNotation:
     'Floating lives in the set portion of the notation, at the front of the chain, reading as the Quantum Symposium Quantum stack; the rest of the chain is the unchanged base. So floating butterfly (the named trick floatation) decomposes as floating(+3) + butterfly(3) = 6, the leading composite set carrying the +3 and the trailing base carrying its own count.',
   progression: {
@@ -370,7 +370,7 @@ const SURFING_SET_CONTENT: SetEducationInput = {
   slug:         'surfing',
   displayName:  'Surfing',
   definition:
-    'Surfing is a composite launch set: it determines how a trick is opened by stacking three set events, rather than adding a movement to the trick itself. It reads Fairy Symposium Swirling, a Fairy toe-set outward dex, a no-plant Symposium body, and a back-swirl dex.',
+    'A Fairy, then a Swirling circle done without planting: from a toe set, the same foot circles the bag from outside to inside, then the other foot makes the Swirling circle while the support foot stays off the ground. Players read it as Fairy Symposium Swirling. It adds 3 ADD.',
   jobNotation:
     'Surfing lives in the set portion of the notation, at the front of the chain, reading TOE > SAME OUT [DEX] > (no plant while) OP IN [BOD] > OP OUT [DEX] >, the Fairy Symposium Swirling stack; the rest of the chain is the unchanged base. So surfing blender (the named trick big papa smurf) decomposes as surfing(+3) + blender(4) = 7, the leading composite set carrying the +3 and the trailing base carrying its own count.',
   progression: {
@@ -406,7 +406,7 @@ const WARPING_SET_CONTENT: SetEducationInput = {
   slug:         'warping',
   displayName:  'Warping',
   definition:
-    'Warping is a composite launch set: it determines how a trick is opened by a two-dex set sequence, rather than adding a movement to the trick itself. The first dex opens the set, and the second dex is carried as a no-plant Symposium event.',
+    'Two circles, the second done without planting: from a toe set, the other foot circles the bag from outside to inside, then the setting foot circles it from outside to inside while the support foot stays off the ground. It adds 3 ADD.',
   jobNotation:
     'Warping lives in the set portion of the notation, at the front of the chain, reading TOE > OP OUT [DEX] > (no plant while) OP OUT [BOD] [DEX], a first dex followed by a second dex carried as a no-plant symposium event; the rest of the chain is the unchanged base. So warping mirage (the named trick warp) decomposes as warping(+3) + mirage(2) = 5, the leading two-dex set carrying the +3 and the trailing base carrying its own count.',
   progression: {
@@ -562,7 +562,7 @@ const NUCLEAR_SET_CONTENT: SetEducationInput = {
   slug:         'nuclear',
   displayName:  'Nuclear',
   definition:
-    'Nuclear is a launch set that folds two movements into one opening: a Paradox hip pivot and a downtime Illusion-style dex, from a clipper set with a same-side outward dex, delivering the bag into the base that follows. The base movement identity is retained, but its SAME/OP coordinates are authored within the complete compound relative to the most recent preceding side-bearing component; what Nuclear sets is the launch.',
+    'From a clipper set, the same foot circles the bag once, from outside to inside, as the bag falls, while the hips pivot so the body switches sides around it. It adds 2 ADD: one for the dexterity and one for the paradox on that same dexterity. It changes how the bag reaches the trick, not the trick itself.',
   jobNotation:
     'Nuclear lives in the set portion of the notation, at the front of the chain: CLIP > SAME OUT [DEX] >. So nuclear butterfly decomposes as nuclear(+2) + butterfly(3) = 5, the leading set carrying the +2 and the trailing base carrying the rest.',
   progression: {
@@ -622,7 +622,7 @@ const FURIOUS_SET_CONTENT: SetEducationInput = {
   slug:         'furious',
   displayName:  'Furious',
   definition:
-    'Furious is a launch set built from two dexes: it opens a trick from a clipper set with an opposite-side inward dex, then a same-side inward dex, delivering the bag into the base that follows. The base movement identity is retained, but its SAME/OP coordinates are authored within the complete compound relative to the most recent preceding side-bearing component; what Furious sets is the launch.',
+    'From a clipper set, the other foot circles the bag once, from inside to outside, then that same foot circles it again, from inside to outside, before the trick begins. It changes how the bag reaches the trick, not the trick itself. Older sources also use the name Barraging for this pattern.',
   jobNotation:
     'Furious lives in the set portion of the notation, at the front of the chain, and spans two dexes: CLIP > OP IN [DEX] > SAME IN [DEX] >. So a furious mirage decomposes as furious(+2) + mirage(2) = 4, the leading two-dex set carrying the +2 and the trailing base carrying the rest.',
   progression: {
@@ -814,61 +814,61 @@ export const UPTIME_REINTERPRETATION_LADDERS: readonly UptimeReinterpretationLad
   {
     setName:         'miraging',
     setNotation:     'SET > OP IN [DEX] >',
-    reinterpretation:'Mirage-family descriptive language (not a modern set)',
+    reinterpretation:'A description of a mirage movement, not a set',
     steps: [
       'mirage   (trick)    =  SET > OP IN [DEX] > OP TOE [DEL]',
       'miraging (reading)  =  SET > OP IN [DEX] >   (the toe-stall terminal omitted as the dex continues into the next move)',
-      'Reading: the inward Mirage shape read as descriptive language. Miraging is retained as descriptive Mirage-family language for the inward standalone movement; Quantum is the same inward movement realized with a set role, and miraging is not treated as a launch set or a Quantum equivalent.',
+      'Miraging describes the inward Mirage circle on its own. Used as a set, the same circle is Quantum; Miraging is not a set and not another name for Quantum.',
     ],
-    sourceCitation:  'Per the platform\'s operational notation system; aligned with the historical compilation\'s basic-set listing.',
-    conflictNote:    'Retained as descriptive Mirage-family language for the inward standalone movement, not a launch set. Quantum is the same inward movement realized with a set role.',
+    sourceCitation:  'The dictionary\'s notation, which agrees with the historical move-set list.',
+    conflictNote:    null,
   },
   {
     setName:         'illusioning',
     setNotation:     'SET > OP OUT [DEX] >   (structurally implied)',
-    reinterpretation:'Illusion-family descriptive language (not a modern set)',
+    reinterpretation:'A description of an illusion movement, not a set',
     steps: [
       'illusion    (trick)   =  SET > OP OUT [DEX] > OP TOE [DEL]',
-      'illusioning (reading) =  SET > OP OUT [DEX] >   (structurally analogous to miraging, but not explicitly in the historical compilation)',
-      'Reading: the Illusion shape read as descriptive language. Illusioning is retained as descriptive Illusion-family language for the outward standalone movement; Atomic is the same outward movement realized with a set role, and illusioning is not a launch set or an Atomic equivalent.',
+      'illusioning (reading) =  SET > OP OUT [DEX] >   (by analogy with miraging; not in the historical move-set list)',
+      'Illusioning describes the outward Illusion circle on its own. Used as a set, the same circle is Atomic; Illusioning is not a set and not another name for Atomic.',
     ],
-    sourceCitation:  'Structural inference from the mirage/illusion direction-mirror sibling pair; not in the historical compilation.',
-    conflictNote:    'Named "illusioning" is not in the historical compilation or the platform canonical, and current doctrine holds it a standalone movement, not a launch set or an Atomic equivalent. Some instructional and historical sources describe sets by reference to familiar standalone motions; the encyclopedia preserves those as teaching / source language, not as equivalent canonical set names.',
+    sourceCitation:  'Worked out from Mirage and Illusion, which circle in opposite directions. The name is not in the historical move-set list.',
+    conflictNote:    'Some teaching and historical sources describe sets by the familiar moves they resemble. The encyclopedia keeps those descriptions as teaching language, not as set names.',
   },
   {
     setName:         'blurry',
     setNotation:     'CLIP > OP IN [DEX] > OP OUT [DEX] >',
-    reinterpretation:'Stepping with a Paradox second dex',
+    reinterpretation:'Stepping with a paradox on the next dexterity',
     steps: [
       'stepping (set)   =  CLIP > OP IN [DEX] >',
-      '+ paradox second dex (OP OUT [DEX]) layered on top',
-      '=  blurry (compound set) =  CLIP > OP IN [DEX] > OP OUT [DEX] >',
+      '+ the hips pivot during the next dexterity, so the body switches sides around it',
+      '=  blurry (combined set) =  CLIP > OP IN [DEX] > OP OUT [DEX] >',
     ],
-    sourceCitation:  'Per the historical compilation (Blurry = Stepping Paradox) and the platform ruling. Aligned.',
-    conflictNote:    null,
+    sourceCitation:  'The historical move-set list (Blurry = Stepping Paradox) and the dictionary agree.',
+    conflictNote:    'Exact notation under review: no Blurry trick in the dictionary includes the second dexterity this formula shows.',
   },
   {
     setName:         'furious',
     setNotation:     'CLIP > OP IN [DEX] > SAME IN [DEX] >',
-    reinterpretation:'A two-dex set (+2); barraging is a legacy name pattern for this same Furious set, not a separate timing-defined operator. The older third-dex reading is superseded.',
+    reinterpretation:'A two-circle set worth 2 ADD. Older sources also use the name Barraging for this pattern; it is not a separate move.',
     steps: [
       'barraging  =  CLIP > OP IN [DEX] > SAME IN [DEX] >',
-      'barraging is a legacy name pattern for the Furious set, not a separate timing-defined operator; barraging-named rows and aliases are preserved for name continuity and resolve to Furious',
-      'a superseded reading extended this with a third dex (OP IN [DEX]) as "Barraging Paradox Miraging"',
+      'Trick names using Barraging lead to the matching Furious tricks',
+      'an older reading added a third circle (OP IN [DEX]) as "Barraging Paradox Miraging"; the dictionary does not use it',
     ],
-    sourceCitation:  'Historical compilation; barraging is a legacy name pattern for the Furious set, and barraging-named tricks resolve to the Furious two-dex set.',
-    conflictNote:    'The earlier three-dex Barraging Paradox Miraging chain is historical lineage, not current structure.',
+    sourceCitation:  'The historical move-set list.',
+    conflictNote:    null,
   },
   {
     setName:         'surging',
     setNotation:     'SET > (BACK/FRONT) SPIN [BOD] > OP IN [DEX] >',
-    reinterpretation:'Two recorded readings; the platform tracks both',
+    reinterpretation:'The historical move-set list and the Trick Dictionary break it down differently',
     steps: [
-      'Historical reading =  spinning miraging  (a spin body modifier layered with a miraging-like terminal)',
-      'Platform reading   =  spinning stepping  (per later compilation: a spin body modifier layered with a stepping CLIP-direction dex)',
-      'Both readings share the SPIN [BOD] entry; they disagree on whether the terminal dex reads as miraging (SET-led) or stepping (CLIP-led).',
+      'Historical move-set list =  spinning miraging  (a spin, then a miraging circle)',
+      'Trick Dictionary         =  spinning stepping  (a spin, then the Stepping circle from a clipper set)',
+      'Both start with the spin; they differ on whether the circle after it is a miraging circle or the Stepping circle.',
     ],
-    sourceCitation:  'The historical compilation and later platform analysis.',
-    conflictNote:    'Surfaced as a documented disagreement, not normalized.',
+    sourceCitation:  'The historical move-set list and the Trick Dictionary.',
+    conflictNote:    'The historical interpretation is included for reference; the Trick Dictionary uses the Spinning Stepping definition.',
   },
 ];

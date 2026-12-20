@@ -177,7 +177,7 @@ interface TopologyHistogramRow {
 }
 import { MODIFIER_CLUSTERS, SET_UPTIME_CLUSTER } from '../content/freestyleModifierClusters';
 import { quantityLadderFor } from './freestyleQuantityLadders';
-import { SET_SUBTYPE_SPECS } from '../content/freestyleCanonicalSets';
+import { SET_REVIEW_ASPECTS, SET_SUBTYPE_SPECS } from '../content/freestyleCanonicalSets';
 import {
   canonicalSets,
   findCanonicalSetBySlug,
@@ -1896,6 +1896,9 @@ export interface FreestyleSetDetailContent {
   /** The guide's notation sentence stating the +N, shown under the formula;
    *  empty where the set has no guide. */
   formulaNote:          string;
+  /** The trick pages' review notice, for a set whose stored formula is under
+   *  review; null on every settled set. */
+  reviewNotice:         { heading: string; line: string } | null;
   // The other sets this one is related to, pre-shaped as links.
   relatedSystems:       readonly SlugLinkVM[];
   exampleTricks:        readonly SetDetailExampleTrick[];
@@ -2335,8 +2338,8 @@ const SET_MODIFIER_FEEL_CARDS: readonly ModifierFeelCard[] = [
     slug:        'furious',
     name:        'Furious',
     glyph:       null,
-    feel:        'Furious adds two same-direction dexes on the set, with rotational character.',
-    intuition:   'A two-dex set (+2 on any base). Barraging is a legacy name pattern for this same Furious set, not a separate timing-defined operator; barraging-named rows and aliases are preserved for name continuity and resolve to Furious.',
+    feel:        'Furious circles the bag twice before the trick, each time from inside to outside.',
+    intuition:   'A two-circle set that adds 2 ADD to any trick. Older sources also use the name Barraging for this pattern; trick names using Barraging lead to the matching Furious tricks.',
     example:     'Fury = Furious Paradox Mirage; Nemesis = Furious Barfly.',
     familyHint:  null,
     midtimeBody: false,
@@ -7808,6 +7811,7 @@ export const freestyleService = {
         formula:               set.formula,
         whatItIs:              education ? education.definition : set.movementExplanation,
         formulaNote:           education ? education.jobNotation : '',
+        reviewNotice:          shapeReviewNotice(SET_REVIEW_ASPECTS[set.slug] ?? null),
         relatedSystems:        set.relatedSystems.map(r => ({
           slug:  r.slug,
           label: r.label,
@@ -7872,7 +7876,7 @@ export const freestyleService = {
         label:    section.label,
       })),
       { anchorId: SETS_SECTION_IDS.howSetsAreBuilt, label: 'How Sets Are Built' },
-      { anchorId: SETS_SECTION_IDS.uptime,          label: 'Uptime Reinterpretation' },
+      { anchorId: SETS_SECTION_IDS.uptime,          label: 'How Sets Relate to Other Moves' },
       { anchorId: SETS_SECTION_IDS.holden,          label: 'Historical Move-Set Reference' },
       { anchorId: SETS_SECTION_IDS.sources,         label: 'Sources & Attribution' },
     ];
@@ -7920,11 +7924,9 @@ export const freestyleService = {
         howSetsAreBuilt: {
           canonicalFormula: '(toe | clip) > [(same | op)(in | out) dexterity]* > (same | op)(toe | clip)',
           softenerNote:
-            'The dictionary\'s operational notation system descends from this compositional grammar, ' +
-            'extending it with additional movement primitives and modifiers: swirl/twirl, body modifiers ' +
-            '(Ducking, Diving, Spinning), no-plant variants (Symposium), unusual surfaces, and ' +
-            'Torque-class hybrids. The base grammar covers a large central region of the trick language; ' +
-            'the extensions reach into the rest.',
+            'The dictionary\'s notation adds more moves to this base: swirls and twirls, body moves such ' +
+            'as Ducking, Diving and Spinning, Symposium\'s no-plant rule, unusual surfaces and Torque-type ' +
+            'tricks.',
         },
         ladders,
         holden: this.getHoldenCompilation(),

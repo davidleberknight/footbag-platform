@@ -186,31 +186,31 @@ const SPINNING_CONTENT: ModifierEducationInput = {
   relatedModifiers: [
     {
       name:  'gyro',
-      prose: 'A closely related rotational operator, with a different orientation. It records a rotational body event, like Spinning, not a dexterity.',
+      prose: 'About a half turn of the whole body, where Spinning is a full turn.',
     },
     {
-      name:  'inspinning',
-      prose: 'A closely related rotational operator, in the opposite rotational direction (the chest passes the bag first). The same kind of body event as Spinning.',
+      name:  'Inspinning',
+      prose: 'The same full turn with your chest passing the bag first.',
     },
     {
       name:  'paradox',
-      prose: 'A side-switch hip relationship rather than a whole-body turn; a different body region that often stacks with Spinning in multi-operator compounds.',
+      prose: 'The hips pivot so the body switches sides around a dexterity, rather than the whole body turning. It can be combined with Spinning.',
     },
     {
-      name:  'symposium',
-      prose: 'A no-plant leg discipline. Stacks with Spinning in higher-ADD compounds such as Montage.',
+      name:  'Symposium',
+      prose: 'The support leg stays off the ground until the dexterity is complete. It can be combined with Spinning, as in Montage.',
     },
     {
-      name:  'ducking',
-      prose: 'A head dip carried through the dex. Another body operator that stacks with Spinning, in a different body region.',
+      name:  'Ducking',
+      prose: 'Your head dips so the bag passes around your neck. It can be combined with Spinning, as in Montage.',
     },
     {
       name:  'whirling',
-      prose: 'An uptime set system with a rotational character; a rotation in the set layer, distinct from Spinning\'s whole-body turn through the dex.',
+      prose: 'A set in which a leg circles the bag in a Whirl as it rises. The leg does the circling, where Spinning turns the whole body.',
     },
     {
       name:  'swirling',
-      prose: 'A cross-body rotational dex system in the Whirl and Swirl family: rotation at the dex layer rather than the whole-body rotation that Spinning records.',
+      prose: 'A set in which the setting foot swirls the bag, circling it across the body. The leg does the circling, where Spinning turns the whole body.',
     },
   ],
 };
@@ -284,35 +284,35 @@ const PARADOX_CONTENT: ModifierEducationInput = {
   relatedModifiers: [
     {
       name:  'symposium',
-      prose: 'The +1 body modifier Paradox most often stacks with; the pair is the shorthand PS (Paradox Symposium).',
+      prose: 'The support leg stays off the ground until the dexterity is complete. Players call the pair PS, Paradox Symposium.',
     },
     {
-      name:  'atomic',
-      prose: 'A +1 uptime launch set. It stacks with Paradox like any modifier, but the two do not combine into Nuclear.',
+      name:  'Atomic',
+      prose: 'A set that adds 1 ADD. It can be combined with Paradox like any modifier, but the two together are not Nuclear.',
     },
     {
       name:  'miraging',
-      prose: 'Descriptive Mirage-family language for the inward standalone movement, not a launch set and not a scored operator; Paradox commonly transforms Mirage-family bases such as Mirage and Drifter.',
+      prose: 'A plain description of a Mirage movement, not a set and not a scored modifier. Paradox can be added to Mirage-family tricks such as Mirage and Drifter.',
     },
     {
       name:  'nuclear',
-      prose: 'A +2 set that reads as Paradox plus a downtime Illusion dex. Paradox is one of its two components.',
+      prose: 'A set that adds 2 ADD: one for its dexterity and one for the paradox on that same dexterity.',
     },
     {
       name:  'x-dex',
-      prose: 'A separate conditional +1, scored only where the notation carries [XDEX] on a far dex. A Paradox dex never carries it.',
+      prose: 'A separate +1 for an extra dexterity, scored wherever the notation marks a dexterity [XDEX]. A paradox dexterity never carries it.',
     },
     {
       name:  'cross-body traversal',
-      prose: 'The [XBD] component records a cross-body landing across the centreline, independent of SAME/OP. It marks body configuration or traversal, not the paradox relationship on a dexterity.',
+      prose: 'The notation\'s [XBD] marks the working foot reaching across to work the bag behind the other leg, whichever foot it is. It describes where the foot works, not the hips\' pivot that paradox adds.',
     },
     {
       name:  'whirl',
-      prose: 'A common rotational base for Paradox; Paradox Whirl is a core example of the relationship on an arc-shaped dex.',
+      prose: 'Paradox Whirl adds a paradox to the Whirl\'s circling dexterity.',
     },
     {
-      name:  'mirage',
-      prose: 'The anchor base for learning Paradox; Paradox Mirage is the cleanest single-dex case.',
+      name:  'Mirage',
+      prose: 'A simple example of Paradox: Paradox Mirage adds it to a single dexterity.',
     },
   ],
 };
@@ -390,27 +390,27 @@ const DUCKING_CONTENT: ModifierEducationInput = {
     },
     {
       name:  'zulu',
-      prose: 'A launch set whose launch incorporates the ducking body movement: the bag passes across the body, under the chin, before the duck.',
+      prose: 'A ducking set in which the bag passes over the side of your neck opposite the set, then comes down across your body on the side opposite the set.',
     },
     {
       name:  'weaving',
-      prose: 'A launch set whose launch incorporates the ducking body movement, with the bag caught on the same foot that performed it.',
+      prose: 'A ducking set in which the bag is caught on the same foot that set it.',
     },
     {
       name:  'alpine',
-      prose: 'A folk compositional label, not an operator: it names a trick split into uptime and downtime by inserting a duck or dive. The body operator inside is still ducking or diving.',
+      prose: 'A player name for a trick split into a rising half and a falling half by a duck or a dive, not a modifier of its own. The modifier inside is still ducking or diving.',
     },
     {
       name:  'spinning',
-      prose: 'A whole-body rotation rather than a duck; a different body operator that stacks with Ducking in deep compounds such as Montage.',
+      prose: 'A full turn of the whole body rather than a duck. It can be combined with Ducking, as in Montage.',
     },
     {
       name:  'paradox',
-      prose: 'A side-switch hip relationship; a different body region that often stacks with Ducking.',
+      prose: 'The hips pivot so the body switches sides around a dexterity. It can be combined with Ducking.',
     },
     {
-      name:  'symposium',
-      prose: 'A no-plant leg discipline; stacks with Ducking in higher-ADD compounds.',
+      name:  'Symposium',
+      prose: 'The support leg stays off the ground until the dexterity is complete. It can be combined with Ducking.',
     },
   ],
 };
@@ -485,15 +485,15 @@ const SYMPOSIUM_CONTENT: ModifierEducationInput = {
   relatedModifiers: [
     {
       name:  'paradox',
-      prose: 'The other +1 body modifier it most often stacks with; the pair is the shorthand PS (Paradox Symposium).',
+      prose: 'The hips pivot so the body switches sides around a dexterity. Players call the pair PS, Paradox Symposium.',
     },
     {
       name:  'rooted',
-      prose: 'The inverse discipline: the setting foot stays on the ground throughout (antisymposium), where Symposium keeps it off.',
+      prose: 'The opposite of Symposium: the setting foot plants and the other leg stays off the ground.',
     },
     {
       name:  'spinning',
-      prose: 'A body rotation rather than a plant discipline; the two live in different body regions and stack freely.',
+      prose: 'A full turn of the whole body, not a rule about planting. The two can be combined.',
     },
   ],
 };
@@ -568,31 +568,31 @@ const GYRO_CONTENT: ModifierEducationInput = {
   relatedModifiers: [
     {
       name:  'spinning',
-      prose: 'The full-rotation operator closely related to Gyro: a complete turn, where Gyro is an approximate half turn. Combine the two for any amount of rotation.',
+      prose: 'A full turn of the whole body, where Gyro is about a half turn.',
     },
     {
-      name:  'inspinning',
-      prose: 'The opposite-direction rotational operator (the chest passes the bag first). The same kind of body event as Gyro, varied by direction rather than amount.',
+      name:  'Inspinning',
+      prose: 'A full turn with your chest passing the bag first, where Gyro is about a half turn.',
     },
     {
       name:  'paradox',
-      prose: 'A side-switch hip relationship rather than a body rotation; a different body region that often stacks with Gyro.',
+      prose: 'The hips pivot so the body switches sides around a dexterity, rather than the body turning. It can be combined with Gyro.',
     },
     {
-      name:  'symposium',
-      prose: 'A no-plant leg discipline; stacks with Gyro in higher-ADD compounds.',
+      name:  'Symposium',
+      prose: 'The support leg stays off the ground until the dexterity is complete. It can be combined with Gyro.',
     },
     {
-      name:  'ducking',
-      prose: 'A body movement in which the player passes beneath the bag. Another body operator that stacks with Gyro, in a different body region.',
+      name:  'Ducking',
+      prose: 'Your head dips so the bag passes around your neck. It can be combined with Gyro.',
     },
     {
       name:  'whirling',
-      prose: 'An uptime set system with a rotational character; a rotation in the set layer, distinct from Gyro\'s half-rotation body event.',
+      prose: 'A set in which a leg circles the bag in a Whirl as it rises. The leg does the circling, where Gyro turns the whole body about half way.',
     },
     {
       name:  'swirling',
-      prose: 'A cross-body rotational dex system in the Whirl and Swirl family: rotation at the dex layer rather than the body rotation that Gyro records.',
+      prose: 'A set in which the setting foot swirls the bag, circling it across the body. The leg does the circling, where Gyro turns the whole body about half way.',
     },
   ],
 };
@@ -672,27 +672,27 @@ const DIVING_CONTENT: ModifierEducationInput = {
     },
     {
       name:  'zulu',
-      prose: 'A launch set in the same head-and-body-arc family, whose launch incorporates the ducking movement rather than diving.',
+      prose: 'A ducking set: the bag passes over the side of your neck opposite the set, with a duck rather than a dive.',
     },
     {
       name:  'weaving',
-      prose: 'A launch set in the same family, whose launch incorporates the ducking movement, with the bag caught on the same foot that performed it.',
+      prose: 'A ducking set in which the bag is caught on the same foot that set it.',
     },
     {
       name:  'alpine',
-      prose: 'A folk compositional label, not an operator: it names a trick split into uptime and downtime by inserting a duck or a dive. The body operator inside is still diving or ducking.',
+      prose: 'A player name for a trick split into a rising half and a falling half by a duck or a dive, not a modifier of its own. The modifier inside is still ducking or diving.',
     },
     {
       name:  'spinning',
-      prose: 'A whole-body rotation rather than a dive; a different body operator that stacks with Diving in deep compounds.',
+      prose: 'A full turn of the whole body rather than a dive. It can be combined with Diving.',
     },
     {
       name:  'paradox',
-      prose: 'A side-switch hip relationship; a different body region that often stacks with Diving.',
+      prose: 'The hips pivot so the body switches sides around a dexterity. It can be combined with Diving.',
     },
     {
-      name:  'symposium',
-      prose: 'A no-plant leg discipline; stacks with Diving in higher-ADD compounds.',
+      name:  'Symposium',
+      prose: 'The support leg stays off the ground until the dexterity is complete. It can be combined with Diving.',
     },
   ],
 };
@@ -770,27 +770,27 @@ const TAPPING_CONTENT: ModifierEducationInput = {
   relatedModifiers: [
     {
       name:  'ducking',
-      prose: 'A midtime-body modifier like Tapping, scored the same +1 way; its mechanic is the player passing beneath the bag rather than a tap.',
+      prose: 'Another +1 modifier, like Tapping, but your head dips so the bag passes around your neck instead of a tap.',
     },
     {
       name:  'diving',
-      prose: 'Another midtime-body modifier, the bag passing over the player rather than a tap; the same +1 modifier role.',
+      prose: 'Another +1 modifier, like tapping, but the bag passes over the opposite side of your neck instead of a tap.',
     },
     {
       name:  'slapping',
-      prose: 'A short toe-set sibling of Tapping in the same family, leading with an inward dex rather than an outward tap.',
+      prose: 'A short toe-set sibling of Tapping in the same family; its circle goes from inside to outside, where Tapping\'s goes from outside to inside.',
     },
     {
       name:  'quantum',
-      prose: 'A toe-set system related to Tapping\'s toe-set launch, with an inward dex resolving to an op-side terminal.',
+      prose: 'A toe set like Tapping\'s, in which the other foot circles the bag from inside to outside and the trick finishes on the other side.',
     },
     {
-      name:  'atomic',
-      prose: 'The set a historical compilation equates with the Tapping launch, the "Atomic same-side" reading; an alternative reading, not Tapping\'s primary identity.',
+      name:  'Atomic',
+      prose: 'The historical move-set list treats the Tapping set as Atomic finishing on the same side. That is another reading, not what Tapping is here.',
     },
     {
       name:  'stepping',
-      prose: 'A launch set, by contrast: Stepping sets how the trick is launched, where Tapping adds a tap dexterity ahead of the base.',
+      prose: 'A set, by contrast: Stepping changes how the trick opens, where Tapping adds a tap before the trick.',
     },
   ],
 };
@@ -862,31 +862,31 @@ const INSPINNING_CONTENT: ModifierEducationInput = {
   relatedModifiers: [
     {
       name:  'spinning',
-      prose: 'The default-direction member of the closely related rotational operators: a full rotation that passes the back first. Inspinning is the same rotation in the forward direction.',
+      prose: 'The same full turn with your back passing the bag first.',
     },
     {
       name:  'gyro',
-      prose: 'A closely related rotational operator, varied by orientation (an approximate half rotation) rather than by direction. The same kind of body event as Inspinning.',
+      prose: 'About a half turn of the whole body, where Inspinning is a full turn.',
     },
     {
       name:  'paradox',
-      prose: 'A side-switch hip relationship rather than a body rotation; a different body region that often stacks with Inspinning.',
+      prose: 'The hips pivot so the body switches sides around a dexterity, rather than the body turning. It can be combined with Inspinning.',
     },
     {
-      name:  'symposium',
-      prose: 'A no-plant leg discipline; stacks with Inspinning in higher-ADD compounds.',
+      name:  'Symposium',
+      prose: 'The support leg stays off the ground until the dexterity is complete. It can be combined with Inspinning.',
     },
     {
-      name:  'ducking',
-      prose: 'A body movement in which the player passes beneath the bag. Another body operator that stacks with Inspinning, in a different body region.',
+      name:  'Ducking',
+      prose: 'Your head dips so the bag passes around your neck. It can be combined with Inspinning.',
     },
     {
       name:  'whirling',
-      prose: 'An uptime set system with a rotational character; a rotation in the set layer, distinct from Inspinning\'s whole-body rotation.',
+      prose: 'A set in which a leg circles the bag in a Whirl as it rises. The leg does the circling, where Inspinning turns the whole body.',
     },
     {
       name:  'swirling',
-      prose: 'A cross-body rotational dex system in the Whirl and Swirl family: rotation at the dex layer rather than the whole-body rotation that Inspinning records.',
+      prose: 'A set in which the setting foot swirls the bag, circling it across the body. The leg does the circling, where Inspinning turns the whole body.',
     },
   ],
 };

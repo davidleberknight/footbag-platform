@@ -3,8 +3,8 @@
 
   The set list first: each set is its name, linking to its detail page, and
   one line saying what it is. The long notation lives on the detail page,
-  never here. Below the list: how sets are built, the uptime reinterpretation
-  ladders, Holden's compilation reproduced verbatim as an archive, and the
+  never here. Below the list: how sets are built, the cards on how sets
+  relate to other moves, Holden's compilation reproduced verbatim as an archive, and the
   sources. The section ids come from the service and stay stable, because
   other freestyle pages deep-link to them.
 --}}
@@ -59,11 +59,10 @@
   <section class="content-section" id="{{content.sectionIds.howSetsAreBuilt}}" aria-label="How Sets Are Built">
     <div class="section-heading"><h2>How Sets Are Built</h2></div>
     <p>
-      Named freestyle sets compose from a small grammar. In
+      Named sets are built from a few parts. In
       <a href="/freestyle/notation-article">Jobs notation</a>, every set can be
-      expressed as a sequence of set-type, side, direction, and dexterity
-      tokens. The dictionary's operational notation system descends from
-      that grammar.
+      written as a sequence of them: the set type, the side, the direction
+      and the dexterity. The dictionary's notation grows out of that system.
     </p>
 
     <p><code>{{content.howSetsAreBuilt.canonicalFormula}}</code></p>
@@ -84,22 +83,20 @@
     </p>
 
     <p>
-      Within that scope, several named "sets" turn out to be recognizable
-      trick structures under a different reading: Blurry reads as Stepping
-      with a Paradox second dex. Miraging is retained as descriptive
-      Mirage-family language for the inward standalone movement, not a launch
-      set; the same inward movement realized with a set role is Quantum. The
-      structural relationships are explored below.
+      Some named sets are familiar moves read another way: Blurry is
+      Stepping with a paradox on the next dexterity. Miraging describes a
+      Mirage circle and is not a set; the same inward circle used as a set is
+      Quantum. The section below sets these out.
     </p>
   </section>
 
-  <section class="content-section" id="{{content.sectionIds.uptime}}" aria-label="Uptime Reinterpretation">
-    <div class="section-heading"><h2>Uptime Reinterpretation</h2></div>
+  <section class="content-section" id="{{content.sectionIds.uptime}}" aria-label="How Sets Relate to Other Moves">
+    <div class="section-heading"><h2>How Sets Relate to Other Moves</h2></div>
     <p>
-      Several named sets read as trick structures performed uptime. The
-      ladders below show the relationship between a set and its
-      trick-structural source. Where the historical compilation and later
-      platform analysis disagree, both readings are recorded.
+      Some named sets are closely tied to another move or name. Each card
+      below shows a set beside the move it relates to. Where the historical
+      move-set list and the Trick Dictionary differ, the card says which one
+      the dictionary uses.
     </p>
 
     {{#each content.ladders}}
@@ -124,8 +121,8 @@
     <div class="section-heading"><h2>Historical Move-Set Reference</h2></div>
     <p>
       This section reproduces a historical community compilation of freestyle move sets and
-      notation. Its names, classifications, and formulas are preserved as source evidence
-      and may differ from current platform doctrine.
+      notation. Its names, classifications and formulas are reproduced for historical reference
+      and may differ from today's Trick Dictionary.
     </p>
     <p class="source-note">{{content.holden.provenance.sourceNote}}</p>
     <p>{{content.holden.provenance.groupingNote}}</p>

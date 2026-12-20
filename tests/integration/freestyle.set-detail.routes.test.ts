@@ -7,6 +7,8 @@
  *   - Every set page has the same sections in the same order: what it is, the
  *     formula, a worked example only where a teaching guide supplies one,
  *     example tricks, and related sets where the set has any
+ *   - A set whose formula is under review opens with the review notice; no
+ *     other set does
  *   - Every set page stays under 600 words and six sections
  *   - The formula shows on every set that has one, with a guide's +N sentence
  *     under it, and the pending line on a set that has none
@@ -31,7 +33,7 @@ import {
   insertMember,
   insertTtLesson,
 } from '../fixtures/factories';
-import { SET_SUBTYPE_SPECS } from '../../src/content/freestyleCanonicalSets';
+import { SET_REVIEW_ASPECTS, SET_SUBTYPE_SPECS } from '../../src/content/freestyleCanonicalSets';
 import { STAGED_SETS } from '../../freestyle/inputs/curator_content/freestyleSets';
 import { seedStagedSets } from '../fixtures/stagedSets';
 import { buildSetEducationContent, hasSetEducationPage } from '../../src/services/symbolicSetEducation';
@@ -315,6 +317,22 @@ describe('GET /freestyle/sets/:slug — one standard set page', () => {
       if (actual.join(' | ') !== expected.join(' | ')) {
         wrong.push(`${set.slug}: ${actual.join(' | ')}`);
       }
+    }
+    expect(wrong).toEqual([]);
+  });
+
+  it('shows the review notice on each set whose formula is under review, before What it is, and on no other set', async () => {
+    // Defect caught: a disputed set formula reading as an established
+    // definition, or the notice spreading to sets whose formula is settled.
+    const listed = Object.keys(SET_REVIEW_ASPECTS);
+    expect(listed.length).toBeGreaterThan(0);
+    const wrong: string[] = [];
+    for (const set of CANONICAL_SETS) {
+      const res = await page(`/freestyle/sets/${set.slug}`);
+      const notice = res.text.indexOf('data-review-notice');
+      const whatItIs = res.text.indexOf('aria-label="What it is"');
+      const expected = listed.includes(set.slug);
+      if (expected ? !(notice > -1 && notice < whatItIs) : notice > -1) wrong.push(set.slug);
     }
     expect(wrong).toEqual([]);
   });

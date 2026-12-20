@@ -23,6 +23,12 @@
 
 <article class="wrapper set-detail" data-set-slug="{{content.slug}}">
 
+  {{!-- The notice band, first under the hero, on a set whose formula is under
+        review; absent on every settled set. --}}
+  {{#if content.reviewNotice}}
+  <p class="notice-card notice-card--info" data-review-notice><strong>{{content.reviewNotice.heading}}</strong> {{content.reviewNotice.line}}</p>
+  {{/if}}
+
   {{!-- Every set page has the same sections, in this order: what it is, the
         formula, a worked example (only where the set's teaching guide supplies
         one), example tricks, and related sets. How sets are built in general

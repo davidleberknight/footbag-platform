@@ -72,6 +72,18 @@ export const SET_SUBTYPE_SPECS: readonly SubtypeSpec[] = [
   {
     key:   'rooted-antisymposium',
     label: 'Rooted Sets',
-    intro: 'Sets in which the setting foot stays on the ground.',
+    intro: 'Sets in which the setting foot plants and the other leg stays off the ground.',
   },
 ] as const;
+
+/**
+ * Sets whose stored formula is under review, keyed by slug to the aspect under
+ * review. A listed set's page shows the same review notice a trick page shows
+ * for that aspect, so a disputed formula never reads as an established
+ * definition. Blurry is listed because its formula carries a second dexterity
+ * that none of its tricks carries, while Blurry is ruled the stepping set with
+ * a paradox on the trick's own first dexterity.
+ */
+export const SET_REVIEW_ASPECTS: Readonly<Record<string, 'notation'>> = {
+  blurry: 'notation',
+};

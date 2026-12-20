@@ -212,7 +212,7 @@ DECISION_GROUPS = [
         "consequences": "Once confirmed, each name can be written up later as an ordinary dictionary entry. Nothing is published by this decision, and no existing scores change.",
     },
     {
-        "id": "A0", "title": "Author the adjudicated rows",
+        "id": "A0", "title": "Decide which names become Dictionary entries",
         "question": "The rules question these names waited on is answered. A curator decides whether each becomes a Dictionary entry or stays on record as a name.",
         "recommendation": "Author POD via the standard red_additions + red_corrections path in a promotion batch.",
         "alternatives": "None: the identity ruling is recorded; only the clerical authoring remains.",

@@ -136,7 +136,7 @@ describe('glossary side section, clipper, XBD labels, and side-variant cards', (
   });
 
   it('the Freestyle Concepts Clipper entry quotes the committed Clipper Stall notation and claims no implicit SS relation', () => {
-    const quoted = /canonical Clipper Stall reads <code>([^<]*)<\/code>/.exec(concepts);
+    const quoted = /Clipper Stall reads <code>([^<]*)<\/code>/.exec(concepts);
     expect(quoted, 'Clipper Stall notation quoted in Concepts').not.toBeNull();
     expect(quoted![1]!.replace(/&gt;/g, '>')).toBe(committedNotation('clipper_stall'));
     expect(concepts).not.toMatch(/Clipper stalls implicitly involve a same-side/);
@@ -304,7 +304,7 @@ describe('the ruled side relationship is stated, and the source keeps its own cl
 
   it('the set page states the side relation rather than an open question', () => {
     const blazing = setEntry('blazing');
-    expect(blazing.explanation).toMatch(/side the set originates from/);
+    expect(blazing.explanation).toMatch(/crossing to the other side/);
     expect(blazing.explanation).not.toMatch(/not settled/);
   });
 
@@ -353,8 +353,8 @@ describe('the ruled side relationship is stated, and the source keeps its own cl
     expect(offenders).toEqual([]);
 
     const blazing = setEntry('blazing');
-    expect(blazing.explanation).toMatch(/whirl forming the set/);
-    expect(blazing.explanation).toMatch(/keeps its own side relations/);
+    expect(blazing.explanation).toMatch(/crossing belongs to the set/);
+    expect(blazing.explanation).toMatch(/keeps its own sides/);
   });
 
   it('neither set is cross-referenced as a variant or alias of the other', () => {
