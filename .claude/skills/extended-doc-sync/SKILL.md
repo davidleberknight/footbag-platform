@@ -1,6 +1,6 @@
 ---
 name: extended-doc-sync
-description: Drift audit of the documents and the application's service headers and comments, read go-live first. Finds where documents, design intent, comments and code disagree, verifies each in a fresh context, and brings every one to the maintainer with a recommended answer derived from the design intent. Started only by the maintainer typing `/extended-doc-sync`, usually with the words the issue review menu gives; not the per-change doc-sync.
+description: Drift audit of the documents and the application's service headers and comments, read go-live first. Finds where documents, design intent, comments and code disagree, verifies each in a fresh context, and brings every one to the maintainer with a recommended answer derived from the design intent. Started only by the maintainer typing `/extended-doc-sync`, usually with the words the issue review menu gives; not the per-change doc-sync, and not needed for a feature the story check covers.
 disable-model-invocation: true
 ---
 
@@ -10,7 +10,9 @@ The audit that leaves the documents, the design intent and the application's com
 service headers consistent with the code. No source is presumed correct: a design passage can
 be stale, a comment can lie, and code can have drifted from the design. Every discrepancy goes
 to the maintainer under `.claude/rules/asking.md`, which also fixes the order a recommendation
-is derived in. This is drift only; defect hunting is the separate bug-hunt pass.
+is derived in. This is drift only; defect hunting is the separate bug-hunt pass. A feature's
+stories and the documents behind them are checked by the `story-check` skill, so this audit runs
+on a feature only when the maintainer asks for it by name.
 
 Scope is the convention-gate decision's: document accuracy, service file-header accuracy, and
 the accuracy of every operational file a go-live document names (a script and its remote half,
@@ -36,20 +38,9 @@ each against every line naming it, before its documents; a file is read once, an
 when its code, or a line about it, changes other than by an approved edit. A run reads at
 most the scope's `runLines` (20,000 by default, about eight readers, a small remainder taken
 with it) and the next run resumes where it stopped.
-The bug hunt takes the same areas and units (`--purpose hunt`) once this audit has recorded
-an area and the maintainer has ruled its findings. The two run as a pipeline one area apart:
-a read run or asking session for the next area may run in its own session beside a hunt
-batch, since the hunt writes its own ledger and `BUGS.md`, never this one. Only one session
-of this audit runs at a time, and a read run never starts while findings are open. A session
-rewrites only this audit's line of the handover's status, re-reading the file just before
-the edit.
+Only one session of this audit runs at a time, and a read run never starts while findings are open.
 
 ## Run
-
-When the private checkout holds a handover for this process (a `HANDOVER_*.md` whose title
-names the extended doc sync or the bug hunt), read it whole first: it carries the
-coordination state across sessions and the maintainer's rulings for this stretch of work,
-which win over a step here they contradict.
 
 Run directory: `footbag_private_repo/doc-sync-run/<date>-<n>/` (the next unused n), gitignored there, written `<run>`.
 Ledger: `footbag_private_repo/DOC_SYNC_LEDGER.json`. When the private checkout is absent, say so
@@ -106,7 +97,7 @@ mechanical findings and the cards, so each question is asked from a small contex
   `.github`, or a change of meaning or design is asked like an unsettled one. Every question
   is its own message, one at a time, never a list. A tier B S3 finding is recorded and left for after
   launch, not asked.
-- Then each finding neither settles, S1 first, one at a time, at most ten in a session,
+- Then each finding neither settles, S1 first, one at a time,
   under the asking rule, written for someone reading on a phone who saw none of the run. After
   the bold title, each message opens with "What this is:" two or three short sentences saying
   what the feature is, where it shows on the site and who sees it, in everyday words, with no
@@ -141,6 +132,6 @@ column, route, service and test names.
 ## Stop when
 
 A batch stops once its findings are recorded in the ledger. An asking session stops when the
-open findings are ruled or the ten-question cap is reached. Tier A is done when `--status` shows
+open findings are ruled. Tier A is done when `--status` shows
 every tier A slice recorded and no open finding left; an area scope is done when `--status`
 shows every area and file unit recorded and no open finding left.

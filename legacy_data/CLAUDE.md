@@ -104,7 +104,7 @@ records and their loaders belong to the freestyle subtree, not this one: see `fr
   corrected by hand and rebuilt with `./run_pipeline.sh csv_only` (or `./run_dev.sh --from-csv`),
   never regenerated from the mirror.
 - **A partial dictionary rebuild leaves the curator ledger unapplied.** The corrections in
-  `red_corrections_*.csv` are applied late in the freestyle rebuild, so re-running an earlier loader
+  `freestyle/inputs/curated/tricks/red_corrections_2026_04_20.csv` are applied late in the freestyle rebuild, so re-running an earlier loader
   on its own puts the columns they own back to the values they were correcting, and the later
   integrity failure blames the ledger, which is usually right. Run the whole of `freestyle/run_freestyle.sh` rather than one loader,
   and when a generated artifact disagrees with the dictionary, check the database against the ledger

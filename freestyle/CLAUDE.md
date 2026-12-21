@@ -56,7 +56,7 @@ read only from `freestyle/inputs/` and `freestyle/symbolic_grammar/` (and
 
 `freestyle/run_freestyle.sh` is the routine refresh against `database/footbag.db`. It
 reconciles the committed inputs into the database already there, which overwrites the fields
-and replaces the links of every trick those inputs define; its last stage then applies the
+and replaces the links of every trick those inputs define; its last content-writing stage then applies the
 curator save files under `freestyle/inputs/curator_saves/`, so curator work saved through the
 admin screens on this machine survives it. It never deletes the database file and is
 idempotent. Every rebuild path runs it as one of its own stages, so a rebuild is never

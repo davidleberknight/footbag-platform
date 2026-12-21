@@ -896,6 +896,13 @@ describe('extended-doc-sync-inventory: areas and file units', () => {
     expect(h2.read).toEqual([]);
     expect(h2.priorRulings.map((r: { id: string }) => r.id)).toEqual(['r1']);
 
+    // The same ledger holds the state of the story check; a recording that dropped it would
+    // send every story back to its first step.
+    const stories = { M_Thing: { hash: 'h', done: ['prepare'] } };
+    writeFileSync(huntLedger, JSON.stringify({ ...saved, stories }));
+    rec(huntLedger, 'hunt-2', { rulings: [] }, ['--purpose', 'hunt']);
+    expect(JSON.parse(readFileSync(huntLedger, 'utf8')).stories).toEqual(stories);
+
     writeFileSync(huntLedger, JSON.stringify({ ...saved, scope: SCOPE }));
     const scoped = runOps(['--inventory', '--out', join(scratch, 'hunt-y.json'), '--purpose', 'hunt', '--scope-from', docLedger, '--ledger', huntLedger]);
     expect(scoped.status).toBe(2);

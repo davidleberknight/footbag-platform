@@ -1330,9 +1330,9 @@ To change any value: INSERT a new row into `system_config` with the desired `val
 | `complaint_rate_alarm_threshold_per_10k` | `25` | Bulk mail stops at or above this complaint rate, in ten-thousandths of messages sent (0.25%, tighter than the provider's own review point) |
 | `announce_send_rate_limit_per_day` | `1` | Max community announcements of one organizer member published per day, whatever their places, counted at approval or, for a post only on the blog, at submit |
 
-#### Membership pricing config keys (initial pricing, update before launch)
+#### Membership pricing config keys
 
-Pricing keys are seeded at platform-epoch defaults. Insert a new `system_config` row with the correct `effective_start_at` and value before going live. Values are integer cents; UI layers convert to USD for display.
+Pricing keys are seeded at the published IFPA dues. To change a price, insert a new `system_config` row with the new value and its `effective_start_at`. Values are integer cents; UI layers convert to USD for display.
 
 ---
 

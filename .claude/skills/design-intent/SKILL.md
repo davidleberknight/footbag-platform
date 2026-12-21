@@ -84,6 +84,7 @@ nothing contradicts it, or when the purpose leaves only one reasonable reading.
 | Environments | "Dev/Prod Parity", "Development Parity" |
 | Go-live and migration | the decisions in principle 6, and "Legacy Data Migration" |
 | Data shape | that table's section of `docs/DATA_MODEL.md` |
+| What a story must save, audit, mail or schedule | `docs/DATA_MODEL.md` "Audit log" and "Outbox pattern"; `docs/BACKGROUND_JOBS.md`; the service's file-header JSDoc |
 | Members, historical persons, privacy, search, exports | `docs/DATA_GOVERNANCE.md` |
 | Release scope | USER_STORIES "Release Scope" |
 | Security | PROJECT_SUMMARY "Security Design" |

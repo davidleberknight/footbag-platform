@@ -16,8 +16,8 @@ not web-engineering rules.
 
 ## Shared mechanics
 
-The `bug-hunt` skill owns the mechanics this hunt shares, and they apply here unchanged
-except where this file says otherwise: plan mode in the main session, findings-only;
+`.claude/skills/bug-hunt/SKILL.md` holds the severity scale, the do-not-flag list and the
+`BUGS.md` rules this hunt shares: read it. The rest of the shared mechanics are: plan mode in the main session, findings-only;
 reproduce, then refute in fresh context, before recording; the tracked-work exclusion (a
 stale tracker issue is a finding); the deployed-surface rule (not-yet-built is never a
 finding); owner questions one at a time under `.claude/rules/asking.md`; the severity scale;
@@ -267,12 +267,13 @@ or not checked (with the reason); the pinning check named and graded for each ca
 the cross-check lane run once; and every candidate reproduced and refuted. A not-checked
 cell in §F17, §F18, §F19, §F21, §F24 or §F25, or more than five not-checked cells overall,
 makes the hunt incomplete, and the report says so instead of reporting a clean result. The
-closing self-review follows bug-hunt's "Attack this skill" step, and proposes each pre-pass
+closing self-review says what let a defect slip past this skill, and proposes each pre-pass
 delta category that survived this run as a new §F entry; a false negative found later that
 is a new class becomes a proposed new §F category.
 
 ## After delivering
 
-Bug-hunt's closing summary, plus the build identity line and the coverage label, counts by
+One short summary: counts by severity, the two or three findings that matter most in a sentence
+each, the build identity line and the coverage label, counts by
 §F category, and as `write-tests` hand-offs the categories with no pinning check or only a
 presence-only or warn-only one.

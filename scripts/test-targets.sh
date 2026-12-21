@@ -26,6 +26,10 @@
 #     A service also reaches the suites of every controller importing it, as
 #     though that controller had changed: a controller of another domain is
 #     how a route suite reaches the service, and nothing names it there.
+#     A controller also reaches every suite requesting an address it handles,
+#     and a service those of the controller sharing its name: a suite is often
+#     named for the page. An address most suites pass through (signing in) is
+#     left out.
 #   - A page template is followed to the routes that render it (its render
 #     call, the handler around that call, the route registered with the
 #     handler), and every suite requesting one of those paths is selected:
@@ -203,10 +207,16 @@ named_like() {
 }
 
 # Suites named for a kebab-case domain ($1, matching the glob $1$2), leaving out
-# those that belong to a longer sibling domain in the same source directory ($3):
-# `admin-club*` must not pull in the suites of `adminClubCleanupController`.
+# those of a longer sibling domain in the same source directory ($3).
 domain_suites() {
-  local domain="$1" suffix="$2" dir="$3" sibling longer=() f skip
+  named_like "${1}${2}" | without_longer_siblings "$1" "$3"
+}
+
+# The suites on standard input, leaving out those named for a domain in the source
+# directory $2 that is longer than $1 and starts with it: `admin-club*` must not
+# pull in the suites of `adminClubCleanupController`.
+without_longer_siblings() {
+  local domain="$1" dir="$2" sibling longer=() f skip
   for sibling in "$dir"/*.ts; do
     sibling="$(basename "${sibling%.ts}")"
     sibling="$(kebab "${sibling%Controller}")"
@@ -218,8 +228,8 @@ domain_suites() {
     for sibling in "${longer[@]+"${longer[@]}"}"; do
       case "$(basename "$f")" in "$sibling"*) skip=1 ;; esac
     done
-    [ "$skip" -eq 0 ] && printf '%s\n' "$f"
-  done < <(named_like "${domain}${suffix}")
+    if [ "$skip" -eq 0 ]; then printf '%s\n' "$f"; fi
+  done
 }
 
 kebab() { printf '%s' "$1" | sed -E 's/([a-z0-9])([A-Z])/\1-\2/g' | tr '[:upper:]' '[:lower:]'; }
@@ -266,7 +276,7 @@ script_tests() {
 # -> `/freestyle/tricks/`); a prefix of `/` alone would match every page and is
 # dropped.
 template_routes() {
-  local view ctl var line method rfile rline from path router mount
+  local view ctl var line method
   view="${1#src/views/}"; view="${view%.hbs}"
   while IFS= read -r ctl; do
     var="$(basename "${ctl%.ts}")"
@@ -278,25 +288,31 @@ template_routes() {
         | sed -nE 's/^[[:space:]]*(export[[:space:]]+)?(const[[:space:]]+)?(async[[:space:]]+)?(function[[:space:]]+)?([A-Za-z0-9_]+)[[:space:]]*(\(|[:=][[:space:]]*(async[[:space:]]*)?\()_?req\b.*\{[[:space:]]*$/\5/p' \
         | tail -n 1)"
       [ -n "$method" ] || continue
-      while IFS=: read -r rfile rline; do
-        from=$(( rline > 3 ? rline - 3 : 1 ))
-        path="$(sed -n "${from},${rline}p" "$rfile" | grep -oE "['\"]/[^'\"]*['\"]" | tail -n 1 | tr -d "'\"")"
-        [ -n "$path" ] || continue
-        # A router mounted under a prefix (`app.use('/admin', adminRouter)`)
-        # registers its paths relative to it.
-        router="$(sed -nE 's/^export const ([A-Za-z0-9_]+)[[:space:]]*=[[:space:]]*Router\(.*/\1/p' "$rfile" | head -n 1)"
-        mount=""
-        if [ -n "$router" ]; then
-          mount="$(sed -nE "s/.*app\.use\(['\"](\/[^'\"]*)['\"],[[:space:]]*${router}\b.*/\1/p" src/app.ts | head -n 1)"
-        fi
-        if [ -n "$mount" ] && [ "$mount" != "/" ]; then
-          if [ "$path" = "/" ]; then path="$mount"; else path="${mount}${path}"; fi
-        fi
-        path="${path%%:*}"
-        [ -n "$path" ] && [ "$path" != "/" ] && printf '%s\n' "$path"
-      done < <(grep -nwE "${var}\.${method}" src/routes/*.ts 2>/dev/null | cut -d: -f1,2)
+      handler_routes "${var}\.${method}"
     done < <(grep -nE "render\(['\"]${view}['\"]" "$ctl" | cut -d: -f1)
   done < <(grep -lE "render\(['\"]${view}['\"]" src/controllers/*.ts 2>/dev/null)
+}
+
+# The URL paths registered with a handler matching the pattern $1, cut as above.
+handler_routes() {
+  local rfile rline from path router mount
+  while IFS=: read -r rfile rline; do
+    from=$(( rline > 3 ? rline - 3 : 1 ))
+    path="$(sed -n "${from},${rline}p" "$rfile" | grep -oE "['\"]/[^'\"]*['\"]" | tail -n 1 | tr -d "'\"")"
+    [ -n "$path" ] || continue
+    # A router mounted under a prefix (`app.use('/admin', adminRouter)`)
+    # registers its paths relative to it.
+    router="$(sed -nE 's/^export const ([A-Za-z0-9_]+)[[:space:]]*=[[:space:]]*Router\(.*/\1/p' "$rfile" | head -n 1)"
+    mount=""
+    if [ -n "$router" ]; then
+      mount="$(sed -nE "s/.*app\.use\(['\"](\/[^'\"]*)['\"],[[:space:]]*${router}\b.*/\1/p" src/app.ts | head -n 1)"
+    fi
+    if [ -n "$mount" ] && [ "$mount" != "/" ]; then
+      if [ "$path" = "/" ]; then path="$mount"; else path="${mount}${path}"; fi
+    fi
+    path="${path%%:*}"
+    if [ -n "$path" ] && [ "$path" != "/" ]; then printf '%s\n' "$path"; fi
+  done < <(grep -nwE -- "$1" src/routes/*.ts 2>/dev/null | cut -d: -f1,2)
 }
 
 # Suites that request the URL path $1 as a quoted string, optionally followed by
@@ -588,6 +604,23 @@ controller_suites() {
   { naming "$stem"
     [ -n "$domain" ] && domain_suites "$domain" '*.routes.test.ts' src/controllers
   } | grep . || return 1
+}
+
+# The suites requesting an address the controller $1 handles, whatever they are
+# named: the wizard's suites, say, carry the page's name and not the controller's.
+# An address requested by more suites than this is a setup step in most of them,
+# as signing in is, and says nothing about what they test.
+SETUP_STEP_SUITES=40
+controller_route_suites() {
+  local var route found
+  var="$(basename "${1%.ts}")"
+  while IFS= read -r route; do
+    [ -n "$route" ] || continue
+    found="$(route_suites "$route")"
+    [ -n "$found" ] || continue
+    if [ "$(printf '%s\n' "$found" | wc -l)" -le "$SETUP_STEP_SUITES" ]; then printf '%s\n' "$found"; fi
+  done < <(handler_routes "${var}\.[A-Za-z0-9_]+" | sort -u) \
+    | without_longer_siblings "$(kebab "${var%Controller}")" src/controllers
 }
 
 # The suites of every controller importing the service $1 directly. Route
@@ -1078,12 +1111,19 @@ map_path() {
       collect naming "$stem" || true
       [ -n "$domain" ] && { collect domain_suites "$domain" '*.test.ts' src/services || true; }
       collect service_controller_suites "$p" || true
+      # The controller of the service's own name serves it over HTTP.
+      if [ -f "src/controllers/${stem%Service}Controller.ts" ]; then
+        collect controller_route_suites "src/controllers/${stem%Service}Controller.ts" || true
+      fi
       [ "${#TESTS[@]}" -gt "$before" ] || no_tests "$p"
       service_views "$p"
       return ;;
     src/controllers/*.ts)
       add_check "npm run build"; add_check "npm run typecheck:tests"
-      collect controller_suites "$p" || no_tests "$p"
+      local had="${#TESTS[@]}"
+      collect controller_suites "$p" || true
+      collect controller_route_suites "$p" || true
+      [ "${#TESTS[@]}" -gt "$had" ] || no_tests "$p"
       controller_layout_views "$p"
       return ;;
     src/*.ts|src/*/*.ts|src/*/*/*.ts)

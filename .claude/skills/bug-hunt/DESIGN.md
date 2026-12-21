@@ -1,7 +1,7 @@
 # Bug Hunt: design-layer reference
 
-The design lane's brief, read by the subagent that sweeps the design layer and never by the
-orchestrator. Evidence at this layer is doc sections, contracts and reconstructed data
+Read by the fresh agent that tests a high-risk topic's expected outcomes, and never by the
+main session. Evidence at this layer is doc sections, contracts and reconstructed data
 flows, not file:line; code and deployment artifacts serve only as design evidence
 (implementation status where docs claim it, parity, schema alignment, cutover risk). The
 verification design (whether every design-critical invariant has a deterministic check) is
@@ -10,7 +10,6 @@ unguarded, and the hand-off goes there.
 
 ## Contents
 
-- Oracle: the expectation table
 - Definition of a design bug
 - Design category taxonomy
 - Scope declaration and surface inventory
@@ -21,27 +20,6 @@ unguarded, and the hand-off goes there.
 - Design-finding refutation checklist
 - Scenario tabletop (optional)
 - Design-specific high-risk checklist
-
-## Oracle: the expectation table
-
-The oracle lane's whole method. It reads the stories, background jobs and design decisions,
-never the code: an expectation read off the code only restates the code, and a hunt
-checked against it finds nothing the code does not already agree with.
-
-For each success criterion of each deployed story or job, and each design decision a
-five-ranked surface rests on, write one row:
-
-- the story, job or decision, by its identifier and heading;
-- the criterion, quoted;
-- the expected observable: what a request, a page, a row or a sent message shows when the
-  criterion holds, concrete enough that a probe passes or fails on it;
-- the probe: the request, page visit, `sqlite3 -readonly` query or existing test that would
-  show it, and the persona or state it needs.
-
-A criterion that yields no observable (too vague, two readings, no actor, no failure case)
-is a gap row naming what is missing. A gap row is a coverage gap in this hunt, never a
-design finding: wording is the extended doc sync's. Write each story's rows to a file of
-its own, named for the story, so a hunter reads only the stories its routes serve.
 
 ## Definition of a design bug
 
@@ -70,7 +48,7 @@ A design bug exists when at least one is true:
     DNS behavior.
 16. The design does not say who decides an unresolved governance or operational policy.
 
-Items 1, 4 and 5 are found by the extended doc sync, which runs first, and are recorded
+Items 1, 4 and 5 are found by the story check, which runs first, and are recorded
 here only where they leave a five-ranked surface unsafe.
 
 Existing rationale is not automatically correct: good rationale can hide edge-case bugs. Do

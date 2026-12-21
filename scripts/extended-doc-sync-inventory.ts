@@ -1757,7 +1757,8 @@ function record(flags: Record<string, string>): void {
     if (inv.purpose !== 'hunt') refuse(`${flags.from} is not a hunt inventory`);
     const units = { ...(prior.units ?? {}) };
     for (const u of inv.huntUnits ?? []) units[u.id] = u.hash;
-    writeFileSync(flags.ledger, `${JSON.stringify({ head: inv.head, units, rulings }, null, 2)}\n`);
+    // The same ledger holds the features and each story's progress, so everything else in it is kept.
+    writeFileSync(flags.ledger, `${JSON.stringify({ ...prior, head: inv.head, units, rulings }, null, 2)}\n`);
     process.stdout.write(`hunt ledger: ${(inv.huntUnits ?? []).length} units recorded this run, ${Object.keys(units).length} in all; ${rulings.length} rulings\n`);
     return;
   }

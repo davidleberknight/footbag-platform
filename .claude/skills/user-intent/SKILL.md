@@ -22,34 +22,40 @@ to the maintainer.
    visitor, member (by tier and by member state), event organizer, club leader, group owner,
    administrator, system administrator and the background jobs; plus a curator, and a third
    party who never signed in (a registrant's partner, a deceased member's family, someone sent
-   mail they did not ask for). Member states come from `docs/DATA_MODEL.md` and the persona
-   catalog, never from a list kept here.
+   mail they did not ask for). Member states come from the `story-check` skill
+   and the persona catalog (`src/testkit/canonicalPersonas.ts`), never from a list kept here.
 2. **Goal and motivation.** In the actor's words, what progress they want and why, in their
    situation. A goal is not a task: "stop taking entries so I can plan the draw", not "click
    close".
 3. **Journey.** The steps from arriving to done, including what they see before and after, the
-   mail they receive, and the next visit.
+   mail they receive, and the next visit. Someone new to the site must follow every word of it, and
+   one thing keeps one name throughout.
 4. **Harms and durable side effects.** For each step: what a wrong outcome costs this person or
    another (money taken, a place lost, private data shown, history erased, a message not sent or
    sent wrongly), and what must durably happen for them (rows, audit, outbox and mail, stored
    media, other people's pages). Include misuse: what someone could do with the feature that
-   nobody intended.
-5. **Compare.** Now read the story's Access, Story and Success Criteria lines, and the passages
-   they cite. Mark each goal, harm and side effect:
+   nobody intended. What is saved, audited, mailed or shown to others is often fixed by the design
+   and missing from the story: read it from the data model ("Audit log" and "Outbox pattern"),
+   `docs/BACKGROUND_JOBS.md` and `docs/DATA_GOVERNANCE.md`, and mark a gap where none states it.
+5. **Compare.** Now read the whole story, from its heading to the next (the prose under the
+   criteria included), and the passages it cites. Mark each goal, harm and side effect:
    - **clear**: a criterion states it;
    - **suspect**: a criterion contradicts the goal or the harm, or reads as describing code;
    - **gap**: no criterion decides it.
 
 ## Output
 
-One row per outcome, the shape that user-story tests consume:
+One row per outcome. In the `story-check` skill these become the frozen rows, in the file shape it
+gives:
 
-| Actor | Goal | Step | Expected outcome (what they see) | Side effects | Harm if wrong | Source | Mark |
+| Actor (persona to walk as) | Goal | Step | Expected outcome (what they see) | Side effects | Harm if wrong | Source | Mark |
 |---|---|---|---|---|---|---|---|
 
 The source column is the criterion's own text, or "none". A suspect or gap row never carries an
 invented expected outcome: it carries the question, the options, and a recommendation derived from
-the actor's goal, for the maintainer.
+the actor's goal, for the maintainer. Every such question says its kind (wording only, story wrong,
+site wrong, or improvement), whether it changes a document, the code or both, and what else the
+change touches.
 
 ## Stop when
 

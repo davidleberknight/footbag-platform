@@ -158,7 +158,8 @@ describe('the host uploads media while the old site is still serving', () => {
   function drive(opts: { sync: 'yes' | 'no'; keep: 'yes' | 'no'; folder?: boolean; uploadExit?: number }) {
     if (opts.folder !== false) mkdirSync(join(world, '.curated-build'));
     stub('aws', [`echo "aws $*" >> ${JSON.stringify(log)}`, `exit ${opts.uploadExit ?? 0}`]);
-    stub('systemctl', [`echo "systemctl $*" >> ${JSON.stringify(log)}`]);
+    // Asked whether a backup is running, it answers as an idle host does.
+    stub('systemctl', [`echo "systemctl $*" >> ${JSON.stringify(log)}`, '[ "$1" != show ] || echo inactive']);
     return bash([
       'set -euo pipefail',
       readFileSync(join(REPO_ROOT, 'scripts/lib/closing-report-remote.sh'), 'utf8'),

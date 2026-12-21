@@ -145,6 +145,31 @@ describe('test-targets.sh — application source', () => {
     expect(r.tests.filter((t) => t.includes('admin-club-cleanup'))).toEqual([]);
   });
 
+  // Defect caught: a suite named for its page rather than its controller is
+  // never selected, so a change to the wizard or to password reset is verified
+  // with no test of it run.
+  it('reaches the suites requesting an address a controller handles, whatever they are named', () => {
+    const wizard = run(['src/controllers/memberOnboardingController.ts']);
+    expect(wizard.tests).toContain('tests/integration/onboarding-wizard.routes.test.ts');
+    expect(wizard.tests).toContain('tests/integration/legacy-claim.claim-step.routes.test.ts');
+    expect(wizard.notes.filter((n) => n.startsWith('no tests found'))).toEqual([]);
+
+    const signIn = run(['src/controllers/authController.ts']);
+    expect(signIn.tests).toContain('tests/integration/password-reset.routes.test.ts');
+    expect(signIn.tests).toContain('tests/integration/register.routes.test.ts');
+  });
+
+  it('leaves out the suites that only sign in on the way to another page', () => {
+    const r = run(['src/controllers/authController.ts']);
+    const signInOnly = suitesRequesting('/login').filter(
+      (f) => !/['"`]\/(register|password|verify|logout)/.test(readFileSync(join(process.cwd(), f), 'utf8'))
+        && !readFileSync(join(process.cwd(), f), 'utf8').includes('authController')
+        && !/\/auth[.-]/.test(f),
+    );
+    expect(signInOnly.length).toBeGreaterThan(10);
+    expect(signInOnly.filter((f) => r.tests.includes(f))).toEqual([]);
+  });
+
   it('reaches the suites guarding a high-fan-out file by its path', () => {
     // The schema's own parity checks name it by path and by no other word.
     const r = run(['database/schema.sql']);

@@ -18,7 +18,8 @@ Do not use this skill for:
 
 ## Full drift audit
 
-The drift audit of the documents and service headers is the separate `extended-doc-sync` skill, run only when the
+A feature's stories and the documents behind them are checked by the `story-check` skill. The full drift audit of
+the documents and service headers is the separate `extended-doc-sync` skill, run only when the
 maintainer asks for it by name. A pre-existing discrepancy this per-change pass notices goes on
 its "also noticed" list for that audit.
 

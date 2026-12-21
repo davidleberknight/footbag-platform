@@ -57,7 +57,7 @@ flowchart TB
     W -.IAM roles, no hardcoded secrets.-> AWS[SES - KMS - Parameter Store - CloudWatch]
     DB -->|snapshots every 5 min| S3B[(S3 snapshots)]
     IMG -->|photo variants| S3M
-    S3B -->|hourly and daily, Object Lock| DR[(us-west-2 DR copies)]
+    S3B -->|every snapshot, hourly and daily under Object Lock| DR[(us-west-2 DR copies)]
     S3M -->|replicated| DR
 ```
 
@@ -71,7 +71,7 @@ This repository doubles as a worked example of a production Claude Code harness:
 
 - [CLAUDE.md](CLAUDE.md): the always-loaded operating rules (authority order, non-negotiable rules, workflow). The AI loads this file first, every session.
 - [docs/CLAUDE_CODE_GUIDE.md](docs/CLAUDE_CODE_GUIDE.md): how and why the harness is built this way, section by section, mapped to Anthropic's published best practices.
-- 19 skills (repeatable procedures), 15 path-scoped rules (per-layer coding conventions), and 17 fixture-tested hooks, including an obfuscation-resistant read-only Bash auto-approver and a Stop hook that blocks low-quality questions to the human.
+- Skills (repeatable procedures), path-scoped rules (per-layer coding conventions), and fixture-tested hooks, including an obfuscation-resistant read-only Bash auto-approver and a Stop hook that blocks low-quality questions to the human.
 - Defense in depth: a version-proof permission floor in `.claude/settings.json` with guard hooks layered on top, and a CI self-check (`scripts/ci/assert_claude_harness.sh`) that fails the build when the harness drifts.
 
 
@@ -88,11 +88,12 @@ This repository doubles as a worked example of a production Claude Code harness:
 
 ## Project Documentation
 
+- [docs/BACKGROUND_JOBS.md](docs/BACKGROUND_JOBS.md): the background jobs: what each must do, its cadence, and how it is watched.
 - [docs/CLAUDE_CODE_GUIDE.md](docs/CLAUDE_CODE_GUIDE.md): AI coding instructions as rules, procedures as skills, question-asking scheme, guardrails, and token-use efficiency / context-window management harness.
 - [docs/DATA_GOVERNANCE.md](docs/DATA_GOVERNANCE.md): GDPR compliance, privacy boundaries, sensitivity tiers, and data-handling rules (members, historical persons, search, exports, erasure).
 - [docs/DATA_MODEL.md](docs/DATA_MODEL.md): data model and schema semantics.
 - [docs/DESIGN_DECISIONS.md](docs/DESIGN_DECISIONS.md): architectural decisions and rationale.
-- [docs/DEV_ONBOARDING.md](docs/DEV_ONBOARDING.md): developer setup and onboarding, but not contributing (refer to private GitHub repo).
+- [docs/DEV_ONBOARDING.md](docs/DEV_ONBOARDING.md): developer setup and onboarding; for contributing, see [CONTRIBUTING.md](CONTRIBUTING.md).
 - [docs/DIAGRAMS.md](docs/DIAGRAMS.md): solution architecture diagrams.
 - [docs/FREESTYLE.md](docs/FREESTYLE.md): the freestyle subsystem, what it covers, who owns each fact, and how to change it safely.
 - [docs/GLOSSARY.md](docs/GLOSSARY.md): terminology and jargon.

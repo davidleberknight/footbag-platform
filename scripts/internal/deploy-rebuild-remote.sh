@@ -100,7 +100,17 @@ cleanup_staged_db() {
   shred -u "$NEW_DB" "$NEW_DB-wal" "$NEW_DB-shm" 2>/dev/null || \
     rm -f "$NEW_DB" "$NEW_DB-wal" "$NEW_DB-shm" 2>/dev/null || true
 }
-trap 'cleanup_env_tempfiles; cleanup_staged_db' EXIT
+# A backup timer this run paused is started again on every exit, success or
+# failure. A timer left stopped takes no backups, and nothing says so until the
+# stale-backup alarm. Starting a timer that already runs again changes nothing.
+backup_timer_paused=0
+restart_paused_backup_timer() {
+  if [[ "$backup_timer_paused" == "1" ]]; then
+    systemctl start footbag-backup.timer || \
+      crr_error "could not restart footbag-backup.timer. Backups are STOPPED; start it by hand."
+  fi
+}
+trap 'cleanup_env_tempfiles; restart_paused_backup_timer; cleanup_staged_db' EXIT
 # A signal ends the run through the EXIT trap, never through bash's own
 # fatal-signal handling, where a second signal can cut the cleanup short.
 trap "trap '' HUP INT TERM; exit 129" HUP
@@ -1218,6 +1228,44 @@ else
   fi
   echo "    Media upload complete."
 fi
+
+# Backups are paused before the database is replaced. The timer fires every five
+# minutes on its own, and a backup that copied the old database before the
+# replace and read the replacement marker after it would store the old data as
+# the new history and use the marker up, so every later backup of the new
+# database would refuse. Stopping the timer does not stop a backup it already
+# started, so that one is waited for, a little past the unit's own four-minute
+# limit. A failed last backup is over, and does not hold a deploy that may be
+# its fix. All of this comes before the service stops, so a refusal leaves the
+# site up.
+if systemctl is-active --quiet footbag-backup.timer 2>/dev/null; then
+  backup_timer_paused=1
+  if ! timer_out="$(systemctl stop footbag-backup.timer 2>&1)"; then
+    crr_error "could not stop footbag-backup.timer, so the database was not replaced while a backup may start: $(printf '%s\n' "${timer_out:-systemctl stop footbag-backup.timer exited non-zero}" | tail -n 1)"
+    exit 1
+  fi
+  echo "    Backup timer paused until this deploy ends."
+fi
+backup_wait_deadline=$(( SECONDS + 270 ))
+while :; do
+  if ! backup_state="$(systemctl show -p ActiveState --value footbag-backup.service 2>&1)"; then
+    crr_error "could not read whether a backup is running, so the database was not replaced: ${backup_state}"
+    exit 1
+  fi
+  case "$backup_state" in
+    inactive|failed) break ;;
+    activating|active|deactivating|reloading) ;;
+    *)
+      crr_error "footbag-backup.service reads '${backup_state}', which does not say whether a backup is running, so the database was not replaced."
+      exit 1 ;;
+  esac
+  if (( SECONDS >= backup_wait_deadline )); then
+    crr_error "a backup is still running past its own time limit, so the database was not replaced under it; see journalctl -u footbag-backup.service"
+    exit 1
+  fi
+  echo "    Waiting for the running backup to finish..."
+  sleep 5
+done
 
 # The database is replaced only under a stopped service: a running application
 # writing to the file while it is swapped is how the replace becomes a corrupt

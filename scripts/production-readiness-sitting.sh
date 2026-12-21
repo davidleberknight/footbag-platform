@@ -774,7 +774,7 @@ mapfile -t PASS3_READS_3 < <(pass3_reads p3-3-)
 PRODUCTION_PASS3_STEPS=(
   # The freeze, asked before anything is built from it, then the frozen commit
   # on staging and through the full local gate with its security scan.
-  'p3-0|ask|-|log|Freeze, ready? The legacy-delivery run has finished, James has signed off its output, and both repositories are committed. Answer yes only if all three are true.'
+  'p3-0|ask|-|log|Freeze, ready? The legacy-delivery run has finished, the first certification run'"'"'s findings are closed, and both repositories are committed. Answer yes only if all three are true.'
   # The frozen schema baseline, read before the long steps: the release-candidate
   # check refuses a commit without it, and finding that only there would mean
   # deploying and testing the next commit all over again.

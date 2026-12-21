@@ -1,31 +1,65 @@
 /**
- * Bug hunt inventory: the deterministic half of the adversarial bug hunt.
+ * Story and bug hunt inventory: the deterministic half of checking the site topic by topic.
  *
- * The hunt's cost was its hunters each rediscovering the surface for themselves: which
- * routes exist and what guards them, where the risky calls sit, which files matter most.
- * That is mechanical, so this script does it once, exactly, and hands every hunter the
- * part it needs. Which files a run hunts is not decided here: the extended doc sync's area
- * scope and line budget decide it (its inventory with `--purpose hunt`), and its hunt
- * ledger keeps the hunt's progress, so a file is hunted only once the doc sync has checked
- * the documents that describe it, and again only when it changes.
+ * Working out which code a story reaches, which of it has been read, what guards each route
+ * and where the risky calls sit is mechanical, so this script does it exactly, for no model
+ * tokens, and hands every session the part it needs.
+ *
+ * The unit of work is a topic: one kind of person doing one thing. The hunt ledger holds the
+ * state: `topics` (the maintainer's order; each a name, a risk and its stories, and where
+ * needed `owns`, the shared files it reads for everyone, `leavesShared`, for a topic that
+ * reads only what no other story uses, `code`, the files of a story the trace cannot follow,
+ * and `start`, the page a story begins on), `stories` (each one's text
+ * hash and the steps done), `units` (code read), `rulings`, `runs` (each step's tokens by
+ * model) and `reopened`.
+ *
+ * A story has two steps: prepare (outcomes, walk and hunt) and sitting (the maintainer's
+ * rulings, and the fixes). A topic with no risk to check here (one proved elsewhere) is never
+ * offered.
+ *
+ * A code unit is read once, by the topic that owns its file or else by the first to reach it.
+ * A later change to it, a fix included, never makes it due again: the session that changes
+ * code checks it. A story is prepared again only when its own text no longer matches the text
+ * it was checked against.
  *
  * Modes:
- *   --inventory --from <hunt inventory> --oracle <dir> --out <file>
- *       Take the run's units from the hunt inventory (`huntUnits`), each with the path of
- *       its text (the whole file, its library headers and the document lines that name
- *       it), and give each its risk rank, model, owning skill and search-recipe hits. Build
- *       the route-by-middleware matrix of the whole application (each route's full guard
- *       chain: the application's own middleware, its router's, and its own), keep the
- *       routes whose route or handler file is a unit, and list the stories those routes
- *       serve, each marked changed when the oracle directory holds no row file for it
- *       written from its current text. A route declaration the parser cannot read is
- *       listed, never dropped.
+ *   --stories --ledger <file> --rows <dir> --work <dir> [--topic <name>] [--unreached <file>]
+ *       The topic to work on now and the one to prepare after or beside it (or the one
+ *       named): for each open step its stories, who the person is and where to start in the
+ *       browser, and the lines still to read. Stories are taken in the topic's order up to
+ *       what one sitting holds. Lists the serious findings under `--work` that no sitting has
+ *       settled, and a deployed story in no topic. `--unreached` writes the application code
+ *       nobody has read and no story still to be prepared brings, so it is never missed.
+ *   --trace --story <ids> --ledger <file> --out <file>
+ *       The hunt inventory of the named stories: where each one's text is and its hash, which
+ *       its expected outcomes carry (`storyText`), and every code unit to read, each with the
+ *       path of its text and the other stories using it, since a shared unit is read this once
+ *       for all of them. A file another topic owns is left to it, and said so. A file larger
+ *       than one hunter's pack is taken function by function, the schema rule by rule.
+ *   --record-step <step> --story <ids> --ledger <file> --rows <dir> --findings <file>
+ *       [--from <hunt inventory>] [--rulings <file>] [--tokens <model=n,...>]
+ *       Record a step done for the named stories, once their expected outcomes match their
+ *       current text. `prepare` needs `--from`, names every story that hunt was made for, and
+ *       records its units as read. `sitting` is refused while a finding is not settled.
+ *   --set-topics <file> --ledger <file>
+ *       Set the maintainer's approved topics, in order. Every story must exist, in one topic
+ *       only, and every file named must be application code.
+ *   --reopen <files> --why <reason> --ledger <file>
+ *       Put files already read back to be read once more, with the reason kept.
+ *   --inventory --from <hunt inventory> --rows <dir> --out <file>
+ *       Give each unit of the hunt inventory its risk rank, model, owning skill and
+ *       search-recipe hits. Build the route-by-middleware matrix of the whole application
+ *       (each route's full guard chain: the application's own middleware, its router's, and
+ *       its own), keep the run's routes, and list the run's stories, each marked changed
+ *       when its expected outcomes are missing or were written from other text. A route
+ *       declaration the parser cannot read is listed, never dropped.
  *   --pack --inventory <file> --out <dir>
  *       Cut the run into work packs: packs of units, every unit in exactly one, each
- *       carrying its files' routes and recipe hits and at most PACK_MAX_LINES lines of unit
- *       text (a single larger unit is a pack alone); and, only when the run holds a route,
- *       one pack per cross-cutting class carrying the run's routes and that class's recipe
- *       hits. Writes one file per pack and a summary.
+ *       carrying its files' routes and recipe hits, the stories it serves, the rulings about
+ *       its files, and at most PACK_MAX_LINES lines of unit text (a single larger unit is a
+ *       pack alone); and, only when the run holds a route, one pack per group of cross-cutting
+ *       classes carrying the run's routes and those classes' recipe hits. Writes one file per
+ *       pack and a summary.
  *
  * Rank decides which model hunts a unit and in what order, never whether it is hunted.
  *
@@ -35,9 +69,11 @@
  * Run: npx tsx scripts/bug-hunt-inventory.ts <mode> [flags]
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
+
+import { CodeGraph } from './lib/story-trace';
 
 const STORIES_DOC = 'docs/USER_STORIES.md';
 const JOBS_DOC = 'docs/BACKGROUND_JOBS.md';
@@ -46,6 +82,26 @@ const ROUTES_DIR = 'src/routes/';
 const CONTROLLERS_DIR = 'src/controllers/';
 // Every served route's stories, kept complete by the route-wiring crawl.
 const ROUTE_STORIES = 'tests/fixtures/crawl/routeStories.ts';
+const JOB_REGISTRY = 'src/services/jobRegistry.ts';
+
+const SCHEMA = 'database/schema.sql';
+
+// The code a visitor, member or administrator reaches: not the test harness, styles or types.
+const SITE_CODE = /^src\/(?!testkit\/|dev-bootstrap\/|types\/).*\.(ts|hbs)$|^src\/public\/js\/.*\.js$|^database\/schema\.sql$/;
+const STEPS = ['prepare', 'sitting'] as const;
+type Step = (typeof STEPS)[number];
+const STEP_NAMES: Record<Step, string> = { prepare: 'Prepare', sitting: 'Sitting' };
+const SEVERITIES = ['catastrophic', 'high', 'medium', 'low'];
+// What one sitting with the maintainer holds: a hunt of 13,000 to 15,000 lines has left about
+// twenty findings and questions, before the walk adds its own.
+const TOPIC_STORIES = 10;
+const TOPIC_LINES = 12000;
+// Past this many, the other stories using a shared unit are counted, not named.
+const SHARED_NAMED = 12;
+// Who the person is, from the story's prefix.
+const PEOPLE: Record<string, string> = {
+  V: 'visitor', M: 'member', EO: 'event organizer', CL: 'club leader', GO: 'group owner', A: 'administrator', SYS: 'no one: a background job',
+};
 
 // The application code the route matrix is built from, whatever the run hunts, so every
 // route's middleware chain and named path constants resolve.
@@ -59,7 +115,7 @@ const PACK_MAX_LINES = 2500;
 // a defect reaches identity, money, privacy or an action that cannot be taken back; four a
 // write path or code shaping member or migrated data; three a read path rendering member
 // data; two any other application or operational code; one content and styling.
-const RANK5 = /(auth|session|password|jwt|token|captcha|origin|csrf|payment|stripe|donat|reconcil|erasure|delet|export|privacy|deceas|claim|identity|bootstrap|arming|adminRole|deploy|cutover|restore|backup|credential|secret|kms|signing|email|outbox|broadcast|mail|\bses|sns)/i;
+const RANK5 = /(^database\/|auth|session|password|jwt|token|captcha|origin|csrf|payment|stripe|donat|reconcil|erasure|delet|export|privacy|deceas|claim|identity|bootstrap|arming|adminRole|deploy|cutover|restore|backup|credential|secret|kms|signing|email|outbox|broadcast|mail|\bses|sns)/i;
 const WRITES = /\b(INSERT\s+INTO|UPDATE\s+\w+\s+SET|DELETE\s+FROM)\b/i;
 const MEMBER_DATA = /(member|profile|roster|club|event|history|hof|player|legacy_data\/|pipeline|loader)/i;
 const RANK1 = /^(src\/content\/|src\/public\/css\/|src\/views\/(legal|ifpa|rules|equipment|net)\/)/;
@@ -84,14 +140,28 @@ const RECIPES: Array<{ name: string; re: RegExp; roots: RegExp; classes: string[
 
 // The classes checked once across the run's route matrix rather than file by file, because
 // each one is a property of how every route is guarded, and a file-by-file pass would re-sweep
-// it partially in every pack.
-const CROSS_CUTTING = ['auth-gate', 'csrf', 'rate-limit', 'anti-enumeration', 'cache', 'cookies', 'redirects', 'pii-logs', 'headers'];
+// it partially in every pack. Each group is one hunter, since every class reads the same
+// controllers.
+const CROSS_CUTTING: Record<string, string[]> = {
+  access: ['auth-gate', 'csrf', 'rate-limit', 'anti-enumeration'],
+  response: ['cache', 'cookies', 'redirects', 'pii-logs', 'headers'],
+};
 
 interface Unit {
-  id: string; file: string; textPath: string; hash: string; slices: string[];
+  id: string; file: string; textPath: string; hash: string; slices: string[]; alsoServes: string[];
   rank: number; model: string; skill: string; lines: number; recipeHits: number;
 }
-interface HuntUnit { id: string; file: string; hash: string; lines: number; textPath: string; slices?: string[] }
+interface HuntUnit { id: string; file: string; hash: string; lines: number; textPath: string; slices?: string[]; alsoServes?: string[]; start?: number; end?: number }
+interface Topic {
+  name: string; risk: 'high' | 'low' | 'none'; stories: string[];
+  owns?: string[]; leavesShared?: boolean; code?: Record<string, string[]>; start?: Record<string, string>;
+}
+interface Finding { title: string; severity: string; settled?: string }
+interface StoryState { hash: string; done: Step[] }
+interface Ledger {
+  topics?: Topic[]; stories?: Record<string, StoryState>; units?: Record<string, string>;
+  rulings?: unknown[]; runs?: unknown[]; [other: string]: unknown;
+}
 interface Route {
   verb: string; path: string; router: string; middleware: string[]; handler: string; stories: string[];
   handlerFile: string | null; handlerLine: number | null; file: string; line: number;
@@ -100,7 +170,13 @@ interface Hit { recipe: string; file: string; line: number; text: string }
 
 function usage(code: number): never {
   (code === 0 ? process.stdout : process.stderr).write(
-    'Usage: npx tsx scripts/bug-hunt-inventory.ts --inventory --from <hunt inventory> --oracle <dir> --out <file>\n' +
+    'Usage: npx tsx scripts/bug-hunt-inventory.ts --stories --ledger <file> --rows <dir> --work <dir> [--topic <name>] [--unreached <file>]\n' +
+    '       npx tsx scripts/bug-hunt-inventory.ts --trace --story <ids> --ledger <file> --out <file>\n' +
+    '       npx tsx scripts/bug-hunt-inventory.ts --record-step <prepare|sitting> --story <ids> --ledger <file> --rows <dir>\n' +
+    '             --findings <file> [--from <hunt inventory>] [--rulings <file>] [--tokens <model=n,...>]\n' +
+    '       npx tsx scripts/bug-hunt-inventory.ts --set-topics <file> --ledger <file>\n' +
+    '       npx tsx scripts/bug-hunt-inventory.ts --reopen <files> --why <reason> --ledger <file>\n' +
+    '       npx tsx scripts/bug-hunt-inventory.ts --inventory --from <hunt inventory> --rows <dir> --out <file>\n' +
     '       npx tsx scripts/bug-hunt-inventory.ts --pack --inventory <file> --out <dir>\n',
   );
   process.exit(code);
@@ -112,7 +188,9 @@ function fail(message: string): never {
 }
 
 function parseArgs(argv: string[]): { mode: string; flags: Record<string, string> } {
-  const modes = ['--inventory', '--pack'];
+  const modes = ['--inventory', '--pack', '--stories', '--trace', '--record-step', '--set-topics', '--reopen'];
+  const takesValue = ['record-step', 'set-topics', 'reopen'];
+  const valued = ['--out', '--from', '--rows', '--inventory', '--ledger', '--story', '--work', '--topic', '--unreached', '--findings', '--rulings', '--tokens', '--why'];
   let mode = '';
   const flags: Record<string, string> = {};
   for (let i = 0; i < argv.length; i++) {
@@ -121,15 +199,21 @@ function parseArgs(argv: string[]): { mode: string; flags: Record<string, string
     if (modes.includes(a) && !(a === '--inventory' && mode === 'pack')) {
       if (mode) usage(2);
       mode = a.slice(2);
-    } else if (['--out', '--from', '--oracle', '--inventory'].includes(a) && argv[i + 1]) {
+      if (takesValue.includes(mode) && argv[i + 1]) flags[mode] = argv[++i];
+    } else if (valued.includes(a) && argv[i + 1]) {
       flags[a.slice(2)] = argv[++i];
     } else {
       fail(`unknown option '${a}'`);
     }
   }
   if (!mode) usage(2);
-  const need: Record<string, string[]> = { inventory: ['from', 'oracle', 'out'], pack: ['inventory', 'out'] };
+  const need: Record<string, string[]> = {
+    inventory: ['from', 'rows', 'out'], pack: ['inventory', 'out'], stories: ['ledger', 'rows', 'work'], trace: ['story', 'ledger', 'out'],
+    'record-step': ['record-step', 'story', 'ledger', 'rows', 'findings'], 'set-topics': ['set-topics', 'ledger'], reopen: ['reopen', 'why', 'ledger'],
+  };
+  const may: Record<string, string[]> = { stories: ['topic', 'unreached'], 'record-step': ['from', 'rulings', 'tokens'] };
   for (const f of need[mode]) if (!flags[f]) fail(`--${mode} needs --${f}`);
+  for (const f of Object.keys(flags)) if (![...need[mode], ...(may[mode] ?? [])].includes(f)) fail(`--${f} does not go with --${mode}`);
   return { mode, flags };
 }
 
@@ -252,7 +336,8 @@ function routeMatrix(root: string, files: string[]): { routes: Route[]; unparsed
       const fullPath = prefix && routePath === '/' ? prefix : `${prefix}${routePath}`;
       routes.push({
         verb: m[2].toUpperCase(), path: fullPath, router: m[1],
-        stories: storiesFor.get(`${m[2].toUpperCase()} ${fullPath}`) ?? [],
+        // A mounted router's own index is keyed with its trailing slash.
+        stories: storiesFor.get(`${m[2].toUpperCase()} ${fullPath}`) ?? storiesFor.get(`${m[2].toUpperCase()} ${fullPath}/`) ?? [],
         middleware: [...global, ...(routerUses.get(m[1]) ?? []), ...args.slice(0, -1).map(nameOf)],
         handler, handlerFile: at >= 0 ? ctrlFile : null, handlerLine: at >= 0 ? at + 1 : null, file, line: i + 1,
       });
@@ -262,7 +347,7 @@ function routeMatrix(root: string, files: string[]): { routes: Route[]; unparsed
   return { routes, unparsed };
 }
 
-/** Each story and job section's text hash, so the oracle writes only the rows whose story changed. */
+/** Each story and job section's text hash, so only a changed story's outcomes are written again. */
 function storySections(root: string): Array<{ id: string; file: string; line: number; hash: string }> {
   const out: Array<{ id: string; file: string; line: number; hash: string }> = [];
   for (const file of [STORIES_DOC, JOBS_DOC]) {
@@ -277,9 +362,9 @@ function storySections(root: string): Array<{ id: string; file: string; line: nu
   return out;
 }
 
-/** The hash an oracle row file was written from, or nothing when there is none to trust. */
-function oracleHash(oracleDir: string, id: string): string | undefined {
-  const f = path.join(oracleDir, `${id}.json`);
+/** The hash a story's expected outcomes were written from, or nothing when there are none to trust. */
+function rowsHash(rowsDir: string, id: string): string | undefined {
+  const f = path.join(rowsDir, `${id}.json`);
   if (!existsSync(f)) return undefined;
   try {
     return JSON.parse(readFileSync(f, 'utf8')).hash;
@@ -288,16 +373,22 @@ function oracleHash(oracleDir: string, id: string): string | undefined {
   }
 }
 
-function inventory(root: string, fromPath: string, oracleDir: string, out: string): void {
+function repoFiles(root: string): string[] {
+  return git(['ls-files', '--cached', '--others', '--exclude-standard'], root).split('\n')
+    .filter((f) => f && existsSync(path.join(root, f)));
+}
+
+function inventory(root: string, fromPath: string, rowsDir: string, out: string): void {
   const hunt = JSON.parse(readFileSync(fromPath, 'utf8'));
   if (hunt.purpose !== 'hunt' || !Array.isArray(hunt.huntUnits)) fail(`${fromPath} is not a hunt inventory`);
   const given: HuntUnit[] = hunt.huntUnits;
   const unitFiles = new Set(given.map((u) => u.file));
-  const appFiles = git(['ls-files', '--cached', '--others', '--exclude-standard'], root).split('\n')
-    .filter((f) => f && APP_CODE.test(f) && existsSync(path.join(root, f)));
-  const whole = routeMatrix(root, appFiles);
-  const inRun = (r: { file: string; handlerFile?: string | null }): boolean =>
-    unitFiles.has(r.file) || (!!r.handlerFile && unitFiles.has(r.handlerFile));
+  const whole = routeMatrix(root, repoFiles(root).filter((f) => APP_CODE.test(f)));
+  // A run of named stories hunts their routes; a run of files, the routes those files hold.
+  const named: string[] | undefined = hunt.stories;
+  const inRun = (r: { file: string; handlerFile?: string | null; stories?: string[] }): boolean => (named && r.stories
+    ? r.stories.some((id) => named.includes(id))
+    : unitFiles.has(r.file) || (!!r.handlerFile && unitFiles.has(r.handlerFile)));
   const routes = whole.routes.filter(inRun);
   const unparsed = whole.unparsed.filter(inRun);
   // A write handler ranks high whichever run hunts it, so the whole matrix decides it.
@@ -305,7 +396,10 @@ function inventory(root: string, fromPath: string, oracleDir: string, out: strin
   const texts = new Map([...unitFiles].map((f) => [f, read(root, f)]));
   const hits: Hit[] = [];
   for (const [file, text] of texts) {
+    // A file taken function by function is searched only in the functions the run holds.
+    const parts = given.filter((u) => u.file === file);
     text.split('\n').forEach((l, i) => {
+      if (!parts.some((u) => !u.start || (i + 1 >= u.start && i + 1 <= u.end!))) return;
       for (const r of RECIPES) if (r.roots.test(file) && r.re.test(l)) hits.push({ recipe: r.name, file, line: i + 1, text: l.trim().slice(0, 160) });
     });
   }
@@ -314,18 +408,16 @@ function inventory(root: string, fromPath: string, oracleDir: string, out: strin
   const units: Unit[] = given.map((u) => {
     const rank = rankOf(u.file, texts.get(u.file)!, writeHandlers.has(u.file));
     return {
-      id: u.id, file: u.file, textPath: u.textPath, hash: u.hash, slices: u.slices ?? [],
+      id: u.id, file: u.file, textPath: u.textPath, hash: u.hash, slices: u.slices ?? [], alsoServes: u.alsoServes ?? [],
       rank, model: rank >= 4 ? 'opus' : 'sonnet', skill: skillOf(u.file), lines: u.lines, recipeHits: hitCount.get(u.file) ?? 0,
     };
   }).sort((a, b) => b.rank - a.rank || a.file.localeCompare(b.file));
-  // The stories the run's routes serve; a story's oracle rows are written again only when
-  // its row file is missing or was written from other text.
-  const served = new Set(routes.flatMap((r) => r.stories));
+  const served = new Set(named ?? routes.flatMap((r) => r.stories));
   const stories = storySections(root).filter((s) => served.has(s.id))
-    .map((s) => ({ ...s, changed: oracleHash(oracleDir, s.id) !== s.hash }));
+    .map((s) => ({ ...s, changed: rowsHash(rowsDir, s.id) !== s.hash }));
   const result = {
     head: git(['rev-parse', 'HEAD'], root).trim(),
-    units, routes, unparsedRoutes: unparsed, recipeHits: hits, stories,
+    units, routes, unparsedRoutes: unparsed, recipeHits: hits, stories, priorRulings: hunt.priorRulings ?? [],
   };
   writeFileSync(out, `${JSON.stringify(result, null, 2)}\n`);
   process.stdout.write(
@@ -344,13 +436,21 @@ function pack(inventoryPath: string, outDir: string): void {
     writeFileSync(file, `${JSON.stringify(body, null, 2)}\n`);
     written.push({ file, ...meta });
   };
+  // Only the rulings about a pack's files go to its hunter; the whole list goes to the agent
+  // that joins the findings.
+  const rulingsOn = (files: Array<string | null>): unknown[] => {
+    // A module is often named without its extension; a plain word such as `db` is not enough.
+    const names = [...new Set(files.filter((f) => f).map((f) => path.basename(f!)))].map((n) => (/[A-Z]/.test(n) ? n.replace(/\.ts$/, '') : n));
+    return inv.priorRulings.filter((r: unknown) => names.some((n) => JSON.stringify(r).includes(n)));
+  };
   // A class is a property of how every route is guarded: with no route in the run there is
   // nothing for it to check. A declaration the parser could not read still counts as one.
   if (inv.routes.length || inv.unparsedRoutes.length) {
-    for (const cls of CROSS_CUTTING) {
-      const recipes = RECIPES.filter((r) => r.classes.includes(cls)).map((r) => r.name);
-      emit(`class-${cls}`, {
-        class: cls, routes: inv.routes, unparsedRoutes: inv.unparsedRoutes,
+    for (const [group, classes] of Object.entries(CROSS_CUTTING)) {
+      const recipes = RECIPES.filter((r) => r.classes.some((c) => classes.includes(c))).map((r) => r.name);
+      emit(`class-${group}`, {
+        classes, routes: inv.routes, unparsedRoutes: inv.unparsedRoutes, stories: inv.stories.map((s: { id: string }) => s.id),
+        rulings: rulingsOn([...inv.routes.map((r: Route) => r.handlerFile), ...inv.units.map((u: Unit) => u.file)]),
         recipeHits: inv.recipeHits.filter((h: Hit) => recipes.includes(h.recipe)),
       }, { kind: 'class', model: 'opus', skill: 'bug-hunt', units: 0, lines: 0 });
     }
@@ -370,7 +470,8 @@ function pack(inventoryPath: string, outDir: string): void {
     const [skill, model] = key.split('|');
     const bins: Array<{ units: Unit[]; lines: number }> = [];
     for (const u of [...members].sort((a, b) => b.lines - a.lines || a.file.localeCompare(b.file))) {
-      const bin = bins.find((b) => b.units.length < PACK_MAX_FILES && b.lines + u.lines <= PACK_MAX_LINES);
+      // Files, not units: a hundred statements of one large file are one short read.
+      const bin = bins.find((b) => new Set([...b.units, u].map((x) => x.file)).size <= PACK_MAX_FILES && b.lines + u.lines <= PACK_MAX_LINES);
       if (bin) {
         bin.units.push(u);
         bin.lines += u.lines;
@@ -382,7 +483,7 @@ function pack(inventoryPath: string, outDir: string): void {
       const cur = bin.units.sort((a, b) => a.file.localeCompare(b.file));
       const set = new Set(cur.map((u) => u.file));
       emit(`units-${++n}`, {
-        skill, units: cur,
+        skill, units: cur, stories: [...new Set(cur.flatMap((u) => u.slices))].sort(), rulings: rulingsOn([...set]),
         routes: inv.routes.filter((r: Route) => set.has(r.file) || (r.handlerFile && set.has(r.handlerFile))),
         recipeHits: inv.recipeHits.filter((h: Hit) => set.has(h.file)),
       }, { kind: 'units', model, skill, units: cur.length, lines: bin.lines });
@@ -395,10 +496,387 @@ function pack(inventoryPath: string, outDir: string): void {
   );
 }
 
+function loadLedger(file: string): Ledger {
+  if (!existsSync(file)) fail(`no ledger at ${file}`);
+  return JSON.parse(readFileSync(file, 'utf8'));
+}
+
+const saveLedger = (file: string, ledger: Ledger): void => writeFileSync(file, `${JSON.stringify(ledger, null, 2)}\n`);
+
+const linesOf = (units: Iterable<HuntUnit>): number => [...units].reduce((n, u) => n + u.lines, 0);
+
+/** What the topic modes share: the stories, their routes and jobs, and the code each reaches. */
+class Site {
+  readonly sections: Map<string, { id: string; hash: string }>;
+
+  readonly topics: Topic[];
+
+  private readonly routes: Route[];
+
+  private readonly notDeployed: Set<string>;
+
+  private readonly code: Set<string>;
+
+  private readonly graph: CodeGraph;
+
+  private readonly jobs = new Map<string, string[]>();
+
+  private readonly traced = new Map<string, HuntUnit[]>();
+
+  constructor(private readonly root: string, private readonly ledger: Ledger, private readonly rowsDir = '') {
+    const files = repoFiles(root);
+    this.topics = ledger.topics ?? [];
+    this.sections = new Map(storySections(root).map((s) => [s.id, s]));
+    this.routes = routeMatrix(root, files.filter((f) => APP_CODE.test(f))).routes;
+    this.code = new Set(files.filter((f) => SITE_CODE.test(f)));
+    this.graph = new CodeGraph(new Set(files), (f) => read(root, f));
+    this.notDeployed = new Set([...read(root, ROUTE_STORIES)
+      .matchAll(/'(\w+)':\s*\{\s*status:\s*'designed-not-deployed'/g)].map((m) => m[1]));
+    for (const m of read(root, JOB_REGISTRY).matchAll(/name:\s*'(SYS_\w+)'[\s\S]*?run:\s*\([^)]*\)\s*=>\s*(\w+)\.(\w+)/g)) {
+      this.jobs.set(m[1], this.graph.resolve(JOB_REGISTRY, m[2], m[3]));
+    }
+  }
+
+  isDeployed(id: string): boolean {
+    return this.sections.has(id) && !this.notDeployed.has(id);
+  }
+
+  liveStories(t: Topic): string[] {
+    return t.stories.filter((id) => this.isDeployed(id));
+  }
+
+  topicOf(id: string): Topic | undefined {
+    return this.topics.find((t) => t.stories.includes(id));
+  }
+
+  /** Where a person starts on a story: the page the topic names, else the first page serving it. */
+  startOf(id: string): string {
+    const routes = this.routes.filter((r) => r.stories.includes(id));
+    return this.topicOf(id)?.start?.[id] ?? (routes.find((r) => r.verb === 'GET') ?? routes[0])?.path ?? 'no page of its own';
+  }
+
+  textChanged(id: string): boolean {
+    const state = this.ledger.stories?.[id];
+    const hash = this.sections.get(id)!.hash;
+    return !!state?.done.length && (state.hash !== hash || rowsHash(this.rowsDir, id) !== hash);
+  }
+
+  /** The step a story waits for, or nothing when it is finished. */
+  next(id: string): Step | undefined {
+    if (this.textChanged(id)) return 'prepare';
+    return STEPS.find((s) => !this.ledger.stories?.[id]?.done.includes(s));
+  }
+
+  /** The code units a story reaches: whole files, or the parts reached in a file too large for one pack. */
+  unitsOf(id: string): HuntUnit[] {
+    if (!this.traced.has(id)) {
+      const starts = [...(this.jobs.get(id) ?? []), ...(this.topicOf(id)?.code?.[id] ?? []).flatMap((f) => this.graph.membersOf(f))];
+      for (const r of this.routes.filter((x) => x.stories.includes(id))) {
+        const [ctrl, method] = r.handler.split('.');
+        starts.push(...this.graph.resolve(r.file, ctrl, method));
+        // The route's own guards. Middleware the application runs on every page belongs to no
+        // one story, so it is left to the code no story reaches.
+        for (const m of r.middleware) {
+          const [name, prop] = m.split('.');
+          starts.push(...this.graph.resolve(r.file, name, prop ?? null));
+        }
+      }
+      this.traced.set(id, this.units(this.graph.trace(starts).members.filter((m) => this.code.has(m.file))));
+    }
+    return this.traced.get(id)!;
+  }
+
+  /**
+   * The other topic a unit is left to, until that topic has read it: the one that owns its
+   * file or, for a topic that leaves shared code to others, the next whose stories reach it.
+   */
+  leftTo(u: HuntUnit, topic: Topic | undefined): Topic | undefined {
+    const toPrepare = (t: Topic): string[] => (t.risk === 'none' ? [] : this.liveStories(t).filter((id) => !this.ledger.stories?.[id]?.done.includes('prepare')));
+    const owner = this.topics.find((t) => t.owns?.includes(u.file) && toPrepare(t).length);
+    if (owner || !topic?.leavesShared) return owner === topic ? undefined : owner;
+    return this.topics.find((t) => t !== topic && toPrepare(t).some((id) => this.unitsOf(id).some((x) => x.id === u.id)));
+  }
+
+  /**
+   * What preparing a story still has to read, and what it leaves to another topic. A file its
+   * own topic owns is read whole, with the first story that reaches it, so no part of it is
+   * left out because no story was seen to use it.
+   */
+  toRead(id: string): { due: HuntUnit[]; left: HuntUnit[] } {
+    const topic = this.topicOf(id);
+    const owned = (topic?.owns ?? []).filter((f) => {
+      const live = this.liveStories(topic!);
+      return id === (live.find((s) => this.unitsOf(s).some((u) => u.file === f)) ?? live[0]);
+    });
+    const all = new Map([...this.unitsOf(id), ...this.unitsIn(owned)].map((u) => [u.id, u]));
+    const unread = [...all.values()].filter((u) => !this.isRead(u));
+    const left = new Set(unread.filter((u) => this.leftTo(u, topic)));
+    return { due: unread.filter((u) => !left.has(u)), left: [...left] };
+  }
+
+  /** The stories of a topic to prepare next, in its order, up to one sitting's worth. */
+  nextPart(ids: string[]): { ids: string[]; due: HuntUnit[] } {
+    const part: string[] = [];
+    let held = new Map<string, HuntUnit>();
+    for (const id of ids) {
+      const more = new Map([...held, ...this.toRead(id).due.map((u): [string, HuntUnit] => [u.id, u])]);
+      if (part.length && (part.length === TOPIC_STORIES || linesOf(more.values()) > TOPIC_LINES)) break;
+      held = more;
+      part.push(id);
+    }
+    return { ids: part, due: [...held.values()] };
+  }
+
+  unitsIn(files: Iterable<string>): HuntUnit[] {
+    return this.units([...files].flatMap((f) => this.graph.membersOf(f).map((k) => this.graph.member(k)!)));
+  }
+
+  allUnits(): HuntUnit[] {
+    return this.unitsIn(this.code);
+  }
+
+  isCode(file: string): boolean {
+    return this.code.has(file);
+  }
+
+  isRead(u: HuntUnit): boolean {
+    const units = this.ledger.units ?? {};
+    return units[u.id] !== undefined || units[`file:${u.file}`] !== undefined;
+  }
+
+  private units(members: Array<{ file: string; name: string; start: number; end: number }>): HuntUnit[] {
+    const out = new Map<string, HuntUnit>();
+    const texts = new Map<string, string[]>();
+    for (const m of members) {
+      if (!texts.has(m.file)) texts.set(m.file, read(this.root, m.file).split('\n'));
+      const lines = texts.get(m.file)!;
+      // Of the schema only the rules are code: the tables around them are the data model's.
+      const part = m.name !== '' && (lines.length > PACK_MAX_LINES || m.file === SCHEMA);
+      const id = part ? `file:${m.file}#${m.name}` : `file:${m.file}`;
+      if (out.has(id)) continue;
+      const text = part ? lines.slice(m.start - 1, m.end).join('\n') : lines.join('\n');
+      out.set(id, {
+        id, file: m.file, hash: sha(text), lines: part ? m.end - m.start + 1 : lines.length, textPath: path.join(this.root, m.file),
+        ...(part ? { start: m.start, end: m.end } : {}),
+      });
+    }
+    return [...out.values()].sort((a, b) => a.id.localeCompare(b.id));
+  }
+}
+
+function storyIds(site: Site, list: string): string[] {
+  const ids = [...new Set(list.split(',').map((x) => x.trim()).filter(Boolean))];
+  const unknown = ids.filter((id) => !site.sections.has(id));
+  if (unknown.length) fail(`no such story: ${unknown.join(', ')}`);
+  return ids;
+}
+
+/** A topic's findings file, refused when an entry could not be ranked or settled. */
+function findingsIn(file: string): Finding[] {
+  let list: Finding[] | undefined;
+  try {
+    list = JSON.parse(readFileSync(file, 'utf8')).findings;
+  } catch {
+    fail(`no findings file that can be read at ${file}`);
+  }
+  if (!Array.isArray(list)) fail(`${file} holds no findings list`);
+  for (const f of list) if (!f.title || !SEVERITIES.includes(f.severity)) fail(`${file}: each finding needs a title and a severity of ${SEVERITIES.join(', ')}`);
+  return list;
+}
+
+const unsettled = (list: Finding[]): Finding[] => list.filter((f) => !f.settled);
+
+/** The serious findings no sitting has settled, by the folder that holds them. */
+function waiting(workDir: string): string[] {
+  if (!existsSync(workDir)) return [];
+  return readdirSync(workDir).sort().map((d) => ({ d, file: path.join(workDir, d, 'findings.json') })).filter((x) => existsSync(x.file))
+    .map((x) => ({ d: x.d, n: unsettled(findingsIn(x.file)).filter((f) => f.severity !== 'low').length })).filter((x) => x.n)
+    .map((x) => `Not settled, medium or worse: ${x.n} in ${x.d}`);
+}
+
+function showStories(root: string, flags: Record<string, string>): void {
+  const ledger = loadLedger(flags.ledger);
+  const site = new Site(root, ledger, flags.rows);
+  if (!site.topics.length) fail('the ledger names no topics; the maintainer sets them with --set-topics');
+  if (flags.topic && !site.topics.some((t) => t.name === flags.topic)) {
+    fail(`no topic '${flags.topic}'; the topics are: ${site.topics.map((t) => t.name).join('; ')}`);
+  }
+  const out: string[] = [];
+  const show = (label: string, t: Topic): Step[] => {
+    const live = site.liveStories(t);
+    const due = live.filter((id) => site.next(id));
+    out.push(`${label}${t.name} (${t.risk} risk): ${live.length - due.length} of ${live.length} stories finished`);
+    const steps = STEPS.filter((s) => due.some((id) => site.next(id) === s));
+    for (const step of steps) {
+      const open = due.filter((id) => site.next(id) === step);
+      const part = step === 'prepare' ? site.nextPart(open) : { ids: open, due: [] };
+      const lines = linesOf(part.due);
+      const left = new Map(part.ids.flatMap((id) => (step === 'prepare' ? site.toRead(id).left : [])).map((u) => [u.id, u]));
+      out.push(`  ${STEP_NAMES[step]}: ${part.ids.length} of ${open.length} stories${step === 'prepare' ? `; ${lines} lines of code to read` : ''}` +
+        `${lines > TOPIC_LINES ? `, over the ${TOPIC_LINES} one sitting holds` : ''}${left.size ? `; ${linesOf(left.values())} left to the topics that read them` : ''}`);
+      for (const id of part.ids) {
+        const prefix = id.split('_')[0];
+        out.push(`    ${id.slice(prefix.length + 1).replace(/_/g, ' ')} | ${id} | ${PEOPLE[prefix] ?? prefix} | ${site.startOf(id)}` +
+          `${site.textChanged(id) ? ' | its text changed since it was checked' : ''}${site.unitsOf(id).length ? '' : ' | no code found: name it in the topic'}`);
+      }
+    }
+    return steps;
+  };
+  const open = site.topics.filter((t) => t.risk !== 'none' && site.liveStories(t).some((id) => site.next(id)));
+  if (flags.topic) {
+    show('', site.topics.find((t) => t.name === flags.topic)!);
+  } else if (open.length) {
+    const steps = show('Now: ', open[0]);
+    const beside = open.slice(1).find((t) => site.liveStories(t).some((id) => site.next(id) === 'prepare'));
+    // Two topics are never prepared at once: they share the one browser.
+    if (beside) show(steps.includes('prepare') ? 'After it: ' : 'Can be prepared beside that sitting: ', beside);
+    out.push(`Topics after those: ${open.slice(1).filter((t) => t !== beside).map((t) => t.name).join('; ') || 'none'}`);
+  } else {
+    out.push('Every topic is finished.');
+  }
+  out.push(...waiting(flags.work));
+  const placed = new Set(site.topics.flatMap((t) => t.stories));
+  const loose = [...site.sections.keys()].filter((id) => !placed.has(id) && site.isDeployed(id));
+  if (loose.length) out.push(`In no topic: ${loose.join(', ')}`);
+  const gone = [...placed].filter((id) => !site.sections.has(id));
+  if (gone.length) out.push(`Named by a topic but no longer a story: ${gone.join(', ')}`);
+  if (flags.unreached) {
+    // Only a story still to be prepared will bring its code to a reader.
+    const brought = new Set([...site.sections.keys()]
+      .filter((id) => site.isDeployed(id) && !ledger.stories?.[id]?.done.includes('prepare'))
+      .flatMap((id) => [...site.toRead(id).due, ...site.toRead(id).left].map((u) => u.id)));
+    const left = site.allUnits().filter((u) => !brought.has(u.id) && !site.isRead(u));
+    writeFileSync(flags.unreached, `${left.map((u) => `${u.lines}\t${u.id.slice('file:'.length)}`).join('\n')}\n`);
+    out.push(`Code not read, that no story still to be prepared brings: ${left.length} units, ${linesOf(left)} lines`);
+  }
+  process.stdout.write(`${out.join('\n')}\n`);
+}
+
+function traceStories(root: string, flags: Record<string, string>): void {
+  const ledger = loadLedger(flags.ledger);
+  const site = new Site(root, ledger);
+  const ids = storyIds(site, flags.story);
+  const due = new Map<string, HuntUnit>();
+  const left = new Map<string, string>();
+  const reached = new Set<string>();
+  for (const id of ids) {
+    site.unitsOf(id).forEach((u) => reached.add(u.id));
+    const r = site.toRead(id);
+    r.left.forEach((u) => left.set(u.id, site.leftTo(u, site.topicOf(id))!.name));
+    for (const u of r.due) due.set(u.id, { ...u, slices: [...(due.get(u.id)?.slices ?? []), id] });
+  }
+  // Shared code is read once, for everyone: its hunter is told which other stories use it.
+  const users = new Map<string, string[]>([...due.keys()].map((u) => [u, []]));
+  for (const id of site.sections.keys()) {
+    if (ids.includes(id) || !site.isDeployed(id)) continue;
+    for (const u of site.unitsOf(id)) users.get(u.id)?.push(id);
+  }
+  const units = [...due.values()];
+  const textDir = `${flags.out.replace(/\.json$/, '')}.units`;
+  for (const u of units) {
+    const others = users.get(u.id)!;
+    u.alsoServes = others.length > SHARED_NAMED ? [`${others.length} other stories across the site`] : others;
+    if (!u.start) continue;
+    mkdirSync(textDir, { recursive: true });
+    u.textPath = path.join(textDir, `${u.id.replace(/[^\w.-]+/g, '_')}.txt`);
+    const lines = read(root, u.file).split('\n').slice(u.start - 1, u.end);
+    writeFileSync(u.textPath, `${u.file}, from line ${u.start}\n${lines.map((l, i) => `${u.start! + i}\t${l}`).join('\n')}\n`);
+  }
+  const alreadyRead = [...reached].filter((u) => !due.has(u) && !left.has(u));
+  writeFileSync(flags.out, `${JSON.stringify({
+    head: git(['rev-parse', 'HEAD'], root).trim(), purpose: 'hunt', stories: ids, storyText: ids.map((id) => site.sections.get(id)), huntUnits: units,
+    alreadyRead, leftTo: Object.fromEntries(left), priorRulings: ledger.rulings ?? [],
+  }, null, 2)}\n`);
+  process.stdout.write(`stories: ${ids.length}; to read: ${units.length} units, ${linesOf(units)} lines; already read: ${alreadyRead.length} units\n`);
+  for (const t of new Set(left.values())) process.stdout.write(`Left to the topic that reads it, ${t}: ${[...left.values()].filter((n) => n === t).length} units\n`);
+  const blind = ids.filter((id) => !site.unitsOf(id).length);
+  if (blind.length) process.stdout.write(`No code found for: ${blind.join(', ')}. Name it in the topic's code.\n`);
+}
+
+function recordStep(root: string, flags: Record<string, string>): void {
+  const step = flags['record-step'] as Step;
+  if (!STEPS.includes(step)) fail(`no step '${step}'; the steps are: ${STEPS.join(', ')}`);
+  if ((step === 'prepare') !== !!flags.from) fail('--from goes with the prepare step, which needs it');
+  const tokens: Record<string, number> = {};
+  for (const t of (flags.tokens ?? '').split(',').filter(Boolean)) {
+    const m = /^([\w.-]+)=(\d+)$/.exec(t);
+    if (!m) fail(`--tokens takes model=number, not '${t}'`);
+    tokens[m[1]] = Number(m[2]);
+  }
+  const ledger = loadLedger(flags.ledger);
+  const site = new Site(root, ledger);
+  const ids = storyIds(site, flags.story);
+  const stale = ids.filter((id) => rowsHash(flags.rows, id) !== site.sections.get(id)!.hash);
+  if (stale.length) fail(`the expected outcomes are missing or were written from other text: ${stale.join(', ')}`);
+  const open = unsettled(findingsIn(flags.findings));
+  const units = { ...(ledger.units ?? {}) };
+  if (flags.from) {
+    const hunt = JSON.parse(readFileSync(flags.from, 'utf8'));
+    if (hunt.purpose !== 'hunt') fail(`${flags.from} is not a hunt inventory`);
+    // Its code is recorded as read, so every story it was read for is recorded with it.
+    const traced: string[] = hunt.stories ?? [];
+    if (traced.length !== ids.length || ids.some((id) => !traced.includes(id))) fail(`that hunt read the code of: ${traced.join(', ') || 'no named story'}`);
+    for (const u of hunt.huntUnits as HuntUnit[]) units[u.id] = u.hash;
+  } else {
+    const unprepared = ids.filter((id) => !ledger.stories?.[id]?.done.includes('prepare'));
+    if (unprepared.length) fail(`not prepared: ${unprepared.join(', ')}`);
+    if (open.length) fail(`${open.length} finding(s) not settled, the first: ${open[0].title}`);
+  }
+  const rulings = flags.rulings ? JSON.parse(readFileSync(flags.rulings, 'utf8')).rulings ?? [] : [];
+  const stories = { ...(ledger.stories ?? {}) };
+  // A story prepared again has new outcomes, so it goes to a sitting again.
+  for (const id of ids) stories[id] = { hash: site.sections.get(id)!.hash, done: step === 'prepare' ? ['prepare'] : [...STEPS] };
+  const run = { date: new Date().toISOString().slice(0, 10), step, stories: ids, tokens };
+  saveLedger(flags.ledger, { ...ledger, stories, units, rulings: [...(ledger.rulings ?? []), ...rulings], runs: [...(ledger.runs ?? []), run] });
+  process.stdout.write(`recorded: ${STEP_NAMES[step]} for ${ids.length} stories; ${Object.keys(units).length} units read in all; findings open: ${open.length}\n`);
+}
+
+function setTopics(root: string, flags: Record<string, string>): void {
+  const ledger = loadLedger(flags.ledger);
+  const topics: Topic[] = JSON.parse(readFileSync(flags['set-topics'], 'utf8'));
+  const site = new Site(root, { ...ledger, topics });
+  const seen = new Set<string>();
+  const once = (name: string): void => {
+    if (seen.has(name)) fail(`in two topics: ${name}`);
+    seen.add(name);
+  };
+  for (const t of topics) {
+    if (!t.name || !['high', 'low', 'none'].includes(t.risk) || !Array.isArray(t.stories)) fail('each topic needs a name, a risk of high, low or none, and its stories');
+    storyIds(site, t.stories.join(','));
+    [...t.stories, ...(t.owns ?? [])].forEach(once);
+    const strange = [...Object.keys(t.start ?? {}), ...Object.keys(t.code ?? {})].filter((id) => !t.stories.includes(id));
+    if (strange.length) fail(`not a story of ${t.name}: ${strange.join(', ')}`);
+    const missing = [...(t.owns ?? []), ...Object.values(t.code ?? {}).flat()].filter((f) => !site.isCode(f));
+    if (missing.length) fail(`not application code: ${missing.join(', ')}`);
+  }
+  saveLedger(flags.ledger, { ...ledger, topics });
+  process.stdout.write(`topics: ${topics.length}, ${topics.flatMap((t) => t.stories).length} stories\n`);
+}
+
+/** Put files read without the outcomes that matter back to be read once more, and say why. */
+function reopen(flags: Record<string, string>): void {
+  const ledger = loadLedger(flags.ledger);
+  const files = flags.reopen.split(',').map((x) => x.trim()).filter(Boolean);
+  const units = { ...(ledger.units ?? {}) };
+  for (const f of files) {
+    const held = Object.keys(units).filter((id) => id === `file:${f}` || id.startsWith(`file:${f}#`));
+    if (!held.length) fail(`not read yet: ${f}`);
+    held.forEach((id) => delete units[id]);
+  }
+  const entry = { date: new Date().toISOString().slice(0, 10), files, why: flags.why };
+  saveLedger(flags.ledger, { ...ledger, units, reopened: [...((ledger.reopened as unknown[]) ?? []), entry] });
+  process.stdout.write(`to be read once more: ${files.join(', ')}\n`);
+}
+
 function main(): void {
   const { mode, flags } = parseArgs(process.argv.slice(2));
   const root = git(['rev-parse', '--show-toplevel'], process.cwd()).trim();
-  if (mode === 'inventory') inventory(root, flags.from, flags.oracle, flags.out);
+  if (mode === 'inventory') inventory(root, flags.from, flags.rows, flags.out);
+  else if (mode === 'stories') showStories(root, flags);
+  else if (mode === 'trace') traceStories(root, flags);
+  else if (mode === 'record-step') recordStep(root, flags);
+  else if (mode === 'set-topics') setTopics(root, flags);
+  else if (mode === 'reopen') reopen(flags);
   else pack(flags.inventory, flags.out);
 }
 

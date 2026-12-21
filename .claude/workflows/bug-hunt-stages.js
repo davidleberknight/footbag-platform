@@ -1,9 +1,8 @@
 export const meta = {
   name: 'bug-hunt-stages',
-  description: 'Bug hunt stages: write the oracle rows, or hunt, refute and cluster',
-  whenToUse: 'Only from the bug-hunt skill, which passes the stage and its inputs in args',
+  description: 'Bug hunt stages: hunt, refute and cluster',
+  whenToUse: 'Only from the hunt step of the story-check skill, which passes its inputs in args',
   phases: [
-    { title: 'Oracle', detail: 'Opus, expected outcomes from the stories, no code read', model: 'opus' },
     { title: 'Hunt', detail: 'one agent per pack, each probing its own candidates' },
     { title: 'Refute', detail: 'Opus, fresh context, real or not, pooled', model: 'opus' },
     { title: 'Cluster', detail: 'Sonnet, proposed findings-file entries', model: 'sonnet' },
@@ -11,13 +10,11 @@ export const meta = {
 }
 
 const BRIEFS = '.claude/skills/bug-hunt/'
-const ORACLE_SLICE = 10
 // Candidates per refuter, drawn from any pack.
 const REFUTE_POOL = 25
 // Below this a candidate goes to the Leads, never dropped.
 const CONFIDENCE = 0.8
 
-const WRITTEN = { type: 'object', properties: { written: { type: 'integer' }, file: { type: 'string' } }, required: ['written', 'file'] }
 const PROBE = {
   type: 'object',
   properties: { command: { type: 'string' }, output: { type: 'string' }, result: { type: 'string', enum: ['failed', 'passed', 'not-run'] } },
@@ -33,7 +30,7 @@ const CANDIDATES = {
       severity: { type: 'string', enum: ['Catastrophic', 'High', 'Medium', 'Low'] },
       confidence: { type: 'number' }, governing: { type: 'string' }, probe: PROBE,
     }, required: ['id', 'title', 'layer', 'file', 'line', 'trace', 'cls', 'severity', 'confidence', 'governing', 'probe'] } },
-    rows: { type: 'array', items: { type: 'object', properties: { row: { type: 'string' }, status: { type: 'string' }, at: { type: 'string' } }, required: ['row', 'status'] } },
+    rows: { type: 'object', properties: { met: { type: 'integer' }, broken: { type: 'integer' }, notReached: { type: 'integer' } }, required: ['met', 'broken', 'notReached'] },
     units: { type: 'array', items: { type: 'object', properties: { file: { type: 'string' }, status: { type: 'string', enum: ['read', 'not-reached'] } }, required: ['file', 'status'] } },
     questions: { type: 'array', items: { type: 'string' } },
   },
@@ -60,23 +57,6 @@ const CLUSTERED = {
 const WRITE_CHECKED = 'Write it with the Write tool, never a shell redirect, then Read it back. ' +
   'Return the path in `file` only if the read-back shows what you wrote; otherwise return `file` as "" and say why in `error`.'
 
-if (args.stage === 'oracle') {
-  phase('Oracle')
-  const slices = []
-  for (let i = 0; i < args.stories.length; i += ORACLE_SLICE) slices.push(args.stories.slice(i, i + ORACLE_SLICE))
-  const done = await parallel(slices.map((s, i) => () => agent(
-    `Read the "Oracle: the expectation table" section of ${BRIEFS}DESIGN.md and follow it. Read no code.\n` +
-    `Stories, by id, file, line and hash:\n${JSON.stringify(s)}\nWrite one file per story, named <id>.json, to: ${args.oracleDir}, ` +
-    'as { "hash": <the story\'s hash exactly as given>, "rows": [...] }, so a later run rewrites it only when the story changes. ' +
-    'Write each with the Write tool, never a shell redirect, and Read each back; count in `written` only the files the read-back confirms.',
-    { label: `oracle:${i + 1}`, phase: 'Oracle', model: 'opus', effort: 'medium', schema: WRITTEN },
-  )))
-  const failed = slices.filter((_, i) => !done[i]).map((s) => s.map((x) => x.id).join(','))
-  if (failed.length) log(`oracle failed for: ${failed.join('; ')}`)
-  return { slices: slices.length, written: done.filter(Boolean).reduce((n, r) => n + r.written, 0), failed }
-}
-
-if (args.stage === 'hunt') {
   phase('Hunt')
   const probes = !args.probes
     ? 'not allowed this run: record each probe as not-run'
@@ -86,16 +66,9 @@ if (args.stage === 'hunt') {
   const tracked = args.tracked && args.tracked.length
     ? `\nTracked already, skip: ${args.tracked.map((t) => (typeof t === 'string' ? t : JSON.stringify(t))).join('; ')}`
     : ''
-  // The rulings stay in the inventory file the hunter reads, so a long list is neither passed
-  // through args nor repeated in every hunter's prompt.
-  const ruled = args.priorRulingsPath
-    ? `\nAlready ruled by the maintainer, do not report again: the "priorRulings" array in ${args.priorRulingsPath}`
-    : args.priorRulings && args.priorRulings.length
-      ? `\nAlready ruled by the maintainer, do not report again:\n${JSON.stringify(args.priorRulings)}`
-      : ''
   const found = await parallel(args.packs.map((p) => () => agent(
-    `Read ${BRIEFS}HUNT_BRIEF.md and follow it.\nPack: ${p.file}\nOracle rows: ${args.oracleDir}\nProbes: ${probes}${tracked}${ruled}`,
-    { label: `hunt:${p.file.split('/').pop()}`, phase: 'Hunt', model: p.model, effort: p.model === 'opus' ? 'high' : 'medium', schema: CANDIDATES },
+    `Read ${BRIEFS}HUNT_BRIEF.md and follow it.\nPack: ${p.file}\nOutcome rows: ${args.rowsDir}\nRows file: ${p.file.replace(/\.json$/, '.rows.json')}\nProbes: ${probes}${tracked}`,
+    { label: `hunt:${p.file.split('/').pop()}`, phase: 'Hunt', model: p.model, effort: 'medium', schema: CANDIDATES },
   )))
   const missing = args.packs.filter((_, i) => !found[i]).map((p) => p.file)
   if (missing.length) log(`${missing.length} pack(s) returned nothing: ${missing.join(', ')}`)
@@ -103,9 +76,13 @@ if (args.stage === 'hunt') {
   const all = found.flatMap((f, i) => (f ? f.candidates.map((c) => ({ ...c, id: `${i}:${c.id}` })) : []))
   const notReached = found.flatMap((f) => (f ? f.units.filter((u) => u.status === 'not-reached').map((u) => u.file) : []))
   const questions = found.flatMap((f) => (f ? f.questions : []))
-  const rows = found.flatMap((f) => (f ? f.rows : []))
-  const confident = all.filter((c) => c.confidence >= CONFIDENCE)
-  const leads = all.filter((c) => c.confidence < CONFIDENCE).map((c) => ({ ...c, verdict: 'below-confidence' }))
+  // Each hunter's rows are in a file beside its pack; only the counts come back.
+  const rows = { met: 0, broken: 0, notReached: 0 }
+  for (const f of found.filter(Boolean)) for (const k of Object.keys(rows)) rows[k] += f.rows[k]
+  // A Low is not worth a refuter's tokens; it is kept with the Leads, marked unverified.
+  const refutable = (c) => c.confidence >= CONFIDENCE && c.severity !== 'Low'
+  const confident = all.filter(refutable)
+  const leads = all.filter((c) => !refutable(c)).map((c) => ({ ...c, verdict: c.severity === 'Low' ? 'low-unverified' : 'below-confidence' }))
 
   phase('Refute')
   const pools = []
@@ -141,6 +118,4 @@ if (args.stage === 'hunt') {
     packs: args.packs.length, missing, candidates: all.length, refuted, real: real.length, leads: leads.length,
     notReached, rows, resultsPath: written, resultsError: written ? null : (clustered && clustered.error) || 'not written',
   }
-}
 
-throw new Error(`bug-hunt: unknown stage '${args && args.stage}'; expected oracle or hunt`)

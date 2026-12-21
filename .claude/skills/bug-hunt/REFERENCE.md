@@ -4,7 +4,7 @@ The implementation lane's brief, read by the subagent that sweeps deployed code 
 
 ## Contents
 
-- Bug categories, catalog (4.4.1 to 4.4.54; 4.4.38, 4.4.39 and 4.4.41 retired): the security and correctness sweep classes, and the UI/UX lane's method (4.4.54)
+- Bug categories, catalog (4.4.1 to 4.4.54; 4.4.38, 4.4.39 and 4.4.41 retired): the security and correctness sweep classes, and how to measure a layout doubt (4.4.54)
 - Design-pattern divergence and hygiene (4.4B.1 to 4.4B.6): code against the rules and contracts that govern it
 - Cross-cutting observations
 - External security calibration references
@@ -280,7 +280,7 @@ A story that reads migrated data was built against one idealised record. For eac
 - Double submit: a state-changing form on a covered path (an email link, a checkout or payment start, an outward send) submitted twice reports the first outcome and leaves domain, audit, outbox and rate-limit counts unchanged; an own-repeat must not be confused with another actor's act.
 - Clock: a stored marker read with "in effect now" semantics where the design stores a form, or the reverse; a comparison that flips meaning once the wall clock passes an absolute date; a grace window computed in local time against SQLite's UTC clock.
 
-#### 4.4.54 Layout and usability defects (the UI/UX lane)
+#### 4.4.54 Layout and usability defects (the story check's walk finds these)
 
 Found by measuring, never by screenshot. The rendered-style check (`npm run test:rendered-style`) already measures every page view at 390px and 1280px against the layout rules in `tests/e2e/helpers/renderedStyle.ts`, which hold every threshold; its baseline lists the findings already known. The lane starts from the findings file the check writes (`tests/test-results/rendered-style-findings.txt`, or the `rendered-style-results` CI artifact) and spends its budget on what the check cannot see. No screenshot unless the maintainer names a specific page.
 
@@ -318,7 +318,7 @@ A public-page method not returning `Promise<PageViewModel<T>>` or not named `get
 
 #### 4.4B.6 Comments and service headers
 
-A stale comment, a stale or missing service file-header JSDoc, a malformed deviation marker and every mechanical comment detector belong to the extended doc sync, which runs before this hunt; list one met here as a hand-off. Where the wrong text masks a security or correctness failure, the failure is the finding under its own class and the text its evidence. A comment naming a filesystem path the code might also read at runtime (`exploration/`, `legacy_data/`, `curated/`) is still checked under 4.4.42.
+A stale comment, a stale or missing service file-header JSDoc, a malformed deviation marker and every mechanical comment detector belong to the doc syncs; list one met here as a hand-off. Where the wrong text masks a security or correctness failure, the failure is the finding under its own class and the text its evidence. A comment naming a filesystem path the code might also read at runtime (`exploration/`, `legacy_data/`, `curated/`) is still checked under 4.4.42.
 
 ## Cross-cutting observations
 
