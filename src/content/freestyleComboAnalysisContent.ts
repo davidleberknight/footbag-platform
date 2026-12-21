@@ -69,7 +69,7 @@ export const RUN_QUALITY_ENTRIES: readonly ComboAnalysisRunQualityEntry[] = [
   { anchorId: 'run-quality-godly',     term: 'Godly',     definition: 'Every trick reaches at least ADD 7. Aspirational; rarely sustained.' },
   { anchorId: 'run-quality-genuine',   term: 'Genuine',   definition: 'Guiltless excluding BOP tricks.' },
   { anchorId: 'run-quality-bop',       term: 'BOP',       definition: 'Butterfly, Osis, Paradox Mirage (a named exception set used in Genuine derivation).' },
-  { anchorId: 'format-sick3',          term: 'Sick3',     definition: 'A three-trick scored sequence; pure-difficulty format with no execution credit. The cleanest window into maximum-ADD capability.' },
+  { anchorId: 'format-sick3',          term: 'Sick3',     definition: 'Three tricks linked into one string, scored mainly on difficulty.' },
   { anchorId: 'format-shred-30',       term: 'Shred:30',  definition: 'A timed technical scoring format.' },
   { anchorId: 'concept-density',       term: 'Density',   definition: 'Average ADD per trick across a run; the metric that distinguishes concentration from breadth strategies.' },
   { anchorId: 'concept-run',           term: 'Run',       definition: 'A continuous performance unit. Two to three minutes in a routine; three tricks in Sick3; one timed window in Shred:30.' },

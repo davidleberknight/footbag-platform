@@ -24,16 +24,17 @@ export const COMPETITION_FORMATS: readonly CompetitionFormat[] = [
     key:   'shred30',
     name:  '30 Second Shred',
     blurb:
-      'A thirty second burst of the hardest tricks a player can land. Short and intense: ' +
-      'the goal is to pack as much difficulty as possible into half a minute without a drop.',
+      'Players have 30 seconds by default to land tricks. Judges count the total ADDs, the ' +
+      'number of contacts with the bag, and the number of different tricks that meet a minimum ' +
+      'ADD value. The score rewards both difficulty and variety. A drop does not end the run. ' +
+      'The clock keeps running.',
   },
   {
     key:   'sick3',
     name:  'Sick 3',
     blurb:
-      'Competitors nominate three tricks in advance and attempt to land each one cleanly. ' +
-      'The format rewards self-declared difficulty, with no room to fall back on an easier ' +
-      'trick if one fails.',
+      'Players link three tricks into one string. Judges score the string mainly on the ' +
+      'difficulty of its three tricks.',
   },
   {
     key:   'sick-trick',
@@ -46,8 +47,10 @@ export const COMPETITION_FORMATS: readonly CompetitionFormat[] = [
     key:   'circle',
     name:  'Circle',
     blurb:
-      'Players take turns in a shared circle, trading tricks and building on one another. ' +
-      'Part jam and part contest, it rewards consistency and variety in a fast, social setting.',
+      'Three or four players take turns in a circle. Each turn ends with a basic kick or ' +
+      'stall, a hand catch, a drop or a pass. Judges compare players on variety (the range of ' +
+      'tricks) and density (the difficulty sustained across a run). A round may have one or ' +
+      'two phases.',
   },
   {
     key:   'battle',
