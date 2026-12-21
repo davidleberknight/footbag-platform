@@ -1,118 +1,159 @@
 ---
 name: story-check
-description: Checks the site one topic at a time, a topic being one kind of person doing one thing. Two sessions a topic - prepare (Claude alone - expected outcomes from the documents, a walk of the real pages, a bug hunt over the code) and sitting (with the maintainer - rulings, fixes, new tests). Started by the maintainer's pick from the issue review menu - Claude then reads this file and follows it.
+description: Finds stale text in the user stories and bugs, and walks every story as the person it serves, one topic at a time, in five stages that run in parallel across topics. Started by the maintainer's pick from the issue review menu - Claude then reads this file and follows it.
 disable-model-invocation: true
 ---
 
 # Story check
 
-One process, before and after launch, driven by user stories. It asks of each story: is it right
-for the person it serves, does the site do it, and does anything prove so. This file is its only
-description. Its arguments are `prepare <topic>` or `sitting <topic>`; with neither, take the next
-step that `--stories` prints. Claude starts the dev site itself.
+The extended doc sync and bug hunt, with user stories in place of
+operational files, then a walk of every story and new tests. A topic is one
+kind of person doing one thing. The stories, the design and the site are
+generally right. Look only for stale text (a passage that contradicts
+itself, another passage, the design or the person's goal) and bugs (the site
+breaks a passage that is right). Drop improvements, preferences and
+redesigns, and any finding without a quoted passage.
 
-## Rules that hold throughout
+**Ask about intent; the rest follows from it.** Work out each discrepancy
+with `user-intent` and `design-intent`. Where the intent is clear, settle it
+and show it. Where it is not certain, always ask, under
+`.claude/rules/asking.md`; never assume. Ask what is intended, never about a
+detail or a nitpick.
 
-- **Expected outcomes come from the documents, never the code,** and are frozen once written. Only
-  the maintainer's ruling changes one.
-- **Code is read once.** A later change to it, a fix included, never makes it due again: the session
-  that changes code checks it. Only a change to a story's own text brings that story back.
-- **Every story change, page wording change and improvement is asked;** a clear bug is fixed and
-  shown, never asked.
-- **Never at once:** two walks (one browser), two sessions editing stories or the same code, a
-  database rebuild while anyone uses the site. One topic may be prepared while the maintainer sits
-  on another; it writes only its own folder and rows, and a walker repeats any surprise that a fix
-  going on beside it could have caused.
-- **Agents** run on Opus at medium effort, except a hunt pack whose summary names Sonnet; copying,
-  grouping and recording on Sonnet; never Fable, and the model is named on every call. Each writes its result to the topic's folder and returns
-  counts and the path only. End a session near 60% of its context: everything is on disk.
+**The right model for the job,** named on every call, at medium effort.
+Sonnet does the mechanical research: reading, collecting, driving pages.
+Opus does the real work: disproving, merging, judging, fixing, tests, and
+hunting the riskiest code.
 
-## Commands
+**Nothing is read twice or redone.** A stage reads only what it names. Give
+every agent the rulings already made, and what `BUGS.md` says is worth
+recording. Each writes its result to the topic's folder at once and returns
+only counts and the path. A story is checked again only when its text
+changes; code is hunted once, and a fix never makes it due again. Before
+starting a stage, say its size: the lines to read, the agents, and what the
+same stage cost last time. At the session's end, run the script's `--cost`,
+which counts the whole session, give that figure to the last step recorded
+and to no other, and report in a few lines what the session cost, what it
+found and the next saving to try.
 
-`L=footbag_private_repo/BUG_HUNT_LEDGER.json` (topics, steps done, code read, rulings),
-`R=footbag_private_repo/user-story-testing/expectation-rows`, and the topic's own folder
-`C=footbag_private_repo/user-story-testing/<topic in a few words>`. Write the paths out.
+**Small sessions, and agents for the work.** A topic takes three sessions:
+text check and answers; hunt, walk and their answers; new tests. Each starts
+fresh from `C/next.md` and ends by updating it and giving the maintainer the
+next prompt. The main session assigns, judges and talks to the maintainer,
+from an agent's report and the lines it cites, never by reading the whole
+file it wrote.
+Agents read code, drive pages, write fixes and run tests, and return a short
+result; those that touch the same file work in turn. If the session is
+compacted, finish the item in hand and hand over.
+
+**Every bug is fixed, in the cheapest place.** One that takes a few lines is
+fixed on the spot, with its test. The rest go to `BUGS.md` with their
+evidence, to be fixed in groups that share code. Before filing, check the
+design and the rulings for whether it is intended. No plan is needed where
+the right behaviour is clear: fix it and show it. Ask first when a fix
+touches the database structure, money, sign-in, private data, a rule, a
+design decision, page wording, or the live site or its hosting. While
+fixing, run only the fix's own tests; run what `scripts/test-targets.sh`
+prints once, after the last fix and the last answer that could change code.
+
+**Keep no history.** When a topic finishes, delete `C`: its rulings are in
+`L`, its outcomes in the stories and the tests.
+
+## Files and commands
+
+`L` is `footbag_private_repo/BUG_HUNT_LEDGER.json` and `C` is the topic's
+folder in `footbag_private_repo/user-story-testing/`, named for the topic in a
+few words. `C/next.md` holds what is settled and the next step: read it
+first, rewrite it last. Rulings go to `C/rulings.json` as
+`{ "rulings": [{ "id", "title", "ruling" }] }`. What each member state may do
+and receive is in `member-states.md` beside the topic folders.
 
 ```
-npx tsx scripts/bug-hunt-inventory.ts --stories --ledger L --rows R \
+npx tsx scripts/bug-hunt-inventory.ts --stories --ledger L \
   --work footbag_private_repo/user-story-testing [--topic "<name>"]
-npx tsx scripts/bug-hunt-inventory.ts --trace --story <ids> --ledger L --out C/trace.json
-npx tsx scripts/bug-hunt-inventory.ts --record-step prepare --story <ids> --ledger L --rows R \
-  --findings C/findings.json --from C/trace.json --tokens opus=<n>,sonnet=<n>
-npx tsx scripts/bug-hunt-inventory.ts --record-step sitting --story <ids> --ledger L --rows R \
-  --findings C/findings.json --rulings C/rulings.json --tokens opus=<n>
+npx tsx scripts/bug-hunt-inventory.ts --trace --story <ids> \
+  --ledger L --out C/trace.json
+npx tsx scripts/bug-hunt-inventory.ts --record-step <step> \
+  --story <ids> --ledger L --tokens opus=<n>,sonnet=<n>
+npx tsx scripts/bug-hunt-inventory.ts --cost
 ```
 
-`--stories` says which stories to take. A topic too large for one sitting is split in story order;
-never add stories from another topic. Its header has the rest. Open every session by listing the
-stories with who the person is and where to start in the browser, so the maintainer can try the
-same ones by hand; what they find joins the findings.
+Record each stage when it ends: `check`, `answers` (add
+`--rulings C/rulings.json`), `hunt` (add `--from C/trace.json`), `walk`,
+`tests` (add `--findings C/findings.json`, refused while one is open). When a
+later ruling rewords a story, record `answers` again, so it is not rechecked.
 
-## Session 1: prepare, Claude alone
+`C/findings.json` is `{ "topic", "findings": [...] }`, every stage's findings
+in one list. A finding holds `id`, `title`, `kind` (site wrong, story wrong,
+wording only), `severity` (catastrophic, high, medium, low), `story`, the
+quoted passages with file and line, the `evidence`, the `intent`, `before`
+and `after` for words that change, `ask` where the intent is uncertain, and
+`settled` once closed: fixed, ruled, filed in `BUGS.md` or dismissed, and why.
+`C/candidates.json` holds the same shape.
 
-Nothing is asked, and nothing outside `C` and `R` is written, except the ledger when the step is
-recorded.
+## Stages
 
-1. **Trace** (the command above). Name code it could not find in the topic's `code`.
-2. **Outcomes.** Rows whose hash still matches the story's in the trace's `storyText` are kept, not
-   rewritten. For the rest, one agent for up to four stories follows `user-intent`: the whole
-   story, its governing design and data-governance passages and the rulings in force; no code, test
-   or page. It writes `R/<id>.json` as `{ "hash", "story", "intent", "rows" }`, each row holding
-   `kind` (row, suspect or gap; missing means row), `criterion`, `state` (the member state), `expected` (what the
-   person sees, and what is saved, audited, mailed and shown to others), `probe`, `source` and
-   `note`. It covers every member state the story's actions reach: deceased, soft-deleted, purged
-   only, restricted, unverified, bounced, complained, in deletion grace, onboarding unfinished. What
-   each may do and receive is in `footbag_private_repo/user-story-testing/member-states.md`, and the
-   real data shapes in `data-shapes.md` beside it. A state gets only the handling its own story or data-governance passage names; a state the design
-   does not allow gets no row, and a test persona seeded in it is reported. For a high-risk topic a
-   fresh agent then tests the new rows against the design, neighbouring stories and the rulings, and
-   asks whether the design itself is safe, with `.claude/skills/bug-hunt/DESIGN.md`.
-3. **Walk.** One agent for each journey of about three stories, one after another, follows
-   [WALK.md](WALK.md) on the local stack (`./run_dev.sh`; stories that read migrated data need
-   `./run_dev.sh --all-data` first; Claude runs either itself). Tell it which pages earlier walks covered, so a shared
-   page is walked once. When a walk has used up personas or hourly limits the next one needs,
-   Claude restarts the site with `./run_dev.sh` between them, after step 4.
-4. **Check both logs** after each walk, before the site restarts or its personas are reset. Two agents
-   side by side, whatever the topic: one follows [LOG_CHECK.md](LOG_CHECK.md) on the newest
-   `logs/dev-*.log` and writes `C/log-<walk>.json`, the other [AUDIT_CHECK.md](AUDIT_CHECK.md) and
-   writes `C/audit-<walk>.json`. They judge by their own rules, never the story's outcomes.
-5. **Hunt.** Read `.claude/skills/bug-hunt/SKILL.md` and follow it over the trace.
-6. **One findings file,** `C/findings.json`: `{ "topic", "findings": [...] }`, the walk's, the two
-   log checks', the hunt's and the rows' suspects and gaps, with duplicates joined and the worst
-   first. Check each against its governing passage first; drop, saying so, what does not hold. Record
-   `prepare`.
+| Stage | Needs | Writes, besides `C` |
+|---|---|---|
+| 1. Text check (Claude) | nothing | nothing |
+| 2. Answers (maintainer) | 1 | the stories |
+| 3. Bug hunt (Claude) | 2 | `BUGS.md`, fixes |
+| 4. Page walk (Claude) | 3 | `BUGS.md`, fixes |
+| 5. New tests (Claude) | 4 | `BUGS.md`, fixes, tests |
 
-**A finding** holds `id`, `title`, `severity` (catastrophic, high, medium, low), `story`, and:
-- `kind`: wording only, story wrong, site wrong, or improvement; `change`: document, site, or both;
-- `person` and what they were trying to do, the `evidence`, and the `harm`;
-- `touches`: the other stories, pages, documents, code and tests a change would reach;
-- `before` and `after`, literal, for any words that change; and the `recommendation`.
-- `settled`: added at the sitting, one line: fixed, ruled, carded or dismissed, and why.
+Stages of different topics run side by side. One session at a time drives
+the dev site, one edits the stories, one writes `BUGS.md`, and one runs a
+full set of affected tests.
 
-## Session 2: sitting, with the maintainer
-
-1. Read `C/findings.json` and nothing else yet. Say the topic, its stories and where to try them.
-2. List the clear bugs you will fix. Then ask the rest, one per message under
-   `.claude/rules/asking.md`, worst first, about 20 at most; the rest wait for a second sitting.
-   Each opens with its kind and whether it changes a document, the site or both, then says what
-   else it touches.
-3. Save every ruling at once: `settled` in the findings file, the ruling in `C/rulings.json` as
-   `{ "rulings": [{ "id", "title", "ruling" }] }`, a document edit applied, and the story's row and
-   hash updated. Stopping is then always safe.
-4. When a ruling changes an outcome, one agent checks that outcome's code again before the topic
-   closes.
-5. Fix, each with its own tests, checked for every topic that uses the changed file. Then walk the
-   changed pages again, check both logs of that walk, and prove through the job registry what a page
-   cannot show.
-6. New tests: at most five a topic, through `write-tests` Step 3, and none for a low-risk topic
-   beyond those that come with fixes.
-7. What is real but not fixed here goes to `footbag_private_repo/BUGS.md` or a tracker card, and is
-   settled by that. Run the per-change `doc-sync`. Record `sitting`; the script refuses while a
-   finding is open.
-
-## Stop when
-
-The step is recorded. Say in a few lines what was found, what it cost in tokens by model, and which
-topic comes next. The next session starts only on the maintainer's word. After the last topic, trace
-nothing more by story: `--stories --unreached <file>` lists the code no story reaches, which is
-hunted once in a run of its own.
+1. **Text check.** Run `--trace` to locate the stories. A Sonnet agent reads
+   them whole, with the design passages they rest on, following
+   `user-intent`, and writes `C/candidates.json`. No code is read. Fresh Opus
+   agents, 25 candidates each, see only the quotes and the intent, never the
+   reader's reasoning, and try to disprove each one. Merge what survives into
+   `C/findings.json`.
+2. **Answers.** Read only `next.md` and `findings.json`. Show the
+   corrections whose intent is clear as one before-and-after list for one
+   yes. Then ask each uncertain intent, one per message, quoting both
+   passages and proposing no redesign. Before asking, check every fact the
+   question rests on against the local data. Save each answer and apply its
+   story edit before the next question. After each answer, drop the questions
+   it settles.
+3. **Bug hunt.** Run `--trace` again, then follow
+   `.claude/skills/bug-hunt/SKILL.md`, only over code nobody has read. The
+   stories' success criteria, as ruled, are the expected outcomes. Where the
+   site and a story disagree and the intent is uncertain, hold the question
+   for the sitting after the walk; ask sooner about a catastrophic or high
+   bug, or where waiting would cost more tokens than the maintainer's
+   attention saves.
+4. **Page walk, for every story.** Walk the finished site as the person the
+   story serves (visitor, member, event organizer and so on), from where they
+   would really start to the goal they came for. Start the dev site and load
+   the data yourself, in the background, before the walk: `./run_dev.sh`, or
+   `./run_dev.sh --all-data` for a story that reads migrated data. Stop it
+   once the logs are checked. For every success criterion ask two things: does the
+   screen show it, and did it really happen (what was saved, mailed, logged
+   and shown to others)? Judge the flow, each heading, label, button and
+   message, and what the person is told to do next, against what they are
+   trying to do. A story with no page of its own is walked where its effect
+   is seen: the mail, or another person's page.
+   - A Sonnet agent drives the pages by [WALK.md](WALK.md) and records the
+     exact words and saved rows. Before the site restarts, another checks the
+     audit log by [AUDIT_CHECK.md](AUDIT_CHECK.md) and, on the topic's last
+     walk only, one checks the server log by [LOG_CHECK.md](LOG_CHECK.md).
+     Opus then judges the record as that person.
+   - A page that breaks a criterion is a bug, handled as in stage 3. A page or
+     criterion that may not serve the person's goal is a question about
+     intent. Page wording changes only on the maintainer's yes.
+   - A page several stories share is recorded once. After a fix, walk only
+     what it changed.
+5. **New tests.** By `write-tests`: brand new tests of the stories' flow and
+   side effects, from the success criteria as ruled, never from the code. List
+   every whole journey a person makes, from where they really start to their
+   goal. Each one no existing test follows to the end gets one test, whatever
+   the topic's risk, the most harmful first. It checks every criterion the
+   journey passes: what the person sees, what is saved, mailed and logged, and
+   what others then see. A test that fails because the site breaks a criterion
+   has found a bug: fix the site, never the test. The session may end with it
+   failing when the bug is a heavier one: file it in `BUGS.md`, marked `BLOCKS
+   THE PUSH` with its failing test, and the next step is to triage bugs.
+   Record `tests` only when every journey has its test.

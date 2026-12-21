@@ -179,6 +179,7 @@ import {
   BIRTH_MONTH_NAMES,
   BirthDateParts,
 } from '../lib/birthDate';
+import { identityAccessService } from './identityAccessService';
 import { memberOnboardingService } from './memberOnboardingService';
 import { archiveLinkService, type MemberArchiveLinksView } from './archiveLinkService';
 import { NotFoundError, RateLimitedError, ValidationError } from './serviceErrors';
@@ -564,6 +565,9 @@ export interface ProfileEditContent extends OwnProfileContent, LocationPickers {
   emailVisibilityLocked: boolean;
   legacyClaimCtaHref:  string | null;
   legacyClaimCtaLabel: string | null;
+  /** Former surnames and old emails the member added while signing up: private,
+   *  shown so they can see what is kept, and never edited here. */
+  declaredAnchors: { anchorTypeLabel: string; anchorValue: string }[];
   /** Current stored gender ('male'/'female'/'undisclosed'); falls back to
    *  'undisclosed' when unset, so the edit control always preselects a value. */
   gender: string;
@@ -1771,6 +1775,7 @@ export const memberService = {
         emailVisibilityLocked: clubLeaders.memberCoLeadsAnyClub.get(row.id) != null,
         legacyClaimCtaHref:  cta?.href  ?? null,
         legacyClaimCtaLabel: cta?.label ?? null,
+        declaredAnchors: identityAccessService.listDeclaredAnchors(row.id),
         // Defaults to undisclosed so the edit control preselects a real value
         // even before the member has made an explicit choice.
         gender: row.gender ?? 'undisclosed',
@@ -2228,10 +2233,10 @@ export const memberService = {
 
     const birthDate: string = assembleBirthDate(dobParts);
 
-    // The wizard offers no visibility control for the year, and deliberately:
-    // a member who supplies one is showing it, and a member who leaves it blank
-    // has nothing to show. The profile edit form owns the toggle from then on.
-    const showFirstCompetitionYear = firstCompetitionYear != null ? 1 : 0;
+    // The wizard offers no visibility control for the year, and deliberately: a
+    // blank year shows nothing, and one a claim fills in later was never hidden
+    // by the member. The profile edit form owns the toggle from then on.
+    const showFirstCompetitionYear = 1;
 
     // The competitive-results flag commits with the other fields so a crash
     // cannot complete the submit while silently dropping the preference

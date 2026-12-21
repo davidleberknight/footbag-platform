@@ -45,8 +45,8 @@ to the maintainer.
 
 ## Output
 
-One row per outcome. In the `story-check` skill these become the frozen rows, in the file shape it
-gives:
+One row per outcome. In the `story-check` skill, report only the suspect and gap rows, each as a
+candidate in the shape it gives:
 
 | Actor (persona to walk as) | Goal | Step | Expected outcome (what they see) | Side effects | Harm if wrong | Source | Mark |
 |---|---|---|---|---|---|---|---|

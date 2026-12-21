@@ -65,11 +65,18 @@ describe('claim personas reach the outcomes their catalog text promises', () => 
     });
   });
 
-  // Defect caught: the name-only persona's record is withheld because the
-  // pipeline linked an old account to it, so the tester finds no claim control.
-  it('a record with a linked account found by name alone is claimable at the weakest strength', () => {
+  // Defect caught: a record found by name alone carries its linked old account
+  // away with it, or the pair stays stuck once the tester adds the address the
+  // catalog text names.
+  it('a record with a linked account needs proof on that account, and the old address gives it', () => {
+    expect(accountCard('claim_name_only')).toMatchObject({
+      status: 'needs_admin', refusal: 'uncorroborated', curatedPair: true,
+    });
+    insertMemberDeclaredAnchor(db, {
+      member_id: 'member_persona_claim_name_only', anchor_type: 'old_email', anchor_value: 'jo.cardonly@legacy.test',
+    });
     const c = accountCard('claim_name_only');
-    expect(c).toMatchObject({ status: 'claimable', corroborated: false, curatedPair: true });
+    expect(c).toMatchObject({ status: 'claimable', corroborated: true, curatedPair: true });
     expect(matching.evidenceStrength(c!)).toBe('declared_anchor_only');
   });
 
@@ -149,5 +156,25 @@ describe('claim personas reach the outcomes their catalog text promises', () => 
   it('the never-had-one and conflict-prompt personas show no card', () => {
     expect(shownFor('onb_partial')).toEqual([]);
     expect(shownFor('claim_conflict_prompt')).toEqual([]);
+  });
+
+  // Defect caught: a persona whose claim waits for onboarding to finish holds
+  // one the claim rules refuse, so its club cards vanish and its page shows
+  // "no past club" in place of what the tester came to try.
+  it('every persona holding a claim holds one the rules accept, but the one meant to lose it', () => {
+    const held = db.prepare(
+      "SELECT member_id FROM member_onboarding_tasks WHERE task_type = 'legacy_claim' AND json_extract(answer_json, '$.claim') IS NOT NULL",
+    ).all() as Array<{ member_id: string }>;
+    const refused = held.map((r) => r.member_id.replace('member_persona_', ''))
+      .filter((slug) => accountCard(slug)?.status !== 'claimable');
+    expect(held.length).toBeGreaterThan(5);
+    expect(refused).toEqual(['claim_race_lost']);
+  });
+
+  // Defect caught: the persona meant to show the "already claimed" notice
+  // reaches no held record, so its page shows nothing to test.
+  it('the conflict-prompt persona reaches the pair another member holds', () => {
+    const held = matching.heldCandidates(resultFor('claim_conflict_prompt'));
+    expect(held.map((c) => c.accountId)).toEqual(['legmem_persona_legacy_linked']);
   });
 });

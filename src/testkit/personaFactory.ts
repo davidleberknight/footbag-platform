@@ -181,7 +181,11 @@ export interface PersonaLegacySpec {
    * unclaimed and the claim step can reach them.
    */
   linked?: boolean;
-  /** An address in the account's first email slot (an old address). */
+  /**
+   * An address in the account's first email slot (an old address). A linked
+   * account given neither this nor a birthDate carries the member's own login
+   * address, because holding it took that proof.
+   */
   legacyEmail?: string;
   /**
    * Put the member's own login address in the account's first email slot, so
@@ -785,6 +789,17 @@ function profileColumns(p: PersonaProfileSpec | undefined) {
 }
 
 /**
+ * The address on the old account. A member who holds or is claiming it proved
+ * it is theirs, so where the catalog names no proof the account carries their
+ * own sign-in address: the claim rules refuse an account with nothing to check.
+ */
+function accountEmail(l: PersonaLegacySpec, memberLoginEmail: string): string | undefined {
+  if (l.legacyEmailIsLogin) return memberLoginEmail;
+  if (l.legacyEmail) return l.legacyEmail;
+  return l.linked && !l.birthDate ? memberLoginEmail : undefined;
+}
+
+/**
  * The old account's admin flag and paid and Board standing, as the import
  * records them and the claim reads them. Both writes of the account carry
  * them, because the upsert rewrites every column it is given.
@@ -838,7 +853,7 @@ export function seedPersona(
     const recordName = spec.legacy.recordName ?? legacyDisplayName;
     if (shape !== 'record_only') {
       legacyMemberId = `legmem_persona_${spec.slug}`;
-      const legacyEmail = spec.legacy.legacyEmailIsLogin ? memberLoginEmail : spec.legacy.legacyEmail;
+      const legacyEmail = accountEmail(spec.legacy, memberLoginEmail);
       const accountBirthDate = spec.legacy.legacyBirthDate ?? spec.legacy.birthDate;
       insertLegacyMember(db, {
         legacy_member_id: legacyMemberId,
@@ -986,7 +1001,7 @@ export function seedPersona(
   // Complete the account claim now that the member exists (upsert updates the
   // existing legacy_members row in place).
   if (linkedNow && spec.legacy && legacyMemberId) {
-    const legacyEmail = spec.legacy.legacyEmailIsLogin ? memberLoginEmail : spec.legacy.legacyEmail;
+    const legacyEmail = accountEmail(spec.legacy, memberLoginEmail);
     // The upsert rewrites every column it is given, so the account's date of
     // birth is passed again or the claim would erase it.
     const accountBirthDate = spec.legacy.legacyBirthDate ?? spec.legacy.birthDate;

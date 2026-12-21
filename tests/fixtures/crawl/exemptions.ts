@@ -222,7 +222,7 @@ export const ROUTE_EXEMPTIONS: readonly RouteExemption[] = [
     ]),
   ...group('compatibility-redirect',
     'The page\'s former address, kept for links already shared; no page of this site links to it.', [
-      'GET /freestyle/observational',
+      'GET /freestyle/observational', 'GET /media/freestyle-tutorials',
     ]),
   ...group('unlinked-page',
     'A served page that no rendered page links to, reachable only by typing its address.', [
@@ -293,15 +293,5 @@ export const CANARY_CONTROL_EXEMPTIONS: ReadonlyArray<{ field: string; reason: '
     field: 'birth date', reason: 'fixture-gap',
     why: 'A member\'s birth date renders only as claim evidence on an administrator\'s link-help card, '
       + 'which needs a pending claim against an old account the fixture does not seed.',
-  },
-  {
-    field: 'declared former surname', reason: 'fixture-gap',
-    why: 'Declared anchors render only inside the claim step of the wizard and on claim evidence, '
-      + 'neither of which the fixture reaches for the canary member.',
-  },
-  {
-    field: 'declared old email', reason: 'fixture-gap',
-    why: 'Declared anchors render only inside the claim step of the wizard and on claim evidence, '
-      + 'neither of which the fixture reaches for the canary member.',
   },
 ];

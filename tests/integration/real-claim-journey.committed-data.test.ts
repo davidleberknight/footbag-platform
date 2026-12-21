@@ -61,9 +61,14 @@ beforeAll(async () => {
   target = committedHonoreeWithClub();
   const db = createTestDb(dbPath);
   const {
-    insertHistoricalPerson, insertClub, insertLegacyClubCandidate, insertLegacyPersonClubAffiliation,
+    insertHistoricalPerson, insertLegacyMember, insertClub, insertLegacyClubCandidate, insertLegacyPersonClubAffiliation,
   } = await import('../fixtures/factories');
   const { person, club } = target;
+  // The old account behind the record, with the email address that proves it:
+  // addresses are never in the committed files, so this one is made up.
+  insertLegacyMember(db, {
+    legacy_member_id: person.member_id, real_name: person.person_name, legacy_email: 'honoree@legacy.test',
+  });
   insertHistoricalPerson(db, {
     person_id: person.person_id,
     person_name: person.person_name,

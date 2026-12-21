@@ -75,7 +75,9 @@ describe('GET /media/member-galleries owner attribution', () => {
 
   it('confirms the link it withholds is one the onboarding registrant cannot open', async () => {
     const res = await request(createApp()).get(`/members/${OWNER_SLUG}`).set('Cookie', cookieFor(PENDING_ID));
-    expect(res.status).toBe(404);
+    // They are sent back to signing up, and shown nothing of the owner.
+    expect(res.status).toBe(303);
+    expect(res.headers.location).toMatch(/^\/register\/wizard\//);
   });
 });
 

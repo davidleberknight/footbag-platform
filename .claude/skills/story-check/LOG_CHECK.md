@@ -13,7 +13,8 @@ observability hygiene", `docs/TESTING.md` "logger.error is the operator-alert si
 means; that the code logs it so is not evidence that it is right.
 
 1. **Cut the window.** Development lines carry the time without the date, which is in the file's
-   name. Text with no time or level, such as a stack trace, belongs to the line above it.
+   name. Text with no time or level, such as a stack trace, belongs to the line above it. Leave out blank
+   lines and the start-up text before the first timed line, and say how many.
 2. **Group the lines** with a script: same level, message and outcome (a reason, a status, whether
    a failure count is zero), ignoring ids, times and other counts.
 3. **Tie to an action** every warning, error, raw text and line saying something was refused, dropped

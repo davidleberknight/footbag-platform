@@ -496,7 +496,7 @@ describe('identityAccessService.revertClaimForDispute (queue-item binding)', () 
     expect(listAuditEntries(memberId, 'claim.revert_applied')).toHaveLength(0);
   });
 
-  it('reverts when bound to an open dispute item and records the queue-item id in both forensic audit rows', () => {
+  it('reverts when bound to an open dispute item, recording the queue-item id and no second dispute', () => {
     seedAdmin();
     const { memberId, legacyId } = setupClaimed({ withHpBackLink: false });
     const requesterId = nextId('req');
@@ -513,12 +513,12 @@ describe('identityAccessService.revertClaimForDispute (queue-item binding)', () 
     expect(memberRow(memberId).legacy_member_id).toBeNull();
     expect(legacyMemberRow(legacyId).claimed_by_member_id).toBeNull();
 
-    for (const actionType of ['claim.dispute_opened', 'claim.revert_applied']) {
-      const rows = listAuditEntries(memberId, actionType);
-      expect(rows).toHaveLength(1);
-      const meta = JSON.parse(String(rows[0].metadata_json)) as Record<string, unknown>;
-      expect(meta.work_queue_item_id).toBe(itemId);
-    }
+    // The dispute was recorded when it was filed; the decision records only the revert.
+    expect(listAuditEntries(memberId, 'claim.dispute_opened')).toHaveLength(0);
+    const rows = listAuditEntries(memberId, 'claim.revert_applied');
+    expect(rows).toHaveLength(1);
+    const meta = JSON.parse(String(rows[0].metadata_json)) as Record<string, unknown>;
+    expect(meta.work_queue_item_id).toBe(itemId);
   });
 
   it('refuses a record the dispute does not name, leaving that holder untouched', () => {
@@ -570,10 +570,10 @@ describe('identityAccessService.revertClaimForDispute (queue-item binding)', () 
     const memberId = nextId('mem');
     const legacyId = nextId('legmem');
 
-    // The member left bio/region/birth_date/address empty (so the claim
-    // copies them) while city='Testville' and country='US' are the member's
-    // own values (so the claim's fill-if-empty leaves them, and the revert
-    // must not clear them). Region and country are explicit because the
+    // The member left bio/birth_date/address empty (so the claim copies them)
+    // while city='Testville' and country='US' are the member's own place, so the
+    // claim fills no part of it, a region of another country least of all, and
+    // the revert must not clear it. Region and country are explicit because the
     // factory otherwise seeds a full legal location.
     const db = open();
     insertMember(db, {
@@ -604,7 +604,7 @@ describe('identityAccessService.revertClaimForDispute (queue-item binding)', () 
     const claimed = memberRow(memberId);
     expect(claimed.bio).toBe('legacy bio text');       // copied (was empty)
     expect(claimed.birth_date).toBe('1980-05-15');     // copied
-    expect(claimed.region).toBe('ON');                 // copied
+    expect(claimed.region).toBeNull();                 // the member gave a place of their own
     expect(claimed.city).toBe('Testville');            // member value kept
     expect(claimed.country).toBe('US');                // member value kept
     expect(claimed.is_hof).toBe(1);
@@ -778,7 +778,7 @@ describe('identityAccessService.revertClaimForDispute (queue-item binding)', () 
     const db = open();
     insertMember(db, {
       id: memberId, login_email: `${memberId}@example.com`, real_name: 'Rec Player',
-      country: null, region: null, first_competition_year: null,
+      city: null, country: null, region: null, first_competition_year: null,
     });
     insertHistoricalPerson(db, {
       person_id: hpId, person_name: 'Rec Player', country: 'New Zealand', first_year: 1998,

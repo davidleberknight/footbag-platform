@@ -120,6 +120,11 @@
  *   - A sign-up answer about an old record that cannot become its own club
  *     waits on the affiliation row as `needs_review`, and is applied when an
  *     administrator gives the record a club.
+ *   - A sign-up Yes about a club the person says is not active anymore keeps
+ *     the past membership and nothing else: no membership, no leadership, no
+ *     revival and no new club. Confirming an old club at sign-up is never a
+ *     first-time join, so only a join from a club's page grants the Active
+ *     Player period.
  *   - A club has no club-level contact field; it is reachable through its
  *     co-leaders' own contact. The creator's own contact serves the new club,
  *     so creation requires no contact field. Promoted candidates derive their
@@ -849,7 +854,7 @@ export interface ClubLeaderSummary {
 // One roster entry on the club detail page. The single members list carries
 // confirmed and pending affiliations together; rendering consumes pre-shaped
 // fields only. href points at the live member profile when the person has
-// claimed a search-visible account, otherwise at the historical-person page,
+// claimed a member account, otherwise at the historical-person page,
 // and is null when neither exists. statusNote labels pending rows as
 // unconfirmed; null for confirmed members.
 export interface ClubMemberSummary {
@@ -1333,8 +1338,8 @@ interface AffiliationRow {
   person_name: string;
   inferred_role: 'member' | 'contact' | 'leader' | 'co-leader';
   resolution_status: 'confirmed_current' | 'promoted' | 'pending';
-  member_id: string | null;   // claimed, search-visible member account; NULL otherwise
-  member_slug: string | null; // claimed, search-visible member account; NULL otherwise
+  member_id: string | null;   // the member holding this identity; NULL when nobody does
+  member_slug: string | null; // that member's profile, unless they are deceased or erased
   member_gender: string | null;
   member_show_gender: number | null;
   member_city: string | null;
@@ -1349,7 +1354,7 @@ interface AffiliationRow {
 // A member who joined this club on the platform. The imported roster and the
 // live one carry the same person differently, so they are read separately and
 // merged for display: this row already knows its member identity, where an
-// imported row only reaches one through the historical person it was matched to.
+// imported row only reaches one through the competition record or old account it names.
 interface LiveMemberRow {
   person_id: string | null;
   person_has_page: number;
@@ -1374,7 +1379,7 @@ function liveMemberToAffiliationRow(row: LiveMemberRow): AffiliationRow {
 }
 
 // Shapes one roster entry for the club detail members list. Confirmed members
-// who have claimed a search-visible account link to their live member profile;
+// who have claimed a member account link to their live member profile;
 // everyone else links to the historical-person page when one exists. Pending
 // rows carry a status note so they are never presented as confirmed current
 // membership.
@@ -2133,8 +2138,8 @@ export class ClubService {
    * member's affiliation. Called by the wizard's 'club_affiliations'
    * confirm/correct branches. Leading takes Tier 1 benefits held before the
    * claim: a Tier 0 member without a current Active Player period is affiliated
-   * (and earns the one-time club-join period) but not made a co-leader; branch
-   * reports `affiliated_only`.
+   * but not made a co-leader; branch reports `affiliated_only`. Claiming an old
+   * club is not a first-time join, so it grants no Active Player period.
    *
    * Behavior:
    *   - Marks `club_bootstrap_leaders.status='claimed'` + stamps claimed_member_id.
@@ -2237,10 +2242,8 @@ export class ClubService {
     const currentCount = (memberClubAffiliations.countCurrentByMemberId.get(actorMemberId) as { c: number }).c;
     capHit = !alreadyCurrent && currentCount >= MAX_CURRENT_CLUBS_PER_MEMBER;
 
-    // Leading takes Tier 1 benefits, read before this claim's own join: the
-    // one-time Active Player period that join grants is earned by belonging to
-    // the club, so a Tier 0 member without a current period becomes a member
-    // here and not a co-leader.
+    // Leading takes Tier 1 benefits, so a Tier 0 member without a current
+    // Active Player period becomes a member here and not a co-leader.
     const tier = getTierStatus(actorMemberId);
     const ap = getActivePlayerStatus(actorMemberId);
     const mayLead = (tier != null && tier.tier_status !== 'tier0') || ap.is_active_player === 1;
@@ -2332,12 +2335,6 @@ export class ClubService {
       });
     }
 
-    if (affiliationId) {
-      // The one-time club-join Active Player grant co-commits with the
-      // bootstrap leadership claim in this same transaction.
-      applyActivePlayerClubJoinInTx({ type: 'member', id: actorMemberId }, actorMemberId,affiliationId);
-    }
-
     // One club, one question: a confirmed leadership claim answers the
     // member's relationship to this club, so any still-pending membership
     // suggestion about the same club is superseded in the same
@@ -2363,6 +2360,31 @@ export class ClubService {
   }
 
   /**
+   * A member who did lead a club and says it is not active anymore. The offer to
+   * lead it is closed and their open membership suggestions about it are kept
+   * as former membership; they join nothing and lead nothing, and the club is
+   * not revived. Runs in the caller's transaction and returns how many
+   * membership suggestions it closed.
+   */
+  settleInactiveClubLeadershipInTx(bootstrapLeaderId: string, actorMemberId: string): number {
+    const leader = clubBootstrapLeaders.findById.get(bootstrapLeaderId) as ClubBootstrapLeaderRow | undefined;
+    if (!leader) {
+      throw new NotFoundError(`Bootstrap leader candidate not found: ${bootstrapLeaderId}`);
+    }
+    clubBootstrapLeaders.setStatusRejected.run('onboarding_service', bootstrapLeaderId);
+    const anchors = account.findLegacyAndHpIdsById.get(actorMemberId) as
+      | { legacy_member_id: string | null; historical_person_id: string | null }
+      | undefined;
+    return legacyPersonClubAffiliations.formerOnlyPendingForClubAndAnchors.run(
+      leader.club_id,
+      'onboarding_service',
+      anchors?.legacy_member_id ?? null, anchors?.legacy_member_id ?? null,
+      anchors?.historical_person_id ?? null, anchors?.historical_person_id ?? null,
+      leader.club_id,
+    ).changes;
+  }
+
+  /**
    * Confirm or decline a legacy affiliation suggestion from the onboarding
    * wizard's club_affiliations task.
    *
@@ -2371,8 +2393,12 @@ export class ClubService {
    *     'confirmed_current' with resolved_club_id stamped (schema CHECK
    *     enforces both fields move together), plus an insert into
    *     member_club_affiliations (source='legacy_claim', is_current=1).
-   *     Exception: at the current-club cap the Yes is recorded as a
-   *     former membership instead (see Multi-club safety below).
+   *     Exceptions: at the current-club cap the Yes is recorded as a
+   *     former membership instead (see Multi-club safety below), and so is a
+   *     Yes about a club the member says is not active anymore, which joins
+   *     nothing, revives nothing and needs no live club.
+   *     Confirming an old club is not a first-time join, so it grants no
+   *     Active Player period.
    *   - 'decline' (pending row): transition to 'rejected'. No affiliation
    *     row written.
    *   - non-pending row: idempotent no-op; returns the existing
@@ -2427,9 +2453,11 @@ export class ClubService {
       listedClubId?: string;
       /** A Yes that cannot be placed until an administrator settles the record. */
       holdForReview?: boolean;
+      /** The member says the club is not active anymore. */
+      clubNotActive?: boolean;
     } = {},
   ): {
-    branch: 'confirmed' | 'declined' | 'idempotent' | 'cap_hit' | 'needs_review';
+    branch: 'confirmed' | 'declined' | 'idempotent' | 'cap_hit' | 'needs_review' | 'former_only';
     affiliationRowId: string;
     resolvedClubId: string | null;
     newAffiliationId: string | null;
@@ -2484,6 +2512,14 @@ export class ClubService {
         resolvedClubId:   null,
         newAffiliationId: null,
       };
+    }
+
+    if (opts.clubNotActive) {
+      const clubId = candidate.mapped_club_id ?? opts.listedClubId ?? null;
+      legacyPersonClubAffiliations.setResolutionStatusFormerOnly.run(
+        clubId, 'onboarding_service', affiliationRowId,
+      );
+      return { branch: 'former_only', affiliationRowId, resolvedClubId: clubId, newAffiliationId: null };
     }
 
     if (opts.holdForReview && !candidate.mapped_club_id) {
@@ -2580,12 +2616,6 @@ export class ClubService {
           metadata:      { prior_status: 'inactive', affiliation_id: newAffiliationId },
         });
       }
-    }
-
-    if (newAffiliationId) {
-      // The one-time club-join Active Player grant co-commits with the
-      // affiliation in this same transaction (atomic; no post-commit gap).
-      applyActivePlayerClubJoinInTx({ type: 'member', id: actorMemberId }, actorMemberId,newAffiliationId);
     }
 
     return {
@@ -3944,9 +3974,8 @@ export class ClubService {
     try {
       transaction(() => {
         // Tier 1 benefits = Tier 1+ OR an active Active-Player period, read
-        // before any join below: the one-time Active Player period a join
-        // grants is earned by belonging to the club, so it never counts toward
-        // leading it in the same step.
+        // before any join below: confirming an old club grants no Active Player
+        // period, so only standing already held counts toward leading it.
         const tier = getTierStatus(actorMemberId);
         const ap = getActivePlayerStatus(actorMemberId);
         const hasTier1Benefits = (tier != null && tier.tier_status !== 'tier0') || ap.is_active_player === 1;

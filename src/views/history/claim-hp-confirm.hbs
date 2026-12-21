@@ -9,7 +9,7 @@
 <div class="wrapper">
 
   <section>
-    <p>These are a past player's competition results from the footbag archive. Claiming them links them to your account, so your Hall of Fame status, country, and career results appear on your profile.</p>
+    <p>These are a past player's competition results from the footbag archive. Claiming them links them to your account, so your results appear on your profile, along with any country and honors on this record.</p>
 
     {{#if content.error}}
       {{> outcome-notice text=content.error tone='no'}}
@@ -24,9 +24,6 @@
         {{/if}}
         {{#if content.isBap}}
           <p class="m-0 mt-1 fw-600 text-secondary">Big Add Posse member</p>
-        {{/if}}
-        {{#if content.bioExcerpt}}
-          <p class="m-0 mt-2 text-muted fs-sm">{{content.bioExcerpt}}</p>
         {{/if}}
       </div>
 

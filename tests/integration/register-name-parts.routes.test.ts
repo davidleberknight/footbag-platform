@@ -274,7 +274,7 @@ describe('the two rules that key on the surname read the recorded part', () => {
       displayName: 'Boris Ollivier', email: 'display-partial@example.com',
     });
     expect(res.status).toBe(422);
-    expect(res.text).toContain('must include your family name');
+    expect(res.text).toContain('must end with your whole family name');
   });
 
   // A profile URL cannot contain a space, so holding a multi-word family name
@@ -305,7 +305,7 @@ describe('the two rules that key on the surname read the recorded part', () => {
       displayName: 'Nina Different', email: 'display-wrong@example.com',
     });
     expect(res.status).toBe(422);
-    expect(res.text).toContain('must include your family name');
+    expect(res.text).toContain('must end with your whole family name');
   });
 
   it('holds the profile URL to the recorded family name', async () => {
@@ -319,7 +319,7 @@ describe('the two rules that key on the surname read the recorded part', () => {
       givenNames: 'Ivo', familyName: 'Novak', slug: 'just_ivo', email: 'slug-bad@example.com',
     });
     expect(bad.status).toBe(422);
-    expect(bad.text).toContain('must contain your family name');
+    expect(bad.text).toContain('must contain the last word of your family name');
   });
 
   // A member with a single legal name recorded it as their family name, so the
@@ -336,7 +336,7 @@ describe('the two rules that key on the surname read the recorded part', () => {
       email: 'mononym-slug2@example.com',
     });
     expect(bad.status).toBe(422);
-    expect(bad.text).toContain('must contain your family name');
+    expect(bad.text).toContain('must contain the last word of your family name');
   });
 
   // A profile URL holds only lowercase letters, digits and underscores, so a
@@ -376,7 +376,7 @@ describe('the two rules that key on the surname read the recorded part', () => {
       email: 'slug-apostrophe-bad@example.com',
     });
     expect(res.status).toBe(422);
-    expect(res.text).toContain('must contain your family name');
+    expect(res.text).toContain('must contain the last word of your family name');
     expect(readByEmail('slug-apostrophe-bad@example.com')).toBeUndefined();
   });
 });

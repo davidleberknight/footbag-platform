@@ -220,14 +220,13 @@ describe('claiming a card', () => {
     expect(heldStep(m)).toEqual({});
   });
 
-  // Defect caught: a competition record reached by name, with an old account
-  // the pipeline linked to it, renders with no claim control, so a member
-  // cannot claim their own results; or it posts straight to the wizard claim
-  // and skips the confirmation page's first-name warning.
-  it('offers a name-matched record with a linked account through its confirmation page, claiming both', async () => {
+  // Defect caught: a competition record with no old account behind it, reached
+  // by name, renders with no claim control, so a member cannot claim their own
+  // results; or it posts straight to the wizard claim and skips the
+  // confirmation page's first-name warning.
+  it('offers a name-matched record with no account behind it through its confirmation page', async () => {
     const sn = surname();
-    const account = insertLegacyMember(db, { real_name: `Cal ${sn}` });
-    const record = insertHistoricalPerson(db, { person_name: `Cal ${sn}`, legacy_member_id: account });
+    const record = insertHistoricalPerson(db, { person_name: `Cal ${sn}` });
     const m = registrant({ real_name: `Cal ${sn}` });
 
     const view = await page(m);
@@ -240,32 +239,31 @@ describe('claiming a card', () => {
     expect(res.headers.location).toBe('/register/wizard/club_affiliations');
     expectClaimHeld(m, { accountId: null, recordId: record });
     await finishOnboarding(m);
-    expect(links(m)).toEqual({ legacy_member_id: account, historical_person_id: record });
-    const meta = JSON.parse(auditRows(m, 'claim.legacy_account')[0].metadata_json) as Record<string, unknown>;
-    expect(meta.evidence_strength).toBe('declared_anchor_only');
+    expect(links(m)).toEqual({ legacy_member_id: null, historical_person_id: record });
   });
 
-  // Defect caught: an old account built from the site mirror (no email, no
-  // date of birth) found by name shows no claim control, so its member can
-  // never link it; or it is offered without the same-name caution.
-  it('offers a mirror-built account found by name with its caution, and claims it', async () => {
-    const sn = surname();
-    const account = insertLegacyMember(db, { real_name: `Dov ${sn}` });
-    const m = registrant({ real_name: `Dov ${sn}` });
+  // Defect caught: someone who shares a name with an old account that holds no
+  // email address and no usable date of birth, or with the record linked to
+  // one, walks away with the account and its standing on the name alone.
+  it('never lets a name alone claim an old account that holds nothing to check, nor the record linked to it', async () => {
+    for (const legacyDob of [null, '1970-01-01']) {
+      const sn = surname();
+      const lone = insertLegacyMember(db, { real_name: `Dov ${sn}`, birth_date: legacyDob });
+      const linked = insertLegacyMember(db, { real_name: `Dov ${sn}`, birth_date: legacyDob });
+      const record = insertHistoricalPerson(db, { person_name: `Dov ${sn}`, legacy_member_id: linked });
+      const m = registrant({ real_name: `Dov ${sn}` });
 
-    const view = await page(m);
-    expect(view.status).toBe(200);
-    expect(view.text).toContain('action="/register/wizard/legacy_claim/claim"');
-    expect(view.text).toContain(`value="${account}"`);
-    expect(view.text).toContain('This old account was found by name match');
+      const view = await page(m);
+      expect(view.status).toBe(200);
+      // The matches are shown, so their owner can add proof, with no control.
+      expect(view.text).toContain(`Dov ${sn}`);
+      expect(view.text, `${legacyDob}`).not.toContain('action="/register/wizard/legacy_claim/claim"');
+      expect(view.text, `${legacyDob}`).not.toContain(`href="/history/${record}/claim"`);
 
-    const res = await post(`${CLAIM_STEP}/claim`, m, { accountId: account, recordId: '' });
-    expect(res.status).toBe(303);
-    expectClaimHeld(m, { accountId: account, recordId: null });
-    await finishOnboarding(m);
-    expect(links(m).legacy_member_id).toBe(account);
-    const meta = JSON.parse(auditRows(m, 'claim.legacy_account')[0].metadata_json) as Record<string, unknown>;
-    expect(meta.evidence_strength).toBe('declared_anchor_only');
+      expect((await post(`${CLAIM_STEP}/claim`, m, { accountId: lone, recordId: '' })).status).toBe(422);
+      expect((await post(`/history/${record}/claim/confirm`, m, {})).status).toBe(422);
+      expectNothingHeld(m);
+    }
   });
 
   // Defect caught: a forged or unknown id gets an answer that differs from a

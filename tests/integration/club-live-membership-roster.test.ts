@@ -308,6 +308,87 @@ describe('a club roster shows the members who joined it', () => {
   });
 });
 
+describe('a member whose imported row names them is one person everywhere', () => {
+  const COUNTRY = 'Twicelandia';
+  const CLUB = 'club-roster-once';
+
+  // Three members of one club. Two hold an imported row and a live membership:
+  // one row names only the old account, and the other names the competition
+  // record of a member hidden from member search. The third is hidden too and
+  // has only the imported row, so nothing but that row can show them.
+  beforeAll(() => {
+    const db = new BetterSqlite3(dbPath);
+    insertClub(db, {
+      id: CLUB,
+      name: 'Listed Once Club',
+      city: 'Onceville',
+      country: COUNTRY,
+      hashtag_tag_id: insertTag(db, {
+        tag_normalized: '#club_listed_once',
+        tag_display: '#club_listed_once',
+        standard_type: 'club',
+      }),
+    });
+    const candidate = insertLegacyClubCandidate(db, {
+      legacy_club_key: 'legacy_listed_once',
+      display_name: 'Listed Once Club',
+      country: COUNTRY,
+      classification: 'pre_populate',
+      mapped_club_id: CLUB,
+    });
+    for (const [suffix, name, identity, extra, joinedHere] of [
+      ['account', 'Ada Accountonly', { legacy_member_id: 'LM-ROSTER-ONCE' }, {}, true],
+      ['hidden', 'Hal Hidden', { historical_person_id: 'person-roster-hidden' }, { searchable: 0 }, true],
+      ['imported', 'Ida Importedonly', { legacy_member_id: 'LM-ROSTER-IMPORTED' }, { searchable: 0 }, false],
+    ] as const) {
+      const id = `roster-once-${suffix}`;
+      insertMember(db, {
+        id, slug: `roster_once_${suffix}`, display_name: name,
+        login_email: `roster_once_${suffix}@example.com`, city: `Port ${suffix}`, country: 'USA', is_hof: 1,
+        ...identity, ...extra,
+      });
+      completeOnboarding(db, id);
+      if (joinedHere) insertMemberClubAffiliation(db, id, CLUB);
+      insertLegacyPersonClubAffiliation(db, {
+        id: `lpca-once-${suffix}`,
+        ...identity,
+        legacy_club_candidate_id: candidate,
+        resolution_status: 'confirmed_current',
+        resolved_club_id: CLUB,
+        inferred_role: 'member',
+        display_name: name,
+      });
+    }
+    db.close();
+  });
+
+  // Turning off member search hides a member from search and nothing else, so
+  // clubmates see the hidden two exactly as they see the first.
+  it('is listed once on the club page, in full even when hidden from member search', async () => {
+    const page = await request(createApp())
+      .get('/clubs/club_listed_once')
+      .set('Cookie', cookieFor(ONLOOKER));
+    const roster = rosterBlock(page.text);
+    expect(roster.split('Ada Accountonly').length - 1).toBe(1);
+    expect(roster.split('Hal Hidden').length - 1).toBe(1);
+    expect(roster.split('Ida Importedonly').length - 1).toBe(1);
+    // An imported row can print its own record's name, so a second entry for
+    // someone already listed shows in the number of entries, not in their name.
+    expect(roster.split('<li ').length - 1, 'one entry for each of three people').toBe(3);
+    for (const who of ['account', 'hidden', 'imported']) {
+      const entry = roster.split('<li ').find((e) => e.includes(`href="/members/roster_once_${who}"`));
+      expect(entry, `the ${who} member links to their profile`).toBeDefined();
+      expect(entry, `the ${who} member shows where they are`).toContain(`Port ${who}`);
+      expect(entry, `the ${who} member shows their honor`).toContain('HoF');
+    }
+  });
+
+  it('is counted once on the country tile', async () => {
+    const page = await request(createApp()).get('/clubs');
+    expect(mapCountFor(page.text, COUNTRY)).toBe(3);
+  });
+});
+
 describe('the clubs directory counts the same people', () => {
   it('a club whose only leader joined on the platform is not labelled leaderless', async () => {
     const page = await request(createApp())

@@ -666,10 +666,11 @@ describe('POST /register/wizard/club_affiliations/submit — per-card flow', () 
     expect(readAffiliationStatus(membershipAffId)).toBe('confirmed_current');
     expect(readTaskState(MEMBER_MEMBERSHIP)).toBe('completed');
 
-    // The first club affiliation fires the one-time club-join Active Player
-    // grant for a Tier 0 member, who now reads as a current Active Player.
-    expect(clubJoinGrantCount(MEMBER_MEMBERSHIP)).toBe(1);
-    expect(isActivePlayer(MEMBER_MEMBERSHIP)).toBe(1);
+    // Confirming an old club is not a first-time join, so a Tier 0 member
+    // belongs to the club and gets no Active Player period for it.
+    expect(readCurrentAffiliationCount(MEMBER_MEMBERSHIP)).toBe(1);
+    expect(clubJoinGrantCount(MEMBER_MEMBERSHIP)).toBe(0);
+    expect(isActivePlayer(MEMBER_MEMBERSHIP)).toBe(0);
   });
 
   it('membership confirm at the three-current-club cap records a former membership and resolves the card', async () => {
@@ -745,13 +746,11 @@ describe('POST /register/wizard/club_affiliations/submit — per-card flow', () 
     expect(readBootstrapStatus(leadershipCblId)).toBe('claimed');
     expect(readTaskState(MEMBER_LEADERSHIP)).toBe('completed');
 
-    // Claiming bootstrap leadership creates the member's first club affiliation,
-    // which fires the one-time club-join Active Player grant for a Tier 0 member.
-    expect(clubJoinGrantCount(MEMBER_LEADERSHIP)).toBe(1);
-    expect(isActivePlayer(MEMBER_LEADERSHIP)).toBe(1);
-    // That period is earned by belonging to the club, so it never counts toward
-    // leading it in the same step: a Tier 0 member without a current period
-    // joins the club and is not made a co-leader.
+    // Confirming an old club is not a first-time join, so it gives no Active
+    // Player period, and a Tier 0 member without one belongs to the club and is
+    // not made a co-leader.
+    expect(clubJoinGrantCount(MEMBER_LEADERSHIP)).toBe(0);
+    expect(isActivePlayer(MEMBER_LEADERSHIP)).toBe(0);
     expect(readCurrentAffiliationCount(MEMBER_LEADERSHIP)).toBe(1);
     expect(readLeaderClubIds(MEMBER_LEADERSHIP)).toEqual([]);
   });

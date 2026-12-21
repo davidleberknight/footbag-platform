@@ -187,19 +187,20 @@ export async function liftOwnAddressSuppression(memberId: string, address: strin
  * Clears a bounce once the member has opened a verification link sent to the
  * address, and turns back on the lists that bounce paused. Runs inside the
  * caller's token-consume transaction, so the proof and its effect land
- * together. A member whose address was not bounced is left as they are.
+ * together. A member whose address was not bounced is left as they are. Returns
+ * whether there was a bounce to clear.
  *
  * Only a member's recovery is audited. A registrant whose first verification
  * mail bounced recovers through this same path before onboarding finishes,
  * and the audit log holds no row about someone who is not a member.
  */
-export function recoverBouncedAddressInTx(memberId: string, nowIso: string): void {
+export function recoverBouncedAddressInTx(memberId: string, nowIso: string): boolean {
   const cleared = sesFeedback.clearBouncedForMember.run(nowIso, memberId, memberId);
-  if (cleared.changes === 0) return;
+  if (cleared.changes === 0) return false;
   const restored = mailingListSubscriptions.restoreBouncedForMember.run(
     nowIso, nowIso, memberId, memberId,
   );
-  if (!isMember(memberId)) return;
+  if (!isMember(memberId)) return true;
   appendAuditEntry({
     actionType: 'email.address_recovered',
     actorType: 'member',
@@ -209,6 +210,7 @@ export function recoverBouncedAddressInTx(memberId: string, nowIso: string): voi
     reasonText: 'Member confirmed a bounced address works again through a verification link',
     metadata: { restored_lists: restored.changes },
   });
+  return true;
 }
 
 /** The page the unsubscribe address opens, and the page its button lands on. */

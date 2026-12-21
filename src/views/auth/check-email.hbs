@@ -16,7 +16,7 @@
       {{! The wording cannot say whether anything was sent without telling a
           stranger whether the address has an account, so it claims no change
           and reads neutral. }}
-      {{> outcome-notice text="If an unverified account exists for that email, a new verification link has been sent." tone='info'}}
+      {{> outcome-notice text="If an unverified account exists for that email, a verification link is on its way. We send at most one a minute, so if you asked twice, look for the first one." tone='info'}}
     {{else}}
       <p>
         Registration successful! Please check your email to verify your account.
@@ -46,7 +46,11 @@
       </div>
     </form>
 
-    <p class="fs-sm">If that mailbox can no longer receive mail, register again using an address you can read, or email <a href="mailto:admin@footbag.org">admin@footbag.org</a> for help.</p>
+    {{#if content.sentTo}}
+      <p class="fs-sm">We sent it to {{content.sentTo}}. If that is not right, or you can no longer read that mailbox, register again using an address you can read.</p>
+    {{else}}
+      <p class="fs-sm">If you can no longer read that mailbox, register again using an address you can read.</p>
+    {{/if}}
   </section>
 </div>
 {{#if content.turnstileSiteKey}}

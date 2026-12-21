@@ -32,7 +32,9 @@ explain an entry or a missing one. Use `sqlite3 -readonly database/footbag.db`, 
      action type, read the code that writes both.
 6. **Check privacy by value, not field name.** Search the metadata and reason for each value, ids
    apart, that erasure clears from the people the entry names (`docs/DATA_MODEL.md`, "Anonymized-stub
-   requirement"), and for `@`, network addresses, browser names and typed text.
+   requirement"), and for `@`, network addresses, browser names and typed text. Ignore a match on a
+   test person's own label or on a two-letter region code. Report a private field that is empty in
+   this window if earlier entries fill it.
 7. **Check what must leave none:** the design passage's "What is not" list, above all anyone who was
    not a member when the entry was written.
 

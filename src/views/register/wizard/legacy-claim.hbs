@@ -33,13 +33,9 @@
             {{#if this.eventsAttended.length}}
               <div class="candidate-card-meta text-muted fs-sm">Events: {{#each this.eventsAttended}}{{#if @index}}, {{/if}}{{this.title}} ({{this.year}}){{/each}}</div>
             {{/if}}
-            {{#if this.bioExcerpt}}<div class="candidate-card-meta text-muted fs-sm">{{this.bioExcerpt}}</div>{{/if}}
             {{#if this.isHof}}<div class="candidate-card-meta">Hall of Fame</div>{{/if}}
             {{#if this.isBap}}<div class="candidate-card-meta">Big Add Posse</div>{{/if}}
             {{#if (eq this.cardKind 'claim')}}
-              {{#if this.nameMatchOnly}}
-                <p class="fs-sm">This old account was found by name match, and same-name coincidences happen. Only claim it if it is really yours.</p>
-              {{/if}}
               <form method="POST" action="/register/wizard/legacy_claim/claim" class="candidate-card-action">
                 <input type="hidden" name="accountId" value="{{this.accountId}}" />
                 <input type="hidden" name="recordId" value="{{this.recordId}}" />
@@ -49,14 +45,18 @@
               <p class="fs-sm">These results were found by name match, and same-name coincidences happen. Only claim them if they are really yours.</p>
               <p class="candidate-card-action"><a href="{{this.claimRecordHref}}" class="btn btn-primary">Review and Claim These Results</a></p>
             {{else if (eq this.cardKind 'claim_with_surname')}}
-              <p class="fs-sm">The surname on these results is {{this.differingSurname}}, not the one on your account.</p>
-              <form method="POST" action="/register/wizard/legacy_claim/claim-with-surname" class="candidate-card-action">
-                <input type="hidden" name="accountId" value="{{this.accountId}}" />
-                <input type="hidden" name="recordId" value="{{this.recordId}}" />
-                <button type="submit" class="btn btn-primary">This Is Me, I Used the Surname {{this.differingSurname}}</button>
-              </form>
+              {{#if this.differingSurname}}
+                <p class="fs-sm">The surname on these results is {{this.differingSurname}}, not the one on your account.</p>
+                <form method="POST" action="/register/wizard/legacy_claim/claim-with-surname" class="candidate-card-action">
+                  <input type="hidden" name="accountId" value="{{this.accountId}}" />
+                  <input type="hidden" name="recordId" value="{{this.recordId}}" />
+                  <button type="submit" class="btn btn-primary">This Is Me, I Used the Surname {{this.differingSurname}}</button>
+                </form>
+              {{else}}
+                <p class="fs-sm">The name on this old account has no surname to compare with yours.</p>
+              {{/if}}
             {{else if (eq this.cardKind 'needs_admin')}}
-              <p class="fs-sm">We found this old account by name only. If it is yours, add the email address you used on the old site below to link it here.</p>
+              <p class="fs-sm">We found this old account by name only. If it is yours, add the email address you used on the old site below. If that does not help, choose "I Had One but Cannot Find It" and check your date of birth.</p>
             {{/if}}
           </li>
         {{/each}}
@@ -89,7 +89,11 @@
         answer. }}
     {{#if content.showNoLinkAnswers}}
       <form method="POST" action="/register/wizard/legacy_claim/continue-without-linking" class="card mb-4">
-        <p>This is your one chance to link your old footbag.org history to your account. Check the matches above, and add any email or surname you used on the old site below, before you carry on. If none of these suggestions is you, tell us which of these is true and carry on.</p>
+        {{#if content.candidates.length}}
+          <p>This is your one chance to link your old footbag.org history to your account. Check the matches above, and add any email or surname you used on the old site below, before you carry on. If none of these suggestions is you, tell us which of these is true and carry on.</p>
+        {{else}}
+          <p>This is your one chance to link your old footbag.org history to your account. New to footbag.org? Choose "I Never Had an Old Account" and carry on. If you had one, add any email or surname you used on the old site below.</p>
+        {{/if}}
         <button type="submit" name="no_link_answer" value="never_had_one" class="btn btn-outline">I Never Had an Old Account</button>
         <button type="submit" name="no_link_answer" value="cannot_find_it" class="btn btn-outline">I Had One but Cannot Find It</button>
       </form>

@@ -81,6 +81,34 @@ describe('POST /password/forgot — production byte-identity for exists vs not-e
   });
 });
 
+describe('POST /register — production identity for a new and a registered address', () => {
+  // Defect caught: the answer, the cookie it sets (signed, but readable) or the
+  // page it leads to tells a visitor which addresses already hold an account.
+  it('gives the same answer, the same cookie and the same page, whose address is only the one typed', async () => {
+    const app = createApp();
+    const submit = async (email: string, familyName: string) => {
+      const res = await request(app).post('/register').type('form').send({
+        email, givenNames: 'Live', familyName,
+        password: 'LivePass1!', confirmPassword: 'LivePass1!', bylaws_agreed: '1',
+      });
+      const flash = (res.get('Set-Cookie') ?? []).find((c) => c.startsWith('footbag_flash='))!.split(';')[0]!;
+      const page = await request(app).get('/register/check-email').set('Cookie', flash);
+      // The value without its signature, which follows the last dot.
+      const value = decodeURIComponent(flash).replace(/\.[^.]*$/, '').split(email).join('ADDRESS');
+      return { status: res.status, location: res.headers.location, value, page };
+    };
+    const fresh = await submit('fresh-prod@example.com', 'Newcomer');
+    const known = await submit(KNOWN_EMAIL, 'Returner');
+
+    expect(fresh.status).toBe(303);
+    expect({ status: known.status, location: known.location, value: known.value })
+      .toEqual({ status: fresh.status, location: fresh.location, value: fresh.value });
+    const typed = ['fresh-prod@example.com', KNOWN_EMAIL];
+    expect(fresh.page.text).toContain('fresh-prod@example.com');
+    expect(normalize(known.page.text, typed)).toBe(normalize(fresh.page.text, typed));
+  });
+});
+
 describe('POST /verify/resend — production byte-identity for unverified/verified/unknown', () => {
   it('all three cases produce an identical normalized body', async () => {
     const app = createApp();

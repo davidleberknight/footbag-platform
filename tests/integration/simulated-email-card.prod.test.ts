@@ -57,7 +57,7 @@ describe('member-login sent pages — production mode (SES_ADAPTER=live)', () =>
       .type('form')
       .send({ email: 'anyone@example.com' });
     expect(res.status).toBe(200);
-    expect(res.text).toContain('new verification link has been sent');
+    expect(res.text).toContain('a verification link is on its way');
     expect(res.text).not.toContain('Simulated Email (Dev)');
     expect(res.text).not.toMatch(/\/verify\/[A-Za-z0-9_-]+">CLICK THIS LINK</);
   });

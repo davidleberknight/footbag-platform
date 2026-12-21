@@ -449,23 +449,26 @@ describe('R15 to R23 status', () => {
     expect(candidateFor(m, { accountId: acct })).toMatchObject({ status: 'needs_admin', refusal: 'uncorroborated' });
   });
 
-  // Defect caught: an old account built from the site mirror, which carries no
-  // email and no date of birth, is withheld for corroboration no member could
-  // ever give, so the member cannot claim it or the record linked to it; or an
-  // account from the legacy member data is claimable on a name alone.
-  it('needs corroboration only for an account that carries something to corroborate against', () => {
+  // Defect caught: an old account is claimable on a name alone, by itself or
+  // through the record linked to it, because the account happens to hold nothing
+  // to check the member against; or a record with no account behind it is
+  // withheld for proof nobody could give.
+  it('needs corroboration for every old account, and for no record that has none', () => {
     const sn = surname();
     const m = insertMember(db, { real_name: `Max ${sn}` });
-    const mirrorPair = insertLegacyMember(db, { real_name: `Max ${sn}` });
-    const rec = insertHistoricalPerson(db, { person_name: `Max ${sn}`, legacy_member_id: mirrorPair });
-    expect(candidateFor(m, { recordId: rec })).toMatchObject({
-      accountId: mirrorPair, status: 'claimable', refusal: null, corroborated: false,
+    const recordOnly = insertHistoricalPerson(db, { person_name: `Max ${sn}` });
+    expect(candidateFor(m, { recordId: recordOnly })).toMatchObject({
+      accountId: null, status: 'claimable', refusal: null, corroborated: false,
     });
-    const mirrorLone = insertLegacyMember(db, { real_name: `Max ${sn}` });
-    expect(candidateFor(m, { accountId: mirrorLone })).toMatchObject({ status: 'claimable', corroborated: false });
-    // A placeholder date corroborates nothing, so it is nothing to corroborate against.
+    const barePair = insertLegacyMember(db, { real_name: `Max ${sn}` });
+    const rec = insertHistoricalPerson(db, { person_name: `Max ${sn}`, legacy_member_id: barePair });
+    expect(candidateFor(m, { recordId: rec })).toMatchObject({
+      accountId: barePair, status: 'needs_admin', refusal: 'uncorroborated',
+    });
+    const bareLone = insertLegacyMember(db, { real_name: `Max ${sn}` });
+    expect(candidateFor(m, { accountId: bareLone })).toMatchObject({ status: 'needs_admin', refusal: 'uncorroborated' });
     const placeholderDob = insertLegacyMember(db, { real_name: `Max ${sn}`, birth_date: '1900-01-01' });
-    expect(candidateFor(m, { accountId: placeholderDob })).toMatchObject({ status: 'claimable' });
+    expect(candidateFor(m, { accountId: placeholderDob })).toMatchObject({ status: 'needs_admin', refusal: 'uncorroborated' });
 
     const dumpLone = insertLegacyMember(db, { real_name: `Max ${sn}`, birth_date: '1971-04-05' });
     expect(candidateFor(m, { accountId: dumpLone })).toMatchObject({ status: 'needs_admin', refusal: 'uncorroborated' });

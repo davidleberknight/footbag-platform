@@ -152,7 +152,7 @@ describe('direct HP claim: surname match succeeds', () => {
       birth_date: '1980-01-01',
       login_email: `hp-country-${stamp}@example.com`,
       real_name: 'Bob Jones',
-      country: null,
+      city: null, region: null, country: null,
     });
     const personId = insertHistoricalPerson(db, {
       person_name: 'Bob Jones',
@@ -431,6 +431,7 @@ describe('transitive legacy claim through HP back-link', () => {
       legacy_member_id: legacyId,
       real_name: 'Backlink Target',
       country: 'AU',
+      birth_date: '1980-03-09',
     });
     const personId = insertHistoricalPerson(db, {
       legacy_member_id: legacyId,
@@ -439,7 +440,7 @@ describe('transitive legacy claim through HP back-link', () => {
     });
     const memberId = insertMemberReady(db, {
       slug: `hp_bt_${stamp}`,
-      birth_date: '1980-01-01',
+      birth_date: '1980-03-09',
       login_email: `hp-bt-${stamp}@example.com`,
       real_name: 'Backlink Target',
     });

@@ -233,11 +233,14 @@ async function postRegister(req: Request, res: Response, next: NextFunction): Pr
       return;
     }
     // No session cookie is set; the member must verify via email first.
-    // Stub-only: carry the recipient across the redirect so the dev card on
-    // /register/check-email scopes to this user's verify token, not everyone's.
-    if (config.sesAdapter === 'stub') {
-      writeFlash(res, req, FLASH_KIND.VERIFY_EMAIL_PENDING, form.email.toLowerCase().trim());
-    }
+    // Carry the typed address across the redirect, so the page can say where the
+    // mail went. The browser can read this cookie, so it never says whether the
+    // address already had an account; only where mail is captured instead of sent
+    // does it mark the submit that made the account, because the captured
+    // verification link shows only to the browser that just registered it.
+    const showCapturedLink = config.sesAdapter === 'stub' && result.created;
+    writeFlash(res, req, FLASH_KIND.VERIFY_EMAIL_PENDING,
+      `${showCapturedLink ? 'created' : 'sent'}:${form.email.toLowerCase().trim()}`);
     // The check-email page only reads the card, so the drain happens here.
     await simulatedEmailService.drainCapturedMail();
     res.redirect(303, '/register/check-email');
@@ -278,8 +281,11 @@ async function getCheckEmail(req: Request, res: Response, next: NextFunction): P
     // returns null and no card renders at all.
     const flash = readFlash(req);
     let recipientEmail: string | undefined;
+    let sentTo: string | undefined;
     if (flash?.kind === FLASH_KIND.VERIFY_EMAIL_PENDING) {
-      recipientEmail = flash.payload ?? undefined;
+      const payload = flash.payload ?? '';
+      sentTo = payload.slice(payload.indexOf(':') + 1) || undefined;
+      if (payload.startsWith('created:')) recipientEmail = sentTo;
       clearFlash(res, req);
     }
     // Filter to verify-email URLs only so a stale verify card from a prior
@@ -292,7 +298,7 @@ async function getCheckEmail(req: Request, res: Response, next: NextFunction): P
       emailPreview = { mode: 'dev', messages: [] };
     }
     res.render('auth/check-email', await identityAccessService.getCheckEmailPage(
-      { emailPreview, turnstileSiteKey: config.turnstileSiteKey, captchaStubbed: config.captchaAdapter === 'stub' },
+      { sentTo, emailPreview, turnstileSiteKey: config.turnstileSiteKey, captchaStubbed: config.captchaAdapter === 'stub' },
     ));
   } catch (err) {
     next(err);

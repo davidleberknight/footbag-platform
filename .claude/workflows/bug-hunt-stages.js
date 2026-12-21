@@ -5,7 +5,7 @@ export const meta = {
   phases: [
     { title: 'Hunt', detail: 'one agent per pack, each probing its own candidates' },
     { title: 'Refute', detail: 'Opus, fresh context, real or not, pooled', model: 'opus' },
-    { title: 'Cluster', detail: 'Sonnet, proposed findings-file entries', model: 'sonnet' },
+    { title: 'Cluster', detail: 'Opus, merges and writes the findings-file entries', model: 'opus' },
   ],
 }
 
@@ -30,11 +30,10 @@ const CANDIDATES = {
       severity: { type: 'string', enum: ['Catastrophic', 'High', 'Medium', 'Low'] },
       confidence: { type: 'number' }, governing: { type: 'string' }, probe: PROBE,
     }, required: ['id', 'title', 'layer', 'file', 'line', 'trace', 'cls', 'severity', 'confidence', 'governing', 'probe'] } },
-    rows: { type: 'object', properties: { met: { type: 'integer' }, broken: { type: 'integer' }, notReached: { type: 'integer' } }, required: ['met', 'broken', 'notReached'] },
     units: { type: 'array', items: { type: 'object', properties: { file: { type: 'string' }, status: { type: 'string', enum: ['read', 'not-reached'] } }, required: ['file', 'status'] } },
     questions: { type: 'array', items: { type: 'string' } },
   },
-  required: ['candidates', 'rows', 'units', 'questions'],
+  required: ['candidates', 'units', 'questions'],
 }
 const VERDICTS = {
   type: 'object',
@@ -67,7 +66,7 @@ const WRITE_CHECKED = 'Write it with the Write tool, never a shell redirect, the
     ? `\nTracked already, skip: ${args.tracked.map((t) => (typeof t === 'string' ? t : JSON.stringify(t))).join('; ')}`
     : ''
   const found = await parallel(args.packs.map((p) => () => agent(
-    `Read ${BRIEFS}HUNT_BRIEF.md and follow it.\nPack: ${p.file}\nOutcome rows: ${args.rowsDir}\nRows file: ${p.file.replace(/\.json$/, '.rows.json')}\nProbes: ${probes}${tracked}`,
+    `Read ${BRIEFS}HUNT_BRIEF.md and follow it.\nPack: ${p.file}\nProbes: ${probes}${tracked}`,
     { label: `hunt:${p.file.split('/').pop()}`, phase: 'Hunt', model: p.model, effort: 'medium', schema: CANDIDATES },
   )))
   const missing = args.packs.filter((_, i) => !found[i]).map((p) => p.file)
@@ -76,9 +75,6 @@ const WRITE_CHECKED = 'Write it with the Write tool, never a shell redirect, the
   const all = found.flatMap((f, i) => (f ? f.candidates.map((c) => ({ ...c, id: `${i}:${c.id}` })) : []))
   const notReached = found.flatMap((f) => (f ? f.units.filter((u) => u.status === 'not-reached').map((u) => u.file) : []))
   const questions = found.flatMap((f) => (f ? f.questions : []))
-  // Each hunter's rows are in a file beside its pack; only the counts come back.
-  const rows = { met: 0, broken: 0, notReached: 0 }
-  for (const f of found.filter(Boolean)) for (const k of Object.keys(rows)) rows[k] += f.rows[k]
   // A Low is not worth a refuter's tokens; it is kept with the Leads, marked unverified.
   const refutable = (c) => c.confidence >= CONFIDENCE && c.severity !== 'Low'
   const confident = all.filter(refutable)
@@ -110,12 +106,12 @@ const WRITE_CHECKED = 'Write it with the Write tool, never a shell redirect, the
     'with its owner. Keep every finding and Lead. Write one JSON object ' +
     `{ "findings": [...], "leads": [...], "questions": [...] } to ${args.resultsPath}. ${WRITE_CHECKED} Return the counts.\n` +
     `Findings:\n${JSON.stringify(real, null, 1)}\nLeads:\n${JSON.stringify(leads, null, 1)}\nQuestions:\n${JSON.stringify(questions, null, 1)}`,
-    { label: 'cluster', phase: 'Cluster', model: 'sonnet', effort: 'low', schema: CLUSTERED },
+    { label: 'cluster', phase: 'Cluster', model: 'opus', effort: 'medium', schema: CLUSTERED },
   )
   const written = clustered && clustered.file ? clustered.file : null
   if (!written) log(`results file not written: ${clustered ? clustered.error || 'no reason given' : 'the cluster agent returned nothing'}`)
   return {
     packs: args.packs.length, missing, candidates: all.length, refuted, real: real.length, leads: leads.length,
-    notReached, rows, resultsPath: written, resultsError: written ? null : (clustered && clustered.error) || 'not written',
+    notReached, resultsPath: written, resultsError: written ? null : (clustered && clustered.error) || 'not written',
   }
 

@@ -495,9 +495,9 @@ describe('birth-date disambiguation among tied same-name candidates', () => {
       // The account the email reached is claimable whatever the date says.
       expect(a?.status, `${memberDob}`).toBe('claimable');
       expect(a?.dob === 'identical', `${memberDob}`).toBe(corroborates);
-      // The namesake's record is offered too, claimable on the name; its own
-      // account carries nothing of the member's, so nothing corroborates it.
-      expect(b?.status, `${memberDob}`).toBe('claimable');
+      // The namesake's record is shown too, but its own account carries nothing
+      // of the member's, so nothing corroborates it and it cannot be claimed.
+      expect(b?.status, `${memberDob}`).toBe('needs_admin');
       expect(b?.corroborated, `${memberDob}`).toBe(false);
     }
   });

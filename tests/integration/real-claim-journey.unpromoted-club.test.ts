@@ -25,7 +25,7 @@ beforeAll(async () => {
     insertLegacyMember, insertLegacyClubCandidate, insertLegacyPersonClubAffiliation,
   } = await import('../fixtures/factories');
 
-  insertLegacyMember(db, { legacy_member_id: STATELESS_ID, real_name: 'Unpromoted Finn' });
+  insertLegacyMember(db, { legacy_member_id: STATELESS_ID, real_name: 'Unpromoted Finn', legacy_email: 'finn@legacy.test' });
   statelessCandidateId = insertLegacyClubCandidate(db, {
     legacy_club_key: 'legacy_club_unpromoted_fi',
     display_name: 'Helsinki Unpromoted Footbag',
@@ -39,7 +39,7 @@ beforeAll(async () => {
     legacy_club_candidate_id: statelessCandidateId,
   });
 
-  insertLegacyMember(db, { legacy_member_id: STATE_NEEDED_ID, real_name: 'Unpromoted Yank' });
+  insertLegacyMember(db, { legacy_member_id: STATE_NEEDED_ID, real_name: 'Unpromoted Yank', legacy_email: 'yank@legacy.test' });
   stateNeededCandidateId = insertLegacyClubCandidate(db, {
     legacy_club_key: 'legacy_club_unpromoted_us',
     display_name: 'Portland Unpromoted Footbag',

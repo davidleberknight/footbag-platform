@@ -42,6 +42,7 @@ import { identityAccessService } from '../services/identityAccessService';
 import { simulatedEmailService } from '../services/simulatedEmailService';
 import { memberService } from '../services/memberService';
 import { memberOnboardingService } from '../services/memberOnboardingService';
+import { legacyMatchingRules } from '../services/legacyMatchingService';
 import { clubService } from '../services/clubService';
 import { TEST_PERSONA_BIO_PREFIX } from './personaFactory';
 import { REAL_CLAIM_PASSWORD, realClaimEmail } from './realClaimLogin';
@@ -59,7 +60,7 @@ const bioFor = (): string =>
  * a message naming the record, so an operator who asked for an unusable record
  * is told which one and why instead of reading a server failure.
  */
-export type RealClaimRefusalKind = 'no_record' | 'no_usable_name';
+export type RealClaimRefusalKind = 'no_record' | 'no_usable_name' | 'no_proof';
 
 export class RealClaimRefusedError extends Error {
   constructor(readonly kind: RealClaimRefusalKind, message: string) {
@@ -98,13 +99,18 @@ export async function buildRealClaimJourney(legacyMemberId: string): Promise<Bui
           NULLIF(TRIM(hp.person_name), ''),
           NULLIF(TRIM(lm.display_name), '')
         )                       AS record_name,
+        lm.legacy_email         AS legacy_email,
+        lm.birth_date           AS birth_date,
         lm.claimed_by_member_id AS claimed_by_member_id
       FROM legacy_members AS lm
       LEFT JOIN historical_persons AS hp
         ON hp.legacy_member_id = lm.legacy_member_id
       WHERE lm.legacy_member_id = ?
     `)
-    .get(id) as { record_name: string | null; claimed_by_member_id: string | null } | undefined;
+    .get(id) as {
+      record_name: string | null; legacy_email: string | null;
+      birth_date: string | null; claimed_by_member_id: string | null;
+    } | undefined;
   if (!record) {
     throw new RealClaimRefusedError(
       'no_record',
@@ -125,6 +131,19 @@ export async function buildRealClaimJourney(legacyMemberId: string): Promise<Bui
     throw new RealClaimRefusedError(
       'no_usable_name',
       `buildRealClaimJourney: legacy record ${id} carries no registration-valid name (${JSON.stringify(record.record_name)}); choose a record that carries a full name.`,
+    );
+  }
+  // Every old account needs a matching email address or date of birth. The old
+  // address proves it where the account holds one; otherwise the registrant
+  // gives the account's own date of birth. An account with neither is refused
+  // before anything is written, because nobody could claim it.
+  const provingBirthDate = !record.legacy_email && record.birth_date
+    && !legacyMatchingRules.isPlaceholderBirthDate(record.birth_date)
+    ? record.birth_date : null;
+  if (!record.legacy_email && !provingBirthDate) {
+    throw new RealClaimRefusedError(
+      'no_proof',
+      `buildRealClaimJourney: legacy record ${id} carries no email address and no usable date of birth, so it cannot be claimed; choose another record.`,
     );
   }
   const email = realClaimEmail(id);
@@ -169,26 +188,24 @@ export async function buildRealClaimJourney(legacyMemberId: string): Promise<Bui
   //    values are synthetic and obviously test (the claimed record's own migrated
   //    data is what the crawl verifies, not these); the city carries the
   //    obviously-synthetic signal, and the country has to be a real one because
-  //    the location rules hold a changed country to the canonical set.
+  //    the location rules hold a changed country to the canonical set. The date
+  //    of birth is synthetic too, unless it is what proves the old account.
+  const [year, month, day] = (provingBirthDate ?? '2008-08-08').split('-').map((part) => String(Number(part)));
   const details = memberOnboardingService.processPersonalDetailsSubmit(
     memberId, 'Testville', 'US-OR', 'United States',
-    { day: '8', month: '8', year: '2008' }, 'undisclosed', '2000', true,
+    { day: day!, month: month!, year: year! }, 'undisclosed', '2000', true,
   );
   if (details.kind === 'validation_error') {
     throw new Error(`buildRealClaimJourney: personal details refused: ${details.message}`);
   }
 
   // 5. Claim the real legacy record through the claim step, as a person does:
-  //    the registrant carries the record's own name, which reaches an old
-  //    account that holds no email or date of birth; where the account does hold
-  //    an old address, it is declared first so the account is corroborated. The
+  //    the registrant carries the record's own name, and where the account holds
+  //    an old address it is declared first so the account is corroborated. The
   //    claim is held, not written, until onboarding completes, and the held
   //    claim is what surfaces the record's club cards below.
-  const legacyRow = db
-    .prepare('SELECT legacy_email FROM legacy_members WHERE legacy_member_id = ?')
-    .get(id) as { legacy_email: string | null } | undefined;
-  if (legacyRow?.legacy_email) {
-    memberOnboardingService.processAddAnchor(memberId, 'old_email', legacyRow.legacy_email);
+  if (record.legacy_email) {
+    memberOnboardingService.processAddAnchor(memberId, 'old_email', record.legacy_email);
   }
   const claimed = memberOnboardingService.processClaimCandidate(
     memberId, { accountId: id, recordId: null }, '127.0.0.1', false,

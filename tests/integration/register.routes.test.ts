@@ -46,6 +46,10 @@ beforeAll(async () => {
   createApp = await importApp();
 });
 
+afterEach(() => {
+  vi.useRealTimers();
+});
+
 afterAll(() => {
   cleanupTestDb(dbPath);
   try { fs.unlinkSync(TEST_ADMIN_FILE); } catch { /* ignore */ }
@@ -193,12 +197,13 @@ describe('POST /register', () => {
     }
   });
 
-  // Defect caught: the notice's key carries the time of the attempt rather than
-  // the attempt itself, so a retried send of one attempt mails the owner twice,
-  // or a key naming only the member swallows a later attempt the owner should
-  // hear about.
-  it('keys each account-exists notice on the attempt it reports', async () => {
+  // Defect caught: a key naming only the member, or the whole life of the
+  // account, swallows a later attempt the owner should hear about.
+  it('sends the owner a notice of its own for a later attempt', async () => {
     const app = createApp();
+    // Past the minute in which an address gets one notice.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.now() + 61_000);
     const res = await request(app)
       .post('/register')
       .type('form')
@@ -218,8 +223,7 @@ describe('POST /register', () => {
     ).all('member-existing-001') as Array<{ idempotency_key: string }>).map((r) => r.idempotency_key);
     db.close();
 
-    // This attempt and the one in the case above: one notice each, each key its
-    // own attempt's, so neither swallows the other.
+    // This attempt and the one in the case above: one notice each.
     expect(keys).toHaveLength(2);
     expect(new Set(keys).size).toBe(2);
     for (const k of keys) expect(k).toMatch(/^account_exists_notice:member-existing-001:./);
@@ -247,6 +251,8 @@ describe('POST /register', () => {
       return n;
     };
     const before = countNotices();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.now() + 122_000);
 
     // The registration ceiling is ten requests per address in the window.
     for (let i = 0; i < 10; i++) {
@@ -257,6 +263,45 @@ describe('POST /register', () => {
 
     const refused = await request(app).post('/register').type('form').send(body);
     expect(refused.status).toBe(429);
+  });
+
+  // Defect caught: someone who signs up twice with their own profile URL is told
+  // the URL is taken, by themselves; or the page answers a stranger that way too
+  // and so tells them the address holds an account.
+  it('treats a re-post of a profile URL as the owner\'s own repeat only when the password is theirs', async () => {
+    const app = createApp();
+    const submit = (password: string) => request(app).post('/register').type('form').send({
+      givenNames: 'Twice', familyName: 'Signer', email: 'twice-signer@example.com', slug: 'twice_signer',
+      password, confirmPassword: password, bylaws_agreed: '1',
+    });
+    expect((await submit('securepass123')).status).toBe(303);
+
+    const own = await submit('securepass123');
+    expect(own.status).toBe(303);
+    expect(own.headers.location).toBe('/register/check-email');
+    expect((await submit('some-other-pass')).status).toBe(422);
+
+    const db = new BetterSqlite3(dbPath, { readonly: true });
+    expect(db.prepare('SELECT COUNT(*) AS n FROM members WHERE login_email_normalized = ?')
+      .get('twice-signer@example.com')).toEqual({ n: 1 });
+    db.close();
+  });
+
+  // Defect caught: a mistyped address with no domain makes an account whose
+  // verification mail can never arrive.
+  it('refuses text that is no complete email address, on the email field, and creates nothing', async () => {
+    const app = createApp();
+    for (const [i, email] of ['jane', 'jane@', '@example.com', 'jane@example', 'jane doe@example.com'].entries()) {
+      const res = await request(app).post('/register').type('form').send({
+        givenNames: 'Jane', familyName: `Mistype${'abcde'[i]}`, email,
+        password: 'securepass123', confirmPassword: 'securepass123', bylaws_agreed: '1',
+      });
+      expect(res.status, email).toBe(422);
+      expect(res.text, email).toMatch(/class="form-field-error"/);
+    }
+    const db = new BetterSqlite3(dbPath, { readonly: true });
+    expect(db.prepare("SELECT COUNT(*) AS n FROM members WHERE family_name LIKE 'Mistype%'").get()).toEqual({ n: 0 });
+    db.close();
   });
 
   it('short password → 422 with error', async () => {
@@ -387,7 +432,7 @@ describe('POST /register', () => {
         bylaws_agreed: '1',
       });
     expect(res.status).toBe(422);
-    expect(res.text).toContain('must include your family name');
+    expect(res.text).toContain('must end with your whole family name');
   });
 
   it('single-character display name → 422 with error', async () => {
@@ -745,7 +790,7 @@ describe('POST /register', () => {
         slug: 'cool_handle',
       });
     expect(res.status).toBe(422);
-    expect(res.text).toContain('must contain your family name');
+    expect(res.text).toContain('must contain the last word of your family name');
   });
 
   it('user-provided slug collision → 422', async () => {

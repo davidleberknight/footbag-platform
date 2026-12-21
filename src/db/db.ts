@@ -136,6 +136,15 @@ function historyPageSql(alias: string): string {
     OR EXISTS (SELECT 1 FROM members_onboarded hp_m WHERE hp_m.historical_person_id = ${alias}.person_id))`;
 }
 
+// The member an imported roster row aliased `alias` describes, or NULL. Most
+// rows carry only the old account id, so both links are read. The competition
+// record wins when two members each hold one, so a row never stands for two.
+function rosterMemberIdSql(alias: string): string {
+  return `COALESCE(
+    (SELECT rm.id FROM members_onboarded AS rm WHERE rm.historical_person_id = ${alias}.historical_person_id),
+    (SELECT rm.id FROM members_onboarded AS rm WHERE rm.legacy_member_id = ${alias}.legacy_member_id))`;
+}
+
 const ARCHIVE_YEAR_SQL = `CAST(substr(e.start_date, 1, 4) AS INTEGER)`;
 
 // What decides whether a member could register for the event `e` now, beyond
@@ -902,13 +911,11 @@ export const clubs = {
     SELECT country, COUNT(*) AS member_count
     FROM (
       SELECT
-        lcc.country                              AS country,
-        COALESCE(m.id, 'legacy_row:' || lpca.id) AS person_key
+        lcc.country AS country,
+        COALESCE(${rosterMemberIdSql('lpca')}, 'legacy_row:' || lpca.id) AS person_key
       FROM legacy_club_candidates AS lcc
       INNER JOIN legacy_person_club_affiliations AS lpca
         ON lpca.legacy_club_candidate_id = lcc.id
-      LEFT JOIN members_onboarded AS m
-        ON m.historical_person_id = lpca.historical_person_id
       WHERE
         lcc.country IS NOT NULL AND lcc.country != ''
         AND lpca.resolution_status IN ('confirmed_current', 'promoted', 'pending')
@@ -960,10 +967,9 @@ export const clubs = {
   // its member confirms or declines it in onboarding, or when an admin
   // de-lists club residue (which transitions it to 'former_only').
   // inferred_role lets the service also split out leaders and contacts.
-  // member_slug joins through members_searchable so a confirmed affiliation
-  // whose person has claimed a live, search-visible member account can link
-  // to that member's profile; NULL for everyone else (the searchable view
-  // keeps opted-out / unverified / purged profiles unlinkable).
+  // member_slug and the other member columns are NULL unless a member holds the
+  // identity and is neither deceased nor erased. A member who turned off member
+  // search is shown like any other: that choice governs search alone.
   get listMembersByClubId() { return db.prepare(`
     SELECT
       lpca.historical_person_id AS person_id,
@@ -971,7 +977,8 @@ export const clubs = {
       COALESCE(hp.person_name, lpca.display_name) AS person_name,
       lpca.inferred_role AS inferred_role,
       lpca.resolution_status AS resolution_status,
-      ms.id AS member_id,
+      -- Lets the service drop this row beside the member's live one.
+      ${rosterMemberIdSql('lpca')} AS member_id,
       ms.slug AS member_slug,
       ms.gender AS member_gender,
       ms.show_gender AS member_show_gender,
@@ -987,8 +994,10 @@ export const clubs = {
       ON lcc.id = lpca.legacy_club_candidate_id
     LEFT JOIN historical_persons AS hp
       ON hp.person_id = lpca.historical_person_id
-    LEFT JOIN members_searchable AS ms
-      ON ms.historical_person_id = lpca.historical_person_id
+    LEFT JOIN members_onboarded AS ms
+      ON ms.id = ${rosterMemberIdSql('lpca')}
+      AND ms.is_deceased = 0
+      AND ms.personal_data_purged_at IS NULL
     LEFT JOIN member_tier_current AS mtc
       ON mtc.member_id = ms.id
     LEFT JOIN member_active_player_current AS mapc
@@ -1004,10 +1013,9 @@ export const clubs = {
   // (joinClub, createClub, claimLeadership, the wizard confirm, the admin
   // assign) writes member_club_affiliations instead. A club created here has no
   // legacy candidate at all, so without this its roster could only ever be
-  // empty. Identity comes from members_active, matching the live leader list on
-  // the same page; the searchable view supplies the profile link and the
-  // member-visible decorations, so a member who opted out of member search is
-  // named but not linked, exactly as an unclaimed legacy person is.
+  // empty. An erased member keeps their name but loses the profile link and the
+  // decorations; one who turned off member search is shown like any other,
+  // because that choice governs search alone.
   get listLiveMembersByClubId() { return db.prepare(`
     SELECT
       m.historical_person_id AS person_id,
@@ -1028,8 +1036,9 @@ export const clubs = {
     FROM member_club_affiliations AS mca
     INNER JOIN members_onboarded AS m
       ON m.id = mca.member_id
-    LEFT JOIN members_searchable AS ms
+    LEFT JOIN members_onboarded AS ms
       ON ms.id = m.id
+      AND ms.personal_data_purged_at IS NULL
     LEFT JOIN member_tier_current AS mtc
       ON mtc.member_id = m.id
     LEFT JOIN member_active_player_current AS mapc
@@ -1093,13 +1102,11 @@ export const clubs = {
     SELECT club_id, COUNT(*) AS member_count
     FROM (
       SELECT
-        lcc.mapped_club_id                      AS club_id,
-        COALESCE(m.id, 'legacy_row:' || lpca.id) AS person_key
+        lcc.mapped_club_id AS club_id,
+        COALESCE(${rosterMemberIdSql('lpca')}, 'legacy_row:' || lpca.id) AS person_key
       FROM legacy_person_club_affiliations AS lpca
       INNER JOIN legacy_club_candidates AS lcc
         ON lcc.id = lpca.legacy_club_candidate_id
-      LEFT JOIN members_onboarded AS m
-        ON m.historical_person_id = lpca.historical_person_id
       WHERE
         lpca.resolution_status IN ('confirmed_current', 'promoted', 'pending')
         AND lcc.mapped_club_id IS NOT NULL
@@ -1587,9 +1594,9 @@ export const legacyPersonClubAffiliations = {
        AND id != ?
   `); },
 
-  // Cap-hit confirm: the member said Yes but already holds three current clubs,
-  // so the Yes is recorded as former membership rather than a current one.
-  // Preserves the historical fact, resolves the card, and never blocks
+  // A Yes recorded as former membership rather than a current one: the member
+  // already holds three current clubs, or says the club is not active anymore.
+  // The club id is null where the old record has no live club. Preserves the historical fact, resolves the card, and never blocks
   // onboarding on a slot the member cannot free mid-wizard. Guarded by
   // status='pending' like the sibling transitions.
   get setResolutionStatusFormerOnly() { return db.prepare(`
@@ -4454,45 +4461,9 @@ export const account = {
     WHERE m.slug = ?
   `); },
 
-  get findMemberById() { return db.prepare(`
-    SELECT
-      m.id,
-      m.slug,
-      m.display_name,
-      m.bio,
-      m.city,
-      m.region,
-      m.country,
-      m.phone,
-      m.email_visibility,
-      m.is_admin,
-      m.is_hof,
-      m.is_bap,
-      mi.s3_key_thumb AS avatar_thumb_key,
-      mi.id           AS avatar_media_id
-    FROM members_active AS m
-    LEFT JOIN media_items AS mi
-      ON mi.id = m.avatar_media_id
-    WHERE m.id = ?
-      AND m.personal_data_purged_at IS NULL
-  `); },
-
   get getIsAdmin() { return db.prepare(`
     SELECT is_admin FROM members_active
     WHERE id = ? AND personal_data_purged_at IS NULL
-  `); },
-
-  // Read just the legacy_member_id linkage for an authenticated member.
-  // Used by the wizard's club_affiliations dispatcher to scope candidate
-  // queries to the member's own legacy identity (F1 anti-enumeration:
-  // candidates belonging to other members are unreachable at the query
-  // layer). Returns null when the member has not yet completed legacy_claim
-  // (legacy_member_id IS NULL).
-  get findLegacyMemberIdById() { return db.prepare(`
-    SELECT legacy_member_id
-      FROM members_active
-     WHERE id = ?
-       AND personal_data_purged_at IS NULL
   `); },
 
   // Used by the onboarding wizard to decide whether the legacy_claim task is
@@ -4941,16 +4912,6 @@ export const account = {
     FROM members_active WHERE id = ?
   `); },
 
-  get updateMemberFirstCompetitionYear() { return db.prepare(`
-    UPDATE members
-    SET
-      first_competition_year = ?,
-      updated_at             = ?,
-      updated_by             = 'onboarding_wizard',
-      version                = version + 1
-    WHERE id = ?
-  `); },
-
   get updateMemberShowCompetitiveResults() { return db.prepare(`
     UPDATE members
     SET
@@ -5049,7 +5010,7 @@ export const registration = {
   // already exists" notice reaches the real registered address. Matches any
   // non-purged member (verified or not), the same set checkEmailExists gates.
   get findForDuplicateNotice() { return db.prepare(`
-    SELECT id, login_email, email_verified_at
+    SELECT id, login_email, email_verified_at, password_hash
     FROM members
     WHERE login_email_normalized = ?
       AND personal_data_purged_at IS NULL
@@ -5510,6 +5471,8 @@ export const auditEntries = {
         'wizard.legacy_claim.never_had_account',
         'wizard.legacy_claim.cannot_find_record',
         'legacy.anchor_declared',
+        'claim.dispute_opened',
+        'claim.revert_applied',
         'legacy.auto_link_revert'
       )
     ORDER BY occurred_at DESC, id DESC
@@ -5852,6 +5815,18 @@ export const emailTemplates = {
 };
 
 export const outbox = {
+  // Whether a message whose key opens with this prefix was queued since a time.
+  // A range on the unique key, whose variable part here is always digits, which
+  // sort below '~'. Params: prefix, prefix, since.
+  get findQueuedSinceByKeyPrefix() { return db.prepare(`
+    SELECT 1 AS queued
+      FROM outbox_emails
+     WHERE idempotency_key >= ?
+       AND idempotency_key <  ? || '~'
+       AND created_at      >= ?
+     LIMIT 1
+  `); },
+
   // Operational depth probe: pending + sending rows are the deliverable
   // backlog; a growing count means the worker is down or SES is failing.
   get countBacklog() { return db.prepare(`
@@ -8674,6 +8649,8 @@ export const legacyClaim = {
   get reassertCuratedOverLegacyFields() { return db.prepare(`
     UPDATE members
     SET
+      city   = CASE WHEN ? = 1 AND country IS ? THEN NULL ELSE city END,
+      region = CASE WHEN ? = 1 AND country IS ? THEN NULL ELSE region END,
       country = CASE
         WHEN ? IS NOT NULL AND country IS ? THEN ?
         ELSE country END,
@@ -8777,7 +8754,7 @@ export const legacyClaim = {
 
   // Who holds a record, as an administrator adjudicating a link reads it.
   get findHolderForAdmin() { return db.prepare(`
-    SELECT m.id, m.slug, m.display_name, ${notPendingSql('m')} AS is_nameable
+    SELECT m.id, m.slug, m.display_name, m.is_deceased, ${notPendingSql('m')} AS is_nameable
     FROM members AS m WHERE m.id = ?
   `); },
 
@@ -8794,12 +8771,15 @@ export const legacyClaim = {
       AND personal_data_purged_at IS NULL
   `); },
 
+  // Junk and archived clubs are left out here as on the club cards.
   get listClubAffiliationsForPerson() { return db.prepare(`
     SELECT lcc.display_name
       FROM legacy_person_club_affiliations lpca
       JOIN legacy_club_candidates lcc
         ON lpca.legacy_club_candidate_id = lcc.id
      WHERE lpca.historical_person_id = ?
+       AND lcc.classification != 'junk'
+       AND lcc.lifecycle_state IS NULL
   `); },
 
   get listEventsAttendedByPerson() { return db.prepare(`
@@ -8942,7 +8922,8 @@ export const legacyMembers = {
   // merge so the claim can record which ones it filled. Param: (memberId).
   get findLegacyMergeSnapshot() { return db.prepare(`
     SELECT legacy_user_id, legacy_email, bio, birth_date, street_address, postal_code,
-           city, region, country, ifpa_join_date, first_competition_year
+           city, region, country, ifpa_join_date, first_competition_year,
+           is_hof, is_bap, hof_inducted_year
       FROM members WHERE id = ?
   `); },
 

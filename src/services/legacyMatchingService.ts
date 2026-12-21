@@ -12,8 +12,9 @@
  *     member ids, usernames and record aliases are not keys.
  *   - Units: an account and the record the pipeline linked to it are one
  *     candidate, reached through either half.
- *   - The surname rule and its basis (current surname, a middle name, or a
- *     declared former surname), the date-of-birth comparison with the legacy
+ *   - The surname rule and its basis (current surname, where the recorded
+ *     family name counts in full; a middle name; or a declared former
+ *     surname), the date-of-birth comparison with the legacy
  *     placeholder dates treated as no evidence, corroboration of an old
  *     account, confidence, the order cards are shown in, and each candidate's
  *     status: claimable, needing a former surname, needing an administrator,
@@ -33,12 +34,11 @@
  *   - Every rule is its own named function, so each is tested on its own and
  *     no other file computes a match, a confidence, corroboration or a surname
  *     result.
- *   - An old account that carries an email address or a non-placeholder date
- *     of birth is claimable only when the member's email or identical date
- *     corroborates it, however it is reached, alone or through the record
- *     linked to it. An account carrying neither (built from the site mirror)
- *     and a record with no account are claimable on the name and the surname
- *     rule.
+ *   - An old account is claimable only when the member's email or identical
+ *     non-placeholder date of birth corroborates it, whatever the account
+ *     carries and however it is reached, alone or through the record linked to
+ *     it. Only a record with no account is claimable on the name and the
+ *     surname rule.
  *   - A candidate whose surname differs from the member's needs a former
  *     surname, and the claim step offers to record the one it carries, only
  *     when something other than a declared old address reaches it. A declared
@@ -69,6 +69,7 @@ import {
 import { compareBirthDates, type RecordedBirthDateComparison } from '../lib/birthDate';
 import { claimAddressHash } from '../lib/claimAddressHash';
 import type { EvidenceStrength } from './identityAccessService';
+import { canonicalCountryName } from './countryUtils';
 import { foldNameWords, nameMatchParts, wordGroupIn, displaySurname } from './nameUtils';
 import { normalizeForMatch, nicknameAlternates, wholeNameVariants } from './nameVariantsService';
 
@@ -80,6 +81,8 @@ export interface MemberEvidence {
   firstGivenName: string;
   /** Folded later words of the member's name: family name and middle names. */
   possibleSurnames: string[];
+  /** Folded words of the recorded family name; empty when none is recorded. */
+  familyName: string[];
   formerSurnames: Array<{ anchorId: string; value: string; key: string }>;
   /** Normalized, and present only when verified. */
   loginEmail: string | null;
@@ -158,6 +161,7 @@ export interface MatchResult {
 interface MemberMatchRow {
   id: string;
   real_name: string;
+  family_name: string | null;
   login_email_normalized: string | null;
   email_verified_at: string | null;
   birth_date: string | null;
@@ -181,6 +185,7 @@ function readMemberEvidence(memberId: string): MemberEvidence | null {
     realName: m.real_name,
     firstGivenName: parts.first,
     possibleSurnames: parts.later,
+    familyName: foldNameWords(m.family_name),
     formerSurnames: anchors
       .filter((a) => a.anchor_type === 'former_surname')
       .map((a) => ({ anchorId: a.id, value: a.anchor_value, key: foldNameWords(a.anchor_value).join(' ') }))
@@ -199,16 +204,10 @@ function readMemberEvidence(memberId: string): MemberEvidence | null {
 
 // ── R6, R7: surname ─────────────────────────────────────────────────────────
 
-/**
- * R7. Passes when one of the member's possible surnames, or a declared former
- * surname, equals a whole word group among the target's possible surnames,
- * both sides folded the same way. The basis prefers the member's current
- * surname, then a middle name, then the first passing former surname.
- */
 // Surname particles never count as a surname on their own: "de" or "van" is
 // shared by unrelated families, so "Maria de Souza" must not reach "Maria de
 // Silva" through it. A particle still matches as part of a whole multi-word
-// former surname ("van der Berg").
+// surname ("van der Berg"), and as a member's whole family name ("Le").
 const SURNAME_PARTICLES: ReadonlySet<string> = new Set([
   'de', 'da', 'das', 'do', 'dos', 'du', 'del', 'della', 'der', 'den', 'di', 'la', 'le',
   'van', 'von', 'ter', 'ten', 'st', 'y', 'e', 'al', 'el', 'bin', 'ben', 'mac',
@@ -218,12 +217,38 @@ function isSurnameWord(word: string): boolean {
   return !SURNAME_PARTICLES.has(word);
 }
 
+/**
+ * Whether a whole surname, the recorded family name or a declared former one,
+ * is a surname of the target. One made only of particles ("Le") must be how
+ * the target ends, so it never meets the "Le" inside "Le Blanc".
+ */
+function wholeSurnamePasses(surname: readonly string[], target: readonly string[]): boolean {
+  if (surname.length === 0) return false;
+  return wordGroupIn(surname, surname.some(isSurnameWord) ? target : target.slice(-surname.length));
+}
+
+/**
+ * R7. Passes when the member's recorded family name, one of their possible
+ * surnames, or a declared former surname equals a whole word group among the
+ * target's possible surnames, both sides folded the same way. A one-word
+ * target has no surname apart from its first name, so only the recorded family
+ * name can equal it. The basis prefers the member's current surname, then a
+ * middle name, then the first passing former surname.
+ */
 function surnamePasses(
   evidence: MemberEvidence,
   targetName: string | null | undefined,
 ): { passes: boolean; basis: SurnameBasis | null } {
-  const target = nameMatchParts(targetName).later;
-  if (target.length === 0) return { passes: false, basis: null };
+  const parts = nameMatchParts(targetName);
+  const target = parts.later;
+  if (target.length === 0) {
+    return parts.first !== '' && wholeSurnamePasses(evidence.familyName, [parts.first])
+      ? { passes: true, basis: { kind: 'current' } }
+      : { passes: false, basis: null };
+  }
+  if (wholeSurnamePasses(evidence.familyName, target)) {
+    return { passes: true, basis: { kind: 'current' } };
+  }
   const lastWord = evidence.possibleSurnames[evidence.possibleSurnames.length - 1];
   if (lastWord && isSurnameWord(lastWord) && target.includes(lastWord)) {
     return { passes: true, basis: { kind: 'current' } };
@@ -231,8 +256,7 @@ function surnamePasses(
   const middles = evidence.possibleSurnames.slice(0, -1).filter(isSurnameWord);
   if (middles.some((w) => target.includes(w))) return { passes: true, basis: { kind: 'middle' } };
   for (const former of evidence.formerSurnames) {
-    const group = former.key.split(' ');
-    if ((group.length > 1 || isSurnameWord(group[0])) && wordGroupIn(group, target)) {
+    if (wholeSurnamePasses(former.key.split(' '), target)) {
       return { passes: true, basis: { kind: 'former', anchorId: former.anchorId } };
     }
   }
@@ -291,7 +315,7 @@ interface NameTarget {
  * pair, and the possible surnames must share a word group. Exact when the first
  * names are equal and the names end alike; a variant when reached through a
  * nickname pair or on a middle word only. A whole-name variant row is checked
- * by the caller.
+ * by the caller. A one-word name meets only the same one-word name.
  */
 function nameKeyFor(
   evidence: MemberEvidence,
@@ -299,7 +323,7 @@ function nameKeyFor(
   target: NameTarget,
 ): Extract<KeyHit, { key: 'name' }> | null {
   const t = nameMatchParts(target.name);
-  if (!t.first || t.later.length === 0) return null;
+  if (!t.first || (t.later.length === 0) !== (evidence.possibleSurnames.length === 0)) return null;
   const firstAgreement = memberFirstNames.get(t.first);
   if (!firstAgreement) return null;
   const surname = surnamePasses(evidence, target.name);
@@ -413,12 +437,13 @@ function dobComparison(memberDob: string | null, account: LegacyMemberRow | null
 /**
  * R10. Recorded only. People move, so a member's current country legitimately
  * differs from the country on their old account or record; a mismatch never
- * blocks or weakens a match. Country names are canonical English, so a plain
- * case and whitespace fold compares them.
+ * blocks or weakens a match. The old data spells one country several ways, so
+ * both sides are compared by the canonical name, and a spelling that names no
+ * country by a plain case and whitespace fold.
  */
 export function countrySignal(a: string | null, b: string | null): CountrySignal {
   if (!a || !b) return 'unknown';
-  const fold = (s: string) => s.trim().toLowerCase().replace(/\s+/g, ' ');
+  const fold = (s: string) => (canonicalCountryName(s) ?? s).trim().toLowerCase().replace(/\s+/g, ' ');
   return fold(a) === fold(b) ? 'agree' : 'mismatch';
 }
 
@@ -488,20 +513,6 @@ function corroborated(unit: Unit, sig: readonly Signal[]): boolean {
 }
 
 /**
- * R12. Whether an old account carries anything to corroborate against: an
- * email address or a non-placeholder date of birth. Accounts from the legacy
- * member data carry them; accounts the pipeline built from the site mirror
- * carry neither, so no member could ever corroborate one.
- */
-function canBeCorroborated(account: LegacyMemberRow | null): boolean {
-  if (!account) return false;
-  if ([account.legacy_email, account.legacy_email2, account.legacy_email3].some((e) => (e ?? '').trim() !== '')) {
-    return true;
-  }
-  return account.birth_date !== null && !isPlaceholderBirthDate(account.birth_date);
-}
-
-/**
  * R13. Two or more signals is high. One signal is medium when it is an email,
  * a date of birth or an exact name, and low when it is a name variant. A
  * disagreeing date or country never lowers it.
@@ -545,7 +556,7 @@ function statusFor(
     || (unit.recordId && evidence.heldRecordId && evidence.heldRecordId !== unit.recordId)) {
     return { status: 'hidden', refusal: 'incompatible_with_held', heldBy: null };
   }
-  if (unit.accountId && canBeCorroborated(unit.account) && !isCorroborated) return { status: 'needs_admin', refusal: 'uncorroborated', heldBy: null };
+  if (unit.accountId && !isCorroborated) return { status: 'needs_admin', refusal: 'uncorroborated', heldBy: null };
   if (!surnameOk) {
     // A declared old address is never proven, so a candidate it alone reaches
     // must not be shown with a differing surname: the card would hand over the
@@ -747,14 +758,26 @@ function shownCandidates(result: MatchResult): Candidate[] {
   return result.candidates.filter((c) => c.status !== 'hidden');
 }
 
+/**
+ * The candidates another member holds that the member may be told about. One
+ * reached only through an unproven declared address under a different surname
+ * is left out, as it is from the cards.
+ */
+function heldCandidates(result: MatchResult): Candidate[] {
+  return result.candidates.filter((c) => c.refusal === 'held_by_other'
+    && (c.surname.passes || !reachedOnlyByDeclaredAddress(c.hits)));
+}
+
 export const legacyMatchingService = {
   readMemberEvidence,
   match,
   shownCandidates,
+  heldCandidates,
   recheckInTx,
   evidenceStrength,
   auditEvidence,
   surnamePasses,
+  dobComparison,
   isPlaceholderBirthDate,
 };
 

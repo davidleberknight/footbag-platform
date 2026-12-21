@@ -87,7 +87,10 @@
  *     claim step during the one last attempt that answering "I had one but cannot find it"
  *     opens, which still takes a claim, and the club step once, to show a club-limit or
  *     needs-review notice beside the answer that caused it.
- *   - A membership card whose club has no live clubs row yet promotes its candidate when
+ *   - A Yes about a club the member says is not active anymore keeps the answer and the
+ *     activity signal and does nothing else: no membership, no leadership, no club created
+ *     or revived. A member with no other club reaches the wrap-up landing.
+ *   - A membership card confirmed as still active whose club has no live clubs row yet promotes its candidate when
  *     onboarding completes, which creates the club; every refusal is checked and the
  *     candidate's web address validated when the member answers. Where that club's country writes its
  *     addresses with states or provinces and the candidate carries none, the card asks
@@ -639,7 +642,9 @@ let replayMode: ReplayMode = 'off';
 
 // A held claim the claim rules now refuse: the record was taken by someone who
 // finished first, or marked deceased, while the answer was held.
-class HeldClaimUnavailable extends Error {}
+class HeldClaimUnavailable extends Error {
+  constructor(readonly candidate: Candidate | null) { super('held claim refused'); }
+}
 
 function errorCode(err: unknown): string | null {
   const code = (err as { code?: unknown } | null)?.code;
@@ -668,7 +673,7 @@ function dropReason(err: unknown): string {
 function recordHeldAnswerDropped(memberId: string, taskType: OnboardingTaskType, answerKind: string, err: unknown): void {
   const reason = dropReason(err);
   logger.warn('held onboarding answer dropped at completion', {
-    member_id: memberId, task_type: taskType, answer_kind: answerKind, reason,
+    memberId, taskType, answerKind, reason,
   });
   appendAuditEntry({
     actionType:    'wizard.held_answer.dropped',
@@ -684,7 +689,7 @@ function applyHeldClaim(memberId: string, claim: HeldClaim): void {
   const outcome = claim.withSurname
     ? identityAccessService.claimWithFormerSurnameInTx(memberId, claim.target)
     : identityAccessService.claimCandidateInTx(memberId, claim.target);
-  if (outcome.status === 'refused') throw new HeldClaimUnavailable();
+  if (outcome.status === 'refused') throw new HeldClaimUnavailable(outcome.candidate);
 }
 
 function applyHeldClubAnswer(memberId: string, answer: HeldClubAnswer): void {
@@ -719,7 +724,15 @@ function replayHeldAnswers(memberId: string, mode: 'rehearse' | 'apply'): { clai
       } catch (err) {
         if (!isDroppable(err)) throw err;
         claimNotApplied = true;
-        if (mode === 'apply') recordHeldAnswerDropped(memberId, 'legacy_claim', 'claim', err);
+        if (mode === 'apply') {
+          recordHeldAnswerDropped(memberId, 'legacy_claim', 'claim', err);
+          // The claim was refused like any other, so what they asked for and
+          // what they were shown is kept where a refused claim's is.
+          identityAccessService.recordClaimRefused(
+            memberId, claim.target, err instanceof HeldClaimUnavailable ? err.candidate : null,
+            appendAuditEntry, 'refused_at_claim',
+          );
+        }
       }
     }
     for (const answer of readHeldClubAnswers(memberId)) {
@@ -786,7 +799,7 @@ function withHeldAnswers<T>(memberId: string, read: () => T): T {
     return rehearseOnHeld(memberId, read);
   } catch (err) {
     logger.warn('wizard read fell back to unreplayed state', {
-      member_id: memberId, reason: dropReason(err),
+      memberId, reason: dropReason(err),
     });
     return read();
   }
@@ -1144,7 +1157,7 @@ function listWizardCardsForMember(memberId: string): WizardCard[] {
       isLeadership:        true as const,
       isDisambiguation:    false as const,
       questionLabel:       `Were you a leader or organizer of ${r.club_name}?`,
-      consequencesNote:    `The old footbag.org site listed you as a contact for ${r.club_name}. Confirming makes you a co-leader of the club, brings it back to active if it is inactive, and grants you a one-time Active Player period. Leading a club needs Tier 1 or higher, or an Active Player period you already hold, so without one, or if you already co-lead three clubs, you will be added as a member instead.`,
+      consequencesNote:    `The old footbag.org site listed you as a contact for ${r.club_name}. Confirming makes you a co-leader of the club and brings it back to active if it is inactive. Leading a club needs Tier 1 or higher, or an Active Player period you already hold, so without one, or if you already co-lead three clubs, you will be added as a member instead.`,
       candidateId:         r.candidate_id,
       clubId:              r.club_id,
       clubName:            r.club_name,
@@ -1181,7 +1194,8 @@ type ClubAffiliationsBranch =
   | 'declined'
   | 'confirmed'
   | 'cap_hit'
-  | 'needs_review';
+  | 'needs_review'
+  | 'former_only';
 
 interface ClubAffiliationsResult {
   branch: ClubAffiliationsBranch;
@@ -1274,7 +1288,7 @@ function submitMembershipResponse(
     candidateId,
     memberId,
     treatAsDecline ? 'decline' : 'confirm',
-    placement,
+    { ...placement, clubNotActive: activitySignal === 'not_active' },
   );
 
   // The activity signal feeds the viability predicate independently of the
@@ -1328,7 +1342,9 @@ function submitMembershipResponse(
             ? 'wizard.club_affiliations.declined'
             : result.branch === 'needs_review'
               ? 'wizard.club_affiliations.needs_review'
-              : 'wizard.club_affiliations.cap_hit',
+              : result.branch === 'former_only'
+                ? 'wizard.club_affiliations.former_only'
+                : 'wizard.club_affiliations.cap_hit',
       actorType:     'member',
       actorMemberId: memberId,
       entityType:    'legacy_person_club_affiliation',
@@ -1414,6 +1430,31 @@ function submitLeadershipResponse(
     return { branch: 'declined', classification: result.classification, actualRole: null, taskState };
   }
 
+  // They led it, and it is not active anymore: the answer is kept and nothing
+  // comes of it.
+  if (activitySignal === 'not_active') {
+    const formerRows = clubService.settleInactiveClubLeadershipInTx(candidateId, memberId);
+    appendAuditEntry({
+      actionType:    'wizard.club_affiliations.former_only',
+      actorType:     'member',
+      actorMemberId: memberId,
+      entityType:    'club_bootstrap_leader',
+      entityId:      candidateId,
+      metadata: {
+        kind:            'leadership',
+        activity_signal: activitySignal,
+        classification:  result.classification,
+        matched_gate:    result.matchedGate,
+        user_decision:   userDecision,
+        club_id:         leader.club_id,
+        former_membership_rows: formerRows,
+        signal_rows:     rows.length,
+      },
+    });
+    const taskState = maybeCompleteClubAffiliationsTask(memberId);
+    return { branch: 'former_only', classification: result.classification, actualRole: null, taskState };
+  }
+
   // 'confirm' OR 'correct': auto-promote regardless of classification.
   // claimLeadership inserts a flat co-leader row, or falls through to
   // affiliate-only when the club is at the cap or the member already co-leads
@@ -1422,7 +1463,13 @@ function submitLeadershipResponse(
   // and the task completion share the caller's transaction.
   const promote = clubService.claimLeadershipInTx(candidateId, memberId);
   appendAuditEntry({
-    actionType:    'wizard.club_affiliations.promoted',
+    // Promoted means a co-leader seat; an answer that only made them a member
+    // is a confirmation like any other.
+    actionType:    promote.capHit
+      ? 'wizard.club_affiliations.cap_hit'
+      : promote.actualRole === null
+        ? 'wizard.club_affiliations.confirmed'
+        : 'wizard.club_affiliations.promoted',
     actorType:     'member',
     actorMemberId: memberId,
     entityType:    'club_bootstrap_leader',
@@ -1529,13 +1576,13 @@ function applyClubCard(
   assertCandidateOwnership(memberId, candidateId, card);
   let placement: { listedClubId?: string; holdForReview?: boolean } = {};
   let reviewWith: string | null = null;
-  if (card === 'membership' && userDecision === 'confirm' && answer.promotion) {
+  if (card === 'membership' && userDecision === 'confirm') {
     // Read again here rather than trusted from when the member answered: the
     // listed club may have been archived, or the record settled, in between.
     const same = answer.sameClubId ? listedClubFor(candidateId, answer.sameClubId) : undefined;
     if (same) {
       placement = { listedClubId: same.id };
-    } else {
+    } else if (answer.promotion && activitySignal !== 'not_active') {
       try {
         promoteIfUnmappedInTx(memberId, candidateId, answer.promotion);
       } catch (err) {
@@ -1766,11 +1813,12 @@ function processClaimCandidate(
     transaction(() => completeTaskIfOutstanding(memberId, 'legacy_claim'));
     return advanceAfter(memberId, 'legacy_claim');
   }
-  if (!claimStepTakesAnswers(memberId)) {
-    return { kind: 'retry_same', flash: null };
-  }
   if (!target.accountId && !target.recordId) {
     return { kind: 'validation_error', formState: null, message: CLAIM_NO_LONGER_AVAILABLE };
+  }
+  if (!claimStepTakesAnswers(memberId)) {
+    identityAccessService.recordClaimRefused(memberId, target, null, auditOrHold(memberId), 'choice_already_held');
+    return { kind: 'retry_same', flash: null };
   }
   const limited = claimConfirmRateLimited(memberId, ip, target.recordId ?? target.accountId ?? undefined);
   if (limited) return limited;
@@ -1798,7 +1846,10 @@ function rehearseClaim(memberId: string, target: ClaimTarget, withSurname: boole
   } catch (err) {
     // A concurrent claimant holds the record already: the member was just shown
     // a claimable card, so they are told plainly it is someone else's.
-    if (err instanceof ConflictError || err instanceof ValidationError) return err.message;
+    if (err instanceof ConflictError || err instanceof ValidationError) {
+      identityAccessService.recordClaimRefused(memberId, target, null, auditOrHold(memberId), 'refused_at_claim');
+      return err.message;
+    }
     throw err;
   }
   if (refused) {
@@ -2132,6 +2183,7 @@ function claimHistoricalPersonAndCompleteTask(
     return;
   }
   if (!claimStepTakesAnswers(memberId)) {
+    identityAccessService.recordClaimRefused(memberId, target, null, auditOrHold(memberId), 'choice_already_held');
     throw new ValidationError(CLAIM_NO_LONGER_AVAILABLE);
   }
   identityAccessService.enforceHistoricalPersonClaimLimit(memberId, ip, personId);
@@ -2419,10 +2471,13 @@ async function processClubAffiliationsSubmit(
     const named = typeof body.sameClub === 'string' ? listedClubFor(candidateId, body.sameClub) : undefined;
     sameClubId = named?.id ?? null;
     try {
-      // Joining a listed club creates nothing, so it needs no region or address.
-      promotion = named
-        ? { region: clubRegion || null, externalUrl: null }
-        : await prepareCardPromotion(candidateId, clubRegion || null);
+      // Joining a listed club creates nothing, so it needs no region or address,
+      // and neither does a club the person says is not active anymore.
+      if (rawSignal !== 'not_active') {
+        promotion = named
+          ? { region: clubRegion || null, externalUrl: null }
+          : await prepareCardPromotion(candidateId, clubRegion || null);
+      }
     } catch (err) {
       if (err instanceof ValidationError) {
         return { kind: 'validation_error', formState: null, message: err.message };
@@ -2489,6 +2544,8 @@ async function processClubAffiliationsSubmit(
   if (result.taskState === 'completed') {
     return advanceAfter(memberId, 'club_affiliations');
   }
+  // A Yes about a club that is gone added no club, so no notice says one was.
+  if (result.branch === 'former_only') return { kind: 'retry_same', flash: null };
   return {
     kind: 'retry_same',
     flash: {

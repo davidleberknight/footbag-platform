@@ -3,13 +3,15 @@
 # 1. Work in flight. Claude Code passes the session's own task registry in the Stop
 #    input (background_tasks: background shell commands, subagents, monitors,
 #    workflows), so only what this session started is ever named, never a process the
-#    maintainer started himself. When the registry holds a task and the final message
-#    has no line starting "Still running:", or ends by claiming "Session done", block:
+#    maintainer started himself. A message claiming "Session done" while the registry
+#    holds a task blocks. A subagent reports back on its own, so it needs no status line.
+#    Any other task blocks once per distinct set when no line starts "Still running:":
 #    Claude stops each task whose work is done with TaskStop, including any dev server
 #    it started, and names on that line each one it is deliberately leaving up.
 #    Scheduled wakeups (session_crons, from /loop and ScheduleWakeup) are deliberate
 #    and not checked.
-# 2. Closing status. The final message, fenced blocks aside, ends with a last line
+# 2. Closing status, never asked for while a task runs or on a continuation. The final
+#    message, fenced blocks aside, ends with a last line
 #    starting "Session done" or carries a "Not done:" list. A message whose last line
 #    asks a question is exempt (guard-question-quality.sh governs it), and so is plan
 #    mode. A message with a question line anywhere but a last line that is not a
@@ -34,7 +36,15 @@ tasks="$(jq -r '.background_tasks // [] | map("- " + (.type // "task") + " " + (
 if [ -n "$tasks" ]; then
   claims_done=0
   printf '%s\n' "$last" | grep -Eq "$done_re" && claims_done=1
-  if [ "$claims_done" -eq 1 ] || ! printf '%s\n' "$msg" | grep -Eq '^[[:space:]]*([-*][[:space:]]+)?(\*\*)?Still running:'; then
+  linger="$(jq -r '[.background_tasks[]? | select(.type != "subagent") | .id] | sort | join(",")' <<<"$input" 2>/dev/null)"
+  seen="$(jq -r '.scratchpad_dir // empty' <<<"$input" 2>/dev/null)"
+  seen="${seen:-${TMPDIR:-/tmp}}/.background-seen-$(jq -r '.session_id // "none"' <<<"$input" 2>/dev/null)"
+  ask=0
+  if [ -n "$linger" ] && [ "$(cat "$seen" 2>/dev/null)" != "$linger" ]; then
+    ask=1
+    printf '%s' "$linger" > "$seen"
+  fi
+  if [ "$claims_done" -eq 1 ] || { [ "$ask" -eq 1 ] && ! printf '%s\n' "$msg" | grep -Eq '^[[:space:]]*([-*][[:space:]]+)?(\*\*)?Still running:'; }; then
     dev=""
     if printf '%s' "$tasks" | grep -Eiq 'run_dev\.sh|scripts/dev\.sh|npm run dev|dev server'; then
       dev=' A dev server is among them: after stopping it, run lsof -t -i:3000 -i:4001 -i:3100 and kill any process still holding those ports, so no web server or worker outlives its task.'
@@ -79,6 +89,8 @@ fi
 printf '%s\n' "$last" | grep -Eq "$done_re" && exit 0
 printf '%s\n' "$body" | grep -Eq '^[[:space:]]*(\*\*)?Not done:' && exit 0
 printf '%s\n' "$last" | grep -Eq '\?[[:space:]*]*$' && exit 0
+[ -n "$tasks" ] && exit 0
+[ "$active" = true ] && exit 0
 note='Your message has no closing status. Before handing back, audit for loose ends: background shells and subagents this session started; each step of the approved plan, follow-on and closing steps included; any question owed to the human; whether every change was verified and its result reported; anything you said you would do. Do now whatever is yours and doable. Then end with a last line starting "Session done" if nothing remains, or a "Not done:" list giving each open item and whether it waits on you or on the human. List only what genuinely waits: an item already filed in the tracker, or a call the human makes at his own discretion, is not open. Committing, pushing and CI after a push are the maintainer'"'"'s: never list or mention them as owed.'
 jq -cn --arg n "$note" '{hookSpecificOutput:{hookEventName:"Stop",additionalContext:$n}}'
 exit 0

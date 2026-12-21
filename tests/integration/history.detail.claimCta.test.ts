@@ -169,7 +169,6 @@ describe('GET /history/:personId — every canonical record is public', () => {
     const res = await request(createApp()).get(`/history/${HP_NON_HONOR}`);
     expect(res.status).toBe(200);
     expect(res.text).toContain('Pat Smith');
-    expect(res.text).toContain('It is not a current member account.');
     expect(res.text).not.toContain(`/history/${HP_NON_HONOR}/claim`);
     expect(res.text).not.toMatch(/href="\/members\//);
   });

@@ -264,7 +264,7 @@ describe('registration-time conflict prompt', () => {
     const memberId = insertMember(db, {
       id: 'mem-conflict-new', slug: 'mem_conflict_new',
       login_email: 'conflict-new@example.com',
-      real_name: 'Carl Conflictsson', display_name: 'Carl Conflictsson',
+      real_name: 'Connie Conflictsson', display_name: 'C. Conflictsson',
       onboarding: 'none',
     });
     // The legacy-claim step renders only once personal details are on file.
@@ -329,7 +329,7 @@ describe('registration-time conflict prompt', () => {
     const memberId = insertMember(db, {
       id: 'mem-conflict-pending', slug: 'mem_conflict_pending',
       login_email: 'conflict-pending@example.com',
-      real_name: 'Ross Rivalsson', display_name: 'Ross Rivalsson',
+      real_name: 'Rhea Rivalsson', display_name: 'Rhea Rivalsson',
       onboarding: 'none',
     });
     insertOnboardingTask(db, memberId, 'personal_details', 'completed');
@@ -364,14 +364,13 @@ describe('registration-time conflict prompt', () => {
     });
     identity.identityAccessService.claimLegacyAccount('mem-conflict-owner-2', 'LM-conflict-2');
 
-    // A registrant sharing the LEGAL surname must not learn it exists here:
-    // matching on real_name and showing display_name would still link the
-    // public handle to the legal surname, so neither match nor display may
-    // consult real_name.
+    // A registrant whose whole name is the LEGAL name must not learn it exists
+    // here: a match on the legal name that showed the public handle would tie
+    // the one to the other.
     const legalMatchId = insertMember(db, {
       id: 'mem-conflict-legal', slug: 'mem_conflict_legal',
       login_email: 'conflict-legal@example.com',
-      real_name: 'Hans Hiddenlegal', display_name: 'Hans Hiddenlegal',
+      real_name: 'Greta Hiddenlegal', display_name: 'G. Hiddenlegal',
       onboarding: 'none',
     });
     insertOnboardingTask(db, legalMatchId, 'personal_details', 'completed');
@@ -379,16 +378,13 @@ describe('registration-time conflict prompt', () => {
       .get('/register/wizard/legacy_claim')
       .set('Cookie', cookieFor(legalMatchId));
     expect(legalPage.status).toBe(200);
-    // The registrant's own name renders on the wizard, so assert on the
-    // claimed record's names specifically.
-    expect(legalPage.text).not.toContain('Greta Hiddenlegal');
     expect(legalPage.text).not.toContain('Greta Showhandle');
 
-    // A registrant sharing the HANDLE surname sees the handle, never the
-    // legal name.
+    // A registrant whose own address is on the account sees the handle, never
+    // the legal name.
     const handleMatchId = insertMember(db, {
       id: 'mem-conflict-handle', slug: 'mem_conflict_handle',
-      login_email: 'conflict-handle@example.com',
+      login_email: 'conflict-claimed-2@old.example.com',
       real_name: 'Berta Showhandle', display_name: 'Berta Showhandle',
       onboarding: 'none',
     });

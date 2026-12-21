@@ -172,7 +172,7 @@ describe('a held answer that can no longer be replayed', () => {
     // Visible to an operator at the level production logs.
     expect(warn).toHaveBeenCalledWith(
       'held onboarding answer dropped at completion',
-      expect.objectContaining({ member_id: memberId, reason: dropped[0]!.reason }),
+      expect.objectContaining({ memberId, reason: dropped[0]!.reason }),
     );
     warn.mockRestore();
   });
@@ -391,6 +391,11 @@ describe('a held claim that can no longer be applied at completion', () => {
       "SELECT COUNT(*) AS n FROM club_insight_notes WHERE member_id = ? AND source_stage = 'onboarding_club_wrapup'",
       memberId,
     )).toBe(1);
+    // The lost claim is a refusal like any other, naming the account chosen, so
+    // an administrator can see what the member tried to claim.
+    expect((db.prepare(
+      "SELECT json_extract(metadata_json, '$.account_id') AS account FROM audit_entries WHERE action_type = 'claim.refused' AND actor_member_id = ?",
+    ).all(memberId) as Array<{ account: string }>).map((r) => r.account)).toEqual([legacyId]);
     // Every answer that did not land is on the record, the claim first.
     expect(droppedFor(memberId)).toEqual([
       { task_type: 'legacy_claim', answer_kind: 'claim', reason: 'claim_refused' },

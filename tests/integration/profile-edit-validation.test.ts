@@ -15,7 +15,7 @@ import request from '../fixtures/supertestWithOrigin';
 import type { Test } from 'supertest';
 import BetterSqlite3 from 'better-sqlite3';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
-import { insertMember, insertMemberLink, insertSystemConfig, createTestSessionJwt } from '../fixtures/factories';
+import { insertMember, insertMemberDeclaredAnchor, insertMemberLink, insertSystemConfig, createTestSessionJwt } from '../fixtures/factories';
 import { rowPin, snapshotIds, oneRowAddedSince } from '../fixtures/rowPinning';
 import { REGION_CODE_MESSAGE, REGION_COUNTRY_MISMATCH_MESSAGE } from '../../src/services/memberLocationRules';
 
@@ -109,6 +109,23 @@ function postEdit(fields: Record<string, string>): Test {
       ...fields,
     });
 }
+
+// ── Names and emails given while signing up ─────────────────────────────────
+
+describe('former names and old emails given while signing up', () => {
+  // Defect caught: a member cannot see what they told us about their past, or
+  // sees somebody else's.
+  it('shows the member their own, and no other member theirs', async () => {
+    const db = new BetterSqlite3(dbPath);
+    insertMemberDeclaredAnchor(db, { member_id: MEMBER_ID, anchor_type: 'former_surname', anchor_value: 'Zqxmaiden' });
+    insertMemberDeclaredAnchor(db, { member_id: LINKED_ID, anchor_type: 'old_email', anchor_value: 'zqxother@old.test' });
+    db.close();
+    const own = await request(createApp()).get(`/members/${MEMBER_SLUG}/edit`).set('Cookie', ownCookie());
+    expect(own.status).toBe(200);
+    expect(own.text).toContain('Zqxmaiden');
+    expect(own.text).not.toContain('zqxother@old.test');
+  });
+});
 
 // ── Region required in the USA and Canada ────────────────────────────────────
 

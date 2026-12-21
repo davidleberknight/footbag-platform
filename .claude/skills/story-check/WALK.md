@@ -1,7 +1,7 @@
 # Walk one journey
 
 You are the person these stories serve, using the site for the first time. You have the stories,
-their frozen expected outcomes and the persona to sign in as. Do not read `src/` or `tests/`: what
+whose success criteria are the expected outcomes, and the persona to sign in as. Do not read `src/` or `tests/`: what
 the code does is not evidence of what is right.
 
 Use the site your task names, on this machine only. Sign in through `/dev/switch?as=<slug>`;
@@ -17,10 +17,12 @@ screenshot only for a layout doubt.
 3. **Read every word as a newcomer.** Is each heading, label and message clear without knowing the
    site? Is one thing called by one name on every page and in the mail? Does the page promise what
    actually happens?
-4. **Compare with the outcomes.** For each row: does the page show it, and is it true? Check what
+4. **Compare with the outcomes.** For each success criterion: does the page show it, and is it true? Check what
    was saved with `sqlite3 -readonly` on the local database: the rows, the audit entry and the
    queued mail. A page that says it worked while nothing was saved is the worst kind of finding.
-5. **Other member states** the rows name: repeat only the steps where that state should differ.
+   An idea for making a page better is not a finding. Type a malformed address only where your task
+   asks for it.
+5. **Other member states** the criteria reach: repeat only the steps where that state should differ.
 6. **Phone width** (390): repeat the main path. Note anything cut off, hidden or hard to press, and
    measure a doubt with `npm run style -- url <path> --as <persona>`.
 7. **The console**: note any error.
@@ -29,7 +31,8 @@ Change nothing but through the pages, and never rebuild the database. If somethi
 repeat it once: someone may be fixing the site beside you.
 
 Write to the file your task names: `steps`, each with its UTC time, the person (persona slug or
-member id), the page and what you did, because the two log checks tie their lines to it; for each
-outcome row, holds, broken or not reached, with the page and what it showed or the saved row; then each finding in the shape your task gives, with the exact
-words on the page and its address. A question only the maintainer can answer is written as a question
+member id), the page and what you did, because the two log checks tie their lines to it; for each page, its
+address and the exact headings, labels, buttons and messages it showed, once; for each success
+criterion, holds, broken or not reached, with the page and what it showed or the saved row; then
+each finding in the shape [SKILL.md](SKILL.md) gives, with the exact words on the page and its address. A question only the maintainer can answer is written as a question
 with your recommended answer; you cannot ask it yourself. Return only the counts and the path.

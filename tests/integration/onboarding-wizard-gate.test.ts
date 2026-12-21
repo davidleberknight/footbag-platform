@@ -148,6 +148,20 @@ describe('requireMember — membership authorization gate', () => {
     expect(res.headers.location).toContain('/register/wizard/');
   });
 
+  // Defect caught: someone still signing up who opens a member's address, or
+  // their own old bookmark, meets a dead end with no way back into signing up.
+  it('any member address sends a prospective member to their next step, and says nothing of whether it exists', async () => {
+    const memberId = insertPendingMember('gate_member_address');
+    insertMember(testDb, { slug: 'gate_real_member' });
+    for (const slug of ['gate_member_address', 'gate_real_member', 'nobody_here']) {
+      const res = await request(createApp())
+        .get(`/members/${slug}`)
+        .set('Cookie', cookieFor(memberId));
+      expect(res.status, slug).toBe(303);
+      expect(res.headers.location, slug).toBe('/register/wizard/personal_details');
+    }
+  });
+
   it('contact-admin is a member capability: a prospective member is routed to the wizard', async () => {
     const memberId = insertPendingMember('gate_contact_fenced');
     const res = await request(createApp())

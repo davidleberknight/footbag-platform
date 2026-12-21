@@ -112,6 +112,9 @@ question. Scope is fixed when the plan is approved, and work outside it is never
 recommended or asked about. When the approved work is done and nothing in scope waits on the
 human, the final message reports it and its last line is `Session done`. When an in-scope
 question remains, the session is not done: the message ends with that question.
+What is still running, what is left and whether the session is done are reported once, at the end
+of the final report, never in each message, apart from the `Still running:` line the Stop hook
+asks for.
 Re-gate only for a real reason:
 
 - A new material decision the plan did not anticipate, or a finding that contradicts the plan's premise or makes the work materially larger or different than approved.

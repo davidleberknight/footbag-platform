@@ -58,10 +58,15 @@
  *     that folding changes creates nothing: `registerMember` answers
  *     `slug_folded` so the member sees the permanent URL before it is fixed. That
  *     answer depends only on the typed text, never on whether the email exists.
+ *     A typed URL already held is refused before the address is looked at, so
+ *     it answers every address alike; only a submit whose password proves it is
+ *     the account's own repeat gets the "check your email" answer instead, and
+ *     the owner is mailed the account-exists notice either way.
  *     The administrator's correction folds the same way before its preview.
- *   - Registration-time conflict detection: a registrant whose surname
- *     matches an already-claimed record gets the prompted event and the
- *     wizard's "is one of these you?" card, which names no holder and offers
+ *   - Conflict detection when claiming: a registrant whose own evidence
+ *     reaches an already-claimed record under the claim's matching gets the
+ *     wizard's "is one of these you?" card, never for a holder who has died.
+ *     It names no holder and offers
  *     no way to write to an administrator; once a member, the registrant
  *     raises a dispute through the identity-link category of the contact-admin
  *     form
@@ -84,8 +89,9 @@
  *     included with the reason they are hidden and who holds them, plus every
  *     address that reached more than one account. Reads only
  *   - Revert of a confirmed claim by its claim-audit id (idempotent), and
- *     the admin dispute revert that pairs claim.dispute_opened with
- *     claim.revert_applied in one transaction; covers legacy-linked and
+ *     the admin dispute revert, whose one claim.revert_applied row lands in
+ *     the transaction that strips the claim; the claim.dispute_opened row is
+ *     written once, when the member files. Covers legacy-linked and
  *     HP-only claims alike. The revert is bound at three points: the resolving
  *     administrator may not be the member who filed the dispute; the record may
  *     only be one the dispute itself names, detected server-side when it was
@@ -97,7 +103,7 @@
  *     any claimed member on the platform. A disputed historical record clears
  *     whatever its provenance, so upholding a dispute always undoes the record
  *     it was about rather than only the links that trace to a legacy account.
- *     The forensic pair binds to the claim audit row that took the disputed
+ *     Both rows name the claim audit row that took the disputed
  *     record, and the revert clears a deceased flag the member's own deceased
  *     marking cascaded onto that record.
  *   - The claim-time field merge and its precedence ladder: the member's own
@@ -107,7 +113,8 @@
  *     record claimed after a legacy account re-asserts its values over exactly
  *     what the dump wrote (equality-matched, so nothing the member entered
  *     moves). Imported location is normalised through the shared member
- *     location rules, which NEVER throw here: a value that will not normalise
+ *     location rules and filled as one place, only when the member gave none of
+ *     it. Those rules NEVER throw here: a value that will not normalise
  *     is dropped and the member supplies it, because refusing would roll back
  *     the whole claim transaction over a defect in twenty-year-old data. The
  *     revert scrub is handed the same normalised values that were written, or
@@ -157,10 +164,9 @@
  *     record's name. A matching email alone never suffices, because a family's
  *     shared address sits on one member's account. Only admin-vetted evidence
  *     stands in for it.
- *   - An old account that carries an email or a date of birth needs the
- *     member's email or an identical date of birth, however it is reached. An
- *     account carrying neither (built from the site mirror) and a record with
- *     no account are claimable on the name and the surname rule.
+ *   - Every old account needs the member's email or an identical date of birth,
+ *     however it is reached and wherever it was imported from. Only a record
+ *     with no old account is claimable on the name and the surname rule.
  *   - Every row a claim writes names who acted: the member on a self-serve
  *     claim, the approving administrator on an applied link.
  *   - No card offers a control that can only be refused: the cards are the
@@ -285,14 +291,15 @@
 import { randomUUID, randomBytes } from 'crypto';
 import argon2 from 'argon2';
 import { hashPassword, CURRENT_PASSWORD_HASH_VERSION } from '../lib/passwordHash';
-import { accountExistsAttemptHash } from '../lib/accountExistsNoticeKey';
 // A password-reset or verify-resend token issued within the repeat window marks
 // a further request as the same request submitted twice. The rate-limit bucket
 // still counts every request, as anti-enumeration needs.
 import { REPEAT_REQUEST_SECONDS } from '../lib/repeatRequest';
-import { auth, registration, legacyClaim, legacyMembers, account, memberOnboarding, memberDiscipline, workQueue, declaredAnchors, MemberAuthRow, LegacyMemberRow, AlreadyClaimedRow, HistoricalPersonClaimRow } from '../db/db';
+import { auth, registration, legacyClaim, legacyMembers, account, memberOnboarding, memberDiscipline, outbox, workQueue, declaredAnchors, MemberAuthRow, LegacyMemberRow, AlreadyClaimedRow, HistoricalPersonClaimRow } from '../db/db';
 import { barredEmailHash } from '../lib/barredEmailHash';
-import { legacyMatchingService, type Candidate, type Confidence } from './legacyMatchingService';
+import {
+  legacyMatchingService, type Candidate, type Confidence, type DobOutcome, type MemberEvidence,
+} from './legacyMatchingService';
 import { transaction, rehearse, auditEntries } from '../db/db';
 import { accountTokenService } from './accountTokenService';
 import { emailService } from './emailService';
@@ -311,7 +318,6 @@ import { getCaptchaAdapter } from '../adapters/captchaAdapter';
 import { applyDevStagingBootstrapAdmin } from '../dev-bootstrap/runtime';
 import { ConflictError, ForbiddenError, NotFoundError, RateLimitedError, ServiceUnavailableError, ValidationError } from './serviceErrors';
 import { createSessionJwt } from './jwtService';
-import { compareBirthDates, type RecordedBirthDateComparison } from '../lib/birthDate';
 import { cleanUserText } from '../lib/textSanitizer';
 import { isUniqueConstraintError } from './sqliteRetry';
 import { appendAuditEntry, findOwnLatestAudit, isMember, type AuditAppendInput } from './auditService';
@@ -424,6 +430,9 @@ export interface RegisterContent {
 
 export interface CheckEmailContent {
   resent?: boolean;
+  /** The address just registered, as typed; the same line whether or not it
+   *  already had an account. Absent on a direct visit or a reload. */
+  sentTo?: string;
   emailPreview?: SimulatedEmailPreview;
   error?: string;
   fieldErrors?: FormFieldErrors;
@@ -496,7 +505,6 @@ export interface ClaimHpConfirmContent {
   isHof?: boolean;
   isBap?: boolean;
   firstNameWarning?: boolean;
-  bioExcerpt?: string | null;
   clubAffiliations?: string[];
   eventsAttended?: Array<{ title: string; year: number }>;
   memberSlug?: string;
@@ -513,26 +521,20 @@ export interface ClaimHpConfirmContent {
  * `cardKind` decides the card's one claim control, or that it has none. A
  * member who claims no card answers the step instead, which completes it:
  *  - `claim`: an old account (with its linked record, if any) the member's own
- *    evidence corroborates, or an old account with no record that carries
- *    nothing to corroborate against. Posts to the claim route.
- *  - `claim_record_page`: a competition record reached by name, alone or with
- *    an old account that carries nothing to corroborate against. Links to its
- *    confirmation page, which carries the first-name warning; confirming
- *    claims the linked account too.
+ *    email or date of birth corroborates. Posts to the claim route.
+ *  - `claim_record_page`: a competition record with no old account, reached by
+ *    name. Links to its confirmation page, which carries the first-name
+ *    warning.
  *  - `claim_with_surname`: reached by the member's evidence but carrying a
  *    different surname. Posts to the route that records that surname as a
- *    former surname and claims in one step.
- *  - `needs_admin`: an old account carrying an email or a date of birth that
- *    nothing of the member's matches. No claim control; adding the old email
- *    that reaches it makes it claimable here, during signup.
+ *    former surname and claims in one step. Where the old name is one word it
+ *    carries no surname to record, so the card says so and has no control.
+ *  - `needs_admin`: an old account neither the member's email nor their date
+ *    of birth matches. No claim control; adding the old email that reaches it,
+ *    or correcting the date of birth, makes it claimable here, during signup.
  */
 export interface LinkHistoryCandidate {
   cardKind: 'claim' | 'claim_record_page' | 'claim_with_surname' | 'needs_admin';
-  /**
-   * A `claim` card reached by name alone, which carries the same-name caution
-   * the record page's card does.
-   */
-  nameMatchOnly: boolean;
   /** Display copy: the name as it appears on the record, or the account. */
   displayName: string;
   /** How strong the match is and what found it. Never an anchor value. */
@@ -540,7 +542,7 @@ export interface LinkHistoryCandidate {
   /** The candidate's ids, posted back by the card's forms. */
   accountId: string | null;
   recordId: string | null;
-  /** The surname the target carries, on a `claim_with_surname` card. */
+  /** The surname the target carries, on a `claim_with_surname` card; null when its name is one word. */
   differingSurname: string | null;
   /** The confirmation page, on a `claim_record_page` card. */
   claimRecordHref: string | null;
@@ -548,8 +550,6 @@ export interface LinkHistoryCandidate {
   isHof: boolean;
   isBap: boolean;
   firstYear: number | null;
-  /** Truncated bio from the old account. Null when there is none. */
-  bioExcerpt: string | null;
   /** Club names from legacy_person_club_affiliations for this person. */
   clubAffiliations: string[];
   /** Events attended, newest first. */
@@ -625,7 +625,9 @@ export interface RegisteredMember {
 // created yet; the form is shown again holding the folded URL and saying so,
 // because the URL is permanent and the member sees it before it is fixed.
 export type RegisterResult =
-  | { status: 'registered' }
+  /** `created` is for deciding whether this browser may be shown the link a
+   *  switched-off mail service captured; nothing else on the page may differ. */
+  | { status: 'registered'; created: boolean }
   | { status: 'slug_folded'; slug: string; notice: string };
 
 // Lazy-initialised dummy argon2id hash used to equalise wall-clock between
@@ -912,7 +914,7 @@ function validateDisplayNameSurname(displayName: string, registrantSurnameKey: s
   // is what admits a member called "Belouin Ollivier" choosing to show
   // "B. Belouin Ollivier"; comparing last word to last word would refuse it.
   if (!surnameKeyMatchesName(registrantSurnameKey, displayName)) {
-    throw new ValidationError('Display name must include your family name.');
+    throw new ValidationError('Display name must end with your whole family name, as you typed it above.');
   }
 }
 
@@ -1033,7 +1035,7 @@ function validateSlug(
   // uniqueness still stand.
   const slugSurname = latinFold(surnameKey(registrantSurnameKey));
   if (slugSurname && !latinFold(slug).includes(slugSurname)) {
-    throw new ValidationError('Profile URL must contain your family name.');
+    throw new ValidationError('Profile URL must contain the last word of your family name.');
   }
 }
 
@@ -1048,37 +1050,45 @@ function validateSlug(
  */
 function enqueueAccountExistsNotice(
   existing: { id: string; login_email: string },
-  attemptHash: string,
 ): void {
-  // One notice per attempt, keyed on the member and a keyed hash of what the
-  // attempt submitted: the same attempt sent again collapses onto the notice
-  // already queued, and a different attempt still reaches the owner. A
+  // At most one a minute to an address, so a double click or a re-post sends
+  // one notice, and an attempt made later still reaches the owner. A
   // registration attempt changes nothing on the existing account, so it writes
   // no audit row; the outbox row is the record that the notice went.
+  const keyPrefix = `account_exists_notice:${existing.id}:`;
+  if (noticeQueuedJustNow(keyPrefix)) return;
   emailService.send({
     template: 'account_exists_notice',
     params: {},
     recipientEmail: existing.login_email,
     recipientMemberId: existing.id,
-    idempotencyKey: `account_exists_notice:${existing.id}:${attemptHash}`,
+    idempotencyKey: `${keyPrefix}${Date.now()}`,
     strict: true,
   });
 }
 
+/** Whether a notice whose key opens with this prefix was queued within the repeat window. */
+function noticeQueuedJustNow(keyPrefix: string): boolean {
+  const since = new Date(Date.now() - REPEAT_REQUEST_SECONDS * 1000).toISOString();
+  return outbox.findQueuedSinceByKeyPrefix.get(keyPrefix, keyPrefix, since) !== undefined;
+}
+
 /**
  * Tell the holder of an address an expulsion barred that it cannot register,
- * out of band, the way the account-exists notice is sent: one notice per
- * attempt, keyed on the barred hash and the attempt, strict so an outbox outage
- * fails as the other registration paths do. The address belongs to no member,
- * so the row names none.
+ * out of band, the way the account-exists notice is sent: at most one a minute,
+ * keyed on the barred hash, strict so an outbox outage fails as the other
+ * registration paths do. The address belongs to no member, so the row names
+ * none.
  */
-function enqueueBarredRegistrationNotice(address: string, barredHash: string, attemptHash: string): void {
+function enqueueBarredRegistrationNotice(address: string, barredHash: string): void {
+  const keyPrefix = `registration_refused_barred:${barredHash}:`;
+  if (noticeQueuedJustNow(keyPrefix)) return;
   emailService.send({
     template: 'registration_refused_barred',
     params: {},
     recipientEmail: address,
     recipientMemberId: null,
-    idempotencyKey: `registration_refused_barred:${barredHash}:${attemptHash}`,
+    idempotencyKey: `${keyPrefix}${Date.now()}`,
     strict: true,
   });
 }
@@ -1096,6 +1106,43 @@ function enqueueBarredRegistrationNotice(address: string, barredHash: string, at
 function isRegistrationRepeat(account: { id: string; email_verified_at: string | null }): boolean {
   return account.email_verified_at === null
     && accountTokenService.hasFreshQueuedToken(account.id, 'email_verify', 'verify:', REPEAT_REQUEST_SECONDS);
+}
+
+/**
+ * A registration naming a profile URL someone already holds. The page fills the
+ * URL in from the name, so a person registering again always sends one that is
+ * taken, by themselves. Answering "taken" for a new address but "check your
+ * email" for a registered one would let anybody test an address with a URL they
+ * know is taken, so the page answers "taken" to all of them except the person
+ * whose password for that address is right, who gets the same answer as any
+ * other repeat. Whoever submitted it, the owner of a registered address is told
+ * by mail.
+ *
+ * The password check costs the same whether or not the address has an account,
+ * and is counted against the address as a sign-in is, given back only when it
+ * proves the repeat, so it is never a free way to guess a password.
+ */
+async function isOwnRepeatOnTakenUrl(normalizedEmail: string, password: string): Promise<boolean> {
+  const barred = memberDiscipline.findBarredHash.get(barredEmailHash(normalizedEmail)) !== undefined;
+  const found = registration.findForDuplicateNotice.get(normalizedEmail) as
+    | { id: string; login_email: string; email_verified_at: string | null; password_hash: string | null }
+    | undefined;
+  const existing = barred ? undefined : found;
+  const bucketKey = `register-repeat:${normalizedEmail}`;
+  const rl = rateLimitHit(
+    bucketKey,
+    readIntConfig('login_rate_limit_max_attempts', 10),
+    readIntConfig('login_rate_limit_window_minutes', 15),
+  );
+  const matches = await argon2.verify(existing?.password_hash ?? await getDummyArgonHash(), password);
+  if (!existing) {
+    burnTokenIssuanceTiming();
+    return false;
+  }
+  if (!isRegistrationRepeat(existing)) enqueueAccountExistsNotice(existing);
+  if (!rl.allowed || !existing.password_hash || !matches) return false;
+  rateLimitRefund(bucketKey);
+  return true;
 }
 
 async function registerMember(
@@ -1162,6 +1209,12 @@ async function registerMember(
   if (!trimmedEmail) {
     throw new ValidationError('Email address is required.');
   }
+  // The browser checks the shape only where it is the browser, so the server
+  // is what keeps an account nobody can verify from holding a profile URL.
+  if (!/^[^\s@]+@[^\s@.]+(\.[^\s@.]+)+$/.test(trimmedEmail)) {
+    const message = 'Enter a complete email address, for example name@example.com.';
+    throw new ValidationError(message, { fieldErrors: { email: message } });
+  }
   if (password.length < MIN_PASSWORD_LENGTH) {
     throw new ValidationError(`Password must be at least ${MIN_PASSWORD_LENGTH} characters.`);
   }
@@ -1183,7 +1236,10 @@ async function registerMember(
   // existing-account checks below. Whether a URL is taken never depends on the
   // address, so refusing it first answers a new, a registered and a barred
   // address alike; refusing it only at the insert would answer just the new one.
+  // The one exception is a repeat the submitted password proves is the
+  // account's own.
   if (userProvidedSlug && registration.checkSlugExists.get(trimmedSlug) !== undefined) {
+    if (await isOwnRepeatOnTakenUrl(normalizedEmail, password)) return { status: 'registered', created: false };
     throw new ValidationError('This profile URL is already taken.');
   }
 
@@ -1210,9 +1266,6 @@ async function registerMember(
   const hash = await hashPassword(password);
   const now = new Date().toISOString();
 
-  const attemptHash = accountExistsAttemptHash(
-    trimmedGivenNames, trimmedFamilyName, trimmedDisplayName, normalizedEmail,
-  );
   // An address an expulsion barred creates nothing and gets the same response
   // as every other address, so the form tells nobody who was expelled. Checked
   // before the duplicate lookup, because the expelled account itself is still
@@ -1220,16 +1273,16 @@ async function registerMember(
   // account-exists notice.
   const barredHash = barredEmailHash(normalizedEmail);
   if (memberDiscipline.findBarredHash.get(barredHash)) {
-    enqueueBarredRegistrationNotice(trimmedEmail, barredHash, attemptHash);
-    return { status: 'registered' };
+    enqueueBarredRegistrationNotice(trimmedEmail, barredHash);
+    return { status: 'registered', created: false };
   }
 
   const existingAccount = registration.findForDuplicateNotice.get(normalizedEmail) as
     | { id: string; login_email: string; email_verified_at: string | null }
     | undefined;
   if (existingAccount) {
-    if (!isRegistrationRepeat(existingAccount)) enqueueAccountExistsNotice(existingAccount, attemptHash);
-    return { status: 'registered' };
+    if (!isRegistrationRepeat(existingAccount)) enqueueAccountExistsNotice(existingAccount);
+    return { status: 'registered', created: false };
   }
 
   // Insert with race-defensive catch:
@@ -1274,8 +1327,8 @@ async function registerMember(
         const raced = registration.findForDuplicateNotice.get(normalizedEmail) as
           | { id: string; login_email: string; email_verified_at: string | null }
           | undefined;
-        if (raced && !isRegistrationRepeat(raced)) enqueueAccountExistsNotice(raced, attemptHash);
-        return { status: 'registered' };
+        if (raced && !isRegistrationRepeat(raced)) enqueueAccountExistsNotice(raced);
+        return { status: 'registered', created: false };
       }
       if (msg.includes('slug')) {
         if (userProvidedSlug) {
@@ -1304,7 +1357,7 @@ async function registerMember(
   // account row records when it was created.
   await issueAndEnqueueVerifyEmail(id, trimmedEmail);
 
-  return { status: 'registered' };
+  return { status: 'registered', created: true };
 }
 
 export interface VerifyEmailResult {
@@ -1422,10 +1475,11 @@ async function issueAndEnqueueVerifyEmail(memberId: string, recipientEmail: stri
  * a member, so the audit log takes no row and the account row records when the
  * address was verified. An account already verified, holding its checklist,
  * changes nothing here: the verified mark and the checklist insert are each
- * conditional on the state they create being absent.
+ * conditional on the state they create being absent. Returns whether this proof
+ * is what verified the account.
  */
-function markAddressProvenInTx(memberId: string, now: string): void {
-  auth.markEmailVerified.run(now, now, memberId);
+function markAddressProvenInTx(memberId: string, now: string): boolean {
+  const newlyVerified = auth.markEmailVerified.run(now, now, memberId).changes > 0;
   const by = 'onboarding_service';
   const taskId = () => `mot_${randomUUID().replace(/-/g, '').slice(0, 24)}`;
   memberOnboarding.insertTaskListIfMissing.run(
@@ -1433,13 +1487,17 @@ function markAddressProvenInTx(memberId: string, now: string): void {
     taskId(), now, by, now, by, memberId,
     taskId(), now, by, now, by, memberId,
   );
+  return newlyVerified;
 }
 
 /**
  * Consume an email_verify token, mark the member verified, and return the
  * session inputs the controller needs to issue a JWT. Matching against the old
  * records happens in the wizard's claim step and nowhere else. Returns null if
- * the token is invalid, expired, or already used.
+ * the token is invalid, expired, or already used, and also when it proved nothing
+ * new: only a link that verifies the account or clears a bounce on its address
+ * signs anyone in, so a second outstanding link is spent and then answers as a
+ * spent one does.
  *
  * The onboarding checklist rows are created here, pending, in the same
  * transaction, because opening a wizard page must write nothing and this is the
@@ -1454,13 +1512,13 @@ async function verifyEmailByToken(rawToken: string): Promise<VerifyEmailResult |
     const c = accountTokenService.consumeIfUnusedInTx(rawToken, 'email_verify');
     if (!c) return null;
     const now = new Date().toISOString();
-    markAddressProvenInTx(c.memberId, now);
+    const newlyVerified = markAddressProvenInTx(c.memberId, now);
     // Opening a link sent to the address proves it receives mail, so a bounce
     // on it clears here, in the same transaction that spends the proof.
-    recoverBouncedAddressInTx(c.memberId, now);
-    return c;
+    const recovered = recoverBouncedAddressInTx(c.memberId, now);
+    return { ...c, didItsWork: newlyVerified || recovered };
   });
-  if (!consumed) return null;
+  if (!consumed?.didItsWork) return null;
 
   const row = auth.findMemberForSessionAfterVerify.get(consumed.memberId) as
     | { id: string; slug: string | null; password_version: number; is_admin: number }
@@ -1556,27 +1614,74 @@ interface RegistrationConflictMatch extends RegistrationConflictRecord {
 const CONFLICT_CARD_LIMIT = 5;
 
 /**
- * Same-name collision check against ALREADY-CLAIMED records: a registrant
- * whose surname (current or declared former) matches a claimed legacy
- * account or a claimed historical person gets the inline "is one of these
- * you?" prompt, catching collisions and impersonation at the earliest
- * point.
- *
- * `limit` caps the card so a common surname cannot flood it. It is a display
- * bound only: a filed dispute records the whole conflict set, because that set
- * is what later bounds an administrator's revert. Capping there would scan the
- * legacy accounts first, leave every historical record out once five legacy
- * matches were found, and refuse a revert on a record genuinely in conflict.
+ * The already-claimed records the member's own evidence reaches, by the claim
+ * step's matching: what the "is one of these you?" prompt shows, so a namesake
+ * by surname alone is never told who is a member. A competition record is named
+ * as its public page names it. An old account is named by its public handle,
+ * and only where that handle already carries the member's surname or their
+ * email or date of birth proves the account: matched on the legal name alone,
+ * the handle would be tied to it, which is itself a disclosure.
  */
-function detectRegistrationConflicts(
-  memberId: string,
-  limit: number = Number.POSITIVE_INFINITY,
-): RegistrationConflictMatch[] {
-  const out: RegistrationConflictMatch[] = [];
-  // The surname rule is the only piece this scan shares with the claim step's
-  // matching: it looks at already-claimed records, which matching never offers.
+function heldRecordsReachedBy(evidence: MemberEvidence): Array<RegistrationConflictMatch & { heldBy: string | null }> {
+  const out: Array<RegistrationConflictMatch & { heldBy: string | null }> = [];
+  for (const c of legacyMatchingService.heldCandidates(legacyMatchingService.match(evidence))) {
+    const record = c.recordId && legacyClaim.findMemberClaimingHp.get(c.recordId)
+      ? legacyClaim.findHistoricalPersonById.get(c.recordId) as HistoricalPersonClaimRow | undefined
+      : undefined;
+    if (record) {
+      out.push({
+        displayName:        record.person_name,
+        sourceLabel:        'Claimed competition record',
+        legacyMemberId:     null,
+        historicalPersonId: record.person_id,
+        heldBy:             c.heldBy,
+      });
+      continue;
+    }
+    const handle = c.accountId
+      ? (legacyMembers.findByLegacyMemberId.get(c.accountId) as LegacyMemberRow | undefined)?.display_name
+      : null;
+    if (handle && (c.corroborated || legacyMatchingService.surnamePasses(evidence, handle).passes)) {
+      out.push({
+        displayName:        handle,
+        sourceLabel:        'Claimed old footbag.org account',
+        legacyMemberId:     c.accountId,
+        historicalPersonId: null,
+        heldBy:             c.heldBy,
+      });
+    }
+  }
+  return out;
+}
+
+/** What the claim step's conflict prompt shows. A record whose holder has died
+ *  is left out: nobody is told a dead member's record might be theirs. */
+function conflictPromptRecords(memberId: string): RegistrationConflictRecord[] {
   const evidence = legacyMatchingService.readMemberEvidence(memberId);
-  if (!evidence) return out;
+  if (!evidence) return [];
+  return heldRecordsReachedBy(evidence)
+    .filter((m) => {
+      const holder = m.heldBy
+        ? legacyClaim.findHolderForAdmin.get(m.heldBy) as { is_deceased: number } | undefined
+        : undefined;
+      return !holder?.is_deceased;
+    })
+    .slice(0, CONFLICT_CARD_LIMIT)
+    .map((m) => ({ displayName: m.displayName, sourceLabel: m.sourceLabel }));
+}
+
+/**
+ * The whole conflict set a filed dispute records, uncapped, because that set is
+ * what later bounds an administrator's revert: every claimed old account or
+ * competition record carrying the member's surname (current or declared
+ * former), and every held one their own evidence reaches.
+ */
+function detectRegistrationConflicts(memberId: string): RegistrationConflictMatch[] {
+  const evidence = legacyMatchingService.readMemberEvidence(memberId);
+  if (!evidence) return [];
+  const out: RegistrationConflictMatch[] = heldRecordsReachedBy(evidence)
+    .map(({ heldBy: _heldBy, ...m }) => m);
+  const seen = new Set(out.map((m) => m.legacyMemberId ?? m.historicalPersonId));
   const surnamePasses = (name: string) => legacyMatchingService.surnamePasses(evidence, name).passes;
   const claimedLegacy = declaredAnchors.listClaimedLegacyForConflictScan.all() as Array<{
     legacy_member_id: string; display_name: string | null;
@@ -1586,7 +1691,7 @@ function detectRegistrationConflicts(
     // real_name would let a surname-matched registrant link a member's public
     // handle to their legal surname, which is itself a disclosure.
     const name = row.display_name;
-    if (!name) continue;
+    if (!name || seen.has(row.legacy_member_id)) continue;
     if (surnamePasses(name)) {
       out.push({
         displayName:        name,
@@ -1594,43 +1699,30 @@ function detectRegistrationConflicts(
         legacyMemberId:     row.legacy_member_id,
         historicalPersonId: null,
       });
-      if (out.length >= limit) return out;
     }
   }
   const claimedHp = declaredAnchors.listClaimedHpForConflictScan.all() as Array<{
     person_id: string; person_name: string;
   }>;
   for (const row of claimedHp) {
-    if (surnamePasses(row.person_name)) {
+    if (!seen.has(row.person_id) && surnamePasses(row.person_name)) {
       out.push({
         displayName:        row.person_name,
         sourceLabel:        'Claimed competition record',
         legacyMemberId:     null,
         historicalPersonId: row.person_id,
       });
-      if (out.length >= limit) return out;
     }
   }
   return out;
 }
 
-/** The same detection keyed on the member alone, for callers that hold no
- *  member row of their own. Returns nothing for a member that no longer
- *  exists, which fails a dispute's record binding closed. */
-function detectRegistrationConflictsForMember(memberId: string): RegistrationConflictMatch[] {
-  return detectRegistrationConflicts(memberId);
-}
-
-const BIO_EXCERPT_MAX = 200;
-
-function bioExcerptFor(legacyMemberId: string | null): string | null {
-  if (!legacyMemberId) return null;
-  const row = legacyMembers.findByLegacyMemberId.get(legacyMemberId) as LegacyMemberRow | undefined;
-  if (!row?.bio) return null;
-  const trimmed = row.bio.trim();
-  if (trimmed.length === 0) return null;
-  if (trimmed.length <= BIO_EXCERPT_MAX) return trimmed;
-  return trimmed.slice(0, BIO_EXCERPT_MAX) + '…';
+/** The earliest year a record shows its player competing: its stored first
+ *  year, or an earlier event it lists. */
+function earliestCompetitionYear(record: { person_id: string; first_year: number | null }): number | null {
+  const events = legacyClaim.listEventsAttendedByPerson.all(record.person_id) as { year: number | null }[];
+  const years = [record.first_year, ...events.map((e) => e.year)].filter((y): y is number => y !== null);
+  return years.length > 0 ? Math.min(...years) : null;
 }
 
 function candidateClubsAndEvents(personId: string | null): {
@@ -1678,11 +1770,10 @@ function cardFor(candidate: Candidate): LinkHistoryCandidate {
   const cardKind: LinkHistoryCandidate['cardKind'] =
     candidate.status === 'needs_admin' ? 'needs_admin'
       : candidate.status === 'needs_former_surname' ? 'claim_with_surname'
-        : candidate.accountId && (candidate.corroborated || !candidate.recordId) ? 'claim' : 'claim_record_page';
+        : candidate.accountId ? 'claim' : 'claim_record_page';
   const found = foundThroughLabel(candidate);
   return {
     cardKind,
-    nameMatchOnly: cardKind === 'claim' && !candidate.corroborated,
     accountId: candidate.accountId,
     recordId: candidate.recordId,
     displayName: record?.person_name ?? account?.real_name ?? account?.display_name ?? 'Unknown',
@@ -1694,8 +1785,7 @@ function cardFor(candidate: Candidate): LinkHistoryCandidate {
     country: personLocation(null, null, record?.country ?? account?.country)?.text ?? null,
     isHof: Boolean(record?.hof_member) || Boolean(account?.is_hof),
     isBap: Boolean(record?.bap_member) || Boolean(account?.is_bap),
-    firstYear: record?.first_year ?? account?.first_competition_year ?? null,
-    bioExcerpt: bioExcerptFor(candidate.accountId),
+    firstYear: (record ? earliestCompetitionYear(record) : null) ?? account?.first_competition_year ?? null,
     ...candidateClubsAndEvents(candidate.recordId),
   };
 }
@@ -1855,19 +1945,11 @@ const SURNAME_MISMATCH_MESSAGE =
 function compareDobToHistoricalPerson(
   memberBirthDate: string | null,
   hp: HistoricalPersonClaimRow,
-): RecordedBirthDateComparison {
-  if (!hp.legacy_member_id) return 'no_legacy_account';
-  const lm = legacyMembers.findByLegacyMemberId.get(hp.legacy_member_id) as
-    | LegacyMemberRow
-    | undefined;
-  if (!lm) return 'no_legacy_account';
-  return memberBirthDate && lm.birth_date
-    ? compareBirthDates(memberBirthDate, lm.birth_date)
-    : memberBirthDate
-      ? 'legacy_dob_absent'
-      : lm.birth_date
-        ? 'member_dob_absent'
-        : 'both_dob_absent';
+): DobOutcome {
+  const lm = hp.legacy_member_id
+    ? legacyMembers.findByLegacyMemberId.get(hp.legacy_member_id) as LegacyMemberRow | undefined
+    : undefined;
+  return legacyMatchingService.dobComparison(memberBirthDate, lm ?? null);
 }
 
 /**
@@ -1912,7 +1994,7 @@ const EVIDENCE_STRENGTH_LABELS: Record<EvidenceStrength, string> = {
 };
 
 /** What the date comparison actually established, stated plainly. */
-const DOB_COMPARISON_LABELS: Record<RecordedBirthDateComparison | 'placeholder', string> = {
+const DOB_COMPARISON_LABELS: Record<DobOutcome, string> = {
   placeholder:       'The old account carries a placeholder date of birth, which settles nothing.',
   identical:         'Date of birth matches the record.',
   mismatch:          'Date of birth does not match the record.',
@@ -1929,6 +2011,8 @@ const CLAIM_OUTCOME_LABELS: Record<string, string> = {
   'wizard.legacy_claim.never_had_account':  'Finished the claim step without linking',
   'wizard.legacy_claim.cannot_find_record': 'Finished the claim step without linking',
   'legacy.anchor_declared':          'Added a former surname or an old email address',
+  'claim.dispute_opened':            'Conflict dispute',
+  'claim.revert_applied':            'A claim was reverted',
   'legacy.auto_link_revert':         'A claim was reverted',
 };
 
@@ -1995,6 +2079,7 @@ const ADMIN_STATUS_LABELS: Record<string, string> = {
   no_account_name:        'The old account carries no real name.',
   declined:               'The member said this is not them.',
   incompatible_with_held: 'The member already holds a different account or record.',
+  choice_already_held:    'The member already holds a different account or record.',
   // Reached only through a hidden status whose refusal reason has no label of
   // its own: the declared-address, differing-surname case.
   hidden:                 'Hidden from the member: only an old address they declared reaches it, and the surname differs.',
@@ -2111,8 +2196,15 @@ function getClaimEvidenceForMember(memberId: string): ClaimEvidence {
     const block = (meta.evidence && typeof meta.evidence === 'object' ? meta.evidence : meta) as Record<string, unknown>;
     const comparison = str(meta.dob_comparison) ?? str(block.dob_comparison);
     const evidence = str(meta.evidence_strength) ? readEvidenceStrength(str(meta.evidence_strength)) : null;
-    const recordId = str(meta.person_id) ?? str(meta.record_id) ?? str(block.record_id);
-    const accountId = str(meta.legacy_member_id) ?? str(meta.account_id) ?? str(block.account_id);
+    const firstOf = (v: unknown) => (Array.isArray(v) ? str(v[0]) : null);
+    const recordId = str(meta.person_id) ?? str(meta.record_id) ?? str(block.record_id)
+      ?? firstOf(meta.disputed_historical_person_ids);
+    const accountId = str(meta.legacy_member_id) ?? str(meta.account_id) ?? str(block.account_id)
+      ?? firstOf(meta.disputed_legacy_member_ids);
+    // A refusal says which rule refused it, in the words the candidate list
+    // uses for the same rule, so a record another member held never reads as
+    // evidence that went stale.
+    const refusal = r.action_type === 'claim.refused' ? ADMIN_STATUS_LABELS[str(meta.refusal) ?? ''] : undefined;
     const recordName = recordId
       ? (legacyClaim.findHistoricalPersonById.get(recordId) as HistoricalPersonClaimRow | undefined)?.person_name ?? null
       : null;
@@ -2121,10 +2213,10 @@ function getClaimEvidenceForMember(memberId: string): ClaimEvidence {
       : null;
     return {
       whenDisplay: formatDateForDisplay(r.occurred_at),
-      outcomeLabel: CLAIM_OUTCOME_LABELS[r.action_type] ?? r.action_type,
+      outcomeLabel: refusal ? `Refused: ${refusal}` : CLAIM_OUTCOME_LABELS[r.action_type] ?? r.action_type,
       targetLabel: recordName ?? accountName ?? recordId ?? accountId,
       comparisonLabel: comparison
-        ? DOB_COMPARISON_LABELS[comparison as RecordedBirthDateComparison | 'placeholder'] ?? 'The date comparison was not recorded.'
+        ? DOB_COMPARISON_LABELS[comparison as DobOutcome] ?? 'The date comparison was not recorded.'
         : 'The date comparison was not recorded.',
       evidenceLabel: evidence ? EVIDENCE_STRENGTH_LABELS[evidence] : null,
       isContradicted: comparison === 'mismatch',
@@ -2210,14 +2302,7 @@ function claimLegacyAccountInTxInner(
   const claimant = legacyClaim.findClaimingMember.get(requestingMemberId) as
     | { birth_date: string | null; slug: string; real_name: string }
     | undefined;
-  const dobComparison: RecordedBirthDateComparison =
-    claimant?.birth_date && row.birth_date
-      ? compareBirthDates(claimant.birth_date, row.birth_date)
-      : claimant?.birth_date
-        ? 'legacy_dob_absent'
-        : row.birth_date
-          ? 'member_dob_absent'
-          : 'both_dob_absent';
+  const dobComparison = legacyMatchingService.dobComparison(claimant?.birth_date ?? null, row);
 
   const hp = legacyClaim.findHistoricalPersonByLegacyId.get(row.legacy_member_id) as HistoricalPersonClaimRow | undefined;
 
@@ -2261,6 +2346,7 @@ function claimLegacyAccountInTxInner(
   // historical fields land BEFORE the legacy transfer, and a column the member
   // already filled is never touched by either. Both merges are recorded, so a
   // revert can clear what either filled.
+  const place = importedPlaceFor(requestingMemberId, hp?.country ?? null, row);
   const filledFields = recordingFilledFields(requestingMemberId, () => {
     if (hp) {
       // The link write is WHERE historical_person_id IS NULL; a 0-row result means
@@ -2272,23 +2358,15 @@ function claimLegacyAccountInTxInner(
         throw new ValidationError('Your account is already linked to a historical player record.');
       }
       legacyClaim.mergeHistoricalPersonFields.run(
-        normalizeImportedLocation({ city: null, region: null, country: hp.country }).country,
+        place.country,
         hp.hof_member,
         hp.bap_member,
         hp.hof_induction_year,
-        hp.first_year,
+        earliestCompetitionYear(hp),
         now,
         requestingMemberId,
       );
     }
-
-    // The legacy record's location is held to the same rules the member's own
-    // forms apply, except that nothing here refuses: a value that will not
-    // normalise is dropped and the member supplies it on the personal-details
-    // step, because a typo in twenty-year-old data must never fail a claim.
-    const legacyLocation = normalizeImportedLocation({
-      city: row.city, region: row.region, country: row.country,
-    });
 
     legacyClaim.transferLegacyFields.run(
       row.legacy_member_id,
@@ -2296,9 +2374,9 @@ function claimLegacyAccountInTxInner(
       row.legacy_email,
       row.bio ?? '',
       row.birth_date,
-      legacyLocation.city,
-      legacyLocation.region,
-      legacyLocation.country,
+      place.city,
+      place.region,
+      place.country,
       row.ifpa_join_date,
       row.is_hof,
       row.is_bap,
@@ -2323,7 +2401,6 @@ function claimLegacyAccountInTxInner(
   }, {
     source:           'legacy_claim',
     legacy_member_id: row.legacy_member_id,
-    legacy_user_id:   row.legacy_user_id,
     transitive_hp_id: hp?.person_id ?? null,
   });
   // A director on the current legacy board roster at cutover inherits board
@@ -2338,7 +2415,8 @@ function claimLegacyAccountInTxInner(
   // Audit-trail for the legacy claim merge. Symmetric with the
   // claim.historical_person entry written by claimHistoricalPerson — both
   // identity-merge paths land in audit_entries so a disputed link can be
-  // reconstructed (who claimed what, when, with what HP back-link).
+  // reconstructed (who claimed what, when, with what HP back-link). The old
+  // account is named by id alone: its username often holds the person's name.
   appendAuditEntry({
     actionType:    'claim.legacy_account',
     actorType:     actor.type,
@@ -2348,7 +2426,6 @@ function claimLegacyAccountInTxInner(
     reasonText:    null,
     metadata: {
       legacy_member_id:   row.legacy_member_id,
-      legacy_user_id:     row.legacy_user_id,
       transitive_hp_id:   hp?.person_id ?? null,
       evidence_strength:  evidenceStrength,
       dob_comparison:     dobComparison,
@@ -2358,13 +2435,39 @@ function claimLegacyAccountInTxInner(
   });
 }
 
+interface ImportedPlace { city: string | null; region: string | null; country: string | null }
+
+/**
+ * The place a claim may fill, as one unit. City, region and country describe
+ * one place, so a member who gave any of them keeps exactly what they gave,
+ * and the old account's city and region come only with the country they belong
+ * to. The curated record's country outranks the old account's. The imported
+ * values are held to the rules the member's own forms apply, except that
+ * nothing here refuses: a value that will not normalise is dropped, because a
+ * typo in twenty-year-old data must never fail a claim.
+ */
+function importedPlaceFor(
+  memberId: string,
+  recordCountry: string | null,
+  oldAccount: ImportedPlace | null,
+): ImportedPlace {
+  const nothing: ImportedPlace = { city: null, region: null, country: null };
+  const own = legacyMembers.findLegacyMergeSnapshot.get(memberId) as ImportedPlace | undefined;
+  if (!own || own.city || own.region || own.country) return nothing;
+  const old = oldAccount
+    ? normalizeImportedLocation({ city: oldAccount.city, region: oldAccount.region, country: oldAccount.country })
+    : nothing;
+  const curated = normalizeImportedLocation({ city: null, region: null, country: recordCountry }).country;
+  return !curated || curated === old.country ? old : { ...nothing, country: curated };
+}
+
 // Run a claim's fill-if-empty merge and return the names of the member fields
 // it filled. A revert clears those fields and no others, so a value the member
 // entered themselves survives even when it happens to equal the old record's.
 // Names only: the values stay out of the audit ledger, which erasure cannot
-// reach.
+// reach. An unset honor mark is stored as zero, so zero counts as empty.
 function recordingFilledFields(memberId: string, merge: () => unknown): string[] {
-  const empty = (v: unknown) => v === null || v === undefined || v === '';
+  const empty = (v: unknown) => v === null || v === undefined || v === '' || v === 0;
   const before = legacyMembers.findLegacyMergeSnapshot.get(memberId) as Record<string, unknown> | undefined;
   merge();
   const after = legacyMembers.findLegacyMergeSnapshot.get(memberId) as Record<string, unknown> | undefined;
@@ -2462,7 +2565,9 @@ function claimWithFormerSurnameInTx(memberId: string, target: ClaimTarget): Clai
   if (!candidate || candidate.status !== 'needs_former_surname' || !candidate.surname.differingSurname) {
     return { status: 'refused', candidate };
   }
-  declareAnchorInTx(memberId, 'former_surname', candidate.surname.differingSurname);
+  if (!anchorOnFile(memberId, 'former_surname', candidate.surname.differingSurname)) {
+    declareAnchorInTx(memberId, 'former_surname', candidate.surname.differingSurname);
+  }
   return claimCandidateInTx(memberId, target);
 }
 
@@ -2512,14 +2617,23 @@ function recordClaimStepAnswered(
  * on its own evidence against a member: names change, and an archived record
  * carries whatever the old site held. Only a date that actively contradicts the
  * claim is recorded as evidence against them.
+ *
+ * `reason` names a refusal the matching did not make: the member already held a
+ * choice, or the claim transaction itself refused. The matching is then read
+ * here, so the row still says what the member's evidence reached.
  */
 function recordClaimRefused(
   memberId: string,
   target: ClaimTarget,
-  candidate: Candidate | null,
+  refusedCandidate: Candidate | null,
   audit: AuditSink = appendAuditEntry,
+  reason: 'choice_already_held' | 'refused_at_claim' | null = null,
 ): void {
   const evidence = legacyMatchingService.readMemberEvidence(memberId);
+  const result = evidence ? legacyMatchingService.match(evidence) : null;
+  const shown = result ? legacyMatchingService.shownCandidates(result) : [];
+  const candidate = refusedCandidate
+    ?? result?.candidates.find((c) => holdsTarget(c, target)) ?? null;
   const hp = target.recordId
     ? legacyClaim.findHistoricalPersonById.get(target.recordId) as HistoricalPersonClaimRow | undefined
     : undefined;
@@ -2540,12 +2654,12 @@ function recordClaimRefused(
     metadata: {
       account_id:     target.accountId,
       record_id:      target.recordId,
-      refusal:        candidate?.refusal ?? 'not_reached',
+      refusal:        reason === 'choice_already_held' ? reason : candidate?.refusal ?? reason ?? 'not_reached',
       status:         candidate?.status ?? null,
       dob_comparison: dobComparison,
       assessment,
       ...(candidate && evidence
-        ? { evidence: legacyMatchingService.auditEvidence(candidate, evidence, []) }
+        ? { evidence: legacyMatchingService.auditEvidence(candidate, evidence, shown) }
         : {}),
     },
   });
@@ -2638,7 +2752,6 @@ export interface HistoricalPersonClaimLookup {
   isHof: boolean;
   isBap: boolean;
   firstNameWarning: boolean;
-  bioExcerpt: string | null;
   clubAffiliations: string[];
   eventsAttended: Array<{ title: string; year: number }>;
 }
@@ -2734,7 +2847,6 @@ function lookupHistoricalPersonForClaim(
       isHof: Boolean(hp.hof_member),
       isBap: Boolean(hp.bap_member),
       firstNameWarning: !firstNamesMatch(member.real_name, hp.person_name),
-      bioExcerpt: bioExcerptFor(hp.legacy_member_id ?? null),
       clubAffiliations: clubRows.map((r) => r.display_name),
       eventsAttended: eventRows.map((r) => ({ title: r.title, year: r.year })),
     },
@@ -2839,7 +2951,7 @@ function claimHistoricalPersonInTxInner(
   // the claim audit metadata below. A direct claim with no legacy account
   // behind it has no legacy date to compare. The outcome is evidence for
   // reconstructing a disputed link later; it is never routed to anyone.
-  let dobComparison: RecordedBirthDateComparison = 'no_legacy_account';
+  let dobComparison: DobOutcome = 'no_legacy_account';
   // Set when the transitive legacy claim should also transfer the legacy
   // profile fields; the transfer itself runs after the historical-person merge
   // so the curated source keeps precedence over the legacy dump.
@@ -2858,13 +2970,7 @@ function claimHistoricalPersonInTxInner(
       everPaidTier1Lifetime = Boolean(lm.legacy_ever_paid_tier1_lifetime);
       tier1AnnualActive = Boolean(lm.legacy_tier1_annual_active_at_cutover);
       wasBoardAtCutover = Boolean(lm.legacy_was_board_at_cutover);
-      dobComparison = member.birth_date && lm.birth_date
-        ? compareBirthDates(member.birth_date, lm.birth_date)
-        : member.birth_date
-          ? 'legacy_dob_absent'
-          : lm.birth_date
-            ? 'member_dob_absent'
-            : 'both_dob_absent';
+      dobComparison = legacyMatchingService.dobComparison(member.birth_date, lm);
     }
     if (lm && !lm.claimed_by_member_id) {
       const marked = legacyMembers.markClaimed.run(requestingMemberId, now, hp.legacy_member_id);
@@ -2896,13 +3002,15 @@ function claimHistoricalPersonInTxInner(
   // can clear what any of them filled.
   const curatedCountry =
     normalizeImportedLocation({ city: null, region: null, country: hp.country }).country;
+  const curatedFirstYear = earliestCompetitionYear(hp);
+  const place = importedPlaceFor(requestingMemberId, hp.country, transitiveLegacyRow);
   const filledFields = recordingFilledFields(requestingMemberId, () => {
     legacyClaim.mergeHistoricalPersonFields.run(
-      curatedCountry,
+      place.country,
       hp.hof_member,
       hp.bap_member,
       hp.hof_induction_year,
-      hp.first_year,
+      curatedFirstYear,
       now,
       requestingMemberId,
     );
@@ -2910,8 +3018,11 @@ function claimHistoricalPersonInTxInner(
     // The member linked a legacy account in an earlier transaction, so the
     // columns the two sources share are already filled from the dump and the
     // fill-if-empty merge above could not reach them. Put the curated record back
-    // on top of exactly what the dump wrote, and nothing else.
+    // on top of exactly what the dump wrote, and nothing else: only a column
+    // that earlier claim recorded filling is moved, so a value the member gave
+    // stands even where it equals the dump's.
     if (member.legacy_member_id) {
+      const filledByDump = fieldsTheClaimsFilled(requestingMemberId, member.legacy_member_id, null);
       const priorLegacy = legacyMembers.findByLegacyMemberId.get(member.legacy_member_id) as
         | LegacyMemberRow
         | undefined;
@@ -2919,29 +3030,31 @@ function claimHistoricalPersonInTxInner(
         const priorLocation = normalizeImportedLocation({
           city: priorLegacy.city, region: priorLegacy.region, country: priorLegacy.country,
         });
+        const country = filledByDump.has('country') ? curatedCountry : null;
+        const firstYear = filledByDump.has('first_competition_year') ? curatedFirstYear : null;
+        // The dump's city and region belong to its own country, so they go when
+        // the curated record names another.
+        const dropPlace = country !== null && country !== priorLocation.country ? 1 : 0;
         legacyClaim.reassertCuratedOverLegacyFields.run(
-          curatedCountry, priorLocation.country, curatedCountry,
-          hp.first_year, priorLegacy.first_competition_year, hp.first_year,
+          dropPlace, priorLocation.country,
+          dropPlace, priorLocation.country,
+          country, priorLocation.country, country,
+          firstYear, priorLegacy.first_competition_year, firstYear,
           now, requestingMemberId,
         );
       }
     }
 
     if (transitiveLegacyRow) {
-      const transitiveLocation = normalizeImportedLocation({
-        city:    transitiveLegacyRow.city,
-        region:  transitiveLegacyRow.region,
-        country: transitiveLegacyRow.country,
-      });
       legacyClaim.transferLegacyFields.run(
         transitiveLegacyRow.legacy_member_id,
         transitiveLegacyRow.legacy_user_id,
         transitiveLegacyRow.legacy_email,
         transitiveLegacyRow.bio ?? '',
         transitiveLegacyRow.birth_date,
-        transitiveLocation.city,
-        transitiveLocation.region,
-        transitiveLocation.country,
+        place.city,
+        place.region,
+        place.country,
         transitiveLegacyRow.ifpa_join_date,
         transitiveLegacyRow.is_hof,
         transitiveLegacyRow.is_bap,
@@ -3519,8 +3632,7 @@ function getLinkHistoryViewForWizard(memberId: string): LinkHistoryContent | nul
     // card discloses nothing beyond the public handle it already renders.
     conflictPrompt: (() => {
       if (holdsSomething) return null;
-      const records: RegistrationConflictRecord[] = detectRegistrationConflicts(memberId, CONFLICT_CARD_LIMIT)
-        .map((m) => ({ displayName: m.displayName, sourceLabel: m.sourceLabel }));
+      const records = conflictPromptRecords(memberId);
       return records.length > 0 ? { records } : null;
     })(),
     lowConfidenceBanner: !holdsSomething && candidates.length === 0,
@@ -3639,7 +3751,7 @@ function revertAutoLinkInTx(
         : undefined;
       const record = clearedRecordId
         ? legacyClaim.findHistoricalPersonById.get(clearedRecordId) as
-            | { country: string | null; first_year: number | null } | undefined
+            | HistoricalPersonClaimRow | undefined
         : undefined;
       const claimedLocation = normalizeImportedLocation({
         city: legacyRow?.city ?? null, region: legacyRow?.region ?? null, country: legacyRow?.country ?? null,
@@ -3660,7 +3772,10 @@ function revertAutoLinkInTx(
         ifFilled('region', claimedLocation.region),
         ifFilled('country', recordCountry ?? claimedLocation.country),
         ifFilled('ifpa_join_date', legacyRow?.ifpa_join_date),
-        ifFilled('first_competition_year', record?.first_year ?? legacyRow?.first_competition_year),
+        ifFilled(
+          'first_competition_year',
+          (record ? earliestCompetitionYear(record) : null) ?? legacyRow?.first_competition_year,
+        ),
         now,
         actor.actorMemberId,
         memberId,
@@ -3782,9 +3897,8 @@ export function enforceWorkQueueResolveLimit(adminMemberId: string): void {
 /**
  * Admin dispute resolution: reverts a previously-confirmed claim (wizard
  * candidate confirm, token round-trip, or direct historical-record claim).
- * Opens the dispute and applies the revert in one transaction so the
- * forensic pair (claim.dispute_opened + claim.revert_applied) always lands
- * together with the state change.
+ * The claim.revert_applied row lands in the transaction that changes the state;
+ * the dispute itself was recorded when the member filed it.
  *
  * The caller names the DISPUTED RECORD, not the member to strip: the holder is
  * derived from whoever currently claims that record. Two administrators' worth
@@ -3889,18 +4003,23 @@ function resolveDisputeRevert(
     );
   }
   const disputedRecordId = legacyId || personId;
-  const originalClaim = legacyClaim.findClaimAuditForRecord.get(
-    targetMemberId, disputedRecordId, disputedRecordId, disputedRecordId, disputedRecordId,
-  ) as { id: string } | undefined;
   return {
     status: 'resolved',
     trimmed,
     itemId: item.id,
     targetMemberId,
-    originalClaimId: originalClaim?.id ?? null,
+    originalClaimId: findClaimAuditId(targetMemberId, disputedRecordId),
     personId,
     disputedRecordId,
   };
+}
+
+/** The audit row of the claim through which this member took this record. */
+function findClaimAuditId(memberId: string, recordId: string): string | null {
+  const row = legacyClaim.findClaimAuditForRecord.get(
+    memberId, recordId, recordId, recordId, recordId,
+  ) as { id: string } | undefined;
+  return row?.id ?? null;
 }
 
 // The revert's writes, inside the caller's transaction.
@@ -3910,11 +4029,11 @@ function applyDisputeRevertInTx(adminMemberId: string, r: ResolvedDisputeRevert)
   const originalClaim = r.originalClaimId ? { id: r.originalClaimId } : undefined;
   {
     const actor = { actorType: 'admin' as const, actorMemberId: adminMemberId };
-    // The revert runs before either audit row is written. The database wrapper
-    // commits whatever the callback did unless it throws, so appending the
-    // dispute-opened row first would leave it committed on the branch below that
-    // reverts nothing -- one orphan row per resubmitted form, in a ledger that
-    // cannot be corrected.
+    // The revert runs before its audit row is written. The database wrapper
+    // commits whatever the callback did unless it throws, so appending the row
+    // first would leave it committed on the branch below that reverts nothing --
+    // one orphan row per resubmitted form, in a ledger that cannot be corrected.
+    // The dispute itself was recorded when it was filed, so it is not again here.
     const reverted = revertAutoLinkInTx(
       targetMemberId, originalClaim?.id ?? 'unknown', actor, personId || null,
     );
@@ -3924,18 +4043,6 @@ function applyDisputeRevertInTx(adminMemberId: string, r: ResolvedDisputeRevert)
     if (reverted.status === 'already_reverted') {
       return { status: 'nothing_to_revert' as const };
     }
-    appendAuditEntry({
-      actionType:    'claim.dispute_opened',
-      actorType:     'admin',
-      actorMemberId: adminMemberId,
-      entityType:    'member',
-      entityId:      targetMemberId,
-      reasonText:    trimmed,
-      metadata: {
-        original_claim_audit_id: originalClaim?.id ?? null,
-        work_queue_item_id:      item.id,
-      },
-    });
     appendAuditEntry({
       actionType:    'claim.revert_applied',
       actorType:     'admin',
@@ -4134,6 +4241,13 @@ function storedAnchorValue(anchorType: 'former_surname' | 'old_email', anchorVal
     : cleanUserText(anchorValue, 'single_line', 'anchorValue');
 }
 
+/** Whether the member has already declared this anchor, in its stored form. */
+function anchorOnFile(memberId: string, anchorType: 'former_surname' | 'old_email', anchorValue: string): boolean {
+  const value = storedAnchorValue(anchorType, anchorValue);
+  return (declaredAnchors.listByMember.all(memberId) as Array<{ anchor_type: string; anchor_value: string }>)
+    .some((a) => a.anchor_type === anchorType && a.anchor_value === value);
+}
+
 function declareAnchor(
   memberId: string,
   anchorType: string,
@@ -4159,9 +4273,7 @@ function declareAnchor(
   if (anchorType === 'old_email' && !/^[^\s@]+@[^\s@.]+\.[^\s@]+$/.test(value)) {
     throw new ValidationError('Enter a complete email address, such as name@example.com.');
   }
-  const onFile = (declaredAnchors.listByMember.all(memberId) as Array<{ anchor_type: string; anchor_value: string }>)
-    .some((a) => a.anchor_type === anchorType && a.anchor_value === value);
-  if (onFile) return;
+  if (anchorOnFile(memberId, anchorType, value)) return;
   anchorChangeRateLimit(memberId);
   try {
     transaction(() => declareAnchorInTx(memberId, anchorType as 'former_surname' | 'old_email', anchorValue, audit));
@@ -4322,7 +4434,7 @@ function submitLinkHelpRequest(
   // would file them as disputing their own record and let an upheld "dispute"
   // strip their own link.
   const requester = legacyClaim.findClaimingMember.get(memberId) as ClaimingMemberRow | undefined;
-  const detected = detectRegistrationConflictsForMember(memberId).filter((m) =>
+  const detected = detectRegistrationConflicts(memberId).filter((m) =>
     !(m.legacyMemberId !== null && m.legacyMemberId === requester?.legacy_member_id)
     && !(m.historicalPersonId !== null && m.historicalPersonId === requester?.historical_person_id));
   // A member who has already disputed stays a disputant. Adding detail is not a
@@ -4340,6 +4452,25 @@ function submitLinkHelpRequest(
       .map((m) => m.historicalPersonId).filter((v): v is string => v !== null),
     disputed_record_holders:        disputedRecordHolders(disputed),
   };
+  // Resolving the item overwrites its text, so the audit row names what the
+  // dispute was about: the records by id and the claims it contests.
+  const disputeOpened = (workQueueItemId: string): AuditAppendInput => ({
+    actionType:    'claim.dispute_opened',
+    actorType:     'member',
+    actorMemberId: memberId,
+    entityType:    'member',
+    entityId:      memberId,
+    reasonText:    null,
+    metadata: {
+      work_queue_item_id:             workQueueItemId,
+      source:                         'contact_form',
+      disputed_legacy_member_ids:     payload.disputed_legacy_member_ids,
+      disputed_historical_person_ids: payload.disputed_historical_person_ids,
+      original_claim_audit_ids: Object.entries(payload.disputed_record_holders)
+        .map(([recordId, holderId]) => findClaimAuditId(holderId, recordId))
+        .filter((v): v is string => v !== null),
+    },
+  });
 
   if (existing) {
     // The newer submission replaces the payload on the row the member already
@@ -4353,15 +4484,7 @@ function submitLinkHelpRequest(
       // dispute is the one act the audit log keeps, once, on the transition, so
       // a member re-filing an already-open dispute does not stack another copy.
       if (payload.is_dispute && !priorWasDispute) {
-        appendAuditEntry({
-          actionType:    'claim.dispute_opened',
-          actorType:     'member',
-          actorMemberId: memberId,
-          entityType:    'member',
-          entityId:      memberId,
-          reasonText:    null,
-          metadata: { work_queue_item_id: existing.id, source: 'registration_conflict_prompt' },
-        });
+        appendAuditEntry(disputeOpened(existing.id));
       }
     });
     return { status: 'already_open', workQueueItemId: existing.id };
@@ -4376,20 +4499,10 @@ function submitLinkHelpRequest(
       reasonText:    JSON.stringify(payload),
       detailText:    null,
     });
-    // The work-queue row is the record of the request, and carries the claimed
-    // legacy identifiers, which stay out of the purge-exempt audit log. Opening
-    // a dispute is the one act the log keeps.
-    if (payload.is_dispute) {
-      appendAuditEntry({
-        actionType:    'claim.dispute_opened',
-        actorType:     'member',
-        actorMemberId: memberId,
-        entityType:    'member',
-        entityId:      memberId,
-        reasonText:    null,
-        metadata: { work_queue_item_id: id, source: 'registration_conflict_prompt' },
-      });
-    }
+    // The work-queue row is the record of the request, and carries the member's
+    // own words, which stay out of the purge-exempt audit log. Opening a dispute
+    // is the one act the log keeps.
+    if (payload.is_dispute) appendAuditEntry(disputeOpened(id));
     return { id };
   });
   return { status: 'submitted', workQueueItemId: result.id };
@@ -4591,6 +4704,21 @@ function previewLinkHelpApproval(
 }
 
 /**
+ * What the member's own evidence said about a record an administrator links,
+ * for the claim's audit row: the matching's evidence block, or a plain mark
+ * that their evidence did not reach it and the link rests on the administrator.
+ */
+function appliedLinkEvidence(memberId: string, target: ClaimTarget): Record<string, unknown> {
+  const evidence = legacyMatchingService.readMemberEvidence(memberId);
+  const result = evidence ? legacyMatchingService.match(evidence) : null;
+  const candidate = result?.candidates.find((c) => holdsTarget(c, target));
+  if (!evidence || !result || !candidate) return { reached: false };
+  return legacyMatchingService.auditEvidence(
+    candidate, evidence, legacyMatchingService.shownCandidates(result), { written: 'admin_vetted_evidence' },
+  );
+}
+
+/**
  * Admin approval: applies the link with admin-vetted evidence and resolves
  * the queue item, atomically. The target is exactly one of a legacy account
  * or a historical-person record; both reuse the member-path claim
@@ -4628,10 +4756,13 @@ function approveLinkHelpRequest(
     // The administrator applying the link is the actor on every row the claim
     // writes; the member is its subject.
     const actor: ClaimActor = { type: 'admin', id: adminMemberId };
+    const evidence = appliedLinkEvidence(item.entity_id, {
+      accountId: legacyId || null, recordId: personId || null,
+    });
     if (legacyId) {
-      claimLegacyAccountInTx(item.entity_id, legacyId, 'admin_vetted_evidence', actor);
+      claimLegacyAccountInTx(item.entity_id, legacyId, 'admin_vetted_evidence', actor, evidence);
     } else {
-      claimHistoricalPersonInTx(item.entity_id, personId, 'admin_vetted_evidence', actor);
+      claimHistoricalPersonInTx(item.entity_id, personId, 'admin_vetted_evidence', actor, evidence);
     }
     workQueue.resolve.run(
       now, adminMemberId, 'approved',

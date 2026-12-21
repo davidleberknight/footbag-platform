@@ -466,11 +466,10 @@ describe('memberOnboardingService.submitClubAffiliationsResponse — co-lead cap
     expect(current.map((a) => a.club_id).sort()).toEqual([clubA, clubB, clubC].sort());
     expect(current.filter((a) => a.is_primary === 1)).toHaveLength(1);
 
-    // The fourth claim is recorded as a promotion attempt that fell through
-    // to affiliate-only at the cap.
+    // The fourth claim is recorded as the cap it met, never as a promotion.
     const audits = readClubAffiliationsAudits(CROSS_CLUB_MEMBER);
     const latest = audits[audits.length - 1];
-    expect(latest.action_type).toBe('wizard.club_affiliations.promoted');
+    expect(latest.action_type).toBe('wizard.club_affiliations.cap_hit');
     const meta = JSON.parse(latest.metadata_json);
     expect(meta.promote_branch).toBe('affiliated_only');
     expect(meta.cap_hit).toBe(true);

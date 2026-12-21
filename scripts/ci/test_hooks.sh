@@ -2116,10 +2116,9 @@ expect_card_reminder '{"tool_input":{"command":"gh issue list -R x --state open"
 expect_card_reminder '{"tool_input":{"command":"git status"}}' silent 'an unrelated command'
 expect_card_reminder 'not json' silent 'malformed input'
 
-# track-doc-sync.sh (PostToolUse) and require-doc-sync.sh (Stop) together keep a turn
-# that changed code from ending until the per-change doc sync has checked that exact
-# change: the gate clears only for a receipt whose hash matches the tree, never for
-# loading the skill. Drive them with synthetic events against a throwaway scratch dir
+# track-doc-sync.sh (PostToolUse) and require-doc-sync.sh (Stop) together remind a turn
+# that changed code, once per distinct change, to run the per-change doc sync: the marker
+# clears only for a receipt whose hash matches the tree, never for loading the skill. Drive them with synthetic events against a throwaway scratch dir
 # and a throwaway git project carrying the real hash helper.
 ds_scratch="$(mktemp -d)"
 ds_proj="$(mktemp -d)"
@@ -2141,7 +2140,8 @@ expect_ds() {
   # $1 = session id, $2 = permission mode, $3 = want (block|defer), $4 = label
   local out got
   out="$(jq -cn --arg s "$1" --arg m "$2" --arg d "$ds_scratch" \
-    '{session_id:$s,permission_mode:$m,scratchpad_dir:$d,stop_hook_active:false}' \
+    --argjson t "${DS_TASKS:-[]}" \
+    '{session_id:$s,permission_mode:$m,scratchpad_dir:$d,stop_hook_active:false,background_tasks:$t}' \
     | CLAUDE_PROJECT_DIR="${DS_PROJ:-$ds_proj}" .claude/hooks/require-doc-sync.sh)"
   if grep -q '"block"' <<< "$out"; then got=block; else got=defer; fi
   if [ "$got" != "$3" ]; then
@@ -2160,12 +2160,31 @@ ds_receipt() {
   jq -cn --arg h "$(cd "$ds_proj" && bash scripts/lib/doc-sync-diff-hash.sh)" '{hash:$h}' \
     > "$ds_scratch/.doc-sync-receipt-$1"
 }
-# A code edit blocks the turn end, and loading the skill without the check does not clear it.
+# A code edit reminds once, never while background work runs, and loading the skill
+# without the check does not clear the marker.
 printf 'two\n' > "$ds_proj/lib/app.ts"
 ds_post Edit "{\"file_path\":\"$ds_proj/lib/app.ts\"}" s1
+DS_TASKS='[{"id":"a1","type":"subagent"}]' expect_ds s1 default defer 'waiting on background work'
 expect_ds s1 default block 'code edit'
+expect_ds s1 default defer 'the same change is not reminded twice'
 ds_post Skill '{"skill":"doc-sync"}' s1
-expect_ds s1 default block 'skill loaded without running the check'
+if [ ! -f "$ds_scratch/.doc-sync-pending-s1" ]; then
+  echo "[hooks] FAIL (require-doc-sync.sh): the marker cleared without a receipt" >&2
+  fail=1
+fi
+# Another session's edit does not repeat this session's reminder.
+printf 'other\n' > "$ds_proj/lib/other.ts"
+expect_ds s1 default defer 'an edit this session did not make'
+# A file git cannot see never reminds: behind a symlink, ignored, or deleted uncommitted.
+ln -s "$ds_bare" "$ds_proj/private"
+printf 'x\n' > "$ds_bare/notes.json"
+printf 'ignored/\nprivate\n' > "$ds_proj/.gitignore"
+mkdir -p "$ds_proj/ignored"
+printf 'x\n' > "$ds_proj/ignored/a.ts"
+ds_post Write "{\"file_path\":\"$ds_proj/private/notes.json\"}" s6
+ds_post Write "{\"file_path\":\"$ds_proj/ignored/a.ts\"}" s6
+ds_post Write "{\"file_path\":\"$ds_proj/lib/gone.ts\"}" s6
+expect_ds s6 default defer 'files git cannot see'
 # A receipt for exactly this tree clears it.
 ds_receipt s1
 expect_ds s1 default defer 'receipt matches the tree'
@@ -2185,6 +2204,9 @@ ds_post Edit "{\"file_path\":\"$ds_proj/.claude/rules/x.md\"}" s2
 ds_post Write '{"file_path":"/tmp/elsewhere/plan.md"}' s2
 expect_ds s2 default defer 'markdown, docs/ and outside-project edits'
 # A hook script is code: its edit arms the gate.
+mkdir -p "$ds_proj/.claude/hooks" "$ds_proj/src/views"
+printf 'x\n' > "$ds_proj/.claude/hooks/x.sh"
+printf 'x\n' > "$ds_proj/src/views/page.hbs"
 ds_post Write "{\"file_path\":\"$ds_proj/.claude/hooks/x.sh\"}" s4
 expect_ds s4 default block 'hook script edit'
 # A relative path is resolved against the project.
@@ -2200,15 +2222,21 @@ ds_post Edit "{\"file_path\":\"$ds_proj/src/a.ts\"}" ''
 expect_ds '' default defer 'no session id'
 rm -rf "$ds_scratch" "$ds_proj" "$ds_bare"
 
-# guard-background-work.sh (Stop) keeps a turn from ending while this session's own
-# background tasks are still in flight, unless the final message names them on a
-# "Still running:" line, and that it ends with a closing status. Drive it with
-# synthetic Stop events carrying the registry.
+# guard-background-work.sh (Stop) refuses "Session done" while this session's own
+# background tasks run, asks once per set about a task that could be left up, and asks for
+# a closing status only once nothing runs. Drive it with synthetic Stop events carrying the
+# registry. The hook remembers the set it asked about in TMPDIR; each case starts clean
+# unless BT_KEEP is set.
 B=guard-background-work.sh
+bt_state="$(mktemp -d)"
+bt_run() {
+  [ -n "${BT_KEEP:-}" ] || rm -f "$bt_state"/.background-seen-*
+  TMPDIR="$bt_state" ".claude/hooks/$B"
+}
 expect_bt() {
   # $1 = event JSON, $2 = want (block|defer), $3 = label
   local out rc got
-  out="$(printf '%s' "$1" | ".claude/hooks/$B")"
+  out="$(printf '%s' "$1" | bt_run)"
   rc=$?
   if [ "$rc" -ne 0 ]; then
     echo "[hooks] FAIL ($B): errored (exit $rc): $3" >&2
@@ -2235,12 +2263,15 @@ expect_bt "$(bt_event '[]' 'Done.')" defer 'empty registry'
 expect_bt "$(jq -cn '{session_id:"s1",last_assistant_message:"Done.",background_tasks:[],session_crons:[{id:"c1",schedule:"*/5 * * * *",recurring:true,prompt:"x"}]}')" defer 'scheduled wakeup only'
 # A task still in flight blocks a message that does not name it.
 expect_bt "$(bt_event "$bt_shell" 'All done.')" block 'background shell task'
-expect_bt "$(bt_event "$bt_agent" 'All done.')" block 'subagent still registered'
+BT_KEEP=1 expect_bt "$(bt_event "$bt_shell" 'All done.')" defer 'the same task set is not asked about twice'
+BT_KEEP=1 expect_bt "$(bt_event "$bt_dev" 'All done.')" block 'a different task set is asked about'
+expect_bt "$(bt_event "$bt_agent" 'All done.')" defer 'a subagent needs no status line'
+expect_bt "$(bt_event "$bt_agent" 'Session done')" block 'session done while a subagent runs'
 expect_bt "$(bt_event "$bt_dev" 'All done.')" block 'dev server task'
 expect_bt "$(bt_event "$bt_shell" 'Nothing is Still running: honest.')" block 'marker only mid-line'
 # The block asks for the closing status beside the Still running line, so the
 # closing-status check never bounces the continuation it asked for.
-if ! grep -q 'Not done:' <<< "$(printf '%s' "$(bt_event "$bt_shell" 'All done.')" | ".claude/hooks/$B")"; then
+if ! grep -q 'Not done:' <<< "$(bt_event "$bt_shell" 'All done.' | bt_run)"; then
   echo "[hooks] FAIL ($B): in-flight block does not ask for the Not done list with the Still running line" >&2
   fail=1
 fi
@@ -2252,9 +2283,9 @@ expect_bt "$(bt_event "$bt_dev" $'Done.\n- **Still running:** the dev server, ke
 expect_bt "$(jq -cn --argjson t "$bt_shell" '{session_id:"s1",background_tasks:$t}')" defer 'no final message field'
 expect_bt 'not json' defer 'invalid input'
 # The reason lists each task, and adds the port check only for a dev server.
-bt_reason="$(bt_event "$bt_dev" 'Done.' | ".claude/hooks/$B" | jq -r '.reason // ""')"
+bt_reason="$(bt_event "$bt_dev" 'Done.' | bt_run | jq -r '.reason // ""')"
 case "$bt_reason" in *3000*) : ;; *) echo "[hooks] FAIL ($B): dev-server reason lacks the port check" >&2; fail=1 ;; esac
-bt_reason="$(bt_event "$bt_shell" 'Done.' | ".claude/hooks/$B" | jq -r '.reason // ""')"
+bt_reason="$(bt_event "$bt_shell" 'Done.' | bt_run | jq -r '.reason // ""')"
 case "$bt_reason" in
   *3000*) echo "[hooks] FAIL ($B): non-dev reason names the dev ports" >&2; fail=1 ;;
   *b1*) : ;;
@@ -2299,7 +2330,7 @@ expect_bt "$(bt_event "$bt_shell" $'Not done:\n- Still running: the unit tests.\
 expect_bt "$(bt_event "$bt_shell" $'Reuse the index?\nStill running: the unit tests.\nYour call: Reuse the index?')" block 'status after the question'
 expect_bt "$(bt_event "$bt_shell" $'Still running: the unit tests.\nReuse the index?\nYour call: Reuse the index?')" defer 'status above the question'
 expect_bt "$(jq -cn --argjson t "$bt_shell" '{session_id:"s1",stop_hook_active:true,last_assistant_message:"Still running: the unit tests, which I report on when they finish.",background_tasks:$t}')" defer 'continuation carries only the Still running line'
-bt_reason="$(bt_event "$bt_shell" 'Done.' | ".claude/hooks/$B" | jq -r '.reason // ""')"
+bt_reason="$(bt_event "$bt_shell" 'Done.' | bt_run | jq -r '.reason // ""')"
 case "$bt_reason" in *"above any question"*) : ;; *) echo "[hooks] FAIL ($B): reason does not place the line above the question" >&2; fail=1 ;; esac
 case "$bt_reason" in *"inside a"*) echo "[hooks] FAIL ($B): reason still sends the line into a Not done list" >&2; fail=1 ;; esac
 # One question per message: a count, or a Not done item naming a question, ruling or

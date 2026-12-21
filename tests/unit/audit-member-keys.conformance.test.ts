@@ -18,6 +18,7 @@ const NAMES_NO_MEMBER: Record<string, string> = {
   actorMemberId: 'the row’s own actor column, which the history reads for itself',
   legacy_member_id: 'the old site’s account number, not a member here',
   cleared_legacy_member_id: 'the old site’s account number, not a member here',
+  disputed_legacy_member_ids: 'the old site’s account numbers, not members here',
 };
 
 const MEMBER_KEY = /member_?ids?$/i;

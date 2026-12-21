@@ -98,7 +98,7 @@ export const memberController = {
    * member viewer, or the HoF/BAP public read-only exception for
    * anonymous visitors (others redirect to login). A profile page exists only
    * once its owner is a member: a prospective member is routed to their next
-   * wizard task in place of their own page. An unknown, erased or pending slug
+   * wizard task in place of their own page and of anyone else's. An unknown, erased or pending slug
    * answers exactly as a real non-honoree's does: a signed-out visitor is sent
    * to sign in, and a signed-in viewer gets not-found. */
   getProfile(req: Request, res: Response, next: NextFunction): void {
@@ -142,6 +142,13 @@ export const memberController = {
       return;
     }
 
+    // Someone still signing up goes to their next step from any member's
+    // address, whether or not it belongs to anyone, so it tells them nothing.
+    if (req.isAuthenticated && !req.isMember) {
+      res.redirect(303, nextPendingWizardHref(req.user!.userId));
+      return;
+    }
+
     try {
       // The vouch the viewer has just given, if they came here from one. The
       // payload is whatever was in the cookie, so it is narrowed before the
@@ -153,9 +160,8 @@ export const memberController = {
           flash.payload && isVouchOutcome(flash.payload) ? flash.payload : undefined;
         clearFlash(res, req);
       }
-      // Member enhancement keys off membership, not bare authentication: a
-      // prospective member reads this page as an anonymous visitor. The
-      // viewer's member id decides only whether this page offers them the vouch.
+      // The viewer's member id decides only whether this page offers them the
+      // vouch.
       const publicVm = memberService.getMemberProfilePage(
         memberKey,
         {

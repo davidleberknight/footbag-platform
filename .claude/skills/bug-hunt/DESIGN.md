@@ -1,7 +1,6 @@
 # Bug Hunt: design-layer reference
 
-Read by the fresh agent that tests a high-risk topic's expected outcomes, and never by the
-main session. Evidence at this layer is doc sections, contracts and reconstructed data
+Read by a hunter whose pack is on a highest-risk surface, and never by the main session. Evidence at this layer is doc sections, contracts and reconstructed data
 flows, not file:line; code and deployment artifacts serve only as design evidence
 (implementation status where docs claim it, parity, schema alignment, cutover risk). The
 verification design (whether every design-critical invariant has a deterministic check) is

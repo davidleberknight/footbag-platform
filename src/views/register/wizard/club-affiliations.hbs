@@ -1,7 +1,7 @@
 <div class="hero hero-sm">
   <div>
     <h1>{{page.title}}</h1>
-    <p class="hero-subtitle">Your account is pending until these steps are done. Member features unlock when you finish.</p>
+    {{#unless content.continueHref}}<p class="hero-subtitle">Your account is pending until these steps are done. Member features unlock when you finish.</p>{{/unless}}
   </div>
 </div>
 
@@ -169,7 +169,7 @@
         {{else}}
           <p>We did not link a club to your account.</p>
         {{/if}}
-        <p>You do not need a club to be a member. Once onboarding is complete, you can join a club or create your own from the Clubs page any time.</p>
+        <p>You do not need a club to be a member. Once onboarding is complete, you can join a club from the Clubs page any time.</p>
       </div>
 
       <form method="POST" action="{{content.noClubsHref}}" class="mt-6">

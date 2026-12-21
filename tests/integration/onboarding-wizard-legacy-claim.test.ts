@@ -165,7 +165,7 @@ describe('legacy-account claim (login email matches an old address)', () => {
       birth_date: '1980-01-01',
       login_email: email,
       real_name: 'Country Merge',
-      country: null,
+      city: null, region: null, country: null,
     });
 
     claimAtLoginEmailStrength(memberId, legacyId);
@@ -327,7 +327,7 @@ describe('transitive competition-record claim through the legacy back-link', () 
       birth_date: '1980-01-01',
       login_email: email,
       real_name: 'Hp Merge',
-      country: null,
+      city: null, region: null, country: null,
       first_competition_year: null,
       is_hof: 0,
     });

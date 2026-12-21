@@ -236,7 +236,7 @@ describe('GET /verify/:token — opening the emailed link verifies in one click'
     expect(payload.member).toBe(false);
   });
 
-  it('a still-valid token consumed after the account is already verified issues a session and writes no audit row', async () => {
+  it('a still-valid link opened after the account is already verified asks for a sign-in, starts no session and writes no audit row', async () => {
     const app = createApp();
     await request(app).post('/register').type('form').send({
       givenNames: 'Verify', familyName: 'Already',
@@ -258,11 +258,11 @@ describe('GET /verify/:token — opening the emailed link verifies in one click'
 
     const res = await openVerifyLink(app, token);
 
-    // The link still signs the registrant in. They are not a member, so the
-    // audit log records nothing about them either way.
-    expect(res.status).toBe(303);
-    const cookies = res.get('Set-Cookie');
-    expect(cookies?.some((c) => c.startsWith('__Host-footbag_session='))).toBe(true);
+    // An old link found in a mailbox is no way into an account that no longer
+    // needs it. The registrant is not a member, so the audit log records nothing.
+    expect(res.status).toBe(200);
+    expect(res.text).toContain('href="/login"');
+    expect((res.get('Set-Cookie') ?? []).some((c) => c.startsWith('__Host-footbag_session='))).toBe(false);
 
     const db = new BetterSqlite3(dbPath, { readonly: true });
     const m = db.prepare(
@@ -503,7 +503,7 @@ describe('POST /verify/resend', () => {
     for (let i = 0; i < 3; i++) {
       const r = await request(app).post('/verify/resend').type('form').send({ email });
       expect(r.status).toBe(200);
-      expect(r.text).toContain('new verification link has been sent');
+      expect(r.text).toContain('a verification link is on its way');
       vi.setSystemTime(Date.now() + 20_000);
     }
     // The registration email plus one resend.
@@ -523,7 +523,7 @@ describe('POST /verify/resend', () => {
       email: 'never-existed@example.com',
     });
     expect(res.status).toBe(200);
-    expect(res.text).toContain('new verification link has been sent');
+    expect(res.text).toContain('a verification link is on its way');
   });
 
   it('same status and non-revealing banner whether or not the email matches an unverified member', async () => {
@@ -547,8 +547,8 @@ describe('POST /verify/resend', () => {
     // unverified account exists, so full byte-identity is the production
     // guarantee, verified under the live adapter in the anti-enumeration prod
     // sibling suite.
-    expect(existsRes.text).toContain('new verification link has been sent');
-    expect(notExistsRes.text).toContain('new verification link has been sent');
+    expect(existsRes.text).toContain('a verification link is on its way');
+    expect(notExistsRes.text).toContain('a verification link is on its way');
   });
 
   it('verify resend rate limit is tunable via system_config_current', async () => {

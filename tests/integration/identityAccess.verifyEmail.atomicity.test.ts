@@ -149,7 +149,8 @@ describe('the onboarding checklist is created by verifying the email', () => {
     expect(await svc.verifyEmailByToken(first.rawToken)).not.toBeNull();
     const onboarding = (await import('../../src/services/memberOnboardingService')).memberOnboardingService;
     onboarding.completeTask(id, 'personal_details');
-    expect(await svc.verifyEmailByToken(second.rawToken)).not.toBeNull();
+    // It verified nothing new, so it answers as a spent link does.
+    expect(await svc.verifyEmailByToken(second.rawToken)).toBeNull();
     expect(taskRows(id)).toEqual([
       { task_type: 'club_affiliations', state: 'pending' },
       { task_type: 'legacy_claim',      state: 'pending' },

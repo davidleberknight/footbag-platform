@@ -106,7 +106,7 @@ describe('GET /register/check-email — dev mode (SES_ADAPTER=stub)', () => {
       email: 'sim-card-two@example.com',
     });
     expect(resendRes.status).toBe(200);
-    expect(resendRes.text).toContain('new verification link has been sent');
+    expect(resendRes.text).toContain('a verification link is on its way');
     // On a dev or staging host the submitter sees their own verify link on the
     // page, scoped to the address they submitted.
     expect(resendRes.text).toContain('Simulated Email (Dev)');
@@ -114,6 +114,21 @@ describe('GET /register/check-email — dev mode (SES_ADAPTER=stub)', () => {
     expect(resendRes.text).toMatch(/<a href="http:\/\/[^"]+\/verify\/[A-Za-z0-9_-]+">Open the Link in This Email<\/a>/);
     // Scoping keeps the other pending user's token and address out of the card.
     expect(resendRes.text).not.toContain('resend-other@example.com');
+  });
+
+  // Defect caught: a stranger who submits an address somebody else is still
+  // verifying is handed that person's own verification link.
+  it('shows the captured link to the submit that made the account, never to a later one', async () => {
+    const app = createApp();
+    const mine = await registerFlash(app, 'captured-once@example.com');
+    const strangers = await registerFlash(app, 'captured-once@example.com');
+
+    const verifyLink = /\/verify\/[A-Za-z0-9_-]{20,}/;
+    const stranger = await request(app).get('/register/check-email').set('Cookie', strangers);
+    expect(stranger.status).toBe(200);
+    expect(stranger.text).not.toMatch(verifyLink);
+    const owner = await request(app).get('/register/check-email').set('Cookie', mine);
+    expect(owner.text).toMatch(verifyLink);
   });
 
   it('renders a row without an Open link when the body has no URL', async () => {

@@ -1,10 +1,12 @@
 {{!-- What else is true of a person whose hero line is already taken. The hero
       holds one line, and player-hero gives it to the first that applies of: an
-      honor, a Board seat, being a past player only. Anything after the first
+      honor, a Board seat, a competition record's page. That last line reads the
+      same whether or not the player has joined, so it tells a visitor nothing
+      about membership. Anything after the first
       is said here, at the top of the body. Receives the page's heroData. --}}
 {{#if (or heroData.isHof heroData.isBap)}}
   {{#if heroData.isBoard}}<p>Member of the IFPA Board of Directors</p>{{/if}}
 {{/if}}
 {{#if (or heroData.isBoard (or heroData.isHof heroData.isBap))}}
-  {{#if heroData.isHistoricalOnly}}<p>Past player, not a current member</p>{{/if}}
+  {{#if heroData.isHistoricalOnly}}<p>Competition Record</p>{{/if}}
 {{/if}}

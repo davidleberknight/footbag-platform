@@ -139,12 +139,12 @@ beforeAll(async () => {
   testDb = createTestDb(dbPath);
   insertMember(testDb, { id: CLAIMER_ID, slug: CLAIMER_SLUG,
     real_name: CLAIMER_NAME, display_name: CLAIMER_NAME,
-    login_email: 'hpc-claimer@example.com', country: null,
+    login_email: 'hpc-claimer@example.com', city: null, region: null, country: null,
     birth_date: '1980-01-01', onboarding: 'none' });
   insertMember(testDb, { id: OTHER_ID, slug: OTHER_SLUG,
     real_name: OTHER_NAME, display_name: OTHER_NAME,
     login_email: 'hpc-other@example.com',
-    birth_date: '1980-01-01', onboarding: 'none' });
+    birth_date: '1980-03-09', onboarding: 'none' });
   // The direct claim surface runs only after personal details are on file, and
   // stays open until legacy_claim is also resolved. These claimants have personal
   // details completed but have not yet resolved legacy_claim, so the surface is open.
@@ -473,7 +473,7 @@ describe('POST /history/:personId/claim/confirm — scenario E (HP + unclaimed l
   it('transitive legacy_members claim: HP claim, once onboarding completes, also marks legacy row claimed', async () => {
     const scenarioEClaimerId = insertMember(testDb, {
       slug: 'scenario_e', real_name: 'David Mockingbird', display_name: 'David Mockingbird',
-      login_email: 'scenario-e@example.com', country: null,
+      login_email: 'scenario-e@example.com', city: null, region: null, country: null,
       birth_date: '1980-01-01', onboarding: 'none',
     });
     insertOnboardingTask(testDb, scenarioEClaimerId, 'personal_details', 'completed');
@@ -615,7 +615,7 @@ describe('POST /history/:personId/claim/confirm — adversarial', () => {
     insertLegacyMember(testDb, {
       legacy_member_id: legacyId,
       real_name: 'Brenda Yankee',
-      birth_date: '1980-01-01',
+      birth_date: '1980-03-09',
     });
     const corroboratedHp = 'hp-corroborated-name-change';
     insertHistoricalPerson(testDb, {

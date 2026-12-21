@@ -7,8 +7,8 @@ user-invocable: false
 
 # Bug hunt: the method
 
-The hunt step of the `story-check` skill, which owns the process, the expected outcomes and the one
-findings file. It looks for real defects in the code a topic's stories reach, judged against what
+The hunt step of the `story-check` skill, which owns the process and the one
+findings file. The expected outcomes are the stories' own success criteria. It looks for real defects in the code a topic's stories reach, judged against what
 the design intends, and changes nothing. The detail lives in files each agent reads for itself, so
 the main session does not: `HUNT_BRIEF.md` (each hunter's checklist), `REFUTE_BRIEF.md` (each
 refuter's), `REFERENCE.md` (the defect categories, search recipes and calibration) and `DESIGN.md`
@@ -24,22 +24,21 @@ Every finding names the layer that is defective, because that decides the repair
   expectation (`REFERENCE.md`).
 - **Discrepancy**: the code breaks a clear design intent, or a guard does not guard.
 
-Every finding carries a trace, the outcome row, design decision or invariant it breaks; one with no
+Every finding carries a trace, the success criterion, design decision or invariant it breaks; one with no
 trace is Low at most. When code and a document disagree either may be wrong: work it out from the
 authority order in root `CLAUDE.md` with `design-intent`, and never recommend changing one to match
-the other without saying which is wrong. A story that does not serve its person is a finding of
-kind "story wrong", for the sitting.
+the other without saying which is wrong. A story that does not serve its person is a
+question for the maintainer.
 
 ## Run it
 
-1. From the trace, with `C`, `R` and `L` as the `story-check` skill gives them:
+1. From the trace, with `C` as the `story-check` skill gives it:
 
    ```
-   npx tsx scripts/bug-hunt-inventory.ts --inventory --from C/trace.json --rows R --out C/inventory.json
+   npx tsx scripts/bug-hunt-inventory.ts --inventory --from C/trace.json --out C/inventory.json
    npx tsx scripts/bug-hunt-inventory.ts --pack --inventory C/inventory.json --out C/packs
    ```
 
-   A story listed as changed has outcomes written from other text: finish its outcomes first.
    Routes it could not parse are read by the access pack. A unit marked for another skill (freestyle
    data, the pipeline) is hunted under that skill's rules.
 2. List what is tracked already as one array of strings: each `BUGS.md` title and each open issue
@@ -48,7 +47,7 @@ kind "story wrong", for the sitting.
 
    ```
    Workflow({ name: 'bug-hunt-stages', args: { packs: <the packs in C/packs/summary.json>,
-     rowsDir: R, probes: true, devUrl: <the local stack, when it runs>,
+     probes: true, devUrl: <the local stack, when it runs>,
      scratchDir: 'tests/probes', tracked, resultsPath: 'C/hunt.json' } })
    ```
 
@@ -56,10 +55,12 @@ kind "story wrong", for the sitting.
    test: `npx vitest run tests/probes/<name>.test.ts`, in the background. Delete the folder when the
    hunt ends. A refused command is reported, never run another way.
 
-   Each hunter reads one pack, with only its stories' outcomes and the rulings about its files, and
-   probes its own candidates. A fresh agent then tries to disprove everything above Low.
+   Each hunter reads one pack, with only its stories and the rulings about its files, and
+   probes its own candidates: Sonnet, or Opus for the riskiest code. A fresh Opus agent then tries to disprove everything above Low.
 4. Hunt again, in a pack of its own, any unit returned as not reached, until none is.
-5. Check yourself only a finding above Low that has no failing probe. A claim about what a visitor
+5. Add what stands in `C/hunt.json` to `C/findings.json`, each with an `id`, its `story` and its
+   `severity` in lower case, which the script requires. Check a finding above Low that has no failing probe, and settle every lead
+   by the step it names: real, or dropped. A claim about what a visitor
    sees is confirmed on the rendered page, never from the template.
 
 ## Limits
@@ -90,7 +91,7 @@ the document section), `class` (a `REFERENCE.md` or `DESIGN.md` category), `trac
 the design intends, with its source), `reproduction` (the command or request and what it returned)
 and `coverage` (the test that covers it, or none). A candidate nobody could reproduce is a lead,
 naming the step that would settle it. The fix recommended is the smallest at the defective layer, one
-to three lines. In `BUGS.md`, which receives only what the sitting did not fix, the IDs run on from
+to three lines. In `BUGS.md`, which receives only what the topic did not fix, the IDs run on from
 the `Next finding ID` line and are never reused, and an entry is removed when its fix lands.
 
 ## Anti-patterns: what not to flag

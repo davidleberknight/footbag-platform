@@ -19,6 +19,13 @@ import {
   insertHistoricalPerson,
   insertOnboardingTask,
   insertMemberDeclaredAnchor,
+  insertLegacyClubCandidate,
+  insertLegacyPersonClubAffiliation,
+  insertEvent,
+  insertDiscipline,
+  insertResultsUpload,
+  insertResultEntry,
+  insertResultParticipant,
   createTestSessionJwt,
 } from '../fixtures/factories';
 
@@ -182,7 +189,7 @@ describe('who counts as holding a record', () => {
       real_name: name, is_hof: 1, historical_person_id: `${t}_hp`,
       deleted_at: '2026-01-01T00:00:00.000Z',
     });
-    const memberId = registrant(t, `Pat Holdfast${t}`);
+    const memberId = registrant(t, name);
 
     // An honoree keeps the record through erasure, so the claim refuses it;
     // the prompt that offers the dispute path must agree that it is held.
@@ -262,6 +269,156 @@ describe('claim confirmations are rate-limited', () => {
       .send({ accountId: `${t}_leg`, recordId: `${t}_hp` });
     expect(res.status).toBe(429);
     expect(memberLinks(memberId).historical_person_id).toBeNull();
+  });
+});
+
+describe('what a claim shows and records of an old account', () => {
+  // Defect caught: anyone whose name matches reads a stranger's old profile
+  // text on the card or the confirmation page; or the permanent audit log keeps
+  // the old account's username, which erasure can never remove.
+  it('never shows the old profile text, and never writes the old username to the audit log', async () => {
+    const t = tag('private');
+    const name = `Morgan Quillfeather${t}`;
+    const email = `${t}@example.com`;
+    insertLegacyMember(db, {
+      legacy_member_id: `${t}_leg`, legacy_email: email, real_name: name,
+      bio: 'Zqxprivatebio about my health', legacy_user_id: `zqxusername${t}`,
+    });
+    insertHistoricalPerson(db, { person_id: `${t}_hp`, person_name: name, legacy_member_id: `${t}_leg` });
+    const memberId = registrant(t, name, email);
+    const get = (path: string) => request(createApp()).get(path).set('Cookie', cookieFor(memberId));
+
+    for (const path of ['/register/wizard/legacy_claim', `/history/${t}_hp/claim`]) {
+      const res = await get(path);
+      expect(res.status, path).toBe(200);
+      expect(res.text, path).toContain(name);
+      expect(res.text, path).not.toContain('Zqxprivatebio');
+    }
+
+    svc.claimLegacyAccount(memberId, `${t}_leg`, 'currently_controls_modern_email_matching_legacy');
+    expect(memberLinks(memberId).legacy_member_id).toBe(`${t}_leg`);
+    const rows = (db.prepare('SELECT metadata_json FROM audit_entries WHERE entity_id = ?')
+      .all(memberId) as Array<{ metadata_json: string }>).map((r) => r.metadata_json).join('\n');
+    expect(rows).toContain(`${t}_leg`);
+    expect(rows).not.toContain(`zqxusername${t}`);
+  });
+
+  // Defect caught: a card for a real match lists a club that was never one, or
+  // that an administrator retired.
+  it('lists the old clubs, leaving out junk and archived ones', async () => {
+    const t = tag('clubs');
+    const name = `Casey Clubber${t}`;
+    insertHistoricalPerson(db, { person_id: `${t}_hp`, person_name: name });
+    for (const [label, o] of [
+      ['Real', { classification: 'pre_populate' }],
+      ['Junk', { classification: 'junk' }],
+      ['Archived', { classification: 'dormant', lifecycle_state: 'archived' }],
+    ] as const) {
+      insertLegacyPersonClubAffiliation(db, {
+        historical_person_id: `${t}_hp`,
+        legacy_club_candidate_id: insertLegacyClubCandidate(db, { display_name: `${label} ${t}`, ...o }),
+      });
+    }
+    const memberId = registrant(t, name);
+    const card = (await svc.getLinkHistoryViewForWizard(memberId))!.candidates.find((c) => c.recordId === `${t}_hp`);
+    expect(card?.clubAffiliations).toEqual([`Real ${t}`]);
+  });
+
+  // Defect caught: a member whose record lists a 1994 result is told, and has
+  // their profile say, that they first competed in 2001.
+  it('takes the first year from the earliest result the record lists', async () => {
+    const t = tag('year');
+    const name = `Casey Yearling${t}`;
+    insertHistoricalPerson(db, { person_id: `${t}_hp`, person_name: name, first_year: 2001 });
+    const uploader = insertMember(db);
+    const event = insertEvent(db, { start_date: '1994-07-02', end_date: '1994-07-03' });
+    const entry = insertResultEntry(db, event, insertResultsUpload(db, event, uploader), insertDiscipline(db, event));
+    insertResultParticipant(db, entry, name, { historical_person_id: `${t}_hp` });
+    const memberId = registrant(t, name);
+
+    const card = (await svc.getLinkHistoryViewForWizard(memberId))!.candidates.find((c) => c.recordId === `${t}_hp`);
+    expect(card?.firstYear).toBe(1994);
+    svc.claimHistoricalPerson(memberId, `${t}_hp`);
+    expect(db.prepare('SELECT first_competition_year AS y FROM members WHERE id = ?').get(memberId)).toEqual({ y: 1994 });
+  });
+});
+
+describe('who is told that a record is already claimed', () => {
+  // Defect caught: anyone who shares a surname is told which people of that
+  // name are members; or a stranger is offered a dead member's record.
+  it('tells the person the record is about, never a namesake by surname, and never of a member who has died', async () => {
+    for (const [deceased, first, told] of [
+      [0, 'Casey', true], [0, 'Morgan', false], [1, 'Casey', false],
+    ] as const) {
+      const t = tag('held');
+      const family = `Heldname${t.replace(/_/g, '')}`;
+      insertHistoricalPerson(db, { person_id: `${t}_hp`, person_name: `Casey ${family}` });
+      insertMember(db, {
+        id: `${t}_holder`, slug: `slug_${t}_holder`, login_email: `${t}-holder@example.com`,
+        real_name: `Casey ${family}`, historical_person_id: `${t}_hp`, is_deceased: deceased,
+      });
+      const view = await svc.getLinkHistoryViewForWizard(registrant(t, `${first} ${family}`));
+      expect(view!.conflictPrompt !== null, `${first}, deceased ${deceased}`).toBe(told);
+    }
+  });
+});
+
+describe('what the already-claimed prompt gives away', () => {
+  // Defect caught: typing somebody else's old email address is enough to be
+  // told who they are and that they are a member.
+  it('names nobody to a stranger who only typed the address in', async () => {
+    for (const [family, told] of [['Ownername', true], ['Strangername', false]] as const) {
+      const t = tag('typed');
+      const key = t.replace(/_/g, '');
+      insertLegacyMember(db, {
+        legacy_member_id: `${t}_leg`, real_name: `Casey Ownername${key}`, legacy_email: `${t}@old.test`,
+      });
+      insertHistoricalPerson(db, { person_id: `${t}_hp`, person_name: `Casey Ownername${key}`, legacy_member_id: `${t}_leg` });
+      insertMember(db, {
+        id: `${t}_holder`, slug: `slug_${t}_holder`, login_email: `${t}-holder@example.com`,
+        real_name: `Casey Ownername${key}`, historical_person_id: `${t}_hp`, legacy_member_id: `${t}_leg`,
+      });
+      const memberId = registrant(t, `Robin ${family}${key}`);
+      insertMemberDeclaredAnchor(db, { member_id: memberId, anchor_type: 'old_email', anchor_value: `${t}@old.test` });
+      const view = await svc.getLinkHistoryViewForWizard(memberId);
+      expect(view!.conflictPrompt !== null, family).toBe(told);
+    }
+  });
+
+  // Defect caught: a namesake learns which public nickname belongs to a legal
+  // name, which the person never published.
+  it('never ties a nickname to a legal name for somebody who proved nothing', async () => {
+    for (const [handle, told] of [['zqkicker', false], ['Casey Nicknamed', true]] as const) {
+      const t = tag('nick');
+      const key = t.replace(/_/g, '');
+      const shownHandle = told ? `${handle}${key}` : handle;
+      insertMember(db, {
+        id: `${t}_holder`, slug: `slug_${t}_holder`, login_email: `${t}-holder@example.com`,
+        real_name: `Casey Nicknamed${key}`, legacy_member_id: `${t}_leg`,
+      });
+      insertLegacyMember(db, {
+        legacy_member_id: `${t}_leg`, real_name: `Casey Nicknamed${key}`, display_name: shownHandle, legacy_email: `${t}@old.test`,
+        claimed_by_member_id: `${t}_holder`, claimed_at: '2026-01-01T00:00:00.000Z',
+      });
+      const memberId = registrant(t, `Casey Nicknamed${key}`);
+      const view = await svc.getLinkHistoryViewForWizard(memberId);
+      expect(JSON.stringify(view!.conflictPrompt ?? null).includes(shownHandle), handle).toBe(told);
+    }
+  });
+});
+
+describe('a family name that is short, single or a particle', () => {
+  // Defect caught: a member whose whole family name is Le can never claim their
+  // own record; or every "Le Blanc" becomes theirs to claim.
+  it('counts in full as a surname, and never as a piece of a longer one', async () => {
+    const t = tag('particle');
+    insertHistoricalPerson(db, { person_id: `${t}_own`, person_name: 'Minhzq Le' });
+    insertHistoricalPerson(db, { person_id: `${t}_other`, person_name: 'Minhzq Le Blanc' });
+    const memberId = registrant(t, 'Minhzq Le');
+    const cards = (await svc.getLinkHistoryViewForWizard(memberId))!.candidates;
+    expect(cards.map((c) => c.recordId)).toEqual([`${t}_own`]);
+    svc.claimHistoricalPerson(memberId, `${t}_own`);
+    expect(memberLinks(memberId).historical_person_id).toBe(`${t}_own`);
   });
 });
 

@@ -154,9 +154,9 @@ describe('POST /verify/resend — non-revealing page for exists/unverified/unkno
     // the dev card intentionally differs (it shows the submitter's own verify
     // link when an unverified account exists), so full byte-identity is the
     // production guarantee, verified under the live adapter in the prod sibling.
-    expect(unverified.text).toContain('new verification link has been sent');
-    expect(alreadyVerified.text).toContain('new verification link has been sent');
-    expect(unknown.text).toContain('new verification link has been sent');
+    expect(unverified.text).toContain('a verification link is on its way');
+    expect(alreadyVerified.text).toContain('a verification link is on its way');
+    expect(unknown.text).toContain('a verification link is on its way');
   });
 });
 
@@ -235,5 +235,40 @@ describe('POST /register — a taken typed profile URL answers alike for a new, 
       expect(normalizeAntiEnumerationBody(res.text, [address]), `${label} address page differs from a new one`)
         .toBe(normalizeAntiEnumerationBody(fresh.text, ['never-registered-url@example.com']));
     }
+  });
+
+  // Defect caught: an expelled person's address, still on their old account,
+  // answers as a live one: their own password shows "check your email", and
+  // mail tells them the account is there.
+  it('a barred address with an old account answers as an unknown one, even with its password, and gets no mail', async () => {
+    const email = 'barred-with-account@example.com';
+    const db = new BetterSqlite3(dbPath);
+    const { barredEmailHash } = await import('../../src/lib/barredEmailHash');
+    insertMember(db, {
+      id: 'anti-enum-barred-001', slug: 'barred_user', login_email: email,
+      display_name: 'Barred User', password_hash: await hashTestPassword(KNOWN_PASSWORD),
+    });
+    insertBarredEmailHash(db, barredEmailHash(email));
+    const res = await request(createApp()).post('/register').type('form').send({
+      email, givenNames: 'Barred', familyName: 'User', password: KNOWN_PASSWORD,
+      confirmPassword: KNOWN_PASSWORD, bylaws_agreed: '1', slug: 'known_user',
+    });
+    expect(res.status).toBe(422);
+    expect(db.prepare('SELECT COUNT(*) AS n FROM outbox_emails WHERE recipient_email = ? OR recipient_member_id = ?')
+      .get(email, 'anti-enum-barred-001')).toEqual({ n: 0 });
+    db.close();
+  });
+
+  // Defect caught: guessing a member's password through the sign-up form, from
+  // many addresses so the per-visitor limit never bites, until one is told
+  // "check your email".
+  it('stops answering to the right password once an address has had its share of guesses', async () => {
+    const { identityAccessService } = await import('../../src/services/identityAccessService');
+    const ceiling = 10; // login_rate_limit_max_attempts, as seeded
+    const guess = (password: string, i: number) => identityAccessService.registerMember(
+      KNOWN_EMAIL, password, password, 'Known', 'User', 'Known User', `198.51.100.${i}`, true, 'known_user');
+    await expect(guess(KNOWN_PASSWORD, 1)).resolves.toMatchObject({ created: false });
+    for (let i = 0; i < ceiling; i += 1) await expect(guess('WrongPass1!', 10 + i)).rejects.toThrow();
+    await expect(guess(KNOWN_PASSWORD, 99)).rejects.toThrow(/taken/i);
   });
 });

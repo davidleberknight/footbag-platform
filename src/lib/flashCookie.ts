@@ -126,9 +126,12 @@ export const FLASH_KIND = {
   // so the confirmation shows only on the page that saved it, never on another
   // admin page opened within the cookie's lifetime.
   ADMIN_SAVED: 'admin_saved',
-  // Stub-only: carries the just-registered recipient email across the
-  // register/resend POST->303->GET so the simulated-email dev card can scope
-  // to that recipient and never show another pending user's verify token.
+  // Carries the just-registered address across the register POST->303->GET, so
+  // the check-email page can say where the mail went, behind `sent:` or, only
+  // where mail is captured instead of sent, `created:`. The simulated-email card
+  // shows only for `created`, so it never shows another pending user's verify
+  // token. The cookie is signed but readable, so where mail is really sent it is
+  // the same whether or not the address already had an account.
   VERIFY_EMAIL_PENDING: 'verify_email_pending',
 } as const;
 export type FlashKind = (typeof FLASH_KIND)[keyof typeof FLASH_KIND];

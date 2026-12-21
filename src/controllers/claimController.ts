@@ -124,7 +124,6 @@ export const claimController = {
           isHof:            result.isHof,
           isBap:            result.isBap,
           firstNameWarning: result.firstNameWarning,
-          bioExcerpt:       result.bioExcerpt,
           clubAffiliations: result.clubAffiliations,
           eventsAttended:   result.eventsAttended,
           cancelHref:       CLAIM_STEP_HREF,

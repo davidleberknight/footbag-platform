@@ -180,6 +180,18 @@
         </div>
       </fieldset>
 
+      {{#if content.declaredAnchors.length}}
+      <fieldset class="form-fieldset">
+        <legend>Former names and old emails</legend>
+        <p class="fs-sm">You added these while signing up. Private: only you and IFPA administrators can see them.</p>
+        <ul class="mb-4">
+          {{#each content.declaredAnchors}}
+            <li class="mb-2"><span class="badge">{{this.anchorTypeLabel}}</span> {{this.anchorValue}}</li>
+          {{/each}}
+        </ul>
+      </fieldset>
+      {{/if}}
+
       <fieldset class="form-fieldset">
         <legend>Gender (competition eligibility)</legend>
         <p class="fs-sm">Private by default: visible only to you and IFPA administrators unless you choose below to show it. Used only to decide which women's or mixed competitions you can enter.</p>

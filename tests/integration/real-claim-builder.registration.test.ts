@@ -72,6 +72,7 @@ describe('real-claim builder registration', () => {
       legacy_member_id: '900002',
       real_name: null,
       display_name: personName,
+      birth_date: '1971-04-05',
       import_source: 'mirror',
     });
 
@@ -84,5 +85,16 @@ describe('real-claim builder registration', () => {
       .get('real_claim_900002@personas.test') as { display_name: string; slug: string } | undefined;
     expect(row?.display_name).toBe(personName);
     expect(row?.slug).toBe(slugifyForTag(personName));
+  });
+
+  it('refuses a record nothing could prove, before registering anyone', async () => {
+    const { insertLegacyMember } = await import('../fixtures/factories');
+    const { buildRealClaimJourney } = await import('../../src/testkit/realClaimJourney');
+    const { db } = await import('../../src/db/db');
+    insertLegacyMember(db, { legacy_member_id: '900003', real_name: 'Unproven Claimant' });
+
+    await expect(buildRealClaimJourney('900003')).rejects.toMatchObject({ kind: 'no_proof' });
+    expect(db.prepare('SELECT COUNT(*) AS n FROM members WHERE login_email = ?')
+      .get('real_claim_900003@personas.test')).toEqual({ n: 0 });
   });
 });

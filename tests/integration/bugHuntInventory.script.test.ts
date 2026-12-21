@@ -5,8 +5,8 @@
  * change bringing it back, finish none while a finding is open, and name the stories, people
  * and pages of the topic to work on. For a hunt it must give every hunter the
  * true guard chain of each route its units hold, rank every unit by the cost of a defect
- * without ever leaving one out, point at the risky lines in the run's files only, mark a
- * story whose expected outcomes were written from other text, and cut the run so every unit
+ * without ever leaving one out, point at the risky lines in the run's files only, name
+ * the stories the run's routes serve and no other, and cut the run so every unit
  * lands in exactly one hunter's bounded pack, using as few hunters as its lines allow.
  *
  * Each case drives the script against a throwaway repository it builds in the layout of
@@ -28,7 +28,6 @@ const TSX = join(REPO_ROOT, 'node_modules', '.bin', 'tsx');
 
 let scratch = '';
 let repo = '';
-let outcomes = '';
 
 function write(rel: string, body: string): void {
   const abs = join(repo, rel);
@@ -78,7 +77,7 @@ function huntInventory(name: string, units: Given[], purpose = 'hunt'): string {
 
 function inventory(name: string, units: Given[]) {
   const out = join(scratch, `${name}.json`);
-  const r = run(['--inventory', '--from', huntInventory(name, units), '--rows', outcomes, '--out', out]);
+  const r = run(['--inventory', '--from', huntInventory(name, units), '--out', out]);
   expect(r.status, r.stderr).toBe(0);
   return JSON.parse(readFileSync(out, 'utf8'));
 }
@@ -106,8 +105,6 @@ const CONTROLLERS = ['src/controllers/homeController.ts', 'src/controllers/thing
 beforeAll(() => {
   scratch = createScratchDir('bug-hunt-inventory');
   repo = join(scratch, 'repo');
-  outcomes = join(scratch, 'outcomes');
-  mkdirSync(outcomes, { recursive: true });
   startRepo();
 
   write('src/app.ts', [
@@ -255,28 +252,10 @@ describe('bug-hunt-inventory: units and ranks', () => {
 });
 
 describe('bug-hunt-inventory: the stories of a run', () => {
-  it('lists only the stories the run\'s routes serve, and marks one changed until its row file holds its current text\'s hash', () => {
-    // An outcome written again for an unchanged story costs a model run for nothing; a story
-    // whose text changed but keeps its old rows checks the code against a stale expectation;
-    // a story outside the run's routes is work no hunter will read.
-    const units = [{ file: 'src/routes/adminRoutes.ts' }];
-    const first = inventory('stories-1', units);
-    expect(first.stories.map((s: { id: string; changed: boolean }) => `${s.id}:${s.changed}`)).toEqual(['A_Flag_Thing:true']);
-    // The story check writes the hash it was handed into the story's row file.
-    const hash = first.stories[0].hash;
-    writeFileSync(join(outcomes, 'A_Flag_Thing.json'), JSON.stringify({ hash, rows: [] }));
-    expect(inventory('stories-2', units).stories[0].changed).toBe(false);
-    writeFileSync(join(outcomes, 'A_Flag_Thing.json'), JSON.stringify({ hash: 'written-from-other-text', rows: [] }));
-    expect(inventory('stories-3', units).stories[0].changed).toBe(true);
-    writeFileSync(join(outcomes, 'A_Flag_Thing.json'), JSON.stringify({ hash, rows: [] }));
-    const story = readFileSync(join(repo, 'docs/USER_STORIES.md'), 'utf8');
-    try {
-      write('docs/USER_STORIES.md', story.replace('Admins flag things.', 'Admins flag two things.'));
-      expect(inventory('stories-4', units).stories[0].changed).toBe(true);
-    } finally {
-      // Other cases read this file; leave it as the fixture built it.
-      write('docs/USER_STORIES.md', story);
-    }
+  it('lists only the stories the run\'s routes serve', () => {
+    // A story outside the run's routes is work no hunter will read.
+    const { stories } = inventory('stories-1', [{ file: 'src/routes/adminRoutes.ts' }]);
+    expect(stories.map((s: { id: string }) => s.id)).toEqual(['A_Flag_Thing']);
   });
 });
 
@@ -354,16 +333,16 @@ describe('bug-hunt-inventory: argument guards', () => {
     const unknown = run(['--inventory', '--nope']);
     expect(unknown.status).toBe(2);
     expect(unknown.stderr).toContain("unknown option '--nope'");
-    const ledger = run(['--inventory', '--from', huntInventory('guard-ledger', []), '--rows', outcomes, '--out', join(scratch, 'o.json'), '--ledger', join(scratch, 'l.json')]);
+    const ledger = run(['--inventory', '--from', huntInventory('guard-ledger', []), '--out', join(scratch, 'o.json'), '--ledger', join(scratch, 'l.json')]);
     expect(ledger.status).toBe(2);
     expect(ledger.stderr).toContain('--ledger does not go with --inventory');
-    const noRows = run(['--inventory', '--from', huntInventory('guard', []), '--out', join(scratch, 'o.json')]);
-    expect(noRows.status).toBe(2);
-    expect(noRows.stderr).toContain('--inventory needs --rows');
+    const noOut = run(['--inventory', '--from', huntInventory('guard', [])]);
+    expect(noOut.status).toBe(2);
+    expect(noOut.stderr).toContain('--inventory needs --out');
     const missing = run(['--pack', '--out', join(scratch, 'x')]);
     expect(missing.status).toBe(2);
     expect(missing.stderr).toContain('--pack needs --inventory');
-    const docRun = run(['--inventory', '--from', huntInventory('doc', [{ file: 'scripts/clean.sh' }], 'doc'), '--rows', outcomes, '--out', join(scratch, 'o.json')]);
+    const docRun = run(['--inventory', '--from', huntInventory('doc', [{ file: 'scripts/clean.sh' }], 'doc'), '--out', join(scratch, 'o.json')]);
     expect(docRun.status).toBe(2);
     expect(docRun.stderr).toContain('is not a hunt inventory');
   });
@@ -373,7 +352,6 @@ describe('bug-hunt-inventory: the site topic by topic', () => {
   // A second repository: a page one story serves end to end, a scheduled job, a file too large
   // for one hunter, a schema with a rule in it, and code no story reaches.
   let firstRepo = '';
-  let rows = '';
   let ledger = '';
   let work = '';
   let findings = '';
@@ -407,34 +385,31 @@ describe('bug-hunt-inventory: the site topic by topic', () => {
     expect(r.status, `${args.join(' ')}\n${r.stdout}`).toBe(2);
     expect(r.stderr).toContain(why);
   };
-  const status = (...extra: string[]): string => ok(['--stories', '--ledger', ledger, '--rows', rows, '--work', work, ...extra]);
+  const status = (...extra: string[]): string => ok(['--stories', '--ledger', ledger, '--work', work, ...extra]);
   const trace = (name: string, stories: string) => {
     const out = join(scratch, `${name}.json`);
     const said = ok(['--trace', '--story', stories, '--ledger', ledger, '--out', out]);
     return { path: out, said, ...JSON.parse(readFileSync(out, 'utf8')) };
   };
   const ids = (units: Array<{ id: string }>): string[] => units.map((u) => u.id).sort();
-  const base = (story: string): string[] => ['--story', story, '--ledger', ledger, '--rows', rows, '--findings', findings];
+  const base = (story: string): string[] => ['--story', story, '--ledger', ledger];
   const record = (step: string, story: string, ...extra: string[]): string => ok(['--record-step', step, ...base(story), ...extra]);
-  const prepare = (story: string): string => record('prepare', story, '--from', trace(`prepare-${story.split(',')[0]}`, story).path);
-  const setFindings = (list: unknown): void => writeFileSync(findings, JSON.stringify({ findings: list }));
-  /** The outcomes file of a story, as the story check writes it from the text now on disk. */
-  const writeRows = (id: string, doc = 'docs/USER_STORIES.md'): void => {
-    const text = readFileSync(join(repo, doc), 'utf8');
-    const from = text.indexOf(`### ${id}\n`);
-    const to = text.indexOf('\n### ', from);
-    const hash = createHash('sha256').update(text.slice(from, to < 0 ? undefined : to)).digest('hex');
-    writeFileSync(join(rows, `${id}.json`), JSON.stringify({ hash, rows: [] }));
+  /** Every step before the tests. */
+  const hunt = (story: string, ...extra: string[]): void => {
+    record('check', story);
+    record('answers', story);
+    record('hunt', story, '--from', trace(`hunt-${story.split(',')[0]}`, story).path, ...extra);
+    record('walk', story);
   };
+  const finish = (story: string): string => record('tests', story, '--findings', findings);
+  const setFindings = (list: unknown): void => writeFileSync(findings, JSON.stringify({ findings: list }));
 
   beforeAll(() => {
     firstRepo = repo;
     repo = join(scratch, 'site');
-    rows = join(scratch, 'site-rows');
     ledger = join(scratch, 'site-ledger.json');
     work = join(scratch, 'site-work');
     findings = join(work, 'lending', 'findings.json');
-    mkdirSync(rows, { recursive: true });
     mkdirSync(dirname(findings), { recursive: true });
     startRepo();
     write('src/app.ts', [
@@ -555,9 +530,6 @@ describe('bug-hunt-inventory: the site topic by topic', () => {
     setState({ topics: TOPICS, units: {}, rulings: [{ id: 'kept' }] });
     setFindings([]);
     write('docs/USER_STORIES.md', storiesDoc());
-    writeRows('M_Lend_Thing');
-    writeRows('V_Browse_Things');
-    writeRows('SYS_Sweep_Things', 'docs/BACKGROUND_JOBS.md');
   });
 
   afterAll(() => { repo = firstRepo; });
@@ -580,7 +552,7 @@ describe('bug-hunt-inventory: the site topic by topic', () => {
       write('src/routes/publicRoutes.ts', routes.replace("'/things', ", "'/things', requireMember, "));
       const t = trace('shared', 'M_Lend_Thing');
       const out = join(scratch, 'shared-inv.json');
-      ok(['--inventory', '--from', t.path, '--rows', rows, '--out', out]);
+      ok(['--inventory', '--from', t.path, '--out', out]);
       const users = (f: string): string[] => JSON.parse(readFileSync(out, 'utf8')).units.find((u: Unit) => u.file === f).alsoServes;
       expect(users('src/middleware/requireMember.ts')).toEqual(['V_Browse_Things']);
       expect(users('src/services/lendService.ts')).toEqual([]);
@@ -593,19 +565,18 @@ describe('bug-hunt-inventory: the site topic by topic', () => {
     // Handing over the whole file overloads the hunter; a hint outside the function sends it
     // to read code another story owns.
     const t = trace('large', 'M_Lend_Thing');
-    // The hash the outcomes are written with; another one would refuse every recording.
-    expect(t.storyText).toEqual([expect.objectContaining({
-      id: 'M_Lend_Thing', file: 'docs/USER_STORIES.md', line: 3, hash: JSON.parse(readFileSync(join(rows, 'M_Lend_Thing.json'), 'utf8')).hash,
-    })]);
+    // The hash of the story's own section; another one would call every story changed.
+    const hash = createHash('sha256').update('### M_Lend_Thing\n\nMembers lend things.\n').digest('hex');
+    expect(t.storyText).toEqual([{ id: 'M_Lend_Thing', file: 'docs/USER_STORIES.md', line: 3, hash }]);
     const insert = t.huntUnits.find((u: { id: string }) => u.id.endsWith('#loans.insert'));
     expect(insert).toMatchObject({ lines: 1, start: 2, end: 2 });
     expect(readFileSync(insert.textPath, 'utf8')).toContain("2\t  insert: db.prepare('UPDATE loans SET held = ?')");
     const out = join(scratch, 'large-inv.json');
-    ok(['--inventory', '--from', t.path, '--rows', rows, '--out', out]);
+    ok(['--inventory', '--from', t.path, '--out', out]);
     const inv = JSON.parse(readFileSync(out, 'utf8'));
     const dbHits = inv.recipeHits.filter((h: { file: string }) => h.file === 'src/db/db.ts');
     expect(dbHits.map((h: { line: number }) => h.line)).toEqual([2]);
-    expect(inv.stories.map((s: { id: string; changed: boolean }) => `${s.id}:${s.changed}`)).toEqual(['M_Lend_Thing:false']);
+    expect(inv.stories.map((s: { id: string }) => s.id)).toEqual(['M_Lend_Thing']);
     expect(inv.routes.map((r: Route) => r.path)).toEqual(['/lend/confirm', '/lend']);
   });
 
@@ -613,10 +584,10 @@ describe('bug-hunt-inventory: the site topic by topic', () => {
     // Reading code twice doubles the cost of the check; a fix that made its file due again
     // would never let a topic finish.
     const t = trace('once', 'M_Lend_Thing');
-    record('prepare', 'M_Lend_Thing', '--from', t.path, '--tokens', 'opus=1200,sonnet=30');
+    hunt('M_Lend_Thing', '--tokens', 'opus=1200,sonnet=30');
     const after = state();
     expect(Object.keys(after.units!).sort()).toEqual(ids(t.huntUnits));
-    expect(after.runs).toEqual([expect.objectContaining({ step: 'prepare', stories: ['M_Lend_Thing'], tokens: { opus: 1200, sonnet: 30 } })]);
+    expect(after.runs).toContainEqual(expect.objectContaining({ step: 'hunt', stories: ['M_Lend_Thing'], tokens: { opus: 1200, sonnet: 30 } }));
     expect(after.rulings).toEqual([{ id: 'kept' }]);
     const service = readFileSync(join(repo, 'src/services/lendService.ts'), 'utf8');
     try {
@@ -641,26 +612,40 @@ describe('bug-hunt-inventory: the site topic by topic', () => {
     // Not deployed, and proved elsewhere: neither is offered.
     expect(first).not.toContain('M_Trade_Thing');
     expect(first).not.toContain('A_Audit_Things');
-    prepare('M_Lend_Thing');
-    const second = status('--topic', 'Lending');
-    expect(second).toMatch(/Prepare: 1 of 1 stories[^\n]*\n {4}Sweep Things/);
-    expect(second).toMatch(/Sitting: 1 of 1 stories[^\n]*\n {4}Lend Thing/);
-    expect(second).not.toContain('Browsing');
+    const after = (step: () => void, next: string): void => {
+      step();
+      const now = status('--topic', 'Lending');
+      expect(now).toMatch(/Text check: 1 of 1 stories[^\n]*\n {4}Sweep Things/);
+      expect(now).toMatch(new RegExp(`${next}: 1 of 1 stories[^\\n]*\\n {4}Lend Thing`));
+      expect(now).not.toContain('Browsing');
+    };
+    after(() => record('check', 'M_Lend_Thing'), 'Answers');
+    after(() => record('answers', 'M_Lend_Thing'), 'Bug hunt');
+    after(() => record('hunt', 'M_Lend_Thing', '--from', trace('steps', 'M_Lend_Thing').path), 'Page walk');
+    after(() => record('walk', 'M_Lend_Thing'), 'New tests');
   });
 
-  it('offers the next topic beside a sitting, but only after one still being prepared', () => {
-    // Two topics prepared at once would drive the one browser together and spoil both walks.
+  it('offers the next topic beside the one being worked on, and says when all are finished', () => {
+    // A topic shown as waiting when it could run beside another leaves a session idle.
     const first = status();
     expect(first).toContain('Now: Lending');
-    expect(first).toContain('After it: Browsing');
+    expect(first).toContain('Can run beside it: Browsing');
     expect(first).toContain('Topics after those: none');
-    prepare('M_Lend_Thing,SYS_Sweep_Things');
-    expect(status()).toContain('Can be prepared beside that sitting: Browsing');
-    record('sitting', 'M_Lend_Thing,SYS_Sweep_Things');
+    hunt('M_Lend_Thing,SYS_Sweep_Things');
+    finish('M_Lend_Thing,SYS_Sweep_Things');
     expect(status()).toContain('Now: Browsing');
-    prepare('V_Browse_Things');
-    record('sitting', 'V_Browse_Things');
+    hunt('V_Browse_Things');
+    finish('V_Browse_Things');
     expect(status()).toContain('Every topic is finished.');
+  });
+
+  it('reads a ledger whose steps carry the joined names, so finished work is not done again', () => {
+    // The checked stories would otherwise go back to the start and be paid for twice.
+    const { hash } = trace('joined', 'M_Lend_Thing').storyText[0];
+    setState({ ...state(), stories: { M_Lend_Thing: { hash, done: ['prepare'] } } });
+    expect(status('--topic', 'Lending')).toMatch(/Answers: 1 of 1 stories[^\n]*\n {4}Lend Thing/);
+    record('answers', 'M_Lend_Thing');
+    expect(state().stories!.M_Lend_Thing.done).toEqual(['check', 'answers', 'hunt']);
   });
 
   it('leaves a shared file to the topic that owns it, which reads it whole', () => {
@@ -679,9 +664,9 @@ describe('bug-hunt-inventory: the site topic by topic', () => {
     ]);
   });
 
-  it('gives a topic that leaves shared code only what no other story still to be prepared uses', () => {
+  it('gives a topic that leaves shared code only what no other story still to be hunted uses', () => {
     // A topic mostly checked already would otherwise read every other topic's code on the
-    // way; left to a topic that has already been prepared, the code would never be read.
+    // way; left to a topic that has already been hunted, the code would never be read.
     const routes = readFileSync(join(repo, 'src/routes/publicRoutes.ts'), 'utf8');
     try {
       write('src/routes/publicRoutes.ts', routes.replace("'/things', ", "'/things', requireMember, "));
@@ -691,7 +676,7 @@ describe('bug-hunt-inventory: the site topic by topic', () => {
       expect(lend.leftTo).toEqual({ [guard]: 'Browsing' });
       expect(ids(lend.huntUnits)).toContain('file:src/services/lendService.ts');
       expect(ids(trace('takes-it', 'V_Browse_Things').huntUnits)).toContain(guard);
-      setState({ ...state(), stories: { V_Browse_Things: { hash: 'h', done: ['prepare'] } } });
+      setState({ ...state(), stories: { V_Browse_Things: { hash: 'h', done: ['check', 'answers', 'hunt'] } } });
       expect(ids(trace('nobody-left', 'M_Lend_Thing').huntUnits)).toContain(guard);
     } finally {
       write('src/routes/publicRoutes.ts', routes);
@@ -714,41 +699,47 @@ describe('bug-hunt-inventory: the site topic by topic', () => {
     // to have no code would pass with its code unread.
     const audit: Topic = { name: 'Audit', risk: 'low', stories: ['A_Audit_Things'] };
     setState({ ...state(), topics: [audit] });
-    writeRows('A_Audit_Things');
     expect(status()).toMatch(/A_Audit_Things \|[^\n]*\| no page of its own \| no code found/);
     setState({ ...state(), topics: [{ ...audit, start: { A_Audit_Things: '/audit' }, code: { A_Audit_Things: ['src/services/scrap.ts'] } }] });
     expect(status()).toMatch(/A_Audit_Things \| administrator \| \/audit$/m);
     expect(ids(trace('named', 'A_Audit_Things').huntUnits)).toEqual(['file:src/services/scrap.ts']);
   });
 
-  it('brings a finished story back only when its own text changes, and then to a sitting again', () => {
-    // A story reworded outside the process has outcomes that no longer describe it, and new
-    // outcomes nobody ruled on.
-    prepare('M_Lend_Thing');
-    record('sitting', 'M_Lend_Thing');
+  it('brings a finished story back only when its own text changes, and then without a second hunt', () => {
+    // Text reworded outside the process was never checked; hunting its code again would pay
+    // twice for the same reading.
+    hunt('M_Lend_Thing');
+    finish('M_Lend_Thing');
     expect(status('--topic', 'Lending')).toContain('Lending (high risk): 1 of 2 stories finished');
     write('docs/USER_STORIES.md', storiesDoc('Members lend and return things.'));
     expect(status('--topic', 'Lending')).toMatch(/Lend Thing \|[^\n]*its text changed since it was checked/);
-    const t = trace('reworded', 'M_Lend_Thing');
-    refused(['--record-step', 'prepare', ...base('M_Lend_Thing'), '--from', t.path], 'written from other text: M_Lend_Thing');
-    writeRows('M_Lend_Thing');
-    record('prepare', 'M_Lend_Thing', '--from', t.path);
-    expect(status('--topic', 'Lending')).toMatch(/Sitting: 1 of 1 stories[^\n]*\n {4}Lend Thing/);
+    refused(['--record-step', 'tests', ...base('M_Lend_Thing'), '--findings', findings], 'the text changed since it was checked: M_Lend_Thing');
+    record('check', 'M_Lend_Thing');
+    expect(status('--topic', 'Lending')).toMatch(/Answers: 1 of 1 stories[^\n]*\n {4}Lend Thing/);
+    // The maintainer's own answers reword a story, and that sends nothing back.
+    write('docs/USER_STORIES.md', storiesDoc('Members lend a thing, then return it.'));
+    record('answers', 'M_Lend_Thing');
+    expect(status('--topic', 'Lending')).toMatch(/Page walk: 1 of 1 stories[^\n]*\n {4}Lend Thing/);
+    record('walk', 'M_Lend_Thing');
+    // Nor does a ruling made on the walk, once its answer is recorded.
+    write('docs/USER_STORIES.md', storiesDoc('Members lend a thing and see it is lent.'));
+    record('answers', 'M_Lend_Thing');
+    expect(status('--topic', 'Lending')).toMatch(/New tests: 1 of 1 stories[^\n]*\n {4}Lend Thing/);
   });
 
   it('counts the serious findings nobody has settled, and finishes no story while any finding is open', () => {
     // A topic recorded as finished with a finding open is a known bug launched unnoticed.
-    prepare('M_Lend_Thing');
+    hunt('M_Lend_Thing');
     const open = [{ title: 'Lent twice', severity: 'high' }, { title: 'Wrong total', severity: 'medium' }, { title: 'Odd gap', severity: 'low' }];
     setFindings(open);
     expect(status()).toContain('Not settled, medium or worse: 2 in lending');
-    refused(['--record-step', 'sitting', ...base('M_Lend_Thing')], '3 finding(s) not settled, the first: Lent twice');
+    refused(['--record-step', 'tests', ...base('M_Lend_Thing'), '--findings', findings], '3 finding(s) not settled, the first: Lent twice');
     setFindings(open.map((f) => ({ ...f, settled: 'fixed' })));
     expect(status()).not.toContain('Not settled');
-    record('sitting', 'M_Lend_Thing');
+    finish('M_Lend_Thing');
     // A finding nobody can rank would drop out of the count above.
     setFindings([{ title: 'No rank', severity: 'bad' }]);
-    refused(['--stories', '--ledger', ledger, '--rows', rows, '--work', work], 'each finding needs a title and a severity');
+    refused(['--stories', '--ledger', ledger, '--work', work], 'each finding needs a title and a severity');
   });
 
   it('lists the code no story reaches, and a deployed story no topic holds', () => {
@@ -764,43 +755,65 @@ describe('bug-hunt-inventory: the site topic by topic', () => {
       expect(left).not.toContain(f);
     }
     // Code left unread by a finished hunt has no other way back to a reader.
-    setState({ ...state(), stories: { V_Browse_Things: { hash: 'h', done: ['prepare'] } } });
+    setState({ ...state(), stories: { V_Browse_Things: { hash: 'h', done: ['check', 'answers', 'hunt'] } } });
     status('--unreached', out);
     expect(readFileSync(out, 'utf8')).toContain('src/services/things.ts');
   });
 
-  it('splits a topic in its own order at what one sitting holds, and says when one story alone is over', () => {
-    // A part too large leaves the maintainer more questions than one sitting settles.
+  it('checks the text of a topic whole, and splits only its hunt, in its own order, at what one session holds', () => {
+    // Two stories that contradict each other, read in different sessions, are never compared; and
+    // a hunt too large runs a session out of room before its findings are written down.
     const many = Array.from({ length: 11 }, (_, i) => `M_Extra_${i}`);
     write('docs/USER_STORIES.md', `${storiesDoc()}\n${many.map((id) => `### ${id}\n\nText.\n`).join('\n')}`);
     const topic = (stories: string[], code = {}): void => setState({ ...state(), topics: [{ name: 'Many', risk: 'high', stories, code }] });
     topic(many);
-    expect(status()).toContain('Prepare: 10 of 11 stories');
+    expect(status()).toContain('Text check: 11 of 11 stories\n');
+    expect(status()).toContain('M_Extra_10');
+    record('check', many.join(','));
+    record('answers', many.join(','));
+    expect(status()).toContain('Bug hunt: 10 of 11 stories');
     expect(status()).not.toContain('M_Extra_10');
     const code = { M_Extra_0: ['src/services/sevenThousand.ts'], M_Extra_1: ['src/services/fiveThousand.ts'], M_Extra_2: ['src/services/things.ts'], M_Extra_3: ['src/services/thirteenThousand.ts'] };
-    // Exactly at the 12,000 lines a sitting holds is one part; one line more is not.
+    // Exactly at the 12,000 lines a session holds is one part; one line more is not.
     topic(['M_Extra_0', 'M_Extra_1', 'M_Extra_2'], code);
-    expect(status()).toContain('Prepare: 2 of 3 stories; 12000 lines of code to read\n');
+    expect(status()).toContain('Bug hunt: 2 of 3 stories; 12000 lines of code nobody has hunted\n');
     topic(['M_Extra_3', 'M_Extra_0'], code);
-    expect(status()).toContain('Prepare: 1 of 2 stories; 13000 lines of code to read, over the 12000 one sitting holds');
+    expect(status()).toContain('Bug hunt: 1 of 2 stories; 13000 lines of code nobody has hunted, over the 12000 one session holds');
   });
 
-  it('packs the parts of one large file together, with only the stories and rulings of its files', () => {
-    // Counted as files, the statements of one module would each fill a twelfth of a hunter; and
-    // every hunter given every ruling reads hundreds that say nothing about its code.
+  it('replaces a ruling given again, names it, and says when no cost was given', () => {
+    // Two answers under one id leave a hunter to pick the one the maintainer took back; a step
+    // recorded without its cost goes unnoticed until the next stage has nothing to compare with.
+    const rulings = join(scratch, 'rulings.json');
+    const give = (list: unknown): void => writeFileSync(rulings, JSON.stringify({ rulings: list }));
+    record('check', 'M_Lend_Thing');
+    give([{ id: 'limit', ruling: 'three at once' }]);
+    const first = record('answers', 'M_Lend_Thing', '--rulings', rulings, '--tokens', 'opus=5');
+    expect(first).not.toContain('replaced');
+    expect(first).toContain('cost: opus=5\n');
+    give([{ id: 'limit', ruling: 'five at once' }]);
+    const again = record('answers', 'M_Lend_Thing', '--rulings', rulings);
+    expect(again).toContain('rulings replaced: limit; cost: not given\n');
+    expect(state().rulings).toEqual([{ id: 'kept' }, { id: 'limit', ruling: 'five at once' }]);
+  });
+
+  it('packs the parts of one large file together, with its stories and without the rulings about other files', () => {
+    // Counted as files, the statements of one module would each fill a twelfth of a hunter; every
+    // ruling about other code is wasted reading; and a ruling about what a person should get names
+    // no file, so left out it is reported again as a bug.
     setState({ ...state(), topics: [{ ...LENDING, code: { SYS_Sweep_Things: ['src/services/manyParts.ts'] } }, BROWSING, HOSTING],
-      rulings: [{ text: 'manyParts keeps its order' }, { text: 'thingController answers late' }] });
+      rulings: [{ text: 'manyParts keeps its order' }, { text: 'thingController answers late' }, { text: 'a member may lend to anyone' }] });
     const t = trace('parts', 'SYS_Sweep_Things');
     expect(t.huntUnits.length).toBeGreaterThan(20);
     const inv = join(scratch, 'parts-inv.json');
     const out = join(scratch, 'parts-packs');
-    ok(['--inventory', '--from', t.path, '--rows', rows, '--out', inv]);
+    ok(['--inventory', '--from', t.path, '--out', inv]);
     ok(['--pack', '--inventory', inv, '--out', out]);
     const summary: Pack[] = JSON.parse(readFileSync(join(out, 'summary.json'), 'utf8')).packs;
     expect(summary).toHaveLength(1);
     const pack = JSON.parse(readFileSync(summary[0].file, 'utf8'));
     expect(pack.stories).toEqual(['SYS_Sweep_Things']);
-    expect(pack.rulings).toEqual([{ text: 'manyParts keeps its order' }]);
+    expect(pack.rulings).toEqual([{ text: 'manyParts keeps its order' }, { text: 'a member may lend to anyone' }]);
   });
 
   it('sets the topics only when each story and shared file exists and has one topic, and keeps the rest of the ledger', () => {
@@ -823,7 +836,7 @@ describe('bug-hunt-inventory: the site topic by topic', () => {
 
   it('puts a file back to be read once more only when it was read and a reason is given', () => {
     // Reading twice is the cost this ledger exists to avoid, so each exception says why.
-    prepare('M_Lend_Thing');
+    hunt('M_Lend_Thing');
     const again = (file: string, ...why: string[]): string[] => ['--reopen', file, '--ledger', ledger, ...why];
     refused(again('src/services/lendService.ts'), '--reopen needs --why');
     refused(again('src/services/things.ts', '--why', 'x'), 'not read yet: src/services/things.ts');
@@ -832,21 +845,45 @@ describe('bug-hunt-inventory: the site topic by topic', () => {
     expect(state().reopened).toEqual([expect.objectContaining({ why: 'read with no outcomes' })]);
   });
 
+  it("counts a session's cost with its helper agents and re-read tokens, each reply once", () => {
+    // A count that misses the helpers or the re-reads hides most of what a stage spent.
+    const reply = (id: string, model: string, fresh: number, again: number, out: number): string => JSON.stringify({
+      type: 'assistant',
+      message: { id, model, usage: { input_tokens: 1, cache_creation_input_tokens: fresh, cache_read_input_tokens: again, output_tokens: out } },
+    });
+    const record = join(scratch, 'sitting.jsonl');
+    writeFileSync(record, [
+      reply('a', 'claude-opus-5-5', 100, 1000, 2), reply('a', 'claude-opus-5-5', 100, 1000, 9),
+      reply('b', 'claude-opus-5-5', 10, 2000, 5), '{"message":{"usage"',
+    ].join('\n'));
+    const helpers = join(scratch, 'sitting', 'subagents', 'run');
+    mkdirSync(helpers, { recursive: true });
+    writeFileSync(join(helpers, 'one.jsonl'), reply('c', 'claude-sonnet-5-5', 40, 300, 4));
+    const r = run(['--cost', '--session', record]);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toBe('new: opus=126,sonnet=45\nread again: opus=3000,sonnet=300\nreplies: 3, helper agents: 1\n');
+    refused(['--cost', '--session', join(scratch, 'absent.jsonl')], 'no session record at');
+  });
+
   it('refuses a step, story or hunt it cannot stand behind', () => {
     // Each of these would otherwise record work that was not done.
     const lend = base('M_Lend_Thing');
     const both = trace('both', 'M_Lend_Thing,SYS_Sweep_Things').path;
     refused(['--record-step', 'guess', ...lend], "no step 'guess'");
-    refused(['--record-step', 'prepare', ...lend], '--from goes with the prepare step');
-    refused(['--record-step', 'sitting', ...lend], 'not prepared: M_Lend_Thing');
-    refused(['--record-step', 'sitting', ...lend, '--tokens', 'opus'], '--tokens takes model=number');
-    refused(['--record-step', 'prepare', ...lend, '--from', trace('other', 'V_Browse_Things').path], 'that hunt read the code of: V_Browse_Things');
+    refused(['--record-step', 'hunt', ...lend], '--from goes with the hunt step');
+    refused(['--record-step', 'check', ...lend, '--from', both], '--from goes with the hunt step');
+    refused(['--record-step', 'answers', ...lend], 'the check step comes first for: M_Lend_Thing');
+    refused(['--record-step', 'check', ...lend, '--tokens', 'opus'], '--tokens takes model=number');
+    record('check', 'M_Lend_Thing');
+    refused(['--record-step', 'hunt', ...lend, '--from', both], 'the answers step comes first for: M_Lend_Thing');
+    record('answers', 'M_Lend_Thing');
+    refused(['--record-step', 'hunt', ...lend, '--from', trace('other', 'V_Browse_Things').path], 'that hunt read the code of: V_Browse_Things');
     // Recording one of the two would leave the other's code marked as read.
-    refused(['--record-step', 'prepare', ...lend, '--from', both], 'that hunt read the code of: M_Lend_Thing, SYS_Sweep_Things');
-    refused(['--record-step', 'prepare', '--story', 'M_Lend_Thing', '--ledger', ledger, '--rows', rows, '--from', both], '--record-step needs --findings');
+    refused(['--record-step', 'hunt', ...lend, '--from', both], 'that hunt read the code of: M_Lend_Thing, SYS_Sweep_Things');
+    refused(['--record-step', 'tests', ...lend], 'the tests step needs --findings');
     refused(['--trace', '--story', 'M_Nope', '--ledger', ledger, '--out', join(scratch, 'n.json')], 'no such story: M_Nope');
-    refused(['--stories', '--ledger', ledger, '--rows', rows, '--work', work, '--topic', 'Nope'], "no topic 'Nope'");
-    refused(['--stories', '--ledger', join(scratch, 'absent.json'), '--rows', rows, '--work', work], 'no ledger at');
-    refused(['--stories', '--ledger', ledger, '--rows', rows, '--work', work, '--findings', 'x'], '--findings does not go with --stories');
+    refused(['--stories', '--ledger', ledger, '--work', work, '--topic', 'Nope'], "no topic 'Nope'");
+    refused(['--stories', '--ledger', join(scratch, 'absent.json'), '--work', work], 'no ledger at');
+    refused(['--stories', '--ledger', ledger, '--work', work, '--findings', 'x'], '--findings does not go with --stories');
   });
 });

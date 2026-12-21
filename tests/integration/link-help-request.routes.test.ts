@@ -1198,7 +1198,7 @@ describe('admin review: separation of duties', () => {
       person_id: 'hp-honor-preview', person_name: 'Honor Holder', hof_member: 1, country: 'New Zealand',
     });
     // A real claim, so the claim records the one field it filled: the country.
-    db.prepare('UPDATE members SET country = NULL, region = NULL WHERE id = ?').run(holderId);
+    db.prepare('UPDATE members SET city = NULL, country = NULL, region = NULL WHERE id = ?').run(holderId);
     const { identityAccessService } = await import('../../src/services/identityAccessService');
     identityAccessService.claimHistoricalPerson(holderId, personId);
     await request(createApp())

@@ -89,6 +89,8 @@ function setupScenario(opts: ScenarioOpts): ScenarioFixture {
     id: memberId,
     slug: `slug_${memberId}`,
     login_email: `${memberId}@example.com`,
+    // A place is filled as one unit, so a member with no country has none of it.
+    ...(opts.memberCountry ? {} : { city: null, region: null }),
     country: opts.memberCountry === undefined ? null : opts.memberCountry,
     is_hof: opts.memberIsHof ?? 0,
     is_bap: opts.memberIsBap ?? 0,

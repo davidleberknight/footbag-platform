@@ -271,7 +271,8 @@ describe('a bounced member resuming mail to the same address', () => {
     for (const m of [complained, suppressed]) {
       const { rawToken } = accountTokenService.issueToken({ memberId: m.id, tokenType: 'email_verify', ttlHours: 24 });
       const res = await request(createApp()).get(`/verify/${rawToken}`);
-      expect(res.status, `opening a link for ${m.slug}`).toBe(303);
+      // It verifies nothing and clears nothing, so it starts no session either.
+      expect(res.status, `opening a link for ${m.slug}`).toBe(200);
     }
 
     expect(emailStatusOf(complained.id)).toBe('complained');

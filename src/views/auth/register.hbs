@@ -39,7 +39,7 @@
           {{#if content.fieldErrors.givenNames}}
             <p class="form-field-error" role="alert">{{content.fieldErrors.givenNames}}</p>
           {{/if}}
-          <small class="form-hint">The name or names you are usually called by.</small>
+          <small class="form-hint">Your real given name or names, spelled out, with no initials or nicknames. Accounts without a real full name are deleted.</small>
         </div>
 
         <div class="form-field">
@@ -129,14 +129,14 @@
             {{/if}}
           </div>
           <ul class="fs-sm mt-2 mb-0">
-            <li>Must include your last name</li>
+            <li>Must end with your whole family name</li>
             <li>Permanent: cannot be changed after registration</li>
           </ul>
         </div>
 
         <div class="card">
           <p class="card-title">Profile URL</p>
-          <p class="fs-sm mb-4">Your permanent address on the site. If you leave this blank, it is generated from your display name (e.g. "jane_doe"). It also becomes your uploader hashtag, #by_your_slug, added to everything you upload, and anyone can name you as the player in a media item with #player_your_slug.</p>
+          <p class="fs-sm mb-4">Your permanent address on the site. We fill this in from your name (e.g. "jane_doe"). Check it, because you cannot change it later. It also becomes your uploader hashtag, #by_your_slug, added to everything you upload, and anyone can name you as the player in a media item with #player_your_slug.</p>
           <div class="form-field">
             <label for="slug">Profile URL</label>
             <input
@@ -158,7 +158,7 @@
             {{> hashtag-slug-help}}
           </div>
           <ul class="fs-sm mt-2 mb-0">
-            <li>Must contain your last name</li>
+            <li>Must contain the last word of your family name</li>
             <li>Permanent: cannot be changed after registration</li>
           </ul>
         </div>
