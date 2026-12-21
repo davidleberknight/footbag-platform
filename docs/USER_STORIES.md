@@ -892,6 +892,7 @@ Success Criteria:
 
 - Reset link valid for an Administrator-configurable duration (default: one hour).
 - Reset link implemented as a single-use, unguessable token that is invalidated after use or expiration.
+- Opening a reset link that is unknown, expired or already used shows a refusal with a way to request a new link, never the password form.
 - Password reset responses do not reveal whether an email is registered (enumeration-safe message such as "If an account exists for this email, a password reset link has been sent.").
 - The reset link proves the person controls the address, as the verification link does. Completing a reset on an account whose email is not yet verified marks it verified, exactly as opening the verification link would, and logging in afterwards resumes onboarding at the wizard's first outstanding task.
 - Completing a reset does not sign the person in. It sends them to the login page with a notice that the password has been reset, and they log in with the new password, following the OWASP Forgot Password Cheat Sheet's advice not to log the user in automatically.
@@ -1016,6 +1017,8 @@ Success Criteria:
 - The archive preserves the historical structure and content of the old footbag.org site as closely as practical (pages, articles, event reports, and media that were mirrored). Notably however, all videos (many of which had old, obsolete video formats) have been converted to .mp4 format, and all images have been converted to .jpg.
 - Archive search is not provided and no new content is added to the archive (it is strictly historical).
 - From the member's perspective, the main site is the primary place for new content and participation; the archive is explicitly presented as historical reference only.
+- A member whose account is linked to an old footbag.org account sees, on their own profile and only there, a link to their old member profile page in the archive and, where the archive holds one, to their old gallery page. No page links to another person's old archive page.
+- A platform page may link a specific archive page where the old content helps a member; every archive link is labelled as for signed-in members.
 - Security note: Archive access does not perform the passwordVersion check used by the main site (this check requires a database query unavailable at the CloudFront edge). A password change does not immediately revoke archive access; archive access expires naturally when the JWT expires (up to jwt_expiry_hours, default 24 hours). This is an accepted operational trade-off.
 
 ### M_Claim_Legacy_Account
@@ -4130,7 +4133,9 @@ Seed these defaults into the database-backed configuration store during initial 
 - `verify_resend_rate_limit_max_attempts = 3` (maximum verify-email resend requests per email address per window)
 - `verify_resend_rate_limit_window_minutes = 60` (fixed window in minutes for counting verify-email resend requests per email)
 - `hp_claim_rate_limit_max_per_member = 5` (maximum claim confirmations (direct record claim, wizard card claim) per member within the window)
-- `hp_claim_rate_limit_max_per_ip = 10` (maximum claim confirmations per IP address within the window)
+- `hp_claim_rate_limit_max_per_ip = 30` (maximum claim confirmations per IP address within the window)
+- `hp_claim_view_rate_limit_max_per_member = 60` (maximum openings of a record's claim page per member within the window, counted apart from claim confirmations)
+- `hp_claim_view_rate_limit_max_per_ip = 60` (maximum openings of a record's claim page per IP address within the window, counted apart from claim confirmations)
 - `hp_claim_rate_limit_window_minutes = 60` (fixed window in minutes for counting claim confirmations)
 - `declared_anchor_rate_limit_max_per_member = 10` (maximum declared former surnames and old emails a member may add per window)
 - `declared_anchor_rate_limit_window_minutes = 60` (fixed window in minutes for counting declared-anchor additions)

@@ -120,7 +120,7 @@ const COMPONENT_CLASSES: readonly AddAnalysisComponent[] = [
   {
     componentClass: 'Cross-body traversal (xbody): the bag crosses one plane around the body',
     contribution:   '1 ADD',
-    example:        'the kick portion of a clipper; the body-cross in whirl',
+    example:        'the kick portion of a clipper; the body-cross in Whirl',
   },
   {
     componentClass: 'Spin flag: a rotational component in a base trick’s flag breakdown',
@@ -137,8 +137,8 @@ const COMPONENT_CLASSES: readonly AddAnalysisComponent[] = [
   // names) lives on the operator reference and in Freestyle Concepts; each
   // row here gives only the component, its score and one example.
   {
-    componentClass: 'Set / Uptime modifiers: pixie, fairy, atomic, quantum, nuclear, blurry, furious',
-    contribution:   'pixie / fairy / quantum / atomic +1; nuclear +2; furious +2; blurry is scored per trick, not a fixed weight',
+    componentClass: 'Set / Uptime modifiers: Pixie, Fairy, Atomic, Quantum, Nuclear, Blurry, Furious',
+    contribution:   'Pixie / Fairy / Quantum / Atomic +1; Nuclear +2; Furious +2; Blurry is scored per trick, not a fixed weight',
     example:        'quantum + osis = torque = 4 ADD',
   },
   {
@@ -147,7 +147,7 @@ const COMPONENT_CLASSES: readonly AddAnalysisComponent[] = [
     example:        'paradox + mirage (2) = 3 ADD',
   },
   {
-    componentClass: 'Midtime body modifiers: spinning, ducking, diving, swirling, stepping, tapping, gyro, whirling, flying',
+    componentClass: 'Midtime body modifiers: Spinning, Ducking, Diving, Swirling, Stepping, Tapping, Gyro, Whirling, flying',
     contribution:   'mostly +1 on most bases',
     example:        'spinning + osis = spinning osis = 4 ADD',
   },
@@ -214,7 +214,7 @@ const DELAY_NOTE =
 // the rest.
 const COMPOSITE_NOTE =
   'A few operator names are shorthand for a combination, and they score as the ' +
-  'sum of their parts: Nuclear is a paradox plus a downtime illusion, adding two.';
+  'sum of their parts: Nuclear is a Paradox plus a downtime Illusion, adding two.';
 
 // ─────────────────────────────────────────────────────────────────────────
 // Worked examples: six tricks, low to high
@@ -240,7 +240,7 @@ const WORKED_EXAMPLES: readonly AddAnalysisWorkedExample[] = [
     addLabel:   '2 ADD',
     components: 'One dex + one stall. Operational chain: [set] > hippy in dex > op toe.',
     derivation: 'dex(1) + stall(1) = 2 ADD',
-    whyNote:    'A dexterity event finishing in a stall: an inward-hippy dex landing on the opposite-side toe. Foundational dexterity primitive (not rotational) that anchors a deep cohort (paradox-mirage, atom-smasher, blur, witchdoctor) via modifier stacks and composite-base readings.',
+    whyNote:    'A dexterity event finishing in a stall: an inward-hippy dex landing on the opposite-side toe. Foundational dexterity primitive (not rotational) that anchors a deep cohort (paradox-mirage, atom-smasher, Blur, Witchdoctor) via modifier stacks and composite-base readings.',
   },
   {
     trickName:  'Whirl',
@@ -248,7 +248,7 @@ const WORKED_EXAMPLES: readonly AddAnalysisWorkedExample[] = [
     addLabel:   '3 ADD',
     components: 'Operational chain: [set] > leggy in dex > op clipper. Cross-body + dex + stall walked flag-by-flag.',
     derivation: 'xbody(1) + dex(1) + stall(1) = 3 ADD',
-    whyNote:    'A rotational dex with an opposite-side clipper terminal: three scoring components combine into this foundational move. Anchors a deep family (paradox-whirl, spinning-whirl, ducking-whirl, blurry-whirl, symposium-whirl, mobius via torque branch).',
+    whyNote:    'A rotational dex with an opposite-side clipper terminal: three scoring components combine into this foundational move. Anchors a deep family (paradox-whirl, spinning-whirl, ducking-whirl, blurry-whirl, symposium-whirl, Mobius via Torque branch).',
   },
   {
     trickName:  'Paradox Mirage',
@@ -264,7 +264,7 @@ const WORKED_EXAMPLES: readonly AddAnalysisWorkedExample[] = [
     addLabel:   '4 ADD',
     components: 'Atomic operator (+1) + mirage (2) + a separate [XDEX] component (+1).',
     derivation: 'atomic(+1) + mirage(2) + xdex(+1) = 4 ADD',
-    whyNote:    "Atom smasher's operational notation carries [XDEX] on the far mirage dex, contributing +1. The atomic operator alone adds +1; the X-dex carry adds another +1 above the bare atomic+mirage arithmetic.",
+    whyNote:    "Atom Smasher's operational notation carries [XDEX] on the far Mirage dex, contributing +1. The Atomic operator alone adds +1; the X-dex carry adds another +1 above the bare atomic+mirage arithmetic.",
   },
   {
     trickName:  'Mobius',
@@ -272,7 +272,7 @@ const WORKED_EXAMPLES: readonly AddAnalysisWorkedExample[] = [
     addLabel:   '5 ADD',
     components: 'Gyro operator (+1) on torque (4), or deep-form unfolding.',
     derivation: 'gyro(+1) + torque(4) = 5 ADD   (deep form: spinning(+1) + ss(+0) + quantum(+1) + osis(3) = 5 ADD)',
-    whyNote:    'The flagship multi-depth example. Two valid stopping depths reach the same total. Players say mobius; analysts can unfold to either depth.',
+    whyNote:    'The flagship multi-depth example. Two valid stopping depths reach the same total. Players say Mobius; analysts can unfold to either depth.',
   },
 ];
 
@@ -284,7 +284,7 @@ const CLOSING_PARAGRAPHS: readonly string[] = [
   'Three recurring reasons disagreements exist:',
   'Positional vs additive: same-side, far, near, and reverse are positional cues in IFPA’s framing. Some external sources count them as ADD-additive.',
   'Compression vs expansion: many tricks have multiple legitimate stopping depths. Players use the shortest folk name; analysts may unfold to deeper structural readings. Both arrive at the same ADD.',
-  'Historical evolution: the operator vocabulary has refined over time. Earlier conventions (rotational escalation, recursive atomic application) produce different totals than the modern conventions.',
+  'Historical evolution: the operator vocabulary has refined over time. Earlier conventions (rotational escalation, recursive Atomic application) produce different totals than the modern conventions.',
 ];
 
 // ─────────────────────────────────────────────────────────────────────────

@@ -270,6 +270,15 @@ test('the check refuses to submit a form that moved or lost a field, rather than
   await expect(submitForm(page, { action: '/admin/thing/grant', fields: { why: 'x' } })).rejects.toThrow('has no field named why');
 });
 
+test('a form hint a script hides draws nothing, and a shown one still draws', async ({ page }) => {
+  // A registrant choosing a permanent profile address would see the placeholder address
+  // beside the real one if the hint's own display rule overrode the hidden attribute.
+  await plant(page, '<main><small class="form-hint" id="shown">footbag.org/members/a_slug</small><small class="form-hint" id="gone" hidden>footbag.org/members/your_slug</small></main>', PHONE);
+  const display = (id: string) => page.evaluate((el) => getComputedStyle(document.getElementById(el)!).display, id);
+  expect(await display('gone')).toBe('none');
+  expect(await display('shown')).toBe('block');
+});
+
 test.describe('shared components meet the standard whatever the data', () => {
   test('a first-place number in a results table is readable against the page', async ({ page }) => {
     // A low-vision visitor could not read a winner's place if the medal colour fell under 4.5:1.

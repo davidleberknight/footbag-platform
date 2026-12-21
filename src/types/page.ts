@@ -86,7 +86,16 @@ export interface NavigationMeta {
 export interface ErrorPageContent {
   statusCode: number;
   paragraphs: string[];
+  // Paragraphs after the plain ones that carry links, each a run of text and
+  // link segments; an `external` link leaves the site.
+  linkedParagraphs?: ErrorProseSegment[][];
   actions: NavLink[];
+}
+
+export interface ErrorProseSegment {
+  text: string;
+  href?: string;
+  external?: boolean;
 }
 
 // A benefit the viewing member does not hold, rendered where the control it

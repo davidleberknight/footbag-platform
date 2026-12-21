@@ -1415,8 +1415,12 @@ no per-key persistence to inspect.
 Common keys:
   hpclaim:<member_id>                 per member (historical-person claim;
                                       hp_claim_rate_limit_max_per_member, 5)
-  hpclaim-ip:<ip>                     per IP (hp_claim_rate_limit_max_per_ip, 10)
+  hpclaim-ip:<ip>                     per IP (hp_claim_rate_limit_max_per_ip, 30)
   hpclaim-target:<person_id>          per claimed record (the per-member max)
+  hpclaim-view:<member_id>            claim page openings per member
+                                      (hp_claim_view_rate_limit_max_per_member, 60)
+  hpclaim-view-ip:<ip>                claim page openings per IP
+                                      (hp_claim_view_rate_limit_max_per_ip, 60)
                                       window: hp_claim_rate_limit_window_minutes, 60
   verify-resend:<email_normalized>    3/hr per email (verify resend)
   login:<...>                         login attempt limit (see env-config tests)

@@ -146,7 +146,7 @@ describe('POST /password/forgot', () => {
     // the visitor submitted.
     expect(res.text).toContain('Simulated Email (Dev)');
     expect(res.text).toContain(MEMBER_EMAIL);
-    expect(res.text).toMatch(/\/password\/reset\/[A-Za-z0-9_-]+">CLICK THIS LINK</);
+    expect(res.text).toMatch(/\/password\/reset\/[A-Za-z0-9_-]+">Open the Link in This Email</);
   });
 
   it('renders the reset link in the dev card even when a full send batch of older mail is still queued ahead of it', async () => {
@@ -171,7 +171,7 @@ describe('POST /password/forgot', () => {
 
     const res = await request(createApp()).post('/password/forgot').type('form').send({ email: MEMBER_EMAIL });
     expect(res.status).toBe(200);
-    expect(res.text).toMatch(/\/password\/reset\/[A-Za-z0-9_-]+">CLICK THIS LINK</);
+    expect(res.text).toMatch(/\/password\/reset\/[A-Za-z0-9_-]+">Open the Link in This Email</);
   });
 
   it('renders no reset link for an unknown email (nothing was enqueued, so the dev card stays empty)', async () => {
@@ -183,7 +183,7 @@ describe('POST /password/forgot', () => {
     expect(res.status).toBe(200);
     // Anti-enumeration is visible even in stub mode: no account, no enqueue, no
     // link. In production the whole card is gone (covered in the prod sibling).
-    expect(res.text).not.toMatch(/\/password\/reset\/[A-Za-z0-9_-]+">CLICK THIS LINK</);
+    expect(res.text).not.toMatch(/\/password\/reset\/[A-Za-z0-9_-]+">Open the Link in This Email</);
   });
 
   it('unknown email → identical generic response, no outbox row', async () => {
@@ -449,9 +449,8 @@ describe('POST /password/reset/:token', () => {
     expect(login.status).toBe(303);
     const session = (login.get('Set-Cookie') ?? []).find((c) => c.startsWith('__Host-footbag_session='));
     expect(session).toBeTruthy();
-    const landing = await request(app).get(login.headers.location).set('Cookie', session!.split(';')[0]);
-    expect(landing.status).toBe(303);
-    expect(landing.headers.location).toMatch(/^\/register\/wizard\//);
+    // Signing in itself routes a registrant to their next onboarding task.
+    expect(login.headers.location).toMatch(/^\/register\/wizard\//);
   });
 
   // The reset lookup reaches unverified accounts, but never a deceased
@@ -660,7 +659,7 @@ describe('POST /password/reset/:token', () => {
   it('GET /password/reset/:token sends Cache-Control: no-store (token must not be cached)', async () => {
     const app = createApp();
     const res = await request(app).get('/password/reset/any-token-string');
-    expect(res.status).toBe(200);
+    expect(res.status).toBe(400);
     expect(res.headers['cache-control']).toMatch(/no-store/);
     expect(res.headers['cache-control']).toMatch(/private/);
     expect(res.headers['pragma']).toBe('no-cache');
@@ -688,6 +687,125 @@ describe('POST /password/reset/:token', () => {
     const r = await request(app).get(`/members/${MEMBER_SLUG}/edit`).set('Cookie', stale);
     expect(r.status).toBe(302);
     expect(r.headers.location).toContain('/login');
+  });
+});
+
+// The reset form, found by its control rather than its wording.
+const RESET_FORM_FIELD = 'name="newPassword"';
+// The way forward a dead link offers: the forgot form, as the page's primary button.
+const NEW_LINK_BUTTON = /<a class="btn btn-primary" href="\/password\/forgot">/;
+
+describe('a dead reset link is refused before the person types a password', () => {
+  // Defect caught: an unknown, expired or spent link opens a form that can only
+  // fail, so the person types a new password twice before learning the link was
+  // dead, and is then offered sign-in rather than a new link.
+  it('opening an unknown or spent link answers 400 with no form and a button to request a new link; a live link opens the form', async () => {
+    const app = createApp();
+    const token = await issueAndExtractResetToken(app, MEMBER_EMAIL);
+
+    const live = await request(app).get(`/password/reset/${token}`);
+    expect(live.status).toBe(200);
+    expect(live.text).toContain(`action="/password/reset/${token}"`);
+    expect(live.text).toContain(RESET_FORM_FIELD);
+    expect(live.text).not.toMatch(NEW_LINK_BUTTON);
+
+    // Opening the link spent nothing: it still resets.
+    const reset = await request(app).post(`/password/reset/${token}`).type('form')
+      .send({ newPassword: NEW_PASSWORD, confirmPassword: NEW_PASSWORD });
+    expectSentToLogin(reset);
+
+    for (const [label, path] of [['spent', `/password/reset/${token}`], ['unknown', '/password/reset/never-issued-token']]) {
+      const dead = await request(app).get(path);
+      expect(dead.status, label).toBe(400);
+      expect(dead.text, label).not.toContain(RESET_FORM_FIELD);
+      expect(dead.text, label).toContain('class="form-error-banner"');
+      expect(dead.text, label).toMatch(NEW_LINK_BUTTON);
+      expect(dead.text, label).not.toContain('href="/login" class="btn btn-primary"');
+      expect(dead.headers['cache-control'], label).toMatch(/no-store/);
+    }
+  });
+
+  // Defect caught: an expired link still opens the form, because the check
+  // reads only whether the link was used.
+  it('opening an expired link answers 400 with no form', async () => {
+    const app = createApp();
+    const token = await issueAndExtractResetToken(app, MEMBER_EMAIL);
+    const db = new BetterSqlite3(dbPath);
+    db.prepare(`UPDATE account_tokens SET expires_at = ? WHERE member_id = ? AND token_type = 'password_reset'`)
+      .run(new Date(Date.now() - 60_000).toISOString(), MEMBER_ID);
+    db.close();
+    const res = await request(app).get(`/password/reset/${token}`);
+    expect(res.status).toBe(400);
+    expect(res.text).not.toContain(RESET_FORM_FIELD);
+    expect(res.text).toMatch(NEW_LINK_BUTTON);
+  });
+
+  // Defect caught: a submit the link refuses re-renders the form, inviting the
+  // person to try again on a link that can never work; while a password they can
+  // correct must keep the form.
+  it('a submit the link refuses shows the dead-link page, while a mismatched password keeps the form', async () => {
+    const app = createApp();
+    const token = await issueAndExtractResetToken(app, MEMBER_EMAIL);
+
+    const mismatch = await request(app).post(`/password/reset/${token}`).type('form')
+      .send({ newPassword: NEW_PASSWORD, confirmPassword: 'Different!4' });
+    expect(mismatch.status).toBe(422);
+    expect(mismatch.text).toContain(`action="/password/reset/${token}"`);
+    expect(mismatch.text).not.toMatch(NEW_LINK_BUTTON);
+
+    expectSentToLogin(await request(app).post(`/password/reset/${token}`).type('form')
+      .send({ newPassword: NEW_PASSWORD, confirmPassword: NEW_PASSWORD }));
+
+    const other = await request(app).post(`/password/reset/${token}`).type('form')
+      .send({ newPassword: 'Another!3', confirmPassword: 'Another!3' });
+    expect(other.status).toBe(422);
+    expect(other.text).not.toContain(RESET_FORM_FIELD);
+    expect(other.text).toMatch(NEW_LINK_BUTTON);
+  });
+});
+
+describe('the reset link lifetime the pages state', () => {
+  // Defect caught: the sent page and the dead-link page state a lifetime the
+  // link does not have, or read "1 hours".
+  it('states the configured lifetime on the sent page and the dead-link page, matching the link it issues', async () => {
+    const app = createApp();
+    const oneHourSent = await request(app).post('/password/forgot').type('form').send({ email: 'nobody-lifetime@example.com' });
+    expect(oneHourSent.text).toContain('expires after 1 hour.');
+    expect((await request(app).get('/password/reset/never-issued-token')).text).toContain('expires after 1 hour.');
+
+    const wdb = new BetterSqlite3(dbPath);
+    insertSystemConfig(wdb, {
+      config_key: 'password_reset_expiry_hours',
+      value_json: '3',
+      created_at: '2026-05-23T00:00:00.000Z',
+      reason_text: 'Lifetime test tunable',
+    });
+    wdb.close();
+    try {
+      const sent = await request(app).post('/password/forgot').type('form').send({ email: MEMBER_EMAIL });
+      expect(sent.status).toBe(200);
+      expect(sent.text).toContain('expires after 3 hours.');
+      const rdb = new BetterSqlite3(dbPath, { readonly: true });
+      const tok = theOnlyRow<{ issued_at: string; expires_at: string }>(
+        rdb,
+        rowPin('account_tokens', `member_id = ? AND token_type = 'password_reset'`, [MEMBER_ID]),
+      );
+      rdb.close();
+      const hours = (new Date(tok.expires_at).getTime() - new Date(tok.issued_at).getTime()) / 3_600_000;
+      expect(Math.round(hours)).toBe(3);
+      expect((await request(app).get('/password/reset/never-issued-token')).text).toContain('expires after 3 hours.');
+    } finally {
+      // system_config is append-only, so restore the one-hour default by
+      // appending a later-effective row.
+      const cdb = new BetterSqlite3(dbPath);
+      insertSystemConfig(cdb, {
+        config_key: 'password_reset_expiry_hours',
+        value_json: '1',
+        created_at: '2026-05-23T00:00:01.000Z',
+        reason_text: 'Lifetime test restore',
+      });
+      cdb.close();
+    }
   });
 });
 

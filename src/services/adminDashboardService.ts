@@ -153,7 +153,7 @@ const TOOL_GROUPS: DashboardLinkGroup[] = [
       { label: 'Historical Records', href: '/admin/historical-records' },
       { label: 'Event Records', href: '/admin/events' },
       { label: 'Event Results', href: '/admin/events/results' },
-      { label: 'Board-awarded Sanctions', href: '/admin/events/sanctions' },
+      { label: 'Board-Awarded Sanctions', href: '/admin/events/sanctions' },
       { label: 'Clubs', href: '/admin/clubs' },
       { label: 'Club Cleanup', href: '/admin/club-cleanup' },
     ],

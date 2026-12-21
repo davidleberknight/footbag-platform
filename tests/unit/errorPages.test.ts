@@ -33,7 +33,12 @@ function rendered(render: ReturnType<typeof vi.fn>) {
   const [template, viewModel] = render.mock.calls[0] as [string, {
     seo: { title: string };
     page: { title: string; pageKey: string };
-    content: { statusCode: number; paragraphs: string[]; actions: { label: string; href: string }[] };
+    content: {
+      statusCode: number;
+      paragraphs: string[];
+      linkedParagraphs?: { text: string; href?: string }[][];
+      actions: { label: string; href: string }[];
+    };
   }];
   return { template, ...viewModel };
 }
@@ -116,7 +121,10 @@ describe('error-page copy', () => {
     renderNotFound(res);
     const view = rendered(render);
     expect(view.page.title).toBe('Page Not Found');
-    expect(view.content.paragraphs.join(' ')).toMatch(/no longer routable/);
+    // A visitor from an old bookmark would get no way to the new home page or
+    // the archive's landing page.
+    const hrefs = (view.content.linkedParagraphs ?? []).flat().map((s) => s.href);
+    expect(hrefs).toContain('/');
   });
 
   it('a caller can name the thing that was not found', () => {

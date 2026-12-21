@@ -45,7 +45,7 @@ describe('legacy member-profile URLs', () => {
     const res = await request(createApp()).get('/members/profile/80697');
     expect(res.status).toBe(404);
     expect(res.headers.location).toBeUndefined();
-    expect(res.text).toContain('no longer routable');
+    expect(res.text).toContain('data-linked-paragraph');
   });
 
   it('does not forward a legacy id that matches a live member', async () => {

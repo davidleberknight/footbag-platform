@@ -8,6 +8,9 @@
     {{#each content.paragraphs}}
       <p>{{this}}</p>
     {{/each}}
+    {{#each content.linkedParagraphs}}
+      <p data-linked-paragraph>{{#each this}}{{#if href}}{{#if external}}{{{externalLink href label=text}}}{{else}}<a href="{{href}}">{{text}}</a>{{/if}}{{else}}{{text}}{{/if}}{{/each}}</p>
+    {{/each}}
     <div class="error-actions">
       {{#each content.actions}}
         <a href="{{href}}" class="btn btn-primary">{{label}}</a>

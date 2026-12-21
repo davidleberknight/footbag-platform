@@ -269,6 +269,7 @@ import {
   type NotationConvention,
 } from '../content/freestyleNotationProvenance';
 import { countScoringBrackets } from '../lib/freestyleNotation';
+import { trickDisplayName } from '../lib/trickDisplayName';
 import {
   getCuratedAuthoringAdapter,
   type CuratedSaveReceipt,
@@ -2318,7 +2319,7 @@ export const freestyleCurationService = {
     return {
       seo:  { title: 'Freestyle Content' },
       page: {
-        sectionKey: 'admin', pageKey: 'admin_freestyle_edit', title: row.canonical_name,
+        sectionKey: 'admin', pageKey: 'admin_freestyle_edit', title: trickDisplayName(row.canonical_name),
         instructions: {
           what: 'Edits one trick\'s fields, and its aliases, sources and modifier links.',
           how: 'The trick\'s fields save with their own button. Aliases, sources and modifier links each save separately.',
@@ -3163,7 +3164,7 @@ export const freestyleCurationService = {
       page: {
         sectionKey: 'admin', pageKey: 'admin_freestyle_sources', title: 'Dictionary Provenance Source Creation',
         instructions: {
-          what: 'Creates a source for the trick dictionary: who or what asserted that a trick exists, or gave its ADD or its notation.',
+          what: 'Creates a source for the Trick Dictionary: who or what asserted that a trick exists, or gave its ADD or its notation.',
           why: 'So a new source can be cited when it is linked to a trick.',
           how: 'Fill in the new source, including its permanent id, and save.',
           headsUp: [
@@ -3330,9 +3331,9 @@ export const freestyleCurationService = {
       browseFullSection: row.browse_full_section === 1 ? '1' : '',
     };
     return {
-      seo:  { title: `Edit Modifier ${row.modifier_name}` },
+      seo:  { title: `Edit Modifier ${trickDisplayName(row.modifier_name)}` },
       page: {
-        sectionKey: 'admin', pageKey: 'admin_freestyle_modifier_edit', title: `Edit Modifier ${row.modifier_name}`,
+        sectionKey: 'admin', pageKey: 'admin_freestyle_modifier_edit', title: `Edit Modifier ${trickDisplayName(row.modifier_name)}`,
         instructions: {
           what: 'Edits one freestyle modifier: its name, ADD, type and notes.',
           why: 'So the modifier vocabulary is kept in the running application.',
@@ -5161,10 +5162,10 @@ function modifierConfirmPage(
   }
 
   return {
-    seo:  { title: `Confirm ADD Change for ${current.modifier_name}` },
+    seo:  { title: `Confirm ADD Change for ${trickDisplayName(current.modifier_name)}` },
     page: {
       sectionKey: 'admin', pageKey: 'admin_freestyle_modifier_add_confirm',
-      title: `Confirm ADD Change for ${current.modifier_name}`,
+      title: `Confirm ADD Change for ${trickDisplayName(current.modifier_name)}`,
       instructions: {
         what: 'The confirm step before a modifier\'s ADD changes.',
         why: 'The new ADD is scored at once on every trick that links this modifier.',

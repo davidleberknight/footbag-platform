@@ -233,7 +233,10 @@ area with rules of their own, listed last.
   Markdown): new tab, the external-link icon, safe `rel`. A member's link adds `ugc nofollow`; an
   administrator's or IFPA's does not.
 - Capitals: anything standing alone (heading, button, link in a list or card, label, tab) is Title
-  Case through `toTitleCase()`; a link inside a sentence follows the sentence. A name someone else
+  Case through `toTitleCase()`; a link inside a sentence follows the sentence, but a site section or
+  page name written in full (Trick Dictionary, Set Encyclopedia) is a proper name, spelled as its
+  title everywhere. Both parts of a hyphenated compound are capitalised, except a prefix that is not
+  a word on its own (Co-leader). A name someone else
   chose (a club, a member, a post) is never re-cased: mark a link that shows one `translate="no"`.
   A slug shown as literal text in `<code>` stays as stored.
 - Freestyle: notation and formulas stay lowercase, semibold and colour-coded; a trick name is

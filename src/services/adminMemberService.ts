@@ -1302,7 +1302,7 @@ export const adminMemberService = {
         hasDecisions: decisionRows.length > 0,
         elsewhereLinks: [
           { label: "This member's history in the audit log", href: `/admin/audit-log?member=${row.id}` },
-          { label: 'The Honour Tier Grant Page, Where a Grant Names Its Own Member', href: '/admin/honor-grants' },
+          { label: 'The Honor Tier Grant Page, Where a Grant Names Its Own Member', href: '/admin/honor-grants' },
           { label: 'The Admin Roles Page, Where a Grant Names Its Own Member', href: '/admin/admin-roles' },
         ],
         errorMessage:       opts.errorMessage,

@@ -20,6 +20,14 @@
         <p>Past competition results: not yet linked.</p>
       {{/if}}
     {{/if}}
+    {{#if archive}}
+      <ul data-archive-links>
+        {{#each archive.links}}
+          <li>{{{externalLink this.href label=this.label}}}</li>
+        {{/each}}
+      </ul>
+      <p class="fs-sm">{{archive.note}}</p>
+    {{/if}}
     {{#if cta}}
       <a href="{{cta.href}}" class="btn btn-primary">{{cta.label}}</a>
     {{/if}}

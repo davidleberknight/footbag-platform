@@ -2,8 +2,9 @@
  * Login-gated archive redirect: where a deployment routes the Legacy Archive
  * card through the platform's own login gate (the archive edge cannot share
  * the platform session cookie), the home card links to /archive, a signed-in
- * member is redirected to the archive landing page (the only archive URL the
- * platform ever emits), and a signed-out visitor is sent to login. This file
+ * member with no valid `to` key is redirected to the archive landing page, and
+ * a signed-out visitor is sent to login. The hop into a specific archive page
+ * is archiveLink.login-redirect.routes.test.ts. This file
  * boots with the redirect mode on; the direct-link default lives in
  * home.archive-card.routes.test.ts.
  */

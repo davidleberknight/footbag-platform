@@ -5200,11 +5200,11 @@ export class EventService {
       id: string; title: string; start_date: string; end_date: string; city: string; country: string;
     }>;
     return {
-      seo: { title: 'Record a Board-awarded Sanction', noindex: true },
+      seo: { title: 'Record a Board-Awarded Sanction', noindex: true },
       page: {
         sectionKey: 'admin',
         pageKey: 'admin_event_sanction_award',
-        title: 'Record a Board-awarded Sanction',
+        title: 'Record a Board-Awarded Sanction',
         instructions: {
           what: 'Records the sanction of a World Footbag Championships whose host bid the IFPA Board granted.',
           why: 'A Board-awarded World Championships is sanctioned by the award, so its organizers make no sanction request.',

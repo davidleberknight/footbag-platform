@@ -145,8 +145,14 @@ describe('reaching the form', () => {
     expect(missing.text).not.toContain('no_such_club_here"');
 
     // A page whose address carries a single-use token keeps the token out of
-    // the footer link, so a forwarded problem report cannot replay it.
-    const reset = await request(createApp()).get('/password/reset/footerprobetoken0001');
+    // the footer link, so a forwarded problem report cannot replay it. A live
+    // link is used so the page is the reset form, not an error page whose
+    // footer drops the address anyway.
+    const { accountTokenService } = await import('../../src/services/accountTokenService');
+    const { rawToken } = accountTokenService.issueToken({
+      memberId: MEMBER_ID, tokenType: 'password_reset', ttlHours: 1,
+    });
+    const reset = await request(createApp()).get(`/password/reset/${rawToken}`);
     expect(reset.status).toBe(200);
     expect(reset.text).toContain('href="/report-problem"');
     expect(reset.text).not.toContain('/report-problem?page');

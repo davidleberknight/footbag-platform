@@ -103,9 +103,9 @@ const WORD_TOKEN_LABELS: Record<string, string> = {
   DUCK:  'DUCK: body action (downward)',
   DIVE:  'DIVE: body action (forward-downward)',
   FLYING: 'FLYING: airborne flying body action (the flying operator)',
-  JUMP:  'JUMP: jump body action (airborne, as in eclipse / hop-over)',
+  JUMP:  'JUMP: jump body action (airborne, as in Eclipse / hop-over)',
   SWING: 'SWING: controlled swing element (Pendulum, Rake); scores as a dex only where [DEX] is present',
-  SYMP:  'SYMP: symposium dex movement (scores as a dex)',
+  SYMP:  'SYMP: Symposium dex movement (scores as a dex)',
   // Standalone WHIRL/SWIRL — layer-disambiguated from semantic core_family
   WHIRL: 'WHIRL (operational): rotational dex step within the trick',
   SWIRL: 'SWIRL (operational): rotational dex step within the trick',

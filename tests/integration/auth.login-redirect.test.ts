@@ -40,8 +40,77 @@ beforeAll(async () => {
     password_hash: await hashTestPassword(process.env.STUB_PASSWORD!),
     email_verified_at: '2025-01-01T00:00:00.000Z',
   });
+  // A registrant who has verified but answered none of the onboarding tasks.
+  insertMember(db, {
+    id: 'login-redirect-prospect',
+    slug: PROSPECT_SLUG,
+    login_email: PROSPECT_EMAIL,
+    password_hash: await hashTestPassword(process.env.STUB_PASSWORD!),
+    email_verified_at: '2025-01-01T00:00:00.000Z',
+    onboarding: 'none',
+  });
   db.close();
   createApp = await importApp();
+});
+
+const PROSPECT_SLUG = 'login_redirect_prospect';
+const PROSPECT_EMAIL = 'login-redirect-prospect@example.com';
+// The first onboarding task, the one a registrant with nothing answered owes next.
+const FIRST_WIZARD_TASK = '/register/wizard/personal_details';
+
+describe('sign-in resumes onboarding for a registrant', () => {
+  // Defect caught: a registrant coming back to finish onboarding signs in from a
+  // public page's login link and lands on that page, losing the thread of the wizard.
+  it('a registrant with a return address lands on their next onboarding task, and a member on the address', async () => {
+    const prospect = await request(createApp())
+      .post('/login')
+      .type('form')
+      .send({ email: PROSPECT_EMAIL, password: process.env.STUB_PASSWORD!, returnTo: '/events' });
+    expect(prospect.status).toBe(303);
+    expect(prospect.headers.location).toBe(FIRST_WIZARD_TASK);
+
+    const member = await request(createApp())
+      .post('/login')
+      .type('form')
+      .send({ email: NEXT_EMAIL, password: process.env.STUB_PASSWORD!, returnTo: '/events' });
+    expect(member.status).toBe(303);
+    expect(member.headers.location).toBe('/events');
+  });
+});
+
+describe('logout returns only to a page that can be opened again', () => {
+  // Defect caught: logging out from a page a form post rendered (a refused wizard
+  // step) sends the visitor back to the post-only address, which answers not-found.
+  it('from a post-only address lands on the home page, and from an ordinary page returns there', async () => {
+    const session = `__Host-footbag_session=${createTestSessionJwt({ memberId: 'login-redirect-001' })}`;
+    const logoutFrom = (page: string) => request(createApp())
+      .post('/logout')
+      .set('Cookie', session)
+      .set('Referer', `http://127.0.0.1${page}`)
+      .type('form')
+      .send({});
+
+    const fromPost = await logoutFrom(WIZARD_POST);
+    expect(fromPost.status).toBe(303);
+    expect(fromPost.headers.location).toBe('/');
+
+    const fromPage = await logoutFrom('/events');
+    expect(fromPage.status).toBe(303);
+    expect(fromPage.headers.location).toBe('/events');
+  });
+
+  // Defect caught: a Referer whose path opens with two slashes is a
+  // protocol-relative address, so returning there sends the visitor off-site.
+  it('a Referer path opening with two slashes lands on the home page', async () => {
+    const res = await request(createApp())
+      .post('/logout')
+      .set('Cookie', `__Host-footbag_session=${createTestSessionJwt({ memberId: 'login-redirect-001' })}`)
+      .set('Referer', 'http://127.0.0.1//events')
+      .type('form')
+      .send({});
+    expect(res.status).toBe(303);
+    expect(res.headers.location).toBe('/');
+  });
 });
 
 afterAll(() => cleanupTestDb(dbPath));

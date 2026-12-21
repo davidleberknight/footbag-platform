@@ -79,7 +79,7 @@ export const HISTORY_NARRATIVE: HistoryNarrativeSource = {
       heading: 'The vocabulary expanded by composition',
       paragraphs: [
         'The clearest sign that freestyle grew as a language is how the tricks multiplied. They multiplied by composition: a small set of operators, ways of modifying a trick, layered onto a small set of base movements.',
-        'A single operator can generate a whole family of tricks. In the dictionary today, the most productive operators, symposium, ducking, spinning, and paradox, each appear on roughly eighty to a hundred and ten different tricks. Learn the operator once, and every base it touches becomes a new trick you can name.',
+        'A single operator can generate a whole family of tricks. In the dictionary today, the most productive operators, Symposium, Ducking, Spinning, and Paradox, each appear on roughly eighty to a hundred and ten different tricks. Learn the operator once, and every base it touches becomes a new trick you can name.',
         'By roughly 2007 to 2008, much of the modern vocabulary and the compositional system behind it had matured. New tricks and new ideas have kept appearing since, alongside new combinations of the moves that already existed.',
       ],
       links: [
@@ -91,8 +91,8 @@ export const HISTORY_NARRATIVE: HistoryNarrativeSource = {
       id: 'structure',
       heading: 'Some tricks became the structure of the language',
       paragraphs: [
-        'Not every trick carries equal weight. As the vocabulary grew, a few movements became its structure, the points that everything else connects through. In a documented archive of competitive sequences, one trick stands apart: the whirl. It is the most-used trick in the record by a wide margin, and it is also the most connected, linking to more different tricks than anything else.',
-        'The whirl became central not because it is flashy but because it returns a player to a reusable position, so a combination can keep going.',
+        'Not every trick carries equal weight. As the vocabulary grew, a few movements became its structure, the points that everything else connects through. In a documented archive of competitive sequences, one trick stands apart: the Whirl. It is the most-used trick in the record by a wide margin, and it is also the most connected, linking to more different tricks than anything else.',
+        'The Whirl became central not because it is flashy but because it returns a player to a reusable position, so a combination can keep going.',
       ],
       links: [
         { label: 'Whirl', familySlug: 'whirl' },
@@ -103,7 +103,7 @@ export const HISTORY_NARRATIVE: HistoryNarrativeSource = {
       heading: 'Difficulty became a moving ceiling',
       paragraphs: [
         'Freestyle traditionally counts recognized trick components in ADD; combinations with more counted components receive higher ADD totals, though equal ADD does not imply equal execution difficulty.',
-        'Each generation pushed the ceiling higher, and it could only rise because the vocabulary underneath it kept expanding. A single new modifier could lift the whole scale: when blurry, which adds a fast rotation to tricks players already knew, came into the vocabulary, it raised the top of the difficulty curve, and runs in which every trick cleared a high ADD threshold became the new mark of a top performance. Difficulty is not separate from the language; it is the language getting richer, measured.',
+        'Each generation pushed the ceiling higher, and it could only rise because the vocabulary underneath it kept expanding. A single new modifier could lift the whole scale: when Blurry, which adds a fast rotation to tricks players already knew, came into the vocabulary, it raised the top of the difficulty curve, and runs in which every trick cleared a high ADD threshold became the new mark of a top performance. Difficulty is not separate from the language; it is the language getting richer, measured.',
       ],
       links: [
         { label: 'ADD Analysis', href: '/freestyle/add-analysis' },
@@ -137,7 +137,7 @@ export const HISTORY_NARRATIVE: HistoryNarrativeSource = {
       id: 'classification',
       heading: 'Classification organized the vocabulary',
       paragraphs: [
-        'Carrying a vocabulary forward eventually means organizing it. Once freestyle\'s tricks numbered in the hundreds, they had to be grouped: tricks that share a core movement into families, and the operators that modify them named and defined. This is the work of classification, and it is what turns a long list of tricks into a language you can reason about. Knowing that a trick is a whirl with an operator added already tells you most of what it is.',
+        'Carrying a vocabulary forward eventually means organizing it. Once freestyle\'s tricks numbered in the hundreds, they had to be grouped: tricks that share a core movement into families, and the operators that modify them named and defined. This is the work of classification, and it is what turns a long list of tricks into a language you can reason about. Knowing that a trick is a Whirl with an operator added already tells you most of what it is.',
       ],
       links: [
         { label: 'Trick Dictionary', href: '/freestyle/tricks' },

@@ -1,7 +1,7 @@
 /**
  * The Legacy Archive card on the home page renders only when a deployment
- * provides the archive base URL, and links to exactly that URL: the landing
- * page is the only archive URL the platform ever emits. This file boots with
+ * provides the archive base URL, and links to exactly that URL, the landing
+ * page; the home page links no specific archive page. This file boots with
  * ARCHIVE_URL set before the config singleton loads; the default-env absence
  * case lives with the other home-page assertions in app.routes.test.ts.
  *

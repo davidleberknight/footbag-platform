@@ -30,6 +30,7 @@ import { siteHrefHelper } from './web/helpers/siteHref';
 import { formatDate, formatDateRange } from './lib/handlebarsHelpers';
 import { ForbiddenError, RateLimitedError, ServiceUnavailableError } from './services/serviceErrors';
 import { onRateLimitRefusal } from './services/rateLimitService';
+import { archiveLinkService } from './services/archiveLinkService';
 
 // Every rate-limit refusal in the serving process writes one warning naming its
 // action, which the refusal-volume metric filter counts. Registered here rather
@@ -437,9 +438,10 @@ export function createApp(): express.Express {
     // The legacy archive is members-only, so only a member gets its nav item,
     // with the same target as the home page's archive card. It is another
     // origin, so it is never the active section.
-    if (req.isMember && config.archiveUrl) {
+    const archiveLandingHref = archiveLinkService.landingHref();
+    if (req.isMember && archiveLandingHref) {
       res.locals.navLinks.push({
-        href: config.archiveLoginRedirect ? '/archive' : config.archiveUrl,
+        href: archiveLandingHref,
         section: 'archive',
         label: 'Archive',
         isActive: false,

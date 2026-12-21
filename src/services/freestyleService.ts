@@ -234,6 +234,7 @@ import {
 } from '../content/freestyleObservationalUniverse';
 import { EV_REVIEW_HELD_NAMES } from '../content/freestyleEvReviewHold';
 import { personLocation } from './countryUtils';
+import { archiveLinkService } from './archiveLinkService';
 import {
   START_NEXT_STEPS,
   START_NEXT_STEPS_INTRO,
@@ -1627,6 +1628,8 @@ function shapeEditorialDecomposition(
   const baseRow = dictBySlug.get(baseSlug) ?? null;
   const baseStatus: 'resolved' | 'broken_link' = baseRow ? 'resolved' : 'broken_link';
   // Human display name for rendered prose; the machine baseSlug stays for links.
+  // The derivation formula keeps the name as stored, because a formula is
+  // written in lowercase; the name shown on its own takes the display casing.
   const baseName = displayNameForSlug(baseSlug, dictBySlug);
   const baseAdds = baseRow && baseRow.adds && /^\d+$/.test(baseRow.adds)
     ? parseInt(baseRow.adds, 10)
@@ -1635,7 +1638,7 @@ function shapeEditorialDecomposition(
   const modifiers: EditorialDecompositionModifier[] = modifierLinks.map(link => {
     return {
       slug:           link.modifier_slug,
-      name:           link.modifier_name,
+      name:           trickDisplayName(link.modifier_name),
       modifierType:   link.modifier_type,
       addBonus:       link.add_bonus,
       effectiveBonus: link.add_bonus,
@@ -1668,7 +1671,7 @@ function shapeEditorialDecomposition(
 
   return {
     baseSlug,
-    baseDisplayName: baseName,
+    baseDisplayName: trickDisplayName(baseName),
     baseAdds,
     baseStatus,
     modifiers,
@@ -2265,15 +2268,15 @@ const SET_MODIFIER_FEEL_CARDS: readonly ModifierFeelCard[] = [
     feel:        'Pixie creates tight, compressed uptime dexes.',
     intuition:   'A set primitive that shortens the dex window; pairs naturally with most bases.',
     example:     'Smoke = Pixie Drifter; Phoenix = Pixie Ducking Butterfly.',
-    familyHint:  'Pixie frequently branches into smear, dimwalk, phoenix, and smog.',
+    familyHint:  'Pixie frequently branches into Smear, Dimwalk, Phoenix, and Smog.',
     midtimeBody: false,
   },
   {
     slug:        'fairy',
     name:        'Fairy',
     glyph:       'FAIRY',
-    feel:        'Fairy sets the bag from a toe stall, then dexes outward on the same side before the base; the outward-circling mirror of pixie.',
-    intuition:   'A set primitive in its own right, the directional opposite of pixie: pixie dexes inward, fairy outward. It pairs with most bases like the other sets.',
+    feel:        'Fairy sets the bag from a toe stall, then dexes outward on the same side before the base; the outward-circling mirror of Pixie.',
+    intuition:   'A set primitive in its own right, the directional opposite of Pixie: Pixie dexes inward, Fairy outward. It pairs with most bases like the other sets.',
     example:     'Appears as both a standalone base and a modifier on other bases.',
     familyHint:  null,
     midtimeBody: false,
@@ -2285,7 +2288,7 @@ const SET_MODIFIER_FEEL_CARDS: readonly ModifierFeelCard[] = [
     feel:        'Stepping inserts a foot relocation mid-trick; the kicking foot moves between phases.',
     intuition:   'A launch set that opens the trick from a relocating support foot; stacks across most bases.',
     example:     'Ripwalk = Stepping Butterfly; Tripwalk = Stepping Quantum Butterfly.',
-    familyHint:  'Stepping pairs with paradox to form the blurry family (Blur, Blurry Whirl, Blurry Torque, Food Processor).',
+    familyHint:  'Stepping pairs with Paradox to form the Blurry family (Blur, Blurry Whirl, Blurry Torque, Food Processor).',
     midtimeBody: false,
   },
   {
@@ -2293,9 +2296,9 @@ const SET_MODIFIER_FEEL_CARDS: readonly ModifierFeelCard[] = [
     name:        'Atomic',
     glyph:       null,
     feel:        'Atomic launches a single outward, cross-body dexterity from a toe set, before the base.',
-    intuition:   'A +1 launch primitive: one outward dex from the toe set. Any X-Dex is a separate +1 marked [XDEX] in the notation, not part of atomic.',
+    intuition:   'A +1 launch primitive: one outward dex from the toe set. Any X-Dex is a separate +1 marked [XDEX] in the notation, not part of Atomic.',
     example:     'Atom Smasher = Atomic Mirage; Eggbeater = Atomic Legover.',
-    familyHint:  'Surfaces in eggbeater, silo, flux, and legbeater.',
+    familyHint:  'Surfaces in Eggbeater, Silo, Flux, and Legbeater.',
     midtimeBody: false,
   },
   {
@@ -2303,29 +2306,29 @@ const SET_MODIFIER_FEEL_CARDS: readonly ModifierFeelCard[] = [
     name:        'Quantum',
     glyph:       null,
     feel:        'Quantum is a compressed-atomic feel; quicker, with similar cross-body character.',
-    intuition:   'A set modifier historically called Toe-Blur; reads as a tighter atomic.',
+    intuition:   'A set modifier historically called Toe-Blur; reads as a tighter Atomic.',
     example:     'Quantum Mirage; Tripwalk = Stepping Quantum Butterfly.',
-    familyHint:  'Quantum anchors tripwalk, legeater, and plasma.',
+    familyHint:  'Quantum anchors Tripwalk, Legeater, and Plasma.',
     midtimeBody: false,
   },
   {
     slug:        'blurry',
     name:        'Blurry',
     glyph:       null,
-    feel:        'Blurry combines stepping momentum with paradox-style body positioning.',
-    intuition:   'A shorter name for "stepping plus paradox" acting together.',
+    feel:        'Blurry combines Stepping momentum with Paradox-style body positioning.',
+    intuition:   'A shorter name for "Stepping plus Paradox" acting together.',
     example:     'Blur = Stepping Paradox Mirage; Blurry Whirl = Stepping Paradox Whirl.',
-    familyHint:  'The blurry family includes Blur, Blurry Whirl, Blurry Torque, and Food Processor.',
+    familyHint:  'The Blurry family includes Blur, Blurry Whirl, Blurry Torque, and Food Processor.',
     midtimeBody: false,
   },
   {
     slug:        'nuclear',
     name:        'Nuclear',
     glyph:       null,
-    feel:        'Nuclear stacks paradox and a downtime illusioning dex into a single heavy launch character.',
-    intuition:   'A set modifier that structurally reads as paradox + illusion.',
+    feel:        'Nuclear stacks Paradox and a downtime illusioning dex into a single heavy launch character.',
+    intuition:   'A set modifier that structurally reads as Paradox + Illusion.',
     example:     'Matador = Nuclear Butterfly; Sumo = Nuclear Mirage.',
-    familyHint:  'Nuclear anchors matador, sumo, and venom.',
+    familyHint:  'Nuclear anchors Matador, Sumo, and Venom.',
     midtimeBody: false,
   },
   {
@@ -2355,7 +2358,7 @@ const ENTRY_TOPOLOGY_FEEL_CARDS: readonly ModifierFeelCard[] = [
     feel:        'Paradox pivots the hips on a single dex; the body changes sides mid-trick without adding another dex.',
     intuition:   'A dex relationship, not a body movement, and the set foot does not change.',
     example:     'Paradox Whirl; Paradox Mirage.',
-    familyHint:  'Paradox pairs naturally with symposium and stacks inside nuclear.',
+    familyHint:  'Paradox pairs naturally with Symposium and stacks inside Nuclear.',
     midtimeBody: false,
   },
 ];
@@ -2368,9 +2371,9 @@ const BODY_MODIFIER_FEEL_CARDS: readonly ModifierFeelCard[] = [
     name:        'Spinning',
     glyph:       null,
     feel:        'Spinning carries a full-body 360° rotation through the dex moment.',
-    intuition:   'A body modifier (flat); pairs with gyro for 180° rotations.',
+    intuition:   'A body modifier (flat); pairs with Gyro for 180° rotations.',
     example:     'Spinning Torque; Spinning Butterfly.',
-    familyHint:  'Spinning anchors montage and surreal; gyro, its 180° half, anchors mobius.',
+    familyHint:  'Spinning anchors Montage and Surreal; Gyro, its 180° half, anchors Mobius.',
     midtimeBody: true,
   },
   {
@@ -2378,9 +2381,9 @@ const BODY_MODIFIER_FEEL_CARDS: readonly ModifierFeelCard[] = [
     name:        'Ducking',
     glyph:       null,
     feel:        'Ducking dips the head near the apex so the bag passes around the neck.',
-    intuition:   'A body modifier; one of a four-way family (ducking, diving, weaving, zulu). Ducking and diving differ by head motion; weaving and zulu are ducking sets, distinguished by the bag path.',
+    intuition:   'A body modifier; one of a four-way family (Ducking, Diving, Weaving, Zulu). Ducking and Diving differ by head motion; Weaving and Zulu are Ducking sets, distinguished by the bag path.',
     example:     'Phoenix = Pixie Ducking Butterfly; Mind-Bender.',
-    familyHint:  'Ducking branches into phoenix, mind-bender, montage, tomahawk.',
+    familyHint:  'Ducking branches into Phoenix, Mind-Bender, Montage, Tomahawk.',
     midtimeBody: true,
   },
   {
@@ -2388,9 +2391,9 @@ const BODY_MODIFIER_FEEL_CARDS: readonly ModifierFeelCard[] = [
     name:        'Symposium',
     glyph:       null,
     feel:        'Symposium is a no-plant leg discipline; the support leg stays off the ground through the dex.',
-    intuition:   'A body modifier that often stacks with paradox.',
+    intuition:   'A body modifier that often stacks with Paradox.',
     example:     'Paradox Symposium Whirl; Mullet.',
-    familyHint:  'Symposium pairs naturally with paradox and underlies surgery, mullet, montage, and superfly.',
+    familyHint:  'Symposium pairs naturally with Paradox and underlies Surgery, Mullet, Montage, and Superfly.',
     midtimeBody: false,
   },
 ];
@@ -2477,6 +2480,10 @@ export interface FreestyleConceptsContent {
   // The numeric run-quality ladder (Tiltless through Godly). Genuine and BOP are
   // handled separately in the template.
   runQualityLadder: readonly ComboAnalysisRunQualityEntry[];
+  // The original footbag.org move list in the members-only Legacy Archive, or
+  // null when no archive is configured; the sentence naming it then renders
+  // without a link.
+  moveListArchiveHref: string | null;
 }
 
 // ── Emerging Vocabulary governance surface ────────────────────────────────
@@ -3935,7 +3942,7 @@ interface TrickIndexShapingContext {
 }
 
 const EXTERNAL_PLACEHOLDER_NOTE =
-  'This trick appears in other freestyle sources but is not yet confirmed in the trick dictionary.';
+  'This trick appears in other freestyle sources but is not yet confirmed in the Trick Dictionary.';
 
 // Returns the numeric ADD bucket for a row, or null when the value isn't a
 // finite non-negative integer (empty string, null, 'modifier', non-numeric
@@ -4744,7 +4751,7 @@ function buildModifierLayering(
   // (compound bases are underscore slugs and the layer names render as prose).
   let layer: ModifierLayer = {
     kind:    'base',
-    name:    (baseName ?? baseTrick).toLowerCase(),
+    name:    trickDisplayName(baseName ?? baseTrick),
     weight:  baseAdds ? `(${baseAdds})` : '',
     cssRole: 'core-family',
     kindLabel: 'core',
@@ -4759,7 +4766,7 @@ function buildModifierLayering(
     const cssRole = modifierCssRole(link.modifier_slug, link.modifier_type);
     layer = {
       kind:    'modifier',
-      name:    link.modifier_name.toLowerCase(),
+      name:    trickDisplayName(link.modifier_name),
       weight:  `(+${effectiveBonus})`,
       cssRole,
       kindLabel: cssRole,
@@ -5278,7 +5285,7 @@ export const freestyleService = {
     return {
       seo: {
         title: hasQuery ? `Search: ${query}` : 'Search Tricks',
-        description: 'Search the freestyle trick dictionary by trick name or alias.',
+        description: 'Search the freestyle Trick Dictionary by trick name or alias.',
         // A parameterizable search-results surface is kept out of the index; the
         // trick, set, and modifier detail pages it links to carry the indexable
         // content and are listed in the sitemap.
@@ -5638,7 +5645,7 @@ export const freestyleService = {
           : isSwingElement
             ? 'Completed by the swing action itself; the terminal is open (stall, kick, hand catch, or a follow-on trick).'
             : isHeldDelayLegover
-              ? 'Continuous-control held-stall leg-over lineage. Walk-over is the stepping variant, Hop-over the jumping variant, and Eclipse the airborne extension.'
+              ? 'Continuous-control held-stall leg-over lineage. Walk-over is the Stepping variant, Hop-over the jumping variant, and Eclipse the airborne extension.'
               : null;
 
         // Quantity ladder (same base, increasing repetition count). Cross-family;
@@ -6566,9 +6573,9 @@ export const freestyleService = {
           ? `Freestyle Trick Dictionary · ${addTier} ADD`
           : 'Freestyle Trick Dictionary',
         description: addTier != null
-          ? `${addTier}-ADD tricks in the freestyle footbag trick dictionary: ` +
+          ? `${addTier}-ADD tricks in the freestyle footbag Trick Dictionary: ` +
             `${tierCardCount} documented at this ADD level.`
-          : `The freestyle footbag trick dictionary: ${canonicalCount} named tricks, ` +
+          : `The freestyle footbag Trick Dictionary: ${canonicalCount} named tricks, ` +
             'browsable by difficulty, family, set, and modifier.',
       },
       page: {
@@ -6620,7 +6627,7 @@ export const freestyleService = {
               { name: 'Toe Stall', note: 'a simple base move · 1 ADD' },
               { name: 'Legover', note: '+ one dexterity · 2 ADD' },
               { name: 'Double Legover', note: '+ another dexterity · 3 ADD' },
-              { name: 'Symposium Double Legover', note: '+ a symposium (no-plant timing) · 4 ADD' },
+              { name: 'Symposium Double Legover', note: '+ a Symposium (no-plant timing) · 4 ADD' },
             ],
           },
           lenses: [
@@ -6658,7 +6665,7 @@ export const freestyleService = {
         watchVideosButton: { label: 'Watch Videos', href: '/freestyle/media' },
         // Per-view context note for the family browse view.
         familyViewIntro: 'Tricks grouped by the base move they are built on.',
-        modifierIntro: 'Tricks grouped by the twist added, like spinning or ducking.',
+        modifierIntro: 'Tricks grouped by the twist added, like Spinning or Ducking.',
         setViewIntro: 'Tricks grouped by the set they start with, like Pixie or Atomic.',
         familyFilterIntro,
       },
@@ -6896,6 +6903,7 @@ export const freestyleService = {
         familiesHref:     '/freestyle/tricks?view=family',
         // The numeric run-quality ladder, from the combo-analysis authority.
         runQualityLadder: RUN_QUALITY_LADDER,
+        moveListArchiveHref: archiveLinkService.moveListHref(),
       },
     };
   },
@@ -7286,7 +7294,7 @@ export const freestyleService = {
           how: 'Filter the table by a dimension and a value. Open the notation backlog for rulings ready for a notation.',
         },
       },
-      navigation: { breadcrumbs: [{ label: 'Internal' }, { label: 'Emerging Vocabulary workbench' }] },
+      navigation: { breadcrumbs: [{ label: 'Internal' }, { label: 'Emerging Vocabulary Workbench' }] },
       content: {
         decisionGroups,
         warnings: Object.entries(OBSERVATIONAL_UNIVERSE_STATS.reconciliationWarnings)
@@ -7934,8 +7942,8 @@ export const freestyleService = {
           softenerNote:
             'The dictionary\'s operational notation system descends from this compositional grammar, ' +
             'extending it with additional movement primitives and modifiers: swirl/twirl, body modifiers ' +
-            '(ducking, diving, spinning), no-plant variants (symposium), unusual surfaces, and ' +
-            'torque-class hybrids. The base grammar covers a large central region of the trick language; ' +
+            '(Ducking, Diving, Spinning), no-plant variants (Symposium), unusual surfaces, and ' +
+            'Torque-class hybrids. The base grammar covers a large central region of the trick language; ' +
             'the extensions reach into the rest.',
         },
         ladders,
@@ -8044,13 +8052,13 @@ export const freestyleService = {
     return {
       seo: {
         title: 'Freestyle by the Numbers',
-        description: 'How the freestyle trick dictionary breaks down by difficulty, dexterity count, entry set, family ending, and body movement.',
+        description: 'How the freestyle Trick Dictionary breaks down by difficulty, dexterity count, entry set, family ending, and body movement.',
       },
       page: {
         sectionKey: 'freestyle',
         pageKey:    'freestyle_by_the_numbers',
         title:      'Freestyle by the Numbers',
-        intro:      'How the trick dictionary breaks down across its major dimensions.',
+        intro:      'How the Trick Dictionary breaks down across its major dimensions.',
       },
       navigation: {
         contextLinks: [{ label: 'Back to Freestyle Footbag', href: '/freestyle' }],
@@ -8150,7 +8158,7 @@ export const freestyleService = {
             // The one answer to what freestyle is: Start and About link here
             // rather than repeating it. Freestyle Concepts covers how tricks are
             // built in depth.
-            'Freestyle footbag is keeping a small bag in the air with your feet while linking tricks. Tricks are built from simple parts: "spinning whirl" is a whirl with a spin added.',
+            'Freestyle footbag is keeping a small bag in the air with your feet while linking tricks. Tricks are built from simple parts: "Spinning Whirl" is a Whirl with a spin added.',
           ],
         },
         demoVideo: loadSiteVideo('freestyle_demo'),

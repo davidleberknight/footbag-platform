@@ -49,7 +49,7 @@
         </p>
 
         {{#if thumbHref}}
-          <p><a href="{{mediaHref}}"><img src="{{thumbHref}}" alt="" class="curator-thumb" width="120" height="120"></a></p>
+          <p><a href="{{mediaHref}}" tabindex="-1" aria-hidden="true"><img src="{{thumbHref}}" alt="" class="curator-thumb" width="120" height="120"></a></p>
         {{/if}}
 
         {{#each reports}}

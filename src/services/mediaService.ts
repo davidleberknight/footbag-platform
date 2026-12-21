@@ -1711,7 +1711,7 @@ export const mediaService = {
           title: 'Member Galleries',
           description: 'Photo and video galleries created by IFPA members.',
           href: hasMemberGalleries ? '/media/member-galleries' : null,
-          cta: hasMemberGalleries ? 'Browse member galleries' : null,
+          cta: hasMemberGalleries ? 'Browse Member Galleries' : null,
         },
         ...shareMediaCard(viewer),
       ];

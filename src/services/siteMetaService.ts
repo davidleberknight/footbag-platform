@@ -232,7 +232,7 @@ export const siteMetaService = {
     return [
       '# Footbag Worldwide',
       '',
-      '> The home of the International Footbag Players Association (IFPA), the worldwide governing body for footbag sports (commonly known as Hacky Sack). The site covers competitive history, tournament results, the freestyle trick dictionary, world records, clubs, and official rules.',
+      '> The home of the International Footbag Players Association (IFPA), the worldwide governing body for footbag sports (commonly known as Hacky Sack). The site covers competitive history, tournament results, the freestyle Trick Dictionary, world records, clubs, and official rules.',
       '',
       '## Browse',
       '',
@@ -240,7 +240,7 @@ export const siteMetaService = {
       `- [Blog](${b}/blog): members' own writing about footbag, by year.`,
       `- [Events](${b}/events): footbag tournaments worldwide, with results and yearly archives.`,
       `- [Clubs](${b}/clubs): footbag clubs and communities by country.`,
-      `- [Freestyle](${b}/freestyle): the freestyle trick dictionary, families, and notation.`,
+      `- [Freestyle](${b}/freestyle): the freestyle Trick Dictionary, families, and notation.`,
       `- [Freestyle records](${b}/freestyle/records): documented consecutive-completion trick records.`,
       `- [Net](${b}/net): footbag net competition, teams, and events.`,
       `- [Rules](${b}/rules): official IFPA rules for each discipline.`,

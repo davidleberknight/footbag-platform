@@ -134,12 +134,12 @@ describe('trick-page surfaces render the base display name, never the raw slug',
 
   // Defect caught: the heading folds every hyphen to a space, so a genuine
   // compound adjective reads "Cross Body Sole Stall" instead of the approved
-  // "Cross-body Sole Stall", and the community name reads "Torch R Rack"
-  // instead of "Torch-r Rack".
+  // "Cross-Body Sole Stall", and the community name reads "Torch R Rack"
+  // instead of "Torch-R Rack".
   it('the heading keeps a genuine hyphen from the approved list', async () => {
     const cases = [
-      ['cross_body_sole_stall', 'Cross-body Sole Stall', 'Cross Body Sole Stall'],
-      ['torch_r_rack', 'Torch-r Rack', 'Torch R Rack'],
+      ['cross_body_sole_stall', 'Cross-Body Sole Stall', 'Cross Body Sole Stall'],
+      ['torch_r_rack', 'Torch-R Rack', 'Torch R Rack'],
     ];
     for (const [slug, kept, folded] of cases) {
       const res = await request(createApp()).get(`/freestyle/tricks/${slug}`);
@@ -153,7 +153,7 @@ describe('trick-page surfaces render the base display name, never the raw slug',
   it('modifier-layering panel names the base by its canonical name', async () => {
     const res = await request(createApp()).get('/freestyle/tricks/stacked_compound');
     expect(res.status).toBe(200);
-    expect(res.text).toContain('modifier-layer-name">ducking legover</span>');
+    expect(res.text).toContain('modifier-layer-name">Ducking Legover</span>');
     expect(res.text).not.toContain('>ducking_legover</span>');
   });
 });

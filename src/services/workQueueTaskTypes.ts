@@ -444,7 +444,7 @@ export const WORK_QUEUE_TASK_TYPES: Readonly<Record<string, WorkQueueTaskTypeDes
     todo: 'Read the message, correct the record if it needs it, then choose a decision and write the reply the member gets by email.',
   }),
   content_report: memberRequestTask('Content report', 'moderation', {
-    what: 'A member reported something on the site they believe breaks the community standards.',
+    what: 'A member reported something on the site they believe breaks the Community Standards.',
     why:  'The member is waiting to hear back, and the content stays as it is until an administrator looks.',
     todo: 'Look at the content they describe and deal with it, then choose a decision and write the reply the member gets by email.',
   }),
@@ -733,8 +733,8 @@ export const WORK_QUEUE_TASK_TYPES: Readonly<Record<string, WorkQueueTaskTypeDes
     kind:             'housekeeping',
     alertTemplate:    null,
     brief: {
-      what: 'Members flagged a photo or video as breaking the community standards.',
-      why:  'Members rely on administrators to keep shared media within the community standards.',
+      what: 'Members flagged a photo or video as breaking the Community Standards.',
+      why:  'Members rely on administrators to keep shared media within the Community Standards.',
       todo: 'Open the flagged media page, look at the item, and keep it or take it down there.',
     },
     entityTypes:      ['media_item'],

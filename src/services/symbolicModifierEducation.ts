@@ -132,33 +132,33 @@ const SPINNING_CONTENT: ModifierEducationInput = {
   pageTitle:   'Spinning',
   pageSubtitle: 'A body-rotation operator: a full-body rotation carried through the middle of the trick, with the underlying trick unchanged.',
   howItChangesBase:
-    'Spinning transforms an existing base trick rather than introducing a new dexterity: a whirl becomes a spinning whirl, a mirage becomes a spinning mirage, and the same holds on osis, torque, and other bases. Spinning is applied to an existing trick: the base trick remains recognizable, while the added body rotation changes how that trick is executed. The rotation and the dexterity are independent structural events, so spinning does not change the dex count, and it composes onto many different bases.',
+    'Spinning transforms an existing base trick rather than introducing a new dexterity: a Whirl becomes a Spinning Whirl, a Mirage becomes a Spinning Mirage, and the same holds on Osis, Torque, and other bases. Spinning is applied to an existing trick: the base trick remains recognizable, while the added body rotation changes how that trick is executed. The rotation and the dexterity are independent structural events, so Spinning does not change the dex count, and it composes onto many different bases.',
   progression: {
-    anchorBaseLabel: 'on whirl',
+    anchorBaseLabel: 'on Whirl',
     steps: [
       {
         slug:          'whirl',
-        modifierAdded: 'anchor (no spinning yet)',
+        modifierAdded: 'anchor (no Spinning yet)',
         rationale:
-          'The rotational whirl dex on its own, with the body not yet turning. Spinning will carry the body through this same dex.',
+          'The rotational Whirl dex on its own, with the body not yet turning. Spinning will carry the body through this same dex.',
       },
       {
         slug:          'spinning_whirl',
-        modifierAdded: '+ spinning',
+        modifierAdded: '+ Spinning',
         rationale:
-          'The full-body rotation added to the whirl. The whirl dex is unchanged; the body now turns through it. The clearest single case for the operator.',
+          'The full-body rotation added to the Whirl. The Whirl dex is unchanged; the body now turns through it. The clearest single case for the operator.',
       },
       {
         slug:          'spinning_symposium_whirl',
-        modifierAdded: '+ symposium',
+        modifierAdded: '+ Symposium',
         rationale:
           'Spinning combined with a no-plant discipline: the body rotates while the support leg stays off the ground through the dex.',
       },
       {
         slug:          'montage',
-        modifierAdded: '+ ducking + paradox (montage)',
+        modifierAdded: '+ Ducking + Paradox (Montage)',
         rationale:
-          'Spinning stacked with three other body operators (ducking, paradox, and symposium) on a whirl. The rotation is still the same component added at the second step.',
+          'Spinning stacked with three other body operators (Ducking, Paradox, and Symposium) on a Whirl. The rotation is still the same component added at the second step.',
       },
     ],
   },
@@ -191,31 +191,31 @@ const SPINNING_CONTENT: ModifierEducationInput = {
   relatedModifiers: [
     {
       name:  'gyro',
-      prose: 'A closely related rotational operator, with a different orientation. It records a rotational body event, like spinning, not a dexterity.',
+      prose: 'A closely related rotational operator, with a different orientation. It records a rotational body event, like Spinning, not a dexterity.',
     },
     {
       name:  'inspinning',
-      prose: 'A closely related rotational operator, in the opposite rotational direction (the chest passes the bag first). The same kind of body event as spinning.',
+      prose: 'A closely related rotational operator, in the opposite rotational direction (the chest passes the bag first). The same kind of body event as Spinning.',
     },
     {
       name:  'paradox',
-      prose: 'A side-switch hip relationship rather than a whole-body turn; a different body region that often stacks with spinning in multi-operator compounds.',
+      prose: 'A side-switch hip relationship rather than a whole-body turn; a different body region that often stacks with Spinning in multi-operator compounds.',
     },
     {
       name:  'symposium',
-      prose: 'A no-plant leg discipline. Stacks with spinning in higher-ADD compounds such as montage.',
+      prose: 'A no-plant leg discipline. Stacks with Spinning in higher-ADD compounds such as Montage.',
     },
     {
       name:  'ducking',
-      prose: 'A head dip carried through the dex. Another body operator that stacks with spinning, in a different body region.',
+      prose: 'A head dip carried through the dex. Another body operator that stacks with Spinning, in a different body region.',
     },
     {
       name:  'whirling',
-      prose: 'An uptime set system with a rotational character; a rotation in the set layer, distinct from spinning\'s whole-body turn through the dex.',
+      prose: 'An uptime set system with a rotational character; a rotation in the set layer, distinct from Spinning\'s whole-body turn through the dex.',
     },
     {
       name:  'swirling',
-      prose: 'A cross-body rotational dex system in the whirl and swirl family: rotation at the dex layer rather than the whole-body rotation that spinning records.',
+      prose: 'A cross-body rotational dex system in the Whirl and Swirl family: rotation at the dex layer rather than the whole-body rotation that Spinning records.',
     },
   ],
 };
@@ -232,31 +232,31 @@ const PARADOX_CONTENT: ModifierEducationInput = {
   workingModelNote:
     'The relationships described here are the working model this encyclopedia uses for consistent notation and indexing. Experienced players do not agree on every Paradox and cross-body case, and exceptions or alternate readings exist.',
   howItChangesBase:
-    'Paradox transforms an existing base trick rather than introducing a new dexterity: a mirage becomes a paradox mirage, a whirl becomes a paradox whirl, and the same holds on torque, blender, and other bases. The dex still happens once; what changes is the side relationship the body holds around it. Paradox is applied to an existing trick: the base trick remains recognizable, and paradox changes the relationship in which that trick is executed. Because it transforms a base rather than adding a contact, it does not change the dex count, and it composes onto many different bases.',
+    'Paradox transforms an existing base trick rather than introducing a new dexterity: a Mirage becomes a Paradox Mirage, a Whirl becomes a Paradox Whirl, and the same holds on Torque, Blender, and other bases. The dex still happens once; what changes is the side relationship the body holds around it. Paradox is applied to an existing trick: the base trick remains recognizable, and Paradox changes the relationship in which that trick is executed. Because it transforms a base rather than adding a contact, it does not change the dex count, and it composes onto many different bases.',
   progression: {
-    anchorBaseLabel: 'on mirage',
+    anchorBaseLabel: 'on Mirage',
     steps: [
       {
         slug:          'mirage',
-        modifierAdded: 'anchor (no paradox yet)',
+        modifierAdded: 'anchor (no Paradox yet)',
         rationale:
-          'The mirage dex on its own, with the body staying on its starting side. Paradox will switch the body across this same dex.',
+          'The Mirage dex on its own, with the body staying on its starting side. Paradox will switch the body across this same dex.',
       },
       {
         slug:          'paradox_mirage',
-        modifierAdded: '+ paradox',
+        modifierAdded: '+ Paradox',
         rationale:
           'The cleanest case: the same mirage dex with the side-switch added. A low-ADD compound (3) where the relationship is at its most visible.',
       },
       {
         slug:          'paradox_whirl',
-        modifierAdded: '+ paradox on a rotational base',
+        modifierAdded: '+ Paradox on a rotational base',
         rationale:
-          'The same relationship on a whirl, showing that the side-switch holds on a rotational dex as readily as on a hippy one.',
+          'The same relationship on a Whirl, showing that the side-switch holds on a rotational dex as readily as on a hippy one.',
       },
       {
         slug:          'paradox_symposium_whirl',
-        modifierAdded: '+ symposium (the PS stack)',
+        modifierAdded: '+ Symposium (the PS stack)',
         rationale:
           'Paradox combined with a second operator. The body switches sides while the support leg stays off the ground; this is the PS stack.',
       },
@@ -264,7 +264,7 @@ const PARADOX_CONTENT: ModifierEducationInput = {
   },
   crossBase: {
     framingLine:
-      'The same side-switch relationship, applied different ways. These show that paradox transforms a base rather than belonging to one family.',
+      'The same side-switch relationship, applied different ways. These show that Paradox transforms a base rather than belonging to one family.',
     examples: [
       {
         slug:      'paradox_mirage',
@@ -291,23 +291,23 @@ const PARADOX_CONTENT: ModifierEducationInput = {
   relatedModifiers: [
     {
       name:  'symposium',
-      prose: 'The +1 body modifier paradox most often stacks with; the pair is the shorthand PS (Paradox Symposium).',
+      prose: 'The +1 body modifier Paradox most often stacks with; the pair is the shorthand PS (Paradox Symposium).',
     },
     {
       name:  'atomic',
-      prose: 'A +1 uptime launch set. It stacks with paradox like any modifier, but the two do not combine into nuclear.',
+      prose: 'A +1 uptime launch set. It stacks with Paradox like any modifier, but the two do not combine into Nuclear.',
     },
     {
       name:  'miraging',
-      prose: 'Descriptive mirage-family language for the inward standalone movement, not a launch set and not a scored operator; paradox commonly transforms mirage-family bases such as mirage and drifter.',
+      prose: 'Descriptive Mirage-family language for the inward standalone movement, not a launch set and not a scored operator; Paradox commonly transforms Mirage-family bases such as Mirage and Drifter.',
     },
     {
       name:  'nuclear',
-      prose: 'A +2 set that reads as paradox plus a downtime illusion dex. Paradox is one of its two components.',
+      prose: 'A +2 set that reads as Paradox plus a downtime Illusion dex. Paradox is one of its two components.',
     },
     {
       name:  'x-dex',
-      prose: 'A separate conditional +1, scored only where the notation carries [XDEX] on a far dex. A paradox dex never carries it.',
+      prose: 'A separate conditional +1, scored only where the notation carries [XDEX] on a far dex. A Paradox dex never carries it.',
     },
     {
       name:  'cross-body traversal',
@@ -315,11 +315,11 @@ const PARADOX_CONTENT: ModifierEducationInput = {
     },
     {
       name:  'whirl',
-      prose: 'A common rotational base for paradox; paradox whirl is a core example of the relationship on an arc-shaped dex.',
+      prose: 'A common rotational base for Paradox; Paradox Whirl is a core example of the relationship on an arc-shaped dex.',
     },
     {
       name:  'mirage',
-      prose: 'The anchor base for learning paradox; paradox mirage is the cleanest single-dex case.',
+      prose: 'The anchor base for learning Paradox; Paradox Mirage is the cleanest single-dex case.',
     },
   ],
 };
@@ -334,39 +334,39 @@ const DUCKING_CONTENT: ModifierEducationInput = {
   pageTitle:   'Ducking',
   pageSubtitle: 'A body operator: the player passes beneath the bag, changing the bag\'s path relative to the body, while the underlying trick is unchanged.',
   howItChangesBase:
-    'Ducking transforms an existing base trick rather than introducing a new dexterity: a whirl becomes a ducking whirl, a mirage becomes a ducking mirage, and the same holds on butterfly, osis, and other bases. Ducking is applied to an existing trick: the underlying trick remains recognizable, while ducking modifies how that trick is executed by inserting the ducking body movement into it. The duck and the dexterity are independent structural events, so ducking does not change the dex count, and it composes onto many different bases.',
+    'Ducking transforms an existing base trick rather than introducing a new dexterity: a Whirl becomes a Ducking Whirl, a Mirage becomes a Ducking Mirage, and the same holds on Butterfly, Osis, and other bases. Ducking is applied to an existing trick: the underlying trick remains recognizable, while Ducking modifies how that trick is executed by inserting the ducking body movement into it. The duck and the dexterity are independent structural events, so Ducking does not change the dex count, and it composes onto many different bases.',
   progression: {
-    anchorBaseLabel: 'on butterfly',
+    anchorBaseLabel: 'on Butterfly',
     steps: [
       {
         slug:          'butterfly',
-        modifierAdded: 'anchor (no ducking yet)',
+        modifierAdded: 'anchor (no Ducking yet)',
         rationale:
-          'The butterfly dex on its own, with the player not yet ducking. Ducking will add the body movement around this same dex.',
+          'The Butterfly dex on its own, with the player not yet ducking. Ducking will add the body movement around this same dex.',
       },
       {
         slug:          'ducking_butterfly',
-        modifierAdded: '+ ducking',
+        modifierAdded: '+ Ducking',
         rationale:
-          'The duck added to the butterfly. The wing motion is unchanged; the player now passes beneath the bag during it. The clearest single case for the operator.',
+          'The duck added to the Butterfly. The wing motion is unchanged; the player now passes beneath the bag during it. The clearest single case for the operator.',
       },
       {
         slug:          'ducking_whirl',
-        modifierAdded: '+ ducking on a rotational base',
+        modifierAdded: '+ Ducking on a rotational base',
         rationale:
-          'The same duck on a whirl, showing it composes onto a rotational base as readily as onto a wing motion.',
+          'The same duck on a Whirl, showing it composes onto a rotational base as readily as onto a wing motion.',
       },
       {
         slug:          'phoenix',
-        modifierAdded: '+ pixie (the Pixie Ducking Butterfly stack)',
+        modifierAdded: '+ Pixie (the Pixie Ducking Butterfly stack)',
         rationale:
-          'Phoenix is the technical reading Pixie Ducking Butterfly: a pixie set in front of the same duck. Folk single-token names often carry ducking inside them.',
+          'Phoenix is the technical reading Pixie Ducking Butterfly: a Pixie set in front of the same duck. Folk single-token names often carry Ducking inside them.',
       },
     ],
   },
   crossBase: {
     framingLine:
-      'These examples illustrate how the same ducking operator composes across different trick families, including a folk Alpine naming pattern.',
+      'These examples illustrate how the same Ducking operator composes across different trick families, including a folk Alpine naming pattern.',
     examples: [
       {
         slug:      'ducking_mirage',
@@ -409,15 +409,15 @@ const DUCKING_CONTENT: ModifierEducationInput = {
     },
     {
       name:  'spinning',
-      prose: 'A whole-body rotation rather than a duck; a different body operator that stacks with ducking in deep compounds such as montage.',
+      prose: 'A whole-body rotation rather than a duck; a different body operator that stacks with Ducking in deep compounds such as Montage.',
     },
     {
       name:  'paradox',
-      prose: 'A side-switch hip relationship; a different body region that often stacks with ducking.',
+      prose: 'A side-switch hip relationship; a different body region that often stacks with Ducking.',
     },
     {
       name:  'symposium',
-      prose: 'A no-plant leg discipline; stacks with ducking in higher-ADD compounds.',
+      prose: 'A no-plant leg discipline; stacks with Ducking in higher-ADD compounds.',
     },
   ],
 };
@@ -433,39 +433,39 @@ const SYMPOSIUM_CONTENT: ModifierEducationInput = {
   pageTitle:   'Symposium',
   pageSubtitle: 'A no-plant discipline: the support leg stays off the ground through the dexterity.',
   howItChangesBase:
-    'Symposium changes how a dex is supported, not what the dex is: the same kick or stall is performed, but with no plant underneath it, and that constraint is worth +1. The underlying trick remains recognizable; symposium modifies how that trick is executed rather than replacing it. Because it constrains an existing dex rather than adding one, it does not change the dex count and is not itself a dexterity, which is why it composes onto almost any base rather than belonging to a single family. Its defining feature is that the support leg never replants during the dex; replanting converts the move back to its ordinary planted form.',
+    'Symposium changes how a dex is supported, not what the dex is: the same kick or stall is performed, but with no plant underneath it, and that constraint is worth +1. The underlying trick remains recognizable; Symposium modifies how that trick is executed rather than replacing it. Because it constrains an existing dex rather than adding one, it does not change the dex count and is not itself a dexterity, which is why it composes onto almost any base rather than belonging to a single family. Its defining feature is that the support leg never replants during the dex; replanting converts the move back to its ordinary planted form.',
   progression: {
-    anchorBaseLabel: 'on mirage',
+    anchorBaseLabel: 'on Mirage',
     steps: [
       {
         slug:          'mirage',
-        modifierAdded: 'anchor (no symposium yet)',
+        modifierAdded: 'anchor (no Symposium yet)',
         rationale:
           'The in-to-out hippy dex on its own, planted normally. Symposium will hold the support leg off the ground through this same dex.',
       },
       {
         slug:          'symposium_mirage',
-        modifierAdded: '+ symposium',
+        modifierAdded: '+ Symposium',
         rationale:
           'The same mirage dex performed with no plant: symposium in isolation, on a low-ADD base (3) where the constraint is easiest to read.',
       },
       {
         slug:          'symposium_whirl',
-        modifierAdded: '+ symposium on a rotational base',
+        modifierAdded: '+ Symposium on a rotational base',
         rationale:
-          'The same no-plant discipline carried through a whirl, showing that it holds on a rotational dex as readily as on a hippy one.',
+          'The same no-plant discipline carried through a Whirl, showing that it holds on a rotational dex as readily as on a hippy one.',
       },
       {
         slug:          'paradox_symposium_whirl',
-        modifierAdded: '+ paradox (the PS stack)',
+        modifierAdded: '+ Paradox (the PS stack)',
         rationale:
-          'Symposium combined with a second operator. Paradox switches sides between the dexes while symposium keeps the support leg up throughout; this is the PS stack.',
+          'Symposium combined with a second operator. Paradox switches sides between the dexes while Symposium keeps the support leg up throughout; this is the PS stack.',
       },
     ],
   },
   crossBase: {
     framingLine:
-      'The same no-plant constraint, used different ways. These show that symposium is compositional rather than tied to one shape.',
+      'The same no-plant constraint, used different ways. These show that Symposium is compositional rather than tied to one shape.',
     examples: [
       {
         slug:      'symposium_mirage',
@@ -496,7 +496,7 @@ const SYMPOSIUM_CONTENT: ModifierEducationInput = {
     },
     {
       name:  'rooted',
-      prose: 'The inverse discipline: the setting foot stays on the ground throughout (antisymposium), where symposium keeps it off.',
+      prose: 'The inverse discipline: the setting foot stays on the ground throughout (antisymposium), where Symposium keeps it off.',
     },
     {
       name:  'spinning',
@@ -516,39 +516,39 @@ const GYRO_CONTENT: ModifierEducationInput = {
   pageTitle:   'Gyro',
   pageSubtitle: 'A rotational operator that changes the body\'s orientation during a trick, while the underlying dexterity stays the same.',
   howItChangesBase:
-    'Gyro transforms an existing base trick rather than introducing a new dexterity: a torque becomes a gyro torque (the recognizable named trick mobius), a mirage becomes a gyro mirage, and the same holds on whirl, osis, and other dex-bearing bases. The underlying trick remains recognizable; gyro modifies how that trick is executed rather than replacing it, by turning the body during the dexterity. The rotation and the dexterity are independent structural events, so gyro does not change the dex count; what it changes is the orientation of the body at the moment the dexterity is performed.',
+    'Gyro transforms an existing base trick rather than introducing a new dexterity: a Torque becomes a Gyro Torque (the recognizable named trick Mobius), a Mirage becomes a Gyro Mirage, and the same holds on Whirl, Osis, and other dex-bearing bases. The underlying trick remains recognizable; Gyro modifies how that trick is executed rather than replacing it, by turning the body during the dexterity. The rotation and the dexterity are independent structural events, so Gyro does not change the dex count; what it changes is the orientation of the body at the moment the dexterity is performed.',
   progression: {
-    anchorBaseLabel: 'on whirl',
+    anchorBaseLabel: 'on Whirl',
     steps: [
       {
         slug:          'whirl',
-        modifierAdded: 'anchor (no gyro yet)',
+        modifierAdded: 'anchor (no Gyro yet)',
         rationale:
-          'The rotational whirl dex on its own, with the body not yet turning. Gyro will carry the body through a half turn around this same dex.',
+          'The rotational Whirl dex on its own, with the body not yet turning. Gyro will carry the body through a half turn around this same dex.',
       },
       {
         slug:          'gyro_whirl',
-        modifierAdded: '+ gyro',
+        modifierAdded: '+ Gyro',
         rationale:
-          'The half rotation added to the whirl. The whirl dex is unchanged; the body now half-turns through it. The clearest single case for the operator.',
+          'The half rotation added to the Whirl. The Whirl dex is unchanged; the body now half-turns through it. The clearest single case for the operator.',
       },
       {
         slug:          'gyro_symposium_whirl',
-        modifierAdded: '+ symposium',
+        modifierAdded: '+ Symposium',
         rationale:
           'Gyro combined with a no-plant discipline: the body half-turns while the support leg stays off the ground through the dex.',
       },
       {
         slug:          'gyro_ducking_symposium_torque',
-        modifierAdded: '+ ducking (deepest stack)',
+        modifierAdded: '+ Ducking (deepest stack)',
         rationale:
-          'Gyro stacked with ducking and symposium, a deep gyro compound (known by the folk name Alpine Big Apple). The half rotation is still the same component added at the second step.',
+          'Gyro stacked with Ducking and Symposium, a deep Gyro compound (known by the folk name Alpine Big Apple). The half rotation is still the same component added at the second step.',
       },
     ],
   },
   crossBase: {
     framingLine:
-      'These examples illustrate how the same gyro operator composes across different trick families.',
+      'These examples illustrate how the same Gyro operator composes across different trick families.',
     examples: [
       {
         slug:      'gyro_mirage',
@@ -575,31 +575,31 @@ const GYRO_CONTENT: ModifierEducationInput = {
   relatedModifiers: [
     {
       name:  'spinning',
-      prose: 'The full-rotation operator closely related to gyro: a complete turn, where gyro is an approximate half turn. Combine the two for any amount of rotation.',
+      prose: 'The full-rotation operator closely related to Gyro: a complete turn, where Gyro is an approximate half turn. Combine the two for any amount of rotation.',
     },
     {
       name:  'inspinning',
-      prose: 'The opposite-direction rotational operator (the chest passes the bag first). The same kind of body event as gyro, varied by direction rather than amount.',
+      prose: 'The opposite-direction rotational operator (the chest passes the bag first). The same kind of body event as Gyro, varied by direction rather than amount.',
     },
     {
       name:  'paradox',
-      prose: 'A side-switch hip relationship rather than a body rotation; a different body region that often stacks with gyro.',
+      prose: 'A side-switch hip relationship rather than a body rotation; a different body region that often stacks with Gyro.',
     },
     {
       name:  'symposium',
-      prose: 'A no-plant leg discipline; stacks with gyro in higher-ADD compounds.',
+      prose: 'A no-plant leg discipline; stacks with Gyro in higher-ADD compounds.',
     },
     {
       name:  'ducking',
-      prose: 'A body movement in which the player passes beneath the bag. Another body operator that stacks with gyro, in a different body region.',
+      prose: 'A body movement in which the player passes beneath the bag. Another body operator that stacks with Gyro, in a different body region.',
     },
     {
       name:  'whirling',
-      prose: 'An uptime set system with a rotational character; a rotation in the set layer, distinct from gyro\'s half-rotation body event.',
+      prose: 'An uptime set system with a rotational character; a rotation in the set layer, distinct from Gyro\'s half-rotation body event.',
     },
     {
       name:  'swirling',
-      prose: 'A cross-body rotational dex system in the whirl and swirl family: rotation at the dex layer rather than the body rotation that gyro records.',
+      prose: 'A cross-body rotational dex system in the Whirl and Swirl family: rotation at the dex layer rather than the body rotation that Gyro records.',
     },
   ],
 };
@@ -615,39 +615,39 @@ const DIVING_CONTENT: ModifierEducationInput = {
   pageTitle:   'Diving',
   pageSubtitle: 'A body operator: the bag passes over the player, changing the bag\'s path relative to the body, while the underlying trick is unchanged.',
   howItChangesBase:
-    'Diving transforms an existing base trick rather than introducing a new dexterity: a whirl becomes a diving whirl, a mirage becomes a diving mirage, and the same holds on butterfly, osis, and other bases. Diving is applied to an existing trick: the underlying trick remains recognizable, while diving modifies how that trick is executed by inserting the diving body movement into it. The dive and the dexterity are independent structural events, so diving does not change the dex count, and it composes onto many different bases.',
+    'Diving transforms an existing base trick rather than introducing a new dexterity: a Whirl becomes a Diving Whirl, a Mirage becomes a Diving Mirage, and the same holds on Butterfly, Osis, and other bases. Diving is applied to an existing trick: the underlying trick remains recognizable, while Diving modifies how that trick is executed by inserting the diving body movement into it. The dive and the dexterity are independent structural events, so Diving does not change the dex count, and it composes onto many different bases.',
   progression: {
-    anchorBaseLabel: 'on butterfly',
+    anchorBaseLabel: 'on Butterfly',
     steps: [
       {
         slug:          'butterfly',
-        modifierAdded: 'anchor (no diving yet)',
+        modifierAdded: 'anchor (no Diving yet)',
         rationale:
-          'The butterfly dex on its own, with the upper body not yet diving. Diving will add the body movement around this same dex.',
+          'The Butterfly dex on its own, with the upper body not yet diving. Diving will add the body movement around this same dex.',
       },
       {
         slug:          'diving_butterfly',
-        modifierAdded: '+ diving',
+        modifierAdded: '+ Diving',
         rationale:
-          'The dive added to the butterfly. The wing motion is unchanged; the upper body now goes over the bag during it. The clearest single case for the operator.',
+          'The dive added to the Butterfly. The wing motion is unchanged; the upper body now goes over the bag during it. The clearest single case for the operator.',
       },
       {
         slug:          'diving_whirl',
-        modifierAdded: '+ diving on a rotational base',
+        modifierAdded: '+ Diving on a rotational base',
         rationale:
-          'The same dive on a whirl, showing it composes onto a rotational base as readily as onto a wing motion.',
+          'The same dive on a Whirl, showing it composes onto a rotational base as readily as onto a wing motion.',
       },
       {
         slug:          'darkwalk',
-        modifierAdded: '+ pixie (the Pixie Diving Butterfly stack)',
+        modifierAdded: '+ Pixie (the Pixie Diving Butterfly stack)',
         rationale:
-          'Darkwalk is the technical reading Pixie Diving Butterfly: a pixie set in front of the same dive. Folk single-token names often carry diving inside them.',
+          'Darkwalk is the technical reading Pixie Diving Butterfly: a Pixie set in front of the same dive. Folk single-token names often carry Diving inside them.',
       },
     ],
   },
   crossBase: {
     framingLine:
-      'These examples illustrate how the same diving operator composes across different trick families, including a folk Alpine naming pattern.',
+      'These examples illustrate how the same Diving operator composes across different trick families, including a folk Alpine naming pattern.',
     examples: [
       {
         slug:      'diving_mirage',
@@ -690,15 +690,15 @@ const DIVING_CONTENT: ModifierEducationInput = {
     },
     {
       name:  'spinning',
-      prose: 'A whole-body rotation rather than a dive; a different body operator that stacks with diving in deep compounds.',
+      prose: 'A whole-body rotation rather than a dive; a different body operator that stacks with Diving in deep compounds.',
     },
     {
       name:  'paradox',
-      prose: 'A side-switch hip relationship; a different body region that often stacks with diving.',
+      prose: 'A side-switch hip relationship; a different body region that often stacks with Diving.',
     },
     {
       name:  'symposium',
-      prose: 'A no-plant leg discipline; stacks with diving in higher-ADD compounds.',
+      prose: 'A no-plant leg discipline; stacks with Diving in higher-ADD compounds.',
     },
   ],
 };
@@ -717,39 +717,39 @@ const TAPPING_CONTENT: ModifierEducationInput = {
   pageTitle:   'Tapping',
   pageSubtitle: 'A +1 modifier that adds a quick tap ahead of the base trick, leaving the underlying trick recognizable.',
   howItChangesBase:
-    'Tapping transforms an existing base trick by prepending a quick tap: a mirage becomes a tapping mirage, a whirl becomes a tapping whirl, and the same holds on butterfly, clipper, drifter, and other bases. The underlying trick remains recognizable; tapping adds a short toe-set tap ahead of it rather than replacing it, preserving the recognizable base identity. Because SAME/OP is component-relative, the inserted tapping dex can re-author a downstream base component\'s side coordinate: in Tapdown, the Butterfly dex is encoded as SAME OUT rather than its standalone OP OUT coordinate because the inserted tapping dex becomes the most recent side-bearing reference. The leg relation changes; the OUT direction does not. The platform scores the tap as a +1 modifier on the base, the same modifier-bonus pattern the other midtime-body modifiers follow.',
+    'Tapping transforms an existing base trick by prepending a quick tap: a Mirage becomes a Tapping Mirage, a Whirl becomes a Tapping Whirl, and the same holds on Butterfly, clipper, Drifter, and other bases. The underlying trick remains recognizable; Tapping adds a short toe-set tap ahead of it rather than replacing it, preserving the recognizable base identity. Because SAME/OP is component-relative, the inserted Tapping dex can re-author a downstream base component\'s side coordinate: in Tapdown, the Butterfly dex is encoded as SAME OUT rather than its standalone OP OUT coordinate because the inserted Tapping dex becomes the most recent side-bearing reference. The leg relation changes; the OUT direction does not. The platform scores the tap as a +1 modifier on the base, the same modifier-bonus pattern the other midtime-body modifiers follow.',
   progression: {
-    anchorBaseLabel: 'on butterfly',
+    anchorBaseLabel: 'on Butterfly',
     steps: [
       {
         slug:          'butterfly',
-        modifierAdded: 'anchor (no tapping yet)',
+        modifierAdded: 'anchor (no Tapping yet)',
         rationale:
-          'The butterfly dex on its own, with no tap ahead of it. Tapping will prepend a quick dexterity tap before this same dex.',
+          'The Butterfly dex on its own, with no tap ahead of it. Tapping will prepend a quick dexterity tap before this same dex.',
       },
       {
         slug:          'tapping_butterfly',
-        modifierAdded: '+ tapping',
+        modifierAdded: '+ Tapping',
         rationale:
-          'The tap added ahead of the butterfly. The wing motion is unchanged; a quick toe-set dex now precedes it. The clearest single case for the operator.',
+          'The tap added ahead of the Butterfly. The wing motion is unchanged; a quick toe-set dex now precedes it. The clearest single case for the operator.',
       },
       {
         slug:          'tapping_whirl',
-        modifierAdded: '+ tapping on a rotational base',
+        modifierAdded: '+ Tapping on a rotational base',
         rationale:
-          'The same tap ahead of a whirl, showing it prepends onto a rotational base as readily as onto a wing motion.',
+          'The same tap ahead of a Whirl, showing it prepends onto a rotational base as readily as onto a wing motion.',
       },
       {
         slug:          'tapping_double_leg_over',
-        modifierAdded: '+ tapping on a longer base',
+        modifierAdded: '+ Tapping on a longer base',
         rationale:
-          'The tap ahead of a double leg-over, showing it composes onto a longer dex chain while the base stays recognizable.',
+          'The tap ahead of a Double Leg-Over, showing it composes onto a longer dex chain while the base stays recognizable.',
       },
     ],
   },
   crossBase: {
     framingLine:
-      'These examples illustrate how the same tapping operator prepends its tap across different trick families.',
+      'These examples illustrate how the same Tapping operator prepends its tap across different trick families.',
     examples: [
       {
         slug:      'tap',
@@ -776,7 +776,7 @@ const TAPPING_CONTENT: ModifierEducationInput = {
   relatedModifiers: [
     {
       name:  'ducking',
-      prose: 'A midtime-body modifier like tapping, scored the same +1 way; its mechanic is the player passing beneath the bag rather than a tap.',
+      prose: 'A midtime-body modifier like Tapping, scored the same +1 way; its mechanic is the player passing beneath the bag rather than a tap.',
     },
     {
       name:  'diving',
@@ -784,19 +784,19 @@ const TAPPING_CONTENT: ModifierEducationInput = {
     },
     {
       name:  'slapping',
-      prose: 'A short toe-set sibling of tapping in the same family, leading with an inward dex rather than an outward tap.',
+      prose: 'A short toe-set sibling of Tapping in the same family, leading with an inward dex rather than an outward tap.',
     },
     {
       name:  'quantum',
-      prose: 'A toe-set system related to tapping\'s toe-set launch, with an inward dex resolving to an op-side terminal.',
+      prose: 'A toe-set system related to Tapping\'s toe-set launch, with an inward dex resolving to an op-side terminal.',
     },
     {
       name:  'atomic',
-      prose: 'The set a historical compilation equates with the tapping launch, the "Atomic same-side" reading; an alternative reading, not tapping\'s primary identity.',
+      prose: 'The set a historical compilation equates with the Tapping launch, the "Atomic same-side" reading; an alternative reading, not Tapping\'s primary identity.',
     },
     {
       name:  'stepping',
-      prose: 'A launch set, by contrast: stepping sets how the trick is launched, where tapping adds a tap dexterity ahead of the base.',
+      prose: 'A launch set, by contrast: Stepping sets how the trick is launched, where Tapping adds a tap dexterity ahead of the base.',
     },
   ],
 };
@@ -809,39 +809,39 @@ const INSPINNING_CONTENT: ModifierEducationInput = {
   definition:
     'Inspinning is a body-rotation operator: a full-body rotation in the forward direction, where the chest passes the bag first, carried through the dexterity while the dexterity itself is unchanged. It is the opposite direction from spinning, whose default rotation passes the back first. Inspinning, spinning, and gyro are closely related rotational operators that all contribute the same rotational body event, SPIN [BOD], and differ in direction and orientation. It is a +1 body modifier.',
   howItChangesBase:
-    'Inspinning transforms an existing base trick rather than introducing a new dexterity: a mirage becomes an inspinning mirage, a butterfly becomes an inspinning butterfly, and the same holds on osis, legover, and other bases. The underlying trick remains recognizable; inspinning modifies how that trick is executed by carrying the body through a forward rotation rather than replacing the dexterity. The rotation and the dexterity are independent structural events, so inspinning does not change the dex count; what it changes is the direction the body turns.',
+    'Inspinning transforms an existing base trick rather than introducing a new dexterity: a Mirage becomes an Inspinning Mirage, a Butterfly becomes an Inspinning Butterfly, and the same holds on Osis, Legover, and other bases. The underlying trick remains recognizable; Inspinning modifies how that trick is executed by carrying the body through a forward rotation rather than replacing the dexterity. The rotation and the dexterity are independent structural events, so Inspinning does not change the dex count; what it changes is the direction the body turns.',
   progression: {
-    anchorBaseLabel: 'on mirage',
+    anchorBaseLabel: 'on Mirage',
     steps: [
       {
         slug:          'mirage',
-        modifierAdded: 'anchor (no inspinning yet)',
+        modifierAdded: 'anchor (no Inspinning yet)',
         rationale:
-          'The mirage dex on its own, with the body not yet turning. Inspinning will carry the body through a forward rotation around this same dex.',
+          'The Mirage dex on its own, with the body not yet turning. Inspinning will carry the body through a forward rotation around this same dex.',
       },
       {
         slug:          'inspinning_mirage',
-        modifierAdded: '+ inspinning',
+        modifierAdded: '+ Inspinning',
         rationale:
-          'The forward rotation added to the mirage. The mirage dex is unchanged; the body now turns the other way around it. The clearest single case for the operator.',
+          'The forward rotation added to the Mirage. The Mirage dex is unchanged; the body now turns the other way around it. The clearest single case for the operator.',
       },
       {
         slug:          'inspinning_butterfly',
-        modifierAdded: '+ inspinning on a wing base',
+        modifierAdded: '+ Inspinning on a wing base',
         rationale:
-          'The same forward rotation on a butterfly, showing it composes onto a wing motion as readily as onto a basic dex.',
+          'The same forward rotation on a Butterfly, showing it composes onto a wing motion as readily as onto a basic dex.',
       },
       {
         slug:          'inspinning_paradox_mirage',
-        modifierAdded: '+ paradox (multiple operators)',
+        modifierAdded: '+ Paradox (multiple operators)',
         rationale:
-          'Inspinning combined with a paradox side-switch on a mirage: the forward rotation and the side-switch run together in different body regions.',
+          'Inspinning combined with a Paradox side-switch on a Mirage: the forward rotation and the side-switch run together in different body regions.',
       },
     ],
   },
   crossBase: {
     framingLine:
-      'These examples illustrate how the same inspinning operator composes across different trick families.',
+      'These examples illustrate how the same Inspinning operator composes across different trick families.',
     examples: [
       {
         slug:      'inspinning_mirage',
@@ -872,27 +872,27 @@ const INSPINNING_CONTENT: ModifierEducationInput = {
     },
     {
       name:  'gyro',
-      prose: 'A closely related rotational operator, varied by orientation (an approximate half rotation) rather than by direction. The same kind of body event as inspinning.',
+      prose: 'A closely related rotational operator, varied by orientation (an approximate half rotation) rather than by direction. The same kind of body event as Inspinning.',
     },
     {
       name:  'paradox',
-      prose: 'A side-switch hip relationship rather than a body rotation; a different body region that often stacks with inspinning.',
+      prose: 'A side-switch hip relationship rather than a body rotation; a different body region that often stacks with Inspinning.',
     },
     {
       name:  'symposium',
-      prose: 'A no-plant leg discipline; stacks with inspinning in higher-ADD compounds.',
+      prose: 'A no-plant leg discipline; stacks with Inspinning in higher-ADD compounds.',
     },
     {
       name:  'ducking',
-      prose: 'A body movement in which the player passes beneath the bag. Another body operator that stacks with inspinning, in a different body region.',
+      prose: 'A body movement in which the player passes beneath the bag. Another body operator that stacks with Inspinning, in a different body region.',
     },
     {
       name:  'whirling',
-      prose: 'An uptime set system with a rotational character; a rotation in the set layer, distinct from inspinning\'s whole-body rotation.',
+      prose: 'An uptime set system with a rotational character; a rotation in the set layer, distinct from Inspinning\'s whole-body rotation.',
     },
     {
       name:  'swirling',
-      prose: 'A cross-body rotational dex system in the whirl and swirl family: rotation at the dex layer rather than the whole-body rotation that inspinning records.',
+      prose: 'A cross-body rotational dex system in the Whirl and Swirl family: rotation at the dex layer rather than the whole-body rotation that Inspinning records.',
     },
   ],
 };

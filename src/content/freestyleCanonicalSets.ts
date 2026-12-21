@@ -60,11 +60,11 @@ export const SET_SUBTYPE_SPECS: readonly SubtypeSpec[] = [
   },
   {
     key:   'whirl-swirl',
-    label: 'Whirl / swirl-derived systems',
+    label: 'Whirl / Swirl-derived systems',
     intro:
-      'CLIP-anchored cross-body rotational sets: explicit SWIRL tokens or the whirl ' +
-      'family terminal pattern. Several family members are documented symposium / gyro ' +
-      'variants of the base whirl shape.',
+      'CLIP-anchored cross-body rotational sets: explicit SWIRL tokens or the Whirl ' +
+      'family terminal pattern. Several family members are documented Symposium / Gyro ' +
+      'variants of the base Whirl shape.',
   },
   {
     key:   'uns',

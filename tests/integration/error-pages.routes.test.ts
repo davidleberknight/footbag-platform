@@ -4,7 +4,7 @@
  * One template serves every failing route, and the number printed on it is the
  * status the response carries. The case that motivated the coverage: a request
  * answering 422 rendering a page that displays "404" and tells the visitor the
- * page does not exist and that their old link is no longer routable, which is
+ * page does not exist and pointing them from their old link to the archive, which is
  * false for an admin whose submission simply failed validation.
  *
  * The other contract is the control. An error page offers one way out, home,
@@ -58,7 +58,7 @@ describe('an unknown URL', () => {
 
   it('speaks to a visitor arriving from a link on the old site', async () => {
     const res = await request(createApp()).get('/no-such-page-anywhere');
-    expect(res.text).toMatch(/no longer routable/);
+    expect(res.text).toMatch(/<p data-linked-paragraph>[^]*?<a href="\/">/);
   });
 
   it('offers exactly one control, and it goes where its label says', async () => {
@@ -75,7 +75,7 @@ describe('a state-changing request from a foreign origin', () => {
       .send({ email: 'nobody@example.com', password: 'irrelevant' });
     expect(res.status).toBe(403);
     expect(displayedCode(res.text)).toBe('403');
-    expect(res.text).not.toMatch(/no longer routable/);
+    expect(res.text).not.toContain('data-linked-paragraph');
   });
 });
 
@@ -95,6 +95,6 @@ describe('an admin submission that fails validation', () => {
       .set('Cookie', ADMIN_COOKIE)
       .send({ action: 'not-a-real-action', predicate: 'not-a-real-predicate' });
     expect(res.text).not.toMatch(/does not exist on footbag\.org/);
-    expect(res.text).not.toMatch(/no longer routable/);
+    expect(res.text).not.toContain('data-linked-paragraph');
   });
 });

@@ -57,8 +57,9 @@ export const publicRouter = Router();
 // before a parameter route below could capture it.
 publicRouter.get([...LEGACY_REDIRECT_PATHS], homeController.legacyRedirect);
 publicRouter.get('/',      homeController.home);
-// Login-gated hop to the archive landing page, for deployments where the
-// archive edge cannot share the platform session cookie.
+// Login-gated hop to the archive landing page, or to a specific archive page
+// named by ?to=, for deployments where the archive edge cannot share the
+// platform session cookie.
 publicRouter.get('/archive', requireMember, homeController.archiveRedirect);
 publicRouter.get('/forum',   homeController.forumRedirect);
 publicRouter.get('/clubs',                  clubController.index);

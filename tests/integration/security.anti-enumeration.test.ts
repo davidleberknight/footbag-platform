@@ -17,7 +17,8 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import request from '../fixtures/supertestWithOrigin';
 import { hashTestPassword } from '../fixtures/hashTestPassword';
 import { setTestEnv, createTestDb, cleanupTestDb, importApp } from '../fixtures/testDb';
-import { insertMember } from '../fixtures/factories';
+import BetterSqlite3 from 'better-sqlite3';
+import { insertBarredEmailHash, insertMember } from '../fixtures/factories';
 import { normalizeAntiEnumerationBody } from '../fixtures/normalizeAntiEnumerationBody';
 
 const { dbPath } = setTestEnv('3082');
@@ -195,5 +196,44 @@ describe('POST /register — duplicate email is indistinguishable from a fresh r
     expect(duplicate.status).toBe(fresh.status);
     expect(duplicate.headers.location).toBe(fresh.headers.location);
     expect(duplicate.text).not.toContain('already exists');
+  });
+});
+
+// ── POST /register (typed profile URL already taken) ─────────────────────────
+
+describe('POST /register — a taken typed profile URL answers alike for a new, a registered and a barred address', () => {
+  // Defect caught: one submission using someone else's profile URL tells a visitor
+  // whether an address already holds an account, or was barred by an expulsion,
+  // because those two return "check your email" before the URL is ever checked.
+  it('identical status and body for all three addresses', async () => {
+    const BARRED_EMAIL = 'barred-taken-url@example.com';
+    const db = new BetterSqlite3(dbPath);
+    const { barredEmailHash } = await import('../../src/lib/barredEmailHash');
+    insertBarredEmailHash(db, barredEmailHash(BARRED_EMAIL));
+    db.close();
+    const app = createApp();
+    const submit = (email: string) => request(app)
+      .post('/register')
+      .type('form')
+      .send({
+        email,
+        givenNames: 'Probing', familyName: 'User',
+        password: 'ProbePass1!',
+        confirmPassword: 'ProbePass1!',
+        bylaws_agreed: '1',
+        // The seeded known member's own profile URL; it carries the family name, so only its being taken refuses it.
+        slug: 'known_user',
+      });
+
+    const fresh = await submit('never-registered-url@example.com');
+    const known = await submit(KNOWN_EMAIL);
+    const barred = await submit(BARRED_EMAIL);
+
+    expect(fresh.status).toBe(422);
+    for (const [label, res, address] of [['registered', known, KNOWN_EMAIL], ['barred', barred, BARRED_EMAIL]] as const) {
+      expect(res.status, `${label} address answered differently from a new one`).toBe(fresh.status);
+      expect(normalizeAntiEnumerationBody(res.text, [address]), `${label} address page differs from a new one`)
+        .toBe(normalizeAntiEnumerationBody(fresh.text, ['never-registered-url@example.com']));
+    }
   });
 });

@@ -20,7 +20,7 @@
     {{else}}
       <p>
         Registration successful! Please check your email to verify your account.
-        The verification link expires in {{content.verifyLinkHours}} hours.
+        The verification link expires in {{content.verifyLinkLifetime}}.
       </p>
       <p>
         Open that email and click the link in it to finish creating your account.
@@ -46,7 +46,7 @@
       </div>
     </form>
 
-    <p class="fs-sm">If that mailbox can no longer receive mail, register again using an address you can read.</p>
+    <p class="fs-sm">If that mailbox can no longer receive mail, register again using an address you can read, or email <a href="mailto:admin@footbag.org">admin@footbag.org</a> for help.</p>
   </section>
 </div>
 {{#if content.turnstileSiteKey}}

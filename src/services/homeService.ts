@@ -2,7 +2,7 @@ import { newsService } from './newsService';
 import { SeoMeta } from '../types/page';
 import type { DatedItemView } from '../types/datedItem';
 import { VideoMedia } from './videoMedia';
-import { config } from '../config/env';
+import { archiveLinkService } from './archiveLinkService';
 
 interface HomeHero {
   heading: string;
@@ -53,6 +53,7 @@ const HOME_BAND_SIZE = 3;
 
 export const homeService = {
   getPublicHomePage(nowIso: string): HomePageViewModel {
+    const archiveLandingHref = archiveLinkService.landingHref();
     return {
       seo: { title: '' },
       page: {
@@ -146,11 +147,11 @@ export const homeService = {
         // at the archive edge (signed-out visitors get the archive's own
         // sign-in page), or, where the archive edge cannot share the platform
         // session cookie, through the platform's own login-gated redirect.
-        ...(config.archiveUrl
+        ...(archiveLandingHref
           ? [
               {
                 label: 'Legacy Archive',
-                href: config.archiveLoginRedirect ? '/archive' : config.archiveUrl,
+                href: archiveLandingHref,
                 description:
                   'The preserved original footbag.org site. Historical reference, for signed-in members.',
               },

@@ -111,7 +111,7 @@ async function page(url: string): Promise<string> {
 describe('Folk canonical keeps the structural reading as a displayed alias', () => {
   it('orbit presents "reverse around-the-world" to the reader', async () => {
     const html = await page('/freestyle/tricks/orbit');
-    expect(html).toContain('Reverse Around-the-world');
+    expect(html).toContain('Reverse Around-the-World');
   });
 
   it('orbit stays the canonical name of its own page', async () => {

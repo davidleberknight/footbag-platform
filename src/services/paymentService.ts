@@ -558,12 +558,14 @@ export interface SuccessContent {
   message: string;
   benefits: string;
   continueHref: string;
+  continueLabel: string;
 }
 
 export interface CancelContent {
   reason: 'canceled' | 'failed' | 'unknown';
   message: string;
   continueHref: string;
+  continueLabel: string;
   tryAgain: { action: string; tier: string; returnTo: string } | null;
 }
 
@@ -3838,6 +3840,7 @@ function getPaymentSuccessPage(
             ? "We'll confirm your registration as soon as your payment is confirmed. You can refresh this page to check for updates."
             : 'You can refresh this page to check for updates.',
         continueHref,
+        continueLabel: paymentContinueLabel(continueHref),
       },
     };
   }
@@ -3857,6 +3860,7 @@ function getPaymentSuccessPage(
       message,
       benefits,
       continueHref,
+      continueLabel: paymentContinueLabel(continueHref),
     },
   };
 }
@@ -3874,6 +3878,17 @@ function getPaymentSuccessPage(
  * until its own expiry, and the confirmation page would tell them it is
  * processing. Display routing only; nothing is written.
  */
+/**
+ * The label of the control leaving a payment result page, naming where it
+ * goes: the member's profile, the usual return, or else the page the member
+ * set out from.
+ */
+export function paymentContinueLabel(continueHref: string): string {
+  return /^\/members\/[^/?#]+$/.test(continueHref)
+    ? 'Continue to Your Profile'
+    : 'Return to the Previous Page';
+}
+
 function getPaymentCancelRedirect(payment: PaymentRow | null, continueHref: string): string | null {
   if (!payment || !payment.stripe_checkout_session_id) return null;
   if (payment.status !== 'succeeded' && payment.status !== 'refunded') return null;
@@ -3911,7 +3926,10 @@ function getPaymentCancelPage(
   return {
     seo:  { title: 'Payment Not Completed' },
     page: { sectionKey: '', pageKey: 'payment_cancel', title: 'Payment Not Completed' },
-    content: { reason, message, continueHref: opts.continueHref, tryAgain },
+    content: {
+      reason, message, continueHref: opts.continueHref,
+      continueLabel: paymentContinueLabel(opts.continueHref), tryAgain,
+    },
   };
 }
 
@@ -3984,9 +4002,10 @@ function getDonationSuccessPage(
         ? 'Your recurring annual donation is set up.'
         : 'Thank you. Your recurring annual donation is being set up.',
       benefits: confirmed
-        ? 'It renews each year until you cancel it, and you can cancel at any time from your payment history.'
-        : 'It will appear on your payment history shortly. You can cancel it at any time from there.',
+        ? 'It renews each year until you cancel it, and you can cancel at any time from your Payment History.'
+        : 'It will appear on your Payment History shortly. You can cancel it at any time from there.',
       continueHref,
+      continueLabel: paymentContinueLabel(continueHref),
     },
   };
 }

@@ -3859,6 +3859,8 @@ VALUES
 --   verify_resend_rate_limit_window_minutes Window for verify-email resend rate limiting
 --   hp_claim_rate_limit_max_per_member  Max claim confirmations (direct record claim, wizard card confirm) per member per window
 --   hp_claim_rate_limit_max_per_ip      Max claim confirmations per source IP per window
+--   hp_claim_view_rate_limit_max_per_member  Max openings of a record's claim page per member per window (not counted against confirmations)
+--   hp_claim_view_rate_limit_max_per_ip      Max openings of a record's claim page per source IP per window
 --   hp_claim_rate_limit_window_minutes  Fixed window forclaim-confirmation rate limiting
 --   jwt_expiry_hours                Main site session JWT lifetime (hours)
 --   photo_upload_rate_limit_per_hour Max photos a member may upload per hour, counting each photo
@@ -4259,9 +4261,27 @@ VALUES
   (
    'seed-hp-claim-rate-limit-max-per-ip',
    '2000-01-01T00:00:00.000Z',
-   'hp_claim_rate_limit_max_per_ip', '10',
+   'hp_claim_rate_limit_max_per_ip', '30',
    '2000-01-01T00:00:00.000Z',
-   'Max claim confirmations per source IP per window (default: 10).',
+   'Max claim confirmations per source IP per window (default: 30).',
+   NULL
+  ),
+
+  (
+   'seed-hp-claim-view-rate-limit-max-per-member',
+   '2000-01-01T00:00:00.000Z',
+   'hp_claim_view_rate_limit_max_per_member', '60',
+   '2000-01-01T00:00:00.000Z',
+   'Max openings of a record''s claim page per member per window, counted apart from claim confirmations (default: 60).',
+   NULL
+  ),
+
+  (
+   'seed-hp-claim-view-rate-limit-max-per-ip',
+   '2000-01-01T00:00:00.000Z',
+   'hp_claim_view_rate_limit_max_per_ip', '60',
+   '2000-01-01T00:00:00.000Z',
+   'Max openings of a record''s claim page per source IP per window, counted apart from claim confirmations (default: 60).',
    NULL
   ),
 

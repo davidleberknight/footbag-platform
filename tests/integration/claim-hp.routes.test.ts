@@ -893,16 +893,51 @@ describe('GET /history/:personId/claim — rate limiting', () => {
     const first = await get();
     expect(first.status).toBe(200);
 
-    // Repeated lookups must eventually be refused. The bound is generous
-    // because the per-member and per-IP buckets are both in play and other
-    // cases in this file share the address; the contract under test is that
-    // the lookup is limited at all, which before it was not.
+    // Repeated lookups must eventually be refused, by the page's own allowance,
+    // which is far larger than the confirmation allowance (sixty an hour by
+    // default) so that comparing records never locks out a confirm; the
+    // contract under test is that the lookup is limited at all.
     let limited = first;
-    for (let i = 0; i < 14 && limited.status !== 429; i++) {
+    for (let i = 0; i < 70 && limited.status !== 429; i++) {
       limited = await get();
     }
     expect(limited.status).toBe(429);
     expect(limited.headers['retry-after']).toBeDefined();
+  });
+
+  // Defect caught: a registrant who opens a record's claim page a few times
+  // (reloading, the back button, comparing same-name records) has spent the
+  // confirmation allowance on page views, so their first real Confirm is
+  // refused for an hour; opening a record records nothing.
+  it('opening the claim page repeatedly leaves the first confirmation free to land', async () => {
+    const app = createApp();
+    const personId = 'hp-view-then-confirm';
+    insertHistoricalPerson(testDb, {
+      person_id: personId, person_name: 'Pat Viewcount', hof_member: 0, bap_member: 0,
+    });
+    const viewerId = 'hpc-view-then-confirm';
+    insertMember(testDb, {
+      id: viewerId, slug: 'hpc_view_then_confirm',
+      real_name: 'Pat Viewcount', display_name: 'Pat Viewcount',
+      login_email: 'hpc-view-then-confirm@example.com',
+      birth_date: '1980-01-01', onboarding: 'none',
+    });
+    insertOnboardingTask(testDb, viewerId, 'personal_details', 'completed');
+    const cookie = `__Host-footbag_session=${createTestSessionJwt({ memberId: viewerId })}`;
+
+    // One more view than the default per-address confirmation allowance of
+    // thirty, and so past the per-member one of five, while still inside the
+    // page's own allowance of sixty: a view spending either confirmation
+    // bucket refuses the confirm below.
+    for (let i = 0; i < 31; i++) {
+      const view = await request(app).get(`/history/${personId}/claim`).set('Cookie', cookie);
+      expect(view.status, `view ${i + 1}`).toBe(200);
+    }
+    const confirm = await request(app)
+      .post(`/history/${personId}/claim/confirm`)
+      .set('Cookie', cookie).type('form').send({});
+    expect(confirm.status).toBe(303);
+    expect(confirm.headers.location).toMatch(/^\/register\/wizard\//);
   });
 });
 
@@ -952,5 +987,27 @@ describe('POST /history/:personId/claim/confirm — way back from an error', () 
     for (let i = 0; i < 5; i++) throttled = await post();
     expect(throttled.status).toBe(429);
     expect(throttled.text).toContain('href="/register/wizard/legacy_claim"');
+  });
+
+  // Defect caught: a registrant whose card went stale (the record was taken in another tab)
+  // presses Confirm and is offered only Cancel, not the self-serve remedy the uniform
+  // unavailable page leads with, so the refusal at confirmation is a dead end.
+  it('a refused confirmation answers with the unavailable page and its remedy action, not the bare confirm form', async () => {
+    const registrantId = insertMember(testDb, {
+      slug: 'hpc_stale_card', real_name: 'Wren Elsewhere', display_name: 'Wren Elsewhere',
+      login_email: 'hpc-stale-card@example.com',
+      birth_date: '1980-01-01', onboarding: 'none',
+    });
+    insertOnboardingTask(testDb, registrantId, 'personal_details', 'completed');
+    const cookie = `__Host-footbag_session=${createTestSessionJwt({ memberId: registrantId })}`;
+    const app = createApp();
+    const refused = await request(app)
+      .post(`/history/${HP_NO_LEGACY}/claim/confirm`)
+      .set('Cookie', cookie).type('form').send({});
+    expect(refused.status).toBe(422);
+    expect(refused.text).toContain('<a href="/register/wizard/legacy_claim" class="btn btn-primary">');
+    expect(refused.text).not.toContain('<a href="/register/wizard/legacy_claim">Cancel</a>');
+    // The refusal still carries the banner every refused submission shows.
+    expect(refused.text).toContain('<div class="form-error-banner" role="alert">');
   });
 });

@@ -9,6 +9,7 @@ import {
   PasswordForgotContent,
   PasswordForgotSentContent,
   PasswordResetContent,
+  ResetLinkRefusedError,
 } from '../services/identityAccessService';
 import { ForbiddenError, RateLimitedError, ServiceUnavailableError, ValidationError } from '../services/serviceErrors';
 import { renderServiceUnavailable, setRetryAfter } from '../lib/controllerErrors';
@@ -19,6 +20,7 @@ import { logger } from '../config/logger';
 import { config } from '../config/env';
 import { memberOnboardingService } from '../services/memberOnboardingService';
 import { isLoginReturnTarget, isSafePath } from '../lib/safePath';
+import { nextPendingWizardHref, servesGet, type RouterLayer } from '../middleware/auth';
 import { z } from 'zod';
 import { parseFormBody, formText, formCheckbox } from '../lib/parseFormBody';
 
@@ -118,6 +120,12 @@ async function postLogin(req: Request, res: Response, next: NextFunction): Promi
       // Structured success line: the cutover zero-logins alarm counts these
       // via a CloudWatch metric filter (no PII beyond the member id).
       logger.warn('auth.login_success', { memberId: member.id });
+      // Signing in resumes onboarding: a registrant goes to their next task
+      // whatever return address the sign-in carried; a member returns there.
+      if (!isMember) {
+        res.redirect(303, nextPendingWizardHref(member.id));
+        return;
+      }
       res.redirect(303, isLoginReturnTarget(returnTo) ? returnTo : `/members/${memberSlug}`);
       return;
     }
@@ -310,22 +318,16 @@ async function getVerify(req: Request, res: Response, next: NextFunction): Promi
       // A link that already verified this account is a repeat: report the
       // first outcome and prompt sign-in, starting no session.
       if (identityAccessService.wasVerifiedByToken(token)) {
-        res.render('auth/verify-result', {
-          seo: { title: 'Verification', noindex: true },
-          page: { sectionKey: '', pageKey: 'verify_result', title: 'Verification' },
-          content: { ok: true, alreadyVerified: true },
-        } satisfies PageViewModel<VerifyResultContent>);
+        res.render('auth/verify-result', identityAccessService.getVerifyResultPage(
+          { ok: true, alreadyVerified: true },
+        ) satisfies PageViewModel<VerifyResultContent>);
         return;
       }
-      res.status(400).render('auth/verify-result', {
-        seo: { title: 'Verification', noindex: true },
-        page: { sectionKey: '', pageKey: 'verify_result', title: 'Verification' },
-        content: {
-          ok: false,
-          turnstileSiteKey: config.turnstileSiteKey,
-          captchaStubbed: config.captchaAdapter === 'stub',
-        },
-      } satisfies PageViewModel<VerifyResultContent>);
+      res.status(400).render('auth/verify-result', identityAccessService.getVerifyResultPage({
+        ok: false,
+        turnstileSiteKey: config.turnstileSiteKey,
+        captchaStubbed: config.captchaAdapter === 'stub',
+      }) satisfies PageViewModel<VerifyResultContent>);
       return;
     }
     const role = result.isAdmin ? 'admin' : 'member';
@@ -346,11 +348,9 @@ async function getVerify(req: Request, res: Response, next: NextFunction): Promi
       });
       setNoStore(res);
       setRetryAfter(res);
-      res.status(503).render('auth/verify-result', {
-        seo: { title: 'Verification', noindex: true },
-        page: { sectionKey: '', pageKey: 'verify_result', title: 'Verification' },
-        content: { ok: false, signInPrompt: true },
-      } satisfies PageViewModel<VerifyResultContent>);
+      res.status(503).render('auth/verify-result', identityAccessService.getVerifyResultPage(
+        { ok: false, signInPrompt: true },
+      ) satisfies PageViewModel<VerifyResultContent>);
       return;
     }
     issueSessionCookie(res, cookieValue, req, { archiveAccess: isMember });
@@ -392,16 +392,18 @@ async function postVerifyResend(req: Request, res: Response, next: NextFunction)
     const { email } = parsed.data;
 
     await identityAccessService.resendVerifyEmail(email);
-    // On a host holding the stub sender (dev, staging, and production while email
-    // is dark) the resend card shows the resent verification link scoped to the
-    // address the visitor just submitted, so a tester finishes the flow on the
-    // page itself. Scoping to that one recipient keeps one pending user's card
-    // from ever surfacing another user's verify token. Once email is live the
-    // service returns null and no card renders, so the response is
-    // byte-identical whether or not the account exists (anti-enumeration).
+    // On a development or staging host holding the stub sender, the resend card
+    // shows the resent verification link scoped to the address the visitor just
+    // submitted, so a tester finishes the flow on the page itself. Production
+    // never shows it, even while email is dark: the address is only what the
+    // visitor typed, and opening a verification link signs in as that account.
+    // Once email is live the service returns null and no card renders, so the
+    // response is byte-identical whether or not the account exists
+    // (anti-enumeration).
     await simulatedEmailService.drainCapturedMail();
-    const emailPreview =
-      (await simulatedEmailService.getEmailPreview({
+    const emailPreview = config.footbagEnv === 'production'
+      ? undefined
+      : (await simulatedEmailService.getEmailPreview({
         urlPathPrefix: '/verify/',
         recipientEmail: email,
       })) ?? undefined;
@@ -436,7 +438,10 @@ function postLogout(req: Request, res: Response): void {
   if (referer) {
     try {
       const parsed = new URL(referer);
-      if (isSafePath(parsed.pathname)) {
+      // Back only to a page a GET serves: the page a form post rendered has a
+      // post-only address, which a returning GET answers with not-found.
+      const routes = (req.app as unknown as { _router?: { stack?: RouterLayer[] } })._router?.stack ?? [];
+      if (isSafePath(parsed.pathname) && servesGet(routes, parsed.pathname)) {
         res.redirect(303, parsed.pathname);
         return;
       }
@@ -476,23 +481,23 @@ async function postPasswordForgot(req: Request, res: Response, next: NextFunctio
       return;
     }
     await identityAccessService.requestPasswordReset(email);
-    // On a host holding the stub sender (dev, staging, and production while email
-    // is dark) the sent page shows the reset link scoped to the address the
-    // visitor just submitted, so a tester completes the reset on the page itself.
-    // Once email is live the service returns null and no card renders, so the
-    // response is identical whether or not an account exists (anti-enumeration)
-    // and no reset token is ever exposed to a visitor.
+    // On a development or staging host holding the stub sender, the sent page
+    // shows the reset link scoped to the address the visitor just submitted, so
+    // a tester completes the reset on the page itself. Production never shows
+    // it, even while email is dark: the address is only what the visitor typed,
+    // and a reset link changes that account's password. Once email is live the
+    // service returns null and no card renders, so the response is identical
+    // whether or not an account exists (anti-enumeration).
     await simulatedEmailService.drainCapturedMail();
-    const emailPreview =
-      (await simulatedEmailService.getEmailPreview({
+    const emailPreview = config.footbagEnv === 'production'
+      ? undefined
+      : (await simulatedEmailService.getEmailPreview({
         urlPathPrefix: '/password/reset/',
         recipientEmail: email,
       })) ?? undefined;
-    res.render('auth/password-forgot-sent', {
-      seo: { title: 'Reset Your Password', noindex: true },
-      page: { sectionKey: '', pageKey: 'password_forgot_sent', title: 'Check Your Email' },
-      content: { email, emailPreview },
-    } satisfies PageViewModel<PasswordForgotSentContent>);
+    res.render('auth/password-forgot-sent', identityAccessService.getPasswordForgotSentPage(
+      { email, emailPreview },
+    ) satisfies PageViewModel<PasswordForgotSentContent>);
   } catch (err) {
     if (err instanceof ServiceUnavailableError) {
       renderServiceUnavailable(res);
@@ -508,13 +513,20 @@ function setNoStore(res: Response): void {
   res.setHeader('Pragma', 'no-cache');
 }
 
-function getPasswordReset(req: Request, res: Response): void {
+// A dead link (unknown, expired or already used) is refused on opening, with
+// no form: 400, the same status the dead verification link answers.
+function getPasswordReset(req: Request, res: Response, next: NextFunction): void {
   setNoStore(res);
-  res.render('auth/password-reset', {
-    seo: { title: 'Set a New Password', noindex: true },
-    page: { sectionKey: '', pageKey: 'password_reset', title: 'Set a New Password' },
-    content: { token: req.params.token, turnstileSiteKey: config.turnstileSiteKey, captchaStubbed: config.captchaAdapter === 'stub' },
-  } satisfies PageViewModel<PasswordResetContent>);
+  const token = typeof req.params.token === 'string' ? req.params.token : '';
+  try {
+    const vm = identityAccessService.getPasswordResetPage(
+      token,
+      { turnstileSiteKey: config.turnstileSiteKey, captchaStubbed: config.captchaAdapter === 'stub' },
+    ) satisfies PageViewModel<PasswordResetContent>;
+    res.status(vm.content.linkDead ? 400 : 200).render('auth/password-reset', vm);
+  } catch (err) {
+    next(err);
+  }
 }
 
 const passwordResetForm = z.object({
@@ -524,14 +536,22 @@ const passwordResetForm = z.object({
 });
 
 async function postPasswordReset(req: Request, res: Response, next: NextFunction): Promise<void> {
-  const token = req.params.token;
+  const token = typeof req.params.token === 'string' ? req.params.token : '';
   const renderRefused = (error: string, fieldErrors?: Record<string, string>): void => {
     setNoStore(res);
-    res.status(422).render('auth/password-reset', {
-      seo: { title: 'Set a New Password', noindex: true },
-      page: { sectionKey: '', pageKey: 'password_reset', title: 'Set a New Password' },
-      content: { token, error, fieldErrors, turnstileSiteKey: config.turnstileSiteKey, captchaStubbed: config.captchaAdapter === 'stub' },
-    } satisfies PageViewModel<PasswordResetContent>);
+    res.status(422).render('auth/password-reset', identityAccessService.getPasswordResetFormPage(
+      token,
+      { error, fieldErrors, turnstileSiteKey: config.turnstileSiteKey, captchaStubbed: config.captchaAdapter === 'stub' },
+    ) satisfies PageViewModel<PasswordResetContent>);
+  };
+  // The link itself was refused, so a form could only fail again: the page
+  // that refuses a dead link on opening, still a refused submit (422).
+  const renderLinkDead = (): void => {
+    setNoStore(res);
+    res.status(422).render(
+      'auth/password-reset',
+      identityAccessService.getPasswordResetLinkDeadPage() satisfies PageViewModel<PasswordResetContent>,
+    );
   };
   const parsed = parseFormBody(passwordResetForm, req.body);
   if (!parsed.ok) {
@@ -591,6 +611,10 @@ async function postPasswordReset(req: Request, res: Response, next: NextFunction
     }
     if (err instanceof ServiceUnavailableError) {
       renderServiceUnavailable(res);
+      return;
+    }
+    if (err instanceof ResetLinkRefusedError) {
+      renderLinkDead();
       return;
     }
     if (err instanceof ValidationError) {

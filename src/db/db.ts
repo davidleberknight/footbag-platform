@@ -8871,6 +8871,15 @@ export const legacyMembers = {
     WHERE legacy_member_id = ?
   `); },
 
+  // Where a legacy account's row came from: the archive link service links an
+  // archived profile page only for an account the member load imported from
+  // the old site's own data.
+  get findImportSource() { return db.prepare(`
+    SELECT import_source
+    FROM legacy_members
+    WHERE legacy_member_id = ?
+  `); },
+
   get markClaimed() { return db.prepare(`
     UPDATE legacy_members
     SET

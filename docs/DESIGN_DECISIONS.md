@@ -1972,7 +1972,7 @@ Semantics:
 
 - Password reset token TTL: one hour.
 
-- Tokens are single-use: on successful consumption, the token record is marked consumed (timestamp) and cannot be reused. A POST consumes a token, with one exception: opening the email-verification link consumes its token (Every GET Is Read-only). A password-reset link opens the form, and the form's POST consumes the token.
+- Tokens are single-use: on successful consumption, the token record is marked consumed (timestamp) and cannot be reused. A POST consumes a token, with one exception: opening the email-verification link consumes its token (Every GET Is Read-only). A password-reset link opens the form, and the form's POST consumes the token; a link that is unknown, expired or already used opens a refusal with the way to request a new one instead of the form.
 
 - Multiple outstanding tokens are allowed, but consumption invalidates only the consumed token; rate limiting prevents spam.
 
@@ -2848,7 +2848,7 @@ Requirements:
 
 - A paged list shows numbered page links that always include the first and last page, an ellipsis marking skipped pages, no "Previous" on the first page or "Next" on the last, and no page links at all for a single page.
 
-- A link standing alone is in Title Case; a link inside a sentence follows the sentence.
+- A link standing alone is in Title Case; a link inside a sentence follows the sentence, except that the name of a site section or page (Trick Dictionary, Set Encyclopedia) is a proper name and keeps its title's capitals everywhere it appears.
 
 Trade-offs:
 
@@ -2856,7 +2856,7 @@ Trade-offs:
 
 Impact:
 
-- Internal and administrative tooling is out of scope and keeps its existing glyphs.
+- Internal and administrative tooling follows the same rule.
 
 ## 4.15 Callout and Box Policy
 
@@ -3317,7 +3317,7 @@ Outbound platform mail is sent by AWS SES (see the Outbox Pattern for Emails sec
 
 | Address | Purpose | Direction | Used by |
 |---|---|---|---|
-| `admin@footbag.org` | Legal, administrative, privacy, copyright, and trademark contact for members and the public. Also one of the five certificate-validation addresses below | Receives | `/legal` page (Privacy, Terms, Copyright sections); operator of record contact |
+| `admin@footbag.org` | Legal, administrative, privacy, copyright, and trademark contact for visitors and the public, and for legal notices from anyone; members use the in-platform request flow. Also one of the five certificate-validation addresses below | Receives | `/legal` page (Privacy, Terms, Copyright sections); operator of record contact |
 | `administrator@footbag.org`, `hostmaster@footbag.org`, `postmaster@footbag.org` | Three of the four further addresses the certificate authority accepts as proof of control over the domain, alongside `admin@`. `administrator@` and `hostmaster@` are aliases on the `admin@` group; `postmaster@`, a name Google reserves from use as a group alias, is a group of its own whose only members are the IFPA secretary and the primary maintainer. None carries a correspondence role of its own. They are bound by the certificate-validation delivery rule under Requirements. A request for a name beginning `www` is proved at this apex set (§6.13) | Receives | No platform code; held so that no one else holds them |
 | `webmaster@footbag.org` | The fourth further certificate-validation address. The primary maintainer is the site's webmaster, so this address is an alias on the primary maintainer's own account and is read there, inside Workspace. It is bound by the certificate-validation delivery rule under Requirements | Receives | No platform code; held so that no one else holds them |
 | `announce@footbag.org` | IFPA community announce list. A Tier 2+ member composes via the web form (not by emailing the address), another administrator approves it, and the platform distributes via SES under this address, because a message to the community comes from the community's own address rather than from a robot. It is a sending identity only: nobody reads it, and it is provisioned as a group with no members, restricted so that only members may post and so that a non-member message is rejected rather than held or archived, which makes a reply bounce immediately rather than land in a mailbox nobody reads. The rejection is the design's promise to the sender, so it is confirmed by a real message from outside rather than assumed from the empty membership. It is never given a reader and costs no Workspace seat. The platform never ingests inbound mail for this address | Sends (platform) | `BroadcastService.approveAnnouncement` (`M_Send_Announce_Email`) |
@@ -3537,7 +3537,7 @@ Decision:
 
 Four arming switches exist, each reading 'armed' or 'dark', each owned by Terraform as an SSM parameter under the environment's app prefix, and each derived by the deploy into the adapter selector it governs (armed selects live, dark selects stub), never hand-edited. They fall into two groups that behave differently below production.
 
-Two govern a real-world side effect: EMAIL_SEND_ARMED for outbound email and PAYMENTS_ARMED for payments. A dark side runs its stub adapter, exactly like staging: registration, verification links, password reset, purchases, and donations all work end to end, with mail captured in the in-page simulated-email card and checkout completing against the in-process Stripe simulation, and nothing leaves the platform. An armed side requires the live adapter with every strict configuration check. Both are seeded dark in production and are inert below it, where the non-production stub mandates apply whatever the switch says, because money and mail must not leave a lower environment.
+Two govern a real-world side effect: EMAIL_SEND_ARMED for outbound email and PAYMENTS_ARMED for payments. A dark side runs its stub adapter, exactly like staging: registration, verification links, password reset, purchases, and donations all work end to end, with mail captured in the in-page simulated-email card and checkout completing against the in-process Stripe simulation, and nothing leaves the platform. On production the card shows only the mail sent to the address that browser itself just registered. An armed side requires the live adapter with every strict configuration check. Both are seeded dark in production and are inert below it, where the non-production stub mandates apply whatever the switch says, because money and mail must not leave a lower environment.
 
 Two govern a protective check on member-submitted links: URL_SCREENING_ARMED for Safe Browsing lookups and REACHABILITY_ARMED for outbound reachability probes. Screening or probing a submitted link has no real-world side effect to withhold from a lower environment, and staging is where the live path is exercised before members reach it, so these bite in every deployed environment and the deploy derives their selectors on every host rather than on production alone. Screening is seeded dark in production until its API key is in Parameter Store, because an armed environment with no key fails every URL-bearing form; reachability is seeded armed, which is its protective direction and needs no credential.
 
@@ -3561,7 +3561,7 @@ Requirements:
 
 - A dark payment side carries its own generated stub webhook signing secret, as staging does, so the committed stub constant never signs a reachable endpoint.
 
-- The simulated-email card follows the stub adapter, so a dark production renders it. A dark production drains its outbox into the stub exactly as staging does, so a sent row keeps its recipient, subject and status but not its body, which every send clears. A notification with no host page is therefore seen while dark only as that outbox row: the production image strips the dev testkit, so the catch-all dev outbox viewer exists only below production.
+- The simulated-email card follows the stub adapter, so a dark production renders it after registration, for the address that browser just registered. A dark production never renders it on the forgot-password or verification-resend pages, because there the address is only what a visitor typed, not one they have shown they control. A dark production drains its outbox into the stub exactly as staging does, so a sent row keeps its recipient, subject and status but not its body, which every send clears. A notification with no host page is therefore seen while dark only as that outbox row: the production image strips the dev testkit, so the catch-all dev outbox viewer exists only below production.
 
 Trade-offs:
 
@@ -3924,7 +3924,7 @@ A static, read-only mirror of key site content (e.g., events, clubs, media galle
 
 Decision:
 
-The legacy footbag.org site is preserved as a static HTML mirror in a dedicated S3 bucket served via CloudFront at archive.footbag.org. Access is restricted to authenticated members of the main platform. The platform links only to the archive's landing page and never constructs URLs into the mirror's interior: the mirror's paths are the legacy site's own URL space, and the platform serves every legacy URL its standard not-found page, except a short fixed list of legacy URLs that outside references still cite, each of which answers a 301 to the public platform page carrying the same content. Edge authentication uses CloudFront signed cookies via a trusted-signer key group; the main app issues the signed cookie at session creation and on every session refresh, to an account holding member authorization only.
+The legacy footbag.org site is preserved as a static HTML mirror in a dedicated S3 bucket served via CloudFront at archive.footbag.org. Access is restricted to authenticated members of the main platform. The platform links to the archive's landing page and, where a member would want the old content, to a specific page inside the mirror, which is frozen, so its paths never change. Every archive link is labelled as for signed-in members. The mirror's paths are the legacy site's own URL space, and the platform serves every legacy URL its standard not-found page, except a short fixed list of legacy URLs that outside references still cite, each of which answers a 301 to the public platform page carrying the same content. Edge authentication uses CloudFront signed cookies via a trusted-signer key group; the main app issues the signed cookie at session creation and on every session refresh, to an account holding member authorization only.
 
 Rationale:
 
@@ -3934,7 +3934,7 @@ Rationale:
 
 - Members-only access protects old member contact information preserved in the archive HTML.
 
-- The platform serves every legacy URL outside the fixed list below its standard not-found page and derives no interior archive path from a platform-side key. Link integrity and search-engine equity across the roughly 93,500 mirrored URLs are deliberately traded away rather than carried by redirects: legacy content is reachable by browsing the archive from its landing page, and a redirect into the members-only archive would carry no search value because crawlers cannot pass its sign-in gate.
+- The platform serves every legacy URL outside the fixed list below its standard not-found page and never redirects a legacy URL into the archive. Link integrity and search-engine equity across the roughly 93,500 mirrored URLs are deliberately traded away rather than carried by redirects: legacy content is reachable by browsing the archive from its landing page or through a link the platform shows to a specific archive page, and a redirect into the members-only archive would carry no search value because crawlers cannot pass its sign-in gate.
 
 - The few legacy URLs that Wikipedia articles and other outside references still cite each answer a 301 to the public platform page carrying the same content, so those citations keep working for the readers who follow them. The list is fixed in code, holds only URLs with a verified outside citation and a true content match, and grows only by a deliberate addition.
 

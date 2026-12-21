@@ -56,6 +56,8 @@ export function raiseClaimRateLimits(db: BetterSqlite3.Database): void {
   const keys = [
     'hp_claim_rate_limit_max_per_ip',
     'hp_claim_rate_limit_max_per_member',
+    'hp_claim_view_rate_limit_max_per_ip',
+    'hp_claim_view_rate_limit_max_per_member',
     'declared_anchor_rate_limit_max_per_member',
   ];
   for (const key of keys) {

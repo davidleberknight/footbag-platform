@@ -1317,7 +1317,9 @@ To change any value: INSERT a new row into `system_config` with the desired `val
 | `link_help_request_rate_limit_window_minutes` | `1440` | Fixed window (minutes), opened at the first counted attempt, for link help requests |
 | `onboarding_birth_date_change_max` | `3` | Max date-of-birth changes a member may make before onboarding completes |
 | `hp_claim_rate_limit_max_per_member` | `5` | Max claim confirmations (direct record claim, wizard card claim) per requesting member, and per target record, per window |
-| `hp_claim_rate_limit_max_per_ip` | `10` | Max claim confirmations per source IP per window (silent) |
+| `hp_claim_rate_limit_max_per_ip` | `30` | Max claim confirmations per source IP per window (silent) |
+| `hp_claim_view_rate_limit_max_per_member` | `60` | Max openings of a record's claim page per requesting member per window, counted apart from claim confirmations |
+| `hp_claim_view_rate_limit_max_per_ip` | `60` | Max openings of a record's claim page per source IP per window, counted apart from claim confirmations |
 | `hp_claim_rate_limit_window_minutes` | `60` | Fixed window (minutes), opened at the first counted attempt, for claim-confirmation rate limiting |
 | `bootstrap_claim_rate_limit_max_per_member` | `5` | Max first-admin bootstrap-claim attempts per member per window |
 | `bootstrap_claim_rate_limit_max_per_ip` | `5` | Max first-admin bootstrap-claim attempts per source IP per window (silent) |

@@ -46,9 +46,11 @@ export interface AppConfig {
   // and for any other hostname the production build answers on.
   searchIndexable: boolean;
   // Base URL of the members-only legacy archive (the preserved original
-  // footbag.org, served by its own CloudFront distribution). The landing page
-  // is the ONLY archive URL the platform ever emits; the mirror's interior
-  // paths are the legacy site's URL space, never constructed platform-side.
+  // footbag.org, served by its own CloudFront distribution). The platform
+  // links the landing page and, through the archive link service, specific
+  // archive pages built from stored keys (a fixed page path or an imported
+  // legacy account id, never request input), every link labelled as for
+  // signed-in members.
   // Null when unset (dev/test default): archive-linking UI is omitted.
   archiveUrl: string | null;
   // Routes the Legacy Archive card through the platform's own login-gated

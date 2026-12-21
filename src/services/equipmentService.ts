@@ -150,7 +150,7 @@ const SECTIONS: EquipmentSectionViewModel[] = [
         lead: 'Making your own',
         text: 'many players sew their own bags from a pattern.',
         officialRule: null,
-        moreLink: { label: 'Footbag Sewing Patterns and How-to', href: '/equipment/patterns' },
+        moreLink: { label: 'Footbag Sewing Patterns and How-To', href: '/equipment/patterns' },
       },
     ],
     closingParagraphs: [

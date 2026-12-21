@@ -173,7 +173,7 @@ export function authMiddleware() {
   };
 }
 
-interface RouterLayer {
+export interface RouterLayer {
   regexp: RegExp & { fast_slash?: boolean };
   route?: { methods?: Record<string, boolean> };
   handle?: { stack?: RouterLayer[] };
@@ -184,7 +184,7 @@ interface RouterLayer {
  * layer tables, matching with each layer's pattern without running it, so no
  * layer's per-request state is touched.
  */
-function servesGet(stack: RouterLayer[], path: string): boolean {
+export function servesGet(stack: RouterLayer[], path: string): boolean {
   for (const layer of stack) {
     const matched = layer.regexp.fast_slash ? '' : layer.regexp.exec(path)?.[0];
     if (matched === undefined) continue;

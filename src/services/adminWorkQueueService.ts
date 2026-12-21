@@ -204,7 +204,7 @@ export const CONTACT_CATEGORY_LABELS: Record<ContactCategory, string> = {
   club_hashtag_correction: 'Club hashtag correction',
   tier_status_question:    'Question about my membership',
   identity_link_issue:     'Linking my old footbag.org account or past results',
-  community_standards:     'Content that breaks the community standards',
+  community_standards:     'Content that breaks the Community Standards',
   other:                   'Other',
 };
 

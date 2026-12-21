@@ -22,6 +22,9 @@
  *     ledger rows and its confirmation email belong to that service.
  *   - Purge eligibility orchestration (OperationsPlatformService decides which
  *     members qualify and calls into the row-level primitives)
+ *   - Legacy Archive link targets and whether each archived page exists
+ *     (ArchiveLinkService); the own profile's Identity & History block shows
+ *     the owner's archived pages it returns, and no other viewer sees them
  *
  * The entry points that set deleted_at / is_deceased (AccountDeletionService for
  * the member's own deletion, DeceasedMarkingService for an administrator
@@ -178,6 +181,7 @@ import {
   BirthDateParts,
 } from '../lib/birthDate';
 import { memberOnboardingService } from './memberOnboardingService';
+import { archiveLinkService, type MemberArchiveLinksView } from './archiveLinkService';
 import { NotFoundError, RateLimitedError, ValidationError } from './serviceErrors';
 import { hit as rateLimitHit } from './rateLimitService';
 import { readIntConfig } from './configReader';
@@ -345,6 +349,8 @@ export interface IdentityLinkView {
     href: string;
     label: string;
   } | null;
+  /** The owner's own pages in the Legacy Archive; null when there are none. */
+  archive: MemberArchiveLinksView | null;
 }
 
 export interface MemberWelcomeTier {
@@ -3041,5 +3047,9 @@ function buildIdentityLinkView(memberId: string, slug: string): IdentityLinkView
       linked: hpLinked,
     },
     cta: buildIdentityCta(slug, legacyLinked, hpLinked),
+    // The own profile renders only for its owner once they are a member (the
+    // controller routes a pending owner to the wizard), so the viewer here is
+    // always a member looking at their own legacy account.
+    archive: archiveLinkService.memberArchiveLinks(row?.legacy_member_id ?? null, { isMember: true }),
   };
 }

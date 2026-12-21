@@ -8,7 +8,10 @@
 //              flows without leaving the page. This is not a dev-and-staging
 //              branch: production selects the stub adapter too whenever email
 //              is dark, so it runs there and every path below must hold on a
-//              production image.
+//              production image. On production only the card bound to the
+//              registering browser's own address renders; the forgot-password
+//              and verify-resend pages, whose address is only what a visitor
+//              typed, never show theirs there.
 //  - null:     SES_ADAPTER=live. No card is rendered.
 //
 // Scrub safety: outbox_emails.body_text is NULLed after send for PII

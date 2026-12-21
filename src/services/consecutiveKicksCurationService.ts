@@ -274,7 +274,7 @@ export const consecutiveKicksCurationService = {
 
     return {
       seo:  { title: 'Consecutive Kicks Records' },
-      page: { sectionKey: 'admin', pageKey: 'admin_consecutive_record_edit', title: 'Edit Consecutive-kicks Record', instructions: CONSECUTIVE_FORM_INSTRUCTIONS },
+      page: { sectionKey: 'admin', pageKey: 'admin_consecutive_record_edit', title: 'Edit Consecutive-Kicks Record', instructions: CONSECUTIVE_FORM_INSTRUCTIONS },
       content: {
         id: row.id,
         isNew: false,
@@ -308,7 +308,7 @@ export const consecutiveKicksCurationService = {
     return {
       seo:  { title: 'Consecutive Kicks Records' },
       page: {
-        sectionKey: 'admin', pageKey: 'admin_consecutive_record_delete', title: 'Delete Consecutive-kicks Record',
+        sectionKey: 'admin', pageKey: 'admin_consecutive_record_delete', title: 'Delete Consecutive-Kicks Record',
         instructions: { what: 'Review deleting this record before it happens.' },
       },
       content: {
@@ -346,7 +346,7 @@ export const consecutiveKicksCurationService = {
 
     return {
       seo:  { title: 'Consecutive Kicks Records' },
-      page: { sectionKey: 'admin', pageKey: 'admin_consecutive_record_new', title: 'New Consecutive-kicks Record', instructions: CONSECUTIVE_FORM_INSTRUCTIONS },
+      page: { sectionKey: 'admin', pageKey: 'admin_consecutive_record_new', title: 'New Consecutive-Kicks Record', instructions: CONSECUTIVE_FORM_INSTRUCTIONS },
       content: {
         id: '',
         isNew: true,

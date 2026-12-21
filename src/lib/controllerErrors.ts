@@ -2,7 +2,8 @@ import { NextFunction, Response } from 'express';
 import { NotFoundError, ServiceUnavailableError, ValidationError } from '../services/serviceErrors';
 import { logger } from '../config/logger';
 import type { ImageProcessingError } from '../adapters/imageProcessingAdapter';
-import { ErrorPageContent, NavLink, PageViewModel, TierBenefitNotice } from '../types/page';
+import { ErrorPageContent, ErrorProseSegment, NavLink, PageViewModel, TierBenefitNotice } from '../types/page';
+import { archiveLinkService } from '../services/archiveLinkService';
 
 /**
  * Every error surface on the site renders one template through these helpers.
@@ -24,25 +25,47 @@ function renderErrorPage(
   title: string,
   paragraphs: string[],
   actions: NavLink[] = [HOME_ACTION],
+  linkedParagraphs?: ErrorProseSegment[][],
 ): void {
   res.status(statusCode).render('errors/error', {
     seo:  { title },
     page: { sectionKey: '', pageKey: `error_${statusCode}`, title },
-    content: { statusCode, paragraphs, actions },
+    content: { statusCode, paragraphs, actions, ...(linkedParagraphs ? { linkedParagraphs } : {}) },
   } satisfies PageViewModel<ErrorPageContent>);
 }
 
 /**
+ * The second paragraph of the 404 page, for a visitor arriving from a bookmark
+ * or an old link: the old site's addresses do not carry forward, so it points
+ * to the new home page and to the Legacy Archive, where the original content is
+ * preserved for signed-in members. The archive link is its landing page, never
+ * a path inside it, and is plain text where no archive is configured.
+ */
+function oldAddressParagraph(): ErrorProseSegment[] {
+  const archiveHref = archiveLinkService.landingHref();
+  const archiveLabel = 'Legacy Archive at archive.footbag.org';
+  return [
+    { text: 'If you came here from a bookmark or an old link, footbag.org has been rebuilt with new technology, so some old addresses no longer work. Start from the ' },
+    { text: 'footbag.org home page', href: '/' },
+    { text: '. The original site\'s content is preserved in the ' },
+    archiveHref
+      ? { text: archiveLabel, href: archiveHref, external: /^https?:\/\//.test(archiveHref) }
+      : { text: archiveLabel },
+    { text: ', for signed-in members.' },
+  ];
+}
+
+/**
  * The 404 page, and the anti-enumeration answer for an owner-only route whose
- * slug does not match the caller. The second paragraph is aimed at a visitor
- * following a link from the old footbag.org, whose URL space this site does not
- * carry forward.
+ * slug does not match the caller.
  */
 export function renderNotFound(res: Response, opts: { title?: string } = {}): void {
-  renderErrorPage(res, 404, opts.title ?? 'Page Not Found', [
-    'This page does not exist on footbag.org.',
-    'If you followed a link from the old footbag.org, that link is no longer routable. Please check out the new website.',
-  ]);
+  renderErrorPage(
+    res, 404, opts.title ?? 'Page Not Found',
+    ['This page does not exist on footbag.org.'],
+    [HOME_ACTION],
+    [oldAddressParagraph()],
+  );
 }
 
 /**

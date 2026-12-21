@@ -33,12 +33,15 @@ const HP_FORM_VM = {
 // the contact form is a member capability and would bounce them straight back
 // to the wizard. What it offers instead are the two self-serve remedies, which
 // work for this audience and resolve the commonest reason for landing here.
-function renderHpClaimUnavailable(res: Response): void {
-  res.status(200).render('history/claim-unavailable', {
+// A confirmation refused at submit answers with the same page at 422, carrying
+// the refusal message as its banner, so a stale card still leads to the remedies.
+function renderHpClaimUnavailable(res: Response, refusal?: string): void {
+  res.status(refusal ? 422 : 200).render('history/claim-unavailable', {
     seo:  { title: 'Claim Unavailable' },
     page: { sectionKey: 'members', pageKey: 'hp_claim_unavailable', title: 'Claim Unavailable' },
     content: {
       claimStepHref: '/register/wizard/legacy_claim',
+      refusal,
     },
   });
 }
@@ -201,14 +204,12 @@ export const claimController = {
       // A concurrent claim caught by the unique index answers exactly as the
       // synchronous already-claimed check does.
       if (err instanceof ValidationError || err instanceof ConflictError) {
-        res.status(422).render('history/claim-hp-confirm', {
-          ...HP_FORM_VM,
-          content: {
-            personId,
-            error: err.message,
-            cancelHref: CLAIM_STEP_HREF,
-          },
-        } satisfies PageViewModel<ClaimHpConfirmContent>);
+        logger.info('hp claim refused at confirm', {
+          personId,
+          memberId: req.user!.userId,
+          reason: err.message,
+        });
+        renderHpClaimUnavailable(res, err.message);
         return;
       }
       logger.error('hp claim error', { error: err instanceof Error ? err.message : String(err) });

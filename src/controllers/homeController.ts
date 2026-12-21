@@ -1,7 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { homeService } from '../services/homeService';
 import { handleControllerError } from '../lib/controllerErrors';
-import { config } from '../config/env';
+import { archiveLinkService } from '../services/archiveLinkService';
 import { legacyRedirectTarget } from '../lib/legacyRedirects';
 
 const FORUM_URL = 'https://modified.in/';
@@ -16,17 +16,25 @@ export const homeController = {
     }
   },
 
-  // Login-gated hop to the archive landing page, the only archive URL the
-  // platform ever emits. Used where the archive edge cannot share the
-  // platform session cookie, so the platform's own login gate stands in for
-  // the edge gate. A deployment without an archive has no target: fall
-  // through to the standard 404.
-  archiveRedirect(_req: Request, res: Response, next: NextFunction): void {
-    if (!config.archiveUrl) {
-      next();
-      return;
+  // Login-gated hop into the archive, used where the archive edge cannot
+  // share the platform session cookie, so the platform's own login gate
+  // stands in for the edge gate. `?to=` names a specific archive page by the
+  // key the archive link service emitted; the service honours only such a key
+  // and sends anything else to the landing page, so the hop never leaves the
+  // archive host. A deployment without an archive has no target: fall through
+  // to the standard 404.
+  archiveRedirect(req: Request, res: Response, next: NextFunction): void {
+    try {
+      const key = typeof req.query.to === 'string' ? req.query.to : undefined;
+      const target = archiveLinkService.redirectTargetFor(key, { isMember: req.isMember });
+      if (!target) {
+        next();
+        return;
+      }
+      res.redirect(303, target);
+    } catch (err) {
+      handleControllerError(err, res, next, 'archive redirect');
     }
-    res.redirect(303, config.archiveUrl);
   },
 
   // An old footbag.org address that outside pages still cite answers a

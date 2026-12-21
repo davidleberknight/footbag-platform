@@ -80,16 +80,76 @@ function capitaliseFirstLetter(segment: string): string {
 }
 
 /**
+ * Prefixes that are not words on their own. When one opens a hyphenated
+ * compound, the part after the hyphen stays lowercase ("Co-leader",
+ * "Non-member", "Re-send"), because the prefix and what follows read as one
+ * word rather than two.
+ */
+export const TITLE_CASE_HYPHEN_PREFIXES: readonly string[] = [
+  'co',
+  're',
+  'pre',
+  'non',
+  'sub',
+  'multi',
+  'anti',
+  'semi',
+  'un',
+  'de',
+  'ex',
+  'e',
+  'mis',
+  'bi',
+  'tri',
+  'inter',
+  'intra',
+];
+
+const HYPHEN_PREFIX_SET = new Set(TITLE_CASE_HYPHEN_PREFIXES);
+
+/** The letters of a word, lowercased, for comparing against a word list. */
+function bareLetters(word: string): string {
+  // Letters only, so a trailing question mark or a wrapping paren does not stop
+  // a word being recognised. Letter-aware, so a word whose letters are not ASCII
+  // is not mistaken for a shorter listed word once its non-ASCII characters are
+  // stripped.
+  return word.replace(/[^\p{L}]/gu, '').toLowerCase();
+}
+
+/**
+ * Case one hyphen-free segment. A segment starting with a digit, or carrying an
+ * uppercase letter past its first character, is left exactly as written.
+ */
+function caseSegment(segment: string, isEdge: boolean): string {
+  if (segment.length === 0) return segment;
+  if (/^[^\p{L}]*\d/u.test(segment)) return segment;
+  if (hasInteriorCapital(segment)) return segment;
+  if (!isEdge && MINOR_WORD_SET.has(bareLetters(segment))) return segment.toLowerCase();
+  return capitaliseFirstLetter(segment);
+}
+
+/** Lowercase the first letter of a segment that has no interior capital. */
+function lowercaseFirstLetter(segment: string): string {
+  if (hasInteriorCapital(segment)) return segment;
+  const index = segment.search(/\p{L}/u);
+  if (index === -1) return segment;
+  const letter = String.fromCodePoint(segment.codePointAt(index)!);
+  const lower = letter.toLowerCase();
+  if (lower.length !== letter.length) return segment;
+  return segment.slice(0, index) + lower + segment.slice(index + letter.length);
+}
+
+/**
  * Apply the rule to one whitespace-delimited word. `isEdge` marks the first and
  * last words of the title, and the first after a colon or a sentence end, where
  * a minor word is capitalised like any other.
  *
- * A hyphen is not a word boundary, so "consecutive-kicks" becomes
- * "Consecutive-kicks" and only the leading segment is touched. Treating each
- * segment as its own word reads better on some compounds and worse on others
- * ("Consecutive-Kicks" against "Co-Leader", "Sub-Step"), and telling those apart
- * needs a list of prefixes on top of the minor words. One word list is the point
- * of this module, so the deterministic rule wins over the prettier one.
+ * A hyphen separates words: each part of a hyphenated compound is cased as a
+ * word of its own ("Run-Quality Ladder", "How-To", "Consecutive-Kicks Record"),
+ * with a minor word inside the compound kept lowercase ("Around-the-World").
+ * The exception is a compound opened by a prefix that is not a word on its own
+ * (the prefix list above): the prefix is capitalised and the rest stays
+ * lowercase ("Co-leader").
  *
  * A word starting with a digit is left exactly as written, which keeps ordinals
  * intact: without it "45th" becomes "45Th" and "1st Place" becomes "1St Place".
@@ -99,16 +159,19 @@ function caseWord(word: string, isEdge: boolean): string {
   if (word.length === 0) return word;
   if (isHtmlEntity(word)) return word;
   if (/^[^\p{L}]*\d/u.test(word)) return word;
-  if (hasInteriorCapital(word)) return word;
 
-  // Compare on letters only, so a trailing question mark or a wrapping paren
-  // does not stop a minor word being recognised. Letter-aware, so a word whose
-  // letters are not ASCII is not mistaken for a shorter minor word once its
-  // non-ASCII characters are stripped.
-  const bare = word.replace(/[^\p{L}]/gu, '').toLowerCase();
-  if (!isEdge && MINOR_WORD_SET.has(bare)) return word.toLowerCase();
+  const segments = word.split('-');
+  if (segments.length === 1) return caseSegment(word, isEdge);
 
-  return capitaliseFirstLetter(word);
+  const head = caseSegment(segments[0], true);
+  if (HYPHEN_PREFIX_SET.has(bareLetters(segments[0])) && !/[^\p{L}]$/u.test(segments[0])) {
+    return [head, ...segments.slice(1).map(lowercaseFirstLetter)].join('-');
+  }
+  const lastIndex = segments.length - 1;
+  return [
+    head,
+    ...segments.slice(1).map((segment, i) => caseSegment(segment, i + 1 === lastIndex)),
+  ].join('-');
 }
 
 /**

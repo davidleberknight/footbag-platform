@@ -299,6 +299,7 @@ import { emailService } from './emailService';
 import { workQueueService } from './workQueueService';
 import { hit as rateLimitHit, refund as rateLimitRefund } from './rateLimitService';
 import { readIntConfig } from './configReader';
+import { hourPhrase } from '../lib/hourPhrase';
 import { config } from '../config/env';
 import type { PageViewModel } from '../types/page';
 import { getCaptchaAdapter } from '../adapters/captchaAdapter';
@@ -428,9 +429,10 @@ export interface CheckEmailContent {
   fieldErrors?: FormFieldErrors;
   turnstileSiteKey?: string | null;
   captchaStubbed?: boolean;
-  /** How long the verification link lives, from the same setting that sets the
-   *  link's own expiry, so the page never states a lifetime the link lacks. */
-  verifyLinkHours: number;
+  /** How long the verification link lives, phrased for reading ("1 hour",
+   *  "24 hours"), from the same setting that sets the link's own expiry, so
+   *  the page never states a lifetime the link lacks. */
+  verifyLinkLifetime: string;
 }
 
 export interface VerifyResultContent {
@@ -443,6 +445,9 @@ export interface VerifyResultContent {
    *  challenge, which the resend route requires. */
   turnstileSiteKey?: string | null;
   captchaStubbed?: boolean;
+  /** How long a verification link lives, phrased for reading, from the setting
+   *  that sets the link's own expiry. */
+  verifyLinkLifetime: string;
 }
 
 export interface PasswordForgotContent {
@@ -463,10 +468,21 @@ export interface PasswordForgotSentContent {
    * page.
    */
   emailPreview?: SimulatedEmailPreview;
+  /** How long the reset link lives, phrased for reading, from the setting that
+   *  sets the link's own expiry. */
+  resetLinkLifetime: string;
 }
 
 export interface PasswordResetContent {
+  /** The token the form posts back to; absent when the link is dead, so no
+   *  form renders. */
   token: string | undefined;
+  /** The link is unknown, expired or already used: the page refuses it and
+   *  offers a new link instead of a form that could only fail. */
+  linkDead?: boolean;
+  /** How long a reset link lives, phrased for reading, from the setting that
+   *  sets the link's own expiry. */
+  resetLinkLifetime: string;
   error?: string;
   fieldErrors?: FormFieldErrors;
   turnstileSiteKey?: string | null;
@@ -1163,16 +1179,21 @@ async function registerMember(
     throw new ValidationError(message, { fieldErrors: { bylaws_agreed: message } });
   }
 
+  // A typed URL someone already holds is refused here, before the barred and
+  // existing-account checks below. Whether a URL is taken never depends on the
+  // address, so refusing it first answers a new, a registered and a barred
+  // address alike; refusing it only at the insert would answer just the new one.
+  if (userProvidedSlug && registration.checkSlugExists.get(trimmedSlug) !== undefined) {
+    throw new ValidationError('This profile URL is already taken.');
+  }
+
   // The URL is permanent, so a typed URL that folding changed is shown to the
   // member before anything is created. Capitals alone are lowered silently, as
   // they always were. This depends only on what was typed, never on whether the
-  // email is registered, so it reveals nothing about existing accounts.
+  // email is registered, so it reveals nothing about existing accounts. Every
+  // refusal comes before the notice, so a member is never asked to confirm a
+  // URL the next submit would refuse.
   if (userProvidedSlug && trimmedSlug !== typedSlug.toLowerCase()) {
-    // Every refusal comes before the notice, so a member is never asked to
-    // confirm a URL the next submit would refuse.
-    if (registration.checkSlugExists.get(trimmedSlug) !== undefined) {
-      throw new ValidationError('This profile URL is already taken.');
-    }
     return {
       status: 'slug_folded',
       slug: trimmedSlug,
@@ -1306,12 +1327,28 @@ function verifyLinkHours(): number {
  * setting, so the page states the same lifetime the link has.
  */
 async function getCheckEmailPage(
-  content: Omit<CheckEmailContent, 'verifyLinkHours'>,
+  content: Omit<CheckEmailContent, 'verifyLinkLifetime'>,
 ): Promise<PageViewModel<CheckEmailContent>> {
   return {
     seo: { title: 'Check Your Email', noindex: true },
     page: { sectionKey: '', pageKey: 'check_email', title: 'Check Your Email' },
-    content: { ...content, verifyLinkHours: verifyLinkHours() },
+    content: { ...content, verifyLinkLifetime: hourPhrase(verifyLinkHours()) },
+  };
+}
+
+/**
+ * The page a verification link lands on when it does not sign the member in
+ * (a repeat, a dead link, or a sign-in that failed after verifying). The
+ * caller supplies which outcome this is; the link lifetime comes from the
+ * setting, so a dead link's page states the lifetime links really have.
+ */
+function getVerifyResultPage(
+  content: Omit<VerifyResultContent, 'verifyLinkLifetime'>,
+): PageViewModel<VerifyResultContent> {
+  return {
+    seo: { title: 'Verification', noindex: true },
+    page: { sectionKey: '', pageKey: 'verify_result', title: 'Verification' },
+    content: { ...content, verifyLinkLifetime: hourPhrase(verifyLinkHours()) },
   };
 }
 
@@ -2516,25 +2553,47 @@ function recordClaimRefused(
 
 // Direct historical-person claim rate-limit knobs (admin-configurable via
 // system_config_current). The per-member cap gives a legitimate claimant
-// explicit feedback; the per-IP cap throttles an authenticated attacker
-// scripting claim attempts across many person ids from one source.
+// explicit feedback; the per-IP cap bounds claim confirmations from one source
+// spread across many accounts.
 function hpClaimMaxPerMember(): number {
   return readIntConfig('hp_claim_rate_limit_max_per_member', 5);
 }
 function hpClaimMaxPerIp(): number {
-  return readIntConfig('hp_claim_rate_limit_max_per_ip', 10);
+  return readIntConfig('hp_claim_rate_limit_max_per_ip', 30);
 }
 function hpClaimWindowMinutes(): number {
   return readIntConfig('hp_claim_rate_limit_window_minutes', 60);
 }
 
 /**
- * Throttle the direct historical-person claim. Covers both entry points, the
- * identifier lookup that renders the claim page and the confirm step that
- * executes it, because either one scripted across many person ids is the abuse
- * this exists to stop. Per-member and per-IP buckets, each throwing
- * RateLimitedError so the controller maps to HTTP 429. The two entry points
- * share the buckets deliberately: the pair is one claim attempt.
+ * Throttle opening a record's claim page, on an allowance of its own. Opening a
+ * record records nothing and spends none of the confirmation allowance, so a
+ * registrant comparing same-name records or reloading never locks out their
+ * own confirm. The page still shows only records the member's own evidence
+ * reaches; this generous per-member and per-IP bound is what keeps a script
+ * walking record ids from one account or one source bounded.
+ */
+function enforceHistoricalPersonClaimPageLimit(requestingMemberId: string, ip: string): void {
+  const windowMinutes = hpClaimWindowMinutes();
+  const ipRl = rateLimitHit(
+    `hpclaim-view-ip:${ip}`, readIntConfig('hp_claim_view_rate_limit_max_per_ip', 60), windowMinutes,
+  );
+  if (!ipRl.allowed) {
+    throw new RateLimitedError('Too many claim attempts. Please try again later.', ipRl.retryAfterSeconds);
+  }
+  const memberRl = rateLimitHit(
+    `hpclaim-view:${requestingMemberId}`, readIntConfig('hp_claim_view_rate_limit_max_per_member', 60), windowMinutes,
+  );
+  if (!memberRl.allowed) {
+    throw new RateLimitedError('Too many claim attempts. Please try again later.', memberRl.retryAfterSeconds);
+  }
+}
+
+/**
+ * Throttle claim confirmations: the direct confirm and the wizard card claim.
+ * Per-member, per-IP and per-target buckets, each throwing RateLimitedError so
+ * the controller maps to HTTP 429. Opening the claim page takes its own
+ * allowance (above), because only an attempted confirmation spends this one.
  */
 function enforceHistoricalPersonClaimLimit(requestingMemberId: string, ip: string, targetId?: string): void {
   const windowMinutes = hpClaimWindowMinutes();
@@ -2618,7 +2677,7 @@ function lookupHistoricalPersonForClaim(
   // Throttle before anything is read, so the limit is spent identically whether
   // or not the record exists and cannot be probed around by picking ids that
   // miss. The controller supplies the request-derived key input only.
-  enforceHistoricalPersonClaimLimit(requestingMemberId, ip);
+  enforceHistoricalPersonClaimPageLimit(requestingMemberId, ip);
 
   const member = legacyClaim.findClaimingMember.get(requestingMemberId) as ClaimingMemberRow | undefined;
   if (!member) return null;
@@ -3203,7 +3262,7 @@ async function requestPasswordReset(email: string): Promise<PasswordResetRequest
     burnTokenIssuanceTiming();
     return { responseSent: true };
   }
-  const ttlHours = readIntConfig('password_reset_expiry_hours', 1);
+  const ttlHours = resetLinkHours();
   const { rawToken, tokenRowId } = accountTokenService.issueToken({
     memberId: row.id,
     tokenType: 'password_reset',
@@ -3246,6 +3305,81 @@ async function requestPasswordReset(email: string): Promise<PasswordResetRequest
   return { responseSent: true };
 }
 
+/** The reset link's lifetime: the one setting both the link's expiry and every
+ *  sentence that states it read. */
+function resetLinkHours(): number {
+  return readIntConfig('password_reset_expiry_hours', 1);
+}
+
+/**
+ * The page after a reset request. It reads the same whether or not the address
+ * has an account (anti-enumeration): the caller supplies only the visitor's own
+ * input and any simulated-mail card, and the lifetime comes from the setting.
+ */
+function getPasswordForgotSentPage(
+  content: Omit<PasswordForgotSentContent, 'resetLinkLifetime'>,
+): PageViewModel<PasswordForgotSentContent> {
+  return {
+    seo: { title: 'Reset Your Password', noindex: true },
+    page: { sectionKey: '', pageKey: 'password_forgot_sent', title: 'Check Your Email' },
+    content: { ...content, resetLinkLifetime: hourPhrase(resetLinkHours()) },
+  };
+}
+
+/** The reset page refusing a dead link: no form, and the way to a new link. */
+function getPasswordResetLinkDeadPage(): PageViewModel<PasswordResetContent> {
+  return {
+    seo: { title: 'Set a New Password', noindex: true },
+    page: { sectionKey: '', pageKey: 'password_reset', title: 'Set a New Password' },
+    content: { token: undefined, linkDead: true, resetLinkLifetime: hourPhrase(resetLinkHours()) },
+  };
+}
+
+/**
+ * The reset form, kept on the link the person arrived by: on first opening and
+ * after a refused submit they can correct (a password too short or not
+ * matching, a failed challenge).
+ */
+function getPasswordResetFormPage(
+  rawToken: string,
+  content: Omit<PasswordResetContent, 'token' | 'linkDead' | 'resetLinkLifetime'>,
+): PageViewModel<PasswordResetContent> {
+  return {
+    seo: { title: 'Set a New Password', noindex: true },
+    page: { sectionKey: '', pageKey: 'password_reset', title: 'Set a New Password' },
+    content: { ...content, token: rawToken, resetLinkLifetime: hourPhrase(resetLinkHours()) },
+  };
+}
+
+/**
+ * The page a reset link opens. The link is checked without spending it, so a
+ * link that is unknown, expired or already used is refused here rather than
+ * after the person has typed a new password twice. Reads only.
+ */
+function getPasswordResetPage(
+  rawToken: string,
+  content: Omit<PasswordResetContent, 'token' | 'linkDead' | 'resetLinkLifetime'>,
+): PageViewModel<PasswordResetContent> {
+  if (!accountTokenService.peekToken(rawToken, 'password_reset')) {
+    return getPasswordResetLinkDeadPage();
+  }
+  return getPasswordResetFormPage(rawToken, content);
+}
+
+/**
+ * The reset link was refused when the reset was attempted: unknown, expired,
+ * already used, or no longer bound to an account that may reset. A
+ * `ValidationError`, so a caller that handles refusals generally still does;
+ * its own class lets the reset page tell a dead link from a password the
+ * person can correct.
+ */
+export class ResetLinkRefusedError extends ValidationError {
+  constructor() {
+    super('This reset link is invalid, expired, or already used.');
+    this.name = 'ResetLinkRefusedError';
+  }
+}
+
 /** A completed reset issues no session, so the caller needs only whose it was. */
 export interface PasswordResetCompletionResult {
   memberId: string;
@@ -3278,14 +3412,14 @@ async function completePasswordReset(
   const { consumed, member } = transaction(() => {
     const consumed = accountTokenService.consumeToken(rawToken, 'password_reset');
     if (!consumed) {
-      throw new ValidationError('This reset link is invalid, expired, or already used.');
+      throw new ResetLinkRefusedError();
     }
 
     const member = auth.findMemberForSessionAfterVerify.get(consumed.memberId) as
       | { id: string; login_email: string | null; password_version: number }
       | undefined;
     if (!member) {
-      throw new ValidationError('This reset link is invalid, expired, or already used.');
+      throw new ResetLinkRefusedError();
     }
 
     // The row was read inside this same transaction, so the version it carries
@@ -4184,7 +4318,13 @@ function submitLinkHelpRequest(
   // request is a dispute when someone else already holds a record this member's
   // own anchors reach. The browser never gets to say which record a later admin
   // revert may strip, and the member never has to know to declare it.
-  const detected = detectRegistrationConflictsForMember(memberId);
+  // A record the requester already holds is theirs, not a conflict: listing it
+  // would file them as disputing their own record and let an upheld "dispute"
+  // strip their own link.
+  const requester = legacyClaim.findClaimingMember.get(memberId) as ClaimingMemberRow | undefined;
+  const detected = detectRegistrationConflictsForMember(memberId).filter((m) =>
+    !(m.legacyMemberId !== null && m.legacyMemberId === requester?.legacy_member_id)
+    && !(m.historicalPersonId !== null && m.historicalPersonId === requester?.historical_person_id));
   // A member who has already disputed stays a disputant. Adding detail is not a
   // withdrawal, and treating it as one would blank the record set an
   // administrator's revert is bound to, leaving a dispute that can never be
@@ -4984,4 +5124,4 @@ async function verifyHumanChallenge(token: string, remoteIp?: string): Promise<b
   return result.outcome === 'passed';
 }
 
-export const identityAccessService = { verifyHumanChallenge, attemptLogin, registerMember, getCheckEmailPage, claimLegacyAccount, lookupHistoricalPersonForClaim, claimHistoricalPerson, claimHistoricalPersonInTx, claimCandidateInTx, claimWithFormerSurnameInTx, recordClaimRefused, recordClaimStepAnswered, changePassword, verifyEmailByToken, wasVerifiedByToken, resendVerifyEmail, requestAddressRecovery, requestPasswordReset, completePasswordReset, recognisesResetRepeat, getLinkHistoryViewForWizard, revertAutoLink, revertClaimForDispute, previewClaimDisputeRevert, listClaimedLegacyIdentities, declareAnchor, listDeclaredAnchors, submitLinkHelpRequest, approveLinkHelpRequest, rejectLinkHelpRequest, enforceHistoricalPersonClaimLimit, getClaimEvidenceForMember, getLinkCandidatesForAdmin, previewLinkHelpApproval, previewMemberNames, correctMemberNames, previewMemberSlug, correctMemberSlug };
+export const identityAccessService = { verifyHumanChallenge, attemptLogin, registerMember, getCheckEmailPage, getVerifyResultPage, claimLegacyAccount, lookupHistoricalPersonForClaim, claimHistoricalPerson, claimHistoricalPersonInTx, claimCandidateInTx, claimWithFormerSurnameInTx, recordClaimRefused, recordClaimStepAnswered, changePassword, verifyEmailByToken, wasVerifiedByToken, resendVerifyEmail, requestAddressRecovery, requestPasswordReset, getPasswordForgotSentPage, getPasswordResetPage, getPasswordResetFormPage, getPasswordResetLinkDeadPage, completePasswordReset, recognisesResetRepeat, getLinkHistoryViewForWizard, revertAutoLink, revertClaimForDispute, previewClaimDisputeRevert, listClaimedLegacyIdentities, declareAnchor, listDeclaredAnchors, submitLinkHelpRequest, approveLinkHelpRequest, rejectLinkHelpRequest, enforceHistoricalPersonClaimLimit, getClaimEvidenceForMember, getLinkCandidatesForAdmin, previewLinkHelpApproval, previewMemberNames, correctMemberNames, previewMemberSlug, correctMemberSlug };

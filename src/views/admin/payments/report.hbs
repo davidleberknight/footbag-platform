@@ -55,7 +55,7 @@
           {{#each content.report.raised}}
             <li>
               {{this.label}}{{#if this.amountPhrase}} ({{this.amountPhrase}}){{/if}}
-              {{#if this.paymentHref}} &middot; <a href="{{this.paymentHref}}">Payment</a>{{/if}}
+              {{#if this.paymentHref}} &middot; <a href="{{this.paymentHref}}">View Payment</a>{{/if}}
               <span class="text-muted fs-sm">{{this.id}}</span>
             </li>
           {{/each}}
@@ -76,7 +76,7 @@
             <li>
               {{this.label}}{{#if this.amountPhrase}} ({{this.amountPhrase}}){{/if}}
               &middot; resolved {{this.resolvedDisplay}} by {{this.resolvedBySlug}}
-              {{#if this.paymentHref}} &middot; <a href="{{this.paymentHref}}">Payment</a>{{/if}}
+              {{#if this.paymentHref}} &middot; <a href="{{this.paymentHref}}">View Payment</a>{{/if}}
             </li>
           {{/each}}
         </ul>
@@ -94,7 +94,7 @@
             <li>
               {{this.label}}{{#if this.amountPhrase}} ({{this.amountPhrase}}){{/if}}
               &middot; explained {{this.resolvedDisplay}} by {{this.resolvedBySlug}}: {{this.resolutionNotes}}
-              {{#if this.paymentHref}} &middot; <a href="{{this.paymentHref}}">Payment</a>{{/if}}
+              {{#if this.paymentHref}} &middot; <a href="{{this.paymentHref}}">View Payment</a>{{/if}}
             </li>
           {{/each}}
         </ul>

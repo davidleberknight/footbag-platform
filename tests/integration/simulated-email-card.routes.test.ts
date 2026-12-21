@@ -88,7 +88,7 @@ describe('GET /register/check-email — dev mode (SES_ADAPTER=stub)', () => {
     expect(res.text).toContain('sim-card-one@example.com');
     expect(res.text).toContain('Verify your IFPA Footbag account');
     // Open link points to a /verify/<token> URL extracted from the body.
-    expect(res.text).toMatch(/<a href="http:\/\/[^"]+\/verify\/[A-Za-z0-9_-]+">CLICK THIS LINK<\/a>/);
+    expect(res.text).toMatch(/<a href="http:\/\/[^"]+\/verify\/[A-Za-z0-9_-]+">Open the Link in This Email<\/a>/);
   });
 
   it('renders the resent banner and shows the submitter\'s own verify link, scoped so another pending user\'s token never appears', async () => {
@@ -111,7 +111,7 @@ describe('GET /register/check-email — dev mode (SES_ADAPTER=stub)', () => {
     // page, scoped to the address they submitted.
     expect(resendRes.text).toContain('Simulated Email (Dev)');
     expect(resendRes.text).toContain('sim-card-two@example.com');
-    expect(resendRes.text).toMatch(/<a href="http:\/\/[^"]+\/verify\/[A-Za-z0-9_-]+">CLICK THIS LINK<\/a>/);
+    expect(resendRes.text).toMatch(/<a href="http:\/\/[^"]+\/verify\/[A-Za-z0-9_-]+">Open the Link in This Email<\/a>/);
     // Scoping keeps the other pending user's token and address out of the card.
     expect(resendRes.text).not.toContain('resend-other@example.com');
   });
@@ -133,7 +133,7 @@ describe('GET /register/check-email — dev mode (SES_ADAPTER=stub)', () => {
     // The Open anchor renders for the URL we did include (the filter
     // matches /verify/ pathnames). The "no URL whatsoever" branch is
     // exercised by template behavior elsewhere.
-    expect(res.text).toMatch(/>CLICK THIS LINK<\/a>/);
+    expect(res.text).toMatch(/>Open the Link in This Email<\/a>/);
   });
 
   it('escapes HTML in subject and body (XSS defence)', async () => {
@@ -176,7 +176,7 @@ describe('GET /register/check-email — dev mode (SES_ADAPTER=stub)', () => {
     expect(res.status).toBe(200);
     expect(res.text).toContain('Simulated Email (Dev)');
     expect(res.text).not.toContain('leak-victim-a@example.com');
-    expect(res.text).not.toMatch(/\/verify\/[A-Za-z0-9_-]+">CLICK THIS LINK</);
+    expect(res.text).not.toMatch(/\/verify\/[A-Za-z0-9_-]+">Open the Link in This Email</);
   });
 
   it('the just-registered user, following the redirect with the flash, sees only their own link', async () => {
@@ -190,7 +190,7 @@ describe('GET /register/check-email — dev mode (SES_ADAPTER=stub)', () => {
     expect(res.text).toContain('mine@example.com');
     expect(res.text).not.toContain('other-pending@example.com');
     // Exactly one Open link (mine), not one per pending user.
-    const openLinks = res.text.match(/\/verify\/[A-Za-z0-9_-]+">CLICK THIS LINK</g);
+    const openLinks = res.text.match(/\/verify\/[A-Za-z0-9_-]+">Open the Link in This Email</g);
     expect(openLinks?.length ?? 0).toBe(1);
   });
 
@@ -209,7 +209,7 @@ describe('GET /register/check-email — dev mode (SES_ADAPTER=stub)', () => {
     const res = await request(app).get('/register/check-email').set('Cookie', flash);
 
     expect(res.status).toBe(200);
-    expect(res.text).toMatch(/\/verify\/[A-Za-z0-9_-]+">CLICK THIS LINK</);
+    expect(res.text).toMatch(/\/verify\/[A-Za-z0-9_-]+">Open the Link in This Email</);
     expect(snapshot()).toEqual(before);
     db.close();
   });
@@ -230,6 +230,6 @@ describe('POST /password/forgot sent page — dev mode (SES_ADAPTER=stub)', () =
     expect(res.text).toContain('href="/password/forgot"');
     expect(res.text).toContain('href="/register"');
     expect(res.text).toContain('Simulated Email (Dev)');
-    expect(res.text).not.toMatch(/\/password\/reset\/[A-Za-z0-9_-]+">CLICK THIS LINK</);
+    expect(res.text).not.toMatch(/\/password\/reset\/[A-Za-z0-9_-]+">Open the Link in This Email</);
   });
 });

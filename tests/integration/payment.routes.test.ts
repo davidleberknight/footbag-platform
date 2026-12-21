@@ -123,6 +123,18 @@ describe('GET /payments/success', () => {
     expect(res.text).toMatch(/<a href="\/clubs" class="btn btn-primary">/);
   });
 
+  it('names where the leaving control goes: the profile by default, else the page the member came from', async () => {
+    // A control labelled for the profile that opens another page, or the
+    // reverse, misleads the member about where it takes them.
+    const label = (html: string) => /class="btn btn-primary">([^<]*)</.exec(html)?.[1];
+    const toProfile = await request(createApp())
+      .get(`/payments/success?session_id=${OWNER_SESSION}`).set('Cookie', cookie(OWNER_ID));
+    const toClubs = await request(createApp())
+      .get(`/payments/success?session_id=${OWNER_SESSION}&returnTo=%2Fclubs`).set('Cookie', cookie(OWNER_ID));
+    expect(label(toProfile.text)).toBe('Continue to Your Profile');
+    expect(label(toClubs.text)).toBe('Return to the Previous Page');
+  });
+
   it('404s an unknown session id', async () => {
     const res = await request(createApp()).get('/payments/success?session_id=cs_nope').set('Cookie', cookie(OWNER_ID));
     expect(res.status).toBe(404);

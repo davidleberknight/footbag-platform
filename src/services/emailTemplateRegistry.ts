@@ -15,6 +15,8 @@
  * sidecar conformance test.
  */
 
+import { hourPhrase } from '../lib/hourPhrase';
+
 export type EmailPiiClass = 'public' | 'internal' | 'confidential' | 'restricted';
 
 type Empty = Record<string, never>;
@@ -27,10 +29,6 @@ const TIER_LABEL = {
 } as const;
 
 export type TierKey = keyof typeof TIER_LABEL;
-
-function hourPhrase(n: number): string {
-  return `${n} hour${n === 1 ? '' : 's'}`;
-}
 
 function dayPhrase(n: number): string {
   return `${n} day${n === 1 ? '' : 's'}`;

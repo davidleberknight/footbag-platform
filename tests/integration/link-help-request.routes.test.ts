@@ -169,6 +169,47 @@ describe('member intake', () => {
     expect((payload.disputed_record_holders as Record<string, string>)[personId]).toBe(holderId);
   });
 
+  it('a record the requester already holds is never filed as a dispute against them', async () => {
+    // Defect caught: a member who holds one record and asks for another to be
+    // linked is filed as disputing their own record, with a permanent dispute
+    // audit row, and an administrator upholding that "dispute" strips their link.
+    const requesterId = seedRequester('Ownrecord Holder');
+    const personId = insertHistoricalPerson(db, {
+      person_id: 'hp-own-held-record', person_name: 'Ownrecord Holder', hof_member: 1,
+    });
+    db.prepare('UPDATE members SET historical_person_id = ? WHERE id = ?').run(personId, requesterId);
+
+    const res = await askAdminToLink(requesterId, 'Please also link my old footbag.org account.');
+    expect(res.status).toBe(303);
+
+    const payload = JSON.parse(String(openItems(requesterId)[0].reason_text)) as Record<string, unknown>;
+    expect(payload.is_dispute).toBe(false);
+    expect(payload.disputed_historical_person_ids).toEqual([]);
+    expect(audits(requesterId, 'claim.dispute_opened')).toHaveLength(0);
+  });
+
+  it('a requester holding one record and reaching another member\'s disputes only the other', async () => {
+    // Defect caught: the requester's own record is listed beside the genuinely
+    // held one, so the administrator's revert may strip the requester's own link.
+    const holderId = seedRequester();
+    const requesterId = seedRequester('Twofold Sharedname');
+    const ownId = insertHistoricalPerson(db, {
+      person_id: 'hp-twofold-own', person_name: 'Twofold Sharedname', hof_member: 1,
+    });
+    const otherId = insertHistoricalPerson(db, {
+      person_id: 'hp-twofold-other', person_name: 'Other Sharedname', hof_member: 1,
+    });
+    db.prepare('UPDATE members SET historical_person_id = ? WHERE id = ?').run(ownId, requesterId);
+    db.prepare('UPDATE members SET historical_person_id = ? WHERE id = ?').run(otherId, holderId);
+
+    await askAdminToLink(requesterId, 'The other Sharedname record is mine too.');
+
+    const payload = JSON.parse(String(openItems(requesterId)[0].reason_text)) as Record<string, unknown>;
+    expect(payload.is_dispute).toBe(true);
+    expect(payload.disputed_historical_person_ids).toEqual([otherId]);
+    expect((payload.disputed_record_holders as Record<string, string>)[otherId]).toBe(holderId);
+  });
+
   it('adding detail after a dispute does not withdraw the dispute', async () => {
     // A later submission collapses onto the same open item. Treating it as a
     // withdrawal would blank the record set an administrator's revert is bound

@@ -2964,6 +2964,9 @@ main fieldset > :not(:has(~ :not([type="hidden"]))) { margin-bottom: 0; }
   font-size: 0.9rem;
   margin-top: var(--space-xs);
 }
+/* The display rule above would otherwise override the hidden attribute, so a
+   hint a script hides once its replacement line appears would still draw. */
+.form-hint[hidden] { display: none; }
 /* A line a script fills in later (what folding did to a typed value) is in the
    page from the start so a screen reader announces it; empty, it takes no room. */
 /* An empty announcer line takes no room, not even a flex gap, until it speaks;

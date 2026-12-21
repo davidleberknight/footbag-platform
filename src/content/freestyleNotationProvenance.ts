@@ -110,14 +110,14 @@ export const NOTATION_CONVENTIONS: readonly NotationConvention[] = [
   {
     id:      'swirl-chain-terminal-replacement',
     title:   'Swirl-chain terminal replacement',
-    summary: 'Appending swirl to a trick that ends in a clipper delay replaces that '
+    summary: 'Appending Swirl to a trick that ends in a clipper delay replaces that '
            + 'terminal with one more outward dex into a cross-body clipper delay, scoring '
            + 'one above the base; the appended dex inherits the base terminal’s side.',
   },
   {
     id:      'down-family-four-cell-grid',
     title:   'Down-family four-cell grid',
-    summary: 'The down and barfly lineage is one family of four named cells, so a '
+    summary: 'The down and Barfly lineage is one family of four named cells, so a '
            + 'down-family chassis is written in the cell form the grid gives it rather '
            + 'than in whichever form a source happened to record.',
   },

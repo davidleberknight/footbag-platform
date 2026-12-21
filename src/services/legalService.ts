@@ -129,7 +129,7 @@ const PRIVACY_SECTION: LegalSection = {
     {
       subheading: 'Contact',
       body: [
-        { text: 'For privacy questions or requests not handled by the automated account tools, contact ' },
+        { text: 'For privacy questions or requests not handled by the automated account tools, members can use the Contact IFPA Admin form on their profile; anyone else can email ' },
         { text: 'admin@footbag.org', email: 'admin@footbag.org' },
         { text: '.' },
       ],
@@ -205,7 +205,7 @@ const TERMS_SECTION: LegalSection = {
     {
       subheading: 'Contact',
       body: [
-        { text: 'For Terms questions or administrative matters, contact ' },
+        { text: 'For Terms questions or administrative matters, members can use the Contact IFPA Admin form on their profile; anyone else can email ' },
         { text: 'admin@footbag.org', email: 'admin@footbag.org' },
         { text: '.' },
       ],

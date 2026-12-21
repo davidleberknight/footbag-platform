@@ -838,4 +838,38 @@ describe('email_verify token TTL honors system_config', () => {
       cdb.close();
     }
   });
+
+  // Defect caught: a one-hour link is stated as "1 hours", or the dead-link page
+  // leaves the person guessing how long a fresh link will last.
+  it('a one-hour lifetime reads "1 hour" on the check-email page and the dead-link page', async () => {
+    const app = createApp();
+    const wdb = new BetterSqlite3(dbPath);
+    insertSystemConfig(wdb, {
+      config_key: 'email_verify_expiry_hours',
+      value_json: '1',
+      created_at: '2026-06-03T00:00:02.000Z',
+      reason_text: 'Lifetime phrasing test tunable',
+    });
+    wdb.close();
+    try {
+      const page = await request(app).get('/register/check-email');
+      expect(page.status).toBe(200);
+      expect(page.text).toContain('expires in 1 hour.');
+
+      const dead = await openVerifyLink(app, 'bogus-lifetime-token');
+      expect(dead.status).toBe(400);
+      expect(dead.text).toContain('expires after 1 hour.');
+      // The resend form stays, so the person can ask for a fresh link.
+      expect(dead.text).toContain('action="/verify/resend"');
+    } finally {
+      const cdb = new BetterSqlite3(dbPath);
+      insertSystemConfig(cdb, {
+        config_key: 'email_verify_expiry_hours',
+        value_json: '24',
+        created_at: '2026-06-03T00:00:03.000Z',
+        reason_text: 'Lifetime phrasing test restore',
+      });
+      cdb.close();
+    }
+  });
 });

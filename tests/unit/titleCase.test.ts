@@ -54,10 +54,29 @@ describe('toTitleCase', () => {
     expect(toTitleCase('Recent from the community')).toBe('Recent From the Community');
   });
 
-  it('treats a hyphen as part of one word, not as a boundary', () => {
-    expect(toTitleCase('new consecutive-kicks record')).toBe('New Consecutive-kicks Record');
+  it('capitalizes both parts of a hyphenated compound', () => {
+    expect(toTitleCase('new consecutive-kicks record')).toBe('New Consecutive-Kicks Record');
+    expect(toTitleCase('the run-quality ladder')).toBe('The Run-Quality Ladder');
+    expect(toTitleCase('a how-to')).toBe('A How-To');
+    expect(toTitleCase('relative-side variants')).toBe('Relative-Side Variants');
+    expect(toTitleCase('junk-flagged candidates')).toBe('Junk-Flagged Candidates');
+  });
+
+  it('keeps a minor word inside a hyphenated compound lowercase', () => {
+    expect(toTitleCase('reverse around-the-world')).toBe('Reverse Around-the-World');
+  });
+
+  it('keeps the part after a non-word prefix lowercase', () => {
     expect(toTitleCase('assign a co-leader')).toBe('Assign a Co-leader');
-    expect(toTitleCase('junk-flagged candidates')).toBe('Junk-flagged Candidates');
+    expect(toTitleCase('Assign a Co-Leader')).toBe('Assign a Co-leader');
+    expect(toTitleCase('non-member pricing')).toBe('Non-member Pricing');
+    expect(toTitleCase('re-send the link')).toBe('Re-send the Link');
+    expect(toTitleCase('pre-IFPA archive')).toBe('Pre-IFPA Archive');
+  });
+
+  it('leaves a segment with an interior capital or a leading digit as written', () => {
+    expect(toTitleCase('the X-Dex family')).toBe('The X-Dex Family');
+    expect(toTitleCase('ADD-weighted top-10s')).toBe('ADD-Weighted Top-10s');
   });
 
   it('leaves a word starting with a digit exactly as written', () => {
@@ -125,7 +144,9 @@ describe('toTitleCase', () => {
     const samples = [
       'Club Members',
       'Find Media by Hashtag',
-      'New Consecutive-kicks Record',
+      'New Consecutive-Kicks Record',
+      'Assign a Co-leader',
+      'Reverse Around-the-World',
       '45th IFPA World Footbag Championships 2026',
       'Age (Oldest First)',
       "Still Can't Find Your Records?",

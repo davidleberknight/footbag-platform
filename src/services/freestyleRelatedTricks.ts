@@ -527,7 +527,7 @@ const CURATED_OBSERVATIONAL_NOTES: Readonly<Record<string, readonly FreestyleObs
   surging_ducking_paradox_symposium_whirling_rake: [
     {
       name: 'Surging Ducking Paradox Blender',
-      note: 'An outside-source name recorded here as the 7-ADD Cheese Processor, following the paradox-free reading; it is not adopted as an 8-ADD canonical trick.',
+      note: 'An outside-source name recorded here as the 7-ADD Cheese Processor, following the Paradox-free reading; it is not adopted as an 8-ADD canonical trick.',
     },
   ],
 };
