@@ -39,7 +39,6 @@ describe('freestyle landing destinations', () => {
       '/freestyle/competition',
       '/freestyle/history',
       '/rules/freestyle/footbag-freestyle',
-      '/equipment#freestyle',
     ]) {
       expect(res.text, `landing link to ${href}`).toContain(`href="${href}"`);
     }

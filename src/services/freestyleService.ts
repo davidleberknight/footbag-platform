@@ -8073,25 +8073,25 @@ export const freestyleService = {
       {
         key:     'circle',
         title:   'Circle',
-        caption: 'Turn-based show-off format.',
+        caption: 'Players take turns, judged on variety and density.',
         media:   loadSiteVideoMedia('freestyle_circle', 'Worlds 2017 Open Circle Finals'),
       },
       {
         key:     'sick3',
         title:   'Sick 3',
-        caption: 'Best-trick chain of three.',
+        caption: 'Three tricks linked into one string.',
         media:   loadSiteVideoMedia('freestyle_sick_3', 'World Footbag Championships 2022: Sick 3'),
       },
       {
         key:     'shred30',
         title:   'Shred 30',
-        caption: 'Thirty-second technical scoring.',
+        caption: 'Thirty seconds, scored on difficulty and variety.',
         media:   loadSiteVideoMedia('freestyle_shred_30', 'Taishi Ishida, World Footbag Championships 2020 Shred 30'),
       },
       {
         key:     'reese-1988',
         title:   '1988 World Footbag Championships: Freestyle Routine',
-        caption: 'Featuring Rick Reese (a representative of early freestyle).',
+        caption: 'Featuring Rick Reese.',
         media:   loadSiteVideoMedia('freestyle_reese_1988', 'Rick Reese, Worlds 1988 Freestyle Routine'),
       },
       {
@@ -8115,7 +8115,7 @@ export const freestyleService = {
       {
         key:     'fountain-shred',
         title:   'Fountain Shred',
-        caption: 'Worlds 2017 Portland sideline shred at the fountain temple.',
+        caption: 'A sideline shred at the 2017 World Footbag Championships in Portland.',
         media:   loadSiteVideoMedia('fountain_shred', 'Fountain Shred'),
       },
     ];
@@ -8132,13 +8132,13 @@ export const freestyleService = {
         sectionKey: 'freestyle',
         pageKey:    'freestyle_landing',
         title:      'Freestyle Footbag',
-        intro: 'Learn the movements, watch videos, and explore the vocabulary.',
+        intro: 'Learn freestyle footbag, from your first trick to the full Trick Dictionary.',
       },
       content: {
         mascotSrc: '/img/freestyle-mascot.svg',
         mascotAlt: 'Freestyle footbag mascot icon',
         intro: {
-          heading: 'What is Freestyle Footbag?',
+          heading: 'What Is Freestyle Footbag?',
           paragraphs: [
             // The one answer to what freestyle is: Start and About link here
             // rather than repeating it. Freestyle Concepts covers how tricks are

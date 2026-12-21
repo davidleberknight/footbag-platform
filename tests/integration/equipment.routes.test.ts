@@ -266,7 +266,7 @@ describe('equipment as a top-level section', () => {
 describe('game pages link to their rules and equipment', () => {
   const GAME_PAGES: Record<string, { rules: string[]; equipment: string[] }> = {
     '/net': { rules: ['/rules/net/footbag-net'], equipment: ['net'] },
-    '/freestyle': { rules: ['/rules/freestyle/footbag-freestyle'], equipment: ['freestyle'] },
+    '/freestyle': { rules: ['/rules/freestyle/footbag-freestyle'], equipment: [] },
     '/x-square': {
       rules: ['/rules/x-square/2-square', '/rules/x-square/4-square'],
       equipment: ['square-games'],

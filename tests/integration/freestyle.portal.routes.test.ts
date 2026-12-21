@@ -417,7 +417,7 @@ describe('GET /freestyle — landing', () => {
     }
   });
 
-  // ── Banner 2 — Analysis & Competition ───────────────────────────────────
+  // ── Banner 2 — Competition ──────────────────────────────────────────────
   it('links the analysis destinations, the records tile included once a record is seeded', async () => {
     const res = await page('/freestyle');
     for (const href of [
