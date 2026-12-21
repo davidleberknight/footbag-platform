@@ -639,7 +639,9 @@ if (( (DB_REBUILD_INVOLVED == 1) || (MODE_REUSE == 1) )) && command -v lsof >/de
   if [[ -f database/footbag.db ]]; then
     _lock_holders=$(lsof -F pcR database/footbag.db 2>/dev/null || true)
     if [[ -n "$_lock_holders" ]]; then
-      cr_error "database/footbag.db is locked by another process."
+      # Recorded as an error only where the lock stops the deploy: a holder the
+      # operator has stopped leaves nothing wrong with the release.
+      echo "database/footbag.db is locked by another process." >&2
       echo "Holders:" >&2
       lsof database/footbag.db >&2 || true
       # Common case: local dev server (`tsx watch src/server.ts`) is running.
@@ -701,8 +703,10 @@ if (( (DB_REBUILD_INVOLVED == 1) || (MODE_REUSE == 1) )) && command -v lsof >/de
           exit 1
         fi
         echo "  → Lock cleared; continuing." >&2
+        cr_proved "nothing holds database/footbag.db: the process(es) that did were stopped"
       else
         echo "" >&2
+        cr_error "database/footbag.db is locked by another process."
         echo "Aborted. Manual fix:" >&2
         if (( _is_dev_server == 1 )); then
           echo "  pkill -f 'tsx watch.*src/server\\.ts' && rm -f database/footbag.db-wal database/footbag.db-shm" >&2

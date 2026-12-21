@@ -145,6 +145,58 @@ describe('the orchestrator lists the leaf\'s problems in its own report', () => 
   });
 });
 
+describe('deploy_to_aws.sh reports a held database by how the hold ended', () => {
+  /**
+   * The lock check against a stand-in holder: `lsof` names it while the file
+   * `held` exists, and `kill` removes that file when `dies`. Every process tool
+   * is a stand-in, so no real process is looked up or signalled.
+   */
+  function drive(stopHolder: boolean, dies = true) {
+    const dir = world();
+    mkdirSync(join(dir, 'database'));
+    writeFileSync(join(dir, 'database/footbag.db'), '');
+    writeFileSync(join(dir, 'held'), '');
+    return runScript(dir, [
+      'set -euo pipefail',
+      `source ${JSON.stringify(REPORT_LIB)}`,
+      'DB_REBUILD_INVOLVED=1; MODE_REUSE=0; DEPLOY_TARGET=footbag-staging',
+      'lsof() { [[ -f held ]] || return 1; echo 4242; }',
+      `kill() { ${dies ? 'rm -f held' : ':'}; }`,
+      'pgrep() { return 1; }',
+      'pkill() { echo UNEXPECTED-PKILL; }',
+      'sleep() { :; }',
+      'load_confirm() { :; }',
+      'confirm_from_tty() { return 1; }',
+      stretch('deploy_to_aws.sh', '# Local DB lock', '# Schema-drift preflight'),
+      'echo REACHED-PAST-LOCK-CHECK',
+      'cr_finish',
+    ], { env: { FOOTBAG_AUTO_KILL_DB_LOCK_HOLDERS: stopHolder ? '1' : '' } });
+  }
+
+  // Defect caught: a deploy that stopped the holder as asked and carried on ends
+  // saying a check failed, so a good release reads as a bad one.
+  it('lists no error once the holder is stopped and the deploy carries on', () => {
+    const r = drive(true);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('REACHED-PAST-LOCK-CHECK');
+    expect(r.stdout).not.toContain('UNEXPECTED-PKILL');
+    expect(report(r.stderr)).toMatch(/No errors or warnings\./);
+    expect(report(r.stderr)).toMatch(/Proven:\n {2}- .*database\/footbag\.db/);
+  });
+
+  // Defect caught: a deploy refused over a held database ends without the reason
+  // in its report, or carries on while something still holds the file.
+  it.each([
+    ['the operator declines', false, true, /Errors \(\d+\):\n {2}- database\/footbag\.db is locked by another process\./],
+    ['the holder outlives the kill', true, false, /Errors \(\d+\):\n {2}- database\/footbag\.db is still locked after kill attempt\./],
+  ] as const)('stops, and its first error says why, when %s', (_, stopHolder, dies, said) => {
+    const r = drive(stopHolder, dies);
+    expect(r.status).toBe(1);
+    expect(r.stdout).not.toContain('REACHED-PAST-LOCK-CHECK');
+    expect(report(r.stderr)).toMatch(said);
+  });
+});
+
 describe('deploy_to_aws.sh tells an unreadable database from schema drift', () => {
   function drive(db: 'garbage' | 'matching') {
     const dir = world();
