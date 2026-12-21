@@ -26,9 +26,9 @@ export const START_NEXT_STEPS_INTRO = 'Six short lessons, in order. Start with t
 
 export const START_NEXT_STEPS: readonly StartNextStepSource[] = [
   { name: 'Around the World', lesson: 'the plainest dexterity, one leg circling the bag.',                    href: '/freestyle/tricks/around_the_world' },
-  { name: 'Mirage',           lesson: 'a complete trick: set, dexterity and catch.',                         href: '/freestyle/tricks/mirage' },
-  { name: 'Butterfly',        lesson: 'a dexterity that ends in a clipper catch behind the other leg.',      familySlug: 'butterfly' },
-  { name: 'Whirl',            lesson: 'one ending shared by a whole family of tricks.',                       familySlug: 'whirl' },
+  { name: 'Mirage',           lesson: 'a complete trick, with a set, a dexterity and a catch.',                       href: '/freestyle/tricks/mirage' },
+  { name: 'Butterfly',        lesson: 'a dexterity that ends in a clipper, a catch on the inside of the foot crossed behind the other leg.', familySlug: 'butterfly' },
+  { name: 'Whirl',            lesson: 'a leg circle over the top of the bag, caught on a clipper; a whole family of tricks shares that ending.', familySlug: 'whirl' },
   { name: 'Pixie',            lesson: 'a named set that starts many tricks.',                                 href: '/freestyle/sets/pixie' },
-  { name: 'Spinning',         lesson: 'a full-body spin layered through a trick.',                            href: '/freestyle/modifier/spinning' },
+  { name: 'Spinning',         lesson: 'one full turn of your whole body, added to a trick while the bag is in the air.',                          href: '/freestyle/modifier/spinning' },
 ];

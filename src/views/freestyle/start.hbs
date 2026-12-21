@@ -21,20 +21,21 @@
 <div class="wrapper longform-article">
 
   <section class="content-section">
-    <h2 class="section-heading">What You Need</h2>
+    <div class="section-heading"><h2>What You Need</h2></div>
     <p>
       A footbag (any small, soft, slightly under-filled bag works to start),
       flat-soled shoes with a usable toe and inside surface, and a small clear
-      space. That is all.
+      space.
     </p>
   </section>
 
   <section class="content-section">
-    <h2 class="section-heading">Contact and Control</h2>
+    <div class="section-heading"><h2>Contact and Control</h2></div>
     <p>
-      Your first goal is to touch the bag and make it go where you want. Drop
-      it onto the top of your foot near the toes, the <strong>toe
-      surface</strong>, and pop it straight up into your hands. Then do the
+      Your first goal is to touch the bag and make it go where you want. For this
+      drill, contact the bag near your toes (the <strong>toe
+      surface</strong>), pop it straight up, and catch it in your hands.
+      Then do the
       same with the <strong>inside surface</strong>, the flat inner edge of
       the shoe. Five catches in a row from each surface, and you have the two
       contacts most of freestyle is built on.
@@ -42,7 +43,7 @@
   </section>
 
   <section class="content-section">
-    <h2 class="section-heading">First Moves</h2>
+    <div class="section-heading"><h2>First Moves</h2></div>
     <p>
       A <strong>stall</strong> is catching the bag flat on a surface so it
       rests instead of bouncing away. Start with the toe stall: meet the
@@ -56,39 +57,41 @@
     </p>
     <p>
       A <strong>dexterity</strong> (players say "dex") is a leg circling
-      around the bag while it is in the air, without touching it.
+      the bag in the air without touching it.
     </p>
   </section>
 
   <section class="content-section">
-    <h2 class="section-heading">Your First Trick: The Mirage</h2>
+    <div class="section-heading"><h2>Your First Trick: The Mirage</h2></div>
     <p>
-      The Mirage is among the first complete dexterity tricks many players
-      learn. Set the bag straight up from one toe. As it falls, circle it from
+      For many players, the Mirage is the first complete dexterity trick. Set the bag straight up from one toe. As it falls, circle it from
       the inside to the outside with the opposite leg, then
       catch the bag back on the same toe that made the set. The
       circling leg performs the dexterity but does not make the catch.
     </p>
     <p>
       <a href="/media/browse?context=mirage" class="action-link">Watch a Mirage Clip</a>
-      {{#if content.mirageFamilyHref}}<a href="{{siteHref content.mirageFamilyHref}}" class="action-link">Read About the Mirage</a>{{/if}}
+      {{#if content.mirageFamilyHref}}<a href="{{siteHref content.mirageFamilyHref}}" class="action-link">Mirage Family</a>{{/if}}
     </p>
   </section>
 
   <section class="content-section" id="next-steps">
-    <h2 class="section-heading">Next Steps</h2>
+    <div class="section-heading"><h2>Next Steps</h2></div>
     <p>
-      Practice stalls on both feet and the Mirage in both directions.
-      <a href="/media/freestyle-tutorials">The tutorial collections</a> hold
-      lesson videos for dozens more tricks, and
-      <a href="/freestyle/about">About Freestyle</a> covers competition formats
-      and judging. {{content.nextStepsIntro}}
+      Practice stalls on both feet and the Mirage on both sides.
+      {{content.nextStepsIntro}}
     </p>
     <ol>
       {{#each content.nextSteps}}
       <li>{{#if href}}<a href="{{siteHref href}}">{{name}}</a>{{else}}{{name}}{{/if}}: {{lesson}}</li>
       {{/each}}
     </ol>
+    <p>
+      <a href="/freestyle/media">Freestyle Media</a> holds
+      lesson videos for dozens more tricks, and
+      <a href="/freestyle/about">About Freestyle Footbag</a> covers competition formats
+      and judging.
+    </p>
   </section>
 
   {{> back-link}}
