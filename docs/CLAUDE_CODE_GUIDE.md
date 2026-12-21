@@ -54,7 +54,7 @@ The mechanics (what counts as opening a file, what survives compaction) are on t
 - **Docs and pull requests:** `doc-sync`, `prepare-pr`.
 - **Freestyle and legacy data:** `footbag-freestyle-dictionary`, `freestyle-dictionary-surface`, `footbag-curated-media`, `pipeline-invariant-enforcer`, `legacy-delivery`.
 - **Bugs:** `file-bug`, `triage-bugs`.
-- **Heavy reviews and operations, started only by the maintainer:** `story-check` (the site checked one topic of user stories at a time, before and after launch; after every walk of the pages, two separate checks in its folder read the server log and the audit log, whatever was walked; `bug-hunt` holds the method of its hunt step and is not started on its own), `extended-doc-sync`, `freestyle-bug-hunt`, `audit-memory`, `check-vulnerabilities`, `patch-versions`. These carry `disable-model-invocation: true`: Claude cannot start them, and their descriptions cost no context.
+- **Heavy reviews and operations, started only by the maintainer:** `story-check` (the site checked one topic of user stories at a time, before and after launch; after every walk of the pages, two separate checks in its folder read the server log and the audit log, whatever was walked; `bug-hunt` holds the method of its hunt step and is not started on its own), `extended-doc-sync`, `freestyle-bug-hunt`, `audit-memory`, `check-vulnerabilities`, `patch-versions`. These carry `disable-model-invocation: true`: Claude never starts them on its own, and their descriptions cost no context. When the maintainer asks for one in plain words, Claude reads its `SKILL.md` and follows it.
 - **The harness:** `update-config`.
 
 ## 4. How Claude decides and asks

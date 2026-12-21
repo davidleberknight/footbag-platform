@@ -1,6 +1,6 @@
 ---
 name: story-check
-description: Checks the site one topic at a time, a topic being one kind of person doing one thing. Two sessions a topic - prepare (Claude alone - expected outcomes from the documents, a walk of the real pages, a bug hunt over the code) and sitting (with the maintainer - rulings, fixes, new tests). Started only by the maintainer typing `/story-check`, usually with the words the issue review menu gives.
+description: Checks the site one topic at a time, a topic being one kind of person doing one thing. Two sessions a topic - prepare (Claude alone - expected outcomes from the documents, a walk of the real pages, a bug hunt over the code) and sitting (with the maintainer - rulings, fixes, new tests). Started by the maintainer's pick from the issue review menu - Claude then reads this file and follows it.
 disable-model-invocation: true
 ---
 
@@ -8,7 +8,8 @@ disable-model-invocation: true
 
 One process, before and after launch, driven by user stories. It asks of each story: is it right
 for the person it serves, does the site do it, and does anything prove so. This file is its only
-description. Typed as `/story-check prepare <topic>` or `/story-check sitting <topic>`.
+description. Its arguments are `prepare <topic>` or `sitting <topic>`; with neither, take the next
+step that `--stories` prints. Claude starts the dev site itself.
 
 ## Rules that hold throughout
 
@@ -68,9 +69,9 @@ recorded.
    asks whether the design itself is safe, with `.claude/skills/bug-hunt/DESIGN.md`.
 3. **Walk.** One agent for each journey of about three stories, one after another, follows
    [WALK.md](WALK.md) on the local stack (`./run_dev.sh`; stories that read migrated data need
-   `./run_dev.sh --all-data` first, which the maintainer starts before the session). Tell it which pages earlier walks covered, so a shared
-   page is walked once. When a walk has used up personas or hourly limits the next one needs, the
-   maintainer restarts the site with `./run_dev.sh` between them, after step 4.
+   `./run_dev.sh --all-data` first; Claude runs either itself). Tell it which pages earlier walks covered, so a shared
+   page is walked once. When a walk has used up personas or hourly limits the next one needs,
+   Claude restarts the site with `./run_dev.sh` between them, after step 4.
 4. **Check both logs** after each walk, before the site restarts or its personas are reset. Two agents
    side by side, whatever the topic: one follows [LOG_CHECK.md](LOG_CHECK.md) on the newest
    `logs/dev-*.log` and writes `C/log-<walk>.json`, the other [AUDIT_CHECK.md](AUDIT_CHECK.md) and
