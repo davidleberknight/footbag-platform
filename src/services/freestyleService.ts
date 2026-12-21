@@ -7352,7 +7352,8 @@ export const freestyleService = {
 
   // Modifier and operator rows live in freestyle_tricks for decomposition and
   // ADD math, but they are not tricks: the trick-detail route redirects them to
-  // their operator / modifier page so they never render as a trick-detail entry.
+  // the page their modifier route settles on (the operator / modifier page, or a
+  // set's own page) so they never render as a trick-detail entry.
   // A set with an active trick row is not redirected (pixie and fairy are
   // dual-role tricks); a set with none (whirling, railing, atomic) resolves to
   // its set page. Pure alias slugs
@@ -7407,7 +7408,9 @@ export const freestyleService = {
         freestyleTricks.categoryBySlug.get(current) as { category: string | null; is_active: number } | undefined,
       );
       if (row && (row.category === 'modifier' || row.category === 'operator')) {
-        return `/freestyle/modifier/${current}`;
+        // The page the modifier route itself settles on, so a set stored as a
+        // modifier row (stepping) reaches its set page in one hop.
+        return modifierPageHref(current);
       }
 
       // An active canonical trick is the terminal target. Redirect to it only when
